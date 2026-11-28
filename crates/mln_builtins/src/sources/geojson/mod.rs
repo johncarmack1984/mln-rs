@@ -21,8 +21,8 @@ use std::sync::{Arc, Weak};
 
 use geo_types::Coord;
 use geojson::GeoJson;
+use mln_engine::MapMode;
 use mln_engine::exec::pool::TaskGroup;
-use mln_engine::map::MapMode;
 use mln_engine::query::FeatureExtensionValue;
 use mln_engine::source::{
     Cover, DataOrigin, Described, Fetch, GeometryTiles, Load, LoadContext, OfflineResources, OriginUpdate, Replier,

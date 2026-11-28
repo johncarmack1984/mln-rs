@@ -168,12 +168,17 @@ impl QueryRegion<'_> {
     }
 
     /// Whether what stands at `drawn`, where its layer draws it in tile
-    /// units (translated), `elevation` meters up, shows: in front of the
-    /// globe's horizon, through the projection as blended, as the shaders
-    /// hide it.
+    /// units (translated), `elevation` meters up, and hides behind the
+    /// ground, shows as the shaders draw it: in front of the globe's
+    /// horizon, through the projection as blended, and over terrain where
+    /// the ground in front of it fades it less than halfway
+    /// ([`TileGround::visibility`](crate::render::terrain::TileGround::visibility)).
     #[must_use]
     pub fn shows(&self, drawn: Point<f64>, elevation: f64) -> bool {
-        !(self.view.is_globe() && self.projector.project_as_drawn(&drawn, elevation).occluded)
+        if self.view.is_globe() && self.projector.project_as_drawn(&drawn, elevation).occluded {
+            return false;
+        }
+        self.ground.is_none_or(|ground| ground.visibility(self.view, drawn, elevation) >= 0.5)
     }
 }
 
@@ -283,11 +288,6 @@ pub struct IndexedSubfeature {
     #[wire(skip)]
     pub overlap_mode: Overlap,
 }
-
-/// A shared order of feature indices that queries sort a bucket's features
-/// by, for a bucket whose features sort by their position; `None` for the
-/// order they were indexed in.
-pub type FeatureSortOrder = Option<Arc<Vec<usize>>>;
 
 /// A box of a feature index: one ring of a feature.
 #[derive(Clone, Debug, PartialEq)]
@@ -519,7 +519,7 @@ impl FeatureIndex {
         &self,
         symbol_features: &[IndexedSubfeature],
         selection: &FeatureSelection<'_>,
-        feature_sort_order: &FeatureSortOrder,
+        feature_sort_order: Option<&Arc<Vec<usize>>>,
     ) -> Result<QueryResults, Error> {
         let mut result = QueryResults::default();
         if self.tile_data.is_none() {
