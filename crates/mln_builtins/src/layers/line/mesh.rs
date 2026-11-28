@@ -4,9 +4,10 @@
 
 use geometry::Point;
 use glam::DVec2;
-use mln_engine::draw::Indexed;
 use mln_style::constants::{EXTENT, TILE_SIZE_D};
 use mln_style::types::{LineCapType, LineJoinType};
+
+use crate::layers::segments::Indexed;
 
 /// Whether a vertex is rounded or sharp.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +43,8 @@ pub(crate) struct LineLayoutVertex {
     pub(crate) a1: [i16; 2],
     pub(crate) a2: [u8; 4],
 }
+
+mln_engine::vertex_attributes!(LineLayoutVertex { a1 => "pos_normal": Short2, a2 => "data": UByte4 });
 
 impl LineLayoutVertex {
     /// The vertex at `at` that the shader moves by `extrude` times half the

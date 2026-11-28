@@ -933,6 +933,7 @@ fn attach_unlocked<R>(
                 font_face_engine: map.font_face_engine(),
                 registry: Arc::clone(map.registry()),
                 tile_cache_enabled: map.tile_cache_enabled(),
+                tile_worker_instances: map.tile_worker_instances(),
                 local_glyphs: map.local_glyphs(),
                 failure: None,
                 pool: map.pool(),
@@ -1116,7 +1117,7 @@ impl RenderSession {
     /// resizes included, and completes with its result. A session that lost
     /// its graphics objects before the task runs completes it with
     /// [`ErrorKind::TargetLost`](mln_style::error::ErrorKind).
-    fn operation<T: Send + 'static>(
+    pub(crate) fn operation<T: Send + 'static>(
         &self,
         task: impl FnOnce(&mut Worker, &mut Outbox) -> Result<T, Error> + Send + 'static,
     ) -> Result<Completion<T>, Error> {

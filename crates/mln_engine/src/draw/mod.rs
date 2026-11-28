@@ -2,13 +2,14 @@
 //! contract](crate::layer).
 //!
 //! A layer makes its GPU objects through the [`Resources`] its hooks get and
-//! keeps their handles, from vertices, indexes and textures in the
-//! [`Context`]'s stores, the meshes the layers share
-//! ([`RenderStaticData`], [`globe`]) and the quads of a tile's mask
-//! ([`StoredQuads`]): [`Mesh`]es, which draw a program over geometry with
-//! textures, and [`Target`]s, textures of the layer's own that its draws
-//! draw into ahead of the frame and that its other draws sample. An object
-//! goes once its last handle drops and the GPU is done with it.
+//! keeps their handles: [`VertexBuffer`]s of `#[repr(C)]` vertices, which a
+//! mesh reads as the attributes of a layout ([`VertexBinding`], [`Vertex`]),
+//! [`IndexBuffer`]s and [`Texture`]s; [`Mesh`]es, which draw a program over
+//! them ([`MeshDesc`]), a [`DrawRange`] in each draw call; and [`Target`]s,
+//! textures of the layer's own that its draws draw into ahead of the frame
+//! and that its other draws sample. Meshes share the buffers and textures
+//! they read. An object goes once its last handle drops and the GPU is done
+//! with it.
 //!
 //! Each frame, a layer pushes its draws into its [`Draws`]: into its main
 //! [`Group`], which draws at its place in the layers' order and depth, and
@@ -16,8 +17,9 @@
 //! among the group's draws, whether it may draw in the opaque pass, how it
 //! tests depth ([`Depth`]) and whether it clips to its tile, and comes with
 //! the values of its program's blocks of each draw and, for a draw of a
-//! tile, the tile's projection. The engine writes the blocks once for the
-//! group, uploads the meshes, and draws the group in the frame's passes.
+//! tile, the tile's projection ([`projection`]). The engine writes the
+//! blocks once for the group, uploads the meshes, and draws the group in
+//! the frame's passes.
 //!
 //! A layer sees its frame as a [`LayerFrame`]: the map's, or a drape's. A
 //! layer that draws with the backend's own commands asks the frame to lend
@@ -33,7 +35,6 @@
 //! releases it in order.
 
 pub(crate) mod after_gpu;
-pub(crate) mod atlas_binding;
 pub(crate) mod buffer;
 pub(crate) mod context;
 pub(crate) mod draws;
@@ -41,79 +42,58 @@ pub(crate) mod dynamic_texture;
 pub(crate) mod dynamic_texture_atlas;
 pub(crate) mod identity;
 pub(crate) mod indexes;
-pub(crate) mod mesh;
 pub(crate) mod objects;
 pub(crate) mod owned;
-pub(crate) mod quads;
+pub mod projection;
+pub(crate) mod range;
 pub(crate) mod release;
 pub(crate) mod resources;
-pub(crate) mod segment;
 pub(crate) mod store;
 pub(crate) mod target;
 pub(crate) mod texture2d;
 pub(crate) mod tile_render_data;
 pub(crate) mod uniform_buffer;
 pub(crate) mod upload;
+pub(crate) mod vertex;
 pub(crate) mod vertex_attribute;
 pub(crate) mod vertices;
 
-/// `m` as the column-major `f32`s that a block's matrix holds.
-#[must_use]
-pub fn cast_matrix(m: &glam::DMat4) -> [f32; 16] {
-    m.as_mat4().to_cols_array()
-}
-
-/// Copies again into `mesh`'s paint attributes, through `refresh`, the
-/// values of its bucket's paint properties that `changes` says feature
-/// state rewrote: a layer's [`prepare`](crate::layer::Layer::prepare) calls
-/// it with what its tile's entry took (`TileEntry::take_changes`).
+/// Binds again in `mesh` the vertices of its bucket's paint values that
+/// `refresh` makes, where `changes` says feature state rewrote them: a
+/// layer's [`prepare`](crate::layer::Layer::prepare) calls it with what its
+/// tile's entry took (`TileEntry::take_changes`).
 pub fn refresh_paint_attributes(
     mesh: &Mesh,
-    context: &mut Context,
+    res: &mut Resources<'_>,
     changes: crate::layer::BucketChanges,
-    refresh: impl FnOnce(&mut Context, &mut VertexAttributeArray),
+    refresh: impl FnOnce(&mut Resources<'_>) -> Option<VertexBinding>,
 ) {
-    if !changes.paint {
-        return;
+    if changes.paint
+        && let Some(paint) = refresh(res)
+    {
+        mesh.set_paint(res, &paint);
     }
-    mesh.update(context, |objects, context| refresh(context, objects.paint_attributes_mut()));
-}
-
-/// The size of a texture of an image of `size`.
-#[must_use]
-pub fn texture_size(size: mln_style::size::Size) -> mln_gfx::Size {
-    mln_gfx::Size::new(size.width, size.height)
 }
 
 pub use crate::draw::after_gpu::{AfterGpu, GpuEnd};
-pub use crate::draw::atlas_binding::AtlasBinding;
-pub use crate::draw::context::Context;
 pub use crate::draw::draws::{Depth, Draw, Draws, Group, LayerFrame, LendAt, Lent};
-pub use crate::draw::identity::SimpleIdentity;
-pub use crate::draw::indexes::{DrawIndexes, Indexes};
-pub use crate::draw::mesh::{Indexed, add_point_quads};
-pub use crate::draw::objects::{DrawGeometry, Mesh, Textures, copy_shared_attributes, raw_vertices};
-pub use crate::draw::quads::{RasterLayoutVertex, StoredQuads, mask_quads};
+pub use crate::draw::objects::{Mesh, MeshDesc, Textures};
+pub use crate::draw::range::DrawRange;
 pub use crate::draw::resources::Resources;
-pub use crate::draw::segment::{MAX_SEGMENT_VERTICES, SegmentBase};
-pub use crate::draw::store::{SharedIndexes, SharedTexture};
+pub use crate::draw::store::{IndexBuffer, Texture};
 pub use crate::draw::target::Target;
-pub use crate::draw::texture2d::Texture2D;
-pub use crate::draw::vertex_attribute::{SharedAttribute, Uniforms, VertexAttributeArray};
-pub use crate::draw::vertices::{SharedVertices, TypedVertices, Vertices};
-pub use crate::render::frame_projection::zero_to_one_clip_z;
+pub use crate::draw::vertex::{Vertex, VertexAttribute, VertexBinding};
+pub use crate::draw::vertex_attribute::Uniforms;
+pub use crate::draw::vertices::VertexBuffer;
 pub use crate::render::layer_composite::Composite;
 pub use crate::render::light::EvaluatedLight;
 pub use crate::render::pass::RenderPass;
-pub use crate::render::static_data::RenderStaticData;
 pub use crate::render::tile::RenderTile;
-pub use crate::render::tile_matrix::{globe_extrude_scale, projection_data, to_projection_ubo};
-pub use crate::text::atlas::{ImagePosition, ImagePositions, RectU16};
 
-/// The globe's tile meshes, which a layer that draws whole tiles draws on
-/// the globe, and the rows of the poles' vertices.
+/// The grid of a tile on the globe, which a layer that draws whole tiles
+/// draws there, and the rows of the poles' vertices.
 pub mod globe {
-    pub use crate::render::globe::globe_tile_mesh::{GlobeTileMeshCache, RawGlobeTileMesh, raw_globe_tile_mesh};
+    pub use crate::render::globe::tile_mesh::{TileMesh, tile_mesh};
     pub use crate::render::globe::{NORTH_POLE_Y, SOUTH_POLE_Y};
 }
 
@@ -128,7 +108,7 @@ pub mod globe {
 pub mod ground {
     pub use crate::render::terrain::programs::{GROUND_DEM, GROUND_DEPTH, GROUND_HEIGHT, TERRAIN_SURFACE};
     pub use crate::render::terrain::{
-        FrameGround, GroundHeights, StandingDraw, TerrainElevation, TileGround, height_attribute, point_center,
+        FrameGround, GroundHeights, StandingDraw, TerrainElevation, TileGround, height_binding, point_center,
     };
 
     /// The GLSL snippets of the ground: `ground_height!()`, which a program

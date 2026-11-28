@@ -95,7 +95,8 @@
 //!
 //! The layer and every hook but the layout's run on the renderer's thread;
 //! the layout and the bucket are `Send`, and a bucket crosses to a tile
-//! worker with memory of its own through the worker codec.
+//! worker with memory of its own through the worker codec, which writes and
+//! reads it as a [`Wire`]: `#[derive(Wire)]` writes its fields in order.
 
 pub mod bucket;
 
@@ -105,8 +106,8 @@ pub mod bucket;
 pub mod binders {
     pub use crate::layer::paint_property_binder::{
         BinderValue, CrossFadedPaintPropertyBinder, InterleavedVertexBuffer, InterleavedVertexData, LayerBinders,
-        PaintBinders, PaintPropertyBinder, PaintPropertyBinderBase, PatternDependency, PatternLayerMap,
-        bind_paint_property, shared_paint,
+        PaintAttributes, PaintBinders, PaintPropertyBinder, PaintPropertyBinderBase, PatternDependency,
+        PatternLayerMap, bind_paint_property, paint_attributes,
     };
 }
 pub(crate) mod bucket_geometry;
@@ -122,10 +123,12 @@ pub(crate) mod render_layer;
 pub(crate) mod tile_input;
 pub(crate) mod tile_layout;
 
+pub use mln_wire::{Reader, Wire, Writer};
+
+pub use crate::draw::tile_render_data::TileAtlasTextures;
 pub use crate::layer::bucket::{Bucket, Upload};
 pub use crate::layer::bucket_geometry::{
-    BucketGeometry, GeometryVec, bucket_indexes, bucket_vertices, copied_indexes, copied_vertices, derived_vertices,
-    paint_vertices,
+    BucketGeometry, GeometryVec, bucket_indexes, bucket_vertices, derived_vertices, paint_vertices,
 };
 pub use crate::layer::layer_drawing::BucketChanges;
 pub use crate::layer::layer_type::EvaluatedLayer;
@@ -133,12 +136,12 @@ pub use crate::layer::layout::{BuildCx, Layout, LayoutCx, layers_by_id};
 pub use crate::layer::render_layer::{
     EvaluateCx, Evaluation, FrameQuery, Layer, LayerValues, OnTerrain, PrepareCx, TileCx, UpdateCx,
 };
-pub use crate::layer::tile_input::{Features, LayerBucket, NoTiles, RasterTile, TileData, TileInput};
+pub use crate::layer::tile_input::{Features, ImageId, LayerBucket, NoTiles, RasterTile, TileData, TileInput};
 pub use crate::query::feature_index::QueryRegion;
 #[doc(hidden)]
 pub use crate::render::shared_targets::{Router, Routes};
 pub use crate::render::terrain::SurfaceLight;
 pub use crate::render::tile::FrameTile;
-pub use crate::source::render_image_source::ImageQuad;
+pub use crate::source::render_image_source::{ImageMesh, ImageQuad, RasterLayoutVertex};
 pub use crate::source::render_source::TileOrder;
 pub use crate::tile_store::dem::DemContents;

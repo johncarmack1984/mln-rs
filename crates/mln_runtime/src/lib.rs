@@ -57,6 +57,9 @@ mod render;
 mod resources;
 mod runtime;
 mod style;
+#[cfg(all(feature = "testing", not(target_family = "wasm")))]
+#[doc(hidden)]
+pub mod testing;
 #[cfg(target_family = "wasm")]
 pub mod web;
 
@@ -71,12 +74,12 @@ mod log_target {
     pub(crate) const GLYPH: &str = "mln_runtime::glyph";
 }
 
-pub use camera::{CameraFitArea, CameraFitOptions, CameraFitUpdate, TileOptions, ViewportOptions};
+pub use camera::{CameraFitArea, CameraFitUpdate, TileOptions, ViewportOptions};
 pub use completion::Completion;
 pub use event::{EventHandler, EventMask, EventSource, EventType, RuntimeEvent, RuntimeEventKind};
 pub use feature_state::{FeatureState, FeatureStateSelector};
 pub use map::{Applied, CameraQuery, CommandGroup, Map, MapId, MapOptions};
-pub use mln_engine::camera::{ClipDepthRange, FrameProjection, LogicalExtent};
+pub use mln_engine::camera::{CameraFitOptions, ClipDepthRange, FrameProjection, LogicalExtent};
 pub use mln_engine::map::MapSnapshot;
 pub use mln_engine::query::{RenderedQueryOptions, SourceQueryOptions};
 pub use mln_style::error::{Error, ErrorKind};

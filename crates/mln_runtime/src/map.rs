@@ -4,8 +4,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 
 use mln_engine::camera::{
-    BoundOptions, Camera, CameraCommandId, CameraDelta, CameraOptions, CameraUpdate, Elevation, FrameClock,
-    FreeCameraOptions, LogicalExtent, MapProjection, MapView, ProjectionMode, TransitionEnd, TransitionOutcome,
+    BoundOptions, Camera, CameraCommandId, CameraDelta, CameraFitOptions, CameraOptions, CameraUpdate, Elevation,
+    FrameClock, FreeCameraOptions, LogicalExtent, MapProjection, MapView, ProjectionMode, TransitionEnd,
+    TransitionOutcome,
 };
 use mln_engine::exec::event_queue::Waker;
 use mln_engine::exec::pool::Pool;
@@ -24,7 +25,7 @@ use mln_style::time::Instant;
 use mln_style::{Edit, StyleLoadError};
 use parking_lot::Mutex;
 
-use crate::camera::{self, CameraFitArea, CameraFitOptions, CameraFitUpdate, TileOptions, ViewportOptions};
+use crate::camera::{self, CameraFitArea, CameraFitUpdate, TileOptions, ViewportOptions};
 use crate::completion::{Completion, Resolver};
 use crate::event::{EventMask, EventSource, RuntimeEvent, RuntimeEventKind};
 use crate::feature_state::{FeatureState, FeatureStateSelector};
@@ -103,10 +104,21 @@ pub struct Applied {
 fn fit(
     map: &mut mln_engine::map::Map,
     area: &CameraFitArea,
-    update: CameraFitUpdate,
+    update: &CameraFitUpdate,
 ) -> Result<CameraCommandId, Error> {
-    let CameraFitUpdate { mode, fit, animation } = update;
-    let camera = camera::camera_for(map, area, &fit)?;
+    let CameraFitUpdate { mode, fit, animation } = *update;
+    let mut camera = camera::camera_for(map, area, &fit)?;
+    // A fit leaves running changes of the fields it keeps alone, but carries
+    // on a change of the padding that its center stops.
+    if fit.padding.is_none() && !map.center_stops_padding() {
+        camera.padding = None;
+    }
+    if fit.bearing.is_none() {
+        camera.bearing = None;
+    }
+    if fit.pitch.is_none() {
+        camera.pitch = None;
+    }
     Ok(map.update_camera(&CameraUpdate { mode, camera, animation, ..CameraUpdate::default() }))
 }
 
@@ -131,6 +143,10 @@ pub(crate) struct Published {
     /// The map's frame clock, once the map is built: each frame demand sets
     /// it.
     frame_clock: OnceLock<FrameClock>,
+    /// Whether the frame clock holds the time that the benchmarks set
+    /// (`bench::hold_frame_clock`), which frame demands leave as it is.
+    #[cfg(feature = "bench")]
+    frame_clock_held: AtomicBool,
     /// The frame samples that demands asked for, numbered from 1, and the
     /// last that the map took and a frame can show.
     samples_requested: AtomicU64,
@@ -185,6 +201,8 @@ impl Published {
             updates: OnceLock::new(),
             applied: AtomicU64::new(0),
             frame_clock: OnceLock::new(),
+            #[cfg(feature = "bench")]
+            frame_clock_held: AtomicBool::new(false),
             samples_requested: AtomicU64::new(0),
             sampled: AtomicU64::new(0),
             sample_queued: AtomicBool::new(false),
@@ -827,6 +845,23 @@ impl Map {
         self.shared.tile_cache_enabled
     }
 
+    /// How many worker instances behind the worker codec the tile workers
+    /// of a session's renderer run in, or 0 for the runtime's pool.
+    /// Holds the map's frame clock at `time`, which frame demands then
+    /// leave as it is.
+    #[cfg(feature = "bench")]
+    pub(crate) fn hold_frame_clock(&self, time: Instant) {
+        let published = &self.shared.published;
+        published.frame_clock_held.store(true, Ordering::SeqCst);
+        if let Some(clock) = published.frame_clock.get() {
+            clock.set(Some(time));
+        }
+    }
+
+    pub(crate) fn tile_worker_instances(&self) -> usize {
+        self.shared.runtime.tile_worker_instances.load(Ordering::SeqCst)
+    }
+
     /// How the map's renderers draw glyphs from local fonts: with system
     /// fonts, from the fonts the system chooses, or in the browser, which
     /// has no font files, from the browser's canvas, falling back to its
@@ -974,7 +1009,13 @@ impl Map {
     /// before the runtime's thread takes a sample share it.
     pub(crate) fn frame_demanded(&self) -> u64 {
         let published = &self.shared.published;
-        if let Some(clock) = published.frame_clock.get() {
+        #[cfg(feature = "bench")]
+        let held = published.frame_clock_held.load(Ordering::SeqCst);
+        #[cfg(not(feature = "bench"))]
+        let held = false;
+        if let Some(clock) = published.frame_clock.get()
+            && !held
+        {
             clock.set(Some(Instant::now()));
         }
         // A still map has nothing to sample, and its frames don't wait for
@@ -1382,11 +1423,11 @@ impl Map {
     }
 
     /// The camera that fits `area` in the map's view, after the commands
-    /// sent before. It keeps the map's bearing and pitch unless `options`
-    /// sets them, and its zoom stays within the map's zoom limits.
+    /// sent before, as [`mln_engine::map::Map::camera_for_lat_lngs`] fits
+    /// it. Its zoom stays within the map's zoom limits.
     ///
     /// Completes with [`ErrorKind::InvalidArgument`](mln_style::error::ErrorKind) for
-    /// an empty area, and for padding that leaves no room for it.
+    /// an empty area, and for padding and margin that leave no room for it.
     pub fn camera_for(
         &self,
         area: CameraFitArea,
@@ -1402,7 +1443,7 @@ impl Map {
     /// Completes as `camera_for` fails, and then leaves the camera where it
     /// is and ends the animation as cancelled.
     pub fn fit_camera(&self, area: CameraFitArea, update: CameraFitUpdate) -> Result<Completion<Applied>, Error> {
-        self.camera_command(move |map| fit(map, &area, update))
+        self.camera_command(move |map| fit(map, &area, &update))
     }
 
     /// Fits the camera as [`fit_camera`](Self::fit_camera) does, and calls
@@ -1414,7 +1455,7 @@ impl Map {
         update: CameraFitUpdate,
         on_end: impl FnOnce(Result<TransitionEnd, Error>) + Send + 'static,
     ) -> Result<Completion<Applied>, Error> {
-        self.camera_command_then(move |map| fit(map, &area, update), on_end)
+        self.camera_command_then(move |map| fit(map, &area, &update), on_end)
     }
 
     /// Stops every camera animation.

@@ -2523,34 +2523,67 @@ fn camera_for_bounds_fits_the_globe() {
         let mut flat = new_transform();
         flat.resize(Size::new(512, 512)).unwrap();
         flat.jump_to(&CameraOptions { center: Some(ll(0.0, 0.0)), zoom: Some(0.0), ..Default::default() });
-        let flat_fit = crate::map::map::camera_for_lat_lngs(&corners, &flat, &EdgeInsets::default()).unwrap();
+        let flat_fit = crate::map::map::camera_for_lat_lngs(
+            &corners,
+            &flat,
+            &EdgeInsets::default(),
+            &EdgeInsets::default(),
+            f64::INFINITY,
+        )
+        .unwrap();
         assert!(flat_fit.zoom.is_some());
         assert_near(2.469_485_283_301_220_4, flat_fit.zoom.unwrap(), 1e-7);
     }
 
-    let mut fit = crate::map::map::camera_for_lat_lngs(&corners, &transform, &EdgeInsets::default()).unwrap();
+    let mut fit = crate::map::map::camera_for_lat_lngs(
+        &corners,
+        &transform,
+        &EdgeInsets::default(),
+        &EdgeInsets::default(),
+        f64::INFINITY,
+    )
+    .unwrap();
     assert!(fit.center.is_some() && fit.zoom.is_some());
     assert_near(-100.5, fit.center.unwrap().longitude(), 1e-9);
     assert_near(34.717_077_774_070_77, fit.center.unwrap().latitude(), 1e-9);
     assert_near(2.496_471_116_313_455, fit.zoom.unwrap(), 1e-7);
 
-    fit = crate::map::map::camera_for_lat_lngs(&corners, &transform, &insets(15.0, 15.0, 15.0, 15.0)).unwrap();
+    fit = crate::map::map::camera_for_lat_lngs(
+        &corners,
+        &transform,
+        &insets(15.0, 15.0, 15.0, 15.0),
+        &EdgeInsets::default(),
+        f64::INFINITY,
+    )
+    .unwrap();
     assert!(fit.center.is_some() && fit.zoom.is_some());
     assert_near(-100.5, fit.center.unwrap().longitude(), 1e-9);
     assert_near(34.717_077_774_070_77, fit.center.unwrap().latitude(), 1e-9);
     assert_near(2.398_525_327_285_389, fit.zoom.unwrap(), 1e-7);
 
     transform.jump_to(&CameraOptions { bearing: Some(45.0), ..Default::default() });
-    fit = crate::map::map::camera_for_lat_lngs(&corners, &transform, &EdgeInsets::default()).unwrap();
+    fit = crate::map::map::camera_for_lat_lngs(
+        &corners,
+        &transform,
+        &EdgeInsets::default(),
+        &EdgeInsets::default(),
+        f64::INFINITY,
+    )
+    .unwrap();
     assert!(fit.center.is_some() && fit.zoom.is_some());
     assert_near(-100.5, fit.center.unwrap().longitude(), 1e-9);
     assert_near(34.717_077_774_070_77, fit.center.unwrap().latitude(), 1e-9);
     assert_near(2.449_918_948_890_396_7, fit.zoom.unwrap(), 1e-7);
+
+    // A cap below the minimum zoom gives the minimum, which the camera can take.
+    let none = EdgeInsets::default();
+    fit = crate::map::map::camera_for_lat_lngs(&corners, &transform, &none, &none, -1.0).unwrap();
+    assert_near(transform.state().min_zoom(), fit.zoom.unwrap(), 1e-9);
 }
 
-// Bounds fitted with uneven padding fill the padded part of the view the
-// camera shows: every corner and edge midpoint lands inside it and the nearest
-// touches its edge.
+// Bounds fitted with uneven padding and margin fill the part of the view
+// inside both, for the camera with the padding: every corner and edge
+// midpoint lands inside it and the nearest touches its edge.
 // gtest: GlobeTransform.CameraForBoundsFitsThePaddedView
 #[test]
 fn camera_for_bounds_fits_the_padded_view() {
@@ -2571,18 +2604,23 @@ fn camera_for_bounds_fits_the_padded_view() {
         ll(bounds.south(), mid_longitude),
     ];
 
-    for padding in [insets(0.0, 0.0, 200.0, 0.0), insets(150.0, 60.0, 0.0, 0.0)] {
-        let _trace =
-            ScopedTrace(format!("{} {} {} {}", padding.top(), padding.left(), padding.bottom(), padding.right()));
-        let fit = crate::map::map::camera_for_lat_lngs(&corners, &transform, &padding).unwrap();
+    let none = EdgeInsets::default();
+    for (padding, margin) in [
+        (insets(0.0, 0.0, 200.0, 0.0), none),
+        (insets(150.0, 60.0, 0.0, 0.0), none),
+        (none, insets(150.0, 60.0, 0.0, 0.0)),
+        (insets(100.0, 0.0, 0.0, 0.0), insets(50.0, 60.0, 20.0, 0.0)),
+    ] {
+        let _trace = ScopedTrace(format!("padding {padding:?}, margin {margin:?}"));
+        let fit = crate::map::map::camera_for_lat_lngs(&corners, &transform, &padding, &margin, f64::INFINITY).unwrap();
         assert!(fit.center.is_some() && fit.zoom.is_some());
         let mut shown = Transform::from_state(transform.state().clone());
-        shown.jump_to(&fit);
+        shown.jump_to(&CameraOptions { padding: Some(padding), ..fit });
         let state = shown.state();
-        let left = padding.left() / 512.0 * 2.0 - 1.0;
-        let right = (512.0 - padding.right()) / 512.0 * 2.0 - 1.0;
-        let top = padding.top() / 512.0 * -2.0 + 1.0;
-        let bottom = (512.0 - padding.bottom()) / 512.0 * -2.0 + 1.0;
+        let left = (padding.left() + margin.left()) / 512.0 * 2.0 - 1.0;
+        let right = (512.0 - padding.right() - margin.right()) / 512.0 * 2.0 - 1.0;
+        let top = (padding.top() + margin.top()) / 512.0 * -2.0 + 1.0;
+        let bottom = (512.0 - padding.bottom() - margin.bottom()) / 512.0 * -2.0 + 1.0;
         let mut nearest = f64::INFINITY;
         for sample in &samples {
             let surface = VerticalPerspectiveProjection::surface_vector(sample);
@@ -2624,8 +2662,8 @@ fn mercator_matches_the_tile_matrix() {
     assert_double_eq(pos[3], projected.signed_distance_from_camera);
     assert!(!projected.occluded);
     assert!(!projector.project(&Point::new(0.0, 0.0), 0.0).occluded);
-    assert_double_eq(1.0, projector.circle_radius_correction());
-    assert_double_eq(1.0, projector.pitched_text_correction(&Point::new(100.0, 100.0)));
+    assert_double_eq(1.0, projector.map_aligned_scale());
+    assert_double_eq(1.0, projector.map_aligned_scale_at(&Point::new(100.0, 100.0)));
     assert_double_eq(1.0, state.view().projection().pixel_scale(state.view()));
 }
 
@@ -2644,12 +2682,12 @@ fn globe_occludes_the_far_side_and_corrects_for_latitude() {
     assert!(projector.project(&Point::new(0.0, f64::from(EXTENT)), 0.0).occluded);
 
     let cos40 = deg2rad(40.0).cos();
-    assert_near(cos40, projector.circle_radius_correction(), 1e-12);
+    assert_near(cos40, projector.map_aligned_scale(), 1e-12);
     assert_near(1.0 / cos40, state.view().projection().pixel_scale(state.view()), 1e-12);
     // Tile y of latitude 60 in tile 1/0/0.
     let tile_y = Projection::project(&ll(60.0, 0.0), 2.0).y / TILE_SIZE_D * f64::from(EXTENT);
-    assert_near(cos40 / deg2rad(60.0).cos(), projector.pitched_text_correction(&Point::new(100.0, tile_y)), 1e-6);
-    assert_near(cos40, projector.pitched_text_correction(&Point::new(100.0, f64::from(EXTENT))), 1e-6);
+    assert_near(cos40 / deg2rad(60.0).cos(), projector.map_aligned_scale_at(&Point::new(100.0, tile_y)), 1e-6);
+    assert_near(cos40, projector.map_aligned_scale_at(&Point::new(100.0, f64::from(EXTENT))), 1e-6);
 }
 
 // A query on the globe is padded with GL JS's Mercator pitch factor, taken at
@@ -2694,17 +2732,13 @@ fn globe_size_corrections_blend_through_the_transition() {
         });
         let state = transform.state();
         let projection = state.view().projection();
-        assert_near(c.circle, projection.circle_radius_correction(state.view()), 1e-9);
+        assert_near(c.circle, projection.map_aligned_scale(state.view()), 1e-9);
         assert_near(c.pixel, projection.pixel_scale(state.view()), 1e-9);
         // An anchor a quarter of the way down the zoom 0 tile, at 66.5 degrees
         // north.
         assert_near(
             c.pitched,
-            projection.pitched_text_correction(
-                state.view(),
-                &Point::new(4096.0, 2048.0),
-                &UnwrappedTileID::new(0, 0, 0),
-            ),
+            projection.map_aligned_scale_at(state.view(), &Point::new(4096.0, 2048.0), &UnwrappedTileID::new(0, 0, 0)),
             1e-9,
         );
     }

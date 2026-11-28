@@ -23,18 +23,17 @@ use crate::draw::context::Context;
 use crate::draw::draws::{Depth, Draw, Group};
 use crate::draw::indexes::Indexes;
 use crate::draw::objects::{DrawGeometry, Mesh, Textures};
-use crate::draw::segment::SegmentBase;
-use crate::draw::store::SharedIndexes;
+use crate::draw::projection::zero_to_one_clip_z;
+use crate::draw::range::DrawRange;
+use crate::draw::store::IndexBuffer;
 use crate::draw::vertex_attribute::{SharedAttribute, Uniforms, VertexAttributeArray};
-use crate::draw::vertices::SharedVertices;
+use crate::draw::vertices::VertexBuffer;
 use crate::geo::lat_range;
 use crate::layer::layer_drawing::TileMap;
 use crate::log_target;
-use crate::render::frame_projection::zero_to_one_clip_z;
 use crate::render::paint_parameters::PaintParameters;
 use crate::render::terrain::programs;
 use crate::render::terrain::ubo::{HillshadeTilePropsUBO, TerrainDrawableUBO, TerrainFog, TerrainSurfaceUBO};
-use crate::render::tile_matrix::to_projection_ubo;
 
 /// The slots of the programs' textures that the draws bind.
 const GROUND_DEM_SLOT: usize = programs::TERRAIN.texture_slot("ground_dem");
@@ -46,9 +45,9 @@ struct SharedMesh {
     skirts: bool,
     /// Whether it has a cap to the north and to the south pole.
     poles: [bool; 2],
-    vertices: SharedVertices,
+    vertices: VertexBuffer,
     vertex_count: usize,
-    indexes: SharedIndexes,
+    indexes: IndexBuffer,
     index_count: usize,
 }
 
@@ -168,7 +167,7 @@ impl TerrainDraws {
                 zero_to_one_clip_z(&mut projection.fallback_matrix);
             }
             let drawable = TerrainDrawableUBO { dem_coords };
-            let projection = to_projection_ubo(&projection);
+            let projection = projection.ubo();
             let latrange = lat_range(&tile.id.to_unwrapped(), view.world());
             // The ground's depth is the surface's without the skirts, which
             // fill the cracks between tiles: a skirt that the camera sees
@@ -205,10 +204,14 @@ impl TerrainDraws {
                     let mesh = &meshes[surface_mesh];
                     let mesh = || mesh_objects(context, &shader, ColorMode::alpha_blended(), mesh, cull_face_mode);
                     let draw = entry.value.get_or_insert_with(mesh);
-                    draw.set_texture(context, DRAPE_SLOT, Some(&drape));
+                    if let Some(objects) = context.mesh_mut(draw) {
+                        objects.set_texture(DRAPE_SLOT, Some(&drape));
+                    }
                     draw
                 };
-                draw.set_texture(context, GROUND_DEM_SLOT, Some(dem_texture));
+                if let Some(objects) = context.mesh_mut(draw) {
+                    objects.set_texture(GROUND_DEM_SLOT, Some(dem_texture));
+                }
                 // Nearest the center first: one draw of each tile.
                 let frame_draw = Draw {
                     order: index as i64,
@@ -386,7 +389,7 @@ fn mesh_objects(
         vertex_count: mesh.vertex_count,
         mode: DrawMode::Triangles(),
         indexes: mesh.indexes.clone().into(),
-        segments: vec![SegmentBase::with_lengths(0, 0, mesh.vertex_count, mesh.index_count)],
+        ranges: vec![DrawRange::indexes(mesh.index_count)],
         instances: None,
     };
     Mesh::new(context, shader.clone(), color_mode, cull_face_mode, geometry, Textures::default())

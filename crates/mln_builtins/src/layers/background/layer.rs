@@ -1,7 +1,7 @@
-use mln_engine::draw::globe::raw_globe_tile_mesh;
+use mln_engine::draw::globe::tile_mesh;
+use mln_engine::draw::projection::{TileTransform, tile_projection};
 use mln_engine::draw::{
-    Context, Depth, Draw, DrawGeometry, DrawIndexes, Draws, LayerFrame, Mesh, RenderPass, RenderStaticData, Resources,
-    SegmentBase, Textures, Uniforms, cast_matrix, projection_data, raw_vertices, to_projection_ubo,
+    Depth, Draw, DrawRange, Draws, LayerFrame, Mesh, MeshDesc, RenderPass, Resources, Textures, Uniforms,
 };
 use mln_engine::layer::{
     EvaluateCx, Evaluation, FrameTile, Layer, LayerValues, NoTiles, OnTerrain, PrepareCx, UpdateCx,
@@ -13,18 +13,18 @@ use mln_gfx::projection_variant::ProjectionVariant;
 use mln_gfx::shaders::layer_ubo::ProjectionUBO;
 use mln_gfx::texture2d::SamplerState;
 use mln_gfx::types::{TextureFilterType, TextureWrapType};
-use mln_gfx::{AttributeDataType, ColorMode, CullFaceMode, DepthMaskType, DrawMode};
+use mln_gfx::{ColorMode, CullFaceMode, DepthMaskType, DrawMode};
 use mln_style::constants::TILE_SIZE_D;
 use mln_style::layers::Background;
 use mln_style::range::Range;
 use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
-use mln_style::types::TranslateAnchorType;
 
 use crate::layers::background::pattern_atlas::PatternAtlas;
 use crate::layers::background::programs;
 use crate::layers::background::ubo::{
     BackgroundDrawableUBO, BackgroundPatternDrawableUBO, BackgroundPatternPropsUBO, BackgroundPropsUBO,
 };
+use crate::layers::quads::{QUAD_RANGE, positions, quad_triangle_indices, tile_vertices};
 
 /// What the layer keeps of a tile: its mesh, and the passes it was built
 /// for and whether with a pattern.
@@ -56,39 +56,42 @@ impl RenderBackgroundLayer {
     /// The mesh of the draw of the tile `tile_id`, with `shader` and
     /// `color_mode`, in the projection `variant`.
     fn build_tile(
-        context: &mut Context,
+        res: &mut Resources<'_>,
         tile_id: &OverscaledTileID,
         shader: ShaderKey,
         color_mode: ColorMode,
         variant: ProjectionVariant,
     ) -> Mesh {
-        let (vertices, vertex_count, indexes, segments) = if variant == ProjectionVariant::Globe {
+        let (vertices, indexes, range) = if variant == ProjectionVariant::Globe {
             // The background is not depth tested, so it needs no tile border.
-            let mesh = raw_globe_tile_mesh(&tile_id.canonical, false, SubdivisionGranularitySetting::globe().tile);
-            (mesh.vertices, mesh.vertex_count, mesh.indices, mesh.segments)
+            let mesh = tile_mesh(&tile_id.canonical, false, SubdivisionGranularitySetting::globe().tile);
+            let indexes = mesh.triangles.into_flattened();
+            let range = DrawRange::indexes(indexes.len());
+            (mesh.vertices, indexes, range)
         } else {
-            let vertices = RenderStaticData::tile_vertices();
-            let count = vertices.len();
-            let bytes = bytemuck::cast_slice(&vertices).to_vec();
-            (bytes, count, RenderStaticData::quad_triangle_indices(), RenderStaticData::tile_triangle_segments())
+            (tile_vertices(), quad_triangle_indices(), QUAD_RANGE)
         };
-        let geometry = DrawGeometry {
-            vertices: raw_vertices("pos", vertices, vertex_count, AttributeDataType::Short2),
-            vertex_count,
+        let buffer = res.vertices(&vertices);
+        let indexes = res.indexes(&indexes);
+        res.mesh(MeshDesc {
+            shader,
+            color_mode,
+            cull_face_mode: CullFaceMode::disabled(),
             mode: DrawMode::Triangles(),
-            indexes: DrawIndexes::new(indexes),
-            segments: segments.iter().map(SegmentBase::copy).collect(),
+            vertices: vec![positions(&buffer)],
+            vertex_count: vertices.len(),
             instances: None,
-        };
-        Mesh::new(context, shader, color_mode, CullFaceMode::disabled(), geometry, Textures::default())
+            indexes,
+            ranges: vec![range],
+            textures: Textures::default(),
+        })
     }
 
     /// The block of the draw of `tile_id`, and its projection.
     fn uniforms(tile_id: &OverscaledTileID, pattern: bool, frame: &LayerFrame<'_>) -> (DrawableBlock, ProjectionUBO) {
         let tile_id = tile_id.to_unwrapped();
-        let projection =
-            projection_data(&tile_id, frame, [0.0, 0.0], TranslateAnchorType::Viewport, false, false, None, false);
-        let matrix = cast_matrix(&projection.fallback_matrix);
+        let projection = tile_projection(&tile_id, frame, TileTransform::NONE);
+        let matrix = projection.fallback_matrix.as_mat4().to_cols_array();
         let draw_ubo = if pattern {
             let state = frame.view;
             let int_zoom = state.integer_zoom();
@@ -113,7 +116,7 @@ impl RenderBackgroundLayer {
         } else {
             DrawableBlock::Plain(BackgroundDrawableUBO { matrix })
         };
-        (draw_ubo, to_projection_ubo(&projection))
+        (draw_ubo, projection.ubo())
     }
 }
 
@@ -146,14 +149,13 @@ impl Layer for RenderBackgroundLayer {
     ) {
         let RenderBackgroundLayer { patterns } = self;
         let PrepareCx { base, values, tiles, picked, res, frame, .. } = cx;
-        let Resources { gpu, context } = res;
         let layer = &*values.evaluated;
         let evaluated = &layer.paint;
         let built_for = Self::built_for(values);
         let (draw_passes, has_pattern) = built_for;
 
         let program = if has_pattern { &programs::BACKGROUND_PATTERN } else { &programs::BACKGROUND };
-        let shader = context.shader_key(program, Uniforms::default(), base.projection_variant);
+        let shader = res.shader_key(program, Uniforms::default(), base.projection_variant);
 
         let faded = evaluated.background_pattern.faded();
         let pattern_positions = if has_pattern {
@@ -166,16 +168,19 @@ impl Layer for RenderBackgroundLayer {
             None
         };
         if has_pattern {
-            patterns.upload(*gpu, context);
+            patterns.upload(res);
         }
         let pattern_texture = patterns.texture().filter(|_| has_pattern);
-        if let Some(mut texture) = pattern_texture.and_then(|texture| context.texture_mut(texture)) {
-            texture.set_sampler(SamplerState {
-                filter: TextureFilterType::Linear,
-                wrap_u: TextureWrapType::Clamp,
-                wrap_v: TextureWrapType::Clamp,
-                ..Default::default()
-            });
+        if let Some(texture) = pattern_texture {
+            res.set_sampler(
+                texture,
+                SamplerState {
+                    filter: TextureFilterType::Linear,
+                    wrap_u: TextureWrapType::Clamp,
+                    wrap_v: TextureWrapType::Clamp,
+                    ..Default::default()
+                },
+            );
         }
 
         let variant = base.projection_variant;
@@ -184,12 +189,12 @@ impl Layer for RenderBackgroundLayer {
         for &tile_id in *picked {
             let Some(entry) = tiles.entry(&tile_id) else { continue };
             let cached = entry.value.get_or_insert_with(|| BackgroundTile {
-                mesh: Self::build_tile(context, &tile_id, shader.clone(), color_mode, variant),
+                mesh: Self::build_tile(res, &tile_id, shader.clone(), color_mode, variant),
                 built_for,
             });
             if pattern_texture.is_some() {
                 cached.mesh.set_texture(
-                    context,
+                    res,
                     const { programs::BACKGROUND_PATTERN.texture_slot("image") },
                     pattern_texture,
                 );

@@ -1,13 +1,8 @@
-use std::mem::offset_of;
-
 use geometry::Point;
-use glam::Vec2;
-use mln_engine::camera::{TileCoordinate, TileProjector};
-use mln_engine::draw::ground::{FrameGround, StandingDraw, TileGround};
+use mln_engine::draw::ground::{FrameGround, StandingDraw};
+use mln_engine::draw::projection::{TileTransform, globe_extrude_scale, tile_projection};
 use mln_engine::draw::{
-    Draw, DrawGeometry, Draws, LayerFrame, RenderPass, RenderTile, SegmentBase, SharedAttribute, Textures, Uniforms,
-    VertexAttributeArray, cast_matrix, globe_extrude_scale, projection_data, refresh_paint_attributes,
-    to_projection_ubo,
+    Draw, Draws, LayerFrame, MeshDesc, RenderPass, RenderTile, Textures, VertexBinding, refresh_paint_attributes,
 };
 use mln_engine::layer::binders::PaintBinders as _;
 use mln_engine::layer::{
@@ -16,10 +11,9 @@ use mln_engine::layer::{
 };
 use mln_engine::tile::OverscaledTileID;
 use mln_gfx::shaders::layer_ubo::ProjectionUBO;
-use mln_gfx::{AttributeDataType, ColorMode, CullFaceMode, DrawMode};
+use mln_gfx::{ColorMode, CullFaceMode, DrawMode};
 use mln_style::color::Color;
 use mln_style::expression::EvaluationContext;
-use mln_style::geo::WrapMode;
 use mln_style::layers::Circle;
 use mln_style::types::{AlignmentType, CirclePitchScaleType};
 
@@ -27,6 +21,7 @@ use crate::layers::circle::bucket::{CircleBinders, CircleLayoutVertex};
 use crate::layers::circle::layout::CircleLayout;
 use crate::layers::circle::programs;
 use crate::layers::circle::ubo::{CircleDrawableUBO, CircleEvaluatedPropsUBO};
+use crate::layers::segments::SegmentBase;
 
 /// The slots of the programs' textures that the draws bind.
 const GROUND_DEPTH_SLOT: usize = programs::CIRCLE.texture_slot("ground_depth");
@@ -35,31 +30,11 @@ const GROUND_DEPTH_SLOT: usize = programs::CIRCLE.texture_slot("ground_depth");
 const RENDER_PASS: RenderPass = RenderPass::Translucent;
 
 // query
-/// Where `p`, in tile units of the tile `projector` projects, `elevation`
-/// meters up, shows in a view of `size`, in pixels from its bottom left.
-fn project_point(
-    p: Point<f64>,
-    elevation: f64,
-    projector: &TileProjector<'_>,
-    size: mln_style::size::Size,
-) -> mln_style::feature::GeometryCoordinate {
-    let pos = projector.project(&p, elevation).point;
-    // `(float(pos.x) + 1) * size.width * 0.5`: float, then double.
-    mln_style::feature::GeometryCoordinate::new(
-        (f64::from((pos.x as f32 + 1.0) * size.width as f32) * 0.5) as i16,
-        (f64::from((pos.y as f32 + 1.0) * size.height as f32) * 0.5) as i16,
-    )
-}
-
-fn project_query_geometry(
-    query_geometry: &mln_style::feature::GeometryCoordinates,
-    projector: &TileProjector<'_>,
-    size: mln_style::size::Size,
-) -> mln_style::feature::GeometryCoordinates {
-    query_geometry
-        .iter()
-        .map(|p| project_point(Point::new(f64::from(p.x), f64::from(p.y)), 0.0, projector, size))
-        .collect()
+/// Where `p`, in tile units, `elevation` meters up, shows in the view of
+/// `region`, in whole pixels from its bottom left.
+fn project_point(region: &QueryRegion<'_>, p: Point<f64>, elevation: f64) -> mln_style::feature::GeometryCoordinate {
+    let pos = region.viewport_point(p, elevation);
+    mln_style::feature::GeometryCoordinate::new(pos.x as i16, pos.y as i16)
 }
 
 /// `screen`, points from the top left of a view of `size`, in pixels from
@@ -70,43 +45,6 @@ fn viewport_geometry(
 ) -> mln_style::feature::GeometryCoordinates {
     let height = f64::from(size.height);
     screen.iter().map(|p| mln_style::feature::GeometryCoordinate::new(p.x as i16, (height - p.y) as i16)).collect()
-}
-
-/// The height of `ground` under `p`, in tile units of its tile, in meters;
-/// 0 without ground.
-fn ground_height(ground: Option<TileGround<'_>>, p: mln_style::feature::GeometryCoordinate) -> f64 {
-    ground.map_or(0.0, |ground| f64::from(ground.height(Vec2::new(f32::from(p.x), f32::from(p.y)))))
-}
-
-/// Where the lines of sight through `screen`, points from the top left of
-/// `view`, meet the plane `elevation` meters up, in tile units of the tile
-/// `projector` projects.
-fn plane_geometry(
-    screen: &[mln_engine::geo::ScreenCoordinate],
-    elevation: f64,
-    view: &mln_engine::camera::View,
-    projector: &TileProjector<'_>,
-) -> mln_style::feature::GeometryCoordinates {
-    let height = f64::from(view.size().height);
-    screen
-        .iter()
-        .filter_map(|p| {
-            let up = mln_engine::geo::ScreenCoordinate::new(p.x, height - p.y);
-            let world = if view.world().wraps() {
-                let location = view.screen_coordinate_to_lat_lng_at(&up, elevation, WrapMode::Unwrapped).ok()?;
-                TileCoordinate::from_lat_lng(0.0, &location).p
-            } else {
-                // A registered projection's tiles are cut in its own world
-                // square, where the line of sight meets the plane.
-                let world = view.screen_coordinate_to_world_at(&up, elevation);
-                if !world.x.is_finite() || !world.y.is_finite() {
-                    return None;
-                }
-                world
-            };
-            Some(TileCoordinate::to_geometry_coordinate(projector.tile_id(), &world))
-        })
-        .collect()
 }
 
 pub(crate) struct RenderCircleLayer;
@@ -122,27 +60,23 @@ impl RenderCircleLayer {
         binders: &CircleBinders,
         frame: &LayerFrame<'_>,
     ) -> (CircleDrawableUBO, ProjectionUBO) {
-        const IN_VIEWPORT_PIXEL_UNITS: bool = false;
-        const NEAR_CLIPPED: bool = false;
         let evaluated = &layer.paint;
         let zoom = frame.view.zoom() as f32;
         let tile_id = tile_id.to_unwrapped();
-        let projection = projection_data(
+        let projection = tile_projection(
             &tile_id,
             frame,
-            *evaluated.circle_translate.uniform(),
-            *evaluated.circle_translate_anchor.uniform(),
-            NEAR_CLIPPED,
-            IN_VIEWPORT_PIXEL_UNITS,
-            None,
-            false,
+            TileTransform {
+                translate: *evaluated.circle_translate.uniform(),
+                anchor: *evaluated.circle_translate_anchor.uniform(),
+                ..TileTransform::NONE
+            },
         );
 
         let pitch_with_map = *evaluated.circle_pitch_alignment.uniform() == AlignmentType::Map;
         let pixels_to_tile_units = tile_id.pixels_to_tile_units(1.0, zoom);
-        let latitude_scale = frame.view.projection().circle_radius_correction(frame.view);
         let draw_ubo = CircleDrawableUBO {
-            matrix: cast_matrix(&projection.fallback_matrix),
+            matrix: projection.fallback_matrix.as_mat4().to_cols_array(),
             extrude_scale: if pitch_with_map {
                 [pixels_to_tile_units, pixels_to_tile_units]
             } else {
@@ -155,11 +89,11 @@ impl RenderCircleLayer {
             stroke_color_t: binders.circle_stroke_color.interpolation_factor(zoom),
             stroke_width_t: binders.circle_stroke_width.interpolation_factor(zoom),
             stroke_opacity_t: binders.circle_stroke_opacity.interpolation_factor(zoom),
-            globe_extrude_scale: globe_extrude_scale(&tile_id, zoom, latitude_scale),
+            globe_extrude_scale: globe_extrude_scale(frame.view, &tile_id),
             pad2: 0.0,
             pad3: 0.0,
         };
-        (draw_ubo, to_projection_ubo(&projection))
+        (draw_ubo, projection.ubo())
     }
 
     /// The block of the layer's values that its draws share.
@@ -226,37 +160,24 @@ impl Layer for RenderCircleLayer {
         }
         let (vertices, indexes) =
             (bucket_vertices(geometry, &bucket.vertices)?, bucket_indexes(geometry, &bucket.triangles)?);
-        let context = &mut *cx.res.context;
-        let paint =
-            paint_vertices(context, geometry, &binders.interleaved_vertex_buffer, binders.depends_on_feature_state());
-        let mut uniforms = Uniforms::default();
-        let mut attrs = VertexAttributeArray::new();
-        binders.bind(&cx.values.evaluated.paint, paint.as_ref(), &mut attrs, &mut uniforms);
-        attrs.set_shared(
-            "pos",
-            SharedAttribute::new(
-                vertices,
-                AttributeDataType::Short2,
-                offset_of!(CircleLayoutVertex, a1) as u32,
-                size_of::<CircleLayoutVertex>() as u32,
-            ),
-        );
+        let res = &mut cx.res;
+        let buffer = &binders.interleaved_vertex_buffer;
+        let paint = paint_vertices(res, geometry, buffer, binders.depends_on_feature_state());
+        let paint = binders.paint(&cx.values.evaluated.paint, paint.as_ref());
         let vertex_count = if bucket.segments.is_empty() { 0 } else { bucket.vertices.len() };
-        let shader = context.shader_key(&programs::CIRCLE, uniforms, cx.base.projection_variant);
-        let mesh = cx.res.mesh(
+        let shader = res.shader_key(&programs::CIRCLE, paint.uniforms, cx.base.projection_variant);
+        let mesh = res.mesh(MeshDesc {
             shader,
-            ColorMode::alpha_blended(),
-            CullFaceMode::disabled(),
-            DrawGeometry {
-                vertices: attrs,
-                vertex_count,
-                mode: DrawMode::Triangles(),
-                indexes: indexes.into(),
-                segments: bucket.segments.iter().map(SegmentBase::copy).collect(),
-                instances: None,
-            },
-            Textures::default(),
-        );
+            color_mode: ColorMode::alpha_blended(),
+            cull_face_mode: CullFaceMode::disabled(),
+            mode: DrawMode::Triangles(),
+            vertices: [VertexBinding::of::<CircleLayoutVertex>(&vertices)].into_iter().chain(paint.vertices).collect(),
+            vertex_count,
+            instances: None,
+            indexes,
+            ranges: bucket.segments.iter().map(SegmentBase::range).collect(),
+            textures: Textures::default(),
+        });
         Some(StandingDraw::new(mesh))
     }
 
@@ -291,15 +212,15 @@ impl Layer for RenderCircleLayer {
             let Some(draw) = entry.value.as_mut() else {
                 continue;
             };
-            let context = &mut *cx.res.context;
-            refresh_paint_attributes(&draw.mesh, context, changes, |context, attrs| {
+            let res = &mut cx.res;
+            refresh_paint_attributes(&draw.mesh, res, changes, |res| {
                 let geometry = render_data.geometry();
                 let buffer = &binders.interleaved_vertex_buffer;
-                let paint = paint_vertices(context, geometry, buffer, binders.depends_on_feature_state());
-                binders.bind(evaluated, paint.as_ref(), attrs, &mut Uniforms::default());
+                let paint = paint_vertices(res, geometry, buffer, binders.depends_on_feature_state());
+                binders.paint(evaluated, paint.as_ref()).vertices
             });
-            draw.stand(context, ground, tile_id.to_unwrapped(), "ground_height", &bucket.centers);
-            draw.mesh.set_texture(context, GROUND_DEPTH_SLOT, ground.and_then(FrameGround::depth));
+            draw.stand(res, ground, tile_id.to_unwrapped(), "ground_height", &bucket.centers);
+            draw.mesh.set_texture(res, GROUND_DEPTH_SLOT, ground.and_then(FrameGround::depth));
             let (draw_ubo, projection) = Self::uniforms(layer, &tile_id, binders, cx.frame);
             // The draws keep the order they're pushed in, the tiles'.
             out.main().push_at(&draw.mesh, tile_id, &projection, Draw::DEFAULT, draw_ubo);
@@ -320,11 +241,13 @@ impl Layer for RenderCircleLayer {
             *region;
         let zoom = view.zoom() as f32;
         let evaluated = &values.evaluated.paint;
+        let translate = *evaluated.circle_translate.uniform();
+        let anchor = *evaluated.circle_translate_anchor.uniform();
         // Translate query geometry
         let translated = mln_engine::query::translate_query_geometry(
             query_geometry,
-            *evaluated.circle_translate.uniform(),
-            *evaluated.circle_translate_anchor.uniform(),
+            translate,
+            anchor,
             view.angle() as f32,
             pixels_to_tile_units,
         );
@@ -363,7 +286,9 @@ impl Layer for RenderCircleLayer {
             projected = if ground.is_some() {
                 viewport_geometry(screen, view.size())
             } else {
-                project_query_geometry(translated_query_geometry, projector, view.size())
+                let tile_point =
+                    |p: &mln_style::feature::GeometryCoordinate| Point::new(f64::from(p.x), f64::from(p.y));
+                translated_query_geometry.iter().map(|p| project_point(region, tile_point(p), 0.0)).collect()
             };
             &projected
         };
@@ -372,33 +297,22 @@ impl Layer for RenderCircleLayer {
         // The shader hides a circle whose center the horizon covers where it
         // draws it: translated, and through the projection as blended. The
         // query finds none there either.
-        let drawn_translation = RenderTile::tile_unit_translation(
-            projector.tile_id(),
-            *evaluated.circle_translate.uniform(),
-            *evaluated.circle_translate_anchor.uniform(),
-            view,
-        );
+        let drawn_translation = RenderTile::tile_unit_translation(projector.tile_id(), translate, anchor, view);
+        let pitch_scale = *evaluated.circle_pitch_scale.uniform();
+        let pitch_alignment = *evaluated.circle_pitch_alignment.uniform();
         for ring in geometry.iter() {
             for point in ring {
-                let elevation = ground_height(ground, *point);
+                let elevation = region.ground_height(*point);
                 let drawn = Point::new(
                     f64::from(f32::from(point.x) + drawn_translation[0]),
                     f64::from(f32::from(point.y) + drawn_translation[1]),
                 );
-                if view.is_globe() && projector.project_as_drawn(&drawn, elevation).occluded {
+                if !region.shows(drawn, elevation) {
                     continue;
                 }
                 let plane;
                 let transformed_query_geometry = if align_with_map && ground.is_some() {
-                    let at_elevation = plane_geometry(screen, elevation, view, projector);
-                    plane = mln_engine::query::translate_query_geometry(
-                        &at_elevation,
-                        *evaluated.circle_translate.uniform(),
-                        *evaluated.circle_translate_anchor.uniform(),
-                        view.angle() as f32,
-                        pixels_to_tile_units,
-                    )
-                    .unwrap_or(at_elevation);
+                    plane = region.plane_geometry(elevation, translate, anchor);
                     &plane
                 } else {
                     viewport_query_geometry
@@ -406,25 +320,19 @@ impl Layer for RenderCircleLayer {
                 let transformed_point = if align_with_map {
                     *point
                 } else if ground.is_some() {
-                    project_point(drawn, elevation, projector, view.size())
+                    project_point(region, drawn, elevation)
                 } else {
-                    project_point(Point::new(f64::from(point.x), f64::from(point.y)), 0.0, projector, view.size())
+                    project_point(region, Point::new(f64::from(point.x), f64::from(point.y)), 0.0)
                 };
-
-                let projected = projector.project(&Point::new(f64::from(point.x), f64::from(point.y)), elevation);
-                let mut adjusted_size = transformed_size;
-                let w = projected.signed_distance_from_camera;
-                let pitch_scale = &evaluated.circle_pitch_scale;
-                let pitch_alignment = &evaluated.circle_pitch_alignment;
-                if *pitch_scale.uniform() == CirclePitchScaleType::Viewport
-                    && *pitch_alignment.uniform() == AlignmentType::Map
-                {
-                    adjusted_size *= (w / view.camera_to_center_distance()) as f32;
-                } else if *pitch_scale.uniform() == CirclePitchScaleType::Map
-                    && *pitch_alignment.uniform() == AlignmentType::Viewport
-                {
-                    adjusted_size *= (view.camera_to_center_distance() / w) as f32;
-                }
+                // On the globe, a circle aligned with the map draws the same
+                // size everywhere, which spans more tile units away from the
+                // equator.
+                let size = if align_with_map {
+                    transformed_size * projector.map_aligned_scale_at(&drawn) as f32
+                } else {
+                    transformed_size
+                };
+                let adjusted_size = region.pitch_scaled_size(size, *point, elevation, pitch_scale, pitch_alignment);
 
                 if mln_engine::geo::intersection_tests::polygon_intersects_buffered_point(
                     transformed_query_geometry,

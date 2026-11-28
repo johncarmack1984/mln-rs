@@ -1,9 +1,11 @@
+use geometry::Point;
 use glam::Vec2;
 use mln_engine::draw::ground::FrameGround;
+use mln_engine::draw::projection::{TileTransform, tile_projection};
 use mln_engine::draw::{
-    Context, Draw, DrawGeometry, DrawIndexes, Draws, Mesh, RenderStaticData, Textures, Uniforms, projection_data,
-    raw_vertices, to_projection_ubo,
+    Draw, DrawRange, Draws, Mesh, MeshDesc, Resources, Textures, Uniforms, VertexAttribute, VertexBinding,
 };
+use mln_engine::geo::intersection_tests::polygons_intersect;
 use mln_engine::layer::{
     EvaluateCx, Evaluation, FrameQuery, FrameTile, Layer, LayerValues, NoTiles, OnTerrain, PrepareCx,
 };
@@ -14,7 +16,7 @@ use mln_gfx::{AttributeDataType, ColorMode, CullFaceMode, DrawMode};
 use mln_style::types::TranslateAnchorType;
 
 use crate::LocationPuck;
-use crate::anchor::{anchors, ground_visibility, to_screen};
+use crate::anchor::{anchors, to_screen};
 use crate::parts::{Ground, parts};
 use crate::program::PUCK;
 
@@ -31,23 +33,27 @@ pub(crate) struct LocationPuckLayer {
 
 impl LocationPuckLayer {
     /// The quad of the unit square, in the projection `variant`.
-    fn quad(context: &mut Context, variant: ProjectionVariant) -> Mesh {
+    fn quad(res: &mut Resources<'_>, variant: ProjectionVariant) -> Mesh {
+        const POSITION: &[VertexAttribute] =
+            &[VertexAttribute { name: "pos", format: AttributeDataType::Short2, offset: 0 }];
         let corners: [[i16; 2]; 4] = [[-1, -1], [1, -1], [-1, 1], [1, 1]];
-        let shader = context.shader_key(&PUCK, Uniforms::default(), variant);
-        let geometry = DrawGeometry {
-            vertices: raw_vertices(
-                "pos",
-                bytemuck::cast_slice(&corners).to_vec(),
-                corners.len(),
-                AttributeDataType::Short2,
-            ),
-            vertex_count: corners.len(),
+        let shader = res.shader_key(&PUCK, Uniforms::default(), variant);
+        let vertices = res.vertices(&corners);
+        // The quad's two triangles: top left, top right, bottom left, bottom
+        // right.
+        let indexes = res.indexes(&[0, 1, 2, 1, 2, 3]);
+        res.mesh(MeshDesc {
+            shader,
+            color_mode: ColorMode::alpha_blended(),
+            cull_face_mode: CullFaceMode::disabled(),
             mode: DrawMode::Triangles(),
-            indexes: DrawIndexes::new(RenderStaticData::quad_triangle_indices()),
-            segments: RenderStaticData::tile_triangle_segments(),
+            vertices: vec![VertexBinding::new(&vertices, size_of::<[i16; 2]>() as u32, POSITION)],
+            vertex_count: corners.len(),
             instances: None,
-        };
-        Mesh::new(context, shader, ColorMode::alpha_blended(), CullFaceMode::disabled(), geometry, Textures::default())
+            indexes,
+            ranges: vec![DrawRange::indexes(6)],
+            textures: Textures::default(),
+        })
     }
 }
 
@@ -71,16 +77,16 @@ impl Layer for LocationPuckLayer {
     fn prepare(&mut self, cx: &mut PrepareCx<'_, '_, Self>, _tiles: &[FrameTile<'_, Self>], out: &mut Draws) {
         let paint = &cx.values.evaluated.paint;
         let frame = cx.frame;
-        let context = &mut *cx.res.context;
+        let res = &mut cx.res;
         let variant = cx.base.projection_variant;
         let quad = match &mut self.quad {
             Some((made_for, quad)) if *made_for == variant => quad,
-            quad => &mut quad.insert((variant, Self::quad(context, variant))).1,
+            quad => &mut quad.insert((variant, Self::quad(res, variant))).1,
         };
         // Over terrain, the parts stand on the frame's ground and hide
         // behind it.
         let ground = frame.ground.as_deref();
-        quad.set_texture(context, GROUND_DEPTH_SLOT, ground.and_then(FrameGround::depth));
+        quad.set_texture(res, GROUND_DEPTH_SLOT, ground.and_then(FrameGround::depth));
         let height = |tile, [x, y]: [f64; 2]| {
             ground.map_or(0.0, |ground| f64::from(ground.tile(tile).height(Vec2::new(x as f32, y as f32))))
         };
@@ -88,16 +94,12 @@ impl Layer for LocationPuckLayer {
         let main = out.main();
         for anchor in anchors(frame.view, *paint.puck_position.uniform(), height) {
             let tile = OverscaledTileID::new(anchor.tile.canonical.z, anchor.tile.wrap, anchor.tile.canonical);
-            let projection = to_projection_ubo(&projection_data(
+            let projection = tile_projection(
                 &anchor.tile,
                 frame,
-                [0.0, 0.0],
-                TranslateAnchorType::Map,
-                false,
-                false,
-                None,
-                false,
-            ));
+                TileTransform { anchor: TranslateAnchorType::Map, ..TileTransform::NONE },
+            )
+            .ubo();
             let at = Ground::new(paint, frame.view, &anchor);
             for (order, part) in parts(paint).enumerate() {
                 let draw = Draw { order: order as i64, ..Draw::DEFAULT };
@@ -120,7 +122,10 @@ impl Layer for LocationPuckLayer {
         };
         let hit = anchors(view, position, height).iter().any(|anchor| {
             let ground = Ground::new(paint, view, anchor);
-            let shows = || query.ground(anchor.tile).is_none() || ground_visibility(view, anchor, height) >= 0.5;
+            let shows = || {
+                let at = Point::new(anchor.point[0], anchor.point[1]);
+                query.ground(anchor.tile).is_none_or(|ground| ground.visibility(view, at, anchor.height) >= 0.5)
+            };
             let meets = parts(paint).filter(|part| part.hit).any(|part| {
                 let [center, x, y] = ground.square(&part);
                 let outline: Vec<[f64; 2]> = part
@@ -169,32 +174,4 @@ fn visible_outline(ring: &[[f64; 2]], screen: impl Fn([f64; 2]) -> Option<Vec2>)
         outline.push(last);
     }
     outline
-}
-
-/// Whether the polygon or point `a` and the polygon `b` meet: one has a
-/// corner inside the other, or their edges cross.
-fn polygons_intersect(a: &[Vec2], b: &[Vec2]) -> bool {
-    a.iter().any(|&p| contains(b, p))
-        || b.iter().any(|&p| contains(a, p))
-        || edges(a).any(|(a0, a1)| edges(b).any(|(b0, b1)| segments_cross(a0, a1, b0, b1)))
-}
-
-/// The edges of the ring `ring`, closed.
-fn edges(ring: &[Vec2]) -> impl Iterator<Item = (Vec2, Vec2)> + '_ {
-    ring.iter().zip(ring.iter().cycle().skip(1)).map(|(&a, &b)| (a, b))
-}
-
-/// Whether `p` is inside the ring `ring`, by the crossings of a ray from it.
-fn contains(ring: &[Vec2], p: Vec2) -> bool {
-    edges(ring)
-        .filter(|(a, b)| (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x)
-        .count()
-        % 2
-        == 1
-}
-
-/// Whether the segments `a0`-`a1` and `b0`-`b1` cross.
-fn segments_cross(a0: Vec2, a1: Vec2, b0: Vec2, b1: Vec2) -> bool {
-    let turn = |a: Vec2, b: Vec2, c: Vec2| (b - a).perp_dot(c - a) > 0.0;
-    turn(a0, b0, b1) != turn(a1, b0, b1) && turn(a0, a1, b0) != turn(a0, a1, b1)
 }

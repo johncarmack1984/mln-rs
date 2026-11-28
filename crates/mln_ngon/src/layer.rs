@@ -2,14 +2,13 @@ use std::f32::consts::PI;
 
 use geometry::Point;
 use glam::Vec2;
-use mln_engine::camera::{TileCoordinate, TileProjector, View};
-use mln_engine::draw::ground::{FrameGround, StandingDraw, TileGround};
+use mln_engine::draw::ground::{FrameGround, StandingDraw};
+use mln_engine::draw::projection::{TileTransform, globe_extrude_scale, tile_projection};
 use mln_engine::draw::{
-    Draw, DrawGeometry, Draws, LayerFrame, RenderPass, RenderTile, SegmentBase, SharedAttribute, Textures, Uniforms,
-    VertexAttributeArray, cast_matrix, globe_extrude_scale, projection_data, refresh_paint_attributes,
-    to_projection_ubo,
+    Draw, Draws, LayerFrame, MeshDesc, RenderPass, RenderTile, Textures, VertexAttribute, VertexBinding,
+    refresh_paint_attributes,
 };
-use mln_engine::geo::ScreenCoordinate;
+use mln_engine::geo::intersection_tests::polygons_intersect;
 use mln_engine::layer::binders::PaintBinders as _;
 use mln_engine::layer::{
     EvaluateCx, EvaluatedLayer, Evaluation, Features, FrameTile, Layer, LayerValues, OnTerrain, PrepareCx, QueryRegion,
@@ -22,7 +21,6 @@ use mln_gfx::{AttributeDataType, ColorMode, CullFaceMode, DrawMode};
 use mln_style::color::Color;
 use mln_style::expression::EvaluationContext;
 use mln_style::feature::{FeatureState, GeometryCollection, GeometryCoordinate, GeometryTileFeature};
-use mln_style::geo::WrapMode;
 use mln_style::types::{AlignmentType, CirclePitchScaleType};
 
 use crate::Ngon;
@@ -34,6 +32,10 @@ const GROUND_DEPTH_SLOT: usize = NGON.texture_slot("ground_depth");
 
 /// The pass the layer's draws draw in.
 const RENDER_PASS: RenderPass = RenderPass::Translucent;
+
+/// The attribute of the vertices of the polygons' quads, `[i16; 2]` each:
+/// each corner is its point doubled, with the corner in the low bits.
+const POSITION: &[VertexAttribute] = &[VertexAttribute { name: "pos", format: AttributeDataType::Short2, offset: 0 }];
 
 /// An `org.maplibre.ngon` layer: a draw per tile of its bucket's quads,
 /// which stand on the ground over terrain.
@@ -51,21 +53,19 @@ impl NgonLayer {
         let paint = &layer.paint;
         let zoom = frame.view.zoom() as f32;
         let tile_id = tile_id.to_unwrapped();
-        let projection = projection_data(
+        let projection = tile_projection(
             &tile_id,
             frame,
-            *paint.ngon_translate.uniform(),
-            *paint.ngon_translate_anchor.uniform(),
-            false,
-            false,
-            None,
-            false,
+            TileTransform {
+                translate: *paint.ngon_translate.uniform(),
+                anchor: *paint.ngon_translate_anchor.uniform(),
+                ..TileTransform::NONE
+            },
         );
         let pitch_with_map = *paint.ngon_pitch_alignment.uniform() == AlignmentType::Map;
         let pixels_to_tile_units = tile_id.pixels_to_tile_units(1.0, zoom);
-        let latitude_scale = frame.view.projection().circle_radius_correction(frame.view);
         let draw = NgonDrawableUBO {
-            matrix: cast_matrix(&projection.fallback_matrix),
+            matrix: projection.fallback_matrix.as_mat4().to_cols_array(),
             extrude_scale: if pitch_with_map { [pixels_to_tile_units; 2] } else { frame.pixels_to_gl_units },
             radius_t: binders.ngon_radius.interpolation_factor(zoom),
             corners_t: binders.ngon_corners.interpolation_factor(zoom),
@@ -76,9 +76,9 @@ impl NgonLayer {
             stroke_width_t: binders.ngon_stroke_width.interpolation_factor(zoom),
             stroke_color_t: binders.ngon_stroke_color.interpolation_factor(zoom),
             stroke_opacity_t: binders.ngon_stroke_opacity.interpolation_factor(zoom),
-            globe_extrude_scale: globe_extrude_scale(&tile_id, zoom, latitude_scale),
+            globe_extrude_scale: globe_extrude_scale(frame.view, &tile_id),
         };
-        (draw, to_projection_ubo(&projection))
+        (draw, projection.ubo())
     }
 
     /// The block of the layer's values that its draws share.
@@ -139,34 +139,29 @@ impl Layer for NgonLayer {
         let bucket = render_data.bucket;
         let binders = bucket.binders.get(&cx.base.style.base().id)?;
         let geometry = render_data.geometry();
-        if bucket.vertices.is_empty() || bucket.segments.is_empty() {
+        if bucket.vertices.is_empty() || bucket.triangles.is_empty() {
             return None;
         }
         let (vertices, indexes) =
             (bucket_vertices(geometry, &bucket.vertices)?, bucket_indexes(geometry, &bucket.triangles)?);
-        let context = &mut *cx.res.context;
-        let paint =
-            paint_vertices(context, geometry, &binders.interleaved_vertex_buffer, binders.depends_on_feature_state());
-        let mut uniforms = Uniforms::default();
-        let mut attrs = VertexAttributeArray::new();
-        binders.bind(&cx.values.evaluated.paint, paint.as_ref(), &mut attrs, &mut uniforms);
-        let stride = size_of::<[i16; 2]>() as u32;
-        attrs.set_shared("pos", SharedAttribute::new(vertices, AttributeDataType::Short2, 0, stride));
-        let shader = context.shader_key(&NGON, uniforms, cx.base.projection_variant);
-        let mesh = cx.res.mesh(
+        let res = &mut cx.res;
+        let buffer = &binders.interleaved_vertex_buffer;
+        let paint = paint_vertices(res, geometry, buffer, binders.depends_on_feature_state());
+        let paint = binders.paint(&cx.values.evaluated.paint, paint.as_ref());
+        let position = VertexBinding::new(&vertices, size_of::<[i16; 2]>() as u32, POSITION);
+        let shader = res.shader_key(&NGON, paint.uniforms, cx.base.projection_variant);
+        let mesh = res.mesh(MeshDesc {
             shader,
-            ColorMode::alpha_blended(),
-            CullFaceMode::disabled(),
-            DrawGeometry {
-                vertices: attrs,
-                vertex_count: bucket.vertices.len(),
-                mode: DrawMode::Triangles(),
-                indexes: indexes.into(),
-                segments: bucket.segments.iter().map(SegmentBase::copy).collect(),
-                instances: None,
-            },
-            Textures::default(),
-        );
+            color_mode: ColorMode::alpha_blended(),
+            cull_face_mode: CullFaceMode::disabled(),
+            mode: DrawMode::Triangles(),
+            vertices: [position].into_iter().chain(paint.vertices).collect(),
+            vertex_count: bucket.vertices.len(),
+            instances: None,
+            indexes,
+            ranges: bucket.ranges(),
+            textures: Textures::default(),
+        });
         Some(StandingDraw::new(mesh))
     }
 
@@ -201,15 +196,15 @@ impl Layer for NgonLayer {
             let Some(draw) = entry.value.as_mut() else {
                 continue;
             };
-            let context = &mut *cx.res.context;
-            refresh_paint_attributes(&draw.mesh, context, changes, |context, attrs| {
+            let res = &mut cx.res;
+            refresh_paint_attributes(&draw.mesh, res, changes, |res| {
                 let geometry = render_data.geometry();
                 let buffer = &binders.interleaved_vertex_buffer;
-                let vertices = paint_vertices(context, geometry, buffer, binders.depends_on_feature_state());
-                binders.bind(paint, vertices.as_ref(), attrs, &mut Uniforms::default());
+                let vertices = paint_vertices(res, geometry, buffer, binders.depends_on_feature_state());
+                binders.paint(paint, vertices.as_ref()).vertices
             });
-            draw.stand(context, ground, tile_id.to_unwrapped(), "ground_height", &bucket.centers);
-            draw.mesh.set_texture(context, GROUND_DEPTH_SLOT, ground.and_then(FrameGround::depth));
+            draw.stand(res, ground, tile_id.to_unwrapped(), "ground_height", &bucket.centers);
+            draw.mesh.set_texture(res, GROUND_DEPTH_SLOT, ground.and_then(FrameGround::depth));
             let (draw_ubo, projection) = Self::uniforms(layer, &tile_id, binders, cx.frame);
             // The draws keep the order they're pushed in, the tiles'.
             out.main().push_at(&draw.mesh, tile_id, &projection, Draw::DEFAULT, draw_ubo);
@@ -259,7 +254,7 @@ impl Layer for NgonLayer {
             let height = f64::from(view.size().height);
             screen.iter().map(|p| Vec2::new(p.x as f32, (height - p.y) as f32)).collect()
         } else {
-            translated.iter().map(|p| project(projector, view, tile_point(*p), 0.0)).collect()
+            translated.iter().map(|p| region.viewport_point(f64_point(tile_point(*p)), 0.0)).collect()
         };
         let size = shape.outer_radius() * if align_with_map { pixels_to_tile_units } else { 1.0 };
 
@@ -267,18 +262,17 @@ impl Layer for NgonLayer {
         // it draws it: translated, and through the projection as blended.
         let drawn_translation = RenderTile::tile_unit_translation(projector.tile_id(), translate, anchor, view);
         let scale = *paint.ngon_pitch_scale.uniform();
+        // Anything but `map` draws aligned with the viewport.
+        let alignment = if align_with_map { AlignmentType::Map } else { AlignmentType::Viewport };
         for &point in geometry.iter().flatten() {
-            let elevation = ground_height(ground, point);
+            let elevation = region.ground_height(point);
             let drawn = tile_point(point) + Vec2::from(drawn_translation);
-            if view.is_globe() && projector.project_as_drawn(&f64_point(drawn), elevation).occluded {
+            if !region.shows(f64_point(drawn), elevation) {
                 continue;
             }
             let plane: Vec<Vec2>;
             let query = if align_with_map && ground.is_some() {
-                let at_elevation = plane_geometry(screen, elevation, view, projector);
-                let translated =
-                    translate_query_geometry(&at_elevation, translate, anchor, bearing, pixels_to_tile_units);
-                plane = translated.as_ref().unwrap_or(&at_elevation).iter().map(|p| tile_point(*p)).collect();
+                plane = region.plane_geometry(elevation, translate, anchor).into_iter().map(tile_point).collect();
                 &plane
             } else {
                 &viewport_query
@@ -286,17 +280,16 @@ impl Layer for NgonLayer {
             let center = if align_with_map {
                 tile_point(point)
             } else if ground.is_some() {
-                project(projector, view, drawn, elevation)
+                region.viewport_point(f64_point(drawn), elevation)
             } else {
-                project(projector, view, tile_point(point), 0.0)
+                region.viewport_point(f64_point(tile_point(point)), 0.0)
             };
-            let distance = projector.project(&f64_point(tile_point(point)), elevation).signed_distance_from_camera;
-            let camera_distance = view.camera_to_center_distance();
-            let size = match (scale, align_with_map) {
-                (CirclePitchScaleType::Viewport, true) => size * (distance / camera_distance) as f32,
-                (CirclePitchScaleType::Map, false) => size * (camera_distance / distance) as f32,
-                _ => size,
-            };
+            // On the globe, a polygon aligned with the map draws the same
+            // size everywhere, which spans more tile units away from the
+            // equator.
+            let size =
+                if align_with_map { size * projector.map_aligned_scale_at(&f64_point(drawn)) as f32 } else { size };
+            let size = region.pitch_scaled_size(size, point, elevation, scale, alignment);
             if polygons_intersect(query, &shape.outline(center, size, !align_with_map)) {
                 return true;
             }
@@ -312,41 +305,6 @@ fn tile_point(p: GeometryCoordinate) -> Vec2 {
 
 fn f64_point(p: Vec2) -> Point<f64> {
     Point::new(f64::from(p.x), f64::from(p.y))
-}
-
-/// Where `p`, in tile units of the tile `projector` projects, `elevation`
-/// meters up, shows in `view`, in pixels from its bottom left.
-fn project(projector: &TileProjector<'_>, view: &View, p: Vec2, elevation: f64) -> Vec2 {
-    let clip = projector.project(&f64_point(p), elevation).point;
-    let size = view.size();
-    Vec2::new((clip.x as f32 + 1.0) * size.width as f32 * 0.5, (clip.y as f32 + 1.0) * size.height as f32 * 0.5)
-}
-
-/// The height of `ground` under `p`, in tile units of its tile, in meters;
-/// 0 without ground.
-fn ground_height(ground: Option<TileGround<'_>>, p: GeometryCoordinate) -> f64 {
-    ground.map_or(0.0, |ground| f64::from(ground.height(tile_point(p))))
-}
-
-/// Where the lines of sight through `screen`, points from the top left of
-/// `view`, meet the plane `elevation` meters up, in tile units of the tile
-/// `projector` projects.
-fn plane_geometry(
-    screen: &[ScreenCoordinate],
-    elevation: f64,
-    view: &View,
-    projector: &TileProjector<'_>,
-) -> Vec<GeometryCoordinate> {
-    let height = f64::from(view.size().height);
-    screen
-        .iter()
-        .filter_map(|p| {
-            let up = ScreenCoordinate::new(p.x, height - p.y);
-            let location = view.screen_coordinate_to_lat_lng_at(&up, elevation, WrapMode::Unwrapped).ok()?;
-            let world = TileCoordinate::from_lat_lng(0.0, &location).p;
-            Some(TileCoordinate::to_geometry_coordinate(projector.tile_id(), &world))
-        })
-        .collect()
 }
 
 /// The corners of a polygon whose `ngon-corners` is `value`.
@@ -383,34 +341,6 @@ impl Shape {
             })
             .collect()
     }
-}
-
-/// Whether the polygon or point `a` and the polygon `b` meet: one has a
-/// corner inside the other, or their edges cross.
-fn polygons_intersect(a: &[Vec2], b: &[Vec2]) -> bool {
-    a.iter().any(|&p| contains(b, p))
-        || b.iter().any(|&p| contains(a, p))
-        || edges(a).any(|(a0, a1)| edges(b).any(|(b0, b1)| segments_cross(a0, a1, b0, b1)))
-}
-
-/// The edges of the ring `ring`, closed.
-fn edges(ring: &[Vec2]) -> impl Iterator<Item = (Vec2, Vec2)> + '_ {
-    ring.iter().zip(ring.iter().cycle().skip(1)).map(|(&a, &b)| (a, b))
-}
-
-/// Whether `p` is inside the ring `ring`, by the crossings of a ray from it.
-fn contains(ring: &[Vec2], p: Vec2) -> bool {
-    edges(ring)
-        .filter(|(a, b)| (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x)
-        .count()
-        % 2
-        == 1
-}
-
-/// Whether the segments `a0`-`a1` and `b0`-`b1` cross.
-fn segments_cross(a0: Vec2, a1: Vec2, b0: Vec2, b1: Vec2) -> bool {
-    let turn = |a: Vec2, b: Vec2, c: Vec2| (b - a).perp_dot(c - a) > 0.0;
-    turn(a0, b0, b1) != turn(a1, b0, b1) && turn(a0, a1, b0) != turn(a0, a1, b1)
 }
 
 #[cfg(test)]
