@@ -313,9 +313,9 @@ fn a_north_polar_projection_stops_its_latitude_range_short_of_the_south_pole() {
     // The opposite pole projects to infinity: the range ends where the
     // meridian stretches ten times as much as at the north pole.
     let world = mapping(crs::north_polar_stereographic("test:polar"));
-    assert_eq!([-53.0, 90.0], crs_mapping(&world).latitude_range());
+    assert_eq!([-53.0, 90.0], world.latitude_range());
     let world = mapping(crs::polar_stereographic("test:polar"));
-    assert_eq!([-53.0, 90.0], crs_mapping(&world).latitude_range());
+    assert_eq!([-53.0, 90.0], world.latitude_range());
 }
 
 // GL JS: latitudeRange runs from the near pole to where the meridian
@@ -341,13 +341,13 @@ fn a_south_polar_projection_stops_its_latitude_range_short_of_the_north_pole() {
         [-4_194_304.0, 4_194_304.0],
         8_388_608.0,
     ));
-    assert_eq!([-90.0, 53.0], crs_mapping(&world).latitude_range());
+    assert_eq!([-90.0, 53.0], world.latitude_range());
 }
 
 // gtest: CRSWorldCoordinateHelper.LatitudeRangeOfTheIdentity
 #[test]
 fn the_identity_keeps_every_latitude() {
-    assert_eq!([-90.0, 90.0], crs_mapping(&identity()).latitude_range());
+    assert_eq!([-90.0, 90.0], identity().latitude_range());
 }
 
 #[test]
@@ -376,18 +376,29 @@ fn a_polar_cap_box_holds_its_parallel_around_the_pole() {
     }
 }
 
+// Mercator goes through the same methods as every mapping, which project
+// and unproject as `Projection`'s formulas do but for rounding.
 #[test]
-fn mercator_projects_with_its_own_formulas() {
+fn mercator_projects_as_web_mercator_does() {
+    use mln_style::geo::WrapMode;
+
+    use crate::geo::projection::Projection;
+
     let world = WorldMapping::Mercator;
     assert!(world.wraps());
     assert_eq!("mercator", world.name());
+    assert_eq!([-LATITUDE_MAX, LATITUDE_MAX], world.latitude_range());
     let lat_lng = ll(40.75, -73.98);
-    assert_eq!(crate::geo::projection::Projection::project(&lat_lng, 3.5), world.project(&lat_lng, 3.5));
+    let (expected, actual) = (Projection::project(&lat_lng, 3.5), world.project(&lat_lng, 3.5));
+    assert_near(expected.x, actual.x, 1e-12);
+    assert_near(expected.y, actual.y, 1e-12);
     let point = Point::new(1000.0, 700.0);
-    assert_eq!(
-        crate::geo::projection::Projection::unproject(&point, 3.5, mln_style::geo::WrapMode::Unwrapped).unwrap(),
-        world.unproject(&point, 3.5, mln_style::geo::WrapMode::Unwrapped).unwrap()
-    );
+    for wrap_mode in [WrapMode::Unwrapped, WrapMode::Wrapped] {
+        let expected = Projection::unproject(&point, 3.5, wrap_mode).unwrap();
+        let actual = world.unproject(&point, 3.5, wrap_mode).unwrap();
+        assert_near(expected.latitude(), actual.latitude(), 1e-12);
+        assert_near(expected.longitude(), actual.longitude(), 1e-12);
+    }
     let extent = world.tile_matrix_set().extent_at_zoom0;
     assert_near(2.0 * std::f64::consts::PI * EARTH_RADIUS_M, extent, 1e-6);
 }

@@ -12,8 +12,7 @@ use crate::camera::constants;
 use crate::camera::mode::{ConstrainMode, ViewportMode};
 use crate::camera::projection_mode::{AxonometricMode, ProjectionMode};
 use crate::camera::transform_state::TransformState;
-use crate::camera::view::{ViewParams, map_offset, zoom_scale};
-use crate::geo::projection::Projection;
+use crate::camera::view::{ViewParams, center_offset, zoom_scale};
 use crate::geo::world::WorldMapping;
 use crate::geo::{EdgeInsets, NorthOrientation};
 
@@ -150,20 +149,11 @@ impl MapView {
         let projection = self.projection.at_zoom(camera.zoom);
         let projection_transition = projection.transition_state();
         let scale = zoom_scale(camera.zoom);
-        let (x, y) = match world {
-            WorldMapping::Mercator => map_offset(&camera.center, scale, projection_transition > 0.0),
-            WorldMapping::Crs(_) => {
-                let center = world.world_from_lat_lng(&camera.center);
-                let world_size = Projection::world_size(scale);
-                let offset = ((0.5 - center.x) * world_size, (0.5 - center.y) * world_size);
-                if !offset.0.is_finite() || !offset.1.is_finite() {
-                    return Err(Error::invalid_argument(format!(
-                        "the projection \"{}\" has no place for the view's center",
-                        world.name()
-                    )));
-                }
-                offset
-            }
+        let Some((x, y)) = center_offset(world, &camera.center, scale, projection_transition > 0.0) else {
+            return Err(Error::invalid_argument(format!(
+                "the projection \"{}\" has no place for the view's center",
+                world.name()
+            )));
         };
         let params = ViewParams {
             size: self.extent.size,

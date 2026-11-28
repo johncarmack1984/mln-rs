@@ -3,12 +3,11 @@
 //! draws.
 
 use mln_style::constants;
-use mln_style::geo::WrapMode;
 use mln_style::hash::{HashMap, HashSet};
 use mln_style::range::Range;
 use mln_style::tile_id::CanonicalTileID;
 
-use crate::camera::{TileCoordinate, View};
+use crate::camera::View;
 use crate::geo::world::WorldMapping;
 use crate::tile::OverscaledTileID;
 use crate::tile::dem::DemCoords;
@@ -278,11 +277,10 @@ impl TerrainCover {
     ) -> Self {
         let tiles: Vec<TerrainTile> =
             cover_tiles(view, dem_tile_size, &ranges).into_iter().map(TerrainTile::new).collect();
-        let center = match view.world() {
-            WorldMapping::Mercator => TileCoordinate::from_lat_lng(0.0, &view.center(WrapMode::Wrapped)).p,
-            WorldMapping::Crs(_) => view.center_world(),
-        };
-        let center = [center.x, center.y];
+        // In the world copy that tile 0/0/0 is, on the square's rows.
+        let center = view.center_world();
+        let x = if view.world().wraps() { center.x.rem_euclid(1.0) } else { center.x };
+        let center = [x, center.y.clamp(0.0, 1.0)];
         let center = tiles.iter().all(|tile| place_in(tile.id.canonical, center).is_none()).then(|| {
             let z = cover_zoom(view, dem_tile_size);
             let tiles = f64::from(1u32 << z);

@@ -202,19 +202,13 @@ impl TerrainElevation {
     }
 
     /// The tile at `location`, and where in it: a drawn one, else the tile
-    /// the cover keeps under the center. A registered projection's world has
-    /// no copies, and no ground outside its square.
+    /// the cover keeps under the center. A world that doesn't wrap has no
+    /// copies, and no ground outside its square.
     fn tile_at_location(&self, location: LatLng) -> Option<(&DrawnTile, [f32; 2])> {
-        let world = match &self.world {
-            WorldMapping::Mercator => TileCoordinate::from_lat_lng(0.0, &location).p,
-            world @ WorldMapping::Crs(_) => {
-                let world = world.world_from_lat_lng(&location);
-                if !(0.0..1.0).contains(&world.x) || !(0.0..=1.0).contains(&world.y) {
-                    return None;
-                }
-                world
-            }
-        };
+        let world = self.world.world_from_lat_lng(&location);
+        if !self.world.wraps() && (!(0.0..1.0).contains(&world.x) || !(0.0..=1.0).contains(&world.y)) {
+            return None;
+        }
         let world = DVec2::new(world.x, world.y.clamp(0.0, 1.0));
         self.drawn_tile_at(world, false).or_else(|| {
             let center = self.tiles.last().filter(|tile| !tile.drawn)?;

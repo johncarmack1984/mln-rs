@@ -1,5 +1,3 @@
-use std::f64::consts::PI;
-
 use constants::TILE_SIZE_D;
 use geometry::Point;
 use glam::{DQuat, DVec3};
@@ -16,20 +14,12 @@ use crate::camera::ground::GroundHit;
 use crate::camera::mode::{ConstrainMode, ViewportMode};
 use crate::camera::vertical_perspective_projection::VerticalPerspectiveProjection;
 use crate::camera::view::{
-    NorthOrientation, View, ViewParams, map_offset, max_mercator_horizon_angle, scale_zoom, zoom_scale,
+    NorthOrientation, View, ViewParams, center_offset, map_offset, max_mercator_horizon_angle, scale_zoom, zoom_scale,
 };
 use crate::geo::constants::M2PI;
 use crate::geo::projection::Projection;
 use crate::geo::world::{WorldBox, WorldMapping};
 use crate::geo::{EdgeInsets, ScreenCoordinate};
-
-fn lat_lng_from_mercator(mercator_coordinate: Point<f64>, wrap_mode: WrapMode) -> Result<LatLng, Error> {
-    LatLng::with_mode(
-        mln_style::math::rad2deg(2.0 * (PI - mercator_coordinate.y * 2.0 * PI).exp().atan() - (PI / 2.0)),
-        mercator_coordinate.x * 360.0 - 180.0,
-        wrap_mode,
-    )
-}
 
 /// The whole world square.
 const WORLD_SQUARE: WorldBox = WorldBox { min: Point::new(0.0, 0.0), max: Point::new(1.0, 1.0) };
@@ -163,27 +153,16 @@ impl TransformState {
             travel = center_distance / new_scale / TILE_SIZE_D;
         }
 
-        let mercator_point = Point::new(position.x + dx * travel, position.y + dy * travel);
-        let world = self.view.world().clone();
-        let center = match &world {
-            WorldMapping::Mercator => lat_lng_from_mercator(mercator_point, WrapMode::Unwrapped),
-            WorldMapping::Crs(_) => world.lat_lng_from_world(&mercator_point),
-        };
-        let Ok(center) = center else {
+        let world_point = Point::new(position.x + dx * travel, position.y + dy * travel);
+        let Ok(center) = self.view.world().lat_lng_from_world(&world_point) else {
             return;
         };
         let zoom = f64::min(zoom, self.limits.max_zoom);
         self.set_lat_lng_zoom(&center, zoom);
 
-        let mercator_z = position.z + dz * travel;
-        let alt_m = match &world {
-            WorldMapping::Mercator => {
-                mercator_z
-                    * Projection::meters_per_pixel_at_latitude(self.view.center(WrapMode::Unwrapped).latitude(), 0.0)
-                    * TILE_SIZE_D
-            }
-            WorldMapping::Crs(_) => mercator_z * world.meters_per_world_unit(&mercator_point),
-        };
+        // The meters of the center's place, where the limits put it.
+        let world_z = position.z + dz * travel;
+        let alt_m = world_z * self.view.world().meters_per_world_unit(&self.view.center_world());
         self.set_center_altitude(alt_m);
         self.set_angle(new_bearing);
         self.set_pitch(new_pitch);
@@ -786,16 +765,13 @@ impl TransformState {
         if !zoom.is_finite() {
             return;
         }
-        if let WorldMapping::Crs(_) = self.view.world() {
+        if !self.view.world().wraps() {
             // `constrain` keeps the center in the world square, or in the
             // bounds there.
             let scale = mln_style::math::clamp_f64(zoom_scale(zoom), self.constrained_min_scale(), self.max_scale());
-            let world = self.view.world().world_from_lat_lng(lat_lng);
-            let world_size = Projection::world_size(scale);
-            let (x, y) = ((0.5 - world.x) * world_size, (0.5 - world.y) * world_size);
-            if !x.is_finite() || !y.is_finite() {
+            let Some((x, y)) = center_offset(self.view.world(), lat_lng, scale, false) else {
                 return;
-            }
+            };
             let (scale, x, y) = self.constrain(scale, x, y);
             self.update(|p| {
                 p.scale = scale;
@@ -965,13 +941,7 @@ impl TransformState {
         let eye = view.eye_position();
         let forward = view.camera_pose().forward();
         // Meters per world unit at zoom 0, across the ground at `hit`.
-        let meters = match mapping {
-            WorldMapping::Mercator => {
-                let latitude = hit.location(mapping, WrapMode::Unwrapped).latitude();
-                Projection::meters_per_pixel_at_latitude(latitude, 0.0) * TILE_SIZE_D
-            }
-            WorldMapping::Crs(_) => mapping.meters_per_world_unit(&Point::new(hit.world.x, hit.world.y)),
-        };
+        let meters = mapping.meters_per_world_unit(&Point::new(hit.world.x, hit.world.y));
         let to_hit = DVec3::new((hit.world.x - eye.x) * meters, (hit.world.y - eye.y) * meters, hit.height - eye.z);
         let distance = to_hit.dot(forward);
         if !(distance.is_finite() && distance > 0.0) {

@@ -3,14 +3,13 @@
 //! point around one shows on the screen.
 
 use geometry::Point;
-use mln_engine::camera::{TileCoordinate, TileProjector, View};
+use mln_engine::camera::{TileProjector, View};
 use mln_engine::geo::ScreenCoordinate;
-use mln_engine::geo::constants::{EARTH_RADIUS_M, M2PI};
 use mln_engine::tile::UnwrappedTileID;
 use mln_engine::tile_store::TileLodMode;
 use mln_engine::tile_store::tile_cover::{TileCoverParameters, tile_cover};
-use mln_style::constants::{EXTENT, LATITUDE_MAX, TILE_SIZE};
-use mln_style::geo::{LatLng, WrapMode};
+use mln_style::constants::{EXTENT, TILE_SIZE};
+use mln_style::geo::LatLng;
 use mln_style::range::Range;
 use mln_style::tile_id::CanonicalTileID;
 
@@ -52,30 +51,29 @@ pub(crate) fn anchors(view: &View, at: LatLng, height: impl Fn(UnwrappedTileID, 
 
     // The world copies' wraps, each with where the position is in it, in
     // worlds from its top left, and the tile units a meter spans there.
+    let world = view.world();
     let mut copies: Vec<(i16, Point<f64>)> = Vec::new();
-    let tile_units_per_meter = if view.world().wraps() {
-        let at =
-            LatLng::saturating(at.latitude().clamp(-LATITUDE_MAX, LATITUDE_MAX), at.longitude(), WrapMode::Unwrapped);
-        let world = |at: &LatLng| TileCoordinate::from_lat_lng(0.0, at).p;
-        if view.is_globe() {
-            let p = world(&view.lat_lng_near_center(&at));
-            copies.push((p.x.floor() as i16, Point::new(p.x - p.x.floor(), p.y)));
-        } else {
-            let p = world(&at.wrapped());
-            let wraps = world_copies(view);
-            if let (Some(first), Some(last)) = (wraps.iter().min(), wraps.iter().max()) {
-                copies.extend((first - 1..=last + 1).map(|wrap| (wrap, p)));
-            }
+    if view.is_globe() {
+        let p = world.world_from_lat_lng(&view.lat_lng_near_center(&at));
+        copies.push((p.x.floor() as i16, Point::new(p.x - p.x.floor(), p.y)));
+    } else if world.wraps() {
+        let p = world.world_from_lat_lng(&at.wrapped());
+        let wraps = world_copies(view);
+        if let (Some(first), Some(last)) = (wraps.iter().min(), wraps.iter().max()) {
+            copies.extend((first - 1..=last + 1).map(|wrap| (wrap, p)));
         }
-        tiles * f64::from(EXTENT) / (M2PI * EARTH_RADIUS_M * at.latitude().to_radians().cos())
     } else {
-        // A registered projection's world doesn't repeat, and its scale
-        // varies across it in ways only its converter knows.
-        let p = view.world().world_from_lat_lng(&at);
+        let p = world.world_from_lat_lng(&at);
         if p.x.is_finite() && p.y.is_finite() {
             copies.push((0, p));
         }
-        pixels_to_tile_units / view.meters_per_pixel_at(&at)
+    }
+    // A world that wraps spans as many meters per world unit in every
+    // direction at a place; another world's scale varies across it in ways
+    // only its converter knows.
+    let tile_units_per_meter = match copies.first() {
+        Some((_, p)) if world.wraps() => tiles * f64::from(EXTENT) / world.meters_per_world_unit(p),
+        _ => pixels_to_tile_units / view.meters_per_pixel_at(&at),
     };
 
     let extent = f64::from(EXTENT);
@@ -141,8 +139,10 @@ mod tests {
     use std::sync::Arc;
 
     use mln_engine::camera::TransformState;
+    use mln_engine::geo::constants::{EARTH_RADIUS_M, M2PI};
     use mln_engine::geo::world::WorldMapping;
     use mln_style::crs::{Crs, CrsMapping};
+    use mln_style::geo::WrapMode;
     use mln_style::size::Size;
     use mln_style::types::{ProjectionDefinition, ProjectionType};
 

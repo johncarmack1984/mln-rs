@@ -2,17 +2,15 @@
 //! of tiles subdivides, and how lng/lat maps to and from it: Web Mercator, or
 //! the coordinate reference system of a registered projection.
 
-use std::f64::consts::PI;
 use std::sync::Arc;
 
 use geometry::Point;
-use mln_style::constants::TILE_SIZE_D;
-pub use mln_style::crs::WorldBox;
+use mln_style::constants::{LATITUDE_MAX, TILE_SIZE_D};
+pub use mln_style::crs::{BoxSamples, WorldBox};
 use mln_style::crs::{CrsMapping, TileMatrixSet};
 use mln_style::error::Error;
 use mln_style::geo::{LatLng, LatLngBounds, WrapMode};
 
-use crate::geo::constants::EARTH_RADIUS_M;
 use crate::geo::projection::Projection;
 
 /// A position Mercator doesn't answer for.
@@ -25,9 +23,11 @@ fn is_answer(position: &[f64; 2]) -> bool {
 /// How a map's lng/lat maps to and from its world square, where tile 0/0/0
 /// spans 0 to 1 on both axes and y grows down.
 ///
-/// Mercator keeps the formulas of [`Projection`], so its answers are bit for
-/// bit those of the code that calls them. Two mappings are equal when they
-/// are the same one: Mercator, or the same registered projection's.
+/// Each mapping converts positions in batches its own way, and has its own
+/// properties: whether the world wraps, the latitudes it keeps, its tile
+/// matrix set and its meters per world unit. Everything else is the same
+/// for every mapping. Two mappings are equal when they are the same one:
+/// Mercator, or the same registered projection's.
 #[derive(Clone, Debug, Default)]
 pub enum WorldMapping {
     /// Web Mercator, whose world repeats east and west.
@@ -60,11 +60,23 @@ impl WorldMapping {
         }
     }
 
-    /// Whether the world repeats east and west: world copies, longitude
-    /// wrapping and Mercator's latitude limit.
+    /// Whether the world repeats east and west, with world copies and
+    /// longitude wrapping.
     #[must_use]
     pub fn wraps(&self) -> bool {
         matches!(self, WorldMapping::Mercator)
+    }
+
+    /// The latitudes, south and north, that the world keeps: Mercator's
+    /// limit, past which it puts every location on the square's edge, or a
+    /// registered projection's range, as [`CrsMapping::latitude_range`]
+    /// finds it.
+    #[must_use]
+    pub fn latitude_range(&self) -> [f64; 2] {
+        match self {
+            WorldMapping::Mercator => [-LATITUDE_MAX, LATITUDE_MAX],
+            WorldMapping::Crs(mapping) => mapping.latitude_range(),
+        }
     }
 
     /// `lat_lng` in the world copy that longitudes from -180 to 180 cover,
@@ -74,15 +86,12 @@ impl WorldMapping {
         if self.wraps() { lat_lng.wrapped() } else { lat_lng }
     }
 
-    /// The tile grid whose tile 0/0/0 is the world square: EPSG:3857 meters
-    /// on Mercator.
+    /// The tile grid whose tile 0/0/0 is the world square:
+    /// [`TileMatrixSet::WEB_MERCATOR`] on Mercator.
     #[must_use]
     pub fn tile_matrix_set(&self) -> TileMatrixSet {
         match self {
-            WorldMapping::Mercator => TileMatrixSet {
-                origin: [-PI * EARTH_RADIUS_M, PI * EARTH_RADIUS_M],
-                extent_at_zoom0: 2.0 * PI * EARTH_RADIUS_M,
-            },
+            WorldMapping::Mercator => TileMatrixSet::WEB_MERCATOR,
             WorldMapping::Crs(mapping) => mapping.crs().tile_matrix_set,
         }
     }
@@ -140,51 +149,34 @@ impl WorldMapping {
     /// with [`ErrorKind::InvalidArgument`](mln_style::error::ErrorKind) where
     /// it finds none.
     pub fn lat_lng_from_world(&self, world: &Point<f64>) -> Result<LatLng, Error> {
-        match self {
-            WorldMapping::Mercator => mercator_lat_lng(world),
-            WorldMapping::Crs(mapping) => {
-                let mut lng_lat = [[0.0; 2]];
-                mapping.lng_lats_from_world(&[[world.x, world.y]], &mut lng_lat);
-                if !is_answer(&lng_lat[0]) {
-                    return Err(Error::invalid_argument(format!(
-                        "the projection \"{}\" has no location at the world position {}, {}",
-                        mapping.crs().name,
-                        world.x,
-                        world.y
-                    )));
-                }
-                LatLng::with_mode(lng_lat[0][1], lng_lat[0][0], WrapMode::Unwrapped)
-            }
+        let mut lng_lat = [[0.0; 2]];
+        self.lng_lats_from_world(&[[world.x, world.y]], &mut lng_lat);
+        if !is_answer(&lng_lat[0]) {
+            return Err(Error::invalid_argument(format!(
+                "the projection \"{}\" has no location at the world position {}, {}",
+                self.name(),
+                world.x,
+                world.y
+            )));
         }
+        LatLng::with_mode(lng_lat[0][1], lng_lat[0][0], WrapMode::Unwrapped)
     }
 
-    /// The point of `lat_lng` in a world `scale` times the tile size wide:
-    /// [`Projection::project`] on Mercator.
+    /// The point of `lat_lng` in a world `scale` times the tile size wide.
     #[must_use]
     pub fn project(&self, lat_lng: &LatLng, scale: f64) -> Point<f64> {
-        match self {
-            WorldMapping::Mercator => Projection::project(lat_lng, scale),
-            WorldMapping::Crs(_) => {
-                let world = self.world_from_lat_lng(lat_lng);
-                let world_size = Projection::world_size(scale);
-                Point::new(world.x * world_size, world.y * world_size)
-            }
-        }
+        let world = self.world_from_lat_lng(lat_lng);
+        let world_size = Projection::world_size(scale);
+        Point::new(world.x * world_size, world.y * world_size)
     }
 
-    /// The location of a point in a world `scale` times the tile size wide:
-    /// [`Projection::unproject`] on Mercator. A registered projection's world
-    /// doesn't wrap, and ignores `wrap_mode`. Fails as
-    /// [`lat_lng_from_world`](Self::lat_lng_from_world) does, and on Mercator
-    /// as `Projection::unproject` does.
+    /// The location of a point in a world `scale` times the tile size wide,
+    /// in the world copy that `wrap_mode` asks for where the world wraps.
+    /// Fails as [`lat_lng_from_world`](Self::lat_lng_from_world) does.
     pub fn unproject(&self, point: &Point<f64>, scale: f64, wrap_mode: WrapMode) -> Result<LatLng, Error> {
-        match self {
-            WorldMapping::Mercator => Projection::unproject(point, scale, wrap_mode),
-            WorldMapping::Crs(_) => {
-                let world_size = Projection::world_size(scale);
-                self.lat_lng_from_world(&Point::new(point.x / world_size, point.y / world_size))
-            }
-        }
+        let world_size = Projection::world_size(scale);
+        let lat_lng = self.lat_lng_from_world(&Point::new(point.x / world_size, point.y / world_size))?;
+        Ok(if wrap_mode == WrapMode::Wrapped { self.wrap(lat_lng) } else { lat_lng })
     }
 
     /// Whether a place in the world square has a location of its own,
@@ -214,32 +206,18 @@ impl WorldMapping {
         }
     }
 
-    /// The rectangle in the world square around a lng/lat box: in a
-    /// registered projection, the box sampled on a grid as
-    /// [`CrsMapping::lng_lat_box_to_world_box`] samples it; on Mercator,
-    /// whose edges are straight, the rectangle of its corners.
+    /// The places in the world square of a lng/lat box, sampled as
+    /// [`BoxSamples::new`] samples it.
+    #[must_use]
+    pub fn lng_lat_box_samples(&self, bounds: &LatLngBounds) -> BoxSamples {
+        BoxSamples::new(bounds, |lng_lats, world| self.world_from_lng_lats(lng_lats, world))
+    }
+
+    /// The rectangle in the world square around a lng/lat box, as
+    /// [`BoxSamples::world_box`] finds it from the box's samples.
     #[must_use]
     pub fn lng_lat_box_to_world_box(&self, bounds: &LatLngBounds) -> WorldBox {
-        match self {
-            WorldMapping::Mercator => {
-                let corners = [
-                    [bounds.west(), bounds.north()],
-                    [bounds.east(), bounds.north()],
-                    [bounds.west(), bounds.south()],
-                    [bounds.east(), bounds.south()],
-                ];
-                let mut places = [[0.0; 2]; 4];
-                self.world_from_lng_lats(&corners, &mut places);
-                let mut min = Point::new(f64::INFINITY, f64::INFINITY);
-                let mut max = Point::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
-                for place in places {
-                    min = Point::new(min.x.min(place[0]), min.y.min(place[1]));
-                    max = Point::new(max.x.max(place[0]), max.y.max(place[1]));
-                }
-                WorldBox { min, max }
-            }
-            WorldMapping::Crs(mapping) => mapping.lng_lat_box_to_world_box(bounds),
-        }
+        self.lng_lat_box_samples(bounds).world_box()
     }
 }
 

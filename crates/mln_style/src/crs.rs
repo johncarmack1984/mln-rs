@@ -4,11 +4,13 @@
 
 mod mapping;
 
+use std::f64::consts::PI;
 use std::fmt;
 use std::sync::Arc;
 
 pub use mapping::{BoxSamples, CrsMapping, WorldBox};
 
+use crate::constants::EARTH_RADIUS_M;
 use crate::projection::IDENTITY_PROJECTION_NAME;
 
 /// Converts positions between lng/lat and a coordinate reference system's
@@ -37,6 +39,16 @@ pub struct TileMatrixSet {
     pub origin: [f64; 2],
     /// The side of tile 0/0/0, in the CRS's units.
     pub extent_at_zoom0: f64,
+}
+
+impl TileMatrixSet {
+    /// Web Mercator's, the grid of the `mercator`, `globe` and
+    /// `vertical-perspective` projections, in EPSG:3857 meters: tile 0/0/0
+    /// spans half the equator each way from the origin of the plane.
+    pub const WEB_MERCATOR: TileMatrixSet = TileMatrixSet {
+        origin: [-PI * EARTH_RADIUS_M, PI * EARTH_RADIUS_M],
+        extent_at_zoom0: 2.0 * PI * EARTH_RADIUS_M,
+    };
 }
 
 /// A planar coordinate reference system and the tile grid over it, which a

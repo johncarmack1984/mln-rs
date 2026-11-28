@@ -270,9 +270,9 @@ struct Tilesets {
     params: NetworkParams,
     /// The map's pixel ratio, which raster tiles' resources ask for.
     pixel_ratio: f32,
-    /// The tile matrix set of the map's registered projection, whose units
-    /// the tiles' `{bbox}` is in; none on Mercator and the globe.
-    tile_matrix_set: Option<TileMatrixSet>,
+    /// The tile matrix set of the map's world, whose units the tiles'
+    /// `{bbox}` is in.
+    tile_matrix_set: TileMatrixSet,
 }
 
 /// How a tile's network requests keep its data fresh, as its source says.
@@ -306,7 +306,7 @@ impl Tilesets {
             data: None,
             params: NetworkParams::default(),
             pixel_ratio: 1.0,
-            tile_matrix_set: None,
+            tile_matrix_set: TileMatrixSet::WEB_MERCATOR,
         }
     }
 
@@ -442,9 +442,8 @@ impl Tilesets {
         // A tileset without tiles makes no tiles, and the source counts as
         // loaded until its tiles are set.
         let tileset = self.tileset.as_ref().filter(|tileset| !tileset.tiles.is_empty())?;
-        // A tile's `{bbox}` is its box in the grid of the map's registered
-        // projection, so the tiles of URLs that hold one load again when the
-        // grid changes.
+        // A tile's `{bbox}` is its box in the grid of the map's world, so the
+        // tiles of URLs that hold one load again when the grid changes.
         let tile_matrix_set = update.map().tile_matrix_set;
         if self.tile_matrix_set != tile_matrix_set {
             if tileset.tiles.iter().any(|url| url.contains("{bbox}")) {

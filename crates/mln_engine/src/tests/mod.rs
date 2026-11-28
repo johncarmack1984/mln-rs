@@ -211,7 +211,7 @@ pub(crate) fn map_settings(
     crate::source::MapSettings {
         mode,
         pixel_ratio: 1.0,
-        tile_matrix_set: None,
+        tile_matrix_set: mln_style::crs::TileMatrixSet::WEB_MERCATOR,
         max_zoom: 22.0,
         file_source,
         fast_pfor_enabled: false,

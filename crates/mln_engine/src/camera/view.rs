@@ -14,7 +14,7 @@ use mln_style::types::ProjectionDefinition;
 
 use crate::camera::camera::FreeCameraOptions;
 use crate::camera::camera_pose::CameraPose;
-use crate::camera::constants::DEFAULT_FOV;
+use crate::camera::constants::{DEFAULT_FOV, MAX_ZOOM, MIN_ZOOM};
 use crate::camera::map_view::{Camera, LogicalExtent, MapView, Viewport};
 use crate::camera::mode::{ConstrainMode, ViewportMode};
 use crate::camera::projection::{ProjectionData, mercator_tile_matrix};
@@ -67,6 +67,23 @@ pub(crate) fn map_offset(center: &LatLng, scale: f64, globe: bool) -> (f64, f64)
     let cc = world_size / M2PI;
     let y = if globe { cc * latitude.tan().asinh() } else { 0.5 * cc * ((1.0 + f) / (1.0 - f)).ln() };
     (x, y)
+}
+
+/// The map's offset from the world's center that puts `center` at the
+/// center of a view at `scale` in `world`, in pixels: the negated center.
+/// In a world that wraps, the camera places its center by its own formulas,
+/// `map_offset`'s and [`View::center`]'s, which go on past the world's
+/// latitude limit, as the globe's center and an unconstrained one do.
+/// Elsewhere it is the center's place in the world square; `None` where
+/// `world` has none.
+pub(crate) fn center_offset(world: &WorldMapping, center: &LatLng, scale: f64, globe: bool) -> Option<(f64, f64)> {
+    if world.wraps() {
+        return Some(map_offset(center, scale, globe));
+    }
+    let place = world.world_from_lat_lng(center);
+    let world_size = Projection::world_size(scale);
+    let offset = ((0.5 - place.x) * world_size, (0.5 - place.y) * world_size);
+    (offset.0.is_finite() && offset.1.is_finite()).then_some(offset)
 }
 
 /// How many pixels apart the places are whose ground distance gives a
@@ -335,15 +352,17 @@ impl View {
     // MARK: - Camera
 
     /// The center. `WrapMode::Unwrapped` keeps the copy of the world that
-    /// the camera is in; a registered projection's world has no copies.
+    /// the camera is in; a world that doesn't wrap has no copies.
     #[must_use]
     pub fn center(&self, wrap_mode: WrapMode) -> LatLng {
-        if let WorldMapping::Crs(_) = self.params.world {
+        let world = &self.params.world;
+        if !world.wraps() {
             let center = self.center_world();
             let mut lng_lat = [[0.0; 2]];
-            self.params.world.lng_lats_from_world(&[[center.x, center.y]], &mut lng_lat);
+            world.lng_lats_from_world(&[[center.x, center.y]], &mut lng_lat);
             return LatLng::saturating(lng_lat[0][1], lng_lat[0][0], WrapMode::Unwrapped);
         }
+        // The inverse of `map_offset`: see `center_offset`.
         let world_size = Projection::world_size(self.params.scale);
         LatLng::saturating(
             mln_style::math::rad2deg(2.0 * (self.params.y / (world_size / M2PI)).exp().atan() - 0.5 * PI),
@@ -380,15 +399,10 @@ impl View {
     /// `pixelsPerMeter`, inverted): the scale of every height the matrices
     /// place, so that a point at the center's altitude draws at the center.
     pub(crate) fn meters_per_pixel(&self) -> f64 {
-        match &self.params.world {
-            WorldMapping::Mercator => {
-                Projection::meters_per_pixel_at_latitude(self.center(WrapMode::Unwrapped).latitude(), self.zoom())
-            }
-            WorldMapping::Crs(_) => {
-                self.params.world.meters_per_world_unit(&self.center_world())
-                    / Projection::world_size(self.params.scale)
-            }
-        }
+        // At a zoom in the zoom range: the globe's zooms below it scale
+        // heights as zoom 0 does.
+        let scale = mln_style::math::clamp_f64(self.params.scale, MIN_ZOOM.exp2(), MAX_ZOOM.exp2());
+        self.params.world.meters_per_world_unit(&self.center_world()) / Projection::world_size(scale)
     }
 
     /// How many meters a pixel spans at `lat_lng`, at the zoom, whatever the
@@ -1132,14 +1146,11 @@ impl View {
     /// Whether the line of sight through `point`, measured from the bottom
     /// edge (y up), meets the plane `height` meters above sea level at a
     /// place with a location of its own ([`WorldMapping::has_lat_lng`]):
-    /// anywhere in a world that wraps and on the globe, and in a registered
-    /// projection's world not past where its converter answers, as above or
-    /// below the identity's square, which the map shows as it shows the sky.
+    /// anywhere on the globe, and on the flat map not past where a
+    /// registered projection's converter answers, as above or below the
+    /// identity's square, which the map shows as it shows the sky.
     pub(crate) fn has_lat_lng_at(&self, point: &ScreenCoordinate, height: f64) -> bool {
-        if self.params.world.wraps() || self.is_globe() {
-            return true;
-        }
-        self.params.world.has_lat_lng(&self.screen_coordinate_to_world_at(point, height))
+        self.is_globe() || self.params.world.has_lat_lng(&self.screen_coordinate_to_world_at(point, height))
     }
 
     /// The place in the world square where the line of sight through

@@ -50,8 +50,7 @@ pub struct WorldBox {
     pub max: Point<f64>,
 }
 
-/// A lng/lat box as places in the world square
-/// ([`CrsMapping::lng_lat_box_samples`]).
+/// A lng/lat box as places in the world square ([`BoxSamples::new`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct BoxSamples {
     /// The box's samples, row by row from its north-west corner.
@@ -59,6 +58,90 @@ pub struct BoxSamples {
     /// How far, in world units, the box's edges stray from the lines
     /// between neighboring samples.
     pub bulge: f64,
+}
+
+impl BoxSamples {
+    /// The places in the world square of `bounds`, which
+    /// `world_from_lng_lats` finds for a batch of lng/lats as
+    /// [`CrsMapping::world_from_lng_lats`] does: the box sampled on a grid,
+    /// 17 points on a side with its edges and corners, and how far its edges
+    /// stray from the lines between neighboring samples, which a shape that
+    /// holds the samples grows by to hold the box. Corners alone miss most of
+    /// a box whose edges curve, as a parallel does around a pole, and the
+    /// inside of the box matters where a projection runs off to infinity.
+    #[must_use]
+    pub fn new(bounds: &LatLngBounds, world_from_lng_lats: impl FnOnce(&[[f64; 2]], &mut [[f64; 2]])) -> BoxSamples {
+        let longitude_at = |step: usize| {
+            if step == BOX_SAMPLE_STEPS {
+                bounds.east()
+            } else {
+                bounds.west() + (bounds.east() - bounds.west()) * step as f64 / BOX_SAMPLE_STEPS as f64
+            }
+        };
+        let latitude_at = |step: usize| {
+            if step == BOX_SAMPLE_STEPS {
+                bounds.south()
+            } else {
+                bounds.north() + (bounds.south() - bounds.north()) * step as f64 / BOX_SAMPLE_STEPS as f64
+            }
+        };
+        // The grid, row by row from the north-west, then the halfway points
+        // along its edges: north, south, west and east for each step, all in
+        // one batch.
+        let mut lng_lats = Vec::with_capacity(BOX_SAMPLE_SIDE * BOX_SAMPLE_SIDE + 4 * BOX_SAMPLE_STEPS);
+        for row in 0..BOX_SAMPLE_SIDE {
+            lng_lats.extend((0..BOX_SAMPLE_SIDE).map(|column| [longitude_at(column), latitude_at(row)]));
+        }
+        for step in 0..BOX_SAMPLE_STEPS {
+            let longitude_halfway = f64::midpoint(longitude_at(step), longitude_at(step + 1));
+            let latitude_halfway = f64::midpoint(latitude_at(step), latitude_at(step + 1));
+            lng_lats.extend([
+                [longitude_halfway, bounds.north()],
+                [longitude_halfway, bounds.south()],
+                [bounds.west(), latitude_halfway],
+                [bounds.east(), latitude_halfway],
+            ]);
+        }
+        let mut world = vec![[0.0; 2]; lng_lats.len()];
+        world_from_lng_lats(&lng_lats, &mut world);
+        let (grid, halfway) = world.split_at(BOX_SAMPLE_SIDE * BOX_SAMPLE_SIDE);
+        let at = |row: usize, column: usize| grid[row * BOX_SAMPLE_SIDE + column];
+
+        let mut bulge = 0.0;
+        for (step, &[north, south, west, east]) in halfway.as_chunks::<4>().0.iter().enumerate() {
+            let edges = [
+                (at(0, step), at(0, step + 1), north),
+                (at(BOX_SAMPLE_STEPS, step), at(BOX_SAMPLE_STEPS, step + 1), south),
+                (at(step, 0), at(step + 1, 0), west),
+                (at(step, BOX_SAMPLE_STEPS), at(step + 1, BOX_SAMPLE_STEPS), east),
+            ];
+            for (start, end, middle) in edges {
+                let chord = [end[0] - start[0], end[1] - start[1]];
+                let to_middle = [middle[0] - start[0], middle[1] - start[1]];
+                let chord_length = chord[0].hypot(chord[1]);
+                let distance = if chord_length > 0.0 {
+                    (chord[0] * to_middle[1] - chord[1] * to_middle[0]).abs() / chord_length
+                } else {
+                    to_middle[0].hypot(to_middle[1])
+                };
+                bulge = f64::max(bulge, distance);
+            }
+        }
+        BoxSamples { points: grid.iter().map(|point| Point::new(point[0], point[1])).collect(), bulge }
+    }
+
+    /// The rectangle around the samples, grown by their bulge.
+    #[must_use]
+    pub fn world_box(&self) -> WorldBox {
+        let mut min = Point::new(f64::INFINITY, f64::INFINITY);
+        let mut max = Point::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for point in &self.points {
+            min = Point::new(min.x.min(point.x), min.y.min(point.y));
+            max = Point::new(max.x.max(point.x), max.y.max(point.y));
+        }
+        let bulge = self.bulge;
+        WorldBox { min: Point::new(min.x - bulge, min.y - bulge), max: Point::new(max.x + bulge, max.y + bulge) }
+    }
 }
 
 /// How lng/lat maps to and from the world square of a registered projection,
@@ -159,88 +242,18 @@ impl CrsMapping {
         })
     }
 
-    /// The rectangle in the world square around a lng/lat box: the box
-    /// sampled on a grid, 17 points on a side with its edges and corners,
-    /// grown by how far its edges stray from the lines between neighboring
-    /// samples. Corners alone miss most of a box whose edges curve, as a
-    /// parallel does around a pole, and the inside of the box matters where
-    /// a projection runs off to infinity.
+    /// The rectangle in the world square around a lng/lat box, as
+    /// [`BoxSamples::world_box`] finds it.
     #[must_use]
     pub fn lng_lat_box_to_world_box(&self, bounds: &LatLngBounds) -> WorldBox {
-        let BoxSamples { points, bulge } = self.lng_lat_box_samples(bounds);
-        let mut min = Point::new(f64::INFINITY, f64::INFINITY);
-        let mut max = Point::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
-        for point in &points {
-            min = Point::new(min.x.min(point.x), min.y.min(point.y));
-            max = Point::new(max.x.max(point.x), max.y.max(point.y));
-        }
-        WorldBox { min: Point::new(min.x - bulge, min.y - bulge), max: Point::new(max.x + bulge, max.y + bulge) }
+        self.lng_lat_box_samples(bounds).world_box()
     }
 
-    /// The places in the world square of a lng/lat box sampled as
-    /// [`lng_lat_box_to_world_box`](Self::lng_lat_box_to_world_box) samples
-    /// it, and how far its edges stray from the lines between neighboring
-    /// samples, which a shape that holds the samples grows by to hold the
-    /// box.
+    /// The places in the world square of a lng/lat box, sampled as
+    /// [`BoxSamples::new`] samples it.
     #[must_use]
     pub fn lng_lat_box_samples(&self, bounds: &LatLngBounds) -> BoxSamples {
-        let longitude_at = |step: usize| {
-            if step == BOX_SAMPLE_STEPS {
-                bounds.east()
-            } else {
-                bounds.west() + (bounds.east() - bounds.west()) * step as f64 / BOX_SAMPLE_STEPS as f64
-            }
-        };
-        let latitude_at = |step: usize| {
-            if step == BOX_SAMPLE_STEPS {
-                bounds.south()
-            } else {
-                bounds.north() + (bounds.south() - bounds.north()) * step as f64 / BOX_SAMPLE_STEPS as f64
-            }
-        };
-        // The grid, row by row from the north-west, then the halfway points
-        // along its edges: north, south, west and east for each step, all in
-        // one batch.
-        let mut lng_lats = Vec::with_capacity(BOX_SAMPLE_SIDE * BOX_SAMPLE_SIDE + 4 * BOX_SAMPLE_STEPS);
-        for row in 0..BOX_SAMPLE_SIDE {
-            lng_lats.extend((0..BOX_SAMPLE_SIDE).map(|column| [longitude_at(column), latitude_at(row)]));
-        }
-        for step in 0..BOX_SAMPLE_STEPS {
-            let longitude_halfway = f64::midpoint(longitude_at(step), longitude_at(step + 1));
-            let latitude_halfway = f64::midpoint(latitude_at(step), latitude_at(step + 1));
-            lng_lats.extend([
-                [longitude_halfway, bounds.north()],
-                [longitude_halfway, bounds.south()],
-                [bounds.west(), latitude_halfway],
-                [bounds.east(), latitude_halfway],
-            ]);
-        }
-        let mut world = vec![[0.0; 2]; lng_lats.len()];
-        self.world_from_lng_lats(&lng_lats, &mut world);
-        let (grid, halfway) = world.split_at(BOX_SAMPLE_SIDE * BOX_SAMPLE_SIDE);
-        let at = |row: usize, column: usize| grid[row * BOX_SAMPLE_SIDE + column];
-
-        let mut bulge = 0.0;
-        for (step, &[north, south, west, east]) in halfway.as_chunks::<4>().0.iter().enumerate() {
-            let edges = [
-                (at(0, step), at(0, step + 1), north),
-                (at(BOX_SAMPLE_STEPS, step), at(BOX_SAMPLE_STEPS, step + 1), south),
-                (at(step, 0), at(step + 1, 0), west),
-                (at(step, BOX_SAMPLE_STEPS), at(step + 1, BOX_SAMPLE_STEPS), east),
-            ];
-            for (start, end, middle) in edges {
-                let chord = [end[0] - start[0], end[1] - start[1]];
-                let to_middle = [middle[0] - start[0], middle[1] - start[1]];
-                let chord_length = chord[0].hypot(chord[1]);
-                let distance = if chord_length > 0.0 {
-                    (chord[0] * to_middle[1] - chord[1] * to_middle[0]).abs() / chord_length
-                } else {
-                    to_middle[0].hypot(to_middle[1])
-                };
-                bulge = f64::max(bulge, distance);
-            }
-        }
-        BoxSamples { points: grid.iter().map(|point| Point::new(point[0], point[1])).collect(), bulge }
+        BoxSamples::new(bounds, |lng_lats, world| self.world_from_lng_lats(lng_lats, world))
     }
 
     /// The CRS position of a place in the world square.

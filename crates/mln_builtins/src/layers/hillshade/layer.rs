@@ -11,7 +11,6 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
-use geometry::Point;
 use glam::dcamera::rh::proj::opengl::orthographic;
 use glam::{DMat4, DVec3};
 use mln_engine::draw::projection::{TileTransform, tile_projection};
@@ -47,11 +46,6 @@ use crate::layers::quads::{GlobeTileMeshCache, QUAD_RANGE, StoredQuads, quad_tri
 
 /// The slots of the programs' textures that the draws bind.
 const IMAGE_SLOT: usize = programs::HILLSHADE.texture_slot("image");
-
-/// The log2 of Mercator's width at zoom 0 in meters, 40,075,016.69 m. With
-/// the 3 that the prepare shader adds, it makes the 28.2562 that the shader
-/// used before it took the width from its block.
-const MERCATOR_LOG2_WORLD_WIDTH: f32 = 25.2562;
 
 /// What the layer keeps of a tile: the draw that shades its DEM's slopes,
 /// and the target they are prepared in.
@@ -180,14 +174,11 @@ fn method_to_int(method: HillshadeMethodType) -> i32 {
 }
 
 /// The log2 of the width in meters of `world` at zoom 0, from which the
-/// prepare shader gets the meters a DEM pixel spans: Mercator's
-/// [`MERCATOR_LOG2_WORLD_WIDTH`], and a registered projection's the zoom 0
-/// extent of its tile matrix set, its units taken as meters.
+/// prepare shader gets the meters a DEM pixel spans: the zoom 0 extent of
+/// its tile matrix set, its units taken as meters, which for Mercator is the
+/// equator's length.
 fn log2_world_width(world: &WorldMapping) -> f32 {
-    match world {
-        WorldMapping::Mercator => MERCATOR_LOG2_WORLD_WIDTH,
-        WorldMapping::Crs(_) => world.meters_per_world_unit(&Point::new(0.5, 0.5)).log2() as f32,
-    }
+    world.tile_matrix_set().extent_at_zoom0.log2() as f32
 }
 
 /// The mesh of a hillshade (or prepare) draw with `shader` in `color_mode`
@@ -280,7 +271,7 @@ impl Layer for RenderHillshadeLayer {
     fn new(_values: &LayerValues<Hillshade>) -> Self {
         RenderHillshadeLayer {
             maxzoom: TERRAIN_RGB_MAXZOOM,
-            log2_world_width: MERCATOR_LOG2_WORLD_WIDTH,
+            log2_world_width: log2_world_width(&WorldMapping::default()),
             static_data_shared_vertices: None,
             static_data_indices: None,
             globe_meshes: GlobeTileMeshCache::new(),
@@ -572,7 +563,10 @@ mod tests {
     // https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/webgl/program/hillshade_program.test.ts#L9-L22
     #[test]
     fn the_slopes_are_prepared_for_the_width_of_the_maps_world() {
-        assert_eq!(25.2562, log2_world_width(&WorldMapping::Mercator));
+        // Mercator's world is the equator's length, 40,075,016.69 m, whose
+        // log2 GL JS rounds to 25.2562.
+        let mercator = log2_world_width(&WorldMapping::default());
+        assert!((mercator - 25.2562).abs() < 2e-6, "{mercator}");
         // The identity's world is 180 units wide, its units taken as meters.
         let identity = WorldMapping::Crs(Arc::new(CrsMapping::new(Arc::new(Crs::identity()))));
         let identity_width = log2_world_width(&identity);
