@@ -579,6 +579,7 @@ fn tile_requests_follow_the_view() {
 }
 
 // GL JS: VectorTileSource builds tile bounds with the map projection.
+// https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/source/vector_tile_source.test.ts#L462-L482
 /// A source's bounds pick its tiles in the grid of the projection the map
 /// draws in.
 #[test]
@@ -1727,6 +1728,7 @@ fn image_corners_in_world(
 
 // GL JS: ImageSource corner placement places the corners with mercator on a
 // mercator map, and with the map projection on a planar map.
+// https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/source/image_source.test.ts#L841-L862
 /// An image's corners land where the map's projection puts them: lat 60 to
 /// 30 is a sixth to a third of the way down the identity's world square,
 /// and 0.29 to 0.41 of the way down Mercator's.

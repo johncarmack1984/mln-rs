@@ -1,6 +1,7 @@
 //! GeoJSON moved between lng/lat and a registered projection's world square:
 //! MapLibre Native's `test/util/geojson_reproject.test.cpp` and GL JS's
-//! `src/util/geojson_reproject.test.ts`, over the renderer's mappings.
+//! [`src/util/geojson_reproject.test.ts`](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/util/geojson_reproject.test.ts),
+//! over the renderer's mappings.
 
 use std::sync::Arc;
 

@@ -229,8 +229,10 @@ fn projection_subdivision_granularity() {
     );
 }
 
-/// GL JS's `map.setProjection({type: name})` for a registered projection:
-/// the name alone, without a built-in definition, which evaluates flat.
+/// GL JS's
+/// [`map.setProjection({type: name})`](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/ui/map.ts#L4882-L4886)
+/// for a registered projection: the name alone, without a built-in
+/// definition, which evaluates flat.
 #[test]
 fn a_registered_projection_is_set_by_its_name() {
     let mut projection = Projection::new();

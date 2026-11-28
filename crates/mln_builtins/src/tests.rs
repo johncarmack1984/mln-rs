@@ -70,6 +70,7 @@ fn builtins_register_once() {
 
 // GL JS: getRegisteredProjection finds the pre-registered identity
 // projection.
+// https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/geo/projection/projection_crud.test.ts#L45-L47
 #[test]
 fn builtins_register_the_identity_projection() {
     let mut builder = RegistryBuilder::new();

@@ -569,6 +569,7 @@ mod tests {
     // GL JS: hillshadeUniformPrepareValues keeps the world width the shader
     // always used on a mercator map, and takes the world width from the zoom
     // 0 extent of a registered CRS.
+    // https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/webgl/program/hillshade_program.test.ts#L9-L22
     #[test]
     fn the_slopes_are_prepared_for_the_width_of_the_maps_world() {
         assert_eq!(25.2562, log2_world_width(&WorldMapping::Mercator));

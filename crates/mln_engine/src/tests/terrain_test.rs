@@ -1241,10 +1241,11 @@ fn the_surface_a_hair_west_of_a_copy_is_its_neighbors() {
     assert_eq!(ground.surface_at(DVec2::new(-1.0, y)), ground.surface_at(DVec2::new(-1.0 - 1e-17, y)));
 }
 
-/// GL JS's terrain on its simple CRS (`src/render/terrain.test.ts`): the
-/// skirts are a fifth of a tile's width in the projection's meters per
-/// world unit, 36 at zoom 0 of the identity's 180-unit world and 18 at zoom
-/// 1.
+/// GL JS's
+/// [terrain on its simple CRS](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/render/terrain.test.ts#L501-L506)
+/// (`src/render/terrain.test.ts`): the skirts are a fifth of a tile's width
+/// in the projection's meters per world unit, 36 at zoom 0 of the identity's
+/// 180-unit world and 18 at zoom 1.
 #[test]
 fn the_skirts_of_a_registered_projection_are_in_its_meters_per_world_unit() {
     let tileset = PartialTileset { raster_encoding: Some(RasterEncoding::Terrarium), ..tiles() };
@@ -1272,10 +1273,12 @@ fn terrarium_ramp() -> Response {
     response
 }
 
-/// GL JS's terrain on its simple CRS: a location's height is read from the
-/// DEM at its place in the projection's world square, and there is no
-/// ground outside the square, nor in copies of it. The DEM's ramp is low,
-/// below the eye in the identity's world, 180 m wide.
+/// GL JS's
+/// [terrain on its simple CRS](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/render/terrain.test.ts#L474-L499):
+/// a location's height is read from the DEM at its place in the projection's
+/// world square, and there is no ground outside the square, nor in copies of
+/// it. The DEM's ramp is low, below the eye in the identity's world, 180 m
+/// wide.
 #[test]
 fn the_ground_of_a_registered_projection_is_read_at_its_place_in_the_projections_world() {
     let mut load = TerrainLoad::new((0, 14), 1.0);

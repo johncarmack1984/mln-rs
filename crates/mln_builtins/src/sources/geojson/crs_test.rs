@@ -1,6 +1,7 @@
 //! GeoJSON sources on maps drawn in a registered projection: the CRS cases
 //! of MapLibre Native's test/style/source.test.cpp, and those of GL JS's
-//! "loadData in a registered projection" (`geojson_worker_source.test.ts`).
+//! "[loadData in a registered projection](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/source/geojson_worker_source.test.ts#L720-L826)"
+//! (`geojson_worker_source.test.ts`).
 
 use std::sync::Arc;
 
@@ -81,6 +82,7 @@ impl CrsConverter for TimesTen {
 }
 
 // GL JS: "tiles the data where the projection handler puts it".
+// https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/source/geojson_worker_source.test.ts#L747-L753
 #[test]
 fn geojson_data_tiles_the_data_where_a_registered_projection_puts_it() {
     let crs = Crs {
@@ -96,6 +98,7 @@ fn geojson_data_tiles_the_data_where_a_registered_projection_puts_it() {
 // gtest: Source.GeoJSONDataLeavesOutPointsOutsideTheWorldSquareOfARegisteredProjection
 // GL JS: "leaves out points outside the grid square instead of wrapping them
 // around or clamping them onto its top edge".
+// https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/source/geojson_worker_source.test.ts#L788-L796
 #[test]
 fn geojson_data_leaves_out_points_outside_the_world_square_of_a_registered_projection() {
     let data = build(
@@ -137,6 +140,7 @@ fn assert_at_45(features: &[Feature<f64>]) {
 
 // gtest: Source.GeoJSONDataReturnsClusterLeavesInLatLngInARegisteredProjection
 // GL JS: "returns cluster leaves in lng/lat".
+// https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/source/geojson_worker_source.test.ts#L816-L825
 #[test]
 fn geojson_data_returns_cluster_leaves_in_lng_lat_in_a_registered_projection() {
     let (data, id) = cluster_at_45();

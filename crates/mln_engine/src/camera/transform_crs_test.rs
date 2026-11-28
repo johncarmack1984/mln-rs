@@ -223,6 +223,7 @@ fn the_identity_covers_the_tile_that_fills_the_view() {
 
 // The cover over terrain, GL JS's `coveringTiles`, sorts its tiles by their
 // distance from the center.
+// https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/geo/projection/covering_tiles.ts#L284-L396
 #[test]
 fn the_cover_over_terrain_is_nearest_first_to_a_center_without_a_location_of_its_own() {
     let mut transform = transform_in(mapping(crs::disc("test:disc")), 512, 512);
@@ -348,6 +349,9 @@ fn assert_near_each(expected: glam::DVec3, actual: glam::DVec3) {
 // stereographic projection on a 256 by 256 map, from its own
 // `calculateCameraOptionsFromCameraLngLatAltRotation` and the camera
 // position its camera math reads.
+// https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/util/test/util.ts#L565-L583
+// https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/ui/camera.ts#L896-L906
+// https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/camera/mercator_camera_math.ts#L559-L571
 #[test]
 fn a_free_camera_in_a_registered_projection_is_placed_by_its_lat_lng_and_altitude() {
     let mut transform = transform_in(mapping(crs::polar_stereographic("test:polar")), 256, 256);
@@ -420,6 +424,7 @@ fn a_free_camera_in_a_registered_projection_is_placed_by_its_lat_lng_and_altitud
 // GL JS's "puts the camera above the center when unpitched"
 // (`src/camera/mercator_camera_math.test.ts`): the free camera's position
 // stands for the center's location.
+// https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/camera/mercator_camera_math.test.ts#L1485-L1493
 #[test]
 fn the_identity_puts_an_unpitched_free_camera_above_the_center() {
     let mut transform = transform_in(identity(), 512, 512);

@@ -131,7 +131,8 @@ fn the_recognizer_reads_a_runtime_map_in_its_registered_projection() {
     wait(map.release());
 }
 
-/// GL JS's "pans by the distance dragged from north of the world square"
+/// GL JS's
+/// "[pans by the distance dragged from north of the world square](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/ui/map_tests/map_projection.test.ts#L62-L73)"
 /// (`src/ui/map_tests/map_projection.test.ts`): above the identity's square,
 /// where no location is, a drag moves the map as far as the pointer, rather
 /// than holding the square's edge under it.
@@ -158,8 +159,10 @@ fn a_drag_from_north_of_the_identity_square_pans_by_the_distance_dragged() {
 }
 
 /// A zoom around a point north of the identity's square, where no location
-/// is, zooms around the center, as GL JS's does there, rather than holding
-/// the square's edge, which slides along under the point as the map zooms.
+/// is, zooms around the center, as GL JS's
+/// [`_handleMapControls`](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/ui/handler_manager.ts#L686-L720)
+/// does there, rather than holding the square's edge, which slides along
+/// under the point as the map zooms.
 #[test]
 fn a_zoom_from_north_of_the_identity_square_zooms_around_the_center() {
     let runtime = runtime();

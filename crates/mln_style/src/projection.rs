@@ -97,7 +97,9 @@ impl Projection {
 
     /// Sets `type` to the plain name of a registered projection, which the
     /// map looks up in its registry, as a style's `projection` names one and
-    /// as GL JS's `map.setProjection({type: name})` sets it. Fails with
+    /// as GL JS's
+    /// [`map.setProjection({type: name})`](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/ui/map.ts#L4882-L4886)
+    /// sets it. Fails with
     /// [`ErrorKind::InvalidArgument`](crate::error::ErrorKind) for a name
     /// that can't name one: one that isn't `identity` and has no colon, as a
     /// built-in projection's.

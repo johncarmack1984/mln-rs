@@ -99,7 +99,9 @@ impl MapProjection {
     /// whatever its pitch and bearing, as [`View::meters_per_pixel_at`]
     /// measures them: in a registered projection, the ground distance from
     /// `lat_lng` to the place 100 pixels from it along the projection's x
-    /// axis, over 100, as GL JS's geolocate control measures it.
+    /// axis, over 100, as GL JS's
+    /// [geolocate control](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/ui/control/geolocate_control.ts#L585-L596)
+    /// measures it.
     #[must_use]
     pub fn meters_per_pixel_at(&self, lat_lng: &LatLng) -> f64 {
         self.state.view().meters_per_pixel_at(lat_lng)

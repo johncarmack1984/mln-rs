@@ -1063,9 +1063,11 @@ mod tests {
     }
 
     /// On a map in a registered projection, a pixel spans the ground
-    /// distance across 100 pixels over 100, as MapLibre GL JS's scale control
-    /// measures it: these numbers are its `LngLat.distanceTo`'s, where at
-    /// zoom 2 the identity's 180 degrees are 2048 pixels.
+    /// distance across 100 pixels over 100, as MapLibre GL JS's
+    /// [scale control](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/ui/control/scale_control.ts#L109-L138)
+    /// measures it: these numbers are its
+    /// [`LngLat.distanceTo`](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/geo/lng_lat.ts#L133-L140)'s,
+    /// where at zoom 2 the identity's 180 degrees are 2048 pixels.
     #[test]
     fn meters_per_pixel_follow_a_registered_projection() {
         use crate::map::mln_map_set_style_json;
