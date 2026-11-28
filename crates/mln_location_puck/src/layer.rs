@@ -1,9 +1,11 @@
+use geometry::Point;
 use glam::Vec2;
 use mln_engine::draw::ground::FrameGround;
 use mln_engine::draw::projection::{TileTransform, tile_projection};
 use mln_engine::draw::{
     Draw, DrawRange, Draws, Mesh, MeshDesc, Resources, Textures, Uniforms, VertexAttribute, VertexBinding,
 };
+use mln_engine::geo::intersection_tests::polygons_intersect;
 use mln_engine::layer::{
     EvaluateCx, Evaluation, FrameQuery, FrameTile, Layer, LayerValues, NoTiles, OnTerrain, PrepareCx,
 };
@@ -14,7 +16,7 @@ use mln_gfx::{AttributeDataType, ColorMode, CullFaceMode, DrawMode};
 use mln_style::types::TranslateAnchorType;
 
 use crate::LocationPuck;
-use crate::anchor::{anchors, ground_visibility, to_screen};
+use crate::anchor::{anchors, to_screen};
 use crate::parts::{Ground, parts};
 use crate::program::PUCK;
 
@@ -120,7 +122,10 @@ impl Layer for LocationPuckLayer {
         };
         let hit = anchors(view, position, height).iter().any(|anchor| {
             let ground = Ground::new(paint, view, anchor);
-            let shows = || query.ground(anchor.tile).is_none() || ground_visibility(view, anchor, height) >= 0.5;
+            let shows = || {
+                let at = Point::new(anchor.point[0], anchor.point[1]);
+                query.ground(anchor.tile).is_none_or(|ground| ground.visibility(view, at, anchor.height) >= 0.5)
+            };
             let meets = parts(paint).filter(|part| part.hit).any(|part| {
                 let [center, x, y] = ground.square(&part);
                 let outline: Vec<[f64; 2]> = part
@@ -169,32 +174,4 @@ fn visible_outline(ring: &[[f64; 2]], screen: impl Fn([f64; 2]) -> Option<Vec2>)
         outline.push(last);
     }
     outline
-}
-
-/// Whether the polygon or point `a` and the polygon `b` meet: one has a
-/// corner inside the other, or their edges cross.
-fn polygons_intersect(a: &[Vec2], b: &[Vec2]) -> bool {
-    a.iter().any(|&p| contains(b, p))
-        || b.iter().any(|&p| contains(a, p))
-        || edges(a).any(|(a0, a1)| edges(b).any(|(b0, b1)| segments_cross(a0, a1, b0, b1)))
-}
-
-/// The edges of the ring `ring`, closed.
-fn edges(ring: &[Vec2]) -> impl Iterator<Item = (Vec2, Vec2)> + '_ {
-    ring.iter().zip(ring.iter().cycle().skip(1)).map(|(&a, &b)| (a, b))
-}
-
-/// Whether `p` is inside the ring `ring`, by the crossings of a ray from it.
-fn contains(ring: &[Vec2], p: Vec2) -> bool {
-    edges(ring)
-        .filter(|(a, b)| (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x)
-        .count()
-        % 2
-        == 1
-}
-
-/// Whether the segments `a0`-`a1` and `b0`-`b1` cross.
-fn segments_cross(a0: Vec2, a1: Vec2, b0: Vec2, b1: Vec2) -> bool {
-    let turn = |a: Vec2, b: Vec2, c: Vec2| (b - a).perp_dot(c - a) > 0.0;
-    turn(a0, b0, b1) != turn(a1, b0, b1) && turn(a0, a1, b0) != turn(a0, a1, b1)
 }
