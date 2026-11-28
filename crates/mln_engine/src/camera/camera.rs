@@ -161,7 +161,9 @@ pub struct FreeCameraOptions {
     /// respect minimum and maximum zoom values. Zoom is automatically
     /// computed from the altitude (z). A map in a registered projection
     /// places the camera by the lat/lng and the altitude that the position
-    /// stands for, as GL JS does.
+    /// stands for, as GL JS's
+    /// [`calculateCameraOptionsFromCameraLngLatAltRotation`](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/ui/camera.ts#L896-L906)
+    /// does.
     pub position: Option<DVec3>,
     /// Orientation of the camera as a unit quaternion. On a map in a
     /// registered projection, it turns from the north of the projection's

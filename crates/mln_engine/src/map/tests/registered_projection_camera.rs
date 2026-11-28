@@ -132,7 +132,8 @@ fn tile_feature(type_: mln_style::feature::FeatureType, rings: &[&[(i16, i16)]])
     TileFeature { type_, rings: mln_style::feature::GeometryCollection::from(rings.collect::<Vec<_>>()) }
 }
 
-/// GL JS's "query returns geometry through the transform projection"
+/// GL JS's
+/// "[query returns geometry through the transform projection](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/data/feature_index.test.ts#L119-L134)"
 /// (`src/data/feature_index.test.ts`): the top left of tile 2/1/2 is a
 /// quarter of the way across the identity's square and halfway down, at
 /// 45° W on the equator; Web Mercator puts it at 90° W.
@@ -173,7 +174,8 @@ fn a_queried_feature_has_the_location_the_identity_gives_its_tile_coordinates() 
     );
 }
 
-/// GL JS's "fits the cap north of 60N with the pole at the center"
+/// GL JS's
+/// "[fits the cap north of 60N with the pole at the center](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/ui/map_tests/map_projection.test.ts#L125-L132)"
 /// (`src/ui/map_tests/map_projection.test.ts`): the cap's corners are the
 /// pole and two points on its edge, but its world box is the square around
 /// the pole.
@@ -237,7 +239,9 @@ fn a_box_is_fitted_by_its_samples_in_one_batch() {
     assert!(calls.len() < 17 * 17, "{calls:?}");
 }
 
-/// GL JS fits a box at a bearing by its samples turned with the view: a
+/// GL JS's
+/// [`cameraForBoxAndBearing`](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/camera/mercator_camera_motions.ts#L69-L141)
+/// fits a box at a bearing by its samples turned with the view: a
 /// polar cap, round about its pole, fits at the same zoom at any bearing,
 /// where the corners of its world box would stick out at 45° and fit it
 /// half a zoom level out.
@@ -297,8 +301,8 @@ fn the_bounds_a_camera_shows_hold_every_corner_of_the_view() {
 /// identity's 180 degrees are 8192 pixels, and a 200-pixel view centered on
 /// the bounds' corner reaches 100 pixels past it. GL JS keeps the whole view
 /// inside them, which `ConstrainMode::Screen` does
-/// (`src/camera/mercator_camera_math.test.ts`, "keeps the viewport inside
-/// explicit max bounds set inside the square").
+/// (`src/camera/mercator_camera_math.test.ts`,
+/// "[keeps the viewport inside explicit max bounds set inside the square](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/camera/mercator_camera_math.test.ts#L1391-L1403)").
 #[test]
 fn max_bounds_inside_the_identity_keep_the_center_or_with_screen_the_view() {
     for (mode, corner) in [(ConstrainMode::HeightOnly, 10.0), (ConstrainMode::Screen, 10.0 - 100.0 * 180.0 / 8192.0)] {
@@ -322,8 +326,9 @@ fn max_bounds_inside_the_identity_keep_the_center_or_with_screen_the_view() {
     }
 }
 
-/// GL JS's "keeps a center on the far side of the pole inside maxBounds of
-/// the cap north of 60N" (`src/ui/map_tests/map_projection.test.ts`).
+/// GL JS's
+/// "[keeps a center on the far side of the pole inside maxBounds of the cap north of 60N](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/ui/map_tests/map_projection.test.ts#L134-L142)"
+/// (`src/ui/map_tests/map_projection.test.ts`).
 #[test]
 fn a_center_beyond_the_pole_stays_inside_the_max_bounds_of_a_polar_cap() {
     let run_loop = Queue::<()>::new();
@@ -338,13 +343,16 @@ fn a_center_beyond_the_pole_stays_inside_the_max_bounds_of_a_polar_cap() {
     assert_near(45.0, center.longitude(), 1e-6);
 }
 
-/// Meters per pixel as GL JS's geolocate control measures them in a
-/// registered projection: the ground distance from a location to the place
-/// 100 pixels from it along the projection's x axis, by GL JS's
-/// `LngLat.distanceTo`, over 100, whichever way the camera looks. The numbers
-/// are GL JS's for its test polar stereographic projection (MapLibre
-/// Native's `Map.MetersPerPixelInARegisteredProjection`). Mercator keeps its
-/// scale at the latitude.
+/// Meters per pixel as GL JS's
+/// [geolocate control](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/ui/control/geolocate_control.ts#L585-L596)
+/// measures them in a registered projection: the ground distance from a
+/// location to the place 100 pixels from it along the projection's x axis,
+/// by GL JS's
+/// [`LngLat.distanceTo`](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/geo/lng_lat.ts#L133-L140),
+/// over 100, whichever way the camera looks. The numbers are GL JS's for its
+/// [test polar stereographic projection](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/util/test/util.ts#L565-L583)
+/// (MapLibre Native's `Map.MetersPerPixelInARegisteredProjection`). Mercator
+/// keeps its scale at the latitude.
 #[test]
 fn meters_per_pixel_are_the_projections() {
     let run_loop = Queue::<()>::new();
@@ -385,7 +393,8 @@ fn meters_per_pixel_are_the_projections() {
     gl_js(meters, MapProjection::new(&map).meters_per_pixel_at_latitude(location.latitude()));
 }
 
-/// GL JS's "setProjection accepts the registered name"
+/// GL JS's
+/// "[setProjection accepts the registered name](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/ui/map_tests/map_projection.test.ts#L87-L94)"
 /// (`src/ui/map_tests/map_projection.test.ts`), from Rust: a style edit
 /// sets the registered projection by its name, as it sets a built-in one,
 /// and the map draws in it, its center where it was.

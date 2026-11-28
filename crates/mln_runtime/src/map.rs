@@ -496,8 +496,9 @@ impl Map {
     /// through it. It is the caller's, and doesn't follow the map. A view
     /// carries no projection of its own: one from before the style switched
     /// between Mercator and a registered projection converts in the one the
-    /// map draws in now. GL JS doesn't support that switch after the style
-    /// loads either.
+    /// map draws in now. GL JS doesn't support
+    /// [that switch](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/docs/guides/custom-crs.md?plain=1#L221)
+    /// after the style loads either.
     ///
     /// Fails as [`snapshot`](Self::snapshot) does, and for `view` as
     /// [`MapView::to_state`](mln_engine::camera::MapView::to_state).

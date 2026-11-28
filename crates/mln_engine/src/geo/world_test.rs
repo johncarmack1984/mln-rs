@@ -1,6 +1,6 @@
 //! The world square's mappings: MapLibre Native's
 //! `test/map/world_coordinate_helper.test.cpp` and GL JS's
-//! `src/geo/projection/crs.test.ts`.
+//! [`src/geo/projection/crs.test.ts`](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/geo/projection/crs.test.ts).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -34,7 +34,9 @@ fn crs_mapping(world: &WorldMapping) -> &CrsMapping {
     }
 }
 
-/// GL JS's sample locations, `[lng, lat]`.
+/// The sample locations of GL JS's
+/// [`createSamplePoints`](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/geo/projection/crs.test.ts#L7-L16),
+/// `[lng, lat]`.
 const SAMPLES: [[f64; 2]; 6] =
     [[0.0, 0.0], [-89.0, -89.0], [89.0, 89.0], [12.5, 41.9], [-73.98, 40.75], [174.77, -41.29]];
 
@@ -50,7 +52,8 @@ fn identity_answering_inside() -> WorldMapping {
     ))
 }
 
-/// GL JS's CRS rotated by 30 degrees.
+/// GL JS's CRS rotated by 30 degrees,
+/// [`createRotatedCrs`](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/util/test/util.ts#L487-L502).
 fn rotated() -> WorldMapping {
     let (sin, cos) = (std::f64::consts::PI / 6.0).sin_cos();
     mapping(crs(
@@ -95,6 +98,7 @@ fn the_identity_takes_lng_lat_as_its_coordinates() {
 }
 
 // GL JS: identity maps the tile 0 square to lng/lat -90..90.
+// https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/geo/projection/crs.test.ts#L98-L104
 #[test]
 fn the_identity_maps_the_tile_0_square_to_90_degrees_each_way() {
     let world = identity();
@@ -104,6 +108,7 @@ fn the_identity_maps_the_tile_0_square_to_90_degrees_each_way() {
 }
 
 // GL JS: identity round trips lng/lat through world coordinates.
+// https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/geo/projection/crs.test.ts#L106-L115
 #[test]
 fn the_identity_round_trips_lng_lat() {
     let world = identity();
@@ -116,6 +121,7 @@ fn the_identity_round_trips_lng_lat() {
 
 // GL JS: identity uses a constant meters per world unit equal to the zoom 0
 // extent wherever the location is.
+// https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/geo/projection/crs.test.ts#L117-L121
 #[test]
 fn the_identity_takes_its_extent_as_meters_per_world_unit_everywhere() {
     let world = identity();
@@ -136,6 +142,7 @@ fn a_lat_lng_past_the_edge_of_the_square_is_unclamped() {
 
 // GL JS: identity clamps a latitude past the poles to the range LngLat
 // accepts, for a position outside the world square.
+// https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/geo/projection/crs.test.ts#L134-L141
 #[test]
 fn a_latitude_past_the_poles_is_clamped() {
     let world = identity();
@@ -204,6 +211,7 @@ fn a_hole_in_a_batch_stays_while_its_neighbors_convert() {
 
 // GL JS: maps a position past the east edge to the nearest position inside
 // where inverse returns NaN.
+// https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/geo/projection/crs.test.ts#L61-L64
 #[test]
 fn a_position_past_the_east_edge_takes_the_nearest_answer_inside() {
     assert_eq!(ll(45.0, 90.0), lat_lng(&identity_answering_inside(), 1.5, 0.25));
@@ -211,6 +219,7 @@ fn a_position_past_the_east_edge_takes_the_nearest_answer_inside() {
 
 // GL JS: maps a position past the edge of the world to the edge where
 // inverse wraps it to the other side.
+// https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/geo/projection/crs.test.ts#L66-L71
 #[test]
 fn a_position_past_the_edge_of_the_world_takes_the_edge_where_the_inverse_wraps() {
     let world = mapping(crs(
@@ -227,6 +236,7 @@ fn a_position_past_the_edge_of_the_world_takes_the_edge_where_the_inverse_wraps(
 
 // GL JS: keeps the inverse of a converter that is only approximately
 // invertible.
+// https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/geo/projection/crs.test.ts#L73-L80
 #[test]
 fn a_nearly_invertible_converter_keeps_its_inverse() {
     let world = mapping(crs("test:approximate", |position| position, |[x, y]| [x * 1.0001, y], [-90.0, 90.0], 180.0));
@@ -235,6 +245,7 @@ fn a_nearly_invertible_converter_keeps_its_inverse() {
 
 // GL JS: keeps the inverse of a converter that never leads back to the
 // position.
+// https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/geo/projection/crs.test.ts#L82-L89
 #[test]
 fn a_converter_that_never_leads_back_keeps_its_own_answer() {
     let world = mapping(crs("test:imprecise", |position| position, |[x, y]| [x + 1.0, y], [-90.0, 90.0], 180.0));
@@ -254,6 +265,7 @@ fn a_position_has_no_location_where_the_inverse_never_answers() {
 // GL JS: rotated CRS round trips lng/lat, measures world coordinates from the
 // tile matrix set's origin with y growing down, and takes its zoom 0 extent
 // as meters per world unit.
+// https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/geo/projection/crs.test.ts#L158-L184
 #[test]
 fn a_rotated_crs_measures_from_its_origin_with_y_down() {
     let world = rotated();
@@ -272,6 +284,7 @@ fn a_rotated_crs_measures_from_its_origin_with_y_down() {
 
 // GL JS: Mercator written as a CRS projects and unprojects as Mercator does,
 // and has its meters per world unit at the equator.
+// https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/geo/projection/crs.test.ts#L192-L217
 #[test]
 fn mercator_written_as_a_crs_maps_as_mercator() {
     let world = mercator_as_crs();
@@ -307,6 +320,7 @@ fn a_north_polar_projection_stops_its_latitude_range_short_of_the_south_pole() {
 
 // GL JS: latitudeRange runs from the near pole to where the meridian
 // stretches ten times as much as at the center in a south polar CRS.
+// https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/geo/projection/crs.test.ts#L224-L240
 #[test]
 fn a_south_polar_projection_stops_its_latitude_range_short_of_the_north_pole() {
     let Crs { converter: north, .. } = crs::polar_stereographic("test:north");

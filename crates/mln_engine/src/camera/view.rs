@@ -70,17 +70,19 @@ pub(crate) fn map_offset(center: &LatLng, scale: f64, globe: bool) -> (f64, f64)
 }
 
 /// How many pixels apart the places are whose ground distance gives a
-/// registered projection's meters per pixel: GL JS's geolocate control's
-/// default width.
+/// registered projection's meters per pixel: the span of GL JS's
+/// [geolocate control](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/ui/control/geolocate_control.ts#L585-L596).
 const SCALE_SPAN_PX: f64 = 100.0;
 
-/// The earth's mean radius in meters, GL JS's `earthRadius`, on which its
-/// `LngLat.distanceTo` measures.
+/// The earth's mean radius in meters, GL JS's
+/// [`earthRadius`](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/geo/lng_lat.ts#L8), on which its
+/// [`LngLat.distanceTo`](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/geo/lng_lat.ts#L133-L140)
+/// measures.
 const MEAN_EARTH_RADIUS_M: f64 = 6_371_008.8;
 
 /// The ground distance in meters between two lng/lats in degrees, GL JS's
-/// `LngLat.distanceTo`: the spherical law of cosines on the earth's mean
-/// radius.
+/// [`LngLat.distanceTo`](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/geo/lng_lat.ts#L133-L140):
+/// the spherical law of cosines on the earth's mean radius.
 fn ground_distance([lng_a, lat_a]: [f64; 2], [lng_b, lat_b]: [f64; 2]) -> f64 {
     let (lat_a, lat_b) = (lat_a.to_radians(), lat_b.to_radians());
     let cos = lat_a.sin() * lat_b.sin() + lat_a.cos() * lat_b.cos() * (lng_b - lng_a).to_radians().cos();
@@ -393,8 +395,9 @@ impl View {
     /// pitch and bearing: Web Mercator's scale at its latitude, also on the
     /// globe, or in a registered projection the ground distance from
     /// `lat_lng` to the place 100 pixels from it along the projection's x
-    /// axis, over 100, as GL JS's geolocate control measures it. NaN where
-    /// the projection has no place there.
+    /// axis, over 100, as GL JS's
+    /// [geolocate control](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/ui/control/geolocate_control.ts#L585-L596)
+    /// measures it. NaN where the projection has no place there.
     #[must_use]
     pub fn meters_per_pixel_at(&self, lat_lng: &LatLng) -> f64 {
         self.meters_per_pixel_at_lng_lat([lat_lng.longitude(), lat_lng.latitude()])

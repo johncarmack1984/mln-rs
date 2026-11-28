@@ -1249,9 +1249,11 @@ impl Map {
     ///
     /// In a registered projection it fits the box sampled in the world
     /// square as [`WorldMapping::lng_lat_box_to_world_box`] samples it, at
-    /// the bearing, grown by how far its edges curve between samples, as GL
-    /// JS fits it: the corners alone miss most of a box whose edges curve, as
-    /// a polar cap's do.
+    /// the bearing, grown by how far its edges curve between samples, as
+    /// GL JS's
+    /// [`cameraForBoxAndBearing`](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/camera/mercator_camera_motions.ts#L69-L141)
+    /// fits it: the corners alone miss most of a box whose edges curve, as a
+    /// polar cap's do.
     pub fn camera_for_lat_lng_bounds(
         &self,
         bounds: &LatLngBounds,

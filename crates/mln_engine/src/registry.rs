@@ -295,6 +295,7 @@ mod tests {
     }
 
     // GL JS: addProjection registers a CRS under its name.
+    // https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/geo/projection/projection_crud.test.ts#L18-L22
     #[test]
     fn a_projection_registers_under_its_name() {
         let mut builder = RegistryBuilder::new();
@@ -306,6 +307,7 @@ mod tests {
     }
 
     // GL JS: addProjection throws when the name is already registered.
+    // https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/geo/projection/projection_crud.test.ts#L24-L27
     #[test]
     fn a_projection_name_registers_once() {
         let mut builder = RegistryBuilder::new();
@@ -318,6 +320,7 @@ mod tests {
 
     // GL JS: addProjection throws for a name without a colon, built in or
     // not, and registers nothing.
+    // https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/geo/projection/projection_crud.test.ts#L29-L35
     #[test]
     fn a_projection_name_needs_a_colon() {
         let mut builder = RegistryBuilder::new();
@@ -335,6 +338,7 @@ mod tests {
     }
 
     // GL JS: addProjection throws for a zoom 0 extent that isn't positive.
+    // https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/geo/projection/projection_crud.test.ts#L37-L41
     #[test]
     fn a_tile_matrix_set_needs_a_finite_origin_and_a_positive_extent() {
         let mut builder = RegistryBuilder::new();
@@ -355,6 +359,7 @@ mod tests {
 
     // GL JS: getRegisteredProjection finds the pre-registered identity
     // projection.
+    // https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/geo/projection/projection_crud.test.ts#L45-L47
     #[test]
     fn the_builtin_projections_are_identity() {
         let mut builder = RegistryBuilder::new();

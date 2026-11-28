@@ -189,8 +189,9 @@ fn contains_bounds_starting_just_under_the_antimeridian() {
     assert!(!range.contains(&c(1, 0, 0)));
 }
 
-/// GL JS's CRS rotated by 30 degrees, whose world x and y both turn with
-/// longitude and latitude.
+/// GL JS's CRS rotated by 30 degrees,
+/// [`createRotatedCrs`](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/util/test/util.ts#L487-L502),
+/// whose world x and y both turn with longitude and latitude.
 fn rotated() -> WorldMapping {
     let (sin, cos) = (std::f64::consts::PI / 6.0).sin_cos();
     crate::tests::crs::mapping(crate::tests::crs::crs(
@@ -277,6 +278,7 @@ fn from_the_world_box_of_a_polar_cap_that_no_sample_reaches_the_edge_of() {
 }
 
 // GL JS: TileBounds.contains follows the helper, not mercator.
+// https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/tile/tile_bounds.test.ts#L9-L27
 #[test]
 fn a_world_box_range_follows_the_projection_not_mercator() {
     let rotated = rotated();
@@ -295,6 +297,7 @@ fn a_world_box_range_follows_the_projection_not_mercator() {
 
 // GL JS: TileBounds.contains covers every tile touched by the corners of a
 // box in a non-cylindrical helper.
+// https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/tile/tile_bounds.test.ts#L29-L39
 #[test]
 fn a_world_box_range_holds_the_tiles_of_the_corners_of_a_turned_box() {
     let rotated = rotated();

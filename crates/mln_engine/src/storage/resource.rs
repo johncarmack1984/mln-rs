@@ -580,6 +580,7 @@ mod tests {
     // gtest: Resource.Tile, in a registered projection
     // GL JS: CanonicalTileID .url replaces {bbox} with the tile bounds in a
     // tile matrix set whose root tile spans -90..90.
+    // https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/tile/tile_id.test.ts#L59-L64
     #[test]
     fn tile_bbox_in_a_registered_projections_tile_matrix_set() {
         let t = "http://example.com/?bbox={bbox}";
@@ -596,6 +597,7 @@ mod tests {
     // gtest: Resource.Tile, under the TMS scheme in a registered projection
     // GL JS: CanonicalTileID .url keeps {bbox} on the tile the ID names under
     // the tms scheme, which flips only {y}.
+    // https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/tile/tile_id.test.ts#L66-L69
     #[test]
     fn tms_flips_only_y_and_bbox_stays_the_box_of_the_tile() {
         let url = identity_tile_url("http://example.com/{y}?bbox={bbox}", 1, 0, 1, Scheme::TMS);
@@ -611,6 +613,7 @@ mod tests {
     // differ from GL JS's in its last bits, as a fused multiply-add rounds
     // once where two operations round twice: the tolerance scales with the
     // zoom 0 extent.
+    // https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/tile/tile_id.ts#L41-L53
     #[test]
     fn tile_bbox_is_gl_jss_box() {
         let expect_bbox = |tile_matrix_set: Option<TileMatrixSet>, (x, y, z), scheme, path: &str, box_: [f64; 4]| {

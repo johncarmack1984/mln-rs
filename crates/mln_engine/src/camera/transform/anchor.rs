@@ -87,7 +87,8 @@ impl Transform {
 /// whether the point's line of sight starts above the plane and descends to
 /// meet it before the far plane, which the view fits to the horizon, at a
 /// place with a location of its own ([`View::has_lat_lng_at`]), which past a
-/// registered projection's edge it hasn't, as GL JS's `isPointOnMapSurface`
+/// registered projection's edge it hasn't, as GL JS's
+/// [`isPointOnMapSurface`](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/camera/mercator_camera_math.ts#L523-L533)
 /// has it. It asks the line itself, which a roll turns away from the
 /// screen's rows. On the globe the plane is the sphere at that height, which
 /// the eye must be above and the line must meet. Never while the view shows

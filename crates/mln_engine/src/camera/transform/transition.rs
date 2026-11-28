@@ -345,6 +345,7 @@ impl Transform {
         }
         // An anchor past a registered projection's edge holds nothing, and
         // the command turns around the center, as GL JS's gestures do there.
+        // https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/ui/handler_manager.ts#L686-L720
         anchor = anchor.filter(|a| self.state.view().has_lat_lng_at(a, anchor_height));
         if let Some(a) = anchor.as_mut() {
             // An anchor that has no LatLng (NaN or infinite) is logged and
