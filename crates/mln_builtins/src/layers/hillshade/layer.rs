@@ -8,23 +8,21 @@
 // holds them (`Target::holds`): once, unless the frame that drew them failed,
 // and again in a new target when the world's width changes.
 
-use std::mem::offset_of;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use geometry::Point;
 use glam::dcamera::rh::proj::opengl::orthographic;
 use glam::{DMat4, DVec3};
-use mln_engine::draw::globe::GlobeTileMeshCache;
+use mln_engine::draw::projection::{TileTransform, tile_projection};
 use mln_engine::draw::{
-    Context, Draw, DrawGeometry, DrawIndexes, Draws, Indexes, LayerFrame, Mesh, RasterLayoutVertex, RenderStaticData,
-    Resources, SegmentBase, SharedAttribute, SharedIndexes, SharedTexture, SharedVertices, SimpleIdentity, StoredQuads,
-    Target, Textures, Uniforms, VertexAttributeArray, cast_matrix, projection_data, to_projection_ubo,
+    Draw, DrawRange, Draws, IndexBuffer, LayerFrame, Mesh, MeshDesc, Resources, Target, Texture, Textures, Uniforms,
+    VertexBinding, VertexBuffer,
 };
 use mln_engine::geo::world::WorldMapping;
 use mln_engine::layer::{
-    DemContents, EvaluateCx, EvaluatedLayer, Evaluation, FrameTile, Layer, LayerValues, OnTerrain, PrepareCx,
-    SurfaceLight, TileCx, TileData, UpdateCx, copied_vertices,
+    DemContents, EvaluateCx, EvaluatedLayer, Evaluation, FrameTile, ImageId, Layer, LayerValues, OnTerrain, PrepareCx,
+    RasterLayoutVertex, SurfaceLight, TileCx, TileData, UpdateCx,
 };
 use mln_engine::shaders::terrain::ubo::{HillshadeEvaluatedPropsUBO, HillshadeTilePropsUBO, MAX_ILLUMINATION_SOURCES};
 use mln_engine::source::DemTiles;
@@ -35,16 +33,17 @@ use mln_gfx::projection_variant::ProjectionVariant;
 use mln_gfx::shaders::layer_ubo::ProjectionUBO;
 use mln_gfx::texture2d::SamplerState;
 use mln_gfx::types::{TextureChannelDataType, TextureFilterType, TextureWrapType};
-use mln_gfx::{AttributeDataType, ColorMode, CullFaceMode, DrawMode, Rgba, Size};
+use mln_gfx::{ColorMode, CullFaceMode, DrawMode, Rgba, Size};
 use mln_style::color::Color;
 use mln_style::constants::EXTENT;
 use mln_style::layers::Hillshade;
 use mln_style::layers::hillshade_layer_properties::HillshadePaintProperties;
 use mln_style::math::deg2radf;
-use mln_style::types::{HillshadeIlluminationAnchorType, HillshadeMethodType, ResamplingType, TranslateAnchorType};
+use mln_style::types::{HillshadeIlluminationAnchorType, HillshadeMethodType, ResamplingType};
 
 use crate::layers::hillshade::programs;
 use crate::layers::hillshade::ubo::{HillshadeDrawableUBO, HillshadePrepareDrawableUBO, HillshadePrepareTilePropsUBO};
+use crate::layers::quads::{GlobeTileMeshCache, QUAD_RANGE, StoredQuads, quad_triangle_indices, raster_vertices};
 
 /// The slots of the programs' textures that the draws bind.
 const IMAGE_SLOT: usize = programs::HILLSHADE.texture_slot("image");
@@ -65,10 +64,10 @@ pub(crate) struct HillshadeTile {
 /// prepared in, and the draw that prepares them.
 struct DemTarget {
     /// The id of the tile's contents.
-    id: SimpleIdentity,
+    id: ImageId,
     target: Target,
     /// The DEM, which `prepare` samples.
-    _dem: SharedTexture,
+    _dem: Texture,
     /// The mesh of the draw that prepares the slopes, and the blocks it
     /// reads.
     prepare: Mesh,
@@ -85,9 +84,9 @@ pub(crate) struct RenderHillshadeLayer {
     /// DEMs' slopes are prepared for.
     log2_world_width: f32,
 
-    static_data_shared_vertices: Option<SharedVertices>,
+    static_data_shared_vertices: Option<VertexBuffer>,
     /// The triangles of the static data's quad.
-    static_data_indices: Option<SharedIndexes>,
+    static_data_indices: Option<IndexBuffer>,
     globe_meshes: GlobeTileMeshCache<RasterLayoutVertex>,
 
     /// The illumination of the evaluation the draws last drew with, before
@@ -191,42 +190,46 @@ fn log2_world_width(world: &WorldMapping) -> f32 {
     }
 }
 
-/// The vertex attributes of a hillshade (or prepare) draw over
-/// `vertices`.
-fn hillshade_vertex_attributes(vertices: &SharedVertices) -> VertexAttributeArray {
-    let mut attrs = VertexAttributeArray::new();
-    let stride = size_of::<RasterLayoutVertex>() as u32;
-    attrs.set_shared(
-        "pos",
-        SharedAttribute::new(
-            vertices.clone(),
-            AttributeDataType::Short2,
-            offset_of!(RasterLayoutVertex, a1) as u32,
-            stride,
-        ),
-    );
-    attrs.set_shared(
-        "texture_pos",
-        SharedAttribute::new(
-            vertices.clone(),
-            AttributeDataType::Short2,
-            offset_of!(RasterLayoutVertex, a2) as u32,
-            stride,
-        ),
-    );
-    attrs
+/// The mesh of a hillshade (or prepare) draw with `shader` in `color_mode`
+/// of `vertex_count` of `vertices`, and `ranges` of `indexes`, binding
+/// `texture` as its image.
+#[expect(clippy::too_many_arguments, reason = "the mesh's program, geometry and texture")]
+fn hillshade_mesh(
+    res: &mut Resources<'_>,
+    shader: ShaderKey,
+    color_mode: ColorMode,
+    vertices: &VertexBuffer,
+    vertex_count: usize,
+    indexes: IndexBuffer,
+    ranges: Vec<DrawRange>,
+    texture: &Texture,
+) -> Mesh {
+    let mut textures = Textures::default();
+    textures[IMAGE_SLOT] = Some(texture.clone());
+    res.mesh(MeshDesc {
+        shader,
+        color_mode,
+        cull_face_mode: CullFaceMode::disabled(),
+        mode: DrawMode::Triangles(),
+        vertices: vec![VertexBinding::of::<RasterLayoutVertex>(vertices)],
+        vertex_count,
+        instances: None,
+        indexes,
+        ranges,
+        textures,
+    })
 }
 
-/// The static data's quad, its vertices and its triangles, which this adds
-/// to `context`'s stores the first time.
+/// The static data's quad, its vertices and its triangles, which this makes
+/// through `res` the first time.
 fn static_quad<'a>(
-    vertices: &'a mut Option<SharedVertices>,
-    indexes: &'a mut Option<SharedIndexes>,
-    context: &mut Context,
-) -> (&'a SharedVertices, &'a SharedIndexes) {
+    vertices: &'a mut Option<VertexBuffer>,
+    indexes: &'a mut Option<IndexBuffer>,
+    res: &mut Resources<'_>,
+) -> (&'a VertexBuffer, &'a IndexBuffer) {
     (
-        vertices.get_or_insert_with(|| copied_vertices(context, &RenderStaticData::raster_vertices())),
-        indexes.get_or_insert_with(|| context.add_indexes(Indexes::new(RenderStaticData::quad_triangle_indices()))),
+        vertices.get_or_insert_with(|| res.vertices(&raster_vertices())),
+        indexes.get_or_insert_with(|| res.indexes(&quad_triangle_indices())),
     )
 }
 
@@ -242,7 +245,7 @@ fn dem_target(
     tile_id: &UnwrappedTileID,
     maxzoom: u8,
     log2_world_width: f32,
-    quad: (&SharedVertices, &SharedIndexes),
+    quad: (&VertexBuffer, &IndexBuffer),
 ) -> DemTarget {
     match previous {
         Some(previous)
@@ -253,9 +256,8 @@ fn dem_target(
             previous
         }
         _ => {
-            let shader =
-                res.context.shader_key(&programs::HILLSHADE_PREPARE, Uniforms::default(), ProjectionVariant::Mercator);
-            DemTarget::new(res, dem, tile_id, maxzoom, log2_world_width, &shader, quad)
+            let shader = res.shader_key(&programs::HILLSHADE_PREPARE, Uniforms::default(), ProjectionVariant::Mercator);
+            DemTarget::new(res, dem, tile_id, maxzoom, log2_world_width, shader, quad)
         }
     }
 }
@@ -337,52 +339,36 @@ impl Layer for RenderHillshadeLayer {
             globe_meshes,
             ..
         } = self;
-        let context = &mut *cx.res.context;
-        let hillshade_shader =
-            context.shader_key(&programs::HILLSHADE, Uniforms::default(), cx.base.projection_variant);
-        let quad = static_quad(static_data_shared_vertices, static_data_indices, context);
+        let res = &mut cx.res;
+        let hillshade_shader = res.shader_key(&programs::HILLSHADE, Uniforms::default(), cx.base.projection_variant);
+        let quad = static_quad(static_data_shared_vertices, static_data_indices, res);
         let tile_id = tile.draw_id();
         let previous = previous.map(|previous| previous.dem);
-        let unwrapped = tile_id.to_unwrapped();
-        let target = dem_target(previous, &mut cx.res, dem, &unwrapped, *maxzoom, *log2_world_width, quad);
+        let target = dem_target(previous, res, dem, &tile_id.to_unwrapped(), *maxzoom, *log2_world_width, quad);
         let target_texture = target.target.texture();
-        let context = &mut *cx.res.context;
 
         let masking = &dem.masking;
         // The tile's geometry: the globe's mesh of its mask, the mask's
         // quads, or the whole tile's quad.
-        let (vertices, vertex_count, indexes, segments): (SharedVertices, usize, DrawIndexes, Vec<SegmentBase>) =
+        let (vertices, vertex_count, indexes, ranges): (VertexBuffer, usize, IndexBuffer, Vec<DrawRange>) =
             if cx.base.projection_variant == ProjectionVariant::Globe {
-                let globe_mesh = globe_meshes.get(context, &tile_id.canonical, masking.mask(), RasterLayoutVertex::new);
+                let globe_mesh = globe_meshes.get(res, &tile_id.canonical, masking.mask(), RasterLayoutVertex::new);
                 (
                     globe_mesh.vertices.clone(),
                     globe_mesh.vertices.count(),
-                    globe_mesh.indexes(),
-                    globe_mesh.segments.iter().map(SegmentBase::copy).collect(),
+                    globe_mesh.indexes.clone(),
+                    globe_mesh.ranges.clone(),
                 )
-            } else if let Some(quads) = StoredQuads::of_mask(context, masking) {
-                (
-                    quads.vertices.clone(),
-                    quads.vertices.count(),
-                    quads.indexes.clone().into(),
-                    quads.segments.iter().map(SegmentBase::copy).collect(),
-                )
+            } else if let Some(quads) = StoredQuads::of_mask(res, masking.mask()) {
+                (quads.vertices.clone(), quads.vertices.count(), quads.indexes.clone(), quads.ranges)
             } else {
                 let (vertices, indexes) = quad;
-                (vertices.clone(), 4, indexes.clone().into(), RenderStaticData::raster_segments())
+                (vertices.clone(), 4, indexes.clone(), vec![QUAD_RANGE])
             };
-        let geometry = DrawGeometry {
-            vertices: hillshade_vertex_attributes(&vertices),
-            vertex_count: if segments.is_empty() { 0 } else { vertex_count },
-            mode: DrawMode::Triangles(),
-            indexes,
-            segments,
-            instances: None,
-        };
-        let mut textures = Textures::default();
-        textures[IMAGE_SLOT] = Some(target_texture.clone());
+        let vertex_count = if ranges.is_empty() { 0 } else { vertex_count };
+        let color_mode = ColorMode::alpha_blended();
         let mesh =
-            cx.res.mesh(hillshade_shader, ColorMode::alpha_blended(), CullFaceMode::disabled(), geometry, textures);
+            hillshade_mesh(res, hillshade_shader, color_mode, &vertices, vertex_count, indexes, ranges, target_texture);
         Some(HillshadeTile { mesh, dem: target })
     }
 
@@ -422,16 +408,13 @@ impl Layer for RenderHillshadeLayer {
             if !target.target.holds(&cx.res) {
                 out.target(&target.target).push(&target.prepare, Draw::DEFAULT, target.blocks);
             }
-            let context = &mut *cx.res.context;
-            let target_texture = target.target.texture();
-            if let Some(mut texture) = context.texture_mut(target_texture) {
-                texture.set_sampler(SamplerState {
-                    filter: resampling_filter,
-                    wrap_u: TextureWrapType::Clamp,
-                    wrap_v: TextureWrapType::Clamp,
-                    ..Default::default()
-                });
-            }
+            let sampler = SamplerState {
+                filter: resampling_filter,
+                wrap_u: TextureWrapType::Clamp,
+                wrap_v: TextureWrapType::Clamp,
+                ..Default::default()
+            };
+            cx.res.set_sampler(target.target.texture(), sampler);
 
             let draw = Draw { order: kept.seq(), ..Draw::DEFAULT };
             let Illumination { num_lights, .. } = *illumination
@@ -475,8 +458,8 @@ impl DemTarget {
         tile_id: &UnwrappedTileID,
         maxzoom: u8,
         log2_world_width: f32,
-        shader: &ShaderKey,
-        (vertices, indexes): (&SharedVertices, &SharedIndexes),
+        shader: ShaderKey,
+        (vertices, indexes): (&VertexBuffer, &IndexBuffer),
     ) -> DemTarget {
         let (dem_contents_id, generation) = (dem.id(), dem.generation());
         let (tilesize, stride, encoding, dem_image) = {
@@ -488,30 +471,19 @@ impl DemTarget {
         let target = res.target(size, TextureChannelDataType::UnsignedByte, Rgba::TRANSPARENT);
 
         // Nearest, as the Sobel kernel samples exact texel values.
-        let dem = res.context.add_texture_with(|texture| {
-            texture.set_image(Some(Rc::new(dem_image)));
-            texture.set_sampler(SamplerState {
-                filter: TextureFilterType::Nearest,
-                wrap_u: TextureWrapType::Clamp,
-                wrap_v: TextureWrapType::Clamp,
-                ..Default::default()
-            });
-        });
-        let geometry = DrawGeometry {
-            vertices: hillshade_vertex_attributes(vertices),
-            vertex_count: 4,
-            mode: DrawMode::Triangles(),
-            indexes: indexes.clone().into(),
-            segments: RenderStaticData::raster_segments(),
-            instances: None,
+        let sampler = SamplerState {
+            filter: TextureFilterType::Nearest,
+            wrap_u: TextureWrapType::Clamp,
+            wrap_v: TextureWrapType::Clamp,
+            ..Default::default()
         };
-        let mut textures = Textures::default();
-        textures[IMAGE_SLOT] = Some(dem.clone());
-        let prepare = res.mesh(shader.clone(), ColorMode::unblended(), CullFaceMode::disabled(), geometry, textures);
+        let dem = res.image_texture(Rc::new(dem_image), sampler);
+        let prepare =
+            hillshade_mesh(res, shader, ColorMode::unblended(), vertices, 4, indexes.clone(), vec![QUAD_RANGE], &dem);
         let extent = f64::from(EXTENT);
         let m =
             orthographic(0.0, extent, -extent, 0.0, -1.0, 1.0) * DMat4::from_translation(DVec3::new(0.0, -extent, 0.0));
-        let draw_ubo = HillshadePrepareDrawableUBO { matrix: cast_matrix(&m) };
+        let draw_ubo = HillshadePrepareDrawableUBO { matrix: m.as_mat4().to_cols_array() };
         let unpack = DemUnpack::of(encoding);
         let tile_props = HillshadePrepareTilePropsUBO {
             unpack: unpack.weights_and_base(),
@@ -536,17 +508,12 @@ impl RenderHillshadeLayer {
         num_lights: usize,
         frame: &LayerFrame<'_>,
     ) -> ((HillshadeDrawableUBO, HillshadeTilePropsUBO), ProjectionUBO) {
-        let projection = projection_data(
+        let projection = tile_projection(
             tile_id,
             frame,
-            [0.0, 0.0],
-            TranslateAnchorType::Viewport,
-            false,
-            false,
-            None,
-            !frame.camera_moving,
+            TileTransform { pixel_aligned: !frame.camera_moving, ..TileTransform::NONE },
         );
-        let drawable = HillshadeDrawableUBO { matrix: cast_matrix(&projection.fallback_matrix) };
+        let drawable = HillshadeDrawableUBO { matrix: projection.fallback_matrix.as_mat4().to_cols_array() };
         let tile_props = HillshadeTilePropsUBO {
             latrange: mln_engine::geo::lat_range(tile_id, frame.view.world()),
             exaggeration: *evaluated.hillshade_exaggeration.uniform(),
@@ -556,7 +523,7 @@ impl RenderHillshadeLayer {
             pad1: 0.0,
             pad2: 0.0,
         };
-        ((drawable, tile_props), to_projection_ubo(&projection))
+        ((drawable, tile_props), projection.ubo())
     }
 
     /// The illumination of the layer's evaluation `layer` at `frame`'s

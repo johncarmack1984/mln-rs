@@ -1,13 +1,10 @@
-use std::mem::offset_of;
-
 use geometry::Point;
 use glam::Vec2;
 use mln_engine::camera::{TileCoordinate, TileProjector};
 use mln_engine::draw::ground::{FrameGround, StandingDraw, TileGround};
+use mln_engine::draw::projection::{TileTransform, globe_extrude_scale, tile_projection};
 use mln_engine::draw::{
-    Draw, DrawGeometry, Draws, LayerFrame, RenderPass, RenderTile, SegmentBase, SharedAttribute, Textures, Uniforms,
-    VertexAttributeArray, cast_matrix, globe_extrude_scale, projection_data, refresh_paint_attributes,
-    to_projection_ubo,
+    Draw, Draws, LayerFrame, MeshDesc, RenderPass, RenderTile, Textures, VertexBinding, refresh_paint_attributes,
 };
 use mln_engine::layer::binders::PaintBinders as _;
 use mln_engine::layer::{
@@ -16,7 +13,7 @@ use mln_engine::layer::{
 };
 use mln_engine::tile::OverscaledTileID;
 use mln_gfx::shaders::layer_ubo::ProjectionUBO;
-use mln_gfx::{AttributeDataType, ColorMode, CullFaceMode, DrawMode};
+use mln_gfx::{ColorMode, CullFaceMode, DrawMode};
 use mln_style::color::Color;
 use mln_style::expression::EvaluationContext;
 use mln_style::geo::WrapMode;
@@ -27,6 +24,7 @@ use crate::layers::circle::bucket::{CircleBinders, CircleLayoutVertex};
 use crate::layers::circle::layout::CircleLayout;
 use crate::layers::circle::programs;
 use crate::layers::circle::ubo::{CircleDrawableUBO, CircleEvaluatedPropsUBO};
+use crate::layers::segments::SegmentBase;
 
 /// The slots of the programs' textures that the draws bind.
 const GROUND_DEPTH_SLOT: usize = programs::CIRCLE.texture_slot("ground_depth");
@@ -122,27 +120,24 @@ impl RenderCircleLayer {
         binders: &CircleBinders,
         frame: &LayerFrame<'_>,
     ) -> (CircleDrawableUBO, ProjectionUBO) {
-        const IN_VIEWPORT_PIXEL_UNITS: bool = false;
-        const NEAR_CLIPPED: bool = false;
         let evaluated = &layer.paint;
         let zoom = frame.view.zoom() as f32;
         let tile_id = tile_id.to_unwrapped();
-        let projection = projection_data(
+        let projection = tile_projection(
             &tile_id,
             frame,
-            *evaluated.circle_translate.uniform(),
-            *evaluated.circle_translate_anchor.uniform(),
-            NEAR_CLIPPED,
-            IN_VIEWPORT_PIXEL_UNITS,
-            None,
-            false,
+            TileTransform {
+                translate: *evaluated.circle_translate.uniform(),
+                anchor: *evaluated.circle_translate_anchor.uniform(),
+                ..TileTransform::NONE
+            },
         );
 
         let pitch_with_map = *evaluated.circle_pitch_alignment.uniform() == AlignmentType::Map;
         let pixels_to_tile_units = tile_id.pixels_to_tile_units(1.0, zoom);
         let latitude_scale = frame.view.projection().circle_radius_correction(frame.view);
         let draw_ubo = CircleDrawableUBO {
-            matrix: cast_matrix(&projection.fallback_matrix),
+            matrix: projection.fallback_matrix.as_mat4().to_cols_array(),
             extrude_scale: if pitch_with_map {
                 [pixels_to_tile_units, pixels_to_tile_units]
             } else {
@@ -159,7 +154,7 @@ impl RenderCircleLayer {
             pad2: 0.0,
             pad3: 0.0,
         };
-        (draw_ubo, to_projection_ubo(&projection))
+        (draw_ubo, projection.ubo())
     }
 
     /// The block of the layer's values that its draws share.
@@ -226,37 +221,24 @@ impl Layer for RenderCircleLayer {
         }
         let (vertices, indexes) =
             (bucket_vertices(geometry, &bucket.vertices)?, bucket_indexes(geometry, &bucket.triangles)?);
-        let context = &mut *cx.res.context;
-        let paint =
-            paint_vertices(context, geometry, &binders.interleaved_vertex_buffer, binders.depends_on_feature_state());
-        let mut uniforms = Uniforms::default();
-        let mut attrs = VertexAttributeArray::new();
-        binders.bind(&cx.values.evaluated.paint, paint.as_ref(), &mut attrs, &mut uniforms);
-        attrs.set_shared(
-            "pos",
-            SharedAttribute::new(
-                vertices,
-                AttributeDataType::Short2,
-                offset_of!(CircleLayoutVertex, a1) as u32,
-                size_of::<CircleLayoutVertex>() as u32,
-            ),
-        );
+        let res = &mut cx.res;
+        let buffer = &binders.interleaved_vertex_buffer;
+        let paint = paint_vertices(res, geometry, buffer, binders.depends_on_feature_state());
+        let paint = binders.paint(&cx.values.evaluated.paint, paint.as_ref());
         let vertex_count = if bucket.segments.is_empty() { 0 } else { bucket.vertices.len() };
-        let shader = context.shader_key(&programs::CIRCLE, uniforms, cx.base.projection_variant);
-        let mesh = cx.res.mesh(
+        let shader = res.shader_key(&programs::CIRCLE, paint.uniforms, cx.base.projection_variant);
+        let mesh = res.mesh(MeshDesc {
             shader,
-            ColorMode::alpha_blended(),
-            CullFaceMode::disabled(),
-            DrawGeometry {
-                vertices: attrs,
-                vertex_count,
-                mode: DrawMode::Triangles(),
-                indexes: indexes.into(),
-                segments: bucket.segments.iter().map(SegmentBase::copy).collect(),
-                instances: None,
-            },
-            Textures::default(),
-        );
+            color_mode: ColorMode::alpha_blended(),
+            cull_face_mode: CullFaceMode::disabled(),
+            mode: DrawMode::Triangles(),
+            vertices: [VertexBinding::of::<CircleLayoutVertex>(&vertices)].into_iter().chain(paint.vertices).collect(),
+            vertex_count,
+            instances: None,
+            indexes,
+            ranges: bucket.segments.iter().map(SegmentBase::range).collect(),
+            textures: Textures::default(),
+        });
         Some(StandingDraw::new(mesh))
     }
 
@@ -291,15 +273,15 @@ impl Layer for RenderCircleLayer {
             let Some(draw) = entry.value.as_mut() else {
                 continue;
             };
-            let context = &mut *cx.res.context;
-            refresh_paint_attributes(&draw.mesh, context, changes, |context, attrs| {
+            let res = &mut cx.res;
+            refresh_paint_attributes(&draw.mesh, res, changes, |res| {
                 let geometry = render_data.geometry();
                 let buffer = &binders.interleaved_vertex_buffer;
-                let paint = paint_vertices(context, geometry, buffer, binders.depends_on_feature_state());
-                binders.bind(evaluated, paint.as_ref(), attrs, &mut Uniforms::default());
+                let paint = paint_vertices(res, geometry, buffer, binders.depends_on_feature_state());
+                binders.paint(evaluated, paint.as_ref()).vertices
             });
-            draw.stand(context, ground, tile_id.to_unwrapped(), "ground_height", &bucket.centers);
-            draw.mesh.set_texture(context, GROUND_DEPTH_SLOT, ground.and_then(FrameGround::depth));
+            draw.stand(res, ground, tile_id.to_unwrapped(), "ground_height", &bucket.centers);
+            draw.mesh.set_texture(res, GROUND_DEPTH_SLOT, ground.and_then(FrameGround::depth));
             let (draw_ubo, projection) = Self::uniforms(layer, &tile_id, binders, cx.frame);
             // The draws keep the order they're pushed in, the tiles'.
             out.main().push_at(&draw.mesh, tile_id, &projection, Draw::DEFAULT, draw_ubo);

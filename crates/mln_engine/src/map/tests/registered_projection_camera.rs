@@ -5,11 +5,11 @@ use mln_style::error::ErrorKind;
 use mln_style::geo::{LatLng, LatLngBounds, WrapMode};
 use mln_style::size::Size;
 
-use crate::camera::{BoundOptions, CameraOptions, ConstrainMode, MapProjection};
+use crate::camera::{BoundOptions, CameraFitOptions, CameraOptions, ConstrainMode, MapProjection};
 use crate::exec::queue::Queue;
+use crate::geo::ScreenCoordinate;
 use crate::geo::projection::Projection;
 use crate::geo::world::WorldMapping;
-use crate::geo::{EdgeInsets, ScreenCoordinate};
 use crate::map::{Map, MapOptions};
 use crate::storage::stub_file_source::{ResponseType, StubFileSource};
 use crate::tests::{crs, registry_builder};
@@ -184,7 +184,7 @@ fn the_camera_for_a_polar_cap_centers_on_the_pole() {
     map.load_style_json(&style("test:polar", [0.0, 70.0], 2.0));
 
     let cap = LatLngBounds::hull(ll(60.0, -180.0), ll(90.0, 180.0));
-    let camera = map.camera_for_lat_lng_bounds(&cap, &EdgeInsets::default(), None, None).unwrap();
+    let camera = map.camera_for_lat_lng_bounds(&cap, &CameraFitOptions::default()).unwrap();
     assert_near(90.0, camera.center.unwrap().latitude(), 1e-6);
 
     // The fitted camera shows the whole cap: its edge at 60° N, down the
@@ -230,7 +230,7 @@ fn a_box_is_fitted_by_its_samples_in_one_batch() {
     // Its corners are the pole and one point on its edge, but the cap north
     // of 60 N is a disc around the pole.
     let cap = LatLngBounds::hull(ll(60.0, -180.0), ll(90.0, 180.0));
-    let camera = map.camera_for_lat_lng_bounds(&cap, &EdgeInsets::default(), None, None).unwrap();
+    let camera = map.camera_for_lat_lng_bounds(&cap, &CameraFitOptions::default()).unwrap();
     assert_near(90.0, camera.center.unwrap().latitude(), 1e-6);
     let calls = calls.lock();
     assert!(calls.contains(&(17 * 17 + 4 * 16)), "{calls:?}");
@@ -248,7 +248,10 @@ fn the_camera_for_a_polar_cap_fits_it_at_any_bearing() {
     map.load_style_json(&style("test:polar", [0.0, 70.0], 2.0));
 
     let cap = LatLngBounds::hull(ll(60.0, -180.0), ll(90.0, 180.0));
-    let at = |bearing: f64| map.camera_for_lat_lng_bounds(&cap, &EdgeInsets::default(), Some(bearing), None).unwrap();
+    let at = |bearing: f64| {
+        let options = CameraFitOptions { bearing: Some(bearing), ..CameraFitOptions::default() };
+        map.camera_for_lat_lng_bounds(&cap, &options).unwrap()
+    };
     let (north_up, turned) = (at(0.0), at(45.0));
     assert_near(north_up.zoom.unwrap(), turned.zoom.unwrap(), 1e-9);
     assert_near(45.0, turned.bearing.unwrap(), 1e-9);
@@ -264,7 +267,7 @@ fn the_camera_for_a_box_of_the_identity_fills_the_view_with_it() {
     map.load_style_json(&style("identity", [0.0, 0.0], 0.0));
 
     let quarter = LatLngBounds::hull(ll(0.0, 0.0), ll(90.0, 90.0));
-    let camera = map.camera_for_lat_lng_bounds(&quarter, &EdgeInsets::default(), None, None).unwrap();
+    let camera = map.camera_for_lat_lng_bounds(&quarter, &CameraFitOptions::default()).unwrap();
     assert_near(45.0, camera.center.unwrap().latitude(), 1e-9);
     assert_near(45.0, camera.center.unwrap().longitude(), 1e-9);
     assert_near(1.0, camera.zoom.unwrap(), 1e-6);
