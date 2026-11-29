@@ -1,7 +1,6 @@
 use approx::{assert_abs_diff_eq, assert_relative_eq};
 use glam::{DQuat, DVec2, DVec3, DVec4, Vec4Swizzles};
 use mln_style::constants::LATITUDE_MAX;
-use mln_style::crs::WorldMapping;
 use mln_style::geo::LatLng;
 use mln_style::size::Size;
 use mln_style::types::ProjectionDefinition;
@@ -24,9 +23,9 @@ fn pitched(pitch: f64) -> TransformState {
         extent: LogicalExtent::new(Size::new(512, 512), 1.0),
         projection_mode: ProjectionMode::default(),
         viewport: Viewport::default(),
-        projection: ProjectionDefinition::default(),
+        projection: ProjectionDefinition::default().into(),
     }
-    .to_state(&WorldMapping::default())
+    .to_state()
     .unwrap()
 }
 
@@ -295,9 +294,9 @@ fn alpine(pitched: bool) -> TransformState {
         extent: LogicalExtent::new(Size::new(301, 200), 1.0),
         projection_mode: ProjectionMode::default(),
         viewport: Viewport::default(),
-        projection: ProjectionDefinition::default(),
+        projection: ProjectionDefinition::default().into(),
     }
-    .to_state(&WorldMapping::default())
+    .to_state()
     .unwrap()
 }
 
@@ -395,9 +394,9 @@ fn the_center_at_its_altitude_draws_at_the_center() {
             extent: LogicalExtent::new(Size::new(512, 512), 1.0),
             projection_mode: ProjectionMode::default(),
             viewport: Viewport::default(),
-            projection: ProjectionDefinition::default(),
+            projection: ProjectionDefinition::default().into(),
         }
-        .to_state(&WorldMapping::default())
+        .to_state()
         .unwrap();
         let view = state.view();
         let center = Projection::project(&view.center(mln_style::geo::WrapMode::Unwrapped), view.scale());
@@ -595,9 +594,9 @@ fn terrain_planes_are_gl_js_planes() {
             extent: LogicalExtent::new(case.size, 1.0),
             projection_mode: ProjectionMode::default(),
             viewport: Viewport::default(),
-            projection: ProjectionDefinition::default(),
+            projection: ProjectionDefinition::default().into(),
         }
-        .to_state(&WorldMapping::default())
+        .to_state()
         .unwrap();
         state.set_terrain_min_elevation(Some(case.min_elevation));
         let view = state.view();
@@ -637,9 +636,9 @@ fn flat_far_planes_are_gl_js_planes() {
             extent: LogicalExtent::new(size, 1.0),
             projection_mode: ProjectionMode::default(),
             viewport: Viewport::default(),
-            projection: ProjectionDefinition::default(),
+            projection: ProjectionDefinition::default().into(),
         }
-        .to_state(&WorldMapping::default())
+        .to_state()
         .unwrap();
         let far_z = state.view().far_z();
         assert_relative_eq!(far_z, expected, max_relative = 1e-12);
@@ -718,9 +717,9 @@ fn the_terrain_far_plane_reaches_a_rolled_views_sides() {
         extent: LogicalExtent::new(Size::new(250, 500), 1.0),
         projection_mode: ProjectionMode::default(),
         viewport: Viewport::default(),
-        projection: ProjectionDefinition::default(),
+        projection: ProjectionDefinition::default().into(),
     }
-    .to_state(&WorldMapping::default())
+    .to_state()
     .unwrap();
     state.set_terrain_min_elevation(Some(0.0));
     let view = state.view();
@@ -757,9 +756,9 @@ fn raised(projection: ProjectionDefinition, zoom: f64, center_altitude: f64) -> 
         extent: LogicalExtent::new(Size::new(512, 512), 1.0),
         projection_mode: ProjectionMode::default(),
         viewport: Viewport::default(),
-        projection,
+        projection: projection.into(),
     }
-    .to_state(&WorldMapping::default())
+    .to_state()
     .unwrap()
 }
 
@@ -1050,9 +1049,9 @@ fn on_globe(pitch: f64, bearing: f64, center_altitude: f64) -> TransformState {
         extent: LogicalExtent::new(Size::new(512, 512), 1.0),
         projection_mode: ProjectionMode::default(),
         viewport: Viewport::default(),
-        projection: ProjectionDefinition::new(mln_style::types::ProjectionType::VerticalPerspective),
+        projection: ProjectionDefinition::new(mln_style::types::ProjectionType::VerticalPerspective).into(),
     }
-    .to_state(&WorldMapping::default())
+    .to_state()
     .unwrap();
     state.set_limits(CameraLimits { max_pitch: crate::camera::constants::PITCH_MAX, ..*state.limits() }).unwrap();
     assert!(state.view().is_globe());
@@ -1189,9 +1188,9 @@ fn rolled(width: u32, height: u32, pitch: f64, roll: f64, padding: crate::geo::E
         extent: LogicalExtent::new(Size::new(width, height), 1.0),
         projection_mode: ProjectionMode::default(),
         viewport: Viewport::default(),
-        projection: ProjectionDefinition::default(),
+        projection: ProjectionDefinition::default().into(),
     }
-    .to_state(&WorldMapping::default())
+    .to_state()
     .unwrap();
     state.set_terrain_min_elevation(Some(0.0));
     state

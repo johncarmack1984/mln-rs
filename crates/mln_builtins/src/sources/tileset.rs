@@ -23,13 +23,13 @@ use mln_engine::storage::response::{Caching, Reason};
 use mln_engine::storage::{Data, FileSource, LoadingMethod, Request, Resource, Response, StoragePolicy};
 use mln_engine::tile::cut::{Ancestor, Cut, CutData};
 use mln_engine::tile::{OverscaledTileID, TileData};
-use mln_style::crs::TileMatrixSet;
+use mln_style::crs::{TileMatrixSet, WorldMapping};
 use mln_style::error::Error;
 use mln_style::hash::{HashMap, hash_bytes};
 use mln_style::layer::SourceKind;
 use mln_style::source::{SourceCommon, SourceData};
+use mln_style::sources::tileset::{PromoteId, TilesetSourceOptions, TilesetSourceType};
 pub use mln_style::sources::tileset::{RasterDemKind, RasterKind, TilesetKind, VectorKind};
-use mln_style::sources::tileset::{TilesetSourceOptions, TilesetSourceType};
 use mln_style::tile_id::CanonicalTileID;
 use mln_style::tileset::{RasterEncoding, Scheme, Tileset, VectorEncoding};
 use mln_style::{Source, constants};
@@ -94,7 +94,12 @@ macro_rules! tileset_source_type {
                 load(source)
             }
 
-            fn describe(options: &TilesetSourceOptions, data: Option<Data>, respond: Respond<Described<Tileset>>) {
+            fn describe(
+                options: &TilesetSourceOptions,
+                _world: &WorldMapping,
+                data: Option<Data>,
+                respond: Respond<Described<Tileset>>,
+            ) {
                 describe::<$kind>(options, data, respond);
             }
 
@@ -249,11 +254,14 @@ enum VectorTileEncoding {
 }
 
 impl VectorTileEncoding {
-    fn decode(self, data: Data) -> TileData {
+    /// `data`, whose features take their ids from the properties that
+    /// `promote_id` names.
+    fn decode(self, data: Data, promote_id: Option<&Arc<PromoteId>>) -> TileData {
+        let promote_id = promote_id.cloned();
         match self {
-            VectorTileEncoding::Mvt => TileData::Mvt(mln_engine::tile::MvtTile::new(data)),
+            VectorTileEncoding::Mvt => TileData::Mvt(mln_engine::tile::MvtTile::with_promote_id(data, promote_id)),
             VectorTileEncoding::Mlt { fast_pfor_enabled } => {
-                TileData::Mlt(mln_engine::tile::MltTile::new(data, fast_pfor_enabled))
+                TileData::Mlt(mln_engine::tile::MltTile::with_promote_id(data, fast_pfor_enabled, promote_id))
             }
         }
     }
@@ -270,8 +278,8 @@ struct Tilesets {
     params: NetworkParams,
     /// The map's pixel ratio, which raster tiles' resources ask for.
     pixel_ratio: f32,
-    /// The tile matrix set of the map's world, whose units the tiles'
-    /// `{bbox}` is in.
+    /// The tile matrix set of the map's world as of the last update, whose
+    /// units the tiles' `{bbox}` is in.
     tile_matrix_set: TileMatrixSet,
 }
 
@@ -294,6 +302,7 @@ impl NetworkParams {
 struct TilesetData {
     tileset: Tileset,
     encoding: VectorTileEncoding,
+    promote_id: Option<Arc<PromoteId>>,
     file_source: Option<Arc<dyn FileSource>>,
     ancestors: Ancestors,
 }
@@ -444,7 +453,7 @@ impl Tilesets {
         let tileset = self.tileset.as_ref().filter(|tileset| !tileset.tiles.is_empty())?;
         // A tile's `{bbox}` is its box in the grid of the map's world, so the
         // tiles of URLs that hold one load again when the grid changes.
-        let tile_matrix_set = update.map().tile_matrix_set;
+        let tile_matrix_set = update.map().world.tile_matrix_set();
         if self.tile_matrix_set != tile_matrix_set {
             if tileset.tiles.iter().any(|url| url.contains("{bbox}")) {
                 update.clear_tiles();
@@ -461,14 +470,25 @@ impl Tilesets {
         let dem_encoding =
             (self.tiles == Tiles::Dem).then(|| tileset.raster_encoding.unwrap_or(RasterEncoding::Mapbox));
         let file_source = update.map().file_source.clone();
+        let promote_id = options.promote_id.clone();
+        if self.data.as_ref().is_some_and(|current| current.promote_id != promote_id) {
+            // The tiles' features have other ids.
+            update.clear_tiles();
+        }
         let current = self.data.as_ref().is_some_and(|current| {
             current.tileset == *tileset
                 && current.encoding == encoding
+                && current.promote_id == promote_id
                 && same_file_source(current.file_source.as_ref(), file_source.as_ref())
         });
         if !current {
-            self.data =
-                Some(TilesetData { tileset: tileset.clone(), encoding, file_source, ancestors: Ancestors::default() });
+            self.data = Some(TilesetData {
+                tileset: tileset.clone(),
+                encoding,
+                promote_id,
+                file_source,
+                ancestors: Ancestors::default(),
+            });
         }
         let tile_size = if vector { constants::TILE_SIZE_I } else { options.tile_size };
         let mut zoom_range = tileset.zoom_range;
@@ -685,16 +705,18 @@ impl TilesetData {
         fetched: Option<Fetched>,
     ) -> (TileData, Option<Arc<Ancestor>>) {
         let loaded = loaded_tile(&self.tileset, id);
+        let (encoding, promote_id) = (self.encoding, self.promote_id.as_ref());
+        let decode = |data| encoding.decode(data, promote_id);
         match Cut::of(&id.canonical, self.tileset.zoom_range.max) {
             Some(cut) => {
-                let ancestor = self.ancestors.get(loaded, url, data, self.encoding, fetched);
+                let ancestor = self.ancestors.get(loaded, url, data, decode, fetched);
                 (TileData::Cut(Arc::new(CutData::new(ancestor, cut))), None)
             }
             None if loaded.z == self.tileset.zoom_range.max => {
-                let ancestor = self.ancestors.get(loaded, url, data, self.encoding, fetched);
+                let ancestor = self.ancestors.get(loaded, url, data, decode, fetched);
                 (ancestor.data().clone(), Some(ancestor))
             }
-            None => (self.encoding.decode(data), None),
+            None => (decode(data), None),
         }
     }
 
@@ -757,13 +779,13 @@ impl Ancestors {
         id: CanonicalTileID,
         url: &str,
         data: Data,
-        encoding: VectorTileEncoding,
+        decode: impl FnOnce(Data) -> TileData,
         fetched: Option<Fetched>,
     ) -> Arc<Ancestor> {
         self.0.retain(|_, held| held.ancestor.strong_count() > 0);
         let ancestor = match self.0.get(&id).and_then(|held| held.ancestor.upgrade()) {
             Some(ancestor) if encoded(ancestor.data()) == Some(data.as_slice()) => ancestor,
-            _ => Arc::new(Ancestor::new(encoding.decode(data))),
+            _ => Arc::new(Ancestor::new(decode(data))),
         };
         self.0.insert(id, Held { ancestor: Arc::downgrade(&ancestor), url: url.to_owned(), fetched });
         ancestor

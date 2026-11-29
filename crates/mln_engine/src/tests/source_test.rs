@@ -740,9 +740,11 @@ fn tile_attribution(kind: Tiled, attribution: &'static str) {
         std::thread::yield_now();
     };
     let (sender, receiver) = std::sync::mpsc::channel();
-    source_type.describe_job(&source, response.data)(Box::new(move |result| {
-        let _ = sender.send(result);
-    }));
+    source_type.describe_job(&source, &mln_style::crs::WorldMapping::default(), response.data)(Box::new(
+        move |result| {
+            let _ = sender.send(result);
+        },
+    ));
     let described = source.with_description(receiver.recv().unwrap().unwrap());
     assert_eq!(Some(attribution.to_owned()), registry.source_attribution(&described));
     assert!(source_type.metadata_changed(&source, &described));

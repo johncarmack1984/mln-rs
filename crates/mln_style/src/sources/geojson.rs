@@ -1,11 +1,11 @@
 //! GeoJSON sources: features from GeoJSON data that the style or the API
 //! gives, or that the source's URL points to, cut into tiles or clustered.
 //!
-//! The data is tiled and clustered in the world square of the source's
-//! style, Mercator's or a registered projection's; it stays lng/lat to the
-//! app. When the style's projection changes, a source tiles its data again
-//! in the new one from its URL's GeoJSON or the style's. A source keeps no
-//! GeoJSON set on it, in any projection.
+//! The data is tiled and clustered in the world square of the map that
+//! draws the source, Mercator's or a registered projection's; it stays
+//! lng/lat to the app. When the style's projection changes, the map tiles a
+//! source's data again in the new one from its URL's GeoJSON or the
+//! style's. A source keeps no GeoJSON set on it, in any projection.
 
 mod reproject;
 
@@ -16,7 +16,6 @@ pub use reproject::features_to_world;
 
 use crate::collections::VecMap;
 use crate::conversion::{Convertible, Error as ConversionError};
-use crate::crs::WorldMapping;
 use crate::expression::{Expr, Functions};
 use crate::layer::SourceKind;
 use crate::range::Range;
@@ -45,6 +44,15 @@ pub struct GeoJSONOptions {
     pub cluster_min_points: usize,
     pub cluster_properties: ClusterProperties,
 
+    // Feature ids
+    /// Whether each feature's id is its index in the data, in place of the
+    /// id it has.
+    pub generate_id: bool,
+    /// The property whose value is each feature's id, in place of the id it
+    /// has or [`generate_id`](Self::generate_id) gives it. A feature without
+    /// the property has no id.
+    pub promote_id: Option<String>,
+
     // Update options
     pub synchronous_update: bool,
 
@@ -67,6 +75,8 @@ impl Default for GeoJSONOptions {
             cluster_max_zoom: 17,
             cluster_min_points: 2,
             cluster_properties: ClusterProperties::new(),
+            generate_id: false,
+            promote_id: None,
             synchronous_update: false,
             attribution: None,
         }
@@ -87,6 +97,8 @@ impl std::fmt::Debug for GeoJSONOptions {
             .field("cluster_max_zoom", &self.cluster_max_zoom)
             .field("cluster_min_points", &self.cluster_min_points)
             .field("cluster_properties", &self.cluster_properties.keys().collect::<Vec<_>>())
+            .field("generate_id", &self.generate_id)
+            .field("promote_id", &self.promote_id)
             .field("synchronous_update", &self.synchronous_update)
             .field("attribution", &self.attribution)
             .finish()
@@ -118,20 +130,16 @@ pub struct GeoJsonSourceOptions {
     pub inline: Option<InlineGeoJson>,
     /// `options.synchronous_update` until the source's override replaces it.
     pub synchronous_update: bool,
-    /// How lng/lat maps to the world square of the source's style, where its
-    /// data is tiled. The style sets it when the source joins it and when its
-    /// projection changes.
-    pub world: WorldMapping,
 }
 
 impl GeoJsonSourceOptions {
     #[must_use]
     pub fn new(options: Arc<GeoJSONOptions>) -> Self {
         let synchronous_update = options.synchronous_update;
-        GeoJsonSourceOptions { options, url: None, inline: None, synchronous_update, world: WorldMapping::default() }
+        GeoJsonSourceOptions { options, url: None, inline: None, synchronous_update }
     }
 
-    /// Whether the source has GeoJSON to tile again when its style's
+    /// Whether the source has GeoJSON to tile again when the style's
     /// projection changes: a URL to request it from, or the style's.
     #[must_use]
     pub fn tiles_again(&self) -> bool {
@@ -155,21 +163,6 @@ impl StyleSourceType for GeoJsonSourceType {
         error: &mut ConversionError,
     ) -> Option<SourceData<Self>> {
         crate::conversion::source::convert_geojson_source(value, functions, error)
-    }
-
-    /// The source with `world` in its options, whose GeoJSON loads again
-    /// to be tiled in it, if it has some
-    /// ([`GeoJsonSourceOptions::tiles_again`]).
-    fn in_projection(source: &SourceData<Self>, world: &WorldMapping) -> Option<SourceData<Self>> {
-        if source.options.world == *world {
-            return None;
-        }
-        let mut source = source.clone();
-        source.options.world = world.clone();
-        if source.options.tiles_again() {
-            source.load += 1;
-        }
-        Some(source)
     }
 }
 
@@ -203,6 +196,3 @@ impl GeoJsonSourceType {
 pub fn geojson_source(id: &str, options: Arc<GeoJSONOptions>) -> Source {
     Source::new(id, SourceData::<GeoJsonSourceType>::new(GeoJsonSourceOptions::new(options)))
 }
-
-#[cfg(test)]
-mod tests;

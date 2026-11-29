@@ -211,7 +211,7 @@ pub(crate) fn map_settings(
     crate::source::MapSettings {
         mode,
         pixel_ratio: 1.0,
-        tile_matrix_set: mln_style::crs::TileMatrixSet::WEB_MERCATOR,
+        world: mln_style::crs::WorldMapping::default(),
         max_zoom: 22.0,
         file_source,
         fast_pfor_enabled: false,
@@ -441,6 +441,7 @@ pub(crate) fn style(
         global_state: None,
         font_faces: None,
         glyph_pbfs: true,
+        world: mln_style::crs::WorldMapping::default(),
     })
 }
 
@@ -462,16 +463,19 @@ pub(crate) fn create_render_source(
 }
 
 /// `source` with the description that its type knows without a fetch, such
-/// as the tileset or the GeoJSON a style lists, as the map's loader gives it.
+/// as the tileset or the GeoJSON a style lists, as the map's loader gives it
+/// on a Mercator map.
 pub(crate) fn ready(source: mln_style::Source) -> mln_style::Source {
     let source_type = registry().source_type(source.info().name).expect("a source type of the tests");
     match source_type.plan_load(&source) {
         crate::source::Load::Ready(description) => source.with_description(Some(description)),
         crate::source::Load::Describe => {
             let (sender, receiver) = std::sync::mpsc::channel();
-            source_type.describe_job(&source, None)(Box::new(move |described| {
-                let _ = sender.send(described);
-            }));
+            source_type.describe_job(&source, &mln_style::crs::WorldMapping::default(), None)(Box::new(
+                move |described| {
+                    let _ = sender.send(described);
+                },
+            ));
             let described = receiver.recv().expect("an answer").expect("a description");
             source.with_description(described)
         }

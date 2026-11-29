@@ -15,9 +15,8 @@ use crate::camera::ground::GroundHit;
 use crate::camera::mode::ConstrainMode;
 use crate::camera::vertical_perspective_projection::VerticalPerspectiveProjection;
 use crate::camera::view::{
-    NorthOrientation, View, ViewParams, center_offset, map_offset, max_mercator_horizon_angle, scale_zoom, zoom_scale,
+    NorthOrientation, View, ViewParams, center_offset, max_mercator_horizon_angle, scale_zoom, zoom_scale,
 };
-use crate::geo::constants::M2PI;
 use crate::geo::projection::Projection;
 use crate::geo::{EdgeInsets, ScreenCoordinate};
 
@@ -162,7 +161,7 @@ impl TransformState {
 
         // The meters of the center's place, where the limits put it.
         let world_z = position.z + dz * travel;
-        let alt_m = world_z * self.view.world().meters_per_world_unit(&self.view.center_world());
+        let alt_m = world_z * self.view.world().height_meters_per_world_unit(&self.view.center_world());
         self.set_center_altitude(alt_m);
         self.set_angle(new_bearing);
         self.set_pitch(new_pitch);
@@ -465,7 +464,8 @@ impl TransformState {
         // range toward a pole as far as the zoom allows.
         if self.view.is_globe() {
             let max_latitude = VerticalPerspectiveProjection::max_latitude(&self.view, scale_zoom(scale));
-            let max_y = Projection::world_size(scale) / M2PI * mln_style::math::deg2rad(max_latitude).tan().asinh();
+            let at_max = LatLng::saturating(max_latitude, 0.0, WrapMode::Unwrapped);
+            let max_y = center_offset(self.view.world(), &at_max, scale).map_or(f64::INFINITY, |(_, max_y)| max_y);
             y = mln_style::math::clamp_f64(y, -max_y, max_y);
             return (scale, x, y);
         }
@@ -765,7 +765,7 @@ impl TransformState {
             // `constrain` keeps the center in the world square, or in the
             // bounds there.
             let scale = mln_style::math::clamp_f64(zoom_scale(zoom), self.constrained_min_scale(), self.max_scale());
-            let Some((x, y)) = center_offset(self.view.world(), lat_lng, scale, false) else {
+            let Some((x, y)) = center_offset(self.view.world(), lat_lng, scale) else {
                 return;
             };
             let (scale, x, y) = self.constrain(scale, x, y);
@@ -812,11 +812,10 @@ impl TransformState {
             self.constrained_min_scale()
         };
         let new_scale = mln_style::math::clamp_f64(zoom_scale(zoom), min_scale, self.max_scale());
-        let (x, y) = map_offset(&constrained, new_scale, globe);
         // A far unwrapped longitude can overflow the point.
-        if !x.is_finite() || !y.is_finite() {
+        let Some((x, y)) = center_offset(self.view.world(), &constrained, new_scale) else {
             return;
-        }
+        };
         let (scale, x, y) = self.constrain(new_scale, x, y);
         self.update(|p| {
             p.scale = scale;
@@ -936,8 +935,8 @@ impl TransformState {
         let mapping = view.world();
         let eye = view.eye_position();
         let forward = view.camera_pose().forward();
-        // Meters per world unit at zoom 0, across the ground at `hit`.
-        let meters = mapping.meters_per_world_unit(&Point::new(hit.world.x, hit.world.y));
+        // Meters per world unit at zoom 0 at `hit`, at the scale of heights.
+        let meters = mapping.height_meters_per_world_unit(&Point::new(hit.world.x, hit.world.y));
         let to_hit = DVec3::new((hit.world.x - eye.x) * meters, (hit.world.y - eye.y) * meters, hit.height - eye.z);
         let distance = to_hit.dot(forward);
         if !(distance.is_finite() && distance > 0.0) {

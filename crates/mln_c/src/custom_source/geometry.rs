@@ -9,7 +9,7 @@ use mln_style::constants;
 use mln_style::crs::WorldMapping;
 use mln_style::layer::SourceKind;
 use mln_style::range::Range;
-use mln_style::source::{SourceData, SourceTypeInfo, StyleSourceType};
+use mln_style::source::{SourceTypeInfo, StyleSourceType};
 use mln_style::sources::geojson::features_to_world;
 use mln_style::tile_id::CanonicalTileID;
 
@@ -44,11 +44,6 @@ pub(crate) struct CustomGeometrySourceOptions {
     pub(crate) zoom_range: Range<u8>,
     /// The host's functions that give the tiles' GeoJSON.
     pub(crate) tile_functions: Arc<TileFunctions<GeoJson>>,
-    /// How lng/lat maps to the world square of the source's style, where the
-    /// host's GeoJSON is cut into tiles and the regions it invalidates lie.
-    /// The style sets it when the source joins it and when its projection
-    /// changes.
-    pub(crate) world: WorldMapping,
 }
 
 impl std::fmt::Debug for CustomGeometrySourceOptions {
@@ -57,7 +52,6 @@ impl std::fmt::Debug for CustomGeometrySourceOptions {
             .field("tile_options", &self.tile_options)
             .field("zoom_range", &self.zoom_range)
             .field("tile_functions", &self.tile_functions)
-            .field("world", &self.world)
             .finish()
     }
 }
@@ -67,16 +61,6 @@ impl StyleSourceType for CustomGeometrySourceType {
         SourceTypeInfo { name: "custom-geometry", layer_kind: SourceKind::Geometry, from_json: false };
 
     type Options = CustomGeometrySourceOptions;
-
-    /// The source with `world` in its options, where its tiles are cut.
-    fn in_projection(source: &SourceData<Self>, world: &WorldMapping) -> Option<SourceData<Self>> {
-        if source.options.world == *world {
-            return None;
-        }
-        let mut source = source.clone();
-        source.options.world = world.clone();
-        Some(source)
-    }
 }
 
 impl CustomGeometrySourceOptions {
@@ -85,7 +69,6 @@ impl CustomGeometrySourceOptions {
         !Arc::ptr_eq(&self.tile_options, &other.tile_options)
             || self.zoom_range != other.zoom_range
             || !Arc::ptr_eq(&self.tile_functions, &other.tile_functions)
-            || self.world != other.world
     }
 }
 
@@ -124,11 +107,7 @@ pub(crate) fn tile_features(
 
 #[cfg(test)]
 mod tests {
-    use mln_style::Edit;
-    use mln_style::source::Source;
-
     use super::*;
-    use crate::custom_source::TileFunctions;
     use crate::registry::registry;
 
     /// The box from 0 to 20 E and 20 to 40 N, as a host gives it.
@@ -164,28 +143,5 @@ mod tests {
         // 40 to 20 N from 0.38 to 0.44 down it.
         let tile = tile_features(box_from_the_host(), &root, &TileOptions::default(), &WorldMapping::default());
         assert_eq!([(4096, 3101), (4551, 3631)], box_corners(&tile));
-    }
-
-    #[test]
-    fn a_source_cuts_its_tiles_in_the_world_square_of_the_style_it_joins() {
-        let options = CustomGeometrySourceOptions {
-            tile_options: Arc::new(TileOptions::default()),
-            zoom_range: Range::new(0, 18),
-            tile_functions: Arc::new(TileFunctions { fetch_tile: None, cancel_tile: None }),
-            world: WorldMapping::default(),
-        };
-        let source = Source::new("custom", SourceData::<CustomGeometrySourceType>::new(options));
-        let mut style = mln_style::Style::from_json(
-            registry().style(),
-            r#"{"version": 8, "projection": {"type": "identity"}, "sources": {}, "layers": []}"#,
-        )
-        .unwrap();
-
-        style.apply(Edit::AddSource(source.clone())).unwrap();
-
-        let data = |source| SourceData::<CustomGeometrySourceType>::recover(source).unwrap();
-        let joined = data(style.get_source("custom").unwrap());
-        assert_eq!("identity", joined.options.world.name());
-        assert!(joined.options.differs(&data(&source).options));
     }
 }

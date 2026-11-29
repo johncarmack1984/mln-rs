@@ -141,6 +141,9 @@ fn geojson_tiled_for_another_projection_is_not_drawn() {
 // gtest: Map.GeoJSONIsTiledAgainWhenTheProjectionChanges
 // The style's GeoJSON and a URL's are tiled again; the data set on a source
 // isn't kept, where MapLibre Native keeps it in a registered projection.
+// GL JS's guide lists a change of projection after the sources load as
+// unsupported:
+// https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/docs/guides/custom-crs.md?plain=1#L221
 #[test]
 fn geojson_is_tiled_again_when_the_projection_changes() {
     let (inline, set, url) = ("inline-tiled-again", "set-tiled-again", "url-tiled-again");
@@ -207,4 +210,26 @@ fn geojson_that_cannot_be_tiled_again_warns_once() {
     set_geojson(&map, given, POINT);
     assert_eq!(2, points_drawn(&map));
     assert_eq!(vec![draws_nothing(given)], warnings_about(&[given, url]));
+}
+
+// `within` and `distance` take a feature's tile coordinates to lng/lat
+// through the map's projection, so the point is inside a square around it,
+// and near itself, in a registered projection as in Mercator.
+#[test]
+fn geometry_filters_place_features_in_the_projection() {
+    let square = r#"{"type": "Polygon", "coordinates": [[[44, 44], [46, 44], [46, 46], [44, 46], [44, 44]]]}"#;
+    let near = r#"["<", ["distance", {"type": "Point", "coordinates": [45, 45]}], 10000]"#;
+    for (id, filter) in [("within-a-square", format!(r#"["within", {square}]"#)), ("near-itself", near.to_owned())] {
+        let map = still(&format!(
+            r#"{{"version": 8, "projection": {{"type": "identity"}},
+                "sources": {{"{id}": {{"type": "geojson", "data": {POINT}}}}},
+                "layers": [{{"id": "{id}", "type": "circle", "source": "{id}", "filter": {filter}}}]}}"#
+        ));
+        assert_eq!(1, points_drawn(&map), "{id} in the identity");
+        set_projection(&map, "test:wide-identity");
+        assert_eq!(1, points_drawn(&map), "{id} in the wide identity");
+        set_projection(&map, "mercator");
+        assert_eq!(1, points_drawn(&map), "{id} in Mercator");
+        assert_eq!(Vec::<String>::new(), warnings_about(&[id]));
+    }
 }

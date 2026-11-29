@@ -15,6 +15,14 @@ pub use world::WorldMapping;
 use crate::constants::EARTH_RADIUS_M;
 use crate::projection::IDENTITY_PROJECTION_NAME;
 
+/// A position that a mapping or a converter has no answer for.
+const NO_ANSWER: [f64; 2] = [f64::NAN, f64::NAN];
+
+/// Whether `position` is an answer: both of its coordinates finite.
+fn is_answer(position: &[f64; 2]) -> bool {
+    position[0].is_finite() && position[1].is_finite()
+}
+
 /// Converts positions between lng/lat and a coordinate reference system's
 /// coordinates, a batch at a time. A position that has no answer comes out
 /// NaN. The map calls it from any thread, several at once.

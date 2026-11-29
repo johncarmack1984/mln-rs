@@ -14,7 +14,7 @@ use serde_json::Value as Json;
 use super::{Aggregate, Clusters, Error, MAX_ZOOM, Options, abbreviate};
 use crate::sources::geojson::TileFeatures;
 
-const DEFAULT: Options = Options { max_zoom: 16, radius: 40.0, extent: 512, min_points: 2 };
+const DEFAULT: Options = Options { max_zoom: 16, radius: 40.0, extent: 512, min_points: 2, generate_id: false };
 
 /// `features` clustered in Mercator with `options` and `aggregate`.
 fn mercator(features: Vec<Feature<f64>>, options: Options, aggregate: Option<&dyn Aggregate>) -> Clusters {
@@ -265,7 +265,7 @@ fn in_unit_square(positions: &[(f64, f64)]) -> Clusters {
     let points = positions.iter().map(|&(x, y)| Feature::new(Point::new(x, y))).collect();
     let tile_matrix_set = TileMatrixSet { origin: [0.0, 0.0], extent_at_zoom0: 1.0 };
     let crs = Crs { name: "test:unit-square".to_owned(), converter: Box::new(UnitSquare), tile_matrix_set };
-    Clusters::new(points, &WorldMapping::new(Arc::new(crs)), Options::default(), None).unwrap()
+    Clusters::new(points, &WorldMapping::new(Arc::new(crs)), DEFAULT, None).unwrap()
 }
 
 #[test]

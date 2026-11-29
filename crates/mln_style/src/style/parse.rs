@@ -321,8 +321,6 @@ impl Parser {
             return;
         };
 
-        // The style's projection, which `parse` reads before its sources.
-        let world = self.registry.world(&self.projection);
         for (id, property) in members(object) {
             let mut error = Error::default();
             let Some(source) = convert_source(&Convertible::from(property), &mut error, id, &self.registry) else {
@@ -330,7 +328,7 @@ impl Parser {
                 continue;
             };
 
-            self.sources.push(source.in_projection(&world).unwrap_or(source));
+            self.sources.push(source);
         }
     }
 

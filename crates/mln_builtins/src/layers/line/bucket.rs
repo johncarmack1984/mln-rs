@@ -11,6 +11,7 @@ use mln_engine::tile::OverscaledTileID;
 use mln_engine::tile::feature::numeric_value_f64;
 use mln_gfx::gfx_types::AttributeDataType;
 use mln_style::color::Color;
+use mln_style::crs::WorldMapping;
 use mln_style::expression::{EvaluationContext, Image, Value};
 use mln_style::feature::GeometryTileFeature;
 use mln_style::geometry::FeatureType;
@@ -127,6 +128,7 @@ impl PaintPropertyBinderBase for DashArrayBinder {
         _pattern_positions: &ImagePositions,
         _pattern_dependencies: Option<&PatternDependency>,
         canonical: &CanonicalTileID,
+        world: &WorldMapping,
         _formatted_section: &Value,
     ) {
         let DashArrayBinder::PerFeature(dashes) = self else {
@@ -136,8 +138,9 @@ impl PaintPropertyBinderBase for DashArrayBinder {
         let Some(vertex_offset) = vertex_data.offset() else {
             return;
         };
-        let context =
-            EvaluationContext::with_zoom_feature(*zoom, Some(feature)).with_canonical_tile_id(Some(canonical));
+        let context = EvaluationContext::with_zoom_feature(*zoom, Some(feature))
+            .with_canonical_tile_id(Some(canonical))
+            .with_world(Some(world));
         let dasharray = expression.evaluate(&context, default_value.clone());
         let cap =
             if cap.evaluate(&context) == LineCapType::Round { LinePatternCap::Round } else { LinePatternCap::Square };
@@ -227,12 +230,14 @@ impl LineBucket {
         !self.segments.is_empty()
     }
 
-    /// Adds `line`, a line of `feature`'s geometry in the tile `canonical`.
+    /// Adds `line`, a line of `feature`'s geometry in the tile `canonical`
+    /// of the world square of `world`.
     pub(crate) fn add_geometry(
         &mut self,
         line: &[Point<i16>],
         feature: &dyn GeometryTileFeature,
         canonical: &CanonicalTileID,
+        world: &WorldMapping,
         tessellator: &mut Tessellator,
     ) {
         let closed = feature.get_type() == FeatureType::Polygon;
@@ -257,8 +262,9 @@ impl LineBucket {
             (Some(start), Some(end)) => numeric_value_f64(&start).zip(numeric_value_f64(&end)),
             _ => None,
         };
-        let context =
-            EvaluationContext::with_zoom_feature(self.zoom, Some(feature)).with_canonical_tile_id(Some(canonical));
+        let context = EvaluationContext::with_zoom_feature(self.zoom, Some(feature))
+            .with_canonical_tile_id(Some(canonical))
+            .with_world(Some(world));
         let options = LineOptions {
             closed,
             join: self.layout.line_join.evaluate(&context),

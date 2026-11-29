@@ -16,14 +16,13 @@ use mln_style::types::ProjectionDefinition;
 use crate::camera::camera::FreeCameraOptions;
 use crate::camera::camera_pose::CameraPose;
 use crate::camera::constants::{DEFAULT_FOV, MAX_ZOOM, MIN_ZOOM};
-use crate::camera::map_view::{Camera, LogicalExtent, MapView, Viewport};
+use crate::camera::map_view::{Camera, LogicalExtent, MapView, ViewProjection, Viewport};
 use crate::camera::mode::ConstrainMode;
 use crate::camera::projection::{ProjectionData, mercator_tile_matrix};
 use crate::camera::projection_mode::{AxonometricMode, ProjectionMode};
 use crate::camera::tile_coordinate::TileCoordinate;
 use crate::camera::vertical_perspective_projection::VerticalPerspectiveProjection;
 pub use crate::geo::NorthOrientation;
-use crate::geo::constants::M2PI;
 use crate::geo::projection::Projection;
 use crate::geo::{EdgeInsets, ScreenCoordinate};
 use crate::tile::UnwrappedTileID;
@@ -56,56 +55,19 @@ pub fn scale_zoom(scale: f64) -> f64 {
 }
 
 /// The map's offset from the world's center that puts `center` at the
-/// center of a view at `scale`, in pixels: the negated center. The globe's
-/// center can be on a pole, which Mercator's stops short of.
-pub(crate) fn map_offset(center: &LatLng, scale: f64, globe: bool) -> (f64, f64) {
-    let world_size = Projection::world_size(scale);
-    let latitude = mln_style::math::deg2rad(center.latitude());
-    let m = 1.0 - 1e-15;
-    let f = mln_style::math::clamp_f64(latitude.sin(), -m, m);
-    let x = -center.longitude() * (world_size / 360.0);
-    let cc = world_size / M2PI;
-    let y = if globe { cc * latitude.tan().asinh() } else { 0.5 * cc * ((1.0 + f) / (1.0 - f)).ln() };
-    (x, y)
-}
-
-/// The map's offset from the world's center that puts `center` at the
-/// center of a view at `scale` in `world`, in pixels: the negated center.
-/// In a world that wraps, the camera places its center by its own formulas,
-/// `map_offset`'s and [`View::center`]'s, which go on past the world's
-/// latitude limit, as the globe's center and an unconstrained one do.
-/// Elsewhere it is the center's place in the world square; `None` where
-/// `world` has none.
-pub(crate) fn center_offset(world: &WorldMapping, center: &LatLng, scale: f64, globe: bool) -> Option<(f64, f64)> {
-    if world.wraps() {
-        return Some(map_offset(center, scale, globe));
-    }
-    let place = world.world_from_lat_lng(center);
-    let world_size = Projection::world_size(scale);
-    let offset = ((0.5 - place.x) * world_size, (0.5 - place.y) * world_size);
-    (offset.0.is_finite() && offset.1.is_finite()).then_some(offset)
+/// center of a view at `scale` in `world`, in pixels: the negated center
+/// ([`WorldMapping::project_from_center`]), which can be past Mercator's
+/// latitude limit, as the globe's center and an unconstrained one are.
+/// `None` where `world` has no place for it.
+pub(crate) fn center_offset(world: &WorldMapping, center: &LatLng, scale: f64) -> Option<(f64, f64)> {
+    let point = world.project_from_center(center, scale);
+    (point.x.is_finite() && point.y.is_finite()).then_some((-point.x, -point.y))
 }
 
 /// How many pixels apart the places are whose ground distance gives a
-/// registered projection's meters per pixel: the span of GL JS's
+/// registered projection's ground scale: the span of GL JS's
 /// [geolocate control](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/ui/control/geolocate_control.ts#L585-L596).
 const SCALE_SPAN_PX: f64 = 100.0;
-
-/// The earth's mean radius in meters, GL JS's
-/// [`earthRadius`](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/geo/lng_lat.ts#L8), on which its
-/// [`LngLat.distanceTo`](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/geo/lng_lat.ts#L133-L140)
-/// measures.
-const MEAN_EARTH_RADIUS_M: f64 = 6_371_008.8;
-
-/// The ground distance in meters between two lng/lats in degrees, GL JS's
-/// [`LngLat.distanceTo`](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/geo/lng_lat.ts#L133-L140):
-/// the spherical law of cosines on the earth's mean radius.
-fn ground_distance([lng_a, lat_a]: [f64; 2], [lng_b, lat_b]: [f64; 2]) -> f64 {
-    let (lat_a, lat_b) = (lat_a.to_radians(), lat_b.to_radians());
-    let cos = lat_a.sin() * lat_b.sin() + lat_a.cos() * lat_b.cos() * (lng_b - lng_a).to_radians().cos();
-    // `Math.min`, which keeps a NaN.
-    MEAN_EARTH_RADIUS_M * (if cos > 1.0 { 1.0 } else { cos }).acos()
-}
 
 /// The fractional part of `x`, with the sign of `x`.
 fn modf_fraction(x: f64) -> f64 {
@@ -348,20 +310,8 @@ impl View {
     /// the camera is in; a world that doesn't wrap has no copies.
     #[must_use]
     pub fn center(&self, wrap_mode: WrapMode) -> LatLng {
-        let world = &self.params.world;
-        if !world.wraps() {
-            let center = self.center_world();
-            let mut lng_lat = [[0.0; 2]];
-            world.lng_lats_from_world(&[[center.x, center.y]], &mut lng_lat);
-            return LatLng::saturating(lng_lat[0][1], lng_lat[0][0], WrapMode::Unwrapped);
-        }
-        // The inverse of `map_offset`: see `center_offset`.
-        let world_size = Projection::world_size(self.params.scale);
-        LatLng::saturating(
-            mln_style::math::rad2deg(2.0 * (self.params.y / (world_size / M2PI)).exp().atan() - 0.5 * PI),
-            -self.params.x / (world_size / 360.0),
-            wrap_mode,
-        )
+        let offset = Point::new(-self.params.x, -self.params.y);
+        self.params.world.unproject_from_center(&offset, self.params.scale, wrap_mode)
     }
 
     /// The world copy of `location` nearest the center, which bounds can keep
@@ -395,18 +345,39 @@ impl View {
         // At a zoom in the zoom range: the globe's zooms below it scale
         // heights as zoom 0 does.
         let scale = mln_style::math::clamp_f64(self.params.scale, MIN_ZOOM.exp2(), MAX_ZOOM.exp2());
-        self.params.world.meters_per_world_unit(&self.center_world()) / Projection::world_size(scale)
+        self.params.world.height_meters_per_world_unit(&self.center_world()) / Projection::world_size(scale)
     }
 
-    /// How many meters a pixel spans at `lat_lng`, at the zoom, whatever the
-    /// pitch: Web Mercator's scale at its latitude, the same in every
-    /// direction, also on the globe; in a registered projection, the ground
-    /// distance from `lat_lng` to the place 100 pixels from it along the
-    /// screen's x axis, over 100, as GL JS's
+    /// How many meters on the ground a world unit spans at `lat_lng`,
+    /// whatever the pitch, as the map's world mapping measures them
+    /// ([`WorldMapping::ground_meters_per_world_unit`]): Web Mercator's scale
+    /// at its latitude, also on the globe; in a registered projection, along
+    /// the screen's x axis across 100 pixels of the flat map at the zoom, as
+    /// GL JS's
     /// [geolocate control](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/ui/control/geolocate_control.ts#L585-L596)
-    /// measures it, but in pixels of the flat map at the zoom, so that the
-    /// pitch's perspective doesn't change it. NaN where the projection has no
-    /// place there.
+    /// measures them, but without the pitch's perspective. NaN where the
+    /// projection has no place there.
+    #[must_use]
+    pub fn ground_meters_per_world_unit_at(&self, lat_lng: &LatLng) -> f64 {
+        self.ground_meters_per_world_unit_at_lng_lat([lat_lng.longitude(), lat_lng.latitude()])
+    }
+
+    /// [`ground_meters_per_world_unit_at`](Self::ground_meters_per_world_unit_at)
+    /// a lng/lat in degrees.
+    fn ground_meters_per_world_unit_at_lng_lat(&self, lng_lat: [f64; 2]) -> f64 {
+        let world = &self.params.world;
+        let mut place = [[0.0; 2]];
+        world.world_from_lng_lats(&[lng_lat], &mut place);
+        let [dx, dy] = self.screen_x_axis_at(&Point::new(place[0][0], place[0][1]));
+        let span = SCALE_SPAN_PX / Projection::world_size(self.params.scale);
+        world.ground_meters_per_world_unit(lng_lat, [dx * span, dy * span])
+    }
+
+    /// How many meters a pixel spans at `lat_lng`, at the zoom within the
+    /// zoom range, whatever the pitch: the ground meters a world unit spans
+    /// there ([`ground_meters_per_world_unit_at`](Self::ground_meters_per_world_unit_at)),
+    /// over the pixels a world unit spans at that zoom. NaN where the
+    /// projection has no place there.
     #[must_use]
     pub fn meters_per_pixel_at(&self, lat_lng: &LatLng) -> f64 {
         self.meters_per_pixel_at_lng_lat([lat_lng.longitude(), lat_lng.latitude()])
@@ -415,18 +386,8 @@ impl View {
     /// [`meters_per_pixel_at`](Self::meters_per_pixel_at) a lng/lat in
     /// degrees.
     pub(crate) fn meters_per_pixel_at_lng_lat(&self, lng_lat: [f64; 2]) -> f64 {
-        let world = &self.params.world;
-        if world.wraps() {
-            return Projection::meters_per_pixel_at_latitude(lng_lat[1], self.zoom());
-        }
-        let mut place = [[0.0; 2]];
-        world.world_from_lng_lats(&[lng_lat], &mut place);
-        let at = Point::new(place[0][0], place[0][1]);
-        let [dx, dy] = self.screen_x_axis_at(&at);
-        let span = SCALE_SPAN_PX / Projection::world_size(self.params.scale);
-        let mut end = [[0.0; 2]];
-        world.lng_lats_from_world(&[[at.x + dx * span, at.y + dy * span]], &mut end);
-        ground_distance(lng_lat, end[0]) / SCALE_SPAN_PX
+        let scale = 2.0f64.powf(mln_style::math::clamp_f64(self.zoom(), MIN_ZOOM, MAX_ZOOM));
+        self.ground_meters_per_world_unit_at_lng_lat(lng_lat) / Projection::world_size(scale)
     }
 
     /// The direction in the world square of the screen's x axis at the place
@@ -597,7 +558,11 @@ impl View {
                 globe_free_bearing: self.params.globe_free_bearing,
                 frustum_offset: self.params.frustum_offset,
             },
-            projection: self.params.projection_definition,
+            projection: if self.params.world == WorldMapping::default() {
+                ViewProjection::BuiltIn(self.params.projection_definition)
+            } else {
+                ViewProjection::Registered(self.params.world.clone())
+            },
         }
     }
 

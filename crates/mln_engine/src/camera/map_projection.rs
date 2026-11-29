@@ -3,7 +3,6 @@
 
 use std::sync::Arc;
 
-use mln_style::crs::WorldMapping;
 use mln_style::error::Error;
 use mln_style::geo::{LatLng, WrapMode};
 
@@ -39,13 +38,11 @@ impl MapProjection {
     }
 
     /// A projection for one view of a map, from a [`MapSnapshot`] or a
-    /// rendered frame, on the flat map, where lng/lat maps to the world
-    /// square as `world`, the map's mapping ([`View::world`]), maps it.
-    /// `Err`: as [`MapView::to_state`].
+    /// rendered frame, on the flat map. `Err`: as [`MapView::to_state`].
     ///
     /// [`MapSnapshot`]: crate::map::MapSnapshot
-    pub fn from_view(view: &MapView, world: &WorldMapping) -> Result<Self, Error> {
-        Ok(Self::from_state(view.to_state(world)?))
+    pub fn from_view(view: &MapView) -> Result<Self, Error> {
+        Ok(Self::from_state(view.to_state()?))
     }
 
     /// The projection on `ground`, the ground a renderer drew of a terrain

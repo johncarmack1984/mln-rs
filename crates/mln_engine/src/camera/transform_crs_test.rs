@@ -187,7 +187,7 @@ fn the_identity_round_trips_the_free_camera() {
     let mut transform = transform_in(identity(), 512, 512);
     transform.jump_to(&CameraOptions { pitch: Some(40.0), bearing: Some(25.0), ..camera(20.0, -30.0, 5.0) });
 
-    let free_camera = transform.free_camera_options();
+    let free_camera = transform.view().free_camera_options();
     let mut round_trip = transform_in(identity(), 512, 512);
     round_trip.set_free_camera_options(&free_camera);
 
@@ -306,31 +306,40 @@ fn the_view_stays_inside_a_polar_cap_in_screen_mode() {
     assert_abs_diff_eq!(world_box.max.y, world.world_from_lat_lng(&bottom).y, epsilon = 1e-6);
 }
 
-/// The free camera position, in Web Mercator units, of `location` at
-/// `altitude` meters.
-fn mercator_position(location: LatLng, altitude: f64) -> glam::DVec3 {
-    let mut options = crate::camera::FreeCameraOptions::default();
-    options.set_location(&crate::geo::LatLngAltitude { location, altitude });
-    options.position.unwrap()
+/// The free camera position, in the world square of `transform`'s
+/// projection, of `location` at `altitude` meters.
+fn world_position(transform: &Transform, location: LatLng, altitude: f64) -> glam::DVec3 {
+    let world = transform.view().world();
+    let place = world.world_from_lat_lng(&location);
+    glam::DVec3::new(place.x, place.y, altitude / world.height_meters_per_world_unit(&place))
 }
 
-// gtest: Map.FreeCameraInARegisteredProjectionIsPlacedByItsLatLngAndAltitude
-// A free camera's position is in Web Mercator units on a map in a
-// registered projection too, and stands for the lat/lng and the altitude of
-// the camera there: the numbers are GL JS's for its test polar
-// stereographic projection on a 256 by 256 map, from its own
+/// The location and the altitude in meters of the free camera position
+/// `position` in the world square of `transform`'s projection.
+fn location_at(transform: &Transform, position: glam::DVec3) -> (LatLng, f64) {
+    let world = transform.view().world();
+    let place = geometry::Point::new(position.x, position.y);
+    (world.lat_lng_from_world(&place).unwrap(), position.z * world.height_meters_per_world_unit(&place))
+}
+
+// Port-only: a free camera's position on a map in a registered projection
+// is in the projection's world square, where GL JS and MapLibre Native's
+// Map.FreeCameraInARegisteredProjectionIsPlacedByItsLatLngAndAltitude keep
+// Web Mercator units. A camera placed at a lat/lng and an altitude there
+// stands where GL JS places one by them: the numbers are GL JS's for its
+// test polar stereographic projection on a 256 by 256 map, from its own
 // `calculateCameraOptionsFromCameraLngLatAltRotation` and the camera
 // position its camera math reads.
 // https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/util/test/util.ts#L565-L583
 // https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/ui/camera.ts#L896-L906
 // https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/camera/mercator_camera_math.ts#L559-L571
 #[test]
-fn a_free_camera_in_a_registered_projection_is_placed_by_its_lat_lng_and_altitude() {
+fn a_free_camera_in_a_registered_projection_is_in_its_world_square() {
     let mut transform = transform_in(mapping(crs::polar_stereographic("test:polar")), 256, 256);
     transform.jump_to(&CameraOptions { bearing: Some(30.0), pitch: Some(40.0), ..CameraOptions::default() });
     let placed = crate::camera::FreeCameraOptions {
-        position: Some(mercator_position(ll(75.0, 20.0), 600_000.0)),
-        orientation: transform.free_camera_options().orientation,
+        position: Some(world_position(&transform, ll(75.0, 20.0), 600_000.0)),
+        orientation: transform.view().free_camera_options().orientation,
     };
     transform.set_free_camera_options(&placed);
     let camera_options = transform.camera_options(None);
@@ -339,10 +348,10 @@ fn a_free_camera_in_a_registered_projection_is_placed_by_its_lat_lng_and_altitud
     assert_abs_diff_eq!(3.005_859_525_185_552, transform.view().zoom(), epsilon = 1e-9);
     assert_abs_diff_eq!(30.0, camera_options.bearing.unwrap(), epsilon = 1e-9);
     assert_abs_diff_eq!(40.0, camera_options.pitch.unwrap(), epsilon = 1e-9);
-    let location = transform.free_camera_options().location().expect("a location");
-    assert_abs_diff_eq!(75.0, location.location.latitude(), epsilon = 1e-9);
-    assert_abs_diff_eq!(20.0, location.location.longitude(), epsilon = 1e-9);
-    assert_relative_eq!(600_000.0, location.altitude, max_relative = 1e-9);
+    let (location, altitude) = location_at(&transform, transform.view().free_camera_options().position.unwrap());
+    assert_abs_diff_eq!(75.0, location.latitude(), epsilon = 1e-9);
+    assert_abs_diff_eq!(20.0, location.longitude(), epsilon = 1e-9);
+    assert_relative_eq!(600_000.0, altitude, max_relative = 1e-9);
 
     // Each view's camera, and the center back from it.
     let views = [
@@ -365,8 +374,9 @@ fn a_free_camera_in_a_registered_projection_is_placed_by_its_lat_lng_and_altitud
     for (view, bearing, pitch, (location, altitude), center_from_camera) in views {
         let view = CameraOptions { bearing: Some(bearing), pitch: Some(pitch), ..view };
         transform.jump_to(&view);
-        let free_camera = transform.free_camera_options();
-        assert_relative_eq!(mercator_position(location, altitude), free_camera.position.unwrap(), max_relative = 1e-9);
+        let free_camera = transform.view().free_camera_options();
+        let position = free_camera.position.unwrap();
+        assert_relative_eq!(world_position(&transform, location, altitude), position, max_relative = 1e-9);
 
         transform.jump_to(&CameraOptions { bearing: Some(0.0), pitch: Some(0.0), ..camera(70.0, -45.0, 2.0) });
         transform.set_free_camera_options(&free_camera);
@@ -376,18 +386,10 @@ fn a_free_camera_in_a_registered_projection_is_placed_by_its_lat_lng_and_altitud
         assert_abs_diff_eq!(view.zoom.unwrap(), transform.view().zoom(), epsilon = 1e-9);
         assert_abs_diff_eq!(bearing, back.bearing.unwrap(), epsilon = 1e-9);
         assert_abs_diff_eq!(pitch, back.pitch.unwrap(), epsilon = 1e-9);
-        let again = transform.free_camera_options();
-        assert_relative_eq!(free_camera.position.unwrap(), again.position.unwrap(), max_relative = 1e-9);
+        let again = transform.view().free_camera_options();
+        assert_relative_eq!(position, again.position.unwrap(), max_relative = 1e-9);
         assert_abs_diff_eq!(free_camera.orientation.unwrap(), again.orientation.unwrap(), epsilon = 1e-9);
     }
-
-    // A position that isn't finite has no lat/lng, and leaves the camera.
-    let before = transform.free_camera_options();
-    transform.set_free_camera_options(&crate::camera::FreeCameraOptions {
-        position: Some(glam::DVec3::new(f64::INFINITY, 0.5, 0.1)),
-        orientation: None,
-    });
-    assert_eq!(before, transform.free_camera_options());
 }
 
 // GL JS's "puts the camera above the center when unpitched"
@@ -399,7 +401,7 @@ fn the_identity_puts_an_unpitched_free_camera_above_the_center() {
     let mut transform = transform_in(identity(), 512, 512);
     transform.jump_to(&camera(20.0, 10.0, 3.0));
 
-    let under = transform.free_camera_options().location().expect("a location").location;
+    let (under, _) = location_at(&transform, transform.view().free_camera_options().position.unwrap());
     assert_abs_diff_eq!(20.0, under.latitude(), epsilon = 1e-9);
     assert_abs_diff_eq!(10.0, under.longitude(), epsilon = 1e-9);
 }

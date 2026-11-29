@@ -5,11 +5,8 @@ use std::sync::{Arc, OnceLock};
 use geometry::Point;
 use smallvec::{SmallVec, smallvec};
 
-use super::{Crs, TileMatrixSet};
+use super::{Crs, NO_ANSWER, TileMatrixSet, is_answer};
 use crate::geo::LatLngBounds;
-
-/// A position no projection answers for.
-const NO_ANSWER: [f64; 2] = [f64::NAN, f64::NAN];
 
 /// How far `forward` may take an inverse from the position it came from, as
 /// a fraction of the zoom 0 extent, for the inverse to count as that
@@ -38,10 +35,6 @@ const BOX_SAMPLE_SIDE: usize = BOX_SAMPLE_STEPS + 1;
 /// Positions for one call of a converter, inline for a single one, so that
 /// converting one position allocates nothing.
 type Positions = SmallVec<[[f64; 2]; 1]>;
-
-fn is_answer(position: &[f64; 2]) -> bool {
-    position[0].is_finite() && position[1].is_finite()
-}
 
 /// A rectangle in the world square, its sides along the axes.
 #[derive(Clone, Copy, Debug, PartialEq)]
