@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use approx::assert_abs_diff_eq;
 use geojson::GeoJson;
 use mln_style::error::Error;
 use mln_style::geo::LatLng;
@@ -1744,8 +1745,7 @@ fn an_images_corners_land_where_the_maps_projection_puts_them() {
         let (placed, tolerance) = image_corners_in_world(&test, &image_on(&test, corners));
         for (place, expected) in placed.iter().zip(expected) {
             for axis in 0..2 {
-                let error = (place[axis] - expected[axis]).abs();
-                assert!(error <= tolerance, "{}: {place:?} isn't {expected:?}", world.name());
+                assert_abs_diff_eq!(place[axis], expected[axis], epsilon = tolerance);
             }
         }
     }

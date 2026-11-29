@@ -420,6 +420,8 @@ impl Resource {
 
 #[cfg(test)]
 mod tests {
+    use approx::assert_abs_diff_eq;
+
     use super::*;
 
     mod deliver {
@@ -593,7 +595,7 @@ mod tests {
             let extent = tile_matrix_set.extent_at_zoom0;
             assert_eq!(4, numbers.len(), "{url}");
             for (expected, actual) in box_.iter().zip(&numbers) {
-                assert!((expected - actual).abs() <= extent * 1e-15, "{url}: {actual} isn't {expected}");
+                assert_abs_diff_eq!(expected, actual, epsilon = extent * 1e-15);
             }
         };
         let (xyz, tms) = (Scheme::XYZ, Scheme::TMS);

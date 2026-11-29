@@ -143,6 +143,7 @@ impl<D> CustomSourceHandle<D> {
 mod tests {
     use std::f64::consts::PI;
 
+    use approx::assert_abs_diff_eq;
     use mln_style::crs::{Crs, CrsConverter, TileMatrixSet};
 
     use super::*;
@@ -214,11 +215,11 @@ mod tests {
             let tile = CanonicalTileID::new(z, x, y);
             let bounds = sides(&tile_bounds(&tile, &polar).unwrap());
             for (side, expected) in bounds.iter().zip(expected) {
-                assert!((side - expected).abs() < 1e-12, "{tile:?}: {bounds:?}");
+                assert_abs_diff_eq!(*side, expected, epsilon = 1e-12);
             }
             let mercator = sides(&tile_bounds(&tile, &WorldMapping::default()).unwrap());
             for (side, expected) in mercator.iter().zip(sides(&LatLngBounds::from_canonical_tile(z, x, y))) {
-                assert!((side - expected).abs() < 1e-12, "{tile:?}: {mercator:?}");
+                assert_abs_diff_eq!(*side, expected, epsilon = 1e-12);
             }
         }
     }

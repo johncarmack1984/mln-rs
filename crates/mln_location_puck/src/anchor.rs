@@ -138,6 +138,7 @@ pub(crate) fn to_screen(view: &View, tile: UnwrappedTileID, point: [f64; 2], hei
 mod tests {
     use std::sync::Arc;
 
+    use approx::{assert_abs_diff_eq, assert_relative_eq};
     use mln_engine::camera::TransformState;
     use mln_engine::geo::constants::{EARTH_RADIUS_M, M2PI};
     use mln_style::crs::{Crs, WorldMapping};
@@ -177,13 +178,6 @@ mod tests {
         ScreenCoordinate::new(point.x, f64::from(view.size().height) - point.y)
     }
 
-    fn assert_near(expected: ScreenCoordinate, actual: ScreenCoordinate) {
-        assert!(
-            (expected.x - actual.x).abs() < 1e-6 && (expected.y - actual.y).abs() < 1e-6,
-            "{expected:?} {actual:?}"
-        );
-    }
-
     #[test]
     fn an_anchor_just_west_of_the_antimeridian_lies_in_a_tile_of_the_zoom() {
         let state = camera(0.0, 179.0, 3.0, false);
@@ -210,13 +204,15 @@ mod tests {
             assert_eq!(CanonicalTileID::new(3, 4, 3), anchor.tile.canonical);
             assert!(anchor.point.iter().all(|v| (0.0..f64::from(EXTENT)).contains(v)), "{anchor:?}");
             let copy = LatLng::new(12.0, 21.0 + 360.0 * f64::from(anchor.tile.wrap)).unwrap();
-            assert_near(screen(view, copy), to_screen(view, anchor.tile, anchor.point, 0.0).unwrap());
+            let (expected, actual) = (screen(view, copy), to_screen(view, anchor.tile, anchor.point, 0.0).unwrap());
+            assert_abs_diff_eq!(expected.x, actual.x, epsilon = 1e-6);
+            assert_abs_diff_eq!(expected.y, actual.y, epsilon = 1e-6);
         }
         let expected = 8.0 * f64::from(EXTENT) / (M2PI * EARTH_RADIUS_M * 12f64.to_radians().cos());
-        assert!((anchors[1].tile_units_per_meter - expected).abs() < 1e-9);
-        assert!((anchors[1].distance - view.camera_to_center_distance()).abs() < 1.0);
+        assert_abs_diff_eq!(anchors[1].tile_units_per_meter, expected, epsilon = 1e-9);
+        assert_abs_diff_eq!(anchors[1].distance, view.camera_to_center_distance(), epsilon = 1.0);
         let tile_units = f64::from(anchors[1].tile.pixels_to_tile_units(1.0, view.zoom() as f32));
-        assert!((anchors[1].pixels_to_tile_units - tile_units).abs() < 1e-4);
+        assert_abs_diff_eq!(anchors[1].pixels_to_tile_units, tile_units, epsilon = 1e-4);
     }
 
     #[test]
@@ -239,10 +235,10 @@ mod tests {
         let view = state.view();
         let anchors = flat(view, LatLng::new(30.0, 40.0).unwrap());
         assert_eq!(1, anchors.len());
-        assert_near(
-            screen(view, LatLng::new(30.0, 40.0).unwrap()),
-            to_screen(view, anchors[0].tile, anchors[0].point, 0.0).unwrap(),
-        );
+        let expected = screen(view, LatLng::new(30.0, 40.0).unwrap());
+        let actual = to_screen(view, anchors[0].tile, anchors[0].point, 0.0).unwrap();
+        assert_abs_diff_eq!(expected.x, actual.x, epsilon = 1e-6);
+        assert_abs_diff_eq!(expected.y, actual.y, epsilon = 1e-6);
         assert_eq!(flat(view, LatLng::new(0.0, 180.0).unwrap()), []);
     }
 
@@ -261,7 +257,7 @@ mod tests {
             let from = to_screen(view, anchor.tile, anchor.point, 0.0).unwrap();
             let to = to_screen(view, anchor.tile, east, 0.0).unwrap();
             let length = (to.x - from.x).hypot(to.y - from.y);
-            assert!((length - 10.0).abs() < 0.1, "{latitude}: {length}");
+            assert_abs_diff_eq!(length, 10.0, epsilon = 0.1);
         }
     }
 
@@ -276,13 +272,19 @@ mod tests {
         assert_eq!(1, anchors.len());
         assert_eq!(UnwrappedTileID::with_wrap(0, CanonicalTileID::new(2, 2, 1)), anchors[0].tile);
         assert_eq!([4096.0, 4096.0], anchors[0].point);
-        assert_near(screen(view, at), to_screen(view, anchors[0].tile, anchors[0].point, 0.0).unwrap());
+        let expected = screen(view, at);
+        let actual = to_screen(view, anchors[0].tile, anchors[0].point, 0.0).unwrap();
+        assert_abs_diff_eq!(expected.x, actual.x, epsilon = 1e-6);
+        assert_abs_diff_eq!(expected.y, actual.y, epsilon = 1e-6);
 
         // Past Mercator's latitude limit, which the projection doesn't have.
         let north = LatLng::new(88.0, 22.5).unwrap();
         let anchors = flat(view, north);
         assert_eq!(1, anchors.len());
-        assert_near(screen(view, north), to_screen(view, anchors[0].tile, anchors[0].point, 0.0).unwrap());
+        let expected = screen(view, north);
+        let actual = to_screen(view, anchors[0].tile, anchors[0].point, 0.0).unwrap();
+        assert_abs_diff_eq!(expected.x, actual.x, epsilon = 1e-6);
+        assert_abs_diff_eq!(expected.y, actual.y, epsilon = 1e-6);
     }
 
     /// A meter spans a pixel's tile units over the map's meters per pixel at
@@ -296,6 +298,6 @@ mod tests {
         let anchors = flat(state.view(), LatLng::new(20.0, 10.0).unwrap());
         assert_eq!(1, anchors.len());
         let meters_per_pixel = 16.0 / anchors[0].tile_units_per_meter;
-        assert!((meters_per_pixel / 9_182.565_332_549_524 - 1.0).abs() < 1e-9, "{meters_per_pixel}");
+        assert_relative_eq!(meters_per_pixel, 9_182.565_332_549_524, max_relative = 1e-9);
     }
 }

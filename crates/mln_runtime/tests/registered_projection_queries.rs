@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use approx::assert_abs_diff_eq;
 use mln_engine::storage::{Resource, Response};
 use mln_engine::tile::feature::Feature;
 use mln_runtime::{RenderedQueryOptions, SourceQueryOptions};
@@ -86,7 +87,8 @@ fn assert_at(feature: &Feature, lng: f64, lat: f64) {
     let Some(geo_types::Geometry::Point(point)) = feature.geometry else {
         panic!("a point: {feature:?}");
     };
-    assert!((point.x() - lng).abs() < 1e-9 && (point.y() - lat).abs() < 1e-9, "{point:?} isn't at {lng}, {lat}");
+    assert_abs_diff_eq!(point.x(), lng, epsilon = 1e-9);
+    assert_abs_diff_eq!(point.y(), lat, epsilon = 1e-9);
 }
 
 /// The point is a quarter of the way across tile 1/1/0 and three quarters
@@ -98,7 +100,8 @@ fn queries_in_the_identity_give_the_identitys_locations() {
     let map = drawn();
     let location = LatLng::new(22.5, 22.5).unwrap();
     let pixel = map.map.projection(None).unwrap().pixel_for_lat_lng(&location);
-    assert!((pixel.x - 128.0).abs() < 1e-5 && (pixel.y - 384.0).abs() < 1e-5, "{pixel:?}");
+    assert_abs_diff_eq!(pixel.x, 128.0, epsilon = 1e-5);
+    assert_abs_diff_eq!(pixel.y, 384.0, epsilon = 1e-5);
 
     let rendered = map.query_point(pixel.x, pixel.y, RenderedQueryOptions::default());
     assert_eq!(1, rendered.len(), "{rendered:?}");

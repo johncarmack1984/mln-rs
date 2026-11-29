@@ -1,6 +1,7 @@
 // A runtime map as the camera that mln_engine::gestures' recognizer moves: its reads
 // come from the published snapshot, and its commands go out without waiting.
 
+use approx::assert_abs_diff_eq;
 use mln_engine::camera::{CameraOptions, CameraUpdate};
 use mln_engine::geo::ScreenCoordinate;
 use mln_engine::gestures::{GestureCamera, GestureRecognizer, Input, Modes, PointerKind};
@@ -30,7 +31,8 @@ fn the_recognizer_reads_and_moves_a_runtime_map() {
     let (min, max) = GestureCamera::zoom_range(&map);
     assert!(min <= 4.0 && 4.0 <= max, "{min} {max}");
     let under = GestureCamera::lat_lng_for_pixel(&map, at(128.0, 128.0)).unwrap();
-    assert!((under.latitude() - 10.0).abs() < 1e-6 && (under.longitude() - 20.0).abs() < 1e-6, "{under:?}");
+    assert_abs_diff_eq!(under.latitude(), 10.0, epsilon = 1e-6);
+    assert_abs_diff_eq!(under.longitude(), 20.0, epsilon = 1e-6);
 
     // A drag to the right moves the map's content right: the center goes west.
     let mut gestures = GestureRecognizer::new(map.clone());
@@ -45,7 +47,7 @@ fn the_recognizer_reads_and_moves_a_runtime_map() {
     gestures.handle(Input::PointerUp { id: 1, position: at(200.0, 128.0) }, 1000.0);
     let moved = wait(map.camera()).camera;
     assert!(moved.center.longitude() < 20.0, "{:?}", moved.center);
-    assert!((moved.zoom - 4.0).abs() < 1e-9);
+    assert_abs_diff_eq!(moved.zoom, 4.0, epsilon = 1e-9);
 
     wait(map.release());
     wait(runtime.release());
@@ -90,7 +92,7 @@ fn a_box_zoom_over_terrain_centers_on_the_boxed_ground() {
     wait(map.request_still_image());
     let boxed = wait(map.camera()).camera;
     assert!(near(boxed.center, ground, 1e-6), "{:?}, not {ground:?}", boxed.center);
-    assert!((boxed.zoom - (12.0 + 2.56f64.log2())).abs() < 1e-9, "{}", boxed.zoom);
+    assert_abs_diff_eq!(boxed.zoom, 12.0 + 2.56f64.log2(), epsilon = 1e-9);
 
     drop(session);
     wait(map.release());
@@ -106,11 +108,6 @@ fn identity_map(runtime: &mln_runtime::Runtime, [lng, lat]: [f64; 2], zoom: f64)
     map
 }
 
-#[track_caller]
-fn assert_near(expected: f64, actual: f64, tolerance: f64) {
-    assert!((expected - actual).abs() <= tolerance, "{actual} is not within {tolerance} of {expected}");
-}
-
 /// The recognizer reads a runtime map's points in the projection it draws
 /// in: at zoom 1 the identity's 180 degrees are 1024 pixels, so 64 pixels
 /// right of and above the center are 11.25 degrees east and north of it.
@@ -120,11 +117,11 @@ fn the_recognizer_reads_a_runtime_map_in_its_registered_projection() {
     let map = identity_map(&runtime, [45.0, 45.0], 1.0);
 
     let under = GestureCamera::lat_lng_for_pixel(&map, at(192.0, 64.0)).unwrap();
-    assert_near(56.25, under.latitude(), 1e-6);
-    assert_near(56.25, under.longitude(), 1e-6);
+    assert_abs_diff_eq!(56.25, under.latitude(), epsilon = 1e-6);
+    assert_abs_diff_eq!(56.25, under.longitude(), epsilon = 1e-6);
     let projected = map.projection(None).unwrap().pixel_for_lat_lng(&LatLng::new(56.25, 56.25).unwrap());
-    assert_near(192.0, projected.x, 1e-6);
-    assert_near(64.0, projected.y, 1e-6);
+    assert_abs_diff_eq!(192.0, projected.x, epsilon = 1e-6);
+    assert_abs_diff_eq!(64.0, projected.y, epsilon = 1e-6);
     let (min, max) = GestureCamera::zoom_range(&map);
     assert!(min <= 1.0 && 1.0 <= max, "{min} {max}");
 
@@ -141,7 +138,7 @@ fn a_drag_from_north_of_the_identity_square_pans_by_the_distance_dragged() {
     let runtime = runtime();
     let map = identity_map(&runtime, [0.0, 90.0], 0.0);
     let pole = LatLng::new(90.0, 0.0).unwrap();
-    assert_near(128.0, map.projection(None).unwrap().pixel_for_lat_lng(&pole).y, 1e-6);
+    assert_abs_diff_eq!(128.0, map.projection(None).unwrap().pixel_for_lat_lng(&pole).y, epsilon = 1e-6);
 
     let mut gestures = GestureRecognizer::new(map.clone());
     let down =
@@ -152,8 +149,8 @@ fn a_drag_from_north_of_the_identity_square_pans_by_the_distance_dragged() {
 
     // At zoom 0 the identity's 180 degrees are 512 pixels.
     let moved = wait(map.camera()).camera;
-    assert_near(90.0 - 10.0 * 180.0 / 512.0, moved.center.latitude(), 1e-6);
-    assert_near(118.0, map.projection(None).unwrap().pixel_for_lat_lng(&pole).y, 1e-6);
+    assert_abs_diff_eq!(90.0 - 10.0 * 180.0 / 512.0, moved.center.latitude(), epsilon = 1e-6);
+    assert_abs_diff_eq!(118.0, map.projection(None).unwrap().pixel_for_lat_lng(&pole).y, epsilon = 1e-6);
 
     wait(map.release());
 }
@@ -180,9 +177,9 @@ fn a_zoom_from_north_of_the_identity_square_zooms_around_the_center() {
     gestures.handle(zoom_in, 0.0);
 
     let zoomed = wait(map.camera()).camera;
-    assert_near(1.0, zoomed.zoom, 1e-6);
-    assert_near(90.0, zoomed.center.latitude(), 1e-6);
-    assert_near(0.0, zoomed.center.longitude(), 1e-6);
+    assert_abs_diff_eq!(1.0, zoomed.zoom, epsilon = 1e-6);
+    assert_abs_diff_eq!(90.0, zoomed.center.latitude(), epsilon = 1e-6);
+    assert_abs_diff_eq!(0.0, zoomed.center.longitude(), epsilon = 1e-6);
 
     wait(map.release());
 }

@@ -5,6 +5,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use approx::assert_abs_diff_eq;
 use geometry::Point;
 use mln_style::constants::LATITUDE_MAX;
 use mln_style::crs::{Crs, CrsConverter, WorldMapping};
@@ -19,11 +20,6 @@ fn ll(lat: f64, lng: f64) -> LatLng {
 
 fn lat_lng(world: &WorldMapping, x: f64, y: f64) -> LatLng {
     world.lat_lng_from_world(&Point::new(x, y)).unwrap()
-}
-
-#[track_caller]
-fn assert_near(expected: f64, actual: f64, tolerance: f64) {
-    assert!((expected - actual).abs() <= tolerance, "{actual} is not within {tolerance} of {expected}");
 }
 
 /// The sample locations of GL JS's
@@ -106,8 +102,8 @@ fn the_identity_round_trips_lng_lat() {
     let world = identity();
     for [lng, lat] in SAMPLES {
         let back = world.lat_lng_from_world(&world.world_from_lat_lng(&ll(lat, lng))).unwrap();
-        assert_near(lng, back.longitude(), 5e-13);
-        assert_near(lat, back.latitude(), 5e-13);
+        assert_abs_diff_eq!(lng, back.longitude(), epsilon = 5e-13);
+        assert_abs_diff_eq!(lat, back.latitude(), epsilon = 5e-13);
     }
 }
 
@@ -152,8 +148,8 @@ fn a_position_without_an_answer_uses_the_edge_toward_the_center() {
     // The corner of the square has no answer, nor any position past it; the
     // last one with an answer on the line to the center is on the disc.
     let edge = lat_lng(&world, 2.0, 2.0);
-    assert_near(90.0, edge.longitude().hypot(edge.latitude()), 1e-6);
-    assert_near(-edge.latitude(), edge.longitude(), 1e-9);
+    assert_abs_diff_eq!(90.0, edge.longitude().hypot(edge.latitude()), epsilon = 1e-6);
+    assert_abs_diff_eq!(-edge.latitude(), edge.longitude(), epsilon = 1e-9);
     // A position past the square whose clamped one has an answer uses that
     // one.
     assert_eq!(ll(0.0, 90.0), lat_lng(&world, 1.5, 0.5));
@@ -196,8 +192,8 @@ fn a_hole_in_a_batch_stays_while_its_neighbors_convert() {
     let mut answers = [[0.0; 2]; 3];
     world.lng_lats_from_world(&[[0.25, 0.25], [1.0, 1.0], [0.75, 0.75]], &mut answers);
     assert_eq!([-45.0, 45.0], answers[0]);
-    assert_near(90.0, answers[1][0].hypot(answers[1][1]), 1e-6);
-    assert_near(-answers[1][1], answers[1][0], 1e-9);
+    assert_abs_diff_eq!(90.0, answers[1][0].hypot(answers[1][1]), epsilon = 1e-6);
+    assert_abs_diff_eq!(-answers[1][1], answers[1][0], epsilon = 1e-9);
     assert_eq!([45.0, -45.0], answers[2]);
 }
 
@@ -222,8 +218,8 @@ fn a_position_past_the_edge_of_the_world_takes_the_edge_where_the_inverse_wraps(
         720.0,
     ));
     let past_the_east_edge = lat_lng(&world, 0.875, 0.5);
-    assert_near(180.0, past_the_east_edge.longitude(), 5e-6);
-    assert_near(0.0, past_the_east_edge.latitude(), 5e-6);
+    assert_abs_diff_eq!(180.0, past_the_east_edge.longitude(), epsilon = 5e-6);
+    assert_abs_diff_eq!(0.0, past_the_east_edge.latitude(), epsilon = 5e-6);
 }
 
 // GL JS: keeps the inverse of a converter that is only approximately
@@ -232,7 +228,7 @@ fn a_position_past_the_edge_of_the_world_takes_the_edge_where_the_inverse_wraps(
 #[test]
 fn a_nearly_invertible_converter_keeps_its_inverse() {
     let world = mapping(crs("test:approximate", |position| position, |[x, y]| [x * 1.0001, y], [-90.0, 90.0], 180.0));
-    assert_near(45.0045, lat_lng(&world, 0.75, 0.5).longitude(), 5e-7);
+    assert_abs_diff_eq!(45.0045, lat_lng(&world, 0.75, 0.5).longitude(), epsilon = 5e-7);
 }
 
 // GL JS: keeps the inverse of a converter that never leads back to the
@@ -263,13 +259,13 @@ fn a_rotated_crs_measures_from_its_origin_with_y_down() {
     let world = rotated();
     for [lng, lat] in SAMPLES {
         let back = world.lat_lng_from_world(&world.world_from_lat_lng(&ll(lat, lng))).unwrap();
-        assert_near(lng, back.longitude(), 5e-11);
-        assert_near(lat, back.latitude(), 5e-11);
+        assert_abs_diff_eq!(lng, back.longitude(), epsilon = 5e-11);
+        assert_abs_diff_eq!(lat, back.latitude(), epsilon = 5e-11);
     }
     let location = lat_lng(&world, 0.25, 0.75);
     let position = rotate([location.longitude(), location.latitude()]);
-    assert_near(-150.0 + 0.25 * 300.0, position[0], 5e-11);
-    assert_near(150.0 - 0.75 * 300.0, position[1], 5e-11);
+    assert_abs_diff_eq!(-150.0 + 0.25 * 300.0, position[0], epsilon = 5e-11);
+    assert_abs_diff_eq!(150.0 - 0.75 * 300.0, position[1], epsilon = 5e-11);
     assert_eq!(300.0, world.meters_per_world_unit(&Point::new(0.5, 0.5)));
 }
 
@@ -285,17 +281,17 @@ fn mercator_written_as_a_crs_maps_as_mercator() {
     for [lng, lat] in within_limit.chain([[-180.0, -85.0], [180.0, 85.0]]) {
         let expected = mercator.world_from_lat_lng(&ll(lat, lng));
         let actual = world.world_from_lat_lng(&ll(lat, lng));
-        assert_near(expected.x, actual.x, 1e-12);
-        assert_near(expected.y, actual.y, 1e-12);
+        assert_abs_diff_eq!(expected.x, actual.x, epsilon = 1e-12);
+        assert_abs_diff_eq!(expected.y, actual.y, epsilon = 1e-12);
     }
     for [x, y] in [[0.5, 0.5], [0.1, 0.9], [0.999, 0.001], [0.25, 0.75]] {
         let expected = lat_lng(&mercator, x, y);
         let actual = lat_lng(&world, x, y);
-        assert_near(expected.longitude(), actual.longitude(), 5e-11);
-        assert_near(expected.latitude(), actual.latitude(), 5e-11);
+        assert_abs_diff_eq!(expected.longitude(), actual.longitude(), epsilon = 5e-11);
+        assert_abs_diff_eq!(expected.latitude(), actual.latitude(), epsilon = 5e-11);
     }
     let center = Point::new(0.5, 0.5);
-    assert_near(mercator.meters_per_world_unit(&center), world.meters_per_world_unit(&center), 5e-7);
+    assert_abs_diff_eq!(mercator.meters_per_world_unit(&center), world.meters_per_world_unit(&center), epsilon = 5e-7);
 }
 
 // gtest: CRSWorldCoordinateHelper.LatitudeRangeOfAPolarProjection
@@ -381,17 +377,17 @@ fn mercator_projects_as_web_mercator_does() {
     assert_eq!([-LATITUDE_MAX, LATITUDE_MAX], world.latitude_range());
     let lat_lng = ll(40.75, -73.98);
     let (expected, actual) = (Projection::project(&lat_lng, 3.5), world.project(&lat_lng, 3.5));
-    assert_near(expected.x, actual.x, 1e-12);
-    assert_near(expected.y, actual.y, 1e-12);
+    assert_abs_diff_eq!(expected.x, actual.x, epsilon = 1e-12);
+    assert_abs_diff_eq!(expected.y, actual.y, epsilon = 1e-12);
     let point = Point::new(1000.0, 700.0);
     for wrap_mode in [WrapMode::Unwrapped, WrapMode::Wrapped] {
         let expected = Projection::unproject(&point, 3.5, wrap_mode).unwrap();
         let actual = world.unproject(&point, 3.5, wrap_mode).unwrap();
-        assert_near(expected.latitude(), actual.latitude(), 1e-12);
-        assert_near(expected.longitude(), actual.longitude(), 1e-12);
+        assert_abs_diff_eq!(expected.latitude(), actual.latitude(), epsilon = 1e-12);
+        assert_abs_diff_eq!(expected.longitude(), actual.longitude(), epsilon = 1e-12);
     }
     let extent = world.tile_matrix_set().extent_at_zoom0;
-    assert_near(2.0 * std::f64::consts::PI * EARTH_RADIUS_M, extent, 1e-6);
+    assert_abs_diff_eq!(2.0 * std::f64::consts::PI * EARTH_RADIUS_M, extent, epsilon = 1e-6);
 }
 
 #[test]

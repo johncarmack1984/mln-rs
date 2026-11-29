@@ -145,6 +145,8 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
+    use approx::assert_abs_diff_eq;
+
     use super::*;
     use crate::diagnostic::tests::{diagnostic, message};
     use crate::generated::types::{
@@ -354,13 +356,15 @@ mod tests {
         let point = pixel(plane_projection, 30.0, 40.0);
         assert!(probe.calls.load(Ordering::SeqCst) > calls);
         let expected = pixel(identity_projection, 30.0, 40.0);
-        assert!((point.x - expected.x).abs() < 1e-9 && (point.y - expected.y).abs() < 1e-9, "{point:?} {expected:?}");
+        assert_abs_diff_eq!(point.x, expected.x, epsilon = 1e-9);
+        assert_abs_diff_eq!(point.y, expected.y, epsilon = 1e-9);
         let mut back = mln_lat_lng { latitude: f64::NAN, longitude: f64::NAN };
         // SAFETY: a local output and a null diagnostic.
         let status =
             unsafe { mln_map_projection_lat_lng_for_pixel(plane_projection, point, &raw mut back, NO_DIAGNOSTIC) };
         assert_eq!(status, MLN_STATUS_OK);
-        assert!((back.latitude - 30.0).abs() < 1e-9 && (back.longitude - 40.0).abs() < 1e-9, "{back:?}");
+        assert_abs_diff_eq!(back.latitude, 30.0, epsilon = 1e-9);
+        assert_abs_diff_eq!(back.longitude, 40.0, epsilon = 1e-9);
 
         // The converter's user data stays the library's until the runtime,
         // its maps and their projections are released, and then goes once.
