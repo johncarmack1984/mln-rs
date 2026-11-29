@@ -194,7 +194,10 @@ MLN_API mln_status mln_map_projection_get_terrain_elevation(
  * The result ignores the camera's pitch. On a map in a registered projection,
  * whose scale can change with the direction, it is measured along the
  * screen's x axis where `latitude` crosses the meridian through the camera's
- * center, as MapLibre GL JS's geolocate control measures it.
+ * center, as MapLibre GL JS's
+ * [geolocate
+ * control](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/ui/control/geolocate_control.ts#L585-L596)
+ * measures it.
  */
 MLN_API mln_status mln_map_projection_meters_per_pixel_at_latitude(
   mln_map_projection projection, double latitude,
