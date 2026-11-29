@@ -2317,8 +2317,12 @@ fn bounds_keep_the_center_inside() {
         assert_abs_diff_eq!(11.0, transform.view().center(WrapMode::Wrapped).longitude(), epsilon = 1e-9);
         for outside in [ll(56.0, -65.0), ll(80.0, 11.0), ll(56.0, 50.0), ll(30.0, 11.0)] {
             transform.jump_to(&CameraOptions { center: Some(outside), zoom: Some(4.0), ..Default::default() });
+            // The center comes back from the world square, so one clamped to
+            // an edge can land a unit in the last place outside it.
             let center = transform.view().center(WrapMode::Wrapped);
-            assert!(bounds.contains(&center), "{}, {}", center.latitude(), center.longitude());
+            let inside = bounds.constrain(&center);
+            assert_ulps_eq!(center.latitude(), inside.latitude());
+            assert_ulps_eq!(center.longitude(), inside.longitude());
         }
         // A center the whole screen fits around stays where it was asked for.
         transform.jump_to(&CameraOptions { center: Some(ll(55.0, 15.0)), zoom: Some(4.0), ..Default::default() });
