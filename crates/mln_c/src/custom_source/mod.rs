@@ -184,9 +184,9 @@ mod tests {
         [bounds.west(), bounds.south(), bounds.east(), bounds.north()]
     }
 
-    // Native: CustomGeometrySource.TileBoundsInARegisteredProjection, whose
-    // bounds are GL JS's `tileIdToLngLatBounds` for the same tiles. In
-    // Mercator, the corners' bounds are the tile's own.
+    // In a registered projection, the bounds are GL JS's
+    // `tileIdToLngLatBounds` for the same tiles. In Mercator, the corners'
+    // bounds are the tile's own.
     #[test]
     fn a_tile_spans_the_bounds_of_its_corners_in_a_registered_projection_and_its_own_in_mercator() {
         let polar = WorldMapping::new(Arc::new(Crs {

@@ -2356,8 +2356,8 @@ mod tests {
         })
     }
 
-    // Native: CustomGeometrySource.TileBoundsInARegisteredProjection, for
-    // either kind of custom source.
+    // Both kinds of custom source give their tiles' bounds in the map's
+    // projection.
     #[test]
     fn a_custom_source_gives_its_tiles_bounds_in_the_maps_projection() {
         let runtime = create_runtime();
