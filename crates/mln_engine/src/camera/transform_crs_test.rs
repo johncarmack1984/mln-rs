@@ -311,7 +311,7 @@ fn the_view_stays_inside_a_polar_cap_in_screen_mode() {
 fn world_position(transform: &Transform, location: LatLng, altitude: f64) -> glam::DVec3 {
     let world = transform.view().world();
     let place = world.world_from_lat_lng(&location);
-    glam::DVec3::new(place.x, place.y, altitude / world.height_meters_per_world_unit(&place))
+    glam::DVec3::new(place.x, place.y, altitude / world.height_meters_per_world_unit(&location))
 }
 
 /// The location and the altitude in meters of the free camera position
@@ -319,7 +319,8 @@ fn world_position(transform: &Transform, location: LatLng, altitude: f64) -> gla
 fn location_at(transform: &Transform, position: glam::DVec3) -> (LatLng, f64) {
     let world = transform.view().world();
     let place = geometry::Point::new(position.x, position.y);
-    (world.lat_lng_from_world(&place).unwrap(), position.z * world.height_meters_per_world_unit(&place))
+    let location = world.lat_lng_from_world(&place).unwrap();
+    (location, position.z * world.height_meters_per_world_unit(&location))
 }
 
 // Port-only: a free camera's position on a map in a registered projection
