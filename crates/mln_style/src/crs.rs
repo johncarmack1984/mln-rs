@@ -10,7 +10,7 @@ use std::f64::consts::PI;
 use std::fmt;
 
 pub use mapping::{BoxSamples, WorldBox};
-pub use world::WorldMapping;
+pub use world::{MERCATOR, WorldMapping};
 
 use crate::constants::EARTH_RADIUS_M;
 use crate::projection::IDENTITY_PROJECTION_NAME;

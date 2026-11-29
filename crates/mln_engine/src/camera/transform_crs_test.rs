@@ -12,7 +12,7 @@ use mln_style::time::Instant;
 use parking_lot::Mutex;
 
 use super::Transform;
-use crate::camera::{AnimationOptions, CameraLimits, CameraOptions, ConstrainMode};
+use crate::camera::{AnimationOptions, CameraLimits, CameraOptions, ConstrainMode, ViewProjection};
 use crate::geo::ScreenCoordinate;
 use crate::render::terrain::ElevationRanges;
 use crate::tests::crs::{self, identity, mapping};
@@ -31,7 +31,7 @@ fn sc(x: f64, y: f64) -> ScreenCoordinate {
 fn transform_in(world: WorldMapping, width: u32, height: u32) -> Transform {
     let mut transform = Transform::new(ConstrainMode::HeightOnly);
     transform.resize(Size::new(width, height)).unwrap();
-    transform.set_world(world);
+    transform.set_projection(ViewProjection::Registered(world));
     transform
 }
 
@@ -106,12 +106,12 @@ fn the_identity_keeps_a_latitude_past_the_mercator_limit() {
 fn the_center_stays_across_a_projection_change() {
     let mut transform = transform_in(WorldMapping::default(), 512, 512);
     transform.jump_to(&camera(30.0, 40.0, 3.0));
-    transform.set_world(identity());
+    transform.set_projection(ViewProjection::Registered(identity()));
 
     assert_abs_diff_eq!(30.0, center(&transform).latitude(), epsilon = 1e-9);
     assert_abs_diff_eq!(40.0, center(&transform).longitude(), epsilon = 1e-9);
 
-    transform.set_world(WorldMapping::default());
+    transform.set_projection(ViewProjection::Registered(WorldMapping::default()));
     assert_abs_diff_eq!(30.0, center(&transform).latitude(), epsilon = 1e-9);
     assert_abs_diff_eq!(40.0, center(&transform).longitude(), epsilon = 1e-9);
 }

@@ -6,12 +6,12 @@ use mln_style::crs::{WorldBox, WorldMapping};
 use mln_style::error::Error;
 use mln_style::geo::{LatLng, LatLngBounds, WrapMode};
 use mln_style::size::Size;
-use mln_style::types::ProjectionDefinition;
 
 use crate::camera::camera::{CameraOptions, FreeCameraOptions};
 use crate::camera::camera_limits::CameraLimits;
 use crate::camera::camera_pose::CameraPose;
 use crate::camera::ground::GroundHit;
+use crate::camera::map_view::ViewProjection;
 use crate::camera::mode::ConstrainMode;
 use crate::camera::vertical_perspective_projection::VerticalPerspectiveProjection;
 use crate::camera::view::{
@@ -66,7 +66,7 @@ impl TransformState {
 
     /// A state that shows `params` within `limits`, as they are.
     pub(crate) fn from_parts(params: ViewParams, limits: CameraLimits) -> Self {
-        let center_world_box = center_world_box(&params.world, &limits.bounds);
+        let center_world_box = center_world_box(params.projection.world(), &limits.bounds);
         let mut state = TransformState { view: View::new(params), limits, center_world_box };
         state.update(|_| ());
         state
@@ -83,7 +83,7 @@ impl TransformState {
     fn update(&mut self, change: impl FnOnce(&mut ViewParams)) {
         let mut params = self.view.params().clone();
         change(&mut params);
-        params.center_wrap = if params.projection_transition > 0.0 && self.limits.bounds == LatLngBounds::default() {
+        params.center_wrap = if params.projection.transition() > 0.0 && self.limits.bounds == LatLngBounds::default() {
             WrapMode::Wrapped
         } else {
             WrapMode::Unwrapped
@@ -95,38 +95,33 @@ impl TransformState {
 
     // MARK: - Projection
 
-    pub fn set_projection_definition(&mut self, definition: &ProjectionDefinition) {
-        let transition = definition.transition_state();
-        let previous = self.view.projection_transition();
-        self.update(|p| {
-            p.projection_definition = *definition;
-            p.projection_transition = transition;
-        });
+    /// Sets what the view draws in: a built-in projection, as the style
+    /// evaluates it at the zoom, or a registered projection. The center keeps
+    /// its location, as far as the new projection's constraints allow.
+    pub fn set_projection(&mut self, projection: ViewProjection) {
+        if projection == self.view.params().projection {
+            return;
+        }
+        let previous_transition = self.view.projection_transition();
+        // The center to keep through a change of world, found in the old one.
+        let center = (projection.world() != self.view.world()).then(|| self.view.center(WrapMode::Unwrapped));
+        let zoom = self.view.zoom();
+        self.update(|p| p.projection = projection);
+        if let Some(center) = center {
+            self.center_world_box = center_world_box(self.view.world(), &self.limits.bounds);
+            self.set_lat_lng_zoom(&center, zoom);
+            return;
+        }
         // As GL JS's `migrateProjection` does: the globe allows lower zooms,
         // latitudes past Mercator's and a center on another world copy, so
         // Mercator's limits and its wrapped center apply again.
-        let leaves_globe = transition == 0.0 && previous > 0.0;
+        let leaves_globe = self.view.projection_transition() == 0.0 && previous_transition > 0.0;
         if leaves_globe && !self.view.size().is_empty() {
             let wrap_mode =
                 if self.limits.bounds == LatLngBounds::default() { WrapMode::Wrapped } else { WrapMode::Unwrapped };
             let center = self.view.center(wrap_mode);
-            let zoom = self.view.zoom();
             self.set_lat_lng_zoom(&center, zoom);
         }
-    }
-
-    /// Sets how lng/lat maps to the world square: Mercator, or a registered
-    /// projection's. The center keeps its location, as far as the new
-    /// world's constraints allow.
-    pub fn set_world(&mut self, world: WorldMapping) {
-        if world == *self.view.world() {
-            return;
-        }
-        let center = self.view.center(WrapMode::Unwrapped);
-        let zoom = self.view.zoom();
-        self.update(|p| p.world = world);
-        self.center_world_box = center_world_box(self.view.world(), &self.limits.bounds);
-        self.set_lat_lng_zoom(&center, zoom);
     }
 
     // MARK: - Free camera

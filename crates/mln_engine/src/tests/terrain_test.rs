@@ -18,7 +18,7 @@ use mln_style::{Edit, Source, Style};
 use parking_lot::Mutex;
 
 use crate::camera::transform::Transform;
-use crate::camera::{CameraOptions, ConstrainMode, Elevation};
+use crate::camera::{CameraOptions, ConstrainMode, Elevation, ViewProjection};
 use crate::exec::pool::TaskGroup;
 use crate::map::{MapMode, TerrainOptions, TerrainSkirtLength};
 use crate::render::events::RendererEvent;
@@ -150,7 +150,7 @@ fn terrain_draws_from_a_raster_dem_source_whose_tileset_has_loaded() {
     // Tile mode draws it flat; the globe draws it.
     assert_eq!(None, terrain_zooms(style_with(ready.clone()), &transform, MapMode::Tile));
     let mut globe = self::transform();
-    globe.set_projection_definition(&ProjectionDefinition::from_name("vertical-perspective"));
+    globe.set_projection(ProjectionDefinition::from_name("vertical-perspective").into());
     assert!(globe.view().is_globe());
     assert!(terrain_zooms(style_with(ready), &globe, MapMode::Static).is_some());
 }
@@ -1252,7 +1252,7 @@ fn the_skirts_of_a_registered_projection_are_in_its_meters_per_world_unit() {
     let style = style_with(crate::tests::ready(raster_dem_source("dem", None, tileset, 256)));
     for (zoom, skirt) in [(0.0, 36.0), (1.0, 18.0)] {
         let mut transform = transform();
-        transform.set_world(crate::tests::crs::identity());
+        transform.set_projection(ViewProjection::Registered(crate::tests::crs::identity()));
         transform.jump_to(&CameraOptions { zoom: Some(zoom), ..Default::default() });
         let mut terrain = RenderTerrain::default();
         update_terrain(&mut terrain, &update_parameters(style.clone(), &transform, MapMode::Static)).expect("terrain");
@@ -1282,7 +1282,7 @@ fn terrarium_ramp() -> Response {
 #[test]
 fn the_ground_of_a_registered_projection_is_read_at_its_place_in_the_projections_world() {
     let mut load = TerrainLoad::new((0, 14), 1.0);
-    load.transform.set_world(crate::tests::crs::identity());
+    load.transform.set_projection(ViewProjection::Registered(crate::tests::crs::identity()));
     load.transform.jump_to(&CameraOptions {
         center: Some(LatLng::new(45.0, 45.0).unwrap()),
         zoom: Some(2.0),

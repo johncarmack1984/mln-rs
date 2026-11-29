@@ -91,13 +91,9 @@ pub(crate) struct ViewParams {
     /// Whether drags and zooms on the globe of the map the view comes from
     /// turn the bearing, which [`View::map_view`] reports.
     pub(crate) globe_free_bearing: bool,
-    /// The style's projection, as it was last set.
-    pub(crate) projection_definition: ProjectionDefinition,
-    /// How lng/lat maps to the world square: Mercator, or a registered
-    /// projection's.
-    pub(crate) world: WorldMapping,
-    /// 0 is Mercator, 1 is the globe, in between is the transition.
-    pub(crate) projection_transition: f64,
+    /// What the view draws in: the style's built-in projection as it was
+    /// last set, or a registered projection.
+    pub(crate) projection: ViewProjection,
     pub(crate) padding: EdgeInsets,
     /// The map's offset from the world's center, in pixels at `scale`: the
     /// negated center.
@@ -132,9 +128,7 @@ impl ViewParams {
             constrain_mode,
             center_clamped_to_ground: true,
             globe_free_bearing: false,
-            projection_definition: ProjectionDefinition::default(),
-            world: WorldMapping::default(),
-            projection_transition: 0.0,
+            projection: ViewProjection::BuiltIn(ProjectionDefinition::default()),
             padding: EdgeInsets::default(),
             x: 0.0,
             y: 0.0,
@@ -310,14 +304,14 @@ impl View {
     #[must_use]
     pub fn center(&self, wrap_mode: WrapMode) -> LatLng {
         let offset = Point::new(-self.params.x, -self.params.y);
-        self.params.world.unproject_from_center(&offset, self.params.scale, wrap_mode)
+        self.params.projection.world().unproject_from_center(&offset, self.params.scale, wrap_mode)
     }
 
     /// The world copy of `location` nearest the center, which bounds can keep
     /// past the antimeridian; `location` itself in a world that doesn't wrap.
     #[must_use]
     pub fn lat_lng_near_center(&self, location: &LatLng) -> LatLng {
-        if !self.params.world.wraps() {
+        if !self.params.projection.world().wraps() {
             return *location;
         }
         let center = self.center(WrapMode::Unwrapped);
@@ -344,7 +338,7 @@ impl View {
         // At a zoom in the zoom range: the globe's zooms below it scale
         // heights as zoom 0 does.
         let scale = 2.0f64.powf(mln_style::math::clamp_f64(self.zoom(), MIN_ZOOM, MAX_ZOOM));
-        self.params.world.height_meters_per_world_unit(&self.center(WrapMode::Unwrapped))
+        self.params.projection.world().height_meters_per_world_unit(&self.center(WrapMode::Unwrapped))
             / Projection::world_size(scale)
     }
 
@@ -365,7 +359,7 @@ impl View {
     /// [`ground_meters_per_world_unit_at`](Self::ground_meters_per_world_unit_at)
     /// a lng/lat in degrees.
     fn ground_meters_per_world_unit_at_lng_lat(&self, lng_lat: [f64; 2]) -> f64 {
-        let world = &self.params.world;
+        let world = self.params.projection.world();
         let mut place = [[0.0; 2]];
         world.world_from_lng_lats(&[lng_lat], &mut place);
         let [dx, dy] = self.screen_x_axis_at(&Point::new(place[0][0], place[0][1]));
@@ -452,7 +446,7 @@ impl View {
     /// projection the map draws in.
     #[must_use]
     pub fn world(&self) -> &WorldMapping {
-        &self.params.world
+        self.params.projection.world()
     }
 
     /// The center's place in the world square.
@@ -466,7 +460,7 @@ impl View {
     /// doesn't wrap, which has no copies.
     #[must_use]
     pub fn world_copy_longitude(&self) -> f64 {
-        if self.params.world.wraps() { self.center(WrapMode::Unwrapped).longitude() } else { 0.0 }
+        if self.params.projection.world().wraps() { self.center(WrapMode::Unwrapped).longitude() } else { 0.0 }
     }
 
     /// The map's rotation, counterclockwise: the negated bearing.
@@ -558,11 +552,7 @@ impl View {
                 globe_free_bearing: self.params.globe_free_bearing,
                 frustum_offset: self.params.frustum_offset,
             },
-            projection: if self.params.world == WorldMapping::default() {
-                ViewProjection::BuiltIn(self.params.projection_definition)
-            } else {
-                ViewProjection::Registered(self.params.world.clone())
-            },
+            projection: self.params.projection.clone(),
         }
     }
 
@@ -650,14 +640,14 @@ impl View {
     /// 0 is Mercator, 1 is the globe, in between is the transition.
     #[must_use]
     pub(crate) fn projection_transition(&self) -> f64 {
-        self.params.projection_transition
+        self.params.projection.transition()
     }
 
     /// Whether the view draws the globe, also while it hands over to or from
     /// Mercator.
     #[must_use]
     pub fn is_globe(&self) -> bool {
-        self.params.projection_transition > 0.0
+        self.params.projection.transition() > 0.0
     }
 
     /// The globe while [`is_globe`](Self::is_globe), Mercator otherwise.
@@ -677,7 +667,10 @@ impl View {
         if !self.is_globe() {
             return self.clone();
         }
-        View::new(ViewParams { projection_transition: 0.0, ..self.params.clone() })
+        View::new(ViewParams {
+            projection: ViewProjection::BuiltIn(ProjectionDefinition::default()),
+            ..self.params.clone()
+        })
     }
 
     /// The tile-to-world matrix of a tile at the view's scale.
@@ -992,7 +985,7 @@ impl View {
             return VerticalPerspectiveProjection::lat_lng_to_screen_coordinate(self, lat_lng, height);
         }
 
-        let pt = self.params.world.project(lat_lng, self.params.scale);
+        let pt = self.params.projection.world().project(lat_lng, self.params.scale);
         let p = self.matrices.coord * DVec4::new(pt.x / TILE_SIZE_D, pt.y / TILE_SIZE_D, height, 1.0);
         (ScreenCoordinate::new(p.x / p.w, f64::from(self.params.size.height) - p.y / p.w), p)
     }
@@ -1116,7 +1109,7 @@ impl View {
         } else {
             self.mercator_screen_coordinate_to_tile_coordinate(point, 0, height)
         };
-        self.params.world.unproject(&coord.p, 1.0 / TILE_SIZE_D, wrap_mode)
+        self.params.projection.world().unproject(&coord.p, 1.0 / TILE_SIZE_D, wrap_mode)
     }
 
     /// Whether the line of sight through `point`, measured from the bottom
@@ -1126,7 +1119,8 @@ impl View {
     /// registered projection's converter answers, as above or below the
     /// identity's square, which the map shows as it shows the sky.
     pub(crate) fn has_lat_lng_at(&self, point: &ScreenCoordinate, height: f64) -> bool {
-        self.is_globe() || self.params.world.has_lat_lng(&self.screen_coordinate_to_world_at(point, height))
+        self.is_globe()
+            || self.params.projection.world().has_lat_lng(&self.screen_coordinate_to_world_at(point, height))
     }
 
     /// The place in the world square where the line of sight through
@@ -1179,7 +1173,7 @@ impl View {
             0.0,
         );
         // A point on the screen has a LatLng unless the view holds NaN.
-        let world = &self.params.world;
+        let world = self.params.projection.world();
         let Ok(lat_lng) = world.unproject(&corner.p, 1.0 / TILE_SIZE_D, WrapMode::Unwrapped) else {
             return 0.0;
         };

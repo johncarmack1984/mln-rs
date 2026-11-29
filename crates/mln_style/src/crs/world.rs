@@ -50,6 +50,10 @@ impl PartialEq for Plane {
 
 impl Eq for Plane {}
 
+/// Web Mercator's mapping, the default, for code that needs a reference to
+/// it.
+pub static MERCATOR: WorldMapping = WorldMapping(Plane::Mercator);
+
 impl WorldMapping {
     /// A mapping of the registered projection `crs`, equal only to its
     /// clones. A registry makes one for each of its projections, which every

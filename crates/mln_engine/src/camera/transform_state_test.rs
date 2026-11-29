@@ -209,7 +209,7 @@ fn numbers_out_of_range_do_not_panic() {
             for &value in &values {
                 let mut state = pitched(30.0);
                 if globe {
-                    state.set_projection_definition(&ProjectionDefinition::new(ProjectionType::Globe));
+                    state.set_projection(ProjectionDefinition::new(ProjectionType::Globe).into());
                 }
                 let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
                     set(&mut state, value);
