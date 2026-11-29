@@ -141,6 +141,9 @@ fn geojson_tiled_for_another_projection_is_not_drawn() {
 // gtest: Map.GeoJSONIsTiledAgainWhenTheProjectionChanges
 // The style's GeoJSON and a URL's are tiled again; the data set on a source
 // isn't kept, where MapLibre Native keeps it in a registered projection.
+// GL JS's guide lists a change of projection after the sources load as
+// unsupported:
+// https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/docs/guides/custom-crs.md?plain=1#L221
 #[test]
 fn geojson_is_tiled_again_when_the_projection_changes() {
     let (inline, set, url) = ("inline-tiled-again", "set-tiled-again", "url-tiled-again");

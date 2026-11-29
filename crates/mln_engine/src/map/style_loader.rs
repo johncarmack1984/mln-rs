@@ -12,8 +12,9 @@
 //!
 //! The loader watches each version of the style ([`StyleLoader::watch_sources`])
 //! and loads the description of each source whose instance or
-//! [`load`](mln_style::source::SourceData::load) it hasn't seen, as the
-//! source's type in the map's registry says
+//! [`load`](mln_style::source::SourceData::load) it hasn't seen, or, for a
+//! type whose description is in the style's world square, whose world it
+//! hasn't seen, as the source's type in the map's registry says
 //! ([`SourceType::load`](crate::source::SourceType::load)). What a load finds goes back into the style as an
 //! [`Edit::SetSourceDescription`].
 

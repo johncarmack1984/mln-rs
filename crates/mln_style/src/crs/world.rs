@@ -20,9 +20,9 @@ use crate::math::{clamp_f64, deg2rad, rad2deg};
 ///
 /// Each mapping converts positions in batches its own way, and has its own
 /// properties: whether its world wraps, the latitudes it keeps, its tile
-/// matrix set and its meters per world unit. Everything else is the same for
-/// every mapping. Two mappings are equal when they are the same one:
-/// Mercator, or the same registered projection's.
+/// matrix set, and the scales of its ground and its heights. Everything else
+/// is the same for every mapping. Two mappings are equal when they are the
+/// same one: Mercator, or the same registered projection's.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WorldMapping(Plane);
 
@@ -107,7 +107,9 @@ impl WorldMapping {
 
     /// Each lng/lat in degrees of `lng_lats` to its place in the world
     /// square, into `world`, which is as long: NaN where the projection has
-    /// none. Mercator puts a latitude past its limit on the square's edge.
+    /// none. Mercator puts a latitude past its limit on the square's edge, as
+    /// [`project`](Self::project) does and
+    /// [`project_from_center`](Self::project_from_center) doesn't.
     pub fn world_from_lng_lats(&self, lng_lats: &[[f64; 2]], world: &mut [[f64; 2]]) {
         match &self.0 {
             Plane::Mercator => {
@@ -170,7 +172,8 @@ impl WorldMapping {
         LatLng::with_mode(lng_lat[0][1], lng_lat[0][0], WrapMode::Unwrapped)
     }
 
-    /// The point of `lat_lng` in a world `scale` times the tile size wide.
+    /// The point of `lat_lng` in a world `scale` times the tile size wide, a
+    /// latitude past Mercator's limit on the square's edge.
     #[must_use]
     pub fn project(&self, lat_lng: &LatLng, scale: f64) -> Point<f64> {
         let world_size = scale * TILE_SIZE_D;
