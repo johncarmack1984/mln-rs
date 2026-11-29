@@ -127,6 +127,7 @@ impl TileLayout {
                 global_state: Some(Arc::clone(style.get_global_state())),
                 font_faces: style_font_faces(style.get_font_faces().map(|faces| &**faces), None),
                 glyph_pbfs: !style.get_glyph_url().is_empty(),
+                world: style.world(),
             }),
             available_images: Arc::new(style.get_images().iter().map(|image| image.id.clone()).collect()),
             params: LayoutParams {

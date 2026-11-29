@@ -441,6 +441,7 @@ pub(crate) fn style(
         global_state: None,
         font_faces: None,
         glyph_pbfs: true,
+        world: mln_style::crs::WorldMapping::default(),
     })
 }
 

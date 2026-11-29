@@ -8,6 +8,7 @@ use geometry::Point;
 
 use super::GeometryCollection;
 use crate::constants::EXTENT;
+use crate::crs::WorldMapping;
 use crate::geometry::FeatureType;
 use crate::tile_id::CanonicalTileID;
 
@@ -113,6 +114,52 @@ pub fn convert_geometry_to_world(
         x: (f64::from(p.x) + x0) / size,
         y: (f64::from(p.y) + y0) / size,
     })
+}
+
+/// Converts `geometries`, the geometry of a feature of type `feature_type`
+/// in `tile_id`, a tile of the world square of `world`, from tile
+/// coordinates to longitude/latitude, every point in one batch: NaN where
+/// `world` has none. Fails as [`convert_geometry`] does.
+pub fn convert_geometry_in_world(
+    feature_type: FeatureType,
+    geometries: &GeometryCollection,
+    tile_id: &CanonicalTileID,
+    world: &WorldMapping,
+) -> Result<Geometry<f64>, OutOfRange> {
+    let mut geometry = convert_geometry_to_world(feature_type, geometries, tile_id)?;
+    let mut places = Vec::new();
+    for_each_coord_mut(&mut geometry, &mut |coord| places.push([coord.x, coord.y]));
+    let mut lng_lats = vec![[0.0; 2]; places.len()];
+    world.lng_lats_from_world(&places, &mut lng_lats);
+    let mut lng_lats = lng_lats.into_iter();
+    for_each_coord_mut(&mut geometry, &mut |coord| {
+        if let Some([lng, lat]) = lng_lats.next() {
+            *coord = Coord { x: lng, y: lat };
+        }
+    });
+    Ok(geometry)
+}
+
+/// Calls `f` with every point of `geometry`, of the kinds that
+/// [`tile_geometry`] makes, in order.
+fn for_each_coord_mut(geometry: &mut Geometry<f64>, f: &mut impl FnMut(&mut Coord<f64>)) {
+    match geometry {
+        Geometry::Point(point) => f(&mut point.0),
+        Geometry::MultiPoint(points) => points.iter_mut().for_each(|point| f(&mut point.0)),
+        Geometry::LineString(line) => line.0.iter_mut().for_each(f),
+        Geometry::MultiLineString(lines) => lines.iter_mut().for_each(|line| line.0.iter_mut().for_each(&mut *f)),
+        Geometry::Polygon(polygon) => polygon_coords_mut(polygon, f),
+        Geometry::MultiPolygon(polygons) => polygons.iter_mut().for_each(|polygon| polygon_coords_mut(polygon, f)),
+        // The conversion makes none of these.
+        Geometry::Line(_) | Geometry::GeometryCollection(_) | Geometry::Rect(_) | Geometry::Triangle(_) => {}
+    }
+}
+
+/// Calls `f` with every point of `polygon`'s exterior, then of its
+/// interiors.
+fn polygon_coords_mut(polygon: &mut Polygon<f64>, f: &mut impl FnMut(&mut Coord<f64>)) {
+    polygon.exterior_mut(|exterior| exterior.0.iter_mut().for_each(&mut *f));
+    polygon.interiors_mut(|interiors| interiors.iter_mut().for_each(|ring| ring.0.iter_mut().for_each(&mut *f)));
 }
 
 /// `geometries`, the geometry of a feature of type `feature_type`, as a

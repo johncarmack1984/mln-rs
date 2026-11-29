@@ -211,3 +211,25 @@ fn geojson_that_cannot_be_tiled_again_warns_once() {
     assert_eq!(2, points_drawn(&map));
     assert_eq!(vec![draws_nothing(given)], warnings_about(&[given, url]));
 }
+
+// `within` and `distance` take a feature's tile coordinates to lng/lat
+// through the map's projection, so the point is inside a square around it,
+// and near itself, in a registered projection as in Mercator.
+#[test]
+fn geometry_filters_place_features_in_the_projection() {
+    let square = r#"{"type": "Polygon", "coordinates": [[[44, 44], [46, 44], [46, 46], [44, 46], [44, 44]]]}"#;
+    let near = r#"["<", ["distance", {"type": "Point", "coordinates": [45, 45]}], 10000]"#;
+    for (id, filter) in [("within-a-square", format!(r#"["within", {square}]"#)), ("near-itself", near.to_owned())] {
+        let map = still(&format!(
+            r#"{{"version": 8, "projection": {{"type": "identity"}},
+                "sources": {{"{id}": {{"type": "geojson", "data": {POINT}}}}},
+                "layers": [{{"id": "{id}", "type": "circle", "source": "{id}", "filter": {filter}}}]}}"#
+        ));
+        assert_eq!(1, points_drawn(&map), "{id} in the identity");
+        set_projection(&map, "test:wide-identity");
+        assert_eq!(1, points_drawn(&map), "{id} in the wide identity");
+        set_projection(&map, "mercator");
+        assert_eq!(1, points_drawn(&map), "{id} in Mercator");
+        assert_eq!(Vec::<String>::new(), warnings_about(&[id]));
+    }
+}

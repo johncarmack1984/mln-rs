@@ -6,6 +6,7 @@ use std::f64::consts::PI;
 use std::sync::Arc;
 
 use geometry::Point;
+use mln_wire::Wire;
 
 use super::mapping::{BoxSamples, CrsMapping, WorldBox};
 use super::{Crs, NO_ANSWER, TileMatrixSet, is_answer};
@@ -305,6 +306,36 @@ impl WorldMapping {
     #[must_use]
     pub fn lng_lat_box_to_world_box(&self, bounds: &LatLngBounds) -> WorldBox {
         self.lng_lat_box_samples(bounds).world_box()
+    }
+}
+
+/// A mapping crosses as the name of its registered projection, or none for
+/// Mercator's, and the reading side takes the mapping that the
+/// [`StyleRegistry`](crate::StyleRegistry) in its context has by that name.
+impl Wire for WorldMapping {
+    fn write(&self, w: &mut mln_wire::Writer) {
+        match &self.0 {
+            Plane::Mercator => false.write(w),
+            Plane::Crs(mapping) => {
+                true.write(w);
+                mln_wire::write_str(w, &mapping.crs().name);
+            }
+        }
+    }
+
+    fn read(r: &mut mln_wire::Reader<'_>) -> Option<Self> {
+        if !bool::read(r)? {
+            return Some(WorldMapping::default());
+        }
+        let name = mln_wire::read_str(r)?;
+        let world = match r.context::<crate::StyleRegistry>() {
+            None => Err("a projection without a registry to resolve it against"),
+            Some(registry) => registry.projection(name).cloned().ok_or("unknown projection"),
+        };
+        match world {
+            Ok(world) => Some(world),
+            Err(message) => r.fail(message),
+        }
     }
 }
 
