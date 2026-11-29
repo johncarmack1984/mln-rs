@@ -1357,13 +1357,15 @@ pub struct mln_quaternion {
 pub struct mln_free_camera_options {
     pub size: u32,
     pub fields: mln_free_camera_option_fields,
-    /** The camera's position in Web Mercator units, where the world is 1 wide,
- (0, 0) is its northwest corner, and (1, 1) is its southeast corner. `z` is
- the altitude in the same units.
+    /** The camera's position in the map's world, which is 1 wide: (0, 0) is its
+ northwest corner and (1, 1) its southeast corner. `z` is the altitude in
+ the same units.
 
- The position keeps these units when the map's style projection is a
- registered one, such as `identity`: the map puts the camera over the same
- latitude and longitude, and at the same altitude, as on a Mercator map.*/
+ On a Mercator map these are Web Mercator units. When the map's style
+ projection is a registered one, such as `identity`, they are that
+ projection's, as a frame's world coordinates are: (0, 0) is the top-left
+ corner of its tile 0/0/0, (1, 1) is its bottom-right corner, and `z`
+ counts the projection's units as meters.*/
     pub position: mln_vec3,
     /** The camera's rotation from looking straight down with north at the top of
  the screen.*/

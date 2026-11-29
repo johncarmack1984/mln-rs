@@ -611,13 +611,15 @@ typedef struct mln_free_camera_options {
   uint32_t size;
   mln_free_camera_option_fields fields;
   /**
-   * The camera's position in Web Mercator units, where the world is 1 wide,
-   * (0, 0) is its northwest corner, and (1, 1) is its southeast corner. `z` is
-   * the altitude in the same units.
+   * The camera's position in the map's world, which is 1 wide: (0, 0) is its
+   * northwest corner and (1, 1) its southeast corner. `z` is the altitude in
+   * the same units.
    *
-   * The position keeps these units when the map's style projection is a
-   * registered one, such as `identity`: the map puts the camera over the same
-   * latitude and longitude, and at the same altitude, as on a Mercator map.
+   * On a Mercator map these are Web Mercator units. When the map's style
+   * projection is a registered one, such as `identity`, they are that
+   * projection's, as a frame's world coordinates are: (0, 0) is the top-left
+   * corner of its tile 0/0/0, (1, 1) is its bottom-right corner, and `z`
+   * counts the projection's units as meters.
    */
   mln_vec3 position
     MLN_BINDING("mask=fields;bit=MLN_FREE_CAMERA_OPTION_POSITION");

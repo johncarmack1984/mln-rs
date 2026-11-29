@@ -77,10 +77,11 @@ impl From<CameraBounds> for BoundOptions {
 /// A camera's whole position and orientation in three dimensions.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FreeCamera {
-    /// The position in Web Mercator units, where the world is 1 wide, (0, 0)
-    /// is its northwest corner and (1, 1) its southeast corner. `z` is the
-    /// altitude in the same units. On a map in a registered projection, it
-    /// stands for the lat/lng and the altitude of the camera there.
+    /// The position in the map's world square, which is 1 wide: (0, 0) is its
+    /// northwest corner and (1, 1) its southeast corner. `z` is the altitude
+    /// in the same units. These are Web Mercator units on a Mercator map, and
+    /// a registered projection's on a map drawn in one
+    /// ([`FreeCameraOptions::position`]).
     pub position: DVec3,
     /// The rotation from looking straight down with north at the top of the
     /// screen, as a unit quaternion.
