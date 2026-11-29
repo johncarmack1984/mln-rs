@@ -22,7 +22,7 @@ use mln_style::{Edit, Source, Style};
 use parking_lot::Mutex;
 
 use crate::camera::transform::Transform;
-use crate::camera::{CameraOptions, ConstrainMode, TransformState};
+use crate::camera::{CameraOptions, ConstrainMode, TransformState, ViewProjection};
 use crate::exec::pool::{Pool, TaskGroup};
 use crate::exec::queue::Queue;
 use crate::layer::layer_type::{ErasedEvaluatedLayer, EvaluatedLayer};
@@ -593,7 +593,7 @@ fn bounds_pick_tiles_in_the_grid_of_the_maps_projection() {
     // and 3 in Mercator.
     let requested_in = |world: mln_style::crs::WorldMapping| {
         let mut test = SourceTest::new();
-        test.transform.set_world(world);
+        test.transform.set_projection(ViewProjection::Registered(world));
         let center = LatLng::new(45.0, 22.5).unwrap();
         test.transform.jump_to(&CameraOptions { center: Some(center), zoom: Some(3.0), ..Default::default() });
         let file_source = Arc::new(PendingTileSource::default());
@@ -1108,7 +1108,7 @@ impl TurningSource {
     fn new(projection: &str, size: Size, min_zoom: u8) -> Self {
         let mut test = SourceTest::new();
         test.transform.resize(size).unwrap();
-        test.transform.set_projection_definition(&ProjectionDefinition::from_name(projection));
+        test.transform.set_projection(ProjectionDefinition::from_name(projection).into());
         let file_source = Arc::new(StubFileSource::new(ResponseType::Manual));
         let requests = Arc::new(AtomicUsize::new(0));
         {
@@ -1393,11 +1393,10 @@ fn globe_fallback_crosses_the_antimeridian() {
 #[test]
 fn globe_fallback_keeps_to_its_wrap_while_blending_into_mercator() {
     let mut turning = TurningSource::new("vertical-perspective", Size::new(512, 512), 0);
-    turning.test.transform.set_projection_definition(&ProjectionDefinition::between_names(
-        "vertical-perspective",
-        "mercator",
-        0.5,
-    ));
+    turning
+        .test
+        .transform
+        .set_projection(ProjectionDefinition::between_names("vertical-perspective", "mercator", 0.5).into());
     turning.load(90.0, 2.0);
     assert_eq!(1, turning.tiles_at(0).len());
 
@@ -1436,7 +1435,7 @@ fn globe_base_level_is_released() {
 
     turning.update(60.0, 3.0);
     assert_eq!(4, turning.tiles_at(1).len());
-    turning.test.transform.set_projection_definition(&ProjectionDefinition::from_name("mercator"));
+    turning.test.transform.set_projection(ProjectionDefinition::from_name("mercator").into());
     turning.update(60.0, 3.0);
     assert_eq!(Vec::<CanonicalTileID>::new(), turning.tiles_at(1));
 }
@@ -1691,7 +1690,7 @@ fn an_image_far_west_draws_in_the_views_world() {
 /// A view of zoom 0 in `world`, centered at lng/lat 0, 0.
 fn view_in(world: mln_style::crs::WorldMapping) -> SourceTest {
     let mut test = SourceTest::new();
-    test.transform.set_world(world);
+    test.transform.set_projection(ViewProjection::Registered(world));
     test.transform.jump_to(&CameraOptions { center: Some(LatLng::default()), zoom: Some(0.0), ..Default::default() });
     test
 }

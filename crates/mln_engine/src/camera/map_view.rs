@@ -138,6 +138,28 @@ pub enum ViewProjection {
     Registered(WorldMapping),
 }
 
+impl ViewProjection {
+    /// How lng/lat maps to the world square that the view draws in:
+    /// Mercator's for a built-in projection.
+    #[must_use]
+    pub fn world(&self) -> &WorldMapping {
+        match self {
+            ViewProjection::BuiltIn(_) => &mln_style::crs::MERCATOR,
+            ViewProjection::Registered(world) => world,
+        }
+    }
+
+    /// 0 on a flat map, 1 on the globe, and in between during the
+    /// transition between them.
+    #[must_use]
+    pub(crate) fn transition(&self) -> f64 {
+        match self {
+            ViewProjection::BuiltIn(definition) => definition.transition_state(),
+            ViewProjection::Registered(_) => 0.0,
+        }
+    }
+}
+
 impl From<ProjectionDefinition> for ViewProjection {
     fn from(definition: ProjectionDefinition) -> Self {
         ViewProjection::BuiltIn(definition)
@@ -174,13 +196,13 @@ impl MapView {
         self.validate()?;
         let camera = &self.camera;
         let viewport = &self.viewport;
-        let (projection, world) = match &self.projection {
-            ViewProjection::BuiltIn(definition) => (definition.at_zoom(camera.zoom), WorldMapping::default()),
-            ViewProjection::Registered(world) => (ProjectionDefinition::default(), world.clone()),
+        let projection = match &self.projection {
+            ViewProjection::BuiltIn(definition) => ViewProjection::BuiltIn(definition.at_zoom(camera.zoom)),
+            registered @ ViewProjection::Registered(_) => registered.clone(),
         };
-        let projection_transition = projection.transition_state();
+        let world = projection.world();
         let scale = zoom_scale(camera.zoom);
-        let Some((x, y)) = center_offset(&world, &camera.center, scale, projection_transition > 0.0) else {
+        let Some((x, y)) = center_offset(world, &camera.center, scale) else {
             return Err(Error::invalid_argument(format!(
                 "the projection \"{}\" has no place for the view's center",
                 world.name()
@@ -193,9 +215,7 @@ impl MapView {
             constrain_mode: viewport.constrain_mode,
             center_clamped_to_ground: viewport.center_clamped_to_ground,
             globe_free_bearing: viewport.globe_free_bearing,
-            projection_definition: projection,
-            world,
-            projection_transition,
+            projection,
             padding: camera.padding,
             x,
             y,

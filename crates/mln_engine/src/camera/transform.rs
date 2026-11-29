@@ -26,6 +26,7 @@ use parking_lot::Mutex;
 use crate::camera::{
     AnimationOptions, CameraLimits, CameraOptions, CenterAndBearing, ConstrainMode, FreeCameraOptions,
     NorthOrientation, ProjectionMode, TransformState, TransitionEnd, VerticalPerspectiveProjection, View,
+    ViewProjection,
 };
 use crate::geo::constants::M2PI;
 use crate::geo::{EdgeInsets, ScreenCoordinate};
@@ -602,14 +603,9 @@ impl Transform {
 
     // MARK: - Projection
 
-    pub(crate) fn set_projection_definition(&mut self, definition: &ProjectionDefinition) {
-        self.state.set_projection_definition(definition);
-    }
-
-    /// Sets how lng/lat maps to the world square (see
-    /// [`TransformState::set_world`]).
-    pub(crate) fn set_world(&mut self, world: WorldMapping) {
-        self.state.set_world(world);
+    /// Sets what the view draws in (see [`TransformState::set_projection`]).
+    pub(crate) fn set_projection(&mut self, projection: ViewProjection) {
+        self.state.set_projection(projection);
     }
 
     /// The projection the style gives at a zoom, which constrains an

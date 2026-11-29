@@ -9,7 +9,7 @@ use std::time::Duration;
 use geo_types::Geometry;
 use glam::{DMat4, DVec3};
 use mln_style::conversion::Convertible;
-use mln_style::crs::WorldMapping;
+use mln_style::crs::MERCATOR;
 use mln_style::error::Error;
 use mln_style::geo::{LatLng, LatLngBounds, WrapMode};
 use mln_style::geometry::for_each_point;
@@ -23,7 +23,7 @@ use mln_style::{Edit, Source, Style};
 use crate::camera::transform::{CameraCommandId, CommandEnd, FrameClock, TerrainGround, Transform, TransformEvent};
 use crate::camera::{
     BoundOptions, CameraDelta, CameraError, CameraFitOptions, CameraLimits, CameraOptions, CameraUpdate, Elevation,
-    ProjectionMode, TransformState, VerticalPerspectiveProjection, Viewport,
+    ProjectionMode, TransformState, VerticalPerspectiveProjection, ViewProjection, Viewport,
 };
 use crate::exec::event_queue::{EventQueue, Waker};
 use crate::exec::pool::Pool;
@@ -687,7 +687,7 @@ impl Map {
         self.transform.set_terrain(ground);
         self.transform.update_transitions(time_point);
         let projection = self.projection_at(self.transform.view().zoom());
-        self.transform.set_projection_definition(&projection);
+        self.transform.set_projection(projection);
         self.follow_terrain();
 
         self.update_id += 1;
@@ -735,7 +735,7 @@ impl Map {
         // has to be in place first.
         let zoom = camera.zoom.unwrap_or_else(|| self.transform.view().zoom());
         let projection = self.projection_at(zoom);
-        self.transform.set_projection_definition(&projection);
+        self.transform.set_projection(projection);
         // So does the terrain, which applies only on Mercator.
         let ground = self.terrain_ground();
         self.transform.set_terrain(ground);
@@ -743,33 +743,26 @@ impl Map {
         self.on_update();
     }
 
-    /// The style's projection at the zoom; always Mercator in tile mode,
-    /// whose tiles are Mercator tiles.
-    fn projection_at(&self, zoom: f64) -> ProjectionDefinition {
-        if self.mode == MapMode::Tile {
-            return ProjectionDefinition::new(ProjectionType::Mercator);
+    /// What the map draws in at the zoom: the style's registered projection,
+    /// in every map mode, or its built-in projection at the zoom, always
+    /// Mercator in tile mode.
+    fn projection_at(&self, zoom: f64) -> ViewProjection {
+        let world = self.style.world();
+        if world != MERCATOR {
+            return ViewProjection::Registered(world);
         }
-        self.style.projection().evaluate(zoom)
+        if self.mode == MapMode::Tile {
+            return ProjectionDefinition::new(ProjectionType::Mercator).into();
+        }
+        self.style.projection().evaluate(zoom).into()
     }
 
     /// Gives the transform the style's current projection, which constrains
-    /// the target of an animation it starts, and the world it draws in. The
-    /// style reports each change to its projection, and the map calls this
-    /// then.
+    /// the target of an animation it starts, and what it draws in. The style
+    /// reports each change to its projection, and the map calls this then. A
+    /// registered name that the registry lacks draws Mercator, with a
+    /// warning.
     fn share_projection_with_transform(&mut self) {
-        let projection = (self.mode != MapMode::Tile).then(|| Arc::clone(self.style.projection()));
-        self.transform.set_projection_for_zoom(Some(Rc::new(move |zoom: f64| match &projection {
-            Some(projection) => projection.evaluate(zoom),
-            None => ProjectionDefinition::new(ProjectionType::Mercator),
-        })));
-        let world = self.world();
-        self.transform.set_world(world);
-    }
-
-    /// The world that the style's projection draws in, in every map mode
-    /// ([`mln_style::Style::world`]). A registered name that the registry
-    /// lacks draws Mercator, with a warning.
-    fn world(&self) -> WorldMapping {
         if let Some(name) = self.style.projection().registered_name()
             && self.style.registry().projection(name).is_none()
         {
@@ -778,7 +771,13 @@ impl Map {
                 "The style's projection \"{name}\" isn't registered: the map draws in Mercator"
             );
         }
-        self.style.world()
+        let projection = (self.mode != MapMode::Tile).then(|| Arc::clone(self.style.projection()));
+        self.transform.set_projection_for_zoom(Some(Rc::new(move |zoom: f64| match &projection {
+            Some(projection) => projection.evaluate(zoom),
+            None => ProjectionDefinition::new(ProjectionType::Mercator),
+        })));
+        let projection = self.projection_at(self.transform.view().zoom());
+        self.transform.set_projection(projection);
     }
 
     // MARK: - Still images
@@ -1930,7 +1929,7 @@ fn camera_for_lat_lngs_on_globe(
     max_zoom: f64,
 ) -> Result<CameraOptions, Error> {
     let mut flat = Transform::from_state(transform.state().clone());
-    flat.set_projection_definition(&ProjectionDefinition::new(ProjectionType::Mercator));
+    flat.set_projection(ProjectionDefinition::new(ProjectionType::Mercator).into());
     flat.jump_to(&CameraOptions { pitch: Some(0.0), roll: Some(0.0), ..Default::default() });
     let fit = camera_for_lat_lngs_on_screen(lat_lngs, &flat, padding, margin, max_zoom)?;
     let (Some(fit_center), Some(fit_zoom)) = (fit.center, fit.zoom) else {

@@ -76,31 +76,12 @@ pub fn classify_rings(rings: &GeometryCollection) -> Vec<GeometryCollection> {
 }
 
 /// Converts `geometries`, the geometry of a feature of type `feature_type`
-/// in `tile_id`, from tile coordinates to longitude/latitude. Fails with
+/// in `tile_id`, from tile coordinates to the world square, which tile
+/// 0/0/0 covers from 0 to 1 on both axes, y down: the place of a map in a
+/// map, whose world mapping takes it to longitude/latitude. Fails with
 /// [`OutOfRange`] for a point feature without rings. A feature of
 /// `FeatureType::Unknown` fails a debug assertion and otherwise converts to
 /// `Point(NaN, NaN)`.
-pub fn convert_geometry(
-    feature_type: FeatureType,
-    geometries: &GeometryCollection,
-    tile_id: &CanonicalTileID,
-) -> Result<Geometry<f64>, OutOfRange> {
-    let size = f64::from(EXTENT) * 2f64.powi(i32::from(tile_id.z));
-    let x0 = f64::from(EXTENT) * f64::from(tile_id.x);
-    let y0 = f64::from(EXTENT) * f64::from(tile_id.y);
-
-    let tile_coordinates_to_lat_lng = |p: &Point<i16>| {
-        let y2 = 180.0 - (f64::from(p.y) + y0) * 360.0 / size;
-        Coord { x: (f64::from(p.x) + x0) * 360.0 / size - 180.0, y: (y2 * PI / 180.0).exp().atan() * 360.0 / PI - 90.0 }
-    };
-    tile_geometry(feature_type, geometries, tile_coordinates_to_lat_lng)
-}
-
-/// Converts `geometries`, the geometry of a feature of type `feature_type`
-/// in `tile_id`, from tile coordinates to the world square, which tile
-/// 0/0/0 covers from 0 to 1 on both axes, y down: the place of a map in a
-/// registered projection, whose mapping takes it to longitude/latitude.
-/// Fails as [`convert_geometry`] does.
 pub fn convert_geometry_to_world(
     feature_type: FeatureType,
     geometries: &GeometryCollection,
@@ -118,8 +99,8 @@ pub fn convert_geometry_to_world(
 /// Converts `geometries`, the geometry of a feature of type `feature_type`
 /// in `tile_id`, a tile of the world square of `world`, from tile
 /// coordinates to longitude/latitude, every point in one batch: NaN where
-/// `world` has none. Fails as [`convert_geometry`] does.
-pub fn convert_geometry_in_world(
+/// `world` has none. Fails as [`convert_geometry_to_world`] does.
+pub fn convert_geometry(
     feature_type: FeatureType,
     geometries: &GeometryCollection,
     tile_id: &CanonicalTileID,
@@ -163,7 +144,7 @@ fn polygon_coords_mut(polygon: &mut Polygon<f64>, f: &mut impl FnMut(&mut Coord<
 
 /// `geometries`, the geometry of a feature of type `feature_type`, as a
 /// geometry of `point`'s coordinates of its tile coordinates. Fails as
-/// [`convert_geometry`] does.
+/// [`convert_geometry_to_world`] does.
 fn tile_geometry(
     feature_type: FeatureType,
     geometries: &GeometryCollection,
@@ -173,7 +154,7 @@ fn tile_geometry(
 
     match feature_type {
         FeatureType::Unknown => {
-            debug_assert!(false, "convert_geometry of a feature of unknown type");
+            debug_assert!(false, "convert_geometry_to_world of a feature of unknown type");
             Ok(Geometry::Point(geo_types::Point::new(f64::NAN, f64::NAN)))
         }
 

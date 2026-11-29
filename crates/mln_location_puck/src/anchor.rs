@@ -147,7 +147,7 @@ mod tests {
         let mut state = TransformState::default();
         state.set_size(Size::new(512, 256));
         if globe {
-            state.set_projection_definition(&ProjectionDefinition::new(ProjectionType::Globe));
+            state.set_projection(ProjectionDefinition::new(ProjectionType::Globe).into());
         }
         state.set_lat_lng_zoom(&LatLng::new(latitude, longitude).unwrap(), zoom);
         state
@@ -158,7 +158,9 @@ mod tests {
     fn identity_camera(latitude: f64, longitude: f64, zoom: f64) -> TransformState {
         let mut state = TransformState::default();
         state.set_size(Size::new(512, 256));
-        state.set_world(WorldMapping::new(Arc::new(Crs::identity())));
+        state.set_projection(mln_engine::camera::ViewProjection::Registered(WorldMapping::new(Arc::new(
+            Crs::identity(),
+        ))));
         state.set_lat_lng_zoom(&LatLng::new(latitude, longitude).unwrap(), zoom);
         state
     }

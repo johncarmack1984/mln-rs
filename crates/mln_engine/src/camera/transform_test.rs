@@ -1067,7 +1067,9 @@ fn lat_lng_bounds() {
 
     // Single location.
     transform.set_lat_lng_bounds(LatLngBounds::singleton(san_francisco)).unwrap();
-    assert_eq!(transform.view().center(WrapMode::Wrapped), san_francisco);
+    let center = transform.view().center(WrapMode::Wrapped);
+    assert_ulps_eq!(center.latitude(), san_francisco.latitude());
+    assert_ulps_eq!(center.longitude(), san_francisco.longitude());
 
     //    -1   |   0   |  +1
     // ┌───┬───┰───┬───┰───┬───┐
@@ -1861,16 +1863,16 @@ fn globe_projection_definition() {
     let mut transform = new_transform();
     assert!(!transform.state().view().is_globe());
     assert_ulps_eq!(0.0, transform.state().view().projection_transition());
-    transform.set_projection_definition(&ProjectionDefinition::between_names("vertical-perspective", "mercator", 0.5));
+    transform.set_projection(ProjectionDefinition::between_names("vertical-perspective", "mercator", 0.5).into());
     assert!(transform.state().view().is_globe());
     assert_ulps_eq!(0.5, transform.state().view().projection_transition());
     // The transition is how far the globe has gone, whichever way the
     // definition reads.
-    transform.set_projection_definition(&ProjectionDefinition::between_names("vertical-perspective", "mercator", 0.25));
+    transform.set_projection(ProjectionDefinition::between_names("vertical-perspective", "mercator", 0.25).into());
     assert_ulps_eq!(0.75, transform.state().view().projection_transition());
-    transform.set_projection_definition(&ProjectionDefinition::between_names("mercator", "vertical-perspective", 0.25));
+    transform.set_projection(ProjectionDefinition::between_names("mercator", "vertical-perspective", 0.25).into());
     assert_ulps_eq!(0.25, transform.state().view().projection_transition());
-    transform.set_projection_definition(&ProjectionDefinition::from_name("mercator"));
+    transform.set_projection(ProjectionDefinition::from_name("mercator").into());
     assert!(!transform.state().view().is_globe());
     assert_ulps_eq!(0.0, transform.state().view().projection_transition());
 }
@@ -1882,7 +1884,7 @@ fn globe_projection_definition() {
 fn globe_projection_transition_past_either_end() {
     let mut transform = new_transform();
     transform.resize(Size::new(512, 512)).unwrap();
-    transform.set_projection_definition(&ProjectionDefinition::between_names("mercator", "vertical-perspective", 1.5));
+    transform.set_projection(ProjectionDefinition::between_names("mercator", "vertical-perspective", 1.5).into());
     assert_ulps_eq!(1.0, transform.state().view().projection_transition());
     transform.jump_to(&CameraOptions { zoom: Some(1.0), ..Default::default() });
     for step in 1..=3 {
@@ -1892,7 +1894,7 @@ fn globe_projection_transition_past_either_end() {
     assert_abs_diff_eq!(400.0, transform.state().view().center(WrapMode::Unwrapped).longitude(), epsilon = 1e-9);
     // Past Mercator the globe leaves as it does at 0, so the center wraps back
     // into Mercator's world.
-    transform.set_projection_definition(&ProjectionDefinition::between_names("vertical-perspective", "mercator", 1.5));
+    transform.set_projection(ProjectionDefinition::between_names("vertical-perspective", "mercator", 1.5).into());
     assert!(!transform.state().view().is_globe());
     assert_ulps_eq!(0.0, transform.state().view().projection_transition());
     assert_abs_diff_eq!(40.0, transform.state().view().center(WrapMode::Unwrapped).longitude(), epsilon = 1e-9);
@@ -1921,7 +1923,7 @@ fn animation_into_the_globe_takes_the_globes_minimum_zoom() {
                 transform.resize(size).unwrap();
                 let projection_for_zoom_fn: ProjectionForZoomFn = Rc::new(projection_for_zoom);
                 transform.set_projection_for_zoom(Some(projection_for_zoom_fn));
-                transform.set_projection_definition(&projection_for_zoom(5.0));
+                transform.set_projection(projection_for_zoom(5.0).into());
                 transform.jump_to(&CameraOptions { center: Some(center), zoom: Some(5.0), ..Default::default() });
                 let camera = CameraOptions { center: Some(center), zoom: Some(zoom), ..Default::default() };
                 let animation = AnimationOptions::new(Duration::from_millis(1000));
@@ -1935,7 +1937,7 @@ fn animation_into_the_globe_takes_the_globes_minimum_zoom() {
                 for frame in 1..=20 {
                     transform.update_transitions(Some(start + Duration::from_millis(50 * frame)));
                     let definition = projection_for_zoom(transform.view().zoom());
-                    transform.set_projection_definition(&definition);
+                    transform.set_projection(definition.into());
                 }
                 assert!(transform.state().view().is_globe());
                 assert_abs_diff_eq!(zoom, transform.view().zoom(), epsilon = 1e-9);
@@ -1973,7 +1975,7 @@ fn tile_coordinates_to_sphere() {
 
 fn set_up_globe(transform: &mut Transform, center: &LatLng, zoom: f64, bearing: f64, pitch: f64) {
     transform.resize(Size::new(800, 600)).unwrap();
-    transform.set_projection_definition(&ProjectionDefinition::from_name("vertical-perspective"));
+    transform.set_projection(ProjectionDefinition::from_name("vertical-perspective").into());
     transform.jump_to(&CameraOptions {
         center: Some(*center),
         zoom: Some(zoom),
@@ -1986,7 +1988,7 @@ fn set_up_globe(transform: &mut Transform, center: &LatLng, zoom: f64, bearing: 
 /// The GL JS camera tests run on a 512 by 512 globe.
 fn set_up_globe_camera(transform: &mut Transform, center: &LatLng, zoom: f64) {
     transform.resize(Size::new(512, 512)).unwrap();
-    transform.set_projection_definition(&ProjectionDefinition::from_name("vertical-perspective"));
+    transform.set_projection(ProjectionDefinition::from_name("vertical-perspective").into());
     transform.jump_to(&CameraOptions { center: Some(*center), zoom: Some(zoom), ..Default::default() });
 }
 
@@ -2315,8 +2317,12 @@ fn bounds_keep_the_center_inside() {
         assert_abs_diff_eq!(11.0, transform.view().center(WrapMode::Wrapped).longitude(), epsilon = 1e-9);
         for outside in [ll(56.0, -65.0), ll(80.0, 11.0), ll(56.0, 50.0), ll(30.0, 11.0)] {
             transform.jump_to(&CameraOptions { center: Some(outside), zoom: Some(4.0), ..Default::default() });
+            // The center comes back from the world square, so one clamped to
+            // an edge can land a unit in the last place outside it.
             let center = transform.view().center(WrapMode::Wrapped);
-            assert!(bounds.contains(&center), "{}, {}", center.latitude(), center.longitude());
+            let inside = bounds.constrain(&center);
+            assert_ulps_eq!(center.latitude(), inside.latitude());
+            assert_ulps_eq!(center.longitude(), inside.longitude());
         }
         // A center the whole screen fits around stays where it was asked for.
         transform.jump_to(&CameraOptions { center: Some(ll(55.0, 15.0)), zoom: Some(4.0), ..Default::default() });
@@ -2356,7 +2362,7 @@ fn min_zoom_follows_latitude() {
     assert_eq!(0, transform.state().view().integer_zoom());
 
     // Mercator keeps the plain minimum.
-    transform.set_projection_definition(&ProjectionDefinition::from_name("mercator"));
+    transform.set_projection(ProjectionDefinition::from_name("mercator").into());
     assert_ulps_eq!(transform.state().min_zoom(), transform.state().min_zoom_at_latitude(80.0));
     transform.jump_to(&CameraOptions { center: Some(ll(80.0, 0.0)), zoom: Some(-2.0), ..Default::default() });
     assert!(transform.view().zoom() >= 0.0);
@@ -2768,11 +2774,10 @@ fn globe_size_corrections_blend_through_the_transition() {
     ] {
         let mut transform = new_transform();
         transform.resize(Size::new(256, 256)).unwrap();
-        transform.set_projection_definition(&ProjectionDefinition::between(
-            ProjectionType::Mercator,
-            ProjectionType::VerticalPerspective,
-            c.transition,
-        ));
+        transform.set_projection(
+            ProjectionDefinition::between(ProjectionType::Mercator, ProjectionType::VerticalPerspective, c.transition)
+                .into(),
+        );
         transform.jump_to(&CameraOptions {
             center: Some(ll(c.latitude, 13.418_056)),
             zoom: Some(11.5),
@@ -2808,7 +2813,7 @@ fn globe_max_pitch_scale_factor() {
     ] {
         let mut transform = new_transform();
         transform.resize(Size::new(512, 512)).unwrap();
-        transform.set_projection_definition(&ProjectionDefinition::from_name("vertical-perspective"));
+        transform.set_projection(ProjectionDefinition::from_name("vertical-perspective").into());
         transform.jump_to(&CameraOptions {
             center: Some(view.center),
             zoom: Some(view.zoom),
@@ -2835,11 +2840,11 @@ fn globe_location_occlusion() {
     assert!(transform.is_location_occluded(&ll(0.0, 0.0)));
     assert!(!transform.is_location_occluded(&ll(0.0, 180.0)));
 
-    transform.set_projection_definition(&ProjectionDefinition::from_name("mercator"));
+    transform.set_projection(ProjectionDefinition::from_name("mercator").into());
     assert!(!transform.is_location_occluded(&ll(0.0, 0.0)));
 
     let mut unsized_transform = new_transform();
-    unsized_transform.set_projection_definition(&ProjectionDefinition::from_name("vertical-perspective"));
+    unsized_transform.set_projection(ProjectionDefinition::from_name("vertical-perspective").into());
     assert!(!unsized_transform.is_location_occluded(&ll(0.0, 180.0)));
 }
 
@@ -2857,7 +2862,7 @@ fn globe_center_longitude_stays_continuous() {
     assert_abs_diff_eq!(179.0, transform.view().center(WrapMode::Unwrapped).longitude(), epsilon = 1e-9);
 
     // Mercator keeps its wrapped center.
-    transform.set_projection_definition(&ProjectionDefinition::from_name("mercator"));
+    transform.set_projection(ProjectionDefinition::from_name("mercator").into());
     transform.jump_to(&CameraOptions { center: Some(ll(0.0, -179.0)), ..Default::default() });
     assert_abs_diff_eq!(-179.0, transform.view().center(WrapMode::Unwrapped).longitude(), epsilon = 1e-9);
 }
@@ -2869,14 +2874,14 @@ fn globe_center_longitude_stays_continuous() {
 fn leaving_the_globe_constrains_the_camera() {
     let mut transform = new_transform();
     transform.resize(Size::new(400, 800)).unwrap();
-    transform.set_projection_definition(&ProjectionDefinition::from_name("vertical-perspective"));
+    transform.set_projection(ProjectionDefinition::from_name("vertical-perspective").into());
     transform.jump_to(&CameraOptions { center: Some(ll(0.0, 0.0)), zoom: Some(0.3), ..Default::default() });
     transform.jump_to(&CameraOptions { center: Some(ll(0.0, 120.0)), ..Default::default() });
     transform.jump_to(&CameraOptions { center: Some(ll(0.0, -150.0)), ..Default::default() });
     assert_abs_diff_eq!(210.0, transform.view().center(WrapMode::Unwrapped).longitude(), epsilon = 1e-9);
     assert_abs_diff_eq!(0.3, transform.view().zoom(), epsilon = 1e-9);
 
-    transform.set_projection_definition(&ProjectionDefinition::from_name("mercator"));
+    transform.set_projection(ProjectionDefinition::from_name("mercator").into());
     assert_abs_diff_eq!((800.0f64 / 512.0).log2(), transform.view().zoom(), epsilon = 1e-9);
     assert_abs_diff_eq!(-150.0, transform.view().center(WrapMode::Unwrapped).longitude(), epsilon = 1e-9);
 }
@@ -2912,7 +2917,7 @@ fn camera_round_trips_inside_bounds_across_the_antimeridian() {
         let mut transform = new_transform();
         transform.resize(Size::new(800, 600)).unwrap();
         if globe {
-            transform.set_projection_definition(&ProjectionDefinition::from_name("vertical-perspective"));
+            transform.set_projection(ProjectionDefinition::from_name("vertical-perspective").into());
         }
         transform.jump_to(&CameraOptions { center: Some(ll(0.0, 180.0)), zoom: Some(5.0), ..Default::default() });
         transform.set_lat_lng_bounds(LatLngBounds::hull(ll(-10.0, 170.0), ll(10.0, 190.0))).unwrap();
@@ -2922,7 +2927,7 @@ fn camera_round_trips_inside_bounds_across_the_antimeridian() {
         transform.jump_to(&camera);
         assert_abs_diff_eq!(185.0, transform.view().center(WrapMode::Unwrapped).longitude(), epsilon = 1e-9);
         if globe {
-            transform.set_projection_definition(&ProjectionDefinition::from_name("mercator"));
+            transform.set_projection(ProjectionDefinition::from_name("mercator").into());
             assert_abs_diff_eq!(185.0, transform.view().center(WrapMode::Unwrapped).longitude(), epsilon = 1e-9);
         }
     }
@@ -3376,7 +3381,7 @@ fn drag_center_matches_gljs() {
         let _trace = ScopedTrace(name.to_owned());
         let mut transform = new_transform();
         transform.resize(Size::new(640, 480)).unwrap();
-        transform.set_projection_definition(&ProjectionDefinition::from_name("vertical-perspective"));
+        transform.set_projection(ProjectionDefinition::from_name("vertical-perspective").into());
         transform.jump_to(&CameraOptions {
             center: Some(ll(center.0, center.1)),
             zoom: Some(zoom),
@@ -3407,7 +3412,7 @@ fn drag_center_matches_gljs() {
 fn drag_around_the_pole_holds_its_latitude() {
     let mut transform = new_transform();
     transform.resize(Size::new(640, 480)).unwrap();
-    transform.set_projection_definition(&ProjectionDefinition::from_name("vertical-perspective"));
+    transform.set_projection(ProjectionDefinition::from_name("vertical-perspective").into());
     transform.jump_to(&CameraOptions { center: Some(ll(LATITUDE_MAX, -100.0)), zoom: Some(1.0), ..Default::default() });
     for _ in 0..60 {
         transform.move_by_with_anchor(&sc(6.0, 0.0), Some(sc(380.0, 240.0)), &AnimationOptions::default()).unwrap();
@@ -3435,7 +3440,7 @@ fn drag_around_the_pole_holds_its_latitude() {
 fn drag_over_the_pole_stops_on_it() {
     let mut transform = new_transform();
     transform.resize(Size::new(640, 480)).unwrap();
-    transform.set_projection_definition(&ProjectionDefinition::from_name("vertical-perspective"));
+    transform.set_projection(ProjectionDefinition::from_name("vertical-perspective").into());
     transform.jump_to(&CameraOptions { center: Some(ll(70.0, -100.0)), zoom: Some(1.0), ..Default::default() });
     for _ in 0..40 {
         transform.move_by_with_anchor(&sc(0.0, 6.0), Some(sc(320.0, 300.0)), &AnimationOptions::default()).unwrap();
@@ -3662,7 +3667,7 @@ fn free_bearing_drag_matches_gljs() {
         let _trace = ScopedTrace(name.to_owned());
         let mut transform = new_transform();
         transform.resize(Size::new(640, 480)).unwrap();
-        transform.set_projection_definition(&ProjectionDefinition::from_name("vertical-perspective"));
+        transform.set_projection(ProjectionDefinition::from_name("vertical-perspective").into());
         transform.jump_to(&CameraOptions {
             center: Some(ll(center.0, center.1)),
             zoom: Some(zoom),
@@ -4162,8 +4167,8 @@ fn padding_interpolated_to_nan_keeps_the_insets() {
     assert_eq!(transform.state().view().padding(), infinite);
 }
 
-// Port-only: a screen coordinate without a LatLng is the C++ LatLng
-// constructor's std::domain_error, returned instead of thrown.
+// Port-only: a screen coordinate without a LatLng fails: its place in the
+// world square is NaN, which has no location.
 #[test]
 fn nan_screen_coordinates_are_errors() {
     let mut transform = new_transform();
@@ -4171,7 +4176,7 @@ fn nan_screen_coordinates_are_errors() {
     let nan = sc(f64::NAN, 500.0);
     let error = transform.screen_coordinate_to_lat_lng(&nan, WrapMode::Wrapped).unwrap_err();
     assert_eq!(error.kind, mln_style::error::ErrorKind::InvalidArgument);
-    assert!(error.message.ends_with("must not be NaN"), "{error}");
+    assert!(error.message.ends_with("NaN, NaN"), "{error}");
     let center = transform.view().center(WrapMode::Wrapped);
     assert!(transform.move_by(&nan, &AnimationOptions::default()).is_err());
     assert_eq!(transform.view().center(WrapMode::Wrapped), center);
@@ -4210,7 +4215,7 @@ fn nan_screen_coordinates_are_errors_on_the_globe() {
 #[test]
 fn unsized_globe_moves_as_mercator() {
     let mut transform = new_transform();
-    transform.set_projection_definition(&ProjectionDefinition::from_name("vertical-perspective"));
+    transform.set_projection(ProjectionDefinition::from_name("vertical-perspective").into());
     let mercator = new_transform();
     assert_eq!(
         transform.screen_coordinate_to_lat_lng(&sc(1.0, 1.0), WrapMode::Wrapped),
@@ -5642,7 +5647,7 @@ fn anchored_moves_on_a_raised_pitched_flat_map_hold_their_ground() {
 fn raised_at_zoom_13(projection: &str, altitude: f64) -> Transform {
     let mut transform = new_transform();
     transform.resize(Size::new(800, 600)).unwrap();
-    transform.set_projection_definition(&ProjectionDefinition::from_name(projection));
+    transform.set_projection(ProjectionDefinition::from_name(projection).into());
     transform.jump_to(&CameraOptions {
         center: Some(ll(45.0, 7.0)),
         zoom: Some(13.0),
