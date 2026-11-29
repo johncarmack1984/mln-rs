@@ -273,9 +273,10 @@ impl WorldMapping {
     /// from its place: on Mercator, the scale at its latitude, the same in
     /// every direction; in a registered projection, whose scale can change
     /// with the direction, the ground distance from `lng_lat` to the location
-    /// at the step's end, over the step's length, as GL JS's
-    /// [`LngLat.distanceTo`](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/geo/lng_lat.ts#L133-L140)
-    /// measures it. NaN where the projection has no place for `lng_lat`.
+    /// at the step's end, on the sphere of GL JS's
+    /// [`LngLat.distanceTo`](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/geo/lng_lat.ts#L133-L140),
+    /// over the step's length. NaN where the projection has no place for
+    /// `lng_lat`.
     #[must_use]
     pub fn ground_meters_per_world_unit(&self, lng_lat: [f64; 2], step: [f64; 2]) -> f64 {
         let Plane::Crs(mapping) = &self.0 else {
@@ -312,14 +313,19 @@ impl WorldMapping {
 /// on which its `LngLat.distanceTo` measures.
 const MEAN_EARTH_RADIUS_M: f64 = 6_371_008.8;
 
-/// The ground distance in meters between two lng/lats in degrees, GL JS's
+/// The ground distance in meters between two lng/lats in degrees, on the
+/// sphere of GL JS's
 /// [`LngLat.distanceTo`](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/geo/lng_lat.ts#L133-L140):
-/// the spherical law of cosines on the earth's mean radius.
+/// by the haversine formula, which keeps the centimeters across a few pixels
+/// at the highest zooms, where the spherical law of cosines of
+/// `distanceTo` rounds them to nothing.
 fn ground_distance([lng_a, lat_a]: [f64; 2], [lng_b, lat_b]: [f64; 2]) -> f64 {
     let (lat_a, lat_b) = (lat_a.to_radians(), lat_b.to_radians());
-    let cos = lat_a.sin() * lat_b.sin() + lat_a.cos() * lat_b.cos() * (lng_b - lng_a).to_radians().cos();
-    // `Math.min`, which keeps a NaN.
-    MEAN_EARTH_RADIUS_M * (if cos > 1.0 { 1.0 } else { cos }).acos()
+    let (half_latitude, half_longitude) = ((lat_b - lat_a) / 2.0, (lng_b - lng_a).to_radians() / 2.0);
+    let haversine = half_latitude.sin().powi(2) + lat_a.cos() * lat_b.cos() * half_longitude.sin().powi(2);
+    let chord = haversine.sqrt();
+    // Rounding can take it past 1; a NaN stays NaN.
+    2.0 * MEAN_EARTH_RADIUS_M * (if chord > 1.0 { 1.0 } else { chord }).asin()
 }
 
 /// `latitude` within Web Mercator's limit, past which Mercator puts every

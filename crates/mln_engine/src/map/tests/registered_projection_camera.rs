@@ -345,8 +345,8 @@ fn a_center_beyond_the_pole_stays_inside_the_max_bounds_of_a_polar_cap() {
 /// Meters per pixel as GL JS's
 /// [geolocate control](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/ui/control/geolocate_control.ts#L585-L596)
 /// measures them in a registered projection: the ground distance from a
-/// location to the place 100 pixels from it along the screen's x axis, by
-/// GL JS's
+/// location to the place 100 pixels from it along the screen's x axis, on
+/// the sphere of GL JS's
 /// [`LngLat.distanceTo`](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/geo/lng_lat.ts#L133-L140),
 /// over 100, in pixels of the flat map, whatever the pitch. The numbers are
 /// GL JS's for its
@@ -412,6 +412,23 @@ fn meters_per_pixel_follow_the_screens_x_axis() {
     let degrees = 100.0 * 180.0 / 2048.0;
     let along_the_meridian = 6_371_008.8 * f64::to_radians(degrees) / 100.0;
     assert_abs_diff_eq!(along_the_meridian, MapProjection::new(&map).meters_per_pixel_at(&location), epsilon = 1e-6);
+}
+
+/// At zoom 25, the 100 pixels that the identity's meters per pixel are
+/// measured across are 6 cm of the parallel at 60 N, which the spherical law
+/// of cosines rounds to no distance at all: a pixel still spans its share of
+/// the parallel, whose length is half the earth's mean circumference there.
+#[test]
+fn meters_per_pixel_hold_at_the_highest_zoom() {
+    let run_loop = Queue::<()>::new();
+    let mut map = map(512, Vec::new(), &run_loop);
+    map.load_style_json(&style("identity", [10.0, 60.0], 2.0));
+    let mut view = map.snapshot().view;
+    view.camera.zoom = 25.0;
+    let projection = MapProjection::from_view(&view).unwrap();
+    let half_parallel = std::f64::consts::PI * 6_371_008.8 * 60f64.to_radians().cos();
+    let expected = half_parallel / (512.0 * 2f64.powi(25));
+    assert_relative_eq!(expected, projection.meters_per_pixel_at(&ll(60.0, 10.0)), max_relative = 1e-6);
 }
 
 /// GL JS's

@@ -133,7 +133,8 @@ mod tests {
     use std::sync::Arc;
 
     use approx::{assert_abs_diff_eq, assert_relative_eq};
-    use mln_engine::camera::TransformState;
+    use mln_engine::camera::constants::MAX_ZOOM;
+    use mln_engine::camera::{CameraLimits, TransformState};
     use mln_engine::geo::constants::{EARTH_RADIUS_M, M2PI};
     use mln_style::crs::{Crs, WorldMapping};
     use mln_style::geo::WrapMode;
@@ -293,5 +294,22 @@ mod tests {
         assert_eq!(1, anchors.len());
         let meters_per_pixel = 16.0 / anchors[0].tile_units_per_meter;
         assert_relative_eq!(meters_per_pixel, 9_182.565_332_549_524, max_relative = 1e-9);
+    }
+
+    /// At zoom 25, where the 100 pixels that the map measures the ground
+    /// across are 6 cm at 60 N, a meter spans the tile units of its share of
+    /// the parallel, half the earth's mean circumference there for the
+    /// identity's 180 degrees: a finite number the accuracy circle can scale
+    /// by.
+    #[test]
+    fn in_a_registered_projection_a_meter_spans_finite_tile_units_at_the_highest_zoom() {
+        let mut state = identity_camera(60.0, 10.0, 2.0);
+        state.set_limits(CameraLimits { max_zoom: MAX_ZOOM, ..CameraLimits::default() }).unwrap();
+        state.set_lat_lng_zoom(&LatLng::new(60.0, 10.0).unwrap(), 25.0);
+        let anchors = flat(state.view(), LatLng::new(60.0, 10.0).unwrap());
+        assert_eq!(1, anchors.len());
+        let half_parallel = std::f64::consts::PI * 6_371_008.8 * 60f64.to_radians().cos();
+        let expected = 2f64.powi(25) * f64::from(EXTENT) / half_parallel;
+        assert_relative_eq!(anchors[0].tile_units_per_meter, expected, max_relative = 1e-6);
     }
 }
