@@ -59,7 +59,7 @@ impl Projection {
     }
 
     #[must_use]
-    pub(crate) fn get_property(&self, name: &str) -> StyleProperty {
+    pub(crate) fn property(&self, name: &str) -> StyleProperty {
         if name != "type" {
             return StyleProperty::default();
         }
@@ -70,7 +70,7 @@ impl Projection {
     }
 
     #[must_use]
-    pub(crate) fn get_default_type() -> ProjectionDefinition {
+    pub(crate) fn default_type() -> ProjectionDefinition {
         ProjectionDefinition::default()
     }
 
@@ -78,7 +78,7 @@ impl Projection {
     /// expression between built-in projections; undefined when it names a
     /// registered projection ([`registered_name`](Self::registered_name)).
     #[must_use]
-    pub fn get_type(&self) -> PropertyValue<ProjectionDefinition> {
+    pub fn type_(&self) -> PropertyValue<ProjectionDefinition> {
         self.type_.clone()
     }
 
@@ -119,7 +119,7 @@ impl Projection {
     /// globe granularity, so the Mercator hand-off at high zoom reuses the
     /// same tiles.
     #[must_use]
-    pub fn get_subdivision_granularity(&self) -> SubdivisionGranularitySetting {
+    pub fn subdivision_granularity(&self) -> SubdivisionGranularitySetting {
         if self.type_.is_undefined()
             || self.type_.as_constant().is_some_and(|t| *t == ProjectionDefinition::new(ProjectionType::Mercator))
         {
@@ -131,15 +131,15 @@ impl Projection {
     /// The definition at a zoom level, with `globe` resolved; `mercator`
     /// when the style does not set one, and for a registered projection.
     #[must_use]
-    pub fn evaluate(&self, zoom: f32) -> ProjectionDefinition {
+    pub fn evaluate(&self, zoom: f64) -> ProjectionDefinition {
         let definition = match &self.type_ {
-            PropertyValue::Undefined => Projection::get_default_type(),
+            PropertyValue::Undefined => Projection::default_type(),
             PropertyValue::Constant(definition) => *definition,
             PropertyValue::Expression(expression) => {
-                expression.evaluate(&EvaluationContext::new(zoom), Projection::get_default_type())
+                expression.evaluate(&EvaluationContext::new(zoom), Projection::default_type())
             }
         };
-        definition.at_zoom(f64::from(zoom))
+        definition.at_zoom(zoom)
     }
 
     /// Sets `type` from its style JSON `value`, whose expressions parse

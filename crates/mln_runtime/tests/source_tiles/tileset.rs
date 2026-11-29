@@ -282,7 +282,7 @@ fn a_stale_copy_shows_only_while_caching_rules_allow() {
             assert_eq!(host.features("tiles", Some("points")), 1, "{case}: shown at once");
         }
         let network = host.network.answer("test://tiles/0/0/0", revalidated());
-        assert_eq!(network.loading_method, LoadingMethod::NetworkOnly, "{case}");
+        assert_eq!(network.loading_method, LoadingMethod::NETWORK, "{case}");
         let priority = if must_revalidate { Priority::Regular } else { Priority::Low };
         assert_eq!(network.priority, priority, "{case}");
         assert_eq!(network.prior_etag.as_deref(), Some("a"), "{case}");
@@ -324,8 +324,7 @@ fn set_projection(host: &Host, type_: &str) {
 
 /// A tile's `{bbox}` is its box in the grid of the map's projection, and a
 /// source whose URLs hold one asks for its tiles again when the map changes
-/// to a projection of another grid, and back (MapLibre Native's
-/// `Map.TilesLoadAgainWhenTheProjectionChanges`).
+/// to a projection of another grid, and back.
 #[test]
 fn a_tiles_bbox_is_in_the_grid_of_the_maps_projection() {
     let style = r#"{"version":8,"sources":{

@@ -1,10 +1,9 @@
 //! GeoJSON sources on a map whose style's projection changes between
-//! registered projections and Mercator, after the GeoJSON cases of MapLibre
-//! Native's test/map/map.test.cpp. A source tiles its GeoJSON again in the
-//! new projection, from its URL or the style. It keeps no GeoJSON set on it,
-//! in any projection: data tiled for another projection draws nothing, and
-//! the source warns once that its data must be set again. Each test names
-//! its sources apart from the other tests' ([`warnings_about`]).
+//! registered projections and Mercator. A source tiles its GeoJSON again in
+//! the new projection, from its URL or the style. It keeps no GeoJSON set on
+//! it, in any projection: data tiled for another projection draws nothing,
+//! and the source warns once that its data must be set again. Each test
+//! names its sources apart from the other tests' ([`warnings_about`]).
 
 use std::sync::Arc;
 
@@ -140,9 +139,8 @@ fn geojson_tiled_for_another_projection_is_not_drawn() {
 
 // gtest: Map.GeoJSONIsTiledAgainWhenTheProjectionChanges
 // The style's GeoJSON and a URL's are tiled again; the data set on a source
-// isn't kept, where MapLibre Native keeps it in a registered projection.
-// GL JS's guide lists a change of projection after the sources load as
-// unsupported:
+// isn't kept. GL JS's guide lists a change of projection after the sources
+// load as unsupported:
 // https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/docs/guides/custom-crs.md?plain=1#L221
 #[test]
 fn geojson_is_tiled_again_when_the_projection_changes() {
@@ -170,11 +168,9 @@ fn geojson_from_a_url_is_tiled_in_the_projection_set_while_it_loads() {
     assert_eq!(Vec::<String>::new(), warnings_about(&[id]));
 }
 
-// After MapLibre Native's Map.GeoJSONTiledInMercatorIsNotKept: GeoJSON set
-// on a source isn't kept in any projection, and its data draws again in the
-// projection it was tiled in. The style's GeoJSON is the style's own, kept
-// in any projection, so it is tiled again where MapLibre Native, which keeps
-// it as it keeps GeoJSON set on the source, draws nothing.
+// GeoJSON set on a source isn't kept in any projection, and its data draws
+// again in the projection it was tiled in. The style's GeoJSON is the style's
+// own, kept in any projection, so it is tiled again and draws.
 #[test]
 fn geojson_set_on_a_source_is_kept_in_no_projection() {
     let (inline, set) = ("style-geojson", "set-on-the-source");

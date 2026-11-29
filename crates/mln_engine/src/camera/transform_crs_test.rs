@@ -1,5 +1,4 @@
-//! A transform in a registered projection: MapLibre Native's
-//! `test/map/transform_crs.test.cpp`.
+//! A transform in a registered projection.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -323,12 +322,11 @@ fn location_at(transform: &Transform, position: glam::DVec3) -> (LatLng, f64) {
     (location, position.z * world.height_meters_per_world_unit(&location))
 }
 
-// Port-only: a free camera's position on a map in a registered projection
-// is in the projection's world square, where GL JS and MapLibre Native's
-// Map.FreeCameraInARegisteredProjectionIsPlacedByItsLatLngAndAltitude keep
-// Web Mercator units. A camera placed at a lat/lng and an altitude there
-// stands where GL JS places one by them: the numbers are GL JS's for its
-// test polar stereographic projection on a 256 by 256 map, from its own
+// A free camera's position on a map in a registered projection is in the
+// projection's world square, where GL JS keeps Web Mercator units. A camera
+// placed at a lat/lng and an altitude there stands where GL JS places one by
+// them: the numbers are GL JS's for its test polar stereographic projection
+// on a 256 by 256 map, from its own
 // `calculateCameraOptionsFromCameraLngLatAltRotation` and the camera
 // position its camera math reads.
 // https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/util/test/util.ts#L565-L583

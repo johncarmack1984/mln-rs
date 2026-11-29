@@ -1,5 +1,4 @@
-//! The world square's mappings: MapLibre Native's
-//! `test/map/world_coordinate_helper.test.cpp` and GL JS's
+//! The world square's mappings, with the cases of GL JS's
 //! [`src/geo/projection/crs.test.ts`](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/geo/projection/crs.test.ts).
 
 use std::sync::Arc;
@@ -118,9 +117,9 @@ fn the_identity_takes_its_extent_as_meters_per_world_unit_everywhere() {
     assert_eq!(180.0, world.height_meters_per_world_unit(&lat_lng(&world, 0.95, 0.05)));
 }
 
-// Port-only: on Mercator, a world unit spans the length of the parallel at
-// the latitude on the ground, within its limit, along any step: what
-// `Projection` makes a pixel at zoom 0, times the world's 512 pixels.
+// On Mercator, a world unit spans the length of the parallel at the latitude
+// on the ground, within its limit, along any step: what `Projection` makes a
+// pixel at zoom 0, times the world's 512 pixels.
 #[test]
 fn mercator_measures_the_ground_in_closed_form() {
     let mercator = WorldMapping::default();
@@ -133,10 +132,10 @@ fn mercator_measures_the_ground_in_closed_form() {
     }
 }
 
-// Port-only: in a registered projection, a world unit spans the ground
-// distance across a step over the step's length, which can change with the
-// direction: the identity's world unit is 180 degrees of latitude along y,
-// and of longitude along x, whose length shrinks with the latitude.
+// In a registered projection, a world unit spans the ground distance across
+// a step over the step's length, which can change with the direction: the
+// identity's world unit is 180 degrees of latitude along y, and of longitude
+// along x, whose length shrinks with the latitude.
 #[test]
 fn the_identity_measures_the_ground_across_a_step() {
     let world = identity();
@@ -429,8 +428,8 @@ fn mercator_projects_as_web_mercator_does() {
     assert_abs_diff_eq!(2.0 * std::f64::consts::PI * EARTH_RADIUS_M, extent, epsilon = 1e-6);
 }
 
-/// Web Mercator's conversions as MapLibre Native's `Projection` and
-/// `TransformState` write them, operation for operation.
+/// Web Mercator's conversions written out operation for operation: the
+/// answers that Mercator's [`WorldMapping`] keeps to the bit.
 mod formulas {
     use std::f64::consts::PI;
 
@@ -440,9 +439,8 @@ mod formulas {
 
     use crate::geo::constants::M2PI;
 
-    /// `TransformState::setLatLngZoom`'s offset of the map that puts
-    /// `center` in the middle of a view at `scale`, on the flat map or the
-    /// globe.
+    /// The offset of the map that puts `center` in the middle of a view at
+    /// `scale`, on the flat map or the globe.
     pub(super) fn center_offset(center: &LatLng, scale: f64, globe: bool) -> (f64, f64) {
         let world_size = scale * TILE_SIZE_D;
         let latitude = deg2rad(center.latitude());
@@ -454,8 +452,8 @@ mod formulas {
         (x, y)
     }
 
-    /// `TransformState::getLatLng`: the center that the offset `x`, `y`
-    /// puts in the middle of a view at `scale`.
+    /// The center that the offset `x`, `y` puts in the middle of a view at
+    /// `scale`.
     pub(super) fn center(x: f64, y: f64, scale: f64) -> LatLng {
         let world_size = scale * TILE_SIZE_D;
         LatLng::saturating(
@@ -465,7 +463,8 @@ mod formulas {
         )
     }
 
-    /// `Projection::project`.
+    /// The point of `lat_lng` in a world `scale` times the tile size wide,
+    /// its latitude within the limit.
     pub(super) fn project(lat_lng: &LatLng, scale: f64) -> (f64, f64) {
         let latitude = clamp_f64(lat_lng.latitude(), -LATITUDE_MAX, LATITUDE_MAX);
         let k = scale * TILE_SIZE_D / DEGREES_MAX;
@@ -475,23 +474,22 @@ mod formulas {
         )
     }
 
-    /// `Projection::unproject`'s latitude and longitude, before `LatLng`
-    /// checks them.
+    /// The latitude and longitude of the point `x`, `y` in a world `scale`
+    /// times the tile size wide, before `LatLng` checks them.
     pub(super) fn unproject(x: f64, y: f64, scale: f64) -> (f64, f64) {
         let world_size = scale * TILE_SIZE_D;
         let (x, y) = (x * DEGREES_MAX / world_size, y * DEGREES_MAX / world_size);
         (deg2rad(LONGITUDE_MAX - y).exp().atan() * DEGREES_MAX / PI - 90.0, x - LONGITUDE_MAX)
     }
 
-    /// `latLngFromMercator`'s latitude and longitude of a place in the world
-    /// square, before `LatLng` checks them: the free camera's center.
+    /// The latitude and longitude of a place in the world square by the free
+    /// camera's formula for its center, before `LatLng` checks them.
     pub(super) fn lat_lng_from_mercator(x: f64, y: f64) -> (f64, f64) {
         (rad2deg(2.0 * (PI - y * 2.0 * PI).exp().atan() - (PI / 2.0)), x * 360.0 - 180.0)
     }
 
-    /// The globe's place of `location` in the world square:
-    /// `Projection::project`'s, and past the latitude limit its formula
-    /// without the clamp.
+    /// The globe's place of `location` in the world square: `project`'s, and
+    /// past the latitude limit its formula without the clamp.
     pub(super) fn globe_world(location: &LatLng) -> (f64, f64) {
         let (x, y) = project(location, 1.0 / TILE_SIZE_D);
         let latitude = location.latitude();
@@ -536,13 +534,12 @@ fn assert_same_bits(expected: f64, actual: f64, what: &str, at: [f64; 3]) {
     assert_eq!(expected.to_bits(), actual.to_bits(), "{what} at {at:?}: {expected:e} and {actual:e}");
 }
 
-// Port-only: Mercator puts the camera's center where MapLibre Native's
-// camera puts it, on the flat map and the globe, and finds it back as Native
-// does, to the bit. The formulas agree, but each libm rounds each its own
-// way, so only the same operations in the same order give the same answers
-// on every platform.
+// Mercator puts the camera's center and finds it back by the camera's
+// formulas, on the flat map and the globe, to the bit. Other formulas agree
+// with them, but each libm rounds each its own way, so only the same
+// operations in the same order give the same answers on every platform.
 #[test]
-fn mercator_converts_the_center_as_native_does_to_the_bit() {
+fn mercator_converts_the_center_to_the_bit() {
     use mln_style::geo::WrapMode;
 
     let mercator = WorldMapping::default();
@@ -570,12 +567,11 @@ fn mercator_converts_the_center_as_native_does_to_the_bit() {
     }
 }
 
-// Port-only: Mercator projects and unprojects as MapLibre Native's
-// `Projection` does, takes a free camera's center and scales heights as its
-// camera does, and places the globe's polar caps past the latitude limit,
-// to the bit.
+// Mercator projects and unprojects points, takes a free camera's center and
+// places the globe's polar caps past the latitude limit by the formulas
+// above, and scales heights as `Projection` does, to the bit.
 #[test]
-fn mercator_converts_points_as_native_does_to_the_bit() {
+fn mercator_converts_points_to_the_bit() {
     use mln_style::geo::WrapMode;
 
     let mercator = WorldMapping::default();
@@ -637,11 +633,11 @@ fn mercator_converts_points_as_native_does_to_the_bit() {
     }
 }
 
-// Port-only: a Mercator view keeps its center's offset, finds its center
-// and scales the heights it draws as MapLibre Native's camera does, to the
-// bit, on the flat map and the globe.
+// A Mercator view keeps its center's offset and finds its center by the
+// camera's formulas, and scales the heights it draws as `Projection` does, to
+// the bit, on the flat map and the globe.
 #[test]
-fn a_mercator_view_keeps_its_center_as_native_does_to_the_bit() {
+fn a_mercator_view_keeps_its_center_to_the_bit() {
     use mln_style::geo::WrapMode;
     use mln_style::size::Size;
     use mln_style::types::{ProjectionDefinition, ProjectionType};

@@ -643,9 +643,8 @@ impl RenderSource for RenderImageSource {
 mod tests {
     use super::*;
 
-    // MapLibre Native's RenderImageSource, which finds an image's tiles in a
-    // registered projection with TileRange::fromWorldBox: the tiles that the
-    // rectangle of the corners reaches into, so that a far edge on a tile's
+    // In a registered projection, an image's tiles are those that the
+    // rectangle of its corners reaches into, so that a far edge on a tile's
     // edge takes no tile past it.
     #[test]
     fn a_far_edge_on_a_tile_edge_takes_no_tile_past_it() {

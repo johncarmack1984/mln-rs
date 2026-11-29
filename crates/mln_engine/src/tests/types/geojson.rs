@@ -62,7 +62,7 @@ impl TestGeoJson {
     }
 
     /// The features of tile `id`.
-    pub(crate) fn get_tile(&self, id: &CanonicalTileID) -> Arc<Vec<GeoJsonFeature>> {
+    pub(crate) fn tile(&self, id: &CanonicalTileID) -> Arc<Vec<GeoJsonFeature>> {
         (self.tiles)(id)
     }
 
@@ -153,7 +153,7 @@ impl SourceType for TestGeoJsonSource {
                 .as_ref()
                 .ok()
                 .and_then(|geojson| TestGeoJson::new(geojson.clone(), &options.options).ok())),
-            (None, None) => Err(Error::native("unexpectedly empty GeoJSON")),
+            (None, None) => Err(Error::failed("unexpectedly empty GeoJSON")),
         });
     }
 
@@ -216,10 +216,10 @@ impl TestGeoJsonOrigin {
         let replier = cx.begin_load();
         let id = cx.id().canonical;
         if self.synchronous || !data.cuts {
-            cx.deliver(Some(TileData::Features(data.get_tile(&id))));
+            cx.deliver(Some(TileData::Features(data.tile(&id))));
         } else {
             let data = Arc::clone(data);
-            cuts.spawn(move || replier.send(TileData::Features(data.get_tile(&id))));
+            cuts.spawn(move || replier.send(TileData::Features(data.tile(&id))));
         }
     }
 }
@@ -251,7 +251,7 @@ impl DataOrigin for TestGeoJsonOrigin {
                 update.clear_tiles();
             } else if data.is_some() {
                 update.clear_cache();
-                let max_z = source.options.get_zoom_range().max;
+                let max_z = source.options.zoom_range().max;
                 let relayout = update.needs_relayout();
                 update.update_tiles(|id| id.canonical.z <= max_z, |(), cx| self.load(cx, relayout));
             }
@@ -259,7 +259,7 @@ impl DataOrigin for TestGeoJsonOrigin {
         data?;
         Some(Cover {
             tile_size: constants::TILE_SIZE_I,
-            zoom_range: source.options.get_zoom_range(),
+            zoom_range: source.options.zoom_range(),
             bounds: None,
             round_zoom: false,
             overscale: true,

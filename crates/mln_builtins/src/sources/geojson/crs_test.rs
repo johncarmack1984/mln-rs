@@ -1,5 +1,5 @@
-//! GeoJSON sources on maps drawn in a registered projection: the CRS cases
-//! of MapLibre Native's test/style/source.test.cpp, and those of GL JS's
+//! GeoJSON sources on maps drawn in a registered projection, with the cases
+//! of GL JS's
 //! "[loadData in a registered projection](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/source/geojson_worker_source.test.ts#L720-L826)"
 //! (`geojson_worker_source.test.ts`).
 
@@ -43,7 +43,7 @@ fn build(json: &str, options: GeoJSONOptions, world: &WorldMapping) -> Arc<dyn G
 
 /// The points of tile 0/0/0 of `data`.
 fn root_points(data: &Arc<dyn GeoJSONData>) -> Vec<Point<i16>> {
-    data.get_tile(&CanonicalTileID::new(0, 0, 0))
+    data.tile(&CanonicalTileID::new(0, 0, 0))
         .iter()
         .map(|feature| match feature.geometry {
             Some(Geometry::Point(point)) => point,
@@ -121,7 +121,7 @@ fn cluster_at_45() -> (Arc<dyn GeoJSONData>, u32) {
         GeoJSONOptions { cluster: true, ..GeoJSONOptions::default() },
         &identity(),
     );
-    let tile = data.get_tile(&CanonicalTileID::new(0, 0, 0));
+    let tile = data.tile(&CanonicalTileID::new(0, 0, 0));
     let [cluster] = &tile[..] else { panic!("one cluster: {tile:?}") };
     assert_eq!(Some(Geometry::Point(IDENTITY_45)), cluster.geometry);
     let Some(Value::Uint(id)) = cluster.properties.get("cluster_id") else { panic!("a cluster ID") };
@@ -144,7 +144,7 @@ fn assert_at_45(features: &[Feature<f64>]) {
 #[test]
 fn geojson_data_returns_cluster_leaves_in_lng_lat_in_a_registered_projection() {
     let (data, id) = cluster_at_45();
-    let leaves = data.get_leaves(id, 10, 0).expect("leaves");
+    let leaves = data.leaves(id, 10, 0).expect("leaves");
     assert_eq!(2, leaves.len());
     assert_at_45(&leaves);
 }
@@ -152,7 +152,7 @@ fn geojson_data_returns_cluster_leaves_in_lng_lat_in_a_registered_projection() {
 #[test]
 fn geojson_data_returns_cluster_children_in_lng_lat_in_a_registered_projection() {
     let (data, id) = cluster_at_45();
-    let children = data.get_children(id).expect("children");
+    let children = data.children(id).expect("children");
     assert_eq!(2, children.len());
     assert_at_45(&children);
 }
@@ -176,7 +176,7 @@ fn style(json: &str) -> Style {
 
 /// The data of the style's GeoJSON source `id`.
 fn source_data<'a>(style: &'a Style, id: &str) -> &'a SourceData<GeoJsonSourceType> {
-    SourceData::<GeoJsonSourceType>::recover(style.get_source(id).expect("the source")).expect("a GeoJSON source")
+    SourceData::<GeoJsonSourceType>::recover(style.source(id).expect("the source")).expect("a GeoJSON source")
 }
 
 /// What describing the style's GeoJSON source `id`'s options and `fetched`

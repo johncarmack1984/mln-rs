@@ -25,10 +25,9 @@ use crate::math::{clamp_f64, deg2rad, rad2deg};
 /// is the same for every mapping. Two mappings are equal when they are the
 /// same one: Mercator, or the same registered projection's.
 ///
-/// Mercator's conversions keep the formulas of MapLibre Native's
-/// `Projection` and camera, operation for operation, so that they answer as
-/// Native does to the bit: the formulas agree, but each libm rounds each its
-/// own way.
+/// Each of Mercator's conversions keeps its own formula, operation for
+/// operation, so that its answers stay the same to the bit: the formulas agree,
+/// but each libm rounds each its own way.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WorldMapping(Plane);
 
@@ -283,10 +282,10 @@ impl WorldMapping {
 
     /// The center of a free camera whose line of sight meets the ground at
     /// `world`, a place in the world square: the location there, as
-    /// [`lat_lng_from_world`](Self::lat_lng_from_world) finds it, and on
-    /// Mercator by the formula that MapLibre Native's free camera takes its
-    /// center by. Fails as `lat_lng_from_world` does, and on Mercator as
-    /// [`LatLng::with_mode`] does.
+    /// [`lat_lng_from_world`](Self::lat_lng_from_world) finds it, though on
+    /// Mercator by the free camera's own formula. Fails as
+    /// `lat_lng_from_world` does, and on Mercator as [`LatLng::with_mode`]
+    /// does.
     pub fn camera_center_from_world(&self, world: &Point<f64>) -> Result<LatLng, Error> {
         let Plane::Mercator = self.0 else {
             return self.lat_lng_from_world(world);
@@ -424,8 +423,7 @@ fn mercator_meters_per_world_unit(latitude: f64) -> f64 {
 }
 
 /// Web Mercator's point of a lng/lat in degrees, the latitude within the
-/// limit, in a world `world_size` wide, whose top-left corner is the origin:
-/// MapLibre Native's `Projection::project`.
+/// limit, in a world `world_size` wide, whose top-left corner is the origin.
 fn mercator_point([longitude, latitude]: [f64; 2], world_size: f64) -> [f64; 2] {
     let k = world_size / DEGREES_MAX;
     [
@@ -435,26 +433,24 @@ fn mercator_point([longitude, latitude]: [f64; 2], world_size: f64) -> [f64; 2] 
 }
 
 /// The lng/lat in degrees of a point in Web Mercator's world `world_size`
-/// wide, the inverse of [`mercator_point`]: MapLibre Native's
-/// `Projection::unproject`, NaN or infinite where the point is.
+/// wide, the inverse of [`mercator_point`], NaN or infinite where the point
+/// is.
 fn mercator_lng_lat([x, y]: [f64; 2], world_size: f64) -> [f64; 2] {
     let (x, y) = (x * DEGREES_MAX / world_size, y * DEGREES_MAX / world_size);
     [x - LONGITUDE_MAX, deg2rad(LONGITUDE_MAX - y).exp().atan() * DEGREES_MAX / PI - 90.0]
 }
 
-/// The lng/lat in degrees of a place in Web Mercator's world square:
-/// MapLibre Native's `latLngFromMercator`, by which its free camera takes
-/// its center.
+/// The lng/lat in degrees of a place in Web Mercator's world square, by the
+/// free camera's formula for its center.
 fn mercator_camera_lng_lat([x, y]: [f64; 2]) -> [f64; 2] {
     [x * DEGREES_MAX - LONGITUDE_MAX, rad2deg(2.0 * (PI - y * 2.0 * PI).exp().atan() - (PI / 2.0))]
 }
 
 /// Web Mercator's place of `lat_lng` in a world `world_size` wide, measured
-/// from the world square's center, with y down: MapLibre Native's
-/// `TransformState::setLatLngZoom` offset, negated. Its distance north of
-/// the equator, where the world is 2π wide, is asinh(tan φ) on the globe,
-/// and on a flat map the same ln((1 + sin φ) / (1 - sin φ)) / 2, whose sine
-/// stops short of ±1.
+/// from the world square's center, with y down, where a camera keeps its
+/// center. Its distance north of the equator, where the world is 2π wide, is
+/// asinh(tan φ) on the globe, and on a flat map the same
+/// ln((1 + sin φ) / (1 - sin φ)) / 2, whose sine stops short of ±1.
 fn mercator_from_center(lat_lng: &LatLng, world_size: f64, on_globe: bool) -> Point<f64> {
     let latitude = deg2rad(lat_lng.latitude());
     let cc = world_size / (PI * 2.0);
@@ -470,7 +466,7 @@ fn mercator_from_center(lat_lng: &LatLng, world_size: f64, on_globe: bool) -> Po
 
 /// The lng/lat in degrees of a place measured from the center of Web
 /// Mercator's world square `world_size` wide, with y down, the inverse of
-/// [`mercator_from_center`]: MapLibre Native's `TransformState::getLatLng`.
+/// [`mercator_from_center`], by which a camera finds its center.
 fn mercator_lng_lat_from_center(point: &Point<f64>, world_size: f64) -> [f64; 2] {
     let north = -point.y;
     [point.x / (world_size / DEGREES_MAX), rad2deg(2.0 * (north / (world_size / (PI * 2.0))).exp().atan() - 0.5 * PI)]

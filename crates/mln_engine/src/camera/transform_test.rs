@@ -6162,17 +6162,15 @@ fn mercator_answers() -> Vec<(String, f64)> {
 }
 
 // gtest: Transform.MercatorBitIdentity
-// The Mercator transform's answers on three cameras as MapLibre Native's
-// were before its projection seam. The tolerances take in libm and fused
-// multiply-add differences between platforms, not a change to the math: an
-// answer that goes through the screen passes through the projection matrix
-// or its inverse, which magnifies them 1e3 to 1e4 times.
+// The Mercator transform's answers on three cameras. The tolerances take in
+// libm and fused multiply-add differences between platforms, not a change to
+// the math: an answer that goes through the screen passes through the
+// projection matrix or its inverse, which magnifies them 1e3 to 1e4 times.
 #[test]
 fn mercator_keeps_its_answers() {
     const MERCATOR: f64 = 1e-12;
     const THROUGH_SCREEN: f64 = 1e-10;
-    // mln-rs's max pitch scale factor is up to 1.5e-8 off Native's on these
-    // cameras.
+    // The max pitch scale factor is up to 1.5e-8 off on these cameras.
     const MAX_PITCH_SCALE_FACTOR: f64 = 2e-8;
     let expected = [
         ("San Francisco center latitude", 37.7749, MERCATOR),

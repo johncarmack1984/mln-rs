@@ -1,7 +1,7 @@
 //! The render-test runner: renders the style tests of the render suite and
 //! compares them with their expected images and results.
 //!
-//! The runner core reaches the map through [`runner::TestRunnerImpl`],
+//! The runner core reaches the map through [`runner::TestMap`],
 //! implemented in [`map`] over an `mln_runtime` map, which an offscreen
 //! render session draws, through the runtime's public API. `--self-check`
 //! runs the full comparison and reporting path without a map, with each
@@ -30,8 +30,7 @@ pub use render_test::run_render_tests;
 
 /// The registrations that the render tests' maps use: the built-ins, and
 /// EPSG:27700, the British National Grid, which the
-/// `projection/national-grid` tests draw in, as MapLibre Native's runner
-/// registers it.
+/// `projection/national-grid` tests draw in.
 #[must_use]
 pub fn registry() -> Arc<Registry> {
     let mut builder = RegistryBuilder::new();
