@@ -206,19 +206,38 @@ impl WorldMapping {
         }
     }
 
-    /// How many meters a world unit spans at a place in the world square:
-    /// on Mercator, the zoom 0 world at its latitude; for a registered
-    /// projection, the extent of its tile matrix set, its units taken as
-    /// meters, anywhere.
+    /// How many meters of height a world unit stands for at a place in the
+    /// world square, the scale that the map draws heights at there, such as
+    /// terrain, extrusions and the camera's altitude: on Mercator, the ground
+    /// meters a world unit spans at its latitude, so that heights match the
+    /// ground; in a registered projection, the extent of its tile matrix
+    /// set, its units taken as meters, anywhere.
     #[must_use]
-    pub fn meters_per_world_unit(&self, world: &Point<f64>) -> f64 {
+    pub fn height_meters_per_world_unit(&self, place: &Point<f64>) -> f64 {
         match &self.0 {
-            Plane::Mercator => {
-                let latitude = mercator_latitude(mercator_lng_lat([world.x, world.y], 1.0)[1]);
-                deg2rad(latitude).cos() * (PI * 2.0) * EARTH_RADIUS_M
-            }
+            Plane::Mercator => mercator_meters_per_world_unit(mercator_lng_lat([place.x, place.y], 1.0)[1]),
             Plane::Crs(mapping) => mapping.crs().tile_matrix_set.extent_at_zoom0,
         }
+    }
+
+    /// How many meters on the ground a world unit spans at the lng/lat
+    /// `lng_lat`, in degrees, along `step`, a short step in the world square
+    /// from its place: on Mercator, the scale at its latitude, the same in
+    /// every direction; in a registered projection, whose scale can change
+    /// with the direction, the ground distance from `lng_lat` to the location
+    /// at the step's end, over the step's length, as GL JS's
+    /// [`LngLat.distanceTo`](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/geo/lng_lat.ts#L133-L140)
+    /// measures it. NaN where the projection has no place for `lng_lat`.
+    #[must_use]
+    pub fn ground_meters_per_world_unit(&self, lng_lat: [f64; 2], step: [f64; 2]) -> f64 {
+        let Plane::Crs(mapping) = &self.0 else {
+            return mercator_meters_per_world_unit(lng_lat[1]);
+        };
+        let mut place = [[0.0; 2]];
+        mapping.world_from_lng_lats(&[lng_lat], &mut place);
+        let mut end = [[0.0; 2]];
+        mapping.lng_lats_from_world(&[[place[0][0] + step[0], place[0][1] + step[1]]], &mut end);
+        ground_distance(lng_lat, end[0]) / step[0].hypot(step[1])
     }
 
     /// The places in the world square of a lng/lat box sampled on a grid,
@@ -240,10 +259,31 @@ impl WorldMapping {
     }
 }
 
+/// The earth's mean radius in meters, GL JS's
+/// [`earthRadius`](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/geo/lng_lat.ts#L8),
+/// on which its `LngLat.distanceTo` measures.
+const MEAN_EARTH_RADIUS_M: f64 = 6_371_008.8;
+
+/// The ground distance in meters between two lng/lats in degrees, GL JS's
+/// [`LngLat.distanceTo`](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/geo/lng_lat.ts#L133-L140):
+/// the spherical law of cosines on the earth's mean radius.
+fn ground_distance([lng_a, lat_a]: [f64; 2], [lng_b, lat_b]: [f64; 2]) -> f64 {
+    let (lat_a, lat_b) = (lat_a.to_radians(), lat_b.to_radians());
+    let cos = lat_a.sin() * lat_b.sin() + lat_a.cos() * lat_b.cos() * (lng_b - lng_a).to_radians().cos();
+    // `Math.min`, which keeps a NaN.
+    MEAN_EARTH_RADIUS_M * (if cos > 1.0 { 1.0 } else { cos }).acos()
+}
+
 /// `latitude` within Web Mercator's limit, past which Mercator puts every
 /// location on the world square's edge.
 fn mercator_latitude(latitude: f64) -> f64 {
     clamp_f64(latitude, -LATITUDE_MAX, LATITUDE_MAX)
+}
+
+/// How many meters on the ground a world unit of Web Mercator spans at
+/// `latitude`, kept within Mercator's limit: the length of the parallel.
+fn mercator_meters_per_world_unit(latitude: f64) -> f64 {
+    deg2rad(mercator_latitude(latitude)).cos() * (PI * 2.0) * EARTH_RADIUS_M
 }
 
 /// Web Mercator's point of a lng/lat in degrees in a world `world_size`

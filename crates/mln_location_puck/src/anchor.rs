@@ -27,9 +27,9 @@ pub(crate) struct Anchor {
     /// view's zoom and, on the globe, at the center's latitude, as the
     /// globe scales tile units away from it.
     pub(crate) pixels_to_tile_units: f64,
-    /// The tile units that a meter on the ground spans at the position: in
-    /// a registered projection, as many as the view's meters per pixel
-    /// there make it ([`View::meters_per_pixel_at`]).
+    /// The tile units that a meter on the ground spans at the position, as
+    /// the view measures the ground there
+    /// ([`View::ground_meters_per_world_unit_at`]).
     pub(crate) tile_units_per_meter: f64,
     /// How far the position is from the camera, in pixels, as
     /// [`View::camera_to_center_distance`] is the center's.
@@ -50,7 +50,7 @@ pub(crate) fn anchors(view: &View, at: LatLng, height: impl Fn(UnwrappedTileID, 
     let pixels_to_tile_units = f64::from(EXTENT) / (TILE_SIZE * 2f64.powf(view.zoom() - f64::from(zoom)));
 
     // The world copies' wraps, each with where the position is in it, in
-    // worlds from its top left, and the tile units a meter spans there.
+    // worlds from its top left.
     let world = view.world();
     let mut copies: Vec<(i16, Point<f64>)> = Vec::new();
     if view.is_globe() {
@@ -68,13 +68,7 @@ pub(crate) fn anchors(view: &View, at: LatLng, height: impl Fn(UnwrappedTileID, 
             copies.push((0, p));
         }
     }
-    // A world that wraps spans as many meters per world unit in every
-    // direction at a place; another world's scale varies across it in ways
-    // only its converter knows.
-    let tile_units_per_meter = match copies.first() {
-        Some((_, p)) if world.wraps() => tiles * f64::from(EXTENT) / world.meters_per_world_unit(p),
-        _ => pixels_to_tile_units / view.meters_per_pixel_at(&at),
-    };
+    let tile_units_per_meter = tiles * f64::from(EXTENT) / view.ground_meters_per_world_unit_at(&at);
 
     let extent = f64::from(EXTENT);
     let last = tiles as u32 - 1;

@@ -5,13 +5,14 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use approx::assert_abs_diff_eq;
+use approx::{assert_abs_diff_eq, assert_relative_eq};
 use geometry::Point;
-use mln_style::constants::LATITUDE_MAX;
+use mln_style::constants::{LATITUDE_MAX, TILE_SIZE_D};
 use mln_style::crs::{Crs, CrsConverter, WorldMapping};
 use mln_style::geo::{LatLng, LatLngBounds};
 
 use crate::geo::constants::EARTH_RADIUS_M;
+use crate::geo::projection::Projection;
 use crate::tests::crs::{self, crs, identity, mapping};
 
 fn ll(lat: f64, lng: f64) -> LatLng {
@@ -82,7 +83,7 @@ fn the_identity_takes_lng_lat_as_its_coordinates() {
     assert!(!world.wraps());
     assert_eq!(Point::new(0.75, 0.25), world.world_from_lat_lng(&ll(45.0, 45.0)));
     assert_eq!(ll(45.0, 45.0), lat_lng(&world, 0.75, 0.25));
-    assert_eq!(180.0, world.meters_per_world_unit(&Point::new(0.5, 0.5)));
+    assert_eq!(180.0, world.height_meters_per_world_unit(&Point::new(0.5, 0.5)));
 }
 
 // GL JS: identity maps the tile 0 square to lng/lat -90..90.
@@ -113,8 +114,42 @@ fn the_identity_round_trips_lng_lat() {
 #[test]
 fn the_identity_takes_its_extent_as_meters_per_world_unit_everywhere() {
     let world = identity();
-    assert_eq!(180.0, world.meters_per_world_unit(&Point::new(0.5, 0.5)));
-    assert_eq!(180.0, world.meters_per_world_unit(&Point::new(0.95, 0.05)));
+    assert_eq!(180.0, world.height_meters_per_world_unit(&Point::new(0.5, 0.5)));
+    assert_eq!(180.0, world.height_meters_per_world_unit(&Point::new(0.95, 0.05)));
+}
+
+// Port-only: on Mercator, a world unit spans the length of the parallel at
+// the latitude on the ground, within its limit, along any step: what
+// `Projection` makes a pixel at zoom 0, times the world's 512 pixels.
+#[test]
+fn mercator_measures_the_ground_in_closed_form() {
+    let mercator = WorldMapping::default();
+    for latitude in [0.0, 45.0, -60.0, LATITUDE_MAX, 89.0] {
+        let expected = Projection::meters_per_pixel_at_latitude(latitude, 0.0) * TILE_SIZE_D;
+        for step in [[1e-3, 0.0], [0.0, 1e-3], [0.5, 0.5]] {
+            let measured = mercator.ground_meters_per_world_unit([10.0, latitude], step);
+            assert_relative_eq!(expected, measured, max_relative = 1e-15);
+        }
+    }
+}
+
+// Port-only: in a registered projection, a world unit spans the ground
+// distance across a step over the step's length, which can change with the
+// direction: the identity's world unit is 180 degrees of latitude along y,
+// and of longitude along x, whose length shrinks with the latitude.
+#[test]
+fn the_identity_measures_the_ground_across_a_step() {
+    let world = identity();
+    let half_meridian = std::f64::consts::PI * 6_371_008.8;
+    let step = 1e-4;
+    let along_x = |latitude| world.ground_meters_per_world_unit([0.0, latitude], [step, 0.0]);
+    assert_relative_eq!(half_meridian, along_x(0.0), max_relative = 1e-6);
+    assert_relative_eq!(half_meridian / 2.0, along_x(60.0), max_relative = 1e-6);
+    assert_relative_eq!(
+        half_meridian,
+        world.ground_meters_per_world_unit([0.0, 60.0], [0.0, step]),
+        max_relative = 1e-6
+    );
 }
 
 // gtest: CRSWorldCoordinateHelper.LatLngPastTheEdgeOfTheSquareIsUnclamped
@@ -266,7 +301,7 @@ fn a_rotated_crs_measures_from_its_origin_with_y_down() {
     let position = rotate([location.longitude(), location.latitude()]);
     assert_abs_diff_eq!(-150.0 + 0.25 * 300.0, position[0], epsilon = 5e-11);
     assert_abs_diff_eq!(150.0 - 0.75 * 300.0, position[1], epsilon = 5e-11);
-    assert_eq!(300.0, world.meters_per_world_unit(&Point::new(0.5, 0.5)));
+    assert_eq!(300.0, world.height_meters_per_world_unit(&Point::new(0.5, 0.5)));
 }
 
 // GL JS: Mercator written as a CRS projects and unprojects as Mercator does,
@@ -291,7 +326,11 @@ fn mercator_written_as_a_crs_maps_as_mercator() {
         assert_abs_diff_eq!(expected.latitude(), actual.latitude(), epsilon = 5e-11);
     }
     let center = Point::new(0.5, 0.5);
-    assert_abs_diff_eq!(mercator.meters_per_world_unit(&center), world.meters_per_world_unit(&center), epsilon = 5e-7);
+    assert_abs_diff_eq!(
+        mercator.height_meters_per_world_unit(&center),
+        world.height_meters_per_world_unit(&center),
+        epsilon = 5e-7
+    );
 }
 
 // gtest: CRSWorldCoordinateHelper.LatitudeRangeOfAPolarProjection

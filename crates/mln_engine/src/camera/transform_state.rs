@@ -162,7 +162,7 @@ impl TransformState {
 
         // The meters of the center's place, where the limits put it.
         let world_z = position.z + dz * travel;
-        let alt_m = world_z * self.view.world().meters_per_world_unit(&self.view.center_world());
+        let alt_m = world_z * self.view.world().height_meters_per_world_unit(&self.view.center_world());
         self.set_center_altitude(alt_m);
         self.set_angle(new_bearing);
         self.set_pitch(new_pitch);
@@ -936,8 +936,8 @@ impl TransformState {
         let mapping = view.world();
         let eye = view.eye_position();
         let forward = view.camera_pose().forward();
-        // Meters per world unit at zoom 0, across the ground at `hit`.
-        let meters = mapping.meters_per_world_unit(&Point::new(hit.world.x, hit.world.y));
+        // Meters per world unit at zoom 0 at `hit`, at the scale of heights.
+        let meters = mapping.height_meters_per_world_unit(&Point::new(hit.world.x, hit.world.y));
         let to_hit = DVec3::new((hit.world.x - eye.x) * meters, (hit.world.y - eye.y) * meters, hit.height - eye.z);
         let distance = to_hit.dot(forward);
         if !(distance.is_finite() && distance > 0.0) {
