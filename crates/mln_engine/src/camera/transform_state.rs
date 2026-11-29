@@ -12,7 +12,7 @@ use crate::camera::camera::{CameraOptions, FreeCameraOptions};
 use crate::camera::camera_limits::CameraLimits;
 use crate::camera::camera_pose::CameraPose;
 use crate::camera::ground::GroundHit;
-use crate::camera::mode::{ConstrainMode, ViewportMode};
+use crate::camera::mode::ConstrainMode;
 use crate::camera::vertical_perspective_projection::VerticalPerspectiveProjection;
 use crate::camera::view::{
     NorthOrientation, View, ViewParams, center_offset, map_offset, max_mercator_horizon_angle, scale_zoom, zoom_scale,
@@ -51,15 +51,15 @@ pub struct TransformState {
 
 impl Default for TransformState {
     fn default() -> Self {
-        TransformState::new(ConstrainMode::HeightOnly, ViewportMode::Default)
+        TransformState::new(ConstrainMode::HeightOnly)
     }
 }
 
 impl TransformState {
     #[must_use]
-    pub(crate) fn new(constrain_mode: ConstrainMode, viewport_mode: ViewportMode) -> Self {
+    pub(crate) fn new(constrain_mode: ConstrainMode) -> Self {
         TransformState {
-            view: View::new(ViewParams::new(constrain_mode, viewport_mode)),
+            view: View::new(ViewParams::new(constrain_mode)),
             limits: CameraLimits::default(),
             center_world_box: WORLD_SQUARE,
         }
@@ -245,10 +245,6 @@ impl TransformState {
 
     pub(crate) fn set_constrain_mode(&mut self, mode: ConstrainMode) {
         self.update(|p| p.constrain_mode = mode);
-    }
-
-    pub(crate) fn set_viewport_mode(&mut self, mode: ViewportMode) {
-        self.update(|p| p.viewport_mode = mode);
     }
 
     pub(crate) fn set_center_clamped_to_ground(&mut self, clamped: bool) {

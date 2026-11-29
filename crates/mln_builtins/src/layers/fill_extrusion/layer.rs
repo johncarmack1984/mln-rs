@@ -62,7 +62,7 @@ use crate::layers::fill_extrusion::bucket::{
 use crate::layers::fill_extrusion::programs;
 use crate::layers::fill_extrusion::ubo::{FillExtrusionDrawableUBO, FillExtrusionPropsUBO, FillExtrusionTilePropsUBO};
 use crate::layers::pattern_layout::PatternLayout;
-use crate::layers::quads::quads_ranges;
+use crate::layers::quads::{pulled_quads_ranges, quads_ranges};
 use crate::layers::segments::SegmentBase;
 
 /// The ids of the buffers that the draws bind.
@@ -439,7 +439,7 @@ impl Layer for RenderFillExtrusionLayer {
         let composite = composite(layer, has_pattern, cx.frame);
 
         let layer_id = cx.base.style.base().id.as_str();
-        let cull_face_mode = cx.frame.cull_back_faces();
+        let cull_face_mode = CullFaceMode::back_ccw();
         // Over terrain, the extrusions stand on the frame's ground.
         let ground = cx.frame.ground.as_deref();
         for tile in render_tiles {
@@ -596,7 +596,7 @@ impl TileBuilder<'_> {
             // The walls have no attributes: these say which properties the
             // shader reads from the paint values, and where.
             paint_layout = self::paint_layout(paint_binding.as_ref());
-            (None, 4 * walls, quads_ranges(walls))
+            (None, 4 * walls, pulled_quads_ranges(walls))
         } else {
             let (corners, outline) = read_wall_instances(self.static_vertices, &vertices);
             wall_vertices.push(corners);
