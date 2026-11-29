@@ -83,7 +83,7 @@ fn the_identity_takes_lng_lat_as_its_coordinates() {
     assert!(!world.wraps());
     assert_eq!(Point::new(0.75, 0.25), world.world_from_lat_lng(&ll(45.0, 45.0)));
     assert_eq!(ll(45.0, 45.0), lat_lng(&world, 0.75, 0.25));
-    assert_eq!(180.0, world.height_meters_per_world_unit(&Point::new(0.5, 0.5)));
+    assert_eq!(180.0, world.height_meters_per_world_unit(&lat_lng(&world, 0.5, 0.5)));
 }
 
 // GL JS: identity maps the tile 0 square to lng/lat -90..90.
@@ -114,8 +114,8 @@ fn the_identity_round_trips_lng_lat() {
 #[test]
 fn the_identity_takes_its_extent_as_meters_per_world_unit_everywhere() {
     let world = identity();
-    assert_eq!(180.0, world.height_meters_per_world_unit(&Point::new(0.5, 0.5)));
-    assert_eq!(180.0, world.height_meters_per_world_unit(&Point::new(0.95, 0.05)));
+    assert_eq!(180.0, world.height_meters_per_world_unit(&lat_lng(&world, 0.5, 0.5)));
+    assert_eq!(180.0, world.height_meters_per_world_unit(&lat_lng(&world, 0.95, 0.05)));
 }
 
 // Port-only: on Mercator, a world unit spans the length of the parallel at
@@ -301,7 +301,7 @@ fn a_rotated_crs_measures_from_its_origin_with_y_down() {
     let position = rotate([location.longitude(), location.latitude()]);
     assert_abs_diff_eq!(-150.0 + 0.25 * 300.0, position[0], epsilon = 5e-11);
     assert_abs_diff_eq!(150.0 - 0.75 * 300.0, position[1], epsilon = 5e-11);
-    assert_eq!(300.0, world.height_meters_per_world_unit(&Point::new(0.5, 0.5)));
+    assert_eq!(300.0, world.height_meters_per_world_unit(&lat_lng(&world, 0.5, 0.5)));
 }
 
 // GL JS: Mercator written as a CRS projects and unprojects as Mercator does,
@@ -325,10 +325,10 @@ fn mercator_written_as_a_crs_maps_as_mercator() {
         assert_abs_diff_eq!(expected.longitude(), actual.longitude(), epsilon = 5e-11);
         assert_abs_diff_eq!(expected.latitude(), actual.latitude(), epsilon = 5e-11);
     }
-    let center = Point::new(0.5, 0.5);
+    let equator = ll(0.0, 0.0);
     assert_abs_diff_eq!(
-        mercator.height_meters_per_world_unit(&center),
-        world.height_meters_per_world_unit(&center),
+        mercator.height_meters_per_world_unit(&equator),
+        world.height_meters_per_world_unit(&equator),
         epsilon = 5e-7
     );
 }
@@ -403,7 +403,7 @@ fn a_polar_cap_box_holds_its_parallel_around_the_pole() {
 }
 
 // Mercator goes through the same methods as every mapping, which project
-// and unproject as `Projection`'s formulas do but for rounding.
+// and unproject as `Projection` does.
 #[test]
 fn mercator_projects_as_web_mercator_does() {
     use mln_style::geo::WrapMode;
@@ -427,6 +427,260 @@ fn mercator_projects_as_web_mercator_does() {
     }
     let extent = world.tile_matrix_set().extent_at_zoom0;
     assert_abs_diff_eq!(2.0 * std::f64::consts::PI * EARTH_RADIUS_M, extent, epsilon = 1e-6);
+}
+
+/// Web Mercator's conversions as MapLibre Native's `Projection` and
+/// `TransformState` write them, operation for operation.
+mod formulas {
+    use std::f64::consts::PI;
+
+    use mln_style::constants::{DEGREES_MAX, LATITUDE_MAX, LONGITUDE_MAX, TILE_SIZE_D};
+    use mln_style::geo::{LatLng, WrapMode};
+    use mln_style::math::{clamp_f64, deg2rad, rad2deg};
+
+    use crate::geo::constants::M2PI;
+
+    /// `TransformState::setLatLngZoom`'s offset of the map that puts
+    /// `center` in the middle of a view at `scale`, on the flat map or the
+    /// globe.
+    pub(super) fn center_offset(center: &LatLng, scale: f64, globe: bool) -> (f64, f64) {
+        let world_size = scale * TILE_SIZE_D;
+        let latitude = deg2rad(center.latitude());
+        let m = 1.0 - 1e-15;
+        let f = clamp_f64(latitude.sin(), -m, m);
+        let x = -center.longitude() * (world_size / 360.0);
+        let cc = world_size / M2PI;
+        let y = if globe { cc * latitude.tan().asinh() } else { 0.5 * cc * ((1.0 + f) / (1.0 - f)).ln() };
+        (x, y)
+    }
+
+    /// `TransformState::getLatLng`: the center that the offset `x`, `y`
+    /// puts in the middle of a view at `scale`.
+    pub(super) fn center(x: f64, y: f64, scale: f64) -> LatLng {
+        let world_size = scale * TILE_SIZE_D;
+        LatLng::saturating(
+            rad2deg(2.0 * (y / (world_size / M2PI)).exp().atan() - 0.5 * PI),
+            -x / (world_size / 360.0),
+            WrapMode::Unwrapped,
+        )
+    }
+
+    /// `Projection::project`.
+    pub(super) fn project(lat_lng: &LatLng, scale: f64) -> (f64, f64) {
+        let latitude = clamp_f64(lat_lng.latitude(), -LATITUDE_MAX, LATITUDE_MAX);
+        let k = scale * TILE_SIZE_D / DEGREES_MAX;
+        (
+            (LONGITUDE_MAX + lat_lng.longitude()) * k,
+            (LONGITUDE_MAX - rad2deg((PI / 4.0 + latitude * PI / DEGREES_MAX).tan().ln())) * k,
+        )
+    }
+
+    /// `Projection::unproject`'s latitude and longitude, before `LatLng`
+    /// checks them.
+    pub(super) fn unproject(x: f64, y: f64, scale: f64) -> (f64, f64) {
+        let world_size = scale * TILE_SIZE_D;
+        let (x, y) = (x * DEGREES_MAX / world_size, y * DEGREES_MAX / world_size);
+        (deg2rad(LONGITUDE_MAX - y).exp().atan() * DEGREES_MAX / PI - 90.0, x - LONGITUDE_MAX)
+    }
+
+    /// `latLngFromMercator`'s latitude and longitude of a place in the world
+    /// square, before `LatLng` checks them: the free camera's center.
+    pub(super) fn lat_lng_from_mercator(x: f64, y: f64) -> (f64, f64) {
+        (rad2deg(2.0 * (PI - y * 2.0 * PI).exp().atan() - (PI / 2.0)), x * 360.0 - 180.0)
+    }
+
+    /// The globe's place of `location` in the world square:
+    /// `Projection::project`'s, and past the latitude limit its formula
+    /// without the clamp.
+    pub(super) fn globe_world(location: &LatLng) -> (f64, f64) {
+        let (x, y) = project(location, 1.0 / TILE_SIZE_D);
+        let latitude = location.latitude();
+        let y = if latitude.abs() > LATITUDE_MAX {
+            (180.0 - rad2deg((PI / 4.0 + deg2rad(latitude) / 2.0).tan().ln())) / 360.0
+        } else {
+            y
+        };
+        (x, y)
+    }
+}
+
+/// Latitudes from pole to pole a twentieth of a degree apart, with
+/// Mercator's latitude limit, latitudes just past it and near the poles, and
+/// the centers of the camera's tests.
+fn sweep_latitudes() -> impl Iterator<Item = f64> {
+    (-1800..=1800).map(|step| f64::from(step) / 20.0).chain([
+        LATITUDE_MAX,
+        -LATITUDE_MAX,
+        85.06,
+        -85.06,
+        89.999_999,
+        -89.999_999,
+        37.7749,
+        -33.8688,
+        79.5,
+        1e-9,
+    ])
+}
+
+/// Longitudes in and past the world copy from -180 to 180.
+const SWEEP_LONGITUDES: [f64; 6] = [-200.0, -122.4194, 0.0, 12.5, 151.2093, 180.0];
+
+/// Scales from below zoom 0, where only the globe goes, past the highest
+/// zoom, and the scale of the world square, a tile wide.
+fn sweep_scales() -> impl Iterator<Item = f64> {
+    [-1.5, 0.0, 1.7, 3.5, 10.0, 12.5, 22.0, 25.5].into_iter().map(f64::exp2).chain([1.0 / TILE_SIZE_D])
+}
+
+/// Fails unless `actual` is `expected` to the bit.
+fn assert_same_bits(expected: f64, actual: f64, what: &str, at: [f64; 3]) {
+    assert_eq!(expected.to_bits(), actual.to_bits(), "{what} at {at:?}: {expected:e} and {actual:e}");
+}
+
+// Port-only: Mercator puts the camera's center where MapLibre Native's
+// camera puts it, on the flat map and the globe, and finds it back as Native
+// does, to the bit. The formulas agree, but each libm rounds each its own
+// way, so only the same operations in the same order give the same answers
+// on every platform.
+#[test]
+fn mercator_converts_the_center_as_native_does_to_the_bit() {
+    use mln_style::geo::WrapMode;
+
+    let mercator = WorldMapping::default();
+    for scale in sweep_scales() {
+        for longitude in SWEEP_LONGITUDES {
+            for latitude in sweep_latitudes() {
+                let at = [latitude, longitude, scale];
+                let center = ll(latitude, longitude);
+                for globe in [false, true] {
+                    let (x, y) = formulas::center_offset(&center, scale, globe);
+                    let point = if globe {
+                        mercator.project_from_center_on_globe(&center, scale)
+                    } else {
+                        mercator.project_from_center(&center, scale)
+                    };
+                    assert_same_bits(x, -point.x, "x", at);
+                    assert_same_bits(y, -point.y, "y", at);
+                    let expected = formulas::center(x, y, scale);
+                    let actual = mercator.unproject_from_center(&point, scale, WrapMode::Unwrapped);
+                    assert_same_bits(expected.latitude(), actual.latitude(), "latitude", at);
+                    assert_same_bits(expected.longitude(), actual.longitude(), "longitude", at);
+                }
+            }
+        }
+    }
+}
+
+// Port-only: Mercator projects and unprojects as MapLibre Native's
+// `Projection` does, takes a free camera's center and scales heights as its
+// camera does, and places the globe's polar caps past the latitude limit,
+// to the bit.
+#[test]
+fn mercator_converts_points_as_native_does_to_the_bit() {
+    use mln_style::geo::WrapMode;
+
+    let mercator = WorldMapping::default();
+    for longitude in SWEEP_LONGITUDES {
+        for latitude in sweep_latitudes() {
+            let at = [latitude, longitude, 0.0];
+            let location = ll(latitude, longitude);
+            let (x, y) = formulas::globe_world(&location);
+            let place = mercator.world_from_lat_lng_on_globe(&location);
+            assert_same_bits(x, place.x, "globe x", at);
+            assert_same_bits(y, place.y, "globe y", at);
+            let expected = Projection::meters_per_pixel_at_latitude(latitude, 0.0) * TILE_SIZE_D;
+            assert_same_bits(expected, mercator.height_meters_per_world_unit(&location), "height", at);
+        }
+    }
+    for scale in sweep_scales() {
+        for longitude in SWEEP_LONGITUDES {
+            for latitude in sweep_latitudes() {
+                let at = [latitude, longitude, scale];
+                let (x, y) = formulas::project(&ll(latitude, longitude), scale);
+                let point = mercator.project(&ll(latitude, longitude), scale);
+                assert_same_bits(x, point.x, "x", at);
+                assert_same_bits(y, point.y, "y", at);
+            }
+        }
+        // Points across the world square and past it on every side.
+        let world_size = scale * TILE_SIZE_D;
+        for column in -20..=40 {
+            for row in -20..=40 {
+                let place = [f64::from(column) / 20.0 + 0.012_3, f64::from(row) / 20.0 + 0.004_56];
+                let at = [place[0], place[1], scale];
+                let (latitude, longitude) = formulas::unproject(place[0] * world_size, place[1] * world_size, scale);
+                let point = Point::new(place[0] * world_size, place[1] * world_size);
+                match (LatLng::new(latitude, longitude), mercator.unproject(&point, scale, WrapMode::Unwrapped)) {
+                    (Ok(expected), Ok(actual)) => {
+                        assert_same_bits(expected.latitude(), actual.latitude(), "latitude", at);
+                        assert_same_bits(expected.longitude(), actual.longitude(), "longitude", at);
+                    }
+                    (Err(_), Err(_)) => {}
+                    (expected, actual) => panic!("at {at:?}: {expected:?} and {actual:?}"),
+                }
+                let (latitude, longitude) = formulas::unproject(place[0], place[1], 1.0 / TILE_SIZE_D);
+                let mut lng_lat = [[0.0; 2]];
+                mercator.lng_lats_from_world(&[place], &mut lng_lat);
+                assert_same_bits(latitude, lng_lat[0][1], "batch latitude", at);
+                assert_same_bits(longitude, lng_lat[0][0], "batch longitude", at);
+                let (latitude, longitude) = formulas::lat_lng_from_mercator(place[0], place[1]);
+                let camera_center = mercator.camera_center_from_world(&Point::new(place[0], place[1]));
+                match (LatLng::new(latitude, longitude), camera_center) {
+                    (Ok(expected), Ok(actual)) => {
+                        assert_same_bits(expected.latitude(), actual.latitude(), "camera latitude", at);
+                        assert_same_bits(expected.longitude(), actual.longitude(), "camera longitude", at);
+                    }
+                    (Err(_), Err(_)) => {}
+                    (expected, actual) => panic!("camera center at {at:?}: {expected:?} and {actual:?}"),
+                }
+            }
+        }
+    }
+}
+
+// Port-only: a Mercator view keeps its center's offset, finds its center
+// and scales the heights it draws as MapLibre Native's camera does, to the
+// bit, on the flat map and the globe.
+#[test]
+fn a_mercator_view_keeps_its_center_as_native_does_to_the_bit() {
+    use mln_style::geo::WrapMode;
+    use mln_style::size::Size;
+    use mln_style::types::{ProjectionDefinition, ProjectionType};
+
+    use crate::camera::{Camera, LogicalExtent, MapView, ProjectionMode, Viewport, zoom_scale};
+
+    for (projection, zoom) in [
+        (ProjectionType::Mercator, 1.7),
+        (ProjectionType::Mercator, 12.5),
+        (ProjectionType::VerticalPerspective, 3.5),
+        (ProjectionType::VerticalPerspective, 10.0),
+    ] {
+        for latitude in [-79.5, -33.8688, 0.0, 10.0, 37.7749, 79.5] {
+            for longitude in [-200.0, -122.4194, 151.2093] {
+                let at = [latitude, longitude, zoom];
+                let center = ll(latitude, longitude);
+                let view = MapView {
+                    camera: Camera { center, zoom, fov: 36.87, ..Camera::default() },
+                    extent: LogicalExtent::new(Size::new(512, 512), 1.0),
+                    projection_mode: ProjectionMode::default(),
+                    viewport: Viewport::default(),
+                    projection: ProjectionDefinition::new(projection).into(),
+                }
+                .to_view()
+                .unwrap();
+                let globe = projection == ProjectionType::VerticalPerspective;
+                assert_eq!(globe, view.is_globe());
+                let (x, y) = formulas::center_offset(&center, zoom_scale(zoom), globe);
+                assert_same_bits(x, view.x(), "x", at);
+                assert_same_bits(y, view.y(), "y", at);
+                let expected = formulas::center(x, y, zoom_scale(zoom));
+                let actual = view.center(WrapMode::Unwrapped);
+                assert_same_bits(expected.latitude(), actual.latitude(), "latitude", at);
+                assert_same_bits(expected.longitude(), actual.longitude(), "longitude", at);
+                let meters = Projection::meters_per_pixel_at_latitude(expected.latitude(), view.zoom());
+                assert_same_bits(meters, view.meters_per_pixel(), "meters per pixel", at);
+            }
+        }
+    }
 }
 
 #[test]

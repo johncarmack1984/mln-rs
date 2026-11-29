@@ -3,7 +3,7 @@ use std::f64::consts::PI;
 use geometry::Point;
 use glam::dcamera::rh::proj::opengl::perspective;
 use glam::{DMat3, DMat4, DQuat, DVec3, DVec4, EulerRot, Vec3Swizzles, Vec4Swizzles};
-use mln_style::constants::{EXTENT, LATITUDE_MAX, TILE_SIZE_D};
+use mln_style::constants::{EXTENT, LATITUDE_MAX};
 use mln_style::geo::{LatLng, WrapMode};
 use mln_style::interpolate::interpolate;
 
@@ -292,12 +292,12 @@ impl VerticalPerspectiveProjection {
     /// in the world copy nearest the view's center, and its height in meters
     /// above the sea-level sphere; `None` for a point that isn't a number.
     /// Over the polar caps, past the latitudes that Web Mercator's square
-    /// holds, y is past 0 or 1, and at the poles far past.
+    /// holds, y is past 0 or 1, and at the poles infinite or far past.
     pub(crate) fn sphere_point_to_world(view: &View, point: DVec3) -> Option<DVec3> {
         let length = point.length();
         let location = view.lat_lng_near_center(&Self::surface_vector_to_lat_lng(point / length)?);
-        let from_center = view.world().project_from_center(&location, 1.0 / TILE_SIZE_D);
-        Some(DVec3::new(0.5 + from_center.x, 0.5 + from_center.y, (length - 1.0) * Self::GLOBE_RADIUS_METERS))
+        let world = view.world().world_from_lat_lng_on_globe(&location);
+        Some(DVec3::new(world.x, world.y, (length - 1.0) * Self::GLOBE_RADIUS_METERS))
     }
 
     /// The direction from the planet's center, as a unit-sphere point, of

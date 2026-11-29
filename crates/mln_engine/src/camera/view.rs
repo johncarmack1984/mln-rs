@@ -55,12 +55,18 @@ pub fn scale_zoom(scale: f64) -> f64 {
 }
 
 /// The map's offset from the world's center that puts `center` at the
-/// center of a view at `scale` in `world`, in pixels: the negated center
-/// ([`WorldMapping::project_from_center`]), which can be past Mercator's
-/// latitude limit, as the globe's center and an unconstrained one are.
-/// `None` where `world` has no place for it.
-pub(crate) fn center_offset(world: &WorldMapping, center: &LatLng, scale: f64) -> Option<(f64, f64)> {
-    let point = world.project_from_center(center, scale);
+/// center of a view at `scale` in `world`, in pixels: the negated center,
+/// as a flat map's camera keeps it
+/// ([`WorldMapping::project_from_center`]) or, on the `globe`, as the
+/// globe's does ([`WorldMapping::project_from_center_on_globe`]). Both can
+/// be past Mercator's latitude limit, as the globe's center and an
+/// unconstrained one are. `None` where `world` has no place for it.
+pub(crate) fn center_offset(world: &WorldMapping, center: &LatLng, scale: f64, globe: bool) -> Option<(f64, f64)> {
+    let point = if globe {
+        world.project_from_center_on_globe(center, scale)
+    } else {
+        world.project_from_center(center, scale)
+    };
     (point.x.is_finite() && point.y.is_finite()).then_some((-point.x, -point.y))
 }
 
@@ -344,8 +350,9 @@ impl View {
     pub(crate) fn meters_per_pixel(&self) -> f64 {
         // At a zoom in the zoom range: the globe's zooms below it scale
         // heights as zoom 0 does.
-        let scale = mln_style::math::clamp_f64(self.params.scale, MIN_ZOOM.exp2(), MAX_ZOOM.exp2());
-        self.params.world.height_meters_per_world_unit(&self.center_world()) / Projection::world_size(scale)
+        let scale = 2.0f64.powf(mln_style::math::clamp_f64(self.zoom(), MIN_ZOOM, MAX_ZOOM));
+        self.params.world.height_meters_per_world_unit(&self.center(WrapMode::Unwrapped))
+            / Projection::world_size(scale)
     }
 
     /// How many meters on the ground a world unit spans at `lat_lng`,
