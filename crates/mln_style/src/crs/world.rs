@@ -23,7 +23,7 @@ use crate::math::{clamp_f64, deg2rad, rad2deg};
 /// matrix set and its meters per world unit. Everything else is the same for
 /// every mapping. Two mappings are equal when they are the same one:
 /// Mercator, or the same registered projection's.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WorldMapping(Plane);
 
 /// The plane that a [`WorldMapping`] maps lng/lat to.
@@ -46,6 +46,8 @@ impl PartialEq for Plane {
         }
     }
 }
+
+impl Eq for Plane {}
 
 impl WorldMapping {
     /// A mapping of the registered projection `crs`, equal only to its

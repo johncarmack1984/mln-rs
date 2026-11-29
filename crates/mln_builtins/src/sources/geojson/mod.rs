@@ -6,12 +6,12 @@
 //! vector tiles, as geojson-vt does, and [`cluster`] groups a clustered
 //! source's points into clusters for each zoom, as supercluster does.
 //!
-//! The data is tiled and clustered in the world square of the source's
-//! style, Mercator's or a registered projection's. Data tiled for another
-//! projection than the style's draws nothing until the source has tiled its
-//! GeoJSON again in the style's, as it does when the projection changes from
-//! its URL's or the style's; data set on the source warns once that it must
-//! be set again.
+//! The data is tiled and clustered in the world square of the map that
+//! draws the source, Mercator's or a registered projection's. Data tiled for
+//! another projection than the map's draws nothing until the map has tiled
+//! the source's GeoJSON again in its own, as it does when the projection
+//! changes from the source's URL or the style; data set on the source warns
+//! once that it must be set again.
 
 pub mod cluster;
 #[cfg(test)]
@@ -57,6 +57,8 @@ impl SourceType for GeoJsonSource {
 
     const DESCRIBES_IN_BACKGROUND: bool = true;
 
+    const DESCRIBES_IN_WORLD: bool = true;
+
     /// The GeoJSON at the source's URL, or the GeoJSON the style gives,
     /// which the source indexes as it describes it.
     fn load(source: &SourceData<GeoJsonSourceType>) -> Load<Arc<dyn GeoJSONData>> {
@@ -68,12 +70,17 @@ impl SourceType for GeoJsonSource {
     }
 
     /// Builds the fetched GeoJSON, or the GeoJSON the style gives, in the
-    /// world square of the source's style. Data that doesn't build is logged
-    /// and describes an empty source, so that its tiles don't wait for data.
-    fn describe(options: &GeoJsonSourceOptions, data: Option<Data>, respond: Respond<Described<Arc<dyn GeoJSONData>>>) {
+    /// world square of `world`. Data that doesn't build is logged and
+    /// describes an empty source, so that its tiles don't wait for data.
+    fn describe(
+        options: &GeoJsonSourceOptions,
+        world: &WorldMapping,
+        data: Option<Data>,
+        respond: Respond<Described<Arc<dyn GeoJSONData>>>,
+    ) {
         respond(match (data, &options.inline) {
-            (Some(data), _) => Ok(build_geojson(&data, options)),
-            (None, Some(inline)) => Ok(build_inline(inline, options)),
+            (Some(data), _) => Ok(build_geojson(&data, options, world)),
+            (None, Some(inline)) => Ok(build_inline(inline, options, world)),
             (None, None) => Err(Error::native("unexpectedly empty GeoJSON")),
         });
     }
@@ -312,8 +319,9 @@ pub fn create_geojson_data(geojson: GeoJson, options: &Arc<GeoJSONOptions>) -> R
 }
 
 /// [`create_geojson_data`], tiled or clustered in the world square of
-/// `world`: in that of a source's style, its options' `world`, the data
-/// draws there. Cluster children and leaves come back in lng/lat.
+/// `world`: in that of the map that draws a source
+/// ([`View::world`](mln_engine::camera::View::world)), the data draws
+/// there. Cluster children and leaves come back in lng/lat.
 pub fn create_geojson_data_in(
     geojson: GeoJson,
     options: &Arc<GeoJSONOptions>,
@@ -327,9 +335,9 @@ pub fn create_geojson_data_in(
 
 /// The data of GeoJSON text `data`, built with `options`. Text that isn't
 /// GeoJSON, or GeoJSON that can't be built, is logged and builds nothing.
-fn build_geojson(data: &[u8], options: &GeoJsonSourceOptions) -> Option<Arc<dyn GeoJSONData>> {
+fn build_geojson(data: &[u8], options: &GeoJsonSourceOptions, world: &WorldMapping) -> Option<Arc<dyn GeoJSONData>> {
     match serde_json::from_slice(data) {
-        Ok(geojson) => build_logged(geojson, options),
+        Ok(geojson) => build_logged(geojson, options, world),
         Err(e) => {
             log::error!(target: PARSE_STYLE, "Failed to parse GeoJSON data: {e}");
             None
@@ -337,11 +345,15 @@ fn build_geojson(data: &[u8], options: &GeoJsonSourceOptions) -> Option<Arc<dyn 
     }
 }
 
-/// The data of `inline`, the GeoJSON a style gives, built with `options`,
-/// as [`build_geojson`] builds fetched GeoJSON.
-fn build_inline(inline: &Result<GeoJson, String>, options: &GeoJsonSourceOptions) -> Option<Arc<dyn GeoJSONData>> {
+/// The data of `inline`, the GeoJSON a style gives, built with `options` in
+/// `world`, as [`build_geojson`] builds fetched GeoJSON.
+fn build_inline(
+    inline: &Result<GeoJson, String>,
+    options: &GeoJsonSourceOptions,
+    world: &WorldMapping,
+) -> Option<Arc<dyn GeoJSONData>> {
     match inline {
-        Ok(geojson) => build_logged(geojson.clone(), options),
+        Ok(geojson) => build_logged(geojson.clone(), options, world),
         Err(e) => {
             log::error!(target: PARSE_STYLE, "Failed to parse GeoJSON data: {e}");
             None
@@ -349,10 +361,14 @@ fn build_inline(inline: &Result<GeoJson, String>, options: &GeoJsonSourceOptions
     }
 }
 
-/// The data of `geojson` built with `options`, in the world square of their
-/// style, or `None`, logged, for GeoJSON that can't be built.
-fn build_logged(geojson: GeoJson, options: &GeoJsonSourceOptions) -> Option<Arc<dyn GeoJSONData>> {
-    match create_geojson_data_in(geojson, &options.options, &options.world) {
+/// The data of `geojson` built with `options` in the world square of
+/// `world`, or `None`, logged, for GeoJSON that can't be built.
+fn build_logged(
+    geojson: GeoJson,
+    options: &GeoJsonSourceOptions,
+    world: &WorldMapping,
+) -> Option<Arc<dyn GeoJSONData>> {
+    match create_geojson_data_in(geojson, &options.options, world) {
         Ok(data) => Some(data),
         Err(e) => {
             log::error!(target: PARSE_STYLE, "Failed to parse GeoJSON data: {e}");
@@ -375,12 +391,17 @@ struct GeoJsonOrigin {
 
 impl GeoJsonOrigin {
     /// Whether `data`, the data of the source `id` of `options`, is tiled in
-    /// the style's projection, where it draws. Data tiled for another one
-    /// would draw in the wrong place; when the source has no GeoJSON to tile
-    /// in the style's, the origin warns once that the data must be set
-    /// again.
-    fn draws(&mut self, id: &str, options: &GeoJsonSourceOptions, data: &Arc<dyn GeoJSONData>) -> bool {
-        if data.world() == &options.world {
+    /// `world`, the map's, where it draws. Data tiled for another one would
+    /// draw in the wrong place; when the source has no GeoJSON to tile in the
+    /// map's, the origin warns once that the data must be set again.
+    fn draws(
+        &mut self,
+        id: &str,
+        options: &GeoJsonSourceOptions,
+        world: &WorldMapping,
+        data: &Arc<dyn GeoJSONData>,
+    ) -> bool {
+        if data.world() == world {
             return true;
         }
         let warned = self.warned.as_ref().is_some_and(|warned| std::ptr::addr_eq(warned.as_ptr(), Arc::as_ptr(data)));
@@ -429,7 +450,8 @@ impl DataOrigin for GeoJsonOrigin {
         }
         let id = update.source().id();
         let described = source.description::<Arc<dyn GeoJSONData>>();
-        let data = described.filter(|data| self.draws(id, &source.options, data));
+        let world = &update.map().world;
+        let data = described.filter(|data| self.draws(id, &source.options, world, data));
         let same = match (self.data.as_ref().map(|(data, _)| data), data) {
             (None, None) => true,
             (Some(a), Some(b)) => std::ptr::addr_eq(Arc::as_ptr(a), Arc::as_ptr(b)),

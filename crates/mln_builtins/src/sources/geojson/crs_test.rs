@@ -180,12 +180,13 @@ fn source_data<'a>(style: &'a Style, id: &str) -> &'a SourceData<GeoJsonSourceTy
 }
 
 /// What describing the style's GeoJSON source `id`'s options and `fetched`
-/// gives.
+/// gives on a map drawn in the style's projection.
 fn describe(style: &Style, id: &str, fetched: Option<&str>) -> Arc<dyn GeoJSONData> {
     let (sender, receiver) = std::sync::mpsc::channel();
     let fetched = fetched.map(|json| Arc::new(json.as_bytes().to_vec()));
     GeoJsonSource::describe(
         &source_data(style, id).options,
+        &style.world(),
         fetched,
         Box::new(move |described| {
             let _ = sender.send(described);

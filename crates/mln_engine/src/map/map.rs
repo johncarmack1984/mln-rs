@@ -978,17 +978,19 @@ impl Map {
 
     /// Reacts to the change from `before` to the current version: keeps
     /// `before` when nothing changed, and otherwise starts the loads of new
-    /// sources, shares a new projection with the transform and publishes an
-    /// update. Returns whether anything changed.
+    /// sources, and of sources described in the world square that a new
+    /// projection changes, shares a new projection with the transform and
+    /// publishes an update. Returns whether anything changed.
     fn react_to_change(&mut self, before: Arc<Style>) -> bool {
         if before.is_same_version(&self.style) {
             self.style = before;
             return false;
         }
-        if !Arc::ptr_eq(before.get_sources(), self.style.get_sources()) {
+        let new_projection = !Arc::ptr_eq(before.get_projection(), self.style.get_projection());
+        if new_projection || !Arc::ptr_eq(before.get_sources(), self.style.get_sources()) {
             self.watch_sources();
         }
-        if !Arc::ptr_eq(before.get_projection(), self.style.get_projection()) {
+        if new_projection {
             self.share_projection_with_transform();
         }
         self.on_update();

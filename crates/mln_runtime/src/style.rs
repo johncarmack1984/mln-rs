@@ -801,7 +801,7 @@ fn queue_geojson(
             check_clusterable(&geojson)?;
         }
         let instance = find_source(&entry.core, source_id)?.instance();
-        let building = BuildFor { options: Arc::clone(&data.options.options), world: data.options.world.clone() };
+        let building = BuildFor::new(&entry.core, &data.options.options);
         Ok((instance, data.load, building, data.options.synchronous_update, geojson))
     })();
     let (instance, load, building, synchronous, geojson) = match found {
@@ -835,13 +835,18 @@ fn queue_geojson(
 }
 
 /// What GeoJSON data is built for: a source's options, and how lng/lat maps
-/// to the world square of its style.
+/// to the world square of the map that draws it.
 struct BuildFor {
     options: Arc<GeoJSONOptions>,
     world: WorldMapping,
 }
 
 impl BuildFor {
+    /// Data for a source of `options` that `map` draws.
+    fn new(map: &mln_engine::map::Map, options: &Arc<GeoJSONOptions>) -> Self {
+        BuildFor { options: Arc::clone(options), world: map.transform_state().view().world().clone() }
+    }
+
     /// The data of `geojson`, tiled in the world square.
     fn build(&self, geojson: GeoJson) -> Result<Arc<dyn GeoJSONData>, Error> {
         create_geojson_data_in(geojson, &self.options, &self.world)
@@ -879,7 +884,7 @@ fn start_geojson(
 fn current_geojson(map: &mln_engine::map::Map, id: &str, instance: SourceInstance) -> Option<(BuildFor, u64)> {
     let source = map.source(id).filter(|source| source.instance() == instance)?;
     let data = SourceData::<GeoJsonSourceType>::recover(source)?;
-    Some((BuildFor { options: Arc::clone(&data.options.options), world: data.options.world.clone() }, data.load))
+    Some((BuildFor::new(map, &data.options.options), data.load))
 }
 
 /// Installs data that a background thread built, unless something replaced

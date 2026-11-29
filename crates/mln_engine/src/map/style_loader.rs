@@ -19,6 +19,7 @@
 
 use std::sync::Arc;
 
+use mln_style::crs::WorldMapping;
 use mln_style::error::Error;
 use mln_style::hash::HashMap;
 use mln_style::source::ErasedDescription;
@@ -59,6 +60,11 @@ pub(crate) struct SourceLoadId {
     pub(crate) id: Arc<str>,
     pub(crate) instance: SourceInstance,
     pub(crate) load: u64,
+    /// The style's world square that the description is in, for a type
+    /// whose description depends on it
+    /// ([`SourceType::DESCRIBES_IN_WORLD`](crate::source::SourceType::DESCRIBES_IN_WORLD)):
+    /// a description in another world is another load.
+    pub(crate) world: Option<WorldMapping>,
 }
 
 /// Which of a sprite's two resources a response is for.
@@ -313,10 +319,16 @@ impl StyleLoader {
     pub(crate) fn watch_sources(&mut self, registry: &Registry, style: &Style) -> Vec<Edit> {
         let sources = style.get_sources();
         self.sources.retain(|id, entry| sources.get(id).is_some_and(|source| source.instance() == entry.load.instance));
+        let world = style.world();
         let mut edits = Vec::new();
         for source in sources.iter() {
-            let load =
-                SourceLoadId { id: Arc::from(source.id()), instance: source.instance(), load: source.data().load() };
+            let source_type = registry.source_type(source.info().name);
+            let load = SourceLoadId {
+                id: Arc::from(source.id()),
+                instance: source.instance(),
+                load: source.data().load(),
+                world: source_type.filter(|source_type| source_type.describes_in_world()).map(|_| world.clone()),
+            };
             if self.sources.get(&load.id).is_some_and(|entry| entry.load == load) {
                 continue;
             }
@@ -329,7 +341,6 @@ impl StyleLoader {
                 failing: false,
                 image: false,
             };
-            let source_type = registry.source_type(source.info().name);
             match source_type.map_or(Load::Done, |source_type| source_type.plan_load(source)) {
                 Load::Done => {}
                 Load::Ready(description) => edits.push(Edit::SetSourceDescription {
@@ -342,7 +353,7 @@ impl StyleLoader {
                     if let Some(source_type) = source_type {
                         entry.loaded = false;
                         entry.describing = 1;
-                        self.describe(source_type, source, load.clone(), 1, None);
+                        self.describe(source_type, source, &world, load.clone(), 1, None);
                     }
                 }
                 Load::Fetch(target) => {
@@ -410,15 +421,17 @@ impl StyleLoader {
             self.jobs.spawn(move || describe_image(data, describe, respond));
             return;
         }
-        self.describe(source_type, source, load, describing, data);
+        self.describe(source_type, source, &style.world(), load, describing, data);
     }
 
     /// Describes `data`, the `describing`th data of `source`'s load `load`,
-    /// through its type: on the thread pool if the type asks for it.
+    /// in the style's world square `world`, through its type: on the thread
+    /// pool if the type asks for it.
     fn describe(
         &self,
         source_type: &dyn ErasedSourceType,
         source: &Source,
+        world: &WorldMapping,
         load: SourceLoadId,
         describing: u64,
         data: Option<Data>,
@@ -426,7 +439,7 @@ impl StyleLoader {
         let replies = self.replies.clone();
         let respond: Respond<_> =
             Box::new(move |result| replies.push(Reply::SourceDescribed { load, describing, result }));
-        let job: DescribeJob = source_type.describe_job(source, data);
+        let job: DescribeJob = source_type.describe_job(source, world, data);
         if source_type.describes_in_background() {
             self.jobs.spawn(move || job(respond));
         } else {

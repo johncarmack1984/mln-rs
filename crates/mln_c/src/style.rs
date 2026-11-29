@@ -8,7 +8,6 @@ use std::time::Duration;
 use ::mln_runtime::{Applied, Completion, GeoJsonSourceOptions, HeldSourceError, LayerInfo, SourceInfo};
 use geojson::GeoJson;
 use mln_style::bitmap::PremultipliedImage;
-use mln_style::crs::WorldMapping;
 use mln_style::expression::Functions;
 use mln_style::geo::{LatLng, LatLngBounds};
 use mln_style::image::{ImageContent, Impl as StyleImage, TextFit};
@@ -1249,7 +1248,6 @@ pub(crate) unsafe extern "C" fn mln_map_add_custom_geometry_source(
                 tile_options: Arc::new(tile_options),
                 zoom_range: zooms,
                 tile_functions: Arc::new(tile_functions),
-                world: WorldMapping::default(),
             };
             Source::new(&id, SourceData::<CustomGeometrySourceType>::new(options))
         };
@@ -1417,11 +1415,7 @@ pub(crate) unsafe extern "C" fn mln_map_add_custom_vector_source(
             source_id: Arc::new(LentText::new(&id)),
         };
         let source = |tile_functions| {
-            let options = CustomVectorSourceOptions {
-                zoom_range: zooms,
-                tile_functions: Arc::new(tile_functions),
-                world: WorldMapping::default(),
-            };
+            let options = CustomVectorSourceOptions { zoom_range: zooms, tile_functions: Arc::new(tile_functions) };
             Source::new(&id, SourceData::<CustomVectorSourceType>::new(options))
         };
         add_callback_source(callbacks, source, |source, held| {

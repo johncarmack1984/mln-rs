@@ -411,14 +411,14 @@ pub(crate) type CustomGeometryProvider = CustomProvider<Arc<TileFeatures>>;
 pub(crate) type CustomVectorProvider = CustomProvider<CustomVectorTileData>;
 
 impl CustomGeometryProvider {
-    /// The provider of the tiles of a source of `options`, whose host
-    /// functions run on `pool`. It cuts the host's GeoJSON in its turn,
-    /// only for a tile that needs it.
-    pub(crate) fn of_source(options: &CustomGeometrySourceOptions, pool: &Pool) -> Arc<Self> {
-        let (tile_options, world) = (Arc::clone(&options.tile_options), options.world.clone());
-        CustomProvider::new(pool, options.world.clone(), |provider| {
+    /// The provider of the tiles of a source of `options` in the grid of the
+    /// world square of `world`, whose host functions run on `pool`. It cuts
+    /// the host's GeoJSON in its turn, only for a tile that needs it.
+    pub(crate) fn of_source(options: &CustomGeometrySourceOptions, world: &WorldMapping, pool: &Pool) -> Arc<Self> {
+        let (tile_options, cut_in) = (Arc::clone(&options.tile_options), world.clone());
+        CustomProvider::new(pool, world.clone(), |provider| {
             let make: MakeData<_, Arc<TileFeatures>> = Arc::new(move |geojson, tile_id: &CanonicalTileID| {
-                Arc::new(tile_features(geojson, tile_id, &tile_options, &world))
+                Arc::new(tile_features(geojson, tile_id, &tile_options, &cut_in))
             });
             host_functions(&options.tile_functions, Responder { provider: Weak::clone(provider), make })
         })
@@ -426,10 +426,10 @@ impl CustomGeometryProvider {
 }
 
 impl CustomVectorProvider {
-    /// The provider of the tiles of a source of `options`, whose host
-    /// functions run on `pool`.
-    pub(crate) fn of_source(options: &CustomVectorSourceOptions, pool: &Pool) -> Arc<Self> {
-        CustomProvider::new(pool, options.world.clone(), |provider| {
+    /// The provider of the tiles of a source of `options` in the grid of the
+    /// world square of `world`, whose host functions run on `pool`.
+    pub(crate) fn of_source(options: &CustomVectorSourceOptions, world: &WorldMapping, pool: &Pool) -> Arc<Self> {
+        CustomProvider::new(pool, world.clone(), |provider| {
             let make: MakeData<CustomVectorTileData, CustomVectorTileData> = Arc::new(|data, _| data);
             host_functions(&options.tile_functions, Responder { provider: Weak::clone(provider), make })
         })

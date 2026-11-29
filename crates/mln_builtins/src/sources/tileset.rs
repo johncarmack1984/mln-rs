@@ -23,7 +23,7 @@ use mln_engine::storage::response::{Caching, Reason};
 use mln_engine::storage::{Data, FileSource, LoadingMethod, Request, Resource, Response, StoragePolicy};
 use mln_engine::tile::cut::{Ancestor, Cut, CutData};
 use mln_engine::tile::{OverscaledTileID, TileData};
-use mln_style::crs::TileMatrixSet;
+use mln_style::crs::{TileMatrixSet, WorldMapping};
 use mln_style::error::Error;
 use mln_style::hash::{HashMap, hash_bytes};
 use mln_style::layer::SourceKind;
@@ -94,7 +94,12 @@ macro_rules! tileset_source_type {
                 load(source)
             }
 
-            fn describe(options: &TilesetSourceOptions, data: Option<Data>, respond: Respond<Described<Tileset>>) {
+            fn describe(
+                options: &TilesetSourceOptions,
+                _world: &WorldMapping,
+                data: Option<Data>,
+                respond: Respond<Described<Tileset>>,
+            ) {
                 describe::<$kind>(options, data, respond);
             }
 
@@ -270,8 +275,8 @@ struct Tilesets {
     params: NetworkParams,
     /// The map's pixel ratio, which raster tiles' resources ask for.
     pixel_ratio: f32,
-    /// The tile matrix set of the map's world, whose units the tiles'
-    /// `{bbox}` is in.
+    /// The tile matrix set of the map's world as of the last update, whose
+    /// units the tiles' `{bbox}` is in.
     tile_matrix_set: TileMatrixSet,
 }
 
@@ -444,7 +449,7 @@ impl Tilesets {
         let tileset = self.tileset.as_ref().filter(|tileset| !tileset.tiles.is_empty())?;
         // A tile's `{bbox}` is its box in the grid of the map's world, so the
         // tiles of URLs that hold one load again when the grid changes.
-        let tile_matrix_set = update.map().tile_matrix_set;
+        let tile_matrix_set = update.map().world.tile_matrix_set();
         if self.tile_matrix_set != tile_matrix_set {
             if tileset.tiles.iter().any(|url| url.contains("{bbox}")) {
                 update.clear_tiles();

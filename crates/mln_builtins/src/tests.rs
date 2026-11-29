@@ -20,8 +20,9 @@ use crate::sources::geojson::{GeoJSONData, create_geojson_data, geojson_data, se
 use crate::sources::{GeoJsonSource, VectorSource};
 use crate::{register_builtins, registry};
 
-/// What the source type `T` describes `data` as, for a source of `options`:
-/// a fetched resource, or `None` for what it makes of the options alone.
+/// What the source type `T` describes `data` as, for a source of `options`
+/// on a Mercator map: a fetched resource, or `None` for what it makes of the
+/// options alone.
 fn describe<T: SourceType>(
     options: &mln_engine::source::OptionsOf<T>,
     data: Option<&[u8]>,
@@ -29,6 +30,7 @@ fn describe<T: SourceType>(
     let (sender, receiver) = std::sync::mpsc::channel();
     T::describe(
         options,
+        &mln_style::crs::WorldMapping::default(),
         data.map(|data| Arc::new(data.to_vec())),
         Box::new(move |described| {
             let _ = sender.send(described);

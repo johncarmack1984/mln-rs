@@ -442,18 +442,7 @@ impl Style {
                     self.terrain = terrain.map(Arc::new);
                 }
             }
-            Edit::SetProjection(projection) => {
-                self.projection = Arc::new(projection);
-                let world = self.world();
-                let moved: Vec<Source> =
-                    self.sources.iter().filter_map(|source| source.in_projection(&world)).collect();
-                if !moved.is_empty() {
-                    let sources = Arc::make_mut(&mut self.sources);
-                    for source in moved {
-                        sources.set(source);
-                    }
-                }
-            }
+            Edit::SetProjection(projection) => self.projection = Arc::new(projection),
             Edit::SetMember { name, value } => {
                 let value = self
                     .registry
@@ -491,7 +480,6 @@ impl Style {
                 if self.sources.get(source.id()).is_some() {
                     return Err(Error::already_exists(format!("source \"{}\" already exists", source.id())));
                 }
-                let source = source.in_projection(&self.world()).unwrap_or(source);
                 for layer in self.layers.iter().filter(|layer| layer.get_source_id() == source.id()) {
                     check_source_feeds(&source, layer)?;
                 }
