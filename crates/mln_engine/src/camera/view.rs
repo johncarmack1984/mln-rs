@@ -55,18 +55,11 @@ pub fn scale_zoom(scale: f64) -> f64 {
 }
 
 /// The map's offset from the world's center that puts `center` at the
-/// center of a view at `scale` in `world`, in pixels: the negated center,
-/// as a flat map's camera keeps it
-/// ([`WorldMapping::project_from_center`]) or, on the `globe`, as the
-/// globe's does ([`WorldMapping::project_from_center_on_globe`]). Both can
-/// be past Mercator's latitude limit, as the globe's center and an
-/// unconstrained one are. `None` where `world` has no place for it.
-pub(crate) fn center_offset(world: &WorldMapping, center: &LatLng, scale: f64, globe: bool) -> Option<(f64, f64)> {
-    let point = if globe {
-        world.project_from_center_on_globe(center, scale)
-    } else {
-        world.project_from_center(center, scale)
-    };
+/// center of a view at `scale` in `world`, in pixels: the negated center, as
+/// [`WorldMapping::project_from_center`] measures it. `None` where `world`
+/// has no place for it.
+pub(crate) fn center_offset(world: &WorldMapping, center: &LatLng, scale: f64) -> Option<(f64, f64)> {
+    let point = world.project_from_center(center, scale);
     (point.x.is_finite() && point.y.is_finite()).then_some((-point.x, -point.y))
 }
 

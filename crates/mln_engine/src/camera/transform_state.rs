@@ -153,7 +153,7 @@ impl TransformState {
         }
 
         let world_point = Point::new(position.x + dx * travel, position.y + dy * travel);
-        let Ok(center) = self.view.world().camera_center_from_world(&world_point) else {
+        let Ok(center) = self.view.world().lat_lng_from_world(&world_point) else {
             return;
         };
         let zoom = f64::min(zoom, self.limits.max_zoom);
@@ -465,8 +465,7 @@ impl TransformState {
         if self.view.is_globe() {
             let max_latitude = VerticalPerspectiveProjection::max_latitude(&self.view, scale_zoom(scale));
             let at_max = LatLng::saturating(max_latitude, 0.0, WrapMode::Unwrapped);
-            let max_y =
-                center_offset(self.view.world(), &at_max, scale, true).map_or(f64::INFINITY, |(_, max_y)| max_y);
+            let max_y = center_offset(self.view.world(), &at_max, scale).map_or(f64::INFINITY, |(_, max_y)| max_y);
             y = mln_style::math::clamp_f64(y, -max_y, max_y);
             return (scale, x, y);
         }
@@ -767,7 +766,7 @@ impl TransformState {
             // `constrain` keeps the center in the world square, or in the
             // bounds there.
             let scale = mln_style::math::clamp_f64(zoom_scale(zoom), self.constrained_min_scale(), self.max_scale());
-            let Some((x, y)) = center_offset(self.view.world(), lat_lng, scale, globe) else {
+            let Some((x, y)) = center_offset(self.view.world(), lat_lng, scale) else {
                 return;
             };
             let (scale, x, y) = self.constrain(scale, x, y);
@@ -814,7 +813,7 @@ impl TransformState {
         };
         let new_scale = mln_style::math::clamp_f64(zoom_scale(zoom), min_scale, self.max_scale());
         // A far unwrapped longitude can overflow the point.
-        let Some((x, y)) = center_offset(self.view.world(), &constrained, new_scale, globe) else {
+        let Some((x, y)) = center_offset(self.view.world(), &constrained, new_scale) else {
             return;
         };
         let (scale, x, y) = self.constrain(new_scale, x, y);

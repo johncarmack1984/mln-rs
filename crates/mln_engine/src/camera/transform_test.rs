@@ -1067,7 +1067,9 @@ fn lat_lng_bounds() {
 
     // Single location.
     transform.set_lat_lng_bounds(LatLngBounds::singleton(san_francisco)).unwrap();
-    assert_eq!(transform.view().center(WrapMode::Wrapped), san_francisco);
+    let center = transform.view().center(WrapMode::Wrapped);
+    assert_ulps_eq!(center.latitude(), san_francisco.latitude());
+    assert_ulps_eq!(center.longitude(), san_francisco.longitude());
 
     //    -1   |   0   |  +1
     // ┌───┬───┰───┬───┰───┬───┐
@@ -4162,8 +4164,8 @@ fn padding_interpolated_to_nan_keeps_the_insets() {
     assert_eq!(transform.state().view().padding(), infinite);
 }
 
-// Port-only: a screen coordinate without a LatLng is the C++ LatLng
-// constructor's std::domain_error, returned instead of thrown.
+// Port-only: a screen coordinate without a LatLng fails: its place in the
+// world square is NaN, which has no location.
 #[test]
 fn nan_screen_coordinates_are_errors() {
     let mut transform = new_transform();
@@ -4171,7 +4173,7 @@ fn nan_screen_coordinates_are_errors() {
     let nan = sc(f64::NAN, 500.0);
     let error = transform.screen_coordinate_to_lat_lng(&nan, WrapMode::Wrapped).unwrap_err();
     assert_eq!(error.kind, mln_style::error::ErrorKind::InvalidArgument);
-    assert!(error.message.ends_with("must not be NaN"), "{error}");
+    assert!(error.message.ends_with("NaN, NaN"), "{error}");
     let center = transform.view().center(WrapMode::Wrapped);
     assert!(transform.move_by(&nan, &AnimationOptions::default()).is_err());
     assert_eq!(transform.view().center(WrapMode::Wrapped), center);
