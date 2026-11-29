@@ -406,12 +406,14 @@ impl View {
     }
 
     /// How many meters a pixel spans at `lat_lng`, at the zoom, whatever the
-    /// pitch and bearing: Web Mercator's scale at its latitude, also on the
-    /// globe, or in a registered projection the ground distance from
-    /// `lat_lng` to the place 100 pixels from it along the projection's x
-    /// axis, over 100, as GL JS's
+    /// pitch: Web Mercator's scale at its latitude, the same in every
+    /// direction, also on the globe; in a registered projection, the ground
+    /// distance from `lat_lng` to the place 100 pixels from it along the
+    /// screen's x axis, over 100, as GL JS's
     /// [geolocate control](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/ui/control/geolocate_control.ts#L585-L596)
-    /// measures it. NaN where the projection has no place there.
+    /// measures it, but in pixels of the flat map at the zoom, so that the
+    /// pitch's perspective doesn't change it. NaN where the projection has no
+    /// place there.
     #[must_use]
     pub fn meters_per_pixel_at(&self, lat_lng: &LatLng) -> f64 {
         self.meters_per_pixel_at_lng_lat([lat_lng.longitude(), lat_lng.latitude()])
@@ -426,11 +428,23 @@ impl View {
         }
         let mut place = [[0.0; 2]];
         world.world_from_lng_lats(&[lng_lat], &mut place);
-        let [x, y] = place[0];
+        let at = Point::new(place[0][0], place[0][1]);
+        let [dx, dy] = self.screen_x_axis_at(&at);
         let span = SCALE_SPAN_PX / Projection::world_size(self.params.scale);
         let mut end = [[0.0; 2]];
-        world.lng_lats_from_world(&[[x + span, y]], &mut end);
+        world.lng_lats_from_world(&[[at.x + dx * span, at.y + dy * span]], &mut end);
         ground_distance(lng_lat, end[0]) / SCALE_SPAN_PX
+    }
+
+    /// The direction in the world square of the screen's x axis at the place
+    /// `at` on the flat map, a unit vector: the world square's x axis where
+    /// the screen has no direction there, as while the size is empty.
+    fn screen_x_axis_at(&self, at: &Point<f64>) -> [f64; 2] {
+        let screen = self.world_to_screen_coordinate(at);
+        let next = self.screen_coordinate_to_world_at(&ScreenCoordinate::new(screen.x + 1.0, screen.y), 0.0);
+        let (dx, dy) = (next.x - at.x, next.y - at.y);
+        let length = dx.hypot(dy);
+        if length > 0.0 && length.is_finite() { [dx / length, dy / length] } else { [1.0, 0.0] }
     }
 
     /// The center's altitude in pixels at the zoom.
