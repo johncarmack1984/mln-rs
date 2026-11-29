@@ -621,9 +621,11 @@ typedef struct mln_free_camera_options {
   /**
    * The camera's position in Web Mercator units, where the world is 1 wide,
    * (0, 0) is its northwest corner, and (1, 1) is its southeast corner. `z` is
-   * the altitude in the same units. A map in a registered projection places
-   * the camera by the location and the altitude that the position stands
-   * for.
+   * the altitude in the same units.
+   *
+   * The position keeps these units when the map's style projection is a
+   * registered one, such as `identity`: the map puts the camera over the same
+   * latitude and longitude, and at the same altitude, as on a Mercator map.
    */
   mln_vec3 position
     MLN_BINDING("mask=fields;bit=MLN_FREE_CAMERA_OPTION_POSITION");
@@ -1156,9 +1158,13 @@ typedef enum mln_clip_depth_range : uint32_t {
  * y runs from 0 at the north edge of the Mercator world, about 85.05° north, to
  * 1 at its south edge. z is the altitude in meters above sea level, at the
  * scale of the heights of the map's 3D layers, and the map draws its ground at
- * 0. On a map in a registered projection, x and y are that projection's
- * instead: they run from 0 to 1 across the square that tile 0/0/0 covers,
- * which has no copies beside it.
+ * 0.
+ *
+ * When the frame drew the map in a registered projection, such as `identity`,
+ * x and y are that projection's instead, and the world has no copies: (0, 0)
+ * is the top-left corner of the projection's tile 0/0/0, and (1, 1) its
+ * bottom-right corner. For `identity`, the tile spans -90° to 90° of longitude
+ * and of latitude.
  *
  * `matrix` takes a world point to the clip coordinates where the frame drew
  * it, with the camera's padding, roll, field of view, and center altitude, and
