@@ -111,10 +111,10 @@ declare -A allowed=(
     [terrain/fog-sky-blend-globe]=0.0012
     #
     # The built-in identity projection's tile draws in place, and the fill
-    # outlines along its coasts are 2 px wide, as in MapLibre Native, where GL
-    # JS draws them 1 px wide: on Mesa 26.0.8, 143 of 262144 with Vulkan and
-    # 74 with WebGPU, which draws 1 px outlines on a CPU rasterizer, on
-    # lavapipe, and 73 with OpenGL on llvmpipe.
+    # outlines along its coasts are 2 px wide in mln-rs, where GL JS draws
+    # them 1 px wide: on Mesa 26.0.8, 143 of 262144 with Vulkan and 74 with
+    # WebGPU, which draws 1 px outlines on a CPU rasterizer, on lavapipe, and
+    # 73 with OpenGL on llvmpipe.
     [projection/identity/tiles]=0.0006
 )
 

@@ -324,8 +324,7 @@ fn set_projection(host: &Host, type_: &str) {
 
 /// A tile's `{bbox}` is its box in the grid of the map's projection, and a
 /// source whose URLs hold one asks for its tiles again when the map changes
-/// to a projection of another grid, and back (MapLibre Native's
-/// `Map.TilesLoadAgainWhenTheProjectionChanges`).
+/// to a projection of another grid, and back.
 #[test]
 fn a_tiles_bbox_is_in_the_grid_of_the_maps_projection() {
     let style = r#"{"version":8,"sources":{

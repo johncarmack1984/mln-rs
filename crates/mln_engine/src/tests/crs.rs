@@ -1,5 +1,5 @@
 //! Coordinate reference systems for the tests of registered projections,
-//! MapLibre Native's (`test/include/mln/test/crs.hpp`) and GL JS's
+//! some of them GL JS's
 //! ([`src/util/test/util.ts`](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/util/test/util.ts#L483-L583)).
 
 use std::f64::consts::PI;

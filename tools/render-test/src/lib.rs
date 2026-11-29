@@ -30,8 +30,7 @@ pub use render_test::run_render_tests;
 
 /// The registrations that the render tests' maps use: the built-ins, and
 /// EPSG:27700, the British National Grid, which the
-/// `projection/national-grid` tests draw in, as MapLibre Native's runner
-/// registers it.
+/// `projection/national-grid` tests draw in.
 #[must_use]
 pub fn registry() -> Arc<Registry> {
     let mut builder = RegistryBuilder::new();

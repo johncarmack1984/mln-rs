@@ -380,9 +380,7 @@ fn a_center_beyond_the_pole_stays_inside_the_max_bounds_of_a_polar_cap() {
 /// over 100, in pixels of the flat map, whatever the pitch. The numbers are
 /// GL JS's for its
 /// [test polar stereographic projection](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/util/test/util.ts#L565-L583)
-/// at bearing 0 (MapLibre Native's
-/// `Map.MetersPerPixelInARegisteredProjection`). Mercator keeps its scale at
-/// the latitude.
+/// at bearing 0. Mercator keeps its scale at the latitude.
 #[test]
 fn meters_per_pixel_are_the_projections() {
     let run_loop = Queue::<()>::new();

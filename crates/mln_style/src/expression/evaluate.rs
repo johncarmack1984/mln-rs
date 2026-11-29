@@ -166,7 +166,7 @@ impl<'a> EvaluationContext<'a> {
 
     /// The mapping of the world square that the canonical tile divides,
     /// where it is a registered projection's; `None` in Web Mercator's,
-    /// where `within` and `distance` keep MapLibre Native's formulas.
+    /// where `within` and `distance` keep their own Mercator formulas.
     pub(crate) fn registered_world(&self) -> Option<&'a WorldMapping> {
         self.world.filter(|world| **world != WorldMapping::default())
     }

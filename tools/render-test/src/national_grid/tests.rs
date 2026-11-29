@@ -1,6 +1,5 @@
 //! The worked examples of Ordnance Survey's "A Guide to Coordinate Systems in
-//! Great Britain", V3.6 (2020), and the registered projection's round trips:
-//! MapLibre Native's `test/util/national_grid.test.cpp`.
+//! Great Britain", V3.6 (2020), and the registered projection's round trips.
 
 use approx::assert_abs_diff_eq;
 use mln_engine::geo::constants::EARTH_RADIUS_M;

@@ -220,7 +220,7 @@ fn tile_polygons(
 /// else those of the world square of `world`, a registered projection's,
 /// where a GeoJSON source of a map drawn in it places them
 /// ([`features_to_world`]).
-fn get_polygons(
+fn tile_polygons_in_world(
     polygon_geo_set: &Geometry<f64>,
     canonical: &CanonicalTileID,
     world: Option<&WorldMapping>,
@@ -337,7 +337,7 @@ fn feature_within_polygons(
     polygon_geo_set: &Geometry<f64>,
 ) -> bool {
     let mut poly_bbox = DEFAULT_WITHIN_BBOX;
-    let polygons = get_polygons(polygon_geo_set, canonical, world, &mut poly_bbox);
+    let polygons = tile_polygons_in_world(polygon_geo_set, canonical, world, &mut poly_bbox);
     let wraps = world.is_none_or(WorldMapping::wraps);
     // An empty multi-polygon contains nothing.
     if polygons.is_empty() {

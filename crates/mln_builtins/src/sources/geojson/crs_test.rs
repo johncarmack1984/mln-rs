@@ -1,5 +1,5 @@
-//! GeoJSON sources on maps drawn in a registered projection: the CRS cases
-//! of MapLibre Native's test/style/source.test.cpp, and those of GL JS's
+//! GeoJSON sources on maps drawn in a registered projection, with the cases
+//! of GL JS's
 //! "[loadData in a registered projection](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/source/geojson_worker_source.test.ts#L720-L826)"
 //! (`geojson_worker_source.test.ts`).
 
