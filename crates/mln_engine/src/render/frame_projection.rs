@@ -60,7 +60,6 @@ pub(crate) fn compute(
 #[cfg(test)]
 mod tests {
     use approx::assert_abs_diff_eq;
-    use mln_style::crs::WorldMapping;
     use mln_style::geo::LatLng;
     use mln_style::size::Size;
     use mln_style::types::ProjectionDefinition;
@@ -88,9 +87,9 @@ mod tests {
             extent: LogicalExtent::new(SIZE, 1.0),
             projection_mode: ProjectionMode::default(),
             viewport: Viewport::default(),
-            projection: ProjectionDefinition::default(),
+            projection: ProjectionDefinition::default().into(),
         };
-        TransformParameters::new(&view.to_view(&WorldMapping::default()).unwrap())
+        TransformParameters::new(&view.to_view().unwrap())
     }
 
     /// `point`, of x and y in Web Mercator's 0 to 1 and z in meters, through
@@ -178,9 +177,9 @@ mod tests {
             extent: LogicalExtent::new(SIZE, 1.0),
             projection_mode: ProjectionMode::default(),
             viewport: Viewport::default(),
-            projection: ProjectionDefinition::default(),
+            projection: ProjectionDefinition::default().into(),
         };
-        let transform = TransformParameters::new(&view.to_view(&WorldMapping::default()).unwrap());
+        let transform = TransformParameters::new(&view.to_view().unwrap());
         let projection = compute(&transform, 1.0, ClipDepthRange::ZeroToOne, false);
         assert_eq!(transform.view.far_z(), projection.far_distance);
         // The ground north of the center: what is drawn below the horizon

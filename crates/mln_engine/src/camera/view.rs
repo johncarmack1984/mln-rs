@@ -16,7 +16,7 @@ use mln_style::types::ProjectionDefinition;
 use crate::camera::camera::FreeCameraOptions;
 use crate::camera::camera_pose::CameraPose;
 use crate::camera::constants::{DEFAULT_FOV, MAX_ZOOM, MIN_ZOOM};
-use crate::camera::map_view::{Camera, LogicalExtent, MapView, Viewport};
+use crate::camera::map_view::{Camera, LogicalExtent, MapView, ViewProjection, Viewport};
 use crate::camera::mode::ConstrainMode;
 use crate::camera::projection::{ProjectionData, mercator_tile_matrix};
 use crate::camera::projection_mode::{AxonometricMode, ProjectionMode};
@@ -558,7 +558,11 @@ impl View {
                 globe_free_bearing: self.params.globe_free_bearing,
                 frustum_offset: self.params.frustum_offset,
             },
-            projection: self.params.projection_definition,
+            projection: if self.params.world == WorldMapping::default() {
+                ViewProjection::BuiltIn(self.params.projection_definition)
+            } else {
+                ViewProjection::Registered(self.params.world.clone())
+            },
         }
     }
 

@@ -7,7 +7,7 @@ use mln_style::error::ErrorKind;
 use mln_style::geo::{LatLng, LatLngBounds, WrapMode};
 use mln_style::size::Size;
 
-use crate::camera::{BoundOptions, CameraFitOptions, CameraOptions, ConstrainMode, MapProjection};
+use crate::camera::{BoundOptions, CameraFitOptions, CameraOptions, ConstrainMode, MapProjection, ViewProjection};
 use crate::exec::queue::Queue;
 use crate::geo::ScreenCoordinate;
 use crate::geo::projection::Projection;
@@ -44,15 +44,15 @@ fn ll(lat: f64, lng: f64) -> LatLng {
 }
 
 #[test]
-fn a_projection_from_a_view_converts_in_the_maps_registered_projection() {
+fn a_projection_from_a_view_converts_in_its_registered_projection() {
     let run_loop = Queue::<()>::new();
     let mut map = map(512, vec![crs::north_polar_stereographic("test:polar")], &run_loop);
     map.load_style_json(&style("test:polar", [45.0, 70.0], 3.0));
     map.jump_to(&CameraOptions { bearing: Some(20.0), pitch: Some(30.0), ..CameraOptions::default() });
 
     let view = map.snapshot().view;
-    let world = map.transform_state().view().world().clone();
-    let projection = MapProjection::from_view(&view, &world).unwrap();
+    assert_eq!(ViewProjection::Registered(map.transform_state().view().world().clone()), view.projection);
+    let projection = MapProjection::from_view(&view).unwrap();
     let from_map = MapProjection::new(&map);
     for lat_lng in [ll(70.0, 45.0), ll(75.0, 10.0), ll(66.0, 80.0)] {
         let expected = from_map.pixel_for_lat_lng(&lat_lng);
@@ -63,7 +63,7 @@ fn a_projection_from_a_view_converts_in_the_maps_registered_projection() {
         assert_abs_diff_eq!(lat_lng.latitude(), back.latitude(), epsilon = 1e-9);
         assert_abs_diff_eq!(lat_lng.longitude(), back.longitude(), epsilon = 1e-9);
     }
-    assert_eq!(map.snapshot().view, view.to_view(&world).unwrap().map_view(view.extent.scale_factor));
+    assert_eq!(map.snapshot().view, view.to_view().unwrap().map_view(view.extent.scale_factor));
 }
 
 #[test]
@@ -74,7 +74,7 @@ fn a_view_of_the_identity_places_its_center_in_the_identity_square() {
 
     // Tile 1/1/0 of the identity spans lng 0..90 and lat 0..90, and fills
     // the view; Mercator would put 45° N well above the view's middle.
-    let projection = MapProjection::from_view(&map.snapshot().view, map.transform_state().view().world()).unwrap();
+    let projection = MapProjection::from_view(&map.snapshot().view).unwrap();
     let middle = projection.pixel_for_lat_lng(&ll(45.0, 45.0));
     assert_abs_diff_eq!(256.0, middle.x, epsilon = 1e-9);
     assert_abs_diff_eq!(256.0, middle.y, epsilon = 1e-9);
@@ -96,8 +96,9 @@ fn a_view_whose_center_the_projection_has_no_place_for_is_refused() {
     let map = map(256, Vec::new(), &run_loop);
     let mut view = map.snapshot().view;
     view.camera.center = ll(-10.0, 0.0);
+    view.projection = ViewProjection::Registered(crs::mapping(northern));
 
-    let error = MapProjection::from_view(&view, &crs::mapping(northern)).err().map(|error| error.kind);
+    let error = MapProjection::from_view(&view).err().map(|error| error.kind);
     assert_eq!(Some(ErrorKind::InvalidArgument), error);
 }
 

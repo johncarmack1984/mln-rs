@@ -8,7 +8,7 @@ use crate::camera::{BoundOptions, FreeCameraOptions, MapView};
 use crate::tile_store::TileLodMode;
 
 /// A map's state at one moment.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MapSnapshot {
     /// Grows with each change to the map's state. Two snapshots with the same
     /// generation show the same state.

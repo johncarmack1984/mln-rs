@@ -76,9 +76,9 @@ fn view(pitch: f64, center_altitude: f64, lowest: f64) -> View {
         extent: LogicalExtent::new(Size::new(512, 512), 1.0),
         projection_mode: ProjectionMode::default(),
         viewport: crate::camera::Viewport::default(),
-        projection: ProjectionDefinition::default(),
+        projection: ProjectionDefinition::default().into(),
     }
-    .to_state(&WorldMapping::default())
+    .to_state()
     .unwrap();
     state.set_terrain_min_elevation(Some(lowest));
     state.view().clone()
@@ -237,9 +237,9 @@ fn height_zero_matches_the_flat_conversions_bit_for_bit() {
             extent: LogicalExtent::new(Size::new(301, 200), 1.0),
             projection_mode: ProjectionMode::default(),
             viewport: crate::camera::Viewport::default(),
-            projection: ProjectionDefinition::default(),
+            projection: ProjectionDefinition::default().into(),
         }
-        .to_view(&WorldMapping::default())
+        .to_view()
         .unwrap()
     });
     for view in &views {
@@ -301,9 +301,9 @@ fn globe_view(pitch: f64, center_altitude: f64, lowest: f64) -> View {
         extent: LogicalExtent::new(Size::new(512, 512), 1.0),
         projection_mode: ProjectionMode::default(),
         viewport: crate::camera::Viewport::default(),
-        projection: ProjectionDefinition::new(mln_style::types::ProjectionType::VerticalPerspective),
+        projection: ProjectionDefinition::new(mln_style::types::ProjectionType::VerticalPerspective).into(),
     }
-    .to_state(&WorldMapping::default())
+    .to_state()
     .unwrap();
     state.set_terrain_min_elevation(Some(lowest));
     assert!(state.view().is_globe());
@@ -386,9 +386,9 @@ fn polar_view(pitch: f64, bearing: f64, center_altitude: f64) -> View {
         extent: LogicalExtent::new(Size::new(512, 512), 1.0),
         projection_mode: ProjectionMode::default(),
         viewport: crate::camera::Viewport::default(),
-        projection: ProjectionDefinition::new(mln_style::types::ProjectionType::VerticalPerspective),
+        projection: ProjectionDefinition::new(mln_style::types::ProjectionType::VerticalPerspective).into(),
     }
-    .to_state(&WorldMapping::default())
+    .to_state()
     .unwrap();
     state.set_terrain_min_elevation(Some(0.0));
     assert!(state.view().is_globe());

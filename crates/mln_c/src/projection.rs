@@ -4,7 +4,9 @@
 use std::sync::Arc;
 
 use ::mln_engine::camera::MapProjection;
-use mln_engine::camera::{AxonometricMode, Camera, ConstrainMode, LogicalExtent, MapView, ProjectionMode, Viewport};
+use mln_engine::camera::{
+    AxonometricMode, Camera, ConstrainMode, LogicalExtent, MapView, ProjectionMode, ViewProjection, Viewport,
+};
 use mln_engine::geo::NorthOrientation;
 use mln_engine::geo::projection::{ProjectedMeters, Projection};
 use mln_style::geo::WrapMode;
@@ -57,8 +59,9 @@ fn constrain_mode(value: u32) -> Result<ConstrainMode, Error> {
     })
 }
 
-/// The view that a caller's `mln_map_view` describes. [`MapView::to_state`]
-/// checks the ranges that only a whole view decides.
+/// The view that a caller's `mln_map_view` describes, in the built-in
+/// projection that it records. [`MapView::to_state`] checks the ranges that
+/// only a whole view decides.
 fn map_view(view: &mln_map_view) -> Result<MapView, Error> {
     let camera: &mln_camera = &view.camera;
     let viewport = &view.viewport;
@@ -89,7 +92,17 @@ fn map_view(view: &mln_map_view) -> Result<MapView, Error> {
             center_clamped_to_ground: viewport.center_clamped_to_ground,
             globe_free_bearing: viewport.globe_free_bearing,
         },
-        projection: projection_definition(&view.projection)?,
+        projection: ViewProjection::BuiltIn(projection_definition(&view.projection)?),
+    })
+}
+
+/// `view`, a caller's, in the registered projection that `map` draws in,
+/// if it draws in one: a C view records only a built-in projection. Fails
+/// as `mln_map_snapshot()` does.
+fn in_map_projection(view: MapView, map: &mln_runtime::Map) -> Result<MapView, Error> {
+    Ok(match map.snapshot()?.view.projection {
+        registered @ ViewProjection::Registered(_) => MapView { projection: registered, ..view },
+        ViewProjection::BuiltIn(_) => view,
     })
 }
 
@@ -121,10 +134,15 @@ fn projection_definition(definition: &mln_projection_definition) -> Result<Proje
     ))
 }
 
-/// The `mln_map_view` of a map's view.
+/// The `mln_map_view` of a map's view. A registered projection draws flat,
+/// which the C view records as Mercator.
 pub(crate) fn from_map_view(view: &MapView) -> mln_map_view {
     let viewport = &view.viewport;
     let mode = &view.projection_mode;
+    let projection = match &view.projection {
+        ViewProjection::BuiltIn(definition) => *definition,
+        ViewProjection::Registered(_) => ProjectionDefinition::default(),
+    };
     mln_map_view {
         size: size_of::<mln_map_view>() as u32,
         camera: camera::from_camera(view.camera),
@@ -156,9 +174,9 @@ pub(crate) fn from_map_view(view: &MapView) -> mln_map_view {
             globe_free_bearing: viewport.globe_free_bearing,
         },
         projection: mln_projection_definition {
-            from: from_projection_type(view.projection.from),
-            to: from_projection_type(view.projection.to),
-            transition: view.projection.transition,
+            from: from_projection_type(projection.from),
+            to: from_projection_type(projection.to),
+            transition: projection.transition,
         },
     }
 }
@@ -184,7 +202,9 @@ pub(crate) unsafe extern "C" fn mln_map_projection_create(
         };
         // SAFETY: the caller's contract.
         let out_projection = unsafe { handles::out_handle(out_projection, "out_projection") }?;
-        let projection = crate::map::resolve(map)?.map.projection(view.as_ref())?;
+        let map = crate::map::resolve(map)?;
+        let view = view.map(|view| in_map_projection(view, &map.map)).transpose()?;
+        let projection = map.map.projection(view.as_ref())?;
         *out_projection = PROJECTIONS.insert(Arc::new(Mutex::new(projection)))?;
         Ok(())
     })

@@ -6,7 +6,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use approx::assert_abs_diff_eq;
-use mln_style::crs::WorldMapping;
 use mln_style::error::ErrorKind;
 use mln_style::geo::{LatLng, LatLngBounds, WrapMode};
 use mln_style::size::Size;
@@ -16,7 +15,8 @@ use mln_style::types::{ProjectionDefinition, ProjectionType};
 use crate::UpdateReader;
 use crate::camera::{
     AnimationOptions, BoundOptions, CameraDelta, CameraOptions, CameraUpdate, CameraUpdateMode, ConstrainMode,
-    FreeCameraOptions, GesturePhase, MapProjection, MapView, NorthOrientation, ProjectionMode, Viewport,
+    FreeCameraOptions, GesturePhase, MapProjection, MapView, NorthOrientation, ProjectionMode, ViewProjection,
+    Viewport,
 };
 use crate::exec::queue::Queue;
 use crate::geo::{EdgeInsets, ScreenCoordinate};
@@ -312,7 +312,7 @@ fn projection_from_a_view_matches_the_map() {
 
     let view = map.snapshot().view;
     assert!(view.camera.center.longitude() > 180.0);
-    let projection = MapProjection::from_view(&view, &WorldMapping::default()).unwrap();
+    let projection = MapProjection::from_view(&view).unwrap();
     for lat_lng in [ll(5.0, 185.0), ll(-10.0, 178.0), ll(12.0, -170.0)] {
         let expected = map.pixel_for_lat_lng(&lat_lng);
         let actual = projection.pixel_for_lat_lng(&lat_lng);
@@ -320,7 +320,7 @@ fn projection_from_a_view_matches_the_map() {
         assert_abs_diff_eq!(actual.y, expected.y, epsilon = 1e-6);
     }
 
-    let round_trip = view.to_view(&WorldMapping::default()).unwrap().map_view(view.extent.scale_factor);
+    let round_trip = view.to_view().unwrap().map_view(view.extent.scale_factor);
     assert_eq!(round_trip.extent, view.extent);
     assert_eq!(round_trip.viewport, view.viewport);
     assert_eq!(round_trip.projection_mode, view.projection_mode);
@@ -340,7 +340,7 @@ fn projection_from_a_view_rejects_views_no_map_shows() {
     let run_loop = Queue::<()>::new();
     let map = map(MapOptions { size: Size::new(256, 256), ..Default::default() }, &run_loop);
     let view = map.snapshot().view;
-    assert!(MapProjection::from_view(&view, &WorldMapping::default()).is_ok());
+    assert!(MapProjection::from_view(&view).is_ok());
 
     let invalid: [fn(&mut MapView); 9] = [
         |view| view.camera.zoom = f64::NAN,
@@ -354,9 +354,9 @@ fn projection_from_a_view_rejects_views_no_map_shows() {
         |view| view.projection_mode.x_skew = Some(f64::NAN),
     ];
     for (index, change) in invalid.iter().enumerate() {
-        let mut changed = view;
+        let mut changed = view.clone();
         change(&mut changed);
-        let error = MapProjection::from_view(&changed, &WorldMapping::default()).err();
+        let error = MapProjection::from_view(&changed).err();
         assert_eq!(error.map(|error| error.kind), Some(ErrorKind::InvalidArgument), "view {index}");
     }
 }
@@ -382,10 +382,11 @@ fn projection_from_a_globe_view_matches_the_map() {
     assert!(snapshot.globe_rendering);
     assert!(snapshot.view.viewport.globe_free_bearing);
     let view = snapshot.view;
-    assert_eq!(view.projection, ProjectionDefinition::new(ProjectionType::VerticalPerspective));
+    let vertical_perspective = ProjectionDefinition::new(ProjectionType::VerticalPerspective);
+    assert_eq!(view.projection, ViewProjection::BuiltIn(vertical_perspective));
     assert!(view.camera.zoom < 0.0 && view.camera.center.latitude() > 85.0, "{:?}", view.camera);
 
-    let projection = MapProjection::from_view(&view, &WorldMapping::default()).unwrap();
+    let projection = MapProjection::from_view(&view).unwrap();
     assert_eq!(projection.camera(), view.camera);
     let far_side = ll(-60.0, -140.0);
     assert!(map.is_location_occluded(&far_side));
@@ -398,17 +399,14 @@ fn projection_from_a_globe_view_matches_the_map() {
     }
 
     // A view can name `globe`, which draws as the map would at its zoom.
-    let named = MapView { projection: ProjectionDefinition::new(ProjectionType::Globe), ..view };
+    let named = MapView { projection: ProjectionDefinition::new(ProjectionType::Globe).into(), ..view.clone() };
     assert_eq!(
-        MapProjection::from_view(&named, &WorldMapping::default()).unwrap().pixel_for_lat_lng(&far_side),
+        MapProjection::from_view(&named).unwrap().pixel_for_lat_lng(&far_side),
         projection.pixel_for_lat_lng(&far_side)
     );
-    let flat = MapView { projection: ProjectionDefinition::default(), ..view };
-    assert!(MapProjection::from_view(&flat, &WorldMapping::default()).is_err(), "Mercator has no zoom below 0");
-    let mut nan = view;
-    nan.projection.transition = f64::NAN;
-    assert_eq!(
-        MapProjection::from_view(&nan, &WorldMapping::default()).err().map(|error| error.kind),
-        Some(ErrorKind::InvalidArgument)
-    );
+    let flat = MapView { projection: ProjectionDefinition::default().into(), ..view.clone() };
+    assert!(MapProjection::from_view(&flat).is_err(), "Mercator has no zoom below 0");
+    let transition = ProjectionDefinition { transition: f64::NAN, ..vertical_perspective };
+    let nan = MapView { projection: transition.into(), ..view };
+    assert_eq!(MapProjection::from_view(&nan).err().map(|error| error.kind), Some(ErrorKind::InvalidArgument));
 }
