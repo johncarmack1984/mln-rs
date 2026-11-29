@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use approx::assert_abs_diff_eq;
 use geo_types::{Geometry, Point};
 use geojson::GeoJson;
 use mln_engine::source::SourceType;
@@ -132,7 +133,8 @@ fn cluster_at_45() -> (Arc<dyn GeoJSONData>, u32) {
 fn assert_at_45(features: &[Feature<f64>]) {
     for feature in features {
         let Some(Geometry::Point(point)) = feature.geometry else { panic!("not a point: {feature:?}") };
-        assert!((point.x() - 45.0).abs() < 1e-9 && (point.y() - 45.0).abs() < 1e-9, "{point:?}");
+        assert_abs_diff_eq!(point.x(), 45.0, epsilon = 1e-9);
+        assert_abs_diff_eq!(point.y(), 45.0, epsilon = 1e-9);
     }
 }
 

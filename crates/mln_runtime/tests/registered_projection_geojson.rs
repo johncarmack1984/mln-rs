@@ -8,6 +8,7 @@
 
 use std::sync::Arc;
 
+use approx::assert_abs_diff_eq;
 use mln_engine::camera::CameraOptions;
 use mln_engine::geo::ScreenCoordinate;
 use mln_engine::storage::Response;
@@ -84,8 +85,8 @@ fn points_drawn(map: &StillMap) -> usize {
     let features = map.query(view, RenderedQueryOptions::default());
     for feature in &features {
         let Some(geo_types::Geometry::Point(point)) = feature.geometry else { panic!("a point: {feature:?}") };
-        assert!((point.x() - place().longitude()).abs() <= tile_unit_in_degrees, "{}: {point:?}", feature.source);
-        assert!((point.y() - place().latitude()).abs() <= tile_unit_in_degrees, "{}: {point:?}", feature.source);
+        assert_abs_diff_eq!(point.x(), place().longitude(), epsilon = tile_unit_in_degrees);
+        assert_abs_diff_eq!(point.y(), place().latitude(), epsilon = tile_unit_in_degrees);
     }
     features.len()
 }

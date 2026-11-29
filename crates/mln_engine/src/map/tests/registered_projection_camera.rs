@@ -1,6 +1,7 @@
 //! A map in a registered projection, as its views, conversions and camera
 //! helpers see it.
 
+use approx::{assert_abs_diff_eq, assert_relative_eq};
 use mln_style::crs::WorldMapping;
 use mln_style::error::ErrorKind;
 use mln_style::geo::{LatLng, LatLngBounds, WrapMode};
@@ -42,11 +43,6 @@ fn ll(lat: f64, lng: f64) -> LatLng {
     LatLng::new(lat, lng).unwrap()
 }
 
-#[track_caller]
-fn assert_near(expected: f64, actual: f64, tolerance: f64) {
-    assert!((expected - actual).abs() <= tolerance, "{actual} is not within {tolerance} of {expected}");
-}
-
 #[test]
 fn a_projection_from_a_view_converts_in_the_maps_registered_projection() {
     let run_loop = Queue::<()>::new();
@@ -61,10 +57,11 @@ fn a_projection_from_a_view_converts_in_the_maps_registered_projection() {
     for lat_lng in [ll(70.0, 45.0), ll(75.0, 10.0), ll(66.0, 80.0)] {
         let expected = from_map.pixel_for_lat_lng(&lat_lng);
         let actual = projection.pixel_for_lat_lng(&lat_lng);
-        assert!((actual.x - expected.x).abs() < 1e-6 && (actual.y - expected.y).abs() < 1e-6, "{lat_lng:?}");
+        assert_abs_diff_eq!(actual.x, expected.x, epsilon = 1e-6);
+        assert_abs_diff_eq!(actual.y, expected.y, epsilon = 1e-6);
         let back = projection.lat_lng_for_pixel(&actual, WrapMode::Unwrapped).unwrap();
-        assert_near(lat_lng.latitude(), back.latitude(), 1e-9);
-        assert_near(lat_lng.longitude(), back.longitude(), 1e-9);
+        assert_abs_diff_eq!(lat_lng.latitude(), back.latitude(), epsilon = 1e-9);
+        assert_abs_diff_eq!(lat_lng.longitude(), back.longitude(), epsilon = 1e-9);
     }
     assert_eq!(map.snapshot().view, view.to_view(&world).unwrap().map_view(view.extent.scale_factor));
 }
@@ -79,11 +76,11 @@ fn a_view_of_the_identity_places_its_center_in_the_identity_square() {
     // the view; Mercator would put 45° N well above the view's middle.
     let projection = MapProjection::from_view(&map.snapshot().view, map.transform_state().view().world()).unwrap();
     let middle = projection.pixel_for_lat_lng(&ll(45.0, 45.0));
-    assert_near(256.0, middle.x, 1e-9);
-    assert_near(256.0, middle.y, 1e-9);
+    assert_abs_diff_eq!(256.0, middle.x, epsilon = 1e-9);
+    assert_abs_diff_eq!(256.0, middle.y, epsilon = 1e-9);
     let top_left = projection.lat_lng_for_pixel(&ScreenCoordinate::new(0.0, 0.0), WrapMode::Unwrapped).unwrap();
-    assert_near(90.0, top_left.latitude(), 1e-6);
-    assert_near(0.0, top_left.longitude(), 1e-6);
+    assert_abs_diff_eq!(90.0, top_left.latitude(), epsilon = 1e-6);
+    assert_abs_diff_eq!(0.0, top_left.longitude(), epsilon = 1e-6);
 }
 
 #[test]
@@ -151,7 +148,7 @@ fn a_queried_feature_has_the_location_the_identity_gives_its_tile_coordinates() 
             .unwrap();
     let Some(geo_types::Geometry::Point(mercator)) = mercator.geometry else { panic!("a point: {mercator:?}") };
     assert_eq!(-90.0, mercator.x());
-    assert_near(0.0, mercator.y(), 1e-12);
+    assert_abs_diff_eq!(0.0, mercator.y(), epsilon = 1e-12);
 
     // A square with a square hole, its rings in order, each corner where the
     // identity puts it: a tile's 8192 units are 45 degrees at zoom 2.
@@ -188,7 +185,7 @@ fn the_camera_for_a_polar_cap_centers_on_the_pole() {
 
     let cap = LatLngBounds::hull(ll(60.0, -180.0), ll(90.0, 180.0));
     let camera = map.camera_for_lat_lng_bounds(&cap, &CameraFitOptions::default()).unwrap();
-    assert_near(90.0, camera.center.unwrap().latitude(), 1e-6);
+    assert_abs_diff_eq!(90.0, camera.center.unwrap().latitude(), epsilon = 1e-6);
 
     // The fitted camera shows the whole cap: its edge at 60° N, down the
     // view along the projection's central meridian, is just inside the
@@ -234,7 +231,7 @@ fn a_box_is_fitted_by_its_samples_in_one_batch() {
     // of 60 N is a disc around the pole.
     let cap = LatLngBounds::hull(ll(60.0, -180.0), ll(90.0, 180.0));
     let camera = map.camera_for_lat_lng_bounds(&cap, &CameraFitOptions::default()).unwrap();
-    assert_near(90.0, camera.center.unwrap().latitude(), 1e-6);
+    assert_abs_diff_eq!(90.0, camera.center.unwrap().latitude(), epsilon = 1e-6);
     let calls = calls.lock();
     assert!(calls.contains(&(17 * 17 + 4 * 16)), "{calls:?}");
     assert!(calls.len() < 17 * 17, "{calls:?}");
@@ -258,9 +255,9 @@ fn the_camera_for_a_polar_cap_fits_it_at_any_bearing() {
         map.camera_for_lat_lng_bounds(&cap, &options).unwrap()
     };
     let (north_up, turned) = (at(0.0), at(45.0));
-    assert_near(north_up.zoom.unwrap(), turned.zoom.unwrap(), 1e-9);
-    assert_near(45.0, turned.bearing.unwrap(), 1e-9);
-    assert_near(90.0, turned.center.unwrap().latitude(), 1e-6);
+    assert_abs_diff_eq!(north_up.zoom.unwrap(), turned.zoom.unwrap(), epsilon = 1e-9);
+    assert_abs_diff_eq!(45.0, turned.bearing.unwrap(), epsilon = 1e-9);
+    assert_abs_diff_eq!(90.0, turned.center.unwrap().latitude(), epsilon = 1e-6);
 }
 
 /// A box of the identity is the rectangle of its corners: lng 0..90 and lat
@@ -273,9 +270,9 @@ fn the_camera_for_a_box_of_the_identity_fills_the_view_with_it() {
 
     let quarter = LatLngBounds::hull(ll(0.0, 0.0), ll(90.0, 90.0));
     let camera = map.camera_for_lat_lng_bounds(&quarter, &CameraFitOptions::default()).unwrap();
-    assert_near(45.0, camera.center.unwrap().latitude(), 1e-9);
-    assert_near(45.0, camera.center.unwrap().longitude(), 1e-9);
-    assert_near(1.0, camera.zoom.unwrap(), 1e-6);
+    assert_abs_diff_eq!(45.0, camera.center.unwrap().latitude(), epsilon = 1e-9);
+    assert_abs_diff_eq!(45.0, camera.center.unwrap().longitude(), epsilon = 1e-9);
+    assert_abs_diff_eq!(1.0, camera.zoom.unwrap(), epsilon = 1e-6);
 }
 
 /// The view's corners in a registered projection: north is up at the
@@ -322,8 +319,8 @@ fn max_bounds_inside_the_identity_keep_the_center_or_with_screen_the_view() {
 
         map.jump_to(&CameraOptions { center: Some(ll(80.0, 80.0)), ..CameraOptions::default() });
         let center = map.transform_state().view().center(WrapMode::Unwrapped);
-        assert_near(corner, center.latitude(), 1e-6);
-        assert_near(corner, center.longitude(), 1e-6);
+        assert_abs_diff_eq!(corner, center.latitude(), epsilon = 1e-6);
+        assert_abs_diff_eq!(corner, center.longitude(), epsilon = 1e-6);
     }
 }
 
@@ -340,8 +337,8 @@ fn a_center_beyond_the_pole_stays_inside_the_max_bounds_of_a_polar_cap() {
 
     map.jump_to(&CameraOptions { center: Some(ll(70.0, 45.0)), ..CameraOptions::default() });
     let center = map.transform_state().view().center(WrapMode::Unwrapped);
-    assert_near(70.0, center.latitude(), 1e-6);
-    assert_near(45.0, center.longitude(), 1e-6);
+    assert_abs_diff_eq!(70.0, center.latitude(), epsilon = 1e-6);
+    assert_abs_diff_eq!(45.0, center.longitude(), epsilon = 1e-6);
 }
 
 /// Meters per pixel as GL JS's
@@ -369,7 +366,7 @@ fn meters_per_pixel_are_the_projections() {
     }
 
     let gl_js = |expected: f64, actual: f64| {
-        assert!(((actual - expected) / expected).abs() < 1e-9, "{actual} is not GL JS's {expected}");
+        assert_relative_eq!(actual, expected, max_relative = 1e-9);
     };
     let mut map = map(512, vec![crs::polar_stereographic("test:polar")], &run_loop);
     map.load_style_json(&style("test:polar", [-45.0, 70.0], 4.0));
@@ -408,12 +405,12 @@ fn meters_per_pixel_follow_the_screens_x_axis() {
     let mut map = map(512, Vec::new(), &run_loop);
     map.load_style_json(&style("identity", [10.0, 20.0], 2.0));
     let location = ll(20.0, 10.0);
-    assert_near(9_182.565_332_549_524, MapProjection::new(&map).meters_per_pixel_at(&location), 1e-6);
+    assert_abs_diff_eq!(9_182.565_332_549_524, MapProjection::new(&map).meters_per_pixel_at(&location), epsilon = 1e-6);
 
     map.jump_to(&CameraOptions { bearing: Some(90.0), ..CameraOptions::default() });
     let degrees = 100.0 * 180.0 / 2048.0;
     let along_the_meridian = 6_371_008.8 * f64::to_radians(degrees) / 100.0;
-    assert_near(along_the_meridian, MapProjection::new(&map).meters_per_pixel_at(&location), 1e-6);
+    assert_abs_diff_eq!(along_the_meridian, MapProjection::new(&map).meters_per_pixel_at(&location), epsilon = 1e-6);
 }
 
 /// GL JS's
@@ -435,8 +432,8 @@ fn a_registered_projection_set_from_rust_draws_the_map_in_it() {
     let view = map.transform_state().view();
     assert_eq!("test:polar", view.world().name());
     assert_eq!(Some("test:polar"), map.style().get_projection().registered_name());
-    assert_near(70.0, view.center(WrapMode::Unwrapped).latitude(), 1e-9);
-    assert_near(45.0, view.center(WrapMode::Unwrapped).longitude(), 1e-9);
+    assert_abs_diff_eq!(70.0, view.center(WrapMode::Unwrapped).latitude(), epsilon = 1e-9);
+    assert_abs_diff_eq!(45.0, view.center(WrapMode::Unwrapped).longitude(), epsilon = 1e-9);
 }
 
 /// Over terrain in a registered projection, the ground a screen point shows
@@ -463,9 +460,9 @@ fn ground_hits_are_located_through_the_registered_projection() {
         assert_eq!(expected, hit.location(view.world(), WrapMode::Unwrapped));
 
         let drawn = view.drawn_height_at(&location, &ground).unwrap();
-        assert_near(hit.height, drawn, 1e-3);
+        assert_abs_diff_eq!(hit.height, drawn, epsilon = 1e-3);
         let back = view.lat_lng_to_screen_coordinate_on(&location, &ground);
-        assert_near(x, back.x, 1e-4);
-        assert_near(y, back.y, 1e-4);
+        assert_abs_diff_eq!(x, back.x, epsilon = 1e-4);
+        assert_abs_diff_eq!(y, back.y, epsilon = 1e-4);
     }
 }

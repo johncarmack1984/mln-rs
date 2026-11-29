@@ -552,6 +552,7 @@ impl RenderHillshadeLayer {
 mod tests {
     use std::sync::Arc;
 
+    use approx::assert_abs_diff_eq;
     use mln_style::crs::Crs;
 
     use super::*;
@@ -566,10 +567,10 @@ mod tests {
         // Mercator's world is the equator's length, 40,075,016.69 m, whose
         // log2 GL JS rounds to 25.2562.
         let mercator = log2_world_width(&WorldMapping::default());
-        assert!((mercator - 25.2562).abs() < 2e-6, "{mercator}");
+        assert_abs_diff_eq!(mercator, 25.2562, epsilon = 2e-6);
         // The identity's world is 180 units wide, its units taken as meters.
         let identity = WorldMapping::new(Arc::new(Crs::identity()));
         let identity_width = log2_world_width(&identity);
-        assert!((identity_width - 7.491_853).abs() < 1e-6, "{identity_width}");
+        assert_abs_diff_eq!(identity_width, 7.491_853, epsilon = 1e-6);
     }
 }

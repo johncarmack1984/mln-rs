@@ -42,6 +42,7 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+approx.workspace = true
 mln_wire.workspace = true
 tempfile.workspace = true
 

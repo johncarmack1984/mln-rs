@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use approx::assert_abs_diff_eq;
 use mln_style::geo::{LatLng, WrapMode};
 use mln_style::size::Size;
 
@@ -36,11 +37,6 @@ fn ll(lat: f64, lng: f64) -> LatLng {
     LatLng::new(lat, lng).unwrap()
 }
 
-#[track_caller]
-fn assert_near(expected: f64, actual: f64, tolerance: f64) {
-    assert!((expected - actual).abs() <= tolerance, "{actual} is not within {tolerance} of {expected}");
-}
-
 #[test]
 fn a_style_draws_in_the_registered_projection_it_names() {
     let run_loop = Queue::<()>::new();
@@ -53,11 +49,11 @@ fn a_style_draws_in_the_registered_projection_it_names() {
     // Tile 1/1/0 of the identity spans lng 0..90 and lat 0..90, and fills the
     // view.
     let top_left = map.lat_lng_for_pixel(&ScreenCoordinate::new(0.0, 0.0), WrapMode::Unwrapped).unwrap();
-    assert_near(90.0, top_left.latitude(), 1e-6);
-    assert_near(0.0, top_left.longitude(), 1e-6);
+    assert_abs_diff_eq!(90.0, top_left.latitude(), epsilon = 1e-6);
+    assert_abs_diff_eq!(0.0, top_left.longitude(), epsilon = 1e-6);
     let bottom_right = map.pixel_for_lat_lng(&ll(0.0, 90.0));
-    assert_near(512.0, bottom_right.x, 1e-5);
-    assert_near(512.0, bottom_right.y, 1e-5);
+    assert_abs_diff_eq!(512.0, bottom_right.x, epsilon = 1e-5);
+    assert_abs_diff_eq!(512.0, bottom_right.y, epsilon = 1e-5);
 }
 
 // gtest: TransformInARegisteredProjection.FallsBackToMercatorForAnUnknownName
@@ -70,7 +66,7 @@ fn an_unregistered_projection_draws_mercator_with_a_warning() {
 
     let view = map.transform_state().view();
     assert!(view.world().wraps());
-    assert_near(60.0, view.center(WrapMode::Unwrapped).latitude(), 1e-9);
+    assert_abs_diff_eq!(60.0, view.center(WrapMode::Unwrapped).latitude(), epsilon = 1e-9);
     assert_eq!(
         1,
         log.count(
@@ -92,8 +88,8 @@ fn the_map_finds_a_projection_in_its_own_registry_and_leaves_it_with_the_style()
 
     let view = map.transform_state().view();
     assert_eq!("test:polar", view.world().name());
-    assert_near(70.0, view.center(WrapMode::Unwrapped).latitude(), 1e-9);
-    assert_near(45.0, view.center(WrapMode::Unwrapped).longitude(), 1e-9);
+    assert_abs_diff_eq!(70.0, view.center(WrapMode::Unwrapped).latitude(), epsilon = 1e-9);
+    assert_abs_diff_eq!(45.0, view.center(WrapMode::Unwrapped).longitude(), epsilon = 1e-9);
 
     // The projection keeps its mapping while the style keeps naming it, and
     // a style that drops it draws Mercator, with the center where it was.
@@ -103,6 +99,6 @@ fn the_map_finds_a_projection_in_its_own_registry_and_leaves_it_with_the_style()
     map.edit_style(|style| style.set_root_property_json("projection", r#"{"type":"mercator"}"#)).unwrap();
     let view = map.transform_state().view();
     assert!(view.world().wraps());
-    assert_near(70.0, view.center(WrapMode::Unwrapped).latitude(), 1e-9);
-    assert_near(45.0, view.center(WrapMode::Unwrapped).longitude(), 1e-9);
+    assert_abs_diff_eq!(70.0, view.center(WrapMode::Unwrapped).latitude(), epsilon = 1e-9);
+    assert_abs_diff_eq!(45.0, view.center(WrapMode::Unwrapped).longitude(), epsilon = 1e-9);
 }

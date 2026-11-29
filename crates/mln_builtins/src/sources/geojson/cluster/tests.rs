@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use approx::assert_abs_diff_eq;
 use geo_types::{Geometry, Point};
 use mln_style::crs::{Crs, CrsConverter, TileMatrixSet, WorldMapping};
 use mln_style::feature::{Feature, Identifier, PropertyMap, Value};
@@ -295,5 +296,6 @@ fn unit_square_clusters_come_back_in_the_square() {
     assert_eq!(children.len(), 2);
     let inner = children.iter().find(|c| is_cluster(&c.properties)).unwrap();
     let Some(Geometry::Point(position)) = inner.geometry else { panic!("{inner:?}") };
-    assert!((position.x() - 0.50005).abs() < 1e-12 && position.y() == 0.5, "{position:?}");
+    assert_abs_diff_eq!(position.x(), 0.50005, epsilon = 1e-12);
+    assert_eq!(position.y(), 0.5);
 }
