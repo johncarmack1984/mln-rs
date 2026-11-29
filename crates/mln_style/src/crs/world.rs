@@ -114,19 +114,24 @@ impl WorldMapping {
     /// square, into `world`, which is as long: NaN where the projection has
     /// none. Mercator puts a latitude past its limit on the square's edge, as
     /// [`project`](Self::project) does and
-    /// [`project_from_center`](Self::project_from_center) doesn't.
+    /// [`project_from_center`](Self::project_from_center) and
+    /// [`places_from_lng_lats`](Self::places_from_lng_lats) don't.
     pub fn world_from_lng_lats(&self, lng_lats: &[[f64; 2]], world: &mut [[f64; 2]]) {
         match &self.0 {
-            Plane::Mercator => {
-                for (point, &[longitude, latitude]) in world.iter_mut().zip(lng_lats) {
-                    *point = if is_answer(&[longitude, latitude]) {
-                        mercator_point([longitude, mercator_latitude(latitude)])
-                    } else {
-                        NO_ANSWER
-                    };
-                }
-            }
+            Plane::Mercator => mercator_places(lng_lats, world, mercator_latitude),
             Plane::Crs(mapping) => mapping.world_from_lng_lats(lng_lats, world),
+        }
+    }
+
+    /// Each lng/lat in degrees of `lng_lats` to its place on the plane of the
+    /// world square, into `places`, which is as long, as
+    /// [`world_from_lng_lats`](Self::world_from_lng_lats) does, but on
+    /// Mercator past its latitude limit too, outside the square, where the
+    /// buffers of its edge tiles reach.
+    pub fn places_from_lng_lats(&self, lng_lats: &[[f64; 2]], places: &mut [[f64; 2]]) {
+        match &self.0 {
+            Plane::Mercator => mercator_places(lng_lats, places, |latitude| latitude),
+            Plane::Crs(mapping) => mapping.world_from_lng_lats(lng_lats, places),
         }
     }
 
@@ -376,6 +381,14 @@ fn mercator_north(latitude: f64) -> f64 {
 /// a world 2π wide: the inverse of [`mercator_north`].
 fn mercator_latitude_at(north: f64) -> f64 {
     rad2deg(north.sinh().atan())
+}
+
+/// Web Mercator's places of `lng_lats`, in degrees, into `places`, each
+/// latitude through `latitude` first: NaN where a lng/lat isn't finite.
+fn mercator_places(lng_lats: &[[f64; 2]], places: &mut [[f64; 2]], latitude: impl Fn(f64) -> f64) {
+    for (place, &[lng, lat]) in places.iter_mut().zip(lng_lats) {
+        *place = if is_answer(&[lng, lat]) { mercator_point([lng, latitude(lat)]) } else { NO_ANSWER };
+    }
 }
 
 /// Web Mercator's place in the world square of a lng/lat in degrees.

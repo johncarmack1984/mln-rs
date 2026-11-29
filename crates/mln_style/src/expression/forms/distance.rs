@@ -13,7 +13,7 @@ use crate::conversion::{Convertible, Error};
 use crate::crs::WorldMapping;
 use crate::expression::parse::{ParseResult, ParsingContext};
 use crate::expression::{EvalResult, EvaluationContext, EvaluationError, Expr, Node};
-use crate::feature::{GeometryTileFeature, Value as FeatureValue, convert_geometry, convert_geometry_in_world};
+use crate::feature::{GeometryTileFeature, Value as FeatureValue, convert_geometry};
 use crate::geometry::{FeatureType, to_feature_type};
 use crate::log_target;
 use crate::tile_id::CanonicalTileID;
@@ -902,22 +902,19 @@ fn polygon_to_geometry_distance(polygon: &Polygon<f64>, geo_set: &Geometry<f64>)
 }
 
 /// The distance from the feature, in `canonical` of the world square of
-/// `world` (Web Mercator's where `None`), to `geo_set`; None when either
+/// `world`, to `geo_set`; None when either
 /// geometry is invalid. Fails for a feature geometry that can't be decoded,
 /// and with the error of `convert_geometry` for a point feature without
 /// rings.
 fn calculate_distance(
     feature: &dyn GeometryTileFeature,
     canonical: &CanonicalTileID,
-    world: Option<&WorldMapping>,
+    world: &WorldMapping,
     geo_set: &Geometry<f64>,
 ) -> Result<Option<f64>, EvaluationError> {
     let geometries = feature.geometries().map_err(|e| EvaluationError::new(e.to_string()))?;
-    let geometry = match world {
-        Some(world) => convert_geometry_in_world(feature.feature_type(), &geometries, canonical, world),
-        None => convert_geometry(feature.feature_type(), &geometries, canonical),
-    }
-    .map_err(|e| EvaluationError::new(e.to_string()))?;
+    let geometry = convert_geometry(feature.feature_type(), &geometries, canonical, world)
+        .map_err(|e| EvaluationError::new(e.to_string()))?;
     Ok(match &Geometry::from_geo(&geometry) {
         Geometry::Point(point) => points_to_geometry_distance(&vec![*point], geo_set),
         Geometry::MultiPoint(points) => points_to_geometry_distance(points, geo_set),
@@ -1066,7 +1063,7 @@ impl Distance {
         };
         let geometry_type = feature.feature_type();
         if matches!(geometry_type, FeatureType::Point | FeatureType::LineString | FeatureType::Polygon)
-            && let Some(distance) = calculate_distance(feature, canonical, params.registered_world(), &self.geometries)?
+            && let Some(distance) = calculate_distance(feature, canonical, params.world(), &self.geometries)?
         {
             debug_assert!(distance >= 0.0);
             return Ok(distance);

@@ -4,7 +4,7 @@
 use std::fmt;
 
 use crate::collections::VecSet;
-use crate::crs::WorldMapping;
+use crate::crs::{MERCATOR, WorldMapping};
 use crate::expression::Expr;
 use crate::expression::forms::image::UnavailableImages;
 use crate::expression::type_::Type;
@@ -164,11 +164,10 @@ impl<'a> EvaluationContext<'a> {
         self
     }
 
-    /// The mapping of the world square that the canonical tile divides,
-    /// where it is a registered projection's; `None` in Web Mercator's,
-    /// where `within` and `distance` keep their own Mercator formulas.
-    pub(crate) fn registered_world(&self) -> Option<&'a WorldMapping> {
-        self.world.filter(|world| **world != WorldMapping::default())
+    /// The mapping of the world square that the canonical tile divides:
+    /// Web Mercator's where the context names none.
+    pub(crate) fn world(&self) -> &'a WorldMapping {
+        self.world.unwrap_or(&MERCATOR)
     }
 
     #[cfg(test)]
