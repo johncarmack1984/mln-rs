@@ -194,6 +194,49 @@ impl WorldMapping {
         Ok(if wrap_mode == WrapMode::Wrapped { self.wrap(lat_lng) } else { lat_lng })
     }
 
+    /// The place of `lat_lng` in a world `scale` times the tile size wide,
+    /// measured from the world square's center, with y down: on Mercator
+    /// also past its latitude limit, where the globe's center goes and where
+    /// `constrain` keeps a Mercator map's center from. A camera keeps its
+    /// center as such an offset: measured from the center, a location near
+    /// it keeps the precision that the offset of the square's corner would
+    /// round away. NaN where the projection has no place for it.
+    #[must_use]
+    pub fn project_from_center(&self, lat_lng: &LatLng, scale: f64) -> Point<f64> {
+        let world_size = scale * TILE_SIZE_D;
+        if let Plane::Mercator = self.0 {
+            return Point::new(
+                lat_lng.longitude() * (world_size / DEGREES_MAX),
+                -mercator_stretch(lat_lng.latitude()) * (world_size / (PI * 2.0)),
+            );
+        }
+        let place = self.world_from_lat_lng(lat_lng);
+        Point::new((place.x - 0.5) * world_size, (place.y - 0.5) * world_size)
+    }
+
+    /// The location of a place in a world `scale` times the tile size wide,
+    /// measured from the world square's center, as
+    /// [`project_from_center`](Self::project_from_center) measures it, in
+    /// the world copy that `wrap_mode` asks for where the world wraps. A
+    /// place of a registered projection without a location of its own takes
+    /// the one that [`lng_lats_from_world`](Self::lng_lats_from_world) falls
+    /// back on, and a coordinate that is NaN where there is none is
+    /// [`LatLng::saturating`]'s.
+    #[must_use]
+    pub fn unproject_from_center(&self, point: &Point<f64>, scale: f64, wrap_mode: WrapMode) -> LatLng {
+        let world_size = scale * TILE_SIZE_D;
+        if let Plane::Mercator = self.0 {
+            return LatLng::saturating(
+                mercator_stretch_latitude(-point.y / (world_size / (PI * 2.0))),
+                point.x / (world_size / DEGREES_MAX),
+                wrap_mode,
+            );
+        }
+        let mut lng_lat = [[0.0; 2]];
+        self.lng_lats_from_world(&[[0.5 + point.x / world_size, 0.5 + point.y / world_size]], &mut lng_lat);
+        LatLng::saturating(lng_lat[0][1], lng_lat[0][0], WrapMode::Unwrapped)
+    }
+
     /// Whether a place in the world square has a location of its own,
     /// rather than the nearest one that
     /// [`lng_lats_from_world`](Self::lng_lats_from_world) falls back on:
@@ -286,15 +329,32 @@ fn mercator_meters_per_world_unit(latitude: f64) -> f64 {
     deg2rad(mercator_latitude(latitude)).cos() * (PI * 2.0) * EARTH_RADIUS_M
 }
 
+/// How far north of the equator Web Mercator puts `latitude`, in degrees,
+/// where the world is 2π wide: ln(tan(π/4 + φ/2)), the map's one copy of
+/// its formula. Past the latitude limit, where only the globe's center and
+/// an unconstrained one go, it is asinh(tan φ), the same value, which is
+/// finite at the south pole, where tan(π/4 + φ/2) is 0, and puts both poles
+/// as far from the equator.
+fn mercator_stretch(latitude: f64) -> f64 {
+    if latitude.abs() <= LATITUDE_MAX {
+        (PI / 4.0 + latitude * PI / DEGREES_MAX).tan().ln()
+    } else {
+        deg2rad(latitude).tan().asinh()
+    }
+}
+
+/// The latitude in degrees that Web Mercator puts `stretch` north of the
+/// equator, where the world is 2π wide: the inverse of [`mercator_stretch`].
+fn mercator_stretch_latitude(stretch: f64) -> f64 {
+    rad2deg(2.0 * stretch.exp().atan() - 0.5 * PI)
+}
+
 /// Web Mercator's point of a lng/lat in degrees in a world `world_size`
-/// wide, whose top-left corner is the origin: the map's one copy of its
-/// formula, which the engine's `Projection` projects through too.
+/// wide, whose top-left corner is the origin, which the engine's
+/// `Projection` projects through too.
 fn mercator_point([longitude, latitude]: [f64; 2], world_size: f64) -> [f64; 2] {
     let k = world_size / DEGREES_MAX;
-    [
-        (LONGITUDE_MAX + longitude) * k,
-        (LONGITUDE_MAX - rad2deg((PI / 4.0 + latitude * PI / DEGREES_MAX).tan().ln())) * k,
-    ]
+    [(LONGITUDE_MAX + longitude) * k, (LONGITUDE_MAX - rad2deg(mercator_stretch(latitude))) * k]
 }
 
 /// The lng/lat in degrees of a point in Web Mercator's world `world_size`
@@ -302,5 +362,5 @@ fn mercator_point([longitude, latitude]: [f64; 2], world_size: f64) -> [f64; 2] 
 /// is.
 fn mercator_lng_lat([x, y]: [f64; 2], world_size: f64) -> [f64; 2] {
     let (x, y) = (x * DEGREES_MAX / world_size, y * DEGREES_MAX / world_size);
-    [x - LONGITUDE_MAX, deg2rad(LONGITUDE_MAX - y).exp().atan() * DEGREES_MAX / PI - 90.0]
+    [x - LONGITUDE_MAX, mercator_stretch_latitude(deg2rad(LONGITUDE_MAX - y))]
 }

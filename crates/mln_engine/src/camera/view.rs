@@ -23,7 +23,6 @@ use crate::camera::projection_mode::{AxonometricMode, ProjectionMode};
 use crate::camera::tile_coordinate::TileCoordinate;
 use crate::camera::vertical_perspective_projection::VerticalPerspectiveProjection;
 pub use crate::geo::NorthOrientation;
-use crate::geo::constants::M2PI;
 use crate::geo::projection::Projection;
 use crate::geo::{EdgeInsets, ScreenCoordinate};
 use crate::tile::UnwrappedTileID;
@@ -56,34 +55,13 @@ pub fn scale_zoom(scale: f64) -> f64 {
 }
 
 /// The map's offset from the world's center that puts `center` at the
-/// center of a view at `scale`, in pixels: the negated center. The globe's
-/// center can be on a pole, which Mercator's stops short of.
-pub(crate) fn map_offset(center: &LatLng, scale: f64, globe: bool) -> (f64, f64) {
-    let world_size = Projection::world_size(scale);
-    let latitude = mln_style::math::deg2rad(center.latitude());
-    let m = 1.0 - 1e-15;
-    let f = mln_style::math::clamp_f64(latitude.sin(), -m, m);
-    let x = -center.longitude() * (world_size / 360.0);
-    let cc = world_size / M2PI;
-    let y = if globe { cc * latitude.tan().asinh() } else { 0.5 * cc * ((1.0 + f) / (1.0 - f)).ln() };
-    (x, y)
-}
-
-/// The map's offset from the world's center that puts `center` at the
-/// center of a view at `scale` in `world`, in pixels: the negated center.
-/// In a world that wraps, the camera places its center by its own formulas,
-/// `map_offset`'s and [`View::center`]'s, which go on past the world's
-/// latitude limit, as the globe's center and an unconstrained one do.
-/// Elsewhere it is the center's place in the world square; `None` where
-/// `world` has none.
-pub(crate) fn center_offset(world: &WorldMapping, center: &LatLng, scale: f64, globe: bool) -> Option<(f64, f64)> {
-    if world.wraps() {
-        return Some(map_offset(center, scale, globe));
-    }
-    let place = world.world_from_lat_lng(center);
-    let world_size = Projection::world_size(scale);
-    let offset = ((0.5 - place.x) * world_size, (0.5 - place.y) * world_size);
-    (offset.0.is_finite() && offset.1.is_finite()).then_some(offset)
+/// center of a view at `scale` in `world`, in pixels: the negated center
+/// ([`WorldMapping::project_from_center`]), which can be past Mercator's
+/// latitude limit, as the globe's center and an unconstrained one are.
+/// `None` where `world` has no place for it.
+pub(crate) fn center_offset(world: &WorldMapping, center: &LatLng, scale: f64) -> Option<(f64, f64)> {
+    let point = world.project_from_center(center, scale);
+    (point.x.is_finite() && point.y.is_finite()).then_some((-point.x, -point.y))
 }
 
 /// How many pixels apart the places are whose ground distance gives a
@@ -332,20 +310,8 @@ impl View {
     /// the camera is in; a world that doesn't wrap has no copies.
     #[must_use]
     pub fn center(&self, wrap_mode: WrapMode) -> LatLng {
-        let world = &self.params.world;
-        if !world.wraps() {
-            let center = self.center_world();
-            let mut lng_lat = [[0.0; 2]];
-            world.lng_lats_from_world(&[[center.x, center.y]], &mut lng_lat);
-            return LatLng::saturating(lng_lat[0][1], lng_lat[0][0], WrapMode::Unwrapped);
-        }
-        // The inverse of `map_offset`: see `center_offset`.
-        let world_size = Projection::world_size(self.params.scale);
-        LatLng::saturating(
-            mln_style::math::rad2deg(2.0 * (self.params.y / (world_size / M2PI)).exp().atan() - 0.5 * PI),
-            -self.params.x / (world_size / 360.0),
-            wrap_mode,
-        )
+        let offset = Point::new(-self.params.x, -self.params.y);
+        self.params.world.unproject_from_center(&offset, self.params.scale, wrap_mode)
     }
 
     /// The world copy of `location` nearest the center, which bounds can keep

@@ -147,7 +147,7 @@ impl MapView {
         let projection = self.projection.at_zoom(camera.zoom);
         let projection_transition = projection.transition_state();
         let scale = zoom_scale(camera.zoom);
-        let Some((x, y)) = center_offset(world, &camera.center, scale, projection_transition > 0.0) else {
+        let Some((x, y)) = center_offset(world, &camera.center, scale) else {
             return Err(Error::invalid_argument(format!(
                 "the projection \"{}\" has no place for the view's center",
                 world.name()

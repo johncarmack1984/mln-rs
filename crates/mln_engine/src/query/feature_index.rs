@@ -114,13 +114,14 @@ impl QueryRegion<'_> {
             .iter()
             .filter_map(|p| {
                 let up = ScreenCoordinate::new(p.x, height - p.y);
-                let world = if self.view.world().wraps() {
+                let world = if self.view.is_globe() {
+                    // On the globe, the line of sight meets the sphere at a
+                    // location, whose place in Web Mercator's square the
+                    // tiles are in.
                     let location =
                         self.view.screen_coordinate_to_lat_lng_at(&up, elevation, WrapMode::Unwrapped).ok()?;
                     TileCoordinate::from_lat_lng(0.0, &location).p
                 } else {
-                    // A registered projection's tiles are cut in its own world
-                    // square, where the line of sight meets the plane.
                     let world = self.view.screen_coordinate_to_world_at(&up, elevation);
                     if !world.x.is_finite() || !world.y.is_finite() {
                         return None;
