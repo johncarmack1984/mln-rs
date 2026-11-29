@@ -10,7 +10,7 @@ use mln_style::types::ProjectionDefinition;
 use crate::camera::camera::CameraOptions;
 use crate::camera::camera_limits::{CameraLimits, MAX_FIELD_OF_VIEW, MIN_FIELD_OF_VIEW};
 use crate::camera::constants;
-use crate::camera::mode::{ConstrainMode, ViewportMode};
+use crate::camera::mode::ConstrainMode;
 use crate::camera::projection_mode::{AxonometricMode, ProjectionMode};
 use crate::camera::transform_state::TransformState;
 use crate::camera::view::{ViewParams, center_offset, zoom_scale};
@@ -74,7 +74,6 @@ impl LogicalExtent {
 pub struct Viewport {
     pub north_orientation: NorthOrientation,
     pub constrain_mode: ConstrainMode,
-    pub viewport_mode: ViewportMode,
     /// Insets that move the vanishing point off the center of the map.
     pub frustum_offset: EdgeInsets,
     /// Whether the center stands on the terrain, at its height under the
@@ -98,7 +97,6 @@ impl Default for Viewport {
         Viewport {
             north_orientation: NorthOrientation::default(),
             constrain_mode: ConstrainMode::default(),
-            viewport_mode: ViewportMode::default(),
             frustum_offset: EdgeInsets::default(),
             center_clamped_to_ground: true,
             globe_free_bearing: false,
@@ -159,7 +157,6 @@ impl MapView {
             size: self.extent.size,
             frustum_offset: viewport.frustum_offset,
             north_orientation: viewport.north_orientation,
-            viewport_mode: viewport.viewport_mode,
             constrain_mode: viewport.constrain_mode,
             center_clamped_to_ground: viewport.center_clamped_to_ground,
             globe_free_bearing: viewport.globe_free_bearing,

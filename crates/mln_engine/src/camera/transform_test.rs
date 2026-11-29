@@ -33,7 +33,7 @@ use crate::map::events::CameraChangeMode;
 use crate::tile::UnwrappedTileID;
 
 fn new_transform() -> Transform {
-    Transform::new(ConstrainMode::HeightOnly, ViewportMode::Default)
+    Transform::new(ConstrainMode::HeightOnly)
 }
 
 fn ll(lat: f64, lon: f64) -> LatLng {
@@ -489,7 +489,7 @@ fn lat_lng_near_center() {
 // gtest: Transform.ConstrainHeightOnly
 #[test]
 fn constrain_height_only() {
-    let mut transform = Transform::new(ConstrainMode::HeightOnly, ViewportMode::Default);
+    let mut transform = Transform::new(ConstrainMode::HeightOnly);
     transform.resize(Size::new(2, 2)).unwrap();
 
     transform.jump_to(&CameraOptions {
@@ -508,7 +508,7 @@ fn constrain_height_only() {
 // gtest: Transform.ConstrainWidthAndHeight
 #[test]
 fn constrain_width_and_height() {
-    let mut transform = Transform::new(ConstrainMode::WidthAndHeight, ViewportMode::Default);
+    let mut transform = Transform::new(ConstrainMode::WidthAndHeight);
     transform.resize(Size::new(2, 2)).unwrap();
 
     transform.jump_to(&CameraOptions {
@@ -6017,7 +6017,7 @@ fn mercator_answers() -> Vec<(String, f64)> {
     let mut answers = Vec::new();
     for (name, size, center_ll, zoom, bearing, pitch, padding) in cameras {
         let mut add = |label: &str, value: f64| answers.push((format!("{name} {label}"), value));
-        let mut transform = Transform::new(ConstrainMode::HeightOnly, ViewportMode::Default);
+        let mut transform = Transform::new(ConstrainMode::HeightOnly);
         transform.resize(size).unwrap();
         let options = CameraOptions {
             center: Some(center_ll),

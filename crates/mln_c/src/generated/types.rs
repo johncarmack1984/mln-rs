@@ -1082,17 +1082,11 @@ pub const MLN_CONSTRAIN_MODE_WIDTH_AND_HEIGHT: mln_constrain_mode = 2;
 pub const MLN_CONSTRAIN_MODE_SCREEN: mln_constrain_mode = 3;
 /// How the map keeps the camera within the world or within its bounds.
 pub type mln_constrain_mode = u32;
-pub const MLN_VIEWPORT_MODE_DEFAULT: mln_viewport_mode = 0;
-/// Renders the image upside down.
-pub const MLN_VIEWPORT_MODE_FLIPPED_Y: mln_viewport_mode = 1;
-/// The vertical direction of the image that the map renders.
-pub type mln_viewport_mode = u32;
 pub const MLN_MAP_VIEWPORT_OPTION_NORTH_ORIENTATION: mln_map_viewport_option_field = 1;
 pub const MLN_MAP_VIEWPORT_OPTION_CONSTRAIN_MODE: mln_map_viewport_option_field = 2;
-pub const MLN_MAP_VIEWPORT_OPTION_VIEWPORT_MODE: mln_map_viewport_option_field = 4;
-pub const MLN_MAP_VIEWPORT_OPTION_FRUSTUM_OFFSET: mln_map_viewport_option_field = 8;
-pub const MLN_MAP_VIEWPORT_OPTION_CENTER_CLAMPED_TO_GROUND: mln_map_viewport_option_field = 16;
-pub const MLN_MAP_VIEWPORT_OPTION_GLOBE_FREE_BEARING: mln_map_viewport_option_field = 32;
+pub const MLN_MAP_VIEWPORT_OPTION_FRUSTUM_OFFSET: mln_map_viewport_option_field = 4;
+pub const MLN_MAP_VIEWPORT_OPTION_CENTER_CLAMPED_TO_GROUND: mln_map_viewport_option_field = 8;
+pub const MLN_MAP_VIEWPORT_OPTION_GLOBE_FREE_BEARING: mln_map_viewport_option_field = 16;
 /// The fields that mln_map_viewport_options sets.
 pub type mln_map_viewport_option_field = u32;
 /// A set of mln_map_viewport_option_field bits.
@@ -1463,9 +1457,11 @@ pub struct mln_free_camera_options {
     pub fields: mln_free_camera_option_fields,
     /** The camera's position in Web Mercator units, where the world is 1 wide,
  (0, 0) is its northwest corner, and (1, 1) is its southeast corner. `z` is
- the altitude in the same units. A map in a registered projection places
- the camera by the location and the altitude that the position stands
- for.*/
+ the altitude in the same units.
+
+ The position keeps these units when the map's style projection is a
+ registered one, such as `identity`: the map puts the camera over the same
+ latitude and longitude, and at the same altitude, as on a Mercator map.*/
     pub position: mln_vec3,
     /** The camera's rotation from looking straight down with north at the top of
  the screen.*/
@@ -1685,7 +1681,6 @@ pub struct mln_map_viewport_options {
     pub fields: mln_map_viewport_option_fields,
     pub north_orientation: mln_north_orientation,
     pub constrain_mode: mln_constrain_mode,
-    pub viewport_mode: mln_viewport_mode,
     pub frustum_offset: mln_edge_insets,
     /** Whether the camera's center stands on the terrain, in place of the center
  altitude it's given, the style's included. On by default.*/
@@ -1703,7 +1698,6 @@ pub struct mln_map_viewport_options {
 pub struct mln_map_viewport {
     pub north_orientation: mln_north_orientation,
     pub constrain_mode: mln_constrain_mode,
-    pub viewport_mode: mln_viewport_mode,
     pub frustum_offset: mln_edge_insets,
     pub center_clamped_to_ground: bool,
     pub globe_free_bearing: bool,
@@ -1776,9 +1770,13 @@ pub type mln_clip_depth_range = u32;
  y runs from 0 at the north edge of the Mercator world, about 85.05° north, to
  1 at its south edge. z is the altitude in meters above sea level, at the
  scale of the heights of the map's 3D layers, and the map draws its ground at
- 0. On a map in a registered projection, x and y are that projection's
- instead: they run from 0 to 1 across the square that tile 0/0/0 covers,
- which has no copies beside it.
+ 0.
+
+ When the frame drew the map in a registered projection, such as `identity`,
+ x and y are that projection's instead, and the world has no copies: (0, 0)
+ is the top-left corner of the projection's tile 0/0/0, and (1, 1) its
+ bottom-right corner. For `identity`, the tile spans -90° to 90° of longitude
+ and of latitude.
 
  `matrix` takes a world point to the clip coordinates where the frame drew
  it, with the camera's padding, roll, field of view, and center altitude, and

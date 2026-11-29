@@ -23,8 +23,6 @@ mod events;
 mod exported;
 mod failures;
 mod feature_state;
-// Maps drawn in a viewport flipped upside down.
-mod flipped_viewport;
 // Text that maps shape with their fallback font faces.
 mod font_faces;
 // Rings and surfaces of the backends that report a frame's depth.
@@ -45,6 +43,8 @@ mod globe_precision;
 mod hillshade;
 // Image sources: where they draw, and those without an image yet.
 mod image_sources;
+// Buckets of more vertices than a draw's base vertex reaches.
+mod large_bucket;
 // Layers that change after they drew.
 mod layer_updates;
 // A layer that draws with the backend's own commands, which the frame lends it.
