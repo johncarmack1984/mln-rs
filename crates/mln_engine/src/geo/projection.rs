@@ -18,9 +18,6 @@ pub struct ProjectedMeters {
     easting: f64,
 }
 
-// The derived PartialEq is the C++ operator==:
-// `a._northing == b._northing && a._easting == b._easting`.
-
 impl ProjectedMeters {
     /// Fails with [`ErrorKind::InvalidArgument`](mln_style::error::ErrorKind) for a NaN
     /// northing or easting.

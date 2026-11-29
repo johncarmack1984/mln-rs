@@ -8,9 +8,9 @@ use crate::crs::WorldMapping;
 use crate::expression::Expr;
 use crate::expression::forms::image::UnavailableImages;
 use crate::expression::type_::Type;
-use crate::expression::value::{Value, from_mbgl_value, type_of};
+use crate::expression::value::{Value, type_of};
 use crate::feature::geojson_feature::GeoJSONFeature;
-use crate::feature::{Feature, FeatureState, GeometryTileFeature, Value as MbglValue, ValueObject};
+use crate::feature::{Feature, FeatureState, GeometryTileFeature, Value as FeatureValue, ValueObject};
 use crate::font_face::FontCoverage;
 use crate::tile_id::CanonicalTileID;
 
@@ -62,8 +62,8 @@ pub type EvaluationResult = Result<Value, EvaluationError>;
 /// The inputs an expression is evaluated with.
 #[derive(Clone, Copy, Default)]
 pub struct EvaluationContext<'a> {
-    pub zoom: Option<f32>,
-    pub accumulated: Option<&'a MbglValue>,
+    pub zoom: Option<f64>,
+    pub accumulated: Option<&'a FeatureValue>,
     pub feature: Option<&'a dyn GeometryTileFeature>,
     pub color_ramp_parameter: Option<f64>,
     pub elevation: Option<f32>,
@@ -88,7 +88,7 @@ pub struct EvaluationContext<'a> {
 
 impl<'a> EvaluationContext<'a> {
     #[must_use]
-    pub fn new(zoom: f32) -> Self {
+    pub fn new(zoom: f64) -> Self {
         EvaluationContext { zoom: Some(zoom), ..Default::default() }
     }
 
@@ -98,13 +98,13 @@ impl<'a> EvaluationContext<'a> {
     }
 
     #[must_use]
-    pub fn with_zoom_feature(zoom: f32, feature: Option<&'a dyn GeometryTileFeature>) -> Self {
+    pub fn with_zoom_feature(zoom: f64, feature: Option<&'a dyn GeometryTileFeature>) -> Self {
         EvaluationContext { zoom: Some(zoom), feature, ..Default::default() }
     }
 
     #[must_use]
     pub(crate) fn from_accumulated(
-        accumulated: Option<&'a MbglValue>,
+        accumulated: Option<&'a FeatureValue>,
         feature: Option<&'a dyn GeometryTileFeature>,
     ) -> Self {
         EvaluationContext { accumulated, feature, ..Default::default() }
@@ -112,7 +112,7 @@ impl<'a> EvaluationContext<'a> {
 
     #[must_use]
     pub fn with_zoom_feature_state(
-        zoom: f32,
+        zoom: f64,
         feature: Option<&'a dyn GeometryTileFeature>,
         state: Option<&'a FeatureState>,
     ) -> Self {
@@ -121,7 +121,7 @@ impl<'a> EvaluationContext<'a> {
 
     #[must_use]
     pub fn with_color_ramp(
-        zoom: Option<f32>,
+        zoom: Option<f64>,
         feature: Option<&'a dyn GeometryTileFeature>,
         color_ramp_parameter: Option<f64>,
     ) -> Self {
@@ -194,7 +194,7 @@ impl<'a> EvaluationContext<'a> {
 #[cfg(test)]
 pub(crate) fn evaluate_feature(
     e: &Expr,
-    zoom: Option<f32>,
+    zoom: Option<f64>,
     feature: &Feature<f64>,
     color_ramp_parameter: Option<f64>,
 ) -> EvaluationResult {
@@ -202,7 +202,7 @@ pub(crate) fn evaluate_feature(
     e.evaluate(&EvaluationContext::with_color_ramp(zoom, Some(&f), color_ramp_parameter))
 }
 
-pub fn evaluate_accumulated(e: &Expr, accumulated: Option<&MbglValue>, feature: &Feature<f64>) -> EvaluationResult {
+pub fn evaluate_accumulated(e: &Expr, accumulated: Option<&FeatureValue>, feature: &Feature<f64>) -> EvaluationResult {
     let f = GeoJSONFeature::new(feature);
     e.evaluate(&EvaluationContext::from_accumulated(accumulated, Some(&f)))
 }
@@ -233,10 +233,4 @@ pub fn with_geojson_feature<R>(
         None => GeoJSONFeature::new(feature),
     };
     f(&EvaluationContext { feature: Some(&view), world: None, ..params })
-}
-
-/// Converts a feature value to an expression value, for the feature
-/// accessors.
-pub(crate) fn mbgl_to_expression_value(v: &MbglValue) -> Value {
-    from_mbgl_value(v)
 }

@@ -140,15 +140,15 @@ struct TileFeature {
 }
 
 impl mln_style::feature::GeometryTileFeature for TileFeature {
-    fn get_type(&self) -> mln_style::feature::FeatureType {
+    fn feature_type(&self) -> mln_style::feature::FeatureType {
         self.type_
     }
 
-    fn get_value(&self, _key: &str) -> Option<mln_style::feature::Value> {
+    fn value(&self, _key: &str) -> Option<mln_style::feature::Value> {
         None
     }
 
-    fn get_geometries(
+    fn geometries(
         &self,
     ) -> Result<std::borrow::Cow<'_, mln_style::feature::GeometryCollection>, mln_style::error::Error> {
         Ok(std::borrow::Cow::Borrowed(&self.rings))
@@ -172,11 +172,10 @@ fn a_queried_feature_has_the_location_the_identity_gives_its_tile_coordinates() 
     let tile = mln_style::tile_id::CanonicalTileID::new(2, 1, 2);
     let point = tile_feature(FeatureType::Point, &[&[(0, 0)]]);
     let converted =
-        crate::tile::convert_feature(&point, &point.get_geometries().unwrap(), &tile, &crs::identity()).unwrap();
+        crate::tile::convert_feature(&point, &point.geometries().unwrap(), &tile, &crs::identity()).unwrap();
     assert_eq!(Some(geo_types::Geometry::Point(geo_types::Point::new(-45.0, 0.0))), converted.geometry);
     let mercator =
-        crate::tile::convert_feature(&point, &point.get_geometries().unwrap(), &tile, &WorldMapping::default())
-            .unwrap();
+        crate::tile::convert_feature(&point, &point.geometries().unwrap(), &tile, &WorldMapping::default()).unwrap();
     let Some(geo_types::Geometry::Point(mercator)) = mercator.geometry else { panic!("a point: {mercator:?}") };
     assert_eq!(-90.0, mercator.x());
     assert_abs_diff_eq!(0.0, mercator.y(), epsilon = 1e-12);
@@ -187,7 +186,7 @@ fn a_queried_feature_has_the_location_the_identity_gives_its_tile_coordinates() 
     let hole = &[(2048, 2048), (2048, 6144), (6144, 6144), (6144, 2048), (2048, 2048)][..];
     let polygon = tile_feature(FeatureType::Polygon, &[square, hole]);
     let converted =
-        crate::tile::convert_feature(&polygon, &polygon.get_geometries().unwrap(), &tile, &crs::identity()).unwrap();
+        crate::tile::convert_feature(&polygon, &polygon.geometries().unwrap(), &tile, &crs::identity()).unwrap();
     let Some(geo_types::Geometry::Polygon(converted)) = converted.geometry else {
         panic!("a polygon: {converted:?}");
     };
@@ -479,7 +478,7 @@ fn a_registered_projection_set_from_rust_draws_the_map_in_it() {
 
     let view = map.transform_state().view();
     assert_eq!("test:polar", view.world().name());
-    assert_eq!(Some("test:polar"), map.style().get_projection().registered_name());
+    assert_eq!(Some("test:polar"), map.style().projection().registered_name());
     assert_abs_diff_eq!(70.0, view.center(WrapMode::Unwrapped).latitude(), epsilon = 1e-9);
     assert_abs_diff_eq!(45.0, view.center(WrapMode::Unwrapped).longitude(), epsilon = 1e-9);
 }

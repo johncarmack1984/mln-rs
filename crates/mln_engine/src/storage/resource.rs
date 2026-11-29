@@ -125,19 +125,18 @@ pub enum TileFormat {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LoadingMethod(pub u8);
 
-#[expect(non_upper_case_globals, reason = "the bit flags keep MapLibre Native's names")]
 impl LoadingMethod {
     #[cfg(test)]
-    pub(crate) const None: LoadingMethod = LoadingMethod(0b00);
-    pub(crate) const Cache: LoadingMethod = LoadingMethod(0b01);
-    pub const Network: LoadingMethod = LoadingMethod(0b10);
-
-    pub const CacheOnly: LoadingMethod = Self::Cache;
-    pub const NetworkOnly: LoadingMethod = Self::Network;
-    pub const All: LoadingMethod = LoadingMethod(0b01 | 0b10);
+    pub(crate) const NONE: LoadingMethod = LoadingMethod(0b00);
+    /// From the cache only.
+    pub const CACHE: LoadingMethod = LoadingMethod(0b01);
+    /// From the network only.
+    pub const NETWORK: LoadingMethod = LoadingMethod(0b10);
+    /// From the cache or the network.
+    pub const ALL: LoadingMethod = LoadingMethod(0b01 | 0b10);
 }
 
-/// `Resource`.
+/// A request for a resource: what to load, from where, and how.
 #[derive(Clone, Debug)]
 pub struct Resource {
     pub kind: Kind,
@@ -164,7 +163,7 @@ pub struct Resource {
     pub storage_policy: StoragePolicy,
 }
 
-fn get_quad_key(x: i32, y: i32, z: i8) -> String {
+fn quad_key(x: i32, y: i32, z: i8) -> String {
     let mut quad_key = String::with_capacity(z.max(0) as usize);
     let mut i = z;
     while i > 0 {
@@ -234,7 +233,7 @@ fn encode_font_stack(font_stack: &FontStack) -> String {
 
 impl Resource {
     pub(crate) fn new(kind: Kind, url: impl Into<String>) -> Self {
-        Self::with_tile_data(kind, url, None, LoadingMethod::All)
+        Self::with_tile_data(kind, url, None, LoadingMethod::ALL)
     }
 
     pub(crate) fn with_tile_data(
@@ -387,7 +386,7 @@ impl Resource {
                 TileTemplateToken::Z => z.to_string(),
                 TileTemplateToken::X => x.to_string(),
                 TileTemplateToken::Y => y.to_string(),
-                TileTemplateToken::Quadkey => get_quad_key(x, y, z),
+                TileTemplateToken::Quadkey => quad_key(x, y, z),
                 TileTemplateToken::Bbox => tile_bbox_in(&tile_matrix_set, x, row, z),
                 TileTemplateToken::BboxEpsg3857 => tile_bbox_in(&TileMatrixSet::WEB_MERCATOR, x, row, z),
                 TileTemplateToken::Prefix => {
@@ -455,7 +454,7 @@ mod tests {
     }
 
     fn tile(url: &str, ratio: f32, x: i32, y: i32, z: i8, scheme: Scheme) -> Resource {
-        Resource::tile(url, ratio, x, y, z, scheme, TileFormat::Mvt, LoadingMethod::All)
+        Resource::tile(url, ratio, x, y, z, scheme, TileFormat::Mvt, LoadingMethod::ALL)
     }
 
     fn check_tile(r: &Resource, url: &str, template: &str, pixel_ratio: u8, x: i32, y: i32, z: i8) {
@@ -544,7 +543,7 @@ mod tests {
     fn identity_tile_url(url: &str, x: i32, y: i32, z: i8, scheme: Scheme) -> String {
         let tile_matrix_set = TileMatrixSet { origin: [-90.0, 90.0], extent_at_zoom0: 180.0 };
         let addressing = TileAddressing { scheme, tile_matrix_set };
-        Resource::tile(url, 1.0, x, y, z, addressing, TileFormat::Image, LoadingMethod::All).url
+        Resource::tile(url, 1.0, x, y, z, addressing, TileFormat::Image, LoadingMethod::ALL).url
     }
 
     // gtest: Resource.Tile, in a registered projection
@@ -588,7 +587,7 @@ mod tests {
         let expect_bbox = |tile_matrix_set: TileMatrixSet, (x, y, z), scheme, path: &str, box_: [f64; 4]| {
             let addressing = TileAddressing { scheme, tile_matrix_set };
             let template = "http://example.com/{z}/{x}/{y}?bbox={bbox}";
-            let url = Resource::tile(template, 1.0, x, y, z, addressing, TileFormat::Image, LoadingMethod::All).url;
+            let url = Resource::tile(template, 1.0, x, y, z, addressing, TileFormat::Image, LoadingMethod::ALL).url;
             let prefix = format!("http://example.com/{path}?bbox=");
             let numbers = url.strip_prefix(&prefix).unwrap_or_else(|| panic!("{url}"));
             let numbers: Vec<f64> = numbers.split(',').map(|number| number.parse().unwrap()).collect();
@@ -618,7 +617,7 @@ mod tests {
         let url = |tile_matrix_set, (x, y, z), scheme| {
             let addressing = TileAddressing { scheme, tile_matrix_set };
             let template = "http://example.com/{z}/{x}/{y}?bbox={bbox}";
-            Resource::tile(template, 1.0, x, y, z, addressing, TileFormat::Image, LoadingMethod::All).url
+            Resource::tile(template, 1.0, x, y, z, addressing, TileFormat::Image, LoadingMethod::ALL).url
         };
         assert_eq!("http://example.com/1/1/0?bbox=0,0,90,90", url(identity, (1, 0, 1), xyz));
         assert_eq!("http://example.com/1/1/1?bbox=0,0,90,90", url(identity, (1, 0, 1), tms));
