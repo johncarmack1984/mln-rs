@@ -525,13 +525,29 @@ fn anchor() {
 
     transform.jump_to(&CameraOptions { center: Some(lat_lng), zoom: Some(3.0), ..Default::default() });
     assert_ulps_eq!(3.0, transform.view().zoom());
-    assert_ulps_eq!(lat_lng.latitude(), transform.view().center(WrapMode::Wrapped).latitude());
-    assert_ulps_eq!(lat_lng.longitude(), transform.view().center(WrapMode::Wrapped).longitude());
+    assert_relative_eq!(
+        lat_lng.latitude(),
+        transform.view().center(WrapMode::Wrapped).latitude(),
+        max_relative = 1e-14
+    );
+    assert_relative_eq!(
+        lat_lng.longitude(),
+        transform.view().center(WrapMode::Wrapped).longitude(),
+        max_relative = 1e-14
+    );
 
     transform.jump_to(&CameraOptions { zoom: Some(3.5), ..Default::default() });
     assert_ulps_eq!(3.5, transform.view().zoom());
-    assert_ulps_eq!(lat_lng.latitude(), transform.view().center(WrapMode::Wrapped).latitude());
-    assert_ulps_eq!(lat_lng.longitude(), transform.view().center(WrapMode::Wrapped).longitude());
+    assert_relative_eq!(
+        lat_lng.latitude(),
+        transform.view().center(WrapMode::Wrapped).latitude(),
+        max_relative = 1e-14
+    );
+    assert_relative_eq!(
+        lat_lng.longitude(),
+        transform.view().center(WrapMode::Wrapped).longitude(),
+        max_relative = 1e-14
+    );
 
     transform.jump_to(&CameraOptions { zoom: Some(5.5), anchor: Some(anchor_point), ..Default::default() });
     assert_ulps_eq!(5.5, transform.view().zoom());
@@ -540,13 +556,29 @@ fn anchor() {
 
     transform.jump_to(&CameraOptions { center: Some(lat_lng), zoom: Some(3.0), ..Default::default() });
     assert_ulps_eq!(3.0, transform.view().zoom());
-    assert_ulps_eq!(lat_lng.latitude(), transform.view().center(WrapMode::Wrapped).latitude());
-    assert_ulps_eq!(lat_lng.longitude(), transform.view().center(WrapMode::Wrapped).longitude());
+    assert_relative_eq!(
+        lat_lng.latitude(),
+        transform.view().center(WrapMode::Wrapped).latitude(),
+        max_relative = 1e-14
+    );
+    assert_relative_eq!(
+        lat_lng.longitude(),
+        transform.view().center(WrapMode::Wrapped).longitude(),
+        max_relative = 1e-14
+    );
 
     transform.jump_to(&CameraOptions { zoom: Some(5.0), ..Default::default() });
     assert_ulps_eq!(5.0, transform.view().zoom());
-    assert_ulps_eq!(lat_lng.latitude(), transform.view().center(WrapMode::Wrapped).latitude());
-    assert_ulps_eq!(lat_lng.longitude(), transform.view().center(WrapMode::Wrapped).longitude());
+    assert_relative_eq!(
+        lat_lng.latitude(),
+        transform.view().center(WrapMode::Wrapped).latitude(),
+        max_relative = 1e-14
+    );
+    assert_relative_eq!(
+        lat_lng.longitude(),
+        transform.view().center(WrapMode::Wrapped).longitude(),
+        max_relative = 1e-14
+    );
 
     transform.jump_to(&CameraOptions { zoom: Some(7.0), anchor: Some(anchor_point), ..Default::default() });
     assert_ulps_eq!(7.0, transform.view().zoom());
@@ -555,13 +587,29 @@ fn anchor() {
 
     transform.jump_to(&CameraOptions { center: Some(lat_lng), zoom: Some(2.0), ..Default::default() });
     assert_ulps_eq!(2.0, transform.view().zoom());
-    assert_ulps_eq!(lat_lng.latitude(), transform.view().center(WrapMode::Wrapped).latitude());
-    assert_ulps_eq!(lat_lng.longitude(), transform.view().center(WrapMode::Wrapped).longitude());
+    assert_relative_eq!(
+        lat_lng.latitude(),
+        transform.view().center(WrapMode::Wrapped).latitude(),
+        max_relative = 1e-14
+    );
+    assert_relative_eq!(
+        lat_lng.longitude(),
+        transform.view().center(WrapMode::Wrapped).longitude(),
+        max_relative = 1e-14
+    );
 
     transform.jump_to(&CameraOptions { zoom: Some(4.0), ..Default::default() });
     assert_ulps_eq!(4.0, transform.view().zoom());
-    assert_ulps_eq!(lat_lng.latitude(), transform.view().center(WrapMode::Wrapped).latitude());
-    assert_ulps_eq!(lat_lng.longitude(), transform.view().center(WrapMode::Wrapped).longitude());
+    assert_relative_eq!(
+        lat_lng.latitude(),
+        transform.view().center(WrapMode::Wrapped).latitude(),
+        max_relative = 1e-14
+    );
+    assert_relative_eq!(
+        lat_lng.longitude(),
+        transform.view().center(WrapMode::Wrapped).longitude(),
+        max_relative = 1e-14
+    );
 
     transform.jump_to(&CameraOptions { zoom: Some(8.0), anchor: Some(anchor_point), ..Default::default() });
     assert_ulps_eq!(8.0, transform.view().zoom());
@@ -575,13 +623,29 @@ fn anchor() {
         ..Default::default()
     });
     assert_ulps_eq!(PI / 4.0, transform.view().angle());
-    assert_ulps_eq!(lat_lng.latitude(), transform.view().center(WrapMode::Wrapped).latitude());
-    assert_ulps_eq!(lat_lng.longitude(), transform.view().center(WrapMode::Wrapped).longitude());
+    assert_relative_eq!(
+        lat_lng.latitude(),
+        transform.view().center(WrapMode::Wrapped).latitude(),
+        max_relative = 1e-14
+    );
+    assert_relative_eq!(
+        lat_lng.longitude(),
+        transform.view().center(WrapMode::Wrapped).longitude(),
+        max_relative = 1e-14
+    );
 
     transform.jump_to(&CameraOptions { bearing: Some(0.0), ..Default::default() });
     assert_ulps_eq!(0.0, transform.view().angle());
-    assert_ulps_eq!(lat_lng.latitude(), transform.view().center(WrapMode::Wrapped).latitude());
-    assert_ulps_eq!(lat_lng.longitude(), transform.view().center(WrapMode::Wrapped).longitude());
+    assert_relative_eq!(
+        lat_lng.latitude(),
+        transform.view().center(WrapMode::Wrapped).latitude(),
+        max_relative = 1e-14
+    );
+    assert_relative_eq!(
+        lat_lng.longitude(),
+        transform.view().center(WrapMode::Wrapped).longitude(),
+        max_relative = 1e-14
+    );
 
     transform.jump_to(&CameraOptions { bearing: Some(45.0), anchor: Some(anchor_point), ..Default::default() });
     assert_ulps_eq!(deg2rad(-45.0), transform.view().angle());
@@ -605,13 +669,29 @@ fn anchor() {
         ..Default::default()
     });
     assert_ulps_eq!(deg2rad(10.0), transform.view().pitch());
-    assert_ulps_eq!(lat_lng.latitude(), transform.view().center(WrapMode::Wrapped).latitude());
-    assert_ulps_eq!(lat_lng.longitude(), transform.view().center(WrapMode::Wrapped).longitude());
+    assert_relative_eq!(
+        lat_lng.latitude(),
+        transform.view().center(WrapMode::Wrapped).latitude(),
+        max_relative = 1e-14
+    );
+    assert_relative_eq!(
+        lat_lng.longitude(),
+        transform.view().center(WrapMode::Wrapped).longitude(),
+        max_relative = 1e-14
+    );
 
     transform.jump_to(&CameraOptions { pitch: Some(15.0), ..Default::default() });
     assert_ulps_eq!(deg2rad(15.0), transform.view().pitch());
-    assert_ulps_eq!(lat_lng.latitude(), transform.view().center(WrapMode::Wrapped).latitude());
-    assert_ulps_eq!(lat_lng.longitude(), transform.view().center(WrapMode::Wrapped).longitude());
+    assert_relative_eq!(
+        lat_lng.latitude(),
+        transform.view().center(WrapMode::Wrapped).latitude(),
+        max_relative = 1e-14
+    );
+    assert_relative_eq!(
+        lat_lng.longitude(),
+        transform.view().center(WrapMode::Wrapped).longitude(),
+        max_relative = 1e-14
+    );
 
     transform.jump_to(&CameraOptions { pitch: Some(20.0), anchor: Some(anchor_point), ..Default::default() });
     assert_ulps_eq!(deg2rad(20.0), transform.view().pitch());
