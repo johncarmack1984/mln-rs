@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use mln_style::crs::{Crs, CrsConverter, TileMatrixSet};
+use mln_style::crs::{Crs, CrsConverter, TileMatrixSet, WorldMapping};
 use mln_style::geo::{LatLng, LatLngBounds, WrapMode};
 use mln_style::range::Range;
 use mln_style::size::Size;
@@ -14,7 +14,6 @@ use parking_lot::Mutex;
 use super::Transform;
 use crate::camera::{AnimationOptions, CameraLimits, CameraOptions, ConstrainMode, ViewportMode};
 use crate::geo::ScreenCoordinate;
-use crate::geo::world::WorldMapping;
 use crate::render::terrain::ElevationRanges;
 use crate::tests::crs::{self, identity, mapping};
 use crate::tile::OverscaledTileID;
@@ -110,14 +109,14 @@ fn the_identity_keeps_a_latitude_past_the_mercator_limit() {
 // gtest: TransformInTheIdentityProjection.KeepsTheCenterAcrossAProjectionChange
 #[test]
 fn the_center_stays_across_a_projection_change() {
-    let mut transform = transform_in(WorldMapping::Mercator, 512, 512);
+    let mut transform = transform_in(WorldMapping::default(), 512, 512);
     transform.jump_to(&camera(30.0, 40.0, 3.0));
     transform.set_world(identity());
 
     assert_near(30.0, center(&transform).latitude(), 1e-9);
     assert_near(40.0, center(&transform).longitude(), 1e-9);
 
-    transform.set_world(WorldMapping::Mercator);
+    transform.set_world(WorldMapping::default());
     assert_near(30.0, center(&transform).latitude(), 1e-9);
     assert_near(40.0, center(&transform).longitude(), 1e-9);
 }

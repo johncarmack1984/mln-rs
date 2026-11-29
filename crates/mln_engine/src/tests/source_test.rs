@@ -590,7 +590,7 @@ fn bounds_pick_tiles_in_the_grid_of_the_maps_projection() {
     // The tiles requested for a view of zoom 3 at lat 45 in `world`, which
     // shows columns 4 and 5 of rows 1 and 2 in the identity, and of rows 2
     // and 3 in Mercator.
-    let requested_in = |world: crate::geo::world::WorldMapping| {
+    let requested_in = |world: mln_style::crs::WorldMapping| {
         let mut test = SourceTest::new();
         test.transform.set_world(world);
         let center = LatLng::new(45.0, 22.5).unwrap();
@@ -610,7 +610,7 @@ fn bounds_pick_tiles_in_the_grid_of_the_maps_projection() {
     let identity = requested_in(crate::tests::crs::identity());
     assert!(identity.contains(&(3, 4, 1)), "{identity:?}");
     assert!(!identity.contains(&(3, 4, 2)), "{identity:?}");
-    let mercator = requested_in(crate::geo::world::WorldMapping::Mercator);
+    let mercator = requested_in(mln_style::crs::WorldMapping::default());
     assert!(mercator.contains(&(3, 4, 2)), "{mercator:?}");
 }
 
@@ -1686,7 +1686,7 @@ fn an_image_far_west_draws_in_the_views_world() {
 }
 
 /// A view of zoom 0 in `world`, centered at lng/lat 0, 0.
-fn view_in(world: crate::geo::world::WorldMapping) -> SourceTest {
+fn view_in(world: mln_style::crs::WorldMapping) -> SourceTest {
     let mut test = SourceTest::new();
     test.transform.set_world(world);
     test.transform.jump_to(&CameraOptions { center: Some(LatLng::default()), zoom: Some(0.0), ..Default::default() });
@@ -1735,7 +1735,7 @@ fn image_corners_in_world(
 #[test]
 fn an_images_corners_land_where_the_maps_projection_puts_them() {
     let corners = [[0.0, 60.0], [45.0, 60.0], [45.0, 30.0], [0.0, 30.0]];
-    let mercator = crate::geo::world::WorldMapping::Mercator;
+    let mercator = mln_style::crs::WorldMapping::default();
     let in_mercator =
         corners.map(|[lng, lat]| mercator.world_from_lat_lng(&LatLng::new(lat, lng).unwrap())).map(|p| [p.x, p.y]);
     let in_identity = [[0.5, 1.0 / 6.0], [0.75, 1.0 / 6.0], [0.75, 1.0 / 3.0], [0.5, 1.0 / 3.0]];

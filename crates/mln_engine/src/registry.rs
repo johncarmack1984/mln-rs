@@ -302,7 +302,7 @@ mod tests {
         builder.add_projection(identity_named("test:crs")).unwrap();
         let registry = builder.build();
         let mapping = registry.style().projection("test:crs").expect("registered");
-        assert_eq!(mapping.crs().name, "test:crs");
+        assert_eq!(mapping.name(), "test:crs");
         assert!(registry.style().projection("test:other").is_none());
     }
 
@@ -366,14 +366,16 @@ mod tests {
         register_builtin_projections(&mut builder).unwrap();
         assert_eq!(register_builtin_projections(&mut builder), Err(RegisterError::Duplicate("identity".to_owned())));
         let registry = builder.build();
-        let identity = registry.style().projection("identity").expect("identity").crs();
-        assert_eq!(identity.tile_matrix_set, TileMatrixSet { origin: [-90.0, 90.0], extent_at_zoom0: 180.0 });
-        let mut positions = [[0.0; 2]; 2];
-        identity.converter.forward(&[[12.5, -41.9], [-180.0, 90.0]], &mut positions);
-        assert_eq!(positions, [[12.5, -41.9], [-180.0, 90.0]]);
+        let identity = registry.style().projection("identity").expect("identity");
+        assert_eq!(identity.tile_matrix_set(), TileMatrixSet { origin: [-90.0, 90.0], extent_at_zoom0: 180.0 });
+        // Its coordinates are lng/lat unchanged, from -90 to 90 across the
+        // world square and from 90 to -90 down it.
+        let mut world = [[0.0; 2]; 2];
+        identity.world_from_lng_lats(&[[45.0, 45.0], [-90.0, -90.0]], &mut world);
+        assert_eq!(world, [[0.75, 0.25], [0.0, 1.0]]);
         let mut lng_lats = [[0.0; 2]; 1];
-        identity.converter.inverse(&[[12.5, -41.9]], &mut lng_lats);
-        assert_eq!(lng_lats, [[12.5, -41.9]]);
+        identity.lng_lats_from_world(&[[0.75, 0.25]], &mut lng_lats);
+        assert_eq!(lng_lats, [[45.0, 45.0]]);
         assert!(RegistryBuilder::new().build().style().projection("identity").is_none());
     }
 }

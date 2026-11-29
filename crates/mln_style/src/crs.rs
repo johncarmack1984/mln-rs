@@ -1,14 +1,16 @@
 //! Planar coordinate reference systems that a map can draw in: an app
 //! registers each with its registry, and a style's `projection.type` names
-//! one. A [`CrsMapping`] maps lng/lat to and from the world square of one.
+//! one. A [`WorldMapping`] maps lng/lat to and from the world square that a
+//! map draws in: Web Mercator's, or a registered projection's.
 
 mod mapping;
+mod world;
 
 use std::f64::consts::PI;
 use std::fmt;
-use std::sync::Arc;
 
-pub use mapping::{BoxSamples, CrsMapping, WorldBox};
+pub use mapping::{BoxSamples, WorldBox};
+pub use world::WorldMapping;
 
 use crate::constants::EARTH_RADIUS_M;
 use crate::projection::IDENTITY_PROJECTION_NAME;
@@ -76,17 +78,6 @@ impl Crs {
             converter: Box::new(Identity),
             tile_matrix_set: TileMatrixSet { origin: [-90.0, 90.0], extent_at_zoom0: 180.0 },
         }
-    }
-}
-
-/// Whether `a` and `b` are the same registered projection's mapping, or
-/// both `None`, as for the built-in projections.
-#[must_use]
-pub fn same_mapping(a: Option<&Arc<CrsMapping>>, b: Option<&Arc<CrsMapping>>) -> bool {
-    match (a, b) {
-        (None, None) => true,
-        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-        _ => false,
     }
 }
 

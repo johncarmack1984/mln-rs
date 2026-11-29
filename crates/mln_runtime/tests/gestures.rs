@@ -3,8 +3,8 @@
 
 use mln_engine::camera::{CameraOptions, CameraUpdate};
 use mln_engine::geo::ScreenCoordinate;
-use mln_engine::geo::world::WorldMapping;
 use mln_engine::gestures::{GestureCamera, GestureRecognizer, Input, Modes, PointerKind};
+use mln_style::crs::WorldMapping;
 use mln_style::geo::{LatLng, WrapMode};
 
 use crate::support::{level_terrain_map, map, runtime, serve_level_dem, wait};
@@ -67,7 +67,7 @@ fn a_box_zoom_over_terrain_centers_on_the_boxed_ground() {
 
     // The box's middle, below the center, meets the ground 1000 m up.
     let middle = at(128.0, 200.0);
-    let state = snapshot.view.to_state(&WorldMapping::Mercator).unwrap();
+    let state = snapshot.view.to_state(&WorldMapping::default()).unwrap();
     let view = state.view();
     let up = ScreenCoordinate::new(middle.x, f64::from(view.size().height) - middle.y);
     let ground = view.screen_coordinate_to_lat_lng_at(&up, 1000.0, WrapMode::Unwrapped).unwrap();

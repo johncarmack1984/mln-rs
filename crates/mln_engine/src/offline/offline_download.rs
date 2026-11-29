@@ -14,7 +14,9 @@ use std::collections::hash_map::Entry;
 use std::sync::Arc;
 
 use geo_types::Geometry;
+use mln_style::Parser;
 use mln_style::collections::VecMap;
+use mln_style::crs::{WorldBox, WorldMapping};
 use mln_style::feature::Feature;
 use mln_style::hash::{HashMap, HashSet};
 use mln_style::i18n::glyph_range_is_entirely_locally_generated;
@@ -24,9 +26,7 @@ use mln_style::source::SourceTypeInfo;
 use mln_style::sources::geojson::features_to_world;
 use mln_style::tile_id::CanonicalTileID;
 use mln_style::tileset::{Tileset, VectorEncoding};
-use mln_style::{Parser, StyleRegistry};
 
-use crate::geo::world::{WorldBox, WorldMapping};
 use crate::registry::Registry;
 use crate::source::OfflineResources;
 use crate::storage::chrono::now;
@@ -84,13 +84,13 @@ impl InWorld {
     /// doesn't wrap; `None` in one that does, which covers it in lng/lat,
     /// across the antimeridian and in its world copies.
     fn new(definition: &OfflineRegionDefinition, world: &WorldMapping) -> Option<Self> {
-        let WorldMapping::Crs(crs) = world else {
+        if world.wraps() {
             return None;
-        };
+        }
         Some(match definition {
             OfflineRegionDefinition::TilePyramid(reg) => InWorld::Box(world.lng_lat_box_to_world_box(&reg.bounds)),
             OfflineRegionDefinition::Geometry(reg) => {
-                let features = features_to_world(vec![Feature::new(reg.geometry.clone())], crs);
+                let features = features_to_world(vec![Feature::new(reg.geometry.clone())], world);
                 InWorld::Geometry(features.into_iter().next().and_then(|feature| feature.geometry))
             }
         })
@@ -140,17 +140,6 @@ impl InWorld {
         self.cover(z, &mut |_| count += 1);
         count
     }
-}
-
-/// How lng/lat maps to the tiles of the style that `parser` read against
-/// `registry`: the registered projection that the style names, or Mercator,
-/// also for a name that the registry lacks.
-fn style_world(parser: &Parser, registry: &StyleRegistry) -> WorldMapping {
-    parser
-        .projection()
-        .registered_name()
-        .and_then(|name| registry.projection(name))
-        .map_or(WorldMapping::Mercator, |mapping| WorldMapping::Crs(Arc::clone(mapping)))
 }
 
 /// Calls `f` with the tiles that the region covers in the grid that `world`
@@ -360,7 +349,7 @@ impl OfflineDownload {
             network,
             post,
             registry,
-            world: WorldMapping::Mercator,
+            world: WorldMapping::default(),
             maximum_concurrent_requests: DEFAULT_MAXIMUM_CONCURRENT_REQUESTS,
             status: OfflineRegionStatus::default(),
             observer: Box::new(NullObserver),
@@ -436,7 +425,7 @@ impl OfflineDownload {
         }
 
         result.required_resource_count_is_precise = true;
-        let world = style_world(&parser, self.registry.style());
+        let world = self.registry.style().world(parser.projection());
 
         for source in &parser.sources {
             let record = source.clone();
@@ -531,7 +520,7 @@ impl OfflineDownload {
         let mut parser = Parser::new(self.registry.style());
         parser.parse(&String::from_utf8_lossy(style_data)).map_err(|error| error.to_string())?;
         self.status.required_resource_count_is_precise = true;
-        self.world = style_world(&parser, self.registry.style());
+        self.world = self.registry.style().world(parser.projection());
 
         for source in &parser.sources {
             let record = source.clone();

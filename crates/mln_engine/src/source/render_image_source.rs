@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use geometry::Point;
 use mln_style::bitmap::PremultipliedImage;
+use mln_style::crs::WorldBox;
 use mln_style::feature::GeometryCoordinates;
 use mln_style::geo::LatLngBounds;
 use mln_style::range::Range;
@@ -18,7 +19,6 @@ use crate::draw::identity::SimpleIdentity;
 use crate::draw::indexes::{IndexBuffer, Indexes};
 use crate::draw::range::DrawRange;
 use crate::draw::vertices::VertexBuffer;
-use crate::geo::world::WorldBox;
 use crate::layer::layer_drawing::MadeFrom;
 use crate::layer::layer_type::ErasedEvaluatedLayer;
 use crate::log_target;

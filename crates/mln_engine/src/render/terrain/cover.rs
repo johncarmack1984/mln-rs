@@ -3,12 +3,12 @@
 //! draws.
 
 use mln_style::constants;
+use mln_style::crs::WorldMapping;
 use mln_style::hash::{HashMap, HashSet};
 use mln_style::range::Range;
 use mln_style::tile_id::CanonicalTileID;
 
 use crate::camera::View;
-use crate::geo::world::WorldMapping;
 use crate::tile::OverscaledTileID;
 use crate::tile::dem::DemCoords;
 use crate::tile::dem_data::DEMData;

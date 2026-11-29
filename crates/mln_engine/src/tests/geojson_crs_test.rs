@@ -6,18 +6,18 @@
 use std::sync::Arc;
 
 use geo_types::{Coord, Geometry, GeometryCollection, LineString, MultiLineString, MultiPoint, MultiPolygon, Polygon};
-use mln_style::crs::{Crs, CrsMapping, TileMatrixSet};
+use mln_style::crs::{Crs, TileMatrixSet, WorldMapping};
 use mln_style::feature::{Feature, Identifier, PropertyMap, Value};
 use mln_style::sources::geojson::{features_from_world, features_to_world};
 
 use crate::tests::crs::{crs, polar_stereographic};
 
 /// The mapping of `crs`, as a registry holds it.
-fn mapping(crs: Crs) -> CrsMapping {
-    CrsMapping::new(Arc::new(crs))
+fn mapping(crs: Crs) -> WorldMapping {
+    WorldMapping::new(Arc::new(crs))
 }
 
-fn identity() -> CrsMapping {
+fn identity() -> WorldMapping {
     mapping(Crs::identity())
 }
 
@@ -34,7 +34,7 @@ fn polygon(ring: &[(f64, f64)]) -> Polygon {
 }
 
 /// `geometry` alone, moved to the world square of `crs`.
-fn geometry_to_world(geometry: impl Into<Geometry>, crs: &CrsMapping) -> Option<Geometry> {
+fn geometry_to_world(geometry: impl Into<Geometry>, crs: &WorldMapping) -> Option<Geometry> {
     let [feature] = <[Feature; 1]>::try_from(features_to_world(vec![Feature::new(geometry)], crs)).unwrap();
     feature.geometry
 }
@@ -79,7 +79,7 @@ fn ring_contains(ring: &[Coord], point: Coord) -> bool {
     inside
 }
 
-fn polar() -> CrsMapping {
+fn polar() -> WorldMapping {
     mapping(polar_stereographic("test:polar"))
 }
 

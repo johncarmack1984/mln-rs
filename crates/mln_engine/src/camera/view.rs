@@ -7,6 +7,7 @@ use geometry::Point;
 use glam::dcamera::rh::proj::opengl::perspective;
 use glam::{DMat4, DVec2, DVec3, DVec4};
 use mln_style::constants::TILE_SIZE_D;
+use mln_style::crs::WorldMapping;
 use mln_style::error::Error;
 use mln_style::geo::{LatLng, WrapMode};
 use mln_style::size::Size;
@@ -24,7 +25,6 @@ use crate::camera::vertical_perspective_projection::VerticalPerspectiveProjectio
 pub use crate::geo::NorthOrientation;
 use crate::geo::constants::M2PI;
 use crate::geo::projection::Projection;
-use crate::geo::world::WorldMapping;
 use crate::geo::{EdgeInsets, ScreenCoordinate};
 use crate::tile::UnwrappedTileID;
 
@@ -174,7 +174,7 @@ impl ViewParams {
             center_clamped_to_ground: true,
             globe_free_bearing: false,
             projection_definition: ProjectionDefinition::default(),
-            world: WorldMapping::Mercator,
+            world: WorldMapping::default(),
             projection_transition: 0.0,
             padding: EdgeInsets::default(),
             x: 0.0,

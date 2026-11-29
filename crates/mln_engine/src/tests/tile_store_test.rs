@@ -385,7 +385,7 @@ fn queries_and_feature_state_read_the_shown_contents() {
         let source = tile.store.source(key).expect("the source");
         let options = SourceQueryOptions { source_layers: Some(vec![String::new()]), filter: None };
         source
-            .query_source_features(&options, None, &crate::geo::world::WorldMapping::Mercator)
+            .query_source_features(&options, None, &mln_style::crs::WorldMapping::default())
             .unwrap()
             .into_iter()
             .map(|feature| feature.id)

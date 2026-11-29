@@ -5,9 +5,7 @@
 use std::f64::consts::PI;
 use std::sync::Arc;
 
-use mln_style::crs::{Crs, CrsConverter, CrsMapping, TileMatrixSet};
-
-use crate::geo::world::WorldMapping;
+use mln_style::crs::{Crs, CrsConverter, TileMatrixSet, WorldMapping};
 
 /// A converter that takes each position on its own through `forward` and
 /// `inverse`.
@@ -52,7 +50,7 @@ pub(crate) fn crs(
 
 /// The mapping of `crs`, as a registry holds it.
 pub(crate) fn mapping(crs: Crs) -> WorldMapping {
-    WorldMapping::Crs(Arc::new(CrsMapping::new(Arc::new(crs))))
+    WorldMapping::new(Arc::new(crs))
 }
 
 /// The built-in identity projection's mapping.

@@ -30,7 +30,7 @@ use mln_engine::source::{
 };
 use mln_engine::storage::Data;
 use mln_engine::tile::TileData;
-use mln_style::crs::{CrsMapping, same_mapping};
+use mln_style::crs::WorldMapping;
 use mln_style::error::Error;
 use mln_style::expression::{Expr, evaluate_accumulated, from_expression_value};
 use mln_style::feature::{Feature, PropertyMap, Value};
@@ -66,7 +66,7 @@ impl SourceType for GeoJsonSource {
     fn load(source: &SourceData<GeoJsonSourceType>) -> Load<Arc<dyn GeoJSONData>> {
         let options = &source.options;
         let tiled_for_the_style =
-            || source.description::<Arc<dyn GeoJSONData>>().is_some_and(|data| tiled_in(&**data, options.crs.as_ref()));
+            || source.description::<Arc<dyn GeoJSONData>>().is_some_and(|data| data.world() == &options.world);
         match (&options.url, &options.inline, &options.kept) {
             (Some(url), _, _) => Load::Fetch(Fetch::Source(url.clone())),
             (None, Some(_), _) => Load::Describe,
@@ -137,9 +137,8 @@ fn tile_features(index: &tile::TileIndex, id: &CanonicalTileID) -> Arc<TileFeatu
 /// A `TileIndex`'s tiles, which it cuts as they are asked for.
 struct IndexData {
     index: tile::TileIndex,
-    /// The registered projection whose world square the data is in; `None`
-    /// for lng/lat.
-    crs: Option<Arc<CrsMapping>>,
+    /// How lng/lat maps to the world square the data is tiled in.
+    world: WorldMapping,
 }
 
 impl std::fmt::Debug for IndexData {
@@ -169,26 +168,23 @@ impl GeoJSONData for IndexData {
         Ok(0)
     }
 
-    fn crs(&self) -> Option<&Arc<CrsMapping>> {
-        self.crs.as_ref()
+    fn world(&self) -> &WorldMapping {
+        &self.world
     }
 }
 
 struct ClusterData {
     clusters: cluster::Clusters,
-    /// The registered projection whose world square the points were
-    /// clustered in, from which the features that the data gives back go to
-    /// lng/lat; `None` for lng/lat.
-    crs: Option<Arc<CrsMapping>>,
+    /// How lng/lat maps to the world square the points were clustered in,
+    /// from which the features that the data gives back go to lng/lat;
+    /// Mercator's clusters them in lng/lat.
+    world: WorldMapping,
 }
 
 impl ClusterData {
     /// `features`, from the clusters, in lng/lat.
     fn lng_lat(&self, features: Features) -> Features {
-        match &self.crs {
-            Some(crs) => features_from_world(features, crs),
-            None => features,
-        }
+        if self.world == WorldMapping::default() { features } else { features_from_world(features, &self.world) }
     }
 }
 
@@ -220,8 +216,8 @@ impl GeoJSONData for ClusterData {
         self.clusters.expansion_zoom(cluster_id).map_err(|e| Error::not_found(e.to_string()))
     }
 
-    fn crs(&self) -> Option<&Arc<CrsMapping>> {
-        self.crs.as_ref()
+    fn world(&self) -> &WorldMapping {
+        &self.world
     }
 }
 
@@ -261,26 +257,20 @@ impl cluster::Aggregate for ClusterExpressions<'_> {
     }
 }
 
-/// The data of `features`, tiled or clustered in the registered projection
-/// `crs`, or in lng/lat with `None`. Only the features of a feature
-/// collection (`collection`) cluster.
+/// The data of `features`, tiled or clustered in the world square of
+/// `world`, Mercator's in lng/lat. Only the features of a feature collection
+/// (`collection`) cluster.
 fn create(
     features: Features,
     collection: bool,
     options: &Arc<GeoJSONOptions>,
-    crs: Option<&Arc<CrsMapping>>,
+    world: &WorldMapping,
 ) -> Result<Arc<dyn GeoJSONData>, Error> {
     let scale: f64 = f64::from(constants::EXTENT) / constants::TILE_SIZE_D;
-    // A registered projection's world square doesn't wrap.
-    let (coordinates, wrap) = match crs {
-        Some(_) => (Coordinates::UnitSquare, false),
-        None => (Coordinates::LngLat, true),
-    };
+    let in_lng_lat = *world == WorldMapping::default();
+    let (coordinates, wrap) = if in_lng_lat { (Coordinates::LngLat, true) } else { (Coordinates::UnitSquare, false) };
     if options.cluster && collection && !features.is_empty() {
-        let features = match crs {
-            Some(crs) => points_to_world(features, crs)?,
-            None => features,
-        };
+        let features = if in_lng_lat { features } else { points_to_world(features, world)? };
         let cluster_options = cluster::Options {
             max_zoom: options.cluster_max_zoom,
             extent: constants::EXTENT as u16,
@@ -294,7 +284,7 @@ fn create(
             (!options.cluster_properties.is_empty()).then_some(&expressions);
         let clusters = cluster::Clusters::new(features, cluster_options, aggregate)
             .map_err(|e| Error::invalid_argument(e.to_string()))?;
-        return Ok(Arc::new(ClusterData { clusters, crs: crs.cloned() }));
+        return Ok(Arc::new(ClusterData { clusters, world: world.clone() }));
     }
 
     let tile_options = tile::Options {
@@ -309,31 +299,26 @@ fn create(
         wrap,
         ..Default::default()
     };
-    let index = match crs {
-        Some(crs) => tile::TileIndex::new(&features_to_world(features, crs), tile_options),
-        None => tile::TileIndex::new(&features, tile_options),
+    let index = if in_lng_lat {
+        tile::TileIndex::new(&features, tile_options)
+    } else {
+        tile::TileIndex::new(&features_to_world(features, world), tile_options)
     };
-    Ok(Arc::new(IndexData { index, crs: crs.cloned() }))
+    Ok(Arc::new(IndexData { index, world: world.clone() }))
 }
 
-/// `features`, points to cluster, moved to the world square of `crs`. A
+/// `features`, points to cluster, moved to the world square of `world`. A
 /// point that the projection has no place for is left out, as one outside
 /// the square is; a feature that isn't a point fails as it does in lng/lat.
-fn points_to_world(features: Features, crs: &CrsMapping) -> Result<Features, Error> {
+fn points_to_world(features: Features, world: &WorldMapping) -> Result<Features, Error> {
     let not_a_point =
         features.iter().position(|feature| !matches!(feature.geometry, Some(geo_types::Geometry::Point(_))));
     if let Some(index) = not_a_point {
         return Err(Error::invalid_argument(cluster::Error::NotAPoint(index).to_string()));
     }
-    let mut features = features_to_world(features, crs);
+    let mut features = features_to_world(features, world);
     features.retain(|feature| feature.geometry.is_some());
     Ok(features)
-}
-
-/// Whether `data` is tiled in the registered projection `crs`, or in lng/lat
-/// for `None`.
-fn tiled_in(data: &dyn GeoJSONData, crs: Option<&Arc<CrsMapping>>) -> bool {
-    same_mapping(data.crs(), crs)
 }
 
 /// A tile's features, in tile coordinates. Features that come from one
@@ -394,11 +379,9 @@ pub trait GeoJSONData: Send + Sync {
     fn get_leaves(&self, cluster_id: u32, limit: u32, offset: u32) -> Result<Features, Error>;
     fn get_cluster_expansion_zoom(&self, cluster_id: u32) -> Result<u8, Error>;
 
-    /// The registered projection whose world square the data is tiled in;
-    /// `None` for lng/lat.
-    fn crs(&self) -> Option<&Arc<CrsMapping>> {
-        None
-    }
+    /// How lng/lat maps to the world square the data is tiled in, where it
+    /// draws.
+    fn world(&self) -> &WorldMapping;
 }
 
 /// Prepares GeoJSON for tiling in lng/lat, as a map in a built-in projection
@@ -406,22 +389,21 @@ pub trait GeoJSONData: Send + Sync {
 /// fewer than two numbers), or that can't be clustered, such as a non-point
 /// feature, fails with [`ErrorKind::InvalidArgument`](mln_style::error::ErrorKind).
 pub fn create_geojson_data(geojson: GeoJson, options: &Arc<GeoJSONOptions>) -> Result<Arc<dyn GeoJSONData>, Error> {
-    create_geojson_data_in(geojson, options, None)
+    create_geojson_data_in(geojson, options, &WorldMapping::default())
 }
 
-/// [`create_geojson_data`], tiled or clustered in the registered projection
-/// `crs`, or in lng/lat with `None`: in the projection of a source's style,
-/// its options' `crs`, the data draws there. Cluster children and leaves
-/// come back in lng/lat.
+/// [`create_geojson_data`], tiled or clustered in the world square of
+/// `world`: in that of a source's style, its options' `world`, the data
+/// draws there. Cluster children and leaves come back in lng/lat.
 pub fn create_geojson_data_in(
     geojson: GeoJson,
     options: &Arc<GeoJSONOptions>,
-    crs: Option<&Arc<CrsMapping>>,
+    world: &WorldMapping,
 ) -> Result<Arc<dyn GeoJSONData>, Error> {
     let collection = matches!(geojson, GeoJson::FeatureCollection(_));
     let features =
         mln_style::feature::geojson::features(geojson).map_err(|e| Error::invalid_argument(e.to_string()))?;
-    create(features, collection, options, crs)
+    create(features, collection, options, world)
 }
 
 /// The data of GeoJSON text `data`, built with `options`. Text that isn't
@@ -451,7 +433,7 @@ fn build_inline(inline: &Result<GeoJson, String>, options: &GeoJsonSourceOptions
 /// The data of `geojson` built with `options`, in their projection, or
 /// `None`, logged, for GeoJSON that can't be built.
 fn build_logged(geojson: GeoJson, options: &GeoJsonSourceOptions) -> Option<Arc<dyn GeoJSONData>> {
-    match create_geojson_data_in(geojson, &options.options, options.crs.as_ref()) {
+    match create_geojson_data_in(geojson, &options.options, &options.world) {
         Ok(data) => Some(data),
         Err(e) => {
             log::error!(target: PARSE_STYLE, "Failed to parse GeoJSON data: {e}");
@@ -479,7 +461,7 @@ impl GeoJsonOrigin {
     /// in the style's, the origin warns once that the data must be set
     /// again.
     fn draws(&mut self, id: &str, options: &GeoJsonSourceOptions, data: &Arc<dyn GeoJSONData>) -> bool {
-        if tiled_in(&**data, options.crs.as_ref()) {
+        if data.world() == &options.world {
             return true;
         }
         let warned = self.warned.as_ref().is_some_and(|warned| std::ptr::addr_eq(warned.as_ptr(), Arc::as_ptr(data)));
@@ -695,8 +677,8 @@ pub fn set_data(id: impl Into<String>, geojson: Option<Arc<dyn GeoJSONData>>) ->
 /// one.
 pub fn set_geojson(id: impl Into<String>, geojson: Arc<GeoJson>, data: Arc<dyn GeoJSONData>) -> Edit {
     Edit::update_source::<GeoJsonSourceType>(id, "a GeoJSON source", move |source| {
-        let crs = source.options.crs.as_ref();
-        let keep = crs.is_some() || !tiled_in(&*data, crs);
+        let world = &source.options.world;
+        let keep = *world != WorldMapping::default() || data.world() != world;
         source.options.url = None;
         source.options.inline = None;
         source.options.kept = keep.then_some(geojson);

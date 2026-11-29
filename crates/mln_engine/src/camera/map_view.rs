@@ -1,6 +1,7 @@
 //! One view of a map: the camera, size and projection that a map snapshot or a
 //! rendered frame shows.
 
+use mln_style::crs::WorldMapping;
 use mln_style::error::Error;
 use mln_style::geo::{LatLng, WrapMode};
 use mln_style::size::Size;
@@ -13,7 +14,6 @@ use crate::camera::mode::{ConstrainMode, ViewportMode};
 use crate::camera::projection_mode::{AxonometricMode, ProjectionMode};
 use crate::camera::transform_state::TransformState;
 use crate::camera::view::{ViewParams, center_offset, zoom_scale};
-use crate::geo::world::WorldMapping;
 use crate::geo::{EdgeInsets, NorthOrientation};
 
 /// A camera with every member set: the camera that a map has, where

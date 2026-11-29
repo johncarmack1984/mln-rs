@@ -50,7 +50,8 @@ pub struct WorldBox {
     pub max: Point<f64>,
 }
 
-/// A lng/lat box as places in the world square ([`BoxSamples::new`]).
+/// A lng/lat box as places in the world square
+/// ([`WorldMapping::lng_lat_box_samples`](super::WorldMapping::lng_lat_box_samples)).
 #[derive(Clone, Debug, PartialEq)]
 pub struct BoxSamples {
     /// The box's samples, row by row from its north-west corner.
@@ -61,16 +62,15 @@ pub struct BoxSamples {
 }
 
 impl BoxSamples {
-    /// The places in the world square of `bounds`, which
-    /// `world_from_lng_lats` finds for a batch of lng/lats as
-    /// [`CrsMapping::world_from_lng_lats`] does: the box sampled on a grid,
-    /// 17 points on a side with its edges and corners, and how far its edges
-    /// stray from the lines between neighboring samples, which a shape that
-    /// holds the samples grows by to hold the box. Corners alone miss most of
-    /// a box whose edges curve, as a parallel does around a pole, and the
-    /// inside of the box matters where a projection runs off to infinity.
+    /// The samples of `bounds`, as
+    /// [`WorldMapping::lng_lat_box_samples`](super::WorldMapping::lng_lat_box_samples)
+    /// takes them, at the places in the world square that
+    /// `world_from_lng_lats` finds for a batch of lng/lats.
     #[must_use]
-    pub fn new(bounds: &LatLngBounds, world_from_lng_lats: impl FnOnce(&[[f64; 2]], &mut [[f64; 2]])) -> BoxSamples {
+    pub(crate) fn new(
+        bounds: &LatLngBounds,
+        world_from_lng_lats: impl FnOnce(&[[f64; 2]], &mut [[f64; 2]]),
+    ) -> BoxSamples {
         let longitude_at = |step: usize| {
             if step == BOX_SAMPLE_STEPS {
                 bounds.east()
@@ -155,7 +155,7 @@ impl BoxSamples {
 /// does: the nearest place inside the square, then the edge of the answers on
 /// the line to its center, then the converter's own finite answer.
 #[derive(Debug)]
-pub struct CrsMapping {
+pub(crate) struct CrsMapping {
     crs: Arc<Crs>,
     /// The latitude range, found on its first use.
     latitude_range: OnceLock<[f64; 2]>,
@@ -164,20 +164,20 @@ pub struct CrsMapping {
 impl CrsMapping {
     /// The mapping of `crs`.
     #[must_use]
-    pub fn new(crs: Arc<Crs>) -> CrsMapping {
+    pub(crate) fn new(crs: Arc<Crs>) -> CrsMapping {
         CrsMapping { crs, latitude_range: OnceLock::new() }
     }
 
     /// The projection's coordinate reference system.
     #[must_use]
-    pub fn crs(&self) -> &Arc<Crs> {
+    pub(crate) fn crs(&self) -> &Arc<Crs> {
         &self.crs
     }
 
     /// Each lng/lat in degrees of `lng_lats` to its place in the world
     /// square, into `world`, which is as long: NaN where the projection has
     /// none.
-    pub fn world_from_lng_lats(&self, lng_lats: &[[f64; 2]], world: &mut [[f64; 2]]) {
+    pub(crate) fn world_from_lng_lats(&self, lng_lats: &[[f64; 2]], world: &mut [[f64; 2]]) {
         if lng_lats.is_empty() {
             return;
         }
@@ -194,7 +194,7 @@ impl CrsMapping {
     /// one inside the world square, or else the last one with an answer on
     /// the line to the square's center, or else the converter's own finite
     /// answer there; NaN where there is none of these.
-    pub fn lng_lats_from_world(&self, world: &[[f64; 2]], lng_lats: &mut [[f64; 2]]) {
+    pub(crate) fn lng_lats_from_world(&self, world: &[[f64; 2]], lng_lats: &mut [[f64; 2]]) {
         self.own_answers(world, lng_lats);
         // The positions still without an answer, by index, and their nearest
         // places inside the world square.
@@ -221,7 +221,7 @@ impl CrsMapping {
     /// own, rather than the nearest one that
     /// [`lng_lats_from_world`](Self::lng_lats_from_world) falls back on.
     #[must_use]
-    pub fn has_lat_lng(&self, world: [f64; 2]) -> bool {
+    pub(crate) fn has_lat_lng(&self, world: [f64; 2]) -> bool {
         let mut lng_lat = [[0.0; 2]];
         self.own_answers(&[world], &mut lng_lat);
         is_answer(&lng_lat[0]) && lng_lat[0][1].abs() <= 90.0
@@ -234,26 +234,12 @@ impl CrsMapping {
     /// Mercator does, and short of the pole that a polar projection puts at
     /// infinity. It is found once, when first asked for.
     #[must_use]
-    pub fn latitude_range(&self) -> [f64; 2] {
+    pub(crate) fn latitude_range(&self) -> [f64; 2] {
         *self.latitude_range.get_or_init(|| {
             let mut center = [[0.0; 2]];
             self.lng_lats_from_world(&[[0.5, 0.5]], &mut center);
             [self.latitude_limit(center[0], -90.0), self.latitude_limit(center[0], 90.0)]
         })
-    }
-
-    /// The rectangle in the world square around a lng/lat box, as
-    /// [`BoxSamples::world_box`] finds it.
-    #[must_use]
-    pub fn lng_lat_box_to_world_box(&self, bounds: &LatLngBounds) -> WorldBox {
-        self.lng_lat_box_samples(bounds).world_box()
-    }
-
-    /// The places in the world square of a lng/lat box, sampled as
-    /// [`BoxSamples::new`] samples it.
-    #[must_use]
-    pub fn lng_lat_box_samples(&self, bounds: &LatLngBounds) -> BoxSamples {
-        BoxSamples::new(bounds, |lng_lats, world| self.world_from_lng_lats(lng_lats, world))
     }
 
     /// The CRS position of a place in the world square.

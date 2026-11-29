@@ -10,7 +10,7 @@ use geojson::{GeoJson, GeometryValue};
 use mln_builtins::sources::geojson::{GeoJSONData, create_geojson_data_in, set_data, set_geojson};
 use mln_builtins::sources::image::set_image;
 use mln_style::bitmap::PremultipliedImage;
-use mln_style::crs::CrsMapping;
+use mln_style::crs::WorldMapping;
 use mln_style::error::Error;
 use mln_style::expression::Functions;
 use mln_style::geo::{LatLng, LatLngBounds};
@@ -801,7 +801,7 @@ fn queue_geojson(
             check_clusterable(&geojson)?;
         }
         let instance = find_source(&entry.core, source_id)?.instance();
-        let building = BuildFor { options: Arc::clone(&data.options.options), crs: data.options.crs.clone() };
+        let building = BuildFor { options: Arc::clone(&data.options.options), world: data.options.world.clone() };
         Ok((instance, data.load, building, data.options.synchronous_update, geojson))
     })();
     let (instance, load, building, synchronous, geojson) = match found {
@@ -834,11 +834,11 @@ fn queue_geojson(
     Ok(None)
 }
 
-/// What GeoJSON data is built for: a source's options, and the registered
-/// projection of its style, `None` in a built-in projection.
+/// What GeoJSON data is built for: a source's options, and how lng/lat maps
+/// to the world square of its style.
 struct BuildFor {
     options: Arc<GeoJSONOptions>,
-    crs: Option<Arc<CrsMapping>>,
+    world: WorldMapping,
 }
 
 /// GeoJSON data built for a source, and the GeoJSON it was built from in a
@@ -852,11 +852,11 @@ struct Built {
 impl BuildFor {
     /// The data of `geojson`, tiled in the projection.
     fn build(&self, geojson: GeoJson) -> Result<Built, Error> {
-        let Some(crs) = &self.crs else {
-            return Ok(Built { data: create_geojson_data_in(geojson, &self.options, None)?, kept: None });
-        };
+        if self.world == WorldMapping::default() {
+            return Ok(Built { data: create_geojson_data_in(geojson, &self.options, &self.world)?, kept: None });
+        }
         let kept = Arc::new(geojson);
-        let data = create_geojson_data_in(GeoJson::clone(&kept), &self.options, Some(crs))?;
+        let data = create_geojson_data_in(GeoJson::clone(&kept), &self.options, &self.world)?;
         Ok(Built { data, kept: Some(kept) })
     }
 }
@@ -902,7 +902,7 @@ fn start_geojson(
 fn current_geojson(map: &mln_engine::map::Map, id: &str, instance: SourceInstance) -> Option<(BuildFor, u64)> {
     let source = map.source(id).filter(|source| source.instance() == instance)?;
     let data = SourceData::<GeoJsonSourceType>::recover(source)?;
-    Some((BuildFor { options: Arc::clone(&data.options.options), crs: data.options.crs.clone() }, data.load))
+    Some((BuildFor { options: Arc::clone(&data.options.options), world: data.options.world.clone() }, data.load))
 }
 
 /// Installs data that a background thread built, unless something replaced

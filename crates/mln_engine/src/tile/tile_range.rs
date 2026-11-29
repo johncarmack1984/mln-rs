@@ -1,12 +1,12 @@
 use geometry::Point;
 use mln_style::constants;
+use mln_style::crs::WorldBox;
 use mln_style::geo::{LatLng, LatLngBounds};
 use mln_style::math::{clamp_f64, wrap};
 use mln_style::range::Range;
 use mln_style::tile_id::CanonicalTileID;
 
 use crate::geo::projection::Projection;
-use crate::geo::world::WorldBox;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TileRange {

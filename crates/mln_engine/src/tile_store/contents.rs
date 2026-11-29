@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use glam::DMat4;
 use mln_style::collections::{VecMap, VecSet};
+use mln_style::crs::WorldMapping;
 use mln_style::error::Error;
 use mln_style::expression::GlobalStateMap;
 use mln_style::hash::HashMap;
@@ -20,7 +21,6 @@ use crate::draw::dynamic_texture_atlas::{AtlasLease, BinUse, DynamicTextureAtlas
 use crate::draw::identity::SimpleIdentity;
 use crate::draw::tile_render_data::TileAtlasTextures;
 use crate::exec::pool::TaskGroup;
-use crate::geo::world::WorldMapping;
 use crate::image::image_store::ImageType;
 use crate::layer::bucket::{ErasedBucket, LayerFeatureStates};
 use crate::layer::bucket_geometry::BucketGeometry;

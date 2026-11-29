@@ -6,12 +6,13 @@ use std::sync::Arc;
 
 use crate::collections::VecMap;
 use crate::conversion::{Convertible, Error};
-use crate::crs::{Crs, CrsMapping};
+use crate::crs::{Crs, WorldMapping};
 use crate::expression::Functions;
 use crate::feature::Value;
 use crate::layer::{ErasedStyleLayerType, Layer, SourceKind};
 use crate::log_target;
 use crate::member::{self, ErasedMember, Place};
+use crate::projection::Projection;
 use crate::source::ErasedStyleSourceType;
 
 /// The expression functions, layer types, source types and extension
@@ -24,7 +25,7 @@ pub struct StyleRegistry {
     source_types: VecMap<&'static str, &'static dyn ErasedStyleSourceType>,
     root_members: VecMap<&'static str, &'static dyn ErasedMember>,
     layer_members: VecMap<&'static str, &'static dyn ErasedMember>,
-    projections: VecMap<String, Arc<CrsMapping>>,
+    projections: VecMap<String, WorldMapping>,
 }
 
 /// A member's JSON value, and its parsed value where the registry has the
@@ -63,7 +64,7 @@ impl StyleRegistry {
         }
         let mut projections_by_name = VecMap::new();
         for crs in projections {
-            projections_by_name.entry(crs.name.clone()).or_insert_with(|| Arc::new(CrsMapping::new(crs)));
+            projections_by_name.entry(crs.name.clone()).or_insert_with(|| WorldMapping::new(crs));
         }
         StyleRegistry {
             functions,
@@ -139,8 +140,16 @@ impl StyleRegistry {
     /// The mapping of the registered projection `name`, which a style's
     /// `projection.type` can name.
     #[must_use]
-    pub fn projection(&self, name: &str) -> Option<&Arc<CrsMapping>> {
+    pub fn projection(&self, name: &str) -> Option<&WorldMapping> {
         self.projections.get(name)
+    }
+
+    /// How lng/lat maps to the world square of a style drawn in
+    /// `projection`: the mapping of the registered projection it names, if
+    /// the registry has it, else Mercator's.
+    #[must_use]
+    pub fn world(&self, projection: &Projection) -> WorldMapping {
+        projection.registered_name().and_then(|name| self.projection(name)).cloned().unwrap_or_default()
     }
 
     /// The extension member `name` at `place`, if the registry has it.

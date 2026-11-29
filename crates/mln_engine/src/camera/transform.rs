@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use geometry::Point;
 use glam::DVec3;
+use mln_style::crs::WorldMapping;
 use mln_style::error::Error;
 use mln_style::geo::{LatLng, WrapMode};
 use mln_style::size::Size;
@@ -29,7 +30,6 @@ use crate::camera::{
     camera_pose,
 };
 use crate::geo::constants::M2PI;
-use crate::geo::world::WorldMapping;
 use crate::geo::{EdgeInsets, LatLngAltitude, ScreenCoordinate};
 use crate::log_target;
 

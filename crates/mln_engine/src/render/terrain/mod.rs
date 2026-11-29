@@ -62,6 +62,7 @@ pub use elevation::{TerrainElevation, TileGround};
 pub(crate) use fog::terrain_fog;
 pub use ground::{FrameGround, GroundHeights, StandingDraw, height_binding, point_center};
 use mln_gfx::gpu::Gpu;
+use mln_style::crs::WorldMapping;
 use mln_style::hash::HashMap;
 use mln_style::layer::SourceKind;
 use mln_style::tile_id::CanonicalTileID;
@@ -70,7 +71,6 @@ pub(crate) use stacks::{DrapeStacks, Draped};
 
 use crate::draw::context::Context;
 use crate::draw::store::Texture;
-use crate::geo::world::WorldMapping;
 use crate::layer::layer_drawing::ChangedBuckets;
 use crate::map::{MapMode, TerrainSkirtLength};
 use crate::render::events::RendererEvent;

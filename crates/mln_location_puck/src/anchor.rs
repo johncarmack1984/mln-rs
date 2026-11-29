@@ -140,8 +140,7 @@ mod tests {
 
     use mln_engine::camera::TransformState;
     use mln_engine::geo::constants::{EARTH_RADIUS_M, M2PI};
-    use mln_engine::geo::world::WorldMapping;
-    use mln_style::crs::{Crs, CrsMapping};
+    use mln_style::crs::{Crs, WorldMapping};
     use mln_style::geo::WrapMode;
     use mln_style::size::Size;
     use mln_style::types::{ProjectionDefinition, ProjectionType};
@@ -163,7 +162,7 @@ mod tests {
     fn identity_camera(latitude: f64, longitude: f64, zoom: f64) -> TransformState {
         let mut state = TransformState::default();
         state.set_size(Size::new(512, 256));
-        state.set_world(WorldMapping::Crs(Arc::new(CrsMapping::new(Arc::new(Crs::identity())))));
+        state.set_world(WorldMapping::new(Arc::new(Crs::identity())));
         state.set_lat_lng_zoom(&LatLng::new(latitude, longitude).unwrap(), zoom);
         state
     }

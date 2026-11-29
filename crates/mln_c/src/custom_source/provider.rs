@@ -9,7 +9,7 @@ use mln_builtins::sources::geojson::TileFeatures;
 use mln_engine::exec::pool::{Pool, TaskGroup};
 use mln_engine::tile::OverscaledTileID;
 use mln_engine::tile::tile_range::TileRange;
-use mln_style::crs::{CrsMapping, WorldBox};
+use mln_style::crs::{WorldBox, WorldMapping};
 use mln_style::error::Error;
 use mln_style::geo::LatLngBounds;
 use mln_style::hash::HashMap;
@@ -274,31 +274,25 @@ impl<D: Clone> CustomTileLoader<D> {
 pub(crate) struct CustomProvider<D: Clone + Send + 'static> {
     fetch_tile_function: Option<HostFunction>,
     cancel_tile_function: Option<HostFunction>,
-    /// The registered projection whose grid the tiles are in; `None` for
-    /// Mercator's.
-    crs: Option<Arc<CrsMapping>>,
+    /// How lng/lat maps to the world square whose grid the tiles are in.
+    world: WorldMapping,
     loader: Mutex<CustomTileLoader<D>>,
     calls: TaskGroup,
     this: Weak<Self>,
 }
 
 impl<D: Clone + Send + 'static> CustomProvider<D> {
-    /// A provider of tiles in the grid of the registered projection `crs`, or
-    /// of Mercator's with `None`, whose host functions, which `host` makes
-    /// for it, run on `pool`. `host` gets the provider, for the handle that
-    /// the functions give the host.
+    /// A provider of tiles in the grid of the world square of `world`, whose
+    /// host functions, which `host` makes for it, run on `pool`. `host` gets
+    /// the provider, for the handle that the functions give the host.
     #[must_use]
-    pub(crate) fn new(
-        pool: &Pool,
-        crs: Option<Arc<CrsMapping>>,
-        host: impl FnOnce(&Weak<Self>) -> HostFunctions,
-    ) -> Arc<Self> {
+    pub(crate) fn new(pool: &Pool, world: WorldMapping, host: impl FnOnce(&Weak<Self>) -> HostFunctions) -> Arc<Self> {
         Arc::new_cyclic(|this| {
             let (fetch_tile_function, cancel_tile_function) = host(this);
             CustomProvider {
                 fetch_tile_function,
                 cancel_tile_function,
-                crs,
+                world,
                 loader: Mutex::new(CustomTileLoader::new()),
                 calls: TaskGroup::serial(pool),
                 this: Weak::clone(this),
@@ -363,9 +357,11 @@ impl<D: Clone + Send + 'static> CustomProvider<D> {
     /// Invalidates each tile that `bounds` intersect, at the tile's own zoom,
     /// in the grid that the tiles are in.
     pub(crate) fn invalidate_region(&self, bounds: LatLngBounds) {
-        let region = match &self.crs {
-            Some(crs) => Region::World(crs.lng_lat_box_to_world_box(&bounds)),
-            None => Region::LngLat(bounds),
+        // A world that wraps covers the bounds across the antimeridian.
+        let region = if self.world.wraps() {
+            Region::LngLat(bounds)
+        } else {
+            Region::World(self.world.lng_lat_box_to_world_box(&bounds))
         };
         self.with_loader(move |loader| loader.invalidate_region(&region));
     }
@@ -419,10 +415,10 @@ impl CustomGeometryProvider {
     /// functions run on `pool`. It cuts the host's GeoJSON in its turn,
     /// only for a tile that needs it.
     pub(crate) fn of_source(options: &CustomGeometrySourceOptions, pool: &Pool) -> Arc<Self> {
-        let (tile_options, crs) = (Arc::clone(&options.tile_options), options.crs.clone());
-        CustomProvider::new(pool, options.crs.clone(), |provider| {
+        let (tile_options, world) = (Arc::clone(&options.tile_options), options.world.clone());
+        CustomProvider::new(pool, options.world.clone(), |provider| {
             let make: MakeData<_, Arc<TileFeatures>> = Arc::new(move |geojson, tile_id: &CanonicalTileID| {
-                Arc::new(tile_features(geojson, tile_id, &tile_options, crs.as_deref()))
+                Arc::new(tile_features(geojson, tile_id, &tile_options, &world))
             });
             host_functions(&options.tile_functions, Responder { provider: Weak::clone(provider), make })
         })
@@ -433,7 +429,7 @@ impl CustomVectorProvider {
     /// The provider of the tiles of a source of `options`, whose host
     /// functions run on `pool`.
     pub(crate) fn of_source(options: &CustomVectorSourceOptions, pool: &Pool) -> Arc<Self> {
-        CustomProvider::new(pool, options.crs.clone(), |provider| {
+        CustomProvider::new(pool, options.world.clone(), |provider| {
             let make: MakeData<CustomVectorTileData, CustomVectorTileData> = Arc::new(|data, _| data);
             host_functions(&options.tile_functions, Responder { provider: Weak::clone(provider), make })
         })
@@ -511,7 +507,7 @@ mod tests {
     fn recorded(pool: &Pool, cancels: bool) -> (Arc<CustomProvider<u32>>, Calls) {
         let calls = Calls::default();
         let (fetches, cancelled) = (Arc::clone(&calls), Arc::clone(&calls));
-        let provider = CustomProvider::new(pool, None, |_| {
+        let provider = CustomProvider::new(pool, WorldMapping::default(), |_| {
             let fetch: HostFunction = Box::new(move |tile_id| fetches.lock().push(HostCall::Fetch(*tile_id)));
             let cancel: HostFunction = Box::new(move |tile_id| cancelled.lock().push(HostCall::Cancel(*tile_id)));
             (Some(fetch), cancels.then_some(cancel))
@@ -717,7 +713,7 @@ mod tests {
     fn host_calls_run_off_the_calling_thread_in_order_and_may_reenter() {
         let pool = Pool::new(4);
         let fetches: Arc<Mutex<Vec<(ThreadId, CanonicalTileID)>>> = Arc::default();
-        let provider = CustomProvider::new(&pool, None, |provider: &Weak<CustomProvider<u32>>| {
+        let provider = CustomProvider::new(&pool, WorldMapping::default(), |provider: &Weak<CustomProvider<u32>>| {
             let (fetches, provider) = (Arc::clone(&fetches), Weak::clone(provider));
             let fetch: HostFunction = Box::new(move |tile_id: &CanonicalTileID| {
                 fetches.lock().push((std::thread::current().id(), *tile_id));
@@ -759,12 +755,11 @@ mod tests {
         }
     }
 
-    /// The tiles 2/2/0 and 2/2/1, of the grid of the registered projection
-    /// `crs` or Mercator's, that a region from 60 to 80 N and 0 to 30 E
-    /// invalidates.
-    fn invalidated_in(crs: Option<Arc<CrsMapping>>) -> Vec<CanonicalTileID> {
+    /// The tiles 2/2/0 and 2/2/1, of the grid of the world square of
+    /// `world`, that a region from 60 to 80 N and 0 to 30 E invalidates.
+    fn invalidated_in(world: WorldMapping) -> Vec<CanonicalTileID> {
         let pool = Pool::local();
-        let provider = CustomProvider::new(&pool, crs, |_| (None, None));
+        let provider = CustomProvider::new(&pool, world, |_| (None, None));
         let invalidated: Arc<Mutex<Vec<CanonicalTileID>>> = Arc::default();
         for (key, y) in [0, 1].into_iter().enumerate() {
             let tile = CanonicalTileID::new(2, 2, y);
@@ -786,8 +781,11 @@ mod tests {
     // 2/2/1 too.
     #[test]
     fn a_region_invalidates_its_tiles_in_the_grid_of_a_registered_projection() {
-        let identity = Arc::new(CrsMapping::new(Arc::new(Crs::identity())));
-        assert_eq!(vec![CanonicalTileID::new(2, 2, 0)], invalidated_in(Some(identity)));
-        assert_eq!(vec![CanonicalTileID::new(2, 2, 0), CanonicalTileID::new(2, 2, 1)], invalidated_in(None));
+        let identity = WorldMapping::new(Arc::new(Crs::identity()));
+        assert_eq!(vec![CanonicalTileID::new(2, 2, 0)], invalidated_in(identity));
+        assert_eq!(
+            vec![CanonicalTileID::new(2, 2, 0), CanonicalTileID::new(2, 2, 1)],
+            invalidated_in(WorldMapping::default())
+        );
     }
 }

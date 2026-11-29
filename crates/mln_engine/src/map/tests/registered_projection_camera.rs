@@ -1,6 +1,7 @@
 //! A map in a registered projection, as its views, conversions and camera
 //! helpers see it.
 
+use mln_style::crs::WorldMapping;
 use mln_style::error::ErrorKind;
 use mln_style::geo::{LatLng, LatLngBounds, WrapMode};
 use mln_style::size::Size;
@@ -9,7 +10,6 @@ use crate::camera::{BoundOptions, CameraFitOptions, CameraOptions, ConstrainMode
 use crate::exec::queue::Queue;
 use crate::geo::ScreenCoordinate;
 use crate::geo::projection::Projection;
-use crate::geo::world::WorldMapping;
 use crate::map::{Map, MapOptions};
 use crate::storage::stub_file_source::{ResponseType, StubFileSource};
 use crate::tests::{crs, registry_builder};
@@ -147,7 +147,8 @@ fn a_queried_feature_has_the_location_the_identity_gives_its_tile_coordinates() 
         crate::tile::convert_feature(&point, &point.get_geometries().unwrap(), &tile, &crs::identity()).unwrap();
     assert_eq!(Some(geo_types::Geometry::Point(geo_types::Point::new(-45.0, 0.0))), converted.geometry);
     let mercator =
-        crate::tile::convert_feature(&point, &point.get_geometries().unwrap(), &tile, &WorldMapping::Mercator).unwrap();
+        crate::tile::convert_feature(&point, &point.get_geometries().unwrap(), &tile, &WorldMapping::default())
+            .unwrap();
     let Some(geo_types::Geometry::Point(mercator)) = mercator.geometry else { panic!("a point: {mercator:?}") };
     assert_eq!(-90.0, mercator.x());
     assert_near(0.0, mercator.y(), 1e-12);

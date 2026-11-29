@@ -17,7 +17,7 @@ pub use reproject::{features_from_world, features_to_world};
 
 use crate::collections::VecMap;
 use crate::conversion::{Convertible, Error as ConversionError};
-use crate::crs::{CrsMapping, same_mapping};
+use crate::crs::WorldMapping;
 use crate::expression::{Expr, Functions};
 use crate::layer::SourceKind;
 use crate::range::Range;
@@ -119,11 +119,10 @@ pub struct GeoJsonSourceOptions {
     pub inline: Option<InlineGeoJson>,
     /// `options.synchronous_update` until the source's override replaces it.
     pub synchronous_update: bool,
-    /// The registered projection that the source's style is drawn in, whose
-    /// world square its data is tiled in; `None` in the built-in projections,
-    /// which tile it in lng/lat. The style sets it when the source joins it
-    /// and when its projection changes.
-    pub crs: Option<Arc<CrsMapping>>,
+    /// How lng/lat maps to the world square of the source's style, where its
+    /// data is tiled: Mercator's tiles it in lng/lat. The style sets it when
+    /// the source joins it and when its projection changes.
+    pub world: WorldMapping,
     /// The GeoJSON that the data set on the source was built from, which
     /// the source keeps while its style is in a registered projection, to
     /// tile it again when the projection changes.
@@ -134,7 +133,14 @@ impl GeoJsonSourceOptions {
     #[must_use]
     pub fn new(options: Arc<GeoJSONOptions>) -> Self {
         let synchronous_update = options.synchronous_update;
-        GeoJsonSourceOptions { options, url: None, inline: None, synchronous_update, crs: None, kept: None }
+        GeoJsonSourceOptions {
+            options,
+            url: None,
+            inline: None,
+            synchronous_update,
+            world: WorldMapping::default(),
+            kept: None,
+        }
     }
 
     /// Whether the source has GeoJSON to tile again when its style's
@@ -164,14 +170,15 @@ impl StyleSourceType for GeoJsonSourceType {
         crate::conversion::source::convert_geojson_source(value, functions, error)
     }
 
-    /// The source with `crs` in its options, whose GeoJSON loads again to
-    /// be tiled in it, if it has some ([`GeoJsonSourceOptions::tiles_again`]).
-    fn in_projection(source: &SourceData<Self>, crs: Option<&Arc<CrsMapping>>) -> Option<SourceData<Self>> {
-        if same_mapping(source.options.crs.as_ref(), crs) {
+    /// The source with `world` in its options, whose GeoJSON loads again
+    /// to be tiled in it, if it has some
+    /// ([`GeoJsonSourceOptions::tiles_again`]).
+    fn in_projection(source: &SourceData<Self>, world: &WorldMapping) -> Option<SourceData<Self>> {
+        if source.options.world == *world {
             return None;
         }
         let mut source = source.clone();
-        source.options.crs = crs.cloned();
+        source.options.world = world.clone();
         if source.options.tiles_again() {
             source.load += 1;
         }
@@ -181,7 +188,7 @@ impl StyleSourceType for GeoJsonSourceType {
     /// In a built-in projection, the source lets go of the GeoJSON it kept
     /// once its data is tiled in lng/lat.
     fn options_once_described(options: &GeoJsonSourceOptions) -> GeoJsonSourceOptions {
-        if options.crs.is_none() && options.kept.is_some() {
+        if options.world == WorldMapping::default() && options.kept.is_some() {
             return GeoJsonSourceOptions { kept: None, ..options.clone() };
         }
         options.clone()

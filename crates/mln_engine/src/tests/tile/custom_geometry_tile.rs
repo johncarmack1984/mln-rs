@@ -55,7 +55,7 @@ fn invoke_tile_changed() {
             &mut result,
             &SourceQueryOptions::default(),
             None,
-            &crate::geo::world::WorldMapping::Mercator,
+            &mln_style::crs::WorldMapping::default(),
         )
         .unwrap();
     assert_eq!(result.len(), 1);

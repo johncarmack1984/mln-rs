@@ -18,7 +18,6 @@ use mln_engine::draw::{
     Draw, DrawRange, Draws, IndexBuffer, LayerFrame, Mesh, MeshDesc, Resources, Target, Texture, Textures, Uniforms,
     VertexBinding, VertexBuffer,
 };
-use mln_engine::geo::world::WorldMapping;
 use mln_engine::layer::{
     DemContents, EvaluateCx, EvaluatedLayer, Evaluation, FrameTile, ImageId, Layer, LayerValues, OnTerrain, PrepareCx,
     RasterLayoutVertex, SurfaceLight, TileCx, TileData, UpdateCx,
@@ -35,6 +34,7 @@ use mln_gfx::types::{TextureChannelDataType, TextureFilterType, TextureWrapType}
 use mln_gfx::{ColorMode, CullFaceMode, DrawMode, Rgba, Size};
 use mln_style::color::Color;
 use mln_style::constants::EXTENT;
+use mln_style::crs::WorldMapping;
 use mln_style::layers::Hillshade;
 use mln_style::layers::hillshade_layer_properties::HillshadePaintProperties;
 use mln_style::math::deg2radf;
@@ -552,7 +552,7 @@ impl RenderHillshadeLayer {
 mod tests {
     use std::sync::Arc;
 
-    use mln_style::crs::{Crs, CrsMapping};
+    use mln_style::crs::Crs;
 
     use super::*;
 
@@ -568,7 +568,7 @@ mod tests {
         let mercator = log2_world_width(&WorldMapping::default());
         assert!((mercator - 25.2562).abs() < 2e-6, "{mercator}");
         // The identity's world is 180 units wide, its units taken as meters.
-        let identity = WorldMapping::Crs(Arc::new(CrsMapping::new(Arc::new(Crs::identity()))));
+        let identity = WorldMapping::new(Arc::new(Crs::identity()));
         let identity_width = log2_world_width(&identity);
         assert!((identity_width - 7.491_853).abs() < 1e-6, "{identity_width}");
     }

@@ -14,6 +14,7 @@ use geometry::Point;
 use glam::Vec2;
 use mln_style::collections::VecMap;
 use mln_style::constants;
+use mln_style::crs::WorldMapping;
 use mln_style::error::Error;
 use mln_style::expression::{EvaluationContext, GlobalStateMap};
 use mln_style::feature::{
@@ -27,7 +28,6 @@ use mln_style::types::{AlignmentType, CirclePitchScaleType, TranslateAnchorType}
 
 use crate::camera::{TileCoordinate, TileProjector, VerticalPerspectiveProjection, View};
 use crate::geo::ScreenCoordinate;
-use crate::geo::world::WorldMapping;
 use crate::layer::render_layer::RenderLayer;
 use crate::placement::Overlap;
 use crate::query::RenderedQueryOptions;

@@ -7,10 +7,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use geometry::Point;
 use mln_style::constants::LATITUDE_MAX;
-use mln_style::crs::{Crs, CrsConverter};
+use mln_style::crs::{Crs, CrsConverter, WorldMapping};
 use mln_style::geo::{LatLng, LatLngBounds};
 
-use super::{CrsMapping, WorldMapping};
 use crate::geo::constants::EARTH_RADIUS_M;
 use crate::tests::crs::{self, crs, identity, mapping};
 
@@ -25,13 +24,6 @@ fn lat_lng(world: &WorldMapping, x: f64, y: f64) -> LatLng {
 #[track_caller]
 fn assert_near(expected: f64, actual: f64, tolerance: f64) {
     assert!((expected - actual).abs() <= tolerance, "{actual} is not within {tolerance} of {expected}");
-}
-
-fn crs_mapping(world: &WorldMapping) -> &CrsMapping {
-    match world {
-        WorldMapping::Crs(crs) => crs,
-        WorldMapping::Mercator => panic!("Mercator has no CRS"),
-    }
 }
 
 /// The sample locations of GL JS's
@@ -52,17 +44,17 @@ fn identity_answering_inside() -> WorldMapping {
     ))
 }
 
+/// A lng/lat rotated by 30 degrees, as GL JS's rotated CRS converts it.
+fn rotate([lng, lat]: [f64; 2]) -> [f64; 2] {
+    let (sin, cos) = (std::f64::consts::PI / 6.0).sin_cos();
+    [lng * cos - lat * sin, lng * sin + lat * cos]
+}
+
 /// GL JS's CRS rotated by 30 degrees,
 /// [`createRotatedCrs`](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/util/test/util.ts#L487-L502).
 fn rotated() -> WorldMapping {
     let (sin, cos) = (std::f64::consts::PI / 6.0).sin_cos();
-    mapping(crs(
-        "test:rotated",
-        move |[lng, lat]| [lng * cos - lat * sin, lng * sin + lat * cos],
-        move |[x, y]| [x * cos + y * sin, -x * sin + y * cos],
-        [-150.0, 150.0],
-        300.0,
-    ))
+    mapping(crs("test:rotated", rotate, move |[x, y]| [x * cos + y * sin, -x * sin + y * cos], [-150.0, 150.0], 300.0))
 }
 
 /// Spherical Mercator written as a CRS, so its world coordinates can be
@@ -275,10 +267,9 @@ fn a_rotated_crs_measures_from_its_origin_with_y_down() {
         assert_near(lat, back.latitude(), 5e-11);
     }
     let location = lat_lng(&world, 0.25, 0.75);
-    let mut position = [[0.0; 2]];
-    crs_mapping(&world).crs().converter.forward(&[[location.longitude(), location.latitude()]], &mut position);
-    assert_near(-150.0 + 0.25 * 300.0, position[0][0], 5e-11);
-    assert_near(150.0 - 0.75 * 300.0, position[0][1], 5e-11);
+    let position = rotate([location.longitude(), location.latitude()]);
+    assert_near(-150.0 + 0.25 * 300.0, position[0], 5e-11);
+    assert_near(150.0 - 0.75 * 300.0, position[1], 5e-11);
     assert_eq!(300.0, world.meters_per_world_unit(&Point::new(0.5, 0.5)));
 }
 
@@ -288,7 +279,7 @@ fn a_rotated_crs_measures_from_its_origin_with_y_down() {
 #[test]
 fn mercator_written_as_a_crs_maps_as_mercator() {
     let world = mercator_as_crs();
-    let mercator = WorldMapping::Mercator;
+    let mercator = WorldMapping::default();
     // Past its latitude limit, Mercator clamps the latitude.
     let within_limit = SAMPLES.into_iter().filter(|[_, lat]| lat.abs() <= LATITUDE_MAX);
     for [lng, lat] in within_limit.chain([[-180.0, -85.0], [180.0, 85.0]]) {
@@ -352,7 +343,7 @@ fn the_identity_keeps_every_latitude() {
 
 #[test]
 fn a_mercator_box_is_the_rectangle_of_its_corners() {
-    let world = WorldMapping::Mercator;
+    let world = WorldMapping::default();
     let bounds = LatLngBounds::hull(ll(-10.0, -20.0), ll(30.0, 40.0));
     let southwest = world.world_from_lat_lng(&bounds.southwest());
     let northeast = world.world_from_lat_lng(&bounds.northeast());
@@ -384,7 +375,7 @@ fn mercator_projects_as_web_mercator_does() {
 
     use crate::geo::projection::Projection;
 
-    let world = WorldMapping::Mercator;
+    let world = WorldMapping::default();
     assert!(world.wraps());
     assert_eq!("mercator", world.name());
     assert_eq!([-LATITUDE_MAX, LATITUDE_MAX], world.latitude_range());
@@ -408,8 +399,8 @@ fn mappings_are_equal_when_they_are_the_same_one() {
     let a = identity();
     assert_eq!(a, a.clone());
     assert_ne!(a, identity());
-    assert_ne!(a, WorldMapping::Mercator);
-    assert_eq!(WorldMapping::Mercator, WorldMapping::Mercator);
+    assert_ne!(a, WorldMapping::default());
+    assert_eq!(WorldMapping::default(), WorldMapping::default());
 }
 
 // gtest: HillshadeTweaker.NoLatitudeRangeInAWorldThatDoesNotWrap
@@ -419,7 +410,7 @@ fn a_world_that_doesnt_wrap_has_no_latitude_range() {
     assert_eq!([0.0, 0.0], crate::geo::lat_range(&id, &identity()));
     // The same tile row in Mercator is past 84 N, where the shader divides
     // slopes by the cosine of the latitude.
-    let mercator = crate::geo::lat_range(&id, &WorldMapping::Mercator);
+    let mercator = crate::geo::lat_range(&id, &WorldMapping::default());
     assert!(mercator[1] > 84.0, "{mercator:?}");
     assert!(mercator[0] > mercator[1], "{mercator:?}");
 }

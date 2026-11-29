@@ -38,10 +38,10 @@ fn source(style: &Style, id: &str) -> (GeoJsonSourceOptions, u64) {
     (data.options.clone(), data.load)
 }
 
-/// The name of the registered projection that the style's GeoJSON source
-/// `id` tiles in.
-fn tiled_in(style: &Style, id: &str) -> Option<String> {
-    source(style, id).0.crs.map(|crs| crs.crs().name.clone())
+/// The name of the projection whose world square the style's GeoJSON
+/// source `id` tiles in.
+fn tiled_in(style: &Style, id: &str) -> String {
+    source(style, id).0.world.name().to_owned()
 }
 
 /// The projection whose `type` is the style JSON `type_`.
@@ -74,10 +74,10 @@ fn point() -> Arc<GeoJson> {
 fn a_parsed_source_tiles_in_the_styles_registered_projection() {
     let style = style_in(r#""identity""#);
     for id in ["inline", "url", "set"] {
-        assert_eq!(Some("identity"), tiled_in(&style, id).as_deref(), "{id}");
+        assert_eq!("identity", tiled_in(&style, id), "{id}");
     }
     let mercator = style_in(r#""mercator""#);
-    assert_eq!(None, tiled_in(&mercator, "inline"));
+    assert_eq!("mercator", tiled_in(&mercator, "inline"));
 }
 
 // gtest: Source.GeoJSONSourceTilesDataItGotBeforeJoiningAStyleInTheStylesProjection
@@ -85,7 +85,7 @@ fn a_parsed_source_tiles_in_the_styles_registered_projection() {
 fn a_source_that_joins_a_style_tiles_in_its_projection() {
     let mut style = style_in(r#""identity""#);
     style.apply(Edit::AddSource(geojson_source("added", GeoJSONOptions::default_options()))).unwrap();
-    assert_eq!(Some("identity"), tiled_in(&style, "added").as_deref());
+    assert_eq!("identity", tiled_in(&style, "added"));
 }
 
 // GL JS and MapLibre Native tile a GeoJSON source's data again when the
@@ -103,14 +103,14 @@ fn a_projection_change_loads_again_the_geojson_a_source_has() {
     let after = ["inline", "url", "set", "empty"].map(|id| source(&style, id).1);
     assert_eq!([before[0] + 1, before[1] + 1, before[2], before[3]], after);
     for id in ["inline", "url", "set", "empty"] {
-        assert_eq!(None, tiled_in(&style, id), "{id}");
+        assert_eq!("mercator", tiled_in(&style, id), "{id}");
     }
 
     style.apply(set("set", Some(point()))).unwrap();
     let kept = source(&style, "set").1;
     style.apply(Edit::SetProjection(projection(r#""identity""#))).unwrap();
     assert_eq!(kept + 1, source(&style, "set").1);
-    assert_eq!(Some("identity"), tiled_in(&style, "set").as_deref());
+    assert_eq!("identity", tiled_in(&style, "set"));
 }
 
 // A change between built-in projections leaves the sources as they are.

@@ -9,6 +9,7 @@ use std::time::Duration;
 use geo_types::Geometry;
 use glam::{DMat4, DVec3};
 use mln_style::conversion::Convertible;
+use mln_style::crs::WorldMapping;
 use mln_style::error::Error;
 use mln_style::geo::{LatLng, LatLngBounds, WrapMode};
 use mln_style::geometry::for_each_point;
@@ -27,7 +28,6 @@ use crate::camera::{
 use crate::exec::event_queue::{EventQueue, Waker};
 use crate::exec::pool::Pool;
 use crate::geo::projection::Projection;
-use crate::geo::world::WorldMapping;
 use crate::geo::{EdgeInsets, ScreenCoordinate};
 use crate::map::events::{MapEvent, RenderFrameStatus};
 use crate::map::feature_state::FeatureStateStore;
@@ -767,21 +767,19 @@ impl Map {
         self.transform.set_world(world);
     }
 
-    /// The world that the style's projection draws in, in every map mode:
-    /// the registered projection it names, found in the style's registry, or
-    /// Mercator. A name the registry lacks draws Mercator, with a warning.
+    /// The world that the style's projection draws in, in every map mode
+    /// ([`mln_style::Style::world`]). A registered name that the registry
+    /// lacks draws Mercator, with a warning.
     fn world(&self) -> WorldMapping {
-        let Some(name) = self.style.get_projection().registered_name() else {
-            return WorldMapping::Mercator;
-        };
-        let Some(mapping) = self.style.registry().projection(name) else {
+        if let Some(name) = self.style.get_projection().registered_name()
+            && self.style.registry().projection(name).is_none()
+        {
             log::warn!(
                 target: log_target::GENERAL,
                 "The style's projection \"{name}\" isn't registered: the map draws in Mercator"
             );
-            return WorldMapping::Mercator;
-        };
-        WorldMapping::Crs(Arc::clone(mapping))
+        }
+        self.style.world()
     }
 
     // MARK: - Still images

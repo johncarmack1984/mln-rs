@@ -8,12 +8,12 @@ use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay::{Overlay, ShapeType};
 use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::i_float::int::point::IntPoint;
+use mln_style::crs::WorldMapping;
 use mln_style::feature::{
     Feature, GeometryCollection, GeometryCoordinates, GeometryTileFeature, convert_geometry_to_world, signed_area,
 };
 use mln_style::tile_id::CanonicalTileID;
 
-use crate::geo::world::WorldMapping;
 use crate::tile::TileError;
 
 /// Repairs the rings of a polygon from a version 1 vector tile, whose spec

@@ -11,12 +11,12 @@ use mln_engine::camera::{
 use mln_engine::exec::event_queue::Waker;
 use mln_engine::exec::pool::Pool;
 use mln_engine::exec::queue::TimedTask;
-use mln_engine::geo::world::WorldMapping;
 use mln_engine::map::{MapEvent, MapMode, MapSnapshot};
 use mln_engine::text::GlyphCache;
 use mln_engine::text::font_face_engine::FontFaceEngine;
 use mln_engine::text::local_fonts::LocalGlyphs;
 use mln_engine::{Registry, UpdateReader};
+use mln_style::crs::WorldMapping;
 use mln_style::error::{Error, ErrorKind};
 use mln_style::geo::LatLngBounds;
 use mln_style::hash::HashMap;
@@ -1997,7 +1997,7 @@ fn remove(core: &mut RuntimeCore, id: MapId, done: Option<Resolver<()>>, outbox:
         // registered projection alive.
         if let Some(state) = &mut *entry.published.state.lock() {
             state.ground = None;
-            state.world = WorldMapping::Mercator;
+            state.world = WorldMapping::default();
         }
         if let Some(pending) = entry.pending_style.take() {
             outbox.resolve(pending.resolver, Err(Error::cancelled("the map was released")));
