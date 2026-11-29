@@ -62,7 +62,7 @@ fn issue_8542() {
     let features = source.query_source_features(
         &SourceQueryOptions::new(Some(vec!["layer".to_owned()]), None),
         None,
-        &crate::geo::world::WorldMapping::Mercator,
+        &mln_style::crs::WorldMapping::default(),
     );
     assert_eq!(features.unwrap(), Vec::new());
 }

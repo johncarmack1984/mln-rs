@@ -1,8 +1,8 @@
 use geometry::Point;
+use mln_style::crs::{WorldBox, WorldMapping};
 use mln_style::geo::{LatLng, LatLngBounds};
 use mln_style::tile_id::CanonicalTileID;
 
-use crate::geo::world::{WorldBox, WorldMapping};
 use crate::tile::tile_range::TileRange;
 
 fn ll(lat: f64, lon: f64) -> LatLng {
@@ -287,7 +287,7 @@ fn a_world_box_range_follows_the_projection_not_mercator() {
     let in_mercator = TileRange::from_lat_lng_bounds(&bounds, 3);
 
     let rotated_tile = tile_of(&rotated, ll(45.0, 105.0), 3);
-    let mercator_tile = tile_of(&WorldMapping::Mercator, ll(45.0, 105.0), 3);
+    let mercator_tile = tile_of(&WorldMapping::default(), ll(45.0, 105.0), 3);
     assert_ne!(rotated_tile.x, mercator_tile.x);
     assert!(in_rotated.contains(&rotated_tile));
     assert!(!in_rotated.contains(&mercator_tile));

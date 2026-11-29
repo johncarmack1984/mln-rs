@@ -41,7 +41,7 @@ fn set_mlt_tile_data() {
     };
     let mut result = Vec::new();
     contents
-        .query_source_features(&root, &mut result, &options, None, &crate::geo::world::WorldMapping::Mercator)
+        .query_source_features(&root, &mut result, &options, None, &mln_style::crs::WorldMapping::default())
         .unwrap();
     assert_ne!(result, Vec::<crate::tile::feature::Feature>::new());
 }

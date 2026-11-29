@@ -476,10 +476,10 @@ pub struct MapSettings {
     pub mode: MapMode,
     /// The map's pixel ratio, which a raster tile's resource may ask for.
     pub pixel_ratio: f32,
-    /// The tile matrix set of the map's registered projection, in whose
-    /// units a tile's resource asks for the tile's `{bbox}`; `None` on
-    /// Mercator and the globe, whose `{bbox}` is in EPSG:3857 meters.
-    pub tile_matrix_set: Option<TileMatrixSet>,
+    /// The tile matrix set of the map's world, in whose units a tile's
+    /// resource asks for the tile's `{bbox}`: EPSG:3857 meters on Mercator
+    /// and the globe.
+    pub tile_matrix_set: TileMatrixSet,
     /// The map's highest zoom level.
     pub max_zoom: f64,
     /// Where the map's resources load from, if anywhere.

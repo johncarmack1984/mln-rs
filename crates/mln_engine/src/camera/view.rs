@@ -7,6 +7,7 @@ use geometry::Point;
 use glam::dcamera::rh::proj::opengl::perspective;
 use glam::{DMat4, DVec2, DVec3, DVec4};
 use mln_style::constants::TILE_SIZE_D;
+use mln_style::crs::WorldMapping;
 use mln_style::error::Error;
 use mln_style::geo::{LatLng, WrapMode};
 use mln_style::size::Size;
@@ -14,7 +15,7 @@ use mln_style::types::ProjectionDefinition;
 
 use crate::camera::camera::FreeCameraOptions;
 use crate::camera::camera_pose::CameraPose;
-use crate::camera::constants::DEFAULT_FOV;
+use crate::camera::constants::{DEFAULT_FOV, MAX_ZOOM, MIN_ZOOM};
 use crate::camera::map_view::{Camera, LogicalExtent, MapView, Viewport};
 use crate::camera::mode::{ConstrainMode, ViewportMode};
 use crate::camera::projection::{ProjectionData, mercator_tile_matrix};
@@ -24,7 +25,6 @@ use crate::camera::vertical_perspective_projection::VerticalPerspectiveProjectio
 pub use crate::geo::NorthOrientation;
 use crate::geo::constants::M2PI;
 use crate::geo::projection::Projection;
-use crate::geo::world::WorldMapping;
 use crate::geo::{EdgeInsets, ScreenCoordinate};
 use crate::tile::UnwrappedTileID;
 
@@ -67,6 +67,23 @@ pub(crate) fn map_offset(center: &LatLng, scale: f64, globe: bool) -> (f64, f64)
     let cc = world_size / M2PI;
     let y = if globe { cc * latitude.tan().asinh() } else { 0.5 * cc * ((1.0 + f) / (1.0 - f)).ln() };
     (x, y)
+}
+
+/// The map's offset from the world's center that puts `center` at the
+/// center of a view at `scale` in `world`, in pixels: the negated center.
+/// In a world that wraps, the camera places its center by its own formulas,
+/// `map_offset`'s and [`View::center`]'s, which go on past the world's
+/// latitude limit, as the globe's center and an unconstrained one do.
+/// Elsewhere it is the center's place in the world square; `None` where
+/// `world` has none.
+pub(crate) fn center_offset(world: &WorldMapping, center: &LatLng, scale: f64, globe: bool) -> Option<(f64, f64)> {
+    if world.wraps() {
+        return Some(map_offset(center, scale, globe));
+    }
+    let place = world.world_from_lat_lng(center);
+    let world_size = Projection::world_size(scale);
+    let offset = ((0.5 - place.x) * world_size, (0.5 - place.y) * world_size);
+    (offset.0.is_finite() && offset.1.is_finite()).then_some(offset)
 }
 
 /// How many pixels apart the places are whose ground distance gives a
@@ -157,7 +174,7 @@ impl ViewParams {
             center_clamped_to_ground: true,
             globe_free_bearing: false,
             projection_definition: ProjectionDefinition::default(),
-            world: WorldMapping::Mercator,
+            world: WorldMapping::default(),
             projection_transition: 0.0,
             padding: EdgeInsets::default(),
             x: 0.0,
@@ -335,15 +352,17 @@ impl View {
     // MARK: - Camera
 
     /// The center. `WrapMode::Unwrapped` keeps the copy of the world that
-    /// the camera is in; a registered projection's world has no copies.
+    /// the camera is in; a world that doesn't wrap has no copies.
     #[must_use]
     pub fn center(&self, wrap_mode: WrapMode) -> LatLng {
-        if let WorldMapping::Crs(_) = self.params.world {
+        let world = &self.params.world;
+        if !world.wraps() {
             let center = self.center_world();
             let mut lng_lat = [[0.0; 2]];
-            self.params.world.lng_lats_from_world(&[[center.x, center.y]], &mut lng_lat);
+            world.lng_lats_from_world(&[[center.x, center.y]], &mut lng_lat);
             return LatLng::saturating(lng_lat[0][1], lng_lat[0][0], WrapMode::Unwrapped);
         }
+        // The inverse of `map_offset`: see `center_offset`.
         let world_size = Projection::world_size(self.params.scale);
         LatLng::saturating(
             mln_style::math::rad2deg(2.0 * (self.params.y / (world_size / M2PI)).exp().atan() - 0.5 * PI),
@@ -380,24 +399,21 @@ impl View {
     /// `pixelsPerMeter`, inverted): the scale of every height the matrices
     /// place, so that a point at the center's altitude draws at the center.
     pub(crate) fn meters_per_pixel(&self) -> f64 {
-        match &self.params.world {
-            WorldMapping::Mercator => {
-                Projection::meters_per_pixel_at_latitude(self.center(WrapMode::Unwrapped).latitude(), self.zoom())
-            }
-            WorldMapping::Crs(_) => {
-                self.params.world.meters_per_world_unit(&self.center_world())
-                    / Projection::world_size(self.params.scale)
-            }
-        }
+        // At a zoom in the zoom range: the globe's zooms below it scale
+        // heights as zoom 0 does.
+        let scale = mln_style::math::clamp_f64(self.params.scale, MIN_ZOOM.exp2(), MAX_ZOOM.exp2());
+        self.params.world.meters_per_world_unit(&self.center_world()) / Projection::world_size(scale)
     }
 
     /// How many meters a pixel spans at `lat_lng`, at the zoom, whatever the
-    /// pitch and bearing: Web Mercator's scale at its latitude, also on the
-    /// globe, or in a registered projection the ground distance from
-    /// `lat_lng` to the place 100 pixels from it along the projection's x
-    /// axis, over 100, as GL JS's
+    /// pitch: Web Mercator's scale at its latitude, the same in every
+    /// direction, also on the globe; in a registered projection, the ground
+    /// distance from `lat_lng` to the place 100 pixels from it along the
+    /// screen's x axis, over 100, as GL JS's
     /// [geolocate control](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/ui/control/geolocate_control.ts#L585-L596)
-    /// measures it. NaN where the projection has no place there.
+    /// measures it, but in pixels of the flat map at the zoom, so that the
+    /// pitch's perspective doesn't change it. NaN where the projection has no
+    /// place there.
     #[must_use]
     pub fn meters_per_pixel_at(&self, lat_lng: &LatLng) -> f64 {
         self.meters_per_pixel_at_lng_lat([lat_lng.longitude(), lat_lng.latitude()])
@@ -412,11 +428,23 @@ impl View {
         }
         let mut place = [[0.0; 2]];
         world.world_from_lng_lats(&[lng_lat], &mut place);
-        let [x, y] = place[0];
+        let at = Point::new(place[0][0], place[0][1]);
+        let [dx, dy] = self.screen_x_axis_at(&at);
         let span = SCALE_SPAN_PX / Projection::world_size(self.params.scale);
         let mut end = [[0.0; 2]];
-        world.lng_lats_from_world(&[[x + span, y]], &mut end);
+        world.lng_lats_from_world(&[[at.x + dx * span, at.y + dy * span]], &mut end);
         ground_distance(lng_lat, end[0]) / SCALE_SPAN_PX
+    }
+
+    /// The direction in the world square of the screen's x axis at the place
+    /// `at` on the flat map, a unit vector: the world square's x axis where
+    /// the screen has no direction there, as while the size is empty.
+    fn screen_x_axis_at(&self, at: &Point<f64>) -> [f64; 2] {
+        let screen = self.world_to_screen_coordinate(at);
+        let next = self.screen_coordinate_to_world_at(&ScreenCoordinate::new(screen.x + 1.0, screen.y), 0.0);
+        let (dx, dy) = (next.x - at.x, next.y - at.y);
+        let length = dx.hypot(dy);
+        if length > 0.0 && length.is_finite() { [dx / length, dy / length] } else { [1.0, 0.0] }
     }
 
     /// The center's altitude in pixels at the zoom.
@@ -1132,14 +1160,11 @@ impl View {
     /// Whether the line of sight through `point`, measured from the bottom
     /// edge (y up), meets the plane `height` meters above sea level at a
     /// place with a location of its own ([`WorldMapping::has_lat_lng`]):
-    /// anywhere in a world that wraps and on the globe, and in a registered
-    /// projection's world not past where its converter answers, as above or
-    /// below the identity's square, which the map shows as it shows the sky.
+    /// anywhere on the globe, and on the flat map not past where a
+    /// registered projection's converter answers, as above or below the
+    /// identity's square, which the map shows as it shows the sky.
     pub(crate) fn has_lat_lng_at(&self, point: &ScreenCoordinate, height: f64) -> bool {
-        if self.params.world.wraps() || self.is_globe() {
-            return true;
-        }
-        self.params.world.has_lat_lng(&self.screen_coordinate_to_world_at(point, height))
+        self.is_globe() || self.params.world.has_lat_lng(&self.screen_coordinate_to_world_at(point, height))
     }
 
     /// The place in the world square where the line of sight through

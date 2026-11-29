@@ -8,13 +8,12 @@ use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay::{Overlay, ShapeType};
 use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::i_float::int::point::IntPoint;
+use mln_style::crs::WorldMapping;
 use mln_style::feature::{
-    Feature, GeometryCollection, GeometryCoordinates, GeometryTileFeature, convert_geometry, convert_geometry_to_world,
-    signed_area,
+    Feature, GeometryCollection, GeometryCoordinates, GeometryTileFeature, convert_geometry_to_world, signed_area,
 };
 use mln_style::tile_id::CanonicalTileID;
 
-use crate::geo::world::WorldMapping;
 use crate::tile::TileError;
 
 /// Repairs the rings of a polygon from a version 1 vector tile, whose spec
@@ -58,21 +57,15 @@ pub fn limit_holes(polygon: &mut GeometryCollection, max_holes: u32) {
 /// Converts a feature of `tile_id` whose geometry is `geometries` to a
 /// `Feature` in longitude/latitude, with its properties and id: through
 /// `world`, the mapping of the map whose tile it is, from that map's world
-/// square. Fails as [`convert_geometry`] does.
+/// square. Fails as [`convert_geometry_to_world`] does.
 pub(crate) fn convert_feature(
     feature: &dyn GeometryTileFeature,
     geometries: &GeometryCollection,
     tile_id: &CanonicalTileID,
     world: &WorldMapping,
 ) -> Result<Feature<f64>, TileError> {
-    let geometry = match world {
-        WorldMapping::Mercator => convert_geometry(feature.get_type(), geometries, tile_id)?,
-        WorldMapping::Crs(_) => {
-            let mut geometry = convert_geometry_to_world(feature.get_type(), geometries, tile_id)?;
-            lng_lats_from_world(world, &mut geometry);
-            geometry
-        }
-    };
+    let mut geometry = convert_geometry_to_world(feature.get_type(), geometries, tile_id)?;
+    lng_lats_from_world(world, &mut geometry);
     let mut converted = Feature::new(geometry);
     converted.properties = feature.get_properties().into_owned();
     converted.id = feature.get_id();
@@ -95,7 +88,7 @@ fn lng_lats_from_world(world: &WorldMapping, geometry: &mut Geometry<f64>) {
 }
 
 /// Calls `f` with every point of `geometry`, of the kinds that
-/// [`convert_geometry`] makes, in order.
+/// [`convert_geometry_to_world`] makes, in order.
 fn for_each_coord_mut(geometry: &mut Geometry<f64>, f: &mut impl FnMut(&mut Coord<f64>)) {
     match geometry {
         Geometry::Point(point) => f(&mut point.0),

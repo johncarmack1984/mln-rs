@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::conversion::Convertible;
-use crate::crs::CrsMapping;
+use crate::crs::WorldMapping;
 use crate::error::Error;
 use crate::expression::GlobalStateMap;
 use crate::feature::Value;
@@ -283,11 +283,12 @@ impl Style {
         &self.projection
     }
 
-    /// The mapping of the registered projection that the style's projection
-    /// names, if the registry has it; `None` for the built-in projections.
+    /// How lng/lat maps to the world square that the style is drawn in: the
+    /// mapping of the registered projection that its projection names, if
+    /// the registry has it, else Mercator's.
     #[must_use]
-    pub fn crs_mapping(&self) -> Option<&Arc<CrsMapping>> {
-        self.projection.registered_name().and_then(|name| self.registry.projection(name))
+    pub fn world(&self) -> WorldMapping {
+        self.registry.world(&self.projection)
     }
 
     /// The extension members of the style's root.
@@ -443,9 +444,9 @@ impl Style {
             }
             Edit::SetProjection(projection) => {
                 self.projection = Arc::new(projection);
-                let crs = self.crs_mapping().cloned();
+                let world = self.world();
                 let moved: Vec<Source> =
-                    self.sources.iter().filter_map(|source| source.in_projection(crs.as_ref())).collect();
+                    self.sources.iter().filter_map(|source| source.in_projection(&world)).collect();
                 if !moved.is_empty() {
                     let sources = Arc::make_mut(&mut self.sources);
                     for source in moved {
@@ -490,7 +491,7 @@ impl Style {
                 if self.sources.get(source.id()).is_some() {
                     return Err(Error::already_exists(format!("source \"{}\" already exists", source.id())));
                 }
-                let source = source.in_projection(self.crs_mapping()).unwrap_or(source);
+                let source = source.in_projection(&self.world()).unwrap_or(source);
                 for layer in self.layers.iter().filter(|layer| layer.get_source_id() == source.id()) {
                     check_source_feeds(&source, layer)?;
                 }

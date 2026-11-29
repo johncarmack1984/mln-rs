@@ -24,7 +24,6 @@ use crate::camera::{TileCoordinate, View, ViewportMode};
 use crate::geo::ScreenCoordinate;
 use crate::geo::bounding_volumes::{Aabb, Frustum, IntersectionResult};
 use crate::geo::projection::Projection;
-use crate::geo::world::WorldMapping;
 use crate::render::terrain::ElevationRanges;
 use crate::tile::{OverscaledTileID, UnwrappedTileID};
 use crate::tile_store::TileLodMode;
@@ -1097,14 +1096,7 @@ pub(crate) fn mercator_covering_tiles(
     let frustum =
         Frustum::from_inv_proj_matrix_metres(&transform.inverse_projection_matrix(), world_size, 0.0, flipped_y);
 
-    // A registered projection's center is a place in its world square, which
-    // a place without a location of its own wouldn't keep through lng/lat.
-    let center = match transform.world() {
-        WorldMapping::Mercator => {
-            Projection::project(&transform.center(WrapMode::Unwrapped), 1.0 / constants::TILE_SIZE_D)
-        }
-        WorldMapping::Crs(_) => transform.center_world(),
-    };
+    let center = transform.center_world();
     let meters_per_world = transform.meters_per_pixel() * world_size;
     let center_coord = DVec3::new(center.x, center.y, transform.center_altitude() / meters_per_world);
     // The camera's position, which is above the elevated center.

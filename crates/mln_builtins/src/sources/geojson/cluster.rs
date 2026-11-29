@@ -12,9 +12,10 @@ use std::sync::Arc;
 
 use geo_index::kdtree::{KDTree, KDTreeBuilder, KDTreeIndex};
 use geo_types::{Coord, Geometry, Point};
+use mln_style::crs::WorldMapping;
 use mln_style::feature::{Feature, Identifier, PropertyMap, Value};
 
-use crate::sources::geojson::{Coordinates, TileFeatures};
+use crate::sources::geojson::TileFeatures;
 
 /// How points cluster.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -28,20 +29,11 @@ pub struct Options {
     pub extent: u16,
     /// The fewest points that make a cluster.
     pub min_points: usize,
-    /// The space that the points' positions are in, and that
-    /// [`Clusters::children`] gives clusters' positions in.
-    pub coordinates: Coordinates,
-    /// Whether the world wraps around the antimeridian, so that a tile at
-    /// its left or right edge has the points and clusters within the radius
-    /// past it, from the other side. A world that doesn't ends at the unit
-    /// square's edges: points outside it are left out, and a tile outside
-    /// it is empty.
-    pub wrap: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { max_zoom: 16, radius: 40.0, extent: 512, min_points: 2, coordinates: Coordinates::LngLat, wrap: true }
+        Options { max_zoom: 16, radius: 40.0, extent: 512, min_points: 2 }
     }
 }
 
@@ -100,7 +92,7 @@ impl ClusterId {
 /// A point or a cluster at one zoom.
 #[derive(Clone, Debug)]
 struct Node {
-    /// The position, in the unit square.
+    /// The position, in the world square.
     pos: Coord,
     kind: Kind,
     /// The cluster that took this node at the zoom below, if one did.
@@ -160,10 +152,13 @@ impl Level {
     }
 }
 
-/// Points, clustered for each zoom.
+/// Points, clustered for each zoom in the world square that a mapping puts
+/// them in.
 pub struct Clusters {
     features: Vec<Feature<f64, Arc<PropertyMap>>>,
     options: Options,
+    /// How the points' lng/lat maps to the world square they cluster in.
+    world: WorldMapping,
     /// The nodes of each zoom from 0 to `max_zoom + 1`, where every point
     /// stands alone.
     levels: Vec<Level>,
@@ -179,10 +174,13 @@ impl std::fmt::Debug for Clusters {
 }
 
 impl Clusters {
-    /// Clusters `features`, which must all be points, with cluster
-    /// properties from `aggregate`.
+    /// Clusters `features`, which must all be points in lng/lat, at their
+    /// places in the world square of `world`, with cluster properties from
+    /// `aggregate`. A point that `world` has no place for is left out, as
+    /// is one outside the square of a world that doesn't wrap.
     pub fn new(
         features: Vec<Feature<f64>>,
+        world: &WorldMapping,
         options: Options,
         aggregate: Option<&dyn Aggregate>,
     ) -> Result<Self, Error> {
@@ -195,18 +193,29 @@ impl Clusters {
             .map(|f| Feature { geometry: f.geometry, properties: Arc::new(f.properties), id: f.id })
             .collect();
 
-        let points = features
+        let lng_lats = features
             .iter()
             .enumerate()
-            .filter_map(|(i, f)| {
-                let Some(Geometry::Point(p)) = f.geometry else { return Some(Err(Error::NotAPoint(i))) };
-                let pos = options.coordinates.project(p.0);
-                (options.wrap || in_world(pos)).then(|| {
-                    let properties = aggregate.map(|a| Arc::new(a.map(&f.properties)));
-                    Ok(Node { pos, kind: Kind::Point(i as u32), parent: None, properties })
-                })
+            .map(|(i, f)| match f.geometry {
+                Some(Geometry::Point(p)) => Ok([p.x(), p.y()]),
+                _ => Err(Error::NotAPoint(i)),
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let mut places = vec![[0.0; 2]; lng_lats.len()];
+        world.world_from_lng_lats(&lng_lats, &mut places);
+        let points = places
+            .into_iter()
+            .zip(&features)
+            .enumerate()
+            .filter_map(|(i, ([x, y], f))| {
+                let pos = Coord { x, y };
+                let placed = pos.x.is_finite() && pos.y.is_finite() && (world.wraps() || in_world(pos));
+                placed.then(|| {
+                    let properties = aggregate.map(|a| Arc::new(a.map(&f.properties)));
+                    Node { pos, kind: Kind::Point(i as u32), parent: None, properties }
+                })
+            })
+            .collect();
 
         let mut levels = Vec::with_capacity(usize::from(options.max_zoom) + 2);
         let mut above = Level::new(points);
@@ -217,13 +226,13 @@ impl Clusters {
         }
         levels.push(above);
         levels.reverse();
-        Ok(Clusters { features, options, levels })
+        Ok(Clusters { features, options, world: world.clone(), levels })
     }
 
     /// The points and clusters of tile `x`, `y` at zoom `z`, with those
     /// within the radius of its edges. In a world that wraps, a tile at the
     /// antimeridian also has those across it; in one that doesn't, a tile
-    /// outside the unit square is empty.
+    /// outside the world square is empty.
     #[must_use]
     pub fn tile(&self, z: u8, x: u32, y: u32) -> TileFeatures {
         let level = &self.levels[usize::from(z.min(self.options.max_zoom + 1))];
@@ -231,7 +240,7 @@ impl Clusters {
         let extent = f64::from(self.options.extent);
         let r = self.options.radius / extent;
         let (x, y) = (f64::from(x), f64::from(y));
-        let wrap = self.options.wrap;
+        let wrap = self.world.wraps();
         if !wrap && (x >= z2 || y >= z2) {
             return TileFeatures::new();
         }
@@ -351,8 +360,15 @@ impl Clusters {
         }
     }
 
+    /// The lng/lat of a place in the world square.
+    fn lng_lat(&self, pos: Coord) -> Coord {
+        let mut lng_lat = [[0.0; 2]];
+        self.world.lng_lats_from_world(&[[pos.x, pos.y]], &mut lng_lat);
+        Coord { x: lng_lat[0][0], y: lng_lat[0][1] }
+    }
+
     /// A node as a GeoJSON feature: a point's input feature, or a cluster's
-    /// center and properties.
+    /// center, in lng/lat, and properties.
     fn geojson(&self, node: &Node) -> Feature<f64> {
         match node.kind {
             Kind::Point(i) => {
@@ -364,7 +380,7 @@ impl Clusters {
                 }
             }
             Kind::Cluster { id, num_points } => Feature {
-                geometry: Some(Geometry::Point(Point(self.options.coordinates.unproject(node.pos)))),
+                geometry: Some(Geometry::Point(Point(self.lng_lat(node.pos)))),
                 properties: cluster_properties(id, num_points, node.properties.as_deref()),
                 id: Identifier::Uint(u64::from(id.0)),
             },
@@ -419,7 +435,7 @@ fn cluster(above: &mut Level, zoom: u8, r: f64, min_points: usize, aggregate: Op
     Level::new(nodes)
 }
 
-/// Whether `pos` is in the unit square, its edges included.
+/// Whether `pos` is in the world square, its edges included.
 fn in_world(pos: Coord) -> bool {
     (0.0..=1.0).contains(&pos.x) && (0.0..=1.0).contains(&pos.y)
 }

@@ -59,6 +59,7 @@ pub(crate) fn compute(
 
 #[cfg(test)]
 mod tests {
+    use mln_style::crs::WorldMapping;
     use mln_style::geo::LatLng;
     use mln_style::size::Size;
     use mln_style::types::ProjectionDefinition;
@@ -67,7 +68,6 @@ mod tests {
     use crate::camera::{Camera, LogicalExtent, MapView, ProjectionMode, Viewport};
     use crate::draw::projection::zero_to_one_clip_z;
     use crate::geo::EdgeInsets;
-    use crate::geo::world::WorldMapping;
 
     const SIZE: Size = Size { width: 300, height: 200 };
 
@@ -89,7 +89,7 @@ mod tests {
             viewport: Viewport::default(),
             projection: ProjectionDefinition::default(),
         };
-        TransformParameters::new(&view.to_view(&WorldMapping::Mercator).unwrap())
+        TransformParameters::new(&view.to_view(&WorldMapping::default()).unwrap())
     }
 
     /// `point`, of x and y in Web Mercator's 0 to 1 and z in meters, through
@@ -180,7 +180,7 @@ mod tests {
             viewport: Viewport::default(),
             projection: ProjectionDefinition::default(),
         };
-        let transform = TransformParameters::new(&view.to_view(&WorldMapping::Mercator).unwrap());
+        let transform = TransformParameters::new(&view.to_view(&WorldMapping::default()).unwrap());
         let projection = compute(&transform, 1.0, ClipDepthRange::ZeroToOne, false);
         assert_eq!(transform.view.far_z(), projection.far_distance);
         // The ground north of the center: what is drawn below the horizon

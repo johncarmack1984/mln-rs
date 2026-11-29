@@ -1,14 +1,18 @@
 //! Planar coordinate reference systems that a map can draw in: an app
 //! registers each with its registry, and a style's `projection.type` names
-//! one. A [`CrsMapping`] maps lng/lat to and from the world square of one.
+//! one. A [`WorldMapping`] maps lng/lat to and from the world square that a
+//! map draws in: Web Mercator's, or a registered projection's.
 
 mod mapping;
+mod world;
 
+use std::f64::consts::PI;
 use std::fmt;
-use std::sync::Arc;
 
-pub use mapping::{BoxSamples, CrsMapping, WorldBox};
+pub use mapping::{BoxSamples, WorldBox};
+pub use world::WorldMapping;
 
+use crate::constants::EARTH_RADIUS_M;
 use crate::projection::IDENTITY_PROJECTION_NAME;
 
 /// Converts positions between lng/lat and a coordinate reference system's
@@ -39,6 +43,16 @@ pub struct TileMatrixSet {
     pub extent_at_zoom0: f64,
 }
 
+impl TileMatrixSet {
+    /// Web Mercator's, the grid of the `mercator`, `globe` and
+    /// `vertical-perspective` projections, in EPSG:3857 meters: tile 0/0/0
+    /// spans half the equator each way from the origin of the plane.
+    pub const WEB_MERCATOR: TileMatrixSet = TileMatrixSet {
+        origin: [-PI * EARTH_RADIUS_M, PI * EARTH_RADIUS_M],
+        extent_at_zoom0: 2.0 * PI * EARTH_RADIUS_M,
+    };
+}
+
 /// A planar coordinate reference system and the tile grid over it, which a
 /// map draws in when its style's `projection.type` names it. Every tile
 /// source of the map is taken to be cut in that grid, and its tiles draw as
@@ -64,17 +78,6 @@ impl Crs {
             converter: Box::new(Identity),
             tile_matrix_set: TileMatrixSet { origin: [-90.0, 90.0], extent_at_zoom0: 180.0 },
         }
-    }
-}
-
-/// Whether `a` and `b` are the same registered projection's mapping, or
-/// both `None`, as for the built-in projections.
-#[must_use]
-pub fn same_mapping(a: Option<&Arc<CrsMapping>>, b: Option<&Arc<CrsMapping>>) -> bool {
-    match (a, b) {
-        (None, None) => true,
-        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-        _ => false,
     }
 }
 

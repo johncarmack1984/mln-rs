@@ -1,11 +1,11 @@
 use glam::DVec2;
+use mln_style::crs::WorldMapping;
 use mln_style::geo::{LatLng, WrapMode};
 use mln_style::size::Size;
 use mln_style::types::ProjectionDefinition;
 
 use crate::camera::{Camera, Elevation, LogicalExtent, MapView, ProjectionMode, View, ViewportMode};
 use crate::geo::projection::Projection;
-use crate::geo::world::WorldMapping;
 use crate::geo::{EdgeInsets, ScreenCoordinate};
 
 const CENTER: (f64, f64) = (46.5, 7.9);
@@ -77,7 +77,7 @@ fn view(pitch: f64, center_altitude: f64, lowest: f64) -> View {
         viewport: crate::camera::Viewport::default(),
         projection: ProjectionDefinition::default(),
     }
-    .to_state(&WorldMapping::Mercator)
+    .to_state(&WorldMapping::default())
     .unwrap();
     state.set_terrain_min_elevation(Some(lowest));
     state.view().clone()
@@ -239,7 +239,7 @@ fn height_zero_matches_the_flat_conversions_bit_for_bit() {
                 viewport: crate::camera::Viewport { viewport_mode, ..crate::camera::Viewport::default() },
                 projection: ProjectionDefinition::default(),
             }
-            .to_view(&WorldMapping::Mercator)
+            .to_view(&WorldMapping::default())
             .unwrap()
         },
     );
@@ -304,7 +304,7 @@ fn globe_view(pitch: f64, center_altitude: f64, lowest: f64) -> View {
         viewport: crate::camera::Viewport::default(),
         projection: ProjectionDefinition::new(mln_style::types::ProjectionType::VerticalPerspective),
     }
-    .to_state(&WorldMapping::Mercator)
+    .to_state(&WorldMapping::default())
     .unwrap();
     state.set_terrain_min_elevation(Some(lowest));
     assert!(state.view().is_globe());
@@ -389,7 +389,7 @@ fn polar_view(pitch: f64, bearing: f64, center_altitude: f64) -> View {
         viewport: crate::camera::Viewport::default(),
         projection: ProjectionDefinition::new(mln_style::types::ProjectionType::VerticalPerspective),
     }
-    .to_state(&WorldMapping::Mercator)
+    .to_state(&WorldMapping::default())
     .unwrap();
     state.set_terrain_min_elevation(Some(0.0));
     assert!(state.view().is_globe());
@@ -443,7 +443,7 @@ fn the_globe_s_eye_and_near_plane_over_a_polar_cap_keep_their_latitudes() {
     let view = polar_view(60.0, 180.0, 0.0);
     let location = |world: glam::DVec3| {
         crate::camera::GroundHit { world: world.truncate(), height: world.z }
-            .location(&WorldMapping::Mercator, WrapMode::Unwrapped)
+            .location(&WorldMapping::default(), WrapMode::Unwrapped)
     };
     let on_sphere =
         |point: glam::DVec3| VerticalPerspectiveProjection::surface_vector_to_lat_lng(point.normalize()).unwrap();

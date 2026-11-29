@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use geometry::Point;
 use glam::DVec3;
+use mln_style::crs::WorldMapping;
 use mln_style::error::Error;
 use mln_style::geo::{LatLng, WrapMode};
 use mln_style::size::Size;
@@ -29,7 +30,6 @@ use crate::camera::{
     camera_pose,
 };
 use crate::geo::constants::M2PI;
-use crate::geo::world::WorldMapping;
 use crate::geo::{EdgeInsets, LatLngAltitude, ScreenCoordinate};
 use crate::log_target;
 
@@ -792,15 +792,16 @@ impl Transform {
         self.view().screen_coordinate_to_lat_lng_at(&flip_y(self.view(), point), height, wrap_mode)
     }
 
-    /// The camera's position and orientation as the map gives them: on a
-    /// map in a registered projection, the position is the Web Mercator one
-    /// ([`FreeCameraOptions::position`]) of the lat/lng and the altitude of
-    /// the camera's place in the projection's world square, where the
-    /// projection's units count as meters.
+    /// The camera's position and orientation as the map gives them: the
+    /// position in Web Mercator units ([`FreeCameraOptions::position`]),
+    /// which are the world square's in a world that wraps. In a registered
+    /// projection, it is the Web Mercator position of the lat/lng and the
+    /// altitude of the camera's place in the projection's world square, where
+    /// the projection's units count as meters.
     pub(crate) fn free_camera_options(&self) -> FreeCameraOptions {
         let options = self.view().free_camera_options();
         let world = self.view().world();
-        let (WorldMapping::Crs(_), Some(position)) = (world, options.position) else {
+        let Some(position) = options.position.filter(|_| !world.wraps()) else {
             return options;
         };
         let point = Point::new(position.x, position.y);
@@ -819,8 +820,8 @@ impl Transform {
     pub(crate) fn set_free_camera_options(&mut self, options: &FreeCameraOptions) {
         self.cancel_transitions();
         let world = self.view().world();
-        let options = match (world, options.position) {
-            (WorldMapping::Crs(_), Some(position)) => {
+        let options = match options.position.filter(|_| !world.wraps()) {
+            Some(position) => {
                 let location = position.is_finite().then(|| camera_pose::lat_lng_altitude_from_mercator(position));
                 let position = location.flatten().map(|LatLngAltitude { location, altitude }| {
                     let point = world.world_from_lat_lng(&location);
@@ -828,7 +829,7 @@ impl Transform {
                 });
                 FreeCameraOptions { position, ..*options }
             }
-            _ => *options,
+            None => *options,
         };
         self.state.set_free_camera_options(&options);
     }

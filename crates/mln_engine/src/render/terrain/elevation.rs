@@ -6,13 +6,13 @@ use std::sync::Arc;
 use geometry::Point;
 use glam::{DVec2, DVec3, Vec2};
 use mln_style::bitmap::PremultipliedImage;
+use mln_style::crs::WorldMapping;
 use mln_style::geo::{LatLng, WrapMode};
 use mln_style::hash::HashMap;
 use mln_style::tile_id::CanonicalTileID;
 
 use crate::camera::{Elevation, TileCoordinate, TileProjector, VerticalPerspectiveProjection, View};
 use crate::geo::ScreenCoordinate;
-use crate::geo::world::WorldMapping;
 use crate::render::terrain::cover::{TerrainCover, dem_contents, place_in, world_copy};
 use crate::tile::dem::{self, DemCoords, DemUnpack};
 use crate::tile::{OverscaledTileID, UnwrappedTileID};
@@ -124,7 +124,7 @@ impl TerrainElevation {
         let coords = DemCoords { scale: 1.0 / tiles, offset: [x / tiles, y / tiles] };
         let dem_tile = DrawnDem { id: dem_id, image, dim, coords, min, max };
         let tiles = vec![DrawnTile { id: tile, dem: Some(dem_tile), drawn: true }];
-        TerrainElevation::of_drawn(tiles, DemUnpack::of(dem.encoding), exaggeration, WorldMapping::Mercator)
+        TerrainElevation::of_drawn(tiles, DemUnpack::of(dem.encoding), exaggeration, WorldMapping::default())
     }
 
     /// The ground of `tiles`, nearest the center first, decoded by `unpack`
@@ -202,19 +202,13 @@ impl TerrainElevation {
     }
 
     /// The tile at `location`, and where in it: a drawn one, else the tile
-    /// the cover keeps under the center. A registered projection's world has
-    /// no copies, and no ground outside its square.
+    /// the cover keeps under the center. A world that doesn't wrap has no
+    /// copies, and no ground outside its square.
     fn tile_at_location(&self, location: LatLng) -> Option<(&DrawnTile, [f32; 2])> {
-        let world = match &self.world {
-            WorldMapping::Mercator => TileCoordinate::from_lat_lng(0.0, &location).p,
-            world @ WorldMapping::Crs(_) => {
-                let world = world.world_from_lat_lng(&location);
-                if !(0.0..1.0).contains(&world.x) || !(0.0..=1.0).contains(&world.y) {
-                    return None;
-                }
-                world
-            }
-        };
+        let world = self.world.world_from_lat_lng(&location);
+        if !self.world.wraps() && (!(0.0..1.0).contains(&world.x) || !(0.0..=1.0).contains(&world.y)) {
+            return None;
+        }
         let world = DVec2::new(world.x, world.y.clamp(0.0, 1.0));
         self.drawn_tile_at(world, false).or_else(|| {
             let center = self.tiles.last().filter(|tile| !tile.drawn)?;
@@ -481,7 +475,7 @@ mod tests {
             center: None,
             dem_tiles: Vec::new(),
             ranges: ElevationRanges::default(),
-            world: WorldMapping::Mercator,
+            world: WorldMapping::default(),
         };
         let ground = TerrainElevation::new(&cover, None, DemUnpack::of(RasterEncoding::Terrarium), 1.0);
         for copy in [i16::MAX, i16::MIN] {

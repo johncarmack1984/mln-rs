@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use mln_style::collections::VecMap;
+use mln_style::crs::{WorldBox, WorldMapping};
 use mln_style::geo::{LatLngBounds, WrapMode};
 use mln_style::hash::HashSet;
 use mln_style::layer::SourceKind;
@@ -20,7 +21,6 @@ use crate::camera::VerticalPerspectiveProjection;
 use crate::draw::context::Context;
 use crate::draw::dynamic_texture_atlas::DynamicTextureAtlas;
 use crate::geo::projection::Projection;
-use crate::geo::world::{WorldBox, WorldMapping};
 use crate::layer::bucket_geometry::BucketGeometry;
 use crate::layer::layer_drawing::ChangedBuckets;
 use crate::layer::layer_type::ErasedEvaluatedLayer;

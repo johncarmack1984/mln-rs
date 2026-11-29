@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use mln_style::crs::CrsMapping;
+use mln_style::crs::WorldMapping;
 use mln_style::error::Error;
 use mln_style::geo::{LatLng, LatLngBounds};
 use mln_style::tile_id::CanonicalTileID;
@@ -20,20 +20,16 @@ mod vector;
 pub(crate) use geometry::{CustomGeometrySourceOptions, CustomGeometrySourceType, TileOptions};
 pub(crate) use vector::{CustomVectorSourceOptions, CustomVectorSourceType, CustomVectorTileData, TileDataFormat};
 
-/// The coordinates that the tile `tile_id` spans in the grid of the
-/// registered projection `crs`, or of Mercator with `None`. In a registered
-/// projection, they are the bounds of the tile's four corners, as MapLibre GL
-/// JS takes a tile's coordinates, which can miss part of the tile, such as a
-/// pole inside it; `None` when no corner has a coordinate.
-pub(crate) fn tile_bounds(tile_id: &CanonicalTileID, crs: Option<&CrsMapping>) -> Option<LatLngBounds> {
-    let Some(crs) = crs else {
-        return Some(LatLngBounds::from_canonical_tile(tile_id.z, tile_id.x, tile_id.y));
-    };
+/// The coordinates that the tile `tile_id` spans in the grid of `world`: the
+/// bounds of the tile's four corners, as MapLibre GL JS takes a tile's
+/// coordinates, which in a registered projection can miss part of the tile,
+/// such as a pole inside it; `None` when no corner has a coordinate.
+pub(crate) fn tile_bounds(tile_id: &CanonicalTileID, world: &WorldMapping) -> Option<LatLngBounds> {
     let tiles = 2f64.powi(i32::from(tile_id.z));
     let (left, top) = (f64::from(tile_id.x) / tiles, f64::from(tile_id.y) / tiles);
     let (right, bottom) = ((f64::from(tile_id.x) + 1.0) / tiles, (f64::from(tile_id.y) + 1.0) / tiles);
     let mut lng_lats = [[0.0; 2]; 4];
-    crs.lng_lats_from_world(&[[left, top], [right, top], [right, bottom], [left, bottom]], &mut lng_lats);
+    world.lng_lats_from_world(&[[left, top], [right, top], [right, bottom], [left, bottom]], &mut lng_lats);
     let mut corners = lng_lats.into_iter().filter_map(|[longitude, latitude]| LatLng::new(latitude, longitude).ok());
     let mut bounds = LatLngBounds::singleton(corners.next()?);
     for corner in corners {
@@ -188,10 +184,11 @@ mod tests {
     }
 
     // Native: CustomGeometrySource.TileBoundsInARegisteredProjection, whose
-    // bounds are GL JS's `tileIdToLngLatBounds` for the same tiles.
+    // bounds are GL JS's `tileIdToLngLatBounds` for the same tiles. In
+    // Mercator, the corners' bounds are the tile's own.
     #[test]
     fn a_tile_spans_the_bounds_of_its_corners_in_a_registered_projection_and_its_own_in_mercator() {
-        let polar = CrsMapping::new(Arc::new(Crs {
+        let polar = WorldMapping::new(Arc::new(Crs {
             name: "test:polar".to_owned(),
             converter: Box::new(PolarStereographic),
             tile_matrix_set: TileMatrixSet { origin: [-4_194_304.0, 4_194_304.0], extent_at_zoom0: 8_388_608.0 },
@@ -215,12 +212,14 @@ mod tests {
         ];
         for ((z, x, y), expected) in tiles {
             let tile = CanonicalTileID::new(z, x, y);
-            let bounds = sides(&tile_bounds(&tile, Some(&polar)).unwrap());
+            let bounds = sides(&tile_bounds(&tile, &polar).unwrap());
             for (side, expected) in bounds.iter().zip(expected) {
                 assert!((side - expected).abs() < 1e-12, "{tile:?}: {bounds:?}");
             }
-            let mercator = tile_bounds(&tile, None).unwrap();
-            assert_eq!(sides(&mercator), sides(&LatLngBounds::from_canonical_tile(z, x, y)), "{tile:?}");
+            let mercator = sides(&tile_bounds(&tile, &WorldMapping::default()).unwrap());
+            for (side, expected) in mercator.iter().zip(sides(&LatLngBounds::from_canonical_tile(z, x, y))) {
+                assert!((side - expected).abs() < 1e-12, "{tile:?}: {mercator:?}");
+            }
         }
     }
 }

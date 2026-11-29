@@ -4,9 +4,9 @@
 
 use mln_engine::camera::{CameraDelta, CameraOptions, CameraUpdate};
 use mln_engine::geo::ScreenCoordinate;
-use mln_engine::geo::world::WorldMapping;
 use mln_engine::gestures::{GestureCamera, PendingEnd};
 use mln_engine::map::MapSnapshot;
+use mln_style::crs::WorldMapping;
 use mln_style::geo::{LatLng, LatLngBounds, WrapMode};
 
 use crate::log_target;

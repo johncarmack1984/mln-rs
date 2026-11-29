@@ -6,20 +6,19 @@ use std::sync::Arc;
 
 use geometry::Point;
 use mln_style::bitmap::PremultipliedImage;
+use mln_style::crs::WorldBox;
 use mln_style::feature::GeometryCoordinates;
 use mln_style::geo::LatLngBounds;
 use mln_style::range::Range;
 use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
 use mln_style::{Source, constants};
 
-use crate::camera::TileCoordinate;
 use crate::camera::tile_coordinate::TileCoordinatePoint;
 use crate::draw::context::Context;
 use crate::draw::identity::SimpleIdentity;
 use crate::draw::indexes::{IndexBuffer, Indexes};
 use crate::draw::range::DrawRange;
 use crate::draw::vertices::VertexBuffer;
-use crate::geo::world::{WorldBox, WorldMapping};
 use crate::layer::layer_drawing::MadeFrom;
 use crate::layer::layer_type::ErasedEvaluatedLayer;
 use crate::log_target;
@@ -420,10 +419,7 @@ impl RenderSource for RenderImageSource {
         let mut sw_point: TileCoordinatePoint = Point::new(f64::INFINITY, f64::INFINITY);
         let mut tile_coordinates: Vec<TileCoordinatePoint> = Vec::new();
         for lat_lng in &coords {
-            let point = match world {
-                WorldMapping::Mercator => TileCoordinate::from_lat_lng(0.0, lat_lng).p,
-                WorldMapping::Crs(_) => world.world_from_lat_lng(lat_lng),
-            };
+            let point = world.world_from_lat_lng(lat_lng);
             tile_coordinates.push(point);
             sw_point.x = if point.x < sw_point.x { point.x } else { sw_point.x };
             ne_point.x = if ne_point.x < point.x { point.x } else { ne_point.x };

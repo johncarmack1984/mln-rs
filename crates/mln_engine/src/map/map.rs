@@ -9,6 +9,7 @@ use std::time::Duration;
 use geo_types::Geometry;
 use glam::{DMat4, DVec3};
 use mln_style::conversion::Convertible;
+use mln_style::crs::WorldMapping;
 use mln_style::error::Error;
 use mln_style::geo::{LatLng, LatLngBounds, WrapMode};
 use mln_style::geometry::for_each_point;
@@ -27,7 +28,6 @@ use crate::camera::{
 use crate::exec::event_queue::{EventQueue, Waker};
 use crate::exec::pool::Pool;
 use crate::geo::projection::Projection;
-use crate::geo::world::WorldMapping;
 use crate::geo::{EdgeInsets, ScreenCoordinate};
 use crate::map::events::{MapEvent, RenderFrameStatus};
 use crate::map::feature_state::FeatureStateStore;
@@ -767,21 +767,19 @@ impl Map {
         self.transform.set_world(world);
     }
 
-    /// The world that the style's projection draws in, in every map mode:
-    /// the registered projection it names, found in the style's registry, or
-    /// Mercator. A name the registry lacks draws Mercator, with a warning.
+    /// The world that the style's projection draws in, in every map mode
+    /// ([`mln_style::Style::world`]). A registered name that the registry
+    /// lacks draws Mercator, with a warning.
     fn world(&self) -> WorldMapping {
-        let Some(name) = self.style.get_projection().registered_name() else {
-            return WorldMapping::Mercator;
-        };
-        let Some(mapping) = self.style.registry().projection(name) else {
+        if let Some(name) = self.style.get_projection().registered_name()
+            && self.style.registry().projection(name).is_none()
+        {
             log::warn!(
                 target: log_target::GENERAL,
                 "The style's projection \"{name}\" isn't registered: the map draws in Mercator"
             );
-            return WorldMapping::Mercator;
-        };
-        WorldMapping::Crs(Arc::clone(mapping))
+        }
+        self.style.world()
     }
 
     // MARK: - Still images
@@ -1244,32 +1242,30 @@ impl Map {
 
     // gtests-core: cameraForLatLngBounds, cameraForLatLngs,
     // latLngBoundsForCameraUnwrapped (test/map/map.test.cpp).
-    /// The camera that fits `bounds` in the view, as
-    /// [`camera_for_lat_lngs`](Self::camera_for_lat_lngs) fits its corners.
-    ///
-    /// In a registered projection it fits the box sampled in the world
-    /// square as [`WorldMapping::lng_lat_box_to_world_box`] samples it, at
-    /// the bearing, grown by how far its edges curve between samples, as
-    /// GL JS's
+    /// The camera that fits `bounds` in the view: on the flat map, the box
+    /// sampled in the world square as [`WorldMapping::lng_lat_box_samples`]
+    /// samples it, at the bearing, grown by how far its edges curve between
+    /// samples, as GL JS's
     /// [`cameraForBoxAndBearing`](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/camera/mercator_camera_motions.ts#L69-L141)
-    /// fits it: the corners alone miss most of a box whose edges curve, as a
-    /// polar cap's do.
+    /// fits it, since the corners alone miss most of a box whose edges
+    /// curve, as a polar cap's do in a polar projection; on the globe, its
+    /// corners, as [`camera_for_lat_lngs`](Self::camera_for_lat_lngs) fits
+    /// them.
     pub fn camera_for_lat_lng_bounds(
         &self,
         bounds: &LatLngBounds,
         options: &CameraFitOptions,
     ) -> Result<CameraOptions, Error> {
-        let WorldMapping::Crs(mapping) = self.transform.view().world() else {
-            return self.camera_for_lat_lngs(
-                &[bounds.northwest(), bounds.southwest(), bounds.southeast(), bounds.northeast()],
-                options,
-            );
-        };
-        let samples = mapping.lng_lat_box_samples(bounds);
         self.camera_fitting(options, |transform, padding, max_zoom| {
+            let view = transform.view();
+            if view.is_globe() {
+                let corners = [bounds.northwest(), bounds.southwest(), bounds.southeast(), bounds.northeast()];
+                return camera_for_lat_lngs(&corners, transform, padding, &options.margin, max_zoom);
+            }
+            let samples = view.world().lng_lat_box_samples(bounds);
             let pixels: Vec<ScreenCoordinate> =
                 samples.points.iter().map(|point| transform.world_to_screen_coordinate(point)).collect();
-            let bulge = samples.bulge * Projection::world_size(transform.view().scale());
+            let bulge = samples.bulge * Projection::world_size(view.scale());
             camera_for_pixels(&pixels, bulge, transform, padding, &options.margin, max_zoom)
         })
     }

@@ -1,9 +1,9 @@
-//! Moves GeoJSON between lng/lat and a registered projection's world square,
-//! where a map drawn in the projection tiles and clusters it.
+//! Converts GeoJSON from lng/lat to the world square of a map's projection,
+//! where the map tiles it.
 
 use geo_types::{Coord, Geometry, LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon};
 
-use crate::crs::CrsMapping;
+use crate::crs::WorldMapping;
 use crate::feature::Feature;
 
 /// Features in lng/lat, or in a world square.
@@ -19,7 +19,7 @@ const PARALLEL_STEP: f64 = 10.0;
 const TURN: f64 = 360.0;
 
 /// `features` with every position moved from lng/lat to its place in the
-/// world square of `crs`, which the projection converts in one batch.
+/// world square of `world`, which converts them in one batch.
 ///
 /// The positions of lines and rings that reach past the projection's
 /// latitude range move onto it first, and an edge that then runs along it
@@ -29,14 +29,14 @@ const TURN: f64 = 360.0;
 /// a lng/lat, or that the projection has no finite place for, is left out,
 /// and a geometry left without positions with it.
 #[must_use]
-pub fn features_to_world(mut features: Features, crs: &CrsMapping) -> Features {
-    let range = OntoLatitudeRange::new(crs.latitude_range());
+pub fn features_to_world(mut features: Features, world: &WorldMapping) -> Features {
+    let range = OntoLatitudeRange::new(world.latitude_range());
     for feature in &mut features {
         feature.geometry = feature.geometry.take().and_then(|geometry| map_geometry(geometry, &range));
     }
     let mut finite = true;
     convert(&mut features, |lng_lats, places| {
-        crs.world_from_lng_lats(lng_lats, places);
+        world.world_from_lng_lats(lng_lats, places);
         finite = places.iter().all(|place| place[0].is_finite() && place[1].is_finite());
     });
     if !finite {
@@ -44,14 +44,6 @@ pub fn features_to_world(mut features: Features, crs: &CrsMapping) -> Features {
             feature.geometry = feature.geometry.take().and_then(|geometry| map_geometry(geometry, &Finite));
         }
     }
-    features
-}
-
-/// `features` with every position moved from its place in the world square
-/// of `crs` back to lng/lat, in one batch.
-#[must_use]
-pub fn features_from_world(mut features: Features, crs: &CrsMapping) -> Features {
-    convert(&mut features, |places, lng_lats| crs.lng_lats_from_world(places, lng_lats));
     features
 }
 

@@ -11,6 +11,7 @@ use mln_style::feature::{Feature, Identifier, PropertyMap, Value};
 use serde_json::Value as Json;
 
 use crate::sources::geojson::TileFeatures;
+use crate::sources::geojson::mercator::project_features;
 use crate::sources::geojson::tile::{Options, TileIndex, TileOptions, cut_tile};
 
 fn load_file(name: &str) -> String {
@@ -161,9 +162,10 @@ fn parse_json_tiles(data: &str) -> BTreeMap<String, Vec<Feature<i16>>> {
     d.as_object().unwrap().iter().map(|(k, v)| (k.clone(), parse_json_tile(v))).collect()
 }
 
-/// The features of GeoJSON text.
+/// The features of GeoJSON text, in the unit square as geojson-vt puts
+/// them.
 fn read(data: &str) -> Result<Vec<Feature<f64>>, geojson::Error> {
-    mln_style::feature::geojson::features(data.parse()?)
+    Ok(project_features(mln_style::feature::geojson::features(data.parse()?)?))
 }
 
 #[test]

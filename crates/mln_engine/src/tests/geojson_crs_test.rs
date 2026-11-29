@@ -1,23 +1,23 @@
-//! GeoJSON moved between lng/lat and a registered projection's world square:
+//! GeoJSON moved from lng/lat to a registered projection's world square:
 //! MapLibre Native's `test/util/geojson_reproject.test.cpp` and GL JS's
 //! [`src/util/geojson_reproject.test.ts`](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/util/geojson_reproject.test.ts),
 //! over the renderer's mappings.
 
 use std::sync::Arc;
 
-use geo_types::{Coord, Geometry, GeometryCollection, LineString, MultiLineString, MultiPoint, MultiPolygon, Polygon};
-use mln_style::crs::{Crs, CrsMapping, TileMatrixSet};
+use geo_types::{Coord, Geometry, GeometryCollection, LineString, MultiLineString, MultiPoint, Polygon};
+use mln_style::crs::{Crs, TileMatrixSet, WorldMapping};
 use mln_style::feature::{Feature, Identifier, PropertyMap, Value};
-use mln_style::sources::geojson::{features_from_world, features_to_world};
+use mln_style::sources::geojson::features_to_world;
 
 use crate::tests::crs::{crs, polar_stereographic};
 
 /// The mapping of `crs`, as a registry holds it.
-fn mapping(crs: Crs) -> CrsMapping {
-    CrsMapping::new(Arc::new(crs))
+fn mapping(crs: Crs) -> WorldMapping {
+    WorldMapping::new(Arc::new(crs))
 }
 
-fn identity() -> CrsMapping {
+fn identity() -> WorldMapping {
     mapping(Crs::identity())
 }
 
@@ -34,7 +34,7 @@ fn polygon(ring: &[(f64, f64)]) -> Polygon {
 }
 
 /// `geometry` alone, moved to the world square of `crs`.
-fn geometry_to_world(geometry: impl Into<Geometry>, crs: &CrsMapping) -> Option<Geometry> {
+fn geometry_to_world(geometry: impl Into<Geometry>, crs: &WorldMapping) -> Option<Geometry> {
     let [feature] = <[Feature; 1]>::try_from(features_to_world(vec![Feature::new(geometry)], crs)).unwrap();
     feature.geometry
 }
@@ -79,7 +79,7 @@ fn ring_contains(ring: &[Coord], point: Coord) -> bool {
     inside
 }
 
-fn polar() -> CrsMapping {
+fn polar() -> WorldMapping {
     mapping(polar_stereographic("test:polar"))
 }
 
@@ -210,28 +210,5 @@ fn keeps_a_polygon_that_covers_a_small_grid_over_all_of_it() {
 
     for (x, y) in [(0.5, 0.5), (0.01, 0.01), (0.99, 0.01), (0.99, 0.99), (0.01, 0.99)] {
         assert!(ring_contains(&ring, coord(x, y)), "{x}, {y}");
-    }
-}
-
-// gtest: ReprojectFeaturesFromWorld.RoundTripsWithReprojectGeoJSONToWorld
-#[test]
-fn round_trips_with_features_to_world() {
-    let features = vec![Feature::new(Geometry::GeometryCollection(GeometryCollection(vec![
-        geo_types::Point::new(-30.0, -30.0).into(),
-        MultiPolygon(vec![polygon(&[(0.0, 0.0), (45.0, 0.0), (45.0, 45.0), (0.0, 0.0)])]).into(),
-    ])))];
-    let world = identity();
-
-    let round_tripped = features_from_world(features_to_world(features, &world), &world);
-
-    let Some(Geometry::GeometryCollection(geometries)) = &round_tripped[0].geometry else { panic!("a collection") };
-    let Geometry::Point(point) = geometries.0[0] else { panic!("a point") };
-    assert!((point.x() + 30.0).abs() < 1e-9 && (point.y() + 30.0).abs() < 1e-9, "{point:?}");
-    let Geometry::MultiPolygon(polygons) = &geometries.0[1] else { panic!("a multipolygon") };
-    let expected = [(0.0, 0.0), (45.0, 0.0), (45.0, 45.0), (0.0, 0.0)];
-    let ring = &polygons.0[0].exterior().0;
-    assert_eq!(expected.len(), ring.len());
-    for (position, (x, y)) in ring.iter().zip(expected) {
-        assert!((position.x - x).abs() < 1e-9 && (position.y - y).abs() < 1e-9, "{position:?}");
     }
 }

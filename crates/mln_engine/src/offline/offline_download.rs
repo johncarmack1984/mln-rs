@@ -14,8 +14,9 @@ use std::collections::hash_map::Entry;
 use std::sync::Arc;
 
 use geo_types::Geometry;
+use mln_style::Parser;
 use mln_style::collections::VecMap;
-use mln_style::crs::CrsMapping;
+use mln_style::crs::{WorldBox, WorldMapping};
 use mln_style::feature::Feature;
 use mln_style::hash::{HashMap, HashSet};
 use mln_style::i18n::glyph_range_is_entirely_locally_generated;
@@ -25,9 +26,7 @@ use mln_style::source::SourceTypeInfo;
 use mln_style::sources::geojson::features_to_world;
 use mln_style::tile_id::CanonicalTileID;
 use mln_style::tileset::{Tileset, VectorEncoding};
-use mln_style::{Parser, StyleRegistry};
 
-use crate::geo::world::{WorldBox, WorldMapping};
 use crate::registry::Registry;
 use crate::source::OfflineResources;
 use crate::storage::chrono::now;
@@ -72,8 +71,7 @@ fn covering_zoom_range(
     Range::new(min_z as u8, max_z as u8)
 }
 
-/// Where a region lies in the world square of a registered projection,
-/// which doesn't wrap.
+/// Where a region lies in the world square of a world that doesn't wrap.
 enum InWorld {
     /// A tile pyramid's bounds, as the rectangle around them.
     Box(WorldBox),
@@ -82,14 +80,20 @@ enum InWorld {
 }
 
 impl InWorld {
-    fn new(definition: &OfflineRegionDefinition, crs: &CrsMapping) -> Self {
-        match definition {
-            OfflineRegionDefinition::TilePyramid(reg) => InWorld::Box(crs.lng_lat_box_to_world_box(&reg.bounds)),
+    /// Where the region lies in the world square of `world`, if the world
+    /// doesn't wrap; `None` in one that does, which covers it in lng/lat,
+    /// across the antimeridian and in its world copies.
+    fn new(definition: &OfflineRegionDefinition, world: &WorldMapping) -> Option<Self> {
+        if world.wraps() {
+            return None;
+        }
+        Some(match definition {
+            OfflineRegionDefinition::TilePyramid(reg) => InWorld::Box(world.lng_lat_box_to_world_box(&reg.bounds)),
             OfflineRegionDefinition::Geometry(reg) => {
-                let features = features_to_world(vec![Feature::new(reg.geometry.clone())], crs);
+                let features = features_to_world(vec![Feature::new(reg.geometry.clone())], world);
                 InWorld::Geometry(features.into_iter().next().and_then(|feature| feature.geometry))
             }
-        }
+        })
     }
 
     /// Calls `f` with each tile of the square that the region covers at
@@ -138,17 +142,6 @@ impl InWorld {
     }
 }
 
-/// How lng/lat maps to the tiles of the style that `parser` read against
-/// `registry`: the registered projection that the style names, or Mercator,
-/// also for a name that the registry lacks.
-fn style_world(parser: &Parser, registry: &StyleRegistry) -> WorldMapping {
-    parser
-        .projection()
-        .registered_name()
-        .and_then(|name| registry.projection(name))
-        .map_or(WorldMapping::Mercator, |mapping| WorldMapping::Crs(Arc::clone(mapping)))
-}
-
 /// Calls `f` with the tiles that the region covers in the grid that `world`
 /// maps lng/lat to.
 fn tile_cover(
@@ -160,10 +153,7 @@ fn tile_cover(
     mut f: impl FnMut(CanonicalTileID),
 ) {
     let clamped_zoom_range = covering_zoom_range(definition, round_zoom, tile_size, zoom_range);
-    let in_world = match world {
-        WorldMapping::Crs(mapping) => Some(InWorld::new(definition, mapping)),
-        WorldMapping::Mercator => None,
-    };
+    let in_world = InWorld::new(definition, world);
 
     for z in clamped_zoom_range.min..=clamped_zoom_range.max {
         if let Some(in_world) = &in_world {
@@ -194,10 +184,7 @@ fn tile_count(
     zoom_range: Range<u8>,
 ) -> u64 {
     let clamped_zoom_range = covering_zoom_range(definition, round_zoom, tile_size, zoom_range);
-    let in_world = match world {
-        WorldMapping::Crs(mapping) => Some(InWorld::new(definition, mapping)),
-        WorldMapping::Mercator => None,
-    };
+    let in_world = InWorld::new(definition, world);
 
     let mut result: u64 = 0;
     for z in clamped_zoom_range.min..=clamped_zoom_range.max {
@@ -362,7 +349,7 @@ impl OfflineDownload {
             network,
             post,
             registry,
-            world: WorldMapping::Mercator,
+            world: WorldMapping::default(),
             maximum_concurrent_requests: DEFAULT_MAXIMUM_CONCURRENT_REQUESTS,
             status: OfflineRegionStatus::default(),
             observer: Box::new(NullObserver),
@@ -438,7 +425,7 @@ impl OfflineDownload {
         }
 
         result.required_resource_count_is_precise = true;
-        let world = style_world(&parser, self.registry.style());
+        let world = self.registry.style().world(parser.projection());
 
         for source in &parser.sources {
             let record = source.clone();
@@ -533,7 +520,7 @@ impl OfflineDownload {
         let mut parser = Parser::new(self.registry.style());
         parser.parse(&String::from_utf8_lossy(style_data)).map_err(|error| error.to_string())?;
         self.status.required_resource_count_is_precise = true;
-        self.world = style_world(&parser, self.registry.style());
+        self.world = self.registry.style().world(parser.projection());
 
         for source in &parser.sources {
             let record = source.clone();
@@ -689,13 +676,9 @@ impl OfflineDownload {
         let (status, remaining) = (&mut self.status, &mut self.resources_remaining);
         let pixel_ratio = self.definition.pixel_ratio();
         let world = &self.world;
-        // A tile's `{bbox}` is its box in the tile matrix set of the
-        // registered projection, as a map drawn in it asks for the tile.
-        let tile_matrix_set = match world {
-            WorldMapping::Crs(_) => Some(world.tile_matrix_set()),
-            WorldMapping::Mercator => None,
-        };
-        let addressing = TileAddressing { scheme: tileset.scheme, tile_matrix_set };
+        // A tile's `{bbox}` is its box in the tile matrix set of the style's
+        // world, as a map drawn in it asks for the tile.
+        let addressing = TileAddressing { scheme: tileset.scheme, tile_matrix_set: world.tile_matrix_set() };
         tile_cover(&self.definition, world, round_zoom, tile_size, tileset.zoom_range, |tile: CanonicalTileID| {
             status.required_resource_count += 1;
             status.required_tile_count += 1;

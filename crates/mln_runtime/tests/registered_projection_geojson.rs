@@ -1,9 +1,9 @@
 //! GeoJSON sources on a map whose style's projection changes between
-//! registered projections and Mercator: the GeoJSON cases of MapLibre
+//! registered projections and Mercator, after the GeoJSON cases of MapLibre
 //! Native's test/map/map.test.cpp. A source tiles its GeoJSON again in the
-//! new projection, from its URL, the style or the GeoJSON it keeps; data
-//! tiled for another projection draws nothing, and a source without GeoJSON
-//! to tile again warns once that its data must be set again. Each test names
+//! new projection, from its URL or the style. It keeps no GeoJSON set on it,
+//! in any projection: data tiled for another projection draws nothing, and
+//! the source warns once that its data must be set again. Each test names
 //! its sources apart from the other tests' ([`warnings_about`]).
 
 use std::sync::Arc;
@@ -65,8 +65,7 @@ fn set_projection(map: &StillMap, type_: &str) {
 }
 
 /// Sets the data of the GeoJSON source `id` to `geojson`, which the runtime
-/// builds in the projection of the source's style, and keeps to tile again
-/// in a registered projection.
+/// builds in the world square of the source's style.
 fn set_geojson(map: &StillMap, id: &str, geojson: &str) {
     wait(map.map.set_geojson_source_data(id, geojson));
 }
@@ -139,6 +138,8 @@ fn geojson_tiled_for_another_projection_is_not_drawn() {
 }
 
 // gtest: Map.GeoJSONIsTiledAgainWhenTheProjectionChanges
+// The style's GeoJSON and a URL's are tiled again; the data set on a source
+// isn't kept, where MapLibre Native keeps it in a registered projection.
 #[test]
 fn geojson_is_tiled_again_when_the_projection_changes() {
     let (inline, set, url) = ("inline-tiled-again", "set-tiled-again", "url-tiled-again");
@@ -147,10 +148,10 @@ fn geojson_is_tiled_again_when_the_projection_changes() {
     assert_eq!(3, points_drawn(&map));
 
     set_projection(&map, "test:wide-identity");
-    assert_eq!(3, points_drawn(&map));
+    assert_eq!(2, points_drawn(&map));
     set_projection(&map, "mercator");
-    assert_eq!(3, points_drawn(&map));
-    assert_eq!(Vec::<String>::new(), warnings_about(&[inline, set, url]));
+    assert_eq!(2, points_drawn(&map));
+    assert_eq!(vec![draws_nothing(set)], warnings_about(&[inline, set, url]));
 }
 
 // gtest: Map.GeoJSONFromAURLIsTiledInTheProjectionSetWhileItLoads
@@ -165,13 +166,14 @@ fn geojson_from_a_url_is_tiled_in_the_projection_set_while_it_loads() {
     assert_eq!(Vec::<String>::new(), warnings_about(&[id]));
 }
 
-// gtest: Map.GeoJSONTiledInMercatorIsNotKept
-// The style's GeoJSON is the style's own, kept in any projection, so it is
-// tiled again where MapLibre Native, which keeps it as it keeps GeoJSON set
-// on the source, draws nothing.
+// After MapLibre Native's Map.GeoJSONTiledInMercatorIsNotKept: GeoJSON set
+// on a source isn't kept in any projection, and its data draws again in the
+// projection it was tiled in. The style's GeoJSON is the style's own, kept
+// in any projection, so it is tiled again where MapLibre Native, which keeps
+// it as it keeps GeoJSON set on the source, draws nothing.
 #[test]
-fn geojson_set_in_mercator_is_not_kept() {
-    let (inline, set) = ("style-geojson", "set-in-mercator");
+fn geojson_set_on_a_source_is_kept_in_no_projection() {
+    let (inline, set) = ("style-geojson", "set-on-the-source");
     let map = still(&style("mercator", &[(inline, POINT), (set, EMPTY)]));
     set_geojson(&map, set, POINT);
     assert_eq!(2, points_drawn(&map));
@@ -181,9 +183,9 @@ fn geojson_set_in_mercator_is_not_kept() {
     set_geojson(&map, set, POINT);
     assert_eq!(2, points_drawn(&map));
     set_projection(&map, "mercator");
-    assert_eq!(2, points_drawn(&map));
-    set_projection(&map, "identity");
     assert_eq!(1, points_drawn(&map));
+    set_projection(&map, "identity");
+    assert_eq!(2, points_drawn(&map));
     assert_eq!(vec![draws_nothing(set), draws_nothing(set)], warnings_about(&[inline, set]));
 }
 

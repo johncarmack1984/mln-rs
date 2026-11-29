@@ -4,9 +4,9 @@
 use std::sync::Arc;
 
 use geojson::GeoJson;
-use mln_builtins::sources::geojson::{Coordinates, TileFeatures, tile};
+use mln_builtins::sources::geojson::{TileFeatures, tile};
 use mln_style::constants;
-use mln_style::crs::{CrsMapping, same_mapping};
+use mln_style::crs::WorldMapping;
 use mln_style::layer::SourceKind;
 use mln_style::range::Range;
 use mln_style::source::{SourceData, SourceTypeInfo, StyleSourceType};
@@ -44,12 +44,11 @@ pub(crate) struct CustomGeometrySourceOptions {
     pub(crate) zoom_range: Range<u8>,
     /// The host's functions that give the tiles' GeoJSON.
     pub(crate) tile_functions: Arc<TileFunctions<GeoJson>>,
-    /// The registered projection that the source's style is drawn in, whose
-    /// world square the host's GeoJSON is cut into tiles in and the regions
-    /// it invalidates lie in; `None` in the built-in projections, which cut it
-    /// in lng/lat. The style sets it when the source joins it and when its
-    /// projection changes.
-    pub(crate) crs: Option<Arc<CrsMapping>>,
+    /// How lng/lat maps to the world square of the source's style, where the
+    /// host's GeoJSON is cut into tiles and the regions it invalidates lie.
+    /// The style sets it when the source joins it and when its projection
+    /// changes.
+    pub(crate) world: WorldMapping,
 }
 
 impl std::fmt::Debug for CustomGeometrySourceOptions {
@@ -58,7 +57,7 @@ impl std::fmt::Debug for CustomGeometrySourceOptions {
             .field("tile_options", &self.tile_options)
             .field("zoom_range", &self.zoom_range)
             .field("tile_functions", &self.tile_functions)
-            .field("crs", &self.crs)
+            .field("world", &self.world)
             .finish()
     }
 }
@@ -69,13 +68,13 @@ impl StyleSourceType for CustomGeometrySourceType {
 
     type Options = CustomGeometrySourceOptions;
 
-    /// The source with `crs` in its options, where its tiles are cut.
-    fn in_projection(source: &SourceData<Self>, crs: Option<&Arc<CrsMapping>>) -> Option<SourceData<Self>> {
-        if same_mapping(source.options.crs.as_ref(), crs) {
+    /// The source with `world` in its options, where its tiles are cut.
+    fn in_projection(source: &SourceData<Self>, world: &WorldMapping) -> Option<SourceData<Self>> {
+        if source.options.world == *world {
             return None;
         }
         let mut source = source.clone();
-        source.options.crs = crs.cloned();
+        source.options.world = world.clone();
         Some(source)
     }
 }
@@ -86,20 +85,20 @@ impl CustomGeometrySourceOptions {
         !Arc::ptr_eq(&self.tile_options, &other.tile_options)
             || self.zoom_range != other.zoom_range
             || !Arc::ptr_eq(&self.tile_functions, &other.tile_functions)
-            || !same_mapping(self.crs.as_ref(), other.crs.as_ref())
+            || self.world != other.world
     }
 }
 
-/// Cuts the host's GeoJSON for tile `tile_id` with a source's `options`, in
-/// the world square of the registered projection `crs`, which doesn't wrap,
-/// or in lng/lat with `None`. Anything but a non-empty feature collection is
-/// an empty tile, and so is one whose geometry `geo_types` can't hold, which
-/// is logged.
+/// Cuts the host's GeoJSON for tile `tile_id` with a source's `options`, at
+/// its places in the world square of `world`, across the antimeridian only
+/// in a world that wraps. Anything but a non-empty feature collection is an
+/// empty tile, and so is one whose geometry `geo_types` can't hold, which is
+/// logged.
 pub(crate) fn tile_features(
     geojson: GeoJson,
     tile_id: &CanonicalTileID,
     options: &TileOptions,
-    crs: Option<&CrsMapping>,
+    world: &WorldMapping,
 ) -> TileFeatures {
     if !matches!(&geojson, GeoJson::FeatureCollection(c) if !c.features.is_empty()) {
         return TileFeatures::new();
@@ -112,17 +111,14 @@ pub(crate) fn tile_features(
         }
     };
     let scale = f64::from(constants::EXTENT / i32::from(options.tile_size.max(1)));
-    let (features, coordinates, wrap) = match crs {
-        Some(crs) => (features_to_world(features, crs), Coordinates::UnitSquare, false),
-        None => (features, Coordinates::LngLat, options.wrap),
-    };
     let tile_options = tile::TileOptions {
         extent: constants::EXTENT as u16,
         buffer: (scale * f64::from(options.buffer)).round() as u16,
         tolerance: scale * options.tolerance,
-        coordinates,
         ..Default::default()
     };
+    let wrap = options.wrap && world.wraps();
+    let features = features_to_world(features, world);
     tile::cut_tile(&features, tile_id.z, tile_id.x, tile_id.y, &tile_options, wrap, options.clip)
 }
 
@@ -159,14 +155,14 @@ mod tests {
         let identity = registry.style().projection("identity").unwrap();
         let root = CanonicalTileID::new(0, 0, 0);
 
-        let tile = tile_features(box_from_the_host(), &root, &TileOptions::default(), Some(identity.as_ref()));
+        let tile = tile_features(box_from_the_host(), &root, &TileOptions::default(), identity);
 
         // 0 to 20 E is 0.5 to 0.61 across the identity projection's square,
         // and 40 to 20 N 0.28 to 0.39 down it.
         assert_eq!([(4096, 2276), (5006, 3186)], box_corners(&tile));
         // Mercator's square spans 0 to 20 E from 0.5 to 0.56 across it, and
         // 40 to 20 N from 0.38 to 0.44 down it.
-        let tile = tile_features(box_from_the_host(), &root, &TileOptions::default(), None);
+        let tile = tile_features(box_from_the_host(), &root, &TileOptions::default(), &WorldMapping::default());
         assert_eq!([(4096, 3101), (4551, 3631)], box_corners(&tile));
     }
 
@@ -176,7 +172,7 @@ mod tests {
             tile_options: Arc::new(TileOptions::default()),
             zoom_range: Range::new(0, 18),
             tile_functions: Arc::new(TileFunctions { fetch_tile: None, cancel_tile: None }),
-            crs: None,
+            world: WorldMapping::default(),
         };
         let source = Source::new("custom", SourceData::<CustomGeometrySourceType>::new(options));
         let mut style = mln_style::Style::from_json(
@@ -189,7 +185,7 @@ mod tests {
 
         let data = |source| SourceData::<CustomGeometrySourceType>::recover(source).unwrap();
         let joined = data(style.get_source("custom").unwrap());
-        assert_eq!(Some("identity"), joined.options.crs.as_ref().map(|crs| crs.crs().name.as_str()));
+        assert_eq!("identity", joined.options.world.name());
         assert!(joined.options.differs(&data(&source).options));
     }
 }

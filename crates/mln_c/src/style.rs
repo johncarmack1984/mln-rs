@@ -8,6 +8,7 @@ use std::time::Duration;
 use ::mln_runtime::{Applied, Completion, GeoJsonSourceOptions, HeldSourceError, LayerInfo, SourceInfo};
 use geojson::GeoJson;
 use mln_style::bitmap::PremultipliedImage;
+use mln_style::crs::WorldMapping;
 use mln_style::expression::Functions;
 use mln_style::geo::{LatLng, LatLngBounds};
 use mln_style::image::{ImageContent, Impl as StyleImage, TextFit};
@@ -1248,7 +1249,7 @@ pub(crate) unsafe extern "C" fn mln_map_add_custom_geometry_source(
                 tile_options: Arc::new(tile_options),
                 zoom_range: zooms,
                 tile_functions: Arc::new(tile_functions),
-                crs: None,
+                world: WorldMapping::default(),
             };
             Source::new(&id, SourceData::<CustomGeometrySourceType>::new(options))
         };
@@ -1416,8 +1417,11 @@ pub(crate) unsafe extern "C" fn mln_map_add_custom_vector_source(
             source_id: Arc::new(LentText::new(&id)),
         };
         let source = |tile_functions| {
-            let options =
-                CustomVectorSourceOptions { zoom_range: zooms, tile_functions: Arc::new(tile_functions), crs: None };
+            let options = CustomVectorSourceOptions {
+                zoom_range: zooms,
+                tile_functions: Arc::new(tile_functions),
+                world: WorldMapping::default(),
+            };
             Source::new(&id, SourceData::<CustomVectorSourceType>::new(options))
         };
         add_callback_source(callbacks, source, |source, held| {
@@ -1566,14 +1570,14 @@ fn custom_source_tile_bounds(
     tile: &CanonicalTileID,
 ) -> Result<LatLngBounds, Error> {
     let source = map.source(id).ok_or_else(|| HeldSourceError::NoSource.into_error(id))?;
-    let crs = if let Some(data) = SourceData::<CustomGeometrySourceType>::recover(source) {
-        data.options.crs.clone()
+    let world = if let Some(data) = SourceData::<CustomGeometrySourceType>::recover(source) {
+        data.options.world.clone()
     } else if let Some(data) = SourceData::<CustomVectorSourceType>::recover(source) {
-        data.options.crs.clone()
+        data.options.world.clone()
     } else {
         return Err(Error::invalid_argument(format!("source \"{id}\" is not a custom source")));
     };
-    custom_source::tile_bounds(tile, crs.as_deref())
+    custom_source::tile_bounds(tile, &world)
         .ok_or_else(|| Error::native("no corner of the tile has a coordinate in the map's projection"))
 }
 

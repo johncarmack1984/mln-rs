@@ -51,7 +51,7 @@ pub struct WorldBox {
 }
 
 /// A lng/lat box as places in the world square
-/// ([`CrsMapping::lng_lat_box_samples`]).
+/// ([`WorldMapping::lng_lat_box_samples`](super::WorldMapping::lng_lat_box_samples)).
 #[derive(Clone, Debug, PartialEq)]
 pub struct BoxSamples {
     /// The box's samples, row by row from its north-west corner.
@@ -61,129 +61,16 @@ pub struct BoxSamples {
     pub bulge: f64,
 }
 
-/// How lng/lat maps to and from the world square of a registered projection,
-/// where tile 0/0/0 spans 0 to 1 on both axes: world x and y are the CRS's
-/// coordinates from its tile matrix set's origin, over the extent at zoom 0,
-/// with y growing down. The world is a bounded plane, with no world copies,
-/// no wrapping and no latitude limit.
-///
-/// A place without an answer of its own falls back as GL JS's
-/// [`CRSWorldCoordinateHelper.lngLatFromWorld`](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/geo/projection/crs.ts#L112-L120)
-/// does: the nearest place inside the square, then the edge of the answers on
-/// the line to its center, then the converter's own finite answer.
-#[derive(Debug)]
-pub struct CrsMapping {
-    crs: Arc<Crs>,
-    /// The latitude range, found on its first use.
-    latitude_range: OnceLock<[f64; 2]>,
-}
-
-impl CrsMapping {
-    /// The mapping of `crs`.
+impl BoxSamples {
+    /// The samples of `bounds`, as
+    /// [`WorldMapping::lng_lat_box_samples`](super::WorldMapping::lng_lat_box_samples)
+    /// takes them, at the places in the world square that
+    /// `world_from_lng_lats` finds for a batch of lng/lats.
     #[must_use]
-    pub fn new(crs: Arc<Crs>) -> CrsMapping {
-        CrsMapping { crs, latitude_range: OnceLock::new() }
-    }
-
-    /// The projection's coordinate reference system.
-    #[must_use]
-    pub fn crs(&self) -> &Arc<Crs> {
-        &self.crs
-    }
-
-    /// Each lng/lat in degrees of `lng_lats` to its place in the world
-    /// square, into `world`, which is as long: NaN where the projection has
-    /// none.
-    pub fn world_from_lng_lats(&self, lng_lats: &[[f64; 2]], world: &mut [[f64; 2]]) {
-        if lng_lats.is_empty() {
-            return;
-        }
-        self.crs.converter.forward(lng_lats, world);
-        let TileMatrixSet { origin: [origin_x, origin_y], extent_at_zoom0: extent } = self.crs.tile_matrix_set;
-        for position in world {
-            *position = [(position[0] - origin_x) / extent, (origin_y - position[1]) / extent];
-        }
-    }
-
-    /// Each place in the world square of `world` to lng/lat in degrees, into
-    /// `lng_lats`, which is as long, with the latitude within 90 degrees of
-    /// the equator. A place that has no answer of its own takes the nearest
-    /// one inside the world square, or else the last one with an answer on
-    /// the line to the square's center, or else the converter's own finite
-    /// answer there; NaN where there is none of these.
-    pub fn lng_lats_from_world(&self, world: &[[f64; 2]], lng_lats: &mut [[f64; 2]]) {
-        self.own_answers(world, lng_lats);
-        // The positions still without an answer, by index, and their nearest
-        // places inside the world square.
-        let mut rest: Vec<usize> = Vec::new();
-        let mut inside: Vec<[f64; 2]> = Vec::new();
-        for (index, (point, lng_lat)) in world.iter().zip(lng_lats.iter()).enumerate() {
-            if !is_answer(lng_lat) {
-                rest.push(index);
-                inside.push([point[0].clamp(0.0, 1.0), point[1].clamp(0.0, 1.0)]);
-            }
-        }
-        fall_back(&mut rest, &mut inside, lng_lats, |inside, found| self.own_answers(inside, found));
-        fall_back(&mut rest, &mut inside, lng_lats, |inside, found| self.answers_toward_center(inside, found));
-        fall_back(&mut rest, &mut inside, lng_lats, |inside, found| {
-            let positions: Vec<[f64; 2]> = inside.iter().map(|point| self.crs_position(*point)).collect();
-            self.finite_inverses(&positions, found);
-        });
-        for lng_lat in lng_lats {
-            lng_lat[1] = lng_lat[1].clamp(-90.0, 90.0);
-        }
-    }
-
-    /// Whether the place `world` in the world square has a location of its
-    /// own, rather than the nearest one that
-    /// [`lng_lats_from_world`](Self::lng_lats_from_world) falls back on.
-    #[must_use]
-    pub fn has_lat_lng(&self, world: [f64; 2]) -> bool {
-        let mut lng_lat = [[0.0; 2]];
-        self.own_answers(&[world], &mut lng_lat);
-        is_answer(&lng_lat[0]) && lng_lat[0][1].abs() <= 90.0
-    }
-
-    /// The latitudes, south and north, from the center of the tile matrix
-    /// set toward each pole, up to which the projection stretches distances
-    /// along the meridian less than ten times as much as at the center: the
-    /// poles for a projection that stretches neither that much, as transverse
-    /// Mercator does, and short of the pole that a polar projection puts at
-    /// infinity. It is found once, when first asked for.
-    #[must_use]
-    pub fn latitude_range(&self) -> [f64; 2] {
-        *self.latitude_range.get_or_init(|| {
-            let mut center = [[0.0; 2]];
-            self.lng_lats_from_world(&[[0.5, 0.5]], &mut center);
-            [self.latitude_limit(center[0], -90.0), self.latitude_limit(center[0], 90.0)]
-        })
-    }
-
-    /// The rectangle in the world square around a lng/lat box: the box
-    /// sampled on a grid, 17 points on a side with its edges and corners,
-    /// grown by how far its edges stray from the lines between neighboring
-    /// samples. Corners alone miss most of a box whose edges curve, as a
-    /// parallel does around a pole, and the inside of the box matters where
-    /// a projection runs off to infinity.
-    #[must_use]
-    pub fn lng_lat_box_to_world_box(&self, bounds: &LatLngBounds) -> WorldBox {
-        let BoxSamples { points, bulge } = self.lng_lat_box_samples(bounds);
-        let mut min = Point::new(f64::INFINITY, f64::INFINITY);
-        let mut max = Point::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
-        for point in &points {
-            min = Point::new(min.x.min(point.x), min.y.min(point.y));
-            max = Point::new(max.x.max(point.x), max.y.max(point.y));
-        }
-        WorldBox { min: Point::new(min.x - bulge, min.y - bulge), max: Point::new(max.x + bulge, max.y + bulge) }
-    }
-
-    /// The places in the world square of a lng/lat box sampled as
-    /// [`lng_lat_box_to_world_box`](Self::lng_lat_box_to_world_box) samples
-    /// it, and how far its edges stray from the lines between neighboring
-    /// samples, which a shape that holds the samples grows by to hold the
-    /// box.
-    #[must_use]
-    pub fn lng_lat_box_samples(&self, bounds: &LatLngBounds) -> BoxSamples {
+    pub(crate) fn new(
+        bounds: &LatLngBounds,
+        world_from_lng_lats: impl FnOnce(&[[f64; 2]], &mut [[f64; 2]]),
+    ) -> BoxSamples {
         let longitude_at = |step: usize| {
             if step == BOX_SAMPLE_STEPS {
                 bounds.east()
@@ -216,7 +103,7 @@ impl CrsMapping {
             ]);
         }
         let mut world = vec![[0.0; 2]; lng_lats.len()];
-        self.world_from_lng_lats(&lng_lats, &mut world);
+        world_from_lng_lats(&lng_lats, &mut world);
         let (grid, halfway) = world.split_at(BOX_SAMPLE_SIDE * BOX_SAMPLE_SIDE);
         let at = |row: usize, column: usize| grid[row * BOX_SAMPLE_SIDE + column];
 
@@ -241,6 +128,118 @@ impl CrsMapping {
             }
         }
         BoxSamples { points: grid.iter().map(|point| Point::new(point[0], point[1])).collect(), bulge }
+    }
+
+    /// The rectangle around the samples, grown by their bulge.
+    #[must_use]
+    pub fn world_box(&self) -> WorldBox {
+        let mut min = Point::new(f64::INFINITY, f64::INFINITY);
+        let mut max = Point::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for point in &self.points {
+            min = Point::new(min.x.min(point.x), min.y.min(point.y));
+            max = Point::new(max.x.max(point.x), max.y.max(point.y));
+        }
+        let bulge = self.bulge;
+        WorldBox { min: Point::new(min.x - bulge, min.y - bulge), max: Point::new(max.x + bulge, max.y + bulge) }
+    }
+}
+
+/// How lng/lat maps to and from the world square of a registered projection,
+/// where tile 0/0/0 spans 0 to 1 on both axes: world x and y are the CRS's
+/// coordinates from its tile matrix set's origin, over the extent at zoom 0,
+/// with y growing down. The world is a bounded plane, with no world copies,
+/// no wrapping and no latitude limit.
+///
+/// A place without an answer of its own falls back as GL JS's
+/// [`CRSWorldCoordinateHelper.lngLatFromWorld`](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/geo/projection/crs.ts#L112-L120)
+/// does: the nearest place inside the square, then the edge of the answers on
+/// the line to its center, then the converter's own finite answer.
+#[derive(Debug)]
+pub(crate) struct CrsMapping {
+    crs: Arc<Crs>,
+    /// The latitude range, found on its first use.
+    latitude_range: OnceLock<[f64; 2]>,
+}
+
+impl CrsMapping {
+    /// The mapping of `crs`.
+    #[must_use]
+    pub(crate) fn new(crs: Arc<Crs>) -> CrsMapping {
+        CrsMapping { crs, latitude_range: OnceLock::new() }
+    }
+
+    /// The projection's coordinate reference system.
+    #[must_use]
+    pub(crate) fn crs(&self) -> &Arc<Crs> {
+        &self.crs
+    }
+
+    /// Each lng/lat in degrees of `lng_lats` to its place in the world
+    /// square, into `world`, which is as long: NaN where the projection has
+    /// none.
+    pub(crate) fn world_from_lng_lats(&self, lng_lats: &[[f64; 2]], world: &mut [[f64; 2]]) {
+        if lng_lats.is_empty() {
+            return;
+        }
+        self.crs.converter.forward(lng_lats, world);
+        let TileMatrixSet { origin: [origin_x, origin_y], extent_at_zoom0: extent } = self.crs.tile_matrix_set;
+        for position in world {
+            *position = [(position[0] - origin_x) / extent, (origin_y - position[1]) / extent];
+        }
+    }
+
+    /// Each place in the world square of `world` to lng/lat in degrees, into
+    /// `lng_lats`, which is as long, with the latitude within 90 degrees of
+    /// the equator. A place that has no answer of its own takes the nearest
+    /// one inside the world square, or else the last one with an answer on
+    /// the line to the square's center, or else the converter's own finite
+    /// answer there; NaN where there is none of these.
+    pub(crate) fn lng_lats_from_world(&self, world: &[[f64; 2]], lng_lats: &mut [[f64; 2]]) {
+        self.own_answers(world, lng_lats);
+        // The positions still without an answer, by index, and their nearest
+        // places inside the world square.
+        let mut rest: Vec<usize> = Vec::new();
+        let mut inside: Vec<[f64; 2]> = Vec::new();
+        for (index, (point, lng_lat)) in world.iter().zip(lng_lats.iter()).enumerate() {
+            if !is_answer(lng_lat) {
+                rest.push(index);
+                inside.push([point[0].clamp(0.0, 1.0), point[1].clamp(0.0, 1.0)]);
+            }
+        }
+        fall_back(&mut rest, &mut inside, lng_lats, |inside, found| self.own_answers(inside, found));
+        fall_back(&mut rest, &mut inside, lng_lats, |inside, found| self.answers_toward_center(inside, found));
+        fall_back(&mut rest, &mut inside, lng_lats, |inside, found| {
+            let positions: Vec<[f64; 2]> = inside.iter().map(|point| self.crs_position(*point)).collect();
+            self.finite_inverses(&positions, found);
+        });
+        for lng_lat in lng_lats {
+            lng_lat[1] = lng_lat[1].clamp(-90.0, 90.0);
+        }
+    }
+
+    /// Whether the place `world` in the world square has a location of its
+    /// own, rather than the nearest one that
+    /// [`lng_lats_from_world`](Self::lng_lats_from_world) falls back on.
+    #[must_use]
+    pub(crate) fn has_lat_lng(&self, world: [f64; 2]) -> bool {
+        let mut lng_lat = [[0.0; 2]];
+        self.own_answers(&[world], &mut lng_lat);
+        is_answer(&lng_lat[0]) && lng_lat[0][1].abs() <= 90.0
+    }
+
+    /// The latitudes, south and north, from the center of the tile matrix
+    /// set toward each pole, up to which the projection stretches distances
+    /// along the meridian less than ten times as much as at the center: the
+    /// poles for a projection that stretches neither that much, as transverse
+    /// Mercator does, and short of the pole that a polar projection puts at
+    /// infinity. It is found once, when first asked for.
+    #[must_use]
+    pub(crate) fn latitude_range(&self) -> [f64; 2] {
+        *self.latitude_range.get_or_init(|| {
+            let mut center = [[0.0; 2]];
+            self.lng_lats_from_world(&[[0.5, 0.5]], &mut center);
+            [self.latitude_limit(center[0], -90.0), self.latitude_limit(center[0], 90.0)]
+        })
     }
 
     /// The CRS position of a place in the world square.

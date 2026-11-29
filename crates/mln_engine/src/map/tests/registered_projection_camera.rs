@@ -1,6 +1,7 @@
 //! A map in a registered projection, as its views, conversions and camera
 //! helpers see it.
 
+use mln_style::crs::WorldMapping;
 use mln_style::error::ErrorKind;
 use mln_style::geo::{LatLng, LatLngBounds, WrapMode};
 use mln_style::size::Size;
@@ -9,7 +10,6 @@ use crate::camera::{BoundOptions, CameraFitOptions, CameraOptions, ConstrainMode
 use crate::exec::queue::Queue;
 use crate::geo::ScreenCoordinate;
 use crate::geo::projection::Projection;
-use crate::geo::world::WorldMapping;
 use crate::map::{Map, MapOptions};
 use crate::storage::stub_file_source::{ResponseType, StubFileSource};
 use crate::tests::{crs, registry_builder};
@@ -147,7 +147,8 @@ fn a_queried_feature_has_the_location_the_identity_gives_its_tile_coordinates() 
         crate::tile::convert_feature(&point, &point.get_geometries().unwrap(), &tile, &crs::identity()).unwrap();
     assert_eq!(Some(geo_types::Geometry::Point(geo_types::Point::new(-45.0, 0.0))), converted.geometry);
     let mercator =
-        crate::tile::convert_feature(&point, &point.get_geometries().unwrap(), &tile, &WorldMapping::Mercator).unwrap();
+        crate::tile::convert_feature(&point, &point.get_geometries().unwrap(), &tile, &WorldMapping::default())
+            .unwrap();
     let Some(geo_types::Geometry::Point(mercator)) = mercator.geometry else { panic!("a point: {mercator:?}") };
     assert_eq!(-90.0, mercator.x());
     assert_near(0.0, mercator.y(), 1e-12);
@@ -346,13 +347,15 @@ fn a_center_beyond_the_pole_stays_inside_the_max_bounds_of_a_polar_cap() {
 /// Meters per pixel as GL JS's
 /// [geolocate control](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/ui/control/geolocate_control.ts#L585-L596)
 /// measures them in a registered projection: the ground distance from a
-/// location to the place 100 pixels from it along the projection's x axis,
-/// by GL JS's
+/// location to the place 100 pixels from it along the screen's x axis, by
+/// GL JS's
 /// [`LngLat.distanceTo`](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/geo/lng_lat.ts#L133-L140),
-/// over 100, whichever way the camera looks. The numbers are GL JS's for its
+/// over 100, in pixels of the flat map, whatever the pitch. The numbers are
+/// GL JS's for its
 /// [test polar stereographic projection](https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/src/util/test/util.ts#L565-L583)
-/// (MapLibre Native's `Map.MetersPerPixelInARegisteredProjection`). Mercator
-/// keeps its scale at the latitude.
+/// at bearing 0 (MapLibre Native's
+/// `Map.MetersPerPixelInARegisteredProjection`). Mercator keeps its scale at
+/// the latitude.
 #[test]
 fn meters_per_pixel_are_the_projections() {
     let run_loop = Queue::<()>::new();
@@ -387,10 +390,30 @@ fn meters_per_pixel_are_the_projections() {
         gl_js(meters, MapProjection::new(&map).meters_per_pixel_at(&location));
     }
     let (center, zoom, location, meters) = cameras[0];
-    map.jump_to(&camera(center, zoom, 30.0, 45.0));
+    map.jump_to(&camera(center, zoom, 0.0, 45.0));
     gl_js(meters, MapProjection::new(&map).meters_per_pixel_at(&location));
     // At the latitude, on the center's meridian.
     gl_js(meters, MapProjection::new(&map).meters_per_pixel_at_latitude(location.latitude()));
+}
+
+/// In the identity projection, a degree of longitude spans less ground than
+/// a degree of latitude away from the equator. At bearing 0 the screen's x
+/// axis runs along the parallel, as GL JS measures it at 20 N; at bearing 90
+/// it runs south, and 100 pixels at zoom 2, where the square's 180 degrees
+/// are 2048 pixels, span that many degrees of a meridian, on GL JS's sphere
+/// of 6,371,008.8 m.
+#[test]
+fn meters_per_pixel_follow_the_screens_x_axis() {
+    let run_loop = Queue::<()>::new();
+    let mut map = map(512, Vec::new(), &run_loop);
+    map.load_style_json(&style("identity", [10.0, 20.0], 2.0));
+    let location = ll(20.0, 10.0);
+    assert_near(9_182.565_332_549_524, MapProjection::new(&map).meters_per_pixel_at(&location), 1e-6);
+
+    map.jump_to(&CameraOptions { bearing: Some(90.0), ..CameraOptions::default() });
+    let degrees = 100.0 * 180.0 / 2048.0;
+    let along_the_meridian = 6_371_008.8 * f64::to_radians(degrees) / 100.0;
+    assert_near(along_the_meridian, MapProjection::new(&map).meters_per_pixel_at(&location), 1e-6);
 }
 
 /// GL JS's
