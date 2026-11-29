@@ -66,6 +66,36 @@ fn a_projection_from_a_view_converts_in_its_registered_projection() {
     assert_eq!(map.snapshot().view, view.to_view().unwrap().map_view(view.extent.scale_factor));
 }
 
+/// A view says in one value what it draws in, so a view that a map drew on
+/// the globe, kept until after the map switched to the identity, still
+/// converts on the globe, and the map's views of the identity convert flat:
+/// no view pairs the globe's transition with a registered projection. A
+/// degree of latitude at 20 N spans 2048 / 180 pixels of the identity at
+/// zoom 2, and about half that on the globe.
+#[test]
+fn a_kept_globe_view_draws_the_globe_and_the_maps_new_views_draw_flat() {
+    let run_loop = Queue::<()>::new();
+    let mut map = map(512, Vec::new(), &run_loop);
+    let degree_of_latitude = |projection: &MapProjection| {
+        projection.pixel_for_lat_lng(&ll(21.0, 10.0)).y - projection.pixel_for_lat_lng(&ll(20.0, 10.0)).y
+    };
+    map.load_style_json(&style("globe", [10.0, 20.0], 2.0));
+    let kept = map.snapshot().view;
+    assert!(matches!(kept.projection, ViewProjection::BuiltIn(_)), "{:?}", kept.projection);
+    let on_the_globe = degree_of_latitude(&MapProjection::from_view(&kept).unwrap()).abs();
+    assert!(on_the_globe < 7.0, "{on_the_globe}");
+
+    map.load_style_json(&style("identity", [10.0, 20.0], 2.0));
+    let flat = map.snapshot().view;
+    assert!(matches!(flat.projection, ViewProjection::Registered(_)), "{:?}", flat.projection);
+    assert_eq!(on_the_globe, degree_of_latitude(&MapProjection::from_view(&kept).unwrap()).abs());
+    let kept_camera_flat = crate::camera::MapView { projection: flat.projection.clone(), ..kept };
+    for view in [flat, kept_camera_flat] {
+        let projection = MapProjection::from_view(&view).unwrap();
+        assert_relative_eq!(degree_of_latitude(&projection).abs(), 2048.0 / 180.0, max_relative = 1e-6);
+    }
+}
+
 #[test]
 fn a_view_of_the_identity_places_its_center_in_the_identity_square() {
     let run_loop = Queue::<()>::new();
