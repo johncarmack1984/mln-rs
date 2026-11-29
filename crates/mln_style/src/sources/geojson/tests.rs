@@ -1,10 +1,8 @@
 //! A GeoJSON source's style half in a style drawn in a registered
-//! projection: the projection it takes, when its GeoJSON loads again, and
-//! what it keeps. How the data is tiled is `mln_builtins`' tests'.
+//! projection: the projection it takes, and when its GeoJSON loads again.
+//! How the data is tiled is `mln_builtins`' tests'.
 
 use std::sync::Arc;
-
-use geojson::GeoJson;
 
 use super::{GeoJSONOptions, GeoJsonSourceOptions, GeoJsonSourceType, geojson_source};
 use crate::conversion::Convertible;
@@ -53,20 +51,15 @@ fn projection(type_: &str) -> Projection {
 }
 
 /// The edit that gives the style's GeoJSON source `id` data, as the
-/// runtime sets data, built from `kept`, which it keeps.
-fn set(id: &str, kept: Option<Arc<GeoJson>>) -> Edit {
+/// runtime sets data.
+fn set(id: &str) -> Edit {
     Edit::update_source::<GeoJsonSourceType>(id, "a GeoJSON source", move |data| {
         data.options.url = None;
         data.options.inline = None;
-        data.options.kept = kept;
         data.description = Some(Arc::new(()));
         data.load += 1;
         true
     })
-}
-
-fn point() -> Arc<GeoJson> {
-    Arc::new(r#"{"type": "Point", "coordinates": [45, 45]}"#.parse().expect("GeoJSON"))
 }
 
 // gtest: Source.GeoJSONSourceTilesInlineDataInTheStylesProjection
@@ -88,14 +81,18 @@ fn a_source_that_joins_a_style_tiles_in_its_projection() {
     assert_eq!("identity", tiled_in(&style, "added"));
 }
 
-// GL JS and MapLibre Native tile a GeoJSON source's data again when the
-// projection changes, from the GeoJSON it has: its URL's, which it requests
-// again, the style's, or the GeoJSON set on it, which it keeps in a
-// registered projection. A source without any keeps its load.
+// GL JS's guide lists a change of projection after the sources load as
+// unsupported:
+// https://github.com/maplibre/maplibre-gl-js/blob/8a0091c64a25265a5c3883aeedcea96687c00d52/docs/guides/custom-crs.md?plain=1#L221
+// A source here loads its GeoJSON again in the new projection from its URL,
+// which it requests again, or from the style, as MapLibre Native's port of
+// registered projections does
+// (https://github.com/maplibre/maplibre-native/pull/5148). A source whose
+// data was set on it keeps no GeoJSON in any projection, and keeps its load.
 #[test]
 fn a_projection_change_loads_again_the_geojson_a_source_has() {
     let mut style = style_in(r#""identity""#);
-    style.apply(set("set", None)).unwrap();
+    style.apply(set("set")).unwrap();
     style.apply(Edit::AddSource(geojson_source("empty", GeoJSONOptions::default_options()))).unwrap();
     let before = ["inline", "url", "set", "empty"].map(|id| source(&style, id).1);
 
@@ -105,12 +102,6 @@ fn a_projection_change_loads_again_the_geojson_a_source_has() {
     for id in ["inline", "url", "set", "empty"] {
         assert_eq!("mercator", tiled_in(&style, id), "{id}");
     }
-
-    style.apply(set("set", Some(point()))).unwrap();
-    let kept = source(&style, "set").1;
-    style.apply(Edit::SetProjection(projection(r#""identity""#))).unwrap();
-    assert_eq!(kept + 1, source(&style, "set").1);
-    assert_eq!("identity", tiled_in(&style, "set"));
 }
 
 // A change between built-in projections leaves the sources as they are.
@@ -121,39 +112,4 @@ fn a_change_between_built_in_projections_keeps_the_sources() {
 
     style.apply(Edit::SetProjection(projection(r#""globe""#))).unwrap();
     assert!(Source::ptr_eq(&before, style.get_source("inline").unwrap()));
-}
-
-/// Gives the style's source `id` the description its current load found.
-fn describe(style: &mut Style, id: &str) {
-    let source = style.get_source(id).unwrap();
-    let (instance, load) = (source.instance(), source.data().load());
-    let description: crate::source::ErasedDescription = Arc::new(());
-    style
-        .apply(Edit::SetSourceDescription { id: id.to_owned(), instance, load, description: Some(description) })
-        .unwrap();
-}
-
-// MapLibre Native's "GeoJSON tiled in Mercator is not kept": the GeoJSON set
-// on a source stays while the style is in a registered projection, and goes
-// once the source has tiled it in a built-in one.
-#[test]
-fn kept_geojson_goes_once_it_is_tiled_in_a_built_in_projection() {
-    let mut style = style_in(r#""identity""#);
-    style.apply(set("set", Some(point()))).unwrap();
-    describe(&mut style, "set");
-    assert!(source(&style, "set").0.kept.is_some());
-
-    style.apply(Edit::SetProjection(projection(r#""mercator""#))).unwrap();
-    assert!(source(&style, "set").0.kept.is_some(), "kept until it is tiled again");
-    describe(&mut style, "set");
-    assert!(source(&style, "set").0.kept.is_none());
-}
-
-// A URL replaces the GeoJSON that a source keeps.
-#[test]
-fn a_url_replaces_the_kept_geojson() {
-    let mut style = style_in(r#""identity""#);
-    style.apply(set("set", Some(point()))).unwrap();
-    style.apply(GeoJsonSourceType::set_url("set", "http://example.com/point.geojson")).unwrap();
-    assert!(source(&style, "set").0.kept.is_none());
 }

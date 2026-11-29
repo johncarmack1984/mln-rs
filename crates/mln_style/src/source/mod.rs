@@ -73,13 +73,6 @@ pub trait StyleSourceType: Sized + Send + Sync + 'static {
     fn in_projection(_source: &SourceData<Self>, _world: &WorldMapping) -> Option<SourceData<Self>> {
         None
     }
-
-    /// The options of a source once a load of `options` found its
-    /// description: `options` as they are, unless the type lets go of what
-    /// only the load needed.
-    fn options_once_described(options: &Self::Options) -> Self::Options {
-        options.clone()
-    }
 }
 
 fn warn_if_overscale_factor_caps_prefetch_delta(overscale: Option<u8>, prefetch: Option<u8>) {
@@ -165,9 +158,7 @@ pub trait ErasedSource: Any + Send + Sync {
     /// [`SourceData::description`].
     fn description(&self) -> Option<&ErasedDescription>;
 
-    /// This data with `description`, which its load found, in place of its
-    /// description, and its options as the type keeps them then
-    /// ([`StyleSourceType::options_once_described`]).
+    /// This data with `description` in place of its description.
     fn with_description(&self, description: Option<ErasedDescription>) -> Arc<dyn ErasedSource>;
 
     /// [`StyleSourceType::in_projection`].
@@ -188,7 +179,7 @@ impl<T: StyleSourceType> ErasedSource for SourceData<T> {
     }
 
     fn with_description(&self, description: Option<ErasedDescription>) -> Arc<dyn ErasedSource> {
-        Arc::new(SourceData::<T> { options: T::options_once_described(&self.options), description, load: self.load })
+        Arc::new(SourceData::<T> { options: self.options.clone(), description, load: self.load })
     }
 
     fn in_projection(&self, world: &WorldMapping) -> Option<Arc<dyn ErasedSource>> {

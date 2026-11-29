@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use geojson::{GeoJson, GeometryValue};
-use mln_builtins::sources::geojson::{GeoJSONData, create_geojson_data_in, set_data, set_geojson};
+use mln_builtins::sources::geojson::{GeoJSONData, create_geojson_data_in, set_data};
 use mln_builtins::sources::image::set_image;
 use mln_style::bitmap::PremultipliedImage;
 use mln_style::crs::WorldMapping;
@@ -810,8 +810,8 @@ fn queue_geojson(
     };
     if synchronous {
         return match building.build(geojson) {
-            Ok(built) => {
-                let edit = built.edit(source_id);
+            Ok(data) => {
+                let edit = set_data(source_id, Some(data));
                 match entry.core.edit_style(|style| style.apply(edit)) {
                     Ok(()) => Ok(Some(resolver)),
                     Err(error) => Err((error, resolver)),
@@ -841,33 +841,10 @@ struct BuildFor {
     world: WorldMapping,
 }
 
-/// GeoJSON data built for a source, and the GeoJSON it was built from in a
-/// registered projection, which the source keeps to tile again when the
-/// projection changes.
-struct Built {
-    data: Arc<dyn GeoJSONData>,
-    kept: Option<Arc<GeoJson>>,
-}
-
 impl BuildFor {
-    /// The data of `geojson`, tiled in the projection.
-    fn build(&self, geojson: GeoJson) -> Result<Built, Error> {
-        if self.world == WorldMapping::default() {
-            return Ok(Built { data: create_geojson_data_in(geojson, &self.options, &self.world)?, kept: None });
-        }
-        let kept = Arc::new(geojson);
-        let data = create_geojson_data_in(GeoJson::clone(&kept), &self.options, &self.world)?;
-        Ok(Built { data, kept: Some(kept) })
-    }
-}
-
-impl Built {
-    /// The edit that makes this the data of the source `id`.
-    fn edit(self, id: &str) -> Edit {
-        match self.kept {
-            Some(kept) => set_geojson(id, kept, self.data),
-            None => set_data(id, Some(self.data)),
-        }
+    /// The data of `geojson`, tiled in the world square.
+    fn build(&self, geojson: GeoJson) -> Result<Arc<dyn GeoJSONData>, Error> {
+        create_geojson_data_in(geojson, &self.options, &self.world)
     }
 }
 
@@ -890,9 +867,9 @@ fn start_geojson(
     update.building = Some((build, resolver));
     let next = background.clone();
     background.pool.spawn(move || {
-        let built = building.build(geojson);
+        let data = building.build(geojson);
         post(&background.queue, move |core, outbox| {
-            install_geojson(core, map_id, &source_id, (build, load), built, next, outbox);
+            install_geojson(core, map_id, &source_id, (build, load), data, next, outbox);
         });
     });
 }
@@ -912,7 +889,7 @@ fn install_geojson(
     map_id: MapId,
     source_id: &str,
     (build, load): (u64, u64),
-    built: Result<Built, Error>,
+    data: Result<Arc<dyn GeoJSONData>, Error>,
     background: Background,
     outbox: &mut Outbox,
 ) {
@@ -921,13 +898,13 @@ fn install_geojson(
     let Some(update) = entry.geojson_updates.0.get_mut(source_id) else { return };
     let Some((_, resolver)) = update.building.take_if(|(building, _)| *building == build) else { return };
     let current = current_geojson(&entry.core, source_id, update.instance);
-    let installed = match built {
+    let installed = match data {
         Err(error) => Err(error),
         Ok(_) if current.as_ref().is_none_or(|(_, current_load)| *current_load != load) => {
             Err(Error::cancelled("the source's data was replaced before this data was ready"))
         }
-        Ok(built) => {
-            let edit = built.edit(source_id);
+        Ok(data) => {
+            let edit = set_data(source_id, Some(data));
             entry.core.edit_style(|style| style.apply(edit))
         }
     };

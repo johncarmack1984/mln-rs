@@ -1,19 +1,18 @@
 //! GeoJSON sources: features from GeoJSON data that the style or the API
 //! gives, or that the source's URL points to, cut into tiles or clustered.
 //!
-//! On a map drawn in a registered projection, the data is tiled and
-//! clustered in the projection's world square, which doesn't wrap; it stays
-//! lng/lat to the app. When the style's projection changes, a source tiles
-//! its data again in the new one from the GeoJSON it has: its URL's, the
-//! style's, or what it keeps of the GeoJSON set on it while its style is in
-//! a registered projection.
+//! The data is tiled and clustered in the world square of the source's
+//! style, Mercator's or a registered projection's; it stays lng/lat to the
+//! app. When the style's projection changes, a source tiles its data again
+//! in the new one from its URL's GeoJSON or the style's. A source keeps no
+//! GeoJSON set on it, in any projection.
 
 mod reproject;
 
 use std::sync::{Arc, OnceLock};
 
 use geojson::GeoJson;
-pub use reproject::{features_from_world, features_to_world};
+pub use reproject::features_to_world;
 
 use crate::collections::VecMap;
 use crate::conversion::{Convertible, Error as ConversionError};
@@ -120,35 +119,23 @@ pub struct GeoJsonSourceOptions {
     /// `options.synchronous_update` until the source's override replaces it.
     pub synchronous_update: bool,
     /// How lng/lat maps to the world square of the source's style, where its
-    /// data is tiled: Mercator's tiles it in lng/lat. The style sets it when
-    /// the source joins it and when its projection changes.
+    /// data is tiled. The style sets it when the source joins it and when its
+    /// projection changes.
     pub world: WorldMapping,
-    /// The GeoJSON that the data set on the source was built from, which
-    /// the source keeps while its style is in a registered projection, to
-    /// tile it again when the projection changes.
-    pub kept: Option<Arc<GeoJson>>,
 }
 
 impl GeoJsonSourceOptions {
     #[must_use]
     pub fn new(options: Arc<GeoJSONOptions>) -> Self {
         let synchronous_update = options.synchronous_update;
-        GeoJsonSourceOptions {
-            options,
-            url: None,
-            inline: None,
-            synchronous_update,
-            world: WorldMapping::default(),
-            kept: None,
-        }
+        GeoJsonSourceOptions { options, url: None, inline: None, synchronous_update, world: WorldMapping::default() }
     }
 
     /// Whether the source has GeoJSON to tile again when its style's
-    /// projection changes: a URL to request it from, the style's, or what it
-    /// keeps of the GeoJSON set on it.
+    /// projection changes: a URL to request it from, or the style's.
     #[must_use]
     pub fn tiles_again(&self) -> bool {
-        self.url.is_some() || self.inline.is_some() || self.kept.is_some()
+        self.url.is_some() || self.inline.is_some()
     }
 
     #[must_use]
@@ -184,15 +171,6 @@ impl StyleSourceType for GeoJsonSourceType {
         }
         Some(source)
     }
-
-    /// In a built-in projection, the source lets go of the GeoJSON it kept
-    /// once its data is tiled in lng/lat.
-    fn options_once_described(options: &GeoJsonSourceOptions) -> GeoJsonSourceOptions {
-        if options.world == WorldMapping::default() && options.kept.is_some() {
-            return GeoJsonSourceOptions { kept: None, ..options.clone() };
-        }
-        options.clone()
-    }
 }
 
 impl GeoJsonSourceType {
@@ -203,7 +181,6 @@ impl GeoJsonSourceType {
         Edit::update_source::<Self>(id, "a GeoJSON source", |data| {
             data.options.url = Some(url);
             data.options.inline = None;
-            data.options.kept = None;
             data.load += 1;
             true
         })

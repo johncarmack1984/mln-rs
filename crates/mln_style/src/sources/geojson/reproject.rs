@@ -1,5 +1,5 @@
-//! Moves GeoJSON between lng/lat and a registered projection's world square,
-//! where a map drawn in the projection tiles and clusters it.
+//! Converts GeoJSON from lng/lat to the world square of a map's projection,
+//! where the map tiles it.
 
 use geo_types::{Coord, Geometry, LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon};
 
@@ -44,14 +44,6 @@ pub fn features_to_world(mut features: Features, world: &WorldMapping) -> Featur
             feature.geometry = feature.geometry.take().and_then(|geometry| map_geometry(geometry, &Finite));
         }
     }
-    features
-}
-
-/// `features` with every position moved from its place in the world square
-/// of `world` back to lng/lat, in one batch.
-#[must_use]
-pub fn features_from_world(mut features: Features, world: &WorldMapping) -> Features {
-    convert(&mut features, |places, lng_lats| world.lng_lats_from_world(places, lng_lats));
     features
 }
 

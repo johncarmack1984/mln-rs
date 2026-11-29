@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use geojson::GeoJson;
-use mln_builtins::sources::geojson::{Coordinates, TileFeatures, tile};
+use mln_builtins::sources::geojson::{TileFeatures, tile};
 use mln_style::constants;
 use mln_style::crs::WorldMapping;
 use mln_style::layer::SourceKind;
@@ -45,9 +45,9 @@ pub(crate) struct CustomGeometrySourceOptions {
     /// The host's functions that give the tiles' GeoJSON.
     pub(crate) tile_functions: Arc<TileFunctions<GeoJson>>,
     /// How lng/lat maps to the world square of the source's style, where the
-    /// host's GeoJSON is cut into tiles and the regions it invalidates lie:
-    /// Mercator's cuts it in lng/lat. The style sets it when the source joins
-    /// it and when its projection changes.
+    /// host's GeoJSON is cut into tiles and the regions it invalidates lie.
+    /// The style sets it when the source joins it and when its projection
+    /// changes.
     pub(crate) world: WorldMapping,
 }
 
@@ -89,10 +89,11 @@ impl CustomGeometrySourceOptions {
     }
 }
 
-/// Cuts the host's GeoJSON for tile `tile_id` with a source's `options`, in
-/// the world square of `world`, Mercator's in lng/lat. Anything but a
-/// non-empty feature collection is an empty tile, and so is one whose
-/// geometry `geo_types` can't hold, which is logged.
+/// Cuts the host's GeoJSON for tile `tile_id` with a source's `options`, at
+/// its places in the world square of `world`, across the antimeridian only
+/// in a world that wraps. Anything but a non-empty feature collection is an
+/// empty tile, and so is one whose geometry `geo_types` can't hold, which is
+/// logged.
 pub(crate) fn tile_features(
     geojson: GeoJson,
     tile_id: &CanonicalTileID,
@@ -110,18 +111,14 @@ pub(crate) fn tile_features(
         }
     };
     let scale = f64::from(constants::EXTENT / i32::from(options.tile_size.max(1)));
-    let (features, coordinates, wrap) = if *world == WorldMapping::default() {
-        (features, Coordinates::LngLat, options.wrap)
-    } else {
-        (features_to_world(features, world), Coordinates::UnitSquare, false)
-    };
     let tile_options = tile::TileOptions {
         extent: constants::EXTENT as u16,
         buffer: (scale * f64::from(options.buffer)).round() as u16,
         tolerance: scale * options.tolerance,
-        coordinates,
         ..Default::default()
     };
+    let wrap = options.wrap && world.wraps();
+    let features = features_to_world(features, world);
     tile::cut_tile(&features, tile_id.z, tile_id.x, tile_id.y, &tile_options, wrap, options.clip)
 }
 

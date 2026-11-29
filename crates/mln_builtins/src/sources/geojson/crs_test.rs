@@ -7,17 +7,15 @@ use std::sync::Arc;
 
 use geo_types::{Geometry, Point};
 use geojson::GeoJson;
-use mln_engine::source::{Load, SourceType};
+use mln_engine::source::SourceType;
 use mln_style::Style;
 use mln_style::crs::{Crs, CrsConverter, TileMatrixSet, WorldMapping};
 use mln_style::feature::{Feature, Value};
 use mln_style::source::SourceData;
-use mln_style::sources::geojson::{GeoJSONOptions, GeoJsonSourceOptions, GeoJsonSourceType};
+use mln_style::sources::geojson::{GeoJSONOptions, GeoJsonSourceType};
 use mln_style::tile_id::CanonicalTileID;
 
-use super::{
-    GeoJSONData, GeoJsonSource, create_geojson_data, create_geojson_data_in, geojson_data, set_data, set_geojson,
-};
+use super::{GeoJSONData, GeoJsonSource, create_geojson_data, create_geojson_data_in};
 use crate::registry;
 
 const POINT_AT_45: &str = r#"{"type": "Point", "coordinates": [45, 45]}"#;
@@ -157,9 +155,10 @@ fn geojson_data_returns_cluster_children_in_lng_lat_in_a_registered_projection()
     assert_at_45(&children);
 }
 
-// Clustered data that isn't all points fails as it does in lng/lat.
+// Clustered data that isn't all points fails in a registered projection as
+// it does in Mercator.
 #[test]
-fn clustered_data_with_a_feature_that_is_not_a_point_fails_as_in_lng_lat() {
+fn clustered_data_with_a_feature_that_is_not_a_point_fails_as_in_mercator() {
     let line = r#"{"type": "FeatureCollection", "features": [
         {"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": [0, 0]}},
         {"type": "Feature", "properties": {}, "geometry": {"type": "LineString", "coordinates": [[0, 0], [1, 1]]}}]}"#;
@@ -209,77 +208,4 @@ fn a_sources_geojson_is_tiled_in_its_styles_projection() {
         assert_eq!(vec![at_45], root_points(&describe(&style, "inline", None)), "{projection}");
         assert_eq!(vec![at_45], root_points(&describe(&style, "url", Some(POINT_AT_45))), "{projection}");
     }
-}
-
-/// `options` keeping the point at 45 E, 45 N, for data tiled as `data`.
-fn keeping(options: &GeoJsonSourceOptions, data: Arc<dyn GeoJSONData>) -> SourceData<GeoJsonSourceType> {
-    let options = GeoJsonSourceOptions { kept: Some(Arc::new(geojson(POINT_AT_45))), ..options.clone() };
-    SourceData::with_description(options, Arc::new(data))
-}
-
-// MapLibre Native's "GeoJSON is tiled again when the projection changes":
-// a source that keeps the GeoJSON set on it describes it again while its
-// data is tiled for another projection than its style's, in the style's.
-#[test]
-fn kept_geojson_is_described_again_in_the_styles_projection() {
-    let style = style(
-        r#"{"version": 8, "projection": {"type": "identity"},
-            "sources": {"set": {"type": "geojson", "data": {"type": "FeatureCollection", "features": []}}},
-            "layers": []}"#,
-    );
-    let options = GeoJsonSourceOptions { inline: None, ..source_data(&style, "set").options.clone() };
-    let mercator = create_geojson_data(geojson(POINT_AT_45), &options.options).unwrap();
-    assert!(matches!(GeoJsonSource::load(&keeping(&options, mercator)), Load::Describe));
-    let in_identity = build(POINT_AT_45, GeoJSONOptions::default(), &identity());
-    assert!(matches!(GeoJsonSource::load(&keeping(&options, Arc::clone(&in_identity))), Load::Done));
-
-    let (sender, receiver) = std::sync::mpsc::channel();
-    let options = GeoJsonSourceOptions { kept: Some(Arc::new(geojson(POINT_AT_45))), ..options };
-    GeoJsonSource::describe(
-        &options,
-        None,
-        Box::new(move |described| {
-            let _ = sender.send(described);
-        }),
-    );
-    let described = receiver.recv().unwrap().unwrap().expect("data");
-    assert_eq!(vec![IDENTITY_45], root_points(&described));
-}
-
-// The runtime's data keeps its GeoJSON while the style is in a registered
-// projection, or while the data is tiled for another projection than the
-// style's, and not otherwise.
-#[test]
-fn set_geojson_keeps_the_geojson_to_tile_again() {
-    for (projection, world, keeps) in [
-        (r#""identity""#, identity(), true),
-        (r#""mercator""#, WorldMapping::default(), false),
-        (r#""mercator""#, identity(), true),
-    ] {
-        let mut style = style(&format!(
-            r#"{{"version": 8, "projection": {{"type": {projection}}},
-                "sources": {{"set": {{"type": "geojson", "data": {{"type": "FeatureCollection", "features": []}}}}}},
-                "layers": []}}"#
-        ));
-        let data = build(POINT_AT_45, GeoJSONOptions::default(), &world);
-        style.apply(set_geojson("set", Arc::new(geojson(POINT_AT_45)), Arc::clone(&data))).unwrap();
-        let source = source_data(&style, "set");
-        assert_eq!(keeps, source.options.kept.is_some(), "{projection}, {}", world.name());
-        assert!(source.options.inline.is_none());
-        assert!(Arc::ptr_eq(&data, geojson_data(style.get_source("set").unwrap()).unwrap()));
-    }
-}
-
-// Data that the app built itself replaces what a source kept.
-#[test]
-fn set_data_drops_the_kept_geojson() {
-    let mut style = style(
-        r#"{"version": 8, "projection": {"type": "identity"},
-            "sources": {"set": {"type": "geojson", "data": {"type": "FeatureCollection", "features": []}}},
-            "layers": []}"#,
-    );
-    let data = build(POINT_AT_45, GeoJSONOptions::default(), &identity());
-    style.apply(set_geojson("set", Arc::new(geojson(POINT_AT_45)), Arc::clone(&data))).unwrap();
-    style.apply(set_data("set", Some(data))).unwrap();
-    assert!(source_data(&style, "set").options.kept.is_none());
 }

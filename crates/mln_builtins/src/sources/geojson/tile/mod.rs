@@ -1,11 +1,12 @@
-//! Cuts GeoJSON features into vector tiles, as geojson-vt does.
+//! Cuts GeoJSON features into vector tiles, as geojson-vt does, from their
+//! places in the world square that tile 0/0/0 covers, with y down.
 //!
-//! [`TileIndex`] puts the features in the unit square once, simplifies their
-//! lines for its maximum zoom and ranks each point by how much it matters,
-//! so that a tile at any zoom keeps the points that matter at that zoom. It
-//! cuts tiles down to a shallow zoom up front, and deeper ones on request,
-//! from the nearest tile above that it kept the features of. [`cut_tile`]
-//! cuts one tile without an index.
+//! [`TileIndex`] takes the features once, simplifies their lines for its
+//! maximum zoom and ranks each point by how much it matters, so that a tile
+//! at any zoom keeps the points that matter at that zoom. It cuts tiles down
+//! to a shallow zoom up front, and deeper ones on request, from the nearest
+//! tile above that it kept the features of. [`cut_tile`] cuts one tile
+//! without an index.
 
 mod clip;
 mod convert;
@@ -20,7 +21,7 @@ use geometry::{Bbox, Feature, X, Y};
 use output::Tile;
 use parking_lot::{Mutex, RwLock};
 
-use crate::sources::geojson::{Coordinates, TileFeatures};
+use crate::sources::geojson::TileFeatures;
 
 /// foldhash's hasher, with a fixed seed in the benchmarks' builds, as
 /// `mln_style::hash`'s.
@@ -44,13 +45,11 @@ pub struct TileOptions {
     /// Whether a line's pieces say where along the line they start and end,
     /// for line gradients.
     pub line_metrics: bool,
-    /// The space that the features' positions are in.
-    pub coordinates: Coordinates,
 }
 
 impl Default for TileOptions {
     fn default() -> Self {
-        TileOptions { tolerance: 3.0, extent: 4096, buffer: 64, line_metrics: false, coordinates: Coordinates::LngLat }
+        TileOptions { tolerance: 3.0, extent: 4096, buffer: 64, line_metrics: false }
     }
 }
 
@@ -68,9 +67,9 @@ pub struct Options {
     pub index_max_points: u32,
     /// Whether the world wraps around the antimeridian, so that a tile at
     /// its left or right edge has what lies past it, from the other side.
-    /// A world that doesn't ends at the unit square's edges: the index cuts
-    /// its features at the tile buffer around the square, and a tile past
-    /// its last column is empty.
+    /// A world that doesn't ends at the square's edges: the index cuts its
+    /// features at the tile buffer around the square, and a tile past its
+    /// last column is empty.
     pub wrap: bool,
 }
 
@@ -146,27 +145,22 @@ impl std::fmt::Debug for TileIndex {
 }
 
 impl TileIndex {
-    /// Indexes `features`, whose positions are in `options.tile.coordinates`,
-    /// for tiles. It keeps what lies within the tile buffer above and below
-    /// the unit square.
+    /// Indexes `features`, whose positions are their places in the world
+    /// square, for tiles. It keeps what lies within the tile buffer above
+    /// and below the square, and in a world that doesn't wrap, beside it.
     #[must_use]
     pub fn new(features: &[mln_style::feature::Feature<f64>], options: Options) -> Self {
         let options = Options { max_zoom: options.max_zoom.min(MAX_ZOOM), ..options };
         let tile = &options.tile;
         let tolerance = tile.tolerance / f64::from(tile.extent) / 2f64.powi(i32::from(options.max_zoom));
         let buffer = f64::from(tile.buffer) / f64::from(tile.extent);
-        let features = convert::convert(features, tolerance, tile.line_metrics, tile.coordinates);
+        let features = convert::convert(features, tolerance, tile.line_metrics);
         let features = if options.wrap {
             clip::wrap(features, buffer, tile.line_metrics)
         } else {
             clip::clip_to_world::<X>(features, buffer, tile.line_metrics)
         };
-        // Web Mercator puts every latitude between the square's top and
-        // bottom edges.
-        let features = match tile.coordinates {
-            Coordinates::LngLat => features,
-            Coordinates::UnitSquare => clip::clip_to_world::<Y>(features, buffer, tile.line_metrics),
-        };
+        let features = clip::clip_to_world::<Y>(features, buffer, tile.line_metrics);
         let index = TileIndex { options, tiles: RwLock::new(HashMap::default()) };
         index.add(&features, TileId::ROOT, None);
         index
@@ -277,9 +271,10 @@ impl TileIndex {
     }
 }
 
-/// Cuts tile `x`, `y` at zoom `z` from `features`, whose positions are in
-/// `options.coordinates`, without an index. `wrap` also gives it what lies
-/// past the antimeridian, and `clip` cuts away what lies past its buffer.
+/// Cuts tile `x`, `y` at zoom `z` from `features`, whose positions are their
+/// places in the world square, without an index. `wrap` also gives it what
+/// lies past the antimeridian, and `clip` cuts away what lies past its
+/// buffer.
 #[must_use]
 pub fn cut_tile(
     features: &[mln_style::feature::Feature<f64>],
@@ -293,7 +288,7 @@ pub fn cut_tile(
     let z2 = 2f64.powi(i32::from(z));
     let tolerance = options.tolerance / f64::from(options.extent) / z2;
     let buffer = f64::from(options.buffer) / f64::from(options.extent);
-    let mut features = convert::convert(features, tolerance, options.line_metrics, options.coordinates);
+    let mut features = convert::convert(features, tolerance, options.line_metrics);
     if wrap {
         features = clip::wrap(features, buffer, options.line_metrics);
     }
