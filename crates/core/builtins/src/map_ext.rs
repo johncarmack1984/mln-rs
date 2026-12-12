@@ -18,7 +18,7 @@ use mln_style::sources::image::ImageSourceOptions;
 use mln_style::sources::{GeoJsonSourceType, ImageSourceType};
 use mln_style::{Edit, Source, SourceInstance};
 
-use crate::sources::geojson::{ClusterQueries, GeoJSONData, create_geojson_data_in, set_data};
+use crate::sources::geojson::{ClusterQueries, Features, GeoJSONData, Page, create_geojson_data_in, set_data};
 use crate::sources::image::set_image;
 
 /// Source settings that style JSON does not fix, applied by
@@ -291,16 +291,55 @@ pub trait BuiltinSourcesExt {
         coordinates: Option<[LatLng; 4]>,
         content: Option<ImageSourceContent>,
     ) -> Result<(), Error>;
+
+    /// The clusters and points directly under `cluster_id` in the clustered
+    /// GeoJSON source `source_id` from the attached target's most recent render attempt.
+    fn cluster_children(&self, source_id: &str, cluster_id: u32) -> Result<Features, Error>;
+
+    /// A page of the points in `cluster_id` from the attached target's most recent render attempt.
+    fn cluster_leaves(&self, source_id: &str, cluster_id: u32, page: Page) -> Result<Features, Error>;
+
+    /// The zoom level where `cluster_id` from the attached target's most
+    /// recent render attempt splits into two or more clusters or points.
+    fn cluster_expansion_zoom(&self, source_id: &str, cluster_id: u32) -> Result<u8, Error>;
 }
 
-/// Runs `read` on the clusters of the clustered GeoJSON source `source_id`
-/// in `sources` (from a renderer's last render), passing the cluster's direct
-/// children.
-pub fn query_cluster<T>(
+/// The immediate children of a cluster in `sources`.
+pub fn cluster_children(
     sources: Option<&mln_style::SourceList>,
     source_id: &str,
     cluster_id: u32,
-    read: impl FnOnce(&dyn ClusterQueries, Vec<mln_style::feature::Feature<f64>>) -> Result<T, Error>,
+) -> Result<Features, Error> {
+    query_cluster(sources, source_id, cluster_id, |_, children| Ok(children))
+}
+
+/// A page of a cluster's leaf points in `sources`.
+pub fn cluster_leaves(
+    sources: Option<&mln_style::SourceList>,
+    source_id: &str,
+    cluster_id: u32,
+    page: Page,
+) -> Result<Features, Error> {
+    query_cluster(sources, source_id, cluster_id, |clusters, _| clusters.leaves(cluster_id, page))
+}
+
+/// The first zoom where a cluster in `sources` splits.
+pub fn cluster_expansion_zoom(
+    sources: Option<&mln_style::SourceList>,
+    source_id: &str,
+    cluster_id: u32,
+) -> Result<u8, Error> {
+    query_cluster(sources, source_id, cluster_id, |clusters, _| clusters.expansion_zoom(cluster_id))
+}
+
+/// Runs `read` on the clusters of the clustered GeoJSON source `source_id`
+/// in `sources` (from the most recent render attempt), passing the cluster's direct
+/// children.
+fn query_cluster<T>(
+    sources: Option<&mln_style::SourceList>,
+    source_id: &str,
+    cluster_id: u32,
+    read: impl FnOnce(&dyn ClusterQueries, Features) -> Result<T, Error>,
 ) -> Result<T, Error> {
     const ZOOM_BITS: u32 = 0x1F;
 
@@ -596,6 +635,18 @@ impl<C> CoalescedGeoJson<C> {
 }
 
 impl BuiltinSourcesExt for Map {
+    fn cluster_children(&self, source_id: &str, cluster_id: u32) -> Result<Features, Error> {
+        cluster_children(self.rendered_sources()?, source_id, cluster_id)
+    }
+
+    fn cluster_leaves(&self, source_id: &str, cluster_id: u32, page: Page) -> Result<Features, Error> {
+        cluster_leaves(self.rendered_sources()?, source_id, cluster_id, page)
+    }
+
+    fn cluster_expansion_zoom(&self, source_id: &str, cluster_id: u32) -> Result<u8, Error> {
+        cluster_expansion_zoom(self.rendered_sources()?, source_id, cluster_id)
+    }
+
     fn add_geojson_source(&mut self, id: &str, data: GeoJson, options: &GeoJsonSourceOptions) -> Result<(), Error> {
         require_new_source(self, id)?;
         let functions = Arc::clone(self.style().registry().functions());

@@ -13,7 +13,7 @@ use mln_rs::mln_style::bitmap::PremultipliedImage;
 use mln_rs::mln_style::geo::LatLng;
 use mln_rs::{BuiltinSourcesExt as _, RenderedQueryOptions, SourceQueryOptions, parse_geojson};
 
-use crate::support::{StillMap, decode_image, ll, read_file, serve};
+use crate::support::{EMPTY_STYLE, StillMap, decode_image, ll, read_file, serve};
 
 /// Rendered queries of the layers `ids`.
 fn in_layers(ids: &[&str], filter: Option<mln_style::filter::Filter>) -> RenderedQueryOptions {
@@ -46,6 +46,46 @@ fn query_map() -> StillMap {
 
 fn set_global_state(map: &mut StillMap, name: &str, value: &str) {
     map.map.set_global_state_property(name, &serde_json::to_string(value).unwrap()).unwrap();
+}
+
+#[test]
+fn cluster_queries_follow_the_last_render_attempt_even_after_a_style_change() {
+    use mln_rs::mln_style::feature::Value;
+    use mln_rs::{ErrorKind, Page};
+
+    let mut map = StillMap::still();
+    map.load_json(
+        r#"{
+        "version": 8,
+        "sources": {"points": {"type": "geojson", "cluster": true, "clusterMaxZoom": 0,
+            "data": {"type": "FeatureCollection", "features": [
+                {"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[0,0]}},
+                {"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[1,0]}}
+            ]}}},
+        "layers": [{"id":"dots","type":"circle","source":"points"}]
+    }"#,
+    );
+    assert!(map.map.rendered_sources().unwrap().is_none());
+    map.render();
+    let features = map.query_source("points", &SourceQueryOptions::default());
+    let Some(Value::Uint(id)) = features[0].properties.get("cluster_id") else { panic!("no cluster in {features:?}") };
+    let id = u32::try_from(*id).unwrap();
+
+    let page = Page { offset: 1, limit: 2 };
+    let check_cluster = |map: &StillMap| {
+        assert_eq!(map.map.cluster_children("points", id).unwrap().len(), 2);
+        assert_eq!(map.map.cluster_leaves("points", id, page).unwrap().len(), 1);
+        assert_eq!(map.map.cluster_expansion_zoom("points", id).unwrap(), 1);
+    };
+    check_cluster(&map);
+
+    map.load_json(EMPTY_STYLE);
+    check_cluster(&map);
+
+    map.render();
+    assert_eq!(map.map.cluster_children("points", id).unwrap_err().kind, ErrorKind::NotFound);
+    assert_eq!(map.map.cluster_leaves("points", id, page).unwrap_err().kind, ErrorKind::NotFound);
+    assert_eq!(map.map.cluster_expansion_zoom("points", id).unwrap_err().kind, ErrorKind::NotFound);
 }
 
 /// A still image with nothing to place finds no symbols: the icons of the

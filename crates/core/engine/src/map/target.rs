@@ -51,8 +51,8 @@ pub(super) struct AttachedTarget {
 impl Map {
     // MARK: - Target lifecycle
 
-    /// Attaches a GPU render target and creates a [`Renderer`] for it, tearing
-    /// down any previously attached target on success.
+    /// Attaches a GPU render target and creates a [`crate::Renderer`] for it,
+    /// tearing down any previously attached target on success.
     ///
     /// Resizes the logical map to the target's logical size.
     pub fn set_target(&mut self, target: MapTarget) -> Result<(), Error> {
@@ -724,6 +724,16 @@ impl Map {
     }
 
     // MARK: - Queries
+
+    /// The sources from the attached target's most recent render attempt,
+    /// even if it drew no frame. Returns `None` before the first attempt.
+    /// Fails with [`ErrorKind::InvalidState`](mln_style::error::ErrorKind) when the map has no target.
+    pub fn rendered_sources(&self) -> Result<Option<&mln_style::SourceList>, Error> {
+        let Some(attached) = self.attached.as_ref() else {
+            return Err(Error::invalid_state("the map has no attached render target"));
+        };
+        Ok(attached.session.sources())
+    }
 
     /// Queries rendered features intersecting `geometry` (in logical pixels).
     pub fn query_rendered_features(

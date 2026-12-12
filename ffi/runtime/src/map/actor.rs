@@ -196,10 +196,7 @@ pub(crate) fn create(
             repaint: None,
         },
     );
-    flush(core, id, outbox);
-    if let Some(entry) = core.maps.get(&id) {
-        outbox.resolve(resolver, Ok(entry.applied()));
-    }
+    flush_map(core, id, Some(resolver), outbox);
 }
 
 /// Runs a command on the map `id`, which must be there: handles what came
@@ -348,6 +345,10 @@ pub(super) fn load_style(
 /// change to publish costs little, so callers flush whenever they may need
 /// to.
 pub(crate) fn flush(core: &mut RuntimeCore, id: MapId, outbox: &mut Outbox) {
+    flush_map(core, id, None, outbox);
+}
+
+fn flush_map(core: &mut RuntimeCore, id: MapId, created: Option<Resolver<Applied>>, outbox: &mut Outbox) {
     let Some(entry) = core.maps.get_mut(&id) else { return };
     // The flush takes what the map reported so far, and what it reports from
     // now on posts another.
@@ -415,6 +416,11 @@ pub(crate) fn flush(core: &mut RuntimeCore, id: MapId, outbox: &mut Outbox) {
         link.queue.post(Worker::still_image_changed);
     }
 
+    // The creation reply describes the published map and introduces it to
+    // the host before its first events.
+    if let Some(resolver) = created {
+        outbox.resolve(resolver, Ok(entry.applied()));
+    }
     let mask = entry.mask;
     let events: Vec<RuntimeEvent> = events
         .into_iter()

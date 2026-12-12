@@ -1,4 +1,3 @@
-use mln_builtins::sources::ClusterQueries;
 use mln_engine::query::{RenderedQueryGeometry, RenderedQueryOptions, SourceQueryOptions};
 use mln_engine::target::{FrameDisposition, ResizeOutcome, SetRingOutcome, SlotReleaseOutcome, physical_size};
 use mln_engine::tile::feature::Feature;
@@ -233,15 +232,7 @@ impl Worker {
         result
     }
 
-    /// Runs `read` on the clusters of the clustered GeoJSON source `source_id`
-    /// of the last render, with the children of its cluster `cluster_id`.
-    pub(crate) fn cluster<T>(
-        &mut self,
-        source_id: &str,
-        cluster_id: u32,
-        read: impl FnOnce(&dyn ClusterQueries, Vec<mln_style::feature::Feature<f64>>) -> Result<T, Error>,
-    ) -> Result<T, Error> {
-        let session = self.session.as_ref().ok_or_else(target_lost)?;
-        mln_builtins::query_cluster(session.sources(), source_id, cluster_id, read)
+    pub(crate) fn rendered_sources(&self) -> Result<Option<&mln_style::SourceList>, Error> {
+        Ok(self.session.as_ref().ok_or_else(target_lost)?.sources())
     }
 }

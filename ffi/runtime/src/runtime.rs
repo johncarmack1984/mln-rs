@@ -789,8 +789,9 @@ impl Runtime {
     /// Creates a map on the runtime.
     ///
     /// The map's handle is ready at once, and the commands sent to it wait
-    /// for the map to be built. If building fails, `reply` reports why and
-    /// those commands fail with
+    /// for the map to be built. The creation reply runs before the event
+    /// handler sees any events from this map. If building fails, `reply`
+    /// reports why and those commands fail with
     /// [`ErrorKind::InvalidState`](mln_style::error::ErrorKind).
     ///
     /// Fails with [`ErrorKind::InvalidArgument`](mln_style::error::ErrorKind) for an

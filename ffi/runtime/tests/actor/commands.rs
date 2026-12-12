@@ -118,6 +118,46 @@ fn host_code_can_call_back_into_the_library() {
 }
 
 #[test]
+fn creation_reply_precedes_initial_map_events() {
+    use mln_runtime::{Applied, EventSource};
+
+    #[derive(Debug, PartialEq)]
+    enum Delivery {
+        Created(Applied),
+        Event(EventSource),
+    }
+
+    let runtime = runtime();
+    let (tx, rx) = channel();
+    let events = tx.clone();
+    wait(|r| {
+        runtime.set_event_handler(
+            move |batch| {
+                for event in batch {
+                    let _ = events.send(Delivery::Event(event.source));
+                }
+            },
+            r,
+        )
+    });
+    let map = runtime
+        .create_map(
+            map_options(),
+            Reply::callback(move |result| {
+                let _ = tx.send(Delivery::Created(result.unwrap()));
+            }),
+        )
+        .unwrap();
+    wait(|r| runtime.clear_event_handler(r));
+
+    let snapshot = map.snapshot().unwrap();
+    let generation = snapshot.generation;
+    let applied = Applied { sequence: 1, generation, render_update_generation: snapshot.update_generation };
+    assert_eq!(rx.try_recv().unwrap(), Delivery::Created(applied));
+    assert_eq!(rx.try_recv().unwrap(), Delivery::Event(EventSource::Map { id: map.id(), generation }));
+}
+
+#[test]
 fn commands_sent_before_the_map_is_built_wait_for_it() {
     let runtime = runtime();
     let (map, created) = create_map(&runtime, map_options());

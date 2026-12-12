@@ -7,7 +7,7 @@ mod shared;
 
 use std::sync::Arc;
 
-use mln_builtins::sources::Page;
+use mln_builtins::{Features, Page};
 use mln_engine::camera::LogicalExtent;
 use mln_engine::query::{RenderedQueryGeometry, RenderedQueryOptions, SourceQueryOptions};
 use mln_engine::target::{DemandOrigin, FrameDemand, FrameResult};
@@ -459,18 +459,26 @@ impl Map {
         self.target_operation(reply, move |worker, _| worker.query_source_features(&source_id, &options))
     }
 
+    fn query_cluster<T: Send + 'static>(
+        &self,
+        source_id: impl Into<String>,
+        cluster_id: u32,
+        reply: Reply<T>,
+        query: impl FnOnce(Option<&mln_style::SourceList>, &str, u32) -> Result<T, Error> + Send + 'static,
+    ) -> Result<(), Error> {
+        let source_id = source_id_of(source_id)?;
+        self.target_operation(reply, move |worker, _| query(worker.rendered_sources()?, &source_id, cluster_id))
+    }
+
     /// Queries the immediate children of a cluster in a clustered GeoJSON
     /// source on the attached target.
     pub fn cluster_children(
         &self,
         source_id: impl Into<String>,
         cluster_id: u32,
-        reply: Reply<Vec<mln_style::feature::Feature<f64>>>,
+        reply: Reply<Features>,
     ) -> Result<(), Error> {
-        let source_id = source_id_of(source_id)?;
-        self.target_operation(reply, move |worker, _| {
-            worker.cluster(&source_id, cluster_id, |_, children| Ok(children))
-        })
+        self.query_cluster(source_id, cluster_id, reply, mln_builtins::cluster_children)
     }
 
     /// Queries the leaf points of a cluster in a clustered GeoJSON source on
@@ -480,11 +488,10 @@ impl Map {
         source_id: impl Into<String>,
         cluster_id: u32,
         page: Page,
-        reply: Reply<Vec<mln_style::feature::Feature<f64>>>,
+        reply: Reply<Features>,
     ) -> Result<(), Error> {
-        let source_id = source_id_of(source_id)?;
-        self.target_operation(reply, move |worker, _| {
-            worker.cluster(&source_id, cluster_id, |clusters, _| clusters.leaves(cluster_id, page))
+        self.query_cluster(source_id, cluster_id, reply, move |sources, id, cluster| {
+            mln_builtins::cluster_leaves(sources, id, cluster, page)
         })
     }
 
@@ -496,10 +503,7 @@ impl Map {
         cluster_id: u32,
         reply: Reply<u8>,
     ) -> Result<(), Error> {
-        let source_id = source_id_of(source_id)?;
-        self.target_operation(reply, move |worker, _| {
-            worker.cluster(&source_id, cluster_id, |clusters, _| clusters.expansion_zoom(cluster_id))
-        })
+        self.query_cluster(source_id, cluster_id, reply, mln_builtins::cluster_expansion_zoom)
     }
 
     /// Detaches the attached render target and frees its graphics objects.

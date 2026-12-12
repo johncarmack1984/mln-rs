@@ -98,6 +98,27 @@ impl<'a> Offline<'a> {
         std::fs::File::open(path).map(drop).map_err(|_| unreadable())
     }
 
+    /// Applies the supplied changes in one database task and returns the
+    /// updated region. Each `None` leaves that setting unchanged. A new
+    /// observer sees the download state change in the same update. It runs
+    /// on the database thread, with the same restrictions as
+    /// [`set_region_observer`](Self::set_region_observer). Use that method to
+    /// remove an observer.
+    ///
+    /// A failure leaves the region unchanged. A missing region returns
+    /// [`ErrorKind::NotFound`](mln_style::error::ErrorKind).
+    pub fn update_region(
+        &self,
+        region_id: i64,
+        metadata: Option<OfflineRegionMetadata>,
+        observer: Option<Box<dyn OfflineRegionObserver + Send>>,
+        download_state: Option<OfflineRegionDownloadState>,
+    ) -> Result<OfflineRegion, Error> {
+        await_db(self.database, |reply| {
+            self.database.update_offline_region(region_id, metadata, observer, download_state, reply);
+        })
+    }
+
     /// Replaces a region's metadata and returns the updated region.
     pub fn update_region_metadata(
         &self,
@@ -172,6 +193,17 @@ impl Offline<'_> {
         Err(super::no_database())
     }
 
+    pub fn update_region(
+        &self,
+        region_id: i64,
+        metadata: Option<OfflineRegionMetadata>,
+        observer: Option<Box<dyn OfflineRegionObserver + Send>>,
+        download_state: Option<OfflineRegionDownloadState>,
+    ) -> Result<OfflineRegion, Error> {
+        let _ = (region_id, metadata, observer, download_state, self._marker);
+        Err(super::no_database())
+    }
+
     pub fn update_region_metadata(
         &self,
         region_id: i64,
@@ -218,5 +250,69 @@ impl Offline<'_> {
     /// Checks that `path` names an existing file that opens for reading.
     pub fn check_side_database(_path: &str) -> Result<(), Error> {
         Err(super::no_database())
+    }
+}
+
+#[cfg(all(test, has_cache_database))]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::mpsc::{Sender, channel};
+
+    use mln_style::error::ErrorKind;
+    use mln_style::geo::LatLngBounds;
+
+    use super::*;
+    use crate::offline::region_database;
+    use crate::storage::offline::OfflineRegionDownloadState::Active;
+    use crate::storage::offline::OfflineTilePyramidRegionDefinition;
+    use crate::storage::stub_file_source::{ResponseType, StubFileSource};
+
+    struct Observer(Sender<OfflineRegionDownloadState>);
+
+    impl OfflineRegionObserver for Observer {
+        fn status_changed(&self, status: OfflineRegionStatus) {
+            let _ = self.0.send(status.download_state);
+        }
+    }
+
+    fn create_region(offline: &Offline<'_>) -> Result<OfflineRegion, Error> {
+        let definition = OfflineTilePyramidRegionDefinition::new(
+            "https://example.com/style.json",
+            LatLngBounds::world(),
+            0.0,
+            0.0,
+            1.0,
+            false,
+        )?;
+        offline.create_region(&definition.into(), &Vec::new())
+    }
+
+    #[test]
+    fn updating_a_region_installs_the_observer_before_starting_the_download() {
+        let network = Arc::new(StubFileSource::new(ResponseType::Manual));
+        let database = region_database(":memory:", Some(network), crate::tests::registry());
+        let offline = Offline::new(&database);
+        let region = create_region(&offline).unwrap();
+        let (tx, rx) = channel();
+        let updated = offline
+            .update_region(region.id, Some(b"new".to_vec()), Some(Box::new(Observer(tx))), Some(Active))
+            .unwrap();
+        assert_eq!(updated.metadata, b"new");
+        assert_eq!(rx.try_recv().unwrap(), Active);
+
+        assert_eq!(offline.regions().unwrap(), [updated]);
+        assert_eq!(offline.region_status(region.id).unwrap().download_state, Active);
+    }
+
+    #[test]
+    fn a_failed_download_update_leaves_region_metadata_unchanged() {
+        // With no network source the database can save metadata but can't start a download.
+        let database = region_database(":memory:", None, crate::tests::registry());
+        let offline = Offline::new(&database);
+        let region = create_region(&offline).unwrap();
+        let update = |id| offline.update_region(id, Some(b"new".to_vec()), None, Some(Active));
+        assert_eq!(update(region.id).unwrap_err().kind, ErrorKind::Failed);
+        assert_eq!(update(region.id + 1).unwrap_err().kind, ErrorKind::NotFound);
+        assert_eq!(offline.regions().unwrap(), [region]);
     }
 }

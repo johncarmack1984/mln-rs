@@ -115,7 +115,7 @@ pub use geo_types;
 pub use geojson;
 pub use glam;
 pub mod layer;
-pub use mln_builtins::{self, BuiltinSourcesExt, GeoJsonSourceOptions, parse_geojson, registry};
+pub use mln_builtins::{self, BuiltinSourcesExt, Features, GeoJsonSourceOptions, Page, parse_geojson, registry};
 /// Creates a shared [`Context`] populated with the built-in [`registry`].
 pub fn context(options: &ContextOptions) -> Result<Context, Error> {
     Context::with_registry(options, registry())
