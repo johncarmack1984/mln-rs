@@ -501,6 +501,78 @@ fn a_caller_driven_session_resizes_in_order_with_frames() {
 }
 
 #[test]
+fn panicking_wakes_leave_the_frame_and_the_reentrant_barrier_reply_intact() {
+    let runtime = runtime();
+    let map = map_of(&runtime, "#ff0000");
+    let frames = Count::default();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reader = map.clone();
+    let armed = Arc::new(AtomicBool::new(false));
+    let once = Arc::clone(&armed);
+    let wake: Wake = Arc::new(move || {
+        if once.swap(false, Ordering::SeqCst) {
+            let tx = tx.clone();
+            reader.render_barrier(Reply::callback(move |result| tx.send(result).unwrap())).unwrap();
+            panic!("host driver wake panicked");
+        }
+    });
+    let counted = frames.clone();
+    let frame_wake: Wake = Arc::new(move || {
+        counted.add();
+        panic!("host frame wake panicked");
+    });
+    let options = AttachOptions { driver_work_wake: Some(wake), frame_wake: Some(frame_wake), ..caller_options() };
+    let driven = attach(&map, options);
+    driven.settle(&map);
+    armed.store(true, Ordering::SeqCst);
+    map.demand_frame(FrameDemand::new(DemandMode::Force, 1)).unwrap();
+    driven.service().unwrap();
+    assert_eq!(frames.get(), 1);
+    assert_eq!(map.drain_frame_results().unwrap()[0].origin, DemandOrigin::Host(1));
+    rx.try_recv().unwrap().unwrap();
+    driven.release(&map);
+}
+
+#[test]
+fn a_driver_wake_can_retire_itself_even_if_both_the_wake_and_its_drop_panic() {
+    struct PanicOnDrop(Count);
+
+    impl Drop for PanicOnDrop {
+        fn drop(&mut self) {
+            self.0.add();
+            panic!("host driver wake panicked on drop");
+        }
+    }
+
+    let runtime = runtime();
+    let map = map_of(&runtime, "#ff0000");
+    let drops = Count::default();
+    let held = PanicOnDrop(drops.clone());
+    let target = map.clone();
+    let wake: Wake = Arc::new(move || {
+        let _held = &held;
+        let driver = target.take_driver_work().unwrap();
+        drop(driver);
+        panic!("host driver wake panicked after retiring itself");
+    });
+    let options = AttachOptions { driver_work_wake: Some(wake), ..caller_options() };
+    let attached = start(|reply| {
+        map.attach_target_with(
+            offscreen(),
+            options,
+            |_, _| {
+                // Let the bind reply land before the initial wake on this thread.
+                wait(|r| map.camera(r));
+            },
+            reply,
+        )
+    });
+    assert_eq!(drops.get(), 1);
+    assert_eq!(attached.wait().unwrap_err().kind, ErrorKind::TargetLost);
+    wait(|r| map.release(r));
+}
+
+#[test]
 fn the_driver_wake_runs_with_the_session_unlocked() {
     let runtime = runtime();
     let map = map_of(&runtime, "#ff0000");

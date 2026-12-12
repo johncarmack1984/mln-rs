@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use mln_engine::exec::event_queue::Waker;
-use mln_engine::exec::queue::Queue;
+use mln_engine::exec::queue::{PostEffect, Queue};
 use mln_engine::target::{FrameDisposition, FrameResult, LocalTarget, TargetSession};
 use mln_engine::{RendererEvent, RendererEvents, StillImageId, Update, UpdateReader};
 use mln_style::error::Error;
@@ -28,6 +28,7 @@ pub(crate) use self::init::{Init, build_caller, build_core};
 #[cfg(target_family = "wasm")]
 pub(crate) use self::init::{cancel_preparing, prepare};
 use super::session::{RedrawAction, RenderSessionState, SessionId, SessionShared, WorkId};
+use super::target::run_wake;
 use crate::completion::Resolver;
 use crate::log_target;
 use crate::map::{MapEntry, MapId, Published as MapPublished};
@@ -94,19 +95,17 @@ pub(crate) enum SessionSink {
 impl SessionSink {
     /// Posts `task` to run on the session's worker after earlier work.
     pub(crate) fn post(&self, task: impl FnOnce(&mut Worker, &mut Turn<'_>) + Send + 'static) {
+        self.post_deferred(task).finish();
+    }
+
+    /// Enqueues under the session lock. Finish the post after unlocking.
+    pub(crate) fn post_deferred(&self, task: impl FnOnce(&mut Worker, &mut Turn<'_>) + Send + 'static) -> PostEffect {
         match self {
             SessionSink::Core { queue, id } => {
                 let id = *id;
-                queue.post(move |core| run_core(core, id, task));
+                queue.post_deferred(move |core| run_core(core, id, task))
             }
-            SessionSink::Caller(queue) => post_caller(queue, task),
-        }
-    }
-
-    /// Clears a caller-driven session's driver-work wake.
-    pub(crate) fn clear_waker(&self) {
-        if let SessionSink::Caller(queue) = self {
-            queue.set_waker(None);
+            SessionSink::Caller(queue) => queue.post_deferred(move |worker| run_caller(worker, task)),
         }
     }
 
@@ -120,13 +119,13 @@ impl SessionSink {
 
 /// Runs `task` on a caller-driven session's queue, after the work sent before.
 pub(crate) fn post_caller(queue: &SessionQueue, task: impl FnOnce(&mut Worker, &mut Turn<'_>) + Send + 'static) {
-    queue.post(move |worker| run_caller(worker, task));
+    queue.post_deferred(move |worker| run_caller(worker, task)).finish();
 }
 
 /// Runs `task` on a caller-driven session, then delivers what it sends to the
 /// host, with the session unlocked: a driver call, which the delivery is part
 /// of. A session that was abandoned lets go of its graphics objects first.
-pub(super) fn run_caller(worker: &mut Option<Worker>, task: impl FnOnce(&mut Worker, &mut Turn<'_>)) {
+fn run_caller(worker: &mut Option<Worker>, task: impl FnOnce(&mut Worker, &mut Turn<'_>)) {
     let Some(worker) = worker.as_mut() else { return };
     let shared = Arc::clone(&worker.shared);
     let _call = shared.enter_call();
@@ -519,7 +518,7 @@ impl Worker {
         let redraw = Arc::downgrade(&self.shared);
         reader.set_waker(Some(Arc::new(move || {
             if let Some(wake) = redraw.upgrade().and_then(|shared| shared.take_redraw_wake()) {
-                wake();
+                run_wake(wake);
             }
             if !scheduled.swap(true, Ordering::SeqCst) {
                 sink.post(Worker::on_caller_update);
@@ -631,10 +630,10 @@ impl Worker {
     /// queued behind this task (such as a barrier) sees the frame.
     fn wake_for_redraw(&mut self, turn: &mut Turn<'_>) {
         match self.shared.take_redraw_action() {
-            Some(RedrawAction::Wake(wake)) => turn.push(move || wake()),
-            Some(RedrawAction::Demand { mode, origin, resizes, sequence, sample, guard, follow_up }) => {
-                turn.push(move || follow_up());
-                self.demand(mode, origin, resizes, sequence, sample, guard, turn);
+            Some(RedrawAction::Wake(wake)) => turn.push(move || run_wake(wake)),
+            Some(RedrawAction::Demand { demand, follow_up }) => {
+                turn.push(move || run_wake(follow_up));
+                self.demand(demand, turn);
             }
             None => {}
         }
@@ -795,8 +794,11 @@ impl Worker {
         // These run on the state that the panic left, so they may panic too.
         let _ = mln_engine::exec::panic::catch(|| {
             if let Some(pending) = self.rendering.take() {
-                let result =
-                    FrameResult::unrendered(pending.origin, FrameDisposition::Failed, self.latest_generation(turn));
+                let result = FrameResult::unrendered(
+                    pending.demand.origin,
+                    FrameDisposition::Failed,
+                    self.latest_generation(turn),
+                );
                 self.shared.publish(result, turn);
             }
             self.end_demands(FrameDisposition::Failed, turn);
@@ -900,10 +902,9 @@ impl Worker {
     pub(crate) fn finish(&mut self, turn: &mut Turn<'_>) {
         let (waiters, map, wakes) = {
             let mut state = self.shared.state.lock();
-            (state.take_waiters(), state.map.take(), state.take_wakes())
+            (state.take_waiters(), state.map.take(), state.take_wakes(self.shared.driver))
         };
         let shared = Arc::clone(&self.shared);
-        let clear_driver_waker = self.viewed.is_none().then(|| self.shared.sink.clone());
         let revoke_lease = self.viewed.is_none();
         // Keep the session in `Detaching` until the wakes have retired so a
         // racing `release()` queues here instead of resolving before `wakes`
@@ -912,10 +913,8 @@ impl Worker {
         // while wake user-data release callbacks are still running.
         turn.push(move || {
             drop(wakes);
-            if let Some(sink) = clear_driver_waker {
-                sink.clear_waker();
-            }
             if revoke_lease {
+                shared.clear_driver_waker();
                 shared.lease.revoke();
             }
             if let Some(map) = &map {

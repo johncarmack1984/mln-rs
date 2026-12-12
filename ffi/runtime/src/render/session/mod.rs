@@ -20,12 +20,12 @@ use mln_style::size::Size;
 pub use self::acquired::{AcquiredFrame, FrameView};
 pub(crate) use self::attach::attach;
 pub(crate) use self::shared::{
-    Abandoner, CoreFinishGuard, CoreWorkGuard, RedrawAction, SessionId, SessionShared, WorkId, with_unlocked_wakes,
+    Abandoner, CoreFinishGuard, CoreWorkGuard, PreparedDemand, RedrawAction, SessionId, SessionShared, WorkId,
 };
 use self::shared::{Pacing, SessionState, check_usable, released};
 use super::driver::DriverWork;
 use super::target::{
-    BorrowedRing, Driver, ExportKind, ExportedRing, GpuSync, SentSurface, Surface, SyncKind, SyncKinds,
+    BorrowedRing, Driver, ExportKind, ExportedRing, GpuSync, SentSurface, Surface, SyncKind, SyncKinds, run_wake,
 };
 use super::worker::{self, SessionSink, Turn, Worker};
 use crate::completion::Reply;
@@ -130,52 +130,29 @@ impl Map {
         F: FnOnce(&mut Worker, &mut Turn<'_>) -> Result<T, Error> + Send + 'static,
     {
         let shared = self.require_target()?;
-        with_unlocked_wakes(|| {
-            let mut state = shared.state.lock();
-            check_usable(&state)?;
-            let task = prepare(&shared, &mut state)?;
-            let work = state.register(reply.into_resolver());
-            let run = move |worker: &mut Worker, turn: &mut Turn<'_>| {
-                let Some(resolver) = worker.take_work(work) else { return };
-                let result = task(worker, turn);
-                turn.resolve(resolver, result);
-            };
-            match &shared.sink {
-                SessionSink::Core { queue, id } => {
-                    let id = *id;
-                    let mut guard = CoreWorkGuard::new(&shared, work);
-                    let rejected = queue
-                        .try_post(move |core| {
-                            worker::run_core(core, id, move |worker, turn| {
-                                worker.after_earlier_work(
-                                    0,
-                                    move |worker, turn| {
-                                        guard.disarm();
-                                        run(worker, turn);
-                                    },
-                                    turn,
-                                );
-                            });
-                        })
-                        .err();
-                    drop(state);
-                    drop(rejected);
-                }
-                SessionSink::Caller(queue) => {
-                    let resizes = state.resizes_sent;
-                    let rejected = queue
-                        .try_post(move |worker| {
-                            worker::run_caller(worker, move |worker, turn| {
-                                worker.after_earlier_work(resizes, run, turn);
-                            });
-                        })
-                        .err();
-                    drop(state);
-                    drop(rejected);
-                }
-            }
-            Ok(())
-        })
+        let mut state = shared.state.lock();
+        check_usable(&state)?;
+        let task = prepare(&shared, &mut state)?;
+        let work = state.register(reply.into_resolver());
+        let resizes = state.resizes_sent;
+        let mut guard = (shared.driver == Driver::CoreWorker).then(|| CoreWorkGuard::new(&shared, work));
+        let post = shared.sink.post_deferred(move |worker, turn| {
+            worker.after_earlier_work(
+                resizes,
+                move |worker, turn| {
+                    if let Some(guard) = &mut guard {
+                        guard.disarm();
+                    }
+                    let Some(resolver) = worker.take_work(work) else { return };
+                    let result = task(worker, turn);
+                    turn.resolve(resolver, result);
+                },
+                turn,
+            );
+        });
+        drop(state);
+        post.finish();
+        Ok(())
     }
 
     /// Hands out the work of a [`Driver::CallerThread`] target, for the
@@ -280,14 +257,14 @@ impl Map {
     /// Asks the map's attached render target to draw a frame.
     pub fn demand_frame(&self, demand: FrameDemand) -> Result<(), Error> {
         let shared = self.require_target()?;
-        with_unlocked_wakes(|| {
-            let mut state = shared.state.lock();
-            shared.demand_locked(&mut state, demand.mode, DemandOrigin::Host(demand.token))?;
-            if let Some(pacing) = state.pacing.as_mut() {
-                pacing.clear();
-            }
-            Ok(())
-        })
+        let mut state = shared.state.lock();
+        let posts = shared.demand_locked(&mut state, demand.mode, DemandOrigin::Host(demand.token))?;
+        if let Some(pacing) = state.pacing.as_mut() {
+            pacing.clear();
+        }
+        drop(state);
+        posts.finish();
+        Ok(())
     }
 
     /// Paces the map's attached render target with `pacer`, or stops pacing
@@ -312,7 +289,7 @@ impl Map {
             state.pacing.as_ref().filter(|_| !state.redraw_armed).map(Pacing::request)
         };
         if let Some(request) = request {
-            request();
+            run_wake(request);
         }
         Ok(())
     }
@@ -371,13 +348,11 @@ impl Map {
             }
             let guard = capabilities.frame_acquisition.then(|| RetargetGuard::new(shared, state));
             Ok(move |worker: &mut Worker, turn: &mut Turn<'_>| {
-                let result = worker.release_target(turn);
-                if result.is_ok()
-                    && let Some(guard) = guard
-                {
+                let sync = worker.release_target(turn)?;
+                if let Some(guard) = guard {
                     guard.finish();
                 }
-                result
+                Ok(sync)
             })
         })
     }
@@ -527,20 +502,20 @@ impl Map {
     /// Detaches the attached render target and frees its graphics objects.
     pub fn detach_target(&self, reply: Reply<()>) -> Result<(), Error> {
         let shared = self.require_target()?;
-        with_unlocked_wakes(|| {
-            let mut state = shared.state.lock();
-            if !matches!(state.lifecycle, RenderSessionState::Failed) {
-                check_usable(&state)?;
-            } else if state.released {
-                return Err(released());
-            }
-            if state.acquired_frames != 0 {
-                return Err(Error::invalid_state("release every acquired frame before the session detaches"));
-            }
-            state.detach_waiters.push(reply.into_resolver());
-            shared.start_detach(&mut state);
-            Ok(())
-        })
+        let mut state = shared.state.lock();
+        if !matches!(state.lifecycle, RenderSessionState::Failed) {
+            check_usable(&state)?;
+        } else if state.released {
+            return Err(released());
+        }
+        if state.acquired_frames != 0 {
+            return Err(Error::invalid_state("release every acquired frame before the session detaches"));
+        }
+        state.detach_waiters.push(reply.into_resolver());
+        let post = shared.start_detach(&mut state);
+        drop(state);
+        post.finish();
+        Ok(())
     }
 
     /// Abandons the attached render target at once without running pending
@@ -548,14 +523,14 @@ impl Map {
     /// process exit.
     pub fn abandon_target(&self) -> Result<u32, Error> {
         let shared = self.require_target()?;
-        shared.abandon(Abandoner::Host)
+        shared.abandon(Abandoner::Host, false)
     }
 
     /// Abandons the attached render target without making further graphics
     /// calls, keeping its graphics objects until process exit.
     pub fn abandon_target_keeping_graphics(&self) -> Result<u32, Error> {
         let shared = self.require_target()?;
-        with_unlocked_wakes(|| shared.abandon_locked(Abandoner::Host, true))
+        shared.abandon(Abandoner::Host, true)
     }
 }
 
@@ -584,21 +559,19 @@ impl RetargetGuard {
 
     fn finish(mut self) {
         self.finished = true;
-        self.remove();
-    }
-
-    fn remove(&self) -> bool {
-        let mut state = self.shared.state.lock();
-        state.pending_retargets = state.pending_retargets.saturating_sub(1);
-        state.pending_retargets == 0 && state.lifecycle == RenderSessionState::Attached
     }
 }
 
 impl Drop for RetargetGuard {
     fn drop(&mut self) {
+        let resume = {
+            let mut state = self.shared.state.lock();
+            state.pending_retargets = state.pending_retargets.saturating_sub(1);
+            !self.finished && state.pending_retargets == 0 && state.lifecycle == RenderSessionState::Attached
+        };
         // Resume demands after a cancelled change or failed release without
         // running subsequent work inside the release.
-        if !self.finished && self.remove() {
+        if resume {
             self.shared.sink.post(Worker::pump);
         }
     }
@@ -622,52 +595,50 @@ fn resize_target_then<T: Send + 'static>(
     if size.is_empty() {
         return Err(Error::invalid_argument("the target's size must not be empty"));
     }
-    with_unlocked_wakes(|| {
-        let mut state = shared.state.lock();
-        check_usable(&state)?;
-        if let Retarget::RequireNoAcquired(message) = retarget
-            && state.acquired_frames != 0
-        {
-            return Err(Error::invalid_state(message));
+    let mut state = shared.state.lock();
+    check_usable(&state)?;
+    if let Retarget::RequireNoAcquired(message) = retarget
+        && state.acquired_frames != 0
+    {
+        return Err(Error::invalid_state(message));
+    }
+    let map = state.map.clone().ok_or_else(|| Error::invalid_state("the render session has no map"))?;
+    let scale_factor = scale_factor.unwrap_or(state.sent_scale_factor);
+    mln_engine::target::physical_size(size, scale_factor)?;
+    let commit = || {
+        state.sent_scale_factor = scale_factor;
+        if matches!(shared.sink, SessionSink::Caller(_)) {
+            state.resizes_sent += 1;
         }
-        let map = state.map.clone().ok_or_else(|| Error::invalid_state("the render session has no map"))?;
-        let scale_factor = scale_factor.unwrap_or(state.sent_scale_factor);
-        mln_engine::target::physical_size(size, scale_factor)?;
-        let commit = || {
-            state.sent_scale_factor = scale_factor;
-            if matches!(shared.sink, SessionSink::Caller(_)) {
-                state.resizes_sent += 1;
+        let work = state.register(reply.into_resolver());
+        let guard = (!matches!(retarget, Retarget::None)).then(|| RetargetGuard::new(shared, &mut state));
+        let resize = move |worker: &mut Worker, result: Result<Applied, Error>, turn: &mut Turn<'_>| {
+            let result = result.and_then(|applied| change(worker, size, scale_factor, applied, turn));
+            if let Some(guard) = guard {
+                guard.finish();
+                worker.pump(turn);
             }
-            let work = state.register(reply.into_resolver());
-            let guard = (!matches!(retarget, Retarget::None)).then(|| RetargetGuard::new(shared, &mut state));
-            let resize = move |worker: &mut Worker, result: Result<Applied, Error>, turn: &mut Turn<'_>| {
-                let result = result.and_then(|applied| change(worker, size, scale_factor, applied, turn));
-                if let Some(guard) = guard {
-                    guard.finish();
-                    worker.pump(turn);
-                }
-                result
-            };
-            (work, resize)
+            result
         };
-        let rejected = match &shared.sink {
-            SessionSink::Core { .. } => map.resize_for_core_session(size, scale_factor, Arc::clone(shared), commit)?,
-            SessionSink::Caller(queue) => map.resize_for_caller_session(size, scale_factor, queue.clone(), || {
-                let (work, resize) = commit();
-                let landing = worker::ResizeLanding::new(queue.clone());
-                move |worker: &mut Worker, result: Result<Applied, Error>, turn: &mut Turn<'_>| {
-                    if let Some(resolver) = worker.take_work::<T>(work) {
-                        let result = resize(worker, result, turn);
-                        turn.resolve(resolver, result);
-                    }
-                    landing.land(worker, turn);
+        (work, resize)
+    };
+    let post = match &shared.sink {
+        SessionSink::Core { .. } => map.resize_for_core_session(size, scale_factor, Arc::clone(shared), commit)?,
+        SessionSink::Caller(queue) => map.resize_for_caller_session(size, scale_factor, queue.clone(), || {
+            let (work, resize) = commit();
+            let landing = worker::ResizeLanding::new(queue.clone());
+            move |worker: &mut Worker, result: Result<Applied, Error>, turn: &mut Turn<'_>| {
+                if let Some(resolver) = worker.take_work::<T>(work) {
+                    let result = resize(worker, result, turn);
+                    turn.resolve(resolver, result);
                 }
-            })?,
-        };
-        drop(state);
-        drop(rejected);
-        Ok(())
-    })
+                landing.land(worker, turn);
+            }
+        })?,
+    };
+    drop(state);
+    post.finish();
+    Ok(())
 }
 
 fn source_id_of(source_id: impl Into<String>) -> Result<String, Error> {

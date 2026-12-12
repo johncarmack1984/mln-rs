@@ -7,11 +7,11 @@ use mln_engine::target::RingState;
 use mln_style::error::Error;
 use parking_lot::Mutex;
 
-use super::shared::{SessionId, SessionShared, SessionState, wake_unlocked, with_unlocked_wakes};
+use super::shared::{SessionId, SessionShared, SessionState};
 use super::{RenderSessionCapabilities, RenderSessionState};
 use crate::completion::Reply;
 use crate::map::Map;
-use crate::render::target::{AttachOptions, Driver, RenderTarget, SentSurface, SyncKinds};
+use crate::render::target::{AttachOptions, Driver, RenderTarget, SentSurface, SyncKinds, run_wake};
 use crate::render::worker::{Init, SessionQueue, SessionSink};
 
 /// Attaches a render target to `map`, running `on_claim` with the attachment
@@ -20,16 +20,6 @@ use crate::render::worker::{Init, SessionQueue, SessionSink};
 /// target builds and binds to the map, and is dropped without running if this
 /// call returns `Err`.
 pub(crate) fn attach(
-    map: &Map,
-    target: RenderTarget,
-    options: AttachOptions,
-    on_claim: impl FnOnce(u64, u64),
-    reply: Reply<()>,
-) -> Result<(), Error> {
-    with_unlocked_wakes(|| attach_unlocked(map, target, options, on_claim, reply))
-}
-
-fn attach_unlocked(
     map: &Map,
     target: RenderTarget,
     options: AttachOptions,
@@ -153,16 +143,22 @@ fn attach_unlocked(
         // runtime's initial bind reply nor the initial wake below can run the
         // host's driver-work wake before the host can service the target.
         let active = {
-            let state = shared.state.lock();
+            let mut state = shared.state.lock();
             let active = !matches!(state.lifecycle, RenderSessionState::Detached | RenderSessionState::Abandoned);
             if active
                 && let Some(wake) = caller_driver_work_wake
                 && let Some(queue) = shared.caller_queue()
             {
+                // A wake can retire its own registration. Only run_wake may
+                // hold the last reference then, so its drop is caught too.
+                let registered = Arc::downgrade(&wake);
+                state.driver_work_wake = Some(wake);
                 let armed = Arc::clone(&shared.driver_armed);
                 queue.set_waker(Some(Arc::new(move || {
-                    if armed.swap(false, Ordering::SeqCst) {
-                        wake_unlocked(&wake);
+                    if armed.swap(false, Ordering::SeqCst)
+                        && let Some(wake) = registered.upgrade()
+                    {
+                        run_wake(wake);
                     }
                 })));
             }

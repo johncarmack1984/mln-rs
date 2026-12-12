@@ -20,6 +20,12 @@ use mln_style::size::Size;
 /// frame results to drain. It runs on a library thread and must not block.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
+/// A host wake may panic without interrupting the other deliveries in the turn.
+pub(crate) fn run_wake(wake: Wake) {
+    let _ = mln_engine::exec::panic::catch(|| wake());
+    let _ = mln_engine::exec::panic::catch(move || drop(wake));
+}
+
 /// The thread that runs a render session's graphics work.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Driver {

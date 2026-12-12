@@ -129,7 +129,7 @@ impl DriverWork {
             worker.close(&mut outbox);
         }
         drop(gate);
-        self.shared.sink.clear_waker();
+        self.shared.clear_driver_waker();
         outbox.deliver();
         // The session's work that waits, and that comes from now on, drops,
         // so tasks that hold the queue can't keep it alive.
@@ -144,7 +144,7 @@ impl Drop for DriverWork {
         if self.finished.get() {
             return;
         }
-        let _ = self.shared.abandon(Abandoner::Library);
+        let _ = self.shared.abandon(Abandoner::Library, false);
         self.end();
     }
 }

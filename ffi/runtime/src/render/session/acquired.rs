@@ -4,7 +4,7 @@ use mln_engine::target::{FrameResult, PublishedFrame};
 use mln_style::error::Error;
 
 use super::RenderSessionState;
-use super::shared::{SessionShared, with_unlocked_wakes};
+use super::shared::SessionShared;
 #[cfg(not(target_family = "wasm"))]
 use crate::render::target::Driver;
 use crate::render::target::{ConsumerSync, FrameTexture, GpuSync, SyncKind};
@@ -172,23 +172,23 @@ impl Drop for AcquiredFrame {
 /// Gives the ring's `slot` back to the session, with the host's `consumer`
 /// sync, or discarded without one.
 fn give_back(shared: &Arc<SessionShared>, slot: usize, consumer: Option<ConsumerSync>) {
-    with_unlocked_wakes(|| {
-        let mut state = shared.state.lock();
-        state.acquired_frames = state.acquired_frames.saturating_sub(1);
-        let live = matches!(
-            state.lifecycle,
-            RenderSessionState::Attaching | RenderSessionState::Attached | RenderSessionState::Detaching
-        );
-        if !live {
-            state.ring.complete_release(slot, consumer.as_ref().map(|consumer| consumer.sync.kind), false);
-            // A sync file that no backend waits on closes with `consumer`.
-            return;
-        }
-        if let Some(sync) = consumer {
-            shared.sink.post(move |worker, turn| worker.release_slot(slot, sync, turn));
-        } else {
-            state.ring.mark_discarded(slot);
-            shared.sink.post(move |worker, turn| worker.discard_slot(slot, turn));
-        }
-    });
+    let mut state = shared.state.lock();
+    state.acquired_frames = state.acquired_frames.saturating_sub(1);
+    let live = matches!(
+        state.lifecycle,
+        RenderSessionState::Attaching | RenderSessionState::Attached | RenderSessionState::Detaching
+    );
+    if !live {
+        state.ring.complete_release(slot, consumer.as_ref().map(|consumer| consumer.sync.kind), false);
+        // A sync file that no backend waits on closes with `consumer`.
+        return;
+    }
+    let post = if let Some(sync) = consumer {
+        shared.sink.post_deferred(move |worker, turn| worker.release_slot(slot, sync, turn))
+    } else {
+        state.ring.mark_discarded(slot);
+        shared.sink.post_deferred(move |worker, turn| worker.discard_slot(slot, turn))
+    };
+    drop(state);
+    post.finish();
 }

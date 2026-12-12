@@ -24,6 +24,48 @@ type Task<S> = Box<dyn FnOnce(&mut S) + Send>;
 /// What a queue calls, on the posting thread, when work arrives.
 pub(crate) type Waker = Arc<dyn Fn() + Send + Sync>;
 
+/// The part of a [`Queue::post_deferred`] that can run user code.
+/// Finish it after releasing the locks that order the post.
+#[must_use = "finish the post after unlocking"]
+pub struct PostEffect(Effect);
+
+enum Effect {
+    Empty,
+    Wake(Weak<dyn PendingWake>, u64),
+    Drop(Box<dyn Send>),
+}
+
+/// Erases the queue's state type without keeping the queue or its waker alive.
+trait PendingWake: Send + Sync {
+    fn wake_if_pending(&self, generation: u64);
+}
+
+impl PostEffect {
+    /// A post with nothing left to do.
+    pub fn empty() -> Self {
+        Self(Effect::Empty)
+    }
+
+    /// Holds `value` for destruction after the caller unlocks.
+    pub fn drop_later(value: impl Send + 'static) -> Self {
+        Self(Effect::Drop(Box::new(value)))
+    }
+
+    /// Wakes the original registration if work still waits, or drops the
+    /// rejected task on this thread.
+    pub fn finish(self) {
+        match self.0 {
+            Effect::Empty => {}
+            Effect::Wake(queue, generation) => {
+                if let Some(queue) = queue.upgrade() {
+                    queue.wake_if_pending(generation);
+                }
+            }
+            Effect::Drop(value) => drop(value),
+        }
+    }
+}
+
 /// How many cancelled deadlines the heap keeps, beyond one per waiting timed
 /// task, before it drops them all.
 const CANCELLED_SLACK: usize = 64;
@@ -32,9 +74,8 @@ const CANCELLED_SLACK: usize = 64;
 /// owns. Cheap to clone: clones are handles to the same queue.
 ///
 /// Tasks run in the order they were posted, and a timed task once its
-/// deadline passed, before the tasks of the same turn. A task that a closed
-/// queue gets drops at once, so tasks that hold handles to their own queue
-/// can't keep it alive once its owner closed it.
+/// deadline passed, before the tasks of the same turn. A closed queue
+/// rejects new tasks so they can't keep it alive through their own handles.
 pub struct Queue<S> {
     inner: Arc<Inner<S>>,
 }
@@ -57,11 +98,12 @@ struct Inner<S> {
     /// Signalled when a task arrives or the queue is woken, or a timed task
     /// is cancelled.
     signal: Condvar,
-    waker: Mutex<Option<Waker>>,
 }
 
 struct State<S> {
     tasks: VecDeque<Entry<S>>,
+    waker: Option<Waker>,
+    waker_generation: u64,
     /// The timed tasks that wait, by key.
     timed: HashMap<u64, Task<S>>,
     /// The deadlines of the timed tasks, earliest first, and of those due
@@ -132,6 +174,8 @@ impl<S> Queue<S> {
             inner: Arc::new(Inner {
                 state: Mutex::new(State {
                     tasks: VecDeque::new(),
+                    waker: None,
+                    waker_generation: 0,
                     timed: HashMap::default(),
                     deadlines: BinaryHeap::new(),
                     posted: 0,
@@ -140,21 +184,37 @@ impl<S> Queue<S> {
                     closed: false,
                 }),
                 signal: Condvar::new(),
-                waker: Mutex::new(None),
             }),
         }
     }
 
     /// Runs `task` on the queue's thread, after the tasks posted before it.
     pub fn post(&self, task: impl FnOnce(&mut S) + Send + 'static) {
-        drop(self.try_post(task));
+        self.inner.post(Entry::Task(Box::new(task)));
     }
 
-    /// Like [`post`](Self::post), returning `Err(task)` without dropping it if
-    /// the queue is already closed so the caller can drop it outside any locks
-    /// it holds.
-    pub fn try_post(&self, task: impl FnOnce(&mut S) + Send + 'static) -> Result<(), Task<S>> {
-        self.inner.push(Entry::Task(Box::new(task)))
+    /// Enqueues and signals the queue immediately, deferring the waker or
+    /// the drop of a rejected task until [`PostEffect::finish`]. The owner
+    /// may run the task before then.
+    pub fn post_deferred(&self, task: impl FnOnce(&mut S) + Send + 'static) -> PostEffect
+    where
+        S: 'static,
+    {
+        self.try_post(task).unwrap_or_else(|task| PostEffect(Effect::Drop(task)))
+    }
+
+    /// Like [`post_deferred`](Self::post_deferred), but returns the task to
+    /// the caller if the queue is closed. Finish a successful post after
+    /// releasing any locks that order it.
+    pub fn try_post(&self, task: impl FnOnce(&mut S) + Send + 'static) -> Result<PostEffect, Task<S>>
+    where
+        S: 'static,
+    {
+        let Some(generation) = self.inner.push(Entry::Task(Box::new(task)))? else {
+            return Ok(PostEffect::empty());
+        };
+        let queue = Arc::downgrade(&self.inner);
+        Ok(PostEffect(Effect::Wake(queue, generation)))
     }
 
     /// Runs `task` on the queue's thread in its first turn once `deadline`
@@ -214,16 +274,28 @@ impl<S> Queue<S> {
     /// Calls `waker`, from the posting thread, whenever a task arrives or
     /// the queue is woken, so that a host that runs the queue with
     /// [`run_once`](Self::run_once) or [`run_for`](Self::run_for) knows to
-    /// run it. A timed task calls it when it's posted, not when its deadline
-    /// passes.
+    /// run it. A deferred post skips the wake if the queue has drained or
+    /// the registration has changed. A timed task calls it when it's posted,
+    /// not when its deadline passes.
     pub fn set_waker(&self, waker: Option<Waker>) {
-        let previous = std::mem::replace(&mut *self.inner.waker.lock(), waker);
+        let mut state = self.inner.state.lock();
+        state.waker_generation = state.waker_generation.wrapping_add(1);
+        let previous = std::mem::replace(&mut state.waker, waker);
+        drop(state);
         drop(previous);
     }
 
     /// Wakes the queue's thread, as a task would.
     pub fn wake(&self) {
-        self.inner.wake();
+        let waker = {
+            let mut state = self.inner.state.lock();
+            state.signalled = true;
+            state.waker.clone()
+        };
+        self.inner.signal.notify_all();
+        if let Some(waker) = waker {
+            waker();
+        }
     }
 
     /// Runs the timed tasks whose deadline passed, then the tasks waiting
@@ -376,7 +448,7 @@ impl<S> Queue<S> {
     /// of the turn that runs this stop task: once the tasks posted before it
     /// ran, and those that wait in the same turn after it.
     pub fn stop(&self) {
-        drop(self.inner.push(Entry::Stop));
+        self.inner.post(Entry::Stop);
     }
 
     /// Whether a stop task ran since the last [`run`](Self::run) began, for
@@ -386,8 +458,8 @@ impl<S> Queue<S> {
         self.inner.state.lock().stopped
     }
 
-    /// Drops the tasks that wait, and from now on every task posted, for an
-    /// owner that runs the queue no more.
+    /// Drops waiting tasks and rejects future posts, for an owner that
+    /// runs the queue no more.
     pub fn close(&self) {
         let (tasks, timed) = {
             let mut state = self.inner.state.lock();
@@ -416,24 +488,38 @@ impl<S> WeakQueue<S> {
 }
 
 impl<S> Inner<S> {
-    fn push(&self, entry: Entry<S>) -> Result<(), Task<S>> {
+    fn post(&self, entry: Entry<S>) {
+        if let Ok(Some(generation)) = self.push(entry) {
+            self.wake_if_pending(generation);
+        }
+    }
+
+    /// Signals the owner and returns the registration to wake, if any.
+    fn push(&self, entry: Entry<S>) -> Result<Option<u64>, Task<S>> {
         let mut state = self.state.lock();
         if state.closed {
             return match entry {
                 Entry::Task(task) => Err(task),
-                Entry::Stop => Ok(()),
+                Entry::Stop => Ok(None),
             };
         }
         state.tasks.push_back(entry);
+        state.signalled = true;
+        let generation = state.waker.as_ref().map(|_| state.waker_generation);
         drop(state);
-        self.wake();
-        Ok(())
+        self.signal.notify_one();
+        Ok(generation)
     }
+}
 
-    fn wake(&self) {
-        self.state.lock().signalled = true;
-        self.signal.notify_all();
-        let waker = self.waker.lock().clone();
+impl<S> PendingWake for Inner<S> {
+    fn wake_if_pending(&self, generation: u64) {
+        let state = self.state.lock();
+        if state.waker_generation != generation || state.tasks.is_empty() {
+            return;
+        }
+        let waker = state.waker.clone();
+        drop(state);
         if let Some(waker) = waker {
             waker();
         }
@@ -670,6 +756,60 @@ mod tests {
         let weak = queue.downgrade();
         drop(queue);
         assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn a_deferred_post_wakes_only_when_finished() {
+        let queue = Queue::<()>::new();
+        let (wake, woken) = std::sync::mpsc::channel();
+        queue.set_waker(Some(Arc::new(move || wake.send(()).unwrap())));
+        let post = queue.post_deferred(|()| {});
+        assert!(woken.try_recv().is_err());
+        post.finish();
+        assert_eq!(woken.try_recv(), Ok(()));
+    }
+
+    #[test]
+    fn a_rejected_task_lives_until_the_post_is_finished() {
+        let queue = Queue::<()>::new();
+        queue.close();
+        let held = Arc::new(());
+        let weak = Arc::downgrade(&held);
+        let post = queue.post_deferred(move |()| drop(held));
+        assert!(weak.upgrade().is_some());
+        post.finish();
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn a_deferred_post_does_not_keep_a_removed_waker_alive() {
+        let queue = Queue::<()>::new();
+        let (wake, woken) = std::sync::mpsc::channel();
+        queue.set_waker(Some(Arc::new(move || wake.send(()).unwrap())));
+        let post = queue.post_deferred(|()| {});
+        queue.set_waker(None);
+        assert_eq!(woken.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected));
+        post.finish();
+    }
+
+    #[test]
+    fn a_deferred_post_does_not_wake_a_replacement() {
+        let queue = Queue::<()>::new();
+        queue.set_waker(Some(Arc::new(|| panic!("retired waker"))));
+        let post = queue.post_deferred(|()| {});
+        queue.set_waker(Some(Arc::new(|| panic!("replacement waker"))));
+        post.finish();
+    }
+
+    #[test]
+    fn a_deferred_post_needs_no_wake_after_the_queue_drains() {
+        let queue = Queue::<u32>::new();
+        queue.set_waker(Some(Arc::new(|| panic!("the queue already drained"))));
+        let post = queue.post_deferred(|count| *count += 1);
+        let mut count = 0;
+        queue.run_once(&mut count);
+        assert_eq!(count, 1);
+        post.finish();
     }
 
     #[test]

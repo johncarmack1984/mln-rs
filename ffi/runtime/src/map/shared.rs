@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use mln_engine::camera::{Elevation, FrameClock, LogicalExtent};
+use mln_engine::exec::queue::PostEffect;
 use mln_engine::map::{MapMode, MapSnapshot};
 use mln_engine::{StillImageId, UpdateReader};
 use mln_style::error::Error;
@@ -22,7 +23,7 @@ use crate::render::{
     CoreWorkGuard, RenderSessionState, SessionId, SessionQueue, SessionShared, Turn, WorkId, Worker, post_caller,
     run_core_in_task,
 };
-use crate::runtime::{CoreTask, Outbox, RuntimeCore, RuntimeShared};
+use crate::runtime::{Outbox, RuntimeCore, RuntimeShared};
 
 /// What the runtime's thread publishes for a map's handles.
 pub(crate) struct Published {
@@ -178,18 +179,13 @@ impl MapShared {
     where
         F: FnOnce(&mut RuntimeCore, &mut Outbox) + Send + 'static,
     {
-        let rejected = self.post_checked_deferred(build)?;
-        drop(rejected);
+        self.post_checked_deferred(build)?.finish();
         Ok(())
     }
 
-    /// Like [`post_checked`](Self::post_checked), returning any rejected task
-    /// if the queue closed between `check_running` and posting so callers
-    /// holding additional locks can drop it after unlocking.
-    pub(crate) fn post_checked_deferred<F>(
-        &self,
-        build: impl FnOnce(MapId, u64) -> F,
-    ) -> Result<Option<CoreTask>, Error>
+    /// Like [`post_checked`](Self::post_checked), deferring the wake or
+    /// rejected task until the caller releases its own locks.
+    pub(crate) fn post_checked_deferred<F>(&self, build: impl FnOnce(MapId, u64) -> F) -> Result<PostEffect, Error>
     where
         F: FnOnce(&mut RuntimeCore, &mut Outbox) + Send + 'static,
     {
@@ -260,7 +256,7 @@ impl MapShared {
     where
         F: FnOnce(&mut RuntimeCore, &mut Outbox) + Send + 'static,
     {
-        let (sequence, rejected) = {
+        let (sequence, post) = {
             let mut slot = self.target.lock();
             let mut sent = self.sent.lock();
             if self.released.load(Ordering::SeqCst) {
@@ -277,7 +273,7 @@ impl MapShared {
             let task = build(self.id, sequence, extent);
             (sequence, self.runtime.post_deferred(task))
         };
-        drop(rejected);
+        post.finish();
         Ok(sequence)
     }
 
@@ -312,7 +308,7 @@ impl MapShared {
         extent: LogicalExtent,
         reply: Reply<Applied>,
     ) -> Result<Option<TargetResize>, Error> {
-        let rejected = {
+        let post = {
             let slot = self.target.lock();
             let mut sent = self.sent.lock();
             if self.is_released() {
@@ -345,7 +341,7 @@ impl MapShared {
                 );
             })
         };
-        drop(rejected);
+        post.finish();
         Ok(None)
     }
 
@@ -354,7 +350,7 @@ impl MapShared {
     pub(crate) fn unbind_session(&self, id: SessionId) {
         let map_id = self.id;
         // A runtime that shut down has no map to unbind from.
-        self.runtime.post_or((), move |core, _, ()| unbind(core, map_id, id), |()| {});
+        self.runtime.post_if_running(move |core, _| unbind(core, map_id, id)).finish();
     }
 
     /// Unbinds a caller-driven target `id` as [`unbind_session`](Self::unbind_session)
@@ -364,39 +360,36 @@ impl MapShared {
         id: SessionId,
         queue: SessionQueue,
         then: impl FnOnce(&mut Worker, &mut Turn<'_>) + Send + 'static,
-    ) {
+    ) -> PostEffect {
         let map_id = self.id;
         let reply = SessionReply::new(queue, move |worker, _: Result<(), Error>, turn| then(worker, turn));
-        // A runtime that shut down or stopped has no map to unbind from, and
-        // the reply's drop runs `then`.
-        self.runtime.post_or(
-            reply,
-            move |core, _, reply| {
-                unbind(core, map_id, id);
-                reply.send(Ok(()));
-            },
-            drop,
-        );
+        // If the runtime stopped, dropping the reply still posts `then`.
+        self.runtime.post_if_running(move |core, _| {
+            unbind(core, map_id, id);
+            reply.send(Ok(()));
+        })
     }
 
     /// For a frame demanded now: sets the map's frame clock, which its
     /// animations sample at and its camera commands start from, and while
     /// an animation runs, has the map sample it at this time. Returns the
     /// sample that the frame waits for, or 0 for none.
-    pub(crate) fn frame_demanded(&self) -> u64 {
+    pub(crate) fn frame_demanded(&self) -> (u64, PostEffect) {
         let published = &self.published;
         if let Some(clock) = published.frame_clock.get() {
             clock.set(Some(Instant::now()));
         }
         if self.mode != MapMode::Continuous || !published.animating() {
-            return 0;
+            return (0, PostEffect::empty());
         }
         let sample = published.samples_requested.fetch_add(1, Ordering::SeqCst) + 1;
-        if !published.sample_queued.swap(true, Ordering::SeqCst) {
+        let post = if published.sample_queued.swap(true, Ordering::SeqCst) {
+            PostEffect::empty()
+        } else {
             let id = self.id;
-            self.runtime.post_apart(move |core, outbox| sample_frame(core, id, outbox));
-        }
-        sample
+            self.runtime.post_apart(move |core, outbox| sample_frame(core, id, outbox))
+        };
+        (sample, post)
     }
 
     /// Resizes the map to `size` at `scale_factor` and runs the change on the
@@ -404,15 +397,13 @@ impl MapShared {
     ///
     /// Runs `commit` only after the map and runtime checks pass, so failing
     /// synchronously never mutates session state or commits the caller's reply.
-    /// Returns any rejected task (when the queue closed concurrently) so the
-    /// caller can drop it after unlocking `shared.state`.
     pub(crate) fn resize_for_core_session<T: Send + 'static, F>(
         &self,
         size: Size,
         scale_factor: f64,
         shared: Arc<SessionShared>,
         commit: impl FnOnce() -> (WorkId, F),
-    ) -> Result<Option<CoreTask>, Error>
+    ) -> Result<PostEffect, Error>
     where
         F: FnOnce(&mut Worker, Result<Applied, Error>, &mut Turn<'_>) -> Result<T, Error> + Send + 'static,
     {
@@ -471,16 +462,14 @@ impl MapShared {
     /// target that `queue` runs, before the target learns of any later
     /// command.
     ///
-    /// Runs `commit` only after the map and runtime checks pass, and returns
-    /// any rejected task so the caller can drop it after unlocking
-    /// `shared.state`.
+    /// Runs `commit` only after the map and runtime checks pass.
     pub(crate) fn resize_for_caller_session<F>(
         &self,
         size: Size,
         scale_factor: f64,
         queue: SessionQueue,
         commit: impl FnOnce() -> F,
-    ) -> Result<Option<CoreTask>, Error>
+    ) -> Result<PostEffect, Error>
     where
         F: FnOnce(&mut Worker, Result<Applied, Error>, &mut Turn<'_>) + Send + 'static,
     {

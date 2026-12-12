@@ -9,7 +9,7 @@ use std::thread::ThreadId;
 pub use mln_engine::ContextOptions as RuntimeOptions;
 use mln_engine::Registry;
 use mln_engine::exec::pool::Pool;
-use mln_engine::exec::queue::{Queue, TimedTask};
+use mln_engine::exec::queue::{PostEffect, Queue, TimedTask};
 use mln_engine::exec::thread::Joined;
 #[cfg(has_cache_database)]
 use mln_engine::offline::RegionDatabase;
@@ -127,17 +127,16 @@ impl RuntimeShared {
     /// Runs `task` on the runtime's thread, after everything sent before it,
     /// in the burst of the tasks queued with it.
     pub(crate) fn post(&self, task: impl FnOnce(&mut RuntimeCore, &mut Outbox) + Send + 'static) {
-        drop(self.post_deferred(task));
+        self.post_deferred(task).finish();
     }
 
-    /// Like [`post`](Self::post), returning any rejected task if the queue was
-    /// already closed so the caller can drop it after releasing its own locks.
+    /// Like [`post`](Self::post), deferring callbacks until the caller unlocks.
     pub(crate) fn post_deferred(
         &self,
         task: impl FnOnce(&mut RuntimeCore, &mut Outbox) + Send + 'static,
-    ) -> Option<CoreTask> {
+    ) -> PostEffect {
         let ticket = self.queued.count_task();
-        self.queue.try_post(move |core| run(core, task, Some(ticket))).err()
+        self.queue.post_deferred(move |core| run(core, task, Some(ticket)))
     }
 
     /// Posts `task` to remove a closed map, decrements `live_maps`, and
@@ -154,26 +153,23 @@ impl RuntimeShared {
         stopped: impl FnOnce(V) + Send + 'static,
     ) {
         let ticket = self.queued.count_task();
-        let (shut_down, rejected) = {
+        let (shut_down, post) = {
             let mut lifecycle = self.lifecycle.lock();
             lifecycle.live_maps -= 1;
             let shut_down = lifecycle.released && lifecycle.live_maps == 0 && !lifecycle.shut_down;
             lifecycle.shut_down |= shut_down;
-            let rejected = self
-                .queue
-                .try_post(move |core| {
-                    if core.is_live() {
-                        run(core, move |core, outbox| task(core, outbox, value), Some(ticket));
-                    } else {
-                        stopped(value);
-                    }
-                })
-                .err();
-            (shut_down, rejected)
+            let post = self.queue.try_post(move |core| {
+                if core.is_live() {
+                    run(core, move |core, outbox| task(core, outbox, value), Some(ticket));
+                } else {
+                    stopped(value);
+                }
+            });
+            (shut_down, post)
         };
-        if let Some(rejected) = rejected {
-            let mut stopped_state = CoreState::Stopped;
-            rejected(&mut stopped_state);
+        match post {
+            Ok(post) => post.finish(),
+            Err(rejected) => rejected(&mut CoreState::Stopped),
         }
         if shut_down {
             self.shut_down(None, None);
@@ -183,28 +179,17 @@ impl RuntimeShared {
     /// Runs `task` on the runtime's thread, after everything sent before it,
     /// outside the bursts of the tasks that [`post`](Self::post) sends: it
     /// neither starts one nor counts in one.
-    pub(crate) fn post_apart(&self, task: impl FnOnce(&mut RuntimeCore, &mut Outbox) + Send + 'static) {
-        post(&self.queue, task);
+    pub(crate) fn post_apart(&self, task: impl FnOnce(&mut RuntimeCore, &mut Outbox) + Send + 'static) -> PostEffect {
+        self.queue.post_deferred(move |core| run(core, task, None))
     }
 
-    /// Runs `task` with `value` on the runtime's thread, after everything
-    /// sent before it, or `instead` with `value` on this thread when the
-    /// runtime has shut down, so that what must happen either way isn't lost
-    /// with the runtime's queue.
-    pub(crate) fn post_or<V: Send + 'static>(
+    /// Orders `task` before shutdown or returns it to drop after unlocking.
+    pub(crate) fn post_if_running(
         &self,
-        value: V,
-        task: impl FnOnce(&mut RuntimeCore, &mut Outbox, V) + Send + 'static,
-        instead: impl FnOnce(V),
-    ) {
-        // Posting with the lock held orders the task before a shutdown.
+        task: impl FnOnce(&mut RuntimeCore, &mut Outbox) + Send + 'static,
+    ) -> PostEffect {
         let lifecycle = self.lifecycle.lock();
-        if lifecycle.shut_down {
-            drop(lifecycle);
-            instead(value);
-        } else {
-            self.post(move |core, outbox| task(core, outbox, value));
-        }
+        if lifecycle.shut_down { PostEffect::drop_later(task) } else { self.post_deferred(task) }
     }
 
     pub(crate) fn queue(&self) -> CoreQueue {
@@ -346,7 +331,6 @@ impl CoreState {
 
 /// The work of a runtime's thread, which owns the runtime's state.
 pub(crate) type CoreQueue = Queue<CoreState>;
-pub(crate) type CoreTask = Box<dyn FnOnce(&mut CoreState) + Send>;
 
 /// Posts a database callback's result back onto `queue` so SQLite work never
 /// blocks the runtime thread.

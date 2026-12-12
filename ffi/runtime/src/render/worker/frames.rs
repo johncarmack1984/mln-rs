@@ -9,21 +9,14 @@ use mln_engine::{RendererEvent, StillImageId, Update};
 use mln_style::error::Error;
 
 use super::{MapChannel, Task, Turn, Worker};
-use crate::render::session::{DemandGuard, RenderSessionState, SessionShared};
+use crate::render::session::{PreparedDemand, RenderSessionState, SessionShared};
+use crate::render::target::run_wake;
 
 /// A host or paced demand and the work that must land before it can draw.
 pub(super) struct PendingDemand {
-    mode: DemandMode,
-    pub(super) origin: DemandOrigin,
-    /// How many caller-driven resizes must land before this frame.
-    resizes: u64,
-    /// The last map command sent before the demand.
-    sequence: u64,
-    /// The animation sample the frame needs, or zero if none.
-    sample: u64,
+    pub(super) demand: PreparedDemand,
     /// The demand's place among the demands that reached the session.
     serial: u64,
-    _guard: DemandGuard,
 }
 
 pub(super) struct StillDemand {
@@ -45,7 +38,7 @@ pub(super) struct Behind {
 /// The first command after `applied` that a demand in `queue` waits for, or
 /// `u64::MAX` for none.
 fn first_awaited(queue: &VecDeque<PendingDemand>, applied: u64) -> u64 {
-    queue.iter().map(|pending| pending.sequence).filter(|sequence| *sequence > applied).min().unwrap_or(u64::MAX)
+    queue.iter().map(|pending| pending.demand.sequence).filter(|sequence| *sequence > applied).min().unwrap_or(u64::MAX)
 }
 
 impl Worker {
@@ -56,49 +49,40 @@ impl Worker {
         }
     }
 
-    /// Whether the resizes and map work that `pending` waits for have landed:
+    /// Whether the resizes and map work that `demand` waits for have landed:
     /// earlier resizes, commands sent before it, and its frame sample.
-    fn ran(&self, pending: &PendingDemand, turn: &Turn<'_>) -> bool {
+    fn ran(&self, demand: &PreparedDemand, turn: &Turn<'_>) -> bool {
         match &self.channel {
             MapChannel::Core(_) => {
                 let Some(entry) = self.core_entry(turn) else { return true };
                 let published = entry.published();
-                pending.sequence <= published.applied() && pending.sample <= published.sampled()
+                demand.sequence <= published.applied() && demand.sample <= published.sampled()
             }
             MapChannel::Caller(caller) => {
-                pending.resizes <= caller.resizes_landed
-                    && pending.sequence <= caller.map_applied
-                    && pending.sample <= caller.map_sampled
+                demand.resizes <= caller.resizes_landed
+                    && demand.sequence <= caller.map_applied
+                    && demand.sample <= caller.map_sampled
             }
             MapChannel::Unbound => false,
         }
     }
 
-    /// Takes a demand of `origin` in `mode`, which supersedes the demands
-    /// with its mode on their way unless it forces a frame.
-    #[expect(clippy::too_many_arguments, reason = "the demand, what it waits for, and where its result goes")]
-    pub(crate) fn demand(
-        &mut self,
-        mode: DemandMode,
-        origin: DemandOrigin,
-        resizes: u64,
-        sequence: u64,
-        sample: u64,
-        guard: DemandGuard,
-        turn: &mut Turn<'_>,
-    ) {
+    /// A demand supersedes those with the same mode unless it forces a frame.
+    pub(crate) fn demand(&mut self, demand: PreparedDemand, turn: &mut Turn<'_>) {
         if self.torn_down {
-            let result = FrameResult::unrendered(origin, FrameDisposition::TargetNotReady, 0);
+            let result = FrameResult::unrendered(demand.origin, FrameDisposition::TargetNotReady, 0);
             return self.shared.publish(result, turn);
         }
-        if mode != DemandMode::Force {
+        if demand.mode != DemandMode::Force {
             let latest = self.latest_generation(turn);
             let mut keep = |pending: &PendingDemand| {
-                if pending.mode != mode {
+                if pending.demand.mode != demand.mode {
                     return true;
                 }
-                self.shared
-                    .publish(FrameResult::unrendered(pending.origin, FrameDisposition::Superseded, latest), turn);
+                self.shared.publish(
+                    FrameResult::unrendered(pending.demand.origin, FrameDisposition::Superseded, latest),
+                    turn,
+                );
                 false
             };
             self.parked.retain(&mut keep);
@@ -106,15 +90,7 @@ impl Worker {
             self.waiting.retain(|(pending, _)| keep(pending));
         }
         self.demands_received += 1;
-        self.queue.push_back(PendingDemand {
-            mode,
-            origin,
-            _guard: guard,
-            resizes,
-            sequence,
-            sample,
-            serial: self.demands_received,
-        });
+        self.queue.push_back(PendingDemand { demand, serial: self.demands_received });
         self.pump(turn);
     }
 
@@ -201,7 +177,7 @@ impl Worker {
     /// commands that the session knows ran.
     fn run_ready(&mut self, turn: &mut Turn<'_>) {
         loop {
-            let front = self.queue.front().map(|pending| (pending.serial, self.ran(pending, turn)));
+            let front = self.queue.front().map(|pending| (pending.serial, self.ran(&pending.demand, turn)));
             let work_first =
                 self.behind.front().is_some_and(|behind| front.is_none_or(|(serial, _)| behind.demands < serial));
             let evaluable = !self.torn_down && self.is_bound() && self.parked.is_empty();
@@ -216,7 +192,10 @@ impl Worker {
             let resizes_landed = self.resizes_landed();
             let waits = |behind: &Behind| {
                 behind.resizes > resizes_landed
-                    || self.queue.iter().any(|pending| pending.serial <= behind.demands && !self.ran(pending, turn))
+                    || self
+                        .queue
+                        .iter()
+                        .any(|pending| pending.serial <= behind.demands && !self.ran(&pending.demand, turn))
             };
             match self.behind.front() {
                 Some(behind) if !waits(behind) => {
@@ -241,7 +220,7 @@ impl Worker {
         latest: Option<&Update>,
         turn: &mut Turn<'_>,
     ) -> Option<PendingDemand> {
-        let origin = pending.origin;
+        let origin = pending.demand.origin;
         let generation = latest.map_or(0, |update| update.generation);
         let Some(session) = self.session.as_mut() else {
             let failed = self.shared.state.lock().lifecycle == RenderSessionState::Failed;
@@ -255,7 +234,7 @@ impl Worker {
             return None;
         }
         let draw = match latest {
-            Some(update) if pending.mode == DemandMode::Force || session.has_unrendered_change(generation) => {
+            Some(update) if pending.demand.mode == DemandMode::Force || session.has_unrendered_change(generation) => {
                 let (pick, target_generation) = self.shared.pick_slot();
                 match pick {
                     RingPick::Full => return Some(pending),
@@ -264,7 +243,7 @@ impl Worker {
                     RingPick::None => Ok((update, None, target_generation)),
                 }
             }
-            _ if pending.mode == DemandMode::WaitForUpdate => {
+            _ if pending.demand.mode == DemandMode::WaitForUpdate => {
                 self.waiting.push((pending, generation));
                 return None;
             }
@@ -429,7 +408,7 @@ impl Worker {
         let mut ended_host = false;
         let waiting = self.waiting.drain(..).map(|(pending, _)| pending);
         for pending in self.parked.drain(..).chain(self.queue.drain(..)).chain(waiting) {
-            self.shared.publish(FrameResult::unrendered(pending.origin, disposition, latest), turn);
+            self.shared.publish(FrameResult::unrendered(pending.demand.origin, disposition, latest), turn);
             ended_host = true;
         }
         if self.still.take().is_some() {
@@ -510,7 +489,7 @@ impl SessionShared {
             wake.then(|| state.frame_wake.clone()).flatten()
         };
         if let Some(wake) = wake {
-            turn.push(move || wake());
+            turn.push(move || run_wake(wake));
         }
     }
 }
