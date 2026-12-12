@@ -286,10 +286,13 @@ jobs:
         run: |
           mise bootstrap packages apply
           # Apple's paravirtualized Metal GPU in macOS VMs corrupts buffers
-          # suballocated through MoltenVK's placement MTLHeap path. The OpenGL
-          # job also needs Vulkan headers/loader for tools/c-abi-test's CMake
-          # configure step.
+          # suballocated through MoltenVK's placement MTLHeap path, and also
+          # intermittently drops later uploads in a batch when MoltenVK binds
+          # descriptor sets via Metal argument buffers instead of discrete
+          # resource indexes. The OpenGL job also needs Vulkan headers/loader
+          # for tools/c-abi-test's CMake configure step.
           echo "MVK_CONFIG_USE_MTLHEAP=0" >> "$GITHUB_ENV"
+          echo "MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0" >> "$GITHUB_ENV"
 
       - name: Install ANGLE
         if: ${{ runner.os == 'macOS' && matrix.backend == 'gl' }}
