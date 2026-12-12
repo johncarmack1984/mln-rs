@@ -89,10 +89,8 @@ fn render_until_idle(map: &Map, session: &Session) {
     }
 }
 
-/// Queues a hold of the runtime's thread behind the work sent before it:
-/// the hold starts when the returned receiver receives, and lasts until the
-/// returned sender sends or drops.
-fn queue_hold(map: &Map) -> (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>) {
+/// Holds the runtime's thread until the returned sender sends or drops.
+fn hold_runtime(map: &Map) -> std::sync::mpsc::Sender<()> {
     let (open, gate) = channel::<()>();
     let (entered, parked) = channel::<()>();
     map.with_core(
@@ -103,12 +101,6 @@ fn queue_hold(map: &Map) -> (std::sync::mpsc::Sender<()>, std::sync::mpsc::Recei
         Reply::ignore(),
     )
     .unwrap();
-    (open, parked)
-}
-
-/// Holds the runtime's thread until the returned sender sends or drops.
-fn hold_runtime(map: &Map) -> std::sync::mpsc::Sender<()> {
-    let (open, parked) = queue_hold(map);
     parked.recv().unwrap();
     open
 }
@@ -162,6 +154,129 @@ fn a_forced_demand_renders_the_map() {
     assert_eq!(SIZE, result.view.unwrap().extent.size);
     assert_eq!([255, 0, 0, 255], center_pixel(&session, SIZE));
     assert_eq!(1, session.render_snapshot().unwrap().unwrap().frame_generation);
+}
+
+#[test]
+fn a_frame_wake_sees_the_loaded_map() {
+    let runtime = runtime();
+    let map = red_map(&runtime);
+    let reader = map.clone();
+    let (tx, rx) = channel();
+    let options = AttachOptions {
+        frame_wake: Some(Arc::new(move || {
+            let _ = tx.send(reader.snapshot().unwrap().fully_loaded);
+        })),
+        ..AttachOptions::default()
+    };
+    let session = attach_with(&map, options);
+    loop {
+        demand(&session, DemandMode::Force, 1);
+        let loaded = rx.recv().unwrap();
+        if session.take_one().mode == mln_engine::RenderMode::Full {
+            assert!(loaded);
+            break;
+        }
+    }
+    wait(|r| map.detach_target(r));
+}
+
+#[test]
+fn a_frame_demanded_from_its_wake_yields_to_another_map() {
+    let runtime = runtime();
+    let map = red_map(&runtime);
+    let other = red_map(&runtime);
+    let target = map.clone();
+    let (tx, rx) = channel();
+    let options = AttachOptions {
+        frame_wake: Some(Arc::new(move || {
+            let frame = target.drain_frame_results().unwrap().remove(0);
+            if frame.origin == DemandOrigin::Host(1) {
+                let sent = tx.clone();
+                other
+                    .camera(Reply::callback(move |result| {
+                        let _ = sent.send(result.map(|_| "camera"));
+                    }))
+                    .unwrap();
+                demand(&target, DemandMode::Force, 2);
+            } else {
+                let _ = tx.send(Ok("frame"));
+            }
+        })),
+        ..AttachOptions::default()
+    };
+    let session = attach_with(&map, options);
+    demand(&session, DemandMode::Force, 1);
+    assert_eq!("camera", rx.recv().unwrap().unwrap());
+    assert_eq!("frame", rx.recv().unwrap().unwrap());
+    wait(|r| map.detach_target(r));
+}
+
+#[test]
+fn queued_force_demands_yield_to_another_map() {
+    let runtime = runtime();
+    let map = red_map(&runtime);
+    let other = red_map(&runtime);
+    let session = attach(&map);
+    render_until_idle(&map, &session);
+    let open = hold_runtime(&other);
+    demand(&session, DemandMode::Force, 1);
+    demand(&session, DemandMode::Force, 2);
+    let seen = start(|r| other.with_core(move |_| map.drain_frame_results().unwrap(), r));
+    drop(open);
+    let mut frames = seen.wait().unwrap();
+    assert!(frames.len() <= 1);
+    frames.extend(session.take_results(2 - frames.len()));
+    assert_eq!(DemandOrigin::Host(1), frames[0].origin);
+    assert_eq!(DemandOrigin::Host(2), frames[1].origin);
+}
+
+#[test]
+fn force_demands_queued_before_bind_yield_to_another_map() {
+    let runtime = runtime();
+    let map = red_map(&runtime);
+    let other = red_map(&runtime);
+    let target = map.clone();
+    let (tx, rx) = channel();
+    let options = AttachOptions {
+        frame_wake: Some(Arc::new(move || {
+            let reader = target.clone();
+            let sent = tx.clone();
+            other
+                .with_core(
+                    move |_| {
+                        let _ = sent.send(reader.render_snapshot().unwrap().unwrap().frame_generation);
+                    },
+                    Reply::ignore(),
+                )
+                .unwrap();
+        })),
+        ..AttachOptions::default()
+    };
+    let (barrier, completed) = ReplyWaiter::pair();
+    wait(|reply| {
+        map.attach_target_with(
+            offscreen(SIZE),
+            options,
+            |_, _| {
+                demand(&map, DemandMode::Force, 1);
+                demand(&map, DemandMode::Force, 2);
+                map.render_barrier(barrier).unwrap();
+                demand(&map, DemandMode::Force, 3);
+            },
+            reply,
+        )
+    });
+    assert_eq!(1, rx.recv().unwrap());
+    completed.wait().unwrap();
+    wait(|r| map.render_barrier(r));
+    let results = map.drain_frame_results().unwrap();
+    let rendered: Vec<_> = results
+        .iter()
+        .filter(|frame| frame.disposition == FrameDisposition::Rendered)
+        .map(|frame| frame.origin)
+        .collect();
+    assert_eq!([DemandOrigin::Host(1), DemandOrigin::Host(2), DemandOrigin::Host(3)], rendered.as_slice());
+    wait(|r| map.detach_target(r));
 }
 
 #[test]
@@ -341,9 +456,6 @@ fn frame_demands_send_the_map_no_commands() {
 
 // Demands that come while the runtime's thread is busy share one sample:
 // the map updates once, for the latest of them, however many waited.
-//
-// The runtime's thread is held again behind the sample, so no frame's report
-// can update the map before the frames render.
 #[test]
 fn demands_share_a_frame_sample_while_the_runtimes_thread_is_busy() {
     let runtime = runtime();
@@ -363,11 +475,8 @@ fn demands_share_a_frame_sample_while_the_runtimes_thread_is_busy() {
     for token in 1..=4 {
         demand(&session, DemandMode::Force, token);
     }
-    let (reopen, behind_sample) = queue_hold(&other);
     drop(open);
-    behind_sample.recv().unwrap();
     let frames = session.take_results(4);
-    drop(reopen);
     let updates: Vec<u64> = frames.iter().map(|frame| frame.map_update_generation).collect();
     assert_eq!(updates, [latest + 1; 4], "{frames:?}");
 }
@@ -601,6 +710,27 @@ fn a_resize_applies_while_a_command_group_holds_the_update() {
 }
 
 #[test]
+fn a_redraw_wake_sees_the_camera_that_triggered_it() {
+    let runtime = runtime();
+    let map = red_map(&runtime);
+    let reader = map.clone();
+    let (tx, rx) = channel();
+    let options = AttachOptions {
+        redraw_wake: Some(Arc::new(move || {
+            let _ = tx.send(reader.snapshot().unwrap().view.camera.zoom);
+        })),
+        ..AttachOptions::default()
+    };
+    let session = attach_with(&map, options);
+    render_until_idle(&map, &session);
+    wait(|r| session.render_barrier(r));
+    rx.try_iter().for_each(drop);
+    zoom(&map, 3.0).wait().unwrap();
+    assert_eq!(3.0, rx.recv().unwrap());
+    wait(|r| map.detach_target(r));
+}
+
+#[test]
 fn the_redraw_wake_runs_once_per_demand() {
     let runtime = runtime();
     let map = red_map(&runtime);
@@ -742,6 +872,28 @@ fn a_resize_changes_the_scale_factor_of_the_map_and_its_next_session() {
 }
 
 #[test]
+fn a_core_detach_waits_for_an_accepted_resize() {
+    let runtime = runtime();
+    let map = red_map(&runtime);
+    for while_attaching in [false, true] {
+        if !while_attaching {
+            wait(|r| map.attach_target(offscreen(SIZE), AttachOptions::default(), r));
+        }
+        let open = hold_runtime(&map);
+        if while_attaching {
+            map.attach_target(offscreen(SIZE), AttachOptions::default(), Reply::ignore()).unwrap();
+        }
+        let extent = LogicalExtent::new(Size::new(96, 80), 1.0);
+        let resized = start(|r| map.resize(extent, r));
+        let detached = start(|r| map.detach_target(r));
+        drop(open);
+        detached.wait().unwrap();
+        resized.try_recv().unwrap().unwrap();
+        assert_eq!(extent, map.render_snapshot().unwrap().unwrap().extent);
+    }
+}
+
+#[test]
 fn work_sent_after_a_resize_waits_for_it() {
     let runtime = runtime();
     let map = red_map(&runtime);
@@ -867,6 +1019,30 @@ fn attach_rejects_an_empty_target() {
     assert_eq!(ErrorKind::InvalidArgument, empty.kind);
     // It didn't leave the map with a target.
     drop(attach(&map));
+}
+
+#[test]
+fn a_barrier_sent_while_attaching_completes_after_the_attach() {
+    let runtime = runtime();
+    let map = red_map(&runtime);
+    let open = hold_runtime(&map);
+    let (tx, rx) = channel();
+    let attached = tx.clone();
+    map.attach_target(
+        offscreen(SIZE),
+        AttachOptions::default(),
+        Reply::callback(move |result| {
+            let _ = attached.send(result.map(|()| "attach"));
+        }),
+    )
+    .unwrap();
+    map.render_barrier(Reply::callback(move |result| {
+        let _ = tx.send(result.map(|()| "barrier"));
+    }))
+    .unwrap();
+    drop(open);
+    assert_eq!("attach", rx.recv().unwrap().unwrap());
+    assert_eq!("barrier", rx.recv().unwrap().unwrap());
 }
 
 #[test]
@@ -1032,6 +1208,7 @@ fn work_queued_before_an_abandon_completes_as_target_lost() {
     let map = red_map(&runtime);
     let session = attach(&map);
     let open = hold_runtime(&map);
+    let extent = map.snapshot().unwrap().view.extent;
     // The resize waits on the held runtime queue while another thread marks
     // the session abandoned and waits for teardown once the queue unblocks.
     let resized = start(|r| session.resize(LogicalExtent::new(Size::new(32, 32), 1.0), r));
@@ -1041,6 +1218,7 @@ fn work_queued_before_an_abandon_completes_as_target_lost() {
     drop(open);
     abandoned.join().unwrap();
     assert_eq!(ErrorKind::TargetLost, resized.wait().unwrap_err().kind);
+    assert_eq!(extent, map.snapshot().unwrap().view.extent);
 }
 
 #[test]
@@ -1637,6 +1815,24 @@ fn a_runtime_that_a_panic_stopped_ends_the_work_of_its_sessions() {
     session.abandon_target().unwrap();
     drop(session);
     wait(|r| map.release(r));
+}
+
+#[test]
+fn a_runtime_panic_before_binding_cancels_the_attach_and_queued_work() {
+    let runtime = runtime();
+    let map = red_map(&runtime);
+    let open = hold_runtime(&map);
+    let panicked = start(|r| map.with_core(|_| panic!("a bug in the library"), r));
+    let attached = start(|r| map.attach_target(offscreen(SIZE), AttachOptions::default(), r));
+    let barrier = start(|r| map.render_barrier(r));
+    drop(open);
+
+    assert_eq!(ErrorKind::Failed, panicked.wait().unwrap_err().kind);
+    assert_eq!(ErrorKind::Cancelled, attached.wait().unwrap_err().kind);
+    assert_eq!(ErrorKind::Cancelled, barrier.wait().unwrap_err().kind);
+    wait(|r| map.detach_target(r));
+    wait(|r| map.release(r));
+    wait(|r| runtime.release(r));
 }
 
 /// A layer whose teardown hits a bug.

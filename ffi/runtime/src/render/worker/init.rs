@@ -1,4 +1,3 @@
-use std::any::Any;
 use std::sync::Arc;
 
 use mln_engine::exec::event_queue::Waker;
@@ -6,14 +5,13 @@ use mln_engine::target::{RendererFactory, TargetPlan, TargetSession, physical_si
 use mln_engine::{RendererEvent, RendererEvents};
 use mln_style::error::Error;
 
-use super::{CoreSession, RendererReporting, Worker};
+use super::Worker;
 #[cfg(target_family = "wasm")]
 use crate::render::session::SessionId;
 use crate::render::session::SessionShared;
 #[cfg(has_wasm_webgpu)]
 use crate::render::target::Device;
 use crate::render::target::SentSurface;
-use crate::runtime::{Outbox, RuntimeCore};
 
 /// What a session's thread needs to build its [`TargetSession`].
 pub(crate) struct Init {
@@ -28,7 +26,7 @@ pub(crate) struct Init {
 
 impl Init {
     /// Builds the thread-local [`TargetSession`] on the rendering thread.
-    pub(super) fn build(self, reporting: &RendererReporting) -> Result<TargetSession, Error> {
+    pub(super) fn build(self, events: &RendererEvents) -> Result<TargetSession, Error> {
         let Init { plan, scale_factor, factory, tile_cache_enabled, failure } = self;
         if let Some(failure) = failure {
             return Err(failure);
@@ -37,8 +35,7 @@ impl Init {
         let borrowed_ring = plan.borrowed_ring().cloned();
         let physical = physical_size(size, scale_factor)?;
         let mut local = plan.try_map_surface(SentSurface::receive)?.build(physical, None)?;
-        let (waker, event_queue) = reporting.waker_and_queue();
-        factory.install(&mut local, scale_factor as f32, tile_cache_enabled, &waker, event_queue);
+        factory.install(&mut local, scale_factor as f32, tile_cache_enabled, &invalidate(events), Some(events));
         Ok(TargetSession::new(local, factory, size, scale_factor, borrowed_ring))
     }
 }
@@ -107,6 +104,11 @@ pub(crate) fn prepare(shared: &Arc<SessionShared>) -> Option<impl Future<Output 
         let cancelled = js_sys::Promise::new(&mut |resolve, _reject| {
             let _ = CANCELS.try_with(|cancels| cancels.borrow_mut().insert(id, resolve));
         });
+        // The claim callback may have detached before this wait existed.
+        // Only cancel the WebGL wait. A core resize can still need WebGPU.
+        if shared.state.lock().lifecycle == crate::render::session::RenderSessionState::Detaching {
+            cancel_preparing(shared.id);
+        }
         (id, js_sys::Promise::race(&js_sys::Array::of2(&restored, &cancelled)))
     });
     #[cfg(feature = "gl")]
@@ -152,39 +154,14 @@ pub(crate) fn prepare(shared: &Arc<SessionShared>) -> Option<impl Future<Output 
     })
 }
 
-/// Builds a caller-driven session's renderer into `slot`, on the host's
-/// graphics thread, before any other work.
-pub(crate) fn build_caller(shared: &Arc<SessionShared>, slot: &mut Option<Worker>) {
-    let Some(Ok(init)) = shared.state.lock().init.take().map(<Box<dyn Any + Send>>::downcast::<Init>) else {
-        return;
-    };
-    let _call = shared.enter_call();
-    let mut outbox = Outbox::default();
-    let gate = shared.gate.lock();
-    let worker = Worker::new(Arc::clone(shared), *init, &mut outbox);
-    *slot = Some(worker);
-    drop(gate);
-    outbox.deliver();
-}
-
-/// Builds a core-worker session's renderer directly into `core.core_sessions`
-/// on the runtime's thread, pushing any build-failure delivery onto
-/// `runtime_outbox` so it runs with the session's `in_call` flag.
-pub(crate) fn build_core(core: &mut RuntimeCore, shared: &Arc<SessionShared>, runtime_outbox: &mut Outbox) {
-    let Some(Ok(init)) = shared.state.lock().init.take().map(<Box<dyn Any + Send>>::downcast::<Init>) else {
-        return;
-    };
-    let mut session_outbox = Outbox::default();
-    let worker = {
+impl Worker {
+    /// The gate covers taking the plan as well as building it. An abandon
+    /// that finds the plan still here needn't wait for any graphics calls.
+    pub(crate) fn build(shared: &Arc<SessionShared>) -> Option<Worker> {
         let _gate = shared.gate.lock();
-        Worker::new(Arc::clone(shared), *init, &mut session_outbox)
-    };
-    core.core_sessions.insert(shared.id, CoreSession::Active(Box::new(worker)));
-    let shared = Arc::clone(shared);
-    runtime_outbox.push(move || {
-        let _call = shared.enter_call();
-        session_outbox.deliver();
-    });
+        let init = shared.state.lock().init.take()?.downcast::<Init>().ok()?;
+        Some(Worker::new(Arc::clone(shared), *init))
+    }
 }
 
 /// The renderer's waker for queued reporting: it asks the map for an update

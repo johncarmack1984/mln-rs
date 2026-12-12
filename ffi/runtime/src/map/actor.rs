@@ -4,8 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use mln_builtins::CoalescedGeoJson;
-use mln_engine::RendererEvent;
-use mln_engine::camera::{CameraCommandId, LogicalExtent, TransitionEnd, ViewProjection};
+use mln_engine::camera::{CameraCommandId, TransitionEnd, ViewProjection};
 use mln_engine::exec::event_queue::Waker;
 use mln_engine::exec::queue::TimedTask;
 use mln_engine::map::MapEvent;
@@ -18,7 +17,7 @@ use super::shared::{Published, PublishedState, missing_map};
 use super::{Applied, MapId, MapOptions};
 use crate::completion::Resolver;
 use crate::event::{EventMask, EventSource, RuntimeEvent, RuntimeEventKind};
-use crate::render::{SessionId, SessionQueue, SessionShared, Worker, post_caller, run_core, run_core_in_task};
+use crate::render::{SessionId, SessionQueue, SessionShared, Worker};
 use crate::runtime::{CoreQueue, Outbox, RuntimeCore, post, post_at};
 
 pub(super) enum StyleLoad {
@@ -43,55 +42,11 @@ pub(super) struct TargetSlot {
     pub(super) removal: Option<Resolver<()>>,
 }
 
-/// Binds a core-worker session `id` to `map_id` directly on `CoreQueue`.
-pub(super) fn bind_core_on_queue(
-    core: &mut RuntimeCore,
-    map_id: MapId,
-    sequence: u64,
-    id: SessionId,
-    awaited: Arc<AtomicU64>,
-    extent: LogicalExtent,
-    outbox: &mut Outbox,
-) {
-    if !core.maps.contains_key(&map_id) {
-        run_core_in_task(core, id, |worker, turn| worker.bind_failed(missing_map(), turn), outbox);
-        return;
-    }
-    let mut resized = None;
-    apply_command(
-        core,
-        map_id,
-        sequence,
-        outbox,
-        move |entry, _| entry.map.resize(extent),
-        |_, result, _, _| {
-            resized = Some(result);
-        },
-    );
-    if let Some(resized) = resized {
-        if resized.is_ok()
-            && let Some(entry) = core.maps.get_mut(&map_id)
-        {
-            entry.session = Some(SessionLink::Core { id, notify_queued: false, awaited });
-            entry.core_notified_update = entry.map.update_generation();
-        }
-        run_core_in_task(
-            core,
-            id,
-            move |worker, turn| match resized {
-                Ok(()) => worker.bound_core(map_id, turn),
-                Err(error) => worker.bind_failed(error, turn),
-            },
-            outbox,
-        );
-    }
-}
-
 /// Forgets the session `id` on the runtime's thread, unless the map has
 /// bound another since.
 pub(crate) fn unbind(core: &mut RuntimeCore, map_id: MapId, id: SessionId) {
     if let Some(entry) = core.maps.get_mut(&map_id)
-        && entry.session.as_ref().is_some_and(|link| link.id() == id)
+        && entry.session.as_ref().is_some_and(|link| link.id == id)
     {
         entry.session = None;
     }
@@ -99,17 +54,10 @@ pub(crate) fn unbind(core: &mut RuntimeCore, map_id: MapId, id: SessionId) {
 
 /// The render session bound to a map, as the runtime's thread knows it.
 /// `awaited` is the session's first command that its demands wait for.
-pub(crate) enum SessionLink {
-    Core { id: SessionId, notify_queued: bool, awaited: Arc<AtomicU64> },
-    Caller { id: SessionId, queue: SessionQueue, awaited: Arc<AtomicU64> },
-}
-
-impl SessionLink {
-    pub(super) fn id(&self) -> SessionId {
-        match self {
-            SessionLink::Core { id, .. } | SessionLink::Caller { id, .. } => *id,
-        }
-    }
+pub(super) struct SessionLink {
+    pub(super) id: SessionId,
+    pub(super) queue: SessionQueue,
+    pub(super) awaited: Arc<AtomicU64>,
 }
 
 /// A still image on its way, whose outcome the next flush that finds it
@@ -141,8 +89,6 @@ pub(crate) struct MapEntry {
     /// map's updates back, which the session learns of once they show.
     pub(super) held_applied: Option<u64>,
     pub(super) held_sampled: Option<u64>,
-    /// The last `update_generation` notified to a bound `CoreWorker` session.
-    pub(super) core_notified_update: u64,
     /// The style load in progress.
     pub(super) pending_style: Option<PendingStyle>,
     pub(super) pending_still: Option<PendingStill>,
@@ -160,31 +106,21 @@ pub(crate) struct MapEntry {
 }
 
 impl MapEntry {
+    /// The driver and map share this turn. Hold the reports wake while
+    /// servicing and check for reports after rearming it, so a concurrent
+    /// push either gets flushed now or schedules its own flush.
+    pub(crate) fn collect_reports(&self, service: impl FnOnce()) -> bool {
+        self.flush_pending.0.store(true, Ordering::SeqCst);
+        service();
+        self.flush_pending.clear();
+        self.map.has_reports()
+    }
+
     pub(crate) fn applied(&self) -> Applied {
         Applied {
             sequence: self.applied,
             generation: self.map.generation(),
             render_update_generation: self.map.pending_update_generation(),
-        }
-    }
-
-    pub(crate) fn published(&self) -> &Arc<Published> {
-        &self.published
-    }
-
-    pub(crate) fn clear_core_notify(&mut self) {
-        if let Some(SessionLink::Core { notify_queued, .. }) = &mut self.session {
-            *notify_queued = false;
-        }
-    }
-
-    pub(super) fn notify_core(&mut self, queue: &CoreQueue) {
-        if let Some(SessionLink::Core { id, notify_queued, .. }) = &mut self.session
-            && !*notify_queued
-        {
-            *notify_queued = true;
-            let id = *id;
-            queue.post(move |core| run_core(core, id, Worker::on_core_map_update));
         }
     }
 }
@@ -251,7 +187,6 @@ pub(crate) fn create(
             applied: 1,
             held_applied: None,
             held_sampled: None,
-            core_notified_update: 0,
             pending_style: None,
             pending_still: None,
             session: None,
@@ -293,57 +228,41 @@ pub(crate) fn apply_command<T>(
     entry.applied = sequence;
     flush(core, id, outbox);
     let holding = core.holding_updates();
-    let queue = core.queue.clone();
     let Some(entry) = core.maps.get_mut(&id) else { return };
     after(entry, value, entry.applied(), outbox);
     if holding {
         entry.held_applied = Some(sequence);
     } else {
-        report_applied(entry, sequence, &queue);
+        report_applied(entry, sequence);
     }
 }
 
 /// Tells the map's session that the command `sequence` ran, once a frame can
 /// show it.
-pub(super) fn report_applied(entry: &mut MapEntry, sequence: u64, queue: &CoreQueue) {
+fn report_applied(entry: &MapEntry, sequence: u64) {
     entry.published.applied.store(sequence, Ordering::SeqCst);
-    match &entry.session {
-        Some(SessionLink::Caller { queue, awaited, .. }) if sequence >= awaited.load(Ordering::SeqCst) => {
-            post_caller(queue, move |worker, turn| worker.map_applied(sequence, turn));
-        }
-        Some(SessionLink::Core { awaited, .. }) if sequence >= awaited.load(Ordering::SeqCst) => {
-            entry.notify_core(queue);
-        }
-        _ => {}
+    if let Some(link) = &entry.session
+        && sequence >= link.awaited.load(Ordering::SeqCst)
+    {
+        link.queue.post(Worker::pump);
     }
 }
 
-/// Tells the map's session that the map took the frame sample `sample`, once
-/// a frame can show it.
-pub(super) fn report_sampled(entry: &mut MapEntry, sample: u64, queue: &CoreQueue) {
+fn report_sampled(entry: &MapEntry, sample: u64) {
     entry.published.sampled.fetch_max(sample, Ordering::SeqCst);
-    match &entry.session {
-        Some(SessionLink::Caller { queue, .. }) => {
-            post_caller(queue, move |worker, turn| worker.map_sampled(sample, turn));
-        }
-        Some(SessionLink::Core { .. }) => entry.notify_core(queue),
-        None => {}
+    if let Some(link) = &entry.session {
+        link.queue.post(Worker::pump);
     }
 }
 
 /// Tells the map's session what ran while a burst held the map's updates
 /// back, now that they show.
-pub(crate) fn report_held(entry: &mut MapEntry, queue: &CoreQueue) {
-    let applied = entry.held_applied.take();
-    let sampled = entry.held_sampled.take();
-    if let Some(sequence) = applied {
-        report_applied(entry, sequence, queue);
+pub(crate) fn report_held(entry: &mut MapEntry) {
+    if let Some(sequence) = entry.held_applied.take() {
+        report_applied(entry, sequence);
     }
-    if let Some(sample) = sampled {
-        report_sampled(entry, sample, queue);
-    }
-    if applied.is_some() {
-        entry.notify_core(queue);
+    if let Some(sample) = entry.held_sampled.take() {
+        report_sampled(entry, sample);
     }
 }
 
@@ -361,12 +280,11 @@ pub(super) fn sample_frame(core: &mut RuntimeCore, id: MapId, outbox: &mut Outbo
     entry.map.sample_frame();
     flush(core, id, outbox);
     let holding = core.holding_updates();
-    let queue = core.queue.clone();
     let Some(entry) = core.maps.get_mut(&id) else { return };
     if holding {
         entry.held_sampled = Some(sample);
     } else {
-        report_sampled(entry, sample, &queue);
+        report_sampled(entry, sample);
     }
 }
 
@@ -430,28 +348,6 @@ pub(super) fn load_style(
 /// change to publish costs little, so callers flush whenever they may need
 /// to.
 pub(crate) fn flush(core: &mut RuntimeCore, id: MapId, outbox: &mut Outbox) {
-    flush_inner(core, id, outbox, true);
-}
-
-/// Feeds renderer `events` directly into map `id` from a `CoreWorker` turn and
-/// flushes in the same turn. When `notify_core` is `false`, the caller handles
-/// any resulting update/still change inline.
-pub(crate) fn flush_core_events(
-    core: &mut RuntimeCore,
-    id: MapId,
-    events: Vec<RendererEvent>,
-    outbox: &mut Outbox,
-    notify_core: bool,
-) {
-    let Some(entry) = core.maps.get_mut(&id) else { return };
-    for event in events {
-        entry.map.handle_renderer_event(event);
-    }
-    flush_inner(core, id, outbox, notify_core);
-}
-
-pub(super) fn flush_inner(core: &mut RuntimeCore, id: MapId, outbox: &mut Outbox, notify_core: bool) {
-    let holding = core.holding_updates();
     let Some(entry) = core.maps.get_mut(&id) else { return };
     // The flush takes what the map reported so far, and what it reports from
     // now on posts another.
@@ -515,23 +411,8 @@ pub(super) fn flush_inner(core: &mut RuntimeCore, id: MapId, outbox: &mut Outbox
     // the demand go once it doesn't.
     let still_image = entry.pending_still.as_ref().and(entry.map.pending_still_image());
     let still_changed = entry.published.swap_pending_still_image(still_image) != still_image;
-    let update_gen = entry.map.update_generation();
-    let update_changed = !holding && update_gen != entry.core_notified_update;
-    if update_changed {
-        entry.core_notified_update = update_gen;
-    }
-    match &mut entry.session {
-        Some(SessionLink::Core { id, notify_queued, .. }) => {
-            if notify_core && (update_changed || still_changed) && !*notify_queued {
-                *notify_queued = true;
-                let id = *id;
-                core.queue.post(move |core| run_core(core, id, Worker::on_core_map_update));
-            }
-        }
-        Some(SessionLink::Caller { queue, .. }) if still_changed => {
-            post_caller(queue, Worker::still_image_changed);
-        }
-        _ => {}
+    if still_changed && let Some(link) = &entry.session {
+        link.queue.post(Worker::still_image_changed);
     }
 
     let mask = entry.mask;

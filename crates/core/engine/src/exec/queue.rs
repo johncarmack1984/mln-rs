@@ -305,6 +305,12 @@ impl<S> Queue<S> {
         self.run_once_by(state, Instant::now(), || false)
     }
 
+    /// Runs at most one ready task in the order of [`run_once`](Self::run_once).
+    /// The owner schedules another turn if work remains.
+    pub fn run_one(&self, state: &mut S) -> bool {
+        self.run_once_by(state, Instant::now(), || true)
+    }
+
     /// Runs tasks in the same order as [`run_once`](Self::run_once), checking
     /// the budget after each task so that even a zero budget makes progress.
     /// Wakes the host again if the budget expires with work ready to run.

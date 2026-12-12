@@ -577,6 +577,29 @@ mod driver_tests {
     }
 
     #[test]
+    fn a_caller_driven_target_ended_before_its_first_service_reports_ended_state() {
+        let runtime = create();
+        let map = create_map(runtime, &options(1.0));
+        let _host = attach_caller_driven(map);
+        let detached = Waiter::new();
+        // SAFETY: a local completion.
+        let status = unsafe { mln_map_detach_target(map, &raw const detached.descriptor, NO_DIAGNOSTIC) };
+        assert_eq!(status, MLN_STATUS_OK);
+        assert_eq!(detached.status(), MLN_STATUS_OK);
+        assert_eq!(service(map), MLN_STATUS_OK);
+
+        let _host = attach_caller_driven(map);
+        let mut abandoned = sized::<mln_render_abandon_result>();
+        // SAFETY: a local abandon result.
+        let status = unsafe { mln_map_abandon_target(map, false, &raw mut abandoned, NO_DIAGNOSTIC) };
+        assert_eq!(status, MLN_STATUS_OK);
+        assert_eq!(service(map), MLN_STATUS_TARGET_LOST);
+
+        release_map(map);
+        release(runtime);
+    }
+
+    #[test]
     fn an_abandon_reports_the_graphics_objects_that_a_caller_driven_target_keeps() {
         let runtime = create();
         let map = create_map(runtime, &options(1.0));

@@ -4,11 +4,10 @@ use mln_engine::target::{FrameResult, PublishedFrame};
 use mln_style::error::Error;
 
 use super::RenderSessionState;
-use super::shared::SessionShared;
+use super::shared::{SessionShared, SessionState};
 #[cfg(not(target_family = "wasm"))]
 use crate::render::target::Driver;
 use crate::render::target::{ConsumerSync, FrameTexture, GpuSync, SyncKind};
-use crate::render::worker::{self, SessionSink};
 
 /// A frame of a borrowed ring that the host acquired, until it gives it
 /// back. Dropping it gives it back as [`release`](Self::release) with
@@ -69,10 +68,7 @@ impl AcquiredFrame {
     /// session can no longer render.
     pub fn view(&self) -> Result<FrameView, Error> {
         let mut state = self.shared.state.lock();
-        if !matches!(
-            state.lifecycle,
-            RenderSessionState::Attaching | RenderSessionState::Attached | RenderSessionState::Detaching
-        ) {
+        if !state.accepts_views() {
             return Err(Error::target_lost("the render session failed, or was detached, abandoned, or disposed"));
         }
         state.views += 1;
@@ -83,10 +79,7 @@ impl AcquiredFrame {
     /// until it ends.
     #[must_use]
     pub fn session_live(&self) -> bool {
-        matches!(
-            self.shared.state.lock().lifecycle,
-            RenderSessionState::Attaching | RenderSessionState::Attached | RenderSessionState::Detaching
-        )
+        self.shared.state.lock().accepts_views()
     }
 
     /// Gives the frame back once the host's reads of its texture reach
@@ -121,6 +114,16 @@ impl AcquiredFrame {
     }
 }
 
+impl SessionState {
+    fn accepts_views(&self) -> bool {
+        !self.views_closed
+            && matches!(
+                self.lifecycle,
+                RenderSessionState::Attaching | RenderSessionState::Attached | RenderSessionState::Detaching
+            )
+    }
+}
+
 /// A view of an acquired frame, which [`AcquiredFrame::view`] opens, until
 /// it drops.
 pub struct FrameView {
@@ -141,22 +144,17 @@ impl Drop for FrameView {
             state.views == 0 && std::mem::take(&mut state.viewed_teardown)
         };
         if release {
-            if let SessionSink::Core { queue, id } = &self.shared.sink {
-                let id = *id;
-                #[cfg(not(target_family = "wasm"))]
-                if self.shared.driver == Driver::CoreWorker && !mln_engine::exec::thread::is_library_thread() {
-                    let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
-                    queue.post(move |core| {
-                        worker::release_viewed_core(core, id);
-                        let _ = tx.send(());
-                    });
-                    let _ = rx.recv();
-                    return;
-                }
-                queue.post(move |core| worker::release_viewed_core(core, id));
+            #[cfg(not(target_family = "wasm"))]
+            if self.shared.driver == Driver::CoreWorker && !mln_engine::exec::thread::is_library_thread() {
+                let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
+                self.shared.queue.post(move |worker, _| {
+                    worker.release_viewed();
+                    drop(tx);
+                });
+                let _ = rx.recv();
                 return;
             }
-            self.shared.sink.post(|worker, _| worker.release_viewed());
+            self.shared.queue.post(|worker, _| worker.release_viewed());
         }
     }
 }
@@ -174,20 +172,17 @@ impl Drop for AcquiredFrame {
 fn give_back(shared: &Arc<SessionShared>, slot: usize, consumer: Option<ConsumerSync>) {
     let mut state = shared.state.lock();
     state.acquired_frames = state.acquired_frames.saturating_sub(1);
-    let live = matches!(
-        state.lifecycle,
-        RenderSessionState::Attaching | RenderSessionState::Attached | RenderSessionState::Detaching
-    );
-    if !live {
+    if !state.accepts_views() {
         state.ring.complete_release(slot, consumer.as_ref().map(|consumer| consumer.sync.kind), false);
         // A sync file that no backend waits on closes with `consumer`.
         return;
     }
     let post = if let Some(sync) = consumer {
-        shared.sink.post_deferred(move |worker, turn| worker.release_slot(slot, sync, turn))
+        let sequence = state.map.as_ref().map_or(0, |map| map.sent_sequence());
+        shared.queue.post_deferred(move |worker, turn| worker.release_slot(slot, sync, sequence, turn))
     } else {
         state.ring.mark_discarded(slot);
-        shared.sink.post_deferred(move |worker, turn| worker.discard_slot(slot, turn))
+        shared.queue.post_deferred(move |worker, turn| worker.discard_slot(slot, turn))
     };
     drop(state);
     post.finish();

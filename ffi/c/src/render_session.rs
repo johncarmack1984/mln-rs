@@ -764,7 +764,20 @@ fn take_driver_work(map_obj: &MapObject, wakes: &TargetWakes) -> Result<Option<D
     if wakes.driver_work_ended.load(Ordering::Acquire) {
         return Ok(None);
     }
-    let driving = Driving { work: Rc::new(map_obj.map.take_driver_work()?), wake: wakes.driver_work_wake.clone() };
+    let work = match map_obj.map.take_driver_work() {
+        Ok(work) => work,
+        Err(_)
+            if matches!(
+                map_obj.map.render_snapshot().ok().flatten().map(|snapshot| snapshot.state),
+                Some(RenderSessionState::Detached | RenderSessionState::Abandoned)
+            ) =>
+        {
+            wakes.driver_work_ended.store(true, Ordering::Release);
+            return Ok(None);
+        }
+        Err(err) => return Err(err.into()),
+    };
+    let driving = Driving { work: Rc::new(work), wake: wakes.driver_work_wake.clone() };
     servicing.insert(attachment_id, std::thread::current().id());
     drop(servicing);
     DRIVERS.with(|drivers| drivers.0.borrow_mut().insert(attachment_id, driving.clone()));

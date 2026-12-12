@@ -15,7 +15,9 @@ use mln_runtime::{
 };
 use mln_style::size::Size;
 
-use crate::support::{Count, create_map, device_of, map_with, runtime, solid_map, solid_style, start, until, wait};
+use crate::support::{
+    Count, create_map, device_of, lends, map_with, runtime, solid_map, solid_style, start, until, wait,
+};
 
 const SIZE: Size = Size { width: 64, height: 64 };
 
@@ -240,11 +242,9 @@ fn the_driver_wake_runs_once_until_a_service() {
         map.demand_frame(FrameDemand::new(DemandMode::Force, token)).unwrap();
     }
     assert_eq!(before + 1, wakes.get());
-    let mut results = Vec::new();
-    driven.service_until(|| {
-        results.extend(map.drain_frame_results().unwrap());
-        results.len() == 3
-    });
+    driven.service().unwrap();
+    let results = map.drain_frame_results().unwrap();
+    assert_eq!(3, results.len());
     driven.settle(&map);
     let before = wakes.get();
     map.demand_frame(FrameDemand::new(DemandMode::Force, 4)).unwrap();
@@ -497,6 +497,42 @@ fn a_caller_driven_session_resizes_in_order_with_frames() {
     assert!(result.map_update_generation >= applied.render_update_generation);
     assert_eq!(Size::new(32, 48), result.view.unwrap().extent.size);
     assert_eq!(2, map.render_snapshot().unwrap().unwrap().generation);
+    driven.release(&map);
+}
+
+#[test]
+fn a_deferred_barrier_completes_when_drawing_and_deinitializing_a_layer_both_panic() {
+    struct PanickingLayer(Arc<AtomicBool>);
+
+    impl lends::LendingHost for PanickingLayer {
+        fn prerender(&self, _: &mut lends::PrerenderParameters<'_>) {
+            panic!("drawing the layer");
+        }
+
+        fn deinitialize(&self) {
+            self.0.store(true, Ordering::SeqCst);
+            panic!("deinitializing the layer");
+        }
+    }
+
+    let runtime = lends::runtime();
+    let map = map_of(&runtime, "#ff0000");
+    let driven = attach(&map, caller_options());
+    let deinitialized = Arc::new(AtomicBool::new(false));
+    wait(|r| lends::add_layer(&map, "panics", PanickingLayer(Arc::clone(&deinitialized)), r));
+
+    // Let the driver defer the barrier behind a frame waiting for a map command.
+    let (open, gate) = std::sync::mpsc::channel::<()>();
+    map.with_core(move |_| gate.recv().unwrap(), Reply::ignore()).unwrap();
+    map.demand_frame(FrameDemand::new(DemandMode::Force, 1)).unwrap();
+    let barrier = start(|r| map.render_barrier(r));
+    driven.service().unwrap();
+    assert!(barrier.try_recv().is_err());
+    open.send(()).unwrap();
+
+    assert_eq!(FrameDisposition::Failed, driven.take_one(&map).disposition);
+    assert!(deinitialized.load(Ordering::SeqCst));
+    barrier.try_recv().expect("the driver completed the deferred barrier").unwrap();
     driven.release(&map);
 }
 
@@ -898,7 +934,9 @@ fn a_caller_driven_attach_wakes_the_driver_only_after_with_returns() {
     // neither have been queued before `on_claim` nor run from the runtime's
     // thread while `on_claim` is still publishing the target.
     let wakes = Count::default();
-    let options = AttachOptions { driver_work_wake: Some(wakes.wake()), ..caller_options() };
+    let wake = wakes.wake();
+    let registered = Arc::downgrade(&wake);
+    let options = AttachOptions { driver_work_wake: Some(wake), ..caller_options() };
     let attached = start(|r| {
         map.attach_target_with(
             offscreen(),
@@ -913,6 +951,8 @@ fn a_caller_driven_attach_wakes_the_driver_only_after_with_returns() {
     });
     assert_eq!(0, wakes.get(), "driver-work wake ran for a target abandoned inside attach_target_with");
     assert_eq!(Err(ErrorKind::TargetLost), attached.wait().map_err(|error| error.kind));
+
+    assert!(registered.upgrade().is_none());
 
     // A normal attach wakes the driver once after `on_claim` returns.
     let published = Arc::new(AtomicBool::new(false));

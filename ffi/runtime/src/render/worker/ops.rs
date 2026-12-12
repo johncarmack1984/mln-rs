@@ -7,9 +7,10 @@ use mln_style::bitmap::PremultipliedImage;
 use mln_style::error::Error;
 use mln_style::size::Size;
 
-use super::{Turn, Worker, target_lost};
+use super::{Worker, target_lost};
 use crate::render::session::RenderSessionState;
 use crate::render::target::{BorrowedRing, Surface};
+use crate::runtime::Outbox;
 
 impl Worker {
     /// Publishes the new target extent and advances its generation.
@@ -26,7 +27,17 @@ impl Worker {
 
     /// The host gave the ring's `slot` back with its `consumer` sync: the
     /// next frame rendered into it waits for that.
-    pub(crate) fn release_slot(&mut self, slot: usize, consumer: ConsumerSync, turn: &mut Turn<'_>) {
+    pub(crate) fn release_slot(&mut self, slot: usize, consumer: ConsumerSync, sequence: u64, turn: &mut Outbox) {
+        // Raise each parked demand's sequence so its retry waits for commands
+        // sent before the slot came back, including any ring replacement.
+        if !self.parked.is_empty()
+            && self.channel.as_ref().is_some_and(|channel| channel.published.applied() < sequence)
+        {
+            while let Some(mut pending) = self.parked.pop_back() {
+                pending.demand.sequence = pending.demand.sequence.max(sequence);
+                self.queue.push_front(pending);
+            }
+        }
         let kind = consumer.sync.kind;
         let outcome = match self.session.as_mut() {
             Some(session) => session.release_slot(slot, consumer),
@@ -61,7 +72,7 @@ impl Worker {
     }
 
     /// The host gave up the ring's `slot`, which the session quarantined.
-    pub(crate) fn discard_slot(&mut self, slot: usize, turn: &mut Turn<'_>) {
+    pub(crate) fn discard_slot(&mut self, slot: usize, turn: &mut Outbox) {
         if let Some(session) = self.session.as_mut() {
             session.discard_slot(slot);
         }
@@ -75,9 +86,9 @@ impl Worker {
         size: Size,
         scale_factor: f64,
         ring: &BorrowedRing,
-        turn: &mut Turn<'_>,
+        turn: &mut Outbox,
     ) -> Result<GpuSync, Error> {
-        let latest = self.latest_generation(turn);
+        let latest = self.latest_generation();
         let session = self.session.as_mut().ok_or_else(target_lost)?;
         let (sync, previous) = match session.set_ring(size, scale_factor, ring.clone())? {
             SetRingOutcome::Unchanged(sync) => {
@@ -93,17 +104,17 @@ impl Worker {
         Ok(sync)
     }
 
-    fn ring_ready(&mut self, turn: &mut Turn<'_>) {
+    fn ring_ready(&mut self, turn: &mut Outbox) {
         self.parked.extend(self.waiting.drain(..).map(|(pending, _)| pending));
         self.sync_target_state(Some(true));
         self.wake_for_redraw(turn);
-        self.shared.sink.post(Worker::still_image_changed);
+        self.shared.queue.post(Worker::still_image_changed);
     }
 
     // MARK: - Target and renderer operations
 
     /// Resizes the target, and draws at `scale_factor`, after the map resized.
-    pub(crate) fn resize(&mut self, size: Size, scale_factor: f64, turn: &mut Turn<'_>) -> Result<(), Error> {
+    pub(crate) fn resize(&mut self, size: Size, scale_factor: f64, turn: &mut Outbox) -> Result<(), Error> {
         let _ = physical_size(size, scale_factor)?;
         let session = self.session.as_mut().ok_or_else(target_lost)?;
         let outcome = session.resize(size, scale_factor, || self.shared.state.lock().ring.prepare_exported_resize());
@@ -126,7 +137,7 @@ impl Worker {
 
     /// Gives an exported ring new images of `size` logical pixels at
     /// `scale_factor`, also after a release, and renders the demands that wait.
-    pub(crate) fn restore_exported(&mut self, size: Size, scale_factor: f64, turn: &mut Turn<'_>) -> Result<(), Error> {
+    pub(crate) fn restore_exported(&mut self, size: Size, scale_factor: f64, turn: &mut Outbox) -> Result<(), Error> {
         let _ = physical_size(size, scale_factor)?;
         let session = self.session.as_mut().ok_or_else(target_lost)?;
         if let Err(error) = session.restore_exported(size, scale_factor) {
@@ -140,7 +151,7 @@ impl Worker {
 
     /// Lets go of a surface session's surface, or of a ring's textures, and
     /// ends the demands on their way.
-    pub(crate) fn release_target(&mut self, turn: &mut Turn<'_>) -> Result<Option<GpuSync>, Error> {
+    pub(crate) fn release_target(&mut self, demands: u64, turn: &mut Outbox) -> Result<Option<GpuSync>, Error> {
         let sync = self.session.as_mut().ok_or_else(target_lost)?.release_target()?;
         {
             let mut state = self.shared.state.lock();
@@ -151,7 +162,7 @@ impl Worker {
             }
             state.ring.reset_slots();
         }
-        self.end_demands(FrameDisposition::TargetNotReady, turn);
+        self.end_demands_through(demands, FrameDisposition::TargetNotReady, turn);
         Ok(sync)
     }
 
@@ -162,36 +173,36 @@ impl Worker {
         size: Size,
         scale_factor: f64,
         surface: Surface,
-        turn: &mut Turn<'_>,
+        turn: &mut Outbox,
     ) -> Result<(), Error> {
         let _ = physical_size(size, scale_factor)?;
-        let (waker, event_queue) = self.reporting.waker_and_queue();
+        let waker = super::init::invalidate(&self.events);
         let session = self.session.as_mut().ok_or_else(target_lost)?;
         if !session.local().is_presenting() {
             return Err(Error::unsupported("only a surface target presents to another surface"));
         }
-        let replaced = session.set_surface(size, scale_factor, surface, None, &waker, event_queue);
+        let replaced = session.set_surface(size, scale_factor, surface, None, &waker, Some(&self.events));
         // Even a failed replacement resizes the previous surface.
         self.sync_target_state(replaced.is_ok().then_some(true));
         if replaced.is_ok() {
             self.wake_for_redraw(turn);
-            self.shared.sink.post(Worker::still_image_changed);
+            self.shared.queue.post(Worker::still_image_changed);
         }
         replaced
     }
 
-    pub(crate) fn reduce_memory_use(&mut self, turn: &mut Turn<'_>) -> Result<(), Error> {
+    pub(crate) fn reduce_memory_use(&mut self) -> Result<(), Error> {
         let events = self.session.as_mut().ok_or_else(target_lost)?.reduce_memory_use();
-        self.forward(events, turn);
+        self.forward(events);
         Ok(())
     }
 
-    pub(crate) fn clear_data(&mut self, turn: &mut Turn<'_>) -> Result<(), Error> {
+    pub(crate) fn clear_data(&mut self, turn: &mut Outbox) -> Result<(), Error> {
         let events = self.session.as_mut().ok_or_else(target_lost)?.clear_data();
-        self.forward(events, turn);
+        self.forward(events);
         if let Some(still) = &mut self.still {
             still.tried = None;
-            self.shared.sink.post(Worker::still_image_changed);
+            self.shared.queue.post(Worker::still_image_changed);
         }
         self.wake_for_redraw(turn);
         Ok(())
@@ -205,11 +216,10 @@ impl Worker {
         &mut self,
         geometry: &RenderedQueryGeometry,
         options: &RenderedQueryOptions,
-        turn: &mut Turn<'_>,
     ) -> Result<Vec<Feature>, Error> {
         let (result, events) =
             self.session.as_mut().ok_or_else(target_lost)?.query_rendered_features(geometry, options);
-        self.forward(events, turn);
+        self.forward(events);
         result
     }
 
@@ -217,10 +227,9 @@ impl Worker {
         &mut self,
         source_id: &str,
         options: &SourceQueryOptions,
-        turn: &mut Turn<'_>,
     ) -> Result<Vec<Feature>, Error> {
         let (result, events) = self.session.as_mut().ok_or_else(target_lost)?.query_source_features(source_id, options);
-        self.forward(events, turn);
+        self.forward(events);
         result
     }
 

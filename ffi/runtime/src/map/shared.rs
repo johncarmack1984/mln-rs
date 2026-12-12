@@ -13,16 +13,11 @@ use mln_style::size::Size;
 use mln_style::time::Instant;
 use parking_lot::Mutex;
 
-use super::actor::{TargetSlot, apply_command, remove, run_command, sample_frame, unbind};
+use super::actor::{SessionLink, TargetSlot, apply_command, remove, run_command, sample_frame, unbind};
 use super::{Applied, MapId, MapOptions};
 use crate::completion::{Reply, Resolver};
 use crate::event::EventMask;
-#[cfg(not(target_family = "wasm"))]
-use crate::render::Driver;
-use crate::render::{
-    CoreWorkGuard, RenderSessionState, SessionId, SessionQueue, SessionShared, Turn, WorkId, Worker, post_caller,
-    run_core_in_task,
-};
+use crate::render::{Driver, RenderSessionState, SessionId, SessionQueue, SessionShared, Worker};
 use crate::runtime::{Outbox, RuntimeCore, RuntimeShared};
 
 /// What the runtime's thread publishes for a map's handles.
@@ -156,10 +151,6 @@ impl MapShared {
         }
     }
 
-    pub(crate) fn id(&self) -> MapId {
-        self.id
-    }
-
     pub(crate) fn next_target_generation(&self) -> u64 {
         self.target_generation.fetch_add(1, Ordering::Relaxed) + 1
     }
@@ -242,20 +233,13 @@ impl MapShared {
         );
     }
 
-    /// Reserves the map for `session`, runs `commit` (while holding the locks),
-    /// and posts the bind task built by `build` in one atomic step under the
-    /// target and sequence locks. Fails without calling `commit` or `build` if
-    /// the map is released, already has a claimed target, or its runtime has
-    /// stopped.
-    pub(crate) fn claim_and_post<F>(
+    /// Claims the target and orders its binding before subsequent commands.
+    /// Commit the attach reply only once the claim can no longer fail.
+    pub(crate) fn claim_and_bind_session(
         &self,
         session: Arc<SessionShared>,
         commit: impl FnOnce() -> LogicalExtent,
-        build: impl FnOnce(MapId, u64, LogicalExtent) -> F,
-    ) -> Result<u64, Error>
-    where
-        F: FnOnce(&mut RuntimeCore, &mut Outbox) + Send + 'static,
-    {
+    ) -> Result<u64, Error> {
         let (sequence, post) = {
             let mut slot = self.target.lock();
             let mut sent = self.sent.lock();
@@ -267,11 +251,40 @@ impl MapShared {
             }
             self.runtime.check_running()?;
             let extent = commit();
-            *slot = Some(TargetSlot { session, claimed: true, removal: None });
+            *slot = Some(TargetSlot { session: Arc::clone(&session), claimed: true, removal: None });
             *sent += 1;
             let sequence = *sent;
-            let task = build(self.id, sequence, extent);
-            (sequence, self.runtime.post_deferred(task))
+            let map = self.id;
+            let link = SessionLink {
+                id: session.id,
+                queue: session.queue.clone(),
+                awaited: Arc::clone(&session.awaited_command),
+            };
+            let reply = SessionReply::new(link.queue.clone(), |worker, bound, turn| match bound {
+                Ok((reader, events, published)) => worker.bound(reader, events, published, turn),
+                Err(error) => worker.bind_failed(error, turn),
+            });
+            let post = self.runtime.post_bind(map, session, move |core, outbox| {
+                if !core.maps.contains_key(&map) {
+                    return reply.send(Err(missing_map()));
+                }
+                apply_command(
+                    core,
+                    map,
+                    sequence,
+                    outbox,
+                    move |entry, _| {
+                        entry.session = Some(link);
+                        entry.map.resize(extent)
+                    },
+                    move |entry, resized, _, _| {
+                        reply.send(resized.map(|()| {
+                            (entry.map.update_reader(), entry.map.renderer_events(), Arc::clone(&entry.published))
+                        }));
+                    },
+                );
+            });
+            (sequence, post)
         };
         post.finish();
         Ok(sequence)
@@ -347,27 +360,10 @@ impl MapShared {
 
     /// Unbinds the target `id` from the map on the runtime's thread, after
     /// the commands sent before.
-    pub(crate) fn unbind_session(&self, id: SessionId) {
+    pub(crate) fn unbind_session(&self, id: SessionId) -> PostEffect {
         let map_id = self.id;
         // A runtime that shut down has no map to unbind from.
-        self.runtime.post_if_running(move |core, _| unbind(core, map_id, id)).finish();
-    }
-
-    /// Unbinds a caller-driven target `id` as [`unbind_session`](Self::unbind_session)
-    /// does, then runs `then` on the target's thread.
-    pub(crate) fn unbind_caller_session_then(
-        &self,
-        id: SessionId,
-        queue: SessionQueue,
-        then: impl FnOnce(&mut Worker, &mut Turn<'_>) + Send + 'static,
-    ) -> PostEffect {
-        let map_id = self.id;
-        let reply = SessionReply::new(queue, move |worker, _: Result<(), Error>, turn| then(worker, turn));
-        // If the runtime stopped, dropping the reply still posts `then`.
-        self.runtime.post_if_running(move |core, _| {
-            unbind(core, map_id, id);
-            reply.send(Ok(()));
-        })
+        self.runtime.post_if_running(move |core, _| unbind(core, map_id, id))
     }
 
     /// For a frame demanded now: sets the map's frame clock, which its
@@ -392,92 +388,34 @@ impl MapShared {
         (sample, post)
     }
 
-    /// Resizes the map to `size` at `scale_factor` and runs the change on the
-    /// core-worker target in a single FIFO step on the runtime's queue.
-    ///
-    /// Runs `commit` only after the map and runtime checks pass, so failing
-    /// synchronously never mutates session state or commits the caller's reply.
-    pub(crate) fn resize_for_core_session<T: Send + 'static, F>(
-        &self,
-        size: Size,
-        scale_factor: f64,
-        shared: Arc<SessionShared>,
-        commit: impl FnOnce() -> (WorkId, F),
-    ) -> Result<PostEffect, Error>
-    where
-        F: FnOnce(&mut Worker, Result<Applied, Error>, &mut Turn<'_>) -> Result<T, Error> + Send + 'static,
-    {
-        self.post_checked_deferred(move |map_id, sequence| {
-            let (work, change) = commit();
-            self.scale_factor.store(scale_factor.to_bits(), Ordering::SeqCst);
-            let mut guard = CoreWorkGuard::new(&shared, work);
-            move |core: &mut RuntimeCore, outbox: &mut Outbox| {
-                let id = shared.id;
-                if shared.state.lock().lifecycle == RenderSessionState::Abandoned {
-                    guard.disarm();
-                    run_core_in_task(core, id, |_, _| {}, outbox);
-                    return;
-                }
-                if !core.maps.contains_key(&map_id) {
-                    guard.disarm();
-                    if let Some(resolver) = shared.take_work::<T>(work) {
-                        let shared = Arc::clone(&shared);
-                        outbox.push(move || {
-                            let _call = shared.enter_call();
-                            resolver.resolve(Err(missing_map()));
-                        });
-                    }
-                    return;
-                }
-                let mut outcome = None;
-                apply_command(
-                    core,
-                    map_id,
-                    sequence,
-                    outbox,
-                    move |entry, _| entry.map.resize(LogicalExtent::new(size, scale_factor)),
-                    |_, resized, applied, _| {
-                        outcome = Some(resized.map(|()| applied));
-                    },
-                );
-                let result = outcome.unwrap_or_else(|| Err(missing_map()));
-                run_core_in_task(
-                    core,
-                    id,
-                    move |worker, turn| {
-                        guard.disarm();
-                        if let Some(resolver) = worker.take_work::<T>(work) {
-                            let result = change(worker, result, turn);
-                            turn.resolve(resolver, result);
-                        }
-                    },
-                    outbox,
-                );
-            }
-        })
-    }
-
     /// Sends a command that resizes the map to `size` at `scale_factor`,
-    /// then runs `resize` with its outcome on the thread of the caller-driven
-    /// target that `queue` runs, before the target learns of any later
+    /// then runs `resize` with its outcome on the thread of the
+    /// target that `session` drives, before the target learns of any later
     /// command.
     ///
     /// Runs `commit` only after the map and runtime checks pass.
-    pub(crate) fn resize_for_caller_session<F>(
+    pub(crate) fn resize_for_session<F>(
         &self,
         size: Size,
         scale_factor: f64,
-        queue: SessionQueue,
+        session: Arc<SessionShared>,
         commit: impl FnOnce() -> F,
     ) -> Result<PostEffect, Error>
     where
-        F: FnOnce(&mut Worker, Result<Applied, Error>, &mut Turn<'_>) + Send + 'static,
+        F: FnOnce(&mut Worker, Result<Applied, Error>, &mut Outbox) + Send + 'static,
     {
         self.post_checked_deferred(move |id, sequence| {
             let resize = commit();
             self.scale_factor.store(scale_factor.to_bits(), Ordering::SeqCst);
-            let reply = SessionReply::new(queue, resize);
+            let reply = SessionReply::new(session.queue.clone(), resize);
             move |core: &mut RuntimeCore, outbox: &mut Outbox| {
+                let mut state = session.state.lock();
+                if session.driver == Driver::CoreWorker && state.lifecycle == RenderSessionState::Abandoned {
+                    drop(state);
+                    return reply.send(Err(Error::target_lost("the render session was abandoned")));
+                }
+                state.resizes_started += 1;
+                drop(state);
                 if !core.maps.contains_key(&id) {
                     return reply.send(Err(missing_map()));
                 }
@@ -551,28 +489,28 @@ pub(crate) fn missing_map() -> Error {
 }
 
 /// What a render session runs with the outcome of a command it waits for.
-pub(super) type SessionCallback<T> = Box<dyn FnOnce(&mut Worker, Result<T, Error>, &mut Turn<'_>) + Send>;
+type SessionCallback<T> = Box<dyn FnOnce(&mut Worker, Result<T, Error>, &mut Outbox) + Send>;
 
 /// What a render session waits for from a command on the runtime's thread:
 /// `reply` runs on the session's thread with the command's outcome, or with
 /// an error if the command drops without one, as when a panic stopped the
 /// runtime.
-pub(super) struct SessionReply<T: Send + 'static> {
-    pub(super) queue: SessionQueue,
-    pub(super) reply: Option<SessionCallback<T>>,
+struct SessionReply<T: Send + 'static> {
+    queue: SessionQueue,
+    reply: Option<SessionCallback<T>>,
 }
 
 impl<T: Send + 'static> SessionReply<T> {
-    pub(super) fn new(
+    fn new(
         queue: SessionQueue,
-        reply: impl FnOnce(&mut Worker, Result<T, Error>, &mut Turn<'_>) + Send + 'static,
+        reply: impl FnOnce(&mut Worker, Result<T, Error>, &mut Outbox) + Send + 'static,
     ) -> Self {
         SessionReply { queue, reply: Some(Box::new(reply)) }
     }
 
-    pub(super) fn send(mut self, result: Result<T, Error>) {
+    fn send(mut self, result: Result<T, Error>) {
         if let Some(reply) = self.reply.take() {
-            post_caller(&self.queue, move |worker, turn| reply(worker, result, turn));
+            self.queue.post(move |worker, turn| reply(worker, result, turn));
         }
     }
 }
@@ -581,7 +519,7 @@ impl<T: Send + 'static> Drop for SessionReply<T> {
     fn drop(&mut self) {
         if let Some(reply) = self.reply.take() {
             let error = Error::cancelled("the runtime stopped before the command ran");
-            post_caller(&self.queue, move |worker, turn| reply(worker, Err(error), turn));
+            self.queue.post(move |worker, turn| reply(worker, Err(error), turn));
         }
     }
 }

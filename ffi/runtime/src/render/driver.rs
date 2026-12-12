@@ -1,4 +1,4 @@
-//! The graphics work of a render session that the host's thread runs.
+//! Service of a render session on the runtime or host thread.
 
 use std::cell::Cell;
 use std::sync::Arc;
@@ -6,20 +6,19 @@ use std::sync::atomic::Ordering;
 
 use mln_style::error::Error;
 
+use super::Driver;
 use super::session::{Abandoner, RenderSessionState, SessionShared};
-use super::worker::{self, Worker};
+use super::worker::{SessionQueue, Worker};
 use crate::runtime::Outbox;
 
-/// The graphics work of a render session that attached with
-/// [`Driver::CallerThread`](crate::Driver::CallerThread), which runs only
-/// when the host's graphics thread calls [`service`](Self::service).
+/// A render session's graphics work, owned by its runtime or by the
+/// graphics thread of a [`Driver::CallerThread`] host.
 ///
-/// It stays on the thread that took it from
-/// [`Map::take_driver_work`](crate::Map::take_driver_work),
-/// where the target's renderer and graphics objects live. Service it each
-/// time the target's
+/// A host takes it with [`Map::take_driver_work`](crate::Map::take_driver_work)
+/// and keeps it on that thread, where the renderer and graphics objects
+/// live. Call [`service`](Self::service) each time the target's
 /// [`driver_work_wake`](crate::AttachOptions::driver_work_wake) runs, until
-/// it [`is_finished`](Self::is_finished).
+/// [`is_finished`](Self::is_finished) returns true.
 ///
 /// Dropping it before then abandons the target, as
 /// [`Map::abandon_target`](crate::Map::abandon_target) does, and lets
@@ -27,8 +26,7 @@ use crate::runtime::Outbox;
 pub struct DriverWork {
     shared: Arc<SessionShared>,
     /// The session's worker, once the first service built it.
-    worker: Cell<Option<Worker>>,
-    servicing: Cell<bool>,
+    worker: Cell<Option<Box<Worker>>>,
     finished: Cell<bool>,
 }
 
@@ -49,9 +47,18 @@ pub enum ServiceOutcome {
     Ended,
 }
 
+/// Keeps reentrant service and abandon busy through callback delivery.
+struct InCall<'a>(&'a SessionShared);
+
+impl Drop for InCall<'_> {
+    fn drop(&mut self) {
+        self.0.in_call.store(false, Ordering::SeqCst);
+    }
+}
+
 impl DriverWork {
     pub(crate) fn new(shared: Arc<SessionShared>) -> DriverWork {
-        DriverWork { shared, worker: Cell::new(None), servicing: Cell::new(false), finished: Cell::new(false) }
+        DriverWork { shared, worker: Cell::new(None), finished: Cell::new(false) }
     }
 
     /// Runs the session's work that is ready, and returns once none is: the
@@ -66,50 +73,64 @@ impl DriverWork {
     /// Fails with [`ErrorKind::Busy`](mln_style::error::ErrorKind) inside a service
     /// that is running, which takes the work instead.
     pub fn service(&self) -> Result<ServiceOutcome, Error> {
+        self.service_with(SessionQueue::run_one)
+    }
+
+    /// The host drains work through its callbacks. A runtime turn runs one
+    /// task, publishing the map's reports before its replies and wakes.
+    pub(crate) fn service_with(
+        &self,
+        mut step: impl FnMut(&SessionQueue, &mut Worker),
+    ) -> Result<ServiceOutcome, Error> {
         if self.finished.get() {
             return Ok(ServiceOutcome::Ended);
         }
-        if self.servicing.replace(true) {
+        if self.shared.in_call.swap(true, Ordering::SeqCst) {
             return Err(Error::busy("the render session's driver work is running on this thread"));
         }
-        let abandoned = self.shared.state.lock().lifecycle == RenderSessionState::Abandoned;
+        let _call = InCall(&self.shared);
         let armed = &self.shared.driver_armed;
-        if !abandoned && self.shared.preparing.load(Ordering::SeqCst) {
+        let state = self.shared.state.lock();
+        if state.needs_renderer(self.shared.driver) && self.shared.preparing.load(Ordering::SeqCst) {
             armed.store(true, Ordering::SeqCst);
-            // The session's device is on its way, and the wake runs once it
-            // is here.
-            self.servicing.set(false);
             return Ok(ServiceOutcome::Ran);
         }
-        let Some(queue) = self.shared.caller_queue() else {
-            self.servicing.set(false);
+        let lifecycle = state.lifecycle;
+        drop(state);
+        armed.store(false, Ordering::SeqCst);
+        let Some(mut worker) = self.worker.take().or_else(|| Worker::build(&self.shared).map(Box::new)) else {
+            self.end();
             return Ok(ServiceOutcome::Ended);
         };
-        {
-            let _call = self.shared.enter_call();
-            // The wake waits while the service runs, and the service runs
-            // the work that comes meanwhile, so the wake never comes on this
-            // thread during a service. It's armed again only once the queue
-            // is empty; work that came just before that runs here too.
+        let queue = &self.shared.queue;
+        worker.outbox.send();
+        loop {
+            step(queue, &mut worker);
+            worker.outbox.send();
+            if self.shared.driver == Driver::CallerThread && !worker.is_done() && queue.has_pending() {
+                continue;
+            }
+            // A post just before rearming may have skipped its wake.
+            armed.store(true, Ordering::SeqCst);
+            if worker.is_done() || !queue.has_pending() {
+                break;
+            }
+            if self.shared.driver == Driver::CoreWorker {
+                queue.wake();
+                break;
+            }
             armed.store(false, Ordering::SeqCst);
-            let mut worker = self.worker.take();
-            worker::build_caller(&self.shared, &mut worker);
-            loop {
-                while queue.run_once(&mut worker) {}
-                armed.store(true, Ordering::SeqCst);
-                if !queue.has_pending() {
-                    break;
-                }
-                armed.store(false, Ordering::SeqCst);
-            }
-            let done = worker.as_ref().is_some_and(Worker::is_done);
-            self.worker.set(worker);
-            if abandoned || done {
-                self.end();
-            }
         }
-        self.servicing.set(false);
-        Ok(if abandoned { ServiceOutcome::Ended } else { ServiceOutcome::Ran })
+        let done = worker.is_done();
+        self.worker.set(Some(worker));
+        if done {
+            self.end();
+        }
+        Ok(if lifecycle == RenderSessionState::Abandoned { ServiceOutcome::Ended } else { ServiceOutcome::Ran })
+    }
+
+    pub(crate) fn shut_down(&mut self) -> bool {
+        self.worker.get_mut().as_mut().is_some_and(|worker| worker.shut_down())
     }
 
     /// Whether the session ended, so the host needn't service it again.
@@ -126,16 +147,14 @@ impl DriverWork {
         let gate = self.shared.gate.lock();
         let worker = self.worker.take();
         if let Some(worker) = worker {
-            worker.close(&mut outbox);
+            let _ = mln_engine::exec::panic::catch(|| worker.close(&mut outbox));
         }
         drop(gate);
         self.shared.clear_driver_waker();
         outbox.deliver();
         // The session's work that waits, and that comes from now on, drops,
         // so tasks that hold the queue can't keep it alive.
-        if let Some(queue) = self.shared.caller_queue() {
-            queue.close();
-        }
+        self.shared.queue.close();
     }
 }
 
@@ -144,7 +163,12 @@ impl Drop for DriverWork {
         if self.finished.get() {
             return;
         }
-        let _ = self.shared.abandon(Abandoner::Library, false);
-        self.end();
+        if self.shared.driver == Driver::CallerThread {
+            let _ = self.shared.abandon(Abandoner::Library, false);
+            self.end();
+        } else {
+            self.end();
+            self.shared.runtime_stopped();
+        }
     }
 }

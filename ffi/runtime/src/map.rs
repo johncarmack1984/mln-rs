@@ -16,18 +16,15 @@ use mln_engine::map::{FeatureState, FeatureStateSelector, MapMode, MapSnapshot};
 use mln_engine::target::RendererFactory;
 use mln_style::error::Error;
 use mln_style::geo::LatLngBounds;
-use parking_lot::Mutex;
 
-pub(crate) use self::actor::{
-    MapEntry, SessionLink, apply_command, create, flush, flush_core_events, report_held, run_command, unbind,
-};
-use self::actor::{PendingStill, StyleLoad, bind_core_on_queue, load_style, still_image_error};
-use self::shared::{MapHandle, PublishedState, SessionReply, released};
+pub(crate) use self::actor::{MapEntry, apply_command, create, flush, report_held, run_command};
+use self::actor::{PendingStill, StyleLoad, load_style, still_image_error};
+use self::shared::{MapHandle, PublishedState, released};
 pub(crate) use self::shared::{MapShared, Published, missing_map};
 use crate::completion::{Reply, Resolver};
 use crate::event::EventMask;
-use crate::render::{AttachOptions, CoreFinishGuard, RenderTarget, SessionQueue, SessionShared, build_core};
-use crate::runtime::{CoreQueue, Outbox, Runtime, RuntimeCore};
+use crate::render::{AttachOptions, RenderTarget, SessionShared};
+use crate::runtime::{Outbox, Runtime, RuntimeCore};
 
 /// The ID of a map, unique within its runtime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -502,10 +499,6 @@ impl Map {
         self.shared().is_released()
     }
 
-    pub(crate) fn core_queue(&self) -> CoreQueue {
-        self.shared().runtime.queue()
-    }
-
     pub(crate) fn runtime_thread(&self) -> std::thread::ThreadId {
         self.shared().runtime.thread()
     }
@@ -541,87 +534,6 @@ impl Map {
     #[must_use]
     pub fn registry(&self) -> &Arc<Registry> {
         self.shared().runtime.renderer_factory.registry()
-    }
-
-    /// Claims the map for a core-worker session, runs `commit`, and posts
-    /// its build-and-bind task on the runtime's queue in one atomic step.
-    pub(crate) fn claim_and_bind_core_session(
-        &self,
-        shared: Arc<SessionShared>,
-        claim_gate: Arc<Mutex<()>>,
-        commit: impl FnOnce() -> LogicalExtent,
-    ) -> Result<u64, Error> {
-        let session = Arc::clone(&shared);
-        self.shared().claim_and_post(session, commit, move |map_id, sequence, extent| {
-            let mut guard = CoreFinishGuard::new(&shared);
-            move |core: &mut RuntimeCore, outbox: &mut Outbox| {
-                guard.disarm();
-                let id = shared.id;
-                drop(claim_gate.lock());
-                build_core(core, &shared, outbox);
-                bind_core_on_queue(core, map_id, sequence, id, Arc::clone(&shared.awaited_command), extent, outbox);
-            }
-        })
-    }
-
-    /// On `wasm32`, claims the map and binds a core-worker target whose async
-    /// WebGPU device is still being requested.
-    #[cfg(target_family = "wasm")]
-    pub(crate) fn claim_and_bind_core_session_preparing(
-        &self,
-        shared: Arc<SessionShared>,
-        commit: impl FnOnce() -> LogicalExtent,
-    ) -> Result<u64, Error> {
-        let session = Arc::clone(&shared);
-        self.shared().claim_and_post(session, commit, move |map_id, sequence, extent| {
-            let mut guard = CoreFinishGuard::new(&shared);
-            move |core: &mut RuntimeCore, outbox: &mut Outbox| {
-                guard.disarm();
-                let id = shared.id;
-                core.core_sessions.insert(id, crate::render::CoreSession::Preparing(std::collections::VecDeque::new()));
-                bind_core_on_queue(core, map_id, sequence, id, Arc::clone(&shared.awaited_command), extent, outbox);
-            }
-        })
-    }
-
-    /// Claims the map for a caller-driven session, runs `commit`, and posts
-    /// the bind command in one atomic step.
-    pub(crate) fn claim_and_bind_caller_session(
-        &self,
-        shared: Arc<SessionShared>,
-        queue: SessionQueue,
-        commit: impl FnOnce() -> LogicalExtent,
-    ) -> Result<u64, Error> {
-        let id = shared.id;
-        let awaited = Arc::clone(&shared.awaited_command);
-        self.shared().claim_and_post(shared, commit, move |map_id, sequence, extent| {
-            let reply = SessionReply::new(queue.clone(), |worker, bound, turn| match bound {
-                Ok((sequence, reader, events, published)) => {
-                    worker.bound_caller(sequence, reader, events, published, turn);
-                }
-                Err(error) => worker.bind_failed(error, turn),
-            });
-            move |core: &mut RuntimeCore, outbox: &mut Outbox| {
-                if !core.maps.contains_key(&map_id) {
-                    return reply.send(Err(missing_map()));
-                }
-                let link = SessionLink::Caller { id, queue, awaited };
-                apply_command(
-                    core,
-                    map_id,
-                    sequence,
-                    outbox,
-                    move |entry, _| {
-                        entry.session = Some(link);
-                        let resized = entry.map.resize(extent);
-                        (resized, entry.map.update_reader(), entry.map.renderer_events(), Arc::clone(&entry.published))
-                    },
-                    move |_, (resized, reader, events, published), _, _| {
-                        reply.send(resized.map(|()| (sequence, reader, events, published)));
-                    },
-                );
-            }
-        })
     }
 
     // MARK: - Feature state

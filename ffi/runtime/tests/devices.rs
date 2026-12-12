@@ -1533,15 +1533,19 @@ mod gl {
         }
     }
 
-    // A view keeps its frame's fence through a dispose of the session, which
-    // deletes it once the view ends.
     #[test]
-    fn a_view_keeps_its_frames_fence_through_a_dispose() {
+    fn a_view_keeps_its_frames_fence_through_runtime_shutdown() {
+        enum Shutdown {
+            Drop,
+            Release,
+            ReleaseInCallback,
+        }
+
         let Some(host) = Host::new(egl::OPENGL_ES_API) else {
             eprintln!("skipped: no EGL context of OpenGL ES 3 with pbuffers");
             return;
         };
-        for explicit_release in [true, false] {
+        for shutdown in [Shutdown::Drop, Shutdown::Release, Shutdown::ReleaseInCallback] {
             let textures = [host.texture(), host.texture()];
             let ring = BorrowedRing::gl(mln_gl::BorrowedTextures {
                 textures: textures.iter().map(|texture| texture.0.get()).collect(),
@@ -1567,17 +1571,35 @@ mod gl {
                 fence
             };
             let view = frame.view().unwrap();
-            let disposed = start(|r| session.dispose(r));
             drop(session);
-            // The session ends once its thread let go of what it could.
-            eventually(|| !frame.session_live());
-            assert!(is_fence(), "the dispose deleted the fence of a frame that a view holds");
-            disposed.wait().unwrap();
-            drop(map);
-            if explicit_release {
-                wait(|r| runtime.release(r));
+            match shutdown {
+                Shutdown::ReleaseInCallback => {
+                    // Hand the last map handle to its own driver's reply.
+                    let (send, last) = std::sync::mpsc::channel();
+                    let runtime = runtime.clone();
+                    wait(|released| {
+                        map.render_barrier(mln_runtime::Reply::callback(move |result| {
+                            result.unwrap();
+                            drop(last.recv().unwrap());
+                            runtime.release(released).unwrap();
+                        }))?;
+                        send.send(map).unwrap();
+                        Ok(())
+                    });
+                }
+                Shutdown::Drop | Shutdown::Release => {
+                    let disposed = start(|r| map.dispose(r));
+                    eventually(|| !frame.session_live());
+                    assert!(is_fence(), "the dispose deleted the fence of a frame that a view holds");
+                    disposed.wait().unwrap();
+                    drop(map);
+                    if matches!(shutdown, Shutdown::Release) {
+                        wait(|r| runtime.release(r));
+                    }
+                }
             }
             drop(runtime);
+            assert_eq!(ErrorKind::TargetLost, frame.view().unwrap_err().kind);
             assert!(is_fence(), "runtime shutdown deleted the fence of a frame that a view holds");
             drop(view);
             eventually(|| !is_fence());

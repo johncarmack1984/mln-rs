@@ -1,7 +1,7 @@
 //! A runtime: the thread that its maps and core-worker render sessions live on,
 //! backed by a passive [`mln_engine::Context`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::ThreadId;
@@ -29,7 +29,7 @@ use crate::event::{EventHandler, RuntimeEvent};
 use crate::log_target;
 use crate::map::{Applied, Map, MapEntry, MapId, MapOptions, MapShared, Published};
 use crate::offline::Offline;
-use crate::render::{CoreSession, SessionId, Worker};
+use crate::render::{Driver, DriverWork, SessionId, SessionShared};
 
 /// A runtime: a thread of its own that holds maps and core-worker render
 /// sessions, and the resource loading, cache and offline regions that they
@@ -139,6 +139,30 @@ impl RuntimeShared {
         self.queue.post_deferred(move |core| run(core, task, Some(ticket)))
     }
 
+    /// Install a runtime-owned driver before binding, once the host has
+    /// published the claim. If the runtime stopped, there will be no driver
+    /// to receive the binding or cancel pending work.
+    pub(crate) fn post_bind(
+        &self,
+        map: MapId,
+        session: Arc<SessionShared>,
+        task: impl FnOnce(&mut RuntimeCore, &mut Outbox) + Send + 'static,
+    ) -> PostEffect {
+        if session.driver == Driver::CallerThread {
+            return self.post_deferred(task);
+        }
+        let ticket = self.queued.count_task();
+        self.queue.post_deferred(move |core| {
+            drop(session.claim_gate.lock());
+            if let Some(runtime) = core.as_mut() {
+                runtime.drive(map, session);
+                run(core, task, Some(ticket));
+            } else {
+                session.runtime_stopped();
+            }
+        })
+    }
+
     /// Posts `task` to remove a closed map, decrements `live_maps`, and
     /// triggers shutdown if the runtime was already disposed and this was its
     /// last map. Runs `stopped` if the runtime already let go of its state.
@@ -192,10 +216,6 @@ impl RuntimeShared {
         if lifecycle.shut_down { PostEffect::drop_later(task) } else { self.post_deferred(task) }
     }
 
-    pub(crate) fn queue(&self) -> CoreQueue {
-        self.queue.clone()
-    }
-
     pub(crate) fn thread(&self) -> ThreadId {
         self.thread
     }
@@ -227,16 +247,11 @@ impl RuntimeShared {
         let queue = self.queue.clone();
         let pool = self.renderer_factory.pool().clone();
         self.queue.post(move |core| {
-            let mut viewed = HashMap::default();
+            let mut drivers = HashMap::default();
             if let CoreState::Live(mut runtime) = std::mem::replace(core, CoreState::Stopped) {
-                for (id, session) in runtime.core_sessions.drain() {
-                    if let CoreSession::Active(worker) = session
-                        && worker.has_viewed()
-                    {
-                        viewed.insert(id, worker);
-                    }
-                }
-                // Drop remaining sessions, maps, event handler, and `Context`
+                drivers = std::mem::take(&mut runtime.drivers);
+                drivers.retain(|_, driver| driver.shut_down());
+                // Drop maps, event handler, and `Context`
                 // (which shuts down the cache database and network file source).
                 drop(runtime);
             }
@@ -244,9 +259,9 @@ impl RuntimeShared {
                 pool.shut_down_and_wait();
                 queue.post(move |_| done.resolve(Ok(())));
             }
-            let draining = !viewed.is_empty();
+            let draining = !drivers.is_empty();
             if draining {
-                *core = CoreState::DrainingViews { viewed, queue };
+                *core = CoreState::DrainingViews { drivers, queue };
             } else {
                 queue.stop();
             }
@@ -295,17 +310,34 @@ fn released() -> Error {
 /// State owned by the runtime thread's [`CoreQueue`].
 pub(crate) enum CoreState {
     Live(Box<RuntimeCore>),
-    /// The runtime shut down while core-worker sessions still hold targets for
-    /// open [`FrameView`](crate::FrameView)s. Each target drops on this thread
-    /// once its last view closes, then the queue stops.
+    /// Only torn-down sessions holding targets for open
+    /// [`FrameView`](crate::FrameView)s remain. The queue stops once the
+    /// last view releases its target on this thread.
     DrainingViews {
-        viewed: HashMap<SessionId, Box<Worker>>,
+        drivers: HashMap<SessionId, DriverWork>,
         queue: CoreQueue,
     },
     Stopped,
 }
 
 impl CoreState {
+    fn service_driver(&mut self, id: SessionId, map: MapId) {
+        if let Self::DrainingViews { drivers, queue } = self {
+            if let Some(driver) = drivers.get(&id) {
+                let _ = driver.service();
+                if driver.is_finished() {
+                    drivers.remove(&id);
+                }
+            }
+            if drivers.is_empty() {
+                queue.stop();
+                *self = Self::Stopped;
+            }
+            return;
+        }
+        run(self, |core, _| core.ready.lock().sessions.push_back((id, map)), None);
+    }
+
     pub(crate) fn is_live(&self) -> bool {
         matches!(self, CoreState::Live(_))
     }
@@ -374,6 +406,7 @@ pub(crate) fn post_at(
 fn run(core: &mut CoreState, task: impl FnOnce(&mut RuntimeCore, &mut Outbox), ticket: Option<BurstTicket>) {
     let Some(state) = core.as_mut() else { return };
     let mut outbox = Outbox { deliveries: std::mem::take(&mut state.spare_deliveries) };
+    state.ready.lock().active = true;
     let ran = mln_engine::exec::panic::catch(|| {
         let in_burst = ticket.is_some();
         if let Some(ticket) = ticket {
@@ -382,6 +415,15 @@ fn run(core: &mut CoreState, task: impl FnOnce(&mut RuntimeCore, &mut Outbox), t
         task(state, &mut outbox);
         if in_burst {
             state.end_burst_task(&mut outbox);
+        }
+        // Only the drivers woken by this task run inline. Work that comes
+        // from their service or callbacks takes its own turn on the queue.
+        state.ready.lock().active = false;
+        loop {
+            let next = state.ready.lock().sessions.pop_front();
+            let Some((id, map)) = next else { break };
+            outbox.send();
+            state.service_driver(id, map, &mut outbox);
         }
     });
     match ran {
@@ -429,18 +471,31 @@ impl Outbox {
 
     /// Delivers what the outbox holds, and returns its emptied buffer.
     pub(crate) fn deliver(mut self) -> Vec<Box<dyn FnOnce()>> {
+        self.send();
+        self.deliveries
+    }
+
+    pub(crate) fn send(&mut self) {
         for delivery in self.deliveries.drain(..) {
             delivery();
         }
-        self.deliveries
     }
+}
+
+/// Driver wakes from inside a runtime task, drained before the task returns.
+/// Other threads and browser calls between tasks post to the core queue.
+#[derive(Default)]
+struct ReadyDrivers {
+    active: bool,
+    sessions: VecDeque<(SessionId, MapId)>,
 }
 
 /// The runtime's state, on its thread.
 pub(crate) struct RuntimeCore {
-    /// Core-worker render sessions running directly on this queue. Declared
+    /// Drivers serviced by the runtime thread. Declared
     /// first so they tear down before maps and the shared context.
-    pub(crate) core_sessions: HashMap<SessionId, CoreSession>,
+    drivers: HashMap<SessionId, DriverWork>,
+    ready: Arc<Mutex<ReadyDrivers>>,
     /// Declared before `context`, so the maps drop before the file sources they
     /// use.
     pub(crate) maps: BTreeMap<MapId, MapEntry>,
@@ -471,7 +526,8 @@ impl RuntimeCore {
         failure: Arc<OnceLock<Error>>,
     ) -> Self {
         RuntimeCore {
-            core_sessions: HashMap::default(),
+            drivers: HashMap::default(),
+            ready: Arc::default(),
             maps: BTreeMap::new(),
             event_handler: None,
             context,
@@ -481,6 +537,45 @@ impl RuntimeCore {
             burst_left: 0,
             holding: false,
             spare_deliveries: Vec::new(),
+        }
+    }
+
+    /// The runtime owns the driver until its graphics work ends, including
+    /// any target kept alive by an open frame view.
+    fn drive(&mut self, map: MapId, shared: Arc<SessionShared>) {
+        let id = shared.id;
+        let ready = Arc::clone(&self.ready);
+        let queue = self.queue.downgrade();
+        let thread = std::thread::current().id();
+        shared.set_driver_waker(move || {
+            if std::thread::current().id() == thread {
+                let mut ready = ready.lock();
+                if ready.active {
+                    ready.sessions.push_back((id, map));
+                    return;
+                }
+            }
+            if let Some(queue) = queue.upgrade() {
+                queue.post(move |core| core.service_driver(id, map));
+            }
+        });
+        self.drivers.insert(id, DriverWork::new(shared));
+    }
+
+    fn service_driver(&mut self, id: SessionId, map: MapId, outbox: &mut Outbox) {
+        let Some(driver) = self.drivers.remove(&id) else { return };
+        let _ = driver.service_with(|queue, worker| {
+            if let Some(entry) = self.maps.get(&map) {
+                if entry.collect_reports(|| queue.run_one(worker)) {
+                    crate::map::flush(self, map, outbox);
+                }
+            } else {
+                queue.run_one(worker);
+            }
+            outbox.send();
+        });
+        if !driver.is_finished() {
+            self.drivers.insert(id, driver);
         }
     }
 
@@ -514,9 +609,8 @@ impl RuntimeCore {
                 entry.map.release_updates();
             }
             crate::map::flush(self, id, outbox);
-            let queue = self.queue.clone();
             if let Some(entry) = self.maps.get_mut(&id) {
-                crate::map::report_held(entry, &queue);
+                crate::map::report_held(entry);
             }
         }
     }
@@ -1052,7 +1146,7 @@ mod tests {
             } else {
                 map.abandon_target().unwrap();
             }
-            let remaining = wait(|reply| runtime.apply(reply, |core| Ok(core.core_sessions.len())));
+            let remaining = wait(|reply| runtime.apply(reply, |core| Ok(core.drivers.len())));
             assert_eq!(remaining, 0, "core session entry was not removed after teardown (detach_first={detach_first})");
         }
 
