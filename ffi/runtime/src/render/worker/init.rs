@@ -2,7 +2,7 @@ use std::any::Any;
 use std::sync::Arc;
 
 use mln_engine::exec::event_queue::Waker;
-use mln_engine::target::{RendererFactory, TargetAttachment, TargetPlan, physical_size};
+use mln_engine::target::{RendererFactory, TargetPlan, TargetSession, physical_size};
 use mln_engine::{RendererEvent, RendererEvents};
 use mln_style::error::Error;
 
@@ -15,7 +15,7 @@ use crate::render::target::Device;
 use crate::render::target::SentSurface;
 use crate::runtime::{Outbox, RuntimeCore};
 
-/// What a session's thread needs to build its [`TargetAttachment`].
+/// What a session's thread needs to build its [`TargetSession`].
 pub(crate) struct Init {
     pub(crate) plan: TargetPlan<SentSurface>,
     pub(crate) scale_factor: f64,
@@ -27,16 +27,19 @@ pub(crate) struct Init {
 }
 
 impl Init {
-    /// Builds the thread-local [`TargetAttachment`] on the rendering thread.
-    pub(super) fn build(self, reporting: &RendererReporting) -> Result<TargetAttachment, Error> {
+    /// Builds the thread-local [`TargetSession`] on the rendering thread.
+    pub(super) fn build(self, reporting: &RendererReporting) -> Result<TargetSession, Error> {
         let Init { plan, scale_factor, factory, tile_cache_enabled, failure } = self;
         if let Some(failure) = failure {
             return Err(failure);
         }
-        let physical = physical_size(plan.size(), scale_factor)?;
-        let local = plan.try_map_surface(SentSurface::receive)?.build(physical, None)?;
+        let size = plan.size();
+        let borrowed_ring = plan.borrowed_ring().cloned();
+        let physical = physical_size(size, scale_factor)?;
+        let mut local = plan.try_map_surface(SentSurface::receive)?.build(physical, None)?;
         let (waker, event_queue) = reporting.waker_and_queue();
-        Ok(TargetAttachment::new(local, factory, scale_factor as f32, tile_cache_enabled, &waker, event_queue))
+        factory.install(&mut local, scale_factor as f32, tile_cache_enabled, &waker, event_queue);
+        Ok(TargetSession::new(local, factory, size, scale_factor, borrowed_ring))
     }
 }
 
@@ -161,14 +164,12 @@ pub(crate) fn build_caller(shared: &Arc<SessionShared>, slot: &mut Option<Worker
     let worker = Worker::new(Arc::clone(shared), *init, &mut outbox);
     *slot = Some(worker);
     drop(gate);
-    shared.wait_for_senders();
     outbox.deliver();
 }
 
 /// Builds a core-worker session's renderer directly into `core.core_sessions`
 /// on the runtime's thread, pushing any build-failure delivery onto
-/// `runtime_outbox` so it runs with the session's `in_call` flag and after
-/// senders release `sending`.
+/// `runtime_outbox` so it runs with the session's `in_call` flag.
 pub(crate) fn build_core(core: &mut RuntimeCore, shared: &Arc<SessionShared>, runtime_outbox: &mut Outbox) {
     let Some(Ok(init)) = shared.state.lock().init.take().map(<Box<dyn Any + Send>>::downcast::<Init>) else {
         return;
@@ -182,7 +183,6 @@ pub(crate) fn build_core(core: &mut RuntimeCore, shared: &Arc<SessionShared>, ru
     let shared = Arc::clone(shared);
     runtime_outbox.push(move || {
         let _call = shared.enter_call();
-        shared.wait_for_senders();
         session_outbox.deliver();
     });
 }

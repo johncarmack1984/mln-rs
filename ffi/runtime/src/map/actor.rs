@@ -3,15 +3,15 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use mln_builtins::CoalescedGeoJson;
 use mln_engine::RendererEvent;
-use mln_engine::camera::{CameraCommandId, TransitionEnd, ViewProjection};
+use mln_engine::camera::{CameraCommandId, LogicalExtent, TransitionEnd, ViewProjection};
 use mln_engine::exec::event_queue::Waker;
 use mln_engine::exec::queue::TimedTask;
 use mln_engine::map::MapEvent;
 use mln_style::StyleLoadError;
 use mln_style::error::{Error, ErrorKind};
 use mln_style::hash::HashMap;
-use mln_style::size::Size;
 use mln_style::time::Instant;
 
 use super::shared::{Published, PublishedState, missing_map};
@@ -20,7 +20,6 @@ use crate::completion::Resolver;
 use crate::event::{EventMask, EventSource, RuntimeEvent, RuntimeEventKind};
 use crate::render::{SessionId, SessionQueue, SessionShared, Worker, post_caller, run_core, run_core_in_task};
 use crate::runtime::{CoreQueue, Outbox, RuntimeCore, post, post_at};
-use crate::style::GeoJsonUpdates;
 
 pub(super) enum StyleLoad {
     Url(String),
@@ -38,7 +37,7 @@ pub(super) struct PendingStyle {
 /// The render target slot owned by [`MapShared`].
 pub(super) struct TargetSlot {
     pub(super) session: Arc<SessionShared>,
-    /// True from [`MapShared::claim_target`] until [`MapShared::release_target_claim`].
+    /// True from [`MapShared::claim_and_post`] until [`MapShared::release_target_claim`].
     pub(super) claimed: bool,
     /// Deferred map removal waiting for the target to finish tearing down.
     pub(super) removal: Option<Resolver<()>>,
@@ -51,7 +50,7 @@ pub(super) fn bind_core_on_queue(
     sequence: u64,
     id: SessionId,
     awaited: Arc<AtomicU64>,
-    size: Size,
+    extent: LogicalExtent,
     outbox: &mut Outbox,
 ) {
     if !core.maps.contains_key(&map_id) {
@@ -64,7 +63,7 @@ pub(super) fn bind_core_on_queue(
         map_id,
         sequence,
         outbox,
-        move |entry, _| entry.map.set_size(size),
+        move |entry, _| entry.map.resize(extent),
         |_, result, _, _| {
             resized = Some(result);
         },
@@ -154,7 +153,7 @@ pub(crate) struct MapEntry {
     /// The camera commands whose change hasn't ended.
     pub(super) camera_commands: HashMap<CameraCommandId, Resolver<TransitionEnd>>,
     /// The GeoJSON data that commands set and that is still being built.
-    pub(crate) geojson_updates: GeoJsonUpdates,
+    pub(crate) geojson_updates: CoalescedGeoJson<Resolver<Applied>>,
     /// The repaint posted for when the map changes next on its own
     /// ([`mln_engine::map::Map::repaint_at`]).
     pub(super) repaint: Option<(Instant, TimedTask)>,
@@ -234,12 +233,7 @@ pub(crate) fn create(
     resolver: Resolver<Applied>,
     outbox: &mut Outbox,
 ) {
-    let mut engine_options = options.map.clone();
-    engine_options.fallback_font_faces = options.fallback_font_faces.clone();
-    engine_options.system_fonts = options.system_fonts;
-    engine_options.local_ideographs = options.local_ideographs;
-    engine_options.tile_cache_enabled = options.tile_cache_enabled;
-    let mut map = match core.context.create_map(engine_options) {
+    let mut map = match core.context.create_map(options.map.clone()) {
         Ok(map) => map,
         Err(error) => return outbox.resolve(resolver, Err(error)),
     };
@@ -263,7 +257,7 @@ pub(crate) fn create(
             session: None,
             flush_pending,
             camera_commands: HashMap::default(),
-            geojson_updates: GeoJsonUpdates::default(),
+            geojson_updates: CoalescedGeoJson::default(),
             repaint: None,
         },
     );

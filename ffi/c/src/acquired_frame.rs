@@ -35,9 +35,8 @@ struct FrameObject {
     frame: Mutex<Held>,
     /// The views that keep the frame in place.
     views: AtomicU32,
-    /// The scale factor that the session's map was created with, which the
-    /// frame's view reports exactly.
-    initial_scale_factor: f64,
+    /// Fallback scale factor from the map when a frame result carries no view.
+    fallback_scale_factor: f64,
     /// The planes of an exported dmabuf, which `mln_dma_buf_frame.planes`
     /// points into while the frame lives.
     dma_buf_planes: Vec<mln_dma_buf_plane>,
@@ -147,10 +146,11 @@ pub(crate) unsafe extern "C" fn mln_map_acquire_frame(
             ),
             _ => (0, 0),
         };
+        let fallback_scale_factor = map.map.snapshot().map_or(1.0, |snap| snap.view.extent.scale_factor);
         let frame = FrameObject {
             frame: Mutex::new(Held { frame: Some(frame), discarded: None }),
             views: AtomicU32::new(0),
-            initial_scale_factor: map.scale_factor,
+            fallback_scale_factor,
             dma_buf_planes,
             #[cfg(all(target_family = "wasm", feature = "gl"))]
             web_gl_textures,
@@ -175,9 +175,7 @@ pub(crate) unsafe extern "C" fn mln_acquired_frame_get_result(
     export!(out_diagnostic, non_null(out_result), {
         // SAFETY: the caller's contract.
         unsafe { abi::check_out_size(out_result) }?;
-        let result = with_frame(frame, |object, acquired| {
-            Ok(render_session::frame_result(acquired.result(), object.initial_scale_factor))
-        })?;
+        let result = with_frame(frame, |_, acquired| Ok(render_session::frame_result(acquired.result())))?;
         // SAFETY: the caller's contract.
         unsafe { abi::write_sized(out_result, &result) }
     })
@@ -204,9 +202,8 @@ pub(crate) unsafe extern "C" fn mln_acquired_frame_get_info(
         unsafe { abi::check_out_size(out_info) }?;
         let info = with_frame(frame, |object, acquired| {
             let texture = frame_texture(acquired)?;
-            let scale_factor = acquired.result().view.as_ref().map_or(object.initial_scale_factor, |view| {
-                map::exact_scale_factor(object.initial_scale_factor, view.extent.scale_factor)
-            });
+            let scale_factor =
+                acquired.result().view.as_ref().map_or(object.fallback_scale_factor, |view| view.extent.scale_factor);
             Ok(mln_acquired_frame_info {
                 size: size_of::<mln_acquired_frame_info>() as u32,
                 width: texture.size.width,

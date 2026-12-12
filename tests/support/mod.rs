@@ -268,7 +268,7 @@ impl StillMap {
     pub(crate) fn on(context: Context, options: StillOptions) -> StillMap {
         let mut map_options = options.map;
         map_options.size = options.size;
-        map_options.pixel_ratio = options.pixel_ratio;
+        map_options.scale_factor = f64::from(options.pixel_ratio);
         map_options.map_mode = options.mode;
         let mut map = context.create_map(map_options).expect("a map");
         let woken = Arc::new((Mutex::new(false), Condvar::new()));

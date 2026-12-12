@@ -22,14 +22,19 @@ fn the_runtime_repaints_a_map_whose_symbols_wait_for_a_placement() {
     let marker = PremultipliedImage::from_vec(Size::new(16, 16), vec![255; 16 * 16 * 4]);
     let marker =
         mln_style::image::StyleImage::new("marker".to_owned(), marker, 1.0, false, vec![], vec![], None, None, None);
-    wait(display.map.set_style_image(marker.unwrap()));
+    wait(|r| display.map.set_style_image(marker.unwrap(), r));
     display.settle();
     let move_to = |longitude| {
         let center = LatLng::new(0.0, longitude).unwrap();
-        wait(display.map.update_camera(CameraUpdate {
-            camera: CameraOptions { center: Some(center), ..Default::default() },
-            ..CameraUpdate::default()
-        }));
+        wait(|r| {
+            display.map.update_camera(
+                CameraUpdate {
+                    camera: CameraOptions { center: Some(center), ..Default::default() },
+                    ..CameraUpdate::default()
+                },
+                r,
+            )
+        });
     };
 
     // The first move's frame places the symbols at the held time, or waits

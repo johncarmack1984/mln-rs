@@ -70,11 +70,9 @@ pub(crate) unsafe fn fail_in_order(map: mln_map, completion: *const mln_completi
     let object = map::resolve(map)?;
     // SAFETY: the caller's contract.
     let pending = unsafe { PendingCompletion::optional(completion) }?;
-    let sent = object.map.with_core(|_| ())?;
     let handle = object.map.clone();
-    completion::forward(sent, pending.map(PendingCompletion::accept), move |_| {
-        (Err::<(), _>(error), map::snapshot_generations(&handle))
-    });
+    let reply = completion::reply(pending, move |_| (Err::<(), _>(error), map::snapshot_generations(&handle)));
+    object.map.with_core(|_| (), reply)?;
     Ok(())
 }
 
@@ -88,11 +86,11 @@ unsafe fn command_with<T>(
     map: mln_map,
     completion: *const mln_completion,
     checked: Result<T, Error>,
-    send: impl FnOnce(&::mln_runtime::Map, T) -> Result<::mln_runtime::Completion<Applied>, mln_style::error::Error>,
+    send: impl FnOnce(&::mln_runtime::Map, T, ::mln_runtime::Reply<Applied>) -> Result<(), mln_style::error::Error>,
 ) -> Result<(), Error> {
     match checked {
         // SAFETY: the caller's contract.
-        Ok(value) => unsafe { command(map, completion, |map| send(map, value)) },
+        Ok(value) => unsafe { command(map, completion, |map, reply| send(map, value, reply)) },
         // SAFETY: the caller's contract.
         Err(error) => unsafe { fail_in_order(map, completion, error) },
     }
@@ -531,7 +529,7 @@ pub(crate) unsafe extern "C" fn mln_map_set_global_state_property(
         let (name, value) =
             unsafe { (buffer::text(property_name, "property_name")?.to_owned(), required_text(value, "value")?) };
         // SAFETY: the caller's contract.
-        unsafe { command(map, completion, |map| map.set_global_state_property(name, value)) }
+        unsafe { command(map, completion, |map, reply| map.set_global_state_property(name, value, reply)) }
     })
 }
 
@@ -572,7 +570,7 @@ pub(crate) unsafe extern "C" fn mln_map_add_style_source_json(
         let (id, json) =
             unsafe { (required_text(source_id, "source_id")?, required_text(source_json, "source_json")?) };
         // SAFETY: the caller's contract.
-        unsafe { command(map, completion, |map| map.add_style_source_json(id, json)) }
+        unsafe { command(map, completion, |map, reply| map.add_style_source_json(id, json, reply)) }
     })
 }
 
@@ -592,7 +590,7 @@ pub(crate) unsafe extern "C" fn mln_map_remove_style_source(
         // SAFETY: the caller's contract.
         let id = unsafe { required_text(source_id, "source_id") }?;
         // SAFETY: the caller's contract.
-        unsafe { command(map, completion, |map| map.remove_style_source(id)) }
+        unsafe { command(map, completion, |map, reply| map.remove_style_source(id, reply)) }
     })
 }
 
@@ -612,7 +610,14 @@ pub(crate) unsafe extern "C" fn mln_map_get_style_source_json(
         // SAFETY: the caller's contract.
         let id = unsafe { required_text(source_id, "source_id") }?;
         // SAFETY: the caller's contract.
-        unsafe { query(map, completion, |map| map.style_source_json(id), |text| optional_text_value(text.as_deref())) }
+        unsafe {
+            query(
+                map,
+                completion,
+                |map, reply| map.style_source_json(id, reply),
+                |text| optional_text_value(text.as_deref()),
+            )
+        }
     })
 }
 
@@ -650,7 +655,7 @@ pub(crate) unsafe extern "C" fn mln_map_set_style_source_options(
         // SAFETY: the caller's contract, for each input.
         let (id, options) = unsafe { (required_text(source_id, "source_id")?, source_options(options)?) };
         // SAFETY: the caller's contract.
-        unsafe { command(map, completion, |map| map.set_style_source_options(id, options)) }
+        unsafe { command(map, completion, |map, reply| map.set_style_source_options(id, options, reply)) }
     })
 }
 
@@ -674,7 +679,9 @@ pub(crate) unsafe extern "C" fn mln_map_set_geo_json_source_data(
         let (id, data) = unsafe { (required_text(source_id, "source_id")?, map::json_document(data, "data")?) };
         match data {
             // SAFETY: the caller's contract.
-            JsonDocument::Url(url) => unsafe { command(map, completion, |map| map.set_geojson_source_url(id, url)) },
+            JsonDocument::Url(url) => unsafe {
+                command(map, completion, |map, reply| map.set_geojson_source_url(id, url, reply))
+            },
             JsonDocument::Text(text) => {
                 // SAFETY: the caller's contract.
                 let bytes = unsafe { buffer::bytes(text, "data") }?;
@@ -683,7 +690,11 @@ pub(crate) unsafe extern "C" fn mln_map_set_geo_json_source_data(
                     .map(str::to_owned)
                     .map_err(|error| Error::invalid_argument(format!("GeoJSON data is not valid JSON: {error}")));
                 // SAFETY: the caller's contract.
-                unsafe { command_with(map, completion, checked, |map, json| map.set_geojson_source_data(id, json)) }
+                unsafe {
+                    command_with(map, completion, checked, |map, json, reply| {
+                        map.set_geojson_source_data(id, json, reply)
+                    })
+                }
             }
         }
     })
@@ -709,7 +720,7 @@ pub(crate) unsafe extern "C" fn mln_map_set_style_image(
         // SAFETY: the caller's contract, for each input.
         let image = unsafe { style_image(required_text(image_id, "image_id")?, image, options) }?;
         // SAFETY: the caller's contract.
-        unsafe { command(map, completion, |map| map.set_style_image(image)) }
+        unsafe { command(map, completion, |map, reply| map.set_style_image(image, reply)) }
     })
 }
 
@@ -729,7 +740,7 @@ pub(crate) unsafe extern "C" fn mln_map_remove_style_image(
         // SAFETY: the caller's contract.
         let id = unsafe { required_text(image_id, "image_id") }?;
         // SAFETY: the caller's contract.
-        unsafe { command(map, completion, |map| map.remove_style_image(id)) }
+        unsafe { command(map, completion, |map, reply| map.remove_style_image(id, reply)) }
     })
 }
 
@@ -749,7 +760,14 @@ pub(crate) unsafe extern "C" fn mln_map_get_style_image(
         // SAFETY: the caller's contract.
         let id = unsafe { required_text(image_id, "image_id") }?;
         // SAFETY: the caller's contract.
-        unsafe { query(map, completion, |map| map.style_image(id), |image| LentImages(image.map(LentImage::new))) }
+        unsafe {
+            query(
+                map,
+                completion,
+                |map, reply| map.style_image(id, reply),
+                |image| LentImages(image.map(LentImage::new)),
+            )
+        }
     })
 }
 
@@ -773,7 +791,7 @@ pub(crate) unsafe extern "C" fn mln_map_update_image_source(
         let (id, (coordinates, content)) =
             unsafe { (required_text(source_id, "source_id")?, image_source_options(options)?) };
         // SAFETY: the caller's contract.
-        unsafe { command(map, completion, |map| map.update_image_source(id, coordinates, content)) }
+        unsafe { command(map, completion, |map, reply| map.update_image_source(id, coordinates, content, reply)) }
     })
 }
 
@@ -797,7 +815,7 @@ pub(crate) unsafe extern "C" fn mln_map_add_style_layer_json(
         let (json, before) =
             unsafe { (required_text(layer_json, "layer_json")?, optional_text(before_layer_id, "before_layer_id")?) };
         // SAFETY: the caller's contract.
-        unsafe { command(map, completion, |map| map.add_style_layer_json(json, before)) }
+        unsafe { command(map, completion, |map, reply| map.add_style_layer_json(json, before, reply)) }
     })
 }
 
@@ -817,7 +835,7 @@ pub(crate) unsafe extern "C" fn mln_map_remove_style_layer(
         // SAFETY: the caller's contract.
         let id = unsafe { required_text(layer_id, "layer_id") }?;
         // SAFETY: the caller's contract.
-        unsafe { command(map, completion, |map| map.remove_style_layer(id)) }
+        unsafe { command(map, completion, |map, reply| map.remove_style_layer(id, reply)) }
     })
 }
 
@@ -860,7 +878,7 @@ pub(crate) unsafe extern "C" fn mln_map_move_style_layer(
         let (id, before) =
             unsafe { (required_text(layer_id, "layer_id")?, optional_text(before_layer_id, "before_layer_id")?) };
         // SAFETY: the caller's contract.
-        unsafe { command(map, completion, |map| map.move_style_layer(id, before)) }
+        unsafe { command(map, completion, |map, reply| map.move_style_layer(id, before, reply)) }
     })
 }
 
@@ -880,7 +898,14 @@ pub(crate) unsafe extern "C" fn mln_map_get_style_layer_json(
         // SAFETY: the caller's contract.
         let id = unsafe { required_text(layer_id, "layer_id") }?;
         // SAFETY: the caller's contract.
-        unsafe { query(map, completion, |map| map.style_layer_json(id), |text| optional_text_value(text.as_deref())) }
+        unsafe {
+            query(
+                map,
+                completion,
+                |map, reply| map.style_layer_json(id, reply),
+                |text| optional_text_value(text.as_deref()),
+            )
+        }
     })
 }
 
@@ -908,7 +933,7 @@ pub(crate) unsafe extern "C" fn mln_map_set_style_layer_property(
             )
         };
         // SAFETY: the caller's contract.
-        unsafe { command(map, completion, |map| map.set_style_layer_property(id, name, value)) }
+        unsafe { command(map, completion, |map, reply| map.set_style_layer_property(id, name, value, reply)) }
     })
 }
 
@@ -934,7 +959,7 @@ pub(crate) unsafe extern "C" fn mln_map_get_style_layer_property(
             query(
                 map,
                 completion,
-                |map| map.style_layer_property(id, name),
+                |map, reply| map.style_layer_property(id, name, reply),
                 |text| optional_text_value(text.as_deref()),
             )
         }
@@ -960,7 +985,7 @@ pub(crate) unsafe extern "C" fn mln_map_set_style_root_property(
         // SAFETY: the caller's contract, for each view.
         let (name, value) = unsafe { (required_text(property_name, "property_name")?, required_text(value, "value")?) };
         // SAFETY: the caller's contract.
-        unsafe { command(map, completion, |map| map.set_style_root_property(name, value)) }
+        unsafe { command(map, completion, |map, reply| map.set_style_root_property(name, value, reply)) }
     })
 }
 
@@ -981,7 +1006,12 @@ pub(crate) unsafe extern "C" fn mln_map_get_style_root_property(
         let name = unsafe { required_text(property_name, "property_name") }?;
         // SAFETY: the caller's contract.
         unsafe {
-            query(map, completion, |map| map.style_root_property(name), |text| optional_text_value(text.as_deref()))
+            query(
+                map,
+                completion,
+                |map, reply| map.style_root_property(name, reply),
+                |text| optional_text_value(text.as_deref()),
+            )
         }
     })
 }

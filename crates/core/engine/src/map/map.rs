@@ -106,7 +106,7 @@ pub struct Map {
     transform: Transform,
 
     mode: MapMode,
-    pixel_ratio: f32,
+    scale_factor: f64,
     cross_source_collisions: bool,
     fade_duration: Option<Duration>,
     /// Whether the map went idle once: until it does, nothing fades.
@@ -195,10 +195,10 @@ impl Drop for Map {
         self.close_camera();
         self.resolve_gesture_ends();
         if let Some(attached) = self.attached.take() {
-            if attached.attachment.local().lost().is_some() {
-                attached.attachment.abandon(false);
+            if attached.session.device_lost().is_some() {
+                attached.session.abandon(false);
             } else {
-                drop(attached.attachment.tear_down());
+                drop(attached.session.tear_down());
             }
         }
     }
@@ -207,13 +207,10 @@ impl Drop for Map {
 impl Map {
     pub(crate) fn with_context(context: Context, options: &MapOptions) -> Result<Map, Error> {
         let size = options.size;
-        let pixel_ratio = options.pixel_ratio;
         if size.is_empty() {
             return Err(Error::invalid_argument("the map's size must not be empty"));
         }
-        if !pixel_ratio.is_finite() || pixel_ratio <= 0.0 {
-            return Err(Error::invalid_argument("the map's pixel ratio must be finite and positive"));
-        }
+        crate::map::validate_scale_factor(options.scale_factor)?;
         #[cfg(feature = "system-fonts")]
         if options.system_fonts {
             crate::text::system_fonts::prefetch();
@@ -279,7 +276,8 @@ impl Map {
     ) -> Result<Map, Error> {
         let events = EventQueue::new();
         let renderer_events = RendererEvents::new();
-        let pixel_ratio = map_options.pixel_ratio;
+        let scale_factor = map_options.scale_factor;
+        let pixel_ratio = crate::map::validate_scale_factor(scale_factor)?;
         let style = Arc::new(Style::new(Arc::clone(registry.style())));
         let loader = StyleLoader::new(Some(Arc::clone(&file_source)), pool, pixel_ratio);
         let mut transform = Transform::new(map_options.constrain_mode);
@@ -291,7 +289,7 @@ impl Map {
             updates: UpdateSlot::new(),
             transform,
             mode: map_options.map_mode,
-            pixel_ratio,
+            scale_factor,
             cross_source_collisions: map_options.cross_source_collisions,
             fade_duration: map_options.fade_duration,
             idled: false,
@@ -475,7 +473,7 @@ impl Map {
             }
         }
         let latest = self.update_generation();
-        self.attached.as_ref().map_or(latest > 0, |attached| attached.has_unrendered_change(latest))
+        self.attached.as_ref().map_or(latest > 0, |attached| attached.session.has_unrendered_change(latest))
     }
 
     /// Receives any finished tile/glyph replies into the attached renderer,
@@ -869,7 +867,7 @@ impl Map {
         let params = UpdateParameters {
             style_loaded: self.style_loaded(),
             mode: self.mode,
-            pixel_ratio: self.pixel_ratio,
+            pixel_ratio: self.pixel_ratio(),
             time_point,
             view: self.transform.state().view().clone(),
             min_zoom: self.transform.state().min_zoom(),
@@ -1012,16 +1010,16 @@ impl Map {
         self.mode
     }
 
-    /// The map's pixel ratio.
+    /// The map's pixel ratio (single-precision view for renderer and sprite boundaries).
     #[must_use]
     pub(crate) fn pixel_ratio(&self) -> f32 {
-        self.pixel_ratio
+        self.scale_factor as f32
     }
 
     /// The map's scale factor (device pixels per logical pixel).
     #[must_use]
     pub fn scale_factor(&self) -> f64 {
-        f64::from(self.pixel_ratio)
+        self.scale_factor
     }
 
     /// Whether a camera transition is currently running.
@@ -1882,7 +1880,7 @@ impl Map {
         Ok(())
     }
 
-    /// Sets the map's pixel ratio: device pixels per logical pixel. The
+    /// Sets the map's scale factor: device pixels per logical pixel. The
     /// renderer draws the next frame at the new ratio and lays the loaded
     /// tiles out again without loading them, and the style loads its sprites
     /// again where the ratio picks their other resolution. When a render
@@ -1890,20 +1888,18 @@ impl Map {
     /// in lockstep.
     ///
     /// Fails with [`ErrorKind::InvalidArgument`](mln_style::error::ErrorKind) for a
-    /// ratio that isn't finite and positive.
-    pub fn set_pixel_ratio(&mut self, pixel_ratio: f32) -> Result<(), Error> {
+    /// scale factor that isn't finite and positive.
+    pub fn set_scale_factor(&mut self, scale_factor: f64) -> Result<(), Error> {
         let size = self.snapshot().view.extent.size;
-        self.resize(LogicalExtent::new(size, f64::from(pixel_ratio)))
+        self.resize(LogicalExtent::new(size, scale_factor))
     }
 
-    pub(super) fn set_pixel_ratio_logical(&mut self, pixel_ratio: f32) -> Result<(), Error> {
-        if !pixel_ratio.is_finite() || pixel_ratio <= 0.0 {
-            return Err(Error::invalid_argument(format!("pixel ratio {pixel_ratio} isn't finite and positive")));
-        }
-        if pixel_ratio == self.pixel_ratio {
+    pub(super) fn set_scale_factor_logical(&mut self, scale_factor: f64) -> Result<(), Error> {
+        let pixel_ratio = crate::map::validate_scale_factor(scale_factor)?;
+        if scale_factor == self.scale_factor {
             return Ok(());
         }
-        self.pixel_ratio = pixel_ratio;
+        self.scale_factor = scale_factor;
         let events = self.loader.set_pixel_ratio(pixel_ratio);
         self.handle_load_events(events);
         self.on_update();
@@ -2128,7 +2124,7 @@ impl Map {
                 position: free_camera.position.unwrap_or_default(),
                 orientation: free_camera.orientation.unwrap_or_default(),
             },
-            view: state.view().map_view(f64::from(self.pixel_ratio)),
+            view: state.view().map_view(self.scale_factor),
             globe_rendering: state.view().is_globe(),
             north_direction: state.view().north_direction(),
             host_transition: self.style.host_transition_settings(),
@@ -2158,9 +2154,132 @@ impl Map {
         }
         tracing::info!(target: log_target::GENERAL, "{rule}");
         if let Some(attached) = self.attached.as_ref() {
-            attached.attachment.dump_debug_logs();
+            attached.session.dump_debug_logs();
         }
     }
+}
+
+/// The settings that [`Map::apply_settings`] changes atomically. Each `None`,
+/// and each member of the options that is `None`, keeps the map's current
+/// setting.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MapSettings {
+    pub viewport: ViewportOptions,
+    pub tiles: TileOptions,
+    pub bounds: BoundOptions,
+    /// The curve that eases the style's property transitions.
+    pub transition_easing: Option<mln_style::expression::CubicBezierInterpolator>,
+    /// Whether symbols fade in and out as their placements change.
+    pub placement_transitions: Option<bool>,
+}
+
+/// Summary of one layer in a map's style, returned by [`Map::layer_infos`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayerInfo {
+    pub id: String,
+    /// The layer's [type](https://maplibre.org/maplibre-style-spec/layers/#type),
+    /// such as `"fill"`.
+    pub layer_type: &'static str,
+    /// The source's ID, for a layer that takes one.
+    pub source_id: Option<String>,
+    /// The layer of a vector source that the layer draws.
+    pub source_layer: Option<String>,
+    pub min_zoom: Option<f64>,
+    pub max_zoom: Option<f64>,
+    pub visible: bool,
+}
+
+impl Map {
+    /// Applies every setting populated in `settings` atomically. When bounds or
+    /// settings affecting the lowest zoom (`viewport.north_orientation`) are
+    /// set, validates them against the resulting viewport before mutating
+    /// anything.
+    pub fn apply_settings(&mut self, settings: &MapSettings) -> Result<(), Error> {
+        let sets_viewport = settings.viewport != ViewportOptions::default();
+        let sets_bounds = settings.bounds != BoundOptions::default();
+        let sets_lowest_zoom = settings.viewport.north_orientation.is_some();
+        if sets_bounds || sets_lowest_zoom {
+            self.check_bounds_with_viewport(&settings.viewport, &settings.bounds)?;
+        }
+        if sets_viewport {
+            self.set_viewport_options(&settings.viewport);
+        }
+        if sets_bounds {
+            self.set_bounds(&settings.bounds)?;
+        }
+        if settings.tiles != TileOptions::default() {
+            self.set_tile_options(&settings.tiles);
+        }
+        if settings.transition_easing.is_some() || settings.placement_transitions.is_some() {
+            let current = self.style().host_transition_settings();
+            self.set_host_transition_settings(HostTransitionSettings {
+                easing: settings.transition_easing.or(current.easing),
+                placement_transitions: settings.placement_transitions.unwrap_or(current.placement_transitions),
+            });
+        }
+        Ok(())
+    }
+
+    /// Applies a gesture `delta` after filtering continuous axes through
+    /// `detents` (`[zoom, bearing, pitch]`) against the map's live camera pose.
+    pub fn apply_gesture_delta(
+        &mut self,
+        delta: &CameraDelta,
+        detents: [Option<crate::gestures::Detent>; 3],
+    ) -> Result<CameraCommandId, Error> {
+        let camera = CameraOptions::from(self.camera());
+        let filtered = crate::gestures::apply_detents(&camera, delta, detents);
+        self.apply_camera_delta(&filtered).map_err(|error| Error::invalid_argument(error.to_string()))
+    }
+
+    /// The style's layers, from bottom to top.
+    #[must_use]
+    pub fn layer_infos(&self) -> Vec<LayerInfo> {
+        self.style
+            .layers()
+            .map(|layer| LayerInfo {
+                id: layer.id().to_owned(),
+                layer_type: layer.info().name,
+                source_id: Some(layer.source_id()).filter(|id| !id.is_empty()).map(str::to_owned),
+                source_layer: Some(layer.source_layer()).filter(|id| !id.is_empty()).map(str::to_owned),
+                min_zoom: Some(layer.min_zoom()).filter(|zoom| zoom.is_finite()),
+                max_zoom: Some(layer.max_zoom()).filter(|zoom| zoom.is_finite()),
+                visible: layer.visibility() != mln_style::types::VisibilityType::None,
+            })
+            .collect()
+    }
+
+    /// Moves a layer below `before_layer_id`, or above every layer when `None`.
+    pub fn move_style_layer(&mut self, layer_id: &str, before_layer_id: Option<&str>) -> Result<(), Error> {
+        self.edit_loaded_style(|style| style.move_layer(layer_id, before_layer_id))
+    }
+
+    /// Serializes source `source_id` as a style JSON object (including any
+    /// attribution reported by its source type, such as loaded TileJSON), or
+    /// `None` when the style has no such source.
+    #[must_use]
+    pub fn source_json(&self, source_id: &str) -> Option<String> {
+        self.source(source_id).map(|source| serialize_source_json(&self.registry, source).to_string())
+    }
+
+    /// Serializes all style sources as a JSON object keyed by source ID in
+    /// style order.
+    #[must_use]
+    pub fn sources_json(&self) -> String {
+        let sources =
+            self.sources().map(|source| (source.id().to_owned(), serialize_source_json(&self.registry, source)));
+        serde_json::Value::Object(sources.collect()).to_string()
+    }
+}
+
+fn serialize_source_json(registry: &Registry, source: &Source) -> serde_json::Value {
+    let mut json = source.serialize();
+    if let (Some(attribution), serde_json::Value::Object(members)) =
+        (registry.source_attribution(source).filter(|attribution| !attribution.is_empty()), &mut json)
+    {
+        members.insert("attribution".to_owned(), attribution.into());
+    }
+    json
 }
 
 /// The ids of the sources that are in both `before` and `after`, as the same

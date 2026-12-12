@@ -18,7 +18,7 @@ const LIBERTY: &str = "https://tiles.openfreemap.org/styles/liberty";
 
 fn map() -> (Context, Map) {
     let context = Context::with_registry(&ContextOptions::default(), mln_example_common::registry()).unwrap();
-    let options = MapOptions { size: Size::new(256, 256), pixel_ratio: 1.0, ..Default::default() };
+    let options = MapOptions { size: Size::new(256, 256), scale_factor: 1.0, ..Default::default() };
     let map = context.create_map(options).unwrap();
     (context, map)
 }

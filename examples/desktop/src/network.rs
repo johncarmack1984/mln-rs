@@ -188,10 +188,15 @@ impl Throttle {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::sync::LazyLock;
+    use std::time::{Duration, Instant};
 
     use super::{Link, Network};
-    use crate::pacing::tests::start;
+
+    fn start() -> Instant {
+        static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+        *START
+    }
 
     #[test]
     fn an_answer_takes_a_round_trip_and_its_bytes() {

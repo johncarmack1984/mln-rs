@@ -22,13 +22,13 @@ pub(crate) use self::attach::attach;
 pub(crate) use self::shared::{
     Abandoner, CoreFinishGuard, CoreWorkGuard, RedrawAction, SessionId, SessionShared, WorkId, with_unlocked_wakes,
 };
-use self::shared::{Pacing, check_usable, released};
+use self::shared::{Pacing, SessionState, check_usable, released};
 use super::driver::DriverWork;
 use super::target::{
     BorrowedRing, Driver, ExportKind, ExportedRing, GpuSync, SentSurface, Surface, SyncKind, SyncKinds,
 };
 use super::worker::{self, SessionSink, Turn, Worker};
-use crate::completion::Completion;
+use crate::completion::Reply;
 use crate::frame_pacer::FramePacer;
 use crate::map::{Applied, Map};
 
@@ -111,77 +111,70 @@ impl Map {
         self.shared().target().map(|target| target.id.0)
     }
 
-    /// Sends a target command with `send`, such as
-    /// [`render_barrier`](Self::render_barrier), and calls `callback` once
-    /// with its result where the target delivers it: on the target's thread,
-    /// inside its driver call, even when the command runs before `send`
-    /// returns.
-    pub fn send_target_then<T: Send + 'static>(
-        &self,
-        send: impl FnOnce(&Map) -> Result<Completion<T>, Error>,
-        callback: impl FnOnce(Result<T, Error>) + Send + 'static,
-    ) -> Result<(), Error> {
-        let target = self.require_target()?;
-        with_unlocked_wakes(|| {
-            let ready = {
-                let _sending = target.hold_sending();
-                send(self)?.on_complete_unless_ready(callback)
-            };
-            if let Some((callback, result)) = ready {
-                callback(result);
-            }
-            Ok(())
-        })
-    }
-
     /// Sends `task` to the target's worker, after the work sent before,
-    /// resizes included, and completes with its result.
+    /// resizes included, and delivers its result to `reply`.
     pub(crate) fn target_operation<T: Send + 'static>(
         &self,
+        reply: Reply<T>,
         task: impl FnOnce(&mut Worker, &mut Turn<'_>) -> Result<T, Error> + Send + 'static,
-    ) -> Result<Completion<T>, Error> {
+    ) -> Result<(), Error> {
+        self.prepare_target_operation(reply, |_, _| Ok(task))
+    }
+
+    fn prepare_target_operation<T: Send + 'static, F>(
+        &self,
+        reply: Reply<T>,
+        prepare: impl FnOnce(&Arc<SessionShared>, &mut SessionState) -> Result<F, Error>,
+    ) -> Result<(), Error>
+    where
+        F: FnOnce(&mut Worker, &mut Turn<'_>) -> Result<T, Error> + Send + 'static,
+    {
         let shared = self.require_target()?;
         with_unlocked_wakes(|| {
             let mut state = shared.state.lock();
             check_usable(&state)?;
-            let (completion, resolver) = shared.completion();
-            let work = state.register(resolver);
+            let task = prepare(&shared, &mut state)?;
+            let work = state.register(reply.into_resolver());
+            let run = move |worker: &mut Worker, turn: &mut Turn<'_>| {
+                let Some(resolver) = worker.take_work(work) else { return };
+                let result = task(worker, turn);
+                turn.resolve(resolver, result);
+            };
             match &shared.sink {
                 SessionSink::Core { queue, id } => {
                     let id = *id;
                     let mut guard = CoreWorkGuard::new(&shared, work);
-                    queue.post(move |core| {
-                        worker::run_core(core, id, move |worker, turn| {
-                            worker.after_earlier_work(
-                                0,
-                                move |worker, turn| {
-                                    guard.disarm();
-                                    let Some(resolver) = worker.take_work(work) else { return };
-                                    let result = task(worker, turn);
-                                    turn.resolve(resolver, result);
-                                },
-                                turn,
-                            );
-                        });
-                    });
+                    let rejected = queue
+                        .try_post(move |core| {
+                            worker::run_core(core, id, move |worker, turn| {
+                                worker.after_earlier_work(
+                                    0,
+                                    move |worker, turn| {
+                                        guard.disarm();
+                                        run(worker, turn);
+                                    },
+                                    turn,
+                                );
+                            });
+                        })
+                        .err();
+                    drop(state);
+                    drop(rejected);
                 }
                 SessionSink::Caller(queue) => {
                     let resizes = state.resizes_sent;
-                    worker::post_caller(queue, move |worker, turn| {
-                        worker.after_earlier_work(
-                            resizes,
-                            move |worker, turn| {
-                                let Some(resolver) = worker.take_work(work) else { return };
-                                let result = task(worker, turn);
-                                turn.resolve(resolver, result);
-                            },
-                            turn,
-                        );
-                    });
+                    let rejected = queue
+                        .try_post(move |worker| {
+                            worker::run_caller(worker, move |worker, turn| {
+                                worker.after_earlier_work(resizes, run, turn);
+                            });
+                        })
+                        .err();
+                    drop(state);
+                    drop(rejected);
                 }
             }
-            drop(state);
-            Ok(completion)
+            Ok(())
         })
     }
 
@@ -252,10 +245,10 @@ impl Map {
     }
 
     /// Gives a borrowed ring new textures of `size` logical pixels.
-    pub fn set_ring(&self, size: Size, ring: BorrowedRing) -> Result<Completion<(Applied, GpuSync)>, Error> {
+    pub fn set_ring(&self, size: Size, ring: BorrowedRing, reply: Reply<(Applied, GpuSync)>) -> Result<(), Error> {
         let shared = self.require_target()?;
         {
-            let mut state = shared.state.lock();
+            let state = shared.state.lock();
             check_usable(&state)?;
             if shared.capabilities.readback {
                 return Err(Error::unsupported("an offscreen session keeps its target"));
@@ -266,21 +259,22 @@ impl Map {
             if shared.capabilities.export_kind.is_some() {
                 return Err(Error::unsupported("an exported ring takes an exported ring, not the host's textures"));
             }
-            if state.acquired_frames != 0 {
-                return Err(Error::invalid_state("cannot replace the render target while a texture frame is acquired"));
-            }
             if ring.depth() != state.ring.depth() {
                 return Err(Error::invalid_argument(
                     "texture_count must equal the ring depth the session attached with",
                 ));
             }
-            state.pending_retargets += 1;
         }
-        let guard = RetargetGuard(Arc::clone(&shared));
-        resize_target_then(&shared, size, None, move |worker, size, scale_factor, applied, turn| {
-            let _guard = guard;
-            Ok((applied, worker.set_ring(size, scale_factor, &ring, turn)?))
-        })
+        resize_target_then(
+            &shared,
+            size,
+            None,
+            Retarget::RequireNoAcquired("cannot replace the render target while a texture frame is acquired"),
+            reply,
+            move |worker, size, scale_factor, applied, turn| {
+                Ok((applied, worker.set_ring(size, scale_factor, &ring, turn)?))
+            },
+        )
     }
 
     /// Asks the map's attached render target to draw a frame.
@@ -342,79 +336,77 @@ impl Map {
     pub(crate) fn resize_target(
         shared: &Arc<SessionShared>,
         extent: LogicalExtent,
-    ) -> Result<Completion<Applied>, Error> {
+        reply: Reply<Applied>,
+    ) -> Result<(), Error> {
         check_usable(&shared.state.lock())?;
         let capabilities = shared.capabilities;
         if capabilities.frame_acquisition && capabilities.export_kind.is_none() {
             return Err(Error::unsupported("a borrowed ring is sized by its owner: give it new textures instead"));
         }
         let LogicalExtent { size, scale_factor } = extent;
-        if !scale_factor.is_finite() || scale_factor <= 0.0 {
-            return Err(Error::invalid_argument(format!("scale factor {scale_factor} isn't finite and positive")));
-        }
-        resize_target_then(shared, size, Some(scale_factor), |worker, size, scale_factor, applied, turn| {
-            worker.resize(size, scale_factor, turn).map(|()| applied)
-        })
+        mln_engine::map::validate_scale_factor(scale_factor)?;
+        resize_target_then(
+            shared,
+            size,
+            Some(scale_factor),
+            if capabilities.export_kind.is_some() { Retarget::AllowAcquired } else { Retarget::None },
+            reply,
+            |worker, size, scale_factor, applied, turn| worker.resize(size, scale_factor, turn).map(|()| applied),
+        )
     }
 
     /// Releases the attached surface or ring target while keeping the
     /// renderer and its loaded tiles alive.
-    pub fn release_target(&self) -> Result<Completion<Option<GpuSync>>, Error> {
-        let shared = self.require_target()?;
-        let capabilities = shared.capabilities;
-        if !capabilities.presentation && !capabilities.frame_acquisition {
-            check_usable(&shared.state.lock())?;
-            return Err(Error::unsupported("an offscreen session keeps its target"));
-        }
-        let guard = {
-            let mut state = shared.state.lock();
-            check_usable(&state)?;
+    pub fn release_target(&self, reply: Reply<Option<GpuSync>>) -> Result<(), Error> {
+        self.prepare_target_operation(reply, |shared, state| {
+            let capabilities = shared.capabilities;
+            if !capabilities.presentation && !capabilities.frame_acquisition {
+                return Err(Error::unsupported("an offscreen session keeps its target"));
+            }
             if state.acquired_frames != 0 {
                 return Err(Error::invalid_state("release every acquired frame before the target"));
             }
             if let Some(pacing) = state.pacing.as_mut() {
                 pacing.clear();
             }
-            capabilities.frame_acquisition.then(|| {
-                state.pending_retargets += 1;
-                RetargetGuard(Arc::clone(&shared))
+            let guard = capabilities.frame_acquisition.then(|| RetargetGuard::new(shared, state));
+            Ok(move |worker: &mut Worker, turn: &mut Turn<'_>| {
+                let result = worker.release_target(turn);
+                if result.is_ok()
+                    && let Some(guard) = guard
+                {
+                    guard.finish();
+                }
+                result
             })
-        };
-        self.target_operation(move |worker, turn| {
-            let _guard = guard;
-            worker.release_target(turn)
         })
     }
 
     /// Gives an exported-ring target new images of `size` logical pixels.
-    pub fn set_exported(&self, size: Size, ring: &ExportedRing) -> Result<Completion<Applied>, Error> {
+    pub fn set_exported(&self, size: Size, ring: &ExportedRing, reply: Reply<Applied>) -> Result<(), Error> {
         let shared = self.require_target()?;
-        {
-            let mut state = shared.state.lock();
-            check_usable(&state)?;
-            let capabilities = shared.capabilities;
-            let Some(kind) = capabilities.export_kind else {
-                return Err(Error::unsupported("only a session that exports its ring takes an exported ring"));
-            };
-            if ring.depth != capabilities.texture_ring_depth as usize || !ring.kinds.contains(kind) {
-                return Err(Error::invalid_argument(
-                    "an exported ring takes the depth and kinds that it attached with",
-                ));
-            }
-            if state.acquired_frames != 0 {
-                return Err(Error::invalid_state("release every acquired frame before the target"));
-            }
-            state.pending_retargets += 1;
+        check_usable(&shared.state.lock())?;
+        let capabilities = shared.capabilities;
+        let Some(kind) = capabilities.export_kind else {
+            return Err(Error::unsupported("only a session that exports its ring takes an exported ring"));
+        };
+        if ring.depth != capabilities.texture_ring_depth as usize || !ring.kinds.contains(kind) {
+            return Err(Error::invalid_argument("an exported ring takes the depth and kinds that it attached with"));
         }
-        let guard = RetargetGuard(Arc::clone(&shared));
-        resize_target_then(&shared, size, None, move |worker, size, scale_factor, applied, turn| {
-            let _guard = guard;
-            worker.restore_exported(size, scale_factor, turn).map(|()| applied)
-        })
+        resize_target_then(
+            &shared,
+            size,
+            None,
+            Retarget::RequireNoAcquired("release every acquired frame before the target"),
+            reply,
+            |worker, size, scale_factor, applied, turn| {
+                worker.restore_exported(size, scale_factor, turn).map(|()| applied)
+            },
+        )
     }
 
     /// Gives a surface target a new surface of `size` logical pixels.
-    pub fn set_surface(&self, size: Size, surface: Surface) -> Result<Completion<Applied>, Error> {
+    pub fn set_surface(&self, size: Size, surface: Surface, reply: Reply<Applied>) -> Result<(), Error> {
         let shared = self.require_target()?;
         check_usable(&shared.state.lock())?;
         let capabilities = shared.capabilities;
@@ -426,38 +418,45 @@ impl Map {
         }
         surface.check_area()?;
         let surface = SentSurface::new(surface);
-        resize_target_then(&shared, size, None, move |worker, size, scale_factor, applied, turn| {
-            worker.set_surface(size, scale_factor, surface.receive()?, turn).map(|()| applied)
-        })
+        resize_target_then(
+            &shared,
+            size,
+            None,
+            Retarget::None,
+            reply,
+            move |worker, size, scale_factor, applied, turn| {
+                worker.set_surface(size, scale_factor, surface.receive()?, turn).map(|()| applied)
+            },
+        )
     }
 
     /// Ends pending frame demands and completes once earlier target work has
     /// run.
-    pub fn render_barrier(&self) -> Result<Completion<()>, Error> {
-        self.target_operation(|worker, turn| {
+    pub fn render_barrier(&self, reply: Reply<()>) -> Result<(), Error> {
+        self.target_operation(reply, |worker, turn| {
             worker.barrier(turn);
             Ok(())
         })
     }
 
     /// Frees memory that the attached renderer can rebuild, such as caches.
-    pub fn reduce_memory_use(&self) -> Result<Completion<()>, Error> {
-        self.target_operation(Worker::reduce_memory_use)
+    pub fn reduce_memory_use(&self, reply: Reply<()>) -> Result<(), Error> {
+        self.target_operation(reply, Worker::reduce_memory_use)
     }
 
     /// Clears what the attached renderer holds, such as loaded tiles.
-    pub fn clear_data(&self) -> Result<Completion<()>, Error> {
-        self.target_operation(Worker::clear_data)
+    pub fn clear_data(&self, reply: Reply<()>) -> Result<(), Error> {
+        self.target_operation(reply, Worker::clear_data)
     }
 
     /// Reads back the pixels of the last frame rendered on an offscreen target.
-    pub fn read_texture(&self) -> Result<Completion<PremultipliedImage>, Error> {
+    pub fn read_texture(&self, reply: Reply<PremultipliedImage>) -> Result<(), Error> {
         let shared = self.require_target()?;
         check_usable(&shared.state.lock())?;
         if !shared.capabilities.readback {
             return Err(Error::unsupported("a surface session can't read its frames back"));
         }
-        self.target_operation(|worker, _| worker.read_texture())
+        self.target_operation(reply, |worker, _| worker.read_texture())
     }
 
     /// Queries rendered features drawn in `geometry` on the attached target.
@@ -465,9 +464,10 @@ impl Map {
         &self,
         geometry: RenderedQueryGeometry,
         options: RenderedQueryOptions,
-    ) -> Result<Completion<Vec<Feature>>, Error> {
+        reply: Reply<Vec<Feature>>,
+    ) -> Result<(), Error> {
         geometry.points()?;
-        self.target_operation(move |worker, turn| worker.query_rendered_features(&geometry, &options, turn))
+        self.target_operation(reply, move |worker, turn| worker.query_rendered_features(&geometry, &options, turn))
     }
 
     /// Queries loaded source features on the attached target.
@@ -475,9 +475,10 @@ impl Map {
         &self,
         source_id: impl Into<String>,
         options: SourceQueryOptions,
-    ) -> Result<Completion<Vec<Feature>>, Error> {
+        reply: Reply<Vec<Feature>>,
+    ) -> Result<(), Error> {
         let source_id = source_id_of(source_id)?;
-        self.target_operation(move |worker, turn| worker.query_source_features(&source_id, &options, turn))
+        self.target_operation(reply, move |worker, turn| worker.query_source_features(&source_id, &options, turn))
     }
 
     /// Queries the immediate children of a cluster in a clustered GeoJSON
@@ -486,9 +487,12 @@ impl Map {
         &self,
         source_id: impl Into<String>,
         cluster_id: u32,
-    ) -> Result<Completion<Vec<mln_style::feature::Feature<f64>>>, Error> {
+        reply: Reply<Vec<mln_style::feature::Feature<f64>>>,
+    ) -> Result<(), Error> {
         let source_id = source_id_of(source_id)?;
-        self.target_operation(move |worker, _| worker.cluster(&source_id, cluster_id, |_, children| Ok(children)))
+        self.target_operation(reply, move |worker, _| {
+            worker.cluster(&source_id, cluster_id, |_, children| Ok(children))
+        })
     }
 
     /// Queries the leaf points of a cluster in a clustered GeoJSON source on
@@ -498,9 +502,10 @@ impl Map {
         source_id: impl Into<String>,
         cluster_id: u32,
         page: Page,
-    ) -> Result<Completion<Vec<mln_style::feature::Feature<f64>>>, Error> {
+        reply: Reply<Vec<mln_style::feature::Feature<f64>>>,
+    ) -> Result<(), Error> {
         let source_id = source_id_of(source_id)?;
-        self.target_operation(move |worker, _| {
+        self.target_operation(reply, move |worker, _| {
             worker.cluster(&source_id, cluster_id, |clusters, _| clusters.leaves(cluster_id, page))
         })
     }
@@ -511,15 +516,16 @@ impl Map {
         &self,
         source_id: impl Into<String>,
         cluster_id: u32,
-    ) -> Result<Completion<u8>, Error> {
+        reply: Reply<u8>,
+    ) -> Result<(), Error> {
         let source_id = source_id_of(source_id)?;
-        self.target_operation(move |worker, _| {
+        self.target_operation(reply, move |worker, _| {
             worker.cluster(&source_id, cluster_id, |clusters, _| clusters.expansion_zoom(cluster_id))
         })
     }
 
     /// Detaches the attached render target and frees its graphics objects.
-    pub fn detach_target(&self) -> Result<Completion<()>, Error> {
+    pub fn detach_target(&self, reply: Reply<()>) -> Result<(), Error> {
         let shared = self.require_target()?;
         with_unlocked_wakes(|| {
             let mut state = shared.state.lock();
@@ -531,10 +537,9 @@ impl Map {
             if state.acquired_frames != 0 {
                 return Err(Error::invalid_state("release every acquired frame before the session detaches"));
             }
-            let (completion, resolver) = shared.completion();
-            state.detach_waiters.push(resolver);
+            state.detach_waiters.push(reply.into_resolver());
             shared.start_detach(&mut state);
-            Ok(completion)
+            Ok(())
         })
     }
 
@@ -565,61 +570,103 @@ impl Drop for DemandGuard {
     }
 }
 
-/// Counts a ring replacement or release on its way until it runs, or never
-/// will.
-struct RetargetGuard(Arc<SessionShared>);
+/// Counts a pending ring resize, replacement or release until it runs or is cancelled.
+struct RetargetGuard {
+    shared: Arc<SessionShared>,
+    finished: bool,
+}
+
+impl RetargetGuard {
+    fn new(shared: &Arc<SessionShared>, state: &mut SessionState) -> Self {
+        state.pending_retargets += 1;
+        Self { shared: Arc::clone(shared), finished: false }
+    }
+
+    fn finish(mut self) {
+        self.finished = true;
+        self.remove();
+    }
+
+    fn remove(&self) -> bool {
+        let mut state = self.shared.state.lock();
+        state.pending_retargets = state.pending_retargets.saturating_sub(1);
+        state.pending_retargets == 0 && state.lifecycle == RenderSessionState::Attached
+    }
+}
 
 impl Drop for RetargetGuard {
     fn drop(&mut self) {
-        let mut state = self.0.state.lock();
-        state.pending_retargets = state.pending_retargets.saturating_sub(1);
+        // Resume demands after a cancelled change or failed release without
+        // running subsequent work inside the release.
+        if !self.finished && self.remove() {
+            self.shared.sink.post(Worker::pump);
+        }
     }
+}
+
+#[derive(Clone, Copy)]
+enum Retarget {
+    None,
+    AllowAcquired,
+    RequireNoAcquired(&'static str),
 }
 
 fn resize_target_then<T: Send + 'static>(
     shared: &Arc<SessionShared>,
     size: Size,
     scale_factor: Option<f64>,
+    retarget: Retarget,
+    reply: Reply<T>,
     change: impl FnOnce(&mut Worker, Size, f64, Applied, &mut Turn<'_>) -> Result<T, Error> + Send + 'static,
-) -> Result<Completion<T>, Error> {
+) -> Result<(), Error> {
     if size.is_empty() {
         return Err(Error::invalid_argument("the target's size must not be empty"));
     }
     with_unlocked_wakes(|| {
         let mut state = shared.state.lock();
         check_usable(&state)?;
+        if let Retarget::RequireNoAcquired(message) = retarget
+            && state.acquired_frames != 0
+        {
+            return Err(Error::invalid_state(message));
+        }
         let map = state.map.clone().ok_or_else(|| Error::invalid_state("the render session has no map"))?;
         let scale_factor = scale_factor.unwrap_or(state.sent_scale_factor);
-        state.sent_scale_factor = scale_factor;
-        let (completion, resolver) = shared.completion();
-        let work = state.register(resolver);
-        match &shared.sink {
-            SessionSink::Core { .. } => {
-                // Drop `state` before posting: if `resize_for_core_session`
-                // rejects the send (closed map or failed runtime), its
-                // `CoreWorkGuard` cancels `work` by locking `shared.state`.
-                drop(state);
-                map.resize_for_core_session(size, scale_factor, Arc::clone(shared), work, change)?;
-            }
-            SessionSink::Caller(queue) => {
+        mln_engine::target::physical_size(size, scale_factor)?;
+        let commit = || {
+            state.sent_scale_factor = scale_factor;
+            if matches!(shared.sink, SessionSink::Caller(_)) {
                 state.resizes_sent += 1;
-                let landing = worker::ResizeLanding::new(queue.clone());
-                let sent =
-                    map.resize_for_caller_session(size, scale_factor, queue.clone(), move |worker, result, turn| {
-                        if let Some(resolver) = worker.take_work::<T>(work) {
-                            let result = result.and_then(|applied| change(worker, size, scale_factor, applied, turn));
-                            turn.resolve(resolver, result);
-                        }
-                        landing.land(worker, turn);
-                    });
-                if let Err(error) = sent {
-                    state.pending.remove(&work);
-                    return Err(error);
-                }
-                drop(state);
             }
-        }
-        Ok(completion)
+            let work = state.register(reply.into_resolver());
+            let guard = (!matches!(retarget, Retarget::None)).then(|| RetargetGuard::new(shared, &mut state));
+            let resize = move |worker: &mut Worker, result: Result<Applied, Error>, turn: &mut Turn<'_>| {
+                let result = result.and_then(|applied| change(worker, size, scale_factor, applied, turn));
+                if let Some(guard) = guard {
+                    guard.finish();
+                    worker.pump(turn);
+                }
+                result
+            };
+            (work, resize)
+        };
+        let rejected = match &shared.sink {
+            SessionSink::Core { .. } => map.resize_for_core_session(size, scale_factor, Arc::clone(shared), commit)?,
+            SessionSink::Caller(queue) => map.resize_for_caller_session(size, scale_factor, queue.clone(), || {
+                let (work, resize) = commit();
+                let landing = worker::ResizeLanding::new(queue.clone());
+                move |worker: &mut Worker, result: Result<Applied, Error>, turn: &mut Turn<'_>| {
+                    if let Some(resolver) = worker.take_work::<T>(work) {
+                        let result = resize(worker, result, turn);
+                        turn.resolve(resolver, result);
+                    }
+                    landing.land(worker, turn);
+                }
+            })?,
+        };
+        drop(state);
+        drop(rejected);
+        Ok(())
     })
 }
 
@@ -638,7 +685,7 @@ mod tests {
 
     use mln_style::size::Size;
 
-    use crate::{AttachOptions, Map, MapOptions, RenderTarget, Runtime, RuntimeOptions};
+    use crate::{AttachOptions, MapOptions, RenderTarget, Reply, Runtime, RuntimeOptions};
 
     #[test]
     fn a_detached_target_has_let_go_of_its_map_when_the_detach_completes() {
@@ -647,17 +694,20 @@ mod tests {
             map: mln_engine::map::MapOptions { size: Size::new(64, 64), ..Default::default() },
             ..Default::default()
         };
-        let (map, created) = runtime.create_map(options).unwrap();
-        created.wait().unwrap();
+        let (tx, rx) = channel();
+        let map = runtime.create_map(options, Reply::callback(move |res| tx.send(res).unwrap())).unwrap();
+        rx.recv().unwrap().unwrap();
         let unattached = Arc::strong_count(map.shared());
         let target = RenderTarget::Offscreen { size: Size::new(64, 64), device: None };
-        map.attach_target(target, AttachOptions::default()).unwrap().wait().unwrap();
+        let (tx, rx) = channel();
+        map.attach_target(target, AttachOptions::default(), Reply::callback(move |res| tx.send(res).unwrap())).unwrap();
+        rx.recv().unwrap().unwrap();
 
         let (open, gate) = channel::<()>();
-        map.send_target_then(Map::render_barrier, move |_| gate.recv().unwrap()).unwrap();
+        map.render_barrier(Reply::callback(move |_| gate.recv().unwrap())).unwrap();
         let (held, holders) = channel();
         let shared = Arc::clone(map.shared());
-        map.detach_target().unwrap().on_complete(move |_| held.send(Arc::strong_count(&shared) - 1).unwrap());
+        map.detach_target(Reply::callback(move |_| held.send(Arc::strong_count(&shared) - 1).unwrap())).unwrap();
         open.send(()).unwrap();
         assert_eq!(holders.recv().unwrap(), unattached);
     }

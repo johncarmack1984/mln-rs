@@ -168,16 +168,16 @@ fn expiry(expiry: &OfflineRegionExpiry) -> mln_offline_region_expiry {
 unsafe fn operation<T: Send + 'static, V: CompletionValue>(
     runtime: mln_runtime,
     completion: *const mln_completion,
-    send: impl FnOnce(Offline<'_>) -> Result<::mln_runtime::Completion<T>, mln_style::error::Error>,
+    send: impl FnOnce(Offline<'_>, ::mln_runtime::Reply<T>) -> Result<(), mln_style::error::Error>,
     value: impl FnOnce(T) -> V + Send + 'static,
 ) -> Result<(), Error> {
     let object = runtime::resolve(runtime)?;
     // SAFETY: the caller's contract.
     let pending = unsafe { PendingCompletion::new(completion) }?;
-    let sent = send(object.runtime.offline())?;
-    completion::forward(sent, Some(pending.accept()), move |result| {
+    let reply = completion::reply(Some(pending), move |result| {
         (result.map(value).map_err(Error::from), Generations::default())
     });
+    send(object.runtime.offline(), reply)?;
     Ok(())
 }
 
@@ -304,7 +304,7 @@ pub(crate) unsafe extern "C" fn mln_runtime_create_offline_region(
             operation(
                 runtime,
                 completion,
-                |offline| offline.create_region(definition, metadata),
+                |offline, reply| offline.create_region(definition, metadata, reply),
                 |region| Regions::new([&region]),
             )
         }
@@ -324,7 +324,9 @@ pub(crate) unsafe extern "C" fn mln_runtime_list_offline_regions(
 ) -> mln_status {
     export!(out_diagnostic, {
         // SAFETY: the caller's contract.
-        unsafe { operation(runtime, completion, |offline| offline.regions(), |regions| Regions::new(&regions)) }
+        unsafe {
+            operation(runtime, completion, |offline, reply| offline.regions(reply), |regions| Regions::new(&regions))
+        }
     })
 }
 
@@ -345,7 +347,12 @@ pub(crate) unsafe extern "C" fn mln_runtime_merge_offline_regions(
         let path = unsafe { buffer::text(side_database_path, "side_database_path") }?.to_owned();
         // SAFETY: the caller's contract.
         unsafe {
-            operation(runtime, completion, |offline| offline.merge_regions(path), |regions| Regions::new(&regions))
+            operation(
+                runtime,
+                completion,
+                |offline, reply| offline.merge_regions(path, reply),
+                |regions| Regions::new(&regions),
+            )
         }
     })
 }
@@ -424,7 +431,7 @@ pub(crate) unsafe extern "C" fn mln_runtime_update_offline_region(
             operation(
                 runtime,
                 completion,
-                |offline| offline.update_region(region_id, update),
+                |offline, reply| offline.update_region(region_id, update, reply),
                 |region| Regions::new([&region]),
             )
         }
@@ -449,7 +456,7 @@ pub(crate) unsafe extern "C" fn mln_runtime_get_offline_region_status(
             operation(
                 runtime,
                 completion,
-                |offline| offline.region_status(region_id),
+                |offline, reply| offline.region_status(region_id, reply),
                 |status: OfflineRegionStatus| offline_status(&status),
             )
         }
@@ -471,7 +478,12 @@ pub(crate) unsafe extern "C" fn mln_runtime_get_offline_region_expiry(
     export!(out_diagnostic, {
         // SAFETY: the caller's contract.
         unsafe {
-            operation(runtime, completion, |offline| offline.region_expiry(region_id), |expiry| self::expiry(&expiry))
+            operation(
+                runtime,
+                completion,
+                |offline, reply| offline.region_expiry(region_id, reply),
+                |expiry| self::expiry(&expiry),
+            )
         }
     })
 }
@@ -490,7 +502,7 @@ pub(crate) unsafe extern "C" fn mln_runtime_invalidate_offline_region(
 ) -> mln_status {
     export!(out_diagnostic, {
         // SAFETY: the caller's contract.
-        unsafe { operation(runtime, completion, |offline| offline.invalidate_region(region_id), |()| ()) }
+        unsafe { operation(runtime, completion, |offline, reply| offline.invalidate_region(region_id, reply), |()| ()) }
     })
 }
 
@@ -508,7 +520,7 @@ pub(crate) unsafe extern "C" fn mln_runtime_delete_offline_region(
 ) -> mln_status {
     export!(out_diagnostic, {
         // SAFETY: the caller's contract.
-        unsafe { operation(runtime, completion, |offline| offline.delete_region(region_id), |()| ()) }
+        unsafe { operation(runtime, completion, |offline, reply| offline.delete_region(region_id, reply), |()| ()) }
     })
 }
 

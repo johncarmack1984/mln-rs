@@ -10,6 +10,7 @@ use mln_style::geo::{LatLng, WrapMode};
 use mln_style::range::Range;
 use mln_style::size::Size;
 
+use crate::completion::Reply;
 use crate::log_target;
 use crate::map::Map;
 
@@ -70,29 +71,33 @@ impl GestureCamera for Map {
     }
 
     fn apply_camera_delta(&mut self, delta: &CameraDelta) {
-        sent(Map::apply_camera_delta(self, delta.clone()));
+        sent(Map::apply_camera_delta(self, delta.clone(), Reply::ignore()));
     }
 
     fn apply_camera_delta_with_detents(&mut self, delta: &CameraDelta, detents: [Option<Detent>; 3]) {
-        sent(self.apply_gesture_delta(delta.clone(), detents));
+        sent(self.apply_gesture_delta(delta.clone(), detents, Reply::ignore()));
     }
 
     fn release(&mut self, delta: &CameraDelta) -> PendingEnd {
         let end = PendingEnd::default();
         let ended = end.clone();
-        sent(self.apply_camera_delta_then(delta.clone(), move |result| {
-            if let Ok(result) = result {
-                ended.set(result);
-            }
-        }));
+        sent(self.apply_camera_delta_then(
+            delta.clone(),
+            move |result| {
+                if let Ok(result) = result {
+                    ended.set(result);
+                }
+            },
+            Reply::ignore(),
+        ));
         end
     }
 
     fn update_camera(&mut self, update: &CameraUpdate) {
-        sent(Map::update_camera(self, update.clone()));
+        sent(Map::update_camera(self, update.clone(), Reply::ignore()));
     }
 
     fn cancel_transitions_with_id(&mut self, transition_id: u64) {
-        sent(self.cancel_camera_transitions_with_id(transition_id));
+        sent(self.cancel_camera_transitions_with_id(transition_id, Reply::ignore()));
     }
 }

@@ -42,7 +42,7 @@ fn snapshot_reports_every_member() {
     let mut map = map(
         MapOptions {
             size: Size::new(512, 256),
-            pixel_ratio: 2.0,
+            scale_factor: 2.0,
             constrain_mode: ConstrainMode::WidthAndHeight,
             ..Default::default()
         },
@@ -750,7 +750,7 @@ fn a_static_map_changes_without_publishing_updates() {
 #[test]
 fn projection_from_a_view_matches_the_map() {
     let run_loop = Queue::<()>::new();
-    let mut map = map(MapOptions { size: Size::new(400, 300), pixel_ratio: 1.5, ..Default::default() }, &run_loop);
+    let mut map = map(MapOptions { size: Size::new(400, 300), scale_factor: 1.5, ..Default::default() }, &run_loop);
     // Bounds past the antimeridian keep the center's copy of the world, which
     // the view keeps too.
     map.set_bounds(&BoundOptions {

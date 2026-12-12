@@ -2,51 +2,34 @@ use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 
 use mln_engine::target::{
-    DemandMode, DemandOrigin, FrameDisposition, FrameResult, PublishedFrame, RenderStep, RingPick, TargetAttachment,
+    DemandMode, DemandOrigin, FrameDisposition, FrameOutput, FrameResult, OFFSCREEN_NO_PIXELS_MESSAGE, PublishedFrame,
+    RingPick, TargetSession,
 };
 use mln_engine::{RendererEvent, StillImageId, Update};
-use mln_gfx::Handoff;
 use mln_style::error::Error;
 
-use super::{MapChannel, RendererReporting, Task, Turn, Worker};
-use crate::render::session::{DemandGuard, RenderSessionState};
+use super::{MapChannel, Task, Turn, Worker};
+use crate::render::session::{DemandGuard, RenderSessionState, SessionShared};
 
-/// A frame demand of the host or the pacer on its way, and the last command
-/// sent before it.
+/// A host or paced demand and the work that must land before it can draw.
 pub(super) struct PendingDemand {
-    pub(super) mode: DemandMode,
+    mode: DemandMode,
     pub(super) origin: DemandOrigin,
-    /// How many of the session's resizes must land first.
-    pub(super) resizes: u64,
-    pub(super) sequence: u64,
-    /// The map's frame sample that the demand waits for, or 0.
-    pub(super) sample: u64,
+    /// How many caller-driven resizes must land before this frame.
+    resizes: u64,
+    /// The last map command sent before the demand.
+    sequence: u64,
+    /// The animation sample the frame needs, or zero if none.
+    sample: u64,
     /// The demand's place among the demands that reached the session.
-    pub(super) serial: u64,
-    /// Counts this demand against the session's pending demands until it is
-    /// evaluated or ended.
+    serial: u64,
     _guard: DemandGuard,
 }
 
-/// The demand that renders the map's still image while the image waits for
-/// a frame. Its result has the origin [`DemandOrigin::StillImage`].
 pub(super) struct StillDemand {
-    /// The still image request of the image.
-    pub(super) request: StillImageId,
-    /// The update that the demand tried and drew nothing of, since a
-    /// resource that the image needs had yet to load. The demand waits for
-    /// a newer one.
+    request: StillImageId,
+    /// A resource was still loading at this generation. Wait for a newer update.
     pub(super) tried: Option<u64>,
-}
-
-/// A frame that the worker rendered, or tried to, and has yet to publish.
-struct RenderedFrame {
-    result: FrameResult,
-    /// The renderer's events of the frame.
-    events: Vec<RendererEvent>,
-    /// The ring slot that the frame rendered into, with what the host may
-    /// acquire of it.
-    slot: Option<(usize, Option<PublishedFrame>)>,
 }
 
 /// Work that waits for the work sent before it: resizes that haven't
@@ -106,30 +89,31 @@ impl Worker {
     ) {
         if self.torn_down {
             let result = FrameResult::unrendered(origin, FrameDisposition::TargetNotReady, 0);
-            return self.publish(&result, turn);
+            return self.shared.publish(result, turn);
         }
         if mode != DemandMode::Force {
             let latest = self.latest_generation(turn);
-            let (superseded, kept): (Vec<_>, Vec<_>) = self.queue.drain(..).partition(|pending| pending.mode == mode);
-            self.queue = kept.into();
-            let (waiting_superseded, waiting): (Vec<_>, Vec<_>) =
-                self.waiting.drain(..).partition(|(pending, _)| pending.mode == mode);
-            self.waiting = waiting;
-            let superseded = superseded.into_iter().chain(waiting_superseded.into_iter().map(|(pending, _)| pending));
-            for pending in superseded {
-                let result = FrameResult::unrendered(pending.origin, FrameDisposition::Superseded, latest);
-                self.publish(&result, turn);
-            }
+            let mut keep = |pending: &PendingDemand| {
+                if pending.mode != mode {
+                    return true;
+                }
+                self.shared
+                    .publish(FrameResult::unrendered(pending.origin, FrameDisposition::Superseded, latest), turn);
+                false
+            };
+            self.parked.retain(&mut keep);
+            self.queue.retain(&mut keep);
+            self.waiting.retain(|(pending, _)| keep(pending));
         }
         self.demands_received += 1;
         self.queue.push_back(PendingDemand {
             mode,
             origin,
+            _guard: guard,
             resizes,
             sequence,
             sample,
             serial: self.demands_received,
-            _guard: guard,
         });
         self.pump(turn);
     }
@@ -142,68 +126,69 @@ impl Worker {
             return;
         }
         if !self.is_bound() {
-            // A demand that came after a failed bind ends at once.
             if self.unbound {
                 self.end_demands(FrameDisposition::Failed, turn);
             }
             return self.run_queued(turn);
         }
-        while let Some(pending) = self.parked.pop_front() {
-            if let Some(pending) = self.evaluate(pending, turn) {
+        while !self.parked.is_empty() {
+            let latest = self.latest(turn);
+            if self.retargeting() {
+                self.run_queued(turn);
+                return self.still_image_changed(turn);
+            }
+            let Some(pending) = self.parked.pop_front() else { break };
+            if let Some(pending) = self.evaluate_with(pending, latest.as_ref(), turn) {
                 self.parked.push_front(pending);
                 self.run_queued(turn);
-                return self.serve_still(turn);
+                return self.still_image_changed(turn);
             }
         }
         self.run_queued(turn);
-        self.serve_still(turn);
-        let latest = self.latest_generation(turn);
-        let retargeting = self.retargeting();
-        let (updated, waiting): (Vec<_>, Vec<_>) =
-            self.waiting.drain(..).partition(|(_, seen)| !retargeting && latest > *seen);
-        self.waiting = waiting;
-        for (pending, _) in updated {
-            if let Some(pending) = self.evaluate(pending, turn) {
+        self.still_image_changed(turn);
+        if self.waiting.is_empty() {
+            return;
+        }
+        let latest = self.latest(turn);
+        if self.retargeting() {
+            return;
+        }
+        let generation = latest.as_ref().map_or(0, |update| update.generation);
+        let ready: Vec<_> = self.waiting.extract_if(.., |(_, seen)| generation > *seen).collect();
+        for (pending, _) in ready {
+            if let Some(pending) = self.evaluate_with(pending, latest.as_ref(), turn) {
                 self.parked.push_back(pending);
             }
         }
     }
 
-    /// Whether a ring replacement is on its way, which gives the demands
-    /// that wait a new target: they render to it once it lands.
+    /// A ring replacement is counted before the map publishes its resize.
+    /// Only draw an update sampled before checking this count.
     fn retargeting(&self) -> bool {
         self.shared.state.lock().pending_retargets != 0
     }
 
     /// Runs the demands whose map commands ran and the work that waits
-    /// behind earlier work, in the order they came, until each has to wait:
-    /// a demand for the map's commands or for a parked demand, and other
-    /// work for a resize to land or a demand sent before it that waits for
-    /// the map's commands. Work doesn't wait for a ring to free a texture,
-    /// as a parked demand and those behind it do.
+    /// behind earlier work, in the order they came, until each has to wait.
     pub(super) fn run_queued(&mut self, turn: &mut Turn<'_>) {
         if !matches!(self.channel, MapChannel::Caller(_)) {
             self.run_ready(turn);
-            // The map tells a core worker of the commands that the demands
-            // left wait for. It runs them on this thread, so none ran since.
             if let Some(entry) = self.core_entry(turn) {
                 let awaited = first_awaited(&self.queue, entry.published().applied());
                 self.shared.awaited_command.store(awaited, Ordering::SeqCst);
             }
             return;
         }
-        // A sample that the map took before the session bound to it told no
-        // session.
         if let MapChannel::Caller(caller) = &mut self.channel {
             caller.map_sampled = caller.map_sampled.max(caller.map_published.sampled());
         }
         loop {
             self.run_ready(turn);
             let MapChannel::Caller(caller) = &mut self.channel else { return };
-            // The map tells the session of the commands that the demands
-            // left wait for. One may have run before it could.
             let awaited = first_awaited(&self.queue, caller.map_applied);
             self.shared.awaited_command.store(awaited, Ordering::SeqCst);
+            // The map may have applied the command before it saw our wait,
+            // in which case it sent no wake. Check again after publishing it.
             let applied = caller.map_published.applied();
             if awaited == u64::MAX || applied < awaited {
                 return;
@@ -244,66 +229,75 @@ impl Worker {
         }
     }
 
-    /// Renders the demand, or ends it, or has it wait for an update. Returns
-    /// it when it waits for the ring to free a texture.
+    /// Returns the demand if every usable slot is busy.
     fn evaluate(&mut self, pending: PendingDemand, turn: &mut Turn<'_>) -> Option<PendingDemand> {
-        let origin = pending.origin;
         let latest = self.latest(turn);
-        let latest_generation = latest.as_ref().map_or(0, |update| update.generation);
-        self.fail_if_device_lost(turn);
-        if self.attachment.is_none() {
+        self.evaluate_with(pending, latest.as_ref(), turn)
+    }
+
+    fn evaluate_with(
+        &mut self,
+        pending: PendingDemand,
+        latest: Option<&Update>,
+        turn: &mut Turn<'_>,
+    ) -> Option<PendingDemand> {
+        let origin = pending.origin;
+        let generation = latest.map_or(0, |update| update.generation);
+        let Some(session) = self.session.as_mut() else {
             let failed = self.shared.state.lock().lifecycle == RenderSessionState::Failed;
             let disposition = if failed { FrameDisposition::Failed } else { FrameDisposition::TargetNotReady };
-            self.publish(&FrameResult::unrendered(origin, disposition, latest_generation), turn);
+            self.shared.publish(FrameResult::unrendered(origin, disposition, generation), turn);
+            return None;
+        };
+        if let Some(error) = session.device_lost() {
+            self.log_and_fail_device_lost(error, turn);
+            self.shared.publish(FrameResult::unrendered(origin, FrameDisposition::Failed, generation), turn);
             return None;
         }
-        let rendered_update = self.attachment.as_ref().map_or(0, TargetAttachment::rendered_update);
-        let changed = latest_generation != rendered_update || self.generation() != self.rendered_generation;
-        let rendered = match latest {
-            Some(update) if pending.mode == DemandMode::Force || changed => {
-                // The texture is picked and marked in one step, so the host
-                // can't acquire it in between.
-                let slot = match self.pick_slot() {
+        let draw = match latest {
+            Some(update) if pending.mode == DemandMode::Force || session.has_unrendered_change(generation) => {
+                let (pick, target_generation) = self.shared.pick_slot();
+                match pick {
                     RingPick::Full => return Some(pending),
-                    RingPick::Quarantined => {
-                        let result =
-                            FrameResult::unrendered(origin, FrameDisposition::TargetNotReady, latest_generation);
-                        self.publish(&result, turn);
-                        return None;
-                    }
-                    RingPick::None => None,
-                    RingPick::Slot(slot) => Some(slot),
-                };
-                self.rendering = Some(origin);
-                let frame = self.render(origin, &update, slot);
-                self.rendering = None;
-                let rendered = frame.result.disposition == FrameDisposition::Rendered;
-                self.publish_rendered(frame, turn);
-                rendered
+                    RingPick::Quarantined => Err(FrameDisposition::TargetNotReady),
+                    RingPick::Slot(slot) => Ok((update, Some(slot), target_generation)),
+                    RingPick::None => Ok((update, None, target_generation)),
+                }
             }
             _ if pending.mode == DemandMode::WaitForUpdate => {
-                self.waiting.push((pending, latest_generation));
+                self.waiting.push((pending, generation));
                 return None;
             }
-            _ => {
-                self.publish(&FrameResult::unrendered(origin, FrameDisposition::NoUpdate, latest_generation), turn);
+            _ => Err(FrameDisposition::NoUpdate),
+        };
+        let rendered = match draw {
+            Ok((update, slot, target_generation)) => {
+                self.rendering = Some(pending);
+                let output = session.render_into_slot(
+                    origin,
+                    update,
+                    target_generation,
+                    slot,
+                    false,
+                    self.reporting.queued_events(),
+                );
+                let pending = self.rendering.take();
+                let rendered = output.result.disposition == FrameDisposition::Rendered;
+                self.publish_output(output, turn);
+                drop(pending);
+                rendered
+            }
+            Err(disposition) => {
+                self.shared.publish(FrameResult::unrendered(origin, disposition, generation), turn);
+                drop(pending);
                 false
             }
         };
-        drop(pending);
-        // An update published after `self.latest()` above had its redraw wake
-        // held back while this demand was pending; and a running animation
-        // moves only when a demand samples it, so the frame wakes the host for
-        // the next.
-        if self.latest_generation(turn) != latest_generation || (rendered && self.map_animating(turn)) {
+        // An update arriving while this demand was pending had its wake held back.
+        if self.latest_generation(turn) != generation || (rendered && self.map_animating(turn)) {
             self.wake_for_redraw(turn);
         }
         None
-    }
-
-    /// The map's still image changed: one waits for a frame, or none does.
-    pub(crate) fn still_image_changed(&mut self, turn: &mut Turn<'_>) {
-        self.serve_still(turn);
     }
 
     /// The still image that waits for a frame, which the updates that ask
@@ -316,264 +310,132 @@ impl Worker {
         }
     }
 
-    /// Serves the map's still image: demands a frame for it while it waits
-    /// for one, and renders the demand once the target can take a frame and
-    /// the map has an update that it hasn't tried. The demand finishes with
-    /// the image's frame. One that draws nothing, because a resource that
-    /// the image needs is still loading, waits for the map's next update,
-    /// and one that finds the ring full parks until the host releases a
-    /// frame. An offscreen target that can't begin a frame fails the image
-    /// rather than waits. A host's demands neither replace nor wait for it.
-    /// Ending the demands on their way ends it too, until the session can
-    /// render again: a barrier demands the image again once it ran, a new
-    /// target once it lands, and the next session once it attaches.
-    fn serve_still(&mut self, turn: &mut Turn<'_>) {
+    /// A still demand ends when its request goes away, renders or fails.
+    /// Loading resources need a newer update to retry, but a busy slot or
+    /// dropped surface frame can retry the same one. Publish the result before
+    /// forwarding events that may complete or fail the request.
+    pub(crate) fn still_image_changed(&mut self, turn: &mut Turn<'_>) {
         let pending = self.pending_still_image(turn);
-        // The image completed or failed meanwhile, and the next one, if one
-        // waits, gets a demand of its own.
+        let origin = DemandOrigin::StillImage;
         if self.still.as_ref().is_some_and(|still| Some(still.request) != pending) {
             self.still = None;
-            let result = FrameResult::unrendered(
-                DemandOrigin::StillImage,
-                FrameDisposition::NoUpdate,
-                self.latest_generation(turn),
+            self.shared.publish(
+                FrameResult::unrendered(origin, FrameDisposition::NoUpdate, self.latest_generation(turn)),
+                turn,
             );
-            self.publish(&result, turn);
         }
-        let Some(pending) = pending else {
-            return;
-        };
+        let Some(pending) = pending else { return };
         if self.still.is_none() {
             if self.still_rendered.is_some_and(|rendered| pending <= rendered) || !self.can_render() {
                 return;
             }
             self.still = Some(StillDemand { request: pending, tried: None });
         }
-        // The demand ends once the map fails the image.
-        if Some(pending) == self.still_failing.get() {
+        if Some(pending) == self.still_failing {
             return;
         }
         let Some(update) = self.latest(turn) else { return };
-        // The update that asks for the image comes before the map says that
-        // the image waits.
-        let asks = update.parameters.still_image == Some(pending);
-        let tried = self.still.as_ref().and_then(|still| still.tried);
-        if !asks || tried == Some(update.generation) || self.retargeting() {
+        if update.parameters.still_image != Some(pending)
+            || self.still.as_ref().and_then(|still| still.tried) == Some(update.generation)
+            || self.retargeting()
+        {
             return;
         }
-        let ready = self.attachment.as_mut().is_some_and(|attachment| attachment.local_mut().ready_for_frame());
-        // Beginning the frame can be what finds the device lost, and a lost
-        // device's target never gets ready.
-        if self.fail_if_device_lost(turn) {
-            return;
+        let Some(session) = self.session.as_mut() else { return };
+        // Beginning a frame can itself reveal a lost device.
+        let ready = session.local_mut().ready_for_frame();
+        if let Some(error) = session.device_lost() {
+            return self.log_and_fail_device_lost(error, turn);
         }
+        let unrendered = |disposition| FrameResult::unrendered(origin, disposition, update.generation);
         if !ready {
-            // An offscreen target that can't begin a frame won't by waiting:
-            // the map fails the image on the error, with the demand's result
-            // queued first.
-            if self.attachment.as_ref().is_some_and(|attachment| attachment.local().is_offscreen()) {
+            if session.local().is_offscreen() {
                 self.still = None;
                 self.still_rendered = Some(pending);
-                self.publish(
-                    &FrameResult::unrendered(DemandOrigin::StillImage, FrameDisposition::NoUpdate, update.generation),
-                    turn,
-                );
-                let error = Error::invalid_state(
-                    "the offscreen target has no pixels at its size and scale factor, or more than the device's textures take",
-                );
+                self.shared.publish(unrendered(FrameDisposition::NoUpdate), turn);
+                let error = Error::invalid_state(OFFSCREEN_NO_PIXELS_MESSAGE);
                 self.forward(vec![RendererEvent::ResourceError(error)], turn);
             }
             return;
         }
-        let slot = match self.pick_slot() {
+        let (pick, target_generation) = self.shared.pick_slot();
+        let slot = match pick {
             RingPick::Full => return,
             RingPick::Quarantined => {
                 self.still = None;
-                let result = FrameResult::unrendered(
-                    DemandOrigin::StillImage,
-                    FrameDisposition::TargetNotReady,
-                    update.generation,
-                );
-                return self.publish(&result, turn);
+                return self.shared.publish(unrendered(FrameDisposition::TargetNotReady), turn);
             }
             RingPick::None => None,
             RingPick::Slot(slot) => Some(slot),
         };
-        let frame = self.render(DemandOrigin::StillImage, &update, slot);
-        // A tile that failed during the frame counts as loaded, so the frame
-        // drew the map without it, but the map fails the image on the error,
-        // as it does on the image's frame's own failure on the GPU. The
-        // demand ends first, so that the image fails with its result queued.
-        let fails = frame.events.iter().any(|event| match event {
+        let mut frame =
+            session.render_into_slot(origin, &update, target_generation, slot, true, self.reporting.queued_events());
+        // A failed tile counts as loaded, but the incomplete frame must not
+        // become available for acquisition.
+        let failed = frame.events.iter().any(|event| match event {
             RendererEvent::ResourceError(_) => true,
             RendererEvent::RenderFrameFinished { error, still_image, .. } => {
                 error.is_some() && *still_image == Some(pending)
             }
             _ => false,
         });
-        if fails {
+        if failed || frame.result.disposition == FrameDisposition::Rendered {
             self.still = None;
             self.still_rendered = Some(pending);
-            let result =
-                FrameResult::unrendered(DemandOrigin::StillImage, FrameDisposition::NoUpdate, update.generation);
-            self.publish_frame(frame.slot.map(|(slot, _)| (slot, None)), &result, turn);
-            return self.forward(frame.events, turn);
-        }
-        match frame.result.disposition {
-            FrameDisposition::Rendered => {
-                self.still = None;
-                self.still_rendered = Some(pending);
-                self.publish_rendered(frame, turn);
+            if failed {
+                frame.result = unrendered(FrameDisposition::NoUpdate);
+                frame.slot = slot.map(|slot| (slot, None));
             }
-            disposition => {
-                // A frame that a surface dropped is tried again.
-                if disposition == FrameDisposition::NoUpdate
-                    && let Some(still) = self.still.as_mut()
-                {
-                    still.tried = Some(update.generation);
-                }
-                if let Some((slot, published)) = frame.slot {
-                    self.end_slot(slot, published);
-                }
-                self.forward(frame.events, turn);
-            }
+            return self.publish_output(frame, turn);
         }
+        // A dropped surface frame may retry without a newer update.
+        if frame.result.disposition == FrameDisposition::NoUpdate
+            && let Some(still) = self.still.as_mut()
+        {
+            still.tried = Some(update.generation);
+        }
+        if let Some((slot, published)) = frame.slot {
+            self.shared.state.lock().ring.finish_slot(slot, published);
+        }
+        self.forward(frame.events, turn);
     }
 
     /// Whether the session can render a frame for a demand of its own: it
     /// attached, has a target, and a ring with a texture it may render into.
     fn can_render(&self) -> bool {
-        if self.torn_down || !self.is_bound() || self.attachment.is_none() {
+        if self.torn_down || !self.is_bound() || self.session.is_none() {
             return false;
         }
         let state = self.shared.state.lock();
         state.lifecycle == RenderSessionState::Attached && state.has_target && !state.ring.all_quarantined()
     }
 
-    fn generation(&self) -> u64 {
-        self.shared.state.lock().generation
-    }
-
-    /// Renders `update` for the demand of `origin` into the ring's `slot`,
-    /// which [`pick_slot`](Self::pick_slot) marked, or into a target without
-    /// a ring. Returns the frame, which
-    /// [`publish_rendered`](Self::publish_rendered) publishes.
-    fn render(&mut self, origin: DemandOrigin, update: &Update, slot: Option<usize>) -> RenderedFrame {
-        let Some(attachment) = self.attachment.as_mut() else {
-            if let Some(slot) = slot {
-                self.end_slot(slot, None);
-            }
-            let result = FrameResult::unrendered(origin, FrameDisposition::TargetNotReady, update.generation);
-            return RenderedFrame { result, events: Vec::new(), slot: None };
-        };
-        let (generation, next_frame_generation) = {
-            let state = self.shared.state.lock();
-            (state.generation, state.frame_generation + 1)
-        };
-        let queued_events = match &self.reporting {
-            RendererReporting::Direct { .. } => None,
-            RendererReporting::Queued(events) => Some(events),
-        };
-        let rendered = attachment.render_update(
-            update,
-            RenderStep {
-                origin,
-                scale_factor: self.scale_factor,
-                generation,
-                next_frame_generation,
-                slot,
-                still_owner: origin == DemandOrigin::StillImage,
-                queued_events,
-            },
-        );
-        if rendered.result.disposition == FrameDisposition::TargetNotReady && !rendered.dropped {
-            if let Some(slot) = slot {
-                self.end_slot(slot, None);
-            }
-            return RenderedFrame { result: rendered.result, events: rendered.events, slot: None };
-        }
-        {
+    /// Publishes a [`FrameOutput`]: updates graphics-object count, publishes
+    /// the frame result and ring slot atomically, then forwards renderer
+    /// events to the map.
+    fn publish_output(&mut self, output: FrameOutput, turn: &mut Turn<'_>) {
+        if output.entered_render {
             let mut state = self.shared.state.lock();
-            state.graphics_objects = state.graphics_objects.max(TargetAttachment::GRAPHICS_OBJECTS);
+            state.graphics_objects = state.graphics_objects.max(TargetSession::GRAPHICS_OBJECTS);
         }
-        if rendered.dropped {
-            let slot = slot.map(|slot| (slot, None));
-            return RenderedFrame { result: rendered.result, events: rendered.events, slot };
-        }
-        self.rendered_generation = generation;
-        let result = rendered.result;
-        let slot = slot.map(|slot| {
-            let published = match rendered.handoff {
-                Some(Ok(Handoff::GivenBack { slot: given, sync })) if given == slot && result.view.is_some() => {
-                    let device = self.attachment.as_ref().map(|a| a.local().device().clone());
-                    let texture = self.ring.as_ref().zip(device).and_then(|(ring, device)| ring.texture(slot, &device));
-                    Some(PublishedFrame { result: result.clone(), sync, texture })
-                }
-                Some(Ok(Handoff::Queued { slot: given, sync })) if given == slot && result.view.is_some() => {
-                    let texture = self.attachment.as_ref().and_then(|a| a.local().exported_texture(slot));
-                    Some(PublishedFrame { result: result.clone(), sync, texture })
-                }
-                _ => None,
-            };
-            (slot, published)
-        });
-        RenderedFrame { result, events: rendered.events, slot }
+        self.shared.publish_frame(output.slot, output.result, turn);
+        self.forward(output.events, turn);
     }
 
-    /// Publishes a frame: its result and ring slot, then the renderer's
-    /// events of the frame, which go to the map after the result, so that a
-    /// still image completes with its frame's result queued.
-    fn publish_rendered(&self, frame: RenderedFrame, turn: &mut Turn<'_>) {
-        self.publish_frame(frame.slot, &frame.result, turn);
-        self.forward(frame.events, turn);
-    }
-
-    /// Queues a frame result for the host, and wakes it unless it was woken
-    /// since its last drain.
-    pub(super) fn publish(&self, result: &FrameResult, turn: &mut Turn<'_>) {
-        self.publish_frame(None, result, turn);
-    }
-
-    /// Publishes a frame: ends the ring `slot` it rendered into, with what
-    /// the host may acquire of it, and queues its result as `publish` does.
-    /// The slot, the result and the session's frame generation change under
-    /// one lock, so a snapshot shows a frame only once its result can be
-    /// drained and, in a ring, its slot acquired.
-    fn publish_frame(&self, slot: Option<(usize, Option<PublishedFrame>)>, result: &FrameResult, turn: &mut Turn<'_>) {
-        let wake = {
-            let mut state = self.shared.state.lock();
-            if let Some((slot, published)) = slot {
-                state.ring.finish_slot(slot, published);
-            }
-            state.results.push(result.clone());
-            state.frame_generation = state.frame_generation.max(result.frame_generation);
-            let wake = !state.frame_woken;
-            state.frame_woken = true;
-            wake.then(|| state.frame_wake.clone()).flatten()
-        };
-        if let Some(wake) = wake {
-            turn.push(move || wake());
-        }
-    }
-
-    /// Ends every demand on its way with `disposition`, the still image's
-    /// included, and reports whether any host demand ended.
-    pub(crate) fn end_demands(&mut self, disposition: FrameDisposition, turn: &mut Turn<'_>) -> bool {
+    /// Ends host demands in delivery order, then the still image. Each guard
+    /// remains live until its result is visible to the host.
+    pub(super) fn end_demands(&mut self, disposition: FrameDisposition, turn: &mut Turn<'_>) -> bool {
         let latest = self.latest_generation(turn);
-        let pending: Vec<_> = self
-            .parked
-            .drain(..)
-            .chain(self.queue.drain(..))
-            .chain(self.waiting.drain(..).map(|(pending, _)| pending))
-            .collect();
-        let ended = !pending.is_empty();
-        for pending in pending {
-            self.publish(&FrameResult::unrendered(pending.origin, disposition, latest), turn);
+        let mut ended_host = false;
+        let waiting = self.waiting.drain(..).map(|(pending, _)| pending);
+        for pending in self.parked.drain(..).chain(self.queue.drain(..)).chain(waiting) {
+            self.shared.publish(FrameResult::unrendered(pending.origin, disposition, latest), turn);
+            ended_host = true;
         }
         if self.still.take().is_some() {
-            self.publish(&FrameResult::unrendered(DemandOrigin::StillImage, disposition, latest), turn);
+            self.shared.publish(FrameResult::unrendered(DemandOrigin::StillImage, disposition, latest), turn);
         }
-        ended
+        ended_host
     }
 
     /// Ends every demand on its way as a barrier does, then demands the
@@ -584,8 +446,8 @@ impl Worker {
         }
         let ended = self.end_demands(FrameDisposition::NoUpdate, turn);
         if ended
-            && let Some(attachment) = self.attachment.as_ref()
-            && self.latest(turn).is_some_and(|update| update.generation != attachment.rendered_update())
+            && let Some(session) = self.session.as_ref()
+            && self.latest(turn).is_some_and(|update| update.generation != session.rendered_update())
         {
             self.wake_for_redraw(turn);
         }
@@ -614,5 +476,41 @@ impl Worker {
             caller.resizes_landed += 1;
         }
         self.pump(turn);
+    }
+}
+
+impl SessionShared {
+    /// Picks a slot and reads the target generation that the frame will show.
+    fn pick_slot(&self) -> (RingPick, u64) {
+        let mut state = self.state.lock();
+        (state.ring.pick_slot(), state.generation)
+    }
+
+    /// Queues a frame result for the host, and wakes it unless it was woken
+    /// since its last drain.
+    pub(super) fn publish(&self, result: FrameResult, turn: &mut Turn<'_>) {
+        self.publish_frame(None, result, turn);
+    }
+
+    /// Publishes a frame: ends the ring `slot` it rendered into, with what
+    /// the host may acquire of it, and queues its result as `publish` does.
+    /// The slot, the result and the session's frame generation change under
+    /// one lock, so a snapshot shows a frame only once its result can be
+    /// drained and, in a ring, its slot acquired.
+    fn publish_frame(&self, slot: Option<(usize, Option<PublishedFrame>)>, result: FrameResult, turn: &mut Turn<'_>) {
+        let wake = {
+            let mut state = self.state.lock();
+            if let Some((slot, published)) = slot {
+                state.ring.finish_slot(slot, published);
+            }
+            state.frame_generation = state.frame_generation.max(result.frame_generation);
+            state.results.push(result);
+            let wake = !state.frame_woken;
+            state.frame_woken = true;
+            wake.then(|| state.frame_wake.clone()).flatten()
+        };
+        if let Some(wake) = wake {
+            turn.push(move || wake());
+        }
     }
 }

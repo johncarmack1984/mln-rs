@@ -19,7 +19,7 @@ use mln_style::size::Size;
 
 #[cfg(any(has_vulkan, has_native_webgpu))]
 use crate::support::device_of;
-use crate::support::{Session, runtime, serve_level_dem, wait};
+use crate::support::{Session, map_with, runtime, serve_level_dem, wait};
 
 const SIZE: Size = Size { width: 64, height: 48 };
 /// The size of the host\'s textures, which the backends take as gfx\'s.
@@ -69,9 +69,8 @@ fn map_of(runtime: &Runtime, terrain: bool) -> Map {
         map: mln_engine::map::MapOptions { size: SIZE, map_mode: MapMode::Continuous, ..Default::default() },
         ..Default::default()
     };
-    let (map, created) = runtime.create_map(options).unwrap();
-    created.wait().unwrap();
-    wait(map.set_style_json(style(terrain)));
+    let map = map_with(runtime, options);
+    wait(|r| map.set_style_json(style(terrain), r));
     let camera = CameraOptions {
         center: Some(LatLng::new(40.7, WALL + 0.0001).unwrap()),
         zoom: Some(17.0),
@@ -81,7 +80,7 @@ fn map_of(runtime: &Runtime, terrain: bool) -> Map {
         padding: Some(EdgeInsets::new(6.0, 10.0, 0.0, 0.0)),
         ..Default::default()
     };
-    wait(map.update_camera(CameraUpdate { camera, ..CameraUpdate::default() }));
+    wait(|r| map.update_camera(CameraUpdate { camera, ..CameraUpdate::default() }, r));
     map
 }
 
@@ -198,7 +197,7 @@ fn check_frame_depth(
     let depth = read(&frame);
     check_depth(target_name, &projection, terrain, |x, y| depth[(y * SIZE.width + x) as usize]);
     drop(frame);
-    wait(session.detach_target());
+    wait(|r| session.detach_target(r));
 }
 
 #[cfg(has_vulkan)]
@@ -511,7 +510,7 @@ mod vulkan {
         assert_eq!(None, texture.depth);
         assert!(matches!(texture.native_kind(), Some(mln_runtime::FrameTextureKind::Vulkan { .. })));
         drop(frame);
-        wait(session.detach_target());
+        wait(|r| session.detach_target(r));
     }
 }
 

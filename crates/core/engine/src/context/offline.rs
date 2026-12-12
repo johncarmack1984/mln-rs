@@ -83,8 +83,19 @@ impl<'a> Offline<'a> {
     /// Fails with [`ErrorKind::InvalidArgument`](mln_style::error::ErrorKind)
     /// when `side_database_path` names no existing readable database file.
     pub fn merge_regions(&self, side_database_path: &str) -> Result<Vec<OfflineRegion>, Error> {
-        check_side_database(side_database_path)?;
+        Self::check_side_database(side_database_path)?;
         await_db(self.database, |reply| self.database.merge_offline_regions(side_database_path, reply))
+    }
+
+    /// Checks that `path` names an existing file that opens for reading. SQLite
+    /// would otherwise take an empty path, `:memory:` or a `file:` URI for an
+    /// in-memory database, and create a missing file.
+    pub fn check_side_database(path: &str) -> Result<(), Error> {
+        let unreadable = || Error::invalid_argument("side database path must name an existing readable database file");
+        if path.is_empty() || path.starts_with(':') || path.starts_with("file:") || !Path::new(path).is_file() {
+            return Err(unreadable());
+        }
+        std::fs::File::open(path).map(drop).map_err(|_| unreadable())
     }
 
     /// Replaces a region's metadata and returns the updated region.
@@ -203,16 +214,9 @@ impl Offline<'_> {
         let _ = (region_id, self._marker);
         Err(super::no_database())
     }
-}
 
-/// Checks that `path` names an existing file that opens for reading. SQLite
-/// would otherwise take an empty path, `:memory:` or a `file:` URI for an
-/// in-memory database, and create a missing file.
-#[cfg(has_cache_database)]
-fn check_side_database(path: &str) -> Result<(), Error> {
-    let unreadable = || Error::invalid_argument("side database path must name an existing readable database file");
-    if path.is_empty() || path.starts_with(':') || path.starts_with("file:") || !Path::new(path).is_file() {
-        return Err(unreadable());
+    /// Checks that `path` names an existing file that opens for reading.
+    pub fn check_side_database(_path: &str) -> Result<(), Error> {
+        Err(super::no_database())
     }
-    std::fs::File::open(path).map(drop).map_err(|_| unreadable())
 }

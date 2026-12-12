@@ -302,7 +302,7 @@ fn load_sprite(
     pixel_ratio: f32,
     run_loop: &Queue<()>,
 ) -> (Map, MapEvent) {
-    let options = MapOptions { pixel_ratio, ..Default::default() };
+    let options = MapOptions { scale_factor: f64::from(pixel_ratio), ..Default::default() };
     let mut map = map_over(file_source, options);
     let handle = run_loop.clone();
     map.set_reports_waker(Some(Arc::new(move || handle.stop())));

@@ -8,11 +8,11 @@ use std::sync::mpsc::{Sender, channel};
 
 use httpmock::MockServer;
 use mln_engine::storage::resource_transform::Transformed;
-use mln_runtime::{AttachOptions, Map, ResourceRequest, Runtime, RuntimeOptions};
+use mln_runtime::{AttachOptions, Map, Reply, ResourceRequest, Runtime, RuntimeOptions};
 use mln_style::size::Size;
 use parking_lot::Mutex;
 
-use crate::support::{Count, EMPTY_STYLE, map, offscreen, wait};
+use crate::support::{Count, EMPTY_STYLE, map, offscreen, start, wait};
 
 /// The calling thread's name, and a flag that it sets once it has ended.
 #[derive(Clone)]
@@ -54,7 +54,7 @@ impl Ended {
 
 /// The runtime's thread.
 fn runtime_thread(map: &Map) -> Ended {
-    wait(map.with_core(|_| Ended::here()))
+    wait(|r| map.with_core(|_| Ended::here(), r))
 }
 
 /// Attaches an offscreen target whose frame wake increments `dropped` when
@@ -74,8 +74,7 @@ fn attach_tracking_wake(map: &Map, dropped: Count) {
         })),
         ..AttachOptions::default()
     };
-    let attached = map.attach_target(target, options).unwrap();
-    attached.wait().unwrap();
+    wait(|r| map.attach_target(target, options, r));
 }
 
 #[test]
@@ -90,12 +89,17 @@ fn dropping_a_runtime_waits_for_its_threads() {
     // file source.
     let (network, network_thread) = channel();
     let network = Mutex::new(network);
-    wait(runtime.set_resource_transform(move |_, _, done| {
-        let _ = network.lock().send(Ended::here());
-        done(Ok(Transformed::default()));
-    }));
+    wait(|r| {
+        runtime.set_resource_transform(
+            move |_, _, done| {
+                let _ = network.lock().send(Ended::here());
+                done(Ok(Transformed::default()));
+            },
+            r,
+        )
+    });
     let map = map(&runtime);
-    wait(map.set_style_url(format!("{}/style.json", server.base_url())));
+    wait(|r| map.set_style_url(format!("{}/style.json", server.base_url()), r));
     let threads = [runtime_thread(&map), network_thread.recv().unwrap()];
     drop(map);
     drop(runtime);
@@ -114,25 +118,35 @@ fn dropping_a_runtime_waits_for_its_network_thread_that_a_request_holds() {
     let runtime = Runtime::new(&crate::support::online_options()).unwrap();
     let (network, network_thread) = channel();
     let network = Mutex::new(network);
-    wait(runtime.set_resource_transform(move |_, _, done| {
-        let _ = network.lock().send(Ended::here());
-        done(Ok(Transformed::default()));
-    }));
+    wait(|r| {
+        runtime.set_resource_transform(
+            move |_, _, done| {
+                let _ = network.lock().send(Ended::here());
+                done(Ok(Transformed::default()));
+            },
+            r,
+        )
+    });
     // The provider passes the first style through, to the network, and
     // hands the request for the second to this thread, which holds it, and
     // the network file source with it, past the runtime's drop.
     let (held, requests) = channel();
-    wait(runtime.set_resource_provider(move |request: ResourceRequest| {
-        if request.resource().url.starts_with("custom://") {
-            held.send(request).unwrap();
-        } else {
-            request.pass_through().unwrap();
-        }
-    }));
+    wait(|r| {
+        runtime.set_resource_provider(
+            move |request: ResourceRequest| {
+                if request.resource().url.starts_with("custom://") {
+                    held.send(request).unwrap();
+                } else {
+                    request.pass_through().unwrap();
+                }
+            },
+            r,
+        )
+    });
     let map = map(&runtime);
-    wait(map.set_style_url(format!("{}/style.json", server.base_url())));
+    wait(|r| map.set_style_url(format!("{}/style.json", server.base_url()), r));
     let network = network_thread.recv().unwrap();
-    let _load = map.set_style_url("custom://held").unwrap();
+    map.set_style_url("custom://held", Reply::ignore()).unwrap();
     let request = requests.recv().unwrap();
     drop(map);
     drop(runtime);
@@ -146,7 +160,7 @@ fn dropping_a_map_waits_for_its_render_target_teardown() {
     let map = map(&runtime);
     let torn_down = Count::default();
     attach_tracking_wake(&map, torn_down.clone());
-    wait(map.detach_target());
+    wait(|r| map.detach_target(r));
     assert_eq!(torn_down.get(), 1, "the target hadn't finished tearing down before detach completed");
     // The map claim is already released, so another target can attach at once.
     let torn_down = Count::default();
@@ -164,12 +178,11 @@ fn a_runtime_dropped_on_its_own_thread_ends() {
     // The runtime's thread waits until this thread has let go of the map,
     // then drops the map's last handle, and the runtime's with it.
     let (open, gate) = channel::<()>();
-    let parked = map.with_core(move |_| gate.recv().unwrap()).unwrap();
+    map.with_core(move |_| gate.recv().unwrap(), Reply::ignore()).unwrap();
     let last = map.clone();
-    let dropped = map.with_core(move |_| drop(last)).unwrap();
+    map.with_core(move |_| drop(last), Reply::ignore()).unwrap();
     drop(map);
     open.send(()).unwrap();
-    drop((parked, dropped));
     ended.wait();
 }
 
@@ -183,9 +196,9 @@ fn a_map_dropped_in_its_target_callback_ends() {
     // of the map, then drops its last handle in the next one without
     // deadlocking on itself.
     let (open, gate) = channel::<()>();
-    map.send_target_then(Map::render_barrier, move |_| gate.recv().unwrap()).unwrap();
+    map.render_barrier(Reply::callback(move |_| gate.recv().unwrap())).unwrap();
     let last = map.clone();
-    map.send_target_then(Map::render_barrier, move |_| drop(last)).unwrap();
+    map.render_barrier(Reply::callback(move |_| drop(last))).unwrap();
     drop(map);
     open.send(()).unwrap();
     torn_down.wait_for(1);
@@ -208,10 +221,15 @@ fn dropping_a_released_runtime_doesnt_wait_for_its_thread() {
     let (go_on, gone_on) = channel();
     let (saw, saw_host) = channel();
     let blocker = WaitsForHost(Mutex::new(gone_on), saw);
-    wait(runtime.set_event_handler(move |_| {
-        let _ = &blocker;
-    }));
-    let released = runtime.release().unwrap();
+    wait(|r| {
+        runtime.set_event_handler(
+            move |_| {
+                let _ = &blocker;
+            },
+            r,
+        )
+    });
+    let released = start(|r| runtime.release(r));
     drop(runtime);
     go_on.send(()).unwrap();
     saw_host.recv().expect("the runtime's thread saw this one go on");
@@ -227,15 +245,15 @@ fn orderly_release_retires_session_wakes_before_completion() {
     // caller still holds the Map handle.
     let wake_dropped = Count::default();
     attach_tracking_wake(&map, wake_dropped.clone());
-    wait(map.detach_target());
+    wait(|r| map.detach_target(r));
     assert_eq!(wake_dropped.get(), 1, "the target's wake outlived its detach");
 
     // Releasing the map with an attached target retires its wakes before
     // completion and completes cleanly before runtime release.
     let wake_dropped = Count::default();
     attach_tracking_wake(&map, wake_dropped.clone());
-    wait(map.release());
+    wait(|r| map.release(r));
     assert_eq!(wake_dropped.get(), 1, "the target's wake outlived map release");
 
-    wait(runtime.release());
+    wait(|r| runtime.release(r));
 }

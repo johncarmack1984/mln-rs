@@ -18,7 +18,7 @@ fn render_frames(style: &str, start: Instant, steps: &[Duration]) -> Vec<Premult
     let registry = builder.build();
 
     let context = Context::with_registry(&ContextOptions::default(), registry).unwrap();
-    let options = MapOptions { map_mode: MapMode::Continuous, size, pixel_ratio: 1.0, ..Default::default() };
+    let options = MapOptions { map_mode: MapMode::Continuous, size, scale_factor: 1.0, ..Default::default() };
     let mut map = context.create_map(options).unwrap();
     map.hold_frame_clock(start);
     map.set_target(MapTarget::Offscreen { size, device: Some(render_test::harness_device().unwrap()) }).unwrap();

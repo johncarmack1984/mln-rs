@@ -11,7 +11,7 @@ use ::mln_engine::camera::{
     PitchLimit, TransitionEnd, TransitionOutcome,
 };
 use mln_engine::geo::{EdgeInsets, ScreenCoordinate};
-use mln_runtime::{Applied, CameraFitArea, CameraFitOptions, CameraFitUpdate, TileOptions, ViewportOptions};
+use mln_runtime::{CameraFitArea, CameraFitOptions, CameraFitUpdate, TileOptions, ViewportOptions};
 use mln_style::geo::LatLngBounds;
 use mln_style::geometry::for_each_point;
 use mln_style::unitbezier::UnitBezier;
@@ -280,8 +280,8 @@ impl Animation {
 /// given. A send that fails gives the user data back to the caller.
 fn send_with(
     handler: Option<EndHandler>,
-    send: impl FnOnce(EndCallbackFn) -> Result<mln_runtime::Completion<Applied>, mln_style::error::Error>,
-) -> Result<mln_runtime::Completion<Applied>, mln_style::error::Error> {
+    send: impl FnOnce(EndCallbackFn) -> Result<(), mln_style::error::Error>,
+) -> Result<(), mln_style::error::Error> {
     let handler = handler.map(Arc::new);
     let claim = handler.as_ref().map(|handler| handler.claim());
     let ended = handler.clone();
@@ -685,7 +685,9 @@ pub(crate) unsafe extern "C" fn mln_map_update_camera(
         let update = CameraUpdate { mode, camera, animation, phase: GesturePhase::None };
         // SAFETY: the caller's contract.
         unsafe {
-            command(map, completion, move |map| send_with(handler, |on_end| map.update_camera_then(update, on_end)))
+            command(map, completion, move |map, reply| {
+                send_with(handler, |on_end| map.update_camera_then(update, on_end, reply))
+            })
         }
     })
 }
@@ -722,7 +724,9 @@ pub(crate) unsafe extern "C" fn mln_map_apply_camera_delta(
         delta.validate().map_err(|error| Error::invalid_argument(error.to_string()))?;
         // SAFETY: the caller's contract.
         unsafe {
-            command(map, completion, move |map| send_with(handler, |on_end| map.apply_camera_delta_then(delta, on_end)))
+            command(map, completion, move |map, reply| {
+                send_with(handler, |on_end| map.apply_camera_delta_then(delta, on_end, reply))
+            })
         }
     })
 }
@@ -744,9 +748,9 @@ pub(crate) unsafe extern "C" fn mln_map_cancel_camera_transitions(
         let transition_id = unsafe { transition_id.as_ref() }.copied();
         // SAFETY: the caller's contract.
         unsafe {
-            command(map, completion, move |map| match transition_id {
-                Some(id) => map.cancel_camera_transitions_with_id(id),
-                None => map.cancel_camera_transitions(),
+            command(map, completion, move |map, reply| match transition_id {
+                Some(id) => map.cancel_camera_transitions_with_id(id, reply),
+                None => map.cancel_camera_transitions(reply),
             })
         }
     })
@@ -793,7 +797,7 @@ pub(crate) unsafe extern "C" fn mln_map_lat_lng_bounds_for_camera(
             query(
                 map,
                 completion,
-                |map| map.lat_lng_bounds_for_camera(camera),
+                |map, reply| map.lat_lng_bounds_for_camera(camera, reply),
                 |bounds| Plain(geo::from_lat_lng_bounds(bounds)),
             )
         }
@@ -897,7 +901,12 @@ pub(crate) unsafe extern "C" fn mln_map_camera_for_area(
         let options = unsafe { self::fit_options(fit_options) }?;
         // SAFETY: the caller's contract.
         unsafe {
-            query(map, completion, |map| map.camera_for(area, options), |camera| Plain(from_camera_options(&camera)))
+            query(
+                map,
+                completion,
+                |map, reply| map.camera_for(area, options, reply),
+                |camera| Plain(from_camera_options(&camera)),
+            )
         }
     })
 }
@@ -928,7 +937,9 @@ pub(crate) unsafe extern "C" fn mln_map_fit_camera(
         let update = CameraFitUpdate { mode, fit, animation };
         // SAFETY: the caller's contract.
         unsafe {
-            command(map, completion, move |map| send_with(handler, |on_end| map.fit_camera_then(area, &update, on_end)))
+            command(map, completion, move |map, reply| {
+                send_with(handler, |on_end| map.fit_camera_then(area, &update, on_end, reply))
+            })
         }
     })
 }
@@ -973,7 +984,7 @@ pub(crate) unsafe extern "C" fn mln_map_set_free_camera_options(
         // SAFETY: the caller's contract.
         let options = free_camera_options(&unsafe { abi::read_sized(options) }?)?;
         // SAFETY: the caller's contract.
-        unsafe { command(map, completion, |map| map.set_free_camera_options(options)) }
+        unsafe { command(map, completion, |map, reply| map.set_free_camera_options(options, reply)) }
     })
 }
 

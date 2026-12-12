@@ -22,7 +22,7 @@ use crate::generated::types::{
     mln_rendered_feature_query_options, mln_rendered_query_geometry, mln_screen_point, mln_source_feature,
     mln_source_feature_query_options, mln_status,
 };
-use crate::{buffer, map, parse_thread, render_session};
+use crate::{buffer, map, parse_thread};
 
 fn point(point: mln_screen_point) -> ScreenCoordinate {
     ScreenCoordinate::new(point.x, point.y)
@@ -286,10 +286,10 @@ pub(crate) unsafe extern "C" fn mln_map_query_rendered_features(
         let (geometry, options) = unsafe { (self::geometry(geometry)?, rendered_options(options, &functions)?) };
         // SAFETY: the caller's contract.
         unsafe {
-            render_session::operation(
+            map::query(
                 map,
                 completion,
-                |session| session.query_rendered_features(geometry, options),
+                |session, reply| session.query_rendered_features(geometry, options, reply),
                 |features| RenderedFeatures::new(&features),
             )
         }
@@ -315,10 +315,10 @@ pub(crate) unsafe extern "C" fn mln_map_query_source_features(
         let (source_id, options) = unsafe { (self::source_id(source_id)?, source_options(options, &functions)?) };
         // SAFETY: the caller's contract.
         unsafe {
-            render_session::operation(
+            map::query(
                 map,
                 completion,
-                |session| session.query_source_features(source_id, options),
+                |session, reply| session.query_source_features(source_id, options, reply),
                 |features| {
                     SourceFeatures(
                         features
@@ -360,14 +360,17 @@ pub(crate) unsafe extern "C" fn mln_map_get_cluster_features(
         };
         // SAFETY: the caller's contract.
         unsafe {
-            render_session::operation(
+            map::query(
                 map,
                 completion,
-                move |session| match leaves {
-                    None => session.cluster_children(source_id, cluster_id),
-                    Some(page) => {
-                        session.cluster_leaves(source_id, cluster_id, Page { limit: page.limit, offset: page.offset })
-                    }
+                move |session, reply| match leaves {
+                    None => session.cluster_children(source_id, cluster_id, reply),
+                    Some(page) => session.cluster_leaves(
+                        source_id,
+                        cluster_id,
+                        Page { limit: page.limit, offset: page.offset },
+                        reply,
+                    ),
                 },
                 |features| feature_collection(&features),
             )
@@ -393,10 +396,10 @@ pub(crate) unsafe extern "C" fn mln_map_get_cluster_expansion_zoom(
         let source_id = unsafe { self::source_id(source_id) }?;
         // SAFETY: the caller's contract.
         unsafe {
-            render_session::operation(
+            map::query(
                 map,
                 completion,
-                |map: &::mln_runtime::Map| map.cluster_expansion_zoom(source_id, cluster_id),
+                |map: &::mln_runtime::Map, reply| map.cluster_expansion_zoom(source_id, cluster_id, reply),
                 u32::from,
             )
         }

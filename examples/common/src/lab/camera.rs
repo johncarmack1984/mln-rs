@@ -746,7 +746,7 @@ mod tests {
     #[test]
     fn camera_panel_tabs_configure_limits_and_per_axis_elasticity() {
         let context = Context::with_registry(&ContextOptions::default(), crate::registry()).unwrap();
-        let options = MapOptions { size: Size::new(512, 512), pixel_ratio: 1.0, ..Default::default() };
+        let options = MapOptions { size: Size::new(512, 512), scale_factor: 1.0, ..Default::default() };
         let mut map = context.create_map(options).unwrap();
         let mut lab = Lab::new();
         lab.sync_camera_bounds(&map.snapshot().bounds);

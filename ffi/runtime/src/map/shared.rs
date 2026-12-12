@@ -4,7 +4,7 @@ use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use mln_engine::camera::{Elevation, FrameClock};
+use mln_engine::camera::{Elevation, FrameClock, LogicalExtent};
 use mln_engine::map::{MapMode, MapSnapshot};
 use mln_engine::{StillImageId, UpdateReader};
 use mln_style::error::Error;
@@ -12,9 +12,9 @@ use mln_style::size::Size;
 use mln_style::time::Instant;
 use parking_lot::Mutex;
 
-use super::actor::{TargetSlot, apply_command, remove, sample_frame, unbind};
+use super::actor::{TargetSlot, apply_command, remove, run_command, sample_frame, unbind};
 use super::{Applied, MapId, MapOptions};
-use crate::completion::{Completion, Resolver};
+use crate::completion::{Reply, Resolver};
 use crate::event::EventMask;
 #[cfg(not(target_family = "wasm"))]
 use crate::render::Driver;
@@ -22,7 +22,7 @@ use crate::render::{
     CoreWorkGuard, RenderSessionState, SessionId, SessionQueue, SessionShared, Turn, WorkId, Worker, post_caller,
     run_core_in_task,
 };
-use crate::runtime::{Outbox, RuntimeCore, RuntimeShared};
+use crate::runtime::{CoreTask, Outbox, RuntimeCore, RuntimeShared};
 
 /// What the runtime's thread publishes for a map's handles.
 pub(crate) struct Published {
@@ -133,17 +133,19 @@ pub(crate) struct MapShared {
     pub(super) published: Arc<Published>,
 }
 
+type TargetResize = (Arc<SessionShared>, Reply<Applied>);
+
 impl MapShared {
     pub(crate) fn new(id: MapId, runtime: Arc<RuntimeShared>, options: &MapOptions, published: Arc<Published>) -> Self {
         MapShared {
             id,
             runtime,
             mode: options.map.map_mode,
-            scale_factor: AtomicU64::new(f64::from(options.map.pixel_ratio).to_bits()),
-            tile_cache_enabled: options.tile_cache_enabled,
-            system_fonts: options.system_fonts,
-            local_ideographs: options.local_ideographs,
-            text_language: options.text_language.as_deref().map(Arc::from),
+            scale_factor: AtomicU64::new(options.map.scale_factor.to_bits()),
+            tile_cache_enabled: options.map.tile_cache_enabled,
+            system_fonts: options.map.system_fonts,
+            local_ideographs: options.map.local_ideographs,
+            text_language: options.map.text_language.as_deref().map(Arc::from),
             target: Mutex::new(None),
             target_generation: AtomicU64::new(0),
             sent: Mutex::new(1),
@@ -169,41 +171,50 @@ impl MapShared {
         *self.sent.lock()
     }
 
-    /// A completion that the runtime's thread resolves, or with
-    /// `discard`, one whose result is discarded, as
-    /// [`Completion::discarded`] makes it.
-    pub(crate) fn completion<R: Send + 'static>(&self, discard: Option<fn(Error)>) -> (Completion<R>, Resolver<R>) {
-        match discard {
-            Some(on_failure) => Completion::discarded(on_failure),
-            None => self.runtime.completion(),
-        }
+    /// Checks that the map is not released and the runtime is still running,
+    /// numbers a command, and constructs & posts the task only once committed.
+    /// If the map is released or the runtime stopped, `build` is never called.
+    pub(crate) fn post_checked<F>(&self, build: impl FnOnce(MapId, u64) -> F) -> Result<(), Error>
+    where
+        F: FnOnce(&mut RuntimeCore, &mut Outbox) + Send + 'static,
+    {
+        let rejected = self.post_checked_deferred(build)?;
+        drop(rejected);
+        Ok(())
     }
 
-    /// Numbers a command and posts it to the runtime's thread.
-    pub(crate) fn send<R: Send + 'static>(
+    /// Like [`post_checked`](Self::post_checked), returning any rejected task
+    /// if the queue closed between `check_running` and posting so callers
+    /// holding additional locks can drop it after unlocking.
+    pub(crate) fn post_checked_deferred<F>(
         &self,
-        discard: Option<fn(Error)>,
-        command: impl FnOnce(&mut RuntimeCore, &mut Outbox, MapId, u64, Resolver<R>) + Send + 'static,
-    ) -> Result<Completion<R>, Error> {
+        build: impl FnOnce(MapId, u64) -> F,
+    ) -> Result<Option<CoreTask>, Error>
+    where
+        F: FnOnce(&mut RuntimeCore, &mut Outbox) + Send + 'static,
+    {
         let mut sent = self.sent.lock();
         if self.released.load(Ordering::SeqCst) {
             return Err(released());
         }
         self.runtime.check_running()?;
-        let (completion, resolver) = self.completion(discard);
         let id = self.id;
         *sent += 1;
         let sequence = *sent;
-        self.runtime.post(move |core, outbox| command(core, outbox, id, sequence, resolver));
-        Ok(completion)
+        let task = build(id, sequence);
+        Ok(self.runtime.post_deferred(task))
     }
 
-    /// Releases the map: no command is sent after its removal. Fails when
-    /// the map was released already.
-    pub(super) fn release(&self, done: Option<Resolver<()>>) -> Result<(), Error> {
-        self.close()?;
-        self.remove(done);
-        Ok(())
+    /// Numbers a command and posts it to the runtime's thread.
+    pub(crate) fn send<R: Send + 'static>(
+        &self,
+        reply: Reply<R>,
+        command: impl FnOnce(&mut RuntimeCore, &mut Outbox, MapId, u64, Resolver<R>) + Send + 'static,
+    ) -> Result<(), Error> {
+        self.post_checked(move |id, sequence| {
+            let resolver = reply.into_resolver();
+            move |core: &mut RuntimeCore, outbox: &mut Outbox| command(core, outbox, id, sequence, resolver)
+        })
     }
 
     /// Refuses the commands sent from now on. Fails when the map was
@@ -224,7 +235,7 @@ impl MapShared {
         }
         let id = self.id;
         // A runtime that a panic stopped let go of the map already.
-        self.runtime.post_or_stopped(
+        self.runtime.remove_map(
             done,
             move |core, outbox, done| remove(core, id, done, outbox),
             |done| {
@@ -233,38 +244,41 @@ impl MapShared {
                 }
             },
         );
-        self.runtime.map_released();
     }
 
-    /// Reserves the map for the target `session`.
-    pub(crate) fn claim_target(&self, session: Arc<SessionShared>) -> Result<(), Error> {
-        let mut slot = self.target.lock();
-        if self.released.load(Ordering::SeqCst) {
-            return Err(released());
-        }
-        if slot.as_ref().is_some_and(|existing| existing.claimed) {
-            return Err(Error::invalid_state("the map already has an attached render target"));
-        }
-        *slot = Some(TargetSlot { session, claimed: true, removal: None });
-        Ok(())
-    }
-
-    /// Reverts a target claim when binding fails before the target started.
-    /// If a concurrent release or dispose deferred its removal onto this slot,
-    /// completes that removal so `live_maps` and its completion are never
-    /// stranded.
-    pub(crate) fn clear_target_on_error(&self, id: SessionId) {
-        let removal = {
+    /// Reserves the map for `session`, runs `commit` (while holding the locks),
+    /// and posts the bind task built by `build` in one atomic step under the
+    /// target and sequence locks. Fails without calling `commit` or `build` if
+    /// the map is released, already has a claimed target, or its runtime has
+    /// stopped.
+    pub(crate) fn claim_and_post<F>(
+        &self,
+        session: Arc<SessionShared>,
+        commit: impl FnOnce() -> LogicalExtent,
+        build: impl FnOnce(MapId, u64, LogicalExtent) -> F,
+    ) -> Result<u64, Error>
+    where
+        F: FnOnce(&mut RuntimeCore, &mut Outbox) + Send + 'static,
+    {
+        let (sequence, rejected) = {
             let mut slot = self.target.lock();
-            if slot.as_ref().is_some_and(|existing| existing.session.id == id) {
-                slot.take().and_then(|existing| existing.removal)
-            } else {
-                None
+            let mut sent = self.sent.lock();
+            if self.released.load(Ordering::SeqCst) {
+                return Err(released());
             }
+            if slot.as_ref().is_some_and(|existing| existing.claimed) {
+                return Err(Error::invalid_state("the map already has an attached render target"));
+            }
+            self.runtime.check_running()?;
+            let extent = commit();
+            *slot = Some(TargetSlot { session, claimed: true, removal: None });
+            *sent += 1;
+            let sequence = *sent;
+            let task = build(self.id, sequence, extent);
+            (sequence, self.runtime.post_deferred(task))
         };
-        if let Some(removal) = removal {
-            self.remove(Some(removal));
-        }
+        drop(rejected);
+        Ok(sequence)
     }
 
     /// Marks the target `id` as no longer claiming the map so another target
@@ -291,9 +305,48 @@ impl MapShared {
         self.target.lock().as_ref().map(|slot| Arc::clone(&slot.session))
     }
 
-    /// Returns the map's active (claimed) target, if any.
-    pub(crate) fn active_target(&self) -> Option<Arc<SessionShared>> {
-        self.target.lock().as_ref().filter(|slot| slot.claimed).map(|slot| Arc::clone(&slot.session))
+    /// Post an unattached resize before a target can claim the map, or
+    /// leave the reply uncommitted for the target that claimed it first.
+    pub(super) fn resize_unattached_or_target(
+        &self,
+        extent: LogicalExtent,
+        reply: Reply<Applied>,
+    ) -> Result<Option<TargetResize>, Error> {
+        let rejected = {
+            let slot = self.target.lock();
+            let mut sent = self.sent.lock();
+            if self.is_released() {
+                return Err(released());
+            }
+            if let Some(target) = slot.as_ref().filter(|target| target.claimed) {
+                return Ok(Some((Arc::clone(&target.session), reply)));
+            }
+            let LogicalExtent { size, scale_factor } = extent;
+            if size.is_empty() {
+                return Err(Error::invalid_argument("logical size dimensions must be positive"));
+            }
+            mln_engine::map::validate_scale_factor(scale_factor)?;
+            mln_engine::target::physical_size(size, scale_factor)?;
+            self.runtime.check_running()?;
+            self.scale_factor.store(scale_factor.to_bits(), Ordering::SeqCst);
+            *sent += 1;
+            let sequence = *sent;
+            let id = self.id;
+            let resolver = reply.into_resolver();
+            self.runtime.post_deferred(move |core, outbox| {
+                run_command(
+                    core,
+                    id,
+                    sequence,
+                    move |entry, _| entry.map.resize(extent),
+                    |(), entry| entry.applied(),
+                    resolver,
+                    outbox,
+                );
+            })
+        };
+        drop(rejected);
+        Ok(None)
     }
 
     /// Unbinds the target `id` from the map on the runtime's thread, after
@@ -346,110 +399,109 @@ impl MapShared {
         sample
     }
 
-    /// Resizes the map to `size` at `scale_factor` and runs `change` on the
+    /// Resizes the map to `size` at `scale_factor` and runs the change on the
     /// core-worker target in a single FIFO step on the runtime's queue.
-    pub(crate) fn resize_for_core_session<T: Send + 'static>(
+    ///
+    /// Runs `commit` only after the map and runtime checks pass, so failing
+    /// synchronously never mutates session state or commits the caller's reply.
+    /// Returns any rejected task (when the queue closed concurrently) so the
+    /// caller can drop it after unlocking `shared.state`.
+    pub(crate) fn resize_for_core_session<T: Send + 'static, F>(
         &self,
         size: Size,
         scale_factor: f64,
         shared: Arc<SessionShared>,
-        work: WorkId,
-        change: impl FnOnce(&mut Worker, Size, f64, Applied, &mut Turn<'_>) -> Result<T, Error> + Send + 'static,
-    ) -> Result<(), Error> {
-        self.scale_factor.store(scale_factor.to_bits(), Ordering::SeqCst);
-        let mut guard = CoreWorkGuard::new(&shared, work);
-        let sent = self.send(Some(drop), move |core, outbox, map_id, sequence, resolver: Resolver<()>| {
-            drop(resolver);
-            let id = shared.id;
-            if shared.state.lock().lifecycle == RenderSessionState::Abandoned {
-                guard.disarm();
-                run_core_in_task(core, id, |_, _| {}, outbox);
-                return;
-            }
-            if !core.maps.contains_key(&map_id) {
-                guard.disarm();
-                if let Some(resolver) = shared.take_work::<T>(work) {
-                    let shared = Arc::clone(&shared);
-                    outbox.push(move || {
-                        let _call = shared.enter_call();
-                        shared.wait_for_senders();
-                        resolver.resolve(Err(missing_map()));
-                    });
-                }
-                return;
-            }
-            let mut outcome = None;
-            apply_command(
-                core,
-                map_id,
-                sequence,
-                outbox,
-                move |entry, _| {
-                    let pixel_ratio = scale_factor as f32;
-                    let extent = entry.map.snapshot().view.extent;
-                    if extent.size == size && extent.scale_factor == f64::from(pixel_ratio) {
-                        return Ok(());
-                    }
-                    entry.map.set_size(size)?;
-                    entry.map.set_pixel_ratio(pixel_ratio)
-                },
-                |_, resized, applied, _| {
-                    outcome = Some(resized.map(|()| applied));
-                },
-            );
-            let result = outcome.unwrap_or_else(|| Err(missing_map()));
-            run_core_in_task(
-                core,
-                id,
-                move |worker, turn| {
+        commit: impl FnOnce() -> (WorkId, F),
+    ) -> Result<Option<CoreTask>, Error>
+    where
+        F: FnOnce(&mut Worker, Result<Applied, Error>, &mut Turn<'_>) -> Result<T, Error> + Send + 'static,
+    {
+        self.post_checked_deferred(move |map_id, sequence| {
+            let (work, change) = commit();
+            self.scale_factor.store(scale_factor.to_bits(), Ordering::SeqCst);
+            let mut guard = CoreWorkGuard::new(&shared, work);
+            move |core: &mut RuntimeCore, outbox: &mut Outbox| {
+                let id = shared.id;
+                if shared.state.lock().lifecycle == RenderSessionState::Abandoned {
                     guard.disarm();
-                    if let Some(resolver) = worker.take_work::<T>(work) {
-                        let result = result.and_then(|applied| change(worker, size, scale_factor, applied, turn));
-                        turn.resolve(resolver, result);
+                    run_core_in_task(core, id, |_, _| {}, outbox);
+                    return;
+                }
+                if !core.maps.contains_key(&map_id) {
+                    guard.disarm();
+                    if let Some(resolver) = shared.take_work::<T>(work) {
+                        let shared = Arc::clone(&shared);
+                        outbox.push(move || {
+                            let _call = shared.enter_call();
+                            resolver.resolve(Err(missing_map()));
+                        });
                     }
-                },
-                outbox,
-            );
-        });
-        sent.map(drop)
+                    return;
+                }
+                let mut outcome = None;
+                apply_command(
+                    core,
+                    map_id,
+                    sequence,
+                    outbox,
+                    move |entry, _| entry.map.resize(LogicalExtent::new(size, scale_factor)),
+                    |_, resized, applied, _| {
+                        outcome = Some(resized.map(|()| applied));
+                    },
+                );
+                let result = outcome.unwrap_or_else(|| Err(missing_map()));
+                run_core_in_task(
+                    core,
+                    id,
+                    move |worker, turn| {
+                        guard.disarm();
+                        if let Some(resolver) = worker.take_work::<T>(work) {
+                            let result = change(worker, result, turn);
+                            turn.resolve(resolver, result);
+                        }
+                    },
+                    outbox,
+                );
+            }
+        })
     }
 
     /// Sends a command that resizes the map to `size` at `scale_factor`,
     /// then runs `resize` with its outcome on the thread of the caller-driven
     /// target that `queue` runs, before the target learns of any later
     /// command.
-    pub(crate) fn resize_for_caller_session(
+    ///
+    /// Runs `commit` only after the map and runtime checks pass, and returns
+    /// any rejected task so the caller can drop it after unlocking
+    /// `shared.state`.
+    pub(crate) fn resize_for_caller_session<F>(
         &self,
         size: Size,
         scale_factor: f64,
         queue: SessionQueue,
-        resize: impl FnOnce(&mut Worker, Result<Applied, Error>, &mut Turn<'_>) + Send + 'static,
-    ) -> Result<(), Error> {
-        self.scale_factor.store(scale_factor.to_bits(), Ordering::SeqCst);
-        let reply = SessionReply::new(queue, resize);
-        let sent = self.send(Some(drop), move |core, outbox, id, sequence, resolver: Resolver<()>| {
-            drop(resolver);
-            if !core.maps.contains_key(&id) {
-                return reply.send(Err(missing_map()));
+        commit: impl FnOnce() -> F,
+    ) -> Result<Option<CoreTask>, Error>
+    where
+        F: FnOnce(&mut Worker, Result<Applied, Error>, &mut Turn<'_>) + Send + 'static,
+    {
+        self.post_checked_deferred(move |id, sequence| {
+            let resize = commit();
+            self.scale_factor.store(scale_factor.to_bits(), Ordering::SeqCst);
+            let reply = SessionReply::new(queue, resize);
+            move |core: &mut RuntimeCore, outbox: &mut Outbox| {
+                if !core.maps.contains_key(&id) {
+                    return reply.send(Err(missing_map()));
+                }
+                apply_command(
+                    core,
+                    id,
+                    sequence,
+                    outbox,
+                    move |entry, _| entry.map.resize(LogicalExtent::new(size, scale_factor)),
+                    move |_, resized, applied, _| reply.send(resized.map(|()| applied)),
+                );
             }
-            apply_command(
-                core,
-                id,
-                sequence,
-                outbox,
-                move |entry, _| {
-                    let pixel_ratio = scale_factor as f32;
-                    let extent = entry.map.snapshot().view.extent;
-                    if extent.size == size && extent.scale_factor == f64::from(pixel_ratio) {
-                        return Ok(());
-                    }
-                    entry.map.set_size(size)?;
-                    entry.map.set_pixel_ratio(pixel_ratio)
-                },
-                move |_, resized, applied, _| reply.send(resized.map(|()| applied)),
-            );
-        });
-        sent.map(drop)
+        })
     }
 }
 
@@ -482,9 +534,13 @@ impl Drop for MapHandle {
             #[cfg(target_family = "wasm")]
             let wait = false;
             if wait {
-                let (done, resolver) = target.completion();
+                let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
+                let resolver = Reply::callback(move |_| {
+                    let _ = tx.send(());
+                })
+                .into_resolver();
                 if target.dispose(Some(resolver)).is_ok() {
-                    let _ = done.wait();
+                    let _ = rx.recv();
                 }
             } else {
                 let _ = target.dispose(None);
@@ -499,10 +555,6 @@ pub(super) fn released() -> Error {
     Error::invalid_state("the map was released")
 }
 
-pub(crate) fn style_not_loaded() -> Error {
-    Error::invalid_state("style is not loaded")
-}
-
 /// The error of a command whose map failed to be built, or was released
 /// while the command was on its way.
 pub(crate) fn missing_map() -> Error {
@@ -510,7 +562,7 @@ pub(crate) fn missing_map() -> Error {
 }
 
 /// What a render session runs with the outcome of a command it waits for.
-pub(super) type Reply<T> = Box<dyn FnOnce(&mut Worker, Result<T, Error>, &mut Turn<'_>) + Send>;
+pub(super) type SessionCallback<T> = Box<dyn FnOnce(&mut Worker, Result<T, Error>, &mut Turn<'_>) + Send>;
 
 /// What a render session waits for from a command on the runtime's thread:
 /// `reply` runs on the session's thread with the command's outcome, or with
@@ -518,7 +570,7 @@ pub(super) type Reply<T> = Box<dyn FnOnce(&mut Worker, Result<T, Error>, &mut Tu
 /// runtime.
 pub(super) struct SessionReply<T: Send + 'static> {
     pub(super) queue: SessionQueue,
-    pub(super) reply: Option<Reply<T>>,
+    pub(super) reply: Option<SessionCallback<T>>,
 }
 
 impl<T: Send + 'static> SessionReply<T> {

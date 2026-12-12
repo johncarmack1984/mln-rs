@@ -42,27 +42,26 @@ pub(crate) struct MapObject {
     /// Keeps the runtime's registry callback registrations alive while this map
     /// lives.
     pub(crate) keep_alive: crate::registry::KeepAlive,
-    /// The scale factor as the caller created the map with, which the map's
-    /// views report rather than its single-precision pixel ratio.
-    pub(crate) scale_factor: f64,
     /// The queued wakes of the map's current or most recent attached render
     /// target, if any.
     pub(crate) wakes: Mutex<Option<crate::render_session::TargetWakes>>,
 }
 
 impl MapObject {
+    pub(crate) fn command_reply(&self, pending: Option<PendingCompletion>) -> ::mln_runtime::Reply<Applied> {
+        let Some(pending) = pending else { return completion::discard_reply() };
+        let map = self.map.clone();
+        completion::reply(Some(pending), move |result| {
+            let generations = generations(&map, result.as_ref().ok());
+            (result.map(drop).map_err(Error::from), generations)
+        })
+    }
+
     /// Returns the queued wakes of the attached render target, or
     /// `InvalidState` when none has been attached yet.
     pub(crate) fn wakes(&self) -> Result<crate::render_session::TargetWakes, Error> {
         self.wakes.lock().clone().ok_or_else(|| Error::invalid_state("the map has no attached render target"))
     }
-}
-
-/// The scale factor that the caller gave for one that the runtime reports:
-/// the map's first, `initial`, which the runtime keeps at single precision,
-/// or one that a resize gave the runtime as it is.
-pub(crate) fn exact_scale_factor(initial: f64, reported: f64) -> f64 {
-    if reported == f64::from(initial as f32) { initial } else { reported }
 }
 
 static MAPS: HandleTable<MapObject> = HandleTable::new(HandleKind::Map);
@@ -88,11 +87,11 @@ pub(crate) fn snapshot_generations(map: &::mln_runtime::Map) -> Generations {
 
 /// The generations that a command's completion reports: those it applied
 /// at, or for a failure, those of the map's latest snapshot.
-pub(crate) fn generations(map: &::mln_runtime::Map, result: &Result<Applied, mln_style::error::Error>) -> Generations {
-    match result {
-        Ok(applied) => Generations { snapshot: applied.generation, render_update: applied.render_update_generation },
-        Err(_) => snapshot_generations(map),
-    }
+pub(crate) fn generations(map: &::mln_runtime::Map, applied: Option<&Applied>) -> Generations {
+    applied.map_or_else(
+        || snapshot_generations(map),
+        |applied| Generations { snapshot: applied.generation, render_update: applied.render_update_generation },
+    )
 }
 
 /// Sends a map command, which takes an optional completion.
@@ -103,25 +102,17 @@ pub(crate) fn generations(map: &::mln_runtime::Map, result: &Result<Applied, mln
 pub(crate) unsafe fn command(
     map: mln_map,
     completion: *const mln_completion,
-    send: impl FnOnce(&::mln_runtime::Map) -> Result<::mln_runtime::Completion<Applied>, mln_style::error::Error>,
+    send: impl FnOnce(&::mln_runtime::Map, ::mln_runtime::Reply<Applied>) -> Result<(), mln_style::error::Error>,
 ) -> Result<(), Error> {
     let object = resolve(map)?;
     // SAFETY: the caller's contract.
     let pending = unsafe { PendingCompletion::optional(completion) }?;
-    let Some(pending) = pending else {
-        let _discarded = send(&object.map.discarding_results(|error| completion::log_discarded(&error.into())))?;
-        return Ok(());
-    };
-    let sent = send(&object.map)?;
-    let map = object.map.clone();
-    completion::forward(sent, Some(pending.accept()), move |result| {
-        let generations = generations(&map, &result);
-        (result.map(drop).map_err(Error::from), generations)
-    });
+    send(&object.map, object.command_reply(pending))?;
     Ok(())
 }
 
-/// Sends a map query, which needs a completion for its result.
+/// Sends a map query or render operation. The completion reports the
+/// snapshot generations at the time the result is delivered.
 ///
 /// # Safety
 ///
@@ -129,29 +120,28 @@ pub(crate) unsafe fn command(
 pub(crate) unsafe fn query<T: Send + 'static, V: CompletionValue>(
     map: mln_map,
     completion: *const mln_completion,
-    send: impl FnOnce(&::mln_runtime::Map) -> Result<::mln_runtime::Completion<T>, mln_style::error::Error>,
+    send: impl FnOnce(&::mln_runtime::Map, ::mln_runtime::Reply<T>) -> Result<(), mln_style::error::Error>,
     value: impl FnOnce(T) -> V + Send + 'static,
 ) -> Result<(), Error> {
     let object = resolve(map)?;
     // SAFETY: the caller's contract.
     let pending = unsafe { PendingCompletion::new(completion) }?;
-    let sent = send(&object.map)?;
     let map = object.map.clone();
-    completion::forward(sent, Some(pending.accept()), move |result| {
+    let reply = completion::reply(Some(pending), move |result| {
         let generations = snapshot_generations(&map);
         (result.map(value).map_err(Error::from), generations)
     });
+    send(&object.map, reply)?;
     Ok(())
 }
 
-/// The runtime layer's options for a caller's `mln_map_create_options`, and the
-/// scale factor they give.
+/// The runtime layer's options for a caller's `mln_map_create_options`.
 ///
 /// # Safety
 ///
 /// `options` is null or points to a readable `mln_map_create_options` of the size it
 /// declares, whose views are valid.
-unsafe fn map_options(options: *const mln_map_create_options) -> Result<(MapOptions, f64), Error> {
+unsafe fn map_options(options: *const mln_map_create_options) -> Result<MapOptions, Error> {
     // SAFETY: the caller's contract.
     let options = unsafe { abi::read_sized(options) }?;
     let fields = abi::Fields::new(options.fields, KNOWN_MAP_CREATE_OPTION_FIELDS, "mln_map_create_options.fields")?;
@@ -204,24 +194,24 @@ unsafe fn map_options(options: *const mln_map_create_options) -> Result<(MapOpti
         map: ::mln_engine::map::MapOptions {
             map_mode: mode,
             size: Size::new(extent.width, extent.height),
-            pixel_ratio: extent.scale_factor as f32,
+            scale_factor: extent.scale_factor,
             terrain,
+            fallback_font_faces,
+            system_fonts: fields
+                .get(MLN_MAP_CREATE_OPTION_SYSTEM_FONTS_ENABLED, options.system_fonts_enabled)
+                .unwrap_or(true),
+            local_ideographs: fields
+                .get(MLN_MAP_CREATE_OPTION_LOCAL_IDEOGRAPHS_ENABLED, options.local_ideographs_enabled)
+                .unwrap_or(true),
+            text_language: (!language.is_empty()).then(|| language.to_owned()),
+            tile_cache_enabled: fields
+                .get(MLN_MAP_CREATE_OPTION_TILE_CACHE_ENABLED, options.tile_cache_enabled)
+                .unwrap_or(true),
             ..Default::default()
         },
         event_mask,
-        fallback_font_faces,
-        system_fonts: fields
-            .get(MLN_MAP_CREATE_OPTION_SYSTEM_FONTS_ENABLED, options.system_fonts_enabled)
-            .unwrap_or(true),
-        local_ideographs: fields
-            .get(MLN_MAP_CREATE_OPTION_LOCAL_IDEOGRAPHS_ENABLED, options.local_ideographs_enabled)
-            .unwrap_or(true),
-        text_language: (!language.is_empty()).then(|| language.to_owned()),
-        tile_cache_enabled: fields
-            .get(MLN_MAP_CREATE_OPTION_TILE_CACHE_ENABLED, options.tile_cache_enabled)
-            .unwrap_or(true),
     };
-    Ok((options, extent.scale_factor))
+    Ok(options)
 }
 
 /// Whether `tag` is spelled as a BCP 47 language tag: subtags of one to
@@ -246,32 +236,13 @@ pub(crate) unsafe extern "C" fn mln_runtime_create_map(
 ) -> mln_status {
     export!(out_diagnostic, {
         // SAFETY: the caller's contract.
-        let (options, scale_factor) = unsafe { map_options(options) }?;
+        let options = unsafe { map_options(options) }?;
         // SAFETY: the caller's contract.
         let out_map = unsafe { handles::out_handle(out_map, "out_map") }?;
         let runtime = runtime::resolve(runtime)?;
         // SAFETY: the caller's contract.
         let pending = unsafe { PendingCompletion::new(completion) }?;
-        let (handle, created) = {
-            // The runtime's events find the map's handle once this lock goes,
-            // including the events of its creation.
-            let mut handles = runtime.maps.lock();
-            let (map, created) = runtime.runtime.create_map(options)?;
-            let id = map.id();
-            let handle = MAPS.insert(Arc::new(MapObject {
-                map,
-                handles: Arc::clone(&runtime.maps),
-                keep_alive: Arc::clone(&runtime.keep_alive),
-                scale_factor,
-                wakes: Mutex::new(None),
-            }))?;
-            handles.insert(id, handle);
-            (handle, created)
-        };
-        // The completion may run before this call returns, and the caller may
-        // read the handle there.
-        *out_map = handle;
-        completion::forward(created, Some(pending.accept()), |result| {
+        let reply = completion::reply(Some(pending), |result: Result<Applied, mln_style::error::Error>| {
             let generations = match &result {
                 Ok(applied) => {
                     Generations { snapshot: applied.generation, render_update: applied.render_update_generation }
@@ -280,6 +251,20 @@ pub(crate) unsafe extern "C" fn mln_runtime_create_map(
             };
             (result.map(drop).map_err(Error::from), generations)
         });
+        runtime.runtime.create_map_with(options, reply, |map| {
+            let id = map.id();
+            let handle = MAPS.insert(Arc::new(MapObject {
+                map,
+                handles: Arc::clone(&runtime.maps),
+                keep_alive: Arc::clone(&runtime.keep_alive),
+                wakes: Mutex::new(None),
+            }))?;
+            // Publish the handle before creation posts so creation events and
+            // the completion callback both see it.
+            runtime.maps.lock().insert(id, handle);
+            *out_map = handle;
+            Ok::<_, Error>(())
+        })?;
         Ok(())
     })
 }
@@ -304,7 +289,16 @@ pub(crate) unsafe extern "C" fn mln_map_release(
         let keep_alive = Arc::clone(&object.keep_alive);
         let retiring_id = Arc::new(Mutex::new(None));
         let retiring_cb = Arc::clone(&retiring_id);
-        object.map.release_then(
+        let reply = ::mln_runtime::Reply::callback(move |result| {
+            let target_id = retiring_cb.lock().take();
+            if let Some(target_id) = target_id {
+                crate::render_session::clear_retiring(map, target_id);
+            }
+            handles.lock().remove(&id);
+            drop(keep_alive);
+            pending.accept().complete(result.map_err(Error::from), Generations::default());
+        });
+        object.map.release_with(
             |target_id| {
                 if let Some(target_id) = target_id {
                     *retiring_id.lock() = Some(target_id);
@@ -314,15 +308,7 @@ pub(crate) unsafe extern "C" fn mln_map_release(
                 }
                 let _ = MAPS.remove(map);
             },
-            move |result| {
-                let target_id = retiring_cb.lock().take();
-                if let Some(target_id) = target_id {
-                    crate::render_session::clear_retiring(map, target_id);
-                }
-                handles.lock().remove(&id);
-                drop(keep_alive);
-                pending.accept().complete(result.map_err(Error::from), Generations::default());
-            },
+            reply,
         )?;
         Ok(())
     })
@@ -339,7 +325,15 @@ pub(crate) fn dispose(map: mln_map, keep_graphics: bool) -> Result<(), Error> {
     let keep_alive = Arc::clone(&object.keep_alive);
     let retiring_id = Arc::new(Mutex::new(None));
     let retiring_cb = Arc::clone(&retiring_id);
-    object.map.dispose_then(
+    let reply = ::mln_runtime::Reply::callback(move |_| {
+        let target_id = retiring_cb.lock().take();
+        if let Some(target_id) = target_id {
+            crate::render_session::clear_retiring(map, target_id);
+        }
+        handles.lock().remove(&id);
+        drop(keep_alive);
+    });
+    object.map.dispose_with(
         keep_graphics,
         |target_id| {
             let previous = object.wakes.lock().take();
@@ -351,14 +345,7 @@ pub(crate) fn dispose(map: mln_map, keep_graphics: bool) -> Result<(), Error> {
             }
             let _ = MAPS.remove(map);
         },
-        move |_| {
-            let target_id = retiring_cb.lock().take();
-            if let Some(target_id) = target_id {
-                crate::render_session::clear_retiring(map, target_id);
-            }
-            handles.lock().remove(&id);
-            drop(keep_alive);
-        },
+        reply,
     )?;
     Ok(())
 }
@@ -429,8 +416,7 @@ pub(crate) unsafe extern "C" fn mln_map_get_snapshot(
     export!(out_diagnostic, non_null(out_snapshot), {
         let object = resolve(map)?;
         let (snapshot, event_mask) = object.map.snapshot_and_event_mask()?;
-        let mut snapshot = from_snapshot(&snapshot, event_mask.bits());
-        snapshot.view.extent.scale_factor = exact_scale_factor(object.scale_factor, object.map.scale_factor());
+        let snapshot = from_snapshot(&snapshot, event_mask.bits());
         // SAFETY: the caller's contract.
         unsafe { abi::write_sized(out_snapshot, &snapshot) }
     })
@@ -451,6 +437,7 @@ pub(crate) unsafe extern "C" fn mln_map_resize(
     export!(out_diagnostic, {
         let object = resolve(map)?;
         let logical = ::mln_runtime::LogicalExtent::new(Size::new(extent.width, extent.height), extent.scale_factor);
+        // Invalid extents take precedence over an unsupported borrowed-ring resize.
         if let Some(snapshot) = object.map.render_snapshot()?
             && !matches!(
                 snapshot.state,
@@ -458,21 +445,11 @@ pub(crate) unsafe extern "C" fn mln_map_resize(
             )
         {
             crate::render_target::physical_size(extent)?;
-            // SAFETY: the caller's contract.
-            let pending = unsafe { PendingCompletion::optional(completion) }?;
-            let map_handle = object.map.clone();
-            return crate::render_session::send_then(
-                &object.map,
-                move |m| m.resize(logical),
-                pending,
-                move |result| {
-                    let generations = generations(&map_handle, &result);
-                    (result.map(drop).map_err(Error::from), generations)
-                },
-            );
         }
         // SAFETY: the caller's contract.
-        unsafe { command(map, completion, |m| m.resize(logical)) }
+        let pending = unsafe { PendingCompletion::optional(completion) }?;
+        object.map.resize(logical, object.command_reply(pending))?;
+        Ok(())
     })
 }
 
@@ -553,13 +530,17 @@ unsafe fn map_settings(options: *const mln_map_options) -> Result<MapSettings, E
             .map(|easing| abi::unit_bezier(easing, "transition_easing"))
             .transpose()?;
         Ok(MapSettings {
-            viewport: camera::viewport_options(fields, options)?,
-            tiles: camera::tile_options(fields, options)?,
-            bounds: camera::bound_options(fields, options)?,
+            map: ::mln_engine::map::MapSettings {
+                viewport: camera::viewport_options(fields, options)?,
+                tiles: camera::tile_options(fields, options)?,
+                bounds: camera::bound_options(fields, options)?,
+                transition_easing,
+                placement_transitions: fields.read(
+                    MLN_MAP_OPTION_ENABLE_PLACEMENT_TRANSITIONS,
+                    &raw const (*options).enable_placement_transitions,
+                ),
+            },
             event_mask,
-            transition_easing,
-            placement_transitions: fields
-                .read(MLN_MAP_OPTION_ENABLE_PLACEMENT_TRANSITIONS, &raw const (*options).enable_placement_transitions),
         })
     }
 }
@@ -580,7 +561,7 @@ pub(crate) unsafe extern "C" fn mln_map_set_options(
         // SAFETY: the caller's contract.
         let settings = unsafe { map_settings(options) }?;
         // SAFETY: the caller's contract.
-        unsafe { command(map, completion, |map| map.set_settings(&settings)) }
+        unsafe { command(map, completion, |map, reply| map.set_settings(&settings, reply)) }
     })
 }
 
@@ -640,12 +621,12 @@ pub(crate) unsafe extern "C" fn mln_map_set_style(
         // SAFETY: the caller's contract.
         match unsafe { json_document(style, "style") }? {
             // SAFETY: the caller's contract.
-            JsonDocument::Url(url) => unsafe { command(map, completion, |map| map.set_style_url(url)) },
+            JsonDocument::Url(url) => unsafe { command(map, completion, |map, reply| map.set_style_url(url, reply)) },
             JsonDocument::Text(text) => {
                 // SAFETY: the caller's contract, for the view and the completion.
                 unsafe {
                     let json = buffer::text(text, "style")?;
-                    command(map, completion, |map| map.set_style_json(json))
+                    command(map, completion, |map, reply| map.set_style_json(json, reply))
                 }
             }
         }
@@ -806,7 +787,7 @@ pub(crate) unsafe extern "C" fn mln_map_set_feature_state(
         // SAFETY: the caller's contract.
         let state = feature_state(unsafe { buffer::text(state, "feature state") }?)?;
         // SAFETY: the caller's contract.
-        unsafe { command(map, completion, |map| map.set_feature_state(&selector, state)) }
+        unsafe { command(map, completion, |map, reply| map.set_feature_state(&selector, state, reply)) }
     })
 }
 
@@ -830,7 +811,7 @@ pub(crate) unsafe extern "C" fn mln_map_get_feature_state(
             query(
                 map,
                 completion,
-                |map| map.feature_state(&selector),
+                |map, reply| map.feature_state(&selector, reply),
                 |state| {
                     let json = mln_style::conversion::value_to_json(&Value::Object(state));
                     LentText::new(&json.to_string())
@@ -856,7 +837,7 @@ pub(crate) unsafe extern "C" fn mln_map_remove_feature_state(
         // SAFETY: the caller's contract.
         let selector = unsafe { self::selector(selector) }?;
         // SAFETY: the caller's contract.
-        unsafe { command(map, completion, |map| map.remove_feature_state(&selector)) }
+        unsafe { command(map, completion, |map, reply| map.remove_feature_state(&selector, reply)) }
     })
 }
 
@@ -893,7 +874,7 @@ pub(crate) unsafe extern "C" fn mln_map_invalidate_expression_functions(
             names
         };
         // SAFETY: the caller's contract.
-        unsafe { command(map, completion, move |map| map.invalidate_expression_functions(names)) }
+        unsafe { command(map, completion, move |map, reply| map.invalidate_expression_functions(names, reply)) }
     })
 }
 
@@ -955,7 +936,7 @@ pub(crate) mod tests {
     fn terrain_options_take_the_defaults_without_their_bits() {
         let read = |options: mln_map_create_options| {
             // SAFETY: local options without views.
-            let (options, _) = unsafe { map_options(&raw const options) }.unwrap();
+            let options = unsafe { map_options(&raw const options) }.unwrap();
             options.map.terrain
         };
         let garbage = mln_map_create_options { terrain_skirt_length: 9, terrain_drape_memory_limit: 1, ..options(1.0) };
@@ -976,7 +957,7 @@ pub(crate) mod tests {
         let read = |language: &str| {
             let options = mln_map_create_options { text_language: view(language), ..options(1.0) };
             // SAFETY: `language` outlives the call.
-            unsafe { map_options(&raw const options) }.map(|(options, _)| options.text_language)
+            unsafe { map_options(&raw const options) }.map(|options| options.map.text_language)
         };
         for (language, expected) in
             [("", Some(None)), ("sr", Some(Some("sr"))), ("zh-Hant-TW", Some(Some("zh-Hant-TW")))]
@@ -998,17 +979,17 @@ pub(crate) mod tests {
             (
                 MLN_MAP_CREATE_OPTION_SYSTEM_FONTS_ENABLED,
                 |options| options.system_fonts_enabled = true,
-                |options| options.system_fonts,
+                |options| options.map.system_fonts,
             ),
             (
                 MLN_MAP_CREATE_OPTION_LOCAL_IDEOGRAPHS_ENABLED,
                 |options| options.local_ideographs_enabled = true,
-                |options| options.local_ideographs,
+                |options| options.map.local_ideographs,
             ),
         ];
         let read = |options: mln_map_create_options, setting: fn(&MapOptions) -> bool| {
             // SAFETY: local options without views.
-            let (options, _) = unsafe { map_options(&raw const options) }.unwrap();
+            let options = unsafe { map_options(&raw const options) }.unwrap();
             setting(&options)
         };
         for (bit, enable, setting) in settings {
@@ -1071,7 +1052,7 @@ pub(crate) mod tests {
         transitions.transition_easing = mln_unit_bezier { x1: 0.0, y1: 0.0, x2: 0.25, y2: 1.0 };
         // SAFETY: a local struct whose members are all initialized.
         let settings = unsafe { map_settings(&raw const transitions) }.unwrap();
-        assert_eq!(settings.transition_easing.map(<[f64; 4]>::from), Some([0.0, 0.0, 0.25, 1.0]));
-        assert_eq!(settings.placement_transitions, Some(false));
+        assert_eq!(settings.map.transition_easing.map(<[f64; 4]>::from), Some([0.0, 0.0, 0.25, 1.0]));
+        assert_eq!(settings.map.placement_transitions, Some(false));
     }
 }

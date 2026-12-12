@@ -12,8 +12,8 @@ use mln_style::size::Size;
 use parking_lot::Mutex;
 
 use super::{DemandGuard, RenderSessionCapabilities, RenderSessionState};
-use crate::completion::{Completion, Home, Resolver};
-use crate::frame_pacer::{FramePacer, RefreshWaiter};
+use crate::completion::Resolver;
+use crate::frame_pacer::{FramePacer, PacingController, RefreshWaiter};
 use crate::log_target;
 use crate::map::MapShared;
 use crate::render::target::{DeviceLease, Driver, Wake};
@@ -234,48 +234,30 @@ pub(crate) enum Abandoner {
     Library,
 }
 
-/// Where a paced session is across consecutive display refreshes.
-///
-/// After demanding a frame on a refresh, the session asks the pacer for one
-/// follow-up refresh (`FollowUp`). If that refresh fires before the host's
-/// next update lands (as when host UI and the pacer share a display vsync),
-/// the session holds that refresh's unused slot as `Credit` and schedules one
-/// final refresh. The next redraw wake spends the credit immediately instead
-/// of waiting for the following refresh; if no update arrives before the final
-/// refresh, the credit expires back to `Idle` and the pacer sleeps.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PacingPhase {
-    Idle,
-    FollowUp,
-    Credit,
-}
-
 /// A session's frame pacer, and what waits for its refreshes.
 pub(crate) struct Pacing {
     pub(super) pacer: Arc<FramePacer>,
     /// The session, as the pacer calls it back. Each pacing has its own, so
     /// a refresh that an earlier pacing asked for demands nothing.
     waiter: Arc<dyn RefreshWaiter>,
-    phase: PacingPhase,
+    controller: PacingController,
 }
 
 impl Pacing {
     pub(super) fn new(pacer: Arc<FramePacer>, session: Weak<SessionShared>) -> Self {
-        Self { pacer, waiter: Arc::new(PacedSession(session)), phase: PacingPhase::Idle }
+        Self { pacer, waiter: Arc::new(PacedSession(session)), controller: PacingController::new() }
     }
 
     /// Drops any follow-up or refresh credit so the next update waits for its
     /// own refresh.
     pub(crate) fn clear(&mut self) {
-        self.phase = PacingPhase::Idle;
+        self.controller.clear();
     }
 
     /// Drops an unspent refresh credit without cancelling an already-scheduled
     /// follow-up refresh.
     pub(crate) fn clear_credit(&mut self) {
-        if self.phase == PacingPhase::Credit {
-            self.phase = PacingPhase::Idle;
-        }
+        self.controller.clear_credit();
     }
 
     /// What asks the pacer for a refresh, in place of the redraw wake.
@@ -322,9 +304,6 @@ pub(crate) struct SessionShared {
     /// runtime's thread for a core worker, and the host's graphics thread for
     /// a caller-driven session once it takes the driver work.
     pub(crate) thread: Arc<OnceLock<ThreadId>>,
-    /// The thread of the map's runtime, which runs the map's side of the
-    /// session's work.
-    pub(super) runtime_thread: ThreadId,
     pub(crate) state: Mutex<SessionState>,
     /// Held while the session's worker runs a task, so an abandon waits for
     /// the graphics work in progress.
@@ -332,11 +311,6 @@ pub(crate) struct SessionShared {
     /// The session's lease on the host's device, which an abandon revokes,
     /// since graphics objects that it keeps hold the device.
     pub(crate) lease: DeviceLease,
-    /// Held while [`Map::send_target_then`](crate::Map::send_target_then)
-    /// sends a command and attaches its callback, and while an attach hands
-    /// its completion out, which the session's worker waits for before it
-    /// delivers results.
-    pub(super) sending: Mutex<()>,
     /// Whether the session's thread is inside a driver call: a core worker
     /// running a task and delivering what it sent the host, or a service of
     /// a caller-driven session.
@@ -365,11 +339,6 @@ impl SessionShared {
             SessionSink::Caller(queue) => Some(queue),
             SessionSink::Core { .. } => None,
         }
-    }
-
-    /// A completion that the session's thread resolves.
-    pub(crate) fn completion<T: Send + 'static>(&self) -> (Completion<T>, Resolver<T>) {
-        Completion::at(Home::Later(Arc::clone(&self.thread), self.runtime_thread))
     }
 
     /// The completion of the work `id`, unless an end of the session
@@ -419,11 +388,13 @@ impl SessionShared {
         if !wake {
             return None;
         }
-        if state.pacing.as_ref().is_some_and(|pacing| pacing.phase == PacingPhase::Credit) {
-            if let Ok((resizes, sequence, sample, guard)) = self.prepare_demand_locked(&mut state)
-                && let Some(pacing) = state.pacing.as_mut()
-            {
-                pacing.phase = PacingPhase::FollowUp;
+        if state.pacing.as_ref().is_some_and(|pacing| pacing.controller.has_credit()) {
+            let Ok((resizes, sequence, sample, guard)) = self.prepare_demand_locked(&mut state) else {
+                return None;
+            };
+            if let Some(pacing) = state.pacing.as_mut() {
+                pacing.controller.note_demanded();
+                let follow_up = pacing.request();
                 return Some(RedrawAction::Demand {
                     mode: DemandMode::IfChanged,
                     origin: DemandOrigin::Paced,
@@ -431,9 +402,12 @@ impl SessionShared {
                     sequence,
                     sample,
                     guard,
-                    follow_up: pacing.request(),
+                    follow_up,
                 });
             }
+            // Drop `state` before `guard` so `DemandGuard::drop` never re-locks `self.state`.
+            drop(state);
+            drop(guard);
             return None;
         }
         state.redraw_armed = false;
@@ -512,20 +486,11 @@ impl SessionShared {
                 if state.redraw_armed || !state.has_target {
                     let has_target = state.has_target;
                     let Some(pacing) = state.pacing.as_mut() else { return };
-                    match pacing.phase {
-                        PacingPhase::FollowUp if has_target => {
-                            pacing.phase = PacingPhase::Credit;
-                            Some(pacing.request())
-                        }
-                        PacingPhase::FollowUp | PacingPhase::Credit | PacingPhase::Idle => {
-                            pacing.phase = PacingPhase::Idle;
-                            None
-                        }
-                    }
+                    pacing.controller.note_quiet_refresh(has_target).then(|| pacing.request())
                 } else if self.demand_locked(&mut state, DemandMode::IfChanged, DemandOrigin::Paced).is_ok()
                     && let Some(pacing) = state.pacing.as_mut()
                 {
-                    pacing.phase = PacingPhase::FollowUp;
+                    pacing.controller.note_demanded();
                     Some(pacing.request())
                 } else {
                     state.redraw_armed = true;
@@ -603,16 +568,19 @@ impl SessionShared {
     ) {
         with_unlocked_wakes(|| {
             if keep_graphics {
-                let finished = {
+                let immediate = {
                     let mut state = self.state.lock();
                     if matches!(state.lifecycle, RenderSessionState::Detached | RenderSessionState::Abandoned) {
-                        true
+                        Some(done)
                     } else {
                         state.release_waiters.extend(done);
-                        false
+                        None
                     }
                 };
-                if finished {
+                if let Some(done) = immediate {
+                    if let Some(done) = done {
+                        done.resolve(Ok(()));
+                    }
                     return;
                 }
                 if self.abandon_locked(Abandoner::Library, true).is_err() {
@@ -676,27 +644,6 @@ impl SessionShared {
         with_unlocked_wakes(|| self.abandon_locked(by, false))
     }
 
-    /// Waits for a [`Map::send_target_then`](crate::Map::send_target_then)
-    /// in progress to attach its callback. The session's worker calls it before
-    /// it delivers what it sent the host, so that a command's result reaches
-    /// the callback there, inside the driver call.
-    pub(crate) fn wait_for_senders(&self) {
-        drop(self.sending.lock());
-    }
-
-    /// Takes the sending lock, which the session's worker waits for before
-    /// it delivers results, unless this thread holds it already: a send
-    /// inside another, such as from a completion that a release settles at
-    /// once on this thread, is delivered after the outer one too.
-    pub(crate) fn hold_sending(&self) -> Option<Sending<'_>> {
-        if with_sending(|sending| sending.contains(&self.id)) {
-            return None;
-        }
-        let guard = self.sending.lock();
-        with_sending(|sending| sending.push(self.id));
-        Some(Sending { id: self.id, _guard: guard })
-    }
-
     /// Marks the session's thread as inside a driver call until the guard
     /// drops.
     pub(crate) fn enter_call(&self) -> InCall<'_> {
@@ -709,10 +656,11 @@ impl SessionShared {
     /// A driver call can't be waited for on its own thread, where the
     /// session's callbacks run inside it, and a host's service on another
     /// thread is the host's to end, so either is busy. A core worker's call
-    /// on another thread is waited for. A caller-driven session that is
-    /// abandoned off its thread keeps its graphics objects, which only its
-    /// thread may free: once this returns, the host may destroy what they
-    /// were made on.
+    /// on another thread is waited for. An unbuilt core-worker session skips
+    /// the teardown wait because it has created no graphics objects.
+    /// A caller-driven session abandoned off its thread keeps its graphics
+    /// objects, which only its thread may free. Once this returns, the host
+    /// may destroy what they were made on.
     pub(super) fn abandon_locked(&self, by: Abandoner, keep_graphics: bool) -> Result<u32, Error> {
         let on_driver = self.thread.get() == Some(&std::thread::current().id());
         if self.in_call.load(Ordering::SeqCst) {
@@ -729,7 +677,7 @@ impl SessionShared {
         } else {
             self.gate.lock()
         };
-        let (waiters, map, wakes, kept) = {
+        let (waiters, map, wakes, kept, unbuilt) = {
             let mut state = self.state.lock();
             if by == Abandoner::Host && state.released {
                 return Err(released());
@@ -752,7 +700,7 @@ impl SessionShared {
             state.lifecycle = RenderSessionState::Abandoned;
             state.keep_graphics |= keep_graphics || off_thread || state.abandon_keeps_graphics;
             let kept = if state.keep_graphics { state.graphics_objects } else { 0 };
-            (state.take_waiters(), state.map.take(), state.take_wakes(), kept)
+            (state.take_waiters(), state.map.take(), state.take_wakes(), kept, state.init.is_some())
         };
         #[cfg(target_family = "wasm")]
         worker::cancel_preparing(self.id);
@@ -763,7 +711,9 @@ impl SessionShared {
                 if let Some(map) = &map {
                     map.release_target_claim(id);
                 }
-                let (sender, receiver) = if on_driver {
+                // An unbuilt worker will see Abandoned and skip graphics.
+                // Its queue may still be waiting for this very claim callback.
+                let (sender, receiver) = if on_driver || unbuilt {
                     (None, None)
                 } else {
                     let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
@@ -874,28 +824,34 @@ thread_local! {
     /// The driver wakes that this thread's posts asked for during a handle
     /// call, which may hold the session's locks.
     static DEFERRED_WAKES: Cell<Option<Vec<Wake>>> = const { Cell::new(None) };
-    /// The sessions whose sending lock this thread holds.
-    static SENDING: Cell<Vec<SessionId>> = const { Cell::new(Vec::new()) };
 }
 
-fn with_sending<R>(f: impl FnOnce(&mut Vec<SessionId>) -> R) -> R {
-    SENDING.with(|sending| {
-        let mut ids = sending.take();
-        let result = f(&mut ids);
-        sending.set(ids);
-        result
-    })
+/// Restores the outer `DEFERRED_WAKES` state on normal exit or unwind so a
+/// panic inside `with_unlocked_wakes` can never strand wakes deferred forever.
+struct DeferredWakesGuard {
+    outer: Option<Vec<Wake>>,
 }
 
-/// A session's sending lock, which [`SessionShared::hold_sending`] took.
-pub(crate) struct Sending<'a> {
-    id: SessionId,
-    _guard: parking_lot::MutexGuard<'a, ()>,
-}
-
-impl Drop for Sending<'_> {
+impl Drop for DeferredWakesGuard {
     fn drop(&mut self) {
-        with_sending(|sending| sending.retain(|id| *id != self.id));
+        let outer = self.outer.take();
+        let wakes = DEFERRED_WAKES.with(|deferred| {
+            let wakes = deferred.take().unwrap_or_default();
+            match outer {
+                // The outer call runs them.
+                Some(mut outer) => {
+                    outer.extend(wakes);
+                    deferred.set(Some(outer));
+                    Vec::new()
+                }
+                None => wakes,
+            }
+        });
+        for wake in wakes {
+            if let Err(panic) = mln_engine::exec::panic::catch(move || wake()) {
+                tracing::error!(target: log_target::GENERAL, error = %panic, "deferred wake panicked");
+            }
+        }
     }
 }
 
@@ -903,23 +859,8 @@ impl Drop for Sending<'_> {
 /// held, then the driver wakes that its posts asked for, with nothing locked.
 pub(crate) fn with_unlocked_wakes<R>(call: impl FnOnce() -> R) -> R {
     let outer = DEFERRED_WAKES.with(|deferred| deferred.replace(Some(Vec::new())));
-    let result = call();
-    let wakes = DEFERRED_WAKES.with(|deferred| {
-        let wakes = deferred.take().unwrap_or_default();
-        match outer {
-            // The outer call runs them.
-            Some(mut outer) => {
-                outer.extend(wakes);
-                deferred.set(Some(outer));
-                Vec::new()
-            }
-            None => wakes,
-        }
-    });
-    for wake in wakes {
-        wake();
-    }
-    result
+    let _guard = DeferredWakesGuard { outer };
+    call()
 }
 
 /// Runs `wake` now, or once the handle call on this thread returns.

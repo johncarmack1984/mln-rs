@@ -22,7 +22,12 @@ fn render_still(style: &str, logical: Size, pixel_ratio: f32) -> PremultipliedIm
     let registry = builder.build();
 
     let context = Context::with_registry(&ContextOptions::default(), registry).unwrap();
-    let options = MapOptions { map_mode: MapMode::Static, size: logical, pixel_ratio, ..Default::default() };
+    let options = MapOptions {
+        map_mode: MapMode::Static,
+        size: logical,
+        scale_factor: f64::from(pixel_ratio),
+        ..Default::default()
+    };
     let mut map = context.create_map(options).unwrap();
     map.set_target(MapTarget::Offscreen { size: logical, device: Some(render_test::harness_device().unwrap()) })
         .unwrap();

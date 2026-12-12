@@ -24,7 +24,7 @@ use mln_style::time::Instant;
 use parking_lot::Mutex;
 
 use self::burst::{BurstCounter, BurstTicket};
-use crate::completion::{Completion, Home, Resolver};
+use crate::completion::{Reply, Resolver};
 use crate::event::{EventHandler, RuntimeEvent};
 use crate::log_target;
 use crate::map::{Applied, Map, MapEntry, MapId, MapOptions, MapShared, Published};
@@ -37,7 +37,7 @@ use crate::render::{CoreSession, SessionId, Worker};
 ///
 /// Every call returns at once. Commands run on the runtime's thread in the
 /// order they were sent, across the runtime and all its maps, and report
-/// through a [`Completion`]. `Clone` is another handle to the same runtime,
+/// through a [`Reply`]. `Clone` is another handle to the same runtime,
 /// and any thread may use one.
 ///
 /// The runtime lives until [`release`](Self::release) or
@@ -127,28 +127,57 @@ impl RuntimeShared {
     /// Runs `task` on the runtime's thread, after everything sent before it,
     /// in the burst of the tasks queued with it.
     pub(crate) fn post(&self, task: impl FnOnce(&mut RuntimeCore, &mut Outbox) + Send + 'static) {
-        let ticket = self.queued.count_task();
-        self.queue.post(move |core| run(core, task, Some(ticket)));
+        drop(self.post_deferred(task));
     }
 
-    /// Runs `task` with `value` on the runtime's thread, after everything
-    /// sent before it, or `stopped` with `value` there instead once the
-    /// runtime has let go of its state, for work that ends the same either
-    /// way, such as a release.
-    pub(crate) fn post_or_stopped<V: Send + 'static>(
+    /// Like [`post`](Self::post), returning any rejected task if the queue was
+    /// already closed so the caller can drop it after releasing its own locks.
+    pub(crate) fn post_deferred(
+        &self,
+        task: impl FnOnce(&mut RuntimeCore, &mut Outbox) + Send + 'static,
+    ) -> Option<CoreTask> {
+        let ticket = self.queued.count_task();
+        self.queue.try_post(move |core| run(core, task, Some(ticket))).err()
+    }
+
+    /// Posts `task` to remove a closed map, decrements `live_maps`, and
+    /// triggers shutdown if the runtime was already disposed and this was its
+    /// last map. Runs `stopped` if the runtime already let go of its state.
+    ///
+    /// Both the enqueue and the decrement happen under `lifecycle` so
+    /// `live_maps` is decremented before `task` (and its reply) can run, and
+    /// map removal is always ordered before shutdown.
+    pub(crate) fn remove_map<V: Send + 'static>(
         &self,
         value: V,
         task: impl FnOnce(&mut RuntimeCore, &mut Outbox, V) + Send + 'static,
         stopped: impl FnOnce(V) + Send + 'static,
     ) {
         let ticket = self.queued.count_task();
-        self.queue.post(move |core| {
-            if core.is_live() {
-                run(core, move |core, outbox| task(core, outbox, value), Some(ticket));
-            } else {
-                stopped(value);
-            }
-        });
+        let (shut_down, rejected) = {
+            let mut lifecycle = self.lifecycle.lock();
+            lifecycle.live_maps -= 1;
+            let shut_down = lifecycle.released && lifecycle.live_maps == 0 && !lifecycle.shut_down;
+            lifecycle.shut_down |= shut_down;
+            let rejected = self
+                .queue
+                .try_post(move |core| {
+                    if core.is_live() {
+                        run(core, move |core, outbox| task(core, outbox, value), Some(ticket));
+                    } else {
+                        stopped(value);
+                    }
+                })
+                .err();
+            (shut_down, rejected)
+        };
+        if let Some(rejected) = rejected {
+            let mut stopped_state = CoreState::Stopped;
+            rejected(&mut stopped_state);
+        }
+        if shut_down {
+            self.shut_down(None, None);
+        }
     }
 
     /// Runs `task` on the runtime's thread, after everything sent before it,
@@ -186,11 +215,6 @@ impl RuntimeShared {
         self.thread
     }
 
-    /// A completion that the runtime's thread resolves.
-    pub(crate) fn completion<T: Send + 'static>(&self) -> (Completion<T>, Resolver<T>) {
-        Completion::new(Some(self.thread))
-    }
-
     /// Leaves the runtime's thread to end alone, for a release or disposal,
     /// which don't wait for it.
     fn detach_thread(&self) {
@@ -209,21 +233,6 @@ impl RuntimeShared {
     /// Fails once a panic in the runtime's work stopped it.
     pub(crate) fn check_running(&self) -> Result<(), Error> {
         self.failure.get().map_or(Ok(()), |failure| Err(failure.clone()))
-    }
-
-    /// A map of the runtime was released or dropped. A disposed runtime shuts
-    /// down with its last map.
-    pub(crate) fn map_released(&self) {
-        let shut_down = {
-            let mut lifecycle = self.lifecycle.lock();
-            lifecycle.live_maps -= 1;
-            let shut_down = lifecycle.released && lifecycle.live_maps == 0 && !lifecycle.shut_down;
-            lifecycle.shut_down |= shut_down;
-            shut_down
-        };
-        if shut_down {
-            self.shut_down(None, None);
-        }
     }
 
     /// Tears the runtime down on its thread, after the commands sent before.
@@ -337,6 +346,7 @@ impl CoreState {
 
 /// The work of a runtime's thread, which owns the runtime's state.
 pub(crate) type CoreQueue = Queue<CoreState>;
+pub(crate) type CoreTask = Box<dyn FnOnce(&mut CoreState) + Send>;
 
 /// Posts a database callback's result back onto `queue` so SQLite work never
 /// blocks the runtime thread.
@@ -376,7 +386,7 @@ pub(crate) fn post_at(
 /// Runs `task` on the runtime's state, then delivers what it sends to the
 /// host. A task that comes after the runtime shut down drops, which cancels
 /// its completions. A task that [`RuntimeShared::post`] or
-/// [`RuntimeShared::post_or_stopped`] sent runs in its burst.
+/// [`RuntimeShared::remove_map`] sent runs in its burst.
 fn run(core: &mut CoreState, task: impl FnOnce(&mut RuntimeCore, &mut Outbox), ticket: Option<BurstTicket>) {
     let Some(state) = core.as_mut() else { return };
     let mut outbox = Outbox { deliveries: std::mem::take(&mut state.spare_deliveries) };
@@ -677,20 +687,22 @@ impl Runtime {
     /// Sends a command to the runtime's thread.
     fn command<T: Send + 'static>(
         &self,
+        reply: Reply<T>,
         command: impl FnOnce(&mut RuntimeCore, &mut Outbox, Resolver<T>) + Send + 'static,
-    ) -> Result<Completion<T>, Error> {
+    ) -> Result<(), Error> {
         self.shared.check_live()?;
-        let (completion, resolver) = self.shared.completion();
+        let resolver = reply.into_resolver();
         self.shared.post(move |core, outbox| command(core, outbox, resolver));
-        Ok(completion)
+        Ok(())
     }
 
     /// Sends a command that runs on the runtime's state and completes at once.
     pub(crate) fn apply<T: Send + 'static>(
         &self,
+        reply: Reply<T>,
         apply: impl FnOnce(&mut RuntimeCore) -> Result<T, Error> + Send + 'static,
-    ) -> Result<Completion<T>, Error> {
-        self.command(move |core, outbox, resolver| {
+    ) -> Result<(), Error> {
+        self.command(reply, move |core, outbox, resolver| {
             let result = apply(core);
             outbox.resolve(resolver, result);
         })
@@ -699,38 +711,71 @@ impl Runtime {
     /// Creates a map on the runtime.
     ///
     /// The map's handle is ready at once, and the commands sent to it wait
-    /// for the map to be built. If building fails, the completion reports
-    /// why and those commands fail with
+    /// for the map to be built. If building fails, `reply` reports why and
+    /// those commands fail with
     /// [`ErrorKind::InvalidState`](mln_style::error::ErrorKind).
     ///
     /// Fails with [`ErrorKind::InvalidArgument`](mln_style::error::ErrorKind) for an
     /// empty size or a pixel ratio that isn't finite and positive.
-    pub fn create_map(&self, options: MapOptions) -> Result<(Map, Completion<Applied>), Error> {
+    pub fn create_map(&self, options: MapOptions, reply: Reply<Applied>) -> Result<Map, Error> {
+        self.create_map_with(options, reply, Ok)
+    }
+
+    /// Like [`create_map`](Self::create_map), running `before_post` with the
+    /// map handle before posting creation to the runtime's thread.
+    ///
+    /// Use this when the caller must publish the handle (for example, in an
+    /// FFI handle table and out-parameter) before `reply` or creation events
+    /// can observe it. If `before_post` returns `Err`, creation is not posted
+    /// and `reply` is dropped without running.
+    #[doc(hidden)]
+    pub fn create_map_with<R, E: From<Error>>(
+        &self,
+        options: MapOptions,
+        reply: Reply<Applied>,
+        before_post: impl FnOnce(Map) -> Result<R, E>,
+    ) -> Result<R, E> {
+        // The hook may retain a handle even if publication fails. Retire
+        // it through the same once-only removal that returns the reservation
+        // when the last handle drops.
+        struct Reservation {
+            map: Map,
+            committed: bool,
+        }
+
+        impl Drop for Reservation {
+            fn drop(&mut self) {
+                if !self.committed {
+                    let _ = self.map.dispose(Reply::ignore());
+                }
+            }
+        }
+
         let size = options.map.size;
-        let pixel_ratio = options.map.pixel_ratio;
         if size.is_empty() {
-            return Err(Error::invalid_argument("the map's size must not be empty"));
+            return Err(Error::invalid_argument("the map's size must not be empty").into());
         }
-        if !pixel_ratio.is_finite() || pixel_ratio <= 0.0 {
-            return Err(Error::invalid_argument("the map's pixel ratio must be finite and positive"));
-        }
+        mln_engine::map::validate_scale_factor(options.map.scale_factor)?;
         self.shared.check_running()?;
         {
             let mut lifecycle = self.shared.lifecycle.lock();
             if lifecycle.released {
-                return Err(released());
+                return Err(released().into());
             }
             lifecycle.live_maps += 1;
-        }
-        if options.system_fonts {
-            mln_engine::text::system_fonts::prefetch();
         }
         let id = MapId(self.shared.next_map_id.fetch_add(1, Ordering::Relaxed));
         let published = Arc::new(Published::new(options.event_mask));
         let map = Map::new(MapShared::new(id, Arc::clone(&self.shared), &options, Arc::clone(&published)));
-        let (completion, resolver) = self.shared.completion();
+        let mut reservation = Reservation { map, committed: false };
+        if options.map.system_fonts {
+            mln_engine::text::system_fonts::prefetch();
+        }
+        let result = before_post(reservation.map.clone())?;
+        let resolver = reply.into_resolver();
+        reservation.committed = true;
         self.shared.post(move |core, outbox| crate::map::create(core, id, &options, published, resolver, outbox));
-        Ok((map, completion))
+        Ok(result)
     }
 
     /// Sends the events of the runtime and its maps to `handler`, in batches
@@ -738,9 +783,10 @@ impl Runtime {
     pub fn set_event_handler(
         &self,
         handler: impl Fn(&[RuntimeEvent]) + Send + Sync + 'static,
-    ) -> Result<Completion<()>, Error> {
+        reply: Reply<()>,
+    ) -> Result<(), Error> {
         let handler: EventHandler = Arc::new(handler);
-        self.command(move |core, outbox, resolver| {
+        self.command(reply, move |core, outbox, resolver| {
             let previous = core.event_handler.replace(handler);
             outbox.push(move || drop(previous));
             outbox.resolve(resolver, Ok(()));
@@ -748,8 +794,8 @@ impl Runtime {
     }
 
     /// Stops sending events to a handler.
-    pub fn clear_event_handler(&self) -> Result<Completion<()>, Error> {
-        self.command(move |core, outbox, resolver| {
+    pub fn clear_event_handler(&self, reply: Reply<()>) -> Result<(), Error> {
+        self.command(reply, move |core, outbox, resolver| {
             let previous = core.event_handler.take();
             outbox.push(move || drop(previous));
             outbox.resolve(resolver, Ok(()));
@@ -758,8 +804,8 @@ impl Runtime {
 
     /// Serves the runtime's network requests that `provider` serves through
     /// it, and the rest as usual. It replaces the provider before.
-    pub fn set_resource_provider(&self, provider: impl ResourceProvider) -> Result<Completion<()>, Error> {
-        self.apply(move |core| {
+    pub fn set_resource_provider(&self, provider: impl ResourceProvider, reply: Reply<()>) -> Result<(), Error> {
+        self.apply(reply, move |core| {
             core.context.set_resource_provider(provider);
             Ok(())
         })
@@ -767,8 +813,8 @@ impl Runtime {
 
     /// Removes the resource provider, so the library loads every request
     /// itself.
-    pub fn clear_resource_provider(&self) -> Result<Completion<()>, Error> {
-        self.apply(|core| {
+    pub fn clear_resource_provider(&self, reply: Reply<()>) -> Result<(), Error> {
+        self.apply(reply, |core| {
             core.context.clear_resource_provider();
             Ok(())
         })
@@ -792,16 +838,17 @@ impl Runtime {
     pub fn set_resource_transform(
         &self,
         transform: impl Fn(Kind, &str, FinishedCallback) + Send + Sync + 'static,
-    ) -> Result<Completion<()>, Error> {
-        self.apply(move |core| {
+        reply: Reply<()>,
+    ) -> Result<(), Error> {
+        self.apply(reply, move |core| {
             core.context.set_resource_transform(transform);
             Ok(())
         })
     }
 
     /// Stops changing network requests.
-    pub fn clear_resource_transform(&self) -> Result<Completion<()>, Error> {
-        self.apply(|core| {
+    pub fn clear_resource_transform(&self, reply: Reply<()>) -> Result<(), Error> {
+        self.apply(reply, |core| {
             core.context.clear_resource_transform();
             Ok(())
         })
@@ -817,10 +864,14 @@ impl Runtime {
         not(any(has_cache_database, has_memory_cache)),
         expect(clippy::unused_self, reason = "the call of a runtime with a cache")
     )]
-    pub fn run_cache_database_operation(&self, operation: CacheDatabaseOperation) -> Result<Completion<()>, Error> {
+    pub fn run_cache_database_operation(
+        &self,
+        operation: CacheDatabaseOperation,
+        reply: Reply<()>,
+    ) -> Result<(), Error> {
         #[cfg(has_cache_database)]
         {
-            self.command(move |core, _, resolver| {
+            self.command(reply, move |core, _, resolver| {
                 let database = core.context.cache_database();
                 let reply = reply_on(core.queue.clone(), resolver);
                 match operation {
@@ -833,11 +884,11 @@ impl Runtime {
         }
         #[cfg(all(not(has_cache_database), has_memory_cache))]
         {
-            self.apply(move |core| core.context.run_cache_database_operation(operation))
+            self.apply(reply, move |core| core.context.run_cache_database_operation(operation))
         }
         #[cfg(not(any(has_cache_database, has_memory_cache)))]
         {
-            let _ = operation;
+            let _ = (operation, reply);
             Err(no_database())
         }
     }
@@ -852,10 +903,10 @@ impl Runtime {
         not(any(has_cache_database, has_memory_cache)),
         expect(clippy::unused_self, reason = "the call of a runtime with a cache")
     )]
-    pub fn set_maximum_ambient_cache_size(&self, size: u64) -> Result<Completion<()>, Error> {
+    pub fn set_maximum_ambient_cache_size(&self, size: u64, reply: Reply<()>) -> Result<(), Error> {
         #[cfg(has_cache_database)]
         {
-            self.command(move |core, _, resolver| {
+            self.command(reply, move |core, _, resolver| {
                 core.context
                     .cache_database()
                     .set_maximum_ambient_cache_size(size, reply_on(core.queue.clone(), resolver));
@@ -863,11 +914,11 @@ impl Runtime {
         }
         #[cfg(all(not(has_cache_database), has_memory_cache))]
         {
-            self.apply(move |core| core.context.set_maximum_ambient_cache_size(size))
+            self.apply(reply, move |core| core.context.set_maximum_ambient_cache_size(size))
         }
         #[cfg(not(any(has_cache_database, has_memory_cache)))]
         {
-            let _ = size;
+            let _ = (size, reply);
             Err(no_database())
         }
     }
@@ -883,21 +934,22 @@ impl Runtime {
     #[cfg(has_cache_database)]
     pub(crate) fn offline_command<T: Send + 'static>(
         &self,
+        reply: Reply<T>,
         command: impl FnOnce(&RegionDatabase, &RuntimeCore, Resolver<T>) + Send + 'static,
-    ) -> Result<Completion<T>, Error> {
-        self.command(move |core, _, resolver| command(core.context.cache_database(), core, resolver))
+    ) -> Result<(), Error> {
+        self.command(reply, move |core, _, resolver| command(core.context.cache_database(), core, resolver))
     }
 
-    /// Shuts the runtime down. The completion reports when its thread has
+    /// Shuts the runtime down. `reply` reports when its thread has
     /// let go of its maps' resources, its file sources, and its worker pool
     /// (joining those threads, subject to the 1-second cap on stuck HTTP
     /// lookups/connects). Only the runtime's own thread still returns after
-    /// delivering the completion.
+    /// delivering the reply.
     ///
     /// Fails with [`ErrorKind::InvalidState`](mln_style::error::ErrorKind) while the
     /// runtime has maps that aren't released, or when the runtime was
     /// released already. Every call on the runtime fails the same way after.
-    pub fn release(&self) -> Result<Completion<()>, Error> {
+    pub fn release(&self, reply: Reply<()>) -> Result<(), Error> {
         {
             let mut lifecycle = self.shared.lifecycle.lock();
             if lifecycle.released {
@@ -910,12 +962,8 @@ impl Runtime {
             lifecycle.shut_down = true;
         }
         self.shared.detach_thread();
-        let (completion, resolver) = Completion::at(Home::RuntimeRelease {
-            thread: self.shared.thread,
-            pool: self.shared.renderer_factory.pool().clone(),
-        });
-        self.shared.shut_down(Some(resolver), None);
-        Ok(completion)
+        self.shared.shut_down(Some(reply.into_resolver()), None);
+        Ok(())
     }
 
     /// Releases the runtime whatever its state, without waiting: it shuts
@@ -955,9 +1003,14 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::channel;
 
-    use mln_style::error::ErrorKind;
+    use super::{Reply, Runtime, RuntimeOptions};
 
-    use super::{Runtime, RuntimeOptions};
+    #[expect(clippy::unwrap_used, reason = "test helper")]
+    fn wait<T: Send + 'static>(send: impl FnOnce(Reply<T>) -> Result<(), mln_style::error::Error>) -> T {
+        let (tx, rx) = channel();
+        send(Reply::callback(move |result| tx.send(result).unwrap())).unwrap();
+        rx.recv().unwrap().unwrap()
+    }
 
     #[test]
     fn releasing_a_runtime_joins_its_worker_pool_threads() {
@@ -980,56 +1033,46 @@ mod tests {
             started.send(()).unwrap();
         });
         worker_started.recv().unwrap();
-        runtime.release().unwrap().wait().unwrap();
+        wait(|reply| runtime.release(reply));
         assert!(ended.load(Ordering::SeqCst), "the runtime's worker pool thread still ran after release completed");
-    }
-
-    #[test]
-    fn waiting_on_runtime_release_from_a_pool_worker_fails_instead_of_deadlocking() {
-        let runtime = Runtime::new(&RuntimeOptions::default()).unwrap();
-        let clone = runtime.clone();
-        let (result, outcome) = channel();
-        runtime.shared.renderer_factory.pool().spawn(move || {
-            let released = clone.release().unwrap();
-            let err = released.wait().unwrap_err();
-            result.send(err.kind).unwrap();
-        });
-        assert_eq!(outcome.recv().unwrap(), ErrorKind::InvalidState);
     }
 
     #[test]
     fn releasing_core_sessions_runs_on_the_runtimes_thread_and_clears_state() {
         use mln_style::size::Size;
 
-        use crate::map::{Map, MapOptions};
+        use crate::map::MapOptions;
         use crate::render::{AttachOptions, RenderTarget};
 
         let runtime = Runtime::new(&RuntimeOptions::default()).unwrap();
-        let (map, created) = runtime.create_map(MapOptions::default()).unwrap();
-        created.wait().unwrap();
+        let (created_tx, created_rx) = channel();
+        let map = runtime
+            .create_map(MapOptions::default(), Reply::callback(move |res| created_tx.send(res).unwrap()))
+            .unwrap();
+        created_rx.recv().unwrap().unwrap();
         let runtime_thread = runtime.shared.thread();
 
         for detach_first in [false, true] {
             let target = RenderTarget::Offscreen { size: Size::new(16, 16), device: None };
-            map.attach_target(target, AttachOptions::default()).unwrap().wait().unwrap();
+            wait(|reply| map.attach_target(target, AttachOptions::default(), reply));
 
             let (tx, rx) = channel();
-            map.send_target_then(Map::render_barrier, move |_| {
+            map.render_barrier(Reply::callback(move |_| {
                 tx.send(std::thread::current().id()).unwrap();
-            })
+            }))
             .unwrap();
             assert_eq!(rx.recv().unwrap(), runtime_thread, "core-worker target should run on the runtime thread");
 
             if detach_first {
-                map.detach_target().unwrap().wait().unwrap();
+                wait(|reply| map.detach_target(reply));
             } else {
                 map.abandon_target().unwrap();
             }
-            let remaining = runtime.apply(|core| Ok(core.core_sessions.len())).unwrap().wait().unwrap();
+            let remaining = wait(|reply| runtime.apply(reply, |core| Ok(core.core_sessions.len())));
             assert_eq!(remaining, 0, "core session entry was not removed after teardown (detach_first={detach_first})");
         }
 
-        map.release().unwrap().wait().unwrap();
-        runtime.release().unwrap().wait().unwrap();
+        wait(|reply| map.release(reply));
+        wait(|reply| runtime.release(reply));
     }
 }

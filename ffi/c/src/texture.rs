@@ -1,5 +1,4 @@
-//! `texture.h`: reading back the pixels that a map rendered. Borrowed
-//! textures and texture rings aren't built.
+//! `texture.h`: reading back the pixels that a map rendered.
 
 use mln_style::bitmap::PremultipliedImage;
 
@@ -8,7 +7,7 @@ use crate::generated::types::{
     mln_buffer_view, mln_completion, mln_diagnostic, mln_map, mln_status, mln_texture_image_info,
     mln_texture_readback_result,
 };
-use crate::render_session;
+use crate::map;
 
 /// The pixels of a readback, which its result lends.
 struct Readback(PremultipliedImage);
@@ -44,6 +43,6 @@ pub(crate) unsafe extern "C" fn mln_map_read_texture(
 ) -> mln_status {
     export!(out_diagnostic, {
         // SAFETY: the caller's contract.
-        unsafe { render_session::operation(map, completion, ::mln_runtime::Map::read_texture, Readback) }
+        unsafe { map::query(map, completion, ::mln_runtime::Map::read_texture, Readback) }
     })
 }

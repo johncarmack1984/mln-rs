@@ -22,7 +22,7 @@ fn a_box_zoom_over_terrain_centers_on_the_boxed_ground() {
     serve_level_dem(&runtime);
     let map = level_terrain_map(&runtime);
     // The still draws the terrain, and the map publishes its ground.
-    wait(map.request_still_image());
+    wait(|r| map.request_still_image(r));
     let snapshot = map.snapshot().unwrap();
     assert_eq!(0.0, snapshot.view.camera.center_altitude);
 
@@ -76,13 +76,13 @@ fn a_box_zoom_over_terrain_centers_on_the_boxed_ground() {
     gestures.handle(Input::PointerMove { id: 1, position: at(178.0, 250.0) }, 16.0);
     gestures.handle(Input::PointerUp { id: 1, position: at(178.0, 250.0) }, 32.0);
     // A still map's ease ends with the next still.
-    wait(map.request_still_image());
-    let boxed = wait(map.camera()).camera;
+    wait(|r| map.request_still_image(r));
+    let boxed = wait(|r| map.camera(r)).camera;
     assert!(near(boxed.center, ground_mid, 1e-4), "{:?}, not {ground_mid:?}", boxed.center);
     assert!(!near(boxed.center, sea_mid, 1e-3), "{:?} fell back to sea level", boxed.center);
     // The foreground terrain box covers less ground per pixel than the map
     // center, so perspective-aware box zoom zooms deeper than flat `log2(2.56)`.
     assert!(boxed.zoom > 12.0 + 2.56f64.log2(), "zoom={}", boxed.zoom);
 
-    wait(map.release());
+    wait(|r| map.release(r));
 }

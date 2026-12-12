@@ -158,7 +158,7 @@ impl EngineMap {
                 MapMode::Tile => mln_engine::map::MapMode::Tile,
             },
             size: config.size,
-            pixel_ratio: config.pixel_ratio,
+            scale_factor: f64::from(config.pixel_ratio),
             cross_source_collisions: config.cross_source_collisions,
             fade_duration: Some(config.fade_duration),
             terrain: mln_engine::map::TerrainOptions {

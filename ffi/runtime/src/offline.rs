@@ -1,8 +1,7 @@
 //! The offline regions in a runtime's cache database, delegated to
 //! [`mln_engine::Context::offline`].
 
-use std::path::Path;
-
+use mln_engine::Offline as EngineOffline;
 use mln_engine::offline::{DatabaseFileSourceExt, RegionDatabase};
 use mln_engine::storage::ResourceError;
 use mln_engine::storage::offline::{
@@ -11,7 +10,7 @@ use mln_engine::storage::offline::{
 };
 use mln_style::error::Error;
 
-use crate::completion::{Completion, Resolver};
+use crate::completion::{Reply, Resolver};
 use crate::event::{EventMask, EventSource, RuntimeEvent, RuntimeEventKind};
 use crate::offline_update::OfflineRegionUpdate;
 use crate::runtime::{CoreQueue, Runtime, RuntimeCore, post, reply_on};
@@ -34,22 +33,23 @@ impl<'a> Offline<'a> {
         &self,
         definition: OfflineRegionDefinition,
         metadata: OfflineRegionMetadata,
-    ) -> Result<Completion<OfflineRegion>, Error> {
-        self.runtime.offline_command(move |database, core, resolver| {
+        reply: Reply<OfflineRegion>,
+    ) -> Result<(), Error> {
+        self.runtime.offline_command(reply, move |database, core, resolver| {
             database.create_offline_region(&definition, &metadata, reply_on(core.queue.clone(), resolver));
         })
     }
 
     /// The region `region_id`, or `None` when the database has none.
-    pub fn region(&self, region_id: i64) -> Result<Completion<Option<OfflineRegion>>, Error> {
-        self.runtime.offline_command(move |database, core, resolver| {
+    pub fn region(&self, region_id: i64, reply: Reply<Option<OfflineRegion>>) -> Result<(), Error> {
+        self.runtime.offline_command(reply, move |database, core, resolver| {
             database.get_offline_region(region_id, reply_on(core.queue.clone(), resolver));
         })
     }
 
     /// Every region in the database.
-    pub fn regions(&self) -> Result<Completion<Vec<OfflineRegion>>, Error> {
-        self.runtime.offline_command(move |database, core, resolver| {
+    pub fn regions(&self, reply: Reply<Vec<OfflineRegion>>) -> Result<(), Error> {
+        self.runtime.offline_command(reply, move |database, core, resolver| {
             database.list_offline_regions(reply_on(core.queue.clone(), resolver));
         })
     }
@@ -64,10 +64,11 @@ impl<'a> Offline<'a> {
     pub fn merge_regions(
         &self,
         side_database_path: impl Into<String>,
-    ) -> Result<Completion<Vec<OfflineRegion>>, Error> {
+        reply: Reply<Vec<OfflineRegion>>,
+    ) -> Result<(), Error> {
         let side_database_path = side_database_path.into();
-        check_side_database(&side_database_path)?;
-        self.runtime.offline_command(move |database, core, resolver| {
+        EngineOffline::check_side_database(&side_database_path)?;
+        self.runtime.offline_command(reply, move |database, core, resolver| {
             database.merge_offline_regions(&side_database_path, reply_on(core.queue.clone(), resolver));
         })
     }
@@ -80,19 +81,21 @@ impl<'a> Offline<'a> {
         &self,
         region_id: i64,
         update: OfflineRegionUpdate,
-    ) -> Result<Completion<OfflineRegion>, Error> {
+        reply: Reply<OfflineRegion>,
+    ) -> Result<(), Error> {
         if let Some(events) = update.observed_events
             && events.bits() & !EventMask::ALL_RUNTIME_EVENTS.bits() != 0
         {
             return Err(Error::invalid_argument("an offline region reports only runtime events"));
         }
-        self.runtime
-            .offline_command(move |database, core, resolver| update_region(database, core, region_id, update, resolver))
+        self.runtime.offline_command(reply, move |database, core, resolver| {
+            update_region(database, core, region_id, update, resolver);
+        })
     }
 
     /// A region's download progress.
-    pub fn region_status(&self, region_id: i64) -> Result<Completion<OfflineRegionStatus>, Error> {
-        self.runtime.offline_command(move |database, core, resolver| {
+    pub fn region_status(&self, region_id: i64, reply: Reply<OfflineRegionStatus>) -> Result<(), Error> {
+        self.runtime.offline_command(reply, move |database, core, resolver| {
             database.get_offline_region_status(region_id, reply_on(core.queue.clone(), resolver));
         })
     }
@@ -100,8 +103,8 @@ impl<'a> Offline<'a> {
     /// How long a region's stored resources stay usable. Before
     /// [`usable_offline_until`](OfflineRegionExpiry::usable_offline_until), a
     /// download refreshes them.
-    pub fn region_expiry(&self, region_id: i64) -> Result<Completion<OfflineRegionExpiry>, Error> {
-        self.runtime.offline_command(move |database, core, resolver| {
+    pub fn region_expiry(&self, region_id: i64, reply: Reply<OfflineRegionExpiry>) -> Result<(), Error> {
+        self.runtime.offline_command(reply, move |database, core, resolver| {
             database.get_offline_region_expiry(region_id, reply_on(core.queue.clone(), resolver));
         })
     }
@@ -110,15 +113,15 @@ impl<'a> Offline<'a> {
     /// server when they next use it, and the region's next download
     /// refreshes them all. The region keeps its resources, which stay usable
     /// unless their server requires checking them first.
-    pub fn invalidate_region(&self, region_id: i64) -> Result<Completion<()>, Error> {
-        self.runtime.offline_command(move |database, core, resolver| {
+    pub fn invalidate_region(&self, region_id: i64, reply: Reply<()>) -> Result<(), Error> {
+        self.runtime.offline_command(reply, move |database, core, resolver| {
             database.invalidate_offline_region(region_id, reply_on(core.queue.clone(), resolver));
         })
     }
 
     /// Deletes a region, with the resources that no other region uses.
-    pub fn delete_region(&self, region_id: i64) -> Result<Completion<()>, Error> {
-        self.runtime.offline_command(move |database, core, resolver| {
+    pub fn delete_region(&self, region_id: i64, reply: Reply<()>) -> Result<(), Error> {
+        self.runtime.offline_command(reply, move |database, core, resolver| {
             database.delete_offline_region(region_id, reply_on(core.queue.clone(), resolver));
         })
     }
@@ -146,17 +149,6 @@ fn update_region(
         update.download_state,
         reply_on(queue, resolver),
     );
-}
-
-/// Checks that `path` names an existing file that opens for reading. SQLite
-/// would otherwise take an empty path, `:memory:` or a `file:` URI for an
-/// in-memory database, and create a missing file.
-fn check_side_database(path: &str) -> Result<(), Error> {
-    let unreadable = || Error::invalid_argument("side database path must name an existing readable database file");
-    if path.is_empty() || path.starts_with(':') || path.starts_with("file:") || !Path::new(path).is_file() {
-        return Err(unreadable());
-    }
-    std::fs::File::open(path).map(drop).map_err(|_| unreadable())
 }
 
 /// Sends an observed region's download events to the runtime's handler, on

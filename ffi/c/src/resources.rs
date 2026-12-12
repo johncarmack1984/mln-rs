@@ -304,7 +304,8 @@ pub(crate) unsafe extern "C" fn mln_runtime_set_resource_provider(
         if provider.is_null() {
             // SAFETY: the caller's contract.
             let pending = unsafe { PendingCompletion::optional(completion) }?;
-            return runtime::complete_command(object.runtime.clear_resource_provider(), pending);
+            object.runtime.clear_resource_provider(runtime::command_reply(pending))?;
+            return Ok(());
         }
         // SAFETY: the caller's contract.
         let provider = unsafe { abi::read_sized(provider) }?;
@@ -324,17 +325,16 @@ pub(crate) unsafe extern "C" fn mln_runtime_set_resource_provider(
         // since it may replace the provider, and drop it, before this call
         // returns.
         let claim = registration.claim();
-        let command = object.runtime.set_resource_provider(HostProvider {
-            registration: Arc::clone(&registration),
-            callback,
-            routes,
-        });
+        let command = object.runtime.set_resource_provider(
+            HostProvider { registration: Arc::clone(&registration), callback, routes },
+            runtime::command_reply(pending),
+        );
         if command.is_ok() {
             claim.commit();
         } else {
             drop(claim);
         }
-        runtime::complete_command(command, pending)
+        command.map_err(Error::from)
     })
 }
 

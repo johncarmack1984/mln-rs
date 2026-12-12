@@ -1695,21 +1695,21 @@ unsafe fn source_command<T: Send + 'static>(
         act(source.instance(), value);
         Ok(())
     };
-    let Some(pending) = pending else {
-        let sent = object.map.with_core(run)?;
-        sent.on_complete(|result| {
+    let reply = match pending {
+        None => ::mln_runtime::Reply::callback(|result: Result<Result<(), StyleError>, StyleError>| {
             if let Err(error) = result.and_then(|inner| inner) {
                 completion::log_discarded(&error.into());
             }
-        });
-        return Ok(());
+        }),
+        Some(pending) => {
+            let handle = object.map.clone();
+            completion::reply(Some(pending), move |result: Result<Result<(), StyleError>, StyleError>| {
+                let result = result.and_then(|inner| inner).map_err(Error::from);
+                (result, map::snapshot_generations(&handle))
+            })
+        }
     };
-    let sent = object.map.with_core(run)?;
-    let handle = object.map.clone();
-    completion::forward(sent, Some(pending.accept()), move |result| {
-        let result = result.and_then(|inner| inner).map_err(Error::from);
-        (result, map::snapshot_generations(&handle))
-    });
+    object.map.with_core(run, reply)?;
     Ok(())
 }
 

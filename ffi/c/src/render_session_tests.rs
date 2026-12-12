@@ -238,18 +238,21 @@ fn an_offscreen_target_renders_reads_back_and_detaches() {
 
 #[test]
 fn a_render_command_without_a_completion_logs_its_failure_as_a_warning() {
-    let (runtime, map) = rendered_map();
+    let runtime = create();
+    let map = create_map(runtime, &options(1.0));
+    let host = driver_tests::attach_caller_driven(map);
+    host.service_until_attached(map);
     let map_obj = map::resolve(map).unwrap();
-    let finish = |result: Result<(), mln_style::error::Error>| (result.map_err(Error::from), Generations::default());
-    // A command that fails without the session's thread completes on
-    // this one, whose warnings the test reads.
-    let fail = |_: &Map| {
-        let lost = mln_style::error::Error::new(ErrorKind::TargetLost, "the target is gone");
-        Ok(::mln_runtime::Completion::ready(Err(lost)))
-    };
-    let warnings = discard_warnings(|| assert!(send_then(&map_obj.map, fail, None, finish).is_ok()));
+    let extent = mln_logical_extent { width: 48, height: 48, scale_factor: 1.0 };
+    // Queue a discarded resize on the caller-driven session, then abandon on
+    // this thread so the failure resolves here where `discard_warnings` listens.
+    let warnings = discard_warnings(|| {
+        // SAFETY: null completion and diagnostic.
+        assert_eq!(unsafe { map::mln_map_resize(map, extent, core::ptr::null(), NO_DIAGNOSTIC) }, MLN_STATUS_OK);
+        assert!(map_obj.map.abandon_target().is_ok());
+    });
     assert_eq!(
-        [format!("discarded command failed status={MLN_STATUS_TARGET_LOST} error=the target is gone")],
+        [format!("discarded command failed status={MLN_STATUS_TARGET_LOST} error=the render session was abandoned")],
         warnings.as_slice()
     );
     drop(map_obj);
@@ -341,7 +344,7 @@ fn a_result_that_rendered_nothing_has_no_view() {
         mode: ::mln_engine::RenderMode::Partial,
         transform: None,
     };
-    let converted = frame_result(&result, 2.0);
+    let converted = frame_result(&result);
     let fields = (converted.disposition, converted.token, converted.map_update_generation);
     assert_eq!(fields, (MLN_RENDER_RESULT_SUPERSEDED, 3, 4));
     assert_eq!(converted.view.size, 0);
@@ -368,7 +371,7 @@ fn a_results_token_tells_who_demanded_it() {
             mode: ::mln_engine::RenderMode::Partial,
             transform: None,
         };
-        assert_eq!(frame_result(&result, 1.0).token, token, "{origin:?}");
+        assert_eq!(frame_result(&result).token, token, "{origin:?}");
     }
 }
 
@@ -423,7 +426,7 @@ mod driver_tests {
 
     /// The host of a caller-driven target, which hears what it's told.
     #[derive(Default)]
-    struct Host {
+    pub(super) struct Host {
         told: Mutex<Told>,
         changed: Condvar,
     }
@@ -448,7 +451,7 @@ mod driver_tests {
 
         /// Services `map` whenever its wake asks to, until its attach
         /// completes.
-        fn service_until_attached(&self, map: mln_map) {
+        pub(super) fn service_until_attached(&self, map: mln_map) {
             loop {
                 let seen = self.wakes();
                 if self.told.lock().attached {
@@ -486,7 +489,7 @@ mod driver_tests {
     /// host, which hears its driver-work wake and its attach's completion. The
     /// C API drives an offscreen target on a core worker only, so this
     /// attaches it as `mln_map_attach_target()` does past that check.
-    fn attach_caller_driven(map: mln_map) -> &'static Host {
+    pub(super) fn attach_caller_driven(map: mln_map) -> &'static Host {
         let host: &'static Host = Box::leak(Box::default());
         let wake = mln_wake {
             callback: Some(count),
@@ -502,9 +505,13 @@ mod driver_tests {
         // SAFETY: local options.
         let request = unsafe { super::super::attach_options(&raw const options) }.unwrap();
         let target = RenderTarget::Offscreen { size: Size::new(16, 16), device: None };
-        attach(map, &map::resolve(map).unwrap(), target, request, |completion| {
-            completion.on_complete(|_| host.tell(|told| told.attached = true));
-        })
+        attach(
+            map,
+            &map::resolve(map).unwrap(),
+            target,
+            request,
+            ::mln_runtime::Reply::callback(move |_| host.tell(|told| told.attached = true)),
+        )
         .unwrap();
         host
     }
@@ -753,9 +760,13 @@ mod driver_tests {
         // SAFETY: local options.
         let request = unsafe { super::super::attach_options(&raw const opts) }.unwrap();
         let target = RenderTarget::Offscreen { size: Size::new(16, 16), device: None };
-        attach(map, &map::resolve(map).unwrap(), target, request, |completion| {
-            completion.on_complete(|_| probe.host.tell(|told| told.attached = true));
-        })
+        attach(
+            map,
+            &map::resolve(map).unwrap(),
+            target,
+            request,
+            ::mln_runtime::Reply::callback(move |_| probe.host.tell(|told| told.attached = true)),
+        )
         .unwrap();
         probe.host.service_until_attached(map);
 
@@ -770,6 +781,117 @@ mod driver_tests {
         assert_eq!(unsafe { mln_map_release(map, &raw const completion, NO_DIAGNOSTIC) }, MLN_STATUS_OK);
         assert_eq!(service(map), MLN_STATUS_OK);
         assert_eq!(rx.recv().unwrap(), 3, "all three wakes must release before the release callback runs");
+        release(runtime);
+    }
+
+    #[test]
+    fn non_binary_scale_factor_preserves_f64_precision_across_snapshots_and_frames() {
+        use crate::acquired_frame::{
+            mln_acquired_frame_get_info, mln_acquired_frame_get_result, mln_map_acquire_frame,
+        };
+        use crate::generated::types::{
+            MLN_RENDER_TARGET_KIND_EXPORTED_RING, mln_acquired_frame_info, mln_dma_buf_format,
+            mln_exported_ring_target, mln_gpu_device_capabilities, mln_gpu_device_options, mln_logical_size,
+            mln_map_snapshot, mln_render_target, mln_render_target_data,
+        };
+        use crate::gpu_device::{mln_gpu_device_create, mln_gpu_device_get_capabilities};
+        use crate::map::mln_map_get_snapshot;
+
+        let scale = 1.1_f64;
+        assert_ne!(scale, f64::from(scale as f32));
+
+        let runtime = create();
+        let map = create_map(runtime, &options(scale));
+
+        let mut map_snap = sized::<mln_map_snapshot>();
+        // SAFETY: local output.
+        assert_eq!(unsafe { mln_map_get_snapshot(map, &raw mut map_snap, NO_DIAGNOSTIC) }, MLN_STATUS_OK);
+        assert_eq!(map_snap.view.extent.scale_factor, scale);
+
+        // Attach an exported ring when the default GPU supports one (covers
+        // `mln_acquired_frame_get_info` too), falling back to offscreen.
+        let device_options = sized::<mln_gpu_device_options>();
+        let mut device = 0;
+        let mut exported = false;
+        let mut export_kinds = 0;
+        // SAFETY: local arguments.
+        if unsafe { mln_gpu_device_create(&raw const device_options, &raw mut device, NO_DIAGNOSTIC) } == MLN_STATUS_OK
+        {
+            let mut caps = sized::<mln_gpu_device_capabilities>();
+            // SAFETY: local arguments.
+            if unsafe { mln_gpu_device_get_capabilities(device, &raw mut caps, NO_DIAGNOSTIC) } == MLN_STATUS_OK
+                && caps.export_kinds != 0
+            {
+                exported = true;
+                export_kinds = caps.export_kinds;
+            } else {
+                crate::base::tests::dispose(device);
+                device = 0;
+            }
+        }
+        let dma_buf_formats = [mln_dma_buf_format { fourcc: u32::from_le_bytes(*b"AB24"), modifier: 0 }];
+        let target = if exported {
+            mln_render_target {
+                kind: MLN_RENDER_TARGET_KIND_EXPORTED_RING,
+                data: mln_render_target_data {
+                    exported_ring: mln_exported_ring_target {
+                        logical_size: mln_logical_size { width: 16, height: 16 },
+                        texture_count: 2,
+                        export_kinds,
+                        dma_buf_formats: dma_buf_formats.as_ptr(),
+                        dma_buf_format_count: dma_buf_formats.len(),
+                        android_hardware_buffer_usage: 0,
+                    },
+                },
+                ..sized()
+            }
+        } else {
+            offscreen_target(16, 16)
+        };
+        let (attached, attach_opts) = (Waiter::new(), attach_options());
+        // SAFETY: local arguments.
+        let status = unsafe {
+            mln_map_attach_target(
+                map,
+                &raw const target,
+                device,
+                &raw const attach_opts,
+                &raw const attached.descriptor,
+                NO_DIAGNOSTIC,
+            )
+        };
+        if device != 0 {
+            crate::base::tests::dispose(device);
+        }
+        assert_eq!((status, attached.status()), (MLN_STATUS_OK, MLN_STATUS_OK));
+
+        let render_snap = snapshot(map).unwrap();
+        assert_eq!(render_snap.extent.scale_factor, scale);
+
+        assert_eq!(demand(map, MLN_FRAME_DEMAND_FORCE, 1), MLN_STATUS_OK);
+        let result = wait_for_result(map);
+        assert_eq!(result.disposition, MLN_RENDER_RESULT_RENDERED);
+        assert_eq!(result.view.extent.scale_factor, scale);
+
+        if exported {
+            let mut frame = 0;
+            // SAFETY: local output.
+            assert_eq!(unsafe { mln_map_acquire_frame(map, &raw mut frame, NO_DIAGNOSTIC) }, MLN_STATUS_OK);
+            assert_ne!(frame, handles::NULL);
+            let mut info = sized::<mln_acquired_frame_info>();
+            // SAFETY: local output.
+            assert_eq!(unsafe { mln_acquired_frame_get_info(frame, &raw mut info, NO_DIAGNOSTIC) }, MLN_STATUS_OK);
+            assert_eq!(info.scale_factor, scale);
+            let mut frame_res = sized::<mln_render_frame_result>();
+            // SAFETY: local output.
+            assert_eq!(
+                unsafe { mln_acquired_frame_get_result(frame, &raw mut frame_res, NO_DIAGNOSTIC) },
+                MLN_STATUS_OK
+            );
+            assert_eq!(frame_res.view.extent.scale_factor, scale);
+            crate::base::tests::dispose(frame);
+        }
+        release_map(map);
         release(runtime);
     }
 }

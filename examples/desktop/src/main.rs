@@ -38,7 +38,6 @@ mod metal_layer;
 mod metal_overlay;
 mod network;
 mod overlay;
-mod pacing;
 mod settings;
 mod ui;
 mod view;

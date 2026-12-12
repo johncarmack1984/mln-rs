@@ -4,20 +4,40 @@ use std::sync::Arc;
 
 use geojson::{GeoJson, GeometryValue};
 use mln_engine::Map;
-use mln_style::Source;
 use mln_style::bitmap::PremultipliedImage;
+use mln_style::crs::WorldMapping;
 use mln_style::error::Error;
 use mln_style::expression::Functions;
 use mln_style::geo::LatLng;
+use mln_style::hash::HashMap;
 use mln_style::source::SourceData;
 use mln_style::sources::geojson::{
     ClusterProperties, GeoJSONOptions, GeoJsonSourceOptions as StyleGeoJsonSourceOptions,
 };
 use mln_style::sources::image::ImageSourceOptions;
 use mln_style::sources::{GeoJsonSourceType, ImageSourceType};
+use mln_style::{Edit, Source, SourceInstance};
 
-use crate::sources::geojson::{create_geojson_data_in, set_data};
+use crate::sources::geojson::{ClusterQueries, GeoJSONData, create_geojson_data_in, set_data};
 use crate::sources::image::set_image;
+
+/// Source settings that style JSON does not fix, applied by
+/// [`BuiltinSourcesExt::set_style_source_options`]. `None` keeps a setting.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SourceOptions {
+    /// Whether the source keeps its tiles out of the persistent cache.
+    pub volatile: Option<bool>,
+    /// Whether a GeoJSON source builds its tiles while the map renders, in
+    /// place of the `synchronousUpdate` of its JSON.
+    pub synchronous_tiling: Option<bool>,
+}
+
+/// The image content of an image source: a URL to load from, or decoded pixels.
+#[derive(Clone, Debug)]
+pub enum ImageSourceContent {
+    Url(String),
+    Image(PremultipliedImage),
+}
 
 /// The options of a GeoJSON source, which stay fixed for as long as the
 /// style holds it. The defaults are the style specification's.
@@ -257,6 +277,322 @@ pub trait BuiltinSourcesExt {
     /// [`ErrorKind::InvalidArgument`](mln_style::error::ErrorKind::InvalidArgument)
     /// when `id` is not an image source.
     fn set_image_source(&mut self, id: &str, image: PremultipliedImage) -> Result<(), Error>;
+
+    /// Changes runtime source settings (`volatile`, GeoJSON `synchronous_tiling`).
+    fn set_style_source_options(&mut self, id: &str, options: SourceOptions) -> Result<(), Error>;
+
+    /// Makes an existing GeoJSON source `id` load its data from `url`.
+    fn set_geojson_source_url(&mut self, id: &str, url: impl Into<String>) -> Result<(), Error>;
+
+    /// Updates an existing image source's corner coordinates and/or image content.
+    fn update_image_source(
+        &mut self,
+        id: &str,
+        coordinates: Option<[LatLng; 4]>,
+        content: Option<ImageSourceContent>,
+    ) -> Result<(), Error>;
+}
+
+/// Runs `read` on the clusters of the clustered GeoJSON source `source_id`
+/// in `sources` (from a renderer's last render), passing the cluster's direct
+/// children.
+pub fn query_cluster<T>(
+    sources: Option<&mln_style::SourceList>,
+    source_id: &str,
+    cluster_id: u32,
+    read: impl FnOnce(&dyn ClusterQueries, Vec<mln_style::feature::Feature<f64>>) -> Result<T, Error>,
+) -> Result<T, Error> {
+    const ZOOM_BITS: u32 = 0x1F;
+
+    let source = sources
+        .and_then(|sources| sources.get(source_id))
+        .ok_or_else(|| Error::not_found(format!("the session's last render has no source named {source_id}")))?;
+    let geojson = SourceData::<GeoJsonSourceType>::recover(source)
+        .ok_or_else(|| Error::invalid_argument(format!("source {source_id} is not a GeoJSON source")))?;
+    if !geojson.options.options.cluster {
+        return Err(Error::invalid_argument(format!("GeoJSON source {source_id} does not cluster")));
+    }
+    let data = geojson.description::<Arc<dyn GeoJSONData>>().cloned();
+    let clusters = data.as_deref().and_then(|data| data.clusters()).filter(|_| cluster_id & ZOOM_BITS != 0);
+    let children =
+        clusters.and_then(|clusters| clusters.children(cluster_id).ok()).filter(|children| !children.is_empty());
+    match (clusters, children) {
+        (Some(clusters), Some(children)) => read(clusters, children),
+        _ => Err(Error::not_found(format!("the source has no cluster with ID {cluster_id}"))),
+    }
+}
+
+/// Prepared build job for a GeoJSON source, suitable for running on a worker
+/// thread and installing back onto the map via [`CoalescedGeoJson::finish`].
+pub struct GeoJsonBuildJob {
+    source_id: String,
+    build_id: u64,
+    load: u64,
+    options: Arc<GeoJSONOptions>,
+    world: WorldMapping,
+    geojson: GeoJson,
+}
+
+/// Completed background GeoJSON build ready for [`CoalescedGeoJson::finish`].
+pub struct GeoJsonBuilt {
+    source_id: String,
+    build_id: u64,
+    load: u64,
+    data: Result<Arc<dyn GeoJSONData>, Error>,
+}
+
+impl GeoJsonBuildJob {
+    /// Builds the tiled/clustered GeoJSON data on any thread.
+    #[must_use]
+    pub fn build(self) -> GeoJsonBuilt {
+        let data = create_geojson_data_in(self.geojson, &self.options, &self.world);
+        GeoJsonBuilt { source_id: self.source_id, build_id: self.build_id, load: self.load, data }
+    }
+}
+
+/// Outcome of submitting a GeoJSON update to [`CoalescedGeoJson`].
+pub enum GeoJsonSubmission<C> {
+    /// Source has synchronous tiling enabled: data was built and installed
+    /// immediately, superseding any earlier in-flight or waiting builds for
+    /// this source (`cancelled`).
+    Installed { callback: C, cancelled: Vec<C> },
+    /// A background build should be spawned on a thread pool, superseding any
+    /// stale callbacks (`cancelled`) if the source was replaced under the same
+    /// ID before [`CoalescedGeoJson::reconcile`] ran.
+    Start { job: Box<GeoJsonBuildJob>, cancelled: Vec<C> },
+    /// A build is already in flight; this data is now queued as the latest
+    /// waiter. Contains any previously waiting callback that was superseded.
+    Queued { superseded: Option<C> },
+}
+
+/// Outcome of completing a background build in [`CoalescedGeoJson::finish`].
+pub struct GeoJsonFinished<C> {
+    /// Callback of the finished build and whether installing it succeeded.
+    pub finished: Option<(C, Result<(), Error>)>,
+    /// Next coalesced build to spawn, if a waiting update was queued while this build ran.
+    pub next: Option<Box<GeoJsonBuildJob>>,
+    /// Waiting callback cancelled because the source left the style before it could start.
+    pub cancelled_waiting: Option<C>,
+}
+
+struct GeoJsonEntry<C> {
+    instance: SourceInstance,
+    building: Option<(u64, C)>,
+    waiting: Option<(GeoJson, C)>,
+}
+
+/// Latest-wins background GeoJSON tiling coordinator for one [`Map`].
+///
+/// While a source is building GeoJSON data on a background thread, only the
+/// newest queued update waits behind it; older waiting updates are superseded.
+/// Synchronous sources (`synchronousUpdate: true`) build and install inline,
+/// superseding any earlier in-flight or waiting updates for the same source.
+pub struct CoalescedGeoJson<C> {
+    entries: HashMap<String, GeoJsonEntry<C>>,
+    next_build_id: u64,
+}
+
+impl<C> GeoJsonEntry<C> {
+    fn drain_callbacks(&mut self, out: &mut Vec<C>) {
+        if let Some((_, cb)) = self.building.take() {
+            out.push(cb);
+        }
+        if let Some((_, cb)) = self.waiting.take() {
+            out.push(cb);
+        }
+    }
+}
+
+impl<C> Default for CoalescedGeoJson<C> {
+    fn default() -> Self {
+        Self { entries: HashMap::default(), next_build_id: 0 }
+    }
+}
+
+impl<C> CoalescedGeoJson<C> {
+    fn next_build_id(&mut self) -> u64 {
+        let id = self.next_build_id;
+        self.next_build_id = self.next_build_id.wrapping_add(1);
+        id
+    }
+
+    /// Submits raw GeoJSON `json` for `source_id`.
+    ///
+    /// Parses and validates the GeoJSON on the calling thread; returns `(error,
+    /// callback)` on failure so the caller can deliver the error (`NotFound`
+    /// when no such source exists, `InvalidState` when no style is loaded, or
+    /// `InvalidArgument` when the source is not GeoJSON or `json` is invalid).
+    pub fn submit(
+        &mut self,
+        map: &mut Map,
+        source_id: &str,
+        json: &str,
+        callback: C,
+    ) -> Result<GeoJsonSubmission<C>, (Error, C)> {
+        let prepared = (|| {
+            require_loaded(map)?;
+            let source = map
+                .source(source_id)
+                .ok_or_else(|| Error::not_found(format!("source \"{source_id}\" does not exist")))?;
+            let data = SourceData::<GeoJsonSourceType>::recover(source)
+                .ok_or_else(|| Error::invalid_argument(format!("source \"{source_id}\" is not a GeoJSON source")))?;
+            let geojson = parse_geojson(json)?;
+            if data.options.options.cluster {
+                check_clusterable(&geojson, data.options.options.filter.is_some())?;
+            }
+            let instance = source.instance();
+            let options = Arc::clone(&data.options.options);
+            let world = map.transform_state().view().world().clone();
+            Ok((instance, data.load, options, world, data.options.synchronous_update, geojson))
+        })();
+        let (instance, load, options, world, synchronous, geojson) = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => return Err((error, callback)),
+        };
+        if synchronous {
+            return match create_geojson_data_in(geojson, &options, &world) {
+                Ok(data) => match map.edit_style(|style| style.apply(set_data(source_id, Some(data)))) {
+                    Ok(()) => {
+                        let mut cancelled = Vec::new();
+                        if let Some(mut existing) = self.entries.remove(source_id) {
+                            existing.drain_callbacks(&mut cancelled);
+                        }
+                        Ok(GeoJsonSubmission::Installed { callback, cancelled })
+                    }
+                    Err(error) => Err((error, callback)),
+                },
+                Err(error) => Err((error, callback)),
+            };
+        }
+        let mut stale_cancelled = Vec::new();
+        if self.entries.get(source_id).is_some_and(|existing| existing.instance != instance)
+            && let Some(mut stale) = self.entries.remove(source_id)
+        {
+            stale.drain_callbacks(&mut stale_cancelled);
+        }
+        let needs_start = self.entries.get(source_id).is_none_or(|existing| existing.building.is_none());
+        if needs_start {
+            let build_id = self.next_build_id();
+            let entry = self.entries.entry(source_id.to_owned()).or_insert_with(|| GeoJsonEntry {
+                instance,
+                building: None,
+                waiting: None,
+            });
+            entry.instance = instance;
+            entry.building = Some((build_id, callback));
+            Ok(GeoJsonSubmission::Start {
+                job: Box::new(GeoJsonBuildJob {
+                    source_id: source_id.to_owned(),
+                    build_id,
+                    load,
+                    options,
+                    world,
+                    geojson,
+                }),
+                cancelled: stale_cancelled,
+            })
+        } else {
+            let entry = self.entries.entry(source_id.to_owned()).or_insert_with(|| GeoJsonEntry {
+                instance,
+                building: None,
+                waiting: None,
+            });
+            let superseded = entry.waiting.replace((geojson, callback)).map(|(_, cb)| cb);
+            Ok(GeoJsonSubmission::Queued { superseded })
+        }
+    }
+
+    /// Cancels any waiting update for `source_id` (for example after setting a URL).
+    pub fn cancel_waiting(&mut self, source_id: &str) -> Option<C> {
+        self.entries.get_mut(source_id).and_then(|entry| entry.waiting.take()).map(|(_, cb)| cb)
+    }
+
+    /// Cancels all in-flight/waiting updates for sources that left the style.
+    pub fn reconcile(&mut self, map: &Map) -> Vec<C> {
+        let mut cancelled = Vec::new();
+        self.entries.retain(|id, entry| {
+            if map.source(id).is_some_and(|found| found.instance() == entry.instance) {
+                return true;
+            }
+            entry.drain_callbacks(&mut cancelled);
+            false
+        });
+        cancelled
+    }
+
+    /// Cancels and returns every tracked callback (for example on map release).
+    pub fn drain_all(&mut self) -> Vec<C> {
+        let mut cancelled = Vec::new();
+        for (_, mut entry) in self.entries.drain() {
+            entry.drain_callbacks(&mut cancelled);
+        }
+        cancelled
+    }
+
+    /// Installs the result of a completed background build, returning its
+    /// callback outcome plus any next coalesced build to spawn.
+    pub fn finish(&mut self, map: &mut Map, built: GeoJsonBuilt) -> GeoJsonFinished<C> {
+        let GeoJsonBuilt { source_id, build_id, load, data } = built;
+        let Some(entry) = self.entries.get_mut(&source_id) else {
+            return GeoJsonFinished { finished: None, next: None, cancelled_waiting: None };
+        };
+        let Some((_, callback)) = entry.building.take_if(|(id, _)| *id == build_id) else {
+            return GeoJsonFinished { finished: None, next: None, cancelled_waiting: None };
+        };
+        let instance = entry.instance;
+        let current_load = map
+            .source(&source_id)
+            .filter(|source| source.instance() == instance)
+            .and_then(SourceData::<GeoJsonSourceType>::recover)
+            .map(|source_data| source_data.load);
+        let installed = match data {
+            Err(error) => Err(error),
+            Ok(_) if current_load != Some(load) => {
+                Err(Error::cancelled("the source's data was replaced before this data was ready"))
+            }
+            Ok(data) => map.edit_style(|style| style.apply(set_data(&source_id, Some(data)))),
+        };
+        let current_for_next = map
+            .source(&source_id)
+            .filter(|source| source.instance() == instance)
+            .and_then(SourceData::<GeoJsonSourceType>::recover)
+            .map(|source_data| {
+                (
+                    Arc::clone(&source_data.options.options),
+                    map.transform_state().view().world().clone(),
+                    source_data.load,
+                )
+            });
+        let waiting = self.entries.get_mut(&source_id).and_then(|entry| entry.waiting.take());
+        let (next, cancelled_waiting) = match (waiting, current_for_next) {
+            (Some((geojson, next_cb)), Some((options, world, next_load))) => {
+                let next_id = self.next_build_id();
+                if let Some(entry) = self.entries.get_mut(&source_id) {
+                    entry.building = Some((next_id, next_cb));
+                }
+                (
+                    Some(Box::new(GeoJsonBuildJob {
+                        source_id,
+                        build_id: next_id,
+                        load: next_load,
+                        options,
+                        world,
+                        geojson,
+                    })),
+                    None,
+                )
+            }
+            (Some((_, next_cb)), None) => {
+                self.entries.remove(&source_id);
+                (None, Some(next_cb))
+            }
+            (None, _) => {
+                self.entries.remove(&source_id);
+                (None, None)
+            }
+        };
+        GeoJsonFinished { finished: Some((callback, installed)), next, cancelled_waiting }
+    }
 }
 
 impl BuiltinSourcesExt for Map {
@@ -300,6 +636,53 @@ impl BuiltinSourcesExt for Map {
     fn set_image_source(&mut self, id: &str, image: PremultipliedImage) -> Result<(), Error> {
         require_loaded(self)?;
         self.edit_style(|style| style.apply(set_image(id, image)))
+    }
+
+    fn set_style_source_options(&mut self, id: &str, options: SourceOptions) -> Result<(), Error> {
+        require_loaded(self)?;
+        let source = self.source(id).ok_or_else(|| Error::not_found(format!("source \"{id}\" does not exist")))?;
+        let mut common = *source.common();
+        if options.synchronous_tiling.is_some() && SourceData::<GeoJsonSourceType>::recover(source).is_none() {
+            return Err(Error::invalid_argument(format!("source \"{id}\" is not a GeoJSON source")));
+        }
+        self.edit_style(|style| {
+            if let Some(volatile) = options.volatile {
+                common.volatile = volatile;
+                style.apply(Edit::SetSourceCommon { id: id.to_owned(), common })?;
+            }
+            match options.synchronous_tiling {
+                Some(enabled) => style.apply(GeoJsonSourceType::set_synchronous(id.to_owned(), enabled)),
+                None => Ok(()),
+            }
+        })
+    }
+
+    fn set_geojson_source_url(&mut self, id: &str, url: impl Into<String>) -> Result<(), Error> {
+        require_loaded(self)?;
+        self.edit_style(|style| style.apply(GeoJsonSourceType::set_url(id.to_owned(), url.into())))
+    }
+
+    fn update_image_source(
+        &mut self,
+        id: &str,
+        coordinates: Option<[LatLng; 4]>,
+        content: Option<ImageSourceContent>,
+    ) -> Result<(), Error> {
+        require_loaded(self)?;
+        let source = self.source(id).ok_or_else(|| Error::not_found(format!("source \"{id}\" does not exist")))?;
+        if SourceData::<ImageSourceType>::recover(source).is_none() {
+            return Err(Error::invalid_argument(format!("source \"{id}\" is not an image source")));
+        }
+        self.edit_style(|style| {
+            if let Some(coordinates) = coordinates {
+                style.apply(ImageSourceType::set_coordinates(id.to_owned(), coordinates))?;
+            }
+            match content {
+                Some(ImageSourceContent::Url(url)) => style.apply(ImageSourceType::set_url(id.to_owned(), url)),
+                Some(ImageSourceContent::Image(image)) => style.apply(set_image(id.to_owned(), image)),
+                None => Ok(()),
+            }
+        })
     }
 }
 
@@ -436,5 +819,60 @@ mod tests {
             data.description::<PremultipliedImage>().map(|img| img.data.as_slice()),
             Some(&[0, 0, 255, 255][..])
         );
+    }
+
+    #[test]
+    fn coalesced_geojson_latest_wins_and_sync_supersedes_inflight() {
+        let ctx = Context::with_registry(&ContextOptions::default(), crate::registry()).expect("context");
+        let mut map = ctx.create_map(MapOptions::default()).expect("map");
+        map.set_style_json(EMPTY_STYLE).expect("empty style");
+        map.add_geojson_source("pts", parse_geojson(POINT_A).expect("GeoJSON"), &GeoJsonSourceOptions::default())
+            .expect("add GeoJSON source");
+
+        let mut coalesced = CoalescedGeoJson::<u32>::default();
+        let GeoJsonSubmission::Start { job: job1, cancelled } =
+            coalesced.submit(&mut map, "pts", POINT_A, 1).expect("submit 1")
+        else {
+            panic!("first submit must start a build");
+        };
+        assert_eq!(cancelled, Vec::<u32>::new());
+
+        let GeoJsonSubmission::Queued { superseded } = coalesced.submit(&mut map, "pts", POINT_B, 2).expect("submit 2")
+        else {
+            panic!("second submit must queue behind in-flight build");
+        };
+        assert_eq!(superseded, None);
+
+        let GeoJsonSubmission::Queued { superseded } = coalesced.submit(&mut map, "pts", POINT_A, 3).expect("submit 3")
+        else {
+            panic!("third submit must supersede waiting build");
+        };
+        assert_eq!(superseded, Some(2));
+
+        // Flip synchronous tiling on and submit 4: it must install immediately
+        // and cancel both the in-flight build (1) and the waiting build (3).
+        map.set_style_source_options(
+            "pts",
+            SourceOptions { synchronous_tiling: Some(true), ..SourceOptions::default() },
+        )
+        .expect("enable synchronous tiling");
+        let GeoJsonSubmission::Installed { callback, cancelled } =
+            coalesced.submit(&mut map, "pts", POINT_B, 4).expect("sync submit 4")
+        else {
+            panic!("synchronous submit must install immediately");
+        };
+        assert_eq!(callback, 4);
+        assert_eq!(cancelled, vec![1, 3]);
+
+        // Finishing the stale build 1 must neither overwrite 4 nor start 3.
+        let built1 = job1.build();
+        let finished = coalesced.finish(&mut map, built1);
+        assert!(finished.finished.is_none());
+        assert!(finished.next.is_none());
+        assert!(finished.cancelled_waiting.is_none());
+
+        let data = geojson_data(map.source("pts").expect("source exists")).expect("GeoJSON data");
+        let tile = data.tile(&CanonicalTileID::new(0, 0, 0));
+        assert_eq!(tile[0].properties.get("name"), Some(&mln_style::feature::Value::String("b".to_owned())));
     }
 }

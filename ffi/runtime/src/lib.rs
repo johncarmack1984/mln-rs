@@ -4,7 +4,7 @@
 //! A [`Runtime`] owns a thread, and the file sources, cache and offline
 //! regions of its maps. Each [`Map`] lives on its runtime's thread, and its
 //! handle sends commands there: they run in the order sent, across the
-//! runtime and all its maps, and report through a [`Completion`]. A map
+//! runtime and all its maps, and report through a [`Reply`]. A map
 //! publishes a [`MapSnapshot`] after each command, which any thread reads
 //! without waiting, and the events of the runtime and its maps reach one
 //! handler in batches. Attaching a [`RenderTarget`] with
@@ -72,7 +72,7 @@ mod log_target {
     pub(crate) const RENDER: &str = "mln_runtime::render";
 }
 
-pub use completion::Completion;
+pub use completion::Reply;
 pub use event::{EventHandler, EventMask, EventSource, EventType, RuntimeEvent, RuntimeEventKind};
 pub use map::{Applied, CameraQuery, CommandGroup, Map, MapId, MapOptions, MapSettings};
 pub use mln_engine::camera::{

@@ -163,19 +163,19 @@ fn a_new_ring_or_a_release_hands_over_the_sync_after_its_frames<H: SyncingHost>(
         // The next frame waits for the host's sync on the GPU.
         assert_eq!(FrameDisposition::Rendered, render(&session));
         let ended = if value == 1 {
-            wait(session.set_ring(SIZE, host.ring(&new))).1
+            wait(|r| session.set_ring(SIZE, host.ring(&new), r)).1
         } else {
-            wait(session.release_target()).expect("a ring's sync")
+            wait(|r| session.release_target(r)).expect("a ring's sync")
         };
         assert_eq!(H::KIND, ended.kind);
         assert!(!host.reached(ended), "the frame ran before the host's sync");
         host.signal(value);
         eventually(|| host.reached(ended));
     }
-    assert_eq!(Some(GpuSync::of(SyncKind::CpuComplete)), wait(session.release_target()));
-    assert_eq!(GpuSync::of(SyncKind::CpuComplete), wait(session.set_ring(SIZE, host.ring(&old))).1);
+    assert_eq!(Some(GpuSync::of(SyncKind::CpuComplete)), wait(|r| session.release_target(r)));
+    assert_eq!(GpuSync::of(SyncKind::CpuComplete), wait(|r| session.set_ring(SIZE, host.ring(&old), r)).1);
     assert_eq!(FrameDisposition::Rendered, render(&session));
-    wait(session.detach_target());
+    wait(|r| session.detach_target(r));
 }
 
 #[cfg(has_vulkan)]
@@ -187,7 +187,7 @@ mod vulkan {
     use mln_vulkan::ash::{self, vk};
 
     use super::*;
-    use crate::support::{Count, until};
+    use crate::support::{Count, start, until};
 
     /// A host's lock that counts the times sessions take it.
     #[derive(Default)]
@@ -242,8 +242,8 @@ mod vulkan {
         assert_eq!(FrameDisposition::Rendered, render(&on_library));
         assert_eq!(RED, drawn_center(&on_wrap));
         assert_eq!(BLUE, drawn_center(&on_library));
-        wait(on_wrap.detach_target());
-        wait(on_library.detach_target());
+        wait(|r| on_wrap.detach_target(r));
+        wait(|r| on_library.detach_target(r));
         let locks = lock.locks.load(Ordering::SeqCst);
         assert!(locks > 0);
         assert_eq!(locks, lock.unlocks.load(Ordering::SeqCst));
@@ -281,7 +281,7 @@ mod vulkan {
             driver_work_wake: Some(wakes.wake()),
             ..AttachOptions::default()
         };
-        let attached = map.attach_target(target, options).unwrap();
+        let attached = start(|r| map.attach_target(target, options, r));
         // The host's graphics thread, which renders a frame, then stops
         // servicing the session and keeps its driver work until the abandon.
         let (rendered_sender, rendered) = std::sync::mpsc::channel();
@@ -289,13 +289,13 @@ mod vulkan {
         std::thread::scope(|scope| {
             // Dropped as the scope unwinds, before it joins the thread.
             let abandoned_sender = abandoned_sender;
-            let (map, attached, wakes) = (&map, &attached, &wakes);
+            let (map, wakes) = (&map, &wakes);
             scope.spawn(move || {
                 let driver = map.take_driver_work().unwrap();
                 until(wakes, || {
-                    attached.is_complete() || {
+                    attached.try_recv().is_ok() || {
                         driver.service().unwrap();
-                        attached.is_complete()
+                        attached.try_recv().is_ok()
                     }
                 });
                 map.demand_frame(FrameDemand::new(DemandMode::Force, 1)).unwrap();
@@ -597,7 +597,7 @@ mod vulkan {
         frame.release(timeline_sync(timeline, 0)).unwrap();
         assert_eq!(FrameDisposition::Rendered, render(&session));
         drop(session.acquire_frame().unwrap().expect("a frame"));
-        wait(session.detach_target());
+        wait(|r| session.detach_target(r));
     }
 
     // The host's timeline wait holds a frame back, even when a new ring of
@@ -618,7 +618,7 @@ mod vulkan {
         let (producer, value) = timeline_of(&frame);
         eventually(|| host.counter(producer) >= value);
         frame.release(timeline_sync(timeline, 1)).unwrap();
-        wait(session.set_ring(Size::new(SIZE.width / 2, SIZE.height / 2), Host::ring(&images)));
+        wait(|r| session.set_ring(Size::new(SIZE.width / 2, SIZE.height / 2), Host::ring(&images), r));
         assert_eq!(FrameDisposition::Rendered, render(&session));
         let frame = session.acquire_frame().unwrap().expect("a frame");
         let (_, value) = timeline_of(&frame);
@@ -626,7 +626,7 @@ mod vulkan {
         host.signal(timeline, 1);
         eventually(|| host.counter(producer) >= value);
         drop(frame);
-        wait(session.detach_target());
+        wait(|r| session.detach_target(r));
     }
 
     fn timeline_of(frame: &mln_runtime::AcquiredFrame) -> (vk::Semaphore, u64) {
@@ -690,7 +690,7 @@ mod vulkan {
             host.read(images[0].image);
             frame.release(ConsumerSync::of(GpuSync::of(SyncKind::QueueOrder))).unwrap();
         }
-        wait(session.detach_target());
+        wait(|r| session.detach_target(r));
     }
 
     #[test]
@@ -739,7 +739,7 @@ mod vulkan {
         let session = attach(&map, target, SyncKinds::NONE);
         assert_eq!(FrameDisposition::Rendered, render(&session));
         assert_eq!(FrameDisposition::Rendered, render(&session));
-        wait(session.detach_target());
+        wait(|r| session.detach_target(r));
         // SAFETY: nothing uses the surface since the detach.
         unsafe { ash::khr::surface::Instance::new(&entry, &instance).destroy_surface(surface, None) };
     }
@@ -986,7 +986,7 @@ mod d3d12_ring {
             let done = GpuSync { kind: SyncKind::D3d12Fence, handle: reads_handle.0 as usize as u64, value };
             frame.release(ConsumerSync::of(done)).unwrap();
         }
-        wait(session.detach_target());
+        wait(|r| session.detach_target(r));
         // SAFETY: the test's handle, which the detached session let go of.
         unsafe { CloseHandle(reads_handle).unwrap() };
     }
@@ -1065,7 +1065,7 @@ mod d3d12_ring {
             assert_eq!(RED, host.read(&textures[0], None).0);
             frame.release(ConsumerSync::of(GpuSync::of(SyncKind::QueueOrder))).unwrap();
         }
-        wait(session.detach_target());
+        wait(|r| session.detach_target(r));
     }
 
     // A ring takes no texture of another device (WARP's, where the session
@@ -1083,7 +1083,8 @@ mod d3d12_ring {
             let texture = Host { device: other.device().clone(), ..Host::new().unwrap().1 }.color();
             let foreign =
                 RenderTarget::Borrowed { size: SIZE, ring: Host::ring(&[texture], &[]), device: device.clone() };
-            let Err(refused) = map.attach_target(foreign, AttachOptions::default()) else {
+            let Err(refused) = map.attach_target(foreign, AttachOptions::default(), mln_runtime::Reply::ignore())
+            else {
                 panic!("a foreign texture attached")
             };
             assert_eq!(ErrorKind::InvalidArgument, refused.kind, "{refused:?}");
@@ -1095,9 +1096,9 @@ mod d3d12_ring {
             windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
             D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
         );
-        let refused = session.set_ring(SIZE, Host::ring(&[bgra], &[])).unwrap().wait().unwrap_err();
+        let refused = crate::support::wait_err(|r| session.set_ring(SIZE, Host::ring(&[bgra], &[]), r));
         assert_eq!(ErrorKind::Unsupported, refused.kind, "{refused:?}");
-        wait(session.detach_target());
+        wait(|r| session.detach_target(r));
     }
 }
 
@@ -1151,10 +1152,10 @@ fn a_webgpu_ring_hands_each_frame_back() {
     assert_eq!(RED, read(&textures[first.slot()]));
     // The ring is sized by its owner, and the host reads its own textures.
     let extent = mln_runtime::LogicalExtent::new(SIZE, 1.0);
-    assert_eq!(ErrorKind::Unsupported, session.resize(extent).unwrap_err().kind);
-    assert_eq!(ErrorKind::Unsupported, session.read_texture().unwrap_err().kind);
+    assert_eq!(ErrorKind::Unsupported, session.resize(extent, mln_runtime::Reply::ignore()).unwrap_err().kind);
+    assert_eq!(ErrorKind::Unsupported, session.read_texture(mln_runtime::Reply::ignore()).unwrap_err().kind);
 
-    wait(map.set_style_json(crate::support::solid_style("#0000ff")));
+    wait(|r| map.set_style_json(crate::support::solid_style("#0000ff"), r));
     assert_eq!(FrameDisposition::Rendered, render(&session));
     let second = session.acquire_frame().unwrap().expect("a frame");
     assert_ne!(first.slot(), second.slot());
@@ -1163,7 +1164,7 @@ fn a_webgpu_ring_hands_each_frame_back() {
     // Both textures are held, so the next frame waits for one, until the
     // barrier ends it.
     session.demand_frame(FrameDemand::new(DemandMode::Force, 2)).unwrap();
-    wait(session.render_barrier());
+    wait(|r| session.render_barrier(r));
     let ended = session.drain_frame_results().unwrap();
     assert_eq!(
         vec![(mln_runtime::DemandOrigin::Host(2), FrameDisposition::NoUpdate)],
@@ -1174,12 +1175,12 @@ fn a_webgpu_ring_hands_each_frame_back() {
 
     // New textures, as many as the ring has.
     let replacements = vec![webgpu_texture(&device), webgpu_texture(&device)];
-    wait(session.set_ring(SIZE, webgpu_borrowed(&replacements)));
+    wait(|r| session.set_ring(SIZE, webgpu_borrowed(&replacements), r));
     assert_eq!(FrameDisposition::Rendered, render(&session));
     let frame = session.acquire_frame().unwrap().expect("a frame");
     assert_eq!(BLUE, read(&replacements[frame.slot()]));
     drop(frame);
-    wait(session.detach_target());
+    wait(|r| session.detach_target(r));
 }
 
 /// A WebGPU device and `count` textures of it for a ring, or `None` where
@@ -1287,7 +1288,7 @@ fn no_frame_renders_into_a_texture_that_the_host_holds() {
         assert!(host.join().unwrap() > 0);
         assert_eq!(DEMANDS, finished);
     });
-    wait(session.detach_target());
+    wait(|r| session.detach_target(r));
 }
 
 // A frame that the host acquires while a release of the ring's textures is
@@ -1322,13 +1323,13 @@ fn no_frame_is_acquired_while_a_release_of_the_ring_is_on_its_way() {
     // follows holds the session's thread.
     held.recv().unwrap();
     assert_eq!(1, session.render_snapshot().unwrap().unwrap().frame_generation);
-    let released = session.release_target().unwrap();
+    let released = crate::support::start(|r| session.release_target(r));
     assert!(session.acquire_frame().unwrap().is_none());
     unblock.send(()).unwrap();
     released.wait().unwrap();
     assert!(session.acquire_frame().unwrap().is_none());
     assert_eq!(mln_runtime::RenderSessionState::Attached, session.render_snapshot().unwrap().unwrap().state);
-    wait(session.detach_target());
+    wait(|r| session.detach_target(r));
 }
 
 // A texture that the host gave up stays quarantined when a new ring of
@@ -1349,13 +1350,13 @@ fn a_texture_that_the_host_gave_up_stays_quarantined_in_a_new_ring() {
     };
     assert!(quarantined(&session));
 
-    wait(session.set_ring(Size::new(SIZE.width / 2, SIZE.height / 2), webgpu_borrowed(&textures)));
+    wait(|r| session.set_ring(Size::new(SIZE.width / 2, SIZE.height / 2), webgpu_borrowed(&textures), r));
     assert!(quarantined(&session));
 
     // A new texture renders.
-    wait(session.set_ring(SIZE, webgpu_borrowed(&[webgpu_texture(&device)])));
+    wait(|r| session.set_ring(SIZE, webgpu_borrowed(&[webgpu_texture(&device)]), r));
     assert_eq!(FrameDisposition::Rendered, render(&session));
-    wait(session.detach_target());
+    wait(|r| session.detach_target(r));
 }
 
 // A ring's release forgets its textures: one that the host gave up starts
@@ -1373,10 +1374,10 @@ fn a_released_ring_forgets_the_textures_that_the_host_gave_up() {
     let quarantined = session.demand_frame(FrameDemand::new(DemandMode::Force, 2));
     assert!(quarantined.is_err_and(|error| error.kind == ErrorKind::InvalidState));
 
-    wait(session.release_target());
-    wait(session.set_ring(SIZE, webgpu_borrowed(&textures)));
+    wait(|r| session.release_target(r));
+    wait(|r| session.set_ring(SIZE, webgpu_borrowed(&textures), r));
     assert_eq!(FrameDisposition::Rendered, render(&session));
-    wait(session.detach_target());
+    wait(|r| session.detach_target(r));
 }
 
 #[cfg(all(feature = "gl", any(target_os = "linux", target_os = "macos")))]
@@ -1387,7 +1388,7 @@ mod gl {
     use khronos_egl as egl;
 
     use super::*;
-    use crate::support::{load_egl, open_egl_display, solid_style};
+    use crate::support::{load_egl, open_egl_display, solid_style, start};
 
     type Egl = egl::DynamicInstance<egl::EGL1_4>;
 
@@ -1566,7 +1567,7 @@ mod gl {
                 fence
             };
             let view = frame.view().unwrap();
-            let disposed = session.dispose().unwrap();
+            let disposed = start(|r| session.dispose(r));
             drop(session);
             // The session ends once its thread let go of what it could.
             eventually(|| !frame.session_live());
@@ -1574,7 +1575,7 @@ mod gl {
             disposed.wait().unwrap();
             drop(map);
             if explicit_release {
-                runtime.release().unwrap().wait().unwrap();
+                wait(|r| runtime.release(r));
             }
             drop(runtime);
             assert!(is_fence(), "runtime shutdown deleted the fence of a frame that a view holds");
@@ -1617,7 +1618,7 @@ mod gl {
         assert_eq!(Some(SyncKind::OpenGlFence), session.render_capabilities().unwrap().producer_sync_kind);
 
         for (color, expected) in [("#ff0000", RED), ("#0000ff", BLUE)] {
-            wait(map.set_style_json(solid_style(color)));
+            wait(|r| map.set_style_json(solid_style(color), r));
             assert_eq!(FrameDisposition::Rendered, render(&session));
             let frame = session.acquire_frame().unwrap().expect("a frame");
             let sync = frame.producer_sync();
@@ -1636,7 +1637,7 @@ mod gl {
             assert_eq!(expected, host.read(Some(textures[frame.slot()])));
             frame.release(ConsumerSync::of(GpuSync::of(SyncKind::CpuComplete))).unwrap();
         }
-        wait(session.detach_target());
+        wait(|r| session.detach_target(r));
 
         // A session in the same share group presents to the host's surface.
         let target = RenderTarget::Surface {
@@ -1647,10 +1648,10 @@ mod gl {
             }),
             device: Some(device),
         };
-        wait(map.set_style_json(solid_style("#ff0000")));
+        wait(|r| map.set_style_json(solid_style("#ff0000"), r));
         let session = attach(&map, target, SyncKinds::NONE);
         assert_eq!(FrameDisposition::Rendered, render(&session));
-        wait(session.detach_target());
+        wait(|r| session.detach_target(r));
         assert_eq!(RED, host.read(None));
     }
 }
@@ -1723,7 +1724,7 @@ mod metal {
         assert_eq!(Some(SyncKind::MetalSharedEvent), session.render_capabilities().unwrap().producer_sync_kind);
 
         for (color, expected) in [("#ff0000", [0, 0, 255, 255]), ("#0000ff", [255, 0, 0, 255])] {
-            wait(map.set_style_json(solid_style(color)));
+            wait(|r| map.set_style_json(solid_style(color), r));
             assert_eq!(FrameDisposition::Rendered, render(&session));
             let frame = session.acquire_frame().unwrap().expect("a frame");
             let sync = frame.producer_sync();
@@ -1736,7 +1737,7 @@ mod metal {
             assert_eq!(expected, read(&textures[frame.slot()]));
             frame.release(ConsumerSync::of(GpuSync::of(SyncKind::CpuComplete))).unwrap();
         }
-        wait(session.detach_target());
+        wait(|r| session.detach_target(r));
     }
 
     /// The host's device and shared event.
@@ -1795,14 +1796,14 @@ fn a_still_image_renders_into_a_new_ring_after_a_release() {
     let map = solid_map(&runtime, MapMode::Static, "#ff0000");
     let session = webgpu_session(&map, &device, &textures, AttachOptions::default());
 
-    wait(session.release_target());
-    let still = map.request_still_image().unwrap();
+    wait(|r| session.release_target(r));
+    let still = crate::support::start(|r| map.request_still_image(r));
     // A read behind the request: the map has asked for the image.
-    wait(map.camera());
-    assert!(!still.is_complete());
-    wait(session.set_ring(SIZE, webgpu_borrowed(&textures)));
+    wait(|r| map.camera(r));
+    assert!(matches!(still.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+    wait(|r| session.set_ring(SIZE, webgpu_borrowed(&textures), r));
     still.wait().unwrap();
     let frame = session.acquire_frame().unwrap().expect("the still image's frame");
     drop(frame);
-    wait(session.detach_target());
+    wait(|r| session.detach_target(r));
 }

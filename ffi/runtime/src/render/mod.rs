@@ -11,9 +11,7 @@ pub use mln_engine::target::{
     BackendRef, DemandMode, DemandOrigin, FrameDemand, FrameDisposition, FrameResult, LocalTarget,
 };
 pub use session::{AcquiredFrame, FrameView, RenderSessionCapabilities, RenderSessionSnapshot, RenderSessionState};
-pub(crate) use session::{
-    CoreFinishGuard, CoreWorkGuard, SessionId, SessionShared, WorkId, attach, with_unlocked_wakes,
-};
+pub(crate) use session::{CoreFinishGuard, CoreWorkGuard, SessionId, SessionShared, WorkId, attach};
 pub use target::{
     Adapter, AttachOptions, BackendType, BorrowedRing, CanvasFormat, ConsumerSync, DepthStencilFormat,
     DepthStencilFormats, Device, DeviceOptions, DmaBufFormat, DmaBufPlane, Driver, ExportKind, ExportKinds, ExportPlan,

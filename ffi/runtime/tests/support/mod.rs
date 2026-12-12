@@ -5,9 +5,9 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use mln_engine::map::MapMode;
 use mln_engine::storage::Response;
 use mln_runtime::{
-    AttachOptions, BackendType, Completion, DemandMode, DemandOrigin, Device, DeviceOptions, Error, ErrorKind,
-    FrameDemand, FrameResult, Map, MapOptions, RenderTarget, ResourceRequest, Runtime, RuntimeEvent, RuntimeOptions,
-    Wake,
+    Applied, AttachOptions, BackendType, DemandMode, DemandOrigin, Device, DeviceOptions, Error, ErrorKind,
+    FrameDemand, FrameResult, Map, MapOptions, RenderTarget, Reply, ResourceRequest, Runtime, RuntimeEvent,
+    RuntimeOptions, Wake,
 };
 use mln_style::bitmap::PremultipliedImage;
 use mln_style::size::Size;
@@ -45,8 +45,9 @@ impl Drop for TestRuntime {
             return;
         }
         loop {
-            match self.0.release() {
-                Ok(released) => {
+            let (reply, released) = ReplyWaiter::pair();
+            match self.0.release(reply) {
+                Ok(()) => {
                     released.wait().expect("the runtime shuts down");
                     return;
                 }
@@ -68,11 +69,23 @@ pub(crate) fn map_options() -> MapOptions {
     }
 }
 
-/// A map that the runtime has built.
-pub(crate) fn map(runtime: &Runtime) -> Map {
-    let (map, created) = runtime.create_map(map_options()).unwrap();
+#[track_caller]
+pub(crate) fn create_map(runtime: &Runtime, options: MapOptions) -> (Map, ReplyWaiter<Applied>) {
+    let (reply, created) = ReplyWaiter::pair();
+    let map = runtime.create_map(options, reply).unwrap();
+    (map, created)
+}
+
+#[track_caller]
+pub(crate) fn map_with(runtime: &Runtime, options: MapOptions) -> Map {
+    let (map, created) = create_map(runtime, options);
     created.wait().unwrap();
     map
+}
+
+/// A map that the runtime has built.
+pub(crate) fn map(runtime: &Runtime) -> Map {
+    map_with(runtime, map_options())
 }
 
 /// A style of one background of `color`, whose changes don't transition.
@@ -89,9 +102,8 @@ pub(crate) fn solid_map(runtime: &Runtime, mode: MapMode, color: &str) -> Map {
         map: mln_engine::map::MapOptions { size: Size::new(256, 256), map_mode: mode, ..Default::default() },
         ..Default::default()
     };
-    let (map, created) = runtime.create_map(options).unwrap();
-    result_of(created).unwrap();
-    wait(map.set_style_json(solid_style(color)));
+    let map = map_with(runtime, options);
+    wait(|r| map.set_style_json(solid_style(color), r));
     map
 }
 
@@ -157,7 +169,7 @@ pub(crate) fn center_pixel(image: &PremultipliedImage) -> [u8; 4] {
 /// rendered last.
 #[track_caller]
 pub(crate) fn drawn_center(map: &Map) -> [u8; 4] {
-    center_pixel(&wait(map.read_texture()))
+    center_pixel(&wait(|r| map.read_texture(r)))
 }
 
 /// A style centered on 10° N, 20° E at zoom 12 and pitch 60, over the
@@ -173,9 +185,14 @@ pub(crate) fn serve_level_dem(runtime: &Runtime) {
         pixel.copy_from_slice(&[1, 173, 176, 255]);
     }
     let dem = Arc::new(mln_engine::image::encode_png(&dem));
-    wait(runtime.set_resource_provider(move |request: ResourceRequest| {
-        let _ = request.respond(Response { data: Some(Arc::clone(&dem)), ..Response::default() });
-    }));
+    wait(|r| {
+        runtime.set_resource_provider(
+            move |request: ResourceRequest| {
+                let _ = request.respond(Response { data: Some(Arc::clone(&dem)), ..Response::default() });
+            },
+            r,
+        )
+    });
 }
 
 /// A 256 by 256 still map of [`LEVEL_TERRAIN_STYLE`] on `runtime`, which
@@ -192,35 +209,61 @@ pub(crate) fn level_terrain_map(runtime: &Runtime) -> Map {
         },
         ..Default::default()
     };
-    let (map, created) = runtime.create_map(options).unwrap();
-    result_of(created).unwrap();
-    wait(map.set_style_json(LEVEL_TERRAIN_STYLE));
-    let attached = map.attach_target(offscreen(Size::new(256, 256)), AttachOptions::default()).unwrap();
-    result_of(attached).unwrap();
+    let map = map_with(runtime, options);
+    wait(|r| map.set_style_json(LEVEL_TERRAIN_STYLE, r));
+    wait(|r| map.attach_target(offscreen(Size::new(256, 256)), AttachOptions::default(), r));
     map
 }
 
-/// Waits for the result of `completion`, on any thread but the one that
-/// resolves it.
+/// A receiver paired with a [`Reply`] for tests that inspect or await an
+/// asynchronous command's result later.
+pub(crate) struct ReplyWaiter<T>(std::sync::mpsc::Receiver<Result<T, Error>>);
+
+impl<T: Send + 'static> ReplyWaiter<T> {
+    pub(crate) fn pair() -> (Reply<T>, Self) {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let reply = Reply::callback(move |result| {
+            let _ = sender.send(result);
+        });
+        (reply, Self(receiver))
+    }
+
+    #[track_caller]
+    pub(crate) fn wait(self) -> Result<T, Error> {
+        self.0.recv().expect("the reply completes")
+    }
+
+    pub(crate) fn try_recv(&self) -> Result<Result<T, Error>, std::sync::mpsc::TryRecvError> {
+        self.0.try_recv()
+    }
+}
+
+/// Sends a command whose completion the test will check later.
 #[track_caller]
-pub(crate) fn result_of<T: Send + 'static>(completion: Completion<T>) -> Result<T, Error> {
-    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-    completion.on_complete(move |result| {
-        let _ = sender.send(result);
-    });
-    receiver.recv().expect("the completion completes")
+pub(crate) fn start<T: Send + 'static>(f: impl FnOnce(Reply<T>) -> Result<(), Error>) -> ReplyWaiter<T> {
+    let (reply, waiter) = ReplyWaiter::pair();
+    f(reply).unwrap();
+    waiter
+}
+
+/// Sends a command with a fresh [`Reply`] and returns its completion result.
+#[track_caller]
+pub(crate) fn send<T: Send + 'static>(f: impl FnOnce(Reply<T>) -> Result<(), Error>) -> Result<T, Error> {
+    let (reply, waiter) = ReplyWaiter::pair();
+    f(reply)?;
+    waiter.wait()
 }
 
 /// The result of a command that was sent.
 #[track_caller]
-pub(crate) fn wait<T: Send + 'static>(completion: Result<Completion<T>, Error>) -> T {
-    result_of(completion.unwrap()).unwrap()
+pub(crate) fn wait<T: Send + 'static>(f: impl FnOnce(Reply<T>) -> Result<(), Error>) -> T {
+    send(f).unwrap()
 }
 
 /// The error a command that was sent completes with.
 #[track_caller]
-pub(crate) fn wait_err<T: Send + 'static + std::fmt::Debug>(completion: Result<Completion<T>, Error>) -> Error {
-    result_of(completion.unwrap()).unwrap_err()
+pub(crate) fn wait_err<T: Send + 'static + std::fmt::Debug>(f: impl FnOnce(Reply<T>) -> Result<(), Error>) -> Error {
+    start(f).wait().unwrap_err()
 }
 
 /// Waits until `done` holds, polling it between other threads' turns, for a
@@ -318,10 +361,11 @@ impl Session {
         map: &Map,
         target: RenderTarget,
         mut options: AttachOptions,
-    ) -> Result<(Session, Completion<()>), Error> {
+    ) -> Result<(Session, ReplyWaiter<()>), Error> {
         let frame_wakes = Count::default();
         options.frame_wake = Some(frame_wakes.wake_after(options.frame_wake.take()));
-        let attached = map.attach_target(target, options)?;
+        let (reply, attached) = ReplyWaiter::pair();
+        map.attach_target(target, options, reply)?;
         Ok((Session { map: map.clone(), frame_wakes, next_token: AtomicU64::new(1 << 32) }, attached))
     }
 
@@ -392,7 +436,7 @@ impl EventLog {
     pub(crate) fn install(runtime: &Runtime) -> EventLog {
         let log = EventLog::default();
         let recorder = log.clone();
-        wait(runtime.set_event_handler(move |events| recorder.push(events)));
+        wait(|r| runtime.set_event_handler(move |events| recorder.push(events), r));
         log
     }
 

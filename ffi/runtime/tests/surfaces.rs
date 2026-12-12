@@ -2,15 +2,11 @@
 // has no surface to give, and what an offscreen session refuses. A window
 // that presents frames is in surfaces_window.rs, which needs a display.
 
-use mln_engine::map::MapMode;
 use mln_gfx::window::raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle};
-use mln_runtime::{
-    AttachOptions, Driver, ErrorKind, Map, MapOptions, RenderSessionState, RenderTarget, Runtime, ServiceOutcome,
-    Surface,
-};
+use mln_runtime::{AttachOptions, Driver, ErrorKind, RenderSessionState, RenderTarget, Reply, ServiceOutcome, Surface};
 use mln_style::size::Size;
 
-use crate::support::{offscreen, runtime, wait};
+use crate::support::{map, offscreen, runtime, start, wait};
 
 const SIZE: Size = Size { width: 64, height: 64 };
 
@@ -29,20 +25,6 @@ impl HasDisplayHandle for GoneWindow {
     }
 }
 
-fn map(runtime: &Runtime) -> Map {
-    let options = MapOptions {
-        map: mln_engine::map::MapOptions {
-            size: Size::new(256, 256),
-            map_mode: MapMode::Continuous,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    let (map, created) = runtime.create_map(options).unwrap();
-    created.wait().unwrap();
-    map
-}
-
 fn gone_window() -> RenderTarget {
     RenderTarget::Surface { size: SIZE, surface: Surface::window(GoneWindow), device: None }
 }
@@ -51,7 +33,7 @@ fn gone_window() -> RenderTarget {
 fn a_surface_session_without_a_surface_fails_and_frees_its_map() {
     let runtime = runtime();
     let map = map(&runtime);
-    let attached = map.attach_target(gone_window(), AttachOptions::default()).unwrap();
+    let attached = start(|r| map.attach_target(gone_window(), AttachOptions::default(), r));
     let capabilities = map.render_capabilities().unwrap();
     assert!(capabilities.presentation);
     assert!(!capabilities.readback);
@@ -62,12 +44,12 @@ fn a_surface_session_without_a_surface_fails_and_frees_its_map() {
     assert_eq!(RenderSessionState::Failed, snapshot.state);
     assert_eq!(Some(error.clone()), snapshot.failure);
     assert!(!snapshot.has_target);
-    assert_eq!(error, map.release_target().unwrap_err());
+    assert_eq!(error, map.release_target(Reply::ignore()).unwrap_err());
 
-    wait(map.detach_target());
-    let attached = map.attach_target(gone_window(), AttachOptions::default()).unwrap();
+    wait(|r| map.detach_target(r));
+    let attached = start(|r| map.attach_target(gone_window(), AttachOptions::default(), r));
     assert!(attached.wait().is_err());
-    wait(map.release());
+    wait(|r| map.release(r));
 }
 
 #[test]
@@ -75,14 +57,14 @@ fn a_caller_driven_surface_session_fails_in_its_first_service() {
     let runtime = runtime();
     let map = map(&runtime);
     let options = AttachOptions { driver: Driver::CallerThread, ..AttachOptions::default() };
-    let attached = map.attach_target(gone_window(), options).unwrap();
+    let attached = start(|r| map.attach_target(gone_window(), options, r));
     let driver = map.take_driver_work().unwrap();
     assert_eq!(RenderSessionState::Attaching, map.render_snapshot().unwrap().unwrap().state);
     driver.service().unwrap();
     assert!(attached.wait().is_err());
     assert_eq!(RenderSessionState::Failed, map.render_snapshot().unwrap().unwrap().state);
     // A failed caller-driven target is abandoned when the map is released.
-    wait(map.release());
+    wait(|r| map.release(r));
     assert_eq!(ServiceOutcome::Ended, driver.service().unwrap());
 }
 
@@ -90,14 +72,13 @@ fn a_caller_driven_surface_session_fails_in_its_first_service() {
 fn an_offscreen_session_keeps_its_target() {
     let runtime = runtime();
     let map = map(&runtime);
-    let attached = map.attach_target(offscreen(SIZE), AttachOptions::default()).unwrap();
-    attached.wait().unwrap();
+    wait(|r| map.attach_target(offscreen(SIZE), AttachOptions::default(), r));
     assert!(!map.render_capabilities().unwrap().presentation);
-    assert_eq!(ErrorKind::Unsupported, map.release_target().unwrap_err().kind);
-    let replaced = map.set_surface(SIZE, Surface::window(GoneWindow)).unwrap_err();
+    assert_eq!(ErrorKind::Unsupported, map.release_target(Reply::ignore()).unwrap_err().kind);
+    let replaced = map.set_surface(SIZE, Surface::window(GoneWindow), Reply::ignore()).unwrap_err();
     assert_eq!(ErrorKind::Unsupported, replaced.kind);
     assert!(map.render_snapshot().unwrap().unwrap().has_target);
-    wait(map.release());
+    wait(|r| map.release(r));
 }
 
 #[test]
@@ -105,5 +86,8 @@ fn attach_rejects_an_empty_surface() {
     let runtime = runtime();
     let map = map(&runtime);
     let target = RenderTarget::Surface { size: Size::new(0, 64), surface: Surface::window(GoneWindow), device: None };
-    assert_eq!(ErrorKind::InvalidArgument, map.attach_target(target, AttachOptions::default()).unwrap_err().kind);
+    assert_eq!(
+        ErrorKind::InvalidArgument,
+        map.attach_target(target, AttachOptions::default(), Reply::ignore()).unwrap_err().kind
+    );
 }

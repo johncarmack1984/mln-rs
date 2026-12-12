@@ -11,7 +11,7 @@ use mln_engine::camera::FrameTransform;
 use mln_engine::draw::{AfterGpu, Draws, GpuEnd, LendAt, Lent};
 use mln_engine::layer::{EvaluateCx, Evaluation, FrameTile, Layer, LayerValues, NoTiles, PrepareCx};
 use mln_engine::{Registry, RegistryBuilder};
-use mln_runtime::{Applied, Completion, Error, Map, RuntimeOptions};
+use mln_runtime::{Applied, Error, Map, Reply, RuntimeOptions};
 use mln_style::layer::{Layer as StyleLayer, LayerStyle, LayerTypeInfo, NoProperties, SourceKind, StyleLayerType};
 
 use super::TestRuntime;
@@ -76,8 +76,8 @@ pub(crate) fn layer(id: &str, host: Arc<dyn LendingHost>) -> StyleLayer {
 }
 
 /// Adds a `lends` layer named `id` that `host` draws above `map`'s layers.
-pub(crate) fn add_layer(map: &Map, id: &str, host: impl LendingHost) -> Result<Completion<Applied>, Error> {
-    map.add_style_layer(layer(id, Arc::new(host)), None)
+pub(crate) fn add_layer(map: &Map, id: &str, host: impl LendingHost, reply: Reply<Applied>) -> Result<(), Error> {
+    map.add_style_layer(layer(id, Arc::new(host)), None, reply)
 }
 
 struct Lends;

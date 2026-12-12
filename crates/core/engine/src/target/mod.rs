@@ -7,12 +7,11 @@ mod device;
 mod frame;
 mod local;
 mod ring;
+mod session;
 
 pub use attachment::{MapTarget, RingPlan, physical_size};
 #[doc(hidden)]
-pub use attachment::{
-    RenderStep, RenderedFrame, RendererFactory, StillOutcome, TargetAttachment, TargetPlan, disown_still,
-};
+pub use attachment::{RendererFactory, TargetPlan};
 #[doc(hidden)]
 pub use device::DeviceLease;
 #[cfg(target_family = "wasm")]
@@ -33,6 +32,10 @@ use mln_style::size::Size;
 pub use ring::{AcquiredFrame, DiscardFrameError, ReleaseFrameError};
 #[doc(hidden)]
 pub use ring::{PublishedFrame, RingPick, RingState};
+#[doc(hidden)]
+pub use session::{
+    FrameOutput, OFFSCREEN_NO_PIXELS_MESSAGE, ResizeOutcome, SetRingOutcome, SlotReleaseOutcome, TargetSession,
+};
 
 /// Parses `MLN_RENDER_BACKEND` (`metal`, `vulkan`, `d3d12`, `gl`,
 /// `gl-desktop`, or `webgpu`), returning `Ok(None)` when unset. Not API.

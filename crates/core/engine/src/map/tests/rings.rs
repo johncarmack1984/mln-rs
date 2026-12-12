@@ -75,10 +75,12 @@ fn exported_ring_renders_resizes_with_held_frames_and_restores() {
     assert_eq!(tex.size, mln_gfx::Size::new(32, 32));
     assert!(matches!(tex.kind, FrameTextureKind::Exported(_)));
 
-    // Resizing with a fractional f64 scale allocates at the same f32-rounded scale reported in the extent.
+    // Resizing with a fractional f64 scale preserves f64 precision in the extent and physical allocation.
     map.resize(LogicalExtent::new(Size::new(65, 36), 1.3)).expect("resize exported ring");
-    let expected_physical = map.snapshot().view.extent.physical_size().expect("reported physical size");
-    assert_eq!(expected_physical, Size::new(84, 47));
+    let extent = map.snapshot().view.extent;
+    assert_eq!(extent.scale_factor, 1.3);
+    let expected_physical = extent.physical_size().expect("reported physical size");
+    assert_eq!(expected_physical, Size::new(85, 47));
     assert_eq!(map.acquired_frames(), 1);
 
     let resized = map.render(DemandMode::IfChanged).expect("render resized");
@@ -120,8 +122,10 @@ fn exported_ring_renders_resizes_with_held_frames_and_restores() {
     assert_eq!(map.render(DemandMode::Force).expect("render released").disposition, FrameDisposition::TargetNotReady);
 
     map.restore_exported(LogicalExtent::new(Size::new(65, 24), 1.3)).expect("restore exported");
-    let restored_expected = map.snapshot().view.extent.physical_size().expect("restored physical size");
-    assert_eq!(restored_expected, Size::new(84, 31));
+    let restored_extent = map.snapshot().view.extent;
+    assert_eq!(restored_extent.scale_factor, 1.3);
+    let restored_expected = restored_extent.physical_size().expect("restored physical size");
+    assert_eq!(restored_expected, Size::new(85, 31));
     let restored = map.render(DemandMode::IfChanged).expect("render restored");
     assert_eq!(restored.disposition, FrameDisposition::Rendered);
     let frame = map.acquire_frame().expect("acquire restored").expect("restored frame");

@@ -40,7 +40,7 @@ use mln_engine::camera::{
     AnimationOptions, BearingLimit, BoundOptions, CameraFitArea, CameraOptions, CameraUpdate, CameraUpdateMode,
     GesturePhase, GlobePanMode, LogicalExtent, PitchLimit,
 };
-use mln_engine::frame_pacer::{FramePacer, RefreshWaiter};
+use mln_engine::frame_pacer::{FrameGate, FramePacer, GateReady, RefreshSource, RefreshWaiter};
 use mln_engine::geo::ScreenCoordinate;
 use mln_engine::gestures::{
     DragAction, GestureCamera, GestureEvent, GestureRecognizer, Input, NextTick, PointerFlags, PointerKind,
@@ -71,7 +71,6 @@ use crate::benchmark::Benchmark;
 use crate::host::{Inbox, Message, UserEvent};
 use crate::network::Network;
 use crate::overlay::SharedPaint;
-use crate::pacing::{Pacing, Ready, Refreshes};
 use crate::settings::Settings;
 use crate::ui::{Action, Controls, Shown};
 
@@ -169,7 +168,7 @@ pub(crate) fn run(launch: Launch) -> Result<(), String> {
     let map_size = logical_size(size, pixel_ratio);
     let options = MapOptions {
         size: map_size,
-        pixel_ratio: pixel_ratio as f32,
+        scale_factor: pixel_ratio,
         system_fonts: !args.no_system_fonts && benchmark.is_none(),
         ..MapOptions::default()
     };
@@ -242,7 +241,7 @@ pub(crate) fn run(launch: Launch) -> Result<(), String> {
         inbox,
         proxy,
         start,
-        pacing: Pacing::new(refreshes, frame_interval, Instant::now()),
+        pacing: FrameGate::new(refreshes, frame_interval, Instant::now()),
         context,
         plugin_handles,
         network,
@@ -368,7 +367,7 @@ struct DisplayRefreshes {
     inbox: Arc<Inbox>,
 }
 
-impl Refreshes for DisplayRefreshes {
+impl RefreshSource for DisplayRefreshes {
     fn request(&self) {
         self.pacer.request(&self.waiter);
     }
@@ -382,7 +381,7 @@ struct View {
     inbox: Arc<Inbox>,
     proxy: EventLoopProxy<UserEvent>,
     start: Instant,
-    pacing: Pacing<DisplayRefreshes>,
+    pacing: FrameGate<DisplayRefreshes>,
 
     context: Context,
     plugin_handles: PluginHandles,
@@ -681,7 +680,7 @@ impl View {
                 continue;
             }
             if (self.benchmark.is_none() || self.target_not_ready)
-                && let Ready::Wait(until) = self.pacing.ready(now)
+                && let GateReady::Wait(until) = self.pacing.ready(now)
             {
                 self.inbox.wait(Some(until));
                 continue;

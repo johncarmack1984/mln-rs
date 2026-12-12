@@ -22,12 +22,14 @@ mod android;
     expect(unsafe_code, reason = "the display link through objc2 is the FFI here")
 )]
 mod apple;
+mod controller;
 #[cfg_attr(target_env = "ohos", expect(unsafe_code, reason = "the native VSync is the FFI here"))]
 mod ohos;
 
 #[cfg(all(any(test, feature = "testing"), any(target_os = "macos", target_os = "ios", target_os = "tvos")))]
 #[doc(hidden)]
 pub use apple::display_link::Refreshes;
+pub use controller::{FrameGate, GateReady, PacingController, REFRESH_TIMEOUT, RefreshSource};
 
 // MARK: - Limit
 

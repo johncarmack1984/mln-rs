@@ -109,7 +109,7 @@ fn map_options_validation() {
     let empty = MapOptions { size: Size::new(0, 64), ..MapOptions::default() };
     assert_eq!(ctx.create_map(empty).unwrap_err().kind, ErrorKind::InvalidArgument);
 
-    let bad_ratio = MapOptions { pixel_ratio: 0.0, ..MapOptions::default() };
+    let bad_ratio = MapOptions { scale_factor: 0.0, ..MapOptions::default() };
     assert_eq!(ctx.create_map(bad_ratio).unwrap_err().kind, ErrorKind::InvalidArgument);
 
     let bad_fonts = MapOptions { fallback_font_faces: Some("not-json".to_owned()), ..MapOptions::default() };

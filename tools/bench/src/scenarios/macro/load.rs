@@ -315,7 +315,7 @@ fn runtime(bench: &mut Bench) {
     let options = ContextOptions { asset_path: Some(fixtures.dir().to_owned()), ..ContextOptions::default() };
     let map_options = MapOptions {
         size: VIEW,
-        pixel_ratio: 1.0,
+        scale_factor: 1.0,
         map_mode: MapMode::Static,
         // The fonts of the machine would make the work differ between
         // machines: the snapshot's glyphs have every label's.

@@ -15,7 +15,7 @@ use mln_style::size::Size;
 use parking_lot::Mutex;
 
 use crate::support::lends::{self, LendingHost, PrerenderParameters, RenderParameters, runtime};
-use crate::support::{device_of, pixel, result_of, wait};
+use crate::support::{device_of, map_with, pixel, wait};
 
 const SIDE: u32 = 64;
 
@@ -76,23 +76,21 @@ fn session(runtime: &Runtime, backend: BackendType, host: Arc<dyn LendingHost>, 
     let device = device_of(backend)?;
     let size = Size::new(SIDE, SIDE);
     let options = MapOptions {
-        map: mln_engine::map::MapOptions { map_mode: MapMode::Static, size, pixel_ratio: 1.0, ..Default::default() },
+        map: mln_engine::map::MapOptions { map_mode: MapMode::Static, size, scale_factor: 1.0, ..Default::default() },
         ..Default::default()
     };
-    let (map, created) = runtime.create_map(options).unwrap();
-    result_of(created).unwrap();
-    wait(map.set_style_json(STYLE));
-    wait(map.add_style_layer(lends::layer("quad", host), before.map(str::to_owned)));
+    let map = map_with(runtime, options);
+    wait(|r| map.set_style_json(STYLE, r));
+    wait(|r| map.add_style_layer(lends::layer("quad", host), before.map(str::to_owned), r));
     let target = RenderTarget::Offscreen { size, device: Some(device) };
-    let attached = map.attach_target(target, AttachOptions::default()).unwrap();
-    result_of(attached).unwrap();
+    wait(|r| map.attach_target(target, AttachOptions::default(), r));
     Some(map)
 }
 
 /// Draws a still image of `map`, and reads its pixels.
 fn still(map: &Map) -> PremultipliedImage {
-    wait(map.request_still_image());
-    wait(map.read_texture())
+    wait(|r| map.request_still_image(r));
+    wait(|r| map.read_texture(r))
 }
 
 /// Renders the style with `host`'s layer below the layer named `before`, or
@@ -102,7 +100,7 @@ fn render(backend: BackendType, host: Arc<dyn LendingHost>, before: Option<&str>
     let runtime = runtime();
     let map = session(&runtime, backend, host, before)?;
     let image = still(&map);
-    wait(map.release());
+    wait(|r| map.release(r));
     Some(image)
 }
 
@@ -468,16 +466,16 @@ void main() { color = vec4(0.0, 1.0, 0.0, 1.0); }
         type LetGo<'a> = &'a dyn Fn(&Map);
         let ends: [(&str, LetGo<'_>); 4] = [
             ("a removed layer", &|map| {
-                wait(map.remove_style_layer("quad"));
+                wait(|r| map.remove_style_layer("quad", r));
                 still(map);
             }),
             ("a replaced host", &|map| {
-                wait(map.remove_style_layer("quad"));
-                wait(map.add_style_layer(lends::layer("quad", Arc::new(Host::default())), None));
+                wait(|r| map.remove_style_layer("quad", r));
+                wait(|r| map.add_style_layer(lends::layer("quad", Arc::new(Host::default())), None, r));
                 still(map);
             }),
-            ("cleared data", &|map| wait(map.clear_data())),
-            ("a released map", &|map| wait(map.release())),
+            ("cleared data", &|map| wait(|r| map.clear_data(r))),
+            ("a released map", &|map| wait(|r| map.release(r))),
         ];
         let runtime = runtime();
         for (end, let_go) in ends {
@@ -795,7 +793,7 @@ mod ending {
                 continue;
             };
             still(&map);
-            wait(map.clear_data());
+            wait(|r| map.clear_data(r));
             assert_eq!(host.deinitializations.load(Ordering::Relaxed), 1, "{backend:?}");
             assert_eq!(host.losses.load(Ordering::Relaxed), 0, "{backend:?}");
         }

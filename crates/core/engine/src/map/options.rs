@@ -1,9 +1,25 @@
 use std::time::Duration;
 
+use mln_style::error::Error;
 use mln_style::size::Size;
 
 use crate::camera::{ConstrainMode, NorthOrientation};
 pub use crate::map_mode::MapMode;
+
+/// Validates a map or target scale factor (device pixels per logical pixel)
+/// and returns its single-precision `f32` view for renderer and sprite
+/// boundaries.
+///
+/// Fails with [`ErrorKind::InvalidArgument`](mln_style::error::ErrorKind)
+/// unless `scale_factor` is finite, positive, and representable as a finite
+/// positive `f32`.
+pub fn validate_scale_factor(scale_factor: f64) -> Result<f32, Error> {
+    let pixel_ratio = scale_factor as f32;
+    if !scale_factor.is_finite() || scale_factor <= 0.0 || !pixel_ratio.is_finite() || pixel_ratio <= 0.0 {
+        return Err(Error::invalid_argument(format!("scale factor {scale_factor} isn't finite and positive")));
+    }
+    Ok(pixel_ratio)
+}
 
 /// What a map does with a style image once no layer uses it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -32,8 +48,9 @@ pub struct MapOptions {
     pub cross_source_collisions: bool,
     /// The size of the map and its renderer backend.
     pub size: Size,
-    /// 1 by default.
-    pub pixel_ratio: f32,
+    /// Device pixels per logical pixel (`1.0` by default). Must be finite,
+    /// positive, and representable as a finite positive `f32`.
+    pub scale_factor: f64,
     /// How long a continuous map's symbols fade in and out as placement
     /// changes what shows, and its patterns cross-fade as the zoom crosses
     /// an integer: placement runs again
@@ -78,7 +95,7 @@ impl Default for MapOptions {
             north_orientation: NorthOrientation::Upwards,
             cross_source_collisions: true,
             size: Size::new(64, 64),
-            pixel_ratio: 1.0,
+            scale_factor: 1.0,
             fade_duration: None,
             unused_style_image_policy: UnusedStyleImagePolicy::Remove,
             center_clamped_to_ground: true,

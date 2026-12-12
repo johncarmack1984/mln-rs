@@ -107,7 +107,8 @@ pub(crate) unsafe extern "C" fn mln_runtime_set_resource_transform(
         if transform.is_null() {
             // SAFETY: the caller's contract.
             let pending = unsafe { PendingCompletion::optional(completion) }?;
-            return runtime::complete_command(object.runtime.clear_resource_transform(), pending);
+            object.runtime.clear_resource_transform(runtime::command_reply(pending))?;
+            return Ok(());
         }
         // SAFETY: the caller's contract.
         let transform = unsafe { abi::read_sized(transform) }?;
@@ -124,13 +125,16 @@ pub(crate) unsafe extern "C" fn mln_runtime_set_resource_transform(
         // As for a resource provider, the runtime owns the user data from
         // before the command goes out.
         let claim = registration.claim();
-        let command = object.runtime.set_resource_transform(host_transform(Arc::clone(&registration), callback));
+        let command = object.runtime.set_resource_transform(
+            host_transform(Arc::clone(&registration), callback),
+            runtime::command_reply(pending),
+        );
         if command.is_ok() {
             claim.commit();
         } else {
             drop(claim);
         }
-        runtime::complete_command(command, pending)
+        command.map_err(Error::from)
     })
 }
 

@@ -23,7 +23,10 @@ mod map_ext;
 pub mod shaders;
 pub mod sources;
 
-pub use map_ext::{BuiltinSourcesExt, GeoJsonSourceOptions, check_clusterable, parse_geojson};
+pub use map_ext::{
+    BuiltinSourcesExt, CoalescedGeoJson, GeoJsonBuildJob, GeoJsonBuilt, GeoJsonFinished, GeoJsonSourceOptions,
+    GeoJsonSubmission, ImageSourceContent, SourceOptions, check_clusterable, parse_geojson, query_cluster,
+};
 
 /// The `tracing` targets of the layer types' events, which name the event
 /// that `mln_c` reports them under (`mln_c::logging`).

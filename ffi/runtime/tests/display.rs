@@ -18,7 +18,7 @@ use mln_runtime::{
 use mln_style::bitmap::PremultipliedImage;
 use mln_style::size::Size;
 
-use crate::support::{Count, EventLog, Session, TestRuntime, result_of, test_device, until, wait};
+use crate::support::{Count, EventLog, Session, TestRuntime, map_with, test_device, until, wait};
 
 /// How far a continuous test map's held frame clock moves on after a frame
 /// that animates.
@@ -34,10 +34,15 @@ pub(crate) fn is_idle(event: &RuntimeEvent) -> bool {
 fn record_events(runtime: &Runtime) -> (EventLog, Count) {
     let (events, signals) = (EventLog::default(), Count::default());
     let (recorder, signal) = (events.clone(), signals.clone());
-    wait(runtime.set_event_handler(move |batch| {
-        recorder.push(batch);
-        signal.add();
-    }));
+    wait(|r| {
+        runtime.set_event_handler(
+            move |batch| {
+                recorder.push(batch);
+                signal.add();
+            },
+            r,
+        )
+    });
     (events, signals)
 }
 
@@ -66,13 +71,16 @@ impl Display {
     pub(crate) fn new(size: Size) -> Display {
         let runtime = TestRuntime(Runtime::new(&RuntimeOptions::default()).expect("a runtime"));
         let map_options = MapOptions {
-            map: mln_engine::map::MapOptions { size, map_mode: MapMode::Continuous, ..Default::default() },
-            system_fonts: false,
-            local_ideographs: false,
+            map: mln_engine::map::MapOptions {
+                size,
+                map_mode: MapMode::Continuous,
+                system_fonts: false,
+                local_ideographs: false,
+                ..Default::default()
+            },
             ..MapOptions::default()
         };
-        let (map, created) = runtime.create_map(map_options).expect("a map");
-        result_of(created).expect("the map");
+        let map = map_with(&runtime, map_options);
         let target = RenderTarget::Offscreen { size, device: test_device() };
         Display::of(runtime, map, target)
     }
@@ -81,7 +89,7 @@ impl Display {
     /// runtime's events from now on recorded.
     pub(crate) fn of(runtime: TestRuntime, map: Map, target: RenderTarget) -> Display {
         let (events, signals) = record_events(&runtime);
-        let clock = wait(map.with_core(|core| core.frame_clock()));
+        let clock = wait(|r| map.with_core(|core| core.frame_clock(), r));
         clock.hold(Some(Instant::now()));
         let redraws = Count::default();
         let attach = AttachOptions {
@@ -90,7 +98,7 @@ impl Display {
             ..AttachOptions::default()
         };
         let (session, attached) = Session::attach(&map, target, attach).expect("a render session");
-        result_of(attached).expect("the session attaches");
+        attached.wait().expect("the session attaches");
         let display =
             Display { session, map, events, _runtime: runtime, redraws, signals, clock, redraws_drawn: Cell::new(0) };
         display.frame(DemandMode::Force);
@@ -101,7 +109,7 @@ impl Display {
     /// itself at the new time.
     fn advance(&self, duration: Duration) {
         self.clock.hold(Some(self.clock.held().expect("a held clock") + duration));
-        wait(self.map.request_repaint());
+        wait(|r| self.map.request_repaint(r));
     }
 
     /// Lets go of the held frame clock: frame demands set it from then on,
@@ -109,20 +117,20 @@ impl Display {
     /// system's clock.
     pub(crate) fn release_clock(&self) {
         // A command, so that the runtime schedules the map's repaint then.
-        wait(self.map.with_core(|core| core.frame_clock().hold(None)));
+        wait(|r| self.map.with_core(|core| core.frame_clock().hold(None), r));
     }
 
     /// Loads the style from JSON text, and waits until it has parsed.
     #[track_caller]
     pub(crate) fn load_json(&self, json: &str) {
-        wait(self.map.set_style_json(json));
+        wait(|r| self.map.set_style_json(json, r));
     }
 
     /// The pixels of the frame the session rendered last.
     #[cfg(has_native_webgpu)]
     #[track_caller]
     pub(crate) fn image(&self) -> PremultipliedImage {
-        wait(self.session.read_texture())
+        wait(|r| self.session.read_texture(r))
     }
 
     /// The status that the map reported for the frame of `result`, which

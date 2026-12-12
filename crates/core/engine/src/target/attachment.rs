@@ -1,29 +1,22 @@
-//! Shared render-target planning, renderer installation, frame driving, and
-//! target operations used by [`crate::Map`] and FFI runtime adapters.
+//! Render-target planning, renderer installation and still-image reporting.
 
 use std::sync::Arc;
 
-use mln_gfx::Handoff;
-use mln_style::bitmap::PremultipliedImage;
 use mln_style::error::Error;
-use mln_style::feature::PropertyMap;
 use mln_style::size::Size;
 
 use super::device::{
     BorrowedRing, Device, DeviceLease, ExportKind, ExportPlan, ExportedRing, Surface, SurfaceOverlay, SyncKind,
     SyncKinds, SyncPlan,
 };
-use super::frame::{DemandOrigin, FrameDisposition, FrameResult};
 use super::local::LocalTarget;
 use crate::camera::LogicalExtent;
 use crate::exec::event_queue::Waker;
 use crate::exec::pool::Pool;
-use crate::query::{FeatureExtensionValue, RenderedQueryGeometry, RenderedQueryOptions, SourceQueryOptions};
 use crate::text::GlyphCache;
 use crate::text::font_face_engine::FontFaceEngine;
 use crate::text::local_fonts::LocalGlyphs;
-use crate::tile::feature::Feature;
-use crate::{Registry, Renderer, RendererEvent, RendererEvents, Repaint, Update};
+use crate::{Registry, Renderer, RendererEvent, RendererEvents};
 
 /// Converts logical `size` at `scale_factor` to physical pixels.
 pub fn physical_size(size: Size, scale_factor: f64) -> Result<Size, Error> {
@@ -470,9 +463,8 @@ fn set_tile_workers(
 }
 
 /// How a frame drawn against a pending still image ended.
-#[doc(hidden)]
 #[derive(Clone, Copy, Debug)]
-pub enum StillOutcome {
+pub(super) enum StillOutcome {
     /// The frame went through its handoff and may complete the still image.
     Handed,
     /// The frame was drawn for a host demand rather than the still image.
@@ -484,8 +476,7 @@ pub enum StillOutcome {
 /// Clears `still_image` on frame-finished reports that must not
 /// complete a pending still image: frames drawn for a host demand, or frames
 /// dropped by a surface without an error.
-#[doc(hidden)]
-pub fn disown_still(events: &mut [RendererEvent], outcome: StillOutcome) {
+pub(super) fn disown_still(events: &mut [RendererEvent], outcome: StillOutcome) {
     if matches!(outcome, StillOutcome::Handed) {
         return;
     }
@@ -494,402 +485,6 @@ pub fn disown_still(events: &mut [RendererEvent], outcome: StillOutcome) {
             && (matches!(outcome, StillOutcome::ForDemand) || error.is_none())
         {
             *still_image = None;
-        }
-    }
-}
-
-/// Parameters for one [`TargetAttachment::render_update`] call.
-#[doc(hidden)]
-#[derive(Clone, Copy)]
-pub struct RenderStep<'a> {
-    pub origin: DemandOrigin,
-    pub scale_factor: f64,
-    pub generation: u64,
-    pub next_frame_generation: u64,
-    pub slot: Option<usize>,
-    /// Whether this render owns any pending still image (and may complete it
-    /// or drop replaced source data inline).
-    pub still_owner: bool,
-    /// When the renderer reports through an external [`RendererEvents`] queue,
-    /// drain events from it instead of `Renderer::take_events`.
-    pub queued_events: Option<&'a RendererEvents>,
-}
-
-/// Outcome of one [`TargetAttachment::render_update`] call.
-#[doc(hidden)]
-pub struct RenderedFrame {
-    pub result: FrameResult,
-    pub events: Vec<RendererEvent>,
-    pub handoff: Option<Result<Handoff, Error>>,
-    pub dropped: bool,
-}
-
-/// A thread-local [`LocalTarget`] paired with its [`Renderer`], factory, and
-/// frame state.
-#[doc(hidden)]
-pub struct TargetAttachment {
-    local: LocalTarget,
-    factory: RendererFactory,
-    rendered_update: u64,
-    has_frame: bool,
-    sources: Option<Arc<mln_style::SourceList>>,
-}
-
-impl TargetAttachment {
-    /// How many graphics objects an attached target holds (the target itself
-    /// and the renderer's resources).
-    pub const GRAPHICS_OBJECTS: u32 = 2;
-
-    /// Attaches a [`Renderer`] to `local` using `factory`.
-    #[must_use]
-    pub fn new(
-        mut local: LocalTarget,
-        factory: RendererFactory,
-        pixel_ratio: f32,
-        tile_cache_enabled: bool,
-        waker: &Waker,
-        event_queue: Option<&RendererEvents>,
-    ) -> Self {
-        factory.install(&mut local, pixel_ratio, tile_cache_enabled, waker, event_queue);
-        TargetAttachment { local, factory, rendered_update: 0, has_frame: false, sources: None }
-    }
-
-    #[must_use]
-    pub fn local(&self) -> &LocalTarget {
-        &self.local
-    }
-
-    pub fn local_mut(&mut self) -> &mut LocalTarget {
-        &mut self.local
-    }
-
-    #[must_use]
-    pub fn rendered_update(&self) -> u64 {
-        self.rendered_update
-    }
-
-    #[must_use]
-    pub fn has_frame(&self) -> bool {
-        self.has_frame
-    }
-
-    pub fn clear_frame(&mut self) {
-        self.has_frame = false;
-    }
-
-    #[must_use]
-    pub fn sources(&self) -> Option<&Arc<mln_style::SourceList>> {
-        self.sources.as_ref()
-    }
-
-    pub fn clear_sources(&mut self) {
-        self.sources = None;
-    }
-
-    /// Reinstalls a renderer onto the current target (for example after a
-    /// surface swap switched graphics backends).
-    pub fn install_renderer(
-        &mut self,
-        pixel_ratio: f32,
-        tile_cache_enabled: bool,
-        waker: &Waker,
-        event_queue: Option<&RendererEvents>,
-    ) {
-        self.factory.install(&mut self.local, pixel_ratio, tile_cache_enabled, waker, event_queue);
-    }
-
-    /// Updates the attached renderer's pixel ratio.
-    pub fn set_pixel_ratio(&mut self, pixel_ratio: f32) {
-        if let Some(renderer) = self.local.renderer_mut() {
-            renderer.set_pixel_ratio(pixel_ratio);
-        }
-    }
-
-    /// Draws `update` onto the attached target (optionally selecting a ring
-    /// `slot`) and collects the resulting [`FrameResult`], [`RendererEvent`]s,
-    /// and [`Handoff`].
-    pub fn render_update(&mut self, update: &Update, step: RenderStep<'_>) -> RenderedFrame {
-        if let Some(slot) = step.slot
-            && self.local.select_slot(slot).is_err()
-        {
-            return RenderedFrame {
-                result: FrameResult::unrendered(step.origin, FrameDisposition::TargetNotReady, update.generation),
-                events: Vec::new(),
-                handoff: None,
-                dropped: false,
-            };
-        }
-        if !self.local.ready_for_frame() {
-            return RenderedFrame {
-                result: FrameResult::unrendered(step.origin, FrameDisposition::TargetNotReady, update.generation),
-                events: Vec::new(),
-                handoff: None,
-                dropped: false,
-            };
-        }
-
-        let handoff = self.local.render(&update.parameters);
-        let is_presenting = self.local.is_presenting();
-        let mut events = match step.queued_events {
-            Some(queue) => queue.take(),
-            None => self.take_events(),
-        };
-
-        let dropped =
-            matches!(handoff, Some(Err(_))) || (is_presenting && matches!(handoff, Some(Ok(Handoff::Dropped))));
-        let outcome = if !step.still_owner {
-            StillOutcome::ForDemand
-        } else if dropped {
-            StillOutcome::Dropped
-        } else {
-            StillOutcome::Handed
-        };
-        disown_still(&mut events, outcome);
-
-        if dropped {
-            return RenderedFrame {
-                result: FrameResult::unrendered(step.origin, FrameDisposition::TargetNotReady, update.generation),
-                events,
-                handoff,
-                dropped: true,
-            };
-        }
-
-        let transform = self.local.renderer().and_then(Renderer::frame_transform);
-        let sources = update.parameters.style.sources();
-        if let Some(previous) = self.sources.replace(Arc::clone(sources))
-            && !Arc::ptr_eq(&previous, sources)
-            && let Some(renderer) = self.local.renderer()
-        {
-            if step.still_owner && update.parameters.still_image.is_some() {
-                drop(previous);
-            } else {
-                renderer.drop_on_workers(previous);
-            }
-        }
-
-        self.rendered_update = update.generation;
-        let report = events.iter().rev().find_map(|event| match event {
-            RendererEvent::RenderFrameFinished { mode, repaint, .. } => Some((*mode, *repaint != Repaint::Idle)),
-            _ => None,
-        });
-
-        let result = match report {
-            Some((mode, needs_repaint)) => {
-                self.has_frame = true;
-                FrameResult {
-                    disposition: FrameDisposition::Rendered,
-                    origin: step.origin,
-                    map_update_generation: update.generation,
-                    generation: step.generation,
-                    frame_generation: step.next_frame_generation,
-                    needs_repaint,
-                    view: Some(update.parameters.view.map_view(step.scale_factor)),
-                    mode,
-                    transform,
-                }
-            }
-            None => FrameResult::unrendered(step.origin, FrameDisposition::NoUpdate, update.generation),
-        };
-
-        RenderedFrame { result, events, handoff, dropped: false }
-    }
-
-    /// Replaces a presenting target's surface at `physical` pixels and
-    /// reinstalls the renderer if the surface switched graphics backends.
-    ///
-    /// On failure, resizes the previous surface to `physical` and returns the
-    /// error.
-    pub fn set_surface(
-        &mut self,
-        surface: Surface,
-        overlay: Option<SurfaceOverlay>,
-        physical: Size,
-        pixel_ratio: f32,
-        waker: &Waker,
-        event_queue: Option<&RendererEvents>,
-    ) -> Result<(), Error> {
-        if !self.local.is_presenting() {
-            return Err(Error::unsupported("only a surface target presents to another surface"));
-        }
-        self.set_pixel_ratio(pixel_ratio);
-        let tile_cache_enabled = self.local.renderer().is_some_and(Renderer::tile_cache_enabled);
-        let replaced = self.local.set_surface(surface, overlay, physical);
-        self.has_frame = false;
-        match replaced {
-            Ok(true) => {
-                self.install_renderer(pixel_ratio, tile_cache_enabled, waker, event_queue);
-                Ok(())
-            }
-            Ok(false) => Ok(()),
-            Err(error) => {
-                self.local.resize(physical);
-                Err(error)
-            }
-        }
-    }
-
-    /// Resizes the target to `physical` pixels and updates the renderer's pixel
-    /// ratio. For exported rings, returns whether new images were allocated.
-    pub fn resize(&mut self, physical: Size, pixel_ratio: f32, held_exported_slots: &[usize]) -> Result<bool, Error> {
-        let reallocated = match self.local.exported_size() {
-            Some(current) if current == physical => false,
-            Some(_) => self.local.resize_exported(physical, held_exported_slots)?,
-            None => {
-                self.local.resize(physical);
-                false
-            }
-        };
-        self.set_pixel_ratio(pixel_ratio);
-        self.has_frame = false;
-        Ok(reallocated)
-    }
-
-    /// Restores an exported ring's images at `physical` pixels after release.
-    pub fn restore_exported(&mut self, physical: Size, pixel_ratio: f32) -> Result<(), Error> {
-        self.local.restore_exported(physical)?;
-        self.set_pixel_ratio(pixel_ratio);
-        self.has_frame = false;
-        Ok(())
-    }
-
-    /// Reads back the last rendered frame from an offscreen target.
-    pub fn read_pixels(&mut self) -> Result<PremultipliedImage, Error> {
-        if !self.local.is_offscreen() {
-            return Err(Error::unsupported("only an offscreen target can read its frames back"));
-        }
-        if !self.has_frame {
-            return Err(Error::invalid_state("the map has no rendered frame since its target was attached or resized"));
-        }
-        self.local.read_image()
-    }
-
-    /// Frees cached renderer memory and returns any renderer events produced.
-    pub fn reduce_memory_use(&mut self) -> Vec<RendererEvent> {
-        self.local
-            .with_renderer(|renderer, gpu| {
-                renderer.reduce_memory_use(gpu);
-                renderer.take_events()
-            })
-            .unwrap_or_default()
-    }
-
-    /// Clears cached tiles, sources, and layers on the renderer, resets
-    /// `rendered_update`, and returns any renderer events produced.
-    pub fn clear_data(&mut self) -> Vec<RendererEvent> {
-        self.rendered_update = 0;
-        self.local
-            .with_renderer(|renderer, gpu| {
-                renderer.clear_data(gpu);
-                renderer.take_events()
-            })
-            .unwrap_or_default()
-    }
-
-    /// Logs the attached renderer's sources and tiles.
-    pub fn dump_debug_logs(&self) {
-        if let Some(renderer) = self.local.renderer() {
-            renderer.dump_debug_logs();
-        }
-    }
-
-    /// Receives finished background tile/glyph replies and returns buffered
-    /// renderer events.
-    pub fn receive_tiles(&mut self) -> Vec<RendererEvent> {
-        let Some(renderer) = self.local.renderer_mut() else {
-            return Vec::new();
-        };
-        renderer.receive_tiles();
-        renderer.take_events()
-    }
-
-    /// Drains buffered events from the attached renderer.
-    pub fn take_events(&mut self) -> Vec<RendererEvent> {
-        self.local.renderer_mut().map(Renderer::take_events).unwrap_or_default()
-    }
-
-    /// Queries rendered features intersecting `geometry`, clipped to
-    /// `viewport_size`.
-    pub fn query_rendered_features(
-        &mut self,
-        geometry: &RenderedQueryGeometry,
-        viewport_size: Size,
-        options: &RenderedQueryOptions,
-    ) -> (Result<Vec<Feature>, Error>, Vec<RendererEvent>) {
-        if let Err(error) = geometry.points() {
-            return (Err(error), Vec::new());
-        }
-        let Some(clipped) = geometry.clone().within(viewport_size) else {
-            return (Ok(Vec::new()), Vec::new());
-        };
-        let points = match clipped.points() {
-            Ok(points) => points,
-            Err(error) => return (Err(error), Vec::new()),
-        };
-        let Some(renderer) = self.local.renderer_mut() else {
-            return (Err(Error::invalid_state("the map has no attached renderer")), Vec::new());
-        };
-        let result = renderer.query_rendered_features(&points, options);
-        (result, renderer.take_events())
-    }
-
-    /// Queries features directly from a loaded source on the attached renderer.
-    pub fn query_source_features(
-        &mut self,
-        source_id: &str,
-        options: &SourceQueryOptions,
-    ) -> (Result<Vec<Feature>, Error>, Vec<RendererEvent>) {
-        let Some(renderer) = self.local.renderer_mut() else {
-            return (Err(Error::invalid_state("the map has no attached renderer")), Vec::new());
-        };
-        let result = renderer.query_source_features(source_id, options);
-        (result, renderer.take_events())
-    }
-
-    /// Queries a feature extension (such as `supercluster` children/leaves) on
-    /// the attached renderer.
-    pub fn query_feature_extensions(
-        &self,
-        source_id: &str,
-        feature: &Feature,
-        extension: &str,
-        extension_field: &str,
-        args: Option<&PropertyMap>,
-    ) -> Result<FeatureExtensionValue, Error> {
-        let Some(renderer) = self.local.renderer() else {
-            return Err(Error::invalid_state("the map has no attached renderer"));
-        };
-        renderer.query_feature_extensions(source_id, feature, extension, extension_field, args)
-    }
-
-    /// Drains pending renderer events and tears down the renderer cleanly.
-    #[must_use]
-    pub fn tear_down(mut self) -> Vec<RendererEvent> {
-        let events = self.take_events();
-        self.local.tear_down_renderer();
-        events
-    }
-
-    /// Tears down the renderer while returning the [`LocalTarget`] so open
-    /// frame views can keep its sync/texture objects alive. When
-    /// `lose_context` is true, marks the renderer's GPU context as lost first.
-    #[must_use]
-    pub fn tear_down_keeping_target(mut self, lose_context: bool) -> LocalTarget {
-        if lose_context && let Some(renderer) = self.local.renderer_mut() {
-            renderer.lose_context();
-        }
-        self.local.tear_down_renderer();
-        self.local
-    }
-
-    /// Marks the renderer's GPU context as lost and either forgets or drops the
-    /// target depending on `keep_graphics`.
-    pub fn abandon(mut self, keep_graphics: bool) {
-        if let Some(renderer) = self.local.renderer_mut() {
-            renderer.lose_context();
-        }
-        if keep_graphics {
-            std::mem::forget(self);
         }
     }
 }

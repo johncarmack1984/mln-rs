@@ -187,7 +187,7 @@ impl HeadlessMap {
         let options = MapOptions {
             map_mode: mode,
             size,
-            pixel_ratio: 1.0,
+            scale_factor: 1.0,
             // The fonts of the machine would make the work differ between
             // machines: the snapshot's glyphs have every label's.
             system_fonts: false,

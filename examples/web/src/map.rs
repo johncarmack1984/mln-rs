@@ -216,7 +216,7 @@ impl WebMap {
         });
         let options = MapOptions {
             size,
-            pixel_ratio: pixel_ratio as f32,
+            scale_factor: pixel_ratio,
             terrain: mln_engine::map::TerrainOptions { drape_memory_limit, ..Default::default() },
             fallback_font_faces,
             local_ideographs,

@@ -228,19 +228,24 @@ impl Completion {
     }
 }
 
-/// Delivers the result of a runtime command to `sink` once it arrives:
-/// `finish` turns it into the completion's result and generations, on the
-/// thread that resolves it. Without a sink, a failure that isn't a
-/// cancellation is logged as one warning, so it isn't lost.
-pub(crate) fn forward<T: Send + 'static, V: CompletionValue>(
-    completion: mln_runtime::Completion<T>,
-    sink: Option<Completion>,
+/// Builds a runtime [`Reply`](mln_runtime::Reply) that delivers a command's
+/// result to `pending` once it arrives: `finish` turns it into the completion's
+/// result and generations on the thread that resolves it. If submitting the
+/// command fails synchronously, the `Reply` drops without accepting `pending`.
+pub(crate) fn reply<T: Send + 'static, V: CompletionValue>(
+    pending: Option<PendingCompletion>,
     finish: impl FnOnce(Result<T, mln_style::error::Error>) -> (Result<V, Error>, Generations) + Send + 'static,
-) {
-    completion.on_complete(move |result| {
+) -> mln_runtime::Reply<T> {
+    mln_runtime::Reply::callback(move |result| {
         let (result, generations) = finish(result);
-        complete_or_log(sink, result, generations);
-    });
+        complete_or_log(pending.map(PendingCompletion::accept), result, generations);
+    })
+}
+
+/// Zero-allocation runtime [`Reply`](mln_runtime::Reply) for fire-and-forget
+/// commands: ignores success and logs non-cancellation failures.
+pub(crate) fn discard_reply<T>() -> mln_runtime::Reply<T> {
+    mln_runtime::Reply::discard(|error| log_discarded(&error.into()))
 }
 
 /// Delivers a command's result to `sink`. Without a sink, a failure that
@@ -422,14 +427,12 @@ pub(crate) mod tests {
 
     #[test]
     fn a_command_without_a_completion_logs_its_failure_as_a_warning() {
-        let finish =
-            |result: Result<(), mln_style::error::Error>| (result.map_err(Error::from), Generations::default());
         let warnings = discard_warnings(|| {
-            forward(mln_runtime::Completion::ready(Ok(())), None, finish);
+            complete_or_log(None, Ok(()), Generations::default());
             let failed = mln_style::error::Error::new(ErrorKind::InvalidState, "map has no open command group");
-            forward(mln_runtime::Completion::ready(Err(failed)), None, finish);
+            complete_or_log::<()>(None, Err(Error::from(failed)), Generations::default());
             let cancelled = mln_style::error::Error::new(ErrorKind::Cancelled, "the map was released");
-            forward(mln_runtime::Completion::ready(Err(cancelled)), None, finish);
+            complete_or_log::<()>(None, Err(Error::from(cancelled)), Generations::default());
         });
         assert_eq!(
             [format!("discarded command failed status={MLN_STATUS_INVALID_STATE} error=map has no open command group")],
@@ -500,5 +503,60 @@ pub(crate) mod tests {
         assert_eq!(reports.into_iter().collect::<String>(), "12aa");
         drop(in_flight);
         assert_eq!(log.take(), "");
+    }
+
+    #[test]
+    fn a_synchronous_submit_failure_never_invokes_or_releases_the_completion() {
+        use crate::generated::types::{MLN_STATUS_INVALID_ARGUMENT, mln_logical_extent};
+        use crate::map::tests::{create_map, options, release_map};
+        use crate::render_session::tests::{attach_options, offscreen_target};
+        use crate::runtime::tests::{create, release};
+
+        let log = Log::new();
+        let runtime = create();
+        let map = create_map(runtime, &options(1.0));
+
+        // 1. Synchronous argument rejection on a live map (empty resize).
+        let bad_resize = descriptor(log.pointer('1'), 0);
+        let empty = mln_logical_extent { width: 0, height: 32, scale_factor: 1.0 };
+        // SAFETY: local descriptor, null diagnostic.
+        let status = unsafe { crate::map::mln_map_resize(map, empty, &raw const bad_resize, core::ptr::null_mut()) };
+        assert_eq!(status, MLN_STATUS_INVALID_ARGUMENT);
+
+        // 2. Synchronous state rejection on a released map across command, resize, and attach.
+        release_map(map);
+        let repaint = descriptor(log.pointer('2'), 0);
+        // SAFETY: local descriptor, null diagnostic.
+        assert_eq!(
+            unsafe { crate::map::mln_map_request_repaint(map, &raw const repaint, core::ptr::null_mut()) },
+            MLN_STATUS_INVALID_STATE
+        );
+        let resize = descriptor(log.pointer('3'), 0);
+        let extent = mln_logical_extent { width: 64, height: 64, scale_factor: 1.0 };
+        // SAFETY: local descriptor, null diagnostic.
+        assert_eq!(
+            unsafe { crate::map::mln_map_resize(map, extent, &raw const resize, core::ptr::null_mut()) },
+            MLN_STATUS_INVALID_STATE
+        );
+        let attach = descriptor(log.pointer('4'), 0);
+        let target = offscreen_target(32, 32);
+        let opts = attach_options();
+        // SAFETY: local arguments, null diagnostic.
+        assert_eq!(
+            unsafe {
+                crate::render_target::mln_map_attach_target(
+                    map,
+                    &raw const target,
+                    0,
+                    &raw const opts,
+                    &raw const attach,
+                    core::ptr::null_mut(),
+                )
+            },
+            MLN_STATUS_INVALID_STATE
+        );
+
+        assert_eq!(log.take(), "", "rejected submits must neither invoke nor release user_data");
+        release(runtime);
     }
 }

@@ -243,7 +243,12 @@ impl Fixture {
                 let _ = request.respond(Response { data: Some(Arc::clone(&resource)), ..Response::default() });
             });
         }
-        let options = MapOptions { map_mode: MapMode::Static, size: SIZE, pixel_ratio, ..Default::default() };
+        let options = MapOptions {
+            map_mode: MapMode::Static,
+            size: SIZE,
+            scale_factor: f64::from(pixel_ratio),
+            ..Default::default()
+        };
         let mut map = context.create_map(options).unwrap();
         map.set_bounds(&mln_engine::camera::BoundOptions {
             max_pitch: Some(PitchLimit::Fixed(60.0)),

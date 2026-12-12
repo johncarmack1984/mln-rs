@@ -148,15 +148,15 @@ pub(crate) unsafe extern "C" fn mln_runtime_release(
         // SAFETY: the caller's contract.
         let pending = unsafe { PendingCompletion::new(completion) }?;
         let object = resolve(runtime)?;
-        let released = object.runtime.release()?;
-        // Another release can win the race to the table, and then reported
-        // the runtime as released already.
-        let _ = RUNTIMES.remove(runtime);
         let keep_alive = Arc::clone(&object.keep_alive);
-        completion::forward(released, Some(pending.accept()), move |result| {
+        let reply = completion::reply(Some(pending), move |result| {
             let _keep_alive = keep_alive;
             (result.map_err(Error::from), Generations::default())
         });
+        object.runtime.release(reply)?;
+        // Another release can win the race to the table, and then reported
+        // the runtime as released already.
+        let _ = RUNTIMES.remove(runtime);
         Ok(())
     })
 }
@@ -170,16 +170,15 @@ pub(crate) fn dispose(runtime: mln_runtime) -> Result<(), Error> {
     Ok(())
 }
 
-/// Sends a runtime command's result to its optional completion.
-pub(crate) fn complete_command(
-    command: Result<::mln_runtime::Completion<()>, mln_style::error::Error>,
-    pending: Option<PendingCompletion>,
-) -> Result<(), Error> {
-    let command = command?;
-    completion::forward(command, pending.map(PendingCompletion::accept), |result| {
-        (result.map_err(Error::from), Generations::default())
-    });
-    Ok(())
+/// Builds a runtime [`Reply`](::mln_runtime::Reply) for an optional C
+/// completion (zero-allocating when `pending` is `None`).
+pub(crate) fn command_reply(pending: Option<PendingCompletion>) -> ::mln_runtime::Reply<()> {
+    match pending {
+        Some(pending) => {
+            completion::reply(Some(pending), |result| (result.map_err(Error::from), Generations::default()))
+        }
+        None => completion::discard_reply(),
+    }
 }
 
 /// `mln_runtime_set_event_handler()`.
@@ -199,7 +198,8 @@ pub(crate) unsafe extern "C" fn mln_runtime_set_event_handler(
         if handler.is_null() {
             // SAFETY: the caller's contract.
             let pending = unsafe { PendingCompletion::optional(completion) }?;
-            return complete_command(object.runtime.clear_event_handler(), pending);
+            object.runtime.clear_event_handler(command_reply(pending))?;
+            return Ok(());
         }
         // SAFETY: the caller's contract.
         let handler = unsafe { abi::read_sized(handler) }?;
@@ -219,25 +219,28 @@ pub(crate) unsafe extern "C" fn mln_runtime_set_event_handler(
         // out, since the runtime may replace the handler, and drop it, before
         // this call returns.
         let claim = registration.claim();
-        let command = object.runtime.set_event_handler(move |events: &[RuntimeEvent]| {
-            let batch = {
-                let maps = maps.lock();
-                EventBatch::new(events, runtime, |id| maps.get(&id).copied().unwrap_or(handles::NULL))
-            };
-            delivery.deliver(move |user_data| {
-                batch.lend(|view| {
-                    // SAFETY: the host's event callback, with its user data
-                    // and a batch that stays valid until it returns.
-                    unsafe { callback(user_data.get(), view) }
+        let command = object.runtime.set_event_handler(
+            move |events: &[RuntimeEvent]| {
+                let batch = {
+                    let maps = maps.lock();
+                    EventBatch::new(events, runtime, |id| maps.get(&id).copied().unwrap_or(handles::NULL))
+                };
+                delivery.deliver(move |user_data| {
+                    batch.lend(|view| {
+                        // SAFETY: the host's event callback, with its user data
+                        // and a batch that stays valid until it returns.
+                        unsafe { callback(user_data.get(), view) }
+                    });
                 });
-            });
-        });
+            },
+            command_reply(pending),
+        );
         if command.is_ok() {
             claim.commit();
         } else {
             drop(claim);
         }
-        complete_command(command, pending)
+        command.map_err(Error::from)
     })
 }
 
@@ -267,7 +270,8 @@ pub(crate) unsafe extern "C" fn mln_runtime_run_cache_database_operation(
         let object = resolve(runtime)?;
         // SAFETY: the caller's contract.
         let pending = unsafe { PendingCompletion::new(completion) }?;
-        complete_command(object.runtime.run_cache_database_operation(operation), Some(pending))
+        object.runtime.run_cache_database_operation(operation, command_reply(Some(pending)))?;
+        Ok(())
     })
 }
 
@@ -287,7 +291,8 @@ pub(crate) unsafe extern "C" fn mln_runtime_set_maximum_ambient_cache_size(
         let object = resolve(runtime)?;
         // SAFETY: the caller's contract.
         let pending = unsafe { PendingCompletion::new(completion) }?;
-        complete_command(object.runtime.set_maximum_ambient_cache_size(size), Some(pending))
+        object.runtime.set_maximum_ambient_cache_size(size, command_reply(Some(pending)))?;
+        Ok(())
     })
 }
 

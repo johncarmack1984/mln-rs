@@ -14,7 +14,7 @@ use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle, WindowHandle,
 };
 
-use crate::completion::{self, Generations, PendingCompletion, Plain};
+use crate::completion::{self, PendingCompletion, Plain};
 use crate::error::Error;
 use crate::generated::types::{
     MLN_RENDER_TARGET_KIND_ANDROID_WINDOW, MLN_RENDER_TARGET_KIND_D3D12_BORROWED_TEXTURES,
@@ -25,8 +25,8 @@ use crate::generated::types::{
     MLN_RENDER_TARGET_KIND_VULKAN_BORROWED_TEXTURES, MLN_RENDER_TARGET_KIND_VULKAN_SURFACE,
     MLN_RENDER_TARGET_KIND_WAYLAND_SURFACE, MLN_RENDER_TARGET_KIND_WEB_CANVAS,
     MLN_RENDER_TARGET_KIND_WEB_GL_BORROWED_TEXTURES, MLN_RENDER_TARGET_KIND_WIN32_WINDOW,
-    MLN_RENDER_TARGET_KIND_XLIB_WINDOW, mln_completion, mln_diagnostic, mln_gpu_device, mln_gpu_sync,
-    mln_logical_extent, mln_logical_size, mln_map, mln_render_attach_options, mln_render_target, mln_status,
+    MLN_RENDER_TARGET_KIND_XLIB_WINDOW, mln_completion, mln_diagnostic, mln_gpu_device, mln_logical_extent,
+    mln_logical_size, mln_map, mln_render_attach_options, mln_render_target, mln_status,
 };
 use crate::{abi, acquired_frame, gpu_device, map, render_session};
 
@@ -1117,11 +1117,8 @@ pub(crate) unsafe extern "C" fn mln_map_attach_target(
             }
             Target::Unsupported(message) => return Err(unsupported(message)),
         };
-        render_session::attach(map_handle, &map, target, options, |attached| {
-            completion::forward(attached, Some(pending.accept()), |result| {
-                (result.map_err(Error::from), Generations::default())
-            });
-        })
+        let reply = crate::runtime::command_reply(Some(pending));
+        render_session::attach(map_handle, &map, target, options, reply)
     })
 }
 
@@ -1184,35 +1181,30 @@ pub(crate) unsafe extern "C" fn mln_map_set_target(
             Target::Borrowed { size, ring } => {
                 // SAFETY: the caller's contract.
                 let ring = unsafe { ring.into_ring() };
-                let map = map_obj.map.clone();
-                return render_session::send_then(&map_obj.map, |m| m.set_ring(size, ring), pending, {
-                    move |result| {
-                        let applied = result.as_ref().map(|(applied, _)| *applied).map_err(Clone::clone);
-                        let generations = map::generations(&map, &applied);
-                        let value = result.map(|(_, sync)| Some(Plain(acquired_frame::c_sync(sync))));
-                        (value.map_err(Error::from), generations)
+                let reply = match pending {
+                    None => completion::discard_reply(),
+                    Some(pending) => {
+                        let map = map_obj.map.clone();
+                        completion::reply(Some(pending), move |result| {
+                            let applied = result.as_ref().ok().map(|(applied, _)| applied);
+                            let generations = map::generations(&map, applied);
+                            let value = result.map(|(_, sync)| Plain(acquired_frame::c_sync(sync)));
+                            (value.map_err(Error::from), generations)
+                        })
                     }
-                });
+                };
+                map_obj.map.set_ring(size, ring, reply)?;
+                return Ok(());
             }
             Target::Exported { size, ring } => {
-                let map = map_obj.map.clone();
-                return render_session::send_then(&map_obj.map, |m| m.set_exported(size, &ring), pending, {
-                    move |result| {
-                        let generations = map::generations(&map, &result);
-                        (result.map(|_| None::<Plain<mln_gpu_sync>>).map_err(Error::from), generations)
-                    }
-                });
+                map_obj.map.set_exported(size, &ring, map_obj.command_reply(pending))?;
+                return Ok(());
             }
             Target::Unsupported(message) => return Err(unsupported(message)),
             Target::Offscreen(_) => return Err(unsupported("an offscreen target replaces no window")),
         };
-        let map = map_obj.map.clone();
-        render_session::send_then(&map_obj.map, |m| m.set_surface(size, surface), pending, {
-            move |result| {
-                let generations = map::generations(&map, &result);
-                (result.map(|_| None::<Plain<mln_gpu_sync>>).map_err(Error::from), generations)
-            }
-        })
+        map_obj.map.set_surface(size, surface, map_obj.command_reply(pending))?;
+        Ok(())
     })
 }
 

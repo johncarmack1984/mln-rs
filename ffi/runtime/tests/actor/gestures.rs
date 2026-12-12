@@ -24,7 +24,7 @@ fn the_recognizer_reads_and_moves_a_runtime_map() {
         camera: CameraOptions { center: Some(center), zoom: Some(4.0), ..Default::default() },
         ..Default::default()
     };
-    wait(map.update_camera(update));
+    wait(|r| map.update_camera(update, r));
 
     // The reads are the snapshot's: the map is 256 pixels square.
     assert_eq!(GestureCamera::viewport(&map), Size::new(256, 256));
@@ -51,21 +51,26 @@ fn the_recognizer_reads_and_moves_a_runtime_map() {
     }
     // Held still past the release window, so no glide follows.
     gestures.handle(Input::PointerUp { id: 1, position: at(200.0, 128.0) }, 1000.0);
-    let moved = wait(map.camera()).camera;
+    let moved = wait(|r| map.camera(r)).camera;
     assert!(moved.center.longitude() < 20.0, "{:?}", moved.center);
     assert_abs_diff_eq!(moved.zoom, 4.0, epsilon = 1e-9);
 
-    wait(map.release());
-    wait(runtime.release());
+    wait(|r| map.release(r));
+    wait(|r| runtime.release(r));
 }
 
 /// A map of [`map`]'s, in the identity projection, whose square spans lng
 /// -90 to 90 and lat -90 to 90, centered on `[lng, lat]` at `zoom`.
 fn identity_map(runtime: &mln_runtime::Runtime, [lng, lat]: [f64; 2], zoom: f64) -> mln_runtime::Map {
     let map = map(runtime);
-    wait(map.set_style_json(format!(
-        r#"{{"version":8,"projection":{{"type":"identity"}},"center":[{lng},{lat}],"zoom":{zoom},"sources":{{}},"layers":[]}}"#
-    )));
+    wait(|r| {
+        map.set_style_json(
+            format!(
+                r#"{{"version":8,"projection":{{"type":"identity"}},"center":[{lng},{lat}],"zoom":{zoom},"sources":{{}},"layers":[]}}"#
+            ),
+            r,
+        )
+    });
     map
 }
 
@@ -86,5 +91,5 @@ fn the_recognizer_reads_a_runtime_map_in_its_registered_projection() {
     let range = GestureCamera::zoom_range(&map);
     assert!(range.min <= 1.0 && 1.0 <= range.max, "{range:?}");
 
-    wait(map.release());
+    wait(|r| map.release(r));
 }

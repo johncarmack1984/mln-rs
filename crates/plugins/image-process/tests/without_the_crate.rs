@@ -61,7 +61,7 @@ fn render(style: &str) -> PremultipliedImage {
     let mut builder = RegistryBuilder::new();
     mln_builtins::register_builtins(&mut builder).unwrap();
     let context = Context::with_registry(&ContextOptions::default(), builder.build()).unwrap();
-    let options = MapOptions { map_mode: MapMode::Static, size, pixel_ratio: 1.0, ..Default::default() };
+    let options = MapOptions { map_mode: MapMode::Static, size, scale_factor: 1.0, ..Default::default() };
     let mut map = context.create_map(options).unwrap();
     map.set_target(MapTarget::Offscreen { size, device: Some(render_test::harness_device().unwrap()) }).unwrap();
     map.set_style_json(style).unwrap();

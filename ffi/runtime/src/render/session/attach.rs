@@ -2,38 +2,40 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use mln_engine::camera::LogicalExtent;
 use mln_engine::target::RingState;
 use mln_style::error::Error;
 use parking_lot::Mutex;
 
 use super::shared::{SessionId, SessionShared, SessionState, wake_unlocked, with_unlocked_wakes};
 use super::{RenderSessionCapabilities, RenderSessionState};
-use crate::completion::Completion;
+use crate::completion::Reply;
 use crate::map::Map;
 use crate::render::target::{AttachOptions, Driver, RenderTarget, SentSurface, SyncKinds};
 use crate::render::worker::{Init, SessionQueue, SessionSink};
 
-/// Attaches a render target to `map`, and runs `then` with the attachment ID
-/// and the attach's completion before the target's thread may deliver that or
-/// a caller-driven target's driver-work wake may run.
-pub(crate) fn attach<R>(
+/// Attaches a render target to `map`, running `on_claim` with the attachment
+/// ID and claim sequence before a caller-driven target's driver-work wake
+/// is installed. `reply` receives the attach result once the
+/// target builds and binds to the map, and is dropped without running if this
+/// call returns `Err`.
+pub(crate) fn attach(
     map: &Map,
     target: RenderTarget,
     options: AttachOptions,
-    then: impl FnOnce(u64, Completion<()>) -> R,
-) -> Result<R, Error> {
-    // The wakes that the attach runs, such as a caller-driven target's
-    // driver-work wake, wait for the release of the target's sending lock,
-    // so a host's wake that services the target can't wait for it.
-    with_unlocked_wakes(|| attach_unlocked(map, target, options, then))
+    on_claim: impl FnOnce(u64, u64),
+    reply: Reply<()>,
+) -> Result<(), Error> {
+    with_unlocked_wakes(|| attach_unlocked(map, target, options, on_claim, reply))
 }
 
-fn attach_unlocked<R>(
+fn attach_unlocked(
     map: &Map,
     target: RenderTarget,
     options: AttachOptions,
-    then: impl FnOnce(u64, Completion<()>) -> R,
-) -> Result<R, Error> {
+    on_claim: impl FnOnce(u64, u64),
+    reply: Reply<()>,
+) -> Result<(), Error> {
     static NEXT_ID: AtomicU64 = AtomicU64::new(1);
     let id = SessionId(NEXT_ID.fetch_add(1, Ordering::Relaxed));
     let plan = target.plan(options.producer_sync_kinds)?;
@@ -56,7 +58,6 @@ fn attach_unlocked<R>(
         driver: options.driver,
         sink,
         thread,
-        runtime_thread: map.runtime_thread(),
         state: Mutex::new(SessionState {
             lifecycle: RenderSessionState::Attaching,
             released: false,
@@ -115,36 +116,40 @@ fn attach_unlocked<R>(
         awaited_command: Arc::new(AtomicU64::new(u64::MAX)),
         preparing: AtomicBool::new(false),
         in_call: AtomicBool::new(false),
-        sending: Mutex::new(()),
     });
-    let (completion, resolver) = shared.completion();
-    shared.state.lock().attach = Some(resolver);
-    // Held until `then` returns: the target's thread delivers the attach's
-    // result after, inside its driver call.
-    let held = shared.hold_sending();
-    map.shared().claim_target(Arc::clone(&shared))?;
-    let bound = match options.driver {
-        Driver::CoreWorker => bind_core(map, &shared, size),
-        Driver::CallerThread => {
-            if let Some(queue) = shared.caller_queue() {
-                map.bind_caller_session(id, queue.clone(), Arc::clone(&shared.awaited_command), size)
-            } else {
-                Err(Error::invalid_state("caller session has no queue"))
-            }
+    let commit = || {
+        // An unattached resize may have posted while we made the session.
+        // Read its scale under the same locks that publish this claim.
+        let scale_factor = map.scale_factor();
+        let mut state = shared.state.lock();
+        state.scale_factor = scale_factor;
+        state.sent_scale_factor = scale_factor;
+        if let Some(init) = state.init.as_mut().and_then(|init| init.downcast_mut::<Init>()) {
+            init.scale_factor = scale_factor;
         }
+        state.attach = Some(reply.into_resolver());
+        LogicalExtent::new(size, scale_factor)
     };
-    if let Err(error) = bound {
-        // The map was released meanwhile: revert the claim and tear down.
-        drop(held);
-        map.shared().clear_target_on_error(id);
-        let _ = shared.dispose(None);
-        return Err(error);
+    match options.driver {
+        Driver::CoreWorker => {
+            // Hold back the build and its wakes while the host publishes the
+            // claim. The host may need the session gate to abandon the target.
+            let claim_gate = Arc::new(Mutex::new(()));
+            let _claim = claim_gate.lock();
+            let claim_order = bind_core(map, &shared, Arc::clone(&claim_gate), commit)?;
+            on_claim(id.0, claim_order);
+        }
+        Driver::CallerThread => {
+            let Some(queue) = shared.caller_queue().cloned() else {
+                return Err(Error::invalid_state("caller session has no queue"));
+            };
+            let claim_order = map.claim_and_bind_caller_session(Arc::clone(&shared), queue, commit)?;
+            on_claim(id.0, claim_order);
+        }
     }
-    let attached = then(id.0, completion);
-    drop(held);
     if options.driver == Driver::CallerThread {
-        // Install the caller queue's waker only after `then` has published the
-        // attachment (such as the C layer's target wakes), so neither the
+        // Install the caller queue's waker only after `on_claim` has published
+        // the attachment (such as the C layer's target wakes), so neither the
         // runtime's initial bind reply nor the initial wake below can run the
         // host's driver-work wake before the host can service the target.
         let active = {
@@ -173,26 +178,31 @@ fn attach_unlocked<R>(
             shared.sink.wake();
         }
     }
-    Ok(attached)
+    Ok(())
 }
 
 /// Binds a core-worker session directly onto the runtime's [`CoreQueue`].
 /// On `wasm32`, when the session needs an async browser WebGPU device, or
 /// waits for the browser to restore its canvas's WebGL2 context, it
 /// registers a `Preparing` slot on `CoreQueue` and spawns the wait.
-fn bind_core(map: &Map, shared: &Arc<SessionShared>, size: mln_style::size::Size) -> Result<(), Error> {
+fn bind_core(
+    map: &Map,
+    shared: &Arc<SessionShared>,
+    claim_gate: Arc<Mutex<()>>,
+    commit: impl FnOnce() -> LogicalExtent,
+) -> Result<u64, Error> {
     #[cfg(target_family = "wasm")]
     if let Some(prepared) = crate::render::worker::prepare(shared) {
-        map.bind_core_session_preparing(Arc::clone(shared), size)?;
+        let claim_order = map.claim_and_bind_core_session_preparing(Arc::clone(shared), commit)?;
         let shared = Arc::clone(shared);
         let queue = map.core_queue();
         wasm_bindgen_futures::spawn_local(async move {
             prepared.await;
             queue.post(move |core| crate::render::worker::finish_preparing_core(core, &shared));
         });
-        return Ok(());
+        return Ok(claim_order);
     }
-    map.bind_core_session(Arc::clone(shared), size)
+    map.claim_and_bind_core_session(Arc::clone(shared), claim_gate, commit)
 }
 
 /// In the browser, asks for the device that a caller-driven session's build

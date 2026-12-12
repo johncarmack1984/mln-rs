@@ -147,7 +147,14 @@ impl<S> Queue<S> {
 
     /// Runs `task` on the queue's thread, after the tasks posted before it.
     pub fn post(&self, task: impl FnOnce(&mut S) + Send + 'static) {
-        self.inner.push(Entry::Task(Box::new(task)));
+        drop(self.try_post(task));
+    }
+
+    /// Like [`post`](Self::post), returning `Err(task)` without dropping it if
+    /// the queue is already closed so the caller can drop it outside any locks
+    /// it holds.
+    pub fn try_post(&self, task: impl FnOnce(&mut S) + Send + 'static) -> Result<(), Task<S>> {
+        self.inner.push(Entry::Task(Box::new(task)))
     }
 
     /// Runs `task` on the queue's thread in its first turn once `deadline`
@@ -369,7 +376,7 @@ impl<S> Queue<S> {
     /// of the turn that runs this stop task: once the tasks posted before it
     /// ran, and those that wait in the same turn after it.
     pub fn stop(&self) {
-        self.inner.push(Entry::Stop);
+        drop(self.inner.push(Entry::Stop));
     }
 
     /// Whether a stop task ran since the last [`run`](Self::run) began, for
@@ -409,16 +416,18 @@ impl<S> WeakQueue<S> {
 }
 
 impl<S> Inner<S> {
-    fn push(&self, entry: Entry<S>) {
+    fn push(&self, entry: Entry<S>) -> Result<(), Task<S>> {
         let mut state = self.state.lock();
         if state.closed {
-            drop(state);
-            drop(entry);
-            return;
+            return match entry {
+                Entry::Task(task) => Err(task),
+                Entry::Stop => Ok(()),
+            };
         }
         state.tasks.push_back(entry);
         drop(state);
         self.wake();
+        Ok(())
     }
 
     fn wake(&self) {

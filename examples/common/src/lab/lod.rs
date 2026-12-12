@@ -176,7 +176,7 @@ mod tests {
     #[test]
     fn the_controls_set_the_maps_tile_settings_and_the_tile_overlays() {
         let context = Context::with_registry(&ContextOptions::default(), crate::registry()).unwrap();
-        let options = MapOptions { size: Size::new(256, 256), pixel_ratio: 1.0, ..Default::default() };
+        let options = MapOptions { size: Size::new(256, 256), scale_factor: 1.0, ..Default::default() };
         let mut map = context.create_map(options).unwrap();
         let mut lab = Lab::new();
         let slider = |lab: &Lab, id: &str| match lab.snapshot().lod.into_iter().find(|control| control.id == id) {

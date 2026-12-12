@@ -19,7 +19,7 @@ use parking_lot::Mutex;
 
 use crate::abi::{self, Fields};
 use crate::callback::Wake;
-use crate::completion::{self, CompletionValue, Generations, PendingCompletion, Plain};
+use crate::completion::{PendingCompletion, Plain};
 use crate::error::Error;
 use crate::generated::abi::{KNOWN_FRAME_DEMAND_FLAGS, KNOWN_FRAME_PACING_OPTION_FIELDS, KNOWN_GPU_SYNC_KIND_FLAGS};
 use crate::generated::types::{
@@ -43,10 +43,12 @@ use crate::{acquired_frame, buffer, events, render_target, view_converter};
 /// The queued wakes of the render target attached to a [`MapObject`].
 #[derive(Clone)]
 pub(crate) struct TargetWakes {
-    /// Attachment identifier reported by `mln_runtime::Map::attach_target_then`
+    /// Attachment identifier reported by `mln_runtime::Map::attach_target_with`
     /// to key thread-local driver state independently of re-attachments on the
     /// same `mln_map`.
     pub(crate) id: u64,
+    /// Attachment IDs are allocated before competing targets claim the map.
+    claim_order: u64,
     /// The wakes that a drain, a demand and a service answer.
     frame_wake: QueuedWake,
     redraw_wake: QueuedWake,
@@ -167,17 +169,16 @@ fn runtime_wake(wake: &Arc<Wake>) -> ::mln_runtime::Wake {
     Arc::new(move || wake.notify())
 }
 
-/// Attaches a target to `map`, stores it on `map`, and calls `attached` with
-/// the attach's completion before the session's thread may deliver that, so
-/// that a callback attached there runs inside the session's driver call. The
-/// request's references to the wakes go before `attached` runs, which leaves
-/// the session's as the last ones.
+/// Attaches a target to `map`, stores its wakes on `map`, and completes
+/// `reply` with the attach outcome inside the session's driver call. The
+/// request's references to the wakes go before the bind task posts, which
+/// leaves the session's as the last ones.
 pub(crate) fn attach(
     map_handle: mln_map,
     map: &MapObject,
     target: RenderTarget,
     request: AttachRequest,
-    attached: impl FnOnce(::mln_runtime::Completion<()>),
+    reply: ::mln_runtime::Reply<()>,
 ) -> Result<(), Error> {
     let options = AttachOptions {
         driver: request.driver,
@@ -191,32 +192,44 @@ pub(crate) fn attach(
     let mut claims = Some(request.wakes().map(Wake::claim_shared));
     let queued_wakes = [&request.frame_wake, &request.redraw_wake, &request.driver_work_wake].map(QueuedWake::new);
     let mut request = Some(request);
-    let sent = map.map.attach_target_then(target, options, |id, completion| {
-        let [frame_wake, redraw_wake, queued_driver_work_wake] = queued_wakes;
-        let previous = map.wakes.lock().replace(TargetWakes {
-            id,
-            frame_wake,
-            redraw_wake,
-            driver_work_wake: queued_driver_work_wake,
-            driver_work_ended: Arc::new(AtomicBool::new(false)),
-        });
-        // Preserve service access to a previous caller-driven attachment that
-        // was abandoned on its servicing thread and not yet drained before
-        // reattaching.
-        if let Some(previous) = previous {
-            mark_retiring_if_servicing(map_handle, previous.id);
-        }
-        if let Some(claims) = claims.take() {
-            for claim in claims {
-                claim.commit();
+    let sent = map.map.attach_target_with(
+        target,
+        options,
+        |id, claim_order| {
+            let [frame_wake, redraw_wake, queued_driver_work_wake] = queued_wakes;
+            let retiring_id = {
+                let mut slot = map.wakes.lock();
+                if slot.as_ref().is_none_or(|current| current.claim_order < claim_order) {
+                    slot.replace(TargetWakes {
+                        id,
+                        claim_order,
+                        frame_wake,
+                        redraw_wake,
+                        driver_work_wake: queued_driver_work_wake,
+                        driver_work_ended: Arc::new(AtomicBool::new(false)),
+                    })
+                    .map(|previous| previous.id)
+                } else {
+                    Some(id)
+                }
+            };
+            // Preserve service access to a previous caller-driven attachment that
+            // was abandoned on its servicing thread and not yet drained before
+            // reattaching.
+            if let Some(id) = retiring_id {
+                mark_retiring_if_servicing(map_handle, id);
             }
-        }
-        request = None;
-        attached(completion);
-        Ok(())
-    });
+            if let Some(claims) = claims.take() {
+                for claim in claims {
+                    claim.commit();
+                }
+            }
+            request = None;
+        },
+        reply,
+    );
     match sent {
-        Ok(result) => result,
+        Ok(()) => Ok(()),
         Err(error) => {
             drop(claims);
             Err(error.into())
@@ -304,7 +317,7 @@ pub(crate) unsafe extern "C" fn mln_map_get_render_snapshot(
                 extent: mln_logical_extent {
                     width: snapshot.extent.size.width,
                     height: snapshot.extent.size.height,
-                    scale_factor: map::exact_scale_factor(map_obj.scale_factor, snapshot.extent.scale_factor),
+                    scale_factor: snapshot.extent.scale_factor,
                 },
                 generation: snapshot.generation,
                 frame_generation: snapshot.frame_generation,
@@ -314,11 +327,11 @@ pub(crate) unsafe extern "C" fn mln_map_get_render_snapshot(
             }
         } else {
             let extent = map_obj.map.snapshot().map_or(
-                mln_logical_extent { width: 0, height: 0, scale_factor: map_obj.scale_factor },
+                mln_logical_extent { width: 0, height: 0, scale_factor: map_obj.map.scale_factor() },
                 |snap| mln_logical_extent {
                     width: snap.view.extent.size.width,
                     height: snap.view.extent.size.height,
-                    scale_factor: map::exact_scale_factor(map_obj.scale_factor, map_obj.map.scale_factor()),
+                    scale_factor: snap.view.extent.scale_factor,
                 },
             );
             mln_render_snapshot {
@@ -466,13 +479,9 @@ fn demand_token(origin: DemandOrigin) -> u64 {
     }
 }
 
-pub(crate) fn frame_result(result: &FrameResult, initial_scale_factor: f64) -> mln_render_frame_result {
+pub(crate) fn frame_result(result: &FrameResult) -> mln_render_frame_result {
     let view = match &result.view {
-        Some(view) => {
-            let mut view = view_converter::from_map_view(view);
-            view.extent.scale_factor = map::exact_scale_factor(initial_scale_factor, view.extent.scale_factor);
-            view
-        }
+        Some(view) => view_converter::from_map_view(view),
         // SAFETY: zeros are a valid `mln_map_view`, of no size, as a result
         // that rendered nothing has.
         None => unsafe { core::mem::zeroed::<mln_map_view>() },
@@ -548,7 +557,7 @@ pub(crate) unsafe extern "C" fn mln_map_drain_frame_results(
         if results.is_empty() {
             return Ok(());
         }
-        let results: Box<[_]> = results.iter().map(|result| frame_result(result, map_obj.scale_factor)).collect();
+        let results: Box<[_]> = results.iter().map(frame_result).collect();
         let batch = Arc::new(FrameBatch(results));
         view.results = batch.0.as_ptr();
         view.result_count = batch.0.len();
@@ -565,51 +574,6 @@ pub(crate) fn dispose_batch(batch: mln_render_frame_batch) -> Result<(), Error> 
 
 // MARK: - Work
 
-/// Sends a render operation on `map`'s attached target, whose completion
-/// `value` gives the result of, with the generations of the map's latest
-/// snapshot. The session's driver delivers the completion inside its driver
-/// call, even when the operation runs before this returns.
-///
-/// # Safety
-///
-/// `completion` is null or valid for the header's use of it.
-pub(crate) unsafe fn operation<T: Send + 'static, V: CompletionValue>(
-    map: mln_map,
-    completion: *const mln_completion,
-    send: impl FnOnce(&Map) -> Result<::mln_runtime::Completion<T>, mln_style::error::Error>,
-    value: impl FnOnce(T) -> V + Send + 'static,
-) -> Result<(), Error> {
-    let map_obj = map::resolve(map)?;
-    // SAFETY: the caller's contract.
-    let pending = unsafe { PendingCompletion::new(completion) }?;
-    let runtime_map = map_obj.map.clone();
-    send_then(&map_obj.map, send, Some(pending), move |result| {
-        let generations = runtime_map.snapshot().map_or(Generations::default(), |snapshot| Generations {
-            snapshot: snapshot.generation,
-            render_update: snapshot.update_generation,
-        });
-        (result.map(value).map_err(Error::from), generations)
-    })
-}
-
-/// Sends a target command to `map` with `send`, and completes `pending` with
-/// its result, which `finish` turns into the completion's result and
-/// generations.
-pub(crate) fn send_then<T: Send + 'static, V: CompletionValue>(
-    map: &Map,
-    send: impl FnOnce(&Map) -> Result<::mln_runtime::Completion<T>, mln_style::error::Error>,
-    pending: Option<PendingCompletion>,
-    finish: impl FnOnce(Result<T, mln_style::error::Error>) -> (Result<V, Error>, Generations) + Send + 'static,
-) -> Result<(), Error> {
-    // The callback runs once when the send succeeds, and is dropped unrun,
-    // with the completion unaccepted, when it fails.
-    map.send_target_then(send, move |result| {
-        let (result, generations) = finish(result);
-        completion::complete_or_log(pending.map(PendingCompletion::accept), result, generations);
-    })?;
-    Ok(())
-}
-
 /// `mln_map_release_target()`.
 ///
 /// # Safety
@@ -624,7 +588,9 @@ pub(crate) unsafe extern "C" fn mln_map_release_target(
     export!(out_diagnostic, {
         // SAFETY: the caller's contract.
         unsafe {
-            operation(map, completion, Map::release_target, |sync| sync.map(|sync| Plain(acquired_frame::c_sync(sync))))
+            map::query(map, completion, Map::release_target, |sync| {
+                sync.map(|sync| Plain(acquired_frame::c_sync(sync)))
+            })
         }
     })
 }
@@ -642,7 +608,7 @@ pub(crate) unsafe extern "C" fn mln_map_render_barrier(
 ) -> mln_status {
     export!(out_diagnostic, {
         // SAFETY: the caller's contract.
-        unsafe { operation(map, completion, Map::render_barrier, |()| ()) }
+        unsafe { map::query(map, completion, Map::render_barrier, |()| ()) }
     })
 }
 
@@ -659,7 +625,7 @@ pub(crate) unsafe extern "C" fn mln_map_reduce_memory_use(
 ) -> mln_status {
     export!(out_diagnostic, {
         // SAFETY: the caller's contract.
-        unsafe { operation(map, completion, Map::reduce_memory_use, |()| ()) }
+        unsafe { map::query(map, completion, Map::reduce_memory_use, |()| ()) }
     })
 }
 
@@ -676,7 +642,7 @@ pub(crate) unsafe extern "C" fn mln_map_clear_data(
 ) -> mln_status {
     export!(out_diagnostic, {
         // SAFETY: the caller's contract.
-        unsafe { operation(map, completion, Map::clear_data, |()| ()) }
+        unsafe { map::query(map, completion, Map::clear_data, |()| ()) }
     })
 }
 
@@ -901,9 +867,8 @@ pub(crate) unsafe extern "C" fn mln_map_detach_target(
         let map_obj = map::resolve(map)?;
         // SAFETY: the caller's contract.
         let pending = unsafe { PendingCompletion::new(completion) }?;
-        send_then(&map_obj.map, Map::detach_target, Some(pending), |result| {
-            (result.map_err(Error::from), Generations::default())
-        })
+        map_obj.map.detach_target(crate::runtime::command_reply(Some(pending)))?;
+        Ok(())
     })
 }
 
