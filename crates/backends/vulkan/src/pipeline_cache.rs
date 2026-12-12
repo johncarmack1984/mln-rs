@@ -33,27 +33,44 @@ const CLEAN: u8 = 0;
 const SCHEDULED: u8 = 1;
 const DIRTY: u8 = 2;
 
+/// Whether a device's `VkPipelineCache` persists across devices or lives only
+/// as long as the `VkDevice` does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Persistence {
+    /// Seed from the process and disk caches, and save back on change and drop.
+    Shared,
+    /// Start empty and keep pipelines only for the lifetime of this `VkDevice`.
+    ///
+    /// Used for `MoltenVK`, which serializes compressed Metal shader source and
+    /// synchronously compiles every cached shader inside `vkCreatePipelineCache`,
+    /// causing multi-second cold-start stalls while Apple's OS Metal cache
+    /// already caches compiled shaders.
+    DeviceOnly,
+}
+
 /// A `VkPipelineCache` owned by a Vulkan `Device`, shared across every
 /// `VulkanGpu` on it, saved off the render thread once pipelines settle and
 /// flushed synchronously when the device drops.
 pub(crate) struct DevicePipelineCache {
     save_id: u64,
+    persistence: Persistence,
     cache: Mutex<Option<vk::PipelineCache>>,
     state: Arc<AtomicU8>,
 }
 
 impl DevicePipelineCache {
-    pub(crate) fn new() -> DevicePipelineCache {
+    pub(crate) fn new(persistence: Persistence) -> DevicePipelineCache {
         static NEXT_ID: AtomicU64 = AtomicU64::new(0);
         DevicePipelineCache {
             save_id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            persistence,
             cache: Mutex::new(None),
             state: Arc::new(AtomicU8::new(CLEAN)),
         }
     }
 
     /// The device's shared pipeline cache, created on first use from the
-    /// process's or disk cache's seed.
+    /// process's or disk cache's seed when [`Persistence::Shared`].
     pub(crate) fn get_or_create(
         &self,
         device: &ash::Device,
@@ -63,7 +80,10 @@ impl DevicePipelineCache {
         if let Some(cache) = *slot {
             return Ok(cache);
         }
-        let seed = seed(properties);
+        let seed = match self.persistence {
+            Persistence::Shared => seed(properties),
+            Persistence::DeviceOnly => Vec::new(),
+        };
         // SAFETY: the driver checks the seed's header and ignores data of
         // another GPU or driver.
         let cache =
@@ -75,6 +95,9 @@ impl DevicePipelineCache {
     /// Marks the cache as holding pipelines created since the last save was
     /// scheduled.
     pub(crate) fn mark_dirty(&self) {
+        if self.persistence == Persistence::DeviceOnly {
+            return;
+        }
         self.state.store(DIRTY, Ordering::Release);
     }
 
@@ -87,6 +110,9 @@ impl DevicePipelineCache {
     /// [`teardown`](Self::teardown) must run on the same `device` before
     /// `device` is destroyed or released to a host.
     pub(crate) unsafe fn schedule_save(&self, device: &ash::Device, properties: &vk::PhysicalDeviceProperties) {
+        if self.persistence == Persistence::DeviceOnly {
+            return;
+        }
         if self.state.compare_exchange(DIRTY, SCHEDULED, Ordering::AcqRel, Ordering::Relaxed).is_err() {
             return;
         }
@@ -131,11 +157,12 @@ impl DevicePipelineCache {
     /// No other thread is creating pipelines through this cache, and `device`
     /// is the device that created it.
     pub(crate) unsafe fn teardown(&self, device: &ash::Device, properties: &vk::PhysicalDeviceProperties) {
-        let pending = SAVER.as_ref().is_some_and(|saver| saver.cancel(self.save_id));
+        let pending =
+            self.persistence == Persistence::Shared && SAVER.as_ref().is_some_and(|saver| saver.cancel(self.save_id));
         let Some(cache) = self.cache.lock().take() else {
             return;
         };
-        let dirty = self.state.swap(CLEAN, Ordering::AcqRel) != CLEAN;
+        let dirty = self.persistence == Persistence::Shared && self.state.swap(CLEAN, Ordering::AcqRel) != CLEAN;
         // SAFETY: `cancel` waited for any background save to return and the
         // caller guarantees no renderers remain on this device.
         unsafe {
@@ -215,10 +242,10 @@ fn save_to(properties: &vk::PhysicalDeviceProperties, data: Vec<u8>, disk: Optio
     let key = key(properties);
     let mut caches = PIPELINE_CACHES.lock();
     let saved = caches.get_or_insert_default().entry(key).or_insert(Saved { data: Vec::new(), persisted: None });
-    // The data grows with each pipeline added. Some drivers, such as
-    // MoltenVK, write the same pipelines in another order each time, so data
-    // of the length on disk is taken to hold the same pipelines. Written
-    // holding the lock, so that the file ends with the data saved last.
+    // The data grows with each pipeline added. Some drivers write the same
+    // pipelines in another order each time, so data of the length on disk is
+    // taken to hold the same pipelines. Written holding the lock, so that the
+    // file ends with the data saved last.
     if let Some(disk) = disk {
         let target = (disk.path().to_owned(), data.len());
         if saved.persisted.as_ref() != Some(&target) && disk.store(&entry_name(&key), &key, &data) {

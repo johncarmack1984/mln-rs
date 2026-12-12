@@ -23,7 +23,7 @@ use mln_gfx::{
 use parking_lot::Mutex;
 
 use crate::log_target;
-use crate::pipeline_cache::DevicePipelineCache;
+use crate::pipeline_cache::{DevicePipelineCache, Persistence};
 
 const VALIDATION_LAYER: &CStr = c"VK_LAYER_KHRONOS_validation";
 
@@ -668,6 +668,47 @@ fn graphics_queue_family(instance: &ash::Instance, candidate: vk::PhysicalDevice
     }
 }
 
+/// The GPU's Vulkan driver ID, when `vkGetPhysicalDeviceProperties2` and
+/// `VkPhysicalDeviceDriverProperties` are available.
+///
+/// Pass `Some(api_version)` when the instance's requested API version is known,
+/// or `None` for a host's Vulkan 1.1+ instance whose requested version is
+/// unknown (so only the advertised `VK_KHR_driver_properties` extension is
+/// used).
+pub(crate) fn driver_id(
+    instance: &ash::Instance,
+    physical_device: vk::PhysicalDevice,
+    properties: &vk::PhysicalDeviceProperties,
+    instance_api_version: Option<u32>,
+) -> Option<vk::DriverId> {
+    if properties.api_version < vk::API_VERSION_1_1
+        || instance_api_version.is_some_and(|version| version < vk::API_VERSION_1_1)
+    {
+        return None;
+    }
+    let core_1_2 = instance_api_version.is_some_and(|version| version >= vk::API_VERSION_1_2)
+        && properties.api_version >= vk::API_VERSION_1_2;
+    // SAFETY: `physical_device` belongs to `instance`.
+    let supported = core_1_2
+        || unsafe { instance.enumerate_device_extension_properties(physical_device) }
+            .is_ok_and(|extensions| extension_names(&extensions).contains(&ash::khr::driver_properties::NAME));
+    if !supported {
+        return None;
+    }
+    let mut driver = vk::PhysicalDeviceDriverProperties::default();
+    let mut properties2 = vk::PhysicalDeviceProperties2::default().push_next(&mut driver);
+    // SAFETY: `physical_device` belongs to `instance`,
+    // `vkGetPhysicalDeviceProperties2` is available, and the instance and
+    // physical device support Vulkan 1.2 or `VK_KHR_driver_properties`.
+    unsafe { instance.get_physical_device_properties2(physical_device, &mut properties2) };
+    (driver.driver_id != vk::DriverId::from_raw(0)).then_some(driver.driver_id)
+}
+
+/// Whether the device's pipeline cache persists across devices.
+fn pipeline_cache_persistence(driver: Option<vk::DriverId>) -> Persistence {
+    if driver == Some(vk::DriverId::MOLTENVK) { Persistence::DeviceOnly } else { Persistence::Shared }
+}
+
 /// Whether `physical_device` exports (`export`) or imports semaphores as
 /// sync files.
 fn sync_fd_support(instance: &ash::Instance, physical_device: vk::PhysicalDevice) -> (bool, bool) {
@@ -767,6 +808,7 @@ impl Device {
         let (queue, properties) = unsafe {
             (device.get_device_queue(queue_family_index, 0), instance.get_physical_device_properties(physical_device))
         };
+        let driver = driver_id(&instance, physical_device, &properties, Some(library.api_version));
         let name = properties.device_name_as_c_str().map(CStr::to_string_lossy).unwrap_or_default();
         tracing::info!(target: log_target::RENDER, device = %name, "graphics device uses a Vulkan physical device");
         let get_instance_proc_addr = entry.static_fn().get_instance_proc_addr;
@@ -801,7 +843,7 @@ impl Device {
             get_device_proc_addr,
             instance_extensions: Some(extensions),
             device_extensions: device_extensions.iter().map(|name| (*name).to_owned()).collect(),
-            pipeline_cache: DevicePipelineCache::new(),
+            pipeline_cache: DevicePipelineCache::new(pipeline_cache_persistence(driver)),
             owned: true,
         });
         Ok(Device { shared, host_lock: None })
@@ -1184,6 +1226,9 @@ impl Device {
             sampler_anisotropy: supported.sampler_anisotropy,
             ..Default::default()
         };
+        let driver = instance_has(c"vkGetPhysicalDeviceProperties2")
+            .then(|| driver_id(&instance, physical_device, &properties, None))
+            .flatten();
         let shared = Arc::new(Shared {
             entry,
             instance,
@@ -1214,7 +1259,7 @@ impl Device {
             get_device_proc_addr,
             instance_extensions: None,
             device_extensions: enabled_extensions,
-            pipeline_cache: DevicePipelineCache::new(),
+            pipeline_cache: DevicePipelineCache::new(pipeline_cache_persistence(driver)),
             owned: false,
         });
         Ok(Device { shared, host_lock: queue_lock.map(LockHold::new) })
