@@ -116,10 +116,6 @@ uniform_block! {
     /// The hillshade shader's per-tile uniform block, which
     /// [`HillshadeTilePropsUBO::new`] makes.
     pub struct HillshadeTilePropsUBO {
-        /// The latitudes of the tile's north and south edges on Mercator
-        /// ([`lat_range`](crate::geo::lat_range)), by whose cosine the shader
-        /// divides slopes.
-        pub latrange: [f32; 2],
         pub exaggeration: f32,
         pub method: i32,
         pub num_lights: i32,
@@ -129,11 +125,14 @@ uniform_block! {
         pub curve_rate: f32,
         pub curve_scale: f32,
         pub pad0: f32,
+        /// Vertical midpoint curvature of `log2(stretch)` along east and north
+        /// (`center - corner_avg`), weighted by `4 * row_t * (1 - row_t)`.
+        pub scale_curve: [f32; 2],
         /// The ground's frame at the tile's top left, top right, bottom left
-        /// and bottom right corners, `[north x, north y, east, north]`: the
-        /// direction north points to and the lengths of a step east and
-        /// north, which turn and scale the slopes into the ground's, facing
-        /// east and south, blended across the tile: one of the
+        /// and bottom right corners, `[north x, north y, log2_east_stretch,
+        /// log2_north_stretch]`: the direction north points to and the log2
+        /// stretch from prepared world-extent meters to ground meters along
+        /// east and north, blended across the tile: one of the
         /// [`HillshadeGroundFrames`](crate::geo::HillshadeGroundFrames), the
         /// map's for a light anchored to the map, and the viewport's for one
         /// anchored to the viewport, whose azimuths already turn with the
@@ -143,27 +142,26 @@ uniform_block! {
 }
 
 impl HillshadeTilePropsUBO {
-    /// The block of a tile between the latitudes `latrange`, whose ground
-    /// has `ground_frames` at its corners, of a hillshade of `exaggeration`,
-    /// shaded by `method` with `num_lights` lights.
+    /// The block of a tile whose ground has `frame` at its corners and center,
+    /// of a hillshade of `exaggeration`, shaded by `method` with `num_lights`
+    /// lights.
     #[must_use]
     pub fn new(
-        latrange: [f32; 2],
-        ground_frames: [[f32; 4]; 4],
+        frame: crate::geo::HillshadeGroundFrame,
         exaggeration: f32,
         method: i32,
         num_lights: i32,
     ) -> HillshadeTilePropsUBO {
         let (curve_rate, curve_scale) = standard_slope_curve(exaggeration);
         HillshadeTilePropsUBO {
-            latrange,
             exaggeration,
             method,
             num_lights,
             curve_rate,
             curve_scale,
             pad0: 0.0,
-            ground_frames,
+            scale_curve: frame.scale_curve,
+            ground_frames: frame.corners,
         }
     }
 }
@@ -221,7 +219,7 @@ mod tests {
     #[test]
     fn standard_slope_curve_follows_the_exponential_scaling_through_a_base_of_one() {
         for exaggeration in [0.0, 0.25, 0.49, 0.4998, 0.499_999, 0.5, 0.500_001, 0.5003, 0.51, 0.75, 1.0_f32] {
-            let ubo = HillshadeTilePropsUBO::new([0.0; 2], crate::geo::HILLSHADE_SQUARE_AXES, exaggeration, 0, 1);
+            let ubo = HillshadeTilePropsUBO::new(crate::geo::HILLSHADE_SQUARE_AXES, exaggeration, 0, 1);
             for step in 0..=32 {
                 let slope = FRAC_PI_2 * f64::from(step) / 32.0;
                 let s = slope as f32;

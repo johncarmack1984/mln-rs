@@ -6,12 +6,16 @@ use std::iter::Peekable;
 
 use geo_types::{Coord, Geometry, Polygon};
 use mln_style::collections::VecMap;
+#[cfg(test)]
 use mln_style::crs::MERCATOR;
+#[cfg(test)]
 use mln_style::error::Error;
+#[cfg(test)]
 use mln_style::geo::LatLng;
 use mln_style::geometry::{FeatureType, Point, to_feature_type};
 use mln_style::math::clamp_f64;
 
+#[cfg(test)]
 use crate::camera::TileCoordinate;
 use crate::tile::UnwrappedTileID;
 
@@ -532,6 +536,7 @@ impl ScanCover {
     }
 
     /// The cover at zoom `z` of `geom` in tile coordinates.
+    #[cfg(test)]
     pub(crate) fn new(z: i32, geom: &Geometry<f64>) -> ScanCover {
         let Ok(this) = Self::build(z, geom, Ok::<_, Infallible>);
         this
@@ -565,6 +570,7 @@ impl ScanCover {
 
     /// The cover at zoom `z` of `geom` in longitudes and latitudes, or an
     /// error for a point that isn't a valid `LatLng`.
+    #[cfg(test)]
     pub(crate) fn new_projected(z: i32, geom: &Geometry<f64>) -> Result<ScanCover, Error> {
         Self::build(z, geom, |p: Point<f64>| {
             Ok(TileCoordinate::from_lat_lng(f64::from(z), &LatLng::new(p.y, p.x)?, &MERCATOR).p)

@@ -12,13 +12,21 @@ use crate::camera::TileCoordinate;
 
 /// Maps a finite interval `[min, max]` clipped to `[valid_min, valid_max]`
 /// onto inclusive tile indices at a level with `max_tile` tiles per axis.
-/// Returns `None` when the interval lies outside the valid band (or only
-/// touches its boundary from outside for a non-degenerate interval).
-fn axis_tile_range(min: f64, max: f64, valid_min: f64, valid_max: f64, max_tile: f64) -> Option<(u32, u32)> {
+/// Returns `None` when the interval lies outside the valid band (or, for
+/// half-open area cover, only touches its boundary from outside for a
+/// non-degenerate interval).
+fn axis_tile_range(
+    min: f64,
+    max: f64,
+    valid_min: f64,
+    valid_max: f64,
+    max_tile: f64,
+    inclusive: bool,
+) -> Option<(u32, u32)> {
     if !min.is_finite() || !max.is_finite() || min > max || max < valid_min || min > valid_max {
         return None;
     }
-    if min < max && (max <= valid_min || min >= valid_max) {
+    if !inclusive && min < max && (max <= valid_min || min >= valid_max) {
         return None;
     }
     let valid_first = clamp_f64((valid_min * max_tile).floor(), 0.0, max_tile - 1.0);
@@ -26,9 +34,11 @@ fn axis_tile_range(min: f64, max: f64, valid_min: f64, valid_max: f64, max_tile:
     let c_min = min.max(valid_min);
     let c_max = max.min(valid_max);
     let first = clamp_f64((c_min * max_tile).floor(), valid_first, valid_last);
-    // The last tile before the edge, and never one before the first, which
-    // `contains` would take for a range across the antimeridian.
-    let last = clamp_f64((c_max * max_tile).ceil() - 1.0, first, valid_last);
+    // Half-open area cover stops at the last tile before `c_max` (never before
+    // `first`, which `contains` would take for a range across the antimeridian);
+    // inclusive cover also includes the tile starting on `c_max`.
+    let last_raw = if inclusive { (c_max * max_tile).floor() } else { (c_max * max_tile).ceil() - 1.0 };
+    let last = clamp_f64(last_raw, first, valid_last);
     Some((first as u32, last as u32))
 }
 
@@ -119,7 +129,7 @@ impl TileRange {
     /// square covers none.
     #[must_use]
     pub fn from_world_box(world_box: &WorldBox, min_zoom: u8, max_zoom: u8) -> TileRange {
-        Self::from_world_box_in(world_box, WorldBox::FULL, false, min_zoom, max_zoom)
+        Self::from_world_box_in(world_box, WorldBox::FULL, false, false, min_zoom, max_zoom)
     }
 
     /// Like [`from_world_box`](Self::from_world_box), clipped to
@@ -128,13 +138,27 @@ impl TileRange {
     /// when the box crosses the seam at `x = 0` / `x = 1`).
     #[must_use]
     pub fn from_world_box_for(world: &WorldMapping, world_box: &WorldBox, min_zoom: u8, max_zoom: u8) -> TileRange {
-        Self::from_world_box_in(world_box, world.valid_world_box(), world.wraps(), min_zoom, max_zoom)
+        Self::from_world_box_in(world_box, world.valid_world_box(), world.wraps(), false, min_zoom, max_zoom)
+    }
+
+    /// Like [`from_world_box_for`](Self::from_world_box_for), but also includes
+    /// tiles whose west or north edge touches the box's east or south boundary
+    /// (for closed-region operations such as tile invalidation).
+    #[must_use]
+    pub fn from_world_box_inclusive_for(
+        world: &WorldMapping,
+        world_box: &WorldBox,
+        min_zoom: u8,
+        max_zoom: u8,
+    ) -> TileRange {
+        Self::from_world_box_in(world_box, world.valid_world_box(), world.wraps(), true, min_zoom, max_zoom)
     }
 
     fn from_world_box_in(
         world_box: &WorldBox,
         valid_box: WorldBox,
         wraps: bool,
+        inclusive: bool,
         mut min_zoom: u8,
         mut max_zoom: u8,
     ) -> TileRange {
@@ -147,7 +171,8 @@ impl TileRange {
             return empty;
         }
         let max_tile = 2.0f64.powf(f64::from(max_zoom));
-        let Some((min_y, max_y)) = axis_tile_range(min.y, max.y, valid_box.min.y, valid_box.max.y, max_tile) else {
+        let Some((min_y, max_y)) = axis_tile_range(min.y, max.y, valid_box.min.y, valid_box.max.y, max_tile, inclusive)
+        else {
             return empty;
         };
         let (min_x, max_x) = if wraps {
@@ -158,7 +183,12 @@ impl TileRange {
                 let w_min = min.x.rem_euclid(1.0);
                 let w_max = w_min + width;
                 let first_col = clamp_f64((w_min * max_tile).floor(), 0.0, max_tile - 1.0);
-                let last_col = ((w_max * max_tile).ceil() - 1.0).max(first_col);
+                let last_col = if inclusive {
+                    let raw = (w_max * max_tile).floor();
+                    (if w_max <= 1.0 { raw.min(max_tile - 1.0) } else { raw }).max(first_col)
+                } else {
+                    ((w_max * max_tile).ceil() - 1.0).max(first_col)
+                };
                 if last_col - first_col + 1.0 >= max_tile {
                     (0, (max_tile - 1.0) as u32)
                 } else {
@@ -167,7 +197,8 @@ impl TileRange {
                 }
             }
         } else {
-            let Some(x_range) = axis_tile_range(min.x, max.x, valid_box.min.x, valid_box.max.x, max_tile) else {
+            let Some(x_range) = axis_tile_range(min.x, max.x, valid_box.min.x, valid_box.max.x, max_tile, inclusive)
+            else {
                 return empty;
             };
             x_range

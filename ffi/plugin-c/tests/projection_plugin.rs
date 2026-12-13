@@ -114,7 +114,7 @@ fn projection_plugins_round_trip_panic_safely_and_drop_cleanly_over_c_plugin_abi
         // EPSG:4326 wraps horizontally with top-half valid_bounds.
         let wgs84 = style_reg.projection(EPSG_4326_NAME).expect("EPSG:4326").world();
         assert!(wgs84.wraps());
-        assert!(!wgs84.is_mercator());
+        assert_eq!(wgs84.name(), EPSG_4326_NAME);
         assert_relative_eq!(wgs84.valid_world_box().max.y, 0.5, epsilon = 1e-12);
 
         // Planar uses DistanceMetric::Planar and meters_per_unit.

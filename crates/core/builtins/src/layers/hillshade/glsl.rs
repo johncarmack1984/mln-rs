@@ -50,35 +50,33 @@ void main() {
         return;
     }
 
-    // Scale the derivative based on the mercator distortion at this latitude
-    vec2 latrange = MLN_ELEM(tilePropsVector).latrange;
 #ifdef MLN_GL
-    float lat_t = 1.0 - v_pos.y;
+    float row_t = clamp(v_pos.y, 0.0, 1.0);
 #else
-    float lat_t = v_pos.y;
+    float row_t = clamp(1.0 - v_pos.y, 0.0, 1.0);
 #endif
-    float scaleFactor = cos(radians((latrange.x - latrange.y) * lat_t + latrange.y));
     // The ground's frame, blended across the tile from its corners, turns
     // and scales the slopes into the ground's, facing east and south.
-    // Blended as a + (b - a) t, which keeps a frame that is the same at every
-    // corner, as on Mercator, exactly. North turns around a pole, so only its
-    // direction is blended; the lengths blend apart.
+    // Blended as a + (b - a) t, which keeps a constant frame exact. North
+    // turns around a pole, so only its direction is blended; the log2
+    // stretches blend apart with the vertical midpoint curvature.
     vec4 frame0 = MLN_ELEM(tilePropsVector).ground_frames[0];
     vec4 frame1 = MLN_ELEM(tilePropsVector).ground_frames[1];
     vec4 frame2 = MLN_ELEM(tilePropsVector).ground_frames[2];
     vec4 frame3 = MLN_ELEM(tilePropsVector).ground_frames[3];
     vec4 top = frame0 + (frame1 - frame0) * v_pos.x;
     vec4 bottom = frame2 + (frame3 - frame2) * v_pos.x;
-    vec4 frame = top + (bottom - top) * (1.0 - lat_t);
+    vec4 frame = top + (bottom - top) * row_t;
     vec2 north = length(frame.xy) > 1e-6 ? normalize(frame.xy) : vec2(0.0, -1.0);
     vec2 east = vec2(-north.y, north.x);
+    vec2 stretch = exp2(frame.zw + MLN_ELEM(tilePropsVector).scale_curve * (4.0 * row_t * (1.0 - row_t)));
     // South as -north, not the slope north negated: flat ground's slope
     // stays +0, whose aspect is the same on every GPU.
 
     // The derivative is scaled back from [0, 1] texture range to world-space slope
     // Texture range [0, 1] corresponds to slope range [-4, 4]
-    vec2 grid_slope = ((pixel.rg - 128.0 / 255.0) * 8.0) / scaleFactor;
-    vec2 deriv = vec2(dot(grid_slope, east) * frame.z, dot(grid_slope, -north) * frame.w);
+    vec2 grid_slope = (pixel.rg - 128.0 / 255.0) * 8.0;
+    vec2 deriv = vec2(dot(grid_slope, east) * stretch.x, dot(grid_slope, -north) * stretch.y);
     // A cap to a pole has no DEM of its own, so it shades as flat ground.
     if (v_cap > 0.0) {
         deriv = vec2(0.0);

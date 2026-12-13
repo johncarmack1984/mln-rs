@@ -28,7 +28,7 @@ use crate::draw::range::DrawRange;
 use crate::draw::store::IndexBuffer;
 use crate::draw::vertex_attribute::{SharedAttribute, Uniforms, VertexAttributeArray};
 use crate::draw::vertices::VertexBuffer;
-use crate::geo::{hillshade_ground_frames, lat_range};
+use crate::geo::{HillshadeGroundFrame, hillshade_ground_frames};
 use crate::layer::layer_drawing::TileMap;
 use crate::log_target;
 use crate::render::paint_parameters::PaintParameters;
@@ -85,11 +85,9 @@ pub(crate) struct TerrainDraws {
     meshes: Vec<SharedMesh>,
     /// How the draws and the grids were made.
     built_for: Option<BuiltFor>,
-    /// Each tile's ground frames for a viewport-anchored hillshade light
-    /// ([`HillshadeGroundFrames::viewport`](crate::geo::HillshadeGroundFrames::viewport)),
-    /// in `frames_world`, from the first frame that shades the tile with one:
-    /// a registered projection asks the projection for them.
-    ground_frames: TileMap<[[f32; 4]; 4]>,
+    /// Each tile's viewport-anchored ground frames, in `frames_world`, cached
+    /// from the first frame that shades the tile with one.
+    ground_frames: TileMap<HillshadeGroundFrame>,
     /// The world `ground_frames` are of.
     frames_world: WorldMapping,
     /// Whether the backend failed to make the surface's shader the last
@@ -176,7 +174,6 @@ impl TerrainDraws {
                 zero_to_one_clip_z(&mut projection.fallback_matrix);
             }
             let projection = projection.ubo();
-            let latrange = lat_range(&tile.id.to_unwrapped(), view.world());
             // Only a stack with a light reads them.
             let mut ground_frames = self.ground_frames.entry(&tile.id).map(|entry| entry.value);
             // The ground's depth is the surface's without the skirts, which
@@ -237,11 +234,15 @@ impl TerrainDraws {
                 let light = set.stack().and_then(|stack| lights.light(stack)).map(|light| {
                     // The surface shades only lights anchored to the viewport.
                     let frames = || hillshade_ground_frames(&tile.id.canonical, view.world()).viewport;
-                    let ground_frames = match &mut ground_frames {
+                    let ground_frame = match &mut ground_frames {
                         Some(kept) => *kept.get_or_insert_with(frames),
                         None => frames(),
                     };
-                    HillshadeTilePropsUBO { latrange, ground_frames, ..light.tile }
+                    HillshadeTilePropsUBO {
+                        ground_frames: ground_frame.corners,
+                        scale_curve: ground_frame.scale_curve,
+                        ..light.tile
+                    }
                 });
                 if matches!(set, Set::Ground) {
                     draws.frame.push_at(draw, tile.id, &projection, frame_draw, drawable);

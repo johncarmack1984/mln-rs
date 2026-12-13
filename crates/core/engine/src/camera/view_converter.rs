@@ -121,7 +121,7 @@ impl ViewConverter {
         if !view.is_geographic() {
             return NorthDirection::Unavailable;
         }
-        if !view.is_globe() && !view.world().is_mercator() {
+        if !view.is_globe() {
             if view.size().is_empty() {
                 return NorthDirection::Unavailable;
             }

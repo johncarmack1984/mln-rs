@@ -7,7 +7,6 @@ use std::sync::Arc;
 use mln_style::bitmap::PremultipliedImage;
 use mln_style::crs::{WorldBox, WorldMapping};
 use mln_style::feature::GeometryCoordinates;
-use mln_style::geo::LatLngBounds;
 use mln_style::geometry::Point;
 use mln_style::range::Range;
 use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
@@ -28,7 +27,7 @@ use crate::source::{ImageOf, SourceImage};
 use crate::tile::UnwrappedTileID;
 use crate::tile::tile_range::TileRange;
 use crate::tile_store::store::TileStore;
-use crate::tile_store::tile_cover::{TileCoverParameters, tile_cover, tile_cover_bounds};
+use crate::tile_store::tile_cover::{TileCoverParameters, tile_cover};
 use crate::tile_store::tile_parameters::TileParameters;
 
 // The mapping from the unit square onto the image's corners: the perspective
@@ -198,7 +197,19 @@ fn world_square_cover(
         return Vec::new();
     }
     let (first_x, last_x) = (first_x as i64, last_x as i64);
-    rows.flat_map(|y| (first_x..=last_x).map(move |x| UnwrappedTileID::new(zoom, x, i64::from(y)))).collect()
+    let mut ids: Vec<UnwrappedTileID> =
+        rows.flat_map(|y| (first_x..=last_x).map(move |x| UnwrappedTileID::new(zoom, x, i64::from(y)))).collect();
+    let cx = f64::midpoint(min.x, max.x) * scale;
+    let cy = f64::midpoint(min.y, max.y) * scale;
+    ids.sort_by(|a, b| {
+        let dist = |t: &UnwrappedTileID| {
+            let dx = f64::from(t.wrap) * scale + f64::from(t.canonical.x) + 0.5 - cx;
+            let dy = f64::from(t.canonical.y) + 0.5 - cy;
+            dx * dx + dy * dy
+        };
+        dist(a).total_cmp(&dist(b))
+    });
+    ids
 }
 
 // The unit square as a grid of `cells` x `cells`, textured edge to edge,
@@ -473,16 +484,11 @@ impl RenderSource for RenderImageSource {
             return;
         }
 
-        let tile_cover_ids = if world.is_mercator() {
-            let mut image_bounds = LatLngBounds::hull(coords[0], coords[1]);
-            image_bounds.extend(&coords[2]);
-            image_bounds.extend(&coords[3]);
-            tile_cover_bounds(&image_bounds, zoom)
-        } else {
-            // In a registered projection, the lng/lat box of the corners can
-            // lie far from the image.
-            world_square_cover(world, sw_point, ne_point, zoom)
-        };
+        let [lat_min, lat_max] = world.latitude_range();
+        let outside_lat_range =
+            coords.iter().all(|c| c.latitude() > lat_max) || coords.iter().all(|c| c.latitude() < lat_min);
+        let tile_cover_ids =
+            if outside_lat_range { Vec::new() } else { world_square_cover(world, sw_point, ne_point, zoom) };
         self.tile_ids.clear();
         // The cover is empty, for example, when the image lies wholly outside
         // the latitudes a Web Mercator map can show (beyond about ±85.05°), or

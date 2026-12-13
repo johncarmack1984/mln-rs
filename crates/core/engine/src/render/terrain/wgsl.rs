@@ -291,21 +291,20 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     if (light.num_lights == 0 || color.a == 0.0) {
         return fogged(color, in.view_depth, terrain);
     }
-    // The tile's latitudes and ground frames run from its north edge, where
-    // the drape's rows start.
-    let latitude = mix(light.latrange.x, light.latrange.y, in.tile_pos.y);
-    // Blended as a + (b - a) t, which keeps a frame that is the same at every
-    // corner exactly.
+    // The tile's ground frames run from its north edge, where the drape's rows
+    // start. Blended as a + (b - a) t, keeping a constant frame exact.
+    let row_t = clamp(in.tile_pos.y, 0.0, 1.0);
     let frames = light.ground_frames;
     let top = frames[0] + (frames[1] - frames[0]) * in.tile_pos.x;
     let bottom = frames[2] + (frames[3] - frames[2]) * in.tile_pos.x;
-    let frame = top + (bottom - top) * in.tile_pos.y;
+    let frame = top + (bottom - top) * row_t;
     let north = select(vec2<f32>(0.0, -1.0), normalize(frame.xy), length(frame.xy) > 1e-6);
     let east = vec2<f32>(-north.y, north.x);
+    let stretch = exp2(frame.zw + light.scale_curve * (4.0 * row_t * (1.0 - row_t)));
     // South as -north, not the slope north negated: flat ground's slope
     // stays +0, whose aspect is the same on every GPU.
-    let grid_slope = ((color.rg / color.a - vec2<f32>(128.0 / 255.0)) * 8.0) / cos(radians(latitude));
-    let slope = vec2<f32>(dot(grid_slope, east) * frame.z, dot(grid_slope, -north) * frame.w);
+    let grid_slope = (color.rg / color.a - vec2<f32>(128.0 / 255.0)) * 8.0;
+    let slope = vec2<f32>(dot(grid_slope, east) * stretch.x, dot(grid_slope, -north) * stretch.y);
     let deriv = select(slope, vec2<f32>(0.0), in.cap > 0.0);
     return fogged(hillshade_color(deriv, light) * color.a, in.view_depth, terrain);
 }

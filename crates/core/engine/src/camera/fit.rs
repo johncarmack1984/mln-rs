@@ -17,31 +17,10 @@ use crate::log_target;
 /// The bounds of the area `transform` shows; when `unwrapped` is true, corners
 /// are unwrapped toward the center so bounds can cross the antimeridian.
 pub(crate) fn lat_lng_bounds_for_transform(transform: &Transform, unwrapped: bool) -> Result<LatLngBounds, Error> {
-    let size = transform.state().view().size();
     if transform.state().view().is_globe() {
         return globe_bounds(transform);
     }
-    if !transform.view().world().is_mercator() {
-        return registered_bounds(transform, unwrapped);
-    }
-    let (width, height) = (f64::from(size.width), f64::from(size.height));
-    let at = |x, y| transform.screen_coordinate_to_lat_lng(&ScreenCoordinate::new(x, y), WrapMode::Wrapped);
-    let mut nw = at(0.0, 0.0)?;
-    let mut se = at(width, height)?;
-    if !unwrapped {
-        return Ok(LatLngBounds::hull(nw, se));
-    }
-    let mut ne = at(width, 0.0)?;
-    let mut sw = at(0.0, height)?;
-    let center = at(width / 2.0, height / 2.0)?;
-    for corner in [&mut nw, &mut se, &mut ne, &mut sw] {
-        corner.unwrap_for_shortest_path(&center);
-    }
-    let mut bounds = LatLngBounds::hull(nw, se);
-    bounds.extend(&ne);
-    bounds.extend(&sw);
-    bounds.extend(&center);
-    Ok(bounds)
+    planar_bounds(transform, unwrapped)
 }
 
 /// The center and zoom that fit `bounds` in `transform`'s view inset by
@@ -333,7 +312,7 @@ fn camera_for_lat_lngs_on_globe(
 /// `[-180, 180]` when the view crosses the antimeridian so visible locations
 /// near the seam stay inside the bounds. Fails as
 /// `Map::lat_lng_bounds_for_camera` does.
-fn registered_bounds(transform: &Transform, unwrapped: bool) -> Result<LatLngBounds, Error> {
+fn planar_bounds(transform: &Transform, unwrapped: bool) -> Result<LatLngBounds, Error> {
     let view = transform.state().view();
     let (width, height) = (f64::from(view.size().width), f64::from(view.size().height));
     let wraps = view.world().wraps();

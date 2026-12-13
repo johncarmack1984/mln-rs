@@ -254,4 +254,29 @@ fn a_range_of_a_world_box_holds_the_tiles_it_covers_part_of() {
     }
     let z32 = TileRange::from_world_box_for(&wrapping_half, &world_box(0.0, 0.0, 1.0, 0.5), 32, 32);
     assert_eq!(z32.count_at_zoom(32), (1u64 << 32) * (1u64 << 31));
+
+    // Inclusive world-box coverage includes tiles touched on an east or south
+    // tile edge (for closed-region invalidation) while keeping 180° in the last
+    // column rather than wrapping to column 0.
+    let mercator = WorldMapping::default();
+    let east_edge = mercator.lng_lat_box_to_world_box(&hull((0.0, -10.0), (10.0, 0.0)));
+    check(
+        "inclusive box ending on prime meridian and equator includes east and south neighbors",
+        &TileRange::from_world_box_inclusive_for(&mercator, &east_edge, 1, 1),
+        &[c(1, 0, 0), c(1, 1, 0), c(1, 0, 1), c(1, 1, 1)],
+        &[],
+    );
+    let end_180 = mercator.lng_lat_box_to_world_box(&hull((-10.0, 170.0), (10.0, 180.0)));
+    check(
+        "inclusive box ending at 180° stays in the last column without wrapping",
+        &TileRange::from_world_box_inclusive_for(&mercator, &end_180, 2, 2),
+        &[c(2, 3, 1), c(2, 3, 2)],
+        &[c(2, 0, 1), c(2, 0, 2)],
+    );
+    check(
+        "inclusive non-wrapping box ending on an interior tile edge includes the adjacent tile",
+        &TileRange::from_world_box_inclusive_for(&polar, &world_box(0.0, 0.0, 0.5, 0.5), 1, 1),
+        &[c(1, 0, 0), c(1, 1, 0), c(1, 0, 1), c(1, 1, 1)],
+        &[],
+    );
 }

@@ -44,7 +44,7 @@ use crate::text::glyph::{
     glyph_range,
 };
 use crate::tile::tile_range::TileRange;
-use crate::tile_store::tile_cover::{TileCover, covering_zoom_level, tile_count_bounds, tile_count_geometry};
+use crate::tile_store::tile_cover::{TileCover, covering_zoom_level};
 
 const RESOURCES_BATCH_SIZE: usize = 64;
 const MARK_BATCH_SIZE: usize = 200;
@@ -81,12 +81,8 @@ enum InWorldShape {
 }
 
 impl InWorld {
-    /// Where the region lies in the world square of `world`, for registered
-    /// projections; `None` on Mercator, which covers it in lng/lat.
-    fn new(definition: &OfflineRegionDefinition, world: &WorldMapping) -> Option<Self> {
-        if world.is_mercator() {
-            return None;
-        }
+    /// Where the region lies in the world square of `world`.
+    fn new(definition: &OfflineRegionDefinition, world: &WorldMapping) -> Self {
         let shape = match definition {
             OfflineRegionDefinition::TilePyramid(reg) => InWorldShape::Box(world.lng_lat_box_to_world_box(&reg.bounds)),
             OfflineRegionDefinition::Geometry(reg) => {
@@ -94,7 +90,7 @@ impl InWorld {
                 InWorldShape::Geometry(features.into_iter().next().and_then(|feature| feature.geometry))
             }
         };
-        Some(Self { world: world.clone(), shape })
+        Self { world: world.clone(), shape }
     }
 
     /// Calls `f` with each tile of the square that the region covers at
@@ -137,21 +133,7 @@ fn tile_cover(
     let in_world = InWorld::new(definition, world);
 
     for z in clamped_zoom_range.min..=clamped_zoom_range.max {
-        if let Some(in_world) = &in_world {
-            in_world.cover(z, &mut f);
-            continue;
-        }
-        let cover = match definition {
-            OfflineRegionDefinition::TilePyramid(reg) => Some(TileCover::new_from_bounds(&reg.bounds, z)),
-            OfflineRegionDefinition::Geometry(reg) => TileCover::new_from_geometry(&reg.geometry, z).ok(),
-        };
-        if let Some(mut cover) = cover {
-            while cover.has_next() {
-                if let Some(tile) = cover.next() {
-                    f(tile.canonical);
-                }
-            }
-        }
+        in_world.cover(z, &mut f);
     }
 }
 
@@ -169,12 +151,7 @@ fn tile_count(
 
     let mut result: u64 = 0;
     for z in clamped_zoom_range.min..=clamped_zoom_range.max {
-        let count = match (&in_world, definition) {
-            (Some(in_world), _) => in_world.count(z),
-            (None, OfflineRegionDefinition::TilePyramid(reg)) => tile_count_bounds(&reg.bounds, z),
-            (None, OfflineRegionDefinition::Geometry(reg)) => tile_count_geometry(&reg.geometry, z).unwrap_or(0),
-        };
-        result = result.saturating_add(count);
+        result = result.saturating_add(in_world.count(z));
     }
 
     result
@@ -938,7 +915,7 @@ mod in_world_tests {
     }
 
     fn cover_of(def: &OfflineRegionDefinition, world: &WorldMapping, z: u8) -> Vec<CanonicalTileID> {
-        let in_world = InWorld::new(def, world).unwrap();
+        let in_world = InWorld::new(def, world);
         let mut tiles = Vec::new();
         in_world.cover(z, &mut |id| tiles.push(id));
         tiles.sort();

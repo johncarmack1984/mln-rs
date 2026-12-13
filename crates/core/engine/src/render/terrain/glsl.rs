@@ -381,24 +381,23 @@ void main() {
         fragColor = fogged(color, v_view_depth);
         return;
     }
-    // The tile's latitudes and ground frames run from its north edge, where
-    // the drape's rows start.
-    float latitude = mix(MLN_ELEM(lightVector).latrange.x, MLN_ELEM(lightVector).latrange.y, v_tile_pos.y);
-    // Blended as a + (b - a) t, which keeps a frame that is the same at every
-    // corner exactly.
+    // The tile's ground frames run from its north edge, where the drape's rows
+    // start. Blended as a + (b - a) t, keeping a constant frame exact.
+    float row_t = clamp(v_tile_pos.y, 0.0, 1.0);
     vec4 frame0 = MLN_ELEM(lightVector).ground_frames[0];
     vec4 frame1 = MLN_ELEM(lightVector).ground_frames[1];
     vec4 frame2 = MLN_ELEM(lightVector).ground_frames[2];
     vec4 frame3 = MLN_ELEM(lightVector).ground_frames[3];
     vec4 top = frame0 + (frame1 - frame0) * v_tile_pos.x;
     vec4 bottom = frame2 + (frame3 - frame2) * v_tile_pos.x;
-    vec4 frame = top + (bottom - top) * v_tile_pos.y;
+    vec4 frame = top + (bottom - top) * row_t;
     vec2 north = length(frame.xy) > 1e-6 ? normalize(frame.xy) : vec2(0.0, -1.0);
     vec2 east = vec2(-north.y, north.x);
+    vec2 stretch = exp2(frame.zw + MLN_ELEM(lightVector).scale_curve * (4.0 * row_t * (1.0 - row_t)));
     // South as -north, not the slope north negated: flat ground's slope
     // stays +0, whose aspect is the same on every GPU.
-    vec2 grid_slope = ((color.rg / color.a - 128.0 / 255.0) * 8.0) / cos(radians(latitude));
-    vec2 deriv = vec2(dot(grid_slope, east) * frame.z, dot(grid_slope, -north) * frame.w);
+    vec2 grid_slope = (color.rg / color.a - 128.0 / 255.0) * 8.0;
+    vec2 deriv = vec2(dot(grid_slope, east) * stretch.x, dot(grid_slope, -north) * stretch.y);
     if (v_cap > 0.0) {
         deriv = vec2(0.0);
     }

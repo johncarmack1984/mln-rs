@@ -384,3 +384,29 @@ fn unwrapped_visible_bounds_keep_world_copies_on_wrapping_registered_projection(
     assert_abs_diff_eq!(bounds.west(), -270.0, epsilon = 1e-4);
     assert_abs_diff_eq!(bounds.east(), 270.0, epsilon = 1e-4);
 }
+
+#[test]
+fn wrapping_registered_projection_constrains_height_and_antimeridian_screen_bounds() {
+    use mln_style::crs::{CrsBounds, CrsPoint};
+
+    let mut crs = crs::crs("test:4326-constraints", |p| p, |p| p, [-180.0, 90.0], 360.0);
+    crs.valid_bounds = CrsBounds::new(CrsPoint::new(-180.0, -90.0), CrsPoint::new(180.0, 90.0));
+    crs.wraps = true;
+    let world = mapping(crs);
+
+    // HeightOnly fills the 512px viewport with the 0.5-height valid band (zoom >= 1)
+    // and keeps the vertical center inset inside the band rather than at the pole.
+    let mut transform = transform_in(world.clone(), 512, 512);
+    transform.jump_to(&camera(80.0, 0.0, 0.0));
+    assert_abs_diff_eq!(transform.view().zoom(), 1.0, epsilon = 1e-6);
+    assert_abs_diff_eq!(center(&transform).latitude(), 0.0, epsilon = 1e-6);
+
+    // ConstrainMode::Screen preserves antimeridian-crossing bounds without clipping X to [0, 1].
+    let mut screen = transform_in(world, 256, 256);
+    let mut limits = *screen.state().limits();
+    limits.constrain_mode = ConstrainMode::Screen;
+    limits.bounds = Some(LatLngBounds::hull(ll(-45.0, 170.0), ll(45.0, 190.0)));
+    screen.set_limits(limits).unwrap();
+    screen.jump_to(&camera(0.0, 180.0, 6.0));
+    assert_abs_diff_eq!(center(&screen).longitude(), 180.0, epsilon = 1e-6);
+}

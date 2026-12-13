@@ -138,26 +138,25 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
         return half4(pixel);
     }
 
-    // Scale the derivative based on the mercator distortion at this latitude
-    float latitude = (tileProps.latrange.x - tileProps.latrange.y) * in.pos.y + tileProps.latrange.y;
-    float scaleFactor = cos(radians(latitude));
     // The ground's frame, blended across the tile from its corners, turns
     // and scales the slopes into the ground's, facing east and south.
-    // Blended as a + (b - a) t, which keeps a frame that is the same at every
-    // corner, as on Mercator, exactly. North turns around a pole, so only its
-    // direction is blended; the lengths blend apart.
+    // Blended as a + (b - a) t, which keeps a constant frame exact. North
+    // turns around a pole, so only its direction is blended; the log2
+    // stretches blend apart with the vertical midpoint curvature.
+    const float row_t = clamp(1.0 - in.pos.y, 0.0, 1.0);
     const float4 top = tileProps.ground_frames[0] + (tileProps.ground_frames[1] - tileProps.ground_frames[0]) * in.pos.x;
     const float4 bottom = tileProps.ground_frames[2] + (tileProps.ground_frames[3] - tileProps.ground_frames[2]) * in.pos.x;
-    const float4 frame = top + (bottom - top) * (1.0 - in.pos.y);
+    const float4 frame = top + (bottom - top) * row_t;
     const float2 north = length(frame.xy) > 1e-6 ? normalize(frame.xy) : float2(0.0, -1.0);
     const float2 east = float2(-north.y, north.x);
+    const float2 stretch = exp2(frame.zw + tileProps.scale_curve * (4.0 * row_t * (1.0 - row_t)));
     // South as -north, not the slope north negated: flat ground's slope
     // stays +0, whose aspect is the same on every GPU.
 
     // The derivative is scaled back from [0, 1] texture range to world-space slope
     // Texture range [0, 1] corresponds to slope range [-4, 4]
-    float2 grid_slope = ((pixel.rg - 128.0 / 255.0) * 8.0) / scaleFactor;
-    float2 deriv = float2(dot(grid_slope, east) * frame.z, dot(grid_slope, -north) * frame.w);
+    float2 grid_slope = (pixel.rg - 128.0 / 255.0) * 8.0;
+    float2 deriv = float2(dot(grid_slope, east) * stretch.x, dot(grid_slope, -north) * stretch.y);
     // A cap to a pole has no DEM of its own, so it shades as flat ground.
     if (in.cap > 0.0) {
         deriv = float2(0.0);

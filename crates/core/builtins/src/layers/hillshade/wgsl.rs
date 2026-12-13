@@ -131,24 +131,23 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
         return pixel;
     }
 
-    let latRange = tileProps.latrange;
-    let latitude = (latRange.x - latRange.y) * in.tex_coord.y + latRange.y;
-    let scaleFactor = cos(radians(latitude));
     // The ground's frame, blended across the tile from its corners, turns
     // and scales the slopes into the ground's, facing east and south.
-    // Blended as a + (b - a) t, which keeps a frame that is the same at every
-    // corner, as on Mercator, exactly. North turns around a pole, so only its
-    // direction is blended; the lengths blend apart.
+    // Blended as a + (b - a) t, which keeps a constant frame exact. North
+    // turns around a pole, so only its direction is blended; the log2
+    // stretches blend apart with the vertical midpoint curvature.
+    let row_t = clamp(1.0 - in.tex_coord.y, 0.0, 1.0);
     let frames = tileProps.ground_frames;
     let top = frames[0] + (frames[1] - frames[0]) * in.tex_coord.x;
     let bottom = frames[2] + (frames[3] - frames[2]) * in.tex_coord.x;
-    let frame = top + (bottom - top) * (1.0 - in.tex_coord.y);
+    let frame = top + (bottom - top) * row_t;
     let north = select(vec2<f32>(0.0, -1.0), normalize(frame.xy), length(frame.xy) > 1e-6);
     let east = vec2<f32>(-north.y, north.x);
+    let stretch = exp2(frame.zw + tileProps.scale_curve * (4.0 * row_t * (1.0 - row_t)));
     // South as -north, not the slope north negated: flat ground's slope
     // stays +0, whose aspect is the same on every GPU.
-    let grid_slope = ((pixel.rg - vec2<f32>(128.0 / 255.0)) * 8.0) / scaleFactor;
-    let slope = vec2<f32>(dot(grid_slope, east) * frame.z, dot(grid_slope, -north) * frame.w);
+    let grid_slope = (pixel.rg - vec2<f32>(128.0 / 255.0)) * 8.0;
+    let slope = vec2<f32>(dot(grid_slope, east) * stretch.x, dot(grid_slope, -north) * stretch.y);
     // A cap to a pole has no DEM of its own, so it shades as flat ground.
     let deriv = select(slope, vec2<f32>(0.0), in.cap > 0.0);
     return hillshade_color(deriv, tileProps);

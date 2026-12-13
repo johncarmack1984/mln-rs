@@ -30,7 +30,7 @@ fn epsg4326_wraps_horizontally_and_uses_top_half_valid_bounds() {
     let world = registry.style().projection(EPSG_4326_NAME).expect("registered").world();
 
     assert!(world.wraps());
-    assert!(!world.is_mercator());
+    assert_eq!(world.name(), EPSG_4326_NAME);
     assert!(world.is_geographic());
 
     // Valid world box covers full width [0, 1] and top half [0, 0.5].
@@ -70,7 +70,7 @@ fn planar_plugin_uses_euclidean_distance_and_meters_per_unit() {
     let world = registry.style().projection("acme:floor-plan").expect("registered").world();
 
     assert!(!world.wraps());
-    assert!(!world.is_mercator());
+    assert_eq!(world.name(), "acme:floor-plan");
     assert!(!world.is_geographic());
 
     // Valid box covers [0, 1] x [0, 0.5] (200x100 inside 200x200 zoom-0 tile).

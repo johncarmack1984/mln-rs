@@ -282,12 +282,6 @@ impl WorldMapping {
         }
     }
 
-    /// Whether this mapping is the built-in Web Mercator projection.
-    #[must_use]
-    pub fn is_mercator(&self) -> bool {
-        matches!(self.0, Plane::Mercator)
-    }
-
     /// Whether the world repeats east and west, with world copies and
     /// longitude wrapping.
     #[must_use]
@@ -305,6 +299,21 @@ impl WorldMapping {
     pub fn valid_world_box(&self) -> WorldBox {
         match &self.0 {
             Plane::Mercator => WorldBox::FULL,
+            Plane::Crs(mapping) => mapping.valid_world_box(),
+        }
+    }
+
+    /// The world-square rectangle that remains smooth for elastic camera
+    /// overscroll: extends vertically past `[0, 1]` up to ±89.5° on Mercator,
+    /// and equals [`valid_world_box`](Self::valid_world_box) on registered
+    /// projections.
+    #[must_use]
+    pub fn elastic_world_box(&self) -> WorldBox {
+        match &self.0 {
+            Plane::Mercator => {
+                let half_span = mercator_north(89.5) / (PI * 2.0);
+                WorldBox { min: Point::new(0.0, 0.5 - half_span), max: Point::new(1.0, 0.5 + half_span) }
+            }
             Plane::Crs(mapping) => mapping.valid_world_box(),
         }
     }
@@ -804,9 +813,21 @@ impl WorldMapping {
     }
 
     /// The rectangle in the world square around a lng/lat box, as
-    /// [`BoxSamples::world_box`] finds it from the box's samples.
+    /// [`BoxSamples::world_box`] finds it from the box's samples (or directly
+    /// from its corners on rectilinear Web Mercator).
     #[must_use]
     pub fn lng_lat_box_to_world_box(&self, bounds: &LatLngBounds) -> WorldBox {
+        if self.0 == Plane::Mercator {
+            if bounds.is_empty() {
+                return WorldBox { min: Point::new(f64::NAN, f64::NAN), max: Point::new(f64::NAN, f64::NAN) };
+            }
+            let sw = mercator_point(CrsLatLng::new(mercator_latitude(bounds.south()), bounds.west()));
+            let ne = mercator_point(CrsLatLng::new(mercator_latitude(bounds.north()), bounds.east()));
+            return WorldBox {
+                min: Point::new(sw[0].min(ne[0]), sw[1].min(ne[1])),
+                max: Point::new(sw[0].max(ne[0]), sw[1].max(ne[1])),
+            };
+        }
         self.lng_lat_box_samples(bounds).world_box()
     }
 }

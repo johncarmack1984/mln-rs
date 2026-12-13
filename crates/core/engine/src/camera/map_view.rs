@@ -177,9 +177,7 @@ impl ViewProjection {
         if !transition.is_finite() {
             return Err(Error::invalid_argument("view projection transition must be finite"));
         }
-        let supported =
-            from == to || (from.is_spherical() && to.is_mercator()) || (from.is_mercator() && to.is_spherical());
-        if !supported {
+        if !from.can_blend_with(&to) {
             return Err(Error::invalid_argument(format!(
                 "cannot blend projection \"{}\" into \"{}\"",
                 from.name(),

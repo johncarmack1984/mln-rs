@@ -96,10 +96,13 @@ impl MapProjection {
         matches!(self.surface, ProjectionSurface::Spherical)
     }
 
-    /// Whether this projection is Web Mercator.
+    /// Whether this projection can blend smoothly with `other` (identical, or a
+    /// blend between spherical vertical perspective and Web Mercator).
     #[must_use]
-    pub fn is_mercator(&self) -> bool {
-        matches!(&self.surface, ProjectionSurface::Planar(world) if world.is_mercator())
+    pub fn can_blend_with(&self, other: &Self) -> bool {
+        self == other
+            || (self.is_spherical() && matches!(&other.surface, ProjectionSurface::Planar(w) if *w == MERCATOR))
+            || (other.is_spherical() && matches!(&self.surface, ProjectionSurface::Planar(w) if *w == MERCATOR))
     }
 
     /// How longitude and latitude map to the world square: this projection's

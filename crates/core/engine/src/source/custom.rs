@@ -427,14 +427,13 @@ impl TileInvalidator {
     pub fn invalidate_region(&self, bounds: LatLngBounds) {
         self.remove(|tiles, entries| {
             let world = &tiles.world;
-            let projected = (!world.is_mercator()).then(|| world.lng_lat_box_to_world_box(&bounds));
+            let area = world.lng_lat_box_to_world_box(&bounds);
             let mut ranges = HashMap::default();
             entries
                 .extract_if(|id, _| {
-                    let range = ranges.entry(id.z).or_insert_with(|| match &projected {
-                        None => TileRange::from_lat_lng_bounds(&bounds, id.z),
-                        Some(area) => TileRange::from_world_box_for(world, area, id.z, id.z),
-                    });
+                    let range = ranges
+                        .entry(id.z)
+                        .or_insert_with(|| TileRange::from_world_box_inclusive_for(world, &area, id.z, id.z));
                     range.contains(&in_scheme(*id, tiles.scheme))
                 })
                 .map(|(_, entry)| entry)

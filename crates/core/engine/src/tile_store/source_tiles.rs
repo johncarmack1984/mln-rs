@@ -235,13 +235,9 @@ impl SourceTiles {
     }
 
     /// The tiles from `min_zoom` to `max_zoom` inside the source's `bounds`
-    /// in `world`: on Mercator by the bounds' corners, in a registered
-    /// projection by the rectangle the bounds make in its world square,
-    /// which the source keeps while the mapping and the bounds stay.
+    /// in `world`, caching the projected rectangle while the mapping and the
+    /// bounds stay unchanged.
     fn tile_range(&mut self, world: &WorldMapping, bounds: &LatLngBounds, min_zoom: u8, max_zoom: u8) -> TileRange {
-        if world.is_mercator() {
-            return TileRange::from_lat_lng_bounds_range(bounds, min_zoom, max_zoom);
-        }
         let world_box = match &self.bounds_world_box {
             Some((mapping, kept, world_box)) if mapping == world && kept == bounds => *world_box,
             _ => {

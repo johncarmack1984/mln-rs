@@ -12,8 +12,8 @@ use crate::camera::camera_limits::{BearingLimit, CameraLimits};
 use crate::camera::camera_pose::CameraPose;
 use crate::camera::camera_projection::CameraProjection;
 use crate::camera::constraints::{
-    MAX_ELASTIC_GLOBE_LAT, MAX_ELASTIC_MERCATOR_LAT, clamp_pan_pixels, focus_pixels, min_scale_for_mode,
-    min_zoom_for_screen_bounds, screen_inset_ranges, zoom_axis,
+    MAX_ELASTIC_GLOBE_LAT, clamp_pan_pixels, focus_pixels, min_scale_for_mode, min_zoom_for_screen_bounds,
+    screen_inset_ranges, zoom_axis,
 };
 use crate::camera::ground::GroundHit;
 use crate::camera::map_view::ViewProjection;
@@ -26,7 +26,7 @@ const BEARING_LOCK_HYSTERESIS: f64 = 0.25;
 
 fn center_world_box(world: &WorldMapping, bounds: Option<&LatLngBounds>) -> WorldBox {
     let valid = world.valid_world_box();
-    let Some(bounds) = bounds.filter(|_| !world.is_mercator()) else { return valid };
+    let Some(bounds) = bounds else { return valid };
     let b = world.lng_lat_box_to_world_box(bounds);
     if [b.min.x, b.min.y, b.max.x, b.max.y].iter().all(|v| v.is_finite()) { b } else { valid }
 }
@@ -704,19 +704,15 @@ impl TransformState {
         let (world, globe, lat_lng) = (self.view.world(), self.view.is_globe(), lat_lng.unwrapped());
         let pan_elastic = regimes.pan == Regime::Elastic;
         let zoom_elastic = regimes.zoom == Regime::Elastic;
-        let mut constrained = if pan_elastic && world.is_mercator() {
-            let max_lat = if globe {
-                VerticalPerspectiveProjection::max_latitude(&self.view, zoom).max(MAX_ELASTIC_GLOBE_LAT)
-            } else {
-                MAX_ELASTIC_MERCATOR_LAT
-            };
+        let mut constrained = if pan_elastic && globe {
+            let max_lat = VerticalPerspectiveProjection::max_latitude(&self.view, zoom).max(MAX_ELASTIC_GLOBE_LAT);
             LatLng::saturating(
                 mln_style::math::clamp_f64(lat_lng.latitude(), -max_lat, max_lat),
                 lat_lng.longitude(),
                 WrapMode::Unwrapped,
             )
         } else if !pan_elastic
-            && (world.is_mercator() || world.wraps())
+            && world.wraps()
             && let Some(bounds) = &self.limits.bounds
         {
             bounds.constrain(&lat_lng)
@@ -748,12 +744,12 @@ impl TransformState {
                 v,
                 !self.relaxes_screen_bounds(regimes),
             );
-        } else if !world.is_mercator() {
-            let valid = world.valid_world_box();
+        } else if !globe {
+            let elastic = world.elastic_world_box();
             if !world.wraps() {
-                u = mln_style::math::clamp_f64(u, (valid.min.x - 0.5) * ws, (valid.max.x - 0.5) * ws);
+                u = mln_style::math::clamp_f64(u, (elastic.min.x - 0.5) * ws, (elastic.max.x - 0.5) * ws);
             }
-            v = mln_style::math::clamp_f64(v, (valid.min.y - 0.5) * ws, (valid.max.y - 0.5) * ws);
+            v = mln_style::math::clamp_f64(v, (elastic.min.y - 0.5) * ws, (elastic.max.y - 0.5) * ws);
         }
         Some((scale, Point::new(u / ws, v / ws)))
     }

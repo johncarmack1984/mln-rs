@@ -16,8 +16,6 @@ use crate::camera::view::{NorthOrientation, View, scale_zoom, zoom_scale};
 use crate::camera::{CameraLimits, Spring, TransformState, rubber_band, rubber_band_inv};
 use crate::geo::{ScreenCoordinate, world_size};
 
-/// Maximum latitude (degrees) for elastic Mercator pan overscroll (below ±90° singularity).
-pub(crate) const MAX_ELASTIC_MERCATOR_LAT: f64 = 89.5;
 /// Maximum latitude (degrees) for elastic globe pole overscroll.
 pub(crate) const MAX_ELASTIC_GLOBE_LAT: f64 = 89.9;
 /// Maximum pitch (radians) for elastic overscroll (below the 89.25° horizon cap).
@@ -307,20 +305,15 @@ fn rotated_north(view: &View) -> bool {
 pub(crate) fn bounds_corners(
     view: &View,
     center_world_box: WorldBox,
-    bounds: &LatLngBounds,
+    _bounds: &LatLngBounds,
     scale: f64,
 ) -> (Point<f64>, Point<f64>) {
     let world = view.world();
-    if world.is_mercator() {
-        return (world.project(&bounds.northeast(), scale), world.project(&bounds.southwest(), scale));
-    }
     let ws = world_size(scale);
     let valid = world.valid_world_box();
     let WorldBox { min, max } = center_world_box;
-    (
-        Point::new(max.x.min(valid.max.x) * ws, min.y.max(valid.min.y) * ws),
-        Point::new(min.x.max(valid.min.x) * ws, max.y.min(valid.max.y) * ws),
-    )
+    let (min_x, max_x) = if world.wraps() { (min.x, max.x) } else { (min.x.max(valid.min.x), max.x.min(valid.max.x)) };
+    (Point::new(max_x * ws, min.y.max(valid.min.y) * ws), Point::new(min_x * ws, max.y.min(valid.max.y) * ws))
 }
 
 /// Resting center ranges `((u_min, u_max), (v_min, v_max))` in world pixels from center for [`ConstrainMode::Screen`].
@@ -348,15 +341,18 @@ pub(crate) fn screen_inset_ranges(
 
 #[must_use]
 pub(crate) fn min_scale_for_mode(view: &View, constrain_mode: ConstrainMode, min_scale: f64) -> f64 {
-    if matches!(constrain_mode, ConstrainMode::None | ConstrainMode::Screen)
-        || !view.world().is_mercator()
-        || view.is_globe()
+    if matches!(constrain_mode, ConstrainMode::None | ConstrainMode::Screen) || !view.world().wraps() || view.is_globe()
     {
         return min_scale;
     }
     let size = view.size();
+    let valid = view.world().valid_world_box();
     let span = f64::from(if rotated_north(view) { size.width } else { size.height });
-    mln_style::math::fmax(min_scale, span / TILE_SIZE_D)
+    let world_span = (valid.max.y - valid.min.y) * TILE_SIZE_D;
+    if world_span <= 0.0 {
+        return min_scale;
+    }
+    mln_style::math::fmax(min_scale, span / world_span)
 }
 
 #[must_use]
@@ -391,26 +387,18 @@ pub(crate) fn flat_pan_axes(
     let cfg = limits.elasticity.pan;
     let max_over = if cfg.is_enabled() { cfg.max_overscroll } else { 0.0 };
 
-    if !world.is_mercator()
-        && mode == ConstrainMode::None
-        && !(include_bounds && world.wraps() && limits.bounds.is_some())
-    {
+    if mode == ConstrainMode::None && !(include_bounds && world.wraps() && limits.bounds.is_some()) {
         return (None, None);
     }
 
-    let (phys_u, phys_v) = if world.is_mercator() {
-        let max_v = focus_pixels(view, &LatLng::saturating(MAX_ELASTIC_MERCATOR_LAT, 0.0, WrapMode::Unwrapped), scale)
-            .map_or(ws * 0.5, |(_, v)| v.abs());
-        ((f64::NEG_INFINITY, f64::INFINITY), (-max_v, max_v))
+    let valid = world.valid_world_box();
+    let elastic = world.elastic_world_box();
+    let phys_u = if world.wraps() {
+        (f64::NEG_INFINITY, f64::INFINITY)
     } else {
-        let valid = world.valid_world_box();
-        let pu = if world.wraps() {
-            (f64::NEG_INFINITY, f64::INFINITY)
-        } else {
-            ((valid.min.x - 0.5) * ws, (valid.max.x - 0.5) * ws)
-        };
-        (pu, ((valid.min.y - 0.5) * ws, (valid.max.y - 0.5) * ws))
+        ((elastic.min.x - 0.5) * ws, (elastic.max.x - 0.5) * ws)
     };
+    let phys_v = ((elastic.min.y - 0.5) * ws, (elastic.max.y - 0.5) * ws);
 
     let (mut u_range, mut v_range) = if include_bounds
         && mode == ConstrainMode::Screen
@@ -418,31 +406,30 @@ pub(crate) fn flat_pan_axes(
     {
         let (ur, vr) = screen_inset_ranges(view, center_world_box, &bounds, scale);
         (Some(ur), Some(vr))
-    } else if !world.is_mercator() {
-        let valid = world.valid_world_box();
+    } else if !world.wraps() || (include_bounds && limits.bounds.is_some()) {
         let WorldBox { min, max } = center_world_box;
-        let u = (!(world.wraps() && limits.bounds.is_none()))
-            .then_some(((min.x.max(valid.min.x) - 0.5) * ws, (max.x.min(valid.max.x) - 0.5) * ws));
-        (u, Some(((min.y.max(valid.min.y) - 0.5) * ws, (max.y.min(valid.max.y) - 0.5) * ws)))
-    } else if include_bounds && let Some(bounds) = limits.bounds {
-        match (focus_pixels(view, &bounds.southwest(), scale), focus_pixels(view, &bounds.northeast(), scale)) {
-            (Some((sw_u, sw_v)), Some((ne_u, ne_v))) => {
-                (Some((sw_u.min(ne_u), sw_u.max(ne_u))), Some((ne_v.min(sw_v), ne_v.max(sw_v))))
-            }
-            _ => (None, None),
-        }
+        let u = if world.wraps() { (min.x, max.x) } else { (min.x.max(valid.min.x), max.x.min(valid.max.x)) };
+        let v = (min.y.max(valid.min.y), max.y.min(valid.max.y));
+        (Some(((u.0 - 0.5) * ws, (u.1 - 0.5) * ws)), Some(((v.0 - 0.5) * ws, (v.1 - 0.5) * ws)))
     } else {
         (None, None)
     };
 
-    if world.is_mercator() && matches!(mode, ConstrainMode::HeightOnly | ConstrainMode::WidthAndHeight) {
-        let clamp_sym = |range: Option<(f64, f64)>, lim: f64| {
-            Some(range.map_or((-lim, lim), |(lo, hi)| (lo.clamp(-lim, lim), hi.clamp(-lim, lim))))
+    if world.wraps() && matches!(mode, ConstrainMode::HeightOnly | ConstrainMode::WidthAndHeight) {
+        let inset_range = |range: Option<(f64, f64)>, lo_w: f64, hi_w: f64, span: f64| {
+            let (lo, hi) = ((lo_w - 0.5) * ws + 0.5 * span, (hi_w - 0.5) * ws - 0.5 * span);
+            let (lim_lo, lim_hi) = if lo <= hi {
+                (lo, hi)
+            } else {
+                let mid = f64::midpoint(lo, hi);
+                (mid, mid)
+            };
+            Some(range.map_or((lim_lo, lim_hi), |(a, b)| (a.clamp(lim_lo, lim_hi), b.clamp(lim_lo, lim_hi))))
         };
         let (span_v, span_u) = if rotated_north(view) { (width, height) } else { (height, width) };
-        v_range = clamp_sym(v_range, ((ws - span_v) * 0.5).max(0.0));
+        v_range = inset_range(v_range, valid.min.y, valid.max.y, span_v);
         if mode == ConstrainMode::WidthAndHeight {
-            u_range = clamp_sym(u_range, ((ws - span_u) * 0.5).max(0.0));
+            u_range = inset_range(u_range, valid.min.x, valid.max.x, span_u);
         }
     }
 

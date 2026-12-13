@@ -1,8 +1,10 @@
 #[cfg(any(test, feature = "sqlite-cache"))]
-use geo_types::{Coord, Geometry, LineString, Polygon};
+use geo_types::Geometry;
+#[cfg(test)]
+use geo_types::{Coord, LineString, Polygon};
 use glam::DVec3;
 use mln_style::crs::MERCATOR;
-#[cfg(any(test, feature = "sqlite-cache"))]
+#[cfg(test)]
 use mln_style::error::Error;
 use mln_style::geo::{LatLng, LatLngBounds, WrapMode};
 use mln_style::geometry::Point;
@@ -166,11 +168,13 @@ fn tile_cover_points(
 /// Helper class to stream tile-cover results per row
 #[cfg(any(test, feature = "sqlite-cache"))]
 pub(crate) struct TileCover {
+    #[cfg(test)]
     scan: ScanCover,
 }
 
 #[cfg(any(test, feature = "sqlite-cache"))]
 impl TileCover {
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn new_from_bounds(bounds_: &LatLngBounds, z: u8) -> TileCover {
         let mut bounds = LatLngBounds::hull(
@@ -194,6 +198,7 @@ impl TileCover {
     /// The cover at zoom `z` of `geom` in longitudes and latitudes. Fails
     /// with [`ErrorKind::InvalidArgument`](mln_style::error::ErrorKind) for a point
     /// that isn't a valid `LatLng`.
+    #[cfg(test)]
     pub(crate) fn new_from_geometry(geom: &Geometry<f64>, z: u8) -> Result<TileCover, Error> {
         Ok(TileCover { scan: ScanCover::new_projected(i32::from(z), geom)? })
     }
@@ -238,13 +243,14 @@ impl TileCover {
         }
     }
 
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn has_next(&self) -> bool {
         self.scan.has_next()
     }
 }
 
-#[cfg(any(test, feature = "sqlite-cache"))]
+#[cfg(test)]
 impl Iterator for TileCover {
     type Item = UnwrappedTileID;
 
@@ -1145,7 +1151,7 @@ pub(crate) fn tile_cover_geometry(geometry: &Geometry<f64>, z: u8) -> Result<Vec
 /// Taken from <https://github.com/mapbox/sphericalmercator#xyzbbox-zoom-tms_style-srs>
 /// Computes the projected tiles for the lower left and upper right points of the bounds
 /// and uses that to compute the tile cover count
-#[cfg(any(test, feature = "sqlite-cache"))]
+#[cfg(test)]
 #[must_use]
 pub(crate) fn tile_count_bounds(bounds: &LatLngBounds, zoom: u8) -> u64 {
     if zoom == 0 {
@@ -1165,7 +1171,7 @@ pub(crate) fn tile_count_bounds(bounds: &LatLngBounds, zoom: u8) -> u64 {
     ((dx + 1.0) * (dy + 1.0)) as u64
 }
 
-#[cfg(any(test, feature = "sqlite-cache"))]
+#[cfg(test)]
 pub(crate) fn tile_count_geometry(geometry: &Geometry<f64>, z: u8) -> Result<u64, Error> {
     let mut tile_count: u64 = 0;
 

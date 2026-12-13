@@ -508,7 +508,7 @@ mod tests {
         register_builtin_projections(&mut builder).unwrap();
         assert_eq!(register_builtin_projections(&mut builder), Err(RegisterError::Duplicate("mercator".to_owned())));
         let registry = builder.build();
-        assert!(registry.style().projection("mercator").expect("mercator").is_mercator());
+        assert_eq!(registry.style().projection("mercator").expect("mercator").world(), &mln_style::crs::MERCATOR);
         assert!(registry.style().projection("vertical-perspective").expect("vertical-perspective").is_spherical());
         let identity = registry.style().projection("identity").expect("identity").world();
         assert_eq!(identity.tile_matrix_set(), TileMatrixSet::new(CrsPoint::new(-90.0, 90.0), 180.0));

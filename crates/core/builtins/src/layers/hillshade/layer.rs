@@ -270,7 +270,6 @@ impl Layer for RenderHillshadeLayer {
         let Illumination { props, num_lights } = Self::illumination(&mut self.illumination, evaluated, frame);
         let paint = &evaluated.paint;
         let tile = HillshadeTilePropsUBO::new(
-            [0.0; 2],
             HILLSHADE_SQUARE_AXES,
             *paint.hillshade_exaggeration.uniform(),
             method_to_int(*paint.hillshade_method.uniform()),
@@ -477,16 +476,11 @@ impl RenderHillshadeLayer {
             TileTransform { pixel_aligned: !frame.camera_moving, ..TileTransform::NONE },
         );
         let drawable = HillshadeDrawableUBO { matrix: projection.fallback_matrix };
-        // A map-anchored light's azimuths count from north, wherever it
-        // points; a viewport-anchored one's from up the tile, which they
-        // already turn from by the bearing.
-        let ground_frames = match *evaluated.hillshade_illumination_anchor.uniform() {
-            HillshadeIlluminationAnchorType::Map => ground_frames.map,
-            HillshadeIlluminationAnchorType::Viewport => ground_frames.viewport,
-        };
         let tile_props = HillshadeTilePropsUBO::new(
-            mln_engine::geo::lat_range(tile_id, frame.view.world()),
-            ground_frames,
+            match *evaluated.hillshade_illumination_anchor.uniform() {
+                HillshadeIlluminationAnchorType::Map => ground_frames.map,
+                HillshadeIlluminationAnchorType::Viewport => ground_frames.viewport,
+            },
             *evaluated.hillshade_exaggeration.uniform(),
             method_to_int(*evaluated.hillshade_method.uniform()),
             num_lights as i32,
