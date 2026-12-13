@@ -19,6 +19,8 @@ pub struct LightProperties<S: Stage = Transitionable> {
     pub color: S::Of<Color>,
     #[property(default = 0.5_f32)]
     pub intensity: S::Of<f32>,
+    #[property(default = 0.0_f32)]
+    pub shadow_intensity: S::Of<f32>,
 }
 
 /// The style's light.

@@ -10,8 +10,9 @@ pub(crate) static PROPERTIES: PropertyTable = PropertyTable::new(
         PropertyInfo::paint("position").interpolated(),
         PropertyInfo::paint("color").interpolated(),
         PropertyInfo::paint("intensity").interpolated(),
+        PropertyInfo::paint("shadow-intensity").interpolated(),
     ],
-    &[0, 2, 3, 1],
+    &[0, 2, 3, 1, 4],
 );
 impl Properties for Light {
     const TABLE: &'static PropertyTable = &PROPERTIES;
@@ -34,6 +35,13 @@ impl Properties for Light {
                         .paint(
                             |s| &s.properties.intensity,
                             |s| &mut s.properties.intensity,
+                        )
+                }
+                4 => {
+                    visitor
+                        .paint(
+                            |s| &s.properties.shadow_intensity,
+                            |s| &mut s.properties.shadow_intensity,
                         )
                 }
                 _ => return None,

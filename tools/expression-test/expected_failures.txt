@@ -88,6 +88,11 @@ within/undefined-geometry
 # mln-rs supports `pitch` and `bearing` in feature-constant paint, sky, light, color-ramp, and standalone expressions rather than restricting them to symbol filters.
 pitch/property-unsupported
 
+# mln-rs doesn't parse `distance-from-camera` yet.
+distance-from-camera/property-unsupported
+filter/distance-from-camera
+filter/distance-from-camera-range
+
 # step doesn't take projection definitions.
 step/projection/step-array
 
