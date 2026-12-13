@@ -437,15 +437,6 @@ pub(crate) unsafe extern "C" fn mln_map_resize(
     export!(out_diagnostic, {
         let object = resolve(map)?;
         let logical = ::mln_runtime::LogicalExtent::new(Size::new(extent.width, extent.height), extent.scale_factor);
-        // Invalid extents take precedence over an unsupported borrowed-ring resize.
-        if let Some(snapshot) = object.map.render_snapshot()?
-            && !matches!(
-                snapshot.state,
-                ::mln_runtime::RenderSessionState::Detached | ::mln_runtime::RenderSessionState::Abandoned
-            )
-        {
-            crate::render_target::physical_size(extent)?;
-        }
         // SAFETY: the caller's contract.
         let pending = unsafe { PendingCompletion::optional(completion) }?;
         object.map.resize(logical, object.command_reply(pending))?;

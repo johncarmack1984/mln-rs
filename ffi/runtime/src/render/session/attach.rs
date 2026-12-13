@@ -7,11 +7,11 @@ use mln_engine::target::RingState;
 use mln_style::error::Error;
 use parking_lot::Mutex;
 
+use super::RenderSessionState;
 use super::shared::{SessionId, SessionShared, SessionState};
-use super::{RenderSessionCapabilities, RenderSessionState};
 use crate::completion::Reply;
 use crate::map::Map;
-use crate::render::target::{AttachOptions, Driver, RenderTarget, SentSurface, SyncKinds, run_wake};
+use crate::render::target::{AttachOptions, Driver, RenderTarget, SentSurface, run_wake};
 use crate::render::worker::{Init, SessionQueue};
 
 /// Attaches a render target to `map`, running `on_claim` with the attachment
@@ -30,8 +30,7 @@ pub(crate) fn attach(
     let id = SessionId(NEXT_ID.fetch_add(1, Ordering::Relaxed));
     let plan = target.plan()?;
     let size = plan.size();
-    let presentation = plan.is_presenting();
-    let ring = plan.ring().copied();
+    let kind = plan.kind();
     let (plan, lease) = plan.map_surface(SentSurface::new).lease_devices();
     let driver_armed = Arc::new(AtomicBool::new(true));
     let scale_factor = map.scale_factor();
@@ -77,7 +76,7 @@ pub(crate) fn attach(
             graphics_objects: 0,
             keep_graphics: false,
             abandon_keeps_graphics: false,
-            ring: RingState::new(ring.map_or(0, |ring| ring.depth)),
+            ring: RingState::new(kind.ring().map_or(0, |ring| ring.depth)),
             acquired_frames: 0,
             pending_retargets: 0,
             views: 0,
@@ -89,16 +88,7 @@ pub(crate) fn attach(
         }),
         gate: Mutex::new(()),
         lease,
-        capabilities: RenderSessionCapabilities {
-            driver: options.driver,
-            texture_ring_depth: ring.map_or(1, |ring| ring.depth as u32),
-            frame_acquisition: ring.is_some(),
-            readback: !presentation && ring.is_none(),
-            presentation,
-            producer_sync_kind: ring.map(|ring| ring.producer),
-            consumer_sync_kinds: ring.map_or(SyncKinds::NONE, |ring| ring.consumer),
-            export_kind: ring.and_then(|ring| ring.export_kind),
-        },
+        kind,
         claim_gate: Mutex::new(()),
         driver_armed,
         awaited_command: Arc::new(AtomicU64::new(u64::MAX)),
@@ -109,6 +99,7 @@ pub(crate) fn attach(
         // An unattached resize may have posted while we made the session.
         // Read its scale under the same locks that publish this claim.
         let scale_factor = map.scale_factor();
+        mln_engine::target::physical_size(size, scale_factor)?;
         let mut state = shared.state.lock();
         state.scale_factor = scale_factor;
         state.sent_scale_factor = scale_factor;
@@ -116,7 +107,7 @@ pub(crate) fn attach(
             init.scale_factor = scale_factor;
         }
         state.attach = Some(reply.into_resolver());
-        LogicalExtent::new(size, scale_factor)
+        Ok(LogicalExtent::new(size, scale_factor))
     };
     // Keep runtime service behind the claim callback, which can abandon
     // the unbuilt target without taking the driver's gate.

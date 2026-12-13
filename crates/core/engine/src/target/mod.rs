@@ -11,7 +11,7 @@ mod session;
 
 pub use attachment::{MapTarget, RingPlan, physical_size};
 #[doc(hidden)]
-pub use attachment::{RendererFactory, TargetPlan};
+pub use attachment::{RendererFactory, TargetChange, TargetKind, TargetPlan};
 #[doc(hidden)]
 pub use device::DeviceLease;
 #[cfg(target_family = "wasm")]
@@ -34,7 +34,7 @@ pub use ring::{AcquiredFrame, DiscardFrameError, ReleaseFrameError};
 pub use ring::{PublishedFrame, RingPick, RingState};
 #[doc(hidden)]
 pub use session::{
-    FrameOutput, OFFSCREEN_NO_PIXELS_MESSAGE, ResizeOutcome, SetRingOutcome, SlotReleaseOutcome, TargetSession,
+    FrameBlock, FrameOutput, ResizeOutcome, SetRingOutcome, SlotReleaseOutcome, StillProgress, TargetSession,
 };
 
 /// Parses `MLN_RENDER_BACKEND` (`metal`, `vulkan`, `d3d12`, `gl`,

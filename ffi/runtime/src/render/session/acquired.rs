@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use mln_engine::target::{FrameResult, PublishedFrame};
+use mln_engine::target::{AcquiredFrame as EngineFrame, FrameResult};
 use mln_style::error::Error;
 
 use super::RenderSessionState;
@@ -14,14 +14,13 @@ use crate::render::target::{ConsumerSync, FrameTexture, GpuSync, SyncKind};
 /// [`SyncKind::CpuComplete`] does.
 pub struct AcquiredFrame {
     pub(super) shared: Arc<SessionShared>,
-    pub(super) slot: usize,
-    pub(super) frame: PublishedFrame,
+    pub(super) frame: EngineFrame,
     pub(super) done: bool,
 }
 
 impl std::fmt::Debug for AcquiredFrame {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AcquiredFrame").field("slot", &self.slot).field("frame", &self.frame).finish_non_exhaustive()
+        f.debug_struct("AcquiredFrame").field("frame", &self.frame).finish_non_exhaustive()
     }
 }
 
@@ -29,13 +28,13 @@ impl AcquiredFrame {
     /// The index of the frame's texture in the ring.
     #[must_use]
     pub fn slot(&self) -> usize {
-        self.slot
+        self.frame.slot()
     }
 
     /// The result of the demand that rendered the frame.
     #[must_use]
     pub fn result(&self) -> &FrameResult {
-        &self.frame.result
+        self.frame.result()
     }
 
     /// What to wait for before reading the frame's texture. The object it
@@ -43,19 +42,19 @@ impl AcquiredFrame {
     /// back.
     #[must_use]
     pub fn producer_sync(&self) -> GpuSync {
-        self.frame.sync
+        self.frame.producer_sync()
     }
 
     /// The host's texture that holds the frame.
     #[must_use]
     pub fn texture(&self) -> Option<&FrameTexture> {
-        self.frame.texture.as_ref()
+        self.frame.texture()
     }
 
     /// Whether [`release`](Self::release) takes a sync of `kind`.
     #[must_use]
     pub fn accepts(&self, kind: SyncKind) -> bool {
-        self.shared.capabilities.consumer_sync_kinds.contains(kind)
+        self.frame.accepts(kind)
     }
 
     /// Opens a view of the frame, which keeps the frame's texture and sync
@@ -95,11 +94,11 @@ impl AcquiredFrame {
         reason = "the error hands back the frame and the consumer's sync, so that the caller can release it another way"
     )]
     pub fn release(mut self, consumer: ConsumerSync) -> Result<(), (AcquiredFrame, ConsumerSync, Error)> {
-        if !self.shared.capabilities.consumer_sync_kinds.contains(consumer.sync.kind) {
+        if !self.accepts(consumer.sync.kind) {
             return Err((self, consumer, Error::unsupported("render backend does not support this gpu sync kind")));
         }
         self.done = true;
-        give_back(&self.shared, self.slot, Some(consumer));
+        give_back(&self.shared, self.slot(), Some(consumer));
         Ok(())
     }
 
@@ -110,7 +109,7 @@ impl AcquiredFrame {
     /// the ring.
     pub fn discard(mut self) {
         self.done = true;
-        give_back(&self.shared, self.slot, None);
+        give_back(&self.shared, self.slot(), None);
     }
 }
 
@@ -162,7 +161,7 @@ impl Drop for FrameView {
 impl Drop for AcquiredFrame {
     fn drop(&mut self) {
         if !self.done {
-            give_back(&self.shared, self.slot, Some(ConsumerSync::of(GpuSync::of(SyncKind::CpuComplete))));
+            give_back(&self.shared, self.slot(), Some(ConsumerSync::of(GpuSync::of(SyncKind::CpuComplete))));
         }
     }
 }

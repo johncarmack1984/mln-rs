@@ -1,5 +1,5 @@
 use mln_engine::query::{RenderedQueryGeometry, RenderedQueryOptions, SourceQueryOptions};
-use mln_engine::target::{FrameDisposition, ResizeOutcome, SetRingOutcome, SlotReleaseOutcome, physical_size};
+use mln_engine::target::{FrameDisposition, ResizeOutcome, SetRingOutcome, SlotReleaseOutcome};
 use mln_engine::tile::feature::Feature;
 use mln_gfx::{ConsumerSync, GpuSync};
 use mln_style::bitmap::PremultipliedImage;
@@ -7,7 +7,6 @@ use mln_style::error::Error;
 use mln_style::size::Size;
 
 use super::{Worker, target_lost};
-use crate::render::session::RenderSessionState;
 use crate::render::target::{BorrowedRing, Surface};
 use crate::runtime::Outbox;
 
@@ -42,30 +41,11 @@ impl Worker {
             Some(session) => session.release_slot(slot, consumer),
             None => SlotReleaseOutcome::Failed(target_lost()),
         };
-        let (succeeded, error) = match outcome {
-            SlotReleaseOutcome::AlreadyReleased => {
-                self.shared.state.lock().ring.complete_release(slot, Some(kind), false);
-                return self.pump(turn);
-            }
-            SlotReleaseOutcome::Released => (true, None),
-            SlotReleaseOutcome::Failed(error) => (false, Some(error)),
-        };
-        let failed = {
-            let mut state = self.shared.state.lock();
-            state.ring.complete_release(slot, Some(kind), succeeded);
-            match error {
-                Some(error) if self.session.is_some() && state.lifecycle == RenderSessionState::Attached => {
-                    state.lifecycle = RenderSessionState::Failed;
-                    state.failure = Some(error);
-                    true
-                }
-                _ => false,
-            }
-        };
-        if failed {
-            self.end_demands(FrameDisposition::Failed, turn);
-            self.drop_gfx();
-            return self.run_queued(turn);
+        let released = self.shared.state.lock().ring.finish_release(slot, kind, outcome);
+        if let Err(error) = released
+            && self.fail(error, turn)
+        {
+            return;
         }
         self.pump(turn);
     }
@@ -114,9 +94,8 @@ impl Worker {
 
     /// Resizes the target, and draws at `scale_factor`, after the map resized.
     pub(crate) fn resize(&mut self, size: Size, scale_factor: f64, turn: &mut Outbox) -> Result<(), Error> {
-        let _ = physical_size(size, scale_factor)?;
         let session = self.session.as_mut().ok_or_else(target_lost)?;
-        let outcome = session.resize(size, scale_factor, || self.shared.state.lock().ring.prepare_exported_resize());
+        let outcome = session.resize(size, scale_factor, || self.shared.state.lock().ring.held_slots());
         match outcome {
             Ok(ResizeOutcome::Unchanged) => Ok(()),
             Ok(ResizeOutcome::Resized { reallocated_exported }) => {
@@ -137,7 +116,6 @@ impl Worker {
     /// Gives an exported ring new images of `size` logical pixels at
     /// `scale_factor`, also after a release, and renders the demands that wait.
     pub(crate) fn restore_exported(&mut self, size: Size, scale_factor: f64, turn: &mut Outbox) -> Result<(), Error> {
-        let _ = physical_size(size, scale_factor)?;
         let session = self.session.as_mut().ok_or_else(target_lost)?;
         if let Err(error) = session.restore_exported(size, scale_factor) {
             self.fail(error.clone(), turn);
@@ -174,12 +152,8 @@ impl Worker {
         surface: Surface,
         turn: &mut Outbox,
     ) -> Result<(), Error> {
-        let _ = physical_size(size, scale_factor)?;
         let waker = super::init::invalidate(&self.events);
         let session = self.session.as_mut().ok_or_else(target_lost)?;
-        if !session.local().is_presenting() {
-            return Err(Error::unsupported("only a surface target presents to another surface"));
-        }
         let replaced = session.set_surface(size, scale_factor, surface, None, &waker, Some(&self.events));
         // Even a failed replacement resizes the previous surface.
         self.sync_target_state(replaced.is_ok().then_some(true));

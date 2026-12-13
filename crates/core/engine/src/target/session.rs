@@ -10,13 +10,23 @@ use mln_style::size::Size;
 
 use super::attachment::{RendererFactory, StillOutcome, disown_still, physical_size};
 use super::device::{BorrowedRing, ConsumerSync, GpuSync, Surface, SurfaceOverlay, SyncKind};
-use super::frame::{DemandOrigin, FrameDisposition, FrameResult};
+use super::frame::{DemandMode, DemandOrigin, FrameDisposition, FrameResult};
 use super::local::LocalTarget;
-use super::ring::PublishedFrame;
+use super::ring::{PublishedFrame, RingPick, RingState};
 use crate::exec::event_queue::Waker;
 use crate::query::{FeatureExtensionValue, RenderedQueryGeometry, RenderedQueryOptions, SourceQueryOptions};
 use crate::tile::feature::Feature;
 use crate::{Renderer, RendererEvent, RendererEvents, Repaint, Update};
+
+/// What a driver should do with the pending still after a frame attempt.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
+pub enum StillProgress {
+    Finished,
+    WaitForUpdate,
+    WaitForTarget,
+    Retry,
+}
 
 /// The result, renderer events and ring handoff from one render attempt.
 #[doc(hidden)]
@@ -25,21 +35,37 @@ pub struct FrameOutput {
     pub events: Vec<RendererEvent>,
     /// Ring slot rendered into, paired with the published frame (or `None`
     /// when nothing was published so the caller frees the slot).
-    pub slot: Option<(usize, Option<PublishedFrame>)>,
+    slot: Option<(usize, Option<PublishedFrame>)>,
     /// Whether the target entered `LocalTarget::render` (vs failing readiness
     /// before starting a render pass).
     pub entered_render: bool,
-    /// A resource or frame error ended the pending still image.
-    pub still_failed: bool,
+    pub still: StillProgress,
     /// Whether `LocalTarget::render` returned `None` (no handoff produced).
-    pub handoff_none: bool,
+    pub(crate) handoff_none: bool,
 }
 
-/// Error message reported when an offscreen target cannot begin a frame at its
-/// current size and scale factor.
+impl FrameOutput {
+    /// Make the handoff visible with the final frame metadata, or free the
+    /// reserved slot. The caller synchronizes this with publishing the result.
+    pub fn finish_slot(&mut self, ring: &mut RingState) {
+        if let Some((slot, mut published)) = self.slot.take() {
+            if let Some(frame) = published.as_mut() {
+                frame.result.needs_repaint = self.result.needs_repaint;
+            }
+            ring.finish_slot(slot, published);
+        }
+    }
+}
+
+/// Why a frame could not proceed. A driver can park an asynchronous demand
+/// for an update or a slot. A synchronous caller returns immediately.
 #[doc(hidden)]
-pub const OFFSCREEN_NO_PIXELS_MESSAGE: &str =
-    "the offscreen target has no pixels at its size and scale factor, or more than the device's textures take";
+pub enum FrameBlock {
+    WaitForUpdate(FrameDisposition),
+    RingFull,
+    /// Terminal. Discard the session and its ring, including any reserved slot.
+    DeviceLost(Error),
+}
 
 /// Outcome of [`TargetSession::set_ring`].
 #[doc(hidden)]
@@ -151,7 +177,7 @@ impl TargetSession {
     }
 
     #[must_use]
-    pub fn device_lost(&self) -> Option<Error> {
+    pub(crate) fn device_lost(&self) -> Option<Error> {
         self.local.lost()
     }
 
@@ -162,37 +188,76 @@ impl TargetSession {
         update_generation > 0 && (update_generation != self.rendered_update || self.target_changed)
     }
 
-    /// Requires a fresh frame even if the map update hasn't changed.
-    pub fn mark_target_changed(&mut self) {
-        self.target_changed = true;
-    }
-
-    /// Renders `update` into `slot` (or a non-ring target) and builds the
-    /// [`FrameOutput`], updating generation counters and packaging any ring
-    /// handoff into a [`PublishedFrame`].
-    pub fn render_into_slot(
+    /// Evaluates and draws one demand. Reserve the slot and snapshot the
+    /// target generation together, without holding a lock during GPU work.
+    pub fn render_frame(
         &mut self,
         origin: DemandOrigin,
-        update: &Update,
-        target_generation: u64,
-        slot: Option<usize>,
-        still_owner: bool,
+        mode: DemandMode,
+        latest: Option<&Update>,
+        reserve: impl FnOnce(bool) -> (RingPick, u64),
         queued_events: Option<&RendererEvents>,
-    ) -> FrameOutput {
-        let unavailable = |events, entered_render, still_failed| FrameOutput {
-            result: FrameResult::unrendered(
-                origin,
-                if still_failed { FrameDisposition::NoUpdate } else { FrameDisposition::TargetNotReady },
-                update.generation,
-            ),
+    ) -> Result<FrameOutput, FrameBlock> {
+        let generation = latest.map_or(0, |update| update.generation);
+        let still_owner = origin == DemandOrigin::StillImage;
+        let unrendered = |disposition, still, slot: Option<usize>, entered_render, events| FrameOutput {
+            result: FrameResult::unrendered(origin, disposition, generation),
             events,
             slot: slot.map(|slot| (slot, None)),
             entered_render,
-            still_failed,
+            still,
             handoff_none: !entered_render,
         };
-        if slot.is_some_and(|slot| self.local.select_slot(slot).is_err()) || !self.local.ready_for_frame() {
-            return unavailable(Vec::new(), false, false);
+        if let Some(error) = self.device_lost() {
+            return Err(FrameBlock::DeviceLost(error));
+        }
+        let update = latest.filter(|_| mode == DemandMode::Force || self.has_unrendered_change(generation));
+        let released = self.local.released();
+        let (pick, target_generation) = reserve(update.is_some() && !released);
+        let unavailable = released || pick == RingPick::Quarantined;
+        if update.is_none() && mode == DemandMode::WaitForUpdate {
+            return Err(FrameBlock::WaitForUpdate(if unavailable {
+                FrameDisposition::TargetNotReady
+            } else {
+                FrameDisposition::NoUpdate
+            }));
+        }
+        if unavailable {
+            return Ok(unrendered(
+                FrameDisposition::TargetNotReady,
+                StillProgress::WaitForTarget,
+                None,
+                false,
+                Vec::new(),
+            ));
+        }
+        let Some(update) = update else {
+            return Ok(unrendered(FrameDisposition::NoUpdate, StillProgress::WaitForUpdate, None, false, Vec::new()));
+        };
+        let slot = match pick {
+            RingPick::Full => return Err(FrameBlock::RingFull),
+            RingPick::None | RingPick::Quarantined => None,
+            RingPick::Slot(slot) => Some(slot),
+        };
+        let ready = slot.is_none_or(|slot| self.local.select_slot(slot).is_ok()) && self.local.ready_for_frame();
+        // Beginning a frame can itself discover a lost device.
+        if let Some(error) = self.device_lost() {
+            return Err(FrameBlock::DeviceLost(error));
+        }
+        if !ready {
+            if still_owner && self.local.is_offscreen() {
+                let error = Error::invalid_state(
+                    "the offscreen target has no pixels at its size and scale factor, or more than the device's textures take",
+                );
+                return Ok(unrendered(
+                    FrameDisposition::NoUpdate,
+                    StillProgress::Finished,
+                    slot,
+                    false,
+                    vec![RendererEvent::ResourceError(error)],
+                ));
+            }
+            return Ok(unrendered(FrameDisposition::TargetNotReady, StillProgress::Retry, slot, false, Vec::new()));
         }
         let handoff = self.local.render(&update.parameters);
         let dropped = matches!(handoff, Some(Err(_)))
@@ -222,7 +287,9 @@ impl TargetSession {
                 })
             });
         if dropped {
-            return unavailable(events, true, still_failed);
+            let disposition = if still_failed { FrameDisposition::NoUpdate } else { FrameDisposition::TargetNotReady };
+            let still = if still_failed { StillProgress::Finished } else { StillProgress::Retry };
+            return Ok(unrendered(disposition, still, slot, true, events));
         }
 
         let report = events.iter().rev().find_map(|event| match event {
@@ -236,7 +303,7 @@ impl TargetSession {
                 self.has_frame = false;
             }
             self.record_update(update, still_owner, FrameDisposition::NoUpdate);
-            return unavailable(events, true, true);
+            return Ok(unrendered(FrameDisposition::NoUpdate, StillProgress::Finished, slot, true, events));
         }
         let result = match report {
             Some((mode, needs_repaint)) => {
@@ -271,7 +338,8 @@ impl TargetSession {
             };
             (slot, published)
         });
-        FrameOutput { result, events, slot, entered_render: true, still_failed: false, handoff_none }
+        let still = if report.is_some() { StillProgress::Finished } else { StillProgress::WaitForUpdate };
+        Ok(FrameOutput { result, events, slot, entered_render: true, still, handoff_none })
     }
 
     fn record_update(&mut self, update: &Update, still_owner: bool, disposition: FrameDisposition) {
@@ -420,9 +488,6 @@ impl TargetSession {
 
     /// Reads back the last rendered frame from an offscreen target.
     pub fn read_pixels(&mut self) -> Result<PremultipliedImage, Error> {
-        if !self.local.is_offscreen() {
-            return Err(Error::unsupported("only an offscreen target can read its frames back"));
-        }
         if !self.has_frame {
             return Err(Error::invalid_state("the map has no rendered frame since its target was attached or resized"));
         }

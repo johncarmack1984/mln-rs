@@ -380,6 +380,27 @@ impl CanvasFormat {
 }
 
 impl Surface {
+    pub(super) fn surface_type(&self) -> Option<SurfaceType> {
+        use mln_gfx::window::raw_window_handle::RawWindowHandle;
+        match &self.kind {
+            SurfaceKind::Window(window) => match window.window_handle().ok()?.as_raw() {
+                RawWindowHandle::Win32(_) => Some(SurfaceType::Win32),
+                RawWindowHandle::Xlib(_) => Some(SurfaceType::Xlib),
+                RawWindowHandle::Xcb(_) => Some(SurfaceType::Xcb),
+                RawWindowHandle::Wayland(_) => Some(SurfaceType::Wayland),
+                RawWindowHandle::AndroidNdk(_) => Some(SurfaceType::AndroidNdk),
+                RawWindowHandle::OhosNdk(_) => Some(SurfaceType::OhosNdk),
+                _ => None,
+            },
+            #[cfg(has_metal)]
+            SurfaceKind::MetalLayer(_) => Some(SurfaceType::MetalLayer),
+            #[cfg(has_d3d12)]
+            SurfaceKind::D3d12Composition { .. } => Some(SurfaceType::D3d12Composition),
+            #[cfg(any(has_native_gl, has_vulkan, has_native_webgpu, target_family = "wasm"))]
+            _ => None,
+        }
+    }
+
     pub(super) fn of(kind: SurfaceKind) -> Surface {
         Surface { kind, cap_frame_rate: true }
     }
@@ -664,6 +685,8 @@ pub enum Adapter {
 pub enum SurfaceType {
     /// A `CAMetalLayer`.
     MetalLayer,
+    /// A `DirectComposition` visual or XAML swap chain panel.
+    D3d12Composition,
     /// A Win32 window.
     Win32,
     /// An X11 window, through Xlib.
@@ -679,12 +702,22 @@ pub enum SurfaceType {
 }
 
 impl SurfaceType {
+    /// Check compatibility before a host transfers a window or layer.
+    #[doc(hidden)]
+    pub fn check_device(self, device: Option<&Device>) -> Result<(), Error> {
+        if device.map_or_else(|| self.presents_without_device(), |device| device.presents_to(self)) {
+            Ok(())
+        } else {
+            Err(Error::unsupported(format!("the device presents to no {self:?} surface")))
+        }
+    }
+
     /// Whether a device of `backend` presents to the surfaces of this type
     /// on this platform, in this build.
     #[must_use]
     pub fn presents_with(self, backend: BackendType) -> bool {
         let windowing = match self {
-            SurfaceType::MetalLayer => false,
+            SurfaceType::MetalLayer | SurfaceType::D3d12Composition => false,
             SurfaceType::Win32 => cfg!(windows),
             SurfaceType::Xlib | SurfaceType::Xcb | SurfaceType::Wayland => {
                 cfg!(all(unix, not(target_vendor = "apple"), not(target_os = "android"), not(target_env = "ohos")))
@@ -712,7 +745,17 @@ impl SurfaceType {
             // wgpu's Vulkan backend makes no OpenHarmony surface, and this
             // build has no wgpu GLES backend.
             BackendType::WebGPU => cfg!(has_native_webgpu) && windowing && self != SurfaceType::OhosNdk,
-            BackendType::D3D12 => cfg!(has_d3d12) && self == SurfaceType::Win32,
+            BackendType::D3D12 => cfg!(has_d3d12) && matches!(self, Self::Win32 | Self::D3d12Composition),
+        }
+    }
+
+    /// Check availability before adopting a replacement window or layer.
+    #[doc(hidden)]
+    pub fn check_available(self) -> Result<(), Error> {
+        if self.presents_with_any() {
+            Ok(())
+        } else {
+            Err(Error::unsupported(format!("this build presents to no {self:?} surface")))
         }
     }
 

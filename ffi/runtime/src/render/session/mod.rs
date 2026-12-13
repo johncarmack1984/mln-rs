@@ -10,7 +10,7 @@ use std::sync::Arc;
 use mln_builtins::{Features, Page};
 use mln_engine::camera::LogicalExtent;
 use mln_engine::query::{RenderedQueryGeometry, RenderedQueryOptions, SourceQueryOptions};
-use mln_engine::target::{DemandOrigin, FrameDemand, FrameResult};
+use mln_engine::target::{DemandOrigin, FrameDemand, FrameResult, TargetChange, TargetKind};
 use mln_engine::tile::feature::Feature;
 use mln_style::bitmap::PremultipliedImage;
 use mln_style::error::Error;
@@ -170,6 +170,18 @@ impl Map {
         Ok(DriverWork::new(shared))
     }
 
+    /// Check the session before retaining host objects for a replacement.
+    /// The submission checks again under the lock that orders target changes.
+    pub fn check_target_replacement(&self, size: Option<Size>) -> Result<(), Error> {
+        let shared = self.require_target()?;
+        let state = shared.state.lock();
+        check_usable(&state)?;
+        if let Some(size) = size {
+            mln_engine::target::physical_size(size, state.sent_scale_factor)?;
+        }
+        Ok(())
+    }
+
     /// What the map's attached render target can do.
     pub fn render_capabilities(&self) -> Result<RenderSessionCapabilities, Error> {
         let shared = self.require_target()?;
@@ -177,7 +189,17 @@ impl Map {
         if state.released {
             return Err(released());
         }
-        Ok(shared.capabilities)
+        let ring = shared.kind.ring();
+        Ok(RenderSessionCapabilities {
+            driver: shared.driver,
+            texture_ring_depth: ring.map_or(1, |ring| ring.depth as u32),
+            frame_acquisition: ring.is_some(),
+            readback: shared.kind == TargetKind::Offscreen,
+            presentation: shared.kind == TargetKind::Surface,
+            producer_sync_kind: ring.map(|ring| ring.producer),
+            consumer_sync_kinds: ring.map_or(SyncKinds::NONE, |ring| ring.consumer),
+            export_kind: ring.and_then(|ring| ring.export_kind),
+        })
     }
 
     /// The state of the map's current or most recent render target, or `None`
@@ -210,44 +232,23 @@ impl Map {
         let shared = self.require_target()?;
         let mut state = shared.state.lock();
         check_usable(&state)?;
-        if !shared.capabilities.frame_acquisition {
-            return Err(Error::unsupported("render session does not expose acquired texture frames"));
-        }
         if state.pending_retargets != 0 {
             return Ok(None);
         }
-        let Some((index, frame)) = state.ring.acquire_newest() else { return Ok(None) };
+        let Some(frame) = state.ring.acquire(shared.id.0, shared.kind)? else { return Ok(None) };
         state.acquired_frames += 1;
         drop(state);
-        Ok(Some(AcquiredFrame { shared, slot: index, frame, done: false }))
+        Ok(Some(AcquiredFrame { shared, frame, done: false }))
     }
 
     /// Gives a borrowed ring new textures of `size` logical pixels.
     pub fn set_ring(&self, size: Size, ring: BorrowedRing, reply: Reply<(Applied, GpuSync)>) -> Result<(), Error> {
         let shared = self.require_target()?;
-        {
-            let state = shared.state.lock();
-            check_usable(&state)?;
-            if shared.capabilities.readback {
-                return Err(Error::unsupported("an offscreen session keeps its target"));
-            }
-            if !shared.capabilities.frame_acquisition {
-                return Err(Error::unsupported("a surface session takes no caller-owned texture"));
-            }
-            if shared.capabilities.export_kind.is_some() {
-                return Err(Error::unsupported("an exported ring takes an exported ring, not the host's textures"));
-            }
-            if ring.depth() != state.ring.depth() {
-                return Err(Error::invalid_argument(
-                    "texture_count must equal the ring depth the session attached with",
-                ));
-            }
-        }
         resize_target_then(
             &shared,
             size,
             None,
-            Retarget::RequireNoAcquired("cannot replace the render target while a texture frame is acquired"),
+            TargetChange::borrowed(&ring),
             reply,
             move |worker, size, scale_factor, applied, turn| {
                 Ok((applied, worker.set_ring(size, scale_factor, &ring, turn)?))
@@ -316,18 +317,12 @@ impl Map {
         extent: LogicalExtent,
         reply: Reply<Applied>,
     ) -> Result<(), Error> {
-        check_usable(&shared.state.lock())?;
-        let capabilities = shared.capabilities;
-        if capabilities.frame_acquisition && capabilities.export_kind.is_none() {
-            return Err(Error::unsupported("a borrowed ring is sized by its owner: give it new textures instead"));
-        }
         let LogicalExtent { size, scale_factor } = extent;
-        mln_engine::map::validate_scale_factor(scale_factor)?;
         resize_target_then(
             shared,
             size,
             Some(scale_factor),
-            if capabilities.export_kind.is_some() { Retarget::AllowAcquired } else { Retarget::None },
+            TargetChange::Resize,
             reply,
             |worker, size, scale_factor, applied, turn| worker.resize(size, scale_factor, turn).map(|()| applied),
         )
@@ -337,17 +332,11 @@ impl Map {
     /// renderer and its loaded tiles alive.
     pub fn release_target(&self, reply: Reply<Option<GpuSync>>) -> Result<(), Error> {
         self.prepare_target_operation(reply, |shared, state| {
-            let capabilities = shared.capabilities;
-            if !capabilities.presentation && !capabilities.frame_acquisition {
-                return Err(Error::unsupported("an offscreen session keeps its target"));
-            }
-            if state.acquired_frames != 0 {
-                return Err(Error::invalid_state("release every acquired frame before the target"));
-            }
+            shared.kind.check(TargetChange::Release, state.acquired_frames != 0)?;
             if let Some(pacing) = state.pacing.as_mut() {
                 pacing.clear();
             }
-            let guard = capabilities.frame_acquisition.then(|| RetargetGuard::new(shared, state));
+            let guard = shared.kind.ring().is_some().then(|| RetargetGuard::new(shared, state));
             Ok(move |worker: &mut Worker, demands, turn: &mut Outbox| {
                 let sync = worker.release_target(demands, turn)?;
                 if let Some(guard) = guard {
@@ -361,19 +350,11 @@ impl Map {
     /// Gives an exported-ring target new images of `size` logical pixels.
     pub fn set_exported(&self, size: Size, ring: &ExportedRing, reply: Reply<Applied>) -> Result<(), Error> {
         let shared = self.require_target()?;
-        check_usable(&shared.state.lock())?;
-        let capabilities = shared.capabilities;
-        let Some(kind) = capabilities.export_kind else {
-            return Err(Error::unsupported("only a session that exports its ring takes an exported ring"));
-        };
-        if ring.depth != capabilities.texture_ring_depth as usize || !ring.kinds.contains(kind) {
-            return Err(Error::invalid_argument("an exported ring takes the depth and kinds that it attached with"));
-        }
         resize_target_then(
             &shared,
             size,
             None,
-            Retarget::RequireNoAcquired("release every acquired frame before the target"),
+            TargetChange::Exported(Some(ring)),
             reply,
             |worker, size, scale_factor, applied, turn| {
                 worker.restore_exported(size, scale_factor, turn).map(|()| applied)
@@ -384,26 +365,11 @@ impl Map {
     /// Gives a surface target a new surface of `size` logical pixels.
     pub fn set_surface(&self, size: Size, surface: Surface, reply: Reply<Applied>) -> Result<(), Error> {
         let shared = self.require_target()?;
-        check_usable(&shared.state.lock())?;
-        let capabilities = shared.capabilities;
-        if capabilities.frame_acquisition {
-            return Err(Error::unsupported("a borrowed texture session takes no native surface"));
-        }
-        if !capabilities.presentation {
-            return Err(Error::unsupported("an offscreen session keeps its target"));
-        }
-        surface.check_area()?;
+        let change = TargetChange::surface(&surface);
         let surface = SentSurface::new(surface);
-        resize_target_then(
-            &shared,
-            size,
-            None,
-            Retarget::None,
-            reply,
-            move |worker, size, scale_factor, applied, turn| {
-                worker.set_surface(size, scale_factor, surface.receive()?, turn).map(|()| applied)
-            },
-        )
+        resize_target_then(&shared, size, None, change, reply, move |worker, size, scale_factor, applied, turn| {
+            worker.set_surface(size, scale_factor, surface.receive()?, turn).map(|()| applied)
+        })
     }
 
     /// Ends pending frame demands and completes once earlier target work has
@@ -431,9 +397,7 @@ impl Map {
     pub fn read_texture(&self, reply: Reply<PremultipliedImage>) -> Result<(), Error> {
         let shared = self.require_target()?;
         check_usable(&shared.state.lock())?;
-        if !shared.capabilities.readback {
-            return Err(Error::unsupported("a surface session can't read its frames back"));
-        }
+        shared.kind.check_readback()?;
         self.target_operation(reply, |worker, _| worker.read_texture())
     }
 
@@ -582,39 +546,25 @@ impl Drop for RetargetGuard {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Retarget {
-    None,
-    AllowAcquired,
-    RequireNoAcquired(&'static str),
-}
-
 fn resize_target_then<T: Send + 'static>(
     shared: &Arc<SessionShared>,
     size: Size,
     scale_factor: Option<f64>,
-    retarget: Retarget,
+    retarget: TargetChange<'_>,
     reply: Reply<T>,
     change: impl FnOnce(&mut Worker, Size, f64, Applied, &mut Outbox) -> Result<T, Error> + Send + 'static,
 ) -> Result<(), Error> {
-    if size.is_empty() {
-        return Err(Error::invalid_argument("the target's size must not be empty"));
-    }
     let mut state = shared.state.lock();
     check_usable(&state)?;
-    if let Retarget::RequireNoAcquired(message) = retarget
-        && state.acquired_frames != 0
-    {
-        return Err(Error::invalid_state(message));
-    }
     let map = state.map.clone().ok_or_else(|| Error::invalid_state("the render session has no map"))?;
     let scale_factor = scale_factor.unwrap_or(state.sent_scale_factor);
     mln_engine::target::physical_size(size, scale_factor)?;
+    shared.kind.check(retarget, state.acquired_frames != 0)?;
     let post = map.resize_for_session(size, scale_factor, Arc::clone(shared), || {
         state.sent_scale_factor = scale_factor;
         state.resizes_sent += 1;
         let work = state.register(reply.into_resolver());
-        let guard = (!matches!(retarget, Retarget::None)).then(|| RetargetGuard::new(shared, &mut state));
+        let guard = shared.kind.ring().is_some().then(|| RetargetGuard::new(shared, &mut state));
         let landing = worker::ResizeLanding::new(shared.queue.clone());
         move |worker: &mut Worker, result: Result<Applied, Error>, turn: &mut Outbox| {
             if let Some(resolver) = worker.take_work::<T>(work) {

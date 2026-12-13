@@ -92,7 +92,7 @@ pub(in super::super) fn ring_texture(
 pub(in super::super) fn surface_extension(surface: SurfaceType) -> Option<&'static CStr> {
     use mln_vulkan::ash::khr;
     match surface {
-        SurfaceType::MetalLayer => None,
+        SurfaceType::MetalLayer | SurfaceType::D3d12Composition => None,
         SurfaceType::Win32 => Some(khr::win32_surface::NAME),
         SurfaceType::Xlib => Some(khr::xlib_surface::NAME),
         SurfaceType::Xcb => Some(khr::xcb_surface::NAME),

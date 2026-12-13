@@ -2,11 +2,10 @@ use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 
 use mln_engine::target::{
-    DemandMode, DemandOrigin, FrameDisposition, FrameOutput, FrameResult, OFFSCREEN_NO_PIXELS_MESSAGE, PublishedFrame,
-    RingPick, TargetSession,
+    DemandMode, DemandOrigin, FrameBlock, FrameDisposition, FrameOutput, FrameResult, RingPick, RingState,
+    StillProgress, TargetSession,
 };
-use mln_engine::{RendererEvent, StillImageId, Update};
-use mln_style::error::Error;
+use mln_engine::{StillImageId, Update};
 
 use super::{Task, Worker};
 use crate::render::session::{PreparedDemand, RenderSessionState, SessionShared};
@@ -18,6 +17,9 @@ pub(super) struct PendingDemand {
     pub(super) demand: PreparedDemand,
     /// The demand's place among the demands that reached the session.
     serial: u64,
+    /// A retry follows a pending replacement even if it has to rejoin the
+    /// command queue. A first attempt keeps the target order at submission.
+    retry: bool,
 }
 
 pub(super) struct StillDemand {
@@ -67,7 +69,7 @@ impl Worker {
             self.waiting.retain(|(pending, _)| keep(pending));
         }
         self.demands_received += 1;
-        self.queue.push_back(PendingDemand { demand, serial: self.demands_received });
+        self.queue.push_back(PendingDemand { demand, serial: self.demands_received, retry: false });
         self.pump(turn);
     }
 
@@ -84,14 +86,10 @@ impl Worker {
             }
             return self.run_queued(turn);
         }
-        while !self.yielding && !self.parked.is_empty() {
-            let latest = self.latest();
-            if self.retargeting() {
-                self.run_queued(turn);
-                return self.still_image_changed(turn);
-            }
-            let Some(pending) = self.parked.pop_front() else { break };
-            if let Some(pending) = self.evaluate_with(pending, latest.as_ref(), turn) {
+        while !self.yielding
+            && let Some(pending) = self.parked.pop_front()
+        {
+            if let Some(pending) = self.evaluate(pending, turn) {
                 self.parked.push_front(pending);
                 self.run_queued(turn);
                 return self.still_image_changed(turn);
@@ -187,15 +185,19 @@ impl Worker {
         }
     }
 
-    /// Returns the demand if every usable slot is busy.
+    /// Returning a slot can move a parked demand back to the command
+    /// queue. Both paths must wait for any replacement already in flight.
     fn evaluate(&mut self, pending: PendingDemand, turn: &mut Outbox) -> Option<PendingDemand> {
         let latest = self.latest();
+        if pending.retry && self.session.is_some() && self.retargeting() {
+            return Some(pending);
+        }
         self.evaluate_with(pending, latest.as_ref(), turn)
     }
 
     fn evaluate_with(
         &mut self,
-        pending: PendingDemand,
+        mut pending: PendingDemand,
         latest: Option<&Update>,
         turn: &mut Outbox,
     ) -> Option<PendingDemand> {
@@ -207,45 +209,28 @@ impl Worker {
             self.shared.publish(FrameResult::unrendered(origin, disposition, generation), turn);
             return None;
         };
-        if let Some(error) = session.device_lost() {
-            self.log_and_fail_device_lost(error, turn);
-            self.shared.publish(FrameResult::unrendered(origin, FrameDisposition::Failed, generation), turn);
-            return None;
-        }
-        let draw = match latest {
-            Some(update) if pending.demand.mode == DemandMode::Force || session.has_unrendered_change(generation) => {
-                let (pick, target_generation) = self.shared.pick_slot();
-                match pick {
-                    RingPick::Full => return Some(pending),
-                    RingPick::Quarantined => Err(FrameDisposition::TargetNotReady),
-                    RingPick::Slot(slot) => Ok((update, Some(slot), target_generation)),
-                    RingPick::None => Ok((update, None, target_generation)),
-                }
-            }
-            _ if pending.demand.mode == DemandMode::WaitForUpdate => {
-                self.waiting.push((pending, generation));
+        let mode = pending.demand.mode;
+        pending.retry = true;
+        self.rendering = Some(pending);
+        let attempt =
+            session.render_frame(origin, mode, latest, |draw| self.shared.pick_slot(draw), Some(&self.events));
+        let rendered = match attempt {
+            Err(FrameBlock::RingFull) => return self.rendering.take(),
+            Err(FrameBlock::WaitForUpdate(_)) => {
+                self.waiting.push((self.rendering.take()?, generation));
                 return None;
             }
-            _ => Err(FrameDisposition::NoUpdate),
-        };
-        let rendered = match draw {
-            Ok((update, slot, target_generation)) => {
-                self.yielding = self.shared.driver == Driver::CoreWorker;
-                self.rendering = Some(pending);
-                let output =
-                    session.render_into_slot(origin, update, target_generation, slot, false, Some(&self.events));
-                let pending = self.rendering.take();
+            Err(FrameBlock::DeviceLost(error)) => {
+                self.log_and_fail_device_lost(&error, turn);
+                return None;
+            }
+            Ok(output) => {
                 let rendered = output.result.disposition == FrameDisposition::Rendered;
                 self.publish_output(output, turn);
-                drop(pending);
                 rendered
             }
-            Err(disposition) => {
-                self.shared.publish(FrameResult::unrendered(origin, disposition, generation), turn);
-                drop(pending);
-                false
-            }
         };
+        self.rendering = None;
         // An update arriving while this demand was pending had its wake held back.
         if self.latest_generation() != generation || (rendered && self.map_animating()) {
             self.wake_for_redraw(turn);
@@ -256,7 +241,27 @@ impl Worker {
     /// The still image that waits for a frame, which the updates that ask
     /// for it carry, or `None`.
     pub(super) fn pending_still_image(&self) -> Option<StillImageId> {
-        self.channel.as_ref()?.published.pending_still_image()
+        self.channel.as_ref()?.reader.pending_still_image()
+    }
+
+    /// Reconcile the worker's demand with the map's published request.
+    /// A host frame can discover device loss ahead of the still's own wake.
+    pub(super) fn sync_still(&mut self, pending: Option<StillImageId>, turn: &mut Outbox) -> Option<StillImageId> {
+        let origin = DemandOrigin::StillImage;
+        if self.still.as_ref().is_some_and(|still| Some(still.request) != pending) {
+            self.still = None;
+            self.shared
+                .publish(FrameResult::unrendered(origin, FrameDisposition::NoUpdate, self.latest_generation()), turn);
+        }
+        pending.filter(|id| self.still_rendered.is_none_or(|rendered| *id > rendered))
+    }
+
+    /// Register a demand even if a terminal failure prevents drawing it.
+    pub(super) fn begin_still(&mut self, request: StillImageId) {
+        if self.still.is_none() {
+            self.demands_received += 1;
+            self.still = Some(StillDemand { request, serial: self.demands_received, tried: None });
+        }
     }
 
     /// A still demand ends when its request goes away, renders or fails.
@@ -271,20 +276,12 @@ impl Worker {
             }
             return;
         }
+        let Some(pending) = self.sync_still(pending, turn) else { return };
+        if self.still.is_none() && !self.can_render() {
+            return;
+        }
+        self.begin_still(pending);
         let origin = DemandOrigin::StillImage;
-        if self.still.as_ref().is_some_and(|still| Some(still.request) != pending) {
-            self.still = None;
-            self.shared
-                .publish(FrameResult::unrendered(origin, FrameDisposition::NoUpdate, self.latest_generation()), turn);
-        }
-        let Some(pending) = pending else { return };
-        if self.still.is_none() {
-            if self.still_rendered.is_some_and(|rendered| pending <= rendered) || !self.can_render() {
-                return;
-            }
-            self.demands_received += 1;
-            self.still = Some(StillDemand { request: pending, serial: self.demands_received, tried: None });
-        }
         if Some(pending) == self.still_failing {
             return;
         }
@@ -296,48 +293,35 @@ impl Worker {
             return;
         }
         let Some(session) = self.session.as_mut() else { return };
-        // Beginning a frame can itself reveal a lost device.
-        let ready = session.local_mut().ready_for_frame();
-        if let Some(error) = session.device_lost() {
-            return self.log_and_fail_device_lost(error, turn);
-        }
-        let unrendered = |disposition| FrameResult::unrendered(origin, disposition, update.generation);
-        if !ready {
-            if session.local().is_offscreen() {
-                self.still = None;
-                self.still_rendered = Some(pending);
-                self.shared.publish(unrendered(FrameDisposition::NoUpdate), turn);
-                let error = Error::invalid_state(OFFSCREEN_NO_PIXELS_MESSAGE);
-                self.forward(vec![RendererEvent::ResourceError(error)]);
-            }
-            return;
-        }
-        let (pick, target_generation) = self.shared.pick_slot();
-        let slot = match pick {
-            RingPick::Full => return,
-            RingPick::Quarantined => {
-                self.still = None;
-                return self.shared.publish(unrendered(FrameDisposition::TargetNotReady), turn);
-            }
-            RingPick::None => None,
-            RingPick::Slot(slot) => Some(slot),
+        let mut frame = match session.render_frame(
+            origin,
+            DemandMode::Force,
+            Some(&update),
+            |draw| self.shared.pick_slot(draw),
+            Some(&self.events),
+        ) {
+            Err(FrameBlock::DeviceLost(error)) => return self.log_and_fail_device_lost(&error, turn),
+            Err(FrameBlock::RingFull | FrameBlock::WaitForUpdate(_)) => return,
+            Ok(frame) => frame,
         };
-        self.yielding = self.shared.driver == Driver::CoreWorker;
-        let frame = session.render_into_slot(origin, &update, target_generation, slot, true, Some(&self.events));
-        if frame.still_failed || frame.result.disposition == FrameDisposition::Rendered {
-            self.still = None;
-            self.still_rendered = Some(pending);
-            return self.publish_output(frame, turn);
+        match frame.still {
+            StillProgress::Finished | StillProgress::WaitForTarget => {
+                self.still = None;
+                // A new target can still satisfy a request that lost its ring.
+                if frame.still == StillProgress::Finished {
+                    self.still_rendered = Some(pending);
+                }
+                return self.publish_output(frame, turn);
+            }
+            StillProgress::WaitForUpdate => {
+                if let Some(still) = self.still.as_mut() {
+                    still.tried = Some(update.generation);
+                }
+            }
+            StillProgress::Retry => {}
         }
-        // A dropped surface frame may retry without a newer update.
-        if frame.result.disposition == FrameDisposition::NoUpdate
-            && let Some(still) = self.still.as_mut()
-        {
-            still.tried = Some(update.generation);
-        }
-        if let Some((slot, published)) = frame.slot {
-            self.shared.state.lock().ring.finish_slot(slot, published);
-        }
+        self.yielding = frame.entered_render && self.shared.driver == Driver::CoreWorker;
+        frame.finish_slot(&mut self.shared.state.lock().ring);
         self.forward(frame.events);
     }
 
@@ -354,13 +338,18 @@ impl Worker {
     /// Publishes a [`FrameOutput`]: updates graphics-object count, publishes
     /// the frame result and ring slot atomically, then forwards renderer
     /// events to the map.
-    fn publish_output(&mut self, output: FrameOutput, turn: &mut Outbox) {
+    fn publish_output(&mut self, mut output: FrameOutput, turn: &mut Outbox) {
         if output.entered_render {
+            self.yielding = self.shared.driver == Driver::CoreWorker;
             let mut state = self.shared.state.lock();
             state.graphics_objects = state.graphics_objects.max(TargetSession::GRAPHICS_OBJECTS);
         }
-        self.shared.publish_frame(output.slot, output.result, turn);
-        self.forward(output.events);
+        let events = std::mem::take(&mut output.events);
+        self.shared.publish_frame(turn, |ring| {
+            output.finish_slot(ring);
+            output.result
+        });
+        self.forward(events);
     }
 
     /// Ends host demands in delivery order, then the still image. Each guard
@@ -431,15 +420,15 @@ impl Worker {
 
 impl SessionShared {
     /// Picks a slot and reads the target generation that the frame will show.
-    fn pick_slot(&self) -> (RingPick, u64) {
+    fn pick_slot(&self, draw: bool) -> (RingPick, u64) {
         let mut state = self.state.lock();
-        (state.ring.pick_slot(), state.generation)
+        (state.ring.pick_slot(draw), state.generation)
     }
 
     /// Queues a frame result for the host, and wakes it unless it was woken
     /// since its last drain.
     pub(super) fn publish(&self, result: FrameResult, turn: &mut Outbox) {
-        self.publish_frame(None, result, turn);
+        self.publish_frame(turn, |_| result);
     }
 
     /// Publishes a frame: ends the ring `slot` it rendered into, with what
@@ -447,12 +436,10 @@ impl SessionShared {
     /// The slot, the result and the session's frame generation change under
     /// one lock, so a snapshot shows a frame only once its result can be
     /// drained and, in a ring, its slot acquired.
-    fn publish_frame(&self, slot: Option<(usize, Option<PublishedFrame>)>, result: FrameResult, turn: &mut Outbox) {
+    fn publish_frame(&self, turn: &mut Outbox, finish: impl FnOnce(&mut RingState) -> FrameResult) {
         let wake = {
             let mut state = self.state.lock();
-            if let Some((slot, published)) = slot {
-                state.ring.finish_slot(slot, published);
-            }
+            let result = finish(&mut state.ring);
             state.frame_generation = state.frame_generation.max(result.frame_generation);
             state.results.push(result);
             let wake = !state.frame_woken;

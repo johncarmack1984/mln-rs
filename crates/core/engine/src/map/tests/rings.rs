@@ -302,7 +302,7 @@ mod webgpu_rings {
         map.discard_frame(held2).expect("discard held2");
         assert_eq!(map.acquired_frames(), 0);
         assert_eq!(
-            map.render(DemandMode::Force).expect("all quarantined").disposition,
+            map.render(DemandMode::IfChanged).expect("all quarantined").disposition,
             FrameDisposition::TargetNotReady
         );
 

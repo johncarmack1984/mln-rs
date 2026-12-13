@@ -357,6 +357,20 @@ pub(super) mod gpu_tests {
     }
 
     #[test]
+    fn an_offscreen_still_without_pixels_fails_without_publishing_a_frame() {
+        let size = Size::new(64, 64);
+        let mut map = portable_map(MapMode::Static, size);
+        map.set_target(MapTarget::Offscreen { size, device: None }).unwrap();
+        map.set_style_json(&solid_background_style("red")).unwrap();
+        map.resize(LogicalExtent::new(Size::new(1, 64), 0.25)).unwrap();
+        map.request_still_image().unwrap();
+        let frame = map.render(DemandMode::IfChanged).unwrap();
+        assert_eq!(frame.disposition, FrameDisposition::NoUpdate);
+        assert_eq!(map.take_still_image().unwrap().unwrap_err().kind, ErrorKind::InvalidState);
+        assert_eq!(map.read_pixels().unwrap_err().kind, ErrorKind::InvalidState);
+    }
+
+    #[test]
     fn offscreen_target_renders_background_edits_resize_and_reattach() {
         let mut map = portable_map(MapMode::Continuous, Size::new(32, 32));
         map.set_target(MapTarget::Offscreen { size: Size::new(32, 32), device: None }).expect("attach offscreen");

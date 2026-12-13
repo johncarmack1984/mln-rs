@@ -91,3 +91,16 @@ fn attach_rejects_an_empty_surface() {
         map.attach_target(target, AttachOptions::default(), Reply::ignore()).unwrap_err().kind
     );
 }
+
+#[test]
+fn an_oversized_attachment_leaves_the_map_free() {
+    let runtime = runtime();
+    let map = map(&runtime);
+    wait(|r| map.resize(mln_engine::camera::LogicalExtent::new(SIZE, 2.0), r));
+    let target = offscreen(Size::new(u32::MAX, 64));
+    assert_eq!(
+        ErrorKind::InvalidArgument,
+        map.attach_target(target, AttachOptions::default(), Reply::ignore()).unwrap_err().kind
+    );
+    assert!(map.render_snapshot().unwrap().is_none());
+}

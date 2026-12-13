@@ -62,7 +62,7 @@ impl Driven {
         Driven { driver: map.take_driver_work().unwrap(), wakes }
     }
 
-    fn service(&self) -> Result<ServiceOutcome, mln_runtime::Error> {
+    pub(super) fn service(&self) -> Result<ServiceOutcome, mln_runtime::Error> {
         self.driver.service()
     }
 
@@ -126,7 +126,7 @@ impl Driven {
     /// Services until a service leaves no wake behind, once the runtime's
     /// thread has run what the service sent it: work that comes in during a
     /// service wakes the host again.
-    fn settle(&self, map: &Map) {
+    pub(super) fn settle(&self, map: &Map) {
         loop {
             let seen = self.wakes.get();
             self.service().unwrap();
@@ -481,6 +481,23 @@ fn one_thread_drives_the_sessions_of_two_maps() {
     assert_eq!([0, 0, 255, 255], blue_driven.center_pixel(&blue));
     red_driven.release(&red);
     blue_driven.release(&blue);
+}
+
+#[test]
+fn a_read_before_resize_sees_the_frame_demanded_before_it() {
+    let runtime = runtime();
+    let map = map_of(&runtime, "#ff0000");
+    let driven = attach(&map, caller_options());
+    map.demand_frame(FrameDemand::new(DemandMode::Force, 0)).unwrap();
+    let (reply, pixels) = driven.reply();
+    map.read_texture(reply).unwrap();
+    let (reply, resized) = driven.reply();
+    map.resize(LogicalExtent::new(Size::new(32, 48), 1.0), reply).unwrap();
+    // Let the map start resizing before the driver services the earlier draw.
+    wait(|r| map.camera(r));
+    assert_eq!(SIZE, driven.serviced(pixels).unwrap().size);
+    driven.serviced(resized).unwrap();
+    driven.release(&map);
 }
 
 #[test]

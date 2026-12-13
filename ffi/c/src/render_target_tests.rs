@@ -387,7 +387,7 @@ fn an_xlib_window_target_presents_moves_and_rescales_on_each_backend() {
 
     use crate::generated::types::{
         MLN_FRAME_DEMAND_FORCE, MLN_GPU_DEVICE_OPTION_BACKEND, MLN_RENDER_CAPABILITY_PRESENTATION,
-        MLN_RENDER_RESULT_RENDERED, MLN_STATUS_OK, mln_gpu_device_options, mln_render_capabilities,
+        MLN_RENDER_RESULT_RENDERED, MLN_STATUS_OK, mln_gpu_device_options, mln_logical_extent, mln_render_capabilities,
     };
     use crate::gpu_device::mln_gpu_device_create;
     use crate::map::tests::{create_map, options, release_map, style_text};

@@ -157,7 +157,7 @@ pub struct PublishedFrame {
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RingPick {
-    /// The target has no ring.
+    /// No slot needed for this frame.
     None,
     /// The ring's texture at this slot, which is now marked as rendering.
     Slot(usize),
@@ -231,15 +231,14 @@ impl RingState {
         !self.slots.is_empty() && self.slots.iter().all(|slot| slot.quarantined)
     }
 
-    /// Picks the slot that the next frame should render into and marks it as
-    /// rendering: prefers an empty free slot, or else the free slot holding
-    /// the oldest unacquired frame.
-    pub fn pick_slot(&mut self) -> RingPick {
-        if self.slots.is_empty() {
-            return RingPick::None;
-        }
-        if self.slots.iter().all(|slot| slot.quarantined) {
+    /// Reports a quarantined ring even when idle. Only a draw reserves a
+    /// slot and evicts an unacquired frame.
+    pub fn pick_slot(&mut self, draw: bool) -> RingPick {
+        if self.all_quarantined() {
             return RingPick::Quarantined;
+        }
+        if !draw || self.slots.is_empty() {
+            return RingPick::None;
         }
         let free = self.slots.iter().enumerate().filter(|(_, slot)| !slot.busy());
         let index = free
@@ -269,7 +268,12 @@ impl RingState {
 
     /// Takes the newest unacquired frame rendered into the ring, discarding
     /// any older unacquired frames so the host always receives the latest one.
-    pub fn acquire_newest(&mut self) -> Option<(usize, PublishedFrame)> {
+    pub fn acquire(&mut self, id: u64, target: super::TargetKind) -> Result<Option<AcquiredFrame>, Error> {
+        let plan = target.ring().ok_or_else(|| Error::unsupported("only a ring target exposes acquired frames"))?;
+        Ok(self.acquire_newest().map(|(slot, frame)| AcquiredFrame::new(id, slot, frame, plan.consumer)))
+    }
+
+    fn acquire_newest(&mut self) -> Option<(usize, PublishedFrame)> {
         let newest = self
             .slots
             .iter()
@@ -290,9 +294,22 @@ impl RingState {
 
     /// Completes releasing `slot` with a consumer sync of `kind`.
     ///
-    /// When `succeeded` is `false` and `kind != SyncKind::CpuComplete` on a
-    /// non-retired slot, quarantines the slot because the host's GPU may still
-    /// be reading it without an installed wait.
+    /// Without a successful wait the host's GPU may still be reading the
+    /// texture, so quarantine it unless the slot was retired or the CPU waited.
+    pub fn finish_release(
+        &mut self,
+        slot: usize,
+        kind: SyncKind,
+        outcome: super::SlotReleaseOutcome,
+    ) -> Result<(), Error> {
+        self.complete_release(slot, Some(kind), matches!(outcome, super::SlotReleaseOutcome::Released));
+        match outcome {
+            super::SlotReleaseOutcome::Failed(error) => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    /// Return a slot after a sync wait, or after teardown prevented the wait.
     pub fn complete_release(&mut self, slot: usize, kind: Option<SyncKind>, succeeded: bool) {
         if let Some(entry) = self.slots.get_mut(slot) {
             entry.acquired = false;
@@ -338,15 +355,6 @@ impl RingState {
     #[must_use]
     pub fn held_slots(&self) -> Vec<usize> {
         self.slots.iter().enumerate().filter(|(_, slot)| slot.acquired).map(|(index, _)| index).collect()
-    }
-
-    /// Clears unacquired frames and returns the indices of acquired slots
-    /// before an exported-ring resize.
-    pub fn prepare_exported_resize(&mut self) -> Vec<usize> {
-        for slot in self.slots.iter_mut().filter(|slot| !slot.acquired) {
-            slot.frame = None;
-        }
-        self.held_slots()
     }
 
     /// Updates slot state after an exported ring allocated new images:
@@ -412,13 +420,13 @@ mod tests {
 
         // Render into all 3 slots without acquiring.
         for generation in 1..=3 {
-            let RingPick::Slot(slot) = ring.pick_slot() else { panic!("expected slot") };
+            let RingPick::Slot(slot) = ring.pick_slot(true) else { panic!("expected slot") };
             assert_eq!(slot, (generation - 1) as usize);
             ring.finish_slot(slot, Some(published(generation)));
         }
 
         // 4th render overwrites slot 0 (oldest unacquired frame, gen 1).
-        assert_eq!(ring.pick_slot(), RingPick::Slot(0));
+        assert_eq!(ring.pick_slot(true), RingPick::Slot(0));
         ring.finish_slot(0, Some(published(4)));
 
         // Acquiring returns the newest (slot 0, gen 4) and discards older unacquired frames.
@@ -435,20 +443,20 @@ mod tests {
 
         // Acquire both slots.
         for generation in 1..=2 {
-            let RingPick::Slot(slot) = ring.pick_slot() else { panic!("expected slot") };
+            let RingPick::Slot(slot) = ring.pick_slot(true) else { panic!("expected slot") };
             ring.finish_slot(slot, Some(published(generation)));
             let (acquired_slot, _) = ring.acquire_newest().expect("acquire");
             assert_eq!(acquired_slot, slot);
         }
         assert_eq!(ring.acquired_count(), 2);
-        assert_eq!(ring.pick_slot(), RingPick::Full);
+        assert_eq!(ring.pick_slot(true), RingPick::Full);
 
         // Discard slot 0 -> quarantined; release slot 1 cleanly -> reusable.
         ring.mark_discarded(0);
         ring.complete_release(1, Some(SyncKind::QueueOrder), true);
         assert_eq!(ring.acquired_count(), 0);
         assert!(!ring.all_quarantined());
-        assert_eq!(ring.pick_slot(), RingPick::Slot(1));
+        assert_eq!(ring.pick_slot(true), RingPick::Slot(1));
         ring.finish_slot(1, Some(published(3)));
         let (slot, _) = ring.acquire_newest().expect("acquire slot 1");
         assert_eq!(slot, 1);
@@ -456,24 +464,24 @@ mod tests {
         // Failed non-CpuComplete release quarantines slot 1 too -> all quarantined.
         ring.complete_release(1, Some(SyncKind::QueueOrder), false);
         assert!(ring.all_quarantined());
-        assert_eq!(ring.pick_slot(), RingPick::Quarantined);
+        assert_eq!(ring.pick_slot(true), RingPick::Quarantined);
 
         // Reset clears quarantine.
         ring.reset_slots();
         assert!(!ring.all_quarantined());
-        assert_eq!(ring.pick_slot(), RingPick::Slot(0));
+        assert_eq!(ring.pick_slot(true), RingPick::Slot(0));
     }
 
     #[test]
     fn exported_resize_retires_held_slots_without_quarantining_on_discard() {
         let mut ring = RingState::new(2);
-        assert_eq!(ring.pick_slot(), RingPick::Slot(0));
+        assert_eq!(ring.pick_slot(true), RingPick::Slot(0));
         ring.finish_slot(0, Some(published(1)));
         let (slot, _) = ring.acquire_newest().expect("acquire 0");
         assert_eq!(slot, 0);
 
         // Quarantine slot 1 before resize.
-        assert_eq!(ring.pick_slot(), RingPick::Slot(1));
+        assert_eq!(ring.pick_slot(true), RingPick::Slot(1));
         ring.finish_slot(1, Some(published(2)));
         let _ = ring.acquire_newest().expect("acquire 1");
         ring.mark_discarded(1);
@@ -482,12 +490,12 @@ mod tests {
         assert_eq!(ring.held_slots(), vec![0]);
         ring.on_exported_resized();
         assert!(!ring.all_quarantined());
-        assert_eq!(ring.pick_slot(), RingPick::Slot(1));
+        assert_eq!(ring.pick_slot(true), RingPick::Slot(1));
         ring.finish_slot(1, None);
 
         // Discarding retired slot 0 does NOT quarantine the fresh slot 0 image.
         ring.mark_discarded(0);
         assert_eq!(ring.acquired_count(), 0);
-        assert_eq!(ring.pick_slot(), RingPick::Slot(0));
+        assert_eq!(ring.pick_slot(true), RingPick::Slot(0));
     }
 }

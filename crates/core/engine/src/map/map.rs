@@ -77,16 +77,6 @@ pub fn style_camera(style: &Style) -> CameraOptions {
 /// of frames that failed on the GPU, in case the failure passes.
 const RETRY_DELAY: Duration = Duration::from_millis(200);
 
-/// Where a still image that [`Map::render_still`] asked for stands.
-#[derive(Debug, PartialEq)]
-enum StillImage {
-    None,
-    /// Waits for a complete frame.
-    Pending,
-    /// Ended, until [`Map::take_still_image`] takes it.
-    Ended(Result<(), Error>),
-}
-
 /// A single-owner map: its style, camera, feature state, updates, and an
 /// optional attached GPU render target on one thread.
 ///
@@ -145,8 +135,8 @@ pub struct Map {
     repaint_at: Option<Instant>,
     /// Whether the last frame of a continuous map failed on the GPU.
     render_failing: bool,
-    /// A still image that [`Map::request_still_image`] asked for, until it ends.
-    still_image: StillImage,
+    /// The last completed image, until taken or another request starts.
+    still_result: Option<Result<(), Error>>,
     /// The last still image request, so the renderer can tell a new one.
     still_image_id: Option<StillImageId>,
     /// The `update_id` of the last update the map made.
@@ -312,7 +302,7 @@ impl Map {
             renderer_fully_loaded: false,
             repaint_at: None,
             render_failing: false,
-            still_image: StillImage::None,
+            still_result: None,
             still_image_id: None,
             update_id: UpdateId::default(),
             generation: 1,
@@ -657,6 +647,11 @@ impl Map {
         match event {
             RendererEvent::Invalidate => self.on_update(),
             RendererEvent::ResourceError(error) => self.on_resource_error(error),
+            RendererEvent::StillImageFailed { request, error } => {
+                if self.pending_still_image() == Some(request) {
+                    self.finish_still_image(Err(error));
+                }
+            }
             RendererEvent::RenderFrameStarted => {
                 if continuous {
                     self.emit(MapEvent::RenderFrameStarted);
@@ -765,8 +760,8 @@ impl Map {
 
     /// Fails the still image being rendered.
     fn on_resource_error(&mut self, error: Error) {
-        if self.mode != MapMode::Continuous && self.still_image == StillImage::Pending {
-            self.still_image = StillImage::Ended(Err(error));
+        if self.still_image_pending() {
+            self.finish_still_image(Err(error));
         }
     }
 
@@ -813,11 +808,8 @@ impl Map {
                 self.idled = true;
                 self.emit(MapEvent::Idle);
             }
-        } else if self.renderer_fully_loaded
-            && still_image.is_some_and(|still_image| Some(still_image) == self.still_image_id)
-            && self.still_image == StillImage::Pending
-        {
-            self.still_image = StillImage::Ended(Ok(()));
+        } else if self.renderer_fully_loaded && still_image.is_some() && still_image == self.pending_still_image() {
+            self.finish_still_image(Ok(()));
         }
     }
 
@@ -840,7 +832,7 @@ impl Map {
         self.changed();
 
         // Don't load/render anything in still mode until explicitly requested.
-        if self.mode != MapMode::Continuous && self.still_image != StillImage::Pending {
+        if self.mode != MapMode::Continuous && !self.still_image_pending() {
             // The camera stands on the ground all the same.
             self.follow_terrain();
             return;
@@ -968,17 +960,17 @@ impl Map {
         if self.command_group_depth() > 0 {
             return Err(Error::invalid_state("a still image can't render while a command group is open"));
         }
-        if self.mode != MapMode::Static && self.mode != MapMode::Tile {
-            return Err(Error::invalid_state("Map is not in static or tile image render modes"));
-        }
-        if self.still_image == StillImage::Pending {
+        self.mode.check_still_image()?;
+        if self.still_image_pending() {
             return Err(Error::invalid_state("Map is currently rendering an image"));
         }
         if let Some(error) = self.loader.last_error() {
             return Err(error.clone());
         }
-        self.still_image = StillImage::Pending;
+        self.still_result = None;
         self.still_image_id = Some(StillImageId::after(self.still_image_id));
+        // A renderer can discover device loss as soon as the update wakes it.
+        self.updates.set_pending_still_image(self.still_image_id);
         self.ground_moves = 0;
         self.on_update();
         Ok(())
@@ -989,13 +981,12 @@ impl Map {
     /// why the image failed. The map handles its renderer's reports in
     /// [`process_events`](Self::process_events), so call that first.
     pub fn take_still_image(&mut self) -> Option<Result<(), Error>> {
-        match std::mem::replace(&mut self.still_image, StillImage::None) {
-            StillImage::Ended(result) => Some(result),
-            other => {
-                self.still_image = other;
-                None
-            }
-        }
+        self.still_result.take()
+    }
+
+    fn finish_still_image(&mut self, result: Result<(), Error>) {
+        self.updates.set_pending_still_image(None);
+        self.still_result = Some(result);
     }
 
     /// The latest published update for the renderer, if any.
@@ -1032,14 +1023,15 @@ impl Map {
     /// Whether a still image request is currently waiting for a complete frame.
     #[must_use]
     pub(crate) fn still_image_pending(&self) -> bool {
-        self.still_image == StillImage::Pending
+        self.pending_still_image().is_some()
     }
 
     /// The still image request that waits for a frame, which the updates
     /// that ask for it carry, or `None` once it ended.
     #[must_use]
     pub fn pending_still_image(&self) -> Option<StillImageId> {
-        self.still_image_id.filter(|_| self.still_image == StillImage::Pending)
+        self.still_image_id?;
+        self.updates.pending_still_image()
     }
 
     /// Triggers a repaint.
@@ -1050,9 +1042,7 @@ impl Map {
     /// Triggers a repaint on a [`MapMode::Continuous`] map even when nothing
     /// changed.
     pub fn request_repaint(&mut self) -> Result<(), Error> {
-        if self.mode != MapMode::Continuous {
-            return Err(Error::invalid_state("map is not in continuous mode"));
-        }
+        self.mode.check_repaint()?;
         self.trigger_repaint();
         Ok(())
     }
@@ -2038,7 +2028,7 @@ impl Map {
         let ground = self.terrain_ground();
         let grounded = ground.as_ref().is_some_and(|ground| ground.elevation.is_some());
         self.transform.set_terrain(ground);
-        let still = self.mode != MapMode::Continuous && self.still_image == StillImage::Pending;
+        let still = self.still_image_pending();
         if still && grounded && self.ground_moves >= MAX_GROUND_MOVES_PER_STILL {
             return;
         }

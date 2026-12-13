@@ -58,6 +58,7 @@ pub(crate) const BACKENDS: &[(BackendType, mln_render_backend, mln_render_backen
 /// target kind flag.
 pub(crate) const SURFACE_KINDS: &[(SurfaceType, mln_render_target_kind_flags)] = &[
     (SurfaceType::MetalLayer, MLN_RENDER_TARGET_KIND_FLAG_METAL_LAYER),
+    (SurfaceType::D3d12Composition, types::MLN_RENDER_TARGET_KIND_FLAG_D3D12_COMPOSITION),
     (SurfaceType::Win32, MLN_RENDER_TARGET_KIND_FLAG_WIN32_WINDOW),
     (SurfaceType::Xlib, MLN_RENDER_TARGET_KIND_FLAG_XLIB_WINDOW),
     (SurfaceType::Wayland, MLN_RENDER_TARGET_KIND_FLAG_WAYLAND_SURFACE),
@@ -409,8 +410,7 @@ fn capabilities(device: &Device) -> mln_gpu_device_capabilities {
     }
     #[cfg(backend_d3d12)]
     if let Device::D3d12(_) = device {
-        target_kinds |= types::MLN_RENDER_TARGET_KIND_FLAG_D3D12_BORROWED_TEXTURES
-            | types::MLN_RENDER_TARGET_KIND_FLAG_D3D12_COMPOSITION;
+        target_kinds |= types::MLN_RENDER_TARGET_KIND_FLAG_D3D12_BORROWED_TEXTURES;
         let plan = mln_d3d12::BorrowedTextures::sync_kinds();
         sync = plan.producer.union(plan.consumer);
     }

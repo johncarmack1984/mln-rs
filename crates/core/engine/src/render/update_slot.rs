@@ -17,7 +17,7 @@ use mln_style::error::Error;
 use parking_lot::Mutex;
 
 use crate::exec::event_queue::Waker;
-use crate::render::update_parameters::UpdateParameters;
+use crate::render::update_parameters::{StillImageId, UpdateParameters};
 
 /// An update that a slot published.
 #[derive(Clone)]
@@ -33,6 +33,8 @@ struct State {
     latest: Option<Arc<UpdateParameters>>,
     /// The latest update published while a group or the hold was open.
     held: Option<Arc<UpdateParameters>>,
+    /// A request can outlive its update or end without publishing another.
+    pending_still: Option<StillImageId>,
     group_depth: u32,
     hold: bool,
     closed: bool,
@@ -84,6 +86,14 @@ impl UpdateSlot {
     #[must_use]
     pub(crate) fn reader(&self) -> UpdateReader {
         self.shared.reader()
+    }
+
+    pub(crate) fn set_pending_still_image(&self, request: Option<StillImageId>) {
+        self.shared.state.lock().pending_still = request;
+    }
+
+    pub(crate) fn pending_still_image(&self) -> Option<StillImageId> {
+        self.shared.state.lock().pending_still
     }
 
     /// Makes `parameters` the latest update, or, while a group or the hold
@@ -194,6 +204,7 @@ impl Drop for UpdateSlot {
         {
             let mut state = self.shared.state.lock();
             state.closed = true;
+            state.pending_still = None;
             state.latest = None;
             state.held = None;
         }
@@ -222,6 +233,12 @@ impl Drop for UpdateReader {
 }
 
 impl UpdateReader {
+    /// The request the map is waiting for, even if its update is held back.
+    #[must_use]
+    pub fn pending_still_image(&self) -> Option<StillImageId> {
+        self.shared.state.lock().pending_still
+    }
+
     /// The latest update, if the map published one and is still there.
     #[must_use]
     pub fn latest(&self) -> Option<Update> {

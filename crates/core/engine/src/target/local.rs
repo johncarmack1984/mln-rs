@@ -240,7 +240,10 @@ pub(super) trait Gfx {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum FramesKind {
     Offscreen,
-    Presenting,
+    #[cfg_attr(not(has_any_backend), expect(dead_code, reason = "constructed only by a backend"))]
+    Presenting {
+        released: bool,
+    },
     Borrowed {
         released: bool,
     },
@@ -352,7 +355,7 @@ impl<B: LocalBackend> Gfx for BackendGfx<B> {
         match &self.frames {
             #[cfg(any(not(target_family = "wasm"), has_webgl))]
             Frames::Offscreen(_) => FramesKind::Offscreen,
-            Frames::Presenting(_) => FramesKind::Presenting,
+            Frames::Presenting(target) => FramesKind::Presenting { released: target.is_none() },
             Frames::Borrowed { released, .. } => FramesKind::Borrowed { released: *released },
             Frames::Exported(_) => FramesKind::Exported,
         }
@@ -897,13 +900,21 @@ impl LocalTarget {
     /// Whether frames are presented to a window or surface.
     #[must_use]
     pub fn is_presenting(&self) -> bool {
-        self.gfx.frames() == FramesKind::Presenting
+        matches!(self.gfx.frames(), FramesKind::Presenting { .. })
     }
 
     /// Whether frames go to the host's ring.
     #[must_use]
     pub fn is_borrowed(&self) -> bool {
         matches!(self.gfx.frames(), FramesKind::Borrowed { .. })
+    }
+
+    pub(super) fn released(&self) -> bool {
+        match self.gfx.frames() {
+            FramesKind::Presenting { released } | FramesKind::Borrowed { released } => released,
+            FramesKind::Exported => self.exported_size().is_none(),
+            FramesKind::Offscreen => false,
+        }
     }
 
     /// Whether the target is a ring that let go of its textures.

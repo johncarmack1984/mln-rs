@@ -19,7 +19,7 @@ use mln_style::error::Error;
 use mln_style::geo::LatLngBounds;
 
 pub(crate) use self::actor::{MapEntry, apply_command, create, flush, report_held, run_command};
-use self::actor::{PendingStill, StyleLoad, load_style, still_image_error};
+use self::actor::{StyleLoad, load_style};
 use self::shared::{MapHandle, PublishedState, released};
 pub(crate) use self::shared::{MapShared, Published, missing_map};
 use crate::completion::{Reply, Resolver};
@@ -389,9 +389,7 @@ impl Map {
     /// Fails with [`ErrorKind::InvalidState`](mln_style::error::ErrorKind) for a
     /// static or tile map, which renders only still images.
     pub fn request_repaint(&self, reply: Reply<Applied>) -> Result<(), Error> {
-        if self.shared().mode != MapMode::Continuous {
-            return Err(Error::invalid_state("map is not in continuous mode"));
-        }
+        self.mode().check_repaint()?;
         self.command(reply, mln_engine::Map::request_repaint)
     }
 
@@ -465,9 +463,7 @@ impl Map {
     /// and [`read_texture`](Self::read_texture) reads its pixels once `reply`
     /// reports success.
     pub fn request_still_image(&self, reply: Reply<()>) -> Result<(), Error> {
-        if self.shared().mode == MapMode::Continuous {
-            return Err(Error::invalid_state("the map is not in static or tile mode"));
-        }
+        self.mode().check_still_image()?;
         self.post(reply, move |core, outbox, id, sequence, resolver| {
             if !core.maps.contains_key(&id) {
                 return outbox.resolve(resolver, Err(missing_map()));
@@ -477,20 +473,18 @@ impl Map {
                 id,
                 sequence,
                 outbox,
-                move |entry, outbox| {
-                    if entry.pending_still.is_some() {
-                        let error = Error::invalid_state("the map is rendering a still image already");
-                        return outbox.resolve(resolver, Err(error));
+                move |entry, _| match entry.map.request_still_image() {
+                    Ok(()) => {
+                        entry.pending_still = Some(resolver);
+                        None
                     }
-                    // The group holds back the update that the image needs.
-                    if entry.map.command_group_depth() > 0 {
-                        let error = Error::invalid_state("a still image can't render while a command group is open");
-                        return outbox.resolve(resolver, Err(error));
-                    }
-                    let refused = entry.map.request_still_image().err().map(|error| Err(still_image_error(error)));
-                    entry.pending_still = Some(PendingStill { resolver, refused });
+                    Err(error) => Some((resolver, actor::still_image_error(error))),
                 },
-                |_, (), _, _| {},
+                |_, refused, _, outbox| {
+                    if let Some((resolver, error)) = refused {
+                        outbox.resolve(resolver, Err(error));
+                    }
+                },
             );
         })
     }

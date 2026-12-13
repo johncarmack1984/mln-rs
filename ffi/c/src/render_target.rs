@@ -5,8 +5,7 @@ use core::ffi::c_void;
 use core::ptr::NonNull;
 
 use ::mln_runtime::{
-    BorrowedRing, DmaBufFormat, ExportKind, ExportKinds, ExportedRing, RenderSessionState, RenderTarget, Surface,
-    SurfaceType,
+    BorrowedRing, DmaBufFormat, ExportKind, ExportKinds, ExportedRing, RenderTarget, Surface, SurfaceType,
 };
 use mln_style::error::ErrorKind;
 use mln_style::size::Size;
@@ -25,23 +24,10 @@ use crate::generated::types::{
     MLN_RENDER_TARGET_KIND_VULKAN_BORROWED_TEXTURES, MLN_RENDER_TARGET_KIND_VULKAN_SURFACE,
     MLN_RENDER_TARGET_KIND_WAYLAND_SURFACE, MLN_RENDER_TARGET_KIND_WEB_CANVAS,
     MLN_RENDER_TARGET_KIND_WEB_GL_BORROWED_TEXTURES, MLN_RENDER_TARGET_KIND_WIN32_WINDOW,
-    MLN_RENDER_TARGET_KIND_XLIB_WINDOW, mln_completion, mln_diagnostic, mln_gpu_device, mln_logical_extent,
-    mln_logical_size, mln_map, mln_render_attach_options, mln_render_target, mln_status,
+    MLN_RENDER_TARGET_KIND_XLIB_WINDOW, mln_completion, mln_diagnostic, mln_gpu_device, mln_logical_size, mln_map,
+    mln_render_attach_options, mln_render_target, mln_status,
 };
 use crate::{abi, acquired_frame, gpu_device, map, render_session};
-
-/// The pixels that a logical extent covers, by the rule the runtime sizes
-/// its targets by ([`LogicalExtent::physical_size`](::mln_runtime::LogicalExtent::physical_size)).
-pub(crate) fn physical_size(extent: mln_logical_extent) -> Result<(u32, u32), Error> {
-    let mln_logical_extent { width, height, scale_factor } = extent;
-    if width == 0 || height == 0 || !scale_factor.is_finite() || scale_factor <= 0.0 {
-        return Err(Error::invalid_argument("extent dimensions and scale_factor must be positive"));
-    }
-    let size = ::mln_runtime::LogicalExtent::new(Size::new(width, height), scale_factor)
-        .physical_size()
-        .ok_or_else(|| Error::invalid_argument("scaled extent dimensions are too large"))?;
-    Ok((size.width, size.height))
-}
 
 // MARK: - Targets
 
@@ -564,7 +550,7 @@ fn validated_logical_size(size: mln_logical_size, scale_factor: Option<f64>, nam
         return Err(Error::invalid_argument(format!("{name}.logical_size dimensions must be positive")));
     }
     if let Some(scale_factor) = scale_factor {
-        physical_size(mln_logical_extent { width: size.width, height: size.height, scale_factor })?;
+        mln_engine::target::physical_size(Size::new(size.width, size.height), scale_factor)?;
     }
     Ok(Size::new(size.width, size.height))
 }
@@ -1057,11 +1043,7 @@ pub(crate) unsafe extern "C" fn mln_map_attach_target(
                 RenderTarget::Offscreen { size, device }
             }
             Target::Surface { size, kind, surface } => {
-                let presents =
-                    device.as_ref().map_or(kind.presents_without_device(), |device| device.presents_to(kind));
-                if !presents {
-                    return Err(unsupported(format!("the device presents to no {kind:?} surface")));
-                }
+                kind.check_device(device.as_ref())?;
                 // A layer is the host's to present to from its own thread,
                 // and a window the library's.
                 if kind != SurfaceType::MetalLayer {
@@ -1071,23 +1053,13 @@ pub(crate) unsafe extern "C" fn mln_map_attach_target(
                 let surface = unsafe { surface.into_surface() }?;
                 RenderTarget::Surface { size, surface, device }
             }
-            Target::HostSurface { size, surface } => {
-                let Some(device) = device.filter(|device| {
-                    device.presents_to_host_surfaces() && surface.host_backend() == Some(device.backend())
-                }) else {
-                    return Err(unsupported("only a device of the surface's instance or share group presents to it"));
-                };
-                RenderTarget::Surface { size, surface, device: Some(device) }
-            }
+            Target::HostSurface { size, surface } => RenderTarget::Surface { size, surface, device },
             Target::Borrowed { size, ring } => {
                 let Some(device) = device else {
                     return Err(unsupported("a borrowed ring renders on the device of its textures"));
                 };
                 // SAFETY: the caller's contract.
                 let ring = unsafe { ring.into_ring() };
-                if !ring.takes_depth_on(&device) {
-                    return Err(unsupported("the device draws no depth into textures of the ring's depth format"));
-                }
                 RenderTarget::Borrowed { size, ring, device, producer_sync_kinds: options.producer_sync_kinds }
             }
             Target::Exported { size, mut ring } => {
@@ -1100,9 +1072,7 @@ pub(crate) unsafe extern "C" fn mln_map_attach_target(
             Target::WebCanvas { size, surface } => RenderTarget::Surface { size, surface, device },
             #[cfg(backend_d3d12)]
             Target::Composition { size, composition } => {
-                if device.as_ref().is_some_and(|device| device.backend() != ::mln_runtime::BackendType::D3D12) {
-                    return Err(unsupported("a composition swap chain presents on a D3D12 device"));
-                }
+                SurfaceType::D3d12Composition.check_device(device.as_ref())?;
                 let panel = composition.kind == crate::generated::types::MLN_D3D12_COMPOSITION_KIND_SWAP_CHAIN_PANEL;
                 // SAFETY: the caller's contract.
                 let surface = unsafe { composition.into_surface() }?;
@@ -1145,28 +1115,10 @@ pub(crate) unsafe extern "C" fn mln_map_set_target(
         // SAFETY: the caller's contract.
         let pending = unsafe { PendingCompletion::optional(completion) }?;
         let map_obj = map::resolve(map)?;
-        let snapshot = map_obj
-            .map
-            .render_snapshot()?
-            .ok_or_else(|| Error::invalid_state("the map has no attached render target"))?;
-        match snapshot.state {
-            RenderSessionState::Attaching | RenderSessionState::Attached => {}
-            RenderSessionState::Failed => {
-                return Err(snapshot.failure.map_or_else(|| Error::failed("the render target failed"), Error::from));
-            }
-            RenderSessionState::Detaching | RenderSessionState::Detached | RenderSessionState::Abandoned => {
-                return Err(Error::invalid_state("the map has no attached render target"));
-            }
-        }
-        let scale_factor = snapshot.extent.scale_factor;
-        if let Some(size) = target.size() {
-            physical_size(mln_logical_extent { width: size.width, height: size.height, scale_factor })?;
-        }
+        map_obj.map.check_target_replacement(target.size())?;
         let (size, surface) = match target {
             Target::Surface { size, kind, surface } => {
-                if !kind.presents_with_any() {
-                    return Err(unsupported(format!("this build presents to no {kind:?} surface")));
-                }
+                kind.check_available()?;
                 // SAFETY: the caller's contract.
                 (size, unsafe { surface.into_surface() }?)
             }

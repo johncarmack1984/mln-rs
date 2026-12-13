@@ -11,3 +11,21 @@ pub enum MapMode {
     /// a once-off still image of a single tile
     Tile,
 }
+
+impl MapMode {
+    /// Checks a still request before it is submitted to a map of this mode.
+    pub fn check_still_image(self) -> Result<(), mln_style::error::Error> {
+        match self {
+            Self::Static | Self::Tile => Ok(()),
+            Self::Continuous => Err(mln_style::error::Error::invalid_state("the map is not in static or tile mode")),
+        }
+    }
+
+    /// Checks a repaint request before it is submitted to a map of this mode.
+    pub fn check_repaint(self) -> Result<(), mln_style::error::Error> {
+        match self {
+            Self::Continuous => Ok(()),
+            Self::Static | Self::Tile => Err(mln_style::error::Error::invalid_state("map is not in continuous mode")),
+        }
+    }
+}

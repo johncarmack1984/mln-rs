@@ -66,6 +66,11 @@ pub enum RendererEvent {
     Invalidate,
     /// A resource failed to load or parse.
     ResourceError(Error),
+    /// The session failed while this still image was waiting for a frame.
+    StillImageFailed {
+        request: StillImageId,
+        error: Error,
+    },
     /// The renderer is about to draw its first frame.
     RenderMapStarted,
     /// The renderer is about to draw a frame.

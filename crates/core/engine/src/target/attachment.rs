@@ -6,8 +6,8 @@ use mln_style::error::Error;
 use mln_style::size::Size;
 
 use super::device::{
-    BorrowedRing, Device, DeviceLease, ExportKind, ExportPlan, ExportedRing, Surface, SurfaceOverlay, SyncKind,
-    SyncKinds, SyncPlan,
+    BorrowedRing, Device, DeviceLease, ExportKind, ExportPlan, ExportedRing, Surface, SurfaceOverlay, SurfaceType,
+    SyncKind, SyncKinds, SyncPlan,
 };
 use super::local::LocalTarget;
 use crate::camera::LogicalExtent;
@@ -20,9 +20,13 @@ use crate::{Registry, Renderer, RendererEvent, RendererEvents};
 
 /// Converts logical `size` at `scale_factor` to physical pixels.
 pub fn physical_size(size: Size, scale_factor: f64) -> Result<Size, Error> {
+    if size.is_empty() {
+        return Err(Error::invalid_argument("logical size dimensions must be positive"));
+    }
+    crate::map::validate_scale_factor(scale_factor)?;
     LogicalExtent::new(size, scale_factor)
         .physical_size()
-        .ok_or_else(|| Error::invalid_argument(format!("{size:?} at scale factor {scale_factor} has no physical size")))
+        .ok_or_else(|| Error::invalid_argument("scaled extent dimensions are too large"))
 }
 
 /// What a [`crate::Map`] renders into when attached via [`crate::Map::set_target`].
@@ -79,6 +83,101 @@ pub struct RingPlan {
     pub export_kind: Option<ExportKind>,
 }
 
+/// Capabilities fixed when a target is attached, available even off its graphics thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[doc(hidden)]
+pub enum TargetKind {
+    Offscreen,
+    Surface,
+    Ring(RingPlan),
+}
+
+/// An operation on an existing attachment. A restore may reuse the negotiated export plan.
+#[doc(hidden)]
+pub enum TargetChange<'a> {
+    Resize,
+    Surface(Result<(), Error>),
+    Borrowed { depth: usize, pixels: mln_gfx::Size },
+    Exported(Option<&'a ExportedRing>),
+    Release,
+}
+
+impl TargetChange<'_> {
+    /// Inspect the host window before locking session state. Report its
+    /// error only after checking that the attachment accepts a surface.
+    #[must_use]
+    pub fn surface(surface: &Surface) -> Self {
+        Self::Surface(
+            surface.surface_type().map_or(Ok(()), SurfaceType::check_available).and_then(|()| surface.check_area()),
+        )
+    }
+
+    #[must_use]
+    pub fn borrowed(ring: &BorrowedRing) -> Self {
+        Self::Borrowed { depth: ring.depth(), pixels: ring.physical_size() }
+    }
+}
+
+impl TargetKind {
+    #[must_use]
+    pub fn ring(self) -> Option<RingPlan> {
+        match self {
+            Self::Ring(plan) => Some(plan),
+            _ => None,
+        }
+    }
+
+    pub fn check_readback(self) -> Result<(), Error> {
+        if self != Self::Offscreen {
+            return Err(Error::unsupported("only an offscreen target can read its frames back"));
+        }
+        Ok(())
+    }
+
+    /// Check before resizing the map or queuing GPU work. Only resizing an
+    /// exported ring can preserve images still held by the host.
+    pub fn check(self, change: TargetChange<'_>, acquired: bool) -> Result<(), Error> {
+        use TargetChange::{Borrowed, Exported, Release, Resize, Surface};
+        match (self, change) {
+            (Self::Ring(RingPlan { export_kind: None, .. }), Resize) => {
+                return Err(Error::unsupported("a borrowed ring is sized by its owner: give it new textures instead"));
+            }
+            (_, Resize) | (Self::Surface, Release) => return Ok(()),
+            (Self::Surface, Surface(area)) => return area,
+            (Self::Offscreen, _) => return Err(Error::unsupported("an offscreen session keeps its target")),
+            (Self::Ring(plan), Borrowed { depth, pixels }) if plan.export_kind.is_none() => {
+                if depth != plan.depth {
+                    return Err(Error::invalid_argument("replacement ring depth must match the attached ring depth"));
+                }
+                if pixels.is_empty() {
+                    return Err(Error::invalid_argument("a borrowed ring needs textures of a size"));
+                }
+            }
+            (Self::Ring(RingPlan { export_kind: Some(kind), depth, .. }), Exported(request)) => {
+                if request.is_some_and(|ring| ring.depth != depth || !ring.kinds.contains(kind)) {
+                    return Err(Error::invalid_argument(
+                        "an exported ring takes the depth and kinds that it attached with",
+                    ));
+                }
+            }
+            (Self::Ring(_), Release) => {}
+            (_, Surface(_)) => return Err(Error::unsupported("a texture ring takes no native surface")),
+            (_, Borrowed { .. }) => {
+                return Err(Error::unsupported("only a borrowed ring takes a caller-owned texture"));
+            }
+            (_, Exported(_)) => {
+                return Err(Error::unsupported("only an exported ring target restores exported images"));
+            }
+        }
+        if acquired {
+            return Err(Error::invalid_state(
+                "release or discard every acquired frame before replacing or releasing the ring",
+            ));
+        }
+        Ok(())
+    }
+}
+
 enum PlannedKind<S> {
     Offscreen(Option<Device>),
     Surface { surface: S, device: Option<Device> },
@@ -104,18 +203,30 @@ impl MapTarget {
         match self {
             MapTarget::Offscreen { size, device } => {
                 if size.is_empty() {
-                    return Err(Error::invalid_argument("the target's size must not be empty"));
+                    return Err(Error::invalid_argument("logical size dimensions must be positive"));
                 }
                 Ok(TargetPlan { size, ring: None, kind: PlannedKind::Offscreen(device) })
             }
             MapTarget::Surface { size, surface, device } => {
+                if let Some(kind) = surface.surface_type() {
+                    kind.check_device(device.as_ref())?;
+                }
+                if let Some(backend) = surface.host_backend()
+                    && !device
+                        .as_ref()
+                        .is_some_and(|device| device.presents_to_host_surfaces() && device.backend() == backend)
+                {
+                    return Err(Error::unsupported(
+                        "only a device of the surface's instance or share group presents to it",
+                    ));
+                }
                 if device.is_none() && !surface.needs_no_device() {
                     return Err(Error::invalid_argument("a surface that the host made needs the host's device"));
                 }
                 surface.check_area()?;
                 surface.check_pixel_format(device.as_ref())?;
                 if size.is_empty() {
-                    return Err(Error::invalid_argument("the target's size must not be empty"));
+                    return Err(Error::invalid_argument("logical size dimensions must be positive"));
                 }
                 Ok(TargetPlan { size, ring: None, kind: PlannedKind::Surface { surface, device } })
             }
@@ -137,6 +248,9 @@ impl TargetPlan<Surface> {
         device: Device,
         producer_sync_kinds: SyncKinds,
     ) -> Result<Self, Error> {
+        if !ring.takes_depth_on(&device) {
+            return Err(Error::unsupported("the device draws no depth into textures of the ring's depth format"));
+        }
         let SyncPlan { producer, consumer } = device.borrowed_sync_kinds(&ring)?;
         let picked = producer_sync_kinds
             .pick(producer)
@@ -145,7 +259,7 @@ impl TargetPlan<Surface> {
             return Err(Error::invalid_argument("a borrowed ring needs textures of a size"));
         }
         if size.is_empty() {
-            return Err(Error::invalid_argument("the target's size must not be empty"));
+            return Err(Error::invalid_argument("logical size dimensions must be positive"));
         }
         let ring_plan = RingPlan { depth: ring.depth(), producer: picked, consumer, export_kind: None };
         Ok(TargetPlan { size, ring: Some(ring_plan), kind: PlannedKind::Borrowed { ring, device, producer: picked } })
@@ -165,7 +279,7 @@ impl TargetPlan<Surface> {
             return Err(Error::invalid_argument("an exported ring needs a kind of image to share"));
         }
         if size.is_empty() {
-            return Err(Error::invalid_argument("the target's size must not be empty"));
+            return Err(Error::invalid_argument("logical size dimensions must be positive"));
         }
         let device = match device {
             Some(device) => device,
@@ -185,6 +299,15 @@ impl TargetPlan<Surface> {
 }
 
 impl<S> TargetPlan<S> {
+    #[must_use]
+    pub fn kind(&self) -> TargetKind {
+        match self.ring {
+            Some(plan) => TargetKind::Ring(plan),
+            None if self.is_presenting() => TargetKind::Surface,
+            None => TargetKind::Offscreen,
+        }
+    }
+
     /// Logical size of the planned target.
     #[must_use]
     pub fn size(&self) -> Size {

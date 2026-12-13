@@ -6,12 +6,12 @@ use std::thread::ThreadId;
 use std::time::Duration;
 
 use mln_engine::exec::queue::PostEffect;
-use mln_engine::target::{DemandMode, DemandOrigin, FrameResult, RingState};
+use mln_engine::target::{DemandMode, DemandOrigin, FrameResult, RingState, TargetKind};
 use mln_style::error::Error;
 use mln_style::size::Size;
 use parking_lot::Mutex;
 
-use super::{DemandGuard, RenderSessionCapabilities, RenderSessionState};
+use super::{DemandGuard, RenderSessionState};
 use crate::completion::Resolver;
 use crate::frame_pacer::{FramePacer, PacingController, RefreshWaiter};
 use crate::log_target;
@@ -296,7 +296,7 @@ pub(crate) struct SessionShared {
     pub(crate) lease: DeviceLease,
     /// Whether the driver is servicing the queue, including its callbacks.
     pub(crate) in_call: AtomicBool,
-    pub(super) capabilities: RenderSessionCapabilities,
+    pub(super) kind: TargetKind,
     /// Runtime service waits for the host to publish this claim. The
     /// callback may abandon the session, so it must leave the graphics gate free.
     pub(crate) claim_gate: Mutex<()>,

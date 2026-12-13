@@ -23,8 +23,9 @@ use crate::query::{FeatureExtensionValue, RenderedQueryGeometry, RenderedQueryOp
 pub use crate::target::MapTarget;
 use crate::target::{
     AcquiredFrame, BackendRef, BorrowedRing, ConsumerSync, DemandMode, DemandOrigin, Device, DiscardFrameError,
-    FrameDisposition, FrameResult, GpuSync, ReleaseFrameError, RendererFactory, ResizeOutcome, RingPick, RingPlan,
-    RingState, SetRingOutcome, SlotReleaseOutcome, Surface, SurfaceOverlay, TargetPlan, TargetSession, physical_size,
+    FrameBlock, FrameDisposition, FrameResult, GpuSync, ReleaseFrameError, RendererFactory, ResizeOutcome, RingPlan,
+    RingState, SetRingOutcome, Surface, SurfaceOverlay, TargetChange, TargetKind, TargetPlan, TargetSession,
+    physical_size,
 };
 use crate::text::local_fonts::LocalGlyphs;
 use crate::tile::feature::Feature;
@@ -36,16 +37,17 @@ fn next_ring_id() -> u64 {
 }
 
 /// Ring slot state owned by [`Map`] alongside its [`TargetSession`].
-pub(super) struct AttachedRing {
-    pub(super) id: u64,
-    plan: RingPlan,
-    pub(super) state: RingState,
-}
-
-/// GPU target session and ring state currently attached to a [`Map`].
 pub(super) struct AttachedTarget {
     pub(super) session: TargetSession,
-    pub(super) ring: Option<AttachedRing>,
+    kind: TargetKind,
+    id: u64,
+    ring: RingState,
+}
+
+impl AttachedTarget {
+    fn check(&self, change: TargetChange<'_>) -> Result<(), Error> {
+        self.kind.check(change, self.ring.acquired_count() != 0)
+    }
 }
 
 impl Map {
@@ -75,7 +77,7 @@ impl Map {
         let size = plan.size();
         let scale_factor = self.scale_factor();
         let physical = physical_size(size, scale_factor)?;
-        let ring_plan = plan.ring().copied();
+        let kind = plan.kind();
         let borrowed_ring = plan.borrowed_ring().cloned();
         let overlay = plan.is_presenting().then(|| self.overlay.take()).flatten();
         let mut local = plan.build(physical, overlay)?;
@@ -89,8 +91,8 @@ impl Map {
 
         self.clear_target();
         self.target_generation += 1;
-        let ring = ring_plan.map(|plan| AttachedRing { id: next_ring_id(), plan, state: RingState::new(plan.depth) });
-        self.attached = Some(AttachedTarget { session, ring });
+        let ring = RingState::new(kind.ring().map_or(0, |plan| plan.depth));
+        self.attached = Some(AttachedTarget { session, kind, id: next_ring_id(), ring });
         Ok(())
     }
 
@@ -101,18 +103,12 @@ impl Map {
     /// [`ErrorKind::Unsupported`](mln_style::error::ErrorKind) when the
     /// attached target is not a surface target.
     pub fn set_surface(&mut self, size: Size, surface: Surface) -> Result<(), Error> {
-        if size.is_empty() {
-            return Err(Error::invalid_argument("the target's size must not be empty"));
-        }
         let scale_factor = self.scale_factor();
-        let _ = physical_size(size, scale_factor)?;
-        {
-            let attached =
-                self.attached.as_ref().ok_or_else(|| Error::invalid_state("the map has no attached render target"))?;
-            if !attached.session.local().is_presenting() {
-                return Err(Error::unsupported("only a surface target presents to another surface"));
-            }
-        }
+        physical_size(size, scale_factor)?;
+        self.attached
+            .as_ref()
+            .ok_or_else(|| Error::invalid_state("the map has no attached render target"))?
+            .check(TargetChange::surface(&surface))?;
         if self.snapshot().view.extent.size != size {
             self.set_size_logical(size)?;
         }
@@ -173,13 +169,13 @@ impl Map {
     /// ring, or `None` when no ring target is attached.
     #[must_use]
     pub fn ring_plan(&self) -> Option<RingPlan> {
-        Some(self.attached.as_ref()?.ring.as_ref()?.plan)
+        self.attached.as_ref()?.kind.ring()
     }
 
     /// Number of ring frames currently acquired by the host.
     #[must_use]
     pub fn acquired_frames(&self) -> usize {
-        self.attached.as_ref().and_then(|attached| attached.ring.as_ref()).map_or(0, |ring| ring.state.acquired_count())
+        self.attached.as_ref().map_or(0, |a| a.ring.acquired_count())
     }
 
     /// Takes the newest unacquired frame rendered into the attached borrowed
@@ -192,12 +188,7 @@ impl Map {
     pub fn acquire_frame(&mut self) -> Result<Option<AcquiredFrame>, Error> {
         let attached =
             self.attached.as_mut().ok_or_else(|| Error::invalid_state("the map has no attached render target"))?;
-        let ring =
-            attached.ring.as_mut().ok_or_else(|| Error::unsupported("only a ring target exposes acquired frames"))?;
-        let Some((slot, published)) = ring.state.acquire_newest() else {
-            return Ok(None);
-        };
-        Ok(Some(AcquiredFrame::new(ring.id, slot, published, ring.plan.consumer)))
+        attached.ring.acquire(attached.id, attached.kind)
     }
 
     /// Hands an acquired ring `frame` back once the host's reads reach
@@ -225,15 +216,15 @@ impl Map {
                 consumer: Some(consumer),
             });
         };
-        let Some(ring) = attached.ring.as_mut().filter(|ring| ring.id == frame.ring_id) else {
+        if attached.id != frame.ring_id {
             return Err(ReleaseFrameError {
                 error: Error::invalid_state("the frame does not belong to this map's current render target"),
                 frame: Some(frame),
                 consumer: Some(consumer),
             });
-        };
+        }
         let kind = consumer.sync.kind;
-        if !ring.plan.consumer.contains(kind) {
+        if !frame.accepts(kind) {
             return Err(ReleaseFrameError {
                 error: Error::unsupported("render target does not support this gpu sync kind"),
                 frame: Some(frame),
@@ -241,20 +232,12 @@ impl Map {
             });
         }
         let slot = frame.slot();
-        match attached.session.release_slot(slot, consumer) {
-            SlotReleaseOutcome::Released => {
-                ring.state.complete_release(slot, Some(kind), true);
-                Ok(())
-            }
-            SlotReleaseOutcome::AlreadyReleased => {
-                ring.state.complete_release(slot, Some(kind), false);
-                Ok(())
-            }
-            SlotReleaseOutcome::Failed(error) => {
-                ring.state.complete_release(slot, Some(kind), false);
-                Err(ReleaseFrameError { error, frame: None, consumer: None })
-            }
-        }
+        let outcome = attached.session.release_slot(slot, consumer);
+        attached.ring.finish_release(slot, kind, outcome).map_err(|error| ReleaseFrameError {
+            error,
+            frame: None,
+            consumer: None,
+        })
     }
 
     /// Gives an acquired ring `frame` up without a consumer sync: the target
@@ -278,15 +261,15 @@ impl Map {
                 frame,
             });
         };
-        let Some(ring) = attached.ring.as_mut().filter(|ring| ring.id == frame.ring_id) else {
+        if attached.id != frame.ring_id {
             return Err(DiscardFrameError {
                 error: Error::invalid_state("the frame does not belong to this map's current render target"),
                 frame,
             });
-        };
+        }
         let slot = frame.slot();
         attached.session.discard_slot(slot);
-        ring.state.mark_discarded(slot);
+        attached.ring.mark_discarded(slot);
         Ok(())
     }
 
@@ -315,37 +298,16 @@ impl Map {
     /// `extent` is invalid or `ring`'s depth or pixel size is invalid.
     pub fn set_ring(&mut self, extent: LogicalExtent, ring: BorrowedRing) -> Result<GpuSync, Error> {
         let LogicalExtent { size, scale_factor } = extent;
-        if size.is_empty() {
-            return Err(Error::invalid_argument("logical size dimensions must be positive"));
-        }
-        let _ = crate::map::validate_scale_factor(scale_factor)?;
-        let _ = physical_size(size, scale_factor)?;
+        physical_size(size, scale_factor)?;
         let current = self.snapshot().view.extent;
         let attached =
             self.attached.as_mut().ok_or_else(|| Error::invalid_state("the map has no attached render target"))?;
-        let attached_ring = attached
-            .ring
-            .as_mut()
-            .ok_or_else(|| Error::unsupported("only a borrowed ring target takes replacement textures"))?;
-        if attached_ring.plan.export_kind.is_some() {
-            return Err(Error::unsupported(
-                "an exported ring allocates its own images; use resize or restore_exported",
-            ));
-        }
-        if attached_ring.state.acquired_count() != 0 {
-            return Err(Error::invalid_state("release or discard every acquired frame before replacing the ring"));
-        }
-        if ring.depth() != attached_ring.plan.depth {
-            return Err(Error::invalid_argument("replacement ring depth must match the attached ring depth"));
-        }
-        if ring.physical_size().is_empty() {
-            return Err(Error::invalid_argument("a borrowed ring needs textures of a size"));
-        }
+        attached.check(TargetChange::borrowed(&ring))?;
         let sync = match attached.session.set_ring(size, scale_factor, ring)? {
             SetRingOutcome::Unchanged(sync) => return Ok(sync),
             SetRingOutcome::Replaced { sync, previous } => {
                 if let Some(current) = attached.session.borrowed_ring() {
-                    attached_ring.state.on_set_ring(previous.as_ref(), current);
+                    attached.ring.on_set_ring(previous.as_ref(), current);
                 }
                 sync
             }
@@ -374,19 +336,9 @@ impl Map {
     pub fn release_target(&mut self) -> Result<Option<GpuSync>, Error> {
         let attached =
             self.attached.as_mut().ok_or_else(|| Error::invalid_state("the map has no attached render target"))?;
-        if attached.session.local().is_offscreen() {
-            return Err(Error::unsupported("an offscreen target cannot release its backing image; use clear_target"));
-        }
-        if let Some(ring) = attached.ring.as_ref()
-            && ring.state.acquired_count() != 0
-        {
-            return Err(Error::invalid_state("release or discard every acquired frame before releasing the target"));
-        }
+        attached.check(TargetChange::Release)?;
         let sync = attached.session.release_target()?;
-        attached.session.mark_target_changed();
-        if let Some(ring) = attached.ring.as_mut() {
-            ring.state.reset_slots();
-        }
+        attached.ring.reset_slots();
         self.target_generation += 1;
         Ok(sync)
     }
@@ -401,27 +353,14 @@ impl Map {
     /// attached target is not an exported ring.
     pub fn restore_exported(&mut self, extent: LogicalExtent) -> Result<(), Error> {
         let LogicalExtent { size, scale_factor } = extent;
-        if size.is_empty() {
-            return Err(Error::invalid_argument("logical size dimensions must be positive"));
-        }
-        let _ = crate::map::validate_scale_factor(scale_factor)?;
-        let _ = physical_size(size, scale_factor)?;
+        physical_size(size, scale_factor)?;
         let current = self.snapshot().view.extent;
         {
             let attached =
                 self.attached.as_mut().ok_or_else(|| Error::invalid_state("the map has no attached render target"))?;
-            let attached_ring = attached
-                .ring
-                .as_mut()
-                .filter(|ring| ring.plan.export_kind.is_some())
-                .ok_or_else(|| Error::unsupported("only an exported ring target restores exported images"))?;
-            if attached_ring.state.acquired_count() != 0 {
-                return Err(Error::invalid_state(
-                    "release or discard every acquired frame before restoring exported images",
-                ));
-            }
+            attached.check(TargetChange::Exported(None))?;
             attached.session.restore_exported(size, scale_factor)?;
-            attached_ring.state.reset_slots();
+            attached.ring.reset_slots();
         }
         self.target_generation += 1;
         if current.size != size {
@@ -440,30 +379,22 @@ impl Map {
     /// [`ErrorKind::Unsupported`](mln_style::error::ErrorKind): call
     /// [`set_ring`](Self::set_ring) with new textures instead.
     pub fn resize(&mut self, extent: LogicalExtent) -> Result<(), Error> {
-        if self.ring_plan().is_some_and(|plan| plan.export_kind.is_none()) {
-            return Err(Error::unsupported(
-                "a borrowed ring is sized by its owner: call set_ring with new textures instead",
-            ));
-        }
         let LogicalExtent { size, scale_factor } = extent;
-        if size.is_empty() {
-            return Err(Error::invalid_argument("logical size dimensions must be positive"));
+        physical_size(size, scale_factor)?;
+        if let Some(attached) = &self.attached {
+            attached.check(TargetChange::Resize)?;
         }
-        let _ = crate::map::validate_scale_factor(scale_factor)?;
-        let _ = physical_size(size, scale_factor)?;
         let current = self.snapshot().view.extent;
         if current.size == size && current.scale_factor == scale_factor {
             return Ok(());
         }
         if let Some(attached) = self.attached.as_mut() {
             let ring = &attached.ring;
-            let outcome = attached
-                .session
-                .resize(size, scale_factor, || ring.as_ref().map_or_else(Vec::new, |ring| ring.state.held_slots()))?;
+            let outcome = attached.session.resize(size, scale_factor, || ring.held_slots())?;
             if let ResizeOutcome::Resized { reallocated_exported } = outcome {
                 self.target_generation += 1;
-                if reallocated_exported && let Some(ring) = attached.ring.as_mut() {
-                    ring.state.on_exported_resized();
+                if reallocated_exported {
+                    attached.ring.on_exported_resized();
                 }
             }
         }
@@ -501,69 +432,40 @@ impl Map {
         let latest_generation = self.update_generation();
         let origin = if self.still_image_pending() { DemandOrigin::StillImage } else { DemandOrigin::Host(0) };
 
-        let Some(attached) = self.attached.as_mut() else {
-            return Ok(FrameResult::unrendered(origin, FrameDisposition::TargetNotReady, latest_generation));
-        };
-
-        if let Some(error) = attached.session.device_lost() {
-            tracing::error!(target: log_target::RENDER, error = %error.message, "The render target's device was lost");
-            // The lost device or context holds none of the target's graphics
-            // objects any more, so the abandon keeps nothing.
-            if let Some(attached) = self.attached.take() {
-                attached.session.abandon(false);
-            }
-            if self.still_image_pending() {
-                self.handle_renderer_event(RendererEvent::ResourceError(error.clone()));
-            }
-            return Err(error);
-        }
-
-        if let Some(ring) = &attached.ring {
-            let local = attached.session.local();
-            let released =
-                if ring.plan.export_kind.is_some() { local.exported_size().is_none() } else { local.ring_released() };
-            if released || ring.state.all_quarantined() {
-                return Ok(FrameResult::unrendered(origin, FrameDisposition::TargetNotReady, latest_generation));
-            }
-        } else if !attached.session.local_mut().ready_for_frame() {
-            if attached.session.local().is_offscreen() && self.still_image_pending() {
-                let error = Error::invalid_state(crate::target::OFFSCREEN_NO_PIXELS_MESSAGE);
-                self.handle_renderer_event(RendererEvent::ResourceError(error));
-            }
-            return Ok(FrameResult::unrendered(origin, FrameDisposition::TargetNotReady, latest_generation));
-        }
-
-        let Some(mut update) = self.latest_update() else {
-            return Ok(FrameResult::unrendered(origin, FrameDisposition::NoUpdate, latest_generation));
-        };
-
-        let changed =
-            self.attached.as_ref().is_some_and(|attached| attached.session.has_unrendered_change(update.generation));
-        if mode != DemandMode::Force && !changed {
-            return Ok(FrameResult::unrendered(origin, FrameDisposition::NoUpdate, update.generation));
-        }
-
-        let selected_slot = if let Some(ring) = self.attached.as_mut().and_then(|attached| attached.ring.as_mut()) {
-            match ring.state.pick_slot() {
-                RingPick::Slot(slot) => Some(slot),
-                RingPick::Full | RingPick::Quarantined => {
-                    return Ok(FrameResult::unrendered(origin, FrameDisposition::TargetNotReady, update.generation));
-                }
-                RingPick::None => None,
-            }
-        } else {
-            None
-        };
-
+        let mut latest = self.latest_update();
         let mut ground_retries: u32 = 0;
         let max_retries = MAX_GROUND_MOVES_PER_STILL + 1;
-
         loop {
-            let mut output = {
-                let Some(attached) = self.attached.as_mut() else {
-                    return Ok(FrameResult::unrendered(origin, FrameDisposition::TargetNotReady, update.generation));
-                };
-                attached.session.render_into_slot(origin, &update, self.target_generation, selected_slot, true, None)
+            let generation = latest.as_ref().map_or(latest_generation, |update| update.generation);
+            let Some(attached) = self.attached.as_mut() else {
+                return Ok(FrameResult::unrendered(origin, FrameDisposition::TargetNotReady, generation));
+            };
+            let attempt = attached.session.render_frame(
+                origin,
+                mode,
+                latest.as_ref(),
+                |draw| (attached.ring.pick_slot(draw), self.target_generation),
+                None,
+            );
+            let mut output = match attempt {
+                Ok(frame) => frame,
+                Err(FrameBlock::WaitForUpdate(disposition)) => {
+                    return Ok(FrameResult::unrendered(origin, disposition, generation));
+                }
+                Err(FrameBlock::RingFull) => {
+                    return Ok(FrameResult::unrendered(origin, FrameDisposition::TargetNotReady, generation));
+                }
+                Err(FrameBlock::DeviceLost(error)) => {
+                    tracing::error!(target: log_target::RENDER, error = %error.message, "The render target's device was lost");
+                    // The lost device no longer holds any of the target's graphics objects.
+                    if let Some(attached) = self.attached.take() {
+                        attached.session.abandon(false);
+                    }
+                    if self.still_image_pending() {
+                        self.handle_renderer_event(RendererEvent::ResourceError(error.clone()));
+                    }
+                    return Err(error);
+                }
             };
 
             let saw_ground_or_sync = output
@@ -571,7 +473,7 @@ impl Map {
                 .iter()
                 .any(|event| matches!(event, RendererEvent::TerrainElevation(_) | RendererEvent::Invalidate));
 
-            for event in output.events {
+            for event in output.events.drain(..) {
                 self.handle_renderer_event(event);
             }
             self.process_reports();
@@ -586,24 +488,22 @@ impl Map {
                 && self.still_image_pending()
                 && ground_retries < max_retries
                 && let Some(next_update) = self.latest_update()
-                && next_update.generation > update.generation
+                && next_update.generation > generation
             {
                 ground_retries += 1;
-                update = next_update;
+                if let Some(attached) = self.attached.as_mut() {
+                    output.finish_slot(&mut attached.ring);
+                }
+                latest = Some(next_update);
                 continue;
             }
 
             if output.result.disposition == FrameDisposition::Rendered {
                 output.result.needs_repaint |=
-                    self.is_animating() || self.update_generation() > update.generation || self.repaint_at().is_some();
+                    self.is_animating() || self.update_generation() > generation || self.repaint_at().is_some();
             }
-            if let Some((slot, mut published)) = output.slot
-                && let Some(ring) = self.attached.as_mut().and_then(|attached| attached.ring.as_mut())
-            {
-                if let Some(frame) = published.as_mut() {
-                    frame.result = output.result.clone();
-                }
-                ring.state.finish_slot(slot, published);
+            if let Some(attached) = self.attached.as_mut() {
+                output.finish_slot(&mut attached.ring);
             }
             return Ok(output.result);
         }
@@ -620,9 +520,7 @@ impl Map {
         let Some(attached) = self.attached.as_ref() else {
             return Err(Error::invalid_state("the map has no attached render target"));
         };
-        if !attached.session.local().is_offscreen() {
-            return Err(Error::unsupported("only an offscreen target can read its still image pixels back"));
-        }
+        attached.kind.check_readback()?;
         self.request_still_image()?;
 
         #[cfg(not(target_family = "wasm"))]
@@ -703,6 +601,7 @@ impl Map {
         let Some(attached) = self.attached.as_mut() else {
             return Err(Error::invalid_state("the map has no attached render target"));
         };
+        attached.kind.check_readback()?;
         attached.session.read_pixels()
     }
 

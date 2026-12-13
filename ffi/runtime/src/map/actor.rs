@@ -9,7 +9,7 @@ use mln_engine::exec::event_queue::Waker;
 use mln_engine::exec::queue::TimedTask;
 use mln_engine::map::MapEvent;
 use mln_style::StyleLoadError;
-use mln_style::error::{Error, ErrorKind};
+use mln_style::error::Error;
 use mln_style::hash::HashMap;
 use mln_style::time::Instant;
 
@@ -60,20 +60,10 @@ pub(super) struct SessionLink {
     pub(super) awaited: Arc<AtomicU64>,
 }
 
-/// A still image on its way, whose outcome the next flush that finds it
-/// reports.
-pub(super) struct PendingStill {
-    pub(super) resolver: Resolver<()>,
-    /// Why the map refused the image, which the flush after the command
-    /// reports.
-    pub(super) refused: Option<Result<(), Error>>,
-}
-
-/// A still image's error as the handle reports it: a load failure is the
-/// library's, whatever the core called it.
+/// A still-image completion reports resource errors as render failures.
 pub(super) fn still_image_error(error: Error) -> Error {
     match error.kind {
-        ErrorKind::InvalidState => error,
+        mln_style::error::ErrorKind::InvalidState => error,
         _ => Error::failed(error.message),
     }
 }
@@ -91,7 +81,7 @@ pub(crate) struct MapEntry {
     pub(super) held_sampled: Option<u64>,
     /// The style load in progress.
     pub(super) pending_style: Option<PendingStyle>,
-    pub(super) pending_still: Option<PendingStill>,
+    pub(super) pending_still: Option<Resolver<()>>,
     /// The render session that draws the map.
     pub(super) session: Option<SessionLink>,
     /// Set while the map has reported something that no flush has taken.
@@ -400,19 +390,14 @@ fn flush_map(core: &mut RuntimeCore, id: MapId, created: Option<Resolver<Applied
         }
     }
     let style_outcome = style_outcome.map(|outcome| (outcome, entry.pending_style.take(), entry.applied()));
-    let still_outcome = match &mut entry.pending_still {
-        Some(pending) => pending
-            .refused
-            .take()
-            .or_else(|| entry.map.take_still_image().map(|result| result.map_err(still_image_error))),
-        None => None,
-    };
-    let still = still_outcome.and_then(|outcome| Some((outcome, entry.pending_still.take()?.resolver)));
-    // The session demands a frame for the image while it waits, and lets
-    // the demand go once it doesn't.
-    let still_image = entry.pending_still.as_ref().and(entry.map.pending_still_image());
-    let still_changed = entry.published.swap_pending_still_image(still_image) != still_image;
-    if still_changed && let Some(link) = &entry.session {
+    let still = entry
+        .map
+        .take_still_image()
+        .and_then(|outcome| Some((outcome.map_err(still_image_error), entry.pending_still.take()?)));
+    // Starting a still publishes an update. Ending it may not.
+    if still.is_some()
+        && let Some(link) = &entry.session
+    {
         link.queue.post(Worker::still_image_changed);
     }
 
@@ -469,8 +454,8 @@ pub(super) fn remove(core: &mut RuntimeCore, id: MapId, done: Option<Resolver<()
         if let Some(pending) = entry.pending_style.take() {
             outbox.resolve(pending.resolver, Err(Error::cancelled("the map was released")));
         }
-        if let Some(pending) = entry.pending_still.take() {
-            outbox.resolve(pending.resolver, Err(Error::cancelled("the map was released")));
+        if let Some(resolver) = entry.pending_still.take() {
+            outbox.resolve(resolver, Err(Error::cancelled("the map was released")));
         }
         crate::style::release(&mut entry, outbox);
         // The map's camera changes end as closed as it drops, with no
