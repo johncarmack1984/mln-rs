@@ -29,7 +29,7 @@
 //! point's vertical above the sea-level sphere: the same heights at the
 //! center decide the altitude, and the eye, its near plane and the ground
 //! under the line of sight are the globe camera's
-//! ([`View::ground_under`]).
+//! ([`View::ground_at_pixel`]).
 //!
 //! The terrain moves a camera at rest, as ground loads or changes under it,
 //! the clamp turns on or the terrain goes, without camera events: the map's
@@ -43,24 +43,15 @@ use glam::DVec3;
 use mln_style::geo::{UnwrappedLatLng, WrapMode};
 use mln_style::time::Instant;
 
-use super::transition::Transition;
-use super::{CENTER, Transform, flip_y};
-use crate::camera::{CameraOptions, Elevation, TransformState, View};
+use super::motion::{Keyframe, Track};
+use super::{CENTER, Transform};
+use crate::camera::{Elevation, TransformState, View};
 
 /// How many times the camera is raised over the ground at once: each raise
 /// turns or moves the near plane, which can bring another part of it under
 /// the ground. Each leaves a small fraction of the shortfall before it,
 /// and the raises stop once the camera is clear.
 const MAX_EYE_RAISES: usize = 8;
-
-/// A camera at rest whose eye the terrain raised: the center, zoom and
-/// pitch that it had before, and the camera that the raise left, which
-/// tells whether anything but the terrain moved it since.
-#[derive(Clone, Debug)]
-pub(super) struct RaisedAtRest {
-    asked: Asked,
-    left: CameraOptions,
-}
 
 /// Which heights the eye keeps clear of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,16 +66,16 @@ enum Heights {
 
 /// The center, zoom and pitch of the camera that was asked for.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Asked {
+pub(super) struct Asked {
     center: UnwrappedLatLng,
     zoom: f64,
     pitch: f64,
-    angle: f64,
+    bearing: f64,
 }
 
 impl Asked {
     fn of(view: &View) -> Asked {
-        Asked { center: view.center_unwrapped(), zoom: view.zoom(), pitch: view.pitch(), angle: view.angle() }
+        Asked { center: view.center_unwrapped(), zoom: view.zoom(), pitch: view.pitch(), bearing: view.bearing_rad() }
     }
 
     /// Puts `state`'s center, zoom, pitch, and bearing back to these, clamped
@@ -92,7 +83,7 @@ impl Asked {
     /// honored.
     fn restore(self, state: &mut TransformState) {
         state.set_pitch(self.pitch);
-        state.set_angle(self.angle);
+        state.set_bearing_rad(self.bearing);
         state.set_lat_lng_zoom(&self.center, self.zoom);
         state.clamp_to_limits();
     }
@@ -123,11 +114,11 @@ impl Transform {
         let goes = self.terrain.is_some() && terrain.is_none();
         self.terrain = terrain;
         if goes {
+            self.globe_drag_hold = None;
             self.gesture.altitude = None;
             // Without terrain, the camera that was asked for is clear.
-            let found = self.state.camera_options(None);
-            if let Some(raised) = self.raised_at_rest.take().filter(|raised| raised.left == found) {
-                raised.asked.restore(&mut self.state);
+            if let Some(asked) = self.requested.take() {
+                asked.restore(&mut self.state);
             }
             self.leave_ground();
             // Also before any ground was drawn, as the ground would have
@@ -135,6 +126,7 @@ impl Transform {
             if clamped {
                 self.go_to_sea_level();
             }
+            self.sync_projection();
         }
     }
 
@@ -188,8 +180,6 @@ impl Transform {
         let Some(TerrainGround { elevation, clamped }) = &self.terrain else { return false };
         let (elevation, clamped) = (elevation.clone(), *clamped);
         let before = self.view().params().clone();
-        // The camera as the terrain last left it, before this moves it.
-        let found = self.state.camera_options(None);
         match &elevation {
             Some(elevation) => self.fit_planes(&**elevation),
             // Once, as the planes fit the flat map from then on.
@@ -205,12 +195,16 @@ impl Transform {
         if self.gesture_holds_altitude() {
             self.lift(elevation.as_deref());
         } else if at_rest {
-            self.place_at_rest(&found, elevation.as_deref(), clamped);
+            self.place_at_rest(elevation.as_deref(), clamped);
+        }
+        if self.view().params().pose != before.pose {
+            self.globe_drag_hold = None;
+            self.sync_projection();
         }
         *self.view().params() != before
     }
 
-    /// Places a camera at rest, which this follow `found`, on `elevation`:
+    /// Places a camera at rest on `elevation`:
     /// the camera that was asked for, with a clamped center on the ground
     /// and the eye raised clear of it. The camera asked for is the one
     /// before the terrain last raised the eye, while nothing else moved the
@@ -220,11 +214,10 @@ impl Transform {
     /// camera asked for again where that data is loaded under its eye and
     /// near plane, which shows whether it clears the ground; where some of
     /// it is still loading, it keeps the raise it has.
-    fn place_at_rest(&mut self, found: &CameraOptions, elevation: Option<&dyn Elevation>, clamped: bool) {
-        let raised = self.raised_at_rest.take().filter(|raised| raised.left == *found);
-        let asked = raised.as_ref().map_or_else(|| Asked::of(self.view()), |raised| raised.asked);
-        let mut trial = self.state.clone();
-        if raised.is_some() {
+    fn place_at_rest(&mut self, elevation: Option<&dyn Elevation>, clamped: bool) {
+        let asked = self.requested.unwrap_or_else(|| Asked::of(self.view()));
+        if self.requested.is_some() {
+            let mut trial = self.state.clone();
             asked.restore(&mut trial);
             if let Some(altitude) = elevation
                 .filter(|_| clamped)
@@ -232,9 +225,9 @@ impl Transform {
             {
                 trial.set_center_altitude(altitude);
             }
-        }
-        if raised.is_some() && clearance_known_under(trial.view(), elevation) {
-            self.state = trial;
+            if clearance_known_under(trial.view(), elevation) {
+                self.state = trial;
+            }
         }
         if clamped {
             self.stand_on_ground();
@@ -249,10 +242,7 @@ impl Transform {
             }
         }
         let view = self.view();
-        if (view.zoom(), view.pitch()) != (asked.zoom, asked.pitch) {
-            let left = self.state.camera_options(None);
-            self.raised_at_rest = Some(RaisedAtRest { asked, left });
-        }
+        self.requested = ((view.zoom(), view.pitch()) != (asked.zoom, asked.pitch)).then_some(asked);
     }
 
     /// Whether there is terrain and it clamps the center.
@@ -263,7 +253,7 @@ impl Transform {
     /// Whether a gesture holds the altitude: from its first step to the end
     /// of its momentum, except while its fingers are up and a command runs.
     pub(super) fn gesture_holds_altitude(&self) -> bool {
-        self.gesture.is_active() || (self.gesture.is_gliding() && !self.transitions.iter().any(Transition::is_command))
+        self.gesture.is_active() || (self.gesture.is_gliding() && !self.tracks.iter().any(Track::is_command))
     }
 
     /// Puts the center at the height of the ground under it, where that is
@@ -293,15 +283,15 @@ impl Transform {
     /// Returns whether this frame ends the commands, which then stand the
     /// center on the ground under where they put it
     /// ([`Self::stand_on_ground`]).
-    pub(super) fn ease_altitude(&mut self, camera: &mut CameraOptions, now: Option<Instant>) -> bool {
+    pub(super) fn ease_altitude(&mut self, camera: &mut Keyframe, now: Option<Instant>) -> bool {
         let before = std::mem::replace(&mut self.last_frame, now);
         let Some(TerrainGround { elevation: Some(ground), clamped: true }) = &self.terrain else { return false };
         if self.gesture_holds_altitude() {
             return false;
         }
-        let commands = || self.transitions.iter().filter(|transition| transition.is_command());
-        let Some(pacing) = commands().max_by_key(|transition| transition.remaining(now)) else { return false };
-        let end = match commands().find(|transition| transition.fields & CENTER != 0) {
+        let commands = || self.tracks.iter().filter(|track| track.is_command());
+        let Some(pacing) = commands().max_by_key(|track| track.remaining(now)) else { return false };
+        let end = match commands().find(|track| track.fields & CENTER != 0) {
             Some(owner) => owner.end_center(&self.state, camera, &**ground),
             None => self.view().center(WrapMode::Wrapped),
         };
@@ -313,11 +303,11 @@ impl Transform {
         let share = pacing.share(now).clamp(0.0, 1.0);
         let reached = before.map_or(0.0, |before| pacing.share(Some(before)).clamp(0.0, 1.0)).min(share);
         let lands = pacing.remaining(now).is_zero();
-        camera.center_altitude = Some(if lands || reached == 1.0 {
+        camera.center_altitude = if lands || reached == 1.0 {
             target
         } else {
             altitude + (target - altitude) * (share - reached) / (1.0 - reached)
-        });
+        };
         lands
     }
 
@@ -337,16 +327,18 @@ impl Transform {
         let Some(TerrainGround { elevation: Some(ground), clamped: true }) = &self.terrain else { return false };
         let view = self.view();
         let off = ground.ground_at(view.center(WrapMode::Wrapped)).is_some_and(|h| h != view.center_altitude());
-        if !off || self.gesture.in_progress() || !self.transitions.is_empty() {
+        if !off || self.gesture.in_progress() || !self.tracks.is_empty() {
             return false;
         }
         let ground = Arc::clone(ground);
-        let center = flip_y(view, &view.padding().center_in(view.size()));
-        if let Some(hit) = view.ground_under(&center, &*ground) {
+        let center = view.padding().center_in(view.size());
+        if let Some(hit) = view.ground_at_pixel(&center, &*ground) {
             // A refused move leaves the state as it is.
             let _ = self.state.recenter_on(&hit);
         }
         self.stand_on_ground();
+        self.globe_drag_hold = None;
+        self.sync_projection();
         true
     }
 

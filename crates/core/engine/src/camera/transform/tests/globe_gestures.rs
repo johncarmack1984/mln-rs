@@ -443,8 +443,8 @@ fn a_bearing_held_drag_step_moves_the_center() {
         });
         let center = VerticalPerspectiveProjection::drag_center(
             transform.state().view(),
-            &sc(point.0, 480.0 - point.1),
-            &sc(pan_delta.0, -pan_delta.1),
+            &sc(point.0, point.1),
+            &sc(pan_delta.0, pan_delta.1),
             0.0,
         );
         assert!((expected.0 - center.latitude()).abs() < 1e-7, "{name}: {center:?}");
@@ -606,8 +606,8 @@ fn a_free_bearing_drag_step_moves_the_center_and_the_bearing() {
         });
         let drag = VerticalPerspectiveProjection::drag_camera(
             transform.state().view(),
-            &sc(anchor.0, 480.0 - anchor.1),
-            &sc(pan_delta.0, -pan_delta.1),
+            &sc(anchor.0, anchor.1),
+            &sc(pan_delta.0, pan_delta.1),
             0.0,
         );
         assert!((expected.0 - drag.center.latitude()).abs() < 1e-6, "{name}: {:?}", drag.center);
@@ -872,7 +872,7 @@ fn free_bearing_glide_turns_about_the_axis_of_the_drag_it_carries_on() {
         // direction, and the end of it the camera sees.
         let speed = velocity.x.hypot(velocity.y);
         let surface = |dt: f64| {
-            let point = sc(anchor.x + velocity.x / speed * dt, 600.0 - (anchor.y + velocity.y / speed * dt));
+            let point = sc(anchor.x + velocity.x / speed * dt, anchor.y + velocity.y / speed * dt);
             VerticalPerspectiveProjection::screen_coordinate_to_surface(transform.state().view(), &point, 0.0)
         };
         let axis = surface(-0.5).cross(surface(0.5)).normalize();
@@ -1111,7 +1111,7 @@ fn city_zoom_at_extreme_pitch_on_globe_bounds_horizon_zoom_and_twist() {
         // Find the spherical horizon row in screen coordinates (y down).
         let mut horizon_y = 0.0;
         for y in 0..600 {
-            let pt = sc(400.0, 600.0 - f64::from(y));
+            let pt = sc(400.0, f64::from(y));
             if VerticalPerspectiveProjection::screen_coordinate_hits_globe(base.view(), &pt, 0.0) {
                 horizon_y = f64::from(y);
                 break;

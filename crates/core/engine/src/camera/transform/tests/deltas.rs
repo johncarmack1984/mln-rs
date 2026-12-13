@@ -6,7 +6,6 @@ use glam::DVec4;
 use mln_style::geo::UnwrappedLatLng;
 use mln_style::math::deg2rad;
 
-use super::super::flip_y;
 use super::*;
 use crate::camera::{CameraDelta, CameraError, GesturePhase, MomentumSnap};
 
@@ -504,7 +503,7 @@ fn a_pan_of_a_raised_globe_moves_the_center_as_far_as_on_mercator() {
         let center = transform.view().center(WrapMode::Unwrapped);
         transform.move_by(&sc(0.0, 50.0), &AnimationOptions::default()).unwrap();
         let view = transform.view();
-        flip_y(view, &view.lat_lng_to_screen_coordinate_at(&center, 3000.0))
+        view.pixel_at(&center, 3000.0)
     };
     let (globe, mercator) = (pan("vertical-perspective"), pan("mercator"));
     let off = (globe.x - mercator.x).hypot(globe.y - mercator.y);

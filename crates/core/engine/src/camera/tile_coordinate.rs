@@ -3,8 +3,6 @@ use mln_style::crs::WorldMapping;
 use mln_style::geo::LatLng;
 use mln_style::geometry::Point;
 
-use crate::camera::view::View;
-use crate::geo::ScreenCoordinate;
 use crate::tile::UnwrappedTileID;
 
 pub(crate) type TileCoordinatePoint = Point<f64>;
@@ -23,15 +21,6 @@ impl TileCoordinate {
         let scale = 2.0f64.powf(zoom);
         let p = world.world_from_lat_lng(lat_lng);
         TileCoordinate { p: Point::new(p.x * scale, p.y * scale), z: zoom }
-    }
-
-    #[must_use]
-    pub(crate) fn from_screen_coordinate(
-        view: &View,
-        zoom: u8,
-        screen_coordinate: &ScreenCoordinate,
-    ) -> TileCoordinate {
-        view.screen_coordinate_to_tile_coordinate(screen_coordinate, zoom)
     }
 
     #[must_use]

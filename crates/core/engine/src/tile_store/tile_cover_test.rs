@@ -539,9 +539,7 @@ fn a_pitched_view_keeps_the_tiles_whose_content_rises_into_it() {
                 ViewProjection::mercator()
             });
             transform.jump_to(&CameraOptions { pitch: Some(55.0), ..at(48.8545, 2.3468, 18.8) });
-            // Screen coordinates here count up from the bottom of the view.
-            let bottom =
-                TileCoordinate::from_screen_coordinate(transform.view(), 18, &ScreenCoordinate::new(512.0, 0.0)).p;
+            let bottom = transform.view().tile_at_pixel(&ScreenCoordinate::new(512.0, 768.0), 18).p;
             // The tile south of the one the bottom of the view meets.
             let below = cn(18, bottom.x as u32, bottom.y as u32 + 1);
 

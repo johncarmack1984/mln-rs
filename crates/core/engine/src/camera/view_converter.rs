@@ -5,7 +5,7 @@ use mln_style::error::Error;
 use mln_style::geo::{LatLng, WrapMode};
 use mln_style::geometry::Point;
 
-use crate::camera::transform::{TerrainGround, Transform, flip_y, lowest_ground};
+use crate::camera::transform::{TerrainGround, Transform, lowest_ground};
 use crate::camera::{Camera, CameraOptions, Elevation, MapView, TransformState, View};
 use crate::geo::ScreenCoordinate;
 use crate::map::map::Map;
@@ -125,16 +125,15 @@ impl ViewConverter {
             if view.size().is_empty() {
                 return NorthDirection::Unavailable;
             }
-            let flipped = flip_y(view, pixel);
-            if !flipped.x.is_finite() || !flipped.y.is_finite() {
+            if !pixel.x.is_finite() || !pixel.y.is_finite() {
                 return NorthDirection::Unavailable;
             }
             let world_pt =
-                if let Some(hit) = self.ground.as_deref().and_then(|ground| view.ground_under(&flipped, ground)) {
+                if let Some(hit) = self.ground.as_deref().and_then(|ground| view.ground_at_pixel(pixel, ground)) {
                     Point::new(hit.world.x, hit.world.y)
                 } else {
                     let altitude = if self.ground.is_some() { view.center_altitude() } else { 0.0 };
-                    view.screen_coordinate_to_world_at(&flipped, altitude)
+                    view.world_at_pixel(pixel, altitude)
                 };
             let mut coords = [CrsLatLng::INVALID];
             view.world().own_lat_lngs_from_world(&[[world_pt.x, world_pt.y]], &mut coords);
@@ -288,29 +287,25 @@ impl ViewConverter {
 
 /// The screen point (y down) of `lat_lng` in `view`, in the copy of the world
 /// nearest its center: standing on `ground`, the ground a renderer drew of a
-/// terrain ([`View::lat_lng_to_screen_coordinate_on`]), or at sea level
+/// terrain ([`View::drawn_height_at`]), or at sea level
 /// without one.
 pub(crate) fn pixel_for_lat_lng(view: &View, ground: Option<&dyn Elevation>, lat_lng: &LatLng) -> ScreenCoordinate {
     let lat_lng = view.lat_lng_near_center(lat_lng);
-    let point = match ground {
-        Some(ground) => view.lat_lng_to_screen_coordinate_on(&lat_lng, ground),
-        None => view.lat_lng_to_screen_coordinate(&lat_lng),
-    };
-    flip_y(view, &point)
+    let height = ground.map_or(0.0, |g| view.drawn_height_at(&lat_lng, g).unwrap_or_else(|| view.center_altitude()));
+    view.pixel_at(&lat_lng, height)
 }
 
 /// The location under `pixel` (y down) in `view`: on `ground`
-/// ([`View::screen_coordinate_to_lat_lng_on`]), or at sea level without one.
-/// Fails as [`View::screen_coordinate_to_lat_lng`].
+/// ([`View::ground_at_pixel`]), or at sea level without one.
+/// Fails as [`View::location_at_pixel`].
 pub(crate) fn lat_lng_for_pixel(
     view: &View,
     ground: Option<&dyn Elevation>,
     pixel: &ScreenCoordinate,
     wrap_mode: WrapMode,
 ) -> Result<LatLng, Error> {
-    let point = flip_y(view, pixel);
-    match ground {
-        Some(ground) => view.screen_coordinate_to_lat_lng_on(&point, ground, wrap_mode),
-        None => view.screen_coordinate_to_lat_lng(&point, wrap_mode),
+    if let Some(hit) = ground.and_then(|g| view.ground_at_pixel(pixel, g)) {
+        return Ok(hit.location(view.world(), wrap_mode));
     }
+    view.location_at_pixel(pixel, if ground.is_some() { view.center_altitude() } else { 0.0 }, wrap_mode)
 }

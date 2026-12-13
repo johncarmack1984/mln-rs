@@ -388,7 +388,7 @@ fn without_terrain_conversions_are_unchanged() {
                 assert_eq!(expected, map.lat_lng_for_pixel(&pixel, wrap_mode).unwrap(), "{camera:?}");
                 assert_eq!(expected, from_map.lat_lng_for_pixel(&pixel, wrap_mode).unwrap(), "{camera:?}");
                 let location = expected.wrapped();
-                let expected = flipped(view, &view.lat_lng_to_screen_coordinate(&view.lat_lng_near_center(&location)));
+                let expected = view.pixel_at(&view.lat_lng_near_center(&location), 0.0);
                 assert_eq!(expected, map.pixel_for_lat_lng(&location), "{camera:?}");
                 assert_eq!(expected, from_map.pixel_for_lat_lng(&location), "{camera:?}");
             }

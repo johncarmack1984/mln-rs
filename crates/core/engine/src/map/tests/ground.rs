@@ -856,6 +856,7 @@ fn unclamping_a_raised_resting_eye_keeps_the_raise_its_ground_needs() {
 fn a_raised_resting_eye_lowers_once_the_terrain_goes() {
     let run_loop = Queue::<()>::new();
     let (mut map, _) = raised_by_a_plateau(&run_loop);
+    map.set_size(mln_style::size::Size::new(513, 512)).unwrap();
     map.edit_style(|style| style.apply(Edit::SetTerrain(None))).unwrap();
     let (zoom, pitch) = zoom_and_pitch(&map);
     assert_abs_diff_eq!(14.0, zoom, epsilon = 1e-9);

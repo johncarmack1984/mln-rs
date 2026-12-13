@@ -15,7 +15,7 @@ use crate::geo::ScreenCoordinate;
 use crate::gestures::camera::{GestureCamera, PendingEnd};
 use crate::gestures::input::{DragAction, Fling, GestureEvent, Input, Modes, NotchSource, PointerFlags, PointerKind};
 use crate::gestures::notches::NotchWatch;
-use crate::gestures::options::{Axis, AxisOptions, Detent, GestureAnchor, GestureOptions, InvalidGestureOptions};
+use crate::gestures::options::{Axis, Detent, GestureAnchor, GestureOptions, InvalidGestureOptions};
 use crate::gestures::velocity::VelocityTracker;
 
 /// The control points of the recognizer's eases: a curve that starts
@@ -129,47 +129,47 @@ enum Mode {
     Ignored,
 }
 
-/// One applied gesture step, for the release velocity.
+/// One axis's value paired with the screen anchor it holds.
 #[derive(Clone, Copy, Debug, Default)]
-struct Step {
-    pan: DVec2,
-    zoom: f64,
-    bearing: f64,
-    pitch: f64,
-    /// The screen point the pan holds.
-    pan_around: Option<DVec2>,
-    zoom_around: Option<DVec2>,
-    bearing_around: Option<DVec2>,
-    pitch_around: Option<DVec2>,
+struct Anchored<T> {
+    value: T,
+    anchor: Option<DVec2>,
+}
+
+/// Per-axis values across pan and the three scalar axes (`[Zoom, Bearing, Pitch]`).
+#[derive(Clone, Copy, Debug, Default)]
+struct Axes<P, S> {
+    pan: P,
+    scalars: [S; 3],
+}
+
+/// One applied gesture step, for the release velocity.
+type Step = Axes<Anchored<DVec2>, Anchored<f64>>;
+
+impl Step {
+    fn scalar(axis: Axis, value: f64, anchor: Option<DVec2>) -> Self {
+        let mut step = Self::default();
+        step.scalars[axis.index()] = Anchored { value, anchor };
+        step
+    }
 }
 
 /// Per second, at release.
-#[derive(Clone, Copy, Debug, Default)]
-struct Release {
-    pan: Option<DVec2>,
-    zoom: Option<f64>,
-    bearing: Option<f64>,
-    pitch: Option<f64>,
-    pan_anchor: Option<DVec2>,
-    zoom_anchor: Option<DVec2>,
-    bearing_anchor: Option<DVec2>,
-    pitch_anchor: Option<DVec2>,
+type Release = Axes<Anchored<Option<DVec2>>, Anchored<Option<f64>>>;
+
+impl Release {
+    fn is_empty(&self) -> bool {
+        self.pan.value.is_none() && self.scalars.iter().all(|s| s.value.is_none())
+    }
 }
 
 /// What a gesture has moved so far, and how fast.
 #[derive(Debug, Default)]
 struct Tracking {
-    /// Totals since the gesture began: pixels, levels, degrees.
-    pan: DVec2,
-    zoom: f64,
-    bearing: f64,
-    pitch: f64,
+    /// Cumulative totals and latest anchor per axis: pixels, levels, degrees.
+    totals: Axes<Anchored<DVec2>, Anchored<f64>>,
     /// Pan x and y, zoom, bearing, pitch.
     trackers: [VelocityTracker; 5],
-    pan_anchor: Option<DVec2>,
-    zoom_anchor: Option<DVec2>,
-    bearing_anchor: Option<DVec2>,
-    pitch_anchor: Option<DVec2>,
     /// A pinch's release, staged when it continued as a one-finger pan,
     /// and when.
     staged: Option<(f64, Release)>,
@@ -186,32 +186,33 @@ impl Tracking {
     /// Adds a step's samples: to each part it moves, and to each part the
     /// gesture moves already, which stands still otherwise.
     fn record(&mut self, now: f64, step: Step) {
-        self.pan += step.pan;
-        self.zoom += step.zoom;
-        self.bearing += step.bearing;
-        self.pitch += step.pitch;
-        if step.pan != DVec2::ZERO {
-            self.pan_anchor = step.pan_around;
+        self.totals.pan.value += step.pan.value;
+        if step.pan.value != DVec2::ZERO {
+            self.totals.pan.anchor = step.pan.anchor;
         }
-        if step.zoom != 0.0 {
-            self.zoom_anchor = step.zoom_around;
-        }
-        if step.bearing != 0.0 {
-            self.bearing_anchor = step.bearing_around;
-        }
-        if step.pitch != 0.0 {
-            self.pitch_anchor = step.pitch_around;
+        for (total, delta) in self.totals.scalars.iter_mut().zip(step.scalars) {
+            total.value += delta.value;
+            if delta.value != 0.0 {
+                total.anchor = delta.anchor;
+            }
         }
         if now < self.not_before {
             return;
         }
-        let values = [self.pan.x, self.pan.y, self.zoom, self.bearing, self.pitch];
+        let values = [
+            self.totals.pan.value.x,
+            self.totals.pan.value.y,
+            self.totals.scalars[0].value,
+            self.totals.scalars[1].value,
+            self.totals.scalars[2].value,
+        ];
+        let pan_moved = step.pan.value != DVec2::ZERO;
         let moved = [
-            step.pan != DVec2::ZERO,
-            step.pan != DVec2::ZERO,
-            step.zoom != 0.0,
-            step.bearing != 0.0,
-            step.pitch != 0.0,
+            pan_moved,
+            pan_moved,
+            step.scalars[0].value != 0.0,
+            step.scalars[1].value != 0.0,
+            step.scalars[2].value != 0.0,
         ];
         let start = self.trackers.iter().all(VelocityTracker::is_empty);
         for ((tracker, value), moved) in self.trackers.iter_mut().zip(values).zip(moved) {
@@ -223,18 +224,18 @@ impl Tracking {
 
     /// The release at `now`.
     fn release(&mut self, now: f64) -> Release {
-        let [x, y, zoom, bearing, pitch] = self.trackers.each_ref().map(|t| t.velocity(now));
-        // Every velocity that reaches a release is finite and moving.
+        let [x, y, z, b, p] = self.trackers.each_ref().map(|t| t.velocity(now));
         let some = |v: f64| (v != 0.0 && v.is_finite()).then_some(v);
+        let scalar_speeds = [z, b, p];
         let mut release = Release {
-            pan: ((x != 0.0 || y != 0.0) && x.is_finite() && y.is_finite()).then_some(DVec2::new(x, y)),
-            zoom: some(zoom),
-            bearing: some(bearing),
-            pitch: some(pitch),
-            pan_anchor: self.pan_anchor,
-            zoom_anchor: self.zoom_anchor,
-            bearing_anchor: self.bearing_anchor,
-            pitch_anchor: self.pitch_anchor,
+            pan: Anchored {
+                value: ((x != 0.0 || y != 0.0) && x.is_finite() && y.is_finite()).then_some(DVec2::new(x, y)),
+                anchor: self.totals.pan.anchor,
+            },
+            scalars: std::array::from_fn(|i| Anchored {
+                value: some(scalar_speeds[i]),
+                anchor: self.totals.scalars[i].anchor,
+            }),
         };
         // A pinch that ended moments ago keeps what it had, as Compose's
         // contact changes do; a pan carried on longer than the velocity
@@ -242,21 +243,13 @@ impl Tracking {
         if let Some((at, staged)) = self.staged.take()
             && now - at <= STAGED_RELEASE_MS
         {
-            if release.pan.is_none() {
+            if release.pan.value.is_none() {
                 release.pan = staged.pan;
-                release.pan_anchor = staged.pan_anchor;
             }
-            if release.zoom.is_none() {
-                release.zoom = staged.zoom;
-                release.zoom_anchor = staged.zoom_anchor;
-            }
-            if release.bearing.is_none() {
-                release.bearing = staged.bearing;
-                release.bearing_anchor = staged.bearing_anchor;
-            }
-            if release.pitch.is_none() {
-                release.pitch = staged.pitch;
-                release.pitch_anchor = staged.pitch_anchor;
+            for (slot, prev) in release.scalars.iter_mut().zip(staged.scalars) {
+                if slot.value.is_none() {
+                    *slot = prev;
+                }
             }
         }
         release
@@ -278,36 +271,36 @@ impl Tracking {
 impl Release {
     /// The momentum this release continues with: glides from its velocities
     /// by the options' decays, and the options' snaps, which the camera
-    /// applies only to the parts the gesture changed. A part without a decay
-    /// or with its axis disabled doesn't glide. A glide that the gesture's
-    /// press caught adds to each part that releases its way and clears its
-    /// minimum speed, as Compose's `resolveGestureMomentum` adds it; the
-    /// decay's maximum speed still caps the sum.
+    /// applies only to the parts the gesture changed.
     fn into_momentum(self, caught_glide: Option<CameraVelocity>, options: &GestureOptions) -> CameraMomentum {
         let caught = caught_glide.unwrap_or_default();
         let pan = options.axes.pan.enabled.then_some(options.axes.pan.momentum).flatten().and_then(|decay| {
-            let velocity = self.pan.filter(|v| v.length() >= decay.min_speed)?;
+            let velocity = self.pan.value.filter(|v| v.length() >= decay.min_speed)?;
             let caught = to_vec2(caught.pan);
             let velocity = if velocity.dot(caught) > 0.0 { velocity + caught } else { velocity };
             Some(MomentumGlide { velocity: to_screen(velocity), decay })
         });
-        let scalar = |part: &AxisOptions, release: Option<f64>, anchor: Option<DVec2>, caught: f64| AnchoredMomentum {
-            glide: part.enabled.then_some(part.momentum).flatten().and_then(|decay| {
-                let velocity = release.filter(|v| v.abs() >= decay.min_speed)?;
-                let velocity =
-                    if caught != 0.0 && caught.signum() == velocity.signum() { velocity + caught } else { velocity };
-                Some(MomentumGlide { velocity, decay })
-            }),
-            anchor: anchor.map(to_screen),
-            snap: part.enabled.then_some(part.snap).flatten(),
-        };
-        CameraMomentum {
-            pan,
-            pan_anchor: self.pan_anchor.map(to_screen),
-            zoom: scalar(&options.axes.zoom, self.zoom, self.zoom_anchor, caught.zoom),
-            bearing: scalar(&options.axes.bearing, self.bearing, self.bearing_anchor, caught.bearing),
-            pitch: scalar(&options.axes.pitch, self.pitch, self.pitch_anchor, caught.pitch),
-        }
+        let caught_scalars = [caught.zoom, caught.bearing, caught.pitch];
+        let [zoom, bearing, pitch] = Axis::ALL.map(|axis| {
+            let i = axis.index();
+            let part = options.axis(axis);
+            let item = self.scalars[i];
+            let caught_v = caught_scalars[i];
+            AnchoredMomentum {
+                glide: part.enabled.then_some(part.momentum).flatten().and_then(|decay| {
+                    let velocity = item.value.filter(|v| v.abs() >= decay.min_speed)?;
+                    let velocity = if caught_v != 0.0 && caught_v.signum() == velocity.signum() {
+                        velocity + caught_v
+                    } else {
+                        velocity
+                    };
+                    Some(MomentumGlide { velocity, decay })
+                }),
+                anchor: item.anchor.map(to_screen),
+                snap: part.enabled.then_some(part.snap).flatten(),
+            }
+        });
+        CameraMomentum { pan, pan_anchor: self.pan.anchor.map(to_screen), zoom, bearing, pitch }
     }
 }
 
@@ -876,9 +869,10 @@ impl<C: GestureCamera> GestureRecognizer<C> {
         // Only a glide still running can be caught: one that has ended, as
         // when a command cancelled it, carries nothing.
         self.caught_glide = self.release_end.take().filter(|end| end.take().is_none());
-        let notches = [&self.options.axes.zoom, &self.options.axes.bearing, &self.options.axes.pitch]
-            .iter()
-            .any(|part| part.enabled && !part.notches.is_empty());
+        let notches = Axis::ALL.into_iter().any(|axis| {
+            let part = self.options.axis(axis);
+            part.enabled && !part.notches.is_empty()
+        });
         self.notch_watch = notches.then(|| NotchWatch::new(&self.camera.camera(), &self.options));
         self.watch_end = None;
         let phase = if self.options.interrupt_animations {
@@ -893,7 +887,7 @@ impl<C: GestureCamera> GestureRecognizer<C> {
     /// Configured per-axis detents (`[zoom, bearing, pitch]`) for continuous
     /// active-gesture updates.
     fn active_detents(&self) -> [Option<Detent>; 3] {
-        [self.options.axes.zoom.detent, self.options.axes.bearing.detent, self.options.axes.pitch.detent]
+        Axis::ALL.map(|axis| self.options.axis(axis).detent)
     }
 
     /// One continuous step of the gesture, applying configured detents in
@@ -1217,7 +1211,7 @@ impl<C: GestureCamera> GestureRecognizer<C> {
                         ..CameraDelta::default()
                     };
                     self.update(&delta);
-                    self.tracking.record(now, Step { zoom, zoom_around: around, ..Step::default() });
+                    self.tracking.record(now, Step::scalar(Axis::Zoom, zoom, around));
                 }
             }
             Mode::Pinch(pinch) if self.pointers.len() < 2 => {
@@ -1290,7 +1284,14 @@ impl<C: GestureCamera> GestureRecognizer<C> {
                     anchor: around.map(to_screen),
                     ..CameraDelta::default()
                 };
-                let step = Step { bearing, pitch, bearing_around: around, pitch_around: around, ..Step::default() };
+                let step = Step {
+                    scalars: [
+                        Anchored::default(),
+                        Anchored { value: bearing, anchor: around },
+                        Anchored { value: pitch, anchor: around },
+                    ],
+                    ..Step::default()
+                };
                 Some((camera, step))
             }
             Mode::Pan if self.options.axes.pan.enabled && self.options.gestures.drag.pan => {
@@ -1301,7 +1302,7 @@ impl<C: GestureCamera> GestureRecognizer<C> {
                     anchor: Some(to_screen(to)),
                     ..CameraDelta::default()
                 };
-                let step = Step { pan: delta, pan_around: Some(to), ..Step::default() };
+                let step = Step { pan: Anchored { value: delta, anchor: Some(to) }, ..Step::default() };
                 Some((camera, step))
             }
             _ => None,
@@ -1377,7 +1378,7 @@ impl<C: GestureCamera> GestureRecognizer<C> {
             pinch.claimed = true;
             let pitch = f64::midpoint(va.y, vb.y) * pinch_opts.pitch_per_px;
             self.update(&CameraDelta { pitch: Some(pitch), ..CameraDelta::default() });
-            self.tracking.record(now, Step { pitch, ..Step::default() });
+            self.tracking.record(now, Step::scalar(Axis::Pitch, pitch, None));
             return;
         }
         let last_mid = (la + lb) / 2.0;
@@ -1449,13 +1450,12 @@ impl<C: GestureCamera> GestureRecognizer<C> {
         self.tracking.record(
             now,
             Step {
-                pan,
-                zoom,
-                bearing,
-                pan_around: Some(mid),
-                zoom_around,
-                bearing_around: rotate_around,
-                ..Step::default()
+                pan: Anchored { value: pan, anchor: Some(mid) },
+                scalars: [
+                    Anchored { value: zoom, anchor: zoom_around },
+                    Anchored { value: bearing, anchor: rotate_around },
+                    Anchored::default(),
+                ],
             },
         );
     }
@@ -1644,14 +1644,13 @@ impl<C: GestureCamera> GestureRecognizer<C> {
         self.mode = Mode::Idle;
         if inferred {
             let camera = self.camera.camera();
-            let scale = |velocity: &mut Option<f64>, axis: Axis, detent: Option<Detent>| {
-                if let (Some(v), Some(detent), Some(cur)) = (velocity.as_mut(), detent, axis.value(&camera)) {
+            for axis in Axis::ALL {
+                if let (Some(v), Some(detent), Some(cur)) =
+                    (release.scalars[axis.index()].value.as_mut(), self.options.axis(axis).detent, axis.value(&camera))
+                {
                     *v *= detent.gain(cur, axis.circular());
                 }
-            };
-            scale(&mut release.zoom, Axis::Zoom, self.options.axes.zoom.detent);
-            scale(&mut release.bearing, Axis::Bearing, self.options.axes.bearing.detent);
-            scale(&mut release.pitch, Axis::Pitch, self.options.axes.pitch.detent);
+            }
         }
         let caught_glide = self
             .caught_glide
@@ -1755,17 +1754,13 @@ impl<C: GestureCamera> GestureRecognizer<C> {
             // pointers' speed; immediate discrete deltas don't glide.
             if !discrete && matches!(self.mode, Mode::Idle) {
                 let [x, y, zoom, bearing, pitch] = amounts;
-                let step = Step {
-                    pan: DVec2::new(x, y),
-                    zoom,
-                    bearing,
-                    pitch,
-                    pan_around: anchor,
-                    zoom_around: anchor,
-                    bearing_around: anchor,
-                    pitch_around: anchor,
-                };
-                self.tracking.record(now, step);
+                self.tracking.record(
+                    now,
+                    Step {
+                        pan: Anchored { value: DVec2::new(x, y), anchor },
+                        scalars: [zoom, bearing, pitch].map(|value| Anchored { value, anchor }),
+                    },
+                );
             }
         }
         self.deltas = Some(gesture);
@@ -1787,7 +1782,7 @@ impl<C: GestureCamera> GestureRecognizer<C> {
             None => return false,
         };
         if !under_way {
-            if release.pan.is_none() && release.zoom.is_none() && release.bearing.is_none() && release.pitch.is_none() {
+            if release.is_empty() {
                 return false;
             }
             self.begin();
@@ -1803,19 +1798,19 @@ impl<C: GestureCamera> GestureRecognizer<C> {
     /// The release of a fling the platform measured, in the parts that are
     /// on.
     fn fling_release(&self, fling: Fling) -> Release {
-        let axes = &self.options.axes;
-        let part = |on: bool, speed: f64| (on && speed != 0.0 && speed.is_finite()).then_some(speed);
         let pan = to_vec2(fling.pan);
         let anchor = fling.anchor.map(to_vec2);
+        let speeds = [fling.zoom, fling.bearing, fling.pitch];
         Release {
-            pan: (axes.pan.enabled && pan != DVec2::ZERO && pan.is_finite()).then_some(pan),
-            zoom: part(axes.zoom.enabled, fling.zoom),
-            bearing: part(axes.bearing.enabled, fling.bearing),
-            pitch: part(axes.pitch.enabled, fling.pitch),
-            pan_anchor: anchor,
-            zoom_anchor: anchor,
-            bearing_anchor: anchor,
-            pitch_anchor: anchor,
+            pan: Anchored {
+                value: (self.options.axes.pan.enabled && pan != DVec2::ZERO && pan.is_finite()).then_some(pan),
+                anchor,
+            },
+            scalars: Axis::ALL.map(|axis| {
+                let speed = speeds[axis.index()];
+                let on = self.options.axis(axis).enabled;
+                Anchored { value: (on && speed != 0.0 && speed.is_finite()).then_some(speed), anchor }
+            }),
         }
     }
 

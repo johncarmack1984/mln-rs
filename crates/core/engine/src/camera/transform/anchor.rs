@@ -12,7 +12,7 @@ use mln_style::error::Error;
 use mln_style::geo::{LatLng, WrapMode};
 use mln_style::geometry::Point;
 
-use super::{Transform, flip_y};
+use super::Transform;
 use crate::camera::view::max_mercator_horizon_angle;
 use crate::camera::{VerticalPerspectiveProjection, View};
 use crate::geo::ScreenCoordinate;
@@ -96,33 +96,34 @@ pub(crate) fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
 
 /// Unrolled camera screen frame about the padded view center for flat-map
 /// horizon math (`u` right along the horizon, `v` up toward the horizon), of
-/// an upright view ([`View::upright`]).
-struct FlatCameraFrame {
+/// an upright view, including when the camera leans backwards.
+pub(crate) struct FlatCameraFrame {
     center: ScreenCoordinate,
-    d: f64,
-    sin_psi: f64,
-    cos_psi: f64,
-    sin_p: f64,
-    cos_p: f64,
+    pub(crate) d: f64,
+    pub(crate) sin_psi: f64,
+    pub(crate) cos_psi: f64,
+    pub(crate) sin_p: f64,
+    pub(crate) cos_p: f64,
 }
 
 impl FlatCameraFrame {
-    fn from_view(view: &View) -> Self {
+    pub(crate) fn from_view(view: &View) -> Self {
         let size = view.size();
         let center = view.padding().center_in(size);
         let d = 0.5 * f64::from(size.height) / (view.perspective_fov() / 2.0).tan();
-        let (sin_psi, cos_psi) = (view.roll() - view.north_orientation_angle()).sin_cos();
-        let (sin_p, cos_p) = view.pitch().sin_cos();
+        let (pitch, roll) = view.upright_pitch_and_roll();
+        let (sin_psi, cos_psi) = (roll - view.north_orientation_angle()).sin_cos();
+        let (sin_p, cos_p) = pitch.sin_cos();
         Self { center, d, sin_psi, cos_psi, sin_p, cos_p }
     }
 
-    fn to_unrolled(&self, p: &ScreenCoordinate) -> (f64, f64) {
+    pub(crate) fn to_unrolled(&self, p: &ScreenCoordinate) -> (f64, f64) {
         let sx = p.x - self.center.x;
         let sy = self.center.y - p.y;
         (sx * self.cos_psi + sy * self.sin_psi, -sx * self.sin_psi + sy * self.cos_psi)
     }
 
-    fn to_screen(&self, u: f64, v: f64) -> ScreenCoordinate {
+    pub(crate) fn to_screen(&self, u: f64, v: f64) -> ScreenCoordinate {
         let sx = u * self.cos_psi - v * self.sin_psi;
         let sy = u * self.sin_psi + v * self.cos_psi;
         ScreenCoordinate::new(self.center.x + sx, self.center.y - sy)
@@ -154,7 +155,7 @@ impl Transform {
         let center = view.padding().center_in(view.size());
         // A pivot at the center leaves the center where it is.
         let pivot = grabbed == anchor && (anchor.x - center.x).powi(2) + (anchor.y - center.y).powi(2) < NEAR_CENTER;
-        let sees = |point: &ScreenCoordinate| sees_plane(view, &flip_y(view, point), height);
+        let sees = |point: &ScreenCoordinate| sees_plane(view, point, height);
         (!pivot && sees(anchor) && sees(grabbed)).then_some(height)
     }
 
@@ -165,7 +166,7 @@ impl Transform {
     pub(super) fn grabbed_height(&self, grabbed: &ScreenCoordinate) -> Option<f64> {
         let Some(terrain) = &self.terrain else { return Some(0.0) };
         let view = self.view();
-        Some(view.ground_under(&flip_y(view, grabbed), terrain.elevation.as_deref()?)?.height)
+        Some(view.ground_at_pixel(grabbed, terrain.elevation.as_deref()?)?.height)
     }
 
     /// Clamps a plane height below the camera eye by [`MAX_ANCHOR_RISE`] of the
@@ -194,7 +195,7 @@ impl Transform {
         height: f64,
     ) -> Result<LatLng, Error> {
         let location = self.screen_coordinate_to_lat_lng_at(from, height, WrapMode::Unwrapped)?;
-        self.state.center_for_lat_lng_at(&location, &flip_y(self.view(), to), height)
+        self.state.center_for_lat_lng_at(&location, to, height)
     }
 
     /// The center that pans the flat map on the plane `height` meters above
@@ -213,8 +214,7 @@ impl Transform {
         to: &ScreenCoordinate,
         height: f64,
     ) -> Result<LatLng, Error> {
-        let upright = self.view().upright();
-        let view = &*upright;
+        let view = self.view();
         let size = view.size();
         if !from.x.is_finite()
             || !from.y.is_finite()
@@ -239,7 +239,7 @@ impl Transform {
         let (dx_ground, dy_ground) = if !h0.is_finite() || h0 <= 0.0 {
             (u2 - u1, (v2 - v1) * MAX_PAN_VERTICAL_GAIN)
         } else if sin_p.abs() < 1e-9 {
-            if sees_plane(view, &flip_y(view, from), height) && sees_plane(view, &flip_y(view, to), height) {
+            if sees_plane(view, from, height) && sees_plane(view, to, height) {
                 return self.center_moving_on_plane(from, to, height);
             }
             let scale = h0 / cos_p;
@@ -250,10 +250,7 @@ impl Transform {
             let q_x_min = h0 / MAX_PAN_HORIZONTAL_GAIN;
             let q_exact_min = q_y_min.max(q_x_min);
 
-            if q1 >= q_exact_min
-                && q2 >= q_exact_min
-                && sees_plane(view, &flip_y(view, from), height)
-                && sees_plane(view, &flip_y(view, to), height)
+            if q1 >= q_exact_min && q2 >= q_exact_min && sees_plane(view, from, height) && sees_plane(view, to, height)
             {
                 return self.center_moving_on_plane(from, to, height);
             }
@@ -294,9 +291,9 @@ impl Transform {
 
         // Shift the center by `-(dx_ground, dy_ground)` in the camera's ground
         // basis (world pixels: x east, y south).
-        let (sin_a, cos_a) = view.angle().sin_cos();
-        let world_dx = -dx_ground * cos_a + dy_ground * sin_a;
-        let world_dy = dx_ground * sin_a + dy_ground * cos_a;
+        let (sin_b, cos_b) = view.upright_bearing_rad().sin_cos();
+        let world_dx = -dx_ground * cos_b - dy_ground * sin_b;
+        let world_dy = -dx_ground * sin_b + dy_ground * cos_b;
 
         let scale = view.scale();
         let world = view.world();
@@ -305,7 +302,7 @@ impl Transform {
     }
 
     /// Conditions an anchored flat-map zoom at `anchor` (y down) on plane
-    /// `height`, returning the y-up screen point and plane height to hold, or
+    /// `height`, returning the screen point and plane height to hold, or
     /// `None` to zoom around the padded view center.
     ///
     /// Inside [`ZOOM_ANCHOR_EXACT_REACH`], this returns the raw anchor and
@@ -319,21 +316,19 @@ impl Transform {
         anchor: &ScreenCoordinate,
         height: f64,
     ) -> Option<(ScreenCoordinate, f64)> {
-        let upright = self.view().upright();
-        let view = &*upright;
+        let view = self.view();
         let size = view.size();
-        let anchor_yup = flip_y(view, anchor);
         if !anchor.x.is_finite()
             || !anchor.y.is_finite()
             || size.is_empty()
             || view.params().camera_projection.is_oblique()
             || view.is_globe()
         {
-            return Some((anchor_yup, height));
+            return Some((*anchor, height));
         }
         let frame = FlatCameraFrame::from_view(view);
         if frame.sin_p.abs() < 1e-9 {
-            return Some((anchor_yup, height));
+            return Some((*anchor, height));
         }
 
         let (u, v) = frame.to_unrolled(anchor);
@@ -348,7 +343,7 @@ impl Transform {
         // forward component (`tilde_y <= r_far`) before the exact/saturated
         // split so crossing `r_exact` stays continuous even past 88.2° pitch,
         // without restricting foreground (`v <= 0`) anchors.
-        let max_v = frame.d * (max_mercator_horizon_angle() - view.pitch()).tan() * 0.95;
+        let max_v = frame.d * (max_mercator_horizon_angle() - view.pitch().abs()).tan() * 0.95;
         let (r_exact, r_max) = if v > 0.0 {
             if max_v <= 0.0 {
                 return None;
@@ -365,18 +360,18 @@ impl Transform {
             (ZOOM_ANCHOR_EXACT_REACH * unit, ZOOM_ANCHOR_MAX_REACH * unit)
         };
 
-        if q > 0.0 && w_len <= r_exact * q && sees_plane(view, &anchor_yup, height) {
-            return Some((anchor_yup, height));
+        if q > 0.0 && w_len <= r_exact * q && sees_plane(view, anchor, height) {
+            return Some((*anchor, height));
         }
 
         // Past the edge of a registered projection on visible ground, hold
         // nothing rather than pulling an out-of-domain anchor inward.
         if q > 0.0
-            && let Some((near, far)) = view.line_of_sight(&anchor_yup)
+            && let Some((near, far)) = view.pixel_ray(anchor)
             && far.z < near.z
             && far.z <= height
             && height < near.z
-            && !view.has_lat_lng_at(&anchor_yup, height)
+            && !view.has_lat_lng_at(anchor, height)
         {
             return None;
         }
@@ -417,14 +412,13 @@ impl Transform {
         let tilde_u = tilde_x * frame.d / denom;
         let tilde_v = frame.d * tilde_y * frame.cos_p / denom;
 
-        let out_ydown = frame.to_screen(tilde_u, tilde_v);
-        let out_yup = flip_y(view, &out_ydown);
+        let out = frame.to_screen(tilde_u, tilde_v);
         let center_alt = view.center_altitude();
-        sees_plane(view, &out_yup, center_alt).then_some((out_yup, center_alt))
+        sees_plane(view, &out, center_alt).then_some((out, center_alt))
     }
 
     /// Conditions an anchored flat-map bearing or pitch pivot at `anchor`
-    /// (y down) on plane `height`, returning the y-up screen point to pivot
+    /// (y down) on plane `height`, returning the screen point to pivot
     /// around, or `None` to pivot around the padded view center.
     ///
     /// Slides smoothly toward the padded view center as the pivot's ground
@@ -438,23 +432,21 @@ impl Transform {
         changes_bearing: bool,
         changes_pitch: bool,
     ) -> Option<ScreenCoordinate> {
-        let upright = self.view().upright();
-        let view = &*upright;
+        let view = self.view();
         let size = view.size();
-        let anchor_yup = flip_y(view, anchor);
         if !anchor.x.is_finite()
             || !anchor.y.is_finite()
             || size.is_empty()
             || view.params().camera_projection.is_oblique()
             || view.is_globe()
         {
-            return Some(anchor_yup);
+            return Some(*anchor);
         }
         let frame = FlatCameraFrame::from_view(view);
         if frame.sin_p.abs() < 1e-9 {
-            return Some(anchor_yup);
+            return Some(*anchor);
         }
-        if !sees_plane(view, &anchor_yup, height) {
+        if !sees_plane(view, anchor, height) {
             return None;
         }
 
@@ -494,18 +486,17 @@ impl Transform {
             return None;
         }
         if weight >= 1.0 {
-            return Some(anchor_yup);
+            return Some(*anchor);
         }
-        let center_yup = flip_y(view, &frame.center);
         Some(ScreenCoordinate::new(
-            center_yup.x + (anchor_yup.x - center_yup.x) * weight,
-            center_yup.y + (anchor_yup.y - center_yup.y) * weight,
+            frame.center.x + (anchor.x - frame.center.x) * weight,
+            frame.center.y + (anchor.y - frame.center.y) * weight,
         ))
     }
 }
 
 /// Whether a move can hold a location on the plane `height` meters above
-/// sea level under `point` of `view`, measured from the bottom edge (y up):
+/// sea level under `point` of `view`, measured from the top edge (y down):
 /// whether the point's line of sight starts above the plane and descends to
 /// meet it before the far plane, which the view fits to the horizon, at a
 /// place with a location of its own ([`View::has_lat_lng_at`]), which past a
@@ -519,6 +510,6 @@ pub(super) fn sees_plane(view: &View, point: &ScreenCoordinate, height: f64) -> 
             view.globe_camera_position().length() > 1.0 + height / VerticalPerspectiveProjection::GLOBE_RADIUS_METERS;
         return above && VerticalPerspectiveProjection::screen_coordinate_hits_globe(view, point, height);
     }
-    let Some((near, far)) = view.line_of_sight(point) else { return false };
+    let Some((near, far)) = view.pixel_ray(point) else { return false };
     far.z < near.z && far.z <= height && height < near.z && view.has_lat_lng_at(point, height)
 }

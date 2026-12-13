@@ -18,7 +18,7 @@ impl Probe {
     /// A watch whose gesture hasn't moved `axis` yet.
     fn undriven(axis: Axis, notches: &[Notch], start: f64) -> Probe {
         let mut options = GestureOptions::default();
-        for axis in AXES {
+        for axis in Axis::ALL {
             options.axis_mut(axis).notches.clear();
         }
         options.axis_mut(axis).notches = notches.to_vec();
@@ -115,7 +115,8 @@ fn fast_moves_coalesce_crossings_without_replaying_suppressed_ones() {
 #[test]
 fn bearings_and_turns_stay_in_their_ranges() {
     for (bearing, normalized) in [(0.0, 0.0), (370.0, 10.0), (-10.0, 350.0), (-1e-16, 0.0), (360.0, 0.0)] {
-        assert_eq!(normalize_bearing(bearing), normalized, "{bearing}");
+        let grid = PeriodicGrid::new(360.0, bearing, true).unwrap();
+        assert_eq!(grid.value_at(0), normalized, "{bearing}");
     }
     for (from, to, turn) in [
         (10.0, 20.0, 10.0),
@@ -124,7 +125,7 @@ fn bearings_and_turns_stay_in_their_ranges() {
         (0.0, 180.0, -180.0),
         (180.000_000_000_000_03, 0.0, -180.0),
     ] {
-        assert_eq!(bearing_delta(from, to), turn, "{from} to {to}");
+        assert_eq!(PeriodicGrid::signed_delta(true, from, to), turn, "{from} to {to}");
     }
 }
 

@@ -118,21 +118,18 @@ impl QueryRegion<'_> {
         translate: [f32; 2],
         anchor: TranslateAnchorType,
     ) -> GeometryCoordinates {
-        let height = f64::from(self.view.size().height);
         let plane: GeometryCoordinates = self
             .screen
             .iter()
             .filter_map(|p| {
-                let up = ScreenCoordinate::new(p.x, height - p.y);
                 let world = if self.view.is_globe() {
                     // On the globe, the line of sight meets the sphere at a
                     // location, whose place in Web Mercator's square the
                     // tiles are in.
-                    let location =
-                        self.view.screen_coordinate_to_lat_lng_at(&up, elevation, WrapMode::Unwrapped).ok()?;
+                    let location = self.view.location_at_pixel(p, elevation, WrapMode::Unwrapped).ok()?;
                     self.view.world().world_from_lat_lng(&location)
                 } else {
-                    let world = self.view.screen_coordinate_to_world_at(&up, elevation);
+                    let world = self.view.world_at_pixel(p, elevation);
                     if !world.x.is_finite() || !world.y.is_finite() {
                         return None;
                     }
@@ -218,14 +215,7 @@ pub(crate) fn query_screen_geometry<'a>(
     over_terrain: bool,
 ) -> Cow<'a, [ScreenCoordinate]> {
     const STEPS: i32 = 32;
-    let height = f64::from(view.size().height);
-    let on_planet = |p: &ScreenCoordinate| {
-        VerticalPerspectiveProjection::screen_coordinate_hits_globe(
-            view,
-            &ScreenCoordinate::new(p.x, height - p.y),
-            0.0,
-        )
-    };
+    let on_planet = |p: &ScreenCoordinate| VerticalPerspectiveProjection::screen_coordinate_hits_globe(view, p, 0.0);
     let past_limb = || view.is_globe() && !geometry.iter().all(on_planet);
     if geometry.len() < 2 || !(over_terrain || past_limb()) {
         return Cow::Borrowed(geometry);

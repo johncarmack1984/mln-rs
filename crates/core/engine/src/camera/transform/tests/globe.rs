@@ -754,6 +754,18 @@ fn leaving_the_globe_constrains_the_camera() {
     assert_abs_diff_eq!(-150.0, transform.view().center(WrapMode::Unwrapped).longitude(), epsilon = 1e-9);
 }
 
+#[test]
+fn zooming_off_the_globe_keeps_the_visible_longitude() {
+    let mut transform = globe(ll(0.0, 120.0), 2.0, 0.0, 0.0);
+    limit(&mut transform, |limits| limits.constrain_mode = ConstrainMode::WidthAndHeight).unwrap();
+    transform.set_projection_for_zoom(Some(Rc::new(|z| {
+        if z < 12.0 { ViewProjection::vertical_perspective() } else { ViewProjection::mercator() }
+    })));
+    transform.jump_to(&CameraOptions { center: Some(ll(0.0, -150.0)), ..Default::default() });
+    transform.jump_to(&CameraOptions { zoom: Some(14.0), ..Default::default() });
+    assert_abs_diff_eq!(-150.0, unwrapped_center(&transform).longitude(), epsilon = 1e-9);
+}
+
 // Bounds across the antimeridian keep a globe center past 180 degrees, which
 // the globe hands over wrapped.
 #[test]
@@ -834,4 +846,34 @@ fn unsized_globe_moves_as_mercator() {
     transform.move_by(&sc(10.0, 0.0), &AnimationOptions::default()).unwrap();
     transform.jump_to(&CameraOptions { anchor: Some(sc(5.0, 5.0)), zoom: Some(2.0), ..Default::default() });
     assert_eq!(transform.view().zoom(), 2.0);
+}
+
+#[test]
+fn idle_free_camera_and_resize_sync_zoom_dependent_projection() {
+    let mut transform = sized(512, 512);
+    transform.set_projection_for_zoom(Some(Rc::new(|z| {
+        if z < 3.0 { ViewProjection::vertical_perspective() } else { ViewProjection::mercator() }
+    })));
+    transform.jump_to(&CameraOptions { center: Some(ll(0.0, 0.0)), zoom: Some(5.0), ..Default::default() });
+    assert!(!transform.view().is_globe());
+
+    // Idle free-camera placement dropping below z = 3 must switch to globe
+    // immediately without requiring a running track.
+    let mut free = transform.view().free_camera_options();
+    free.position = Some(DVec3::new(0.5, 0.5, 0.5));
+    transform.set_free_camera_options(&free);
+    assert!(transform.view().zoom() < 3.0);
+    assert!(transform.view().is_globe());
+
+    // Idle resize on a Mercator map that raises zoom across the boundary must
+    // switch projection immediately without requiring a running track.
+    let mut transform = sized(256, 256);
+    transform.set_projection_for_zoom(Some(Rc::new(|z| {
+        if z < 0.5 { ViewProjection::mercator() } else { ViewProjection::vertical_perspective() }
+    })));
+    transform.jump_to(&CameraOptions { center: Some(ll(0.0, 0.0)), zoom: Some(0.0), ..Default::default() });
+    assert!(!transform.view().is_globe());
+    transform.resize(Size::new(256, 1024)).unwrap();
+    assert!(transform.view().zoom() >= 0.5);
+    assert!(transform.view().is_globe());
 }

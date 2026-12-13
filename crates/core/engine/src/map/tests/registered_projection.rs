@@ -520,11 +520,11 @@ fn ground_hits_are_located_through_the_registered_projection() {
     let ground = super::ground::Slope { x: 0.5, height: 10.0, rise: 20.0 };
     let view = map.transform_state().view();
 
-    for (x, y) in [(256.0, 256.0), (100.0, 150.0), (400.0, 60.0)] {
-        // Measured from the bottom edge.
+    for (x, y) in [(256.0, 256.0), (100.0, 362.0), (400.0, 452.0)] {
         let point = ScreenCoordinate::new(x, y);
-        let hit = view.ground_under(&point, &ground).expect("the ground");
-        let location = view.screen_coordinate_to_lat_lng_on(&point, &ground, WrapMode::Unwrapped).unwrap();
+        let hit = view.ground_at_pixel(&point, &ground).expect("the ground");
+        let location =
+            crate::camera::view_converter::lat_lng_for_pixel(view, Some(&ground), &point, WrapMode::Unwrapped).unwrap();
         let expected =
             view.world().lat_lng_from_world(&mln_style::geometry::Point::new(hit.world.x, hit.world.y)).unwrap();
         assert_eq!(expected, location);
@@ -532,7 +532,7 @@ fn ground_hits_are_located_through_the_registered_projection() {
 
         let drawn = view.drawn_height_at(&location, &ground).unwrap();
         assert_abs_diff_eq!(hit.height, drawn, epsilon = 1e-3);
-        let back = view.lat_lng_to_screen_coordinate_on(&location, &ground);
+        let back = crate::camera::view_converter::pixel_for_lat_lng(view, Some(&ground), &location);
         assert_abs_diff_eq!(x, back.x, epsilon = 1e-4);
         assert_abs_diff_eq!(y, back.y, epsilon = 1e-4);
     }

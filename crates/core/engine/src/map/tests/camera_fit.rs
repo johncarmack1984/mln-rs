@@ -616,3 +616,32 @@ fn camera_fit_clamps_pitch_and_bearing_at_fitted_zoom() {
         );
     }
 }
+
+#[test]
+fn bounds_predict_the_view_across_the_globe_transition() {
+    let queue = Queue::new();
+    let mut map = map(&queue);
+    map.set_style_json(r#"{"version":8,"projection":{"type":"globe"},"sources":{},"layers":[]}"#).unwrap();
+    map.jump_to(&CameraOptions { center: Some(ll(40.0, 0.0)), zoom: Some(0.0), ..Default::default() });
+    for zoom in [13.0, 2.0, 11.5, 12.0] {
+        let destination = CameraOptions { zoom: Some(zoom), ..Default::default() };
+        let predicted = map.lat_lng_bounds_for_camera(&destination).unwrap();
+        map.jump_to(&destination);
+        assert_abs_diff_eq!(40.0, map.snapshot().view.camera.center.latitude(), epsilon = 1e-9);
+        assert_eq!(predicted, map.lat_lng_bounds_for_camera(&CameraOptions::default()).unwrap());
+    }
+}
+
+#[test]
+fn a_fit_from_mercator_to_the_globe_contains_both_points() {
+    let queue = Queue::new();
+    let mut map = map(&queue);
+    map.set_style_json(r#"{"version":8,"projection":{"type":"globe"},"sources":{},"layers":[]}"#).unwrap();
+    map.jump_to(&CameraOptions { zoom: Some(13.0), ..Default::default() });
+    let points = [ll(40.0, -10.0), ll(50.0, 10.0)];
+    map.fit_camera(&CameraFitArea::Coordinates(points.to_vec()), &CameraFitUpdate::default()).unwrap();
+    for point in points {
+        let pixel = map.pixel_for_lat_lng(&point);
+        assert!([pixel.x, pixel.y].iter().all(|p| (-1e-6..=512.000_001).contains(p)), "{pixel:?}");
+    }
+}

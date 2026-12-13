@@ -13,7 +13,7 @@ use crate::camera::camera_limits::{CameraLimits, MAX_FIELD_OF_VIEW, MIN_FIELD_OF
 use crate::camera::camera_projection::CameraProjection;
 use crate::camera::constants;
 use crate::camera::transform_state::TransformState;
-use crate::camera::view::{ViewParams, center_offset, zoom_scale};
+use crate::camera::view::{ViewParams, zoom_scale};
 use crate::geo::{EdgeInsets, NorthOrientation};
 
 /// A camera with every member set: the camera that a map has, where
@@ -309,12 +309,13 @@ impl MapView {
         let projection = self.projection.clone();
         let world = projection.world();
         let scale = zoom_scale(camera.zoom);
-        let Some((x, y)) = center_offset(world, &camera.center, scale) else {
+        let focus = world.project_from_center(&camera.center, 1.0 / mln_style::constants::TILE_SIZE_D);
+        if !(focus.x.is_finite() && focus.y.is_finite()) {
             return Err(Error::invalid_argument(format!(
                 "the projection \"{}\" has no place for the view's center",
                 world.name()
             )));
-        };
+        }
         let params = ViewParams {
             size: self.extent.size,
             frustum_offset: viewport.frustum_offset,
@@ -322,15 +323,16 @@ impl MapView {
             center_clamped_to_ground: viewport.center_clamped_to_ground,
             camera_projection: viewport.camera_projection,
             projection,
-            padding: camera.padding,
-            x,
-            y,
-            center_altitude: camera.center_altitude,
-            scale,
-            angle: -mln_style::math::deg2rad(camera.bearing),
-            pitch: mln_style::math::deg2rad(camera.pitch),
-            roll: mln_style::math::deg2rad(camera.roll),
-            fov: mln_style::math::deg2rad(camera.fov),
+            pose: crate::camera::view::Pose {
+                padding: camera.padding,
+                focus,
+                center_altitude: camera.center_altitude,
+                scale,
+                bearing: mln_style::math::deg2rad(camera.bearing),
+                pitch: mln_style::math::deg2rad(camera.pitch),
+                roll: mln_style::math::deg2rad(camera.roll),
+                fov: mln_style::math::deg2rad(camera.fov),
+            },
             center_wrap: WrapMode::Unwrapped,
             terrain_min_elevation: None,
             min_content_elevation: 0.0,

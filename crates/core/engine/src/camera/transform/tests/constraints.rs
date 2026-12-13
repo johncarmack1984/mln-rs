@@ -349,6 +349,19 @@ fn screen_bounds_keep_the_view_inside_them() {
     }
 }
 
+#[test]
+fn an_anchor_cannot_pull_the_view_past_screen_bounds() {
+    let mut transform = sized(512, 512);
+    limit(&mut transform, |limits| {
+        limits.constrain_mode = ConstrainMode::Screen;
+        limits.bounds = Some(LatLngBounds::hull(ll(-80.0, -90.0), ll(80.0, 90.0)));
+    })
+    .unwrap();
+    transform.jump_to(&CameraOptions { center: Some(ll(0.0, 45.0)), zoom: Some(2.0), ..Default::default() });
+    transform.jump_to(&CameraOptions { anchor: Some(sc(0.0, 256.0)), zoom: Some(1.0), ..Default::default() });
+    assert_abs_diff_eq!(0.0, center(&transform).longitude(), epsilon = 1e-9);
+}
+
 /// An empty size is refused; a new size reports one camera change, the same
 /// size none.
 #[test]

@@ -4,6 +4,7 @@
 use std::f64::consts::PI;
 use std::time::Duration;
 
+use crate::camera::constraints::PeriodicGrid;
 use crate::camera::{CameraOptions, InvalidMomentum, MomentumDecay, MomentumSnap};
 
 /// Magnetic resistance around values every `spacing` from `offset`, in the
@@ -89,19 +90,14 @@ impl Detent {
         if result.is_finite() { result } else { current + delta }
     }
 
-    /// Circular target layout within one 360° turn: `(spacing, n, displayed_w)`.
-    fn circular_grid(&self) -> (f64, f64, f64) {
-        let spacing = self.spacing.min(360.0);
-        let count = (360.0 / spacing).ceil();
-        let n = if 360.0 - (count - 1.0) * spacing <= 1e-9 * spacing { (count - 1.0).max(1.0) } else { count };
-        let last_gap = (360.0 - (n - 1.0) * spacing).max(0.0);
-        (spacing, n, self.width.min(0.5 * spacing).min(0.5 * last_gap))
-    }
-
     /// Circular bearing detent: targets lie within one turn from `offset`
     /// (`0, spacing, …, (n-1)*spacing` modulo 360°), matching snaps and notches.
     fn step_circular(&self, current: f64, delta: f64, s: f64) -> f64 {
-        let (spacing, n, displayed_w) = self.circular_grid();
+        let Some(grid) = PeriodicGrid::new(self.spacing, self.offset, true) else {
+            return current + delta;
+        };
+        let (spacing, n, last_gap) = grid.circular_layout();
+        let displayed_w = self.width.min(0.5 * spacing).min(0.5 * last_gap);
         if displayed_w <= 0.0 {
             return current + delta;
         }
@@ -116,12 +112,12 @@ impl Detent {
         let rel = current - self.offset;
         let turn = (rel / 360.0).floor();
         let u = rel - turn * 360.0;
-        let (target_u, target_r) =
-            circular_target(u, spacing, 360.0, n).map_or((360.0, raw_turn), |idx| (idx * spacing, idx * raw_step));
+        let (target_u, target_r) = PeriodicGrid::circular_target(u, spacing, 360.0, n)
+            .map_or((360.0, raw_turn), |idx| (idx * spacing, idx * raw_step));
         let r_next = target_r + inv_well(u - target_u, raw_w, s) + delta;
         let turn_shift = (r_next / raw_turn).floor();
         let r_in_turn = r_next - turn_shift * raw_turn;
-        let (next_target_u, next_target_r) = circular_target(r_in_turn, raw_step, raw_turn, n)
+        let (next_target_u, next_target_r) = PeriodicGrid::circular_target(r_in_turn, raw_step, raw_turn, n)
             .map_or((360.0, raw_turn), |idx| (idx * spacing, idx * raw_step));
         self.offset + (turn + turn_shift) * 360.0 + next_target_u + eval_well(r_in_turn - next_target_r, raw_w, s)
     }
@@ -133,19 +129,17 @@ impl Detent {
         if !self.is_enabled() || !current.is_finite() {
             return 1.0;
         }
-        let s = self.strength;
-        let (y, displayed_w) = if circular {
-            let (spacing, n, displayed_w) = self.circular_grid();
-            let rel = current - self.offset;
-            let u = rel - (rel / 360.0).floor() * 360.0;
-            let target_u = circular_target(u, spacing, 360.0, n).map_or(360.0, |idx| idx * spacing);
-            (u - target_u, displayed_w)
-        } else {
-            let cell = self.spacing;
-            let displayed_w = self.width.min(0.5 * cell);
-            let target = self.offset + ((current - self.offset) / cell).round() * cell;
-            (current - target, displayed_w)
+        let Some(grid) = PeriodicGrid::new(self.spacing, self.offset, circular) else {
+            return 1.0;
         };
+        let s = self.strength;
+        let displayed_w = if circular {
+            let (spacing, _, last_gap) = grid.circular_layout();
+            self.width.min(0.5 * spacing).min(0.5 * last_gap)
+        } else {
+            self.width.min(0.5 * self.spacing)
+        };
+        let y = -grid.nearest_delta(current);
         if displayed_w <= 0.0 || !y.is_finite() || y.abs() >= displayed_w {
             return 1.0;
         }
@@ -154,12 +148,6 @@ impl Detent {
         let gain = 1.0 - 0.5 * s * (1.0 + (PI * r / raw_w).cos());
         if gain.is_finite() { gain } else { 1.0 }
     }
-}
-
-/// Index `0..n` of the nearest target on a periodic grid of length `total` with
-/// targets at `0, step, …, (n-1)*step`, or `None` when wrapped to `total`.
-fn circular_target(pos: f64, step: f64, total: f64, n: f64) -> Option<f64> {
-    if pos > f64::midpoint((n - 1.0) * step, total) { None } else { Some((pos / step).round().clamp(0.0, n - 1.0)) }
 }
 
 /// Forward Hann-integral magnetic well: `C^2`-smooth everywhere, strictly
@@ -290,6 +278,8 @@ pub enum Axis {
 }
 
 impl Axis {
+    pub(crate) const ALL: [Axis; 3] = [Axis::Zoom, Axis::Bearing, Axis::Pitch];
+
     pub(crate) fn index(self) -> usize {
         match self {
             Axis::Zoom => 0,

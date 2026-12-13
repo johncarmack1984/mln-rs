@@ -240,11 +240,11 @@ impl BearingLimit {
         }
     }
 
-    /// The locked bearing as a transform angle (`-bearing` in radians) at
-    /// `apparent_zoom`, or `None` when bearing is free there.
+    /// The locked bearing in clockwise radians at `apparent_zoom`, or `None`
+    /// when bearing is free there.
     #[must_use]
-    pub(crate) fn locked_angle_at(self, apparent_zoom: f64) -> Option<f64> {
-        self.locked_bearing_at(apparent_zoom).map(|bearing| mln_style::math::deg2rad(-bearing))
+    pub(crate) fn locked_bearing_rad_at(self, apparent_zoom: f64) -> Option<f64> {
+        self.locked_bearing_at(apparent_zoom).map(mln_style::math::deg2rad)
     }
 
     /// Target bearing when locked, if this limit ever locks bearing.

@@ -6,7 +6,8 @@ use mln_style::geo::{LatLng, LatLngBounds, UnwrappedLatLng, WrapMode};
 use mln_style::geometry::Point;
 
 use crate::camera::map_view::ViewProjection;
-use crate::camera::transform::{Transform, flip_y};
+use crate::camera::transform::Transform;
+use crate::camera::transform::anchor::FlatCameraFrame;
 use crate::camera::view::max_mercator_horizon_angle;
 use crate::camera::view_converter::lat_lng_for_pixel;
 use crate::camera::{CameraOptions, Elevation, VerticalPerspectiveProjection, View, scale_zoom, zoom_scale};
@@ -245,12 +246,16 @@ fn camera_for_lat_lngs_on_globe(
 
     // Solve with the padding and pitch the returned camera is shown with.
     let mut state = transform.state().clone();
-    state.place_camera(crate::camera::CameraPlacement {
-        padding: Some(*padding),
-        roll: Some(0.0),
-        lat_lng_zoom: Some((UnwrappedLatLng::as_given(fit_center), fit_zoom)),
-        ..crate::camera::CameraPlacement::default()
-    });
+    state.place_camera(
+        crate::camera::CameraPlacement {
+            padding: Some(*padding),
+            roll: Some(0.0),
+            lat_lng_zoom: Some((UnwrappedLatLng::as_given(fit_center), fit_zoom)),
+            ..crate::camera::CameraPlacement::default()
+        },
+        crate::camera::transform_state::ElasticAxes::NONE,
+        false,
+    );
     let matrix = state.view().globe_view_projection_matrix();
     let size = state.view().size();
     let width = f64::from(size.width);
@@ -477,13 +482,11 @@ pub(crate) fn camera_for_box(
         return camera_for_box_globe(view, ground, [x0, x1, y0, y1], (vw, vh));
     }
 
-    // The flat-map math below takes the far side of the map to be up the view.
-    let upright = view.upright();
-    let view = &*upright;
-    let (sin_p, cos_p) = view.pitch().sin_cos();
+    let frame = FlatCameraFrame::from_view(view);
+    let FlatCameraFrame { sin_p, cos_p, sin_psi, cos_psi, d, .. } = frame;
     if view.params().camera_projection.is_oblique() || sin_p.abs() < 1e-9 {
         let mid = ScreenCoordinate::new(f64::midpoint(x0, x1), f64::midpoint(y0, y1));
-        if !view.has_lat_lng_at(&flip_y(view, &mid), view.center_altitude()) {
+        if !view.has_lat_lng_at(&mid, view.center_altitude()) {
             return None;
         }
         let center = lat_lng_for_pixel(view, ground, &mid, WrapMode::Unwrapped).ok()?;
@@ -491,23 +494,9 @@ pub(crate) fn camera_for_box(
         return zoom_delta.is_finite().then_some((center, view.zoom() + zoom_delta));
     }
 
-    let d = 0.5 * f64::from(size.height) / (view.perspective_fov() / 2.0).tan();
-    let padded_center = padding.center_in(size);
-    let (sin_psi, cos_psi) = (view.roll() - view.north_orientation_angle()).sin_cos();
-    let to_unrolled = |p: ScreenCoordinate| {
-        let sx = p.x - padded_center.x;
-        let sy = padded_center.y - p.y;
-        (sx * cos_psi + sy * sin_psi, -sx * sin_psi + sy * cos_psi)
-    };
-    let to_screen = |u: f64, v: f64| {
-        let sx = u * cos_psi - v * sin_psi;
-        let sy = u * sin_psi + v * cos_psi;
-        ScreenCoordinate::new(padded_center.x + sx, padded_center.y - sy)
-    };
-
     // Clip the box polygon in unrolled screen space against the visible ground
     // below the horizon (and within `BOX_MAX_GROUND_REACH * d`).
-    let v_far = d * (max_mercator_horizon_angle() - view.pitch()).tan() * 0.95;
+    let v_far = d * (max_mercator_horizon_angle() - view.pitch().abs()).tan() * 0.95;
     let v_reach = d * (BOX_MAX_GROUND_REACH * cos_p) / (BOX_MAX_GROUND_REACH * sin_p + 1.0);
     let v_limit = v_far.min(v_reach);
 
@@ -517,7 +506,7 @@ pub(crate) fn camera_for_box(
         ScreenCoordinate::new(x1, y1),
         ScreenCoordinate::new(x0, y1),
     ];
-    let unrolled_corners = screen_corners.map(to_unrolled);
+    let unrolled_corners = screen_corners.map(|p| frame.to_unrolled(&p));
     let clipped = clip_polygon_v_le(&unrolled_corners, v_limit);
 
     let mut ground_points = Vec::with_capacity(5);
@@ -535,11 +524,11 @@ pub(crate) fn camera_for_box(
         }
         let center_alt = view.center_altitude();
         for &(u, v) in &clipped {
-            let pt_yup = flip_y(view, &to_screen(u, v));
-            if let Some(hit) = ground.and_then(|g| view.ground_under(&pt_yup, g)) {
+            let pt = frame.to_screen(u, v);
+            if let Some(hit) = ground.and_then(|g| view.ground_at_pixel(&pt, g)) {
                 ground_points.push(hit.location(view.world(), WrapMode::Unwrapped));
-            } else if view.has_lat_lng_at(&pt_yup, center_alt)
-                && let Ok(ll) = view.screen_coordinate_to_lat_lng_at(&pt_yup, center_alt, WrapMode::Unwrapped)
+            } else if view.has_lat_lng_at(&pt, center_alt)
+                && let Ok(ll) = view.location_at_pixel(&pt, center_alt, WrapMode::Unwrapped)
             {
                 ground_points.push(ll);
             }
@@ -554,7 +543,7 @@ pub(crate) fn camera_for_box(
             ScreenCoordinate::new(f64::midpoint(x0, x1), f64::midpoint(y0, y1)),
         ];
         for pt in samples {
-            if let Some(hit) = view.ground_under(&flip_y(view, &pt), ground) {
+            if let Some(hit) = view.ground_at_pixel(&pt, ground) {
                 ground_points.push(hit.location(view.world(), WrapMode::Unwrapped));
             }
         }
@@ -569,15 +558,15 @@ pub(crate) fn camera_for_box(
     let scale = view.scale();
     let world = view.world();
     let center_world = world.project(&view.center(WrapMode::Unwrapped), scale);
-    let (sin_a, cos_a) = view.angle().sin_cos();
+    let (sin_b, cos_b) = view.upright_bearing_rad().sin_cos();
     let (mut gx_min, mut gx_max) = (f64::INFINITY, f64::NEG_INFINITY);
     let (mut gy_min, mut gy_max) = (f64::INFINITY, f64::NEG_INFINITY);
     let mut ground_xy = Vec::with_capacity(ground_points.len());
     for ll in &ground_points {
         let p = world.project(ll, scale);
         let (wx, wy) = (p.x - center_world.x, p.y - center_world.y);
-        let gx = wx * cos_a - wy * sin_a;
-        let gy = -wx * sin_a - wy * cos_a;
+        let gx = wx * cos_b + wy * sin_b;
+        let gy = wx * sin_b - wy * cos_b;
         ground_xy.push((gx, gy));
         gx_min = gx_min.min(gx);
         gx_max = gx_max.max(gx);
@@ -591,8 +580,8 @@ pub(crate) fn camera_for_box(
         return None;
     }
 
-    let wx_mid = gx_mid * cos_a - gy_mid * sin_a;
-    let wy_mid = -gx_mid * sin_a - gy_mid * cos_a;
+    let wx_mid = gx_mid * cos_b + gy_mid * sin_b;
+    let wy_mid = gx_mid * sin_b - gy_mid * cos_b;
     let target_center = world
         .unproject(&Point::new(center_world.x + wx_mid, center_world.y + wy_mid), scale, WrapMode::Unwrapped)
         .ok()?;
@@ -668,16 +657,14 @@ fn camera_for_box_globe(
 ) -> Option<(LatLng, f64)> {
     let height = view.center_altitude();
     let sample_globe = |pt: ScreenCoordinate| -> Option<DVec3> {
-        let pt_yup = flip_y(view, &pt);
-        if let Some(hit) = ground.and_then(|g| view.ground_under(&pt_yup, g)) {
+        if let Some(hit) = ground.and_then(|g| view.ground_at_pixel(&pt, g)) {
             let ll = hit.location(view.world(), WrapMode::Unwrapped);
             return Some(VerticalPerspectiveProjection::surface_vector(&ll));
         }
-        if !VerticalPerspectiveProjection::screen_coordinate_hits_globe(view, &pt_yup, height) {
+        if !VerticalPerspectiveProjection::screen_coordinate_hits_globe(view, &pt, height) {
             return None;
         }
-        let ll =
-            VerticalPerspectiveProjection::screen_coordinate_to_lat_lng(view, &pt_yup, height, WrapMode::Unwrapped)?;
+        let ll = VerticalPerspectiveProjection::screen_coordinate_to_lat_lng(view, &pt, height, WrapMode::Unwrapped)?;
         Some(VerticalPerspectiveProjection::surface_vector(&ll))
     };
 
@@ -732,8 +719,7 @@ fn camera_for_box_globe(
         if sub_cam.length_squared() > 1e-12
             && let Some(sub_ll) = VerticalPerspectiveProjection::surface_vector_to_lat_lng(sub_cam.normalize())
         {
-            let (sub_yup, _) = VerticalPerspectiveProjection::lat_lng_to_screen_coordinate(view, &sub_ll, height);
-            let sub_screen = flip_y(view, &sub_yup);
+            let (sub_screen, _) = VerticalPerspectiveProjection::lat_lng_to_screen_coordinate(view, &sub_ll, height);
             let closest = ScreenCoordinate::new(sub_screen.x.clamp(x0, x1), sub_screen.y.clamp(y0, y1));
             if let Some(hit) = sample_globe(closest) {
                 vectors.push(hit);
@@ -787,12 +773,12 @@ fn camera_for_box_globe(
         return None;
     }
     let mean_ll = VerticalPerspectiveProjection::surface_vector_to_lat_lng(sum.normalize())?;
-    let (sin_a, cos_a) = view.angle().sin_cos();
+    let (sin_b, cos_b) = view.bearing_rad().sin_cos();
 
     // Center on the geodesic bounding-box midpoint in `mean`'s camera-aligned
     // frame (using `atan2` on the tangent projection so large whole-planet
     // spans don't fold past 90° and zoom 24+ spans stay numerically exact).
-    let (mean_right, mean_forward, mean_up) = globe_camera_basis(&mean_ll, (sin_a, cos_a));
+    let (mean_right, mean_forward, mean_up) = globe_camera_basis(&mean_ll, (-sin_b, cos_b));
     let (mut mx_min, mut mx_max) = (f64::INFINITY, f64::NEG_INFINITY);
     let (mut my_min, mut my_max) = (f64::INFINITY, f64::NEG_INFINITY);
     for &v in &vectors {
@@ -823,7 +809,7 @@ fn camera_for_box_globe(
     // Express the 3D sphere vectors in the target center's local frame (matching
     // `VerticalPerspectiveProjection::globe_view_projection_matrix`). For unit
     // vectors, `v · up - 1 = -0.5 * |v - up|²`, exact at all zoom levels.
-    let (target_right, target_forward, target_up) = globe_camera_basis(&target_center, (sin_a, cos_a));
+    let (target_right, target_forward, target_up) = globe_camera_basis(&target_center, (-sin_b, cos_b));
     let radius_scale = radius_px * (1.0 + height / VerticalPerspectiveProjection::GLOBE_RADIUS_METERS);
     let relative: Vec<(f64, f64, f64)> = vectors
         .iter()
@@ -840,11 +826,7 @@ fn camera_for_box_globe(
     let (sin_p, cos_p) = view.pitch().sin_cos();
     let (sin_psi, cos_psi) = (view.roll() - view.north_orientation_angle()).sin_cos();
     let fit_scale = perspective_box_scale(&relative, (0.5 * vw, 0.5 * vh), d, (sin_p, cos_p), (sin_psi, cos_psi))?;
-    let lat_adj = VerticalPerspectiveProjection::zoom_adjustment(
-        view_center.wrapped().latitude(),
-        target_center.wrapped().latitude(),
-    );
-    Some((target_center, view.zoom() + fit_scale.log2() + lat_adj))
+    Some((target_center, view.zoom_at_latitude(target_center.latitude()) + fit_scale.log2()))
 }
 
 /// Camera-aligned `(right, forward, up)` orthonormal basis on the unit sphere

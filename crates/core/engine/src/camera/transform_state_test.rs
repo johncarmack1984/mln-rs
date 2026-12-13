@@ -107,7 +107,7 @@ fn the_map_fills_the_view_at_lower_pitch() {
 /// A negative pitch leans the camera toward the bottom of the view, as the
 /// positive pitch does with the map turned and the view rolled half a turn:
 /// the two show each point in the same place, end the map at the same
-/// horizon and far plane, and the leaning view's upright form draws them.
+/// horizon and far plane.
 #[rstest::rstest]
 fn a_negative_pitch_draws_as_the_same_camera_upright(#[values(3.0, 12.0, 85.0)] pitch: f64) {
     use mln_style::geo::WrapMode;
@@ -119,12 +119,10 @@ fn a_negative_pitch_draws_as_the_same_camera_upright(#[values(3.0, 12.0, 85.0)] 
     turned.camera.roll = 180.0;
     let turned = turned.to_state().unwrap();
     let (leaning, turned) = (leaning.view(), turned.view());
-    let drawn = leaning.upright();
 
     assert_relative_eq!(leaning.far_z(), turned.far_z(), max_relative = 1e-12);
     assert_relative_eq!(leaning.mercator_horizon(), turned.mercator_horizon(), max_relative = 1e-12);
     assert_eq!(leaning.shows_horizon(), turned.shows_horizon());
-    assert_relative_eq!(drawn.far_z(), turned.far_z(), max_relative = 1e-12);
     for row in 0..=8 {
         for column in 0..=8 {
             let pixel = crate::geo::ScreenCoordinate::new(64.0 * f64::from(column), 64.0 * f64::from(row));
@@ -136,10 +134,8 @@ fn a_negative_pitch_draws_as_the_same_camera_upright(#[values(3.0, 12.0, 85.0)] 
             if (on_ground.x - pixel.x).hypot(on_ground.y - pixel.y) > 1e-6 {
                 continue;
             }
-            for view in [leaning, &drawn] {
-                let at = view.lat_lng_to_screen_coordinate(&lat_lng);
-                assert!((at.x - pixel.x).hypot(at.y - pixel.y) < 1e-6, "{pixel:?} drawn at {at:?}");
-            }
+            let at = leaning.lat_lng_to_screen_coordinate(&lat_lng);
+            assert!((at.x - pixel.x).hypot(at.y - pixel.y) < 1e-6, "{pixel:?} drawn at {at:?}");
         }
     }
 }

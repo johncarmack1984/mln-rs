@@ -1270,3 +1270,138 @@ fn globe_pan_wall_bounce_preserves_concurrent_zoom_glide() {
         transform.view().zoom()
     );
 }
+
+#[test]
+fn pan_wall_slide_with_sub_bounce_damped_velocity_keeps_tangential_distance() {
+    // Perpendicular velocity 28 px/s exceeds PAN_VEL_EPS (20 px/s) before
+    // resistance, but drops to 28 * 0.55 = 15.4 px/s after resistance so no
+    // wall bounce triggers; full horizontal travel must be preserved.
+    let mut transform = sized(512, 512);
+    limit(&mut transform, |limits| {
+        limits.elasticity = CameraElasticity::DEFAULT;
+        limits.constrain_mode = ConstrainMode::HeightOnly;
+    })
+    .unwrap();
+    transform.jump_to(&CameraOptions { center: Some(ll(85.0, 0.0)), zoom: Some(2.0), ..Default::default() });
+    let rest_max_y = transform.view().y();
+    let start = start_clock(&mut transform);
+    let x0 = transform.view().x();
+
+    let momentum = CameraMomentum {
+        pan: Some(MomentumGlide {
+            velocity: sc(900.0, 28.0),
+            decay: MomentumDecay {
+                model: MomentumDecayModel::Friction { half_life: Duration::from_millis(250), stop_speed: 10.0 },
+                max_distance: 800.0,
+                ..MomentumDecay::DEFAULT
+            },
+        }),
+        ..Default::default()
+    };
+    transform
+        .apply_camera_delta(&CameraDelta { phase: GesturePhase::End, momentum: Some(momentum), ..Default::default() })
+        .unwrap();
+    run_to_end(&mut transform, start);
+    assert_abs_diff_eq!(transform.view().y(), rest_max_y, epsilon = 0.5);
+    assert!(
+        transform.view().x() > x0 + 250.0,
+        "sub-bounce damped wall slide dropped tangential pan: dx={}",
+        transform.view().x() - x0
+    );
+}
+
+#[test]
+fn finished_pitch_spring_clamps_against_concurrent_zoom_glide_ceiling() {
+    use crate::camera::PitchLimit;
+
+    let mut transform = sized(512, 512);
+    limit(&mut transform, |limits| {
+        limits.elasticity = CameraElasticity::DEFAULT;
+        limits.max_pitch = PitchLimit::Curve {
+            low_zoom: 4.0,
+            high_zoom: 8.0,
+            low_pitch: 20.0,
+            high_pitch: 60.0,
+            curve: mln_style::expression::CubicBezierInterpolator::LINEAR,
+        }
+        .to_radians();
+    })
+    .unwrap();
+    transform.jump_to(&CameraOptions { zoom: Some(8.0), pitch: Some(60.0), ..Default::default() });
+    let start = start_clock(&mut transform);
+    // Pull pitch slightly past the z=8 ceiling (60°), then release with a
+    // downward zoom glide so both finish together at a lower zoom ceiling.
+    transform
+        .apply_camera_delta(&CameraDelta { phase: GesturePhase::Begin, pitch: Some(5.0), ..Default::default() })
+        .unwrap();
+    assert!(transform.view().pitch().to_degrees() > 60.0);
+
+    let mut momentum = CameraMomentum::default();
+    momentum.zoom.glide = Some(MomentumGlide {
+        velocity: -6.0,
+        decay: MomentumDecay {
+            model: MomentumDecayModel::Friction { half_life: Duration::from_millis(120), stop_speed: 0.05 },
+            max_distance: 4.0,
+            ..MomentumDecay::DEFAULT
+        },
+    });
+    transform
+        .apply_camera_delta(&CameraDelta { phase: GesturePhase::End, momentum: Some(momentum), ..Default::default() })
+        .unwrap();
+    // Finish both in a single update: the finished pitch spring must not
+    // suppress clamping against the lowered zoom ceiling.
+    transform.update_transitions(Some(start + Duration::from_secs(5)));
+    let legal_max = transform.state().max_pitch_now().to_degrees();
+    let landed_pitch = transform.view().pitch().to_degrees();
+    assert!(
+        landed_pitch <= legal_max + 1e-4,
+        "pitch {landed_pitch} exceeded landed max pitch {legal_max} at zoom {}",
+        transform.view().zoom()
+    );
+}
+
+#[test]
+fn cancelling_elastic_spring_does_not_poison_surviving_glide_outcome() {
+    let mut transform = sized(512, 512);
+    limit(&mut transform, |limits| {
+        limits.elasticity = CameraElasticity::DEFAULT;
+        limits.max_zoom = 8.0;
+    })
+    .unwrap();
+    transform.jump_to(&CameraOptions { zoom: Some(8.0), bearing: Some(0.0), ..Default::default() });
+    let start = start_clock(&mut transform);
+
+    // Overscroll zoom past max_zoom, then release with a concurrent bearing
+    // glide so the CommandGroup owns both a zoom spring and a bearing glide.
+    transform
+        .apply_camera_delta(&CameraDelta { phase: GesturePhase::Begin, scale: Some(1.5), ..Default::default() })
+        .unwrap();
+    assert!(transform.view().zoom() > 8.0);
+
+    let (animation, ended) = record_end();
+    let mut momentum = CameraMomentum::default();
+    momentum.bearing.glide = Some(MomentumGlide {
+        velocity: 120.0,
+        decay: MomentumDecay {
+            model: MomentumDecayModel::Friction { half_life: Duration::from_millis(200), stop_speed: 1.0 },
+            max_distance: 90.0,
+            ..MomentumDecay::DEFAULT
+        },
+    });
+    transform
+        .apply_camera_delta(&CameraDelta {
+            phase: GesturePhase::End,
+            momentum: Some(momentum),
+            animation,
+            ..Default::default()
+        })
+        .unwrap();
+
+    // A non-overlapping command on pitch cancels the elastic zoom spring while
+    // leaving the bearing glide alive; when the glide finishes naturally, the
+    // momentum command must still report `Completed`.
+    transform.jump_to(&CameraOptions { pitch: Some(15.0), ..Default::default() });
+    assert!(ended.get(&transform).is_none());
+    run_to_end(&mut transform, start);
+    assert_eq!(outcome(&transform, &ended), Some(TransitionOutcome::Completed));
+}

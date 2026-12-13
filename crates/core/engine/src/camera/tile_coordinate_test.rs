@@ -16,14 +16,14 @@ use crate::tile::UnwrappedTileID;
 /// zoom 0 shows it, and where its tile coordinate at zoom 0 zooms to.
 #[test]
 fn a_tile_coordinate_is_the_place_in_the_world_square_times_the_tiles_across() {
-    // Positions, where a 512-pixel view of zoom 0 shows them (y up), and
+    // Positions, where a 512-pixel view of zoom 0 shows them (y down), and
     // their places in the world square (y down).
     let cases = [
         (0.0, 0.0, (256.0, 256.0), (0.5, 0.5)),
-        (LATITUDE_MAX, -LONGITUDE_MAX, (0.0, 512.0), (0.0, 0.0)),
-        (-LATITUDE_MAX, -LONGITUDE_MAX, (0.0, 0.0), (0.0, 1.0)),
-        (-LATITUDE_MAX, LONGITUDE_MAX, (512.0, 0.0), (1.0, 1.0)),
-        (LATITUDE_MAX, LONGITUDE_MAX, (512.0, 512.0), (1.0, 0.0)),
+        (LATITUDE_MAX, -LONGITUDE_MAX, (0.0, 0.0), (0.0, 0.0)),
+        (-LATITUDE_MAX, -LONGITUDE_MAX, (0.0, 512.0), (0.0, 1.0)),
+        (-LATITUDE_MAX, LONGITUDE_MAX, (512.0, 512.0), (1.0, 1.0)),
+        (LATITUDE_MAX, LONGITUDE_MAX, (512.0, 0.0), (1.0, 0.0)),
     ];
     let mut transform = Transform::new(ConstrainMode::HeightOnly);
     transform.resize(Size::new(TILE_SIZE_D as u32, TILE_SIZE_D as u32)).unwrap();
@@ -43,7 +43,7 @@ fn a_tile_coordinate_is_the_place_in_the_world_square_times_the_tiles_across() {
             assert_eq!(zoomed, coordinate, "{context}");
 
             let screen = ScreenCoordinate::new(screen_x, screen_y);
-            let shown = TileCoordinate::from_screen_coordinate(transform.view(), zoom, &screen);
+            let shown = transform.view().tile_at_pixel(&screen, zoom);
             assert_eq!(shown.z, coordinate.z, "{context}");
             assert_abs_diff_eq!(shown.p.x, coordinate.p.x, epsilon = 0.99);
             assert_abs_diff_eq!(shown.p.y, coordinate.p.y, epsilon = 0.99);

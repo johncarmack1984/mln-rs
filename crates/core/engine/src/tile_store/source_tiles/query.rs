@@ -41,22 +41,20 @@ impl SourceTiles {
             return Ok(result);
         }
 
-        let height = f64::from(view.size().height);
         let globe = view.is_globe();
-        let up = |p: &crate::geo::ScreenCoordinate| crate::geo::ScreenCoordinate::new(p.x, height - p.y);
         let on_ground = |p: &crate::geo::ScreenCoordinate| {
             let ground = ground?;
-            view.ground_under(&up(p), ground.elevation)
+            view.ground_at_pixel(p, ground.elevation)
         };
         let mut whole_tiles = ground.is_some_and(|ground| ground.standing);
         let to_world = |p: &crate::geo::ScreenCoordinate| match on_ground(p) {
             // On the main world, where the globe's sea-level points are.
             Some(hit) if globe => mln_style::geometry::Point::new(hit.world.x.rem_euclid(1.0), hit.world.y),
             Some(hit) => mln_style::geometry::Point::new(hit.world.x, hit.world.y),
-            None => TileCoordinate::from_screen_coordinate(view, 0, &up(p)).p,
+            None => view.tile_at_pixel(p, 0).p,
         };
         let on_planet = |p: &crate::geo::ScreenCoordinate| {
-            VerticalPerspectiveProjection::screen_coordinate_hits_globe(view, &up(p), 0.0) || on_ground(p).is_some()
+            VerticalPerspectiveProjection::screen_coordinate_hits_globe(view, p, 0.0) || on_ground(p).is_some()
         };
 
         let mut query_geometry: Vec<mln_style::geometry::Point<f64>> = geometry.iter().map(to_world).collect();
@@ -136,7 +134,7 @@ impl SourceTiles {
             let mut endpoints = Vec::with_capacity(geometry.len() * (1 + usize::from(min_z < 0.0)));
             let mut all_valid = true;
             for p in geometry {
-                let Some((near, far)) = view.line_of_sight(&up(p)) else {
+                let Some((near, far)) = view.pixel_ray(p) else {
                     all_valid = false;
                     break;
                 };

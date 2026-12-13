@@ -414,8 +414,14 @@ fn a_globe_ray_meets_a_polar_cap_at_sea_level() {
             let off = meters_apart(&location, &sea, 0.0);
             assert!(off < 0.01, "{pixel:?} meets the cap at {location:?}, {off} m from the sphere's point {sea:?}");
             assert_draws_at(&view, &hit, &pixel);
-            let on = view.screen_coordinate_to_lat_lng_on(&pixel, &ground, WrapMode::Unwrapped).unwrap();
-            let back = view.lat_lng_to_screen_coordinate_on(&on, &ground);
+            let on = crate::camera::view_converter::lat_lng_for_pixel(
+                &view,
+                Some(&ground),
+                &view.invert_y(pixel),
+                WrapMode::Unwrapped,
+            )
+            .unwrap();
+            let back = view.invert_y(crate::camera::view_converter::pixel_for_lat_lng(&view, Some(&ground), &on));
             let off = DVec2::new(back.x - pixel.x, back.y - pixel.y).length();
             assert!(off < 0.01, "{pixel:?} shows {on:?}, which comes back {off} px off");
             on_cap += 1;

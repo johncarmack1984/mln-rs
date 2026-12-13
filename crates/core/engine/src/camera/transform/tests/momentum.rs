@@ -5,7 +5,7 @@ use approx::assert_abs_diff_eq;
 
 use super::*;
 use crate::camera::MomentumSnap;
-use crate::camera::transform::momentum::GlidePlan;
+use crate::camera::transform::physics::GlidePlan;
 
 #[test]
 fn momentum_slows_each_part_by_friction() {
@@ -450,4 +450,34 @@ fn a_curve_pans_along_the_release() {
     assert_abs_diff_eq!(point.x, 500.0 + 300.0, epsilon = 1e-6);
     assert_abs_diff_eq!(point.y, 500.0 - 400.0, epsilon = 1e-6);
     assert!(!transform.in_transition());
+}
+
+#[test]
+fn polar_unbounded_pan_momentum_stays_at_mercator_pole() {
+    use mln_style::constants::LATITUDE_MAX;
+
+    // Starting beyond ±LATITUDE_MAX under ConstrainMode::None: a horizontal
+    // 1,000 px momentum step snaps latitude once to LATITUDE_MAX, never
+    // multiplying that correction across substeps into the opposite hemisphere.
+    let mut transform = sized(1000, 1000);
+    limit(&mut transform, |limits| limits.constrain_mode = ConstrainMode::None).unwrap();
+    transform.jump_to(&CameraOptions { center: Some(ll(89.0, 0.0)), zoom: Some(4.0), ..Default::default() });
+    let start = start_clock(&mut transform);
+    transform
+        .start_momentum(&panning(sc(1000.0, 0.0), even(1000.0, Duration::from_secs(1))), &AnimationOptions::default());
+    transform.update_transitions(Some(start + Duration::from_secs(1)));
+    let landed = transform.view().center(WrapMode::Unwrapped);
+    assert_abs_diff_eq!(landed.latitude(), LATITUDE_MAX, epsilon = 1e-6);
+    assert!(landed.longitude() < 0.0, "expected westward center shift for +x screen pan, got {landed:?}");
+
+    // Starting inside LATITUDE_MAX and panning north across it also clamps at
+    // LATITUDE_MAX instead of overshooting past the Mercator tile boundary.
+    let mut north = sized(1000, 1000);
+    limit(&mut north, |limits| limits.constrain_mode = ConstrainMode::None).unwrap();
+    north.jump_to(&CameraOptions { center: Some(ll(84.5, 0.0)), zoom: Some(4.0), ..Default::default() });
+    let start = start_clock(&mut north);
+    north.start_momentum(&panning(sc(0.0, 1000.0), even(1000.0, Duration::from_secs(1))), &AnimationOptions::default());
+    north.update_transitions(Some(start + Duration::from_secs(1)));
+    let landed_north = north.view().center(WrapMode::Unwrapped);
+    assert_abs_diff_eq!(landed_north.latitude(), LATITUDE_MAX, epsilon = 1e-6);
 }

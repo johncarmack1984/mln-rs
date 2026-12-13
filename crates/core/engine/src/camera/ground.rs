@@ -3,7 +3,6 @@
 use glam::{DVec2, DVec3};
 use mln_style::constants::{LATITUDE_MAX, TILE_SIZE_D};
 use mln_style::crs::WorldMapping;
-use mln_style::error::Error;
 use mln_style::geo::{LatLng, WrapMode};
 use mln_style::geometry::Point;
 
@@ -55,8 +54,13 @@ impl GroundHit {
 }
 
 impl View {
-    /// Where the line of sight through `point`, measured from the bottom
-    /// edge (y up), first enters `ground` from above, between the near and
+    #[cfg(test)]
+    pub(crate) fn ground_under(&self, point: &ScreenCoordinate, ground: &dyn Elevation) -> Option<GroundHit> {
+        self.ground_at_pixel(&self.invert_y(*point), ground)
+    }
+
+    /// Where the line of sight through `point`, measured from the top
+    /// edge (y down), first enters `ground` from above, between the near and
     /// far planes; a line that starts under the ground finds where it next
     /// enters it. It samples the surface the
     /// frame drew ([`Elevation::surface_at`]) every 4 pixels across the
@@ -71,45 +75,12 @@ impl View {
     /// the range's edge below it drew. `None` where the line meets no drawn
     /// ground, and while the view shows nothing.
     #[must_use]
-    pub(crate) fn ground_under(&self, point: &ScreenCoordinate, ground: &dyn Elevation) -> Option<GroundHit> {
+    pub(crate) fn ground_at_pixel(&self, point: &ScreenCoordinate, ground: &dyn Elevation) -> Option<GroundHit> {
         if self.is_globe() {
             return self.ground_under_on_globe(point, ground);
         }
-        let (near, far) = self.line_of_sight(point)?;
+        let (near, far) = self.pixel_ray(point)?;
         self.ground_along(near, far, ground)
-    }
-
-    /// The location that `point`, measured from the bottom edge (y up),
-    /// shows over terrain: where its line of sight first meets `ground`
-    /// ([`ground_under`](Self::ground_under)). Where it meets none, as in
-    /// the sky or past the ground drawn, the plane at the center's altitude
-    /// stands in for the ground, on the globe the sphere
-    /// ([`screen_coordinate_to_lat_lng_at`](Self::screen_coordinate_to_lat_lng_at)).
-    /// Fails as [`screen_coordinate_to_lat_lng`](Self::screen_coordinate_to_lat_lng).
-    pub(crate) fn screen_coordinate_to_lat_lng_on(
-        &self,
-        point: &ScreenCoordinate,
-        ground: &dyn Elevation,
-        wrap_mode: WrapMode,
-    ) -> Result<LatLng, Error> {
-        match self.ground_under(point, ground) {
-            Some(hit) => Ok(hit.location(self.world(), wrap_mode)),
-            None => self.screen_coordinate_to_lat_lng_at(point, self.center_altitude(), wrap_mode),
-        }
-    }
-
-    /// The screen point (y up) of `lat_lng` standing on `ground`: at the
-    /// height the ground was drawn at there, read in the world copy nearest
-    /// the center, or at the center's altitude where none was drawn, the
-    /// height [`screen_coordinate_to_lat_lng_on`] falls back to. On the
-    /// globe, past the Mercator range, the ground stands at sea level, as
-    /// [`ground_under`](Self::ground_under) meets it.
-    ///
-    /// [`screen_coordinate_to_lat_lng_on`]: Self::screen_coordinate_to_lat_lng_on
-    #[must_use]
-    pub(crate) fn lat_lng_to_screen_coordinate_on(&self, lat_lng: &LatLng, ground: &dyn Elevation) -> ScreenCoordinate {
-        let height = self.drawn_height_at(lat_lng, ground);
-        self.lat_lng_to_screen_coordinate_at(lat_lng, height.unwrap_or_else(|| self.center_altitude()))
     }
 
     /// The height `ground` was drawn at, at `lat_lng`, read in the world
@@ -127,7 +98,7 @@ impl View {
         ground.surface_at(DVec2::new(world.x, world.y))
     }
 
-    /// [`ground_under`](Self::ground_under) on the globe, in unit-sphere
+    /// [`ground_at_pixel`](Self::ground_at_pixel) on the globe, in unit-sphere
     /// space.
     fn ground_under_on_globe(&self, point: &ScreenCoordinate, ground: &dyn Elevation) -> Option<GroundHit> {
         let size = self.size();
@@ -141,7 +112,7 @@ impl View {
 
         // The line of sight from the near plane to the far plane.
         let inverse = self.inverse_globe_view_projection_matrix();
-        let ndc = DVec2::new(point.x / f64::from(size.width) * 2.0 - 1.0, point.y / f64::from(size.height) * 2.0 - 1.0);
+        let ndc = DVec2::new(point.x / f64::from(size.width) * 2.0 - 1.0, 1.0 - point.y / f64::from(size.height) * 2.0);
         let near = inverse.project_point3(ndc.extend(-1.0));
         let along = inverse.project_point3(ndc.extend(1.0)) - near;
         if !(near.is_finite() && along.is_finite()) {
@@ -179,7 +150,7 @@ impl View {
     /// Where the line from `near` to `far`, each a Web Mercator point at
     /// zoom 0 (x in the world copy the view shows it in) and a height in
     /// meters, first enters `ground` from above, as
-    /// [`ground_under`](Self::ground_under) finds it on a line of sight,
+    /// [`ground_at_pixel`](Self::ground_at_pixel) finds it on a line of sight,
     /// sampling every 4 pixels across the ground at the view's zoom. `None`
     /// where the line meets no drawn ground.
     #[must_use]

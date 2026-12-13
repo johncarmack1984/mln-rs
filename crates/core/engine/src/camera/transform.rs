@@ -1,9 +1,9 @@
 //! The map's camera: the commands, animations, gestures and momentum that
 //! move it within its limits.
 //!
-//! Each command is a transition whose frame function takes the state and
-//! returns the camera at the command's progress, which `apply_transitions`
-//! composes with the other commands' cameras. The transform calls no
+//! Every animated motion — eases, flights, globe turns, velocity glides,
+//! elastic springs and target snaps — runs as a `Track` in `motion` and
+//! `physics`, coordinated by `CommandLedger`. The transform calls no
 //! observer: it queues what happens as `TransformEvent`s, which its owner
 //! drains once the call returns, so no callback runs while the transform
 //! changes. Over terrain, the rules of `terrain` stand the camera on the
@@ -33,15 +33,14 @@ use crate::log_target;
 
 pub(crate) mod anchor;
 mod animation;
-mod elastic;
 mod gesture;
-mod momentum;
+mod motion;
+mod physics;
 mod terrain;
-mod transition;
 
 use gesture::GestureState;
+use motion::{CommandLedger, LimitSettle, PathSpec, Track};
 pub(crate) use terrain::{TerrainGround, lowest_ground};
-use transition::{FrameFn, JointEnd, LimitSettle, Transition};
 
 use crate::map::events::{CameraChange, CameraChangeSource, CameraParts};
 
@@ -206,28 +205,23 @@ impl FrameClock {
     }
 }
 
+/// The motion's origin and the command, if any, that waits for it.
+#[derive(Clone, Copy, Default)]
+struct Command {
+    id: Option<CameraCommandId>,
+    source: CameraChangeSource,
+    parts: CameraParts,
+}
+
 pub struct Transform {
     state: TransformState,
 
-    transitions: Vec<Transition>,
+    tracks: Vec<Track>,
     /// What the transform reports, for [`Self::drain_events`].
     events: Vec<TransformEvent>,
-    /// The command being started, which the transitions it starts report
-    /// their end to (see [`Self::command`]), unless `silent`.
-    command: Option<CameraCommandId>,
-    /// Set while a command starts transitions whose ends another of its
-    /// transitions reports: a delta's changes before its momentum.
-    silent: bool,
     next_command: u64,
-    /// The commands made of several transitions, whose end waits for the
-    /// last of them.
-    joint_ends: Vec<JointEnd>,
-    /// What the commands being started come from: a command unless a gesture
-    /// or a momentum starts them (see [`Self::with_source`]).
-    source: CameraChangeSource,
-    /// The parts of the camera that the gesture's commands being started
-    /// move (see [`Self::with_parts`]).
-    parts: CameraParts,
+    /// Tracks command completion, multi-part outcomes, and leftover velocity.
+    ledger: CommandLedger,
     /// Over terrain, a gesture holds the altitude, and comes to rest on the
     /// ground as it ends (see `terrain`).
     gesture: GestureState,
@@ -246,7 +240,7 @@ pub struct Transform {
     last_frame: Option<Instant>,
     /// The camera at rest whose eye the terrain raised, while nothing else
     /// moved it ([`Self::follow_terrain`]).
-    raised_at_rest: Option<terrain::RaisedAtRest>,
+    requested: Option<terrain::Asked>,
     /// Whether interactive bearing is currently locked by [`BearingLimit`],
     /// including hysteresis above [`BearingLimit::LockedBelow::min_zoom`].
     bearing_locked: bool,
@@ -266,8 +260,6 @@ struct GlobeDragHold {
     /// The height in meters of the sphere the drag holds.
     height: f64,
     cursor: ScreenCoordinate,
-    camera: CameraOptions,
-    size: Size,
 }
 
 #[derive(Clone, Debug)]
@@ -289,14 +281,10 @@ impl Transform {
         let bearing_locked = state.is_bearing_locked_now();
         Transform {
             state,
-            transitions: Vec::new(),
+            tracks: Vec::new(),
             events: Vec::new(),
-            command: None,
-            silent: false,
             next_command: 0,
-            joint_ends: Vec::new(),
-            source: CameraChangeSource::Command,
-            parts: CameraParts::default(),
+            ledger: CommandLedger::default(),
             gesture: GestureState::default(),
             moving: 0,
             frame_time: FrameClock::default(),
@@ -304,7 +292,7 @@ impl Transform {
             globe_drag_hold: None,
             terrain: None,
             last_frame: None,
-            raised_at_rest: None,
+            requested: None,
             bearing_locked,
             elastic_anchor: None,
         }
@@ -320,6 +308,13 @@ impl Transform {
         self.events.push(event);
     }
 
+    /// A newly placed camera takes over from the last terrain correction
+    /// and invalidates any grip unless the drag itself hands it forward.
+    fn begin_placement(&mut self) {
+        self.requested = None;
+        self.globe_drag_hold = None;
+    }
+
     // MARK: - Map View
 
     pub fn resize(&mut self, size: Size) -> Result<(), Error> {
@@ -332,6 +327,7 @@ impl Transform {
         }
 
         self.emit(TransformEvent::CameraWillChange(CameraChange::default()));
+        self.globe_drag_hold = None;
         self.state.set_size(size);
         let (scale, center) = self.state.constrain_screen(self.state.view().scale());
         if let Some(center) = center {
@@ -347,11 +343,13 @@ impl Transform {
             // must change too, which `set_lat_lng_zoom` does.
             let zoom = crate::camera::scale_zoom(scale);
             self.state.set_lat_lng_zoom(&center, zoom);
+            self.sync_projection();
             self.emit(TransformEvent::CameraDidChange(CameraChange::default()));
 
             return Ok(());
         }
         self.state.constrain_position(scale);
+        self.sync_projection();
 
         self.emit(TransformEvent::CameraDidChange(CameraChange::default()));
         Ok(())
@@ -368,27 +366,7 @@ impl Transform {
     /// Change any combination of center, zoom, bearing, and pitch, without a
     /// transition. Omitted options keep their current animations.
     pub(crate) fn jump_to(&mut self, camera: &CameraOptions) -> CameraCommandId {
-        self.command(|transform| transform.jump(camera))
-    }
-
-    fn jump(&mut self, camera: &CameraOptions) {
-        // On the globe the zoom decides how close to a pole the center can be.
-        // A jump bounds the center by the zoom it lands on, where an ease
-        // bounds it by the zoom it starts from unless given one, so the jump
-        // settles the zoom.
-        if self.state.view().is_globe()
-            && let Some(center) = camera.center
-            && camera.zoom.is_none()
-        {
-            let zoom = self.view().zoom()
-                + VerticalPerspectiveProjection::zoom_adjustment(
-                    self.view().center(WrapMode::Wrapped).latitude(),
-                    center.latitude(),
-                );
-            self.ease(&CameraOptions { zoom: Some(zoom), ..*camera }, &AnimationOptions::default());
-            return;
-        }
-        self.ease(camera, &AnimationOptions::default());
+        self.command(|transform, cmd| transform.ease(cmd, camera, &AnimationOptions::default()))
     }
 
     // MARK: - Position
@@ -426,6 +404,7 @@ impl Transform {
     /// where the first of them grabbed it, while the cursor stays on the
     /// planet ([`VerticalPerspectiveProjection::trackball_drag`]). Fails as
     /// [`move_by`](Self::move_by) does.
+    #[cfg(test)]
     pub(crate) fn move_by_with_anchor(
         &mut self,
         offset: &ScreenCoordinate,
@@ -433,19 +412,17 @@ impl Transform {
         animation: &AnimationOptions,
     ) -> Result<CameraCommandId, Error> {
         let mut moved = Ok(());
-        let command = self.command(|transform| moved = transform.move_by_now(offset, anchor, animation));
+        let command = self.command(|transform, cmd| moved = transform.move_by_now(cmd, offset, anchor, animation));
         moved.map(|()| command)
     }
 
     fn move_by_now(
         &mut self,
+        cmd: Command,
         offset: &ScreenCoordinate,
         anchor: Option<ScreenCoordinate>,
         animation: &AnimationOptions,
     ) -> Result<(), Error> {
-        let flipped = |state: &TransformState, point: &ScreenCoordinate| {
-            ScreenCoordinate::new(point.x, f64::from(state.view().size().height) - point.y)
-        };
         let size = self.state.view().size();
         let view_center = self.state.view().padding().center_in(size);
         let fling_duration = animation.duration.filter(|duration| *duration > Duration::ZERO);
@@ -465,30 +442,11 @@ impl Transform {
             // of spinning round it.
             let start = CenterAndBearing {
                 center: self.view().center(WrapMode::Unwrapped),
-                bearing: -mln_style::math::rad2deg(self.view().angle()),
+                bearing: mln_style::math::rad2deg(self.view().bearing_rad()),
             };
-            let end = VerticalPerspectiveProjection::fling_camera(
-                self.state.view(),
-                &flipped(&self.state, &view_center),
-                &ScreenCoordinate::new(offset.x, -offset.y),
-            );
+            let end = VerticalPerspectiveProjection::fling_camera(self.state.view(), &view_center, offset);
             let start_zoom = self.view().zoom();
-            let frame: FrameFn = Box::new(move |state: &TransformState, t: f64| {
-                let camera = VerticalPerspectiveProjection::interpolate_camera(&start, &end, t);
-                let center = state.constrained_center(&camera.center, state.view().zoom());
-                CameraOptions {
-                    center: Some(center),
-                    zoom: Some(
-                        start_zoom
-                            + VerticalPerspectiveProjection::zoom_adjustment(
-                                start.center.latitude(),
-                                center.latitude(),
-                            ),
-                    ),
-                    bearing: Some(camera.bearing),
-                    ..Default::default()
-                }
-            });
+            let path = animation::Path::turn(self.view(), start, end);
             // The fling sets the center, the zoom that keeps the planet's
             // size and the bearing.
             let fields = CameraOptions {
@@ -497,12 +455,7 @@ impl Transform {
                 bearing: Some(end.bearing),
                 ..Default::default()
             };
-            self.start_transition(
-                &fields,
-                animation,
-                frame,
-                transition::TransitionSpec { duration, ..transition::TransitionSpec::default() },
-            );
+            self.start_path(cmd, &fields, animation, path, PathSpec { duration, ..PathSpec::default() });
             return Ok(());
         }
 
@@ -520,7 +473,7 @@ impl Transform {
             if (center.longitude() - longitude).abs() > 180.0 {
                 center = lat_lng(center.latitude(), longitude + 179.5f64.copysign(center.longitude() - longitude));
             }
-            self.ease_to(&CameraOptions { center: Some(center), ..Default::default() }, animation);
+            self.ease(cmd, &CameraOptions { center: Some(center), ..Default::default() }, animation);
             return Ok(());
         }
 
@@ -553,8 +506,6 @@ impl Transform {
             let held = self.globe_drag_hold.take().filter(|held| {
                 from.is_some_and(|from| (held.cursor.x - from.x).hypot(held.cursor.y - from.y) < 1e-3)
                     && matches!(held.grip, GlobeGrip::Trackball(_)) == free_bearing
-                    && held.size == size
-                    && held.camera == self.camera_options(None)
             });
             let height = match (&held, anchor.zip(from)) {
                 (Some(held), _) => held.height,
@@ -567,34 +518,27 @@ impl Transform {
                 None => (None, None),
             };
             let on_globe = |state: &TransformState, point: &ScreenCoordinate| {
-                VerticalPerspectiveProjection::screen_coordinate_hits_globe(
-                    state.view(),
-                    &flipped(state, point),
-                    height,
-                )
+                VerticalPerspectiveProjection::screen_coordinate_hits_globe(state.view(), point, height)
             };
             let grab = match anchor {
                 Some(anchor) if on_globe(&self.state, &anchor) => anchor,
                 _ => view_center,
             };
-            let pan_delta = ScreenCoordinate::new(offset.x, -offset.y);
             let mut camera = CameraOptions::default();
             let hold = match anchor.zip(from) {
                 Some((anchor, from)) if !free_bearing && on_globe(&self.state, &anchor) => {
                     let location = match held_location {
                         Some(location) => Some(location),
-                        None if on_globe(&self.state, &from) => self
-                            .state
-                            .view()
-                            .screen_coordinate_to_lat_lng_at(&flipped(&self.state, &from), height, WrapMode::Unwrapped)
-                            .ok(),
+                        None if on_globe(&self.state, &from) => {
+                            self.state.view().location_at_pixel(&from, height, WrapMode::Unwrapped).ok()
+                        }
                         None => None,
                     };
                     location.and_then(|location| {
                         VerticalPerspectiveProjection::drag_center_holding(
                             self.state.view(),
                             &location,
-                            &flipped(&self.state, &anchor),
+                            &anchor,
                             height,
                         )
                         .map(|center| (GlobeGrip::Location(location), anchor, center))
@@ -609,15 +553,11 @@ impl Transform {
                 let turned = match anchor.zip(from) {
                     Some((anchor, from)) if on_globe(&self.state, &anchor) => {
                         let grip = held_trackball.unwrap_or_else(|| {
-                            VerticalPerspectiveProjection::trackball_grab(
-                                self.state.view(),
-                                &flipped(&self.state, &from),
-                                height,
-                            )
+                            VerticalPerspectiveProjection::trackball_grab(self.state.view(), &from, height)
                         });
                         let drag = VerticalPerspectiveProjection::trackball_drag(
                             &grip,
-                            &flipped(&self.state, &anchor),
+                            &anchor,
                             height,
                             &self.view().center(WrapMode::Unwrapped),
                         );
@@ -627,24 +567,14 @@ impl Transform {
                     _ => None,
                 };
                 let drag = turned.unwrap_or_else(|| {
-                    VerticalPerspectiveProjection::drag_camera(
-                        self.state.view(),
-                        &flipped(&self.state, &grab),
-                        &pan_delta,
-                        height,
-                    )
+                    VerticalPerspectiveProjection::drag_camera(self.state.view(), &grab, offset, height)
                 });
                 camera = CameraOptions { bearing: Some(drag.bearing), ..camera };
                 drag.center
             } else {
-                VerticalPerspectiveProjection::drag_center(
-                    self.state.view(),
-                    &flipped(&self.state, &grab),
-                    &pan_delta,
-                    height,
-                )
+                VerticalPerspectiveProjection::drag_center(self.state.view(), &grab, offset, height)
             };
-            let interactive_elastic = self.source != CameraChangeSource::Command
+            let interactive_elastic = cmd.source != CameraChangeSource::Command
                 && self.gesture.is_active()
                 && animation.duration.is_none_or(|d| d.is_zero());
             let elastic_pan_step = interactive_elastic && self.state.limits().elasticity.pan.is_enabled();
@@ -653,11 +583,7 @@ impl Transform {
             } else {
                 self.state.constrained_center(&center, self.view().zoom())
             };
-            let mut zoom = self.view().zoom()
-                + VerticalPerspectiveProjection::zoom_adjustment(
-                    self.view().center(WrapMode::Wrapped).latitude(),
-                    center.latitude(),
-                );
+            let mut zoom = self.view().zoom_at_latitude(center.latitude());
             if !interactive_elastic || !self.is_elastic_zoom_active() {
                 zoom = self.elastic_zoom_axis(center.latitude()).clamp_resting(zoom);
             }
@@ -667,7 +593,7 @@ impl Transform {
                 LimitSettle::None
             };
             let target = CameraOptions { center: Some(center), zoom: Some(zoom), ..camera };
-            self.command(|transform| transform.ease_with(&target, animation, settle, None));
+            self.ease_with(cmd, &target, animation, settle, None);
             self.globe_drag_hold = if self.has_pan_overscroll() {
                 None
             } else {
@@ -675,8 +601,6 @@ impl Transform {
                     grip,
                     height,
                     cursor,
-                    camera: self.camera_options(None),
-                    size,
                 })
             };
             return Ok(());
@@ -722,7 +646,7 @@ impl Transform {
                 // below the horizon falls back to the view center.
                 let view = self.view();
                 let center_alt = view.center_altitude();
-                if anchor::sees_plane(view, &flip_y(view, &grabbed), center_alt) {
+                if anchor::sees_plane(view, &grabbed, center_alt) {
                     gesture::DragPlane::Center
                 } else {
                     gesture::DragPlane::Height(center_alt)
@@ -737,7 +661,7 @@ impl Transform {
             self.gesture.set_pan_hold(None);
             (point_on_screen, center, self.view().center_altitude())
         };
-        let interactive_elastic = self.source != CameraChangeSource::Command
+        let interactive_elastic = cmd.source != CameraChangeSource::Command
             && self.gesture.is_active()
             && animation.duration.is_none_or(|d| d.is_zero());
         let elastic_pan_step = interactive_elastic && self.state.limits().elasticity.pan.is_enabled();
@@ -751,7 +675,7 @@ impl Transform {
             LimitSettle::None
         };
         let target = CameraOptions { center: Some(center), ..Default::default() };
-        self.command(|transform| transform.ease_with(&target, animation, settle, None));
+        self.ease_with(cmd, &target, animation, settle, None);
         Ok(())
     }
 
@@ -767,41 +691,56 @@ impl Transform {
     pub(crate) fn set_limits(&mut self, limits: CameraLimits) -> Result<(), Error> {
         self.state.set_limits(limits)?;
         self.cancel_elastic_transitions();
+        self.sync_projection();
         self.sync_bearing_lock();
         Ok(())
     }
 
-    /// Validates and stores `limits` without jumping the camera immediately
-    /// (see [`TransformState::set_limits_deferred`]).
-    pub(crate) fn set_limits_deferred(&mut self, limits: &CameraLimits) -> Result<(bool, bool), Error> {
-        let changed = self.state.set_limits_deferred(limits)?;
+    /// Install the limits, leaving the live pose at the start of a possible
+    /// ease. Only changed fields should take over running commands.
+    pub(crate) fn limit_destination(
+        &mut self,
+        limits: &CameraLimits,
+        animated: bool,
+    ) -> Result<Option<CameraOptions>, Error> {
+        self.state.set_limits_deferred(limits)?;
         self.cancel_elastic_transitions();
         self.sync_bearing_lock();
-        Ok(changed)
+
+        let before = self.view();
+        let mut clamped = self.state.clone();
+        clamped.clamp_to_limits();
+        let projection = self.projection_at(clamped.view().zoom());
+        let crosses = projection != before.params().projection;
+        if crosses {
+            clamped = self.state.clone();
+            clamped.reproject(projection);
+            clamped.clamp_to_limits();
+        }
+        let target = clamped.view();
+        let from = before.center(WrapMode::Unwrapped);
+        let to = target.center(WrapMode::Unwrapped);
+        let moved = (to.latitude() - from.latitude()).abs() > 1e-9 || (to.longitude() - from.longitude()).abs() > 1e-9;
+        let zoomed = moved || (target.zoom() - before.zoom()).abs() > 1e-9;
+        let tilted = (target.pitch() - before.pitch()).abs() > 1e-9;
+        let turned = mln_style::math::wrap(target.bearing_rad() - before.bearing_rad(), -PI, PI).abs() > 1e-6;
+        if !(zoomed || tilted || turned) {
+            return Ok(None);
+        }
+        let reorient = crosses && !animated;
+        Ok(Some(CameraOptions {
+            center: moved.then_some(to),
+            zoom: zoomed.then_some(target.zoom()),
+            pitch: (tilted || reorient).then(|| mln_style::math::rad2deg(target.pitch())),
+            bearing: (turned || reorient).then(|| mln_style::math::rad2deg(target.bearing_rad())),
+            ..Default::default()
+        }))
     }
 
     /// Synchronizes the interactive bearing lock state with the current
     /// apparent zoom and limits.
     pub(crate) fn sync_bearing_lock(&mut self) {
         self.bearing_locked = self.state.is_bearing_locked_now();
-    }
-
-    /// Resolves the target zoom of `camera` before limit clamping, including
-    /// the globe's latitude zoom adjustment when moving center without an
-    /// explicit zoom so apparent globe size stays constant.
-    #[must_use]
-    pub(super) fn resolve_target_zoom(&self, camera: &CameraOptions) -> f64 {
-        let mut zoom = camera.zoom.unwrap_or_else(|| self.view().zoom());
-        if camera.zoom.is_none()
-            && let Some(center) = camera.center
-            && self.view().is_globe()
-        {
-            zoom += VerticalPerspectiveProjection::zoom_adjustment(
-                self.view().center(WrapMode::Wrapped).latitude(),
-                center.latitude(),
-            );
-        }
-        zoom
     }
 
     /// Evaluates the hysteresis-aware bearing lock state for a delta or gesture
@@ -818,14 +757,28 @@ impl Transform {
         }
     }
 
-    /// Whether `zoom` renders on the globe, consulting the style's projection
-    /// resolver when available.
-    #[must_use]
+    /// The style projection at the given public zoom.
+    pub(crate) fn projection_at(&self, zoom: f64) -> ViewProjection {
+        self.projection_for_zoom.as_ref().map_or_else(|| self.view().params().projection.clone(), |law| law(zoom))
+    }
+
     pub(super) fn is_globe_at_zoom(&self, zoom: f64) -> bool {
-        match &self.projection_for_zoom {
-            Some(projection_for_zoom) => projection_for_zoom(zoom).globe_transition() > 0.0,
-            None => self.view().is_globe(),
-        }
+        self.projection_at(zoom).globe_transition() > 0.0
+    }
+
+    /// A bounds query follows the same projection law as a live jump, including
+    /// when the requested zoom crosses a projection boundary.
+    pub(crate) fn for_query(&self) -> Self {
+        let mut query = Self::from_state(self.state.clone());
+        query.projection_for_zoom = self.projection_for_zoom.clone();
+        query
+    }
+
+    /// Evaluate a fit in the geometry at the candidate zoom.
+    pub(crate) fn at_zoom(&self, zoom: f64) -> TransformState {
+        let mut state = self.state.clone();
+        state.reproject(self.projection_at(zoom));
+        state
     }
 
     /// Whether globe pan, fling, and anchored zoom use trackball rotation
@@ -840,6 +793,10 @@ impl Transform {
     /// zoom without starting any transition, returning the locked bearing in
     /// degrees if currently locked.
     pub(super) fn latch_bearing_lock(&mut self) -> Option<f64> {
+        self.latch_bearing_at(self.is_elastic_zoom_active())
+    }
+
+    fn latch_bearing_at(&mut self, elastic_zoom: bool) -> Option<f64> {
         match self.state.limits().bearing {
             BearingLimit::Free => {
                 self.bearing_locked = false;
@@ -851,8 +808,8 @@ impl Transform {
             }
             BearingLimit::LockedBelow { min_zoom, bearing } => {
                 let lat = self.view().center(WrapMode::Unwrapped).latitude();
-                let zoom = if self.is_elastic_zoom_active() {
-                    self.view().zoom().max(self.state.resting_min_zoom_at_latitude(lat))
+                let zoom = if elastic_zoom {
+                    self.view().zoom().max(crate::camera::constraints::zoom_axis(&self.state, lat, false).rest_min)
                 } else {
                     self.view().zoom()
                 };
@@ -884,29 +841,25 @@ impl Transform {
             self.cancel_bearing_return();
             return;
         };
-        let target_angle = mln_style::math::deg2rad(-target_bearing);
-        let delta = mln_style::math::wrap(self.view().angle() - target_angle, -PI, PI).abs();
+        let target_rad = mln_style::math::deg2rad(target_bearing);
+        let delta = mln_style::math::wrap(self.view().bearing_rad() - target_rad, -PI, PI).abs();
         if delta <= 1e-6 {
             return;
         }
         // Keep an already-running return-to-locked-bearing ease instead of
         // restarting its timer on every gesture step.
-        if self.is_easing_bearing_to(target_angle) {
+        if self.is_easing_bearing_to(target_rad) {
             return;
         }
         let fraction = (delta / PI).clamp(0.0, 1.0);
         let min_ms = BEARING_LOCK_RETURN_MIN_DURATION.as_secs_f64() * 1000.0;
         let max_ms = BEARING_LOCK_RETURN_MAX_DURATION.as_secs_f64() * 1000.0;
         let duration = Duration::from_millis((min_ms + (max_ms - min_ms) * fraction).round() as u64);
-        let prev_silent = self.silent;
-        self.silent = true;
-        self.with_source(CameraChangeSource::Command, |transform| {
-            transform.ease_bearing_return(target_bearing, duration, start);
-        });
-        self.silent = prev_silent;
+        self.ease_bearing_return(target_bearing, duration, start);
     }
 
     pub(crate) fn set_frustum_offset(&mut self, frustum_offset: &EdgeInsets) {
+        self.globe_drag_hold = None;
         self.state.set_frustum_offset(frustum_offset);
     }
 
@@ -914,31 +867,31 @@ impl Transform {
 
     /// Sets what the view draws in (see [`TransformState::set_projection`]).
     pub(crate) fn set_projection(&mut self, projection: ViewProjection) {
+        if self.view().params().projection == projection {
+            return;
+        }
+        self.globe_drag_hold = None;
         if self.is_settling_limits() || self.has_elastic_spring() {
-            self.state.set_projection_raw(projection);
+            self.state.reproject(projection);
         } else {
             self.state.set_projection(projection);
         }
     }
 
-    /// Installs `projection` right before `jump_to`, keeping pitch and bearing
-    /// intact until `jump_to` clamps orientation at the destination pose.
-    pub(crate) fn set_projection_for_jump(&mut self, projection: ViewProjection) {
-        let pitch = self.state.view().pitch();
-        let angle = self.state.view().angle();
-        self.set_projection(projection);
-        self.state.set_pitch(pitch);
-        self.state.set_angle(angle);
-    }
-
-    pub(crate) fn clamp_orientation_now(&mut self, enforce_bearing: bool) {
-        self.state.clamp_orientation_now(true, enforce_bearing);
-    }
-
     /// The projection the style gives at a zoom, which constrains an
     /// animation's target as it constrains a jump.
     pub(crate) fn set_projection_for_zoom(&mut self, projection_for_zoom: Option<ProjectionForZoomFn>) {
+        self.globe_drag_hold = None;
         self.projection_for_zoom = projection_for_zoom;
+        self.sync_projection();
+    }
+
+    /// Keeps the view's projection consistent with the zoom-projection law.
+    pub(super) fn sync_projection(&mut self) {
+        if self.projection_for_zoom.is_some() {
+            let projection = self.projection_at(self.view().zoom());
+            self.set_projection(projection);
+        }
     }
 
     #[cfg(test)]
@@ -956,8 +909,10 @@ impl Transform {
     // MARK: - North Orientation
 
     pub(crate) fn set_north_orientation(&mut self, orientation: NorthOrientation) {
+        self.globe_drag_hold = None;
         self.state.set_north_orientation(orientation);
         self.state.constrain_position(self.state.view().scale());
+        self.sync_projection();
     }
 
     /// Sets whether the center stands on the terrain. The map hands the
@@ -969,6 +924,7 @@ impl Transform {
     // MARK: - Camera projection
 
     pub(crate) fn set_camera_projection(&mut self, projection: CameraProjection) {
+        self.globe_drag_hold = None;
         self.state.set_camera_projection(projection);
     }
 
@@ -1063,17 +1019,13 @@ impl Transform {
 
     #[must_use]
     pub(crate) fn lat_lng_to_screen_coordinate(&self, lat_lng: &LatLng) -> ScreenCoordinate {
-        let mut point = self.state.view().lat_lng_to_screen_coordinate(lat_lng);
-        point.y = f64::from(self.state.view().size().height) - point.y;
-        point
+        self.view().pixel_at(lat_lng, 0.0)
     }
 
     /// The screen point (y down) of a place in the world square, at sea
     /// level on the flat map.
     pub(crate) fn world_to_screen_coordinate(&self, world: &Point<f64>) -> ScreenCoordinate {
-        let mut point = self.state.view().world_to_screen_coordinate(world);
-        point.y = f64::from(self.state.view().size().height) - point.y;
-        point
+        self.view().world_to_pixel(world)
     }
 
     /// The location under `point`, in screen coordinates (y down).
@@ -1084,9 +1036,7 @@ impl Transform {
         point: &ScreenCoordinate,
         wrap_mode: WrapMode,
     ) -> Result<LatLng, Error> {
-        let mut flipped_point = *point;
-        flipped_point.y = f64::from(self.state.view().size().height) - flipped_point.y;
-        self.state.view().screen_coordinate_to_lat_lng(&flipped_point, wrap_mode)
+        self.view().location_at_pixel(point, 0.0, wrap_mode)
     }
 
     /// Where the line of sight through `point` (y down) meets the plane
@@ -1099,20 +1049,17 @@ impl Transform {
         height: f64,
         wrap_mode: WrapMode,
     ) -> Result<LatLng, Error> {
-        self.view().screen_coordinate_to_lat_lng_at(&flip_y(self.view(), point), height, wrap_mode)
+        self.view().location_at_pixel(point, height, wrap_mode)
     }
 
     pub(crate) fn set_free_camera_options(&mut self, options: &FreeCameraOptions) {
         self.cancel_transitions();
-        self.state.set_free_camera_options(options);
+        if self.state.set_free_camera_options(options) {
+            self.begin_placement();
+            self.sync_projection();
+        }
         self.sync_bearing_lock();
     }
-}
-
-/// `point` measured from the other edge of `view`'s height: a screen point
-/// (y down) as a view point (y up), or back.
-pub(crate) fn flip_y(view: &View, point: &ScreenCoordinate) -> ScreenCoordinate {
-    ScreenCoordinate::new(point.x, f64::from(view.size().height) - point.y)
 }
 
 /// `seconds` truncated to whole nanoseconds; `None`

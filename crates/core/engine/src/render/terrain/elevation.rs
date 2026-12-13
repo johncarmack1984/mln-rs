@@ -508,7 +508,7 @@ impl<'a> TileGround<'a> {
                 view.globe_camera_position(),
             )
         } else {
-            let Some((near, _)) = view.line_of_sight(&ScreenCoordinate::new(screen.x, view_height - screen.y)) else {
+            let Some((near, _)) = view.pixel_ray(&screen) else {
                 return 1.0;
             };
             let [x, y] = to_tile(near.x, near.y);
@@ -564,8 +564,8 @@ impl<'a> TileGround<'a> {
         // Partly hidden, averaged with the screen point 0.01 clip units
         // above, where the line of sight meets the nearest ground the frame
         // drew; 1 where that point is outside the view or meets none.
-        let above = ScreenCoordinate::new(screen.x, view_height - screen.y + 0.005 * view_height);
-        let hit = if above.y <= view_height { view.ground_under(&above, self.ground) } else { None };
+        let above = ScreenCoordinate::new(screen.x, screen.y - 0.005 * view_height);
+        let hit = if above.y >= 0.0 { view.ground_at_pixel(&above, self.ground) } else { None };
         let above = match hit {
             Some(hit) => {
                 // On the globe, in the world copy of the point.
