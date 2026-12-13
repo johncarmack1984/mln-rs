@@ -1,25 +1,24 @@
-//! To supply tiles yourself, register a [`SimpleTileSourceType`] and give
-//! [`Map::add_simple_tile_source`](crate::Map::add_simple_tile_source) a
-//! [`SimpleTileSource`] or a closure. For example, to serve raster tiles
-//! from memory:
+//! Register a [`TileSourceType`] to supply tiles from a callback. For
+//! example, to serve raster tiles from memory:
 //!
 //! ```no_run
 //! use mln_rs::mln_style::layer::SourceKind;
-//! use mln_rs::source::{RegistryBuilder, SimpleTileSourceType, TileReply, TileRequest};
+//! use mln_rs::source::{RegistryBuilder, TileSourceType, TileReply, TileRequest};
 //! use mln_rs::{Context, ContextOptions, MapOptions};
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! # let images = std::collections::HashMap::<mln_rs::mln_style::tile_id::CanonicalTileID, mln_rs::mln_engine::storage::Data>::new();
 //! let mut builder = RegistryBuilder::new();
 //! mln_rs::mln_builtins::register_builtins(&mut builder)?;
-//! let photos = SimpleTileSourceType::register(&mut builder, "photos", SourceKind::Raster)?;
+//! let photos = TileSourceType::register(&mut builder, "photos", SourceKind::Raster)?;
 //! let context = Context::with_registry(&ContextOptions::default(), builder.build())?;
 //! let mut map = context.create_map(MapOptions::default())?;
 //! # map.set_style_json(r#"{"version":8,"sources":{},"layers":[]}"#).unwrap();
-//! let tiles = map.add_simple_tile_source("aerial", photos, Default::default(), move |request: TileRequest| {
+//! let (source, tiles) = photos.source("aerial", Default::default(), move |request: TileRequest| {
 //!     let image = images.get(&request.id()).cloned();
 //!     request.respond(Ok(image.map_or(TileReply::Empty, TileReply::Raster)));
 //! })?;
+//! map.add_source(source)?;
 //! # Ok(())
 //! # }
 //! ```
@@ -27,6 +26,10 @@
 //! A provider can also move the request to a worker and use
 //! [`TileRequest::on_cancel`] to stop work. Call [`TileInvalidator::invalidate`]
 //! or [`TileInvalidator::invalidate_all`] when the underlying data changes.
+//!
+//! Use [`TileSourceType::register_json`] for sources declared in a style.
+//! [`mln_builtins::sources::custom`] handles style options, encoded tiles
+//! and cutting GeoJSON features into tiles.
 //!
 //! For a source type with its own loading policy, implement the engine half
 //! ([`SourceType`], with its description's [`Load`], its [`Supply`] of

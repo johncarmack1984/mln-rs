@@ -575,6 +575,7 @@ impl Map {
                     if style.host_transition_settings() != host_transition {
                         let _ = Arc::make_mut(&mut style).apply(Edit::SetHostTransitionSettings(host_transition));
                     }
+                    self.retain_tile_sources(&mut style);
                     self.style = style;
                     self.font_faces = font_faces;
                     self.watch_sources();
@@ -1210,9 +1211,17 @@ impl Map {
 
     /// Adds `source` to the style, last, and starts loading its description.
     /// Fails with [`ErrorKind::AlreadyExists`](mln_style::error::ErrorKind) if the
-    /// style has a source with its id, and with `InvalidArgument` if a layer
-    /// that names its id can't draw a source of its kind.
+    /// style has a source with its id, and with `InvalidArgument` if the
+    /// dynamic type isn't registered here or a layer can't draw this kind.
     pub fn add_source(&mut self, source: Source) -> Result<(), Error> {
+        if let Some(data) = mln_style::source::dynamic::DynamicSourceData::recover(&source)
+            && !self
+                .registry()
+                .source_type(source.info().name)
+                .is_some_and(|ty| std::ptr::addr_eq(ty.style(), data.dynamic_type()))
+        {
+            return Err(Error::invalid_argument("source type is not registered on this map"));
+        }
         self.edit_style(|style| style.apply(Edit::AddSource(source)))
     }
 

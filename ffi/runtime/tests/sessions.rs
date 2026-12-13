@@ -1498,6 +1498,7 @@ fn a_still_image_that_fails_ends_its_demand() {
     assert_eq!(ErrorKind::Failed, wait_err(|r| map.request_still_image(r)).kind);
     let ended = session.take_one();
     assert_eq!((DemandOrigin::StillImage, FrameDisposition::NoUpdate), (ended.origin, ended.disposition));
+    assert_eq!(ErrorKind::InvalidState, wait_err(|r| session.read_texture(r)).kind);
 }
 
 // MARK: - The tile cache

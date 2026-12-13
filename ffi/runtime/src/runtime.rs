@@ -954,12 +954,7 @@ impl Runtime {
             self.command(reply, move |core, _, resolver| {
                 let database = core.context.cache_database();
                 let reply = reply_on(core.queue.clone(), resolver);
-                match operation {
-                    CacheDatabaseOperation::Clear => database.clear_ambient_cache(reply),
-                    CacheDatabaseOperation::Invalidate => database.invalidate_ambient_cache(reply),
-                    CacheDatabaseOperation::Pack => database.pack_database(reply),
-                    CacheDatabaseOperation::Reset => database.reset_database(reply),
-                }
+                database.maintain(operation, reply);
             })
         }
         #[cfg(all(not(has_cache_database), has_memory_cache))]

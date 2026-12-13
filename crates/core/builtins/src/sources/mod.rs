@@ -3,6 +3,7 @@
 //! [`geojson`], [`image`]) says how its sources' descriptions load, what
 //! they report and what they supply the renderer.
 
+pub mod custom;
 pub mod geojson;
 pub mod image;
 pub mod tileset;

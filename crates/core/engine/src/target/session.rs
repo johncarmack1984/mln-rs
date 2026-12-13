@@ -29,6 +29,8 @@ pub struct FrameOutput {
     /// Whether the target entered `LocalTarget::render` (vs failing readiness
     /// before starting a render pass).
     pub entered_render: bool,
+    /// A resource or frame error ended the pending still image.
+    pub still_failed: bool,
     /// Whether `LocalTarget::render` returned `None` (no handoff produced).
     pub handoff_none: bool,
 }
@@ -177,15 +179,20 @@ impl TargetSession {
         still_owner: bool,
         queued_events: Option<&RendererEvents>,
     ) -> FrameOutput {
-        let unavailable = |events, entered_render| FrameOutput {
-            result: FrameResult::unrendered(origin, FrameDisposition::TargetNotReady, update.generation),
+        let unavailable = |events, entered_render, still_failed| FrameOutput {
+            result: FrameResult::unrendered(
+                origin,
+                if still_failed { FrameDisposition::NoUpdate } else { FrameDisposition::TargetNotReady },
+                update.generation,
+            ),
             events,
             slot: slot.map(|slot| (slot, None)),
             entered_render,
+            still_failed,
             handoff_none: !entered_render,
         };
         if slot.is_some_and(|slot| self.local.select_slot(slot).is_err()) || !self.local.ready_for_frame() {
-            return unavailable(Vec::new(), false);
+            return unavailable(Vec::new(), false, false);
         }
         let handoff = self.local.render(&update.parameters);
         let dropped = matches!(handoff, Some(Err(_)))
@@ -202,14 +209,35 @@ impl TargetSession {
             StillOutcome::Handed
         };
         disown_still(&mut events, outcome);
+        // A failed tile counts as loaded. A frame containing it can finish
+        // a still request with an error, but must never enter the ring.
+        let still_failed = still_owner
+            && update.parameters.still_image.is_some_and(|pending| {
+                events.iter().any(|event| match event {
+                    RendererEvent::ResourceError(_) => true,
+                    RendererEvent::RenderFrameFinished { error, still_image, .. } => {
+                        error.is_some() && *still_image == Some(pending)
+                    }
+                    _ => false,
+                })
+            });
         if dropped {
-            return unavailable(events, true);
+            return unavailable(events, true, still_failed);
         }
 
         let report = events.iter().rev().find_map(|event| match event {
             RendererEvent::RenderFrameFinished { mode, repaint, .. } => Some((*mode, *repaint != Repaint::Idle)),
             _ => None,
         });
+        if still_failed {
+            // A completed draw overwrites the offscreen pixels, even when
+            // the still request failed and no frame can be published.
+            if report.is_some() {
+                self.has_frame = false;
+            }
+            self.record_update(update, still_owner, FrameDisposition::NoUpdate);
+            return unavailable(events, true, true);
+        }
         let result = match report {
             Some((mode, needs_repaint)) => {
                 self.frame_generation += 1;
@@ -243,7 +271,7 @@ impl TargetSession {
             };
             (slot, published)
         });
-        FrameOutput { result, events, slot, entered_render: true, handoff_none }
+        FrameOutput { result, events, slot, entered_render: true, still_failed: false, handoff_none }
     }
 
     fn record_update(&mut self, update: &Update, still_owner: bool, disposition: FrameDisposition) {

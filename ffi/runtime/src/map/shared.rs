@@ -50,6 +50,7 @@ pub(crate) struct Published {
 /// The map's state as of a flush.
 pub(super) struct PublishedState {
     pub(super) snapshot: MapSnapshot,
+    pub(super) zoom_range: mln_style::range::Range<f64>,
     /// The events that the map reported as of the flush.
     pub(super) event_mask: EventMask,
     /// The ground the map draws (`mln_engine::map::Map::ground`).

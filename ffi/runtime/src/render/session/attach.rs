@@ -28,7 +28,7 @@ pub(crate) fn attach(
 ) -> Result<(), Error> {
     static NEXT_ID: AtomicU64 = AtomicU64::new(1);
     let id = SessionId(NEXT_ID.fetch_add(1, Ordering::Relaxed));
-    let plan = target.plan(options.producer_sync_kinds)?;
+    let plan = target.plan()?;
     let size = plan.size();
     let presentation = plan.is_presenting();
     let ring = plan.ring().copied();

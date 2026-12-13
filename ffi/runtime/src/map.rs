@@ -1,6 +1,7 @@
 //! A handle to a map that lives on its runtime's thread.
 
 mod actor;
+mod gestures;
 mod shared;
 
 use std::sync::Arc;

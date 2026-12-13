@@ -36,7 +36,6 @@ compile_error!(
 
 mod completion;
 mod event;
-mod gestures;
 mod map;
 #[cfg(has_cache_database)]
 mod offline;

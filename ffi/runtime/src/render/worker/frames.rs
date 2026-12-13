@@ -323,23 +323,10 @@ impl Worker {
             RingPick::Slot(slot) => Some(slot),
         };
         self.yielding = self.shared.driver == Driver::CoreWorker;
-        let mut frame = session.render_into_slot(origin, &update, target_generation, slot, true, Some(&self.events));
-        // A failed tile counts as loaded, but the incomplete frame must not
-        // become available for acquisition.
-        let failed = frame.events.iter().any(|event| match event {
-            RendererEvent::ResourceError(_) => true,
-            RendererEvent::RenderFrameFinished { error, still_image, .. } => {
-                error.is_some() && *still_image == Some(pending)
-            }
-            _ => false,
-        });
-        if failed || frame.result.disposition == FrameDisposition::Rendered {
+        let frame = session.render_into_slot(origin, &update, target_generation, slot, true, Some(&self.events));
+        if frame.still_failed || frame.result.disposition == FrameDisposition::Rendered {
             self.still = None;
             self.still_rendered = Some(pending);
-            if failed {
-                frame.result = unrendered(FrameDisposition::NoUpdate);
-                frame.slot = slot.map(|slot| (slot, None));
-            }
             return self.publish_output(frame, turn);
         }
         // A dropped surface frame may retry without a newer update.

@@ -85,7 +85,7 @@ fn map_of(runtime: &Runtime, terrain: bool) -> Map {
 }
 
 fn attach(map: &Map, target: RenderTarget) -> Session {
-    let options = AttachOptions { producer_sync_kinds: SyncKinds::of(&[SyncKind::CpuComplete]), ..Default::default() };
+    let options = AttachOptions::default();
     let (session, attached) = Session::attach(map, target, options).unwrap();
     attached.wait().unwrap();
     session
@@ -443,7 +443,12 @@ mod vulkan {
                 final_layout: vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
             }),
         });
-        let target = RenderTarget::Borrowed { size: SIZE, ring, device };
+        let target = RenderTarget::Borrowed {
+            size: SIZE,
+            ring,
+            device,
+            producer_sync_kinds: SyncKinds::of(&[SyncKind::CpuComplete]),
+        };
         check_frame_depth("a Vulkan ring", target, ClipDepthRange::ZeroToOne, None, |frame| {
             let texture = frame.texture().unwrap();
             let Some(NativeTexture::Vulkan { image, .. }) = texture.depth.as_ref().map(|depth| depth.texture) else {
@@ -471,7 +476,12 @@ mod vulkan {
             android_hardware_buffer_usage: 0,
             keep_depth: true,
         };
-        let target = RenderTarget::Exported { size: SIZE, ring, device: Some(device) };
+        let target = RenderTarget::Exported {
+            size: SIZE,
+            ring,
+            device: Some(device),
+            producer_sync_kinds: SyncKinds::of(&[SyncKind::CpuComplete]),
+        };
         check_frame_depth("a Vulkan exported ring", target, ClipDepthRange::ZeroToOne, None, |frame| {
             let depth = frame.texture().unwrap().depth.clone().expect("the frame keeps its depth");
             let Some(ExportedImage::OpaqueFd { fd, allocation_size, dedicated: true, .. }) = depth.export else {
@@ -503,7 +513,12 @@ mod vulkan {
         };
         let runtime = runtime();
         let map = map_of(&runtime, false);
-        let target = RenderTarget::Exported { size: SIZE, ring, device: Some(device) };
+        let target = RenderTarget::Exported {
+            size: SIZE,
+            ring,
+            device: Some(device),
+            producer_sync_kinds: SyncKinds::of(&[SyncKind::CpuComplete]),
+        };
         let session = attach(&map, target);
         let (frame, _) = loaded_frame(&session);
         let texture = frame.texture().unwrap();
@@ -560,7 +575,12 @@ fn webgpu_ring_depth(terrain: bool) {
         size: TEXTURE_SIZE,
         depth_textures: depths.clone(),
     });
-    let target = RenderTarget::Borrowed { size: SIZE, ring, device: device.clone() };
+    let target = RenderTarget::Borrowed {
+        size: SIZE,
+        ring,
+        device: device.clone(),
+        producer_sync_kinds: SyncKinds::of(&[SyncKind::CpuComplete]),
+    };
     let ground = terrain.then_some(LEVEL_GROUND);
     check_frame_depth("a WebGPU ring", target, ClipDepthRange::ZeroToOne, ground, |frame| {
         assert!(frame.texture().unwrap().depth.is_some());
@@ -807,7 +827,12 @@ mod gl {
             size: TEXTURE_SIZE,
             depth_textures: depths.iter().map(|texture| texture.0.get()).collect(),
         });
-        let target = RenderTarget::Borrowed { size: SIZE, ring, device: host.device() };
+        let target = RenderTarget::Borrowed {
+            size: SIZE,
+            ring,
+            device: host.device(),
+            producer_sync_kinds: SyncKinds::of(&[SyncKind::CpuComplete]),
+        };
         check_frame_depth("an OpenGL ring", target, ClipDepthRange::NegativeOneToOne, None, |frame| {
             // The host samples the texture in its own context, as a host that
             // reads the frame's depth does. OpenGL's rows start at the
@@ -840,7 +865,12 @@ mod gl {
             android_hardware_buffer_usage: 0,
             keep_depth: true,
         };
-        let target = RenderTarget::Exported { size: SIZE, ring, device: Some(device) };
+        let target = RenderTarget::Exported {
+            size: SIZE,
+            ring,
+            device: Some(device),
+            producer_sync_kinds: SyncKinds::of(&[SyncKind::CpuComplete]),
+        };
         check_frame_depth("an OpenGL exported ring", target, ClipDepthRange::NegativeOneToOne, None, |frame| {
             let texture = frame.texture().unwrap();
             assert!(matches!(texture.native_kind(), Some(mln_runtime::FrameTextureKind::OpenGl { .. })));

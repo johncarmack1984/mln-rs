@@ -93,6 +93,16 @@ impl Map {
         self.command(reply, move |map| map.set_style_source_options(&source_id, options))
     }
 
+    /// Refreshes the selected tiles of an application-provided source.
+    pub fn invalidate_source_tiles(
+        &self,
+        id: String,
+        selection: mln_engine::source::TileSelection,
+        reply: Reply<Applied>,
+    ) -> Result<(), Error> {
+        self.command(reply, move |map| map.invalidate_source_tiles(&id, selection))
+    }
+
     // MARK: - GeoJSON sources
 
     /// Makes a GeoJSON source load its data from `url`. Data that a

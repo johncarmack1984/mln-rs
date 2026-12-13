@@ -113,7 +113,7 @@ pub(crate) struct AttachRequest {
     redraw_wake: Arc<Wake>,
     has_redraw_wake: bool,
     driver_work_wake: Arc<Wake>,
-    producer_sync_kinds: ::mln_runtime::SyncKinds,
+    pub(crate) producer_sync_kinds: ::mln_runtime::SyncKinds,
     pub(crate) keep_depth: bool,
 }
 
@@ -185,7 +185,6 @@ pub(crate) fn attach(
         frame_wake: Some(runtime_wake(&request.frame_wake)),
         redraw_wake: request.has_redraw_wake.then(|| runtime_wake(&request.redraw_wake)),
         driver_work_wake: Some(runtime_wake(&request.driver_work_wake)),
-        producer_sync_kinds: request.producer_sync_kinds,
     };
     // Accepted first, so that a wake that the session runs as it starts
     // reaches the caller.

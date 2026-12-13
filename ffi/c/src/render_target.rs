@@ -1088,12 +1088,12 @@ pub(crate) unsafe extern "C" fn mln_map_attach_target(
                 if !ring.takes_depth_on(&device) {
                     return Err(unsupported("the device draws no depth into textures of the ring's depth format"));
                 }
-                RenderTarget::Borrowed { size, ring, device }
+                RenderTarget::Borrowed { size, ring, device, producer_sync_kinds: options.producer_sync_kinds }
             }
             Target::Exported { size, mut ring } => {
                 options.require_core_worker("an exported ring renders on a library thread, which owns its images")?;
                 ring.keep_depth = options.keep_depth;
-                RenderTarget::Exported { size, ring, device }
+                RenderTarget::Exported { size, ring, device, producer_sync_kinds: options.producer_sync_kinds }
             }
             // Either driver runs on the instance's one thread.
             #[cfg(target_family = "wasm")]

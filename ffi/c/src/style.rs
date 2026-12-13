@@ -82,7 +82,7 @@ pub(crate) unsafe fn fail_in_order(map: mln_map, completion: *const mln_completi
 /// # Safety
 ///
 /// `completion` is null or points to a readable completion descriptor.
-unsafe fn command_with<T>(
+pub(crate) unsafe fn command_with<T>(
     map: mln_map,
     completion: *const mln_completion,
     checked: Result<T, Error>,
@@ -289,23 +289,6 @@ unsafe fn style_image(
         StyleImage::new(id, pixels, pixel_ratio, sdf, stretch_x, stretch_y, content, text_fit_width, text_fit_height)?;
     image.keep_unused = fields.get(MLN_STYLE_IMAGE_OPTION_KEEP_UNUSED, options.keep_unused).unwrap_or(false);
     Ok(image)
-}
-
-/// A whole zoom level from 0 to `maximum`.
-pub(crate) fn whole_zoom(zoom: f64, maximum: u8, name: &str) -> Result<u8, Error> {
-    if zoom.is_finite() && (0.0..=f64::from(maximum)).contains(&zoom) && zoom.fract() == 0.0 {
-        Ok(zoom as u8)
-    } else {
-        Err(Error::invalid_argument(format!("{name} must be an integer within [0, {maximum}]")))
-    }
-}
-
-pub(crate) fn tolerance(tolerance: f64) -> Result<f64, Error> {
-    if tolerance.is_finite() && tolerance >= 0.0 {
-        Ok(tolerance)
-    } else {
-        Err(Error::invalid_argument("tolerance must be finite and non-negative"))
-    }
 }
 
 /// The settings that a caller's source options set.

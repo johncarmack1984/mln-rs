@@ -14,7 +14,6 @@ pub use mln_engine::target::{
 #[cfg(target_family = "wasm")]
 use mln_gfx::Window;
 use mln_style::error::Error;
-use mln_style::size::Size;
 
 /// A callback that tells the host about something it should act on, such as
 /// frame results to drain. It runs on a library thread and must not block.
@@ -54,10 +53,6 @@ pub struct AttachOptions {
     /// [`DriverWork::service`](crate::DriverWork::service), and not again
     /// until a service starts.
     pub driver_work_wake: Option<Wake>,
-    /// The kinds of sync that the host can wait for before it reads a
-    /// borrowed ring's frame. The session picks the one of them that its
-    /// target supports and that waits least: see [`SyncKinds::pick`].
-    pub producer_sync_kinds: SyncKinds,
 }
 
 impl std::fmt::Debug for AttachOptions {
@@ -67,73 +62,11 @@ impl std::fmt::Debug for AttachOptions {
             .field("frame_wake", &self.frame_wake.is_some())
             .field("redraw_wake", &self.redraw_wake.is_some())
             .field("driver_work_wake", &self.driver_work_wake.is_some())
-            .field("producer_sync_kinds", &self.producer_sync_kinds)
             .finish()
     }
 }
 
-/// What a render session renders into. The session builds it into the
-/// backend's objects on the thread that renders, on `device`, or on a device
-/// that [`Device::new`] makes when that is `None`. The device's backend is
-/// the session's.
-#[derive(Debug)]
-pub enum RenderTarget {
-    /// An image of `size` logical pixels, rendered at the map's pixel ratio,
-    /// whose pixels [`read_texture`](crate::Map::read_texture)
-    /// reads.
-    Offscreen { size: Size, device: Option<Device> },
-    /// A surface of `size` logical pixels, rendered at the map's pixel ratio,
-    /// that shows each frame that the session renders. Without a device, a
-    /// window renders on the platform's native backend where that takes
-    /// windows, and on WebGPU otherwise (on Apple's platforms, whose Metal
-    /// takes a layer); a Metal layer renders on Metal.
-    ///
-    /// A frame finishes as
-    /// [`TargetNotReady`](crate::FrameDisposition::TargetNotReady) while the
-    /// surface can't show it: while a window is minimized or has no client
-    /// area, or the surface has an empty extent or gives no image for it.
-    ///
-    /// [`release_target`](crate::Map::release_target) lets go of
-    /// the surface, and [`set_surface`](crate::Map::set_surface)
-    /// gives the map another one.
-    Surface { size: Size, surface: Surface, device: Option<Device> },
-    /// A ring of the host's textures of `size` logical pixels, on `device`,
-    /// whose backend is the ring's. Each frame goes to the host, which
-    /// takes it with [`acquire_frame`](crate::Map::acquire_frame)
-    /// and gives it back once it has read it. The ring's textures set the
-    /// size in pixels, and [`set_ring`](crate::Map::set_ring)
-    /// gives the map new ones.
-    Borrowed { size: Size, ring: BorrowedRing, device: Device },
-    /// A ring of images of `size` logical pixels, rendered at the map's
-    /// pixel ratio, that the map allocates on `device` and shares with
-    /// the host in a kind of `ring.kinds`: the first, by
-    /// [`ExportKind::BY_PREFERENCE`], that the device exports. Without a
-    /// device, the map renders on the first of [`Device::new`]'s
-    /// backends whose device exports one. Each frame goes to the host, which
-    /// takes it with [`acquire_frame`](crate::Map::acquire_frame)
-    /// and gives it back once it has read it.
-    /// [`resize`](crate::Map::resize) gives the ring images of a
-    /// new size, and the frames that the host holds keep theirs.
-    Exported { size: Size, ring: ExportedRing, device: Option<Device> },
-}
-
-impl RenderTarget {
-    /// Validates and plans this FFI render target using `mln_engine`'s shared
-    /// [`TargetPlan`](mln_engine::target::TargetPlan).
-    pub(crate) fn plan(self, producer_sync_kinds: SyncKinds) -> Result<mln_engine::target::TargetPlan<Surface>, Error> {
-        let target = match self {
-            RenderTarget::Offscreen { size, device } => mln_engine::MapTarget::Offscreen { size, device },
-            RenderTarget::Surface { size, surface, device } => mln_engine::MapTarget::Surface { size, surface, device },
-            RenderTarget::Borrowed { size, ring, device } => {
-                mln_engine::MapTarget::Borrowed { size, ring, device, producer_sync_kinds }
-            }
-            RenderTarget::Exported { size, ring, device } => {
-                mln_engine::MapTarget::Exported { size, ring, device, producer_sync_kinds }
-            }
-        };
-        target.plan()
-    }
-}
+pub use mln_engine::MapTarget as RenderTarget;
 
 /// A surface on its way to the worker of a session, which takes it on the
 /// session's thread.

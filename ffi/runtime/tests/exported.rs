@@ -42,8 +42,9 @@ fn attach(
     device: Option<Device>,
     producer_sync_kinds: SyncKinds,
 ) -> Result<Session, mln_runtime::Error> {
-    let options = AttachOptions { producer_sync_kinds, ..AttachOptions::default() };
-    let (session, attached) = Session::attach(map, RenderTarget::Exported { size: SIZE, ring, device }, options)?;
+    let options = AttachOptions::default();
+    let (session, attached) =
+        Session::attach(map, RenderTarget::Exported { size: SIZE, ring, device, producer_sync_kinds }, options)?;
     attached.wait()?;
     Ok(session)
 }

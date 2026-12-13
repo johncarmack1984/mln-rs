@@ -23,8 +23,8 @@ fn map_of(runtime: &Runtime, color: &str) -> Map {
     solid_map(runtime, MapMode::Continuous, color)
 }
 
-fn attach(map: &Map, target: RenderTarget, producer_sync_kinds: SyncKinds) -> Session {
-    let options = AttachOptions { producer_sync_kinds, ..AttachOptions::default() };
+fn attach(map: &Map, target: RenderTarget) -> Session {
+    let options = AttachOptions::default();
     let (session, attached) = Session::attach(map, target, options).unwrap();
     attached.wait().unwrap();
     session
@@ -48,7 +48,7 @@ fn sessions_of_two_maps_share(device: Device, what: &dyn std::fmt::Debug) {
         .into_iter()
         .map(|map| {
             let target = RenderTarget::Offscreen { size: SIZE, device: Some(device.clone()) };
-            attach(map, target, SyncKinds::NONE)
+            attach(map, target)
         })
         .collect();
     // The device lasts while its sessions use it.
@@ -91,7 +91,7 @@ fn a_session_fails_once_its_web_gpu_device_is_lost() {
     let Some(device) = device_of(BackendType::WebGPU) else { return };
     let runtime = runtime();
     let map = map_of(&runtime, "#ff0000");
-    let session = attach(&map, RenderTarget::Offscreen { size: SIZE, device: Some(device.clone()) }, SyncKinds::NONE);
+    let session = attach(&map, RenderTarget::Offscreen { size: SIZE, device: Some(device.clone()) });
     assert_eq!(FrameDisposition::Rendered, render(&session));
 
     let Device::WebGpu(webgpu) = &device else { unreachable!("a WebGPU device") };
@@ -151,8 +151,13 @@ fn a_new_ring_or_a_release_hands_over_the_sync_after_its_frames<H: SyncingHost>(
     let (old, new) = ([host.texture()], [host.texture()]);
     let runtime = runtime();
     let map = map_of(&runtime, "#ff0000");
-    let target = RenderTarget::Borrowed { size: SIZE, ring: host.ring(&old), device: device.clone() };
-    let session = attach(&map, target, SyncKinds::of(&[H::KIND]));
+    let target = RenderTarget::Borrowed {
+        size: SIZE,
+        ring: host.ring(&old),
+        device: device.clone(),
+        producer_sync_kinds: SyncKinds::of(&[H::KIND]),
+    };
+    let session = attach(&map, target);
     for value in [1, 2] {
         assert_eq!(FrameDisposition::Rendered, render(&session));
         let frame = session.acquire_frame().unwrap().expect("a frame");
@@ -236,8 +241,8 @@ mod vulkan {
         let (red, blue) = (map_of(&runtime, "#ff0000"), map_of(&runtime, "#0000ff"));
         // A session of the wrap and one of the library's device share the
         // queue.
-        let on_wrap = attach(&red, RenderTarget::Offscreen { size: SIZE, device: Some(wrap) }, SyncKinds::NONE);
-        let on_library = attach(&blue, RenderTarget::Offscreen { size: SIZE, device: Some(library) }, SyncKinds::NONE);
+        let on_wrap = attach(&red, RenderTarget::Offscreen { size: SIZE, device: Some(wrap) });
+        let on_library = attach(&blue, RenderTarget::Offscreen { size: SIZE, device: Some(library) });
         assert_eq!(FrameDisposition::Rendered, render(&on_wrap));
         assert_eq!(FrameDisposition::Rendered, render(&on_library));
         assert_eq!(RED, drawn_center(&on_wrap));
@@ -589,8 +594,13 @@ mod vulkan {
         let runtime = runtime();
         let map = map_of(&runtime, "#ff0000");
         #[expect(clippy::redundant_clone, reason = "the device outlives the session")]
-        let target = RenderTarget::Borrowed { size: SIZE, ring: Host::ring(&images), device: device.clone() };
-        let session = attach(&map, target, SyncKinds::of(&[SyncKind::CpuComplete]));
+        let target = RenderTarget::Borrowed {
+            size: SIZE,
+            ring: Host::ring(&images),
+            device: device.clone(),
+            producer_sync_kinds: SyncKinds::of(&[SyncKind::CpuComplete]),
+        };
+        let session = attach(&map, target);
         assert_eq!(FrameDisposition::Rendered, render(&session));
         let frame = session.acquire_frame().unwrap().expect("a frame");
         assert_eq!(SyncKind::CpuComplete, frame.producer_sync().kind);
@@ -610,8 +620,13 @@ mod vulkan {
         let runtime = runtime();
         let map = map_of(&runtime, "#ff0000");
         #[expect(clippy::redundant_clone, reason = "the device outlives the session")]
-        let target = RenderTarget::Borrowed { size: SIZE, ring: Host::ring(&images), device: device.clone() };
-        let session = attach(&map, target, SyncKinds::of(&[SyncKind::VulkanTimelineSemaphore]));
+        let target = RenderTarget::Borrowed {
+            size: SIZE,
+            ring: Host::ring(&images),
+            device: device.clone(),
+            producer_sync_kinds: SyncKinds::of(&[SyncKind::VulkanTimelineSemaphore]),
+        };
+        let session = attach(&map, target);
 
         assert_eq!(FrameDisposition::Rendered, render(&session));
         let frame = session.acquire_frame().unwrap().expect("a frame");
@@ -681,8 +696,13 @@ mod vulkan {
         let runtime = runtime();
         let map = map_of(&runtime, "#ff0000");
         #[expect(clippy::redundant_clone, reason = "the device outlives the session")]
-        let target = RenderTarget::Borrowed { size: SIZE, ring: Host::ring(&images), device: device.clone() };
-        let session = attach(&map, target, SyncKinds::of(&[SyncKind::QueueOrder]));
+        let target = RenderTarget::Borrowed {
+            size: SIZE,
+            ring: Host::ring(&images),
+            device: device.clone(),
+            producer_sync_kinds: SyncKinds::of(&[SyncKind::QueueOrder]),
+        };
+        let session = attach(&map, target);
         for _ in 0..3 {
             assert_eq!(FrameDisposition::Rendered, render(&session));
             let frame = session.acquire_frame().unwrap().expect("a frame");
@@ -736,7 +756,7 @@ mod vulkan {
             surface: mln_runtime::Surface::vulkan(host_surface),
             device: Some(device.clone()),
         };
-        let session = attach(&map, target, SyncKinds::NONE);
+        let session = attach(&map, target);
         assert_eq!(FrameDisposition::Rendered, render(&session));
         assert_eq!(FrameDisposition::Rendered, render(&session));
         wait(|r| session.detach_target(r));
@@ -960,8 +980,13 @@ mod d3d12_ring {
         let textures = [host.color(), host.color()];
         let runtime = runtime();
         let map = map_of(&runtime, "#ff0000");
-        let target = RenderTarget::Borrowed { size: SIZE, ring: Host::ring(&textures, &[]), device };
-        let session = attach(&map, target, SyncKinds::of(&[SyncKind::D3d12Fence]));
+        let target = RenderTarget::Borrowed {
+            size: SIZE,
+            ring: Host::ring(&textures, &[]),
+            device,
+            producer_sync_kinds: SyncKinds::of(&[SyncKind::D3d12Fence]),
+        };
+        let session = attach(&map, target);
         let capabilities = session.render_capabilities().unwrap();
         assert_eq!(Some(SyncKind::D3d12Fence), capabilities.producer_sync_kind);
         assert!(capabilities.consumer_sync_kinds.contains(SyncKind::D3d12Fence));
@@ -1047,8 +1072,13 @@ mod d3d12_ring {
         assert!(ring.takes_depth_on(&device));
         let runtime = runtime();
         let map = map_of(&runtime, "#ff0000");
-        let target = RenderTarget::Borrowed { size: SIZE, ring, device };
-        let session = attach(&map, target, SyncKinds::of(&[SyncKind::QueueOrder]));
+        let target = RenderTarget::Borrowed {
+            size: SIZE,
+            ring,
+            device,
+            producer_sync_kinds: SyncKinds::of(&[SyncKind::QueueOrder]),
+        };
+        let session = attach(&map, target);
         for _ in 0..3 {
             assert_eq!(FrameDisposition::Rendered, render(&session));
             let frame = session.acquire_frame().unwrap().expect("a frame");
@@ -1081,8 +1111,12 @@ mod d3d12_ring {
             && other.device() != &host.device
         {
             let texture = Host { device: other.device().clone(), ..Host::new().unwrap().1 }.color();
-            let foreign =
-                RenderTarget::Borrowed { size: SIZE, ring: Host::ring(&[texture], &[]), device: device.clone() };
+            let foreign = RenderTarget::Borrowed {
+                size: SIZE,
+                ring: Host::ring(&[texture], &[]),
+                device: device.clone(),
+                producer_sync_kinds: SyncKinds::NONE,
+            };
             let Err(refused) = map.attach_target(foreign, AttachOptions::default(), mln_runtime::Reply::ignore())
             else {
                 panic!("a foreign texture attached")
@@ -1090,8 +1124,13 @@ mod d3d12_ring {
             assert_eq!(ErrorKind::InvalidArgument, refused.kind, "{refused:?}");
         }
 
-        let target = RenderTarget::Borrowed { size: SIZE, ring: Host::ring(&[host.color()], &[]), device };
-        let session = attach(&map, target, SyncKinds::NONE);
+        let target = RenderTarget::Borrowed {
+            size: SIZE,
+            ring: Host::ring(&[host.color()], &[]),
+            device,
+            producer_sync_kinds: SyncKinds::NONE,
+        };
+        let session = attach(&map, target);
         let bgra = host.texture(
             windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
             D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
@@ -1222,8 +1261,12 @@ fn webgpu_borrowed(textures: &[wgpu::Texture]) -> BorrowedRing {
 /// gives back in queue order.
 #[cfg(feature = "webgpu")]
 fn webgpu_session(map: &Map, device: &Device, textures: &[wgpu::Texture], options: AttachOptions) -> Session {
-    let target = RenderTarget::Borrowed { size: SIZE, ring: webgpu_borrowed(textures), device: device.clone() };
-    let options = AttachOptions { producer_sync_kinds: SyncKinds::of(&[SyncKind::QueueOrder]), ..options };
+    let target = RenderTarget::Borrowed {
+        size: SIZE,
+        ring: webgpu_borrowed(textures),
+        device: device.clone(),
+        producer_sync_kinds: SyncKinds::of(&[SyncKind::QueueOrder]),
+    };
     let (session, attached) = Session::attach(map, target, options).unwrap();
     attached.wait().unwrap();
     session
@@ -1554,8 +1597,13 @@ mod gl {
             });
             let runtime = runtime();
             let map = map_of(&runtime, "#ff0000");
-            let target = RenderTarget::Borrowed { size: SIZE, ring, device: host.device() };
-            let session = attach(&map, target, SyncKinds::of(&[SyncKind::OpenGlFence]));
+            let target = RenderTarget::Borrowed {
+                size: SIZE,
+                ring,
+                device: host.device(),
+                producer_sync_kinds: SyncKinds::of(&[SyncKind::OpenGlFence]),
+            };
+            let session = attach(&map, target);
             assert_eq!(FrameDisposition::Rendered, render(&session));
             let frame = session.acquire_frame().unwrap().expect("a frame");
             let sync = frame.producer_sync();
@@ -1635,8 +1683,13 @@ mod gl {
         let device = host.device();
         let runtime = runtime();
         let map = map_of(&runtime, "#ff0000");
-        let target = RenderTarget::Borrowed { size: SIZE, ring, device: device.clone() };
-        let session = attach(&map, target, SyncKinds::of(&[SyncKind::OpenGlFence, SyncKind::CpuComplete]));
+        let target = RenderTarget::Borrowed {
+            size: SIZE,
+            ring,
+            device: device.clone(),
+            producer_sync_kinds: SyncKinds::of(&[SyncKind::OpenGlFence, SyncKind::CpuComplete]),
+        };
+        let session = attach(&map, target);
         assert_eq!(Some(SyncKind::OpenGlFence), session.render_capabilities().unwrap().producer_sync_kind);
 
         for (color, expected) in [("#ff0000", RED), ("#0000ff", BLUE)] {
@@ -1671,7 +1724,7 @@ mod gl {
             device: Some(device),
         };
         wait(|r| map.set_style_json(solid_style("#ff0000"), r));
-        let session = attach(&map, target, SyncKinds::NONE);
+        let session = attach(&map, target);
         assert_eq!(FrameDisposition::Rendered, render(&session));
         wait(|r| session.detach_target(r));
         assert_eq!(RED, host.read(None));
@@ -1741,8 +1794,13 @@ mod metal {
         });
         let runtime = runtime();
         let map = map_of(&runtime, "#ff0000");
-        let target = RenderTarget::Borrowed { size: SIZE, ring, device: device.clone() };
-        let session = attach(&map, target, SyncKinds::of(&[SyncKind::MetalSharedEvent, SyncKind::CpuComplete]));
+        let target = RenderTarget::Borrowed {
+            size: SIZE,
+            ring,
+            device: device.clone(),
+            producer_sync_kinds: SyncKinds::of(&[SyncKind::MetalSharedEvent, SyncKind::CpuComplete]),
+        };
+        let session = attach(&map, target);
         assert_eq!(Some(SyncKind::MetalSharedEvent), session.render_capabilities().unwrap().producer_sync_kind);
 
         for (color, expected) in [("#ff0000", [0, 0, 255, 255]), ("#0000ff", [255, 0, 0, 255])] {

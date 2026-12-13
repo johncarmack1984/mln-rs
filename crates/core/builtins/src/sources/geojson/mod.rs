@@ -44,7 +44,7 @@ use parking_lot::Mutex;
 /// The `tracing` targets of this module's events, which name the event that
 /// `mln_c` reports them under (`mln_c::logging`).
 const PARSE_STYLE: &str = "mln_builtins::parse_style";
-const GENERAL: &str = "mln_builtins::general";
+pub(super) const GENERAL: &str = "mln_builtins::general";
 
 /// The engine half of the GeoJSON source type, whose style half is
 /// `mln_style`'s [`GeoJsonSourceType`].

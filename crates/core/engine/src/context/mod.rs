@@ -494,12 +494,7 @@ impl Context {
         #[cfg(has_cache_database)]
         {
             let database = self.database();
-            offline::await_db(database, |reply| match operation {
-                CacheDatabaseOperation::Clear => database.clear_ambient_cache(reply),
-                CacheDatabaseOperation::Invalidate => database.invalidate_ambient_cache(reply),
-                CacheDatabaseOperation::Pack => database.pack_database(reply),
-                CacheDatabaseOperation::Reset => database.reset_database(reply),
-            })
+            offline::await_db(database, |reply| database.maintain(operation, reply))
         }
         #[cfg(has_memory_cache)]
         {

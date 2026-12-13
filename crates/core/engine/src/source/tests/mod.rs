@@ -2,6 +2,7 @@
 // and when, what their answers become, how long it keeps them, and how
 // GeoJSON and image sources follow their data.
 
+mod custom;
 mod fast_camera;
 mod geojson;
 mod globe;
@@ -9,7 +10,6 @@ mod image;
 mod requests;
 mod responses;
 mod retention;
-mod simple;
 mod tile_options;
 
 use std::sync::Arc;

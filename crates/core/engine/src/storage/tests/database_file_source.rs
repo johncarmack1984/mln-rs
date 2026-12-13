@@ -1,6 +1,7 @@
 use std::sync::{Arc, mpsc};
 
 use super::{answer, temp_path, watch};
+use crate::resources::CacheDatabaseOperation;
 use crate::storage::chrono::now;
 use crate::storage::database_file_source::DatabaseFileSource;
 use crate::storage::file_source::{Cache, FileSource};
@@ -103,26 +104,26 @@ fn cache_maintenance_reaches_the_database() {
 
     source.put(&resource, &cached());
     assert_eq!(cached().data, answer(&source, &resource).data);
-    maintain(|done| source.invalidate_ambient_cache(done)).unwrap();
+    maintain(|done| source.maintain(CacheDatabaseOperation::Invalidate, done)).unwrap();
     // Stale, but still usable.
     let invalidated = answer(&source, &resource);
     assert!(!invalidated.caching.is_fresh(now()) && invalidated.caching.is_usable(now()));
 
     source.put(&resource, &cached());
-    maintain(|done| source.clear_ambient_cache(done)).unwrap();
+    maintain(|done| source.maintain(CacheDatabaseOperation::Clear, done)).unwrap();
     assert!(is_not_found(&answer(&source, &resource)));
 
     source.put(&resource, &cached());
-    maintain(|done| source.reset_database(done)).unwrap();
+    maintain(|done| source.maintain(CacheDatabaseOperation::Reset, done)).unwrap();
     assert!(is_not_found(&answer(&source, &resource)));
 
-    maintain(|done| source.pack_database(done)).unwrap();
+    maintain(|done| source.maintain(CacheDatabaseOperation::Pack, done)).unwrap();
 
     maintain(|done| source.set_maximum_ambient_cache_size(0, done)).unwrap();
     source.put(&resource, &cached());
     assert!(is_not_found(&answer(&source, &resource)));
 
     let read_only = DatabaseFileSource::read_only(&path, None);
-    let error = maintain(|done| read_only.clear_ambient_cache(done)).unwrap_err();
+    let error = maintain(|done| read_only.maintain(CacheDatabaseOperation::Clear, done)).unwrap_err();
     assert_eq!("Cannot modify database in read-only mode", error.to_string());
 }

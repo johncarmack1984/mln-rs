@@ -5,7 +5,6 @@
 use mln_engine::camera::{CameraDelta, CameraOptions, CameraUpdate};
 use mln_engine::geo::ScreenCoordinate;
 use mln_engine::gestures::{Detent, GestureCamera, PendingEnd};
-use mln_engine::map::MapSnapshot;
 use mln_style::geo::{LatLng, WrapMode};
 use mln_style::range::Range;
 use mln_style::size::Size;
@@ -13,14 +12,6 @@ use mln_style::size::Size;
 use crate::completion::Reply;
 use crate::log_target;
 use crate::map::Map;
-
-impl Map {
-    /// The map's snapshot for the recognizer, which reads nothing of a map
-    /// that is gone.
-    fn gesture_snapshot(&self) -> Option<MapSnapshot> {
-        self.snapshot().ok()
-    }
-}
 
 /// Logs a command that a released map refused, which the recognizer can't
 /// act on.
@@ -34,30 +25,15 @@ fn sent<T>(result: Result<T, mln_style::error::Error>) -> Option<T> {
 
 impl GestureCamera for Map {
     fn viewport(&self) -> Size {
-        self.gesture_snapshot().map(|snapshot| snapshot.view.extent.size).unwrap_or_default()
+        self.published(|state| state.snapshot.view.extent.size).unwrap_or_default()
     }
 
     fn camera(&self) -> CameraOptions {
-        self.gesture_snapshot().map(|snapshot| CameraOptions::from(snapshot.view.camera)).unwrap_or_default()
+        self.published(|state| CameraOptions::from(state.snapshot.view.camera)).unwrap_or_default()
     }
 
     fn zoom_range(&self) -> Range<f64> {
-        let Some(snapshot) = self.gesture_snapshot() else { return Range::new(0.0, 0.0) };
-        let Ok(mut state) = snapshot.view.to_state() else {
-            return Range::new(snapshot.bounds.min_zoom, snapshot.bounds.max_zoom);
-        };
-        let bounds = snapshot.bounds;
-        let limits = mln_engine::camera::CameraLimits {
-            bounds: bounds.bounds,
-            constrain_mode: bounds.constrain_mode,
-            min_zoom: bounds.min_zoom,
-            max_zoom: bounds.max_zoom,
-            ..*state.limits()
-        };
-        if state.set_limits(limits).is_err() {
-            return Range::new(bounds.min_zoom, bounds.max_zoom);
-        }
-        mln_engine::gestures::zoom_range(&state, snapshot.view.camera.center.latitude())
+        self.published(|state| state.zoom_range).unwrap_or(Range::new(0.0, 0.0))
     }
 
     /// On the ground the map draws, so that a box zoom over terrain centers

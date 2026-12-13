@@ -7,7 +7,7 @@ use mln_style::error::Error;
 use mln_style::expression::{Expr, Value};
 use mln_style::feature::Identifier;
 use mln_style::filter::Filter;
-use mln_style::geo::LatLng;
+use mln_style::geo::{LatLng, LatLngBounds};
 use mln_style::layer::{Layer, LayerStyle, SourceKind};
 use mln_style::layers::Circle;
 use mln_style::range::Range;
@@ -20,7 +20,7 @@ use super::{SourceTest, Tiled, circle_layers};
 use crate::layer::layer_type::EvaluatedLayer;
 use crate::query::SourceQueryOptions;
 use crate::source::render_source::{self, RenderSource};
-use crate::source::{SimpleTileOptions, SimpleTileSourceType, TileInvalidator, TileReply, TileRequest};
+use crate::source::{TileInvalidator, TileReply, TileRequest, TileSelection, TileSourceOptions, TileSourceType};
 use crate::storage::stub_file_source::{ResponseType, StubFileSource};
 use crate::tile::{GeoJsonFeature, TileData};
 use crate::tile_store::store::{StoreEvent, TileStore};
@@ -36,9 +36,9 @@ struct Scene {
 }
 
 impl Scene {
-    fn new(kind: SourceKind, options: SimpleTileOptions) -> Self {
+    fn new(kind: SourceKind, options: TileSourceOptions) -> Self {
         let mut builder = crate::tests::registry_builder();
-        let ty = SimpleTileSourceType::register(&mut builder, "custom", kind).unwrap();
+        let ty = TileSourceType::register(&mut builder, "custom", kind).unwrap();
         let registry = builder.build();
         let test = SourceTest::new();
         let mut map = Map::with_file_source(
@@ -51,8 +51,8 @@ impl Scene {
         map.set_style_json(r#"{"version":8,"sources":{},"layers":[]}"#).unwrap();
         let (send, requests) = channel();
         let attribution = options.attribution.clone();
-        let refresh =
-            map.add_simple_tile_source("source", ty, options, move |request| send.send(request).unwrap()).unwrap();
+        let (source, refresh) = ty.source("source", options, move |request| send.send(request).unwrap()).unwrap();
+        map.add_source(source).unwrap();
         let source = map.source("source").unwrap().clone();
         assert_eq!(registry.source_attribution(&source), attribution);
         let mut store = test.store();
@@ -114,10 +114,57 @@ fn point(n: u64) -> TileReply {
 }
 
 #[test]
+fn restyling_keeps_an_unchanged_sources_fetch_and_invalidation() {
+    let mut builder = crate::tests::registry_builder();
+    let (send, requests) = channel();
+    let send = Arc::new(send);
+    let weak = Arc::downgrade(&send);
+    TileSourceType::register_json(&mut builder, "custom", SourceKind::Raster, move |_, _| {
+        let send = weak.upgrade().unwrap();
+        Ok((TileSourceOptions::default(), move |request| send.send(request).unwrap()))
+    })
+    .unwrap();
+    let registry = builder.build();
+    let mut map = Map::with_file_source(
+        Arc::new(StubFileSource::new(ResponseType::Synchronous)),
+        MapOptions::default(),
+        Arc::clone(&registry),
+        &crate::tests::pool(),
+    )
+    .unwrap();
+    let style = r#"{"version":8,"sources":{"source":{"type":"custom"}},"layers":[]}"#;
+    map.set_style_json(style).unwrap();
+    let test = SourceTest::new();
+    let mut store = test.store();
+    let mut render = render_source::create(&registry, map.source("source").unwrap(), &mut store).unwrap();
+    let mut frame = |map: &Map| {
+        render.update(
+            &mut store,
+            map.source("source").unwrap().clone(),
+            &Tiled::Raster.layers(),
+            true,
+            false,
+            &test.parameters(MapMode::Static, None),
+        );
+        store.drive();
+    };
+    frame(&map);
+    let pending = requests.try_recv().unwrap();
+    map.set_style_json(style).unwrap();
+    frame(&map);
+    assert!(!pending.is_cancelled());
+    assert!(requests.try_recv().is_err());
+
+    map.set_style_json(style).unwrap();
+    map.invalidate_source_tiles("source", TileSelection::Tile(pending.id())).unwrap();
+    assert!(pending.is_cancelled());
+}
+
+#[test]
 fn invalidation_refreshes_the_features_a_still_image_waits_for() {
     let mut scene = Scene::new(
         SourceKind::Geometry,
-        SimpleTileOptions { attribution: Some("Local data".to_owned()), ..Default::default() },
+        TileSourceOptions { attribution: Some("Local data".to_owned()), ..Default::default() },
     );
     scene.test.look_at(LatLng::default(), 0.25);
     scene.frame(true);
@@ -145,7 +192,7 @@ fn invalidation_refreshes_the_features_a_still_image_waits_for() {
 #[case::filter_after_failure(false)]
 #[case::filter_during_refresh(true)]
 fn a_failed_refresh_keeps_geometry_available_for_a_new_filter(#[case] filter_during_refresh: bool) {
-    let mut scene = Scene::new(SourceKind::Geometry, SimpleTileOptions::default());
+    let mut scene = Scene::new(SourceKind::Geometry, TileSourceOptions::default());
     scene.test.look_at(LatLng::default(), 0.25);
     scene.frame(true);
     scene.request().respond(Ok(point(1)));
@@ -191,7 +238,7 @@ fn a_failed_refresh_keeps_geometry_available_for_a_new_filter(#[case] filter_dur
 fn one_tms_row_refreshes_without_disturbing_the_other_tiles() {
     let mut scene = Scene::new(
         SourceKind::Raster,
-        SimpleTileOptions { scheme: Scheme::Tms, zoom_range: Range::new(1, 1), tile_size: 256, ..Default::default() },
+        TileSourceOptions { scheme: Scheme::Tms, zoom_range: Range::new(1, 1), tile_size: 256, ..Default::default() },
     );
     scene.frame(true);
     let mut ids: Vec<_> = scene
@@ -206,7 +253,10 @@ fn one_tms_row_refreshes_without_disturbing_the_other_tiles() {
     ids.sort();
     assert_eq!(ids, CanonicalTileID::new(0, 0, 0).children());
     scene.settle();
-    scene.refresh.invalidate(ids[0]);
+    // The southwest tile has row 0 in TMS and row 1 in the renderer.
+    scene
+        .refresh
+        .invalidate_region(LatLngBounds::hull(LatLng::new(-40., -80.).unwrap(), LatLng::new(-10., -30.).unwrap()));
     scene.frame(true);
     let request = scene.request();
     assert_eq!(request.id(), ids[0]);
@@ -226,7 +276,7 @@ fn one_tms_row_refreshes_without_disturbing_the_other_tiles() {
 
 #[test]
 fn invalidating_a_cached_tile_wakes_the_renderer_and_defers_the_fetch_until_visible() {
-    let mut scene = Scene::new(SourceKind::Raster, SimpleTileOptions::default());
+    let mut scene = Scene::new(SourceKind::Raster, TileSourceOptions::default());
     scene.test.look_at(LatLng::default(), 0.25);
     scene.frame(true);
     let request = scene.request();
@@ -249,7 +299,7 @@ fn invalidating_a_cached_tile_wakes_the_renderer_and_defers_the_fetch_until_visi
 
 #[test]
 fn world_copies_share_one_fetch_until_the_last_copy_leaves() {
-    let mut scene = Scene::new(SourceKind::Raster, SimpleTileOptions::default());
+    let mut scene = Scene::new(SourceKind::Raster, TileSourceOptions::default());
     scene.test.transform.resize(Size::new(1280, 256)).unwrap();
     scene.frame(true);
     let pending = scene.request();
@@ -278,7 +328,7 @@ fn world_copies_share_one_fetch_until_the_last_copy_leaves() {
 
 #[test]
 fn invalidation_discards_pending_and_already_queued_answers() {
-    let mut scene = Scene::new(SourceKind::Raster, SimpleTileOptions::default());
+    let mut scene = Scene::new(SourceKind::Raster, TileSourceOptions::default());
     scene.frame(true);
     let pending = scene.request();
     scene.refresh.invalidate(pending.id());
@@ -305,7 +355,7 @@ fn replies_settle_the_tile(
     #[case] renderable: bool,
     #[case] failed: bool,
 ) {
-    let mut scene = Scene::new(SourceKind::Raster, SimpleTileOptions::default());
+    let mut scene = Scene::new(SourceKind::Raster, TileSourceOptions::default());
     scene.test.look_at(LatLng::default(), 0.25);
     scene.frame(true);
     let request = scene.request();
@@ -323,11 +373,11 @@ fn replies_settle_the_tile(
 #[test]
 fn an_inline_reply_decodes_a_dem_tile_without_cancelling_the_fetch() {
     let mut builder = crate::tests::registry_builder();
-    let ty = SimpleTileSourceType::register(&mut builder, "heights", SourceKind::RasterDem).unwrap();
+    let ty = TileSourceType::register(&mut builder, "heights", SourceKind::RasterDem).unwrap();
     let registry = builder.build();
     let (send, cancelled) = channel();
     let (source, _) = ty
-        .source("source", SimpleTileOptions::default(), move |request: TileRequest| {
+        .source("source", TileSourceOptions::default(), move |request: TileRequest| {
             let send = send.clone();
             request.on_cancel(move || send.send(()).unwrap());
             request.respond(Ok(TileReply::Dem(crate::tests::dem_png(1))));
@@ -354,11 +404,71 @@ fn an_inline_reply_decodes_a_dem_tile_without_cancelling_the_fetch() {
 #[test]
 fn invalid_types_and_grids_are_rejected_before_fetching() {
     let mut builder = crate::tests::registry_builder();
-    assert!(SimpleTileSourceType::register(&mut builder, "custom", SourceKind::Any).is_err());
-    let ty = SimpleTileSourceType::register(&mut builder, "custom", SourceKind::Geometry).unwrap();
-    assert!(SimpleTileSourceType::register(&mut builder, "custom", SourceKind::Raster).is_err());
-    let bad_size = SimpleTileOptions { tile_size: 0, ..Default::default() };
-    let bad_range = SimpleTileOptions { zoom_range: Range::new(2, 1), ..Default::default() };
+    assert!(TileSourceType::register(&mut builder, "custom", SourceKind::Any).is_err());
+    let ty = TileSourceType::register(&mut builder, "custom", SourceKind::Geometry).unwrap();
+    assert!(TileSourceType::register(&mut builder, "custom", SourceKind::Raster).is_err());
+    let bad_size = TileSourceOptions { tile_size: 0, ..Default::default() };
+    let bad_range = TileSourceOptions { zoom_range: Range::new(2, 1), ..Default::default() };
     assert!(ty.source("source", bad_size, drop).is_err());
     assert!(ty.source("source", bad_range, drop).is_err());
+}
+
+#[test]
+fn a_retry_reopens_the_failed_tile_immediately_and_shares_it_across_copies() {
+    let mut scene = Scene::new(SourceKind::Raster, TileSourceOptions::default());
+    scene.test.transform.resize(Size::new(1280, 256)).unwrap();
+    scene.frame(true);
+    scene.request().fail_retrying(Error::failed("offline"));
+    scene.settle();
+    scene.store.retry_failed();
+    assert!(!scene.render.is_loaded(&scene.store));
+    let retry = scene.request();
+    assert!(scene.requests.try_recv().is_err());
+    retry.respond(Ok(TileReply::Empty));
+    scene.settle();
+    assert!(
+        scene
+            .store
+            .source(scene.render.tiles().unwrap())
+            .unwrap()
+            .cover()
+            .all(crate::tile_store::tile::Tile::is_renderable)
+    );
+    scene.store.retry_failed();
+    assert!(scene.requests.try_recv().is_err());
+}
+
+#[rstest]
+#[case::required_only(false)]
+#[case::fallback(true)]
+fn optional_tiles_are_only_requested_when_enabled(#[case] fetches_optional: bool) {
+    use crate::source::TileNecessity;
+    let mut scene = Scene::new(SourceKind::Raster, TileSourceOptions { fetches_optional, ..Default::default() });
+    // Zooming in keeps the parent as an optional fallback while its children load.
+    scene.frame(true);
+    let parent = scene.request();
+    let id = parent.id();
+    parent.respond(Ok(TileReply::Empty));
+    scene.settle();
+    scene.test.look_at(LatLng::default(), 1.);
+    scene.refresh.invalidate(id);
+    scene.frame(true);
+    let requests: Vec<_> = scene.requests.try_iter().collect();
+    assert!(requests.iter().any(|req| req.necessity() == TileNecessity::Required));
+    assert_eq!(requests.iter().any(|req| req.necessity() == TileNecessity::Optional), fetches_optional);
+}
+
+#[test]
+fn clearing_a_source_discards_the_previous_data_even_if_the_new_request_fails() {
+    let mut scene = Scene::new(SourceKind::Geometry, TileSourceOptions::default());
+    scene.test.look_at(LatLng::default(), 0.25);
+    scene.frame(true);
+    scene.request().respond(Ok(point(1)));
+    scene.settle();
+    assert_eq!(scene.ids(), [Identifier::Uint(1)]);
+    scene.refresh.clear();
+    scene.frame(true);
+    scene.request().respond(Err(Error::failed("offline")));
+    scene.settle();
+    assert_eq!(scene.ids(), []);
 }

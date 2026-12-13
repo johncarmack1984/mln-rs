@@ -378,13 +378,13 @@ fn flush_map(core: &mut RuntimeCore, id: MapId, created: Option<Resolver<Applied
     // Each change to the state grows the generation, so a snapshot of the
     // same generation shows the state as it is.
     let mut published = entry.published.state.lock();
-    let snapshot = match &*published {
-        Some(state) if state.snapshot.generation == generation => state.snapshot.clone(),
-        _ => entry.map.snapshot(),
+    let (snapshot, zoom_range) = match &*published {
+        Some(state) if state.snapshot.generation == generation => (state.snapshot.clone(), state.zoom_range),
+        _ => (entry.map.snapshot(), mln_engine::gestures::GestureCamera::zoom_range(&entry.map)),
     };
     // The renderer's ground changes the map's conversions, though not
     // always its state.
-    *published = Some(PublishedState { snapshot, event_mask: entry.mask, ground: entry.map.ground() });
+    *published = Some(PublishedState { snapshot, zoom_range, event_mask: entry.mask, ground: entry.map.ground() });
     drop(published);
 
     let mut style_outcome = None;

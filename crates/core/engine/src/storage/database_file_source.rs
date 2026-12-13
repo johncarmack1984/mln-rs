@@ -15,6 +15,7 @@ use parking_lot::Mutex;
 
 use crate::exec::queue::Queue;
 use crate::log_target;
+use crate::resources::CacheDatabaseOperation;
 use crate::storage::constants::{ASSET_PROTOCOL, FILE_PROTOCOL};
 use crate::storage::file_source::{Cache, FileSource};
 use crate::storage::offline_database::{DatabaseError, OfflineDatabase};
@@ -89,14 +90,6 @@ impl<E: 'static> DatabaseWorker<E> {
         });
         responder.send(response);
     }
-
-    fn maintain(
-        &mut self,
-        operation: impl FnOnce(&mut OfflineDatabase) -> Result<(), DatabaseError>,
-        callback: impl FnOnce(Result<(), DatabaseError>),
-    ) {
-        callback(operation(&mut self.db));
-    }
 }
 
 /// The `Database` file source: the ambient cache and the offline regions,
@@ -169,29 +162,19 @@ impl<E: 'static> DatabaseFileSource<E> {
         self.queue.next_deadline().is_some()
     }
 
-    /// Deletes the database file and starts an empty one. The callback runs
-    /// on the database thread.
-    pub fn reset_database(&self, callback: impl FnOnce(Result<(), DatabaseError>) + Send + 'static) {
-        self.invoke(move |t| t.maintain(OfflineDatabase::reset_database, callback));
-    }
-
-    /// Vacuums the database file to the space its data needs. The callback
-    /// runs on the database thread.
-    pub fn pack_database(&self, callback: impl FnOnce(Result<(), DatabaseError>) + Send + 'static) {
-        self.invoke(move |t| t.maintain(OfflineDatabase::pack, callback));
-    }
-
-    /// Makes the ambient cache's resources revalidate with their server
-    /// before use. Offline regions' resources are unaffected. The callback
-    /// runs on the database thread.
-    pub fn invalidate_ambient_cache(&self, callback: impl FnOnce(Result<(), DatabaseError>) + Send + 'static) {
-        self.invoke(move |t| t.maintain(OfflineDatabase::invalidate_ambient_cache, callback));
-    }
-
-    /// Erases the ambient cache's resources. Offline regions' resources are
-    /// unaffected. The callback runs on the database thread.
-    pub fn clear_ambient_cache(&self, callback: impl FnOnce(Result<(), DatabaseError>) + Send + 'static) {
-        self.invoke(move |t| t.maintain(OfflineDatabase::clear_ambient_cache, callback));
+    /// Runs cache maintenance on the database thread and reports its result there.
+    pub fn maintain(
+        &self,
+        operation: CacheDatabaseOperation,
+        callback: impl FnOnce(Result<(), DatabaseError>) + Send + 'static,
+    ) {
+        let run = match operation {
+            CacheDatabaseOperation::Clear => OfflineDatabase::clear_ambient_cache,
+            CacheDatabaseOperation::Invalidate => OfflineDatabase::invalidate_ambient_cache,
+            CacheDatabaseOperation::Pack => OfflineDatabase::pack,
+            CacheDatabaseOperation::Reset => OfflineDatabase::reset_database,
+        };
+        self.invoke(move |worker| callback(run(&mut worker.db)));
     }
 
     /// Limits the database to `size` bytes, evicting ambient resources to
@@ -202,7 +185,7 @@ impl<E: 'static> DatabaseFileSource<E> {
         size: u64,
         callback: impl FnOnce(Result<(), DatabaseError>) + Send + 'static,
     ) {
-        self.invoke(move |t| t.maintain(|db| db.set_maximum_ambient_cache_size(size), callback));
+        self.invoke(move |worker| callback(worker.db.set_maximum_ambient_cache_size(size)));
     }
 
     /// Whether the current thread is this database's worker thread.

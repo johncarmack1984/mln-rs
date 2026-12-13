@@ -8,8 +8,8 @@ use crate::expression::Functions;
 use crate::feature::{Value, ValueObject};
 use crate::source::{ErasedDescription, ErasedSource, ErasedStyleSourceType, JsonObject, Source, SourceTypeInfo};
 
-/// Validates a dynamic source's style JSON object.
-pub type DynamicSourceParser = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+/// Parses a source's ID and JSON into the description shared by its renderers.
+pub type DynamicSourceParser = Arc<dyn Fn(&str, &str) -> Result<ErasedDescription, String> + Send + Sync>;
 
 /// Why a dynamic source type description failed validation.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -213,13 +213,17 @@ impl ErasedStyleSourceType for DynamicStyleSourceType {
                 return None;
             }
         };
-        if let Some(parser) = &self.parser
-            && let Err(msg) = parser(&json)
-        {
-            error.message = msg;
-            return None;
+        let mut data = DynamicSourceData::new(self.static_ref(), json);
+        if let Some(parser) = &self.parser {
+            match parser(id, data.options_json()) {
+                Ok(description) => data.description = Some(description),
+                Err(message) => {
+                    error.message = message;
+                    return None;
+                }
+            }
         }
-        Some(self.create_source(id, json))
+        Some(Source::from_erased(id, Arc::new(data)))
     }
 }
 
@@ -242,10 +246,10 @@ mod tests {
 
     #[test]
     fn dynamic_source_parses_json_runs_validator_and_carries_description() {
-        let parser: DynamicSourceParser = Arc::new(|json| {
+        let parser: DynamicSourceParser = Arc::new(|id, json| {
             let v: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
             if v.get("url").and_then(serde_json::Value::as_str).is_some() {
-                Ok(())
+                Ok(Arc::new(id.to_owned()))
             } else {
                 Err("missing required 'url' string".to_owned())
             }
@@ -268,7 +272,7 @@ mod tests {
         let data = DynamicSourceData::recover(src).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(data.options_json()).unwrap();
         assert_eq!(parsed["url"], "https://example.test/{z}/{x}/{y}");
-        assert!(data.description_as::<u32>().is_none());
+        assert_eq!(data.description_as::<String>().map(String::as_str), Some("s"));
 
         let with_desc = data.with_description(Some(Arc::new(42u32)));
         let src_with_desc = Source::from_erased("s", with_desc);

@@ -19,8 +19,8 @@
 //!   description, what a source reports about itself and offline downloads
 //!   fetch, and what it supplies the renderer.
 //!
-//! To supply custom tiles directly, register a [`SimpleTileSourceType`] and
-//! pass a [`SimpleTileSource`] to [`Map::add_simple_tile_source`](crate::Map::add_simple_tile_source).
+//! To supply custom tiles directly, register a [`TileSourceType`] and
+//! add its [`source`](TileSourceType::source) with [`Map::add_source`](crate::Map::add_source).
 //!
 //! # What a source type writes
 //!
@@ -145,19 +145,19 @@ pub use crate::tile_store::tile::{TileNecessity, TileOperation};
 use crate::tile_store::tile_mut::{CopyAnswer, TileMut};
 use crate::worker::job::TileKey;
 
+mod custom;
 pub mod dynamic;
 pub(crate) mod erased;
 mod loading;
 pub(crate) mod render_image_source;
 pub(crate) mod render_source;
 pub(crate) mod render_tile_source;
-mod simple;
 pub(crate) mod source_state;
 #[cfg(test)]
 mod tests;
 
+pub use custom::{TileInvalidator, TileReply, TileRequest, TileSelection, TileSourceOptions, TileSourceType};
 pub use loading::{Described, Fetch, Load, OfflineResources, Respond};
-pub use simple::{SimpleTileOptions, SimpleTileSource, SimpleTileSourceType, TileInvalidator, TileReply, TileRequest};
 
 /// The options of a source of the type `T`.
 pub type OptionsOf<T> = <<T as SourceType>::Style as StyleSourceType>::Options;
