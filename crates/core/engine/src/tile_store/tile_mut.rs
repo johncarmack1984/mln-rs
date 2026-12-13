@@ -179,6 +179,7 @@ impl<'a> TileMut<'a> {
     /// Takes in a geometry tile's `data`, which a load delivered: `None` for
     /// an empty tile, or, if `missing`, for one the source doesn't have.
     pub(crate) fn take_data(&mut self, data: Option<TileData>, missing: bool) {
+        self.tile.load.refreshing = false;
         let key = DataKey { source: self.source.key, tile: self.tile.id.canonical, load: self.source.next() };
         self.change_layout(|layout| layout.data = Some(LayoutData { key, data, missing }));
         // A request that follows, such as for the network after the cache's
@@ -202,6 +203,7 @@ impl<'a> TileMut<'a> {
         let Pipeline::Decode(decode) = &mut self.tile.pipeline else {
             return;
         };
+        self.tile.load.refreshing = false;
         let has_image = data.is_some();
         decode.generation = self.source.next();
         decode.work = match std::mem::replace(&mut decode.work, DecodeWork::Current) {
@@ -218,10 +220,17 @@ impl<'a> TileMut<'a> {
         self.report();
     }
 
+    /// Waits for a new answer while the previous data remains available for layout.
+    pub(crate) fn reload(&mut self) {
+        self.tile.settled = false;
+        self.tile.load.refreshing = true;
+    }
+
     /// A load found the tile's data unchanged: the tile has done what it
     /// can, unless work on that data is under way, which settles it as it
     /// ends.
     pub(crate) fn keep_data(&mut self) {
+        self.tile.load.refreshing = false;
         if !self.tile.pipeline.is_pending(true) {
             self.tile.settled = true;
         }
@@ -229,7 +238,12 @@ impl<'a> TileMut<'a> {
 
     /// The tile couldn't load: it keeps what it shows.
     pub(crate) fn fail(&mut self, error: Error) {
-        self.tile.settled = true;
+        self.tile.load.refreshing = false;
+        self.report_failure(error);
+    }
+
+    fn report_failure(&mut self, error: Error) {
+        self.tile.settled = !self.tile.load.refreshing;
         self.action(TileOperation::Error);
         self.store.error(&self.source.id, self.tile.id, error);
     }
@@ -237,7 +251,7 @@ impl<'a> TileMut<'a> {
     /// The tile couldn't lay out or decode what its origin delivered: it
     /// keeps what it shows, and the origin hears of it.
     fn fail_work(&mut self, error: Error) {
-        self.fail(error);
+        self.report_failure(error);
         self.with_origin(|origin, state, tile| origin.failed(state, tile));
     }
 
@@ -442,7 +456,7 @@ impl<'a> TileMut<'a> {
         if let Some(old) = std::mem::replace(&mut self.tile.shown, shown) {
             release(old.contents, &self.store.pool);
         }
-        self.tile.settled = true;
+        self.tile.settled = !self.tile.load.refreshing;
         // A parse nothing reported, such as of a raster tile without an
         // image, starts and ends at once.
         if !self.reported {

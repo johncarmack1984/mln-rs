@@ -9,6 +9,7 @@ mod image;
 mod requests;
 mod responses;
 mod retention;
+mod simple;
 mod tile_options;
 
 use std::sync::Arc;

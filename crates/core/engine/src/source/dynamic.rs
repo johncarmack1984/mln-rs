@@ -144,6 +144,12 @@ impl<'a, 't> DynamicLoadContext<'a, 't> {
         Replier { inbox: self.tile.store().inbox.clone(), tile, load, reply: PhantomData }
     }
 
+    pub(super) fn reload(&mut self) {
+        if self.tile.tile().load.current.is_some() {
+            self.tile.reload();
+        }
+    }
+
     /// Delivers a tile payload matching the origin's [`SourceKind`], or `None`
     /// for an empty tile. A kind mismatch fails the tile cleanly.
     pub fn deliver(&mut self, item: Option<DynamicTileItem>) {

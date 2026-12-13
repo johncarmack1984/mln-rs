@@ -19,6 +19,9 @@
 //!   description, what a source reports about itself and offline downloads
 //!   fetch, and what it supplies the renderer.
 //!
+//! To supply custom tiles directly, register a [`SimpleTileSourceType`] and
+//! pass a [`SimpleTileSource`] to [`Map::add_simple_tile_source`](crate::Map::add_simple_tile_source).
+//!
 //! # What a source type writes
 //!
 //! 1. How its description loads, if it has one: [`SourceType::load`] says
@@ -148,11 +151,13 @@ mod loading;
 pub(crate) mod render_image_source;
 pub(crate) mod render_source;
 pub(crate) mod render_tile_source;
+mod simple;
 pub(crate) mod source_state;
 #[cfg(test)]
 mod tests;
 
 pub use loading::{Described, Fetch, Load, OfflineResources, Respond};
+pub use simple::{SimpleTileOptions, SimpleTileSource, SimpleTileSourceType, TileInvalidator, TileReply, TileRequest};
 
 /// The options of a source of the type `T`.
 pub type OptionsOf<T> = <<T as SourceType>::Style as StyleSourceType>::Options;

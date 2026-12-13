@@ -43,6 +43,8 @@ pub(crate) struct Load {
     pub(crate) order: RequestOrder,
     /// The load whose replies apply.
     pub(crate) current: Option<u64>,
+    /// A new answer is due even if work on the previous data finishes.
+    pub(crate) refreshing: bool,
     /// The tile has done what it can while optional.
     pub(crate) tried_optional: bool,
     /// The origin's last word on the tile was that its load failed and
@@ -72,6 +74,7 @@ impl Load {
             necessity: TileNecessity::Optional,
             order,
             current: None,
+            refreshing: false,
             tried_optional: false,
             failed: false,
             lowest_stand_in: None,
