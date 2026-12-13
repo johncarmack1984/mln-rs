@@ -670,6 +670,15 @@ jobs:
           name: web-dist
           path: dist
 
+      # Vite names every file under assets/ by its content, so a browser may
+      # keep them for good. Cloudflare Pages otherwise has it revalidate each
+      # one on every load, which holds up the map's wasm and tile workers.
+      - name: Let browsers cache the hashed assets
+        run: |
+          printf '%s\n' '/assets/*' \
+            '  Cache-Control: public, max-age=31536000, immutable' \
+            > dist/_headers
+
       - name: Deploy to Cloudflare Pages
         id: deploy
         uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
