@@ -374,3 +374,13 @@ fn builtin_pitch_and_bearing_read_camera_context_and_respect_camera_placement() 
     let filter_bearing = serde_json::json!(["<", ["abs", ["bearing"]], 90]);
     assert!(convert_filter(&Convertible::from(&filter_bearing), &functions, &mut err).is_none());
 }
+
+/// A property has no symbol to measure `distance-from-camera` to, so only a
+/// symbol layer's filter may read it.
+#[test]
+fn distance_from_camera_is_refused_outside_symbol_filters() {
+    let functions = Functions::with_builtins();
+    let interp = serde_json::json!(["interpolate", ["linear"], ["distance-from-camera"], 1, 1, 4, 0]);
+    let paint = PropertyInfo::paint("fill-opacity");
+    assert!(PropertyValue::<f32>::convert(&Convertible::from(&interp), &paint, &functions).is_err());
+}

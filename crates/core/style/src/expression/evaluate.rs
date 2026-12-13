@@ -131,6 +131,10 @@ pub struct EvaluationContext<'a> {
     pub font_faces: Option<&'a dyn FontCoverage>,
     /// Camera and viewport state, for expressions with `Dependency::CAMERA`.
     pub camera: Option<CameraContext>,
+    /// How far the symbol whose placement a symbol layer's filter decides
+    /// is from the camera, along the view, over the map center's distance
+    /// ("distance-from-camera"). `1` where `None`, as on a map without pitch.
+    pub distance_from_camera: Option<f64>,
 }
 
 impl<'a> EvaluationContext<'a> {
@@ -239,6 +243,12 @@ impl<'a> EvaluationContext<'a> {
     #[must_use]
     pub fn with_camera(mut self, camera: Option<CameraContext>) -> Self {
         self.camera = camera;
+        self
+    }
+
+    #[must_use]
+    pub fn with_distance_from_camera(mut self, distance_from_camera: Option<f64>) -> Self {
+        self.distance_from_camera = distance_from_camera;
         self
     }
 }

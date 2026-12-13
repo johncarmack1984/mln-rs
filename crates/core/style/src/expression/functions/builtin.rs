@@ -51,6 +51,10 @@ pub fn register_builtin_functions(functions: &mut Functions) -> Result<(), Regis
     add("zoom", vec![with_role(Role::Zoom, spec(T::Number, none(), D::ZOOM, Eval::Number(zoom)))])?;
     add("pitch", vec![spec(T::Number, none(), D::CAMERA, Eval::Number(pitch))])?;
     add("bearing", vec![spec(T::Number, none(), D::CAMERA, Eval::Number(bearing))])?;
+    add(
+        "distance-from-camera",
+        vec![spec(T::Number, none(), D::CAMERA | D::SYMBOL, Eval::Number(distance_from_camera))],
+    )?;
     add("heatmap-density", vec![spec(T::Number, none(), D::PROPERTY_INPUT, Eval::Number(heatmap_density))])?;
     add("elevation", vec![spec(T::Number, none(), D::ELEVATION, Eval::Number(elevation))])?;
     add("line-progress", vec![spec(T::Number, none(), D::PROPERTY_INPUT, Eval::Number(line_progress))])?;
@@ -283,6 +287,11 @@ fn pitch(_: &[Expr], cx: &EvaluationContext<'_>) -> EvalResult<f64> {
 #[expect(clippy::unnecessary_wraps, reason = "every number evaluator has this signature")]
 fn bearing(_: &[Expr], cx: &EvaluationContext<'_>) -> EvalResult<f64> {
     Ok(cx.camera.map_or(0.0, |camera| camera.bearing))
+}
+
+#[expect(clippy::unnecessary_wraps, reason = "every number evaluator has this signature")]
+fn distance_from_camera(_: &[Expr], cx: &EvaluationContext<'_>) -> EvalResult<f64> {
+    Ok(cx.distance_from_camera.unwrap_or(1.0))
 }
 
 fn heatmap_density(_: &[Expr], cx: &EvaluationContext<'_>) -> EvalResult<f64> {

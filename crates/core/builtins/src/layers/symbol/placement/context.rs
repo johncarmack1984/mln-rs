@@ -8,6 +8,7 @@ use mln_engine::draw::ground::TerrainElevation;
 use mln_engine::placement::{CollisionGroup, Overlap};
 use mln_engine::tile::UnwrappedTileID;
 use mln_style::constants::{EXTENT, TILE_SIZE_D};
+use mln_style::geometry::Point;
 use mln_style::layers::symbol_layer_properties::SymbolLayoutProperties;
 use mln_style::property::stage::PossiblyEvaluated;
 use mln_style::types::{IconTextFitType, SymbolPlacementType, SymbolZOrderType};
@@ -17,7 +18,7 @@ use super::collision::{CollisionBoundaries, PartCollision, icon_overlap, text_ov
 use super::{BucketPlacementData, PlacedTile, SymbolTranslate};
 use crate::layers::symbol::alignment::LabelAlignment;
 use crate::layers::symbol::bucket::{SymbolBucket, ZoomEvaluatedSize, symbols_by_viewport_y_into};
-use crate::layers::symbol::instance::IconPart;
+use crate::layers::symbol::instance::{IconPart, SymbolInstance};
 use crate::layers::symbol::projection::{LabelPlaneProjector, SymbolHeights};
 
 /// A symbol layer's `*-translate` in the tile's units.
@@ -244,6 +245,19 @@ impl<'a> PlacementContext<'a> {
         }
         order.clear();
         order.extend(self.bucket.symbols_in(self.data.sort_key_range.as_ref(), symbols.len()));
+    }
+
+    /// How far `symbol` is from the camera, along the view, over the map
+    /// center's distance ([`EvaluationContext::distance_from_camera`]): its
+    /// anchor, where it stands, before `*-translate`.
+    ///
+    /// [`EvaluationContext::distance_from_camera`]: mln_style::expression::EvaluationContext::distance_from_camera
+    pub(crate) fn distance_from_camera(&self, symbol: &SymbolInstance) -> f64 {
+        let anchor = symbol.anchor.point;
+        let elevation = self.heights.at(anchor, symbol.height_offset);
+        let point = Point::new(f64::from(anchor.x), f64::from(anchor.y));
+        self.tile_projector.project(&point, f64::from(elevation)).signed_distance_from_camera
+            / self.view.camera_to_center_distance()
     }
 
     /// Whether the bucket places its text along lines.

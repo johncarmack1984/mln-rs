@@ -42,6 +42,10 @@ impl Dependency {
     pub const HOST: Dependency = Dependency(1 << 12);
     /// Tile context (canonical tile ID).
     pub const TILE: Dependency = Dependency(1 << 13);
+    /// The symbol whose placement a symbol layer's filter decides
+    /// ("distance-from-camera"), which no other expression has. Always set
+    /// along with `CAMERA`.
+    pub const SYMBOL: Dependency = Dependency(1 << 14);
 
     /// Dependencies an external dynamic expression function is allowed to
     /// declare.
@@ -94,6 +98,7 @@ impl fmt::Display for Dependency {
             (Dependency::CAMERA, "Camera"),
             (Dependency::HOST, "Host"),
             (Dependency::TILE, "Tile"),
+            (Dependency::SYMBOL, "Symbol"),
         ] {
             if self.intersects(dep) {
                 if any {

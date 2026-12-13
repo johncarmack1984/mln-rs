@@ -165,6 +165,7 @@ fn invalid_filters_fail_with_a_message() {
     for (json, message) in [
         (r#""string""#, "filter value must be a non empty array"),
         (r#"[">", ["pitch"], 30]"#, "camera expressions are only supported in symbol layer filters"),
+        (r#"["<", ["distance-from-camera"], 2]"#, "camera expressions are only supported in symbol layer filters"),
         (r#"["none", [1]]"#, "filter operator must be a string"),
         (r#"["!has", 1]"#, "filter property must be a string"),
         (r#"["==", 1, 2]"#, "filter property must be a string"),
@@ -223,6 +224,11 @@ fn a_filter_that_reads_the_camera_leaves_tiles_what_doesnt() {
             r#"["all",["has","a"],[">",["pitch"],["get","p"]]]"#,
             r#"["has","a"]"#,
             Some(r#"[">",["pitch"],["number",["get","p"]]]"#),
+        ),
+        (
+            r#"["all",["has","a"],["<",["distance-from-camera"],2]]"#,
+            r#"["has","a"]"#,
+            Some(r#"["<",["distance-from-camera"],2]"#),
         ),
     ] {
         let value: serde_json::Value = serde_json::from_str(json).unwrap();

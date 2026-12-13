@@ -132,7 +132,8 @@ fn evaluate_expression(
             .with_canonical_tile_id(input.canonical.as_ref())
             .with_feature_state(input.feature_state.as_ref())
             .with_global_state(Some(global_state))
-            .with_camera(camera);
+            .with_camera(camera)
+            .with_distance_from_camera(input.distance_from_camera);
         context.elevation = input.elevation;
         let (evaluation_result, typed) = with_geojson_feature(&input.feature, context, |cx| {
             (expression.evaluate(cx), expression.evaluate_typed(cx))

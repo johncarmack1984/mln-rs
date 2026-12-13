@@ -1,0 +1,61 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 128,
+      "height": 128,
+      "description": "A symbol filter that reads both distance-from-camera and the feature selects each symbol of a feature on its own: of the stars along one line through the center, which shows nearer than its max-distance of 1, those south of the center, nearer the camera, show, and those north of it don't."
+    }
+  },
+  "zoom": 2,
+  "pitch": 60,
+  "sprite": "local://sprites/sprite",
+  "sources": {
+    "line": {
+      "type": "geojson",
+      "data": {
+        "type": "Feature",
+        "properties": {
+          "max-distance": 1
+        },
+        "geometry": {
+          "type": "LineString",
+          "coordinates": [
+            [
+              0,
+              -14
+            ],
+            [
+              0,
+              14
+            ]
+          ]
+        }
+      }
+    }
+  },
+  "layers": [
+    {
+      "id": "symbols",
+      "type": "symbol",
+      "source": "line",
+      "filter": [
+        "<",
+        [
+          "distance-from-camera"
+        ],
+        [
+          "get",
+          "max-distance"
+        ]
+      ],
+      "layout": {
+        "symbol-placement": "line",
+        "symbol-spacing": 20,
+        "icon-image": "fav-star-18",
+        "icon-allow-overlap": true,
+        "icon-ignore-placement": true
+      }
+    }
+  ]
+}

@@ -1,7 +1,8 @@
 //! The part of a symbol layer's filter that reads the camera
 //! ([`Filter::camera_expression`]), which placement evaluates on the
-//! features of a bucket's symbols in the view it places in. Layout evaluated
-//! the rest when it built the bucket.
+//! features of a bucket's symbols, and on the symbols themselves where it
+//! reads how far they are from the camera, in the view it places in. Layout
+//! evaluated the rest when it built the bucket.
 //!
 //! [`Filter::camera_expression`]: mln_style::filter::Filter::camera_expression
 
@@ -18,21 +19,28 @@ use crate::layers::symbol::bucket::SymbolBucket;
 /// reads the camera.
 pub(crate) enum CameraFilterPass<'a> {
     /// Every symbol passes, or none does: the filter doesn't read the
-    /// camera, or doesn't read the feature where it does.
+    /// camera, or reads neither the feature nor the symbol where it does.
     All(bool),
-    /// Each symbol passes where its feature does.
-    Features(Box<FeatureFilter<'a>>),
+    /// Each symbol passes where its feature, or the symbol itself, does.
+    Symbols(Box<SymbolFilter<'a>>),
 }
 
-/// The part of a filter that reads both the camera and the feature.
-pub(crate) struct FeatureFilter<'a> {
+/// The part of a filter that reads the camera and the feature or the
+/// symbol.
+pub(crate) struct SymbolFilter<'a> {
     expression: &'a Expr,
-    /// The source layer the symbols' features are in.
-    layer: TileLayer<'a>,
-    /// What the expression evaluates with apart from the feature.
+    /// The source layer the symbols' features are in, where the filter
+    /// reads them.
+    layer: Option<TileLayer<'a>>,
+    /// Whether the filter reads the symbol ([`Dependency::SYMBOL`]), so
+    /// that the symbols of one feature may differ.
+    reads_symbol: bool,
+    /// What the expression evaluates with apart from the feature and the
+    /// symbol.
     context: EvaluationContext<'a>,
-    /// The feature last evaluated and whether it passed: the symbols of a
-    /// feature, such as along a line, come one after another.
+    /// The feature last evaluated and whether it passed, where the filter
+    /// doesn't read the symbol: the symbols of a feature, such as along a
+    /// line, come one after another.
     last: Cell<Option<(usize, bool)>>,
 }
 
@@ -52,41 +60,59 @@ impl<'a> CameraFilterPass<'a> {
             .with_world(Some(view.world()))
             .with_global_state(filter.global_state.as_deref())
             .with_camera(Some(view.camera_context()));
-        if !expression.has(Dependency::FEATURE) {
+        let reads_symbol = expression.has(Dependency::SYMBOL);
+        let layer = if expression.has(Dependency::FEATURE) {
+            // The layout that built the bucket read the layer from this data.
+            let layer =
+                data.feature_index.as_ref().and_then(|index| index.data()).map(|data| data.layer(&filter.source_layer));
+            match layer {
+                Some(Ok(Some(layer))) => Some(layer),
+                _ => return CameraFilterPass::All(false),
+            }
+        } else if reads_symbol {
+            None
+        } else {
             return CameraFilterPass::All(expression.eval_bool(&context).unwrap_or(false));
-        }
-        // The layout that built the bucket read the layer from this data.
-        let layer =
-            data.feature_index.as_ref().and_then(|index| index.data()).map(|data| data.layer(&filter.source_layer));
-        match layer {
-            Some(Ok(Some(layer))) => CameraFilterPass::Features(Box::new(FeatureFilter {
-                expression,
-                layer,
-                context,
-                last: Cell::new(None),
-            })),
-            _ => CameraFilterPass::All(false),
-        }
+        };
+        CameraFilterPass::Symbols(Box::new(SymbolFilter {
+            expression,
+            layer,
+            reads_symbol,
+            context,
+            last: Cell::new(None),
+        }))
     }
 
-    /// Whether the symbols of the feature at `index` of the source layer
-    /// pass. A feature that can't be read doesn't.
+    /// Whether a symbol of the feature at `index` of the source layer
+    /// passes, `distance_from_camera` away from the camera
+    /// ([`EvaluationContext::distance_from_camera`]). A feature that can't be
+    /// read doesn't.
     #[inline]
-    pub(crate) fn passes(&self, index: usize) -> bool {
+    pub(crate) fn passes(&self, index: usize, distance_from_camera: impl FnOnce() -> f64) -> bool {
         let filter = match self {
             CameraFilterPass::All(passes) => return *passes,
-            CameraFilterPass::Features(filter) => filter,
+            CameraFilterPass::Symbols(filter) => filter,
         };
-        if let Some((last, passes)) = filter.last.get()
+        if !filter.reads_symbol
+            && let Some((last, passes)) = filter.last.get()
             && last == index
         {
             return passes;
         }
-        let passes = filter.layer.feature(index).is_ok_and(|feature| {
-            let context = EvaluationContext { feature: Some(&feature), ..filter.context };
-            filter.expression.eval_bool(&context).unwrap_or(false)
-        });
-        filter.last.set(Some((index, passes)));
+        let context = EvaluationContext {
+            distance_from_camera: filter.reads_symbol.then(distance_from_camera),
+            ..filter.context
+        };
+        let passes = match &filter.layer {
+            Some(layer) => layer.feature(index).is_ok_and(|feature| {
+                let context = EvaluationContext { feature: Some(&feature), ..context };
+                filter.expression.eval_bool(&context).unwrap_or(false)
+            }),
+            None => filter.expression.eval_bool(&context).unwrap_or(false),
+        };
+        if !filter.reads_symbol {
+            filter.last.set(Some((index, passes)));
+        }
         passes
     }
 }

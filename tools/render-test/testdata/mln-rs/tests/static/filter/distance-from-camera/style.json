@@ -1,0 +1,107 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 128,
+      "height": 128,
+      "description": "A symbol filter that reads distance-from-camera shows each symbol by how far it is from the camera over the map center: at 60 degrees of pitch, of the stars 12 and 6 degrees south of the center, at it, and 6 and 12 degrees north, the three between 0.75 and 1.25 show, and the nearest and farthest don't."
+    }
+  },
+  "zoom": 2,
+  "pitch": 60,
+  "sprite": "local://sprites/sprite",
+  "sources": {
+    "points": {
+      "type": "geojson",
+      "data": {
+        "type": "FeatureCollection",
+        "features": [
+          {
+            "type": "Feature",
+            "properties": {},
+            "geometry": {
+              "type": "Point",
+              "coordinates": [
+                0,
+                -12
+              ]
+            }
+          },
+          {
+            "type": "Feature",
+            "properties": {},
+            "geometry": {
+              "type": "Point",
+              "coordinates": [
+                0,
+                -6
+              ]
+            }
+          },
+          {
+            "type": "Feature",
+            "properties": {},
+            "geometry": {
+              "type": "Point",
+              "coordinates": [
+                0,
+                0
+              ]
+            }
+          },
+          {
+            "type": "Feature",
+            "properties": {},
+            "geometry": {
+              "type": "Point",
+              "coordinates": [
+                0,
+                6
+              ]
+            }
+          },
+          {
+            "type": "Feature",
+            "properties": {},
+            "geometry": {
+              "type": "Point",
+              "coordinates": [
+                0,
+                12
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "layers": [
+    {
+      "id": "symbols",
+      "type": "symbol",
+      "source": "points",
+      "filter": [
+        "all",
+        [
+          ">",
+          [
+            "distance-from-camera"
+          ],
+          0.75
+        ],
+        [
+          "<",
+          [
+            "distance-from-camera"
+          ],
+          1.25
+        ]
+      ],
+      "layout": {
+        "icon-image": "fav-star-18",
+        "icon-allow-overlap": true,
+        "icon-ignore-placement": true
+      }
+    }
+  ]
+}

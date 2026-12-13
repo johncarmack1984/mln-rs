@@ -81,7 +81,7 @@ impl Placer<'_> {
         }
         // A symbol its filter hides in this view takes no room, and fades
         // out as one that doesn't fit does.
-        if !ctx.camera_filter.passes(symbol.data_feature_index) {
+        if !ctx.camera_filter.passes(symbol.data_feature_index, || ctx.distance_from_camera(symbol)) {
             self.run.next.placements.insert(id, JointPlacement::UNPLACED);
             return JointPlacement::UNPLACED;
         }

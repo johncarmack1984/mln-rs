@@ -290,6 +290,12 @@ impl ParsingContext {
             if self.expected.as_ref() == Some(&Type::String) { Some(TypeAnnotationOption::Coerce) } else { None };
         let parsed = self.parse_value(value, type_annotation_option);
 
+        // A property has no symbol to measure "distance-from-camera" to.
+        if parsed.as_ref().is_some_and(|p| p.has(Dependency::SYMBOL)) {
+            self.error(r#""distance-from-camera" expressions are only supported in symbol layer filters."#.to_owned());
+            return None;
+        }
+
         // If the expression is zoom-dependent, validate that we can resolve a
         // zoom curve or treat it as an error
         if let Some(p) = &parsed
