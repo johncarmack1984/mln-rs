@@ -1,7 +1,8 @@
 // A gesture recognizer's calls and the structs they pass: taps come back as
 // events of the input that made them, a box-zoom drag reports its box, a
 // drag's camera events report the parts it moves, deltas end with the
-// platform's fling or a cancel, and options out of range are rejected.
+// platform's fling or a cancel, options out of range are rejected, and options
+// resolve over the defaults.
 
 #include <math.h>
 
@@ -333,6 +334,45 @@ static void confirm_tap_reports_single_tap_immediately(void) {
   mln_test_destroy_runtime(runtime);
 }
 
+static void options_resolve_over_the_defaults(void) {
+  mln_gesture_settings settings = {.size = sizeof(mln_gesture_settings)};
+  MLN_TEST_OK(mln_gesture_resolve_options(NULL, &settings, NULL));
+  TEST_ASSERT_TRUE(settings.axes.pan.glides);
+  TEST_ASSERT_EQUAL_UINT32(
+    MLN_MOMENTUM_DECAY_MODEL_FRICTION, settings.axes.pan.momentum.model
+  );
+  TEST_ASSERT_EQUAL_DOUBLE(
+    140.0, settings.axes.pan.momentum.data.friction.half_life_ms
+  );
+  TEST_ASSERT_EQUAL_size_t(1, settings.axes.bearing.notch_count);
+  TEST_ASSERT_EQUAL_DOUBLE(360.0, settings.axes.bearing.notches[0].spacing);
+  TEST_ASSERT_EQUAL_DOUBLE(8.0, settings.metrics.touch_slop);
+
+  mln_gesture_options options = {.size = sizeof(mln_gesture_options)};
+  options.axes.pan.fields = MLN_GESTURE_PAN_OPTION_MOMENTUM;
+  options.axes.pan.momentum.fields = MLN_MOMENTUM_DECAY_MODEL;
+  options.axes.pan.momentum.model = MLN_MOMENTUM_DECAY_MODEL_CURVE;
+  const mln_gesture_notch notches[2] = {
+    {.spacing = 90.0, .kind = 3}, {.spacing = 45.0, .offset = 5.0, .kind = 4}
+  };
+  options.axes.bearing.fields = MLN_GESTURE_AXIS_OPTION_NOTCHES;
+  options.axes.bearing.notches = notches;
+  options.axes.bearing.notch_count = 2;
+  options.gestures.box_zoom.fields = MLN_GESTURE_BOX_ZOOM_OPTION_DURATION_MS;
+  options.gestures.box_zoom.duration_ms = 250.0;
+  MLN_TEST_OK(mln_gesture_resolve_options(&options, &settings, NULL));
+  TEST_ASSERT_EQUAL_UINT32(
+    MLN_MOMENTUM_DECAY_MODEL_CURVE, settings.axes.pan.momentum.model
+  );
+  TEST_ASSERT_EQUAL_DOUBLE(
+    1000.0, settings.axes.pan.momentum.data.curve.reference_speed
+  );
+  TEST_ASSERT_EQUAL_size_t(2, settings.axes.bearing.notch_count);
+  TEST_ASSERT_EQUAL_UINT32(4, settings.axes.bearing.notches[1].kind);
+  TEST_ASSERT_EQUAL_DOUBLE(5.0, settings.axes.bearing.notches[1].offset);
+  TEST_ASSERT_EQUAL_DOUBLE(250.0, settings.gestures.box_zoom.duration_ms);
+}
+
 MLN_TEST_GROUP {
   RUN_TEST(taps_and_box_zooms_come_back_in_results);
   RUN_TEST(a_drag_reports_that_it_pans);
@@ -340,4 +380,5 @@ MLN_TEST_GROUP {
   RUN_TEST(options_out_of_range_are_rejected);
   RUN_TEST(deferred_drag_waits_for_a_decision);
   RUN_TEST(confirm_tap_reports_single_tap_immediately);
+  RUN_TEST(options_resolve_over_the_defaults);
 }

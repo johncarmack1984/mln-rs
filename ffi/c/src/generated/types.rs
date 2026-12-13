@@ -3,6 +3,7 @@
 pub const MLN_DIAGNOSTIC_MESSAGE_CAPACITY: u32 = 4096;
 pub const MLN_C_VERSION: u32 = 0;
 pub const MLN_PROJECTION_NAME_CAPACITY: u32 = 128;
+pub const MLN_GESTURE_AXIS_NOTCH_CAPACITY: u32 = 16;
 pub const MLN_GESTURE_RESULT_EVENT_CAPACITY: u32 = 4;
 pub const MLN_TEXTURE_RING_MAX_DEPTH: u32 = 8;
 pub const MLN_STATUS_OK: mln_status = 0;
@@ -2614,7 +2615,8 @@ pub struct mln_gesture_axis_options {
     pub snap: mln_momentum_snap,
     /** Where the part reports notches while gestures, their glides, and their
  snaps move it, replacing the ones it had. Several notches at one value
- report one event, with the kind of the first in the list.*/
+ report one event, with the kind of the first in the list. At most
+ MLN_GESTURE_AXIS_NOTCH_CAPACITY.*/
     pub notches: *const mln_gesture_notch,
     pub notch_count: usize,
     /** Whether continuous gestures feel magnetic resistance around detent
@@ -2849,7 +2851,8 @@ pub struct mln_gesture_metrics {
  200 ms (at most 1 level per step) and idle after 200 ms. Default metrics are
  8 px touch slop, 3 px pointer slop, 40 px double-tap slop, 300 ms double-tap
  interval, 500 ms long press, 0.1 level pinch zoom threshold, 25 px pinch
- rotate threshold, and 2 px pinch pitch slop.*/
+ rotate threshold, and 2 px pinch pitch slop.
+ mln_gesture_resolve_options() reports every setting that options give.*/
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct mln_gesture_options {
@@ -2857,6 +2860,210 @@ pub struct mln_gesture_options {
     pub axes: mln_gesture_axes,
     pub gestures: mln_gesture_behavior_options,
     pub metrics: mln_gesture_metrics,
+}
+/** The settings of a friction glide.
+
+ Its members mean the same as those of mln_momentum_decay.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_momentum_friction {
+    pub half_life_ms: f64,
+    pub stop_speed: f64,
+}
+/** The settings of a curve glide.
+
+ Its members mean the same as those of mln_momentum_decay.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_momentum_curve {
+    pub reference_speed: f64,
+    pub duration_ms: f64,
+    pub duration_exponent: f64,
+    pub easing: mln_unit_bezier,
+}
+/// The settings of each momentum decay model.
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub union mln_momentum_decay_model_data {
+    pub friction: mln_momentum_friction,
+    pub curve: mln_momentum_curve,
+}
+/** All the settings of how a part glides.
+
+ Its members mean the same as those of mln_momentum_decay.*/
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct mln_momentum_decay_settings {
+    pub model: mln_momentum_decay_model,
+    pub data: mln_momentum_decay_model_data,
+    pub min_speed: f64,
+    pub max_speed: f64,
+    pub max_distance: f64,
+}
+/** All the settings of where a part settles.
+
+ Its members mean the same as those of mln_momentum_snap.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_momentum_snap_settings {
+    pub spacing: f64,
+    pub offset: f64,
+    pub tolerance: f64,
+    pub duration_ms: f64,
+}
+/** All the settings of a part's detents.
+
+ Its members mean the same as those of mln_gesture_detent.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gesture_detent_settings {
+    pub spacing: f64,
+    pub offset: f64,
+    pub width: f64,
+    pub strength: f64,
+}
+/** All the settings of how gestures pan.
+
+ Its members mean the same as those of mln_gesture_pan_options. While
+ `glides` is false, `momentum` is the glide that turning `glides` on starts
+ from.*/
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct mln_gesture_pan_settings {
+    pub enabled: bool,
+    pub glides: bool,
+    pub momentum: mln_momentum_decay_settings,
+}
+/** All the settings of how gestures move the zoom, the bearing, or the pitch.
+
+ Its members mean the same as those of mln_gesture_axis_options. While
+ `glides`, `snaps`, or `detents` is false, `momentum`, `snap`, or `detent` is
+ the one that turning it on starts from.*/
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct mln_gesture_axis_settings {
+    pub enabled: bool,
+    pub glides: bool,
+    pub momentum: mln_momentum_decay_settings,
+    pub snaps: bool,
+    pub snap: mln_momentum_snap_settings,
+    pub notch_count: usize,
+    pub notches: [mln_gesture_notch; 16usize],
+    pub detents: bool,
+    pub detent: mln_gesture_detent_settings,
+}
+/// All the settings of each part of the camera.
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct mln_gesture_axes_settings {
+    pub pan: mln_gesture_pan_settings,
+    pub zoom: mln_gesture_axis_settings,
+    pub bearing: mln_gesture_axis_settings,
+    pub pitch: mln_gesture_axis_settings,
+}
+/** All the settings of single-pointer drags.
+
+ Its members mean the same as those of mln_gesture_drag_options.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gesture_drag_settings {
+    pub pan: bool,
+    pub rotate_bearing_per_px: f64,
+    pub rotate_pitch_per_px: f64,
+    pub rotate_anchor: mln_gesture_anchor,
+}
+/** All the settings of two-pointer gestures.
+
+ Its members mean the same as those of mln_gesture_pinch_options.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gesture_pinch_settings {
+    pub pan: bool,
+    pub zoom: bool,
+    pub rotate: bool,
+    pub pitch: bool,
+    pub rotate_during_zoom: bool,
+    pub zoom_anchor: mln_gesture_anchor,
+    pub rotate_anchor: mln_gesture_anchor,
+    pub pitch_per_px: f64,
+}
+/** All the settings of a double-tap drag.
+
+ Its members mean the same as those of mln_gesture_tap_drag_options.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gesture_tap_drag_settings {
+    pub enabled: bool,
+    pub zoom_per_px: f64,
+    pub anchor: mln_gesture_anchor,
+}
+/** All the settings of a tap that zooms.
+
+ Its members mean the same as those of mln_gesture_tap_zoom_options.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gesture_tap_zoom_settings {
+    pub enabled: bool,
+    pub zoom_levels: f64,
+    pub anchor: mln_gesture_anchor,
+}
+/** All the settings of a box-zoom drag.
+
+ Its members mean the same as those of mln_gesture_box_zoom_options.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gesture_box_zoom_settings {
+    pub enabled: bool,
+    pub duration_ms: f64,
+}
+/** All the settings of deltas.
+
+ Its members mean the same as those of mln_gesture_delta_options.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gesture_delta_settings {
+    pub step_duration_ms: f64,
+    pub max_step_zoom: f64,
+    pub idle_ms: f64,
+}
+/// All the settings of each gesture.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gesture_behavior_settings {
+    pub drag: mln_gesture_drag_settings,
+    pub pinch: mln_gesture_pinch_settings,
+    pub tap_drag: mln_gesture_tap_drag_settings,
+    pub double_tap: mln_gesture_tap_zoom_settings,
+    pub two_finger_tap: mln_gesture_tap_zoom_settings,
+    pub box_zoom: mln_gesture_box_zoom_settings,
+    pub deltas: mln_gesture_delta_settings,
+}
+/** All the platform and accessibility metrics.
+
+ Its members mean the same as those of mln_gesture_metrics.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gesture_metric_settings {
+    pub touch_slop: f64,
+    pub pointer_slop: f64,
+    pub double_tap_slop: f64,
+    pub double_tap_interval_ms: f64,
+    pub long_press_ms: f64,
+    pub pinch_zoom_threshold: f64,
+    pub pinch_rotate_threshold: f64,
+    pub pinch_pitch_slop: f64,
+}
+/** All the settings of a gesture recognizer, as mln_gesture_resolve_options()
+ reports them.
+
+ Its members mean the same as those of mln_gesture_options.*/
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct mln_gesture_settings {
+    pub size: u32,
+    pub axes: mln_gesture_axes_settings,
+    pub gestures: mln_gesture_behavior_settings,
+    pub metrics: mln_gesture_metric_settings,
 }
 pub const MLN_POINTER_KIND_MOUSE: mln_pointer_kind = 0;
 /// Touches use `touch_slop` and may track multiple simultaneous pointers.

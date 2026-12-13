@@ -90,6 +90,10 @@ const _: () = assert!(core::mem::offset_of!(mln_gesture_result, size) == 0);
 unsafe impl crate::abi::Versioned for mln_gesture_result {
     const NAME: &'static str = "mln_gesture_result";
 }
+const _: () = assert!(core::mem::offset_of!(mln_gesture_settings, size) == 0);
+unsafe impl crate::abi::Versioned for mln_gesture_settings {
+    const NAME: &'static str = "mln_gesture_settings";
+}
 const _: () = assert!(core::mem::offset_of!(mln_gpu_device_capabilities, size) == 0);
 unsafe impl crate::abi::Versioned for mln_gpu_device_capabilities {
     const NAME: &'static str = "mln_gpu_device_capabilities";

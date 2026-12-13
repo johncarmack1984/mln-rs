@@ -6,13 +6,14 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::time::Duration;
 
 use ::mln_engine::camera::{MomentumDecay, MomentumDecayModel, MomentumEasing, MomentumSnap};
 use mln_engine::geo::ScreenCoordinate;
 use mln_engine::gestures::{
     AxisOptions, BoxZoomOptions, DeltaOptions, Detent, DragAction, DragOptions, Fling, GestureAnchor, GestureBehavior,
     GestureEvent, GestureMetrics, GestureOptions, GestureRecognizer, Input, Modes, NextTick, Notch, NotchSource,
-    PinchOptions, PointerFlags, PointerKind, TapDragOptions, TapZoomOptions,
+    PanOptions, PinchOptions, PointerFlags, PointerKind, TapDragOptions, TapZoomOptions,
 };
 use parking_lot::Mutex;
 
@@ -27,13 +28,14 @@ use crate::generated::abi::{
 };
 use crate::generated::types::{
     MLN_GESTURE_ANCHOR_CAMERA_CENTER, MLN_GESTURE_ANCHOR_FOCAL_POINT, MLN_GESTURE_AXIS_BEARING,
-    MLN_GESTURE_AXIS_OPTION_DETENT, MLN_GESTURE_AXIS_OPTION_DETENTS, MLN_GESTURE_AXIS_OPTION_ENABLED,
-    MLN_GESTURE_AXIS_OPTION_GLIDES, MLN_GESTURE_AXIS_OPTION_MOMENTUM, MLN_GESTURE_AXIS_OPTION_NOTCHES,
-    MLN_GESTURE_AXIS_OPTION_SNAP, MLN_GESTURE_AXIS_OPTION_SNAPS, MLN_GESTURE_AXIS_PITCH, MLN_GESTURE_AXIS_ZOOM,
-    MLN_GESTURE_BOX_ZOOM_OPTION_DURATION_MS, MLN_GESTURE_BOX_ZOOM_OPTION_ENABLED, MLN_GESTURE_DELTA_OPTION_IDLE_MS,
-    MLN_GESTURE_DELTA_OPTION_MAX_STEP_ZOOM, MLN_GESTURE_DELTA_OPTION_STEP_DURATION_MS, MLN_GESTURE_DETENT_OFFSET,
-    MLN_GESTURE_DETENT_SPACING, MLN_GESTURE_DETENT_STRENGTH, MLN_GESTURE_DETENT_WIDTH, MLN_GESTURE_DRAG_BOX_ZOOM,
-    MLN_GESTURE_DRAG_DEFER, MLN_GESTURE_DRAG_NONE, MLN_GESTURE_DRAG_OPTION_PAN, MLN_GESTURE_DRAG_OPTION_ROTATE_ANCHOR,
+    MLN_GESTURE_AXIS_NOTCH_CAPACITY, MLN_GESTURE_AXIS_OPTION_DETENT, MLN_GESTURE_AXIS_OPTION_DETENTS,
+    MLN_GESTURE_AXIS_OPTION_ENABLED, MLN_GESTURE_AXIS_OPTION_GLIDES, MLN_GESTURE_AXIS_OPTION_MOMENTUM,
+    MLN_GESTURE_AXIS_OPTION_NOTCHES, MLN_GESTURE_AXIS_OPTION_SNAP, MLN_GESTURE_AXIS_OPTION_SNAPS,
+    MLN_GESTURE_AXIS_PITCH, MLN_GESTURE_AXIS_ZOOM, MLN_GESTURE_BOX_ZOOM_OPTION_DURATION_MS,
+    MLN_GESTURE_BOX_ZOOM_OPTION_ENABLED, MLN_GESTURE_DELTA_OPTION_IDLE_MS, MLN_GESTURE_DELTA_OPTION_MAX_STEP_ZOOM,
+    MLN_GESTURE_DELTA_OPTION_STEP_DURATION_MS, MLN_GESTURE_DETENT_OFFSET, MLN_GESTURE_DETENT_SPACING,
+    MLN_GESTURE_DETENT_STRENGTH, MLN_GESTURE_DETENT_WIDTH, MLN_GESTURE_DRAG_BOX_ZOOM, MLN_GESTURE_DRAG_DEFER,
+    MLN_GESTURE_DRAG_NONE, MLN_GESTURE_DRAG_OPTION_PAN, MLN_GESTURE_DRAG_OPTION_ROTATE_ANCHOR,
     MLN_GESTURE_DRAG_OPTION_ROTATE_BEARING_PER_PX, MLN_GESTURE_DRAG_OPTION_ROTATE_PITCH_PER_PX, MLN_GESTURE_DRAG_PAN,
     MLN_GESTURE_DRAG_ROTATE, MLN_GESTURE_EVENT_DOUBLE_TAP, MLN_GESTURE_EVENT_DRAG_PENDING,
     MLN_GESTURE_EVENT_LONG_PRESS, MLN_GESTURE_EVENT_NOTCH, MLN_GESTURE_EVENT_SINGLE_TAP, MLN_GESTURE_EVENT_TAP,
@@ -59,12 +61,17 @@ use crate::generated::types::{
     MLN_MOMENTUM_DECAY_MODEL_CURVE, MLN_MOMENTUM_DECAY_MODEL_FRICTION, MLN_MOMENTUM_DECAY_REFERENCE_SPEED,
     MLN_MOMENTUM_DECAY_STOP_SPEED, MLN_MOMENTUM_SNAP_DURATION_MS, MLN_MOMENTUM_SNAP_OFFSET, MLN_MOMENTUM_SNAP_SPACING,
     MLN_MOMENTUM_SNAP_TOLERANCE, MLN_POINTER_KIND_MOUSE, MLN_POINTER_KIND_PEN, MLN_POINTER_KIND_TOUCH, mln_diagnostic,
-    mln_gesture_anchor, mln_gesture_axis_options, mln_gesture_behavior_options, mln_gesture_box_zoom_options,
-    mln_gesture_delta_options, mln_gesture_detent, mln_gesture_drag_options, mln_gesture_drag_pending,
-    mln_gesture_event, mln_gesture_event_data, mln_gesture_input, mln_gesture_metrics, mln_gesture_notch,
-    mln_gesture_notch_event, mln_gesture_options, mln_gesture_pan_options, mln_gesture_pinch_options,
-    mln_gesture_recognizer, mln_gesture_result, mln_gesture_tap, mln_gesture_tap_drag_options,
-    mln_gesture_tap_zoom_options, mln_map, mln_momentum_decay, mln_momentum_snap, mln_screen_box, mln_status,
+    mln_gesture_anchor, mln_gesture_axes_settings, mln_gesture_axis_options, mln_gesture_axis_settings,
+    mln_gesture_behavior_options, mln_gesture_behavior_settings, mln_gesture_box_zoom_options,
+    mln_gesture_box_zoom_settings, mln_gesture_delta_options, mln_gesture_delta_settings, mln_gesture_detent,
+    mln_gesture_detent_settings, mln_gesture_drag_options, mln_gesture_drag_pending, mln_gesture_drag_settings,
+    mln_gesture_event, mln_gesture_event_data, mln_gesture_input, mln_gesture_metric_settings, mln_gesture_metrics,
+    mln_gesture_notch, mln_gesture_notch_event, mln_gesture_options, mln_gesture_pan_options, mln_gesture_pan_settings,
+    mln_gesture_pinch_options, mln_gesture_pinch_settings, mln_gesture_recognizer, mln_gesture_result,
+    mln_gesture_settings, mln_gesture_tap, mln_gesture_tap_drag_options, mln_gesture_tap_drag_settings,
+    mln_gesture_tap_zoom_options, mln_gesture_tap_zoom_settings, mln_map, mln_momentum_curve, mln_momentum_decay,
+    mln_momentum_decay_model_data, mln_momentum_decay_settings, mln_momentum_friction, mln_momentum_snap,
+    mln_momentum_snap_settings, mln_screen_box, mln_status, mln_unit_bezier,
 };
 use crate::handles::{self, HandleKind, HandleTable};
 use crate::{geo, map};
@@ -86,6 +93,25 @@ fn anchor(value: mln_gesture_anchor, name: &str) -> Result<GestureAnchor, Error>
         MLN_GESTURE_ANCHOR_CAMERA_CENTER => Ok(GestureAnchor::CameraCenter),
         _ => Ok(GestureAnchor::FocalPoint),
     }
+}
+
+/// `options` over the defaults, or the defaults when `options` is null, as a
+/// new recognizer takes them.
+///
+/// # Safety
+///
+/// `options` is null, or points to a readable `mln_gesture_options` of the
+/// size it declares whose masks, mask-selected members, and axis notches are
+/// initialized.
+unsafe fn over_defaults(options: *const mln_gesture_options) -> Result<GestureOptions, Error> {
+    if options.is_null() {
+        return Ok(GestureOptions::default());
+    }
+    // SAFETY: the caller's contract.
+    let raw = unsafe { abi::read_sized_uninit(options) }?;
+    // SAFETY: the caller's contract covers the masks, selected members, and
+    // each axis's notches.
+    unsafe { self::options(raw.as_ptr(), &GestureOptions::default()) }
 }
 
 /// `options` over `current`, checked.
@@ -219,6 +245,11 @@ unsafe fn axis(
             let notch_count = (*options).notch_count;
             if notches_ptr.is_null() && notch_count != 0 {
                 return Err(Error::invalid_argument(format!("the notches of {name} must not be null")));
+            }
+            if notch_count > MLN_GESTURE_AXIS_NOTCH_CAPACITY as usize {
+                return Err(Error::invalid_argument(format!(
+                    "{name} has {notch_count} notches, more than {MLN_GESTURE_AXIS_NOTCH_CAPACITY}"
+                )));
             }
             let notches: &[mln_gesture_notch] =
                 if notch_count == 0 { &[] } else { core::slice::from_raw_parts(notches_ptr, notch_count) };
@@ -608,6 +639,182 @@ unsafe fn detent(options: *const mln_gesture_detent, mut detent: Detent) -> Resu
     Ok(detent)
 }
 
+// MARK: - Settings
+
+fn milliseconds(duration: Duration) -> f64 {
+    duration.as_secs_f64() * 1000.0
+}
+
+fn anchor_value(anchor: GestureAnchor) -> mln_gesture_anchor {
+    match anchor {
+        GestureAnchor::FocalPoint => MLN_GESTURE_ANCHOR_FOCAL_POINT,
+        GestureAnchor::CameraCenter => MLN_GESTURE_ANCHOR_CAMERA_CENTER,
+    }
+}
+
+fn decay_settings(decay: MomentumDecay) -> mln_momentum_decay_settings {
+    let (model, data) = match decay.model {
+        MomentumDecayModel::Friction { half_life, stop_speed } => (
+            MLN_MOMENTUM_DECAY_MODEL_FRICTION,
+            mln_momentum_decay_model_data {
+                friction: mln_momentum_friction { half_life_ms: milliseconds(half_life), stop_speed },
+            },
+        ),
+        MomentumDecayModel::Curve { reference_speed, duration, exponent, easing } => (
+            MLN_MOMENTUM_DECAY_MODEL_CURVE,
+            mln_momentum_decay_model_data {
+                curve: mln_momentum_curve {
+                    reference_speed,
+                    duration_ms: milliseconds(duration),
+                    duration_exponent: exponent,
+                    easing: mln_unit_bezier { x1: easing.x1, y1: easing.y1, x2: easing.x2, y2: easing.y2 },
+                },
+            },
+        ),
+    };
+    mln_momentum_decay_settings {
+        model,
+        data,
+        min_speed: decay.min_speed,
+        max_speed: decay.max_speed,
+        max_distance: decay.max_distance,
+    }
+}
+
+fn snap_settings(snap: MomentumSnap) -> mln_momentum_snap_settings {
+    mln_momentum_snap_settings {
+        spacing: snap.spacing,
+        offset: snap.offset,
+        tolerance: snap.tolerance,
+        duration_ms: milliseconds(snap.duration),
+    }
+}
+
+fn detent_settings(detent: Detent) -> mln_gesture_detent_settings {
+    mln_gesture_detent_settings {
+        spacing: detent.spacing,
+        offset: detent.offset,
+        width: detent.width,
+        strength: detent.strength,
+    }
+}
+
+fn pan_settings(pan: &PanOptions) -> mln_gesture_pan_settings {
+    mln_gesture_pan_settings {
+        enabled: pan.enabled,
+        glides: pan.momentum.is_some(),
+        momentum: decay_settings(pan.momentum.unwrap_or(MomentumDecay::PAN)),
+    }
+}
+
+/// The settings of `part`. A momentum, snap, or detent that is off reports
+/// the one that turning it on starts from, as [`axis`] does.
+fn axis_settings(
+    part: &AxisOptions,
+    default_decay: MomentumDecay,
+    default_snap: MomentumSnap,
+    default_detent: Detent,
+) -> mln_gesture_axis_settings {
+    let empty = mln_gesture_notch { spacing: 0.0, offset: 0.0, kind: 0 };
+    let mut notches = [empty; MLN_GESTURE_AXIS_NOTCH_CAPACITY as usize];
+    // `axis` takes at most the capacity, and the C API sets notches no other
+    // way.
+    let notch_count = part.notches.len().min(notches.len());
+    for (slot, notch) in notches.iter_mut().zip(&part.notches) {
+        *slot = mln_gesture_notch { spacing: notch.spacing, offset: notch.offset, kind: notch.kind };
+    }
+    mln_gesture_axis_settings {
+        enabled: part.enabled,
+        glides: part.momentum.is_some(),
+        momentum: decay_settings(part.momentum.unwrap_or(default_decay)),
+        snaps: part.snap.is_some(),
+        snap: snap_settings(part.snap.unwrap_or(default_snap)),
+        notch_count,
+        notches,
+        detents: part.detent.is_some(),
+        detent: detent_settings(part.detent.unwrap_or(default_detent)),
+    }
+}
+
+fn drag_settings(drag: &DragOptions) -> mln_gesture_drag_settings {
+    mln_gesture_drag_settings {
+        pan: drag.pan,
+        rotate_bearing_per_px: drag.rotate_bearing_per_px,
+        rotate_pitch_per_px: drag.rotate_pitch_per_px,
+        rotate_anchor: anchor_value(drag.rotate_anchor),
+    }
+}
+
+fn pinch_settings(pinch: &PinchOptions) -> mln_gesture_pinch_settings {
+    mln_gesture_pinch_settings {
+        pan: pinch.pan,
+        zoom: pinch.zoom,
+        rotate: pinch.rotate,
+        pitch: pinch.pitch,
+        rotate_during_zoom: pinch.rotate_during_zoom,
+        zoom_anchor: anchor_value(pinch.zoom_anchor),
+        rotate_anchor: anchor_value(pinch.rotate_anchor),
+        pitch_per_px: pinch.pitch_per_px,
+    }
+}
+
+fn tap_zoom_settings(tap: &TapZoomOptions) -> mln_gesture_tap_zoom_settings {
+    mln_gesture_tap_zoom_settings {
+        enabled: tap.enabled,
+        zoom_levels: tap.zoom_levels,
+        anchor: anchor_value(tap.anchor),
+    }
+}
+
+fn behavior_settings(gestures: &GestureBehavior) -> mln_gesture_behavior_settings {
+    let TapDragOptions { enabled, zoom_per_px, anchor } = gestures.tap_drag;
+    let BoxZoomOptions { enabled: box_zoom, duration } = gestures.box_zoom;
+    let DeltaOptions { step_duration, max_step_zoom, idle } = gestures.deltas;
+    mln_gesture_behavior_settings {
+        drag: drag_settings(&gestures.drag),
+        pinch: pinch_settings(&gestures.pinch),
+        tap_drag: mln_gesture_tap_drag_settings { enabled, zoom_per_px, anchor: anchor_value(anchor) },
+        double_tap: tap_zoom_settings(&gestures.double_tap),
+        two_finger_tap: tap_zoom_settings(&gestures.two_finger_tap),
+        box_zoom: mln_gesture_box_zoom_settings { enabled: box_zoom, duration_ms: milliseconds(duration) },
+        deltas: mln_gesture_delta_settings {
+            step_duration_ms: milliseconds(step_duration),
+            max_step_zoom,
+            idle_ms: milliseconds(idle),
+        },
+    }
+}
+
+fn metric_settings(metrics: &GestureMetrics) -> mln_gesture_metric_settings {
+    mln_gesture_metric_settings {
+        touch_slop: metrics.touch_slop,
+        pointer_slop: metrics.pointer_slop,
+        double_tap_slop: metrics.double_tap_slop,
+        double_tap_interval_ms: milliseconds(metrics.double_tap_interval),
+        long_press_ms: milliseconds(metrics.long_press),
+        pinch_zoom_threshold: metrics.pinch_zoom_threshold,
+        pinch_rotate_threshold: metrics.pinch_rotate_threshold,
+        pinch_pitch_slop: metrics.pinch_pitch_slop,
+    }
+}
+
+/// Every setting of `options`, as `mln_gesture_resolve_options()` reports
+/// them.
+fn settings(options: &GestureOptions) -> mln_gesture_settings {
+    let axes = &options.axes;
+    mln_gesture_settings {
+        size: size_of::<mln_gesture_settings>() as u32,
+        axes: mln_gesture_axes_settings {
+            pan: pan_settings(&axes.pan),
+            zoom: axis_settings(&axes.zoom, MomentumDecay::ZOOM, MomentumSnap::ZOOM, Detent::ZOOM),
+            bearing: axis_settings(&axes.bearing, MomentumDecay::BEARING, MomentumSnap::BEARING, Detent::BEARING),
+            pitch: axis_settings(&axes.pitch, MomentumDecay::PITCH, MomentumSnap::PITCH, Detent::PITCH),
+        },
+        gestures: behavior_settings(&options.gestures),
+        metrics: metric_settings(&options.metrics),
+    }
+}
+
 // MARK: - Inputs and results
 
 fn pointer_flags(bits: u32) -> Result<PointerFlags, Error> {
@@ -819,15 +1026,8 @@ pub(crate) unsafe extern "C" fn mln_gesture_recognizer_create(
         // SAFETY: the caller's contract.
         let out_recognizer = unsafe { handles::out_handle(out_recognizer, "out_recognizer") }?;
         let map = map::resolve(map)?.map.clone();
-        let gesture_options = if options.is_null() {
-            GestureOptions::default()
-        } else {
-            // SAFETY: the caller's contract.
-            let raw = unsafe { abi::read_sized_uninit(options) }?;
-            // SAFETY: the caller's contract covers the masks, selected members,
-            // and each axis's notches.
-            unsafe { self::options(raw.as_ptr(), &GestureOptions::default()) }?
-        };
+        // SAFETY: the caller's contract.
+        let gesture_options = unsafe { over_defaults(options) }?;
         let gestures = GestureRecognizer::with_options(map, gesture_options)
             .map_err(|error| Error::invalid_argument(error.to_string()))?;
         let recognizer = Recognizer { gestures, events: VecDeque::new() };
@@ -861,6 +1061,25 @@ pub(crate) unsafe extern "C" fn mln_gesture_recognizer_set_options(
         // and each axis's notches.
         let next = unsafe { self::options(raw.as_ptr(), recognizer.gestures.options()) }?;
         recognizer.gestures.set_options(next).map_err(|error| Error::invalid_argument(error.to_string()))
+    })
+}
+
+/// `mln_gesture_resolve_options()`.
+///
+/// # Safety
+///
+/// Each pointer is null or valid for the header's use of it.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn mln_gesture_resolve_options(
+    options: *const mln_gesture_options,
+    out_settings: *mut mln_gesture_settings,
+    out_diagnostic: *mut mln_diagnostic,
+) -> mln_status {
+    export!(out_diagnostic, {
+        // SAFETY: the caller's contract.
+        let resolved = unsafe { over_defaults(options) }?;
+        // SAFETY: the caller's contract.
+        unsafe { abi::write_sized(out_settings, &settings(&resolved)) }
     })
 }
 

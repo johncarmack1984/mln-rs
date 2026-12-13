@@ -74,6 +74,11 @@ const _: unsafe extern "C" fn(
     *mut mln_diagnostic,
 ) -> mln_status = crate::gesture::mln_gesture_recognizer_set_options;
 const _: unsafe extern "C" fn(
+    *const mln_gesture_options,
+    *mut mln_gesture_settings,
+    *mut mln_diagnostic,
+) -> mln_status = crate::gesture::mln_gesture_resolve_options;
+const _: unsafe extern "C" fn(
     *const mln_gpu_device_options,
     *mut mln_gpu_device,
     *mut mln_diagnostic,

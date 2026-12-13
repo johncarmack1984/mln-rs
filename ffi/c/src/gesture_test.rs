@@ -1,5 +1,4 @@
 use std::sync::mpsc;
-use std::time::Duration;
 
 use approx::assert_abs_diff_eq;
 use mln_runtime::Reply;
@@ -407,6 +406,112 @@ fn options_change_only_what_their_bits_set() {
     crate::base::tests::dispose(recognizer);
     release_map(map);
     release(runtime);
+}
+
+/// What `options` resolve to: the settings, or the status of the failure.
+fn resolve(options: Option<&mln_gesture_options>) -> Result<mln_gesture_settings, mln_status> {
+    let mut settings = mln_gesture_settings { size: size_of::<mln_gesture_settings>() as u32, ..zeroed() };
+    let options = options.map_or(core::ptr::null(), core::ptr::from_ref);
+    // SAFETY: local arguments.
+    let status = unsafe { mln_gesture_resolve_options(options, &raw mut settings, NO_DIAGNOSTIC) };
+    if status == MLN_STATUS_OK { Ok(settings) } else { Err(status) }
+}
+
+#[test]
+fn null_options_resolve_to_the_defaults_that_the_header_lists() {
+    let defaults = resolve(None).unwrap();
+    let pan = defaults.axes.pan;
+    assert!(pan.enabled && pan.glides);
+    assert_eq!(pan.momentum.model, MLN_MOMENTUM_DECAY_MODEL_FRICTION);
+    // SAFETY: `model` says which member is active.
+    let friction = unsafe { pan.momentum.data.friction };
+    assert_abs_diff_eq!(friction.half_life_ms, 140.0);
+    assert_abs_diff_eq!(friction.stop_speed, 10.0);
+    assert_abs_diff_eq!(pan.momentum.min_speed, 200.0);
+    assert_abs_diff_eq!(pan.momentum.max_speed, 10_000.0);
+    let zoom = defaults.axes.zoom;
+    assert!(!zoom.snaps && !zoom.detents);
+    assert_abs_diff_eq!(zoom.momentum.max_distance, 2.5);
+    assert_abs_diff_eq!(zoom.snap.spacing, 1.0);
+    assert_abs_diff_eq!(zoom.snap.tolerance, 0.5);
+    assert_abs_diff_eq!(zoom.detent.width, 0.15);
+    let bearing = defaults.axes.bearing;
+    assert!(bearing.snaps && bearing.detents);
+    assert_abs_diff_eq!(bearing.snap.tolerance, 7.0);
+    assert_abs_diff_eq!(bearing.detent.width, 12.0);
+    assert_eq!(bearing.notch_count, 1);
+    assert_abs_diff_eq!(bearing.notches[0].spacing, 360.0);
+    assert_eq!(defaults.axes.pitch.notch_count, 0);
+    assert_eq!(defaults.gestures.drag.rotate_anchor, MLN_GESTURE_ANCHOR_CAMERA_CENTER);
+    assert_eq!(defaults.gestures.pinch.zoom_anchor, MLN_GESTURE_ANCHOR_FOCAL_POINT);
+    assert_abs_diff_eq!(defaults.gestures.tap_drag.zoom_per_px, 1.0 / 128.0);
+    assert_abs_diff_eq!(defaults.gestures.two_finger_tap.zoom_levels, -1.0);
+    assert_abs_diff_eq!(defaults.gestures.box_zoom.duration_ms, 500.0);
+    assert_abs_diff_eq!(defaults.gestures.deltas.idle_ms, 200.0);
+    assert_abs_diff_eq!(defaults.metrics.touch_slop, 8.0);
+    assert_abs_diff_eq!(defaults.metrics.double_tap_interval_ms, 300.0);
+}
+
+#[test]
+fn options_resolve_over_the_defaults() {
+    let mut options = options();
+    // A new model starts from its defaults: a curve from Android's fling.
+    options.axes.pan.fields = MLN_GESTURE_PAN_OPTION_MOMENTUM;
+    options.axes.pan.momentum.fields = MLN_MOMENTUM_DECAY_MODEL | MLN_MOMENTUM_DECAY_DURATION_MS;
+    options.axes.pan.momentum.model = MLN_MOMENTUM_DECAY_MODEL_CURVE;
+    options.axes.pan.momentum.duration_ms = 600.0;
+    // A part that doesn't glide reports the glide that turning it on starts
+    // from.
+    options.axes.zoom.fields = MLN_GESTURE_AXIS_OPTION_GLIDES;
+    options.axes.zoom.glides = false;
+    let notches = [
+        mln_gesture_notch { spacing: 90.0, offset: 0.0, kind: 3 },
+        mln_gesture_notch { spacing: 45.0, offset: 5.0, kind: 4 },
+    ];
+    options.axes.bearing.fields = MLN_GESTURE_AXIS_OPTION_NOTCHES;
+    options.axes.bearing.notches = notches.as_ptr();
+    options.axes.bearing.notch_count = notches.len();
+    options.gestures.pinch.fields = MLN_GESTURE_PINCH_OPTION_ROTATE_ANCHOR;
+    options.gestures.pinch.rotate_anchor = MLN_GESTURE_ANCHOR_CAMERA_CENTER;
+    options.metrics.fields = MLN_GESTURE_METRIC_LONG_PRESS_MS;
+    options.metrics.long_press_ms = 400.0;
+
+    let settings = resolve(Some(&options)).unwrap();
+    let pan = settings.axes.pan.momentum;
+    assert_eq!(pan.model, MLN_MOMENTUM_DECAY_MODEL_CURVE);
+    // SAFETY: `model` says which member is active.
+    let curve = unsafe { pan.data.curve };
+    assert_abs_diff_eq!(curve.duration_ms, 600.0);
+    assert_abs_diff_eq!(curve.reference_speed, 1000.0);
+    assert_abs_diff_eq!(curve.duration_exponent, 0.736_267_6);
+    assert_abs_diff_eq!(curve.easing.x1, 0.175);
+    assert_abs_diff_eq!(pan.min_speed, 50.0);
+    let zoom = settings.axes.zoom;
+    assert!(!zoom.glides);
+    // SAFETY: `model` says which member is active.
+    assert_abs_diff_eq!(unsafe { zoom.momentum.data.friction.stop_speed }, 0.01);
+    assert_abs_diff_eq!(zoom.momentum.max_distance, 2.5);
+    let bearing = settings.axes.bearing;
+    assert_eq!(bearing.notch_count, 2);
+    assert_eq!(bearing.notches[1].kind, 4);
+    assert_abs_diff_eq!(bearing.notches[1].offset, 5.0);
+    assert_eq!(settings.gestures.pinch.rotate_anchor, MLN_GESTURE_ANCHOR_CAMERA_CENTER);
+    assert_abs_diff_eq!(settings.metrics.long_press_ms, 400.0);
+    assert_abs_diff_eq!(settings.metrics.touch_slop, 8.0);
+}
+
+#[test]
+fn more_notches_than_settings_hold_fail() {
+    let notches =
+        [mln_gesture_notch { spacing: 1.0, offset: 0.0, kind: 0 }; MLN_GESTURE_AXIS_NOTCH_CAPACITY as usize + 1];
+    let mut options = options();
+    options.axes.zoom.fields = MLN_GESTURE_AXIS_OPTION_NOTCHES;
+    options.axes.zoom.notches = notches.as_ptr();
+    options.axes.zoom.notch_count = notches.len();
+    assert_eq!(resolve(Some(&options)).err(), Some(MLN_STATUS_INVALID_ARGUMENT));
+
+    options.axes.zoom.notch_count = MLN_GESTURE_AXIS_NOTCH_CAPACITY as usize;
+    assert_eq!(resolve(Some(&options)).unwrap().axes.zoom.notch_count, MLN_GESTURE_AXIS_NOTCH_CAPACITY as usize);
 }
 
 #[test]
