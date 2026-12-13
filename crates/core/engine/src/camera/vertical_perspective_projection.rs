@@ -13,7 +13,7 @@ use crate::camera::transform::anchor::{
     PIVOT_PITCH_EXACT_SENSITIVITY, ZOOM_ANCHOR_EXACT_REACH, ZOOM_ANCHOR_MAX_REACH, ZOOM_SKY_FADE_HEIGHT,
     anchor_reach_unit, saturate_reach, smoothstep,
 };
-use crate::camera::transform_state::{ElasticAxes, TransformState};
+use crate::camera::transform_state::{AxisRegimes, TransformState};
 use crate::camera::view::{NorthOrientation, View};
 use crate::geo::{ScreenCoordinate, world_size};
 use crate::tile::UnwrappedTileID;
@@ -600,7 +600,7 @@ impl VerticalPerspectiveProjection {
         height: f64,
         zoom_delta: f64,
         free_bearing: bool,
-        elastic: ElasticAxes,
+        elastic: AxisRegimes,
     ) {
         if zoom_delta == 0.0 {
             return;

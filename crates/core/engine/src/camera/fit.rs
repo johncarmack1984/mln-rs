@@ -253,8 +253,12 @@ fn camera_for_lat_lngs_on_globe(
             lat_lng_zoom: Some((UnwrappedLatLng::as_given(fit_center), fit_zoom)),
             ..crate::camera::CameraPlacement::default()
         },
-        crate::camera::transform_state::ElasticAxes::NONE,
-        false,
+        crate::camera::transform_state::AxisRegimes {
+            pitch: crate::camera::transform_state::Regime::Elastic,
+            bearing: crate::camera::transform_state::Regime::Elastic,
+            ..crate::camera::transform_state::AxisRegimes::RESTING
+        },
+        None,
     );
     let matrix = state.view().globe_view_projection_matrix();
     let size = state.view().size();
