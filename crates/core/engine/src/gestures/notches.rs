@@ -43,6 +43,13 @@ struct AxisWatch {
     driven: bool,
 }
 
+impl AxisWatch {
+    fn reset_disarmed(&mut self, axis: Axis, notches: &[Notch], at: f64, capture: f64) {
+        self.disarmed.clear();
+        for_each_reached(axis, notches, at, 0.0, capture, |key| self.disarmed.push(key));
+    }
+}
+
 /// Watches the camera for notches from the start of a gesture until it, its
 /// glide and its snap end. An axis reports once the gesture has moved it
 /// ([`drive`](Self::drive)): until then the camera can carry it along, as a
@@ -58,19 +65,19 @@ impl NotchWatch {
     pub(crate) fn new(camera: &CameraOptions, options: &GestureOptions) -> NotchWatch {
         let mut watch = NotchWatch::default();
         for (axis, state) in Axis::ALL.into_iter().zip(&mut watch.axes) {
-            let Some(value) = axis.value(camera) else { continue };
-            let (capture, _) = axis.capture_and_rearm();
-            state.last = Some(value);
-            for_each_reached(axis, &options.axis(axis).notches, value, 0.0, capture, |key| state.disarmed.push(key));
+            if let Some(value) = axis.value(camera) {
+                state.last = Some(value);
+                state.reset_disarmed(axis, &options.axis(axis).notches, value, axis.capture_and_rearm().0);
+            }
         }
         watch
     }
 
     /// The gesture moves these axes itself, now or in the glide and snap of
     /// its release: they report from here on.
-    pub(crate) fn drive(&mut self, zoom: bool, bearing: bool, pitch: bool) {
-        for (state, driven) in self.axes.iter_mut().zip([zoom, bearing, pitch]) {
-            state.driven |= driven;
+    pub(crate) fn drive(&mut self, driven: [bool; 3]) {
+        for (state, on) in self.axes.iter_mut().zip(driven) {
+            state.driven |= on;
         }
     }
 
@@ -78,8 +85,8 @@ impl NotchWatch {
     /// gesture.
     pub(crate) fn watches_any(&self, options: &GestureOptions) -> bool {
         Axis::ALL.into_iter().zip(&self.axes).any(|(axis, state)| {
-            let axis_options = options.axis(axis);
-            state.driven && axis_options.enabled && !axis_options.notches.is_empty()
+            let opt = options.axis(axis);
+            state.driven && opt.enabled && !opt.notches.is_empty()
         })
     }
 
@@ -94,20 +101,16 @@ impl NotchWatch {
         events: &mut Vec<GestureEvent>,
     ) {
         for (axis, state) in Axis::ALL.into_iter().zip(&mut self.axes) {
-            let axis_options = options.axis(axis);
+            let opt = options.axis(axis);
             let Some(to) = axis.value(camera) else { continue };
             let Some(from) = state.last.replace(to) else { continue };
-            if !axis_options.enabled || axis_options.notches.is_empty() {
+            if !opt.enabled || opt.notches.is_empty() {
                 continue;
             }
             let (capture, rearm) = axis.capture_and_rearm();
-            let notches = &axis_options.notches;
+            let notches = &opt.notches;
             if !state.driven {
-                // Watching starts over wherever the camera carries the axis:
-                // a notch it rests on when the gesture takes it up is silent,
-                // as one a gesture starts at is.
-                state.disarmed.clear();
-                for_each_reached(axis, notches, to, 0.0, capture, |key| state.disarmed.push(key));
+                state.reset_disarmed(axis, notches, to, capture);
                 continue;
             }
             let travel = PeriodicGrid::signed_delta(axis.circular(), from, to);
@@ -121,11 +124,11 @@ impl NotchWatch {
                     first.get_or_insert(key);
                 }
             });
-            state.disarmed.retain(|&key| {
+            state.disarmed.retain(|&(idx, step)| {
                 notches
-                    .get(key.0)
+                    .get(idx)
                     .and_then(|n| PeriodicGrid::new(n.spacing, n.offset, axis.circular()))
-                    .is_some_and(|grid| PeriodicGrid::distance(axis.circular(), grid.value_at(key.1), to) <= rearm)
+                    .is_some_and(|grid| PeriodicGrid::distance(axis.circular(), grid.value_at(step), to) <= rearm)
             });
             let Some((index, step)) = first else { continue };
             if state.last_event.is_some_and(|last| now - last < MIN_INTERVAL_MS) {

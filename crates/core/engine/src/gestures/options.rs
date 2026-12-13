@@ -40,14 +40,7 @@ impl Detent {
     /// Whether this detent applies any resistance.
     #[must_use]
     pub fn is_enabled(&self) -> bool {
-        self.spacing.is_finite()
-            && self.spacing > 0.0
-            && self.offset.is_finite()
-            && self.width.is_finite()
-            && self.width > 0.0
-            && self.strength.is_finite()
-            && self.strength > 0.0
-            && self.strength <= 1.0
+        self.is_valid() && self.width > 0.0 && self.strength > 0.0
     }
 
     pub(crate) fn is_valid(&self) -> bool {
@@ -60,92 +53,87 @@ impl Detent {
             && (0.0..=1.0).contains(&self.strength)
     }
 
-    /// Maps a continuous raw input `delta` from `current` through the detent
-    /// well, returning the new displayed axis value.
-    #[must_use]
-    pub(crate) fn step(&self, current: f64, delta: f64, circular: bool) -> f64 {
-        if !self.is_enabled() || delta == 0.0 || !current.is_finite() || !delta.is_finite() {
-            return current + delta;
+    /// Returns `(grid, displayed_w, raw_w, debt)` for an enabled detent, or
+    /// `None` if degenerate.
+    fn well(&self, circular: bool) -> Option<(PeriodicGrid, f64, f64, f64)> {
+        if !self.is_enabled() {
+            return None;
         }
-        let s = self.strength;
-        let result = if circular {
-            self.step_circular(current, delta, s)
-        } else {
-            let cell = self.spacing;
-            let displayed_w = self.width.min(0.5 * cell);
-            let raw_w = displayed_w / (1.0 - 0.5 * s);
-            let debt = raw_w - displayed_w;
-            let raw_cell = cell + 2.0 * debt;
-            if !raw_cell.is_finite() || raw_cell <= 0.0 {
-                return current + delta;
-            }
-
-            let k = ((current - self.offset) / cell).round();
-            let target = self.offset + k * cell;
-            let r_next = inv_well(current - target, raw_w, s) + delta;
-            let cell_shift = (r_next / raw_cell).round();
-            let r_wrapped = r_next - cell_shift * raw_cell;
-            target + cell_shift * cell + eval_well(r_wrapped, raw_w, s)
-        };
-        if result.is_finite() { result } else { current + delta }
-    }
-
-    /// Circular bearing detent: targets lie within one turn from `offset`
-    /// (`0, spacing, …, (n-1)*spacing` modulo 360°), matching snaps and notches.
-    fn step_circular(&self, current: f64, delta: f64, s: f64) -> f64 {
-        let Some(grid) = PeriodicGrid::new(self.spacing, self.offset, true) else {
-            return current + delta;
-        };
-        let (spacing, n, last_gap) = grid.circular_layout();
-        let displayed_w = self.width.min(0.5 * spacing).min(0.5 * last_gap);
-        if displayed_w <= 0.0 {
-            return current + delta;
-        }
-        let raw_w = displayed_w / (1.0 - 0.5 * s);
-        let debt = raw_w - displayed_w;
-        let raw_step = spacing + 2.0 * debt;
-        let raw_turn = 360.0 + 2.0 * n * debt;
-        if !raw_turn.is_finite() || raw_turn <= 0.0 {
-            return current + delta;
-        }
-
-        let rel = current - self.offset;
-        let turn = (rel / 360.0).floor();
-        let u = rel - turn * 360.0;
-        let (target_u, target_r) = PeriodicGrid::circular_target(u, spacing, 360.0, n)
-            .map_or((360.0, raw_turn), |idx| (idx * spacing, idx * raw_step));
-        let r_next = target_r + inv_well(u - target_u, raw_w, s) + delta;
-        let turn_shift = (r_next / raw_turn).floor();
-        let r_in_turn = r_next - turn_shift * raw_turn;
-        let (next_target_u, next_target_r) = PeriodicGrid::circular_target(r_in_turn, raw_step, raw_turn, n)
-            .map_or((360.0, raw_turn), |idx| (idx * spacing, idx * raw_step));
-        self.offset + (turn + turn_shift) * 360.0 + next_target_u + eval_well(r_in_turn - next_target_r, raw_w, s)
-    }
-
-    /// Instantaneous movement gain `dy / dr ∈ [1 - strength, 1]` at displayed
-    /// value `current`.
-    #[must_use]
-    pub(crate) fn gain(&self, current: f64, circular: bool) -> f64 {
-        if !self.is_enabled() || !current.is_finite() {
-            return 1.0;
-        }
-        let Some(grid) = PeriodicGrid::new(self.spacing, self.offset, circular) else {
-            return 1.0;
-        };
-        let s = self.strength;
+        let grid = PeriodicGrid::new(self.spacing, self.offset, circular)?;
         let displayed_w = if circular {
             let (spacing, _, last_gap) = grid.circular_layout();
             self.width.min(0.5 * spacing).min(0.5 * last_gap)
         } else {
             self.width.min(0.5 * self.spacing)
         };
-        let y = -grid.nearest_delta(current);
-        if displayed_w <= 0.0 || !y.is_finite() || y.abs() >= displayed_w {
+        if displayed_w <= 0.0 {
+            return None;
+        }
+        let raw_w = displayed_w / (1.0 - 0.5 * self.strength);
+        let debt = raw_w - displayed_w;
+        raw_w.is_finite().then_some((grid, displayed_w, raw_w, debt))
+    }
+
+    /// Maps a continuous raw input `delta` from `current` through the detent
+    /// well, returning the new displayed axis value.
+    #[must_use]
+    pub(crate) fn step(&self, current: f64, delta: f64, circular: bool) -> f64 {
+        let Some((grid, _, raw_w, debt)) = self.well(circular) else {
+            return current + delta;
+        };
+        if delta == 0.0 || !current.is_finite() || !delta.is_finite() {
+            return current + delta;
+        }
+        let s = self.strength;
+        let result = if circular {
+            let (spacing, n, _) = grid.circular_layout();
+            let raw_step = spacing + 2.0 * debt;
+            let raw_turn = 360.0 + 2.0 * n * debt;
+            if !raw_turn.is_finite() || raw_turn <= 0.0 {
+                return current + delta;
+            }
+            let target_at = |x: f64, step: f64, period: f64| {
+                PeriodicGrid::circular_target(x, step, period, n)
+                    .map_or((360.0, raw_turn), |idx| (idx * spacing, idx * raw_step))
+            };
+            let rel = current - self.offset;
+            let turn = (rel / 360.0).floor();
+            let u = rel - turn * 360.0;
+            let (target_u, target_r) = target_at(u, spacing, 360.0);
+            let r_next = target_r + inv_well(u - target_u, raw_w, s) + delta;
+            let turn_shift = (r_next / raw_turn).floor();
+            let r_in_turn = r_next - turn_shift * raw_turn;
+            let (next_u, next_r) = target_at(r_in_turn, raw_step, raw_turn);
+            self.offset + (turn + turn_shift) * 360.0 + next_u + eval_well(r_in_turn - next_r, raw_w, s)
+        } else {
+            let raw_cell = self.spacing + 2.0 * debt;
+            if !raw_cell.is_finite() || raw_cell <= 0.0 {
+                return current + delta;
+            }
+            let target = self.offset + ((current - self.offset) / self.spacing).round() * self.spacing;
+            let r_next = inv_well(current - target, raw_w, s) + delta;
+            let shift = (r_next / raw_cell).round();
+            target + shift * self.spacing + eval_well(r_next - shift * raw_cell, raw_w, s)
+        };
+        if result.is_finite() { result } else { current + delta }
+    }
+
+    /// Instantaneous movement gain `dy / dr ∈ [1 - strength, 1]` at displayed
+    /// value `current`.
+    #[must_use]
+    pub(crate) fn gain(&self, current: f64, circular: bool) -> f64 {
+        let Some((grid, displayed_w, raw_w, _)) = self.well(circular) else {
+            return 1.0;
+        };
+        if !current.is_finite() {
             return 1.0;
         }
-        let raw_w = displayed_w / (1.0 - 0.5 * s);
-        let r = inv_well(y, raw_w, s);
-        let gain = 1.0 - 0.5 * s * (1.0 + (PI * r / raw_w).cos());
+        let y = -grid.nearest_delta(current);
+        if !y.is_finite() || y.abs() >= displayed_w {
+            return 1.0;
+        }
+        let r = inv_well(y, raw_w, self.strength);
+        let gain = 1.0 - 0.5 * self.strength * (1.0 + (PI * r / raw_w).cos());
         if gain.is_finite() { gain } else { 1.0 }
     }
 }

@@ -17,21 +17,22 @@ use crate::gestures::options::{Axis, Detent};
 #[must_use]
 pub fn apply_detents(camera: &CameraOptions, delta: &CameraDelta, detents: [Option<Detent>; 3]) -> CameraDelta {
     let mut out = delta.clone();
-    if let (Some(scale), Some(detent)) = (out.scale.filter(|s| *s > 0.0), detents[Axis::Zoom.index()])
-        && let Some(cur) = Axis::Zoom.value(camera)
+    let step = |axis: Axis, value: f64| -> f64 {
+        match (detents[axis.index()], axis.value(camera)) {
+            (Some(detent), Some(cur)) => detent.step(cur, value, axis.circular()) - cur,
+            _ => value,
+        }
+    };
+    if let (Some(scale), Some(detent), Some(cur)) =
+        (out.scale.filter(|s| *s > 0.0), detents[Axis::Zoom.index()], Axis::Zoom.value(camera))
     {
-        let dz = detent.step(cur, scale.log2(), false) - cur;
-        out.scale = Some(dz.exp2());
+        out.scale = Some((detent.step(cur, scale.log2(), Axis::Zoom.circular()) - cur).exp2());
     }
-    if let (Some(bearing), Some(detent)) = (out.bearing, detents[Axis::Bearing.index()])
-        && let Some(cur) = Axis::Bearing.value(camera)
-    {
-        out.bearing = Some(detent.step(cur, bearing, true) - cur);
+    if let Some(bearing) = out.bearing {
+        out.bearing = Some(step(Axis::Bearing, bearing));
     }
-    if let (Some(pitch), Some(detent)) = (out.pitch, detents[Axis::Pitch.index()])
-        && let Some(cur) = Axis::Pitch.value(camera)
-    {
-        out.pitch = Some(detent.step(cur, pitch, false) - cur);
+    if let Some(pitch) = out.pitch {
+        out.pitch = Some(step(Axis::Pitch, pitch));
     }
     out
 }

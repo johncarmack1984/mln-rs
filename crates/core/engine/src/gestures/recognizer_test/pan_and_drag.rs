@@ -112,6 +112,28 @@ fn a_flick_that_catches_a_glide_carries_its_speed() {
 }
 
 #[test]
+fn a_tap_that_catches_a_zoom_in_glide_stops_it() {
+    let mut rig = Rig::new();
+    for _ in 0..8 {
+        rig.now += 16.0;
+        rig.pinch(2f64.powf(0.05), 0.0);
+    }
+    assert!(rig.delta_end(None));
+    rig.frame();
+    rig.frame();
+    assert!(rig.input.camera.in_transition());
+
+    // A tap catches the zoom-in glide and must not restart it on lift.
+    rig.down(1, PointerKind::Touch, 400.0, 300.0);
+    rig.now += 16.0;
+    rig.up(1, 400.0, 300.0);
+    let caught_zoom = rig.zoom();
+    assert!(!rig.input.camera.in_transition());
+    rig.settle();
+    assert_abs_diff_eq!(rig.zoom(), caught_zoom, epsilon = 1e-9);
+}
+
+#[test]
 fn braking_before_the_release_still_glides_forward() {
     // 50 px in 16 ms, then 2 px more 8 ms later, released 1 ms after. A
     // least-squares quadratic read that as −2750 px/s, a glide backwards;

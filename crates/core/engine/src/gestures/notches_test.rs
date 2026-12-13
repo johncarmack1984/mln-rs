@@ -27,7 +27,7 @@ impl Probe {
     }
 
     fn drive(&mut self) {
-        self.watch.drive(self.axis == Axis::Zoom, self.axis == Axis::Bearing, self.axis == Axis::Pitch);
+        self.watch.drive([self.axis == Axis::Zoom, self.axis == Axis::Bearing, self.axis == Axis::Pitch]);
     }
 
     /// The notch, and its kind, that moving to `to` at `now` reports.

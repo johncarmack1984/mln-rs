@@ -811,6 +811,67 @@ fn camera_center_anchors_preserve_the_padded_center_across_gestures_and_deltas()
 }
 
 #[test]
+fn mixed_anchor_pinch_without_pan_applies_focal_before_center() {
+    let mut options = GestureOptions::default();
+    options.gestures.pinch.pan = false;
+    options.gestures.pinch.zoom_anchor = GestureAnchor::CameraCenter;
+    options.gestures.pinch.rotate_anchor = GestureAnchor::FocalPoint;
+    options.axes.bearing.detent = None;
+    options.axes.zoom.detent = None;
+    let mut rig = Rig::with(&options);
+
+    // Off-center pinch centered at (200, 400) while camera center is (400, 300).
+    let focal = p(200.0, 400.0);
+    rig.down(1, PointerKind::Touch, 100.0, 400.0);
+    rig.down(2, PointerKind::Touch, 300.0, 400.0);
+    // Arm both zoom and rotation, then measure one clean combined step.
+    for i in 1..=6 {
+        let half = 100.0 + 15.0 * f64::from(i);
+        let a = f64::from(i) * 0.1;
+        rig.now += 16.0;
+        rig.to(1, focal.x - half * a.cos(), focal.y - half * a.sin());
+        rig.to(2, focal.x + half * a.cos(), focal.y + half * a.sin());
+    }
+    let before = rig.input.camera.camera();
+    let half0 = 100.0 + 15.0 * 6.0;
+    let a0: f64 = 6.0 * 0.1;
+    let p1 = DVec2::new(focal.x - half0 * a0.cos(), focal.y - half0 * a0.sin());
+    let p2 = DVec2::new(focal.x + half0 * a0.cos(), focal.y + half0 * a0.sin());
+    let half1 = 100.0 + 15.0 * 7.0;
+    let a1: f64 = 7.0 * 0.1;
+    let p1_next = DVec2::new(focal.x - half1 * a1.cos(), focal.y - half1 * a1.sin());
+    let mid1 = (p1_next + p2) * 0.5;
+    let v0 = p2 - p1;
+    let v1 = p2 - p1_next;
+    let scale = v1.length() / v0.length();
+    let bearing = -(v0.x * v1.y - v0.y * v1.x).atan2(v0.dot(v1)).to_degrees();
+
+    // Expected: focal rotation runs before center zoom.
+    let mut expected = Rig::with(&options);
+    expected.input.camera.jump_to(&before);
+    expected.input.camera.apply_camera_delta(&CameraDelta {
+        bearing: Some(bearing),
+        anchor: Some(to_screen(mid1)),
+        phase: GesturePhase::Update,
+        ..CameraDelta::default()
+    });
+    expected.input.camera.apply_camera_delta(&CameraDelta {
+        scale: Some(scale),
+        anchor: None,
+        phase: GesturePhase::Update,
+        ..CameraDelta::default()
+    });
+
+    rig.now += 16.0;
+    rig.to(1, p1_next.x, p1_next.y);
+
+    let actual_center = rig.input.camera.camera().center.unwrap();
+    let expected_center = expected.input.camera.camera().center.unwrap();
+    assert_abs_diff_eq!(actual_center.latitude(), expected_center.latitude(), epsilon = 1e-12);
+    assert_abs_diff_eq!(actual_center.longitude(), expected_center.longitude(), epsilon = 1e-12);
+}
+
+#[test]
 fn a_pan_delta_with_an_anchor_does_not_reanchor_an_in_flight_center_zoom_ease() {
     let mut rig = Rig::new();
     let padding = crate::geo::EdgeInsets { top: 0.0, left: 0.0, bottom: 200.0, right: 0.0 };
