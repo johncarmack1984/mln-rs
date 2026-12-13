@@ -721,17 +721,18 @@ impl Runtime {
             "Runtime",
             mln_engine::exec::thread::Priority::Display,
             move || {
-                let own_pool = context.pool().clone();
-                let mut core = CoreState::Live(Box::new(RuntimeCore::new(context, queue.clone(), queued, failure)));
-                queue.run(&mut core);
-                // What comes after the shutdown drops at once, so tasks that hold
-                // the queue can't keep it alive.
-                queue.close();
-                drop(core);
-                // Nothing of the runtime runs after this, but a render session
-                // that kept its graphics forgot its renderer, which holds the
-                // pool: its workers stop here rather than with the last handle.
-                own_pool.shut_down();
+                // A renderer forgotten with its graphics can keep a pool
+                // handle, so stop the workers when the runtime thread exits.
+                struct StopPool(Pool);
+                impl Drop for StopPool {
+                    fn drop(&mut self) {
+                        self.0.shut_down();
+                    }
+                }
+                let _stop_pool = StopPool(context.pool().clone());
+                queue.run_until_closed(|| {
+                    CoreState::Live(Box::new(RuntimeCore::new(context, queue.clone(), queued, failure)))
+                });
             },
         )
         .map_err(|error| Error::failed(format!("can't start the runtime's thread: {error}")))?;

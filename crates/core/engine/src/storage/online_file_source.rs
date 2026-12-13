@@ -646,14 +646,7 @@ impl OnlineFileSource {
         let (mut source, core) = Self::with_core_http(network, make_http);
         let queue = source.queue.clone();
         // The core, and its HTTP client, are made on the thread.
-        let thread = crate::exec::thread::spawn("OnlineFileSource", move || {
-            let mut core = core();
-            queue.run(&mut core);
-            // What comes once the source has dropped, such as a transfer's
-            // late response, drops at once.
-            queue.close();
-            drop(core);
-        });
+        let thread = crate::exec::thread::spawn("OnlineFileSource", move || queue.run_until_closed(core));
         match thread {
             Ok(thread) => *source.thread.get_mut() = Some(thread),
             Err(error) => {
@@ -765,21 +758,22 @@ impl OnlineFileSource {
     }
 
     /// Whether a thread, or the caller, runs the source's core.
-    #[cfg(not(target_family = "wasm"))]
     fn is_running(&self) -> bool {
+        if self.queue.is_closed() {
+            return false;
+        }
         #[cfg(all(any(test, feature = "bench"), not(target_family = "wasm")))]
         if self.driven {
             return true;
         }
-        self.thread.lock().is_some()
-    }
-
-    /// Whether a thread runs the source's core: in the browser the host's
-    /// does.
-    #[cfg(target_family = "wasm")]
-    #[expect(clippy::unused_self, reason = "the threads of other builds can fail to start")]
-    fn is_running(&self) -> bool {
-        true
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.thread.lock().is_some()
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            true
+        }
     }
 
     /// Stops the source, as its drop does, for an owner that must know its

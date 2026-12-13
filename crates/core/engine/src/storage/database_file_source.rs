@@ -144,13 +144,7 @@ impl<E: 'static> DatabaseFileSource<E> {
         let queue = DatabaseQueue::new();
         let own = queue.clone();
         let thread = crate::exec::thread::spawn("DatabaseFileSource", move || {
-            let mut worker = DatabaseWorker::new(&own, network, &cache_path, read_only, make);
-            own.run(&mut worker);
-            // What comes once the database has dropped drops at once, so the
-            // handles that the worker's extension holds can't keep the queue
-            // alive.
-            own.close();
-            drop(worker);
+            own.run_until_closed(|| DatabaseWorker::new(&own, network, &cache_path, read_only, make));
         })
         .inspect_err(
             |error| tracing::error!(target: log_target::DATABASE, error = %error, "The database's thread didn't start"),
@@ -263,7 +257,7 @@ impl<E: 'static> Cache for DatabaseFileSource<E> {
 
 impl<E: 'static> FileSource for DatabaseFileSource<E> {
     fn load(&self, resource: &Resource, responder: Responder) {
-        if self.thread.lock().is_none() {
+        if self.thread.lock().is_none() || self.queue.is_closed() {
             let mut response = Response::new();
             response.error = Some(Box::new(ResourceError::new(Reason::Other, "The database's thread isn't running.")));
             responder.send(response);
@@ -289,6 +283,23 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
+    use crate::storage::FileSourceExt;
+
+    #[test]
+    fn loads_fail_immediately_after_the_worker_panics() {
+        let database = DatabaseFileSource::new(":memory:", None);
+        database.invoke(|_| panic!("database task failed"));
+        let (pending, closed) = mpsc::channel::<()>();
+        database.invoke(move |_| drop(pending));
+        assert!(closed.recv().is_err());
+
+        let (tx, rx) = mpsc::channel();
+        let _request = database.request(&Resource::style("https://example.com/style.json"), move |response| {
+            tx.send(response.error).unwrap();
+        });
+        assert_eq!(rx.try_recv().unwrap().unwrap().reason, Reason::Other);
+        drop(database);
+    }
 
     #[test]
     fn a_drop_waits_for_the_work_sent_before() {

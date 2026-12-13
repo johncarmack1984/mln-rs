@@ -4,7 +4,7 @@
 //!
 //! A task can be posted to run as soon as the owner runs the queue, or once
 //! a deadline passes, and a timed task can be cancelled until it runs. A
-//! thread of its own runs the queue with [`Queue::run`], which parks until a
+//! dedicated thread uses [`Queue::run_until_closed`], which parks until a
 //! task arrives or the next deadline passes. A host that has its own loop,
 //! such as the browser's pump, runs it with [`Queue::run_for`] instead, and
 //! learns of new work through the queue's waker.
@@ -435,6 +435,24 @@ impl<S> Queue<S> {
         self.run_with(state, |_| {});
     }
 
+    /// Runs a dedicated worker until [`stop`](Self::stop), closing the queue
+    /// before dropping its state, even if initialization or a task unwinds.
+    pub fn run_until_closed(&self, make: impl FnOnce() -> S) {
+        struct Close<'a, S>(&'a Queue<S>);
+        impl<S> Drop for Close<'_, S> {
+            fn drop(&mut self) {
+                self.0.close();
+            }
+        }
+
+        // Guard initialization, then move the guard so it drops before
+        // state and rejects posts from handles that state owns.
+        let on_init = Close(self);
+        let mut state = make();
+        let _before_state = on_init;
+        self.run(&mut state);
+    }
+
     /// [`run`](Self::run), and `each_turn` after each turn, before the
     /// queue parks, for an owner with work of its own on this thread, which
     /// wakes the queue when it has some.
@@ -462,6 +480,12 @@ impl<S> Queue<S> {
     #[must_use]
     pub fn is_stopped(&self) -> bool {
         self.inner.state.lock().stopped
+    }
+
+    /// Whether the queue rejects new tasks.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.inner.state.lock().closed
     }
 
     /// Drops waiting tasks and rejects future posts, for an owner that
@@ -734,6 +758,44 @@ mod tests {
         let stop = queue.clone();
         queue.post_after(Duration::from_millis(10), move |_| stop.stop());
         assert_eq!(thread.join().unwrap(), 110);
+    }
+
+    #[rstest::rstest]
+    #[case::stop(false)]
+    #[case::task_panic(true)]
+    fn a_worker_closes_its_queue_before_dropping_state(#[case] panics: bool) {
+        struct Worker(Queue<Self>, std::sync::mpsc::Sender<bool>);
+        impl Drop for Worker {
+            fn drop(&mut self) {
+                let _ = self.1.send(self.0.is_closed());
+            }
+        }
+
+        let queue = Queue::new();
+        let (tx, closed) = std::sync::mpsc::channel();
+        let waiting = Arc::new(());
+        let weak = Arc::downgrade(&waiting);
+        queue.post_after(HOUR, move |_| drop(waiting));
+        if panics {
+            queue.post(|_| panic!("task failed"));
+        } else {
+            queue.stop();
+        }
+        let own = queue.clone();
+        let thread = std::thread::spawn(move || own.run_until_closed(|| Worker(own.clone(), tx)));
+        assert_eq!(thread.join().is_err(), panics);
+        assert_eq!(closed.try_recv(), Ok(true));
+        assert!(weak.upgrade().is_none());
+        assert!(queue.try_post(|_| {}).is_err());
+    }
+
+    #[test]
+    fn a_worker_closes_its_queue_if_initialization_panics() {
+        let queue = Queue::<()>::new();
+        let own = queue.clone();
+        let thread = std::thread::spawn(move || own.run_until_closed(|| panic!("initialization failed")));
+        assert!(thread.join().is_err());
+        assert!(queue.is_closed());
     }
 
     #[test]

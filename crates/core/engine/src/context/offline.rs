@@ -288,6 +288,19 @@ mod tests {
     }
 
     #[test]
+    fn a_database_worker_panic_cancels_waiting_and_later_region_queries() {
+        let database = region_database(":memory:", None, crate::tests::registry());
+        let paused = database.pause();
+        database.invoke(|_| panic!("database task failed"));
+        let waiting = await_db(&database, |reply| {
+            database.list_offline_regions(reply);
+            drop(paused);
+        });
+        assert_eq!(waiting.unwrap_err().kind, ErrorKind::Cancelled);
+        assert_eq!(Offline::new(&database).regions().unwrap_err().kind, ErrorKind::Cancelled);
+    }
+
+    #[test]
     fn updating_a_region_installs_the_observer_before_starting_the_download() {
         let network = Arc::new(StubFileSource::new(ResponseType::Manual));
         let database = region_database(":memory:", Some(network), crate::tests::registry());
