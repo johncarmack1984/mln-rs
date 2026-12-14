@@ -12,19 +12,33 @@
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
 pub(crate) mod display_link {
     use core::ffi::c_void;
+    use core::ptr::NonNull;
     use std::collections::VecDeque;
     use std::sync::mpsc;
+    #[cfg(not(target_os = "macos"))]
+    use std::sync::{Arc, Weak};
     use std::thread::{self, ThreadId};
     use std::time::Duration;
 
+    #[cfg(not(target_os = "macos"))]
+    use block2::RcBlock;
     use mln_style::error::Error;
+    #[cfg(not(target_os = "macos"))]
+    use objc2::rc::Weak as ObjcWeak;
     use objc2::rc::{Retained, autoreleasepool};
-    use objc2::runtime::{AnyObject, NSObject};
-    use objc2::{AllocAnyThread, DefinedClass, define_class, msg_send, sel};
+    use objc2::runtime::{AnyClass, AnyObject, NSObject};
+    #[cfg(not(target_os = "macos"))]
+    use objc2::runtime::{NSObjectProtocol, ProtocolObject};
+    use objc2::{AllocAnyThread, DefinedClass, MainThreadMarker, define_class, msg_send, sel};
     use objc2_core_foundation::{
         CFRetained, CFRunLoop, CFRunLoopSource, CFRunLoopSourceContext, kCFRunLoopDefaultMode,
     };
     use objc2_foundation::{NSDefaultRunLoopMode, NSRunLoop};
+    #[cfg(not(target_os = "macos"))]
+    use objc2_foundation::{
+        NSNotification, NSNotificationCenter, NSNotificationName, NSOperationQueue, NSProcessInfo,
+        NSProcessInfoPowerStateDidChangeNotification, NSProcessInfoThermalStateDidChangeNotification,
+    };
     use objc2_quartz_core::{CADisplayLink, CAFrameRateRange, CAFrameRateRangeDefault};
     use parking_lot::Mutex;
 
@@ -36,6 +50,15 @@ pub(crate) mod display_link {
     #[cfg(target_os = "macos")]
     #[link(name = "AppKit", kind = "framework")]
     unsafe extern "C" {}
+
+    // UIScreen and the screen/app notifications that refresh its maximum frame
+    // rate are UIKit's.
+    #[cfg(not(target_os = "macos"))]
+    #[link(name = "UIKit", kind = "framework")]
+    unsafe extern "C" {
+        static UIScreenModeDidChangeNotification: &'static NSNotificationName;
+        static UIApplicationDidBecomeActiveNotification: &'static NSNotificationName;
+    }
 
     type Task = Box<dyn FnOnce() + Send>;
 
@@ -195,22 +218,129 @@ pub(crate) mod display_link {
         }
     }
 
+    fn default_range() -> CAFrameRateRange {
+        // SAFETY: a constant of Core Animation's.
+        unsafe { CAFrameRateRangeDefault }
+    }
+
+    fn limit_range(limit: Limit) -> CAFrameRateRange {
+        let rate = limit.frames_per_second() as f32;
+        CAFrameRateRange { minimum: rate, maximum: rate, preferred: rate }
+    }
+
+    /// The frame rate range a link asks for without a limit on a screen whose
+    /// maximum rate is `highest` frames per second.
+    ///
+    /// On iPhone, a link left at `CAFrameRateRangeDefault` calls back at 60 Hz
+    /// even on a 120 Hz screen, so the range prefers the screen's highest rate. Core Animation rejects a range with a nonzero maximum and
+    /// a zero minimum, so the minimum is half the maximum and at least 60 Hz,
+    /// clamped to `highest` for lower-rate displays.
+    #[cfg(any(test, not(target_os = "macos")))]
+    fn range_for_rate(highest: isize, default: CAFrameRateRange) -> CAFrameRateRange {
+        if highest <= 0 {
+            return default;
+        }
+        let highest = highest as f32;
+        let minimum = (highest / 2.0).max(60.0).min(highest);
+        CAFrameRateRange { minimum, maximum: highest, preferred: highest }
+    }
+
+    /// The link's active limit and unlimited range on iOS and tvOS, where the
+    /// screen's maximum rate can change with Low Power Mode, thermal state, or
+    /// display mode changes.
+    #[cfg(any(test, not(target_os = "macos")))]
+    struct RateState {
+        limit: Option<Limit>,
+        unlimited: CAFrameRateRange,
+        invalidated: bool,
+    }
+
+    #[cfg(any(test, not(target_os = "macos")))]
+    impl RateState {
+        fn new(limit: Option<Limit>, unlimited: CAFrameRateRange) -> Self {
+            Self { limit, unlimited, invalidated: false }
+        }
+
+        /// Applies `limit`, returning the range to set on the display link.
+        fn set_limit(&mut self, limit: Option<Limit>) -> CAFrameRateRange {
+            self.limit = limit;
+            match limit {
+                Some(limit) => limit_range(limit),
+                None => self.unlimited,
+            }
+        }
+
+        /// Updates the range used without a limit, returning it when the
+        /// display link should apply it now.
+        fn set_unlimited(&mut self, unlimited: CAFrameRateRange) -> Option<CAFrameRateRange> {
+            if self.unlimited == unlimited {
+                return None;
+            }
+            self.unlimited = unlimited;
+            (!self.invalidated && self.limit.is_none()).then_some(unlimited)
+        }
+
+        fn invalidate(&mut self) {
+            self.invalidated = true;
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    struct LinkInner {
+        link: Retained<CADisplayLink>,
+        rate: Mutex<RateState>,
+    }
+
+    // SAFETY: the link's methods run only on the thread that makes it, until
+    // it hands the link to the link thread, and on the link thread after;
+    // other threads only retain and release it, which is thread-safe.
+    #[cfg(not(target_os = "macos"))]
+    unsafe impl Send for LinkInner {}
+    // SAFETY: as for `Send`.
+    #[cfg(not(target_os = "macos"))]
+    unsafe impl Sync for LinkInner {}
+
     /// A display link, which only the link thread uses.
+    #[cfg(target_os = "macos")]
     #[derive(Clone)]
     struct Link(Retained<CADisplayLink>);
 
     // SAFETY: the link's methods run only on the thread that makes it, until
     // it hands the link to the link thread, and on the link thread after;
     // other threads only retain and release it, which is thread-safe.
+    #[cfg(target_os = "macos")]
     unsafe impl Send for Link {}
     // SAFETY: as for `Send`.
+    #[cfg(target_os = "macos")]
     unsafe impl Sync for Link {}
 
+    /// A display link, which only the link thread uses.
+    #[cfg(not(target_os = "macos"))]
+    struct Link(Arc<LinkInner>);
+
+    #[cfg(not(target_os = "macos"))]
+    impl Clone for Link {
+        fn clone(&self) -> Self {
+            Self(Arc::clone(&self.0))
+        }
+    }
+
     impl Link {
+        fn raw(&self) -> &CADisplayLink {
+            #[cfg(target_os = "macos")]
+            {
+                &self.0
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                &self.0.link
+            }
+        }
+
         /// Resumes the link, which calls back at the next refresh. Runs on
         /// the link thread.
         fn resume(&self) {
-            self.0.setPaused(false);
+            self.raw().setPaused(false);
             #[cfg(any(test, feature = "testing"))]
             {
                 LINKS.lock().resumed(self);
@@ -221,41 +351,57 @@ pub(crate) mod display_link {
         /// or, without one, run at its own rate again. Runs on the link
         /// thread.
         fn set_limit(&self, limit: Option<Limit>) {
+            #[cfg(target_os = "macos")]
             let range = match limit {
-                Some(limit) => {
-                    let rate = limit.frames_per_second() as f32;
-                    CAFrameRateRange { minimum: rate, maximum: rate, preferred: rate }
-                }
-                // SAFETY: a constant of Core Animation's.
-                None => unsafe { CAFrameRateRangeDefault },
+                Some(limit) => limit_range(limit),
+                None => default_range(),
             };
-            self.0.setPreferredFrameRateRange(range);
+            #[cfg(not(target_os = "macos"))]
+            let range = self.0.rate.lock().set_limit(limit);
+            self.raw().setPreferredFrameRateRange(range);
+        }
+
+        /// Updates the screen's unlimited range after a display or system
+        /// state change. Runs on the link thread.
+        #[cfg(not(target_os = "macos"))]
+        fn set_unlimited(&self, unlimited: CAFrameRateRange) {
+            let range = self.0.rate.lock().set_unlimited(unlimited);
+            if let Some(range) = range {
+                self.0.link.setPreferredFrameRateRange(range);
+            }
+        }
+
+        #[cfg(not(target_os = "macos"))]
+        fn downgrade(&self) -> Weak<LinkInner> {
+            Arc::downgrade(&self.0)
         }
 
         /// Runs on the link thread.
         fn add_to_current_run_loop(&self) {
             // SAFETY: the link thread's own run loop.
-            unsafe { self.0.addToRunLoop_forMode(&NSRunLoop::currentRunLoop(), NSDefaultRunLoopMode) };
+            unsafe { self.raw().addToRunLoop_forMode(&NSRunLoop::currentRunLoop(), NSDefaultRunLoopMode) };
         }
 
         /// Runs on the link thread.
         fn invalidate(&self) {
-            self.0.invalidate();
+            #[cfg(not(target_os = "macos"))]
+            self.0.rate.lock().invalidate();
+            self.raw().invalidate();
         }
 
         /// Refreshes the link at `time`, as the display would, unless it is
         /// paused, as after the display's refresh. Runs on the link thread.
         #[cfg(any(test, feature = "testing"))]
         fn refresh_unless_paused(&self, vsyncs: &Vsyncs, time: Duration) {
-            if !self.0.isPaused() {
-                refreshed(&self.0, vsyncs, time);
+            if !self.raw().isPaused() {
+                refreshed(self.raw(), vsyncs, time);
             }
         }
 
         /// Whether this is `other`.
         #[cfg(any(test, feature = "testing"))]
         fn is(&self, other: &Link) -> bool {
-            core::ptr::eq(Retained::as_ptr(&self.0), Retained::as_ptr(&other.0))
+            core::ptr::eq(self.raw(), other.raw())
         }
     }
 
@@ -299,7 +445,7 @@ pub(crate) mod display_link {
     /// An `NSView` on macOS, or a `UIView` on iOS and tvOS, whose window's
     /// display a pacer follows.
     #[derive(Clone, Copy)]
-    pub(crate) struct View(pub(crate) core::ptr::NonNull<c_void>);
+    pub(crate) struct View(pub(crate) NonNull<c_void>);
 
     impl View {
         /// The view, retained. Runs on the main thread.
@@ -316,8 +462,6 @@ pub(crate) mod display_link {
     /// a view, on any.
     #[cfg(target_os = "macos")]
     fn link_owner(view: Option<View>) -> Result<Retained<AnyObject>, Error> {
-        use objc2::runtime::AnyClass;
-
         if let Some(view) = view {
             return view.retain();
         }
@@ -332,7 +476,7 @@ pub(crate) mod display_link {
     }
 
     /// What makes the link: the view's window's `UIScreen`, or none for the
-    /// main screen's. Runs on the main thread.
+    /// main screen's. Runs on the main thread when `view` is `Some`.
     #[cfg(not(target_os = "macos"))]
     fn link_owner(view: Option<View>) -> Result<Option<Retained<AnyObject>>, Error> {
         let Some(view) = view else {
@@ -347,37 +491,25 @@ pub(crate) mod display_link {
         Ok(Some(screen))
     }
 
-    /// A display link that calls `target`.
-    fn display_link(target: &Target, view: Option<View>) -> Result<Retained<CADisplayLink>, Error> {
-        let owner = link_owner(view)?;
-        #[cfg(not(target_os = "macos"))]
-        let Some(owner) = owner else {
-            // SAFETY: a target that implements the selector.
-            return Ok(unsafe { CADisplayLink::displayLinkWithTarget_selector(target, sel!(vsync:)) });
-        };
-        #[cfg(target_os = "macos")]
-        {
-            // SAFETY: `-[NSObject respondsToSelector:]`. macOS 14 added the
-            // method to NSView and NSScreen.
-            let available: bool =
-                unsafe { msg_send![&*owner, respondsToSelector: sel!(displayLinkWithTarget:selector:)] };
-            if !available {
-                return Err(Error::unsupported("the frame pacer needs macOS 14 or later"));
-            }
-        }
-        // SAFETY: `-[NSView displayLinkWithTarget:selector:]`,
-        // `-[NSScreen displayLinkWithTarget:selector:]` or
-        // `-[UIScreen displayLinkWithTarget:selector:]`, with a target that
-        // implements the selector.
-        let link: Option<Retained<CADisplayLink>> =
-            unsafe { msg_send![&*owner, displayLinkWithTarget: target, selector: sel!(vsync:)] };
-        link.ok_or_else(|| Error::failed("the system has no display for the pacer to follow"))
-    }
-
     /// A new display link, paused and at `limit`, that reports to `vsyncs`.
+    /// macOS's link calls back at its display's highest rate with the default
+    /// range, and follows the view's window to a display with another.
+    #[cfg(target_os = "macos")]
     fn new_link(vsyncs: Vsyncs, limit: Option<Limit>, view: Option<View>) -> Result<Link, Error> {
         let target = Target::new(vsyncs);
-        let link = Link(display_link(&target, view)?);
+        let owner = link_owner(view)?;
+        // SAFETY: `-[NSObject respondsToSelector:]`. macOS 14 added the method
+        // to NSView and NSScreen.
+        let available: bool = unsafe { msg_send![&*owner, respondsToSelector: sel!(displayLinkWithTarget:selector:)] };
+        if !available {
+            return Err(Error::unsupported("the frame pacer needs macOS 14 or later"));
+        }
+        // SAFETY: `-[NSView displayLinkWithTarget:selector:]` or
+        // `-[NSScreen displayLinkWithTarget:selector:]`, with a target that
+        // implements the selector.
+        let link: Option<Retained<CADisplayLink>> =
+            unsafe { msg_send![&*owner, displayLinkWithTarget: &*target, selector: sel!(vsync:)] };
+        let link = Link(link.ok_or_else(|| Error::failed("the system has no display for the pacer to follow"))?);
         link.0.setPaused(true);
         if limit.is_some() {
             link.set_limit(limit);
@@ -385,8 +517,208 @@ pub(crate) mod display_link {
         Ok(link)
     }
 
+    /// A new display link, paused and at `limit`, that reports to `vsyncs`
+    /// and asks for `unlimited` without a limit.
+    #[cfg(not(target_os = "macos"))]
+    fn new_link(
+        vsyncs: Vsyncs,
+        limit: Option<Limit>,
+        screen: Option<&AnyObject>,
+        unlimited: CAFrameRateRange,
+    ) -> Result<Link, Error> {
+        let target = Target::new(vsyncs);
+        let link = match screen {
+            Some(screen) => {
+                // SAFETY: `-[UIScreen displayLinkWithTarget:selector:]`, with
+                // a target that implements the selector.
+                let link: Option<Retained<CADisplayLink>> =
+                    unsafe { msg_send![screen, displayLinkWithTarget: &*target, selector: sel!(vsync:)] };
+                link.ok_or_else(|| Error::failed("the system has no display for the pacer to follow"))?
+            }
+            // SAFETY: a target that implements the selector.
+            None => unsafe { CADisplayLink::displayLinkWithTarget_selector(&target, sel!(vsync:)) },
+        };
+        let link = Link(Arc::new(LinkInner { link, rate: Mutex::new(RateState::new(limit, unlimited)) }));
+        link.0.link.setPaused(true);
+        let initial = match limit {
+            Some(limit) => limit_range(limit),
+            None => unlimited,
+        };
+        if initial != default_range() {
+            link.0.link.setPreferredFrameRateRange(initial);
+        }
+        Ok(link)
+    }
+
+    /// The unlimited range for `screen` (or the main `UIScreen`). Runs on the
+    /// main thread.
+    #[cfg(not(target_os = "macos"))]
+    fn screen_unlimited_range(_main: MainThreadMarker, screen: &AnyObject) -> CAFrameRateRange {
+        // SAFETY: `-[UIScreen maximumFramesPerSecond]`, on the main thread.
+        let highest: isize = unsafe { msg_send![screen, maximumFramesPerSecond] };
+        range_for_rate(highest, default_range())
+    }
+
+    /// The unlimited range for `UIScreen.mainScreen`. Runs on the main thread.
+    #[cfg(not(target_os = "macos"))]
+    fn main_screen_unlimited_range(main: MainThreadMarker) -> Option<CAFrameRateRange> {
+        let screens = AnyClass::get(c"UIScreen")?;
+        // SAFETY: `+[UIScreen mainScreen]`, on the main thread.
+        let screen: Option<Retained<AnyObject>> = unsafe { msg_send![screens, mainScreen] };
+        screen.map(|screen| screen_unlimited_range(main, &screen))
+    }
+
+    /// A weak reference to a `UIScreen`, loaded only on the main thread.
+    #[cfg(not(target_os = "macos"))]
+    struct WeakScreen(ObjcWeak<AnyObject>);
+
+    // SAFETY: `WeakScreen` is only dereferenced on the main thread via
+    // `objc_loadWeakRetained`; dropping it calls `objc_destroyWeak`, which is
+    // thread-safe and never invokes `dealloc` on the screen.
+    #[cfg(not(target_os = "macos"))]
+    unsafe impl Send for WeakScreen {}
+    // SAFETY: as for `Send`.
+    #[cfg(not(target_os = "macos"))]
+    unsafe impl Sync for WeakScreen {}
+
+    #[cfg(not(target_os = "macos"))]
+    impl WeakScreen {
+        fn new(screen: &AnyObject) -> Self {
+            Self(ObjcWeak::new(screen))
+        }
+
+        fn unlimited_range(&self, main: MainThreadMarker) -> Option<CAFrameRateRange> {
+            let screen = self.0.load()?;
+            Some(screen_unlimited_range(main, &screen))
+        }
+    }
+
+    /// Which `UIScreen` an observer reads `maximumFramesPerSecond` from.
+    #[cfg(not(target_os = "macos"))]
+    enum ObservedScreen {
+        Main,
+        Screen(WeakScreen),
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    impl ObservedScreen {
+        fn unlimited_range(&self) -> Option<CAFrameRateRange> {
+            let main = MainThreadMarker::new()?;
+            match self {
+                Self::Main => main_screen_unlimited_range(main),
+                Self::Screen(screen) => screen.unlimited_range(main),
+            }
+        }
+    }
+
+    /// Reads the screen's maximum refresh rate on the main thread and updates
+    /// `link` on `thread` while the pacer still lives.
+    #[cfg(not(target_os = "macos"))]
+    fn refresh_unlimited(thread: &'static LinkThread, link: &Weak<LinkInner>, screen: &ObservedScreen) {
+        let Some(link) = link.upgrade() else {
+            return;
+        };
+        let Some(range) = screen.unlimited_range() else {
+            return;
+        };
+        let link = Link(link);
+        thread.send(move || link.set_unlimited(range));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    struct ObserverToken(Retained<ProtocolObject<dyn NSObjectProtocol>>);
+
+    // SAFETY: `NSNotificationCenter` observer tokens are opaque objects whose
+    // only use is `removeObserver:`, which Apple documents as thread-safe.
+    #[cfg(not(target_os = "macos"))]
+    unsafe impl Send for ObserverToken {}
+    // SAFETY: as for `Send`.
+    #[cfg(not(target_os = "macos"))]
+    unsafe impl Sync for ObserverToken {}
+
+    /// Watches the notifications that can change `UIScreen.maximumFramesPerSecond`
+    /// (display mode, Low Power Mode, thermal throttling, and returning to the
+    /// foreground) on the main queue and updates the link's unlimited range.
+    #[cfg(not(target_os = "macos"))]
+    struct ScreenObservers {
+        tokens: [ObserverToken; 4],
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    impl ScreenObservers {
+        /// Starts observing screen and system rate changes for `link`. When
+        /// `fetch_main_now` is true (a main-screen pacer made off the main
+        /// thread), also dispatches a one-shot read of `UIScreen.mainScreen`
+        /// to the main queue.
+        fn new(thread: &'static LinkThread, link: &Link, screen: Option<&AnyObject>, fetch_main_now: bool) -> Self {
+            let main_queue = NSOperationQueue::mainQueue();
+            let center = NSNotificationCenter::defaultCenter();
+            let observed = screen.map(WeakScreen::new).map_or(ObservedScreen::Main, ObservedScreen::Screen);
+
+            let weak_link = link.downgrade();
+            let block = RcBlock::new(move |_notification: NonNull<NSNotification>| {
+                crate::frame_pacer::catch_callback((), || {
+                    autoreleasepool(|_| refresh_unlimited(thread, &weak_link, &observed));
+                });
+            });
+
+            // Foundation requires reading `thermalState` before registering
+            // for `NSProcessInfoThermalStateDidChangeNotification`.
+            let _ = NSProcessInfo::processInfo().thermalState();
+
+            // SAFETY: UIKit's and Foundation's notification name constants.
+            let names: [&NSNotificationName; 4] = unsafe {
+                [
+                    UIScreenModeDidChangeNotification,
+                    NSProcessInfoPowerStateDidChangeNotification,
+                    NSProcessInfoThermalStateDidChangeNotification,
+                    UIApplicationDidBecomeActiveNotification,
+                ]
+            };
+            let tokens = names.map(|name| {
+                // SAFETY: `name` is a notification name constant, `main_queue`
+                // is the main operation queue, and `block` captures only
+                // `Send + Sync` state. No sender filter is passed, so a
+                // disconnected external `UIScreen` can deallocate safely; the
+                // callback reads through `WeakScreen`.
+                let token = unsafe {
+                    center.addObserverForName_object_queue_usingBlock(Some(name), None, Some(&main_queue), &block)
+                };
+                ObserverToken(token)
+            });
+
+            if fetch_main_now {
+                let weak_link = link.downgrade();
+                let block = RcBlock::new(move || {
+                    crate::frame_pacer::catch_callback((), || {
+                        autoreleasepool(|_| refresh_unlimited(thread, &weak_link, &ObservedScreen::Main));
+                    });
+                });
+                // SAFETY: `block` captures only `Send + Sync` state and runs
+                // on the main queue.
+                unsafe { main_queue.addOperationWithBlock(&block) };
+            }
+
+            Self { tokens }
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    impl Drop for ScreenObservers {
+        fn drop(&mut self) {
+            let center = NSNotificationCenter::defaultCenter();
+            for token in &self.tokens {
+                // SAFETY: `token` is an observer returned by
+                // `addObserverForName:object:queue:usingBlock:`.
+                unsafe { center.removeObserver(token.0.as_ref()) };
+            }
+        }
+    }
+
     /// A pacer's display link.
     pub(crate) struct DisplayLinkSource {
+        #[cfg(not(target_os = "macos"))]
+        _observers: ScreenObservers,
         thread: &'static LinkThread,
         link: Link,
     }
@@ -396,32 +728,71 @@ pub(crate) mod display_link {
         /// display. A view's link is made on the main thread, which must run
         /// this, and on macOS so is the main display's when this runs there.
         pub(crate) fn new(vsyncs: Vsyncs, limit: Option<Limit>, view: Option<View>) -> Result<Self, Error> {
-            let on_main = objc2::MainThreadMarker::new().is_some();
-            if view.is_some() && !on_main {
+            let main = MainThreadMarker::new();
+            if view.is_some() && main.is_none() {
                 return Err(Error::invalid_state("a frame pacer for a view must be made on the main thread"));
             }
-            let thread = LinkThread::get()?;
+            let failed = || Error::failed("the frame pacer's thread failed to take its display link");
             #[cfg(any(test, feature = "testing"))]
             let reports = vsyncs.clone();
-            let failed = || Error::failed("the frame pacer's thread failed to take its display link");
-            let link = if view.is_some() || (cfg!(target_os = "macos") && on_main) {
-                let link = new_link(vsyncs, limit, view)?;
-                let added = link.clone();
-                // A link calls back on the thread whose run loop it is in.
-                thread.call(move || added.add_to_current_run_loop()).ok_or_else(failed)?;
-                link
-            } else {
-                thread
-                    .call(move || {
-                        let link = new_link(vsyncs, limit, None)?;
-                        link.add_to_current_run_loop();
-                        Ok::<_, Error>(link)
-                    })
-                    .ok_or_else(failed)??
+
+            #[cfg(target_os = "macos")]
+            let (thread, link) = {
+                let thread = LinkThread::get()?;
+                let link = if view.is_some() || main.is_some() {
+                    let link = new_link(vsyncs, limit, view)?;
+                    let added = link.clone();
+                    // A link calls back on the thread whose run loop it is in.
+                    thread.call(move || added.add_to_current_run_loop()).ok_or_else(failed)?;
+                    link
+                } else {
+                    thread
+                        .call(move || {
+                            let link = new_link(vsyncs, limit, None)?;
+                            link.add_to_current_run_loop();
+                            Ok::<_, Error>(link)
+                        })
+                        .ok_or_else(failed)??
+                };
+                (thread, link)
             };
+
+            #[cfg(not(target_os = "macos"))]
+            let (observers, thread, link) = {
+                let screen = link_owner(view)?;
+                let unlimited = match (main, screen.as_deref()) {
+                    (Some(main), Some(screen)) => screen_unlimited_range(main, screen),
+                    (Some(main), None) => main_screen_unlimited_range(main).unwrap_or_else(default_range),
+                    (None, _) => default_range(),
+                };
+                let thread = LinkThread::get()?;
+                let link = if let Some(screen) = screen.as_deref() {
+                    let link = new_link(vsyncs, limit, Some(screen), unlimited)?;
+                    let added = link.clone();
+                    // A link calls back on the thread whose run loop it is in.
+                    thread.call(move || added.add_to_current_run_loop()).ok_or_else(failed)?;
+                    link
+                } else {
+                    thread
+                        .call(move || {
+                            let link = new_link(vsyncs, limit, None, unlimited)?;
+                            link.add_to_current_run_loop();
+                            Ok::<_, Error>(link)
+                        })
+                        .ok_or_else(failed)??
+                };
+                let observers = ScreenObservers::new(thread, &link, screen.as_deref(), main.is_none());
+                (observers, thread, link)
+            };
+
             #[cfg(any(test, feature = "testing"))]
             LINKS.lock().links.push((link.clone(), reports, thread::current().id()));
-            Ok(Self { thread, link })
+            Ok(Self {
+                #[cfg(not(target_os = "macos"))]
+                _observers: observers,
+                thread,
+                link,
+            })
         }
     }
 
@@ -510,6 +881,49 @@ pub(crate) mod display_link {
                     }
                 })
                 .ok_or_else(|| Error::failed("a display link's refresh panicked"))
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn range_for_rate_prefers_highest_with_nonzero_minimum() {
+            let default = default_range();
+            assert_eq!(range_for_rate(0, default), default);
+            assert_eq!(range_for_rate(-60, default), default);
+            assert_eq!(range_for_rate(50, default), CAFrameRateRange { minimum: 50.0, maximum: 50.0, preferred: 50.0 });
+            assert_eq!(range_for_rate(60, default), CAFrameRateRange { minimum: 60.0, maximum: 60.0, preferred: 60.0 });
+            assert_eq!(
+                range_for_rate(120, default),
+                CAFrameRateRange { minimum: 60.0, maximum: 120.0, preferred: 120.0 }
+            );
+            assert_eq!(
+                range_for_rate(240, default),
+                CAFrameRateRange { minimum: 120.0, maximum: 240.0, preferred: 240.0 }
+            );
+        }
+
+        #[test]
+        fn rate_state_applies_unlimited_updates_only_without_a_limit_or_invalidation() {
+            let r60 = CAFrameRateRange { minimum: 60.0, maximum: 60.0, preferred: 60.0 };
+            let r120 = CAFrameRateRange { minimum: 60.0, maximum: 120.0, preferred: 120.0 };
+            let r30 = CAFrameRateRange { minimum: 30.0, maximum: 30.0, preferred: 30.0 };
+
+            let mut state = RateState::new(None, r60);
+            // Same range is a no-op; a higher ceiling applies immediately.
+            assert_eq!(state.set_unlimited(r60), None);
+            assert_eq!(state.set_unlimited(r120), Some(r120));
+
+            // While limited, ceiling updates are stored without overriding the limit.
+            assert_eq!(state.set_limit(Limit::new(30)), r30);
+            assert_eq!(state.set_unlimited(r60), None);
+            assert_eq!(state.set_limit(None), r60);
+
+            // Once invalidated, observer ceiling updates do not touch the link.
+            state.invalidate();
+            assert_eq!(state.set_unlimited(r120), None);
         }
     }
 }

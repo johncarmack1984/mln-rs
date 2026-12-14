@@ -1292,9 +1292,9 @@ typedef struct mln_frame_pacing_options {
  *
  * On iOS, macOS, and tvOS, the library uses a `CADisplayLink` on a thread of
  * its own. With mln_frame_pacing_options.view, call it on the main thread.
- * The library asks the system for the frame rate limit's refresh rate. On
- * iPhone, a rate above 60 needs `CADisableMinimumFrameDurationOnPhone` in the
- * app's `Info.plist`.
+ * The library asks the system for the frame rate limit's refresh rate, or
+ * without a limit, for up to the display's highest. On iPhone, a rate above 60
+ * needs `CADisableMinimumFrameDurationOnPhone` in the app's `Info.plist`.
  *
  * On Android, the library uses `AChoreographer` on a thread of its own, from
  * any thread. `AChoreographer` can stop while the phone's display is off,

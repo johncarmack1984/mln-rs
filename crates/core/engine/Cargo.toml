@@ -151,7 +151,12 @@ objc2-core-graphics = { workspace = true, optional = true }
 objc2-core-text = { workspace = true, optional = true, features = [
   "CTFontTraits",
 ] }
-objc2-foundation = { workspace = true, features = ["NSRunLoop"] }
+objc2-foundation = { workspace = true, features = [
+  "NSNotification",
+  "NSOperation",
+  "NSProcessInfo",
+  "NSRunLoop",
+] }
 objc2-quartz-core = { workspace = true, features = [
   "CADisplayLink",
   "CAFrameRateRange",
