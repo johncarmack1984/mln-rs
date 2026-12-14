@@ -202,9 +202,10 @@ impl MaskedTileGeometry {
     }
 
     /// The geometry of the parts of the tile `canonical` that `mask` keeps,
-    /// made through `res`: on the globe, the pole-capped grid of them, and
-    /// otherwise the mask's quads, the whole tile's quad, or nothing for a
-    /// tile that better tiles cover.
+    /// made through `res`: nothing for a tile that better tiles cover, on
+    /// the globe the pole-capped grid of the parts, and otherwise the mask's
+    /// quads or the whole tile's quad. Drawing nothing, a covered tile still
+    /// binds the quad's indexes, which a draw needs uploaded.
     pub(crate) fn of_mask(
         &mut self,
         res: &mut Resources<'_>,
@@ -212,11 +213,11 @@ impl MaskedTileGeometry {
         canonical: &CanonicalTileID,
         mask: &TileMask,
     ) -> TileGeometry {
-        if projection == ProjectionVariant::Globe {
-            return self.globe_meshes.get(res, canonical, mask).clone();
-        }
         if mask.is_empty() {
             return TileGeometry { vertex_count: 0, ranges: Vec::new(), ..self.quad(res) };
+        }
+        if projection == ProjectionVariant::Globe {
+            return self.globe_meshes.get(res, canonical, mask).clone();
         }
         let (vertices, indices, segments) = mask_quads(mask);
         if vertices.is_empty() {

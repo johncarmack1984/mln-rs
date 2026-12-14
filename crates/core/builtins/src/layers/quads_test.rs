@@ -156,6 +156,19 @@ fn a_mask_draws_its_quads_the_whole_tile_or_nothing() {
     });
 }
 
+// A covered tile's draw on the globe binds indexes that upload: the tile's
+// quad's, as in Mercator, not a grid of no triangles.
+#[test]
+fn a_covered_tile_draws_nothing_from_the_quad_on_the_globe() {
+    with_resources(|res| {
+        let mut geometry = MaskedTileGeometry::new();
+        let tile = CanonicalTileID::new(3, 1, 2);
+        let covered = geometry.of_mask(res, ProjectionVariant::Globe, &tile, &mask(&[]));
+        assert_eq!((covered.vertex_count, covered.ranges.len()), (0, 0));
+        assert_eq!(covered.indexes, geometry.quad(res).indexes);
+    });
+}
+
 // The ranges draw every quad from the start of the shared quad indexes,
 // which address no more vertices than 16 bits do.
 #[test]
