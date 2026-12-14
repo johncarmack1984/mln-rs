@@ -1388,10 +1388,12 @@ MLN_API mln_status mln_acquired_frame_get_result(
  *   or disposed the target or map.
  *
  * Lifetimes:
- * The object that `out_sync` names belongs to the map's target. It stays valid
- * until you release or dispose of the frame, or the target or map is abandoned
- * or disposed. A view from mln_acquired_frame_view_begin() keeps it valid
- * until mln_acquired_frame_view_end().
+ * The object that `out_sync` names belongs to the map's target, so don't close
+ * or destroy it; for MLN_GPU_SYNC_SYNC_FD, pass a duplicate from `dup` to any
+ * API that takes ownership of the descriptor. It stays valid until you release
+ * or dispose of the frame, or the target or map is abandoned or disposed. A
+ * view from mln_acquired_frame_view_begin() keeps it valid until
+ * mln_acquired_frame_view_end().
  */
 MLN_BINDING("view_owner=frame")
 MLN_API mln_status mln_acquired_frame_get_producer_sync(

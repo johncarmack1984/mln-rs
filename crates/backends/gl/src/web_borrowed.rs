@@ -269,7 +269,13 @@ impl RingBackend for WebGlRing {
         }
     }
 
-    fn prepare_submit(&mut self, gpu: &mut GlGpu, _textures: &BorrowedTextures, _slot: Option<usize>) -> bool {
+    fn prepare_submit(
+        &mut self,
+        gpu: &mut GlGpu,
+        _textures: &BorrowedTextures,
+        _slot: Option<usize>,
+        _wait: Option<&Infallible>,
+    ) -> bool {
         unbind_framebuffer(gpu);
         true
     }

@@ -12,6 +12,7 @@
 // ring target (mln_gfx::ring) keeps the generations that a resize leaves to
 // the frames the host holds.
 
+#[cfg(not(target_os = "android"))]
 use std::convert::Infallible;
 use std::sync::Arc;
 
@@ -144,6 +145,7 @@ mod egl_backend {
 
     /// The display's `EGLImage`s (`EGL_KHR_image_base`), and the GL function
     /// that makes a texture of one (`GL_OES_EGL_image`).
+    #[cfg_attr(test, derive(Clone, Copy))]
     pub(super) struct Images {
         display: *mut c_void,
         create_image: CreateImage,
@@ -255,6 +257,11 @@ mod egl_backend {
         #[cfg(target_os = "android")]
         pub(super) fn fences(&self) -> Option<&super::hardware_buffer::Fences> {
             self.fences.as_ref()
+        }
+
+        #[cfg(all(test, target_os = "android"))]
+        pub(super) fn with_fences(&self, fences: super::hardware_buffer::Fences) -> Exporter {
+            Exporter { images: self.images, source: self.source.clone(), fences: Some(fences) }
         }
     }
 
@@ -624,6 +631,13 @@ impl RingTextures for ExportedGlTextures {
     }
 }
 
+/// What the next blit into a slot waits for: on Android, an imported native
+/// sync fence for the host's reads of that slot.
+#[cfg(target_os = "android")]
+pub struct ConsumerWait(hardware_buffer::NativeSync);
+#[cfg(not(target_os = "android"))]
+type ConsumerWait = Infallible;
+
 /// What a slot's last frame handed the host: on Android, the sync file that
 /// the host waits on until it gives the slot back.
 #[cfg(target_os = "android")]
@@ -647,7 +661,7 @@ impl RingBackend for ExportedGlRing {
     type Gpu = GlGpu;
     type Renderer = RendererBackend;
     type Textures = ExportedGlTextures;
-    type Wait = Infallible;
+    type Wait = ConsumerWait;
     type Handed = Handed;
 
     fn new(backend: &mut RendererBackend, _textures: &ExportedGlTextures, producer: SyncKind) -> Result<Self, Error> {
@@ -703,30 +717,47 @@ impl RingBackend for ExportedGlRing {
         Ok(gpu.import_texture(texture, &desc))
     }
 
-    fn wait_for(&mut self, gpu: &mut GlGpu, consumer: ConsumerSync) -> Result<Option<Infallible>, Error> {
+    fn wait_for(&mut self, gpu: &mut GlGpu, consumer: ConsumerSync) -> Result<Option<ConsumerWait>, Error> {
         let kind = consumer.sync.kind;
         if !self.consumers.contains(kind) {
             return Err(Error::unsupported(format!("an exported ring waits for no {kind:?}")));
         }
         #[cfg(target_os = "android")]
-        if kind == SyncKind::SyncFd
-            && let Some(file) = consumer.sync_file
-            && let Some(fences) = self.exporter.fences()
-        {
+        if kind == SyncKind::SyncFd {
+            let file =
+                consumer.sync_file.ok_or_else(|| Error::invalid_argument("a sync file release names no file"))?;
+            let fences =
+                self.exporter.fences().ok_or_else(|| Error::unsupported("the EGL display waits for no sync files"))?;
             let _current = gpu.enter();
-            fences.wait(file)?;
+            return Ok(Some(ConsumerWait(fences.import(file)?)));
         }
         #[cfg(not(target_os = "android"))]
         let _ = gpu;
         Ok(None)
     }
 
-    fn prepare_submit(&mut self, gpu: &mut GlGpu, textures: &ExportedGlTextures, slot: Option<usize>) -> bool {
+    fn prepare_submit(
+        &mut self,
+        gpu: &mut GlGpu,
+        textures: &ExportedGlTextures,
+        slot: Option<usize>,
+        wait: Option<&ConsumerWait>,
+    ) -> bool {
         let Some(slot) = slot else {
             return true;
         };
         let ok = {
             let mut current = gpu.enter();
+            #[cfg(target_os = "android")]
+            if let Some(wait) = wait
+                && let Some(fences) = self.exporter.fences()
+                && let Err(error) = fences.wait(&wait.0)
+            {
+                tracing::error!(target: log_target::RENDER, error = %error.message, "Waiting for the host's sync file failed");
+                return false;
+            }
+            #[cfg(not(target_os = "android"))]
+            let _ = wait;
             let (gl, state) = current.context_mut().parts();
             textures.blit(gl, state, slot)
         };
@@ -895,5 +926,167 @@ fn depth_texture(gl: &Gl, state: &mut State, framebuffer: FramebufferID, size: S
             return Err(Error::failed(format!("a depth texture makes no complete framebuffer: status {status:#x}")));
         }
         Ok(texture)
+    }
+}
+
+#[cfg(all(test, target_os = "android"))]
+mod android_tests {
+    use std::ffi::c_void;
+    use std::os::fd::{AsRawFd as _, OwnedFd};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use glow::HasContext as _;
+    use khronos_egl as egl;
+    use mln_gfx::ring::{Exporter as _, RingBackend as _};
+    use mln_gfx::{
+        ConsumerSync, ExportKind, ExportKinds, ExportedRing, GpuSync, RendererBackend as _, Size, SyncKind, SyncKinds,
+    };
+    use parking_lot::Mutex;
+
+    use super::hardware_buffer::Fences;
+    use super::{ExportedGlRing, GlExporter};
+    use crate::renderer_backend::RendererBackend;
+    use crate::{Device, DeviceOptions};
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum FenceOp {
+        Create,
+        Wait,
+        Destroy,
+    }
+
+    static FENCE_OPS: Mutex<Vec<FenceOp>> = Mutex::new(Vec::new());
+    static FAIL_WAIT: AtomicBool = AtomicBool::new(false);
+    static FAKE_SYNC_SENTINEL: u8 = 0;
+
+    unsafe extern "system" fn fake_create(
+        _display: *mut c_void,
+        _kind: egl::Enum,
+        attributes: *const egl::Int,
+    ) -> *mut c_void {
+        // Close the sync fd that `eglCreateSyncKHR` takes ownership of.
+        // SAFETY: `Fences::import` passes `[EGL_SYNC_NATIVE_FENCE_FD_ANDROID, fd, EGL_NONE]`.
+        let fd = unsafe { *attributes.add(1) };
+        // SAFETY: `fd` is an open descriptor handed over by `Fences::import`.
+        unsafe { libc::close(fd) };
+        FENCE_OPS.lock().push(FenceOp::Create);
+        (&raw const FAKE_SYNC_SENTINEL).cast_mut().cast()
+    }
+
+    unsafe extern "system" fn fake_wait(_display: *mut c_void, _sync: *mut c_void, _flags: egl::Int) -> egl::Int {
+        FENCE_OPS.lock().push(FenceOp::Wait);
+        if FAIL_WAIT.load(Ordering::Relaxed) { egl::FALSE as egl::Int } else { egl::TRUE as egl::Int }
+    }
+
+    unsafe extern "system" fn fake_destroy(_display: *mut c_void, _sync: *mut c_void) -> egl::Boolean {
+        FENCE_OPS.lock().push(FenceOp::Destroy);
+        egl::TRUE
+    }
+
+    unsafe extern "system" fn fake_dup(_display: *mut c_void, _sync: *mut c_void) -> egl::Int {
+        -1
+    }
+
+    fn clear_framebuffer(gpu: &mut crate::gpu::GlGpu, framebuffer: crate::types::FramebufferID, rgba: [f32; 4]) {
+        let mut current = gpu.enter();
+        let (gl, state) = current.context_mut().parts();
+        state.bind_framebuffer(gl, Some(framebuffer));
+        state.set_scissor(gl, None);
+        // SAFETY: context is current and `framebuffer` is complete.
+        unsafe {
+            gl.clear_color(rgba[0], rgba[1], rgba[2], rgba[3]);
+            gl.clear(glow::COLOR_BUFFER_BIT);
+        }
+        state.bind_framebuffer(gl, None);
+    }
+
+    fn read_pixel(gpu: &mut crate::gpu::GlGpu, framebuffer: crate::types::FramebufferID) -> [u8; 4] {
+        let mut pixel = [0u8; 4];
+        let mut current = gpu.enter();
+        let (gl, state) = current.context_mut().parts();
+        state.bind_framebuffer(gl, Some(framebuffer));
+        // SAFETY: context is current and `pixel` holds one RGBA8 pixel.
+        unsafe {
+            gl.read_pixels(0, 0, 1, 1, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut pixel)));
+        }
+        state.bind_framebuffer(gl, None);
+        pixel
+    }
+
+    // Releasing slot 0 with a pending sync fd imports it without calling
+    // `eglWaitSyncKHR`; slot 1 can blit and submit while slot 0's fence is
+    // pending, and `eglWaitSyncKHR` runs BEFORE blitting slot 0 (failing the
+    // wait prevents the blit from overwriting slot 0).
+    #[test]
+    fn exported_gl_ring_defers_consumer_sync_fd_wait_until_slot_reuse() {
+        let device = Device::with_options(DeviceOptions::default()).expect("Android EGL device");
+        let mut backend = RendererBackend::new(&device).expect("Android GL renderer backend");
+        let Some(base_exporter) = backend.device().and_then(Device::exporter) else {
+            eprintln!("skipped: the OpenGL device exports no hardware buffers");
+            return;
+        };
+        let ring_desc = ExportedRing {
+            kinds: ExportKinds::of(&[ExportKind::AndroidHardwareBuffer]),
+            depth: 2,
+            dma_buf_formats: Vec::new(),
+            android_hardware_buffer_usage: 0,
+            keep_depth: false,
+        };
+        let gl_exporter =
+            GlExporter::new(&mut backend, &ring_desc, ExportKind::AndroidHardwareBuffer, SyncKind::CpuComplete)
+                .expect("gl exporter");
+        let (objects, textures) = gl_exporter.allocate(&mut backend, Size::new(8, 8)).expect("allocate ring");
+
+        FENCE_OPS.lock().clear();
+        FAIL_WAIT.store(false, Ordering::Relaxed);
+        let fake_exporter =
+            Arc::new(base_exporter.with_fences(Fences::fake(fake_create, fake_destroy, fake_wait, fake_dup)));
+        let mut ring = ExportedGlRing {
+            exporter: fake_exporter,
+            producer: SyncKind::CpuComplete,
+            consumers: SyncKinds::of(&[SyncKind::CpuComplete, SyncKind::SyncFd]),
+        };
+
+        let mut gpu = backend.gpu();
+
+        // Seed slot 0 with red pixels, then draw green into the shared canvas.
+        clear_framebuffer(&mut gpu, textures.read_framebuffer, [1.0, 0.0, 0.0, 1.0]);
+        assert!(ring.prepare_submit(&mut gpu, &textures, Some(0), None));
+        assert_eq!(read_pixel(&mut gpu, textures.slots[0].framebuffer), [255, 0, 0, 255]);
+        clear_framebuffer(&mut gpu, textures.read_framebuffer, [0.0, 1.0, 0.0, 1.0]);
+
+        // 1. Releasing slot 0 imports the fence without stalling the GL queue.
+        let (reader, _writer) = std::io::pipe().expect("pipe");
+        let file = OwnedFd::from(reader);
+        let consumer = ConsumerSync {
+            sync: GpuSync { kind: SyncKind::SyncFd, handle: file.as_raw_fd() as u64, value: 0 },
+            sync_file: Some(file),
+        };
+        let slot0_wait = ring.wait_for(&mut gpu, consumer).expect("import sync fd").expect("deferred wait");
+        assert_eq!(*FENCE_OPS.lock(), [FenceOp::Create]);
+
+        // 2. Submitting slot 1 blits green without waiting on slot 0's pending fence.
+        assert!(ring.prepare_submit(&mut gpu, &textures, Some(1), None));
+        assert_eq!(*FENCE_OPS.lock(), [FenceOp::Create]);
+        assert_eq!(read_pixel(&mut gpu, textures.slots[1].framebuffer), [0, 255, 0, 255]);
+
+        // 3. A failing wait on slot 0 aborts BEFORE the blit, leaving slot 0 red.
+        FAIL_WAIT.store(true, Ordering::Relaxed);
+        assert!(!ring.prepare_submit(&mut gpu, &textures, Some(0), Some(&slot0_wait)));
+        assert_eq!(*FENCE_OPS.lock(), [FenceOp::Create, FenceOp::Wait]);
+        assert_eq!(read_pixel(&mut gpu, textures.slots[0].framebuffer), [255, 0, 0, 255]);
+
+        // 4. A succeeding wait on slot 0 runs before the blit and updates slot 0 to green.
+        FAIL_WAIT.store(false, Ordering::Relaxed);
+        assert!(ring.prepare_submit(&mut gpu, &textures, Some(0), Some(&slot0_wait)));
+        assert_eq!(*FENCE_OPS.lock(), [FenceOp::Create, FenceOp::Wait, FenceOp::Wait]);
+        assert_eq!(read_pixel(&mut gpu, textures.slots[0].framebuffer), [0, 255, 0, 255]);
+
+        // 5. Dropping the consumed wait destroys the `EGLSyncKHR`.
+        drop(slot0_wait);
+        assert_eq!(*FENCE_OPS.lock(), [FenceOp::Create, FenceOp::Wait, FenceOp::Wait, FenceOp::Destroy]);
+
+        GlExporter::release_images(&mut gpu, objects);
     }
 }

@@ -179,7 +179,13 @@ impl RingBackend for GlRing {
         }
     }
 
-    fn prepare_submit(&mut self, gpu: &mut GlGpu, textures: &BorrowedTextures, _slot: Option<usize>) -> bool {
+    fn prepare_submit(
+        &mut self,
+        gpu: &mut GlGpu,
+        textures: &BorrowedTextures,
+        _slot: Option<usize>,
+        _wait: Option<&Infallible>,
+    ) -> bool {
         if !textures.depth_textures.is_empty() {
             leave_host_depth(gpu);
         }

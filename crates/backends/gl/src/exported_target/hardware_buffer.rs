@@ -142,6 +142,7 @@ pub(super) struct Layout {
 }
 
 /// What makes the display's images of hardware buffers.
+#[cfg_attr(test, derive(Clone))]
 pub(super) struct Source {
     client_buffer: GetNativeClientBuffer,
 }
@@ -193,6 +194,24 @@ impl Source {
         let image = unsafe { images.create(NATIVE_BUFFER_ANDROID, client, &attributes) }
             .ok_or_else(|| Error::failed("EGL can't make an image of the hardware buffer"))?;
         Ok((buffer, image))
+    }
+}
+
+/// An `EGLSyncKHR` imported from a host's sync file, destroyed when dropped.
+pub(super) struct NativeSync {
+    display: *mut c_void,
+    sync: *mut c_void,
+    destroy: DestroySync,
+}
+
+// SAFETY: `eglDestroySyncKHR` operates on the display handle and may run from
+// any thread.
+unsafe impl Send for NativeSync {}
+
+impl Drop for NativeSync {
+    fn drop(&mut self) {
+        // SAFETY: the sync object belongs to this wrapper on `display`.
+        unsafe { (self.destroy)(self.display, self.sync) };
     }
 }
 
@@ -251,9 +270,10 @@ impl Fences {
         Ok(unsafe { OwnedFd::from_raw_fd(fd) })
     }
 
-    /// Has the current context's later commands wait for `file` to signal.
-    /// Call it with a context of the display current.
-    pub(super) fn wait(&self, file: OwnedFd) -> Result<(), Error> {
+    /// Imports `file` as a native fence on the display without stalling the
+    /// current context's command stream. Call it with a context of the
+    /// display current.
+    pub(super) fn import(&self, file: OwnedFd) -> Result<NativeSync, Error> {
         let attributes = [SYNC_NATIVE_FENCE_FD, file.as_raw_fd(), egl::NONE];
         // SAFETY: a native fence of the display over the live sync file.
         let sync = unsafe { (self.create)(self.display, SYNC_NATIVE_FENCE, attributes.as_ptr()) };
@@ -262,15 +282,22 @@ impl Fences {
         }
         // The fence owns the sync file now.
         let _ = file.into_raw_fd();
+        Ok(NativeSync { display: self.display, sync, destroy: self.destroy })
+    }
+
+    /// Has the current context's later commands wait for `sync` to signal.
+    /// Call it with a context of the display current.
+    pub(super) fn wait(&self, sync: &NativeSync) -> Result<(), Error> {
         // SAFETY: the fence is the display's, and the context is current.
-        let waited = unsafe {
-            let waited = (self.wait)(self.display, sync, 0);
-            (self.destroy)(self.display, sync);
-            waited
-        };
+        let waited = unsafe { (self.wait)(self.display, sync.sync, 0) };
         if waited == egl::FALSE as egl::Int {
             return Err(Error::failed("the context can't wait for the host's sync file"));
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) fn fake(create: CreateSync, destroy: DestroySync, wait: WaitSync, dup: DupNativeFence) -> Fences {
+        Fences { display: std::ptr::null_mut(), create, destroy, wait, dup }
     }
 }

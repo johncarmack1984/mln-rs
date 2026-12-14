@@ -710,12 +710,17 @@ impl VulkanGpu {
         Ok(())
     }
 
-    /// Has the batch being built wait for what `textures` wait for.
-    fn take_waits(&mut self, textures: impl IntoIterator<Item = TextureId>) {
+    /// Has the batch being built wait for what `textures` wait for. When
+    /// `after_acquire` is true, an explicit queue-family ownership acquire
+    /// barrier was recorded for the pass, so waits are widened to
+    /// `ALL_COMMANDS` (without `VK_KHR_maintenance8`, the acquire barrier's
+    /// source stage mask is ignored).
+    fn take_waits(&mut self, textures: impl IntoIterator<Item = TextureId>, after_acquire: bool) {
         for id in textures {
             let Some(texture) = self.textures.get_mut(id) else { continue };
             for (semaphore, value, stages) in std::mem::take(&mut texture.waits) {
                 self.timeline |= value.is_some();
+                let stages = if after_acquire { vk::PipelineStageFlags::ALL_COMMANDS } else { stages };
                 self.waits.push((semaphore, value.unwrap_or(0), stages));
             }
         }
@@ -731,9 +736,14 @@ impl VulkanGpu {
     }
 
     /// Acquires each texture of `uses` whose contents are read, the `bool`,
-    /// back from the queue family that a submit released it to. A use that
-    /// reads nothing of it needs it in no queue family's hands.
-    fn acquire(&mut self, command_buffer: vk::CommandBuffer, uses: impl IntoIterator<Item = (TextureId, bool)>) {
+    /// back from the queue family that a submit released it to. Returns
+    /// whether any explicit queue-family acquire barrier was recorded. A use
+    /// that reads nothing of it needs it in no queue family's hands.
+    fn acquire(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        uses: impl IntoIterator<Item = (TextureId, bool)>,
+    ) -> bool {
         let queue = self.device.shared.queue_family_index();
         let mut barriers = Vec::new();
         for (id, load) in uses {
@@ -751,7 +761,7 @@ impl VulkanGpu {
             barriers.push(ownership_barrier(texture, (from, queue), (vk::AccessFlags::empty(), access)));
         }
         if barriers.is_empty() {
-            return;
+            return false;
         }
         // SAFETY: the command buffer is recording outside a render pass, and
         // the images are in their resting layouts.
@@ -768,6 +778,7 @@ impl VulkanGpu {
                 &barriers,
             );
         }
+        true
     }
 
     /// Releases the textures that the passes since the last flush drew into
@@ -1163,7 +1174,7 @@ impl VulkanGpu {
     /// ([`wait_before_using`](Self::wait_before_using)), as when nothing of
     /// a frame used it.
     pub(crate) fn take_waits_into_next_submit(&mut self, texture: TextureId) {
-        self.take_waits([texture]);
+        self.take_waits([texture], false);
     }
 
     /// Has the commands submitted from now on wait for every command
@@ -1290,14 +1301,14 @@ impl VulkanGpu {
     /// that a flush released them to.
     fn acquire_attachments(&mut self, command_buffer: vk::CommandBuffer, pass: &PassDesc<'_>) {
         let attachments = [pass.color.map(|color| color.texture), pass.depth_stencil.map(|depth| depth.texture)];
-        self.take_waits(attachments.into_iter().flatten());
         let loads = [
             pass.color.map(|attachment| (attachment.texture, attachment.load == LoadOp::Load)),
             pass.depth_stencil.map(|attachment| {
                 (attachment.texture, attachment.depth == LoadOp::Load || attachment.stencil == LoadOp::Load)
             }),
         ];
-        self.acquire(command_buffer, loads.into_iter().flatten());
+        let acquired = self.acquire(command_buffer, loads.into_iter().flatten());
+        self.take_waits(attachments.into_iter().flatten(), acquired);
         for id in attachments.into_iter().flatten() {
             if self.textures.get(id).is_some_and(|texture| texture.release_to.is_some()) && !self.drawn.contains(&id) {
                 self.drawn.push(id);
@@ -2179,8 +2190,8 @@ impl Gpu for VulkanGpu {
         }
         let readback = validation::check_readback(self.textures.get(texture).map(texture_info), region)?;
         let frame = self.frame()?;
-        self.acquire(frame, [(texture, true)]);
-        self.take_waits([texture]);
+        let acquired = self.acquire(frame, [(texture, true)]);
+        self.take_waits([texture], acquired);
         let entry = self.textures.get(texture).ok_or(GpuError::UnknownId("texture"))?;
         let (image, layout) = (entry.image.image(), entry.layout);
         let staging = BufferAllocation::create(

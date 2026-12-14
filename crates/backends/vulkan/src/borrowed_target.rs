@@ -124,6 +124,7 @@ impl RingTextures for BorrowedImages {
 pub struct ConsumerWait {
     device: Device,
     waiting: Waiting,
+    stages: vk::PipelineStageFlags,
 }
 
 /// What a [`ConsumerWait`] waits for.
@@ -230,6 +231,7 @@ pub type BorrowedTarget = ring::BorrowedTarget<VulkanRing>;
 pub struct VulkanRing {
     device: Device,
     producer: SyncKind,
+    has_depth: bool,
     /// The timeline that frames signal, for a timeline or D3D12 fence
     /// producer.
     timeline: vk::Semaphore,
@@ -442,6 +444,7 @@ impl RingBackend for VulkanRing {
         let mut ring = VulkanRing {
             device,
             producer,
+            has_depth: images.has_depth(),
             timeline: vk::Semaphore::null(),
             timeline_value: 0,
             export_semaphore: vk::Semaphore::null(),
@@ -541,19 +544,29 @@ impl RingBackend for VulkanRing {
             }
             kind => return Err(Error::unsupported(format!("the Vulkan target waits for no {kind:?}"))),
         };
-        Ok(Some(ConsumerWait { device: self.device.clone(), waiting }))
+        let stages = if self.has_depth {
+            vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
+                | vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS
+                | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS
+        } else {
+            vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
+        };
+        Ok(Some(ConsumerWait { device: self.device.clone(), waiting, stages }))
     }
 
     fn wait_before_using(gpu: &mut VulkanGpu, texture: TextureId, wait: &ConsumerWait) -> Result<(), GpuError> {
-        let stages = vk::PipelineStageFlags::ALL_COMMANDS;
         match &wait.waiting {
-            Waiting::Timeline(semaphore, value) => gpu.wait_before_using(texture, *semaphore, Some(*value), stages),
+            Waiting::Timeline(semaphore, value) => {
+                gpu.wait_before_using(texture, *semaphore, Some(*value), wait.stages)
+            }
             #[cfg(unix)]
-            Waiting::Imported(semaphore) => gpu.wait_before_using(texture, *semaphore, None, stages),
+            Waiting::Imported(semaphore) => gpu.wait_before_using(texture, *semaphore, None, wait.stages),
             #[cfg(windows)]
-            Waiting::Fence(semaphore, value) => gpu.wait_before_using(texture, *semaphore, Some(*value), stages),
+            Waiting::Fence(semaphore, value) => gpu.wait_before_using(texture, *semaphore, Some(*value), wait.stages),
             #[cfg(target_os = "macos")]
-            Waiting::MetalEvent(semaphore, value) => gpu.wait_before_using(texture, *semaphore, Some(*value), stages),
+            Waiting::MetalEvent(semaphore, value) => {
+                gpu.wait_before_using(texture, *semaphore, Some(*value), wait.stages)
+            }
         }
     }
 

@@ -109,10 +109,17 @@ pub trait RingBackend: Sized {
 
     /// Prepares the ring's commands for submission, before the target flushes
     /// and signals the producer's sync. `slot` is the slot of the frame
-    /// ending, or `None` when the target is releasing or replacing its
-    /// textures. Returning `false` drops the frame.
-    fn prepare_submit(&mut self, gpu: &mut Self::Gpu, textures: &Self::Textures, slot: Option<usize>) -> bool {
-        let _ = (gpu, textures, slot);
+    /// ending, with any pending consumer `wait` for that slot, or `None` when
+    /// the target is releasing or replacing its textures. Returning `false`
+    /// drops the frame.
+    fn prepare_submit(
+        &mut self,
+        gpu: &mut Self::Gpu,
+        textures: &Self::Textures,
+        slot: Option<usize>,
+        wait: Option<&Self::Wait>,
+    ) -> bool {
+        let _ = (gpu, textures, slot, wait);
         true
     }
 
@@ -453,7 +460,7 @@ impl<B: RingBackend> BorrowedTarget<B> {
             slot.forget(gpu);
         }
         if let Some(textures) = &self.textures {
-            let _ = self.ring.prepare_submit(gpu, textures, None);
+            let _ = self.ring.prepare_submit(gpu, textures, None, None);
         }
         self.ring.signal_after_next_submit(gpu);
         let wait = self.producer == SyncKind::CpuComplete;
@@ -504,8 +511,9 @@ impl<B: RingBackend> FrameTarget for BorrowedTarget<B> {
         let Some(color) = self.imports.color.get(slot).copied() else {
             return Ok(Handoff::Dropped);
         };
+        let wait = self.slots.get(slot).and_then(|state| state.wait.as_ref());
         if let Some(textures) = &self.textures
-            && !self.ring.prepare_submit(gpu, textures, Some(slot))
+            && !self.ring.prepare_submit(gpu, textures, Some(slot), wait)
         {
             return Err(Error::failed("Preparing a ring's frame for submission failed"));
         }

@@ -197,6 +197,9 @@ impl RingSlot {
 #[derive(Clone, Debug, Default)]
 pub struct RingState {
     slots: Vec<RingSlot>,
+    /// Next slot index to try first, so freed slots with pending consumer GPU
+    /// fences are reused last instead of immediately ping-ponging on slot 0.
+    next: usize,
 }
 
 impl RingState {
@@ -204,7 +207,7 @@ impl RingState {
     /// targets).
     #[must_use]
     pub fn new(depth: usize) -> Self {
-        Self { slots: vec![RingSlot::default(); depth] }
+        Self { slots: vec![RingSlot::default(); depth], next: 0 }
     }
 
     /// Number of slots in the ring.
@@ -240,7 +243,10 @@ impl RingState {
         if !draw || self.slots.is_empty() {
             return RingPick::None;
         }
-        let free = self.slots.iter().enumerate().filter(|(_, slot)| !slot.busy());
+        let len = self.slots.len();
+        let start = self.next % len;
+        let ordered = (start..len).chain(0..start).map(|index| (index, &self.slots[index]));
+        let free = ordered.filter(|(_, slot)| !slot.busy());
         let index = free
             .clone()
             .find(|(_, slot)| slot.frame.is_none())
@@ -254,6 +260,7 @@ impl RingState {
         let slot = &mut self.slots[index];
         slot.rendering = true;
         slot.frame = None;
+        self.next = (index + 1) % len;
         RingPick::Slot(index)
     }
 
@@ -379,6 +386,7 @@ impl RingState {
             slot.frame = None;
             slot.quarantined = false;
         }
+        self.next = 0;
     }
 }
 
@@ -497,5 +505,25 @@ mod tests {
         ring.mark_discarded(0);
         assert_eq!(ring.acquired_count(), 0);
         assert_eq!(ring.pick_slot(true), RingPick::Slot(0));
+    }
+
+    #[test]
+    fn pick_slot_rotates_past_recently_released_slot() {
+        let mut ring = RingState::new(4);
+        assert_eq!(ring.pick_slot(true), RingPick::Slot(0));
+        ring.finish_slot(0, Some(published(1)));
+        let (slot, _) = ring.acquire_newest().expect("acquire slot 0");
+        assert_eq!(slot, 0);
+        ring.complete_release(0, Some(SyncKind::SyncFd), true);
+
+        // Even though slot 0 is free, pick_slot advances to idle slots 1..3
+        // before wrapping back to slot 0 (whose consumer fence may still be pending).
+        for expected in [1, 2, 3, 0] {
+            assert_eq!(ring.pick_slot(true), RingPick::Slot(expected));
+            ring.finish_slot(expected, Some(published(expected as u64 + 2)));
+            let (acquired, _) = ring.acquire_newest().expect("acquire");
+            assert_eq!(acquired, expected);
+            ring.complete_release(expected, Some(SyncKind::SyncFd), true);
+        }
     }
 }

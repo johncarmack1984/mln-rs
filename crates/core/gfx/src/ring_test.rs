@@ -29,8 +29,8 @@ struct FakeGpu {
     waited: Vec<u32>,
     /// The handed objects released with the `Gpu`.
     released_handed: Vec<u64>,
-    /// The slots prepared before submission (`None` for release/replace).
-    prepared: Vec<Option<usize>>,
+    /// The slots and consumer waits prepared before submission (`None` for release/replace).
+    prepared: Vec<(Option<usize>, Option<u32>)>,
     /// Whether `prepare_submit` fails for frames.
     reject_prepare: bool,
     /// Whether flushes fail, as on a lost device.
@@ -261,8 +261,14 @@ impl RingBackend for FakeRing {
     fn waited(gpu: &mut FakeGpu, wait: u32) {
         gpu.waited.push(wait);
     }
-    fn prepare_submit(&mut self, gpu: &mut FakeGpu, _textures: &Images, slot: Option<usize>) -> bool {
-        gpu.prepared.push(slot);
+    fn prepare_submit(
+        &mut self,
+        gpu: &mut FakeGpu,
+        _textures: &Images,
+        slot: Option<usize>,
+        wait: Option<&u32>,
+    ) -> bool {
+        gpu.prepared.push((slot, wait.copied()));
         !(gpu.reject_prepare && slot.is_some())
     }
     fn signal_after_next_submit(&mut self, gpu: &mut FakeGpu) {
@@ -637,7 +643,7 @@ fn a_ring_releases_handed_objects_and_prepares_submits() {
     ring.begin_frame(gpu);
     assert!(matches!(ring.end_frame(gpu), Ok(Handoff::GivenBack { slot: 0, .. })));
     assert_eq!(gpu.released_handed, [1]);
-    assert_eq!(gpu.prepared, [Some(0), Some(0)]);
+    assert_eq!(gpu.prepared, [(Some(0), None), (Some(0), None)]);
     // A failing prepare_submit fails the frame before flushing.
     gpu.reject_prepare = true;
     ring.begin_frame(gpu);
@@ -650,12 +656,37 @@ fn a_ring_releases_handed_objects_and_prepares_submits() {
     assert!(matches!(ring.end_frame(gpu), Ok(Handoff::GivenBack { slot: 1, .. })));
     ring.replace(gpu, images(&[20, 30])).expect("a replacement");
     assert_eq!(gpu.released_handed, [1, 2, 3]);
-    assert_eq!(gpu.prepared.last(), Some(&None));
+    assert_eq!(gpu.prepared.last(), Some(&(None, None)));
     // A release_textures replaces the previous self.handed (4) with 5, and tear_down releases 5.
     ring.release_textures(gpu).expect("release");
     assert_eq!(gpu.released_handed, [1, 2, 3, 4]);
     ring.tear_down(gpu);
     assert_eq!(gpu.released_handed, [1, 2, 3, 4, 5]);
+}
+
+#[test]
+fn prepare_submit_receives_only_its_own_slots_consumer_wait() {
+    let mut backend = FakeBackend::default();
+    let mut ring = target(&mut backend, &[10, 20]);
+    let gpu = &mut backend.gpu;
+    ring.release(gpu, 0, timeline(7)).expect("release slot 0");
+    ring.release(gpu, 1, timeline(9)).expect("release slot 1");
+
+    // Ending a frame on slot 1 sees only slot 1's wait and leaves slot 0's intact.
+    ring.select(1);
+    ring.begin_frame(gpu);
+    assert!(matches!(ring.end_frame(gpu), Ok(Handoff::GivenBack { slot: 1, .. })));
+    assert_eq!(gpu.prepared, [(Some(1), Some(9))]);
+    assert_eq!(gpu.waited, [9]);
+
+    // Ending a frame on slot 0 consumes slot 0's wait once; a second frame sees none.
+    ring.select(0);
+    ring.begin_frame(gpu);
+    assert!(matches!(ring.end_frame(gpu), Ok(Handoff::GivenBack { slot: 0, .. })));
+    ring.begin_frame(gpu);
+    assert!(matches!(ring.end_frame(gpu), Ok(Handoff::GivenBack { slot: 0, .. })));
+    assert_eq!(gpu.prepared, [(Some(1), Some(9)), (Some(0), Some(7)), (Some(0), None)]);
+    assert_eq!(gpu.waited, [9, 7]);
 }
 
 #[test]
