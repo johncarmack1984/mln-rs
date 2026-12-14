@@ -510,14 +510,33 @@ impl Transform {
         }
     }
 
+    pub(super) fn shift_tracks_longitude(&mut self, delta: f64) {
+        for track in &mut self.tracks {
+            match &mut track.kind {
+                TrackKind::Path(path_track) => {
+                    path_track.path.shift_longitude(delta);
+                    if let Some(anchor) = &mut path_track.anchor {
+                        anchor.location = LatLng::saturating(
+                            anchor.location.latitude(),
+                            anchor.location.longitude() + delta,
+                            WrapMode::Unwrapped,
+                        );
+                    }
+                }
+                TrackKind::PanSpring { plan, .. } => plan.shift_longitude(delta),
+                TrackKind::PanGlide { .. } | TrackKind::Scalar(_) => {}
+            }
+        }
+    }
+
     pub(super) fn apply_frame(
         &mut self,
         mut sample: CameraPlacement,
         regimes: AxisRegimes,
         latch: Option<BearingLatch>,
-        anchored: Option<(AnchorHold, Option<usize>)>,
+        mut anchored: Option<(AnchorHold, Option<usize>)>,
     ) {
-        let before = self.view().center_unwrapped();
+        let mut before = self.view().center_unwrapped();
         let globe = anchored.and_then(|(hold, _)| {
             self.globe_on_screen().then(|| {
                 let loc = self.view().location_at_pixel(&hold.screen, hold.height, WrapMode::Unwrapped).unwrap_or_else(|e| {
@@ -530,7 +549,18 @@ impl Transform {
         if let Some((center, zoom)) = &mut sample.lat_lng_zoom
             && let Some(projection) = &self.projection_for_zoom
         {
-            self.state.project_focus(projection(*zoom), center);
+            let (_, shift) = self.state.project_focus(projection(*zoom), center);
+            if shift != 0.0 {
+                before = UnwrappedLatLng::saturating(before.latitude(), before.longitude() + shift);
+                self.shift_tracks_longitude(shift);
+                if let Some((hold, _)) = &mut anchored {
+                    hold.location = LatLng::saturating(
+                        hold.location.latitude(),
+                        hold.location.longitude() + shift,
+                        WrapMode::Unwrapped,
+                    );
+                }
+            }
         }
         self.state.place_camera(sample, regimes, latch);
         if let Some((hold, index)) = anchored {

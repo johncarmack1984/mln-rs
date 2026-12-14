@@ -169,9 +169,7 @@ impl TransformState {
 
     pub(crate) fn from_parts(params: ViewParams, limits: &CameraLimits) -> Self {
         let center_world_box = center_world_box(params.projection.world(), limits.bounds.as_ref());
-        let mut state = Self { view: View::new(params), limits: *limits, center_world_box };
-        state.update(|_| ());
-        state
+        Self { view: View::new(params), limits: *limits, center_world_box }
     }
 
     #[must_use]
@@ -187,11 +185,6 @@ impl TransformState {
     fn update(&mut self, change: impl FnOnce(&mut ViewParams)) {
         let mut params = self.view.params().clone();
         change(&mut params);
-        params.center_wrap = if params.projection.globe_transition() > 0.0 && self.limits.bounds.is_none() {
-            WrapMode::Wrapped
-        } else {
-            WrapMode::Unwrapped
-        };
         if params != *self.view.params() {
             self.view.replace(params);
         }
@@ -200,32 +193,31 @@ impl TransformState {
     // MARK: - Projection
 
     pub fn set_projection(&mut self, projection: ViewProjection) {
-        if self.reproject(projection) {
+        if self.reproject(projection).0 {
             self.clamp_orientation(AxisRegimes::RESTING, None);
         }
     }
 
-    pub(crate) fn reproject(&mut self, projection: ViewProjection) -> bool {
+    pub(crate) fn reproject(&mut self, projection: ViewProjection) -> (bool, f64) {
         if projection == self.view.params().projection {
-            return false;
+            return (false, 0.0);
         }
         let (mut center, zoom) = (self.view.center_unwrapped(), self.view.zoom());
-        if !self.project_focus(projection, &mut center) {
-            return false;
+        let (changed, shift) = self.project_focus(projection, &mut center);
+        if !changed {
+            return (false, 0.0);
         }
         self.set_lat_lng_zoom(&center, zoom);
-        true
+        (true, shift)
     }
 
-    pub(crate) fn project_focus(&mut self, projection: ViewProjection, center: &mut UnwrappedLatLng) -> bool {
+    pub(crate) fn project_focus(&mut self, projection: ViewProjection, center: &mut UnwrappedLatLng) -> (bool, f64) {
         if projection == self.view.params().projection {
-            return false;
+            return (false, 0.0);
         }
         let world_changed = projection.world() != self.view.world();
         let leaves_globe = self.view.is_globe() && projection.globe_transition() == 0.0;
-        if leaves_globe && !world_changed && self.limits.bounds.is_none() {
-            *center = UnwrappedLatLng::as_given(center.wrapped());
-        }
+        let was_walled = self.walled_in_one_copy();
         let focus = world_changed
             .then(|| projection.world().project_from_center(&self.view.center(WrapMode::Unwrapped), 1.0 / TILE_SIZE_D));
         self.update(|p| {
@@ -237,7 +229,13 @@ impl TransformState {
         if world_changed {
             self.center_world_box = center_world_box(self.view.world(), self.limits.bounds.as_ref());
         }
-        world_changed || leaves_globe
+        let mut shift = 0.0;
+        if !was_walled && self.walled_in_one_copy() {
+            let before_lon = center.longitude();
+            *center = self.enter_single_copy(*center);
+            shift = center.longitude() - before_lon;
+        }
+        (world_changed || leaves_globe, shift)
     }
 
     // MARK: - Free camera
@@ -436,7 +434,6 @@ impl TransformState {
         self.limits = limits;
         if bounds_changed {
             self.center_world_box = center_world_box(self.view.world(), self.limits.bounds.as_ref());
-            self.update(|_| ());
         }
         Ok((bounds_changed, constrain_changed))
     }
@@ -471,11 +468,9 @@ impl TransformState {
     )]
     pub fn set_limits(&mut self, limits: CameraLimits) -> Result<(), Error> {
         let (bounds_changed, constrain_changed) = self.set_limits_deferred(&limits)?;
-        if bounds_changed {
+        if bounds_changed || constrain_changed {
+            self.rebase_copy_for_limits();
             self.set_lat_lng_zoom(&self.view.center_unwrapped(), self.view.zoom());
-            self.update(|_| ());
-        } else if constrain_changed {
-            self.constrain_position(self.view.scale());
         }
         Ok(())
     }
@@ -612,6 +607,57 @@ impl TransformState {
         }
     }
 
+    /// Whether [`ConstrainMode::WidthAndHeight`] walls the view in the first
+    /// copy of the world, as it does a flat view of a world that wraps.
+    fn walled_in_one_copy(&self) -> bool {
+        self.view.world().wraps() && !self.view.is_globe() && self.constrain_mode() == ConstrainMode::WidthAndHeight
+    }
+
+    /// Keeps the visible meridian when a view enters a single-copy walled flat
+    /// mode ([`ConstrainMode::WidthAndHeight`] without explicit bounds) from
+    /// another world copy. Longitudes already in `[-180, 180]` stay untouched
+    /// so `+180°` stays on the east wall.
+    fn enter_single_copy(&self, center: UnwrappedLatLng) -> UnwrappedLatLng {
+        if self.walled_in_one_copy()
+            && self.limits.bounds.is_none()
+            && !(-constants::LONGITUDE_MAX..=constants::LONGITUDE_MAX).contains(&center.longitude())
+        {
+            UnwrappedLatLng::as_given(self.view.world().wrap(center.unwrapped()))
+        } else {
+            center
+        }
+    }
+
+    /// Re-expresses the center in the world copy the current limits apply to
+    /// (nearest copy of narrow bounds, or `[-180, 180)` when entering
+    /// [`ConstrainMode::WidthAndHeight`] without bounds from another copy),
+    /// returning the whole-turn longitude offset applied. Moves only by whole
+    /// turns so the visible map stays identical.
+    pub(crate) fn rebase_copy_for_limits(&mut self) -> f64 {
+        let current = self.view.center_unwrapped();
+        let copy = if self.limits.bounds.is_some() {
+            self.bounds_copy(&current.unwrapped())
+        } else {
+            self.enter_single_copy(current)
+        };
+        let shift = copy.longitude() - current.longitude();
+        if shift.abs() > 1e-9 {
+            let focus = self.view.world().project_from_center(&copy.unwrapped(), 1.0 / TILE_SIZE_D);
+            if focus.x.is_finite() && focus.y.is_finite() {
+                self.update(|p| p.pose.focus = focus);
+                return shift;
+            }
+        }
+        0.0
+    }
+
+    /// Whether the camera may move from one copy of the world to another:
+    /// where the world wraps and neither bounds nor walls keep it in one.
+    #[must_use]
+    pub(crate) fn moves_between_copies(&self) -> bool {
+        self.view.world().wraps() && self.limits.bounds.is_none() && !self.walled_in_one_copy()
+    }
+
     #[must_use]
     pub(crate) fn min_zoom_for_screen_bounds(&self) -> Option<f64> {
         min_zoom_for_screen_bounds(&self.view, &self.limits, self.center_world_box)
@@ -650,16 +696,7 @@ impl TransformState {
             return Ok(());
         }
         let center = self.center_for_lat_lng_at(lat_lng, anchor, height)?;
-        let pan_elastic = regimes.pan == Regime::Elastic;
-        let target = UnwrappedLatLng::as_given(
-            if self.limits.bounds.is_none() && !(pan_elastic && self.constrain_mode() == ConstrainMode::WidthAndHeight)
-            {
-                self.view.world().wrap(center)
-            } else {
-                center
-            },
-        );
-        self.set_position(&target, self.view.zoom(), regimes);
+        self.set_position(&UnwrappedLatLng::as_given(center), self.view.zoom(), regimes);
         Ok(())
     }
 
@@ -704,7 +741,7 @@ impl TransformState {
         let (world, globe, lat_lng) = (self.view.world(), self.view.is_globe(), lat_lng.unwrapped());
         let pan_elastic = regimes.pan == Regime::Elastic;
         let zoom_elastic = regimes.zoom == Regime::Elastic;
-        let mut constrained = if pan_elastic && globe {
+        let constrained = if pan_elastic && globe {
             let max_lat = VerticalPerspectiveProjection::max_latitude(&self.view, zoom).max(MAX_ELASTIC_GLOBE_LAT);
             LatLng::saturating(
                 mln_style::math::clamp_f64(lat_lng.latitude(), -max_lat, max_lat),
@@ -719,17 +756,6 @@ impl TransformState {
         } else {
             lat_lng
         };
-        if globe && self.limits.bounds.is_none() {
-            let current = self.view.center(WrapMode::Unwrapped).longitude();
-            if current.is_finite() {
-                let turns = ((current - constrained.longitude()) / constants::DEGREES_MAX).round();
-                constrained = LatLng::saturating(
-                    constrained.latitude(),
-                    constrained.longitude() + turns * constants::DEGREES_MAX,
-                    WrapMode::Unwrapped,
-                );
-            }
-        }
         let zoom_dom = zoom_axis(self, constrained.latitude(), globe, self.relaxes_screen_bounds(regimes));
         let scale = zoom_scale(if zoom_elastic { zoom_dom.clamp_physical(zoom) } else { zoom_dom.clamp_resting(zoom) });
         let ws = world_size(scale);
@@ -900,9 +926,7 @@ impl TransformState {
             return None;
         }
         let world = Point::new(eye.x + forward.x * distance / meters, eye.y + forward.y * distance / meters);
-        let center = mapping.unproject(&world, 1.0 / TILE_SIZE_D, WrapMode::Unwrapped).ok()?;
-        let center =
-            UnwrappedLatLng::as_given(if self.limits.bounds.is_none() { mapping.wrap(center) } else { center });
+        let center = UnwrappedLatLng::as_given(mapping.unproject(&world, 1.0 / TILE_SIZE_D, WrapMode::Unwrapped).ok()?);
         Some((
             center,
             eye.z + forward.z * distance,

@@ -359,7 +359,7 @@ pub(crate) unsafe fn viewport_options(
         Some(_) => return Err(invalid("north_orientation")),
     };
     let frustum_offset = frustum_offset.map(self::frustum_offset).transpose()?;
-    let camera_projection = camera_projection.map(crate::view_converter::camera_projection).transpose()?;
+    let camera_projection = camera_projection.map(crate::view::camera_projection).transpose()?;
     Ok(ViewportOptions { north_orientation, frustum_offset, center_clamped_to_ground, camera_projection })
 }
 

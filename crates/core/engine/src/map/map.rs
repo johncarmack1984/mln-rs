@@ -1733,6 +1733,7 @@ impl Map {
     pub fn set_bounds(&mut self, options: &BoundOptions) -> Result<(), Error> {
         let limits = merged_limits(self.transform.state().limits(), options);
         let animated = options.animation.filter(|animation| animation.duration.is_some_and(|d| !d.is_zero()));
+        let before_center = self.transform.view().center(WrapMode::Unwrapped);
         let destination = self.transform.limit_destination(&limits, animated.is_some())?;
         if (BoundOptions { animation: None, ..*options }) != BoundOptions::default() {
             self.changed();
@@ -1747,6 +1748,9 @@ impl Map {
             } else {
                 self.jump_to(&camera);
             }
+        } else if self.transform.view().center(WrapMode::Unwrapped) != before_center {
+            self.camera_mutated = true;
+            self.on_update();
         }
         Ok(())
     }

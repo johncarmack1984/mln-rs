@@ -387,7 +387,15 @@ fn a_mercator_view_covers_the_tiles_it_shows() {
             camera: at(0.1, -180.1, 1.0),
             z: 1,
             overscaled_z: None,
-            tiles: vec![osw(1, 0, 1, 1, 0), osw(1, 1, 1, 0, 0), osw(1, 0, 1, 1, 1), osw(1, 1, 1, 0, 1)],
+            tiles: vec![osw(1, -1, 1, 1, 0), osw(1, 0, 1, 0, 0), osw(1, -1, 1, 1, 1), osw(1, 0, 1, 0, 1)],
+        },
+        Case {
+            what: "four copies of the world east",
+            size: (512, 512),
+            camera: at(0.1, 1440.0 - 180.1, 1.0),
+            z: 1,
+            overscaled_z: None,
+            tiles: vec![osw(1, 3, 1, 1, 0), osw(1, 4, 1, 0, 0), osw(1, 3, 1, 1, 1), osw(1, 4, 1, 0, 1)],
         },
         Case {
             what: "overscaled",
@@ -419,7 +427,7 @@ fn a_mercator_view_covers_the_tiles_it_shows() {
             camera: at(0.1, -180.1, 1.0),
             z: 1,
             overscaled_z: Some(2),
-            tiles: vec![osw(2, 0, 1, 1, 0), osw(2, 1, 1, 0, 0), osw(2, 0, 1, 1, 1), osw(2, 1, 1, 0, 1)],
+            tiles: vec![osw(2, -1, 1, 1, 0), osw(2, 0, 1, 0, 0), osw(2, -1, 1, 1, 1), osw(2, 0, 1, 0, 1)],
         },
     ];
     for case in cases {

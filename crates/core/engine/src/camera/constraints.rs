@@ -647,6 +647,16 @@ impl PanSpringPlan {
     pub(crate) fn rest_center(&self, state: &TransformState) -> LatLng {
         self.sample(state, 0.0, true)
     }
+
+    pub(crate) fn shift_longitude(&mut self, delta_deg: f64) {
+        let delta_u = match self.space {
+            PanSpace::Flat { scale } => (delta_deg / mln_style::constants::DEGREES_MAX) * world_size(scale),
+            PanSpace::Globe { .. } => delta_deg,
+        };
+        self.u.rest += delta_u;
+        self.u.phys_min += delta_u;
+        self.u.phys_max += delta_u;
+    }
 }
 
 /// Spring-back plans built on gesture release (`scalars = [zoom, bearing, pitch]`).

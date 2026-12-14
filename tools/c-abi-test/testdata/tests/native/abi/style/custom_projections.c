@@ -175,51 +175,44 @@ static void a_registered_projection_converts_and_releases_user_data(void) {
   TEST_ASSERT_EQUAL_STRING("test:planar-half-m", snapshot.view.projection.from);
   TEST_ASSERT_EQUAL_STRING("test:planar-half-m", snapshot.view.projection.to);
 
-  mln_view_converter converter = MLN_HANDLE_NULL;
-  MLN_TEST_OK_MESSAGE(
-    mln_view_converter_create(map, NULL, &converter, MLN_TEST_DIAGNOSTIC),
-    mln_test_last_error()
-  );
   mln_screen_point pixel = {0};
   const mln_lat_lng target = {.latitude = 20.0, .longitude = 10.0};
-  MLN_TEST_OK(
-    mln_view_converter_pixels_for_lat_lngs(converter, &target, 1, &pixel, NULL)
+  MLN_TEST_OK_MESSAGE(
+    mln_map_pixels_for_lat_lngs(
+      map, NULL, &target, 1, &pixel, MLN_TEST_DIAGNOSTIC
+    ),
+    mln_test_last_error()
   );
   mln_lat_lng back = {0};
-  MLN_TEST_OK(mln_view_converter_lat_lngs_for_pixels(
-    converter, &pixel, 1, true, &back, NULL
-  ));
+  MLN_TEST_OK(
+    mln_map_lat_lngs_for_pixels(map, NULL, &pixel, 1, true, &back, NULL)
+  );
   TEST_ASSERT_DOUBLE_WITHIN(1e-4, target.latitude, back.latitude);
   TEST_ASSERT_DOUBLE_WITHIN(1e-4, target.longitude, back.longitude);
 
   // Planar world extent is 180 * 0.5 = 90 m across a 512 px zoom-0 tile.
   mln_view_location_info info = {.size = sizeof(mln_view_location_info)};
-  MLN_TEST_OK(mln_view_converter_get_location_info(
-    converter, &target, MLN_VIEW_LOCATION_INFO_METERS_PER_PIXEL, &info, NULL
+  MLN_TEST_OK(mln_map_get_location_info(
+    map, NULL, &target, MLN_VIEW_LOCATION_INFO_METERS_PER_PIXEL, &info, NULL
   ));
   TEST_ASSERT_DOUBLE_WITHIN(1e-3, 90.0 / 512.0, info.meters_per_pixel);
 
-  // A converter built from the saved view carries the registered projection by
-  // name and agrees with the live map.
-  mln_view_converter from_view = MLN_HANDLE_NULL;
+  // Converting with the saved view resolves the registered projection by name
+  // and agrees with the live map.
+  mln_view_location_info view_info = {.size = sizeof(mln_view_location_info)};
   MLN_TEST_OK_MESSAGE(
-    mln_view_converter_create(
-      map, &snapshot.view, &from_view, MLN_TEST_DIAGNOSTIC
+    mln_map_get_location_info(
+      map, &snapshot.view, &target, MLN_VIEW_LOCATION_INFO_METERS_PER_PIXEL,
+      &view_info, MLN_TEST_DIAGNOSTIC
     ),
     mln_test_last_error()
   );
-  mln_view_location_info view_info = {.size = sizeof(mln_view_location_info)};
-  MLN_TEST_OK(mln_view_converter_get_location_info(
-    from_view, &target, MLN_VIEW_LOCATION_INFO_METERS_PER_PIXEL, &view_info,
-    NULL
-  ));
   TEST_ASSERT_DOUBLE_WITHIN(
     1e-6, info.meters_per_pixel, view_info.meters_per_pixel
   );
-  mln_handle_dispose(from_view, NULL);
 
   // A map whose registry excludes built-ins draws in fallback Mercator and
-  // still accepts its own snapshot view when creating a view converter.
+  // still accepts its own snapshot view when converting.
   mln_registry_builder bare_builder = MLN_HANDLE_NULL;
   mln_registry bare_registry = MLN_HANDLE_NULL;
   MLN_TEST_OK(mln_registry_builder_create(false, &bare_builder, NULL));
@@ -235,18 +228,17 @@ static void a_registered_projection_converts_and_releases_user_data(void) {
   mln_map_snapshot bare_snapshot = {.size = sizeof(mln_map_snapshot)};
   MLN_TEST_OK(mln_map_get_snapshot(bare_map, &bare_snapshot, NULL));
   TEST_ASSERT_EQUAL_STRING("mercator", bare_snapshot.view.projection.from);
-  mln_view_converter bare_converter = MLN_HANDLE_NULL;
+  mln_screen_point bare_pixel = {0};
   MLN_TEST_OK_MESSAGE(
-    mln_view_converter_create(
-      bare_map, &bare_snapshot.view, &bare_converter, MLN_TEST_DIAGNOSTIC
+    mln_map_pixels_for_lat_lngs(
+      bare_map, &bare_snapshot.view, &target, 1, &bare_pixel,
+      MLN_TEST_DIAGNOSTIC
     ),
     mln_test_last_error()
   );
-  mln_handle_dispose(bare_converter, NULL);
   mln_test_destroy_map(bare_map);
   mln_test_destroy_runtime(bare_runtime);
 
-  mln_handle_dispose(converter, NULL);
   mln_test_destroy_map(map);
   mln_test_destroy_runtime(runtime);
   TEST_ASSERT_TRUE(atomic_load(&state.forward_calls) > 0);

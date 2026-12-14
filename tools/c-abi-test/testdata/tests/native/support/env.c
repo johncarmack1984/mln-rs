@@ -297,14 +297,6 @@ mln_library_capabilities mln_test_library_capabilities(void) {
   return capabilities;
 }
 
-mln_view_converter mln_test_map_create_view_converter(mln_map map) {
-  mln_view_converter converter = MLN_HANDLE_NULL;
-  MLN_TEST_OK(
-    mln_view_converter_create(map, NULL, &converter, MLN_TEST_DIAGNOSTIC)
-  );
-  return converter;
-}
-
 mln_status mln_test_map_request_repaint(mln_map map) {
   const mln_completion completion = mln_test_discard_completion();
   return mln_map_request_repaint(map, &completion, MLN_TEST_DIAGNOSTIC);

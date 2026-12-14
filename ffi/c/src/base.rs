@@ -10,7 +10,7 @@ use crate::generated::types::{
 use crate::handles::{self, HandleKind};
 use crate::{
     abi, acquired_frame, delivery, gesture, gpu_device, map, plugin_source, registry, render_session, resources,
-    runtime, style_expression, transforms, view_converter,
+    runtime, style_expression, transforms,
 };
 
 /// `mln_c_version()`: the API epoch of the headers this library implements.
@@ -81,7 +81,6 @@ pub(crate) fn dispose(handle: u64, keep_graphics: bool) -> Result<(), Error> {
     match kind {
         HandleKind::Runtime => runtime::dispose(handle),
         HandleKind::Map => map::dispose(handle, keep_graphics),
-        HandleKind::ViewConverter => view_converter::dispose(handle),
         HandleKind::ResourceRequest => resources::dispose(handle),
         HandleKind::ResourceTransformRequest => transforms::dispose(handle),
         HandleKind::AcquiredFrame => acquired_frame::dispose(handle),

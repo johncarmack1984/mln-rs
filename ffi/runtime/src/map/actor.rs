@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use mln_builtins::CoalescedGeoJson;
-use mln_engine::camera::{CameraCommandId, TransitionEnd, ViewProjection};
+use mln_engine::camera::{CameraCommandId, TransitionEnd};
 use mln_engine::exec::event_queue::Waker;
 use mln_engine::exec::queue::TimedTask;
 use mln_engine::map::MapEvent;
@@ -367,15 +367,40 @@ fn flush_map(core: &mut RuntimeCore, id: MapId, created: Option<Resolver<Applied
         .collect();
     // Each change to the state grows the generation, so a snapshot of the
     // same generation shows the state as it is.
-    let mut published = entry.published.state.lock();
-    let (snapshot, zoom_range) = match &*published {
-        Some(state) if state.snapshot.generation == generation => (state.snapshot.clone(), state.zoom_range),
-        _ => (entry.map.snapshot(), mln_engine::gestures::GestureCamera::zoom_range(&entry.map)),
+    let ground = entry.map.ground();
+    let converter = entry.map.view_converter();
+    let (old_state, ground_epoch, ground_changed) = {
+        let mut published = entry.published.state.lock();
+        let (snapshot, zoom_range) = match &*published {
+            Some(state) if state.snapshot.generation == generation => (state.snapshot.clone(), state.zoom_range),
+            _ => (entry.map.snapshot(), mln_engine::gestures::GestureCamera::zoom_range(&entry.map)),
+        };
+        let (ground_epoch, ground_changed) = match &*published {
+            Some(state) if super::shared::same_ground(state.ground.as_ref(), ground.as_ref()) => {
+                (state.ground_epoch, false)
+            }
+            Some(state) => (state.ground_epoch + 1, true),
+            None => (1, true),
+        };
+        let old = published.replace(PublishedState {
+            snapshot,
+            zoom_range,
+            event_mask: entry.mask,
+            ground,
+            ground_epoch,
+            converter,
+        });
+        (old, ground_epoch, ground_changed)
     };
-    // The renderer's ground changes the map's conversions, though not
-    // always its state.
-    *published = Some(PublishedState { snapshot, zoom_range, event_mask: entry.mask, ground: entry.map.ground() });
-    drop(published);
+    drop(old_state);
+    if ground_changed {
+        let evicted = {
+            let mut cache = entry.published.cached_view.lock();
+            cache.ground_epoch = ground_epoch;
+            cache.entry.take()
+        };
+        drop(evicted);
+    }
 
     let mut style_outcome = None;
     let from_json = entry.pending_style.as_ref().is_some_and(|pending| pending.from_json);
@@ -447,10 +472,14 @@ pub(super) fn remove(core: &mut RuntimeCore, id: MapId, done: Option<Resolver<()
         entry.map.set_waker(None);
         // The handles, which may outlive the map, keep no ground or
         // registered projection alive.
-        if let Some(state) = &mut *entry.published.state.lock() {
-            state.ground = None;
-            state.snapshot.view.projection = ViewProjection::mercator();
-        }
+        let old_state = entry.published.state.lock().take();
+        drop(old_state);
+        let evicted = {
+            let mut cache = entry.published.cached_view.lock();
+            cache.closed = true;
+            cache.entry.take()
+        };
+        drop(evicted);
         if let Some(pending) = entry.pending_style.take() {
             outbox.resolve(pending.resolver, Err(Error::cancelled("the map was released")));
         }

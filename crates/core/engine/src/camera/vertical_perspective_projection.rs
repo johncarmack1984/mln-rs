@@ -473,7 +473,8 @@ impl VerticalPerspectiveProjection {
     }
 
     /// The location under a screen pixel (y down) on the sphere `height`
-    /// meters above sea level ([`Self::screen_coordinate_to_surface`]).
+    /// meters above sea level ([`Self::screen_coordinate_to_surface`]),
+    /// unwrapped in the copy of the world nearest the view's center.
     pub(crate) fn screen_coordinate_to_lat_lng(
         view: &View,
         point: &ScreenCoordinate,
@@ -481,7 +482,7 @@ impl VerticalPerspectiveProjection {
         wrap_mode: WrapMode,
     ) -> Option<LatLng> {
         let lat_lng = Self::surface_vector_to_lat_lng(Self::screen_coordinate_to_surface(view, point, height))?;
-        Some(if wrap_mode == WrapMode::Wrapped { lat_lng.wrapped() } else { lat_lng })
+        Some(if wrap_mode == WrapMode::Wrapped { lat_lng.wrapped() } else { view.lat_lng_near_center(&lat_lng) })
     }
 
     /// The screen point (y down) of a location `height` meters above sea level
@@ -570,11 +571,11 @@ impl VerticalPerspectiveProjection {
         } else {
             return None;
         };
-        Some(LatLng::saturating(
+        Some(view.lat_lng_near_center(&LatLng::saturating(
             (mln_style::math::rad2deg(lat)).clamp(-90.0, 90.0),
             mln_style::math::rad2deg(lng),
             WrapMode::Unwrapped,
-        ))
+        )))
     }
 
     /// After the zoom changed by `zoom_delta`, move the center so that
@@ -1012,11 +1013,7 @@ impl VerticalPerspectiveProjection {
         if gain.abs() * DRAG_HOLD_MAX_GAIN < 1.0 {
             return None;
         }
-        Some(LatLng::saturating(
-            held.latitude(),
-            center.longitude() + Self::difference_of_angles_degrees(center.longitude(), held.longitude()),
-            WrapMode::Unwrapped,
-        ))
+        Some(held)
     }
 
     /// The shorter signed way around from one angle to the other, in degrees.

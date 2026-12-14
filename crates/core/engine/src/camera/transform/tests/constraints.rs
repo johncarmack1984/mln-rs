@@ -113,21 +113,55 @@ fn padding_keeps_the_minimum_pitch() {
     }
 }
 
-/// Both constrain modes stop the center at the world's top and bottom edges;
-/// a longitude past the antimeridian wraps.
+/// Both constrain modes stop the center at the world's top and bottom edges,
+/// keeping the center's longitude at each edge without wrapping `+180°` to
+/// `-180°`.
 #[test]
 fn the_center_stops_at_the_worlds_edges() {
     for mode in [ConstrainMode::HeightOnly, ConstrainMode::WidthAndHeight] {
         let mut transform = Transform::new(mode);
         transform.resize(Size::new(2, 2)).unwrap();
-        for (requested, latitude) in
-            [(LatLngBounds::world().southwest(), -LATITUDE_MAX), (LatLngBounds::world().northeast(), LATITUDE_MAX)]
-        {
+        for (requested, latitude, longitude) in [
+            (LatLngBounds::world().southwest(), -LATITUDE_MAX, -LONGITUDE_MAX),
+            (LatLngBounds::world().northeast(), LATITUDE_MAX, LONGITUDE_MAX),
+        ] {
             transform.jump_to(&CameraOptions { center: Some(requested), zoom: Some(MAX_ZOOM), ..Default::default() });
             assert_abs_diff_eq!(latitude, center(&transform).latitude(), epsilon = 1e-7);
-            assert_abs_diff_eq!(-LONGITUDE_MAX, center(&transform).longitude(), epsilon = 1e-6);
+            assert_abs_diff_eq!(longitude, unwrapped_center(&transform).longitude(), epsilon = 1e-6);
         }
     }
+}
+
+/// Under `WidthAndHeight`, flat jumps, pans, and eases past the east edge stop
+/// on the east wall rather than wrapping to the west wall; enabling the mode
+/// from another world copy keeps the visible meridian.
+#[test]
+fn width_and_height_stops_at_the_east_wall_without_wrapping() {
+    let mut transform = sized(512, 512);
+    limit(&mut transform, |limits| limits.constrain_mode = ConstrainMode::WidthAndHeight).unwrap();
+    // At zoom 2 (world_size = 2048) with a 512 px viewport, the east wall is at +135°.
+    transform.jump_to(&CameraOptions { center: Some(ll(0.0, 200.0)), zoom: Some(2.0), ..Default::default() });
+    assert_abs_diff_eq!(135.0, unwrapped_center(&transform).longitude(), epsilon = 1e-6);
+
+    // Dragging eastward against the east wall stays on the east wall.
+    transform.move_by(&sc(-400.0, 0.0), &AnimationOptions::default()).unwrap();
+    assert_abs_diff_eq!(135.0, unwrapped_center(&transform).longitude(), epsilon = 1e-6);
+
+    // Easing eastward past 180° stays on the east wall throughout and at the end.
+    transform.jump_to(&CameraOptions { center: Some(ll(0.0, 10.0)), zoom: Some(2.0), ..Default::default() });
+    let start = start_clock(&mut transform);
+    transform.ease_to(&CameraOptions { center: Some(ll(0.0, 200.0)), ..Default::default() }, &linear_second());
+    for frac in [0.25, 0.5, 0.9, 1.0] {
+        run_to(&mut transform, start, frac);
+        assert!(unwrapped_center(&transform).longitude() > 0.0, "frac {frac}");
+    }
+    assert_abs_diff_eq!(135.0, unwrapped_center(&transform).longitude(), epsilon = 1e-6);
+
+    // Entering `WidthAndHeight` from another world copy keeps the visible meridian.
+    let mut from_copy = sized(512, 512);
+    from_copy.jump_to(&CameraOptions { center: Some(ll(0.0, 370.0)), zoom: Some(2.0), ..Default::default() });
+    limit(&mut from_copy, |limits| limits.constrain_mode = ConstrainMode::WidthAndHeight).unwrap();
+    assert_abs_diff_eq!(10.0, unwrapped_center(&from_copy).longitude(), epsilon = 1e-6);
 }
 
 /// A jump below a fractional minimum zoom lands on it, and the free camera

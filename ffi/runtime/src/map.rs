@@ -179,8 +179,42 @@ impl Map {
     /// Fails as [`snapshot`](Self::snapshot) does, and for `view` as
     /// [`MapView::to_state`](mln_engine::camera::MapView::to_state).
     pub fn view_converter(&self, view: Option<&MapView>) -> Result<ViewConverter, Error> {
-        let (snapshot_view, ground) = self.published(|state| (state.snapshot.view.clone(), state.ground.clone()))?;
-        Ok(ViewConverter::from_view(view.unwrap_or(&snapshot_view))?.with_ground(ground))
+        let Some(view) = view else {
+            return self.published(|state| state.converter.clone());
+        };
+        let (ground, ground_epoch) = match self.published(|state| {
+            if state.snapshot.view == *view {
+                Ok(state.converter.clone())
+            } else {
+                Err((state.ground.clone(), state.ground_epoch))
+            }
+        })? {
+            Ok(converter) => return Ok(converter),
+            Err(pair) => pair,
+        };
+        {
+            let cache = self.shared().published.cached_view.lock();
+            if !cache.closed
+                && cache.ground_epoch == ground_epoch
+                && let Some((cached_view, converter)) = &cache.entry
+                && cached_view == view
+            {
+                return Ok(converter.clone());
+            }
+        }
+        let converter = ViewConverter::from_view(view)?.with_ground(ground);
+        // Move any evicted entry out before dropping so a caller-owned CRS
+        // destructor cannot re-enter this mutex.
+        let evicted = {
+            let mut cache = self.shared().published.cached_view.lock();
+            if !cache.closed && cache.ground_epoch == ground_epoch {
+                cache.entry.replace((view.clone(), converter.clone()))
+            } else {
+                None
+            }
+        };
+        drop(evicted);
+        Ok(converter)
     }
 
     /// What `read` takes from the map's last flush. Fails with

@@ -106,8 +106,6 @@ pub type mln_style_expression = u64;
  context, such as images, before then. A device that wraps yours releases its
  queue lock then.*/
 pub type mln_gpu_device = u64;
-/// A frozen map view for converting between screen points and coordinates.
-pub type mln_view_converter = u64;
 /** A resource load that a resource provider answers.
 
  Disposing of a request without an answer fails it with
@@ -1134,6 +1132,9 @@ pub struct mln_lat_lng {
 pub struct mln_camera_options {
     pub size: u32,
     pub fields: mln_camera_option_fields,
+    /** The center. Its longitude also picks the copy of the world that the
+ camera is in, which the camera keeps outside -180 to 180, unless the
+ map's bounds or MLN_CONSTRAIN_MODE_WIDTH_AND_HEIGHT constrain it.*/
     pub center: mln_lat_lng,
     /// The altitude of the center, in meters above sea level.
     pub center_altitude: f64,
@@ -1158,6 +1159,8 @@ pub struct mln_camera_options {
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct mln_camera {
+    /** The center, in the copy of the world that the camera is in, so its
+ longitude can fall outside -180 to 180.*/
     pub center: mln_lat_lng,
     /// The altitude of the center, in meters above sea level.
     pub center_altitude: f64,
@@ -5440,13 +5443,6 @@ pub struct mln_texture_readback_result {
     pub data: mln_buffer_view,
     pub info: mln_texture_image_info,
 }
-/// A converter's camera, as mln_view_converter_get_camera() reports it.
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_view_converter_camera_result {
-    pub size: u32,
-    pub camera: mln_camera,
-}
 /** A point in a map projection's world square: (0, 0) is the top-left corner of
  tile 0/0/0, (1, 1) is its bottom-right corner, and `y` grows down.
 
@@ -5469,20 +5465,20 @@ pub const MLN_VIEW_LOCATION_INFO_TERRAIN_ELEVATION: mln_view_location_info_field
 pub const MLN_VIEW_LOCATION_INFO_METERS_PER_PIXEL: mln_view_location_info_field = 4;
 /// Where true geographic North points on screen, ignoring pitch.
 pub const MLN_VIEW_LOCATION_INFO_NORTH_DIRECTION: mln_view_location_info_field = 8;
-/// The fields that mln_view_converter_get_location_info() computes.
+/// The fields that mln_map_get_location_info() computes.
 pub type mln_view_location_info_field = u32;
 /// A set of mln_view_location_info_field bits.
 pub type mln_view_location_info_fields = u32;
-/** Properties of one location in a view, as
- mln_view_converter_get_location_info() reads them.*/
+/** Properties of one location in a view, as mln_map_get_location_info() reads
+ them.*/
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct mln_view_location_info {
     pub size: u32,
     /// Which fields below hold values.
     pub fields: mln_view_location_info_fields,
-    /** Whether the converter's projection represents geographic coordinates with
- a meaningful North direction (true on Mercator, the globe, and spherical
+    /** Whether the view's projection represents geographic coordinates with a
+ meaningful North direction (true on Mercator, the globe, and spherical
  registered projections; false on planar projections such as `identity` or
  `org.maplibre.planar`). Always populated.*/
     pub is_geographic: bool,
@@ -5493,19 +5489,18 @@ pub struct mln_view_location_info {
  the terrain's exaggeration. Present in `fields` only when requested and
  terrain was drawn at the location.*/
     pub elevation_meters: f64,
-    /** How many meters a screen pixel covers at the converter's zoom, ignoring
- pitch. In a registered projection, where a pixel can cover more meters in
- one direction than in another, it is the meters that a pixel covers from
- left to right on screen.*/
+    /** How many meters a screen pixel covers at the view's zoom, ignoring pitch.
+ In a registered projection, where a pixel can cover more meters in one
+ direction than in another, it is the meters that a pixel covers from left
+ to right on screen.*/
     pub meters_per_pixel: f64,
     /// Where true geographic North points on screen, ignoring pitch perspective.
     pub north_direction: mln_north_direction,
 }
-/** A bearing result, as mln_view_converter_get_bearing_for_heading() reports
- it.*/
+/// A bearing result, as mln_map_get_bearing_for_heading() reports it.
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
-pub struct mln_view_converter_bearing_result {
+pub struct mln_view_bearing_result {
     pub size: u32,
     /// Whether a bearing is defined at the queried coordinate.
     pub has_bearing: bool,

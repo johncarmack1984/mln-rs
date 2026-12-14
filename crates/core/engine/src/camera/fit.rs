@@ -155,7 +155,7 @@ fn camera_for_pixels(
     );
 
     Ok(CameraOptions {
-        center: Some(transform.screen_coordinate_to_lat_lng(&center_pixel, WrapMode::Wrapped)?),
+        center: Some(transform.screen_coordinate_to_lat_lng(&center_pixel, WrapMode::Unwrapped)?),
         zoom: Some(zoom),
         ..Default::default()
     })
@@ -809,7 +809,8 @@ fn camera_for_box_globe(
     let (sin_p, cos_p) = view.pitch().sin_cos();
     let (sin_psi, cos_psi) = (view.roll() - view.north_orientation_angle()).sin_cos();
     let fit_scale = perspective_box_scale(&relative, (0.5 * vw, 0.5 * vh), d, (sin_p, cos_p), (sin_psi, cos_psi))?;
-    Some((target_center, view.zoom_at_latitude(target_center.latitude()) + fit_scale.log2()))
+    let zoom = view.zoom_at_latitude(target_center.latitude()) + fit_scale.log2();
+    Some((view.lat_lng_near_center(&target_center), zoom))
 }
 
 /// Camera-aligned `(right, forward, up)` orthonormal basis on the unit sphere

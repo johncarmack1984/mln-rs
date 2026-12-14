@@ -63,16 +63,13 @@ static mln_render_frame_result render_update(
 static mln_screen_point pixel_for(
   mln_map map, const mln_map_view* view, mln_lat_lng coordinate
 ) {
-  mln_view_converter converter = MLN_HANDLE_NULL;
+  mln_screen_point point = {0};
   MLN_TEST_OK_MESSAGE(
-    mln_view_converter_create(map, view, &converter, MLN_TEST_DIAGNOSTIC),
+    mln_map_pixels_for_lat_lngs(
+      map, view, &coordinate, 1, &point, MLN_TEST_DIAGNOSTIC
+    ),
     mln_test_last_error()
   );
-  mln_screen_point point = {0};
-  MLN_TEST_OK(mln_view_converter_pixels_for_lat_lngs(
-    converter, &coordinate, 1, &point, NULL
-  ));
-  mln_handle_dispose(converter, NULL);
   return point;
 }
 
@@ -117,8 +114,7 @@ typedef struct view_row {
   uint32_t north_orientation;
   bool oblique;
   mln_screen_point height_offset;
-  // Bounds that let the center stay in another world copy, which the map
-  // otherwise wraps into the first.
+  // Bounds that reach the other world copy the center is in.
   bool world_copy;
 } view_row;
 
@@ -202,13 +198,10 @@ static void expect_matches(
   TEST_ASSERT_DOUBLE_WITHIN_MESSAGE(
     1.0, drawn.y, unwrapped_projected.y, row->label
   );
-  mln_view_converter converter = MLN_HANDLE_NULL;
-  MLN_TEST_OK(mln_view_converter_create(map, view, &converter, NULL));
   mln_lat_lng unwrapped = {0};
-  MLN_TEST_OK(mln_view_converter_lat_lngs_for_pixels(
-    converter, &drawn, 1, false, &unwrapped, NULL
-  ));
-  mln_handle_dispose(converter, NULL);
+  MLN_TEST_OK(
+    mln_map_lat_lngs_for_pixels(map, view, &drawn, 1, false, &unwrapped, NULL)
+  );
   const double pixel = degrees(1.0, row->zoom);
   TEST_ASSERT_DOUBLE_WITHIN_MESSAGE(
     pixel, visible_dot.longitude, unwrapped.longitude, row->label

@@ -297,66 +297,24 @@ fn a_projection_reads_no_height_of_ground_not_drawn() {
 
 /// A projection given the map's ground fits its view's planes to it as the
 /// map does, so the far rows of a camera at sea level over ground 1000 m
-/// below it meet that ground, past the flat map's far plane; and a camera
-/// it moves fits them again, to convert as the map moved there does.
+/// below it meet that ground, past the flat map's far plane.
 #[test]
 fn a_projection_sees_as_far_as_its_map() {
     let run_loop = Queue::<()>::new();
     let camera = CameraOptions { center_altitude: Some(0.0), ..pitched(60.0) };
     let sunken = flat(Some(-1000.0), -1000.0);
-    let mut map = map_over(STYLE, Some(&sunken), false, camera, &run_loop);
+    let map = map_over(STYLE, Some(&sunken), false, camera, &run_loop);
     assert_eq!(Some(-1000.0), map.transform_state().view().terrain_min_elevation());
 
-    let mut projection = ViewConverter::from_view(&map.snapshot().view).unwrap().with_ground(map.ground());
-    let rows = || (0..8).map(|row| ScreenCoordinate::new(256.0, 5.0 * f64::from(row)));
-    let check = |map: &Map, projection: &ViewConverter, on_ground: bool| {
-        for pixel in rows() {
-            let expected = map.lat_lng_for_pixel(&pixel, WrapMode::Unwrapped).unwrap();
-            let actual = projection.lat_lng_for_pixel(&pixel, WrapMode::Unwrapped).unwrap();
-            assert_same_place(expected, actual, 1e-9);
-            if on_ground {
-                let view = map.transform_state().view();
-                assert_same_place(on_plane(view, &pixel, -1000.0), actual, 1e-9);
-            }
-        }
-    };
-    check(&map, &projection, true);
-
-    let moved = CameraOptions { center: Some(LatLng::new(20.01, 10.01).unwrap()), ..pitched(70.0) };
-    map.jump_to(&moved);
-    projection.set_camera(&moved);
-    check(&map, &projection, false);
-}
-
-/// A projection on the map's ground moves its camera around an anchor as
-/// the map's `jump_to` does: the ground on the ridge under the anchor stays
-/// under it through a zoom and a turn, where solving on sea level would
-/// slide it away.
-#[test]
-fn a_projection_moves_around_an_anchor_on_its_ground() {
-    let run_loop = Queue::<()>::new();
-    let ridge = Ridge::drawn_from(0.0);
-    let camera = CameraOptions { center_altitude: Some(0.0), ..pitched(60.0) };
-    let mut map = map_over(STYLE, Some(&ridge), false, camera, &run_loop);
-    let mut projection = ViewConverter::from_view(&map.snapshot().view).unwrap().with_ground(map.ground());
-
-    let anchor = lower_half()
-        .find(|pixel| {
-            let location = map.lat_lng_for_pixel(pixel, WrapMode::Unwrapped).unwrap();
-            ridge.surface_at(world(&location)).unwrap() > 400.0 && (pixel.x - 256.0).abs() > 100.0
-        })
-        .expect("a pixel high on the ridge, off the center");
-    let grabbed = projection.lat_lng_for_pixel(&anchor, WrapMode::Unwrapped).unwrap();
-    let moved = CameraOptions { zoom: Some(12.7), bearing: Some(15.0), anchor: Some(anchor), ..Default::default() };
-    map.jump_to(&moved);
-    projection.set_camera(&moved);
-
-    let (expected, actual) = (map.transform_state().view().camera(), projection.camera());
-    assert_same_place(expected.center, actual.center, 1e-9);
-    assert_abs_diff_eq!(expected.zoom, actual.zoom, epsilon = 1e-9);
-    assert_abs_diff_eq!(expected.bearing, actual.bearing, epsilon = 1e-9);
-    assert_abs_diff_eq!(expected.center_altitude, actual.center_altitude, epsilon = 1e-6);
-    assert_same_pixel(anchor, projection.pixel_for_lat_lng(&grabbed), 0.01);
+    let projection = ViewConverter::from_view(&map.snapshot().view).unwrap().with_ground(map.ground());
+    for row in 0..8 {
+        let pixel = ScreenCoordinate::new(256.0, 5.0 * f64::from(row));
+        let expected = map.lat_lng_for_pixel(&pixel, WrapMode::Unwrapped).unwrap();
+        let actual = projection.lat_lng_for_pixel(&pixel, WrapMode::Unwrapped).unwrap();
+        assert_same_place(expected, actual, 1e-9);
+        let view = map.transform_state().view();
+        assert_same_place(on_plane(view, &pixel, -1000.0), actual, 1e-9);
+    }
 }
 
 /// Without terrain, the map and its projections convert on the flat map,

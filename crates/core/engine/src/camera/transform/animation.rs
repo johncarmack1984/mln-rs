@@ -42,7 +42,7 @@ pub(super) struct Path {
 }
 
 enum GroundPath {
-    Plane { world: WorldMapping, start: Point<f64>, end: Point<f64>, scale: f64 },
+    Plane { world: WorldMapping, start: Point<f64>, end: Point<f64>, scale: f64, lon_shift: f64 },
     Globe { latitude: f64, longitude: f64, anchored: bool },
     Turn { start: CenterAndBearing, end: CenterAndBearing },
 }
@@ -191,6 +191,22 @@ impl Path {
         self.flight.as_ref().map_or(t, |f| f.along(t))
     }
 
+    pub(super) fn shift_longitude(&mut self, delta: f64) {
+        let shift_ll = |ll: mln_style::geo::LatLng| {
+            mln_style::geo::LatLng::saturating(ll.latitude(), ll.longitude() + delta, WrapMode::Unwrapped)
+        };
+        self.from.center = UnwrappedLatLng::as_given(shift_ll(self.from.center.unwrapped()));
+        self.to.center = UnwrappedLatLng::as_given(shift_ll(self.to.center.unwrapped()));
+        match &mut self.ground {
+            GroundPath::Plane { lon_shift, .. } => *lon_shift += delta,
+            GroundPath::Globe { .. } => {}
+            GroundPath::Turn { start, end } => {
+                start.center = shift_ll(start.center);
+                end.center = shift_ll(end.center);
+            }
+        }
+    }
+
     pub(super) fn sample(&self, state: &TransformState, t: f64) -> Keyframe {
         if let GroundPath::Turn { start, end } = &self.ground {
             let camera = VerticalPerspectiveProjection::interpolate_camera(start, end, t);
@@ -229,8 +245,7 @@ impl Path {
                     *latitude,
                     *longitude,
                     frac,
-                )
-                .wrapped();
+                );
                 let z = if self.flight.is_none() && a.zoom == b.zoom {
                     a.zoom
                 } else {
@@ -238,9 +253,20 @@ impl Path {
                 };
                 (Some(c), z)
             }
-            GroundPath::Plane { world, start, end, scale } => {
-                (frame_unproject(world, &interpolate(start, end, along), *scale, WrapMode::Unwrapped), zoom)
-            }
+            GroundPath::Plane { world, start, end, scale, lon_shift } => (
+                frame_unproject(world, &interpolate(start, end, along), *scale, WrapMode::Unwrapped).map(|ll| {
+                    if *lon_shift == 0.0 {
+                        ll
+                    } else {
+                        mln_style::geo::LatLng::saturating(
+                            ll.latitude(),
+                            ll.longitude() + *lon_shift,
+                            WrapMode::Unwrapped,
+                        )
+                    }
+                }),
+                zoom,
+            ),
             GroundPath::Turn { .. } => (Some(b.center.unwrapped()), b.zoom),
         };
         let bearing = match self.flight.as_ref().and_then(|f| f.lock) {
@@ -375,20 +401,10 @@ impl Transform {
         }
 
         let unwrapped = camera.center.unwrap_or(start_lat_lng.unwrapped());
+        let copy = self.state.bounds_copy(&unwrapped).unwrapped();
         let lat_lng_end = UnwrappedLatLng::as_given(if regimes.pan == Regime::Resting {
-            self.state.constrained_center(
-                &if self.state.limits().bounds.is_none() {
-                    self.view().world().wrap(unwrapped)
-                } else {
-                    self.state.bounds_copy(&unwrapped).unwrapped()
-                },
-                if immediate || camera.zoom.is_some() { zoom } else { self.view().zoom() },
-            )
-        } else if self.state.limits().bounds.is_none()
-            && self.state.constrain_mode() != crate::camera::ConstrainMode::WidthAndHeight
-            && !globe
-        {
-            self.view().world().wrap(unwrapped)
+            self.state
+                .constrained_center(&copy, if immediate || camera.zoom.is_some() { zoom } else { self.view().zoom() })
         } else {
             unwrapped
         });
@@ -544,29 +560,18 @@ impl Transform {
             return;
         }
 
-        if self.view().world().wraps() && self.state.limits().bounds.is_none() {
-            if travel != Travel::Ease {
-                start_lat_lng = UnwrappedLatLng::as_given(start_lat_lng.wrapped());
-                start_lat_lng.unwrap_for_shortest_path(&lat_lng_end);
-            } else if self.is_gesture_in_progress() {
-                let wrap = camera.center.unwrap_or(start_lat_lng.unwrapped()).longitude() - lat_lng_end.longitude();
-                start_lat_lng = UnwrappedLatLng::saturating(start_lat_lng.latitude(), start_lat_lng.longitude() - wrap);
-            } else {
-                start_lat_lng.unwrap_for_shortest_path(&lat_lng_end);
-            }
+        // The camera lands on the center it was given, by the shortest path:
+        // the start moves to the copy of the world nearest that center, which
+        // draws the same. A gesture's own moves stay in the copy it is in.
+        if self.state.moves_between_copies() && (travel != Travel::Ease || cmd.source == CameraChangeSource::Command) {
+            start_lat_lng.unwrap_for_shortest_path(&lat_lng_end);
         }
         bearing = normalize_angle(bearing, self.view().bearing_rad());
 
         let ground = if globe {
             GroundPath::Globe {
-                latitude: VerticalPerspectiveProjection::difference_of_angles_degrees(
-                    start_lat_lng.latitude(),
-                    lat_lng_end.latitude(),
-                ),
-                longitude: VerticalPerspectiveProjection::difference_of_angles_degrees(
-                    start_lat_lng.longitude(),
-                    lat_lng_end.longitude(),
-                ),
+                latitude: lat_lng_end.latitude() - start_lat_lng.latitude(),
+                longitude: lat_lng_end.longitude() - start_lat_lng.longitude(),
                 anchored: moves_around_anchor && travel == Travel::Ease,
             }
         } else {
@@ -576,6 +581,7 @@ impl Transform {
                 end: world.project(&lat_lng_end.unwrapped(), scale),
                 world: world.clone(),
                 scale,
+                lon_shift: 0.0,
             }
         };
         let mut path = Path {

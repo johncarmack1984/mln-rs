@@ -38,7 +38,7 @@ use crate::generated::types::{
 };
 use crate::handles::{self, HandleKind, HandleTable};
 use crate::map::{self, MapObject};
-use crate::{acquired_frame, buffer, events, render_target, view_converter};
+use crate::{acquired_frame, buffer, events, render_target, view};
 
 /// The queued wakes of the render target attached to a [`MapObject`].
 #[derive(Clone)]
@@ -480,7 +480,7 @@ fn demand_token(origin: DemandOrigin) -> u64 {
 
 pub(crate) fn frame_result(result: &FrameResult) -> mln_render_frame_result {
     let view = match &result.view {
-        Some(view) => view_converter::from_map_view(view),
+        Some(view) => view::from_map_view(view),
         // SAFETY: zeros are a valid `mln_map_view`, of no size, as a result
         // that rendered nothing has.
         None => unsafe { core::mem::zeroed::<mln_map_view>() },

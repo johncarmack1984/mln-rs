@@ -5,22 +5,24 @@ use mln_style::error::Error;
 use mln_style::geo::{LatLng, WrapMode};
 use mln_style::geometry::Point;
 
-use crate::camera::transform::{TerrainGround, Transform, lowest_ground};
-use crate::camera::{Camera, CameraOptions, Elevation, MapView, TransformState, View};
+use crate::camera::transform::lowest_ground;
+use crate::camera::view::ViewParams;
+use crate::camera::{Camera, Elevation, MapView, View};
 use crate::geo::ScreenCoordinate;
 use crate::map::map::Map;
 
 /// Converts between geographic coordinates and screen points for one camera and
 /// size, without a map: on the ground a renderer drew of a terrain
 /// ([`with_ground`](Self::with_ground)), or else on the flat map. It holds only
-/// a transform state and the ground, so it can move to another thread.
+/// a view and the ground, so it can move to another thread.
+#[derive(Clone)]
 pub struct ViewConverter {
-    state: TransformState,
+    view: View,
     ground: Option<Arc<dyn Elevation>>,
 }
 
 const _: () = {
-    const fn sendable<T: Send>() {}
+    const fn sendable<T: Send + Sync>() {}
     sendable::<ViewConverter>();
 };
 
@@ -29,11 +31,11 @@ impl ViewConverter {
     /// ([`Map::ground`]), as the map converts.
     #[must_use]
     pub fn new(map: &Map) -> Self {
-        Self::from_state(map.transform_state().clone()).with_ground(map.ground())
+        Self::from_engine_view(map.transform_state().view().clone()).with_ground(map.ground())
     }
 
-    pub(crate) fn from_state(state: TransformState) -> Self {
-        ViewConverter { state, ground: None }
+    pub(crate) fn from_engine_view(view: View) -> Self {
+        ViewConverter { view, ground: None }
     }
 
     /// A converter for one view of a map, from a [`MapSnapshot`] or a
@@ -41,7 +43,7 @@ impl ViewConverter {
     ///
     /// [`MapSnapshot`]: crate::map::MapSnapshot
     pub fn from_view(view: &MapView) -> Result<Self, Error> {
-        Ok(Self::from_state(view.to_state()?))
+        Ok(Self::from_engine_view(view.to_state()?.view().clone()))
     }
 
     /// The converter on `ground`, the ground a renderer drew of a terrain
@@ -51,7 +53,7 @@ impl ViewConverter {
     /// between.
     #[must_use]
     pub fn with_ground(mut self, ground: Option<Arc<dyn Elevation>>) -> Self {
-        self.ground = ground.filter(|ground| ground.world() == *self.state.view().world());
+        self.ground = ground.filter(|ground| ground.world() == *self.view.world());
         self.fit_planes();
         self
     }
@@ -59,9 +61,11 @@ impl ViewConverter {
     /// Fits the view's near and far planes to the ground under the center,
     /// or to the flat map without ground.
     fn fit_planes(&mut self) {
-        let lowest = self.ground.as_deref().map(|ground| lowest_ground(self.state.view(), ground));
-        if lowest != self.state.view().terrain_min_elevation() {
-            self.state.set_terrain_min_elevation(lowest);
+        let lowest = self.ground.as_deref().map(|ground| lowest_ground(&self.view, ground));
+        if lowest.is_none_or(f64::is_finite) && lowest != self.view.terrain_min_elevation() {
+            let mut params: ViewParams = self.view.params().clone();
+            params.terrain_min_elevation = lowest;
+            self.view = View::new(params);
         }
     }
 
@@ -70,7 +74,7 @@ impl ViewConverter {
     /// level on the flat map ([`Map::pixel_for_lat_lng`]).
     #[must_use]
     pub fn pixel_for_lat_lng(&self, lat_lng: &LatLng) -> ScreenCoordinate {
-        pixel_for_lat_lng(self.state.view(), self.ground.as_deref(), lat_lng)
+        pixel_for_lat_lng(&self.view, self.ground.as_deref(), lat_lng)
     }
 
     /// The height the projection's ground was drawn at, at `lat_lng`, in
@@ -79,7 +83,7 @@ impl ViewConverter {
     /// `None` on the flat map, and where no ground was drawn.
     #[must_use]
     pub fn elevation(&self, lat_lng: &LatLng) -> Option<f64> {
-        self.state.view().drawn_height_at(lat_lng, &**self.ground.as_ref()?)
+        self.view.drawn_height_at(lat_lng, &**self.ground.as_ref()?)
     }
 
     /// How many meters a pixel spans at `lat_lng`, at the camera's zoom,
@@ -87,28 +91,28 @@ impl ViewConverter {
     /// a registered projection, along the screen's x axis.
     #[must_use]
     pub fn meters_per_pixel_at(&self, lat_lng: &LatLng) -> f64 {
-        self.state.view().meters_per_pixel_at(lat_lng)
+        self.view.meters_per_pixel_at(lat_lng)
     }
 
     /// Whether the view's projection represents geographic coordinates with a
     /// meaningful North direction ([`View::is_geographic`]).
     #[must_use]
     pub fn is_geographic(&self) -> bool {
-        self.state.view().is_geographic()
+        self.view.is_geographic()
     }
 
     /// Where true geographic North points on screen at the camera's center,
     /// ignoring pitch perspective ([`View::north_direction`]).
     #[must_use]
     pub fn north_direction(&self) -> NorthDirection {
-        self.state.view().north_direction()
+        self.view.north_direction()
     }
 
     /// Where true geographic North points on screen at `lat_lng`, ignoring
     /// pitch perspective ([`View::north_direction_at`]).
     #[must_use]
     pub fn north_direction_at(&self, lat_lng: &LatLng) -> NorthDirection {
-        self.state.view().north_direction_at(lat_lng)
+        self.view.north_direction_at(lat_lng)
     }
 
     /// Where true geographic North points on screen at `pixel`, ignoring pitch
@@ -117,7 +121,7 @@ impl ViewConverter {
     /// non-geographic projection.
     #[must_use]
     pub fn north_direction_at_pixel(&self, pixel: &ScreenCoordinate) -> NorthDirection {
-        let view = self.state.view();
+        let view = &self.view;
         if !view.is_geographic() {
             return NorthDirection::Unavailable;
         }
@@ -156,14 +160,14 @@ impl ViewConverter {
     /// `lat_lng` ([`View::bearing_for_heading_at`]).
     #[must_use]
     pub fn bearing_for_heading_at(&self, lat_lng: &LatLng, heading_deg: f64) -> Option<f64> {
-        self.state.view().bearing_for_heading_at(lat_lng, heading_deg)
+        self.view.bearing_for_heading_at(lat_lng, heading_deg)
     }
 
     /// Whether the globe hides `lat_lng` from the camera; a Mercator view
     /// hides nothing.
     #[must_use]
     pub fn is_location_occluded(&self, lat_lng: &LatLng) -> bool {
-        self.state.view().is_location_occluded(lat_lng)
+        self.view.is_location_occluded(lat_lng)
     }
 
     /// The location under `pixel`: on the projection's ground, or on the
@@ -171,7 +175,7 @@ impl ViewConverter {
     /// [`ErrorKind::InvalidArgument`](mln_style::error::ErrorKind) for a NaN or
     /// infinite pixel.
     pub fn lat_lng_for_pixel(&self, pixel: &ScreenCoordinate, wrap_mode: WrapMode) -> Result<LatLng, Error> {
-        lat_lng_for_pixel(self.state.view(), self.ground.as_deref(), pixel, wrap_mode)
+        lat_lng_for_pixel(&self.view, self.ground.as_deref(), pixel, wrap_mode)
     }
 
     /// The place of `lat_lng` in the view's world square (`[0, 1] × [0, 1]`
@@ -181,7 +185,7 @@ impl ViewConverter {
     /// Returns `NaN` components where the projection has no place for `lat_lng`.
     #[must_use]
     pub fn world_for_lat_lng(&self, lat_lng: &LatLng) -> Point<f64> {
-        self.state.view().world().world_from_lat_lng(lat_lng)
+        self.view.world().world_from_lat_lng(lat_lng)
     }
 
     /// Batched [`world_for_lat_lng`](Self::world_for_lat_lng) over `lat_lngs`.
@@ -189,7 +193,7 @@ impl ViewConverter {
     pub fn world_points_for_lat_lngs(&self, lat_lngs: &[LatLng]) -> Vec<Point<f64>> {
         let coords: Vec<CrsLatLng> = lat_lngs.iter().copied().map(CrsLatLng::from).collect();
         let mut world = vec![[f64::NAN; 2]; coords.len()];
-        self.state.view().world().world_from_lat_lngs(&coords, &mut world);
+        self.view.world().world_from_lat_lngs(&coords, &mut world);
         world.into_iter().map(|[x, y]| Point::new(x, y)).collect()
     }
 
@@ -202,7 +206,7 @@ impl ViewConverter {
         if !point.x.is_finite() || !point.y.is_finite() {
             return Err(Error::invalid_argument("world point coordinates must be finite"));
         }
-        let world = self.state.view().world();
+        let world = self.view.world();
         let mut coords = [CrsLatLng::INVALID];
         world.own_lat_lngs_from_world(&[[point.x, point.y]], &mut coords);
         if !coords[0].is_finite() {
@@ -226,7 +230,7 @@ impl ViewConverter {
             }
             raw.push([point.x, point.y]);
         }
-        let world = self.state.view().world();
+        let world = self.view.world();
         let mut coords = vec![CrsLatLng::INVALID; raw.len()];
         world.own_lat_lngs_from_world(&raw, &mut coords);
         coords
@@ -254,34 +258,13 @@ impl ViewConverter {
     /// or off the globe).
     #[must_use]
     pub fn camera_for_box(&self, a: ScreenCoordinate, b: ScreenCoordinate) -> Option<(LatLng, f64)> {
-        crate::camera::fit::camera_for_box(self.state.view(), self.ground.as_deref(), a, b)
-    }
-
-    /// Moves the camera as a map's [`jump_to`](Map::jump_to) would, without
-    /// its constraints. On the projection's ground, as on the map's, a move
-    /// around an anchor holds the ground under it, and the eye stays above
-    /// the ground; the center keeps the altitude it is given. The ground
-    /// stays: where the camera now sees ground it doesn't hold, it converts
-    /// as where the line of sight meets none.
-    pub fn set_camera(&mut self, camera: &CameraOptions) {
-        let mut transform = self.transform();
-        let terrain = self.ground.clone().map(|ground| TerrainGround { elevation: Some(ground), clamped: false });
-        transform.set_terrain(terrain);
-        transform.jump_to(camera);
-        self.state = transform.state().clone();
-        self.fit_planes();
+        crate::camera::fit::camera_for_box(&self.view, self.ground.as_deref(), a, b)
     }
 
     /// The camera, with its center in the copy of the world that it is in.
     #[must_use]
     pub fn camera(&self) -> Camera {
-        self.state.view().camera()
-    }
-
-    /// A transform over a copy of the state, to move its camera as a map
-    /// would.
-    fn transform(&self) -> Transform {
-        Transform::from_state(self.state.clone())
+        self.view.camera()
     }
 }
 

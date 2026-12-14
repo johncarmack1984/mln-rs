@@ -243,7 +243,7 @@ options.expected_type.kind = MLN_STYLE_EXPRESSION_TYPE_NUMBER;
   for `mln_map_options`. A record is named for what it holds, without
   `_options`: `mln_camera` for `mln_camera_options`. A function that writes the
   record through a pointer wraps it in a struct that begins with `size`, as
-  `mln_view_converter_camera_result` wraps an `mln_camera`.
+  `mln_camera_query_result` wraps an `mln_camera`.
 
 ### Data in and out
 

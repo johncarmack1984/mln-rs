@@ -39,14 +39,14 @@ static const char level_terrain_style[] =
   "\"layers\":[{\"id\":\"background\",\"type\":\"background\"}]}";
 
 static mln_view_location_info elevation_at(
-  mln_view_converter converter, double latitude, double longitude
+  mln_map map, const mln_map_view* view, double latitude, double longitude
 ) {
   const mln_lat_lng coordinate = {
     .latitude = latitude, .longitude = longitude
   };
   mln_view_location_info result = {.size = sizeof(mln_view_location_info)};
-  MLN_TEST_OK(mln_view_converter_get_location_info(
-    converter, &coordinate, MLN_VIEW_LOCATION_INFO_TERRAIN_ELEVATION, &result,
+  MLN_TEST_OK(mln_map_get_location_info(
+    map, view, &coordinate, MLN_VIEW_LOCATION_INFO_TERRAIN_ELEVATION, &result,
     NULL
   ));
   return result;
@@ -54,14 +54,6 @@ static mln_view_location_info elevation_at(
 
 static bool has_elevation(mln_view_location_info info) {
   return (info.fields & MLN_VIEW_LOCATION_INFO_TERRAIN_ELEVATION) != 0;
-}
-
-static mln_view_converter create_converter(
-  mln_map map, const mln_map_view* view
-) {
-  mln_view_converter converter = MLN_HANDLE_NULL;
-  MLN_TEST_OK(mln_view_converter_create(map, view, &converter, NULL));
-  return converter;
 }
 
 static mln_map_snapshot read_snapshot(mln_map map) {
@@ -101,7 +93,7 @@ static mln_map create_terrain_map(mln_runtime runtime, bool clamped) {
 // below the center meets the ground nearer the camera than sea level, as a
 // projection made before the ground drew converts it, and converts back to
 // itself on the ground. A projection of a view given to it converts on the
-// same ground.
+// same ground, and the map's own conversions meet the ground once it draws.
 static void a_maps_projection_meets_and_reads_the_drawn_ground(void) {
   mln_test_provider* provider = mln_test_provider_create(level_dem, 1);
   mln_runtime runtime = mln_test_create_runtime();
@@ -111,45 +103,42 @@ static void a_maps_projection_meets_and_reads_the_drawn_ground(void) {
   TEST_ASSERT_TRUE(mln_test_render_fixture_create_offscreen(map, &fixture));
 
   // A static map draws nothing until a still image asks, so there's no
-  // ground to read yet, and the converter converts on the flat map.
-  const mln_view_converter flat = create_converter(map, NULL);
-  TEST_ASSERT_FALSE(has_elevation(elevation_at(flat, 10.0, 20.0)));
+  // ground to read yet, and conversions happen on the flat map.
+  TEST_ASSERT_FALSE(has_elevation(elevation_at(map, NULL, 10.0, 20.0)));
+  const mln_screen_point below = {.x = 32.0, .y = 56.0};
+  mln_lat_lng at_sea_level = {0};
+  MLN_TEST_OK(mln_map_lat_lngs_for_pixels(
+    map, NULL, &below, 1, true, &at_sea_level, NULL
+  ));
 
   MLN_TEST_OK(mln_test_render_still_image(&fixture, map));
   const mln_map_snapshot snapshot = read_snapshot(map);
   TEST_ASSERT_DOUBLE_WITHIN(1e-6, 0.0, snapshot.view.camera.center_altitude);
-  const mln_view_converter converter = create_converter(map, NULL);
-  const mln_view_location_info center = elevation_at(converter, 10.0, 20.0);
+  const mln_view_location_info center = elevation_at(map, NULL, 10.0, 20.0);
   TEST_ASSERT_TRUE(has_elevation(center));
   TEST_ASSERT_DOUBLE_WITHIN(0.1, 1000.0, center.elevation_meters);
-  TEST_ASSERT_FALSE(has_elevation(elevation_at(converter, -60.0, -100.0)));
+  TEST_ASSERT_FALSE(has_elevation(elevation_at(map, NULL, -60.0, -100.0)));
 
-  const mln_screen_point below = {.x = 32.0, .y = 56.0};
   mln_lat_lng on_ground = {0};
-  mln_lat_lng at_sea_level = {0};
-  MLN_TEST_OK(mln_view_converter_lat_lngs_for_pixels(
-    converter, &below, 1, true, &on_ground, NULL
-  ));
-  MLN_TEST_OK(mln_view_converter_lat_lngs_for_pixels(
-    flat, &below, 1, true, &at_sea_level, NULL
+  MLN_TEST_OK(mln_map_lat_lngs_for_pixels(
+    map, NULL, &below, 1, true, &on_ground, NULL
   ));
   TEST_ASSERT_TRUE(at_sea_level.latitude - on_ground.latitude > 1e-3);
   mln_screen_point back = {0};
-  MLN_TEST_OK(mln_view_converter_pixels_for_lat_lngs(
-    converter, &on_ground, 1, &back, NULL
-  ));
+  MLN_TEST_OK(
+    mln_map_pixels_for_lat_lngs(map, NULL, &on_ground, 1, &back, NULL)
+  );
   TEST_ASSERT_DOUBLE_WITHIN(0.01, below.x, back.x);
   TEST_ASSERT_DOUBLE_WITHIN(0.01, below.y, back.y);
 
-  const mln_view_converter of_view = create_converter(map, &snapshot.view);
   mln_lat_lng from_view = {0};
-  MLN_TEST_OK(mln_view_converter_lat_lngs_for_pixels(
-    of_view, &below, 1, true, &from_view, NULL
+  MLN_TEST_OK(mln_map_lat_lngs_for_pixels(
+    map, &snapshot.view, &below, 1, true, &from_view, NULL
   ));
   TEST_ASSERT_DOUBLE_WITHIN(1e-9, on_ground.latitude, from_view.latitude);
   TEST_ASSERT_DOUBLE_WITHIN(1e-9, on_ground.longitude, from_view.longitude);
   TEST_ASSERT_DOUBLE_WITHIN(
-    0.1, 1000.0, elevation_at(of_view, 10.0, 20.0).elevation_meters
+    0.1, 1000.0, elevation_at(map, &snapshot.view, 10.0, 20.0).elevation_meters
   );
 
   // A view in another coordinate system does not attach the map's Mercator
@@ -159,13 +148,10 @@ static void a_maps_projection_meets_and_reads_the_drawn_ground(void) {
   memset(identity_view.projection.to, 0, MLN_PROJECTION_NAME_CAPACITY);
   memcpy(identity_view.projection.from, "identity", sizeof("identity"));
   memcpy(identity_view.projection.to, "identity", sizeof("identity"));
-  const mln_view_converter other_crs = create_converter(map, &identity_view);
-  TEST_ASSERT_FALSE(has_elevation(elevation_at(other_crs, 10.0, 20.0)));
+  TEST_ASSERT_FALSE(
+    has_elevation(elevation_at(map, &identity_view, 10.0, 20.0))
+  );
 
-  mln_handle_dispose(other_crs, NULL);
-  mln_handle_dispose(of_view, NULL);
-  mln_handle_dispose(flat, NULL);
-  mln_handle_dispose(converter, NULL);
   mln_test_render_fixture_destroy(&fixture);
   mln_test_destroy_map(map);
   mln_test_destroy_runtime(runtime);

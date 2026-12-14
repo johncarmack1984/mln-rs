@@ -1028,16 +1028,27 @@ fn mercator_tile_cover(
 
     let mut stack: Vec<Node> = Vec::with_capacity(128);
     let mut result: Vec<(OverscaledTileID, f64)> = Vec::with_capacity(64);
-    let root = |wrap: i16| Node { zoom: 0, x: 0, y: 0, wrap, fully_visible: false };
-    // World copies are covered three times on both sides, from closest to
-    // farthest, in a world that wraps.
-    if transform.world().wraps() {
+    // In a world that wraps, the cover reaches three copies of the world to
+    // both sides of the one the center is in, as far as tile IDs reach.
+    let wraps = transform.world().wraps();
+    let home = if wraps { transform.center_world().x.floor() } else { 0.0 };
+    let root = |offset: i16| {
+        let wrap = home + f64::from(offset);
+        (f64::from(i16::MIN)..=f64::from(i16::MAX)).contains(&wrap).then_some(Node {
+            zoom: 0,
+            x: 0,
+            y: 0,
+            wrap: wrap as i16,
+            fully_visible: false,
+        })
+    };
+    if wraps {
         for i in 1..=3i16 {
-            stack.push(root(-i));
-            stack.push(root(i));
+            stack.extend(root(-i));
+            stack.extend(root(i));
         }
     }
-    stack.push(root(0));
+    stack.extend(root(0));
 
     let valid = transform.world().valid_world_box();
 

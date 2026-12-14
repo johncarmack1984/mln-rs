@@ -102,8 +102,6 @@ pub(crate) struct ViewParams {
     /// What the view draws in: the resolved map projection at the camera's zoom.
     pub(crate) projection: ViewProjection,
     pub(crate) pose: Pose,
-    /// How [`View::camera`] reports the center.
-    pub(crate) center_wrap: WrapMode,
     /// While terrain draws, the lowest ground near the center, in meters,
     /// exaggerated; the near and far planes then fit raised ground.
     pub(crate) terrain_min_elevation: Option<f64>,
@@ -131,7 +129,6 @@ impl ViewParams {
                 roll: 0.0,
                 fov: DEFAULT_FOV,
             },
-            center_wrap: WrapMode::Unwrapped,
             terrain_min_elevation: None,
             min_content_elevation: 0.0,
         }
@@ -712,7 +709,7 @@ impl View {
     #[must_use]
     pub(crate) fn camera(&self) -> Camera {
         Camera {
-            center: self.center(self.params().center_wrap),
+            center: self.center(WrapMode::Unwrapped),
             center_altitude: self.center_altitude(),
             padding: self.params().pose.padding,
             zoom: self.zoom(),

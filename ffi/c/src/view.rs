@@ -1,7 +1,5 @@
-//! `view_converter.h`: conversions between geographic coordinates and screen
-//! points, for one view of a map.
-
-use std::sync::Arc;
+//! `view.h`: conversions between geographic coordinates and screen points, and
+//! location properties, in a map's current view or in one view of it.
 
 use mln_engine::camera::{
     Camera, CameraProjection, LogicalExtent, MapView, NorthDirection, Pole, ViewConverter, ViewProjection, Viewport,
@@ -12,7 +10,6 @@ use mln_style::geo::WrapMode;
 use mln_style::geometry::Point;
 use mln_style::size::Size;
 use mln_style::types::{ProjectionDefinition, ProjectionName};
-use parking_lot::Mutex;
 
 use crate::error::Error;
 use crate::generated::abi::KNOWN_VIEW_LOCATION_INFO_FIELDS;
@@ -21,25 +18,32 @@ use crate::generated::types::{
     MLN_NORTH_DIRECTION_AT_POLE, MLN_NORTH_DIRECTION_UNAVAILABLE, MLN_NORTH_ORIENTATION_DOWN,
     MLN_NORTH_ORIENTATION_LEFT, MLN_NORTH_ORIENTATION_RIGHT, MLN_NORTH_ORIENTATION_UP, MLN_POLE_NORTH, MLN_POLE_SOUTH,
     MLN_PROJECTION_NAME_CAPACITY, MLN_VIEW_LOCATION_INFO_METERS_PER_PIXEL, MLN_VIEW_LOCATION_INFO_NORTH_DIRECTION,
-    MLN_VIEW_LOCATION_INFO_OCCLUDED, MLN_VIEW_LOCATION_INFO_TERRAIN_ELEVATION, mln_camera, mln_camera_options,
-    mln_camera_projection, mln_camera_projection_data, mln_diagnostic, mln_lat_lng, mln_logical_extent, mln_map,
-    mln_map_view, mln_map_viewport, mln_north_direction, mln_north_direction_data, mln_oblique_projection,
-    mln_projection_definition, mln_screen_point, mln_status, mln_view_converter, mln_view_converter_bearing_result,
-    mln_view_converter_camera_result, mln_view_location_info, mln_view_location_info_fields, mln_world_point,
+    MLN_VIEW_LOCATION_INFO_OCCLUDED, MLN_VIEW_LOCATION_INFO_TERRAIN_ELEVATION, mln_camera, mln_camera_projection,
+    mln_camera_projection_data, mln_diagnostic, mln_lat_lng, mln_logical_extent, mln_map, mln_map_view,
+    mln_map_viewport, mln_north_direction, mln_north_direction_data, mln_oblique_projection, mln_projection_definition,
+    mln_screen_point, mln_status, mln_view_bearing_result, mln_view_location_info, mln_view_location_info_fields,
+    mln_world_point,
 };
-use crate::handles::{self, HandleKind, HandleTable};
 use crate::{abi, camera, geo};
 
 const PROJECTION_NAME_CAPACITY: usize = MLN_PROJECTION_NAME_CAPACITY as usize;
 
-/// A converter's calls run one at a time, on whichever thread makes them.
-static CONVERTERS: HandleTable<Mutex<ViewConverter>> = HandleTable::new(HandleKind::ViewConverter);
-
-/// Runs `call` on the live converter that `converter` names.
-fn with_converter<R>(converter: mln_view_converter, call: impl FnOnce(&mut ViewConverter) -> R) -> Result<R, Error> {
-    let converter = CONVERTERS.get(converter)?;
-    let mut converter = converter.lock();
-    Ok(call(&mut converter))
+/// Resolves a converter for `view`, or for `map`'s current published view when
+/// `view` is null.
+///
+/// # Safety
+///
+/// `view` is null or points to a readable, size-versioned `mln_map_view`.
+unsafe fn converter_for(map: mln_map, view: *const mln_map_view) -> Result<ViewConverter, Error> {
+    let raw_view = if view.is_null() {
+        None
+    } else {
+        // SAFETY: non-null, and the caller's contract.
+        Some(unsafe { abi::read_sized(view) }?)
+    };
+    let map = crate::map::resolve(map)?;
+    let view = raw_view.as_ref().map(|raw| map_view(raw, map.map.registry().style())).transpose()?;
+    Ok(map.map.view_converter(view.as_ref())?)
 }
 
 fn north_orientation(value: u32) -> Result<NorthOrientation, Error> {
@@ -188,101 +192,27 @@ pub(crate) fn from_map_view(view: &MapView) -> mln_map_view {
     }
 }
 
-/// `mln_view_converter_create()`.
+/// Writes `values` into `out` when non-empty.
 ///
 /// # Safety
 ///
-/// Each pointer is null or valid for the header's use of it.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn mln_view_converter_create(
-    map: mln_map,
-    view: *const mln_map_view,
-    out_converter: *mut mln_view_converter,
-    out_diagnostic: *mut mln_diagnostic,
-) -> mln_status {
-    export!(out_diagnostic, {
-        let raw_view = if view.is_null() {
-            None
-        } else {
-            // SAFETY: non-null, and the caller's contract.
-            Some(unsafe { abi::read_sized(view) }?)
-        };
+/// When `values` is non-empty, `out` points to room for `values.len()` items.
+unsafe fn write_all<T: Copy>(values: &[T], out: *mut T) {
+    if !values.is_empty() {
         // SAFETY: the caller's contract.
-        let out_converter = unsafe { handles::out_handle(out_converter, "out_converter") }?;
-        let map = crate::map::resolve(map)?;
-        let view = raw_view.as_ref().map(|raw| map_view(raw, map.map.registry().style())).transpose()?;
-        let converter = map.map.view_converter(view.as_ref())?;
-        *out_converter = CONVERTERS.insert(Arc::new(Mutex::new(converter)))?;
-        Ok(())
-    })
-}
-
-/// Disposes of `converter`, as `mln_handle_dispose()` does.
-pub(crate) fn dispose(converter: mln_view_converter) -> Result<(), Error> {
-    // A call that is running finishes with its own reference.
-    CONVERTERS.retire(converter).map(drop)
-}
-
-/// `mln_view_converter_get_camera()`.
-///
-/// # Safety
-///
-/// Each pointer is null or valid for the header's use of it.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn mln_view_converter_get_camera(
-    converter: mln_view_converter,
-    out_result: *mut mln_view_converter_camera_result,
-    out_diagnostic: *mut mln_diagnostic,
-) -> mln_status {
-    export!(out_diagnostic, non_null(out_result), {
-        let camera = with_converter(converter, |converter| camera::from_camera(converter.camera()))?;
-        let result = mln_view_converter_camera_result { size: 0, camera };
-        // SAFETY: the caller's contract.
-        unsafe { abi::write_sized(out_result, &result) }
-    })
-}
-
-/// `mln_view_converter_set_camera()`.
-///
-/// # Safety
-///
-/// Each pointer is null or valid for the header's use of it.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn mln_view_converter_set_camera(
-    converter: mln_view_converter,
-    camera: *const mln_camera_options,
-    out_diagnostic: *mut mln_diagnostic,
-) -> mln_status {
-    export!(out_diagnostic, {
-        // SAFETY: the caller's contract.
-        let camera = unsafe { camera::read_camera_options(camera) }?;
-        with_converter(converter, |converter| converter.set_camera(&camera))
-    })
-}
-
-/// Writes `items` to a caller's array of `items.len()`, which may be null only
-/// when it is empty. A batch converts every item before it writes any, so a
-/// failure leaves the array as it was.
-///
-/// # Safety
-///
-/// `out` is null or points to `items.len()` writable items.
-unsafe fn write_all<T: Copy>(items: &[T], out: *mut T) {
-    if !items.is_empty() {
-        // SAFETY: the caller's contract, and `items` is ours, so they don't
-        // overlap.
-        unsafe { core::ptr::copy_nonoverlapping(items.as_ptr(), out, items.len()) };
+        unsafe { core::ptr::copy_nonoverlapping(values.as_ptr(), out, values.len()) };
     }
 }
 
-/// `mln_view_converter_pixels_for_lat_lngs()`.
+/// `mln_map_pixels_for_lat_lngs()`.
 ///
 /// # Safety
 ///
 /// Each pointer is null or valid for the header's use of it.
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn mln_view_converter_pixels_for_lat_lngs(
-    converter: mln_view_converter,
+pub(crate) unsafe extern "C" fn mln_map_pixels_for_lat_lngs(
+    map: mln_map,
+    view: *const mln_map_view,
     coordinates: *const mln_lat_lng,
     coordinate_count: usize,
     out_points: *mut mln_screen_point,
@@ -294,12 +224,12 @@ pub(crate) unsafe extern "C" fn mln_view_converter_pixels_for_lat_lngs(
         }
         // SAFETY: the caller's contract.
         let coordinates = unsafe { geo::lat_lngs(coordinates, coordinate_count) }?;
-        let points: Vec<mln_screen_point> = with_converter(converter, |converter| {
-            coordinates
-                .iter()
-                .map(|coordinate| geo::from_screen_point(converter.pixel_for_lat_lng(coordinate)))
-                .collect()
-        })?;
+        // SAFETY: the caller's contract.
+        let converter = unsafe { converter_for(map, view) }?;
+        let points: Vec<mln_screen_point> = coordinates
+            .iter()
+            .map(|coordinate| geo::from_screen_point(converter.pixel_for_lat_lng(coordinate)))
+            .collect();
         // SAFETY: the caller's contract: `out_points` has room for as many
         // points as there are coordinates.
         unsafe { write_all(&points, out_points) };
@@ -307,14 +237,15 @@ pub(crate) unsafe extern "C" fn mln_view_converter_pixels_for_lat_lngs(
     })
 }
 
-/// `mln_view_converter_lat_lngs_for_pixels()`.
+/// `mln_map_lat_lngs_for_pixels()`.
 ///
 /// # Safety
 ///
 /// Each pointer is null or valid for the header's use of it.
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn mln_view_converter_lat_lngs_for_pixels(
-    converter: mln_view_converter,
+pub(crate) unsafe extern "C" fn mln_map_lat_lngs_for_pixels(
+    map: mln_map,
+    view: *const mln_map_view,
     points: *const mln_screen_point,
     point_count: usize,
     wrapped: bool,
@@ -328,12 +259,12 @@ pub(crate) unsafe extern "C" fn mln_view_converter_lat_lngs_for_pixels(
         let wrap_mode = if wrapped { WrapMode::Wrapped } else { WrapMode::Unwrapped };
         // SAFETY: the caller's contract.
         let points = unsafe { geo::screen_points(points, point_count) }?;
-        let coordinates = with_converter(converter, |converter| {
-            points
-                .iter()
-                .map(|point| converter.lat_lng_for_pixel(point, wrap_mode).map(geo::from_lat_lng))
-                .collect::<Result<Vec<_>, _>>()
-        })??;
+        // SAFETY: the caller's contract.
+        let converter = unsafe { converter_for(map, view) }?;
+        let coordinates = points
+            .iter()
+            .map(|point| converter.lat_lng_for_pixel(point, wrap_mode).map(geo::from_lat_lng))
+            .collect::<Result<Vec<_>, _>>()?;
         // SAFETY: the caller's contract: `out_coordinates` has room for as
         // many coordinates as there are points.
         unsafe { write_all(&coordinates, out_coordinates) };
@@ -341,14 +272,15 @@ pub(crate) unsafe extern "C" fn mln_view_converter_lat_lngs_for_pixels(
     })
 }
 
-/// `mln_view_converter_world_points_for_lat_lngs()`.
+/// `mln_map_world_points_for_lat_lngs()`.
 ///
 /// # Safety
 ///
 /// Each pointer is null or valid for the header's use of it.
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn mln_view_converter_world_points_for_lat_lngs(
-    converter: mln_view_converter,
+pub(crate) unsafe extern "C" fn mln_map_world_points_for_lat_lngs(
+    map: mln_map,
+    view: *const mln_map_view,
     coordinates: *const mln_lat_lng,
     coordinate_count: usize,
     out_points: *mut mln_world_point,
@@ -360,13 +292,13 @@ pub(crate) unsafe extern "C" fn mln_view_converter_world_points_for_lat_lngs(
         }
         // SAFETY: the caller's contract.
         let coordinates = unsafe { geo::lat_lngs(coordinates, coordinate_count) }?;
-        let points: Vec<mln_world_point> = with_converter(converter, |converter| {
-            converter
-                .world_points_for_lat_lngs(&coordinates)
-                .into_iter()
-                .map(|point| mln_world_point { x: point.x, y: point.y })
-                .collect()
-        })?;
+        // SAFETY: the caller's contract.
+        let converter = unsafe { converter_for(map, view) }?;
+        let points: Vec<mln_world_point> = converter
+            .world_points_for_lat_lngs(&coordinates)
+            .into_iter()
+            .map(|point| mln_world_point { x: point.x, y: point.y })
+            .collect();
         // SAFETY: the caller's contract: `out_points` has room for as many
         // points as there are coordinates.
         unsafe { write_all(&points, out_points) };
@@ -374,14 +306,15 @@ pub(crate) unsafe extern "C" fn mln_view_converter_world_points_for_lat_lngs(
     })
 }
 
-/// `mln_view_converter_lat_lngs_for_world_points()`.
+/// `mln_map_lat_lngs_for_world_points()`.
 ///
 /// # Safety
 ///
 /// Each pointer is null or valid for the header's use of it.
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn mln_view_converter_lat_lngs_for_world_points(
-    converter: mln_view_converter,
+pub(crate) unsafe extern "C" fn mln_map_lat_lngs_for_world_points(
+    map: mln_map,
+    view: *const mln_map_view,
     points: *const mln_world_point,
     point_count: usize,
     wrapped: bool,
@@ -405,11 +338,10 @@ pub(crate) unsafe extern "C" fn mln_view_converter_lat_lngs_for_world_points(
             }
             world_points.push(Point::new(point.x, point.y));
         }
-        let coordinates: Vec<mln_lat_lng> = with_converter(converter, |converter| {
-            converter
-                .lat_lngs_for_world_points(&world_points, wrap_mode)
-                .map(|coords| coords.into_iter().map(geo::from_lat_lng).collect())
-        })??;
+        // SAFETY: the caller's contract.
+        let converter = unsafe { converter_for(map, view) }?;
+        let coordinates: Vec<mln_lat_lng> =
+            converter.lat_lngs_for_world_points(&world_points, wrap_mode)?.into_iter().map(geo::from_lat_lng).collect();
         // SAFETY: the caller's contract: `out_coordinates` has room for as
         // many coordinates as there are points.
         unsafe { write_all(&coordinates, out_coordinates) };
@@ -453,14 +385,15 @@ unsafe fn optional_lat_lng(coordinate: *const mln_lat_lng) -> Result<Option<mln_
     }
 }
 
-/// `mln_view_converter_get_location_info()`.
+/// `mln_map_get_location_info()`.
 ///
 /// # Safety
 ///
 /// Each pointer is null or valid for the header's use of it.
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn mln_view_converter_get_location_info(
-    converter: mln_view_converter,
+pub(crate) unsafe extern "C" fn mln_map_get_location_info(
+    map: mln_map,
+    view: *const mln_map_view,
     coordinate: *const mln_lat_lng,
     fields: mln_view_location_info_fields,
     out_result: *mut mln_view_location_info,
@@ -472,63 +405,64 @@ pub(crate) unsafe extern "C" fn mln_view_converter_get_location_info(
         }
         // SAFETY: the caller's contract.
         let coordinate = unsafe { optional_lat_lng(coordinate) }?;
-        let result = with_converter(converter, |converter| {
-            let coord = coordinate.unwrap_or_else(|| converter.camera().center);
-            let mut present = 0;
-            let occluded = if fields & MLN_VIEW_LOCATION_INFO_OCCLUDED != 0 {
-                present |= MLN_VIEW_LOCATION_INFO_OCCLUDED;
-                converter.is_location_occluded(&coord)
-            } else {
-                false
-            };
-            let elevation_meters = if fields & MLN_VIEW_LOCATION_INFO_TERRAIN_ELEVATION != 0 {
-                if let Some(elevation) = converter.elevation(&coord) {
-                    present |= MLN_VIEW_LOCATION_INFO_TERRAIN_ELEVATION;
-                    elevation
-                } else {
-                    0.0
-                }
+        // SAFETY: the caller's contract.
+        let converter = unsafe { converter_for(map, view) }?;
+        let coord = coordinate.unwrap_or_else(|| converter.camera().center);
+        let mut present = 0;
+        let occluded = if fields & MLN_VIEW_LOCATION_INFO_OCCLUDED != 0 {
+            present |= MLN_VIEW_LOCATION_INFO_OCCLUDED;
+            converter.is_location_occluded(&coord)
+        } else {
+            false
+        };
+        let elevation_meters = if fields & MLN_VIEW_LOCATION_INFO_TERRAIN_ELEVATION != 0 {
+            if let Some(elevation) = converter.elevation(&coord) {
+                present |= MLN_VIEW_LOCATION_INFO_TERRAIN_ELEVATION;
+                elevation
             } else {
                 0.0
-            };
-            let meters_per_pixel = if fields & MLN_VIEW_LOCATION_INFO_METERS_PER_PIXEL != 0 {
-                present |= MLN_VIEW_LOCATION_INFO_METERS_PER_PIXEL;
-                converter.meters_per_pixel_at(&coord)
-            } else {
-                0.0
-            };
-            let north_direction = if fields & MLN_VIEW_LOCATION_INFO_NORTH_DIRECTION != 0 {
-                present |= MLN_VIEW_LOCATION_INFO_NORTH_DIRECTION;
-                from_north_direction(converter.north_direction_at(&coord))
-            } else {
-                from_north_direction(NorthDirection::Unavailable)
-            };
-            mln_view_location_info {
-                size: 0,
-                fields: present,
-                is_geographic: converter.is_geographic(),
-                occluded,
-                elevation_meters,
-                meters_per_pixel,
-                north_direction,
             }
-        })?;
+        } else {
+            0.0
+        };
+        let meters_per_pixel = if fields & MLN_VIEW_LOCATION_INFO_METERS_PER_PIXEL != 0 {
+            present |= MLN_VIEW_LOCATION_INFO_METERS_PER_PIXEL;
+            converter.meters_per_pixel_at(&coord)
+        } else {
+            0.0
+        };
+        let north_direction = if fields & MLN_VIEW_LOCATION_INFO_NORTH_DIRECTION != 0 {
+            present |= MLN_VIEW_LOCATION_INFO_NORTH_DIRECTION;
+            from_north_direction(converter.north_direction_at(&coord))
+        } else {
+            from_north_direction(NorthDirection::Unavailable)
+        };
+        let result = mln_view_location_info {
+            size: 0,
+            fields: present,
+            is_geographic: converter.is_geographic(),
+            occluded,
+            elevation_meters,
+            meters_per_pixel,
+            north_direction,
+        };
         // SAFETY: the caller's contract.
         unsafe { abi::write_sized(out_result, &result) }
     })
 }
 
-/// `mln_view_converter_get_bearing_for_heading()`.
+/// `mln_map_get_bearing_for_heading()`.
 ///
 /// # Safety
 ///
 /// Each pointer is null or valid for the header's use of it.
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn mln_view_converter_get_bearing_for_heading(
-    converter: mln_view_converter,
+pub(crate) unsafe extern "C" fn mln_map_get_bearing_for_heading(
+    map: mln_map,
+    view: *const mln_map_view,
     coordinate: *const mln_lat_lng,
     heading_degrees: f64,
-    out_result: *mut mln_view_converter_bearing_result,
+    out_result: *mut mln_view_bearing_result,
     out_diagnostic: *mut mln_diagnostic,
 ) -> mln_status {
     export!(out_diagnostic, non_null(out_result), {
@@ -537,15 +471,12 @@ pub(crate) unsafe extern "C" fn mln_view_converter_get_bearing_for_heading(
         }
         // SAFETY: the caller's contract.
         let coordinate = unsafe { optional_lat_lng(coordinate) }?;
-        let bearing = with_converter(converter, |converter| {
-            let coord = coordinate.unwrap_or_else(|| converter.camera().center);
-            converter.bearing_for_heading_at(&coord, heading_degrees)
-        })?;
-        let result = mln_view_converter_bearing_result {
-            size: 0,
-            has_bearing: bearing.is_some(),
-            bearing: bearing.unwrap_or(0.0),
-        };
+        // SAFETY: the caller's contract.
+        let converter = unsafe { converter_for(map, view) }?;
+        let coord = coordinate.unwrap_or_else(|| converter.camera().center);
+        let bearing = converter.bearing_for_heading_at(&coord, heading_degrees);
+        let result =
+            mln_view_bearing_result { size: 0, has_bearing: bearing.is_some(), bearing: bearing.unwrap_or(0.0) };
         // SAFETY: the caller's contract.
         unsafe { abi::write_sized(out_result, &result) }
     })
@@ -563,15 +494,25 @@ mod tests {
 
     const NULL_DIAGNOSTIC: *mut mln_diagnostic = core::ptr::null_mut();
 
-    fn pixel(converter: mln_view_converter, latitude: f64, longitude: f64) -> mln_screen_point {
+    fn pixel(map: mln_map, view: *const mln_map_view, latitude: f64, longitude: f64) -> mln_screen_point {
         let mut point = mln_screen_point { x: -1.0, y: -1.0 };
         let coordinate = mln_lat_lng { latitude, longitude };
         // SAFETY: a local output and a null diagnostic.
         let status = unsafe {
-            mln_view_converter_pixels_for_lat_lngs(converter, &raw const coordinate, 1, &raw mut point, NULL_DIAGNOSTIC)
+            mln_map_pixels_for_lat_lngs(map, view, &raw const coordinate, 1, &raw mut point, NULL_DIAGNOSTIC)
         };
         assert_eq!(status, MLN_STATUS_OK);
         point
+    }
+
+    fn get_snapshot(map: mln_map) -> crate::generated::types::mln_map_snapshot {
+        // SAFETY: zeros are a valid snapshot to overwrite.
+        let mut snapshot: crate::generated::types::mln_map_snapshot = unsafe { core::mem::zeroed() };
+        snapshot.size = size_of_val(&snapshot) as u32;
+        // SAFETY: a local snapshot.
+        let status = unsafe { crate::map::mln_map_get_snapshot(map, &raw mut snapshot, NULL_DIAGNOSTIC) };
+        assert_eq!(status, MLN_STATUS_OK);
+        snapshot
     }
 
     /// A saved view keeps its own projection even after the map switches to
@@ -591,61 +532,130 @@ mod tests {
             unsafe { mln_map_set_style(map, &style_text(&style), &raw const styled.descriptor, NULL_DIAGNOSTIC) };
             assert_eq!(styled.status(), MLN_STATUS_OK);
         };
-        let get_snapshot = || {
-            // SAFETY: zeros are a valid snapshot to overwrite.
-            let mut snapshot: crate::generated::types::mln_map_snapshot = unsafe { core::mem::zeroed() };
-            snapshot.size = size_of_val(&snapshot) as u32;
-            // SAFETY: a local snapshot.
-            let status = unsafe { crate::map::mln_map_get_snapshot(map, &raw mut snapshot, NULL_DIAGNOSTIC) };
-            assert_eq!(status, MLN_STATUS_OK);
-            snapshot
-        };
-        let degree_of_latitude = |converter| pixel(converter, 21.0, 10.0).y - pixel(converter, 20.0, 10.0).y;
+        let degree_of_latitude = |view| pixel(map, view, 21.0, 10.0).y - pixel(map, view, 20.0, 10.0).y;
 
         set_style("globe");
-        let globe_snapshot = get_snapshot();
+        let globe_snapshot = get_snapshot(map);
         assert_eq!(
             read_projection_name(&globe_snapshot.view.projection.to, "to").unwrap().as_str(),
             "vertical-perspective"
         );
-        let mut on_the_globe = handles::NULL;
-        // SAFETY: locals, and a null diagnostic.
-        let status = unsafe {
-            mln_view_converter_create(map, &raw const globe_snapshot.view, &raw mut on_the_globe, NULL_DIAGNOSTIC)
-        };
-        assert_eq!(status, MLN_STATUS_OK);
-        let globe_deg = degree_of_latitude(on_the_globe).abs();
+        let globe_deg = degree_of_latitude(&raw const globe_snapshot.view).abs();
         assert!(globe_deg < 7.0);
 
         set_style("identity");
-        let identity_snapshot = get_snapshot();
+        let identity_snapshot = get_snapshot(map);
         assert_eq!(read_projection_name(&identity_snapshot.view.projection.from, "from").unwrap().as_str(), "identity");
         assert_eq!(read_projection_name(&identity_snapshot.view.projection.to, "to").unwrap().as_str(), "identity");
 
         // Passing the saved globe view still converts on the globe even though
         // the map is now in `identity`.
-        let mut still_globe = handles::NULL;
-        // SAFETY: locals, and a null diagnostic.
-        let status = unsafe {
-            mln_view_converter_create(map, &raw const globe_snapshot.view, &raw mut still_globe, NULL_DIAGNOSTIC)
-        };
-        assert_eq!(status, MLN_STATUS_OK);
-        assert_relative_eq!(degree_of_latitude(still_globe).abs(), globe_deg, max_relative = 1e-9);
+        assert_relative_eq!(degree_of_latitude(&raw const globe_snapshot.view).abs(), globe_deg, max_relative = 1e-9);
 
         // Switching back to globe and passing the saved `identity` view still
         // converts flat in `identity`.
         set_style("globe");
-        let mut still_identity = handles::NULL;
-        // SAFETY: locals, and a null diagnostic.
-        let status = unsafe {
-            mln_view_converter_create(map, &raw const identity_snapshot.view, &raw mut still_identity, NULL_DIAGNOSTIC)
-        };
-        assert_eq!(status, MLN_STATUS_OK);
-        assert_relative_eq!(degree_of_latitude(still_identity).abs(), 2048.0 / 180.0, max_relative = 1e-6);
+        assert_relative_eq!(
+            degree_of_latitude(&raw const identity_snapshot.view).abs(),
+            2048.0 / 180.0,
+            max_relative = 1e-6
+        );
 
-        crate::base::tests::dispose(on_the_globe);
-        crate::base::tests::dispose(still_globe);
-        crate::base::tests::dispose(still_identity);
+        release_map(map);
+        release(runtime);
+    }
+
+    /// Null-view conversions follow the map's camera, work at the globe's
+    /// minimum zoom, and keep the camera's world copy on a globe, while a
+    /// saved view keeps the view it was captured for.
+    #[test]
+    fn the_maps_conversions_follow_its_camera() {
+        use crate::generated::types::{
+            MLN_CAMERA_OPTION_CENTER, MLN_CAMERA_OPTION_ZOOM, MLN_CAMERA_UPDATE_MODE_JUMP, mln_camera_update,
+        };
+
+        let runtime = create();
+        let map = create_map(runtime, &options(1.0));
+        let before_snapshot = get_snapshot(map);
+        let xy = |point: mln_screen_point| (point.x, point.y);
+        let before = xy(pixel(map, core::ptr::null(), 10.0, 20.0));
+        assert_eq!(before, xy(pixel(map, &raw const before_snapshot.view, 10.0, 20.0)));
+
+        // SAFETY: zeros are a valid `mln_camera_update`.
+        let mut update: mln_camera_update = unsafe { core::mem::zeroed() };
+        update.size = size_of_val(&update) as u32;
+        update.mode = MLN_CAMERA_UPDATE_MODE_JUMP;
+        update.camera.size = size_of_val(&update.camera) as u32;
+        update.camera.fields = MLN_CAMERA_OPTION_CENTER;
+        update.camera.center = mln_lat_lng { latitude: 10.0, longitude: 20.0 };
+        let moved = Waiter::new();
+        // SAFETY: local arguments.
+        unsafe {
+            camera::mln_map_update_camera(map, &raw const update, &raw const moved.descriptor, NULL_DIAGNOSTIC);
+        }
+        assert_eq!(moved.status(), MLN_STATUS_OK);
+
+        assert_ne!(before, xy(pixel(map, core::ptr::null(), 10.0, 20.0)));
+        assert_eq!(before, xy(pixel(map, &raw const before_snapshot.view, 10.0, 20.0)));
+        // Repeating the same explicit view hits the map's cached converter and
+        // returns the same point.
+        assert_eq!(before, xy(pixel(map, &raw const before_snapshot.view, 10.0, 20.0)));
+
+        // On a globe at minimum zoom near 60°N (where `scale_zoom` snaps the
+        // latitude-dependent floor down to -1) and in copy +1 (190°), both live
+        // conversions and the saved snapshot view succeed, before and after the
+        // camera moves away.
+        let globe_style = r#"{"version":8,"projection":{"type":"globe"},"sources":{},"layers":[]}"#;
+        let styled = Waiter::new();
+        // SAFETY: local arguments.
+        unsafe { mln_map_set_style(map, &style_text(globe_style), &raw const styled.descriptor, NULL_DIAGNOSTIC) };
+        assert_eq!(styled.status(), MLN_STATUS_OK);
+        update.camera.fields = MLN_CAMERA_OPTION_CENTER | MLN_CAMERA_OPTION_ZOOM;
+        update.camera.center = mln_lat_lng { latitude: 59.999_999_99, longitude: 190.0 };
+        update.camera.zoom = -2.0;
+        let moved_globe = Waiter::new();
+        // SAFETY: local arguments.
+        unsafe {
+            camera::mln_map_update_camera(map, &raw const update, &raw const moved_globe.descriptor, NULL_DIAGNOSTIC);
+        }
+        assert_eq!(moved_globe.status(), MLN_STATUS_OK);
+
+        let globe_snapshot = get_snapshot(map);
+        let globe_center = pixel(map, core::ptr::null(), 59.999_999_99, 190.0);
+        let saved_before_move = pixel(map, &raw const globe_snapshot.view, 59.999_999_99, 190.0);
+        assert_eq!(xy(globe_center), xy(saved_before_move));
+        let mut globe_back = mln_lat_lng { latitude: 0.0, longitude: 0.0 };
+        // SAFETY: local input and output.
+        assert_eq!(
+            unsafe {
+                mln_map_lat_lngs_for_pixels(
+                    map,
+                    core::ptr::null(),
+                    &raw const globe_center,
+                    1,
+                    false,
+                    &raw mut globe_back,
+                    NULL_DIAGNOSTIC,
+                )
+            },
+            MLN_STATUS_OK
+        );
+        assert_relative_eq!(globe_back.longitude, 190.0, epsilon = 1e-5);
+
+        // Move away so `globe_snapshot.view` no longer matches the current
+        // snapshot and must go through `MapView::to_state` validation.
+        update.camera.center = mln_lat_lng { latitude: 0.0, longitude: 0.0 };
+        update.camera.zoom = 2.0;
+        let moved_away = Waiter::new();
+        // SAFETY: local arguments.
+        unsafe {
+            camera::mln_map_update_camera(map, &raw const update, &raw const moved_away.descriptor, NULL_DIAGNOSTIC);
+        }
+        assert_eq!(moved_away.status(), MLN_STATUS_OK);
+        let saved_after_move = pixel(map, &raw const globe_snapshot.view, 59.999_999_99, 190.0);
+        assert_relative_eq!(saved_after_move.x, saved_before_move.x, epsilon = 1e-6);
+        assert_relative_eq!(saved_after_move.y, saved_before_move.y, epsilon = 1e-6);
+
         release_map(map);
         release(runtime);
     }
@@ -675,21 +685,10 @@ mod tests {
         }
         assert_eq!(moved.status(), MLN_STATUS_OK);
 
-        // SAFETY: zeros are a valid snapshot to overwrite.
-        let mut snapshot: crate::generated::types::mln_map_snapshot = unsafe { core::mem::zeroed() };
-        snapshot.size = size_of_val(&snapshot) as u32;
-        // SAFETY: local snapshot.
-        assert_eq!(unsafe { crate::map::mln_map_get_snapshot(map, &raw mut snapshot, NULL_DIAGNOSTIC) }, MLN_STATUS_OK);
+        let snapshot = get_snapshot(map);
         assert_eq!(snapshot.north_direction.kind, MLN_NORTH_DIRECTION_ANGLE);
         // SAFETY: kind is `MLN_NORTH_DIRECTION_ANGLE`.
         assert_relative_eq!(unsafe { snapshot.north_direction.data.angle_degrees }, -35.0, epsilon = 1e-6);
-
-        let mut converter = handles::NULL;
-        // SAFETY: locals.
-        assert_eq!(
-            unsafe { mln_view_converter_create(map, core::ptr::null(), &raw mut converter, NULL_DIAGNOSTIC) },
-            MLN_STATUS_OK
-        );
 
         let new_info = || {
             // SAFETY: zeros are a valid `mln_view_location_info`.
@@ -703,7 +702,7 @@ mod tests {
         // SAFETY: locals.
         assert_eq!(
             unsafe {
-                mln_view_converter_get_location_info(converter, core::ptr::null(), 0, &raw mut info, NULL_DIAGNOSTIC)
+                mln_map_get_location_info(map, core::ptr::null(), core::ptr::null(), 0, &raw mut info, NULL_DIAGNOSTIC)
             },
             MLN_STATUS_OK
         );
@@ -716,8 +715,9 @@ mod tests {
         // SAFETY: locals.
         assert_eq!(
             unsafe {
-                mln_view_converter_get_location_info(
-                    converter,
+                mln_map_get_location_info(
+                    map,
+                    core::ptr::null(),
                     core::ptr::null(),
                     KNOWN_VIEW_LOCATION_INFO_FIELDS,
                     &raw mut info,
@@ -745,8 +745,9 @@ mod tests {
         // SAFETY: locals.
         assert_eq!(
             unsafe {
-                mln_view_converter_get_location_info(
-                    converter,
+                mln_map_get_location_info(
+                    map,
+                    core::ptr::null(),
                     &raw const north_pole,
                     MLN_VIEW_LOCATION_INFO_NORTH_DIRECTION,
                     &raw mut info,
@@ -766,8 +767,9 @@ mod tests {
         // SAFETY: locals.
         assert_eq!(
             unsafe {
-                mln_view_converter_get_location_info(
-                    converter,
+                mln_map_get_location_info(
+                    map,
+                    core::ptr::null(),
                     core::ptr::null(),
                     1u32 << 31,
                     &raw mut untouched,
@@ -784,7 +786,7 @@ mod tests {
         // SAFETY: locals.
         assert_eq!(
             unsafe {
-                mln_view_converter_get_location_info(converter, core::ptr::null(), 0, &raw mut small, NULL_DIAGNOSTIC)
+                mln_map_get_location_info(map, core::ptr::null(), core::ptr::null(), 0, &raw mut small, NULL_DIAGNOSTIC)
             },
             MLN_STATUS_INVALID_ARGUMENT
         );
@@ -795,18 +797,13 @@ mod tests {
         // SAFETY: local arguments.
         unsafe { mln_map_set_style(map, &style_text(identity_style), &raw const styled.descriptor, NULL_DIAGNOSTIC) };
         assert_eq!(styled.status(), MLN_STATUS_OK);
-        let mut identity_converter = handles::NULL;
-        // SAFETY: locals.
-        assert_eq!(
-            unsafe { mln_view_converter_create(map, core::ptr::null(), &raw mut identity_converter, NULL_DIAGNOSTIC) },
-            MLN_STATUS_OK
-        );
         let mut info = new_info();
         // SAFETY: locals.
         assert_eq!(
             unsafe {
-                mln_view_converter_get_location_info(
-                    identity_converter,
+                mln_map_get_location_info(
+                    map,
+                    core::ptr::null(),
                     core::ptr::null(),
                     MLN_VIEW_LOCATION_INFO_NORTH_DIRECTION,
                     &raw mut info,
@@ -818,17 +815,18 @@ mod tests {
         assert!(!info.is_geographic);
         assert_eq!(info.fields, MLN_VIEW_LOCATION_INFO_NORTH_DIRECTION);
         assert_eq!(info.north_direction.kind, MLN_NORTH_DIRECTION_UNAVAILABLE);
-        crate::base::tests::dispose(identity_converter);
 
-        // `get_bearing_for_heading`: NULL coordinate = center, explicit coord, pole, NaN heading.
+        // `get_bearing_for_heading` on the saved Mercator view: NULL coordinate = center,
+        // explicit coord, pole, NaN heading.
         // SAFETY: zeros are a valid result struct.
-        let mut bearing: mln_view_converter_bearing_result = unsafe { core::mem::zeroed() };
+        let mut bearing: mln_view_bearing_result = unsafe { core::mem::zeroed() };
         bearing.size = size_of_val(&bearing) as u32;
         // SAFETY: locals.
         assert_eq!(
             unsafe {
-                mln_view_converter_get_bearing_for_heading(
-                    converter,
+                mln_map_get_bearing_for_heading(
+                    map,
+                    &raw const snapshot.view,
                     core::ptr::null(),
                     0.0,
                     &raw mut bearing,
@@ -844,8 +842,9 @@ mod tests {
         // SAFETY: locals.
         assert_eq!(
             unsafe {
-                mln_view_converter_get_bearing_for_heading(
-                    converter,
+                mln_map_get_bearing_for_heading(
+                    map,
+                    &raw const snapshot.view,
                     &raw const nyc,
                     90.0,
                     &raw mut bearing,
@@ -860,8 +859,9 @@ mod tests {
         // SAFETY: locals.
         assert_eq!(
             unsafe {
-                mln_view_converter_get_bearing_for_heading(
-                    converter,
+                mln_map_get_bearing_for_heading(
+                    map,
+                    &raw const snapshot.view,
                     &raw const north_pole,
                     0.0,
                     &raw mut bearing,
@@ -875,8 +875,9 @@ mod tests {
         // SAFETY: locals.
         assert_eq!(
             unsafe {
-                mln_view_converter_get_bearing_for_heading(
-                    converter,
+                mln_map_get_bearing_for_heading(
+                    map,
+                    &raw const snapshot.view,
                     core::ptr::null(),
                     f64::NAN,
                     &raw mut bearing,
@@ -886,7 +887,6 @@ mod tests {
             MLN_STATUS_INVALID_ARGUMENT
         );
 
-        crate::base::tests::dispose(converter);
         release_map(map);
         release(runtime);
     }
@@ -899,19 +899,14 @@ mod tests {
         let map = create_map(runtime, &options(1.0));
 
         // 1. Mercator: (0°, 0°) -> (0.5, 0.5), world copy x=1.5 wraps to 0° or stays 360°.
-        let mut converter = handles::NULL;
-        // SAFETY: locals.
-        assert_eq!(
-            unsafe { mln_view_converter_create(map, core::ptr::null(), &raw mut converter, NULL_DIAGNOSTIC) },
-            MLN_STATUS_OK
-        );
         let coords = [mln_lat_lng { latitude: 0.0, longitude: 0.0 }, mln_lat_lng { latitude: 0.0, longitude: 360.0 }];
         let mut world = [mln_world_point { x: -1.0, y: -1.0 }; 2];
         // SAFETY: locals.
         assert_eq!(
             unsafe {
-                mln_view_converter_world_points_for_lat_lngs(
-                    converter,
+                mln_map_world_points_for_lat_lngs(
+                    map,
+                    core::ptr::null(),
                     coords.as_ptr(),
                     coords.len(),
                     world.as_mut_ptr(),
@@ -930,8 +925,9 @@ mod tests {
         // SAFETY: locals.
         assert_eq!(
             unsafe {
-                mln_view_converter_lat_lngs_for_world_points(
-                    converter,
+                mln_map_lat_lngs_for_world_points(
+                    map,
+                    core::ptr::null(),
                     world.as_ptr(),
                     world.len(),
                     true,
@@ -944,8 +940,9 @@ mod tests {
         // SAFETY: locals.
         assert_eq!(
             unsafe {
-                mln_view_converter_lat_lngs_for_world_points(
-                    converter,
+                mln_map_lat_lngs_for_world_points(
+                    map,
+                    core::ptr::null(),
                     world.as_ptr(),
                     world.len(),
                     false,
@@ -964,8 +961,9 @@ mod tests {
         // SAFETY: locals.
         assert_eq!(
             unsafe {
-                mln_view_converter_lat_lngs_for_world_points(
-                    converter,
+                mln_map_lat_lngs_for_world_points(
+                    map,
+                    core::ptr::null(),
                     bad.as_ptr(),
                     bad.len(),
                     true,
@@ -976,7 +974,6 @@ mod tests {
             MLN_STATUS_INVALID_ARGUMENT
         );
         assert_eq!(untouched[0].latitude, -9.0);
-        crate::base::tests::dispose(converter);
 
         // 2. Registered projection (`identity`: [-90, 90] -> [0, 1]).
         let styled = Waiter::new();
@@ -985,19 +982,14 @@ mod tests {
         unsafe { mln_map_set_style(map, &style_text(style), &raw const styled.descriptor, NULL_DIAGNOSTIC) };
         assert_eq!(styled.status(), MLN_STATUS_OK);
 
-        let mut id_converter = handles::NULL;
-        // SAFETY: locals.
-        assert_eq!(
-            unsafe { mln_view_converter_create(map, core::ptr::null(), &raw mut id_converter, NULL_DIAGNOSTIC) },
-            MLN_STATUS_OK
-        );
         let id_coord = mln_lat_lng { latitude: 45.0, longitude: 45.0 };
         let mut id_world = mln_world_point { x: 0.0, y: 0.0 };
         // SAFETY: locals.
         assert_eq!(
             unsafe {
-                mln_view_converter_world_points_for_lat_lngs(
-                    id_converter,
+                mln_map_world_points_for_lat_lngs(
+                    map,
+                    core::ptr::null(),
                     &raw const id_coord,
                     1,
                     &raw mut id_world,
@@ -1013,8 +1005,9 @@ mod tests {
         // SAFETY: locals.
         assert_eq!(
             unsafe {
-                mln_view_converter_lat_lngs_for_world_points(
-                    id_converter,
+                mln_map_lat_lngs_for_world_points(
+                    map,
+                    core::ptr::null(),
                     &raw const id_world,
                     1,
                     true,
@@ -1027,7 +1020,6 @@ mod tests {
         assert_relative_eq!(id_back.latitude, 45.0, epsilon = 1e-12);
         assert_relative_eq!(id_back.longitude, 45.0, epsilon = 1e-12);
 
-        crate::base::tests::dispose(id_converter);
         release_map(map);
         release(runtime);
     }

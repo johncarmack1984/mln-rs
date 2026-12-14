@@ -489,12 +489,21 @@ impl Transform {
         limits: &CameraLimits,
         animated: bool,
     ) -> Result<Option<CameraOptions>, Error> {
-        self.state.set_limits_deferred(limits)?;
+        let (bounds_changed, constrain_changed) = self.state.set_limits_deferred(limits)?;
         self.cancel_elastic_transitions();
         self.bearing_latch.sync(&self.state);
+        if animated && (bounds_changed || constrain_changed) {
+            let shift = self.state.rebase_copy_for_limits();
+            if shift != 0.0 {
+                self.shift_tracks_longitude(shift);
+            }
+        }
 
         let before = self.view();
         let mut clamped = self.state.clone();
+        if !animated && (bounds_changed || constrain_changed) {
+            clamped.rebase_copy_for_limits();
+        }
         clamped.clamp_to_limits();
         let projection = self.projection_at(clamped.view().zoom());
         let crosses = projection != before.params().projection;
@@ -583,10 +592,12 @@ impl Transform {
         if self.view().params().projection == projection {
             return;
         }
-        if self.regimes() == AxisRegimes::RESTING {
-            self.state.set_projection(projection);
-        } else {
-            self.state.reproject(projection);
+        let (changed, shift) = self.state.reproject(projection);
+        if changed && self.regimes() == AxisRegimes::RESTING {
+            self.state.clamp_orientation(AxisRegimes::RESTING, None);
+        }
+        if shift != 0.0 {
+            self.shift_tracks_longitude(shift);
         }
     }
 

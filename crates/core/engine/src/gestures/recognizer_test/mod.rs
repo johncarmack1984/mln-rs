@@ -80,7 +80,7 @@ impl GestureCamera for TestCamera {
     }
 
     fn camera_for_box(&self, a: ScreenCoordinate, b: ScreenCoordinate) -> Option<(LatLng, f64)> {
-        crate::camera::ViewConverter::from_state(self.transform.state().clone()).camera_for_box(a, b)
+        crate::camera::ViewConverter::from_engine_view(self.transform.view().clone()).camera_for_box(a, b)
     }
 
     fn apply_camera_delta(&mut self, delta: &CameraDelta) {

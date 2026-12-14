@@ -3,7 +3,7 @@
 
 use mln_style::crs::WorldMapping;
 use mln_style::error::Error;
-use mln_style::geo::{LatLng, WrapMode};
+use mln_style::geo::LatLng;
 use mln_style::size::Size;
 use mln_style::types::{ProjectionDefinition, ProjectionName};
 use mln_style::{MapProjection, StyleRegistry};
@@ -331,7 +331,6 @@ impl MapView {
                 roll: mln_style::math::deg2rad(camera.roll),
                 fov: mln_style::math::deg2rad(camera.fov),
             },
-            center_wrap: WrapMode::Unwrapped,
             terrain_min_elevation: None,
             min_content_elevation: 0.0,
         };
@@ -346,15 +345,23 @@ impl MapView {
     }
 
     fn validate(&self) -> Result<(), Error> {
+        // Slack for `scale_zoom`'s 1e-9 integer rounding at the polar globe floor.
+        const GLOBE_MIN_ZOOM_TOLERANCE: f64 = 1e-8;
         let camera = &self.camera;
         let finite = [camera.center_altitude, camera.zoom, camera.bearing, camera.pitch, camera.roll, camera.fov];
         if !finite.iter().all(|value| value.is_finite()) {
             return Err(Error::invalid_argument("view camera members must be finite"));
         }
         let globe = self.projection.globe_transition() > 0.0;
-        let limits = TransformState::default();
-        // The globe lets the zoom fall below the minimum toward the poles.
-        let min_zoom = limits.min_zoom_at_latitude_with(camera.center.latitude(), globe);
+        // A globe can publish zooms down to its polar floor even at lower
+        // latitudes (e.g. when `Screen` bounds clamp the center after choosing
+        // zoom).
+        let min_zoom = if globe {
+            TransformState::globe_zoom(constants::MIN_ZOOM, mln_style::constants::LATITUDE_MAX)
+                - GLOBE_MIN_ZOOM_TOLERANCE
+        } else {
+            constants::MIN_ZOOM
+        };
         if !(min_zoom..=constants::MAX_ZOOM).contains(&camera.zoom)
             || !(-mln_style::math::rad2deg(constants::PITCH_MAX)..=mln_style::math::rad2deg(constants::PITCH_MAX))
                 .contains(&camera.pitch)

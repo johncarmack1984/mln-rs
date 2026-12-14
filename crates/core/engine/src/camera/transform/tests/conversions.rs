@@ -92,7 +92,8 @@ fn the_copy_of_a_location_near_the_center_is_the_nearest() {
 
 /// With the center across the antimeridian from a location, the location
 /// draws a world away, and its copy nearest the center draws beside it;
-/// both convert back to the location.
+/// both convert back to the location. The center keeps the world copy it is
+/// given, so the location draws beside the same center a world west.
 #[test]
 fn a_location_across_the_antimeridian_draws_a_world_away() {
     let san_francisco = ll(37.7833, -122.4167);
@@ -102,21 +103,22 @@ fn a_location_across_the_antimeridian_draws_a_world_away() {
     assert_relative_eq!(151.792_494_371_764_32, pixel.x, max_relative = 1e-7);
     assert_relative_eq!(383.767_207_825_276_6, pixel.y, max_relative = 1e-7);
 
-    for center in [ll(0.0, -181.0), ll(0.0, 179.0)] {
-        transform.jump_to(&CameraOptions { center: Some(center), ..Default::default() });
-        let longest = transform.lat_lng_to_screen_coordinate(&san_francisco);
-        assert_relative_eq!(-357.363_066_164_128_16, longest.x, max_relative = 1e-7);
-        assert_ulps_eq!(pixel.y, longest.y);
-        let mut nearest = san_francisco.wrapped();
-        nearest.unwrap_for_shortest_path(&super::center(&transform));
-        let shortest = transform.lat_lng_to_screen_coordinate(&nearest);
-        assert_relative_eq!(666.636_943_852_191_7, shortest.x, max_relative = 1e-7);
-        assert_ulps_eq!(pixel.y, shortest.y);
-    }
+    transform.jump_to(&CameraOptions { center: Some(ll(0.0, 179.0)), ..Default::default() });
+    let longest = transform.lat_lng_to_screen_coordinate(&san_francisco);
+    assert_relative_eq!(-357.363_066_164_128_16, longest.x, max_relative = 1e-7);
+    assert_ulps_eq!(pixel.y, longest.y);
+    let mut nearest = san_francisco.wrapped();
+    nearest.unwrap_for_shortest_path(&center(&transform));
+    let shortest = transform.lat_lng_to_screen_coordinate(&nearest);
+    assert_relative_eq!(666.636_943_852_191_7, shortest.x, max_relative = 1e-7);
+    assert_ulps_eq!(pixel.y, shortest.y);
+
+    transform.jump_to(&CameraOptions { center: Some(ll(0.0, -181.0)), ..Default::default() });
+    assert_relative_eq!(shortest.x, transform.lat_lng_to_screen_coordinate(&san_francisco).x, max_relative = 1e-7);
 
     let waikiri = ll(-16.9310, 179.9787);
     transform.jump_to(&CameraOptions {
-        center: Some(ll(waikiri.latitude(), 180.0213)),
+        center: Some(ll(waikiri.latitude(), -179.9787)),
         zoom: Some(10.0),
         ..Default::default()
     });
@@ -134,11 +136,12 @@ fn a_location_across_the_antimeridian_draws_a_world_away() {
     assert_abs_diff_eq!(waikiri.longitude(), back.longitude(), epsilon = 1e-4);
 }
 
-/// A zoom around a point across the antimeridian leaves the center wrapped;
-/// bounds across the antimeridian keep it in their range.
+/// A zoom around a point across the antimeridian moves the center past it,
+/// in the world copy the center was in, with or without bounds across the
+/// antimeridian.
 #[test]
-fn a_zoom_around_a_point_across_the_antimeridian_wraps_the_center() {
-    for (bounded, (west, east)) in [(false, (-180.0, -178.0)), (true, (180.0, 190.0))] {
+fn a_zoom_around_a_point_across_the_antimeridian_keeps_the_centers_world_copy() {
+    for bounded in [false, true] {
         let mut transform = sized(256, 256);
         if bounded {
             limit(&mut transform, |limits| limits.bounds = Some(LatLngBounds::hull(ll(-10.0, 170.0), ll(10.0, 190.0))))
@@ -147,7 +150,7 @@ fn a_zoom_around_a_point_across_the_antimeridian_wraps_the_center() {
         transform.jump_to(&CameraOptions { center: Some(ll(0.0, 179.9)), zoom: Some(5.0), ..Default::default() });
         transform.jump_to(&CameraOptions { zoom: Some(6.0), anchor: Some(sc(230.0, 128.0)), ..Default::default() });
         let longitude = unwrapped_center(&transform).longitude();
-        assert!(west < longitude && longitude < east, "bounded {bounded}: {longitude}");
+        assert!(180.0 < longitude && longitude < 182.0, "bounded {bounded}: {longitude}");
     }
 }
 
@@ -292,8 +295,8 @@ fn a_gestures_camera_reports_the_world_copy_it_moved_to() {
     transform.set_gesture_in_progress(true);
     let start = start_clock(&mut transform);
     transform.move_by(&sc(-2.0 * degree, 0.0), &AnimationOptions::new(Duration::from_secs(10))).unwrap();
-    transform.update_transitions(Some(start));
-    assert!(unwrapped_center(&transform).longitude() < -180.0);
+    run_to_end(&mut transform, start);
+    assert_abs_diff_eq!(181.0, unwrapped_center(&transform).longitude(), epsilon = 1e-6);
     let reported = transform.camera_options(None).center.unwrap();
     assert_abs_diff_eq!(unwrapped_center(&transform).longitude(), reported.longitude(), epsilon = 1e-9);
     let point = transform.lat_lng_to_screen_coordinate(&reported);
@@ -526,7 +529,7 @@ fn mercator_keeps_its_answers() {
         ("Arctic at screen longitude", 87.665_272_005_597_84, THROUGH_SCREEN),
         ("Arctic max pitch scale factor", 1.169_744_133_949_279_8, MAX_PITCH_SCALE_FACTOR),
         ("Arctic moved latitude", 69.115_018_594_564_19, THROUGH_SCREEN),
-        ("Arctic moved longitude", -111.765_303_625_466_56, THROUGH_SCREEN),
+        ("Arctic moved longitude", 248.234_696_374_541_24, THROUGH_SCREEN),
         ("Arctic from camera latitude", 69.115_018_594_564_19, MERCATOR),
         ("Arctic from camera longitude", 170.25, MERCATOR),
         ("Arctic from camera zoom", 1.7, MERCATOR),

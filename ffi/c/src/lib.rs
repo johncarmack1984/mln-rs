@@ -74,7 +74,7 @@ mod style;
 mod style_expression;
 mod texture;
 mod transforms;
-mod view_converter;
+mod view;
 mod web;
 #[cfg(test)]
 #[cfg(windows)]

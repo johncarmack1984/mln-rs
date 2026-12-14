@@ -831,3 +831,50 @@ fn a_resize_during_an_anchored_animation_holds_the_anchor_where_the_resize_moved
     assert!(!transform.in_transition());
     assert_abs_diff_eq!(transform.view().zoom(), 14.0, epsilon = 1e-9);
 }
+
+/// Jumping to the camera the transform reports changes nothing, whichever
+/// copy of the world the center is in, on Mercator and on a globe.
+#[rstest::rstest]
+#[case::mercator(false)]
+#[case::globe(true)]
+fn a_jump_to_the_reported_camera_changes_nothing(#[case] on_globe: bool) {
+    let mut transform = if on_globe { globe(ll(0.0, 0.0), 2.0, 0.0, 0.0) } else { sized(512, 512) };
+    for longitude in [-190.0, 10.0, 370.0] {
+        transform.jump_to(&CameraOptions {
+            center: Some(ll(20.0, longitude)),
+            zoom: Some(3.0),
+            bearing: Some(30.0),
+            pitch: Some(20.0),
+            ..Default::default()
+        });
+        let camera = transform.camera_options(None);
+        assert_abs_diff_eq!(longitude, camera.center.unwrap().longitude(), epsilon = 1e-9);
+        transform.jump_to(&camera);
+        assert_eq!(camera, transform.camera_options(None));
+    }
+}
+
+/// An animation takes the short way, here across the antimeridian, and lands
+/// on exactly the center it was given, in the copy of the world it was given
+/// in.
+#[rstest::rstest]
+#[case::ease(false)]
+#[case::flight(true)]
+fn an_animation_across_the_antimeridian_lands_on_its_center(#[case] flies: bool) {
+    let mut transform = sized(512, 512);
+    transform.jump_to(&CameraOptions { center: Some(ll(0.0, 170.0)), zoom: Some(3.0), ..Default::default() });
+    for (target, from, to) in [(190.0, 170.0, 190.0), (-150.0, -170.0, -150.0)] {
+        let start = start_clock(&mut transform);
+        let camera = CameraOptions { center: Some(ll(0.0, target)), ..Default::default() };
+        if flies {
+            transform.fly_to(&camera, &linear_second(), false);
+        } else {
+            transform.ease_to(&camera, &linear_second());
+        }
+        run_to(&mut transform, start, 0.5);
+        let halfway = unwrapped_center(&transform).longitude();
+        assert!(from < halfway && halfway < to, "{target}: {halfway}");
+        run_to_end(&mut transform, start);
+        assert_abs_diff_eq!(target, unwrapped_center(&transform).longitude(), epsilon = 1e-9);
+    }
+}

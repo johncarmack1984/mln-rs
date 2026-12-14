@@ -35,7 +35,6 @@ const MAX_INDEX: u64 = (1 << INDEX_BITS) - 1;
 pub(crate) enum HandleKind {
     Runtime = 1,
     Map = 2,
-    ViewConverter = 3,
     ResourceRequest = 12,
     ResourceTransformRequest = 13,
     AcquiredFrame = 20,
@@ -50,10 +49,9 @@ pub(crate) enum HandleKind {
 }
 
 impl HandleKind {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 13] = [
         Self::Runtime,
         Self::Map,
-        Self::ViewConverter,
         Self::ResourceRequest,
         Self::ResourceTransformRequest,
         Self::AcquiredFrame,
@@ -77,7 +75,6 @@ impl HandleKind {
         match self {
             Self::Runtime => "mln_runtime",
             Self::Map => "mln_map",
-            Self::ViewConverter => "mln_view_converter",
             Self::ResourceRequest => "mln_resource_request",
             Self::ResourceTransformRequest => "mln_resource_transform_request",
             Self::AcquiredFrame => "mln_acquired_frame",

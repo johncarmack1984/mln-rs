@@ -32,7 +32,7 @@ use crate::generated::types::{
 };
 use crate::handles::{self, HandleKind, HandleTable};
 use crate::runtime::{self, MapHandles};
-use crate::{abi, buffer, camera, geo, parse_thread, view_converter};
+use crate::{abi, buffer, camera, geo, parse_thread, view};
 
 pub(crate) struct MapObject {
     pub(crate) map: ::mln_runtime::Map,
@@ -388,7 +388,7 @@ fn from_snapshot(snapshot: &MapSnapshot, event_mask: mln_runtime_event_flags) ->
             position: mln_vec3 { x, y, z },
             orientation: mln_quaternion { x: qx, y: qy, z: qz, w: qw },
         },
-        view: view_converter::from_map_view(&snapshot.view),
+        view: view::from_map_view(&snapshot.view),
         globe_rendering: snapshot.globe_rendering,
         transitions: mln_map_transition_settings {
             easing: {
@@ -398,7 +398,7 @@ fn from_snapshot(snapshot: &MapSnapshot, event_mask: mln_runtime_event_flags) ->
             },
             enable_placement_transitions: snapshot.host_transition.placement_transitions,
         },
-        north_direction: view_converter::from_north_direction(snapshot.north_direction),
+        north_direction: view::from_north_direction(snapshot.north_direction),
     }
 }
 

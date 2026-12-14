@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use mln_engine::UpdateReader;
-use mln_engine::camera::{Elevation, FrameClock, LogicalExtent};
+use mln_engine::camera::{Elevation, FrameClock, LogicalExtent, MapView, ViewConverter};
 use mln_engine::exec::queue::PostEffect;
 use mln_engine::map::{MapMode, MapSnapshot};
 use mln_style::error::Error;
@@ -25,6 +25,10 @@ pub(crate) struct Published {
     /// the map is built: one lock, so that a projection's view and ground
     /// come from the same flush.
     pub(super) state: Mutex<Option<PublishedState>>,
+    /// The converter built for the most recently queried explicit `MapView`,
+    /// scoped to the currently published terrain ground and reused across
+    /// repeated conversion calls on the same rendered frame.
+    pub(super) cached_view: Mutex<CachedViewState>,
     /// The map's updates for its renderer, once the map is built.
     pub(super) updates: OnceLock<UpdateReader>,
     /// The sequence number of the last command that ran and whose changes a
@@ -43,6 +47,24 @@ pub(crate) struct Published {
     pub(super) event_mask: AtomicU64,
 }
 
+/// Cached converter for an explicit caller-supplied [`MapView`], scoped to one
+/// published terrain ground epoch so ground changes and map teardown evict it.
+#[derive(Default)]
+pub(super) struct CachedViewState {
+    pub(super) ground_epoch: u64,
+    pub(super) closed: bool,
+    pub(super) entry: Option<(MapView, ViewConverter)>,
+}
+
+/// Whether two optional terrain elevation surfaces point to the same allocation.
+pub(super) fn same_ground(a: Option<&Arc<dyn Elevation>>, b: Option<&Arc<dyn Elevation>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => core::ptr::addr_eq(Arc::as_ptr(a), Arc::as_ptr(b)),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 /// The map's state as of a flush.
 pub(super) struct PublishedState {
     pub(super) snapshot: MapSnapshot,
@@ -51,6 +73,11 @@ pub(super) struct PublishedState {
     pub(super) event_mask: EventMask,
     /// The ground the map draws (`mln_engine::map::Map::ground`).
     pub(super) ground: Option<Arc<dyn Elevation>>,
+    /// Monotonic counter incremented whenever `ground` changes.
+    pub(super) ground_epoch: u64,
+    /// Converter for the map's published view and ground, built directly from
+    /// the map's live state without round-tripping through `MapView`.
+    pub(super) converter: ViewConverter,
 }
 
 impl Published {
@@ -74,6 +101,7 @@ impl Published {
     pub(crate) fn new(event_mask: EventMask) -> Self {
         Published {
             state: Mutex::new(None),
+            cached_view: Mutex::new(CachedViewState::default()),
             updates: OnceLock::new(),
             applied: AtomicU64::new(0),
             frame_clock: OnceLock::new(),

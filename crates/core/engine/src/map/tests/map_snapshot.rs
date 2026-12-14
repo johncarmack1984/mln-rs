@@ -355,6 +355,47 @@ fn set_bounds_animation_eases_into_tightened_limits() {
         }
     }
     assert_abs_diff_eq!(map.snapshot().view.camera.pitch, 20.0, epsilon = 1e-6);
+
+    // Animated `WidthAndHeight` from another world copy rebases to copy 0
+    // without starting a 360° animation and still publishes a renderer update.
+    map.set_bounds(&BoundOptions {
+        bounds: Some(LatLngBounds::infinite()),
+        constrain_mode: Some(ConstrainMode::HeightOnly),
+        ..Default::default()
+    })
+    .unwrap();
+    map.jump_to(&CameraOptions { center: Some(ll(0.0, 370.0)), zoom: Some(3.0), ..Default::default() });
+    let gen_before = map.snapshot().update_generation;
+    map.set_bounds(&BoundOptions {
+        constrain_mode: Some(ConstrainMode::WidthAndHeight),
+        animation: Some(AnimationOptions { duration: Some(Duration::from_millis(400)), ..Default::default() }),
+        ..Default::default()
+    })
+    .unwrap();
+    let after_rebase = map.snapshot();
+    assert_abs_diff_eq!(after_rebase.view.camera.center.longitude(), 10.0, epsilon = 1e-6);
+    assert!(!after_rebase.transition_in_progress);
+    assert!(after_rebase.update_generation > gen_before);
+
+    // Enabling `WidthAndHeight` with animation mid-ease shifts the surviving path too.
+    map.set_bounds(&BoundOptions { constrain_mode: Some(ConstrainMode::HeightOnly), ..Default::default() }).unwrap();
+    map.jump_to(&CameraOptions { center: Some(ll(0.0, 370.0)), zoom: Some(3.0), ..Default::default() });
+    let start4 = start3 + Duration::from_millis(800);
+    super::set_time(&mut map, start4);
+    map.update_camera(&CameraUpdate {
+        mode: CameraUpdateMode::Ease,
+        camera: CameraOptions { center: Some(ll(0.0, 380.0)), ..Default::default() },
+        animation: AnimationOptions { duration: Some(Duration::from_millis(400)), ..Default::default() },
+        ..CameraUpdate::default()
+    });
+    map.set_bounds(&BoundOptions {
+        constrain_mode: Some(ConstrainMode::WidthAndHeight),
+        animation: Some(AnimationOptions { duration: Some(Duration::from_millis(400)), ..Default::default() }),
+        ..Default::default()
+    })
+    .unwrap();
+    super::set_time(&mut map, start4 + Duration::from_millis(400));
+    assert_abs_diff_eq!(map.snapshot().view.camera.center.longitude(), 20.0, epsilon = 1e-6);
 }
 
 /// Tightening `min_zoom` with animation across a globe-to-Mercator projection
@@ -871,4 +912,43 @@ fn projection_from_a_globe_view_matches_the_map() {
         map.style().registry(),
     );
     assert_eq!(nan.err().map(|error| error.kind), Some(ErrorKind::InvalidArgument));
+}
+
+/// A globe with `Screen` bounds can choose zoom at a higher target latitude
+/// before clamping the center to the screen inset; the published view still
+/// round-trips through `ViewConverter::from_view`.
+#[test]
+fn screen_bounded_globe_view_round_trips_through_converter() {
+    let run_loop = Queue::<()>::new();
+    let mut map = map(MapOptions { size: Size::new(96, 96), ..Default::default() }, &run_loop);
+    map.load_style_json(r#"{"version":8,"sources":{},"layers":[],"projection":{"type":"globe"}}"#);
+    map.process_events();
+    map.set_bounds(&BoundOptions { max_pitch: Some(crate::camera::PitchLimit::Fixed(60.0)), ..Default::default() })
+        .unwrap();
+    map.jump_to(&CameraOptions {
+        center: Some(ll(70.0, 0.0)),
+        zoom: Some(-1.0),
+        pitch: Some(60.0),
+        ..Default::default()
+    });
+    let free = map.transform_state().view().free_camera_options();
+    map.set_bounds(&BoundOptions {
+        bounds: Some(LatLngBounds::hull(ll(-80.0, -150.0), ll(80.0, 150.0))),
+        constrain_mode: Some(ConstrainMode::Screen),
+        max_pitch: Some(crate::camera::PitchLimit::Fixed(60.0)),
+        ..Default::default()
+    })
+    .unwrap();
+    map.set_free_camera_options(&free);
+    let view = map.snapshot().view;
+    let local_min =
+        crate::camera::TransformState::default().min_zoom_at_latitude_with(view.camera.center.latitude(), true);
+    assert!(
+        view.camera.zoom < local_min,
+        "expected zoom {} < local floor {local_min} at {:?}",
+        view.camera.zoom,
+        view.camera
+    );
+    let converter = ViewConverter::from_view(&view).unwrap();
+    assert_eq!(converter.camera(), view.camera);
 }
