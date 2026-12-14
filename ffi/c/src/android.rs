@@ -148,17 +148,22 @@ mod tests {
         MLN_RENDER_CAPABILITY_PRESENTATION, MLN_RENDER_RESULT_RENDERED, MLN_RENDER_RESULT_TARGET_NOT_READY,
         MLN_RENDER_TARGET_KIND_ANDROID_WINDOW, MLN_RENDER_TARGET_KIND_EXPORTED_RING,
         MLN_RENDER_TARGET_KIND_FLAG_ANDROID_WINDOW, MLN_STATUS_INVALID_STATE, MLN_STATUS_OK, MLN_STATUS_UNSUPPORTED,
-        mln_android_window_target, mln_exported_ring_target, mln_frame_pacing_options, mln_gpu_device,
-        mln_gpu_device_capabilities, mln_gpu_device_options, mln_gpu_sync, mln_logical_extent, mln_logical_size,
-        mln_map, mln_render_capabilities, mln_render_target, mln_render_target_data,
+        mln_android_window_target, mln_completion_result, mln_exported_ring_target, mln_frame_pacing_options,
+        mln_gpu_device, mln_gpu_device_capabilities, mln_gpu_device_options, mln_gpu_sync, mln_logical_extent,
+        mln_logical_size, mln_map, mln_render_capabilities, mln_render_frame_batch_view, mln_render_frame_result,
+        mln_render_target, mln_render_target_data, mln_status,
     };
     use crate::gpu_device::{mln_gpu_device_create, mln_gpu_device_get_capabilities};
     use crate::map::tests::{create_map, options, release_map, style_text};
     use crate::map::{mln_map_resize, mln_map_set_style};
-    use crate::render_session::tests::{attach_options, demand, detach_target, sized, wait_for_result};
-    use crate::render_session::{mln_map_get_render_capabilities, mln_map_set_frame_pacing};
+    use crate::render_session::tests::{
+        attach_options, demand, detach_target, frame_wakes, sized, wait_for_frame_wake, wait_for_result,
+    };
+    use crate::render_session::{
+        mln_map_drain_frame_results, mln_map_get_render_capabilities, mln_map_set_frame_pacing,
+    };
     use crate::render_target::{mln_map_attach_target, mln_map_set_target};
-    use crate::runtime::tests::{Waiter, create, release};
+    use crate::runtime::tests::{Waiter, channel_completion, create, release};
 
     #[link(name = "mediandk")]
     unsafe extern "C" {
@@ -563,14 +568,62 @@ mod tests {
         release(runtime);
     }
 
-    fn set_color_style(map: mln_map, color: &str) {
-        let styled = Waiter::new();
+    unsafe extern "C" fn send_update_generation(user_data: *mut c_void, result: *const mln_completion_result) {
+        // SAFETY: the sender that `channel_completion` boxed, and the
+        // library's result.
+        unsafe {
+            let sender = &*user_data.cast::<std::sync::mpsc::Sender<(mln_status, u64)>>();
+            let _ = sender.send(((*result).status, (*result).render_update_generation));
+        }
+    }
+
+    fn set_color_style(map: mln_map, color: &str) -> u64 {
+        let (completion, receiver) = channel_completion::<(mln_status, u64)>(send_update_generation);
         let style = format!(
             r#"{{"version":8,"sources":{{}},"layers":[{{"id":"bg","type":"background","paint":{{"background-color":"{color}"}}}}]}}"#
         );
         // SAFETY: local arguments.
-        unsafe { mln_map_set_style(map, &style_text(&style), &raw const styled.descriptor, NO_DIAGNOSTIC) };
-        assert_eq!(styled.status(), MLN_STATUS_OK);
+        let status = unsafe { mln_map_set_style(map, &style_text(&style), &raw const completion, NO_DIAGNOSTIC) };
+        assert_eq!(status, MLN_STATUS_OK);
+        let (status, generation) = receiver.recv().expect("the completion ran");
+        assert_eq!(status, MLN_STATUS_OK);
+        generation
+    }
+
+    /// Drains paced frame-result batches until a `RENDERED` frame satisfies
+    /// `accept`, returning the newest matching result in the batch.
+    fn wait_for_paced_frame(
+        map: mln_map,
+        mut accept: impl FnMut(&mln_render_frame_result) -> bool,
+    ) -> mln_render_frame_result {
+        loop {
+            let seen = frame_wakes();
+            let mut batch = crate::handles::NULL;
+            let mut view = sized::<mln_render_frame_batch_view>();
+            // SAFETY: local outputs.
+            let status = unsafe { mln_map_drain_frame_results(map, &raw mut batch, &raw mut view, NO_DIAGNOSTIC) };
+            assert_eq!(status, MLN_STATUS_OK);
+            if batch == crate::handles::NULL {
+                assert!(view.results.is_null());
+            } else {
+                assert_eq!(view.result_size as usize, size_of::<mln_render_frame_result>());
+                // SAFETY: the batch's results, live until its disposal.
+                let results = unsafe { core::slice::from_raw_parts(view.results, view.result_count) };
+                for result in results {
+                    assert_eq!(result.token, PACED_TOKEN, "only the pacing demands frames");
+                }
+                let matched = results
+                    .iter()
+                    .copied()
+                    .rev()
+                    .find(|result| result.disposition == MLN_RENDER_RESULT_RENDERED && accept(result));
+                crate::base::tests::dispose(batch);
+                if let Some(result) = matched {
+                    return result;
+                }
+            }
+            wait_for_frame_wake(seen);
+        }
     }
 
     fn producer_sync_of(frame: crate::generated::types::mln_acquired_frame) -> mln_gpu_sync {
@@ -682,9 +735,7 @@ mod tests {
         assert_eq!(unsafe { mln_map_set_frame_pacing(map, &raw const pacing, NO_DIAGNOSTIC) }, MLN_STATUS_OK);
 
         // First paced frame from AChoreographer.
-        let first_result = wait_for_result(map);
-        assert_eq!(first_result.disposition, MLN_RENDER_RESULT_RENDERED);
-        assert_eq!(first_result.token, PACED_TOKEN);
+        let _first_result = wait_for_paced_frame(map, |_| true);
         let (first_frame, first_slot) = acquire_overlay_frame(map, (64, 48));
 
         let supports_consumer_sync_fd = capabilities.consumer_sync_kinds & MLN_GPU_SYNC_KIND_FLAG_SYNC_FD != 0;
@@ -693,10 +744,8 @@ mod tests {
 
         // Next paced frame rotates to a different slot rather than immediately
         // reusing `first_slot`.
-        set_color_style(map, "green");
-        let second_result = wait_for_result(map);
-        assert_eq!(second_result.disposition, MLN_RENDER_RESULT_RENDERED);
-        assert_eq!(second_result.token, PACED_TOKEN);
+        let green_gen = set_color_style(map, "green");
+        let _second_result = wait_for_paced_frame(map, |result| result.map_update_generation >= green_gen);
         let (second_frame, second_slot) = acquire_overlay_frame(map, (64, 48));
         assert_ne!(second_slot, first_slot);
         let second_sync = producer_sync_of(second_frame);
@@ -708,11 +757,11 @@ mod tests {
         // GPU work completes cleanly after its consumer sync_fd wait.
         let mut held = Vec::new();
         let mut reused_first = false;
+        let mut pre_resize_target_gen = 0;
         for color in ["blue", "yellow", "cyan"] {
-            set_color_style(map, color);
-            let result = wait_for_result(map);
-            assert_eq!(result.disposition, MLN_RENDER_RESULT_RENDERED);
-            assert_eq!(result.token, PACED_TOKEN);
+            let style_gen = set_color_style(map, color);
+            let result = wait_for_paced_frame(map, |result| result.map_update_generation >= style_gen);
+            pre_resize_target_gen = result.generation;
             let (frame, slot) = acquire_overlay_frame(map, (64, 48));
             let sync = producer_sync_of(frame);
             wait_for_producer(&sync);
@@ -728,13 +777,15 @@ mod tests {
 
         // Resize while holding frames: the next frame uses the new size and
         // releasing the retired old-size frames succeeds.
-        let resized = Waiter::new();
+        let (resized, resized_rx) = channel_completion::<(mln_status, u64)>(send_update_generation);
         let extent = mln_logical_extent { width: 80, height: 40, scale_factor: 1.0 };
         // SAFETY: local arguments.
-        assert_eq!(unsafe { mln_map_resize(map, extent, &raw const resized.descriptor, NO_DIAGNOSTIC) }, MLN_STATUS_OK);
-        assert_eq!(resized.status(), MLN_STATUS_OK);
-        let after_resize = wait_for_result(map);
-        assert_eq!(after_resize.disposition, MLN_RENDER_RESULT_RENDERED);
+        assert_eq!(unsafe { mln_map_resize(map, extent, &raw const resized, NO_DIAGNOSTIC) }, MLN_STATUS_OK);
+        let (resize_status, resize_update_gen) = resized_rx.recv().expect("the completion ran");
+        assert_eq!(resize_status, MLN_STATUS_OK);
+        let _after_resize = wait_for_paced_frame(map, |result| {
+            result.generation > pre_resize_target_gen && result.map_update_generation >= resize_update_gen
+        });
         let (resized_frame, _) = acquire_overlay_frame(map, (80, 40));
         release_frame(resized_frame, None);
         for frame in held {
