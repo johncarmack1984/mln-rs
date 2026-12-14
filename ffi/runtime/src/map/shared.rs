@@ -68,7 +68,7 @@ pub(super) fn same_ground(a: Option<&Arc<dyn Elevation>>, b: Option<&Arc<dyn Ele
 /// The map's state as of a flush.
 pub(super) struct PublishedState {
     pub(super) snapshot: MapSnapshot,
-    pub(super) zoom_range: mln_style::range::Range<f64>,
+    pub(super) zoom_headroom: (f64, f64),
     /// The events that the map reported as of the flush.
     pub(super) event_mask: EventMask,
     /// The ground the map draws (`mln_engine::map::Map::ground`).

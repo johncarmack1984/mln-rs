@@ -21,8 +21,8 @@ use super::terrain_camera::{FRAME, Hill, frames, map_over, meters, pixel, start}
 use super::terrain_gestures::decay;
 use crate::camera::transform::{TerrainGround, Transform, TransformEvent};
 use crate::camera::{
-    AnimationOptions, CameraDelta, CameraLimits, CameraMomentum, CameraOptions, CameraUpdate, CameraUpdateMode,
-    ConstrainMode, Elevation, GesturePhase, MomentumGlide, View,
+    AnimationOptions, CameraDelta, CameraLimits, CameraMomentum, CameraOptions, CameraRelease, CameraSettingsOptions,
+    CameraUpdate, CameraUpdateMode, ConstrainMode, Elevation, GesturePhase, View,
 };
 use crate::exec::queue::Queue;
 use crate::geo::ScreenCoordinate;
@@ -253,6 +253,7 @@ fn an_anchor_dropped_on_the_last_frame_ends_on_the_ground() {
             TransformEvent::CameraIsChanging => "changing",
             TransformEvent::CameraDidChange(_) => "did",
             TransformEvent::CommandEnded(_) => "ended",
+            TransformEvent::CameraNotch(_) => "notch",
         })
         .collect();
     assert_eq!(vec!["ended", "did"], events);
@@ -662,12 +663,16 @@ fn a_second_gesture_during_a_command_holds_the_altitude_while_its_fingers_are_do
         let run_loop = Queue::<()>::new();
         let (mut map, clock) = map_over(Some(&ground), &run_loop);
         map.apply_camera_delta(&step(GesturePhase::Begin, Some((-60.0, 40.0)), None)).unwrap();
-        let momentum = CameraMomentum {
-            pan: Some(MomentumGlide { velocity: ScreenCoordinate::new(-600.0, 800.0), decay: decay(1, 1000.0) }),
+        map.set_camera_settings(&CameraSettingsOptions {
+            momentum: Some(CameraMomentum { pan: Some(decay(1, 1000.0)), ..CameraMomentum::NONE }),
             ..Default::default()
-        };
-        map.apply_camera_delta(&CameraDelta { momentum: Some(momentum), ..step(GesturePhase::End, None, None) })
-            .unwrap();
+        })
+        .unwrap();
+        map.apply_camera_delta(&CameraDelta {
+            release: Some(CameraRelease { pan: ScreenCoordinate::new(-600.0, 800.0), ..CameraRelease::default() }),
+            ..step(GesturePhase::End, None, None)
+        })
+        .unwrap();
         let started = clock + Duration::from_millis(96);
         super::set_time(&mut map, started);
         map.update_camera(&CameraUpdate {

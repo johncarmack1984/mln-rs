@@ -10,8 +10,8 @@ use mln_style::size::Size;
 
 use super::{Map, MapOptions};
 use crate::camera::{
-    BoundOptions, CameraFitArea, CameraFitOptions, CameraFitUpdate, CameraOptions, CameraProjection, CameraUpdate,
-    LogicalExtent, TileOptions, ViewportOptions,
+    CameraFitArea, CameraFitOptions, CameraFitUpdate, CameraOptions, CameraProjection, CameraSettingsOptions,
+    CameraUpdate, LogicalExtent, TileOptions, ViewportOptions,
 };
 use crate::context::{Context, ContextOptions};
 use crate::geo::ScreenCoordinate;
@@ -196,8 +196,12 @@ fn headless_map_style_camera_projection_feature_state_and_target_not_ready() {
         )
         .expect("camera_for");
 
-    map.set_bounds(&BoundOptions { min_zoom: Some(1.0), max_zoom: Some(18.0), ..BoundOptions::default() })
-        .expect("set bounds");
+    map.set_camera_settings(&CameraSettingsOptions {
+        min_zoom: Some(1.0),
+        max_zoom: Some(18.0),
+        ..CameraSettingsOptions::default()
+    })
+    .expect("set bounds");
     map.set_viewport_options(&ViewportOptions {
         center_clamped_to_ground: Some(true),
         camera_projection: Some(CameraProjection::Perspective),

@@ -167,7 +167,7 @@ pub(super) fn tool(id: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use mln_engine::camera::{BoundOptions, CameraOptions, PitchLimit};
+    use mln_engine::camera::{CameraOptions, CameraSettingsOptions, PitchLimit};
     use mln_engine::{Context, ContextOptions, MapOptions};
     use mln_style::size::Size;
 
@@ -220,7 +220,11 @@ mod tests {
 
         // GL JS's preset follows the view: one zoom on a flat map up to a
         // pitch of 60 degrees, and each tile by its size past it.
-        map.set_bounds(&BoundOptions { max_pitch: Some(PitchLimit::Fixed(85.0)), ..Default::default() }).unwrap();
+        map.set_camera_settings(&CameraSettingsOptions {
+            max_pitch: Some(PitchLimit::Fixed(85.0)),
+            ..Default::default()
+        })
+        .unwrap();
         lab.set_lod_control("preset", &ControlValue::String("gl-js".to_owned()), &mut map);
         assert_eq!((preset(&lab).as_str(), map.snapshot().tile.lod_zoom_tolerance), ("gl-js", 8.0));
         map.jump_to(&CameraOptions { pitch: Some(70.0), ..Default::default() });

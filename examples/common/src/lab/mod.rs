@@ -13,8 +13,8 @@ mod schema;
 use mln_engine::Map;
 use mln_engine::camera::{CameraUpdate, CameraUpdateMode};
 use mln_engine::geo::{EdgeInsets, ScreenCoordinate};
-use mln_engine::gestures::{Detent, GestureAnchor, GestureOptions};
-use mln_engine::map::{CameraBounds, CameraChange};
+use mln_engine::gestures::{GestureAnchor, GestureOptions};
+use mln_engine::map::{CameraChange, CameraSettings};
 use mln_style::error::Error;
 use mln_style::geo::LatLngBounds;
 use mln_style::image::StyleImage;
@@ -46,8 +46,6 @@ pub enum LabEffect {
     SetGlobeTrackball(bool),
     /// Toggle center-anchored zoom/rotation gestures (used while following a live puck).
     SetCenterAnchoredZoom(bool),
-    /// Update per-axis magnetic detents on the host's gesture recognizer.
-    SetDetents { zoom: Option<Detent>, bearing: Option<Detent>, pitch: Option<Detent> },
     /// Sync `OpeningHoursClock` across map + tile workers and invalidate `org.maplibre.is-open-now`.
     SyncOpeningHoursClock(i64),
     /// Run `Map::query_rendered_features` and feed results back to [`Lab::on_query_result`].
@@ -252,9 +250,9 @@ impl Lab {
     }
 
     /// Synchronizes the Camera popover's limits and elasticity controls from
-    /// the map's live [`CameraBounds`].
-    pub fn sync_camera_bounds(&mut self, bounds: &CameraBounds) {
-        if self.camera.sync_bounds(bounds) {
+    /// the map's live [`CameraSettings`].
+    pub fn sync_camera_settings(&mut self, settings: &CameraSettings) {
+        if self.camera.sync_bounds(settings) {
             self.revision += 1;
         }
     }
@@ -624,7 +622,7 @@ impl Lab {
 
 /// Updates gesture anchor options for normal browsing (`center_anchored = false`)
 /// or live-location following (`center_anchored = true`), preserving any other
-/// recognizer settings (such as configured detents).
+/// recognizer settings.
 pub fn apply_follow_anchors(options: &mut GestureOptions, center_anchored: bool) {
     let defaults = GestureOptions::default();
     if center_anchored {

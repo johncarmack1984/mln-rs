@@ -250,10 +250,10 @@ impl Fixture {
             ..Default::default()
         };
         let mut map = context.create_map(options).unwrap();
-        map.set_bounds(&mln_engine::camera::BoundOptions {
+        map.set_camera_settings(&mln_engine::camera::CameraSettingsOptions {
             max_pitch: Some(PitchLimit::Fixed(60.0)),
             bearing: Some(BearingLimit::Free),
-            ..mln_engine::camera::BoundOptions::default()
+            ..mln_engine::camera::CameraSettingsOptions::default()
         })
         .unwrap();
         map.set_style_json(style).unwrap();

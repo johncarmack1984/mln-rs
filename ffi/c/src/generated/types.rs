@@ -2,8 +2,8 @@
 
 pub const MLN_DIAGNOSTIC_MESSAGE_CAPACITY: u32 = 4096;
 pub const MLN_C_VERSION: u32 = 0;
+pub const MLN_CAMERA_AXIS_NOTCH_CAPACITY: u32 = 8;
 pub const MLN_PROJECTION_NAME_CAPACITY: u32 = 128;
-pub const MLN_GESTURE_AXIS_NOTCH_CAPACITY: u32 = 16;
 pub const MLN_GESTURE_RESULT_EVENT_CAPACITY: u32 = 4;
 pub const MLN_TEXTURE_RING_MAX_DEPTH: u32 = 8;
 pub const MLN_STATUS_OK: mln_status = 0;
@@ -352,6 +352,10 @@ pub const MLN_RUNTIME_EVENT_MAP_SPRITE_REQUESTED: mln_runtime_event_type = 22;
 pub const MLN_RUNTIME_EVENT_MAP_SPRITE_LOADED: mln_runtime_event_type = 23;
 /// A resource that the region needs failed to download.
 pub const MLN_RUNTIME_EVENT_MAP_SPRITE_ERROR: mln_runtime_event_type = 24;
+/** A gesture or its momentum reached or crossed a notch. An axis reports
+ at most once every 50 ms. A gesture starting on a notch must leave it
+ and come back before reporting it.*/
+pub const MLN_RUNTIME_EVENT_MAP_CAMERA_NOTCH: mln_runtime_event_type = 25;
 /** The kind of an event.
 
  Only maps in MLN_MAP_MODE_CONTINUOUS raise
@@ -384,9 +388,10 @@ pub const MLN_RUNTIME_EVENT_FLAG_MAP_GLYPHS_ERROR: mln_runtime_event_flag = 2097
 pub const MLN_RUNTIME_EVENT_FLAG_MAP_SPRITE_REQUESTED: mln_runtime_event_flag = 4194304;
 pub const MLN_RUNTIME_EVENT_FLAG_MAP_SPRITE_LOADED: mln_runtime_event_flag = 8388608;
 pub const MLN_RUNTIME_EVENT_FLAG_MAP_SPRITE_ERROR: mln_runtime_event_flag = 16777216;
-pub const MLN_RUNTIME_EVENT_FLAG_ALL_MAP_EVENTS: mln_runtime_event_flag = 33161214;
+pub const MLN_RUNTIME_EVENT_FLAG_MAP_CAMERA_NOTCH: mln_runtime_event_flag = 33554432;
+pub const MLN_RUNTIME_EVENT_FLAG_ALL_MAP_EVENTS: mln_runtime_event_flag = 66715646;
 pub const MLN_RUNTIME_EVENT_FLAG_ALL_RUNTIME_EVENTS: mln_runtime_event_flag = 393216;
-pub const MLN_RUNTIME_EVENT_FLAG_ALL: mln_runtime_event_flag = 33554430;
+pub const MLN_RUNTIME_EVENT_FLAG_ALL: mln_runtime_event_flag = 67108862;
 /// An event type, as a bit in a set.
 pub type mln_runtime_event_flag = u64;
 /// A set of mln_runtime_event_flag bits.
@@ -406,6 +411,7 @@ pub const MLN_RUNTIME_EVENT_PAYLOAD_OFFLINE_REGION_STATUS: mln_runtime_event_pay
 pub const MLN_RUNTIME_EVENT_PAYLOAD_OFFLINE_REGION_RESPONSE_ERROR: mln_runtime_event_payload_type = 8;
 pub const MLN_RUNTIME_EVENT_PAYLOAD_GLYPHS: mln_runtime_event_payload_type = 9;
 pub const MLN_RUNTIME_EVENT_PAYLOAD_SPRITE: mln_runtime_event_payload_type = 10;
+pub const MLN_RUNTIME_EVENT_PAYLOAD_CAMERA_NOTCH: mln_runtime_event_payload_type = 11;
 /// The member of mln_runtime_event_payload that an event carries.
 pub type mln_runtime_event_payload_type = u32;
 pub const MLN_CAMERA_CHANGE_MODE_IMMEDIATE: mln_camera_change_mode = 0;
@@ -584,6 +590,28 @@ pub struct mln_runtime_event_camera_change {
  MLN_CAMERA_CHANGE_SOURCE_COMMAND.*/
     pub parts: mln_camera_change_part_flags,
 }
+pub const MLN_CAMERA_AXIS_ZOOM: mln_camera_axis = 0;
+pub const MLN_CAMERA_AXIS_BEARING: mln_camera_axis = 1;
+pub const MLN_CAMERA_AXIS_PITCH: mln_camera_axis = 2;
+/// The camera axis that reached a notch.
+pub type mln_camera_axis = u32;
+/// Active gesture input, including a wheel or key step.
+pub const MLN_CAMERA_NOTCH_SOURCE_ACTIVE: mln_camera_notch_source = 0;
+/// A glide, spring or snap after release.
+pub const MLN_CAMERA_NOTCH_SOURCE_MOMENTUM: mln_camera_notch_source = 1;
+/// What moved the camera to a notch.
+pub type mln_camera_notch_source = u32;
+/// The details of MLN_RUNTIME_EVENT_MAP_CAMERA_NOTCH.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_runtime_event_camera_notch {
+    pub axis: mln_camera_axis,
+    /// Zoom levels or degrees, with bearings in [0, 360).
+    pub value: f64,
+    /// The host's feedback identifier.
+    pub kind: u32,
+    pub source: mln_camera_notch_source,
+}
 /// The details of MLN_RUNTIME_EVENT_MAP_LOADING_FAILED.
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -677,6 +705,7 @@ pub union mln_runtime_event_payload {
     pub offline_region_response_error: mln_runtime_event_offline_region_response_error,
     pub glyphs: mln_runtime_event_glyphs,
     pub sprite: mln_runtime_event_sprite,
+    pub camera_notch: mln_runtime_event_camera_notch,
 }
 /// An event that a runtime or one of its maps raised.
 #[repr(C)]
@@ -1604,12 +1633,155 @@ pub struct mln_camera_elasticity {
     pub bearing: mln_axis_elasticity,
     pub pan: mln_axis_elasticity,
 }
-/** All the limits on a map's camera.
+/** Preferred stops every `spacing` from `offset`, in zoom levels or degrees,
+ with optional mid-gesture magnetic resistance and post-glide settling.
+ Bearing stops lie within one turn from `offset`. An all-zero struct disables
+ both resistance and snapping.
+
+ Otherwise all fields must be finite, with positive `spacing`, non-negative
+ `width`, `strength` in [0, 1], non-negative `snap_tolerance`, and
+ non-negative `snap_duration_ms` (zero settles without easing). Setting
+ `width` or `strength` to 0 disables resistance; setting `snap_tolerance` to
+ 0 disables snapping, while preserving the other fields. Snaps apply only to
+ axes that the gesture changed.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_axis_detent {
+    /// Positive distance between stops.
+    pub spacing: f64,
+    pub offset: f64,
+    /// Non-negative half-width of the resistance well on each side of a stop.
+    pub width: f64,
+    /// Fraction of motion absorbed at a stop, from 0 to 1.
+    pub strength: f64,
+    /// Non-negative post-glide capture distance around each stop.
+    pub snap_tolerance: f64,
+    /// Non-negative settle duration in milliseconds; zero settles at once.
+    pub snap_duration_ms: f64,
+}
+/** Preferred stops per axis. By default only bearing has a detent: magnetic
+ resistance within 12 degrees of north at strength 0.5, and post-glide snap
+ within 7 degrees of north over 300 ms. A zeroed value disables detents on
+ every axis.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_camera_detents {
+    pub zoom: mln_axis_detent,
+    pub bearing: mln_axis_detent,
+    pub pitch: mln_axis_detent,
+}
+/** Feedback points every `spacing` from `offset`, in zoom levels or degrees.
+ Bearing points lie within one turn from the offset.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_axis_notch {
+    /// Positive distance between points.
+    pub spacing: f64,
+    pub offset: f64,
+    /// The host's identifier for the feedback to play.
+    pub kind: u32,
+}
+/// Feedback on one axis. When several points coincide, the first wins.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_axis_notches {
+    pub notch_count: usize,
+    pub notches: [mln_axis_notch; 8usize],
+}
+/// Feedback grids per axis. By default only north reports, with kind 0.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_camera_notches {
+    pub zoom: mln_axis_notches,
+    pub bearing: mln_axis_notches,
+    pub pitch: mln_axis_notches,
+}
+/// Disables gliding after release on this axis.
+pub const MLN_MOMENTUM_MODEL_NONE: mln_momentum_model = 0;
+/** The speed halves every `half_life_ms`, until it drops to `stop_speed`.
+ UIScrollView's normal deceleration is a half-life of 346 ms, and its fast
+ deceleration 69 ms.*/
+pub const MLN_MOMENTUM_MODEL_FRICTION: mln_momentum_model = 1;
+/** The glide lasts `duration_ms` × (speed / `reference_speed`) to the power
+ of `duration_exponent`, and follows `easing`, starting at the release
+ speed.*/
+pub const MLN_MOMENTUM_MODEL_CURVE: mln_momentum_model = 2;
+/// How an axis's glide unfolds from its release speed.
+pub type mln_momentum_model = u32;
+/// Parameters of a friction glide.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_momentum_friction {
+    /// Positive.
+    pub half_life_ms: f64,
+    /// Positive speed at which the glide ends, in the axis's unit per second.
+    pub stop_speed: f64,
+}
+/// Parameters of a curve glide (such as Android's OverScroller fling).
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_momentum_curve {
+    /// Positive speed that lasts `duration_ms`.
+    pub reference_speed: f64,
+    /// Positive duration at `reference_speed`, in milliseconds.
+    pub duration_ms: f64,
+    /// Finite and above -1; controls how duration grows with release speed.
+    pub duration_exponent: f64,
+    /** Share of the glide covered over the share of its duration. Control points
+ are in [0, 1], with `x1` and `y1` above 0.*/
+    pub easing: mln_unit_bezier,
+}
+/// Parameters of each momentum decay model.
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub union mln_momentum_model_data {
+    pub friction: mln_momentum_friction,
+    pub curve: mln_momentum_curve,
+}
+/** How one axis glides after a gesture releases, in the axis's unit: logical
+ pixels for pan, zoom levels for zoom, and degrees for bearing and pitch,
+ with speeds per second.
+
+ When `model` is MLN_MOMENTUM_MODEL_NONE (including a zeroed struct), gliding
+ is disabled on this axis and `data`, `min_speed`, `max_speed`, and
+ `max_distance` are ignored and need not be initialized.*/
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct mln_axis_momentum {
+    pub model: mln_momentum_model,
+    pub data: mln_momentum_model_data,
+    /// A slower release doesn't glide. Finite and not negative.
+    pub min_speed: f64,
+    /// A faster release counts as this speed. Positive; may be infinite.
+    pub max_speed: f64,
+    /// The farthest the axis glides. Positive; may be infinite.
+    pub max_distance: f64,
+}
+/** Post-release glide rules per axis. By default every axis uses friction with
+ a 140 ms half-life, a minimum speed of 0, and no maximum speed or distance
+ (INFINITY), with these per-axis defaults:
+
+ - Pan stops at 10 logical pixels per second, needs a release of at least
+   200, and caps release speed at 10000.
+ - Zoom stops at 0.01 levels per second and glides at most 2.5 levels.
+ - Bearing stops at 1 degree per second and needs a release of at least 60.
+ - Pitch stops at 1 degree per second and needs a release of at least 5.
+
+ A zeroed value disables gliding on every axis.*/
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct mln_camera_momentum {
+    pub pan: mln_axis_momentum,
+    pub zoom: mln_axis_momentum,
+    pub bearing: mln_axis_momentum,
+    pub pitch: mln_axis_momentum,
+}
+/** The map's camera limits, elasticity, detents, notches, and momentum.
 
  Its members mean the same as those of mln_map_options.*/
 #[repr(C)]
 #[derive(Copy, Clone)]
-pub struct mln_camera_bounds {
+pub struct mln_camera_settings {
     /** The area that the camera's center stays within. When `unbounded` is true,
  it covers the whole world.*/
     pub bounds: mln_lat_lng_bounds,
@@ -1628,6 +1800,10 @@ pub struct mln_camera_bounds {
     pub globe_pan_mode: mln_globe_pan_mode,
     /// Interactive rubber-band and spring-back parameters.
     pub elasticity: mln_camera_elasticity,
+    /// Preferred stops per axis: mid-gesture resistance and post-glide snaps.
+    pub detents: mln_camera_detents,
+    pub notches: mln_camera_notches,
+    pub momentum: mln_camera_momentum,
 }
 /// The area that an offline region covers.
 #[repr(C)]
@@ -1929,6 +2105,15 @@ pub const MLN_MAP_OPTION_BOUNDS_ANIMATION: mln_map_option_field = 524288;
 /** Removes the area that limits the camera's center. It can't be combined
  with MLN_MAP_OPTION_BOUNDS.*/
 pub const MLN_MAP_OPTION_ELASTICITY: mln_map_option_field = 1048576;
+/** Removes the area that limits the camera's center. It can't be combined
+ with MLN_MAP_OPTION_BOUNDS.*/
+pub const MLN_MAP_OPTION_DETENTS: mln_map_option_field = 2097152;
+/** Removes the area that limits the camera's center. It can't be combined
+ with MLN_MAP_OPTION_BOUNDS.*/
+pub const MLN_MAP_OPTION_NOTCHES: mln_map_option_field = 4194304;
+/** Removes the area that limits the camera's center. It can't be combined
+ with MLN_MAP_OPTION_BOUNDS.*/
+pub const MLN_MAP_OPTION_MOMENTUM: mln_map_option_field = 8388608;
 /// The fields that mln_map_options sets.
 pub type mln_map_option_field = u32;
 /// A set of mln_map_option_field bits.
@@ -2002,6 +2187,12 @@ pub struct mln_map_options {
     pub bounds_animation: mln_animation_options,
     /// Interactive rubber-band and spring-back parameters.
     pub elasticity: mln_camera_elasticity,
+    /// Preferred stops per axis: mid-gesture resistance and post-glide snaps.
+    pub detents: mln_camera_detents,
+    /// Feedback grids reported when gesture motion crosses configured points.
+    pub notches: mln_camera_notches,
+    /// Post-release glide rules per axis.
+    pub momentum: mln_camera_momentum,
 }
 /** How a map runs its style's transitions.
 
@@ -2060,7 +2251,7 @@ pub struct mln_map_snapshot {
     /// Counts the render updates that the map has published.
     pub latest_render_update_generation: u64,
     pub tile: mln_map_tile_settings,
-    pub bounds: mln_camera_bounds,
+    pub camera_settings: mln_camera_settings,
     pub free_camera: mln_free_camera,
     pub view: mln_map_view,
     /// Whether the map draws as a globe, alone or blending into Mercator.
@@ -2429,212 +2620,33 @@ pub struct mln_cluster_feature_selection {
     pub kind: mln_cluster_feature_kind,
     pub data: mln_cluster_feature_selection_data,
 }
-/** The speed halves every `half_life_ms`, until it drops to `stop_speed`.
- UIScrollView's normal deceleration is a half-life of 346 ms, and its fast
- deceleration 69 ms.*/
-pub const MLN_MOMENTUM_DECAY_MODEL_FRICTION: mln_momentum_decay_model = 0;
-/** The glide lasts `duration_ms` × (speed / `reference_speed`) to the power
- of `duration_exponent`, and follows `easing`, starting at the release
- speed. Its defaults are Android's OverScroller fling, in its
- density-independent pixels: a reference speed of 1000, 555.182 ms, an
- exponent of 0.7362676, the curve (0.175, 0.5, 0.35, 1), a minimum speed
- of 50 and a maximum of 8000.*/
-pub const MLN_MOMENTUM_DECAY_MODEL_CURVE: mln_momentum_decay_model = 1;
-/// How a part's glide unfolds from its release speed.
-pub type mln_momentum_decay_model = u32;
-pub const MLN_MOMENTUM_DECAY_MODEL: mln_momentum_decay_field = 1;
-pub const MLN_MOMENTUM_DECAY_HALF_LIFE_MS: mln_momentum_decay_field = 2;
-pub const MLN_MOMENTUM_DECAY_STOP_SPEED: mln_momentum_decay_field = 4;
-pub const MLN_MOMENTUM_DECAY_REFERENCE_SPEED: mln_momentum_decay_field = 8;
-pub const MLN_MOMENTUM_DECAY_DURATION_MS: mln_momentum_decay_field = 16;
-pub const MLN_MOMENTUM_DECAY_DURATION_EXPONENT: mln_momentum_decay_field = 32;
-pub const MLN_MOMENTUM_DECAY_EASING: mln_momentum_decay_field = 64;
-pub const MLN_MOMENTUM_DECAY_MIN_SPEED: mln_momentum_decay_field = 128;
-pub const MLN_MOMENTUM_DECAY_MAX_SPEED: mln_momentum_decay_field = 256;
-pub const MLN_MOMENTUM_DECAY_MAX_DISTANCE: mln_momentum_decay_field = 512;
-/// The fields that mln_momentum_decay sets.
-pub type mln_momentum_decay_field = u32;
-/// A set of mln_momentum_decay_field bits.
-pub type mln_momentum_decay_fields = u32;
-/** How one part of a gesture glides after release.
-
- Speeds and distances are in the part's unit: logical pixels for pan, zoom
- levels for zoom, and degrees for bearing and pitch, with speeds per second.
- A setting whose bit isn't set keeps its current value. A new `model` starts
- from its defaults: friction from the part's, which
- mln_gesture_recognizer_create() lists, and a curve from Android's fling.
- Settings of the other model are an error. `min_speed` is finite
- and not negative, `duration_exponent` finite and above -1, and every other
- number positive; the maximums may be infinite.*/
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_momentum_decay {
-    pub fields: mln_momentum_decay_fields,
-    pub model: mln_momentum_decay_model,
-    /// For MLN_MOMENTUM_DECAY_MODEL_FRICTION.
-    pub half_life_ms: f64,
-    /// For MLN_MOMENTUM_DECAY_MODEL_FRICTION, the speed at which it ends.
-    pub stop_speed: f64,
-    /// For MLN_MOMENTUM_DECAY_MODEL_CURVE, the speed that lasts `duration_ms`.
-    pub reference_speed: f64,
-    /// For MLN_MOMENTUM_DECAY_MODEL_CURVE.
-    pub duration_ms: f64,
-    /** For MLN_MOMENTUM_DECAY_MODEL_CURVE, how the duration grows with the
- speed.*/
-    pub duration_exponent: f64,
-    /** For MLN_MOMENTUM_DECAY_MODEL_CURVE, the share of the glide covered over
- the share of its duration. Its control points are between 0 and 1, and
- `x1` and `y1` above 0, so the glide starts moving and never passes its
- end.*/
-    pub easing: mln_unit_bezier,
-    /// A slower release doesn't glide.
-    pub min_speed: f64,
-    /// A faster release counts as this.
-    pub max_speed: f64,
-    /** The farthest the part glides. A release that would glide farther counts
- as the speed that glides this far.*/
-    pub max_distance: f64,
-}
-pub const MLN_MOMENTUM_SNAP_SPACING: mln_momentum_snap_field = 1;
-pub const MLN_MOMENTUM_SNAP_OFFSET: mln_momentum_snap_field = 2;
-pub const MLN_MOMENTUM_SNAP_TOLERANCE: mln_momentum_snap_field = 4;
-pub const MLN_MOMENTUM_SNAP_DURATION_MS: mln_momentum_snap_field = 8;
-/// The fields that mln_momentum_snap sets.
-pub type mln_momentum_snap_field = u32;
-/// A set of mln_momentum_snap_field bits.
-pub type mln_momentum_snap_fields = u32;
-/** Where a part settles after a gesture that changed it.
-
- The targets are every `spacing` from `offset`, in the part's unit. Bearing
- targets lie within one turn from `offset`, and the bearing takes the
- shorter way around to the nearest. Once the part's glide ends, or right
- away when it has none, the part eases to the nearest target if it is within
- `tolerance` of it, and otherwise stays where it is. A setting whose bit
- isn't set keeps its current value.*/
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_momentum_snap {
-    pub fields: mln_momentum_snap_fields,
-    /// Positive.
-    pub spacing: f64,
-    /// Finite.
-    pub offset: f64,
-    /// Not negative.
-    pub tolerance: f64,
-    /// Zero settles without easing.
-    pub duration_ms: f64,
-}
-pub const MLN_GESTURE_DETENT_SPACING: mln_gesture_detent_field = 1;
-pub const MLN_GESTURE_DETENT_OFFSET: mln_gesture_detent_field = 2;
-pub const MLN_GESTURE_DETENT_WIDTH: mln_gesture_detent_field = 4;
-pub const MLN_GESTURE_DETENT_STRENGTH: mln_gesture_detent_field = 8;
-/// The fields that mln_gesture_detent sets.
-pub type mln_gesture_detent_field = u32;
-/// A set of mln_gesture_detent_field bits.
-pub type mln_gesture_detent_fields = u32;
-/** Magnetic resistance around values every `spacing` from `offset`, in the
- part's unit, while a continuous gesture actively moves it. Bearing detents
- lie within one turn from `offset`, as snaps and notches do.
-
- Inside `±width` of each target, movement slows smoothly down to
- `1 - strength` at the target (`0` is pass-through, `1` reaches zero slope at
- the target) with no jump on entry or exit. A setting whose bit isn't set
- keeps its current value.*/
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_gesture_detent {
-    pub fields: mln_gesture_detent_fields,
-    /// Positive.
-    pub spacing: f64,
-    /// Finite.
-    pub offset: f64,
-    /// Non-negative half-width on each side of a target.
-    pub width: f64,
-    /// Resistance at the center of the well, from 0 to 1.
-    pub strength: f64,
-}
-/** Values every `spacing` from `offset`, in the part's unit, that report an
- MLN_GESTURE_EVENT_NOTCH as a gesture moves the part to or across one, for
- the host to play as haptic feedback. Bearing notches lie within one turn
- from the offset.*/
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_gesture_notch {
-    /// Positive.
-    pub spacing: f64,
-    /// Finite.
-    pub offset: f64,
-    /// The host's name for the feedback, which the notch's events carry.
-    pub kind: u32,
-}
 /// The gesture's focal point: pointer position, pinch midpoint, or press.
 pub const MLN_GESTURE_ANCHOR_FOCAL_POINT: mln_gesture_anchor = 0;
 /// The camera's center, which the viewport's padding offsets.
 pub const MLN_GESTURE_ANCHOR_CAMERA_CENTER: mln_gesture_anchor = 1;
 /// The point that a gesture's zoom or rotation holds in place.
 pub type mln_gesture_anchor = u32;
-pub const MLN_GESTURE_PAN_OPTION_ENABLED: mln_gesture_pan_option_field = 1;
-pub const MLN_GESTURE_PAN_OPTION_GLIDES: mln_gesture_pan_option_field = 2;
-pub const MLN_GESTURE_PAN_OPTION_MOMENTUM: mln_gesture_pan_option_field = 4;
-/// The fields that mln_gesture_pan_options sets.
-pub type mln_gesture_pan_option_field = u32;
-/// A set of mln_gesture_pan_option_field bits.
-pub type mln_gesture_pan_option_fields = u32;
-/// How gestures move the map's content.
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_gesture_pan_options {
-    pub fields: mln_gesture_pan_option_fields,
-    /// Whether gestures pan: drags, two fingers moving together, and deltas.
-    pub enabled: bool,
-    /// Whether a release glides on.
-    pub glides: bool,
-    pub momentum: mln_momentum_decay,
-}
-pub const MLN_GESTURE_AXIS_OPTION_ENABLED: mln_gesture_axis_option_field = 1;
-pub const MLN_GESTURE_AXIS_OPTION_GLIDES: mln_gesture_axis_option_field = 2;
-pub const MLN_GESTURE_AXIS_OPTION_MOMENTUM: mln_gesture_axis_option_field = 4;
-pub const MLN_GESTURE_AXIS_OPTION_SNAPS: mln_gesture_axis_option_field = 8;
-pub const MLN_GESTURE_AXIS_OPTION_SNAP: mln_gesture_axis_option_field = 16;
-pub const MLN_GESTURE_AXIS_OPTION_NOTCHES: mln_gesture_axis_option_field = 32;
-pub const MLN_GESTURE_AXIS_OPTION_DETENTS: mln_gesture_axis_option_field = 64;
-pub const MLN_GESTURE_AXIS_OPTION_DETENT: mln_gesture_axis_option_field = 128;
-/// The fields that mln_gesture_axis_options sets.
-pub type mln_gesture_axis_option_field = u32;
-/// A set of mln_gesture_axis_option_field bits.
-pub type mln_gesture_axis_option_fields = u32;
-/// How gestures move the zoom, the bearing, or the pitch.
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_gesture_axis_options {
-    pub fields: mln_gesture_axis_option_fields,
-    /// Whether gestures move the part.
-    pub enabled: bool,
-    /// Whether a release glides on.
-    pub glides: bool,
-    pub momentum: mln_momentum_decay,
-    /// Whether the part settles once its glide ends.
-    pub snaps: bool,
-    pub snap: mln_momentum_snap,
-    /** Where the part reports notches while gestures, their glides, and their
- snaps move it, replacing the ones it had. Several notches at one value
- report one event, with the kind of the first in the list. At most
- MLN_GESTURE_AXIS_NOTCH_CAPACITY.*/
-    pub notches: *const mln_gesture_notch,
-    pub notch_count: usize,
-    /** Whether continuous gestures feel magnetic resistance around detent
- targets.*/
-    pub detents: bool,
-    pub detent: mln_gesture_detent,
-}
-/// Camera-level rules for each part of the camera.
+pub const MLN_GESTURE_AXES_PAN: mln_gesture_axes_field = 1;
+pub const MLN_GESTURE_AXES_ZOOM: mln_gesture_axes_field = 2;
+pub const MLN_GESTURE_AXES_BEARING: mln_gesture_axes_field = 4;
+pub const MLN_GESTURE_AXES_PITCH: mln_gesture_axes_field = 8;
+/// The fields that mln_gesture_axes sets.
+pub type mln_gesture_axes_field = u32;
+/// A set of mln_gesture_axes_field bits.
+pub type mln_gesture_axes_fields = u32;
+/// Which camera axes gestures may drive.
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct mln_gesture_axes {
-    pub pan: mln_gesture_pan_options,
-    pub zoom: mln_gesture_axis_options,
-    pub bearing: mln_gesture_axis_options,
-    pub pitch: mln_gesture_axis_options,
+    pub fields: mln_gesture_axes_fields,
+    /// Whether gestures pan: drags, two fingers moving together, and deltas.
+    pub pan: bool,
+    /// Whether gestures zoom.
+    pub zoom: bool,
+    /// Whether gestures rotate bearing.
+    pub bearing: bool,
+    /// Whether gestures tilt pitch.
+    pub pitch: bool,
 }
 pub const MLN_GESTURE_DRAG_OPTION_PAN: mln_gesture_drag_option_field = 1;
 pub const MLN_GESTURE_DRAG_OPTION_ROTATE_BEARING_PER_PX: mln_gesture_drag_option_field = 2;
@@ -2825,36 +2837,25 @@ pub struct mln_gesture_metrics {
  negative.*/
     pub pinch_pitch_slop: f64,
 }
-/** How a gesture recognizer moves each part of the camera, interprets gestures,
- and applies platform metrics.
+/** How a gesture recognizer maps input to camera axes, interprets gestures, and
+ applies platform metrics.
 
- Settings whose bits aren't set keep their values. A new recognizer moves
- every axis and glides each by friction with a half-life of 140 ms, a minimum
- speed of 0, and no maximum speed or distance, with these exceptions:
+ Settings whose bits aren't set keep their values. A new recognizer enables
+ every axis; camera motion feel (mln_camera_momentum, mln_camera_detents, and
+ mln_camera_notches) is configured on the map through
+ mln_map_options.
 
- - Pan stops at 10 logical pixels per second, needs a release of at least
-   200, and counts a release faster than 10000 as 10000.
- - Zoom stops at 0.01 levels per second and glides at most 2.5 levels. Its
-   snap, when on, settles on the nearest whole level within half a level, and
-   its detent, when on, applies a ±0.15 level well at 0.5 strength.
- - Bearing stops at 1 degree per second and needs a release of at least 60.
-   It snaps to a bearing of 0 within 7 degrees, applies a ±12 degree detent
-   around 0 at 0.5 strength, and has a notch of kind 0 there.
- - Pitch stops at 1 degree per second and needs a release of at least 5. Its
-   snap, when on, settles flat within 7 degrees, and its detent, when on,
-   applies a ±10 degree well around flat at 0.5 strength.
-
- Snaps take 300 ms. Single-pointer drags pan, rotate at 0.5 degrees per pixel
- right and tilt at -0.5 degrees per pixel down around the camera center, and
- box-zoom over 500 ms. Two-finger pinches pan, zoom, rotate (including during
- zoom), and tilt at -0.5 degrees per pixel down, anchoring zoom and rotation
- at the midpoint. A double tap zooms in 1 level and a two-finger tap out 1
- level around the focal point; a double-tap drag zooms in 1/128 level per
- logical pixel down around the camera center. Discrete deltas ease over
- 200 ms (at most 1 level per step) and idle after 200 ms. Default metrics are
- 8 px touch slop, 3 px pointer slop, 40 px double-tap slop, 300 ms double-tap
- interval, 500 ms long press, 0.1 level pinch zoom threshold, 25 px pinch
- rotate threshold, and 2 px pinch pitch slop.
+ Single-pointer drags pan, rotate at 0.5 degrees per pixel right and tilt at
+ -0.5 degrees per pixel down around the camera center, and box-zoom over
+ 500 ms. Two-finger pinches pan, zoom, rotate (including during zoom), and
+ tilt at -0.5 degrees per pixel down, anchoring zoom and rotation at the
+ midpoint. A double tap zooms in 1 level and a two-finger tap out 1 level
+ around the focal point; a double-tap drag zooms in 1/128 level per logical
+ pixel down around the camera center. Discrete deltas ease over 200 ms (at
+ most 1 level per step) and idle after 200 ms. Default metrics are 8 px touch
+ slop, 3 px pointer slop, 40 px double-tap slop, 300 ms double-tap interval,
+ 500 ms long press, 0.1 level pinch zoom threshold, 25 px pinch rotate
+ threshold, and 2 px pinch pitch slop.
  mln_gesture_resolve_options() reports every setting that options give.*/
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -2864,105 +2865,16 @@ pub struct mln_gesture_options {
     pub gestures: mln_gesture_behavior_options,
     pub metrics: mln_gesture_metrics,
 }
-/** The settings of a friction glide.
+/** Which camera axes gestures may drive.
 
- Its members mean the same as those of mln_momentum_decay.*/
+ Its members mean the same as those of mln_gesture_axes.*/
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
-pub struct mln_momentum_friction {
-    pub half_life_ms: f64,
-    pub stop_speed: f64,
-}
-/** The settings of a curve glide.
-
- Its members mean the same as those of mln_momentum_decay.*/
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_momentum_curve {
-    pub reference_speed: f64,
-    pub duration_ms: f64,
-    pub duration_exponent: f64,
-    pub easing: mln_unit_bezier,
-}
-/// The settings of each momentum decay model.
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub union mln_momentum_decay_model_data {
-    pub friction: mln_momentum_friction,
-    pub curve: mln_momentum_curve,
-}
-/** All the settings of how a part glides.
-
- Its members mean the same as those of mln_momentum_decay.*/
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub struct mln_momentum_decay_settings {
-    pub model: mln_momentum_decay_model,
-    pub data: mln_momentum_decay_model_data,
-    pub min_speed: f64,
-    pub max_speed: f64,
-    pub max_distance: f64,
-}
-/** All the settings of where a part settles.
-
- Its members mean the same as those of mln_momentum_snap.*/
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_momentum_snap_settings {
-    pub spacing: f64,
-    pub offset: f64,
-    pub tolerance: f64,
-    pub duration_ms: f64,
-}
-/** All the settings of a part's detents.
-
- Its members mean the same as those of mln_gesture_detent.*/
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_gesture_detent_settings {
-    pub spacing: f64,
-    pub offset: f64,
-    pub width: f64,
-    pub strength: f64,
-}
-/** All the settings of how gestures pan.
-
- Its members mean the same as those of mln_gesture_pan_options. While
- `glides` is false, `momentum` is the glide that turning `glides` on starts
- from.*/
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub struct mln_gesture_pan_settings {
-    pub enabled: bool,
-    pub glides: bool,
-    pub momentum: mln_momentum_decay_settings,
-}
-/** All the settings of how gestures move the zoom, the bearing, or the pitch.
-
- Its members mean the same as those of mln_gesture_axis_options. While
- `glides`, `snaps`, or `detents` is false, `momentum`, `snap`, or `detent` is
- the one that turning it on starts from.*/
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub struct mln_gesture_axis_settings {
-    pub enabled: bool,
-    pub glides: bool,
-    pub momentum: mln_momentum_decay_settings,
-    pub snaps: bool,
-    pub snap: mln_momentum_snap_settings,
-    pub notch_count: usize,
-    pub notches: [mln_gesture_notch; 16usize],
-    pub detents: bool,
-    pub detent: mln_gesture_detent_settings,
-}
-/// All the settings of each part of the camera.
-#[repr(C)]
-#[derive(Copy, Clone)]
 pub struct mln_gesture_axes_settings {
-    pub pan: mln_gesture_pan_settings,
-    pub zoom: mln_gesture_axis_settings,
-    pub bearing: mln_gesture_axis_settings,
-    pub pitch: mln_gesture_axis_settings,
+    pub pan: bool,
+    pub zoom: bool,
+    pub bearing: bool,
+    pub pitch: bool,
 }
 /** All the settings of single-pointer drags.
 
@@ -3061,7 +2973,7 @@ pub struct mln_gesture_metric_settings {
 
  Its members mean the same as those of mln_gesture_options.*/
 #[repr(C)]
-#[derive(Copy, Clone)]
+#[derive(Debug, Copy, Clone)]
 pub struct mln_gesture_settings {
     pub size: u32,
     pub axes: mln_gesture_axes_settings,
@@ -3143,11 +3055,10 @@ pub const MLN_GESTURE_INPUT_DRAG_DECISION: mln_gesture_input_type = 9;
  later press from pairing with it. Ignored when that tap is no longer
  pending.*/
 pub const MLN_GESTURE_INPUT_CONFIRM_TAP: mln_gesture_input_type = 10;
-/** Time passing, with no other input: times long presses and single-tap
- confirmations, steps the eases of discrete deltas, ends deltas once they
- idle, and samples the camera for notches. Send it when the last result's
- `next_tick` says: on the next display frame, or at its time with a frame or
- a timer. A tick at any other time does no harm.*/
+/** Times long presses and single taps, advances discrete deltas, and ends
+ idle deltas. Follow the last result's `next_tick` to send a tick on the
+ next display frame or at the requested time with a frame or a timer.
+ A tick at any other time does no harm.*/
 pub const MLN_GESTURE_INPUT_TICK: mln_gesture_input_type = 11;
 /// The kind of an mln_gesture_input.
 pub type mln_gesture_input_type = u32;
@@ -3225,10 +3136,10 @@ pub struct mln_gesture_fling {
 }
 /** The platform ended the deltas under way, as when the fingers of a pinch or a
  pan it recognized lift. They glide on at `fling`, or without one at the
- speed their continuous deltas had over their last 100 ms, by the options'
- momentum. With no deltas under way, a fling starts and releases a gesture of
- its own, such as an Android Auto fling. Discrete deltas still easing finish
- their ease. During a pointer gesture it does nothing.*/
+ speed their continuous deltas had over their last 100 ms, by the map's
+ configured momentum. With no deltas under way, a fling starts and releases a
+ gesture of its own, such as an Android Auto fling. Discrete deltas still
+ easing finish their ease. During a pointer gesture it does nothing.*/
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct mln_gesture_delta_end {
@@ -3290,23 +3201,18 @@ pub const MLN_GESTURE_EVENT_TAP: mln_gesture_event_type = 1;
 pub const MLN_GESTURE_EVENT_DOUBLE_TAP: mln_gesture_event_type = 2;
 /// Two fingers tapped together.
 pub const MLN_GESTURE_EVENT_TWO_FINGER_TAP: mln_gesture_event_type = 3;
-/** A gesture, its glide, or its snap moved a part to or across a notch. A
- gesture that starts at a notch reports it only once it leaves and comes
- back, a part reports at most one notch every 50 ms, and box zooms report
- none.*/
-pub const MLN_GESTURE_EVENT_NOTCH: mln_gesture_event_type = 4;
 /** A pointer stayed pressed and still for the long-press timeout. Its lift
  makes no tap. The recognizer reports it on an MLN_GESTURE_INPUT_TICK while
  the pointer is down, or on its lift without a tick in time.*/
-pub const MLN_GESTURE_EVENT_LONG_PRESS: mln_gesture_event_type = 5;
+pub const MLN_GESTURE_EVENT_LONG_PRESS: mln_gesture_event_type = 4;
 /** A tap confirmed not to be the first tap of a double tap or double-tap
  drag, once metrics.double_tap_interval_ms elapses (or immediately on lift
  when that interval is zero, when the host sends
  MLN_GESTURE_INPUT_CONFIRM_TAP, or when a later press cannot pair with it).*/
-pub const MLN_GESTURE_EVENT_SINGLE_TAP: mln_gesture_event_type = 6;
+pub const MLN_GESTURE_EVENT_SINGLE_TAP: mln_gesture_event_type = 5;
 /** A pointer pressed with MLN_GESTURE_DRAG_DEFER crossed its slop and waits
  for MLN_GESTURE_INPUT_DRAG_DECISION, even when panning is disabled.*/
-pub const MLN_GESTURE_EVENT_DRAG_PENDING: mln_gesture_event_type = 7;
+pub const MLN_GESTURE_EVENT_DRAG_PENDING: mln_gesture_event_type = 6;
 /// The kind of an mln_gesture_event.
 pub type mln_gesture_event_type = u32;
 /// A tap, at `position`, by the pointer `id`.
@@ -3316,29 +3222,6 @@ pub struct mln_gesture_tap {
     /// Unused for MLN_GESTURE_EVENT_TWO_FINGER_TAP.
     pub id: u32,
     pub position: mln_screen_point,
-}
-pub const MLN_GESTURE_AXIS_ZOOM: mln_gesture_axis = 0;
-pub const MLN_GESTURE_AXIS_BEARING: mln_gesture_axis = 1;
-pub const MLN_GESTURE_AXIS_PITCH: mln_gesture_axis = 2;
-/// The part of the camera that a notch is on.
-pub type mln_gesture_axis = u32;
-/// Reached while pointers or deltas actively moved the camera.
-pub const MLN_GESTURE_NOTCH_SOURCE_ACTIVE: mln_gesture_notch_source = 0;
-/// Reached during post-release momentum glide, snap, or spring settling.
-pub const MLN_GESTURE_NOTCH_SOURCE_MOMENTUM: mln_gesture_notch_source = 1;
-/// Whether a notch fired during active gesture input or post-release motion.
-pub type mln_gesture_notch_source = u32;
-/// A notch that a part reached.
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_gesture_notch_event {
-    pub axis: mln_gesture_axis,
-    /// The notch's kind, from the options.
-    pub kind: u32,
-    /// In the part's unit; a bearing from 0 up to 360 degrees.
-    pub value: f64,
-    /// Whether the notch fired during active input or post-release motion.
-    pub source: mln_gesture_notch_source,
 }
 /** A deferred drag that crossed its slop, waiting for
  MLN_GESTURE_INPUT_DRAG_DECISION.*/
@@ -3358,7 +3241,6 @@ pub union mln_gesture_event_data {
     pub tap: mln_gesture_tap,
     pub double_tap: mln_gesture_tap,
     pub two_finger_tap: mln_gesture_tap,
-    pub notch: mln_gesture_notch_event,
     pub long_press: mln_gesture_tap,
     pub single_tap: mln_gesture_tap,
     pub drag_pending: mln_gesture_drag_pending,
@@ -3373,8 +3255,7 @@ pub struct mln_gesture_event {
 }
 /// Not until the next input.
 pub const MLN_GESTURE_NEXT_TICK_NONE: mln_gesture_next_tick = 0;
-/** Every display frame, while a delta eases or a gesture, its glide, or its
- snap may reach a notch.*/
+/// Every display frame while a discrete delta eases.
 pub const MLN_GESTURE_NEXT_TICK_FRAME: mln_gesture_next_tick = 1;
 /** At `next_tick_ms`, on the inputs' clock: when a press becomes a long
  press, a pending tap confirms as a single tap, or idle deltas end.*/

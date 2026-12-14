@@ -81,7 +81,7 @@ static void every_option_command_round_trips_through_the_snapshot(void) {
     const uint32_t field = viewport_rows[index].field;
     const uint32_t committed = field == MLN_MAP_OPTION_NORTH_ORIENTATION
                                  ? snapshot.view.viewport.north_orientation
-                                 : snapshot.bounds.constrain_mode;
+                                 : snapshot.camera_settings.constrain_mode;
     TEST_ASSERT_EQUAL_UINT32_MESSAGE(
       viewport_rows[index].value, committed, label
     );
@@ -102,7 +102,7 @@ static void every_option_command_round_trips_through_the_snapshot(void) {
   // offset stays.
   TEST_ASSERT_TRUE(snapshot.view.viewport.center_clamped_to_ground);
   TEST_ASSERT_EQUAL_UINT32(
-    MLN_GLOBE_PAN_MODE_TURNTABLE, snapshot.bounds.globe_pan_mode
+    MLN_GLOBE_PAN_MODE_TURNTABLE, snapshot.camera_settings.globe_pan_mode
   );
   for (size_t pass = 0; pass < 2; pass += 1) {
     const bool clamped = pass != 0;
@@ -121,7 +121,7 @@ static void every_option_command_round_trips_through_the_snapshot(void) {
       mln_map_set_options(map, &flags, &completion.descriptor, NULL)
     );
     TEST_ASSERT_EQUAL(clamped, snapshot.view.viewport.center_clamped_to_ground);
-    TEST_ASSERT_EQUAL_UINT32(prev_mode, snapshot.bounds.globe_pan_mode);
+    TEST_ASSERT_EQUAL_UINT32(prev_mode, snapshot.camera_settings.globe_pan_mode);
     // The map draws Mercator, so the setting changes only the snapshot.
     flags.fields = MLN_MAP_OPTION_GLOBE_PAN_MODE;
     flags.center_clamped_to_ground = !clamped;
@@ -130,7 +130,7 @@ static void every_option_command_round_trips_through_the_snapshot(void) {
       "globe pan mode",
       mln_map_set_options(map, &flags, &completion.descriptor, NULL)
     );
-    TEST_ASSERT_EQUAL_UINT32(next_mode, snapshot.bounds.globe_pan_mode);
+    TEST_ASSERT_EQUAL_UINT32(next_mode, snapshot.camera_settings.globe_pan_mode);
     TEST_ASSERT_EQUAL(clamped, snapshot.view.viewport.center_clamped_to_ground);
     TEST_ASSERT_FALSE(snapshot.globe_rendering);
     TEST_ASSERT_EQUAL_MEMORY(
@@ -253,21 +253,21 @@ static void every_option_command_round_trips_through_the_snapshot(void) {
     "zoom, pitch, and bearing limits",
     mln_map_set_options(map, &bounds, &completion.descriptor, NULL)
   );
-  TEST_ASSERT_EQUAL_DOUBLE(2.0, snapshot.bounds.min_zoom);
-  TEST_ASSERT_EQUAL_DOUBLE(15.0, snapshot.bounds.max_zoom);
-  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 10.0, snapshot.bounds.min_pitch);
+  TEST_ASSERT_EQUAL_DOUBLE(2.0, snapshot.camera_settings.min_zoom);
+  TEST_ASSERT_EQUAL_DOUBLE(15.0, snapshot.camera_settings.max_zoom);
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 10.0, snapshot.camera_settings.min_pitch);
   TEST_ASSERT_EQUAL_UINT32(
-    MLN_PITCH_LIMIT_KIND_FIXED, snapshot.bounds.max_pitch.kind
+    MLN_PITCH_LIMIT_KIND_FIXED, snapshot.camera_settings.max_pitch.kind
   );
-  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 45.0, snapshot.bounds.max_pitch.data.fixed);
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 45.0, snapshot.camera_settings.max_pitch.data.fixed);
   TEST_ASSERT_EQUAL_UINT32(
-    MLN_BEARING_LIMIT_KIND_LOCKED_BELOW, snapshot.bounds.bearing.kind
+    MLN_BEARING_LIMIT_KIND_LOCKED_BELOW, snapshot.camera_settings.bearing.kind
   );
   TEST_ASSERT_DOUBLE_WITHIN(
-    1e-9, 6.0, snapshot.bounds.bearing.data.locked_below.min_zoom
+    1e-9, 6.0, snapshot.camera_settings.bearing.data.locked_below.min_zoom
   );
   TEST_ASSERT_DOUBLE_WITHIN(
-    1e-9, 15.0, snapshot.bounds.bearing.data.locked_below.bearing
+    1e-9, 15.0, snapshot.camera_settings.bearing.data.locked_below.bearing
   );
   bounds.fields = MLN_MAP_OPTION_MAX_PITCH | MLN_MAP_OPTION_BEARING_LIMIT;
   bounds.max_pitch = (mln_pitch_limit){
@@ -288,36 +288,36 @@ static void every_option_command_round_trips_through_the_snapshot(void) {
     mln_map_set_options(map, &bounds, &completion.descriptor, NULL)
   );
   TEST_ASSERT_EQUAL_UINT32(
-    MLN_PITCH_LIMIT_KIND_CURVE, snapshot.bounds.max_pitch.kind
+    MLN_PITCH_LIMIT_KIND_CURVE, snapshot.camera_settings.max_pitch.kind
   );
   TEST_ASSERT_DOUBLE_WITHIN(
-    1e-9, 4.0, snapshot.bounds.max_pitch.data.curve.low_zoom
+    1e-9, 4.0, snapshot.camera_settings.max_pitch.data.curve.low_zoom
   );
   TEST_ASSERT_DOUBLE_WITHIN(
-    1e-9, 14.0, snapshot.bounds.max_pitch.data.curve.high_zoom
+    1e-9, 14.0, snapshot.camera_settings.max_pitch.data.curve.high_zoom
   );
   TEST_ASSERT_DOUBLE_WITHIN(
-    1e-9, 10.0, snapshot.bounds.max_pitch.data.curve.low_pitch
+    1e-9, 10.0, snapshot.camera_settings.max_pitch.data.curve.low_pitch
   );
   TEST_ASSERT_DOUBLE_WITHIN(
-    1e-9, 55.0, snapshot.bounds.max_pitch.data.curve.high_pitch
+    1e-9, 55.0, snapshot.camera_settings.max_pitch.data.curve.high_pitch
   );
   TEST_ASSERT_DOUBLE_WITHIN(
-    1e-9, 0.25, snapshot.bounds.max_pitch.data.curve.curve.x1
+    1e-9, 0.25, snapshot.camera_settings.max_pitch.data.curve.curve.x1
   );
   TEST_ASSERT_DOUBLE_WITHIN(
-    1e-9, 0.1, snapshot.bounds.max_pitch.data.curve.curve.y1
+    1e-9, 0.1, snapshot.camera_settings.max_pitch.data.curve.curve.y1
   );
   TEST_ASSERT_DOUBLE_WITHIN(
-    1e-9, 0.25, snapshot.bounds.max_pitch.data.curve.curve.x2
+    1e-9, 0.25, snapshot.camera_settings.max_pitch.data.curve.curve.x2
   );
   TEST_ASSERT_DOUBLE_WITHIN(
-    1e-9, 1.0, snapshot.bounds.max_pitch.data.curve.curve.y2
+    1e-9, 1.0, snapshot.camera_settings.max_pitch.data.curve.curve.y2
   );
   TEST_ASSERT_EQUAL_UINT32(
-    MLN_BEARING_LIMIT_KIND_LOCKED, snapshot.bounds.bearing.kind
+    MLN_BEARING_LIMIT_KIND_LOCKED, snapshot.camera_settings.bearing.kind
   );
-  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 90.0, snapshot.bounds.bearing.data.locked);
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 90.0, snapshot.camera_settings.bearing.data.locked);
   bounds.fields = MLN_MAP_OPTION_BEARING_LIMIT;
   bounds.bearing_limit = (mln_bearing_limit){
     .kind = MLN_BEARING_LIMIT_KIND_FREE,
@@ -327,20 +327,20 @@ static void every_option_command_round_trips_through_the_snapshot(void) {
     mln_map_set_options(map, &bounds, &completion.descriptor, NULL)
   );
   TEST_ASSERT_EQUAL_UINT32(
-    MLN_BEARING_LIMIT_KIND_FREE, snapshot.bounds.bearing.kind
+    MLN_BEARING_LIMIT_KIND_FREE, snapshot.camera_settings.bearing.kind
   );
   // Default elasticity is enabled on a fresh map.
   TEST_ASSERT_DOUBLE_WITHIN(
-    1e-9, 0.75, snapshot.bounds.elasticity.zoom.max_overscroll
+    1e-9, 0.75, snapshot.camera_settings.elasticity.zoom.max_overscroll
   );
   TEST_ASSERT_DOUBLE_WITHIN(
-    1e-9, 12.0, snapshot.bounds.elasticity.pitch.max_overscroll
+    1e-9, 12.0, snapshot.camera_settings.elasticity.pitch.max_overscroll
   );
   TEST_ASSERT_DOUBLE_WITHIN(
-    1e-9, 15.0, snapshot.bounds.elasticity.bearing.max_overscroll
+    1e-9, 15.0, snapshot.camera_settings.elasticity.bearing.max_overscroll
   );
   TEST_ASSERT_DOUBLE_WITHIN(
-    1e-9, 120.0, snapshot.bounds.elasticity.pan.max_overscroll
+    1e-9, 120.0, snapshot.camera_settings.elasticity.pan.max_overscroll
   );
   bounds.fields = MLN_MAP_OPTION_ELASTICITY;
   bounds.elasticity = (mln_camera_elasticity){
@@ -366,23 +366,23 @@ static void every_option_command_round_trips_through_the_snapshot(void) {
     mln_map_set_options(map, &bounds, &completion.descriptor, NULL)
   );
   TEST_ASSERT_DOUBLE_WITHIN(
-    1e-9, 0.5, snapshot.bounds.elasticity.zoom.max_overscroll
+    1e-9, 0.5, snapshot.camera_settings.elasticity.zoom.max_overscroll
   );
   TEST_ASSERT_DOUBLE_WITHIN(
-    1e-9, 0.6, snapshot.bounds.elasticity.zoom.resistance
+    1e-9, 0.6, snapshot.camera_settings.elasticity.zoom.resistance
   );
-  TEST_ASSERT_EQUAL_UINT64(280, snapshot.bounds.elasticity.zoom.response_ms);
+  TEST_ASSERT_EQUAL_UINT64(280, snapshot.camera_settings.elasticity.zoom.response_ms);
   TEST_ASSERT_DOUBLE_WITHIN(
-    1e-9, 0.9, snapshot.bounds.elasticity.zoom.damping_ratio
-  );
-  TEST_ASSERT_DOUBLE_WITHIN(
-    1e-9, 8.0, snapshot.bounds.elasticity.pitch.max_overscroll
+    1e-9, 0.9, snapshot.camera_settings.elasticity.zoom.damping_ratio
   );
   TEST_ASSERT_DOUBLE_WITHIN(
-    1e-9, 0.0, snapshot.bounds.elasticity.bearing.max_overscroll
+    1e-9, 8.0, snapshot.camera_settings.elasticity.pitch.max_overscroll
   );
   TEST_ASSERT_DOUBLE_WITHIN(
-    1e-9, 90.0, snapshot.bounds.elasticity.pan.max_overscroll
+    1e-9, 0.0, snapshot.camera_settings.elasticity.bearing.max_overscroll
+  );
+  TEST_ASSERT_DOUBLE_WITHIN(
+    1e-9, 90.0, snapshot.camera_settings.elasticity.pan.max_overscroll
   );
   bounds.fields = MLN_MAP_OPTION_BOUNDS;
   bounds.bounds = (mln_lat_lng_bounds){{-45.0, -120.0}, {45.0, 120.0}};
@@ -390,24 +390,24 @@ static void every_option_command_round_trips_through_the_snapshot(void) {
     "geographic bounds",
     mln_map_set_options(map, &bounds, &completion.descriptor, NULL)
   );
-  TEST_ASSERT_FALSE(snapshot.bounds.unbounded);
+  TEST_ASSERT_FALSE(snapshot.camera_settings.unbounded);
   TEST_ASSERT_DOUBLE_WITHIN(
-    1e-9, -45.0, snapshot.bounds.bounds.southwest.latitude
+    1e-9, -45.0, snapshot.camera_settings.bounds.southwest.latitude
   );
   TEST_ASSERT_DOUBLE_WITHIN(
-    1e-9, -120.0, snapshot.bounds.bounds.southwest.longitude
+    1e-9, -120.0, snapshot.camera_settings.bounds.southwest.longitude
   );
   TEST_ASSERT_DOUBLE_WITHIN(
-    1e-9, 45.0, snapshot.bounds.bounds.northeast.latitude
+    1e-9, 45.0, snapshot.camera_settings.bounds.northeast.latitude
   );
   TEST_ASSERT_DOUBLE_WITHIN(
-    1e-9, 120.0, snapshot.bounds.bounds.northeast.longitude
+    1e-9, 120.0, snapshot.camera_settings.bounds.northeast.longitude
   );
   bounds.fields = MLN_MAP_OPTION_UNBOUNDED;
   COMMIT(
     "unbounded", mln_map_set_options(map, &bounds, &completion.descriptor, NULL)
   );
-  TEST_ASSERT_TRUE(snapshot.bounds.unbounded);
+  TEST_ASSERT_TRUE(snapshot.camera_settings.unbounded);
 
   const uint64_t camera_events = MLN_RUNTIME_EVENT_FLAG_MAP_CAMERA_DID_CHANGE |
                                  MLN_RUNTIME_EVENT_FLAG_MAP_STYLE_LOADED;
@@ -697,7 +697,7 @@ static void a_rejected_limit_leaves_the_other_settings_as_they_were(void) {
 
   MLN_TEST_OK(mln_test_map_fence(map));
   const mln_map_snapshot after = read_snapshot(map);
-  TEST_ASSERT_EQUAL_DOUBLE(before.bounds.max_zoom, after.bounds.max_zoom);
+  TEST_ASSERT_EQUAL_DOUBLE(before.camera_settings.max_zoom, after.camera_settings.max_zoom);
   TEST_ASSERT_EQUAL_UINT32(
     MLN_NORTH_ORIENTATION_UP, after.view.viewport.north_orientation
   );
@@ -776,9 +776,9 @@ static void limits_are_checked_against_the_viewport_their_command_sets(void) {
 
     MLN_TEST_OK_MESSAGE(mln_test_map_fence(map), label);
     const mln_map_snapshot after = read_snapshot(map);
-    TEST_ASSERT_EQUAL_DOUBLE_MESSAGE(1.0, after.bounds.max_zoom, label);
+    TEST_ASSERT_EQUAL_DOUBLE_MESSAGE(1.0, after.camera_settings.max_zoom, label);
     TEST_ASSERT_EQUAL_UINT32_MESSAGE(
-      rows[index].expected_mode, after.bounds.constrain_mode, label
+      rows[index].expected_mode, after.camera_settings.constrain_mode, label
     );
     const bool offset_applied =
       (rows[index].fields & MLN_MAP_OPTION_FRUSTUM_OFFSET) != 0;

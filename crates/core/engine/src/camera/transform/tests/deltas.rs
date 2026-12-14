@@ -7,10 +7,75 @@ use mln_style::geo::UnwrappedLatLng;
 use mln_style::math::deg2rad;
 
 use super::*;
-use crate::camera::{CameraDelta, CameraError, GesturePhase, MomentumSnap};
+use crate::camera::{CameraDelta, CameraError, GesturePhase};
 
 fn delta(phase: GesturePhase) -> CameraDelta {
     CameraDelta { phase, ..CameraDelta::default() }
+}
+
+#[test]
+fn cancelling_an_overscroll_springs_back_without_a_notch() {
+    use crate::camera::{CameraNotches, Notch};
+
+    let mut transform = zoom_8();
+    let start = start_clock(&mut transform);
+    limit(&mut transform, |limits| limits.max_zoom = 8.0).unwrap();
+    transform
+        .set_notches(CameraNotches { zoom: vec![Notch { spacing: 1.0, offset: 0.0, kind: 1 }], ..CameraNotches::NONE })
+        .unwrap();
+    transform.apply_camera_delta(&CameraDelta { scale: Some(2.0), ..delta(GesturePhase::Begin) }).unwrap();
+    assert!(transform.view().zoom() > 8.04);
+    transform.apply_camera_delta(&delta(GesturePhase::Cancel)).unwrap();
+    assert!(transform.in_transition());
+    run_to_end(&mut transform, start);
+    assert_abs_diff_eq!(transform.view().zoom(), 8.0, epsilon = 1e-9);
+    assert!(!transform.drain_events().any(|event| matches!(event, TransformEvent::CameraNotch(_))));
+}
+
+#[test]
+fn a_cached_frame_doesnt_advance_the_notch_cooldown() {
+    let mut transform = zoom_8();
+    transform.set_detents(CameraDetents::NONE).unwrap();
+    transform.jump_to(&CameraOptions { bearing: Some(-5.0), ..Default::default() });
+    let turn = |degrees| CameraDelta { bearing: Some(degrees), ..delta(GesturePhase::Update) };
+    let now = Instant::now();
+    transform.set_frame_time(Some(now.checked_sub(Duration::from_millis(80)).unwrap()));
+    transform.apply_camera_delta(&turn(10.0)).unwrap();
+    transform.frame_clock().hold(Some(now + Duration::from_millis(1)));
+    transform.apply_camera_delta(&turn(-10.0)).unwrap();
+    assert_eq!(transform.drain_events().filter(|event| matches!(event, TransformEvent::CameraNotch(_))).count(), 1);
+}
+
+#[test]
+fn a_final_turn_on_release_meets_the_same_detent_as_an_update() {
+    let turn = |phase| {
+        let mut transform = zoom_8();
+        transform.apply_camera_delta(&delta(GesturePhase::Begin)).unwrap();
+        transform.apply_camera_delta(&CameraDelta { bearing: Some(1.0), ..delta(phase) }).unwrap();
+        if phase == GesturePhase::Update {
+            transform.apply_camera_delta(&delta(GesturePhase::End)).unwrap();
+        }
+        bearing_degrees(&transform)
+    };
+    let bearing = turn(GesturePhase::Update);
+    assert!(bearing > 0.0 && bearing < 1.0);
+    assert_eq!(turn(GesturePhase::End), bearing);
+}
+
+#[test]
+fn detent_rebases_on_clamped_camera_limit_before_reversing() {
+    use crate::camera::{AxisElasticity, CameraDetents, Detent};
+
+    let mut transform = zoom_8();
+    limit(&mut transform, |limits| limits.elasticity.pitch = AxisElasticity::NONE).unwrap();
+    transform.set_detents(CameraDetents { pitch: Detent::PITCH, ..CameraDetents::DEFAULT }).unwrap();
+    for pitch in [-5.0, -5.0, -5.0, -5.0, -5.0, 2.0] {
+        transform
+            .apply_camera_delta(&CameraDelta { pitch: Some(pitch), phase: GesturePhase::Update, ..Default::default() })
+            .unwrap();
+    }
+    let pitch = pitch_degrees(&transform);
+    assert!(pitch > 0.5 && pitch < 1.2, "expected detented reversal from 0°, got {pitch}");
 }
 
 #[test]
@@ -38,7 +103,7 @@ fn a_gesture_reports_gesture_then_momentum_and_lasts_until_its_glide_ends() {
     let (animation, ended) = record_end();
     transform
         .apply_camera_delta(&CameraDelta {
-            momentum: Some(panning(sc(2000.0, 0.0), MomentumDecay::PAN)),
+            release: Some(CameraRelease { pan: sc(2000.0, 0.0), ..CameraRelease::default() }),
             animation,
             ..delta(GesturePhase::End)
         })
@@ -98,10 +163,12 @@ fn a_gesture_reports_the_parts_it_moves_and_not_the_center_an_anchor_holds() {
 
     // The glide pans and zooms, and the bearing, which the gesture turned,
     // snaps to north.
-    let mut momentum = panning(sc(2000.0, 0.0), MomentumDecay::PAN);
-    momentum.zoom.glide = Some(glide(1.0, MomentumDecay::ZOOM));
-    momentum.bearing.snap = Some(MomentumSnap::BEARING);
-    transform.apply_camera_delta(&CameraDelta { momentum: Some(momentum), ..delta(GesturePhase::End) }).unwrap();
+    transform
+        .apply_camera_delta(&CameraDelta {
+            release: Some(CameraRelease { pan: sc(2000.0, 0.0), zoom: 1.0, ..CameraRelease::default() }),
+            ..delta(GesturePhase::End)
+        })
+        .unwrap();
     let glide = CameraParts { pan: true, zoom: true, bearing: true, pitch: false };
     assert_eq!(take_changes(&mut transform), [('w', moving(Animated, Momentum, glide))]);
     transform.update_transitions(None);
@@ -120,19 +187,18 @@ fn a_new_gesture_catches_the_last_ones_glide_and_keeps_the_gesture_going() {
     let (animation, ended) = record_end();
     transform
         .apply_camera_delta(&CameraDelta {
-            momentum: Some(panning(sc(2000.0, 0.0), MomentumDecay::PAN)),
+            release: Some(CameraRelease { pan: sc(2000.0, 0.0), ..CameraRelease::default() }),
             animation,
             ..delta(GesturePhase::End)
         })
         .unwrap();
     transform.update_transitions(Some(start + Duration::from_millis(100)));
 
-    // A press mid-glide: the glide is cancelled, with its speed, and the new
-    // gesture is in progress.
+    // A press mid-glide: the glide is cancelled and the new gesture is in
+    // progress.
     transform.apply_camera_delta(&CameraDelta { offset: Some(sc(1.0, 0.0)), ..delta(GesturePhase::Begin) }).unwrap();
     let end = ended.get(&transform).expect("the glide ended");
     assert_eq!(end.outcome, TransitionOutcome::Cancelled);
-    assert!(end.velocity.pan.x > 500.0 && end.velocity.pan.x < 2000.0, "{:?}", end.velocity);
     assert!(transform.is_gesture_in_progress());
     assert!(!transform.in_transition());
 
@@ -141,7 +207,7 @@ fn a_new_gesture_catches_the_last_ones_glide_and_keeps_the_gesture_going() {
     // the glide; the glide's end leaves the third gesture in progress.
     transform
         .apply_camera_delta(&CameraDelta {
-            momentum: Some(panning(sc(2000.0, 0.0), MomentumDecay::PAN)),
+            release: Some(CameraRelease { pan: sc(2000.0, 0.0), ..CameraRelease::default() }),
             ..delta(GesturePhase::End)
         })
         .unwrap();
@@ -156,12 +222,14 @@ fn a_new_gesture_catches_the_last_ones_glide_and_keeps_the_gesture_going() {
 
 #[test]
 fn only_the_parts_a_gesture_changed_settle() {
-    let mut snaps = CameraMomentum::default();
-    snaps.zoom.snap = Some(MomentumSnap::ZOOM);
-    snaps.bearing.snap = Some(MomentumSnap { duration: Duration::ZERO, ..MomentumSnap::BEARING });
-    snaps.pitch.snap = Some(MomentumSnap::PITCH);
+    let detents = CameraDetents {
+        zoom: Detent { width: 0.0, strength: 0.0, ..Detent::ZOOM },
+        bearing: Detent { width: 0.0, strength: 0.0, snap_duration: Duration::ZERO, ..Detent::BEARING },
+        pitch: Detent { width: 0.0, strength: 0.0, ..Detent::PITCH },
+    };
     let settled = |gesture: CameraDelta| {
         let mut transform = zoom_8();
+        transform.set_detents(detents).unwrap();
         transform.jump_to(&CameraOptions {
             zoom: Some(8.3),
             bearing: Some(3.0),
@@ -169,7 +237,9 @@ fn only_the_parts_a_gesture_changed_settle() {
             ..Default::default()
         });
         transform.apply_camera_delta(&CameraDelta { phase: GesturePhase::Begin, ..gesture }).unwrap();
-        transform.apply_camera_delta(&CameraDelta { momentum: Some(snaps), ..delta(GesturePhase::End) }).unwrap();
+        transform
+            .apply_camera_delta(&CameraDelta { release: Some(CameraRelease::default()), ..delta(GesturePhase::End) })
+            .unwrap();
         transform.update_transitions(None);
         (transform.view().zoom(), bearing_degrees(&transform), pitch_degrees(&transform))
     };
@@ -196,10 +266,12 @@ fn a_lone_end_glides_without_a_gesture_in_progress_and_settles_what_it_turned() 
         bearing: Some(3.0),
         ..Default::default()
     });
-    let mut momentum = panning(sc(2000.0, 0.0), MomentumDecay::PAN);
-    momentum.bearing.snap = Some(MomentumSnap::BEARING);
     transform
-        .apply_camera_delta(&CameraDelta { bearing: Some(1.0), momentum: Some(momentum), ..delta(GesturePhase::End) })
+        .apply_camera_delta(&CameraDelta {
+            bearing: Some(1.0),
+            release: Some(CameraRelease { pan: sc(2000.0, 0.0), ..CameraRelease::default() }),
+            ..delta(GesturePhase::End)
+        })
         .unwrap();
     assert!(transform.in_transition());
     assert!(!transform.is_gesture_in_progress());
@@ -213,9 +285,9 @@ fn an_animated_snap_settles_without_a_clock() {
     let mut transform = zoom_8();
     transform.jump_to(&CameraOptions { bearing: Some(3.0), ..Default::default() });
     transform.apply_camera_delta(&CameraDelta { bearing: Some(1.0), ..delta(GesturePhase::Begin) }).unwrap();
-    let mut momentum = CameraMomentum::default();
-    momentum.bearing.snap = Some(MomentumSnap::BEARING);
-    transform.apply_camera_delta(&CameraDelta { momentum: Some(momentum), ..delta(GesturePhase::End) }).unwrap();
+    transform
+        .apply_camera_delta(&CameraDelta { release: Some(CameraRelease::default()), ..delta(GesturePhase::End) })
+        .unwrap();
     transform.update_transitions(None);
     assert_abs_diff_eq!(bearing_degrees(&transform), 0.0, epsilon = 1e-9);
     assert!(!transform.in_transition());
@@ -433,14 +505,23 @@ fn anchored_moves_on_a_raised_pitched_flat_map_hold_their_ground() {
         assert!(off < ABOUT_A_PIXEL, "pinch step {step}: the ground is {off} px off");
     }
 
-    let mut momentum = CameraMomentum::default();
-    momentum.zoom.glide = Some(glide(1.5, MomentumDecay::DEFAULT));
-    momentum.zoom.anchor = Some(anchor);
-    momentum.bearing.glide = Some(glide(40.0, MomentumDecay::DEFAULT));
-    momentum.bearing.anchor = Some(anchor);
+    transform
+        .set_momentum(&CameraMomentum {
+            zoom: Some(MomentumDecay::DEFAULT),
+            bearing: Some(MomentumDecay::DEFAULT),
+            ..CameraMomentum::NONE
+        })
+        .unwrap();
+    transform.set_detents(CameraDetents::NONE).unwrap();
     transform
         .apply_camera_delta(&CameraDelta {
-            momentum: Some(momentum),
+            release: Some(CameraRelease {
+                zoom: 1.5,
+                zoom_anchor: Some(anchor),
+                bearing: 40.0,
+                bearing_anchor: Some(anchor),
+                ..CameraRelease::default()
+            }),
             phase: GesturePhase::End,
             ..CameraDelta::default()
         })
@@ -542,6 +623,7 @@ fn a_drag_on_a_raised_globe_keeps_the_grabbed_ground_under_the_pointer() {
 #[test]
 fn from_straight_above_at_sea_level_gestures_move_as_the_state_converts() {
     let mut transform = sized(800, 600);
+    transform.set_detents(CameraDetents::NONE).unwrap();
     transform.jump_to(&CameraOptions {
         center: Some(ll(30.0, 20.0)),
         zoom: Some(10.0),
@@ -958,16 +1040,16 @@ fn invalid_camera_deltas_are_refused() {
         Err(CameraError::AnchorWithoutChange)
     );
     assert_eq!(
-        check(CameraDelta { momentum: Some(CameraMomentum::default()), ..delta(GesturePhase::Update) }),
-        Err(CameraError::MomentumOutsideEnd)
+        check(CameraDelta { release: Some(CameraRelease::default()), ..delta(GesturePhase::Update) }),
+        Err(CameraError::ReleaseOutsideEnd)
     );
     assert_eq!(
         check(CameraDelta {
-            momentum: Some(CameraMomentum::default()),
+            release: Some(CameraRelease::default()),
             animation: AnimationOptions::new(Duration::from_secs(1)),
             ..delta(GesturePhase::End)
         }),
-        Err(CameraError::MomentumWithAnimation)
+        Err(CameraError::ReleaseWithAnimation)
     );
     assert_eq!(
         check(CameraDelta {
@@ -1223,11 +1305,12 @@ fn anchored_pivots_at_extreme_pitch_slide_smoothly_to_center() {
         ..Default::default()
     })
     .unwrap();
-    let mut momentum = CameraMomentum::default();
-    momentum.bearing.anchor = Some(near_horizon);
-    momentum.bearing.snap = Some(MomentumSnap::BEARING);
-    snap.apply_camera_delta(&CameraDelta { momentum: Some(momentum), phase: GesturePhase::End, ..Default::default() })
-        .unwrap();
+    snap.apply_camera_delta(&CameraDelta {
+        release: Some(CameraRelease { bearing_anchor: Some(near_horizon), ..CameraRelease::default() }),
+        phase: GesturePhase::End,
+        ..Default::default()
+    })
+    .unwrap();
     snap.update_transitions(None);
     assert_abs_diff_eq!(snap.camera_options(None).bearing.unwrap(), 0.0, epsilon = 1e-6);
     assert!((world_px(&snap).x - before.x).hypot(world_px(&snap).y - before.y) < 1e-6);

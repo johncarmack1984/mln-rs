@@ -160,26 +160,14 @@ static void options_out_of_range_are_rejected(void) {
   mln_runtime runtime = mln_test_create_runtime();
   mln_map map = mln_test_create_map(runtime);
   mln_gesture_options options = {.size = sizeof(mln_gesture_options)};
-  const mln_gesture_notch notch = {.spacing = 0.0};
-  options.axes.bearing.fields = MLN_GESTURE_AXIS_OPTION_NOTCHES;
-  options.axes.bearing.notches = &notch;
-  options.axes.bearing.notch_count = 1;
   mln_gesture_recognizer recognizer = MLN_HANDLE_NULL;
-  MLN_TEST_INVALID(
-    mln_gesture_recognizer_create(map, &options, &recognizer, NULL)
-  );
-
   MLN_TEST_OK(mln_gesture_recognizer_create(map, NULL, &recognizer, NULL));
-  options = (mln_gesture_options){.size = sizeof(mln_gesture_options)};
-  options.axes.pan.fields = MLN_GESTURE_PAN_OPTION_MOMENTUM;
-  options.axes.pan.momentum.fields =
-    MLN_MOMENTUM_DECAY_MODEL | MLN_MOMENTUM_DECAY_HALF_LIFE_MS;
-  options.axes.pan.momentum.model = MLN_MOMENTUM_DECAY_MODEL_CURVE;
-  options.axes.pan.momentum.half_life_ms = 100.0;
+  options.axes.fields = UINT32_C(1) << 4;
   MLN_TEST_INVALID(
     mln_gesture_recognizer_set_options(recognizer, &options, NULL)
   );
-  options.axes.pan.momentum.fields = MLN_MOMENTUM_DECAY_MODEL;
+  options.axes.fields = MLN_GESTURE_AXES_ZOOM;
+  options.axes.zoom = false;
   MLN_TEST_OK(mln_gesture_recognizer_set_options(recognizer, &options, NULL));
 
   options = (mln_gesture_options){.size = sizeof(mln_gesture_options)};
@@ -191,23 +179,6 @@ static void options_out_of_range_are_rejected(void) {
     mln_gesture_recognizer_set_options(recognizer, &options, NULL)
   );
   options.gestures.tap_drag.anchor = MLN_GESTURE_ANCHOR_FOCAL_POINT;
-  MLN_TEST_OK(mln_gesture_recognizer_set_options(recognizer, &options, NULL));
-
-  options = (mln_gesture_options){.size = sizeof(mln_gesture_options)};
-  options.axes.bearing.fields = MLN_GESTURE_AXIS_OPTION_DETENT;
-  options.axes.bearing.detent.fields =
-    MLN_GESTURE_DETENT_WIDTH | MLN_GESTURE_DETENT_STRENGTH;
-  options.axes.bearing.detent.width = 15.0;
-  options.axes.bearing.detent.strength = 1.5;
-  MLN_TEST_INVALID(
-    mln_gesture_recognizer_set_options(recognizer, &options, NULL)
-  );
-  options.axes.bearing.detent.strength = 0.4;
-  MLN_TEST_OK(mln_gesture_recognizer_set_options(recognizer, &options, NULL));
-
-  options = (mln_gesture_options){.size = sizeof(mln_gesture_options)};
-  options.axes.bearing.fields = MLN_GESTURE_AXIS_OPTION_DETENTS;
-  options.axes.bearing.detents = false;
   MLN_TEST_OK(mln_gesture_recognizer_set_options(recognizer, &options, NULL));
 
   options = (mln_gesture_options){.size = sizeof(mln_gesture_options)};
@@ -294,7 +265,6 @@ static void confirm_tap_reports_single_tap_immediately(void) {
   mln_runtime runtime = mln_test_create_runtime();
   mln_map map = mln_test_create_map(runtime);
   mln_gesture_options options = {.size = sizeof(mln_gesture_options)};
-  options.axes.bearing.fields = MLN_GESTURE_AXIS_OPTION_NOTCHES;
   mln_gesture_recognizer recognizer = MLN_HANDLE_NULL;
   MLN_TEST_OK(mln_gesture_recognizer_create(map, &options, &recognizer, NULL));
 
@@ -337,39 +307,20 @@ static void confirm_tap_reports_single_tap_immediately(void) {
 static void options_resolve_over_the_defaults(void) {
   mln_gesture_settings settings = {.size = sizeof(mln_gesture_settings)};
   MLN_TEST_OK(mln_gesture_resolve_options(NULL, &settings, NULL));
-  TEST_ASSERT_TRUE(settings.axes.pan.glides);
-  TEST_ASSERT_EQUAL_UINT32(
-    MLN_MOMENTUM_DECAY_MODEL_FRICTION, settings.axes.pan.momentum.model
-  );
-  TEST_ASSERT_EQUAL_DOUBLE(
-    140.0, settings.axes.pan.momentum.data.friction.half_life_ms
-  );
-  TEST_ASSERT_EQUAL_size_t(1, settings.axes.bearing.notch_count);
-  TEST_ASSERT_EQUAL_DOUBLE(360.0, settings.axes.bearing.notches[0].spacing);
+  TEST_ASSERT_TRUE(settings.axes.pan);
+  TEST_ASSERT_TRUE(settings.axes.zoom);
+  TEST_ASSERT_TRUE(settings.axes.bearing);
+  TEST_ASSERT_TRUE(settings.axes.pitch);
   TEST_ASSERT_EQUAL_DOUBLE(8.0, settings.metrics.touch_slop);
 
   mln_gesture_options options = {.size = sizeof(mln_gesture_options)};
-  options.axes.pan.fields = MLN_GESTURE_PAN_OPTION_MOMENTUM;
-  options.axes.pan.momentum.fields = MLN_MOMENTUM_DECAY_MODEL;
-  options.axes.pan.momentum.model = MLN_MOMENTUM_DECAY_MODEL_CURVE;
-  const mln_gesture_notch notches[2] = {
-    {.spacing = 90.0, .kind = 3}, {.spacing = 45.0, .offset = 5.0, .kind = 4}
-  };
-  options.axes.bearing.fields = MLN_GESTURE_AXIS_OPTION_NOTCHES;
-  options.axes.bearing.notches = notches;
-  options.axes.bearing.notch_count = 2;
+  options.axes.fields = MLN_GESTURE_AXES_ZOOM;
+  options.axes.zoom = false;
   options.gestures.box_zoom.fields = MLN_GESTURE_BOX_ZOOM_OPTION_DURATION_MS;
   options.gestures.box_zoom.duration_ms = 250.0;
   MLN_TEST_OK(mln_gesture_resolve_options(&options, &settings, NULL));
-  TEST_ASSERT_EQUAL_UINT32(
-    MLN_MOMENTUM_DECAY_MODEL_CURVE, settings.axes.pan.momentum.model
-  );
-  TEST_ASSERT_EQUAL_DOUBLE(
-    1000.0, settings.axes.pan.momentum.data.curve.reference_speed
-  );
-  TEST_ASSERT_EQUAL_size_t(2, settings.axes.bearing.notch_count);
-  TEST_ASSERT_EQUAL_UINT32(4, settings.axes.bearing.notches[1].kind);
-  TEST_ASSERT_EQUAL_DOUBLE(5.0, settings.axes.bearing.notches[1].offset);
+  TEST_ASSERT_TRUE(settings.axes.pan);
+  TEST_ASSERT_FALSE(settings.axes.zoom);
   TEST_ASSERT_EQUAL_DOUBLE(250.0, settings.gestures.box_zoom.duration_ms);
 }
 

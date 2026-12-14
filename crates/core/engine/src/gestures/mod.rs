@@ -7,11 +7,10 @@
 //! event into an [`Input`]: which buttons and keys map to a pointer's
 //! [`DragAction`], [`PointerFlags`] and [`Modes`], and how far a wheel, a dial
 //! or a key moves the camera. The recognizer interprets them over time, and
-//! reports what gestures mean beyond camera moves as [`GestureEvent`]s: taps,
-//! which hosts answer, and the notches where hosts play haptic feedback.
-//! [`GestureOptions`] separates camera-axis rules ([`GestureAxes`]),
-//! per-gesture behavior ([`GestureBehavior`]), and platform/accessibility
-//! metrics ([`GestureMetrics`]).
+//! reports what gestures mean beyond camera moves as [`GestureEvent`]s: taps and pending drags.
+//! [`GestureOptions`] separates which camera axes gestures may drive
+//! ([`GestureAxes`]), per-gesture behavior ([`GestureBehavior`]), and
+//! platform/accessibility metrics ([`GestureMetrics`]).
 //!
 //! Hosts feed [`Input`]s with their timestamps and call
 //! [`GestureRecognizer::tick`] when it asks. The recognizer keeps no clock
@@ -26,16 +25,14 @@
 
 mod camera;
 mod input;
-mod notches;
 mod options;
 mod recognizer;
 mod velocity;
 
-pub use camera::{GestureCamera, PendingEnd, apply_detents, zoom_range};
-pub use input::{DragAction, Fling, GestureEvent, Input, Modes, NotchSource, PointerFlags, PointerKind};
+pub use camera::GestureCamera;
+pub use input::{DragAction, Fling, GestureEvent, Input, Modes, PointerFlags, PointerKind};
 pub use options::{
-    Axis, AxisOptions, BoxZoomOptions, DeltaOptions, Detent, DragOptions, GestureAnchor, GestureAxes, GestureBehavior,
-    GestureMetrics, GestureOptions, InvalidGestureOptions, Notch, PanOptions, PinchOptions, TapDragOptions,
-    TapZoomOptions,
+    BoxZoomOptions, DeltaOptions, DragOptions, GestureAnchor, GestureAxes, GestureBehavior, GestureMetrics,
+    GestureOptions, InvalidGestureOptions, PinchOptions, TapDragOptions, TapZoomOptions,
 };
 pub use recognizer::{GestureRecognizer, NextTick};

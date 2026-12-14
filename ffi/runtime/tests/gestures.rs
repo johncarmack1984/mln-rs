@@ -3,7 +3,7 @@
 //! rendered still image.
 
 use mln_engine::geo::ScreenCoordinate;
-use mln_engine::gestures::{DragAction, GestureCamera, GestureRecognizer, Input, PointerFlags, PointerKind};
+use mln_engine::gestures::{DragAction, GestureRecognizer, Input, PointerFlags, PointerKind};
 use mln_style::geo::{LatLng, WrapMode};
 
 use crate::support::{level_terrain_map, runtime, serve_level_dem, wait};
@@ -41,10 +41,8 @@ fn a_box_zoom_over_terrain_centers_on_the_boxed_ground() {
         (a.latitude() - b.latitude()).abs() <= tolerance && (a.longitude() - b.longitude()).abs() <= tolerance
     };
     assert!(!near(ground, sea_level, 1e-3), "{ground:?} {sea_level:?}");
-    let under = GestureCamera::lat_lng_for_pixel(&map, middle).unwrap();
+    let under = map.view_converter(None).unwrap().lat_lng_for_pixel(&middle, WrapMode::Unwrapped).unwrap();
     assert!(near(under, ground, 1e-6), "{under:?}, not {ground:?}");
-    let projected = map.view_converter(None).unwrap().lat_lng_for_pixel(&middle, WrapMode::Unwrapped).unwrap();
-    assert_eq!(under, projected);
 
     let corners = [at(78.0, 150.0), at(178.0, 150.0), at(178.0, 250.0), at(78.0, 250.0)];
     let ground_corners = corners.map(|pt| at_height(pt, 1000.0));

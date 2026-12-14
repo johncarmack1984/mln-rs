@@ -1,9 +1,13 @@
 // The `PAN`, `ZOOM`, `BEARING` and `PITCH` constants are each part's default,
-// so that every host and the gesture recognizer start from the same glide.
+// so that every host and map start from the same glide.
 
 use std::time::Duration;
 
+use mln_style::error::Error;
+
+use super::feel::{CameraAxis, Detent};
 use crate::geo::ScreenCoordinate;
+use crate::map::events::CameraParts;
 
 /// A unit cubic Bézier, from (0, 0) to (1, 1), with these control points.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -106,7 +110,7 @@ impl MomentumDecay {
     /// Checks that every number is in range: speeds, distances and durations
     /// positive (`min_speed` may be 0, and the maximums infinite), and a
     /// curve's control points within [0, 1] with a rising start.
-    pub fn validate(&self) -> Result<(), InvalidMomentum> {
+    pub fn validate(&self) -> Result<(), Error> {
         let positive = |value: f64| value.is_finite() && value > 0.0;
         let limits =
             self.min_speed.is_finite() && self.min_speed >= 0.0 && self.max_speed > 0.0 && self.max_distance > 0.0;
@@ -126,7 +130,7 @@ impl MomentumDecay {
         if limits && model {
             Ok(())
         } else {
-            Err(InvalidMomentum(
+            Err(Error::invalid_argument(
                 "a momentum decay needs positive speeds, distances and durations, a minimum speed that isn't \
                  negative, and a curve within [0, 1] that starts rising",
             ))
@@ -140,92 +144,124 @@ impl Default for MomentumDecay {
     }
 }
 
-/// Why a momentum setting is out of range.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("{0}")]
-pub struct InvalidMomentum(pub &'static str);
-
-/// Where a part settles once its glide ends: on the nearest of the targets
-/// every `spacing` from `offset`, when it is within `tolerance` of one.
-/// Bearing targets lie within one turn from `offset`, and the bearing takes
-/// the shorter way around to the nearest.
+/// Per-axis glide decay rules owned by the map's camera.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct MomentumSnap {
-    pub spacing: f64,
-    pub offset: f64,
-    pub tolerance: f64,
-    /// Zero settles at once.
-    pub duration: Duration,
+pub struct CameraMomentum {
+    pub pan: Option<MomentumDecay>,
+    pub zoom: Option<MomentumDecay>,
+    pub bearing: Option<MomentumDecay>,
+    pub pitch: Option<MomentumDecay>,
 }
 
-impl MomentumSnap {
-    /// The nearest whole level, over 300 ms.
-    pub const ZOOM: MomentumSnap =
-        MomentumSnap { spacing: 1.0, offset: 0.0, tolerance: 0.5, duration: Duration::from_millis(300) };
-    /// A bearing of 0, within 7°, over 300 ms.
-    pub const BEARING: MomentumSnap =
-        MomentumSnap { spacing: 360.0, offset: 0.0, tolerance: 7.0, duration: Duration::from_millis(300) };
-    /// Flat, within 7°, over 300 ms.
-    pub const PITCH: MomentumSnap =
-        MomentumSnap { spacing: 90.0, offset: 0.0, tolerance: 7.0, duration: Duration::from_millis(300) };
+impl CameraMomentum {
+    /// Default friction glides on every axis.
+    pub const DEFAULT: Self = Self {
+        pan: Some(MomentumDecay::PAN),
+        zoom: Some(MomentumDecay::ZOOM),
+        bearing: Some(MomentumDecay::BEARING),
+        pitch: Some(MomentumDecay::PITCH),
+    };
 
-    /// Checks for a positive spacing, a finite offset, and a tolerance that
-    /// isn't negative.
-    pub fn validate(&self) -> Result<(), InvalidMomentum> {
-        if self.spacing.is_finite()
-            && self.spacing > 0.0
-            && self.offset.is_finite()
-            && self.tolerance.is_finite()
-            && self.tolerance >= 0.0
-        {
-            Ok(())
-        } else {
-            Err(InvalidMomentum(
-                "a momentum snap needs a positive spacing, a finite offset, and a tolerance that isn't negative",
-            ))
+    /// Disables gliding on every axis.
+    pub const NONE: Self = Self { pan: None, zoom: None, bearing: None, pitch: None };
+
+    #[must_use]
+    pub(crate) fn get(&self, axis: CameraAxis) -> Option<MomentumDecay> {
+        match axis {
+            CameraAxis::Zoom => self.zoom,
+            CameraAxis::Bearing => self.bearing,
+            CameraAxis::Pitch => self.pitch,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), Error> {
+        for decay in [self.pan, self.zoom, self.bearing, self.pitch].into_iter().flatten() {
+            decay.validate()?;
+        }
+        Ok(())
+    }
+}
+
+impl Default for CameraMomentum {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// Raw gesture release velocities and anchors, in each part's unit per second:
+/// logical pixels/s for pan, zoom levels/s for zoom, and degrees/s for bearing
+/// and pitch.
+///
+/// The map applies its configured [`CameraMomentum`] and
+/// [`CameraDetents`](crate::camera::CameraDetents) to these velocities when a
+/// gesture ends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraRelease {
+    /// Axes enabled for post-release glide and snap. Defaults to all four axes.
+    pub axes: CameraParts,
+    /// Velocities inferred from pointer motion still need the camera's detent
+    /// gain applied; explicit platform flings do not.
+    pub inferred: bool,
+    pub pan: ScreenCoordinate,
+    /// The screen point the pan held as it was released. On the globe with
+    /// the bearing free, the pan glides on turning the planet as a drag there
+    /// turned it; without one, as a drag around the view's center.
+    pub pan_anchor: Option<ScreenCoordinate>,
+    pub zoom: f64,
+    pub zoom_anchor: Option<ScreenCoordinate>,
+    pub bearing: f64,
+    pub bearing_anchor: Option<ScreenCoordinate>,
+    pub pitch: f64,
+    pub pitch_anchor: Option<ScreenCoordinate>,
+}
+
+impl CameraRelease {
+    #[must_use]
+    pub(crate) fn allows(&self, axis: CameraAxis) -> bool {
+        match axis {
+            CameraAxis::Zoom => self.axes.zoom,
+            CameraAxis::Bearing => self.axes.bearing,
+            CameraAxis::Pitch => self.axes.pitch,
         }
     }
 }
 
-/// How one part glides after release: from `velocity`, per second, by
-/// `decay`. A pan's decay applies to its speed.
+impl Default for CameraRelease {
+    fn default() -> Self {
+        Self {
+            axes: CameraParts { pan: true, zoom: true, bearing: true, pitch: true },
+            inferred: false,
+            pan: ScreenCoordinate::default(),
+            pan_anchor: None,
+            zoom: 0.0,
+            zoom_anchor: None,
+            bearing: 0.0,
+            bearing_anchor: None,
+            pitch: 0.0,
+            pitch_anchor: None,
+        }
+    }
+}
+
+/// How one part glides after release: from `velocity`, per second, by `decay`.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct MomentumGlide<T> {
+pub(crate) struct MomentumGlide<T> {
     pub(crate) velocity: T,
     pub(crate) decay: MomentumDecay,
 }
 
 /// How a gesture's zoom, bearing or pitch keeps changing after release.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct AnchoredMomentum {
-    /// Without one, the part stops where the gesture leaves it.
+pub(crate) struct AnchoredMomentum {
     pub(crate) glide: Option<MomentumGlide<f64>>,
-    /// The screen point that the change keeps in place; without one, the
-    /// center of the view.
     pub(crate) anchor: Option<ScreenCoordinate>,
-    /// Where the part settles; without one, it stays where the gesture and
-    /// its glide leave it.
-    pub(crate) snap: Option<MomentumSnap>,
+    pub(crate) snap: Option<Detent>,
 }
 
-/// Camera motion that continues a gesture after its last contact lifts.
-///
-/// Each part glides on its own, applied every frame relative to the camera
-/// as it stands, so other commands can change the fields that the momentum
-/// leaves alone. A command that sets a field stops the parts that move it.
-/// On a tilted map, pan moves the map's content the same distance on screen
-/// in every direction. [`Default`] glides and settles nothing.
-///
-/// The momentum's command ends when the momentum does, with a
-/// [`TransitionEnd`](crate::camera::TransitionEnd) whose velocity says how fast a
-/// cancelled momentum still moved.
+/// Resolved per-part momentum plan executed by [`Transform`](crate::camera::transform::Transform).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct CameraMomentum {
-    /// Without one, the pan stops where the gesture leaves it.
+pub(crate) struct MomentumPlan {
     pub(crate) pan: Option<MomentumGlide<ScreenCoordinate>>,
-    /// The screen point the pan held as it was released. On the globe with
-    /// the bearing free, the pan glides on turning the planet as a drag
-    /// there turned it; without one, as a drag around the view's center.
     pub(crate) pan_anchor: Option<ScreenCoordinate>,
     pub(crate) zoom: AnchoredMomentum,
     pub(crate) bearing: AnchoredMomentum,

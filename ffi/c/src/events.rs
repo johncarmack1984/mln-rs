@@ -4,6 +4,7 @@
 use ::mln_engine::map::{CameraChange, CameraChangeMode, CameraChangeSource, CameraParts, MapEvent};
 use ::mln_engine::{RenderMode, TileOperation};
 use ::mln_runtime::{EventSource, MapId, RuntimeEvent, RuntimeEventKind};
+use mln_engine::camera::{CameraAxis, NotchSource};
 use mln_engine::storage::offline::{OfflineRegionDownloadState, OfflineRegionStatus};
 use mln_engine::storage::response::Reason;
 use mln_engine::text::glyph::{GlyphFont, GlyphRange};
@@ -12,14 +13,16 @@ use mln_style::sprite::Sprite;
 
 use crate::buffer::LentText;
 use crate::generated::types::{
-    MLN_CAMERA_CHANGE_MODE_ANIMATED, MLN_CAMERA_CHANGE_MODE_IMMEDIATE, MLN_CAMERA_CHANGE_PART_BEARING,
-    MLN_CAMERA_CHANGE_PART_PAN, MLN_CAMERA_CHANGE_PART_PITCH, MLN_CAMERA_CHANGE_PART_ZOOM,
-    MLN_CAMERA_CHANGE_SOURCE_COMMAND, MLN_CAMERA_CHANGE_SOURCE_GESTURE, MLN_CAMERA_CHANGE_SOURCE_MOMENTUM,
-    MLN_MAP_LOAD_ERROR_STYLE_LOAD, MLN_MAP_LOAD_ERROR_STYLE_PARSE, MLN_OFFLINE_REGION_DOWNLOAD_ACTIVE,
-    MLN_OFFLINE_REGION_DOWNLOAD_INACTIVE, MLN_RENDER_MODE_FULL, MLN_RENDER_MODE_PARTIAL,
-    MLN_RESOURCE_ERROR_REASON_CONNECTION, MLN_RESOURCE_ERROR_REASON_NOT_FOUND, MLN_RESOURCE_ERROR_REASON_OTHER,
-    MLN_RESOURCE_ERROR_REASON_RATE_LIMIT, MLN_RESOURCE_ERROR_REASON_SERVER, MLN_RUNTIME_EVENT_PAYLOAD_CAMERA_CHANGE,
-    MLN_RUNTIME_EVENT_PAYLOAD_GLYPHS, MLN_RUNTIME_EVENT_PAYLOAD_LOADING_FAILED, MLN_RUNTIME_EVENT_PAYLOAD_NONE,
+    MLN_CAMERA_AXIS_BEARING, MLN_CAMERA_AXIS_PITCH, MLN_CAMERA_AXIS_ZOOM, MLN_CAMERA_CHANGE_MODE_ANIMATED,
+    MLN_CAMERA_CHANGE_MODE_IMMEDIATE, MLN_CAMERA_CHANGE_PART_BEARING, MLN_CAMERA_CHANGE_PART_PAN,
+    MLN_CAMERA_CHANGE_PART_PITCH, MLN_CAMERA_CHANGE_PART_ZOOM, MLN_CAMERA_CHANGE_SOURCE_COMMAND,
+    MLN_CAMERA_CHANGE_SOURCE_GESTURE, MLN_CAMERA_CHANGE_SOURCE_MOMENTUM, MLN_CAMERA_NOTCH_SOURCE_ACTIVE,
+    MLN_CAMERA_NOTCH_SOURCE_MOMENTUM, MLN_MAP_LOAD_ERROR_STYLE_LOAD, MLN_MAP_LOAD_ERROR_STYLE_PARSE,
+    MLN_OFFLINE_REGION_DOWNLOAD_ACTIVE, MLN_OFFLINE_REGION_DOWNLOAD_INACTIVE, MLN_RENDER_MODE_FULL,
+    MLN_RENDER_MODE_PARTIAL, MLN_RESOURCE_ERROR_REASON_CONNECTION, MLN_RESOURCE_ERROR_REASON_NOT_FOUND,
+    MLN_RESOURCE_ERROR_REASON_OTHER, MLN_RESOURCE_ERROR_REASON_RATE_LIMIT, MLN_RESOURCE_ERROR_REASON_SERVER,
+    MLN_RUNTIME_EVENT_PAYLOAD_CAMERA_CHANGE, MLN_RUNTIME_EVENT_PAYLOAD_CAMERA_NOTCH, MLN_RUNTIME_EVENT_PAYLOAD_GLYPHS,
+    MLN_RUNTIME_EVENT_PAYLOAD_LOADING_FAILED, MLN_RUNTIME_EVENT_PAYLOAD_NONE,
     MLN_RUNTIME_EVENT_PAYLOAD_OFFLINE_REGION_RESPONSE_ERROR, MLN_RUNTIME_EVENT_PAYLOAD_OFFLINE_REGION_STATUS,
     MLN_RUNTIME_EVENT_PAYLOAD_RENDER_FRAME, MLN_RUNTIME_EVENT_PAYLOAD_SOURCE_CHANGED, MLN_RUNTIME_EVENT_PAYLOAD_SPRITE,
     MLN_RUNTIME_EVENT_PAYLOAD_STYLE_IMAGE, MLN_RUNTIME_EVENT_PAYLOAD_TILE_ACTION, MLN_RUNTIME_EVENT_SOURCE_MAP,
@@ -28,11 +31,11 @@ use crate::generated::types::{
     MLN_TILE_OPERATION_NULL, MLN_TILE_OPERATION_REQUESTED_FROM_CACHE, MLN_TILE_OPERATION_REQUESTED_FROM_NETWORK,
     MLN_TILE_OPERATION_START_PARSE, mln_buffer_view, mln_camera_change_mode, mln_camera_change_source,
     mln_event_batch_view, mln_offline_region_status, mln_rendering_stats, mln_resource_error_reason, mln_runtime_event,
-    mln_runtime_event_camera_change, mln_runtime_event_glyphs, mln_runtime_event_loading_failed,
-    mln_runtime_event_offline_region_response_error, mln_runtime_event_offline_region_status,
-    mln_runtime_event_payload, mln_runtime_event_payload_type, mln_runtime_event_render_frame,
-    mln_runtime_event_source_changed, mln_runtime_event_sprite, mln_runtime_event_style_image,
-    mln_runtime_event_tile_action, mln_tile_id, mln_tile_operation,
+    mln_runtime_event_camera_change, mln_runtime_event_camera_notch, mln_runtime_event_glyphs,
+    mln_runtime_event_loading_failed, mln_runtime_event_offline_region_response_error,
+    mln_runtime_event_offline_region_status, mln_runtime_event_payload, mln_runtime_event_payload_type,
+    mln_runtime_event_render_frame, mln_runtime_event_source_changed, mln_runtime_event_sprite,
+    mln_runtime_event_style_image, mln_runtime_event_tile_action, mln_tile_id, mln_tile_operation,
 };
 
 /// Events as C structs, with the text they lend. The structs point into
@@ -156,6 +159,19 @@ fn map_payload<'a>(
         MapEvent::CameraWillChange(change) | MapEvent::CameraDidChange(change) => {
             payload.camera_change = camera_change(*change);
             (MLN_RUNTIME_EVENT_PAYLOAD_CAMERA_CHANGE, None)
+        }
+        MapEvent::CameraNotch(n) => {
+            let axis = match n.axis {
+                CameraAxis::Zoom => MLN_CAMERA_AXIS_ZOOM,
+                CameraAxis::Bearing => MLN_CAMERA_AXIS_BEARING,
+                CameraAxis::Pitch => MLN_CAMERA_AXIS_PITCH,
+            };
+            let source = match n.source {
+                NotchSource::Active => MLN_CAMERA_NOTCH_SOURCE_ACTIVE,
+                NotchSource::Momentum => MLN_CAMERA_NOTCH_SOURCE_MOMENTUM,
+            };
+            payload.camera_notch = mln_runtime_event_camera_notch { axis, value: n.value, kind: n.kind, source };
+            (MLN_RUNTIME_EVENT_PAYLOAD_CAMERA_NOTCH, None)
         }
         MapEvent::LoadingFailed(error) => {
             let error_kind = match error {
@@ -434,6 +450,32 @@ mod tests {
         })
         .join()
         .unwrap();
+    }
+
+    #[test]
+    fn a_momentum_notch_carries_the_feedback_kind_and_axis_value() {
+        let notch = mln_engine::camera::CameraNotch {
+            axis: CameraAxis::Pitch,
+            value: 30.0,
+            kind: 4,
+            source: NotchSource::Momentum,
+        };
+        let events = [event(
+            EventSource::Map { id: MapId(3), generation: 9 },
+            RuntimeEventKind::Map(MapEvent::CameraNotch(notch)),
+        )];
+        let batch = EventBatch::new(&events, 100, |id| id.0);
+        batch.lend(|view| {
+            // SAFETY: the batch lends the single event above.
+            let event = unsafe { &*view.events };
+            assert_eq!(event.payload_type, MLN_RUNTIME_EVENT_PAYLOAD_CAMERA_NOTCH);
+            // SAFETY: the tag selects the camera notch.
+            let n = unsafe { event.payload.camera_notch };
+            assert_eq!(
+                (n.axis, n.value, n.kind, n.source),
+                (MLN_CAMERA_AXIS_PITCH, 30.0, 4, MLN_CAMERA_NOTCH_SOURCE_MOMENTUM)
+            );
+        });
     }
 
     #[test]

@@ -19,7 +19,7 @@ pub use feature_state_api::SelectorKey;
 pub use feature_state_api::{FeatureState, FeatureStateSelector};
 pub use map::{LayerInfo, Map, MapSettings, style_camera};
 pub use options::{MapMode, MapOptions, TerrainOptions, TerrainSkirtLength, validate_scale_factor};
-pub use snapshot::{CameraBounds, FreeCamera, MapSnapshot, TileSettings};
+pub use snapshot::{CameraSettings, FreeCamera, MapSnapshot, TileSettings};
 pub use target::MapTarget;
 
 #[cfg(test)]

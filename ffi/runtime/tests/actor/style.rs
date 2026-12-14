@@ -291,15 +291,15 @@ fn a_root_property_changes_the_view_that_the_snapshot_shows() {
     assert_eq!(wait(|r| map.style_root_property("projection", r)).as_deref(), Some(r#"{"type":"globe"}"#));
 
     wait(|r| {
-        map.set_bounds(
-            &mln_engine::camera::BoundOptions {
+        map.set_camera_settings(
+            &mln_engine::camera::CameraSettingsOptions {
                 globe_pan_mode: Some(mln_engine::camera::GlobePanMode::Trackball),
                 ..Default::default()
             },
             r,
         )
     });
-    assert_eq!(map.snapshot().unwrap().bounds.globe_pan_mode, mln_engine::camera::GlobePanMode::Trackball);
+    assert_eq!(map.snapshot().unwrap().camera_settings.globe_pan_mode, mln_engine::camera::GlobePanMode::Trackball);
 
     wait(|r| map.set_style_root_property("projection", "null", r));
     assert!(!map.snapshot().unwrap().globe_rendering);

@@ -1,15 +1,15 @@
-//! The camera: its options, momentum and limits, bound options, the
-//! transform that moves it, the transform state, and the view it shows and
-//! draws with.
+//! The camera: its options, settings, momentum and limits, the transform
+//! that moves it, the transform state, and the view it shows and draws with.
 
-mod bound_options;
 #[expect(clippy::module_inception, reason = "`camera::camera` holds the camera's options and updates")]
 mod camera;
 mod camera_limits;
 mod camera_momentum;
 mod camera_projection;
+mod camera_settings;
 pub(crate) mod constraints;
 mod elevation;
+mod feel;
 pub(crate) mod fit;
 mod frame_transform;
 mod ground;
@@ -20,20 +20,20 @@ mod projection;
 mod spring;
 pub(crate) mod view_converter;
 
-pub use bound_options::BoundOptions;
+pub(crate) use camera::CameraVelocity;
 pub use camera::{
     AnimationOptions, CameraDelta, CameraError, CameraFitOptions, CameraOptions, CameraUpdate, CameraUpdateMode,
-    CameraVelocity, GesturePhase, TransitionEnd, TransitionOutcome,
+    GesturePhase, TransitionEnd, TransitionOutcome,
 };
 pub use camera_limits::{
     AxisElasticity, BearingLimit, CameraElasticity, CameraLimits, MAX_FIELD_OF_VIEW, MIN_FIELD_OF_VIEW, PitchLimit,
 };
-pub use camera_momentum::{
-    AnchoredMomentum, CameraMomentum, InvalidMomentum, MomentumDecay, MomentumDecayModel, MomentumEasing,
-    MomentumGlide, MomentumSnap,
-};
+pub(crate) use camera_momentum::{AnchoredMomentum, MomentumGlide, MomentumPlan};
+pub use camera_momentum::{CameraMomentum, CameraRelease, MomentumDecay, MomentumDecayModel, MomentumEasing};
 pub use camera_projection::CameraProjection;
+pub use camera_settings::CameraSettingsOptions;
 pub use elevation::Elevation;
+pub use feel::{CameraAxis, CameraDetents, CameraNotch, CameraNotches, Detent, MAX_AXIS_NOTCHES, Notch, NotchSource};
 pub use frame_transform::{ClipDepthRange, FrameTransform};
 #[cfg(test)]
 pub(crate) use ground::GroundHit;

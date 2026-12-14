@@ -1259,11 +1259,13 @@ static double jumped_longitude(mln_map map, double longitude) {
   return query_camera(map).camera.center.longitude;
 }
 
-static mln_camera_bounds read_bounds(mln_runtime runtime, mln_map map) {
+static mln_camera_settings read_camera_settings(
+  mln_runtime runtime, mln_map map
+) {
   MLN_TEST_OK(mln_test_map_fence(map));
   mln_map_snapshot snapshot = {.size = sizeof(mln_map_snapshot)};
   MLN_TEST_OK(mln_map_get_snapshot(map, &snapshot, NULL));
-  return snapshot.bounds;
+  return snapshot.camera_settings;
 }
 
 static void camera_calls_reject_what_they_cannot_express(void) {
@@ -1590,7 +1592,7 @@ static void flights_too_long_to_run_jump(void) {
 static void unbounded_and_world_bounds_stay_distinct(void) {
   mln_runtime runtime = mln_test_create_runtime();
   mln_map map = mln_test_create_map(runtime);
-  mln_camera_bounds snapshot = read_bounds(runtime, map);
+  mln_camera_settings snapshot = read_camera_settings(runtime, map);
   TEST_ASSERT_TRUE(snapshot.unbounded);
   TEST_ASSERT_EQUAL_DOUBLE(-90.0, snapshot.bounds.southwest.latitude);
   TEST_ASSERT_EQUAL_DOUBLE(-180.0, snapshot.bounds.southwest.longitude);
@@ -1608,7 +1610,7 @@ static void unbounded_and_world_bounds_stay_distinct(void) {
     mln_map_set_options(map, &world, &completion.descriptor, NULL)
   );
 
-  snapshot = read_bounds(runtime, map);
+  snapshot = read_camera_settings(runtime, map);
   TEST_ASSERT_FALSE(snapshot.unbounded);
   TEST_ASSERT_DOUBLE_WITHIN(1e-6, 180.0, snapshot.bounds.northeast.longitude);
   TEST_ASSERT_DOUBLE_WITHIN(1e-6, 180.0, jumped_longitude(map, 200.0));
@@ -1619,14 +1621,163 @@ static void unbounded_and_world_bounds_stay_distinct(void) {
     mln_map_set_options(map, &unbounded, &completion.descriptor, NULL)
   );
 
-  snapshot = read_bounds(runtime, map);
+  snapshot = read_camera_settings(runtime, map);
   TEST_ASSERT_TRUE(snapshot.unbounded);
   TEST_ASSERT_DOUBLE_WITHIN(1e-6, 200.0, jumped_longitude(map, 200.0));
   mln_test_destroy_map(map);
   mln_test_destroy_runtime(runtime);
 }
 
+static void camera_detents_and_notches_round_trip_atomically(void) {
+  mln_runtime runtime = mln_test_create_runtime();
+  mln_map map = mln_test_create_map(runtime);
+  mln_camera_settings settings = read_camera_settings(runtime, map);
+  TEST_ASSERT_EQUAL_DOUBLE(360.0, settings.detents.bearing.spacing);
+  TEST_ASSERT_EQUAL_DOUBLE(12.0, settings.detents.bearing.width);
+  TEST_ASSERT_EQUAL_DOUBLE(0.5, settings.detents.bearing.strength);
+  TEST_ASSERT_EQUAL_DOUBLE(7.0, settings.detents.bearing.snap_tolerance);
+  TEST_ASSERT_EQUAL_DOUBLE(300.0, settings.detents.bearing.snap_duration_ms);
+  TEST_ASSERT_EQUAL_DOUBLE(0.0, settings.detents.zoom.snap_tolerance);
+  TEST_ASSERT_EQUAL_size_t(1, settings.notches.bearing.notch_count);
+  TEST_ASSERT_EQUAL_DOUBLE(360.0, settings.notches.bearing.notches[0].spacing);
+
+  mln_map_options options = {
+    .size = sizeof(options),
+    .fields = MLN_MAP_OPTION_DETENTS | MLN_MAP_OPTION_NOTCHES,
+    .detents.bearing = {
+      .spacing = 360, .width = 15, .strength = 1.5, .snap_tolerance = 5.0,
+      .snap_duration_ms = 250.0
+    },
+    .notches.bearing = {
+      .notch_count = 2,
+      .notches = {{.spacing = 90.0, .kind = 3}, {.spacing = 45.0, .offset = 5.0, .kind = 4}}
+    }
+  };
+  MLN_TEST_INVALID(mln_map_set_options(map, &options, NULL, NULL));
+  options.detents.bearing.strength = 0.4;
+  options.notches.bearing.notch_count = MLN_CAMERA_AXIS_NOTCH_CAPACITY + 1;
+  MLN_TEST_INVALID(mln_map_set_options(map, &options, NULL, NULL));
+  options.notches.bearing.notch_count = 3;
+  MLN_TEST_INVALID(mln_map_set_options(map, &options, NULL, NULL));
+  settings = read_camera_settings(runtime, map);
+  TEST_ASSERT_EQUAL_DOUBLE(12.0, settings.detents.bearing.width);
+  TEST_ASSERT_EQUAL_size_t(1, settings.notches.bearing.notch_count);
+
+  options.notches.bearing.notch_count = 2;
+  MLN_TEST_AWAIT_OK(mln_map_set_options(map, &options, &completion.descriptor, NULL));
+  settings = read_camera_settings(runtime, map);
+  TEST_ASSERT_EQUAL_DOUBLE(15.0, settings.detents.bearing.width);
+  TEST_ASSERT_EQUAL_DOUBLE(0.4, settings.detents.bearing.strength);
+  TEST_ASSERT_EQUAL_DOUBLE(5.0, settings.detents.bearing.snap_tolerance);
+  TEST_ASSERT_EQUAL_DOUBLE(250.0, settings.detents.bearing.snap_duration_ms);
+  TEST_ASSERT_EQUAL_size_t(2, settings.notches.bearing.notch_count);
+  TEST_ASSERT_EQUAL_UINT32(4, settings.notches.bearing.notches[1].kind);
+  TEST_ASSERT_EQUAL_DOUBLE(5.0, settings.notches.bearing.notches[1].offset);
+  options.fields = MLN_MAP_OPTION_DETENTS;
+  options.detents = (mln_camera_detents){.pitch = {.spacing = 15, .width = -1, .strength = 0}};
+  MLN_TEST_INVALID(mln_map_set_options(map, &options, NULL, NULL));
+  options.detents.pitch = (mln_axis_detent){
+    .spacing = 15, .offset = 2, .width = 0, .strength = 0.5,
+    .snap_tolerance = 0.0, .snap_duration_ms = 100.0
+  };
+  MLN_TEST_AWAIT_OK(mln_map_set_options(map, &options, &completion.descriptor, NULL));
+  settings = read_camera_settings(runtime, map);
+  TEST_ASSERT_EQUAL_DOUBLE(15, settings.detents.pitch.spacing);
+  TEST_ASSERT_EQUAL_DOUBLE(2, settings.detents.pitch.offset);
+  TEST_ASSERT_EQUAL_DOUBLE(0, settings.detents.pitch.width);
+  TEST_ASSERT_EQUAL_DOUBLE(0.5, settings.detents.pitch.strength);
+  TEST_ASSERT_EQUAL_DOUBLE(0, settings.detents.pitch.snap_tolerance);
+  TEST_ASSERT_EQUAL_DOUBLE(100, settings.detents.pitch.snap_duration_ms);
+
+  options.detents = (mln_camera_detents){0};
+  MLN_TEST_AWAIT_OK(mln_map_set_options(map, &options, &completion.descriptor, NULL));
+  settings = read_camera_settings(runtime, map);
+  TEST_ASSERT_EQUAL_DOUBLE(0, settings.detents.bearing.width);
+  TEST_ASSERT_EQUAL_DOUBLE(0, settings.detents.bearing.snap_tolerance);
+  TEST_ASSERT_EQUAL_size_t(2, settings.notches.bearing.notch_count);
+
+  mln_test_destroy_map(map);
+  mln_test_destroy_runtime(runtime);
+}
+
+static void camera_momentum_and_detents_round_trip_atomically(void) {
+  mln_runtime runtime = mln_test_create_runtime();
+  mln_map map = mln_test_create_map(runtime);
+  mln_camera_settings settings = read_camera_settings(runtime, map);
+  TEST_ASSERT_EQUAL_UINT32(
+    MLN_MOMENTUM_MODEL_FRICTION, settings.momentum.pan.model
+  );
+  TEST_ASSERT_EQUAL_DOUBLE(140.0, settings.momentum.pan.data.friction.half_life_ms);
+  TEST_ASSERT_EQUAL_DOUBLE(200.0, settings.momentum.pan.min_speed);
+  TEST_ASSERT_EQUAL_DOUBLE(10000.0, settings.momentum.pan.max_speed);
+
+  // Invalid momentum or detent rejects atomically without mutating either.
+  mln_map_options options = {
+    .size = sizeof(options),
+    .fields = MLN_MAP_OPTION_MOMENTUM | MLN_MAP_OPTION_DETENTS,
+    .momentum.pan = {
+      .model = MLN_MOMENTUM_MODEL_CURVE,
+      .data.curve = {
+        .reference_speed = 1000.0,
+        .duration_ms = -10.0,
+        .duration_exponent = 0.7362676,
+        .easing = {.x1 = 0.175, .y1 = 0.35, .x2 = 0.35, .y2 = 1.0},
+      },
+      .min_speed = 50.0,
+      .max_speed = INFINITY,
+      .max_distance = INFINITY,
+    },
+    .detents.zoom = {
+      .spacing = 1.0, .width = 0.15, .strength = 0.5, .snap_tolerance = 0.5,
+      .snap_duration_ms = 200.0
+    },
+  };
+  MLN_TEST_INVALID(mln_map_set_options(map, &options, NULL, NULL));
+  settings = read_camera_settings(runtime, map);
+  TEST_ASSERT_EQUAL_UINT32(
+    MLN_MOMENTUM_MODEL_FRICTION, settings.momentum.pan.model
+  );
+  TEST_ASSERT_EQUAL_DOUBLE(0.0, settings.detents.zoom.snap_tolerance);
+
+  // Valid curve momentum and detents round-trip through the snapshot.
+  options.momentum.pan.data.curve.duration_ms = 600.0;
+  options.detents.pitch = (mln_axis_detent){
+    .spacing = 15.0, .offset = 2.0, .snap_tolerance = 0.0,
+    .snap_duration_ms = 100.0
+  };
+  MLN_TEST_AWAIT_OK(
+    mln_map_set_options(map, &options, &completion.descriptor, NULL)
+  );
+  settings = read_camera_settings(runtime, map);
+  TEST_ASSERT_EQUAL_UINT32(MLN_MOMENTUM_MODEL_CURVE, settings.momentum.pan.model);
+  TEST_ASSERT_EQUAL_DOUBLE(600.0, settings.momentum.pan.data.curve.duration_ms);
+  TEST_ASSERT_EQUAL_DOUBLE(50.0, settings.momentum.pan.min_speed);
+  TEST_ASSERT_EQUAL_UINT32(MLN_MOMENTUM_MODEL_NONE, settings.momentum.zoom.model);
+  TEST_ASSERT_EQUAL_DOUBLE(1.0, settings.detents.zoom.spacing);
+  TEST_ASSERT_EQUAL_DOUBLE(0.5, settings.detents.zoom.snap_tolerance);
+  TEST_ASSERT_EQUAL_DOUBLE(15.0, settings.detents.pitch.spacing);
+  TEST_ASSERT_EQUAL_DOUBLE(2.0, settings.detents.pitch.offset);
+  TEST_ASSERT_EQUAL_DOUBLE(0.0, settings.detents.pitch.snap_tolerance);
+  TEST_ASSERT_EQUAL_DOUBLE(100.0, settings.detents.pitch.snap_duration_ms);
+
+  // Zeroing disables momentum and detents.
+  options.momentum = (mln_camera_momentum){0};
+  options.detents = (mln_camera_detents){0};
+  MLN_TEST_AWAIT_OK(
+    mln_map_set_options(map, &options, &completion.descriptor, NULL)
+  );
+  settings = read_camera_settings(runtime, map);
+  TEST_ASSERT_EQUAL_UINT32(MLN_MOMENTUM_MODEL_NONE, settings.momentum.pan.model);
+  TEST_ASSERT_EQUAL_DOUBLE(0.0, settings.detents.zoom.spacing);
+  TEST_ASSERT_EQUAL_DOUBLE(0.0, settings.detents.bearing.spacing);
+
+  mln_test_destroy_map(map);
+  mln_test_destroy_runtime(runtime);
+}
+
 MLN_TEST_GROUP {
+  RUN_TEST(camera_detents_and_notches_round_trip_atomically);
+  RUN_TEST(camera_momentum_and_detents_round_trip_atomically);
   RUN_TEST(camera_calls_reject_what_they_cannot_express);
   RUN_TEST(flights_too_long_to_run_jump);
   RUN_TEST(every_camera_field_round_trips_through_the_snapshot);

@@ -219,9 +219,9 @@ fn a_shared_ancestor_doesnt_paint_over_an_exhausted_sparse_region(#[case] raster
     };
     let mut map = StillMap::still();
     map.map
-        .set_bounds(&mln_engine::camera::BoundOptions {
+        .set_camera_settings(&mln_engine::camera::CameraSettingsOptions {
             max_pitch: Some(PitchLimit::Fixed(60.0)),
-            ..mln_engine::camera::BoundOptions::default()
+            ..mln_engine::camera::CameraSettingsOptions::default()
         })
         .unwrap();
     map.map.set_tile_options(&TileOptions { lod_zoom_tolerance: Some(0.0), ..TileOptions::default() });

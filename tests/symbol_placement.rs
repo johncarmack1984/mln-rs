@@ -168,7 +168,10 @@ fn labels_and_vehicles() -> Display {
     map.load_json(&style.to_string());
     map.map.set_style_image(marker()).unwrap();
     map.map
-        .set_bounds(&mln_engine::camera::BoundOptions { bearing: Some(BearingLimit::Free), ..Default::default() })
+        .set_camera_settings(&mln_engine::camera::CameraSettingsOptions {
+            bearing: Some(BearingLimit::Free),
+            ..Default::default()
+        })
         .unwrap();
     map.jump(CameraOptions { center: Some(lat_lng(5.0, 5.0)), zoom: Some(4.0), ..CameraOptions::default() });
     map

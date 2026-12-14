@@ -9,8 +9,8 @@ use std::sync::atomic::Ordering;
 
 use mln_engine::Registry;
 use mln_engine::camera::{
-    BoundOptions, Camera, CameraCommandId, CameraDelta, CameraFitArea, CameraFitOptions, CameraFitUpdate,
-    CameraOptions, CameraUpdate, FreeCameraOptions, LogicalExtent, MapView, TileOptions, TransitionEnd,
+    Camera, CameraCommandId, CameraDelta, CameraFitArea, CameraFitOptions, CameraFitUpdate, CameraOptions,
+    CameraSettingsOptions, CameraUpdate, FreeCameraOptions, LogicalExtent, MapView, TileOptions, TransitionEnd,
     TransitionOutcome, ViewConverter, ViewportOptions,
 };
 use mln_engine::map::{FeatureState, FeatureStateSelector, MapMode, MapSnapshot};
@@ -761,11 +761,7 @@ impl Map {
                         (Err(error), end) => {
                             if let Some(end) = end {
                                 let generation = entry.map.generation();
-                                let cancelled = TransitionEnd {
-                                    outcome: TransitionOutcome::Cancelled,
-                                    generation,
-                                    ..Default::default()
-                                };
+                                let cancelled = TransitionEnd { outcome: TransitionOutcome::Cancelled, generation };
                                 outbox.resolve(end, Ok(cancelled));
                             }
                             Err(error)
@@ -813,18 +809,6 @@ impl Map {
         self.camera_command(reply, Some(Reply::callback(on_end)), move |map| {
             map.apply_camera_delta(&delta).map_err(|error| Error::invalid_argument(error.to_string()))
         })
-    }
-
-    /// Applies a gesture delta after filtering continuous axes through
-    /// `detents` (`[zoom, bearing, pitch]`) against the map's live pose in
-    /// command order.
-    pub(crate) fn apply_gesture_delta(
-        &self,
-        delta: CameraDelta,
-        detents: [Option<mln_engine::gestures::Detent>; 3],
-        reply: Reply<Applied>,
-    ) -> Result<(), Error> {
-        self.camera_command(reply, None, move |map| map.apply_gesture_delta(&delta, detents))
     }
 
     /// The camera that fits `area` in the map's view, after the commands
@@ -895,9 +879,9 @@ impl Map {
     }
 
     /// Sets the limits on the camera.
-    pub fn set_bounds(&self, bounds: &BoundOptions, reply: Reply<Applied>) -> Result<(), Error> {
-        let bounds = *bounds;
-        self.command(reply, move |map| map.set_bounds(&bounds))
+    pub fn set_camera_settings(&self, settings: &CameraSettingsOptions, reply: Reply<Applied>) -> Result<(), Error> {
+        let settings = settings.clone();
+        self.command(reply, move |map| map.set_camera_settings(&settings))
     }
 
     /// Sets the camera's position and orientation in three dimensions.
@@ -926,7 +910,7 @@ impl Map {
 
     /// Changes the settings that `settings` sets, in one command.
     pub fn set_settings(&self, settings: &MapSettings, reply: Reply<Applied>) -> Result<(), Error> {
-        let settings = *settings;
+        let settings = settings.clone();
         self.send(
             reply,
             move |entry, _| {
@@ -947,7 +931,7 @@ impl Map {
 
 /// The settings that [`Map::set_settings`] changes. Each `None`, and each
 /// member of the options that is `None`, keeps the map's current setting.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct MapSettings {
     pub map: mln_engine::map::MapSettings,
     /// The events that the map reports.

@@ -25,10 +25,10 @@ use crate::generated::types::{
     MLN_MAP_CREATE_OPTION_TERRAIN_SKIRT_LENGTH, MLN_MAP_CREATE_OPTION_TILE_CACHE_ENABLED, MLN_MAP_MODE_CONTINUOUS,
     MLN_MAP_MODE_STATIC, MLN_MAP_MODE_TILE, MLN_MAP_OPTION_ENABLE_PLACEMENT_TRANSITIONS, MLN_MAP_OPTION_EVENT_MASK,
     MLN_MAP_OPTION_TRANSITION_EASING, MLN_TERRAIN_SKIRT_LENGTH_AUTO, MLN_TERRAIN_SKIRT_LENGTH_NONE, mln_buffer_view,
-    mln_camera_bounds, mln_completion, mln_diagnostic, mln_feature_state_selector, mln_free_camera, mln_json_document,
-    mln_lat_lng_bounds, mln_logical_extent, mln_map, mln_map_create_options, mln_map_options, mln_map_snapshot,
-    mln_map_tile_settings, mln_map_transition_settings, mln_quaternion, mln_runtime, mln_runtime_event_flags,
-    mln_status, mln_unit_bezier, mln_vec3,
+    mln_camera_settings, mln_completion, mln_diagnostic, mln_feature_state_selector, mln_free_camera,
+    mln_json_document, mln_lat_lng_bounds, mln_logical_extent, mln_map, mln_map_create_options, mln_map_options,
+    mln_map_snapshot, mln_map_tile_settings, mln_map_transition_settings, mln_quaternion, mln_runtime,
+    mln_runtime_event_flags, mln_status, mln_unit_bezier, mln_vec3,
 };
 use crate::handles::{self, HandleKind, HandleTable};
 use crate::runtime::{self, MapHandles};
@@ -352,8 +352,8 @@ pub(crate) fn dispose(map: mln_map, keep_graphics: bool) -> Result<(), Error> {
 
 fn from_snapshot(snapshot: &MapSnapshot, event_mask: mln_runtime_event_flags) -> mln_map_snapshot {
     let tile = &snapshot.tile;
-    let bounds = &snapshot.bounds;
-    let area = bounds.bounds.unwrap_or_else(LatLngBounds::world);
+    let camera_settings = &snapshot.camera_settings;
+    let area = camera_settings.bounds.unwrap_or_else(LatLngBounds::world);
     let [x, y, z] = snapshot.free_camera.position.to_array();
     let [qx, qy, qz, qw] = snapshot.free_camera.orientation.to_array();
     mln_map_snapshot {
@@ -369,20 +369,23 @@ fn from_snapshot(snapshot: &MapSnapshot, event_mask: mln_runtime_event_flags) ->
             lod_zoom_tolerance: tile.lod_zoom_tolerance,
             lod_zoom_shift: tile.lod_zoom_shift,
         },
-        bounds: mln_camera_bounds {
+        camera_settings: mln_camera_settings {
             bounds: mln_lat_lng_bounds {
                 southwest: geo::from_lat_lng(area.southwest()),
                 northeast: geo::from_lat_lng(area.northeast()),
             },
-            unbounded: bounds.bounds.is_none(),
-            constrain_mode: camera::from_constrain_mode(bounds.constrain_mode),
-            min_zoom: bounds.min_zoom,
-            max_zoom: bounds.max_zoom,
-            min_pitch: bounds.min_pitch,
-            max_pitch: camera::from_pitch_limit(bounds.max_pitch),
-            bearing: camera::from_bearing_limit(bounds.bearing),
-            globe_pan_mode: camera::from_globe_pan_mode(bounds.globe_pan_mode),
-            elasticity: camera::from_camera_elasticity(bounds.elasticity),
+            unbounded: camera_settings.bounds.is_none(),
+            constrain_mode: camera::from_constrain_mode(camera_settings.constrain_mode),
+            min_zoom: camera_settings.min_zoom,
+            max_zoom: camera_settings.max_zoom,
+            min_pitch: camera_settings.min_pitch,
+            max_pitch: camera::from_pitch_limit(camera_settings.max_pitch),
+            bearing: camera::from_bearing_limit(camera_settings.bearing),
+            globe_pan_mode: camera::from_globe_pan_mode(camera_settings.globe_pan_mode),
+            elasticity: camera::from_camera_elasticity(camera_settings.elasticity),
+            detents: camera::from_camera_detents(camera_settings.detents),
+            notches: camera::from_camera_notches(&camera_settings.notches),
+            momentum: camera::from_camera_momentum(&camera_settings.momentum),
         },
         free_camera: mln_free_camera {
             position: mln_vec3 { x, y, z },
@@ -524,7 +527,7 @@ unsafe fn map_settings(options: *const mln_map_options) -> Result<MapSettings, E
             map: ::mln_engine::map::MapSettings {
                 viewport: camera::viewport_options(fields, options)?,
                 tiles: camera::tile_options(fields, options)?,
-                bounds: camera::bound_options(fields, options)?,
+                camera: camera::camera_settings_options(fields, options)?,
                 transition_easing,
                 placement_transitions: fields.read(
                     MLN_MAP_OPTION_ENABLE_PLACEMENT_TRANSITIONS,
@@ -873,9 +876,11 @@ pub(crate) unsafe extern "C" fn mln_map_invalidate_expression_functions(
 pub(crate) mod tests {
     use super::*;
     use crate::generated::types::{
-        MLN_CAMERA_PROJECTION_KIND_OBLIQUE, MLN_MAP_OPTION_CAMERA_PROJECTION, MLN_MAP_OPTION_NORTH_ORIENTATION,
-        MLN_MAP_OPTION_PREFETCH_ZOOM_DELTA, MLN_STATUS_INVALID_ARGUMENT, MLN_STATUS_OK, mln_camera_projection,
-        mln_camera_projection_data, mln_json_document_data, mln_oblique_projection, mln_screen_point,
+        MLN_CAMERA_PROJECTION_KIND_OBLIQUE, MLN_MAP_OPTION_CAMERA_PROJECTION, MLN_MAP_OPTION_DETENTS,
+        MLN_MAP_OPTION_MOMENTUM, MLN_MAP_OPTION_NORTH_ORIENTATION, MLN_MAP_OPTION_NOTCHES,
+        MLN_MAP_OPTION_PREFETCH_ZOOM_DELTA, MLN_MOMENTUM_MODEL_FRICTION, MLN_MOMENTUM_MODEL_NONE,
+        MLN_STATUS_INVALID_ARGUMENT, MLN_STATUS_OK, mln_camera_projection, mln_camera_projection_data,
+        mln_json_document_data, mln_momentum_friction, mln_oblique_projection, mln_screen_point,
     };
     use crate::runtime::tests::Waiter;
 
@@ -1001,6 +1006,11 @@ pub(crate) mod tests {
     fn map_options_check_only_the_settings_they_set() {
         let mut unread = settings_options(0);
         unread.event_mask = u64::MAX;
+        unread.notches.zoom.notch_count = usize::MAX;
+        unread.detents.pitch.width = -1.0;
+        unread.detents.pitch.strength = 1.0;
+        unread.detents.bearing.snap_tolerance = -1.0;
+        unread.momentum.pan.model = 99;
         unread.transition_easing.x1 = 2.0;
         unread.camera_projection = mln_camera_projection {
             kind: MLN_CAMERA_PROJECTION_KIND_OBLIQUE,
@@ -1011,7 +1021,37 @@ pub(crate) mod tests {
         // SAFETY: a local struct whose members are all initialized.
         assert_eq!(unsafe { map_settings(&raw const unread) }.unwrap(), MapSettings::default());
 
-        let cases: [(_, fn(&mut mln_map_options), _); 6] = [
+        let cases: [(_, fn(&mut mln_map_options), _); 12] = [
+            (MLN_MAP_OPTION_NOTCHES, |o| o.notches.zoom.notch_count = usize::MAX, "too many notches"),
+            (MLN_MAP_OPTION_NOTCHES, |o| o.notches.bearing.notch_count = 1, "positive spacing"),
+            (
+                MLN_MAP_OPTION_DETENTS,
+                |o| {
+                    o.detents.pitch.spacing = 90.0;
+                    o.detents.pitch.width = 10.0;
+                    o.detents.pitch.strength = 1.1;
+                },
+                "strength",
+            ),
+            (MLN_MAP_OPTION_MOMENTUM, |o| o.momentum.pan.model = 99, "invalid model"),
+            (
+                MLN_MAP_OPTION_MOMENTUM,
+                |o| {
+                    o.momentum.pan.model = MLN_MOMENTUM_MODEL_FRICTION;
+                    o.momentum.pan.data.friction = mln_momentum_friction { half_life_ms: -1.0, stop_speed: 10.0 };
+                    o.momentum.pan.max_speed = 1000.0;
+                    o.momentum.pan.max_distance = f64::INFINITY;
+                },
+                "half_life_ms",
+            ),
+            (
+                MLN_MAP_OPTION_DETENTS,
+                |o| {
+                    o.detents.bearing.spacing = 360.0;
+                    o.detents.bearing.snap_tolerance = -1.0;
+                },
+                "snap tolerance",
+            ),
             (MLN_MAP_OPTION_EVENT_MASK, |o| o.event_mask = 1 << 31, "event mask contains unknown bits"),
             (MLN_MAP_OPTION_TRANSITION_EASING, |o| o.transition_easing.x2 = 1.5, "transition_easing"),
             (
@@ -1045,5 +1085,26 @@ pub(crate) mod tests {
         let settings = unsafe { map_settings(&raw const transitions) }.unwrap();
         assert_eq!(settings.map.transition_easing.map(<[f64; 4]>::from), Some([0.0, 0.0, 0.25, 1.0]));
         assert_eq!(settings.map.placement_transitions, Some(false));
+    }
+
+    /// `MLN_MOMENTUM_MODEL_NONE` ignores `data`, `min_speed`, `max_speed`, and
+    /// `max_distance`, even when the caller leaves them uninitialized.
+    #[test]
+    fn disabled_axis_momentum_does_not_read_inactive_fields() {
+        let mut raw = core::mem::MaybeUninit::<mln_map_options>::uninit();
+        let ptr = raw.as_mut_ptr();
+        // SAFETY: leave `data`, `min_speed`, `max_speed`, and `max_distance`
+        // uninitialized so any whole-struct read is caught under Miri.
+        unsafe {
+            (&raw mut (*ptr).size).write(size_of::<mln_map_options>() as u32);
+            (&raw mut (*ptr).fields).write(MLN_MAP_OPTION_MOMENTUM);
+            (&raw mut (*ptr).momentum.pan.model).write(MLN_MOMENTUM_MODEL_NONE);
+            (&raw mut (*ptr).momentum.zoom.model).write(MLN_MOMENTUM_MODEL_NONE);
+            (&raw mut (*ptr).momentum.bearing.model).write(MLN_MOMENTUM_MODEL_NONE);
+            (&raw mut (*ptr).momentum.pitch.model).write(MLN_MOMENTUM_MODEL_NONE);
+        }
+        // SAFETY: `size`, `fields`, and the active momentum tags are initialized.
+        let settings = unsafe { map_settings(ptr.cast_const()) }.unwrap();
+        assert_eq!(settings.map.camera.momentum, Some(::mln_engine::camera::CameraMomentum::NONE));
     }
 }

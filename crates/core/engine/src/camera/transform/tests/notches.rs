@@ -1,74 +1,30 @@
 use super::*;
 
-/// A watch over the options' notches, fed camera values one axis at a time.
 struct Probe {
-    options: GestureOptions,
     axis: Axis,
-    watch: NotchWatch,
+    notches: Vec<Notch>,
+    last: f64,
+    start: Instant,
+    tracker: AxisTracker,
 }
 
 impl Probe {
-    /// A watch whose gesture drives `axis`.
-    fn new(axis: Axis, notches: &[Notch], start: f64) -> Probe {
-        let mut probe = Probe::undriven(axis, notches, start);
-        probe.drive();
-        probe
+    fn new(axis: Axis, notches: &[Notch], last: f64) -> Self {
+        Self { axis, notches: notches.to_vec(), last, start: Instant::now(), tracker: AxisTracker::default() }
     }
 
-    /// A watch whose gesture hasn't moved `axis` yet.
-    fn undriven(axis: Axis, notches: &[Notch], start: f64) -> Probe {
-        let mut options = GestureOptions::default();
-        for axis in Axis::ALL {
-            options.axis_mut(axis).notches.clear();
-        }
-        options.axis_mut(axis).notches = notches.to_vec();
-        let watch = NotchWatch::new(&camera(axis, start), &options);
-        Probe { options, axis, watch }
-    }
-
-    fn drive(&mut self) {
-        self.watch.drive([self.axis == Axis::Zoom, self.axis == Axis::Bearing, self.axis == Axis::Pitch]);
-    }
-
-    /// The notch, and its kind, that moving to `to` at `now` reports.
-    fn to(&mut self, to: f64, now: f64) -> Option<(f64, u32)> {
-        let mut events = Vec::new();
-        self.watch.sample(&camera(self.axis, to), &self.options, now, NotchSource::Active, &mut events);
-        assert!(events.len() <= 1, "{events:?}");
-        events.first().map(|event| match *event {
-            GestureEvent::Notch { axis, value, kind, .. } => {
-                assert_eq!(axis, self.axis);
-                (value, kind)
-            }
-            _ => panic!("{event:?}"),
-        })
+    fn to(&mut self, to: f64, ms: f64) -> Option<(f64, u32)> {
+        let from = std::mem::replace(&mut self.last, to);
+        self.tracker.sample(self.axis, &self.notches, from, to, self.start + Duration::from_secs_f64(ms / 1000.0))
     }
 }
 
-impl GestureOptions {
-    fn axis_mut(&mut self, axis: Axis) -> &mut crate::gestures::AxisOptions {
-        match axis {
-            Axis::Zoom => &mut self.axes.zoom,
-            Axis::Bearing => &mut self.axes.bearing,
-            Axis::Pitch => &mut self.axes.pitch,
-        }
-    }
-}
-
-fn camera(axis: Axis, value: f64) -> CameraOptions {
-    let mut camera = CameraOptions { zoom: Some(10.0), bearing: Some(90.0), pitch: Some(30.0), ..Default::default() };
-    match axis {
-        Axis::Zoom => camera.zoom = Some(value),
-        Axis::Bearing => camera.bearing = Some(value),
-        Axis::Pitch => camera.pitch = Some(value),
-    }
-    camera
-}
-
-const ZERO: [Notch; 1] = [Notch::BEARING];
+const ZERO: [Notch; 1] = [Notch::NORTH];
 
 #[test]
 fn starting_at_a_notch_is_silent_and_jitter_requires_leaving_before_reentry() {
+    let mut edge = Probe::new(Axis::Bearing, &ZERO, 1.0);
+    assert_eq!(edge.to(-5.0, 0.0), None);
     let mut probe = Probe::new(Axis::Bearing, &ZERO, 0.0);
     assert_eq!(probe.to(0.5, 0.0), None);
     assert_eq!(probe.to(-0.5, 100.0), None);
@@ -116,7 +72,7 @@ fn fast_moves_coalesce_crossings_without_replaying_suppressed_ones() {
 fn bearings_and_turns_stay_in_their_ranges() {
     for (bearing, normalized) in [(0.0, 0.0), (370.0, 10.0), (-10.0, 350.0), (-1e-16, 0.0), (360.0, 0.0)] {
         let grid = PeriodicGrid::new(360.0, bearing, true).unwrap();
-        assert_eq!(grid.value_at(0), normalized, "{bearing}");
+        assert_eq!(grid.first_after(normalized - 1.0, normalized + 1.0), Some(normalized), "{bearing}");
     }
     for (from, to, turn) in [
         (10.0, 20.0, 10.0),
@@ -163,6 +119,51 @@ fn zoom_and_pitch_report_their_notches_without_wrapping() {
 }
 
 #[test]
+fn dense_pitch_grids_report_the_first_notch_beyond_the_starting_band() {
+    let grid = [Notch { spacing: 0.02, offset: 0.0, kind: 6 }];
+    let mut up = Probe::new(Axis::Pitch, &grid, 10.0);
+    assert_eq!(up.to(12.0, 0.0), Some((11.02, 6)));
+    let mut down = Probe::new(Axis::Pitch, &grid, 12.0);
+    assert_eq!(down.to(10.0, 0.0), Some((10.98, 6)));
+
+    // Sub-ULP spacing finds the next representable notch in both directions,
+    // even when `offset` is far from the silent edge.
+    for offset in [11.0, 90.0] {
+        let sub_ulp = [Notch { spacing: 1e-16, offset, kind: 7 }];
+        let mut dense_up = Probe::new(Axis::Pitch, &sub_ulp, 10.0);
+        let (value, kind) = dense_up.to(12.0, 0.0).expect("forward sub-ULP notch");
+        assert_eq!(kind, 7);
+        assert!(value > 11.0 && value <= 13.0, "offset {offset}: {value}");
+
+        let mut dense_down = Probe::new(Axis::Pitch, &sub_ulp, 12.0);
+        let (value, kind) = dense_down.to(10.0, 0.0).expect("reverse sub-ULP notch");
+        assert_eq!(kind, 7);
+        assert!((9.0..11.0).contains(&value), "offset {offset}: {value}");
+    }
+
+    // Reverse moves starting 1 ULP past a decimal-offset notch still hit it.
+    let fractional = [Notch { spacing: 1.0, offset: 0.1, kind: 9 }];
+    let mut rev = Probe::new(Axis::Pitch, &fractional, 5.100_000_000_000_000_5);
+    assert_eq!(rev.to(5.05, 0.0), Some((4.1, 9)));
+}
+
+#[test]
+fn an_unsampled_jump_rebases_the_silent_band_without_clearing_cooldown() {
+    let grid = [Notch { spacing: 90.0, offset: 0.0, kind: 8 }];
+    let mut probe = Probe::new(Axis::Bearing, &grid, 10.0);
+    assert_eq!(probe.to(15.0, 0.0), None);
+    // An unsampled camera command jumps to 91.5°; turning back into 90°'s
+    // capture range must not be suppressed by the earlier band from 10°..15°.
+    probe.last = 91.5;
+    assert_eq!(probe.to(90.5, 10.0), Some((90.0, 8)));
+    // Cooldown still holds after another unsampled jump within 50 ms.
+    probe.last = 181.5;
+    assert_eq!(probe.to(180.5, 30.0), None);
+    probe.last = 271.5;
+    assert_eq!(probe.to(270.5, 65.0), Some((270.0, 8)));
+}
+
+#[test]
 fn tiny_spacings_stay_bounded() {
     // A tiny spacing checks a bounded number of notches per sample, so a
     // long move returns promptly.
@@ -173,24 +174,18 @@ fn tiny_spacings_stay_bounded() {
 }
 
 #[test]
-fn a_disabled_axis_or_one_without_notches_reports_nothing() {
-    let mut probe = Probe::new(Axis::Bearing, &ZERO, 355.0);
-    probe.options.axes.bearing.enabled = false;
-    assert_eq!(probe.to(5.0, 0.0), None);
+fn an_axis_without_notches_reports_nothing() {
     let mut probe = Probe::new(Axis::Zoom, &[], 10.5);
     assert_eq!(probe.to(11.5, 0.0), None);
 }
 
 #[test]
-fn an_axis_is_silent_until_the_gesture_drives_it() {
-    // The camera carries the bearing across north and leaves it there.
-    let mut probe = Probe::undriven(Axis::Bearing, &ZERO, 355.0);
-    assert_eq!(probe.to(5.0, 0.0), None);
-    assert_eq!(probe.to(0.5, 100.0), None);
-    // Driven from there, it starts at the notch: silent until it leaves and
-    // comes back.
-    probe.drive();
-    assert_eq!(probe.to(-0.5, 200.0), None);
-    assert_eq!(probe.to(-5.0, 300.0), None);
-    assert_eq!(probe.to(0.5, 400.0), Some((0.0, 0)));
+fn set_notches_rejects_invalid_grid_and_preserves_existing() {
+    use crate::camera::transform::Transform;
+    use crate::camera::{CameraNotches, ConstrainMode};
+
+    let mut transform = Transform::new(ConstrainMode::HeightOnly);
+    let invalid = CameraNotches { bearing: vec![Notch { spacing: 0.0, ..Notch::NORTH }], ..CameraNotches::NONE };
+    assert!(transform.set_notches(invalid).is_err());
+    assert_eq!(**transform.notches(), CameraNotches::default());
 }

@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 
 pub(crate) use mln_bench_workload::paths::{tile_at, tile_center};
 use mln_engine::RenderMode;
-use mln_engine::camera::{BearingLimit, BoundOptions, CameraOptions, CameraUpdate, CameraUpdateMode, PitchLimit};
+use mln_engine::camera::{
+    BearingLimit, CameraOptions, CameraSettingsOptions, CameraUpdate, CameraUpdateMode, PitchLimit,
+};
 use mln_engine::exec::pool::Pool;
 use mln_engine::map::{MapEvent, MapMode};
 use mln_engine::storage::FileSource;
@@ -195,11 +197,11 @@ impl HeadlessMap {
             ..MapOptions::default()
         };
         let mut map = context.create_map(options).expect("a map");
-        map.set_bounds(&BoundOptions {
+        map.set_camera_settings(&CameraSettingsOptions {
             max_pitch: Some(PitchLimit::Fixed(60.0)),
             bearing: Some(BearingLimit::Free),
             elasticity: Some(mln_rs::CameraElasticity::NONE),
-            ..BoundOptions::default()
+            ..CameraSettingsOptions::default()
         })
         .expect("fixed bench bounds");
         let target = MapTarget::Offscreen { size, device: Some(frontend.device()) };
@@ -258,7 +260,10 @@ impl HeadlessMap {
     /// Lets the camera tilt up to `degrees`.
     pub(crate) fn set_max_pitch(&mut self, degrees: f64) {
         self.map
-            .set_bounds(&BoundOptions { max_pitch: Some(PitchLimit::Fixed(degrees)), ..BoundOptions::default() })
+            .set_camera_settings(&CameraSettingsOptions {
+                max_pitch: Some(PitchLimit::Fixed(degrees)),
+                ..CameraSettingsOptions::default()
+            })
             .expect("a pitch limit");
     }
 

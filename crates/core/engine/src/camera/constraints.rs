@@ -1051,51 +1051,162 @@ impl PeriodicGrid {
     }
 
     #[must_use]
-    pub(crate) fn value_at(&self, step: i64) -> f64 {
-        let value = self.offset + step as f64 * self.spacing;
-        self.period.map_or(value, |period| mln_style::math::wrap(value, 0.0, period))
-    }
-
-    #[must_use]
     pub(crate) fn signed_delta(circular: bool, from: f64, to: f64) -> f64 {
         if circular { mln_style::math::wrap(to - from, -180.0, 180.0) } else { to - from }
     }
 
+    /// First grid value strictly past `begin` in the direction of `end`, up to
+    /// and including `end`.
     #[must_use]
-    pub(crate) fn distance(circular: bool, a: f64, b: f64) -> f64 {
-        Self::signed_delta(circular, a, b).abs()
-    }
-
-    pub(crate) fn for_each_step_in_range(&self, low: f64, high: f64, max_steps: usize, mut visit: impl FnMut(i64)) {
-        let mut emitted = 0usize;
-        let mut emit = |lo: f64, hi: f64, min: f64, max: f64, spacing: f64| -> bool {
-            if emitted >= max_steps {
-                return true;
-            }
-            let remaining = (max_steps - emitted) as i64;
-            let first = ((lo - self.offset) / spacing).ceil().max(min) as i64;
-            let end = ((hi - self.offset) / spacing).floor().min(max) as i64;
-            for step in first..=end.min(first.saturating_add(remaining - 1)) {
-                visit(step);
-                emitted += 1;
-            }
-            emitted >= max_steps
-        };
+    pub(crate) fn first_after(&self, begin: f64, end: f64) -> Option<f64> {
+        if !begin.is_finite() || !end.is_finite() || begin == end {
+            return None;
+        }
+        let forward = end > begin;
         let Some(period) = self.period else {
-            emit(low, high, f64::MIN, f64::MAX, self.spacing);
-            return;
+            // Reducing the offset by IEEE remainder keeps the grid phase exact
+            // even when `offset` is far from `begin` (e.g., `2^60` or `2^1023`).
+            let span = GridSpan {
+                origin: self.offset % self.spacing,
+                spacing: self.spacing,
+                min_k: f64::NEG_INFINITY,
+                max_k: f64::INFINITY,
+                max_value: f64::INFINITY,
+            };
+            let overflow_v = if forward { begin.next_up() } else { begin.next_down() };
+            return span.first_after(begin, end, overflow_v, |value, _| Some(value));
         };
         let (spacing, n, _) = self.circular_layout();
-        let last = (n - 1.0).max(0.0);
-        let first_turn = ((low - self.offset) / period).floor() as i64;
-        let last_turn = ((high - self.offset) / period).floor() as i64;
-        for turn in first_turn..=last_turn {
-            let shift = period * turn as f64;
-            if emit(low - shift, high - shift, 0.0, last, spacing) {
-                break;
+        let last = if n.is_finite() { (n - 1.0).max(0.0) } else { f64::INFINITY };
+        let base_offset = mln_style::math::wrap(self.offset, 0.0, period);
+        let wrapped_begin = mln_style::math::wrap(begin, 0.0, period);
+        let accept = |value: f64, step: Option<f64>| {
+            let wrapped = if step == Some(0.0) { base_offset } else { mln_style::math::wrap(value, 0.0, period) };
+            if (value - begin).abs() >= 0.5 * period {
+                return Some(wrapped);
+            }
+            let directed = if forward {
+                mln_style::math::wrap(wrapped - wrapped_begin, 0.0, period)
+            } else {
+                mln_style::math::wrap(wrapped_begin - wrapped, 0.0, period)
+            };
+            (directed > 0.0 && directed <= 0.5 * period).then_some(wrapped)
+        };
+        let overflow_v = if forward {
+            let target = if wrapped_begin == period.next_down() { 0.0 } else { wrapped_begin.next_up() };
+            let min_step = mln_style::math::wrap(target - wrapped_begin, 0.0, period);
+            begin.next_up().max(begin + min_step)
+        } else {
+            let target = if wrapped_begin == 0.0 { period.next_down() } else { wrapped_begin.next_down() };
+            let min_step = mln_style::math::wrap(wrapped_begin - target, 0.0, period);
+            begin.next_down().min(begin - min_step)
+        };
+        let t0 = ((begin - base_offset) / period).floor();
+        if !t0.is_finite() {
+            return None;
+        }
+        let turns = if forward { [t0 - 1.0, t0, t0 + 1.0, t0 + 2.0] } else { [t0 + 1.0, t0, t0 - 1.0, t0 - 2.0] };
+        for turn in turns {
+            let origin = base_offset + period * turn;
+            let span = GridSpan { origin, spacing, min_k: 0.0, max_k: last, max_value: (origin + period).next_down() };
+            if let Some(hit) = span.first_after(begin, end, overflow_v, accept) {
+                return Some(hit);
             }
         }
+        None
     }
+}
+
+struct GridSpan {
+    origin: f64,
+    spacing: f64,
+    min_k: f64,
+    max_k: f64,
+    max_value: f64,
+}
+
+impl GridSpan {
+    fn first_after(
+        &self,
+        begin: f64,
+        end: f64,
+        overflow_v: f64,
+        accept: impl Fn(f64, Option<f64>) -> Option<f64>,
+    ) -> Option<f64> {
+        let forward = end > begin;
+        let in_bounds = |k: f64| k >= self.min_k && k <= self.max_k;
+        let past_begin = |v: f64| if forward { v > begin } else { v < begin };
+        let within_end = |v: f64| if forward { v <= end } else { v >= end };
+        let overflow_candidate = |delta_finite: bool| {
+            let min_step = if forward { overflow_v - begin } else { begin - overflow_v };
+            if !delta_finite && self.spacing > min_step {
+                return None;
+            }
+            let v = if forward { overflow_v.max(begin + self.spacing) } else { overflow_v.min(begin - self.spacing) };
+            let span_lo =
+                if self.min_k.is_finite() { self.origin + self.min_k * self.spacing } else { f64::NEG_INFINITY };
+            let span_hi = if self.max_k.is_finite() {
+                (self.origin + self.max_k * self.spacing).min(self.max_value)
+            } else {
+                self.max_value
+            };
+            if !within_end(v) || v < span_lo || v > span_hi {
+                return None;
+            }
+            accept(v, None)
+        };
+        let scan = |mut k: f64| {
+            for _ in 0..5 {
+                if !in_bounds(k) {
+                    return Some(None);
+                }
+                let v = k.mul_add(self.spacing, self.origin);
+                if v > self.max_value && forward {
+                    return Some(None);
+                }
+                if past_begin(v) && v <= self.max_value {
+                    if !within_end(v) {
+                        return Some(None);
+                    }
+                    if let Some(hit) = accept(v, Some(k)) {
+                        return Some(Some(hit));
+                    }
+                }
+                k = step_index(k, forward);
+            }
+            None
+        };
+
+        let delta = begin - self.origin;
+        let raw = delta / self.spacing;
+        if !raw.is_finite() {
+            return overflow_candidate(delta.is_finite());
+        }
+        let initial = if forward { (raw.floor() - 1.0).max(self.min_k) } else { (raw.ceil() + 1.0).min(self.max_k) };
+        if let Some(result) = scan(initial) {
+            return result;
+        }
+
+        // `spacing` is finer than the floating-point resolution of `origin + x`
+        // around `begin`; jump directly to the nearest representable value past `begin`.
+        let mut x = overflow_v - self.origin;
+        for _ in 0..4 {
+            if past_begin(self.origin + x) && accept(self.origin + x, None).is_some() {
+                break;
+            }
+            x = if forward { x.next_up() } else { x.next_down() };
+        }
+        let raw_k = x / self.spacing;
+        if !raw_k.is_finite() {
+            return overflow_candidate(x.is_finite());
+        }
+        let jumped = if forward { raw_k.ceil().max(self.min_k) } else { raw_k.floor().min(self.max_k) };
+        scan(jumped).flatten()
+    }
+}
+
+fn step_index(k: f64, forward: bool) -> f64 {
+    if forward { (k + 1.0).max(k.next_up()) } else { (k - 1.0).min(k.next_down()) }
 }
 
 #[cfg(test)]
@@ -1131,22 +1242,44 @@ mod tests {
 
     #[test]
     fn periodic_grid_agrees_across_linear_and_circular_seams() {
-        let collect = |grid: PeriodicGrid, lo: f64, hi: f64, cap: usize| {
-            let mut out = Vec::new();
-            grid.for_each_step_in_range(lo, hi, cap, |s| out.push(s));
-            out
-        };
         let linear = PeriodicGrid::new(1.0, 0.0, false).unwrap();
         assert_abs_diff_eq!(linear.nearest_delta(2.3), -0.3, epsilon = 1e-12);
-        assert_eq!(collect(linear, -0.2, 2.1, 16), vec![0, 1, 2]);
+        assert_eq!(linear.first_after(-0.2, 2.1), Some(0.0));
+        assert_eq!(linear.first_after(0.0, 2.1), Some(1.0));
+        assert_eq!(linear.first_after(2.1, -0.2), Some(2.0));
+
         let circular = PeriodicGrid::new(200.0, 0.0, true).unwrap();
         assert_abs_diff_eq!(circular.nearest_delta(350.0), 10.0, epsilon = 1e-12);
         assert_abs_diff_eq!(circular.nearest_delta(195.0), 5.0, epsilon = 1e-12);
-        assert_abs_diff_eq!(circular.value_at(1), 200.0, epsilon = 1e-12);
-        assert_eq!(collect(circular, -10.0, 210.0, 16), vec![0, 1]);
+        assert_eq!(circular.first_after(-10.0, 210.0), Some(0.0));
+        assert_eq!(circular.first_after(0.0, 210.0), Some(200.0));
+        assert_eq!(circular.first_after(200.0, 370.0), Some(0.0));
+        assert_eq!(circular.first_after(360.0, 190.0), Some(200.0));
+
         let near = PeriodicGrid::new(119.999_999_99, 0.0, true).unwrap();
         assert_eq!(near.circular_layout().1, 3.0);
-        assert_eq!(collect(near, -1.0, 361.0, 16), vec![0, 1, 2, 0]);
-        assert_eq!(collect(near, -1.0, 361.0, 2), vec![0, 1]);
+        assert_eq!(near.first_after(-1.0, 361.0), Some(0.0));
+        assert_abs_diff_eq!(near.first_after(360.0, 230.0).unwrap(), 239.999_999_98, epsilon = 1e-9);
+
+        // Large linear offsets reduce to grid phase without skipping steps or overflowing,
+        // and FMA preserves exact inclusive endpoints after phase reduction.
+        let huge_int = PeriodicGrid::new(1.0, 2.0_f64.powi(60), false).unwrap();
+        assert_eq!(huge_int.first_after(11.0, 13.0), Some(12.0));
+        let huge_exp = PeriodicGrid::new(0.25, 2.0_f64.powi(1023), false).unwrap();
+        assert_eq!(huge_exp.first_after(11.0, 13.0), Some(11.25));
+        let inclusive = PeriodicGrid::new(0.1, 1.22, false).unwrap();
+        assert_eq!(inclusive.first_after(1.2, 1.22), Some(1.22));
+
+        // Circular wrapping never reports the silent starting edge, continues past it,
+        // and preserves inclusive endpoint hits across 0°/360°.
+        let north = PeriodicGrid::new(360.0, 0.0, true).unwrap();
+        assert_eq!(north.first_after(-0.1, 0.0), Some(0.0));
+        let tiny_circ = PeriodicGrid::new(f64::from_bits(1), 0.0, true).unwrap();
+        let hit = tiny_circ.first_after(0.0, -2.0).expect("subnormal circular notch");
+        assert!((358.0..360.0).contains(&hit), "{hit}");
+        assert_eq!(tiny_circ.first_after(0.0, -1e-20), None);
+        let seam = PeriodicGrid::new(59.9, 300.0, true).unwrap();
+        assert_eq!(seam.first_after(359.9 - 360.0, 1.0), None);
+        assert_abs_diff_eq!(seam.first_after(359.9 - 360.0, 60.0).unwrap(), 59.8, epsilon = 1e-12);
     }
 }

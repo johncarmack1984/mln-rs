@@ -20,8 +20,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mln_engine::camera::{
-    AnimationOptions, BearingLimit, BoundOptions, CameraFitArea, CameraOptions, CameraUpdate, CameraUpdateMode,
-    GesturePhase, GlobePanMode, LogicalExtent, PitchLimit,
+    AnimationOptions, BearingLimit, CameraFitArea, CameraOptions, CameraSettingsOptions, CameraUpdate,
+    CameraUpdateMode, GesturePhase, GlobePanMode, LogicalExtent, PitchLimit,
 };
 use mln_engine::geo::ScreenCoordinate;
 use mln_engine::gestures::{
@@ -225,7 +225,7 @@ impl WebMap {
         let mut map = context.create_map(options).map_err(js_error)?;
         // Past the map's default of 60°, to look across terrain: 0° at orbital
         // zoom rising smoothly to 85° by street zoom.
-        sent(map.set_bounds(&BoundOptions {
+        sent(map.set_camera_settings(&CameraSettingsOptions {
             max_pitch: Some(PitchLimit::default_with_max(MAX_PITCH)),
             ..Default::default()
         }));
@@ -237,7 +237,7 @@ impl WebMap {
             .map_err(|error| not_supported(&error))?;
 
         let mut lab = Lab::new();
-        lab.sync_camera_bounds(&map.snapshot().bounds);
+        lab.sync_camera_settings(&map.snapshot().camera_settings);
 
         Ok(WebMap {
             gestures: GestureRecognizer::new(map),
@@ -385,12 +385,12 @@ impl WebMap {
             PitchLimitPreset::Fixed => PitchLimit::Fixed(MAX_PITCH),
             PitchLimitPreset::Flat => PitchLimit::Fixed(0.0),
         };
-        sent(self.gestures.camera_mut().set_bounds(&BoundOptions {
+        sent(self.gestures.camera_mut().set_camera_settings(&CameraSettingsOptions {
             max_pitch: Some(max_pitch),
             animation: animated.then(|| AnimationOptions::new(Duration::from_millis(400))),
             ..Default::default()
         }));
-        self.lab.sync_camera_bounds(&self.gestures.camera().snapshot().bounds);
+        self.lab.sync_camera_settings(&self.gestures.camera().snapshot().camera_settings);
     }
 
     /// Sets the bearing limit preset (`"auto"`, `"free"`, or `"locked"`).
@@ -403,12 +403,12 @@ impl WebMap {
             BearingLimitPreset::Free => BearingLimit::Free,
             BearingLimitPreset::Locked => BearingLimit::Locked { bearing: 0.0 },
         };
-        sent(self.gestures.camera_mut().set_bounds(&BoundOptions {
+        sent(self.gestures.camera_mut().set_camera_settings(&CameraSettingsOptions {
             bearing: Some(bearing),
             animation: animated.then(|| AnimationOptions::new(Duration::from_millis(400))),
             ..Default::default()
         }));
-        self.lab.sync_camera_bounds(&self.gestures.camera().snapshot().bounds);
+        self.lab.sync_camera_settings(&self.gestures.camera().snapshot().camera_settings);
     }
 
     /// Enables or disables interactive elastic rubber-band camera limits.
@@ -419,9 +419,11 @@ impl WebMap {
             mln_engine::camera::CameraElasticity::NONE
         };
         sent(
-            self.gestures.camera_mut().set_bounds(&BoundOptions { elasticity: Some(elasticity), ..Default::default() }),
+            self.gestures
+                .camera_mut()
+                .set_camera_settings(&CameraSettingsOptions { elasticity: Some(elasticity), ..Default::default() }),
         );
-        self.lab.sync_camera_bounds(&self.gestures.camera().snapshot().bounds);
+        self.lab.sync_camera_settings(&self.gestures.camera().snapshot().camera_settings);
     }
 
     /// Lets drags and zooms on the globe turn the bearing with the planet,
@@ -429,13 +431,13 @@ impl WebMap {
     /// unconstrained bearing). Off, as the map starts, they use turntable mode
     /// with the default north-up-at-low-zoom bearing limit.
     pub fn set_globe_free_bearing(&mut self, free_bearing: bool) {
-        let options = BoundOptions {
+        let options = CameraSettingsOptions {
             globe_pan_mode: Some(if free_bearing { GlobePanMode::Trackball } else { GlobePanMode::Turntable }),
             bearing: Some(if free_bearing { BearingLimit::Free } else { BearingLimit::DEFAULT }),
             ..Default::default()
         };
-        sent(self.gestures.camera_mut().set_bounds(&options));
-        self.lab.sync_camera_bounds(&self.gestures.camera().snapshot().bounds);
+        sent(self.gestures.camera_mut().set_camera_settings(&options));
+        self.lab.sync_camera_settings(&self.gestures.camera().snapshot().camera_settings);
     }
 
     /// Jumps to another map's camera, for a comparison that this map
@@ -716,9 +718,8 @@ impl WebMap {
         // does not stick in elastic overscroll. Trackpad pinch (`CTRL`) and
         // touch pinch stay elastic.
         if kind == WHEEL_PIXELS && modifiers & CTRL == 0 {
-            let range = GestureCamera::zoom_range(self.gestures.camera());
-            let current = self.gestures.camera().camera().zoom;
-            zoom = zoom.clamp((range.min - current).min(0.0), (range.max - current).max(0.0));
+            let (min, max) = self.gestures.camera().zoom_headroom();
+            zoom = zoom.clamp(min.min(0.0), max.max(0.0));
             if zoom == 0.0 {
                 return true;
             }
@@ -1019,6 +1020,7 @@ impl WebMap {
         for event in events {
             match event {
                 MapEvent::LoadingFinished => self.loaded = true,
+                MapEvent::CameraNotch(_) => self.notched = true,
                 MapEvent::StyleLoaded => self.style_loaded = true,
                 MapEvent::CameraWillChange(change) if change.source == CameraChangeSource::Gesture => {
                     self.gesture_changes.push(change);
@@ -1099,13 +1101,6 @@ impl WebMap {
                     apply_follow_anchors(&mut options, on);
                     let _ = self.gestures.set_options(options);
                 }
-                LabEffect::SetDetents { zoom, bearing, pitch } => {
-                    let mut options = self.gestures.options().clone();
-                    options.axes.zoom.detent = zoom;
-                    options.axes.bearing.detent = bearing;
-                    options.axes.pitch.detent = pitch;
-                    let _ = self.gestures.set_options(options);
-                }
                 LabEffect::SyncOpeningHoursClock(unix_seconds) => {
                     self.handles.set_opening_hours_unix_seconds(unix_seconds);
                     self.lab_effects.push(WebLabHostEffect::SyncClock { unix_seconds: unix_seconds as f64 });
@@ -1141,13 +1136,11 @@ impl WebMap {
         used
     }
 
-    /// Answers the recognizer's events: notches reach the page, and primary
-    /// single taps notify the UI (to dismiss popovers) and forward to the Lab.
+    /// Primary single taps dismiss transient popovers and go to the Lab.
     fn answer_events(&mut self) {
         let mut taps = Vec::new();
         for event in self.gestures.take_events() {
             match event {
-                GestureEvent::Notch { .. } => self.notched = true,
                 GestureEvent::SingleTap { position, .. } if self.last_pointer_primary => {
                     self.map_tapped = true;
                     taps.push(position);

@@ -7,7 +7,9 @@ use mln_style::error::ErrorKind;
 use mln_style::geo::{LatLng, LatLngBounds, WrapMode};
 use mln_style::size::Size;
 
-use crate::camera::{BoundOptions, CameraFitOptions, CameraOptions, ConstrainMode, ViewConverter, ViewProjection};
+use crate::camera::{
+    CameraFitOptions, CameraOptions, CameraSettingsOptions, ConstrainMode, ViewConverter, ViewProjection,
+};
 use crate::exec::queue::Queue;
 use crate::geo::{ScreenCoordinate, world_size};
 use crate::map::{Map, MapOptions};
@@ -294,7 +296,11 @@ fn the_camera_for_a_polar_cap_centers_on_the_pole() {
 fn the_camera_for_a_polar_cap_fits_it_at_any_bearing() {
     let run_loop = Queue::<()>::new();
     let mut map = map(512, vec![crs::polar_stereographic("test:polar")], &run_loop);
-    map.set_bounds(&BoundOptions { bearing: Some(crate::camera::BearingLimit::Free), ..Default::default() }).unwrap();
+    map.set_camera_settings(&CameraSettingsOptions {
+        bearing: Some(crate::camera::BearingLimit::Free),
+        ..Default::default()
+    })
+    .unwrap();
     map.load_style_json(&style("test:polar", [0.0, 70.0], 2.0));
 
     let cap = LatLngBounds::hull(ll(60.0, -180.0), ll(90.0, 180.0));
@@ -381,7 +387,8 @@ fn max_bounds_inside_the_identity_keep_the_center_or_with_screen_the_view() {
         let mut map = super::test_map(StubFileSource::on_queue(&run_loop, ResponseType::Asynchronous), options);
         map.load_style_json(&style("identity", [0.0, 0.0], 4.0));
         let bounds = LatLngBounds::hull(ll(-10.0, -10.0), ll(10.0, 10.0));
-        map.set_bounds(&BoundOptions { bounds: Some(bounds), ..BoundOptions::default() }).unwrap();
+        map.set_camera_settings(&CameraSettingsOptions { bounds: Some(bounds), ..CameraSettingsOptions::default() })
+            .unwrap();
 
         map.jump_to(&CameraOptions { center: Some(ll(80.0, 80.0)), ..CameraOptions::default() });
         let center = map.transform_state().view().center(WrapMode::Unwrapped);
@@ -399,7 +406,7 @@ fn a_center_beyond_the_pole_stays_inside_the_max_bounds_of_a_polar_cap() {
     let mut map = map(512, vec![crs::polar_stereographic("test:polar")], &run_loop);
     map.load_style_json(&style("test:polar", [0.0, 70.0], 3.0));
     let cap = LatLngBounds::hull(ll(60.0, -180.0), ll(90.0, 180.0));
-    map.set_bounds(&BoundOptions { bounds: Some(cap), ..BoundOptions::default() }).unwrap();
+    map.set_camera_settings(&CameraSettingsOptions { bounds: Some(cap), ..CameraSettingsOptions::default() }).unwrap();
 
     map.jump_to(&CameraOptions { center: Some(ll(70.0, 45.0)), ..CameraOptions::default() });
     let center = map.transform_state().view().center(WrapMode::Unwrapped);
@@ -458,7 +465,11 @@ fn meters_per_pixel_are_the_projections() {
 fn meters_per_pixel_follow_the_screens_x_axis() {
     let run_loop = Queue::<()>::new();
     let mut map = map(512, vec![crs::equirectangular("test:equirectangular")], &run_loop);
-    map.set_bounds(&BoundOptions { bearing: Some(crate::camera::BearingLimit::Free), ..Default::default() }).unwrap();
+    map.set_camera_settings(&CameraSettingsOptions {
+        bearing: Some(crate::camera::BearingLimit::Free),
+        ..Default::default()
+    })
+    .unwrap();
     map.load_style_json(&style("test:equirectangular", [10.0, 20.0], 2.0));
     let location = ll(20.0, 10.0);
     assert_abs_diff_eq!(9_182.565_332_549_524, ViewConverter::new(&map).meters_per_pixel_at(&location), epsilon = 1e-6);
@@ -635,7 +646,11 @@ fn north_direction_and_bearing_for_heading_follow_projection_and_camera() {
         vec![crs::north_polar_stereographic("test:polar"), crs::equirectangular("test:eq4326"), crs::disc("test:disc")],
         &run_loop,
     );
-    map.set_bounds(&BoundOptions { bearing: Some(crate::camera::BearingLimit::Free), ..Default::default() }).unwrap();
+    map.set_camera_settings(&CameraSettingsOptions {
+        bearing: Some(crate::camera::BearingLimit::Free),
+        ..Default::default()
+    })
+    .unwrap();
 
     // 1. Mercator: bearing, roll, north_orientation, and pole handling.
     map.load_style_json(&style("mercator", [0.0, 20.0], 3.0));

@@ -8,38 +8,41 @@ use std::time::Duration;
 
 use approx::assert_abs_diff_eq;
 use mln_style::geo::{LatLng, LatLngBounds, WrapMode};
-use mln_style::hash::HashMap;
-use mln_style::range::Range;
 use mln_style::size::Size;
 use mln_style::time::Instant;
 
 use super::*;
-use crate::camera::transform::{CameraCommandId, Transform, TransformEvent};
-use crate::camera::{CameraLimits, ConstrainMode, MomentumDecay, MomentumSnap, ViewProjection};
-use crate::gestures::{Axis, Detent, Notch};
+use crate::camera::transform::{Transform, TransformEvent};
+use crate::camera::{
+    CameraDetents, CameraLimits, CameraMomentum, CameraNotch, CameraNotches, ConstrainMode, Detent, MomentumDecay,
+    Notch, NotchSource, ViewProjection,
+};
 use crate::map::{CameraChange, CameraParts};
 
-/// A transform as the recognizer's camera. It sets its releases' commands'
-/// ends, and keeps each camera change that started.
+/// A transform as the recognizer's camera. It keeps each camera change, notch,
+/// and release that ran.
 struct TestCamera {
     transform: Transform,
-    /// Where the end of each release's command goes, until it ends.
-    ends: HashMap<CameraCommandId, PendingEnd>,
     changes: Vec<CameraChange>,
-    /// The momentum of the last release.
-    released: Option<CameraMomentum>,
+    notches: Vec<CameraNotch>,
+    /// The last release handed to the transform.
+    released: Option<CameraRelease>,
 }
 
 impl TestCamera {
+    fn camera(&self) -> CameraOptions {
+        self.transform.camera_options(None)
+    }
+
+    fn detents(&mut self, detents: CameraDetents) {
+        self.transform.set_detents(detents).unwrap();
+    }
+
     /// Takes what the transform reported.
     fn take_events(&mut self) {
         for event in self.transform.drain_events() {
             match event {
-                TransformEvent::CommandEnded(end) => {
-                    if let Some(pending) = self.ends.remove(&end.command) {
-                        pending.set(end.end);
-                    }
-                }
+                TransformEvent::CameraNotch(notch) => self.notches.push(notch),
                 TransformEvent::CameraWillChange(change) => self.changes.push(change),
                 _ => {}
             }
@@ -62,21 +65,8 @@ impl DerefMut for TestCamera {
 }
 
 impl GestureCamera for TestCamera {
-    fn viewport(&self) -> Size {
-        self.transform.state().view().size()
-    }
-
-    fn camera(&self) -> CameraOptions {
-        self.transform.camera_options(None)
-    }
-
-    fn zoom_range(&self) -> Range<f64> {
-        let state = self.transform.state();
-        crate::gestures::zoom_range(state, state.view().center(WrapMode::Unwrapped).latitude())
-    }
-
-    fn lat_lng_for_pixel(&self, pixel: ScreenCoordinate) -> Option<LatLng> {
-        self.transform.screen_coordinate_to_lat_lng(&pixel, WrapMode::Unwrapped).ok()
+    fn zoom_headroom(&self) -> (f64, f64) {
+        self.transform.state().zoom_headroom()
     }
 
     fn camera_for_box(&self, a: ScreenCoordinate, b: ScreenCoordinate) -> Option<(LatLng, f64)> {
@@ -84,27 +74,16 @@ impl GestureCamera for TestCamera {
     }
 
     fn apply_camera_delta(&mut self, delta: &CameraDelta) {
+        if let Some(release) = delta.release {
+            self.released = Some(release);
+        }
         let applied = self.transform.apply_camera_delta(delta);
         assert!(applied.is_ok(), "{applied:?}");
         self.take_events();
     }
 
-    fn release(&mut self, delta: &CameraDelta) -> PendingEnd {
-        self.released = delta.momentum;
-        let command = self.transform.apply_camera_delta(delta).expect("a valid delta");
-        let end = PendingEnd::default();
-        self.ends.insert(command, end.clone());
-        self.take_events();
-        end
-    }
-
     fn update_camera(&mut self, update: &CameraUpdate) {
         self.transform.update_camera(update);
-        self.take_events();
-    }
-
-    fn cancel_transitions_with_id(&mut self, transition_id: u64) {
-        self.transform.cancel_transitions_with_id(transition_id);
         self.take_events();
     }
 }
@@ -167,7 +146,7 @@ impl Rig {
         let mut camera = transform();
         let time = crate::tests::hold_clock(&camera.frame_clock());
         camera.drain_events().for_each(drop);
-        let camera = TestCamera { transform: camera, ends: HashMap::default(), changes: Vec::new(), released: None };
+        let camera = TestCamera { transform: camera, changes: Vec::new(), notches: Vec::new(), released: None };
         Rig { input: GestureRecognizer::with_options(camera, options.clone()).unwrap(), now: 1000.0, time }
     }
 
@@ -188,7 +167,7 @@ impl Rig {
     }
 
     fn unproject(&self, at: ScreenCoordinate) -> LatLng {
-        self.input.camera.lat_lng_for_pixel(at).unwrap()
+        self.input.camera.screen_coordinate_to_lat_lng(&at, WrapMode::Unwrapped).unwrap()
     }
 
     fn project(&self, ground: LatLng) -> ScreenCoordinate {
@@ -258,11 +237,7 @@ impl Rig {
     /// Returns whether either needs another.
     fn frame(&mut self) -> bool {
         self.now += 16.0;
-        // The recognizer has work of its own: deltas easing or idling, or a
-        // deadline. Frames that only watch a gesture for notches wait for
-        // input.
-        let next = self.input.tick(self.now);
-        let gesture = self.input.deltas.is_some() || matches!(next, Some(NextTick::At(_)));
+        let gesture = self.input.tick(self.now).is_some();
         self.time += Duration::from_millis(16);
         self.input.camera.update_transitions(Some(self.time));
         self.input.camera.frame_clock().hold(Some(self.time));

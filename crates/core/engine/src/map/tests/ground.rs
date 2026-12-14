@@ -11,7 +11,9 @@ use glam::DVec2;
 use mln_style::Edit;
 use mln_style::geo::{LatLng, WrapMode};
 
-use crate::camera::{AnimationOptions, BoundOptions, CameraOptions, CameraUpdate, CameraUpdateMode, Elevation};
+use crate::camera::{
+    AnimationOptions, CameraOptions, CameraSettingsOptions, CameraUpdate, CameraUpdateMode, Elevation,
+};
 use crate::exec::queue::Queue;
 use crate::map::{Map, MapEvent, MapMode, MapOptions};
 use crate::storage::stub_file_source::{ResponseType, StubFileSource};
@@ -144,8 +146,11 @@ pub(super) fn pitchable(style: &str, run_loop: &Queue<()>) -> Map {
     let mut map = super::test_map(file_source, options);
     map.load_style_json(style);
     map.process_events();
-    map.set_bounds(&BoundOptions { max_pitch: Some(crate::camera::PitchLimit::Fixed(180.0)), ..Default::default() })
-        .unwrap();
+    map.set_camera_settings(&CameraSettingsOptions {
+        max_pitch: Some(crate::camera::PitchLimit::Fixed(180.0)),
+        ..Default::default()
+    })
+    .unwrap();
     map
 }
 
@@ -683,7 +688,7 @@ fn a_raised_resting_eye_lowers_again_once_the_ground_clears_it() {
         let new_map = || {
             let mut map = if mode == MapMode::Static {
                 let mut map = map(mode, &run_loop);
-                map.set_bounds(&BoundOptions {
+                map.set_camera_settings(&CameraSettingsOptions {
                     max_pitch: Some(crate::camera::PitchLimit::Fixed(60.0)),
                     ..Default::default()
                 })

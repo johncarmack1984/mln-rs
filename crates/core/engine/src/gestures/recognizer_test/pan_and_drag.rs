@@ -103,12 +103,6 @@ fn a_flick_that_catches_a_glide_carries_its_speed() {
     rig.input.camera.cancel_transitions_with_id(GestureOptions::default().transition_id);
     let after_cancel = rig.fling(300.0, 10.0);
     assert_abs_diff_eq!(after_cancel, alone, epsilon = 0.01);
-
-    // Off, each release glides at its own speed.
-    let mut rig = Rig::with(&GestureOptions { carry_caught_glide: false, ..GestureOptions::default() });
-    fling_and_glide(&mut rig, 100.0, 1.0, 6);
-    let own = rig.fling(300.0, 10.0);
-    assert_abs_diff_eq!(own, alone, epsilon = 0.01);
 }
 
 #[test]
@@ -442,9 +436,9 @@ fn a_release_carries_where_its_pan_was_held() {
     for (name, gesture, held) in gestures {
         let mut rig = Rig::new();
         gesture(&mut rig);
-        let momentum = rig.input.camera.released.unwrap_or_else(|| panic!("{name}: no release"));
-        assert!(momentum.pan.is_some(), "{name}: no glide");
-        assert_eq!(momentum.pan_anchor, Some(held), "{name}");
+        let release = rig.input.camera.released.unwrap_or_else(|| panic!("{name}: no release"));
+        assert!(release.pan.x != 0.0 || release.pan.y != 0.0, "{name}: no pan velocity");
+        assert_eq!(release.pan_anchor, Some(held), "{name}");
     }
 }
 
@@ -596,9 +590,11 @@ fn a_finger_landing_in_a_globe_drag_doesnt_jump() {
 
 #[test]
 fn a_pan_can_glide_as_androids_fling() {
-    let mut options = GestureOptions::default();
-    options.axes.pan.momentum = Some(MomentumDecay::ANDROID_FLING);
-    let mut rig = Rig::with(&options);
+    let mut rig = Rig::new();
+    rig.input
+        .camera
+        .set_momentum(&CameraMomentum { pan: Some(MomentumDecay::ANDROID_FLING), ..CameraMomentum::DEFAULT })
+        .unwrap();
     // 500 px/s: Android's fling glides 0.35 × the speed × its duration.
     let past = rig.fling(100.0, 8.0);
     let seconds = 0.555_182 * 0.5f64.powf(0.736_267_6);
@@ -732,11 +728,11 @@ fn zero_step_and_box_durations_apply_immediately_and_metrics_control_slop_and_ti
 #[test]
 fn drag_rotate_anchor_and_rates_apply() {
     let mut options = GestureOptions::default();
-    options.axes.bearing.detent = None;
     options.gestures.drag.rotate_anchor = GestureAnchor::FocalPoint;
     options.gestures.drag.rotate_bearing_per_px = 1.0;
     options.gestures.drag.rotate_pitch_per_px = 0.5;
     let mut rig = Rig::with(&options);
+    rig.input.camera.detents(CameraDetents::NONE);
     let press = p(200.0, 200.0);
     let ground = rig.unproject(press);
 
@@ -774,8 +770,7 @@ fn focal_point_rotate_drag_keeps_its_anchor_through_pitch_momentum() {
 
 #[test]
 fn deferred_drag_holds_pan_until_decided_then_catches_up_and_glides() {
-    let mut options = GestureOptions::default();
-    options.axes.bearing.notches.clear();
+    let options = GestureOptions::default();
 
     // Reference: an immediate Pan drag with the exact same moves.
     let mut immediate = Rig::with(&options);
@@ -843,7 +838,7 @@ fn deferred_drag_holds_pan_until_decided_then_catches_up_and_glides() {
 fn deferred_drag_resolved_to_none_holds_camera_and_fires_even_with_pan_disabled() {
     for (axes_pan, drag_pan) in [(true, true), (false, true), (true, false)] {
         let mut options = GestureOptions::default();
-        options.axes.pan.enabled = axes_pan;
+        options.axes.pan = axes_pan;
         options.gestures.drag.pan = drag_pan;
         let mut rig = Rig::with(&options);
         let initial = rig.center();

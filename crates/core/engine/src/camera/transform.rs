@@ -1,7 +1,7 @@
 //! The map's camera: commands, animations, gestures, momentum, and terrain rules.
 
 use std::f64::consts::PI;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use mln_style::crs::WorldMapping;
@@ -14,9 +14,9 @@ use parking_lot::Mutex;
 
 use crate::camera::constraints::{AxisRegimes, BearingLatch, Regime};
 use crate::camera::{
-    AnimationOptions, CameraLimits, CameraOptions, CameraProjection, CenterAndBearing, ConstrainMode,
-    FreeCameraOptions, GlobePanMode, MercatorZoom, NorthOrientation, ProjectionResolver, TransformState, TransitionEnd,
-    VerticalPerspectiveProjection, View, ViewProjection,
+    AnimationOptions, CameraDetents, CameraLimits, CameraMomentum, CameraNotches, CameraOptions, CameraProjection,
+    CenterAndBearing, ConstrainMode, FreeCameraOptions, GlobePanMode, MercatorZoom, NorthOrientation,
+    ProjectionResolver, TransformState, TransitionEnd, VerticalPerspectiveProjection, View, ViewProjection,
 };
 use crate::geo::{EdgeInsets, ScreenCoordinate};
 use crate::log_target;
@@ -25,6 +25,7 @@ pub(crate) mod anchor;
 mod animation;
 mod gesture;
 mod motion;
+mod notches;
 mod physics;
 mod terrain;
 
@@ -81,6 +82,7 @@ pub(crate) enum TransformEvent {
     CameraWillChange(CameraChange),
     CameraIsChanging,
     CameraDidChange(CameraChange),
+    CameraNotch(crate::camera::CameraNotch),
     CommandEnded(CommandEnd),
 }
 
@@ -210,6 +212,10 @@ pub struct Transform {
     next_command: u64,
     ledger: CommandLedger,
     gesture: GestureState,
+    detents: CameraDetents,
+    momentum: CameraMomentum,
+    notches: Arc<CameraNotches>,
+    notch_tracker: notches::NotchTracker,
     moving: CameraFields,
     frame_time: FrameClock,
     terrain: Option<TerrainGround>,
@@ -224,6 +230,7 @@ impl Transform {
     }
 
     pub(crate) fn from_state(state: TransformState) -> Self {
+        static DEFAULT_NOTCHES: LazyLock<Arc<CameraNotches>> = LazyLock::new(Arc::default);
         let bearing_latch = BearingLatch::from_state(&state);
         Self {
             state,
@@ -232,6 +239,10 @@ impl Transform {
             next_command: 0,
             ledger: CommandLedger::default(),
             gesture: GestureState::default(),
+            detents: CameraDetents::DEFAULT,
+            momentum: CameraMomentum::DEFAULT,
+            notches: Arc::clone(&DEFAULT_NOTCHES),
+            notch_tracker: notches::NotchTracker::default(),
             moving: CameraFields::NONE,
             frame_time: FrameClock::default(),
             terrain: None,
@@ -495,6 +506,26 @@ impl Transform {
         Ok(())
     }
 
+    pub(crate) fn detents(&self) -> CameraDetents {
+        self.detents
+    }
+
+    pub(crate) fn set_detents(&mut self, detents: CameraDetents) -> Result<(), Error> {
+        detents.validate()?;
+        self.detents = detents;
+        Ok(())
+    }
+
+    pub(crate) fn momentum(&self) -> CameraMomentum {
+        self.momentum
+    }
+
+    pub(crate) fn set_momentum(&mut self, momentum: &CameraMomentum) -> Result<(), Error> {
+        momentum.validate()?;
+        self.momentum = *momentum;
+        Ok(())
+    }
+
     // MARK: - Limits & bearing lock
 
     #[cfg(test)]
@@ -503,9 +534,10 @@ impl Transform {
         reason = "CameraLimits is Copy and mirrors TransformState::set_limits"
     )]
     pub(crate) fn set_limits(&mut self, limits: CameraLimits) -> Result<(), Error> {
-        self.state.set_limits(limits)?;
-        self.cancel_elastic_transitions();
-        self.bearing_latch.sync(&self.state);
+        if self.state.apply_limits(&limits)? {
+            self.cancel_elastic_transitions();
+            self.bearing_latch.sync(&self.state);
+        }
         Ok(())
     }
 
@@ -514,10 +546,13 @@ impl Transform {
         limits: &CameraLimits,
         animated: bool,
     ) -> Result<Option<CameraOptions>, Error> {
-        let (bounds_changed, constrain_changed) = self.state.set_limits_deferred(limits)?;
+        let (changed, constrain_changed) = self.state.set_limits_deferred(limits)?;
+        if !changed {
+            return Ok(None);
+        }
         self.cancel_elastic_transitions();
         self.bearing_latch.sync(&self.state);
-        if animated && (bounds_changed || constrain_changed) {
+        if animated && constrain_changed {
             let shift = self.state.rebase_copy_for_limits();
             if shift != 0.0 {
                 self.shift_tracks_longitude(shift);
@@ -525,7 +560,7 @@ impl Transform {
         }
 
         let before = self.view();
-        let target = if !animated && (bounds_changed || constrain_changed) {
+        let target = if !animated && constrain_changed {
             let mut preview = self.state.clone();
             preview.rebase_copy_for_limits();
             preview.resolve_pose(preview.view().params().pose, CameraFields::NONE, AxisRegimes::RESTING, None)

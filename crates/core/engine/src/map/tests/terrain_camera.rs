@@ -462,7 +462,7 @@ fn removing_terrain_clamps_restored_pose_against_current_limits() {
     let high = flat(Some(5_000.0), 5_000.0);
     let mut map = pitchable(STYLE, &run_loop);
     map.set_center_clamped_to_ground(false);
-    map.set_bounds(&crate::camera::BoundOptions {
+    map.set_camera_settings(&crate::camera::CameraSettingsOptions {
         max_pitch: Some(crate::camera::PitchLimit::Fixed(60.0)),
         bearing: Some(crate::camera::BearingLimit::LockedBelow { min_zoom: 13.9, bearing: 0.0 }),
         ..Default::default()
@@ -484,7 +484,7 @@ fn removing_terrain_clamps_restored_pose_against_current_limits() {
     assert_abs_diff_eq!(map.snapshot().view.camera.bearing, 0.0, epsilon = 1e-6);
 
     // Tighten the lock before removing terrain and restoring the desired pose.
-    map.set_bounds(&crate::camera::BoundOptions {
+    map.set_camera_settings(&crate::camera::CameraSettingsOptions {
         bearing: Some(crate::camera::BearingLimit::NORTH_UP),
         ..Default::default()
     })

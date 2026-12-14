@@ -40,7 +40,7 @@ fn map_update(
     let mut settings = map.snapshot().tile;
     tile(&mut settings);
     map.set_tile_settings(&settings);
-    map.set_bounds(&crate::camera::BoundOptions {
+    map.set_camera_settings(&crate::camera::CameraSettingsOptions {
         max_pitch: Some(crate::camera::PitchLimit::Fixed(60.0)),
         bearing: Some(crate::camera::BearingLimit::Free),
         ..Default::default()

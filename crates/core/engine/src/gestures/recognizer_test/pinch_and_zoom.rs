@@ -104,6 +104,7 @@ fn a_tap_drag_anchored_on_its_press_holds_the_ground_there() {
     options.gestures.tap_drag.anchor = GestureAnchor::FocalPoint;
     let mut rig = Rig::with(&options);
     let zoom = rig.zoom();
+    rig.input.camera.detents(CameraDetents::NONE);
     let press = p(200.0, 200.0);
     let ground = rig.unproject(press);
     tap_drag(&mut rig, press.x, press.y, 128.0, true);
@@ -115,8 +116,8 @@ fn a_tap_drag_anchored_on_its_press_holds_the_ground_there() {
 #[test]
 fn rotate_and_pitch_turn_their_gestures_off() {
     let mut off = GestureOptions::default();
-    off.axes.bearing.enabled = false;
-    off.axes.pitch.enabled = false;
+    off.axes.bearing = false;
+    off.axes.pitch = false;
 
     // A rotate drag neither turns nor pitches.
     let mut rig = Rig::with(&off);
@@ -179,8 +180,9 @@ fn rotate_and_pitch_turn_their_gestures_off() {
 /// Pinches out by about 0.93 levels and tilts by about 5° with two fingers,
 /// holds still so nothing glides, and lifts both; returns the zoom and pitch
 /// once everything settles.
-fn pinch_and_tilt(options: &GestureOptions) -> (f64, f64) {
-    let mut rig = Rig::with(options);
+fn pinch_and_tilt(detents: CameraDetents) -> (f64, f64) {
+    let mut rig = Rig::new();
+    rig.input.camera.detents(detents);
     rig.down(1, PointerKind::Touch, 300.0, 300.0);
     rig.down(2, PointerKind::Touch, 500.0, 300.0);
     for i in 1..=20 {
@@ -210,16 +212,18 @@ fn pinch_and_tilt(options: &GestureOptions) -> (f64, f64) {
 }
 
 #[test]
-fn zoom_and_pitch_settle_only_when_their_snaps_are_set() {
+fn zoom_and_pitch_settle_only_when_their_detent_snaps_are_set() {
     // By default zoom and pitch stay where the gesture left them.
-    let (zoom, pitch) = pinch_and_tilt(&GestureOptions::default());
+    let (zoom, pitch) = pinch_and_tilt(CameraDetents::DEFAULT);
     assert!((zoom - zoom.round()).abs() > 0.05, "{zoom}");
     assert!(pitch > 1.0, "{pitch}");
-    // The C API's defaults: a whole level, and flat within 7°.
-    let mut options = GestureOptions::default();
-    options.axes.zoom.snap = Some(MomentumSnap::ZOOM);
-    options.axes.pitch.snap = Some(MomentumSnap::PITCH);
-    let (zoom, pitch) = pinch_and_tilt(&options);
+    // Whole zoom levels and flat pitch within 7°.
+    let detents = CameraDetents {
+        zoom: Detent { width: 0.0, strength: 0.0, ..Detent::ZOOM },
+        pitch: Detent { width: 0.0, strength: 0.0, ..Detent::PITCH },
+        ..CameraDetents::DEFAULT
+    };
+    let (zoom, pitch) = pinch_and_tilt(detents);
     assert_abs_diff_eq!(zoom, zoom.round(), epsilon = 1e-6);
     assert_abs_diff_eq!(pitch, 0.0, epsilon = 1e-6);
 }
@@ -259,8 +263,8 @@ fn lifting_a_finger_out_of_a_pinch_doesnt_fling_the_map() {
 #[test]
 fn pan_and_zoom_turn_their_gestures_off() {
     let mut off = GestureOptions::default();
-    off.axes.pan.enabled = false;
-    off.axes.zoom.enabled = false;
+    off.axes.pan = false;
+    off.axes.zoom = false;
 
     // A drag doesn't pan, and a double tap doesn't zoom but still reports.
     let mut rig = Rig::with(&off);
@@ -470,8 +474,10 @@ fn zero_pinch_pitch_slop_still_waits_for_both_fingers_to_move() {
 fn rotate_during_zoom_false_clears_bearing_momentum_when_zoom_takes_over() {
     let mut options = GestureOptions::default();
     options.gestures.pinch.rotate_during_zoom = false;
-    options.axes.bearing.snap = None;
     let mut rig = Rig::with(&options);
+    rig.input
+        .camera
+        .detents(CameraDetents { bearing: Detent { snap_tolerance: 0.0, ..Detent::BEARING }, ..CameraDetents::NONE });
     rig.down(1, PointerKind::Touch, 300.0, 300.0);
     rig.down(2, PointerKind::Touch, 500.0, 300.0);
     // Twist quickly at constant radius to build bearing velocity.
@@ -922,7 +928,7 @@ fn pointer_gesture_active_tracks_claimed_gestures_and_ignores_disabled_moves() {
 
     // Disabled drag (DragAction::None or pan disabled): never claims and ignores moves past slop.
     let mut no_pan = GestureOptions::default();
-    no_pan.axes.pan.enabled = false;
+    no_pan.axes.pan = false;
     let mut rig = Rig::with(&no_pan);
     rig.down(1, PointerKind::Touch, 200.0, 200.0);
     rig.now += 16.0;
@@ -938,7 +944,6 @@ fn pointer_gesture_active_tracks_claimed_gestures_and_ignores_disabled_moves() {
 fn confirm_tap_emits_single_tap_early_and_prevents_double_tap_or_tap_drag() {
     let mut options = GestureOptions::default();
     options.metrics.double_tap_interval = Duration::from_millis(300);
-    options.axes.bearing.notches.clear();
     let mut rig = Rig::with(&options);
     let pos = p(200.0, 200.0);
 

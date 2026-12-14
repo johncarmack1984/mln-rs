@@ -139,6 +139,12 @@ impl TransformState {
         &self.view
     }
 
+    pub(crate) fn zoom_headroom(&self) -> (f64, f64) {
+        let view = self.view();
+        let range = self.domain().zoom(view.center(WrapMode::Unwrapped).latitude(), false);
+        (range.rest_min - view.zoom(), range.rest_max - view.zoom())
+    }
+
     pub(crate) fn domain(&self) -> CameraDomain<'_> {
         self.domain_for(&self.view.params().projection)
     }
@@ -527,6 +533,7 @@ impl TransformState {
         &self.limits
     }
 
+    /// Validates and stores `limits`, returning `(changed, bounds_or_constrain_changed)`.
     pub(crate) fn set_limits_deferred(&mut self, limits: &CameraLimits) -> Result<(bool, bool), Error> {
         let limits = limits.validated()?;
         let least_scale = self.domain().min_scale_for_mode(limits.constrain_mode, zoom_scale(limits.min_zoom));
@@ -535,11 +542,12 @@ impl TransformState {
         }
         let bounds_changed = limits.bounds != self.limits.bounds;
         let constrain_changed = limits.constrain_mode != self.limits.constrain_mode;
+        let changed = limits != self.limits;
         self.limits = limits;
         if bounds_changed {
             self.center_world_box = center_world_box(self.view.world(), self.limits.bounds.as_ref());
         }
-        Ok((bounds_changed, constrain_changed))
+        Ok((changed, bounds_changed || constrain_changed))
     }
 
     #[expect(
@@ -547,12 +555,17 @@ impl TransformState {
         reason = "CameraLimits is Copy and part of the public TransformState API"
     )]
     pub fn set_limits(&mut self, limits: CameraLimits) -> Result<(), Error> {
-        let (bounds_changed, constrain_changed) = self.set_limits_deferred(&limits)?;
-        if bounds_changed || constrain_changed {
+        self.apply_limits(&limits)?;
+        Ok(())
+    }
+
+    pub(crate) fn apply_limits(&mut self, limits: &CameraLimits) -> Result<bool, Error> {
+        let (changed, constrain_changed) = self.set_limits_deferred(limits)?;
+        if constrain_changed {
             self.rebase_copy_for_limits();
             self.commit_pose(self.view.params().pose, CameraFields::NONE, AxisRegimes::POSITION, None);
         }
-        Ok(())
+        Ok(changed)
     }
 
     fn min_scale(&self) -> f64 {

@@ -1,7 +1,7 @@
 use approx::assert_abs_diff_eq;
 
 use super::*;
-use crate::camera::{AnchoredMomentum, BearingLimit, CameraDelta, CameraElasticity, GesturePhase, PitchLimit};
+use crate::camera::{BearingLimit, CameraDelta, CameraElasticity, GesturePhase, PitchLimit};
 
 #[test]
 fn zoom_rubber_band_is_invertible_preserves_anchor_and_springs_back() {
@@ -308,36 +308,34 @@ fn momentum_wall_hit_cushions_zoom_and_pitch_and_settles_at_limit() {
     let start = start_clock(&mut transform);
 
     let anchor = sc(380.0, 320.0);
-    let momentum = CameraMomentum {
-        zoom: AnchoredMomentum {
-            glide: Some(MomentumGlide {
-                velocity: 6.0,
-                decay: MomentumDecay {
-                    model: MomentumDecayModel::Friction { half_life: Duration::from_millis(200), stop_speed: 0.05 },
-                    max_distance: 4.0,
-                    ..MomentumDecay::DEFAULT
-                },
+    transform
+        .set_momentum(&CameraMomentum {
+            zoom: Some(MomentumDecay {
+                model: MomentumDecayModel::Friction { half_life: Duration::from_millis(200), stop_speed: 0.05 },
+                max_distance: 4.0,
+                ..MomentumDecay::DEFAULT
             }),
-            anchor: Some(anchor),
-            ..Default::default()
-        },
-        pitch: AnchoredMomentum {
-            glide: Some(MomentumGlide {
-                velocity: 90.0,
-                decay: MomentumDecay {
-                    model: MomentumDecayModel::Friction { half_life: Duration::from_millis(200), stop_speed: 1.0 },
-                    max_distance: 40.0,
-                    ..MomentumDecay::DEFAULT
-                },
+            pitch: Some(MomentumDecay {
+                model: MomentumDecayModel::Friction { half_life: Duration::from_millis(200), stop_speed: 1.0 },
+                max_distance: 40.0,
+                ..MomentumDecay::DEFAULT
             }),
-            anchor: Some(anchor),
-            ..Default::default()
-        },
-        ..Default::default()
-    };
+            ..CameraMomentum::NONE
+        })
+        .unwrap();
 
     transform
-        .apply_camera_delta(&CameraDelta { phase: GesturePhase::End, momentum: Some(momentum), ..Default::default() })
+        .apply_camera_delta(&CameraDelta {
+            phase: GesturePhase::End,
+            release: Some(CameraRelease {
+                zoom: 6.0,
+                zoom_anchor: Some(anchor),
+                pitch: 90.0,
+                pitch_anchor: Some(anchor),
+                ..CameraRelease::default()
+            }),
+            ..Default::default()
+        })
         .unwrap();
 
     let mut max_seen_zoom = 0.0_f64;
@@ -406,35 +404,25 @@ fn disabling_elasticity_restores_hard_walls() {
 
 #[test]
 fn elastic_pitch_spring_survives_concurrent_bearing_spin_and_north_snap() {
-    use crate::camera::MomentumSnap;
-
-    for (name, bearing_momentum) in [
+    for (name, bearing_decay, bearing_detent, bearing_vel, bearing_anchor) in [
         (
             "spinning bearing glide",
-            AnchoredMomentum {
-                glide: Some(MomentumGlide {
-                    velocity: 60.0,
-                    decay: MomentumDecay {
-                        model: MomentumDecayModel::Friction { half_life: Duration::from_millis(200), stop_speed: 1.0 },
-                        max_distance: 90.0,
-                        ..MomentumDecay::DEFAULT
-                    },
-                }),
-                anchor: Some(sc(256.0, 256.0)),
-                snap: Some(MomentumSnap::BEARING),
-            },
+            Some(MomentumDecay {
+                model: MomentumDecayModel::Friction { half_life: Duration::from_millis(200), stop_speed: 1.0 },
+                max_distance: 90.0,
+                ..MomentumDecay::DEFAULT
+            }),
+            Detent::BEARING,
+            60.0,
+            Some(sc(256.0, 256.0)),
         ),
-        (
-            "timed north snap near zero bearing",
-            AnchoredMomentum { glide: None, anchor: Some(sc(256.0, 256.0)), snap: Some(MomentumSnap::BEARING) },
-        ),
+        ("timed north snap near zero bearing", None, Detent::BEARING, 0.0, Some(sc(256.0, 256.0))),
         (
             "instant north snap near zero bearing",
-            AnchoredMomentum {
-                glide: None,
-                anchor: None,
-                snap: Some(MomentumSnap { spacing: 360.0, offset: 0.0, tolerance: 7.0, duration: Duration::ZERO }),
-            },
+            None,
+            Detent { snap_duration: Duration::ZERO, ..Detent::BEARING },
+            0.0,
+            None,
         ),
     ] {
         let mut transform = sized(512, 512);
@@ -442,6 +430,8 @@ fn elastic_pitch_spring_survives_concurrent_bearing_spin_and_north_snap() {
             limits.max_pitch = PitchLimit::Fixed(60.0);
         })
         .unwrap();
+        transform.set_momentum(&CameraMomentum { bearing: bearing_decay, ..CameraMomentum::NONE }).unwrap();
+        transform.set_detents(CameraDetents { bearing: bearing_detent, ..CameraDetents::NONE }).unwrap();
         transform.jump_to(&CameraOptions {
             zoom: Some(16.0),
             pitch: Some(60.0),
@@ -464,11 +454,10 @@ fn elastic_pitch_spring_survives_concurrent_bearing_spin_and_north_snap() {
         let overscrolled = pitch_degrees(&transform);
         assert!(overscrolled > 64.0, "{name}: expected elastic pitch > 64°, got {overscrolled}");
 
-        let momentum = CameraMomentum { bearing: bearing_momentum, ..Default::default() };
         transform
             .apply_camera_delta(&CameraDelta {
                 phase: GesturePhase::End,
-                momentum: Some(momentum),
+                release: Some(CameraRelease { bearing: bearing_vel, bearing_anchor, ..CameraRelease::default() }),
                 ..Default::default()
             })
             .unwrap();
@@ -502,19 +491,22 @@ fn elastic_zoom_spring_survives_concurrent_pan_momentum() {
     let overscrolled = transform.view().zoom();
     assert!(overscrolled > 10.3);
 
-    let momentum = CameraMomentum {
-        pan: Some(MomentumGlide {
-            velocity: sc(400.0, 0.0),
-            decay: MomentumDecay {
+    transform
+        .set_momentum(&CameraMomentum {
+            pan: Some(MomentumDecay {
                 model: MomentumDecayModel::Friction { half_life: Duration::from_millis(200), stop_speed: 5.0 },
                 max_distance: 400.0,
                 ..MomentumDecay::DEFAULT
-            },
-        }),
-        ..Default::default()
-    };
+            }),
+            ..CameraMomentum::NONE
+        })
+        .unwrap();
     transform
-        .apply_camera_delta(&CameraDelta { phase: GesturePhase::End, momentum: Some(momentum), ..Default::default() })
+        .apply_camera_delta(&CameraDelta {
+            phase: GesturePhase::End,
+            release: Some(CameraRelease { pan: sc(400.0, 0.0), ..CameraRelease::default() }),
+            ..Default::default()
+        })
         .unwrap();
 
     // At 30ms, pan has moved center AND zoom is still smoothly springing back
@@ -869,19 +861,22 @@ fn pan_screen_bounds_rubber_bands_and_cushions_momentum_wall_hit() {
     // resting_ne_x and springs back to rest.
     transform.jump_to(&CameraOptions { center: Some(ll(37.5, -120.8)), zoom: Some(8.0), ..Default::default() });
     let fling_start = start_clock(&mut transform);
-    let momentum = CameraMomentum {
-        pan: Some(MomentumGlide {
-            velocity: sc(-1400.0, 0.0),
-            decay: MomentumDecay {
+    transform
+        .set_momentum(&CameraMomentum {
+            pan: Some(MomentumDecay {
                 model: MomentumDecayModel::Friction { half_life: Duration::from_millis(250), stop_speed: 10.0 },
                 max_distance: 800.0,
                 ..MomentumDecay::DEFAULT
-            },
-        }),
-        ..Default::default()
-    };
+            }),
+            ..CameraMomentum::NONE
+        })
+        .unwrap();
     transform
-        .apply_camera_delta(&CameraDelta { phase: GesturePhase::End, momentum: Some(momentum), ..Default::default() })
+        .apply_camera_delta(&CameraDelta {
+            phase: GesturePhase::End,
+            release: Some(CameraRelease { pan: sc(-1400.0, 0.0), ..CameraRelease::default() }),
+            ..Default::default()
+        })
         .unwrap();
 
     let mut min_x = f64::INFINITY;
@@ -935,12 +930,13 @@ fn pan_rotated_map_slides_freely_along_unconstrained_axis_while_rubber_banding_n
     // Release with horizontal screen velocity (at 45° bearing, screen +X has
     // both unconstrained world-X and northward world-Y components): Y springs
     // back to rest_max_y while X coasts smoothly rather than stopping dead.
-    let momentum = CameraMomentum {
-        pan: Some(MomentumGlide { velocity: sc(600.0, 0.0), decay: MomentumDecay::DEFAULT }),
-        ..Default::default()
-    };
+    transform.set_momentum(&CameraMomentum { pan: Some(MomentumDecay::DEFAULT), ..CameraMomentum::NONE }).unwrap();
     transform
-        .apply_camera_delta(&CameraDelta { phase: GesturePhase::End, momentum: Some(momentum), ..Default::default() })
+        .apply_camera_delta(&CameraDelta {
+            phase: GesturePhase::End,
+            release: Some(CameraRelease { pan: sc(600.0, 0.0), ..CameraRelease::default() }),
+            ..Default::default()
+        })
         .unwrap();
     run_to_end(&mut transform, start);
     assert_abs_diff_eq!(transform.view().y(), rest_max_y, epsilon = 0.5);
@@ -1030,19 +1026,22 @@ fn pan_momentum_wall_hit_cushions_diagonally_and_slides_along_wall() {
 
     // Diagonal fling into the north wall: cushions Y past rest_max_y while
     // smoothly coasting X.
-    let momentum = CameraMomentum {
-        pan: Some(MomentumGlide {
-            velocity: sc(800.0, 1200.0),
-            decay: MomentumDecay {
+    transform
+        .set_momentum(&CameraMomentum {
+            pan: Some(MomentumDecay {
                 model: MomentumDecayModel::Friction { half_life: Duration::from_millis(250), stop_speed: 10.0 },
                 max_distance: 800.0,
                 ..MomentumDecay::DEFAULT
-            },
-        }),
-        ..Default::default()
-    };
+            }),
+            ..CameraMomentum::NONE
+        })
+        .unwrap();
     transform
-        .apply_camera_delta(&CameraDelta { phase: GesturePhase::End, momentum: Some(momentum), ..Default::default() })
+        .apply_camera_delta(&CameraDelta {
+            phase: GesturePhase::End,
+            release: Some(CameraRelease { pan: sc(800.0, 1200.0), ..CameraRelease::default() }),
+            ..Default::default()
+        })
         .unwrap();
 
     let mut max_y = f64::NEG_INFINITY;
@@ -1060,21 +1059,10 @@ fn pan_momentum_wall_hit_cushions_diagonally_and_slides_along_wall() {
     transform.jump_to(&CameraOptions { center: Some(ll(85.0, 0.0)), zoom: Some(2.0), ..Default::default() });
     let slide_start = start_clock(&mut transform);
     let slide_x0 = transform.view().x();
-    let slide_momentum = CameraMomentum {
-        pan: Some(MomentumGlide {
-            velocity: sc(900.0, 5.0),
-            decay: MomentumDecay {
-                model: MomentumDecayModel::Friction { half_life: Duration::from_millis(250), stop_speed: 10.0 },
-                max_distance: 800.0,
-                ..MomentumDecay::DEFAULT
-            },
-        }),
-        ..Default::default()
-    };
     transform
         .apply_camera_delta(&CameraDelta {
             phase: GesturePhase::End,
-            momentum: Some(slide_momentum),
+            release: Some(CameraRelease { pan: sc(900.0, 5.0), ..CameraRelease::default() }),
             ..Default::default()
         })
         .unwrap();
@@ -1182,23 +1170,22 @@ fn pan_spring_preserves_in_range_anchored_scalar_momentum() {
         .unwrap();
     assert!(transform.view().y() > rest_max_y + 15.0);
 
-    let momentum = CameraMomentum {
-        zoom: AnchoredMomentum {
-            glide: Some(MomentumGlide {
-                velocity: 3.0,
-                decay: MomentumDecay {
-                    model: MomentumDecayModel::Friction { half_life: Duration::from_millis(200), stop_speed: 0.05 },
-                    max_distance: 2.0,
-                    ..MomentumDecay::DEFAULT
-                },
-            }),
-            anchor: Some(sc(320.0, 200.0)),
-            ..Default::default()
-        },
-        ..Default::default()
-    };
     transform
-        .apply_camera_delta(&CameraDelta { phase: GesturePhase::End, momentum: Some(momentum), ..Default::default() })
+        .set_momentum(&CameraMomentum {
+            zoom: Some(MomentumDecay {
+                model: MomentumDecayModel::Friction { half_life: Duration::from_millis(200), stop_speed: 0.05 },
+                max_distance: 2.0,
+                ..MomentumDecay::DEFAULT
+            }),
+            ..CameraMomentum::NONE
+        })
+        .unwrap();
+    transform
+        .apply_camera_delta(&CameraDelta {
+            phase: GesturePhase::End,
+            release: Some(CameraRelease { zoom: 3.0, zoom_anchor: Some(sc(320.0, 200.0)), ..CameraRelease::default() }),
+            ..Default::default()
+        })
         .unwrap();
 
     run_to_end(&mut transform, start);
@@ -1251,30 +1238,27 @@ fn globe_pan_wall_bounce_preserves_concurrent_zoom_glide() {
     transform.jump_to(&CameraOptions { center: Some(ll(18.0, 0.0)), zoom: Some(3.0), ..Default::default() });
     let start = start_clock(&mut transform);
 
-    let momentum = CameraMomentum {
-        pan: Some(MomentumGlide {
-            velocity: sc(0.0, 800.0),
-            decay: MomentumDecay {
+    transform
+        .set_momentum(&CameraMomentum {
+            pan: Some(MomentumDecay {
                 model: MomentumDecayModel::Friction { half_life: Duration::from_millis(250), stop_speed: 10.0 },
                 max_distance: 600.0,
                 ..MomentumDecay::DEFAULT
-            },
-        }),
-        zoom: AnchoredMomentum {
-            glide: Some(MomentumGlide {
-                velocity: 2.5,
-                decay: MomentumDecay {
-                    model: MomentumDecayModel::Friction { half_life: Duration::from_millis(250), stop_speed: 0.05 },
-                    max_distance: 2.0,
-                    ..MomentumDecay::DEFAULT
-                },
             }),
-            ..Default::default()
-        },
-        ..Default::default()
-    };
+            zoom: Some(MomentumDecay {
+                model: MomentumDecayModel::Friction { half_life: Duration::from_millis(250), stop_speed: 0.05 },
+                max_distance: 2.0,
+                ..MomentumDecay::DEFAULT
+            }),
+            ..CameraMomentum::NONE
+        })
+        .unwrap();
     transform
-        .apply_camera_delta(&CameraDelta { phase: GesturePhase::End, momentum: Some(momentum), ..Default::default() })
+        .apply_camera_delta(&CameraDelta {
+            phase: GesturePhase::End,
+            release: Some(CameraRelease { pan: sc(0.0, 800.0), zoom: 2.5, ..CameraRelease::default() }),
+            ..Default::default()
+        })
         .unwrap();
 
     let mut max_lat = f64::NEG_INFINITY;
@@ -1308,19 +1292,22 @@ fn pan_wall_slide_with_sub_bounce_damped_velocity_keeps_tangential_distance() {
     let start = start_clock(&mut transform);
     let x0 = transform.view().x();
 
-    let momentum = CameraMomentum {
-        pan: Some(MomentumGlide {
-            velocity: sc(900.0, 28.0),
-            decay: MomentumDecay {
+    transform
+        .set_momentum(&CameraMomentum {
+            pan: Some(MomentumDecay {
                 model: MomentumDecayModel::Friction { half_life: Duration::from_millis(250), stop_speed: 10.0 },
                 max_distance: 800.0,
                 ..MomentumDecay::DEFAULT
-            },
-        }),
-        ..Default::default()
-    };
+            }),
+            ..CameraMomentum::NONE
+        })
+        .unwrap();
     transform
-        .apply_camera_delta(&CameraDelta { phase: GesturePhase::End, momentum: Some(momentum), ..Default::default() })
+        .apply_camera_delta(&CameraDelta {
+            phase: GesturePhase::End,
+            release: Some(CameraRelease { pan: sc(900.0, 28.0), ..CameraRelease::default() }),
+            ..Default::default()
+        })
         .unwrap();
     run_to_end(&mut transform, start);
     assert_abs_diff_eq!(transform.view().y(), rest_max_y, epsilon = 0.5);
@@ -1356,17 +1343,22 @@ fn finished_pitch_spring_clamps_against_concurrent_zoom_glide_ceiling() {
         .unwrap();
     assert!(transform.view().pitch().to_degrees() > 60.0);
 
-    let mut momentum = CameraMomentum::default();
-    momentum.zoom.glide = Some(MomentumGlide {
-        velocity: -6.0,
-        decay: MomentumDecay {
-            model: MomentumDecayModel::Friction { half_life: Duration::from_millis(120), stop_speed: 0.05 },
-            max_distance: 4.0,
-            ..MomentumDecay::DEFAULT
-        },
-    });
     transform
-        .apply_camera_delta(&CameraDelta { phase: GesturePhase::End, momentum: Some(momentum), ..Default::default() })
+        .set_momentum(&CameraMomentum {
+            zoom: Some(MomentumDecay {
+                model: MomentumDecayModel::Friction { half_life: Duration::from_millis(120), stop_speed: 0.05 },
+                max_distance: 4.0,
+                ..MomentumDecay::DEFAULT
+            }),
+            ..CameraMomentum::NONE
+        })
+        .unwrap();
+    transform
+        .apply_camera_delta(&CameraDelta {
+            phase: GesturePhase::End,
+            release: Some(CameraRelease { zoom: -6.0, ..CameraRelease::default() }),
+            ..Default::default()
+        })
         .unwrap();
     // Finish both in a single update: the finished pitch spring must not
     // suppress clamping against the lowered zoom ceiling.
@@ -1399,19 +1391,20 @@ fn cancelling_elastic_spring_does_not_poison_surviving_glide_outcome() {
     assert!(transform.view().zoom() > 8.0);
 
     let (animation, ended) = record_end();
-    let mut momentum = CameraMomentum::default();
-    momentum.bearing.glide = Some(MomentumGlide {
-        velocity: 120.0,
-        decay: MomentumDecay {
-            model: MomentumDecayModel::Friction { half_life: Duration::from_millis(200), stop_speed: 1.0 },
-            max_distance: 90.0,
-            ..MomentumDecay::DEFAULT
-        },
-    });
+    transform
+        .set_momentum(&CameraMomentum {
+            bearing: Some(MomentumDecay {
+                model: MomentumDecayModel::Friction { half_life: Duration::from_millis(200), stop_speed: 1.0 },
+                max_distance: 90.0,
+                ..MomentumDecay::DEFAULT
+            }),
+            ..CameraMomentum::NONE
+        })
+        .unwrap();
     transform
         .apply_camera_delta(&CameraDelta {
             phase: GesturePhase::End,
-            momentum: Some(momentum),
+            release: Some(CameraRelease { bearing: 120.0, ..CameraRelease::default() }),
             animation,
             ..Default::default()
         })
@@ -1455,4 +1448,78 @@ fn a_resize_during_a_spring_back_holds_the_anchor_where_the_resize_moved_it() {
     let pixel = transform.lat_lng_to_screen_coordinate(&held);
     assert_abs_diff_eq!(pixel.x, moved.x, epsilon = 1e-6);
     assert_abs_diff_eq!(pixel.y, moved.y, epsilon = 1e-6);
+}
+
+#[test]
+fn filtered_cancel_preserves_surviving_spring_with_different_transition_id() {
+    let mut transform = sized(512, 512);
+    limit(&mut transform, |limits| limits.max_zoom = 10.0).unwrap();
+    transform.jump_to(&CameraOptions { zoom: Some(10.0), ..Default::default() });
+    let start = start_clock(&mut transform);
+
+    // Overscroll zoom and end with transition ID 77 to start a zoom return spring.
+    transform
+        .apply_camera_delta(&CameraDelta { scale: Some(2.0), phase: GesturePhase::Begin, ..Default::default() })
+        .unwrap();
+    let mut animation = AnimationOptions { transition_id: Some(77), ..Default::default() };
+    let ended = EndLog::install(&mut animation);
+    transform.apply_camera_delta(&CameraDelta { phase: GesturePhase::End, animation, ..Default::default() }).unwrap();
+    assert!(transform.view().zoom() > 10.05);
+    assert!(transform.in_transition());
+
+    // A filtered Begin + Cancel with another transition ID must leave spring 77
+    // untouched rather than replacing it with a second spring.
+    transform
+        .apply_camera_delta(&CameraDelta { phase: GesturePhase::Begin, interrupt_only: Some(88), ..Default::default() })
+        .unwrap();
+    transform
+        .apply_camera_delta(&CameraDelta {
+            phase: GesturePhase::Cancel,
+            interrupt_only: Some(88),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(ended.get(&transform).is_none());
+    assert!(transform.in_transition());
+    assert!(transform.view().zoom() > 10.05);
+    run_to_end(&mut transform, start);
+    assert_eq!(outcome(&transform, &ended), Some(TransitionOutcome::Completed));
+    assert_abs_diff_eq!(transform.view().zoom(), 10.0, epsilon = 1e-6);
+}
+
+#[test]
+fn filtered_begin_then_end_fling_over_surviving_spring_stays_continuous() {
+    let mut transform = sized(512, 512);
+    limit(&mut transform, |limits| limits.max_zoom = 10.0).unwrap();
+    transform.jump_to(&CameraOptions { zoom: Some(10.0), ..Default::default() });
+    let start = start_clock(&mut transform);
+
+    // Overscroll zoom and end with transition ID 77 to start a zoom return spring.
+    transform
+        .apply_camera_delta(&CameraDelta { scale: Some(2.0), phase: GesturePhase::Begin, ..Default::default() })
+        .unwrap();
+    let mut animation = AnimationOptions { transition_id: Some(77), ..Default::default() };
+    let ended = EndLog::install(&mut animation);
+    transform.apply_camera_delta(&CameraDelta { phase: GesturePhase::End, animation, ..Default::default() }).unwrap();
+    let overscrolled = transform.view().zoom();
+    assert!(overscrolled > 10.05);
+
+    // Filtered Begin preserves spring 77; releasing with an inward zoom fling
+    // replaces it with a new spring from the overscrolled zoom rather than
+    // clamping immediately to max_zoom.
+    transform
+        .apply_camera_delta(&CameraDelta { phase: GesturePhase::Begin, interrupt_only: Some(88), ..Default::default() })
+        .unwrap();
+    transform
+        .apply_camera_delta(&CameraDelta {
+            phase: GesturePhase::End,
+            release: Some(CameraRelease { zoom: -1.0, ..CameraRelease::default() }),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(outcome(&transform, &ended), Some(TransitionOutcome::Replaced));
+    assert_abs_diff_eq!(transform.view().zoom(), overscrolled, epsilon = 1e-9);
+    assert!(transform.in_transition());
+    run_to_end(&mut transform, start);
+    assert_abs_diff_eq!(transform.view().zoom(), 10.0, epsilon = 1e-6);
 }

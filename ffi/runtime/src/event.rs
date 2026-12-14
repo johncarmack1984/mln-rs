@@ -94,6 +94,7 @@ pub enum EventType {
     MapSpriteRequested = 22,
     MapSpriteLoaded = 23,
     MapSpriteError = 24,
+    MapCameraNotch = 25,
 }
 
 fn map_event_type(event: &MapEvent) -> EventType {
@@ -101,6 +102,7 @@ fn map_event_type(event: &MapEvent) -> EventType {
         MapEvent::CameraWillChange(_) => EventType::MapCameraWillChange,
         MapEvent::CameraIsChanging => EventType::MapCameraIsChanging,
         MapEvent::CameraDidChange(_) => EventType::MapCameraDidChange,
+        MapEvent::CameraNotch(_) => EventType::MapCameraNotch,
         MapEvent::StyleLoaded => EventType::MapStyleLoaded,
         MapEvent::LoadingStarted => EventType::MapLoadingStarted,
         MapEvent::LoadingFinished => EventType::MapLoadingFinished,
@@ -139,6 +141,7 @@ impl EventMask {
         bit(EventType::MapCameraWillChange)
             | bit(EventType::MapCameraIsChanging)
             | bit(EventType::MapCameraDidChange)
+            | bit(EventType::MapCameraNotch)
             | bit(EventType::MapStyleLoaded)
             | bit(EventType::MapLoadingStarted)
             | bit(EventType::MapLoadingFinished)
@@ -235,10 +238,10 @@ mod tests {
     #[test]
     fn the_masks_have_the_c_apis_bits() {
         assert_eq!(1 << 1, EventMask::from(EventType::MapCameraWillChange).bits());
-        assert_eq!(0x01FF_FFFE, EventMask::ALL.bits());
+        assert_eq!(0x03FF_FFFE, EventMask::ALL.bits());
         assert_eq!(0b11 << 17, EventMask::ALL_RUNTIME_EVENTS.bits());
         assert_eq!(None, EventMask::from_bits(1));
-        assert_eq!(None, EventMask::from_bits(1 << 25));
+        assert_eq!(None, EventMask::from_bits(1 << 26));
         assert_eq!(Some(EventMask::ALL), EventMask::from_bits(EventMask::ALL.bits()));
     }
 

@@ -477,7 +477,6 @@ impl Map {
                 self.handle_renderer_event(event);
             }
             self.process_reports();
-            self.resolve_gesture_ends();
 
             // Still images with terrain elevation or synchronous sources may
             // return `None` from `renderer.update()` while emitting

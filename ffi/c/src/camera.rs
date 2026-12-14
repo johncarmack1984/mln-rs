@@ -6,9 +6,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ::mln_engine::camera::{
-    AnimationOptions, AxisElasticity, BearingLimit, BoundOptions, Camera, CameraDelta, CameraElasticity, CameraOptions,
-    CameraUpdate, CameraUpdateMode, ConstrainMode, FreeCameraOptions, GesturePhase, GlobePanMode, NorthOrientation,
-    PitchLimit, TransitionEnd, TransitionOutcome,
+    AnimationOptions, AxisElasticity, BearingLimit, Camera, CameraDelta, CameraDetents, CameraElasticity,
+    CameraMomentum, CameraNotches, CameraOptions, CameraSettingsOptions, CameraUpdate, CameraUpdateMode, ConstrainMode,
+    Detent, FreeCameraOptions, GesturePhase, GlobePanMode, MAX_AXIS_NOTCHES, MomentumDecay, MomentumDecayModel,
+    MomentumEasing, NorthOrientation, Notch, PitchLimit, TransitionEnd, TransitionOutcome,
 };
 use mln_engine::geo::{EdgeInsets, ScreenCoordinate};
 use mln_runtime::{CameraFitArea, CameraFitOptions, CameraFitUpdate, TileOptions, ViewportOptions};
@@ -29,30 +30,33 @@ use crate::generated::types::{
     MLN_ANIMATION_OPTION_DURATION, MLN_ANIMATION_OPTION_EASING, MLN_ANIMATION_OPTION_MAX_DURATION,
     MLN_ANIMATION_OPTION_MIN_ZOOM, MLN_ANIMATION_OPTION_TRANSITION_ID, MLN_ANIMATION_OPTION_VELOCITY,
     MLN_BEARING_LIMIT_KIND_FREE, MLN_BEARING_LIMIT_KIND_LOCKED, MLN_BEARING_LIMIT_KIND_LOCKED_BELOW,
-    MLN_CAMERA_DELTA_ANCHOR, MLN_CAMERA_DELTA_BEARING, MLN_CAMERA_DELTA_OFFSET, MLN_CAMERA_DELTA_PITCH,
-    MLN_CAMERA_DELTA_SCALE, MLN_CAMERA_FIT_AREA_KIND_BOUNDS, MLN_CAMERA_FIT_AREA_KIND_COORDINATES,
-    MLN_CAMERA_FIT_AREA_KIND_GEOMETRY_JSON, MLN_CAMERA_FIT_OPTION_BEARING, MLN_CAMERA_FIT_OPTION_MARGIN,
-    MLN_CAMERA_FIT_OPTION_MAX_ZOOM, MLN_CAMERA_FIT_OPTION_PADDING, MLN_CAMERA_FIT_OPTION_PITCH,
-    MLN_CAMERA_OPTION_ANCHOR, MLN_CAMERA_OPTION_BEARING, MLN_CAMERA_OPTION_CENTER, MLN_CAMERA_OPTION_CENTER_ALTITUDE,
-    MLN_CAMERA_OPTION_FOV, MLN_CAMERA_OPTION_PADDING, MLN_CAMERA_OPTION_PITCH, MLN_CAMERA_OPTION_ROLL,
-    MLN_CAMERA_OPTION_ZOOM, MLN_CAMERA_TRANSITION_OUTCOME_CANCELLED, MLN_CAMERA_TRANSITION_OUTCOME_CLOSED,
-    MLN_CAMERA_TRANSITION_OUTCOME_COMPLETED, MLN_CAMERA_TRANSITION_OUTCOME_REPLACED, MLN_CAMERA_UPDATE_MODE_EASE,
-    MLN_CAMERA_UPDATE_MODE_FLY, MLN_CAMERA_UPDATE_MODE_JUMP, MLN_CONSTRAIN_MODE_HEIGHT_ONLY, MLN_CONSTRAIN_MODE_NONE,
-    MLN_CONSTRAIN_MODE_SCREEN, MLN_CONSTRAIN_MODE_WIDTH_AND_HEIGHT, MLN_FREE_CAMERA_OPTION_ORIENTATION,
-    MLN_FREE_CAMERA_OPTION_POSITION, MLN_GLOBE_PAN_MODE_TRACKBALL, MLN_GLOBE_PAN_MODE_TURNTABLE,
-    MLN_MAP_OPTION_BEARING_LIMIT, MLN_MAP_OPTION_BOUNDS, MLN_MAP_OPTION_BOUNDS_ANIMATION,
-    MLN_MAP_OPTION_CAMERA_PROJECTION, MLN_MAP_OPTION_CENTER_CLAMPED_TO_GROUND, MLN_MAP_OPTION_CONSTRAIN_MODE,
-    MLN_MAP_OPTION_ELASTICITY, MLN_MAP_OPTION_FRUSTUM_OFFSET, MLN_MAP_OPTION_GLOBE_PAN_MODE,
-    MLN_MAP_OPTION_LOD_ZOOM_SHIFT, MLN_MAP_OPTION_LOD_ZOOM_TOLERANCE, MLN_MAP_OPTION_MAX_PITCH,
-    MLN_MAP_OPTION_MAX_ZOOM, MLN_MAP_OPTION_MIN_PITCH, MLN_MAP_OPTION_MIN_ZOOM, MLN_MAP_OPTION_NORTH_ORIENTATION,
-    MLN_MAP_OPTION_PREFETCH_ZOOM_DELTA, MLN_MAP_OPTION_UNBOUNDED, MLN_NORTH_ORIENTATION_DOWN,
-    MLN_NORTH_ORIENTATION_LEFT, MLN_NORTH_ORIENTATION_RIGHT, MLN_NORTH_ORIENTATION_UP, MLN_PITCH_LIMIT_KIND_CURVE,
-    MLN_PITCH_LIMIT_KIND_FIXED, mln_animation_options, mln_axis_elasticity, mln_bearing_limit, mln_bearing_limit_data,
-    mln_bearing_limit_locked_below, mln_camera, mln_camera_delta, mln_camera_elasticity, mln_camera_fit_area,
-    mln_camera_fit_options, mln_camera_fit_update, mln_camera_options, mln_camera_query_result,
-    mln_camera_transition_end, mln_camera_transition_handler, mln_camera_update, mln_completion, mln_diagnostic,
-    mln_edge_insets, mln_free_camera_options, mln_lat_lng, mln_map, mln_map_options, mln_pitch_limit,
-    mln_pitch_limit_curve, mln_pitch_limit_data, mln_status, mln_unit_bezier,
+    MLN_CAMERA_AXIS_NOTCH_CAPACITY, MLN_CAMERA_DELTA_ANCHOR, MLN_CAMERA_DELTA_BEARING, MLN_CAMERA_DELTA_OFFSET,
+    MLN_CAMERA_DELTA_PITCH, MLN_CAMERA_DELTA_SCALE, MLN_CAMERA_FIT_AREA_KIND_BOUNDS,
+    MLN_CAMERA_FIT_AREA_KIND_COORDINATES, MLN_CAMERA_FIT_AREA_KIND_GEOMETRY_JSON, MLN_CAMERA_FIT_OPTION_BEARING,
+    MLN_CAMERA_FIT_OPTION_MARGIN, MLN_CAMERA_FIT_OPTION_MAX_ZOOM, MLN_CAMERA_FIT_OPTION_PADDING,
+    MLN_CAMERA_FIT_OPTION_PITCH, MLN_CAMERA_OPTION_ANCHOR, MLN_CAMERA_OPTION_BEARING, MLN_CAMERA_OPTION_CENTER,
+    MLN_CAMERA_OPTION_CENTER_ALTITUDE, MLN_CAMERA_OPTION_FOV, MLN_CAMERA_OPTION_PADDING, MLN_CAMERA_OPTION_PITCH,
+    MLN_CAMERA_OPTION_ROLL, MLN_CAMERA_OPTION_ZOOM, MLN_CAMERA_TRANSITION_OUTCOME_CANCELLED,
+    MLN_CAMERA_TRANSITION_OUTCOME_CLOSED, MLN_CAMERA_TRANSITION_OUTCOME_COMPLETED,
+    MLN_CAMERA_TRANSITION_OUTCOME_REPLACED, MLN_CAMERA_UPDATE_MODE_EASE, MLN_CAMERA_UPDATE_MODE_FLY,
+    MLN_CAMERA_UPDATE_MODE_JUMP, MLN_CONSTRAIN_MODE_HEIGHT_ONLY, MLN_CONSTRAIN_MODE_NONE, MLN_CONSTRAIN_MODE_SCREEN,
+    MLN_CONSTRAIN_MODE_WIDTH_AND_HEIGHT, MLN_FREE_CAMERA_OPTION_ORIENTATION, MLN_FREE_CAMERA_OPTION_POSITION,
+    MLN_GLOBE_PAN_MODE_TRACKBALL, MLN_GLOBE_PAN_MODE_TURNTABLE, MLN_MAP_OPTION_BEARING_LIMIT, MLN_MAP_OPTION_BOUNDS,
+    MLN_MAP_OPTION_BOUNDS_ANIMATION, MLN_MAP_OPTION_CAMERA_PROJECTION, MLN_MAP_OPTION_CENTER_CLAMPED_TO_GROUND,
+    MLN_MAP_OPTION_CONSTRAIN_MODE, MLN_MAP_OPTION_DETENTS, MLN_MAP_OPTION_ELASTICITY, MLN_MAP_OPTION_FRUSTUM_OFFSET,
+    MLN_MAP_OPTION_GLOBE_PAN_MODE, MLN_MAP_OPTION_LOD_ZOOM_SHIFT, MLN_MAP_OPTION_LOD_ZOOM_TOLERANCE,
+    MLN_MAP_OPTION_MAX_PITCH, MLN_MAP_OPTION_MAX_ZOOM, MLN_MAP_OPTION_MIN_PITCH, MLN_MAP_OPTION_MIN_ZOOM,
+    MLN_MAP_OPTION_MOMENTUM, MLN_MAP_OPTION_NORTH_ORIENTATION, MLN_MAP_OPTION_NOTCHES,
+    MLN_MAP_OPTION_PREFETCH_ZOOM_DELTA, MLN_MAP_OPTION_UNBOUNDED, MLN_MOMENTUM_MODEL_CURVE,
+    MLN_MOMENTUM_MODEL_FRICTION, MLN_MOMENTUM_MODEL_NONE, MLN_NORTH_ORIENTATION_DOWN, MLN_NORTH_ORIENTATION_LEFT,
+    MLN_NORTH_ORIENTATION_RIGHT, MLN_NORTH_ORIENTATION_UP, MLN_PITCH_LIMIT_KIND_CURVE, MLN_PITCH_LIMIT_KIND_FIXED,
+    mln_animation_options, mln_axis_detent, mln_axis_elasticity, mln_axis_momentum, mln_axis_notch, mln_axis_notches,
+    mln_bearing_limit, mln_bearing_limit_data, mln_bearing_limit_locked_below, mln_camera, mln_camera_delta,
+    mln_camera_detents, mln_camera_elasticity, mln_camera_fit_area, mln_camera_fit_options, mln_camera_fit_update,
+    mln_camera_momentum, mln_camera_notches, mln_camera_options, mln_camera_query_result, mln_camera_transition_end,
+    mln_camera_transition_handler, mln_camera_update, mln_completion, mln_diagnostic, mln_edge_insets,
+    mln_free_camera_options, mln_lat_lng, mln_map, mln_map_options, mln_momentum_curve, mln_momentum_friction,
+    mln_momentum_model_data, mln_pitch_limit, mln_pitch_limit_curve, mln_pitch_limit_data, mln_status, mln_unit_bezier,
 };
 use crate::map::{command, query};
 use crate::{buffer, geo, handles};
@@ -566,14 +570,188 @@ pub(crate) fn from_camera_elasticity(elasticity: CameraElasticity) -> mln_camera
     }
 }
 
-/// The limits on the camera of a caller's map options.
+fn axis_detent(d: mln_axis_detent, axis: &str) -> Result<Detent, Error> {
+    let snap_duration = abi::duration_ms(d.snap_duration_ms, &format!("detents.{axis}.snap_duration_ms"))?;
+    let detent = Detent {
+        spacing: d.spacing,
+        offset: d.offset,
+        width: d.width,
+        strength: d.strength,
+        snap_tolerance: d.snap_tolerance,
+        snap_duration,
+    };
+    detent.validate().map_err(|error| Error::invalid_argument(format!("detents.{axis}: {}", error.message)))?;
+    Ok(detent)
+}
+
+fn camera_detents(d: mln_camera_detents) -> Result<CameraDetents, Error> {
+    Ok(CameraDetents {
+        zoom: axis_detent(d.zoom, "zoom")?,
+        bearing: axis_detent(d.bearing, "bearing")?,
+        pitch: axis_detent(d.pitch, "pitch")?,
+    })
+}
+
+pub(crate) fn from_camera_detents(d: CameraDetents) -> mln_camera_detents {
+    let axis = |detent: Detent| mln_axis_detent {
+        spacing: detent.spacing,
+        offset: detent.offset,
+        width: detent.width,
+        strength: detent.strength,
+        snap_tolerance: detent.snap_tolerance,
+        snap_duration_ms: detent.snap_duration.as_secs_f64() * 1000.0,
+    };
+    mln_camera_detents { zoom: axis(d.zoom), bearing: axis(d.bearing), pitch: axis(d.pitch) }
+}
+
+const _: () = assert!(MAX_AXIS_NOTCHES == MLN_CAMERA_AXIS_NOTCH_CAPACITY as usize);
+
+/// # Safety
+///
+/// Each count and the entries it names must be initialized.
+pub(crate) unsafe fn camera_notches(n: *const mln_camera_notches) -> Result<CameraNotches, Error> {
+    let axis = |a: *const mln_axis_notches| {
+        // SAFETY: only the initialized prefix is read, after checking its length.
+        let values = unsafe {
+            let count = (*a).notch_count;
+            if count > MAX_AXIS_NOTCHES {
+                return Err(Error::invalid_argument("too many notches on a camera axis"));
+            }
+            core::slice::from_raw_parts((&raw const (*a).notches).cast::<mln_axis_notch>(), count)
+        };
+        Ok(values.iter().map(|n| Notch { spacing: n.spacing, offset: n.offset, kind: n.kind }).collect())
+    };
+    // SAFETY: the caller provides all three axes.
+    let notches = unsafe {
+        CameraNotches {
+            zoom: axis(&raw const (*n).zoom)?,
+            bearing: axis(&raw const (*n).bearing)?,
+            pitch: axis(&raw const (*n).pitch)?,
+        }
+    };
+    notches.validate()?;
+    Ok(notches)
+}
+
+pub(crate) fn from_camera_notches(n: &CameraNotches) -> mln_camera_notches {
+    let axis = |grids: &[Notch]| {
+        let mut notches = [mln_axis_notch { spacing: 0.0, offset: 0.0, kind: 0 }; MAX_AXIS_NOTCHES];
+        for (out, &Notch { spacing, offset, kind }) in notches.iter_mut().zip(grids) {
+            *out = mln_axis_notch { spacing, offset, kind };
+        }
+        mln_axis_notches { notch_count: grids.len(), notches }
+    };
+    mln_camera_notches { zoom: axis(&n.zoom), bearing: axis(&n.bearing), pitch: axis(&n.pitch) }
+}
+
+/// # Safety
+///
+/// `m` points to a readable `mln_axis_momentum` whose `model` is initialized.
+/// When `model` is not `MLN_MOMENTUM_MODEL_NONE`, the active variant of `data`
+/// and `min_speed`, `max_speed`, and `max_distance` must also be initialized.
+unsafe fn axis_momentum(m: *const mln_axis_momentum, axis: &str) -> Result<Option<MomentumDecay>, Error> {
+    // SAFETY: `model` is always initialized; other members are read only when
+    // `model` selects an active decay.
+    let model = unsafe { (&raw const (*m).model).read() };
+    let model = match model {
+        MLN_MOMENTUM_MODEL_NONE => return Ok(None),
+        MLN_MOMENTUM_MODEL_FRICTION => {
+            // SAFETY: `model` selects the `friction` variant.
+            let f = unsafe { (&raw const (*m).data.friction).read() };
+            let half_life = abi::positive_duration_ms(f.half_life_ms, &format!("momentum.{axis}.half_life_ms"))?;
+            MomentumDecayModel::Friction { half_life, stop_speed: f.stop_speed }
+        }
+        MLN_MOMENTUM_MODEL_CURVE => {
+            // SAFETY: `model` selects the `curve` variant.
+            let c = unsafe { (&raw const (*m).data.curve).read() };
+            let duration = abi::positive_duration_ms(c.duration_ms, &format!("momentum.{axis}.duration_ms"))?;
+            let easing = MomentumEasing { x1: c.easing.x1, y1: c.easing.y1, x2: c.easing.x2, y2: c.easing.y2 };
+            MomentumDecayModel::Curve {
+                reference_speed: c.reference_speed,
+                duration,
+                exponent: c.duration_exponent,
+                easing,
+            }
+        }
+        other => return Err(Error::invalid_argument(format!("momentum.{axis} has invalid model {other}"))),
+    };
+    // SAFETY: `model` is an active decay, so the speed/distance bounds are initialized.
+    let (min_speed, max_speed, max_distance) = unsafe {
+        ((&raw const (*m).min_speed).read(), (&raw const (*m).max_speed).read(), (&raw const (*m).max_distance).read())
+    };
+    let decay = MomentumDecay { model, min_speed, max_speed, max_distance };
+    decay.validate().map_err(|error| Error::invalid_argument(format!("momentum.{axis}: {}", error.message)))?;
+    Ok(Some(decay))
+}
+
+/// # Safety
+///
+/// Each axis of `m` satisfies [`axis_momentum`]'s contract.
+unsafe fn camera_momentum(m: *const mln_camera_momentum) -> Result<CameraMomentum, Error> {
+    // SAFETY: the caller provides all four axes.
+    unsafe {
+        Ok(CameraMomentum {
+            pan: axis_momentum(&raw const (*m).pan, "pan")?,
+            zoom: axis_momentum(&raw const (*m).zoom, "zoom")?,
+            bearing: axis_momentum(&raw const (*m).bearing, "bearing")?,
+            pitch: axis_momentum(&raw const (*m).pitch, "pitch")?,
+        })
+    }
+}
+
+pub(crate) fn from_camera_momentum(m: &CameraMomentum) -> mln_camera_momentum {
+    let axis = |decay: Option<MomentumDecay>| match decay {
+        None => mln_axis_momentum {
+            model: MLN_MOMENTUM_MODEL_NONE,
+            data: mln_momentum_model_data { friction: mln_momentum_friction { half_life_ms: 0.0, stop_speed: 0.0 } },
+            min_speed: 0.0,
+            max_speed: 0.0,
+            max_distance: 0.0,
+        },
+        Some(decay) => {
+            let (model, data) = match decay.model {
+                MomentumDecayModel::Friction { half_life, stop_speed } => (
+                    MLN_MOMENTUM_MODEL_FRICTION,
+                    mln_momentum_model_data {
+                        friction: mln_momentum_friction { half_life_ms: half_life.as_secs_f64() * 1000.0, stop_speed },
+                    },
+                ),
+                MomentumDecayModel::Curve { reference_speed, duration, exponent, easing } => (
+                    MLN_MOMENTUM_MODEL_CURVE,
+                    mln_momentum_model_data {
+                        curve: mln_momentum_curve {
+                            reference_speed,
+                            duration_ms: duration.as_secs_f64() * 1000.0,
+                            duration_exponent: exponent,
+                            easing: mln_unit_bezier { x1: easing.x1, y1: easing.y1, x2: easing.x2, y2: easing.y2 },
+                        },
+                    },
+                ),
+            };
+            mln_axis_momentum {
+                model,
+                data,
+                min_speed: decay.min_speed,
+                max_speed: decay.max_speed,
+                max_distance: decay.max_distance,
+            }
+        }
+    };
+    mln_camera_momentum { pan: axis(m.pan), zoom: axis(m.zoom), bearing: axis(m.bearing), pitch: axis(m.pitch) }
+}
+
+/// The camera settings of a caller's map options.
 ///
 /// # Safety
 ///
 /// As [`viewport_options`].
-pub(crate) unsafe fn bound_options(fields: Fields, options: *const mln_map_options) -> Result<BoundOptions, Error> {
+pub(crate) unsafe fn camera_settings_options(
+    fields: Fields,
+    options: *const mln_map_options,
+) -> Result<CameraSettingsOptions, Error> {
     // SAFETY: the caller's contract; each member is read only when its bit is
-    // set.
+    // set. `notches` and `momentum` are parsed directly by pointer so inactive
+    // entries/fields are never read.
     let (
         bounds,
         constrain_mode,
@@ -584,6 +762,7 @@ pub(crate) unsafe fn bound_options(fields: Fields, options: *const mln_map_optio
         bearing,
         globe_pan_mode,
         elasticity,
+        detents,
         animation,
     ) = unsafe {
         (
@@ -596,6 +775,7 @@ pub(crate) unsafe fn bound_options(fields: Fields, options: *const mln_map_optio
             fields.read(MLN_MAP_OPTION_BEARING_LIMIT, &raw const (*options).bearing_limit),
             fields.read(MLN_MAP_OPTION_GLOBE_PAN_MODE, &raw const (*options).globe_pan_mode),
             fields.read(MLN_MAP_OPTION_ELASTICITY, &raw const (*options).elasticity),
+            fields.read(MLN_MAP_OPTION_DETENTS, &raw const (*options).detents),
             fields.read(MLN_MAP_OPTION_BOUNDS_ANIMATION, &raw const (*options).bounds_animation),
         )
     };
@@ -626,6 +806,15 @@ pub(crate) unsafe fn bound_options(fields: Fields, options: *const mln_map_optio
     let max_pitch = max_pitch.map(pitch_limit).transpose()?;
     let bearing = bearing.map(bearing_limit).transpose()?;
     let elasticity = elasticity.map(camera_elasticity).transpose()?;
+    let detents = detents.map(camera_detents).transpose()?;
+    // SAFETY: `MLN_MAP_OPTION_NOTCHES` / `MLN_MAP_OPTION_MOMENTUM` guarantee
+    // the active fields of those members are initialized.
+    let notches = unsafe {
+        fields.has(MLN_MAP_OPTION_NOTCHES).then(|| camera_notches(&raw const (*options).notches)).transpose()?
+    };
+    let momentum = unsafe {
+        fields.has(MLN_MAP_OPTION_MOMENTUM).then(|| camera_momentum(&raw const (*options).momentum)).transpose()?
+    };
     let animation = animation
         .as_ref()
         .map(|anim| {
@@ -645,7 +834,7 @@ pub(crate) unsafe fn bound_options(fields: Fields, options: *const mln_map_optio
     {
         return Err(Error::invalid_argument("min_pitch must be less than or equal to max_pitch"));
     }
-    Ok(BoundOptions {
+    Ok(CameraSettingsOptions {
         bounds,
         constrain_mode,
         max_zoom,
@@ -655,6 +844,9 @@ pub(crate) unsafe fn bound_options(fields: Fields, options: *const mln_map_optio
         bearing,
         globe_pan_mode,
         elasticity,
+        detents,
+        notches,
+        momentum,
         animation,
     })
 }
@@ -717,9 +909,11 @@ pub(crate) unsafe extern "C" fn mln_map_apply_camera_delta(
             bearing: fields.get(MLN_CAMERA_DELTA_BEARING, delta.bearing),
             pitch: fields.get(MLN_CAMERA_DELTA_PITCH, delta.pitch),
             anchor: anchor.map(|anchor| ScreenCoordinate::new(anchor.x, anchor.y)),
-            momentum: None,
+            release: None,
             animation,
             phase: GesturePhase::None,
+            interrupt_only: None,
+            discrete: false,
         };
         delta.validate().map_err(|error| Error::invalid_argument(error.to_string()))?;
         // SAFETY: the caller's contract.
@@ -1129,7 +1323,7 @@ mod tests {
         let mut options: mln_map_options = unsafe { core::mem::zeroed() };
         let bounds = |options: &mln_map_options| {
             // SAFETY: a local struct whose members are all initialized.
-            unsafe { bound_options(Fields::new(options.fields, u32::MAX, "fields").unwrap(), options) }
+            unsafe { camera_settings_options(Fields::new(options.fields, u32::MAX, "fields").unwrap(), options) }
         };
         options.fields = MLN_MAP_OPTION_UNBOUNDED;
         assert_eq!(bounds(&options).unwrap().bounds, Some(LatLngBounds::infinite()));

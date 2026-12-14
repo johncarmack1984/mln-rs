@@ -15,12 +15,13 @@ use mln_style::types::ProjectionDefinition;
 
 use crate::UpdateReader;
 use crate::camera::{
-    AnimationOptions, BoundOptions, CameraDelta, CameraOptions, CameraProjection, CameraUpdate, CameraUpdateMode,
-    ConstrainMode, FreeCameraOptions, GesturePhase, MapView, NorthOrientation, ViewConverter, ViewProjection, Viewport,
+    AnimationOptions, CameraDelta, CameraDetents, CameraMomentum, CameraOptions, CameraProjection,
+    CameraSettingsOptions, CameraUpdate, CameraUpdateMode, ConstrainMode, FreeCameraOptions, GesturePhase, MapView,
+    NorthOrientation, ViewConverter, ViewProjection, Viewport,
 };
 use crate::exec::queue::Queue;
 use crate::geo::{EdgeInsets, ScreenCoordinate};
-use crate::map::snapshot::{CameraBounds, FreeCamera, TileSettings};
+use crate::map::snapshot::{CameraSettings, FreeCamera, TileSettings};
 use crate::map::{Map, MapMode, MapOptions};
 use crate::storage::stub_file_source::{ResponseType, StubFileSource};
 
@@ -34,6 +35,38 @@ fn ll(lat: f64, lon: f64) -> LatLng {
 
 fn insets(top: f64, left: f64, bottom: f64, right: f64) -> EdgeInsets {
     EdgeInsets::new(top, left, bottom, right)
+}
+
+#[test]
+fn changing_detents_preserves_held_overscroll_and_its_return() {
+    let run_loop = Queue::<()>::new();
+    let mut map = map(MapOptions { size: Size::new(512, 512), ..Default::default() }, &run_loop);
+    map.set_camera_settings(&CameraSettingsOptions { max_zoom: Some(10.0), ..Default::default() }).unwrap();
+    map.jump_to(&CameraOptions { zoom: Some(10.0), ..Default::default() });
+    map.apply_camera_delta(&CameraDelta { scale: Some(2.0), phase: GesturePhase::Begin, ..Default::default() })
+        .unwrap();
+    let held = map.camera().zoom;
+    assert!(held > 10.0);
+    map.set_camera_settings(&CameraSettingsOptions {
+        detents: Some(CameraDetents::NONE),
+        momentum: Some(CameraMomentum::NONE),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(map.camera_settings().detents, CameraDetents::NONE);
+    assert_eq!(map.camera_settings().momentum, CameraMomentum::NONE);
+    assert_eq!(map.camera().zoom, held);
+    assert!(map.snapshot().gesture_in_progress);
+
+    map.apply_camera_delta(&CameraDelta { phase: GesturePhase::End, ..Default::default() }).unwrap();
+    map.set_camera_settings(&CameraSettingsOptions {
+        detents: Some(CameraDetents::DEFAULT),
+        momentum: Some(CameraMomentum::DEFAULT),
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(map.snapshot().transition_in_progress);
+    assert_eq!(map.camera().zoom, held);
 }
 
 #[test]
@@ -53,12 +86,12 @@ fn snapshot_reports_every_member() {
     assert!(!snapshot.fully_loaded);
     assert!(!snapshot.gesture_in_progress);
     assert!(!snapshot.transition_in_progress);
-    assert_eq!(snapshot.bounds.bounds, None);
+    assert_eq!(snapshot.camera_settings.bounds, None);
     assert_eq!(snapshot.tile.prefetch_zoom_delta, 4);
     assert_eq!(snapshot.tile.lod_zoom_tolerance, 2.5);
 
     let bounds = LatLngBounds::hull(ll(-10.0, -20.0), ll(30.0, 40.0));
-    map.set_bounds(&BoundOptions {
+    map.set_camera_settings(&CameraSettingsOptions {
         bounds: Some(bounds),
         min_zoom: Some(1.0),
         max_zoom: Some(18.0),
@@ -106,8 +139,8 @@ fn snapshot_reports_every_member() {
     assert_eq!(tile.lod_zoom_shift, -0.5);
 
     assert_eq!(
-        snapshot.bounds,
-        CameraBounds {
+        snapshot.camera_settings,
+        CameraSettings {
             bounds: Some(bounds),
             constrain_mode: ConstrainMode::WidthAndHeight,
             min_zoom: 1.0,
@@ -117,6 +150,9 @@ fn snapshot_reports_every_member() {
             bearing: crate::camera::BearingLimit::DEFAULT,
             globe_pan_mode: crate::camera::GlobePanMode::Turntable,
             elasticity: crate::camera::CameraElasticity::DEFAULT,
+            detents: CameraDetents::DEFAULT,
+            notches: Arc::default(),
+            momentum: CameraMomentum::DEFAULT,
         }
     );
 
@@ -142,7 +178,7 @@ fn snapshot_reports_every_member() {
     assert_eq!(view.extent.scale_factor, 2.0);
     assert_eq!(view.viewport.camera_projection, CameraProjection::Oblique { height_offset: DVec2::new(0.25, -0.5) });
     assert_eq!(view.viewport.north_orientation, NorthOrientation::Rightwards);
-    assert_eq!(snapshot.bounds.constrain_mode, ConstrainMode::WidthAndHeight);
+    assert_eq!(snapshot.camera_settings.constrain_mode, ConstrainMode::WidthAndHeight);
     assert_eq!(view.viewport.frustum_offset, insets(1.0, 2.0, 3.0, 4.0));
     assert!(!view.viewport.center_clamped_to_ground);
     assert!(!map.center_clamped_to_ground());
@@ -158,30 +194,36 @@ fn snapshot_reports_every_member() {
 fn bounds_that_cross_the_current_limits_change_nothing() {
     let run_loop = Queue::<()>::new();
     let mut map = map(MapOptions { size: Size::new(256, 256), ..Default::default() }, &run_loop);
-    map.set_bounds(&BoundOptions { min_zoom: Some(2.0), max_zoom: Some(10.0), ..Default::default() }).unwrap();
+    map.set_camera_settings(&CameraSettingsOptions { min_zoom: Some(2.0), max_zoom: Some(10.0), ..Default::default() })
+        .unwrap();
     let generation = map.generation();
 
     // A minimum above the maximum that stays.
-    assert!(map.set_bounds(&BoundOptions { min_zoom: Some(12.0), ..Default::default() }).is_err());
-    let bounds = map.snapshot().bounds;
+    assert!(map.set_camera_settings(&CameraSettingsOptions { min_zoom: Some(12.0), ..Default::default() }).is_err());
+    let bounds = map.snapshot().camera_settings;
     assert_eq!((2.0, 10.0), (bounds.min_zoom, bounds.max_zoom));
     assert_eq!(generation, map.generation());
 
     // Both at once move the range, which lifts the zoom to its new minimum.
-    map.set_bounds(&BoundOptions { min_zoom: Some(12.0), max_zoom: Some(14.0), ..Default::default() }).unwrap();
-    let bounds = map.snapshot().bounds;
+    map.set_camera_settings(&CameraSettingsOptions {
+        min_zoom: Some(12.0),
+        max_zoom: Some(14.0),
+        ..Default::default()
+    })
+    .unwrap();
+    let bounds = map.snapshot().camera_settings;
     assert_eq!((12.0, 14.0), (bounds.min_zoom, bounds.max_zoom));
     assert_abs_diff_eq!(12.0, map.snapshot().view.camera.zoom, epsilon = 1e-9);
 }
 
-/// Tightening limits with `BoundOptions.animation` eases the camera into the
+/// Tightening limits with `CameraSettingsOptions.animation` eases the camera into the
 /// new limits instead of snapping immediately, while omitting `animation`
 /// clamps at once.
 #[test]
 fn set_bounds_animation_eases_into_tightened_limits() {
     let run_loop = Queue::<()>::new();
     let mut map = map(MapOptions { size: Size::new(512, 512), ..Default::default() }, &run_loop);
-    map.set_bounds(&BoundOptions {
+    map.set_camera_settings(&CameraSettingsOptions {
         max_pitch: Some(crate::camera::PitchLimit::Fixed(60.0)),
         bearing: Some(crate::camera::BearingLimit::Free),
         ..Default::default()
@@ -190,7 +232,7 @@ fn set_bounds_animation_eases_into_tightened_limits() {
     map.jump_to(&CameraOptions { zoom: Some(14.0), pitch: Some(55.0), bearing: Some(60.0), ..Default::default() });
 
     let start = crate::tests::hold_clock(&map.frame_clock());
-    map.set_bounds(&BoundOptions {
+    map.set_camera_settings(&CameraSettingsOptions {
         max_pitch: Some(crate::camera::PitchLimit::Fixed(20.0)),
         bearing: Some(crate::camera::BearingLimit::NORTH_UP),
         animation: Some(AnimationOptions {
@@ -205,8 +247,8 @@ fn set_bounds_animation_eases_into_tightened_limits() {
     // Immediately after calling set_bounds, limits are stored in the snapshot
     // while the camera is still easing from its previous pose.
     let mid_snap = map.snapshot();
-    assert_eq!(mid_snap.bounds.max_pitch, crate::camera::PitchLimit::Fixed(20.0));
-    assert_eq!(mid_snap.bounds.bearing, crate::camera::BearingLimit::NORTH_UP);
+    assert_eq!(mid_snap.camera_settings.max_pitch, crate::camera::PitchLimit::Fixed(20.0));
+    assert_eq!(mid_snap.camera_settings.bearing, crate::camera::BearingLimit::NORTH_UP);
 
     // Halfway through the 400ms linear ease, pitch and bearing are midway.
     super::set_time(&mut map, start + Duration::from_millis(200));
@@ -223,14 +265,14 @@ fn set_bounds_animation_eases_into_tightened_limits() {
     // An unrelated bearing-only ease started mid-way through a pitch-settling
     // ease preserves the settling pitch animation instead of snapping it.
     let p_start = start + Duration::from_millis(400);
-    map.set_bounds(&BoundOptions {
+    map.set_camera_settings(&CameraSettingsOptions {
         max_pitch: Some(crate::camera::PitchLimit::Fixed(60.0)),
         bearing: Some(crate::camera::BearingLimit::Free),
         ..Default::default()
     })
     .unwrap();
     map.jump_to(&CameraOptions { zoom: Some(14.0), pitch: Some(55.0), bearing: Some(0.0), ..Default::default() });
-    map.set_bounds(&BoundOptions {
+    map.set_camera_settings(&CameraSettingsOptions {
         max_pitch: Some(crate::camera::PitchLimit::Fixed(20.0)),
         animation: Some(AnimationOptions {
             duration: Some(Duration::from_millis(400)),
@@ -260,10 +302,11 @@ fn set_bounds_animation_eases_into_tightened_limits() {
 
     // Non-animated spatial tightening publishes a renderer update (via jump_to)
     // when it moves an out-of-bounds center.
-    map.set_bounds(&BoundOptions { bounds: Some(LatLngBounds::world()), ..Default::default() }).unwrap();
+    map.set_camera_settings(&CameraSettingsOptions { bounds: Some(LatLngBounds::world()), ..Default::default() })
+        .unwrap();
     map.jump_to(&CameraOptions { center: Some(ll(0.0, 0.0)), zoom: Some(12.0), ..Default::default() });
     let gen_before = map.snapshot().update_generation;
-    map.set_bounds(&BoundOptions {
+    map.set_camera_settings(&CameraSettingsOptions {
         bounds: Some(LatLngBounds::hull(ll(10.0, 10.0), ll(20.0, 20.0))),
         ..Default::default()
     })
@@ -274,14 +317,15 @@ fn set_bounds_animation_eases_into_tightened_limits() {
         after_spatial.update_generation > gen_before,
         "immediate spatial set_bounds must publish a renderer update"
     );
-    map.set_bounds(&BoundOptions { bounds: Some(LatLngBounds::world()), ..Default::default() }).unwrap();
+    map.set_camera_settings(&CameraSettingsOptions { bounds: Some(LatLngBounds::world()), ..Default::default() })
+        .unwrap();
 
     // Tightening geographic bounds in default HeightOnly mode eases an
     // out-of-bounds center smoothly instead of snapping, and cancelling an
     // animated limit tightening settles the camera inside the stored limits.
     let start2 = p_start + Duration::from_millis(400);
     map.jump_to(&CameraOptions { center: Some(ll(0.0, 0.0)), zoom: Some(12.0), ..Default::default() });
-    map.set_bounds(&BoundOptions {
+    map.set_camera_settings(&CameraSettingsOptions {
         bounds: Some(LatLngBounds::hull(ll(10.0, 10.0), ll(20.0, 20.0))),
         min_zoom: Some(14.0),
         animation: Some(AnimationOptions {
@@ -308,7 +352,7 @@ fn set_bounds_animation_eases_into_tightened_limits() {
     // Animated limit tightening cancels stale in-flight animations rather than
     // letting them compose alongside the settling ease outside the new limits.
     let start3 = start2 + Duration::from_millis(200);
-    map.set_bounds(&BoundOptions {
+    map.set_camera_settings(&CameraSettingsOptions {
         bounds: Some(LatLngBounds::world()),
         min_zoom: Some(0.0),
         max_pitch: Some(crate::camera::PitchLimit::Fixed(60.0)),
@@ -333,7 +377,7 @@ fn set_bounds_animation_eases_into_tightened_limits() {
         },
         ..Default::default()
     });
-    map.set_bounds(&BoundOptions {
+    map.set_camera_settings(&CameraSettingsOptions {
         max_zoom: Some(5.0),
         max_pitch: Some(crate::camera::PitchLimit::Fixed(20.0)),
         bearing: Some(crate::camera::BearingLimit::NORTH_UP),
@@ -358,7 +402,7 @@ fn set_bounds_animation_eases_into_tightened_limits() {
 
     // Animated `WidthAndHeight` from another world copy rebases to copy 0
     // without starting a 360° animation and still publishes a renderer update.
-    map.set_bounds(&BoundOptions {
+    map.set_camera_settings(&CameraSettingsOptions {
         bounds: Some(LatLngBounds::infinite()),
         constrain_mode: Some(ConstrainMode::HeightOnly),
         ..Default::default()
@@ -366,7 +410,7 @@ fn set_bounds_animation_eases_into_tightened_limits() {
     .unwrap();
     map.jump_to(&CameraOptions { center: Some(ll(0.0, 370.0)), zoom: Some(3.0), ..Default::default() });
     let gen_before = map.snapshot().update_generation;
-    map.set_bounds(&BoundOptions {
+    map.set_camera_settings(&CameraSettingsOptions {
         constrain_mode: Some(ConstrainMode::WidthAndHeight),
         animation: Some(AnimationOptions { duration: Some(Duration::from_millis(400)), ..Default::default() }),
         ..Default::default()
@@ -378,7 +422,11 @@ fn set_bounds_animation_eases_into_tightened_limits() {
     assert!(after_rebase.update_generation > gen_before);
 
     // Enabling `WidthAndHeight` with animation mid-ease shifts the surviving path too.
-    map.set_bounds(&BoundOptions { constrain_mode: Some(ConstrainMode::HeightOnly), ..Default::default() }).unwrap();
+    map.set_camera_settings(&CameraSettingsOptions {
+        constrain_mode: Some(ConstrainMode::HeightOnly),
+        ..Default::default()
+    })
+    .unwrap();
     map.jump_to(&CameraOptions { center: Some(ll(0.0, 370.0)), zoom: Some(3.0), ..Default::default() });
     let start4 = start3 + Duration::from_millis(800);
     super::set_time(&mut map, start4);
@@ -388,7 +436,7 @@ fn set_bounds_animation_eases_into_tightened_limits() {
         animation: AnimationOptions { duration: Some(Duration::from_millis(400)), ..Default::default() },
         ..CameraUpdate::default()
     });
-    map.set_bounds(&BoundOptions {
+    map.set_camera_settings(&CameraSettingsOptions {
         constrain_mode: Some(ConstrainMode::WidthAndHeight),
         animation: Some(AnimationOptions { duration: Some(Duration::from_millis(400)), ..Default::default() }),
         ..Default::default()
@@ -413,7 +461,7 @@ fn set_bounds_animation_preserves_negative_zoom_across_projection_change() {
     assert_abs_diff_eq!(map.snapshot().view.camera.zoom, -0.75, epsilon = 1e-6);
 
     let start = crate::tests::hold_clock(&map.frame_clock());
-    map.set_bounds(&BoundOptions {
+    map.set_camera_settings(&CameraSettingsOptions {
         min_zoom: Some(8.0),
         animation: Some(AnimationOptions {
             duration: Some(Duration::from_millis(400)),
@@ -450,7 +498,7 @@ fn set_bounds_mercator_to_globe_preserves_legal_globe_pitch() {
             r#"{"version":8,"sources":{},"layers":[],"projection":{"type":["step",["zoom"],"vertical-perspective",5,"mercator"]}}"#,
         );
         map.process_events();
-        map.set_bounds(&BoundOptions {
+        map.set_camera_settings(&CameraSettingsOptions {
             max_pitch: Some(crate::camera::PitchLimit::Curve {
                 low_zoom: 5.0,
                 high_zoom: 6.0,
@@ -471,7 +519,7 @@ fn set_bounds_mercator_to_globe_preserves_legal_globe_pitch() {
         assert_abs_diff_eq!(map.snapshot().view.camera.pitch, 30.0, epsilon = 1e-6);
 
         let start = crate::tests::hold_clock(&map.frame_clock());
-        map.set_bounds(&BoundOptions {
+        map.set_camera_settings(&CameraSettingsOptions {
             max_zoom: Some(4.9),
             animation: animated.then(|| AnimationOptions::new(Duration::from_millis(300))),
             ..Default::default()
@@ -500,7 +548,7 @@ fn set_bounds_moving_globe_center_preserves_resolved_zoom() {
         assert!(map.snapshot().globe_rendering);
 
         let start = crate::tests::hold_clock(&map.frame_clock());
-        map.set_bounds(&BoundOptions {
+        map.set_camera_settings(&CameraSettingsOptions {
             bounds: Some(LatLngBounds::hull(ll(-1.0, -10.0), ll(1.0, 10.0))),
             animation: animated.then(|| AnimationOptions::new(Duration::from_millis(300))),
             ..Default::default()
@@ -672,7 +720,7 @@ fn a_globes_minimum_zoom_keeps_a_lower_zoom_its_latitude_allows() {
     map.jump_to(&CameraOptions { center: Some(ll(70.0, 0.0)), zoom: Some(-1.5), ..Default::default() });
     assert_abs_diff_eq!(-1.5, map.snapshot().view.camera.zoom, epsilon = 1e-9);
 
-    map.set_bounds(&BoundOptions { min_zoom: Some(0.0), ..Default::default() }).unwrap();
+    map.set_camera_settings(&CameraSettingsOptions { min_zoom: Some(0.0), ..Default::default() }).unwrap();
     assert_abs_diff_eq!(-1.5, map.snapshot().view.camera.zoom, epsilon = 1e-9);
 }
 
@@ -703,9 +751,9 @@ fn generation_grows_with_each_change() {
     assert_changed(&map, true, "set_tile_settings");
     map.set_tile_settings(&tile);
     assert_changed(&map, false, "set_tile_settings to the same settings");
-    map.set_bounds(&BoundOptions { min_pitch: Some(10.0), ..Default::default() }).unwrap();
+    map.set_camera_settings(&CameraSettingsOptions { min_pitch: Some(10.0), ..Default::default() }).unwrap();
     assert_changed(&map, true, "set_bounds");
-    map.set_bounds(&BoundOptions::default()).unwrap();
+    map.set_camera_settings(&CameraSettingsOptions::default()).unwrap();
     assert_changed(&map, false, "set_bounds with no limits");
     map.load_style_json(r#"{"version":8,"sources":{},"layers":[]}"#);
     assert_changed(&map, true, "load_json");
@@ -794,7 +842,7 @@ fn projection_from_a_view_matches_the_map() {
     let mut map = map(MapOptions { size: Size::new(400, 300), scale_factor: 1.5, ..Default::default() }, &run_loop);
     // Bounds past the antimeridian keep the center's copy of the world, which
     // the view keeps too.
-    map.set_bounds(&BoundOptions {
+    map.set_camera_settings(&CameraSettingsOptions {
         bounds: Some(LatLngBounds::hull(ll(-20.0, 170.0), ll(20.0, 200.0))),
         ..Default::default()
     })
@@ -877,7 +925,7 @@ fn projection_from_a_globe_view_matches_the_map() {
 
     let snapshot = map.snapshot();
     assert!(snapshot.globe_rendering);
-    assert_eq!(snapshot.bounds.globe_pan_mode, crate::camera::GlobePanMode::Trackball);
+    assert_eq!(snapshot.camera_settings.globe_pan_mode, crate::camera::GlobePanMode::Trackball);
     let view = snapshot.view;
     assert_eq!(view.projection, ViewProjection::vertical_perspective());
     assert!(view.camera.zoom < 0.0 && view.camera.center.latitude() > 85.0, "{:?}", view.camera);
@@ -923,8 +971,11 @@ fn screen_bounded_globe_view_round_trips_through_converter() {
     let mut map = map(MapOptions { size: Size::new(96, 96), ..Default::default() }, &run_loop);
     map.load_style_json(r#"{"version":8,"sources":{},"layers":[],"projection":{"type":"globe"}}"#);
     map.process_events();
-    map.set_bounds(&BoundOptions { max_pitch: Some(crate::camera::PitchLimit::Fixed(60.0)), ..Default::default() })
-        .unwrap();
+    map.set_camera_settings(&CameraSettingsOptions {
+        max_pitch: Some(crate::camera::PitchLimit::Fixed(60.0)),
+        ..Default::default()
+    })
+    .unwrap();
     map.jump_to(&CameraOptions {
         center: Some(ll(70.0, 0.0)),
         zoom: Some(-1.0),
@@ -932,7 +983,7 @@ fn screen_bounded_globe_view_round_trips_through_converter() {
         ..Default::default()
     });
     let free = map.transform_state().view().free_camera_options();
-    map.set_bounds(&BoundOptions {
+    map.set_camera_settings(&CameraSettingsOptions {
         bounds: Some(LatLngBounds::hull(ll(-80.0, -150.0), ll(80.0, 150.0))),
         constrain_mode: Some(ConstrainMode::Screen),
         max_pitch: Some(crate::camera::PitchLimit::Fixed(60.0)),
@@ -950,4 +1001,35 @@ fn screen_bounded_globe_view_round_trips_through_converter() {
     );
     let converter = ViewConverter::from_view(&view).unwrap();
     assert_eq!(converter.camera(), view.camera);
+}
+
+#[test]
+fn feel_only_set_camera_settings_succeeds_when_resized_viewport_exceeds_max_zoom() {
+    use crate::camera::{CameraDetents, CameraMomentum, CameraNotches, ConstrainMode, Detent, LogicalExtent, Notch};
+
+    let run_loop = Queue::<()>::new();
+    let mut map = map(MapOptions { size: Size::new(256, 256), ..Default::default() }, &run_loop);
+    map.set_camera_settings(&CameraSettingsOptions {
+        constrain_mode: Some(ConstrainMode::HeightOnly),
+        max_zoom: Some(0.0),
+        ..Default::default()
+    })
+    .unwrap();
+    // Resizing taller raises the Mercator HeightOnly screen-zoom floor above 0.0.
+    map.resize(LogicalExtent::new(Size::new(1024, 1024), 1.0)).unwrap();
+
+    let detents = CameraDetents { zoom: Detent::ZOOM, pitch: Detent::PITCH, ..CameraDetents::DEFAULT };
+    let notches = CameraNotches { zoom: vec![Notch { spacing: 1.0, offset: 0.0, kind: 3 }], ..CameraNotches::NONE };
+    map.set_camera_settings(&CameraSettingsOptions {
+        detents: Some(detents),
+        notches: Some(notches.clone()),
+        momentum: Some(CameraMomentum::NONE),
+        ..Default::default()
+    })
+    .unwrap();
+
+    let settings = map.snapshot().camera_settings;
+    assert_eq!(settings.detents, detents);
+    assert_eq!(*settings.notches, notches);
+    assert_eq!(settings.momentum, CameraMomentum::NONE);
 }

@@ -11,7 +11,6 @@ use mln_style::conversion::Convertible;
 use mln_style::error::Error;
 use mln_style::geo::{LatLng, LatLngBounds, WrapMode};
 use mln_style::geometry::for_each_point;
-use mln_style::hash::HashMap;
 use mln_style::image::StyleImage;
 use mln_style::size::Size;
 use mln_style::source::convert_source;
@@ -26,19 +25,18 @@ use crate::camera::transform::{
     CameraCommandId, CameraFields, CommandEnd, FrameClock, TerrainGround, Transform, TransformEvent,
 };
 use crate::camera::{
-    ApparentZoom, BoundOptions, Camera, CameraDelta, CameraError, CameraFitArea, CameraFitOptions, CameraFitUpdate,
-    CameraLimits, CameraOptions, CameraUpdate, Elevation, LogicalExtent, MercatorZoom, ProjectionResolver, TileOptions,
-    TransformState, ViewConverter, ViewProjection, Viewport, ViewportOptions, fit,
+    ApparentZoom, Camera, CameraDelta, CameraError, CameraFitArea, CameraFitOptions, CameraFitUpdate, CameraLimits,
+    CameraOptions, CameraSettingsOptions, CameraUpdate, Elevation, LogicalExtent, MercatorZoom, ProjectionResolver,
+    TileOptions, TransformState, ViewConverter, ViewProjection, Viewport, ViewportOptions, fit,
 };
 use crate::context::Context;
 use crate::exec::event_queue::{EventQueue, Waker};
 use crate::exec::pool::Pool;
 use crate::geo::{EdgeInsets, ScreenCoordinate};
-use crate::gestures::PendingEnd;
 use crate::map::events::{MapEvent, RenderFrameStatus};
 use crate::map::feature_state::FeatureStateStore;
 use crate::map::options::{MapOptions, UnusedStyleImagePolicy};
-use crate::map::snapshot::{CameraBounds, FreeCamera, MapSnapshot, TileSettings};
+use crate::map::snapshot::{CameraSettings, FreeCamera, MapSnapshot, TileSettings};
 use crate::map::style_loader::{LoadEvent, StyleLoader};
 use crate::map::target::AttachedTarget;
 use crate::map::{FeatureState, FeatureStateSelector, MapMode, TerrainOptions};
@@ -155,7 +153,6 @@ pub struct Map {
 
     pub(super) tiles_dirty: Arc<AtomicBool>,
     pub(super) waker_slot: Arc<Mutex<Option<Waker>>>,
-    pub(super) pending_gesture_ends: HashMap<CameraCommandId, PendingEnd>,
     pub(super) target_generation: u64,
     pub(super) system_fonts: bool,
     pub(super) local_ideographs: bool,
@@ -185,7 +182,6 @@ impl Drop for Map {
     fn drop(&mut self) {
         self.set_waker(None);
         self.close_camera();
-        self.resolve_gesture_ends();
         if let Some(attached) = self.attached.take() {
             if attached.session.device_lost().is_some() {
                 attached.session.abandon(false);
@@ -313,7 +309,6 @@ impl Map {
             command_ends: Vec::new(),
             tiles_dirty: Arc::new(AtomicBool::new(false)),
             waker_slot: Arc::new(Mutex::new(None)),
-            pending_gesture_ends: HashMap::default(),
             target_generation: 0,
             system_fonts: map_options.system_fonts,
             local_ideographs: map_options.local_ideographs,
@@ -475,7 +470,6 @@ impl Map {
     pub fn process_events(&mut self) {
         self.receive_tiles_and_drain();
         self.process_reports();
-        self.resolve_gesture_ends();
     }
 
     pub(super) fn process_reports(&mut self) {
@@ -501,24 +495,7 @@ impl Map {
     pub fn drain_events(&mut self) -> Vec<MapEvent> {
         self.process_events();
         self.forward_camera_events();
-        self.resolve_gesture_ends();
         self.events.take()
-    }
-
-    pub(super) fn resolve_gesture_ends(&mut self) {
-        if self.pending_gesture_ends.is_empty() {
-            return;
-        }
-        let generation = self.generation;
-        self.forward_camera_events();
-        self.command_ends.retain(|end| {
-            if let Some(pending) = self.pending_gesture_ends.remove(&end.command) {
-                pending.set(crate::camera::TransitionEnd { generation, ..end.end });
-                false
-            } else {
-                true
-            }
-        });
     }
 
     fn emit(&mut self, event: MapEvent) {
@@ -534,6 +511,7 @@ impl Map {
                 TransformEvent::CameraWillChange(change) => self.events.push(MapEvent::CameraWillChange(change)),
                 TransformEvent::CameraIsChanging => self.events.push(MapEvent::CameraIsChanging),
                 TransformEvent::CameraDidChange(change) => self.events.push(MapEvent::CameraDidChange(change)),
+                TransformEvent::CameraNotch(notch) => self.events.push(MapEvent::CameraNotch(notch)),
                 TransformEvent::CommandEnded(end) => self.command_ends.push(end),
             }
         }
@@ -1439,7 +1417,6 @@ impl Map {
     pub fn cancel_transitions(&mut self) {
         self.transform.cancel_transitions();
         self.on_update();
-        self.resolve_gesture_ends();
     }
 
     /// Cancels the commands whose
@@ -1451,7 +1428,6 @@ impl Map {
         if ended {
             self.on_update();
         }
-        self.resolve_gesture_ends();
     }
 
     /// Moves the camera relative to where it is, as a gesture does
@@ -1490,10 +1466,10 @@ impl Map {
     }
 
     /// Sets how drags and zooms move the camera on the globe, as
-    /// [`set_bounds`](Self::set_bounds) does.
+    /// [`set_camera_settings`](Self::set_camera_settings) does.
     #[cfg(test)]
     pub(crate) fn set_globe_pan_mode(&mut self, mode: crate::camera::GlobePanMode) {
-        let _ = self.set_bounds(&BoundOptions { globe_pan_mode: Some(mode), ..Default::default() });
+        let _ = self.set_camera_settings(&CameraSettingsOptions { globe_pan_mode: Some(mode), ..Default::default() });
     }
 
     /// Samples the camera's animations at the host's frame time, from now on,
@@ -1728,14 +1704,47 @@ impl Map {
         transform
     }
 
-    // MARK: - Bounds
+    // MARK: - Camera settings
 
-    pub fn set_bounds(&mut self, options: &BoundOptions) -> Result<(), Error> {
-        let limits = merged_limits(self.transform.state().limits(), options);
+    #[must_use]
+    pub fn camera_settings(&self) -> CameraSettings {
+        let state = self.transform.state();
+        CameraSettings {
+            bounds: state.limits().bounds,
+            constrain_mode: state.limits().constrain_mode,
+            min_zoom: state.min_zoom(),
+            max_zoom: state.limits().max_zoom,
+            min_pitch: state.limits().min_pitch,
+            max_pitch: state.limits().max_pitch,
+            bearing: state.limits().bearing,
+            globe_pan_mode: state.limits().globe_pan_mode,
+            elasticity: state.limits().elasticity,
+            detents: self.transform.detents(),
+            notches: Arc::clone(self.transform.notches()),
+            momentum: self.transform.momentum(),
+        }
+    }
+
+    pub fn set_camera_settings(&mut self, options: &CameraSettingsOptions) -> Result<(), Error> {
+        options.validate_feel()?;
         let animated = options.animation.filter(|animation| animation.duration.is_some_and(|d| !d.is_zero()));
         let before_center = self.transform.view().center(WrapMode::Unwrapped);
-        let destination = self.transform.limit_destination(&limits, animated.is_some())?;
-        if (BoundOptions { animation: None, ..*options }) != BoundOptions::default() {
+        let destination = if options.has_limit_change() {
+            let limits = merged_limits(self.transform.state().limits(), options);
+            self.transform.limit_destination(&limits, animated.is_some())?
+        } else {
+            None
+        };
+        if let Some(detents) = options.detents {
+            let _ = self.transform.set_detents(detents);
+        }
+        if let Some(notches) = &options.notches {
+            let _ = self.transform.set_notches(notches.clone());
+        }
+        if let Some(momentum) = options.momentum {
+            let _ = self.transform.set_momentum(&momentum);
+        }
+        if options.has_limit_change() || options.has_feel_change() {
             self.changed();
         }
         if let Some(camera) = destination {
@@ -1755,16 +1764,25 @@ impl Map {
         Ok(())
     }
 
-    /// Fails, changing nothing, where [`set_bounds`](Self::set_bounds) with
-    /// `bounds` would fail after
-    /// [`set_viewport_options`](Self::set_viewport_options) with `viewport`:
-    /// the viewport's north orientation decides the least zoom the view allows.
-    pub fn check_bounds_with_viewport(&self, viewport: &ViewportOptions, bounds: &BoundOptions) -> Result<(), Error> {
+    /// Fails, changing nothing, where
+    /// [`set_camera_settings`](Self::set_camera_settings) with `camera` would
+    /// fail after [`set_viewport_options`](Self::set_viewport_options) with
+    /// `viewport`: the viewport's north orientation decides the least zoom the
+    /// view allows.
+    pub fn check_camera_settings_with_viewport(
+        &self,
+        viewport: &ViewportOptions,
+        camera: &CameraSettingsOptions,
+    ) -> Result<(), Error> {
+        camera.validate_feel()?;
+        if !camera.has_limit_change() && viewport.north_orientation.is_none() {
+            return Ok(());
+        }
         let mut state = self.transform.state().clone();
         if let Some(orientation) = viewport.north_orientation {
             state.set_north_orientation(orientation);
         }
-        let limits = merged_limits(state.limits(), bounds);
+        let limits = merged_limits(state.limits(), camera);
         state.set_limits(limits)
     }
 
@@ -2030,17 +2048,7 @@ impl Map {
             gesture_in_progress: transform.is_gesture_in_progress(),
             transition_in_progress: transform.in_transition(),
             tile: self.tile,
-            bounds: CameraBounds {
-                bounds: state.limits().bounds,
-                constrain_mode: state.limits().constrain_mode,
-                min_zoom: state.min_zoom(),
-                max_zoom: state.limits().max_zoom,
-                min_pitch: state.limits().min_pitch,
-                max_pitch: state.limits().max_pitch,
-                bearing: state.limits().bearing,
-                globe_pan_mode: state.limits().globe_pan_mode,
-                elasticity: state.limits().elasticity,
-            },
+            camera_settings: self.camera_settings(),
             free_camera: FreeCamera {
                 position: free_camera.position.unwrap_or_default(),
                 orientation: free_camera.orientation.unwrap_or_default(),
@@ -2083,11 +2091,11 @@ impl Map {
 /// The settings that [`Map::apply_settings`] changes atomically. Each `None`,
 /// and each member of the options that is `None`, keeps the map's current
 /// setting.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct MapSettings {
     pub viewport: ViewportOptions,
     pub tiles: TileOptions,
-    pub bounds: BoundOptions,
+    pub camera: CameraSettingsOptions,
     /// The curve that eases the style's property transitions.
     pub transition_easing: Option<mln_style::expression::CubicBezierInterpolator>,
     /// Whether symbols fade in and out as their placements change.
@@ -2117,16 +2125,16 @@ impl Map {
     /// anything.
     pub fn apply_settings(&mut self, settings: &MapSettings) -> Result<(), Error> {
         let sets_viewport = settings.viewport != ViewportOptions::default();
-        let sets_bounds = settings.bounds != BoundOptions::default();
+        let sets_camera = settings.camera != CameraSettingsOptions::default();
         let sets_lowest_zoom = settings.viewport.north_orientation.is_some();
-        if sets_bounds || sets_lowest_zoom {
-            self.check_bounds_with_viewport(&settings.viewport, &settings.bounds)?;
+        if sets_camera || sets_lowest_zoom {
+            self.check_camera_settings_with_viewport(&settings.viewport, &settings.camera)?;
         }
         if sets_viewport {
             self.set_viewport_options(&settings.viewport);
         }
-        if sets_bounds {
-            self.set_bounds(&settings.bounds)?;
+        if sets_camera {
+            self.set_camera_settings(&settings.camera)?;
         }
         if settings.tiles != TileOptions::default() {
             self.set_tile_options(&settings.tiles);
@@ -2139,18 +2147,6 @@ impl Map {
             });
         }
         Ok(())
-    }
-
-    /// Applies a gesture `delta` after filtering continuous axes through
-    /// `detents` (`[zoom, bearing, pitch]`) against the map's live camera pose.
-    pub fn apply_gesture_delta(
-        &mut self,
-        delta: &CameraDelta,
-        detents: [Option<crate::gestures::Detent>; 3],
-    ) -> Result<CameraCommandId, Error> {
-        let camera = CameraOptions::from(self.camera());
-        let filtered = crate::gestures::apply_detents(&camera, delta, detents);
-        self.apply_camera_delta(&filtered).map_err(|error| Error::invalid_argument(error.to_string()))
     }
 
     /// The style's layers, from bottom to top.
@@ -2219,7 +2215,7 @@ fn changed_sources(before: &Style, after: &Style) -> Vec<String> {
 }
 
 /// `current` with the limits that `options` sets.
-fn merged_limits(current: &CameraLimits, options: &BoundOptions) -> CameraLimits {
+fn merged_limits(current: &CameraLimits, options: &CameraSettingsOptions) -> CameraLimits {
     CameraLimits {
         bounds: options.bounds.or(current.bounds),
         constrain_mode: options.constrain_mode.unwrap_or(current.constrain_mode),

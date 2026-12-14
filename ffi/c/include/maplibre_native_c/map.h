@@ -848,11 +848,171 @@ typedef struct mln_camera_elasticity {
 } mln_camera_elasticity;
 
 /**
- * All the limits on a map's camera.
+ * Preferred stops every `spacing` from `offset`, in zoom levels or degrees,
+ * with optional mid-gesture magnetic resistance and post-glide settling.
+ * Bearing stops lie within one turn from `offset`. An all-zero struct disables
+ * both resistance and snapping.
+ *
+ * Otherwise all fields must be finite, with positive `spacing`, non-negative
+ * `width`, `strength` in [0, 1], non-negative `snap_tolerance`, and
+ * non-negative `snap_duration_ms` (zero settles without easing). Setting
+ * `width` or `strength` to 0 disables resistance; setting `snap_tolerance` to
+ * 0 disables snapping, while preserving the other fields. Snaps apply only to
+ * axes that the gesture changed.
+ */
+typedef struct mln_axis_detent {
+  /** Positive distance between stops. */
+  double spacing;
+  double offset;
+  /** Non-negative half-width of the resistance well on each side of a stop. */
+  double width;
+  /** Fraction of motion absorbed at a stop, from 0 to 1. */
+  double strength;
+  /** Non-negative post-glide capture distance around each stop. */
+  double snap_tolerance;
+  /** Non-negative settle duration in milliseconds; zero settles at once. */
+  double snap_duration_ms;
+} mln_axis_detent;
+
+/**
+ * Preferred stops per axis. By default only bearing has a detent: magnetic
+ * resistance within 12 degrees of north at strength 0.5, and post-glide snap
+ * within 7 degrees of north over 300 ms. A zeroed value disables detents on
+ * every axis.
+ */
+typedef struct mln_camera_detents {
+  mln_axis_detent zoom;
+  mln_axis_detent bearing;
+  mln_axis_detent pitch;
+} mln_camera_detents;
+
+/** The most notch grids on one axis. */
+#define MLN_CAMERA_AXIS_NOTCH_CAPACITY 8
+
+/**
+ * Feedback points every `spacing` from `offset`, in zoom levels or degrees.
+ * Bearing points lie within one turn from the offset.
+ */
+typedef struct mln_axis_notch {
+  /** Positive distance between points. */
+  double spacing;
+  double offset;
+  /** The host's identifier for the feedback to play. */
+  uint32_t kind;
+} mln_axis_notch;
+
+/** Feedback on one axis. When several points coincide, the first wins. */
+typedef struct mln_axis_notches {
+  size_t notch_count;
+  mln_axis_notch notches[MLN_CAMERA_AXIS_NOTCH_CAPACITY] MLN_BINDING(
+    "length=notch_count"
+  );
+} mln_axis_notches;
+
+/** Feedback grids per axis. By default only north reports, with kind 0. */
+typedef struct mln_camera_notches {
+  mln_axis_notches zoom;
+  mln_axis_notches bearing;
+  mln_axis_notches pitch;
+} mln_camera_notches;
+
+/** How an axis's glide unfolds from its release speed. */
+typedef enum mln_momentum_model : uint32_t {
+  /** Disables gliding after release on this axis. */
+  MLN_MOMENTUM_MODEL_NONE = 0,
+  /**
+   * The speed halves every `half_life_ms`, until it drops to `stop_speed`.
+   * UIScrollView's normal deceleration is a half-life of 346 ms, and its fast
+   * deceleration 69 ms.
+   */
+  MLN_MOMENTUM_MODEL_FRICTION = 1,
+  /**
+   * The glide lasts `duration_ms` × (speed / `reference_speed`) to the power
+   * of `duration_exponent`, and follows `easing`, starting at the release
+   * speed.
+   */
+  MLN_MOMENTUM_MODEL_CURVE = 2,
+} mln_momentum_model;
+
+/** Parameters of a friction glide. */
+typedef struct mln_momentum_friction {
+  /** Positive. */
+  double half_life_ms;
+  /** Positive speed at which the glide ends, in the axis's unit per second. */
+  double stop_speed;
+} mln_momentum_friction;
+
+/** Parameters of a curve glide (such as Android's OverScroller fling). */
+typedef struct mln_momentum_curve {
+  /** Positive speed that lasts `duration_ms`. */
+  double reference_speed;
+  /** Positive duration at `reference_speed`, in milliseconds. */
+  double duration_ms;
+  /** Finite and above -1; controls how duration grows with release speed. */
+  double duration_exponent;
+  /**
+   * Share of the glide covered over the share of its duration. Control points
+   * are in [0, 1], with `x1` and `y1` above 0.
+   */
+  mln_unit_bezier easing;
+} mln_momentum_curve;
+
+/** Parameters of each momentum decay model. */
+typedef union mln_momentum_model_data {
+  mln_momentum_friction friction
+    MLN_BINDING("variant=MLN_MOMENTUM_MODEL_FRICTION");
+  mln_momentum_curve curve MLN_BINDING("variant=MLN_MOMENTUM_MODEL_CURVE");
+} mln_momentum_model_data;
+
+/**
+ * How one axis glides after a gesture releases, in the axis's unit: logical
+ * pixels for pan, zoom levels for zoom, and degrees for bearing and pitch,
+ * with speeds per second.
+ *
+ * When `model` is MLN_MOMENTUM_MODEL_NONE (including a zeroed struct), gliding
+ * is disabled on this axis and `data`, `min_speed`, `max_speed`, and
+ * `max_distance` are ignored and need not be initialized.
+ */
+typedef struct mln_axis_momentum {
+  mln_momentum_model model;
+  mln_momentum_model_data data
+    MLN_BINDING("tag=model;empty_variant=MLN_MOMENTUM_MODEL_NONE");
+  /** A slower release doesn't glide. Finite and not negative. */
+  double min_speed;
+  /** A faster release counts as this speed. Positive; may be infinite. */
+  double max_speed;
+  /**
+   * The farthest the axis glides. Positive; may be infinite.
+   */
+  double max_distance;
+} mln_axis_momentum;
+
+/**
+ * Post-release glide rules per axis. By default every axis uses friction with
+ * a 140 ms half-life, a minimum speed of 0, and no maximum speed or distance
+ * (INFINITY), with these per-axis defaults:
+ *
+ * - Pan stops at 10 logical pixels per second, needs a release of at least
+ *   200, and caps release speed at 10000.
+ * - Zoom stops at 0.01 levels per second and glides at most 2.5 levels.
+ * - Bearing stops at 1 degree per second and needs a release of at least 60.
+ * - Pitch stops at 1 degree per second and needs a release of at least 5.
+ *
+ * A zeroed value disables gliding on every axis.
+ */
+typedef struct mln_camera_momentum {
+  mln_axis_momentum pan;
+  mln_axis_momentum zoom;
+  mln_axis_momentum bearing;
+  mln_axis_momentum pitch;
+} mln_camera_momentum;
+
+/**
+ * The map's camera limits, elasticity, detents, notches, and momentum.
  *
  * Its members mean the same as those of mln_map_options.
  */
-typedef struct mln_camera_bounds {
+typedef struct mln_camera_settings {
   /**
    * The area that the camera's center stays within. When `unbounded` is true,
    * it covers the whole world.
@@ -873,7 +1033,11 @@ typedef struct mln_camera_bounds {
   mln_globe_pan_mode globe_pan_mode;
   /** Interactive rubber-band and spring-back parameters. */
   mln_camera_elasticity elasticity;
-} mln_camera_bounds;
+  /** Preferred stops per axis: mid-gesture resistance and post-glide snaps. */
+  mln_camera_detents detents;
+  mln_camera_notches notches;
+  mln_camera_momentum momentum;
+} mln_camera_settings;
 
 /** The area that an offline region covers. */
 typedef union mln_offline_region_shape {
@@ -1346,6 +1510,9 @@ typedef enum MLN_BINDING("kind=bitmask") mln_map_option_field : uint32_t {
   MLN_MAP_OPTION_BEARING_LIMIT = 1U << 18U,
   MLN_MAP_OPTION_BOUNDS_ANIMATION = 1U << 19U,
   MLN_MAP_OPTION_ELASTICITY = 1U << 20U,
+  MLN_MAP_OPTION_DETENTS = 1U << 21U,
+  MLN_MAP_OPTION_NOTCHES = 1U << 22U,
+  MLN_MAP_OPTION_MOMENTUM = 1U << 23U,
 } mln_map_option_field;
 
 /** A set of mln_map_option_field bits. */
@@ -1449,6 +1616,15 @@ typedef struct mln_map_options {
   /** Interactive rubber-band and spring-back parameters. */
   mln_camera_elasticity elasticity
     MLN_BINDING("mask=fields;bit=MLN_MAP_OPTION_ELASTICITY");
+  /** Preferred stops per axis: mid-gesture resistance and post-glide snaps. */
+  mln_camera_detents detents
+    MLN_BINDING("mask=fields;bit=MLN_MAP_OPTION_DETENTS");
+  /** Feedback grids reported when gesture motion crosses configured points. */
+  mln_camera_notches notches
+    MLN_BINDING("mask=fields;bit=MLN_MAP_OPTION_NOTCHES");
+  /** Post-release glide rules per axis. */
+  mln_camera_momentum momentum
+    MLN_BINDING("mask=fields;bit=MLN_MAP_OPTION_MOMENTUM");
 } mln_map_options;
 
 /**
@@ -1520,7 +1696,7 @@ typedef struct mln_map_snapshot {
   /** Counts the render updates that the map has published. */
   uint64_t latest_render_update_generation;
   mln_map_tile_settings tile;
-  mln_camera_bounds bounds;
+  mln_camera_settings camera_settings;
   mln_free_camera free_camera;
   mln_map_view view;
   /** Whether the map draws as a globe, alone or blending into Mercator. */

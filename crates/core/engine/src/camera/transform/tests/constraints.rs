@@ -627,9 +627,13 @@ fn bearing_limit_locks_eases_back_and_applies_hysteresis() {
     run_to(&mut transform, start, 0.7);
     assert_abs_diff_eq!(bearing_degrees(&transform), 0.0, epsilon = 1e-6);
 
-    // Hysteresis (with elasticity disabled for hard bearing lock): zooming
-    // interactively to 5.6 (above 5.5, below 5.5 + 0.25) keeps rotation locked.
-    limit(&mut transform, |limits| limits.elasticity = crate::camera::CameraElasticity::NONE).unwrap();
+    // With a hard lock and no resistance, the turn is either blocked or
+    // applied in full. Zooming to 5.6 (above 5.5, below 5.5 + 0.25) keeps it locked.
+    limit(&mut transform, |limits| {
+        limits.elasticity = crate::camera::CameraElasticity::NONE;
+    })
+    .unwrap();
+    transform.set_detents(CameraDetents::NONE).unwrap();
     transform
         .apply_camera_delta(&CameraDelta {
             scale: Some(2.0f64.powf(0.6)), // z 5.0 -> 5.6
@@ -707,7 +711,7 @@ fn zoom_glide_crossing_bearing_lock_with_concurrent_bearing_ease_completes_clean
         &AnimationOptions::new(Duration::from_secs(2)),
     );
     // Zoom-out momentum glide sits at index 1 and crosses below 5.5.
-    let mut momentum = CameraMomentum::default();
+    let mut momentum = MomentumPlan::default();
     momentum.zoom.glide = Some(MomentumGlide {
         velocity: -6.0,
         decay: MomentumDecay {
@@ -899,7 +903,7 @@ fn globe_pan_momentum_enforces_dynamic_pitch_limit() {
     assert_abs_diff_eq!(pitch_degrees(&transform), 60.0, epsilon = 1e-6);
 
     let start = start_clock(&mut transform);
-    let momentum = CameraMomentum {
+    let momentum = MomentumPlan {
         // Pan southward toward the equator (negative screen dy moves center south).
         pan: Some(MomentumGlide {
             velocity: ScreenCoordinate::new(0.0, -3000.0),
@@ -1014,6 +1018,7 @@ fn delta_zoom_below_min_zoom_preserves_rotation_when_clamped_zoom_is_free() {
         limits.elasticity = crate::camera::CameraElasticity::NONE;
     })
     .unwrap();
+    transform.set_detents(CameraDetents::NONE).unwrap();
     transform.jump_to(&CameraOptions {
         center: Some(ll(0.0, 0.0)),
         zoom: Some(6.0),
@@ -1096,7 +1101,7 @@ fn zoom_momentum_crossing_globe_to_mercator_reconstrains_high_latitude() {
     assert!(transform.view().center(WrapMode::Unwrapped).latitude() > 85.0);
 
     let start = start_clock(&mut transform);
-    let momentum = CameraMomentum {
+    let momentum = MomentumPlan {
         zoom: AnchoredMomentum {
             glide: Some(MomentumGlide {
                 velocity: 4.0,
@@ -1149,7 +1154,7 @@ fn anchored_pivot_momentum_enforces_dynamic_pitch_limit() {
         ..Default::default()
     });
     let start = start_clock(&mut transform);
-    let momentum = CameraMomentum {
+    let momentum = MomentumPlan {
         pitch: AnchoredMomentum {
             anchor: Some(ScreenCoordinate::new(256.0, 120.0)),
             glide: Some(MomentumGlide {

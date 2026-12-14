@@ -17,9 +17,9 @@ use super::ground::{Plateau, STYLE, Slope, flat, ground_event, pitchable, report
 use super::terrain_camera::{Hill, frames, map_over, meters, start};
 use crate::camera::transform::{TerrainGround, Transform, TransformEvent};
 use crate::camera::{
-    AnchoredMomentum, AnimationOptions, CameraDelta, CameraMomentum, CameraOptions, CameraUpdate, CameraUpdateMode,
-    ConstrainMode, Elevation, GesturePhase, GroundHit, MomentumDecay, MomentumDecayModel, MomentumEasing,
-    MomentumGlide, View,
+    AnimationOptions, CameraDelta, CameraMomentum, CameraOptions, CameraRelease, CameraSettingsOptions, CameraUpdate,
+    CameraUpdateMode, ConstrainMode, Elevation, GesturePhase, GroundHit, MomentumDecay, MomentumDecayModel,
+    MomentumEasing, View,
 };
 use crate::exec::queue::Queue;
 use crate::geo::ScreenCoordinate;
@@ -237,11 +237,17 @@ fn a_pinch_turn_tilt_and_glide_around_a_point_on_a_slope_hold_it() {
         assert!(error < 0.01, "step {step}: the ground moved {error} px from the anchor");
     }
 
-    let mut momentum = CameraMomentum::default();
-    momentum.zoom.glide = Some(MomentumGlide { velocity: 1.0, decay: decay(1, 1.0) });
-    momentum.zoom.anchor = around;
-    map.apply_camera_delta(&CameraDelta { momentum: Some(momentum), phase: GesturePhase::End, ..Default::default() })
-        .unwrap();
+    map.set_camera_settings(&CameraSettingsOptions {
+        momentum: Some(CameraMomentum { zoom: Some(decay(1, 1.0)), ..CameraMomentum::NONE }),
+        ..Default::default()
+    })
+    .unwrap();
+    map.apply_camera_delta(&CameraDelta {
+        release: Some(CameraRelease { zoom: 1.0, zoom_anchor: around, ..CameraRelease::default() }),
+        phase: GesturePhase::End,
+        ..Default::default()
+    })
+    .unwrap();
     let zoom = map.transform_state().view().zoom();
     frames(&mut map, clock, Duration::from_millis(992), |map, elapsed| {
         let error = drawn(map.transform_state().view(), &grabbed).distance(anchor);
@@ -286,7 +292,7 @@ fn a_drag_over_terrain_across_the_horizon_stays_smooth_and_bounded() {
         let run_loop = Queue::<()>::new();
         let ridge = Ridge::drawn();
         let (mut map, _) = map_over(Some(&ridge), &run_loop);
-        map.set_bounds(&crate::camera::BoundOptions {
+        map.set_camera_settings(&CameraSettingsOptions {
             max_pitch: Some(crate::camera::PitchLimit::Fixed(85.0)),
             ..Default::default()
         })
@@ -542,9 +548,16 @@ fn a_glide_end_comes_to_rest_without_moving_the_picture() {
     let ground = slope();
     let (mut map, clock) = map_over(Some(&ground), &run_loop);
     map.apply_camera_delta(&step(GesturePhase::Begin, Some((-60.0, 40.0)), None)).unwrap();
-    let glide = MomentumGlide { velocity: ScreenCoordinate::new(-600.0, 800.0), decay: decay(1, 1000.0) };
-    let momentum = CameraMomentum { pan: Some(glide), ..Default::default() };
-    map.apply_camera_delta(&CameraDelta { momentum: Some(momentum), ..step(GesturePhase::End, None, None) }).unwrap();
+    map.set_camera_settings(&CameraSettingsOptions {
+        momentum: Some(CameraMomentum { pan: Some(decay(1, 1000.0)), ..CameraMomentum::NONE }),
+        ..Default::default()
+    })
+    .unwrap();
+    map.apply_camera_delta(&CameraDelta {
+        release: Some(CameraRelease { pan: ScreenCoordinate::new(-600.0, 800.0), ..CameraRelease::default() }),
+        ..step(GesturePhase::End, None, None)
+    })
+    .unwrap();
     assert!(map.snapshot().gesture_in_progress);
 
     // A tenth of a millisecond before the end, the glide has all but stopped.
@@ -582,9 +595,11 @@ fn an_empty_momentum_reports_its_rest_in_order() {
     transform.apply_camera_delta(&step(GesturePhase::Begin, Some((-60.0, 40.0)), None)).unwrap();
     let held = transform.view().center_altitude();
     transform.drain_events().for_each(drop);
-    let momentum = CameraMomentum::default();
     transform
-        .apply_camera_delta(&CameraDelta { momentum: Some(momentum), ..step(GesturePhase::End, None, None) })
+        .apply_camera_delta(&CameraDelta {
+            release: Some(CameraRelease::default()),
+            ..step(GesturePhase::End, None, None)
+        })
         .unwrap();
     assert!(!transform.is_gesture_in_progress());
     assert_ne!(held, transform.view().center_altitude(), "the end came to rest on the ground");
@@ -595,6 +610,7 @@ fn an_empty_momentum_reports_its_rest_in_order() {
             TransformEvent::CameraIsChanging => "changing".to_owned(),
             TransformEvent::CameraDidChange(change) => format!("did {:?}", change.source),
             TransformEvent::CommandEnded(_) => "ended".to_owned(),
+            TransformEvent::CameraNotch(_) => "notch".to_owned(),
         })
         .collect();
     assert_eq!(vec!["will Momentum", "ended", "did Momentum"], events);
@@ -613,16 +629,24 @@ fn a_command_that_takes_the_center_from_a_glide_ends_on_the_ground() {
         let ground = slope();
         let (mut map, clock) = map_over(Some(&ground), &run_loop);
         map.apply_camera_delta(&step(GesturePhase::Begin, Some((-60.0, 40.0)), None)).unwrap();
-        let momentum = CameraMomentum {
-            pan: Some(MomentumGlide { velocity: ScreenCoordinate::new(-600.0, 800.0), decay: decay(1, 1000.0) }),
-            bearing: AnchoredMomentum {
-                glide: turns.then_some(MomentumGlide { velocity: 30.0, decay: decay(3, 30.0) }),
-                ..Default::default()
-            },
+        map.set_camera_settings(&CameraSettingsOptions {
+            momentum: Some(CameraMomentum {
+                pan: Some(decay(1, 1000.0)),
+                bearing: turns.then(|| decay(3, 30.0)),
+                ..CameraMomentum::NONE
+            }),
             ..Default::default()
-        };
-        map.apply_camera_delta(&CameraDelta { momentum: Some(momentum), ..step(GesturePhase::End, None, None) })
-            .unwrap();
+        })
+        .unwrap();
+        map.apply_camera_delta(&CameraDelta {
+            release: Some(CameraRelease {
+                pan: ScreenCoordinate::new(-600.0, 800.0),
+                bearing: if turns { 30.0 } else { 0.0 },
+                ..CameraRelease::default()
+            }),
+            ..step(GesturePhase::End, None, None)
+        })
+        .unwrap();
         super::set_time(&mut map, clock + Duration::from_millis(96));
         let from = map.transform_state().view().center_altitude();
         map.update_camera(&CameraUpdate {
@@ -667,7 +691,7 @@ fn anchored_zoom_over_terrain_at_extreme_pitch_is_bounded_near_horizon() {
     let run_loop = Queue::<()>::new();
     let ground = slope();
     let (mut map, _) = map_over(Some(&ground), &run_loop);
-    map.set_bounds(&crate::camera::BoundOptions {
+    map.set_camera_settings(&CameraSettingsOptions {
         max_pitch: Some(crate::camera::PitchLimit::Fixed(85.0)),
         ..Default::default()
     })

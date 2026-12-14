@@ -371,9 +371,9 @@ fn flush_map(core: &mut RuntimeCore, id: MapId, created: Option<Resolver<Applied
     let converter = entry.map.view_converter();
     let (old_state, ground_epoch, ground_changed) = {
         let mut published = entry.published.state.lock();
-        let (snapshot, zoom_range) = match &*published {
-            Some(state) if state.snapshot.generation == generation => (state.snapshot.clone(), state.zoom_range),
-            _ => (entry.map.snapshot(), mln_engine::gestures::GestureCamera::zoom_range(&entry.map)),
+        let (snapshot, zoom_headroom) = match &*published {
+            Some(state) if state.snapshot.generation == generation => (state.snapshot.clone(), state.zoom_headroom),
+            _ => (entry.map.snapshot(), mln_engine::gestures::GestureCamera::zoom_headroom(&entry.map)),
         };
         let (ground_epoch, ground_changed) = match &*published {
             Some(state) if super::shared::same_ground(state.ground.as_ref(), ground.as_ref()) => {
@@ -384,7 +384,7 @@ fn flush_map(core: &mut RuntimeCore, id: MapId, created: Option<Resolver<Applied
         };
         let old = published.replace(PublishedState {
             snapshot,
-            zoom_range,
+            zoom_headroom,
             event_mask: entry.mask,
             ground,
             ground_epoch,

@@ -6,7 +6,6 @@
 //! ([`Input::Delta`]). The recognizer interprets them over time.
 
 use crate::geo::ScreenCoordinate;
-use crate::gestures::options::Axis;
 
 /// What kind of device a pointer is. Determines which slop applies and pairs
 /// double taps by device kind; touches may also track multiple pointers.
@@ -141,7 +140,7 @@ pub enum Input {
     /// The platform ended the deltas under way, as when the fingers of a
     /// pinch or a pan it recognized lift: they glide on at `fling`, or
     /// without one at the speed their continuous deltas had over their last
-    /// 100 ms, by the options' momentum. With no deltas under way, a fling
+    /// 100 ms, by the map's configured momentum. With no deltas under way, a fling
     /// starts and releases a gesture of its own, such as an Android Auto
     /// `onFling`. Discrete deltas still easing finish their ease. During a
     /// pointer gesture it does nothing: the pointers end the gesture.
@@ -187,16 +186,6 @@ pub struct Fling {
     pub pitch: f64,
 }
 
-/// What moved the camera when a [`GestureEvent::Notch`] fired.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum NotchSource {
-    /// The gesture itself is active (pointers down or deltas under way).
-    Active,
-    /// Post-release momentum (a glide, elastic spring, or snap) moved the axis
-    /// after the gesture ended.
-    Momentum,
-}
-
 /// What a gesture means beyond moving the camera. Double taps and two-finger
 /// taps also zoom, as the options say.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -217,14 +206,6 @@ pub enum GestureEvent {
     DoubleTap { id: u32, position: ScreenCoordinate },
     /// Two fingers tapped together, around `position`.
     TwoFingerTap { position: ScreenCoordinate },
-    /// A gesture, its glide or its snap moved `axis` to or across the
-    /// [`Notch`](crate::gestures::Notch) of `kind` at `value`, in the axis's unit, a
-    /// bearing in [0°, 360°): the host plays its feedback. `source` tells
-    /// whether the active gesture or post-release momentum reached the notch.
-    /// A gesture that starts at a notch reports it only once it leaves and
-    /// comes back, an axis reports at most one notch every 50 ms, and box
-    /// zooms report none.
-    Notch { axis: Axis, value: f64, kind: u32, source: NotchSource },
     /// The pointer `id` went down with [`DragAction::Defer`] at `origin` and
     /// crossed its slop at `position`. The recognizer holds the drag until the
     /// host sends [`Input::DragDecision`], a second finger starts a pinch, or

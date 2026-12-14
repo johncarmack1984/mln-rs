@@ -13,12 +13,12 @@ use super::anchor::sees_plane;
 use super::animation::Path;
 use super::gesture::GestureSerial;
 use super::physics::{GlidePlan, GlideTurn, ScalarPhase, ScalarTrack};
-use super::{CameraCommandId, CameraFields, Command, CommandEnd, Transform, TransformEvent};
+use super::{CameraCommandId, CameraFields, CameraParts, Command, CommandEnd, Transform, TransformEvent};
 use crate::camera::constraints::{AxisRegimes, BearingLatch, PanSpringPlan, Regime};
 use crate::camera::view::Pose;
 use crate::camera::{
-    AnimationOptions, ApparentZoom, CameraOptions, CameraVelocity, Elevation, MercatorZoom, TransformState,
-    TransitionEnd, TransitionOutcome, VerticalPerspectiveProjection,
+    AnimationOptions, ApparentZoom, CameraOptions, CameraVelocity, Elevation, MercatorZoom, NotchSource,
+    TransformState, TransitionEnd, TransitionOutcome, VerticalPerspectiveProjection,
 };
 use crate::geo::{EdgeInsets, ScreenCoordinate};
 use crate::log_target;
@@ -37,12 +37,11 @@ pub(super) struct CommandGroup {
     pub(super) gesture: Option<GestureSerial>,
     pub(super) live: u32,
     pub(super) outcome: TransitionOutcome,
-    pub(super) velocity: CameraVelocity,
 }
 
 impl CommandGroup {
     fn end(&self) -> TransitionEnd {
-        TransitionEnd { outcome: self.outcome, velocity: self.velocity, generation: 0 }
+        TransitionEnd { outcome: self.outcome, generation: 0 }
     }
 }
 
@@ -88,7 +87,6 @@ impl CommandLedger {
             gesture,
             live,
             outcome: TransitionOutcome::Completed,
-            velocity: CameraVelocity::default(),
         });
         id
     }
@@ -105,20 +103,10 @@ impl CommandLedger {
         self.groups.iter().any(|g| g.gesture == Some(serial))
     }
 
-    pub(super) fn finish_track(
-        &mut self,
-        id: GroupId,
-        outcome: TransitionOutcome,
-        vel: CameraVelocity,
-    ) -> Option<CommandGroup> {
+    pub(super) fn finish_track(&mut self, id: GroupId, outcome: TransitionOutcome) -> Option<CommandGroup> {
         let idx = self.groups.iter().position(|g| g.id == id)?;
         let g = &mut self.groups[idx];
         g.outcome = merge_outcome(g.outcome, outcome);
-        g.velocity.pan.x += vel.pan.x;
-        g.velocity.pan.y += vel.pan.y;
-        g.velocity.zoom += vel.zoom;
-        g.velocity.bearing += vel.bearing;
-        g.velocity.pitch += vel.pitch;
         g.live = g.live.saturating_sub(1);
         (g.live == 0).then(|| self.groups.remove(idx))
     }
@@ -182,6 +170,7 @@ pub(super) struct Track {
     pub(super) coupled_fields: CameraFields,
     pub(super) moving_fields: CameraFields,
     pub(super) source: CameraChangeSource,
+    pub(super) notch_parts: CameraParts,
     pub(super) start: Instant,
     pub(super) last_elapsed: Duration,
     pub(super) kind: TrackKind,
@@ -238,7 +227,7 @@ impl Track {
         }
     }
 
-    fn velocity(&self) -> CameraVelocity {
+    pub(super) fn velocity(&self) -> CameraVelocity {
         match &self.kind {
             TrackKind::PanGlide { glide, total, .. } => {
                 let share = glide.speed(self.last_elapsed);
@@ -716,7 +705,7 @@ impl Transform {
             parts: cmd.parts,
         };
         let (finished_groups, interrupted) = if during == AxisRegimes::PHYSICAL && !path.duration.is_zero() {
-            let (groups, physical, spring) = self.reap_tracks(|_, _| true, |_, _| TransitionOutcome::Cancelled, true);
+            let (groups, physical, spring) = self.reap_tracks(|_, _| true, |_, _| TransitionOutcome::Cancelled);
             (groups, physical || spring)
         } else {
             self.release_fields(fields)
@@ -756,6 +745,7 @@ impl Transform {
             coupled_fields,
             moving_fields,
             source: cmd.source,
+            notch_parts: cmd.parts,
             start,
             last_elapsed: Duration::ZERO,
             kind: TrackKind::Path(Box::new(path)),
@@ -769,7 +759,7 @@ impl Transform {
             let index = self.tracks.len() - 1;
             self.apply_path_tracks(Some(index), Some(start));
             let track = self.tracks.remove(index);
-            let done = self.ledger.finish_track(track.group, TransitionOutcome::Completed, CameraVelocity::default());
+            let done = self.ledger.finish_track(track.group, TransitionOutcome::Completed);
             self.update_movement_flags();
             if let Some(group) = done {
                 self.finish_groups(vec![group], false);
@@ -783,6 +773,7 @@ impl Transform {
         if self.tracks.is_empty() {
             return;
         }
+        let start = self.axis_values();
         let ran_interactive = self.tracks.iter().any(|t| t.source != CameraChangeSource::Command);
         if self.tracks.iter().any(Track::is_path) {
             self.apply_path_tracks(None, now);
@@ -797,11 +788,24 @@ impl Transform {
         if ran_physics {
             self.keep_clear_of_ground();
         }
-        let (completed, _, _) = self.reap_tracks(
-            |t, _| t.has_run_out(now) || t.fields.is_empty(),
-            |_, _| TransitionOutcome::Completed,
-            false,
-        );
+        if ran_interactive {
+            let mut active = CameraParts::default();
+            let mut momentum = CameraParts::default();
+            for track in &self.tracks {
+                let parts = match track.source {
+                    CameraChangeSource::Gesture if self.gesture.is_active() => &mut active,
+                    CameraChangeSource::Momentum => &mut momentum,
+                    _ => continue,
+                };
+                parts.zoom |= track.notch_parts.zoom && track.fields.contains(CameraFields::ZOOM);
+                parts.bearing |= track.notch_parts.bearing && track.fields.contains(CameraFields::BEARING);
+                parts.pitch |= track.notch_parts.pitch && track.fields.contains(CameraFields::PITCH);
+            }
+            self.sample_notches(start, active, NotchSource::Active);
+            self.sample_notches(start, momentum, NotchSource::Momentum);
+        }
+        let (completed, _, _) =
+            self.reap_tracks(|t, _| t.has_run_out(now) || t.fields.is_empty(), |_, _| TransitionOutcome::Completed);
         self.update_movement_flags();
         if !self.tracks.is_empty() {
             self.emit(TransformEvent::CameraIsChanging);
@@ -829,7 +833,7 @@ impl Transform {
         }));
         frame.pivot = active.iter().find_map(|track| track.as_path()?.pivot);
         frame.anchor = self.active_track_anchor().or_else(|| {
-            let raw = self.active_scalar_anchor()?;
+            let raw = self.active_scalar_anchor(None)?;
             let current = &self.view().params().pose;
             self.resolve_conditioned_anchor(
                 raw,
@@ -873,7 +877,6 @@ impl Transform {
         &mut self,
         mut pred: impl FnMut(&Track, &CommandLedger) -> bool,
         mut outcome_fn: impl FnMut(&Track, &CommandLedger) -> TransitionOutcome,
-        report_velocity: bool,
     ) -> (Vec<CommandGroup>, bool, bool) {
         let ledger = &mut self.ledger;
         let (mut interrupted_physical, mut interrupted_spring) = (false, false);
@@ -885,8 +888,7 @@ impl Transform {
             interrupted_physical |= track.during().has_physical_only();
             interrupted_spring |= track.is_spring();
             let outcome = outcome_fn(track, ledger);
-            let vel = if report_velocity { track.velocity() } else { CameraVelocity::default() };
-            if let Some(group) = ledger.finish_track(track.group, outcome, vel) {
+            if let Some(group) = ledger.finish_track(track.group, outcome) {
                 groups.push(group);
             }
             false
@@ -917,14 +919,13 @@ impl Transform {
                     TransitionOutcome::Replaced
                 }
             },
-            false,
         );
         (groups, physical || spring)
     }
 
     fn stop_tracks(&mut self, pred: impl FnMut(&Track, &CommandLedger) -> bool) -> bool {
         let before = self.tracks.len();
-        let (groups, physical, spring) = self.reap_tracks(pred, |_, _| TransitionOutcome::Cancelled, true);
+        let (groups, physical, spring) = self.reap_tracks(pred, |_, _| TransitionOutcome::Cancelled);
         if self.tracks.len() == before {
             return false;
         }
@@ -933,12 +934,14 @@ impl Transform {
         true
     }
 
-    fn active_scalar_anchor(&self) -> Option<ScreenCoordinate> {
-        if self.tracks.iter().any(|t| matches!(t.kind, TrackKind::PanGlide { .. })) {
+    fn active_scalar_anchor(&self, filter: Option<u64>) -> Option<ScreenCoordinate> {
+        let matches = |t: &Track| filter.is_none_or(|id| self.ledger.group_transition_id(t.group) == Some(id));
+        if self.tracks.iter().any(|t| matches(t) && matches!(t.kind, TrackKind::PanGlide { .. })) {
             return None;
         }
         self.tracks.iter().rev().find_map(|t| {
-            if t.fields.contains(CameraFields::CENTER)
+            if matches(t)
+                && t.fields.contains(CameraFields::CENTER)
                 && let TrackKind::Scalar(s) = t.kind
             {
                 s.anchor
@@ -1009,7 +1012,6 @@ impl Transform {
                     TransitionOutcome::Completed
                 }
             },
-            false,
         );
         if self.tracks.len() != before {
             self.update_movement_flags();
@@ -1026,10 +1028,13 @@ impl Transform {
         self.stop_tracks(|_, _| true);
     }
 
-    pub(super) fn cancel_transitions_for_gesture_begin(&mut self) {
-        let anchor = self.active_scalar_anchor().or(self.gesture.elastic_anchor);
+    pub(super) fn cancel_transitions_for_gesture_begin(&mut self, filter: Option<u64>) {
+        let anchor = self.active_scalar_anchor(filter).or(self.gesture.elastic_anchor);
         let before = self.tracks.len();
-        let (groups, physical, _) = self.reap_tracks(|_, _| true, |_, _| TransitionOutcome::Cancelled, true);
+        let (groups, physical, _) = self.reap_tracks(
+            |t, ledger| filter.is_none_or(|id| ledger.group_transition_id(t.group) == Some(id)),
+            |_, _| TransitionOutcome::Cancelled,
+        );
         if self.tracks.len() != before {
             self.update_movement_flags();
             self.finish_groups(groups, physical);
@@ -1042,7 +1047,8 @@ impl Transform {
     }
 
     pub(crate) fn close(&mut self) {
-        let (groups, _, _) = self.reap_tracks(|_, _| true, |_, _| TransitionOutcome::Closed, true);
+        self.gesture = super::GestureState::default();
+        let (groups, _, _) = self.reap_tracks(|_, _| true, |_, _| TransitionOutcome::Closed);
         for group in groups {
             self.report_end(group.command, group.transition_id, group.end());
         }

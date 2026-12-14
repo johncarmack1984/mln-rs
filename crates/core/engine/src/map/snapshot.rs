@@ -7,7 +7,8 @@ use mln_style::crs::NorthDirection;
 use mln_style::geo::LatLngBounds;
 
 use crate::camera::{
-    BearingLimit, BoundOptions, CameraElasticity, ConstrainMode, FreeCameraOptions, GlobePanMode, MapView, PitchLimit,
+    BearingLimit, CameraDetents, CameraElasticity, CameraMomentum, CameraNotches, CameraSettingsOptions, ConstrainMode,
+    FreeCameraOptions, GlobePanMode, MapView, PitchLimit,
 };
 
 /// A map's state at one moment.
@@ -26,7 +27,7 @@ pub struct MapSnapshot {
     /// Whether any camera command is still animating.
     pub transition_in_progress: bool,
     pub tile: TileSettings,
-    pub bounds: CameraBounds,
+    pub camera_settings: CameraSettings,
     pub free_camera: FreeCamera,
     pub view: MapView,
     /// Whether the map draws as a globe, alone or blending into Mercator.
@@ -60,9 +61,9 @@ pub struct TileSettings {
     pub lod_zoom_shift: f64,
 }
 
-/// All the limits on a map's camera.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct CameraBounds {
+/// All camera limits, elasticity, detents, notches, and momentum rules on a map.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CameraSettings {
     /// The area that the camera's center stays within, or `None` when no area
     /// limits it.
     pub bounds: Option<LatLngBounds>,
@@ -81,21 +82,31 @@ pub struct CameraBounds {
     /// Interactive rubber-band and spring-back parameters (pitch and bearing
     /// overscroll in degrees).
     pub elasticity: CameraElasticity,
+    /// Preferred stops per axis: mid-gesture magnetic resistance and post-glide
+    /// settling snaps.
+    pub detents: CameraDetents,
+    /// Feedback grids reported as camera notch events during interactive motion.
+    pub notches: std::sync::Arc<CameraNotches>,
+    /// Per-axis glide decay rules after a gesture releases.
+    pub momentum: CameraMomentum,
 }
 
-impl From<CameraBounds> for BoundOptions {
-    /// Options that set every limit.
-    fn from(bounds: CameraBounds) -> Self {
-        BoundOptions {
-            bounds: Some(bounds.bounds.unwrap_or_else(LatLngBounds::infinite)),
-            constrain_mode: Some(bounds.constrain_mode),
-            min_zoom: Some(bounds.min_zoom),
-            max_zoom: Some(bounds.max_zoom),
-            min_pitch: Some(bounds.min_pitch),
-            max_pitch: Some(bounds.max_pitch),
-            bearing: Some(bounds.bearing),
-            globe_pan_mode: Some(bounds.globe_pan_mode),
-            elasticity: Some(bounds.elasticity),
+impl From<CameraSettings> for CameraSettingsOptions {
+    /// Options that set every camera setting.
+    fn from(settings: CameraSettings) -> Self {
+        CameraSettingsOptions {
+            bounds: Some(settings.bounds.unwrap_or_else(LatLngBounds::infinite)),
+            constrain_mode: Some(settings.constrain_mode),
+            min_zoom: Some(settings.min_zoom),
+            max_zoom: Some(settings.max_zoom),
+            min_pitch: Some(settings.min_pitch),
+            max_pitch: Some(settings.max_pitch),
+            bearing: Some(settings.bearing),
+            globe_pan_mode: Some(settings.globe_pan_mode),
+            elasticity: Some(settings.elasticity),
+            detents: Some(settings.detents),
+            notches: Some((*settings.notches).clone()),
+            momentum: Some(settings.momentum),
             animation: None,
         }
     }

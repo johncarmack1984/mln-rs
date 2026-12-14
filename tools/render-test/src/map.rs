@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use mln_engine::camera::{
-    AnimationOptions, BearingLimit, BoundOptions, CameraProjection, CameraUpdate, CameraUpdateMode, LogicalExtent,
-    PitchLimit, TileOptions, ViewportOptions,
+    AnimationOptions, BearingLimit, CameraProjection, CameraSettingsOptions, CameraUpdate, CameraUpdateMode,
+    LogicalExtent, PitchLimit, TileOptions, ViewportOptions,
 };
 use mln_engine::exec::pool::Pool;
 use mln_engine::map::MapEvent;
@@ -187,14 +187,15 @@ impl EngineMap {
         // Style-spec render tests expect unconstrained bearing and a fixed
         // pitch ceiling (60° unless the test overrides it).
         watchdog::doing(Some("while setting the map's bounds"));
-        let bounds = BoundOptions {
+        let bounds = CameraSettingsOptions {
             max_pitch: Some(PitchLimit::Fixed(config.max_pitch.unwrap_or(60.0))),
             bearing: Some(BearingLimit::Free),
             elasticity: Some(mln_engine::camera::CameraElasticity::NONE),
+            detents: Some(mln_engine::camera::CameraDetents::NONE),
             max_zoom: config.max_zoom,
             ..Default::default()
         };
-        map.set_bounds(&bounds).map_err(|e| e.message)?;
+        map.set_camera_settings(&bounds).map_err(|e| e.message)?;
         watchdog::doing(None);
         let clock = continuous.then(Instant::now);
         if let Some(clock) = clock {

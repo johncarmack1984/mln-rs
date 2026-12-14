@@ -119,7 +119,7 @@ pub enum TransitionOutcome {
 
 /// How fast each part of a camera change moves, in its own unit per second.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct CameraVelocity {
+pub(crate) struct CameraVelocity {
     /// Logical pixels per second that the map's content moves on screen.
     pub(crate) pan: ScreenCoordinate,
     /// Zoom levels per second.
@@ -133,13 +133,9 @@ pub struct CameraVelocity {
 /// How a camera command ended, once every field of it has: completed,
 /// cancelled, replaced by later commands, or closed with the map. Other
 /// commands may still be animating. The C API reports the same outcomes.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TransitionEnd {
     pub outcome: TransitionOutcome,
-    /// How fast a momentum still moved when it was cancelled, as of the last
-    /// frame that moved the camera, which the next gesture can add to its own
-    /// release. Zero for every other end.
-    pub velocity: CameraVelocity,
     /// The generation of the first snapshot of the map that shows where the
     /// change left the camera, as `mln_runtime`'s map handles report it. 0
     /// when the map closed first, and from the map itself, which ends a
@@ -221,13 +217,22 @@ pub struct CameraDelta {
     /// held. It needs one of them, and it combines with `offset` and one of
     /// the others only in a delta without a duration.
     pub anchor: Option<ScreenCoordinate>,
-    /// How the gesture keeps moving after this delta, which only a delta in
-    /// the [`GesturePhase::End`] phase carries. Its parts' snaps apply only
-    /// to the parts the gesture changed. With momentum, `animation` may set
-    /// only its transition id, and the command ends when the momentum does.
-    pub momentum: Option<crate::camera::CameraMomentum>,
+    /// Raw release velocities and anchors when the gesture ends, which only a
+    /// delta in the [`GesturePhase::End`] phase carries. The map applies its
+    /// configured [`CameraMomentum`](crate::camera::CameraMomentum) and
+    /// [`CameraDetents`](crate::camera::CameraDetents) to the release; snaps apply
+    /// only to axes the gesture changed. With a release, `animation` may set
+    /// only its transition id, and the command ends when the resulting
+    /// momentum does.
+    pub release: Option<crate::camera::CameraRelease>,
     pub animation: AnimationOptions,
     pub phase: GesturePhase,
+    /// When `Some(id)` on [`GesturePhase::Begin`] or [`GesturePhase::Cancel`],
+    /// interrupts only running transitions tagged with `id` (and captures
+    /// caught glide velocity only from them) instead of all transitions.
+    pub interrupt_only: Option<u64>,
+    /// A wheel or key step covers its exact distance even across a detent.
+    pub discrete: bool,
 }
 
 /// How [`CameraUpdate`] moves the camera.
@@ -263,13 +268,13 @@ pub enum CameraError {
     /// An anchor needs an offset, scale, bearing or pitch to hold in place.
     #[error("a camera delta anchor requires scale, bearing, or pitch, or an offset to hold")]
     AnchorWithoutChange,
-    /// Only a delta in the end phase carries momentum.
-    #[error("only a camera delta in the end phase carries momentum")]
-    MomentumOutsideEnd,
-    /// A delta with momentum sets only its animation's transition id: the
-    /// momentum, not an animation, moves the camera.
-    #[error("a camera delta with momentum sets only the transition ID of its animation")]
-    MomentumWithAnimation,
+    /// Only a delta in the end phase carries a release.
+    #[error("only a camera delta in the end phase carries a release")]
+    ReleaseOutsideEnd,
+    /// A delta with a release sets only its animation's transition id: the
+    /// release's momentum, not an animation, moves the camera.
+    #[error("a camera delta with a release sets only the transition ID of its animation")]
+    ReleaseWithAnimation,
     /// An anchor combines with an offset and a scale, bearing or pitch only
     /// in an immediate delta: an anchored ease couples the center with its
     /// fields, so it would replace an animated pan.
@@ -296,9 +301,21 @@ impl CameraDelta {
         if self.anchor.is_some() && !anchored && self.offset.is_none() {
             return Err(CameraError::AnchorWithoutChange);
         }
-        if self.momentum.is_some() {
+        if let Some(release) = self.release {
+            if !release.pan.x.is_finite()
+                || !release.pan.y.is_finite()
+                || !release.zoom.is_finite()
+                || !release.bearing.is_finite()
+                || !release.pitch.is_finite()
+                || !finite_point(release.pan_anchor)
+                || !finite_point(release.zoom_anchor)
+                || !finite_point(release.bearing_anchor)
+                || !finite_point(release.pitch_anchor)
+            {
+                return Err(CameraError::NotFinite);
+            }
             if self.phase != GesturePhase::End {
-                return Err(CameraError::MomentumOutsideEnd);
+                return Err(CameraError::ReleaseOutsideEnd);
             }
             let a = &self.animation;
             if a.duration.is_some()
@@ -307,7 +324,7 @@ impl CameraDelta {
                 || a.max_duration.is_some()
                 || a.easing.is_some()
             {
-                return Err(CameraError::MomentumWithAnimation);
+                return Err(CameraError::ReleaseWithAnimation);
             }
         }
         if self.offset.is_some()

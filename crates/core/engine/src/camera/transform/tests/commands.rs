@@ -5,7 +5,7 @@ use approx::{assert_abs_diff_eq, assert_ulps_eq};
 use mln_style::math::deg2rad;
 
 use super::*;
-use crate::camera::{CameraUpdate, CameraUpdateMode, CameraVelocity, GesturePhase};
+use crate::camera::{CameraUpdate, CameraUpdateMode, GesturePhase};
 
 const LINEAR: UnitBezier = UnitBezier::new(1.0 / 3.0, 1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0);
 
@@ -54,7 +54,6 @@ fn eases_and_flights_end_on_their_target() {
         assert!(ended.take_finish(&transform));
         let end = ended.get(&transform).unwrap();
         assert_eq!(TransitionOutcome::Completed, end.outcome);
-        assert_eq!(CameraVelocity::default(), end.velocity);
         assert_ulps_eq!(target.latitude(), center(&transform).latitude());
         assert_ulps_eq!(target.longitude(), center(&transform).longitude());
         assert_abs_diff_eq!(zoom, transform.view().zoom(), epsilon = 1e-5);

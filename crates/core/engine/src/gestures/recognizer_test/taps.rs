@@ -195,7 +195,7 @@ fn double_tap_timing_is_consistent_when_quick_zoom_or_zoom_axis_is_disabled() {
     for (tap_drag_enabled, zoom_enabled) in [(true, true), (false, true), (true, false)] {
         let mut options = GestureOptions::default();
         options.gestures.tap_drag.enabled = tap_drag_enabled;
-        options.axes.zoom.enabled = zoom_enabled;
+        options.axes.zoom = zoom_enabled;
         let mut rig = Rig::with(&options);
 
         rig.down(1, PointerKind::Touch, 200.0, 200.0);
@@ -218,7 +218,6 @@ fn double_tap_timing_is_consistent_when_quick_zoom_or_zoom_axis_is_disabled() {
 fn single_tap_confirms_after_interval_or_cancels_on_double_tap_and_tap_drag() {
     let mut options = GestureOptions::default();
     options.metrics.double_tap_interval = Duration::from_millis(300);
-    options.axes.bearing.notches.clear();
     let mut rig = Rig::with(&options);
     let pos = p(200.0, 200.0);
 
@@ -277,7 +276,6 @@ fn single_tap_confirms_after_interval_or_cancels_on_double_tap_and_tap_drag() {
     // Zero double_tap_interval confirms SingleTap immediately on lift with no pending tick.
     let mut zero_interval = GestureOptions::default();
     zero_interval.metrics.double_tap_interval = Duration::ZERO;
-    zero_interval.axes.bearing.notches.clear();
     let mut rig = Rig::with(&zero_interval);
     rig.down(1, PointerKind::Touch, pos.x, pos.y);
     rig.up(1, pos.x, pos.y);
@@ -292,7 +290,6 @@ fn single_tap_confirms_after_interval_or_cancels_on_double_tap_and_tap_drag() {
 fn confirm_tap_ignores_stale_paired_or_already_confirmed_taps() {
     let mut options = GestureOptions::default();
     options.metrics.double_tap_interval = Duration::from_millis(300);
-    options.axes.bearing.notches.clear();
     let mut rig = Rig::with(&options);
     let pos = p(200.0, 200.0);
 
@@ -382,7 +379,6 @@ fn confirm_tap_ignores_stale_paired_or_already_confirmed_taps() {
     // Zero double_tap_interval confirms immediately on lift; a subsequent ConfirmTap is ignored.
     let mut zero_interval = GestureOptions::default();
     zero_interval.metrics.double_tap_interval = Duration::ZERO;
-    zero_interval.axes.bearing.notches.clear();
     let mut rig = Rig::with(&zero_interval);
     rig.down(1, PointerKind::Touch, pos.x, pos.y);
     rig.up(1, pos.x, pos.y);

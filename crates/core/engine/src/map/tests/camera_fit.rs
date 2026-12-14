@@ -11,8 +11,8 @@ use mln_style::geo::{LatLng, LatLngBounds, WrapMode};
 use mln_style::size::Size;
 
 use crate::camera::{
-    AnimationOptions, BoundOptions, CameraFitArea, CameraFitOptions, CameraFitUpdate, CameraOptions, CameraUpdate,
-    CameraUpdateMode, LogicalExtent, TransitionOutcome,
+    AnimationOptions, CameraFitArea, CameraFitOptions, CameraFitUpdate, CameraOptions, CameraSettingsOptions,
+    CameraUpdate, CameraUpdateMode, LogicalExtent, TransitionOutcome,
 };
 use crate::exec::queue::Queue;
 use crate::geo::{EdgeInsets, ScreenCoordinate};
@@ -172,7 +172,7 @@ fn a_fit_keeps_the_padding_that_an_animation_ends_at() {
 fn a_fit_sets_the_bearing_and_pitch_it_fits_at() {
     let run_loop = Queue::<()>::new();
     let mut map = map(&run_loop);
-    map.set_bounds(&BoundOptions {
+    map.set_camera_settings(&CameraSettingsOptions {
         max_pitch: Some(crate::camera::PitchLimit::Fixed(60.0)),
         bearing: Some(crate::camera::BearingLimit::Free),
         ..Default::default()
@@ -217,7 +217,7 @@ fn a_fit_takes_the_pitch_within_the_maps_limits() {
     let run_loop = Queue::<()>::new();
     let mut map = map(&run_loop);
     for ((min, max), asked, limit) in [((0.0, 0.0), 45.0, 0.0), ((20.0, 60.0), 0.0, 20.0)] {
-        map.set_bounds(&BoundOptions {
+        map.set_camera_settings(&CameraSettingsOptions {
             min_pitch: Some(min),
             max_pitch: Some(crate::camera::PitchLimit::Fixed(max)),
             ..Default::default()
@@ -273,7 +273,7 @@ fn the_globe_gives_the_area_a_camera_shows() {
 
     let run_loop = Queue::<()>::new();
     let mut map = map(&run_loop);
-    map.set_bounds(&BoundOptions {
+    map.set_camera_settings(&CameraSettingsOptions {
         max_pitch: Some(crate::camera::PitchLimit::Fixed(85.0)),
         bearing: Some(crate::camera::BearingLimit::Free),
         ..Default::default()
@@ -306,7 +306,7 @@ fn camera_for_box_handles_extreme_tilt_sky_and_globe() {
     let run_loop = Queue::<()>::new();
     let mut map = map(&run_loop);
     map.resize(LogicalExtent { size: Size::new(800, 600), scale_factor: 1.0 }).unwrap();
-    map.set_bounds(&BoundOptions {
+    map.set_camera_settings(&CameraSettingsOptions {
         max_pitch: Some(crate::camera::PitchLimit::Fixed(85.0)),
         bearing: Some(crate::camera::BearingLimit::Free),
         ..Default::default()
@@ -548,7 +548,7 @@ fn camera_fit_clamps_pitch_and_bearing_at_fitted_zoom() {
     // A steep curve where flattening a pitched north-south segment lowers the
     // fitted zoom all the way into the flat band: the returned camera must
     // refit at the clamped orientation so the segment projects inside the view.
-    map.set_bounds(&BoundOptions {
+    map.set_camera_settings(&CameraSettingsOptions {
         max_pitch: Some(crate::camera::PitchLimit::Curve {
             low_zoom: 7.2,
             high_zoom: 8.5,
@@ -571,8 +571,11 @@ fn camera_fit_clamps_pitch_and_bearing_at_fitted_zoom() {
     // On the globe at a zoom where nonzero pitch is legal, a pitched north-
     // south fit solves containment at the returned nonzero pitch so every
     // corner projects inside the viewport after `jump_to`.
-    map.set_bounds(&BoundOptions { max_pitch: Some(crate::camera::PitchLimit::DEFAULT), ..Default::default() })
-        .unwrap();
+    map.set_camera_settings(&CameraSettingsOptions {
+        max_pitch: Some(crate::camera::PitchLimit::DEFAULT),
+        ..Default::default()
+    })
+    .unwrap();
     map.load_style_json(r#"{"version":8,"projection":{"type":"vertical-perspective"},"sources":{},"layers":[]}"#);
     map.process_events();
     let globe_pitched = map

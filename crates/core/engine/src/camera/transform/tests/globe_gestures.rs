@@ -880,10 +880,10 @@ fn free_bearing_glide_turns_about_the_axis_of_the_drag_it_carries_on() {
         let pole_before = transform.lat_lng_to_screen_coordinate(&pole);
         let grabbed = transform.screen_coordinate_to_lat_lng(&anchor, WrapMode::Wrapped).unwrap();
 
-        let momentum = CameraMomentum {
+        let momentum = MomentumPlan {
             pan: Some(glide(velocity, MomentumDecay::DEFAULT)),
             pan_anchor: Some(anchor),
-            ..CameraMomentum::default()
+            ..MomentumPlan::default()
         };
         let begin = start_clock(&mut transform);
         transform.start_momentum(&momentum, &AnimationOptions::default());
@@ -907,10 +907,10 @@ fn free_bearing_glide_carries_on_over_the_pole() {
     transform.set_globe_pan_mode(crate::camera::GlobePanMode::Trackball);
     limit(&mut transform, |l| l.bearing = crate::camera::BearingLimit::Free).unwrap();
     let start = VerticalPerspectiveProjection::surface_vector(&transform.view().center(WrapMode::Wrapped));
-    let momentum = CameraMomentum {
+    let momentum = MomentumPlan {
         pan: Some(glide(sc(0.0, 3000.0), MomentumDecay::DEFAULT)),
         pan_anchor: Some(sc(400.0, 300.0)),
-        ..CameraMomentum::default()
+        ..MomentumPlan::default()
     };
     let begin = start_clock(&mut transform);
     transform.start_momentum(&momentum, &AnimationOptions::default());
@@ -970,7 +970,7 @@ fn turn_in_steps(
                 anchor: Some(anchor),
                 snap: None,
             };
-            let momentum = CameraMomentum { bearing: part(bearing), pitch: part(pitch), ..CameraMomentum::default() };
+            let momentum = MomentumPlan { bearing: part(bearing), pitch: part(pitch), ..MomentumPlan::default() };
             let start = start_clock(transform);
             transform.start_momentum(&momentum, &AnimationOptions::default());
             for frame in 1..=steps {

@@ -37,8 +37,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mln_engine::camera::{
-    AnimationOptions, BearingLimit, BoundOptions, CameraFitArea, CameraOptions, CameraUpdate, CameraUpdateMode,
-    GesturePhase, GlobePanMode, LogicalExtent, PitchLimit,
+    AnimationOptions, BearingLimit, CameraFitArea, CameraOptions, CameraSettingsOptions, CameraUpdate,
+    CameraUpdateMode, GesturePhase, GlobePanMode, LogicalExtent, PitchLimit,
 };
 use mln_engine::frame_pacer::{FrameGate, FramePacer, GateReady, RefreshSource, RefreshWaiter};
 use mln_engine::geo::ScreenCoordinate;
@@ -175,7 +175,7 @@ pub(crate) fn run(launch: Launch) -> Result<(), String> {
     let mut map = context.create_map(options).map_err(|e| e.message)?;
     let wake_inbox = Arc::clone(&inbox);
     map.set_waker(Some(Arc::new(move || wake_inbox.wake())));
-    log_failure(map.set_bounds(&BoundOptions {
+    log_failure(map.set_camera_settings(&CameraSettingsOptions {
         max_pitch: Some(PitchLimit::default_with_max(settings.max_pitch)),
         ..Default::default()
     }));
@@ -204,7 +204,7 @@ pub(crate) fn run(launch: Launch) -> Result<(), String> {
             _ => camera,
         }
     };
-    log_failure(map.set_bounds(&free_bearing_options(settings.free_bearing)));
+    log_failure(map.set_camera_settings(&free_bearing_options(settings.free_bearing)));
     map.update_camera(&CameraUpdate { camera, ..Default::default() });
 
     let paint = SharedPaint::default();
@@ -229,7 +229,7 @@ pub(crate) fn run(launch: Launch) -> Result<(), String> {
 
     let initial_probe = args.probe.clone();
     let mut lab = Lab::new();
-    lab.sync_camera_bounds(&map.snapshot().bounds);
+    lab.sync_camera_settings(&map.snapshot().camera_settings);
     let mut controls = Controls::default();
     if initial_probe.is_some() {
         controls.open_lab();
@@ -573,13 +573,6 @@ impl View {
                     apply_follow_anchors(&mut options, on);
                     let _ = self.gestures.set_options(options);
                 }
-                LabEffect::SetDetents { zoom, bearing, pitch } => {
-                    let mut options = self.gestures.options().clone();
-                    options.axes.zoom.detent = zoom;
-                    options.axes.bearing.detent = bearing;
-                    options.axes.pitch.detent = pitch;
-                    let _ = self.gestures.set_options(options);
-                }
                 LabEffect::SyncOpeningHoursClock(unix_seconds) => {
                     self.plugin_handles.set_opening_hours_unix_seconds(unix_seconds);
                     self.map_mut().invalidate_expression_functions(Some(&[IS_OPEN_NOW_EXPRESSION]));
@@ -641,6 +634,9 @@ impl View {
         let _ = self.gestures.camera_mut().drain_command_ends();
         for event in events {
             match event {
+                MapEvent::CameraNotch(_) => {
+                    let _ = self.proxy.send_event(UserEvent::Notch);
+                }
                 MapEvent::StyleLoaded => {
                     self.style_loaded = true;
                     self.customize_style();
@@ -819,9 +815,8 @@ impl View {
             Message::Input { input, at } => self.gesture(input, at),
             Message::Wheel { anchor, discrete, mut zoom, at } => {
                 if !discrete {
-                    let range = self.gestures.camera().zoom_range();
-                    let current = self.gestures.camera().camera().zoom;
-                    zoom = zoom.clamp((range.min - current).min(0.0), (range.max - current).max(0.0));
+                    let (min, max) = self.gestures.camera().zoom_headroom();
+                    zoom = zoom.clamp(min.min(0.0), max.max(0.0));
                     if zoom == 0.0 {
                         return;
                     }
@@ -892,15 +887,11 @@ impl View {
         };
     }
 
-    /// Answers the recognizer's events: notches tick the trackpad, and primary
-    /// single taps dismiss transient popovers and forward to the Lab.
+    /// Primary single taps dismiss transient popovers and go to the Lab.
     fn answer_events(&mut self) {
         let mut taps = Vec::new();
         for event in self.gestures.take_events() {
             match event {
-                GestureEvent::Notch { .. } => {
-                    let _ = self.proxy.send_event(UserEvent::Notch);
-                }
                 GestureEvent::SingleTap { position, .. } if self.last_pointer_primary => taps.push(position),
                 _ => {}
             }
@@ -1454,8 +1445,8 @@ fn zoom_step(levels: f64) -> Input {
 }
 
 /// The bound options that toggle trackball globe panning and free bearing.
-fn free_bearing_options(free_bearing: bool) -> BoundOptions {
-    BoundOptions {
+fn free_bearing_options(free_bearing: bool) -> CameraSettingsOptions {
+    CameraSettingsOptions {
         globe_pan_mode: Some(if free_bearing { GlobePanMode::Trackball } else { GlobePanMode::Turntable }),
         bearing: Some(if free_bearing { BearingLimit::Free } else { BearingLimit::DEFAULT }),
         ..Default::default()

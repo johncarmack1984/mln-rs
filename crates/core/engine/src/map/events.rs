@@ -113,6 +113,8 @@ pub enum MapEvent {
     CameraIsChanging,
     /// A camera command ended.
     CameraDidChange(CameraChange),
+    /// A gesture or its momentum reached a feedback point.
+    CameraNotch(crate::camera::CameraNotch),
 
     /// The style loaded and the map applied its default camera, unless a
     /// camera command came first.

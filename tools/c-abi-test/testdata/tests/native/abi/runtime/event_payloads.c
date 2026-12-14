@@ -240,6 +240,7 @@ static bool log_contains(const event_log* log, uint32_t type, uint64_t source) {
 
 typedef enum scenario {
   SCENARIO_CAMERA,
+  SCENARIO_NOTCH,
   SCENARIO_RENDER,
   SCENARIO_STILL_IMAGE_FAILURE,
   SCENARIO_OFFLINE,
@@ -286,6 +287,17 @@ static void check_render_frame(
     frame->mode == MLN_RENDER_MODE_PARTIAL ||
     frame->mode == MLN_RENDER_MODE_FULL
   );
+}
+
+static void check_camera_notch(
+  const recorded_event* record, const scenario_context* context
+) {
+  (void)context;
+  const mln_runtime_event_camera_notch notch = record->event.payload.camera_notch;
+  TEST_ASSERT_EQUAL_UINT32(MLN_CAMERA_AXIS_ZOOM, notch.axis);
+  TEST_ASSERT_EQUAL_DOUBLE(0.5, notch.value);
+  TEST_ASSERT_EQUAL_UINT32(7, notch.kind);
+  TEST_ASSERT_EQUAL_UINT32(MLN_CAMERA_NOTCH_SOURCE_ACTIVE, notch.source);
 }
 
 static void check_camera_change(
@@ -425,6 +437,9 @@ static const payload_row payload_rows[] = {
   {MLN_RUNTIME_EVENT_MAP_CAMERA_DID_CHANGE, SCENARIO_CAMERA, MAP,
    MLN_RUNTIME_EVENT_PAYLOAD_CAMERA_CHANGE,
    sizeof(mln_runtime_event_camera_change), .check = check_camera_change},
+  {MLN_RUNTIME_EVENT_MAP_CAMERA_NOTCH, SCENARIO_NOTCH, MAP,
+   MLN_RUNTIME_EVENT_PAYLOAD_CAMERA_NOTCH,
+   sizeof(mln_runtime_event_camera_notch), .check = check_camera_notch},
   {MLN_RUNTIME_EVENT_MAP_STYLE_LOADED, SCENARIO_RENDER, MAP},
   {MLN_RUNTIME_EVENT_MAP_LOADING_STARTED, SCENARIO_RENDER, MAP},
   {MLN_RUNTIME_EVENT_MAP_LOADING_FINISHED, SCENARIO_RENDER, MAP},
@@ -601,6 +616,33 @@ static size_t log_next(
     }
   }
   return log->count;
+}
+
+static void a_zoom_delta_reports_a_map_notch_without_a_tick(void) {
+  mln_runtime runtime = mln_test_create_runtime();
+  mln_map map = mln_test_create_map(runtime);
+  mln_map_options options = {.size = sizeof(options), .fields = MLN_MAP_OPTION_NOTCHES};
+  options.notches.zoom.notch_count = 1;
+  options.notches.zoom.notches[0] = (mln_axis_notch){.spacing = 1, .offset = 0.5, .kind = 7};
+  MLN_TEST_AWAIT_OK(mln_map_set_options(map, &options, &completion.descriptor, NULL));
+  mln_gesture_recognizer recognizer = MLN_HANDLE_NULL;
+  MLN_TEST_OK(mln_gesture_recognizer_create(map, NULL, &recognizer, NULL));
+  mln_gesture_input delta = {
+    .size = sizeof(delta), .type = MLN_GESTURE_INPUT_DELTA
+  };
+  delta.data.delta.zoom = 1;
+  mln_gesture_result result = {.size = sizeof(result)};
+  MLN_TEST_OK(mln_gesture_recognizer_handle(recognizer, &delta, 0, &result, NULL));
+  TEST_ASSERT_TRUE(result.handled);
+  TEST_ASSERT_EQUAL_size_t(0, result.event_count);
+  MLN_TEST_OK(mln_test_map_fence(map));
+  const scenario_context context = {.runtime = runtime, .map = map};
+  log_reset(&scenario_log);
+  log_drain(runtime, &scenario_log);
+  check_scenario_rows(SCENARIO_NOTCH, &scenario_log, &context);
+  mln_handle_dispose(recognizer, NULL);
+  mln_test_destroy_map(map);
+  mln_test_destroy_runtime(runtime);
 }
 
 static void camera_events_carry_their_change_mode(void) {
@@ -1268,6 +1310,7 @@ static void a_map_created_with_an_empty_mask_queues_nothing(void) {
 MLN_TEST_GROUP {
   RUN_TEST(every_event_type_has_one_payload_row);
   RUN_TEST(camera_events_carry_their_change_mode);
+  RUN_TEST(a_zoom_delta_reports_a_map_notch_without_a_tick);
   RUN_TEST(rendering_a_style_to_idle_reports_its_lifecycle);
   RUN_TEST(failed_loads_report_their_text);
   RUN_TEST(a_failed_style_load_names_its_kind);

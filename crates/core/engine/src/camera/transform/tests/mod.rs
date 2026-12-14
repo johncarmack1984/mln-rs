@@ -20,9 +20,9 @@ use mln_style::unitbezier::UnitBezier;
 
 use super::{Transform, TransformEvent};
 use crate::camera::{
-    AnimationOptions, CameraLimits, CameraMomentum, CameraOptions, ConstrainMode, MomentumDecay, MomentumDecayModel,
-    MomentumEasing, MomentumGlide, ProjectionResolver, TransformState, TransitionEnd, TransitionOutcome,
-    VerticalPerspectiveProjection, ViewProjection,
+    AnimationOptions, CameraDetents, CameraLimits, CameraMomentum, CameraOptions, CameraRelease, ConstrainMode, Detent,
+    MomentumDecay, MomentumDecayModel, MomentumEasing, MomentumGlide, MomentumPlan, ProjectionResolver, TransformState,
+    TransitionEnd, TransitionOutcome, VerticalPerspectiveProjection, ViewProjection,
 };
 use crate::geo::{EdgeInsets, ScreenCoordinate, world_size};
 use crate::map::events::{CameraChange, CameraChangeMode, CameraChangeSource, CameraParts};
@@ -265,6 +265,6 @@ fn plain<T>(velocity: T) -> MomentumGlide<T> {
 }
 
 /// A momentum that only pans, from `velocity` by `decay`.
-fn panning(velocity: ScreenCoordinate, decay: MomentumDecay) -> CameraMomentum {
-    CameraMomentum { pan: Some(glide(velocity, decay)), ..CameraMomentum::default() }
+fn panning(velocity: ScreenCoordinate, decay: MomentumDecay) -> MomentumPlan {
+    MomentumPlan { pan: Some(glide(velocity, decay)), ..MomentumPlan::default() }
 }
