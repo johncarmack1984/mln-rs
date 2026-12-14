@@ -4,6 +4,10 @@
 // OpenStreetMap Carto), Mapterhorn's terrain under the satellite imagery, and
 // NASA GIBS's imagery of the Arctic in EPSG:3413, a projection that the map
 // registers (src/lib.rs). `dark` turns the page's controls dark.
+//
+// The satellite styles inline VersaTiles' satellite style to mark its tileset
+// `sparse`: it leaves out high-zoom tiles where it has no imagery, and a
+// lower zoom's tiles stand in for them.
 
 import type {
   HillshadeLayerSpecification,

@@ -100,14 +100,12 @@ fn projections_override_the_style_and_style_restores_it() {
 #[ignore = "needs network access"]
 fn satellite_3d_adds_mapterhorn_terrain_to_satellite() {
     let satellite_3d = style_for("satellite-3d");
-    let StyleSource::Url(url) = satellite_3d.source else { panic!("Satellite 3D has no URL") };
-    // The URL opens the plain style.
-    assert_eq!(None, style_for(&url).terrain);
+    let StyleSource::Json(json) = satellite_3d.source else { panic!("Satellite 3D isn't inline") };
     let terrain = satellite_3d.terrain.unwrap();
     assert_eq!(None, terrain.hillshade);
 
     let (_context, mut map) = map();
-    load_style_url(&mut map, &url);
+    map.set_style_json(&json).unwrap();
     let before: Vec<String> = map.style().layers().map(|layer| layer.id().to_owned()).collect();
     for _ in 0..2 {
         // The second time changes nothing.

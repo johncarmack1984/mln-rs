@@ -133,14 +133,76 @@
       "key": "satellite",
       "name": "Satellite",
       "provider": "VersaTiles",
-      "url": "https://tiles.versatiles.org/assets/styles/satellite/style.json",
+      "json": {
+        "version": 8,
+        "name": "VersaTiles Satellite",
+        "sources": {
+          "satellite": {
+            "type": "raster",
+            "tiles": [
+              "https://tiles.versatiles.org/tiles/satellite-raster/{z}/{x}/{y}"
+            ],
+            "maxzoom": 19,
+            "sparse": true,
+            "attribution": "<a href=\"https://versatiles.org/sources/\">VersaTiles sources</a>"
+          }
+        },
+        "layers": [
+          {
+            "id": "background",
+            "type": "background",
+            "paint": { "background-color": "#000" }
+          },
+          { "id": "satellite", "type": "raster", "source": "satellite" }
+        ],
+        "sky": {
+          "horizon-color": "rgb(255,255,255)",
+          "fog-color": "rgb(255,255,255)",
+          "sky-horizon-blend": 0.8,
+          "horizon-fog-blend": 0.8,
+          "fog-ground-blend": 0.5,
+          "atmosphere-blend": 0
+        },
+        "projection": { "type": "globe" }
+      },
       "dark": true
     },
     {
       "key": "satellite-3d",
       "name": "Satellite 3D",
       "provider": "VersaTiles",
-      "url": "https://tiles.versatiles.org/assets/styles/satellite/style.json",
+      "json": {
+        "version": 8,
+        "name": "VersaTiles Satellite",
+        "sources": {
+          "satellite": {
+            "type": "raster",
+            "tiles": [
+              "https://tiles.versatiles.org/tiles/satellite-raster/{z}/{x}/{y}"
+            ],
+            "maxzoom": 19,
+            "sparse": true,
+            "attribution": "<a href=\"https://versatiles.org/sources/\">VersaTiles sources</a>"
+          }
+        },
+        "layers": [
+          {
+            "id": "background",
+            "type": "background",
+            "paint": { "background-color": "#000" }
+          },
+          { "id": "satellite", "type": "raster", "source": "satellite" }
+        ],
+        "sky": {
+          "horizon-color": "rgb(255,255,255)",
+          "fog-color": "rgb(255,255,255)",
+          "sky-horizon-blend": 0.8,
+          "horizon-fog-blend": 0.8,
+          "fog-ground-blend": 0.5,
+          "atmosphere-blend": 0
+        },
+        "projection": { "type": "globe" }
+      },
       "dark": true,
       "terrain": {
         "source": {
