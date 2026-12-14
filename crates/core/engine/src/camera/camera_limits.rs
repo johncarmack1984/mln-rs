@@ -519,6 +519,7 @@ impl CameraLimits {
 #[cfg(test)]
 mod tests {
     use approx::assert_abs_diff_eq;
+    use rstest::rstest;
 
     use super::*;
 
@@ -545,6 +546,7 @@ mod tests {
 
         // Default ease-in-out curve is strictly monotonic between endpoints.
         let default = PitchLimit::DEFAULT;
+        assert!(default.validate().is_ok());
         assert_eq!(default.at(3.0), 0.0);
         assert_eq!(default.at(16.0), 60.0);
         let mut prev = 0.0;
@@ -557,43 +559,24 @@ mod tests {
     }
 
     #[test]
-    fn pitch_limit_validation_rejects_invalid_curves() {
+    fn pitch_limit_validation_rejects_non_finite_ceilings() {
         assert!(PitchLimit::Fixed(f64::NAN).validate().is_err());
         assert!(PitchLimit::Fixed(f64::INFINITY).validate().is_err());
-        assert!(
-            PitchLimit::Curve {
-                low_zoom: 10.0,
-                high_zoom: 10.0,
-                low_pitch: 0.0,
-                high_pitch: 60.0,
-                curve: CubicBezierInterpolator::LINEAR,
-            }
-            .validate()
-            .is_err()
-        );
-        assert!(
-            PitchLimit::Curve {
-                low_zoom: 12.0,
-                high_zoom: 4.0,
-                low_pitch: 0.0,
-                high_pitch: 60.0,
-                curve: CubicBezierInterpolator::LINEAR,
-            }
-            .validate()
-            .is_err()
-        );
-        assert!(
-            PitchLimit::Curve {
-                low_zoom: 4.0,
-                high_zoom: 12.0,
-                low_pitch: 40.0,
-                high_pitch: 20.0,
-                curve: CubicBezierInterpolator::LINEAR,
-            }
-            .validate()
-            .is_err()
-        );
-        assert!(PitchLimit::DEFAULT.validate().is_ok());
+    }
+
+    #[rstest]
+    #[case::equal_zooms(10.0, 10.0, 0.0, 60.0)]
+    #[case::reversed_zooms(12.0, 4.0, 0.0, 60.0)]
+    #[case::decreasing_pitch(4.0, 12.0, 40.0, 20.0)]
+    fn pitch_limit_validation_rejects_invalid_curves(
+        #[case] low_zoom: f64,
+        #[case] high_zoom: f64,
+        #[case] low_pitch: f64,
+        #[case] high_pitch: f64,
+    ) {
+        let limit =
+            PitchLimit::Curve { low_zoom, high_zoom, low_pitch, high_pitch, curve: CubicBezierInterpolator::LINEAR };
+        assert!(limit.validate().is_err());
     }
 
     #[test]

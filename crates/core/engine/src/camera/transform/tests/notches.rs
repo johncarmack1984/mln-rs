@@ -1,3 +1,5 @@
+use rstest::rstest;
+
 use super::*;
 
 struct Probe {
@@ -163,14 +165,13 @@ fn an_unsampled_jump_rebases_the_silent_band_without_clearing_cooldown() {
     assert_eq!(probe.to(270.5, 65.0), Some((270.0, 8)));
 }
 
-#[test]
-fn tiny_spacings_stay_bounded() {
-    // A tiny spacing checks a bounded number of notches per sample, so a
-    // long move returns promptly.
-    let mut probe = Probe::new(Axis::Zoom, &[Notch { spacing: 1e-12, offset: 0.0, kind: 1 }], 0.5);
-    probe.to(20.5, 0.0);
-    let mut probe = Probe::new(Axis::Bearing, &[Notch { spacing: 1e-12, offset: 0.0, kind: 1 }], 0.5);
-    probe.to(170.0, 0.0);
+#[rstest]
+#[case::zoom(Axis::Zoom, 20.5)]
+#[case::bearing(Axis::Bearing, 170.0)]
+fn tiny_spacings_stay_bounded(#[case] axis: Axis, #[case] end: f64) {
+    // Even with tiny spacing a long move examines a bounded number of notches.
+    let mut probe = Probe::new(axis, &[Notch { spacing: 1e-12, offset: 0.0, kind: 1 }], 0.5);
+    probe.to(end, 0.0);
 }
 
 #[test]

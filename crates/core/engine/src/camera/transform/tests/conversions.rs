@@ -8,6 +8,7 @@ use mln_style::constants::{EXTENT, LATITUDE_MAX};
 use mln_style::geo::LatLngBounds;
 use mln_style::geometry::Point;
 use mln_style::tile_id::CanonicalTileID;
+use rstest::rstest;
 
 use super::*;
 use crate::camera::TileProjector;
@@ -139,58 +140,50 @@ fn a_location_across_the_antimeridian_draws_a_world_away() {
 /// A zoom around a point across the antimeridian moves the center past it,
 /// in the world copy the center was in, with or without bounds across the
 /// antimeridian.
-#[test]
-fn a_zoom_around_a_point_across_the_antimeridian_keeps_the_centers_world_copy() {
-    for bounded in [false, true] {
-        let mut transform = sized(256, 256);
-        if bounded {
-            limit(&mut transform, |limits| limits.bounds = Some(LatLngBounds::hull(ll(-10.0, 170.0), ll(10.0, 190.0))))
-                .unwrap();
-        }
-        transform.jump_to(&CameraOptions { center: Some(ll(0.0, 179.9)), zoom: Some(5.0), ..Default::default() });
-        transform.jump_to(&CameraOptions { zoom: Some(6.0), anchor: Some(sc(230.0, 128.0)), ..Default::default() });
-        let longitude = unwrapped_center(&transform).longitude();
-        assert!(180.0 < longitude && longitude < 182.0, "bounded {bounded}: {longitude}");
+#[rstest]
+#[case::unbounded(None)]
+#[case::bounded(Some(LatLngBounds::hull(ll(-10.0, 170.0), ll(10.0, 190.0))))]
+fn a_zoom_around_a_point_across_the_antimeridian_keeps_the_centers_world_copy(#[case] bounds: Option<LatLngBounds>) {
+    let mut transform = sized(256, 256);
+    if bounds.is_some() {
+        limit(&mut transform, |limits| limits.bounds = bounds).unwrap();
     }
+    transform.jump_to(&CameraOptions { center: Some(ll(0.0, 179.9)), zoom: Some(5.0), ..Default::default() });
+    transform.jump_to(&CameraOptions { zoom: Some(6.0), anchor: Some(sc(230.0, 128.0)), ..Default::default() });
+    let longitude = unwrapped_center(&transform).longitude();
+    assert!(180.0 < longitude && longitude < 182.0, "{longitude}");
 }
 
 /// A change around an anchor applies the change and holds the location under
 /// the anchor; the same change without one keeps the center.
-#[test]
-fn a_jump_around_an_anchor_holds_the_location_under_it() {
+#[rstest]
+#[case::zoom(CameraOptions { zoom: Some(5.5), ..Default::default() })]
+#[case::bearing(CameraOptions { bearing: Some(45.0), ..Default::default() })]
+#[case::pitch(CameraOptions { pitch: Some(20.0), ..Default::default() })]
+fn a_jump_around_an_anchor_holds_the_location_under_it(#[case] change: CameraOptions) {
     let anchor = sc(150.0, 150.0);
-    for change in [
-        CameraOptions { zoom: Some(5.5), ..Default::default() },
-        CameraOptions { bearing: Some(45.0), ..Default::default() },
-        CameraOptions { pitch: Some(20.0), ..Default::default() },
-    ] {
-        let start = || {
-            let mut transform = sized(1000, 1000);
-            transform.jump_to(&CameraOptions {
-                center: Some(ll(10.0, -100.0)),
-                zoom: Some(10.0),
-                ..Default::default()
-            });
-            transform
-        };
-        let mut centered = start();
-        centered.jump_to(&change);
-        assert_abs_diff_eq!(10.0, center(&centered).latitude(), epsilon = 1e-9);
-        assert_abs_diff_eq!(-100.0, center(&centered).longitude(), epsilon = 1e-9);
+    let start = || {
+        let mut transform = sized(1000, 1000);
+        transform.jump_to(&CameraOptions { center: Some(ll(10.0, -100.0)), zoom: Some(10.0), ..Default::default() });
+        transform
+    };
+    let mut centered = start();
+    centered.jump_to(&change);
+    assert_abs_diff_eq!(10.0, center(&centered).latitude(), epsilon = 1e-9);
+    assert_abs_diff_eq!(-100.0, center(&centered).longitude(), epsilon = 1e-9);
 
-        let mut anchored = start();
-        let location = anchored.screen_coordinate_to_lat_lng(&anchor, WrapMode::Unwrapped).unwrap();
-        anchored.jump_to(&CameraOptions { anchor: Some(anchor), ..change });
-        let point = anchored.lat_lng_to_screen_coordinate(&location);
-        assert_abs_diff_eq!(anchor.x, point.x, epsilon = 1e-6);
-        assert_abs_diff_eq!(anchor.y, point.y, epsilon = 1e-6);
+    let mut anchored = start();
+    let location = anchored.screen_coordinate_to_lat_lng(&anchor, WrapMode::Unwrapped).unwrap();
+    anchored.jump_to(&CameraOptions { anchor: Some(anchor), ..change });
+    let point = anchored.lat_lng_to_screen_coordinate(&location);
+    assert_abs_diff_eq!(anchor.x, point.x, epsilon = 1e-6);
+    assert_abs_diff_eq!(anchor.y, point.y, epsilon = 1e-6);
 
-        for transform in [&centered, &anchored] {
-            let options = transform.camera_options(None);
-            assert_abs_diff_eq!(change.zoom.unwrap_or(10.0), options.zoom.unwrap(), epsilon = 1e-9);
-            assert_abs_diff_eq!(change.bearing.unwrap_or(0.0), options.bearing.unwrap(), epsilon = 1e-9);
-            assert_abs_diff_eq!(change.pitch.unwrap_or(0.0), options.pitch.unwrap(), epsilon = 1e-9);
-        }
+    for transform in [&centered, &anchored] {
+        let options = transform.camera_options(None);
+        assert_abs_diff_eq!(change.zoom.unwrap_or(10.0), options.zoom.unwrap(), epsilon = 1e-9);
+        assert_abs_diff_eq!(change.bearing.unwrap_or(0.0), options.bearing.unwrap(), epsilon = 1e-9);
+        assert_abs_diff_eq!(change.pitch.unwrap_or(0.0), options.pitch.unwrap(), epsilon = 1e-9);
     }
 }
 

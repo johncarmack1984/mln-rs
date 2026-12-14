@@ -371,75 +371,54 @@ fn a_drag_on_the_globe_turns_it_around_the_cursor() {
 
 // A release glides on from where its pan was held: a mouse's last position,
 // two fingers' midpoint, the platform's deltas' anchor, or its fling's.
-#[test]
-fn a_release_carries_where_its_pan_was_held() {
-    type Gesture = fn(&mut Rig);
-    let gestures: [(&str, Gesture, ScreenCoordinate); 4] = [
-        (
-            "mouse",
-            |rig| {
-                rig.down(1, PointerKind::Mouse, 400.0, 300.0);
-                for i in 1..=8 {
-                    rig.now += 16.0;
-                    rig.to(1, 400.0 + 10.0 * f64::from(i), 300.0);
-                }
-                rig.up(1, 480.0, 300.0);
-            },
-            p(480.0, 300.0),
-        ),
-        (
-            "two fingers",
-            |rig| {
-                rig.down(1, PointerKind::Touch, 300.0, 300.0);
-                rig.down(2, PointerKind::Touch, 500.0, 300.0);
-                for i in 1..=8 {
-                    rig.now += 16.0;
-                    rig.to(1, 300.0 + 10.0 * f64::from(i), 300.0 + 5.0 * f64::from(i));
-                    rig.to(2, 500.0 + 10.0 * f64::from(i), 300.0 + 5.0 * f64::from(i));
-                }
-                rig.up(1, 380.0, 340.0);
-                rig.up(2, 580.0, 340.0);
-            },
-            p(480.0, 340.0),
-        ),
-        (
-            "deltas",
-            |rig| {
-                for _ in 0..8 {
-                    rig.now += 16.0;
-                    let pan = p(10.0, 0.0);
-                    rig.send(Input::Delta {
-                        anchor: Some(p(200.0, 150.0)),
-                        discrete: false,
-                        pan,
-                        zoom: 0.0,
-                        bearing: 0.0,
-                        pitch: 0.0,
-                    });
-                }
-                assert!(rig.delta_end(None));
-            },
-            p(200.0, 150.0),
-        ),
-        (
-            "fling",
-            |rig| {
-                assert!(rig.delta_end(Some(Fling {
-                    pan: p(1000.0, 0.0),
-                    anchor: Some(p(250.0, 350.0)),
-                    ..Fling::default()
-                })));
-            },
-            p(250.0, 350.0),
-        ),
-    ];
-    for (name, gesture, held) in gestures {
-        let mut rig = Rig::new();
-        gesture(&mut rig);
-        let release = rig.input.camera.released.unwrap_or_else(|| panic!("{name}: no release"));
-        assert!(release.pan.x != 0.0 || release.pan.y != 0.0, "{name}: no pan velocity");
-        assert_eq!(release.pan_anchor, Some(held), "{name}");
+#[rstest]
+#[case::mouse(|rig: &mut Rig| {
+    rig.down(1, PointerKind::Mouse, 400.0, 300.0);
+    for i in 1..=8 {
+        rig.now += 16.0;
+        rig.to(1, 400.0 + 10.0 * f64::from(i), 300.0);
     }
+    rig.up(1, 480.0, 300.0);
+}, p(480.0, 300.0))]
+#[case::two_fingers(|rig: &mut Rig| {
+    rig.down(1, PointerKind::Touch, 300.0, 300.0);
+    rig.down(2, PointerKind::Touch, 500.0, 300.0);
+    for i in 1..=8 {
+        rig.now += 16.0;
+        rig.to(1, 300.0 + 10.0 * f64::from(i), 300.0 + 5.0 * f64::from(i));
+        rig.to(2, 500.0 + 10.0 * f64::from(i), 300.0 + 5.0 * f64::from(i));
+    }
+    rig.up(1, 380.0, 340.0);
+    rig.up(2, 580.0, 340.0);
+}, p(480.0, 340.0))]
+#[case::deltas(|rig: &mut Rig| {
+    for _ in 0..8 {
+        rig.now += 16.0;
+        let pan = p(10.0, 0.0);
+        rig.send(Input::Delta {
+            anchor: Some(p(200.0, 150.0)),
+            discrete: false,
+            pan,
+            zoom: 0.0,
+            bearing: 0.0,
+            pitch: 0.0,
+        });
+    }
+    assert!(rig.delta_end(None));
+}, p(200.0, 150.0))]
+#[case::fling(|rig: &mut Rig| {
+    assert!(rig.delta_end(Some(Fling {
+        pan: p(1000.0, 0.0),
+        anchor: Some(p(250.0, 350.0)),
+        ..Fling::default()
+    })));
+}, p(250.0, 350.0))]
+fn a_release_carries_where_its_pan_was_held(#[case] gesture: fn(&mut Rig), #[case] held: ScreenCoordinate) {
+    let mut rig = Rig::new();
+    gesture(&mut rig);
+    let release = rig.input.camera.released.expect("pan released");
+    assert!(release.pan.x != 0.0 || release.pan.y != 0.0, "no pan velocity");
+    assert_eq!(release.pan_anchor, Some(held));
 }
 
 /// `turns` times around a circle of `radius` px that starts and ends at
@@ -515,50 +494,49 @@ fn a_drag_on_the_globe_holds_the_location_it_grabbed() {
 // as a drag that doesn't, and takes hold again when it can. Neither change
 // jumps: the center moves no more than a few px along the surface per px of
 // pointer travel.
-#[test]
-fn a_drag_on_the_globe_changes_how_it_holds_without_a_jump() {
-    let cases = [
-        ("off the planet", 30.0, 1.0, 0.0, p(400.0, 300.0), p(720.0, 300.0)),
-        ("off the planet, diagonal", 30.0, 1.0, 0.0, p(380.0, 320.0), p(640.0, 80.0)),
-        ("a high-latitude location sideways", 50.0, 2.0, 0.0, p(400.0, 130.0), p(700.0, 130.0)),
-        ("a location near the pole sideways", 40.0, 2.0, 0.0, p(430.0, 60.0), p(100.0, 100.0)),
-        ("to the pole", 60.0, 2.0, 0.0, p(380.0, 200.0), p(420.0, 520.0)),
-        ("pitched, to the horizon", 30.0, 2.0, 45.0, p(400.0, 450.0), p(520.0, 230.0)),
-        ("pitched, sideways", 30.0, 2.0, 45.0, p(200.0, 400.0), p(700.0, 330.0)),
-        ("to the south pole", -60.0, 3.0, 30.0, p(380.0, 400.0), p(420.0, 20.0)),
-    ];
-    for (name, latitude, zoom, pitch, from, to) in cases {
-        let mut rig = globe_rig(latitude, zoom, pitch);
-        // There and back.
-        let mut path = line(from, to, 1.0);
-        path.extend(line(to, from, 1.0).into_iter().skip(1));
-        rig.down(1, PointerKind::Mouse, from.x, from.y);
-        // The first step that moves the map is the jump past the click
-        // tolerance, from the press.
-        let mut last = from;
-        let mut fastest = 0.0f64;
-        for at in &path[1..] {
-            rig.now += 16.0;
-            let before = rig.input.camera.view().center(WrapMode::Unwrapped);
-            let radius = 512.0 * rig.zoom().exp2()
-                / std::f64::consts::TAU
-                / before.latitude().to_radians().cos().max(85.051_129f64.to_radians().cos());
-            rig.to(1, at.x, at.y);
-            let after = rig.input.camera.view().center(WrapMode::Unwrapped);
-            if after == before {
-                continue;
-            }
-            let (a, b) = (before.latitude().to_radians(), after.latitude().to_radians());
-            let turn = (a.sin() * b.sin()
-                + a.cos() * b.cos() * (after.longitude() - before.longitude()).to_radians().cos())
-            .clamp(-1.0, 1.0)
-            .acos();
-            fastest = fastest.max(turn * radius / distance(*at, last));
-            last = *at;
+#[rstest]
+#[case::off_globe(globe_rig(30.0, 1.0, 0.0), p(400.0, 300.0), p(720.0, 300.0))]
+#[case::diagonally_off_globe(globe_rig(30.0, 1.0, 0.0), p(380.0, 320.0), p(640.0, 80.0))]
+#[case::sideways_at_high_latitude(globe_rig(50.0, 2.0, 0.0), p(400.0, 130.0), p(700.0, 130.0))]
+#[case::sideways_near_pole(globe_rig(40.0, 2.0, 0.0), p(430.0, 60.0), p(100.0, 100.0))]
+#[case::toward_north_pole(globe_rig(60.0, 2.0, 0.0), p(380.0, 200.0), p(420.0, 520.0))]
+#[case::pitched_toward_horizon(globe_rig(30.0, 2.0, 45.0), p(400.0, 450.0), p(520.0, 230.0))]
+#[case::pitched_sideways(globe_rig(30.0, 2.0, 45.0), p(200.0, 400.0), p(700.0, 330.0))]
+#[case::toward_south_pole(globe_rig(-60.0, 3.0, 30.0), p(380.0, 400.0), p(420.0, 20.0))]
+fn a_drag_on_the_globe_changes_how_it_holds_without_a_jump(
+    #[case] mut rig: Rig,
+    #[case] from: ScreenCoordinate,
+    #[case] to: ScreenCoordinate,
+) {
+    // There and back.
+    let mut path = line(from, to, 1.0);
+    path.extend(line(to, from, 1.0).into_iter().skip(1));
+    rig.down(1, PointerKind::Mouse, from.x, from.y);
+    // The first step that moves the map is the jump past the click
+    // tolerance, from the press.
+    let mut last = from;
+    let mut fastest = 0.0f64;
+    for at in &path[1..] {
+        rig.now += 16.0;
+        let before = rig.input.camera.view().center(WrapMode::Unwrapped);
+        let radius = 512.0 * rig.zoom().exp2()
+            / std::f64::consts::TAU
+            / before.latitude().to_radians().cos().max(85.051_129f64.to_radians().cos());
+        rig.to(1, at.x, at.y);
+        let after = rig.input.camera.view().center(WrapMode::Unwrapped);
+        if after == before {
+            continue;
         }
-        assert!(fastest > 0.5, "{name}: {fastest}");
-        assert!(fastest < 5.0, "{name}: the center moved {fastest} px per px");
+        let (a, b) = (before.latitude().to_radians(), after.latitude().to_radians());
+        let turn = (a.sin() * b.sin()
+            + a.cos() * b.cos() * (after.longitude() - before.longitude()).to_radians().cos())
+        .clamp(-1.0, 1.0)
+        .acos();
+        fastest = fastest.max(turn * radius / distance(*at, last));
+        last = *at;
     }
+    assert!(fastest > 0.5, "{fastest}");
+    assert!(fastest < 5.0, "the center moved {fastest} px per px");
 }
 
 // A second finger landing, and the pinch that follows, take the
@@ -918,26 +896,22 @@ fn deferred_drag_supports_rotate_box_zoom_and_held_modes() {
     assert!(rig.bearing().abs() > 10.0, "bearing={}", rig.bearing());
 }
 
-#[test]
-fn deferred_drag_can_resolve_before_slop_without_emitting_pending() {
-    for (decision, should_move) in [(DragAction::Pan, true), (DragAction::None, false)] {
-        let mut rig = Rig::new();
-        let initial = rig.center();
-        rig.down_action(
-            1,
-            PointerKind::Touch,
-            200.0,
-            200.0,
-            DragAction::Defer,
-            PointerFlags::for_kind(PointerKind::Touch),
-        );
-        assert!(rig.input.handle(Input::DragDecision { id: 1, drag_action: decision }, rig.now));
-        // Duplicate decision after already resolved is ignored.
-        assert!(!rig.input.handle(Input::DragDecision { id: 1, drag_action: DragAction::None }, rig.now));
-        rig.now += 16.0;
-        rig.to(1, 240.0, 200.0);
-        assert_eq!(rig.input.take_events(), []);
-        assert_eq!(rig.center() != initial, should_move, "decision={decision:?}");
-        rig.up(1, 240.0, 200.0);
-    }
+#[rstest]
+#[case::pan(DragAction::Pan, true)]
+#[case::no_drag(DragAction::None, false)]
+fn deferred_drag_can_resolve_before_slop_without_emitting_pending(
+    #[case] decision: DragAction,
+    #[case] should_move: bool,
+) {
+    let mut rig = Rig::new();
+    let initial = rig.center();
+    rig.down_action(1, PointerKind::Touch, 200.0, 200.0, DragAction::Defer, PointerFlags::for_kind(PointerKind::Touch));
+    assert!(rig.input.handle(Input::DragDecision { id: 1, drag_action: decision }, rig.now));
+    // Duplicate decision after already resolved is ignored.
+    assert!(!rig.input.handle(Input::DragDecision { id: 1, drag_action: DragAction::None }, rig.now));
+    rig.now += 16.0;
+    rig.to(1, 240.0, 200.0);
+    assert_eq!(rig.input.take_events(), []);
+    assert_eq!(rig.center() != initial, should_move, "decision={decision:?}");
+    rig.up(1, 240.0, 200.0);
 }

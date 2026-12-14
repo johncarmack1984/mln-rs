@@ -5,26 +5,25 @@ use approx::{assert_abs_diff_eq, assert_ulps_eq};
 use mln_style::constants::{LATITUDE_MAX, LONGITUDE_MAX};
 use mln_style::geo::LatLngBounds;
 use mln_style::math::deg2rad;
+use rstest::rstest;
 
 use super::*;
+use crate::camera::CameraUpdateMode;
 use crate::camera::constants::MAX_ZOOM;
 
-#[test]
-fn nan_camera_values_change_nothing() {
+#[rstest]
+#[case::zoom(CameraOptions { zoom: Some(f64::NAN), ..Default::default() })]
+#[case::zoom_with_center(CameraOptions { center: Some(LatLng::default()), zoom: Some(f64::NAN), ..Default::default() })]
+#[case::bearing(CameraOptions { bearing: Some(f64::NAN), ..Default::default() })]
+#[case::pitch(CameraOptions { pitch: Some(f64::NAN), ..Default::default() })]
+fn nan_camera_values_change_nothing(#[case] camera: CameraOptions) {
     let mut transform = fixed_sized(1, 1);
     transform.jump_to(&CameraOptions { zoom: Some(1.0), bearing: Some(2.0), pitch: Some(45.0), ..Default::default() });
-    for camera in [
-        CameraOptions { zoom: Some(f64::NAN), ..Default::default() },
-        CameraOptions { center: Some(LatLng::default()), zoom: Some(f64::NAN), ..Default::default() },
-        CameraOptions { bearing: Some(f64::NAN), ..Default::default() },
-        CameraOptions { pitch: Some(f64::NAN), ..Default::default() },
-    ] {
-        transform.jump_to(&camera);
-        assert_eq!(LatLng::default(), center(&transform), "{camera:?}");
-        assert_ulps_eq!(1.0, transform.view().zoom());
-        assert_ulps_eq!(deg2rad(2.0), transform.view().bearing_rad());
-        assert_ulps_eq!(deg2rad(45.0), transform.view().pitch());
-    }
+    transform.jump_to(&camera);
+    assert_eq!(LatLng::default(), center(&transform), "{camera:?}");
+    assert_ulps_eq!(1.0, transform.view().zoom());
+    assert_ulps_eq!(deg2rad(2.0), transform.view().bearing_rad());
+    assert_ulps_eq!(deg2rad(45.0), transform.view().pitch());
 }
 
 /// A jump or a flight past the maximum zoom lands on it, on a map a pixel
@@ -55,29 +54,27 @@ fn zoom_past_the_maximum_lands_on_it() {
     }
 }
 
-/// A requested pitch lands within the pitch limits; limits below the range
-/// any map allows are clamped to it, and limits that cross are refused.
-#[test]
-fn pitch_lands_within_its_limits() {
-    for (min, max, requested, expected) in [
-        (0.0, 60.0, 70.0, 60.0),
-        (0.0, 70.0, 70.0, 70.0),
-        (0.0, 45.0, 60.0, 45.0),
-        (0.0, 45.0, 0.0, 0.0),
-        (-10.0, 45.0, -10.0, 0.0),
-        (15.0, 45.0, 0.0, 15.0),
-        (45.0, 45.0, 0.0, 45.0),
-    ] {
-        let mut transform = sized(1, 1);
-        limit(&mut transform, |limits| {
-            limits.min_pitch = min;
-            limits.max_pitch = crate::camera::PitchLimit::Fixed(max);
-        })
-        .unwrap();
-        transform.jump_to(&CameraOptions { pitch: Some(requested), ..Default::default() });
-        assert_ulps_eq!(deg2rad(expected), transform.view().pitch());
-    }
+#[rstest]
+#[case::above_maximum(0.0, 60.0, 70.0, 60.0)]
+#[case::at_maximum(0.0, 70.0, 70.0, 70.0)]
+#[case::lowered_maximum(0.0, 45.0, 60.0, 45.0)]
+#[case::at_minimum(0.0, 45.0, 0.0, 0.0)]
+#[case::negative_minimum(-10.0, 45.0, -10.0, 0.0)]
+#[case::raised_minimum(15.0, 45.0, 0.0, 15.0)]
+#[case::locked_pitch(45.0, 45.0, 0.0, 45.0)]
+fn pitch_lands_within_its_limits(#[case] min: f64, #[case] max: f64, #[case] requested: f64, #[case] expected: f64) {
+    let mut transform = sized(1, 1);
+    limit(&mut transform, |limits| {
+        limits.min_pitch = min;
+        limits.max_pitch = crate::camera::PitchLimit::Fixed(max);
+    })
+    .unwrap();
+    transform.jump_to(&CameraOptions { pitch: Some(requested), ..Default::default() });
+    assert_ulps_eq!(deg2rad(expected), transform.view().pitch());
+}
 
+#[test]
+fn crossed_pitch_limits_are_refused() {
     let mut transform = sized(1, 1);
     limit(&mut transform, |limits| limits.min_pitch = 45.0).unwrap();
     assert!(limit(&mut transform, |limits| limits.max_pitch = crate::camera::PitchLimit::Fixed(10.0)).is_err());
@@ -264,46 +261,46 @@ fn bounds_keep_the_center_inside() {
 /// antimeridian stays where it was asked for, whether the bounds hold the
 /// center or the whole screen: a jump lands on it, an ease heads straight
 /// for it, and a flight stays inside the bounds on its way there.
-#[test]
-fn a_wrapped_center_inside_bounds_across_the_antimeridian_stays() {
+#[rstest]
+#[case::constrain_center(ConstrainMode::HeightOnly)]
+#[case::constrain_screen(ConstrainMode::Screen)]
+fn a_wrapped_center_inside_bounds_across_the_antimeridian_stays(#[case] mode: ConstrainMode) {
     let bounds = LatLngBounds::hull(ll(-40.0, 170.0), ll(40.0, 210.0));
     let target = CameraOptions { center: Some(ll(0.0, -165.0)), zoom: Some(4.0), ..Default::default() };
-    for mode in [ConstrainMode::HeightOnly, ConstrainMode::Screen] {
-        let start = || {
-            let mut transform = sized(512, 512);
-            limit(&mut transform, |limits| {
-                limits.constrain_mode = mode;
-                limits.bounds = Some(bounds);
-            })
-            .unwrap();
-            transform.jump_to(&CameraOptions { center: Some(ll(0.0, 185.0)), zoom: Some(4.0), ..Default::default() });
-            transform
-        };
+    let start = || {
+        let mut transform = sized(512, 512);
+        limit(&mut transform, |limits| {
+            limits.constrain_mode = mode;
+            limits.bounds = Some(bounds);
+        })
+        .unwrap();
+        transform.jump_to(&CameraOptions { center: Some(ll(0.0, 185.0)), zoom: Some(4.0), ..Default::default() });
+        transform
+    };
 
-        let mut jumped = start();
-        jumped.jump_to(&target);
-        assert_abs_diff_eq!(195.0, unwrapped_center(&jumped).longitude(), epsilon = 1e-9);
+    let mut jumped = start();
+    jumped.jump_to(&target);
+    assert_abs_diff_eq!(195.0, unwrapped_center(&jumped).longitude(), epsilon = 1e-9);
 
-        let mut eased = start();
-        let clock = start_clock(&mut eased);
-        eased.ease_to(&target, &linear_second());
-        for eighth in 0..=8 {
-            let k = f64::from(eighth) / 8.0;
-            run_to(&mut eased, clock, k);
-            let longitude = unwrapped_center(&eased).longitude();
-            assert_abs_diff_eq!(185.0 + 10.0 * k, longitude, epsilon = 1e-3);
-        }
-
-        let mut flown = start();
-        let clock = start_clock(&mut flown);
-        flown.fly_to(&target, &AnimationOptions::new(Duration::from_secs(1)), false);
-        for eighth in 0..=8 {
-            run_to(&mut flown, clock, f64::from(eighth) / 8.0);
-            let longitude = unwrapped_center(&flown).longitude();
-            assert!((170.0..=210.0).contains(&longitude), "{mode:?} flight at {eighth}/8: {longitude}");
-        }
-        assert_abs_diff_eq!(195.0, unwrapped_center(&flown).longitude(), epsilon = 1e-9);
+    let mut eased = start();
+    let clock = start_clock(&mut eased);
+    eased.ease_to(&target, &linear_second());
+    for eighth in 0..=8 {
+        let k = f64::from(eighth) / 8.0;
+        run_to(&mut eased, clock, k);
+        let longitude = unwrapped_center(&eased).longitude();
+        assert_abs_diff_eq!(185.0 + 10.0 * k, longitude, epsilon = 1e-3);
     }
+
+    let mut flown = start();
+    let clock = start_clock(&mut flown);
+    flown.fly_to(&target, &AnimationOptions::new(Duration::from_secs(1)), false);
+    for eighth in 0..=8 {
+        run_to(&mut flown, clock, f64::from(eighth) / 8.0);
+        let longitude = unwrapped_center(&flown).longitude();
+        assert!((170.0..=210.0).contains(&longitude), "{mode:?} flight at {eighth}/8: {longitude}");
+    }
+    assert_abs_diff_eq!(195.0, unwrapped_center(&flown).longitude(), epsilon = 1e-9);
 }
 
 /// A pan, immediate or animated, can't take the center past the edge of the
@@ -355,30 +352,31 @@ fn screen_bounds_set_a_floor_under_the_zoom() {
 
 /// With the screen constrained to bounds, a center that would show past
 /// them moves in until the view's edge meets theirs, beside an anchor too.
-#[test]
-fn screen_bounds_keep_the_view_inside_them() {
-    for (requested, anchor, (latitude, longitude)) in [
-        (ll(56.0, -65.0), None, (56.0, 0.98632)),
-        (ll(56.0, -65.0), Some(sc(250.0, 250.0)), (56.0, 0.98632)),
-        (ll(80.0, 11.0), None, (65.88603, 11.0)),
-        (ll(56.0, 50.0), None, (56.0, 29.01367)),
-        (ll(30.0, 11.0), None, (47.89217, 11.0)),
-    ] {
-        let mut transform = sized(500, 500);
-        limit(&mut transform, |limits| limits.bounds = Some(LatLngBounds::hull(ll(40.0, -10.0), ll(70.0, 40.0))))
-            .unwrap();
-        limit(&mut transform, |limits| limits.constrain_mode = ConstrainMode::Screen).unwrap();
-        transform.jump_to(&CameraOptions { center: Some(ll(56.0, 11.0)), zoom: Some(4.0), ..Default::default() });
-        transform.ease_to(
-            &CameraOptions { center: Some(requested), anchor, zoom: Some(4.0), ..Default::default() },
-            &AnimationOptions::default(),
-        );
-        let at = center(&transform);
-        assert!(
-            (latitude - at.latitude()).abs() < 1e-4 && (longitude - at.longitude()).abs() < 1e-4,
-            "{requested:?} around {anchor:?}: {at:?}"
-        );
-    }
+#[rstest]
+#[case::west(ll(56.0, -65.0), None, (56.0, 0.98632))]
+#[case::west_with_anchor(ll(56.0, -65.0), Some(sc(250.0, 250.0)), (56.0, 0.98632))]
+#[case::north(ll(80.0, 11.0), None, (65.88603, 11.0))]
+#[case::east(ll(56.0, 50.0), None, (56.0, 29.01367))]
+#[case::south(ll(30.0, 11.0), None, (47.89217, 11.0))]
+fn screen_bounds_keep_the_view_inside_them(
+    #[case] requested: LatLng,
+    #[case] anchor: Option<ScreenCoordinate>,
+    #[case] expected: (f64, f64),
+) {
+    let (latitude, longitude) = expected;
+    let mut transform = sized(500, 500);
+    limit(&mut transform, |limits| limits.bounds = Some(LatLngBounds::hull(ll(40.0, -10.0), ll(70.0, 40.0)))).unwrap();
+    limit(&mut transform, |limits| limits.constrain_mode = ConstrainMode::Screen).unwrap();
+    transform.jump_to(&CameraOptions { center: Some(ll(56.0, 11.0)), zoom: Some(4.0), ..Default::default() });
+    transform.ease_to(
+        &CameraOptions { center: Some(requested), anchor, zoom: Some(4.0), ..Default::default() },
+        &AnimationOptions::default(),
+    );
+    let at = center(&transform);
+    assert!(
+        (latitude - at.latitude()).abs() < 1e-4 && (longitude - at.longitude()).abs() < 1e-4,
+        "{requested:?} around {anchor:?}: {at:?}"
+    );
 }
 
 #[test]
@@ -665,7 +663,7 @@ fn bearing_limit_locks_eases_back_and_applies_hysteresis() {
     transform.jump_to(&CameraOptions { zoom: Some(7.0), bearing: Some(45.0), ..Default::default() });
     let g_start = start_clock(&mut transform);
     transform.update_camera(&crate::camera::CameraUpdate {
-        mode: crate::camera::CameraUpdateMode::Jump,
+        mode: CameraUpdateMode::Jump,
         camera: CameraOptions { zoom: Some(5.0), ..Default::default() },
         phase: GesturePhase::Update,
         ..Default::default()
@@ -674,7 +672,7 @@ fn bearing_limit_locks_eases_back_and_applies_hysteresis() {
     assert_abs_diff_eq!(bearing_degrees(&transform), 0.0, epsilon = 1e-6);
     // Rotation in the hysteresis band (5.6 < 5.75) is ignored on absolute gestures too.
     transform.update_camera(&crate::camera::CameraUpdate {
-        mode: crate::camera::CameraUpdateMode::Jump,
+        mode: CameraUpdateMode::Jump,
         camera: CameraOptions { zoom: Some(5.6), bearing: Some(25.0), ..Default::default() },
         phase: GesturePhase::End,
         ..Default::default()
@@ -777,7 +775,7 @@ fn free_camera_enforces_dynamic_pitch_and_bearing_limits() {
 /// snapping north on the first frame below the threshold.
 #[test]
 fn animated_gesture_crossing_bearing_lock_eases_back_instead_of_snapping() {
-    use crate::camera::{CameraUpdate, CameraUpdateMode, GesturePhase};
+    use crate::camera::{CameraUpdate, GesturePhase};
 
     let mut transform = sized(512, 512);
     transform.jump_to(&CameraOptions { zoom: Some(7.0), bearing: Some(45.0), ..Default::default() });
@@ -814,33 +812,34 @@ fn animated_gesture_crossing_bearing_lock_eases_back_instead_of_snapping() {
 /// with zoom omitted preserves apparent size by adjusting zoom upward; its
 /// bearing filter and timed ease/flight target clamping both evaluate against
 /// that resolved target zoom and latitude.
-#[test]
-fn absolute_globe_gesture_evaluates_bearing_lock_at_resolved_target_zoom() {
-    use crate::camera::{CameraUpdate, CameraUpdateMode, GesturePhase};
+#[rstest]
+#[case::jump(CameraUpdateMode::Jump)]
+#[case::ease(CameraUpdateMode::Ease)]
+#[case::flight(CameraUpdateMode::Fly)]
+fn absolute_globe_gesture_evaluates_bearing_lock_at_resolved_target_zoom(#[case] mode: CameraUpdateMode) {
+    use crate::camera::{CameraUpdate, GesturePhase};
 
     let mut transform = sized(512, 512);
     transform.set_projection(ViewProjection::vertical_perspective());
     // At 60° latitude, z=5.2 has apparent zoom 6.2 (> 5.5). Panning to the
     // equator with zoom omitted adjusts target zoom to 6.2, so 45° bearing
     // stays legal on Jump, timed Ease, and Fly alike.
-    for mode in [CameraUpdateMode::Jump, CameraUpdateMode::Ease, CameraUpdateMode::Fly] {
-        transform.jump_to(&CameraOptions {
-            center: Some(ll(60.0, 0.0)),
-            zoom: Some(5.2),
-            bearing: Some(0.0),
-            ..Default::default()
-        });
-        let start = start_clock(&mut transform);
-        transform.update_camera(&CameraUpdate {
-            mode,
-            camera: CameraOptions { center: Some(ll(0.0, 0.0)), bearing: Some(45.0), ..Default::default() },
-            animation: AnimationOptions::new(Duration::from_millis(400)),
-            phase: GesturePhase::Update,
-        });
-        run_to(&mut transform, start, 0.5);
-        assert_abs_diff_eq!(transform.view().zoom(), 6.2, epsilon = 1e-2);
-        assert_abs_diff_eq!(bearing_degrees(&transform), 45.0, epsilon = 1e-6);
-    }
+    transform.jump_to(&CameraOptions {
+        center: Some(ll(60.0, 0.0)),
+        zoom: Some(5.2),
+        bearing: Some(0.0),
+        ..Default::default()
+    });
+    let start = start_clock(&mut transform);
+    transform.update_camera(&CameraUpdate {
+        mode,
+        camera: CameraOptions { center: Some(ll(0.0, 0.0)), bearing: Some(45.0), ..Default::default() },
+        animation: AnimationOptions::new(Duration::from_millis(400)),
+        phase: GesturePhase::Update,
+    });
+    run_to(&mut transform, start, 0.5);
+    assert_abs_diff_eq!(transform.view().zoom(), 6.2, epsilon = 1e-2);
+    assert_abs_diff_eq!(bearing_degrees(&transform), 45.0, epsilon = 1e-6);
 }
 
 /// A flight whose bearing passes opposite the locked bearing (±180° vs 0°)
@@ -969,7 +968,7 @@ fn short_flight_above_pitch_ceiling_preserves_independent_pitch_ease() {
 fn immediate_update_camera_syncs_projection_before_clamping_pitch() {
     use std::sync::Arc;
 
-    use crate::camera::{CameraUpdate, CameraUpdateMode, GesturePhase, PitchLimit};
+    use crate::camera::{CameraUpdate, GesturePhase, PitchLimit};
 
     let mut transform = sized(512, 512);
     transform.set_projection_resolver(ProjectionResolver::ByZoom(Arc::new(|z| {
@@ -1221,7 +1220,7 @@ fn zooming_back_above_hysteresis_cancels_bearing_return_ease() {
 fn bounded_globe_gesture_filters_bearing_at_constrained_latitude() {
     use mln_style::geo::LatLngBounds;
 
-    use crate::camera::{CameraUpdate, CameraUpdateMode, ConstrainMode, GesturePhase};
+    use crate::camera::{CameraUpdate, ConstrainMode, GesturePhase};
 
     let mut transform = sized(512, 512);
     transform.set_projection(ViewProjection::vertical_perspective());

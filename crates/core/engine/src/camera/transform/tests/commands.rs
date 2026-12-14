@@ -3,6 +3,7 @@
 
 use approx::{assert_abs_diff_eq, assert_ulps_eq};
 use mln_style::math::deg2rad;
+use rstest::rstest;
 
 use super::*;
 use crate::camera::{CameraUpdate, CameraUpdateMode, GesturePhase};
@@ -111,33 +112,32 @@ fn commands_on_different_properties_run_independently() {
 /// A timed ease with an easing moves the center along the straight line at
 /// the easing's pace, rather than at the pace of a flight, which is slow,
 /// then fast, then slow even at a constant zoom.
-#[test]
-fn ease_with_an_easing_follows_it() {
-    let ease_out = UnitBezier::new(0.0, 0.0, 0.58, 1.0);
-    for easing in [LINEAR, ease_out] {
-        let mut transform = sized(1000, 1000);
-        let from = ll(48.0, 11.0);
-        let to = ll(48.002, 11.003);
-        transform.jump_to(&CameraOptions { center: Some(from), zoom: Some(15.5), ..Default::default() });
-        let scale = transform.state().view().scale();
-        let (start_point, end_point) = (MERCATOR.project(&from, scale), MERCATOR.project(&to, scale));
-        let animation = AnimationOptions { easing: Some(easing), ..AnimationOptions::new(Duration::from_secs(4)) };
-        let start = start_clock(&mut transform);
-        transform.ease_to(&CameraOptions { center: Some(to), ..Default::default() }, &animation);
-        for quarter in 1..4_u32 {
-            let t = f64::from(quarter) / 4.0;
-            transform.update_transitions(Some(start + Duration::from_millis(u64::from(quarter) * 1000)));
-            let point = MERCATOR.project(&transform.view().center(WrapMode::Unwrapped), scale);
-            let expected = easing.solve(t, 0.001);
-            assert_abs_diff_eq!((point.x - start_point.x) / (end_point.x - start_point.x), expected, epsilon = 1e-5);
-            assert_abs_diff_eq!((point.y - start_point.y) / (end_point.y - start_point.y), expected, epsilon = 1e-5);
-            assert_abs_diff_eq!(transform.view().zoom(), 15.5, epsilon = 1e-9);
-        }
-        transform.update_transitions(Some(start + Duration::from_secs(4)));
-        assert!(!transform.in_transition());
-        assert_abs_diff_eq!(transform.view().center(WrapMode::Wrapped).latitude(), to.latitude(), epsilon = 1e-9);
-        assert_abs_diff_eq!(transform.view().center(WrapMode::Wrapped).longitude(), to.longitude(), epsilon = 1e-9);
+#[rstest]
+#[case::linear(LINEAR)]
+#[case::ease_out(UnitBezier::new(0.0, 0.0, 0.58, 1.0))]
+fn ease_with_an_easing_follows_it(#[case] easing: UnitBezier) {
+    let mut transform = sized(1000, 1000);
+    let from = ll(48.0, 11.0);
+    let to = ll(48.002, 11.003);
+    transform.jump_to(&CameraOptions { center: Some(from), zoom: Some(15.5), ..Default::default() });
+    let scale = transform.state().view().scale();
+    let (start_point, end_point) = (MERCATOR.project(&from, scale), MERCATOR.project(&to, scale));
+    let animation = AnimationOptions { easing: Some(easing), ..AnimationOptions::new(Duration::from_secs(4)) };
+    let start = start_clock(&mut transform);
+    transform.ease_to(&CameraOptions { center: Some(to), ..Default::default() }, &animation);
+    for quarter in 1..4_u32 {
+        let t = f64::from(quarter) / 4.0;
+        transform.update_transitions(Some(start + Duration::from_millis(u64::from(quarter) * 1000)));
+        let point = MERCATOR.project(&transform.view().center(WrapMode::Unwrapped), scale);
+        let expected = easing.solve(t, 0.001);
+        assert_abs_diff_eq!((point.x - start_point.x) / (end_point.x - start_point.x), expected, epsilon = 1e-5);
+        assert_abs_diff_eq!((point.y - start_point.y) / (end_point.y - start_point.y), expected, epsilon = 1e-5);
+        assert_abs_diff_eq!(transform.view().zoom(), 15.5, epsilon = 1e-9);
     }
+    transform.update_transitions(Some(start + Duration::from_secs(4)));
+    assert!(!transform.in_transition());
+    assert_abs_diff_eq!(transform.view().center(WrapMode::Wrapped).latitude(), to.latitude(), epsilon = 1e-9);
+    assert_abs_diff_eq!(transform.view().center(WrapMode::Wrapped).longitude(), to.longitude(), epsilon = 1e-9);
 }
 
 #[test]
@@ -705,93 +705,76 @@ fn overshooting_mercator_ease_interpolates_center_and_zoom_past_target() {
     assert_ulps_eq!(target_zoom, transform.view().zoom());
 }
 
-#[test]
-fn immediate_jumps_match_timed_ease_endpoints() {
-    let cases = [
-        (
-            "all fields on mercator",
-            false,
-            CameraOptions {
-                center: Some(ll(37.7749, -122.4194)),
-                zoom: Some(12.5),
-                bearing: Some(215.0),
-                pitch: Some(45.0),
-                roll: Some(12.0),
-                fov: Some(42.0),
-                center_altitude: Some(300.0),
-                padding: Some(insets(20.0, 10.0, 30.0, 15.0)),
-                anchor: None,
-            },
-        ),
-        (
-            "anchored zoom and bearing on mercator",
-            false,
-            CameraOptions {
-                zoom: Some(11.0),
-                bearing: Some(-35.0),
-                anchor: Some(sc(250.0, 320.0)),
-                ..Default::default()
-            },
-        ),
-        (
-            "center and zoom on globe",
-            true,
-            CameraOptions {
-                center: Some(ll(52.52, 13.405)),
-                zoom: Some(4.5),
-                bearing: Some(30.0),
-                pitch: Some(25.0),
-                ..Default::default()
-            },
-        ),
-    ];
+#[rstest]
+#[case::mercator_all_fields(false, CameraOptions {
+    center: Some(ll(37.7749, -122.4194)),
+    zoom: Some(12.5),
+    bearing: Some(215.0),
+    pitch: Some(45.0),
+    roll: Some(12.0),
+    fov: Some(42.0),
+    center_altitude: Some(300.0),
+    padding: Some(insets(20.0, 10.0, 30.0, 15.0)),
+    anchor: None,
+})]
+#[case::mercator_anchored_zoom_and_bearing(false, CameraOptions {
+    zoom: Some(11.0),
+    bearing: Some(-35.0),
+    anchor: Some(sc(250.0, 320.0)),
+    ..Default::default()
+})]
+#[case::globe_center_and_zoom(true, CameraOptions {
+    center: Some(ll(52.52, 13.405)),
+    zoom: Some(4.5),
+    bearing: Some(30.0),
+    pitch: Some(25.0),
+    ..Default::default()
+})]
+fn immediate_jumps_match_timed_ease_endpoints(#[case] globe: bool, #[case] target: CameraOptions) {
+    let setup = || {
+        let mut transform = sized(1000, 1000);
+        if globe {
+            transform.set_projection(ViewProjection::vertical_perspective());
+        }
+        transform.jump_to(&CameraOptions {
+            center: Some(ll(10.0, 20.0)),
+            zoom: Some(if globe { 3.0 } else { 8.0 }),
+            bearing: Some(15.0),
+            pitch: Some(10.0),
+            ..Default::default()
+        });
+        transform
+    };
 
-    for (name, globe, target) in cases {
-        let setup = || {
-            let mut transform = sized(1000, 1000);
-            if globe {
-                transform.set_projection(ViewProjection::vertical_perspective());
-            }
-            transform.jump_to(&CameraOptions {
-                center: Some(ll(10.0, 20.0)),
-                zoom: Some(if globe { 3.0 } else { 8.0 }),
-                bearing: Some(15.0),
-                pitch: Some(10.0),
-                ..Default::default()
-            });
-            transform
-        };
+    let mut jumped = setup();
+    jumped.jump_to(&target);
+    assert!(!jumped.in_transition());
 
-        let mut jumped = setup();
-        jumped.jump_to(&target);
-        assert!(!jumped.in_transition(), "{name}");
+    let mut eased = setup();
+    let start = start_clock(&mut eased);
+    let animation = AnimationOptions { easing: Some(LINEAR), ..AnimationOptions::new(Duration::from_secs(1)) };
+    eased.ease_to(&target, &animation);
+    run_to(&mut eased, start, 1.0);
+    assert!(!eased.in_transition());
 
-        let mut eased = setup();
-        let start = start_clock(&mut eased);
-        let animation = AnimationOptions { easing: Some(LINEAR), ..AnimationOptions::new(Duration::from_secs(1)) };
-        eased.ease_to(&target, &animation);
-        run_to(&mut eased, start, 1.0);
-        assert!(!eased.in_transition(), "{name}");
-
-        let (jv, ev) = (jumped.view(), eased.view());
-        assert_abs_diff_eq!(
-            jv.center(WrapMode::Wrapped).latitude(),
-            ev.center(WrapMode::Wrapped).latitude(),
-            epsilon = 1e-6
-        );
-        assert_abs_diff_eq!(
-            jv.center(WrapMode::Wrapped).longitude(),
-            ev.center(WrapMode::Wrapped).longitude(),
-            epsilon = 1e-6
-        );
-        assert_abs_diff_eq!(jv.zoom(), ev.zoom(), epsilon = 1e-6);
-        assert_abs_diff_eq!(jv.bearing_rad(), ev.bearing_rad(), epsilon = 1e-6);
-        assert_abs_diff_eq!(jv.pitch(), ev.pitch(), epsilon = 1e-6);
-        assert_abs_diff_eq!(jv.roll(), ev.roll(), epsilon = 1e-6);
-        assert_abs_diff_eq!(jv.fov(), ev.fov(), epsilon = 1e-6);
-        assert_abs_diff_eq!(jv.center_altitude(), ev.center_altitude(), epsilon = 1e-6);
-        assert_eq!(jv.padding(), ev.padding(), "{name}");
-    }
+    let (jv, ev) = (jumped.view(), eased.view());
+    assert_abs_diff_eq!(
+        jv.center(WrapMode::Wrapped).latitude(),
+        ev.center(WrapMode::Wrapped).latitude(),
+        epsilon = 1e-6
+    );
+    assert_abs_diff_eq!(
+        jv.center(WrapMode::Wrapped).longitude(),
+        ev.center(WrapMode::Wrapped).longitude(),
+        epsilon = 1e-6
+    );
+    assert_abs_diff_eq!(jv.zoom(), ev.zoom(), epsilon = 1e-6);
+    assert_abs_diff_eq!(jv.bearing_rad(), ev.bearing_rad(), epsilon = 1e-6);
+    assert_abs_diff_eq!(jv.pitch(), ev.pitch(), epsilon = 1e-6);
+    assert_abs_diff_eq!(jv.roll(), ev.roll(), epsilon = 1e-6);
+    assert_abs_diff_eq!(jv.fov(), ev.fov(), epsilon = 1e-6);
+    assert_abs_diff_eq!(jv.center_altitude(), ev.center_altitude(), epsilon = 1e-6);
+    assert_eq!(jv.padding(), ev.padding());
 }
 
 /// A resize during an anchored animation moves the picture as a resize at

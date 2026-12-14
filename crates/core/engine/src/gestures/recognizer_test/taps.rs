@@ -1,3 +1,5 @@
+use rstest::rstest;
+
 use super::*;
 
 #[test]
@@ -140,29 +142,29 @@ fn tap_and_drag_zooms_around_the_center() {
     assert!(distance(under, center) < 1e-6, "{under:?}");
 }
 
-#[test]
-fn a_second_press_held_still_is_a_long_press_and_no_double_tap() {
-    for timed in [true, false] {
-        let mut rig = Rig::new();
-        rig.down(1, PointerKind::Touch, 300.0, 300.0);
-        rig.up(1, 300.0, 300.0);
-        rig.now += 100.0;
-        rig.input.take_events();
-        rig.down(1, PointerKind::Touch, 300.0, 300.0);
-        assert_eq!(rig.input.next_tick(), Some(NextTick::At(rig.now + 500.0)), "the second press is timed");
-        if timed {
-            for _ in 0..32 {
-                rig.frame();
-            }
-        } else {
-            rig.now += 600.0;
+#[rstest]
+#[case::during_frames(true)]
+#[case::on_lift_without_frames(false)]
+fn a_second_press_held_still_is_a_long_press_and_no_double_tap(#[case] timed: bool) {
+    let mut rig = Rig::new();
+    rig.down(1, PointerKind::Touch, 300.0, 300.0);
+    rig.up(1, 300.0, 300.0);
+    rig.now += 100.0;
+    rig.input.take_events();
+    rig.down(1, PointerKind::Touch, 300.0, 300.0);
+    assert_eq!(rig.input.next_tick(), Some(NextTick::At(rig.now + 500.0)), "the second press is timed");
+    if timed {
+        for _ in 0..32 {
+            rig.frame();
         }
-        rig.up(1, 300.0, 300.0);
-        let position = p(300.0, 300.0);
-        assert_eq!(rig.input.take_events(), [GestureEvent::LongPress { id: 1, position }], "timed: {timed}");
-        rig.settle();
-        assert_eq!(rig.zoom(), 12.0, "timed: {timed}");
+    } else {
+        rig.now += 600.0;
     }
+    rig.up(1, 300.0, 300.0);
+    let position = p(300.0, 300.0);
+    assert_eq!(rig.input.take_events(), [GestureEvent::LongPress { id: 1, position }]);
+    rig.settle();
+    assert_eq!(rig.zoom(), 12.0);
 }
 
 #[test]
@@ -190,28 +192,29 @@ fn drag_action_none_never_drags_and_cancels_tap_past_slop() {
     assert_eq!(rig.input.camera.camera().center.unwrap(), center);
 }
 
-#[test]
-fn double_tap_timing_is_consistent_when_quick_zoom_or_zoom_axis_is_disabled() {
-    for (tap_drag_enabled, zoom_enabled) in [(true, true), (false, true), (true, false)] {
-        let mut options = GestureOptions::default();
-        options.gestures.tap_drag.enabled = tap_drag_enabled;
-        options.axes.zoom = zoom_enabled;
-        let mut rig = Rig::with(&options);
+#[rstest]
+#[case::enabled(true, true)]
+#[case::tap_drag_disabled(false, true)]
+#[case::zoom_axis_disabled(true, false)]
+fn double_tap_timing_is_consistent_when_quick_zoom_or_zoom_axis_is_disabled(
+    #[case] tap_drag_enabled: bool,
+    #[case] zoom_enabled: bool,
+) {
+    let mut options = GestureOptions::default();
+    options.gestures.tap_drag.enabled = tap_drag_enabled;
+    options.axes.zoom = zoom_enabled;
+    let mut rig = Rig::with(&options);
 
-        rig.down(1, PointerKind::Touch, 200.0, 200.0);
-        rig.up(1, 200.0, 200.0);
-        rig.input.take_events();
+    rig.down(1, PointerKind::Touch, 200.0, 200.0);
+    rig.up(1, 200.0, 200.0);
+    rig.input.take_events();
 
-        rig.now += 250.0;
-        rig.down(1, PointerKind::Touch, 200.0, 200.0);
-        rig.now += 100.0;
-        rig.up(1, 200.0, 200.0);
-        let events = rig.input.take_events();
-        assert!(
-            events.contains(&GestureEvent::DoubleTap { id: 1, position: p(200.0, 200.0) }),
-            "tap_drag={tap_drag_enabled}, zoom={zoom_enabled}, events={events:?}"
-        );
-    }
+    rig.now += 250.0;
+    rig.down(1, PointerKind::Touch, 200.0, 200.0);
+    rig.now += 100.0;
+    rig.up(1, 200.0, 200.0);
+    let events = rig.input.take_events();
+    assert!(events.contains(&GestureEvent::DoubleTap { id: 1, position: p(200.0, 200.0) }), "{events:?}");
 }
 
 #[test]

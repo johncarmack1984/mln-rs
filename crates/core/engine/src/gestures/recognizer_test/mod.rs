@@ -10,6 +10,7 @@ use approx::assert_abs_diff_eq;
 use mln_style::geo::{LatLng, LatLngBounds, WrapMode};
 use mln_style::size::Size;
 use mln_style::time::Instant;
+use rstest::rstest;
 
 use super::*;
 use crate::camera::transform::{Transform, TransformEvent};

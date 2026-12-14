@@ -3,6 +3,7 @@ use glam::DVec2;
 use mln_style::crs::{MERCATOR, WorldMapping};
 use mln_style::geo::{LatLng, WrapMode};
 use mln_style::size::Size;
+use rstest::rstest;
 
 use crate::camera::{Camera, Elevation, LogicalExtent, MapView, View, ViewProjection};
 use crate::geo::{EdgeInsets, ScreenCoordinate, world_size};
@@ -144,17 +145,14 @@ fn a_line_through_the_center_meets_the_ground_where_it_enters_it() {
     assert_abs_diff_eq!(end.z, hit.height, epsilon = 1e-3);
 }
 
-/// A ray above the horizon meets nothing, and nor does one over ground no
-/// tile drew.
-#[test]
-fn a_ray_into_the_sky_meets_nothing() {
-    let ground = ridge();
-    let high = view(85.0, 1000.0, 1000.0);
+#[rstest]
+#[case::mercator(view(85.0, 1000.0, 1000.0), ridge(), view(60.0, 1000.0, 1000.0))]
+#[case::globe(globe_view(85.0, 0.0, 0.0), plateau(), globe_view(60.0, 1000.0, 1000.0))]
+fn rays_above_the_horizon_or_beyond_drawn_ground_miss(#[case] high: View, #[case] ground: Ground, #[case] view: View) {
     assert_eq!(None, high.ground_at_pixel(&ScreenCoordinate::new(256.0, 12.0), &ground));
     assert!(high.ground_at_pixel(&ScreenCoordinate::new(256.0, 502.0), &ground).is_some());
 
     let south = Ground { surface: |world| (world.y > south_of_center(0.0)).then_some(1000.0), range: (1000.0, 1000.0) };
-    let view = view(60.0, 1000.0, 1000.0);
     assert_eq!(None, view.ground_at_pixel(&ScreenCoordinate::new(256.0, 112.0), &south));
     assert!(view.ground_at_pixel(&ScreenCoordinate::new(256.0, 412.0), &south).is_some());
 }
@@ -346,22 +344,6 @@ fn a_globe_ray_meets_a_plateau_where_the_sphere_puts_it() {
         assert_draws_at(&view, &hit, &pixel);
     }
     assert!(on_top > 16 && in_front > 16 && on_face > 0, "{on_top} on top, {in_front} in front, {on_face} on the face");
-}
-
-/// On the globe, a ray that passes over the ground meets none: one above
-/// the horizon, and one that passes over the drawn ground to ground no tile
-/// drew.
-#[test]
-fn a_globe_ray_over_the_ground_meets_none() {
-    let ground = plateau();
-    let high = globe_view(85.0, 0.0, 0.0);
-    assert_eq!(None, high.ground_at_pixel(&ScreenCoordinate::new(256.0, 12.0), &ground));
-    assert!(high.ground_at_pixel(&ScreenCoordinate::new(256.0, 502.0), &ground).is_some());
-
-    let south = Ground { surface: |world| (world.y > south_of_center(0.0)).then_some(1000.0), range: (1000.0, 1000.0) };
-    let view = globe_view(60.0, 1000.0, 1000.0);
-    assert_eq!(None, view.ground_at_pixel(&ScreenCoordinate::new(256.0, 112.0), &south));
-    assert!(view.ground_at_pixel(&ScreenCoordinate::new(256.0, 412.0), &south).is_some());
 }
 
 /// A 512 px square globe view of latitude 84 at zoom 4, `pitch` degrees

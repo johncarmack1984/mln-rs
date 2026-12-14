@@ -1,4 +1,7 @@
+use rstest::rstest;
+
 use super::*;
+use crate::camera::Camera;
 
 #[test]
 fn pinching_zooms_and_twisting_rotates_around_the_fingers() {
@@ -429,29 +432,29 @@ fn pinch_options_gate_components_and_rotate_during_zoom() {
     assert!(rig.project(ground).y < 350.0);
 }
 
-#[test]
-fn disabling_single_pointer_pan_still_allows_pinch_after_first_touch_moves() {
-    for use_drag_none in [false, true] {
-        let mut options = GestureOptions::default();
-        if !use_drag_none {
-            options.gestures.drag.pan = false;
-        }
-        let mut rig = Rig::with(&options);
-        let zoom = rig.zoom();
-        let action = if use_drag_none { DragAction::None } else { DragAction::Pan };
-        let flags = PointerFlags::for_kind(PointerKind::Touch);
-        rig.down_action(1, PointerKind::Touch, 300.0, 300.0, action, flags);
+#[rstest]
+#[case::drag_pan_disabled(false, DragAction::Pan)]
+#[case::no_drag_action(true, DragAction::None)]
+fn disabling_single_pointer_pan_still_allows_pinch_after_first_touch_moves(
+    #[case] drag_pan: bool,
+    #[case] action: DragAction,
+) {
+    let mut options = GestureOptions::default();
+    options.gestures.drag.pan = drag_pan;
+    let mut rig = Rig::with(&options);
+    let zoom = rig.zoom();
+    let flags = PointerFlags::for_kind(PointerKind::Touch);
+    rig.down_action(1, PointerKind::Touch, 300.0, 300.0, action, flags);
+    rig.now += 16.0;
+    rig.to(1, 320.0, 300.0); // crosses slop before finger 2 lands
+    rig.down_action(2, PointerKind::Touch, 520.0, 300.0, action, flags);
+    for i in 1..=10 {
+        let half = 100.0 + 10.0 * f64::from(i);
         rig.now += 16.0;
-        rig.to(1, 320.0, 300.0); // crosses slop before finger 2 lands
-        rig.down_action(2, PointerKind::Touch, 520.0, 300.0, action, flags);
-        for i in 1..=10 {
-            let half = 100.0 + 10.0 * f64::from(i);
-            rig.now += 16.0;
-            rig.to(1, 420.0 - half, 300.0);
-            rig.to(2, 420.0 + half, 300.0);
-        }
-        assert!(rig.zoom() > zoom + 0.5, "use_drag_none={use_drag_none}, zoom={}", rig.zoom());
+        rig.to(1, 420.0 - half, 300.0);
+        rig.to(2, 420.0 + half, 300.0);
     }
+    assert!(rig.zoom() > zoom + 0.5, "zoom={}", rig.zoom());
 }
 
 #[test]
@@ -500,61 +503,56 @@ fn rotate_during_zoom_false_clears_bearing_momentum_when_zoom_takes_over() {
     assert_abs_diff_eq!(rig.bearing(), bearing_before_up, epsilon = 1e-6);
 }
 
-#[test]
-fn pinch_keeps_staged_glide_and_snap_when_single_pointer_pan_is_off() {
-    for use_drag_none in [false, true] {
-        let mut options = GestureOptions::default();
-        if !use_drag_none {
-            options.gestures.drag.pan = false;
-        }
-        let mut rig = Rig::with(&options);
-        let action = if use_drag_none { DragAction::None } else { DragAction::Pan };
-        let flags = PointerFlags::for_kind(PointerKind::Touch);
-        rig.down_action(1, PointerKind::Touch, 300.0, 300.0, action, flags);
-        rig.down_action(2, PointerKind::Touch, 500.0, 300.0, action, flags);
-        for i in 1..=6 {
-            rig.now += 16.0;
-            let half = 100.0 + 25.0 * f64::from(i);
-            rig.to(1, 400.0 - half, 300.0);
-            rig.to(2, 400.0 + half, 300.0);
-        }
-        let zoom_before_up = rig.zoom();
-        // Lift finger 1, then move remaining finger (suppressed), then lift finger 2 within 100 ms.
-        rig.up(1, 150.0, 300.0);
-        let center_after_first_up = rig.input.camera.camera().center;
+#[rstest]
+#[case::drag_pan_disabled(false, DragAction::Pan)]
+#[case::no_drag_action(true, DragAction::None)]
+fn pinch_keeps_staged_glide_and_snap_when_single_pointer_pan_is_off(
+    #[case] drag_pan: bool,
+    #[case] action: DragAction,
+) {
+    let mut options = GestureOptions::default();
+    options.gestures.drag.pan = drag_pan;
+    let mut rig = Rig::with(&options);
+    let flags = PointerFlags::for_kind(PointerKind::Touch);
+    rig.down_action(1, PointerKind::Touch, 300.0, 300.0, action, flags);
+    rig.down_action(2, PointerKind::Touch, 500.0, 300.0, action, flags);
+    for i in 1..=6 {
         rig.now += 16.0;
-        rig.to(2, 680.0, 300.0);
-        assert_eq!(rig.input.camera.camera().center, center_after_first_up, "remaining finger must not pan");
-        rig.up(2, 680.0, 300.0);
-        rig.settle();
-        assert!(
-            rig.zoom() > zoom_before_up + 0.1,
-            "use_drag_none={use_drag_none}: {} -> {}",
-            zoom_before_up,
-            rig.zoom()
-        );
-
-        // Also check staged bearing snap when lifting fingers sequentially.
-        let mut rig = Rig::with(&options);
-        rig.down_action(1, PointerKind::Touch, 300.0, 300.0, action, flags);
-        rig.down_action(2, PointerKind::Touch, 500.0, 300.0, action, flags);
-        // Twist past rotate threshold then return within 7 deg of north.
-        let past = 0.35_f64;
-        rig.now += 16.0;
-        rig.to(1, 400.0 - 100.0 * past.cos(), 300.0 - 100.0 * past.sin());
-        rig.to(2, 400.0 + 100.0 * past.cos(), 300.0 + 100.0 * past.sin());
-        let near = 0.06_f64;
-        rig.now += 16.0;
-        rig.to(1, 400.0 - 100.0 * near.cos(), 300.0 - 100.0 * near.sin());
-        rig.to(2, 400.0 + 100.0 * near.cos(), 300.0 + 100.0 * near.sin());
-        assert!(rig.bearing().abs() > 1.0 && rig.bearing().abs() < 7.0, "bearing={}", rig.bearing());
-        rig.now += 300.0; // settle velocity so only snap acts on release
-        rig.up(1, 400.0 - 100.0 * near.cos(), 300.0 - 100.0 * near.sin());
-        rig.now += 16.0;
-        rig.up(2, 400.0 + 100.0 * near.cos(), 300.0 + 100.0 * near.sin());
-        rig.settle();
-        assert_abs_diff_eq!(rig.bearing(), 0.0, epsilon = 1e-6);
+        let half = 100.0 + 25.0 * f64::from(i);
+        rig.to(1, 400.0 - half, 300.0);
+        rig.to(2, 400.0 + half, 300.0);
     }
+    let zoom_before_up = rig.zoom();
+    // Lift finger 1, then move remaining finger (suppressed), then lift finger 2 within 100 ms.
+    rig.up(1, 150.0, 300.0);
+    let center_after_first_up = rig.input.camera.camera().center;
+    rig.now += 16.0;
+    rig.to(2, 680.0, 300.0);
+    assert_eq!(rig.input.camera.camera().center, center_after_first_up, "remaining finger must not pan");
+    rig.up(2, 680.0, 300.0);
+    rig.settle();
+    assert!(rig.zoom() > zoom_before_up + 0.1, "{zoom_before_up} -> {}", rig.zoom());
+
+    // Also check staged bearing snap when lifting fingers sequentially.
+    let mut rig = Rig::with(&options);
+    rig.down_action(1, PointerKind::Touch, 300.0, 300.0, action, flags);
+    rig.down_action(2, PointerKind::Touch, 500.0, 300.0, action, flags);
+    // Twist past rotate threshold then return within 7 deg of north.
+    let past = 0.35_f64;
+    rig.now += 16.0;
+    rig.to(1, 400.0 - 100.0 * past.cos(), 300.0 - 100.0 * past.sin());
+    rig.to(2, 400.0 + 100.0 * past.cos(), 300.0 + 100.0 * past.sin());
+    let near = 0.06_f64;
+    rig.now += 16.0;
+    rig.to(1, 400.0 - 100.0 * near.cos(), 300.0 - 100.0 * near.sin());
+    rig.to(2, 400.0 + 100.0 * near.cos(), 300.0 + 100.0 * near.sin());
+    assert!(rig.bearing().abs() > 1.0 && rig.bearing().abs() < 7.0, "bearing={}", rig.bearing());
+    rig.now += 300.0; // settle velocity so only snap acts on release
+    rig.up(1, 400.0 - 100.0 * near.cos(), 300.0 - 100.0 * near.sin());
+    rig.now += 16.0;
+    rig.up(2, 400.0 + 100.0 * near.cos(), 300.0 + 100.0 * near.sin());
+    rig.settle();
+    assert_abs_diff_eq!(rig.bearing(), 0.0, epsilon = 1e-6);
 }
 
 #[test]
@@ -585,28 +583,28 @@ fn allow_tap_drag_takes_precedence_over_drag_action_none() {
     assert_abs_diff_eq!(rig.zoom(), 12.0, epsilon = 1e-9);
 }
 
-#[test]
-fn opted_in_second_touch_transitions_rotate_and_box_zoom_into_pinch() {
-    for action in [DragAction::Rotate, DragAction::BoxZoom] {
-        let mut rig = Rig::new();
-        let flags = PointerFlags::for_kind(PointerKind::Touch);
-        rig.down_action(1, PointerKind::Touch, 300.0, 300.0, action, flags);
-        rig.now += 16.0;
-        rig.to(1, 340.0, 320.0);
-        if action == DragAction::BoxZoom {
-            assert!(rig.input.box_zoom().is_some());
-        }
-        let zoom_before = rig.zoom();
-        rig.down_action(2, PointerKind::Touch, 540.0, 320.0, action, flags);
-        assert_eq!(rig.input.box_zoom(), None);
-        for i in 1..=8 {
-            rig.now += 16.0;
-            let half = 100.0 + 15.0 * f64::from(i);
-            rig.to(1, 440.0 - half, 320.0);
-            rig.to(2, 440.0 + half, 320.0);
-        }
-        assert!(rig.zoom() > zoom_before + 0.5, "action={action:?}, zoom={}", rig.zoom());
+#[rstest]
+#[case::rotate(DragAction::Rotate)]
+#[case::box_zoom(DragAction::BoxZoom)]
+fn opted_in_second_touch_transitions_rotate_and_box_zoom_into_pinch(#[case] action: DragAction) {
+    let mut rig = Rig::new();
+    let flags = PointerFlags::for_kind(PointerKind::Touch);
+    rig.down_action(1, PointerKind::Touch, 300.0, 300.0, action, flags);
+    rig.now += 16.0;
+    rig.to(1, 340.0, 320.0);
+    if action == DragAction::BoxZoom {
+        assert!(rig.input.box_zoom().is_some());
     }
+    let zoom_before = rig.zoom();
+    rig.down_action(2, PointerKind::Touch, 540.0, 320.0, action, flags);
+    assert_eq!(rig.input.box_zoom(), None);
+    for i in 1..=8 {
+        rig.now += 16.0;
+        let half = 100.0 + 15.0 * f64::from(i);
+        rig.to(1, 440.0 - half, 320.0);
+        rig.to(2, 440.0 + half, 320.0);
+    }
+    assert!(rig.zoom() > zoom_before + 0.5, "action={action:?}, zoom={}", rig.zoom());
 }
 
 #[test]
@@ -665,81 +663,62 @@ fn deferred_drag_ends_cleanly_on_lift_cancel_pinch_tap_and_stale_decisions() {
     rig.send(Input::PointerCancel { id: 3 });
 }
 
-#[test]
-fn two_finger_transforms_wait_for_touch_slop_before_claiming() {
+#[rstest]
+#[case::pan(
+    |s| (p(90.0 + s, 150.0), p(210.0 + s, 150.0)),
+    |rig: &Rig, start: Camera| assert_ne!(rig.center(), start.center)
+)]
+#[case::zoom(
+    |s| (p(90.0 - s, 150.0), p(210.0 + s, 150.0)),
+    |rig: &Rig, start: Camera| assert!(rig.zoom() > start.zoom)
+)]
+#[case::rotate(
+    |s| {
+        let rad: f64 = s / 60.0;
+        let (dx, dy) = (60.0 * rad.cos(), 60.0 * rad.sin());
+        (p(150.0 - dx, 150.0 - dy), p(150.0 + dx, 150.0 + dy))
+    },
+    |rig: &Rig, _| assert!(rig.bearing().abs() > 0.1)
+)]
+#[case::pitch(
+    |s| (p(90.0, 150.0 - s), p(210.0, 150.0 - s)),
+    |rig: &Rig, start: Camera| assert!(rig.pitch() > start.pitch)
+)]
+fn two_finger_transforms_wait_for_touch_slop_before_claiming(
+    #[case] positions: fn(f64) -> (ScreenCoordinate, ScreenCoordinate),
+    #[case] assert_moved: fn(&Rig, Camera),
+) {
     let mut options = GestureOptions::default();
     options.metrics.touch_slop = 18.0;
+    let mut rig = Rig::with(&options);
+    let start = rig.input.camera.view().camera();
+    rig.down(1, PointerKind::Touch, 90.0, 150.0);
+    rig.down(2, PointerKind::Touch, 210.0, 150.0);
+    assert!(!rig.input.pointer_gesture_active(), "active on down");
 
-    // Pan, spread (zoom), twist (rotate), and vertical tilt all stay inert while
-    // within touch_slop, even when component thresholds (pinch_pitch_slop = 2,
-    // pinch_zoom_threshold = 0.1, pinch_rotate_threshold = 25) are smaller.
-    for kind in ["pan", "zoom", "rotate", "pitch"] {
-        let mut rig = Rig::with(&options);
-        let initial_center = rig.center();
-        let initial_zoom = rig.zoom();
-        let initial_bearing = rig.bearing();
-        let initial_pitch = rig.pitch();
-
-        rig.down(1, PointerKind::Touch, 90.0, 150.0);
-        rig.down(2, PointerKind::Touch, 210.0, 150.0);
-        assert!(!rig.input.pointer_gesture_active(), "{kind}: active on down");
-
-        for step in 1..=17 {
-            let s = f64::from(step);
-            let (p1, p2) = match kind {
-                "pan" => (p(90.0 + s, 150.0), p(210.0 + s, 150.0)),
-                "zoom" => (p(90.0 - s, 150.0), p(210.0 + s, 150.0)),
-                "rotate" => {
-                    let rad = s / 60.0;
-                    let (dx, dy) = (60.0 * rad.cos(), 60.0 * rad.sin());
-                    (p(150.0 - dx, 150.0 - dy), p(150.0 + dx, 150.0 + dy))
-                }
-                "pitch" => (p(90.0, 150.0 - s), p(210.0, 150.0 - s)),
-                _ => unreachable!(),
-            };
-            rig.now += 16.0;
-            rig.to(1, p1.x, p1.y);
-            rig.to(2, p2.x, p2.y);
-            assert!(!rig.input.pointer_gesture_active(), "{kind} step {step}: claimed below touch_slop");
-            assert_eq!(rig.center(), initial_center, "{kind} step {step}: panned below touch_slop");
-            assert_eq!(rig.zoom(), initial_zoom, "{kind} step {step}: zoomed below touch_slop");
-            assert_eq!(rig.bearing(), initial_bearing, "{kind} step {step}: rotated below touch_slop");
-            assert_eq!(rig.pitch(), initial_pitch, "{kind} step {step}: pitched below touch_slop");
+    // Crossing an individual component's threshold still requires touch slop.
+    for step in 1..=35 {
+        let (p1, p2) = positions(f64::from(step));
+        rig.now += 16.0;
+        rig.to(1, p1.x, p1.y);
+        rig.to(2, p2.x, p2.y);
+        if f64::from(step) < options.metrics.touch_slop {
+            assert!(!rig.input.pointer_gesture_active(), "step {step}: claimed below touch_slop");
+            assert_eq!(rig.center(), start.center, "step {step}: panned below touch_slop");
+            assert_eq!(rig.zoom(), start.zoom, "step {step}: zoomed below touch_slop");
+            assert_eq!(rig.bearing(), start.bearing, "step {step}: rotated below touch_slop");
+            assert_eq!(rig.pitch(), start.pitch, "step {step}: pitched below touch_slop");
         }
-
-        // Continuing past touch_slop activates and moves the expected axis.
-        for step in 18..=35 {
-            let s = f64::from(step);
-            let (p1, p2) = match kind {
-                "pan" => (p(90.0 + s, 150.0), p(210.0 + s, 150.0)),
-                "zoom" => (p(90.0 - s, 150.0), p(210.0 + s, 150.0)),
-                "rotate" => {
-                    let rad = s / 60.0;
-                    let (dx, dy) = (60.0 * rad.cos(), 60.0 * rad.sin());
-                    (p(150.0 - dx, 150.0 - dy), p(150.0 + dx, 150.0 + dy))
-                }
-                "pitch" => (p(90.0, 150.0 - s), p(210.0, 150.0 - s)),
-                _ => unreachable!(),
-            };
-            rig.now += 16.0;
-            rig.to(1, p1.x, p1.y);
-            rig.to(2, p2.x, p2.y);
-        }
-        assert!(rig.input.pointer_gesture_active(), "{kind}: not active past touch_slop");
-        match kind {
-            "pan" => assert_ne!(rig.center(), initial_center),
-            "zoom" => assert!(rig.zoom() > initial_zoom),
-            "rotate" => assert!(rig.bearing().abs() > 0.1),
-            "pitch" => assert!(rig.pitch() > initial_pitch),
-            _ => unreachable!(),
-        }
-        rig.send(Input::PointerCancel { id: 1 });
-        rig.send(Input::PointerCancel { id: 2 });
-        assert!(!rig.input.pointer_gesture_active(), "{kind}: still active after cancel");
     }
+    assert!(rig.input.pointer_gesture_active(), "inactive past touch_slop");
+    assert_moved(&rig, start);
+    rig.send(Input::PointerCancel { id: 1 });
+    rig.send(Input::PointerCancel { id: 2 });
+    assert!(!rig.input.pointer_gesture_active(), "still active after cancel");
+}
 
-    // Small vertical jitter above pinch_pitch_slop but within touch_slop remains
-    // a two-finger tap without tilting the camera.
+#[test]
+fn vertical_jitter_within_touch_slop_preserves_a_two_finger_tap() {
     let mut rig = Rig::new();
     rig.down(1, PointerKind::Touch, 300.0, 400.0);
     rig.down(2, PointerKind::Touch, 500.0, 400.0);
@@ -753,9 +732,10 @@ fn two_finger_transforms_wait_for_touch_slop_before_claiming() {
     rig.up(2, 500.0, 396.0);
     assert_eq!(rig.pitch(), 0.0);
     assert_eq!(rig.input.take_events(), [GestureEvent::TwoFingerTap { position: p(400.0, 396.0) }]);
+}
 
-    // Holding two fingers past double_tap_interval without moving and lifting one
-    // does not claim until the remaining finger crosses slop.
+#[test]
+fn the_remaining_finger_must_cross_slop_after_a_stationary_hold() {
     let mut rig = Rig::new();
     let before = rig.center();
     rig.down(1, PointerKind::Touch, 300.0, 400.0);
@@ -773,34 +753,34 @@ fn two_finger_transforms_wait_for_touch_slop_before_claiming() {
     assert_ne!(rig.center(), before);
     rig.up(1, 320.0, 400.0);
     assert!(!rig.input.pointer_gesture_active());
+}
 
+#[test]
+fn an_inward_pinch_scales_radial_travel_before_testing_slop() {
     // Inward pinch scales radial travel by min(d, d0) / d0 so it stays within
     // slop at d = 102 (|d - d0| / 2 = 9 > 8, scaled = 7.65 <= 8) and zooms out past it.
     let mut rig = Rig::new();
     let initial_zoom = rig.zoom();
     rig.down(1, PointerKind::Touch, 90.0, 150.0);
     rig.down(2, PointerKind::Touch, 210.0, 150.0);
-    for step in 1..=9 {
+    for step in 1..=25 {
         let s = f64::from(step);
         rig.now += 16.0;
         rig.to(1, 90.0 + s, 150.0);
         rig.to(2, 210.0 - s, 150.0);
-        assert!(!rig.input.pointer_gesture_active(), "inward step {step}: claimed early");
-        assert_eq!(rig.zoom(), initial_zoom, "inward step {step}: zoomed early");
-    }
-    for step in 10..=25 {
-        let s = f64::from(step);
-        rig.now += 16.0;
-        rig.to(1, 90.0 + s, 150.0);
-        rig.to(2, 210.0 - s, 150.0);
+        if step <= 9 {
+            assert!(!rig.input.pointer_gesture_active(), "inward step {step}: claimed early");
+            assert_eq!(rig.zoom(), initial_zoom, "inward step {step}: zoomed early");
+        }
     }
     assert!(rig.input.pointer_gesture_active());
     assert!(rig.zoom() < initial_zoom);
     rig.send(Input::PointerCancel { id: 1 });
     rig.send(Input::PointerCancel { id: 2 });
+}
 
-    // After one finger of a two-finger tap lifts, exceeding double_tap_slop
-    // while still within a larger touch_slop cancels the two-finger tap.
+#[test]
+fn moving_past_double_tap_slop_after_one_finger_lifts_cancels_the_tap() {
     let mut narrow_tap = GestureOptions::default();
     narrow_tap.metrics.touch_slop = 18.0;
     narrow_tap.metrics.double_tap_slop = 5.0;
@@ -817,8 +797,10 @@ fn two_finger_transforms_wait_for_touch_slop_before_claiming() {
     rig.up(1, 310.0, 300.0);
     assert_eq!(rig.input.take_events(), []);
     assert_eq!(rig.zoom(), initial_zoom);
+}
 
-    // Pen uses touch_slop while Mouse uses pointer_slop.
+#[test]
+fn pen_uses_touch_slop_and_mouse_uses_pointer_slop() {
     let mut slop_opts = GestureOptions::default();
     slop_opts.metrics.touch_slop = 18.0;
     slop_opts.metrics.pointer_slop = 2.0;
@@ -838,25 +820,28 @@ fn two_finger_transforms_wait_for_touch_slop_before_claiming() {
     rig.up(2, 205.0, 200.0);
 }
 
+#[rstest]
+#[case::pan(DragAction::Pan)]
+#[case::rotate(DragAction::Rotate)]
+#[case::box_zoom(DragAction::BoxZoom)]
+fn a_single_finger_drag_is_active_from_slop_until_lift(#[case] action: DragAction) {
+    let mut rig = Rig::new();
+    assert!(!rig.input.pointer_gesture_active());
+    rig.down_action(1, PointerKind::Touch, 200.0, 200.0, action, PointerFlags::for_kind(PointerKind::Touch));
+    assert!(!rig.input.pointer_gesture_active(), "active on down");
+    rig.now += 16.0;
+    rig.to(1, 204.0, 200.0);
+    assert!(!rig.input.pointer_gesture_active(), "active below slop");
+    rig.now += 16.0;
+    rig.to(1, 220.0, 200.0);
+    assert!(rig.input.pointer_gesture_active(), "inactive past slop");
+    rig.now += 16.0;
+    rig.up(1, 220.0, 200.0);
+    assert!(!rig.input.pointer_gesture_active(), "active after up");
+}
+
 #[test]
 fn pointer_gesture_active_tracks_claimed_gestures_and_ignores_disabled_moves() {
-    // Single-finger pan, rotate, box zoom: false until slop, true while active, false on up.
-    for action in [DragAction::Pan, DragAction::Rotate, DragAction::BoxZoom] {
-        let mut rig = Rig::new();
-        assert!(!rig.input.pointer_gesture_active());
-        rig.down_action(1, PointerKind::Touch, 200.0, 200.0, action, PointerFlags::for_kind(PointerKind::Touch));
-        assert!(!rig.input.pointer_gesture_active(), "{action:?}: active on down");
-        rig.now += 16.0;
-        rig.to(1, 204.0, 200.0);
-        assert!(!rig.input.pointer_gesture_active(), "{action:?}: active below slop");
-        rig.now += 16.0;
-        rig.to(1, 220.0, 200.0);
-        assert!(rig.input.pointer_gesture_active(), "{action:?}: inactive past slop");
-        rig.now += 16.0;
-        rig.up(1, 220.0, 200.0);
-        assert!(!rig.input.pointer_gesture_active(), "{action:?}: active after up");
-    }
-
     // TapDrag: false on second press and below slop, true once dragging.
     let mut rig = Rig::new();
     rig.down(1, PointerKind::Touch, 200.0, 200.0);

@@ -11,6 +11,7 @@ use mln_style::constants::{EXTENT, LATITUDE_MAX};
 use mln_style::geo::LatLngBounds;
 use mln_style::geometry::Point;
 use mln_style::math::deg2rad;
+use rstest::rstest;
 
 use super::*;
 use crate::camera::{CameraDelta, GesturePhase, TileProjector};
@@ -247,38 +248,39 @@ fn poles_are_reachable_and_zoom_follows_latitude() {
     assert_abs_diff_eq!(radius_before, transform.view().globe_radius(), epsilon = 1e-6);
 }
 
-#[test]
-fn bounds_keep_the_center_inside() {
+#[rstest]
+#[case::height_only(ConstrainMode::HeightOnly)]
+#[case::width_and_height(ConstrainMode::WidthAndHeight)]
+#[case::screen(ConstrainMode::Screen)]
+fn bounds_keep_the_center_inside(#[case] mode: ConstrainMode) {
     let bounds = LatLngBounds::hull(ll(40.0, -10.0), ll(70.0, 40.0));
-    for mode in [ConstrainMode::HeightOnly, ConstrainMode::WidthAndHeight, ConstrainMode::Screen] {
-        let mut transform = globe(ll(56.0, 11.0), 4.0, 0.0, 0.0);
-        limit(&mut transform, |limits| {
-            limits.constrain_mode = mode;
-            limits.bounds = Some(bounds);
-        })
-        .unwrap();
-        assert_abs_diff_eq!(56.0, transform.view().center(WrapMode::Wrapped).latitude(), epsilon = 1e-9);
-        assert_abs_diff_eq!(11.0, transform.view().center(WrapMode::Wrapped).longitude(), epsilon = 1e-9);
-        for outside in [ll(56.0, -65.0), ll(80.0, 11.0), ll(56.0, 50.0), ll(30.0, 11.0)] {
-            transform.jump_to(&CameraOptions { center: Some(outside), zoom: Some(4.0), ..Default::default() });
-            // The center comes back from the world square, so one clamped to
-            // an edge can land a unit in the last place outside it.
-            let center = transform.view().center(WrapMode::Wrapped);
-            let inside = bounds.constrain(&center);
-            assert_ulps_eq!(center.latitude(), inside.latitude());
-            assert_ulps_eq!(center.longitude(), inside.longitude());
-        }
-        // A center the whole screen fits around stays where it was asked for.
-        transform.jump_to(&CameraOptions { center: Some(ll(55.0, 15.0)), zoom: Some(4.0), ..Default::default() });
-        assert_abs_diff_eq!(55.0, transform.view().center(WrapMode::Wrapped).latitude(), epsilon = 1e-9);
-        assert_abs_diff_eq!(15.0, transform.view().center(WrapMode::Wrapped).longitude(), epsilon = 1e-9);
-        if mode == ConstrainMode::Screen {
-            // The screen has to fit inside the bounds, so zooming out is
-            // stopped short.
-            transform.jump_to(&CameraOptions { center: Some(ll(56.0, 11.0)), zoom: Some(1.0), ..Default::default() });
-            assert!(transform.view().zoom() > 1.0);
-            assert!(bounds.contains(&transform.view().center(WrapMode::Wrapped)));
-        }
+    let mut transform = globe(ll(56.0, 11.0), 4.0, 0.0, 0.0);
+    limit(&mut transform, |limits| {
+        limits.constrain_mode = mode;
+        limits.bounds = Some(bounds);
+    })
+    .unwrap();
+    assert_abs_diff_eq!(56.0, transform.view().center(WrapMode::Wrapped).latitude(), epsilon = 1e-9);
+    assert_abs_diff_eq!(11.0, transform.view().center(WrapMode::Wrapped).longitude(), epsilon = 1e-9);
+    for outside in [ll(56.0, -65.0), ll(80.0, 11.0), ll(56.0, 50.0), ll(30.0, 11.0)] {
+        transform.jump_to(&CameraOptions { center: Some(outside), zoom: Some(4.0), ..Default::default() });
+        // The center comes back from the world square, so one clamped to
+        // an edge can land a unit in the last place outside it.
+        let center = transform.view().center(WrapMode::Wrapped);
+        let inside = bounds.constrain(&center);
+        assert_ulps_eq!(center.latitude(), inside.latitude());
+        assert_ulps_eq!(center.longitude(), inside.longitude());
+    }
+    // A center the whole screen fits around stays where it was asked for.
+    transform.jump_to(&CameraOptions { center: Some(ll(55.0, 15.0)), zoom: Some(4.0), ..Default::default() });
+    assert_abs_diff_eq!(55.0, transform.view().center(WrapMode::Wrapped).latitude(), epsilon = 1e-9);
+    assert_abs_diff_eq!(15.0, transform.view().center(WrapMode::Wrapped).longitude(), epsilon = 1e-9);
+    if mode == ConstrainMode::Screen {
+        // The screen has to fit inside the bounds, so zooming out is
+        // stopped short.
+        transform.jump_to(&CameraOptions { center: Some(ll(56.0, 11.0)), zoom: Some(1.0), ..Default::default() });
+        assert!(transform.view().zoom() > 1.0);
+        assert!(bounds.contains(&transform.view().center(WrapMode::Wrapped)));
     }
 }
 
@@ -342,103 +344,55 @@ fn the_globes_scale_stops_changing_at_the_mercator_limit() {
 /// An ease or a flight on the globe keeps the planet's size as the center's
 /// latitude changes: without a zoom it ends at the zoom that keeps it, and
 /// its frames follow the globe's path, here halfway on a linear easing.
-#[test]
-fn globe_eases_and_flights_keep_the_planets_size() {
-    struct Case {
-        fly: bool,
-        zoom: f64,
-        target: LatLng,
-        target_zoom: Option<f64>,
-        /// The center and zoom halfway.
-        halfway: Option<(f64, f64, f64)>,
-        end_zoom: f64,
+#[rstest]
+#[case::ease_north_at_low_zoom(false, 1.0, ll(40.0, 0.0), None, None, 0.615_499_999_622_363_8)]
+#[case::fly_north_at_low_zoom(
+    true, 1.0, ll(40.0, 0.0), None, Some((20.0, 0.0, 0.874_931_581_462_772_6)), 0.615_499_999_622_363_8
+)]
+#[case::ease_north(false, 3.0, ll(60.0, 0.0), None, Some((30.0, 0.0, 2.792_481_250_360_578)), 2.0)]
+#[case::ease_diagonally(
+    false, 3.0, ll(60.0, 60.0), None, Some((30.0, 25.026_136_930_423_718, 2.792_481_250_360_578)), 2.0
+)]
+#[case::ease_and_zoom(
+    false, 3.0, ll(60.0, 0.0), Some(5.0), Some((42.426_406_871_192_85, 0.0, 4.061_975_143_542_488_5)), 5.0
+)]
+#[case::fly_diagonally(
+    true, 3.0, ll(60.0, 60.0), None, Some((30.0, 25.026_136_930_425_196, 1.817_620_920_971_708_5)), 2.0
+)]
+#[case::fly_and_zoom(
+    true, 3.0, ll(60.0, 60.0), Some(6.0),
+    Some((56.470_588_235_293_114, 54.663_652_625_664_554, 2.404_575_237_295_786)), 6.0
+)]
+fn globe_eases_and_flights_keep_the_planets_size(
+    #[case] fly: bool,
+    #[case] start_zoom: f64,
+    #[case] target: LatLng,
+    #[case] target_zoom: Option<f64>,
+    #[case] halfway: Option<(f64, f64, f64)>,
+    #[case] end_zoom: f64,
+) {
+    let mut transform = square_globe(ll(0.0, 0.0), start_zoom);
+    let radius = transform.view().globe_radius();
+    let camera = CameraOptions { center: Some(target), zoom: target_zoom, ..Default::default() };
+    let start = start_clock(&mut transform);
+    if fly {
+        transform.fly_to(&camera, &linear_second(), false);
+    } else {
+        transform.ease_to(&camera, &linear_second());
     }
-    for case in [
-        Case {
-            fly: false,
-            zoom: 1.0,
-            target: ll(40.0, 0.0),
-            target_zoom: None,
-            halfway: None,
-            end_zoom: 0.615_499_999_622_363_8,
-        },
-        Case {
-            fly: true,
-            zoom: 1.0,
-            target: ll(40.0, 0.0),
-            target_zoom: None,
-            halfway: Some((20.0, 0.0, 0.874_931_581_462_772_6)),
-            end_zoom: 0.615_499_999_622_363_8,
-        },
-        Case {
-            fly: false,
-            zoom: 3.0,
-            target: ll(60.0, 0.0),
-            target_zoom: None,
-            halfway: Some((30.0, 0.0, 2.792_481_250_360_578)),
-            end_zoom: 2.0,
-        },
-        Case {
-            fly: false,
-            zoom: 3.0,
-            target: ll(60.0, 60.0),
-            target_zoom: None,
-            halfway: Some((30.0, 25.026_136_930_423_718, 2.792_481_250_360_578)),
-            end_zoom: 2.0,
-        },
-        Case {
-            fly: false,
-            zoom: 3.0,
-            target: ll(60.0, 0.0),
-            target_zoom: Some(5.0),
-            halfway: Some((42.426_406_871_192_85, 0.0, 4.061_975_143_542_488_5)),
-            end_zoom: 5.0,
-        },
-        Case {
-            fly: true,
-            zoom: 3.0,
-            target: ll(60.0, 60.0),
-            target_zoom: None,
-            halfway: Some((30.0, 25.026_136_930_425_196, 1.817_620_920_971_708_5)),
-            end_zoom: 2.0,
-        },
-        Case {
-            fly: true,
-            zoom: 3.0,
-            target: ll(60.0, 60.0),
-            target_zoom: Some(6.0),
-            halfway: Some((56.470_588_235_293_114, 54.663_652_625_664_554, 2.404_575_237_295_786)),
-            end_zoom: 6.0,
-        },
-    ] {
-        let mut transform = square_globe(ll(0.0, 0.0), case.zoom);
-        let radius = transform.view().globe_radius();
-        let camera = CameraOptions { center: Some(case.target), zoom: case.target_zoom, ..Default::default() };
-        let start = start_clock(&mut transform);
-        if case.fly {
-            transform.fly_to(&camera, &linear_second(), false);
-        } else {
-            transform.ease_to(&camera, &linear_second());
-        }
-        let what = format!("{} to {:?} from zoom {}", if case.fly { "flight" } else { "ease" }, case.target, case.zoom);
-        if let Some((latitude, longitude, zoom)) = case.halfway {
-            run_to(&mut transform, start, 0.5);
-            assert_abs_diff_eq!(latitude, center(&transform).latitude(), epsilon = 1e-8);
-            assert_abs_diff_eq!(longitude, center(&transform).longitude(), epsilon = 1e-8);
-            assert!(
-                (zoom - transform.view().zoom()).abs() < 1e-9,
-                "{what}: halfway at zoom {}",
-                transform.view().zoom()
-            );
-        }
-        run_to(&mut transform, start, 1.0);
-        assert!(!transform.in_transition());
-        assert_abs_diff_eq!(case.target.latitude(), center(&transform).latitude(), epsilon = 1e-8);
-        assert_abs_diff_eq!(case.target.longitude(), center(&transform).longitude(), epsilon = 1e-8);
-        assert_abs_diff_eq!(case.end_zoom, transform.view().zoom(), epsilon = 1e-9);
-        if case.target_zoom.is_none() {
-            assert_abs_diff_eq!(radius, transform.view().globe_radius(), epsilon = 1e-6);
-        }
+    if let Some((latitude, longitude, zoom)) = halfway {
+        run_to(&mut transform, start, 0.5);
+        assert_abs_diff_eq!(latitude, center(&transform).latitude(), epsilon = 1e-8);
+        assert_abs_diff_eq!(longitude, center(&transform).longitude(), epsilon = 1e-8);
+        assert!((zoom - transform.view().zoom()).abs() < 1e-9, "halfway at zoom {}", transform.view().zoom());
+    }
+    run_to(&mut transform, start, 1.0);
+    assert!(!transform.in_transition());
+    assert_abs_diff_eq!(target.latitude(), center(&transform).latitude(), epsilon = 1e-8);
+    assert_abs_diff_eq!(target.longitude(), center(&transform).longitude(), epsilon = 1e-8);
+    assert_abs_diff_eq!(end_zoom, transform.view().zoom(), epsilon = 1e-9);
+    if target_zoom.is_none() {
+        assert_abs_diff_eq!(radius, transform.view().globe_radius(), epsilon = 1e-6);
     }
 }
 
@@ -577,8 +531,12 @@ fn camera_for_bounds_fits_the_globe() {
 // Bounds fitted with uneven padding and margin fill the part of the view
 // inside both, for the camera with the padding: every corner and edge
 // midpoint lands inside it and the nearest touches its edge.
-#[test]
-fn camera_for_bounds_fits_the_padded_view() {
+#[rstest]
+#[case::bottom_padding(insets(0.0, 0.0, 200.0, 0.0), EdgeInsets::default())]
+#[case::top_left_padding(insets(150.0, 60.0, 0.0, 0.0), EdgeInsets::default())]
+#[case::top_left_margin(EdgeInsets::default(), insets(150.0, 60.0, 0.0, 0.0))]
+#[case::padding_and_margin(insets(100.0, 0.0, 0.0, 0.0), insets(50.0, 60.0, 20.0, 0.0))]
+fn camera_for_bounds_fits_the_padded_view(#[case] padding: EdgeInsets, #[case] margin: EdgeInsets) {
     let transform = square_globe(ll(0.0, 0.0), 0.0);
     let bounds = LatLngBounds::hull(ll(16.0, -133.0), ll(50.0, -68.0));
     let corners = [bounds.northwest(), bounds.southwest(), bounds.southeast(), bounds.northeast()];
@@ -595,33 +553,24 @@ fn camera_for_bounds_fits_the_padded_view() {
         ll(bounds.south(), mid_longitude),
     ];
 
-    let none = EdgeInsets::default();
-    for (padding, margin) in [
-        (insets(0.0, 0.0, 200.0, 0.0), none),
-        (insets(150.0, 60.0, 0.0, 0.0), none),
-        (none, insets(150.0, 60.0, 0.0, 0.0)),
-        (insets(100.0, 0.0, 0.0, 0.0), insets(50.0, 60.0, 20.0, 0.0)),
-    ] {
-        let fit =
-            crate::camera::fit::camera_for_lat_lngs(&corners, &transform, &padding, &margin, f64::INFINITY).unwrap();
-        assert!(fit.center.is_some() && fit.zoom.is_some());
-        let mut shown = Transform::from_state(transform.state().clone());
-        shown.jump_to(&CameraOptions { padding: Some(padding), ..fit });
-        let state = shown.state();
-        let left = (padding.left() + margin.left()) / 512.0 * 2.0 - 1.0;
-        let right = (512.0 - padding.right() - margin.right()) / 512.0 * 2.0 - 1.0;
-        let top = (padding.top() + margin.top()) / 512.0 * -2.0 + 1.0;
-        let bottom = (512.0 - padding.bottom() - margin.bottom()) / 512.0 * -2.0 + 1.0;
-        let mut nearest = f64::INFINITY;
-        for sample in &samples {
-            let surface = VerticalPerspectiveProjection::surface_vector(sample);
-            let clip = state.view().globe_view_projection_matrix() * surface.extend(1.0);
-            let x = clip[0] / clip[3];
-            let y = clip[1] / clip[3];
-            nearest = [x - left, right - x, top - y, y - bottom].into_iter().fold(nearest, f64::min);
-        }
-        assert_abs_diff_eq!(0.0, nearest, epsilon = 1e-3);
+    let fit = crate::camera::fit::camera_for_lat_lngs(&corners, &transform, &padding, &margin, f64::INFINITY).unwrap();
+    assert!(fit.center.is_some() && fit.zoom.is_some());
+    let mut shown = Transform::from_state(transform.state().clone());
+    shown.jump_to(&CameraOptions { padding: Some(padding), ..fit });
+    let state = shown.state();
+    let left = (padding.left() + margin.left()) / 512.0 * 2.0 - 1.0;
+    let right = (512.0 - padding.right() - margin.right()) / 512.0 * 2.0 - 1.0;
+    let top = (padding.top() + margin.top()) / 512.0 * -2.0 + 1.0;
+    let bottom = (512.0 - padding.bottom() - margin.bottom()) / 512.0 * -2.0 + 1.0;
+    let mut nearest = f64::INFINITY;
+    for sample in &samples {
+        let surface = VerticalPerspectiveProjection::surface_vector(sample);
+        let clip = state.view().globe_view_projection_matrix() * surface.extend(1.0);
+        let x = clip[0] / clip[3];
+        let y = clip[1] / clip[3];
+        nearest = [x - left, right - x, top - y, y - bottom].into_iter().fold(nearest, f64::min);
     }
+    assert_abs_diff_eq!(0.0, nearest, epsilon = 1e-3);
 }
 
 #[test]
@@ -652,76 +601,56 @@ fn globe_occludes_the_far_side_and_corrects_for_latitude() {
 // Through the projection transition, map-aligned circles keep the globe's
 // size, which the shaders blend with Mercator's geometry, while pitched text
 // and line widths blend their globe size with Mercator's.
-#[test]
-fn globe_size_corrections_through_the_transition() {
-    struct Case {
-        latitude: f64,
-        transition: f64,
-        circle: f64,
-        pixel: f64,
-        pitched: f64,
-    }
-    for c in [
-        Case {
-            latitude: 52.499_167,
-            transition: 0.5,
-            circle: 0.608_772_963_185_440_3,
-            pixel: 1.321_324_254_256_826,
-            pitched: 1.263_760_008_806_9,
-        },
-        Case { latitude: 60.0, transition: 0.25, circle: 0.5, pixel: 1.25, pitched: 1.063_647_309_832_257_2 },
-        Case { latitude: 60.0, transition: 1.0, circle: 0.5, pixel: 2.0, pitched: 1.254_589_239_329_028_3 },
-        Case { latitude: 0.0, transition: 0.5, circle: 1.0, pixel: 1.0, pitched: 1.754_589_239_329_027_9 },
-    ] {
-        let mut transform = sized(256, 256);
-        transform.set_projection(
-            ViewProjection::between(MapProjection::mercator(), MapProjection::vertical_perspective(), c.transition)
-                .unwrap(),
-        );
-        transform.jump_to(&CameraOptions {
-            center: Some(ll(c.latitude, 13.418_056)),
-            zoom: Some(11.5),
-            ..Default::default()
-        });
-        let state = transform.state();
-        let projection = state.view().projection();
-        assert_abs_diff_eq!(c.circle, projection.map_aligned_scale(state.view()), epsilon = 1e-9);
-        assert_abs_diff_eq!(c.pixel, projection.pixel_scale(state.view()), epsilon = 1e-9);
-        // An anchor a quarter of the way down the zoom 0 tile, at 66.5 degrees
-        // north.
-        assert_abs_diff_eq!(
-            c.pitched,
-            projection.map_aligned_scale_at(state.view(), &Point::new(4096.0, 2048.0), &UnwrappedTileID::new(0, 0, 0)),
-            epsilon = 1e-9
-        );
-    }
+#[rstest]
+#[case::mid_latitude(52.499_167, 0.5, 0.608_772_963_185_440_3, 1.321_324_254_256_826, 1.263_760_008_806_9)]
+#[case::partway_to_globe(60.0, 0.25, 0.5, 1.25, 1.063_647_309_832_257_2)]
+#[case::fully_globe(60.0, 1.0, 0.5, 2.0, 1.254_589_239_329_028_3)]
+#[case::equator(0.0, 0.5, 1.0, 1.0, 1.754_589_239_329_027_9)]
+fn globe_size_corrections_through_the_transition(
+    #[case] latitude: f64,
+    #[case] transition: f64,
+    #[case] circle: f64,
+    #[case] pixel: f64,
+    #[case] pitched: f64,
+) {
+    let mut transform = sized(256, 256);
+    transform.set_projection(
+        ViewProjection::between(MapProjection::mercator(), MapProjection::vertical_perspective(), transition).unwrap(),
+    );
+    transform.jump_to(&CameraOptions {
+        center: Some(ll(latitude, 13.418_056)),
+        zoom: Some(11.5),
+        ..Default::default()
+    });
+    let state = transform.state();
+    let projection = state.view().projection();
+    assert_abs_diff_eq!(circle, projection.map_aligned_scale(state.view()), epsilon = 1e-9);
+    assert_abs_diff_eq!(pixel, projection.pixel_scale(state.view()), epsilon = 1e-9);
+    // An anchor a quarter of the way down the zoom 0 tile, at 66.5 degrees
+    // north.
+    assert_abs_diff_eq!(
+        pitched,
+        projection.map_aligned_scale_at(state.view(), &Point::new(4096.0, 2048.0), &UnwrappedTileID::new(0, 0, 0)),
+        epsilon = 1e-9
+    );
 }
 
 /// A query on the globe is padded by the flat map's pitch factor, taken at
 /// the screen corner's unclamped Mercator position.
-#[test]
-fn globe_max_pitch_scale_factor() {
-    struct View {
-        center: LatLng,
-        zoom: f64,
-        pitch: f64,
-        factor: f64,
-    }
-    for view in [
-        View { center: ll(20.0, 30.0), zoom: 1.0, pitch: 50.0, factor: 1.659_065_925_812_732 },
-        View { center: ll(0.0, 0.0), zoom: 1.0, pitch: 60.0, factor: 2.366_025_403_784_242_5 },
-        View { center: ll(20.0, 30.0), zoom: 2.0, pitch: 50.0, factor: 1.659_065_925_812_257_8 },
-    ] {
-        let mut transform = fixed_sized(512, 512);
-        transform.set_projection(ViewProjection::vertical_perspective());
-        transform.jump_to(&CameraOptions {
-            center: Some(view.center),
-            zoom: Some(view.zoom),
-            pitch: Some(view.pitch),
-            ..Default::default()
-        });
-        assert_abs_diff_eq!(view.factor, transform.state().view().max_pitch_scale_factor(), epsilon = 1e-4);
-    }
+#[rstest]
+#[case::mid_latitude(ll(20.0, 30.0), 1.0, 50.0, 1.659_065_925_812_732)]
+#[case::equator(ll(0.0, 0.0), 1.0, 60.0, 2.366_025_403_784_242_5)]
+#[case::zoomed_in(ll(20.0, 30.0), 2.0, 50.0, 1.659_065_925_812_257_8)]
+fn globe_max_pitch_scale_factor(#[case] center: LatLng, #[case] zoom: f64, #[case] pitch: f64, #[case] factor: f64) {
+    let mut transform = fixed_sized(512, 512);
+    transform.set_projection(ViewProjection::vertical_perspective());
+    transform.jump_to(&CameraOptions {
+        center: Some(center),
+        zoom: Some(zoom),
+        pitch: Some(pitch),
+        ..Default::default()
+    });
+    assert_abs_diff_eq!(factor, transform.state().view().max_pitch_scale_factor(), epsilon = 1e-4);
 }
 
 #[test]

@@ -4,12 +4,14 @@ use mln_style::constants::LATITUDE_MAX;
 use mln_style::crs::MERCATOR;
 use mln_style::geo::{LatLng, UnwrappedLatLng};
 use mln_style::size::Size;
+use rstest::rstest;
 
 use super::{AxisRegimes, ProjectionResolver, TransformState};
 use crate::camera::constants::DEFAULT_FOV;
 use crate::camera::transform::CameraFields;
+use crate::camera::view::NorthOrientation;
 use crate::camera::{Camera, CameraLimits, CameraProjection, LogicalExtent, MapView, ViewProjection, Viewport};
-use crate::geo::world_size;
+use crate::geo::{EdgeInsets, world_size};
 
 /// A 512 by 512 view at `pitch` degrees, looking north.
 fn pitched(pitch: f64) -> TransformState {
@@ -71,8 +73,6 @@ fn the_map_ends_at_the_horizon() {
 /// the far plane ends sea-level ground there too.
 #[test]
 fn padding_moves_the_map_s_end_with_the_sky_s_horizon() {
-    use crate::geo::EdgeInsets;
-
     for (top, bottom) in [(0.0, 40.0), (0.0, 80.0), (0.0, 160.0), (40.0, 0.0)] {
         let mut state = pitched(85.0);
         state.set_padding(&EdgeInsets::new(top, 0.0, bottom, 0.0));
@@ -109,7 +109,7 @@ fn the_map_fills_the_view_at_lower_pitch() {
 /// positive pitch does with the map turned and the view rolled half a turn:
 /// the two show each point in the same place, end the map at the same
 /// horizon and far plane.
-#[rstest::rstest]
+#[rstest]
 fn a_negative_pitch_draws_as_the_same_camera_upright(#[values(3.0, 12.0, 85.0)] pitch: f64) {
     use mln_style::geo::WrapMode;
 
@@ -199,7 +199,7 @@ fn numbers_out_of_range_do_not_panic() {
     use mln_style::geo::WrapMode;
 
     use crate::camera::FreeCameraOptions;
-    use crate::geo::{EdgeInsets, ScreenCoordinate};
+    use crate::geo::ScreenCoordinate;
 
     type Setter = (&'static str, fn(&mut TransformState, f64));
     let values =
@@ -409,8 +409,6 @@ fn equal_zoom_limits_just_below_the_least_zoom_the_view_allows_apply() {
 /// A 301 by 200 view of the Alps, level or with pitch, roll, padding and a
 /// center below sea level.
 fn alpine(pitched: bool) -> TransformState {
-    use crate::geo::EdgeInsets;
-
     let (center_altitude, pitch, roll, top) = if pitched { (-800.0, 72.5, 9.0, 60.0) } else { (0.0, 0.0, 0.0, 0.0) };
     MapView {
         camera: Camera {
@@ -684,101 +682,73 @@ fn the_line_of_sight_runs_from_the_near_plane_to_the_far_plane() {
 /// With terrain, the near plane stays close to the camera and the far plane
 /// reaches the lowest ground the view can show, with heights scaled on the
 /// WGS84 radius: over ground above sea level and below it.
-#[test]
-fn terrain_near_and_far_planes_reach_the_lowest_ground() {
-    struct Case {
-        size: Size,
-        center: (f64, f64),
-        center_altitude: f64,
-        zoom: f64,
-        pitch: f64,
-        min_elevation: f64,
-        near_z: f64,
-        far_z: f64,
-    }
-    let cases = [
-        // Ground above sea level, the center on it.
-        Case {
-            size: Size::new(500, 400),
-            center: (46.5, 7.9),
-            center_altitude: 1200.0,
-            zoom: 12.25,
+#[rstest]
+#[case::above_sea_level(Size::new(500, 400), (46.5, 7.9), 1200.0, 12.25, 900.0, 8.0, 1_952.317_066_220_289_5)]
+#[case::below_sea_level(Size::new(500, 500), (0.0, 0.0), 0.0, 11.46, -455.5, 10.0, 1_870.617_879_146_915_8)]
+fn terrain_near_and_far_planes_reach_the_lowest_ground(
+    #[case] size: Size,
+    #[case] center: (f64, f64),
+    #[case] center_altitude: f64,
+    #[case] zoom: f64,
+    #[case] min_elevation: f64,
+    #[case] near_z: f64,
+    #[case] expected_far_z: f64,
+) {
+    let mut state = MapView {
+        camera: Camera {
+            center: LatLng::new(center.0, center.1).unwrap(),
+            center_altitude,
+            zoom,
+            bearing: 20.0,
             pitch: 60.0,
-            min_elevation: 900.0,
-            near_z: 8.0,
-            far_z: 1_952.317_066_220_289_5,
+            fov: mln_style::math::rad2deg(DEFAULT_FOV),
+            ..Camera::default()
         },
-        // Ground below sea level.
-        Case {
-            size: Size::new(500, 500),
-            center: (0.0, 0.0),
-            center_altitude: 0.0,
-            zoom: 11.46,
-            pitch: 60.0,
-            min_elevation: -455.5,
-            near_z: 10.0,
-            far_z: 1_870.617_879_146_915_8,
-        },
-    ];
-    for case in cases {
-        let mut state = MapView {
-            camera: Camera {
-                center: LatLng::new(case.center.0, case.center.1).unwrap(),
-                center_altitude: case.center_altitude,
-                zoom: case.zoom,
-                bearing: 20.0,
-                pitch: case.pitch,
-                fov: mln_style::math::rad2deg(DEFAULT_FOV),
-                ..Camera::default()
-            },
-            extent: LogicalExtent::new(case.size, 1.0),
-            viewport: Viewport::default(),
-            projection: ViewProjection::mercator(),
-        }
-        .to_state()
-        .unwrap();
-        state.set_terrain_min_elevation(Some(case.min_elevation));
-        let view = state.view();
-        assert_eq!(case.near_z, view.near_z());
-        let far_z = view.far_z();
-        assert_relative_eq!(far_z, case.far_z, max_relative = 1e-12);
-        assert_eq!(view.projection_matrix_with(view.near_z(), false), view.projection_matrix());
+        extent: LogicalExtent::new(size, 1.0),
+        viewport: Viewport::default(),
+        projection: ViewProjection::mercator(),
     }
+    .to_state()
+    .unwrap();
+    state.set_terrain_min_elevation(Some(min_elevation));
+    let view = state.view();
+    assert_eq!(near_z, view.near_z());
+    let far_z = view.far_z();
+    assert_relative_eq!(far_z, expected_far_z, max_relative = 1e-12);
+    assert_eq!(view.projection_matrix_with(view.near_z(), false), view.projection_matrix());
 }
 
 /// Without terrain the far plane reaches the ground at sea level: from a
 /// camera less than 100 m up it reaches the plane 100 m below the camera,
 /// and from higher up, sea level, with heights scaled on the WGS84 radius.
-#[test]
-fn a_flat_maps_far_plane_reaches_sea_level() {
-    // Each view's size, latitude, zoom and pitch, and its far plane.
-    let cases = [
-        // A street at pitch 85, the camera 12.6 m up.
-        (Size::new(400, 600), 40.7265, 18.5, 85.0, 48_092.474_873_440_81),
-        // The fill extrusion render tests' view, the camera 57 m up.
-        (Size::new(512, 256), 0.0, 18.0, 60.0, 1_600.688_938_664_939_8),
-        // A camera 631 m up, over sea level.
-        (Size::new(512, 512), 46.5, 15.0, 60.0, 1_835.278_585_207_511_7),
-    ];
-    for (size, latitude, zoom, pitch, expected) in cases {
-        let state = MapView {
-            camera: Camera {
-                center: LatLng::new(latitude, -73.99).unwrap(),
-                zoom,
-                bearing: 20.0,
-                pitch,
-                fov: mln_style::math::rad2deg(DEFAULT_FOV),
-                ..Camera::default()
-            },
-            extent: LogicalExtent::new(size, 1.0),
-            viewport: Viewport::default(),
-            projection: ViewProjection::mercator(),
-        }
-        .to_state()
-        .unwrap();
-        let far_z = state.view().far_z();
-        assert_relative_eq!(far_z, expected, max_relative = 1e-12);
+#[rstest]
+#[case::street_at_high_pitch(Size::new(400, 600), 40.7265, 18.5, 85.0, 48_092.474_873_440_81)]
+#[case::fill_extrusion(Size::new(512, 256), 0.0, 18.0, 60.0, 1_600.688_938_664_939_8)]
+#[case::above_the_hundred_meter_floor(Size::new(512, 512), 46.5, 15.0, 60.0, 1_835.278_585_207_511_7)]
+fn a_flat_maps_far_plane_reaches_sea_level(
+    #[case] size: Size,
+    #[case] latitude: f64,
+    #[case] zoom: f64,
+    #[case] pitch: f64,
+    #[case] expected: f64,
+) {
+    let state = MapView {
+        camera: Camera {
+            center: LatLng::new(latitude, -73.99).unwrap(),
+            zoom,
+            bearing: 20.0,
+            pitch,
+            fov: mln_style::math::rad2deg(DEFAULT_FOV),
+            ..Camera::default()
+        },
+        extent: LogicalExtent::new(size, 1.0),
+        viewport: Viewport::default(),
+        projection: ViewProjection::mercator(),
     }
+    .to_state()
+    .unwrap();
+    let far_z = state.view().far_z();
+    assert_relative_eq!(far_z, expected, max_relative = 1e-12);
 }
 
 /// A registered projection's far plane is Mercator's for a view of the same
@@ -1378,7 +1348,7 @@ fn recentering_on_the_globe_keeps_the_eye() {
 /// A `width` by `height` view of the equator at zoom 12, `pitch` and `roll`
 /// degrees, with a field of view of 60 degrees, `padding`, and terrain down
 /// to sea level.
-fn rolled(width: u32, height: u32, pitch: f64, roll: f64, padding: crate::geo::EdgeInsets) -> TransformState {
+fn rolled(width: u32, height: u32, pitch: f64, roll: f64, padding: EdgeInsets) -> TransformState {
     let mut state = MapView {
         camera: Camera {
             center: LatLng::new(0.0, 0.0).unwrap(),
@@ -1426,48 +1396,8 @@ fn visible_sea_level(state: &TransformState) -> Vec<(f64, f64)> {
     ground
 }
 
-/// The far plane reaches the corner of a turned view that is farthest up
-/// the map, with or without terrain: a roll and the north orientation turn
-/// the view, and padding moves its center off the middle on either axis.
-#[test]
-fn the_far_plane_reaches_a_turned_views_farthest_corner() {
-    use crate::camera::view::NorthOrientation;
-    use crate::geo::EdgeInsets;
-
-    let bottom = EdgeInsets::new(0.0, 0.0, 50.0, 0.0);
-    let left = EdgeInsets::new(0.0, 200.0, 0.0, 0.0);
-    let right = EdgeInsets::new(0.0, 0.0, 0.0, 200.0);
-    let cases = [
-        (90.0, bottom, NorthOrientation::Upwards),
-        (90.0, left, NorthOrientation::Upwards),
-        (-90.0, right, NorthOrientation::Upwards),
-        (180.0, bottom, NorthOrientation::Upwards),
-        (0.0, bottom, NorthOrientation::Upwards),
-        (0.0, bottom, NorthOrientation::Rightwards),
-        (0.0, left, NorthOrientation::Leftwards),
-        (30.0, right, NorthOrientation::Downwards),
-    ];
-    for (roll, padding, orientation) in cases {
-        let mut state = rolled(1000, 500, 30.0, roll, padding);
-        state.set_north_orientation(orientation);
-        for min_elevation in [Some(0.0), None] {
-            state.set_terrain_min_elevation(min_elevation);
-            let ground = visible_sea_level(&state);
-            assert!(ground.len() > 1000, "{} points in view", ground.len());
-            let (depth, z) = ground.iter().copied().fold((0.0, 0.0), |a, b| if b.0 > a.0 { b } else { a });
-            let case = format!("roll {roll}, {padding:?}, {orientation:?}, {min_elevation:?}");
-            assert!(z < 1.0, "{case}: ground {depth} px away is past the far plane at {}", state.view().far_z());
-        }
-    }
-}
-
-/// Padding that moves the sky's horizon far up the map keeps the far plane
-/// past the ground the view shows: a 2000 by 500 view rolled 90 degrees
-/// with 1000 px of left padding, with or without terrain.
-#[test]
-fn padding_far_up_the_map_keeps_the_far_plane() {
-    let mut state = rolled(2000, 500, 30.0, 90.0, crate::geo::EdgeInsets::new(0.0, 1000.0, 0.0, 0.0));
-    for min_elevation in [None, Some(0.0)] {
+fn assert_ground_within_far_plane(mut state: TransformState, elevations: [Option<f64>; 2]) {
+    for min_elevation in elevations {
         state.set_terrain_min_elevation(min_elevation);
         let ground = visible_sea_level(&state);
         assert!(ground.len() > 1000, "{} points in view", ground.len());
@@ -1475,6 +1405,36 @@ fn padding_far_up_the_map_keeps_the_far_plane() {
         let far = state.view().far_z();
         assert!(z < 1.0, "{min_elevation:?}: ground {depth} px away is past the far plane at {far}");
     }
+}
+
+const BOTTOM_PADDING: EdgeInsets = EdgeInsets::new(0.0, 0.0, 50.0, 0.0);
+const LEFT_PADDING: EdgeInsets = EdgeInsets::new(0.0, 200.0, 0.0, 0.0);
+const RIGHT_PADDING: EdgeInsets = EdgeInsets::new(0.0, 0.0, 0.0, 200.0);
+
+/// Roll and north orientation turn the view, and padding moves its center off either axis.
+#[rstest]
+#[case::quarter_turn_bottom_padding(90.0, BOTTOM_PADDING, NorthOrientation::Upwards)]
+#[case::quarter_turn_left_padding(90.0, LEFT_PADDING, NorthOrientation::Upwards)]
+#[case::negative_quarter_turn(-90.0, RIGHT_PADDING, NorthOrientation::Upwards)]
+#[case::half_turn(180.0, BOTTOM_PADDING, NorthOrientation::Upwards)]
+#[case::north_up(0.0, BOTTOM_PADDING, NorthOrientation::Upwards)]
+#[case::north_right(0.0, BOTTOM_PADDING, NorthOrientation::Rightwards)]
+#[case::north_left(0.0, LEFT_PADDING, NorthOrientation::Leftwards)]
+#[case::north_down_with_roll(30.0, RIGHT_PADDING, NorthOrientation::Downwards)]
+fn the_far_plane_reaches_a_turned_views_farthest_corner(
+    #[case] roll: f64,
+    #[case] padding: EdgeInsets,
+    #[case] orientation: NorthOrientation,
+) {
+    let mut state = rolled(1000, 500, 30.0, roll, padding);
+    state.set_north_orientation(orientation);
+    assert_ground_within_far_plane(state, [Some(0.0), None]);
+}
+
+#[test]
+fn padding_far_up_the_map_keeps_the_far_plane() {
+    let state = rolled(2000, 500, 30.0, 90.0, EdgeInsets::new(0.0, 1000.0, 0.0, 0.0));
+    assert_ground_within_far_plane(state, [None, Some(0.0)]);
 }
 
 #[test]

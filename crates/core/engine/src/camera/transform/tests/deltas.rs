@@ -5,6 +5,7 @@ use approx::assert_abs_diff_eq;
 use glam::DVec4;
 use mln_style::geo::UnwrappedLatLng;
 use mln_style::math::deg2rad;
+use rstest::rstest;
 
 use super::*;
 use crate::camera::{CameraDelta, CameraError, GesturePhase};
@@ -440,32 +441,31 @@ fn horizon_row(transform: &Transform) -> f64 {
 // at that distance.
 const ABOUT_A_PIXEL: f64 = 1.0;
 
-/// On a pitched flat map, a drag keeps the ground it grabbed under the
-/// pointer, wherever on the screen the pointer is, near the bottom edge
-/// too, and its center 800 m up moves it no differently.
-#[test]
-fn a_drag_on_a_pitched_flat_map_keeps_the_grabbed_ground_under_the_pointer() {
-    for altitude in [0.0, 800.0] {
-        let (mut transform, _) = pitched_flat_map(altitude);
-        let mut pointer = sc(600.0, 520.0);
-        let grabbed = flat_ground_under(&transform, pointer);
-        for step in 0..20 {
-            let offset = sc(-6.0, -12.0);
-            pointer = sc(pointer.x + offset.x, pointer.y + offset.y);
-            let phase = if step == 0 { GesturePhase::Begin } else { GesturePhase::Update };
-            transform
-                .apply_camera_delta(&CameraDelta {
-                    offset: Some(offset),
-                    anchor: Some(pointer),
-                    phase,
-                    ..CameraDelta::default()
-                })
-                .unwrap();
-            let off = off_by(&transform, &grabbed, pointer);
-            assert!(off < ABOUT_A_PIXEL, "{altitude} m, step {step}: the grabbed ground is {off} px off");
-        }
-        assert_eq!(altitude, transform.view().center_altitude(), "the drag keeps the altitude");
+/// A pitched drag holds the ground at sea level even when the center is raised.
+#[rstest]
+#[case::flat_at_sea_level(pitched_flat_map(0.0).0, 0.0)]
+#[case::raised_flat_map(pitched_flat_map(800.0).0, 800.0)]
+#[case::globe_at_sea_level(raised_at_zoom_13(ViewProjection::vertical_perspective(), 0.0), 0.0)]
+#[case::raised_globe(raised_at_zoom_13(ViewProjection::vertical_perspective(), 3000.0), 3000.0)]
+fn a_drag_keeps_the_grabbed_ground_under_the_pointer(#[case] mut transform: Transform, #[case] altitude: f64) {
+    let mut pointer = sc(600.0, 520.0);
+    let grabbed = flat_ground_under(&transform, pointer);
+    for step in 0..20 {
+        let offset = sc(-6.0, -12.0);
+        pointer = sc(pointer.x + offset.x, pointer.y + offset.y);
+        let phase = if step == 0 { GesturePhase::Begin } else { GesturePhase::Update };
+        transform
+            .apply_camera_delta(&CameraDelta {
+                offset: Some(offset),
+                anchor: Some(pointer),
+                phase,
+                ..CameraDelta::default()
+            })
+            .unwrap();
+        let off = off_by(&transform, &grabbed, pointer);
+        assert!(off < ABOUT_A_PIXEL, "{altitude} m, step {step}: the grabbed ground is {off} px off");
     }
+    assert_eq!(altitude, transform.view().center_altitude(), "the drag keeps the altitude");
 }
 
 /// The first pan of a pitched flat map whose center stands 800 m up moves
@@ -557,13 +557,9 @@ fn anchored_moves_on_a_raised_pitched_flat_map_hold_their_ground() {
 
 /// An 800 by 600 map under `projection` at (45, 7), zoom 13, pitched 60
 /// degrees, with its center `altitude` meters up.
-fn raised_at_zoom_13(projection: &str, altitude: f64) -> Transform {
+fn raised_at_zoom_13(projection: ViewProjection, altitude: f64) -> Transform {
     let mut transform = sized(800, 600);
-    transform.set_projection(if projection == "vertical-perspective" {
-        ViewProjection::vertical_perspective()
-    } else {
-        ViewProjection::mercator()
-    });
+    transform.set_projection(projection);
     transform.jump_to(&CameraOptions {
         center: Some(ll(45.0, 7.0)),
         zoom: Some(13.0),
@@ -579,42 +575,16 @@ fn raised_at_zoom_13(projection: &str, altitude: f64) -> Transform {
 /// camera does.
 #[test]
 fn a_pan_of_a_raised_globe_moves_the_center_as_far_as_on_mercator() {
-    let pan = |projection: &str| {
+    let pan = |projection| {
         let mut transform = raised_at_zoom_13(projection, 3000.0);
         let center = transform.view().center(WrapMode::Unwrapped);
         transform.move_by(&sc(0.0, 50.0), &AnimationOptions::default()).unwrap();
         let view = transform.view();
         view.lat_lng_to_screen_coordinate_at(&center, 3000.0)
     };
-    let (globe, mercator) = (pan("vertical-perspective"), pan("mercator"));
+    let (globe, mercator) = (pan(ViewProjection::vertical_perspective()), pan(ViewProjection::mercator()));
     let off = (globe.x - mercator.x).hypot(globe.y - mercator.y);
     assert!(off < ABOUT_A_PIXEL, "the globe's center lands at {globe:?}, Mercator's at {mercator:?}");
-}
-
-/// On a pitched globe, a drag keeps the ground it grabbed, at sea level,
-/// under the pointer, and its center 3000 m up moves it no differently.
-#[test]
-fn a_drag_on_a_raised_globe_keeps_the_grabbed_ground_under_the_pointer() {
-    for altitude in [0.0, 3000.0] {
-        let mut transform = raised_at_zoom_13("vertical-perspective", altitude);
-        let mut pointer = sc(600.0, 520.0);
-        let grabbed = flat_ground_under(&transform, pointer);
-        for step in 0..20 {
-            let offset = sc(-6.0, -12.0);
-            pointer = sc(pointer.x + offset.x, pointer.y + offset.y);
-            let phase = if step == 0 { GesturePhase::Begin } else { GesturePhase::Update };
-            transform
-                .apply_camera_delta(&CameraDelta {
-                    offset: Some(offset),
-                    anchor: Some(pointer),
-                    phase,
-                    ..CameraDelta::default()
-                })
-                .unwrap();
-            let off = off_by(&transform, &grabbed, pointer);
-            assert!(off < ABOUT_A_PIXEL, "{altitude} m, step {step}: the grabbed ground is {off} px off");
-        }
-    }
 }
 
 /// On a map seen from straight above at sea level, a drag pans by its offset
@@ -951,116 +921,110 @@ fn a_drag_at_extreme_pitch_stays_bounded_and_continuous_across_the_horizon() {
 /// High-pitch panning respects bearing, roll, padding, and center altitude:
 /// foreground drags stay 1:1 under the pointer, and sky drags move in the
 /// camera's rolled screen direction at the capped speed.
-#[test]
-fn high_pitch_pan_respects_bearing_roll_padding_and_altitude() {
-    for (bearing, roll, padding, altitude) in [
-        (0.0, 0.0, EdgeInsets::default(), 0.0),
-        (90.0, 0.0, EdgeInsets::default(), 0.0),
-        (-135.0, 0.0, EdgeInsets::new(120.0, 40.0, 20.0, 80.0), 0.0),
-        (35.0, 90.0, EdgeInsets::default(), 0.0),
-        (25.0, -30.0, EdgeInsets::new(60.0, 30.0, 10.0, 50.0), 600.0),
-    ] {
-        let mut transform = new_transform();
-        limit(&mut transform, |limits| limits.max_pitch = crate::camera::PitchLimit::Fixed(85.0)).unwrap();
-        transform.resize(Size::new(800, 600)).unwrap();
-        transform.jump_to(&CameraOptions {
-            center: Some(ll(30.0, 20.0)),
-            zoom: Some(12.0),
-            bearing: Some(bearing),
-            pitch: Some(85.0),
-            roll: Some(roll),
-            padding: Some(padding),
-            center_altitude: Some(altitude),
+#[rstest]
+#[case::north_up(0.0, 0.0, EdgeInsets::default(), 0.0)]
+#[case::east_up(90.0, 0.0, EdgeInsets::default(), 0.0)]
+#[case::turned_and_padded(-135.0, 0.0, EdgeInsets::new(120.0, 40.0, 20.0, 80.0), 0.0)]
+#[case::rolled_sideways(35.0, 90.0, EdgeInsets::default(), 0.0)]
+#[case::raised_rolled_and_padded(25.0, -30.0, EdgeInsets::new(60.0, 30.0, 10.0, 50.0), 600.0)]
+fn high_pitch_pan_respects_bearing_roll_padding_and_altitude(
+    #[case] bearing: f64,
+    #[case] roll: f64,
+    #[case] padding: EdgeInsets,
+    #[case] altitude: f64,
+) {
+    let mut transform = new_transform();
+    limit(&mut transform, |limits| limits.max_pitch = crate::camera::PitchLimit::Fixed(85.0)).unwrap();
+    transform.resize(Size::new(800, 600)).unwrap();
+    transform.jump_to(&CameraOptions {
+        center: Some(ll(30.0, 20.0)),
+        zoom: Some(12.0),
+        bearing: Some(bearing),
+        pitch: Some(85.0),
+        roll: Some(roll),
+        padding: Some(padding),
+        center_altitude: Some(altitude),
+        ..Default::default()
+    });
+    let view = transform.view();
+    let center = view.padding().center_in(view.size());
+    // Screen direction pointing down into the foreground under `roll`.
+    let (sin_r, cos_r) = deg2rad(roll).sin_cos();
+    // Unrolled (u=0, v=-1) maps to screen (sx = sin_r, sy = -cos_r), so in
+    // y-down screen coordinates: (dx = sin_r, dy = cos_r).
+    let fg_start = sc(center.x + 180.0 * sin_r, center.y + 180.0 * cos_r);
+    let fg_offset = sc(5.0 * cos_r - 5.0 * sin_r, -5.0 * sin_r - 5.0 * cos_r);
+    let fg_to = sc(fg_start.x + fg_offset.x, fg_start.y + fg_offset.y);
+    let grabbed = flat_ground_under(&transform, fg_start);
+    transform
+        .apply_camera_delta(&CameraDelta {
+            offset: Some(fg_offset),
+            anchor: Some(fg_to),
+            phase: GesturePhase::Begin,
             ..Default::default()
-        });
-        let view = transform.view();
-        let center = view.padding().center_in(view.size());
-        // Screen direction pointing down into the foreground under `roll`.
-        let (sin_r, cos_r) = deg2rad(roll).sin_cos();
-        // Unrolled (u=0, v=-1) maps to screen (sx = sin_r, sy = -cos_r), so in
-        // y-down screen coordinates: (dx = sin_r, dy = cos_r).
-        let fg_start = sc(center.x + 180.0 * sin_r, center.y + 180.0 * cos_r);
-        let fg_offset = sc(5.0 * cos_r - 5.0 * sin_r, -5.0 * sin_r - 5.0 * cos_r);
-        let fg_to = sc(fg_start.x + fg_offset.x, fg_start.y + fg_offset.y);
-        let grabbed = flat_ground_under(&transform, fg_start);
-        transform
-            .apply_camera_delta(&CameraDelta {
-                offset: Some(fg_offset),
-                anchor: Some(fg_to),
-                phase: GesturePhase::Begin,
-                ..Default::default()
-            })
-            .unwrap();
-        let off = off_by(&transform, &grabbed, fg_to);
-        assert!(off < 0.05, "bearing={bearing}, roll={roll}, altitude={altitude}: foreground drag is {off} px off");
+        })
+        .unwrap();
+    let off = off_by(&transform, &grabbed, fg_to);
+    assert!(off < 0.05, "bearing={bearing}, roll={roll}, altitude={altitude}: foreground drag is {off} px off");
 
-        // Now drag purely toward the sky along the rolled horizon normal, well
-        // into the sky: should move 3x ground pixels strictly along the
-        // camera's ground-forward axis with zero sideways drift.
-        let sky_from = sc(center.x - 160.0 * sin_r, center.y - 160.0 * cos_r);
-        let sky_offset = sc(-10.0 * sin_r, -10.0 * cos_r);
-        let sky_to = sc(sky_from.x + sky_offset.x, sky_from.y + sky_offset.y);
-        let before =
-            transform.view().world().project(&transform.view().center(WrapMode::Unwrapped), transform.view().scale());
-        transform
-            .apply_camera_delta(&CameraDelta {
-                offset: Some(sky_offset),
-                anchor: Some(sky_to),
-                phase: GesturePhase::Begin,
-                ..Default::default()
-            })
-            .unwrap();
-        let after =
-            transform.view().world().project(&transform.view().center(WrapMode::Unwrapped), transform.view().scale());
-        let (dx, dy) = (after.x - before.x, after.y - before.y);
-        let (sin_a, cos_a) = (-transform.view().bearing_rad()).sin_cos();
-        // Expected world shift for `dy_ground = +30`, `dx_ground = 0`.
-        assert_abs_diff_eq!(dx, 30.0 * sin_a, epsilon = 1e-4);
-        assert_abs_diff_eq!(dy, 30.0 * cos_a, epsilon = 1e-4);
-    }
+    // Now drag purely toward the sky along the rolled horizon normal, well
+    // into the sky: should move 3x ground pixels strictly along the
+    // camera's ground-forward axis with zero sideways drift.
+    let sky_from = sc(center.x - 160.0 * sin_r, center.y - 160.0 * cos_r);
+    let sky_offset = sc(-10.0 * sin_r, -10.0 * cos_r);
+    let sky_to = sc(sky_from.x + sky_offset.x, sky_from.y + sky_offset.y);
+    let before =
+        transform.view().world().project(&transform.view().center(WrapMode::Unwrapped), transform.view().scale());
+    transform
+        .apply_camera_delta(&CameraDelta {
+            offset: Some(sky_offset),
+            anchor: Some(sky_to),
+            phase: GesturePhase::Begin,
+            ..Default::default()
+        })
+        .unwrap();
+    let after =
+        transform.view().world().project(&transform.view().center(WrapMode::Unwrapped), transform.view().scale());
+    let (dx, dy) = (after.x - before.x, after.y - before.y);
+    let (sin_a, cos_a) = (-transform.view().bearing_rad()).sin_cos();
+    // Expected world shift for `dy_ground = +30`, `dx_ground = 0`.
+    assert_abs_diff_eq!(dx, 30.0 * sin_a, epsilon = 1e-4);
+    assert_abs_diff_eq!(dy, 30.0 * cos_a, epsilon = 1e-4);
 }
 
-#[test]
-fn invalid_camera_deltas_are_refused() {
+#[rstest]
+#[case::nan_offset(CameraDelta { offset: Some(sc(f64::NAN, 0.0)), ..Default::default() }, CameraError::NotFinite)]
+#[case::zero_scale(CameraDelta { scale: Some(0.0), ..Default::default() }, CameraError::InvalidScale)]
+#[case::infinite_bearing(CameraDelta { bearing: Some(f64::INFINITY), ..Default::default() }, CameraError::NotFinite)]
+#[case::anchor_without_motion(
+    CameraDelta { anchor: Some(sc(1.0, 1.0)), ..Default::default() },
+    CameraError::AnchorWithoutChange
+)]
+#[case::release_during_update(
+    CameraDelta { release: Some(CameraRelease::default()), ..delta(GesturePhase::Update) },
+    CameraError::ReleaseOutsideEnd
+)]
+#[case::animated_release(
+    CameraDelta {
+        release: Some(CameraRelease::default()),
+        animation: AnimationOptions::new(Duration::from_secs(1)),
+        ..delta(GesturePhase::End)
+    },
+    CameraError::ReleaseWithAnimation
+)]
+#[case::animated_anchored_offset(
+    CameraDelta {
+        offset: Some(sc(1.0, 0.0)),
+        scale: Some(2.0),
+        anchor: Some(sc(1.0, 1.0)),
+        animation: AnimationOptions::new(Duration::from_secs(1)),
+        ..Default::default()
+    },
+    CameraError::AnimatedAnchoredOffset
+)]
+fn invalid_camera_deltas_are_refused(#[case] change: CameraDelta, #[case] error: CameraError) {
     let mut transform = zoom_8();
-    let mut check = |delta: CameraDelta| transform.apply_camera_delta(&delta);
-    assert_eq!(
-        check(CameraDelta { offset: Some(sc(f64::NAN, 0.0)), ..CameraDelta::default() }),
-        Err(CameraError::NotFinite)
-    );
-    assert_eq!(check(CameraDelta { scale: Some(0.0), ..CameraDelta::default() }), Err(CameraError::InvalidScale));
-    assert_eq!(
-        check(CameraDelta { bearing: Some(f64::INFINITY), ..CameraDelta::default() }),
-        Err(CameraError::NotFinite)
-    );
-    // An anchor with only an offset is the point a drag holds; one with
-    // nothing to hold is rejected.
-    assert_eq!(
-        check(CameraDelta { anchor: Some(sc(1.0, 1.0)), ..CameraDelta::default() }),
-        Err(CameraError::AnchorWithoutChange)
-    );
-    assert_eq!(
-        check(CameraDelta { release: Some(CameraRelease::default()), ..delta(GesturePhase::Update) }),
-        Err(CameraError::ReleaseOutsideEnd)
-    );
-    assert_eq!(
-        check(CameraDelta {
-            release: Some(CameraRelease::default()),
-            animation: AnimationOptions::new(Duration::from_secs(1)),
-            ..delta(GesturePhase::End)
-        }),
-        Err(CameraError::ReleaseWithAnimation)
-    );
-    assert_eq!(
-        check(CameraDelta {
-            offset: Some(sc(1.0, 0.0)),
-            scale: Some(2.0),
-            anchor: Some(sc(1.0, 1.0)),
-            animation: AnimationOptions::new(Duration::from_secs(1)),
-            ..CameraDelta::default()
-        }),
-        Err(CameraError::AnimatedAnchoredOffset)
-    );
+    assert_eq!(transform.apply_camera_delta(&change), Err(error));
     // A rejected delta changes nothing; an empty one ends at once.
     assert_abs_diff_eq!(transform.view().zoom(), 8.0, epsilon = 1e-9);
     let (animation, ended) = record_end();

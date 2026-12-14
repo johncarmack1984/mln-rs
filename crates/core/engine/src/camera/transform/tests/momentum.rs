@@ -2,6 +2,7 @@
 //! and give way, and the plans they follow.
 
 use approx::assert_abs_diff_eq;
+use rstest::rstest;
 
 use super::*;
 use crate::camera::transform::physics::GlidePlan;
@@ -127,24 +128,24 @@ fn momentum_pans_the_globe_as_a_drag_does() {
 
 // Momentum zoom on the globe keeps to the latitude's minimum zoom, which is
 // below the map's toward the poles, as an ease does.
-#[test]
-fn momentum_zoom_keeps_the_globes_minimum_at_the_latitude() {
-    for zoom_velocity in [-3.0, 3.0] {
-        let mut transform = square_globe(ll(80.0, 0.0), -2.0);
-        let start = transform.view().zoom();
-        assert!(start < 0.0, "{start}");
-        let mut momentum = MomentumPlan::default();
-        momentum.zoom.glide = Some(plain(zoom_velocity));
-        let begin = start_clock(&mut transform);
-        transform.start_momentum(&momentum, &AnimationOptions::default());
-        transform.update_transitions(Some(begin + Duration::from_millis(16)));
-        let zoom = transform.view().zoom();
-        let min_zoom =
-            transform.state().domain().zoom(transform.view().center(WrapMode::Wrapped).latitude(), false).rest_min;
-        assert!(zoom >= min_zoom - 1e-9, "{zoom_velocity}: {zoom} below {min_zoom}");
-        assert!((zoom - start).abs() < 0.5, "{zoom_velocity}: jumped from {start} to {zoom}");
-        assert_eq!(zoom > start, zoom_velocity > 0.0, "{zoom_velocity}: {start} -> {zoom}");
-    }
+#[rstest]
+#[case::zoom_out(-3.0)]
+#[case::zoom_in(3.0)]
+fn momentum_zoom_keeps_the_globes_minimum_at_the_latitude(#[case] zoom_velocity: f64) {
+    let mut transform = square_globe(ll(80.0, 0.0), -2.0);
+    let start = transform.view().zoom();
+    assert!(start < 0.0, "{start}");
+    let mut momentum = MomentumPlan::default();
+    momentum.zoom.glide = Some(plain(zoom_velocity));
+    let begin = start_clock(&mut transform);
+    transform.start_momentum(&momentum, &AnimationOptions::default());
+    transform.update_transitions(Some(begin + Duration::from_millis(16)));
+    let zoom = transform.view().zoom();
+    let min_zoom =
+        transform.state().domain().zoom(transform.view().center(WrapMode::Wrapped).latitude(), false).rest_min;
+    assert!(zoom >= min_zoom - 1e-9, "{zoom_velocity}: {zoom} below {min_zoom}");
+    assert!((zoom - start).abs() < 0.5, "{zoom_velocity}: jumped from {start} to {zoom}");
+    assert_eq!(zoom > start, zoom_velocity > 0.0, "{zoom_velocity}: {start} -> {zoom}");
 }
 
 // An eased glide follows its curve, and its speed is the curve's slope. A
@@ -400,19 +401,22 @@ fn momentum_ignores_slow_releases_and_bad_decays() {
 
 // Android's fling, as its `OverScroller` plans it: the curve model with the
 // preset's numbers gives the same distance and duration.
+#[rstest]
+#[case::medium(1000.0, 194.314, 555.182)]
+#[case::slow(300.0, 24.024, 228.800)]
+#[case::fast(4000.0, 2156.95, 1540.68)]
+fn the_android_fling_preset_follows_androids_spline(#[case] speed: f64, #[case] distance: f64, #[case] ms: f64) {
+    let glide = GlidePlan::plan(speed, &MomentumDecay::ANDROID_FLING).unwrap();
+    assert_abs_diff_eq!(glide.distance, distance, epsilon = distance * 1e-4);
+    assert_abs_diff_eq!(glide.duration.as_secs_f64() * 1000.0, ms, epsilon = ms * 1e-4);
+    assert_eq!(glide.easing, Some(MomentumEasing::ANDROID_FLING));
+    // It starts at the release speed.
+    assert_abs_diff_eq!(glide.distance * glide.speed(Duration::ZERO), speed, epsilon = speed * 1e-3);
+}
+
 #[test]
-fn the_android_fling_preset_follows_androids_spline() {
+fn the_android_fling_preset_respects_speed_and_distance_limits() {
     let fling = MomentumDecay::ANDROID_FLING;
-    // A 1000 dp/s fling travels 194.3 dp over 555.2 ms, a 300 dp/s one
-    // 24.0 dp over 228.8 ms, and a 4000 dp/s one 2157 dp over 1541 ms.
-    for (speed, distance, ms) in [(1000.0, 194.314, 555.182), (300.0, 24.024, 228.800), (4000.0, 2156.95, 1540.68)] {
-        let glide = GlidePlan::plan(speed, &fling).unwrap();
-        assert_abs_diff_eq!(glide.distance, distance, epsilon = distance * 1e-4);
-        assert_abs_diff_eq!(glide.duration.as_secs_f64() * 1000.0, ms, epsilon = ms * 1e-4);
-        assert_eq!(glide.easing, Some(MomentumEasing::ANDROID_FLING));
-        // It starts at the release speed.
-        assert_abs_diff_eq!(glide.distance * glide.speed(Duration::ZERO), speed, epsilon = speed * 1e-3);
-    }
     assert!(GlidePlan::plan(40.0, &fling).is_none());
     // A release that would glide past the maximum distance glides it, at
     // the speed that does.

@@ -3,6 +3,7 @@
 
 use approx::assert_abs_diff_eq;
 use mln_style::constants::LATITUDE_MAX;
+use rstest::rstest;
 
 use super::*;
 use crate::camera::AnchoredMomentum;
@@ -200,93 +201,59 @@ fn animations_around_an_anchor_end_like_a_jump() {
 
 // A fling turns the planet by degrees per pixel at the center's latitude,
 // and the zoom follows the latitude to keep the planet's size.
-#[test]
-fn a_globe_fling_turns_the_planet_by_degrees_per_pixel() {
-    struct Pan {
-        center: LatLng,
-        zoom: f64,
-        bearing: f64,
-        offset: ScreenCoordinate,
-        expected: LatLng,
-    }
-    for pan in [
-        Pan {
-            center: ll(30.0, -20.0),
-            zoom: 4.0,
-            bearing: 30.0,
-            offset: sc(120.0, -80.0),
-            expected: ll(29.646_746_670_134_75, -26.324_743_340_269_5),
-        },
-        Pan {
-            center: ll(-45.0, 170.0),
-            zoom: 8.0,
-            bearing: -100.0,
-            offset: sc(-50.0, 25.0),
-            expected: ll(-44.912_800_093_917_55, 169.908_531_669_806_56),
-        },
-        Pan {
-            center: ll(70.0, 0.0),
-            zoom: 5.0,
-            bearing: 0.0,
-            offset: sc(200.0, 0.0),
-            expected: ll(70.0, -4.237_578_154_240_85),
-        },
-    ] {
-        let mut transform = globe(pan.center, pan.zoom, pan.bearing, 0.0);
-        let start = start_clock(&mut transform);
-        transform.move_by(&pan.offset, &linear_second()).unwrap();
-        transform.update_transitions(Some(start + Duration::from_millis(1000)));
-        assert_abs_diff_eq!(
-            pan.expected.latitude(),
-            transform.view().center(WrapMode::Wrapped).latitude(),
-            epsilon = 1e-9
-        );
-        assert_abs_diff_eq!(
-            pan.expected.longitude(),
-            transform.view().center(WrapMode::Wrapped).longitude(),
-            epsilon = 1e-9
-        );
-        assert_abs_diff_eq!(
-            ViewProjection::vertical_perspective()
-                .apparent_zoom(crate::camera::MercatorZoom::from_public(pan.zoom), pan.center.latitude())
-                .as_f64(),
-            transform.view().apparent_zoom().as_f64(),
-            epsilon = 1e-9
-        );
-    }
+#[rstest]
+#[case::northern_hemisphere(
+    ll(30.0, -20.0), 4.0, 30.0, sc(120.0, -80.0), ll(29.646_746_670_134_75, -26.324_743_340_269_5)
+)]
+#[case::southern_hemisphere(
+    ll(-45.0, 170.0), 8.0, -100.0, sc(-50.0, 25.0), ll(-44.912_800_093_917_55, 169.908_531_669_806_56)
+)]
+#[case::along_a_parallel(ll(70.0, 0.0), 5.0, 0.0, sc(200.0, 0.0), ll(70.0, -4.237_578_154_240_85))]
+fn a_globe_fling_turns_the_planet_by_degrees_per_pixel(
+    #[case] start_center: LatLng,
+    #[case] zoom: f64,
+    #[case] bearing: f64,
+    #[case] offset: ScreenCoordinate,
+    #[case] expected: LatLng,
+) {
+    let mut transform = globe(start_center, zoom, bearing, 0.0);
+    let start = start_clock(&mut transform);
+    transform.move_by(&offset, &linear_second()).unwrap();
+    transform.update_transitions(Some(start + Duration::from_millis(1000)));
+    assert_abs_diff_eq!(expected.latitude(), center(&transform).latitude(), epsilon = 1e-9);
+    assert_abs_diff_eq!(expected.longitude(), center(&transform).longitude(), epsilon = 1e-9);
+    assert_abs_diff_eq!(
+        ViewProjection::vertical_perspective()
+            .apparent_zoom(crate::camera::MercatorZoom::from_public(zoom), start_center.latitude())
+            .as_f64(),
+        transform.view().apparent_zoom().as_f64(),
+        epsilon = 1e-9
+    );
 }
 
 // The polar cap fits in the view at apparent zoom 4. At apparent zoom 6
 // it overflows, so a fling stops short of the pole on the same meridian.
-#[test]
-fn globe_fling_toward_a_pole_stays_on_its_meridian() {
-    struct Fling {
-        zoom: f64,
-        /// The latitude and zoom halfway and at the end.
-        halves: [(f64, f64); 2],
-    }
-    for fling in [
-        Fling { zoom: 1.5, halves: [(75.0, 0.550_015_686_523_503_5), (90.0, -1.035_051_843_768_116_9)] },
-        Fling { zoom: 3.0, halves: [(75.0, 2.050_015_686_523_504), (90.0, 0.464_948_220_262_958_7)] },
-        Fling {
-            zoom: 5.0,
-            halves: [(73.898_018_144_871_06, 4.149_768_636_135_303), (87.796_036_289_742_13, 2.464_948_220_262_959)],
-        },
-    ] {
-        let mut transform = globe(ll(60.0, 10.0), fling.zoom, 0.0, 0.0);
-        let start = start_clock(&mut transform);
-        transform.move_by(&sc(0.0, 3000.0), &linear_second()).unwrap();
-        let mut latitude = 60.0;
-        for frame in 1..=20 {
-            transform.update_transitions(Some(start + Duration::from_millis(50 * frame)));
-            assert_abs_diff_eq!(10.0, transform.view().center(WrapMode::Wrapped).longitude(), epsilon = 1e-9);
-            assert!(transform.view().center(WrapMode::Wrapped).latitude() >= latitude - 1e-9, "frame {frame}");
-            latitude = transform.view().center(WrapMode::Wrapped).latitude();
-            if frame % 10 == 0 {
-                let (expected_latitude, expected_zoom) = fling.halves[(frame / 10 - 1) as usize];
-                assert_abs_diff_eq!(expected_latitude, latitude, epsilon = 1e-6);
-                assert_abs_diff_eq!(expected_zoom, transform.view().zoom(), epsilon = 1e-6);
-            }
+#[rstest]
+#[case::pole_below_zoom_zero(1.5, [(75.0, 0.550_015_686_523_503_5), (90.0, -1.035_051_843_768_116_9)])]
+#[case::pole_above_zoom_zero(3.0, [(75.0, 2.050_015_686_523_504), (90.0, 0.464_948_220_262_958_7)])]
+#[case::stops_short_of_pole(
+    5.0,
+    [(73.898_018_144_871_06, 4.149_768_636_135_303), (87.796_036_289_742_13, 2.464_948_220_262_959)]
+)]
+fn globe_fling_toward_a_pole_stays_on_its_meridian(#[case] zoom: f64, #[case] halves: [(f64, f64); 2]) {
+    let mut transform = globe(ll(60.0, 10.0), zoom, 0.0, 0.0);
+    let start = start_clock(&mut transform);
+    transform.move_by(&sc(0.0, 3000.0), &linear_second()).unwrap();
+    let mut latitude = 60.0;
+    for frame in 1..=20 {
+        transform.update_transitions(Some(start + Duration::from_millis(50 * frame)));
+        assert_abs_diff_eq!(10.0, transform.view().center(WrapMode::Wrapped).longitude(), epsilon = 1e-9);
+        assert!(transform.view().center(WrapMode::Wrapped).latitude() >= latitude - 1e-9, "frame {frame}");
+        latitude = transform.view().center(WrapMode::Wrapped).latitude();
+        if frame % 10 == 0 {
+            let (expected_latitude, expected_zoom) = halves[(frame / 10 - 1) as usize];
+            assert_abs_diff_eq!(expected_latitude, latitude, epsilon = 1e-6);
+            assert_abs_diff_eq!(expected_zoom, transform.view().zoom(), epsilon = 1e-6);
         }
     }
 }
@@ -311,145 +278,85 @@ fn globe_fling_stops_short_of_half_a_turn() {
 // Where one step of a drag with the bearing held takes the center of a 640
 // by 480 globe: around its middle, off center, into, at and around a pole,
 // off the planet, pitched and turned, and across the antimeridian.
-#[test]
-fn a_bearing_held_drag_step_moves_the_center() {
-    // (name, center, zoom, bearing, pitch, point, panDelta, expected)
-    type Step = (&'static str, (f64, f64), f64, f64, f64, (f64, f64), (f64, f64), (f64, f64));
-    let steps: [Step; 11] = [
-        (
-            "center-drag-east 0",
-            (20.0, 10.0),
-            1.0,
-            0.0,
-            0.0,
-            (330.0, 240.0),
-            (10.0, 0.0),
-            (19.965_282_208_712_78, 6.481_528_881_844_27),
-        ),
-        (
-            "off-center-drag 2",
-            (16.074_405_186_537_916, 4.212_860_800_653_175),
-            1.032_201_791_216_781_6,
-            0.0,
-            0.0,
-            (400.0, 180.0),
-            (6.0, -4.0),
-            (14.115_311_037_321_156, 1.360_949_627_755_758_2),
-        ),
-        (
-            "drag-north-into-pole 0",
-            (70.0, -100.0),
-            1.0,
-            0.0,
-            0.0,
-            (320.0, 300.0),
-            (0.0, 6.0),
-            (70.737_287_200_838_54, -100.000_000_000_002_05),
-        ),
-        (
-            "drag-north-into-pole 28",
-            (90.0, -100.000_000_000_000_68),
-            -0.987_205_044_226_623_8,
-            0.0,
-            0.0,
-            (320.0, 300.0),
-            (0.0, 6.0),
-            (90.0, -100.000_000_000_000_68),
-        ),
-        (
-            "side-drag-at-pole 0",
-            (85.051_128_779_806_6, -100.0),
-            1.0,
-            0.0,
-            0.0,
-            (380.0, 240.0),
-            (6.0, 0.0),
-            (85.047_765_611_396_3, -101.871_378_175_903_71),
-        ),
-        (
-            "side-drag-centred-pole 0",
-            (89.0, 0.0),
-            0.5,
-            0.0,
-            0.0,
-            (340.0, 200.0),
-            (0.0, 8.0),
-            (89.344_388_290_579_13, 13.508_337_366_700_857),
-        ),
-        (
-            "drag-off-globe 0",
-            (10.0, 5.0),
-            1.0,
-            0.0,
-            0.0,
-            (620.0, 240.0),
-            (20.0, 0.0),
-            (9.982_236_219_514_714, 1.549_461_030_267_593_7),
-        ),
-        (
-            "drag-bearing-pitch 0",
-            (40.0, 30.0),
-            2.5,
-            30.0,
-            40.0,
-            (300.0, 330.0),
-            (-7.0, 5.0),
-            (40.100_686_468_998_106, 30.988_488_451_527_928),
-        ),
-        (
-            "drag-across-antimeridian 0",
-            (0.0, 175.0),
-            1.5,
-            0.0,
-            0.0,
-            (300.0, 240.0),
-            (-12.0, 0.0),
-            (0.0, 177.994_624_839_919_3),
-        ),
-        (
-            "drag-south-pole 0",
-            (-80.0, 40.0),
-            0.8,
-            0.0,
-            0.0,
-            (320.0, 200.0),
-            (0.0, -7.0),
-            (-80.493_057_112_485_56, 40.000_000_000_001_48),
-        ),
-        (
-            "drag-south-pole 20",
-            (-89.861_142_249_709_03, 40.000_000_000_001_93),
-            -0.209_291_019_464_406_45,
-            0.0,
-            0.0,
-            (320.0, 200.0),
-            (0.0, -7.0),
-            (-90.0, 40.000_000_000_001_93),
-        ),
-    ];
-    for (name, center, zoom, bearing, pitch, point, pan_delta, expected) in steps {
-        let mut transform = fixed_sized(640, 480);
-        transform.set_projection(ViewProjection::vertical_perspective());
-        transform.jump_to(&CameraOptions {
-            center: Some(ll(center.0, center.1)),
-            zoom: Some(zoom),
-            bearing: Some(bearing),
-            pitch: Some(pitch),
-            ..Default::default()
-        });
-        let center = VerticalPerspectiveProjection::drag_center(
-            transform.state().view(),
-            &sc(point.0, point.1),
-            &sc(pan_delta.0, pan_delta.1),
-            0.0,
-        );
-        assert!((expected.0 - center.latitude()).abs() < 1e-7, "{name}: {center:?}");
-        assert_abs_diff_eq!(
-            0.0,
-            VerticalPerspectiveProjection::difference_of_angles_degrees(expected.1, center.longitude()),
-            epsilon = 1e-4
-        );
-    }
+#[rstest]
+#[case::east_at_center(
+    ll(20.0, 10.0),
+    1.0,
+    0.0,
+    0.0,
+    sc(330.0, 240.0),
+    sc(10.0, 0.0),
+    ll(19.965_282_208_712_78, 6.481_528_881_844_27)
+)]
+#[case::off_center(
+    ll(16.074_405_186_537_916, 4.212_860_800_653_175), 1.032_201_791_216_781_6, 0.0, 0.0,
+    sc(400.0, 180.0), sc(6.0, -4.0),
+    ll(14.115_311_037_321_156, 1.360_949_627_755_758_2)
+)]
+#[case::toward_north_pole(
+    ll(70.0, -100.0), 1.0, 0.0, 0.0, sc(320.0, 300.0), sc(0.0, 6.0),
+    ll(70.737_287_200_838_54, -100.000_000_000_002_05)
+)]
+#[case::at_north_pole(
+    ll(90.0, -100.000_000_000_000_68), -0.987_205_044_226_623_8, 0.0, 0.0, sc(320.0, 300.0), sc(0.0, 6.0),
+    ll(90.0, -100.000_000_000_000_68)
+)]
+#[case::sideways_at_mercator_limit(
+    ll(85.051_128_779_806_6, -100.0), 1.0, 0.0, 0.0, sc(380.0, 240.0), sc(6.0, 0.0),
+    ll(85.047_765_611_396_3, -101.871_378_175_903_71)
+)]
+#[case::off_axis_near_north_pole(
+    ll(89.0, 0.0),
+    0.5,
+    0.0,
+    0.0,
+    sc(340.0, 200.0),
+    sc(0.0, 8.0),
+    ll(89.344_388_290_579_13, 13.508_337_366_700_857)
+)]
+#[case::off_globe(
+    ll(10.0, 5.0),
+    1.0,
+    0.0,
+    0.0,
+    sc(620.0, 240.0),
+    sc(20.0, 0.0),
+    ll(9.982_236_219_514_714, 1.549_461_030_267_593_7)
+)]
+#[case::turned_and_pitched(
+    ll(40.0, 30.0), 2.5, 30.0, 40.0, sc(300.0, 330.0), sc(-7.0, 5.0),
+    ll(40.100_686_468_998_106, 30.988_488_451_527_928)
+)]
+#[case::toward_antimeridian(
+    ll(0.0, 175.0), 1.5, 0.0, 0.0, sc(300.0, 240.0), sc(-12.0, 0.0),
+    ll(0.0, 177.994_624_839_919_3)
+)]
+#[case::toward_south_pole(
+    ll(-80.0, 40.0), 0.8, 0.0, 0.0, sc(320.0, 200.0), sc(0.0, -7.0),
+    ll(-80.493_057_112_485_56, 40.000_000_000_001_48)
+)]
+#[case::onto_south_pole(
+    ll(-89.861_142_249_709_03, 40.000_000_000_001_93), -0.209_291_019_464_406_45, 0.0, 0.0,
+    sc(320.0, 200.0), sc(0.0, -7.0),
+    ll(-90.0, 40.000_000_000_001_93)
+)]
+fn a_bearing_held_drag_step_moves_the_center(
+    #[case] start: LatLng,
+    #[case] zoom: f64,
+    #[case] bearing: f64,
+    #[case] pitch: f64,
+    #[case] anchor: ScreenCoordinate,
+    #[case] pan_delta: ScreenCoordinate,
+    #[case] expected: LatLng,
+) {
+    let transform = globe_of(640, 480, start, zoom, bearing, pitch);
+    let center = VerticalPerspectiveProjection::drag_center(transform.state().view(), &anchor, &pan_delta, 0.0);
+    assert!((expected.latitude() - center.latitude()).abs() < 1e-7, "{center:?}");
+    assert_abs_diff_eq!(
+        0.0,
+        VerticalPerspectiveProjection::difference_of_angles_degrees(expected.longitude(), center.longitude()),
+        epsilon = 1e-4
+    );
 }
 
 // Dragging sideways at the pole turns the globe around it with the latitude
@@ -494,130 +401,77 @@ fn drag_over_the_pole_stops_on_it() {
 // the cursor while it is on the planet and the center otherwise: around its
 // middle, over and beside the pole, off the planet and back, pitched and
 // turned.
-#[test]
-fn a_free_bearing_drag_step_moves_the_center_and_the_bearing() {
-    // (name, center, zoom, bearing, pitch, anchor, panDelta, expected,
-    // expectedBearing)
-    type Step = (&'static str, (f64, f64), f64, f64, f64, (f64, f64), (f64, f64), (f64, f64), f64);
-    let steps: [Step; 8] = [
-        (
-            "mid-globe-east 0",
-            (20.0, 10.0),
-            1.0,
-            0.0,
-            0.0,
-            (340.0, 240.0),
-            (10.0, 0.0),
-            (19.964_831_035_703_163, 6.458_738_472_277_901),
-            -1.210_501_841_080_827_3,
+#[rstest]
+#[case::east_at_center(
+    ll(20.0, 10.0), 1.0, 0.0, 0.0, sc(340.0, 240.0), sc(10.0, 0.0),
+    (ll(19.964_831_035_703_163, 6.458_738_472_277_901), -1.210_501_841_080_827_3)
+)]
+#[case::approaching_north_pole(
+    ll(79.415_519_352_724_37, -99.999_999_999_999_89), 0.103_153_326_393_601_52, 3.410_605_131_648_481e-13, 0.0,
+    sc(320.0, 284.0), sc(0.0, 6.0),
+    (ll(80.146_390_714_591_33, -99.999_999_999_998_07), 2.046_363_078_989_088_5e-12)
+)]
+#[case::past_north_pole(
+    ll(78.968_703_400_624_05, 79.999_999_999_992_84), 0.162_096_112_429_317_93, 179.999_999_999_995, 0.0,
+    sc(320.0, 440.0), sc(0.0, 6.0),
+    (ll(77.908_291_660_738_7, 79.999_999_999_991_59), 179.999_999_999_993_63)
+)]
+#[case::crossing_north_pole(
+    ll(89.838_065_021_078_38, -100.000_000_000_077_14), -0.009_291_019_464_406_594, -7.651_124_178_664_759e-11, 0.0,
+    sc(320.0, 328.0), sc(0.0, 8.0),
+    (ll(89.661_755_795_874_2, 80.000_000_000_030_92), -179.999_999_999_966_58)
+)]
+#[case::beside_north_pole(
+    ll(85.05, -100.0), 1.0, 0.0, 0.0, sc(386.0, 240.0), sc(6.0, 0.0),
+    (ll(85.046_622_784_836_69, -102.121_158_153_155_76), -2.113_243_435_839_649)
+)]
+#[case::off_globe(
+    ll(59.631_823_345_711_61, 0.0), 0.015_938_893_735_801_596, 0.0, 0.0, sc(320.0, 240.0), sc(0.0, 25.0),
+    (ll(68.485_536_141_423_99, 0.0), 0.0)
+)]
+#[case::back_onto_globe(
+    ll(84.953_325_471_447_43, 180.0), -2.506_889_874_048_112_3, 180.0, 0.0, sc(320.0, 240.0), sc(0.0, -25.0),
+    (ll(86.192_961_732_847_01, 0.0), 0.0)
+)]
+#[case::turned_and_pitched(
+    ll(40.0, 30.0), 1.5, 30.0, 20.0, sc(308.0, 255.0), sc(8.0, -5.0),
+    (ll(39.905_229_314_899_54, 27.677_367_870_127_796), 28.548_889_585_142_32)
+)]
+fn a_free_bearing_drag_step_moves_the_center_and_the_bearing(
+    #[case] start: LatLng,
+    #[case] zoom: f64,
+    #[case] bearing: f64,
+    #[case] pitch: f64,
+    #[case] anchor: ScreenCoordinate,
+    #[case] pan_delta: ScreenCoordinate,
+    #[case] expected: (LatLng, f64),
+) {
+    let mut transform = fixed_sized(640, 480);
+    transform.set_projection(ViewProjection::vertical_perspective());
+    transform.jump_to(&CameraOptions {
+        center: Some(start),
+        zoom: Some(zoom),
+        bearing: Some(bearing),
+        pitch: Some(pitch),
+        fov: Some(45.0),
+        ..Default::default()
+    });
+    let drag = VerticalPerspectiveProjection::drag_camera(transform.state().view(), &anchor, &pan_delta, 0.0);
+    let (expected_center, expected_bearing) = expected;
+    assert!((expected_center.latitude() - drag.center.latitude()).abs() < 1e-6, "{:?}", drag.center);
+    assert_abs_diff_eq!(
+        0.0,
+        VerticalPerspectiveProjection::difference_of_angles_degrees(
+            expected_center.longitude(),
+            drag.center.longitude()
         ),
-        (
-            "over-north-pole 13",
-            (79.415_519_352_724_37, -99.999_999_999_999_89),
-            0.103_153_326_393_601_52,
-            3.410_605_131_648_481e-13,
-            0.0,
-            (320.0, 284.0),
-            (0.0, 6.0),
-            (80.146_390_714_591_33, -99.999_999_999_998_07),
-            2.046_363_078_989_088_5e-12,
-        ),
-        (
-            "over-north-pole 39",
-            (78.968_703_400_624_05, 79.999_999_999_992_84),
-            0.162_096_112_429_317_93,
-            179.999_999_999_995,
-            0.0,
-            (320.0, 440.0),
-            (0.0, 6.0),
-            (77.908_291_660_738_7, 79.999_999_999_991_59),
-            179.999_999_999_993_63,
-        ),
-        (
-            "across-pole-on-globe 20",
-            (89.838_065_021_078_38, -100.000_000_000_077_14),
-            -0.009_291_019_464_406_594,
-            -7.651_124_178_664_759e-11,
-            0.0,
-            (320.0, 328.0),
-            (0.0, 8.0),
-            (89.661_755_795_874_2, 80.000_000_000_030_92),
-            -179.999_999_999_966_58,
-        ),
-        (
-            "beside-north-pole 0",
-            (85.05, -100.0),
-            1.0,
-            0.0,
-            0.0,
-            (386.0, 240.0),
-            (6.0, 0.0),
-            (85.046_622_784_836_69, -102.121_158_153_155_76),
-            -2.113_243_435_839_649,
-        ),
-        (
-            "off-globe-and-back 5",
-            (59.631_823_345_711_61, 0.0),
-            0.015_938_893_735_801_596,
-            0.0,
-            0.0,
-            (320.0, 240.0),
-            (0.0, 25.0),
-            (68.485_536_141_423_99, 0.0),
-            0.0,
-        ),
-        (
-            "off-globe-and-back 15",
-            (84.953_325_471_447_43, 180.0),
-            -2.506_889_874_048_112_3,
-            180.0,
-            0.0,
-            (320.0, 240.0),
-            (0.0, -25.0),
-            (86.192_961_732_847_01, 0.0),
-            0.0,
-        ),
-        (
-            "bearing-pitch 0",
-            (40.0, 30.0),
-            1.5,
-            30.0,
-            20.0,
-            (308.0, 255.0),
-            (8.0, -5.0),
-            (39.905_229_314_899_54, 27.677_367_870_127_796),
-            28.548_889_585_142_32,
-        ),
-    ];
-    for (name, center, zoom, bearing, pitch, anchor, pan_delta, expected, expected_bearing) in steps {
-        let mut transform = fixed_sized(640, 480);
-        transform.set_projection(ViewProjection::vertical_perspective());
-        transform.jump_to(&CameraOptions {
-            center: Some(ll(center.0, center.1)),
-            zoom: Some(zoom),
-            bearing: Some(bearing),
-            pitch: Some(pitch),
-            fov: Some(45.0),
-            ..Default::default()
-        });
-        let drag = VerticalPerspectiveProjection::drag_camera(
-            transform.state().view(),
-            &sc(anchor.0, anchor.1),
-            &sc(pan_delta.0, pan_delta.1),
-            0.0,
-        );
-        assert!((expected.0 - drag.center.latitude()).abs() < 1e-6, "{name}: {:?}", drag.center);
-        assert_abs_diff_eq!(
-            0.0,
-            VerticalPerspectiveProjection::difference_of_angles_degrees(expected.1, drag.center.longitude()),
-            epsilon = 1e-6
-        );
-        assert_abs_diff_eq!(
-            0.0,
-            VerticalPerspectiveProjection::difference_of_angles_degrees(expected_bearing, drag.bearing),
-            epsilon = 1e-6
-        );
-    }
+        epsilon = 1e-6
+    );
+    assert_abs_diff_eq!(
+        0.0,
+        VerticalPerspectiveProjection::difference_of_angles_degrees(expected_bearing, drag.bearing),
+        epsilon = 1e-6
+    );
 }
 
 // With a free bearing the location under the cursor stays under it, over the
@@ -779,123 +633,94 @@ fn polyline(corners: &[ScreenCoordinate], step: f64) -> Vec<ScreenCoordinate> {
 // camera back to where it was, bearing and all, around the middle of the
 // planet, over a pole, from one and pitched; the location it grabbed stays under the
 // cursor all the way.
-#[test]
-fn free_bearing_drag_that_returns_to_its_start_returns_the_camera() {
-    struct Loop {
-        name: &'static str,
-        center: LatLng,
-        zoom: f64,
-        pitch: f64,
-        path: Vec<ScreenCoordinate>,
+#[rstest]
+#[case::mid_globe(ll(30.0, 20.0), 1.5, 0.0, circles(sc(480.0, 300.0), 80.0, 2.0, 6.0), None)]
+#[case::over_pole(
+    ll(80.0, -100.0), 1.0, 0.0,
+    polyline(&[sc(400.0, 250.0), sc(400.0, 450.0), sc(550.0, 450.0), sc(550.0, 250.0), sc(400.0, 250.0)], 6.0),
+    Some(89.0)
+)]
+#[case::from_pole(ll(90.0, 45.0), 1.5, 0.0, circles(sc(480.0, 300.0), 80.0, 2.0, 6.0), None)]
+#[case::pitched(ll(40.0, 30.0), 2.5, 40.0, circles(sc(460.0, 380.0), 60.0, 3.0, 6.0), None)]
+fn free_bearing_drag_that_returns_to_its_start_returns_the_camera(
+    #[case] start: LatLng,
+    #[case] zoom: f64,
+    #[case] pitch: f64,
+    #[case] path: Vec<ScreenCoordinate>,
+    #[case] north_of: Option<f64>,
+) {
+    let mut transform = globe(start, zoom, 0.0, pitch);
+    transform.set_globe_pan_mode(crate::camera::GlobePanMode::Trackball);
+    limit(&mut transform, |l| l.bearing = crate::camera::BearingLimit::Free).unwrap();
+    let grabbed = transform.screen_coordinate_to_lat_lng(&path[0], WrapMode::Wrapped).unwrap();
+    let point = sc(330.0, 240.0);
+    let at_point = transform.screen_coordinate_to_lat_lng(&point, WrapMode::Wrapped).unwrap();
+    let mut northernmost = -90.0_f64;
+    for pair in path.windows(2) {
+        let offset = sc(pair[1].x - pair[0].x, pair[1].y - pair[0].y);
+        transform.move_by_with_anchor(&offset, Some(pair[1]), &AnimationOptions::default()).unwrap();
+        let point = transform.lat_lng_to_screen_coordinate(&grabbed);
+        let slip = (point.x - pair[1].x).hypot(point.y - pair[1].y);
+        assert!(slip < 1e-6, "{slip} px");
+        let latitude = transform.view().center(WrapMode::Wrapped).latitude();
+        northernmost = northernmost.max(latitude);
     }
-    for drag in [
-        Loop {
-            name: "mid-globe",
-            center: ll(30.0, 20.0),
-            zoom: 1.5,
-            pitch: 0.0,
-            path: circles(sc(480.0, 300.0), 80.0, 2.0, 6.0),
-        },
-        Loop {
-            name: "over the pole",
-            center: ll(80.0, -100.0),
-            zoom: 1.0,
-            pitch: 0.0,
-            path: polyline(
-                &[sc(400.0, 250.0), sc(400.0, 450.0), sc(550.0, 450.0), sc(550.0, 250.0), sc(400.0, 250.0)],
-                6.0,
-            ),
-        },
-        Loop {
-            name: "from the pole",
-            center: ll(90.0, 45.0),
-            zoom: 1.5,
-            pitch: 0.0,
-            path: circles(sc(480.0, 300.0), 80.0, 2.0, 6.0),
-        },
-        Loop {
-            name: "pitched",
-            center: ll(40.0, 30.0),
-            zoom: 2.5,
-            pitch: 40.0,
-            path: circles(sc(460.0, 380.0), 60.0, 3.0, 6.0),
-        },
-    ] {
-        let mut transform = globe(drag.center, drag.zoom, 0.0, drag.pitch);
-        transform.set_globe_pan_mode(crate::camera::GlobePanMode::Trackball);
-        limit(&mut transform, |l| l.bearing = crate::camera::BearingLimit::Free).unwrap();
-        let grabbed = transform.screen_coordinate_to_lat_lng(&drag.path[0], WrapMode::Wrapped).unwrap();
-        let point = sc(330.0, 240.0);
-        let at_point = transform.screen_coordinate_to_lat_lng(&point, WrapMode::Wrapped).unwrap();
-        let mut latitudes = (90.0f64, -90.0f64);
-        for pair in drag.path.windows(2) {
-            let offset = sc(pair[1].x - pair[0].x, pair[1].y - pair[0].y);
-            transform.move_by_with_anchor(&offset, Some(pair[1]), &AnimationOptions::default()).unwrap();
-            let point = transform.lat_lng_to_screen_coordinate(&grabbed);
-            let slip = (point.x - pair[1].x).hypot(point.y - pair[1].y);
-            assert!(slip < 1e-6, "{}: {slip} px", drag.name);
-            let latitude = transform.view().center(WrapMode::Wrapped).latitude();
-            latitudes = (latitudes.0.min(latitude), latitudes.1.max(latitude));
-        }
-        let name = drag.name;
-        if name == "over the pole" {
-            assert!(latitudes.1 > 89.0, "{name}: {latitudes:?}");
-        }
-        // The view is as it was: what was under a point is there again.
-        // (Over a pole only the longitude and bearing together say so.)
-        let back = transform.lat_lng_to_screen_coordinate(&at_point);
-        assert!((back.x - point.x).hypot(back.y - point.y) < 1e-6, "{name}: {back:?}");
-        assert_abs_diff_eq!(
-            drag.center.latitude(),
-            transform.view().center(WrapMode::Wrapped).latitude(),
-            epsilon = 1e-6
-        );
-        assert_abs_diff_eq!(drag.zoom, transform.view().zoom(), epsilon = 1e-6);
+    if let Some(latitude) = north_of {
+        assert!(northernmost > latitude, "northernmost latitude {northernmost}");
     }
+    // The view is as it was: what was under a point is there again.
+    // (Over a pole only the longitude and bearing together say so.)
+    let back = transform.lat_lng_to_screen_coordinate(&at_point);
+    assert!((back.x - point.x).hypot(back.y - point.y) < 1e-6, "{back:?}");
+    assert_abs_diff_eq!(start.latitude(), center(&transform).latitude(), epsilon = 1e-6);
+    assert_abs_diff_eq!(zoom, transform.view().zoom(), epsilon = 1e-6);
 }
 
 // With a free bearing, a glide turns the planet about the axis that a drag at
 // the point the pan held turns it about, not one for a drag at the view's
 // center: the location on that axis stays where it is while the rest of the
 // planet turns.
-#[test]
-fn free_bearing_glide_turns_about_the_axis_of_the_drag_it_carries_on() {
-    for (anchor, velocity) in [(sc(530.0, 300.0), sc(0.0, 600.0)), (sc(450.0, 250.0), sc(400.0, 300.0))] {
-        let mut transform = globe(ll(20.0, 0.0), 1.0, 0.0, 0.0);
-        transform.set_globe_pan_mode(crate::camera::GlobePanMode::Trackball);
-        limit(&mut transform, |l| l.bearing = crate::camera::BearingLimit::Free).unwrap();
-        // The axis of a drag at the anchor, across a pixel in the glide's
-        // direction, and the end of it the camera sees.
-        let speed = velocity.x.hypot(velocity.y);
-        let surface = |dt: f64| {
-            let point = sc(anchor.x + velocity.x / speed * dt, anchor.y + velocity.y / speed * dt);
-            VerticalPerspectiveProjection::screen_coordinate_to_surface(transform.state().view(), &point, 0.0)
-        };
-        let axis = surface(-0.5).cross(surface(0.5)).normalize();
-        let pole = [axis, -axis]
-            .into_iter()
-            .map(|end| VerticalPerspectiveProjection::surface_vector_to_lat_lng(end).unwrap())
-            .find(|pole| !transform.is_location_occluded(pole))
-            .unwrap();
-        let pole_before = transform.lat_lng_to_screen_coordinate(&pole);
-        let grabbed = transform.screen_coordinate_to_lat_lng(&anchor, WrapMode::Wrapped).unwrap();
+#[rstest]
+#[case::vertical(sc(530.0, 300.0), sc(0.0, 600.0))]
+#[case::diagonal(sc(450.0, 250.0), sc(400.0, 300.0))]
+fn free_bearing_glide_turns_about_the_axis_of_the_drag_it_carries_on(
+    #[case] anchor: ScreenCoordinate,
+    #[case] velocity: ScreenCoordinate,
+) {
+    let mut transform = globe(ll(20.0, 0.0), 1.0, 0.0, 0.0);
+    transform.set_globe_pan_mode(crate::camera::GlobePanMode::Trackball);
+    limit(&mut transform, |l| l.bearing = crate::camera::BearingLimit::Free).unwrap();
+    // The axis of a drag at the anchor, across a pixel in the glide's
+    // direction, and the end of it the camera sees.
+    let speed = velocity.x.hypot(velocity.y);
+    let surface = |dt: f64| {
+        let point = sc(anchor.x + velocity.x / speed * dt, anchor.y + velocity.y / speed * dt);
+        VerticalPerspectiveProjection::screen_coordinate_to_surface(transform.state().view(), &point, 0.0)
+    };
+    let axis = surface(-0.5).cross(surface(0.5)).normalize();
+    let pole = [axis, -axis]
+        .into_iter()
+        .map(|end| VerticalPerspectiveProjection::surface_vector_to_lat_lng(end).unwrap())
+        .find(|pole| !transform.is_location_occluded(pole))
+        .unwrap();
+    let pole_before = transform.lat_lng_to_screen_coordinate(&pole);
+    let grabbed = transform.screen_coordinate_to_lat_lng(&anchor, WrapMode::Wrapped).unwrap();
 
-        let momentum = MomentumPlan {
-            pan: Some(glide(velocity, MomentumDecay::DEFAULT)),
-            pan_anchor: Some(anchor),
-            ..MomentumPlan::default()
-        };
-        let begin = start_clock(&mut transform);
-        transform.start_momentum(&momentum, &AnimationOptions::default());
-        transform.update_transitions(Some(begin + Duration::from_secs(3)));
-        assert!(!transform.in_transition());
+    let momentum = MomentumPlan {
+        pan: Some(glide(velocity, MomentumDecay::DEFAULT)),
+        pan_anchor: Some(anchor),
+        ..MomentumPlan::default()
+    };
+    let begin = start_clock(&mut transform);
+    transform.start_momentum(&momentum, &AnimationOptions::default());
+    transform.update_transitions(Some(begin + Duration::from_secs(3)));
+    assert!(!transform.in_transition());
 
-        let pole_after = transform.lat_lng_to_screen_coordinate(&pole);
-        let moved = transform.lat_lng_to_screen_coordinate(&grabbed);
-        assert!((moved.x - anchor.x).hypot(moved.y - anchor.y) > 20.0, "{anchor:?}: {moved:?}");
-        assert_abs_diff_eq!(pole_before.x, pole_after.x, epsilon = 1e-6);
-        assert_abs_diff_eq!(pole_before.y, pole_after.y, epsilon = 1e-6);
-    }
+    let pole_after = transform.lat_lng_to_screen_coordinate(&pole);
+    let moved = transform.lat_lng_to_screen_coordinate(&grabbed);
+    assert!((moved.x - anchor.x).hypot(moved.y - anchor.y) > 20.0, "{anchor:?}: {moved:?}");
+    assert_abs_diff_eq!(pole_before.x, pole_after.x, epsilon = 1e-6);
+    assert_abs_diff_eq!(pole_before.y, pole_after.y, epsilon = 1e-6);
 }
 
 // With a free bearing, a glide north over the pole turns the planet on over

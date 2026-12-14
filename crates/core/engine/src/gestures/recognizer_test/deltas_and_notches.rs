@@ -697,26 +697,28 @@ fn commands_after_a_gesture_report_no_notches() {
     assert_eq!(notch_events(&mut rig), []);
 }
 
-#[test]
-fn options_out_of_range_are_rejected() {
+#[rstest]
+#[case::tap_drag_rate(
+    |options: &mut GestureOptions| options.gestures.tap_drag.zoom_per_px = f64::NAN,
+    InvalidGestureOptions::Rate
+)]
+#[case::max_step_zoom(
+    |options: &mut GestureOptions| options.gestures.deltas.max_step_zoom = 0.0,
+    InvalidGestureOptions::MaxStepZoom
+)]
+#[case::touch_slop(
+    |options: &mut GestureOptions| options.metrics.touch_slop = -1.0,
+    InvalidGestureOptions::Metric("touch_slop")
+)]
+#[case::long_press(
+    |options: &mut GestureOptions| options.metrics.long_press = Duration::ZERO,
+    InvalidGestureOptions::LongPress
+)]
+fn options_out_of_range_are_rejected(#[case] change: fn(&mut GestureOptions), #[case] error: InvalidGestureOptions) {
     let mut rig = Rig::new();
     let mut options = GestureOptions::default();
-    options.gestures.tap_drag.zoom_per_px = f64::NAN;
-    assert_eq!(rig.input.set_options(options), Err(InvalidGestureOptions::Rate));
-
-    let mut options = GestureOptions::default();
-    options.gestures.deltas.max_step_zoom = 0.0;
-    assert_eq!(rig.input.set_options(options), Err(InvalidGestureOptions::MaxStepZoom));
-
-    let mut options = GestureOptions::default();
-    options.metrics.touch_slop = -1.0;
-    assert_eq!(rig.input.set_options(options), Err(InvalidGestureOptions::Metric("touch_slop")));
-
-    let mut options = GestureOptions::default();
-    options.metrics.long_press = Duration::ZERO;
-    assert_eq!(rig.input.set_options(options), Err(InvalidGestureOptions::LongPress));
-
-    // The recognizer keeps the options it had.
+    change(&mut options);
+    assert_eq!(rig.input.set_options(options), Err(error));
     assert_eq!(rig.input.options(), &GestureOptions::default());
 }
 
