@@ -166,12 +166,14 @@ objc2-quartz-core = { workspace = true, features = [
 mln_d3d12 = { workspace = true, optional = true }
 ureq = { workspace = true, features = ["gzip", "native-tls-no-default"] }
 # The network monitor's route and interface notifications (IP Helper API),
-# and the priorities of the library's threads.
+# the priorities of the library's threads, and finding a Java VM in the
+# process to detach them from.
 windows-sys = { workspace = true, features = [
   "Win32_Foundation",
   "Win32_NetworkManagement_IpHelper",
   "Win32_NetworkManagement_Ndis",
   "Win32_Networking_WinSock",
+  "Win32_System_LibraryLoader",
   "Win32_System_Threading",
 ] }
 # The system fonts, through DirectWrite's font fallback.

@@ -59,6 +59,72 @@ fn precommit_windows_stack(steps: usize) {
     std::hint::black_box(&chunk);
 }
 
+// Workaround for a deadlock between the Windows loader lock and a Java VM's
+// safepoints.
+//
+// A Java VM attaches a library thread the first time the thread calls a JVM
+// Foreign Function & Memory (FFM) upcall, and detaches it from a thread-local
+// destructor as the thread exits. Windows runs that destructor while the
+// exiting thread holds the loader lock. The detach waits for any safepoint in
+// progress, and that safepoint can wait for a Java thread that has just
+// started, which can't run until it takes the loader lock. The whole VM then
+// stops: no Java thread runs again, so not even a thread dump can report it.
+//
+// A library thread that ends detaches from the VM itself, as its last work and
+// before the loader lock is held, so the destructor finds nothing to detach.
+// Detaching a thread that the VM never attached does nothing.
+#[cfg(windows)]
+#[expect(unsafe_code, reason = "the Java VM's invocation API is the FFI here")]
+mod java_vm {
+    use std::ffi::c_void;
+
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    use windows_sys::w;
+
+    /// JNI's `JNIInvokeInterface_`, up to the function this calls.
+    #[repr(C)]
+    struct InvokeInterface {
+        reserved: [*mut c_void; 3],
+        destroy_java_vm: *mut c_void,
+        attach_current_thread: *mut c_void,
+        detach_current_thread: unsafe extern "system" fn(*mut JavaVm) -> i32,
+    }
+
+    /// JNI's `JavaVM`.
+    type JavaVm = *const InvokeInterface;
+
+    type GetCreatedJavaVms = unsafe extern "system" fn(*mut *mut JavaVm, i32, *mut i32) -> i32;
+
+    /// Detaches the current thread from the process's Java VM when it drops.
+    pub(super) struct DetachOnDrop;
+
+    impl Drop for DetachOnDrop {
+        fn drop(&mut self) {
+            // SAFETY: `jvm.dll` exports `JNI_GetCreatedJavaVMs` with this
+            // signature, and the VM it reports stays alive while the process
+            // runs. `DetachCurrentThread` accepts a thread that isn't
+            // attached. Nothing on this thread runs Java code here, since the
+            // thread's work has returned.
+            unsafe {
+                let module = GetModuleHandleW(w!("jvm.dll"));
+                if module.is_null() {
+                    return;
+                }
+                let Some(get_created) = GetProcAddress(module, c"JNI_GetCreatedJavaVMs".as_ptr().cast()) else {
+                    return;
+                };
+                let get_created: GetCreatedJavaVms = std::mem::transmute(get_created);
+                let mut vm: *mut JavaVm = std::ptr::null_mut();
+                let mut count = 0;
+                if get_created(&raw mut vm, 1, &raw mut count) != 0 || count < 1 || vm.is_null() {
+                    return;
+                }
+                let _ = ((**vm).detach_current_thread)(vm);
+            }
+        }
+    }
+}
+
 /// A builder for a thread named `name` with a `STACK_SIZE` stack. It isn't a
 /// library thread: a [`Joined`] that drops on it waits, so a thread that a
 /// runtime's or a session's work may wait for starts with [`spawn`].
@@ -184,7 +250,8 @@ pub fn spawn<T: Send + 'static>(
 }
 
 /// Starts a library thread named `name`, with a `STACK_SIZE` stack and
-/// `priority`, that runs `work`.
+/// `priority`, that runs `work`. On Windows, the thread detaches from the
+/// process's Java VM, if it has one, once `work` returns or panics.
 ///
 /// # Errors
 ///
@@ -200,6 +267,8 @@ pub fn spawn_with_priority<T: Send + 'static>(
         precommit_windows_stack(WINDOWS_INITIAL_STACK_COMMIT / WINDOWS_STACK_PROBE_STEP);
         set_current_priority(priority);
         LIBRARY.with(|library| library.set(true));
+        #[cfg(windows)]
+        let _detach = java_vm::DetachOnDrop;
         work()
     })
 }
