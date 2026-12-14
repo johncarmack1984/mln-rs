@@ -20,6 +20,8 @@ pub(crate) mod database_file_source;
 #[cfg(target_family = "wasm")]
 mod fetch_transport;
 pub(crate) mod file_source;
+#[cfg(target_os = "android")]
+mod http_engine_transport;
 mod http_file_source;
 pub(crate) mod http_header;
 mod http_timeout;

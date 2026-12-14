@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+#MISE description="Regenerate the Android HttpEngine UrlRequest bridge DEX from its Java source"
+# Runs in the target-android environment (`mise -E target-android run
+# generate:android-http-dex`), which provides javac and build-tools' d8.
+set -euo pipefail
+
+if [[ -z ${ANDROID_HOME:-} || -z ${MLN_ANDROID_BUILD_TOOLS:-} ]]; then
+    echo "Select the target-android environment: mise -E target-android run generate:android-http-dex" >&2
+    exit 1
+fi
+
+dir=crates/core/engine/src/storage/android_http
+src=$dir/UrlRequestBridge.java
+out=$dir/url_request_bridge.dex
+d8_jar=$ANDROID_HOME/build-tools/$MLN_ANDROID_BUILD_TOOLS/lib/d8.jar
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# Compile-only stubs for the Android framework classes referenced by
+# UrlRequestBridge so regeneration needs only javac + d8, not android.jar.
+mkdir -p "$work/stubs/android/net/http" "$work/classes" "$work/dex"
+cat > "$work/stubs/android/net/http/HttpException.java" << 'EOF'
+package android.net.http;
+public class HttpException extends java.io.IOException {}
+EOF
+cat > "$work/stubs/android/net/http/UrlResponseInfo.java" << 'EOF'
+package android.net.http;
+public abstract class UrlResponseInfo {}
+EOF
+cat > "$work/stubs/android/net/http/UrlRequest.java" << 'EOF'
+package android.net.http;
+import java.nio.ByteBuffer;
+public abstract class UrlRequest {
+    public interface Callback {
+        void onRedirectReceived(UrlRequest request, UrlResponseInfo info, String newLocationUrl) throws Exception;
+        void onResponseStarted(UrlRequest request, UrlResponseInfo info) throws Exception;
+        void onReadCompleted(UrlRequest request, UrlResponseInfo info, ByteBuffer byteBuffer) throws Exception;
+        void onSucceeded(UrlRequest request, UrlResponseInfo info);
+        void onFailed(UrlRequest request, UrlResponseInfo info, HttpException error);
+        void onCanceled(UrlRequest request, UrlResponseInfo info);
+    }
+}
+EOF
+
+javac --release 17 -d "$work/classes" \
+    "$work/stubs/android/net/http/HttpException.java" \
+    "$work/stubs/android/net/http/UrlResponseInfo.java" \
+    "$work/stubs/android/net/http/UrlRequest.java" \
+    "$src"
+
+java -cp "$d8_jar" com.android.tools.r8.D8 \
+    --min-api 24 \
+    --release \
+    --output "$work/dex" \
+    "$work/classes/org/maplibre/mln/UrlRequestBridge.class"
+
+cp "$work/dex/classes.dex" "$out"

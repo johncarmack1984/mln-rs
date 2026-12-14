@@ -24,9 +24,10 @@
 // 429 does.
 //
 // The transfer itself is an `HttpTransport`, the platform's HTTP stack where
-// it has one: NSURLSession on Apple platforms, HttpURLConnection on Android,
-// ureq elsewhere. In the browser the source calls fetch itself
-// (`fetch_transport`), with the host's preloads, on the thread that owns them.
+// it has one: NSURLSession on Apple platforms, HttpEngine (falling back to
+// HttpURLConnection) on Android, ureq elsewhere. In the browser the source
+// calls fetch itself (`fetch_transport`), with the host's preloads, on the
+// thread that owns them.
 //
 // ureq sends `Accept-Encoding: gzip` and decodes gzip. Dates are read in the
 // three formats of RFC 9110 only.
@@ -180,7 +181,7 @@ fn default_transport(user_agent: &Arc<str>) -> Arc<dyn HttpTransport> {
 
 #[cfg(target_os = "android")]
 fn default_transport(user_agent: &Arc<str>) -> Arc<dyn HttpTransport> {
-    Arc::new(crate::storage::http_url_connection_transport::Transport::new(user_agent))
+    Arc::new(crate::storage::http_engine_transport::Transport::new(user_agent))
 }
 
 #[cfg(not(any(target_family = "wasm", target_vendor = "apple", target_os = "android")))]
