@@ -794,3 +794,40 @@ fn immediate_jumps_match_timed_ease_endpoints() {
         assert_eq!(jv.padding(), ev.padding(), "{name}");
     }
 }
+
+/// A resize during an anchored animation moves the picture as a resize at
+/// rest does, keeping the center, and the animation goes on holding its
+/// anchor's location at the pixel the resize moved it to.
+#[rstest::rstest]
+#[case::flat(0.0)]
+#[case::pitched(50.0)]
+fn a_resize_during_an_anchored_animation_holds_the_anchor_where_the_resize_moved_it(#[case] pitch: f64) {
+    let mut transform = sized(1000, 800);
+    transform.jump_to(&CameraOptions {
+        center: Some(ll(10.0, 20.0)),
+        zoom: Some(12.0),
+        pitch: Some(pitch),
+        ..Default::default()
+    });
+    let anchor = sc(200.0, 600.0);
+    let held = transform.screen_coordinate_to_lat_lng(&anchor, WrapMode::Unwrapped).unwrap();
+    let start = start_clock(&mut transform);
+    transform
+        .ease_to(&CameraOptions { zoom: Some(14.0), anchor: Some(anchor), ..Default::default() }, &linear_second());
+    run_to(&mut transform, start, 0.5);
+
+    let center_before = unwrapped_center(&transform);
+    transform.resize(Size::new(600, 500)).unwrap();
+    assert_abs_diff_eq!(unwrapped_center(&transform).latitude(), center_before.latitude(), epsilon = 1e-9);
+    assert_abs_diff_eq!(unwrapped_center(&transform).longitude(), center_before.longitude(), epsilon = 1e-9);
+    let moved = transform.lat_lng_to_screen_coordinate(&held);
+
+    for k in [0.75, 2.0] {
+        run_to(&mut transform, start, k);
+        let pixel = transform.lat_lng_to_screen_coordinate(&held);
+        assert_abs_diff_eq!(pixel.x, moved.x, epsilon = 1e-6);
+        assert_abs_diff_eq!(pixel.y, moved.y, epsilon = 1e-6);
+    }
+    assert!(!transform.in_transition());
+    assert_abs_diff_eq!(transform.view().zoom(), 14.0, epsilon = 1e-9);
+}

@@ -481,3 +481,30 @@ fn polar_unbounded_pan_momentum_stays_at_mercator_pole() {
     let landed_north = north.view().center(WrapMode::Unwrapped);
     assert_abs_diff_eq!(landed_north.latitude(), LATITUDE_MAX, epsilon = 1e-6);
 }
+
+/// A resize during an anchored glide moves the picture as a resize at rest
+/// does, and the glide goes on around its anchor's location at the pixel the
+/// resize moved it to.
+#[test]
+fn a_resize_during_an_anchored_glide_holds_the_anchor_where_the_resize_moved_it() {
+    let mut transform = sized(1000, 800);
+    transform.jump_to(&CameraOptions { center: Some(ll(10.0, 20.0)), zoom: Some(8.0), ..Default::default() });
+    let anchor = sc(200.0, 600.0);
+    let held = transform.screen_coordinate_to_lat_lng(&anchor, WrapMode::Unwrapped).unwrap();
+    let mut momentum = CameraMomentum::default();
+    momentum.zoom.glide = Some(plain(2.0));
+    momentum.zoom.anchor = Some(anchor);
+    let start = start_clock(&mut transform);
+    transform.start_momentum(&momentum, &AnimationOptions::default());
+    transform.update_transitions(Some(start + Duration::from_millis(50)));
+    assert!(transform.in_transition());
+
+    transform.resize(Size::new(600, 500)).unwrap();
+    let moved = transform.lat_lng_to_screen_coordinate(&held);
+    let zoom = transform.view().zoom();
+    transform.update_transitions(Some(start + Duration::from_secs(3)));
+    assert!(transform.view().zoom() > zoom);
+    let pixel = transform.lat_lng_to_screen_coordinate(&held);
+    assert_abs_diff_eq!(pixel.x, moved.x, epsilon = 1e-6);
+    assert_abs_diff_eq!(pixel.y, moved.y, epsilon = 1e-6);
+}

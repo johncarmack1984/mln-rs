@@ -554,6 +554,49 @@ impl Transform {
             .find_map(|(idx, t)| t.as_path()?.anchor.filter(|_| t.fields & CENTER != 0).map(|hold| (hold, Some(idx))))
     }
 
+    /// The location under each pixel that a running change holds, with its
+    /// height: an anchored command's, an anchored glide's, and a rubber
+    /// band's, in the order [`move_held_pixels`](Self::move_held_pixels)
+    /// visits them. `None` for a pixel that shows no location.
+    pub(super) fn held_locations(&self) -> Vec<Option<(LatLng, f64)>> {
+        let under = |pixel: &ScreenCoordinate| {
+            let height = self.anchor_height(pixel, pixel);
+            self.view().location_at_pixel(pixel, height, WrapMode::Unwrapped).ok().map(|location| (location, height))
+        };
+        self.tracks
+            .iter()
+            .filter_map(|t| match &t.kind {
+                TrackKind::Path(path) => path.anchor.map(|hold| Some((hold.location, hold.height))),
+                TrackKind::Scalar(scalar) => scalar.anchor.as_ref().map(under),
+                TrackKind::PanGlide { .. } | TrackKind::PanSpring { .. } => None,
+            })
+            .chain(self.gesture.elastic_anchor.as_ref().map(under))
+            .collect()
+    }
+
+    /// Moves each pixel that a running change holds to where its location,
+    /// from [`held_locations`](Self::held_locations), is now, so that the
+    /// change goes on holding the location where a change of the view moved
+    /// it. A pixel that showed no location moves by `shift`.
+    pub(super) fn move_held_pixels(&mut self, locations: &[Option<(LatLng, f64)>], shift: ScreenCoordinate) {
+        let view = self.state.view();
+        let pixels = self
+            .tracks
+            .iter_mut()
+            .filter_map(|t| match &mut t.kind {
+                TrackKind::Path(path) => path.anchor.as_mut().map(|hold| &mut hold.screen),
+                TrackKind::Scalar(scalar) => scalar.anchor.as_mut(),
+                TrackKind::PanGlide { .. } | TrackKind::PanSpring { .. } => None,
+            })
+            .chain(self.gesture.elastic_anchor.as_mut());
+        for (pixel, location) in pixels.zip(locations) {
+            let moved = location
+                .map(|(location, height)| view.pixel_at(&location, height))
+                .filter(|p| p.x.is_finite() && p.y.is_finite());
+            *pixel = moved.unwrap_or(ScreenCoordinate::new(pixel.x + shift.x, pixel.y + shift.y));
+        }
+    }
+
     fn orientation_changes(&self, fields: u16, target: &Keyframe, check_zoom_field: bool) -> (bool, bool, bool) {
         let dz = (!check_zoom_field || fields & ZOOM != 0) && !same_zoom(target.zoom, self.view().zoom());
         let db = fields & BEARING != 0 && (target.bearing - self.view().bearing_rad()).abs() > 1e-12;

@@ -1405,3 +1405,34 @@ fn cancelling_elastic_spring_does_not_poison_surviving_glide_outcome() {
     run_to_end(&mut transform, start);
     assert_eq!(outcome(&transform, &ended), Some(TransitionOutcome::Completed));
 }
+
+/// A resize while a rubber band springs back moves the picture as a resize at
+/// rest does, and the spring goes on around its anchor's location at the
+/// pixel the resize moved it to.
+#[test]
+fn a_resize_during_a_spring_back_holds_the_anchor_where_the_resize_moved_it() {
+    let mut transform = sized(1000, 800);
+    limit(&mut transform, |limits| limits.max_zoom = 10.0).unwrap();
+    transform.jump_to(&CameraOptions { center: Some(ll(10.0, 20.0)), zoom: Some(10.0), ..Default::default() });
+    let anchor = sc(200.0, 600.0);
+    let held = transform.screen_coordinate_to_lat_lng(&anchor, WrapMode::Unwrapped).unwrap();
+    let start = start_clock(&mut transform);
+    transform
+        .apply_camera_delta(&CameraDelta {
+            scale: Some(2.0),
+            anchor: Some(anchor),
+            phase: GesturePhase::Begin,
+            ..Default::default()
+        })
+        .unwrap();
+    transform.apply_camera_delta(&CameraDelta { phase: GesturePhase::End, ..Default::default() }).unwrap();
+    assert!(transform.in_transition());
+
+    transform.resize(Size::new(600, 500)).unwrap();
+    let moved = transform.lat_lng_to_screen_coordinate(&held);
+    run_to_end(&mut transform, start);
+    assert_abs_diff_eq!(transform.view().zoom(), 10.0, epsilon = 1e-6);
+    let pixel = transform.lat_lng_to_screen_coordinate(&held);
+    assert_abs_diff_eq!(pixel.x, moved.x, epsilon = 1e-6);
+    assert_abs_diff_eq!(pixel.y, moved.y, epsilon = 1e-6);
+}

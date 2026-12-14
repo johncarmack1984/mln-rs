@@ -210,6 +210,10 @@ impl Transform {
 
     // MARK: - View & Camera
 
+    /// Resizes the view, keeping the center. Running changes go on, and
+    /// those that hold a location under a pixel hold it where the resize
+    /// moved it. Under bounds that the new size makes move the center, the
+    /// running changes stop. Fails for an empty size.
     pub fn resize(&mut self, size: Size) -> Result<(), Error> {
         if size.is_empty() {
             return Err(Error::invalid_argument("failed to resize: size is empty"));
@@ -218,6 +222,8 @@ impl Transform {
             return Ok(());
         }
         self.emit(TransformEvent::CameraWillChange(CameraChange::default()));
+        let held = self.held_locations();
+        let center_before = self.view().padding().center_in(self.view().size());
         self.state.set_size(size);
         let (scale, center) = self.state.constrain_screen(self.view().scale());
         if let Some(center) = center {
@@ -229,6 +235,9 @@ impl Transform {
             self.state.constrain_position(scale);
         }
         self.sync_projection();
+        let center_after = self.view().padding().center_in(self.view().size());
+        let shift = ScreenCoordinate::new(center_after.x - center_before.x, center_after.y - center_before.y);
+        self.move_held_pixels(&held, shift);
         self.emit(TransformEvent::CameraDidChange(CameraChange::default()));
         Ok(())
     }
