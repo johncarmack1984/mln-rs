@@ -64,18 +64,18 @@ macro_rules! terrain_wgsl_ground_height {
     () => {
         r"
 // The height in meters of the DEM's bordered texel at `texel`, clamped to
-// the texture, decoded by `props`.
-fn ground_texel_height(texel: vec2<i32>, props: TerrainSurfaceUBO) -> f32 {
+// the texture, decoded by `terrain`.
+fn ground_texel_height(texel: vec2<i32>) -> f32 {
     let last = vec2<i32>(textureDimensions(ground_dem)) - 1;
     let rgb = round(textureLoad(ground_dem, clamp(texel, vec2<i32>(0), last), 0).rgb * 255.0);
-    let unpack = props.unpack;
-    return (rgb.r * unpack.x + rgb.g * unpack.y + rgb.b * unpack.z + unpack.w) * props.unpack_scale;
+    let unpack = terrain.unpack;
+    return (rgb.r * unpack.x + rgb.g * unpack.y + rgb.b * unpack.z + unpack.w) * terrain.unpack_scale;
 }
 
 // The height in meters, exaggerated, at `pos` in tile units of a tile that
 // reads its DEM at `dem_coords`: the DEM uv's scale and offset, then the
 // DEM's width in pixels, 0 for flat ground.
-fn ground_height(pos: vec2<f32>, dem_coords: vec4<f32>, props: TerrainSurfaceUBO) -> f32 {
+fn ground_height(pos: vec2<f32>, dem_coords: vec4<f32>) -> f32 {
     let dim = dem_coords.w;
     if (dim == 0.0) {
         return 0.0;
@@ -84,13 +84,13 @@ fn ground_height(pos: vec2<f32>, dem_coords: vec4<f32>, props: TerrainSurfaceUBO
     let first = floor(coord);
     let f = coord - first;
     let texel = vec2<i32>(first);
-    let tl = ground_texel_height(texel, props);
-    let tr = ground_texel_height(texel + vec2<i32>(1, 0), props);
-    let bl = ground_texel_height(texel + vec2<i32>(0, 1), props);
-    let br = ground_texel_height(texel + vec2<i32>(1, 1), props);
+    let tl = ground_texel_height(texel);
+    let tr = ground_texel_height(texel + vec2<i32>(1, 0));
+    let bl = ground_texel_height(texel + vec2<i32>(0, 1));
+    let br = ground_texel_height(texel + vec2<i32>(1, 1));
     let top = tl * (1.0 - f.x) + tr * f.x;
     let bottom = bl * (1.0 - f.x) + br * f.x;
-    return (top * (1.0 - f.y) + bottom * f.y) * props.exaggeration;
+    return (top * (1.0 - f.y) + bottom * f.y) * terrain.exaggeration;
 }
 "
     };
@@ -240,7 +240,8 @@ pub(crate) use crate::terrain_wgsl_hillshade_shading as hillshade_shading;
 /// which the surface shades with them; a cap to a pole, which has no DEM of
 /// its own, shades as flat ground. The fog of `terrain` covers it.
 pub(crate) const TERRAIN: WgslSource = WgslSource {
-    vertex: Some(
+    vertex: Some(concat!(
+        crate::shadow_wgsl_project!(),
         r"
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -254,6 +255,9 @@ struct VertexOutput {
     @location(2) tile_pos: vec2<f32>,
     // Past 0 on a cap to a pole, whose vertex at the pole has 1.
     @location(3) cap: f32,
+#ifdef SHADOWS
+    @location(4) shadow_coord: vec3<f32>,
+#endif
 };
 
 @vertex
@@ -262,51 +266,75 @@ fn main(in: VertexInput) -> VertexOutput {
     let projection = projectionVector[globalIndex.value];
     let pos = vec2<f32>(in.pos.xy);
     let skirt = f32(in.pos.z);
-    let height = surface_height(pos, drawable.dem_coords, terrain);
+    let height = surface_height(pos, drawable.dem_coords);
+    let elev = height - skirt * terrain.skirt_length;
     let tile_pos = clamp(pos / 8192.0, vec2<f32>(0.0), vec2<f32>(1.0));
     var out: VertexOutput;
-    out.position = projectTileFor3D(pos, height - skirt * terrain.skirt_length, projection);
+    out.position = projectTileFor3D(pos, elev, projection);
     out.drape_pos = tile_pos * drawable.drape_coords.x + drawable.drape_coords.yz;
     out.view_depth = out.position.w;
     out.tile_pos = tile_pos;
     out.cap = select(0.0, 1.0, pos.y < GLOBE_POLE_NORTH_Y || pos.y > GLOBE_POLE_SOUTH_Y);
+#ifdef SHADOWS
+    out.shadow_coord = shadow_coord_3d(
+        pos,
+        elev,
+        drawable.shadow_flat,
+        terrain.shadow_flat_z,
+        drawable.shadow_globe.xyz,
+        terrain.shadow_globe_row0.xyz,
+        terrain.shadow_globe_row1.xyz,
+        terrain.shadow_globe_row2.xyz,
+        projection,
+    );
+#endif
     return out;
 }
-",
-    ),
+"
+    )),
     fragment: Some(concat!(
         hillshade_shading!(),
+        crate::shadow_wgsl_sample!(),
         r"
 struct FragmentInput {
     @location(0) drape_pos: vec2<f32>,
     @location(1) view_depth: f32,
     @location(2) tile_pos: vec2<f32>,
     @location(3) cap: f32,
+#ifdef SHADOWS
+    @location(4) shadow_coord: vec3<f32>,
+#endif
 };
 
 @fragment
 fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     let color = textureSample(drape, drape_sampler, in.drape_pos);
     let light = lightVector[globalIndex.value];
-    if (light.num_lights == 0 || color.a == 0.0) {
-        return fogged(color, in.view_depth, terrain);
+    var shaded = color;
+    if (light.num_lights != 0 && color.a != 0.0) {
+        // The tile's ground frames run from its north edge, where the drape's rows
+        // start. Blended as a + (b - a) t, keeping a constant frame exact.
+        let row_t = clamp(in.tile_pos.y, 0.0, 1.0);
+        let frames = light.ground_frames;
+        let top = frames[0] + (frames[1] - frames[0]) * in.tile_pos.x;
+        let bottom = frames[2] + (frames[3] - frames[2]) * in.tile_pos.x;
+        let frame = top + (bottom - top) * row_t;
+        let north = select(vec2<f32>(0.0, -1.0), normalize(frame.xy), length(frame.xy) > 1e-6);
+        let east = vec2<f32>(-north.y, north.x);
+        let stretch = exp2(frame.zw + light.scale_curve * (4.0 * row_t * (1.0 - row_t)));
+        // South as -north, not the slope north negated: flat ground's slope
+        // stays +0, whose aspect is the same on every GPU.
+        let grid_slope = (color.rg / color.a - vec2<f32>(128.0 / 255.0)) * 8.0;
+        let slope = vec2<f32>(dot(grid_slope, east) * stretch.x, dot(grid_slope, -north) * stretch.y);
+        let deriv = select(slope, vec2<f32>(0.0), in.cap > 0.0);
+        shaded = hillshade_color(deriv, light) * color.a;
     }
-    // The tile's ground frames run from its north edge, where the drape's rows
-    // start. Blended as a + (b - a) t, keeping a constant frame exact.
-    let row_t = clamp(in.tile_pos.y, 0.0, 1.0);
-    let frames = light.ground_frames;
-    let top = frames[0] + (frames[1] - frames[0]) * in.tile_pos.x;
-    let bottom = frames[2] + (frames[3] - frames[2]) * in.tile_pos.x;
-    let frame = top + (bottom - top) * row_t;
-    let north = select(vec2<f32>(0.0, -1.0), normalize(frame.xy), length(frame.xy) > 1e-6);
-    let east = vec2<f32>(-north.y, north.x);
-    let stretch = exp2(frame.zw + light.scale_curve * (4.0 * row_t * (1.0 - row_t)));
-    // South as -north, not the slope north negated: flat ground's slope
-    // stays +0, whose aspect is the same on every GPU.
-    let grid_slope = (color.rg / color.a - vec2<f32>(128.0 / 255.0)) * 8.0;
-    let slope = vec2<f32>(dot(grid_slope, east) * stretch.x, dot(grid_slope, -north) * stretch.y);
-    let deriv = select(slope, vec2<f32>(0.0), in.cap > 0.0);
-    return fogged(hillshade_color(deriv, light) * color.a, in.view_depth, terrain);
+#ifdef SHADOWS
+    let occluded = shadow_occluded(in.shadow_coord, terrain.shadow_params.y);
+    let shadow_factor = 1.0 - terrain.shadow_params.x * occluded;
+    shaded = vec4<f32>(shaded.rgb * shadow_factor, shaded.a);
+#endif
+    return fogged(shaded, in.view_depth);
 }
 "
     )),
@@ -331,7 +359,7 @@ fn main(in: VertexInput) -> VertexOutput {
     let projection = projectionVector[globalIndex.value];
     let pos = vec2<f32>(in.pos.xy);
     let skirt = f32(in.pos.z);
-    let height = surface_height(pos, drawable.dem_coords, terrain);
+    let height = surface_height(pos, drawable.dem_coords);
     var out: VertexOutput;
     out.position = projectTileFor3D(pos, height - skirt * terrain.skirt_length, projection);
     out.distance = out.position.w;
@@ -361,19 +389,19 @@ pub const TERRAIN_PRELUDE: &str = concat!(
 // then the fog over the surface.
 
 // `color`, premultiplied, of the surface `view_depth` pixels along the view,
-// covered by `fog`: mixed in linear components toward the fog's color by the
-// square of how far past the ground blend the fog's depth is. The fog's alpha
-// weighs its color; the coverage stays.
-fn fogged(color: vec4<f32>, view_depth: f32, fog: TerrainSurfaceUBO) -> vec4<f32> {
-    let near = fog.depth_range.x;
-    let far = fog.depth_range.y;
+// covered by `terrain`'s fog: mixed in linear components toward the fog's color
+// by the square of how far past the ground blend the fog's depth is. The fog's
+// alpha weighs its color; the coverage stays.
+fn fogged(color: vec4<f32>, view_depth: f32) -> vec4<f32> {
+    let near = terrain.depth_range.x;
+    let far = terrain.depth_range.y;
     let depth = min(far / (far - near) * (1.0 - near / view_depth), 1.0);
-    if (fog.ground_blend >= 1.0 || depth <= fog.ground_blend || color.a == 0.0) {
+    if (terrain.ground_blend >= 1.0 || depth <= terrain.ground_blend || color.a == 0.0) {
         return color;
     }
-    let horizon = smoothstep(0.0, 1.0, (depth - fog.horizon_blend) / max(1.0 - fog.horizon_blend, 1e-6));
-    let tint = mix(fog.fog_color, fog.horizon_color, horizon);
-    let along = (depth - fog.ground_blend) / (1.0 - fog.ground_blend);
+    let horizon = smoothstep(0.0, 1.0, (depth - terrain.horizon_blend) / max(1.0 - terrain.horizon_blend, 1e-6));
+    let tint = mix(terrain.fog_color, terrain.horizon_color, horizon);
+    let along = (depth - terrain.ground_blend) / (1.0 - terrain.ground_blend);
     let strength = along * along;
     let gamma = vec3<f32>(2.2);
     let surface = pow(color.rgb / color.a, gamma);
@@ -383,11 +411,11 @@ fn fogged(color: vec4<f32>, view_depth: f32, fog: TerrainSurfaceUBO) -> vec4<f32
 
 // The height of the surface's vertex at `pos`, in tile units of a tile that
 // reads its DEM at `dem_coords`: the ground's, or sea level at a pole.
-fn surface_height(pos: vec2<f32>, dem_coords: vec4<f32>, props: TerrainSurfaceUBO) -> f32 {
+fn surface_height(pos: vec2<f32>, dem_coords: vec4<f32>) -> f32 {
     if (pos.y < GLOBE_POLE_NORTH_Y || pos.y > GLOBE_POLE_SOUTH_Y) {
         return 0.0;
     }
-    return ground_height(pos, dem_coords, props);
+    return ground_height(pos, dem_coords);
 }
 "
 );

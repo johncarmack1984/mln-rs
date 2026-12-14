@@ -904,6 +904,13 @@ impl SourceTiles {
         }
     }
 
+    /// The highest content elevation (in meters) seen across this source's
+    /// active layers and tiles.
+    #[must_use]
+    pub(crate) fn max_content_elevation(&self) -> f32 {
+        self.max_content_elevation
+    }
+
     /// Raises the high-water mark of the content elevation, such as
     /// `symbol-height-offset` or `fill-extrusion-height`, to `layers`' and the
     /// cover's, and returns it.

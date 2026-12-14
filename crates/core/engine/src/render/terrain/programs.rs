@@ -7,6 +7,7 @@ use mln_gfx::shaders::source::Sources;
 
 use super::ubo::{HillshadeEvaluatedPropsUBO, HillshadeTilePropsUBO, TerrainDrawableUBO, TerrainSurfaceUBO};
 use super::{glsl, msl, wgsl};
+use crate::render::shadow::{SHADOW_MAP, SHADOWS_DEFINE};
 
 /// Over terrain, the height of the ground under a feature's anchor, in
 /// meters with the exaggeration, which the terrain variants of the programs
@@ -48,9 +49,9 @@ pub static TERRAIN: Program = Program {
     // edge, and 0.
     attributes: &[Attribute::new("pos", Short4)],
     instance_attributes: &[],
-    textures: &[ProgramTexture::UNUSED, ProgramTexture::new("drape", Stages::Fragment), GROUND_DEM],
+    textures: &[SHADOW_MAP, ProgramTexture::new("drape", Stages::Fragment), GROUND_DEM],
     properties: &[],
-    defines: &[],
+    defines: &[SHADOWS_DEFINE],
     sources: Sources::NONE.wgsl(&wgsl::TERRAIN).msl(&msl::TERRAIN).glsl(&glsl::TERRAIN).glsl_es(&glsl::TERRAIN_ES),
 };
 

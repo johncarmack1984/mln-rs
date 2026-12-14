@@ -2421,3 +2421,159 @@ fn hit_cx_evaluates_layout_at_tile_zoom_and_paint_at_camera_zoom() {
     assert_eq!(p.layout_size, Some(10.0), "layout property in hit() must evaluate at tile overscaled_z (0)");
     assert_eq!(p.paint_size, Some(15.0), "paint property in hit() must evaluate at camera zoom (0.5)");
 }
+
+#[test]
+fn update_elevation_bounds_fit_shadow_slab() {
+    #[derive(Default)]
+    struct ShadowSlabProbe {
+        tall_vertex_clip_z: Option<f32>,
+    }
+
+    struct TallShadowPlugin {
+        report_bounds: bool,
+        probe: Arc<Mutex<ShadowSlabProbe>>,
+    }
+
+    struct TallShadowInstance {
+        report_bounds: bool,
+        probe: Arc<Mutex<ShadowSlabProbe>>,
+    }
+
+    impl mln_plugin::LayerPlugin for TallShadowPlugin {
+        type Instance = TallShadowInstance;
+
+        fn desc(&self) -> mln_plugin::LayerDesc<'_> {
+            mln_plugin::LayerDesc {
+                name: "test:tall-shadow-layer",
+                input: mln_plugin::LayerInput::GeometryTiles,
+                is_volume: true,
+                reports_content_elevation: true,
+                ..mln_plugin::LayerDesc::default()
+            }
+        }
+
+        fn create_instance(
+            &self,
+            _evaluated: mln_plugin::EvaluatedLayer<'_>,
+        ) -> mln_plugin::Result<TallShadowInstance> {
+            Ok(TallShadowInstance { report_bounds: self.report_bounds, probe: Arc::clone(&self.probe) })
+        }
+
+        fn build_tile_geometry(
+            &self,
+            cx: &mut mln_plugin::TileBuildCx<'_>,
+            out: &mut mln_plugin::TileGeometryBuilder<'_>,
+        ) -> mln_plugin::Result<()> {
+            if cx.feature_count() > 0 {
+                // Intentionally report a small tile-worker heuristic (10 m),
+                // mimicking a model whose true height is only known after its
+                // draw resource loads.
+                out.add_vertices(&[0u8; 16], 1, 16)?;
+                out.set_max_elevation(10.0)?;
+            }
+            Ok(())
+        }
+    }
+
+    impl mln_plugin::LayerInstance for TallShadowInstance {
+        type TileResources = ();
+
+        fn evaluate(&mut self, _cx: mln_plugin::EvaluateCx<'_>) -> mln_plugin::Evaluation {
+            mln_plugin::Evaluation {
+                casts_shadow: true,
+                ..mln_plugin::Evaluation::passes(mln_plugin::RenderPasses::TRANSLUCENT)
+            }
+        }
+
+        fn update(&mut self, cx: &mut mln_plugin::UpdateCx<'_>) {
+            if self.report_bounds && cx.tile_count() > 0 {
+                let _ = cx.set_elevation_bounds(0.0, 200.0);
+            }
+        }
+
+        fn prepare(&mut self, cx: &mut mln_plugin::PrepareCx<'_, ()>, _out: &mut mln_plugin::Draws<'_>) {
+            let Some(shadow) = cx.frame().shadow() else {
+                return;
+            };
+            let Some(tile) = cx.tile(0) else {
+                return;
+            };
+            if let Ok(proj) = shadow.caster_projection(tile.draw_id(), mln_plugin::TileTransform::default()) {
+                let m = glam::Mat4::from_cols_array(&proj.matrix);
+                let clip = m * glam::Vec4::new(4096.0, 4096.0, 180.0, 1.0);
+                self.probe.lock().tall_vertex_clip_z = Some(clip.z / clip.w);
+            }
+        }
+    }
+
+    let run = |report_bounds: bool| -> f32 {
+        let style_src = DynamicStyleSourceType::leak(
+            SourceTypeInfo { name: "test:tall-shadow-src", layer_kind: SourceKind::Geometry, from_json: true },
+            None,
+        )
+        .unwrap();
+        let engine_src = DynamicSourceType::leak(
+            style_src,
+            Arc::new(StubSourceHandler { probe: Arc::new(Mutex::new(SourceProbe::default())) }),
+        )
+        .unwrap();
+
+        let probe = Arc::new(Mutex::new(ShadowSlabProbe::default()));
+        let mut builder = RegistryBuilder::new();
+        mln_style::expression::functions::register_builtin_functions(builder.functions_mut()).unwrap();
+        builder.add_dynamic_source_type(engine_src).unwrap();
+        builder.add_layer_plugin(TallShadowPlugin { report_bounds, probe: Arc::clone(&probe) }).unwrap();
+        let registry = builder.build();
+
+        let style = Arc::new(
+            Style::from_json(
+                registry.style(),
+                r#"{
+                    "version": 8,
+                    "light": {
+                        "anchor": "map",
+                        "position": [1.5, 210, 45],
+                        "intensity": 0.6,
+                        "shadow-intensity": 1.0
+                    },
+                    "sources": { "s": { "type": "test:tall-shadow-src" } },
+                    "layers": [{
+                        "id": "tall-shadow",
+                        "type": "test:tall-shadow-layer",
+                        "source": "s",
+                        "source-layer": "pts"
+                    }]
+                }"#,
+            )
+            .unwrap(),
+        );
+
+        let pool = crate::exec::pool::Pool::local();
+        let mut renderer = TestRenderer::with_registry(Size::new(128, 128), Arc::clone(&registry), &pool);
+        let mut transform = Transform::new(ConstrainMode::HeightOnly);
+        transform.resize(Size::new(128, 128)).unwrap();
+        transform.jump_to(&CameraOptions { zoom: Some(15.0), ..CameraOptions::default() });
+
+        for _ in 0..4 {
+            let params = UpdateParameters {
+                fade_duration: Some(Duration::ZERO),
+                ..update_parameters(Arc::clone(&style), transform.view().clone(), MapMode::Continuous)
+            };
+            renderer.frame(&Arc::new(params));
+            pool.run_all();
+        }
+
+        probe.lock().tall_vertex_clip_z.expect("shadow caster projection was observed")
+    };
+
+    let without_bounds = run(false);
+    let with_bounds = run(true);
+    assert!(
+        without_bounds < 0.0 || without_bounds > 1.0,
+        "180 m vertex should clip outside [0, 1] with only a 10 m bucket estimate, got {without_bounds}"
+    );
+    assert!(
+        (0.0..=1.0).contains(&with_bounds),
+        "180 m vertex must stay inside [0, 1] when update() reports 200 m elevation bounds, got {with_bounds}"
+    );
+}

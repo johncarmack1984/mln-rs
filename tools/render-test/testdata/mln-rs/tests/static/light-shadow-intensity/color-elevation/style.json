@@ -1,0 +1,70 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 256,
+      "height": 256,
+      "description": "Elevation-colored fill-extrusions cast and receive shadows."
+    }
+  },
+  "sources": {
+    "geojson": {
+      "type": "geojson",
+      "data": "local://data/shadow-buildings.geojson"
+    }
+  },
+  "center": [
+    0,
+    0
+  ],
+  "pitch": 50,
+  "bearing": -20,
+  "zoom": 18,
+  "layers": [
+    {
+      "id": "background",
+      "type": "background",
+      "paint": {
+        "background-color": "#e6e9ec"
+      }
+    },
+    {
+      "id": "extrusion",
+      "type": "fill-extrusion",
+      "source": "geojson",
+      "paint": {
+        "fill-extrusion-base": [
+          "get",
+          "base"
+        ],
+        "fill-extrusion-height": [
+          "get",
+          "height"
+        ],
+        "fill-extrusion-color": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "elevation"
+          ],
+          0,
+          "#f4f1ea",
+          22,
+          "#9fc3e8"
+        ]
+      }
+    }
+  ],
+  "light": {
+    "anchor": "map",
+    "position": [
+      1.5,
+      250,
+      50
+    ],
+    "intensity": 0.6,
+    "shadow-intensity": 1.0
+  }
+}

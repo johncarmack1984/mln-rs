@@ -3,9 +3,8 @@
 use mln_gfx::shaders::block::uniform_block;
 
 uniform_block! {
-    /// The fill extrusion shader's per-drawable uniform block.
+    /// The fill extrusion shader's per-drawable uniform block (`96` bytes).
     pub struct FillExtrusionDrawableUBO {
-        pub matrix: [f32; 4 * 4],
         pub pixel_coord_upper: [f32; 2],
         pub pixel_coord_lower: [f32; 2],
         pub height_factor: f32,
@@ -29,6 +28,11 @@ uniform_block! {
         /// How far from a wall it darkens the ground: in meters, then in
         /// the tile's units.
         pub ground_occlusion_radius: [f32; 2],
+        /// `[u_offset, v_offset, u_scale, v_scale]` for flat Mercator shadow projection.
+        pub shadow_flat: [f32; 4],
+        /// `[origin_u, origin_v, origin_z, units_per_meter]` for globe shadow
+        /// projection and receiver normal-offset bias.
+        pub shadow_globe: [f32; 4],
     }
 }
 
@@ -75,5 +79,13 @@ uniform_block! {
         pub globe_light_position: [f32; 3],
         pub roof_height: f32,
         pub roof_color: [f32; 4],
+        /// `[intensity, normal_bias_m, depth_bias, slope_bias]` when shadows are active.
+        pub shadow_params: [f32; 4],
+        /// `[shear_u, shear_v, z_scale, z_offset]` for flat Mercator shadow projection.
+        pub shadow_flat_z: [f32; 4],
+        /// Rows 0..2 of the globe shadow linear 3×3 transform (`w = 0`).
+        pub shadow_globe_row0: [f32; 4],
+        pub shadow_globe_row1: [f32; 4],
+        pub shadow_globe_row2: [f32; 4],
     }
 }

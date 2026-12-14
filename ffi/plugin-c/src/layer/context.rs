@@ -19,9 +19,10 @@ use mln_plugin::{
     EvaluatedLayer, Frame, FrameInfo, GroundFrame, GroundHeights, IndexBuffer, IndexStreamId, LatLng, LayoutResource,
     LendAt, LightInfo, LoadedFeatureInfo, LoadedResource, MAX_TEXTURES, MapMode, Mesh, MeshDesc, PaintAttributes,
     PlacementItemState, PointI16, Program, ProgramDesc, ProjectedPoint, ProjectionUbo, RasterTileInfo, RenderPass,
-    RenderPasses, ResourceId, Resources, Result, SamplerState, SharedTargetInfo, StyleImageInfo, Target, Texture,
-    TextureChannelType, TextureFormat, TextureSlot, Tile, TileChanges, TileGeometry, TileId, TileTransform, Vec2,
-    VertexBinding, VertexBuffer, VertexStreamId, View, ViewInfo,
+    RenderPasses, ResourceId, Resources, Result, SamplerState, ShadowFrameReceiver, ShadowParams, ShadowTileReceiver,
+    SharedTargetInfo, StyleImageInfo, Target, Texture, TextureChannelType, TextureFormat, TextureSlot, Tile,
+    TileChanges, TileGeometry, TileId, TileTransform, Vec2, VertexBinding, VertexBuffer, VertexStreamId, View,
+    ViewInfo,
 };
 use mln_plugin_abi::wire::{
     AddVerticesReq, BinderStatsReq, BoolReply, CameraRelativeProjectionReq, CompiledExprValue, CreateTargetReq,
@@ -29,13 +30,13 @@ use mln_plugin_abi::wire::{
     EvaluatedPaintReq, FrameMetaReply, GroundHeightF32Req, GroundHeightsApplyReq, HandleReq, LayoutValueKind,
     LoadedResourceMeta, MeshBindVerticesReq, MeshInfoReply, MeshSetPaintReq, MeshSetSamplerReq, MeshSetTextureReq,
     NameReq, OptionalMemberValueReply, PrepareCxInfoReply, ProjectTilePointReq, PropertyValueReply, RasterTileMeta,
-    StringReply, StyleImageReq, TargetSetSizeReq, TextureInfoReply, TileBuildCxInfoReply, TileBuildEvalLayoutReq,
-    TileBuildResourceReq, TileDrawAt, TileGeometryInfoReply, TileInfoReply, TilePaintAttributesReq, TilePointF64Req,
-    TileProjectionReq, TileUnitTranslationReq, U32Reply, U32Req, UpdateCxInfoReply, WireCollisionShape, WireFrameInfo,
-    WireGroundFrame, WireLoadedFeatureInfo, WireMeshDesc, WirePlacementItemState, WireProjectedPoint,
-    WireProjectionUbo, WireSharedTargetInfo, WireStyleImageInfo, WireTileId, WireVec2, WireVertexAttribute,
-    WireVertexBinding, WireViewInfo, WriteTextureReq, encode_binder_interp_req_into, encode_draws_push_req_into,
-    encode_draws_set_block_req_into,
+    SHADOW_DRAW_GROUP, StringReply, StyleImageReq, TargetSetSizeReq, TextureInfoReply, TileBuildCxInfoReply,
+    TileBuildEvalLayoutReq, TileBuildResourceReq, TileDrawAt, TileGeometryInfoReply, TileInfoReply,
+    TilePaintAttributesReq, TilePointF64Req, TileProjectionReq, TileUnitTranslationReq, U32Reply, U32Req,
+    UpdateCxInfoReply, WireCollisionShape, WireFrameInfo, WireGroundFrame, WireLoadedFeatureInfo, WireMeshDesc,
+    WirePlacementItemState, WireProjectedPoint, WireProjectionUbo, WireSharedTargetInfo, WireStyleImageInfo,
+    WireTileId, WireVec2, WireVertexAttribute, WireVertexBinding, WireViewInfo, WriteTextureReq,
+    encode_binder_interp_req_into, encode_draws_push_req_into, encode_draws_set_block_req_into,
 };
 use mln_plugin_abi::{HostOp, pod};
 
@@ -46,8 +47,9 @@ use crate::convert::{
     frame_info_from_wire, ground_frame_from_wire, lat_lng_from_wire, lat_lng_to_wire, lend_at_to_pod,
     light_info_from_wire, map_mode_from_wire, placement_item_state_from_wire, projected_point_from_wire,
     projection_ubo_from_wire, projection_ubo_to_wire, projection_variant_to_wire, sampler_state_to_wire,
-    shared_target_info_from_wire, style_image_info_from_wire, texture_channel_type_to_wire, texture_format_to_wire,
-    tile_id_from_wire, tile_id_to_wire, tile_transform_to_wire, vec2_from_wire, vec2_to_wire, view_info_from_wire,
+    shadow_frame_from_wire, shadow_tile_receiver_from_wire, shared_target_info_from_wire, style_image_info_from_wire,
+    texture_channel_type_to_wire, texture_format_to_wire, tile_id_from_wire, tile_id_to_wire, tile_transform_to_wire,
+    vec2_from_wire, vec2_to_wire, view_info_from_wire,
 };
 use crate::extension::{MemberBorrowCache, downcast_compiled_expr, lookup_member_value};
 use crate::layer::handles::{
@@ -417,6 +419,7 @@ pub(crate) struct AbiFrame {
     info: FrameInfo,
     view: AbiView,
     light: LightInfo,
+    shadow: Option<(ShadowParams, ShadowFrameReceiver)>,
     collision_shapes: OnceCell<Vec<CollisionShape>>,
 }
 
@@ -445,6 +448,7 @@ impl AbiFrame {
                     color: mln_plugin_abi::wire::WireColor { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
                     intensity: 0.5,
                 },
+                shadow: None,
             },
             |(m, _)| m,
         );
@@ -454,6 +458,7 @@ impl AbiFrame {
             info: frame_info_from_wire(meta.info),
             view: AbiView::new(host, meta.view_handle),
             light: light_info_from_wire(meta.light),
+            shadow: meta.shadow.map(shadow_frame_from_wire),
             collision_shapes: OnceCell::new(),
         }
     }
@@ -509,6 +514,30 @@ impl FrameBackend for AbiFrame {
         let (info, _): (Option<TextureInfoReply>, _) =
             self.host.call_wire_no_req(HostOp::FrameGroundDepthTexture, self.handle).ok()?;
         info.map(|meta| AbiTexture::from_info(self.host, meta))
+    }
+
+    fn shadow_frame(&self) -> Option<(ShadowParams, ShadowFrameReceiver)> {
+        self.shadow
+    }
+
+    fn shadow_map_texture(&self) -> Result<Texture> {
+        let (meta, _): (TextureInfoReply, _) =
+            self.host.call_wire_no_req(HostOp::FrameShadowMapTexture, self.handle)?;
+        Ok(AbiTexture::from_info(self.host, meta))
+    }
+
+    fn shadow_caster_projection(&self, tile_id: TileId, transform: TileTransform) -> Result<ProjectionUbo> {
+        let req = TileProjectionReq { tile_id: tile_id_to_wire(tile_id), transform: tile_transform_to_wire(transform) };
+        let (ubo, _): (WireProjectionUbo, _) =
+            self.host.call_wire(HostOp::FrameShadowCasterProjection, self.handle, &req, &[])?;
+        Ok(projection_ubo_from_wire(ubo))
+    }
+
+    fn shadow_tile_receiver(&self, tile_id: TileId, transform: TileTransform) -> Result<ShadowTileReceiver> {
+        let req = TileProjectionReq { tile_id: tile_id_to_wire(tile_id), transform: tile_transform_to_wire(transform) };
+        let (rx, _): (mln_plugin_abi::wire::WireShadowTileReceiver, _) =
+            self.host.call_wire(HostOp::FrameShadowTileReceiver, self.handle, &req, &[])?;
+        Ok(shadow_tile_receiver_from_wire(rx))
     }
 
     fn collision_shape_count(&self) -> usize {
@@ -794,6 +823,12 @@ impl UpdateCxMutBackend for AbiUpdateCxMut {
     fn pick_tiles(&mut self, tiles: &[TileId]) -> Result<()> {
         let wire: Vec<WireTileId> = tiles.iter().copied().map(tile_id_to_wire).collect();
         let _ = self.host.call_wire_no_reply(HostOp::UpdateCxPickTiles, self.handle, &wire, &[])?;
+        Ok(())
+    }
+
+    fn set_elevation_bounds(&mut self, min_elevation: f32, max_elevation: f32) -> Result<()> {
+        let req = pod::encode_f32_pair(min_elevation, max_elevation);
+        let _ = self.host.call_raw(HostOp::UpdateCxSetElevationBounds, self.handle, &req, &[])?;
         Ok(())
     }
 }
@@ -1616,6 +1651,7 @@ pub(crate) struct AbiDraws {
     host: HostClient,
     handle: u64,
     main_group: AbiDrawGroup,
+    shadow_group: AbiDrawGroup,
     target_group: AbiDrawGroup,
 }
 
@@ -1626,6 +1662,7 @@ impl AbiDraws {
             host,
             handle,
             main_group: AbiDrawGroup { host, draws_handle: handle, target_handle: None },
+            shadow_group: AbiDrawGroup { host, draws_handle: handle, target_handle: Some(SHADOW_DRAW_GROUP) },
             target_group: AbiDrawGroup { host, draws_handle: handle, target_handle: None },
         }
     }
@@ -1634,6 +1671,10 @@ impl AbiDraws {
 impl DrawsBackend for AbiDraws {
     fn main(&mut self) -> DrawGroup<'_> {
         DrawGroup::from_backend(&mut self.main_group)
+    }
+
+    fn shadow(&mut self) -> DrawGroup<'_> {
+        DrawGroup::from_backend(&mut self.shadow_group)
     }
 
     fn target(&mut self, target: &Target) -> DrawGroup<'_> {

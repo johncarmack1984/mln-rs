@@ -205,6 +205,7 @@ pub(super) fn pixel_format(format: TextureFormat) -> MTLPixelFormat {
         TextureFormat::Rgb10a2Unorm => MTLPixelFormat::RGB10A2Unorm,
         TextureFormat::Rgba16Float => MTLPixelFormat::RGBA16Float,
         TextureFormat::Rgba32Float => MTLPixelFormat::RGBA32Float,
+        TextureFormat::Depth16Unorm => MTLPixelFormat::Depth16Unorm,
         TextureFormat::Depth32Float => MTLPixelFormat::Depth32Float,
         // Apple GPUs have no 24-bit depth format.
         TextureFormat::Depth24PlusStencil8 | TextureFormat::Depth32FloatStencil8 => {

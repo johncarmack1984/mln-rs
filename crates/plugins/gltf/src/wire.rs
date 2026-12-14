@@ -21,6 +21,43 @@ pub(crate) const SAMPLER_CLAMP_V: u32 = 1 << 2;
 pub(crate) const BUFFER_PRIMITIVES: usize = 0;
 pub(crate) const BUFFER_VERTICES: usize = 1;
 pub(crate) const BUFFER_INDICES: usize = 2;
+pub(crate) const BUFFER_BOUNDS: usize = 3;
+
+/// Local-space vertical and radial bounds of a decoded glTF model in meters
+/// (`+Y` up), used to fit conservative shadow-slab elevations once loaded.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub(crate) struct ModelBounds {
+    /// Minimum local `Y` coordinate across all baked vertices.
+    pub(crate) min_y: f32,
+    /// Maximum local `Y` coordinate across all baked vertices.
+    pub(crate) max_y: f32,
+    /// Maximum Euclidean distance from the model origin across all baked
+    /// vertices (rotation-invariant vertical reach under arbitrary pitch/roll).
+    pub(crate) max_radius: f32,
+}
+
+impl ModelBounds {
+    #[must_use]
+    pub(crate) fn from_vertices(vertices: &[ModelVertex]) -> Self {
+        let mut min_y = f32::INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        let mut max_r2 = 0.0_f32;
+        for v in vertices {
+            let [x, y, z, _] = v.pos_u;
+            if x.is_finite() && y.is_finite() && z.is_finite() {
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+                max_r2 = max_r2.max(x * x + y * y + z * z);
+            }
+        }
+        if min_y.is_finite() && max_y.is_finite() {
+            Self { min_y, max_y, max_radius: max_r2.sqrt() }
+        } else {
+            Self::default()
+        }
+    }
+}
 
 /// Baked per-vertex attributes of a decoded glTF model in glTF local space
 /// (right-handed, `+Y` up, `+Z` forward, meters). The texture coordinate
@@ -149,6 +186,29 @@ pub(crate) fn encode_tile_metadata(groups: &[ResourceGroup], anchors: &[PointI16
     out
 }
 
+/// Iterates per-tile resource groups from `TileGeometry` metadata without
+/// allocating. Yields nothing if `bytes` is malformed or truncated.
+pub(crate) fn decode_tile_groups(bytes: &[u8]) -> impl Iterator<Item = ResourceGroup> + '_ {
+    let group_slice = bytes
+        .split_at_checked(4)
+        .and_then(|(header, rest)| {
+            let count = u32::from_le_bytes([header[0], header[1], header[2], header[3]]) as usize;
+            let group_bytes = count.checked_mul(12)?;
+            rest.get(..group_bytes)
+        })
+        .unwrap_or(&[]);
+    group_slice.as_chunks::<12>().0.iter().map(|chunk| ResourceGroup {
+        resource_idx: u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]),
+        first_instance: u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]),
+        instance_count: u32::from_le_bytes([chunk[8], chunk[9], chunk[10], chunk[11]]),
+    })
+}
+
+/// Decodes [`ModelBounds`] from worker buffer 3 safely.
+pub(crate) fn decode_bounds(bytes: &[u8]) -> Option<ModelBounds> {
+    (bytes.len() == size_of::<ModelBounds>()).then(|| bytemuck::pod_read_unaligned(bytes))
+}
+
 /// Decodes per-tile resource groups and instance anchors from `TileGeometry` metadata.
 ///
 /// Returns empty slices if `bytes` is malformed or truncated.
@@ -217,6 +277,23 @@ mod tests {
     fn truncated_metadata_returns_empty() {
         assert_eq!(decode_tile_metadata(&[]), (Vec::new(), Vec::new()));
         assert_eq!(decode_tile_metadata(&[1, 0, 0, 0, 1, 2]), (Vec::new(), Vec::new()));
+        assert_eq!(decode_tile_groups(&[]).count(), 0);
+        assert_eq!(decode_tile_groups(&[1, 0, 0, 0, 1, 2]).count(), 0);
+    }
+
+    #[test]
+    fn model_bounds_compute_and_round_trip() {
+        let verts = [
+            ModelVertex::new([3.0, -4.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0], [255; 4]),
+            ModelVertex::new([0.0, 120.0, 5.0], [0.0, 1.0, 0.0], [0.0, 0.0], [255; 4]),
+        ];
+        let bounds = ModelBounds::from_vertices(&verts);
+        assert_eq!(bounds.min_y, -4.0);
+        assert_eq!(bounds.max_y, 120.0);
+        assert!((bounds.max_radius - (120.0_f32.hypot(5.0))).abs() < 1e-4);
+        assert_eq!(decode_bounds(bytemuck::bytes_of(&bounds)), Some(bounds));
+        assert_eq!(decode_bounds(&[0u8; 4]), None);
+        assert_eq!(ModelBounds::from_vertices(&[]), ModelBounds::default());
     }
 
     #[test]

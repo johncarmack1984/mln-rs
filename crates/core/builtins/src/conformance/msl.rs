@@ -65,3 +65,30 @@ float4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS
     // (`mln_engine::tile::dem`).
     fast_math: false,
 };
+
+/// For the backend conformance cases: samples `shadow` with a hardware
+/// comparison sampler at reference depth 0.5.
+pub(crate) const DEPTH_COMPARE: MslSource = MslSource {
+    vertex_main_function: r"vertexMain",
+    fragment_main_function: r"fragmentMain",
+    source: r"
+
+struct FragmentStage {
+    float4 position [[position, invariant]];
+    float2 uv;
+};
+
+FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_VERTEX_BINDINGS) {
+    return {
+        .position = float4(vertx.pos_uv.xy, 0.0, 1.0),
+        .uv = vertx.pos_uv.zw,
+    };
+}
+
+half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
+    const float lit = shadow.sample_compare(shadow_sampler, in.uv, 0.5);
+    return half4(lit, lit, lit, 1.0);
+}
+",
+    fast_math: true,
+};

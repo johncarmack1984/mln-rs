@@ -368,6 +368,8 @@ pub enum TextureRead {
     Unfiltered,
     /// Texel by texel, without a sampler.
     Texels,
+    /// A depth texture read with a hardware comparison sampler.
+    DepthCompare,
 }
 
 impl ProgramTexture {
@@ -394,13 +396,20 @@ impl ProgramTexture {
         ProgramTexture { name, read: TextureRead::Texels, stages, variants: Variants::All }
     }
 
+    /// The depth texture `name`, which `stages` sample with a hardware
+    /// comparison sampler.
+    #[must_use]
+    pub const fn depth_compare(name: &'static str, stages: Stages) -> ProgramTexture {
+        ProgramTexture { name, read: TextureRead::DepthCompare, stages, variants: Variants::All }
+    }
+
     /// It, read only in `variants`.
     #[must_use]
     pub const fn only_in(self, variants: Variants) -> ProgramTexture {
         ProgramTexture { variants, ..self }
     }
 
-    /// Whether a shader may filter it.
+    /// Whether a shader may filter it as a color texture.
     #[must_use]
     pub const fn filterable(&self) -> bool {
         matches!(self.read, TextureRead::Filtered)
@@ -410,6 +419,13 @@ impl ProgramTexture {
     #[must_use]
     pub const fn sampled(&self) -> bool {
         !matches!(self.read, TextureRead::Texels)
+    }
+
+    /// Whether its shaders read it as a depth texture with a comparison
+    /// sampler.
+    #[must_use]
+    pub const fn is_depth_compare(&self) -> bool {
+        matches!(self.read, TextureRead::DepthCompare)
     }
 
     /// Whether it is [`UNUSED`](Self::UNUSED).
@@ -590,6 +606,13 @@ impl Program {
             );
             i += 1;
         }
+    }
+
+    /// Whether the program declares a depth-compare texture at `slot`.
+    #[must_use]
+    pub const fn is_depth_compare(&self, slot: TextureSlot) -> bool {
+        let index = slot.index();
+        index < self.textures.len() && self.textures[index].is_depth_compare()
     }
 
     /// The slot of the texture `name`, its index in

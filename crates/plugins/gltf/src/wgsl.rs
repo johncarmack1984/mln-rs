@@ -34,10 +34,15 @@ fn gltf_linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
 pub(crate) const VERTEX: &str = r"
 struct VertexOutput {
     @builtin(position) @invariant position: vec4<f32>,
+#ifndef DEPTH_ONLY
     @location(0) normal_esu: vec3<f32>,
     @location(1) uv: vec2<f32>,
     @location(2) color_lin: vec4<f32>,
     @location(3) light_dir: vec3<f32>,
+#ifdef SHADOWS
+    @location(4) shadow_coord: vec3<f32>,
+#endif
+#endif
 };
 
 // Rotates a glTF local vector (+X left, +Y up, +Z front) by roll, pitch, and
@@ -92,18 +97,25 @@ fn main(in: VertexInput) -> VertexOutput {
 #else
     let altitude_m = unpack_mix_float(in.altitude, drawable.interp_b.x);
 #endif
+#ifndef DEPTH_ONLY
 #ifdef HAS_UNIFORM_u_color
     let tint_premul = props.color;
 #else
     let tint_premul = unpack_mix_color(in.color, drawable.interp_b.y);
 #endif
+#endif
 
     if (scale_val <= 0.0) {
         out.position = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+#ifndef DEPTH_ONLY
         out.normal_esu = vec3<f32>(0.0, 0.0, 1.0);
         out.uv = vec2<f32>(0.0, 0.0);
         out.color_lin = vec4<f32>(0.0);
         out.light_dir = props.light_dir.xyz;
+#ifdef SHADOWS
+        out.shadow_coord = vec3<f32>(0.0);
+#endif
+#endif
         return out;
     }
 
@@ -129,12 +141,16 @@ fn main(in: VertexInput) -> VertexOutput {
     let south = cross(east, up);
     let north = -south;
     let anchor_clip = interpolateProjectionFor3D(anchor, anchor_offset, base_elev, projection);
+#ifndef DEPTH_ONLY
     let light_globe = props.globe_light_dir.xyz;
     let light_turned = vec3<f32>(dot(light_globe, east), dot(light_globe, south), dot(light_globe, up));
     let light_dir = normalize(mix(props.light_dir.xyz, light_turned, projection.projection_transition));
+#endif
 #else
     let anchor_clip = projection.matrix * vec4<f32>(anchor, base_elev, 1.0);
+#ifndef DEPTH_ONLY
     let light_dir = props.light_dir.xyz;
+#endif
 #endif
 
     let h_rad = heading_deg * (GLTF_PI / 180.0);
@@ -163,8 +179,6 @@ fn main(in: VertexInput) -> VertexOutput {
     }
 
     let enu_m = gltf_rotate_to_enu(in.pos_u.xyz, h_rad, p_rad, r_rad) * meters_per_unit;
-    let normal_enu = gltf_rotate_to_enu(in.normal_v.xyz, h_rad, p_rad, r_rad);
-
     let tile_pos = anchor + frame_east * enu_m.x + frame_north * enu_m.y;
     let elev_m = base_elev + enu_m.z;
 
@@ -180,6 +194,9 @@ fn main(in: VertexInput) -> VertexOutput {
 #else
     out.position = projection.matrix * vec4<f32>(tile_pos, elev_m, 1.0);
 #endif
+
+#ifndef DEPTH_ONLY
+    let normal_enu = gltf_rotate_to_enu(in.normal_v.xyz, h_rad, p_rad, r_rad);
 
     // Normals turn by the frame's inverse transpose, scaled by `ground_up` so
     // the varying stays O(1) across zooms and projection extents.
@@ -197,21 +214,60 @@ fn main(in: VertexInput) -> VertexOutput {
 #else
     out.normal_esu = flat_normal;
 #endif
+#ifdef SHADOWS
+    let bias_enu = normal_enu * props.shadow_params.y;
+    let biased_tile_pos = tile_pos + frame_east * bias_enu.x + frame_north * bias_enu.y;
+    let biased_elev_m = elev_m + bias_enu.z;
+#ifdef PROJECTION_GLOBE
+    let biased_sphere_offset = anchor_offset
+        + (east * (enu_m.x + bias_enu.x) + north * (enu_m.y + bias_enu.y) + up * biased_elev_m) / GLTF_GLOBE_RADIUS;
+    let shadow_globe = drawable.shadow_globe.xyz + vec3<f32>(
+        dot(props.shadow_globe_row0.xyz, biased_sphere_offset),
+        dot(props.shadow_globe_row1.xyz, biased_sphere_offset),
+        dot(props.shadow_globe_row2.xyz, biased_sphere_offset),
+    );
+    if (projection.projection_transition > 0.999) {
+        out.shadow_coord = shadow_globe;
+    } else {
+        let shadow_flat = vec3<f32>(
+            drawable.shadow_flat.xy + biased_tile_pos * drawable.shadow_flat.zw + props.shadow_flat_z.xy * biased_elev_m,
+            props.shadow_flat_z.w + props.shadow_flat_z.z * biased_elev_m,
+        );
+        out.shadow_coord = mix(shadow_flat, shadow_globe, projection.projection_transition);
+    }
+#else
+    out.shadow_coord = vec3<f32>(
+        drawable.shadow_flat.xy + biased_tile_pos * drawable.shadow_flat.zw + props.shadow_flat_z.xy * biased_elev_m,
+        props.shadow_flat_z.w + props.shadow_flat_z.z * biased_elev_m,
+    );
+#endif
+#endif
+
     out.uv = vec2<f32>(in.pos_u.w, in.normal_v.w);
     let tint_srgb = select(vec3<f32>(1.0), clamp(tint_premul.rgb / tint_premul.a, vec3<f32>(0.0), vec3<f32>(1.0)), tint_premul.a > 0.0);
     let tint_lin = gltf_srgb_to_linear(tint_srgb);
     out.color_lin = vec4<f32>(in.vertex_color.rgb * tint_lin, in.vertex_color.a * tint_premul.a);
     out.light_dir = light_dir;
+#endif
     return out;
 }
 ";
 
 pub(crate) const FRAGMENT: &str = r"
+#ifdef DEPTH_ONLY
+@fragment
+fn main() -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0);
+}
+#else
 struct FragmentInput {
     @location(0) normal_esu: vec3<f32>,
     @location(1) uv: vec2<f32>,
     @location(2) color_lin: vec4<f32>,
     @location(3) light_dir: vec3<f32>,
+#ifdef SHADOWS
+    @location(4) shadow_coord: vec3<f32>,
+#endif
 };
 
 @fragment
@@ -248,11 +304,19 @@ fn main(in: FragmentInput, @builtin(front_facing) front_facing: bool) -> @locati
         let ndotl = max(dot(n, normalize(in.light_dir)), 0.0);
         let hemi = mix(0.28, 0.42, clamp(n.z * 0.5 + 0.5, 0.0, 1.0));
         let ambient = hemi * (1.0 - 0.5 * intensity);
-        let direct = ndotl * (0.35 + 0.95 * intensity);
+        var direct = ndotl * (0.35 + 0.95 * intensity);
+#ifdef SHADOWS
+        if (ndotl > 0.0) {
+            let bias = props.shadow_params.z + props.shadow_params.w * (1.0 - ndotl);
+            let occluded = shadow_occluded(in.shadow_coord, bias);
+            direct *= 1.0 - props.shadow_params.x * occluded;
+        }
+#endif
         lit_lin = base_rgb * (vec3<f32>(ambient) + props.light_color.rgb * direct) + drawable.emissive_and_cutoff.xyz;
     }
 
     let out_srgb = gltf_linear_to_srgb(lit_lin);
     return vec4<f32>(out_srgb * final_alpha, final_alpha);
 }
+#endif
 ";

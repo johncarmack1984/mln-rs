@@ -14,6 +14,7 @@ pub(crate) mod paint_parameters;
 pub(crate) mod pass;
 pub(crate) mod renderer;
 pub(crate) mod shader_compiles;
+pub(crate) mod shadow;
 pub(crate) mod shared_targets;
 pub(crate) mod sky;
 pub(crate) mod sky_pass;

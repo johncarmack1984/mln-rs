@@ -6,9 +6,9 @@ use std::cell::RefCell;
 use super::*;
 use crate::export::ExportedImage;
 use crate::gpu::{
-    BindingsDesc, BindingsId, BufferDesc, BufferId, Caps, ClipDepthRange, Draw, GeometryDesc, GeometryId, PassDesc,
-    PipelineDesc, PipelineId, ReadbackId, SamplerId, ShaderId, ShaderKey, SlotMap, StencilClearMethod, TextureFormat,
-    TextureRegion,
+    BindingsDesc, BindingsId, BufferDesc, BufferId, Caps, ClipDepthRange, Draw, FramebufferOrigin, GeometryDesc,
+    GeometryId, PassDesc, PipelineDesc, PipelineId, ReadbackId, SamplerId, ShaderId, ShaderKey, SlotMap,
+    StencilClearMethod, TextureFormat, TextureRegion,
 };
 use crate::texture2d::SamplerState;
 use crate::util_hash::HashMap;
@@ -56,6 +56,7 @@ impl Gpu for FakeGpu {
             max_texture_size: 4096,
             half_float_render_targets: false,
             clip_depth: ClipDepthRange::ZeroToOne,
+            framebuffer_origin: FramebufferOrigin::TopLeft,
             stencil_clear: StencilClearMethod::Draw,
             cpu_rasterizer: false,
             max_line_width: 1.0,

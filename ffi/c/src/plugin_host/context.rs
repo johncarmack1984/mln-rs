@@ -34,7 +34,8 @@ use mln_plugin_abi::wire::{
     U32Req, UpdateCxInfoReply, VertexStreamInfo, WireCollisionItem, WireCollisionShape, WireCollisionShapeKind,
     WireDrawRange, WireFeatureId, WireFeatureType, WireFrameInfo, WireGroundFrame, WireImageAlpha, WireLatLng,
     WireLightAnchor, WireLightInfo, WireLoadedFeatureInfo, WirePlacementItemState, WireProjectedPoint,
-    WireProjectionUbo, WireStyleImageInfo, WireTileId, WireVec2, WireViewInfo, decode_binder_interp_req_borrowed,
+    WireProjectionUbo, WireShadowFrame, WireShadowTileReceiver, WireStyleImageInfo, WireTileId, WireVec2, WireViewInfo,
+    decode_binder_interp_req_borrowed,
 };
 use mln_plugin_abi::{decode_wire, pod};
 use mln_style::PropertyEvaluationParameters;
@@ -633,24 +634,41 @@ pub(crate) fn frame_info(handle: u64) -> Result<HostReply, Error> {
         color: from_color(*light.color.uniform()),
         intensity: *light.intensity.uniform(),
     };
+    let shadow = f.shadow.as_deref().map(|s| {
+        let p = s.params();
+        let rx = s.frame_receiver();
+        WireShadowFrame {
+            intensity: p.intensity,
+            ground_darkening: p.ground_darkening,
+            normal_bias_m: p.normal_bias_m,
+            depth_bias: p.depth_bias,
+            slope_bias: p.slope_bias,
+            texel_size: p.texel_size,
+            flat_z: rx.flat_z,
+            globe_rows: rx.globe_rows,
+        }
+    });
     let view_handle = push_borrowed(BorrowedEntry::View(core::ptr::from_ref(f.view)))?;
-    HostReply::wire(&FrameMetaReply { info, view_handle, light: light_info })
+    HostReply::wire(&FrameMetaReply { info, view_handle, light: light_info, shadow })
+}
+
+fn to_tile_transform(t: mln_plugin_abi::wire::WireTileTransform) -> TileTransform {
+    TileTransform {
+        translate: t.translate,
+        anchor: to_translate_anchor_wire(t.translate_anchor),
+        near_clipped: t.near_clipped,
+        pixel_aligned: t.pixel_aligned,
+    }
 }
 
 pub(crate) fn frame_tile_projection(handle: u64, req: &[u8]) -> Result<HostReply, Error> {
     let frame = borrow_frame(handle)?;
     let TileProjectionReq { tile_id, transform: t } = decode_wire(req).map_err(abi_error)?;
     let tile = unwrapped_tile_id(tile_id)?;
-    let tile_transform = TileTransform {
-        translate: t.translate,
-        anchor: to_translate_anchor_wire(t.translate_anchor),
-        near_clipped: t.near_clipped,
-        pixel_aligned: t.pixel_aligned,
-    };
     let ubo = mln_engine::plugin::tile_projection_for_plugin(
         &tile,
         frame.inner,
-        tile_transform,
+        to_tile_transform(t),
         t.volume_depth,
         t.depth_setback,
     );
@@ -710,6 +728,48 @@ pub(crate) fn frame_collision_shapes(handle: u64) -> Result<HostReply, Error> {
         })
         .collect();
     HostReply::wire(&shapes)
+}
+
+pub(crate) fn frame_shadow_map_texture(owner: HandleOwner, handle: u64) -> Result<HostReply, Error> {
+    let frame = borrow_frame(handle)?;
+    let shadow = frame
+        .inner
+        .shadow
+        .as_deref()
+        .ok_or_else(|| Error::new(ErrorKind::InvalidState, "shadows are not active for this frame"))?;
+    let tex = shadow.map().clone();
+    let id = tex.id();
+    let tex_handle = next_handle();
+    with_render_handles(|tables| {
+        tables.textures.insert(owner, tex_handle, tex);
+    });
+    HostReply::wire(&TextureInfoReply { handle: tex_handle, id })
+}
+
+pub(crate) fn frame_shadow_caster_projection(handle: u64, req: &[u8]) -> Result<HostReply, Error> {
+    let frame = borrow_frame(handle)?;
+    let TileProjectionReq { tile_id, transform: t } = decode_wire(req).map_err(abi_error)?;
+    let shadow = frame
+        .inner
+        .shadow
+        .as_deref()
+        .ok_or_else(|| Error::new(ErrorKind::InvalidState, "shadows are not active for this frame"))?;
+    let tile = unwrapped_tile_id(tile_id)?;
+    let ubo = shadow.caster_projection(&tile, to_tile_transform(t));
+    HostReply::wire(&projection_ubo_to_wire(ubo))
+}
+
+pub(crate) fn frame_shadow_tile_receiver(handle: u64, req: &[u8]) -> Result<HostReply, Error> {
+    let frame = borrow_frame(handle)?;
+    let TileProjectionReq { tile_id, transform: t } = decode_wire(req).map_err(abi_error)?;
+    let shadow = frame
+        .inner
+        .shadow
+        .as_deref()
+        .ok_or_else(|| Error::new(ErrorKind::InvalidState, "shadows are not active for this frame"))?;
+    let tile = unwrapped_tile_id(tile_id)?;
+    let rx = shadow.tile_receiver(&tile, to_tile_transform(t));
+    HostReply::wire(&WireShadowTileReceiver { flat: rx.flat, globe: rx.globe })
 }
 
 // 0x0400: Tile & TileGeometry
@@ -901,6 +961,14 @@ pub(crate) fn update_cx_pick_tiles(handle: u64, req: &[u8]) -> Result<HostReply,
     let parsed: Result<Vec<OverscaledTileID>, Error> = raw_tiles.into_iter().map(overscaled_tile_id).collect();
     // SAFETY: `cx.raw_cx` lives for the enclosing synchronous `update` call.
     unsafe { (*cx.raw_cx).pick_tiles(parsed?) };
+    Ok(HostReply::empty())
+}
+
+pub(crate) fn update_cx_set_elevation_bounds(handle: u64, req: &[u8]) -> Result<HostReply, Error> {
+    let cx = borrow_update_cx(handle)?;
+    let (min_elevation, max_elevation) = pod::decode_f32_pair(req).map_err(abi_error)?;
+    // SAFETY: `cx.raw_cx` lives for the enclosing synchronous `update` call.
+    unsafe { (*cx.raw_cx).set_elevation_bounds(min_elevation, max_elevation) };
     Ok(HostReply::empty())
 }
 

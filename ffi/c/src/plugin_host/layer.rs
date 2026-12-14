@@ -317,6 +317,7 @@ impl DynamicLayerInstance for PluginLayerInstance {
             reads_collision_shapes: out.reads_collision_shapes,
             reads_backdrop: out.reads_backdrop,
             blends: out.blends,
+            casts_shadow: out.casts_shadow,
             placement,
             ..Evaluation::NONE
         }

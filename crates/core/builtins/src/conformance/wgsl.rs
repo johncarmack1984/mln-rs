@@ -50,7 +50,7 @@ struct VertexOutput {
 fn main(in: VertexInput) -> VertexOutput {
     var out: VertexOutput;
     out.position = vec4<f32>(in.pos.xy, 0.0, 1.0);
-    out.height = ground_height(in.pos.zw, in.dem_coords, terrain);
+    out.height = ground_height(in.pos.zw, in.dem_coords);
     return out;
 }
 ",
@@ -66,4 +66,35 @@ fn main(@location(0) @interpolate(flat) height: f32) -> @location(0) vec4<f32> {
 ",
     ),
     prelude: Some(TERRAIN_PRELUDE),
+};
+
+/// For the backend conformance cases: samples `shadow` with a hardware
+/// comparison sampler at reference depth 0.5.
+pub(crate) const DEPTH_COMPARE: WgslSource = WgslSource {
+    vertex: Some(
+        r"
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn main(in: VertexInput) -> VertexOutput {
+    var out: VertexOutput;
+    out.position = vec4<f32>(in.pos_uv.xy, 0.0, 1.0);
+    out.uv = in.pos_uv.zw;
+    return out;
+}
+",
+    ),
+    fragment: Some(
+        r"
+@fragment
+fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
+    let lit = textureSampleCompareLevel(shadow, shadow_sampler, uv, 0.5);
+    return vec4<f32>(lit, lit, lit, 1.0);
+}
+",
+    ),
+    prelude: None,
 };

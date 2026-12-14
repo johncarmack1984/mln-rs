@@ -5,6 +5,7 @@
 //! pass each fragment its surface's height above the ground, which its color
 //! darkens by.
 
+use mln_engine::draw::shadow::glsl::{shadow_project, shadow_sample};
 use mln_gfx::shaders::source::{GlslEsDeclarations, GlslEsSource, GlslSource};
 
 use crate::layers::pattern::glsl::pattern_pos;
@@ -226,10 +227,15 @@ MLN_LOC(1) out highp float v_elevation;
 MLN_LOC(2) flat out highp vec3 v_run;
 MLN_LOC(3) out highp vec3 v_light;
 #endif
+#ifdef SHADOWS
+MLN_LOC(5) out vec4 v_shadow_color;
+MLN_LOC(6) out highp vec4 v_shadow_coord;
+#endif
 ",
             wall_height!("4"),
             plain_shading!(),
             light_at!(),
+            mln_engine::draw::shadow::glsl::shadow_project!(),
             r"
 // The directional light `light` (`light_at`) of a surface facing `normal`,
 // at `t` (0 at the base, 1 at the top) of a wall: how much it faces the
@@ -248,9 +254,28 @@ vec2 light_of(vec3 normal, vec3 light, float t, float base, float height) {
     return vec2(directionalFraction, gradient);
 }
 
+#ifdef SHADOWS
+highp vec4 extrusion_shadow_coord(highp vec2 pos, highp float z, vec3 normal, float ndotl) {
+    highp float bias_m = props.shadow_params.y;
+    highp vec2 biased_pos = pos - normal.xy * (bias_m * MLN_ELEM(drawableVector).shadow_globe.w);
+    highp float biased_z = z + normal.z * bias_m;
+    highp vec3 coord = shadow_coord_3d(
+        biased_pos,
+        biased_z,
+        MLN_ELEM(drawableVector).shadow_flat,
+        props.shadow_flat_z,
+        MLN_ELEM(drawableVector).shadow_globe.xyz,
+        props.shadow_globe_row0.xyz,
+        props.shadow_globe_row1.xyz,
+        props.shadow_globe_row2.xyz
+    );
+    return vec4(coord, ndotl);
+}
+#endif
+
 // Sets the outputs of a surface of `color` facing `normal` in the light
 // `light`, `elevation` meters above the ground, at `opacity`.
-void set_plain_color(vec4 color, vec3 normal, vec2 light, float opacity, float elevation, float color_t) {
+void set_plain_color(vec4 color, vec3 normal, vec2 light, float opacity, float elevation, float color_t, highp vec2 pos, highp float world_z) {
 #ifdef WALL_OCCLUSION
     v_wall_height = wall_height(normal, elevation);
 #endif
@@ -261,6 +286,14 @@ void set_plain_color(vec4 color, vec3 normal, vec2 light, float opacity, float e
     v_light = vec3(light, opacity);
 #else
     v_color = shade(color, light, opacity);
+#endif
+#ifdef SHADOWS
+#ifdef ELEVATION_COLOR
+    v_shadow_color = vec4(0.0);
+#else
+    v_shadow_color = shade(color, vec2(0.0, light.y), opacity);
+#endif
+    v_shadow_coord = extrusion_shadow_coord(pos, world_z, normal, light.x);
 #endif
 }
 "
@@ -314,18 +347,42 @@ highp vec4 elevation_color(highp float elevation, highp vec3 run) {
     return mix(at_min, at_max, run.z);
 }
 #endif
+#ifdef SHADOWS
+MLN_LOC(5) in vec4 v_shadow_color;
+MLN_LOC(6) in highp vec4 v_shadow_coord;
+#endif
 ",
     wall_occlusion!("4"),
+    shadow_sample!(),
     r"
 void main() {
+#ifdef SHADOWS
+    highp float shadow_weight = 0.0;
+    if (v_shadow_coord.w > 0.0) {
+        highp float shadow_bias = props.shadow_params.z + props.shadow_params.w * (1.0 - v_shadow_coord.w);
+        shadow_weight = props.shadow_params.x * shadow_occluded(v_shadow_coord.xyz, shadow_bias);
+    }
+#endif
 #ifdef ELEVATION_COLOR
     // A roof with a color of its own, which its vertices lit.
     highp vec4 color = v_color;
     if (color.a <= 0.0) {
-        color = shade(elevation_color(v_elevation, v_run), v_light.xy, v_light.z);
+#ifdef SHADOWS
+        highp vec2 light_xy = vec2(v_light.x * (1.0 - shadow_weight), v_light.y);
+#else
+        highp vec2 light_xy = v_light.xy;
+#endif
+        color = shade(elevation_color(v_elevation, v_run), light_xy, v_light.z);
+    } else {
+#ifdef SHADOWS
+        color = mix(color, v_shadow_color, shadow_weight);
+#endif
     }
 #else
     highp vec4 color = v_color;
+#ifdef SHADOWS
+    color = mix(color, v_shadow_color, shadow_weight);
+#endif
 #endif
 #ifdef WALL_OCCLUSION
     color.rgb *= wall_occlusion(v_wall_height);
@@ -401,10 +458,13 @@ void main() {
     gl_Position = projectTileFor3D(vec2(a_pos), z);
 
     vec2 light = light_of(normal, light_at(vec2(a_pos)), t, base, height);
-    set_plain_color(color, normal, light, opacity, z - ele, MLN_ELEM(drawableVector).color_t);
+    set_plain_color(color, normal, light, opacity, z - ele, MLN_ELEM(drawableVector).color_t, vec2(a_pos), z);
 #if defined(ELEVATION_COLOR)
     if (roofed) {
         v_color = shade(roof_color, light, opacity);
+#ifdef SHADOWS
+        v_shadow_color = shade(roof_color, vec2(0.0, light.y), opacity);
+#endif
     }
 #endif
 }
@@ -491,7 +551,7 @@ macro_rules! fill_extrusion_wall_main {
     vec2 at = pos_xy.x == 0.0 ? p1 : p2;
     gl_Position = projectTileFor3D(at, z);
 
-    set_plain_color(color, normal, light_of(normal, light_at(at), t, base, height), opacity, z - ele, MLN_ELEM(drawableVector).color_t);
+    set_plain_color(color, normal, light_of(normal, light_at(at), t, base, height), opacity, z - ele, MLN_ELEM(drawableVector).color_t, at, z);
 "
         )
     };
@@ -590,8 +650,13 @@ MLN_LOC(3) flat in highp vec4 v_pattern_from;
 #if !defined(HAS_UNIFORM_u_pattern_to)
 MLN_LOC(4) flat in highp vec4 v_pattern_to;
 #endif
+#ifdef SHADOWS
+MLN_LOC(6) in vec4 v_shadow_lighting;
+MLN_LOC(7) in highp vec4 v_shadow_coord;
+#endif
 ",
     wall_occlusion!("5"),
+    shadow_sample!(),
     r"
 void main() {
 #if defined(HAS_UNIFORM_u_pattern_from)
@@ -625,7 +690,15 @@ void main() {
         color2 = texture(u_image, pos2);
     }
 
-    highp vec4 color = mix(color1, color2, props.fade) * v_lighting;
+    highp vec4 lighting = v_lighting;
+#ifdef SHADOWS
+    if (v_shadow_coord.w > 0.0) {
+        highp float shadow_bias = props.shadow_params.z + props.shadow_params.w * (1.0 - v_shadow_coord.w);
+        highp float shadow_weight = props.shadow_params.x * shadow_occluded(v_shadow_coord.xyz, shadow_bias);
+        lighting = mix(lighting, v_shadow_lighting, shadow_weight);
+    }
+#endif
+    highp vec4 color = mix(color1, color2, props.fade) * lighting;
 #ifdef WALL_OCCLUSION
     color.rgb *= wall_occlusion(v_wall_height);
 #endif
@@ -651,9 +724,14 @@ MLN_LOC(3) flat out highp vec4 v_pattern_from;
 #if !defined(HAS_UNIFORM_u_pattern_to)
 MLN_LOC(4) flat out highp vec4 v_pattern_to;
 #endif
+#ifdef SHADOWS
+MLN_LOC(6) out vec4 v_shadow_lighting;
+MLN_LOC(7) out highp vec4 v_shadow_coord;
+#endif
 ",
         wall_height!("5"),
         light_at!(),
+        shadow_project!(),
         r"
 void main() {
 #if defined(HAS_UNIFORM_u_base)
@@ -728,19 +806,44 @@ void main() {
     vec2 pos = vec2(a_pos); // extrusion top
 
     vec4 lighting = vec4(0.0, 0.0, 0.0, 1.0);
-    float directional = clamp(dot(normal, light_at(pos)), 0.0, 1.0);
-    directional = mix((1.0 - props.light_intensity), max((0.5 + props.light_intensity), 1.0), directional);
+    float ndotl = clamp(dot(normal, light_at(pos)), 0.0, 1.0);
+    float directional = mix((1.0 - props.light_intensity), max((0.5 + props.light_intensity), 1.0), ndotl);
+    float gradient = 1.0;
 
     if (normal.z == 0.0) {
         float fMin = mix(0.7, 0.98, 1.0 - props.light_intensity);
         float factor = clamp((t + max(base, 0.0)) * sqrt(max(height, 0.0) / 150.0), fMin, 1.0);
-        directional *= (1.0 - props.vertical_gradient) + (props.vertical_gradient * factor);
+        gradient = (1.0 - props.vertical_gradient) + (props.vertical_gradient * factor);
+        directional *= gradient;
     }
 
-    lighting.rgb += clamp(directional * props.light_color, mix(vec3(0.0), vec3(0.3), 1.0 - props.light_color), vec3(1.0));
+    vec3 min_light = mix(vec3(0.0), vec3(0.3), 1.0 - props.light_color);
+    lighting.rgb += clamp(directional * props.light_color, min_light, vec3(1.0));
     lighting *= opacity;
 
     v_lighting = lighting;
+#ifdef SHADOWS
+    vec4 shadow_lighting = vec4(0.0, 0.0, 0.0, 1.0);
+    float shadow_directional = (1.0 - props.light_intensity) * gradient;
+    shadow_lighting.rgb += clamp(shadow_directional * props.light_color, min_light, vec3(1.0));
+    v_shadow_lighting = shadow_lighting * opacity;
+    highp float bias_m = props.shadow_params.y;
+    highp vec2 biased_pos = pos - normal.xy * (bias_m * MLN_ELEM(drawableVector).shadow_globe.w);
+    highp float biased_z = z + normal.z * bias_m;
+    v_shadow_coord = vec4(
+        shadow_coord_3d(
+            biased_pos,
+            biased_z,
+            MLN_ELEM(drawableVector).shadow_flat,
+            props.shadow_flat_z,
+            MLN_ELEM(drawableVector).shadow_globe.xyz,
+            props.shadow_globe_row0.xyz,
+            props.shadow_globe_row1.xyz,
+            props.shadow_globe_row2.xyz
+        ),
+        ndotl
+    );
+#endif
 #ifdef WALL_OCCLUSION
     v_wall_height = wall_height(normal, z - ele);
 #endif
@@ -772,9 +875,14 @@ MLN_LOC(3) flat out highp vec4 v_pattern_from;
 #if !defined(HAS_UNIFORM_u_pattern_to)
 MLN_LOC(4) flat out highp vec4 v_pattern_to;
 #endif
+#ifdef SHADOWS
+MLN_LOC(6) out vec4 v_shadow_lighting;
+MLN_LOC(7) out highp vec4 v_shadow_coord;
+#endif
 ",
         wall_height!("5"),
         light_at!(),
+        shadow_project!(),
         r"
 void main() {
     vec2 instancePos = vec2(a_outline_pos);
@@ -873,19 +981,44 @@ void main() {
     vec2 pos = vec2(edgedistance, z * MLN_ELEM(drawableVector).height_factor); // extrusion side
 
     vec4 lighting = vec4(0.0, 0.0, 0.0, 1.0);
-    float directional = clamp(dot(normal, light_at(at)), 0.0, 1.0);
-    directional = mix((1.0 - props.light_intensity), max((0.5 + props.light_intensity), 1.0), directional);
+    float ndotl = clamp(dot(normal, light_at(at)), 0.0, 1.0);
+    float directional = mix((1.0 - props.light_intensity), max((0.5 + props.light_intensity), 1.0), ndotl);
+    float gradient = 1.0;
 
     if (normal.z == 0.0) {
         float fMin = mix(0.7, 0.98, 1.0 - props.light_intensity);
         float factor = clamp((t + max(base, 0.0)) * sqrt(max(height, 0.0) / 150.0), fMin, 1.0);
-        directional *= (1.0 - props.vertical_gradient) + (props.vertical_gradient * factor);
+        gradient = (1.0 - props.vertical_gradient) + (props.vertical_gradient * factor);
+        directional *= gradient;
     }
 
-    lighting.rgb += clamp(directional * props.light_color, mix(vec3(0.0), vec3(0.3), 1.0 - props.light_color), vec3(1.0));
+    vec3 min_light = mix(vec3(0.0), vec3(0.3), 1.0 - props.light_color);
+    lighting.rgb += clamp(directional * props.light_color, min_light, vec3(1.0));
     lighting *= opacity;
 
     v_lighting = lighting;
+#ifdef SHADOWS
+    vec4 shadow_lighting = vec4(0.0, 0.0, 0.0, 1.0);
+    float shadow_directional = (1.0 - props.light_intensity) * gradient;
+    shadow_lighting.rgb += clamp(shadow_directional * props.light_color, min_light, vec3(1.0));
+    v_shadow_lighting = shadow_lighting * opacity;
+    highp float bias_m = props.shadow_params.y;
+    highp vec2 biased_pos = at - normal.xy * (bias_m * MLN_ELEM(drawableVector).shadow_globe.w);
+    highp float biased_z = z + normal.z * bias_m;
+    v_shadow_coord = vec4(
+        shadow_coord_3d(
+            biased_pos,
+            biased_z,
+            MLN_ELEM(drawableVector).shadow_flat,
+            props.shadow_flat_z,
+            MLN_ELEM(drawableVector).shadow_globe.xyz,
+            props.shadow_globe_row0.xyz,
+            props.shadow_globe_row1.xyz,
+            props.shadow_globe_row2.xyz
+        ),
+        ndotl
+    );
+#endif
 #ifdef WALL_OCCLUSION
     v_wall_height = wall_height(normal, z - ele);
 #endif

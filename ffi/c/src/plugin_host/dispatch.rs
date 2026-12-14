@@ -62,6 +62,9 @@ pub(crate) fn handle_host_call(
         HostOp::FrameGroundHeight => context::frame_ground_height(handle, req),
         HostOp::FrameGroundDepthTexture => context::frame_ground_depth_texture(owner, handle),
         HostOp::FrameCollisionShapes => context::frame_collision_shapes(handle),
+        HostOp::FrameShadowMapTexture => context::frame_shadow_map_texture(owner, handle),
+        HostOp::FrameShadowCasterProjection => context::frame_shadow_caster_projection(handle, req),
+        HostOp::FrameShadowTileReceiver => context::frame_shadow_tile_receiver(handle, req),
 
         // 0x0400: Tile & TileGeometry
         HostOp::TileInfo => context::tile_info(handle),
@@ -80,6 +83,7 @@ pub(crate) fn handle_host_call(
         // 0x0500: UpdateCx, PrepareCx & PaintResources
         HostOp::UpdateCxInfo => context::update_cx_info(handle),
         HostOp::UpdateCxPickTiles => context::update_cx_pick_tiles(handle, req),
+        HostOp::UpdateCxSetElevationBounds => context::update_cx_set_elevation_bounds(handle, req),
         HostOp::PrepareCxInfo => context::prepare_cx_info(handle),
         HostOp::PrepareCxTileResources => context::prepare_cx_tile_resources(handle, req),
         HostOp::PrepareCxTakeTileChanges => context::prepare_cx_take_tile_changes(handle, req),

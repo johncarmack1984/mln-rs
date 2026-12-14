@@ -10,14 +10,14 @@ use std::sync::{Arc, Once};
 use glow::HasContext;
 use mln_gfx::Size;
 use mln_gfx::gpu::validation::{
-    self, BindingsTags, BufferInfo, GeometryTags, LayoutTags, Lookup, PipelineTags, ShaderBinding, TextureInfo,
-    no_pass, open_pass,
+    self, BindingsTags, BufferInfo, GeometryTags, LayoutTags, Lookup, PipelineTags, SamplerInfo, ShaderBinding,
+    TextureInfo, no_pass, open_pass,
 };
 use mln_gfx::gpu::{
     BindingsDesc, BindingsId, BufferDesc, BufferId, BufferRange, BufferUsage, Caps, ClipDepthRange, Draw, DrawOffsets,
-    FixedState, GeometryDesc, GeometryId, Gpu, GpuError, LoadOp, PassDesc, PassState, PipelineDesc, PipelineId,
-    ReadbackId, ResourceId, SamplerId, ShaderId, ShaderKey, SlotMap, StencilClearMethod, TextureDesc, TextureFormat,
-    TextureId, TextureRegion, TextureUsage, VertexBufferLayout, VertexStep,
+    FixedState, FramebufferOrigin, GeometryDesc, GeometryId, Gpu, GpuError, LoadOp, PassDesc, PassState, PipelineDesc,
+    PipelineId, ReadbackId, ResourceId, SamplerId, ShaderId, ShaderKey, SlotMap, StencilClearMethod, TextureDesc,
+    TextureFormat, TextureId, TextureRegion, TextureUsage, VertexBufferLayout, VertexStep,
 };
 use mln_gfx::shaders::bindings::{BlockBinding, TextureSlot};
 use mln_gfx::texture2d::{MAX_ACTIVE_TEXTURE_UNITS, SamplerState};
@@ -98,6 +98,8 @@ struct Sampler {
     /// single-level texture, so drivers such as older Mesa llvmpipe do not
     /// apply anisotropic multi-tap filtering on level 0.
     unmipmapped: Option<SamplerID>,
+    /// Whether this sampler performs hardware depth comparison.
+    compare: bool,
 }
 
 /// A uniform block of a program.
@@ -134,6 +136,8 @@ pub(crate) struct Program {
     /// The slots of the textures it samples. A texture's sampler reads the
     /// texture unit of its slot.
     pub(crate) textures: Vec<TextureSlot>,
+    /// Precomputed bindings checked by [`validation::check_bindings`].
+    reads: Vec<ShaderBinding>,
     /// The GL location of each per-vertex attribute, by the program's
     /// location of it.
     pub(crate) vertex_locations: Vec<(u32, u32)>,
@@ -477,6 +481,7 @@ impl GlGpu {
                 max_texture_size: max_texture_size.max(0) as u32,
                 half_float_render_targets,
                 clip_depth: ClipDepthRange::NegativeOneToOne,
+                framebuffer_origin: FramebufferOrigin::BottomLeft,
                 stencil_clear: StencilClearMethod::Draw,
                 cpu_rasterizer: renderer.contains("llvmpipe") || renderer.contains("softpipe"),
                 max_line_width,
@@ -808,6 +813,7 @@ impl GlGpu {
             blocks: Vec::new(),
             global_index: None,
             textures: Vec::with_capacity(declared.textures.len()),
+            reads: Vec::with_capacity(declared.buffers.len() + declared.textures.len()),
             vertex_locations: Vec::with_capacity(declared.attributes.len()),
             instance_locations: Vec::with_capacity(declared.instance_attributes.len()),
         };
@@ -832,7 +838,10 @@ impl GlGpu {
                             .flatten();
                         BlockElements { size, windows, offset: offset.map(IntUniform::new) }
                     });
-                    program.blocks.push(Block { id: info.id, size: size.max(0) as usize, elements });
+                    let block_size = size.max(0) as usize;
+                    let min_size = elements.as_ref().map_or(block_size, |e| e.size) as u64;
+                    program.reads.push(ShaderBinding::Buffer { id: info.id.into(), min_size });
+                    program.blocks.push(Block { id: info.id, size: block_size, elements });
                     Ok(())
                 })?;
                 program.global_index =
@@ -848,6 +857,7 @@ impl GlGpu {
                         }
                         gl.uniform_1_i32(Some(&location), slot.index() as i32);
                         program.textures.push(slot);
+                        program.reads.push(ShaderBinding::Texture { slot, depth_compare: texture.is_depth_compare() });
                     }
                 }
                 for (location, step, attribute) in declared.locations() {
@@ -1310,17 +1320,30 @@ impl Gpu for GlGpu {
                     if max_anisotropy > 1.0 {
                         gl.sampler_parameter_f32(sampler, TEXTURE_MAX_ANISOTROPY, max_anisotropy);
                     }
+                    if let Some(compare) = state.compare {
+                        gl.sampler_parameter_i32(
+                            sampler,
+                            glow::TEXTURE_COMPARE_MODE,
+                            glow::COMPARE_REF_TO_TEXTURE as i32,
+                        );
+                        gl.sampler_parameter_i32(
+                            sampler,
+                            glow::TEXTURE_COMPARE_FUNC,
+                            enums::compare_function(compare) as i32,
+                        );
+                    }
                     Ok::<_, GpuError>(sampler)
                 }
             };
-            let min_filter = match (state.filter, state.mipmapped) {
+            let mipmapped = state.uses_mipmaps();
+            let min_filter = match (state.filter, mipmapped) {
                 (TextureFilterType::Nearest, false) => glow::NEAREST,
                 (TextureFilterType::Linear, false) => glow::LINEAR,
                 (TextureFilterType::Nearest, true) => glow::NEAREST_MIPMAP_LINEAR,
                 (TextureFilterType::Linear, true) => glow::LINEAR_MIPMAP_LINEAR,
             };
             let object = make(min_filter as i32, anisotropy)?;
-            let unmipmapped = if state.mipmapped {
+            let unmipmapped = if mipmapped {
                 match make(enums::texture_filter(state.filter), 1.0) {
                     Ok(twin) => Some(twin),
                     Err(error) => {
@@ -1332,7 +1355,7 @@ impl Gpu for GlGpu {
             } else {
                 None
             };
-            Ok::<_, GpuError>(Sampler { object, unmipmapped })
+            Ok::<_, GpuError>(Sampler { object, unmipmapped, compare: state.compare.is_some() })
         })?;
         Ok(self.samplers.insert(sampler))
     }
@@ -1373,20 +1396,13 @@ impl Gpu for GlGpu {
 
     fn create_bindings(&mut self, desc: &BindingsDesc<'_>) -> Result<BindingsId, GpuError> {
         let program = self.shaders.require(desc.shader)?;
-        // A block that reads a storage buffer reads one element of it.
-        let blocks = program.blocks.iter().map(|block| ShaderBinding::Buffer {
-            id: block.id.into(),
-            min_size: block.elements.as_ref().map_or(block.size, |elements| elements.size) as u64,
-        });
-        let textures = program.textures.iter().map(|&slot| ShaderBinding::Texture { slot });
-        let reads: Vec<ShaderBinding> = blocks.chain(textures).collect();
         let elements = {
             let (buffer, texture) = self.lookup();
-            let sampler = |id| self.samplers.contains_key(id);
+            let sampler = |id| self.samplers.get(id).map(|sampler| SamplerInfo { compare: sampler.compare });
             let lookup = Lookup { buffer: &buffer, texture: &texture, sampler: &sampler };
             validation::check_bindings(
                 desc,
-                &reads,
+                &program.reads,
                 self.caps.buffer_offset_alignment,
                 self.caps.binds_vertex_buffers,
                 &lookup,

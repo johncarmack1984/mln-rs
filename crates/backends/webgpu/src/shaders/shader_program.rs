@@ -26,10 +26,14 @@ pub(crate) enum BindingType {
     Sampler,
     /// The sampler of an unfilterable texture.
     NonFilteringSampler,
+    /// A hardware depth-comparison sampler.
+    ComparisonSampler,
     Texture,
     /// A texture whose format can't be filtered, or that the shader only
     /// reads with `textureLoad`.
     UnfilterableTexture,
+    /// A depth texture sampled with a comparison sampler.
+    DepthTexture,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -162,7 +166,7 @@ fn to_primitive_topology(draw_mode_type: DrawModeType) -> Option<wgpu::Primitive
     })
 }
 
-fn compare_function(func: CompareFunction) -> wgpu::CompareFunction {
+pub(crate) fn compare_function(func: CompareFunction) -> wgpu::CompareFunction {
     use CompareFunction as C;
     match func {
         C::Never => wgpu::CompareFunction::Never,
@@ -563,8 +567,14 @@ impl BindingType {
             BindingType::ReadOnlyStorageBuffer => buffer(wgpu::BufferBindingType::Storage { read_only: true }),
             BindingType::Sampler => wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
             BindingType::NonFilteringSampler => wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
+            BindingType::ComparisonSampler => wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
             BindingType::Texture => texture(true),
             BindingType::UnfilterableTexture => texture(false),
+            BindingType::DepthTexture => wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Depth,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
         }
     }
 }

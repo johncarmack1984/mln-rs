@@ -372,6 +372,7 @@ pub(super) fn to_sampler(s: SamplerState) -> GfxSamplerState {
         },
         max_anisotropy: s.max_anisotropy.max(1),
         mipmapped: s.mipmapped,
+        compare: None,
     }
 }
 
@@ -410,6 +411,7 @@ pub(super) fn to_evaluation(ev: PluginEvaluation, time_point: Option<Instant>) -
         reads_collision_shapes: ev.reads_collision_shapes,
         reads_backdrop: ev.reads_backdrop,
         blends: ev.blends,
+        casts_shadow: ev.casts_shadow,
         placement: ev.placement.map(to_placement_params),
         ..Evaluation::NONE
     }

@@ -150,6 +150,8 @@ pub enum TextureRead {
     Filtered,
     Unfiltered,
     Texels,
+    /// Depth texture sampled with hardware comparison filtering (shadow maps).
+    DepthCompare,
 }
 
 /// Texture binding slot declared by a program.

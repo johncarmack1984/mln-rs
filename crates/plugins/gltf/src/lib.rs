@@ -20,6 +20,7 @@
 mod glb;
 mod glsl;
 mod layer;
+#[cfg(target_vendor = "apple")]
 mod msl;
 mod program;
 mod wgsl;

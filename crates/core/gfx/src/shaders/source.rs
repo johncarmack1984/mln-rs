@@ -32,6 +32,15 @@ pub struct Sources {
 }
 
 impl Sources {
+    /// Whether this build compiles WGSL sources (`wgsl` feature).
+    pub const WGSL_ENABLED: bool = cfg!(feature = "wgsl");
+    /// Whether this build compiles MSL sources (`msl` feature).
+    pub const MSL_ENABLED: bool = cfg!(feature = "msl");
+    /// Whether this build compiles GLSL sources (`glsl` feature).
+    pub const GLSL_ENABLED: bool = cfg!(feature = "glsl");
+    /// Whether this build compiles GLSL ES sources (`glsl-es` feature).
+    pub const GLSL_ES_ENABLED: bool = cfg!(feature = "glsl-es");
+
     /// No text in any language.
     pub const NONE: Sources = Sources { wgsl: None, msl: None, glsl: None, glsl_es: None, defines: &[] };
 

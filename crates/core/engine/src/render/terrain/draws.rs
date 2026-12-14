@@ -12,6 +12,7 @@ use mln_gfx::cull_face_mode::CullFaceMode;
 use mln_gfx::gpu::{ClipDepthRange, Gpu, ShaderKey};
 use mln_gfx::projection_variant::ProjectionVariant;
 use mln_gfx::shaders::bindings::TextureSlot;
+use mln_gfx::shaders::program::Define;
 use mln_gfx::{AttributeDataType, DepthMaskType, DrawMode};
 use mln_style::crs::WorldMapping;
 use mln_style::tile_id::CanonicalTileID;
@@ -23,7 +24,7 @@ use crate::draw::context::Context;
 use crate::draw::draws::{Depth, Draw, Group};
 use crate::draw::indexes::Indexes;
 use crate::draw::objects::{DrawGeometry, Mesh, Textures};
-use crate::draw::projection::zero_to_one_clip_z;
+use crate::draw::projection::{TileTransform, zero_to_one_clip_z};
 use crate::draw::range::DrawRange;
 use crate::draw::store::IndexBuffer;
 use crate::draw::vertex_attribute::{SharedAttribute, Uniforms, VertexAttributeArray};
@@ -32,12 +33,15 @@ use crate::geo::{HillshadeGroundFrame, hillshade_ground_frames};
 use crate::layer::layer_drawing::TileMap;
 use crate::log_target;
 use crate::render::paint_parameters::PaintParameters;
+use crate::render::shadow::SHADOWS_DEFINE;
 use crate::render::terrain::programs;
 use crate::render::terrain::ubo::{HillshadeTilePropsUBO, TerrainDrawableUBO, TerrainFog, TerrainSurfaceUBO};
 
 /// The slots of the programs' textures that the draws bind.
+const SHADOW_MAP_SLOT: TextureSlot = programs::TERRAIN.texture_slot("shadow_map");
 const GROUND_DEM_SLOT: TextureSlot = programs::TERRAIN.texture_slot("ground_dem");
 const DRAPE_SLOT: TextureSlot = programs::TERRAIN.texture_slot("drape");
+const TERRAIN_SHADOWS: Define = programs::TERRAIN.define(SHADOWS_DEFINE);
 
 /// A grid, in the context's stores.
 struct SharedMesh {
@@ -60,8 +64,8 @@ struct StackDraws {
     frame: Group,
 }
 
-/// How the draws were made: the projection variant of their shader, and
-/// whether their grids have skirts.
+/// How the draws and grids were made: the projection variant and whether their
+/// grids have skirts.
 type BuiltFor = (ProjectionVariant, bool);
 
 /// The draws of the terrain's tiles, a set for each stack, which draw in the
@@ -116,8 +120,10 @@ impl TerrainDraws {
     ) {
         let stacks = drapes.stacks();
         let draws = stacks > 0 || ground;
-        let shaders = cover.filter(|_| draws).and_then(|_| self.shaders(gpu, parameters.context, parameters.view));
-        let (Some((cover, dems)), Some([shader, depth_shader])) = (cover, shaders) else {
+        let has_shadows = parameters.shadow.as_deref().is_some_and(|shadow| shadow.params().ground_darkening > 1e-5);
+        let shaders =
+            cover.filter(|_| draws).and_then(|_| self.shaders(gpu, parameters.context, parameters.view, has_shadows));
+        let (Some((cover, dems)), Some([surface_shader, depth_shader])) = (cover, shaders) else {
             self.stacks.clear();
             self.depth = None;
             self.ground = None;
@@ -129,6 +135,7 @@ impl TerrainDraws {
 
         let cull_face_mode = CullFaceMode::back_ccw();
         let (view, proj_matrix) = (parameters.view, &parameters.transform_params.proj_matrix);
+        let shadow = parameters.shadow.as_deref().filter(|_| has_shadows);
         let context = &mut *parameters.context;
         let built_for = (variant(view), surface.skirts);
         if self.built_for != Some(built_for) {
@@ -174,6 +181,9 @@ impl TerrainDraws {
                 zero_to_one_clip_z(&mut projection.fallback_matrix);
             }
             let projection = projection.ubo();
+            let unwrapped = tile.id.to_unwrapped();
+            let shadow_tile = shadow.map(|shadow| shadow.tile_receiver(&unwrapped, TileTransform::NONE));
+            let shadow_map = shadow.map(super::super::shadow::pass::FrameShadow::map);
             // Only a stack with a light reads them.
             let mut ground_frames = self.ground_frames.entry(&tile.id).map(|entry| entry.value);
             // The ground's depth is the surface's without the skirts, which
@@ -192,6 +202,7 @@ impl TerrainDraws {
                 // the stacks above test, so it draws transparent there. The
                 // surface depth's draws draw so everywhere.
                 let mut drape_coords = [1.0, 0.0, 0.0, 0.0];
+                let stack_shadow = matches!(set, Set::Stack(_)) && has_shadows;
                 let draw = if matches!(set, Set::Ground) {
                     let Some(mesh) = ground_mesh.map(|index| &meshes[index]) else {
                         continue;
@@ -212,17 +223,19 @@ impl TerrainDraws {
                     let drape = drape.clone();
                     drape_coords = coords;
                     let mesh = &meshes[surface_mesh];
-                    let mesh = || mesh_objects(context, &shader, ColorMode::alpha_blended(), mesh, cull_face_mode);
+                    let mesh =
+                        || mesh_objects(context, &surface_shader, ColorMode::alpha_blended(), mesh, cull_face_mode);
                     let draw = entry.value.get_or_insert_with(mesh);
                     if let Some(objects) = context.mesh_mut(draw) {
+                        objects.set_shader_define(TERRAIN_SHADOWS, stack_shadow);
                         objects.set_texture(DRAPE_SLOT, Some(&drape));
+                        objects.set_texture(SHADOW_MAP_SLOT, stack_shadow.then_some(shadow_map).flatten());
                     }
                     draw
                 };
                 if let Some(objects) = context.mesh_mut(draw) {
                     objects.set_texture(GROUND_DEM_SLOT, Some(dem_texture));
                 }
-                let drawable = TerrainDrawableUBO { dem_coords, drape_coords };
                 // Nearest the center first: one draw of each tile.
                 let frame_draw = Draw {
                     order: index as i64,
@@ -244,6 +257,13 @@ impl TerrainDraws {
                         ..light.tile
                     }
                 });
+                let shadow_tile = stack_shadow.then_some(shadow_tile).flatten().unwrap_or_default();
+                let drawable = TerrainDrawableUBO {
+                    dem_coords,
+                    drape_coords,
+                    shadow_flat: shadow_tile.flat,
+                    shadow_globe: shadow_tile.globe,
+                };
                 if matches!(set, Set::Ground) {
                     draws.frame.push_at(draw, tile.id, &projection, frame_draw, drawable);
                 } else {
@@ -251,7 +271,18 @@ impl TerrainDraws {
                 }
             }
         }
-        let surface_ubo = TerrainSurfaceUBO::new(&surface.props, &fog);
+        let surface_ubo = match shadow {
+            Some(shadow) => {
+                let p = shadow.params();
+                TerrainSurfaceUBO::with_shadow(
+                    &surface.props,
+                    &fog,
+                    [p.ground_darkening, p.depth_bias, 0.0, 0.0],
+                    shadow.frame_receiver(),
+                )
+            }
+            None => TerrainSurfaceUBO::new(&surface.props, &fog),
+        };
         for (set, StackDraws { frame, .. }) in sets(&mut self.stacks, &mut self.depth, &mut self.ground) {
             let light = set.stack().and_then(|stack| lights.light(stack)).map(|light| light.props).unwrap_or_default();
             frame.block(&surface_ubo).block(&light).finish(gpu, context, None, []);
@@ -269,11 +300,23 @@ impl TerrainDraws {
     /// failed to make either, logged when it starts failing. The context
     /// keeps what it made and what the backend refused
     /// ([`Context::shader`]), so asking again costs no build.
-    pub(crate) fn shaders(&mut self, gpu: &mut dyn Gpu, context: &mut Context, view: &View) -> Option<[ShaderKey; 2]> {
+    pub(crate) fn shaders(
+        &mut self,
+        gpu: &mut dyn Gpu,
+        context: &mut Context,
+        view: &View,
+        shadows: bool,
+    ) -> Option<[ShaderKey; 2]> {
         let variant = variant(view);
-        let shaders = [&programs::TERRAIN, &programs::TERRAIN_DEPTH]
-            .map(|program| context.shader_key(program, Uniforms::default(), variant));
-        if let Err(error) = shaders.iter().try_for_each(|shader| context.shader(gpu, shader).map(|_| ())) {
+        let surface_shader = context.shader_key(&programs::TERRAIN, Uniforms::default(), variant);
+        let depth_shader = context.shader_key(&programs::TERRAIN_DEPTH, Uniforms::default(), variant);
+        let shaders = [surface_shader, depth_shader];
+        let mut check = shaders.iter().try_for_each(|shader| context.shader(gpu, shader).map(|_| ()));
+        if check.is_ok() && shadows {
+            let shadow_shader = shaders[0].clone().with_define(TERRAIN_SHADOWS);
+            check = context.shader(gpu, &shadow_shader).map(|_| ());
+        }
+        if let Err(error) = check {
             if !self.failed {
                 tracing::warn!(target: log_target::RENDER, error = %error, "Terrain draws nothing on this backend");
             }

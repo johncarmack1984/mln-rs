@@ -22,8 +22,8 @@ use windows::Win32::Graphics::Direct3D12::{
 
 use crate::heaps::{SAMPLER_HEAP_SIZE, TABLE_SIZE};
 use crate::shaders::hlsl::{
-    ROOT_CONSTANT_SPACE, SAMPLER_HEAP_SPACE, SAMPLER_INDEX_REGISTER, SPECIAL_CONSTANTS_REGISTER,
-    SPECIAL_CONSTANTS_VALUES,
+    COMPARISON_SAMPLER_HEAP_SPACE, ROOT_CONSTANT_SPACE, SAMPLER_HEAP_SPACE, SAMPLER_INDEX_REGISTER,
+    SPECIAL_CONSTANTS_REGISTER, SPECIAL_CONSTANTS_VALUES,
 };
 
 /// The parameter of the root constants.
@@ -126,23 +126,35 @@ pub(crate) fn create(device: &ID3D12Device) -> Result<ID3D12RootSignature, GpuEr
         RegisterSpace: image_space,
         OffsetInDescriptorsFromTableStart: 0,
     };
-    let samplers = D3D12_DESCRIPTOR_RANGE {
-        RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER,
-        NumDescriptors: SAMPLER_HEAP_SIZE,
-        BaseShaderRegister: 0,
-        RegisterSpace: u32::from(SAMPLER_HEAP_SPACE),
-        OffsetInDescriptorsFromTableStart: 0,
-    };
-    let table = |range: &D3D12_DESCRIPTOR_RANGE, visibility| D3D12_ROOT_PARAMETER {
+    let samplers = [
+        D3D12_DESCRIPTOR_RANGE {
+            RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER,
+            NumDescriptors: SAMPLER_HEAP_SIZE,
+            BaseShaderRegister: 0,
+            RegisterSpace: u32::from(SAMPLER_HEAP_SPACE),
+            OffsetInDescriptorsFromTableStart: 0,
+        },
+        D3D12_DESCRIPTOR_RANGE {
+            RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER,
+            NumDescriptors: SAMPLER_HEAP_SIZE,
+            BaseShaderRegister: 0,
+            RegisterSpace: u32::from(COMPARISON_SAMPLER_HEAP_SPACE),
+            OffsetInDescriptorsFromTableStart: 0,
+        },
+    ];
+    let table = |ranges: &[D3D12_DESCRIPTOR_RANGE], visibility| D3D12_ROOT_PARAMETER {
         ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
         Anonymous: D3D12_ROOT_PARAMETER_0 {
-            DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE { NumDescriptorRanges: 1, pDescriptorRanges: range },
+            DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE {
+                NumDescriptorRanges: ranges.len() as u32,
+                pDescriptorRanges: ranges.as_ptr(),
+            },
         },
         ShaderVisibility: visibility,
     };
     debug_assert_eq!(parameters.len() as u32, TEXTURE_TABLE);
     // A vertex stage loads texels, without a sampler.
-    parameters.push(table(&textures, all));
+    parameters.push(table(std::slice::from_ref(&textures), all));
     parameters.push(descriptor(D3D12_ROOT_PARAMETER_TYPE_SRV, SAMPLER_INDEX_REGISTER, image_space, pixel));
     parameters.push(table(&samplers, pixel));
     debug_assert_eq!(parameters.len() as u32, SPECIAL_CONSTANTS);

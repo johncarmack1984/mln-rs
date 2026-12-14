@@ -1,7 +1,7 @@
 //! How the renderer's textures are sampled, and the formats they have.
 
 use crate::gpu::TextureFormat;
-use crate::types::{TextureChannelDataType, TextureFilterType, TexturePixelType, TextureWrapType};
+use crate::types::{CompareFunction, TextureChannelDataType, TextureFilterType, TexturePixelType, TextureWrapType};
 
 pub const MAX_ACTIVE_TEXTURE_UNITS: i32 = 8;
 
@@ -19,6 +19,9 @@ pub struct SamplerState {
     /// Whether it blends the two mip levels nearest a pixel's footprint, of
     /// a texture with mips. Without, it reads level 0 only.
     pub mipmapped: bool,
+    /// Depth comparison function for shadow-map sampling (`None` for ordinary
+    /// color samplers).
+    pub compare: Option<CompareFunction>,
 }
 
 impl Default for SamplerState {
@@ -29,17 +32,26 @@ impl Default for SamplerState {
             wrap_v: TextureWrapType::Clamp,
             max_anisotropy: 1,
             mipmapped: false,
+            compare: None,
         }
     }
 }
 
 impl SamplerState {
+    /// Whether the sampler blends mip levels: `mipmapped`, and never for a
+    /// comparison sampler (depth textures cannot be mipmapped).
+    #[must_use]
+    pub const fn uses_mipmaps(self) -> bool {
+        self.mipmapped && self.compare.is_none()
+    }
+
     /// The anisotropy it filters with, as
     /// [`max_anisotropy`](Self::max_anisotropy) says: at least 1, and 1
-    /// unless the sampler is `Linear` and `mipmapped`.
+    /// unless the sampler is `Linear`, `mipmapped`, and not a comparison
+    /// sampler.
     #[must_use]
     pub fn anisotropy(self) -> u8 {
-        if self.filter == TextureFilterType::Linear && self.mipmapped { self.max_anisotropy.max(1) } else { 1 }
+        if self.filter == TextureFilterType::Linear && self.uses_mipmaps() { self.max_anisotropy.max(1) } else { 1 }
     }
 }
 

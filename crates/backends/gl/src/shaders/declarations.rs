@@ -161,10 +161,15 @@ pub(crate) fn program(
         if texture.is_unused() || !stage.reads(texture.stages) {
             continue;
         }
-        let precision = precision::sampler(declarations, texture)
-            .map_or(String::new(), |precision| format!("{} ", precision.qualifier()));
         write_conditional(&mut out, program.variant_condition(texture.variants).as_deref(), |out| {
-            let _ = writeln!(out, "uniform {precision}sampler2D u_{};", texture.name);
+            if texture.is_depth_compare() {
+                // GLSL ES 3.00 has no default precision for `sampler2DShadow`.
+                let _ = writeln!(out, "uniform highp sampler2DShadow u_{};", texture.name);
+            } else {
+                let precision = precision::sampler(declarations, texture)
+                    .map_or(String::new(), |precision| format!("{} ", precision.qualifier()));
+                let _ = writeln!(out, "uniform {precision}sampler2D u_{};", texture.name);
+            }
         });
     }
     Ok(out)

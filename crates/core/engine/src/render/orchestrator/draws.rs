@@ -2,7 +2,7 @@
 
 use mln_gfx::gpu::{CompileJob, Gpu, Scissor, TargetFormats};
 
-use super::{RenderOrchestrator, SourceContents, layer_source};
+use super::{RenderOrchestrator, SourceContents, layer_source, layer_source_id};
 use crate::draw::context::Context;
 use crate::draw::draws::{ClipLayerDepth, DrawOrder, Group, depth_range_size};
 use crate::draw::resources::Resources;
@@ -81,6 +81,16 @@ impl RenderOrchestrator {
                 current_layer = current_layer.wrapping_sub(1);
             });
         }
+        if let Some(shadow_targets) = self.shadow_pass.targets() {
+            for layer in &self.layers {
+                layer.visit_shadow_group(&mut |group| {
+                    group.prepare_pipelines(gpu, context, layer_composite, shadow_targets, false, spawn);
+                });
+            }
+        }
+        if self.ground_shadow_pass.is_active() {
+            self.ground_shadow_pass.prepare_pipelines(gpu, context, layer_composite, passes.targets, spawn);
+        }
     }
 
     /// Cutoffs for the main map's draw groups: [`PassCutoffs::depth_test`]
@@ -143,6 +153,7 @@ impl RenderOrchestrator {
             }
         }
         self.globe_depth_pass.upload(gpu, context);
+        self.ground_shadow_pass.upload(gpu, context);
         self.terrain.upload(gpu, context);
         if let Some(sky) = self.sky_pass.sky() {
             sky.upload(gpu, context);
@@ -173,6 +184,20 @@ impl RenderOrchestrator {
                     layer.render(gpu, parameters, order, false);
                 }
             }
+            DrawOrder::BottomUp if parameters.pass == Pass::Translucent && self.ground_shadow_pass.is_active() => {
+                let mut ground_drawn = false;
+                for layer in &mut self.layers {
+                    if !ground_drawn
+                        && !layer.is_routed()
+                        && layer.is_renderable()
+                        && (layer.volume() || layer.casts_shadow())
+                    {
+                        self.ground_shadow_pass.render(gpu, parameters);
+                        ground_drawn = true;
+                    }
+                    layer.render(gpu, parameters, order, false);
+                }
+            }
             DrawOrder::BottomUp => {
                 for layer in &mut self.layers {
                     layer.render(gpu, parameters, order, false);
@@ -183,6 +208,46 @@ impl RenderOrchestrator {
                     layer.render(gpu, parameters, order, false);
                 }
             }
+        }
+    }
+
+    /// Renders all shadow-casting layers into the frame's depth-only shadow map
+    /// pass, if shadows are active.
+    pub(crate) fn render_shadows(&mut self, gpu: &mut dyn Gpu, parameters: &mut PaintParameters<'_>) {
+        let Some(pass) = self.shadow_pass.pass(gpu, parameters.context) else {
+            return;
+        };
+        let shadow_size = pass.size;
+        if let Err(error) = parameters.begin_self_contained_pass(gpu, pass) {
+            parameters.context.fail(format!("Beginning the shadow map pass failed: {error}"));
+            return;
+        }
+        let saved = (
+            parameters.pass,
+            parameters.depth_layout,
+            parameters.current_layer,
+            parameters.opaque_pass_cutoff,
+            parameters.scissor_rect,
+        );
+        // Full [0, 1] depth range and translucent-only selection so both opaque
+        // and translucent casters render in a single depth-only pass.
+        parameters.pass = Pass::Translucent;
+        parameters.depth_layout = crate::render::paint_parameters::LayerDepthLayout::default();
+        parameters.current_layer = 0;
+        parameters.opaque_pass_cutoff = u32::MAX;
+        parameters.scissor_rect = Scissor::whole(shadow_size);
+        for layer in &mut self.layers {
+            layer.render_shadows(gpu, parameters);
+        }
+        (
+            parameters.pass,
+            parameters.depth_layout,
+            parameters.current_layer,
+            parameters.opaque_pass_cutoff,
+            parameters.scissor_rect,
+        ) = saved;
+        if let Err(error) = parameters.end_pass(gpu) {
+            parameters.context.fail(format!("Ending the shadow map pass failed: {error}"));
         }
     }
 
@@ -315,6 +380,7 @@ impl RenderOrchestrator {
                 _ => false,
             }
         };
+        let current_shadow_epoch = paint_parameters.shadow.as_ref().map_or(0, |shadow| shadow.epoch());
         if let Some(prev) = &mut self.draw_frame_state {
             if prev.view != *paint_parameters.view
                 || prev.pixel_ratio_bits != pixel_ratio_bits
@@ -335,9 +401,14 @@ impl RenderOrchestrator {
                 self.draw_epochs.ground = self.draw_epochs.ground.wrapping_add(1);
                 prev.ground = current_ground;
             }
+            if prev.shadow_epoch != current_shadow_epoch {
+                self.draw_epochs.shadow = self.draw_epochs.shadow.wrapping_add(1);
+                prev.shadow_epoch = current_shadow_epoch;
+            }
         } else {
             self.draw_epochs.base = self.draw_epochs.base.wrapping_add(1);
             self.draw_epochs.ground = self.draw_epochs.ground.wrapping_add(1);
+            self.draw_epochs.shadow = self.draw_epochs.shadow.wrapping_add(1);
             self.draw_frame_state = Some(super::DrawFrameState {
                 view: paint_parameters.view.clone(),
                 pixel_ratio_bits,
@@ -346,6 +417,7 @@ impl RenderOrchestrator {
                 terrain: paint_parameters.terrain,
                 composites_with_frame_depth: paint_parameters.composites_with_frame_depth,
                 ground: current_ground,
+                shadow_epoch: current_shadow_epoch,
             });
         }
     }
@@ -384,6 +456,40 @@ impl RenderOrchestrator {
         let stands = frame.terrain && layers().any(|layer| layer.terrain().stands());
         let hides = layers().any(|layer| layer.terrain().hides_behind_ground());
         paint_parameters.ground = self.terrain.update_ground(paint_parameters, stands, hides);
+
+        let shadow_wanted = update_parameters.mode != MapMode::Tile
+            && *paint_parameters.light.shadow_intensity.uniform() > 0.0
+            && *paint_parameters.light.intensity.uniform() > 0.0
+            && layers().any(RenderLayer::casts_shadow);
+        let content_elevation_m = if shadow_wanted {
+            let mut min_rel = f64::from(self.min_content_elevation(frame));
+            let mut max_rel = 0.0_f64;
+            for &index in &frame.layers {
+                let layer = &*self.layers[index as usize];
+                let (layer_min, layer_max) = layer.base().elevation_bounds;
+                min_rel = min_rel.min(f64::from(layer_min));
+                max_rel = max_rel.max(f64::from(layer_max)).max(f64::from(layer.base().evaluation.max_elevation));
+                if let Some(source_id) = layer_source_id(layer)
+                    && let Some(tiles) = self.source_tiles(source_id)
+                {
+                    max_rel = max_rel.max(f64::from(tiles.max_content_elevation()));
+                }
+            }
+            (min_rel, max_rel)
+        } else {
+            (0.0, 0.0)
+        };
+        paint_parameters.shadow = self.shadow_pass.update(
+            paint_parameters.context,
+            paint_parameters.view,
+            paint_parameters.light,
+            &paint_parameters.transform_params.proj_matrix,
+            paint_parameters.renderable_size,
+            self.terrain.ground().map(std::sync::Arc::as_ref),
+            content_elevation_m,
+            shadow_wanted,
+        );
+
         self.advance_draw_epochs(paint_parameters);
         paint_parameters.draw_epochs = self.draw_epochs;
         // Whether a 3D layer draws before the terrain's first surface, which
@@ -533,12 +639,21 @@ impl RenderOrchestrator {
         // drawn ground's limb. The 3D layers before the first surface stand
         // behind the surface's depth, drawn first.
         let needs_globe_depth = (needs_depth || self.sky_pass.has_atmosphere()) && !surface;
-        self.globe_depth_pass.update(
+        let globe_cover = self.globe_depth_pass.update(
             gpu,
             paint_parameters.context,
             paint_parameters.view,
             update_parameters,
             needs_globe_depth,
+        );
+        self.ground_shadow_pass.update(
+            gpu,
+            paint_parameters.context,
+            paint_parameters.transform_params,
+            update_parameters,
+            paint_parameters.shadow.as_deref(),
+            frame.terrain,
+            &globe_cover,
         );
         let fog = crate::render::terrain::terrain_fog(frame.sky.as_ref(), paint_parameters.view);
         let ground = paint_parameters.ground.as_ref().is_some_and(|ground| ground.depth().is_some());

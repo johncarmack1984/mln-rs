@@ -5,7 +5,6 @@ use std::borrow::Cow;
 use std::f64::consts::PI;
 
 use glam::DVec2;
-use mln_engine::camera::View;
 use mln_engine::geo::constants::{EARTH_RADIUS_M, M2PI};
 use mln_engine::layer::binders::{
     CrossFadedPaintPropertyBinder, LayerBinders, PaintBinders, PaintPropertyBinder, PatternLayerMap,
@@ -26,7 +25,7 @@ use mln_style::property::evaluated::Evaluated;
 use mln_style::property::stage::PossiblyEvaluated;
 use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
 use mln_style::tile_id::CanonicalTileID;
-use mln_style::types::{FillExtrusionRoofShapeType, LightAnchorType};
+use mln_style::types::FillExtrusionRoofShapeType;
 
 use super::elevation::{FillExtrusionColorBinder, add_elevation_colors};
 use super::rings::{is_boundary_edge, is_entirely_outside, round_polygon_corners};
@@ -490,31 +489,6 @@ impl FillExtrusionBucket {
         [r, g, b]
     }
 
-    pub(crate) fn light_position(light: &EvaluatedLight, state: &View) -> [f32; 3] {
-        let light_pos = glam::Vec3::from_array(light.position.uniform().cartesian());
-        if *light.anchor.uniform() == LightAnchorType::Viewport {
-            // A viewport-anchored light turns with the map.
-            (glam::Mat3::from_rotation_z(state.bearing_rad() as f32) * light_pos).to_array()
-        } else {
-            light_pos.to_array()
-        }
-    }
-
-    /// The light of [`Self::light_position`] in the unit sphere's frame. On
-    /// the globe, the light falls on the map's center as it does on the flat
-    /// map: from the same direction in the frame of the sphere's surface
-    /// there, whose x points east, y south and z up.
-    pub(crate) fn globe_light_position(light: &EvaluatedLight, state: &View) -> [f32; 3] {
-        let [x, y, z] = Self::light_position(light, state).map(f64::from);
-        let center = state.center(mln_style::geo::WrapMode::Unwrapped);
-        let (sin_lng, cos_lng) = center.longitude().to_radians().sin_cos();
-        let (sin_lat, cos_lat) = center.latitude().to_radians().sin_cos();
-        let east = glam::DVec3::new(cos_lng, 0.0, -sin_lng);
-        let south = glam::DVec3::new(sin_lng * sin_lat, -cos_lat, cos_lng * sin_lat);
-        let up = glam::DVec3::new(sin_lng * cos_lat, sin_lat, cos_lng * cos_lat);
-        (east * x + south * y + up * z).as_vec3().to_array()
-    }
-
     #[must_use]
     pub(crate) fn light_intensity(light: &EvaluatedLight) -> f32 {
         *light.intensity.uniform()
@@ -681,10 +655,14 @@ impl Bucket for FillExtrusionBucket {
         up.binders(&mut self.paint_property_binders);
     }
 
-    /// The tallest extrusion's height, which a roof stands at.
+    /// The tallest extrusion's roof elevation: `max(height, base)` across
+    /// layers, matching the shader clamp `height >= base`.
     fn max_elevation(&self) -> f32 {
-        let heights = self.paint_property_binders.values().filter_map(|binders| binders.fill_extrusion_height.max());
-        heights.fold(0.0, f32::max)
+        self.paint_property_binders
+            .values()
+            .flat_map(|binders| [binders.fill_extrusion_height.max(), binders.fill_extrusion_base.max()])
+            .flatten()
+            .fold(0.0, f32::max)
     }
 
     /// The lowest data-driven base of `layer_id` in this bucket (0 or

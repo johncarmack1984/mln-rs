@@ -131,6 +131,7 @@ impl RenderRasterLayer {
             wrap_v: TextureWrapType::Clamp,
             max_anisotropy: MAX_ANISOTROPY,
             mipmapped: mipmapped && !nearest,
+            compare: None,
         }
     }
 }

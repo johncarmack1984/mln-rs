@@ -874,6 +874,7 @@ fn draw(
     // then the terrain's drapes, each after its layers' targets.
     orchestrator.before_passes(gpu, parameters);
     orchestrator.terrain().render_drapes(gpu, parameters);
+    orchestrator.render_shadows(gpu, parameters);
 
     // The frame's pass, cleared to the backdrop, which shows where there are
     // no tiles. Its depth and stencil go once the frame is done, unless the

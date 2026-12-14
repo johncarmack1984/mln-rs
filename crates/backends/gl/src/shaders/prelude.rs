@@ -24,6 +24,7 @@ precision highp float;
 #define MLN_GL
 #define MLN_LOC(n)
 #define MLN_ELEM(buf) buf
+#define MLN_SAMPLE_SHADOW(s, p) texture(s, p)
 
 const float PI = 3.141592653589793;
 
@@ -314,6 +315,7 @@ precision mediump float;
 #define MLN_GL
 #define MLN_LOC(n)
 #define MLN_ELEM(buf) buf
+#define MLN_SAMPLE_SHADOW(s, p) texture(s, p)
 
 const float PI = 3.141592653589793;
 

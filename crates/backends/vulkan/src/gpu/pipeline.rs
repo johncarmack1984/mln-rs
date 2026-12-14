@@ -51,7 +51,7 @@ impl VulkanGpu {
                         let shader_binding = match resource {
                             layout::Resource::Buffer(id) => ShaderBinding::Buffer { id, min_size: size },
                             layout::Resource::Texture(slot) | layout::Resource::Sampler(slot) => {
-                                ShaderBinding::Texture { slot }
+                                ShaderBinding::Texture { slot, depth_compare: key.program().is_depth_compare(slot) }
                             }
                         };
                         ShaderBinding::merge(&mut reads, shader_binding);

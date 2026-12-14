@@ -11,10 +11,10 @@ use mln_plugin::{
     LightAnchor, LightInfo, MapMode, MemberPlace, MetalEncoder, MetalPass, MslSource, OpenGlEncoder, OpenGlPass,
     OverlapMode, PlacementItemState, PlacementParams, PointI16, ProgramDesc, ProjectedPoint, ProjectionDesc,
     ProjectionUbo, ProjectionUniforms, ProjectionVariant, PropertyDefault, PropertyDesc, PropertyScope, RenderBackend,
-    ResourceUse, SamplerState, ScreenPoint, ShaderStages, SharedTargetInfo, Status, StyleImageInfo, SubLayer,
-    TerrainMode, TextureChannelType, TextureDesc, TextureFilter, TextureFormat, TextureRead, TextureWrap, TileId,
-    TileMatrixSet, TileOrder, TileTransform, Variants, Vec2, ViewInfo, VulkanContextDescriptor, VulkanEncoder,
-    VulkanPass, WebGpuEncoder, WgslSource,
+    ResourceUse, SamplerState, ScreenPoint, ShaderStages, ShadowFrameReceiver, ShadowParams, ShadowTileReceiver,
+    SharedTargetInfo, Status, StyleImageInfo, SubLayer, TerrainMode, TextureChannelType, TextureDesc, TextureFilter,
+    TextureFormat, TextureRead, TextureWrap, TileId, TileMatrixSet, TileOrder, TileTransform, Variants, Vec2, ViewInfo,
+    VulkanContextDescriptor, VulkanEncoder, VulkanPass, WebGpuEncoder, WgslSource,
 };
 use mln_plugin_abi::json::{
     AttributeDescJson, AttributeFormatJson, BlockDescJson, BlockMemberJson, BlockMemberTypeJson, BufferDescJson,
@@ -36,9 +36,9 @@ use mln_plugin_abi::wire::{
     WireColorMode, WireComposite, WireCullFaceMode, WireCullFaceSide, WireCullFaceWinding, WireDepthMode, WireDrawMode,
     WireDrawOptions, WireDrawRange, WireFeatureId, WireFeatureType, WireFrameInfo, WireGroundFrame, WireImageAlpha,
     WireLatLng, WireLayerBlend, WireLightAnchor, WireLightInfo, WireMapMode, WirePlacementItemState, WirePointI16,
-    WireProjectedPoint, WireProjectionUbo, WireProjectionVariant, WireSamplerState, WireScreenPoint,
-    WireSharedTargetInfo, WireStyleImageInfo, WireTextureChannelType, WireTextureFilter, WireTextureFormat,
-    WireTextureWrap, WireTileId, WireTileTransform, WireVec2, WireViewInfo,
+    WireProjectedPoint, WireProjectionUbo, WireProjectionVariant, WireSamplerState, WireScreenPoint, WireShadowFrame,
+    WireShadowTileReceiver, WireSharedTargetInfo, WireStyleImageInfo, WireTextureChannelType, WireTextureFilter,
+    WireTextureFormat, WireTextureWrap, WireTileId, WireTileTransform, WireVec2, WireViewInfo,
 };
 
 // Status & Error conversions
@@ -616,8 +616,29 @@ pub(crate) const fn evaluation_to_pod(e: Evaluation) -> EvaluationResultPod {
         reads_collision_shapes: e.reads_collision_shapes,
         reads_backdrop: e.reads_backdrop,
         blends: e.blends,
+        casts_shadow: e.casts_shadow,
         placement,
     }
+}
+
+#[must_use]
+pub(crate) const fn shadow_frame_from_wire(s: WireShadowFrame) -> (ShadowParams, ShadowFrameReceiver) {
+    (
+        ShadowParams {
+            intensity: s.intensity,
+            ground_darkening: s.ground_darkening,
+            normal_bias_m: s.normal_bias_m,
+            depth_bias: s.depth_bias,
+            slope_bias: s.slope_bias,
+            texel_size: s.texel_size,
+        },
+        ShadowFrameReceiver { flat_z: s.flat_z, globe_rows: s.globe_rows },
+    )
+}
+
+#[must_use]
+pub(crate) const fn shadow_tile_receiver_from_wire(rx: WireShadowTileReceiver) -> ShadowTileReceiver {
+    ShadowTileReceiver { flat: rx.flat, globe: rx.globe }
 }
 
 #[must_use]
@@ -948,6 +969,7 @@ fn texture_desc_to_json(t: &TextureDesc<'_>) -> TextureDescJson {
         TextureRead::Filtered => TextureReadJson::Filtered,
         TextureRead::Unfiltered => TextureReadJson::Unfiltered,
         TextureRead::Texels => TextureReadJson::Texels,
+        TextureRead::DepthCompare => TextureReadJson::DepthCompare,
     };
     TextureDescJson {
         name: t.name.to_owned(),

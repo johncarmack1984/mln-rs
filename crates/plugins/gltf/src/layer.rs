@@ -5,22 +5,24 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
 use glam::{DVec3, Mat3, Vec2 as GlamVec2, Vec3};
+use mln_plugin::shaders::SHADOWS_DEFINE;
 use mln_plugin::{
     AttributeFormat, Color, ColorMode, Composite, CullFaceMode, CullFaceSide, CullFaceWinding, DepthMode, DrawMode,
-    DrawOptions, DrawRange, Draws, Error, EvaluateCx, EvaluatedLayer, Evaluation, FeatureType, GroundFrame,
-    GroundHeights, Hit, HitCx, Host, ImageAlpha, IndexBuffer, LayerBlend, LayerDesc, LayerInput, LayerInstance,
-    LayerPlugin, LightAnchor, LightInfo, LoadedResource, MapMode, Mesh, MeshDesc, PointI16, PrepareCx, Program,
+    DrawOptions, DrawRange, Draws, Error, EvaluateCx, EvaluatedLayer, Evaluation, FeatureType, FrameShadow,
+    GroundFrame, GroundHeights, Hit, HitCx, Host, ImageAlpha, IndexBuffer, LayerBlend, LayerDesc, LayerInput,
+    LayerInstance, LayerPlugin, LightAnchor, LightInfo, LoadedResource, MapMode, Mesh, MeshDesc, PointI16, PrepareCx,
     ProjectionVariant, PropertyDefault, PropertyDesc, RenderPass, RenderPasses, ResourceBuilder, ResourceDecodeCx,
-    ResourceId, ResourceUse, Resources, Result, SamplerState, TILE_EXTENT, TerrainMode, Texture, TextureFormat,
-    TextureSlot, Tile, TileBuildCx, TileCx, TileGeometry, TileGeometryBuilder, TileOrder, TileTransform,
-    VertexAttribute, VertexBinding, VertexBuffer, VertexStreamId, ViewInfo, WeakResource,
+    ResourceId, ResourceUse, Resources, Result, SamplerState, ShadowFrameReceiver, TILE_EXTENT, TerrainMode, Texture,
+    TextureFormat, TextureSlot, Tile, TileBuildCx, TileCx, TileGeometry, TileGeometryBuilder, TileOrder, TileTransform,
+    UpdateCx, VertexAttribute, VertexBinding, VertexBuffer, VertexStreamId, ViewInfo, WeakResource,
 };
 
 use crate::glb;
-use crate::program::{GltfDrawableUbo, GltfPropsUbo, create_program};
+use crate::program::{DEPTH_ONLY_DEFINE, GltfDrawableUbo, GltfPrograms, GltfPropsUbo, create_programs};
 use crate::wire::{
-    ALPHA_MODE_BLEND, BUFFER_INDICES, BUFFER_PRIMITIVES, BUFFER_VERTICES, DecodedPrimitive, ModelInstance, ModelVertex,
-    ResourceGroup, decode_indices, decode_primitives, decode_tile_metadata, encode_tile_metadata,
+    ALPHA_MODE_BLEND, ALPHA_MODE_MASK, BUFFER_BOUNDS, BUFFER_INDICES, BUFFER_PRIMITIVES, BUFFER_VERTICES,
+    DecodedPrimitive, ModelBounds, ModelInstance, ModelVertex, ResourceGroup, decode_bounds, decode_indices,
+    decode_primitives, decode_tile_groups, decode_tile_metadata, encode_tile_metadata,
 };
 
 /// The style layer type name for [`GltfPlugin`].
@@ -64,14 +66,14 @@ const GLTF_PROPERTIES: &[PropertyDesc<'static>] = &[
 /// ABI with `mln_plugin_c::RegistryBuilder::register_layer(GltfPlugin::new())`.
 #[derive(Debug, Default)]
 pub struct GltfPlugin {
-    program: Option<(Program, TextureSlot)>,
+    programs: Option<GltfPrograms>,
 }
 
 impl GltfPlugin {
     /// Creates an uninitialized `org.maplibre.gltf` plugin ready to register.
     #[must_use]
     pub const fn new() -> Self {
-        Self { program: None }
+        Self { programs: None }
     }
 }
 
@@ -105,20 +107,21 @@ struct CachedModel {
     primitives: Vec<DecodedPrimitive>,
 }
 
-/// One instanced draw (and optional depth pre-pass draw) for a primitive of a
-/// model placed in a tile.
+/// One instanced draw (and optional depth pre-pass and shadow-caster draws)
+/// for a primitive of a model placed in a tile.
 struct TileDraw {
     mesh: Mesh,
     ground_heights: GroundHeights,
     depth_mesh: Option<Mesh>,
     depth_ground_heights: Option<GroundHeights>,
+    shadow_mesh: Option<Mesh>,
+    shadow_ground_heights: Option<GroundHeights>,
     primitive: DecodedPrimitive,
 }
 
 /// Per-layer render-thread instance for [`GltfPlugin`].
 pub struct GltfInstance {
-    program: Program,
-    base_color_slot: TextureSlot,
+    programs: GltfPrograms,
     white_texture: Option<Texture>,
     model_cache: BTreeMap<ResourceId, CachedModel>,
 }
@@ -127,6 +130,9 @@ pub struct GltfInstance {
 pub struct GltfTileResources {
     variant: ProjectionVariant,
     render_mode: RenderMode,
+    has_shadows: bool,
+    casts_shadow: bool,
+    shadow_map_id: Option<u64>,
     groups: Vec<ResourceGroup>,
     anchors: Vec<PointI16>,
     draws: Vec<TileDraw>,
@@ -196,6 +202,7 @@ impl GltfInstance {
         }
     }
 
+    #[expect(clippy::too_many_arguments, reason = "tile draw construction takes projection, mode, and shadow state")]
     fn build_tile_draws(
         &mut self,
         res: &mut Resources<'_>,
@@ -203,6 +210,8 @@ impl GltfInstance {
         evaluated: EvaluatedLayer<'_>,
         variant: ProjectionVariant,
         render_mode: RenderMode,
+        shadow_map: Option<&Texture>,
+        casts_shadow: bool,
         groups: &[ResourceGroup],
     ) -> Result<Vec<TileDraw>> {
         let Some(tile_anchors) = tile.geometry_vertices(VertexStreamId::new(0)) else {
@@ -271,7 +280,6 @@ impl GltfInstance {
                 } else {
                     &white
                 };
-                let textures = [(self.base_color_slot, tex)];
                 let range = [DrawRange {
                     first_index: prim.first_index,
                     index_count: prim.index_count,
@@ -281,16 +289,24 @@ impl GltfInstance {
                 }];
 
                 let is_blend = prim.alpha_mode == ALPHA_MODE_BLEND;
+                let is_mask = prim.alpha_mode == ALPHA_MODE_MASK;
                 let color_mode = if is_blend || !render_mode.occlusion || render_mode.use_depth_prepass {
                     ColorMode::AlphaBlended
                 } else {
                     ColorMode::Unblended
                 };
 
+                let color_defines: &[&str] = if shadow_map.is_some() { &[SHADOWS_DEFINE] } else { &[] };
+                let plain_textures = [(self.programs.base_color_slot, tex)];
+                let shadow_textures =
+                    shadow_map.map(|sm| [(self.programs.base_color_slot, tex), (self.programs.shadow_map_slot, sm)]);
+                let color_textures: &[(TextureSlot, &Texture)] =
+                    shadow_textures.as_ref().map_or(&plain_textures, |t| t);
+
                 let mesh = res.create_mesh(&MeshDesc {
-                    program: &self.program,
+                    program: &self.programs.program,
                     projection_variant: variant,
-                    extra_defines: &[],
+                    extra_defines: color_defines,
                     paint_attributes: paint.as_ref(),
                     color_mode,
                     cull_face_mode,
@@ -300,18 +316,20 @@ impl GltfInstance {
                     instance_bindings: &instance_bindings,
                     indexes: &model.indices,
                     ranges: &range,
-                    textures: &textures,
+                    textures: color_textures,
                 })?;
                 if prim.has_texture() {
-                    let _ = mesh.set_sampler(res, self.base_color_slot, prim.sampler_state());
+                    let _ = mesh.set_sampler(res, self.programs.base_color_slot, prim.sampler_state());
                 }
                 let ground_heights = res.create_ground_heights()?;
 
-                let (depth_mesh, depth_ground_heights) = if render_mode.use_depth_prepass && !is_blend {
+                let depth_defines: &[&str] = if is_mask { &[] } else { &[DEPTH_ONLY_DEFINE] };
+                let depth_textures = [(self.programs.base_color_slot, if is_mask { tex } else { &white })];
+                let make_depth_mesh = |res: &mut Resources<'_>| -> Result<(Mesh, GroundHeights)> {
                     let dm = res.create_mesh(&MeshDesc {
-                        program: &self.program,
+                        program: &self.programs.program,
                         projection_variant: variant,
-                        extra_defines: &[],
+                        extra_defines: depth_defines,
                         paint_attributes: paint.as_ref(),
                         color_mode: ColorMode::Disabled,
                         cull_face_mode,
@@ -321,17 +339,37 @@ impl GltfInstance {
                         instance_bindings: &instance_bindings,
                         indexes: &model.indices,
                         ranges: &range,
-                        textures: &textures,
+                        textures: &depth_textures,
                     })?;
-                    if prim.has_texture() {
-                        let _ = dm.set_sampler(res, self.base_color_slot, prim.sampler_state());
+                    if is_mask && prim.has_texture() {
+                        let _ = dm.set_sampler(res, self.programs.base_color_slot, prim.sampler_state());
                     }
-                    (Some(dm), Some(res.create_ground_heights()?))
+                    Ok((dm, res.create_ground_heights()?))
+                };
+
+                let (depth_mesh, depth_ground_heights) = if render_mode.use_depth_prepass && !is_blend {
+                    let (dm, gh) = make_depth_mesh(res)?;
+                    (Some(dm), Some(gh))
                 } else {
                     (None, None)
                 };
 
-                draws.push(TileDraw { mesh, ground_heights, depth_mesh, depth_ground_heights, primitive: prim });
+                let (shadow_mesh, shadow_ground_heights) = if casts_shadow && !is_blend {
+                    let (sm, gh) = make_depth_mesh(res)?;
+                    (Some(sm), Some(gh))
+                } else {
+                    (None, None)
+                };
+
+                draws.push(TileDraw {
+                    mesh,
+                    ground_heights,
+                    depth_mesh,
+                    depth_ground_heights,
+                    shadow_mesh,
+                    shadow_ground_heights,
+                    primitive: prim,
+                });
             }
         }
         Ok(draws)
@@ -356,28 +394,28 @@ impl LayerPlugin for GltfPlugin {
     }
 
     fn init(&mut self, host: &Host<'_>) -> Result<()> {
-        let program = create_program(host)?;
-        let base_color_slot = program.texture_slot("base_color")?;
-        self.program = Some((program, base_color_slot));
+        self.programs = Some(create_programs(host)?);
         Ok(())
     }
 
     fn create_instance(&self, _evaluated: EvaluatedLayer<'_>) -> Result<Self::Instance> {
-        let (program, base_color_slot) = self
-            .program
+        let programs = self
+            .programs
             .clone()
             .ok_or_else(|| Error::invalid_state("GltfPlugin::init must run before create_instance"))?;
-        Ok(GltfInstance { program, base_color_slot, white_texture: None, model_cache: BTreeMap::new() })
+        Ok(GltfInstance { programs, white_texture: None, model_cache: BTreeMap::new() })
     }
 
     fn decode_resource(&self, cx: &ResourceDecodeCx<'_>, out: &mut ResourceBuilder<'_>) -> Result<()> {
         let model = glb::parse_glb(cx.bytes())?;
+        let bounds = ModelBounds::from_vertices(&model.vertices);
         for img_bytes in &model.images {
             out.add_encoded_image(img_bytes, ImageAlpha::Premultiplied)?;
         }
         out.add_buffer(bytemuck::cast_slice(&model.primitives))?;
         out.add_buffer(bytemuck::cast_slice(&model.vertices))?;
         out.add_buffer(bytemuck::cast_slice(&model.indices))?;
+        out.add_buffer(bytemuck::bytes_of(&bounds))?;
         Ok(())
     }
 
@@ -504,9 +542,79 @@ impl LayerInstance for GltfInstance {
         let opacity = evaluated.paint_f32(SLOT_OPACITY).unwrap_or(1.0);
         let scale = evaluated.paint_f32_constant_or(SLOT_SCALE, 1.0).unwrap_or(1.0);
         if opacity > 0.0 && scale > 0.0 {
-            Evaluation::passes(RenderPasses::TRANSLUCENT)
+            let meters_mode = evaluated.paint_enum(SLOT_SCALE_MODE).unwrap_or(0) == 0;
+            Evaluation { casts_shadow: meters_mode, ..Evaluation::passes(RenderPasses::TRANSLUCENT) }
         } else {
             Evaluation::passes(RenderPasses::NONE)
+        }
+    }
+
+    fn update(&mut self, cx: &mut UpdateCx<'_>) {
+        let evaluated = cx.evaluated();
+        let opacity = evaluated.paint_f32(SLOT_OPACITY).unwrap_or(1.0);
+        let meters_mode = evaluated.paint_enum(SLOT_SCALE_MODE).unwrap_or(0) == 0;
+        if opacity <= 0.0 || !meters_mode {
+            return;
+        }
+
+        let tile_count = cx.tile_count();
+        if tile_count == 0 {
+            return;
+        }
+
+        let layer_id = evaluated.id();
+        let unpitched = evaluated.paint_is_constant(SLOT_PITCH)
+            && evaluated.paint_f32(SLOT_PITCH).unwrap_or(0.0).abs() <= 1e-6
+            && evaluated.paint_is_constant(SLOT_ROLL)
+            && evaluated.paint_f32(SLOT_ROLL).unwrap_or(0.0).abs() <= 1e-6;
+        let const_scale =
+            evaluated.paint_is_constant(SLOT_SCALE).then(|| evaluated.paint_f32(SLOT_SCALE).unwrap_or(1.0).max(0.0));
+        let const_alt =
+            evaluated.paint_is_constant(SLOT_ALTITUDE).then(|| evaluated.paint_f32(SLOT_ALTITUDE).unwrap_or(0.0));
+
+        let mut min_elev = 0.0_f32;
+        let mut max_elev = 0.0_f32;
+        for idx in 0..tile_count {
+            let Some(tile) = cx.tile(idx) else {
+                continue;
+            };
+            if !tile.has_data_for_pass(RenderPass::Translucent) {
+                continue;
+            }
+            let Some(geometry) = tile.geometry() else {
+                continue;
+            };
+            let scale = const_scale
+                .or_else(|| geometry.binder_statistics_max_f32(layer_id, SLOT_SCALE))
+                .unwrap_or(1.0)
+                .max(0.0);
+            if scale <= 0.0 {
+                continue;
+            }
+            let (alt_min, alt_max) = match const_alt {
+                Some(alt) => (alt, alt),
+                None => (0.0, geometry.binder_statistics_max_f32(layer_id, SLOT_ALTITUDE).unwrap_or(0.0)),
+            };
+            for group in decode_tile_groups(geometry.metadata()) {
+                let Some(loaded) = tile.resource(group.resource_idx) else {
+                    continue;
+                };
+                let Some(bounds) = loaded.buffer(BUFFER_BOUNDS).and_then(decode_bounds) else {
+                    continue;
+                };
+                let (lo, hi) = if unpitched {
+                    (alt_min + scale * bounds.min_y.min(0.0), alt_max + scale * bounds.max_y.max(0.0))
+                } else {
+                    let reach = scale * bounds.max_radius;
+                    (alt_min - reach, alt_max + reach)
+                };
+                min_elev = min_elev.min(lo);
+                max_elev = max_elev.max(hi);
+            }
+        }
+
+        if min_elev < 0.0 || max_elev > 0.0 {
+            let _ = cx.set_elevation_bounds(min_elev, max_elev);
         }
     }
 
@@ -529,9 +637,32 @@ impl LayerInstance for GltfInstance {
         let evaluated = cx.evaluated();
         let variant = cx.projection_variant();
         let render_mode = RenderMode::of(evaluated, cx.frame().info().composites_with_frame_depth);
+        let meters_mode = evaluated.paint_enum(SLOT_SCALE_MODE).unwrap_or(0) == 0;
+        let shadow_map = cx.frame().shadow().and_then(|s| s.map().ok());
+        let has_shadows = shadow_map.is_some();
+        let casts_shadow = has_shadows && meters_mode;
+        let shadow_map_id = shadow_map.as_ref().map(Texture::id);
         let mut res = cx.resources();
-        let draws = self.build_tile_draws(&mut res, tile, evaluated, variant, render_mode, &groups)?;
-        Ok(Some(GltfTileResources { variant, render_mode, groups, anchors, draws }))
+        let draws = self.build_tile_draws(
+            &mut res,
+            tile,
+            evaluated,
+            variant,
+            render_mode,
+            shadow_map.as_ref(),
+            casts_shadow,
+            &groups,
+        )?;
+        Ok(Some(GltfTileResources {
+            variant,
+            render_mode,
+            has_shadows,
+            casts_shadow,
+            shadow_map_id,
+            groups,
+            anchors,
+            draws,
+        }))
     }
 
     fn prepare(&mut self, cx: &mut PrepareCx<'_, Self::TileResources>, draws: &mut Draws<'_>) {
@@ -548,19 +679,26 @@ impl LayerInstance for GltfInstance {
         let variant = cx.projection_variant();
         let render_mode = RenderMode::of(evaluated, frame_info.composites_with_frame_depth);
         let opacity = evaluated.paint_f32(SLOT_OPACITY).unwrap_or(1.0).clamp(0.0, 1.0);
+        let meters_mode = evaluated.paint_enum(SLOT_SCALE_MODE).unwrap_or(0) == 0;
+        let shadow = frame.shadow();
+        let shadow_map = shadow.as_ref().and_then(|s| s.map().ok());
+        let has_shadows = shadow_map.is_some();
+        let casts_shadow = has_shadows && meters_mode;
+        let shadow_map_id = shadow_map.as_ref().map(Texture::id);
         let layer_id = evaluated.id();
         let tile_count = cx.tile_count();
 
-        let mut main = draws.main();
         if render_mode.use_composite {
-            let _ = main.set_composite(Composite { opacity, blend: LayerBlend::Normal, frame_depth: true });
+            let _ = draws.main().set_composite(Composite { opacity, blend: LayerBlend::Normal, frame_depth: true });
         }
 
         let effective_opacity = if render_mode.use_composite { 1.0 } else { opacity };
-        if let Ok(props_ubo) = build_props_ubo(evaluated, frame.light(), view_info, effective_opacity) {
-            let _ = main.set_block(&self.program, "props", bytemuck::bytes_of(&props_ubo));
+        let props_ubo = build_props_ubo(evaluated, frame.light(), view_info, effective_opacity, shadow.as_ref()).ok();
+        if let Some(ref props_ubo) = props_ubo {
+            let _ = draws.main().set_block(&self.programs.program, "props", bytemuck::bytes_of(props_ubo));
         }
 
+        let mut cast_shadow = false;
         for idx in 0..tile_count {
             let Some(tile) = cx.tile(idx) else {
                 continue;
@@ -579,13 +717,27 @@ impl LayerInstance for GltfInstance {
                 continue;
             };
 
-            if tile_res.variant != variant || tile_res.render_mode != render_mode {
-                if let Ok(rebuilt) =
-                    self.build_tile_draws(&mut res, tile, evaluated, variant, render_mode, &tile_res.groups)
-                {
+            if tile_res.variant != variant
+                || tile_res.render_mode != render_mode
+                || tile_res.has_shadows != has_shadows
+                || tile_res.casts_shadow != casts_shadow
+            {
+                if let Ok(rebuilt) = self.build_tile_draws(
+                    &mut res,
+                    tile,
+                    evaluated,
+                    variant,
+                    render_mode,
+                    shadow_map.as_ref(),
+                    casts_shadow,
+                    &tile_res.groups,
+                ) {
                     tile_res.draws = rebuilt;
                     tile_res.variant = variant;
                     tile_res.render_mode = render_mode;
+                    tile_res.has_shadows = has_shadows;
+                    tile_res.casts_shadow = casts_shadow;
+                    tile_res.shadow_map_id = shadow_map_id;
                 }
             } else if changes.any_paint()
                 && let Some(paint) = tile.paint_attributes(&mut res, evaluated)
@@ -595,11 +747,23 @@ impl LayerInstance for GltfInstance {
                     if let Some(ref dm) = d.depth_mesh {
                         let _ = dm.set_paint(&mut res, &paint);
                     }
+                    if let Some(ref sm) = d.shadow_mesh {
+                        let _ = sm.set_paint(&mut res, &paint);
+                    }
                 }
             }
 
             if tile_res.draws.is_empty() {
                 continue;
+            }
+
+            if tile_res.shadow_map_id != shadow_map_id {
+                if let Some(ref sm) = shadow_map {
+                    for d in &tile_res.draws {
+                        let _ = d.mesh.set_texture(&mut res, self.programs.shadow_map_slot, Some(sm));
+                    }
+                }
+                tile_res.shadow_map_id = shadow_map_id;
             }
 
             if frame_info.has_ground {
@@ -608,6 +772,9 @@ impl LayerInstance for GltfInstance {
                         d.ground_heights.apply(&d.mesh, &mut res, frame, draw_id, "ground_height", &tile_res.anchors);
                     if let (Some(dm), Some(gh)) = (&d.depth_mesh, &mut d.depth_ground_heights) {
                         let _ = gh.apply(dm, &mut res, frame, draw_id, "ground_height", &tile_res.anchors);
+                    }
+                    if let (Some(sm), Some(gh)) = (&d.shadow_mesh, &mut d.shadow_ground_heights) {
+                        let _ = gh.apply(sm, &mut res, frame, draw_id, "ground_height", &tile_res.anchors);
                     }
                 }
             }
@@ -636,6 +803,18 @@ impl LayerInstance for GltfInstance {
                         },
                     )
                     .ok()
+            } else {
+                None
+            };
+
+            let shadow_transform = TileTransform::default();
+            let shadow_tile = shadow
+                .as_ref()
+                .filter(|_| has_shadows)
+                .and_then(|s| s.tile_receiver(draw_id, shadow_transform).ok())
+                .unwrap_or_default();
+            let caster_proj = if casts_shadow {
+                shadow.as_ref().and_then(|s| s.caster_projection(draw_id, shadow_transform).ok())
             } else {
                 None
             };
@@ -674,6 +853,8 @@ impl LayerInstance for GltfInstance {
                     unlit: i32::from(p.unlit),
                     has_texture: i32::from(p.has_texture()),
                     pixels_to_tile_units,
+                    shadow_flat: shadow_tile.flat,
+                    shadow_globe: shadow_tile.globe,
                 };
                 let bytes = bytemuck::bytes_of(&ubo);
 
@@ -684,7 +865,7 @@ impl LayerInstance for GltfInstance {
                         depth: DepthMode::Volume { write: true },
                         clip: false,
                     };
-                    let _ = main.push_at(dm, tile_id, dp, opts, &[bytes]);
+                    let _ = draws.main().push_at(dm, tile_id, dp, opts, &[bytes]);
                 }
 
                 let is_blend = p.alpha_mode == ALPHA_MODE_BLEND;
@@ -696,8 +877,23 @@ impl LayerInstance for GltfInstance {
                     depth,
                     clip: render_mode.use_depth_prepass && !is_blend,
                 };
-                let _ = main.push_at(&d.mesh, tile_id, &color_proj, opts, &[bytes]);
+                let _ = draws.main().push_at(&d.mesh, tile_id, &color_proj, opts, &[bytes]);
+
+                if let (Some(sm), Some(cp)) = (&d.shadow_mesh, &caster_proj) {
+                    let caster_opts = DrawOptions {
+                        order: sm.seq(),
+                        opaque: true,
+                        depth: DepthMode::Volume { write: true },
+                        clip: false,
+                    };
+                    let _ = draws.shadow().push_at(sm, tile_id, cp, caster_opts, &[bytes]);
+                    cast_shadow = true;
+                }
             }
+        }
+
+        if cast_shadow && let Some(ref props_ubo) = props_ubo {
+            let _ = draws.shadow().set_block(&self.programs.program, "props", bytemuck::bytes_of(props_ubo));
         }
     }
 
@@ -777,6 +973,7 @@ fn build_props_ubo(
     light: LightInfo,
     view: ViewInfo,
     opacity: f32,
+    shadow: Option<&FrameShadow<'_>>,
 ) -> Result<GltfPropsUbo> {
     let raw_light = Vec3::from_array(light.position);
     let rotated_light = if light.anchor == LightAnchor::Viewport {
@@ -802,6 +999,10 @@ fn build_props_ubo(
         srgb_to_linear_channel(light.color.b),
         0.0,
     ];
+    let (shadow_params, shadow_frame) = match shadow {
+        Some(shadow) => (shadow.params().packed(), shadow.frame_receiver()),
+        None => ([0.0; 4], ShadowFrameReceiver::default()),
+    };
 
     Ok(GltfPropsUbo {
         color: evaluated.paint_color_constant_or(SLOT_COLOR, Color::WHITE)?.to_premultiplied(),
@@ -816,6 +1017,11 @@ fn build_props_ubo(
         scale_mode: evaluated.paint_enum(SLOT_SCALE_MODE)? as i32,
         pad1: 0.0,
         pad2: 0.0,
+        shadow_params,
+        shadow_flat_z: shadow_frame.flat_z,
+        shadow_globe_row0: shadow_frame.globe_rows[0],
+        shadow_globe_row1: shadow_frame.globe_rows[1],
+        shadow_globe_row2: shadow_frame.globe_rows[2],
     })
 }
 

@@ -15,14 +15,10 @@ pub(super) fn vk_error(what: &str) -> impl FnOnce(vk::Result) -> GpuError + '_ {
     }
 }
 
-pub(super) fn has_depth(format: TextureFormat) -> bool {
-    format.bytes_per_texel().is_none()
-}
-
 pub(super) fn aspect(format: TextureFormat) -> vk::ImageAspectFlags {
     if format.has_stencil() {
         vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL
-    } else if has_depth(format) {
+    } else if format.is_depth() {
         vk::ImageAspectFlags::DEPTH
     } else {
         vk::ImageAspectFlags::COLOR
@@ -33,7 +29,7 @@ pub(super) fn aspect(format: TextureFormat) -> vk::ImageAspectFlags {
 pub(super) fn resting_layout(format: TextureFormat, usage: TextureUsage) -> vk::ImageLayout {
     if usage.sampled {
         vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
-    } else if usage.render_target && has_depth(format) {
+    } else if usage.render_target && format.is_depth() {
         vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL
     } else if usage.render_target {
         vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL

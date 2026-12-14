@@ -166,6 +166,9 @@ mod tests {
             HostOp::FrameGroundHeight,
             HostOp::FrameGroundDepthTexture,
             HostOp::FrameCollisionShapes,
+            HostOp::FrameShadowMapTexture,
+            HostOp::FrameShadowCasterProjection,
+            HostOp::FrameShadowTileReceiver,
             HostOp::TileInfo,
             HostOp::TileGeometryVertices,
             HostOp::TileGeometryIndexes,
@@ -178,6 +181,7 @@ mod tests {
             HostOp::TileGeometryBinderStatisticsMaxF32,
             HostOp::UpdateCxInfo,
             HostOp::UpdateCxPickTiles,
+            HostOp::UpdateCxSetElevationBounds,
             HostOp::PrepareCxInfo,
             HostOp::PrepareCxTileResources,
             HostOp::PrepareCxTakeTileChanges,
@@ -340,6 +344,7 @@ mod tests {
             reads_collision_shapes: true,
             reads_backdrop: false,
             blends: true,
+            casts_shadow: true,
             placement: Some(PlacementParamsPod {
                 overlap: OverlapModePod::Cooperative,
                 translate_x: 3.5,
@@ -756,7 +761,7 @@ mod tests {
                 guest_count += 1;
             }
         }
-        assert_eq!(host_count, 131, "HostOp count drifted from maplibre_plugin_abi.h");
+        assert_eq!(host_count, 135, "HostOp count drifted from maplibre_plugin_abi.h");
         assert_eq!(guest_count, 22, "GuestOp count drifted from maplibre_plugin_abi.h");
     }
 }

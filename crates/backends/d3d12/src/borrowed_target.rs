@@ -90,7 +90,7 @@ impl BorrowedTextures {
             return Err(Error::invalid_argument("a ring needs at least one texture"));
         };
         let format = format_of(first);
-        if conv::from_texture_format(format).is_none_or(conv::is_depth) {
+        if conv::from_texture_format(format).is_none_or(TextureFormat::is_depth) {
             return Err(Error::unsupported(format!("the D3D12 target draws into no {format:?}")));
         }
         for texture in &self.textures {

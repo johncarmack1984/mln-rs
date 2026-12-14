@@ -9,8 +9,9 @@
 // - naga reads samplers out of a heap of them (`nagaSamplerHeap`, a table
 //   from `s0` of `SAMPLER_HEAP_SPACE`) at the indices of a buffer of `uint`s
 //   (`nagaGroup3SamplerIndexArray`, at `SAMPLER_INDEX_REGISTER` of the image
-//   set's space): a sampler's register is its index in that buffer. The
-//   comparison sampler heap naga also declares is unused.
+//   set's space): a sampler's register is its index in that buffer.
+//   `nagaComparisonSamplerHeap` aliases the same descriptor table at offset 0
+//   so comparison samplers (`samplerShadow`) share the sampler heap.
 // - The push constants (`ubo_index`) are root constants at `b0` of
 //   `ROOT_CONSTANT_SPACE`.
 // - naga's special constants are root constants at
@@ -30,9 +31,8 @@ use naga::back::hlsl;
 pub(crate) const ROOT_CONSTANT_SPACE: u8 = DescriptorSetType::COUNT as u8;
 /// The space of the sampler heap's table.
 pub(crate) const SAMPLER_HEAP_SPACE: u8 = ROOT_CONSTANT_SPACE + 1;
-/// The space naga declares its comparison sampler heap in, which no shader
-/// reads.
-const COMPARISON_SAMPLER_HEAP_SPACE: u8 = SAMPLER_HEAP_SPACE + 1;
+/// The space naga declares its comparison sampler heap in.
+pub(crate) const COMPARISON_SAMPLER_HEAP_SPACE: u8 = SAMPLER_HEAP_SPACE + 1;
 /// The register in `ROOT_CONSTANT_SPACE` of naga's special constants.
 pub(crate) const SPECIAL_CONSTANTS_REGISTER: u32 = 1;
 /// The values of naga's special constants: the first vertex, the first

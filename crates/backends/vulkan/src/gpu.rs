@@ -13,14 +13,15 @@ use gpu_allocator::MemoryLocation;
 use gpu_allocator::vulkan::Allocator;
 use mln_gfx::Size;
 use mln_gfx::gpu::validation::{
-    self, BindingsTags, BufferInfo, GeometryTags, LayoutTags, Lookup, PipelineTags, ShaderBinding, TextureInfo as Info,
-    no_pass, open_pass,
+    self, BindingsTags, BufferInfo, GeometryTags, LayoutTags, Lookup, PipelineTags, SamplerInfo, ShaderBinding,
+    TextureInfo as Info, no_pass, open_pass,
 };
 use mln_gfx::gpu::{
     BindingsDesc, BindingsId, BufferDesc, BufferId, BufferRange, BufferUsage, BufferWindows, Caps, ClipDepthRange,
-    CompileJob, Draw, GeometryDesc, GeometryId, Gpu, GpuError, LoadOp, PassDesc, PassState, PipelineDesc, PipelineId,
-    PipelineKey, ReadbackId, ResourceId, SamplerId, ShaderId, ShaderKey, SlotMap, StagingPages, StencilClearMethod,
-    TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage, VertexStep, WindowRing,
+    CompileJob, Draw, FramebufferOrigin, GeometryDesc, GeometryId, Gpu, GpuError, LoadOp, PassDesc, PassState,
+    PipelineDesc, PipelineId, PipelineKey, ReadbackId, ResourceId, SamplerId, ShaderId, ShaderKey, SlotMap,
+    StagingPages, StencilClearMethod, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage, VertexStep,
+    WindowRing,
 };
 use mln_gfx::prepared::Prepared;
 use mln_gfx::shaders::bindings::TextureSlot;
@@ -34,9 +35,7 @@ use mln_glsl::layout::{
     image_texture_binding,
 };
 
-use self::helpers::{
-    aspect, has_depth, levels, memory_barrier, ownership_barrier, resting_layout, texture_info, vk_error,
-};
+use self::helpers::{aspect, levels, memory_barrier, ownership_barrier, resting_layout, texture_info, vk_error};
 use self::pipeline::{build_pipeline, defines};
 use crate::allocation::{BufferAllocation, ImageAllocation, transition_image};
 use crate::custom_layer::{CustomLayerEncoder, CustomLayerPass};
@@ -340,6 +339,9 @@ pub struct VulkanGpu {
     descriptor_pools: [DescriptorPoolGrowable; DescriptorSetType::COUNT],
     /// The format of `Depth24PlusStencil8` textures.
     depth24_stencil8: vk::Format,
+    /// Whether `VK_FORMAT_D16_UNORM` supports `SAMPLED_IMAGE_FILTER_LINEAR_BIT`
+    /// in optimal tiling (optional in Vulkan 1.0–1.3).
+    depth16_linear_filtering: bool,
     /// The widths that lines may be drawn at, where the device draws wide
     /// lines.
     line_widths: Option<(f32, f32)>,
@@ -359,7 +361,7 @@ pub struct VulkanGpu {
     staging: StagingPages<BufferAllocation>,
     buffers: SlotMap<BufferId, Buffer>,
     textures: SlotMap<TextureId, Texture>,
-    samplers: SlotMap<SamplerId, vk::Sampler>,
+    samplers: SlotMap<SamplerId, (vk::Sampler, bool)>,
     shaders: SlotMap<ShaderId, Shader>,
     layout_tags: LayoutTags,
     pipelines: SlotMap<PipelineId, Pipeline>,
@@ -458,7 +460,7 @@ impl VulkanGpu {
             return Err(GpuError::Invalid("Vulkan couldn't make the placeholder image's view".to_owned()));
         }
 
-        // SAFETY: a plain query of the GPU.
+        // SAFETY: plain queries of the GPU.
         let d24s8 = unsafe {
             shared
                 .instance()
@@ -470,6 +472,11 @@ impl VulkanGpu {
             } else {
                 vk::Format::D32_SFLOAT_S8_UINT
             };
+        let d16 = unsafe {
+            shared.instance().get_physical_device_format_properties(shared.physical_device(), vk::Format::D16_UNORM)
+        };
+        let depth16_linear_filtering =
+            d16.optimal_tiling_features.contains(vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR);
 
         let properties = shared.properties();
         let limits = &properties.limits;
@@ -481,6 +488,7 @@ impl VulkanGpu {
             max_texture_size: limits.max_image_dimension2_d,
             half_float_render_targets: true,
             clip_depth: ClipDepthRange::ZeroToOne,
+            framebuffer_origin: FramebufferOrigin::TopLeft,
             stencil_clear: StencilClearMethod::Command,
             cpu_rasterizer: properties.device_type == vk::PhysicalDeviceType::CPU,
             max_line_width: line_widths.map_or(1.0, |(_, max)| max),
@@ -520,6 +528,7 @@ impl VulkanGpu {
                 pool(DescriptorSetType::DrawableImage, IMAGE_TEXTURE_COUNT),
             ],
             depth24_stencil8,
+            depth16_linear_filtering,
             line_widths,
             placeholder_buffer: ManuallyDrop::new(placeholder_buffer),
             placeholder_image: ManuallyDrop::new(placeholder_image),
@@ -677,7 +686,7 @@ impl VulkanGpu {
     /// an overlay's.
     #[must_use]
     pub fn raw_sampler(&self, sampler: SamplerId) -> Option<vk::Sampler> {
-        self.samplers.get(sampler).copied()
+        self.samplers.get(sampler).map(|&(sampler, _)| sampler)
     }
 
     /// Runs `destroy` with the device once the submits so far, and the
@@ -753,7 +762,7 @@ impl VulkanGpu {
                 continue;
             };
             texture.released = false;
-            let access = if has_depth(texture.format) {
+            let access = if texture.format.is_depth() {
                 vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE
             } else {
                 vk::AccessFlags::COLOR_ATTACHMENT_READ | vk::AccessFlags::COLOR_ATTACHMENT_WRITE
@@ -790,7 +799,7 @@ impl VulkanGpu {
             let Some(texture) = self.textures.get_mut(id) else { continue };
             let Some(to) = texture.release_to.filter(|_| !texture.released) else { continue };
             texture.released = true;
-            let access = if has_depth(texture.format) {
+            let access = if texture.format.is_depth() {
                 vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE
             } else {
                 vk::AccessFlags::COLOR_ATTACHMENT_WRITE
@@ -827,6 +836,7 @@ impl VulkanGpu {
             TextureFormat::Rgb10a2Unorm => vk::Format::A2B10G10R10_UNORM_PACK32,
             TextureFormat::Rgba16Float => vk::Format::R16G16B16A16_SFLOAT,
             TextureFormat::Rgba32Float => vk::Format::R32G32B32A32_SFLOAT,
+            TextureFormat::Depth16Unorm => vk::Format::D16_UNORM,
             TextureFormat::Depth32Float => vk::Format::D32_SFLOAT,
             TextureFormat::Depth24PlusStencil8 => self.depth24_stencil8,
             TextureFormat::Depth32FloatStencil8 => vk::Format::D32_SFLOAT_S8_UINT,
@@ -999,7 +1009,7 @@ impl VulkanGpu {
                                 .image_layout(texture.layout)
                         }
                         Some(Resource::Sampler(id)) => {
-                            let sampler = *self.samplers.get(id).ok_or(GpuError::UnknownId("sampler"))?;
+                            let (sampler, _) = *self.samplers.get(id).ok_or(GpuError::UnknownId("sampler"))?;
                             vk::DescriptorImageInfo::default().sampler(sampler)
                         }
                         _ if descriptor_type == vk::DescriptorType::SAMPLER => {
@@ -1485,11 +1495,14 @@ impl Gpu for VulkanGpu {
         let mut vk_usage = vk::ImageUsageFlags::empty();
         let mut features = vk::FormatFeatureFlags::empty();
         if usage.sampled {
-            vk_usage |= vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST;
+            vk_usage |= vk::ImageUsageFlags::SAMPLED;
+            if !format.is_depth() {
+                vk_usage |= vk::ImageUsageFlags::TRANSFER_DST;
+            }
             features |= vk::FormatFeatureFlags::SAMPLED_IMAGE;
         }
         if usage.render_target {
-            if has_depth(format) {
+            if format.is_depth() {
                 vk_usage |= vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT;
                 features |= vk::FormatFeatureFlags::DEPTH_STENCIL_ATTACHMENT;
             } else {
@@ -1764,31 +1777,35 @@ impl Gpu for VulkanGpu {
 
     fn create_sampler(&mut self, state: SamplerState) -> Result<SamplerId, GpuError> {
         let filter = match state.filter {
-            TextureFilterType::Linear => vk::Filter::LINEAR,
-            TextureFilterType::Nearest => vk::Filter::NEAREST,
+            TextureFilterType::Linear if state.compare.is_none() || self.depth16_linear_filtering => vk::Filter::LINEAR,
+            TextureFilterType::Linear | TextureFilterType::Nearest => vk::Filter::NEAREST,
         };
         let address_mode = |wrap| match wrap {
             TextureWrapType::Repeat => vk::SamplerAddressMode::REPEAT,
             TextureWrapType::Clamp => vk::SamplerAddressMode::CLAMP_TO_EDGE,
         };
+        let mipmapped = state.uses_mipmaps();
         let mut create_info = vk::SamplerCreateInfo::default()
             .mag_filter(filter)
             .min_filter(filter)
-            .mipmap_mode(if state.mipmapped { vk::SamplerMipmapMode::LINEAR } else { vk::SamplerMipmapMode::NEAREST })
+            .mipmap_mode(if mipmapped { vk::SamplerMipmapMode::LINEAR } else { vk::SamplerMipmapMode::NEAREST })
             .address_mode_u(address_mode(state.wrap_u))
             .address_mode_v(address_mode(state.wrap_v))
             .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_EDGE)
             .min_lod(0.0)
             // Without mips, level 0 only.
-            .max_lod(if state.mipmapped { vk::LOD_CLAMP_NONE } else { 0.0 });
+            .max_lod(if mipmapped { vk::LOD_CLAMP_NONE } else { 0.0 });
         let anisotropy = state.anisotropy();
         if anisotropy > 1 && self.device.shared.enabled_features().sampler_anisotropy == vk::TRUE {
             let max = self.device.shared.properties().limits.max_sampler_anisotropy;
             create_info = create_info.anisotropy_enable(true).max_anisotropy(max.min(f32::from(anisotropy)));
         }
+        if let Some(compare) = state.compare {
+            create_info = create_info.compare_enable(true).compare_op(crate::vk_state::compare_op(compare));
+        }
         // SAFETY: the create info is valid for the device.
         let sampler = unsafe { self.vk().create_sampler(&create_info, None) }.map_err(vk_error("sampler"))?;
-        Ok(self.samplers.insert(sampler))
+        Ok(self.samplers.insert((sampler, state.compare.is_some())))
     }
 
     fn create_shader(&mut self, key: &ShaderKey) -> Result<ShaderId, GpuError> {
@@ -1855,7 +1872,7 @@ impl Gpu for VulkanGpu {
         let shader = self.shaders.require(desc.shader)?;
         let elements = {
             let (buffer, texture) = self.lookup();
-            let sampler = |id| self.samplers.contains_key(id);
+            let sampler = |id| self.samplers.get(id).map(|&(_, compare)| SamplerInfo { compare });
             let lookup = Lookup { buffer: &buffer, texture: &texture, sampler: &sampler };
             validation::check_bindings(
                 desc,
@@ -1921,7 +1938,7 @@ impl Gpu for VulkanGpu {
                 }
             }
             ResourceId::Sampler(id) => {
-                if let Some(sampler) = self.samplers.remove(id) {
+                if let Some((sampler, _)) = self.samplers.remove(id) {
                     self.discard(Garbage::Sampler(sampler));
                 }
             }
@@ -2335,7 +2352,7 @@ impl Drop for VulkanGpu {
                 device.destroy_shader_module(shader.vertex, None);
                 device.destroy_shader_module(shader.fragment, None);
             }
-            for (_, sampler) in self.samplers.drain() {
+            for (_, (sampler, _)) in self.samplers.drain() {
                 device.destroy_sampler(sampler, None);
             }
             device.destroy_sampler(self.placeholder_sampler, None);

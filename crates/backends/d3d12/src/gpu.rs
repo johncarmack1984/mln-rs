@@ -8,15 +8,15 @@ use std::sync::Arc;
 use gpu_allocator::MemoryLocation;
 use mln_gfx::Size;
 use mln_gfx::gpu::validation::{
-    self, BindingsTags, BufferInfo, GeometryTags, LayoutTags, Lookup, PipelineTags, ShaderBinding, TextureInfo,
-    no_pass, open_pass,
+    self, BindingsTags, BufferInfo, GeometryTags, LayoutTags, Lookup, PipelineTags, SamplerInfo, ShaderBinding,
+    TextureInfo, no_pass, open_pass,
 };
 use mln_gfx::gpu::{
     BindingsDesc, BindingsId, BufferDesc, BufferId, BufferRange, BufferUsage, BufferWindows, Caps, ClipDepthRange,
-    CompileJob, Draw, DrawOffsets, GeometryDesc, GeometryId, Gpu, GpuError, LoadOp, PassDesc, PassState, PipelineDesc,
-    PipelineId, ReadbackId, ResourceId, SamplerId, Scissor, ShaderId, ShaderKey, SlotMap, StagingPages,
-    StencilClearMethod, StoreOp, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage, VertexStep,
-    WindowRing, destroy_unused,
+    CompileJob, Draw, DrawOffsets, FramebufferOrigin, GeometryDesc, GeometryId, Gpu, GpuError, LoadOp, PassDesc,
+    PassState, PipelineDesc, PipelineId, ReadbackId, ResourceId, SamplerId, Scissor, ShaderId, ShaderKey, SlotMap,
+    StagingPages, StencilClearMethod, StoreOp, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage,
+    VertexStep, WindowRing, destroy_unused,
 };
 use mln_gfx::shaders::bindings::{BufferBinding, TextureSlot};
 use mln_gfx::texture2d::SamplerState;
@@ -27,27 +27,29 @@ use windows::Win32::Graphics::Direct3D::{D3D_PRIMITIVE_TOPOLOGY, D3D_PRIMITIVE_T
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_BOX, D3D12_CLEAR_FLAG_DEPTH, D3D12_CLEAR_FLAG_STENCIL, D3D12_CLEAR_VALUE, D3D12_CLEAR_VALUE_0,
     D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT, D3D12_CPU_DESCRIPTOR_HANDLE,
-    D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, D3D12_DEPTH_STENCIL_VALUE, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-    D3D12_DESCRIPTOR_HEAP_TYPE_DSV, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, D3D12_DISCARD_REGION, D3D12_FENCE_FLAG_NONE,
-    D3D12_GRAPHICS_PIPELINE_STATE_DESC, D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED, D3D12_INDEX_BUFFER_VIEW,
-    D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, D3D12_INPUT_ELEMENT_DESC,
-    D3D12_INPUT_LAYOUT_DESC, D3D12_PLACED_SUBRESOURCE_FOOTPRINT, D3D12_PRIMITIVE_TOPOLOGY_TYPE, D3D12_RANGE,
-    D3D12_RENDER_PASS_BEGINNING_ACCESS, D3D12_RENDER_PASS_BEGINNING_ACCESS_0,
-    D3D12_RENDER_PASS_BEGINNING_ACCESS_CLEAR_PARAMETERS, D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_CLEAR,
-    D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_NO_ACCESS, D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_PRESERVE,
-    D3D12_RENDER_PASS_DEPTH_STENCIL_DESC, D3D12_RENDER_PASS_ENDING_ACCESS,
-    D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_DISCARD, D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_NO_ACCESS,
-    D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_PRESERVE, D3D12_RENDER_PASS_FLAG_NONE, D3D12_RENDER_PASS_RENDER_TARGET_DESC,
-    D3D12_RENDER_TARGET_VIEW_DESC, D3D12_RENDER_TARGET_VIEW_DESC_0, D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION,
-    D3D12_RESOURCE_BARRIER, D3D12_RESOURCE_BARRIER_0, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
-    D3D12_RESOURCE_BARRIER_FLAG_NONE, D3D12_RESOURCE_BARRIER_TYPE_TRANSITION, D3D12_RESOURCE_DESC,
-    D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
-    D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE, D3D12_RESOURCE_FLAG_NONE,
-    D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST,
-    D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_RENDER_TARGET,
-    D3D12_RESOURCE_STATES, D3D12_RESOURCE_TRANSITION_BARRIER, D3D12_RTV_DIMENSION_TEXTURE2D, D3D12_SHADER_BYTECODE,
+    D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, D3D12_DEPTH_STENCIL_VALUE, D3D12_DEPTH_STENCIL_VIEW_DESC,
+    D3D12_DEPTH_STENCIL_VIEW_DESC_0, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, D3D12_DESCRIPTOR_HEAP_TYPE_DSV,
+    D3D12_DESCRIPTOR_HEAP_TYPE_RTV, D3D12_DISCARD_REGION, D3D12_DSV_DIMENSION_TEXTURE2D, D3D12_DSV_FLAG_NONE,
+    D3D12_FENCE_FLAG_NONE, D3D12_GRAPHICS_PIPELINE_STATE_DESC, D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED,
+    D3D12_INDEX_BUFFER_VIEW, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,
+    D3D12_INPUT_ELEMENT_DESC, D3D12_INPUT_LAYOUT_DESC, D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+    D3D12_PRIMITIVE_TOPOLOGY_TYPE, D3D12_RANGE, D3D12_RENDER_PASS_BEGINNING_ACCESS,
+    D3D12_RENDER_PASS_BEGINNING_ACCESS_0, D3D12_RENDER_PASS_BEGINNING_ACCESS_CLEAR_PARAMETERS,
+    D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_CLEAR, D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_NO_ACCESS,
+    D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_PRESERVE, D3D12_RENDER_PASS_DEPTH_STENCIL_DESC,
+    D3D12_RENDER_PASS_ENDING_ACCESS, D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_DISCARD,
+    D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_NO_ACCESS, D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_PRESERVE,
+    D3D12_RENDER_PASS_FLAG_NONE, D3D12_RENDER_PASS_RENDER_TARGET_DESC, D3D12_RENDER_TARGET_VIEW_DESC,
+    D3D12_RENDER_TARGET_VIEW_DESC_0, D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION, D3D12_RESOURCE_BARRIER,
+    D3D12_RESOURCE_BARRIER_0, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_BARRIER_FLAG_NONE,
+    D3D12_RESOURCE_BARRIER_TYPE_TRANSITION, D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+    D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+    D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
+    D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE,
+    D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATES,
+    D3D12_RESOURCE_TRANSITION_BARRIER, D3D12_RTV_DIMENSION_TEXTURE2D, D3D12_SHADER_BYTECODE,
     D3D12_SHADER_RESOURCE_VIEW_DESC, D3D12_SHADER_RESOURCE_VIEW_DESC_0, D3D12_SRV_DIMENSION_TEXTURE2D,
-    D3D12_SUBRESOURCE_FOOTPRINT, D3D12_TEX2D_RTV, D3D12_TEX2D_SRV, D3D12_TEXTURE_COPY_LOCATION,
+    D3D12_SUBRESOURCE_FOOTPRINT, D3D12_TEX2D_DSV, D3D12_TEX2D_RTV, D3D12_TEX2D_SRV, D3D12_TEXTURE_COPY_LOCATION,
     D3D12_TEXTURE_COPY_LOCATION_0, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
     D3D12_TEXTURE_DATA_PITCH_ALIGNMENT, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT, D3D12_TEXTURE_LAYOUT_UNKNOWN,
     D3D12_VERTEX_BUFFER_VIEW, D3D12_VIEWPORT, ID3D12CommandAllocator, ID3D12Fence, ID3D12GraphicsCommandList,
@@ -253,7 +255,7 @@ pub struct D3d12Gpu {
     dsv_heap: CpuDescriptors,
     tables: TableHeap,
     sampler_heap: SamplerHeap,
-    samplers: SlotMap<SamplerId, u32>,
+    samplers: SlotMap<SamplerId, (u32, bool)>,
     /// The upload memory that holds each set of sampler indices bindings
     /// point at, kept as long as the `D3d12Gpu`, as there are few sets.
     sampler_indices: HashMap<[u32; TABLE_SIZE as usize], BufferMemory>,
@@ -332,7 +334,7 @@ fn transition_subresource(
 /// The state of a texture between passes and copies: a sampled one's lets
 /// both stages read it.
 fn rest_state(format: Option<TextureFormat>, usage: TextureUsage) -> D3D12_RESOURCE_STATES {
-    let depth = format.is_some_and(conv::is_depth);
+    let depth = format.is_some_and(TextureFormat::is_depth);
     if usage.sampled {
         D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE
     } else if usage.render_target && depth {
@@ -388,6 +390,7 @@ impl D3d12Gpu {
             max_texture_size: MAX_TEXTURE_SIZE,
             half_float_render_targets: true,
             clip_depth: ClipDepthRange::ZeroToOne,
+            framebuffer_origin: FramebufferOrigin::TopLeft,
             // With the debug layer on (`MLN_D3D12_VALIDATION`), Qualcomm's
             // Adreno driver loses this clear, and
             // `fill-extrusion-multiple/stencil-wrap` fails. It isn't ours to
@@ -465,8 +468,12 @@ impl D3d12Gpu {
             return Err(GpuError::Unsupported("a texture that isn't 2D and single-sampled".to_owned()));
         }
         let format = conv::from_texture_format(desc.Format);
+        let is_depth = format.is_some_and(TextureFormat::is_depth);
+        // Typed depth resources cannot legally back an SRV in D3D12 (sampling
+        // depth requires a typeless resource format), and hosts routinely omit
+        // `DENY_SHADER_RESOURCE` on borrowed depth-stencil targets.
         let usage = TextureUsage {
-            sampled: (desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE).0 == 0,
+            sampled: !is_depth && (desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE).0 == 0,
             render_target: (desc.Flags
                 & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL))
                 .0
@@ -591,19 +598,41 @@ impl D3d12Gpu {
     /// Makes the views of `texture` that its usage needs.
     fn make_views(&mut self, texture: &mut Texture) -> Result<(), GpuError> {
         let (info, device) = (texture.info, self.device.device());
-        let depth = info.format.is_some_and(conv::is_depth);
+        let depth_format = info.format.filter(|f| f.is_depth());
         let resource = &texture.memory.resource;
         // SAFETY: the views are of the texture, into descriptors no work
         // reads.
         unsafe {
-            if info.usage.sampled && !depth {
+            if info.usage.sampled
+                && let Some(format) = depth_format
+            {
+                let srv_format = conv::depth_srv_format(format)
+                    .ok_or_else(|| GpuError::Unsupported(format!("sampling a {format:?} texture")))?;
+                let srv_desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
+                    Format: srv_format,
+                    ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+                    Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                    Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                        Texture2D: D3D12_TEX2D_SRV { MostDetailedMip: 0, MipLevels: 1, ..Default::default() },
+                    },
+                };
+                let slot = self.srv_heap.allocate(device)?;
+                device.CreateShaderResourceView(resource, Some(&raw const srv_desc), slot.handle);
+                texture.srv = Some(slot);
+            } else if info.usage.sampled {
                 let slot = self.srv_heap.allocate(device)?;
                 device.CreateShaderResourceView(resource, None, slot.handle);
                 texture.srv = Some(slot);
             }
-            if info.usage.render_target && depth {
+            if info.usage.render_target && depth_format.is_some() {
                 let slot = self.dsv_heap.allocate(device)?;
-                device.CreateDepthStencilView(resource, None, slot.handle);
+                let dsv_desc = D3D12_DEPTH_STENCIL_VIEW_DESC {
+                    Format: texture.format,
+                    ViewDimension: D3D12_DSV_DIMENSION_TEXTURE2D,
+                    Flags: D3D12_DSV_FLAG_NONE,
+                    Anonymous: D3D12_DEPTH_STENCIL_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_DSV { MipSlice: 0 } },
+                };
+                device.CreateDepthStencilView(resource, Some(&raw const dsv_desc), slot.handle);
                 texture.dsv = Some(slot);
             } else if info.usage.render_target {
                 let slot = self.rtv_heap.allocate(device)?;
@@ -1003,7 +1032,13 @@ impl Gpu for D3d12Gpu {
         }
         let mip_levels = validation::check_mips(desc)?;
         let format = conv::texture_format(desc.format);
-        let depth = conv::is_depth(desc.format);
+        let depth = desc.format.is_depth();
+        let resource_format = if depth && desc.usage.sampled {
+            conv::depth_resource_format(desc.format)
+                .ok_or_else(|| GpuError::Unsupported(format!("sampling a {:?} texture", desc.format)))?
+        } else {
+            format
+        };
         let mut flags = D3D12_RESOURCE_FLAG_NONE;
         if desc.usage.render_target {
             flags |=
@@ -1023,7 +1058,7 @@ impl Gpu for D3d12Gpu {
             Height: height,
             DepthOrArraySize: 1,
             MipLevels: mip_levels as u16,
-            Format: format,
+            Format: resource_format,
             SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
             Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
             Flags: flags,
@@ -1168,7 +1203,7 @@ impl Gpu for D3d12Gpu {
 
     fn create_sampler(&mut self, state: SamplerState) -> Result<SamplerId, GpuError> {
         let slot = self.sampler_heap.slot(self.device.device(), &state)?;
-        Ok(self.samplers.insert(slot))
+        Ok(self.samplers.insert((slot, state.compare.is_some())))
     }
 
     fn prepares_shaders(&self) -> bool {
@@ -1204,7 +1239,8 @@ impl Gpu for D3d12Gpu {
                     }
                 }
                 layout::Resource::Texture(slot) | layout::Resource::Sampler(slot) => {
-                    if ShaderBinding::merge(&mut reads, ShaderBinding::Texture { slot }) {
+                    let depth_compare = declared.is_depth_compare(slot);
+                    if ShaderBinding::merge(&mut reads, ShaderBinding::Texture { slot, depth_compare }) {
                         textures.push(slot);
                     }
                 }
@@ -1257,7 +1293,7 @@ impl Gpu for D3d12Gpu {
         let shader = self.shaders.require(desc.shader)?;
         let elements = {
             let (buffer, texture) = self.info();
-            let sampler = |id| self.samplers.contains_key(id);
+            let sampler = |id| self.samplers.get(id).map(|&(_, compare)| SamplerInfo { compare });
             let lookup = Lookup { buffer: &buffer, texture: &texture, sampler: &sampler };
             validation::check_bindings(
                 desc,
@@ -1288,7 +1324,7 @@ impl Gpu for D3d12Gpu {
                 let srv =
                     texture.srv.ok_or_else(|| GpuError::Invalid("a texture that shaders can't sample".to_owned()))?;
                 views[slot.index()] = Some(srv.handle);
-                indices[slot.index()] = *self.samplers.require(sampler)?;
+                indices[slot.index()] = self.samplers.require(sampler)?.0;
             }
             let table = self.tables.allocate(self.device.device(), &views)?;
             match self.sampler_index_address(indices) {

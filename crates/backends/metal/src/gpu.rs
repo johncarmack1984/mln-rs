@@ -14,15 +14,15 @@ use mln_gfx::color_mode::{BlendFunction, Mask};
 use mln_gfx::cull_face_mode::CullFaceMode;
 use mln_gfx::gfx_types::DrawModeType;
 use mln_gfx::gpu::validation::{
-    self, BindingsTags, BufferInfo, Dependents, GeometryTags, LayoutTags, Lookup, PipelineTags, ShaderBinding,
-    TextureInfo, no_pass, open_pass,
+    self, BindingsTags, BufferInfo, Dependents, GeometryTags, LayoutTags, Lookup, PipelineTags, SamplerInfo,
+    ShaderBinding, TextureInfo, no_pass, open_pass,
 };
 use mln_gfx::gpu::{
     BindingsDesc, BindingsId, BufferDesc, BufferId, BufferRange, BufferUsage, BufferWindows, Caps, ClipDepthRange,
-    CompileJob, DepthState, Draw, DrawOffsets, FixedState, GeometryDesc, GeometryId, Gpu, GpuError, LoadOp, PageSlot,
-    Pages, PassDesc, PassState, PipelineDesc, PipelineId, ReadbackId, ResourceId, SamplerId, ShaderId, ShaderKey,
-    SlotMap, StagingPages, StencilClearMethod, StencilState, TargetFormats, TextureDesc, TextureFormat, TextureId,
-    TextureRegion, TextureUsage, VertexStep, WindowRing,
+    CompileJob, DepthState, Draw, DrawOffsets, FixedState, FramebufferOrigin, GeometryDesc, GeometryId, Gpu, GpuError,
+    LoadOp, PageSlot, Pages, PassDesc, PassState, PipelineDesc, PipelineId, ReadbackId, ResourceId, SamplerId,
+    ShaderId, ShaderKey, SlotMap, StagingPages, StencilClearMethod, StencilState, TargetFormats, TextureDesc,
+    TextureFormat, TextureId, TextureRegion, TextureUsage, VertexStep, WindowRing,
 };
 use mln_gfx::prepared::Prepared;
 use mln_gfx::shaders::bindings::{BufferBinding, TextureSlot};
@@ -470,13 +470,13 @@ pub struct MetalGpu {
     base_vertex_instance: bool,
     buffers: SlotMap<BufferId, Buffer>,
     textures: SlotMap<TextureId, Texture>,
-    samplers: SlotMap<SamplerId, Id<dyn MTLSamplerState>>,
+    samplers: SlotMap<SamplerId, (Id<dyn MTLSamplerState>, bool)>,
     shaders: SlotMap<ShaderId, Shader>,
     /// The functions of each key whose compile `prepare_shader` started,
     /// until `create_shader` takes them.
     prepared: HashMap<ShaderKey, Prepared<Result<Functions, GpuError>>>,
     layout_tags: LayoutTags,
-    depth_stencil_states: HashMap<(DepthState, StencilState, Option<TextureFormat>), Id<dyn MTLDepthStencilState>>,
+    depth_stencil_states: HashMap<(DepthState, StencilState, Option<bool>), Id<dyn MTLDepthStencilState>>,
     pipelines: SlotMap<PipelineId, Pipeline>,
     bindings: SlotMap<BindingsId, Bindings>,
     geometries: SlotMap<GeometryId, Geometry>,
@@ -531,6 +531,7 @@ impl MetalGpu {
             max_texture_size: if modern { 16384 } else { 8192 },
             half_float_render_targets: true,
             clip_depth: ClipDepthRange::ZeroToOne,
+            framebuffer_origin: FramebufferOrigin::TopLeft,
             stencil_clear: StencilClearMethod::Draw,
             cpu_rasterizer: false,
             max_line_width: 1.0,
@@ -890,14 +891,15 @@ impl MetalGpu {
         stencil: StencilState,
         format: Option<TextureFormat>,
     ) -> Result<Id<dyn MTLDepthStencilState>, GpuError> {
-        if let Some(state) = self.depth_stencil_states.get(&(depth, stencil, format)) {
+        let stencil_key = format.map(TextureFormat::has_stencil);
+        if let Some(state) = self.depth_stencil_states.get(&(depth, stencil, stencil_key)) {
             return Ok(state.clone());
         }
         let descriptor = MTLDepthStencilDescriptor::new();
-        if let Some(format) = format {
+        if let Some(has_stencil) = stencil_key {
             descriptor.setDepthCompareFunction(map_compare_func(depth.compare));
             descriptor.setDepthWriteEnabled(depth.write);
-            if format.has_stencil() {
+            if has_stencil {
                 let face = MTLStencilDescriptor::new();
                 face.setStencilCompareFunction(map_compare_func(stencil.test.func()));
                 face.setReadMask(stencil.test.masked().unwrap_or(u32::MAX));
@@ -914,7 +916,7 @@ impl MetalGpu {
             .device()
             .newDepthStencilStateWithDescriptor(&descriptor)
             .ok_or_else(|| GpuError::Invalid("Metal made no depth-stencil state".to_owned()))?;
-        self.depth_stencil_states.insert((depth, stencil, format), state.clone());
+        self.depth_stencil_states.insert((depth, stencil, stencil_key), state.clone());
         Ok(state)
     }
 
@@ -1249,7 +1251,7 @@ impl Gpu for MetalGpu {
         };
         descriptor.setMinFilter(filter);
         descriptor.setMagFilter(filter);
-        descriptor.setMipFilter(if state.mipmapped {
+        descriptor.setMipFilter(if state.uses_mipmaps() {
             MTLSamplerMipFilter::Linear
         } else {
             MTLSamplerMipFilter::NotMipmapped
@@ -1258,12 +1260,15 @@ impl Gpu for MetalGpu {
         descriptor.setTAddressMode(address_mode(state.wrap_v));
         // Metal takes 1 to 16.
         descriptor.setMaxAnisotropy(usize::from(state.anisotropy().min(16)));
+        if let Some(compare) = state.compare {
+            descriptor.setCompareFunction(map_compare_func(compare));
+        }
         let sampler = self
             .device
             .device()
             .newSamplerStateWithDescriptor(&descriptor)
             .ok_or_else(|| GpuError::Invalid("Metal made no sampler".to_owned()))?;
-        Ok(self.samplers.insert(sampler))
+        Ok(self.samplers.insert((sampler, state.compare.is_some())))
     }
 
     fn create_shader(&mut self, key: &ShaderKey) -> Result<ShaderId, GpuError> {
@@ -1307,7 +1312,7 @@ impl Gpu for MetalGpu {
             let buffer =
                 |id| self.buffers.get(id).map(|buffer: &Buffer| BufferInfo { usage: buffer.usage, size: buffer.size });
             let texture = |id| self.textures.get(id).map(texture_info);
-            let sampler = |id| self.samplers.contains_key(id);
+            let sampler = |id| self.samplers.get(id).map(|&(_, compare)| SamplerInfo { compare });
             let lookup = Lookup { buffer: &buffer, texture: &texture, sampler: &sampler };
             validation::check_bindings(
                 desc,
@@ -1347,7 +1352,7 @@ impl Gpu for MetalGpu {
                 }
                 Resource::Sampler(id) => {
                     let (_, sampler) = desc.texture(id).ok_or_else(|| missing(format!("texture {id}")))?;
-                    let sampler = self.samplers.require(sampler)?;
+                    let (sampler, _) = self.samplers.require(sampler)?;
                     bindings.samplers.push((slot, sampler.clone()));
                 }
             }

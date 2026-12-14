@@ -1,0 +1,220 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 256,
+      "height": 256,
+      "description": "On the globe with terrain enabled, buildings cast shadows onto the terrain-draped surface and neighboring roofs."
+    }
+  },
+  "sources": {
+    "geojson": {
+      "type": "geojson",
+      "data": {
+        "type": "FeatureCollection",
+        "features": [
+          {
+            "type": "Feature",
+            "properties": {
+              "base": 0,
+              "height": 45056
+            },
+            "geometry": {
+              "type": "Polygon",
+              "coordinates": [
+                [
+                  [
+                    1.3252963,
+                    43.989615
+                  ],
+                  [
+                    1.636698,
+                    43.989615
+                  ],
+                  [
+                    1.636698,
+                    44.17359
+                  ],
+                  [
+                    1.9480997,
+                    44.17359
+                  ],
+                  [
+                    1.9480997,
+                    44.4679499
+                  ],
+                  [
+                    1.3252963,
+                    44.4679499
+                  ],
+                  [
+                    1.3252963,
+                    43.989615
+                  ]
+                ]
+              ]
+            }
+          },
+          {
+            "type": "Feature",
+            "properties": {
+              "base": 0,
+              "height": 14336
+            },
+            "geometry": {
+              "type": "Polygon",
+              "coordinates": [
+                [
+                  [
+                    2.0519003,
+                    44.1
+                  ],
+                  [
+                    2.5709031,
+                    44.1
+                  ],
+                  [
+                    2.5709031,
+                    44.39436
+                  ],
+                  [
+                    2.0519003,
+                    44.39436
+                  ],
+                  [
+                    2.0519003,
+                    44.1
+                  ]
+                ]
+              ]
+            }
+          },
+          {
+            "type": "Feature",
+            "properties": {
+              "base": 24576,
+              "height": 36864
+            },
+            "geometry": {
+              "type": "Polygon",
+              "coordinates": [
+                [
+                  [
+                    1.3252963,
+                    43.6216651
+                  ],
+                  [
+                    1.6885983,
+                    43.6216651
+                  ],
+                  [
+                    1.6885983,
+                    43.842435
+                  ],
+                  [
+                    1.3252963,
+                    43.842435
+                  ],
+                  [
+                    1.3252963,
+                    43.6216651
+                  ]
+                ]
+              ]
+            }
+          },
+          {
+            "type": "Feature",
+            "properties": {
+              "base": 0,
+              "height": 2048
+            },
+            "geometry": {
+              "type": "Polygon",
+              "coordinates": [
+                [
+                  [
+                    2.1038006,
+                    43.6584601
+                  ],
+                  [
+                    2.6228034,
+                    43.6584601
+                  ],
+                  [
+                    2.6228034,
+                    43.87923
+                  ],
+                  [
+                    2.1038006,
+                    43.87923
+                  ],
+                  [
+                    2.1038006,
+                    43.6584601
+                  ]
+                ]
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "dem": {
+      "type": "raster-dem",
+      "tiles": [
+        "local://tiles/sea-level.terrain.png"
+      ],
+      "maxzoom": 10,
+      "tileSize": 256
+    }
+  },
+  "center": [
+    2.0,
+    44.1
+  ],
+  "pitch": 50,
+  "bearing": -20,
+  "zoom": 6.5,
+  "layers": [
+    {
+      "id": "background",
+      "type": "background",
+      "paint": {
+        "background-color": "#e6e9ec"
+      }
+    },
+    {
+      "id": "extrusion",
+      "type": "fill-extrusion",
+      "source": "geojson",
+      "paint": {
+        "fill-extrusion-base": [
+          "get",
+          "base"
+        ],
+        "fill-extrusion-height": [
+          "get",
+          "height"
+        ],
+        "fill-extrusion-color": "#f4f1ea"
+      }
+    }
+  ],
+  "projection": {
+    "type": "globe"
+  },
+  "terrain": {
+    "source": "dem"
+  },
+  "light": {
+    "anchor": "map",
+    "position": [
+      1.5,
+      250,
+      50
+    ],
+    "intensity": 0.6,
+    "shadow-intensity": 1.0
+  }
+}

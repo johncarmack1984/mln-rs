@@ -35,6 +35,7 @@ use crate::render::events::{RendererEvent, Repaint};
 use crate::render::frame::Frame;
 use crate::render::globe::depth_pass::GlobeDepthPass;
 use crate::render::paint_parameters::DrawFrameEpochs;
+use crate::render::shadow::{GroundShadowPass, ShadowPass};
 use crate::render::shared_targets::{Routing, SharedTargets};
 use crate::render::terrain::{DrapeStacks, RenderTerrain, TerrainElevation};
 use crate::render::tile::{FoundTile, TileContent};
@@ -67,6 +68,7 @@ pub(super) struct DrawFrameState {
     pub(super) terrain: bool,
     pub(super) composites_with_frame_depth: bool,
     pub(super) ground: Option<(Weak<TerrainElevation>, Option<TextureKey>)>,
+    pub(super) shadow_epoch: u64,
 }
 
 pub(crate) struct RenderOrchestrator {
@@ -129,6 +131,8 @@ pub(crate) struct RenderOrchestrator {
 
     globe_depth_pass: GlobeDepthPass,
     sky_pass: crate::render::sky_pass::SkyPass,
+    shadow_pass: ShadowPass,
+    ground_shadow_pass: GroundShadowPass,
     terrain: RenderTerrain,
     /// The frame's stacks of draped layers, whose surfaces the translucent
     /// pass draws among the layers; none without terrain.
@@ -230,6 +234,8 @@ impl RenderOrchestrator {
             host_expression_epochs: Arc::default(),
             globe_depth_pass: GlobeDepthPass::default(),
             sky_pass: crate::render::sky_pass::SkyPass::default(),
+            shadow_pass: ShadowPass::default(),
+            ground_shadow_pass: GroundShadowPass::default(),
             terrain: RenderTerrain::default(),
             stacks: DrapeStacks::default(),
             routing: Routing::default(),
@@ -462,6 +468,8 @@ impl RenderOrchestrator {
 
         self.tile_store.images_mut().clear();
         self.tile_store.glyphs().evict(&VecSet::new());
+        self.shadow_pass.clear();
+        self.ground_shadow_pass.clear();
         self.terrain.clear_data(&mut self.events);
     }
 

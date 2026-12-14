@@ -342,6 +342,7 @@ pub(crate) const PRELUDE_FRAGMENT: &str = r"
 #define highp
 #define MLN_LOC(n) layout(location = n)
 #define MLN_ELEM(buf) buf.elements[constant.ubo_index]
+#define MLN_SAMPLE_SHADOW(s, p) textureLod(s, p, 0.0)
 
 layout(location = 0) out vec4 fragColor;
 

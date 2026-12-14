@@ -1,0 +1,104 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 256,
+      "height": 256,
+      "allowed": 0.002,
+      "description": "glTF models and a fill-extrusion share one shadow map, casting shadows onto the ground and receiving shadows from each other."
+    }
+  },
+  "center": [0.0, 0.0],
+  "zoom": 16,
+  "pitch": 55,
+  "bearing": -20,
+  "light": {
+    "anchor": "map",
+    "position": [1.5, 250, 50],
+    "intensity": 0.6,
+    "shadow-intensity": 1.0
+  },
+  "sources": {
+    "buildings": {
+      "type": "geojson",
+      "data": {
+        "type": "Feature",
+        "properties": {
+          "h": 85
+        },
+        "geometry": {
+          "type": "Polygon",
+          "coordinates": [
+            [
+              [-0.00095, -0.0002],
+              [-0.0005, -0.0002],
+              [-0.0005, 0.0002],
+              [-0.00095, 0.0002],
+              [-0.00095, -0.0002]
+            ]
+          ]
+        }
+      }
+    },
+    "models": {
+      "type": "geojson",
+      "data": {
+        "type": "FeatureCollection",
+        "features": [
+          {
+            "type": "Feature",
+            "properties": {
+              "h": 90
+            },
+            "geometry": {
+              "type": "Point",
+              "coordinates": [-0.00005, 0.00015]
+            }
+          },
+          {
+            "type": "Feature",
+            "properties": {
+              "h": 180
+            },
+            "geometry": {
+              "type": "Point",
+              "coordinates": [0.00075, -0.0003]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "layers": [
+    {
+      "id": "background",
+      "type": "background",
+      "paint": {
+        "background-color": "#e8eef5"
+      }
+    },
+    {
+      "id": "building",
+      "type": "fill-extrusion",
+      "source": "buildings",
+      "paint": {
+        "fill-extrusion-color": "#c8d0d8",
+        "fill-extrusion-height": ["get", "h"],
+        "fill-extrusion-base": 0
+      }
+    },
+    {
+      "id": "models",
+      "type": "org.maplibre.gltf",
+      "source": "models",
+      "layout": {
+        "model-url": "local://models/arrow.glb"
+      },
+      "paint": {
+        "model-heading": ["get", "h"],
+        "model-scale": 35,
+        "model-occlusion": true
+      }
+    }
+  ]
+}

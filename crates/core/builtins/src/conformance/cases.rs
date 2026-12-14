@@ -7,11 +7,11 @@ use mln_engine::shaders::programs::CLIPPING_MASK;
 use mln_gfx::color_mode::ColorMode;
 use mln_gfx::gfx_types::{AttributeDataType, DrawModeType};
 use mln_gfx::gpu::{
-    BindGroupEntry, BindingsDesc, BindingsId, BufferDesc, BufferId, BufferUsage, ColorAttachment, DepthState,
-    DepthStencilAttachment, Draw, DynamicState, GeometryDesc, GeometryId, Gpu, GpuError, LoadOp, PassDesc,
-    PipelineDesc, PipelineId, ResourceId, Scissor, ShaderId, ShaderKey, StencilClearMethod, StencilState, StoreOp,
-    TargetFormats, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage, VertexAttribute,
-    VertexBufferLayout, VertexStep, read_texels,
+    BindGroupEntry, BindingsDesc, BindingsId, BufferDesc, BufferId, BufferUsage, ClipDepthRange, ColorAttachment,
+    DepthState, DepthStencilAttachment, Draw, DynamicState, FramebufferOrigin, GeometryDesc, GeometryId, Gpu, GpuError,
+    LoadOp, PassDesc, PipelineDesc, PipelineId, ResourceId, Scissor, ShaderId, ShaderKey, StencilClearMethod,
+    StencilState, StoreOp, TargetFormats, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage,
+    VertexAttribute, VertexBufferLayout, VertexStep, read_texels,
 };
 use mln_gfx::shaders::bindings::{PAINT_PARAMS_ID, PROJECTION_ID};
 use mln_gfx::shaders::layer_ubo::{GlobalPaintParamsUBO, ProjectionUBO};
@@ -24,7 +24,7 @@ use mln_gfx::{Rgba, Size};
 use super::{
     EXTENT, SIZE, buffer, draw, dynamic, fixed, location, position_layout, quad, tile_matrix, vertex_buffer, whole,
 };
-use crate::conformance::programs::VERTEX_TEXEL;
+use crate::conformance::programs::{DEPTH_COMPARE, VERTEX_TEXEL};
 use crate::layers::background::programs::BACKGROUND;
 use crate::layers::background::ubo::{BackgroundDrawableUnionUBO, BackgroundPropsUBO};
 use crate::layers::fill::programs::FILL;
@@ -519,6 +519,124 @@ pub fn depth_only(gpu: &mut impl Gpu) -> Result<(), GpuError> {
         assert_eq!(texel(&pixels, SIZE.width / 2, y), red, "the other half keeps the cleared depth");
         assert_eq!(texel(&pixels, SIZE.width - 1, y), red);
     }
+    Ok(())
+}
+
+/// Checks rendering into a sampled `Depth16Unorm` texture in a depth-only pass
+/// and sampling it with a hardware comparison sampler (`TextureRead::DepthCompare`)
+/// respecting [`Caps::framebuffer_origin`].
+///
+/// # Panics
+///
+/// Where a check doesn't hold.
+pub fn depth_compare(gpu: &mut impl Gpu) -> Result<(), GpuError> {
+    let caps = *gpu.caps();
+    let depth = gpu.create_texture(&TextureDesc {
+        label: "shadow depth",
+        size: SIZE,
+        format: TextureFormat::Depth16Unorm,
+        usage: TextureUsage { sampled: true, render_target: true, copy_src: false },
+        mipmapped: false,
+    })?;
+    // Top-left quadrant in NDC: x in [-1, 0], y in [0, 1], at depth 0.25.
+    let clip_z = match caps.clip_depth {
+        ClipDepthRange::ZeroToOne => 0.25,
+        ClipDepthRange::NegativeOneToOne => -0.5,
+    };
+    let s = 1.0 / EXTENT;
+    #[rustfmt::skip]
+    let top_left_matrix = [
+        s, 0.0, 0.0, 0.0,
+        0.0, -s, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        -1.0, 1.0, clip_z, 1.0,
+    ];
+    let caster = solid_at(gpu, TextureFormat::Rgba8Unorm, [0.0; 4], top_left_matrix)?;
+    let mut depth_desc =
+        background(caster.shader, TargetFormats { color: None, depth_stencil: Some(TextureFormat::Depth16Unorm) });
+    depth_desc.state.color_mask = ColorMode::disabled().mask;
+    depth_desc.state.depth = DepthState { compare: CompareFunction::LessEqual, write: true };
+    let depth_pipeline = gpu.create_pipeline(&depth_desc)?;
+
+    gpu.begin_pass(&PassDesc {
+        label: "shadow depth pass",
+        color: None,
+        depth_stencil: Some(DepthStencilAttachment::cleared(depth, StoreOp::Store)),
+    })?;
+    gpu.draw(&caster.draw(depth_pipeline))?;
+    gpu.end_pass()?;
+
+    let shader = gpu.create_shader(&ShaderKey::new(&DEPTH_COMPARE))?;
+    let sampler = gpu.create_sampler(SamplerState {
+        filter: TextureFilterType::Linear,
+        compare: Some(CompareFunction::LessEqual),
+        ..SamplerState::default()
+    })?;
+    let plain_sampler = gpu.create_sampler(SamplerState::default())?;
+    let slot = const { DEPTH_COMPARE.texture_slot("shadow") };
+    assert!(
+        invalid(&gpu.create_bindings(&BindingsDesc {
+            label: "wrong sampler",
+            shader,
+            entries: &[BindGroupEntry::Texture { slot, texture: depth, sampler: plain_sampler }],
+        })),
+        "a depth-compare slot rejects a non-comparison sampler"
+    );
+    let bindings = gpu.create_bindings(&BindingsDesc {
+        label: "shadow bindings",
+        shader,
+        entries: &[BindGroupEntry::Texture { slot, texture: depth, sampler }],
+    })?;
+
+    let v_of = |y: f32| match caps.framebuffer_origin {
+        FramebufferOrigin::TopLeft => 0.5 - 0.5 * y,
+        FramebufferOrigin::BottomLeft => 0.5 + 0.5 * y,
+    };
+    let vertices: [[f32; 4]; 4] = [
+        [-1.0, -1.0, 0.0, v_of(-1.0)],
+        [1.0, -1.0, 1.0, v_of(-1.0)],
+        [1.0, 1.0, 1.0, v_of(1.0)],
+        [-1.0, 1.0, 0.0, v_of(1.0)],
+    ];
+    let vbuf = buffer(gpu, BufferUsage::Vertex, bytemuck::cast_slice(&vertices))?;
+    let ibuf = buffer(gpu, BufferUsage::Index, bytemuck::cast_slice(&[0u16, 1, 2, 0, 2, 3]))?;
+    let layout = VertexBufferLayout {
+        stride: size_of::<[f32; 4]>() as u32,
+        step: VertexStep::Vertex,
+        attributes: vec![VertexAttribute {
+            location: location(&DEPTH_COMPARE, "pos_uv"),
+            format: AttributeDataType::Float4,
+            offset: 0,
+        }],
+    };
+    let geometry = gpu.create_geometry(&GeometryDesc {
+        shader,
+        vertex_buffers: &[vertex_buffer(&layout, vbuf, 0)],
+        index_buffer: ibuf,
+    })?;
+    let pipeline = gpu.create_pipeline(&PipelineDesc {
+        shader,
+        vertex_buffers: &[layout],
+        state: fixed(ColorMode::unblended(), StencilState::from(&StencilMode::disabled())),
+        targets: RGBA8,
+    })?;
+    let out = target(gpu, TextureFormat::Rgba8Unorm)?;
+    gpu.begin_pass(&PassDesc {
+        label: "shadow sample",
+        color: Some(ColorAttachment { texture: out, load: LoadOp::Clear(BLACK) }),
+        depth_stencil: None,
+    })?;
+    gpu.draw(&draw(pipeline, bindings, geometry, 6))?;
+    gpu.end_pass()?;
+
+    let pixels = read(gpu, out)?;
+    let (black, white) = ([0, 0, 0, 255], [255, 255, 255, 255]);
+    let (q1x, q3x) = (SIZE.width / 4, SIZE.width * 3 / 4);
+    let (q1y, q3y) = (SIZE.height / 4, SIZE.height * 3 / 4);
+    assert_eq!(texel(&pixels, q1x, q1y), black, "top-left quadrant is shadowed (0.5 > 0.25)");
+    assert_eq!(texel(&pixels, q3x, q1y), white, "top-right quadrant is lit (0.5 <= 1.0)");
+    assert_eq!(texel(&pixels, q1x, q3y), white, "bottom-left quadrant is lit (0.5 <= 1.0)");
+    assert_eq!(texel(&pixels, q3x, q3y), white, "bottom-right quadrant is lit (0.5 <= 1.0)");
     Ok(())
 }
 
@@ -1075,7 +1193,7 @@ fn wall_frame(
     let s = 2.0 / EXTENT;
     let matrix = [s, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, -1.0, -1.0, 0.5, 1.0];
     let projection = [ProjectionUBO { matrix, ..ProjectionUBO::default() }];
-    let drawable = [FillExtrusionDrawableUBO { matrix, ..FillExtrusionDrawableUBO::default() }];
+    let drawable = [FillExtrusionDrawableUBO::default()];
     let tile_props = [FillExtrusionTilePropsUBO::default()];
     let props = FillExtrusionPropsUBO {
         color: [1.0, 0.0, 0.0, 1.0],

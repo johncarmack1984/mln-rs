@@ -266,6 +266,9 @@ pub(crate) struct LandmarksProbe {
     channel: String,
     detail_mode: String,
     carve_out: bool,
+    shadow_intensity: f64,
+    sun_azimuth: f64,
+    sun_polar: f64,
     active_place: Option<String>,
     cache: BTreeMap<String, LoadedChannel>,
     pending: Option<PendingFetch>,
@@ -278,6 +281,9 @@ impl Default for LandmarksProbe {
             channel: "preview".to_owned(),
             detail_mode: "auto".to_owned(),
             carve_out: true,
+            shadow_intensity: 0.75,
+            sun_azimuth: 225.0,
+            sun_polar: 52.0,
             active_place: Some("eiffel".to_owned()),
             cache: BTreeMap::new(),
             pending: None,
@@ -287,6 +293,26 @@ impl Default for LandmarksProbe {
 }
 
 impl LandmarksProbe {
+    fn light_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "anchor": "map",
+            "color": "#ffffff",
+            "intensity": 0.5,
+            "position": [1.5, self.sun_azimuth, self.sun_polar],
+            "shadow-intensity": self.shadow_intensity
+        })
+    }
+
+    fn apply_light(&self, cx: &mut ProbeCx<'_>) {
+        cx.set_root_property("light", &self.light_json().to_string());
+    }
+
+    fn reset_light(cx: &mut ProbeCx<'_>) {
+        cx.set_root_property(
+            "light",
+            r##"{"anchor":"viewport","color":"#ffffff","intensity":0.5,"position":[1.15,210,30],"shadow-intensity":0}"##,
+        );
+    }
     fn active_data(&self) -> Option<&LoadedChannel> {
         self.cache.get(&self.channel)
     }
@@ -431,8 +457,24 @@ impl Probe for LandmarksProbe {
 
     fn controls(&self, _host: &HostState) -> Vec<Control> {
         let items = PRESETS.iter().map(|p| PlaceItem::new(p.id, p.name, p.subtitle)).collect();
+        let shadow_display = if self.shadow_intensity <= 0.005 {
+            "Off".to_owned()
+        } else {
+            format!("{}%", (self.shadow_intensity * 100.0).round() as i32)
+        };
         vec![
             Control::places("places", "Jump to landmark", items, self.active_place.clone()),
+            Control::slider_display(
+                "shadow_intensity",
+                "Shadows",
+                self.shadow_intensity,
+                0.0,
+                1.0,
+                0.05,
+                shadow_display,
+            ),
+            Control::slider("sun_azimuth", "Sun angle", self.sun_azimuth, 0.0, 360.0, 5.0, "°"),
+            Control::slider("sun_polar", "Sun tilt", self.sun_polar, 10.0, 80.0, 5.0, "°"),
             Control::switch("carve-out", "Carve out base buildings", self.carve_out),
             Control::segmented(
                 "channel",
@@ -456,6 +498,7 @@ impl Probe for LandmarksProbe {
 
     fn activate(&mut self, cx: &mut ProbeCx<'_>) {
         cx.emit(LabEffect::LoadCatalogStyle("liberty"));
+        self.apply_light(cx);
         self.ensure_channel_loaded(cx);
         if self.active_data().is_some() {
             self.attach(cx);
@@ -466,6 +509,7 @@ impl Probe for LandmarksProbe {
     }
 
     fn on_style_loaded(&mut self, cx: &mut ProbeCx<'_>) {
+        self.apply_light(cx);
         self.ensure_channel_loaded(cx);
         if self.active_data().is_some() {
             self.attach(cx);
@@ -486,6 +530,18 @@ impl Probe for LandmarksProbe {
                     }
                     Self::fly_to_preset(preset, cx);
                 }
+            }
+            ("shadow_intensity", ControlValue::Number(v)) => {
+                self.shadow_intensity = v.clamp(0.0, 1.0);
+                self.apply_light(cx);
+            }
+            ("sun_azimuth", ControlValue::Number(v)) => {
+                self.sun_azimuth = v.rem_euclid(360.0);
+                self.apply_light(cx);
+            }
+            ("sun_polar", ControlValue::Number(v)) => {
+                self.sun_polar = v.clamp(10.0, 80.0);
+                self.apply_light(cx);
             }
             ("carve-out", ControlValue::Bool(on)) => {
                 self.carve_out = on;
@@ -616,6 +672,7 @@ impl Probe for LandmarksProbe {
         self.pending = None;
         Self::clear_overlay(cx);
         Self::restore_liberty_filters(cx);
+        Self::reset_light(cx);
     }
 }
 

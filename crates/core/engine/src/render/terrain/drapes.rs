@@ -1414,6 +1414,7 @@ fn drape_texture(context: &mut Context, side: u32) -> Texture {
             wrap_v: TextureWrapType::Clamp,
             max_anisotropy: MAX_ANISOTROPY,
             mipmapped: true,
+            compare: None,
         });
     })
 }

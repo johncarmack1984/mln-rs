@@ -141,6 +141,7 @@ fn to_texture_read(read: PluginTextureRead) -> TextureRead {
         PluginTextureRead::Filtered => TextureRead::Filtered,
         PluginTextureRead::Unfiltered => TextureRead::Unfiltered,
         PluginTextureRead::Texels => TextureRead::Texels,
+        PluginTextureRead::DepthCompare => TextureRead::DepthCompare,
     }
 }
 
@@ -652,7 +653,9 @@ pub fn create_program_static(desc: &ProgramDesc<'_>) -> Result<&'static Program>
     let leaked_props: Vec<Property> = properties.into_iter().map(|p| Property { name: leak_str(p) }).collect();
 
     let mut sources = Sources::NONE;
-    if let Some(w) = desc.wgsl {
+    if Sources::WGSL_ENABLED
+        && let Some(w) = desc.wgsl
+    {
         let leaked = Box::leak(Box::new(WgslSource {
             vertex: (!w.vertex.is_empty()).then(|| leak_str(w.vertex.to_owned())),
             fragment: (!w.fragment.is_empty()).then(|| leak_str(w.fragment.to_owned())),
@@ -660,7 +663,9 @@ pub fn create_program_static(desc: &ProgramDesc<'_>) -> Result<&'static Program>
         }));
         sources = sources.wgsl(leaked);
     }
-    if let Some(m) = desc.msl {
+    if Sources::MSL_ENABLED
+        && let Some(m) = desc.msl
+    {
         let leaked = Box::leak(Box::new(MslSource {
             vertex_main_function: leak_str(m.vertex_main_function.to_owned()),
             fragment_main_function: leak_str(m.fragment_main_function.to_owned()),
@@ -669,14 +674,18 @@ pub fn create_program_static(desc: &ProgramDesc<'_>) -> Result<&'static Program>
         }));
         sources = sources.msl(leaked);
     }
-    if let Some(g) = desc.glsl {
+    if Sources::GLSL_ENABLED
+        && let Some(g) = desc.glsl
+    {
         let leaked = Box::leak(Box::new(GlslSource {
             vertex: leak_str(g.vertex.to_owned()),
             fragment: leak_str(g.fragment.to_owned()),
         }));
         sources = sources.glsl(leaked);
     }
-    if let Some(es) = desc.glsl_es {
+    if Sources::GLSL_ES_ENABLED
+        && let Some(es) = desc.glsl_es
+    {
         let members: Vec<(&'static Block, Precision, &'static [&'static str])> = es
             .member_precisions
             .iter()

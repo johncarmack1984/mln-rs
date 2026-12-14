@@ -315,6 +315,7 @@ pub enum TextureReadJson {
     Filtered,
     Unfiltered,
     Texels,
+    DepthCompare,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

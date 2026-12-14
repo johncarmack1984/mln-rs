@@ -105,6 +105,7 @@ pub static PROGRAMS: &[&Program] = &[
     &programs::LAYER_COMPOSITE,
     &crate::render::terrain::programs::TERRAIN,
     &crate::render::terrain::programs::TERRAIN_DEPTH,
+    &crate::render::shadow::programs::GROUND_SHADOW,
 ];
 
 const _: () = Program::assert_textures_fit(PROGRAMS);

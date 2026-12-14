@@ -40,6 +40,13 @@ pub struct TextureInfo {
     pub usage: TextureUsage,
 }
 
+/// What the checks read of a sampler.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SamplerInfo {
+    /// Whether the sampler performs hardware depth comparison.
+    pub compare: bool,
+}
+
 /// A resource that a shader reads from its bindings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ShaderBinding {
@@ -48,8 +55,9 @@ pub enum ShaderBinding {
     /// size of each of its elements, of which a draw reads the one at
     /// `globalIndex`. 0 where the backend can't tell.
     Buffer { id: BufferBinding, min_size: u64 },
-    /// The texture at texture slot `slot`, and its sampler.
-    Texture { slot: TextureSlot },
+    /// The texture at texture slot `slot`, and its sampler. `depth_compare`
+    /// is true when the shader reads it as a depth comparison texture.
+    Texture { slot: TextureSlot, depth_compare: bool },
 }
 
 impl ShaderBinding {
@@ -87,11 +95,11 @@ pub fn open_pass(what: &str) -> GpuError {
 }
 
 /// A backend's resources, as the checks of bindings and geometry see them:
-/// `None` or `false` for an id the backend doesn't have.
+/// `None` for an id the backend doesn't have.
 pub struct Lookup<'a> {
     pub buffer: &'a dyn Fn(BufferId) -> Option<BufferInfo>,
     pub texture: &'a dyn Fn(TextureId) -> Option<TextureInfo>,
-    pub sampler: &'a dyn Fn(SamplerId) -> bool,
+    pub sampler: &'a dyn Fn(SamplerId) -> Option<SamplerInfo>,
 }
 
 /// Checks `desc`, whose shader reads `reads`: its entries name live
@@ -147,7 +155,7 @@ pub fn check_bindings(
                         "{label}: texture slot {slot}: a texture that isn't sampled"
                     )));
                 }
-                if !(lookup.sampler)(sampler) {
+                if (lookup.sampler)(sampler).is_none() {
                     return Err(GpuError::UnknownId("sampler"));
                 }
             }
@@ -158,24 +166,53 @@ pub fn check_bindings(
     for &binding in reads {
         let entry = desc.entries.iter().find(|entry| match (binding, entry) {
             (ShaderBinding::Buffer { id, .. }, BindGroupEntry::Buffer { id: entry, .. }) => id == *entry,
-            (ShaderBinding::Texture { slot }, BindGroupEntry::Texture { slot: entry, .. }) => slot == *entry,
+            (ShaderBinding::Texture { slot, .. }, BindGroupEntry::Texture { slot: entry, .. }) => slot == *entry,
             _ => false,
         });
-        let Some(&BindGroupEntry::Buffer { buffer, size, .. }) = entry else {
-            if entry.is_none() {
-                return Err(GpuError::Invalid(format!("{label}: the shader reads {binding:?}, which no entry binds")));
-            }
-            continue;
+        let Some(entry) = entry else {
+            return Err(GpuError::Invalid(format!("{label}: the shader reads {binding:?}, which no entry binds")));
         };
-        let ShaderBinding::Buffer { id, min_size } = binding else { continue };
-        if size < min_size {
-            return Err(GpuError::Invalid(format!(
-                "{label}: the shader reads {min_size} bytes of buffer id {id}, which binds {size}"
-            )));
-        }
-        let usage = (lookup.buffer)(buffer).ok_or(GpuError::UnknownId("buffer"))?.usage;
-        if usage == BufferUsage::Storage && min_size > 0 {
-            elements = elements.min(u32::try_from(size / min_size).unwrap_or(u32::MAX));
+        match (binding, *entry) {
+            (ShaderBinding::Buffer { id, min_size }, BindGroupEntry::Buffer { buffer, size, .. }) => {
+                if size < min_size {
+                    return Err(GpuError::Invalid(format!(
+                        "{label}: the shader reads {min_size} bytes of buffer id {id}, which binds {size}"
+                    )));
+                }
+                let usage = (lookup.buffer)(buffer).ok_or(GpuError::UnknownId("buffer"))?.usage;
+                if usage == BufferUsage::Storage && min_size > 0 {
+                    elements = elements.min(u32::try_from(size / min_size).unwrap_or(u32::MAX));
+                }
+            }
+            (ShaderBinding::Texture { slot, depth_compare }, BindGroupEntry::Texture { texture, sampler, .. }) => {
+                let tex = (lookup.texture)(texture).ok_or(GpuError::UnknownId("texture"))?;
+                let samp = (lookup.sampler)(sampler).ok_or(GpuError::UnknownId("sampler"))?;
+                let is_depth = tex.format.is_some_and(TextureFormat::is_depth);
+                if depth_compare {
+                    if !is_depth {
+                        return Err(GpuError::Invalid(format!(
+                            "{label}: depth-compare texture slot {slot} requires a depth texture"
+                        )));
+                    }
+                    if !samp.compare {
+                        return Err(GpuError::Invalid(format!(
+                            "{label}: depth-compare texture slot {slot} requires a comparison sampler"
+                        )));
+                    }
+                } else {
+                    if is_depth {
+                        return Err(GpuError::Invalid(format!(
+                            "{label}: color texture slot {slot} cannot bind a depth texture"
+                        )));
+                    }
+                    if samp.compare {
+                        return Err(GpuError::Invalid(format!(
+                            "{label}: color texture slot {slot} cannot bind a comparison sampler"
+                        )));
+                    }
+                }
+            }
+            _ => {}
         }
     }
     Ok(elements)
@@ -519,7 +556,7 @@ pub fn check_pass(
     let mut targets = TargetFormats { color: None, depth_stencil: None };
     if let Some(attachment) = desc.color {
         let info = texture(attachment.texture).ok_or(GpuError::UnknownId("texture"))?;
-        let color = info.format.is_none_or(|format| format.bytes_per_texel().is_some());
+        let color = info.format.is_none_or(|format| !format.is_depth());
         if !info.usage.render_target || !color {
             return Err(GpuError::Invalid(format!("{label}: the color attachment isn't a color render target")));
         }
@@ -529,7 +566,7 @@ pub fn check_pass(
     }
     if let Some(attachment) = desc.depth_stencil {
         let info = texture(attachment.texture).ok_or(GpuError::UnknownId("texture"))?;
-        let format = info.format.filter(|format| format.bytes_per_texel().is_none());
+        let format = info.format.filter(|format| format.is_depth());
         let Some(format) = format.filter(|_| info.usage.render_target) else {
             return Err(GpuError::Invalid(format!("{label}: the depth attachment isn't a depth render target")));
         };
@@ -620,12 +657,12 @@ mod tests {
         let shader = SlotMap::<ShaderId, ()>::with_key().insert(());
         let check = |buffers: &SlotMap<BufferId, BufferInfo>, entries: &[BindGroupEntry], reads: &[ShaderBinding]| {
             let buffer = lookup(buffers);
-            let lookup = Lookup { buffer: &buffer, texture: &|_| None, sampler: &|_| false };
+            let lookup = Lookup { buffer: &buffer, texture: &|_| None, sampler: &|_| None };
             check_bindings(&BindingsDesc { label: "test", shader, entries }, reads, 256, false, &lookup)
         };
         let check_vertex_buffers = |entries: &[BindGroupEntry], reads: &[ShaderBinding]| {
             let buffer = lookup(&buffers);
-            let lookup = Lookup { buffer: &buffer, texture: &|_| None, sampler: &|_| false };
+            let lookup = Lookup { buffer: &buffer, texture: &|_| None, sampler: &|_| None };
             check_bindings(&BindingsDesc { label: "test", shader, entries }, reads, 256, true, &lookup)
         };
         let entry = |buffer, offset, size| BindGroupEntry::Buffer { id: VERTEX_DRAW_ID.into(), buffer, offset, size };
@@ -773,14 +810,57 @@ mod tests {
         assert!(ShaderBinding::merge(&mut reads, ShaderBinding::Buffer { id: VERTEX_DRAW_ID.into(), min_size: 32 }));
         assert!(!ShaderBinding::merge(&mut reads, ShaderBinding::Buffer { id: VERTEX_DRAW_ID.into(), min_size: 64 }));
         assert!(!ShaderBinding::merge(&mut reads, ShaderBinding::Buffer { id: VERTEX_DRAW_ID.into(), min_size: 16 }));
-        assert!(ShaderBinding::merge(&mut reads, ShaderBinding::Texture { slot: TextureSlot(1) }));
-        assert!(!ShaderBinding::merge(&mut reads, ShaderBinding::Texture { slot: TextureSlot(1) }));
+        assert!(ShaderBinding::merge(
+            &mut reads,
+            ShaderBinding::Texture { slot: TextureSlot(1), depth_compare: false }
+        ));
+        assert!(!ShaderBinding::merge(
+            &mut reads,
+            ShaderBinding::Texture { slot: TextureSlot(1), depth_compare: false }
+        ));
         assert_eq!(
             reads,
             [
                 ShaderBinding::Buffer { id: VERTEX_DRAW_ID.into(), min_size: 64 },
-                ShaderBinding::Texture { slot: TextureSlot(1) }
+                ShaderBinding::Texture { slot: TextureSlot(1), depth_compare: false }
             ]
         );
+    }
+
+    #[test]
+    fn bindings_check_depth_compare_texture_and_sampler_match() {
+        let mut textures = SlotMap::with_key();
+        let sampled = TextureUsage { sampled: true, render_target: true, copy_src: false };
+        let color_tex = textures.insert(TextureInfo {
+            format: Some(TextureFormat::Rgba8Unorm),
+            size: Size { width: 4, height: 4 },
+            usage: sampled,
+        });
+        let depth_tex = textures.insert(TextureInfo {
+            format: Some(TextureFormat::Depth16Unorm),
+            size: Size { width: 4, height: 4 },
+            usage: sampled,
+        });
+        let mut samplers = SlotMap::with_key();
+        let plain_sampler = samplers.insert(SamplerInfo { compare: false });
+        let compare_sampler = samplers.insert(SamplerInfo { compare: true });
+        let shader = SlotMap::<ShaderId, ()>::with_key().insert(());
+        let lookup = Lookup {
+            buffer: &|_| None,
+            texture: &|id| textures.get(id).copied(),
+            sampler: &|id| samplers.get(id).copied(),
+        };
+        let slot = TextureSlot(0);
+        let check = |texture, sampler, depth_compare| {
+            let entries = [BindGroupEntry::Texture { slot, texture, sampler }];
+            let reads = [ShaderBinding::Texture { slot, depth_compare }];
+            check_bindings(&BindingsDesc { label: "test", shader, entries: &entries }, &reads, 256, false, &lookup)
+        };
+        assert!(check(depth_tex, compare_sampler, true).is_ok());
+        assert!(check(color_tex, plain_sampler, false).is_ok());
+        assert!(check(color_tex, compare_sampler, true).is_err());
+        assert!(check(depth_tex, plain_sampler, true).is_err());
+        assert!(check(depth_tex, plain_sampler, false).is_err());
+        assert!(check(color_tex, compare_sampler, false).is_err());
     }
 }

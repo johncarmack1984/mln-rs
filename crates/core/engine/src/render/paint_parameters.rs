@@ -23,6 +23,7 @@ use crate::render::clip_masks::ClipMasks;
 use crate::render::frame::Frame;
 use crate::render::layer_composite::LayerComposite;
 use crate::render::pass::Pass;
+use crate::render::shadow::FrameShadow;
 use crate::render::terrain::FrameGround;
 use crate::tile::UnwrappedTileID;
 
@@ -253,6 +254,9 @@ pub struct PaintParameters<'a> {
     /// The ground that the layers that stand on terrain stand on, where the
     /// frame has terrain and such layers.
     pub(crate) ground: Option<Rc<FrameGround>>,
+    /// The frame's directional shadow map and fitted frustum when shadows are
+    /// active (`None` in drapes, tile mode, or when shadows are disabled).
+    pub(crate) shadow: Option<Rc<FrameShadow>>,
     /// The number of draw groups above the lowest active 3D volume layer,
     /// which draw without sublayer depth testing
     /// ([`RenderOrchestrator::pass_cutoffs`](crate::render::orchestrator::RenderOrchestrator::pass_cutoffs)).
@@ -286,6 +290,8 @@ pub(crate) struct DrawFrameEpochs {
     pub(crate) light: u64,
     /// Terrain ground elevation or depth texture changed.
     pub(crate) ground: u64,
+    /// Directional shadow map frustum or texture changed.
+    pub(crate) shadow: u64,
     /// Style images changed.
     pub(crate) images: u64,
 }
@@ -395,6 +401,7 @@ impl<'a> PaintParameters<'a> {
             depth_layout: LayerDepthLayout::default(),
             terrain: frame.terrain,
             ground: None,
+            shadow: None,
             depth_test_cutoff: 0,
             opaque_pass_cutoff: 0,
             symbol_fade_change: frame.symbol_fade_change,
@@ -453,6 +460,7 @@ impl<'a> PaintParameters<'a> {
             depth_layout: LayerDepthLayout::default(),
             terrain: false,
             ground: None,
+            shadow: None,
             depth_test_cutoff: 0,
             opaque_pass_cutoff: 0,
             // A drape draws no symbols, and keeps no fade of theirs.
@@ -477,6 +485,7 @@ impl<'a> PaintParameters<'a> {
             terrain: self.terrain,
             composites_with_frame_depth: self.composites_with_frame_depth,
             ground: self.ground.clone(),
+            shadow: self.shadow.clone(),
             time_point: self.time_point,
             placement_fade: self.symbol_fade_change,
             collision_shapes: self.collision_shapes,

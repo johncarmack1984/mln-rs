@@ -165,6 +165,7 @@ fn to_texture_read(read: TextureReadJson) -> TextureRead {
         TextureReadJson::Filtered => TextureRead::Filtered,
         TextureReadJson::Unfiltered => TextureRead::Unfiltered,
         TextureReadJson::Texels => TextureRead::Texels,
+        TextureReadJson::DepthCompare => TextureRead::DepthCompare,
     }
 }
 

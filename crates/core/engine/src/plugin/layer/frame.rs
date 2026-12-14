@@ -17,10 +17,11 @@ use mln_plugin::{
     GroundFrame as PluginGroundFrame, IndexBuffer as PluginIndexBuffer, IndexStreamId, LatLng as PluginLatLng,
     LendAt as PluginLendAt, LightAnchor, LightInfo, LoadedResource, Mesh as PluginMesh,
     PaintAttributes as PluginPaintAttributes, PlacementItemState, ProjectedPoint, ProjectionUbo, RasterTileInfo,
-    RenderPass, RenderPasses, ResourceId, Resources as PluginResources, Result as PluginResult, SharedTargetInfo,
-    Status, StyleImageInfo, Target as PluginTarget, Texture as PluginTexture, Tile, TileChanges, TileGeometry, TileId,
-    TileTransform as PluginTileTransform, Vec2 as PluginVec2, VertexBuffer as PluginVertexBuffer, VertexStreamId,
-    View as PluginView, ViewInfo,
+    RenderPass, RenderPasses, ResourceId, Resources as PluginResources, Result as PluginResult,
+    ShadowFrameReceiver as PluginShadowFrameReceiver, ShadowParams as PluginShadowParams,
+    ShadowTileReceiver as PluginShadowTileReceiver, SharedTargetInfo, Status, StyleImageInfo, Target as PluginTarget,
+    Texture as PluginTexture, Tile, TileChanges, TileGeometry, TileId, TileTransform as PluginTileTransform,
+    Vec2 as PluginVec2, VertexBuffer as PluginVertexBuffer, VertexStreamId, View as PluginView, ViewInfo,
 };
 use mln_style::PropertyEvaluationParameters;
 use mln_style::geo::WrapMode;
@@ -254,12 +255,7 @@ impl FrameBackend for EngineFrame<'_, '_> {
 
     fn tile_projection(&self, tile_id: TileId, transform: PluginTileTransform) -> PluginResult<ProjectionUbo> {
         let tile = unwrapped_tile_id(tile_id)?;
-        let tf = TileTransform {
-            translate: transform.translate,
-            anchor: to_translate_anchor(transform.translate_anchor),
-            near_clipped: transform.near_clipped,
-            pixel_aligned: transform.pixel_aligned,
-        };
+        let tf = to_tile_transform(transform);
         let ubo = tile_projection_for_plugin(&tile, self.inner, tf, transform.volume_depth, transform.depth_setback);
         Ok(from_projection_ubo(ubo))
     }
@@ -283,6 +279,57 @@ impl FrameBackend for EngineFrame<'_, '_> {
         Some(PluginTexture::from_handle(Box::new(EngineTexture { inner: tex })))
     }
 
+    fn shadow_frame(&self) -> Option<(PluginShadowParams, PluginShadowFrameReceiver)> {
+        let shadow = self.inner.shadow.as_deref()?;
+        let params = shadow.params();
+        let frame_rx = shadow.frame_receiver();
+        Some((
+            PluginShadowParams {
+                intensity: params.intensity,
+                ground_darkening: params.ground_darkening,
+                normal_bias_m: params.normal_bias_m,
+                depth_bias: params.depth_bias,
+                slope_bias: params.slope_bias,
+                texel_size: params.texel_size,
+            },
+            PluginShadowFrameReceiver { flat_z: frame_rx.flat_z, globe_rows: frame_rx.globe_rows },
+        ))
+    }
+
+    fn shadow_map_texture(&self) -> PluginResult<PluginTexture> {
+        let shadow = self
+            .inner
+            .shadow
+            .as_deref()
+            .ok_or_else(|| PluginError::invalid_state("shadows are not active for this frame"))?;
+        Ok(PluginTexture::from_handle(Box::new(EngineTexture { inner: shadow.map().clone() })))
+    }
+
+    fn shadow_caster_projection(&self, tile_id: TileId, transform: PluginTileTransform) -> PluginResult<ProjectionUbo> {
+        let shadow = self
+            .inner
+            .shadow
+            .as_deref()
+            .ok_or_else(|| PluginError::invalid_state("shadows are not active for this frame"))?;
+        let tile = unwrapped_tile_id(tile_id)?;
+        Ok(from_projection_ubo(shadow.caster_projection(&tile, to_tile_transform(transform))))
+    }
+
+    fn shadow_tile_receiver(
+        &self,
+        tile_id: TileId,
+        transform: PluginTileTransform,
+    ) -> PluginResult<PluginShadowTileReceiver> {
+        let shadow = self
+            .inner
+            .shadow
+            .as_deref()
+            .ok_or_else(|| PluginError::invalid_state("shadows are not active for this frame"))?;
+        let tile = unwrapped_tile_id(tile_id)?;
+        let rx = shadow.tile_receiver(&tile, to_tile_transform(transform));
+        Ok(PluginShadowTileReceiver { flat: rx.flat, globe: rx.globe })
+    }
+
     fn collision_shape_count(&self) -> usize {
         self.inner.collision_shapes.len()
     }
@@ -293,6 +340,15 @@ impl FrameBackend for EngineFrame<'_, '_> {
 
     fn ground_token(&self) -> Option<Box<dyn Any>> {
         self.inner.ground.clone().map(|g| -> Box<dyn Any> { Box::new(g) })
+    }
+}
+
+fn to_tile_transform(transform: PluginTileTransform) -> TileTransform {
+    TileTransform {
+        translate: transform.translate,
+        anchor: to_translate_anchor(transform.translate_anchor),
+        near_clipped: transform.near_clipped,
+        pixel_aligned: transform.pixel_aligned,
     }
 }
 
@@ -527,6 +583,11 @@ impl UpdateCxMutBackend for EngineUpdateCxRw<'_, '_, '_> {
         self.cx.pick_tiles(parsed?);
         Ok(())
     }
+
+    fn set_elevation_bounds(&mut self, min_elevation: f32, max_elevation: f32) -> PluginResult<()> {
+        self.cx.set_elevation_bounds(min_elevation, max_elevation);
+        Ok(())
+    }
 }
 
 pub(super) struct EnginePrepareCxRo<'a, 't> {
@@ -693,6 +754,10 @@ pub(super) struct EngineDraws<'a> {
 impl DrawsBackend for EngineDraws<'_> {
     fn main(&mut self) -> DrawGroup<'_> {
         DrawGroup::from_backend(self.inner.main())
+    }
+
+    fn shadow(&mut self) -> DrawGroup<'_> {
+        DrawGroup::from_backend(self.inner.shadow())
     }
 
     fn target(&mut self, target: &PluginTarget) -> DrawGroup<'_> {

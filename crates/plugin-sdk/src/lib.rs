@@ -31,11 +31,11 @@ pub use extension::{
 };
 pub use layer::{
     AfterGpu, AfterGpuRef, Composite, DecodedImage, DrawGroup, Draws, EvaluateCx, EvaluatedLayer, Evaluation, Frame,
-    FrameQueryCx, GroundHeights, Hit, HitCx, HitInfo, Host, ImageAlpha, IndexBuffer, LayerBlend, LayerDesc,
-    LayerInstance, LayerPlugin, LayoutResource, LendParameters, LoadedFeatureInfo, LoadedResource, Mesh, MeshDesc,
-    PaintAttributes, PrepareCx, PropertyDefault, PropertyDesc, PropertyScope, RasterTileInfo, ResourceBuilder,
-    ResourceDecodeCx, ResourceId, ResourceUse, Resources, Target, Texture, Tile, TileBuildCx, TileCx, TileGeometry,
-    TileGeometryBuilder, UpdateCx, VertexAttribute, VertexBinding, VertexBuffer, View, WeakResource,
+    FrameQueryCx, FrameShadow, GroundHeights, Hit, HitCx, HitInfo, Host, ImageAlpha, IndexBuffer, LayerBlend,
+    LayerDesc, LayerInstance, LayerPlugin, LayoutResource, LendParameters, LoadedFeatureInfo, LoadedResource, Mesh,
+    MeshDesc, PaintAttributes, PrepareCx, PropertyDefault, PropertyDesc, PropertyScope, RasterTileInfo,
+    ResourceBuilder, ResourceDecodeCx, ResourceId, ResourceUse, Resources, Target, Texture, Tile, TileBuildCx, TileCx,
+    TileGeometry, TileGeometryBuilder, UpdateCx, VertexAttribute, VertexBinding, VertexBuffer, View, WeakResource,
 };
 pub use program::{
     AttributeDesc, AttributeFormat, BlockDesc, BlockMember, BlockMemberType, BufferBinding, BufferDesc, BufferKind,
@@ -57,7 +57,8 @@ pub use types::{
     LendFrame, LendPass, LendStage, LightAnchor, LightInfo, MapMode, MetalEncoder, MetalPass, OpenGlEncoder,
     OpenGlPass, OverlapMode, PlacementItemState, PlacementParams, PointI16, ProjectedPoint, ProjectionUbo,
     ProjectionVariant, RasterEncoding, RenderBackend, RenderPass, RenderPasses, SamplerState, ScreenPoint,
-    SharedTargetInfo, StyleImageInfo, SubLayer, TILE_EXTENT, TerrainMode, TextureChannelType, TextureFilter,
-    TextureFormat, TextureWrap, TileChanges, TileId, TileNecessity, TileOrder, TileScheme, TileTimes, TileTransform,
-    Vec2, VertexStreamId, ViewInfo, VulkanContextDescriptor, VulkanEncoder, VulkanPass, WebGpuEncoder,
+    ShadowFrameReceiver, ShadowParams, ShadowTileReceiver, SharedTargetInfo, StyleImageInfo, SubLayer, TILE_EXTENT,
+    TerrainMode, TextureChannelType, TextureFilter, TextureFormat, TextureWrap, TileChanges, TileId, TileNecessity,
+    TileOrder, TileScheme, TileTimes, TileTransform, Vec2, VertexStreamId, ViewInfo, VulkanContextDescriptor,
+    VulkanEncoder, VulkanPass, WebGpuEncoder,
 };

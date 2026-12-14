@@ -235,7 +235,7 @@ impl RenderTerrain {
     /// [`update`]: Self::update
     pub(crate) fn make_shader(&mut self, gpu: &mut dyn Gpu, context: &mut Context, parameters: &UpdateParameters) {
         if parameters.style.terrain().is_some() && parameters.mode != MapMode::Tile {
-            self.draws.shaders(gpu, context, &parameters.view);
+            self.draws.shaders(gpu, context, &parameters.view, false);
         }
     }
 

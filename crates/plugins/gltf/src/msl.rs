@@ -48,10 +48,15 @@ static float3 gltf_rotate_to_enu(float3 v, float heading_rad, float pitch_rad, f
 
 struct FragmentStage {
     float4 position [[position, invariant]];
+#if !defined(DEPTH_ONLY)
     float3 normal_esu;
     float2 uv;
     float4 color_lin;
     float3 light_dir;
+#if defined(SHADOWS)
+    float3 shadow_coord;
+#endif
+#endif
 };
 
 FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_VERTEX_BINDINGS) {
@@ -83,19 +88,26 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
 #else
     const float altitude_m = unpack_mix_float(vertx.altitude, drawable.interp_b.x);
 #endif
+#if !defined(DEPTH_ONLY)
 #if defined(HAS_UNIFORM_u_color)
     const float4 tint_premul = props.color;
 #else
     const float4 tint_premul = unpack_mix_color(vertx.color, drawable.interp_b.y);
 #endif
+#endif
 
     if (scale_val <= 0.0) {
         return {
             .position = float4(0.0),
+#if !defined(DEPTH_ONLY)
             .normal_esu = float3(0.0, 0.0, 1.0),
             .uv = float2(0.0),
             .color_lin = float4(0.0),
             .light_dir = props.light_dir.xyz,
+#if defined(SHADOWS)
+            .shadow_coord = float3(0.0),
+#endif
+#endif
         };
     }
 
@@ -121,12 +133,16 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
     const float3 south = cross(east, up);
     const float3 north = -south;
     const float4 anchor_clip = interpolateProjectionFor3D(anchor, anchor_offset, base_elev, projection);
+#if !defined(DEPTH_ONLY)
     const float3 light_globe = props.globe_light_dir.xyz;
     const float3 light_turned = float3(dot(light_globe, east), dot(light_globe, south), dot(light_globe, up));
     const float3 light_dir = normalize(mix(props.light_dir.xyz, light_turned, projection.projection_transition));
+#endif
 #else
     const float4 anchor_clip = projection.matrix * float4(anchor, base_elev, 1.0);
+#if !defined(DEPTH_ONLY)
     const float3 light_dir = props.light_dir.xyz;
+#endif
 #endif
 
     const float h_rad = heading_deg * (GLTF_PI / 180.0);
@@ -155,8 +171,6 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
     }
 
     const float3 enu_m = gltf_rotate_to_enu(vertx.pos_u.xyz, h_rad, p_rad, r_rad) * meters_per_unit;
-    const float3 normal_enu = gltf_rotate_to_enu(vertx.normal_v.xyz, h_rad, p_rad, r_rad);
-
     const float2 tile_pos = anchor + frame_east * enu_m.x + frame_north * enu_m.y;
     const float elev_m = base_elev + enu_m.z;
 
@@ -173,6 +187,13 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
 #else
     position = projection.matrix * float4(tile_pos, elev_m, 1.0);
 #endif
+
+#if defined(DEPTH_ONLY)
+    return {
+        .position = position,
+    };
+#else
+    const float3 normal_enu = gltf_rotate_to_enu(vertx.normal_v.xyz, h_rad, p_rad, r_rad);
 
     // Normals turn by the frame's inverse transpose, scaled by `ground_up` so
     // the varying stays O(1) across zooms and projection extents.
@@ -191,6 +212,36 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
     const float3 normal_esu = flat_normal;
 #endif
 
+#if defined(SHADOWS)
+    const float3 bias_enu = normal_enu * props.shadow_params.y;
+    const float2 biased_tile_pos = tile_pos + frame_east * bias_enu.x + frame_north * bias_enu.y;
+    const float biased_elev_m = elev_m + bias_enu.z;
+    float3 shadow_coord;
+#if defined(PROJECTION_GLOBE)
+    const float3 biased_sphere_offset = anchor_offset
+        + (east * (enu_m.x + bias_enu.x) + north * (enu_m.y + bias_enu.y) + up * biased_elev_m) / GLTF_GLOBE_RADIUS;
+    const float3 shadow_globe = drawable.shadow_globe.xyz + float3(
+        dot(props.shadow_globe_row0.xyz, biased_sphere_offset),
+        dot(props.shadow_globe_row1.xyz, biased_sphere_offset),
+        dot(props.shadow_globe_row2.xyz, biased_sphere_offset)
+    );
+    if (projection.projection_transition > 0.999) {
+        shadow_coord = shadow_globe;
+    } else {
+        const float3 shadow_flat = float3(
+            drawable.shadow_flat.xy + biased_tile_pos * drawable.shadow_flat.zw + props.shadow_flat_z.xy * biased_elev_m,
+            props.shadow_flat_z.w + props.shadow_flat_z.z * biased_elev_m
+        );
+        shadow_coord = mix(shadow_flat, shadow_globe, projection.projection_transition);
+    }
+#else
+    shadow_coord = float3(
+        drawable.shadow_flat.xy + biased_tile_pos * drawable.shadow_flat.zw + props.shadow_flat_z.xy * biased_elev_m,
+        props.shadow_flat_z.w + props.shadow_flat_z.z * biased_elev_m
+    );
+#endif
+#endif
+
     const float3 tint_srgb = tint_premul.a > 0.0 ? clamp(tint_premul.rgb / tint_premul.a, float3(0.0), float3(1.0)) : float3(1.0);
     const float3 tint_lin = gltf_srgb_to_linear(tint_srgb);
 
@@ -200,10 +251,17 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
         .uv = float2(vertx.pos_u.w, vertx.normal_v.w),
         .color_lin = float4(vertx.vertex_color.rgb * tint_lin, vertx.vertex_color.a * tint_premul.a),
         .light_dir = light_dir,
+#if defined(SHADOWS)
+        .shadow_coord = shadow_coord,
+#endif
     };
+#endif
 }
 
 half4 fragment fragmentMain(FragmentStage in [[stage_in]], bool front_facing [[front_facing]] MLN_FRAGMENT_BINDINGS) {
+#if defined(DEPTH_ONLY)
+    return half4(0.0);
+#else
     device const GltfDrawableUBO& drawable = drawableVector[uboIndex];
 
     float3 base_rgb = drawable.base_color_factor.rgb * in.color_lin.rgb;
@@ -233,11 +291,19 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]], bool front_facing [[f
         const float ndotl = max(dot(n, normalize(in.light_dir)), 0.0);
         const float hemi = mix(0.28, 0.42, clamp(n.z * 0.5 + 0.5, 0.0, 1.0));
         const float ambient = hemi * (1.0 - 0.5 * intensity);
-        const float direct = ndotl * (0.35 + 0.95 * intensity);
+        float direct = ndotl * (0.35 + 0.95 * intensity);
+#if defined(SHADOWS)
+        if (ndotl > 0.0) {
+            const float bias = props.shadow_params.z + props.shadow_params.w * (1.0 - ndotl);
+            const float occluded = shadow_occluded(in.shadow_coord, bias, shadow_map, shadow_map_sampler);
+            direct *= 1.0 - props.shadow_params.x * occluded;
+        }
+#endif
         lit_lin = base_rgb * (float3(ambient) + props.light_color.rgb * direct) + drawable.emissive_and_cutoff.xyz;
     }
 
     const float3 out_srgb = gltf_linear_to_srgb(lit_lin);
     return half4(float4(out_srgb * final_alpha, final_alpha));
+#endif
 }
 ";

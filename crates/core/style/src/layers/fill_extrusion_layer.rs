@@ -25,9 +25,18 @@ impl StyleLayerType for FillExtrusion {
             && a.paint.fill_extrusion_height.value != b.paint.fill_extrusion_height.value
     }
 
-    /// The height, which the roofs stand at.
+    /// The height, which the roofs stand at, or the base where it may exceed
+    /// the height (shaders clamp `height >= base`).
     fn content_elevation(style: &LayerStyle<Self>) -> Option<&PropertyValue<f32>> {
-        Some(&style.paint.fill_extrusion_height.value)
+        let height = &style.paint.fill_extrusion_height.value;
+        let base = &style.paint.fill_extrusion_base.value;
+        let use_base = !matches!(height, PropertyValue::Expression(_))
+            && match (height, base) {
+                (_, PropertyValue::Expression(_)) | (PropertyValue::Undefined, PropertyValue::Constant(_)) => true,
+                (PropertyValue::Constant(h), PropertyValue::Constant(b)) => b > h,
+                _ => false,
+            };
+        Some(if use_base { base } else { height })
     }
 
     /// The height's, which a color by `["elevation"]` is laid out up to.

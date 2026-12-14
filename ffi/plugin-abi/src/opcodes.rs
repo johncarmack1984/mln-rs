@@ -46,6 +46,9 @@ pub enum HostOp {
     FrameGroundHeight = 0x0313,
     FrameGroundDepthTexture = 0x0314,
     FrameCollisionShapes = 0x0315,
+    FrameShadowMapTexture = 0x0317,
+    FrameShadowCasterProjection = 0x0318,
+    FrameShadowTileReceiver = 0x0319,
 
     // 0x0400: Tile & TileGeometry
     TileInfo = 0x0401,
@@ -62,6 +65,7 @@ pub enum HostOp {
     // 0x0500: UpdateCx, PrepareCx & PaintResources
     UpdateCxInfo = 0x0501,
     UpdateCxPickTiles = 0x0502,
+    UpdateCxSetElevationBounds = 0x0503,
     PrepareCxInfo = 0x0510,
     PrepareCxTileResources = 0x0511,
     PrepareCxTakeTileChanges = 0x0512,
@@ -207,6 +211,9 @@ impl HostOp {
             0x0313 => Some(Self::FrameGroundHeight),
             0x0314 => Some(Self::FrameGroundDepthTexture),
             0x0315 => Some(Self::FrameCollisionShapes),
+            0x0317 => Some(Self::FrameShadowMapTexture),
+            0x0318 => Some(Self::FrameShadowCasterProjection),
+            0x0319 => Some(Self::FrameShadowTileReceiver),
 
             0x0401 => Some(Self::TileInfo),
             0x0402 => Some(Self::TileGeometryVertices),
@@ -221,6 +228,7 @@ impl HostOp {
 
             0x0501 => Some(Self::UpdateCxInfo),
             0x0502 => Some(Self::UpdateCxPickTiles),
+            0x0503 => Some(Self::UpdateCxSetElevationBounds),
             0x0510 => Some(Self::PrepareCxInfo),
             0x0511 => Some(Self::PrepareCxTileResources),
             0x0512 => Some(Self::PrepareCxTakeTileChanges),

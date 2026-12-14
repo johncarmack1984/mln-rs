@@ -69,3 +69,28 @@ void main() {
 };
 
 pub(crate) const TERRAIN_PROBE_ES: GlslEsSource = TERRAIN_PROBE.es(&TERRAIN_PROBE_DECLARATIONS);
+
+/// For the backend conformance cases: samples `u_shadow` with a hardware
+/// comparison sampler at reference depth 0.5.
+pub(crate) const DEPTH_COMPARE: GlslSource = GlslSource {
+    vertex: r"
+
+MLN_LOC(0) out vec2 v_uv;
+
+void main() {
+    v_uv = a_pos_uv.zw;
+    gl_Position = vec4(a_pos_uv.xy, 0.0, 1.0);
+}
+",
+    fragment: r"
+
+MLN_LOC(0) in vec2 v_uv;
+
+void main() {
+    float lit = MLN_SAMPLE_SHADOW(u_shadow, vec3(v_uv, 0.5));
+    fragColor = vec4(lit, lit, lit, 1.0);
+}
+",
+};
+
+pub(crate) const DEPTH_COMPARE_ES: GlslEsSource = DEPTH_COMPARE.es(&GlslEsDeclarations::DEFAULT);

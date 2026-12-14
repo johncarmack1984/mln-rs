@@ -613,6 +613,7 @@ pub struct FrameMetaReply {
     pub info: WireFrameInfo,
     pub view_handle: u64,
     pub light: WireLightInfo,
+    pub shadow: Option<WireShadowFrame>,
 }
 
 /// `HOST_OP_FRAME_TILE_PROJECTION`.
@@ -635,6 +636,26 @@ pub struct GroundHeightF32Req {
     pub tile_id: WireTileId,
     pub x: f32,
     pub y: f32,
+}
+
+/// Wire representation of per-frame shadow parameters and affine receiver.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Wire)]
+pub struct WireShadowFrame {
+    pub intensity: f32,
+    pub ground_darkening: f32,
+    pub normal_bias_m: f32,
+    pub depth_bias: f32,
+    pub slope_bias: f32,
+    pub texel_size: f32,
+    pub flat_z: [f32; 4],
+    pub globe_rows: [[f32; 4]; 3],
+}
+
+/// Wire representation of `mln_plugin::ShadowTileReceiver` (`HOST_OP_FRAME_SHADOW_TILE_RECEIVER`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Wire)]
+pub struct WireShadowTileReceiver {
+    pub flat: [f32; 4],
+    pub globe: [f32; 4],
 }
 
 // Tile & TileGeometry
@@ -838,6 +859,11 @@ pub struct TileDrawAt {
     pub tile_id: WireTileId,
     pub projection: WireProjectionUbo,
 }
+
+/// Sentinel `target_handle` (`Some(SHADOW_DRAW_GROUP)`) selecting the
+/// depth-only shadow-caster draw group. Live offscreen target handles are
+/// always non-zero.
+pub const SHADOW_DRAW_GROUP: u64 = 0;
 
 /// `HOST_OP_DRAWS_PUSH` (`payload` carries concatenated block bytes described by
 /// `block_lengths`).

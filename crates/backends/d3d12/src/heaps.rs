@@ -11,7 +11,8 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_COMPARISON_FUNC_NEVER, D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
     D3D12_DESCRIPTOR_HEAP_DESC, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
     D3D12_DESCRIPTOR_HEAP_TYPE, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER,
-    D3D12_FILTER_ANISOTROPIC, D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT, D3D12_FILTER_MIN_MAG_MIP_LINEAR,
+    D3D12_FILTER_ANISOTROPIC, D3D12_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT,
+    D3D12_FILTER_COMPARISON_MIN_MAG_MIP_POINT, D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT, D3D12_FILTER_MIN_MAG_MIP_LINEAR,
     D3D12_FILTER_MIN_MAG_MIP_POINT, D3D12_FILTER_MIN_MAG_POINT_MIP_LINEAR, D3D12_GPU_DESCRIPTOR_HANDLE,
     D3D12_SAMPLER_DESC, D3D12_SHADER_RESOURCE_VIEW_DESC, D3D12_SHADER_RESOURCE_VIEW_DESC_0,
     D3D12_SRV_DIMENSION_TEXTURE2D, D3D12_TEX2D_SRV, D3D12_TEXTURE_ADDRESS_MODE_CLAMP, D3D12_TEXTURE_ADDRESS_MODE_WRAP,
@@ -207,12 +208,22 @@ impl SamplerHeap {
         }
         let linear = state.filter == TextureFilterType::Linear;
         let anisotropy = state.anisotropy();
-        let filter = match (linear, state.mipmapped) {
-            _ if anisotropy > 1 => D3D12_FILTER_ANISOTROPIC,
-            (true, true) => D3D12_FILTER_MIN_MAG_MIP_LINEAR,
-            (true, false) => D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT,
-            (false, true) => D3D12_FILTER_MIN_MAG_POINT_MIP_LINEAR,
-            (false, false) => D3D12_FILTER_MIN_MAG_MIP_POINT,
+        let (filter, comparison_func) = if let Some(compare) = state.compare {
+            let filter = if linear {
+                D3D12_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT
+            } else {
+                D3D12_FILTER_COMPARISON_MIN_MAG_MIP_POINT
+            };
+            (filter, crate::conv::compare_func(compare))
+        } else {
+            let filter = match (linear, state.uses_mipmaps()) {
+                _ if anisotropy > 1 => D3D12_FILTER_ANISOTROPIC,
+                (true, true) => D3D12_FILTER_MIN_MAG_MIP_LINEAR,
+                (true, false) => D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT,
+                (false, true) => D3D12_FILTER_MIN_MAG_POINT_MIP_LINEAR,
+                (false, false) => D3D12_FILTER_MIN_MAG_MIP_POINT,
+            };
+            (filter, D3D12_COMPARISON_FUNC_NEVER)
         };
         let address = |wrap| match wrap {
             TextureWrapType::Repeat => D3D12_TEXTURE_ADDRESS_MODE_WRAP,
@@ -226,7 +237,7 @@ impl SamplerHeap {
             MipLODBias: 0.0,
             // D3D12's most.
             MaxAnisotropy: u32::from(anisotropy.min(16)),
-            ComparisonFunc: D3D12_COMPARISON_FUNC_NEVER,
+            ComparisonFunc: comparison_func,
             BorderColor: [0.0; 4],
             MinLOD: 0.0,
             // Without mips, level 0 only.

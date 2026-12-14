@@ -277,6 +277,8 @@ pub(crate) const TERRAIN: MslSource = MslSource {
     source: concat!(
         ground_height!(),
         hillshade_shading!(),
+        crate::shadow_msl_project!(),
+        crate::shadow_msl_sample!(),
         r"
 // The height of the surface's vertex at `pos`, in tile units of a tile that
 // reads its DEM at `dem_coords`: the ground's, or sea level at a pole.
@@ -318,6 +320,9 @@ struct FragmentStage {
     float2 tile_pos;
     // Past 0 on a cap to a pole, whose vertex at the pole has 1.
     float cap;
+#if defined(SHADOWS)
+    float3 shadow_coord;
+#endif
 };
 
 FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_VERTEX_BINDINGS) {
@@ -326,38 +331,57 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
     const float2 pos = float2(vertx.pos.xy);
     const float skirt = float(vertx.pos.z);
     const float height = surface_height(pos, drawable.dem_coords, ground_dem, terrain);
-    const float4 position = projectTileFor3D(pos, height - skirt * terrain.skirt_length, projection);
+    const float elev = height - skirt * terrain.skirt_length;
+    const float4 position = projectTileFor3D(pos, elev, projection);
     const float2 tile_pos = clamp(pos / 8192.0, float2(0.0), float2(1.0));
-    return {
-        .position = position,
-        .drape_pos = tile_pos * drawable.drape_coords.x + drawable.drape_coords.yz,
-        .view_depth = position.w,
-        .tile_pos = tile_pos,
-        .cap = pos.y < GLOBE_POLE_NORTH_Y || pos.y > GLOBE_POLE_SOUTH_Y ? 1.0 : 0.0,
-    };
+    FragmentStage out;
+    out.position = position;
+    out.drape_pos = tile_pos * drawable.drape_coords.x + drawable.drape_coords.yz;
+    out.view_depth = position.w;
+    out.tile_pos = tile_pos;
+    out.cap = pos.y < GLOBE_POLE_NORTH_Y || pos.y > GLOBE_POLE_SOUTH_Y ? 1.0 : 0.0;
+#if defined(SHADOWS)
+    out.shadow_coord = shadow_coord_3d(
+        pos,
+        elev,
+        drawable.shadow_flat,
+        terrain.shadow_flat_z,
+        drawable.shadow_globe.xyz,
+        terrain.shadow_globe_row0.xyz,
+        terrain.shadow_globe_row1.xyz,
+        terrain.shadow_globe_row2.xyz,
+        projection
+    );
+#endif
+    return out;
 }
 
 half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
     const float4 color = drape.sample(drape_sampler, in.drape_pos);
     device const HillshadeTilePropsUBO& light = lightVector[uboIndex];
-    if (light.num_lights == 0 || color.a == 0.0) {
-        return half4(fogged(color, in.view_depth, terrain));
+    float4 shaded = color;
+    if (light.num_lights != 0 && color.a != 0.0) {
+        // The tile's ground frames run from its north edge, where the drape's rows
+        // start. Blended as a + (b - a) t, keeping a constant frame exact.
+        const float row_t = clamp(in.tile_pos.y, 0.0, 1.0);
+        const float4 top = light.ground_frames[0] + (light.ground_frames[1] - light.ground_frames[0]) * in.tile_pos.x;
+        const float4 bottom = light.ground_frames[2] + (light.ground_frames[3] - light.ground_frames[2]) * in.tile_pos.x;
+        const float4 frame = top + (bottom - top) * row_t;
+        const float2 north = length(frame.xy) > 1e-6 ? normalize(frame.xy) : float2(0.0, -1.0);
+        const float2 east = float2(-north.y, north.x);
+        const float2 stretch = exp2(frame.zw + light.scale_curve * (4.0 * row_t * (1.0 - row_t)));
+        // South as -north, not the slope north negated: flat ground's slope
+        // stays +0, whose aspect is the same on every GPU.
+        const float2 grid_slope = (color.rg / color.a - 128.0 / 255.0) * 8.0;
+        const float2 slope = float2(dot(grid_slope, east) * stretch.x, dot(grid_slope, -north) * stretch.y);
+        const float2 deriv = in.cap > 0.0 ? float2(0.0) : slope;
+        shaded = float4(hillshade_color(deriv, light, props)) * color.a;
     }
-    // The tile's ground frames run from its north edge, where the drape's rows
-    // start. Blended as a + (b - a) t, keeping a constant frame exact.
-    const float row_t = clamp(in.tile_pos.y, 0.0, 1.0);
-    const float4 top = light.ground_frames[0] + (light.ground_frames[1] - light.ground_frames[0]) * in.tile_pos.x;
-    const float4 bottom = light.ground_frames[2] + (light.ground_frames[3] - light.ground_frames[2]) * in.tile_pos.x;
-    const float4 frame = top + (bottom - top) * row_t;
-    const float2 north = length(frame.xy) > 1e-6 ? normalize(frame.xy) : float2(0.0, -1.0);
-    const float2 east = float2(-north.y, north.x);
-    const float2 stretch = exp2(frame.zw + light.scale_curve * (4.0 * row_t * (1.0 - row_t)));
-    // South as -north, not the slope north negated: flat ground's slope
-    // stays +0, whose aspect is the same on every GPU.
-    const float2 grid_slope = (color.rg / color.a - 128.0 / 255.0) * 8.0;
-    const float2 slope = float2(dot(grid_slope, east) * stretch.x, dot(grid_slope, -north) * stretch.y);
-    const float2 deriv = in.cap > 0.0 ? float2(0.0) : slope;
-    const float4 shaded = float4(hillshade_color(deriv, light, props)) * color.a;
+#if defined(SHADOWS)
+    const float occluded = shadow_occluded(in.shadow_coord, terrain.shadow_params.y, shadow_map, shadow_map_sampler);
+    const float shadow_factor = 1.0 - terrain.shadow_params.x * occluded;
+    shaded.rgb *= shadow_factor;
+#endif
     return half4(fogged(shaded, in.view_depth, terrain));
 }
 "

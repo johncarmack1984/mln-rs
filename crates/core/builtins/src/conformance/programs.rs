@@ -55,3 +55,26 @@ pub static TERRAIN_PROBE: Program = Program {
         .glsl(&glsl::TERRAIN_PROBE)
         .glsl_es(&glsl::TERRAIN_PROBE_ES),
 };
+
+/// For the backend conformance cases: samples a depth texture with a hardware
+/// comparison sampler and writes the comparison result to color.
+pub static DEPTH_COMPARE: Program = Program {
+    name: "DepthCompareShader",
+    buffers: &[],
+    paint_params: None,
+    projection: Projection::None,
+    clip_layer_depth: false,
+    attributes: &[
+        // Clip xy, then shadow uv.
+        Attribute::new("pos_uv", Float4),
+    ],
+    instance_attributes: &[],
+    textures: &[ProgramTexture::depth_compare("shadow", Stages::Fragment)],
+    properties: &[],
+    defines: &[],
+    sources: Sources::NONE
+        .wgsl(&wgsl::DEPTH_COMPARE)
+        .msl(&msl::DEPTH_COMPARE)
+        .glsl(&glsl::DEPTH_COMPARE)
+        .glsl_es(&glsl::DEPTH_COMPARE_ES),
+};

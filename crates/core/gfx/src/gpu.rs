@@ -93,6 +93,8 @@ pub struct Caps {
     /// Whether passes draw into textures of `Rgba16Float`.
     pub half_float_render_targets: bool,
     pub clip_depth: ClipDepthRange,
+    /// Where texel `(0, 0)` of a render target lies in NDC.
+    pub framebuffer_origin: FramebufferOrigin,
     /// How the renderer clears the stencil inside a pass.
     pub stencil_clear: StencilClearMethod,
     /// Whether the device rasterizes on the CPU, as Mesa's llvmpipe and
@@ -137,6 +139,15 @@ pub enum ClipDepthRange {
     NegativeOneToOne,
 }
 
+/// Where texel `(0, 0)` of a rendered texture lies when sampled back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FramebufferOrigin {
+    /// Top-left (NDC y = +1 maps to v = 0): Metal, Vulkan, D3D12 and WebGPU.
+    TopLeft,
+    /// Bottom-left (NDC y = -1 maps to v = 0): OpenGL and WebGL.
+    BottomLeft,
+}
+
 /// How a buffer is bound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BufferUsage {
@@ -172,6 +183,7 @@ pub enum TextureFormat {
     Rgb10a2Unorm,
     Rgba16Float,
     Rgba32Float,
+    Depth16Unorm,
     Depth32Float,
     Depth24PlusStencil8,
     Depth32FloatStencil8,
@@ -179,7 +191,7 @@ pub enum TextureFormat {
 
 impl TextureFormat {
     /// Every format.
-    pub const ALL: [TextureFormat; 14] = [
+    pub const ALL: [TextureFormat; 15] = [
         TextureFormat::R8Unorm,
         TextureFormat::A8Unorm,
         TextureFormat::R16Float,
@@ -191,6 +203,7 @@ impl TextureFormat {
         TextureFormat::Rgb10a2Unorm,
         TextureFormat::Rgba16Float,
         TextureFormat::Rgba32Float,
+        TextureFormat::Depth16Unorm,
         TextureFormat::Depth32Float,
         TextureFormat::Depth24PlusStencil8,
         TextureFormat::Depth32FloatStencil8,
@@ -200,7 +213,7 @@ impl TextureFormat {
     /// [`write_texture`](Gpu::write_texture)'s data; `None` for a depth
     /// format.
     #[must_use]
-    pub fn bytes_per_texel(self) -> Option<u32> {
+    pub const fn bytes_per_texel(self) -> Option<u32> {
         match self {
             TextureFormat::R8Unorm | TextureFormat::A8Unorm => Some(1),
             TextureFormat::R16Float => Some(2),
@@ -212,14 +225,26 @@ impl TextureFormat {
             | TextureFormat::Rgb10a2Unorm => Some(4),
             TextureFormat::Rgba16Float => Some(8),
             TextureFormat::Rgba32Float => Some(16),
-            TextureFormat::Depth32Float | TextureFormat::Depth24PlusStencil8 | TextureFormat::Depth32FloatStencil8 => {
-                None
-            }
+            TextureFormat::Depth16Unorm
+            | TextureFormat::Depth32Float
+            | TextureFormat::Depth24PlusStencil8
+            | TextureFormat::Depth32FloatStencil8 => None,
         }
     }
 
     #[must_use]
-    pub fn has_stencil(self) -> bool {
+    pub const fn is_depth(self) -> bool {
+        matches!(
+            self,
+            TextureFormat::Depth16Unorm
+                | TextureFormat::Depth32Float
+                | TextureFormat::Depth24PlusStencil8
+                | TextureFormat::Depth32FloatStencil8
+        )
+    }
+
+    #[must_use]
+    pub const fn has_stencil(self) -> bool {
         matches!(self, TextureFormat::Depth24PlusStencil8 | TextureFormat::Depth32FloatStencil8)
     }
 
@@ -228,8 +253,8 @@ impl TextureFormat {
     /// backend filters and draws into, as making its mips takes. (A backend
     /// may still lack a format, as GL lacks the BGRA ones.)
     #[must_use]
-    pub fn mipmappable(self) -> bool {
-        self.bytes_per_texel().is_some()
+    pub const fn mipmappable(self) -> bool {
+        !self.is_depth()
             && !matches!(self, TextureFormat::A8Unorm | TextureFormat::R32Float | TextureFormat::Rgba32Float)
     }
 }

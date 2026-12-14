@@ -297,6 +297,11 @@ pub struct RenderLayerBase {
     /// Where the tiles the layer's update found are among the frame's
     /// ([`LayerUpdateParameters::found`]).
     found: Range<usize>,
+
+    /// Per-frame conservative `(min, max)` content elevation bounds in meters
+    /// relative to ground, optionally reported by a layer during its update
+    /// (for example once decoded draw resources such as 3D models are loaded).
+    pub(crate) elevation_bounds: (f32, f32),
 }
 
 impl RenderLayerBase {
@@ -328,6 +333,7 @@ impl RenderLayerBase {
             projection_variant: ProjectionVariant::Mercator,
             route: None,
             found: 0..0,
+            elevation_bounds: (0.0, 0.0),
         }
     }
 }
@@ -452,9 +458,16 @@ pub struct Evaluation {
     /// The layer's lowest constant or zoom-evaluated elevation in meters (0 or
     /// negative), used to extend the far plane below ground.
     pub min_elevation: f32,
+    /// The layer's highest constant or zoom-evaluated elevation in meters (0 or
+    /// positive), used to bound the shadow volume when a camera-only height
+    /// expression exceeds a tile's layout-zoom estimate.
+    pub max_elevation: f32,
     /// Whether the layer's tile buckets may hold data-driven elevations below
     /// 0 m (`Bucket::min_elevation`).
     pub min_elevation_from_buckets: bool,
+    /// Whether the layer casts directional shadows into the frame's shadow map
+    /// when `light.shadow-intensity > 0`.
+    pub casts_shadow: bool,
 }
 
 impl Evaluation {
@@ -472,7 +485,9 @@ impl Evaluation {
         blends: false,
         placement: None,
         min_elevation: 0.0,
+        max_elevation: 0.0,
         min_elevation_from_buckets: false,
+        casts_shadow: false,
     };
     /// The layer draws, translucent.
     pub const TRANSLUCENT: Evaluation = Evaluation { draws: true, drapes_by_zoom: true, ..Evaluation::NONE };
@@ -1004,6 +1019,7 @@ impl<L: Layer> Hosted<L> {
             base: epochs.base,
             light: epochs.light,
             ground: if L::TERRAIN.stands() { epochs.ground } else { 0 },
+            shadow: epochs.shadow,
             images: epochs.images,
         }
     }
@@ -1338,6 +1354,11 @@ pub trait RenderLayer {
     /// Whether the layer draws 3D geometry ([`Layer::VOLUME`]).
     fn volume(&self) -> bool;
 
+    /// Whether the layer casts directional shadows into the frame's shadow map.
+    fn casts_shadow(&self) -> bool {
+        self.base().evaluation.casts_shadow
+    }
+
     /// Whether the layer's draws can draw into a shared target
     /// ([`Layer::ROUTES`]).
     fn routes(&self) -> bool;
@@ -1444,9 +1465,15 @@ pub trait RenderLayer {
     /// upload and draw.
     fn visit_draw_groups<'a>(&'a self, visit: &mut dyn FnMut(&'a Group));
 
+    /// Visits the layer's shadow-caster draw group, if it has any shadow draws.
+    fn visit_shadow_group<'a>(&'a self, visit: &mut dyn FnMut(&'a Group));
+
     /// Uploads the meshes and per-draw projections of the layer's draws,
     /// before the frame draws them.
     fn upload(&mut self, gpu: &mut dyn Gpu, context: &mut Context, clip_depth: Option<ClipLayerDepth>);
+
+    /// Draws the layer's shadow-caster draws into the open depth-only shadow pass.
+    fn render_shadows(&mut self, gpu: &mut dyn Gpu, parameters: &mut PaintParameters<'_>);
 
     /// Draws the pass's draws of the layer's groups into the open pass of
     /// `gpu`, the context's, in `order`, each at its depth, and, in the
@@ -1776,9 +1803,21 @@ impl<L: Layer> RenderLayer for Hosted<L> {
         }
     }
 
+    fn visit_shadow_group<'a>(&'a self, visit: &mut dyn FnMut(&'a Group)) {
+        if self.base.is_renderable {
+            self.draws.visit_shadow_group(visit);
+        }
+    }
+
     fn upload(&mut self, gpu: &mut dyn Gpu, context: &mut Context, clip_depth: Option<ClipLayerDepth>) {
         if self.base.is_renderable {
             self.draws.upload(gpu, context, clip_depth);
+        }
+    }
+
+    fn render_shadows(&mut self, gpu: &mut dyn Gpu, parameters: &mut PaintParameters<'_>) {
+        if self.base.is_renderable {
+            self.draws.render_shadows(gpu, parameters);
         }
     }
 

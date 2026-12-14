@@ -1,5 +1,6 @@
 //! The MSL of the fill extrusions' programs.
 
+use mln_engine::draw::shadow::msl::{shadow_project, shadow_sample};
 use mln_gfx::shaders::source::MslSource;
 
 use crate::layers::pattern::msl::pattern_pos;
@@ -161,7 +162,37 @@ macro_rules! plain_stage {
         concat!(
             light_at!(),
             wall_occlusion!(),
+            mln_engine::draw::shadow::msl::shadow_project!(),
+            mln_engine::draw::shadow::msl::shadow_sample!(),
             r"
+#if defined(SHADOWS)
+static float4 extrusion_shadow_coord(
+    const float2 pos,
+    const float z,
+    const float3 normal,
+    const float ndotl,
+    device const FillExtrusionDrawableUBO& drawable,
+    device const ProjectionUBO& projection,
+    device const FillExtrusionPropsUBO& props
+) {
+    const float bias_m = props.shadow_params.y;
+    const float2 biased_pos = pos - normal.xy * (bias_m * drawable.shadow_globe.w);
+    const float biased_z = z + normal.z * bias_m;
+    const float3 coord = shadow_coord_3d(
+        biased_pos,
+        biased_z,
+        drawable.shadow_flat,
+        props.shadow_flat_z,
+        drawable.shadow_globe.xyz,
+        props.shadow_globe_row0.xyz,
+        props.shadow_globe_row1.xyz,
+        props.shadow_globe_row2.xyz,
+        projection
+    );
+    return float4(coord, ndotl);
+}
+#endif
+
 // The directional light `light` (`light_at`) of a surface facing `normal`,
 // at `t` (0 at the base, 1 at the top) of a wall: how much it faces the
 // light, and the vertical gradient's factor.
@@ -217,6 +248,10 @@ struct FragmentStage {
 #if defined(WALL_OCCLUSION)
     float wall_height;
 #endif
+#if defined(SHADOWS)
+    half4 shadow_color;
+    float4 shadow_coord;
+#endif
 };
 
 struct FragmentOutput {
@@ -230,6 +265,9 @@ struct FragmentOutput {
 // fragment stage lights the color of its run at its elevation with.
 FragmentStage plain_stage(const float4 position, const float4 color, const float3 normal, const float2 light,
                           const float opacity, const float elevation, const float color_t,
+                          const float2 pos, const float world_z,
+                          device const FillExtrusionDrawableUBO& drawable,
+                          device const ProjectionUBO& projection,
                           device const FillExtrusionPropsUBO& props) {
     FragmentStage out;
     out.position = position;
@@ -243,6 +281,14 @@ FragmentStage plain_stage(const float4 position, const float4 color, const float
     out.light = float3(light, opacity);
 #else
     out.color = half4(shade(color, light, opacity, props));
+#endif
+#if defined(SHADOWS)
+#if defined(ELEVATION_COLOR)
+    out.shadow_color = half4(0.0);
+#else
+    out.shadow_color = half4(shade(color, float2(0.0, light.y), opacity, props));
+#endif
+    out.shadow_coord = extrusion_shadow_coord(pos, world_z, normal, light.x, drawable, projection, props);
 #endif
     return out;
 }
@@ -283,14 +329,33 @@ float4 elevation_color(texture2d<float, access::read> colors, const float elevat
 #endif
 
 fragment FragmentOutput fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
+#if defined(SHADOWS)
+    float shadow_weight = 0.0;
+    if (in.shadow_coord.w > 0.0) {
+        const float shadow_bias = props.shadow_params.z + props.shadow_params.w * (1.0 - in.shadow_coord.w);
+        shadow_weight = props.shadow_params.x * shadow_occluded(in.shadow_coord.xyz, shadow_bias, shadow_map, shadow_map_sampler);
+    }
+#endif
 #if defined(ELEVATION_COLOR)
     // A roof with a color of its own, which its vertices lit.
     float4 color = float4(in.color);
     if (color.a <= 0.0) {
-        color = shade(elevation_color(elevation_colors, in.elevation, in.run), in.light.xy, in.light.z, props);
+#if defined(SHADOWS)
+        const float2 light_xy = float2(in.light.x * (1.0 - shadow_weight), in.light.y);
+#else
+        const float2 light_xy = in.light.xy;
+#endif
+        color = shade(elevation_color(elevation_colors, in.elevation, in.run), light_xy, in.light.z, props);
+    } else {
+#if defined(SHADOWS)
+        color = mix(color, float4(in.shadow_color), shadow_weight);
+#endif
     }
 #else
     float4 color = float4(in.color);
+#if defined(SHADOWS)
+    color = mix(color, float4(in.shadow_color), shadow_weight);
+#endif
 #endif
 #if defined(WALL_OCCLUSION)
     color.rgb *= wall_occlusion(in.wall_height, props);
@@ -377,7 +442,7 @@ FragmentStage wall(thread const Vertex& vertx,
 #endif
 
     const float3 light = light_at(at, projection, props);
-    return plain_stage(position, color, normal, light_of(normal, light, t, base, height, props), opacity, z - ele, drawable.color_t, props);
+    return plain_stage(position, color, normal, light_of(normal, light, t, base, height, props), opacity, z - ele, drawable.color_t, at, z, drawable, projection, props);
 }
 "
         )
@@ -503,6 +568,8 @@ pub(crate) const FILL_EXTRUSION_PATTERN_INSTANCED: MslSource = MslSource {
         light_at!(),
         wall_occlusion!(),
         wall_normal!(),
+        shadow_project!(),
+        shadow_sample!(),
         r"
 
 struct FragmentStage {
@@ -519,6 +586,10 @@ struct FragmentStage {
 #endif
 #if defined(WALL_OCCLUSION)
     float wall_height;
+#endif
+#if defined(SHADOWS)
+    float4 shadow_lighting;
+    float4 shadow_coord;
 #endif
 };
 
@@ -624,21 +695,40 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
     const float2 pos = float2(edgedistance, z * drawable.height_factor); // extrusion side
 
     float4 lighting = float4(0.0, 0.0, 0.0, 1.0);
-    float directional = clamp(dot(normal, light_at(at, projectionVector[uboIndex], props)), 0.0, 1.0);
-    directional = mix((1.0 - props.light_intensity), max((0.5 + props.light_intensity), 1.0), directional);
+    const float ndotl = clamp(dot(normal, light_at(at, projectionVector[uboIndex], props)), 0.0, 1.0);
+    float directional = mix((1.0 - props.light_intensity), max((0.5 + props.light_intensity), 1.0), ndotl);
+    float gradient = 1.0;
 
     if (normal.z == 0.0) {
-        // This avoids another branching statement, but multiplies by a constant of 0.84 if no vertical gradient,
-        // and otherwise calculates the gradient based on base + height
-        // TODO: If we're optimizing to the level of avoiding branches, we should pre-compute
-        //       the square root when height is a uniform.
         const float fMin = mix(0.7, 0.98, 1.0 - props.light_intensity);
         const float factor = clamp((t + max(base, 0.0)) * sqrt(max(height, 0.0) / 150.0), fMin, 1.0);
-        directional *= (1.0 - props.vertical_gradient) + (props.vertical_gradient * factor);
+        gradient = (1.0 - props.vertical_gradient) + (props.vertical_gradient * factor);
+        directional *= gradient;
     }
 
-    lighting.rgb += clamp(directional * float3(props.light_color), mix(float3(0.0), float3(0.3), 1.0 - float3(props.light_color)), float3(1.0));
+    const float3 min_light = mix(float3(0.0), float3(0.3), 1.0 - float3(props.light_color));
+    lighting.rgb += clamp(directional * float3(props.light_color), min_light, float3(1.0));
     lighting *= opacity;
+#if defined(SHADOWS)
+    const float shadow_directional = (1.0 - props.light_intensity) * gradient;
+    float4 shadow_lighting = float4(0.0, 0.0, 0.0, 1.0);
+    shadow_lighting.rgb += clamp(shadow_directional * float3(props.light_color), min_light, float3(1.0));
+    shadow_lighting *= opacity;
+    const float bias_m = props.shadow_params.y;
+    const float2 biased_pos = at - normal.xy * (bias_m * drawable.shadow_globe.w);
+    const float biased_z = z + normal.z * bias_m;
+    const float3 shadow_uvw = shadow_coord_3d(
+        biased_pos,
+        biased_z,
+        drawable.shadow_flat,
+        props.shadow_flat_z,
+        drawable.shadow_globe.xyz,
+        props.shadow_globe_row0.xyz,
+        props.shadow_globe_row1.xyz,
+        props.shadow_globe_row2.xyz,
+        projectionVector[uboIndex]
+    );
+#endif
 
     return {
         .position       = position,
@@ -654,6 +744,10 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
 #endif
 #if defined(WALL_OCCLUSION)
         .wall_height    = wall_height(normal, z - ele),
+#endif
+#if defined(SHADOWS)
+        .shadow_lighting = shadow_lighting,
+        .shadow_coord    = float4(shadow_uvw, ndotl),
 #endif
     };
 }
@@ -691,7 +785,15 @@ fragment FragmentOutput fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_
         color2 = image.sample(image_sampler, pos2);
     }
 
-    float4 color = mix(color1, color2, props.fade) * in.lighting;
+    float4 lighting = in.lighting;
+#if defined(SHADOWS)
+    if (in.shadow_coord.w > 0.0) {
+        const float shadow_bias = props.shadow_params.z + props.shadow_params.w * (1.0 - in.shadow_coord.w);
+        const float shadow_weight = props.shadow_params.x * shadow_occluded(in.shadow_coord.xyz, shadow_bias, shadow_map, shadow_map_sampler);
+        lighting = mix(lighting, in.shadow_lighting, shadow_weight);
+    }
+#endif
+    float4 color = mix(color1, color2, props.fade) * lighting;
 #if defined(WALL_OCCLUSION)
     color.rgb *= wall_occlusion(in.wall_height, props);
 #endif
@@ -709,6 +811,8 @@ pub(crate) const FILL_EXTRUSION_PATTERN: MslSource = MslSource {
         pattern_pos!(),
         light_at!(),
         wall_occlusion!(),
+        shadow_project!(),
+        shadow_sample!(),
         r"
 
 struct FragmentStage {
@@ -725,6 +829,10 @@ struct FragmentStage {
 #endif
 #if defined(WALL_OCCLUSION)
     float wall_height;
+#endif
+#if defined(SHADOWS)
+    float4 shadow_lighting;
+    float4 shadow_coord;
 #endif
 };
 
@@ -801,21 +909,40 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
     const float2 pos = float2(vertx.pos); // extrusion top
 
     float4 lighting = float4(0.0, 0.0, 0.0, 1.0);
-    float directional = clamp(dot(normal, light_at(pos, projectionVector[uboIndex], props)), 0.0, 1.0);
-    directional = mix((1.0 - props.light_intensity), max((0.5 + props.light_intensity), 1.0), directional);
+    const float ndotl = clamp(dot(normal, light_at(pos, projectionVector[uboIndex], props)), 0.0, 1.0);
+    float directional = mix((1.0 - props.light_intensity), max((0.5 + props.light_intensity), 1.0), ndotl);
+    float gradient = 1.0;
 
     if (normal.z == 0.0) {
-        // This avoids another branching statement, but multiplies by a constant of 0.84 if no vertical gradient,
-        // and otherwise calculates the gradient based on base + height
-        // TODO: If we're optimizing to the level of avoiding branches, we should pre-compute
-        //       the square root when height is a uniform.
         const float fMin = mix(0.7, 0.98, 1.0 - props.light_intensity);
         const float factor = clamp((t + max(base, 0.0)) * sqrt(max(height, 0.0) / 150.0), fMin, 1.0);
-        directional *= (1.0 - props.vertical_gradient) + (props.vertical_gradient * factor);
+        gradient = (1.0 - props.vertical_gradient) + (props.vertical_gradient * factor);
+        directional *= gradient;
     }
 
-    lighting.rgb += clamp(directional * float3(props.light_color), mix(float3(0.0), float3(0.3), 1.0 - float3(props.light_color)), float3(1.0));
+    const float3 min_light = mix(float3(0.0), float3(0.3), 1.0 - float3(props.light_color));
+    lighting.rgb += clamp(directional * float3(props.light_color), min_light, float3(1.0));
     lighting *= opacity;
+#if defined(SHADOWS)
+    const float shadow_directional = (1.0 - props.light_intensity) * gradient;
+    float4 shadow_lighting = float4(0.0, 0.0, 0.0, 1.0);
+    shadow_lighting.rgb += clamp(shadow_directional * float3(props.light_color), min_light, float3(1.0));
+    shadow_lighting *= opacity;
+    const float bias_m = props.shadow_params.y;
+    const float2 biased_pos = pos - normal.xy * (bias_m * drawable.shadow_globe.w);
+    const float biased_z = z + normal.z * bias_m;
+    const float3 shadow_uvw = shadow_coord_3d(
+        biased_pos,
+        biased_z,
+        drawable.shadow_flat,
+        props.shadow_flat_z,
+        drawable.shadow_globe.xyz,
+        props.shadow_globe_row0.xyz,
+        props.shadow_globe_row1.xyz,
+        props.shadow_globe_row2.xyz,
+        projectionVector[uboIndex]
+    );
+#endif
 
     return {
         .position       = position,
@@ -830,6 +957,10 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
         .pos_b          = get_pattern_pos(drawable.pixel_coord_upper, drawable.pixel_coord_lower, toScale * display_size_b, tileZoomRatio, pos),
 #if defined(WALL_OCCLUSION)
         .wall_height    = wall_height(normal, z - ele),
+#endif
+#if defined(SHADOWS)
+        .shadow_lighting = shadow_lighting,
+        .shadow_coord    = float4(shadow_uvw, ndotl),
 #endif
     };
 }
@@ -867,7 +998,15 @@ fragment FragmentOutput fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_
         color2 = image.sample(image_sampler, pos2);
     }
 
-    float4 color = mix(color1, color2, props.fade) * in.lighting;
+    float4 lighting = in.lighting;
+#if defined(SHADOWS)
+    if (in.shadow_coord.w > 0.0) {
+        const float shadow_bias = props.shadow_params.z + props.shadow_params.w * (1.0 - in.shadow_coord.w);
+        const float shadow_weight = props.shadow_params.x * shadow_occluded(in.shadow_coord.xyz, shadow_bias, shadow_map, shadow_map_sampler);
+        lighting = mix(lighting, in.shadow_lighting, shadow_weight);
+    }
+#endif
+    float4 color = mix(color1, color2, props.fade) * lighting;
 #if defined(WALL_OCCLUSION)
     color.rgb *= wall_occlusion(in.wall_height, props);
 #endif
@@ -943,10 +1082,13 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
 #endif
 
     const float2 light = light_of(normal, light_at(float2(vertx.pos), projectionVector[uboIndex], props), t, base, height, props);
-    FragmentStage out = plain_stage(position, color, normal, light, opacity, z - ele, drawable.color_t, props);
+    FragmentStage out = plain_stage(position, color, normal, light, opacity, z - ele, drawable.color_t, float2(vertx.pos), z, drawable, projectionVector[uboIndex], props);
 #if defined(ELEVATION_COLOR)
     if (roofed) {
         out.color = half4(shade(roof_color, light, opacity, props));
+#if defined(SHADOWS)
+        out.shadow_color = half4(shade(roof_color, float2(0.0, light.y), opacity, props));
+#endif
     }
 #endif
     return out;

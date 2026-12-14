@@ -11,9 +11,9 @@
 //   buffer's name at the buffer index of its id. A stage that reads a
 //   storage buffer reads the draw's index into it, `uboIndex`.
 // - A texture is a `texture2d<float>` of its name at the texture index of
-//   its slot, with `access::read` where its texels are read, and otherwise
-//   `access::sample` and the sampler `<name>_sampler` at the sampler index
-//   of its slot.
+//   its slot (with `access::read` where its texels are read, otherwise
+//   `access::sample`), or `depth2d<float, access::sample>` for a depth-compare
+//   texture, paired with `<name>_sampler` at the sampler index of its slot.
 // - The vertex stage's input is `VertexStage`, of each attribute by its name
 //   at `[[attribute(<location>)]]`. A property's attribute is in the variants
 //   that read the property per vertex, as the pair of values that its
@@ -151,7 +151,11 @@ pub(crate) fn parameters(program: &Program, stage: Stage) -> String {
 /// where a stage samples it.
 fn texture_parameters(texture: &ProgramTexture, slot: usize) -> String {
     let name = texture.name;
-    if texture.sampled() {
+    if texture.is_depth_compare() {
+        format!(
+            ", depth2d<float, access::sample> {name} [[texture({slot})]]\n, sampler {name}_sampler [[sampler({slot})]]\n"
+        )
+    } else if texture.sampled() {
         format!(
             ", texture2d<float, access::sample> {name} [[texture({slot})]]\n, sampler {name}_sampler [[sampler({slot})]]\n"
         )

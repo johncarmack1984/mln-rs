@@ -97,7 +97,14 @@ pub(crate) fn program(program: &Program, stage: Stage) -> Result<String, String>
         write_conditional(&mut out, condition.as_deref(), |out| {
             let (name, binding) = (texture.name, image_texture_binding(slot));
             let _ = writeln!(out, "layout(set = {image_set}, binding = {binding}) uniform texture2D {name}_texture;");
-            if texture.sampled() {
+            if texture.is_depth_compare() {
+                let binding = image_sampler_binding(slot);
+                let _ = writeln!(
+                    out,
+                    "layout(set = {image_set}, binding = {binding}) uniform samplerShadow {name}_sampler;"
+                );
+                let _ = writeln!(out, "#define u_{name} sampler2DShadow({name}_texture, {name}_sampler)");
+            } else if texture.sampled() {
                 let binding = image_sampler_binding(slot);
                 let _ = writeln!(out, "layout(set = {image_set}, binding = {binding}) uniform sampler {name}_sampler;");
                 let _ = writeln!(out, "#define u_{name} sampler2D({name}_texture, {name}_sampler)");

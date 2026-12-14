@@ -20,8 +20,9 @@ use crate::source::TileResponse;
 use crate::types::{
     Alignment, CollisionItem, CollisionShape, Color, DrawOptions, DrawRange, FrameInfo, GpuEnd, GroundFrame,
     IndexStreamId, LatLng, LendAt, LightInfo, MapMode, PlacementItemState, PointI16, ProjectedPoint, ProjectionUbo,
-    RenderPass, RenderPasses, SamplerState, ScreenPoint, SharedTargetInfo, StyleImageInfo, TextureChannelType,
-    TextureFormat, TileChanges, TileId, TileTransform, Vec2, VertexStreamId, ViewInfo,
+    RenderPass, RenderPasses, SamplerState, ScreenPoint, ShadowFrameReceiver, ShadowParams, ShadowTileReceiver,
+    SharedTargetInfo, StyleImageInfo, TextureChannelType, TextureFormat, TileChanges, TileId, TileTransform, Vec2,
+    VertexStreamId, ViewInfo,
 };
 
 // Host & owned resource handles
@@ -178,6 +179,10 @@ pub trait FrameBackend {
     fn camera_relative_projection(&self, origin_world: [f64; 3], volume_depth: bool) -> [f32; 16];
     fn ground_height(&self, tile_id: TileId, x: f32, y: f32) -> f32;
     fn ground_depth_texture(&self) -> Option<Texture>;
+    fn shadow_frame(&self) -> Option<(ShadowParams, ShadowFrameReceiver)>;
+    fn shadow_map_texture(&self) -> Result<Texture>;
+    fn shadow_caster_projection(&self, tile_id: TileId, transform: TileTransform) -> Result<ProjectionUbo>;
+    fn shadow_tile_receiver(&self, tile_id: TileId, transform: TileTransform) -> Result<ShadowTileReceiver>;
     fn collision_shape_count(&self) -> usize;
     fn collision_shape(&self, index: usize) -> Option<CollisionShape>;
     fn ground_token(&self) -> Option<Box<dyn Any>> {
@@ -228,6 +233,7 @@ pub trait UpdateCxReadBackend {
 
 pub trait UpdateCxMutBackend {
     fn pick_tiles(&mut self, tiles: &[TileId]) -> Result<()>;
+    fn set_elevation_bounds(&mut self, min_elevation: f32, max_elevation: f32) -> Result<()>;
 }
 
 /// Paint resources held by a layer for its declarative paint resource
@@ -357,6 +363,7 @@ pub trait ResourcesBackend {
 
 pub trait DrawsBackend {
     fn main(&mut self) -> DrawGroup<'_>;
+    fn shadow(&mut self) -> DrawGroup<'_>;
     fn target(&mut self, target: &Target) -> DrawGroup<'_>;
     fn lend(&mut self, at: LendAt) -> Result<()>;
 }

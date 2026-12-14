@@ -677,6 +677,7 @@ pub struct DynamicUpdateCx<'a, 'p> {
     pub parameters: &'a mut LayerUpdateParameters<'p>,
     picked: &'a mut Vec<OverscaledTileID>,
     picks_tiles: bool,
+    elevation_bounds: &'a mut (f32, f32),
 }
 
 impl DynamicUpdateCx<'_, '_> {
@@ -693,6 +694,14 @@ impl DynamicUpdateCx<'_, '_> {
         self.picked.extend(tiles);
         self.picked.sort();
         self.picked.dedup();
+    }
+
+    /// Reports conservative `(min_elevation, max_elevation)` bounds in meters
+    /// relative to ground for the geometry this layer will draw in the frame.
+    pub fn set_elevation_bounds(&mut self, min_elevation: f32, max_elevation: f32) {
+        if min_elevation.is_finite() && max_elevation.is_finite() {
+            *self.elevation_bounds = (min_elevation.min(max_elevation), max_elevation.max(min_elevation));
+        }
     }
 }
 
@@ -1625,9 +1634,16 @@ impl RenderLayer for DynamicHosted {
 
     fn update(&mut self, parameters: &mut LayerUpdateParameters<'_>) {
         let DynamicHosted { layer_type, base, values, tiles: map, picked, instance, .. } = self;
+        base.elevation_bounds = (0.0, 0.0);
         let picks_tiles = layer_type.config.picks_tiles;
         if !layer_type.has_tiles() {
-            let mut cx = DynamicUpdateCx { values, parameters, picked, picks_tiles };
+            let mut cx = DynamicUpdateCx {
+                values,
+                parameters,
+                picked,
+                picks_tiles,
+                elevation_bounds: &mut base.elevation_bounds,
+            };
             instance.update(&mut cx, &[]);
             return;
         }
@@ -1650,7 +1666,8 @@ impl RenderLayer for DynamicHosted {
             }
         }
         base.set_found(start..parameters.found.len());
-        let mut cx = DynamicUpdateCx { values, parameters, picked, picks_tiles };
+        let mut cx =
+            DynamicUpdateCx { values, parameters, picked, picks_tiles, elevation_bounds: &mut base.elevation_bounds };
         instance.update(&mut cx, &frame_tiles);
         map.set_tiles(frame_tiles.iter().map(DynamicFrameTile::id));
     }
@@ -1852,6 +1869,12 @@ impl RenderLayer for DynamicHosted {
         }
     }
 
+    fn visit_shadow_group<'a>(&'a self, visit: &mut dyn FnMut(&'a crate::draw::draws::Group)) {
+        if self.base.is_renderable {
+            self.draws.visit_shadow_group(visit);
+        }
+    }
+
     fn upload(
         &mut self,
         gpu: &mut dyn Gpu,
@@ -1860,6 +1883,12 @@ impl RenderLayer for DynamicHosted {
     ) {
         if self.base.is_renderable {
             self.draws.upload(gpu, context, clip_depth);
+        }
+    }
+
+    fn render_shadows(&mut self, gpu: &mut dyn Gpu, parameters: &mut PaintParameters<'_>) {
+        if self.base.is_renderable {
+            self.draws.render_shadows(gpu, parameters);
         }
     }
 

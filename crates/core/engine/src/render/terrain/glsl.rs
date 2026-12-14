@@ -333,6 +333,7 @@ pub(crate) use crate::terrain_glsl_hillshade_shading as hillshade_shading;
 pub(crate) const TERRAIN: GlslSource = GlslSource {
     vertex: concat!(
         terrain_props!(),
+        crate::shadow_glsl_project!(),
         r"
 
 MLN_LOC(0) out vec2 v_drape_pos;
@@ -343,13 +344,17 @@ MLN_LOC(1) out highp float v_view_depth;
 MLN_LOC(2) out vec2 v_tile_pos;
 // Past 0 on a cap to a pole, whose vertex at the pole has 1.
 MLN_LOC(3) out float v_cap;
+#ifdef SHADOWS
+MLN_LOC(4) out highp vec3 v_shadow_coord;
+#endif
 
 void main() {
     vec2 pos = vec2(a_pos.xy);
     float skirt = float(a_pos.z);
     float height = surface_height(pos, MLN_ELEM(drawableVector).dem_coords);
+    float elev = height - skirt * terrain.skirt_length;
     vec2 tile_pos = clamp(pos / 8192.0, vec2(0.0), vec2(1.0));
-    gl_Position = projectTileFor3D(pos, height - skirt * terrain.skirt_length);
+    gl_Position = projectTileFor3D(pos, elev);
     vec2 drape_pos = tile_pos * MLN_ELEM(drawableVector).drape_coords.x + MLN_ELEM(drawableVector).drape_coords.yz;
 #ifdef MLN_GL
     v_drape_pos = vec2(drape_pos.x, 1.0 - drape_pos.y);
@@ -359,17 +364,33 @@ void main() {
     v_view_depth = gl_Position.w;
     v_tile_pos = tile_pos;
     v_cap = pos.y < GLOBE_POLE_NORTH_Y || pos.y > GLOBE_POLE_SOUTH_Y ? 1.0 : 0.0;
+#ifdef SHADOWS
+    v_shadow_coord = shadow_coord_3d(
+        pos,
+        elev,
+        MLN_ELEM(drawableVector).shadow_flat,
+        terrain.shadow_flat_z,
+        MLN_ELEM(drawableVector).shadow_globe.xyz,
+        terrain.shadow_globe_row0.xyz,
+        terrain.shadow_globe_row1.xyz,
+        terrain.shadow_globe_row2.xyz
+    );
+#endif
 }
 "
     ),
     fragment: concat!(
         terrain_fog!(),
+        crate::shadow_glsl_sample!(),
         r"
 
 MLN_LOC(0) in vec2 v_drape_pos;
 MLN_LOC(1) in highp float v_view_depth;
 MLN_LOC(2) in vec2 v_tile_pos;
 MLN_LOC(3) in float v_cap;
+#ifdef SHADOWS
+MLN_LOC(4) in highp vec3 v_shadow_coord;
+#endif
 
 ",
         hillshade_shading!(),
@@ -377,33 +398,38 @@ MLN_LOC(3) in float v_cap;
 void main() {
     vec4 color = texture(u_drape, v_drape_pos);
     int num_lights = MLN_ELEM(lightVector).num_lights;
-    if (num_lights == 0 || color.a == 0.0) {
-        fragColor = fogged(color, v_view_depth);
-        return;
+    vec4 shaded = color;
+    if (num_lights != 0 && color.a != 0.0) {
+        // The tile's ground frames run from its north edge, where the drape's rows
+        // start. Blended as a + (b - a) t, keeping a constant frame exact.
+        float row_t = clamp(v_tile_pos.y, 0.0, 1.0);
+        vec4 frame0 = MLN_ELEM(lightVector).ground_frames[0];
+        vec4 frame1 = MLN_ELEM(lightVector).ground_frames[1];
+        vec4 frame2 = MLN_ELEM(lightVector).ground_frames[2];
+        vec4 frame3 = MLN_ELEM(lightVector).ground_frames[3];
+        vec4 top = frame0 + (frame1 - frame0) * v_tile_pos.x;
+        vec4 bottom = frame2 + (frame3 - frame2) * v_tile_pos.x;
+        vec4 frame = top + (bottom - top) * row_t;
+        vec2 north = length(frame.xy) > 1e-6 ? normalize(frame.xy) : vec2(0.0, -1.0);
+        vec2 east = vec2(-north.y, north.x);
+        vec2 stretch = exp2(frame.zw + MLN_ELEM(lightVector).scale_curve * (4.0 * row_t * (1.0 - row_t)));
+        // South as -north, not the slope north negated: flat ground's slope
+        // stays +0, whose aspect is the same on every GPU.
+        vec2 grid_slope = (color.rg / color.a - 128.0 / 255.0) * 8.0;
+        vec2 deriv = vec2(dot(grid_slope, east) * stretch.x, dot(grid_slope, -north) * stretch.y);
+        if (v_cap > 0.0) {
+            deriv = vec2(0.0);
+        }
+        highp vec2 curve = vec2(MLN_ELEM(lightVector).curve_rate, MLN_ELEM(lightVector).curve_scale);
+        hillshade(deriv, MLN_ELEM(lightVector).exaggeration, curve, num_lights, MLN_ELEM(lightVector).method);
+        shaded = fragColor * color.a;
     }
-    // The tile's ground frames run from its north edge, where the drape's rows
-    // start. Blended as a + (b - a) t, keeping a constant frame exact.
-    float row_t = clamp(v_tile_pos.y, 0.0, 1.0);
-    vec4 frame0 = MLN_ELEM(lightVector).ground_frames[0];
-    vec4 frame1 = MLN_ELEM(lightVector).ground_frames[1];
-    vec4 frame2 = MLN_ELEM(lightVector).ground_frames[2];
-    vec4 frame3 = MLN_ELEM(lightVector).ground_frames[3];
-    vec4 top = frame0 + (frame1 - frame0) * v_tile_pos.x;
-    vec4 bottom = frame2 + (frame3 - frame2) * v_tile_pos.x;
-    vec4 frame = top + (bottom - top) * row_t;
-    vec2 north = length(frame.xy) > 1e-6 ? normalize(frame.xy) : vec2(0.0, -1.0);
-    vec2 east = vec2(-north.y, north.x);
-    vec2 stretch = exp2(frame.zw + MLN_ELEM(lightVector).scale_curve * (4.0 * row_t * (1.0 - row_t)));
-    // South as -north, not the slope north negated: flat ground's slope
-    // stays +0, whose aspect is the same on every GPU.
-    vec2 grid_slope = (color.rg / color.a - 128.0 / 255.0) * 8.0;
-    vec2 deriv = vec2(dot(grid_slope, east) * stretch.x, dot(grid_slope, -north) * stretch.y);
-    if (v_cap > 0.0) {
-        deriv = vec2(0.0);
-    }
-    highp vec2 curve = vec2(MLN_ELEM(lightVector).curve_rate, MLN_ELEM(lightVector).curve_scale);
-    hillshade(deriv, MLN_ELEM(lightVector).exaggeration, curve, num_lights, MLN_ELEM(lightVector).method);
-    fragColor = fogged(fragColor * color.a, v_view_depth);
+#ifdef SHADOWS
+    highp float occluded = shadow_occluded(v_shadow_coord, terrain.shadow_params.y);
+    highp float shadow_factor = 1.0 - terrain.shadow_params.x * occluded;
+    shaded.rgb *= shadow_factor;
+#endif
+    fragColor = fogged(shaded, v_view_depth);
 }
 "
     ),

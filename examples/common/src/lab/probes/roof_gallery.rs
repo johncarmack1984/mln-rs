@@ -260,6 +260,8 @@ const CAMERA_PRESETS: [(&str, &str); 3] = [("iso", "Isometric"), ("low", "Low an
 pub(crate) struct RoofGalleryProbe {
     roof_scale: f64,
     sun_azimuth: f64,
+    sun_polar: f64,
+    shadow_intensity: f64,
     opacity: f64,
     ambient_occlusion: bool,
     view: String,
@@ -271,6 +273,8 @@ impl Default for RoofGalleryProbe {
         Self {
             roof_scale: 1.0,
             sun_azimuth: 215.0,
+            sun_polar: 52.0,
+            shadow_intensity: 0.75,
             opacity: 1.0,
             ambient_occlusion: true,
             view: "iso".to_owned(),
@@ -373,8 +377,9 @@ impl RoofGalleryProbe {
         serde_json::json!({
             "anchor": "map",
             "color": "#fff8ee",
-            "intensity": 0.42,
-            "position": [1.5, self.sun_azimuth, 44.0]
+            "intensity": 0.48,
+            "position": [1.5, self.sun_azimuth, self.sun_polar],
+            "shadow-intensity": self.shadow_intensity
         })
     }
 
@@ -549,6 +554,11 @@ impl Probe for RoofGalleryProbe {
     fn controls(&self, _host: &HostState) -> Vec<Control> {
         let scale_display =
             if self.roof_scale <= 0.01 { "Flat".to_owned() } else { format!("{:.1}×", self.roof_scale) };
+        let shadow_display = if self.shadow_intensity <= 0.005 {
+            "Off".to_owned()
+        } else {
+            format!("{}%", (self.shadow_intensity * 100.0).round() as i32)
+        };
         let opacity_display = format!("{}%", (self.opacity * 100.0).round() as i32);
         vec![
             Control::segmented_compact(
@@ -558,7 +568,17 @@ impl Probe for RoofGalleryProbe {
                 CAMERA_PRESETS.iter().map(|(v, l)| SegmentOption::new(*v, *l)).collect(),
             ),
             Control::slider_display("roof_scale", "Roof height", self.roof_scale, 0.0, 2.0, 0.1, scale_display),
+            Control::slider_display(
+                "shadow_intensity",
+                "Shadows",
+                self.shadow_intensity,
+                0.0,
+                1.0,
+                0.05,
+                shadow_display,
+            ),
             Control::slider("sun_azimuth", "Sun angle", self.sun_azimuth, 0.0, 360.0, 5.0, "°"),
+            Control::slider("sun_polar", "Sun tilt", self.sun_polar, 10.0, 80.0, 5.0, "°"),
             Control::slider_display("opacity", "Opacity", self.opacity, 0.3, 1.0, 0.05, opacity_display),
             Control::switch("ambient_occlusion", "Ambient occlusion", self.ambient_occlusion),
             Control::stat("hint", "200 × 100 m grid · Drag to orbit · Tap any roof to inspect"),
@@ -586,8 +606,16 @@ impl Probe for RoofGalleryProbe {
                 );
                 cx.set_layer_property(BUILDINGS_LAYER, "fill-extrusion-height", &self.total_height_expr().to_string());
             }
+            ("shadow_intensity", ControlValue::Number(v)) => {
+                self.shadow_intensity = v.clamp(0.0, 1.0);
+                cx.set_root_property("light", &self.light_json().to_string());
+            }
             ("sun_azimuth", ControlValue::Number(v)) => {
                 self.sun_azimuth = v.rem_euclid(360.0);
+                cx.set_root_property("light", &self.light_json().to_string());
+            }
+            ("sun_polar", ControlValue::Number(v)) => {
+                self.sun_polar = v.clamp(10.0, 80.0);
                 cx.set_root_property("light", &self.light_json().to_string());
             }
             ("opacity", ControlValue::Number(v)) => {

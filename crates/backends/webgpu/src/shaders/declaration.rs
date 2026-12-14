@@ -107,6 +107,34 @@ impl Declaration {
         for &(slot, texture) in &textures {
             let visibility = visibility(texture.stages);
             let binding = 2 * slot.index() as u32;
+            if texture.is_depth_compare() {
+                _ = writeln!(
+                    declarations,
+                    "@group({TEXTURE_GROUP}) @binding({binding}) var {}_sampler: sampler_comparison;",
+                    texture.name
+                );
+                bindings.push(BindingInfo {
+                    group: TEXTURE_GROUP,
+                    binding,
+                    kind: BindingType::ComparisonSampler,
+                    visibility,
+                    min_size: 0,
+                });
+                let binding = binding + 1;
+                _ = writeln!(
+                    declarations,
+                    "@group({TEXTURE_GROUP}) @binding({binding}) var {}: texture_depth_2d;",
+                    texture.name
+                );
+                bindings.push(BindingInfo {
+                    group: TEXTURE_GROUP,
+                    binding,
+                    kind: BindingType::DepthTexture,
+                    visibility,
+                    min_size: 0,
+                });
+                continue;
+            }
             if texture.sampled() {
                 _ = writeln!(
                     declarations,

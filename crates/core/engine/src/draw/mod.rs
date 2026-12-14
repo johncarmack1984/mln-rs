@@ -144,3 +144,30 @@ pub mod ground {
         };
     }
 }
+
+/// Directional shadow mapping: the frame's shadow map ([`shadow::FrameShadow`]),
+/// scalar parameters ([`shadow::ShadowParams`]), shared light direction helpers, the
+/// [`shadow::SHADOW_MAP`] texture slot and [`shadow::SHADOWS_DEFINE`] variant flag, plus
+/// portable shader snippets for projecting and sampling the shadow map.
+pub mod shadow {
+    pub use crate::render::shadow::{
+        FrameShadow, SHADOW_MAP, SHADOWS_DEFINE, ShadowFrameReceiver, ShadowParams, ShadowTileReceiver,
+        globe_light_position, light_position,
+    };
+
+    /// GLSL shadow projection and sampling snippets (`shadow_project!()` and
+    /// `shadow_sample!()`).
+    pub mod glsl {
+        pub use crate::{shadow_glsl_project as shadow_project, shadow_glsl_sample as shadow_sample};
+    }
+
+    /// MSL shadow projection and sampling snippets.
+    pub mod msl {
+        pub use crate::{shadow_msl_project as shadow_project, shadow_msl_sample as shadow_sample};
+    }
+
+    /// WGSL shadow projection and sampling snippets.
+    pub mod wgsl {
+        pub use crate::{shadow_wgsl_project as shadow_project, shadow_wgsl_sample as shadow_sample};
+    }
+}

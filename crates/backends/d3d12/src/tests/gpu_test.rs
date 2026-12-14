@@ -1,6 +1,6 @@
 use mln_builtins::conformance::{assert_checks_pass, custom_layers, foreign_ids, imported_textures, wall_quads};
 use mln_builtins::shaders::{every_program, projection_variants};
-use mln_gfx::gpu::{Gpu as _, GpuError};
+use mln_gfx::gpu::{Gpu as _, GpuError, ResourceId};
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_UNKNOWN};
 
 use crate::{D3d12Gpu, Device};
@@ -223,4 +223,54 @@ fn a_textures_wait_holds_back_only_its_passes() {
     // SAFETY: a plain call of the live fence.
     unsafe { host.Signal(1) }.unwrap();
     finish(&gpu);
+}
+
+#[test]
+fn importing_a_depth_stencil_texture_without_deny_shader_resource_succeeds() {
+    use windows::Win32::Graphics::Direct3D12::{
+        D3D12_CLEAR_VALUE, D3D12_DEPTH_STENCIL_VALUE, D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES,
+        D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+        D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_TEXTURE_LAYOUT_UNKNOWN,
+        ID3D12Resource,
+    };
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_D32_FLOAT_S8X24_UINT, DXGI_SAMPLE_DESC};
+
+    let mut gpu = gpu();
+    let desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+        Width: 8,
+        Height: 8,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        Format: DXGI_FORMAT_D32_FLOAT_S8X24_UINT,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
+        Flags: D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
+        ..Default::default()
+    };
+    let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+    let clear = D3D12_CLEAR_VALUE {
+        Format: DXGI_FORMAT_D32_FLOAT_S8X24_UINT,
+        Anonymous: windows::Win32::Graphics::Direct3D12::D3D12_CLEAR_VALUE_0 {
+            DepthStencil: D3D12_DEPTH_STENCIL_VALUE { Depth: 1.0, Stencil: 0 },
+        },
+    };
+    let mut resource: Option<ID3D12Resource> = None;
+    // SAFETY: valid committed resource description on the live device.
+    unsafe {
+        gpu.device().device().CreateCommittedResource(
+            &raw const heap,
+            D3D12_HEAP_FLAG_NONE,
+            &raw const desc,
+            D3D12_RESOURCE_STATE_DEPTH_WRITE,
+            Some(&raw const clear),
+            &raw mut resource,
+        )
+    }
+    .expect("create depth-stencil texture");
+    let resource = resource.expect("resource");
+    let id = gpu
+        .import_texture(&resource, D3D12_RESOURCE_STATE_DEPTH_WRITE)
+        .expect("import typed depth-stencil texture without DENY_SHADER_RESOURCE");
+    gpu.destroy(ResourceId::Texture(id)).expect("destroy imported texture");
 }

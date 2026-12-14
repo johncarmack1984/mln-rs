@@ -1,4 +1,5 @@
-//! Reusable shader snippets for standing terrain plugin layers.
+//! Reusable shader snippets for standing terrain and shadow-receiving plugin
+//! layers.
 
 /// WGSL `ground_visibility(clip, view_height)` helper guarded by `#ifdef TERRAIN`.
 ///
@@ -111,3 +112,90 @@ highp float ground_visibility(highp vec4 clip, highp float view_height) {
 }
 #endif
 ";
+
+/// Shader `#define` flag enabling directional shadow-map sampling.
+pub const SHADOWS_DEFINE: &str = "SHADOWS";
+
+/// Unconditional WGSL `shadow_occluded(coord, bias)` helper body (shared with
+/// `mln-engine`).
+#[doc(hidden)]
+#[macro_export]
+macro_rules! shadow_sample_wgsl_body {
+    () => {
+        r"
+fn shadow_occluded(coord: vec3<f32>, bias: f32) -> f32 {
+    let in_bounds = coord.x > 0.0 && coord.x < 1.0
+        && coord.y > 0.0 && coord.y < 1.0
+        && coord.z > 0.0 && coord.z < 1.0;
+    let edge = min(min(coord.x, 1.0 - coord.x), min(coord.y, 1.0 - coord.y));
+    let border_fade = smoothstep(0.0, 0.06, edge);
+    let ref_z = clamp(coord.z - bias, 0.0, 1.0);
+    let uv = clamp(coord.xy, vec2<f32>(0.0), vec2<f32>(1.0));
+    let lit = textureSampleCompareLevel(shadow_map, shadow_map_sampler, uv, ref_z);
+    return select(0.0, (1.0 - lit) * border_fade, in_bounds);
+}
+"
+    };
+}
+
+/// WGSL `shadow_occluded(coord, bias)` fragment helper guarded by `#ifdef SHADOWS`.
+///
+/// Requires a `shadow_map` depth-compare texture binding declared for `Variants::Defined("SHADOWS")`.
+pub const SHADOW_SAMPLE_WGSL: &str = concat!("\n#ifdef SHADOWS", shadow_sample_wgsl_body!(), "#endif\n");
+
+/// Unconditional MSL `shadow_occluded(coord, bias, map, map_sampler)` helper
+/// body (shared with `mln-engine`).
+#[doc(hidden)]
+#[macro_export]
+macro_rules! shadow_sample_msl_body {
+    () => {
+        r"
+static float shadow_occluded(
+    float3 coord,
+    float bias,
+    depth2d<float, access::sample> map,
+    sampler map_sampler
+) {
+    const bool in_bounds = coord.x > 0.0 && coord.x < 1.0
+        && coord.y > 0.0 && coord.y < 1.0
+        && coord.z > 0.0 && coord.z < 1.0;
+    const float edge = min(min(coord.x, 1.0 - coord.x), min(coord.y, 1.0 - coord.y));
+    const float border_fade = smoothstep(0.0, 0.06, edge);
+    const float ref_z = clamp(coord.z - bias, 0.0, 1.0);
+    const float2 uv = clamp(coord.xy, float2(0.0), float2(1.0));
+    const float lit = map.sample_compare(map_sampler, uv, ref_z);
+    return in_bounds ? (1.0 - lit) * border_fade : 0.0;
+}
+"
+    };
+}
+
+/// MSL `shadow_occluded(coord, bias, map, map_sampler)` fragment helper guarded by `#if defined(SHADOWS)`.
+pub const SHADOW_SAMPLE_MSL: &str = concat!("\n#if defined(SHADOWS)", shadow_sample_msl_body!(), "#endif\n");
+
+/// Unconditional GLSL / GLSL ES `shadow_occluded(coord, bias)` helper body
+/// (shared with `mln-engine`).
+#[doc(hidden)]
+#[macro_export]
+macro_rules! shadow_sample_glsl_body {
+    () => {
+        r"
+highp float shadow_occluded(highp vec3 coord, highp float bias) {
+    bool in_bounds = coord.x > 0.0 && coord.x < 1.0
+        && coord.y > 0.0 && coord.y < 1.0
+        && coord.z > 0.0 && coord.z < 1.0;
+    highp float edge = min(min(coord.x, 1.0 - coord.x), min(coord.y, 1.0 - coord.y));
+    highp float border_fade = smoothstep(0.0, 0.06, edge);
+    highp float ref_z = clamp(coord.z - bias, 0.0, 1.0);
+    highp vec2 uv = clamp(coord.xy, vec2(0.0), vec2(1.0));
+    highp float lit = MLN_SAMPLE_SHADOW(u_shadow_map, vec3(uv, ref_z));
+    return in_bounds ? (1.0 - lit) * border_fade : 0.0;
+}
+"
+    };
+}
+
+/// GLSL / GLSL ES `shadow_occluded(coord, bias)` fragment helper guarded by `#ifdef SHADOWS`.
+///
+/// Requires a `shadow_map` depth-compare texture binding declared for `Variants::Defined("SHADOWS")`.
+pub const SHADOW_SAMPLE_GLSL: &str = concat!("\n#ifdef SHADOWS", shadow_sample_glsl_body!(), "#endif\n");

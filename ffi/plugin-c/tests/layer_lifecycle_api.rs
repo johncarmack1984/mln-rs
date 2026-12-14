@@ -128,6 +128,10 @@ impl LayerInstance for Phase1Instance {
         Evaluation::passes(RenderPasses::TRANSLUCENT)
     }
 
+    fn update(&mut self, cx: &mut mln_plugin::UpdateCx<'_>) {
+        cx.set_elevation_bounds(-5.0, 150.0).expect("set_elevation_bounds over C ABI");
+    }
+
     fn prepare(&mut self, cx: &mut PrepareCx<'_, Self::TileResources>, _draws: &mut Draws<'_>) {
         let frame = cx.frame();
         let light = frame.light();

@@ -5,14 +5,15 @@ use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
 use mln_gfx::gpu::validation::{
-    self, BindingsTags, BufferInfo, GeometryTags, LayoutTags, Lookup, PipelineTags, ShaderBinding, TextureInfo,
-    no_pass, open_pass,
+    self, BindingsTags, BufferInfo, GeometryTags, LayoutTags, Lookup, PipelineTags, SamplerInfo, ShaderBinding,
+    TextureInfo, no_pass, open_pass,
 };
 use mln_gfx::gpu::{
     BindGroupEntry, BindingsDesc, BindingsId, BufferDesc, BufferId, BufferRange, BufferSlice, BufferUsage, Caps,
-    ClipDepthRange, Draw, DynamicState, GeometryDesc, GeometryId, Gpu, GpuError, LoadOp, PageSlot, Pages as GfxPages,
-    PassDesc, PassState, PipelineDesc, PipelineId, ReadbackId, ResourceId, SamplerId, Scissor, ShaderId, ShaderKey,
-    SlotMap, StencilClearMethod, StoreOp, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage,
+    ClipDepthRange, Draw, DynamicState, FramebufferOrigin, GeometryDesc, GeometryId, Gpu, GpuError, LoadOp, PageSlot,
+    Pages as GfxPages, PassDesc, PassState, PipelineDesc, PipelineId, ReadbackId, ResourceId, SamplerId, Scissor,
+    ShaderId, ShaderKey, SlotMap, StencilClearMethod, StoreOp, TextureDesc, TextureFormat, TextureId, TextureRegion,
+    TextureUsage,
 };
 use mln_gfx::shaders::bindings::BufferBinding;
 use mln_gfx::texture2d::SamplerState;
@@ -304,7 +305,7 @@ pub struct WebGpu {
     storage_alignment: u64,
     writes: Writes,
     textures: SlotMap<TextureId, Texture>,
-    samplers: SlotMap<SamplerId, wgpu::Sampler>,
+    samplers: SlotMap<SamplerId, (wgpu::Sampler, bool)>,
     shaders: SlotMap<ShaderId, Shader>,
     layout_tags: LayoutTags,
     pipelines: SlotMap<PipelineId, Pipeline>,
@@ -367,6 +368,7 @@ impl WebGpu {
             max_texture_size: limits.max_texture_dimension_2d,
             half_float_render_targets: true,
             clip_depth: ClipDepthRange::ZeroToOne,
+            framebuffer_origin: FramebufferOrigin::TopLeft,
             stencil_clear: StencilClearMethod::Draw,
             cpu_rasterizer: device.adapter_info().device_type == wgpu::DeviceType::Cpu,
             max_line_width: 1.0,
@@ -1053,6 +1055,7 @@ fn texture_format(format: TextureFormat) -> wgpu::TextureFormat {
         TextureFormat::Rgb10a2Unorm => wgpu::TextureFormat::Rgb10a2Unorm,
         TextureFormat::Rgba16Float => wgpu::TextureFormat::Rgba16Float,
         TextureFormat::Rgba32Float => wgpu::TextureFormat::Rgba32Float,
+        TextureFormat::Depth16Unorm => wgpu::TextureFormat::Depth16Unorm,
         TextureFormat::Depth32Float => wgpu::TextureFormat::Depth32Float,
         TextureFormat::Depth24PlusStencil8 => wgpu::TextureFormat::Depth24PlusStencil8,
         TextureFormat::Depth32FloatStencil8 => wgpu::TextureFormat::Depth32FloatStencil8,
@@ -1082,10 +1085,13 @@ fn shader_bindings(shader: &ShaderProgram) -> Result<Vec<ShaderBinding>, GpuErro
                 }
                 BindingType::Sampler
                 | BindingType::NonFilteringSampler
+                | BindingType::ComparisonSampler
                 | BindingType::Texture
-                | BindingType::UnfilterableTexture => {
+                | BindingType::UnfilterableTexture
+                | BindingType::DepthTexture => {
                     let slot = declaration::texture_slot(info.binding).ok_or_else(|| unknown(info))?;
-                    ShaderBinding::Texture { slot }
+                    let depth_compare = matches!(info.kind, BindingType::ComparisonSampler | BindingType::DepthTexture);
+                    ShaderBinding::Texture { slot, depth_compare }
                 }
             };
             ShaderBinding::merge(&mut bindings, binding);
@@ -1108,6 +1114,7 @@ pub(crate) fn from_wgpu_format(format: wgpu::TextureFormat) -> Option<TextureFor
         wgpu::TextureFormat::Rgb10a2Unorm => TextureFormat::Rgb10a2Unorm,
         wgpu::TextureFormat::Rgba16Float => TextureFormat::Rgba16Float,
         wgpu::TextureFormat::Rgba32Float => TextureFormat::Rgba32Float,
+        wgpu::TextureFormat::Depth16Unorm => TextureFormat::Depth16Unorm,
         wgpu::TextureFormat::Depth32Float => TextureFormat::Depth32Float,
         wgpu::TextureFormat::Depth24PlusStencil8 => TextureFormat::Depth24PlusStencil8,
         wgpu::TextureFormat::Depth32FloatStencil8 => TextureFormat::Depth32FloatStencil8,
@@ -1217,9 +1224,15 @@ impl Gpu for WebGpu {
             return Err(GpuError::Invalid(format!("{}: a texture of {:?}", desc.label, desc.size)));
         }
         let mip_level_count = validation::check_mips(desc)?;
+        if desc.usage.sampled && desc.format.has_stencil() {
+            return Err(GpuError::Unsupported(format!("{}: sampling a {:?} texture", desc.label, desc.format)));
+        }
         let mut usage = wgpu::TextureUsages::empty();
         if desc.usage.sampled {
-            usage |= wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+            usage |= wgpu::TextureUsages::TEXTURE_BINDING;
+            if !desc.format.is_depth() {
+                usage |= wgpu::TextureUsages::COPY_DST;
+            }
         }
         let format = texture_format(desc.format);
         // `copyExternalImageToTexture` (`write_texture_from_bitmap`) writes
@@ -1405,6 +1418,7 @@ impl Gpu for WebGpu {
             TextureWrapType::Repeat => wgpu::AddressMode::Repeat,
             TextureWrapType::Clamp => wgpu::AddressMode::ClampToEdge,
         };
+        let mipmapped = state.uses_mipmaps();
         let sampler = self.validated("sampler", |device| {
             device.create_sampler(&wgpu::SamplerDescriptor {
                 label: None,
@@ -1413,18 +1427,15 @@ impl Gpu for WebGpu {
                 address_mode_w: wgpu::AddressMode::ClampToEdge,
                 mag_filter: filter,
                 min_filter: filter,
-                mipmap_filter: if state.mipmapped {
-                    wgpu::MipmapFilterMode::Linear
-                } else {
-                    wgpu::MipmapFilterMode::Nearest
-                },
+                mipmap_filter: if mipmapped { wgpu::MipmapFilterMode::Linear } else { wgpu::MipmapFilterMode::Nearest },
                 // Without mips, level 0 only.
-                lod_max_clamp: if state.mipmapped { 32.0 } else { 0.0 },
+                lod_max_clamp: if mipmapped { 32.0 } else { 0.0 },
+                compare: state.compare.map(shader_program::compare_function),
                 anisotropy_clamp: u16::from(state.anisotropy()),
                 ..Default::default()
             })
         })?;
-        Ok(self.samplers.insert(sampler))
+        Ok(self.samplers.insert((sampler, state.compare.is_some())))
     }
 
     fn create_shader(&mut self, key: &ShaderKey) -> Result<ShaderId, GpuError> {
@@ -1462,7 +1473,7 @@ impl Gpu for WebGpu {
         let shader = self.shaders.require(desc.shader)?;
         let elements = {
             let (buffer, texture) = self.info();
-            let sampler = |id| self.samplers.contains_key(id);
+            let sampler = |id| self.samplers.get(id).map(|&(_, compare)| SamplerInfo { compare });
             let lookup = Lookup { buffer: &buffer, texture: &texture, sampler: &sampler };
             validation::check_bindings(
                 desc,
@@ -1506,15 +1517,24 @@ impl Gpu for WebGpu {
                     }
                     BindingType::Sampler
                     | BindingType::NonFilteringSampler
+                    | BindingType::ComparisonSampler
                     | BindingType::Texture
-                    | BindingType::UnfilterableTexture => {
-                        let sampler = matches!(info.kind, BindingType::Sampler | BindingType::NonFilteringSampler);
+                    | BindingType::UnfilterableTexture
+                    | BindingType::DepthTexture => {
+                        let sampler = matches!(
+                            info.kind,
+                            BindingType::Sampler | BindingType::NonFilteringSampler | BindingType::ComparisonSampler
+                        );
                         let texture_slot = declaration::texture_slot(info.binding).ok_or_else(missing)?;
                         let (texture, texture_sampler) = desc.texture(texture_slot).ok_or_else(missing)?;
-                        bound.push(BindGroupEntry::Texture { slot: texture_slot, texture, sampler: texture_sampler });
                         if sampler {
-                            wgpu::BindingResource::Sampler(self.samplers.require(texture_sampler)?)
+                            wgpu::BindingResource::Sampler(&self.samplers.require(texture_sampler)?.0)
                         } else {
+                            bound.push(BindGroupEntry::Texture {
+                                slot: texture_slot,
+                                texture,
+                                sampler: texture_sampler,
+                            });
                             wgpu::BindingResource::TextureView(&self.textures.require(texture)?.view)
                         }
                     }

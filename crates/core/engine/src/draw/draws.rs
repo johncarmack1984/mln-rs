@@ -46,6 +46,7 @@ use crate::render::layer_composite::{Composite, LayerComposite};
 use crate::render::light::EvaluatedLight;
 use crate::render::paint_parameters::{Composited, PaintParameters, TransformParameters};
 use crate::render::pass::{Pass, Passes};
+use crate::render::shadow::FrameShadow;
 use crate::render::terrain::FrameGround;
 use crate::tile::{OverscaledTileID, UnwrappedTileID};
 
@@ -82,6 +83,10 @@ pub struct LayerFrame<'a> {
     /// The ground that the layers that stand on terrain stand on, where the
     /// frame has terrain and such layers.
     pub ground: Option<Rc<FrameGround>>,
+    /// The frame's directional shadow map and fitted light frustum, where
+    /// shadows are active (`light.shadow-intensity > 0`, at least one layer
+    /// casts shadows, and not in tile or drape mode).
+    pub shadow: Option<Rc<FrameShadow>>,
     /// The frame's time, from the host's clock; `None` in still modes, which
     /// have no clock and show transitions and animations as ended.
     pub time_point: Option<Instant>,
@@ -1116,6 +1121,10 @@ pub struct Lent<'a> {
 #[derive(Default)]
 pub struct Draws {
     main: Group,
+    /// Draws cast into the frame's depth-only shadow map before the main pass.
+    /// Boxed lazily because most layers and all terrain drapes never cast
+    /// shadows, keeping `Draws` compact in per-drape layer arrays.
+    shadow: Option<Box<Group>>,
     /// The groups of the draws into the layer's targets, each with its
     /// target: the frame's, in the order the layer first pushed into them,
     /// then those of the last frame that the frame hasn't drawn into yet,
@@ -1136,6 +1145,13 @@ impl Draws {
     /// and depth.
     pub fn main(&mut self) -> &mut Group {
         &mut self.main
+    }
+
+    /// The group of the frame's shadow-caster draws into the shared depth-only
+    /// shadow map, rendered before the main pass with full `[0, 1]` depth range.
+    /// Shadow draws must not clip or composite.
+    pub fn shadow(&mut self) -> &mut Group {
+        self.shadow.get_or_insert_with(Box::default)
     }
 
     /// The group of the frame's draws into `target`, a target of the
@@ -1205,6 +1221,7 @@ impl Draws {
     pub(crate) fn clear(&mut self) {
         self.reset();
         self.targets.clear();
+        self.shadow = None;
     }
 
     /// Drops the frame's draws and lends.
@@ -1215,6 +1232,9 @@ impl Draws {
         self.frame_targets = 0;
         self.lends = [false; 2];
         self.main.clear();
+        if let Some(shadow) = &mut self.shadow {
+            shadow.clear();
+        }
     }
 
     /// See [`Group::finish`], for every group: the draws into the frame's
@@ -1229,6 +1249,13 @@ impl Draws {
         tiles: impl IntoIterator<Item = UnwrappedTileID>,
     ) {
         self.finish_targets(gpu, context, paint_params);
+        if let Some(shadow) = &mut self.shadow {
+            debug_assert!(shadow.composite.is_none(), "shadow draws cannot composite");
+            shadow.finish(gpu, context, paint_params, []);
+            if !shadow.draws() {
+                self.shadow = None;
+            }
+        }
         self.main.finish(gpu, context, paint_params, tiles);
     }
 
@@ -1256,14 +1283,37 @@ impl Draws {
         }
     }
 
+    /// Visits the layer's shadow-caster group if it has shadow draws.
+    pub(crate) fn visit_shadow_group<'a>(&'a self, visit: &mut dyn FnMut(&'a Group)) {
+        if self.started
+            && let Some(shadow) = &self.shadow
+            && shadow.draws()
+        {
+            visit(shadow);
+        }
+    }
+
     /// Uploads the meshes of the groups' draws: those into the frame's
-    /// targets, then the main group's.
+    /// targets, the shadow-caster group, then the main group's.
     pub(crate) fn upload(&mut self, gpu: &mut dyn Gpu, context: &mut Context, clip_depth: Option<ClipLayerDepth>) {
         if self.started {
             for (_, group) in &mut self.targets[..self.frame_targets] {
                 group.upload(gpu, context, None);
             }
+            if let Some(shadow) = &mut self.shadow {
+                shadow.upload(gpu, context, None);
+            }
             self.main.upload(gpu, context, clip_depth);
+        }
+    }
+
+    /// Draws the layer's shadow-caster draws into the open shadow pass.
+    pub(crate) fn render_shadows(&mut self, gpu: &mut dyn Gpu, parameters: &mut PaintParameters<'_>) {
+        if self.started
+            && let Some(shadow) = &mut self.shadow
+            && shadow.draws()
+        {
+            shadow.render(gpu, parameters);
         }
     }
 

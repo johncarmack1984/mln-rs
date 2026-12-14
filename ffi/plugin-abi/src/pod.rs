@@ -49,6 +49,19 @@ pub fn decode_f32(bytes: &[u8]) -> Result<f32, AbiError> {
     Ok(f32::from_le_bytes(arr))
 }
 
+#[must_use]
+pub fn encode_f32_pair(a: f32, b: f32) -> [u8; 8] {
+    let mut out = [0u8; 8];
+    out[..4].copy_from_slice(&a.to_le_bytes());
+    out[4..].copy_from_slice(&b.to_le_bytes());
+    out
+}
+
+pub fn decode_f32_pair(bytes: &[u8]) -> Result<(f32, f32), AbiError> {
+    let arr: [u8; 8] = bytes.try_into().map_err(|_| AbiError::InvalidPodLength { expected: 8, actual: bytes.len() })?;
+    Ok((f32::from_le_bytes([arr[0], arr[1], arr[2], arr[3]]), f32::from_le_bytes([arr[4], arr[5], arr[6], arr[7]])))
+}
+
 /// Encodes tightly packed `[f64; 2]` coordinate pairs (e.g. `LatLng` / `CrsPoint`).
 #[must_use]
 pub fn encode_f64_pairs(pairs: &[[f64; 2]]) -> Vec<u8> {
@@ -500,6 +513,7 @@ pub struct EvaluationResultPod {
     pub reads_collision_shapes: bool,
     pub reads_backdrop: bool,
     pub blends: bool,
+    pub casts_shadow: bool,
     pub placement: Option<PlacementParamsPod>,
 }
 
@@ -530,6 +544,7 @@ impl EvaluationResultPod {
             buf[40] = 1;
             buf[48..80].copy_from_slice(&placement.to_bytes());
         }
+        buf[41] = u8::from(self.casts_shadow);
         buf
     }
 
@@ -558,6 +573,7 @@ impl EvaluationResultPod {
             reads_collision_shapes: bytes[37] != 0,
             reads_backdrop: bytes[38] != 0,
             blends: bytes[39] != 0,
+            casts_shadow: bytes[41] != 0,
             placement,
         })
     }

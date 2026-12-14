@@ -257,7 +257,9 @@ pub(super) fn shader_bindings(
         let read = match resource {
             Resource::GlobalIndex => None,
             Resource::Buffer(id) => Some(ShaderBinding::Buffer { id, min_size: buffer_size as u64 }),
-            Resource::Texture(slot) | Resource::Sampler(slot) => Some(ShaderBinding::Texture { slot }),
+            Resource::Texture(slot) | Resource::Sampler(slot) => {
+                Some(ShaderBinding::Texture { slot, depth_compare: program.is_depth_compare(slot) })
+            }
         };
         if let Some(read) = read {
             ShaderBinding::merge(&mut reads, read);

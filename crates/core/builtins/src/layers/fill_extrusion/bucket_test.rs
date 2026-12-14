@@ -122,12 +122,17 @@ fn a_roof_beyond_the_index_limit_splits_across_segments() {
     assert_eq!(drawn_corners(&bucket), roof_corners);
 }
 
-/// A bucket's elevation is its tallest extrusion's height, whether the height
-/// differs by feature or only by zoom.
+/// A bucket's elevation is its tallest extrusion's roof elevation
+/// (`max(height, base)`), whether driven by feature or zoom.
 #[rstest::rstest]
-#[case::by_feature(serde_json::json!(["get", "height"]), 30.0)]
-#[case::by_zoom(serde_json::json!(["interpolate", ["linear"], ["zoom"], 0, 12, 10, 112]), 12.0)]
-fn a_buckets_elevation_is_its_tallest_extrusions_height(#[case] height: serde_json::Value, #[case] expected: f32) {
+#[case::by_feature(serde_json::json!(["get", "height"]), serde_json::json!(0), 30.0)]
+#[case::by_zoom(serde_json::json!(["interpolate", ["linear"], ["zoom"], 0, 12, 10, 112]), serde_json::json!(0), 12.0)]
+#[case::base_above_height(serde_json::json!(0), serde_json::json!(["get", "height"]), 30.0)]
+fn a_buckets_elevation_is_its_tallest_extrusions_height(
+    #[case] height: serde_json::Value,
+    #[case] base: serde_json::Value,
+    #[case] expected: f32,
+) {
     use std::sync::Arc;
 
     use mln_engine::bench::TileLayout;
@@ -141,7 +146,7 @@ fn a_buckets_elevation_is_its_tallest_extrusions_height(#[case] height: serde_js
         "sources": {"source": {"type": "vector", "tiles": ["tiles"]}},
         "layers": [{
             "id": "extrusion", "type": "fill-extrusion", "source": "source",
-            "paint": {"fill-extrusion-height": height}
+            "paint": {"fill-extrusion-height": height, "fill-extrusion-base": base}
         }],
     });
     let registry = crate::registry();

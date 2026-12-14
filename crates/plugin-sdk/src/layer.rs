@@ -22,9 +22,9 @@ use crate::types::{
     Alignment, CollisionItem, CollisionShape, Color, ColorMode, CullFaceMode, DrawMode, DrawOptions, DrawRange,
     FeatureId, FeatureType, FrameInfo, GpuEnd, GroundFrame, IndexStreamId, LatLng, LayerInput, LendAt, LendFrame,
     LendStage, LightInfo, MapMode, PlacementItemState, PlacementParams, PointI16, ProjectedPoint, ProjectionUbo,
-    ProjectionVariant, RenderPass, RenderPasses, SamplerState, ScreenPoint, SharedTargetInfo, StyleImageInfo,
-    TerrainMode, TextureChannelType, TextureFormat, TileChanges, TileId, TileOrder, TileTransform, Vec2,
-    VertexStreamId, ViewInfo,
+    ProjectionVariant, RenderPass, RenderPasses, SamplerState, ScreenPoint, ShadowFrameReceiver, ShadowParams,
+    ShadowTileReceiver, SharedTargetInfo, StyleImageInfo, TerrainMode, TextureChannelType, TextureFormat, TileChanges,
+    TileId, TileOrder, TileTransform, Vec2, VertexStreamId, ViewInfo,
 };
 
 // Host handle for one-time plugin initialization
@@ -350,6 +350,8 @@ pub struct Evaluation {
     /// Whether the layer uses a non-normal composite blend mode (affects
     /// terrain drape stacking).
     pub blends: bool,
+    /// Whether the layer casts directional shadows into the frame's shadow map.
+    pub casts_shadow: bool,
     /// Per-frame placement parameters when [`LayerDesc::participates_in_placement`]
     /// is `true` (`None` skips placement for this frame).
     pub placement: Option<PlacementParams>,
@@ -368,6 +370,7 @@ impl Evaluation {
             reads_collision_shapes: false,
             reads_backdrop: false,
             blends: false,
+            casts_shadow: false,
             placement: None,
         }
     }
@@ -857,6 +860,14 @@ impl<'a> UpdateCx<'a> {
 
     pub fn pick_tiles(&mut self, tiles: &[TileId]) -> Result<()> {
         self.rw.pick_tiles(tiles)
+    }
+
+    /// Reports conservative `(min_elevation, max_elevation)` content bounds in
+    /// meters relative to ground for the current frame, used to fit shadow
+    /// slabs around geometry whose height is only known once draw resources
+    /// load.
+    pub fn set_elevation_bounds(&mut self, min_elevation: f32, max_elevation: f32) -> Result<()> {
+        self.rw.set_elevation_bounds(min_elevation, max_elevation)
     }
 }
 
@@ -1659,12 +1670,61 @@ impl<'a> Frame<'a> {
         self.backend.ground_depth_texture()
     }
 
+    /// Directional shadow-map state for this frame, or `None` when shadows are
+    /// inactive (`light.shadow-intensity == 0`, no caster layer, or rendering a
+    /// terrain drape).
+    #[must_use]
+    pub fn shadow(&self) -> Option<FrameShadow<'a>> {
+        let (params, frame_receiver) = self.backend.shadow_frame()?;
+        Some(FrameShadow { backend: self.backend, params, frame_receiver })
+    }
+
     /// The shapes the frame's placement tested for its labels and icons, in
     /// the order it tested them. Empty unless a layer the frame draws reads
     /// them ([`Evaluation::reads_collision_shapes`]).
     pub fn collision_shapes(&self) -> impl ExactSizeIterator<Item = CollisionShape> + 'a {
         let backend = self.backend;
         (0..backend.collision_shape_count()).map(move |index| backend.collision_shape(index).unwrap_or_default())
+    }
+}
+
+/// Borrowed handle to the frame's directional shadow map and per-tile light
+/// projections.
+#[derive(Clone, Copy)]
+pub struct FrameShadow<'a> {
+    backend: &'a dyn FrameBackend,
+    params: ShadowParams,
+    frame_receiver: ShadowFrameReceiver,
+}
+
+impl FrameShadow<'_> {
+    /// Per-frame scalar shadow parameters.
+    #[must_use]
+    pub const fn params(&self) -> ShadowParams {
+        self.params
+    }
+
+    /// Per-frame affine shadow receiver transform shared by all tiles.
+    #[must_use]
+    pub const fn frame_receiver(&self) -> ShadowFrameReceiver {
+        self.frame_receiver
+    }
+
+    /// The depth-compare shadow-map texture to bind on shadow-receiving meshes.
+    pub fn map(&self) -> Result<Texture> {
+        self.backend.shadow_map_texture()
+    }
+
+    /// Light-space projection UBO for casting `tile_id`'s geometry into
+    /// [`Draws::shadow`].
+    pub fn caster_projection(&self, tile_id: TileId, transform: TileTransform) -> Result<ProjectionUbo> {
+        self.backend.shadow_caster_projection(tile_id, transform)
+    }
+
+    /// Compact per-tile affine shadow receiver coordinates (`32` bytes), paired
+    /// with [`frame_receiver`](Self::frame_receiver).
+    pub fn tile_receiver(&self, tile_id: TileId, transform: TileTransform) -> Result<ShadowTileReceiver> {
+        self.backend.shadow_tile_receiver(tile_id, transform)
     }
 }
 
@@ -1843,6 +1903,13 @@ impl<'a> Draws<'a> {
     #[must_use]
     pub fn main(&mut self) -> DrawGroup<'_> {
         self.backend.main()
+    }
+
+    /// Returns the depth-only shadow-caster draw group rendered before the
+    /// main pass when shadows are active.
+    #[must_use]
+    pub fn shadow(&mut self) -> DrawGroup<'_> {
+        self.backend.shadow()
     }
 
     /// Returns a draw group targeting an offscreen [`Target`].

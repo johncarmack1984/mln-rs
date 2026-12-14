@@ -2,6 +2,7 @@
 
 use mln_engine::draw::POS;
 use mln_engine::draw::ground::GROUND_HEIGHT;
+use mln_engine::draw::shadow::{SHADOW_MAP, SHADOWS_DEFINE};
 use mln_gfx::gfx_types::AttributeDataType::{Float2, Float4, Short2, UShort2, UShort4};
 use mln_gfx::shaders::program::{
     Attribute, Define, Program, ProgramBuffer, ProgramTexture, Projection, Property, Stages, Variants, VertexWord,
@@ -52,13 +53,14 @@ pub(crate) const GROUND_OCCLUSION: ProgramTexture =
     ProgramTexture::new("ground_occlusion", Stages::Fragment).only_in(Variants::Defined(OCCLUSION_RESOLVE_DEFINE));
 
 /// The defines of the programs that color their roofs or walls.
-const FILL_EXTRUSION_COLOR_DEFINES: &[&str] = &[ELEVATION_COLOR_DEFINE, PITCHED_ROOFS_DEFINE, WALL_OCCLUSION_DEFINE];
+const FILL_EXTRUSION_COLOR_DEFINES: &[&str] =
+    &[ELEVATION_COLOR_DEFINE, PITCHED_ROOFS_DEFINE, WALL_OCCLUSION_DEFINE, SHADOWS_DEFINE];
 
 /// The defines of the pulled walls, which draw only under flat roofs.
-const FILL_EXTRUSION_PULLED_DEFINES: &[&str] = &[ELEVATION_COLOR_DEFINE, WALL_OCCLUSION_DEFINE];
+const FILL_EXTRUSION_PULLED_DEFINES: &[&str] = &[ELEVATION_COLOR_DEFINE, WALL_OCCLUSION_DEFINE, SHADOWS_DEFINE];
 
 /// The defines of the pattern programs, which don't color by elevation.
-const FILL_EXTRUSION_PATTERN_DEFINES: &[&str] = &[PITCHED_ROOFS_DEFINE, WALL_OCCLUSION_DEFINE];
+const FILL_EXTRUSION_PATTERN_DEFINES: &[&str] = &[PITCHED_ROOFS_DEFINE, WALL_OCCLUSION_DEFINE, SHADOWS_DEFINE];
 
 /// The define of the variants that color by elevation.
 pub(crate) const ELEVATION_COLOR: Define = FILL_EXTRUSION.define(ELEVATION_COLOR_DEFINE);
@@ -68,6 +70,9 @@ pub(crate) const PITCHED_ROOFS: Define = FILL_EXTRUSION.define(PITCHED_ROOFS_DEF
 
 /// The define of the walls' variants that darken near the ground.
 pub(crate) const WALL_OCCLUSION: Define = FILL_EXTRUSION.define(WALL_OCCLUSION_DEFINE);
+
+/// The define of the variants that receive directional shadows.
+pub(crate) const SHADOWS: Define = FILL_EXTRUSION.define(SHADOWS_DEFINE);
 
 /// The define of the ground occlusion's resolve variant.
 pub(crate) const OCCLUSION_RESOLVE: Define = FILL_EXTRUSION_GROUND_OCCLUSION.define(OCCLUSION_RESOLVE_DEFINE);
@@ -168,7 +173,7 @@ pub static FILL_EXTRUSION: Program = Program {
         FILL_EXTRUSION_ROOF_COLOR,
     ],
     instance_attributes: &[],
-    textures: &[ELEVATION_COLORS],
+    textures: &[ELEVATION_COLORS, SHADOW_MAP],
     properties: FILL_EXTRUSION_ROOF_PROPERTIES,
     defines: FILL_EXTRUSION_COLOR_DEFINES,
     sources: Sources::NONE
@@ -199,7 +204,7 @@ pub static FILL_EXTRUSION_INSTANCED: Program = Program {
         FILL_EXTRUSION_ROOF,
         FILL_EXTRUSION_ROOF_HEIGHT,
     ],
-    textures: &[ELEVATION_COLORS],
+    textures: &[ELEVATION_COLORS, SHADOW_MAP],
     properties: FILL_EXTRUSION_PROPERTIES,
     defines: FILL_EXTRUSION_COLOR_DEFINES,
     sources: Sources::NONE
@@ -233,7 +238,7 @@ pub static FILL_EXTRUSION_WALL: Program = Program {
         FILL_EXTRUSION_ROOF_HEIGHT,
     ],
     instance_attributes: &[],
-    textures: &[ELEVATION_COLORS],
+    textures: &[ELEVATION_COLORS, SHADOW_MAP],
     properties: FILL_EXTRUSION_PROPERTIES,
     defines: FILL_EXTRUSION_COLOR_DEFINES,
     // The instanced walls' text with every attribute per vertex. No MSL:
@@ -263,7 +268,7 @@ pub static FILL_EXTRUSION_PULLED: Program = Program {
     clip_layer_depth: false,
     attributes: &[],
     instance_attributes: &[],
-    textures: &[ELEVATION_COLORS],
+    textures: &[ELEVATION_COLORS, SHADOW_MAP],
     properties: FILL_EXTRUSION_PULLED_PROPERTIES,
     defines: FILL_EXTRUSION_PULLED_DEFINES,
     // No GL ES, whose vertex stages read no storage buffers.
@@ -294,7 +299,7 @@ pub static FILL_EXTRUSION_PATTERN: Program = Program {
         FILL_EXTRUSION_ROOF_HEIGHT,
     ],
     instance_attributes: &[],
-    textures: &[IMAGE],
+    textures: &[IMAGE, SHADOW_MAP],
     properties: FILL_EXTRUSION_PATTERN_PROPERTIES,
     defines: FILL_EXTRUSION_PATTERN_DEFINES,
     sources: Sources::NONE
@@ -327,7 +332,7 @@ pub static FILL_EXTRUSION_PATTERN_INSTANCED: Program = Program {
         FILL_EXTRUSION_ROOF,
         FILL_EXTRUSION_ROOF_HEIGHT,
     ],
-    textures: &[IMAGE],
+    textures: &[IMAGE, SHADOW_MAP],
     properties: FILL_EXTRUSION_PATTERN_PROPERTIES,
     defines: FILL_EXTRUSION_PATTERN_DEFINES,
     sources: Sources::NONE
@@ -362,7 +367,7 @@ pub static FILL_EXTRUSION_PATTERN_WALL: Program = Program {
         FILL_EXTRUSION_ROOF_HEIGHT,
     ],
     instance_attributes: &[],
-    textures: &[IMAGE],
+    textures: &[IMAGE, SHADOW_MAP],
     properties: FILL_EXTRUSION_PATTERN_PROPERTIES,
     defines: FILL_EXTRUSION_PATTERN_DEFINES,
     // As `FILL_EXTRUSION_WALL`.

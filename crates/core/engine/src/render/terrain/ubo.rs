@@ -19,6 +19,12 @@ uniform_block! {
         /// sampling an ancestor's stand-in drape while the tile's own drape
         /// renders. Identity is `[1.0, 0.0, 0.0, 0.0]`.
         pub drape_coords: [f32; 4],
+        /// `[u_offset, v_offset, u_scale, v_scale]` for flat Mercator tile
+        /// shadow coordinates when `SHADOWS` is enabled.
+        pub shadow_flat: [f32; 4],
+        /// `[origin_u, origin_v, origin_z, 0.0]` for globe anchor-relative
+        /// shadow coordinates when `SHADOWS` is enabled.
+        pub shadow_globe: [f32; 4],
     }
 }
 
@@ -74,8 +80,9 @@ impl TerrainFog {
 
 uniform_block! {
     /// The uniform block of the terrain's programs: how the surface stands
-    /// ([`TerrainProps`]), which its vertex stage reads, and the fog over it
-    /// ([`TerrainFog`]), which its fragment stage reads.
+    /// ([`TerrainProps`]), which its vertex stage reads, the fog over it
+    /// ([`TerrainFog`]), which its fragment stage reads, and per-frame shadow
+    /// receiver parameters read under `SHADOWS`.
     pub struct TerrainSurfaceUBO {
         pub unpack: [f32; 4],
         pub unpack_scale: f32,
@@ -87,6 +94,14 @@ uniform_block! {
         pub depth_range: [f32; 2],
         pub ground_blend: f32,
         pub horizon_blend: f32,
+        /// `[ground_darkening, depth_bias, 0.0, 0.0]`.
+        pub shadow_params: [f32; 4],
+        /// `[shear_u, shear_v, z_scale, z_offset]` for flat Mercator elevation terms.
+        pub shadow_flat_z: [f32; 4],
+        /// Rows 0..2 of the globe shadow linear 3×3 transform (`w = 0`).
+        pub shadow_globe_row0: [f32; 4],
+        pub shadow_globe_row1: [f32; 4],
+        pub shadow_globe_row2: [f32; 4],
     }
 }
 
@@ -105,6 +120,29 @@ impl TerrainSurfaceUBO {
             depth_range: fog.depth_range,
             ground_blend: fog.ground_blend,
             horizon_blend: fog.horizon_blend,
+            shadow_params: [0.0; 4],
+            shadow_flat_z: [0.0; 4],
+            shadow_globe_row0: [0.0; 4],
+            shadow_globe_row1: [0.0; 4],
+            shadow_globe_row2: [0.0; 4],
+        }
+    }
+
+    /// The block of a shadow-receiving surface under `fog` and per-frame shadow state.
+    #[must_use]
+    pub const fn with_shadow(
+        props: &TerrainProps,
+        fog: &TerrainFog,
+        shadow_params: [f32; 4],
+        shadow_frame: crate::render::shadow::ShadowFrameReceiver,
+    ) -> TerrainSurfaceUBO {
+        TerrainSurfaceUBO {
+            shadow_params,
+            shadow_flat_z: shadow_frame.flat_z,
+            shadow_globe_row0: shadow_frame.globe_rows[0],
+            shadow_globe_row1: shadow_frame.globe_rows[1],
+            shadow_globe_row2: shadow_frame.globe_rows[2],
+            ..TerrainSurfaceUBO::new(props, fog)
         }
     }
 }

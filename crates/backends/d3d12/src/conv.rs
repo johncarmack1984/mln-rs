@@ -30,12 +30,13 @@ use windows::Win32::Graphics::Direct3D12::{
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,
-    DXGI_FORMAT_D24_UNORM_S8_UINT, DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_D32_FLOAT_S8X24_UINT, DXGI_FORMAT_R8_SINT,
-    DXGI_FORMAT_R8_UINT, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8_SINT, DXGI_FORMAT_R8G8_UINT, DXGI_FORMAT_R8G8B8A8_SINT,
-    DXGI_FORMAT_R8G8B8A8_UINT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
-    DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16_FLOAT, DXGI_FORMAT_R16_SINT, DXGI_FORMAT_R16_UINT,
-    DXGI_FORMAT_R16G16_SINT, DXGI_FORMAT_R16G16_UINT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_SINT,
-    DXGI_FORMAT_R16G16B16A16_UINT, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_SINT, DXGI_FORMAT_R32_UINT,
+    DXGI_FORMAT_D16_UNORM, DXGI_FORMAT_D24_UNORM_S8_UINT, DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_D32_FLOAT_S8X24_UINT,
+    DXGI_FORMAT_R8_SINT, DXGI_FORMAT_R8_UINT, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8_SINT, DXGI_FORMAT_R8G8_UINT,
+    DXGI_FORMAT_R8G8B8A8_SINT, DXGI_FORMAT_R8G8B8A8_UINT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+    DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16_FLOAT, DXGI_FORMAT_R16_SINT, DXGI_FORMAT_R16_TYPELESS,
+    DXGI_FORMAT_R16_UINT, DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R16G16_SINT, DXGI_FORMAT_R16G16_UINT,
+    DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_SINT, DXGI_FORMAT_R16G16B16A16_UINT,
+    DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_SINT, DXGI_FORMAT_R32_TYPELESS, DXGI_FORMAT_R32_UINT,
     DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32G32_SINT, DXGI_FORMAT_R32G32_UINT, DXGI_FORMAT_R32G32B32_FLOAT,
     DXGI_FORMAT_R32G32B32_SINT, DXGI_FORMAT_R32G32B32_UINT, DXGI_FORMAT_R32G32B32A32_FLOAT,
     DXGI_FORMAT_R32G32B32A32_SINT, DXGI_FORMAT_R32G32B32A32_UINT,
@@ -55,9 +56,30 @@ pub(crate) fn texture_format(format: TextureFormat) -> DXGI_FORMAT {
         TextureFormat::Rgb10a2Unorm => DXGI_FORMAT_R10G10B10A2_UNORM,
         TextureFormat::Rgba16Float => DXGI_FORMAT_R16G16B16A16_FLOAT,
         TextureFormat::Rgba32Float => DXGI_FORMAT_R32G32B32A32_FLOAT,
+        TextureFormat::Depth16Unorm => DXGI_FORMAT_D16_UNORM,
         TextureFormat::Depth32Float => DXGI_FORMAT_D32_FLOAT,
         TextureFormat::Depth24PlusStencil8 => DXGI_FORMAT_D24_UNORM_S8_UINT,
         TextureFormat::Depth32FloatStencil8 => DXGI_FORMAT_D32_FLOAT_S8X24_UINT,
+    }
+}
+
+/// The typeless DXGI resource format for a depth texture that is also sampled.
+#[must_use]
+pub(crate) fn depth_resource_format(format: TextureFormat) -> Option<DXGI_FORMAT> {
+    match format {
+        TextureFormat::Depth16Unorm => Some(DXGI_FORMAT_R16_TYPELESS),
+        TextureFormat::Depth32Float => Some(DXGI_FORMAT_R32_TYPELESS),
+        _ => None,
+    }
+}
+
+/// The shader-resource-view format for a sampled depth texture.
+#[must_use]
+pub(crate) fn depth_srv_format(format: TextureFormat) -> Option<DXGI_FORMAT> {
+    match format {
+        TextureFormat::Depth16Unorm => Some(DXGI_FORMAT_R16_UNORM),
+        TextureFormat::Depth32Float => Some(DXGI_FORMAT_R32_FLOAT),
+        _ => None,
     }
 }
 
@@ -66,14 +88,6 @@ pub(crate) fn texture_format(format: TextureFormat) -> DXGI_FORMAT {
 #[must_use]
 pub(crate) fn from_texture_format(format: DXGI_FORMAT) -> Option<TextureFormat> {
     TextureFormat::ALL.into_iter().find(|&known| texture_format(known) == format)
-}
-
-#[must_use]
-pub(crate) fn is_depth(format: TextureFormat) -> bool {
-    matches!(
-        format,
-        TextureFormat::Depth32Float | TextureFormat::Depth24PlusStencil8 | TextureFormat::Depth32FloatStencil8
-    )
 }
 
 /// The format of a vertex input, `None` for one DXGI has no format of: the
@@ -214,7 +228,7 @@ pub(crate) fn rasterizer(state: &FixedState) -> D3D12_RASTERIZER_DESC {
     }
 }
 
-fn compare_func(value: CompareFunction) -> D3D12_COMPARISON_FUNC {
+pub(crate) fn compare_func(value: CompareFunction) -> D3D12_COMPARISON_FUNC {
     match value {
         CompareFunction::Never => D3D12_COMPARISON_FUNC_NEVER,
         CompareFunction::Less => D3D12_COMPARISON_FUNC_LESS,
