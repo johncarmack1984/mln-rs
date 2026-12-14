@@ -2,7 +2,6 @@
 // edit reacts in the call that makes it; the loader and the renderer report
 // through queues that the map drains in `process_events`.
 
-use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -22,11 +21,12 @@ use mln_style::types::ProjectionDefinition;
 use mln_style::{Edit, HostTransitionSettings, Layer, MapProjection, Source, Style, StyleLoadError, StyleRegistry};
 use parking_lot::Mutex;
 
+use crate::camera::constraints::{AxisRegimes, ZoomIntent};
 use crate::camera::transform::{CameraCommandId, CommandEnd, FrameClock, TerrainGround, Transform, TransformEvent};
 use crate::camera::{
-    BoundOptions, Camera, CameraDelta, CameraError, CameraFitArea, CameraFitOptions, CameraFitUpdate, CameraLimits,
-    CameraOptions, CameraUpdate, Elevation, LogicalExtent, TileOptions, TransformState, ViewConverter, ViewProjection,
-    Viewport, ViewportOptions, fit,
+    ApparentZoom, BoundOptions, Camera, CameraDelta, CameraError, CameraFitArea, CameraFitOptions, CameraFitUpdate,
+    CameraLimits, CameraOptions, CameraUpdate, Elevation, LogicalExtent, MercatorZoom, ProjectionResolver, TileOptions,
+    TransformState, ViewConverter, ViewProjection, Viewport, ViewportOptions, fit,
 };
 use crate::context::Context;
 use crate::exec::event_queue::{EventQueue, Waker};
@@ -915,7 +915,7 @@ impl Map {
         let registry = Arc::clone(self.style.registry());
         let tile_mode = self.mode == MapMode::Tile;
         let before = self.transform.view().world().clone();
-        self.transform.set_projection_for_zoom(Some(Rc::new(move |zoom: f64| {
+        self.transform.set_projection_resolver(ProjectionResolver::ByZoom(Arc::new(move |zoom| {
             resolve_style_projection(&style_projection.evaluate(zoom), &registry, tile_mode)
         })));
         if *self.transform.view().world() != before {
@@ -1618,11 +1618,9 @@ impl Map {
     ) -> Result<CameraOptions, Error> {
         let padding = options.padding.unwrap_or_else(|| self.end_padding());
         let state = self.transform.state();
-        let limits = *state.limits();
-        let desired_pitch = options
-            .pitch
-            .map_or_else(|| state.view().pitch(), mln_style::math::deg2rad)
-            .clamp(limits.min_pitch, limits.max_pitch.max());
+        let domain = state.domain();
+        let desired_pitch =
+            domain.trial_pitch(options.pitch.map_or_else(|| state.view().pitch(), mln_style::math::deg2rad));
         let desired_bearing = options.bearing.map_or_else(|| state.view().bearing_rad(), mln_style::math::deg2rad);
 
         let make_transform = |zoom: f64, pitch_rad: f64, bearing_rad: f64| {
@@ -1650,13 +1648,14 @@ impl Map {
         for _ in 0..6 {
             let fitted_zoom = fitted.zoom.unwrap_or_else(|| state.view().zoom());
             lowest = lowest.min(fitted_zoom);
-            let fitted_lat = fitted.center.unwrap_or_else(|| state.view().center(WrapMode::Unwrapped)).latitude();
-            let projection = self.transform.projection_at(fitted_zoom);
-            let target_globe = projection.globe_transition() > 0.0;
-            let geometry_changed =
-                trial.view().is_globe() != target_globe || trial.view().world() != projection.world();
-            let next_pitch = pitch.clamp(limits.min_pitch, state.max_pitch_at(fitted_zoom, fitted_lat, target_globe));
-            let next_bearing = state.locked_bearing_rad_at(fitted_zoom, fitted_lat, target_globe).unwrap_or(bearing);
+            let center = fitted.center.unwrap_or_else(|| state.view().center(WrapMode::Unwrapped));
+            let mut desired = state.pose_at(center, MercatorZoom(fitted_zoom));
+            desired.pitch = pitch;
+            desired.bearing = bearing;
+            let target = state.resolve_pose(desired, ZoomIntent::Absolute, AxisRegimes::RESTING, None);
+            let geometry_changed = trial.view().is_globe() != (target.projection.globe_transition() > 0.0)
+                || trial.view().world() != target.projection.world();
+            let (next_pitch, next_bearing) = (target.pose.pitch, target.pose.bearing);
             let changed = (next_pitch - pitch).abs() > 1e-6
                 || mln_style::math::wrap(next_bearing - bearing, -std::f64::consts::PI, std::f64::consts::PI).abs()
                     > 1e-6;
@@ -1670,10 +1669,9 @@ impl Map {
             fitted = fit(&trial, &padding, max_zoom)?;
         }
         if !converged {
-            pitch = pitch.clamp(limits.min_pitch, limits.max_pitch.min().max(limits.min_pitch));
-            if let Some(locked_deg) = limits.bearing.locked_bearing() {
-                bearing = mln_style::math::deg2rad(locked_deg);
-            }
+            let floor = ApparentZoom(state.limits().min_zoom);
+            pitch = domain.pitch(floor).clamp_resting(pitch);
+            bearing = domain.bearing(floor, None).unwrap_or(bearing);
             // If two geometries alternate at a projection boundary, a
             // fit at the lower zoom cannot cross back to the upper one.
             let zoom = lowest.min(fitted.zoom.unwrap_or_else(|| state.view().zoom()));
@@ -2035,8 +2033,8 @@ impl Map {
                 constrain_mode: state.limits().constrain_mode,
                 min_zoom: state.min_zoom(),
                 max_zoom: state.limits().max_zoom,
-                min_pitch: mln_style::math::rad2deg(state.limits().min_pitch),
-                max_pitch: state.limits().max_pitch.to_degrees(),
+                min_pitch: state.limits().min_pitch,
+                max_pitch: state.limits().max_pitch,
                 bearing: state.limits().bearing,
                 globe_pan_mode: state.limits().globe_pan_mode,
                 elasticity: state.limits().elasticity,
@@ -2225,8 +2223,8 @@ fn merged_limits(current: &CameraLimits, options: &BoundOptions) -> CameraLimits
         constrain_mode: options.constrain_mode.unwrap_or(current.constrain_mode),
         min_zoom: options.min_zoom.unwrap_or(current.min_zoom),
         max_zoom: options.max_zoom.unwrap_or(current.max_zoom),
-        min_pitch: options.min_pitch.map_or(current.min_pitch, mln_style::math::deg2rad),
-        max_pitch: options.max_pitch.map_or(current.max_pitch, crate::camera::PitchLimit::to_radians),
+        min_pitch: options.min_pitch.unwrap_or(current.min_pitch),
+        max_pitch: options.max_pitch.unwrap_or(current.max_pitch),
         bearing: options.bearing.unwrap_or(current.bearing),
         globe_pan_mode: options.globe_pan_mode.unwrap_or(current.globe_pan_mode),
         elasticity: options.elasticity.unwrap_or(current.elasticity),

@@ -1,6 +1,8 @@
-use constants::TILE_SIZE_D;
+use std::fmt;
+use std::sync::Arc;
+
 use glam::{DQuat, DVec3};
-use mln_style::constants;
+use mln_style::constants::{LONGITUDE_MAX, TILE_SIZE_D};
 use mln_style::crs::{WorldBox, WorldMapping};
 use mln_style::error::Error;
 use mln_style::geo::{LatLng, LatLngBounds, UnwrappedLatLng, WrapMode};
@@ -8,21 +10,19 @@ use mln_style::geometry::Point;
 use mln_style::size::Size;
 
 use crate::camera::camera::{CameraOptions, FreeCameraOptions};
-use crate::camera::camera_limits::{BearingLimit, CameraLimits};
+use crate::camera::camera_limits::CameraLimits;
 use crate::camera::camera_pose::CameraPose;
 use crate::camera::camera_projection::CameraProjection;
-use crate::camera::constraints::{
-    MAX_ELASTIC_GLOBE_LAT, clamp_pan_pixels, focus_pixels, min_scale_for_mode, min_zoom_for_screen_bounds,
-    screen_inset_ranges, zoom_axis,
-};
+use crate::camera::constraints::{AxisRegimes, BearingLatch, CameraDomain, Regime, ZoomIntent};
 use crate::camera::ground::GroundHit;
 use crate::camera::map_view::ViewProjection;
 use crate::camera::mode::ConstrainMode;
 use crate::camera::vertical_perspective_projection::VerticalPerspectiveProjection;
-use crate::camera::view::{NorthOrientation, View, ViewParams, max_mercator_horizon_angle, scale_zoom, zoom_scale};
+use crate::camera::view::{
+    NorthOrientation, Pose, View, ViewParams, max_mercator_horizon_angle, scale_zoom, zoom_scale,
+};
+use crate::camera::{ApparentZoom, MercatorZoom};
 use crate::geo::{EdgeInsets, ScreenCoordinate, world_size};
-
-const BEARING_LOCK_HYSTERESIS: f64 = 0.25;
 
 fn center_world_box(world: &WorldMapping, bounds: Option<&LatLngBounds>) -> WorldBox {
     let valid = world.valid_world_box();
@@ -31,124 +31,81 @@ fn center_world_box(world: &WorldMapping, bounds: Option<&LatLngBounds>) -> Worl
     if [b.min.x, b.min.y, b.max.x, b.max.y].iter().all(|v| v.is_finite()) { b } else { valid }
 }
 
-/// Camera properties applied together in one [`TransformState::place_camera`] rebuild.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct CameraPlacement {
-    pub(crate) padding: Option<EdgeInsets>,
-    pub(crate) fov: Option<f64>,
-    pub(crate) bearing: Option<f64>,
-    pub(crate) roll: Option<f64>,
-    pub(crate) pitch: Option<f64>,
-    pub(crate) center_altitude: Option<f64>,
-    pub(crate) lat_lng_zoom: Option<(UnwrappedLatLng, f64)>,
+/// Selects the view projection from the public Mercator zoom.
+#[derive(Clone)]
+pub(crate) enum ProjectionResolver {
+    Fixed(ViewProjection),
+    ByZoom(Arc<dyn Fn(f64) -> ViewProjection + Send + Sync>),
 }
 
-/// Limit enforcement rule for a single camera axis during placement.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Regime {
-    #[default]
-    Resting,
-    Elastic,
-    Exempt,
-}
-
-/// Per-axis limit rules passed to [`TransformState::place_camera`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct AxisRegimes {
-    pub(crate) pan: Regime,
-    pub(crate) zoom: Regime,
-    pub(crate) pitch: Regime,
-    pub(crate) bearing: Regime,
-}
-
-impl AxisRegimes {
-    pub(crate) const RESTING: Self =
-        Self { pan: Regime::Resting, zoom: Regime::Resting, pitch: Regime::Resting, bearing: Regime::Resting };
-    pub(crate) const EXEMPT: Self =
-        Self { pan: Regime::Exempt, zoom: Regime::Exempt, pitch: Regime::Exempt, bearing: Regime::Exempt };
-
-    pub(crate) fn merge(self, other: Self) -> Self {
-        Self {
-            pan: self.pan.max(other.pan),
-            zoom: self.zoom.max(other.zoom),
-            pitch: self.pitch.max(other.pitch),
-            bearing: self.bearing.max(other.bearing),
+impl ProjectionResolver {
+    fn at(&self, zoom: f64) -> ViewProjection {
+        match self {
+            Self::Fixed(projection) => projection.clone(),
+            Self::ByZoom(resolve) => resolve(zoom),
         }
     }
-
-    pub(crate) const fn is_elastic(self) -> bool {
-        matches!(self.pan, Regime::Elastic)
-            || matches!(self.zoom, Regime::Elastic)
-            || matches!(self.pitch, Regime::Elastic)
-            || matches!(self.bearing, Regime::Elastic)
-    }
-
-    pub(crate) const fn is_exempt(self) -> bool {
-        matches!(self.pan, Regime::Exempt) || matches!(self.zoom, Regime::Exempt)
-    }
 }
 
-/// Hysteresis latch for [`BearingLimit`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct BearingLatch {
-    locked: bool,
-}
-
-impl BearingLatch {
-    pub(crate) fn from_state(state: &TransformState) -> Self {
-        Self { locked: state.is_bearing_locked_now() }
-    }
-
-    pub(crate) const fn is_locked(self) -> bool {
-        self.locked
-    }
-
-    pub(crate) fn eval_at(self, limit: BearingLimit, zoom: f64, lat: f64, globe: bool) -> Option<f64> {
-        let z = TransformState::apparent_zoom_for(zoom, lat, globe);
-        match limit {
-            BearingLimit::Free => None,
-            BearingLimit::Locked { bearing } => Some(bearing),
-            BearingLimit::LockedBelow { min_zoom, bearing } => {
-                (z < if self.locked { min_zoom + BEARING_LOCK_HYSTERESIS } else { min_zoom }).then_some(bearing)
-            }
+impl fmt::Debug for ProjectionResolver {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Fixed(projection) => f.debug_tuple("Fixed").field(projection).finish(),
+            Self::ByZoom(_) => f.write_str("ByZoom(..)"),
         }
     }
+}
 
-    pub(crate) fn latch(&mut self, state: &TransformState, elastic_zoom: bool) -> Option<f64> {
-        let (lat, globe) = (state.view.center(WrapMode::Unwrapped).latitude(), state.view.is_globe());
-        let zoom = if elastic_zoom {
-            state.view.zoom().max(zoom_axis(state, lat, globe, false).rest_min)
-        } else {
-            state.view.zoom()
-        };
-        let locked = self.eval_at(state.limits.bearing, zoom, lat, globe);
-        self.locked = locked.is_some();
-        locked
+impl PartialEq for ProjectionResolver {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Fixed(a), Self::Fixed(b)) => a == b,
+            (Self::ByZoom(a), Self::ByZoom(b)) => std::ptr::addr_eq(Arc::as_ptr(a), Arc::as_ptr(b)),
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ResolvedPose {
+    pub(crate) pose: Pose,
+    pub(crate) projection: ViewProjection,
+}
+
+impl ResolvedPose {
+    pub(crate) fn center(&self) -> LatLng {
+        self.pose.center(self.projection.world())
     }
 
-    pub(crate) fn locked_rad(self, state: &TransformState) -> Option<f64> {
-        let (lat, globe) = (state.view.center(WrapMode::Unwrapped).latitude(), state.view.is_globe());
-        self.locked
-            .then(|| self.eval_at(state.limits.bearing, state.view.zoom(), lat, globe).map(mln_style::math::deg2rad))
-            .flatten()
+    pub(crate) fn zoom(&self) -> MercatorZoom {
+        MercatorZoom(scale_zoom(self.pose.scale))
     }
 
-    pub(crate) fn sync(&mut self, state: &TransformState) {
-        self.locked = state.is_bearing_locked_now();
-    }
-
-    pub(crate) fn set(&mut self, locked: bool) {
-        self.locked = locked;
+    pub(crate) fn apparent_zoom(&self) -> ApparentZoom {
+        self.pose.apparent_zoom(&self.projection)
     }
 }
 
 /// A map's camera view together with its active [`CameraLimits`].
 /// Non-finite inputs to setters are ignored.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct TransformState {
+    revision: u64,
+    /// The unraised pose, retained only while terrain displaces the eye.
+    desired: Option<ResolvedPose>,
     view: View,
+    projection_resolver: ProjectionResolver,
     limits: CameraLimits,
     center_world_box: WorldBox,
+}
+
+impl PartialEq for TransformState {
+    fn eq(&self, other: &Self) -> bool {
+        self.view == other.view
+            && self.projection_resolver == other.projection_resolver
+            && self.limits == other.limits
+            && self.desired == other.desired
+    }
 }
 
 impl Default for TransformState {
@@ -160,16 +117,20 @@ impl Default for TransformState {
 impl TransformState {
     #[must_use]
     pub(crate) fn new(constrain_mode: ConstrainMode) -> Self {
-        Self {
-            view: View::new(ViewParams::new()),
-            limits: CameraLimits { constrain_mode, ..CameraLimits::default() },
-            center_world_box: WorldBox::FULL,
-        }
+        Self::from_parts(ViewParams::new(), &CameraLimits { constrain_mode, ..CameraLimits::default() })
     }
 
     pub(crate) fn from_parts(params: ViewParams, limits: &CameraLimits) -> Self {
         let center_world_box = center_world_box(params.projection.world(), limits.bounds.as_ref());
-        Self { view: View::new(params), limits: *limits, center_world_box }
+        let projection_resolver = ProjectionResolver::Fixed(params.projection.clone());
+        Self {
+            revision: 0,
+            desired: None,
+            view: View::new(params),
+            projection_resolver,
+            limits: *limits,
+            center_world_box,
+        }
     }
 
     #[must_use]
@@ -177,65 +138,239 @@ impl TransformState {
         &self.view
     }
 
-    #[must_use]
-    pub(crate) fn center_world_box(&self) -> WorldBox {
-        self.center_world_box
+    pub(crate) fn domain(&self) -> CameraDomain<'_> {
+        self.domain_for(&self.view.params().projection)
     }
 
-    fn update(&mut self, change: impl FnOnce(&mut ViewParams)) {
+    pub(crate) fn domain_for<'a>(&'a self, projection: &'a ViewProjection) -> CameraDomain<'a> {
+        let bounds = if projection.world() == self.view.world() {
+            self.center_world_box
+        } else {
+            center_world_box(projection.world(), self.limits.bounds.as_ref())
+        };
+        CameraDomain::new(&self.limits, projection, bounds, &self.view)
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    fn edit(&mut self, change: impl FnOnce(&mut ViewParams)) {
         let mut params = self.view.params().clone();
         change(&mut params);
-        if params != *self.view.params() {
-            self.view.replace(params);
+        self.replace(params);
+    }
+
+    fn replace(&mut self, params: ViewParams) -> bool {
+        if params.projection.world() != self.view.world() {
+            self.center_world_box = center_world_box(params.projection.world(), self.limits.bounds.as_ref());
         }
+        if params == *self.view.params() {
+            return false;
+        }
+        if let Some(desired) = &mut self.desired {
+            let current = &self.view.params().pose;
+            // A turn or an inset change leaves the unraised eye's distance
+            // and tilt intact. A new position supersedes the terrain correction.
+            if params.pose.scale == current.scale
+                && params.pose.pitch == current.pitch
+                && params.pose.focus == current.focus
+                && params.pose.center_altitude == current.center_altitude
+                && params.projection == self.view.params().projection
+            {
+                desired.pose = Pose {
+                    focus: desired.pose.focus,
+                    scale: desired.pose.scale,
+                    pitch: desired.pose.pitch,
+                    ..params.pose
+                };
+            } else {
+                self.desired = None;
+            }
+        }
+        self.revision = self.revision.saturating_add(1);
+        self.view.replace(params);
+        true
     }
 
     // MARK: - Projection
 
     pub fn set_projection(&mut self, projection: ViewProjection) {
-        if self.reproject(projection).0 {
-            self.clamp_orientation(AxisRegimes::RESTING, None);
+        self.set_projection_resolver(ProjectionResolver::Fixed(projection), AxisRegimes::RESTING);
+    }
+
+    pub(crate) fn set_projection_resolver(&mut self, resolver: ProjectionResolver, regimes: AxisRegimes) -> f64 {
+        self.projection_resolver = resolver;
+        if self.projection_at(MercatorZoom(self.view.zoom())) == self.view.params().projection {
+            0.0
+        } else {
+            self.commit_pose(self.view.params().pose, ZoomIntent::Absolute, regimes, None)
         }
     }
 
-    pub(crate) fn reproject(&mut self, projection: ViewProjection) -> (bool, f64) {
-        if projection == self.view.params().projection {
-            return (false, 0.0);
-        }
-        let (mut center, zoom) = (self.view.center_unwrapped(), self.view.zoom());
-        let (changed, shift) = self.project_focus(projection, &mut center);
-        if !changed {
-            return (false, 0.0);
-        }
-        self.set_lat_lng_zoom(&center, zoom);
-        (true, shift)
+    pub(crate) fn projection_at(&self, zoom: MercatorZoom) -> ViewProjection {
+        self.projection_resolver.at(zoom.0)
     }
 
-    pub(crate) fn project_focus(&mut self, projection: ViewProjection, center: &mut UnwrappedLatLng) -> (bool, f64) {
-        if projection == self.view.params().projection {
-            return (false, 0.0);
+    #[cfg(test)]
+    pub(crate) fn is_globe_at_zoom(&self, zoom: f64) -> bool {
+        self.projection_at(MercatorZoom(zoom)).globe_transition() > 0.0
+    }
+
+    pub(crate) fn apparent_zoom_at(&self, zoom: MercatorZoom, latitude: f64) -> ApparentZoom {
+        self.projection_at(zoom).apparent_zoom(zoom, latitude)
+    }
+
+    pub(crate) fn pose_at(&self, center: LatLng, zoom: MercatorZoom) -> Pose {
+        Pose {
+            focus: self.view.world().project_from_center(&center, 1.0 / TILE_SIZE_D),
+            scale: zoom_scale(zoom.0).clamp(f64::MIN_POSITIVE, f64::MAX),
+            ..self.view.params().pose
         }
-        let world_changed = projection.world() != self.view.world();
-        let leaves_globe = self.view.is_globe() && projection.globe_transition() == 0.0;
-        let was_walled = self.walled_in_one_copy();
-        let focus = world_changed
-            .then(|| projection.world().project_from_center(&self.view.center(WrapMode::Unwrapped), 1.0 / TILE_SIZE_D));
-        self.update(|p| {
-            p.projection = projection;
-            if let Some(focus) = focus {
-                p.pose.focus = if focus.x.is_finite() && focus.y.is_finite() { focus } else { Point::default() };
+    }
+
+    // Only a reachable projection may impose a screen floor. Raising the
+    // zoom to the globe's apparent minimum can select a higher flat minimum.
+    fn before_screen_bounds(
+        &self,
+        mut zoom: MercatorZoom,
+        regimes: AxisRegimes,
+        center: impl FnOnce() -> LatLng,
+    ) -> (MercatorZoom, ViewProjection) {
+        let Some(bounds) = self
+            .limits
+            .bounds
+            .filter(|_| self.constrain_mode() == ConstrainMode::Screen && regimes.zoom == Regime::Resting)
+        else {
+            return (zoom, self.projection_at(zoom));
+        };
+        zoom.0 = zoom.0.min(self.limits.max_zoom);
+        let mut projection = self.projection_at(zoom);
+        if zoom.0 < self.limits.min_zoom {
+            let latitude = bounds.constrain(&center()).latitude();
+            loop {
+                let floor = self.domain_for(&projection).zoom(latitude, true).rest_min;
+                if floor <= zoom.0 {
+                    break;
+                }
+                zoom = MercatorZoom(floor);
+                projection = self.projection_at(zoom);
             }
+        }
+        (zoom, projection)
+    }
+
+    pub(crate) fn plan_position(&self, camera: &mut CameraOptions, regimes: AxisRegimes) -> (LatLng, MercatorZoom) {
+        let requested = MercatorZoom(camera.zoom.unwrap_or_else(|| self.view.zoom()));
+        let (requested, mut projection) = self.before_screen_bounds(requested, regimes, || {
+            camera.center.unwrap_or_else(|| self.view.center(WrapMode::Unwrapped))
         });
-        if world_changed {
-            self.center_world_box = center_world_box(self.view.world(), self.limits.bounds.as_ref());
+        let mut zoom = requested;
+        // A higher floor may select another projection. Re-evaluate its
+        // floor from the request before consuming the center or anchor.
+        loop {
+            let domain = self.domain_for(&projection);
+            let raised = domain.screen_zoom(requested, regimes);
+            if raised > zoom {
+                zoom = raised;
+                let next = self.projection_at(zoom);
+                if next != projection {
+                    projection = next;
+                    continue;
+                }
+            }
+            domain.plan_screen(camera, requested, zoom, regimes);
+            let mut center = camera.center.unwrap_or_else(|| self.view.center(WrapMode::Unwrapped));
+            if self.limits.bounds.is_some() && regimes.pan == Regime::Resting {
+                center = domain.bounds_copy(center);
+            }
+            return (center, zoom);
         }
-        let mut shift = 0.0;
-        if !was_walled && self.walled_in_one_copy() {
-            let before_lon = center.longitude();
-            *center = self.enter_single_copy(*center);
-            shift = center.longitude() - before_lon;
+    }
+
+    fn resolve_pose_shifted(
+        &self,
+        desired: Pose,
+        mut intent: ZoomIntent,
+        regimes: AxisRegimes,
+        latch: Option<BearingLatch>,
+    ) -> (ResolvedPose, f64) {
+        let world = self.view.world();
+        let was_walled = self.walled_in_one_copy();
+        let mut scale =
+            if desired.scale.is_finite() && desired.scale > 0.0 { desired.scale } else { self.view.scale() };
+        let requested = MercatorZoom(scale_zoom(scale));
+        let (limited, mut projection) = self.before_screen_bounds(requested, regimes, || desired.center(world));
+        if limited != requested {
+            scale = zoom_scale(limited.0);
         }
-        (world_changed || leaves_globe, shift)
+        loop {
+            let mut candidate = desired;
+            if desired.scale.is_finite() && desired.scale > 0.0 {
+                candidate.scale = scale;
+            }
+            if projection.world() != world {
+                let focus = projection.world().project_from_center(&desired.center(world), 1.0 / TILE_SIZE_D);
+                candidate.focus = if focus.x.is_finite() && focus.y.is_finite() { focus } else { Point::default() };
+            }
+            let mut lon_shift = 0.0;
+            let will_wall = projection.world().wraps()
+                && projection.globe_transition() == 0.0
+                && self.constrain_mode() == ConstrainMode::WidthAndHeight;
+            if !was_walled && will_wall && self.limits.bounds.is_none() {
+                let center = candidate.center(projection.world());
+                if !(-LONGITUDE_MAX..=LONGITUDE_MAX).contains(&center.longitude()) {
+                    let wrapped = projection.world().wrap(center);
+                    lon_shift = wrapped.longitude() - center.longitude();
+                    let focus = projection.world().project_from_center(&wrapped, 1.0 / TILE_SIZE_D);
+                    if focus.x.is_finite() && focus.y.is_finite() {
+                        candidate.focus = focus;
+                    }
+                }
+            }
+            let pose = self.domain_for(&projection).constrain_pose(candidate, intent, regimes, latch);
+            // A new projection can raise the floor again. The ceiling is
+            // common to all projections, so after the first clamp only a
+            // higher floor can change the zoom. Reuse only the landed scale.
+            if matches!(self.projection_resolver, ProjectionResolver::ByZoom(_))
+                && pose.scale != scale
+                && (scale == desired.scale || pose.scale > scale)
+                && let next = self.projection_at(MercatorZoom(scale_zoom(pose.scale)))
+                && next != projection
+            {
+                projection = next;
+                intent = ZoomIntent::Absolute;
+                scale = pose.scale;
+                continue;
+            }
+            return (ResolvedPose { pose, projection }, lon_shift);
+        }
+    }
+
+    pub(crate) fn resolve_pose(
+        &self,
+        desired: Pose,
+        intent: ZoomIntent,
+        regimes: AxisRegimes,
+        latch: Option<BearingLatch>,
+    ) -> ResolvedPose {
+        self.resolve_pose_shifted(desired, intent, regimes, latch).0
+    }
+
+    fn replace_pose(&mut self, resolved: ResolvedPose) -> bool {
+        self.replace(ViewParams { pose: resolved.pose, projection: resolved.projection, ..self.view.params().clone() })
+    }
+
+    pub(crate) fn commit_pose(
+        &mut self,
+        desired: Pose,
+        intent: ZoomIntent,
+        regimes: AxisRegimes,
+        latch: Option<BearingLatch>,
+    ) -> f64 {
+        let (resolved, lon_shift) = self.resolve_pose_shifted(desired, intent, regimes, latch);
+        self.replace_pose(resolved);
+        lon_shift
     }
 
     // MARK: - Free camera
@@ -243,8 +378,8 @@ impl TransformState {
     fn update_state_from_camera(&mut self, camera: &CameraPose) {
         let pos = camera.position;
         let DVec3 { x: dx, y: dy, z: dz } = camera.forward();
-        let (new_roll, raw_pitch, new_angle) = camera.orientation_angles();
-        let new_pitch = mln_style::math::clamp_f64(raw_pitch, self.limits.min_pitch, self.limits.max_pitch.max());
+        let (new_roll, raw_pitch, new_bearing) = camera.orientation_angles();
+        let new_pitch = self.domain().trial_pitch(raw_pitch);
         let dist = self.view.camera_to_center_distance();
         let (zoom, travel) = if dz < -1e-9 && pos.z > 1e-9 && new_pitch <= max_mercator_horizon_angle() {
             ((dist / (pos.z / new_pitch.cos() * TILE_SIZE_D)).log2(), -pos.z / dz)
@@ -256,20 +391,18 @@ impl TransformState {
         else {
             return;
         };
-        self.set_lat_lng_zoom(&UnwrappedLatLng::as_given(center), f64::min(zoom, self.limits.max_zoom));
-        let landed = self.view.center(WrapMode::Unwrapped);
-        let alt_m = (pos.z + dz * travel) * self.view.world().height_meters_per_world_unit(&landed);
-        self.place_camera(
-            CameraPlacement {
-                bearing: Some(-new_angle),
-                pitch: Some(new_pitch),
-                roll: Some(new_roll),
-                center_altitude: Some(alt_m),
-                ..Default::default()
-            },
-            AxisRegimes::RESTING,
-            None,
-        );
+        let mut pose =
+            Pose { bearing: new_bearing, pitch: new_pitch, roll: new_roll, ..self.pose_at(center, MercatorZoom(zoom)) };
+        let height = pos.z + dz * travel;
+        if height == 0.0 {
+            pose.center_altitude = 0.0;
+        } else {
+            // A horizontal or upward ray can end above the surface. Convert
+            // its world height at the center the constraints actually allow.
+            let target = self.resolve_pose(pose, ZoomIntent::Absolute, AxisRegimes::RESTING, None);
+            pose.center_altitude = height * target.projection.world().height_meters_per_world_unit(&target.center());
+        }
+        self.commit_pose(pose, ZoomIntent::Absolute, AxisRegimes::RESTING, None);
     }
 
     fn constrained_camera_position(&self, position: DVec3) -> Option<DVec3> {
@@ -277,10 +410,12 @@ impl TransformState {
             return None;
         }
         let dist = self.view.camera_to_center_distance();
+        let latitude = self.view.world().lat_lng_from_world(&Point::new(position.x, position.y)).ok()?.latitude();
+        let zoom = self.domain().zoom(latitude, false);
         let z = mln_style::math::clamp_f64(
             position.z,
-            dist / world_size(2.0f64.powf(self.limits.max_zoom)),
-            dist / world_size(2.0f64.powf(self.min_zoom())),
+            dist / world_size(zoom_scale(zoom.rest_max)),
+            dist / world_size(zoom_scale(zoom.rest_min)),
         );
         Some(DVec3::new(position.x, position.y, z))
     }
@@ -293,9 +428,9 @@ impl TransformState {
         CameraPose::orientation_from_frame(q * DVec3::NEG_Z, q * DVec3::NEG_Y)
     }
 
-    pub(crate) fn set_free_camera_options(&mut self, options: &FreeCameraOptions) -> bool {
+    pub(crate) fn set_free_camera_options(&mut self, options: &FreeCameraOptions) {
         if !self.is_valid() {
-            return false;
+            return;
         }
         let mut camera = self.view.camera_pose();
         let mut changed = false;
@@ -316,30 +451,29 @@ impl TransformState {
         if changed {
             self.update_state_from_camera(&camera);
         }
-        changed
     }
 
     // MARK: - Dimensions, setters & options
 
     pub fn set_size(&mut self, size: Size) {
-        self.update(|p| p.size = size);
+        self.edit(|p| p.size = size);
     }
     pub(crate) fn set_frustum_offset(&mut self, offset: &EdgeInsets) {
-        self.update(|p| p.frustum_offset = *offset);
+        self.edit(|p| p.frustum_offset = *offset);
     }
     pub(crate) fn set_north_orientation(&mut self, orientation: NorthOrientation) {
-        self.update(|p| p.north_orientation = orientation);
+        self.edit(|p| p.north_orientation = orientation);
     }
     #[must_use]
     pub(crate) fn constrain_mode(&self) -> ConstrainMode {
         self.limits.constrain_mode
     }
     pub(crate) fn set_center_clamped_to_ground(&mut self, clamped: bool) {
-        self.update(|p| p.center_clamped_to_ground = clamped);
+        self.edit(|p| p.center_clamped_to_ground = clamped);
     }
     #[cfg(test)]
     pub(crate) fn set_padding(&mut self, padding: &EdgeInsets) {
-        self.update(|p| p.pose.padding = *padding);
+        self.edit(|p| p.pose.padding = *padding);
     }
 
     #[must_use]
@@ -354,78 +488,13 @@ impl TransformState {
     // MARK: - Zoom & limits
 
     #[must_use]
-    pub(crate) fn min_zoom_at_latitude(&self, latitude: f64) -> f64 {
-        self.min_zoom_at_latitude_with(latitude, self.view.is_globe())
-    }
-
-    #[must_use]
-    pub(crate) fn min_zoom_at_latitude_with(&self, latitude: f64, globe: bool) -> f64 {
-        if globe { Self::globe_zoom(scale_zoom(self.min_scale()), latitude) } else { self.min_zoom() }
-    }
-
-    #[must_use]
-    pub(crate) fn constrained_center(&self, lat_lng: &LatLng, zoom: f64) -> LatLng {
-        if self.constrain_mode() == ConstrainMode::None || !self.view.is_globe() {
-            return *lat_lng;
-        }
-        let max_lat = VerticalPerspectiveProjection::max_latitude(
-            &self.view,
-            mln_style::math::clamp_f64(zoom, self.min_zoom_at_latitude(lat_lng.latitude()), self.limits.max_zoom),
-        );
-        LatLng::saturating(
-            mln_style::math::clamp_f64(lat_lng.latitude(), -max_lat, max_lat),
-            lat_lng.longitude(),
-            WrapMode::Unwrapped,
-        )
-    }
-
-    #[must_use]
-    pub(crate) fn apparent_zoom_for(zoom: f64, latitude: f64, globe: bool) -> f64 {
-        if globe { zoom - VerticalPerspectiveProjection::planet_scale(latitude).log2() } else { zoom }
-    }
-
-    #[must_use]
-    pub(crate) fn apparent_zoom(&self) -> f64 {
-        self.view.apparent_zoom()
-    }
-
-    pub(crate) fn globe_zoom(apparent: f64, latitude: f64) -> f64 {
-        apparent + VerticalPerspectiveProjection::planet_scale(latitude).log2()
-    }
-
-    #[must_use]
-    pub(crate) fn max_pitch_at(&self, zoom: f64, lat: f64, globe: bool) -> f64 {
-        self.limits.max_pitch_at(Self::apparent_zoom_for(zoom, lat, globe))
-    }
-    #[must_use]
-    pub(crate) fn max_pitch_now(&self) -> f64 {
-        self.limits.max_pitch_at(self.apparent_zoom())
-    }
-    #[must_use]
-    pub(crate) fn locked_bearing_at(&self, zoom: f64, lat: f64, globe: bool) -> Option<f64> {
-        self.limits.bearing.locked_bearing_at(Self::apparent_zoom_for(zoom, lat, globe))
-    }
-    #[must_use]
-    pub(crate) fn locked_bearing_rad_at(&self, zoom: f64, lat: f64, globe: bool) -> Option<f64> {
-        self.limits.bearing.locked_bearing_rad_at(Self::apparent_zoom_for(zoom, lat, globe))
-    }
-    #[must_use]
-    pub(crate) fn locked_bearing_rad_now(&self) -> Option<f64> {
-        self.limits.bearing.locked_bearing_rad_at(self.apparent_zoom())
-    }
-
-    #[must_use]
-    pub(crate) fn is_bearing_locked_now(&self) -> bool {
-        self.limits.bearing.locked_bearing_at(self.apparent_zoom()).is_some()
-    }
-    #[must_use]
     pub fn limits(&self) -> &CameraLimits {
         &self.limits
     }
 
     pub(crate) fn set_limits_deferred(&mut self, limits: &CameraLimits) -> Result<(bool, bool), Error> {
         let limits = limits.validated()?;
-        let least_scale = min_scale_for_mode(&self.view, limits.constrain_mode, zoom_scale(limits.min_zoom));
+        let least_scale = self.domain().min_scale_for_mode(limits.constrain_mode, zoom_scale(limits.min_zoom));
         if zoom_scale(limits.max_zoom) < least_scale {
             return Err(Error::invalid_argument("the maximum zoom must be at least the least zoom the view allows"));
         }
@@ -438,30 +507,6 @@ impl TransformState {
         Ok((bounds_changed, constrain_changed))
     }
 
-    pub(crate) fn clamp_orientation(&mut self, regimes: AxisRegimes, latch: Option<BearingLatch>) {
-        if regimes.pitch == Regime::Resting {
-            let clamped = mln_style::math::clamp_f64(self.view.pitch(), self.limits.min_pitch, self.max_pitch_now());
-            if (clamped - self.view.pitch()).abs() > 1e-12 {
-                self.set_pitch(clamped);
-            }
-        }
-        if regimes.bearing == Regime::Resting
-            && let Some(locked) = latch.map_or_else(|| self.locked_bearing_rad_now(), |l| l.locked_rad(self))
-            && mln_style::math::wrap(self.view.bearing_rad() - locked, -std::f64::consts::PI, std::f64::consts::PI)
-                .abs()
-                > 1e-12
-        {
-            self.set_bearing_rad(locked);
-        }
-    }
-
-    pub(crate) fn clamp_to_limits(&mut self) -> bool {
-        let before = self.view.params().clone();
-        self.set_lat_lng_zoom(&self.view.center_unwrapped(), self.view.zoom());
-        self.clamp_orientation(AxisRegimes::RESTING, None);
-        *self.view.params() != before
-    }
-
     #[expect(
         clippy::large_types_passed_by_value,
         reason = "CameraLimits is Copy and part of the public TransformState API"
@@ -470,7 +515,7 @@ impl TransformState {
         let (bounds_changed, constrain_changed) = self.set_limits_deferred(&limits)?;
         if bounds_changed || constrain_changed {
             self.rebase_copy_for_limits();
-            self.set_lat_lng_zoom(&self.view.center_unwrapped(), self.view.zoom());
+            self.commit_pose(self.view.params().pose, ZoomIntent::Absolute, AxisRegimes::POSITION, None);
         }
         Ok(())
     }
@@ -484,44 +529,35 @@ impl TransformState {
 
     #[must_use]
     pub fn min_zoom(&self) -> f64 {
-        let min_scale = self.min_scale();
-        let floor = min_scale_for_mode(&self.view, self.constrain_mode(), min_scale);
-        if floor == min_scale { self.limits.min_zoom } else { scale_zoom(floor) }
+        self.domain().min_zoom().0
     }
 
-    #[must_use]
-    pub(crate) fn relaxes_screen_bounds(&self, regimes: AxisRegimes) -> bool {
-        regimes.pan != Regime::Resting || (regimes.zoom != Regime::Resting && self.limits.elasticity.pan.is_enabled())
-    }
-
-    pub(crate) fn set_bearing_rad(&mut self, bearing: f64) {
+    /// Sets the bearing clockwise from north, in radians.
+    pub fn set_bearing_rad(&mut self, bearing: f64) {
         if bearing.is_finite() {
-            self.update(|p| p.pose.bearing = bearing);
+            self.edit(|p| p.pose.bearing = bearing);
         }
-    }
-    pub fn set_angle(&mut self, angle: f64) {
-        self.set_bearing_rad(-angle);
     }
     #[cfg(test)]
     pub(crate) fn set_fov(&mut self, fov: f64) {
         if fov.is_finite() {
-            self.update(|p| p.pose.fov = fov);
+            self.edit(|p| p.pose.fov = fov);
         }
     }
     #[cfg(test)]
     pub(crate) fn set_roll(&mut self, roll: f64) {
         if roll.is_finite() {
-            self.update(|p| p.pose.roll = roll);
+            self.edit(|p| p.pose.roll = roll);
         }
     }
     pub fn set_pitch(&mut self, pitch: f64) {
         if pitch.is_finite() {
-            self.update(|p| p.pose.pitch = pitch);
+            self.edit(|p| p.pose.pitch = pitch);
         }
     }
     pub fn set_camera_projection(&mut self, proj: CameraProjection) {
         if proj.is_finite() {
-            self.update(|p| p.camera_projection = proj);
+            self.edit(|p| p.camera_projection = proj);
         }
     }
 
@@ -531,80 +567,6 @@ impl TransformState {
         self.view.is_valid()
             && (if self.view.is_globe() { scale > 0.0 } else { scale >= self.min_scale() })
             && scale <= self.max_scale()
-    }
-
-    // MARK: - Constraints
-
-    #[must_use]
-    pub(crate) fn constrain_screen(&self, scale: f64) -> (f64, Option<UnwrappedLatLng>) {
-        if self.constrain_mode() != ConstrainMode::Screen {
-            return (scale, None);
-        }
-        let (mut zoom, mut options) = (scale_zoom(scale), CameraOptions::default());
-        self.constrain_camera_and_zoom_to_bounds(&mut options, &mut zoom);
-        (zoom_scale(zoom), options.center.map(UnwrappedLatLng::as_given))
-    }
-
-    pub(crate) fn constrain_position(&mut self, scale: f64) {
-        let scale = min_scale_for_mode(&self.view, self.constrain_mode(), scale);
-        let ws = world_size(scale);
-        if !(scale > 0.0 && ws.is_finite()) {
-            return;
-        }
-        let focus = self.view.params().pose.focus;
-        let (u, v) = (focus.x * ws, focus.y * ws);
-        if !(u.is_finite() && v.is_finite()) {
-            return;
-        }
-        let (cu, cv) = clamp_pan_pixels(&self.view, &self.limits, self.center_world_box, scale, u, v, false);
-        let next = Point::new(cu / ws, cv / ws);
-        if next.x.is_finite() && next.y.is_finite() {
-            self.update(|p| {
-                p.pose.scale = scale;
-                p.pose.focus = next;
-            });
-        }
-    }
-
-    pub(crate) fn constrain_camera_and_zoom_to_bounds(
-        &self,
-        requested_camera: &mut CameraOptions,
-        requested_zoom: &mut f64,
-    ) {
-        let Some(bounds) = self.limits.bounds.filter(|_| self.constrain_mode() == ConstrainMode::Screen) else {
-            return;
-        };
-        if let Some(center) = &mut requested_camera.center {
-            *center = self.bounds_copy(center).unwrapped();
-        }
-        let current_center = self.view.center_unwrapped();
-        let requested = *requested_zoom;
-        if let Some(floor) = self.min_zoom_for_screen_bounds() {
-            *requested_zoom = requested_zoom.max(floor.min(self.limits.max_zoom));
-        }
-        let raised = *requested_zoom - requested > 1e-6;
-        let center = if raised {
-            current_center.unwrapped()
-        } else {
-            requested_camera.center.unwrap_or(current_center.unwrapped())
-        };
-        let scale = zoom_scale(*requested_zoom);
-        let Some((u, v)) = focus_pixels(&self.view, &center, scale) else { return };
-        let ((u_min, u_max), (v_min, v_max)) = screen_inset_ranges(&self.view, self.center_world_box, &bounds, scale);
-        let (cu, cv) = (mln_style::math::clamp_f64(u, u_min, u_max), mln_style::math::clamp_f64(v, v_min, v_max));
-        if raised || (u, v) != (cu, cv) {
-            requested_camera.anchor = None;
-            requested_camera.center =
-                Some(self.view.world().unproject_from_center(&Point::new(cu, cv), scale, WrapMode::Unwrapped));
-        }
-    }
-
-    #[must_use]
-    pub(crate) fn bounds_copy(&self, lat_lng: &LatLng) -> UnwrappedLatLng {
-        match &self.limits.bounds {
-            Some(bounds) if self.view.world().wraps() => bounds.nearest_copy(lat_lng),
-            _ => UnwrappedLatLng::as_given(*lat_lng),
-        }
     }
 
     /// Whether [`ConstrainMode::WidthAndHeight`] walls the view in the first
@@ -620,7 +582,7 @@ impl TransformState {
     fn enter_single_copy(&self, center: UnwrappedLatLng) -> UnwrappedLatLng {
         if self.walled_in_one_copy()
             && self.limits.bounds.is_none()
-            && !(-constants::LONGITUDE_MAX..=constants::LONGITUDE_MAX).contains(&center.longitude())
+            && !(-LONGITUDE_MAX..=LONGITUDE_MAX).contains(&center.longitude())
         {
             UnwrappedLatLng::as_given(self.view.world().wrap(center.unwrapped()))
         } else {
@@ -636,7 +598,7 @@ impl TransformState {
     pub(crate) fn rebase_copy_for_limits(&mut self) -> f64 {
         let current = self.view.center_unwrapped();
         let copy = if self.limits.bounds.is_some() {
-            self.bounds_copy(&current.unwrapped())
+            UnwrappedLatLng::as_given(self.domain().bounds_copy(current.unwrapped()))
         } else {
             self.enter_single_copy(current)
         };
@@ -644,7 +606,7 @@ impl TransformState {
         if shift.abs() > 1e-9 {
             let focus = self.view.world().project_from_center(&copy.unwrapped(), 1.0 / TILE_SIZE_D);
             if focus.x.is_finite() && focus.y.is_finite() {
-                self.update(|p| p.pose.focus = focus);
+                self.edit(|p| p.pose.focus = focus);
                 return shift;
             }
         }
@@ -656,11 +618,6 @@ impl TransformState {
     #[must_use]
     pub(crate) fn moves_between_copies(&self) -> bool {
         self.view.world().wraps() && self.limits.bounds.is_none() && !self.walled_in_one_copy()
-    }
-
-    #[must_use]
-    pub(crate) fn min_zoom_for_screen_bounds(&self) -> Option<f64> {
-        min_zoom_for_screen_bounds(&self.view, &self.limits, self.center_world_box)
     }
 
     // MARK: - Placement & movement
@@ -677,7 +634,7 @@ impl TransformState {
         anchor: &ScreenCoordinate,
         height: f64,
     ) -> Result<(), Error> {
-        self.hold_location(lat_lng, &self.view.invert_y(*anchor), height, AxisRegimes::RESTING)
+        self.hold_location(lat_lng, anchor, height, AxisRegimes::RESTING, None)
     }
 
     pub(crate) fn hold_location(
@@ -686,17 +643,24 @@ impl TransformState {
         anchor: &ScreenCoordinate,
         height: f64,
         regimes: AxisRegimes,
+        latch: Option<BearingLatch>,
     ) -> Result<(), Error> {
-        if self.view.is_globe() {
-            if let Some(center) =
+        let center = if self.view.is_globe() {
+            let Some(center) =
                 VerticalPerspectiveProjection::center_for_location_at_point(&self.view, lat_lng, anchor, height)
-            {
-                self.move_on_globe(center, regimes);
-            }
-            return Ok(());
-        }
-        let center = self.center_for_lat_lng_at(lat_lng, anchor, height)?;
-        self.set_position(&UnwrappedLatLng::as_given(center), self.view.zoom(), regimes);
+            else {
+                return Ok(());
+            };
+            center
+        } else {
+            self.center_for_lat_lng_at(lat_lng, anchor, height)?
+        };
+        self.commit_pose(
+            self.pose_at(center, MercatorZoom(self.view.zoom())),
+            ZoomIntent::KeepApparent(self.view.apparent_zoom()),
+            regimes,
+            latch,
+        );
         Ok(())
     }
 
@@ -714,148 +678,34 @@ impl TransformState {
         let (scale, world) = (view.scale(), view.world());
         let cc = world.project(&view.center(WrapMode::Unwrapped), scale);
         let lc = world.project(lat_lng, scale);
-        let ac = world.project(&view.location_at_pixel(anchor, height, WrapMode::Unwrapped)?, scale);
+        let ac = world.project(&view.screen_coordinate_to_lat_lng_at(anchor, height, WrapMode::Unwrapped)?, scale);
         world.unproject(&Point::new(cc.x + lc.x - ac.x, cc.y + lc.y - ac.y), scale, WrapMode::Unwrapped)
     }
 
-    pub(crate) fn move_on_globe(&mut self, center: LatLng, regimes: AxisRegimes) {
-        let (center, zoom) = self.globe_position(center, regimes);
-        self.set_position(&center, zoom, regimes);
-    }
-
-    pub(crate) fn globe_position(&self, center: LatLng, regimes: AxisRegimes) -> (UnwrappedLatLng, f64) {
-        let target =
-            if regimes.pan == Regime::Resting { self.constrained_center(&center, self.view.zoom()) } else { center };
-        (UnwrappedLatLng::as_given(target), self.view.zoom_at_latitude(target.latitude()))
-    }
-
-    fn lat_lng_zoom_params(
-        &self,
-        lat_lng: &UnwrappedLatLng,
-        zoom: f64,
-        regimes: AxisRegimes,
-    ) -> Option<(f64, Point<f64>)> {
-        if !zoom.is_finite() {
-            return None;
-        }
-        let (world, globe, lat_lng) = (self.view.world(), self.view.is_globe(), lat_lng.unwrapped());
-        let pan_elastic = regimes.pan == Regime::Elastic;
-        let zoom_elastic = regimes.zoom == Regime::Elastic;
-        let constrained = if pan_elastic && globe {
-            let max_lat = VerticalPerspectiveProjection::max_latitude(&self.view, zoom).max(MAX_ELASTIC_GLOBE_LAT);
-            LatLng::saturating(
-                mln_style::math::clamp_f64(lat_lng.latitude(), -max_lat, max_lat),
-                lat_lng.longitude(),
-                WrapMode::Unwrapped,
-            )
-        } else if !pan_elastic
-            && world.wraps()
-            && let Some(bounds) = &self.limits.bounds
-        {
-            bounds.constrain(&lat_lng)
-        } else {
-            lat_lng
-        };
-        let zoom_dom = zoom_axis(self, constrained.latitude(), globe, self.relaxes_screen_bounds(regimes));
-        let scale = zoom_scale(if zoom_elastic { zoom_dom.clamp_physical(zoom) } else { zoom_dom.clamp_resting(zoom) });
-        let ws = world_size(scale);
-        let (mut u, mut v) = focus_pixels(&self.view, &constrained, scale)?;
-        if !pan_elastic {
-            (u, v) = clamp_pan_pixels(
-                &self.view,
-                &self.limits,
-                self.center_world_box,
-                scale,
-                u,
-                v,
-                !self.relaxes_screen_bounds(regimes),
-            );
-        } else if !globe {
-            let elastic = world.elastic_world_box();
-            if !world.wraps() {
-                u = mln_style::math::clamp_f64(u, (elastic.min.x - 0.5) * ws, (elastic.max.x - 0.5) * ws);
-            }
-            v = mln_style::math::clamp_f64(v, (elastic.min.y - 0.5) * ws, (elastic.max.y - 0.5) * ws);
-        }
-        Some((scale, Point::new(u / ws, v / ws)))
-    }
-
     pub fn set_lat_lng_zoom(&mut self, lat_lng: &UnwrappedLatLng, zoom: f64) {
-        self.set_position(lat_lng, zoom, AxisRegimes::RESTING);
-    }
-
-    pub(crate) fn set_position(&mut self, lat_lng: &UnwrappedLatLng, zoom: f64, regimes: AxisRegimes) {
-        if let Some((scale, focus)) = self.lat_lng_zoom_params(lat_lng, zoom, regimes) {
-            self.update(|p| {
-                p.pose.scale = scale;
-                p.pose.focus = focus;
-            });
-        }
-    }
-
-    pub(crate) fn place_camera(
-        &mut self,
-        mut placement: CameraPlacement,
-        regimes: AxisRegimes,
-        latch: Option<BearingLatch>,
-    ) {
-        if regimes.pitch == Regime::Exempt {
-            placement.pitch = placement.pitch.map(|p| {
-                mln_style::math::clamp_f64(p, crate::camera::constants::PITCH_MIN, crate::camera::constants::PITCH_MAX)
-            });
-        }
-        let position = placement.lat_lng_zoom.and_then(|(lat_lng, zoom)| {
-            if !regimes.is_exempt() {
-                return self.lat_lng_zoom_params(&lat_lng, zoom, regimes);
-            }
-            if !zoom.is_finite() {
-                return None;
-            }
-            let min_zoom = if self.view.is_globe() {
-                Self::globe_zoom(crate::camera::constants::MIN_ZOOM, lat_lng.latitude())
+        if zoom.is_finite() {
+            let zoom = MercatorZoom(zoom);
+            let desired = self.pose_at(lat_lng.unwrapped(), zoom);
+            let regimes = if self.projection_at(zoom) == self.view.params().projection {
+                AxisRegimes::POSITION
             } else {
-                crate::camera::constants::MIN_ZOOM
+                AxisRegimes::RESTING
             };
-            let scale = zoom_scale(mln_style::math::clamp_f64(zoom, min_zoom, crate::camera::constants::MAX_ZOOM));
-            let focus = self.view.world().project_from_center(&lat_lng.unwrapped(), 1.0 / TILE_SIZE_D);
-            (focus.x.is_finite() && focus.y.is_finite()).then_some((scale, focus))
-        });
-        self.update(|p| {
-            if let Some(padding) = placement.padding {
-                p.pose.padding = padding;
-            }
-            if let Some(fov) = placement.fov.filter(|v| v.is_finite()) {
-                p.pose.fov = fov;
-            }
-            if let Some(bearing) = placement.bearing.filter(|v| v.is_finite()) {
-                p.pose.bearing = bearing;
-            }
-            if let Some(roll) = placement.roll.filter(|v| v.is_finite()) {
-                p.pose.roll = roll;
-            }
-            if let Some(pitch) = placement.pitch.filter(|v| v.is_finite()) {
-                p.pose.pitch = pitch;
-            }
-            if let Some(alt_m) = placement.center_altitude.filter(|v| v.is_finite()) {
-                p.pose.center_altitude = alt_m;
-            }
-            if let Some((scale, focus)) = position {
-                p.pose.scale = scale;
-                p.pose.focus = focus;
-            }
-        });
-        self.clamp_orientation(regimes, latch);
+            self.commit_pose(desired, ZoomIntent::Absolute, regimes, None);
+        }
     }
 
     pub(crate) fn set_center_altitude(&mut self, alt_m: f64) {
         if alt_m.is_finite() {
-            self.update(|p| p.pose.center_altitude = alt_m);
+            let desired = self.desired.take();
+            self.edit(|p| p.pose.center_altitude = alt_m);
+            self.desired = desired;
         }
     }
 
     pub(crate) fn set_terrain_min_elevation(&mut self, min_elevation: Option<f64>) {
         if min_elevation.is_none_or(f64::is_finite) {
-            self.update(|p| p.terrain_min_elevation = min_elevation);
+            self.edit(|p| p.terrain_min_elevation = min_elevation);
         }
     }
 
@@ -873,16 +723,41 @@ impl TransformState {
         if raised == 0.0 {
             return false;
         }
-        let (zoom, center, raw_pitch, before) = (
-            view.zoom() + (distance / raised).log2(),
-            view.center_unwrapped(),
-            across.atan2(up),
-            view.params().clone(),
-        );
-        self.set_lat_lng_zoom(&center, zoom);
-        self.set_pitch(raw_pitch);
-        self.clamp_orientation(AxisRegimes::RESTING, None);
-        *self.view.params() != before
+        let pose =
+            Pose { scale: self.view.scale() * (distance / raised), pitch: across.atan2(up), ..view.params().pose };
+        let raised = self.resolve_pose(pose, ZoomIntent::Absolute, AxisRegimes::RESTING, None);
+        let already_raised = self.desired.is_some();
+        let desired = self
+            .desired
+            .take()
+            .unwrap_or_else(|| ResolvedPose { pose: view.params().pose, projection: view.params().projection.clone() });
+        let changed = self.replace_pose(raised);
+        self.desired = (changed || already_raised).then_some(desired);
+        changed
+    }
+
+    pub(crate) fn restore_desired(&mut self) {
+        if let Some(desired) = self.desired.take() {
+            let mut pose = desired.pose;
+            if desired.projection.world() != self.view.world() {
+                pose.focus = self.view.world().project_from_center(&desired.center(), 1.0 / TILE_SIZE_D);
+            }
+            pose.center_altitude = self.view.center_altitude();
+            self.commit_pose(pose, ZoomIntent::Absolute, AxisRegimes::RESTING, None);
+        }
+    }
+
+    /// Probe clearance off-screen so a repeated correction leaves the displayed revision alone.
+    pub(crate) fn terrain_trial(&self) -> Option<Self> {
+        self.desired.as_ref()?;
+        let mut trial = self.clone();
+        trial.restore_desired();
+        Some(trial)
+    }
+
+    pub(crate) fn display_trial(&mut self, trial: Self) {
+        self.replace(trial.view.params().clone());
+        self.desired = trial.desired;
     }
 
     pub(crate) fn recenter_on(&mut self, hit: &GroundHit) -> bool {
@@ -896,23 +771,21 @@ impl TransformState {
         }) else {
             return false;
         };
-        let mut moved = self.clone();
-        moved.set_center_altitude(altitude);
-        moved.set_lat_lng_zoom(&center, zoom);
-        let landed = moved.view.center(WrapMode::Unwrapped);
-        let refused = (moved.view.zoom() - zoom).abs() > 1e-9
+        // Refuse a correction that would move the eye off the line of sight.
+        let desired = Pose { center_altitude: altitude, ..self.pose_at(center.unwrapped(), MercatorZoom(zoom)) };
+        let moved = self.resolve_pose(desired, ZoomIntent::Absolute, AxisRegimes::RESTING, None);
+        let landed = moved.center();
+        if (moved.zoom().0 - zoom).abs() > 1e-9
             || (landed.latitude() - center.latitude()).abs() > 1e-9
-            || (landed.longitude() - center.longitude()).abs() > 1e-9
-            || moved.view.pitch() > moved.max_pitch_now() + 1e-9
-            || moved.locked_bearing_rad_now().is_some_and(|locked| {
-                mln_style::math::wrap(moved.view.bearing_rad() - locked, -std::f64::consts::PI, std::f64::consts::PI)
-                    .abs()
-                    > 1e-6
-            });
-        if refused {
+            || mln_style::math::wrap(landed.longitude() - center.longitude(), -180.0, 180.0).abs() > 1e-9
+            || (moved.pose.pitch - desired.pitch).abs() > 1e-9
+            || mln_style::math::wrap(moved.pose.bearing - desired.bearing, -std::f64::consts::PI, std::f64::consts::PI)
+                .abs()
+                > 1e-6
+        {
             return false;
         }
-        *self = moved;
+        self.replace_pose(moved);
         true
     }
 
@@ -951,19 +824,18 @@ impl TransformState {
         let loc = UnwrappedLatLng::as_given(
             view.lat_lng_near_center(&VerticalPerspectiveProjection::surface_vector_to_lat_lng(point / length)?),
         );
-        let r0 = VerticalPerspectiveProjection::globe_radius_pixels(world_size(1.0), loc.latitude());
+        let r0 = VerticalPerspectiveProjection::globe_radius_at(ApparentZoom(0.0));
+        let apparent = scale_zoom(view.camera_to_center_distance() / distance / r0);
         Some((
             loc,
             (length - 1.0) * VerticalPerspectiveProjection::GLOBE_RADIUS_METERS,
-            scale_zoom(view.camera_to_center_distance() / distance / r0),
+            view.params().projection.zoom_for_apparent(ApparentZoom(apparent), loc.latitude()).0,
         ))
     }
 
     fn height_meters_per_pixel(view: &View) -> f64 {
         if view.is_globe() {
-            let lat = view.center(WrapMode::Unwrapped).latitude();
-            VerticalPerspectiveProjection::GLOBE_RADIUS_METERS
-                / VerticalPerspectiveProjection::globe_radius_pixels(world_size(view.scale()), lat)
+            VerticalPerspectiveProjection::GLOBE_RADIUS_METERS / view.globe_radius()
         } else {
             view.meters_per_pixel()
         }

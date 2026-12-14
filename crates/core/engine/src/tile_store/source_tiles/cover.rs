@@ -4,7 +4,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mln_style::collections::VecMap;
-use mln_style::geo::WrapMode;
 use mln_style::hash::HashSet;
 use mln_style::range::Range;
 use mln_style::time::Instant;
@@ -12,8 +11,6 @@ use mln_style::time::Instant;
 use super::{
     CoverUpdate, GLOBE_BASE_LEVEL_MAX_RADIUS, GLOBE_BASE_LEVEL_MAX_ZOOM, Place, Rendered, SourceTiles, TileFade,
 };
-use crate::camera::VerticalPerspectiveProjection;
-use crate::geo::world_size;
 use crate::layer::tile_layout::LayoutParams;
 use crate::tile::tile_range::TileRange;
 use crate::tile::{OverscaledTileID, UnwrappedTileID};
@@ -58,10 +55,7 @@ pub(super) fn keeps_globe_base_level(
         return false;
     }
     let size = state.size();
-    let radius = VerticalPerspectiveProjection::globe_radius_pixels(
-        world_size(state.scale()),
-        state.center(WrapMode::Unwrapped).latitude(),
-    );
+    let radius = state.globe_radius();
     radius <= GLOBE_BASE_LEVEL_MAX_RADIUS * f64::from(std::cmp::max(size.width, size.height))
 }
 

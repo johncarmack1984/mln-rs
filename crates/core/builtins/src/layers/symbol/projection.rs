@@ -28,8 +28,8 @@ pub(crate) fn tile_skew_vectors(state: &View) -> (DVec2, DVec2) {
     let cos_roll = state.roll().cos();
     let sin_roll = state.roll().sin();
     let cos_pitch = state.pitch().cos();
-    let cos_bearing = (-state.angle()).cos();
-    let sin_bearing = (-state.angle()).sin();
+    let cos_bearing = state.bearing_rad().cos();
+    let sin_bearing = state.bearing_rad().sin();
     let unit = |v: DVec2| if v.length() < 1.0e-9 { DVec2::ZERO } else { v / v.length() };
     let vec_south = unit(DVec2::new(
         -cos_bearing * cos_pitch * sin_roll - sin_bearing * cos_roll,
@@ -975,7 +975,7 @@ mod tests {
         let center = UnwrappedLatLng::new(n.sinh().atan().to_degrees(), 2000.5 / 4096.0 * 360.0 - 180.0).unwrap();
         state.set_lat_lng_zoom(&center, 12.5);
         state.set_pitch(60f64.to_radians());
-        state.set_angle(0.4);
+        state.set_bearing_rad(-0.4);
         (tile, state.view().clone())
     }
 
@@ -1064,7 +1064,7 @@ mod tests {
         state.set_size(Size::new(512, 512));
         state
             .set_limits(mln_engine::camera::CameraLimits {
-                max_pitch: mln_engine::camera::PitchLimit::Fixed(85f64.to_radians()),
+                max_pitch: mln_engine::camera::PitchLimit::Fixed(85.0),
                 ..mln_engine::camera::CameraLimits::default()
             })
             .unwrap();

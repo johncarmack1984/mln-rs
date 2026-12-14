@@ -114,7 +114,7 @@ impl CameraStamp {
         let center = view.center(mln_style::geo::WrapMode::Unwrapped);
         CameraStamp {
             zoom: view.zoom(),
-            angle: view.angle(),
+            angle: -view.bearing_rad(),
             pitch: view.pitch(),
             center: [center.latitude(), center.longitude()],
         }
@@ -640,7 +640,7 @@ impl Drapes {
                 key.tiles.extend(source.stamps(found.clone(), drape.tile.to_unwrapped(), self.globe));
             }
             if by_bearing {
-                key.bearing = Some(drape.transform.view.angle());
+                key.bearing = Some(-drape.transform.view.bearing_rad());
             }
             key.lit = lit;
             key.has_transition |= transitioning;

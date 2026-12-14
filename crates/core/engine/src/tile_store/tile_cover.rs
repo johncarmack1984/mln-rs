@@ -737,7 +737,7 @@ mod globe {
         let whole_zoom = |zoom: f64| if state.round_zoom { zoom.round() } else { zoom.floor() };
 
         let center_lat_lng = transform.center(mln_style::geo::WrapMode::Unwrapped);
-        let center_scale_log2 = VerticalPerspectiveProjection::planet_scale(center_lat_lng.latitude()).log2();
+        let center_scale_log2 = transform.params().projection.zoom_offset(center_lat_lng.latitude());
         let center_unit = VerticalPerspectiveProjection::surface_vector(&center_lat_lng);
         // Over terrain, the center at its altitude, where the camera stands
         // it on the ground. Without terrain the ground is at sea level, as

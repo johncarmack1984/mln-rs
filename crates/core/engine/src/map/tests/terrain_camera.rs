@@ -97,7 +97,7 @@ pub(super) fn pixel(view: &View, world: DVec2, height: f64) -> DVec2 {
     let size = view.size();
     DVec2::new(
         (clip.x / clip.w + 1.0) * f64::from(size.width) / 2.0,
-        (clip.y / clip.w + 1.0) * f64::from(size.height) / 2.0,
+        (1.0 - clip.y / clip.w) * f64::from(size.height) / 2.0,
     )
 }
 
@@ -240,7 +240,7 @@ fn an_anchored_ease_on_a_steep_slope_ends_at_rest() {
     let mut transform = Transform::new(ConstrainMode::HeightOnly);
     transform.resize(Size::new(512, 512)).unwrap();
     let mut limits = *transform.state().limits();
-    limits.max_pitch = crate::camera::PitchLimit::Fixed(85f64.to_radians());
+    limits.max_pitch = crate::camera::PitchLimit::Fixed(85.0);
     transform.set_limits(limits).unwrap();
     transform.set_terrain(Some(TerrainGround { elevation: Some(Arc::clone(&ground)), clamped: true }));
     let clock = crate::tests::hold_clock(&transform.frame_clock());
@@ -266,7 +266,7 @@ fn an_anchored_ease_on_a_steep_slope_ends_at_rest() {
             &CameraOptions {
                 zoom: Some(transform.view().zoom() + 1.0),
                 pitch: Some(pitch),
-                bearing: Some(-mln_style::math::rad2deg(transform.view().angle()) - 20.0),
+                bearing: Some(mln_style::math::rad2deg(transform.view().bearing_rad()) - 20.0),
                 anchor: Some(ScreenCoordinate::new(anchor.0, anchor.1)),
                 ..Default::default()
             },
@@ -483,8 +483,7 @@ fn removing_terrain_clamps_restored_pose_against_current_limits() {
     assert!(map.snapshot().view.camera.zoom < 13.9, "terrain eye-raising should lower zoom below 13.9");
     assert_abs_diff_eq!(map.snapshot().view.camera.bearing, 0.0, epsilon = 1e-6);
 
-    // Tighten bearing to always north-up while terrain is active, then remove
-    // terrain so `Asked::restore` runs.
+    // Tighten the lock before removing terrain and restoring the desired pose.
     map.set_bounds(&crate::camera::BoundOptions {
         bearing: Some(crate::camera::BearingLimit::NORTH_UP),
         ..Default::default()

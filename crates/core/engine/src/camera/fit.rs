@@ -2,15 +2,18 @@
 
 use glam::{DMat4, DVec3};
 use mln_style::error::Error;
-use mln_style::geo::{LatLng, LatLngBounds, UnwrappedLatLng, WrapMode};
+use mln_style::geo::{LatLng, LatLngBounds, WrapMode};
 use mln_style::geometry::Point;
 
+use crate::camera::constraints::{AxisRegimes, ZoomIntent};
 use crate::camera::map_view::ViewProjection;
 use crate::camera::transform::Transform;
 use crate::camera::transform::anchor::FlatCameraFrame;
 use crate::camera::view::max_mercator_horizon_angle;
 use crate::camera::view_converter::lat_lng_for_pixel;
-use crate::camera::{CameraOptions, Elevation, VerticalPerspectiveProjection, View, scale_zoom, zoom_scale};
+use crate::camera::{
+    CameraOptions, Elevation, MercatorZoom, VerticalPerspectiveProjection, View, scale_zoom, zoom_scale,
+};
 use crate::geo::{EdgeInsets, ScreenCoordinate, world_size};
 use crate::log_target;
 
@@ -133,11 +136,11 @@ fn camera_for_pixels(
     let current_zoom = transform.view().zoom();
     let mut zoom = current_zoom;
     if min_scale > 0.0 {
-        zoom = mln_style::math::clamp_f64(
-            f64::min(zoom + min_scale.log2(), max_zoom),
-            transform.state().min_zoom(),
-            transform.state().limits().max_zoom,
-        );
+        zoom = transform
+            .state()
+            .domain()
+            .zoom(transform.view().center_unwrapped().latitude(), false)
+            .clamp_resting(f64::min(zoom + min_scale.log2(), max_zoom));
     } else {
         tracing::error!(
             target: log_target::GENERAL,
@@ -225,20 +228,10 @@ fn camera_for_lat_lngs_on_globe(
 
     // Solve with the padding and pitch the returned camera is shown with.
     let mut state = transform.state().clone();
-    state.place_camera(
-        crate::camera::CameraPlacement {
-            padding: Some(*padding),
-            roll: Some(0.0),
-            lat_lng_zoom: Some((UnwrappedLatLng::as_given(fit_center), fit_zoom)),
-            ..crate::camera::CameraPlacement::default()
-        },
-        crate::camera::transform_state::AxisRegimes {
-            pitch: crate::camera::transform_state::Regime::Elastic,
-            bearing: crate::camera::transform_state::Regime::Elastic,
-            ..crate::camera::transform_state::AxisRegimes::RESTING
-        },
-        None,
-    );
+    let mut pose = state.pose_at(fit_center, MercatorZoom(fit_zoom));
+    pose.padding = *padding;
+    pose.roll = 0.0;
+    state.commit_pose(pose, ZoomIntent::Absolute, AxisRegimes::POSITION, None);
     let matrix = state.view().globe_view_projection_matrix();
     let size = state.view().size();
     let width = f64::from(size.width);
@@ -292,12 +285,15 @@ fn camera_for_lat_lngs_on_globe(
         tracing::warn!(target: log_target::GENERAL, "Unable to fit the bounds on the globe; keeping the flat fit.");
         return Ok(fit);
     }
+    // A fit uses the public zoom floor even when the globe could pan
+    // to a higher latitude at a lower Mercator zoom.
     Ok(CameraOptions {
-        zoom: Some(mln_style::math::clamp_f64(
-            f64::min(state.view().zoom() + scale_zoom(smallest), max_zoom),
-            state.min_zoom(),
-            state.limits().max_zoom,
-        )),
+        zoom: Some(
+            state
+                .domain()
+                .zoom(0.0, false)
+                .clamp_resting(f64::min(state.view().zoom() + scale_zoom(smallest), max_zoom)),
+        ),
         ..fit
     })
 }
@@ -511,7 +507,7 @@ pub(crate) fn camera_for_box(
             if let Some(hit) = ground.and_then(|g| view.ground_at_pixel(&pt, g)) {
                 ground_points.push(hit.location(view.world(), WrapMode::Unwrapped));
             } else if view.has_lat_lng_at(&pt, center_alt)
-                && let Ok(ll) = view.location_at_pixel(&pt, center_alt, WrapMode::Unwrapped)
+                && let Ok(ll) = view.screen_coordinate_to_lat_lng_at(&pt, center_alt, WrapMode::Unwrapped)
             {
                 ground_points.push(ll);
             }
@@ -737,8 +733,7 @@ fn camera_for_box_globe(
     let d = 0.5 * f64::from(size.height) / (view.perspective_fov() / 2.0).tan();
     let view_center = view.center(WrapMode::Unwrapped);
     let view_center_vec = VerticalPerspectiveProjection::surface_vector(&view_center);
-    let radius_px =
-        VerticalPerspectiveProjection::globe_radius_pixels(world_size(view.scale()), view_center.latitude());
+    let radius_px = view.globe_radius();
     let max_arc = (BOX_MAX_GROUND_REACH * d / radius_px).min(std::f64::consts::FRAC_PI_2);
 
     // Pull horizon-grazing points at high zoom inside `BOX_MAX_GROUND_REACH * d`.
@@ -809,7 +804,8 @@ fn camera_for_box_globe(
     let (sin_p, cos_p) = view.pitch().sin_cos();
     let (sin_psi, cos_psi) = (view.roll() - view.north_orientation_angle()).sin_cos();
     let fit_scale = perspective_box_scale(&relative, (0.5 * vw, 0.5 * vh), d, (sin_p, cos_p), (sin_psi, cos_psi))?;
-    let zoom = view.zoom_at_latitude(target_center.latitude()) + fit_scale.log2();
+    let zoom =
+        view.params().projection.zoom_for_apparent(view.apparent_zoom() + fit_scale.log2(), target_center.latitude()).0;
     Some((view.lat_lng_near_center(&target_center), zoom))
 }
 

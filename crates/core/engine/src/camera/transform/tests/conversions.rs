@@ -418,13 +418,19 @@ fn mercator_answers() -> Vec<(String, f64)> {
             view.lat_lng_to_screen_coordinate(&ll(center_ll.latitude() + 0.001, center_ll.longitude() - 0.002));
         add("screen x", screen.x);
         add("screen y", screen.y);
-        let at_screen = view.screen_coordinate_to_lat_lng(&sc(50.0, 60.0), WrapMode::Unwrapped).unwrap();
+        let at_screen =
+            view.screen_coordinate_to_lat_lng(&sc(50.0, f64::from(size.height) - 60.0), WrapMode::Unwrapped).unwrap();
         add("at screen latitude", at_screen.latitude());
         add("at screen longitude", at_screen.longitude());
         add("max pitch scale factor", view.max_pitch_scale_factor());
 
         let mut moved = state.clone();
-        moved.move_lat_lng(&ll(center_ll.latitude() + 0.01, center_ll.longitude() + 0.02), &sc(100.0, 150.0)).unwrap();
+        moved
+            .move_lat_lng(
+                &ll(center_ll.latitude() + 0.01, center_ll.longitude() + 0.02),
+                &sc(100.0, f64::from(size.height) - 150.0),
+            )
+            .unwrap();
         add("moved latitude", moved.view().center(WrapMode::Unwrapped).latitude());
         add("moved longitude", moved.view().center(WrapMode::Unwrapped).longitude());
 
@@ -482,7 +488,7 @@ fn mercator_keeps_its_answers() {
         ("San Francisco camera y", 0.386_679_510_709_237_56, MERCATOR),
         ("San Francisco camera z", 0.000_183_105_468_75, MERCATOR),
         ("San Francisco screen x", 236.533_398_455_225_52, THROUGH_SCREEN),
-        ("San Francisco screen y", 256.556_825_795_493_86, THROUGH_SCREEN),
+        ("San Francisco screen y", 255.443_174_204_506_14, THROUGH_SCREEN),
         ("San Francisco at screen latitude", 37.764_423_616_805_36, THROUGH_SCREEN),
         ("San Francisco at screen longitude", -122.450_054_415_613_64, THROUGH_SCREEN),
         ("San Francisco max pitch scale factor", 1.5, MAX_PITCH_SCALE_FACTOR),
@@ -503,7 +509,7 @@ fn mercator_keeps_its_answers() {
         ("Sydney camera y", 0.600_092_251_458_776_2, MERCATOR),
         ("Sydney camera z", 0.191_283_082_755_496_02, MERCATOR),
         ("Sydney screen x", 390.023_731_355_705_93, THROUGH_SCREEN),
-        ("Sydney screen y", 310.019_179_322_483_1, THROUGH_SCREEN),
+        ("Sydney screen y", 289.980_820_677_516_9, THROUGH_SCREEN),
         ("Sydney at screen latitude", -47.379_211_768_724_836, THROUGH_SCREEN),
         ("Sydney at screen longitude", 178.081_512_635_435_4, THROUGH_SCREEN),
         ("Sydney max pitch scale factor", 1.0, MAX_PITCH_SCALE_FACTOR),
@@ -524,7 +530,7 @@ fn mercator_keeps_its_answers() {
         ("Arctic camera y", 0.821_467_012_244_570_4, MERCATOR),
         ("Arctic camera z", 0.346_259_366_253_257_8, MERCATOR),
         ("Arctic screen x", 483.831_518_150_223_64, THROUGH_SCREEN),
-        ("Arctic screen y", 463.852_284_095_300_9, THROUGH_SCREEN),
+        ("Arctic screen y", 304.147_715_904_699_1, THROUGH_SCREEN),
         ("Arctic at screen latitude", 15.513_337_760_683_484, THROUGH_SCREEN),
         ("Arctic at screen longitude", 87.665_272_005_597_84, THROUGH_SCREEN),
         ("Arctic max pitch scale factor", 1.169_744_133_949_279_8, MAX_PITCH_SCALE_FACTOR),

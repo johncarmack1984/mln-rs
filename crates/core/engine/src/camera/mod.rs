@@ -37,6 +37,7 @@ pub use elevation::Elevation;
 pub use frame_transform::{ClipDepthRange, FrameTransform};
 #[cfg(test)]
 pub(crate) use ground::GroundHit;
+pub(crate) use map_view::{ApparentZoom, MercatorZoom};
 pub use map_view::{Camera, LogicalExtent, MapView, ViewProjection, Viewport};
 pub use mode::{ConstrainMode, GlobePanMode};
 pub(crate) use options::fit_camera_on;
@@ -60,7 +61,7 @@ pub use spring::{Spring, rubber_band, rubber_band_inv};
 pub use tile_coordinate::TileCoordinate;
 pub use tile_projector::TileProjector;
 pub use transform::{CameraCommandId, CommandEnd, FrameClock};
-pub(crate) use transform_state::CameraPlacement;
+pub(crate) use transform_state::ProjectionResolver;
 pub use transform_state::TransformState;
 pub use vertical_perspective_projection::{CenterAndBearing, VerticalPerspectiveProjection};
 pub use view::{NorthOrientation, View, scale_zoom, zoom_scale};

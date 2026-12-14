@@ -970,7 +970,7 @@ impl Layer for RenderFillExtrusionLayer {
         let roof_height = f64::from(evaluated.fill_extrusion_roof_height.evaluate(&context));
         let mut offset = glam::Vec2::from(*evaluated.fill_extrusion_translate.uniform()) * region.pixels_to_tile_units;
         if *evaluated.fill_extrusion_translate_anchor.uniform() == TranslateAnchorType::Viewport {
-            offset = glam::Vec2::from_angle(-(region.view.angle() as f32)).rotate(offset);
+            offset = glam::Vec2::from_angle(region.view.bearing_rad() as f32).rotate(offset);
         }
         // The roof as the tile's layout laid it out, at the tile's zoom.
         let layout_context = mln_style::expression::EvaluationContext::with_zoom_feature(

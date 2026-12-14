@@ -2,7 +2,7 @@
 //! occlusion, how it keeps the planet's size, its limits, and its eases,
 //! flights and fits.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use approx::{assert_abs_diff_eq, assert_ulps_eq};
 use glam::DVec3;
@@ -12,7 +12,6 @@ use mln_style::geo::LatLngBounds;
 use mln_style::geometry::Point;
 use mln_style::math::deg2rad;
 
-use super::super::ProjectionForZoomFn;
 use super::*;
 use crate::camera::{CameraDelta, GesturePhase, TileProjector};
 use crate::tile::UnwrappedTileID;
@@ -71,7 +70,7 @@ fn globe_projection_transition_past_either_end() {
 // would, at a zoom only the globe allows.
 #[test]
 fn animation_into_the_globe_takes_the_globes_minimum_zoom() {
-    let projection_for_zoom = |zoom: f64| {
+    let projection = |zoom: f64| {
         if zoom < 3.0 { ViewProjection::vertical_perspective() } else { ViewProjection::mercator() }
     };
     // A viewport taller than the world raises Mercator's minimum zoom, which
@@ -81,9 +80,7 @@ fn animation_into_the_globe_takes_the_globes_minimum_zoom() {
             for fly in [false, true] {
                 let mut transform = new_transform();
                 transform.resize(size).unwrap();
-                let projection_for_zoom_fn: ProjectionForZoomFn = Rc::new(projection_for_zoom);
-                transform.set_projection_for_zoom(Some(projection_for_zoom_fn));
-                transform.set_projection(projection_for_zoom(5.0));
+                transform.set_projection_resolver(ProjectionResolver::ByZoom(Arc::new(projection)));
                 transform.jump_to(&CameraOptions { center: Some(center), zoom: Some(5.0), ..Default::default() });
                 let camera = CameraOptions { center: Some(center), zoom: Some(zoom), ..Default::default() };
                 let animation = AnimationOptions::new(Duration::from_millis(1000));
@@ -96,8 +93,10 @@ fn animation_into_the_globe_takes_the_globes_minimum_zoom() {
                 // As the map does each frame, the projection follows the zoom.
                 for frame in 1..=20 {
                     transform.update_transitions(Some(start + Duration::from_millis(50 * frame)));
-                    let projection = projection_for_zoom(transform.view().zoom());
-                    transform.set_projection(projection);
+                    assert_eq!(
+                        transform.view().is_globe(),
+                        transform.state().is_globe_at_zoom(transform.view().zoom())
+                    );
                 }
                 assert!(transform.state().view().is_globe());
                 assert_abs_diff_eq!(zoom, transform.view().zoom(), epsilon = 1e-9);
@@ -138,10 +137,7 @@ fn the_center_draws_at_the_middle_of_the_globe_view() {
     let state = transform.state();
     assert!(state.view().is_globe());
 
-    let radius = VerticalPerspectiveProjection::globe_radius_pixels(
-        world_size(state.view().scale()),
-        state.view().center(WrapMode::Unwrapped).latitude(),
-    );
+    let radius = state.view().globe_radius();
     let m = VerticalPerspectiveProjection::globe_view_projection_matrix(state.view(), radius);
     let center = VerticalPerspectiveProjection::surface_vector(&state.view().center(WrapMode::Unwrapped));
     let surface = center.extend(1.0);
@@ -158,10 +154,7 @@ fn the_center_draws_at_the_middle_of_the_globe_view() {
 fn the_globes_matrices_follow_the_camera() {
     let mut transform = globe(ll(20.0, -40.0), 2.5, 35.0, 25.0);
     let check = |state: &TransformState| {
-        let radius = VerticalPerspectiveProjection::globe_radius_pixels(
-            world_size(state.view().scale()),
-            state.view().center(WrapMode::Unwrapped).latitude(),
-        );
+        let radius = state.view().globe_radius();
         let expected = VerticalPerspectiveProjection::globe_view_projection_matrix(state.view(), radius);
         let plane = VerticalPerspectiveProjection::clipping_plane(state.view(), radius);
         let camera = VerticalPerspectiveProjection::camera_position(state.view(), radius);
@@ -228,38 +221,30 @@ fn off_globe_pixels_snap_to_the_horizon() {
 #[test]
 fn poles_are_reachable_and_zoom_follows_latitude() {
     let mut transform = globe(ll(0.0, 0.0), 0.0, 0.0, 0.0);
-    let radius_at_equator = globe_radius(transform.state());
+    let radius_at_equator = transform.view().globe_radius();
     transform.jump_to(&CameraOptions { center: Some(ll(80.0, 0.0)), ..Default::default() });
     assert_abs_diff_eq!(80.0, transform.view().center(WrapMode::Wrapped).latitude(), epsilon = 1e-9);
     // Moving the center towards the pole lowers the zoom by log2(cos 80),
     // below the map's minimum zoom of 0, so the planet keeps its size on
     // screen.
-    assert_abs_diff_eq!(
-        VerticalPerspectiveProjection::zoom_adjustment(0.0, 80.0),
-        transform.view().zoom(),
-        epsilon = 1e-9
-    );
-    assert_abs_diff_eq!(radius_at_equator, globe_radius(transform.state()), epsilon = 1e-6);
+    assert_abs_diff_eq!(deg2rad(80.0).cos().log2(), transform.view().zoom(), epsilon = 1e-9);
+    assert_abs_diff_eq!(radius_at_equator, transform.view().globe_radius(), epsilon = 1e-6);
     transform.jump_to(&CameraOptions { center: Some(ll(80.0, 0.0)), zoom: Some(3.0), ..Default::default() });
     transform.jump_to(&CameraOptions { center: Some(ll(0.0, 0.0)), ..Default::default() });
-    assert_abs_diff_eq!(
-        3.0 + VerticalPerspectiveProjection::zoom_adjustment(80.0, 0.0),
-        transform.view().zoom(),
-        epsilon = 1e-9
-    );
+    assert_abs_diff_eq!(3.0 - deg2rad(80.0).cos().log2(), transform.view().zoom(), epsilon = 1e-9);
 
     // Past the Mercator range the center goes as far toward the pole as the
     // zoom it lands on allows, and the zoom follows the edge of the range:
     // the planet keeps its size. A drag over the pole stops where the zoom
     // lets the center go.
-    let radius_before = globe_radius(transform.state());
+    let radius_before = transform.view().globe_radius();
     transform.jump_to(&CameraOptions { center: Some(ll(89.0, 0.0)), ..Default::default() });
     assert_abs_diff_eq!(89.0, transform.view().center(WrapMode::Wrapped).latitude(), epsilon = 1e-9);
     assert_abs_diff_eq!(1.990_708_980_535_593_3, transform.view().zoom(), epsilon = 1e-6);
-    assert_abs_diff_eq!(radius_before, globe_radius(transform.state()), epsilon = 1e-6);
+    assert_abs_diff_eq!(radius_before, transform.view().globe_radius(), epsilon = 1e-6);
     transform.move_by(&sc(0.0, 300.0), &AnimationOptions::default()).unwrap();
     assert_abs_diff_eq!(89.506_324_079_436_35, transform.view().center(WrapMode::Wrapped).latitude(), epsilon = 1e-6);
-    assert_abs_diff_eq!(radius_before, globe_radius(transform.state()), epsilon = 1e-6);
+    assert_abs_diff_eq!(radius_before, transform.view().globe_radius(), epsilon = 1e-6);
 }
 
 #[test]
@@ -301,14 +286,18 @@ fn bounds_keep_the_center_inside() {
 fn min_zoom_follows_latitude() {
     let mut transform = globe(ll(0.0, 0.0), 2.0, 0.0, 0.0);
     assert_ulps_eq!(0.0, transform.state().min_zoom());
-    assert_ulps_eq!(0.0, transform.state().min_zoom_at_latitude(0.0));
-    assert_abs_diff_eq!(-1.0, transform.state().min_zoom_at_latitude(60.0), epsilon = 1e-12);
-    assert_abs_diff_eq!(deg2rad(80.0).cos().log2(), transform.state().min_zoom_at_latitude(80.0), epsilon = 1e-12);
+    assert_ulps_eq!(0.0, transform.state().domain().zoom(0.0, false).rest_min);
+    assert_abs_diff_eq!(-1.0, transform.state().domain().zoom(60.0, false).rest_min, epsilon = 1e-12);
+    assert_abs_diff_eq!(
+        deg2rad(80.0).cos().log2(),
+        transform.state().domain().zoom(80.0, false).rest_min,
+        epsilon = 1e-12
+    );
 
     // Zoom requests clamp to the floor at the requested center, not at the
     // equator's.
     transform.jump_to(&CameraOptions { center: Some(ll(80.0, 0.0)), zoom: Some(-5.0), ..Default::default() });
-    assert_abs_diff_eq!(transform.state().min_zoom_at_latitude(80.0), transform.view().zoom(), epsilon = 1e-9);
+    assert_abs_diff_eq!(transform.state().domain().zoom(80.0, false).rest_min, transform.view().zoom(), epsilon = 1e-9);
     transform.jump_to(&CameraOptions { center: Some(ll(0.0, 0.0)), zoom: Some(-1.0), ..Default::default() });
     assert_ulps_eq!(0.0, transform.view().zoom());
     assert_eq!(0, transform.state().view().integer_zoom());
@@ -320,7 +309,7 @@ fn min_zoom_follows_latitude() {
 
     // Mercator keeps the plain minimum.
     transform.set_projection(ViewProjection::mercator());
-    assert_ulps_eq!(transform.state().min_zoom(), transform.state().min_zoom_at_latitude(80.0));
+    assert_ulps_eq!(transform.state().min_zoom(), transform.state().domain().zoom(80.0, false).rest_min);
     transform.jump_to(&CameraOptions { center: Some(ll(80.0, 0.0)), zoom: Some(-2.0), ..Default::default() });
     assert!(transform.view().zoom() >= 0.0);
 }
@@ -330,7 +319,7 @@ fn camera_follows_the_globe_below_the_minimum_scale() {
     let mut transform = globe(ll(80.0, 0.0), 8.0, 0.0, 0.0);
     limit(&mut transform, |limits| limits.min_zoom = 6.0).unwrap();
     transform.jump_to(&CameraOptions { center: Some(ll(80.0, 90.0)), zoom: Some(0.0), ..Default::default() });
-    assert_abs_diff_eq!(transform.state().min_zoom_at_latitude(80.0), transform.view().zoom(), epsilon = 1e-9);
+    assert_abs_diff_eq!(transform.state().domain().zoom(80.0, false).rest_min, transform.view().zoom(), epsilon = 1e-9);
     assert!(transform.view().zoom() < 6.0);
     assert!(transform.state().is_valid());
     let position = transform.view().free_camera_options().position.unwrap();
@@ -343,13 +332,11 @@ fn camera_follows_the_globe_below_the_minimum_scale() {
 }
 
 #[test]
-fn the_zoom_adjustment_keeps_the_planets_size() {
-    assert_ulps_eq!(0.0, VerticalPerspectiveProjection::zoom_adjustment(20.0, 20.0));
-    assert_abs_diff_eq!(-1.0, VerticalPerspectiveProjection::zoom_adjustment(0.0, 60.0), epsilon = 1e-12);
-    assert_abs_diff_eq!(1.0, VerticalPerspectiveProjection::zoom_adjustment(60.0, 0.0), epsilon = 1e-12);
-    // Past the Mercator range the globe keeps its size at the edge of the
-    // range.
-    assert_eq!(0.0, VerticalPerspectiveProjection::zoom_adjustment(LATITUDE_MAX, 90.0));
+fn the_globes_scale_stops_changing_at_the_mercator_limit() {
+    assert_eq!(
+        VerticalPerspectiveProjection::planet_scale(LATITUDE_MAX),
+        VerticalPerspectiveProjection::planet_scale(90.0)
+    );
 }
 
 /// An ease or a flight on the globe keeps the planet's size as the center's
@@ -425,7 +412,7 @@ fn globe_eases_and_flights_keep_the_planets_size() {
         },
     ] {
         let mut transform = square_globe(ll(0.0, 0.0), case.zoom);
-        let radius = globe_radius(transform.state());
+        let radius = transform.view().globe_radius();
         let camera = CameraOptions { center: Some(case.target), zoom: case.target_zoom, ..Default::default() };
         let start = start_clock(&mut transform);
         if case.fly {
@@ -450,7 +437,7 @@ fn globe_eases_and_flights_keep_the_planets_size() {
         assert_abs_diff_eq!(case.target.longitude(), center(&transform).longitude(), epsilon = 1e-8);
         assert_abs_diff_eq!(case.end_zoom, transform.view().zoom(), epsilon = 1e-9);
         if case.target_zoom.is_none() {
-            assert_abs_diff_eq!(radius, globe_radius(transform.state()), epsilon = 1e-6);
+            assert_abs_diff_eq!(radius, transform.view().globe_radius(), epsilon = 1e-6);
         }
     }
 }
@@ -474,6 +461,29 @@ fn fly_stays_above_the_minimum_zoom() {
     assert!(lowest >= 10.0 - 1e-5, "{lowest}");
     assert!(lowest <= 10.01, "{lowest}");
     assert_abs_diff_eq!(20.0, transform.view().zoom(), epsilon = 1e-9);
+}
+
+#[test]
+fn a_pan_keeps_the_globe_size_at_the_latitude_the_bounds_allow() {
+    let mut transform = square_globe(ll(0.0, 0.0), 5.0);
+    limit(&mut transform, |limits| {
+        limits.bounds = Some(LatLngBounds::hull(ll(-30.0, -10.0), ll(30.0, 10.0)));
+    })
+    .unwrap();
+    let radius = transform.view().globe_radius();
+    transform.jump_to(&CameraOptions { center: Some(ll(70.0, 0.0)), ..Default::default() });
+    assert_abs_diff_eq!(30.0, center(&transform).latitude(), epsilon = 1e-9);
+    assert_abs_diff_eq!(radius, transform.view().globe_radius(), epsilon = 1e-9);
+}
+
+#[test]
+fn a_globe_flight_uses_the_apparent_floor_once_at_high_latitude() {
+    let mut transform = square_globe(ll(60.0, -90.0), 12.0);
+    limit(&mut transform, |limits| limits.min_zoom = 5.0).unwrap();
+    let start = start_clock(&mut transform);
+    transform.fly_to(&CameraOptions { center: Some(ll(60.0, 90.0)), ..Default::default() }, &linear_second(), false);
+    run_to(&mut transform, start, 0.5);
+    assert_abs_diff_eq!(transform.view().apparent_zoom().0, 5.0, epsilon = 1e-4);
 }
 
 #[test]
@@ -756,7 +766,7 @@ fn zooming_off_the_globe_keeps_the_visible_longitude() {
     let make = || {
         let mut transform = globe(ll(0.0, 210.0), 10.0, 0.0, 0.0);
         limit(&mut transform, |limits| limits.constrain_mode = ConstrainMode::WidthAndHeight).unwrap();
-        transform.set_projection_for_zoom(Some(Rc::new(|z| {
+        transform.set_projection_resolver(ProjectionResolver::ByZoom(Arc::new(|z| {
             if z < 12.0 { ViewProjection::vertical_perspective() } else { ViewProjection::mercator() }
         })));
         transform
@@ -800,7 +810,7 @@ fn zooming_off_the_globe_keeps_the_visible_longitude() {
 
     // Switching projection directly mid-ease shifts the surviving path into copy 0.
     let mut switched = make();
-    switched.set_projection_for_zoom(None);
+    switched.set_projection(ViewProjection::vertical_perspective());
     let start = start_clock(&mut switched);
     switched.ease_to(&CameraOptions { center: Some(ll(0.0, 220.0)), ..Default::default() }, &linear_second());
     run_to(&mut switched, start, 0.25);
@@ -814,7 +824,7 @@ fn zooming_off_the_globe_keeps_the_visible_longitude() {
     // An active latitude pan spring started on the globe at 210° stays at
     // -150° after switching to walled Mercator instead of undoing the rebase.
     let mut sprung = make();
-    sprung.set_projection_for_zoom(None);
+    sprung.set_projection(ViewProjection::vertical_perspective());
     limit(&mut sprung, |limits| limits.elasticity = crate::camera::CameraElasticity::default()).unwrap();
     sprung.jump_to(&CameraOptions { center: Some(ll(85.0, 210.0)), zoom: Some(6.0), ..Default::default() });
     let start = start_clock(&mut sprung);
@@ -933,7 +943,7 @@ fn unsized_globe_moves_as_mercator() {
 #[test]
 fn idle_free_camera_and_resize_sync_zoom_dependent_projection() {
     let mut transform = sized(512, 512);
-    transform.set_projection_for_zoom(Some(Rc::new(|z| {
+    transform.set_projection_resolver(ProjectionResolver::ByZoom(Arc::new(|z| {
         if z < 3.0 { ViewProjection::vertical_perspective() } else { ViewProjection::mercator() }
     })));
     transform.jump_to(&CameraOptions { center: Some(ll(0.0, 0.0)), zoom: Some(5.0), ..Default::default() });
@@ -950,7 +960,7 @@ fn idle_free_camera_and_resize_sync_zoom_dependent_projection() {
     // Idle resize on a Mercator map that raises zoom across the boundary must
     // switch projection immediately without requiring a running track.
     let mut transform = sized(256, 256);
-    transform.set_projection_for_zoom(Some(Rc::new(|z| {
+    transform.set_projection_resolver(ProjectionResolver::ByZoom(Arc::new(|z| {
         if z < 0.5 { ViewProjection::mercator() } else { ViewProjection::vertical_perspective() }
     })));
     transform.jump_to(&CameraOptions { center: Some(ll(0.0, 0.0)), zoom: Some(0.0), ..Default::default() });

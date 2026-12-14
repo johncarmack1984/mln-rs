@@ -162,8 +162,7 @@ mod tests {
 
     fn screen(view: &EngineView, at: LatLng) -> ScreenCoordinate {
         let ll = StyleLatLng::new(at.latitude, at.longitude).unwrap();
-        let point = view.lat_lng_to_screen_coordinate(&ll);
-        ScreenCoordinate::new(point.x, f64::from(view.size().height) - point.y)
+        view.lat_lng_to_screen_coordinate(&ll)
     }
 
     #[test]

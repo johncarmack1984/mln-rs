@@ -398,7 +398,7 @@ impl Layer for RenderCircleLayer {
             query_geometry,
             translate,
             anchor,
-            view.angle() as f32,
+            -view.bearing_rad() as f32,
             pixels_to_tile_units,
         );
         let translated_query_geometry = translated.as_ref().unwrap_or(query_geometry);

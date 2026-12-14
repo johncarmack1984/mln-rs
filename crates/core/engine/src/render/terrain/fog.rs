@@ -52,7 +52,7 @@ mod tests {
     use mln_style::size::Size;
 
     use super::*;
-    use crate::camera::{TransformState, ViewProjection};
+    use crate::camera::{CameraLimits, TransformState, ViewProjection};
 
     /// A sky of a translucent orange fog that starts halfway through the
     /// depth, toward a blue horizon from 0.8.
@@ -69,6 +69,7 @@ mod tests {
     /// A view of terrain pitched `pitch` degrees, its center 1 km up.
     fn pitched(pitch: f64) -> TransformState {
         let mut state = TransformState::default();
+        state.set_limits(CameraLimits::widest()).unwrap();
         state.set_size(Size::new(512, 384));
         state.set_lat_lng_zoom(&UnwrappedLatLng::new(46.5, 7.9).unwrap(), 12.0);
         state.set_center_altitude(1000.0);

@@ -91,7 +91,7 @@ impl RenderTile {
         if translation[0] == 0.0 && translation[1] == 0.0 {
             return [0.0, 0.0];
         }
-        let angle = if anchor == TranslateAnchorType::Viewport { (-state.angle()) as f32 } else { 0.0f32 };
+        let angle = if anchor == TranslateAnchorType::Viewport { state.bearing_rad() as f32 } else { 0.0f32 };
         let translate = Vec2::from_angle(angle).rotate(Vec2::new(translation[0], translation[1]));
         let zoom = state.zoom() as f32;
         [id.pixels_to_tile_units(translate.x, zoom), id.pixels_to_tile_units(translate.y, zoom)]

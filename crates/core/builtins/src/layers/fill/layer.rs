@@ -874,7 +874,7 @@ impl Layer for RenderFillLayer {
             region.geometry,
             *evaluated.fill_translate.uniform(),
             *evaluated.fill_translate_anchor.uniform(),
-            region.view.angle() as f32,
+            -region.view.bearing_rad() as f32,
             region.pixels_to_tile_units,
         );
 

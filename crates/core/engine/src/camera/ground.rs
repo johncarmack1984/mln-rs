@@ -54,11 +54,6 @@ impl GroundHit {
 }
 
 impl View {
-    #[cfg(test)]
-    pub(crate) fn ground_under(&self, point: &ScreenCoordinate, ground: &dyn Elevation) -> Option<GroundHit> {
-        self.ground_at_pixel(&self.invert_y(*point), ground)
-    }
-
     /// Where the line of sight through `point`, measured from the top
     /// edge (y down), first enters `ground` from above, between the near and
     /// far planes; a line that starts under the ground finds where it next
@@ -79,7 +74,7 @@ impl View {
         if self.is_globe() {
             return self.ground_under_on_globe(point, ground);
         }
-        let (near, far) = self.pixel_ray(point)?;
+        let (near, far) = self.line_of_sight(point)?;
         self.ground_along(near, far, ground)
     }
 
@@ -139,10 +134,7 @@ impl View {
             Some((world, if edge.y == world.y { surface } else { 0.0 }))
         };
         // The ground the band spans, from the directions of its ends.
-        let globe_radius = VerticalPerspectiveProjection::globe_radius_pixels(
-            world_size(self.scale()),
-            self.center(WrapMode::Unwrapped).latitude(),
-        );
+        let globe_radius = self.globe_radius();
         let band_px = (point_at(start).normalize() - point_at(end).normalize()).length() * globe_radius;
         march(start, end, band_px / STEP_PX, BISECTION_PX * (end - start) / band_px, sample)
     }

@@ -494,7 +494,7 @@ impl FillExtrusionBucket {
         let light_pos = glam::Vec3::from_array(light.position.uniform().cartesian());
         if *light.anchor.uniform() == LightAnchorType::Viewport {
             // A viewport-anchored light turns with the map.
-            (glam::Mat3::from_rotation_z(-state.angle() as f32) * light_pos).to_array()
+            (glam::Mat3::from_rotation_z(state.bearing_rad() as f32) * light_pos).to_array()
         } else {
             light_pos.to_array()
         }

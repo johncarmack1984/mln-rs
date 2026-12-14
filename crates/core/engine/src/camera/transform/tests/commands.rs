@@ -786,7 +786,7 @@ fn immediate_jumps_match_timed_ease_endpoints() {
             epsilon = 1e-6
         );
         assert_abs_diff_eq!(jv.zoom(), ev.zoom(), epsilon = 1e-6);
-        assert_abs_diff_eq!(jv.angle(), ev.angle(), epsilon = 1e-6);
+        assert_abs_diff_eq!(jv.bearing_rad(), ev.bearing_rad(), epsilon = 1e-6);
         assert_abs_diff_eq!(jv.pitch(), ev.pitch(), epsilon = 1e-6);
         assert_abs_diff_eq!(jv.roll(), ev.roll(), epsilon = 1e-6);
         assert_abs_diff_eq!(jv.fov(), ev.fov(), epsilon = 1e-6);
@@ -877,4 +877,47 @@ fn an_animation_across_the_antimeridian_lands_on_its_center(#[case] flies: bool)
         run_to_end(&mut transform, start);
         assert_abs_diff_eq!(target, unwrapped_center(&transform).longitude(), epsilon = 1e-9);
     }
+}
+
+#[test]
+fn a_zoom_and_pivot_near_the_horizon_turn_about_the_post_zoom_location() {
+    let setup = || {
+        let mut transform = fixed_sized(1000, 1000);
+        transform.jump_to(&CameraOptions { zoom: Some(8.0), pitch: Some(60.0), ..Default::default() });
+        transform
+    };
+    let anchor = Some(sc(750.0, 20.0));
+    let pivot = CameraOptions { anchor, bearing: Some(25.0), pitch: Some(45.0), ..Default::default() };
+    let mut sequential = setup();
+    sequential.jump_to(&CameraOptions { anchor, zoom: Some(9.0), ..Default::default() });
+    let zoomed = center(&sequential);
+    sequential.jump_to(&pivot);
+    assert_ne!(zoomed, center(&sequential));
+
+    let mut combined = setup();
+    combined.jump_to(&CameraOptions { zoom: Some(9.0), ..pivot });
+    assert_abs_diff_eq!(center(&combined).longitude(), center(&sequential).longitude(), epsilon = 1e-9);
+    assert_abs_diff_eq!(center(&combined).latitude(), center(&sequential).latitude(), epsilon = 1e-9);
+    assert_eq!(combined.view().zoom(), sequential.view().zoom());
+    assert_eq!(combined.view().pitch(), sequential.view().pitch());
+    assert_eq!(combined.view().bearing_rad(), sequential.view().bearing_rad());
+}
+
+#[test]
+fn a_rejected_pivot_does_not_borrow_a_running_zooms_anchor() {
+    let mut transform = fixed_sized(1000, 1000);
+    transform.jump_to(&CameraOptions { zoom: Some(8.0), pitch: Some(60.0), ..Default::default() });
+    let start = start_clock(&mut transform);
+    transform.ease_to(
+        &CameraOptions { zoom: Some(10.0), anchor: Some(sc(700.0, 550.0)), ..Default::default() },
+        &linear_second(),
+    );
+    run_to(&mut transform, start, 0.5);
+    let before = center(&transform);
+    assert_ne!(before, ll(0.0, 0.0));
+    transform.jump_to(&CameraOptions { bearing: Some(30.0), anchor: Some(sc(600.0, -1000.0)), ..Default::default() });
+    assert_abs_diff_eq!(bearing_degrees(&transform), 30.0, epsilon = 1e-9);
+    assert_eq!(before, center(&transform));
+    run_to(&mut transform, start, 1.0);
+    assert_eq!(10.0, transform.view().zoom());
 }

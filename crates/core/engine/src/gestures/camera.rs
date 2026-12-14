@@ -110,6 +110,6 @@ impl PendingEnd {
 /// raise it to the zoom they fill the screen at.
 #[must_use]
 pub fn zoom_range(state: &TransformState, latitude: f64) -> Range<f64> {
-    let dom = crate::camera::constraints::zoom_axis(state, latitude, state.view().is_globe(), false);
+    let dom = state.domain().zoom(latitude, false);
     Range::new(dom.rest_min, dom.rest_max)
 }

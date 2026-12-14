@@ -22,7 +22,7 @@ fn nan_camera_values_change_nothing() {
         transform.jump_to(&camera);
         assert_eq!(LatLng::default(), center(&transform), "{camera:?}");
         assert_ulps_eq!(1.0, transform.view().zoom());
-        assert_ulps_eq!(deg2rad(-2.0), transform.view().angle());
+        assert_ulps_eq!(deg2rad(2.0), transform.view().bearing_rad());
         assert_ulps_eq!(deg2rad(45.0), transform.view().pitch());
     }
 }
@@ -70,8 +70,8 @@ fn pitch_lands_within_its_limits() {
     ] {
         let mut transform = sized(1, 1);
         limit(&mut transform, |limits| {
-            limits.min_pitch = deg2rad(min);
-            limits.max_pitch = crate::camera::PitchLimit::Fixed(deg2rad(max));
+            limits.min_pitch = min;
+            limits.max_pitch = crate::camera::PitchLimit::Fixed(max);
         })
         .unwrap();
         transform.jump_to(&CameraOptions { pitch: Some(requested), ..Default::default() });
@@ -79,14 +79,12 @@ fn pitch_lands_within_its_limits() {
     }
 
     let mut transform = sized(1, 1);
-    limit(&mut transform, |limits| limits.min_pitch = deg2rad(45.0)).unwrap();
-    assert!(
-        limit(&mut transform, |limits| limits.max_pitch = crate::camera::PitchLimit::Fixed(deg2rad(10.0))).is_err()
-    );
-    limit(&mut transform, |limits| limits.max_pitch = crate::camera::PitchLimit::Fixed(deg2rad(45.0))).unwrap();
-    assert!(limit(&mut transform, |limits| limits.min_pitch = deg2rad(60.0)).is_err());
-    assert_ulps_eq!(deg2rad(45.0), transform.state().limits().min_pitch);
-    assert_ulps_eq!(deg2rad(45.0), transform.state().limits().max_pitch.max());
+    limit(&mut transform, |limits| limits.min_pitch = 45.0).unwrap();
+    assert!(limit(&mut transform, |limits| limits.max_pitch = crate::camera::PitchLimit::Fixed(10.0)).is_err());
+    limit(&mut transform, |limits| limits.max_pitch = crate::camera::PitchLimit::Fixed(45.0)).unwrap();
+    assert!(limit(&mut transform, |limits| limits.min_pitch = 60.0).is_err());
+    assert_ulps_eq!(45.0, transform.state().limits().min_pitch);
+    assert_ulps_eq!(45.0, transform.state().limits().max_pitch.max());
 }
 
 /// Padding and a resize leave the pitch at its minimum: padding that moves
@@ -95,7 +93,7 @@ fn pitch_lands_within_its_limits() {
 fn padding_keeps_the_minimum_pitch() {
     for (size, min_pitch) in [(1, 0.0), (64, 0.0), (64, 15.0)] {
         let mut transform = sized(size, size);
-        limit(&mut transform, |limits| limits.min_pitch = deg2rad(min_pitch)).unwrap();
+        limit(&mut transform, |limits| limits.min_pitch = min_pitch).unwrap();
         transform.jump_to(&CameraOptions {
             center: Some(ll(40.7128, -74.006)),
             zoom: Some(9.5),
@@ -337,13 +335,13 @@ fn a_pan_at_the_edge_of_the_bounds_stays_there() {
 #[test]
 fn screen_bounds_set_a_floor_under_the_zoom() {
     let mut transform = sized(500, 500);
-    assert_eq!(None, transform.state().min_zoom_for_screen_bounds());
+    assert_eq!(None, transform.state().domain().screen_floor());
     limit(&mut transform, |limits| limits.bounds = Some(LatLngBounds::hull(ll(40.0, -10.0), ll(70.0, 40.0)))).unwrap();
-    assert_eq!(None, transform.state().min_zoom_for_screen_bounds());
+    assert_eq!(None, transform.state().domain().screen_floor());
     limit(&mut transform, |limits| limits.constrain_mode = ConstrainMode::Screen).unwrap();
     for (size, floor) in [(Size::new(500, 500), 2.81378), (Size::new(500, 1000), 3.65750)] {
         transform.resize(size).unwrap();
-        let min_zoom = transform.state().min_zoom_for_screen_bounds().unwrap();
+        let min_zoom = transform.state().domain().screen_floor().unwrap();
         assert_abs_diff_eq!(min_zoom, floor, epsilon = 1e-4);
         for center in [ll(56.0, 11.0), ll(45.0, -5.0)] {
             transform.ease_to(
@@ -473,8 +471,8 @@ fn dynamic_pitch_curve_clamps_by_apparent_zoom() {
         pitch: Some(60.0),
         ..Default::default()
     });
-    let expected_globe =
-        crate::camera::PitchLimit::DEFAULT.at(9.0 + VerticalPerspectiveProjection::zoom_adjustment(60.0, 0.0));
+    let expected_globe = crate::camera::PitchLimit::DEFAULT
+        .at(ViewProjection::vertical_perspective().apparent_zoom(crate::camera::MercatorZoom(9.0), 60.0).0);
     assert_abs_diff_eq!(pitch_degrees(&transform), expected_globe, epsilon = 1e-6);
 }
 
@@ -887,8 +885,7 @@ fn globe_pan_momentum_enforces_dynamic_pitch_limit() {
             low_pitch: 0.0,
             high_pitch: 60.0,
             curve: mln_style::expression::CubicBezierInterpolator::EASE_IN_OUT,
-        }
-        .to_radians();
+        };
     })
     .unwrap();
     // At lat=60°, z=5.0 has apparent zoom 6.0, so 60° pitch is legal.
@@ -919,7 +916,7 @@ fn globe_pan_momentum_enforces_dynamic_pitch_limit() {
     }
     let lat = transform.view().center(WrapMode::Unwrapped).latitude();
     assert!(lat < 55.0, "expected southward globe pan, got lat={lat}");
-    let max_pitch_deg = mln_style::math::rad2deg(transform.state().max_pitch_now());
+    let max_pitch_deg = transform.state().limits().max_pitch_at(transform.view().apparent_zoom().0);
     assert!(max_pitch_deg < 59.0, "expected apparent zoom drop to tighten pitch ceiling, got {max_pitch_deg}");
     assert!(
         pitch_degrees(&transform) <= max_pitch_deg + 1e-6,
@@ -965,12 +962,12 @@ fn short_flight_above_pitch_ceiling_preserves_independent_pitch_ease() {
 /// zoom permits the requested pitch.
 #[test]
 fn immediate_update_camera_syncs_projection_before_clamping_pitch() {
-    use std::rc::Rc;
+    use std::sync::Arc;
 
     use crate::camera::{CameraUpdate, CameraUpdateMode, GesturePhase, PitchLimit};
 
     let mut transform = sized(512, 512);
-    transform.set_projection_for_zoom(Some(Rc::new(|z| {
+    transform.set_projection_resolver(ProjectionResolver::ByZoom(Arc::new(|z| {
         if z < 5.0 { ViewProjection::vertical_perspective() } else { ViewProjection::mercator() }
     })));
     limit(&mut transform, |limits| {
@@ -980,8 +977,7 @@ fn immediate_update_camera_syncs_projection_before_clamping_pitch() {
             low_pitch: 0.0,
             high_pitch: 60.0,
             curve: mln_style::expression::CubicBezierInterpolator::LINEAR,
-        }
-        .to_radians();
+        };
     })
     .unwrap();
     transform.jump_to(&CameraOptions {
@@ -1057,8 +1053,7 @@ fn bounded_globe_jump_and_ease_clamp_pitch_at_constrained_latitude() {
                 low_pitch: 0.0,
                 high_pitch: 60.0,
                 curve: mln_style::expression::CubicBezierInterpolator::LINEAR,
-            }
-            .to_radians();
+            };
         })
         .unwrap();
 
@@ -1073,7 +1068,7 @@ fn bounded_globe_jump_and_ease_clamp_pitch_at_constrained_latitude() {
         }
         let lat = transform.view().center(WrapMode::Unwrapped).latitude();
         assert!(lat.abs() <= 1.0 + 1e-6, "expected constrained latitude, got {lat}");
-        let max_pitch_deg = mln_style::math::rad2deg(transform.state().max_pitch_now());
+        let max_pitch_deg = transform.state().limits().max_pitch_at(transform.view().apparent_zoom().0);
         assert!(
             pitch_degrees(&transform) <= max_pitch_deg + 1e-6,
             "animated={animated}: pitch {} exceeded constrained ceiling {max_pitch_deg} at lat={lat}",
@@ -1087,15 +1082,14 @@ fn bounded_globe_jump_and_ease_clamp_pitch_at_constrained_latitude() {
 /// the Mercator world.
 #[test]
 fn zoom_momentum_crossing_globe_to_mercator_reconstrains_high_latitude() {
-    use std::rc::Rc;
+    use std::sync::Arc;
 
     use crate::camera::AnchoredMomentum;
 
     let mut transform = sized(512, 512);
-    transform.set_projection_for_zoom(Some(Rc::new(|z| {
+    transform.set_projection_resolver(ProjectionResolver::ByZoom(Arc::new(|z| {
         if z < 2.0 { ViewProjection::vertical_perspective() } else { ViewProjection::mercator() }
     })));
-    transform.set_projection(ViewProjection::vertical_perspective());
     transform.jump_to(&CameraOptions { center: Some(ll(87.0, 0.0)), zoom: Some(1.9), ..Default::default() });
     assert!(transform.view().is_globe());
     assert!(transform.view().center(WrapMode::Unwrapped).latitude() > 85.0);
@@ -1141,8 +1135,7 @@ fn anchored_pivot_momentum_enforces_dynamic_pitch_limit() {
             low_pitch: 0.0,
             high_pitch: 60.0,
             curve: mln_style::expression::CubicBezierInterpolator::LINEAR,
-        }
-        .to_radians();
+        };
         limits.elasticity = crate::camera::CameraElasticity::NONE;
     })
     .unwrap();
@@ -1173,7 +1166,7 @@ fn anchored_pivot_momentum_enforces_dynamic_pitch_limit() {
     transform.start_momentum(&momentum, &AnimationOptions::default());
     for step in 1..=20 {
         run_to(&mut transform, start, f64::from(step) * 0.05);
-        let max_pitch_deg = mln_style::math::rad2deg(transform.state().max_pitch_now());
+        let max_pitch_deg = transform.state().limits().max_pitch_at(transform.view().apparent_zoom().0);
         assert!(
             pitch_degrees(&transform) <= max_pitch_deg + 1e-6,
             "step {step}: pitch {} exceeded dynamic ceiling {max_pitch_deg}",

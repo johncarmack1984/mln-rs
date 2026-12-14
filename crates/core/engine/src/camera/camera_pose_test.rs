@@ -12,7 +12,7 @@ fn orientation_angles_round_trip() {
     for ((roll, pitch, bearing), expected) in [
         ((0.0, 0.34, 0.22), (0.0, 0.34, 0.22)),
         ((0.45, 0.34, 0.22), (0.45, 0.34, 0.22)),
-        ((0.45, 0.0, 0.22), (0.0, 0.0, 0.22 - 0.45)),
+        ((0.45, 0.0, 0.22), (0.0, 0.0, 0.22 + 0.45)),
     ] {
         let (roll, pitch, bearing) = CameraPose::from_angles(DVec3::ZERO, roll, pitch, bearing).orientation_angles();
         assert_abs_diff_eq!(expected.0, roll, epsilon = 1e-9);

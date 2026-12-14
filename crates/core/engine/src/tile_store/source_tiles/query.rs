@@ -134,7 +134,7 @@ impl SourceTiles {
             let mut endpoints = Vec::with_capacity(geometry.len() * (1 + usize::from(min_z < 0.0)));
             let mut all_valid = true;
             for p in geometry {
-                let Some((near, far)) = view.pixel_ray(p) else {
+                let Some((near, far)) = view.line_of_sight(p) else {
                     all_valid = false;
                     break;
                 };

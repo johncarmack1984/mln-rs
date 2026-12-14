@@ -14,8 +14,7 @@ fn move_by_puts_the_dragged_point_at_the_center() {
         let offset = sc(if i % 2 != 0 { 60.0 } else { -45.0 }, if i % 3 != 0 { 30.0 } else { -50.0 });
         let expected =
             transform.screen_coordinate_to_lat_lng(&sc(400.0 - offset.x, 300.0 - offset.y), WrapMode::Wrapped).unwrap();
-        let zoom_before = transform.view().zoom();
-        let latitude_before = transform.view().center(WrapMode::Wrapped).latitude();
+        let zoom_before = transform.view().apparent_zoom().0;
         transform.move_by(&offset, &AnimationOptions::default()).unwrap();
         assert_abs_diff_eq!(expected.latitude(), transform.view().center(WrapMode::Wrapped).latitude(), epsilon = 1e-6);
         assert_abs_diff_eq!(
@@ -24,11 +23,7 @@ fn move_by_puts_the_dragged_point_at_the_center() {
             epsilon = 1e-6
         );
         // The planet keeps its apparent size: zoom follows the latitude.
-        assert_abs_diff_eq!(
-            zoom_before + VerticalPerspectiveProjection::zoom_adjustment(latitude_before, expected.latitude()),
-            transform.view().zoom(),
-            epsilon = 1e-6
-        );
+        assert_abs_diff_eq!(zoom_before, transform.view().apparent_zoom().0, epsilon = 1e-6);
     }
 }
 
@@ -51,7 +46,7 @@ fn zooming_out_around_an_anchor_near_the_horizon_stays_continuous() {
     // no frame jumps the center by degrees of latitude or the planet's size.
     let mut transform = globe(ll(48.0, 10.0), 6.0, 0.0, 0.0);
     let anchor = sc(600.0, 200.0);
-    let mut last_radius = globe_radius(transform.state());
+    let mut last_radius = transform.view().globe_radius();
     let mut last_center = transform.view().center(WrapMode::Wrapped);
     for i in 1..=60 {
         transform.ease_to(
@@ -61,7 +56,7 @@ fn zooming_out_around_an_anchor_near_the_horizon_stays_continuous() {
         if i % 3 == 0 {
             transform.move_by(&sc(-7.0, 4.0), &AnimationOptions::default()).unwrap();
         }
-        let radius = globe_radius(transform.state());
+        let radius = transform.view().globe_radius();
         let center = transform.view().center(WrapMode::Wrapped);
         assert!(radius <= last_radius * 1.005, "step {i}");
         assert!((center.latitude() - last_center.latitude()).abs() < 5.0, "step {i}");
@@ -252,17 +247,17 @@ fn a_globe_fling_turns_the_planet_by_degrees_per_pixel() {
             epsilon = 1e-9
         );
         assert_abs_diff_eq!(
-            pan.zoom + VerticalPerspectiveProjection::zoom_adjustment(pan.center.latitude(), pan.expected.latitude()),
-            transform.view().zoom(),
+            ViewProjection::vertical_perspective()
+                .apparent_zoom(crate::camera::MercatorZoom(pan.zoom), pan.center.latitude())
+                .0,
+            transform.view().apparent_zoom().0,
             epsilon = 1e-9
         );
     }
 }
 
-// A fling toward a pole eases along its own meridian, as far toward the pole
-// as the zoom it starts from lets the center go: onto the pole from zoom 1.5
-// on this 800 by 600 view, short of it from zoom 3. It doesn't carry the
-// center over the pole.
+// The polar cap fits in the view at apparent zoom 4. At apparent zoom 6
+// it overflows, so a fling stops short of the pole on the same meridian.
 #[test]
 fn globe_fling_toward_a_pole_stays_on_its_meridian() {
     struct Fling {
@@ -272,9 +267,10 @@ fn globe_fling_toward_a_pole_stays_on_its_meridian() {
     }
     for fling in [
         Fling { zoom: 1.5, halves: [(75.0, 0.550_015_686_523_503_5), (90.0, -1.035_051_843_768_116_9)] },
+        Fling { zoom: 3.0, halves: [(75.0, 2.050_015_686_523_504), (90.0, 0.464_948_220_262_958_7)] },
         Fling {
-            zoom: 3.0,
-            halves: [(73.217_160_109_142_3, 2.207_868_201_499_963_8), (86.434_320_218_284_63, 0.464_948_156_231_883_1)],
+            zoom: 5.0,
+            halves: [(73.898_018_144_871_06, 4.149_768_636_135_303), (87.796_036_289_742_13, 2.464_948_220_262_959)],
         },
     ] {
         let mut transform = globe(ll(60.0, 10.0), fling.zoom, 0.0, 0.0);
@@ -649,7 +645,7 @@ fn free_bearing_drag_keeps_the_location_under_the_cursor() {
         if free_bearing {
             assert!(max_slip < 1e-6, "{max_slip}");
             assert_abs_diff_eq!(80.0, transform.view().center(WrapMode::Wrapped).longitude(), epsilon = 1e-6);
-            assert_abs_diff_eq!(180.0, mln_style::math::rad2deg(transform.view().angle()).abs(), epsilon = 1e-6);
+            assert_abs_diff_eq!(180.0, mln_style::math::rad2deg(transform.view().bearing_rad()).abs(), epsilon = 1e-6);
         } else {
             assert!(max_slip > 4.0, "{max_slip}");
             assert_eq!(90.0, transform.view().center(WrapMode::Wrapped).latitude());
@@ -745,10 +741,10 @@ fn free_bearing_fling_carries_on_over_the_pole() {
         if free_bearing {
             assert!(transform.view().center(WrapMode::Wrapped).latitude() < 85.0);
             assert_abs_diff_eq!(80.0, transform.view().center(WrapMode::Wrapped).longitude(), epsilon = 1e-6);
-            assert_abs_diff_eq!(180.0, mln_style::math::rad2deg(transform.view().angle()).abs(), epsilon = 1e-6);
+            assert_abs_diff_eq!(180.0, mln_style::math::rad2deg(transform.view().bearing_rad()).abs(), epsilon = 1e-6);
         } else {
             assert_eq!(90.0, transform.view().center(WrapMode::Wrapped).latitude());
-            assert_abs_diff_eq!(0.0, mln_style::math::rad2deg(transform.view().angle()), epsilon = 1e-9);
+            assert_abs_diff_eq!(0.0, mln_style::math::rad2deg(transform.view().bearing_rad()), epsilon = 1e-9);
         }
     }
 }
@@ -930,7 +926,7 @@ fn free_bearing_glide_carries_on_over_the_pole() {
     let center = transform.view().center(WrapMode::Wrapped);
     assert!(center.latitude() < 80.0, "{center:?}");
     assert_abs_diff_eq!(80.0, center.longitude(), epsilon = 1e-6);
-    assert_abs_diff_eq!(180.0, mln_style::math::rad2deg(transform.view().angle()).abs(), epsilon = 1e-6);
+    assert_abs_diff_eq!(180.0, mln_style::math::rad2deg(transform.view().bearing_rad()).abs(), epsilon = 1e-6);
 }
 
 /// How a turn or tilt around an anchor reaches the camera: one anchored
@@ -1084,7 +1080,7 @@ fn city_zoom_at_extreme_pitch_on_globe_bounds_horizon_zoom_and_twist() {
     let setup = |free_bearing: bool| {
         let mut transform = globe_of(800, 600, ll(48.0, 10.0), 12.0, 0.0, 0.0);
         limit(&mut transform, |limits| {
-            limits.max_pitch = crate::camera::PitchLimit::Fixed(mln_style::math::deg2rad(85.0));
+            limits.max_pitch = crate::camera::PitchLimit::Fixed(85.0);
         })
         .unwrap();
         transform.jump_to(&CameraOptions { pitch: Some(85.0), ..Default::default() });
@@ -1099,8 +1095,7 @@ fn city_zoom_at_extreme_pitch_on_globe_bounds_horizon_zoom_and_twist() {
     let ground_moved_px = |before: &Transform, after: &Transform| {
         let view = before.view();
         VerticalPerspectiveProjection::surface_distance_pixels(
-            world_size(view.scale()),
-            view.center(WrapMode::Unwrapped).latitude(),
+            view.globe_radius(),
             &view.center(WrapMode::Unwrapped),
             &after.view().center(WrapMode::Unwrapped),
         )

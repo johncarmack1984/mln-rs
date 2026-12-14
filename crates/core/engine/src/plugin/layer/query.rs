@@ -288,7 +288,7 @@ impl HitCxBackend for EngineHitCx<'_> {
     }
 
     fn translated_query_geometry(&self, translate: PluginVec2, anchor: Alignment) -> PluginResult<Vec<PointI16>> {
-        let bearing = self.region.view.angle() as f32;
+        let bearing = -self.region.view.bearing_rad() as f32;
         let translated = translate_query_geometry(
             self.region.geometry,
             [translate.x, translate.y],

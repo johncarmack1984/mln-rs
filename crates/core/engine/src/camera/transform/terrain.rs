@@ -3,12 +3,14 @@
 use std::sync::Arc;
 
 use glam::DVec3;
-use mln_style::geo::{UnwrappedLatLng, WrapMode};
+use mln_style::geo::WrapMode;
 use mln_style::time::Instant;
 
-use super::motion::{Keyframe, Track};
-use super::{CENTER, Transform};
+use super::motion::{AnchorHold, Track, anchored_end};
+use super::{CameraFields, Transform};
+use crate::camera::view::Pose;
 use crate::camera::{Elevation, TransformState, View};
+use crate::map::events::CameraChangeSource;
 
 const MAX_EYE_RAISES: usize = 8;
 
@@ -16,27 +18,6 @@ const MAX_EYE_RAISES: usize = 8;
 enum Heights {
     Drawn,
     Clearance,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Asked {
-    center: UnwrappedLatLng,
-    zoom: f64,
-    pitch: f64,
-    bearing: f64,
-}
-
-impl Asked {
-    fn of(view: &View) -> Self {
-        Self { center: view.center_unwrapped(), zoom: view.zoom(), pitch: view.pitch(), bearing: view.bearing_rad() }
-    }
-
-    fn restore(self, state: &mut TransformState) {
-        state.set_pitch(self.pitch);
-        state.set_bearing_rad(self.bearing);
-        state.set_lat_lng_zoom(&self.center, self.zoom);
-        state.clamp_to_limits();
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -52,14 +33,11 @@ impl Transform {
         self.terrain = terrain;
         if goes {
             self.gesture.altitude = None;
-            if let Some(asked) = self.requested.take() {
-                asked.restore(&mut self.state);
-            }
+            self.state.restore_desired();
             self.leave_ground();
             if clamped {
                 self.go_to_sea_level();
             }
-            self.sync_projection();
         }
     }
 
@@ -88,7 +66,7 @@ impl Transform {
     pub(crate) fn follow_terrain(&mut self) -> bool {
         let Some(TerrainGround { elevation, clamped }) = &self.terrain else { return false };
         let (elevation, clamped) = (elevation.clone(), *clamped);
-        let before = self.view().params().clone();
+        let before = self.state.revision();
         match &elevation {
             Some(e) => self.fit_planes(&**e),
             None if self.leave_ground() && clamped => self.go_to_sea_level(),
@@ -100,37 +78,28 @@ impl Transform {
         } else if at_rest {
             self.place_at_rest(elevation.as_deref(), clamped);
         }
-        if self.view().params().pose != before.pose {
-            self.sync_projection();
-        }
-        *self.view().params() != before
+        self.state.revision() != before
     }
 
     fn place_at_rest(&mut self, elevation: Option<&dyn Elevation>, clamped: bool) {
-        let asked = self.requested.unwrap_or_else(|| Asked::of(self.view()));
-        if self.requested.is_some() {
-            let mut trial = self.state.clone();
-            asked.restore(&mut trial);
-            if let Some(alt) =
-                elevation.filter(|_| clamped).and_then(|g| g.ground_at(trial.view().center(WrapMode::Wrapped)))
-            {
-                trial.set_center_altitude(alt);
-            }
-            if clearance_known_under(trial.view(), elevation) {
-                self.state = trial;
-            }
-        }
-        if clamped {
-            self.stand_on_ground();
-        }
+        let ground = elevation.filter(|_| clamped);
+        let mut trial = self.state.terrain_trial().and_then(|mut state| {
+            Self::stand(&mut state, ground);
+            clearance_known_under(state.view(), elevation).then_some(state)
+        });
+        let state = trial.as_mut().unwrap_or_else(|| {
+            Self::stand(&mut self.state, ground);
+            &mut self.state
+        });
         for _ in 0..MAX_EYE_RAISES {
-            self.raise_clear_of_ground(elevation, Heights::Clearance);
-            if !(clamped && self.stand_on_ground()) {
+            Self::raise_clear_of_ground(state, elevation, Heights::Clearance);
+            if !Self::stand(state, ground) {
                 break;
             }
         }
-        let view = self.view();
-        self.requested = ((view.zoom(), view.pitch()) != (asked.zoom, asked.pitch)).then_some(asked);
+        if let Some(trial) = trial {
+            self.state.display_trial(trial);
+        }
     }
 
     pub(super) fn clamped(&self) -> bool {
@@ -143,32 +112,55 @@ impl Transform {
 
     pub(super) fn stand_on_ground(&mut self) -> bool {
         let Some(TerrainGround { elevation: Some(ground), .. }) = &self.terrain else { return false };
-        let view = self.view();
-        let altitude = ground.ground_at(view.center(WrapMode::Wrapped)).filter(|&h| h != view.center_altitude());
+        Self::stand(&mut self.state, Some(&**ground))
+    }
+
+    fn stand(state: &mut TransformState, ground: Option<&dyn Elevation>) -> bool {
+        let view = state.view();
+        let altitude =
+            ground.and_then(|g| g.ground_at(view.center(WrapMode::Wrapped))).filter(|&h| h != view.center_altitude());
         if let Some(alt) = altitude {
-            self.state.set_center_altitude(alt);
+            state.set_center_altitude(alt);
         }
         altitude.is_some()
     }
 
-    pub(super) fn ease_altitude(&mut self, camera: &mut Keyframe, now: Option<Instant>) -> bool {
+    pub(super) fn plan_altitude(
+        &mut self,
+        pose: &mut Pose,
+        now: Option<Instant>,
+        submission: Option<(CameraChangeSource, Option<AnchorHold>)>,
+    ) -> bool {
         let before = std::mem::replace(&mut self.last_frame, now);
         let Some(TerrainGround { elevation: Some(ground), clamped: true }) = &self.terrain else { return false };
         if self.gesture_holds_altitude() {
             return false;
         }
-        let commands = || self.tracks.iter().filter(|t| t.is_command());
-        let Some(pacing) = commands().max_by_key(|t| t.remaining(now)) else { return false };
-        let end = match commands().find(|t| t.fields & CENTER != 0) {
-            Some(owner) => owner.end_center(&self.state, camera, &**ground),
-            None => self.view().center(WrapMode::Wrapped),
+        let (end, share, reached, lands) = if let Some((source, anchor)) = submission {
+            if source != CameraChangeSource::Command {
+                return false;
+            }
+            let end = match anchor {
+                Some(hold) => anchored_end(&self.state, *pose, hold, &**ground),
+                None => pose.center(self.view().world()).wrapped(),
+            };
+            (end, 1.0, 0.0, true)
+        } else {
+            // The center owner picks the destination. The longest remaining
+            // command sets the pace, including across an overlapping jump.
+            let commands = || self.tracks.iter().filter(|t| t.is_command());
+            let Some(pacing) = commands().max_by_key(|t| t.remaining(now)) else { return false };
+            let end = match commands().find(|t| t.fields.contains(CameraFields::CENTER)) {
+                Some(owner) => owner.end_center(&self.state, pose, &**ground),
+                None => self.view().center(WrapMode::Wrapped),
+            };
+            let share = pacing.share(now).clamp(0.0, 1.0);
+            let reached = before.map_or(0.0, |b| pacing.share(Some(b)).clamp(0.0, 1.0).min(share));
+            (end, share, reached, pacing.remaining(now).is_zero())
         };
         let Some(target) = ground.ground_at(end) else { return false };
         let altitude = self.view().center_altitude();
-        let share = pacing.share(now).clamp(0.0, 1.0);
-        let reached = before.map_or(0.0, |b| pacing.share(Some(b)).clamp(0.0, 1.0)).min(share);
-        let lands = pacing.remaining(now).is_zero();
-        camera.center_altitude = if lands || reached == 1.0 {
+        pose.center_altitude = if lands || reached == 1.0 {
             target
         } else {
             altitude + (target - altitude) * (share - reached) / (1.0 - reached)
@@ -189,7 +181,6 @@ impl Transform {
             let _ = self.state.recenter_on(&hit);
         }
         self.stand_on_ground();
-        self.sync_projection();
         true
     }
 
@@ -204,14 +195,14 @@ impl Transform {
             return;
         }
         self.gesture.altitude = None;
-        self.raise_clear_of_ground(elevation.as_deref(), Heights::Drawn);
+        Self::raise_clear_of_ground(&mut self.state, elevation.as_deref(), Heights::Drawn);
     }
 
-    fn raise_clear_of_ground(&mut self, elevation: Option<&dyn Elevation>, heights: Heights) {
+    fn raise_clear_of_ground(state: &mut TransformState, elevation: Option<&dyn Elevation>, heights: Heights) {
         for _ in 0..MAX_EYE_RAISES {
-            let view = self.view();
+            let view = state.view();
             let shortfall = eye_shortfall(view, elevation, heights);
-            if !(shortfall > view.meters_per_pixel() / 1000.0 && self.state.raise_eye(shortfall)) {
+            if !(shortfall > view.meters_per_pixel() / 1000.0 && state.raise_eye(shortfall)) {
                 return;
             }
         }

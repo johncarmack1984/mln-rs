@@ -13,16 +13,12 @@ use super::anchor::sees_plane;
 use super::animation::Path;
 use super::gesture::GestureSerial;
 use super::physics::{GlidePlan, GlideTurn, ScalarPhase, ScalarTrack};
-use super::terrain::TerrainGround;
-use super::{
-    ALTITUDE, BEARING, CENTER, CameraCommandId, Command, CommandEnd, FOV, PADDING, PITCH, ROLL, Transform,
-    TransformEvent, ZOOM, camera_fields,
-};
-use crate::camera::constraints::PanSpringPlan;
-use crate::camera::transform_state::{AxisRegimes, BearingLatch, Regime};
+use super::{CameraCommandId, CameraFields, Command, CommandEnd, Transform, TransformEvent};
+use crate::camera::constraints::{AxisRegimes, BearingLatch, PanSpringPlan, Regime, ZoomIntent};
+use crate::camera::view::Pose;
 use crate::camera::{
-    AnimationOptions, CameraOptions, CameraPlacement, CameraVelocity, Elevation, TransformState, TransitionEnd,
-    TransitionOutcome, VerticalPerspectiveProjection,
+    AnimationOptions, ApparentZoom, CameraOptions, CameraVelocity, Elevation, MercatorZoom, TransformState,
+    TransitionEnd, TransitionOutcome, VerticalPerspectiveProjection,
 };
 use crate::geo::{EdgeInsets, ScreenCoordinate};
 use crate::log_target;
@@ -156,16 +152,7 @@ impl CommandLedger {
 
 // MARK: - Track model
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(super) enum LimitSettle {
-    #[default]
-    None,
-    Limits,
-    BearingReturn,
-    Elastic,
-}
-
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct AnchorHold {
     pub(super) screen: ScreenCoordinate,
     pub(super) location: LatLng,
@@ -177,8 +164,9 @@ pub(super) struct PathTrack {
     pub(super) duration: Duration,
     pub(super) easing: Option<UnitBezier>,
     pub(super) anchor: Option<AnchorHold>,
-    pub(super) implicit_zoom_fields: u16,
-    pub(super) settle: LimitSettle,
+    pivot: Option<Pivot>,
+    pub(super) implicit_zoom_fields: CameraFields,
+    pub(super) during: AxisRegimes,
 }
 
 pub(super) enum TrackKind {
@@ -190,9 +178,9 @@ pub(super) enum TrackKind {
 
 pub(super) struct Track {
     pub(super) group: GroupId,
-    pub(super) fields: u16,
-    pub(super) coupled_fields: u16,
-    pub(super) moving_fields: u16,
+    pub(super) fields: CameraFields,
+    pub(super) coupled_fields: CameraFields,
+    pub(super) moving_fields: CameraFields,
     pub(super) source: CameraChangeSource,
     pub(super) start: Instant,
     pub(super) last_elapsed: Duration,
@@ -209,8 +197,8 @@ impl Track {
         if let TrackKind::Path(p) = &mut self.kind { Some(p) } else { None }
     }
 
-    pub(super) fn settle(&self) -> LimitSettle {
-        self.as_path().map_or(LimitSettle::None, |p| p.settle)
+    pub(super) fn during(&self) -> AxisRegimes {
+        self.as_path().filter(|_| !self.finished).map_or(AxisRegimes::RESTING, |p| p.during)
     }
 
     pub(super) fn is_path(&self) -> bool {
@@ -233,17 +221,18 @@ impl Track {
         matches!(self.kind, TrackKind::Scalar(ScalarTrack { phase: ScalarPhase::PendingSnap, .. }))
     }
 
-    pub(super) fn sample_path(&self, state: &TransformState, t: f64) -> Option<Keyframe> {
+    pub(super) fn keyframe(&self, state: &TransformState, t: f64) -> Option<Keyframe> {
         self.as_path().map(|p| p.path.sample(state, t))
     }
 
-    pub(super) fn end_center(&self, state: &TransformState, frame: &Keyframe, ground: &dyn Elevation) -> LatLng {
-        let end = self.sample_path(state, 1.0).unwrap_or(*frame);
-        match self.as_path().and_then(|p| p.anchor) {
+    pub(super) fn end_center(&self, state: &TransformState, frame: &Pose, ground: &dyn Elevation) -> LatLng {
+        let Some(path) = self.as_path() else { return frame.center(state.view().world()).wrapped() };
+        let end = path.path.sample(state, 1.0);
+        match path.anchor {
             Some(hold) => {
                 let mut camera = *frame;
-                camera.compose(&end, self.fields);
-                anchored_end(state, &camera, &hold.screen, &hold.location, hold.height, ground)
+                self.fields.overlay(&mut camera, &end.pose(state));
+                anchored_end(state, camera, hold, ground)
             }
             None => end.center.wrapped(),
         }
@@ -301,7 +290,7 @@ impl Track {
 #[derive(Clone, Copy)]
 pub(super) struct Keyframe {
     pub(super) center: UnwrappedLatLng,
-    pub(super) zoom: f64,
+    pub(super) zoom: MercatorZoom,
     pub(super) bearing: f64,
     pub(super) pitch: f64,
     pub(super) roll: f64,
@@ -314,7 +303,7 @@ impl Keyframe {
     pub(super) fn of(view: &crate::camera::View) -> Self {
         Self {
             center: view.center_unwrapped(),
-            zoom: view.zoom(),
+            zoom: MercatorZoom(view.zoom()),
             bearing: view.bearing_rad(),
             pitch: view.pitch(),
             roll: view.roll(),
@@ -324,63 +313,87 @@ impl Keyframe {
         }
     }
 
-    fn compose(&mut self, value: &Self, fields: u16) {
-        if fields & CENTER != 0 {
-            self.center = value.center;
-        }
-        if fields & ZOOM != 0 {
-            self.zoom = value.zoom;
-        }
-        if fields & BEARING != 0 {
-            self.bearing = value.bearing;
-        }
-        if fields & PITCH != 0 {
-            self.pitch = value.pitch;
-        }
-        if fields & PADDING != 0 && value.padding.is_some() {
-            self.padding = value.padding;
-        }
-        if fields & ALTITUDE != 0 {
-            self.center_altitude = value.center_altitude;
-        }
-        if fields & ROLL != 0 {
-            self.roll = value.roll;
-        }
-        if fields & FOV != 0 {
-            self.fov = value.fov;
-        }
-    }
-
-    fn placement(&self) -> CameraPlacement {
-        CameraPlacement {
-            padding: self.padding,
-            fov: Some(self.fov),
-            bearing: Some(self.bearing),
-            roll: Some(self.roll),
-            pitch: Some(self.pitch),
-            center_altitude: Some(self.center_altitude),
-            lat_lng_zoom: Some((self.center, self.zoom)),
+    fn pose(&self, state: &TransformState) -> Pose {
+        Pose {
+            padding: self.padding.unwrap_or_else(|| state.view().padding()),
+            fov: self.fov,
+            bearing: self.bearing,
+            roll: self.roll,
+            pitch: self.pitch,
+            center_altitude: self.center_altitude,
+            ..state.pose_at(self.center.unwrapped(), self.zoom)
         }
     }
 }
 
-fn anchored_end(
+impl CameraFields {
+    fn overlay(self, pose: &mut Pose, value: &Pose) {
+        if self.contains(Self::CENTER) {
+            pose.focus = value.focus;
+        }
+        if self.contains(Self::ZOOM) {
+            pose.scale = value.scale;
+        }
+        if self.contains(Self::BEARING) {
+            pose.bearing = value.bearing;
+        }
+        if self.contains(Self::PITCH) {
+            pose.pitch = value.pitch;
+        }
+        if self.contains(Self::PADDING) {
+            pose.padding = value.padding;
+        }
+        if self.contains(Self::ALTITUDE) {
+            pose.center_altitude = value.center_altitude;
+        }
+        if self.contains(Self::ROLL) {
+            pose.roll = value.roll;
+        }
+        if self.contains(Self::FOV) {
+            pose.fov = value.fov;
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Pivot {
+    raw: ScreenCoordinate,
+    changes_bearing: bool,
+    changes_pitch: bool,
+}
+
+pub(super) struct Frame {
+    pub(super) pose: Pose,
+    pub(super) zoom: ZoomIntent,
+    pub(super) regimes: AxisRegimes,
+    pub(super) latch: Option<BearingLatch>,
+    pub(super) anchor: Option<(AnchorHold, Option<usize>)>,
+    pivot: Option<Pivot>,
+}
+
+impl Frame {
+    pub(super) fn new(pose: Pose, regimes: AxisRegimes, latch: Option<BearingLatch>) -> Self {
+        Self { pose, zoom: ZoomIntent::Absolute, regimes, latch, anchor: None, pivot: None }
+    }
+}
+
+pub(super) fn anchored_end(
     state: &TransformState,
-    camera: &Keyframe,
-    anchor: &ScreenCoordinate,
-    location: &LatLng,
-    height: f64,
+    mut camera: Pose,
+    hold: AnchorHold,
     ground: &dyn Elevation,
 ) -> LatLng {
     let mut state = state.clone();
-    state.place_camera(CameraPlacement { center_altitude: None, ..camera.placement() }, AxisRegimes::RESTING, None);
-    if state.view().is_globe() || !sees_plane(state.view(), anchor, height) {
+    camera.center_altitude = state.view().center_altitude();
+    state.commit_pose(camera, ZoomIntent::Absolute, AxisRegimes::RESTING, None);
+    let anchor = &hold.screen;
+    if state.view().is_globe() || !sees_plane(state.view(), anchor, hold.height) {
         return state.view().center(WrapMode::Wrapped);
     }
-    let _ = state.hold_location(location, anchor, height, AxisRegimes::RESTING);
+    let _ = state.hold_location(&hold.location, anchor, hold.height, AxisRegimes::RESTING, None);
     let view = state.view();
     let center = view.center(WrapMode::Unwrapped);
-    let on_ground = view.pixel_ray(anchor).and_then(|(near, far)| {
+    let on_ground = view.line_of_sight(anchor).and_then(|(near, far)| {
         let world = view.world().project(&center, 1.0 / TILE_SIZE_D);
         let at = DVec3::new(world.x, world.y, view.center_altitude());
         view.ground_along(at - (far - near), at + (far - near), ground)
@@ -397,39 +410,21 @@ pub(super) struct PathSpec {
     pub(super) start: Option<Instant>,
     pub(super) duration: Duration,
     pub(super) flight: bool,
-    pub(super) implicit_zoom_fields: u16,
-    pub(super) settle: LimitSettle,
+    pub(super) synchronous: bool,
+    pub(super) implicit_zoom_fields: CameraFields,
+    pub(super) during: AxisRegimes,
 }
 
 // MARK: - Transform scheduler
 
-fn elastic_fields(fields: u16, e: crate::camera::CameraElasticity) -> AxisRegimes {
-    let reg = |on: bool| if on { Regime::Elastic } else { Regime::Resting };
-    AxisRegimes {
-        pan: reg(fields & CENTER != 0 && e.pan.is_enabled()),
-        zoom: reg(fields & ZOOM != 0 && e.zoom.is_enabled()),
-        pitch: reg(fields & PITCH != 0 && e.pitch.is_enabled()),
-        bearing: reg(fields & BEARING != 0 && e.bearing.is_enabled()),
-    }
-}
-
 impl Transform {
-    pub(super) fn command_regimes(&self, source: CameraChangeSource, settle: LimitSettle, fields: u16) -> AxisRegimes {
-        let base = if source == CameraChangeSource::Command { AxisRegimes::RESTING } else { self.regimes() };
-        if settle == LimitSettle::Elastic {
-            base.merge(elastic_fields(fields, self.state.limits().elasticity))
-        } else {
-            base
-        }
-    }
-
     pub(super) fn resolve_conditioned_anchor(
         &self,
         anchor: ScreenCoordinate,
         changes_zoom: bool,
         changes_bearing: bool,
         changes_pitch: bool,
-    ) -> Option<(ScreenCoordinate, LatLng, f64)> {
+    ) -> Option<AnchorHold> {
         let mut height = self.anchor_height(&anchor, &anchor);
         let mut point = anchor;
         if self.view().is_globe() {
@@ -452,43 +447,44 @@ impl Transform {
         if !self.view().has_lat_lng_at(&point, height) {
             return None;
         }
-        self.view().location_at_pixel(&point, height, WrapMode::Unwrapped).map(|ll| (point, ll, height)).map_err(|e| {
+        self.view().screen_coordinate_to_lat_lng_at(&point, height, WrapMode::Unwrapped).map(|location| AnchorHold { screen: point, location, height }).map_err(|e| {
             tracing::error!(target: log_target::GENERAL, error = %e.message, "Ignoring an anchor that has no location");
         }).ok()
-    }
-
-    fn resolve_anchor(&self, camera: &CameraOptions, dz: bool, db: bool, dp: bool) -> Option<AnchorHold> {
-        let anchor = camera.center.is_none().then_some(camera.anchor).flatten()?;
-        let (screen, location, height) = self.resolve_conditioned_anchor(anchor, dz, db, dp)?;
-        Some(AnchorHold { screen, location, height })
     }
 
     fn apply_anchor(
         &mut self,
         hold: AnchorHold,
         index: Option<usize>,
-        globe_zoom_around: Option<(LatLng, f64)>,
+        globe_anchor: Option<(LatLng, ApparentZoom)>,
         before_center: UnwrappedLatLng,
         regimes: AxisRegimes,
+        latch: Option<BearingLatch>,
     ) {
-        if let Some((location, zoom_before)) = globe_zoom_around
+        let zoom = self.view().apparent_zoom();
+        if let Some((location, zoom_before)) = globe_anchor
             && self.globe_on_screen()
-            && !same_zoom(self.view().zoom(), zoom_before)
+            && (zoom - zoom_before).abs() > 1e-9
         {
-            let zoom_delta = self.view().zoom() - zoom_before;
-            let trackball = self.is_globe_trackball();
-            VerticalPerspectiveProjection::zoom_around_point(
-                &mut self.state,
+            let zoom_delta = zoom - zoom_before;
+            if let Some((center, bearing)) = VerticalPerspectiveProjection::zoom_around_point(
+                self.view(),
                 &hold.screen,
                 &location,
                 hold.height,
                 zoom_delta,
-                trackball,
-                regimes,
-            );
+                self.is_globe_trackball(),
+            ) {
+                let mut pose = self.state.pose_at(center, MercatorZoom(self.view().zoom()));
+                if let Some(bearing) = bearing {
+                    pose.bearing = bearing;
+                }
+                self.state.commit_pose(pose, ZoomIntent::KeepApparent(zoom), regimes, latch);
+            }
             if let Some(index) = index
                 && zoom_delta < 0.0
-                && let Ok(now_under) = self.view().location_at_pixel(&hold.screen, hold.height, WrapMode::Unwrapped)
+                && let Ok(now_under) =
+                    self.view().screen_coordinate_to_lat_lng_at(&hold.screen, hold.height, WrapMode::Unwrapped)
                 && let Some(anchor) = self.tracks[index].as_path_mut().and_then(|p| p.anchor.as_mut())
             {
                 anchor.location = now_under;
@@ -496,16 +492,21 @@ impl Transform {
             return;
         }
         if !self.view().is_globe() && !sees_plane(self.view(), &hold.screen, hold.height) {
-            self.state.set_position(&before_center, self.view().zoom(), regimes);
+            self.state.commit_pose(
+                self.state.pose_at(before_center.unwrapped(), MercatorZoom(self.view().zoom())),
+                ZoomIntent::KeepApparent(self.view().apparent_zoom()),
+                regimes,
+                latch,
+            );
             if let Some(index) = index {
                 if let Some(path) = self.tracks[index].as_path_mut() {
                     path.anchor = None;
                 }
-                self.tracks[index].fields &= !CENTER;
+                self.tracks[index].fields.remove(CameraFields::CENTER);
             }
             return;
         }
-        if let Err(e) = self.state.hold_location(&hold.location, &hold.screen, hold.height, regimes) {
+        if let Err(e) = self.state.hold_location(&hold.location, &hold.screen, hold.height, regimes, latch) {
             tracing::error!(target: log_target::GENERAL, error = %e.message, "Can't hold the anchor at its location");
         }
     }
@@ -529,59 +530,87 @@ impl Transform {
         }
     }
 
-    pub(super) fn apply_frame(
-        &mut self,
-        mut sample: CameraPlacement,
-        regimes: AxisRegimes,
-        latch: Option<BearingLatch>,
-        mut anchored: Option<(AnchorHold, Option<usize>)>,
-    ) {
-        let mut before = self.view().center_unwrapped();
-        let globe = anchored.and_then(|(hold, _)| {
-            self.globe_on_screen().then(|| {
-                let loc = self.view().location_at_pixel(&hold.screen, hold.height, WrapMode::Unwrapped).unwrap_or_else(|e| {
-                    tracing::error!(target: log_target::GENERAL, error = %e.message, "Zooming around the anchor's location at the start, as it has none now");
-                    hold.location
-                });
-                (loc, self.view().zoom())
-            })
-        });
-        if let Some((center, zoom)) = &mut sample.lat_lng_zoom
-            && let Some(projection) = &self.projection_for_zoom
-        {
-            let (_, shift) = self.state.project_focus(projection(*zoom), center);
-            if shift != 0.0 {
-                before = UnwrappedLatLng::saturating(before.latitude(), before.longitude() + shift);
-                self.shift_tracks_longitude(shift);
-                if let Some((hold, _)) = &mut anchored {
-                    hold.location = LatLng::saturating(
-                        hold.location.latitude(),
-                        hold.location.longitude() + shift,
-                        WrapMode::Unwrapped,
-                    );
-                }
-            }
+    fn compose_frame(
+        &self,
+        samples: impl Iterator<Item = (Pose, CameraFields, AxisRegimes, CameraChangeSource)>,
+    ) -> Frame {
+        let mut frame = Frame::new(self.view().params().pose, self.regimes(), None);
+        let mut interactive = false;
+        let mut command_bearing = false;
+        for (pose, fields, regimes, source) in samples {
+            fields.overlay(&mut frame.pose, &pose);
+            frame.regimes = frame.regimes.merge(regimes);
+            interactive |= source != CameraChangeSource::Command;
+            command_bearing |= source == CameraChangeSource::Command && fields.contains(CameraFields::BEARING);
         }
-        self.state.place_camera(sample, regimes, latch);
-        if let Some((hold, index)) = anchored {
-            self.apply_anchor(hold, index, globe, before, regimes);
-            self.state.clamp_orientation(regimes, latch);
-        }
+        frame.latch = (interactive && !command_bearing).then_some(self.bearing_latch);
+        frame
     }
 
-    fn finish_placement(&mut self, lands: bool) {
+    fn evaluate_frame(
+        &mut self,
+        mut frame: Frame,
+        now: Option<Instant>,
+        submission: Option<(CameraChangeSource, Option<AnchorHold>)>,
+    ) {
+        let lands = self.plan_altitude(&mut frame.pose, now, submission);
+        self.place_frame(frame);
         if lands {
             self.stand_on_ground();
         }
         self.keep_clear_of_ground();
     }
 
+    pub(super) fn place_frame(&mut self, mut frame: Frame) {
+        if let Some(pivot) = frame.pivot.take() {
+            // The two operations can have different usable anchors. Solve
+            // the second ray in the view that the zoom actually produced.
+            let (bearing, pitch) = (frame.pose.bearing, frame.pose.pitch);
+            let regimes = frame.regimes;
+            frame.pose.bearing = self.view().bearing_rad();
+            frame.pose.pitch = self.view().pitch();
+            frame.regimes.bearing = Regime::Elastic;
+            frame.regimes.pitch = Regime::Elastic;
+            self.place_anchored(&frame);
+            frame.pose = Pose { bearing, pitch, ..self.view().params().pose };
+            frame.regimes = regimes;
+            frame.anchor = self
+                .resolve_conditioned_anchor(pivot.raw, false, pivot.changes_bearing, pivot.changes_pitch)
+                .map(|h| (h, None));
+        }
+        self.place_anchored(&frame);
+    }
+
+    fn place_anchored(&mut self, frame: &Frame) {
+        let Some((mut hold, index)) = frame.anchor else {
+            let shift = self.state.commit_pose(frame.pose, frame.zoom, frame.regimes, frame.latch);
+            if shift != 0.0 {
+                self.shift_tracks_longitude(shift);
+            }
+            return;
+        };
+        let mut before = self.view().center_unwrapped();
+        let globe = self.globe_on_screen().then(|| {
+                let loc = self.view().screen_coordinate_to_lat_lng_at(&hold.screen, hold.height, WrapMode::Unwrapped).unwrap_or_else(|e| {
+                    tracing::error!(target: log_target::GENERAL, error = %e.message, "Zooming around the anchor's location at the start, as it has none now");
+                    hold.location
+                });
+                (loc, self.view().apparent_zoom())
+        });
+        let shift = self.state.commit_pose(frame.pose, frame.zoom, frame.regimes, frame.latch);
+        if shift != 0.0 {
+            before = UnwrappedLatLng::saturating(before.latitude(), before.longitude() + shift);
+            self.shift_tracks_longitude(shift);
+            hold.location =
+                LatLng::saturating(hold.location.latitude(), hold.location.longitude() + shift, WrapMode::Unwrapped);
+        }
+        self.apply_anchor(hold, index, globe, before, frame.regimes, frame.latch);
+    }
+
     fn active_track_anchor(&self) -> Option<(AnchorHold, Option<usize>)> {
-        self.tracks
-            .iter()
-            .enumerate()
-            .rev()
-            .find_map(|(idx, t)| t.as_path()?.anchor.filter(|_| t.fields & CENTER != 0).map(|hold| (hold, Some(idx))))
+        self.tracks.iter().enumerate().rev().find_map(|(idx, t)| {
+            t.as_path()?.anchor.filter(|_| t.fields.contains(CameraFields::CENTER)).map(|hold| (hold, Some(idx)))
+        })
     }
 
     /// The location under each pixel that a running change holds, with its
@@ -591,7 +620,10 @@ impl Transform {
     pub(super) fn held_locations(&self) -> Vec<Option<(LatLng, f64)>> {
         let under = |pixel: &ScreenCoordinate| {
             let height = self.anchor_height(pixel, pixel);
-            self.view().location_at_pixel(pixel, height, WrapMode::Unwrapped).ok().map(|location| (location, height))
+            self.view()
+                .screen_coordinate_to_lat_lng_at(pixel, height, WrapMode::Unwrapped)
+                .ok()
+                .map(|location| (location, height))
         };
         self.tracks
             .iter()
@@ -621,113 +653,13 @@ impl Transform {
             .chain(self.gesture.elastic_anchor.as_mut());
         for (pixel, location) in pixels.zip(locations) {
             let moved = location
-                .map(|(location, height)| view.pixel_at(&location, height))
+                .map(|(location, height)| view.lat_lng_to_screen_coordinate_at(&location, height))
                 .filter(|p| p.x.is_finite() && p.y.is_finite());
             *pixel = moved.unwrap_or(ScreenCoordinate::new(pixel.x + shift.x, pixel.y + shift.y));
         }
     }
 
-    fn orientation_changes(&self, fields: u16, target: &Keyframe, check_zoom_field: bool) -> (bool, bool, bool) {
-        let dz = (!check_zoom_field || fields & ZOOM != 0) && !same_zoom(target.zoom, self.view().zoom());
-        let db = fields & BEARING != 0 && (target.bearing - self.view().bearing_rad()).abs() > 1e-12;
-        let dp = fields & PITCH != 0 && (target.pitch - self.view().pitch()).abs() > 1e-12;
-        (dz, db, dp)
-    }
-
     // MARK: Immediate & animated path submission
-
-    pub(super) fn apply_immediate(
-        &mut self,
-        cmd: Command,
-        camera: &CameraOptions,
-        animation: &AnimationOptions,
-        target: &Keyframe,
-        settle: LimitSettle,
-    ) {
-        let mut fields = camera_fields(camera) & if self.clamped() { !ALTITUDE } else { u16::MAX };
-        let (dz, db, dp) = self.orientation_changes(fields, target, true);
-        let raw_anchor = camera.center.is_none().then_some(camera.anchor).flatten();
-        let (own_anchor, split_pivot) = if let Some(raw) = raw_anchor
-            && dz
-            && (db || dp)
-        {
-            let za = self.resolve_conditioned_anchor(raw, true, false, false);
-            let pa = self.resolve_conditioned_anchor(raw, false, db, dp);
-            let hold = za.map(|(screen, location, height)| AnchorHold { screen, location, height });
-            if za == pa { (hold, None) } else { (hold, Some(raw)) }
-        } else {
-            (self.resolve_anchor(camera, dz, db, dp), None)
-        };
-        if own_anchor.is_some() || split_pivot.is_some() {
-            fields |= CENTER;
-        }
-        if !self.tracks.is_empty() {
-            let (groups, interrupted) = self.release_fields(fields);
-            self.update_movement_flags();
-            self.finish_groups(groups, interrupted);
-        }
-        if fields != 0 {
-            self.begin_placement();
-        }
-        let change = CameraChange { mode: CameraChangeMode::Immediate, source: cmd.source, parts: cmd.parts };
-        self.emit(TransformEvent::CameraWillChange(change));
-
-        let anchored = own_anchor
-            .map(|h| (h, None))
-            .or_else(|| raw_anchor.is_none().then(|| self.active_track_anchor()).flatten());
-        let mut frame = Keyframe::of(self.view());
-        frame.compose(target, fields);
-        let mut lands = false;
-        if self.terrain.is_some() {
-            self.last_frame = Some(self.now());
-            if let Some(TerrainGround { elevation: Some(ground), clamped: true }) = &self.terrain
-                && !self.gesture_holds_altitude()
-                && cmd.source == CameraChangeSource::Command
-            {
-                let end = match own_anchor {
-                    Some(hold) => {
-                        anchored_end(&self.state, &frame, &hold.screen, &hold.location, hold.height, &**ground)
-                    }
-                    None => frame.center.wrapped(),
-                };
-                if let Some(alt) = ground.ground_at(end) {
-                    frame.center_altitude = alt;
-                    lands = true;
-                }
-            }
-        }
-
-        let mut regimes = self.command_regimes(cmd.source, settle, camera_fields(camera));
-        if cmd.source != CameraChangeSource::Command {
-            regimes.bearing = Regime::Elastic;
-        }
-        let mut sample = frame.placement();
-        if let Some(raw) = split_pivot {
-            let pivot =
-                CameraPlacement { bearing: sample.bearing.take(), pitch: sample.pitch.take(), ..Default::default() };
-            self.apply_frame(
-                sample,
-                AxisRegimes { pitch: Regime::Elastic, bearing: Regime::Elastic, ..regimes },
-                None,
-                anchored,
-            );
-            let anchor = self
-                .resolve_conditioned_anchor(raw, false, db, dp)
-                .map(|(screen, location, height)| (AnchorHold { screen, location, height }, None));
-            self.apply_frame(pivot, regimes, None, anchor);
-        } else {
-            self.apply_frame(sample, regimes, None, anchored);
-        }
-        self.finish_placement(lands);
-        self.come_to_rest();
-        self.sync_projection();
-        self.report_end(
-            cmd.id,
-            animation.transition_id,
-            TransitionEnd { outcome: TransitionOutcome::Completed, velocity: CameraVelocity::default(), generation: 0 },
-        );
-        self.emit(TransformEvent::CameraDidChange(change));
-    }
 
     pub(super) fn start_path(
         &mut self,
@@ -737,43 +669,85 @@ impl Transform {
         path: Path,
         spec: PathSpec,
     ) {
-        let PathSpec { start, duration, flight, implicit_zoom_fields, settle } = spec;
-        let mut fields = camera_fields(camera) & if self.clamped() { !ALTITUDE } else { u16::MAX };
-        let mut coupled_fields = if flight { CENTER | ZOOM } else { 0 };
+        let PathSpec { start, duration, flight, synchronous, implicit_zoom_fields, during } = spec;
+        let mut fields = CameraFields::from(camera) | implicit_zoom_fields;
+        if self.clamped() {
+            fields.remove(CameraFields::ALTITUDE);
+        }
+        let mut coupled_fields = if flight { CameraFields::CENTER | CameraFields::ZOOM } else { CameraFields::NONE };
         fields |= coupled_fields;
-
-        let target = path.sample(&self.state, 1.0);
-        let (dz, db, dp) = self.orientation_changes(fields, &target, false);
-        let anchor = self.resolve_anchor(camera, dz, db, dp);
-        if anchor.is_some() {
-            fields |= CENTER;
+        let mut path = PathTrack {
+            path,
+            duration,
+            easing: animation.easing,
+            anchor: None,
+            pivot: None,
+            implicit_zoom_fields,
+            during,
+        };
+        let target = path.path.sample(&self.state, 1.0).pose(&self.state);
+        let zoom = crate::camera::scale_zoom(target.scale);
+        let dz = (!duration.is_zero() || fields.contains(CameraFields::ZOOM)) && !same_zoom(zoom, self.view().zoom());
+        let db = fields.contains(CameraFields::BEARING) && (target.bearing - self.view().bearing_rad()).abs() > 1e-12;
+        let dp = fields.contains(CameraFields::PITCH) && (target.pitch - self.view().pitch()).abs() > 1e-12;
+        let raw_anchor = camera.anchor.filter(|_| camera.center.is_none());
+        if let Some(raw) = raw_anchor {
+            path.anchor = if duration.is_zero() && dz && (db || dp) {
+                let zoom_hold = self.resolve_conditioned_anchor(raw, true, false, false);
+                if zoom_hold != self.resolve_conditioned_anchor(raw, false, db, dp) {
+                    path.pivot = Some(Pivot { raw, changes_bearing: db, changes_pitch: dp });
+                }
+                zoom_hold
+            } else {
+                self.resolve_conditioned_anchor(raw, dz, db, dp)
+            };
+        }
+        if path.anchor.is_some() || path.pivot.is_some() {
+            fields |= CameraFields::CENTER;
             coupled_fields = fields;
         }
-        let moving_fields =
-            (if flight || anchor.is_some() || camera.center != Some(self.view().center(WrapMode::Unwrapped)) {
-                CENTER
-            } else {
-                0
-            }) | (if flight || target.zoom != self.view().zoom() { ZOOM } else { 0 })
-                | (if target.bearing == self.view().bearing_rad() { 0 } else { BEARING });
-
-        let start = start.unwrap_or_else(|| self.now());
-        let duration = if fields != 0 { duration } else { Duration::ZERO };
+        if fields.is_empty() {
+            path.duration = Duration::ZERO;
+        }
         let change = CameraChange {
-            mode: if duration.is_zero() { CameraChangeMode::Immediate } else { CameraChangeMode::Animated },
+            mode: if path.duration.is_zero() { CameraChangeMode::Immediate } else { CameraChangeMode::Animated },
             source: cmd.source,
             parts: cmd.parts,
         };
-        let track_settle =
-            if !duration.is_zero() || settle == LimitSettle::Elastic { settle } else { LimitSettle::None };
-
-        let (finished_groups, interrupted) = if track_settle == LimitSettle::Limits {
-            let (groups, settle, spring) = self.reap_tracks(|_, _| true, |_, _| TransitionOutcome::Cancelled, true);
-            (groups, settle || spring)
+        let (finished_groups, interrupted) = if during == AxisRegimes::PHYSICAL && !path.duration.is_zero() {
+            let (groups, physical, spring) = self.reap_tracks(|_, _| true, |_, _| TransitionOutcome::Cancelled, true);
+            (groups, physical || spring)
         } else {
             self.release_fields(fields)
         };
 
+        if synchronous {
+            self.update_movement_flags();
+            self.finish_groups(finished_groups, interrupted);
+            self.emit(TransformEvent::CameraWillChange(change));
+            let mut frame = self.compose_frame(std::iter::once((target, fields, during, cmd.source)));
+            frame.pivot = path.pivot;
+            frame.anchor =
+                if raw_anchor.is_none() { self.active_track_anchor() } else { path.anchor.map(|h| (h, None)) };
+            self.evaluate_frame(frame, Some(self.now()), Some((cmd.source, path.anchor)));
+            self.come_to_rest();
+            self.report_end(cmd.id, animation.transition_id, TransitionEnd::default());
+            self.emit(TransformEvent::CameraDidChange(change));
+            return;
+        }
+
+        let mut moving_fields = CameraFields::NONE;
+        if flight || path.anchor.is_some() || camera.center != Some(self.view().center(WrapMode::Unwrapped)) {
+            moving_fields |= CameraFields::CENTER;
+        }
+        if flight || zoom != self.view().zoom() {
+            moving_fields |= CameraFields::ZOOM;
+        }
+        if target.bearing != self.view().bearing_rad() {
+            moving_fields |= CameraFields::BEARING;
+        }
+        let start = start.unwrap_or_else(|| self.now());
+        let duration = path.duration;
         let group = self.ledger.open_group(cmd.id, animation.transition_id, change, None, 1);
         self.tracks.push(Track {
             group,
@@ -783,14 +757,7 @@ impl Transform {
             source: cmd.source,
             start,
             last_elapsed: Duration::ZERO,
-            kind: TrackKind::Path(Box::new(PathTrack {
-                path,
-                duration,
-                easing: animation.easing,
-                anchor,
-                implicit_zoom_fields,
-                settle: track_settle,
-            })),
+            kind: TrackKind::Path(Box::new(path)),
             finished: false,
         });
         self.update_movement_flags();
@@ -799,12 +766,10 @@ impl Transform {
 
         if duration.is_zero() {
             let index = self.tracks.len() - 1;
-            self.begin_placement();
             self.apply_path_tracks(Some(index), Some(start));
             let track = self.tracks.remove(index);
             let done = self.ledger.finish_track(track.group, TransitionOutcome::Completed, CameraVelocity::default());
             self.update_movement_flags();
-            self.sync_projection();
             if let Some(group) = done {
                 self.finish_groups(vec![group], false);
             }
@@ -815,10 +780,8 @@ impl Transform {
 
     pub(crate) fn update_transitions(&mut self, now: Option<Instant>) {
         if self.tracks.is_empty() {
-            self.sync_projection();
             return;
         }
-        self.begin_placement();
         let ran_interactive = self.tracks.iter().any(|t| t.source != CameraChangeSource::Command);
         if self.tracks.iter().any(Track::is_path) {
             self.apply_path_tracks(None, now);
@@ -833,71 +796,60 @@ impl Transform {
         if ran_physics {
             self.keep_clear_of_ground();
         }
-        let (completed, _, _) =
-            self.reap_tracks(|t, _| t.has_run_out(now) || t.fields == 0, |_, _| TransitionOutcome::Completed, false);
+        let (completed, _, _) = self.reap_tracks(
+            |t, _| t.has_run_out(now) || t.fields.is_empty(),
+            |_, _| TransitionOutcome::Completed,
+            false,
+        );
         self.update_movement_flags();
         if !self.tracks.is_empty() {
             self.emit(TransformEvent::CameraIsChanging);
         }
         self.finish_groups(completed, false);
-        self.sync_projection();
         if ran_interactive {
             self.update_bearing_lock_at(now);
         }
     }
 
     fn apply_path_tracks(&mut self, only: Option<usize>, now: Option<Instant>) {
-        let current = Keyframe::of(self.view());
-        let mut camera = current;
-        let active = match only {
-            Some(index) => &self.tracks[index..=index],
-            None => &self.tracks[..],
-        };
-        for track in active {
-            if let Some(sample) = track.sample_path(&self.state, track.eased_progress(now)) {
-                camera.compose(&sample, track.fields);
+        // A completing path contributes its endpoint but loses any temporary
+        // exemption before placement, including for concurrent physics steps.
+        let range = only.map_or(0..self.tracks.len(), |index| index..index + 1);
+        for track in &mut self.tracks[range.clone()] {
+            if track.during().has_physical_only() && track.has_run_out(now) {
+                track.finished = true;
             }
         }
-        let regimes = if active.iter().any(|t| t.settle() == LimitSettle::Limits && !t.has_run_out(now)) {
-            AxisRegimes::EXEMPT
-        } else {
-            let elastic_mask =
-                active.iter().filter(|t| t.settle() == LimitSettle::Elastic).fold(0u16, |m, t| m | t.fields);
-            let mut r = self.elastic_regimes().merge(elastic_fields(elastic_mask, self.state.limits().elasticity));
-            if active.iter().any(|t| t.settle() != LimitSettle::None && t.fields & BEARING != 0 && !t.has_run_out(now))
-            {
-                r.bearing = Regime::Exempt;
-            }
-            r
-        };
-        let command_bearing = active.iter().all(|t| t.source == CameraChangeSource::Command)
-            || active.iter().any(|t| t.source == CameraChangeSource::Command && t.fields & BEARING != 0);
-        let latch = (!command_bearing).then_some(self.bearing_latch);
-        let lands = self.ease_altitude(&mut camera, now);
-        let anchored = self.active_track_anchor().or_else(|| {
+        let active = &self.tracks[range];
+        let mut frame = self.compose_frame(active.iter().filter_map(|track| {
+            let path = track.as_path()?;
+            let pose = path.path.sample(&self.state, track.eased_progress(now)).pose(&self.state);
+            Some((pose, track.fields, track.during(), track.source))
+        }));
+        frame.pivot = active.iter().find_map(|track| track.as_path()?.pivot);
+        frame.anchor = self.active_track_anchor().or_else(|| {
             let raw = self.active_scalar_anchor()?;
-            let (screen, location, height) = self.resolve_conditioned_anchor(
+            let current = &self.view().params().pose;
+            self.resolve_conditioned_anchor(
                 raw,
-                camera.zoom != current.zoom,
-                camera.bearing != current.bearing,
-                camera.pitch != current.pitch,
-            )?;
-            Some((AnchorHold { screen, location, height }, None))
+                frame.pose.scale != current.scale,
+                frame.pose.bearing != current.bearing,
+                frame.pose.pitch != current.pitch,
+            )
+            .map(|h| (h, None))
         });
-        self.apply_frame(camera.placement(), regimes, latch, anchored);
-        self.finish_placement(lands);
+        self.evaluate_frame(frame, now, None);
     }
 
     // MARK: Lifecycle, reaping, cancellation & queries
 
     pub(super) fn update_movement_flags(&mut self) {
-        self.moving = self.tracks.iter().fold(0, |m, t| m | (t.fields & t.moving_fields));
+        self.moving = self.tracks.iter().fold(CameraFields::NONE, |m, t| m | (t.fields & t.moving_fields));
     }
 
     pub(super) fn finish_groups(&mut self, groups: Vec<CommandGroup>, clamp_limits: bool) {
-        if clamp_limits && !self.tracks.iter().any(|t| t.settle() != LimitSettle::None) && !self.has_elastic_spring() {
-            self.state.clamp_to_limits();
-            self.sync_projection();
+        if clamp_limits && !self.tracks.iter().any(|t| t.during().has_physical_only()) && !self.has_elastic_spring() {
+            self.state.commit_pose(self.view().params().pose, ZoomIntent::Absolute, AxisRegimes::RESTING, None);
             self.bearing_latch.sync(&self.state);
         }
         if !self.has_elastic_spring() && !self.gesture.is_active() {
@@ -923,37 +875,40 @@ impl Transform {
         report_velocity: bool,
     ) -> (Vec<CommandGroup>, bool, bool) {
         let ledger = &mut self.ledger;
-        let removed: Vec<_> = self.tracks.extract_if(.., |t| pred(t, ledger)).collect();
-        let (mut interrupted_settle, mut interrupted_spring) = (false, false);
+        let (mut interrupted_physical, mut interrupted_spring) = (false, false);
         let mut groups = Vec::new();
-        for track in removed {
-            interrupted_settle |= matches!(track.settle(), LimitSettle::Limits | LimitSettle::BearingReturn);
+        self.tracks.retain(|track| {
+            if !pred(track, ledger) {
+                return true;
+            }
+            interrupted_physical |= track.during().has_physical_only();
             interrupted_spring |= track.is_spring();
-            let outcome = outcome_fn(&track, ledger);
+            let outcome = outcome_fn(track, ledger);
             let vel = if report_velocity { track.velocity() } else { CameraVelocity::default() };
             if let Some(group) = ledger.finish_track(track.group, outcome, vel) {
                 groups.push(group);
             }
-        }
-        (groups, interrupted_settle, interrupted_spring)
+            false
+        });
+        (groups, interrupted_physical, interrupted_spring)
     }
 
-    pub(super) fn release_fields(&mut self, fields: u16) -> (Vec<CommandGroup>, bool) {
+    pub(super) fn release_fields(&mut self, fields: CameraFields) -> (Vec<CommandGroup>, bool) {
         for active in &mut self.tracks {
             let mut replaced = fields;
             let coupled = active.coupled_fields & active.fields;
-            if coupled & replaced != 0 {
+            if coupled.intersects(replaced) {
                 replaced |= coupled;
             }
-            if replaced & ZOOM != 0
+            if replaced.contains(CameraFields::ZOOM)
                 && let Some(p) = active.as_path()
             {
                 replaced |= p.implicit_zoom_fields;
             }
-            active.fields &= !replaced;
+            active.fields.remove(replaced);
         }
-        let (groups, settle, spring) = self.reap_tracks(
-            |t, _| t.fields == 0,
+        let (groups, physical, spring) = self.reap_tracks(
+            |t, _| t.fields.is_empty(),
             |t, ledger| {
                 if t.is_idle_pending_snap() && ledger.group_live(t.group) > 1 {
                     TransitionOutcome::Completed
@@ -963,17 +918,17 @@ impl Transform {
             },
             false,
         );
-        (groups, settle || spring)
+        (groups, physical || spring)
     }
 
     fn stop_tracks(&mut self, pred: impl FnMut(&Track, &CommandLedger) -> bool) -> bool {
         let before = self.tracks.len();
-        let (groups, settle, spring) = self.reap_tracks(pred, |_, _| TransitionOutcome::Cancelled, true);
+        let (groups, physical, spring) = self.reap_tracks(pred, |_, _| TransitionOutcome::Cancelled, true);
         if self.tracks.len() == before {
             return false;
         }
         self.update_movement_flags();
-        self.finish_groups(groups, settle || spring);
+        self.finish_groups(groups, physical || spring);
         true
     }
 
@@ -982,7 +937,7 @@ impl Transform {
             return None;
         }
         self.tracks.iter().rev().find_map(|t| {
-            if t.fields & CENTER != 0
+            if t.fields.contains(CameraFields::CENTER)
                 && let TrackKind::Scalar(s) = t.kind
             {
                 s.anchor
@@ -992,18 +947,18 @@ impl Transform {
         })
     }
 
-    fn path_end(&self, field: u16) -> Option<Keyframe> {
-        self.tracks.iter().rev().find(|t| t.fields & field != 0)?.sample_path(&self.state, 1.0)
+    fn path_end(&self, field: CameraFields) -> Option<Keyframe> {
+        self.tracks.iter().rev().find(|t| t.fields.contains(field))?.keyframe(&self.state, 1.0)
     }
 
     #[must_use]
     pub(super) fn is_settling_limits(&self) -> bool {
-        self.tracks.iter().any(|t| !t.finished && t.settle() == LimitSettle::Limits)
+        self.tracks.iter().any(|t| t.during() == AxisRegimes::PHYSICAL)
     }
 
     #[must_use]
     pub(super) fn has_bearing_return_transition(&self) -> bool {
-        self.tracks.iter().any(|t| t.settle() == LimitSettle::BearingReturn)
+        self.tracks.iter().any(|t| t.during() == AxisRegimes::BEARING_RETURN)
     }
 
     #[must_use]
@@ -1014,30 +969,31 @@ impl Transform {
     #[must_use]
     pub(super) fn is_easing_bearing_to(&self, target_bearing: f64) -> bool {
         self.tracks.iter().any(|t| {
-            t.fields & BEARING != 0
-                && t.sample_path(&self.state, 1.0)
+            t.fields.contains(CameraFields::BEARING)
+                && t.keyframe(&self.state, 1.0)
                     .is_some_and(|f| mln_style::math::wrap(f.bearing - target_bearing, -PI, PI).abs() <= 1e-6)
         })
     }
 
     #[must_use]
     pub(crate) fn end_padding(&self) -> EdgeInsets {
-        self.path_end(PADDING).and_then(|k| k.padding).unwrap_or_else(|| self.view().padding())
+        self.path_end(CameraFields::PADDING).and_then(|k| k.padding).unwrap_or_else(|| self.view().padding())
     }
 
     #[must_use]
     pub(super) fn end_zoom(&self) -> f64 {
-        self.path_end(ZOOM).map_or_else(|| self.view().zoom(), |k| k.zoom)
+        self.path_end(CameraFields::ZOOM).map_or_else(|| self.view().zoom(), |k| k.zoom.0)
     }
 
     #[must_use]
     pub(super) fn end_center(&self) -> LatLng {
-        self.path_end(CENTER).map_or_else(|| self.view().center(WrapMode::Unwrapped), |k| k.center.unwrapped())
+        self.path_end(CameraFields::CENTER)
+            .map_or_else(|| self.view().center(WrapMode::Unwrapped), |k| k.center.unwrapped())
     }
 
     #[must_use]
     pub(crate) fn center_stops_padding(&self) -> bool {
-        self.tracks.iter().any(|t| (t.coupled_fields & t.fields) & (CENTER | PADDING) == CENTER | PADDING)
+        self.tracks.iter().any(|t| (t.coupled_fields & t.fields).contains(CameraFields::CENTER | CameraFields::PADDING))
     }
 
     pub(super) fn cancel_elastic_transitions(&mut self) {
@@ -1061,7 +1017,7 @@ impl Transform {
     }
 
     pub(super) fn cancel_bearing_return(&mut self) {
-        self.stop_tracks(|t, _| t.settle() == LimitSettle::BearingReturn);
+        self.stop_tracks(|t, _| t.during() == AxisRegimes::BEARING_RETURN);
     }
 
     pub(crate) fn cancel_transitions(&mut self) {
@@ -1072,10 +1028,10 @@ impl Transform {
     pub(super) fn cancel_transitions_for_gesture_begin(&mut self) {
         let anchor = self.active_scalar_anchor().or(self.gesture.elastic_anchor);
         let before = self.tracks.len();
-        let (groups, settle, _) = self.reap_tracks(|_, _| true, |_, _| TransitionOutcome::Cancelled, true);
+        let (groups, physical, _) = self.reap_tracks(|_, _| true, |_, _| TransitionOutcome::Cancelled, true);
         if self.tracks.len() != before {
             self.update_movement_flags();
-            self.finish_groups(groups, settle);
+            self.finish_groups(groups, physical);
         }
         self.gesture.elastic_anchor = anchor;
     }

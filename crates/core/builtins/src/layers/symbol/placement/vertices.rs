@@ -208,7 +208,7 @@ impl Shown<'_> {
             state.positions_stamp = None;
             state.layer_positions_stamps.clear();
         }
-        bucket.sort_features(view.angle() as f32)
+        bucket.sort_features(-view.bearing_rad() as f32)
     }
 
     /// Lays out where the bucket's labels draw, for those that follow their

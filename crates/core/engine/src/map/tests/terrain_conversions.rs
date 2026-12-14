@@ -98,15 +98,10 @@ fn pitched(pitch: f64) -> CameraOptions {
     CameraOptions { pitch: Some(pitch), ..Default::default() }
 }
 
-/// `point` (y down) measured from the bottom edge of `view`.
-fn flipped(view: &View, point: &ScreenCoordinate) -> ScreenCoordinate {
-    ScreenCoordinate::new(point.x, f64::from(view.size().height) - point.y)
-}
-
 /// The location under `pixel` (y down) of `view` on the plane `height` meters
 /// above sea level.
 fn on_plane(view: &View, pixel: &ScreenCoordinate, height: f64) -> LatLng {
-    view.screen_coordinate_to_lat_lng_at(&flipped(view, pixel), height, WrapMode::Unwrapped).unwrap()
+    view.screen_coordinate_to_lat_lng_at(pixel, height, WrapMode::Unwrapped).unwrap()
 }
 
 /// Pixels over the lower half of a 512 by 512 view.
@@ -151,7 +146,7 @@ fn a_pixel_meets_the_drawn_ground_and_its_location_stands_on_it() {
         assert_same_pixel(*pixel, map.pixel_for_lat_lng(&location), 0.01);
         if height > 100.0 {
             on_the_ridge += 1;
-            let sea_level = flipped(view, &view.lat_lng_to_screen_coordinate(&location));
+            let sea_level = view.lat_lng_to_screen_coordinate(&location);
             assert!((sea_level.y - pixel.y).abs() > 1.0, "{pixel:?} meets the ridge at {height} m");
         }
     }
@@ -342,11 +337,11 @@ fn without_terrain_conversions_are_unchanged() {
         let from_map = ViewConverter::new(&map);
         for pixel in lower_half().chain([ScreenCoordinate::new(0.0, 0.0), ScreenCoordinate::new(500.0, 120.0)]) {
             for wrap_mode in [WrapMode::Wrapped, WrapMode::Unwrapped] {
-                let expected = view.screen_coordinate_to_lat_lng(&flipped(view, &pixel), wrap_mode).unwrap();
+                let expected = view.screen_coordinate_to_lat_lng(&pixel, wrap_mode).unwrap();
                 assert_eq!(expected, map.lat_lng_for_pixel(&pixel, wrap_mode).unwrap(), "{camera:?}");
                 assert_eq!(expected, from_map.lat_lng_for_pixel(&pixel, wrap_mode).unwrap(), "{camera:?}");
                 let location = expected.wrapped();
-                let expected = view.pixel_at(&view.lat_lng_near_center(&location), 0.0);
+                let expected = view.lat_lng_to_screen_coordinate_at(&view.lat_lng_near_center(&location), 0.0);
                 assert_eq!(expected, map.pixel_for_lat_lng(&location), "{camera:?}");
                 assert_eq!(expected, from_map.pixel_for_lat_lng(&location), "{camera:?}");
             }

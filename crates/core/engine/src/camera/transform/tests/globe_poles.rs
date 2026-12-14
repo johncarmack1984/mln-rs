@@ -90,10 +90,10 @@ fn zoom_around_the_pole_keeps_the_centers_meridian() {
     );
 }
 
-// Without a zoom, a jump bounds a center past the Mercator range by the zoom
-// it lands on, and an ease or a flight by the zoom they start from.
+// Moving the center alone keeps the planet's size. A jump, ease and flight
+// can all reach the same latitude when the polar cap fits in the view.
 #[test]
-fn jump_bounds_the_pole_by_the_zoom_it_lands_on() {
+fn center_only_moves_reach_the_same_latitude_near_the_pole() {
     let landing_zoom = -0.512_965_868_530_333_8;
     let mut jump = square_globe(ll(10.0, 0.0), 3.0);
     jump.jump_to(&CameraOptions { center: Some(ll(89.0, 30.0)), ..Default::default() });
@@ -105,11 +105,11 @@ fn jump_bounds_the_pole_by_the_zoom_it_lands_on() {
     let start = start_clock(&mut ease);
     ease.ease_to(&CameraOptions { center: Some(ll(89.0, 30.0)), ..Default::default() }, &linear_second());
     run_to(&mut ease, start, 0.5);
-    assert_abs_diff_eq!(47.994_753_684_245_89, ease.view().center(WrapMode::Wrapped).latitude(), epsilon = 1e-6);
+    assert_abs_diff_eq!(49.5, ease.view().center(WrapMode::Wrapped).latitude(), epsilon = 1e-6);
     assert_abs_diff_eq!(7.785_022_180_215_378, ease.view().center(WrapMode::Wrapped).longitude(), epsilon = 1e-6);
-    assert_abs_diff_eq!(2.442_592_415_258_865, ease.view().zoom(), epsilon = 1e-6);
+    assert_abs_diff_eq!(2.399_372_004_308_248_5, ease.view().zoom(), epsilon = 1e-6);
     run_to(&mut ease, start, 1.0);
-    assert_abs_diff_eq!(85.989_507_368_491_77, ease.view().center(WrapMode::Wrapped).latitude(), epsilon = 1e-6);
+    assert_abs_diff_eq!(89.0, ease.view().center(WrapMode::Wrapped).latitude(), epsilon = 1e-6);
     assert_abs_diff_eq!(30.0, ease.view().center(WrapMode::Wrapped).longitude(), epsilon = 1e-9);
     assert_abs_diff_eq!(landing_zoom, ease.view().zoom(), epsilon = 1e-6);
 
@@ -117,7 +117,7 @@ fn jump_bounds_the_pole_by_the_zoom_it_lands_on() {
     let start = start_clock(&mut fly);
     fly.fly_to(&CameraOptions { center: Some(ll(89.0, 30.0)), ..Default::default() }, &linear_second(), false);
     run_to(&mut fly, start, 1.0);
-    assert_abs_diff_eq!(85.989_507_368_491_32, fly.view().center(WrapMode::Wrapped).latitude(), epsilon = 1e-6);
+    assert_abs_diff_eq!(89.0, fly.view().center(WrapMode::Wrapped).latitude(), epsilon = 1e-6);
     assert_abs_diff_eq!(landing_zoom, fly.view().zoom(), epsilon = 1e-6);
 }
 

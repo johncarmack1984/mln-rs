@@ -24,6 +24,7 @@ use crate::camera::map_view::{Camera, LogicalExtent, MapView, ViewProjection, Vi
 use crate::camera::projection::{ProjectionData, mercator_tile_matrix};
 use crate::camera::tile_coordinate::TileCoordinate;
 use crate::camera::vertical_perspective_projection::VerticalPerspectiveProjection;
+use crate::camera::{ApparentZoom, MercatorZoom};
 pub use crate::geo::NorthOrientation;
 use crate::geo::{EdgeInsets, ScreenCoordinate, world_size};
 use crate::tile::UnwrappedTileID;
@@ -78,14 +79,29 @@ pub(crate) struct Pose {
     /// The center's altitude, in meters. It holds through changes of the
     /// zoom and the center; the matrices derive its pixels.
     pub(crate) center_altitude: f64,
-    /// Projected pixels per tile pixel. This is the zoom used by the style,
-    /// independent of which projection it selects.
+    /// 2^zoom for the public Mercator zoom, which sets the ground scale at
+    /// the center and selects the projection. On the globe, apparent zoom
+    /// (`zoom - log2(planet_scale(latitude))`) sets the planet's screen size.
+    /// The zoom floor, pitch curve, bearing lock, globe radius, pan speed
+    /// and globe paths use that apparent zoom.
     pub(crate) scale: f64,
     /// Clockwise radians from map north.
     pub(crate) bearing: f64,
     pub(crate) pitch: f64,
     pub(crate) roll: f64,
     pub(crate) fov: f64,
+}
+
+impl Pose {
+    pub(crate) fn center(&self, world: &WorldMapping) -> LatLng {
+        world.unproject_from_center(&self.focus, 1.0 / TILE_SIZE_D, WrapMode::Unwrapped)
+    }
+
+    pub(crate) fn apparent_zoom(&self, projection: &ViewProjection) -> ApparentZoom {
+        let latitude =
+            if projection.globe_transition() > 0.0 { self.center(projection.world()).latitude() } else { 0.0 };
+        projection.apparent_zoom(MercatorZoom(scale_zoom(self.scale)), latitude)
+    }
 }
 
 /// What a view shows, in the units its math works in.
@@ -246,10 +262,7 @@ impl View {
         };
         let mut matrices = Matrices { projection, inv_projection, coord, inverted_from_center, ..Matrices::ZERO };
         if self.is_globe() {
-            let globe_radius = VerticalPerspectiveProjection::globe_radius_pixels(
-                world_size(self.scale()),
-                self.center(WrapMode::Unwrapped).latitude(),
-            );
+            let globe_radius = self.globe_radius();
             let globe_view_projection = VerticalPerspectiveProjection::globe_view_projection_matrix(self, globe_radius);
             matrices.globe_view_projection = globe_view_projection;
             matrices.inv_globe_view_projection = globe_view_projection.try_inverse().unwrap_or(DMat4::IDENTITY);
@@ -436,17 +449,17 @@ impl View {
     /// Equator-relative scale of the globe. The pole caps use the scale
     /// at the edge of Mercator's tile range.
     fn globe_scale(&self) -> f64 {
-        self.scale() * (2.0 * PI * self.params().pose.focus.y.clamp(-0.5, 0.5)).cosh()
+        zoom_scale(self.apparent_zoom().0)
     }
 
     /// Zoom in the units used for motion and dynamic limits.
-    pub(crate) fn apparent_zoom(&self) -> f64 {
-        if self.is_globe() { scale_zoom(self.globe_scale()) } else { self.zoom() }
+    pub(crate) fn apparent_zoom(&self) -> ApparentZoom {
+        self.params().pose.apparent_zoom(&self.params().projection)
     }
 
-    /// Public zoom at another latitude for the same globe radius.
-    pub(crate) fn zoom_at_latitude(&self, latitude: f64) -> f64 {
-        scale_zoom(self.globe_scale() * VerticalPerspectiveProjection::planet_scale(latitude))
+    /// The globe's radius in logical pixels.
+    pub(crate) fn globe_radius(&self) -> f64 {
+        world_size(self.globe_scale()) / (2.0 * PI)
     }
 
     /// The center in the world copy the camera is in.
@@ -556,7 +569,7 @@ impl View {
     /// the screen has no direction there, as while the size is empty.
     fn screen_x_axis_at(&self, at: &Point<f64>) -> [f64; 2] {
         let screen = self.world_to_pixel(at);
-        let next = self.world_at_pixel(&ScreenCoordinate::new(screen.x + 1.0, screen.y), 0.0);
+        let next = self.screen_coordinate_to_world_at(&ScreenCoordinate::new(screen.x + 1.0, screen.y), 0.0);
         let (dx, dy) = (next.x - at.x, next.y - at.y);
         let length = dx.hypot(dy);
         if length > 0.0 && length.is_finite() { [dx / length, dy / length] } else { [1.0, 0.0] }
@@ -630,14 +643,8 @@ impl View {
 
     /// The map's rotation, clockwise in radians.
     #[must_use]
-    pub(crate) fn bearing_rad(&self) -> f64 {
+    pub fn bearing_rad(&self) -> f64 {
         self.params().pose.bearing
-    }
-
-    /// The map's rotation, counterclockwise: the negated bearing.
-    #[must_use]
-    pub fn angle(&self) -> f64 {
-        -self.params().pose.bearing
     }
 
     /// The tilt toward the horizon. 0 looks straight down. A negative pitch,
@@ -756,7 +763,7 @@ impl View {
         // Orient the camera, then move it back from the center along its line
         // of sight.
         let mut camera =
-            CameraPose::from_angles(DVec3::ZERO, self.params().pose.roll, self.params().pose.pitch, self.angle());
+            CameraPose::from_angles(DVec3::ZERO, self.params().pose.roll, self.params().pose.pitch, self.bearing_rad());
         camera.position = (center - camera.forward() * self.camera_to_center_distance()) / world_size;
         camera
     }
@@ -1119,8 +1126,8 @@ impl View {
 
             let x_shift = f64::from(params.size.width % 2) / 2.0;
             let y_shift = f64::from(params.size.height % 2) / 2.0;
-            let angle_cos = self.angle().cos();
-            let angle_sin = self.angle().sin();
+            let angle_cos = self.bearing_rad().cos();
+            let angle_sin = -self.bearing_rad().sin();
             let dxa = -modf_fraction(dx) + angle_cos * x_shift + angle_sin * y_shift;
             let dya = -modf_fraction(dy) + angle_cos * y_shift + angle_sin * x_shift;
             proj_matrix *= DMat4::from_translation(DVec3::new(
@@ -1189,31 +1196,17 @@ impl View {
 
     // MARK: - Conversions
 
-    /// Only the public geometry API measures from the bottom. Camera
-    /// motion, projective matrices and input pixels measure from the top.
-    pub(crate) fn invert_y(&self, point: ScreenCoordinate) -> ScreenCoordinate {
-        ScreenCoordinate::new(point.x, f64::from(self.size().height) - point.y)
-    }
-
-    /// The screen point of a location, measured from the bottom edge (y up).
+    /// The screen point of a location, measured from the top edge (y down).
     #[must_use]
     pub fn lat_lng_to_screen_coordinate(&self, lat_lng: &LatLng) -> ScreenCoordinate {
         self.lat_lng_to_screen_coordinate_at(lat_lng, 0.0)
     }
 
     /// The screen point of a location `height` meters above sea level,
-    /// measured from the bottom edge (y up). The globe raises it along its
+    /// measured from the top edge (y down). The globe raises it along its
     /// vertical.
     #[must_use]
     pub(crate) fn lat_lng_to_screen_coordinate_at(&self, lat_lng: &LatLng, height: f64) -> ScreenCoordinate {
-        if self.size().is_empty() {
-            return ScreenCoordinate::default();
-        }
-        self.invert_y(self.pixel_at(lat_lng, height))
-    }
-
-    /// Top-left pixel of a location at a height in meters above sea level.
-    pub(crate) fn pixel_at(&self, lat_lng: &LatLng, height: f64) -> ScreenCoordinate {
         self.clip_point_at(lat_lng, height).0
     }
 
@@ -1222,8 +1215,7 @@ impl View {
     #[must_use]
     #[cfg(test)]
     pub(crate) fn lat_lng_to_screen_coordinate_with_clip(&self, lat_lng: &LatLng) -> (ScreenCoordinate, DVec4) {
-        let (point, clip) = self.clip_point_at(lat_lng, 0.0);
-        (if self.size().is_empty() { point } else { self.invert_y(point) }, clip)
+        self.clip_point_at(lat_lng, 0.0)
     }
 
     /// Top-left pixel and homogeneous clip position, both zero for an empty view.
@@ -1331,36 +1323,21 @@ impl View {
         }
     }
 
-    /// The location under `point`, measured from the bottom edge (y up).
+    /// The location under `point`, measured from the top edge (y down).
     /// Fails with [`ErrorKind::InvalidArgument`](mln_style::error::ErrorKind) for a
     /// NaN or infinite point.
-    #[cfg(test)]
-    pub(crate) fn screen_coordinate_to_lat_lng(
-        &self,
-        point: &ScreenCoordinate,
-        wrap_mode: WrapMode,
-    ) -> Result<LatLng, Error> {
+    pub fn screen_coordinate_to_lat_lng(&self, point: &ScreenCoordinate, wrap_mode: WrapMode) -> Result<LatLng, Error> {
         self.screen_coordinate_to_lat_lng_at(point, 0.0, wrap_mode)
     }
 
     /// The location where the line of sight through `point`, measured from
-    /// the bottom edge (y up), meets the plane `height` meters above sea
+    /// the top edge (y down), meets the plane `height` meters above sea
     /// level; where the line doesn't descend, as at sea level, the point it
     /// passes a little way from the camera. The globe meets the sphere
     /// `height` meters above sea level, and a line that misses it the
     /// nearest point of that sphere's horizon. Fails as
     /// `screen_coordinate_to_lat_lng`.
     pub fn screen_coordinate_to_lat_lng_at(
-        &self,
-        point: &ScreenCoordinate,
-        height: f64,
-        wrap_mode: WrapMode,
-    ) -> Result<LatLng, Error> {
-        self.location_at_pixel(&self.invert_y(*point), height, wrap_mode)
-    }
-
-    /// Location on the plane or globe at this height under a top-left pixel.
-    pub(crate) fn location_at_pixel(
         &self,
         point: &ScreenCoordinate,
         height: f64,
@@ -1392,36 +1369,27 @@ impl View {
     /// registered projection's converter answers, as above or below the
     /// identity's square, which the map shows as it shows the sky.
     pub(crate) fn has_lat_lng_at(&self, point: &ScreenCoordinate, height: f64) -> bool {
-        self.is_globe() || self.params().projection.world().has_lat_lng(&self.world_at_pixel(point, height))
+        self.is_globe()
+            || self.params().projection.world().has_lat_lng(&self.screen_coordinate_to_world_at(point, height))
     }
 
     /// The place in the world square where the line of sight through
-    /// `point`, measured from the bottom edge (y up), meets the plane
+    /// `point`, measured from the top edge (y down), meets the plane
     /// `height` meters above sea level on the flat map, where
     /// [`screen_coordinate_to_lat_lng_at`](Self::screen_coordinate_to_lat_lng_at)
     /// finds its location.
     #[must_use]
     pub fn screen_coordinate_to_world_at(&self, point: &ScreenCoordinate, height: f64) -> Point<f64> {
-        self.world_at_pixel(&self.invert_y(*point), height)
-    }
-
-    /// World square coordinates under a top-left pixel on the flat map.
-    pub(crate) fn world_at_pixel(&self, point: &ScreenCoordinate, height: f64) -> Point<f64> {
         self.mercator_screen_coordinate_to_tile_coordinate(point, 0, height).p
     }
 
-    /// The line of sight through `point`, measured from the bottom edge (y
-    /// up), from the near plane to the far plane: each end's Web Mercator
+    /// The line of sight through `point`, measured from the top edge (y
+    /// down), from the near plane to the far plane: each end's Web Mercator
     /// point at zoom 0 (x in the world copy the view shows it in) and its
     /// height in meters. `None` on the globe, while the view shows nothing,
     /// and for a point that isn't finite.
     #[must_use]
     pub fn line_of_sight(&self, point: &ScreenCoordinate) -> Option<(DVec3, DVec3)> {
-        self.pixel_ray(&self.invert_y(*point))
-    }
-
-    /// Near and far points of the ray through a top-left pixel on a flat map.
-    pub(crate) fn pixel_ray(&self, point: &ScreenCoordinate) -> Option<(DVec3, DVec3)> {
         if self.is_globe() || self.matrices().projection == DMat4::ZERO {
             return None;
         }
@@ -1438,7 +1406,7 @@ impl View {
         (near.is_finite() && far.is_finite()).then_some((near, far))
     }
 
-    /// How much farther the bottom-left corner of the view is from the
+    /// How much farther the top-left corner of the view is from the
     /// camera than the center, by which queries pad what they look for; 0
     /// while the size is empty.
     #[must_use]

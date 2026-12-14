@@ -509,7 +509,7 @@ impl RenderHillshadeLayer {
             }
         };
         if *evaluated.hillshade_illumination_anchor.uniform() == HillshadeIlluminationAnchorType::Viewport {
-            let bearing = frame.view.angle() as f32;
+            let bearing = -frame.view.bearing_rad() as f32;
             let lights = illumination.num_lights.min(illumination.props.azimuths.len());
             for azimuth in &mut illumination.props.azimuths[..lights] {
                 *azimuth -= bearing;

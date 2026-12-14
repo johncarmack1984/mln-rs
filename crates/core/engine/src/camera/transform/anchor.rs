@@ -227,7 +227,7 @@ impl Transform {
             return Some((*anchor, height));
         }
         if q > 0.0
-            && let Some((near, far)) = view.pixel_ray(anchor)
+            && let Some((near, far)) = view.line_of_sight(anchor)
             && far.z < near.z
             && far.z <= height
             && height < near.z
@@ -327,6 +327,6 @@ pub(super) fn sees_plane(view: &View, point: &ScreenCoordinate, height: f64) -> 
             view.globe_camera_position().length() > 1.0 + height / VerticalPerspectiveProjection::GLOBE_RADIUS_METERS;
         return above && VerticalPerspectiveProjection::screen_coordinate_hits_globe(view, point, height);
     }
-    let Some((near, far)) = view.pixel_ray(point) else { return false };
+    let Some((near, far)) = view.line_of_sight(point) else { return false };
     far.z < near.z && far.z <= height && height < near.z && view.has_lat_lng_at(point, height)
 }

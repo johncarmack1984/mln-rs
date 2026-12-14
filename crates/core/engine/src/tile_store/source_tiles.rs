@@ -20,7 +20,7 @@ use mln_style::{Source, constants};
 use smallvec::SmallVec;
 
 use self::cover::{CoverContext, CoverScratch, DesiredCovers, keeps_globe_base_level};
-use crate::camera::VerticalPerspectiveProjection;
+use crate::camera::ApparentZoom;
 use crate::draw::context::Context;
 use crate::draw::dynamic_texture_atlas::DynamicTextureAtlas;
 use crate::layer::bucket_geometry::BucketGeometry;
@@ -551,20 +551,14 @@ impl SourceTiles {
 
     fn compute_desired_covers(&mut self, update: &CoverUpdate<'_, '_>) -> DesiredCovers {
         let parameters = update.parameters;
-        let min_zoom = if parameters.view.is_globe() {
-            parameters.min_zoom
-                + VerticalPerspectiveProjection::zoom_adjustment(
-                    0.0,
-                    parameters.view.center(WrapMode::Unwrapped).latitude(),
-                )
-        } else {
-            parameters.min_zoom
-        };
-        let zoom = mln_style::math::clamp_f64(
-            parameters.view.zoom() + parameters.tile_lod_zoom_shift,
-            min_zoom,
-            parameters.max_zoom,
-        );
+        let view = parameters.view;
+        let min_zoom = view
+            .params()
+            .projection
+            .zoom_for_apparent(ApparentZoom(parameters.min_zoom), view.center(WrapMode::Unwrapped).latitude())
+            .0;
+        let zoom =
+            mln_style::math::clamp_f64(view.zoom() + parameters.tile_lod_zoom_shift, min_zoom, parameters.max_zoom);
 
         let style_source = update.style_source;
         let zoom_range = update.cover.zoom_range;

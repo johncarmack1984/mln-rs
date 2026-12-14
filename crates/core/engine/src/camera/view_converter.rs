@@ -137,7 +137,7 @@ impl ViewConverter {
                     Point::new(hit.world.x, hit.world.y)
                 } else {
                     let altitude = if self.ground.is_some() { view.center_altitude() } else { 0.0 };
-                    view.world_at_pixel(pixel, altitude)
+                    view.screen_coordinate_to_world_at(pixel, altitude)
                 };
             let mut coords = [CrsLatLng::INVALID];
             view.world().own_lat_lngs_from_world(&[[world_pt.x, world_pt.y]], &mut coords);
@@ -275,12 +275,12 @@ impl ViewConverter {
 pub(crate) fn pixel_for_lat_lng(view: &View, ground: Option<&dyn Elevation>, lat_lng: &LatLng) -> ScreenCoordinate {
     let lat_lng = view.lat_lng_near_center(lat_lng);
     let height = ground.map_or(0.0, |g| view.drawn_height_at(&lat_lng, g).unwrap_or_else(|| view.center_altitude()));
-    view.pixel_at(&lat_lng, height)
+    view.lat_lng_to_screen_coordinate_at(&lat_lng, height)
 }
 
 /// The location under `pixel` (y down) in `view`: on `ground`
 /// ([`View::ground_at_pixel`]), or at sea level without one.
-/// Fails as [`View::location_at_pixel`].
+/// Fails as [`View::screen_coordinate_to_lat_lng_at`].
 pub(crate) fn lat_lng_for_pixel(
     view: &View,
     ground: Option<&dyn Elevation>,
@@ -290,5 +290,5 @@ pub(crate) fn lat_lng_for_pixel(
     if let Some(hit) = ground.and_then(|g| view.ground_at_pixel(pixel, g)) {
         return Ok(hit.location(view.world(), wrap_mode));
     }
-    view.location_at_pixel(pixel, if ground.is_some() { view.center_altitude() } else { 0.0 }, wrap_mode)
+    view.screen_coordinate_to_lat_lng_at(pixel, if ground.is_some() { view.center_altitude() } else { 0.0 }, wrap_mode)
 }

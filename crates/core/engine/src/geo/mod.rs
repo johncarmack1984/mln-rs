@@ -18,6 +18,7 @@ use mln_style::crs::{GroundFrame, LocalGroundFrame, WorldMapping};
 use mln_style::geometry::Point;
 use mln_style::size::Size;
 
+/// Logical pixels from the top left of the view, with x right and y down.
 pub type ScreenCoordinate = Point<f64>;
 
 /// Logical pixel width of tile `0/0/0`'s world square at `scale` (`2^zoom`).

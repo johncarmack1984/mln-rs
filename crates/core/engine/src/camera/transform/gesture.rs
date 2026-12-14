@@ -2,12 +2,9 @@
 
 use mln_style::geo::LatLng;
 
-use super::motion::LimitSettle;
-use super::{BEARING, CameraCommandId, PITCH, Transform, TransformEvent, ZOOM};
-use crate::camera::constraints::ReleaseSprings;
-use crate::camera::transform_state::AxisRegimes;
+use super::{CameraCommandId, CameraFields, Transform, TransformEvent};
+use crate::camera::constraints::{AxisRegimes, Regime, ReleaseSprings};
 use crate::camera::vertical_perspective_projection::TrackballHold;
-use crate::camera::view::ViewParams;
 use crate::camera::{
     AnimationOptions, CameraDelta, CameraError, CameraMomentum, CameraOptions, CameraUpdate, CameraUpdateMode,
     GesturePhase, TransitionOutcome,
@@ -31,7 +28,7 @@ pub(super) enum DragGrip {
 #[derive(Clone, Debug)]
 pub(super) struct DragHold {
     pub(super) cursor: ScreenCoordinate,
-    pub(super) at: ViewParams,
+    pub(super) revision: u64,
     pub(super) height: f64,
     pub(super) grip: DragGrip,
 }
@@ -50,7 +47,7 @@ enum GestureStage {
 #[derive(Clone, Debug, Default)]
 pub(super) struct GestureState {
     serial: GestureSerial,
-    changed: u16,
+    changed: CameraFields,
     pub(super) altitude: Option<f64>,
     pub(super) elastic_anchor: Option<ScreenCoordinate>,
     drag_hold: Option<DragHold>,
@@ -70,12 +67,14 @@ impl GestureState {
 
     pub(super) fn take_drag_hold(
         &mut self,
-        view: &ViewParams,
+        revision: u64,
         from: Option<ScreenCoordinate>,
         pred: impl FnOnce(&DragGrip) -> bool,
     ) -> Option<DragHold> {
         self.drag_hold.take().filter(|h| {
-            h.at == *view && from.is_some_and(|f| (h.cursor.x - f.x).hypot(h.cursor.y - f.y) < 1e-3) && pred(&h.grip)
+            h.revision == revision
+                && from.is_some_and(|f| (h.cursor.x - f.x).hypot(h.cursor.y - f.y) < 1e-3)
+                && pred(&h.grip)
         })
     }
 
@@ -93,15 +92,24 @@ impl GestureState {
     }
 
     fn change(&mut self, parts: CameraParts) {
-        self.changed |= (if parts.zoom { ZOOM } else { 0 })
-            | (if parts.bearing { BEARING } else { 0 })
-            | (if parts.pitch { PITCH } else { 0 });
+        if parts.zoom {
+            self.changed |= CameraFields::ZOOM;
+        }
+        if parts.bearing {
+            self.changed |= CameraFields::BEARING;
+        }
+        if parts.pitch {
+            self.changed |= CameraFields::PITCH;
+        }
     }
 
     fn mask_snaps(&self, momentum: &mut CameraMomentum) {
-        for (part, bit) in [(&mut momentum.zoom, ZOOM), (&mut momentum.bearing, BEARING), (&mut momentum.pitch, PITCH)]
-        {
-            if self.changed & bit == 0 {
+        for (part, bit) in [
+            (&mut momentum.zoom, CameraFields::ZOOM),
+            (&mut momentum.bearing, CameraFields::BEARING),
+            (&mut momentum.pitch, CameraFields::PITCH),
+        ] {
+            if !self.changed.contains(bit) {
                 part.snap = None;
             }
         }
@@ -138,7 +146,7 @@ impl Transform {
         self.join_ends(id, u32::from(pans) + u32::from(eases));
         self.gesture_phase_before(delta.phase);
         self.gesture.change(ease);
-        let before = self.view().params().clone();
+        let before = self.state.revision();
 
         if let Some(offset) = delta.offset
             && self.move_by_now(super::Command { id, source, parts: pan }, &offset, delta.anchor, &anim).is_err()
@@ -168,10 +176,17 @@ impl Transform {
                 }
             });
             let target = CameraOptions { zoom, bearing, pitch, anchor: delta.anchor, ..Default::default() };
-            let settle = if elastic { LimitSettle::Elastic } else { LimitSettle::None };
-            self.ease_with(super::Command { id, source, parts: ease }, &target, &anim, settle, None);
+            let e = self.state.limits().elasticity;
+            let axis = |enabled: bool| if elastic && enabled { Regime::Elastic } else { Regime::Resting };
+            let during = AxisRegimes {
+                zoom: axis(zoom.is_some() && e.zoom.is_enabled()),
+                pitch: axis(pitch.is_some() && e.pitch.is_enabled()),
+                bearing: axis(bearing.is_some() && e.bearing.is_enabled()),
+                ..AxisRegimes::RESTING
+            };
+            self.ease_with(super::Command { id, source, parts: ease }, &target, &anim, during, None);
         }
-        if *self.view().params() != before {
+        if self.state.revision() != before {
             self.gesture.elastic_anchor = delta.anchor;
         }
         self.latch_bearing_lock();
@@ -215,10 +230,8 @@ impl Transform {
 
     fn is_bearing_locked_for(&self, camera: &CameraOptions) -> bool {
         let mut preview = *camera;
-        let (target, zoom) = self.destination(&mut preview, AxisRegimes::RESTING, true, self.view().center_unwrapped());
-        let center = target.unwrapped();
-        let lat = self.state.limits().bounds.map_or(center, |b| b.constrain(&center)).latitude();
-        self.bearing_latch.eval_at(self.state.limits().bearing, zoom, lat, self.is_globe_at_zoom(zoom)).is_some()
+        let (_, target) = self.destination(&mut preview, AxisRegimes::RESTING);
+        self.bearing_latch.eval_at(self.state.limits().bearing, target.apparent_zoom()).is_some()
     }
 
     fn update_camera_now(&mut self, mut cmd: super::Command, update: &CameraUpdate) {

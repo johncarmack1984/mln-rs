@@ -75,8 +75,7 @@ fn momentum_pans_its_distance_on_screen() {
 fn momentum_pan_at_extreme_pitch_caps_vertical_speed() {
     let glide_world_px = |velocity: ScreenCoordinate| {
         let mut transform = sized(800, 600);
-        limit(&mut transform, |limits| limits.max_pitch = crate::camera::PitchLimit::Fixed(85.0_f64.to_radians()))
-            .unwrap();
+        limit(&mut transform, |limits| limits.max_pitch = crate::camera::PitchLimit::Fixed(85.0)).unwrap();
         transform.jump_to(&CameraOptions {
             center: Some(ll(30.0, 20.0)),
             zoom: Some(12.0),
@@ -120,8 +119,8 @@ fn momentum_pans_the_globe_as_a_drag_does() {
     let end = transform.view().center(WrapMode::Wrapped);
     assert!(end.latitude() > start.latitude() + 1.0, "{}", end.latitude());
     assert_abs_diff_eq!(
-        3.0 + VerticalPerspectiveProjection::zoom_adjustment(start.latitude(), end.latitude()),
-        transform.view().zoom(),
+        ViewProjection::vertical_perspective().apparent_zoom(crate::camera::MercatorZoom(3.0), start.latitude()).0,
+        transform.view().apparent_zoom().0,
         epsilon = 1e-9
     );
 }
@@ -140,7 +139,8 @@ fn momentum_zoom_keeps_the_globes_minimum_at_the_latitude() {
         transform.start_momentum(&momentum, &AnimationOptions::default());
         transform.update_transitions(Some(begin + Duration::from_millis(16)));
         let zoom = transform.view().zoom();
-        let min_zoom = transform.state().min_zoom_at_latitude(transform.view().center(WrapMode::Wrapped).latitude());
+        let min_zoom =
+            transform.state().domain().zoom(transform.view().center(WrapMode::Wrapped).latitude(), false).rest_min;
         assert!(zoom >= min_zoom - 1e-9, "{zoom_velocity}: {zoom} below {min_zoom}");
         assert!((zoom - start).abs() < 0.5, "{zoom_velocity}: jumped from {start} to {zoom}");
         assert_eq!(zoom > start, zoom_velocity > 0.0, "{zoom_velocity}: {start} -> {zoom}");
@@ -346,7 +346,11 @@ fn momentum_pitches_a_padded_map_to_the_limit() {
     transform.start_momentum(&momentum, &AnimationOptions::default());
     transform.update_transitions(Some(start + Duration::from_secs(3)));
     assert!(!transform.in_transition());
-    assert_abs_diff_eq!(transform.view().pitch(), transform.state().max_pitch_now(), epsilon = 1e-12);
+    assert_abs_diff_eq!(
+        transform.view().pitch(),
+        transform.state().domain().pitch(transform.view().apparent_zoom()).rest_max,
+        epsilon = 1e-12
+    );
 }
 
 // A release too slow to glide, or a decay that can't, plans no glide; one

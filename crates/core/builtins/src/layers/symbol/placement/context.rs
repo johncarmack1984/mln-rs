@@ -151,7 +151,7 @@ impl<'a> PlacementContext<'a> {
             data,
             view,
             just_reloaded,
-            bearing: view.angle() as f32,
+            bearing: -view.bearing_rad() as f32,
             pixel_ratio,
             scale,
             text_alignment,

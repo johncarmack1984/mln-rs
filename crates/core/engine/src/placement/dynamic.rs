@@ -223,8 +223,8 @@ fn tile_skew_vectors(view: &View) -> (DVec2, DVec2) {
     let cos_roll = view.roll().cos();
     let sin_roll = view.roll().sin();
     let cos_pitch = view.pitch().cos();
-    let cos_bearing = (-view.angle()).cos();
-    let sin_bearing = (-view.angle()).sin();
+    let cos_bearing = view.bearing_rad().cos();
+    let sin_bearing = view.bearing_rad().sin();
     let unit = |v: DVec2| if v.length() < 1.0e-9 { DVec2::ZERO } else { v / v.length() };
     let vec_south = unit(DVec2::new(
         -cos_bearing * cos_pitch * sin_roll - sin_bearing * cos_roll,

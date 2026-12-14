@@ -21,8 +21,8 @@ use mln_style::unitbezier::UnitBezier;
 use super::{Transform, TransformEvent};
 use crate::camera::{
     AnimationOptions, CameraLimits, CameraMomentum, CameraOptions, ConstrainMode, MomentumDecay, MomentumDecayModel,
-    MomentumEasing, MomentumGlide, TransformState, TransitionEnd, TransitionOutcome, VerticalPerspectiveProjection,
-    ViewProjection,
+    MomentumEasing, MomentumGlide, ProjectionResolver, TransformState, TransitionEnd, TransitionOutcome,
+    VerticalPerspectiveProjection, ViewProjection,
 };
 use crate::geo::{EdgeInsets, ScreenCoordinate, world_size};
 use crate::map::events::{CameraChange, CameraChangeMode, CameraChangeSource, CameraParts};
@@ -79,7 +79,7 @@ fn unwrapped_center(transform: &Transform) -> LatLng {
 }
 
 fn bearing_degrees(transform: &Transform) -> f64 {
-    mln_style::math::rad2deg(-transform.view().angle())
+    mln_style::math::rad2deg(transform.view().bearing_rad())
 }
 
 fn pitch_degrees(transform: &Transform) -> f64 {
@@ -140,14 +140,6 @@ fn globe_of(width: u32, height: u32, center: LatLng, zoom: f64, bearing: f64, pi
         ..Default::default()
     });
     transform
-}
-
-/// The globe's radius in pixels for `state`'s camera.
-fn globe_radius(state: &TransformState) -> f64 {
-    VerticalPerspectiveProjection::globe_radius_pixels(
-        world_size(state.view().scale()),
-        state.view().center(WrapMode::Unwrapped).latitude(),
-    )
 }
 
 /// Finds the ends of the commands with one transition id among what the

@@ -108,9 +108,7 @@ mod tests {
         let projection = compute(&transform, 0.9, ClipDepthRange::ZeroToOne, false);
         for (lat, lng) in [(40.7, -74.0), (40.703, -73.996), (40.698, -74.004), (40.705, -74.001)] {
             let lat_lng = LatLng::new(lat, lng).unwrap();
-            // The state counts its screen points from the bottom.
-            let mut expected = transform.view.lat_lng_to_screen_coordinate(&lat_lng);
-            expected.y = f64::from(SIZE.height) - expected.y;
+            let expected = transform.view.lat_lng_to_screen_coordinate(&lat_lng);
             let (x, y, _) = project(&projection.matrix, mercator(&lat_lng));
             assert_abs_diff_eq!(x, expected.x, epsilon = 1e-6);
             assert_abs_diff_eq!(y, expected.y, epsilon = 1e-6);

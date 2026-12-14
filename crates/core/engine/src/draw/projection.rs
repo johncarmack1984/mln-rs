@@ -274,7 +274,7 @@ fn tile_matrix(
     if x == 0.0 && y == 0.0 {
         return matrix;
     }
-    let angle = if transform.anchor == TranslateAnchorType::Viewport { (-view.angle()) as f32 } else { 0.0 };
+    let angle = if transform.anchor == TranslateAnchorType::Viewport { view.bearing_rad() as f32 } else { 0.0 };
     let translate = Vec2::from_angle(angle).rotate(Vec2::new(x, y));
     let zoom = view.zoom() as f32;
     let offset = DVec3::new(

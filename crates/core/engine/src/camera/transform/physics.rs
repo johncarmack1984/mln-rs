@@ -5,25 +5,23 @@ use std::f64::consts::PI;
 use std::time::Duration;
 
 use mln_style::constants::DEFAULT_TRANSITION_EASE;
-use mln_style::geo::{LatLng, UnwrappedLatLng, WrapMode};
+use mln_style::geo::{LatLng, WrapMode};
 use mln_style::time::Instant;
 use mln_style::unitbezier::UnitBezier;
 
 use super::gesture::GestureSerial;
-use super::motion::{AnchorHold, Track, TrackKind};
-use super::{BEARING, CENTER, CameraCommandId, PITCH, Transform, TransformEvent, ZOOM, nanos_from_secs};
+use super::motion::{Frame, Track, TrackKind};
+use super::{CameraCommandId, CameraFields, Transform, TransformEvent, nanos_from_secs};
 use crate::camera::constraints::{
-    AxisDomain, AxisSpringPlan, PanSpace, PanSpringPlan, PeriodicGrid, ReleaseSprings, bearing_lock_axis, coast_axis,
-    pitch_axis, zoom_axis,
+    AxisRegimes, AxisSpringPlan, PanSpace, PanSpringPlan, PeriodicGrid, Regime, ReleaseSprings, ZoomIntent, coast_axis,
 };
-use crate::camera::transform_state::{AxisRegimes, Regime};
 use crate::camera::vertical_perspective_projection::GlobeTurn;
 use crate::camera::{
-    AnchoredMomentum, AnimationOptions, CameraMomentum, CameraPlacement, CameraVelocity, MomentumDecay,
+    AnchoredMomentum, AnimationOptions, CameraMomentum, CameraVelocity, MercatorZoom, MomentumDecay,
     MomentumDecayModel, MomentumEasing, MomentumGlide, MomentumSnap, TransformState, TransitionOutcome,
-    VerticalPerspectiveProjection,
+    VerticalPerspectiveProjection, View,
 };
-use crate::geo::{ScreenCoordinate, world_size};
+use crate::geo::ScreenCoordinate;
 use crate::gestures::Axis;
 use crate::log_target;
 use crate::map::events::{CameraChange, CameraChangeMode, CameraChangeSource, CameraParts};
@@ -129,8 +127,8 @@ fn snap_delta(value: f64, snap: &MomentumSnap, circular: bool) -> f64 {
 }
 
 impl Axis {
-    fn field(self) -> u16 {
-        [ZOOM, BEARING, PITCH][self.index()]
+    fn field(self) -> CameraFields {
+        [CameraFields::ZOOM, CameraFields::BEARING, CameraFields::PITCH][self.index()]
     }
 
     fn part(self) -> CameraParts {
@@ -193,20 +191,28 @@ enum StepResult<P> {
     Bounced(P),
 }
 
+impl PanSpace {
+    #[must_use]
+    fn velocity(self, view: &View, v_screen: ScreenCoordinate) -> (f64, f64) {
+        let (sin, cos) = (-view.bearing_rad() + view.north_orientation_angle() - view.roll()).sin_cos();
+        let vx_world = v_screen.x * cos + v_screen.y * sin;
+        let vy_world = -v_screen.x * sin + v_screen.y * cos;
+        match self {
+            Self::Flat { scale } => {
+                let ratio = scale / view.scale().max(1e-9);
+                (-vx_world * ratio, -vy_world * ratio)
+            }
+            Self::Globe { lon_dpp, lat_dpp, .. } => (-vx_world * lon_dpp, vy_world * lat_dpp),
+        }
+    }
+}
+
 impl Transform {
     // MARK: Elastic queries & rubber-band stepping
 
-    pub(super) fn elastic_zoom_axis(&self, latitude: f64) -> AxisDomain {
-        zoom_axis(&self.state, latitude, self.view().is_globe(), false)
-    }
-
-    pub(super) fn elastic_pitch_axis(&self, zoom: f64, latitude: f64, globe: bool) -> AxisDomain {
-        pitch_axis(&self.state, zoom, latitude, globe)
-    }
-
     #[must_use]
     pub(super) fn has_elastic_spring(&self) -> bool {
-        self.tracks.iter().any(|t| !t.finished && t.is_spring())
+        self.tracks.iter().any(Track::is_spring)
     }
 
     #[must_use]
@@ -233,24 +239,25 @@ impl Transform {
         if !self.gesture.is_active() {
             return r;
         }
+        let domain = self.state.domain();
         let e = self.state.limits().elasticity;
         let center = self.view().center(WrapMode::Unwrapped);
-        let (lat, zoom, globe) = (center.latitude(), self.view().zoom(), self.view().is_globe());
+        let (lat, zoom) = (center.latitude(), self.view().zoom());
         if r.pan == Regime::Resting && e.pan.is_enabled() {
-            let space = PanSpace::for_pose(zoom, lat, globe);
-            if space.coords(&self.state, &center).is_some_and(|(u, v)| {
-                let (ua, va) = space.axes(&self.state);
+            let space = domain.pan(zoom, lat);
+            if space.coords(self.view().world(), &center).is_some_and(|(u, v)| {
+                let (ua, va) = space.axes(&domain, AxisRegimes::RESTING);
                 ua.is_some_and(|a| a.is_overscrolled(u)) || va.is_some_and(|a| a.is_overscrolled(v))
             }) {
                 r.pan = Regime::Elastic;
             }
         }
-        if r.zoom == Regime::Resting && e.zoom.is_enabled() && self.elastic_zoom_axis(lat).is_overscrolled(zoom) {
+        if r.zoom == Regime::Resting && e.zoom.is_enabled() && domain.zoom(lat, false).is_overscrolled(zoom) {
             r.zoom = Regime::Elastic;
         }
         if r.pitch == Regime::Resting
             && e.pitch.is_enabled()
-            && self.elastic_pitch_axis(zoom, lat, globe).is_overscrolled(self.view().pitch())
+            && domain.pitch(self.view().apparent_zoom()).is_overscrolled(self.view().pitch())
         {
             r.pitch = Regime::Elastic;
         }
@@ -261,7 +268,7 @@ impl Transform {
             && self.state.limits().bearing.locked_bearing().is_some_and(|locked_deg| {
                 let off =
                     mln_style::math::wrap(self.view().bearing_rad() - mln_style::math::deg2rad(locked_deg), -PI, PI);
-                bearing_lock_axis(&self.state).is_overscrolled(off) && off.abs() < e.bearing.max_overscroll_rad()
+                domain.bearing_lock_axis().is_overscrolled(off) && off.abs() < e.bearing.max_overscroll_rad()
             })
         {
             r.bearing = Regime::Elastic;
@@ -271,41 +278,42 @@ impl Transform {
 
     #[must_use]
     pub(super) fn regimes(&self) -> AxisRegimes {
-        if self.is_settling_limits() { AxisRegimes::EXEMPT } else { self.elastic_regimes() }
+        self.tracks.iter().fold(self.elastic_regimes(), |regimes, track| regimes.merge(track.during()))
     }
 
     pub(super) fn elastic_step_pan(&self, raw_center: LatLng) -> (LatLng, bool) {
         if !self.state.limits().elasticity.pan.is_enabled() {
-            let target = if self.view().is_globe() {
-                self.state.constrained_center(&raw_center, self.view().zoom())
-            } else {
-                raw_center
-            };
-            return (target, false);
+            return (raw_center, false);
         }
         let (cur, globe) = (self.view().center(WrapMode::Unwrapped), self.view().is_globe());
-        let space = PanSpace::for_pose(self.view().zoom(), cur.latitude(), globe);
+        let domain = self.state.domain();
+        let space = domain.pan(self.view().zoom(), cur.latitude());
         let (Some((cu, cv)), Some((ru, rv))) =
-            (space.coords(&self.state, &cur), space.coords(&self.state, &raw_center))
+            (space.coords(self.view().world(), &cur), space.coords(self.view().world(), &raw_center))
         else {
             return (raw_center, false);
         };
         let du = if globe { mln_style::math::wrap(ru - cu, -180.0, 180.0) } else { ru - cu };
-        let (ua, va) = space.axes(&self.state);
+        let (ua, va) = space.axes(&domain, AxisRegimes::RESTING);
         let next_u = ua.map_or(cu + du, |a| a.step(cu, du));
         let next_v = va.map_or(cv + (rv - cv), |a| a.step(cv, rv - cv));
         let over = ua.is_some_and(|a| a.is_overscrolled(next_u)) || va.is_some_and(|a| a.is_overscrolled(next_v));
-        (space.unproject(&self.state, next_u, next_v), over)
+        (space.unproject(self.view().world(), next_u, next_v), over)
     }
 
     pub(super) fn elastic_step_zoom(&self, zoom_delta: f64) -> f64 {
-        self.elastic_zoom_axis(self.view().center(WrapMode::Unwrapped).latitude()).step(self.view().zoom(), zoom_delta)
+        self.state
+            .domain()
+            .zoom(self.view().center(WrapMode::Unwrapped).latitude(), false)
+            .step(self.view().zoom(), zoom_delta)
     }
 
     pub(super) fn elastic_step_pitch(&self, pitch_delta_deg: f64, resolved_zoom: f64) -> f64 {
         let lat = self.view().center(WrapMode::Unwrapped).latitude();
         mln_style::math::rad2deg(
-            self.elastic_pitch_axis(resolved_zoom, lat, self.is_globe_at_zoom(resolved_zoom))
+            self.state
+                .domain()
+                .pitch(self.state.apparent_zoom_at(MercatorZoom(resolved_zoom), lat))
                 .step(self.view().pitch(), mln_style::math::deg2rad(pitch_delta_deg)),
         )
     }
@@ -319,7 +327,7 @@ impl Transform {
         (offset.abs() < cfg.max_overscroll_rad()).then(|| {
             locked_deg
                 + mln_style::math::rad2deg(
-                    bearing_lock_axis(&self.state).step(offset, mln_style::math::deg2rad(bearing_delta_deg)),
+                    self.state.domain().bearing_lock_axis().step(offset, mln_style::math::deg2rad(bearing_delta_deg)),
                 )
         })
     }
@@ -334,19 +342,20 @@ impl Transform {
         };
 
         if e.zoom.is_enabled() {
-            springs.scalars[0] = self.elastic_zoom_axis(cur.latitude()).spring_from_release(
+            springs.scalars[0] = self.state.domain().zoom(cur.latitude(), false).spring_from_release(
                 zoom,
                 scalar_vel(Axis::Zoom),
                 e.zoom.spring(),
             );
         }
         let rest_zoom = springs.scalars[0].map_or(zoom, |z| z.rest);
-        let rest_globe = self.is_globe_at_zoom(rest_zoom);
+        let projection = self.state.projection_at(MercatorZoom(rest_zoom));
 
         if e.pan.is_enabled() {
-            let space = PanSpace::for_pose(rest_zoom, cur.latitude(), rest_globe);
-            if let Some((cu, cv)) = space.coords(&self.state, &cur) {
-                let (ua, va) = space.axes(&self.state);
+            let domain = self.state.domain_for(&projection);
+            let space = domain.pan(rest_zoom, cur.latitude());
+            if let Some((cu, cv)) = space.coords(projection.world(), &cur) {
+                let (ua, va) = space.axes(&domain, AxisRegimes::RESTING);
                 let (u_eps, v_eps) = space.eps();
                 let v_scr = if cancel {
                     ScreenCoordinate::new(0.0, 0.0)
@@ -369,14 +378,14 @@ impl Transform {
             }
         }
 
-        let rest_lat = springs.pan.map_or(cur.latitude(), |p| p.rest_center(&self.state).latitude());
+        let rest_lat = springs.pan.map_or(cur.latitude(), |p| p.rest_center(projection.world()).latitude());
         if e.pitch.is_enabled() {
             let v = mln_style::math::deg2rad(scalar_vel(Axis::Pitch));
-            springs.scalars[2] = self.elastic_pitch_axis(rest_zoom, rest_lat, rest_globe).spring_from_release(
-                self.view().pitch(),
-                v,
-                e.pitch.spring(),
-            );
+            springs.scalars[2] = self
+                .state
+                .domain()
+                .pitch(projection.apparent_zoom(MercatorZoom(rest_zoom), rest_lat))
+                .spring_from_release(self.view().pitch(), v, e.pitch.spring());
         }
         if e.bearing.is_enabled()
             && self.bearing_latch.is_locked()
@@ -386,7 +395,7 @@ impl Transform {
             let locked_rad = mln_style::math::deg2rad(locked_deg);
             let offset = mln_style::math::wrap(self.view().bearing_rad() - locked_rad, -PI, PI);
             if offset.abs() < e.bearing.max_overscroll_rad()
-                && let Some(mut plan) = bearing_lock_axis(&self.state).spring_from_release(
+                && let Some(mut plan) = self.state.domain().bearing_lock_axis().spring_from_release(
                     offset,
                     mln_style::math::deg2rad(scalar_vel(Axis::Bearing)),
                     e.bearing.spring(),
@@ -407,10 +416,12 @@ impl Transform {
             return None;
         }
         let (globe, cur) = (self.view().is_globe(), self.view().center(WrapMode::Unwrapped));
-        let raw = if globe { self.state.bounds_copy(raw_center).unwrapped() } else { *raw_center };
-        let space = PanSpace::for_pose(self.view().zoom(), cur.latitude(), globe);
-        let ((cu, cv), (ru, rv)) = (space.coords(&self.state, &cur)?, space.coords(&self.state, &raw)?);
-        let ((ua, va), (vu, vv)) = (space.axes(&self.state), space.velocity(self.view(), velocity_screen));
+        let raw = if globe { self.state.domain().bounds_copy(*raw_center) } else { *raw_center };
+        let domain = self.state.domain();
+        let space = domain.pan(self.view().zoom(), cur.latitude());
+        let ((cu, cv), (ru, rv)) = (space.coords(self.view().world(), &cur)?, space.coords(self.view().world(), &raw)?);
+        let ((ua, va), (vu, vv)) =
+            (space.axes(&domain, AxisRegimes::RESTING), space.velocity(self.view(), velocity_screen));
         let sp = cfg.spring();
         let (uw, vw) = (
             ua.and_then(|a| a.spring_from_wall_hit(ru, cu, vu, sp)),
@@ -445,26 +456,30 @@ impl Transform {
         gesture: Option<GestureSerial>,
     ) {
         let change_of = |mode, parts| CameraChange { mode, source: CameraChangeSource::Momentum, parts };
-        let (mut moving, mut settling) = (0u16, 0u16);
+        let (mut moving, mut settling) = (CameraFields::NONE, CameraFields::NONE);
         let (mut moving_parts, mut settling_parts) = (CameraParts::default(), CameraParts::default());
-        let mut planned: Vec<(u16, u16, TrackKind)> = Vec::new();
+        let mut planned: Vec<(CameraFields, CameraFields, TrackKind)> = Vec::new();
         let mut immediate_pan = None;
         let mut pan_is_spring = false;
 
         if let Some(plan) = springs.pan {
             if plan.duration().is_zero() {
-                immediate_pan = Some(plan.rest_center(&self.state));
-                settling |= CENTER;
+                immediate_pan = Some(plan.rest_center(self.view().world()));
+                settling |= CameraFields::CENTER;
                 settling_parts.pan = true;
             } else {
                 pan_is_spring = true;
-                planned.push((CENTER, CENTER, TrackKind::PanSpring { plan, start: Duration::ZERO }));
-                moving |= CENTER;
+                planned.push((
+                    CameraFields::CENTER,
+                    CameraFields::CENTER,
+                    TrackKind::PanSpring { plan, start: Duration::ZERO },
+                ));
+                moving |= CameraFields::CENTER;
                 moving_parts.pan = true;
             }
         } else if let Some((glide, total)) = options.pan.as_ref().and_then(GlidePlan::pan) {
             let turn = self.glide_turn(options.pan_anchor, &total);
-            let f = if turn.is_some() { CENTER | BEARING } else { CENTER };
+            let f = if turn.is_some() { CameraFields::CENTER | CameraFields::BEARING } else { CameraFields::CENTER };
             planned.push((f, f, TrackKind::PanGlide { glide, applied: 0.0, total, turn }));
             moving |= f;
             moving_parts.pan = true;
@@ -479,7 +494,7 @@ impl Transform {
             let (part, field, idx) = (axis.part(), axis.field(), axis.index());
             if let Some(plan) = springs.scalars[idx] {
                 let eff = if pan_is_spring { None } else { anchor.or(self.gesture.elastic_anchor) };
-                let f = field | if eff.is_some() { CENTER } else { 0 };
+                let f = field | if eff.is_some() { CameraFields::CENTER } else { CameraFields::NONE };
                 if plan.duration.is_zero() {
                     immediate_scalars[idx] = Some((plan.rest, eff));
                     settling |= f;
@@ -501,7 +516,7 @@ impl Transform {
                 continue;
             }
             let eff = if pan_is_spring { None } else { anchor };
-            let f = field | if eff.is_some() { CENTER } else { 0 };
+            let f = field | if eff.is_some() { CameraFields::CENTER } else { CameraFields::NONE };
             if let Some((glide, total)) = glide.as_ref().and_then(GlidePlan::scalar) {
                 planned.push((
                     f,
@@ -531,7 +546,7 @@ impl Transform {
                     instant = false;
                     planned.push((
                         f,
-                        0,
+                        CameraFields::NONE,
                         TrackKind::Scalar(ScalarTrack {
                             axis,
                             phase: ScalarPhase::PendingSnap,
@@ -543,18 +558,10 @@ impl Transform {
             }
         }
 
-        let apply_immediate_springs = |t: &mut Self| {
-            if immediate_pan.is_some() || immediate_scalars.iter().any(Option::is_some) {
-                t.begin_placement();
-            }
+        let land_springs = |t: &mut Self| {
             if let Some(center) = immediate_pan {
                 let z_sp = t.regimes().zoom == Regime::Elastic;
-                let zoom = if t.view().is_globe() && !z_sp {
-                    t.view().zoom_at_latitude(center.latitude())
-                } else {
-                    t.view().zoom()
-                };
-                t.set_physics_lat_lng_zoom(center, zoom, z_sp, false);
+                t.place_pan(center, z_sp, false);
             }
             for axis in Axis::ALL {
                 if let Some((rest, anchor)) = immediate_scalars[axis.index()] {
@@ -570,14 +577,13 @@ impl Transform {
         };
 
         let start = self.now();
-        if moving == 0 && (settling == 0 || instant) {
-            if settling != 0 {
+        if moving.is_empty() && (settling.is_empty() || instant) {
+            if !settling.is_empty() {
                 let (groups, interrupted) = self.release_fields(settling);
                 self.update_movement_flags();
                 self.finish_groups(groups, interrupted);
                 self.emit(TransformEvent::CameraWillChange(change_of(CameraChangeMode::Immediate, settling_parts)));
-                self.begin_placement();
-                apply_immediate_springs(self);
+                land_springs(self);
                 for axis in Axis::ALL {
                     if let Some((snap, anchor)) = instant_snaps[axis.index()] {
                         self.step_scalar(
@@ -589,18 +595,17 @@ impl Transform {
                     }
                 }
                 self.keep_clear_of_ground();
-                self.sync_projection();
             }
             self.end_gesture_momentum(gesture);
             let rests = self.come_to_rest();
-            if settling == 0 && rests {
+            if settling.is_empty() && rests {
                 self.emit(TransformEvent::CameraWillChange(change_of(
                     CameraChangeMode::Immediate,
                     CameraParts::default(),
                 )));
             }
             self.end_unstarted(id, animation, TransitionOutcome::Completed);
-            if settling != 0 || rests {
+            if !settling.is_empty() || rests {
                 self.emit(TransformEvent::CameraDidChange(change_of(CameraChangeMode::Immediate, settling_parts)));
             }
             return;
@@ -608,10 +613,10 @@ impl Transform {
 
         for axis in Axis::ALL {
             if let Some((snap, anchor)) = instant_snaps[axis.index()] {
-                let f = axis.field() | if anchor.is_some() { CENTER } else { 0 };
+                let f = axis.field() | if anchor.is_some() { CameraFields::CENTER } else { CameraFields::NONE };
                 planned.push((
                     f,
-                    0,
+                    CameraFields::NONE,
                     TrackKind::Scalar(ScalarTrack { axis, phase: ScalarPhase::PendingSnap, anchor, snap: Some(snap) }),
                 ));
             }
@@ -632,7 +637,7 @@ impl Transform {
                 finished: false,
             });
         }
-        apply_immediate_springs(self);
+        land_springs(self);
         self.update_movement_flags();
         self.finish_groups(finished_groups, interrupted);
         self.emit(TransformEvent::CameraWillChange(change));
@@ -664,7 +669,7 @@ impl Transform {
                 match step {
                     StepResult::Moved => {
                         if fraction != 0.0 {
-                            self.clamp_physics_limits();
+                            self.latch_bearing_lock();
                         }
                         if done {
                             self.tracks[index].finished = true;
@@ -674,39 +679,35 @@ impl Transform {
                     }
                     StepResult::Stopped => self.tracks[index].finished = true,
                     StepResult::Bounced(plan) => {
-                        self.tracks[index].fields = CENTER;
-                        self.tracks[index].coupled_fields = CENTER;
-                        self.tracks[index].moving_fields |= CENTER;
+                        self.tracks[index].fields = CameraFields::CENTER;
+                        self.tracks[index].coupled_fields = CameraFields::CENTER;
+                        self.tracks[index].moving_fields |= CameraFields::CENTER;
                         self.tracks[index].kind = TrackKind::PanSpring { plan, start: elapsed };
                         for other in &mut self.tracks {
                             if matches!(other.kind, TrackKind::Scalar(_)) {
-                                other.fields &= !CENTER;
+                                other.fields.remove(CameraFields::CENTER);
                                 other.coupled_fields = other.fields;
                             }
                         }
-                        self.clamp_physics_limits();
+                        self.latch_bearing_lock();
                     }
                 }
             }
             TrackKind::PanSpring { plan, start } => {
                 let t = elapsed.saturating_sub(start).as_secs_f64();
                 let finished = now.is_none() || t >= plan.duration().as_secs_f64();
-                let center = plan.sample(&self.state, t, finished);
+                let center = plan.sample(self.view().world(), t, finished);
                 if finished {
                     self.tracks[index].finished = true;
                 }
                 let r = self.regimes();
                 let ez = r.zoom == Regime::Elastic;
-                let zoom = if self.view().is_globe() && !ez {
-                    self.view().zoom_at_latitude(center.latitude())
-                } else {
-                    self.view().zoom()
-                };
-                self.set_physics_lat_lng_zoom(center, zoom, ez, r.pan == Regime::Elastic || ez);
-                self.clamp_physics_limits();
+                self.place_pan(center, ez, r.pan == Regime::Elastic || ez);
+                self.latch_bearing_lock();
             }
             TrackKind::Scalar(mut scalar) => {
-                let anchor = (self.tracks[index].fields & CENTER != 0).then_some(scalar.anchor).flatten();
+                let anchor =
+                    (self.tracks[index].fields.contains(CameraFields::CENTER)).then_some(scalar.anchor).flatten();
                 let mut became_idle = false;
                 match scalar.phase {
                     ScalarPhase::Glide { glide, total, mut applied } => {
@@ -722,7 +723,8 @@ impl Transform {
                             StepResult::Bounced(plan) => {
                                 scalar.phase = ScalarPhase::Spring { plan, start: elapsed };
                                 scalar.snap = None;
-                                self.tracks[index].moving_fields |= self.tracks[index].fields;
+                                let track = &mut self.tracks[index];
+                                track.moving_fields |= track.fields;
                             }
                         }
                     }
@@ -777,7 +779,8 @@ impl Transform {
                         } else {
                             scalar.snap = Some(snap);
                             scalar.phase = ScalarPhase::Snap { delta, start: elapsed, applied: 0.0 };
-                            self.tracks[index].moving_fields |= self.tracks[index].fields;
+                            let track = &mut self.tracks[index];
+                            track.moving_fields |= track.fields;
                         }
                     } else {
                         self.tracks[index].finished = true;
@@ -789,49 +792,40 @@ impl Transform {
     }
 
     fn physics_regimes(&self, zoom_elastic: bool, pan_elastic: bool) -> AxisRegimes {
-        AxisRegimes {
-            pan: if pan_elastic { Regime::Elastic } else { Regime::Resting },
-            zoom: if zoom_elastic { Regime::Elastic } else { Regime::Resting },
-            pitch: self.regimes().pitch,
-            bearing: Regime::Elastic,
+        let mut regimes = self.regimes();
+        if regimes.pan != Regime::PhysicalOnly {
+            regimes.pan = if pan_elastic { Regime::Elastic } else { Regime::Resting };
         }
+        if regimes.zoom != Regime::PhysicalOnly {
+            regimes.zoom = if zoom_elastic { Regime::Elastic } else { Regime::Resting };
+        }
+        regimes
     }
 
-    fn set_physics_lat_lng_zoom(&mut self, center: LatLng, zoom: f64, zoom_elastic: bool, pan_elastic: bool) {
+    fn place_pan(&mut self, center: LatLng, zoom_elastic: bool, pan_elastic: bool) {
         let regimes = self.physics_regimes(zoom_elastic, pan_elastic);
-        self.apply_frame(
-            CameraPlacement { lat_lng_zoom: Some((UnwrappedLatLng::as_given(center), zoom)), ..Default::default() },
-            regimes,
-            None,
-            None,
-        );
+        // A concurrent zoom spring owns Mercator zoom even as the center moves.
+        let mut frame =
+            Frame::new(self.state.pose_at(center, MercatorZoom(self.view().zoom())), regimes, Some(self.bearing_latch));
+        if !zoom_elastic {
+            frame.zoom = ZoomIntent::KeepApparent(self.view().apparent_zoom());
+        }
+        self.place_frame(frame);
     }
 
     fn place_scalar(&mut self, axis: Axis, value: f64, anchor: Option<ScreenCoordinate>, regimes: AxisRegimes) {
-        let anchor = anchor
+        let mut frame = Frame::new(self.view().params().pose, regimes, Some(self.bearing_latch));
+        frame.anchor = anchor
             .and_then(|p| {
                 self.resolve_conditioned_anchor(p, axis == Axis::Zoom, axis == Axis::Bearing, axis == Axis::Pitch)
             })
-            .map(|(screen, location, height)| (AnchorHold { screen, location, height }, None));
-        let mut sample = CameraPlacement::default();
+            .map(|h| (h, None));
         match axis {
-            Axis::Zoom => sample.lat_lng_zoom = Some((self.view().center_unwrapped(), value)),
-            Axis::Bearing => sample.bearing = Some(mln_style::math::wrap(value, -PI, PI)),
-            Axis::Pitch => sample.pitch = Some(value),
+            Axis::Zoom => frame.pose.scale = crate::camera::zoom_scale(value),
+            Axis::Bearing => frame.pose.bearing = mln_style::math::wrap(value, -PI, PI),
+            Axis::Pitch => frame.pose.pitch = value,
         }
-        self.apply_frame(sample, regimes, None, anchor);
-        self.clamp_physics_limits();
-    }
-
-    fn clamp_physics_limits(&mut self) {
-        let regimes = self.regimes();
-        let (changed, shift) = self.state.reproject(self.projection_at(self.view().zoom()));
-        if changed {
-            self.state.clamp_orientation(regimes, Some(self.bearing_latch));
-        }
-        if shift != 0.0 {
-            self.shift_tracks_longitude(shift);
-        }
+        self.place_frame(frame);
         self.latch_bearing_lock();
     }
 
@@ -853,25 +847,25 @@ impl Transform {
         let is_zoom = axis == Axis::Zoom;
         let before = if is_zoom { self.view().zoom() } else { self.view().pitch() };
         let raw = before + if is_zoom { delta } else { mln_style::math::deg2rad(delta) };
-        let target = if is_zoom {
-            self.elastic_zoom_axis(self.view().center_unwrapped().latitude()).clamp_resting(raw)
+        if is_zoom {
+            let step_regimes = self.physics_regimes(false, r.pan == Regime::Elastic);
+            self.place_scalar(axis, raw, anchor, step_regimes);
         } else {
-            mln_style::math::clamp_f64(raw, self.state.limits().min_pitch, self.state.max_pitch_now())
-        };
-        if is_zoom || target != before {
-            let step_regimes = if is_zoom { self.physics_regimes(false, r.pan == Regime::Elastic) } else { regimes };
-            self.place_scalar(axis, target, anchor, step_regimes);
+            let target = self.state.domain().pitch(self.view().apparent_zoom()).clamp_resting(raw);
+            if target != before {
+                self.place_scalar(axis, target, anchor, regimes);
+            }
         }
         if let Some(vel) = wall_velocity {
             let lat = self.view().center(WrapMode::Unwrapped).latitude();
             let (enabled, dom, cur, v_in, sp) = if is_zoom {
                 let c = self.state.limits().elasticity.zoom;
-                (c.is_enabled(), self.elastic_zoom_axis(lat), self.view().zoom(), vel, c.spring())
+                (c.is_enabled(), self.state.domain().zoom(lat, false), self.view().zoom(), vel, c.spring())
             } else {
                 let c = self.state.limits().elasticity.pitch;
                 (
                     c.is_enabled(),
-                    self.elastic_pitch_axis(self.view().zoom(), lat, self.view().is_globe()),
+                    self.state.domain().pitch(self.view().apparent_zoom()),
                     self.view().pitch(),
                     mln_style::math::deg2rad(vel),
                     c.spring(),
@@ -917,7 +911,7 @@ impl Transform {
                     break;
                 }
             };
-            self.set_physics_lat_lng_zoom(unwrapped, self.view().zoom(), elastic_zoom, false);
+            self.place_pan(unwrapped, elastic_zoom, false);
             if let Some(plan) = self.pan_wall_spring(&unwrapped, velocity) {
                 return StepResult::Bounced(plan);
             }
@@ -937,14 +931,7 @@ impl Transform {
             &ScreenCoordinate::new(total.x / len, total.y / len),
             height,
         )?;
-        Some(GlideTurn { turn, radius: self.globe_radius_pixels() })
-    }
-
-    fn globe_radius_pixels(&self) -> f64 {
-        VerticalPerspectiveProjection::globe_radius_pixels(
-            world_size(self.view().scale()),
-            self.view().center(WrapMode::Unwrapped).latitude(),
-        )
+        Some(GlideTurn { turn, radius: self.view().globe_radius() })
     }
 
     fn step_glide_turn(
@@ -954,7 +941,7 @@ impl Transform {
         velocity: ScreenCoordinate,
         elastic_zoom: bool,
     ) -> StepResult<PanSpringPlan> {
-        let angle = pixels * turn.turn.radians_per_pixel * turn.radius / self.globe_radius_pixels();
+        let angle = pixels * turn.turn.radians_per_pixel * turn.radius / self.view().globe_radius();
         if !angle.is_finite() {
             return StepResult::Stopped;
         }
@@ -991,11 +978,12 @@ impl Transform {
 
     fn set_globe_center_and_bearing(&mut self, center: &LatLng, bearing: Option<f64>, elastic_zoom: bool) {
         let regimes = self.physics_regimes(elastic_zoom, false);
-        let sample = CameraPlacement {
-            lat_lng_zoom: Some(self.state.globe_position(*center, regimes)),
-            bearing: bearing.map(mln_style::math::deg2rad),
-            ..Default::default()
-        };
-        self.apply_frame(sample, regimes, None, None);
+        let mut pose = self.state.pose_at(*center, MercatorZoom(self.view().zoom()));
+        if let Some(bearing) = bearing {
+            pose.bearing = mln_style::math::deg2rad(bearing);
+        }
+        let mut frame = Frame::new(pose, regimes, Some(self.bearing_latch));
+        frame.zoom = ZoomIntent::KeepApparent(self.view().apparent_zoom());
+        self.place_frame(frame);
     }
 }

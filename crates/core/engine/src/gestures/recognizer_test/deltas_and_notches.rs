@@ -191,7 +191,7 @@ fn notches_on_the_globe_zoom_out_to_the_floor_at_the_center_latitude() {
     });
     let (limit, back) = spin_into_a_limit_and_back(&mut rig, p(400.0, 300.0), 1.0);
     // The floor at 60° is a level below the plain minimum.
-    assert_abs_diff_eq!(limit, rig.input.camera.state().min_zoom_at_latitude(60.0), epsilon = 1e-6);
+    assert_abs_diff_eq!(limit, rig.input.camera.state().min_zoom() - 1.0, epsilon = 1e-6);
     assert!(limit < rig.input.camera.state().min_zoom() - 0.5, "{limit}");
     assert_abs_diff_eq!(back, limit + 1.0 / 3.0, epsilon = 1e-6);
 }
@@ -214,7 +214,7 @@ fn notches_zoom_out_to_the_floor_screen_bounds_set() {
     let (limit, back) = spin_into_a_limit_and_back(&mut rig, p(400.0, 300.0), 1.0);
     // The bounds fill the 800 px width at about 11.46, far above the plain
     // minimum.
-    let floor = rig.input.camera.state().min_zoom_for_screen_bounds().unwrap();
+    let floor = rig.input.camera.state().domain().screen_floor().unwrap();
     assert_abs_diff_eq!(limit, floor, epsilon = 1e-6);
     assert!(limit > rig.input.camera.state().min_zoom() + 10.0, "{limit}");
     assert_abs_diff_eq!(back, limit + 1.0 / 3.0, epsilon = 1e-6);

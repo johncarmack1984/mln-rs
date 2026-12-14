@@ -14,8 +14,7 @@ fn zoom_rubber_band_is_invertible_preserves_anchor_and_springs_back() {
     transform.jump_to(&CameraOptions { center: Some(ll(0.0, 0.0)), zoom: Some(10.0), ..Default::default() });
     let start = start_clock(&mut transform);
     let anchor = sc(160.0, 140.0);
-    let anchor_y_up = sc(anchor.x, 512.0 - anchor.y);
-    let anchor_ll = transform.view().screen_coordinate_to_lat_lng(&anchor_y_up, WrapMode::Unwrapped).unwrap();
+    let anchor_ll = transform.view().screen_coordinate_to_lat_lng(&anchor, WrapMode::Unwrapped).unwrap();
 
     // Pinch past max_zoom around anchor: rubber-bands inside (10.0, 10.75) and
     // holds anchor_ll under anchor.
@@ -30,7 +29,7 @@ fn zoom_rubber_band_is_invertible_preserves_anchor_and_springs_back() {
     let overscrolled = transform.view().zoom();
     assert!(overscrolled > 10.2 && overscrolled < 10.75, "expected rubber-banded zoom, got {overscrolled}");
     assert!(transform.view().map_view(1.0).to_state().is_ok());
-    let under_during = transform.view().screen_coordinate_to_lat_lng(&anchor_y_up, WrapMode::Unwrapped).unwrap();
+    let under_during = transform.view().screen_coordinate_to_lat_lng(&anchor, WrapMode::Unwrapped).unwrap();
     assert_abs_diff_eq!(under_during.latitude(), anchor_ll.latitude(), epsilon = 1e-4);
     assert_abs_diff_eq!(under_during.longitude(), anchor_ll.longitude(), epsilon = 1e-4);
 
@@ -55,7 +54,7 @@ fn zoom_rubber_band_is_invertible_preserves_anchor_and_springs_back() {
     run_to(&mut transform, start, 0.08);
     let mid = transform.view().zoom();
     assert!(mid > 10.0 && mid < pulled_back, "expected mid-spring decay, got {mid}");
-    let under_mid = transform.view().screen_coordinate_to_lat_lng(&anchor_y_up, WrapMode::Unwrapped).unwrap();
+    let under_mid = transform.view().screen_coordinate_to_lat_lng(&anchor, WrapMode::Unwrapped).unwrap();
     assert_abs_diff_eq!(under_mid.latitude(), anchor_ll.latitude(), epsilon = 1e-4);
     assert_abs_diff_eq!(under_mid.longitude(), anchor_ll.longitude(), epsilon = 1e-4);
 
@@ -63,7 +62,7 @@ fn zoom_rubber_band_is_invertible_preserves_anchor_and_springs_back() {
     assert_abs_diff_eq!(transform.view().zoom(), 10.0, epsilon = 1e-6);
     assert!(!transform.in_transition());
     assert!(!transform.is_gesture_in_progress());
-    let under_end = transform.view().screen_coordinate_to_lat_lng(&anchor_y_up, WrapMode::Unwrapped).unwrap();
+    let under_end = transform.view().screen_coordinate_to_lat_lng(&anchor, WrapMode::Unwrapped).unwrap();
     assert_abs_diff_eq!(under_end.latitude(), anchor_ll.latitude(), epsilon = 1e-4);
     assert_abs_diff_eq!(under_end.longitude(), anchor_ll.longitude(), epsilon = 1e-4);
 
@@ -83,6 +82,29 @@ fn zoom_rubber_band_is_invertible_preserves_anchor_and_springs_back() {
     assert!(transform.in_transition());
     run_to_end(&mut transform, cancel_start);
     assert_abs_diff_eq!(transform.view().zoom(), 4.0, epsilon = 1e-6);
+}
+
+#[test]
+fn crossing_a_projection_boundary_keeps_zoom_elastic_until_release() {
+    use std::sync::Arc;
+
+    let mut transform = sized(512, 512);
+    limit(&mut transform, |limits| limits.max_zoom = 4.0).unwrap();
+    transform.set_projection_resolver(ProjectionResolver::ByZoom(Arc::new(|zoom| {
+        if zoom < 4.1 { ViewProjection::vertical_perspective() } else { ViewProjection::mercator() }
+    })));
+    transform.jump_to(&CameraOptions { zoom: Some(4.0), ..Default::default() });
+    let start = start_clock(&mut transform);
+    transform
+        .apply_camera_delta(&CameraDelta { scale: Some(2.0), phase: GesturePhase::Begin, ..Default::default() })
+        .unwrap();
+    assert!(transform.view().zoom() > 4.1);
+    assert!(!transform.view().is_globe());
+
+    transform.apply_camera_delta(&CameraDelta { phase: GesturePhase::End, ..Default::default() }).unwrap();
+    run_to_end(&mut transform, start);
+    assert_eq!(transform.view().zoom(), 4.0);
+    assert!(transform.view().is_globe());
 }
 
 #[test]
@@ -160,8 +182,8 @@ fn mid_bounce_catch_resumes_with_zero_jump() {
 fn pitch_rubber_band_respects_physical_cap_and_springs_back() {
     let mut transform = sized(512, 512);
     limit(&mut transform, |limits| {
-        limits.min_pitch = 10.0_f64.to_radians();
-        limits.max_pitch = PitchLimit::Fixed(82.0_f64.to_radians());
+        limits.min_pitch = 10.0;
+        limits.max_pitch = PitchLimit::Fixed(82.0);
     })
     .unwrap();
     transform.jump_to(&CameraOptions { zoom: Some(16.0), pitch: Some(82.0), ..Default::default() });
@@ -198,7 +220,7 @@ fn pitch_rubber_band_respects_physical_cap_and_springs_back() {
 fn pitch_stretches_past_a_flat_map_as_far_as_past_its_maximum() {
     let stretch = |from: f64, pull: f64| {
         let mut transform = sized(512, 512);
-        limit(&mut transform, |limits| limits.max_pitch = PitchLimit::Fixed(60.0_f64.to_radians())).unwrap();
+        limit(&mut transform, |limits| limits.max_pitch = PitchLimit::Fixed(60.0)).unwrap();
         transform.jump_to(&CameraOptions { zoom: Some(16.0), pitch: Some(from), ..Default::default() });
         let start = start_clock(&mut transform);
         transform
@@ -230,8 +252,7 @@ fn pinch_holds_its_anchor_while_pitch_stretches_past_a_flat_map(#[values(100.0, 
         .unwrap();
     assert!(pitch_degrees(&transform) < -1.0);
     let anchor = sc(300.0, row);
-    let anchor_y_up = sc(anchor.x, 512.0 - anchor.y);
-    let grabbed = transform.view().screen_coordinate_to_lat_lng(&anchor_y_up, WrapMode::Unwrapped).unwrap();
+    let grabbed = transform.view().screen_coordinate_to_lat_lng(&anchor, WrapMode::Unwrapped).unwrap();
 
     transform
         .apply_camera_delta(&CameraDelta {
@@ -241,7 +262,7 @@ fn pinch_holds_its_anchor_while_pitch_stretches_past_a_flat_map(#[values(100.0, 
             ..Default::default()
         })
         .unwrap();
-    let held = transform.view().screen_coordinate_to_lat_lng(&anchor_y_up, WrapMode::Unwrapped).unwrap();
+    let held = transform.view().screen_coordinate_to_lat_lng(&anchor, WrapMode::Unwrapped).unwrap();
     assert_abs_diff_eq!(held.latitude(), grabbed.latitude(), epsilon = 1e-6);
     assert_abs_diff_eq!(held.longitude(), grabbed.longitude(), epsilon = 1e-6);
 }
@@ -280,7 +301,7 @@ fn momentum_wall_hit_cushions_zoom_and_pitch_and_settles_at_limit() {
     let mut transform = sized(512, 512);
     limit(&mut transform, |limits| {
         limits.max_zoom = 10.0;
-        limits.max_pitch = PitchLimit::Fixed(60.0_f64.to_radians());
+        limits.max_pitch = PitchLimit::Fixed(60.0);
     })
     .unwrap();
     transform.jump_to(&CameraOptions { zoom: Some(9.8), pitch: Some(58.0), ..Default::default() });
@@ -362,7 +383,7 @@ fn disabling_elasticity_restores_hard_walls() {
     let mut transform = sized(512, 512);
     limit(&mut transform, |limits| {
         limits.max_zoom = 10.0;
-        limits.max_pitch = PitchLimit::Fixed(60.0_f64.to_radians());
+        limits.max_pitch = PitchLimit::Fixed(60.0);
         limits.bearing = BearingLimit::NORTH_UP;
         limits.elasticity = CameraElasticity::NONE;
     })
@@ -418,7 +439,7 @@ fn elastic_pitch_spring_survives_concurrent_bearing_spin_and_north_snap() {
     ] {
         let mut transform = sized(512, 512);
         limit(&mut transform, |limits| {
-            limits.max_pitch = PitchLimit::Fixed(60.0_f64.to_radians());
+            limits.max_pitch = PitchLimit::Fixed(60.0);
         })
         .unwrap();
         transform.jump_to(&CameraOptions {
@@ -513,7 +534,7 @@ fn elastic_zoom_spring_survives_concurrent_pan_momentum() {
 #[test]
 fn mid_bounce_pitch_catch_survives_bearing_only_drag() {
     let mut transform = sized(512, 512);
-    limit(&mut transform, |limits| limits.max_pitch = PitchLimit::Fixed(60.0_f64.to_radians())).unwrap();
+    limit(&mut transform, |limits| limits.max_pitch = PitchLimit::Fixed(60.0)).unwrap();
     transform.jump_to(&CameraOptions {
         zoom: Some(16.0),
         pitch: Some(60.0),
@@ -646,7 +667,7 @@ fn pitched_near_horizon_catch_and_lift_preserves_conditioned_pivot() {
         let mut transform = sized(512, 512);
         limit(&mut transform, |limits| {
             limits.max_zoom = 10.0;
-            limits.max_pitch = PitchLimit::Fixed(75.0_f64.to_radians());
+            limits.max_pitch = PitchLimit::Fixed(75.0);
             limits.bearing = BearingLimit::NORTH_UP;
             limits.elasticity.bearing = crate::camera::AxisElasticity::NONE;
         })
@@ -932,7 +953,8 @@ fn pan_globe_poles_rubber_band_at_high_zoom_and_stay_free_at_low_zoom() {
     transform.set_projection(ViewProjection::vertical_perspective());
     // At zoom 5, globe max_latitude is ~85.051°.
     transform.jump_to(&CameraOptions { center: Some(ll(85.0, 0.0)), zoom: Some(5.0), ..Default::default() });
-    let max_lat = VerticalPerspectiveProjection::max_latitude(transform.view(), 5.0);
+    let max_lat =
+        VerticalPerspectiveProjection::max_latitude(transform.view().size(), transform.view().apparent_zoom());
     assert!(max_lat < 86.0, "expected Mercator-capped globe pole limit at z5, got {max_lat}");
     let start = start_clock(&mut transform);
 
@@ -1070,7 +1092,7 @@ fn simultaneous_zoom_and_pan_overscroll_lands_in_mutually_legal_pose() {
         limits.bounds = Some(bounds);
     })
     .unwrap();
-    let min_screen_zoom = transform.state.min_zoom_for_screen_bounds().unwrap();
+    let min_screen_zoom = transform.state.domain().screen_floor().unwrap();
     transform.jump_to(&CameraOptions {
         center: Some(ll(37.5, -122.5)),
         zoom: Some(min_screen_zoom),
@@ -1096,10 +1118,9 @@ fn simultaneous_zoom_and_pan_overscroll_lands_in_mutually_legal_pose() {
     // Final resting pose must satisfy both zoom and screen-bounds constraints.
     assert!(transform.view().zoom() >= min_screen_zoom - 1e-4);
     let mut check_cam = transform.camera_options(None);
-    let mut check_zoom = transform.view().zoom();
     let landed_center = check_cam.center.unwrap();
-    transform.state.constrain_camera_and_zoom_to_bounds(&mut check_cam, &mut check_zoom);
-    assert_abs_diff_eq!(check_zoom, transform.view().zoom(), epsilon = 1e-4);
+    let (_, check) = transform.state.plan_position(&mut check_cam, crate::camera::constraints::AxisRegimes::RESTING);
+    assert_abs_diff_eq!(check.0, transform.view().zoom(), epsilon = 1e-4);
     assert_abs_diff_eq!(check_cam.center.unwrap().latitude(), landed_center.latitude(), epsilon = 1e-3);
     assert_abs_diff_eq!(check_cam.center.unwrap().longitude(), landed_center.longitude(), epsilon = 1e-3);
 }
@@ -1323,8 +1344,7 @@ fn finished_pitch_spring_clamps_against_concurrent_zoom_glide_ceiling() {
             low_pitch: 20.0,
             high_pitch: 60.0,
             curve: mln_style::expression::CubicBezierInterpolator::LINEAR,
-        }
-        .to_radians();
+        };
     })
     .unwrap();
     transform.jump_to(&CameraOptions { zoom: Some(8.0), pitch: Some(60.0), ..Default::default() });
@@ -1351,7 +1371,7 @@ fn finished_pitch_spring_clamps_against_concurrent_zoom_glide_ceiling() {
     // Finish both in a single update: the finished pitch spring must not
     // suppress clamping against the lowered zoom ceiling.
     transform.update_transitions(Some(start + Duration::from_secs(5)));
-    let legal_max = transform.state().max_pitch_now().to_degrees();
+    let legal_max = transform.state().limits().max_pitch_at(transform.view().apparent_zoom().0);
     let landed_pitch = transform.view().pitch().to_degrees();
     assert!(
         landed_pitch <= legal_max + 1e-4,

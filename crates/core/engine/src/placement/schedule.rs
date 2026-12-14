@@ -204,7 +204,7 @@ pub(crate) struct PlacementState {
     /// The time of the update that placed; `None` for long ago.
     commit_time: Option<Instant>,
     placement_zoom: f32,
-    prev_zoom_adjustment: f32,
+    prev_zoom_out_fade: f32,
 
     /// The placement this one replaces, which its commit reads and drops.
     prev_placement: Option<Box<PlacementState>>,
@@ -241,7 +241,7 @@ impl PlacementState {
             fade_start_time: None,
             commit_time: None,
             placement_zoom: inputs.as_ref().map_or(0.0, |inputs| inputs.view.zoom() as f32),
-            prev_zoom_adjustment: 0.0,
+            prev_zoom_out_fade: 0.0,
             prev_placement: prev_placement.map(Box::new),
             spare_collision_index: None,
             settled: false,
@@ -301,7 +301,7 @@ impl PlacementState {
             debug_assert!(false, "a continuous placement replaces one");
             return 1.0;
         };
-        self.prev_zoom_adjustment = prev.zoom_adjustment(self.placement_zoom);
+        self.prev_zoom_out_fade = prev.zoom_out_fade(self.placement_zoom);
         prev.fade(self.commit_time)
     }
 
@@ -329,7 +329,7 @@ impl PlacementState {
     pub(crate) fn fade(&self, now: Option<Instant>) -> f32 {
         let duration = self.fade_duration();
         if self.transitions_enabled() && duration > Duration::ZERO {
-            return elapsed(now, self.commit_time).div_duration_f32(duration) + self.prev_zoom_adjustment;
+            return elapsed(now, self.commit_time).div_duration_f32(duration) + self.prev_zoom_out_fade;
         }
         1.0
     }
@@ -348,7 +348,7 @@ impl PlacementState {
     /// How much quicker what shows fades, and placements run, while the map
     /// zooms out from the placement's zoom to `zoom`, where labels come to
     /// overlap quickly.
-    fn zoom_adjustment(&self, zoom: f32) -> f32 {
+    fn zoom_out_fade(&self, zoom: f32) -> f32 {
         ((self.placement_zoom - zoom) / 1.5).max(0.0)
     }
 
@@ -357,11 +357,11 @@ impl PlacementState {
     fn update_period(&self, zoom: f32, map_fade_duration: Option<Duration>) -> Duration {
         // The map's fade duration is the period. Without one, even with a
         // transition shorter than the default, placement waits for the
-        // default before it runs again. Either is zero once the zoom
-        // adjustment passes 1.
+        // default before it runs again. Zooming out by 1.5 levels or more
+        // brings the wait down to zero.
         let style_duration = self.transition.duration.unwrap_or(DEFAULT_TRANSITION_DURATION);
         let fade_duration = map_fade_duration.unwrap_or(style_duration.max(DEFAULT_TRANSITION_DURATION));
-        fade_duration.mul_f64(f64::from(1.0 - self.zoom_adjustment(zoom)).max(0.0))
+        fade_duration.mul_f64(f64::from(1.0 - self.zoom_out_fade(zoom)).max(0.0))
     }
 
     /// Whether what shows fades between placements: only in continuous

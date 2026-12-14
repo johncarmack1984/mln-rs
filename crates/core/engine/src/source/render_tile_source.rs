@@ -186,7 +186,7 @@ impl RenderSource for RenderTileSource {
         self.order_by_id.extend((0..tiles.len()).filter(|&i| !tiles[i].hold_for_fade() && !tiles[i].fade_parent_only));
         self.order_by_y.clear();
         if parameters.sort_by_y {
-            self.sort_by_y(parameters.transform.view.angle() as f32);
+            self.sort_by_y(-parameters.transform.view.bearing_rad() as f32);
         }
     }
 

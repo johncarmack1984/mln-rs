@@ -557,7 +557,7 @@ impl<S: TestDemStyle> Layer for TestDem<S> {
 
     fn surface_light(&mut self, values: &LayerValues<S>, frame: &LayerFrame<'_>) -> Option<SurfaceLight> {
         let mut light = SurfaceLight::default();
-        light.props.azimuths[0] = frame.view().angle() as f32;
+        light.props.azimuths[0] = -frame.view().bearing_rad() as f32;
         S::lit_by_bearing(&values.evaluated).then_some(light)
     }
 

@@ -402,7 +402,7 @@ fn set_bounds_animation_eases_into_tightened_limits() {
 /// switch preserves a legal negative high-latitude globe zoom at the start
 /// instead of snapping to Mercator's z=0 floor.
 #[test]
-fn set_bounds_animation_preserves_negative_globe_zoom_across_projection_change() {
+fn set_bounds_animation_preserves_negative_zoom_across_projection_change() {
     let run_loop = Queue::<()>::new();
     let mut map = map(MapOptions { size: Size::new(512, 512), ..Default::default() }, &run_loop);
     map.load_style_json(
@@ -914,8 +914,8 @@ fn projection_from_a_globe_view_matches_the_map() {
     assert_eq!(nan.err().map(|error| error.kind), Some(ErrorKind::InvalidArgument));
 }
 
-/// A globe with `Screen` bounds can choose zoom at a higher target latitude
-/// before clamping the center to the screen inset; the published view still
+/// Clamping a globe's center latitude to `Screen` bounds re-evaluates the
+/// local zoom floor at the clamped latitude, and the published view
 /// round-trips through `ViewConverter::from_view`.
 #[test]
 fn screen_bounded_globe_view_round_trips_through_converter() {
@@ -941,11 +941,10 @@ fn screen_bounded_globe_view_round_trips_through_converter() {
     .unwrap();
     map.set_free_camera_options(&free);
     let view = map.snapshot().view;
-    let local_min =
-        crate::camera::TransformState::default().min_zoom_at_latitude_with(view.camera.center.latitude(), true);
+    let local_min = map.transform_state().domain().zoom(view.camera.center.latitude(), true).rest_min;
     assert!(
-        view.camera.zoom < local_min,
-        "expected zoom {} < local floor {local_min} at {:?}",
+        view.camera.zoom >= local_min - 1e-9,
+        "expected zoom {} >= local floor {local_min} at {:?}",
         view.camera.zoom,
         view.camera
     );

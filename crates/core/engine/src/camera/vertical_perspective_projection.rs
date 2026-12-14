@@ -6,14 +6,15 @@ use mln_style::constants::{EXTENT, LATITUDE_MAX, TILE_SIZE_D};
 use mln_style::geo::{LatLng, WrapMode};
 use mln_style::geometry::Point;
 use mln_style::interpolate::interpolate;
+use mln_style::size::Size;
 
+use crate::camera::ApparentZoom;
 use crate::camera::projection::{ProjectedTilePoint, ProjectionData, mercator_tile_coords};
 use crate::camera::transform::anchor::{
     PIVOT_BEARING_CENTERED_REACH, PIVOT_BEARING_EXACT_REACH, PIVOT_PITCH_CENTERED_SENSITIVITY,
     PIVOT_PITCH_EXACT_SENSITIVITY, ZOOM_ANCHOR_EXACT_REACH, ZOOM_ANCHOR_MAX_REACH, ZOOM_SKY_FADE_HEIGHT,
     anchor_reach_unit, saturate_reach, smoothstep,
 };
-use crate::camera::transform_state::{AxisRegimes, TransformState};
 use crate::camera::view::{NorthOrientation, View};
 use crate::geo::{ScreenCoordinate, world_size};
 use crate::tile::UnwrappedTileID;
@@ -201,11 +202,10 @@ impl VerticalPerspectiveProjection {
     /// elevation is measured against.
     pub const GLOBE_RADIUS_METERS: f64 = 6_371_008.8;
 
-    /// Globe radius in pixels at the given world size and center latitude, so
-    /// zoom means the same on both projections.
+    /// The globe's radius in logical pixels at an apparent zoom.
     #[must_use]
-    pub(crate) fn globe_radius_pixels(world_size: f64, center_latitude: f64) -> f64 {
-        world_size / (2.0 * PI) / Self::planet_scale(center_latitude)
+    pub(crate) fn globe_radius_at(apparent_zoom: ApparentZoom) -> f64 {
+        world_size(crate::camera::zoom_scale(apparent_zoom.0)) / (2.0 * PI)
     }
 
     /// The cosine of the center latitude the globe radius is divided by.
@@ -447,7 +447,7 @@ impl VerticalPerspectiveProjection {
         // At high zoom and high tilt, the planet-radius `slide` stays tiny even
         // thousands of ground pixels from center. Apply the same viewport-
         // relative ground reach / pitch sensitivity limits used on flat maps.
-        let radius_px = Self::globe_radius_pixels(world_size(view.scale()), center_lat_lng.latitude());
+        let radius_px = view.globe_radius();
         let ground_px = arc_cos.acos() * radius_px;
         let norm_reach = ground_px / anchor_reach_unit(view);
         let mut px_weight = smoothstep(PIVOT_BEARING_CENTERED_REACH, PIVOT_BEARING_EXACT_REACH, norm_reach);
@@ -595,18 +595,17 @@ impl VerticalPerspectiveProjection {
     /// the planet shrinks in place instead of the center running towards a
     /// pole. A zoom in always holds it.
     pub(crate) fn zoom_around_point(
-        state: &mut TransformState,
+        view: &View,
         anchor: &ScreenCoordinate,
         zoom_location: &LatLng,
         height: f64,
         zoom_delta: f64,
         free_bearing: bool,
-        elastic: AxisRegimes,
-    ) {
+    ) -> Option<(LatLng, Option<f64>)> {
         if zoom_delta == 0.0 {
-            return;
+            return None;
         }
-        let center = state.view().center(WrapMode::Unwrapped);
+        let center = view.center(WrapMode::Unwrapped);
         // A location on a pole has no longitude of its own, so the zoom keeps
         // the center's meridian rather than turning the planet about the pole
         // towards the longitude the location was given.
@@ -621,9 +620,8 @@ impl VerticalPerspectiveProjection {
 
         // Slow the movement down when the anchor's ray passes far from the
         // planet.
-        let ray_origin = camera_over_sphere(state.view(), height);
-        let ray_direction =
-            ray_direction_from_pixel(state.view(), anchor, &state.view().inverse_globe_view_projection_matrix());
+        let ray_origin = camera_over_sphere(view, height);
+        let ray_direction = ray_direction_from_pixel(view, anchor, &view.inverse_globe_view_projection_matrix());
         let closest_point = ray_origin - ray_direction * ray_origin.dot(ray_direction);
         let ray_distance_from_globe_center = closest_point.length();
         let distance_factor =
@@ -640,9 +638,8 @@ impl VerticalPerspectiveProjection {
 
         // And when the globe is small on the viewport, where that is a
         // stand-in for the anchor being near the horizon.
-        let size = state.view().size();
-        let radius = Self::globe_radius_pixels(world_size(state.view().scale()), center.latitude())
-            / f64::from(size.width.min(size.height));
+        let size = view.size();
+        let radius = view.globe_radius() / f64::from(size.width.min(size.height));
         let mut anchor_weight = if zoom_delta < 0.0 {
             let arc = mln_style::math::rad2deg(
                 Self::surface_vector(&center).dot(Self::surface_vector(zoom_location)).clamp(-1.0, 1.0).acos(),
@@ -655,12 +652,11 @@ impl VerticalPerspectiveProjection {
         // Bound ground-pixel reach and sky fade at high zoom and tilt using the
         // same viewport-relative limits as flat maps, where planet-radius and
         // degree thresholds are orders of magnitude too wide.
-        let unit = anchor_reach_unit(state.view());
+        let unit = anchor_reach_unit(view);
         let r_exact = ZOOM_ANCHOR_EXACT_REACH * unit;
         let r_max = ZOOM_ANCHOR_MAX_REACH * unit;
-        let world_size_before = world_size(crate::camera::zoom_scale(state.view().zoom() - zoom_delta));
-        let ground_px_before =
-            Self::surface_distance_pixels(world_size_before, center.latitude(), &center, zoom_location);
+        let radius_before = Self::globe_radius_at(view.apparent_zoom() - zoom_delta);
+        let ground_px_before = Self::surface_distance_pixels(radius_before, &center, zoom_location);
         if ground_px_before > r_exact {
             anchor_weight *= saturate_reach(ground_px_before, r_exact, r_max) / ground_px_before;
         }
@@ -669,12 +665,12 @@ impl VerticalPerspectiveProjection {
             if d_origin > 1.0 {
                 let limb_angle = (1.0 / d_origin).asin();
                 let ray_angle = (-ray_direction).dot(ray_origin / d_origin).clamp(-1.0, 1.0).acos();
-                let sky_px = (ray_angle - limb_angle).max(0.0) * state.view().camera_to_center_distance();
+                let sky_px = (ray_angle - limb_angle).max(0.0) * view.camera_to_center_distance();
                 anchor_weight *= smoothstep(ZOOM_SKY_FADE_HEIGHT * f64::from(size.height), 0.0, sky_px);
             }
         }
         if anchor_weight <= 0.0 {
-            return;
+            return None;
         }
         let radius_factor =
             remap_saturate(radius, SLOWING_RADIUS_START, SLOWING_RADIUS_STOP, 1.0, SLOWING_RADIUS_SLOW_FACTOR);
@@ -683,7 +679,7 @@ impl VerticalPerspectiveProjection {
         let factor = (1.0 - 2.0f64.powf(-zoom_delta)) * slowing_factor;
         if free_bearing {
             let camera = zoom_turning_the_planet(
-                state.view(),
+                view,
                 anchor,
                 zoom_location,
                 height,
@@ -691,9 +687,7 @@ impl VerticalPerspectiveProjection {
                 interpolation_factor_horizon,
                 anchor_weight,
             );
-            state.move_on_globe(camera.center, elastic);
-            state.set_bearing_rad(mln_style::math::deg2rad(camera.bearing));
-            return;
+            return Some((camera.center, Some(mln_style::math::deg2rad(camera.bearing))));
         }
         let heuristic_center = LatLng::saturating(
             (center.latitude() + d_lat * factor).clamp(-90.0, 90.0),
@@ -702,7 +696,7 @@ impl VerticalPerspectiveProjection {
         );
 
         let mut exact_center =
-            Self::center_for_location_at_point(state.view(), zoom_location, anchor, height).unwrap_or(center);
+            Self::center_for_location_at_point(view, zoom_location, anchor, height).unwrap_or(center);
         if on_pole {
             exact_center = LatLng::saturating(exact_center.latitude(), center.longitude(), WrapMode::Unwrapped);
         }
@@ -719,7 +713,7 @@ impl VerticalPerspectiveProjection {
         let anchored = Self::blend_lat_lng(&exact_center, &heuristic_center, heuristic_factor);
         let target =
             if anchor_weight < 1.0 { Self::blend_lat_lng(&center, &anchored, anchor_weight) } else { anchored };
-        state.move_on_globe(target, elastic);
+        Some((target, None))
     }
 
     /// The location a `t` of the way from `from` to `to` in latitude and in
@@ -734,21 +728,13 @@ impl VerticalPerspectiveProjection {
         )
     }
 
-    /// Zoom change that keeps the globe the same apparent size when the
-    /// center moves between latitudes.
-    #[must_use]
-    pub(crate) fn zoom_adjustment(from_latitude: f64, to_latitude: f64) -> f64 {
-        (Self::planet_scale(to_latitude) / Self::planet_scale(from_latitude)).log2()
-    }
-
-    /// How close to a pole the center can be at the
-    /// given zoom. Past the Mercator range there are no tiles, so the center
-    /// reaches the pole only while that area fits in the view, and eases back
-    /// to the edge of the range as the area outgrows the view.
-    pub(crate) fn max_latitude(view: &View, zoom: f64) -> f64 {
+    /// How close to a pole the center can be at this apparent zoom. Past
+    /// the Mercator range there are no tiles, so the center reaches the pole
+    /// only while that area fits in the view, and eases back to the edge of
+    /// the range as the area outgrows the view.
+    pub(crate) fn max_latitude(size: Size, apparent_zoom: ApparentZoom) -> f64 {
         let area_radians = mln_style::math::deg2rad(90.0 - LATITUDE_MAX);
-        let area_pixels = Self::globe_radius_pixels(world_size(2.0f64.powf(zoom)), LATITUDE_MAX) * area_radians;
-        let size = view.size();
+        let area_pixels = Self::globe_radius_at(apparent_zoom) * area_radians;
         let reach_pixels = f64::from(size.width.min(size.height)) / 2.0;
         let center_pixels = f64::min(area_pixels, reach_pixels)
             * remap_saturate(area_pixels, reach_pixels, reach_pixels * POLE_AREA_FADE_SCALE, 1.0, 0.0);
@@ -761,8 +747,6 @@ impl VerticalPerspectiveProjection {
     /// poles.
     #[must_use]
     pub(crate) fn pan_center(view: &View, offset: &ScreenCoordinate) -> LatLng {
-        // The pan turns by the bearing, which is the view's angle with the sign
-        // flipped.
         let bearing = view.bearing_rad();
         let x = offset.x * bearing.cos() - offset.y * bearing.sin();
         let y = offset.x * bearing.sin() + offset.y * bearing.cos();
@@ -774,10 +758,10 @@ impl VerticalPerspectiveProjection {
         // narrower, but as the globe zooms out from 7 to 3 the latitude it
         // speeds up for is capped at 60°, so that a pan far out stays
         // steady near the poles.
-        let zoomed_out = ((7.0 - view.apparent_zoom()) / 4.0).clamp(0.0, 1.0);
+        let zoomed_out = ((ApparentZoom(7.0) - view.apparent_zoom()) / 4.0).clamp(0.0, 1.0);
         let longitude_speed =
             interpolate(&inverse_scale(latitude), &inverse_scale(f64::min(latitude.abs(), 60.0)), zoomed_out);
-        let degrees_per_pixel = 360.0 / (2.0 * PI * Self::globe_radius_pixels(world_size(view.scale()), latitude));
+        let degrees_per_pixel = 360.0 / (2.0 * PI * view.globe_radius());
         LatLng::saturating(
             (latitude + y * degrees_per_pixel).clamp(-90.0, 90.0),
             center.longitude() - x * degrees_per_pixel * longitude_speed,
@@ -894,8 +878,7 @@ impl VerticalPerspectiveProjection {
         let axis =
             pan_surface_vector(view, &Point::new(center.x - offset.x / pixels, center.y - offset.y / pixels), 0.0)
                 .cross(pan_surface_vector(view, center, 0.0));
-        let degrees_per_pixel =
-            360.0 / (2.0 * PI * Self::globe_radius_pixels(world_size(view.scale()), lat_lng.latitude()));
+        let degrees_per_pixel = 360.0 / (2.0 * PI * view.globe_radius());
         center_and_bearing(
             camera_orientation(view)
                 * rotation(axis, mln_style::math::deg2rad(f64::min(pixels * degrees_per_pixel, 179.5))),
@@ -986,10 +969,9 @@ impl VerticalPerspectiveProjection {
     ///   a location near a pole or a quarter turn of longitude from the
     ///   center.
     ///
-    /// The planet keeps its size on screen as the center changes latitude
-    /// ([`Self::zoom_adjustment`]), so the center holds `location` at the
-    /// adjusted zoom. The longitude stays unwrapped around the current
-    /// center, the latitude is not yet constrained.
+    /// The planet keeps its size on screen as the center changes latitude.
+    /// The center holds `location` at the adjusted zoom. The longitude stays
+    /// unwrapped around the current center. The latitude is unconstrained.
     #[must_use]
     pub(crate) fn drag_center_holding(
         view: &View,
@@ -1027,11 +1009,11 @@ impl VerticalPerspectiveProjection {
     }
 
     /// Distance between two locations along the surface, in pixels at the
-    /// given world size and center latitude.
+    /// given globe radius.
     #[must_use]
-    pub(crate) fn surface_distance_pixels(world_size: f64, center_latitude: f64, a: &LatLng, b: &LatLng) -> f64 {
+    pub(crate) fn surface_distance_pixels(radius: f64, a: &LatLng, b: &LatLng) -> f64 {
         let radians = Self::surface_vector(a).dot(Self::surface_vector(b)).clamp(-1.0, 1.0).acos();
-        radians * Self::globe_radius_pixels(world_size, center_latitude)
+        radians * radius
     }
 
     /// The location `t` of the way from `start` to `start + delta`, the
@@ -1099,7 +1081,7 @@ fn turn_at(view: &View, point: &ScreenCoordinate, direction: &ScreenCoordinate, 
 }
 
 /// The rotation by `-longitude` about x, then `-latitude` about y, then
-/// `bearing_degrees` (the view's angle with the sign flipped) about z.
+/// `bearing_degrees` about z.
 fn orientation_from_lat_lng_bearing(center: &LatLng, bearing_degrees: f64) -> DQuat {
     DQuat::from_euler(
         EulerRot::ZYX,

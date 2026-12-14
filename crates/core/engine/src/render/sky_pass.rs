@@ -60,7 +60,7 @@ fn sun_position(light: &EvaluatedLight, state: &View, blend: f32) -> [f32; 4] {
         let center = state.center(WrapMode::Unwrapped);
         let view_to_globe = DMat3::from_rotation_y(center.longitude() * PI / 180.0)
             * DMat3::from_rotation_x(-center.latitude() * PI / 180.0)
-            * DMat3::from_rotation_z(state.angle())
+            * DMat3::from_rotation_z(-state.bearing_rad())
             * DMat3::from_rotation_x(state.pitch())
             * DMat3::from_rotation_z(-state.roll())
             * DMat3::from_rotation_z(state.north_orientation_angle());

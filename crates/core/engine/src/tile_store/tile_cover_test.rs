@@ -57,10 +57,7 @@ fn globe(size: u32, camera: &CameraOptions) -> Transform {
     let mut transform = transform(size, size);
     transform.set_projection(ViewProjection::vertical_perspective());
     transform
-        .set_limits(CameraLimits {
-            max_pitch: crate::camera::PitchLimit::Fixed(mln_style::math::deg2rad(80.0)),
-            ..*transform.state().limits()
-        })
+        .set_limits(CameraLimits { max_pitch: crate::camera::PitchLimit::Fixed(80.0), ..*transform.state().limits() })
         .unwrap();
     transform.jump_to(camera);
     assert!(transform.view().is_globe());
@@ -512,10 +509,7 @@ fn a_wide_pitched_view_lists_the_nearest_tiles_first() {
 fn steep_pitch_keeps_the_tiles_whose_buildings_stand_in_view() {
     let mut transform = transform(512, 512);
     transform
-        .set_limits(CameraLimits {
-            max_pitch: crate::camera::PitchLimit::Fixed(mln_style::math::deg2rad(90.0)),
-            ..*transform.state().limits()
-        })
+        .set_limits(CameraLimits { max_pitch: crate::camera::PitchLimit::Fixed(90.0), ..*transform.state().limits() })
         .unwrap();
     transform.jump_to(&CameraOptions { pitch: Some(80.0), ..at(0.0, 0.0, 14.0) });
 
@@ -730,13 +724,13 @@ fn a_globe_view_covers_the_tiles_it_shows() {
 /// bounded at higher zooms.
 #[test]
 fn the_globe_cover_keeps_consistent_detail_across_latitudes() {
-    use crate::camera::VerticalPerspectiveProjection;
+    let projection = ViewProjection::vertical_perspective();
 
     // A globe at equatorial zoom 3.0 (radius ~652 px), panned from the
     // equator to the north pole at constant apparent size.
     let z_eq = 3.0;
     let cover_at = |lat: f64, tolerance: f64| {
-        let zoom = z_eq + VerticalPerspectiveProjection::zoom_adjustment(0.0, lat);
+        let zoom = projection.zoom_for_apparent(crate::camera::ApparentZoom(z_eq), lat).0;
         let transform = globe(1024, &at(lat, 0.0, zoom));
         let mut parameters = TileCoverParameters { zoom_tolerance: tolerance, ..params(&transform) };
         parameters.requested_zoom = Some(zoom);
@@ -772,7 +766,7 @@ fn the_globe_cover_keeps_consistent_detail_across_latitudes() {
     // At higher equatorial zoom (z_eq = 8.0) over the north pole, the polar
     // tiles stay coarse to match their physical size instead of exploding
     // into 256 zoom-8 slivers.
-    let high_zoom = 8.0 + VerticalPerspectiveProjection::zoom_adjustment(0.0, 85.0);
+    let high_zoom = projection.zoom_for_apparent(crate::camera::ApparentZoom(8.0), 85.0).0;
     let pole_high = globe(1024, &at(85.0, 0.0, high_zoom));
     let mut pole_params = params(&pole_high);
     pole_params.requested_zoom = Some(high_zoom);
@@ -994,7 +988,7 @@ impl Camera {
         let mut transform = transform(self.size.0, self.size.1);
         transform
             .set_limits(CameraLimits {
-                max_pitch: crate::camera::PitchLimit::Fixed(mln_style::math::deg2rad(85.0)),
+                max_pitch: crate::camera::PitchLimit::Fixed(85.0),
                 ..*transform.state().limits()
             })
             .unwrap();

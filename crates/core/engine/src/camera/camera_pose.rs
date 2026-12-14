@@ -9,7 +9,7 @@ use crate::geo::world_size;
 /// The rotation of a camera with these angles, in radians: it turns `bearing`
 /// clockwise about the up axis, tilts `pitch` toward the horizon, then rolls.
 pub(crate) fn orientation_from_roll_pitch_bearing(roll: f64, pitch: f64, bearing: f64) -> DQuat {
-    DQuat::from_axis_angle(DVec3::Z, -bearing)
+    DQuat::from_axis_angle(DVec3::Z, bearing)
         * DQuat::from_axis_angle(DVec3::X, -pitch)
         * DQuat::from_axis_angle(DVec3::Z, roll)
 }
@@ -20,11 +20,8 @@ pub(crate) fn orientation_from_roll_pitch_bearing(roll: f64, pitch: f64, bearing
 fn roll_pitch_bearing(forward: DVec3, right: DVec3, up: DVec3) -> (f64, f64, f64) {
     let f01 = forward.truncate().length();
     let pitch = f01.atan2(-forward.z);
-    let (bearing, roll) = if f01 > 1.0e-3 {
-        (-forward.x.atan2(-forward.y), -right.z.atan2(up.z))
-    } else {
-        ((-right.y).atan2(right.x), 0.0)
-    };
+    let (bearing, roll) =
+        if f01 > 1.0e-3 { (forward.x.atan2(-forward.y), -right.z.atan2(up.z)) } else { (right.y.atan2(right.x), 0.0) };
     (roll, pitch, bearing)
 }
 

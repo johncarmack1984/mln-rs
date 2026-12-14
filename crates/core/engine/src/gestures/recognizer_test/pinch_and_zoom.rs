@@ -995,7 +995,7 @@ fn confirm_tap_emits_single_tap_early_and_prevents_double_tap_or_tap_drag() {
 fn box_zoom_in_sky_at_extreme_tilt_does_not_move_camera() {
     let mut rig = Rig::new();
     let mut limits = *rig.input.camera().transform.state().limits();
-    limits.max_pitch = crate::camera::PitchLimit::Fixed(mln_style::math::deg2rad(85.0));
+    limits.max_pitch = crate::camera::PitchLimit::Fixed(85.0);
     rig.input.camera_mut().transform.set_limits(limits).unwrap();
     rig.input.camera_mut().transform.jump_to(&CameraOptions { pitch: Some(85.0), ..Default::default() });
     let before = rig.input.camera().camera();

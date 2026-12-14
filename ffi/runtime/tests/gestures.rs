@@ -33,10 +33,8 @@ fn a_box_zoom_over_terrain_centers_on_the_boxed_ground() {
     let middle = at(128.0, 200.0);
     let state = snapshot.view.to_state().unwrap();
     let view = state.view();
-    let at_height = |pt: ScreenCoordinate, h: f64| {
-        let up = ScreenCoordinate::new(pt.x, f64::from(view.size().height) - pt.y);
-        view.screen_coordinate_to_lat_lng_at(&up, h, WrapMode::Unwrapped).unwrap()
-    };
+    let at_height =
+        |pt: ScreenCoordinate, h: f64| view.screen_coordinate_to_lat_lng_at(&pt, h, WrapMode::Unwrapped).unwrap();
     let ground = at_height(middle, 1000.0);
     let sea_level = at_height(middle, 0.0);
     let near = |a: LatLng, b: LatLng, tolerance: f64| {

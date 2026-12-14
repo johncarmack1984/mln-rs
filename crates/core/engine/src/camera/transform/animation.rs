@@ -3,21 +3,22 @@
 use std::f64::consts::PI;
 use std::time::Duration;
 
-use mln_style::crs::WorldMapping;
 use mln_style::geo::{UnwrappedLatLng, WrapMode};
 use mln_style::geometry::Point;
 use mln_style::interpolate::interpolate;
 
-use super::motion::{Keyframe, LimitSettle, PathSpec};
+use super::motion::{Keyframe, PathSpec};
 use super::{
-    BEARING, CameraCommandId, CenterAndBearing, Command, PITCH, Transform, camera_fields, frame_edge_insets,
-    frame_unproject, nanos_from_secs, normalize_angle,
+    CameraCommandId, CameraFields, CenterAndBearing, Command, Transform, frame_edge_insets, frame_unproject,
+    nanos_from_secs, normalize_angle,
 };
-use crate::camera::transform_state::{AxisRegimes, Regime};
+use crate::camera::constraints::{AxisRegimes, Regime, ZoomIntent};
+use crate::camera::transform_state::ResolvedPose;
 use crate::camera::{
-    AnimationOptions, CameraOptions, TransformState, TransitionOutcome, VerticalPerspectiveProjection,
+    AnimationOptions, ApparentZoom, CameraOptions, MercatorZoom, TransformState, TransitionOutcome,
+    VerticalPerspectiveProjection, ViewProjection,
 };
-use crate::geo::{EdgeInsets, world_size};
+use crate::geo::EdgeInsets;
 use crate::map::events::CameraChangeSource;
 
 fn interpolate_edge_insets(start: &EdgeInsets, end: &EdgeInsets, t: f64) -> Option<EdgeInsets> {
@@ -37,12 +38,16 @@ pub(super) struct Path {
     flight: Option<Flight>,
     from: Keyframe,
     to: Keyframe,
-    start_zoom: f64,
-    end_zoom: f64,
+    // Interpolate in the projection in which the path began, even if
+    // individual frames cross a projection boundary.
+    projection: ViewProjection,
+    start_zoom: ApparentZoom,
+    end_zoom: ApparentZoom,
 }
 
 enum GroundPath {
-    Plane { world: WorldMapping, start: Point<f64>, end: Point<f64>, scale: f64, lon_shift: f64 },
+    Endpoint,
+    Plane { start: Point<f64>, end: Point<f64>, scale: f64, lon_shift: f64 },
     Globe { latitude: f64, longitude: f64, anchored: bool },
     Turn { start: CenterAndBearing, end: CenterAndBearing },
 }
@@ -69,7 +74,12 @@ struct BearingLock {
 
 impl Flight {
     /// Solves the Van Wijk & Nuij flight curve, returning `(flight, duration, apex_apparent_zoom)`.
-    fn solve(path: &Path, state: &TransformState, animation: &AnimationOptions, linear: bool) -> (Self, Duration, f64) {
+    fn solve(
+        path: &Path,
+        state: &TransformState,
+        animation: &AnimationOptions,
+        linear: bool,
+    ) -> (Self, Duration, ApparentZoom) {
         let padding = path.to.padding.unwrap_or_default();
         let size = state.view().size();
         let w0 = f64::max(
@@ -78,11 +88,11 @@ impl Flight {
         );
         let w1 = w0 / crate::camera::zoom_scale(path.end_zoom - path.start_zoom);
         let u1 = match &path.ground {
+            GroundPath::Endpoint => 0.0,
             GroundPath::Plane { start, end, .. } => (end.x - start.x).hypot(end.y - start.y),
             GroundPath::Globe { .. } | GroundPath::Turn { .. } => {
                 VerticalPerspectiveProjection::surface_distance_pixels(
-                    world_size(state.view().scale()),
-                    path.from.center.latitude(),
+                    state.view().globe_radius(),
                     &path.from.center.unwrapped(),
                     &path.to.center.unwrapped(),
                 )
@@ -91,36 +101,20 @@ impl Flight {
 
         let mut rho = 1.42;
         let lat = path.to.center.latitude();
-        if matches!(path.ground, GroundPath::Globe { .. }) {
-            let floor = TransformState::apparent_zoom_for(
-                f64::max(animation.min_zoom.unwrap_or(state.min_zoom()), state.min_zoom()),
-                lat,
-                true,
-            )
-            .min(path.start_zoom)
-            .min(path.end_zoom);
-            let min_zoom = mln_style::math::clamp_f64(
-                floor,
-                TransformState::apparent_zoom_for(state.min_zoom_at_latitude(lat), lat, true),
-                TransformState::apparent_zoom_for(state.limits().max_zoom, lat, true),
-            );
+        let globe = matches!(path.ground, GroundPath::Globe { .. });
+        if globe || animation.min_zoom.is_some() || linear {
+            let floor = state.domain().min_zoom();
+            let requested = animation.min_zoom.map_or(if globe { floor } else { path.start_zoom }, |zoom| {
+                path.projection.apparent_zoom(MercatorZoom(zoom), lat)
+            });
+            let ceiling = path.projection.apparent_zoom(MercatorZoom(state.limits().max_zoom), lat);
+            let min_zoom = requested.min(path.start_zoom).min(path.end_zoom).max(floor).min(ceiling);
             if u1 != 0.0 {
-                rho = f64::min(rho, (w0 / crate::camera::zoom_scale(min_zoom - path.start_zoom) / u1 * 2.0).sqrt());
+                let curve = (w0 / crate::camera::zoom_scale(min_zoom - path.start_zoom) / u1 * 2.0).sqrt();
+                rho = if globe { f64::min(rho, curve) } else { curve };
+            } else if !globe {
+                rho = 1.0;
             }
-        } else if animation.min_zoom.is_some() || linear {
-            let min_zoom = mln_style::math::clamp_f64(
-                mln_style::math::fmin(
-                    animation.min_zoom.unwrap_or(path.from.zoom),
-                    mln_style::math::fmin(path.from.zoom, path.to.zoom),
-                ),
-                state.min_zoom_at_latitude(lat),
-                state.limits().max_zoom,
-            );
-            rho = if u1 == 0.0 {
-                1.0
-            } else {
-                (w0 / crate::camera::zoom_scale(min_zoom - path.from.zoom) / u1 * 2.0).sqrt()
-            };
         }
 
         let rho2 = rho * rho;
@@ -149,13 +143,15 @@ impl Flight {
 
         let lock = match state.limits().bearing {
             crate::camera::BearingLimit::LockedBelow { min_zoom, bearing: locked_deg }
-                if has_arc_apex && total_s > 0.0 && apex_apparent < min_zoom =>
+                if has_arc_apex && total_s > 0.0 && apex_apparent < ApparentZoom(min_zoom) =>
             {
                 let locked = mln_style::math::deg2rad(locked_deg);
                 let rotates = mln_style::math::wrap(path.from.bearing - locked, -PI, PI).abs() > 1e-6
                     || mln_style::math::wrap(path.to.bearing - locked, -PI, PI).abs() > 1e-6;
                 rotates.then(|| {
-                    let d = (r0.cosh() / crate::camera::zoom_scale(path.start_zoom - min_zoom)).max(1.0).acosh();
+                    let d = (r0.cosh() / crate::camera::zoom_scale(path.start_zoom - ApparentZoom(min_zoom)))
+                        .max(1.0)
+                        .acosh();
                     BearingLock {
                         enter: ((-r0 - d) / (rho * total_s)).clamp(0.0, 1.0),
                         exit: ((-r0 + d) / (rho * total_s)).clamp(0.0, 1.0),
@@ -184,7 +180,15 @@ impl Path {
     pub(super) fn turn(view: &crate::camera::View, start: CenterAndBearing, end: CenterAndBearing) -> Self {
         let z = view.apparent_zoom();
         let cur = Keyframe::of(view);
-        Self { ground: GroundPath::Turn { start, end }, flight: None, from: cur, to: cur, start_zoom: z, end_zoom: z }
+        Self {
+            projection: view.params().projection.clone(),
+            ground: GroundPath::Turn { start, end },
+            flight: None,
+            from: cur,
+            to: cur,
+            start_zoom: z,
+            end_zoom: z,
+        }
     }
 
     pub(super) fn share(&self, t: f64) -> f64 {
@@ -198,8 +202,8 @@ impl Path {
         self.from.center = UnwrappedLatLng::as_given(shift_ll(self.from.center.unwrapped()));
         self.to.center = UnwrappedLatLng::as_given(shift_ll(self.to.center.unwrapped()));
         match &mut self.ground {
+            GroundPath::Endpoint | GroundPath::Globe { .. } => {}
             GroundPath::Plane { lon_shift, .. } => *lon_shift += delta,
-            GroundPath::Globe { .. } => {}
             GroundPath::Turn { start, end } => {
                 start.center = shift_ll(start.center);
                 end.center = shift_ll(end.center);
@@ -210,10 +214,15 @@ impl Path {
     pub(super) fn sample(&self, state: &TransformState, t: f64) -> Keyframe {
         if let GroundPath::Turn { start, end } = &self.ground {
             let camera = VerticalPerspectiveProjection::interpolate_camera(start, end, t);
-            let center = state.constrained_center(&camera.center, state.view().zoom());
+            let turn = state.resolve_pose(
+                state.pose_at(camera.center, MercatorZoom(state.view().zoom())),
+                ZoomIntent::KeepApparent(self.start_zoom),
+                AxisRegimes::RESTING,
+                None,
+            );
             return Keyframe {
-                center: UnwrappedLatLng::as_given(center),
-                zoom: TransformState::globe_zoom(self.start_zoom, center.latitude()),
+                center: UnwrappedLatLng::as_given(turn.center()),
+                zoom: turn.zoom(),
                 bearing: mln_style::math::deg2rad(camera.bearing),
                 ..Keyframe::of(state.view())
             };
@@ -226,12 +235,12 @@ impl Path {
             Some(f) if !f.linear && !f.close => {
                 self.start_zoom + crate::camera::scale_zoom((f.r0 + f.rho * (t * f.length)).cosh() / f.r0.cosh())
             }
-            _ => mix(self.start_zoom, self.end_zoom),
+            _ => ApparentZoom(mix(self.start_zoom.0, self.end_zoom.0)),
         };
         let (center, zoom) = match &self.ground {
             GroundPath::Globe { anchored: true, .. } => {
                 let c = state.view().center(WrapMode::Unwrapped);
-                (Some(c), TransformState::globe_zoom(zoom, c.latitude()))
+                (Some(c), self.projection.zoom_for_apparent(zoom, c.latitude()))
             }
             _ if t == 1.0 => (Some(b.center.unwrapped()), b.zoom),
             GroundPath::Globe { latitude, longitude, .. } => {
@@ -249,25 +258,26 @@ impl Path {
                 let z = if self.flight.is_none() && a.zoom == b.zoom {
                     a.zoom
                 } else {
-                    TransformState::globe_zoom(zoom, c.latitude())
+                    self.projection.zoom_for_apparent(zoom, c.latitude())
                 };
                 (Some(c), z)
             }
-            GroundPath::Plane { world, start, end, scale, lon_shift } => (
-                frame_unproject(world, &interpolate(start, end, along), *scale, WrapMode::Unwrapped).map(|ll| {
-                    if *lon_shift == 0.0 {
-                        ll
-                    } else {
-                        mln_style::geo::LatLng::saturating(
-                            ll.latitude(),
-                            ll.longitude() + *lon_shift,
-                            WrapMode::Unwrapped,
-                        )
-                    }
-                }),
-                zoom,
+            GroundPath::Plane { start, end, scale, lon_shift } => (
+                frame_unproject(self.projection.world(), &interpolate(start, end, along), *scale, WrapMode::Unwrapped)
+                    .map(|ll| {
+                        if *lon_shift == 0.0 {
+                            ll
+                        } else {
+                            mln_style::geo::LatLng::saturating(
+                                ll.latitude(),
+                                ll.longitude() + *lon_shift,
+                                WrapMode::Unwrapped,
+                            )
+                        }
+                    }),
+                self.projection.zoom_for_apparent(zoom, 0.0),
             ),
-            GroundPath::Turn { .. } => (Some(b.center.unwrapped()), b.zoom),
+            GroundPath::Endpoint | GroundPath::Turn { .. } => (Some(b.center.unwrapped()), b.zoom),
         };
         let bearing = match self.flight.as_ref().and_then(|f| f.lock) {
             Some(BearingLock { enter, exit, locked, first, last }) => {
@@ -283,7 +293,7 @@ impl Path {
         };
         Keyframe {
             center: center.map_or_else(|| state.view().center_unwrapped(), UnwrappedLatLng::as_given),
-            zoom: if zoom.is_nan() { b.zoom } else { zoom },
+            zoom: if zoom.0.is_nan() { b.zoom } else { zoom },
             center_altitude: interpolate(&a.center_altitude, &b.center_altitude, along),
             bearing: mln_style::math::wrap(bearing, -PI, PI),
             padding: interpolate_edge_insets(&a.padding.unwrap_or_default(), &b.padding.unwrap_or_default(), t),
@@ -308,7 +318,7 @@ impl Transform {
     }
 
     pub(crate) fn ease_to_limits(&mut self, camera: &CameraOptions, animation: &AnimationOptions) -> CameraCommandId {
-        self.command(|transform, cmd| transform.ease_with(cmd, camera, animation, LimitSettle::Limits, None))
+        self.command(|transform, cmd| transform.ease_with(cmd, camera, animation, AxisRegimes::PHYSICAL, None))
     }
 
     pub(super) fn ease_bearing_return(
@@ -325,13 +335,13 @@ impl Transform {
                 easing: Some(mln_style::unitbezier::UnitBezier::new(0.42, 0.0, 0.58, 1.0)),
                 ..Default::default()
             },
-            LimitSettle::BearingReturn,
+            AxisRegimes::BEARING_RETURN,
             start,
         );
     }
 
     pub(super) fn ease(&mut self, cmd: Command, input_camera: &CameraOptions, animation: &AnimationOptions) {
-        self.ease_with(cmd, input_camera, animation, LimitSettle::None, None);
+        self.ease_with(cmd, input_camera, animation, AxisRegimes::RESTING, None);
     }
 
     pub(super) fn ease_with(
@@ -339,16 +349,16 @@ impl Transform {
         cmd: Command,
         input_camera: &CameraOptions,
         animation: &AnimationOptions,
-        settle: LimitSettle,
+        during: AxisRegimes,
         start: Option<mln_style::time::Instant>,
     ) {
-        let timed = settle == LimitSettle::None
+        let timed = during == AxisRegimes::RESTING
             && !self.view().is_globe()
             && self.state.limits().bounds.is_none()
             && !self.is_gesture_in_progress()
             && animation.duration.is_some_and(|d| !d.is_zero())
             && animation.easing.is_none();
-        self.plan(cmd, input_camera, animation, settle, start, if timed { Travel::Timed } else { Travel::Ease });
+        self.plan(cmd, input_camera, animation, during, start, if timed { Travel::Timed } else { Travel::Ease });
     }
 
     #[cfg(test)]
@@ -372,53 +382,42 @@ impl Transform {
             cmd,
             input_camera,
             animation,
-            LimitSettle::None,
+            AxisRegimes::RESTING,
             None,
             if linear { Travel::Timed } else { Travel::Fly },
         );
     }
 
-    /// Resolves focus and zoom together against bounds and projection limits.
+    /// Preview the same landed pose for path planning and gesture lock prediction.
     pub(super) fn destination(
         &self,
         camera: &mut CameraOptions,
         regimes: AxisRegimes,
-        immediate: bool,
-        start_lat_lng: UnwrappedLatLng,
-    ) -> (UnwrappedLatLng, f64) {
-        let globe = self.view().is_globe();
-        let mut zoom = match (camera.zoom, camera.center) {
-            (Some(zoom), _) => zoom,
-            (None, Some(center)) if globe => self.view().zoom_at_latitude(center.latitude()),
-            _ => self.view().zoom(),
-        };
-        if !self.state.relaxes_screen_bounds(regimes) {
-            self.state.constrain_camera_and_zoom_to_bounds(camera, &mut zoom);
-        } else if regimes.zoom == Regime::Resting
-            && let Some(min_screen_zoom) = self.state.min_zoom_for_screen_bounds()
-        {
-            zoom = zoom.max(min_screen_zoom.min(self.state.limits().max_zoom));
-        }
-
-        let unwrapped = camera.center.unwrap_or(start_lat_lng.unwrapped());
-        let copy = self.state.bounds_copy(&unwrapped).unwrapped();
-        let lat_lng_end = UnwrappedLatLng::as_given(if regimes.pan == Regime::Resting {
-            self.state
-                .constrained_center(&copy, if immediate || camera.zoom.is_some() { zoom } else { self.view().zoom() })
+    ) -> (UnwrappedLatLng, ResolvedPose) {
+        let view = self.view();
+        let intent = if camera.center.is_some() && camera.zoom.is_none() {
+            ZoomIntent::KeepApparent(view.apparent_zoom())
         } else {
-            unwrapped
-        });
-
-        let target_globe = self.is_globe_at_zoom(zoom);
-        let zoom_dom = crate::camera::constraints::zoom_axis(
-            &self.state,
-            lat_lng_end.latitude(),
-            target_globe,
-            self.state.relaxes_screen_bounds(regimes),
-        );
-        zoom =
-            if regimes.zoom == Regime::Resting { zoom_dom.clamp_resting(zoom) } else { zoom_dom.clamp_physical(zoom) };
-        (lat_lng_end, zoom)
+            ZoomIntent::Absolute
+        };
+        let (mut center, zoom) = self.state.plan_position(camera, regimes);
+        let mut pose = self.state.pose_at(center, zoom);
+        if let Some(fov) = camera.fov {
+            pose.fov = mln_style::math::deg2rad(fov);
+        }
+        if let Some(pitch) = camera.pitch {
+            pose.pitch = mln_style::math::deg2rad(pitch);
+        }
+        if let Some(bearing) = camera.bearing {
+            pose.bearing = mln_style::math::deg2rad(bearing);
+        }
+        // A registered mapping can project a location to a point whose
+        // inverse is only approximate. Keep the requested path coordinate.
+        let resolved = self.state.resolve_pose(pose, intent, regimes, None);
+        if resolved.projection.globe_transition() > 0.0 {
+            center = resolved.center();
+        }
+        (UnwrappedLatLng::as_given(center), resolved)
     }
 
     fn plan(
@@ -426,7 +425,7 @@ impl Transform {
         cmd: Command,
         input_camera: &CameraOptions,
         animation: &AnimationOptions,
-        settle: LimitSettle,
+        during: AxisRegimes,
         start: Option<mln_style::time::Instant>,
         travel: Travel,
     ) {
@@ -439,65 +438,64 @@ impl Transform {
             self.end_unstarted(cmd.id, animation, TransitionOutcome::Cancelled);
             return;
         }
-        if cmd.source == CameraChangeSource::Command && settle == LimitSettle::None {
+        if cmd.source == CameraChangeSource::Command && during == AxisRegimes::RESTING {
             self.cancel_elastic_transitions();
         }
         let mut camera = *input_camera;
         let globe = self.view().is_globe();
         let duration = animation.duration.unwrap_or(Duration::ZERO);
-        let elastic = settle == LimitSettle::Elastic;
-        let regimes = self.command_regimes(cmd.source, settle, camera_fields(&camera));
+        let elastic = during.is_elastic();
+        let regimes = if cmd.source == CameraChangeSource::Command {
+            AxisRegimes::RESTING
+        } else {
+            self.elastic_regimes().merge(during)
+        };
 
         let is_immediate = animation.duration == Some(Duration::ZERO) || (travel == Travel::Ease && duration.is_zero());
         let mut start_lat_lng = self.view().center_unwrapped();
-        let (lat_lng_end, zoom) = self.destination(&mut camera, regimes, is_immediate, start_lat_lng);
+        let (lat_lng_end, destination) = self.destination(&mut camera, regimes);
+        let zoom = destination.zoom();
         let padding = camera.padding.unwrap_or(self.view().padding());
         let mut bearing = camera.bearing.map_or_else(|| self.view().bearing_rad(), mln_style::math::deg2rad);
         let mut pitch = camera.pitch.map_or_else(|| self.view().pitch(), mln_style::math::deg2rad);
-        let fov = mln_style::math::clamp_f64(
-            camera.fov.map_or_else(|| self.view().fov(), mln_style::math::deg2rad),
-            crate::camera::MIN_FIELD_OF_VIEW,
-            crate::camera::MAX_FIELD_OF_VIEW,
-        );
+        let fov = destination.pose.fov;
         let center_alt = camera.center_altitude.unwrap_or(self.view().center_altitude());
         let roll = camera.roll.map_or_else(|| self.view().roll(), mln_style::math::deg2rad);
 
         let owns_zoom =
             travel == Travel::Fly || camera.zoom.is_some() || is_immediate || (globe && camera.center.is_some());
-        let limit_zoom = if owns_zoom { zoom } else { self.end_zoom() };
+        let limit_zoom = if owns_zoom { zoom } else { MercatorZoom(self.end_zoom()) };
         let limit_center =
             if camera.center.is_some() || is_immediate { lat_lng_end.unwrapped() } else { self.end_center() };
-        let limit_lat = self.state.limits().bounds.map_or(limit_center, |b| b.constrain(&limit_center)).latitude();
-        let limit_globe = self.is_globe_at_zoom(limit_zoom);
-
+        let endpoint = if owns_zoom && (camera.center.is_some() || is_immediate) {
+            destination
+        } else {
+            let mut pose = self.state.pose_at(limit_center, limit_zoom);
+            pose.bearing = bearing;
+            pose.pitch = pitch;
+            self.state.resolve_pose(pose, ZoomIntent::Absolute, regimes, None)
+        };
+        let apparent = endpoint.apparent_zoom();
+        let domain = self.state.domain_for(&endpoint.projection);
         let raw_pitch = pitch;
         pitch = if regimes.pitch == Regime::Elastic {
-            self.elastic_pitch_axis(limit_zoom, limit_lat, limit_globe).clamp_elastic(pitch)
+            domain.pitch(apparent).clamp_elastic(pitch)
         } else {
-            mln_style::math::clamp_f64(
-                pitch,
-                self.state.limits().min_pitch,
-                self.state.max_pitch_at(limit_zoom, limit_lat, limit_globe),
-            )
+            endpoint.pose.pitch
         };
         let moves_limits = owns_zoom || camera.center.is_some() || !self.is_settling_limits();
         let pitch_clamped = !elastic
-            && settle != LimitSettle::BearingReturn
+            && during != AxisRegimes::BEARING_RETURN
             && (pitch - raw_pitch).abs() > 1e-12
             && (camera.pitch.is_some() || moves_limits);
 
-        let locked_bearing = self.state.locked_bearing_at(limit_zoom, limit_lat, limit_globe);
-        let mut bearing_clamped = false;
-        if !elastic
-            && let Some(locked_deg) = locked_bearing
+        let locked_bearing = domain.bearing(apparent, None);
+        let bearing_clamped = !elastic
             && (cmd.source == CameraChangeSource::Command || camera.bearing.is_some())
             && (camera.bearing.is_some() || moves_limits)
-        {
-            let target_bearing = mln_style::math::deg2rad(locked_deg);
-            if mln_style::math::wrap(bearing - target_bearing, -PI, PI).abs() > 1e-12 {
-                bearing = target_bearing;
-                bearing_clamped = true;
-            }
+            && (endpoint.pose.bearing - bearing).abs() > 1e-12;
+        if bearing_clamped {
+            bearing = endpoint.pose.bearing;
         }
         if cmd.source == CameraChangeSource::Command {
             self.bearing_latch.set(locked_bearing.is_some());
@@ -505,61 +503,21 @@ impl Transform {
 
         let moves_around_anchor = camera.anchor.is_some() && camera.center.is_none();
         let moves_center = input_camera.center.is_some() || lat_lng_end.wrapped() != start_lat_lng.wrapped();
-        let mut fields = if travel == Travel::Ease && globe && moves_around_anchor {
-            CameraOptions { zoom: Some(zoom), ..*input_camera }
-        } else if travel == Travel::Ease && globe && moves_center {
-            CameraOptions { center: Some(lat_lng_end.unwrapped()), zoom: Some(zoom), ..*input_camera }
-        } else {
-            *input_camera
-        };
-        let mut implicit_zoom_fields = 0;
-        let claim = |fields: &mut CameraOptions, implicit: &mut u16, is_pitch: bool, rad: f64| {
-            let deg = mln_style::math::rad2deg(rad);
-            if is_pitch {
-                fields.pitch = Some(deg);
-                if input_camera.pitch.is_none() {
-                    *implicit |= PITCH;
-                }
-            } else {
-                fields.bearing = Some(deg);
-                if input_camera.bearing.is_none() {
-                    *implicit |= BEARING;
-                }
+        if travel == Travel::Ease && globe && (moves_center || moves_around_anchor) {
+            camera.zoom = Some(zoom.0);
+            if !moves_around_anchor {
+                camera.center = Some(lat_lng_end.unwrapped());
             }
-        };
-        if pitch_clamped {
-            claim(&mut fields, &mut implicit_zoom_fields, true, pitch);
         }
-        if bearing_clamped {
-            claim(&mut fields, &mut implicit_zoom_fields, false, bearing);
+        let mut implicit_zoom_fields = CameraFields::NONE;
+        if pitch_clamped && camera.pitch.is_none() {
+            implicit_zoom_fields |= CameraFields::PITCH;
         }
-
-        let normalized_zoom = TransformState::apparent_zoom_for(zoom, lat_lng_end.latitude(), globe);
-        if travel == Travel::Ease && duration.is_zero() && (self.tracks.is_empty() || self.terrain.is_none()) {
-            let (target_center, target_zoom) = if globe && moves_around_anchor {
-                (start_lat_lng, TransformState::globe_zoom(normalized_zoom, start_lat_lng.latitude()))
-            } else {
-                (lat_lng_end, zoom)
-            };
-            let target_padding = if input_camera.padding.is_some() {
-                interpolate_edge_insets(&self.view().padding(), &padding, 1.0)
-            } else {
-                Some(padding)
-            };
-            let target = Keyframe {
-                center: target_center,
-                zoom: target_zoom,
-                bearing: mln_style::math::wrap(bearing, -PI, PI),
-                pitch,
-                roll,
-                fov,
-                center_altitude: center_alt,
-                padding: target_padding,
-            };
-            self.apply_immediate(cmd, &fields, animation, &target, settle);
-            return;
+        if bearing_clamped && camera.bearing.is_none() {
+            implicit_zoom_fields |= CameraFields::BEARING;
         }
 
+        let normalized_zoom = self.view().params().projection.apparent_zoom(zoom, lat_lng_end.latitude());
         // The camera lands on the center it was given, by the shortest path:
         // the start moves to the copy of the world nearest that center, which
         // draws the same. A gesture's own moves stay in the copy it is in.
@@ -574,17 +532,19 @@ impl Transform {
                 longitude: lat_lng_end.longitude() - start_lat_lng.longitude(),
                 anchored: moves_around_anchor && travel == Travel::Ease,
             }
+        } else if travel == Travel::Ease && duration.is_zero() {
+            GroundPath::Endpoint
         } else {
             let (scale, world) = (self.view().scale(), self.view().world());
             GroundPath::Plane {
                 start: world.project(&start_lat_lng.unwrapped(), scale),
                 end: world.project(&lat_lng_end.unwrapped(), scale),
-                world: world.clone(),
                 scale,
                 lon_shift: 0.0,
             }
         };
         let mut path = Path {
+            projection: self.view().params().projection.clone(),
             ground,
             flight: None,
             start_zoom: self.view().apparent_zoom(),
@@ -611,22 +571,32 @@ impl Transform {
             let (flight, duration, apex_apparent) =
                 Flight::solve(&path, &self.state, animation, travel == Travel::Timed);
             if travel == Travel::Fly
-                && f64::max(path.from.pitch, pitch) > self.state.limits().max_pitch_at(apex_apparent) + 1e-6
+                && camera.pitch.is_none()
+                && f64::max(path.from.pitch, pitch) > self.state.domain().pitch(apex_apparent).rest_max + 1e-6
             {
-                claim(&mut fields, &mut implicit_zoom_fields, true, pitch);
+                implicit_zoom_fields |= CameraFields::PITCH;
             }
-            if flight.lock.is_some() {
-                claim(&mut fields, &mut implicit_zoom_fields, false, bearing);
+            if flight.lock.is_some() && camera.bearing.is_none() {
+                implicit_zoom_fields |= CameraFields::BEARING;
             }
             path.flight = Some(flight);
             duration
         };
         self.start_path(
             cmd,
-            &fields,
+            &camera,
             animation,
             path,
-            PathSpec { duration, flight: travel == Travel::Fly, implicit_zoom_fields, start, settle },
+            PathSpec {
+                duration,
+                flight: travel == Travel::Fly,
+                synchronous: travel == Travel::Ease
+                    && duration.is_zero()
+                    && (self.tracks.is_empty() || self.terrain.is_none()),
+                implicit_zoom_fields,
+                start,
+                during,
+            },
         );
     }
 }

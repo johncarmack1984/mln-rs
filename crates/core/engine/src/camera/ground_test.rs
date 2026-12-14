@@ -81,7 +81,7 @@ fn view(pitch: f64, center_altitude: f64, lowest: f64) -> View {
     state.view().clone()
 }
 
-/// Points across the view, y up, every 32 pixels from 16.
+/// Points across the view, y down, every 32 pixels from 16.
 fn pixels() -> impl Iterator<Item = ScreenCoordinate> {
     (0..16).flat_map(|row| {
         (0..16).map(move |column| ScreenCoordinate::new(16.0 + 32.0 * f64::from(column), 16.0 + 32.0 * f64::from(row)))
@@ -104,7 +104,7 @@ fn a_ray_meets_a_ridge_where_it_draws() {
     let view = view(60.0, 1000.0, 1000.0);
     let mut on_the_ridge = 0;
     for pixel in pixels() {
-        let hit = view.ground_under(&pixel, &ground).unwrap_or_else(|| panic!("ground under {pixel:?}"));
+        let hit = view.ground_at_pixel(&pixel, &ground).unwrap_or_else(|| panic!("ground under {pixel:?}"));
         assert_draws_at(&view, &hit, &pixel);
         assert_eq!(Some(hit.height), ground.surface_at(hit.world));
         let (near, far) = view.line_of_sight(&pixel).unwrap();
@@ -129,7 +129,7 @@ fn a_ray_meets_a_ridge_where_it_draws() {
 fn a_line_through_the_center_meets_the_ground_where_it_enters_it() {
     let ground = ridge();
     let view = view(60.0, 1000.0, 1000.0);
-    let (near, far) = view.line_of_sight(&ScreenCoordinate::new(256.0, 500.0)).unwrap();
+    let (near, far) = view.line_of_sight(&ScreenCoordinate::new(256.0, 12.0)).unwrap();
     let along = far - near;
     let center = world(&view.center(WrapMode::Unwrapped)).extend(1000.0);
     let start = center - along;
@@ -150,13 +150,13 @@ fn a_line_through_the_center_meets_the_ground_where_it_enters_it() {
 fn a_ray_into_the_sky_meets_nothing() {
     let ground = ridge();
     let high = view(85.0, 1000.0, 1000.0);
-    assert_eq!(None, high.ground_under(&ScreenCoordinate::new(256.0, 500.0), &ground));
-    assert!(high.ground_under(&ScreenCoordinate::new(256.0, 10.0), &ground).is_some());
+    assert_eq!(None, high.ground_at_pixel(&ScreenCoordinate::new(256.0, 12.0), &ground));
+    assert!(high.ground_at_pixel(&ScreenCoordinate::new(256.0, 502.0), &ground).is_some());
 
     let south = Ground { surface: |world| (world.y > south_of_center(0.0)).then_some(1000.0), range: (1000.0, 1000.0) };
     let view = view(60.0, 1000.0, 1000.0);
-    assert_eq!(None, view.ground_under(&ScreenCoordinate::new(256.0, 400.0), &south));
-    assert!(view.ground_under(&ScreenCoordinate::new(256.0, 100.0), &south).is_some());
+    assert_eq!(None, view.ground_at_pixel(&ScreenCoordinate::new(256.0, 112.0), &south));
+    assert!(view.ground_at_pixel(&ScreenCoordinate::new(256.0, 412.0), &south).is_some());
 }
 
 /// A ray that starts under the ground, as the eye of a camera sunk into a
@@ -173,7 +173,7 @@ fn a_ray_that_starts_under_the_ground_finds_where_it_enters_next() {
     assert!(eye.y > south_of_center(300.0) && eye.z < 8000.0, "{eye}");
 
     let center = ScreenCoordinate::new(256.0, 256.0);
-    let hit = view.ground_under(&center, &plateau).expect("the ground past the plateau");
+    let hit = view.ground_at_pixel(&center, &plateau).expect("the ground past the plateau");
     assert_eq!(0.0, hit.height);
     assert_draws_at(&view, &hit, &center);
     let off = (hit.world - world(&view.center(WrapMode::Unwrapped))).length() * world_size(view.scale());
@@ -206,7 +206,7 @@ fn a_ray_through_a_flat_tile_meets_it_at_sea_level() {
     for pitch in [0.0, 45.0] {
         let view = view(pitch, 0.0, 0.0);
         for pixel in pixels().chain([ScreenCoordinate::new(256.0, 256.0)]) {
-            let hit = view.ground_under(&pixel, &Flat).unwrap_or_else(|| panic!("ground under {pixel:?}"));
+            let hit = view.ground_at_pixel(&pixel, &Flat).unwrap_or_else(|| panic!("ground under {pixel:?}"));
             assert_eq!(0.0, hit.height);
             let flat = world(&view.screen_coordinate_to_lat_lng(&pixel, WrapMode::Unwrapped).unwrap());
             let off = (hit.world - flat).length() * world_size(view.scale());
@@ -322,7 +322,7 @@ fn a_globe_ray_meets_a_plateau_where_the_sphere_puts_it() {
     let view = globe_view(65.0, 0.0, 0.0);
     let (mut on_top, mut in_front, mut on_face) = (0, 0, 0);
     for pixel in pixels() {
-        let hit = view.ground_under(&pixel, &ground).unwrap_or_else(|| panic!("ground under {pixel:?}"));
+        let hit = view.ground_at_pixel(&pixel, &ground).unwrap_or_else(|| panic!("ground under {pixel:?}"));
         let location = hit.location(view.world(), WrapMode::Unwrapped);
         let on_sphere =
             |height: f64| view.screen_coordinate_to_lat_lng_at(&pixel, height, WrapMode::Unwrapped).unwrap();
@@ -355,13 +355,13 @@ fn a_globe_ray_meets_a_plateau_where_the_sphere_puts_it() {
 fn a_globe_ray_over_the_ground_meets_none() {
     let ground = plateau();
     let high = globe_view(85.0, 0.0, 0.0);
-    assert_eq!(None, high.ground_under(&ScreenCoordinate::new(256.0, 500.0), &ground));
-    assert!(high.ground_under(&ScreenCoordinate::new(256.0, 10.0), &ground).is_some());
+    assert_eq!(None, high.ground_at_pixel(&ScreenCoordinate::new(256.0, 12.0), &ground));
+    assert!(high.ground_at_pixel(&ScreenCoordinate::new(256.0, 502.0), &ground).is_some());
 
     let south = Ground { surface: |world| (world.y > south_of_center(0.0)).then_some(1000.0), range: (1000.0, 1000.0) };
     let view = globe_view(60.0, 1000.0, 1000.0);
-    assert_eq!(None, view.ground_under(&ScreenCoordinate::new(256.0, 400.0), &south));
-    assert!(view.ground_under(&ScreenCoordinate::new(256.0, 100.0), &south).is_some());
+    assert_eq!(None, view.ground_at_pixel(&ScreenCoordinate::new(256.0, 112.0), &south));
+    assert!(view.ground_at_pixel(&ScreenCoordinate::new(256.0, 412.0), &south).is_some());
 }
 
 /// A 512 px square globe view of latitude 84 at zoom 4, `pitch` degrees
@@ -406,7 +406,7 @@ fn a_globe_ray_meets_a_polar_cap_at_sea_level() {
     let view = polar_view(30.0, 0.0, 1000.0);
     let (mut on_cap, mut on_plateau) = (0, 0);
     for pixel in pixels() {
-        let Some(hit) = view.ground_under(&pixel, &ground) else { continue };
+        let Some(hit) = view.ground_at_pixel(&pixel, &ground) else { continue };
         let sea = view.screen_coordinate_to_lat_lng_at(&pixel, 0.0, WrapMode::Unwrapped).unwrap();
         if sea.latitude() > mln_style::constants::LATITUDE_MAX + 0.01 {
             assert_eq!(0.0, hit.height, "{pixel:?}");
@@ -414,14 +414,10 @@ fn a_globe_ray_meets_a_polar_cap_at_sea_level() {
             let off = meters_apart(&location, &sea, 0.0);
             assert!(off < 0.01, "{pixel:?} meets the cap at {location:?}, {off} m from the sphere's point {sea:?}");
             assert_draws_at(&view, &hit, &pixel);
-            let on = crate::camera::view_converter::lat_lng_for_pixel(
-                &view,
-                Some(&ground),
-                &view.invert_y(pixel),
-                WrapMode::Unwrapped,
-            )
-            .unwrap();
-            let back = view.invert_y(crate::camera::view_converter::pixel_for_lat_lng(&view, Some(&ground), &on));
+            let on =
+                crate::camera::view_converter::lat_lng_for_pixel(&view, Some(&ground), &pixel, WrapMode::Unwrapped)
+                    .unwrap();
+            let back = crate::camera::view_converter::pixel_for_lat_lng(&view, Some(&ground), &on);
             let off = DVec2::new(back.x - pixel.x, back.y - pixel.y).length();
             assert!(off < 0.01, "{pixel:?} shows {on:?}, which comes back {off} px off");
             on_cap += 1;

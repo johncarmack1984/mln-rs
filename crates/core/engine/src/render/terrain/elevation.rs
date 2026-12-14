@@ -508,7 +508,7 @@ impl<'a> TileGround<'a> {
                 view.globe_camera_position(),
             )
         } else {
-            let Some((near, _)) = view.pixel_ray(&screen) else {
+            let Some((near, _)) = view.line_of_sight(&screen) else {
                 return 1.0;
             };
             let [x, y] = to_tile(near.x, near.y);

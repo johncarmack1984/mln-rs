@@ -126,10 +126,10 @@ impl QueryRegion<'_> {
                     // On the globe, the line of sight meets the sphere at a
                     // location, whose place in Web Mercator's square the
                     // tiles are in.
-                    let location = self.view.location_at_pixel(p, elevation, WrapMode::Unwrapped).ok()?;
+                    let location = self.view.screen_coordinate_to_lat_lng_at(p, elevation, WrapMode::Unwrapped).ok()?;
                     self.view.world().world_from_lat_lng(&location)
                 } else {
-                    let world = self.view.world_at_pixel(p, elevation);
+                    let world = self.view.screen_coordinate_to_world_at(p, elevation);
                     if !world.x.is_finite() || !world.y.is_finite() {
                         return None;
                     }
@@ -138,7 +138,7 @@ impl QueryRegion<'_> {
                 Some(TileCoordinate::to_geometry_coordinate(self.projector.tile_id(), &world))
             })
             .collect();
-        let bearing = self.view.angle() as f32;
+        let bearing = -self.view.bearing_rad() as f32;
         translate_query_geometry(&plane, translate, anchor, bearing, self.pixels_to_tile_units).unwrap_or(plane)
     }
 

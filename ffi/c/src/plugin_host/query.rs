@@ -307,7 +307,7 @@ pub(crate) fn hit_cx_translated_query_geometry(handle: u64, req: &[u8]) -> Resul
     let cx = borrow_hit_cx(handle)?;
     let HitTranslatedGeometryReq { translate, anchor } = decode_wire(req).map_err(abi_error)?;
     let anchor = to_translate_anchor_wire(anchor);
-    let bearing = cx.region.view.angle() as f32;
+    let bearing = -cx.region.view.bearing_rad() as f32;
     let translated = translate_query_geometry(
         cx.region.geometry,
         [translate.x, translate.y],

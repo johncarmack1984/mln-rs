@@ -503,7 +503,7 @@ fn a_pan_of_a_raised_globe_moves_the_center_as_far_as_on_mercator() {
         let center = transform.view().center(WrapMode::Unwrapped);
         transform.move_by(&sc(0.0, 50.0), &AnimationOptions::default()).unwrap();
         let view = transform.view();
-        view.pixel_at(&center, 3000.0)
+        view.lat_lng_to_screen_coordinate_at(&center, 3000.0)
     };
     let (globe, mercator) = (pan("vertical-perspective"), pan("mercator"));
     let off = (globe.x - mercator.x).hypot(globe.y - mercator.y);
@@ -541,7 +541,6 @@ fn a_drag_on_a_raised_globe_keeps_the_grabbed_ground_under_the_pointer() {
 /// the anchor, as the state's own conversions put them.
 #[test]
 fn from_straight_above_at_sea_level_gestures_move_as_the_state_converts() {
-    let flipped = |point: ScreenCoordinate| sc(point.x, 600.0 - point.y);
     let mut transform = sized(800, 600);
     transform.jump_to(&CameraOptions {
         center: Some(ll(30.0, 20.0)),
@@ -563,7 +562,7 @@ fn from_straight_above_at_sea_level_gestures_move_as_the_state_converts() {
         .unwrap();
     let center = expected
         .view()
-        .screen_coordinate_to_lat_lng(&flipped(sc(400.0 - offset.x, 300.0 - offset.y)), WrapMode::Unwrapped)
+        .screen_coordinate_to_lat_lng(&sc(400.0 - offset.x, 300.0 - offset.y), WrapMode::Unwrapped)
         .unwrap();
     expected.set_lat_lng_zoom(&UnwrappedLatLng::as_given(center), 10.0);
     let (actual, expected_center) =
@@ -573,7 +572,7 @@ fn from_straight_above_at_sea_level_gestures_move_as_the_state_converts() {
 
     let mut expected = transform.state().clone();
     let before = transform.camera_options(None);
-    let location = expected.view().screen_coordinate_to_lat_lng(&flipped(anchor), WrapMode::Unwrapped).unwrap();
+    let location = expected.view().screen_coordinate_to_lat_lng(&anchor, WrapMode::Unwrapped).unwrap();
     transform
         .apply_camera_delta(&CameraDelta {
             scale: Some(1.3),
@@ -583,9 +582,9 @@ fn from_straight_above_at_sea_level_gestures_move_as_the_state_converts() {
             ..CameraDelta::default()
         })
         .unwrap();
-    expected.set_angle(deg2rad(-(before.bearing.unwrap() - 12.0)));
+    expected.set_bearing_rad(deg2rad(before.bearing.unwrap() - 12.0));
     expected.set_lat_lng_zoom(&UnwrappedLatLng::as_given(before.center.unwrap()), before.zoom.unwrap() + 1.3f64.log2());
-    expected.move_lat_lng(&location, &flipped(anchor)).unwrap();
+    expected.move_lat_lng(&location, &anchor).unwrap();
     let (expected, actual) = (expected.camera_options(None), transform.camera_options(None));
     assert_eq!((expected.zoom, expected.bearing), (actual.zoom, actual.bearing), "the pinch");
     let (expected, actual) = (expected.center.unwrap(), actual.center.unwrap());
@@ -601,7 +600,7 @@ fn from_straight_above_at_sea_level_gestures_move_as_the_state_converts() {
 fn a_tilt_that_carries_its_anchor_into_the_sky_turns_around_the_center() {
     let flat_map = |pitch: f64| {
         let mut transform = new_transform();
-        limit(&mut transform, |limits| limits.max_pitch = crate::camera::PitchLimit::Fixed(deg2rad(85.0))).unwrap();
+        limit(&mut transform, |limits| limits.max_pitch = crate::camera::PitchLimit::Fixed(85.0)).unwrap();
         transform.resize(Size::new(800, 600)).unwrap();
         transform.jump_to(&CameraOptions {
             center: Some(ll(30.0, 20.0)),
@@ -664,7 +663,7 @@ fn a_tilt_that_carries_its_anchor_into_the_sky_turns_around_the_center() {
 fn a_turn_under_a_roll_holds_only_a_point_on_the_ground() {
     let rolled = || {
         let mut transform = new_transform();
-        limit(&mut transform, |limits| limits.max_pitch = crate::camera::PitchLimit::Fixed(deg2rad(85.0))).unwrap();
+        limit(&mut transform, |limits| limits.max_pitch = crate::camera::PitchLimit::Fixed(85.0)).unwrap();
         transform.resize(Size::new(512, 512)).unwrap();
         transform.jump_to(&CameraOptions {
             center: Some(ll(30.0, 20.0)),
@@ -684,7 +683,7 @@ fn a_turn_under_a_roll_holds_only_a_point_on_the_ground() {
     let transform = rolled();
     let view = transform.view();
     let descends = |point: ScreenCoordinate| {
-        let (near, far) = view.line_of_sight(&sc(point.x, 512.0 - point.y)).unwrap();
+        let (near, far) = view.line_of_sight(&point).unwrap();
         far.z < near.z
     };
     // The roll puts the sky on one side of the screen and the ground on the
@@ -709,7 +708,7 @@ fn a_turn_under_a_roll_holds_only_a_point_on_the_ground() {
 fn a_drag_back_from_the_sky_pans_on_the_center_plane() {
     let pan = |anchored: bool| {
         let mut transform = new_transform();
-        limit(&mut transform, |limits| limits.max_pitch = crate::camera::PitchLimit::Fixed(deg2rad(85.0))).unwrap();
+        limit(&mut transform, |limits| limits.max_pitch = crate::camera::PitchLimit::Fixed(85.0)).unwrap();
         transform.resize(Size::new(800, 600)).unwrap();
         transform.jump_to(&CameraOptions {
             center: Some(ll(30.0, 20.0)),
@@ -741,7 +740,7 @@ fn a_drag_back_from_the_sky_pans_on_the_center_plane() {
 fn a_drag_at_extreme_pitch_stays_bounded_and_continuous_across_the_horizon() {
     let setup = || {
         let mut transform = new_transform();
-        limit(&mut transform, |limits| limits.max_pitch = crate::camera::PitchLimit::Fixed(deg2rad(85.0))).unwrap();
+        limit(&mut transform, |limits| limits.max_pitch = crate::camera::PitchLimit::Fixed(85.0)).unwrap();
         transform.resize(Size::new(800, 600)).unwrap();
         transform.jump_to(&CameraOptions {
             center: Some(ll(30.0, 20.0)),
@@ -880,7 +879,7 @@ fn high_pitch_pan_respects_bearing_roll_padding_and_altitude() {
         (25.0, -30.0, EdgeInsets::new(60.0, 30.0, 10.0, 50.0), 600.0),
     ] {
         let mut transform = new_transform();
-        limit(&mut transform, |limits| limits.max_pitch = crate::camera::PitchLimit::Fixed(deg2rad(85.0))).unwrap();
+        limit(&mut transform, |limits| limits.max_pitch = crate::camera::PitchLimit::Fixed(85.0)).unwrap();
         transform.resize(Size::new(800, 600)).unwrap();
         transform.jump_to(&CameraOptions {
             center: Some(ll(30.0, 20.0)),
@@ -932,7 +931,7 @@ fn high_pitch_pan_respects_bearing_roll_padding_and_altitude() {
         let after =
             transform.view().world().project(&transform.view().center(WrapMode::Unwrapped), transform.view().scale());
         let (dx, dy) = (after.x - before.x, after.y - before.y);
-        let (sin_a, cos_a) = transform.view().angle().sin_cos();
+        let (sin_a, cos_a) = (-transform.view().bearing_rad()).sin_cos();
         // Expected world shift for `dy_ground = +30`, `dx_ground = 0`.
         assert_abs_diff_eq!(dx, 30.0 * sin_a, epsilon = 1e-4);
         assert_abs_diff_eq!(dy, 30.0 * cos_a, epsilon = 1e-4);
@@ -996,7 +995,7 @@ fn invalid_camera_deltas_are_refused() {
 fn anchored_zoom_at_extreme_pitch_is_bounded_continuous_and_reversible() {
     let setup = |pitch: f64| {
         let mut transform = new_transform();
-        limit(&mut transform, |limits| limits.max_pitch = crate::camera::PitchLimit::Fixed(deg2rad(89.0))).unwrap();
+        limit(&mut transform, |limits| limits.max_pitch = crate::camera::PitchLimit::Fixed(89.0)).unwrap();
         transform.resize(Size::new(800, 600)).unwrap();
         transform.jump_to(&CameraOptions {
             center: Some(ll(30.0, 20.0)),
@@ -1155,7 +1154,7 @@ fn anchored_zoom_at_extreme_pitch_is_bounded_continuous_and_reversible() {
 fn anchored_pivots_at_extreme_pitch_slide_smoothly_to_center() {
     let setup = || {
         let mut transform = new_transform();
-        limit(&mut transform, |limits| limits.max_pitch = crate::camera::PitchLimit::Fixed(deg2rad(85.0))).unwrap();
+        limit(&mut transform, |limits| limits.max_pitch = crate::camera::PitchLimit::Fixed(85.0)).unwrap();
         transform.resize(Size::new(800, 600)).unwrap();
         transform.jump_to(&CameraOptions {
             center: Some(ll(30.0, 20.0)),

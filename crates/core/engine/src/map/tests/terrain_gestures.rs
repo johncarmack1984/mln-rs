@@ -112,26 +112,25 @@ fn slope() -> Arc<dyn Elevation> {
     Arc::new(Slope { x: world(&start()).x, height: 0.0, rise: 2e7 })
 }
 
-/// A screen point (y down) as the view takes it, from the bottom edge.
-fn view_point(view: &View, point: DVec2) -> ScreenCoordinate {
-    ScreenCoordinate::new(point.x, f64::from(view.size().height) - point.y)
+fn view_point(point: DVec2) -> ScreenCoordinate {
+    ScreenCoordinate::new(point.x, point.y)
 }
 
 /// The ground drawn under the screen point (y down) `point` of `view`.
 fn grab(view: &View, ground: &dyn Elevation, point: DVec2) -> GroundHit {
-    view.ground_under(&view_point(view, point), ground).expect("ground under the point")
+    view.ground_at_pixel(&view_point(point), ground).expect("ground under the point")
 }
 
 /// Where the ground `hit` draws on `view`, as a screen point (y down).
 fn drawn(view: &View, hit: &GroundHit) -> DVec2 {
     let point = view.lat_lng_to_screen_coordinate_at(&hit.location(view.world(), WrapMode::Unwrapped), hit.height);
-    DVec2::new(point.x, f64::from(view.size().height) - point.y)
+    DVec2::new(point.x, point.y)
 }
 
 /// The ground `height` meters up under the screen point (y down) `point`
 /// of `view`, on the plane at that height.
 fn on_plane(view: &View, point: DVec2, height: f64) -> GroundHit {
-    let location = view.screen_coordinate_to_lat_lng_at(&view_point(view, point), height, WrapMode::Unwrapped);
+    let location = view.screen_coordinate_to_lat_lng_at(&view_point(point), height, WrapMode::Unwrapped);
     GroundHit { world: world(&location.unwrap()), height }
 }
 
@@ -265,7 +264,7 @@ fn a_grab_in_the_sky_pans_on_the_center_plane() {
         let offset = DVec2::new(10.0, 20.0);
         if let Some(anchor) = anchor {
             let view = map.transform_state().view();
-            assert!(view.ground_under(&view_point(view, anchor - offset), &*patch).is_none(), "grabs nothing");
+            assert!(view.ground_at_pixel(&view_point(anchor - offset), &*patch).is_none(), "grabs nothing");
         }
         for step in 0..3 {
             let moving = on_plane(map.transform_state().view(), MIDDLE - offset, Patch::HEIGHT);

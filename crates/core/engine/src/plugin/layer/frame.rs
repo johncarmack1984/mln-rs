@@ -99,7 +99,7 @@ impl ViewBackend for EngineView<'_> {
             height: size.height,
             zoom: v.zoom(),
             integer_zoom: v.integer_zoom(),
-            angle_rad: v.angle(),
+            angle_rad: -v.bearing_rad(),
             pitch_rad: v.pitch(),
             camera_to_center_distance: v.camera_to_center_distance(),
             is_globe: v.is_globe(),

@@ -1230,7 +1230,7 @@ fn full_globe_terrain_surface_lookup_normalizes_world_copies() {
     assert!(spun_view.center(WrapMode::Unwrapped).longitude() > 500.0);
     assert_eq!(Some(500.0), spun_view.drawn_height_at(&across_seam, &ground), "drawn height after spinning to wrap +1");
     let spun_center = crate::geo::ScreenCoordinate::new(512.0, 512.0);
-    let center_hit = spun_view.ground_under(&spun_center, &ground).expect("ground hit after spinning into wrap +1");
+    let center_hit = spun_view.ground_at_pixel(&spun_center, &ground).expect("ground hit after spinning into wrap +1");
     assert!(center_hit.world.x > 1.0, "expected world.x in copy +1 after spin, got {}", center_hit.world.x);
     assert!((center_hit.height - 500.0).abs() < 1.0, "expected 500m hit after spin, got {}", center_hit.height);
 }

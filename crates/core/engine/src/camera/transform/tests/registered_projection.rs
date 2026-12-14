@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use approx::{assert_abs_diff_eq, assert_relative_eq};
-use mln_style::crs::{Crs, CrsConverter, CrsLatLng, CrsPoint, TileMatrixSet, WorldMapping};
+use mln_style::crs::{Crs, CrsConverter, CrsLatLng, CrsPoint, MERCATOR, TileMatrixSet, WorldMapping};
 use mln_style::geo::{LatLng, LatLngBounds, WrapMode};
 use mln_style::range::Range;
 use mln_style::size::Size;
@@ -13,7 +13,7 @@ use parking_lot::Mutex;
 
 use super::super::Transform;
 use super::{ll, sc, unwrapped_center as center};
-use crate::camera::{AnimationOptions, CameraLimits, CameraOptions, ConstrainMode, ViewProjection};
+use crate::camera::{AnimationOptions, CameraLimits, CameraOptions, ConstrainMode, ProjectionResolver, ViewProjection};
 use crate::render::terrain::ElevationRanges;
 use crate::tests::crs::{self, identity, mapping};
 use crate::tile::OverscaledTileID;
@@ -38,6 +38,138 @@ fn cover(transform: &Transform, z: u8) -> Vec<OverscaledTileID> {
 fn bounded(transform: &mut Transform, bounds: LatLngBounds) {
     let limits = CameraLimits { bounds: Some(bounds), ..*transform.state().limits() };
     transform.set_limits(limits).unwrap();
+}
+
+#[test]
+fn screen_bounds_use_the_projection_at_the_requested_zoom() {
+    let mut transform = Transform::new(ConstrainMode::Screen);
+    transform.resize(Size::new(512, 512)).unwrap();
+    let planar = ViewProjection::planar(identity());
+    transform.set_projection_resolver(ProjectionResolver::ByZoom(Arc::new(move |z| {
+        if z < 4.0 { planar.clone() } else { ViewProjection::mercator() }
+    })));
+    transform.jump_to(&camera(0.0, 0.0, 5.0));
+    bounded(&mut transform, LatLngBounds::hull(ll(-30.0, -10.0), ll(30.0, 10.0)));
+    assert_eq!(transform.view().world(), &MERCATOR);
+
+    transform.jump_to(&camera(5.0, 0.0, 3.5));
+    assert_ne!(transform.view().world(), &MERCATOR);
+    assert_eq!(3.5, transform.view().zoom());
+    assert_abs_diff_eq!(5.0, center(&transform).latitude(), epsilon = 1e-9);
+
+    // An animated zoom delta crosses the same projection boundary without being
+    // stopped by Mercator's higher screen floor.
+    transform.jump_to(&camera(5.0, 0.0, 5.0));
+    assert_eq!(transform.view().world(), &MERCATOR);
+    let start = mln_style::time::Instant::now();
+    transform.set_frame_time(Some(start));
+    transform
+        .apply_camera_delta(&crate::camera::CameraDelta {
+            scale: Some((-1.5_f64).exp2()),
+            animation: AnimationOptions::new(Duration::from_millis(200)),
+            phase: crate::camera::GesturePhase::Begin,
+            ..Default::default()
+        })
+        .unwrap();
+    for ms in (16..=200).step_by(16) {
+        transform.update_transitions(Some(start + Duration::from_millis(ms)));
+    }
+    transform.update_transitions(Some(start + Duration::from_millis(200)));
+    assert_ne!(transform.view().world(), &MERCATOR);
+    assert_abs_diff_eq!(3.5, transform.view().zoom(), epsilon = 1e-9);
+}
+
+#[test]
+fn an_animated_zoom_delta_crosses_an_intermediate_high_floor_projection_band() {
+    let mut transform = Transform::new(ConstrainMode::HeightOnly);
+    transform.resize(Size::new(512, 512)).unwrap();
+    transform.set_projection_resolver(ProjectionResolver::ByZoom(Arc::new(|z| {
+        if (4.0..4.1).contains(&z) { ViewProjection::mercator() } else { ViewProjection::vertical_perspective() }
+    })));
+    transform.set_limits(CameraLimits { min_zoom: 4.17, ..*transform.state().limits() }).unwrap();
+    transform.jump_to(&camera(60.0, 0.0, 5.0));
+    let start = mln_style::time::Instant::now();
+    transform.set_frame_time(Some(start));
+    transform
+        .apply_camera_delta(&crate::camera::CameraDelta {
+            scale: Some((-1.5_f64).exp2()),
+            animation: AnimationOptions::new(Duration::from_millis(200)),
+            phase: crate::camera::GesturePhase::Begin,
+            ..Default::default()
+        })
+        .unwrap();
+    for ms in (8..=200).step_by(8) {
+        transform.update_transitions(Some(start + Duration::from_millis(ms)));
+    }
+    assert_abs_diff_eq!(3.5, transform.view().zoom(), epsilon = 1e-6);
+}
+
+#[test]
+fn an_anchored_globe_zoom_does_not_replay_latitude_adjustment_at_the_same_timestamp() {
+    let mut transform = Transform::new(ConstrainMode::HeightOnly);
+    transform.resize(Size::new(512, 512)).unwrap();
+    transform.set_projection(ViewProjection::vertical_perspective());
+    transform.jump_to(&camera(30.0, 0.0, 3.0));
+    let start = mln_style::time::Instant::now();
+    transform.set_frame_time(Some(start));
+    transform
+        .apply_camera_delta(&crate::camera::CameraDelta {
+            scale: Some(1.5_f64.exp2()),
+            anchor: Some(sc(100.0, 80.0)),
+            animation: AnimationOptions::new(Duration::from_millis(200)),
+            phase: crate::camera::GesturePhase::Begin,
+            ..Default::default()
+        })
+        .unwrap();
+    let mid = start + Duration::from_millis(100);
+    transform.update_transitions(Some(mid));
+    let zoom_first = transform.view().zoom();
+    transform.update_transitions(Some(mid));
+    assert_abs_diff_eq!(zoom_first, transform.view().zoom(), epsilon = 1e-12);
+}
+
+#[test]
+fn a_projection_below_min_zoom_cannot_raise_the_screen_floor_or_replace_the_center() {
+    let mut transform = Transform::new(ConstrainMode::Screen);
+    transform.resize(Size::new(512, 512)).unwrap();
+    let planar = ViewProjection::planar(identity());
+    transform.set_projection_resolver(ProjectionResolver::ByZoom(Arc::new(move |z| {
+        if z < 3.0 { ViewProjection::mercator() } else { planar.clone() }
+    })));
+    transform
+        .set_limits(CameraLimits {
+            min_zoom: 4.0,
+            bounds: Some(LatLngBounds::hull(ll(-30.0, -10.0), ll(30.0, 10.0))),
+            ..*transform.state().limits()
+        })
+        .unwrap();
+    let mut state = transform.state().clone();
+    state.set_lat_lng_zoom(&mln_style::geo::UnwrappedLatLng::new(5.0, 2.0).unwrap(), 2.0);
+    transform.jump_to(&camera(5.0, 2.0, 2.0));
+    for view in [state.view(), transform.view()] {
+        assert_eq!(view.zoom(), 4.0);
+        assert_abs_diff_eq!(view.center_unwrapped().latitude(), 5.0, epsilon = 1e-9);
+        assert_abs_diff_eq!(view.center_unwrapped().longitude(), 2.0, epsilon = 1e-9);
+    }
+}
+
+#[test]
+fn a_screen_floor_crossing_a_projection_boundary_uses_the_new_insets() {
+    let mut transform = Transform::new(ConstrainMode::Screen);
+    transform.resize(Size::new(512, 512)).unwrap();
+    let planar = ViewProjection::planar(identity());
+    transform.set_projection_resolver(ProjectionResolver::ByZoom(Arc::new(move |z| {
+        if z < 3.0 { planar.clone() } else { ViewProjection::mercator() }
+    })));
+    transform.jump_to(&camera(10.0, 0.0, 5.0));
+    bounded(&mut transform, LatLngBounds::hull(ll(-30.0, -10.0), ll(30.0, 10.0)));
+
+    // The identity requires log2(180 / 20), which selects Mercator.
+    // Its wider world needs another level to keep both edges in bounds.
+    transform.jump_to(&CameraOptions { zoom: Some(2.0), anchor: Some(sc(50.0, 50.0)), ..Default::default() });
+    assert_eq!(transform.view().world(), &MERCATOR);
+    assert_abs_diff_eq!(18.0_f64.log2(), transform.view().zoom(), epsilon = 1e-9);
+    assert_abs_diff_eq!(10.0, center(&transform).latitude(), epsilon = 1e-9);
 }
 
 /// The identity places the center in its square, where tile 1/1/0 spans

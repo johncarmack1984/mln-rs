@@ -69,13 +69,27 @@ fn a_height_out_of_range_lands_on_the_zoom_limits() {
     assert!(transform.view().free_camera_options().position.unwrap().z <= 1.0);
 }
 
+#[test]
+fn a_free_camera_obeys_the_orientation_limits_at_its_landing_zoom() {
+    let mut transform = sized(512, 512);
+    transform.jump_to(&CameraOptions { zoom: Some(16.0), ..Default::default() });
+    transform.set_free_camera_options(&FreeCameraOptions {
+        position: Some(dvec3(0.5, 0.5, 0.05)),
+        orientation: Some(euler(deg2rad(-60.0), 0.0, deg2rad(30.0))),
+    });
+    let camera = transform.view().camera();
+    assert!(camera.zoom < 5.5);
+    assert_eq!(0.0, camera.bearing);
+    assert_abs_diff_eq!(camera.pitch, transform.state().limits().max_pitch_at(camera.zoom), epsilon = 1e-9);
+}
+
 /// An orientation sets the bearing, the pitch and the roll, past 90 degrees
 /// of pitch when the limits allow. The camera keeps its position, and the
 /// center moves to what it looks at.
 #[test]
 fn an_orientation_sets_the_angles() {
     let mut transform = sized(100, 100);
-    limit(&mut transform, |limits| limits.max_pitch = crate::camera::PitchLimit::Fixed(PI)).unwrap();
+    limit(&mut transform, |limits| limits.max_pitch = crate::camera::PitchLimit::Fixed(180.0)).unwrap();
     // Far enough in that the world's edges don't move the center.
     transform.jump_to(&CameraOptions { center: Some(ll(10.0, 20.0)), zoom: Some(10.0), ..Default::default() });
     let position = transform.view().free_camera_options().position.unwrap();
@@ -95,7 +109,7 @@ fn an_orientation_sets_the_angles() {
     ] {
         transform.set_free_camera_options(&FreeCameraOptions { position: None, orientation: Some(orientation) });
         let view = transform.view();
-        assert_abs_diff_eq!(deg2rad(-bearing), view.angle(), epsilon = 1e-12);
+        assert_abs_diff_eq!(deg2rad(bearing), view.bearing_rad(), epsilon = 1e-12);
         assert_abs_diff_eq!(deg2rad(pitch), view.pitch(), epsilon = 1e-12);
         assert_abs_diff_eq!(deg2rad(roll), view.roll(), epsilon = 1e-12);
         assert_abs_diff_eq!(position, view.free_camera_options().position.unwrap(), epsilon = 1e-9);
@@ -107,7 +121,7 @@ fn an_orientation_sets_the_angles() {
         transform
             .set_free_camera_options(&FreeCameraOptions { position: Some(position), orientation: Some(orientation) });
         assert_abs_diff_eq!(deg2rad(pitch), transform.view().pitch(), epsilon = 1e-12);
-        assert_abs_diff_eq!(0.0, transform.view().angle(), epsilon = 1e-12);
+        assert_abs_diff_eq!(0.0, transform.view().bearing_rad(), epsilon = 1e-12);
         assert_abs_diff_eq!(position, transform.view().free_camera_options().position.unwrap(), epsilon = 1e-5);
     }
 }
@@ -117,7 +131,7 @@ fn an_orientation_sets_the_angles() {
 #[test]
 fn a_degenerate_orientation_is_kept_or_reset() {
     let mut transform = sized(100, 100);
-    limit(&mut transform, |limits| limits.max_pitch = crate::camera::PitchLimit::Fixed(PI)).unwrap();
+    limit(&mut transform, |limits| limits.max_pitch = crate::camera::PitchLimit::Fixed(180.0)).unwrap();
     let set = |transform: &mut Transform, orientation: DQuat| {
         transform.set_free_camera_options(&FreeCameraOptions { orientation: Some(orientation), position: None });
         transform.view().free_camera_options().orientation.unwrap()
@@ -145,7 +159,7 @@ fn a_camera_off_the_map_is_pulled_back_to_its_edge() {
     let view = transform.view();
     assert_ulps_eq!(206.0, view.x());
     assert_ulps_eq!(206.0, view.y());
-    assert_ulps_eq!(0.0, view.angle());
+    assert_ulps_eq!(0.0, view.bearing_rad());
     assert_ulps_eq!(deg2rad(45.0), view.pitch());
     let options = view.free_camera_options();
     assert_abs_diff_eq!(dvec3(0.097_656_2, 0.304_816, 0.20716), options.position.unwrap(), epsilon = 1e-5);

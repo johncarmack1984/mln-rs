@@ -759,7 +759,7 @@ mod tests {
         state.set_size(Size::new(512, 512));
         state
             .set_limits(CameraLimits {
-                max_pitch: mln_engine::camera::PitchLimit::Fixed(85f64.to_radians()),
+                max_pitch: mln_engine::camera::PitchLimit::Fixed(85.0),
                 ..CameraLimits::default()
             })
             .unwrap();

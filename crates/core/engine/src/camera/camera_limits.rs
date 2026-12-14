@@ -7,8 +7,9 @@ use mln_style::constants::DEFAULT_MAX_ZOOM;
 use mln_style::error::Error;
 use mln_style::expression::CubicBezierInterpolator;
 use mln_style::geo::LatLngBounds;
+use mln_style::math::{deg2rad, rad2deg};
 
-use crate::camera::constants::{DEFAULT_PITCH_MAX, MAX_ZOOM, MIN_ZOOM, PITCH_MAX, PITCH_MIN};
+use crate::camera::constants::{MAX_ZOOM, MIN_ZOOM, PITCH_MAX, PITCH_MIN};
 use crate::camera::mode::{ConstrainMode, GlobePanMode};
 use crate::camera::spring::Spring;
 
@@ -17,13 +18,8 @@ pub const MIN_FIELD_OF_VIEW: f64 = 0.1 * std::f64::consts::PI / 180.0;
 /// The widest field of view a camera may take, in radians.
 pub const MAX_FIELD_OF_VIEW: f64 = 150.0 * std::f64::consts::PI / 180.0;
 
-/// Maximum pitch ceiling for a map's camera: either fixed across all zoom
-/// levels or smoothly interpolated between `low_zoom` and `high_zoom` along a
-/// cubic Bézier curve.
-///
-/// Stored in degrees in [`BoundOptions`](crate::camera::BoundOptions) and
-/// [`CameraBounds`](crate::map::CameraBounds), and in radians inside
-/// [`CameraLimits`].
+/// The camera's pitch ceiling in degrees, fixed or interpolated along a
+/// cubic Bézier curve between two apparent zoom levels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PitchLimit {
     /// Constant pitch ceiling at every zoom level.
@@ -42,15 +38,6 @@ impl PitchLimit {
         high_zoom: 16.0,
         low_pitch: 0.0,
         high_pitch: 60.0,
-        curve: CubicBezierInterpolator::EASE_IN_OUT,
-    };
-
-    /// [`DEFAULT`](Self::DEFAULT) in radians, for [`CameraLimits::default`].
-    pub(crate) const DEFAULT_RAD: Self = Self::Curve {
-        low_zoom: 3.0,
-        high_zoom: 16.0,
-        low_pitch: 0.0,
-        high_pitch: DEFAULT_PITCH_MAX,
         curve: CubicBezierInterpolator::EASE_IN_OUT,
     };
 
@@ -91,8 +78,7 @@ impl PitchLimit {
         }
     }
 
-    /// Evaluates the pitch ceiling at `apparent_zoom` (in the same unit as the
-    /// stored pitch values).
+    /// The pitch ceiling in degrees at `apparent_zoom`.
     #[must_use]
     pub fn at(self, apparent_zoom: f64) -> f64 {
         match self {
@@ -115,9 +101,7 @@ impl PitchLimit {
         }
     }
 
-    /// Maps the pitch values (for example converting between degrees and
-    /// radians, or clamping to the engine's pitch range) while keeping any
-    /// zoom curve.
+    /// Maps the pitch values in degrees while keeping any zoom curve.
     #[must_use]
     pub fn map(self, mut f: impl FnMut(f64) -> f64) -> Self {
         match self {
@@ -126,18 +110,6 @@ impl PitchLimit {
                 Self::Curve { low_zoom, high_zoom, low_pitch: f(low_pitch), high_pitch: f(high_pitch), curve }
             }
         }
-    }
-
-    /// Converts pitch values from degrees to radians.
-    #[must_use]
-    pub fn to_radians(self) -> Self {
-        self.map(mln_style::math::deg2rad)
-    }
-
-    /// Converts pitch values from radians to degrees.
-    #[must_use]
-    pub fn to_degrees(self) -> Self {
-        self.map(mln_style::math::rad2deg)
     }
 
     /// Validates that all zoom and pitch values are finite and ordered
@@ -244,7 +216,7 @@ impl BearingLimit {
     /// when bearing is free there.
     #[must_use]
     pub(crate) fn locked_bearing_rad_at(self, apparent_zoom: f64) -> Option<f64> {
-        self.locked_bearing_at(apparent_zoom).map(mln_style::math::deg2rad)
+        self.locked_bearing_at(apparent_zoom).map(deg2rad)
     }
 
     /// Target bearing when locked, if this limit ever locks bearing.
@@ -343,7 +315,7 @@ impl AxisElasticity {
     /// bearing).
     #[must_use]
     pub(crate) fn max_overscroll_rad(self) -> f64 {
-        mln_style::math::deg2rad(self.max_overscroll)
+        deg2rad(self.max_overscroll)
     }
 
     pub(crate) fn validate(self) -> Result<(), Error> {
@@ -424,11 +396,14 @@ pub struct CameraLimits {
     pub bounds: Option<LatLngBounds>,
     /// How the map constrains the camera to the world or `bounds`.
     pub constrain_mode: ConstrainMode,
+    /// Minimum apparent zoom. On the globe this limits the planet's size
+    /// on screen, so the center's Mercator zoom can be lower near a pole.
     pub min_zoom: f64,
+    /// Maximum Mercator zoom at the center, also on the globe.
     pub max_zoom: f64,
-    /// The least pitch, in radians.
+    /// The least pitch, in degrees.
     pub min_pitch: f64,
-    /// The pitch ceiling, in radians (fixed or zoom-curved).
+    /// The pitch ceiling, in degrees (fixed or zoom-curved).
     pub max_pitch: PitchLimit,
     /// Bearing constraint (in degrees).
     pub bearing: BearingLimit,
@@ -445,8 +420,8 @@ impl Default for CameraLimits {
             constrain_mode: ConstrainMode::default(),
             min_zoom: MIN_ZOOM,
             max_zoom: f64::from(DEFAULT_MAX_ZOOM),
-            min_pitch: PITCH_MIN,
-            max_pitch: PitchLimit::DEFAULT_RAD,
+            min_pitch: rad2deg(PITCH_MIN),
+            max_pitch: PitchLimit::DEFAULT,
             bearing: BearingLimit::DEFAULT,
             globe_pan_mode: GlobePanMode::default(),
             elasticity: CameraElasticity::DEFAULT,
@@ -464,8 +439,8 @@ impl CameraLimits {
             constrain_mode: ConstrainMode::None,
             min_zoom: MIN_ZOOM,
             max_zoom: MAX_ZOOM,
-            min_pitch: PITCH_MIN,
-            max_pitch: PitchLimit::Fixed(PITCH_MAX),
+            min_pitch: rad2deg(PITCH_MIN),
+            max_pitch: PitchLimit::Fixed(rad2deg(PITCH_MAX)),
             bearing: BearingLimit::Free,
             globe_pan_mode: GlobePanMode::Turntable,
             elasticity: CameraElasticity::NONE,
@@ -478,18 +453,30 @@ impl CameraLimits {
     #[must_use]
     pub fn fixed() -> Self {
         CameraLimits {
-            max_pitch: PitchLimit::Fixed(DEFAULT_PITCH_MAX),
+            max_pitch: PitchLimit::Fixed(PitchLimit::DEFAULT.max()),
             bearing: BearingLimit::Free,
             elasticity: CameraElasticity::NONE,
             ..Self::default()
         }
     }
 
-    /// The resting maximum pitch at `apparent_zoom`, in radians (never below
+    /// The resting maximum pitch at `apparent_zoom`, in degrees (never below
     /// `min_pitch`).
     #[must_use]
     pub fn max_pitch_at(&self, apparent_zoom: f64) -> f64 {
         self.max_pitch.at(apparent_zoom).max(self.min_pitch)
+    }
+
+    pub(crate) fn min_pitch_rad(&self) -> f64 {
+        deg2rad(self.min_pitch)
+    }
+
+    pub(crate) fn max_pitch_rad(&self) -> f64 {
+        deg2rad(self.max_pitch.max())
+    }
+
+    pub(crate) fn max_pitch_rad_at(&self, apparent_zoom: f64) -> f64 {
+        deg2rad(self.max_pitch_at(apparent_zoom))
     }
 
     /// These limits with each zoom and pitch clamped to the range that any
@@ -513,13 +500,14 @@ impl CameraLimits {
         if self.min_pitch > self.max_pitch.max() {
             return Err(Error::invalid_argument("the minimum pitch must be at most the maximum pitch"));
         }
+        let clamp_pitch = |pitch: f64| pitch.clamp(rad2deg(PITCH_MIN), rad2deg(PITCH_MAX));
         Ok(CameraLimits {
             bounds: self.bounds.filter(|bounds| *bounds != LatLngBounds::infinite()),
             constrain_mode: self.constrain_mode,
             min_zoom: self.min_zoom.clamp(MIN_ZOOM, MAX_ZOOM),
             max_zoom: self.max_zoom.clamp(MIN_ZOOM, MAX_ZOOM),
-            min_pitch: self.min_pitch.clamp(PITCH_MIN, PITCH_MAX),
-            max_pitch: self.max_pitch.map(|pitch| pitch.clamp(PITCH_MIN, PITCH_MAX)),
+            min_pitch: clamp_pitch(self.min_pitch),
+            max_pitch: self.max_pitch.map(clamp_pitch),
             bearing,
             globe_pan_mode: self.globe_pan_mode,
             elasticity: self.elasticity,
@@ -632,15 +620,16 @@ mod tests {
                 low_zoom: 2.0,
                 high_zoom: 10.0,
                 low_pitch: -1.0,
-                high_pitch: 4.0,
+                high_pitch: 200.0,
                 curve: CubicBezierInterpolator::LINEAR,
             },
             ..CameraLimits::default()
         }
         .validated()
         .unwrap();
-        assert_eq!(wide.max_pitch.min(), PITCH_MIN);
-        assert_eq!(wide.max_pitch.max(), PITCH_MAX);
+        assert_eq!(wide.max_pitch.min(), 0.0);
+        assert_eq!(wide.max_pitch.max(), 180.0);
+        assert_eq!(wide.max_pitch_at(6.0), 90.0);
 
         let inverted = CameraLimits { min_pitch: 1.0, max_pitch: PitchLimit::Fixed(0.5), ..CameraLimits::default() };
         assert!(inverted.validated().is_err());
