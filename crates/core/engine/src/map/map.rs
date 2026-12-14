@@ -21,8 +21,10 @@ use mln_style::types::ProjectionDefinition;
 use mln_style::{Edit, HostTransitionSettings, Layer, MapProjection, Source, Style, StyleLoadError, StyleRegistry};
 use parking_lot::Mutex;
 
-use crate::camera::constraints::{AxisRegimes, ZoomIntent};
-use crate::camera::transform::{CameraCommandId, CommandEnd, FrameClock, TerrainGround, Transform, TransformEvent};
+use crate::camera::constraints::AxisRegimes;
+use crate::camera::transform::{
+    CameraCommandId, CameraFields, CommandEnd, FrameClock, TerrainGround, Transform, TransformEvent,
+};
 use crate::camera::{
     ApparentZoom, BoundOptions, Camera, CameraDelta, CameraError, CameraFitArea, CameraFitOptions, CameraFitUpdate,
     CameraLimits, CameraOptions, CameraUpdate, Elevation, LogicalExtent, MercatorZoom, ProjectionResolver, TileOptions,
@@ -1649,10 +1651,10 @@ impl Map {
             let fitted_zoom = fitted.zoom.unwrap_or_else(|| state.view().zoom());
             lowest = lowest.min(fitted_zoom);
             let center = fitted.center.unwrap_or_else(|| state.view().center(WrapMode::Unwrapped));
-            let mut desired = state.pose_at(center, MercatorZoom(fitted_zoom));
+            let mut desired = state.pose_at(center, MercatorZoom::from_public(fitted_zoom));
             desired.pitch = pitch;
             desired.bearing = bearing;
-            let target = state.resolve_pose(desired, ZoomIntent::Absolute, AxisRegimes::RESTING, None);
+            let target = state.resolve_pose(desired, CameraFields::POSITION, AxisRegimes::RESTING, None);
             let geometry_changed = trial.view().is_globe() != (target.projection.globe_transition() > 0.0)
                 || trial.view().world() != target.projection.world();
             let (next_pitch, next_bearing) = (target.pose.pitch, target.pose.bearing);
@@ -1669,7 +1671,7 @@ impl Map {
             fitted = fit(&trial, &padding, max_zoom)?;
         }
         if !converged {
-            let floor = ApparentZoom(state.limits().min_zoom);
+            let floor = ApparentZoom::from_limit(state.limits().min_zoom);
             pitch = domain.pitch(floor).clamp_resting(pitch);
             bearing = domain.bearing(floor, None).unwrap_or(bearing);
             // If two geometries alternate at a projection boundary, a

@@ -14,7 +14,7 @@ use super::animation::Path;
 use super::gesture::GestureSerial;
 use super::physics::{GlidePlan, GlideTurn, ScalarPhase, ScalarTrack};
 use super::{CameraCommandId, CameraFields, Command, CommandEnd, Transform, TransformEvent};
-use crate::camera::constraints::{AxisRegimes, BearingLatch, PanSpringPlan, Regime, ZoomIntent};
+use crate::camera::constraints::{AxisRegimes, BearingLatch, PanSpringPlan, Regime};
 use crate::camera::view::Pose;
 use crate::camera::{
     AnimationOptions, ApparentZoom, CameraOptions, CameraVelocity, Elevation, MercatorZoom, TransformState,
@@ -303,7 +303,7 @@ impl Keyframe {
     pub(super) fn of(view: &crate::camera::View) -> Self {
         Self {
             center: view.center_unwrapped(),
-            zoom: MercatorZoom(view.zoom()),
+            zoom: view.mercator_zoom(),
             bearing: view.bearing_rad(),
             pitch: view.pitch(),
             roll: view.roll(),
@@ -364,7 +364,7 @@ struct Pivot {
 
 pub(super) struct Frame {
     pub(super) pose: Pose,
-    pub(super) zoom: ZoomIntent,
+    fields: CameraFields,
     pub(super) regimes: AxisRegimes,
     pub(super) latch: Option<BearingLatch>,
     pub(super) anchor: Option<(AnchorHold, Option<usize>)>,
@@ -372,8 +372,8 @@ pub(super) struct Frame {
 }
 
 impl Frame {
-    pub(super) fn new(pose: Pose, regimes: AxisRegimes, latch: Option<BearingLatch>) -> Self {
-        Self { pose, zoom: ZoomIntent::Absolute, regimes, latch, anchor: None, pivot: None }
+    pub(super) fn new(pose: Pose, fields: CameraFields, regimes: AxisRegimes, latch: Option<BearingLatch>) -> Self {
+        Self { pose, fields, regimes, latch, anchor: None, pivot: None }
     }
 }
 
@@ -385,7 +385,7 @@ pub(super) fn anchored_end(
 ) -> LatLng {
     let mut state = state.clone();
     camera.center_altitude = state.view().center_altitude();
-    state.commit_pose(camera, ZoomIntent::Absolute, AxisRegimes::RESTING, None);
+    state.commit_pose(camera, CameraFields::POSITION, AxisRegimes::RESTING, None);
     let anchor = &hold.screen;
     if state.view().is_globe() || !sees_plane(state.view(), anchor, hold.height) {
         return state.view().center(WrapMode::Wrapped);
@@ -475,11 +475,11 @@ impl Transform {
                 zoom_delta,
                 self.is_globe_trackball(),
             ) {
-                let mut pose = self.state.pose_at(center, MercatorZoom(self.view().zoom()));
+                let mut pose = self.state.pose_at_center(center);
                 if let Some(bearing) = bearing {
                     pose.bearing = bearing;
                 }
-                self.state.commit_pose(pose, ZoomIntent::KeepApparent(zoom), regimes, latch);
+                self.state.commit_pose(pose, CameraFields::CENTER, regimes, latch);
             }
             if let Some(index) = index
                 && zoom_delta < 0.0
@@ -493,8 +493,8 @@ impl Transform {
         }
         if !self.view().is_globe() && !sees_plane(self.view(), &hold.screen, hold.height) {
             self.state.commit_pose(
-                self.state.pose_at(before_center.unwrapped(), MercatorZoom(self.view().zoom())),
-                ZoomIntent::KeepApparent(self.view().apparent_zoom()),
+                self.state.pose_at_center(before_center.unwrapped()),
+                CameraFields::CENTER,
                 regimes,
                 latch,
             );
@@ -534,11 +534,12 @@ impl Transform {
         &self,
         samples: impl Iterator<Item = (Pose, CameraFields, AxisRegimes, CameraChangeSource)>,
     ) -> Frame {
-        let mut frame = Frame::new(self.view().params().pose, self.regimes(), None);
+        let mut frame = Frame::new(self.view().params().pose, CameraFields::NONE, self.regimes(), None);
         let mut interactive = false;
         let mut command_bearing = false;
         for (pose, fields, regimes, source) in samples {
             fields.overlay(&mut frame.pose, &pose);
+            frame.fields |= fields;
             frame.regimes = frame.regimes.merge(regimes);
             interactive |= source != CameraChangeSource::Command;
             command_bearing |= source == CameraChangeSource::Command && fields.contains(CameraFields::BEARING);
@@ -583,7 +584,7 @@ impl Transform {
 
     fn place_anchored(&mut self, frame: &Frame) {
         let Some((mut hold, index)) = frame.anchor else {
-            let shift = self.state.commit_pose(frame.pose, frame.zoom, frame.regimes, frame.latch);
+            let shift = self.state.commit_pose(frame.pose, frame.fields, frame.regimes, frame.latch);
             if shift != 0.0 {
                 self.shift_tracks_longitude(shift);
             }
@@ -597,7 +598,7 @@ impl Transform {
                 });
                 (loc, self.view().apparent_zoom())
         });
-        let shift = self.state.commit_pose(frame.pose, frame.zoom, frame.regimes, frame.latch);
+        let shift = self.state.commit_pose(frame.pose, frame.fields, frame.regimes, frame.latch);
         if shift != 0.0 {
             before = UnwrappedLatLng::saturating(before.latitude(), before.longitude() + shift);
             self.shift_tracks_longitude(shift);
@@ -674,7 +675,7 @@ impl Transform {
         if self.clamped() {
             fields.remove(CameraFields::ALTITUDE);
         }
-        let mut coupled_fields = if flight { CameraFields::CENTER | CameraFields::ZOOM } else { CameraFields::NONE };
+        let mut coupled_fields = if flight { CameraFields::POSITION } else { CameraFields::NONE };
         fields |= coupled_fields;
         let mut path = PathTrack {
             path,
@@ -849,7 +850,7 @@ impl Transform {
 
     pub(super) fn finish_groups(&mut self, groups: Vec<CommandGroup>, clamp_limits: bool) {
         if clamp_limits && !self.tracks.iter().any(|t| t.during().has_physical_only()) && !self.has_elastic_spring() {
-            self.state.commit_pose(self.view().params().pose, ZoomIntent::Absolute, AxisRegimes::RESTING, None);
+            self.state.commit_pose(self.view().params().pose, CameraFields::NONE, AxisRegimes::RESTING, None);
             self.bearing_latch.sync(&self.state);
         }
         if !self.has_elastic_spring() && !self.gesture.is_active() {
@@ -981,8 +982,8 @@ impl Transform {
     }
 
     #[must_use]
-    pub(super) fn end_zoom(&self) -> f64 {
-        self.path_end(CameraFields::ZOOM).map_or_else(|| self.view().zoom(), |k| k.zoom.0)
+    pub(super) fn end_zoom(&self) -> MercatorZoom {
+        self.path_end(CameraFields::ZOOM).map_or_else(|| self.view().mercator_zoom(), |k| k.zoom)
     }
 
     #[must_use]

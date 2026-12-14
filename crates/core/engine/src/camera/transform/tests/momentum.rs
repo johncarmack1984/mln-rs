@@ -119,8 +119,10 @@ fn momentum_pans_the_globe_as_a_drag_does() {
     let end = transform.view().center(WrapMode::Wrapped);
     assert!(end.latitude() > start.latitude() + 1.0, "{}", end.latitude());
     assert_abs_diff_eq!(
-        ViewProjection::vertical_perspective().apparent_zoom(crate::camera::MercatorZoom(3.0), start.latitude()).0,
-        transform.view().apparent_zoom().0,
+        ViewProjection::vertical_perspective()
+            .apparent_zoom(crate::camera::MercatorZoom::from_public(3.0), start.latitude())
+            .as_f64(),
+        transform.view().apparent_zoom().as_f64(),
         epsilon = 1e-9
     );
 }

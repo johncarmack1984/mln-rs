@@ -17,6 +17,7 @@ use crate::camera::constraints::{AxisRegimes, BearingLatch, CameraDomain, Regime
 use crate::camera::ground::GroundHit;
 use crate::camera::map_view::ViewProjection;
 use crate::camera::mode::ConstrainMode;
+use crate::camera::transform::CameraFields;
 use crate::camera::vertical_perspective_projection::VerticalPerspectiveProjection;
 use crate::camera::view::{
     NorthOrientation, Pose, View, ViewParams, max_mercator_horizon_angle, scale_zoom, zoom_scale,
@@ -39,10 +40,10 @@ pub(crate) enum ProjectionResolver {
 }
 
 impl ProjectionResolver {
-    fn at(&self, zoom: f64) -> ViewProjection {
+    fn at(&self, zoom: MercatorZoom) -> ViewProjection {
         match self {
             Self::Fixed(projection) => projection.clone(),
-            Self::ByZoom(resolve) => resolve(zoom),
+            Self::ByZoom(resolve) => resolve(zoom.as_f64()),
         }
     }
 }
@@ -78,7 +79,7 @@ impl ResolvedPose {
     }
 
     pub(crate) fn zoom(&self) -> MercatorZoom {
-        MercatorZoom(scale_zoom(self.pose.scale))
+        MercatorZoom::from_scale(self.pose.scale)
     }
 
     pub(crate) fn apparent_zoom(&self) -> ApparentZoom {
@@ -201,32 +202,32 @@ impl TransformState {
 
     pub(crate) fn set_projection_resolver(&mut self, resolver: ProjectionResolver, regimes: AxisRegimes) -> f64 {
         self.projection_resolver = resolver;
-        if self.projection_at(MercatorZoom(self.view.zoom())) == self.view.params().projection {
+        if self.projection_at(self.view.mercator_zoom()) == self.view.params().projection {
             0.0
         } else {
-            self.commit_pose(self.view.params().pose, ZoomIntent::Absolute, regimes, None)
+            self.commit_pose(self.view.params().pose, CameraFields::NONE, regimes, None)
         }
     }
 
     pub(crate) fn projection_at(&self, zoom: MercatorZoom) -> ViewProjection {
-        self.projection_resolver.at(zoom.0)
+        self.projection_resolver.at(zoom)
     }
 
     #[cfg(test)]
     pub(crate) fn is_globe_at_zoom(&self, zoom: f64) -> bool {
-        self.projection_at(MercatorZoom(zoom)).globe_transition() > 0.0
+        self.projection_at(MercatorZoom::from_public(zoom)).globe_transition() > 0.0
     }
 
     pub(crate) fn apparent_zoom_at(&self, zoom: MercatorZoom, latitude: f64) -> ApparentZoom {
         self.projection_at(zoom).apparent_zoom(zoom, latitude)
     }
 
+    pub(super) fn pose_at_center(&self, center: LatLng) -> Pose {
+        Pose { focus: self.view.world().project_from_center(&center, 1.0 / TILE_SIZE_D), ..self.view.params().pose }
+    }
+
     pub(crate) fn pose_at(&self, center: LatLng, zoom: MercatorZoom) -> Pose {
-        Pose {
-            focus: self.view.world().project_from_center(&center, 1.0 / TILE_SIZE_D),
-            scale: zoom_scale(zoom.0).clamp(f64::MIN_POSITIVE, f64::MAX),
-            ..self.view.params().pose
-        }
+        Pose { scale: zoom.to_scale().clamp(f64::MIN_POSITIVE, f64::MAX), ..self.pose_at_center(center) }
     }
 
     // Only a reachable projection may impose a screen floor. Raising the
@@ -244,16 +245,19 @@ impl TransformState {
         else {
             return (zoom, self.projection_at(zoom));
         };
-        zoom.0 = zoom.0.min(self.limits.max_zoom);
+        zoom = zoom.min(MercatorZoom::from_public(self.limits.max_zoom));
         let mut projection = self.projection_at(zoom);
-        if zoom.0 < self.limits.min_zoom {
+        // The equator has the highest Mercator floor. Only a request
+        // below it needs the constrained latitude.
+        let floor = ApparentZoom::from_limit(self.limits.min_zoom);
+        if zoom < projection.zoom_for_apparent(floor, 0.0) {
             let latitude = bounds.constrain(&center()).latitude();
             loop {
-                let floor = self.domain_for(&projection).zoom(latitude, true).rest_min;
-                if floor <= zoom.0 {
+                let floor = MercatorZoom::from_public(self.domain_for(&projection).zoom(latitude, true).rest_min);
+                if floor <= zoom {
                     break;
                 }
-                zoom = MercatorZoom(floor);
+                zoom = floor;
                 projection = self.projection_at(zoom);
             }
         }
@@ -261,7 +265,7 @@ impl TransformState {
     }
 
     pub(crate) fn plan_position(&self, camera: &mut CameraOptions, regimes: AxisRegimes) -> (LatLng, MercatorZoom) {
-        let requested = MercatorZoom(camera.zoom.unwrap_or_else(|| self.view.zoom()));
+        let requested = camera.zoom.map_or_else(|| self.view.mercator_zoom(), MercatorZoom::from_public);
         let (requested, mut projection) = self.before_screen_bounds(requested, regimes, || {
             camera.center.unwrap_or_else(|| self.view.center(WrapMode::Unwrapped))
         });
@@ -291,6 +295,43 @@ impl TransformState {
     fn resolve_pose_shifted(
         &self,
         desired: Pose,
+        fields: CameraFields,
+        regimes: AxisRegimes,
+        latch: Option<BearingLatch>,
+    ) -> (ResolvedPose, f64) {
+        let intent = if fields.contains(CameraFields::CENTER) && !fields.contains(CameraFields::ZOOM) {
+            ZoomIntent::KeepApparent(self.view.apparent_zoom())
+        } else {
+            ZoomIntent::Absolute
+        };
+        self.resolve_with_intent(desired, intent, regimes, latch)
+    }
+
+    /// Moving the center preserves the planet's apparent size unless the
+    /// motion also owns the public zoom, even when that zoom hasn't changed.
+    pub(crate) fn resolve_pose(
+        &self,
+        desired: Pose,
+        fields: CameraFields,
+        regimes: AxisRegimes,
+        latch: Option<BearingLatch>,
+    ) -> ResolvedPose {
+        self.resolve_pose_shifted(desired, fields, regimes, latch).0
+    }
+
+    pub(super) fn resolve_center_at_apparent_zoom(&self, center: LatLng, zoom: ApparentZoom) -> ResolvedPose {
+        self.resolve_with_intent(
+            self.pose_at_center(center),
+            ZoomIntent::KeepApparent(zoom),
+            AxisRegimes::RESTING,
+            None,
+        )
+        .0
+    }
+
+    fn resolve_with_intent(
+        &self,
+        desired: Pose,
         mut intent: ZoomIntent,
         regimes: AxisRegimes,
         latch: Option<BearingLatch>,
@@ -299,10 +340,10 @@ impl TransformState {
         let was_walled = self.walled_in_one_copy();
         let mut scale =
             if desired.scale.is_finite() && desired.scale > 0.0 { desired.scale } else { self.view.scale() };
-        let requested = MercatorZoom(scale_zoom(scale));
+        let requested = MercatorZoom::from_scale(scale);
         let (limited, mut projection) = self.before_screen_bounds(requested, regimes, || desired.center(world));
         if limited != requested {
-            scale = zoom_scale(limited.0);
+            scale = limited.to_scale();
         }
         loop {
             let mut candidate = desired;
@@ -335,7 +376,7 @@ impl TransformState {
             if matches!(self.projection_resolver, ProjectionResolver::ByZoom(_))
                 && pose.scale != scale
                 && (scale == desired.scale || pose.scale > scale)
-                && let next = self.projection_at(MercatorZoom(scale_zoom(pose.scale)))
+                && let next = self.projection_at(MercatorZoom::from_scale(pose.scale))
                 && next != projection
             {
                 projection = next;
@@ -347,16 +388,6 @@ impl TransformState {
         }
     }
 
-    pub(crate) fn resolve_pose(
-        &self,
-        desired: Pose,
-        intent: ZoomIntent,
-        regimes: AxisRegimes,
-        latch: Option<BearingLatch>,
-    ) -> ResolvedPose {
-        self.resolve_pose_shifted(desired, intent, regimes, latch).0
-    }
-
     fn replace_pose(&mut self, resolved: ResolvedPose) -> bool {
         self.replace(ViewParams { pose: resolved.pose, projection: resolved.projection, ..self.view.params().clone() })
     }
@@ -364,11 +395,11 @@ impl TransformState {
     pub(crate) fn commit_pose(
         &mut self,
         desired: Pose,
-        intent: ZoomIntent,
+        fields: CameraFields,
         regimes: AxisRegimes,
         latch: Option<BearingLatch>,
     ) -> f64 {
-        let (resolved, lon_shift) = self.resolve_pose_shifted(desired, intent, regimes, latch);
+        let (resolved, lon_shift) = self.resolve_pose_shifted(desired, fields, regimes, latch);
         self.replace_pose(resolved);
         lon_shift
     }
@@ -391,18 +422,22 @@ impl TransformState {
         else {
             return;
         };
-        let mut pose =
-            Pose { bearing: new_bearing, pitch: new_pitch, roll: new_roll, ..self.pose_at(center, MercatorZoom(zoom)) };
+        let mut pose = Pose {
+            bearing: new_bearing,
+            pitch: new_pitch,
+            roll: new_roll,
+            ..self.pose_at(center, MercatorZoom::from_public(zoom))
+        };
         let height = pos.z + dz * travel;
         if height == 0.0 {
             pose.center_altitude = 0.0;
         } else {
             // A horizontal or upward ray can end above the surface. Convert
             // its world height at the center the constraints actually allow.
-            let target = self.resolve_pose(pose, ZoomIntent::Absolute, AxisRegimes::RESTING, None);
+            let target = self.resolve_pose(pose, CameraFields::POSITION, AxisRegimes::RESTING, None);
             pose.center_altitude = height * target.projection.world().height_meters_per_world_unit(&target.center());
         }
-        self.commit_pose(pose, ZoomIntent::Absolute, AxisRegimes::RESTING, None);
+        self.commit_pose(pose, CameraFields::POSITION, AxisRegimes::RESTING, None);
     }
 
     fn constrained_camera_position(&self, position: DVec3) -> Option<DVec3> {
@@ -515,7 +550,7 @@ impl TransformState {
         let (bounds_changed, constrain_changed) = self.set_limits_deferred(&limits)?;
         if bounds_changed || constrain_changed {
             self.rebase_copy_for_limits();
-            self.commit_pose(self.view.params().pose, ZoomIntent::Absolute, AxisRegimes::POSITION, None);
+            self.commit_pose(self.view.params().pose, CameraFields::NONE, AxisRegimes::POSITION, None);
         }
         Ok(())
     }
@@ -529,7 +564,7 @@ impl TransformState {
 
     #[must_use]
     pub fn min_zoom(&self) -> f64 {
-        self.domain().min_zoom().0
+        self.domain().min_zoom().as_f64()
     }
 
     /// Sets the bearing clockwise from north, in radians.
@@ -655,12 +690,7 @@ impl TransformState {
         } else {
             self.center_for_lat_lng_at(lat_lng, anchor, height)?
         };
-        self.commit_pose(
-            self.pose_at(center, MercatorZoom(self.view.zoom())),
-            ZoomIntent::KeepApparent(self.view.apparent_zoom()),
-            regimes,
-            latch,
-        );
+        self.commit_pose(self.pose_at_center(center), CameraFields::CENTER, regimes, latch);
         Ok(())
     }
 
@@ -684,14 +714,14 @@ impl TransformState {
 
     pub fn set_lat_lng_zoom(&mut self, lat_lng: &UnwrappedLatLng, zoom: f64) {
         if zoom.is_finite() {
-            let zoom = MercatorZoom(zoom);
+            let zoom = MercatorZoom::from_public(zoom);
             let desired = self.pose_at(lat_lng.unwrapped(), zoom);
             let regimes = if self.projection_at(zoom) == self.view.params().projection {
                 AxisRegimes::POSITION
             } else {
                 AxisRegimes::RESTING
             };
-            self.commit_pose(desired, ZoomIntent::Absolute, regimes, None);
+            self.commit_pose(desired, CameraFields::POSITION, regimes, None);
         }
     }
 
@@ -725,7 +755,7 @@ impl TransformState {
         }
         let pose =
             Pose { scale: self.view.scale() * (distance / raised), pitch: across.atan2(up), ..view.params().pose };
-        let raised = self.resolve_pose(pose, ZoomIntent::Absolute, AxisRegimes::RESTING, None);
+        let raised = self.resolve_pose(pose, CameraFields::ZOOM, AxisRegimes::RESTING, None);
         let already_raised = self.desired.is_some();
         let desired = self
             .desired
@@ -743,7 +773,7 @@ impl TransformState {
                 pose.focus = self.view.world().project_from_center(&desired.center(), 1.0 / TILE_SIZE_D);
             }
             pose.center_altitude = self.view.center_altitude();
-            self.commit_pose(pose, ZoomIntent::Absolute, AxisRegimes::RESTING, None);
+            self.commit_pose(pose, CameraFields::POSITION, AxisRegimes::RESTING, None);
         }
     }
 
@@ -772,10 +802,10 @@ impl TransformState {
             return false;
         };
         // Refuse a correction that would move the eye off the line of sight.
-        let desired = Pose { center_altitude: altitude, ..self.pose_at(center.unwrapped(), MercatorZoom(zoom)) };
-        let moved = self.resolve_pose(desired, ZoomIntent::Absolute, AxisRegimes::RESTING, None);
+        let desired = Pose { center_altitude: altitude, ..self.pose_at(center.unwrapped(), zoom) };
+        let moved = self.resolve_pose(desired, CameraFields::POSITION, AxisRegimes::RESTING, None);
         let landed = moved.center();
-        if (moved.zoom().0 - zoom).abs() > 1e-9
+        if (moved.zoom() - zoom).abs() > 1e-9
             || (landed.latitude() - center.latitude()).abs() > 1e-9
             || mln_style::math::wrap(landed.longitude() - center.longitude(), -180.0, 180.0).abs() > 1e-9
             || (moved.pose.pitch - desired.pitch).abs() > 1e-9
@@ -789,7 +819,7 @@ impl TransformState {
         true
     }
 
-    fn recentered_on_plane(&self, hit: &GroundHit) -> Option<(UnwrappedLatLng, f64, f64)> {
+    fn recentered_on_plane(&self, hit: &GroundHit) -> Option<(UnwrappedLatLng, f64, MercatorZoom)> {
         let (view, mapping) = (&self.view, self.view.world());
         let (eye, forward) = (view.eye_position(), view.camera_pose().forward());
         let meters = mapping.height_meters_per_world_unit(&hit.location(mapping, WrapMode::Unwrapped));
@@ -803,11 +833,11 @@ impl TransformState {
         Some((
             center,
             eye.z + forward.z * distance,
-            scale_zoom(view.camera_to_center_distance() * meters / distance / TILE_SIZE_D),
+            MercatorZoom::from_scale(view.camera_to_center_distance() * meters / distance / TILE_SIZE_D),
         ))
     }
 
-    fn recentered_on_sphere(view: &View, hit: &GroundHit) -> Option<(UnwrappedLatLng, f64, f64)> {
+    fn recentered_on_sphere(view: &View, hit: &GroundHit) -> Option<(UnwrappedLatLng, f64, MercatorZoom)> {
         let radius = |h: f64| 1.0 + h / VerticalPerspectiveProjection::GLOBE_RADIUS_METERS;
         let eye = view.globe_camera_position();
         let center = VerticalPerspectiveProjection::surface_vector(&view.center(WrapMode::Unwrapped))
@@ -824,12 +854,13 @@ impl TransformState {
         let loc = UnwrappedLatLng::as_given(
             view.lat_lng_near_center(&VerticalPerspectiveProjection::surface_vector_to_lat_lng(point / length)?),
         );
-        let r0 = VerticalPerspectiveProjection::globe_radius_at(ApparentZoom(0.0));
-        let apparent = scale_zoom(view.camera_to_center_distance() / distance / r0);
+        let base = ApparentZoom::from_limit(crate::camera::constants::MIN_ZOOM);
+        let r0 = VerticalPerspectiveProjection::globe_radius_at(base);
+        let apparent = base + scale_zoom(view.camera_to_center_distance() / distance / r0);
         Some((
             loc,
             (length - 1.0) * VerticalPerspectiveProjection::GLOBE_RADIUS_METERS,
-            view.params().projection.zoom_for_apparent(ApparentZoom(apparent), loc.latitude()).0,
+            view.params().projection.zoom_for_apparent(apparent, loc.latitude()),
         ))
     }
 

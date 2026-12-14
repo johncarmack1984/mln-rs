@@ -13,7 +13,7 @@ use super::gesture::GestureSerial;
 use super::motion::{Frame, Track, TrackKind};
 use super::{CameraCommandId, CameraFields, Transform, TransformEvent, nanos_from_secs};
 use crate::camera::constraints::{
-    AxisRegimes, AxisSpringPlan, PanSpace, PanSpringPlan, PeriodicGrid, Regime, ReleaseSprings, ZoomIntent, coast_axis,
+    AxisRegimes, AxisSpringPlan, PanSpace, PanSpringPlan, PeriodicGrid, Regime, ReleaseSprings, coast_axis,
 };
 use crate::camera::vertical_perspective_projection::GlobeTurn;
 use crate::camera::{
@@ -242,7 +242,7 @@ impl Transform {
         let domain = self.state.domain();
         let e = self.state.limits().elasticity;
         let center = self.view().center(WrapMode::Unwrapped);
-        let (lat, zoom) = (center.latitude(), self.view().zoom());
+        let (lat, zoom) = (center.latitude(), self.view().mercator_zoom());
         if r.pan == Regime::Resting && e.pan.is_enabled() {
             let space = domain.pan(zoom, lat);
             if space.coords(self.view().world(), &center).is_some_and(|(u, v)| {
@@ -252,7 +252,7 @@ impl Transform {
                 r.pan = Regime::Elastic;
             }
         }
-        if r.zoom == Regime::Resting && e.zoom.is_enabled() && domain.zoom(lat, false).is_overscrolled(zoom) {
+        if r.zoom == Regime::Resting && e.zoom.is_enabled() && domain.zoom(lat, false).is_overscrolled(zoom.as_f64()) {
             r.zoom = Regime::Elastic;
         }
         if r.pitch == Regime::Resting
@@ -287,7 +287,7 @@ impl Transform {
         }
         let (cur, globe) = (self.view().center(WrapMode::Unwrapped), self.view().is_globe());
         let domain = self.state.domain();
-        let space = domain.pan(self.view().zoom(), cur.latitude());
+        let space = domain.pan(self.view().mercator_zoom(), cur.latitude());
         let (Some((cu, cv)), Some((ru, rv))) =
             (space.coords(self.view().world(), &cur), space.coords(self.view().world(), &raw_center))
         else {
@@ -313,7 +313,7 @@ impl Transform {
         mln_style::math::rad2deg(
             self.state
                 .domain()
-                .pitch(self.state.apparent_zoom_at(MercatorZoom(resolved_zoom), lat))
+                .pitch(self.state.apparent_zoom_at(MercatorZoom::from_public(resolved_zoom), lat))
                 .step(self.view().pitch(), mln_style::math::deg2rad(pitch_delta_deg)),
         )
     }
@@ -348,8 +348,8 @@ impl Transform {
                 e.zoom.spring(),
             );
         }
-        let rest_zoom = springs.scalars[0].map_or(zoom, |z| z.rest);
-        let projection = self.state.projection_at(MercatorZoom(rest_zoom));
+        let rest_zoom = MercatorZoom::from_public(springs.scalars[0].map_or(zoom, |z| z.rest));
+        let projection = self.state.projection_at(rest_zoom);
 
         if e.pan.is_enabled() {
             let domain = self.state.domain_for(&projection);
@@ -384,7 +384,7 @@ impl Transform {
             springs.scalars[2] = self
                 .state
                 .domain()
-                .pitch(projection.apparent_zoom(MercatorZoom(rest_zoom), rest_lat))
+                .pitch(projection.apparent_zoom(rest_zoom, rest_lat))
                 .spring_from_release(self.view().pitch(), v, e.pitch.spring());
         }
         if e.bearing.is_enabled()
@@ -418,7 +418,7 @@ impl Transform {
         let (globe, cur) = (self.view().is_globe(), self.view().center(WrapMode::Unwrapped));
         let raw = if globe { self.state.domain().bounds_copy(*raw_center) } else { *raw_center };
         let domain = self.state.domain();
-        let space = domain.pan(self.view().zoom(), cur.latitude());
+        let space = domain.pan(self.view().mercator_zoom(), cur.latitude());
         let ((cu, cv), (ru, rv)) = (space.coords(self.view().world(), &cur)?, space.coords(self.view().world(), &raw)?);
         let ((ua, va), (vu, vv)) =
             (space.axes(&domain, AxisRegimes::RESTING), space.velocity(self.view(), velocity_screen));
@@ -805,16 +805,15 @@ impl Transform {
     fn place_pan(&mut self, center: LatLng, zoom_elastic: bool, pan_elastic: bool) {
         let regimes = self.physics_regimes(zoom_elastic, pan_elastic);
         // A concurrent zoom spring owns Mercator zoom even as the center moves.
-        let mut frame =
-            Frame::new(self.state.pose_at(center, MercatorZoom(self.view().zoom())), regimes, Some(self.bearing_latch));
-        if !zoom_elastic {
-            frame.zoom = ZoomIntent::KeepApparent(self.view().apparent_zoom());
+        let mut fields = CameraFields::CENTER;
+        if zoom_elastic {
+            fields |= CameraFields::ZOOM;
         }
-        self.place_frame(frame);
+        self.place_frame(Frame::new(self.state.pose_at_center(center), fields, regimes, Some(self.bearing_latch)));
     }
 
     fn place_scalar(&mut self, axis: Axis, value: f64, anchor: Option<ScreenCoordinate>, regimes: AxisRegimes) {
-        let mut frame = Frame::new(self.view().params().pose, regimes, Some(self.bearing_latch));
+        let mut frame = Frame::new(self.view().params().pose, axis.field(), regimes, Some(self.bearing_latch));
         frame.anchor = anchor
             .and_then(|p| {
                 self.resolve_conditioned_anchor(p, axis == Axis::Zoom, axis == Axis::Bearing, axis == Axis::Pitch)
@@ -978,12 +977,12 @@ impl Transform {
 
     fn set_globe_center_and_bearing(&mut self, center: &LatLng, bearing: Option<f64>, elastic_zoom: bool) {
         let regimes = self.physics_regimes(elastic_zoom, false);
-        let mut pose = self.state.pose_at(*center, MercatorZoom(self.view().zoom()));
+        let mut pose = self.state.pose_at_center(*center);
+        let mut fields = CameraFields::CENTER;
         if let Some(bearing) = bearing {
             pose.bearing = mln_style::math::deg2rad(bearing);
+            fields |= CameraFields::BEARING;
         }
-        let mut frame = Frame::new(pose, regimes, Some(self.bearing_latch));
-        frame.zoom = ZoomIntent::KeepApparent(self.view().apparent_zoom());
-        self.place_frame(frame);
+        self.place_frame(Frame::new(pose, fields, regimes, Some(self.bearing_latch)));
     }
 }

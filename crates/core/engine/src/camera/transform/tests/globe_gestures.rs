@@ -14,7 +14,7 @@ fn move_by_puts_the_dragged_point_at_the_center() {
         let offset = sc(if i % 2 != 0 { 60.0 } else { -45.0 }, if i % 3 != 0 { 30.0 } else { -50.0 });
         let expected =
             transform.screen_coordinate_to_lat_lng(&sc(400.0 - offset.x, 300.0 - offset.y), WrapMode::Wrapped).unwrap();
-        let zoom_before = transform.view().apparent_zoom().0;
+        let zoom_before = transform.view().apparent_zoom().as_f64();
         transform.move_by(&offset, &AnimationOptions::default()).unwrap();
         assert_abs_diff_eq!(expected.latitude(), transform.view().center(WrapMode::Wrapped).latitude(), epsilon = 1e-6);
         assert_abs_diff_eq!(
@@ -23,7 +23,7 @@ fn move_by_puts_the_dragged_point_at_the_center() {
             epsilon = 1e-6
         );
         // The planet keeps its apparent size: zoom follows the latitude.
-        assert_abs_diff_eq!(zoom_before, transform.view().apparent_zoom().0, epsilon = 1e-6);
+        assert_abs_diff_eq!(zoom_before, transform.view().apparent_zoom().as_f64(), epsilon = 1e-6);
     }
 }
 
@@ -248,9 +248,9 @@ fn a_globe_fling_turns_the_planet_by_degrees_per_pixel() {
         );
         assert_abs_diff_eq!(
             ViewProjection::vertical_perspective()
-                .apparent_zoom(crate::camera::MercatorZoom(pan.zoom), pan.center.latitude())
-                .0,
-            transform.view().apparent_zoom().0,
+                .apparent_zoom(crate::camera::MercatorZoom::from_public(pan.zoom), pan.center.latitude())
+                .as_f64(),
+            transform.view().apparent_zoom().as_f64(),
             epsilon = 1e-9
         );
     }

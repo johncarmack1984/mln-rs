@@ -100,7 +100,7 @@ impl Pose {
     pub(crate) fn apparent_zoom(&self, projection: &ViewProjection) -> ApparentZoom {
         let latitude =
             if projection.globe_transition() > 0.0 { self.center(projection.world()).latitude() } else { 0.0 };
-        projection.apparent_zoom(MercatorZoom(scale_zoom(self.scale)), latitude)
+        projection.apparent_zoom(MercatorZoom::from_scale(self.scale), latitude)
     }
 }
 
@@ -446,12 +446,6 @@ impl View {
         self.world().unproject_from_center(&self.params().pose.focus, 1.0 / TILE_SIZE_D, wrap_mode)
     }
 
-    /// Equator-relative scale of the globe. The pole caps use the scale
-    /// at the edge of Mercator's tile range.
-    fn globe_scale(&self) -> f64 {
-        zoom_scale(self.apparent_zoom().0)
-    }
-
     /// Zoom in the units used for motion and dynamic limits.
     pub(crate) fn apparent_zoom(&self) -> ApparentZoom {
         self.params().pose.apparent_zoom(&self.params().projection)
@@ -459,7 +453,7 @@ impl View {
 
     /// The globe's radius in logical pixels.
     pub(crate) fn globe_radius(&self) -> f64 {
-        world_size(self.globe_scale()) / (2.0 * PI)
+        VerticalPerspectiveProjection::globe_radius_at(self.apparent_zoom())
     }
 
     /// The center in the world copy the camera is in.
@@ -587,7 +581,11 @@ impl View {
 
     #[must_use]
     pub fn zoom(&self) -> f64 {
-        scale_zoom(self.scale())
+        self.mercator_zoom().as_f64()
+    }
+
+    pub(crate) fn mercator_zoom(&self) -> MercatorZoom {
+        MercatorZoom::from_scale(self.scale())
     }
 
     /// The zoom, rounded down and clamped to the `u8` range.

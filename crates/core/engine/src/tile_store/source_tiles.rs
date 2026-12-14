@@ -555,8 +555,11 @@ impl SourceTiles {
         let min_zoom = view
             .params()
             .projection
-            .zoom_for_apparent(ApparentZoom(parameters.min_zoom), view.center(WrapMode::Unwrapped).latitude())
-            .0;
+            .zoom_for_apparent(
+                ApparentZoom::from_limit(parameters.min_zoom),
+                view.center(WrapMode::Unwrapped).latitude(),
+            )
+            .as_f64();
         let zoom =
             mln_style::math::clamp_f64(view.zoom() + parameters.tile_lod_zoom_shift, min_zoom, parameters.max_zoom);
 

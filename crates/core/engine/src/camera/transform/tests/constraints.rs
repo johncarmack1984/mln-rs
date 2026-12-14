@@ -471,8 +471,9 @@ fn dynamic_pitch_curve_clamps_by_apparent_zoom() {
         pitch: Some(60.0),
         ..Default::default()
     });
-    let expected_globe = crate::camera::PitchLimit::DEFAULT
-        .at(ViewProjection::vertical_perspective().apparent_zoom(crate::camera::MercatorZoom(9.0), 60.0).0);
+    let expected_globe = crate::camera::PitchLimit::DEFAULT.at(ViewProjection::vertical_perspective()
+        .apparent_zoom(crate::camera::MercatorZoom::from_public(9.0), 60.0)
+        .as_f64());
     assert_abs_diff_eq!(pitch_degrees(&transform), expected_globe, epsilon = 1e-6);
 }
 
@@ -916,7 +917,7 @@ fn globe_pan_momentum_enforces_dynamic_pitch_limit() {
     }
     let lat = transform.view().center(WrapMode::Unwrapped).latitude();
     assert!(lat < 55.0, "expected southward globe pan, got lat={lat}");
-    let max_pitch_deg = transform.state().limits().max_pitch_at(transform.view().apparent_zoom().0);
+    let max_pitch_deg = transform.state().limits().max_pitch_at(transform.view().apparent_zoom().as_f64());
     assert!(max_pitch_deg < 59.0, "expected apparent zoom drop to tighten pitch ceiling, got {max_pitch_deg}");
     assert!(
         pitch_degrees(&transform) <= max_pitch_deg + 1e-6,
@@ -1068,7 +1069,7 @@ fn bounded_globe_jump_and_ease_clamp_pitch_at_constrained_latitude() {
         }
         let lat = transform.view().center(WrapMode::Unwrapped).latitude();
         assert!(lat.abs() <= 1.0 + 1e-6, "expected constrained latitude, got {lat}");
-        let max_pitch_deg = transform.state().limits().max_pitch_at(transform.view().apparent_zoom().0);
+        let max_pitch_deg = transform.state().limits().max_pitch_at(transform.view().apparent_zoom().as_f64());
         assert!(
             pitch_degrees(&transform) <= max_pitch_deg + 1e-6,
             "animated={animated}: pitch {} exceeded constrained ceiling {max_pitch_deg} at lat={lat}",
@@ -1166,7 +1167,7 @@ fn anchored_pivot_momentum_enforces_dynamic_pitch_limit() {
     transform.start_momentum(&momentum, &AnimationOptions::default());
     for step in 1..=20 {
         run_to(&mut transform, start, f64::from(step) * 0.05);
-        let max_pitch_deg = transform.state().limits().max_pitch_at(transform.view().apparent_zoom().0);
+        let max_pitch_deg = transform.state().limits().max_pitch_at(transform.view().apparent_zoom().as_f64());
         assert!(
             pitch_degrees(&transform) <= max_pitch_deg + 1e-6,
             "step {step}: pitch {} exceeded dynamic ceiling {max_pitch_deg}",

@@ -1120,7 +1120,7 @@ fn simultaneous_zoom_and_pan_overscroll_lands_in_mutually_legal_pose() {
     let mut check_cam = transform.camera_options(None);
     let landed_center = check_cam.center.unwrap();
     let (_, check) = transform.state.plan_position(&mut check_cam, crate::camera::constraints::AxisRegimes::RESTING);
-    assert_abs_diff_eq!(check.0, transform.view().zoom(), epsilon = 1e-4);
+    assert_abs_diff_eq!(check.as_f64(), transform.view().zoom(), epsilon = 1e-4);
     assert_abs_diff_eq!(check_cam.center.unwrap().latitude(), landed_center.latitude(), epsilon = 1e-3);
     assert_abs_diff_eq!(check_cam.center.unwrap().longitude(), landed_center.longitude(), epsilon = 1e-3);
 }
@@ -1371,7 +1371,7 @@ fn finished_pitch_spring_clamps_against_concurrent_zoom_glide_ceiling() {
     // Finish both in a single update: the finished pitch spring must not
     // suppress clamping against the lowered zoom ceiling.
     transform.update_transitions(Some(start + Duration::from_secs(5)));
-    let legal_max = transform.state().limits().max_pitch_at(transform.view().apparent_zoom().0);
+    let legal_max = transform.state().limits().max_pitch_at(transform.view().apparent_zoom().as_f64());
     let landed_pitch = transform.view().pitch().to_degrees();
     assert!(
         landed_pitch <= legal_max + 1e-4,

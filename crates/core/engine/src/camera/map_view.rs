@@ -12,7 +12,7 @@ use crate::camera::camera::CameraOptions;
 use crate::camera::camera_limits::{CameraLimits, MAX_FIELD_OF_VIEW, MIN_FIELD_OF_VIEW};
 use crate::camera::camera_projection::CameraProjection;
 use crate::camera::transform_state::TransformState;
-use crate::camera::view::{ViewParams, zoom_scale};
+use crate::camera::view::{ViewParams, scale_zoom, zoom_scale};
 use crate::camera::{VerticalPerspectiveProjection, constants};
 use crate::geo::{EdgeInsets, NorthOrientation};
 
@@ -127,45 +127,88 @@ impl Default for Viewport {
 
 /// Public zoom, which sets the scale at the center and selects the projection.
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
-pub(crate) struct MercatorZoom(pub(crate) f64);
+pub(crate) struct MercatorZoom(f64);
+
+impl MercatorZoom {
+    pub(crate) fn from_public(zoom: f64) -> Self {
+        Self(zoom)
+    }
+
+    pub(crate) fn from_scale(scale: f64) -> Self {
+        Self(scale_zoom(scale))
+    }
+
+    pub(crate) fn to_scale(self) -> f64 {
+        zoom_scale(self.0)
+    }
+}
 
 /// The planet's size on screen, also used for dynamic camera limits.
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
-pub(crate) struct ApparentZoom(pub(crate) f64);
+pub(crate) struct ApparentZoom(f64);
 
 impl ApparentZoom {
-    pub(crate) fn min(self, other: Self) -> Self {
-        Self(self.0.min(other.0))
-    }
-
-    pub(crate) fn max(self, other: Self) -> Self {
-        Self(self.0.max(other.0))
+    pub(crate) fn from_limit(zoom: f64) -> Self {
+        Self(zoom)
     }
 }
 
-impl std::ops::Sub for ApparentZoom {
-    type Output = f64;
-
-    fn sub(self, other: Self) -> f64 {
-        self.0 - other.0
+impl mln_style::interpolate::Interpolate for ApparentZoom {
+    fn interpolate(&self, to: &Self, t: f64) -> Self {
+        Self(self.0.interpolate(&to.0, t))
     }
 }
 
-impl std::ops::Sub<f64> for ApparentZoom {
-    type Output = Self;
+// Differences are zoom deltas. Absolute levels can only be compared or
+// subtracted within one zoom space.
+macro_rules! impl_zoom_ops {
+    ($zoom:ty) => {
+        impl $zoom {
+            pub(crate) fn as_f64(self) -> f64 {
+                self.0
+            }
 
-    fn sub(self, delta: f64) -> Self {
-        Self(self.0 - delta)
-    }
+            pub(crate) fn min(self, other: Self) -> Self {
+                Self(self.0.min(other.0))
+            }
+
+            pub(crate) fn max(self, other: Self) -> Self {
+                Self(self.0.max(other.0))
+            }
+
+            pub(crate) fn clamp(self, min: Self, max: Self) -> Self {
+                self.max(min).min(max)
+            }
+        }
+
+        impl std::ops::Sub for $zoom {
+            type Output = f64;
+
+            fn sub(self, other: Self) -> f64 {
+                self.0 - other.0
+            }
+        }
+
+        impl std::ops::Sub<f64> for $zoom {
+            type Output = Self;
+
+            fn sub(self, delta: f64) -> Self {
+                Self(self.0 - delta)
+            }
+        }
+
+        impl std::ops::Add<f64> for $zoom {
+            type Output = Self;
+
+            fn add(self, delta: f64) -> Self {
+                Self(self.0 + delta)
+            }
+        }
+    };
 }
 
-impl std::ops::Add<f64> for ApparentZoom {
-    type Output = Self;
-
-    fn add(self, delta: f64) -> Self {
-        Self(self.0 + delta)
-    }
-}
+impl_zoom_ops!(MercatorZoom);
+impl_zoom_ops!(ApparentZoom);
 
 /// What a view draws the map in at one zoom: either a single registered
 /// [`MapProjection`] (`from == to`) or a blend between two (`0..=1`).
@@ -305,7 +348,7 @@ impl ViewProjection {
         if self.from.is_spherical() { self.to.world() } else { self.from.world() }
     }
 
-    pub(crate) fn zoom_offset(&self, latitude: f64) -> f64 {
+    fn zoom_offset(&self, latitude: f64) -> f64 {
         if self.globe_transition() > 0.0 { VerticalPerspectiveProjection::planet_scale(latitude).log2() } else { 0.0 }
     }
 
@@ -317,6 +360,11 @@ impl ViewProjection {
     /// The Mercator zoom that gives the same planet size at `latitude`.
     pub(crate) fn zoom_for_apparent(&self, apparent: ApparentZoom, latitude: f64) -> MercatorZoom {
         MercatorZoom(apparent.0 + self.zoom_offset(latitude))
+    }
+
+    /// The change in Mercator zoom between two latitudes at a fixed planet size.
+    pub(crate) fn zoom_delta_for_latitudes(&self, from: f64, to: f64) -> f64 {
+        self.zoom_offset(to) - self.zoom_offset(from)
     }
 
     /// 0 on a flat map, 1 on the globe, and in between during the transition
@@ -362,7 +410,7 @@ impl MapView {
         let viewport = &self.viewport;
         let projection = self.projection.clone();
         let world = projection.world();
-        let scale = zoom_scale(camera.zoom);
+        let scale = MercatorZoom::from_public(camera.zoom).to_scale();
         let focus = world.project_from_center(&camera.center, 1.0 / mln_style::constants::TILE_SIZE_D);
         if !(focus.x.is_finite() && focus.y.is_finite()) {
             return Err(Error::invalid_argument(format!(
@@ -413,7 +461,9 @@ impl MapView {
         // latitudes (e.g. when `Screen` bounds clamp the center after choosing
         // zoom).
         let min_zoom = if globe {
-            self.projection.zoom_for_apparent(ApparentZoom(constants::MIN_ZOOM), mln_style::constants::LATITUDE_MAX).0
+            self.projection
+                .zoom_for_apparent(ApparentZoom::from_limit(constants::MIN_ZOOM), mln_style::constants::LATITUDE_MAX)
+                .as_f64()
                 - GLOBE_MIN_ZOOM_TOLERANCE
         } else {
             constants::MIN_ZOOM

@@ -464,6 +464,24 @@ fn fly_stays_above_the_minimum_zoom() {
 }
 
 #[test]
+fn a_pan_keeps_the_new_planet_size_after_another_command_takes_over_zoom() {
+    let mut transform = square_globe(ll(0.0, 0.0), 3.0);
+    let start = start_clock(&mut transform);
+    transform.ease_to(
+        &CameraOptions { center: Some(ll(60.0, 0.0)), zoom: Some(3.0), ..Default::default() },
+        &linear_second(),
+    );
+    run_to(&mut transform, start, 0.5);
+    assert_abs_diff_eq!(transform.view().zoom(), 3.0, epsilon = 1e-9);
+
+    transform.jump_to(&CameraOptions { zoom: Some(4.0), ..Default::default() });
+    let radius = transform.view().globe_radius();
+    run_to(&mut transform, start, 1.0);
+    assert_abs_diff_eq!(center(&transform).latitude(), 60.0, epsilon = 1e-9);
+    assert_abs_diff_eq!(transform.view().globe_radius(), radius, epsilon = 1e-9);
+}
+
+#[test]
 fn a_pan_keeps_the_globe_size_at_the_latitude_the_bounds_allow() {
     let mut transform = square_globe(ll(0.0, 0.0), 5.0);
     limit(&mut transform, |limits| {
@@ -483,7 +501,7 @@ fn a_globe_flight_uses_the_apparent_floor_once_at_high_latitude() {
     let start = start_clock(&mut transform);
     transform.fly_to(&CameraOptions { center: Some(ll(60.0, 90.0)), ..Default::default() }, &linear_second(), false);
     run_to(&mut transform, start, 0.5);
-    assert_abs_diff_eq!(transform.view().apparent_zoom().0, 5.0, epsilon = 1e-4);
+    assert_abs_diff_eq!(transform.view().apparent_zoom().as_f64(), 5.0, epsilon = 1e-4);
 }
 
 #[test]

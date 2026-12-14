@@ -9,6 +9,7 @@ use mln_style::expression::CubicBezierInterpolator;
 use mln_style::geo::LatLngBounds;
 use mln_style::math::{deg2rad, rad2deg};
 
+use crate::camera::ApparentZoom;
 use crate::camera::constants::{MAX_ZOOM, MIN_ZOOM, PITCH_MAX, PITCH_MIN};
 use crate::camera::mode::{ConstrainMode, GlobePanMode};
 use crate::camera::spring::Spring;
@@ -215,8 +216,8 @@ impl BearingLimit {
     /// The locked bearing in clockwise radians at `apparent_zoom`, or `None`
     /// when bearing is free there.
     #[must_use]
-    pub(crate) fn locked_bearing_rad_at(self, apparent_zoom: f64) -> Option<f64> {
-        self.locked_bearing_at(apparent_zoom).map(deg2rad)
+    pub(crate) fn locked_bearing_rad_at(self, apparent_zoom: ApparentZoom) -> Option<f64> {
+        self.locked_bearing_at(apparent_zoom.as_f64()).map(deg2rad)
     }
 
     /// Target bearing when locked, if this limit ever locks bearing.
@@ -475,8 +476,8 @@ impl CameraLimits {
         deg2rad(self.max_pitch.max())
     }
 
-    pub(crate) fn max_pitch_rad_at(&self, apparent_zoom: f64) -> f64 {
-        deg2rad(self.max_pitch_at(apparent_zoom))
+    pub(crate) fn max_pitch_rad_at(&self, apparent_zoom: ApparentZoom) -> f64 {
+        deg2rad(self.max_pitch_at(apparent_zoom.as_f64()))
     }
 
     /// These limits with each zoom and pitch clamped to the range that any

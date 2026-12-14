@@ -205,7 +205,7 @@ impl VerticalPerspectiveProjection {
     /// The globe's radius in logical pixels at an apparent zoom.
     #[must_use]
     pub(crate) fn globe_radius_at(apparent_zoom: ApparentZoom) -> f64 {
-        world_size(crate::camera::zoom_scale(apparent_zoom.0)) / (2.0 * PI)
+        world_size(crate::camera::zoom_scale(apparent_zoom.as_f64())) / (2.0 * PI)
     }
 
     /// The cosine of the center latitude the globe radius is divided by.
@@ -758,7 +758,7 @@ impl VerticalPerspectiveProjection {
         // narrower, but as the globe zooms out from 7 to 3 the latitude it
         // speeds up for is capped at 60°, so that a pan far out stays
         // steady near the poles.
-        let zoomed_out = ((ApparentZoom(7.0) - view.apparent_zoom()) / 4.0).clamp(0.0, 1.0);
+        let zoomed_out = ((ApparentZoom::from_limit(7.0) - view.apparent_zoom()) / 4.0).clamp(0.0, 1.0);
         let longitude_speed =
             interpolate(&inverse_scale(latitude), &inverse_scale(f64::min(latitude.abs(), 60.0)), zoomed_out);
         let degrees_per_pixel = 360.0 / (2.0 * PI * view.globe_radius());

@@ -7,7 +7,7 @@ use mln_style::size::Size;
 
 use super::{AxisRegimes, ProjectionResolver, TransformState};
 use crate::camera::constants::DEFAULT_FOV;
-use crate::camera::constraints::ZoomIntent;
+use crate::camera::transform::CameraFields;
 use crate::camera::{Camera, CameraLimits, CameraProjection, LogicalExtent, MapView, ViewProjection, Viewport};
 use crate::geo::world_size;
 
@@ -208,7 +208,7 @@ fn numbers_out_of_range_do_not_panic() {
         ("constrained scale", |s, v| {
             let mut pose = s.view().params().pose;
             pose.scale = v;
-            s.commit_pose(pose, ZoomIntent::Absolute, AxisRegimes::RESTING, None);
+            s.commit_pose(pose, CameraFields::ZOOM, AxisRegimes::RESTING, None);
         }),
         ("bearing", |s, v| s.set_bearing_rad(v)),
         ("field of view", |s, v| s.set_fov(v)),
@@ -274,12 +274,7 @@ fn numbers_out_of_range_do_not_panic() {
                     let view = state.view();
                     let center = view.center(WrapMode::Unwrapped);
                     let _ = view.lat_lng_near_center(&LatLng::new(1.0, 1.0).unwrap());
-                    let _ = state.resolve_pose(
-                        view.params().pose,
-                        ZoomIntent::KeepApparent(view.apparent_zoom()),
-                        AxisRegimes::RESTING,
-                        None,
-                    );
+                    let _ = state.resolve_pose(view.params().pose, CameraFields::CENTER, AxisRegimes::RESTING, None);
                     let _ = view.center_altitude();
                     let _ = view.projection_matrix();
                     let _ = view.free_camera_options();
@@ -312,6 +307,22 @@ fn limits_apply_as_a_whole() {
     state.set_limits(wide).unwrap();
     assert_eq!(0.0, state.limits().min_zoom);
     assert_eq!(crate::camera::PitchLimit::Fixed(180.0), state.limits().max_pitch);
+}
+
+#[test]
+fn moving_the_center_keeps_the_planets_size_unless_zoom_is_explicit() {
+    let mut pan = pitched(0.0);
+    pan.set_projection(ViewProjection::vertical_perspective());
+    let mut explicit = pan.clone();
+    let radius = pan.view().globe_radius();
+    let pose = pan.pose_at_center(LatLng::new(60.0, -60.0).unwrap());
+
+    pan.commit_pose(pose, CameraFields::CENTER, AxisRegimes::RESTING, None);
+    explicit.commit_pose(pose, CameraFields::CENTER | CameraFields::ZOOM, AxisRegimes::RESTING, None);
+
+    assert_abs_diff_eq!(pan.view().center_unwrapped().latitude(), 60.0, epsilon = 1e-9);
+    assert_abs_diff_eq!(pan.view().globe_radius(), radius, epsilon = 1e-9);
+    assert_abs_diff_eq!(explicit.view().globe_radius(), 2.0 * radius, epsilon = 1e-9);
 }
 
 #[test]

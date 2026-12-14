@@ -181,9 +181,7 @@ fn tile_mode_requests_one_tile_of_the_registered_projections_grid() {
 fn a_polar_globe_view_below_zoom_zero_does_not_inflate_equatorial_detail() {
     let center = mln_style::geo::LatLng::new(85.0, 0.0).unwrap();
     // Equatorial zoom ~0.5: at 85° N, view.zoom() is around -3.0.
-    let zoom = crate::camera::ViewProjection::vertical_perspective()
-        .zoom_for_apparent(crate::camera::ApparentZoom(0.5), 85.0)
-        .0;
+    let zoom = 0.5 + crate::camera::ViewProjection::vertical_perspective().zoom_delta_for_latitudes(0.0, 85.0);
     let camera = CameraOptions { center: Some(center), zoom: Some(zoom), ..CameraOptions::default() };
     let tile = |settings: &mut TileSettings| {
         settings.prefetch_zoom_delta = 0;

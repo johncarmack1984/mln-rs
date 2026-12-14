@@ -596,7 +596,7 @@ fn assert_within_screen_bounds(transform: &Transform, what: &str) {
     let center = view.center(WrapMode::Unwrapped);
     let mut camera = CameraOptions { center: Some(center), ..Default::default() };
     let (_, zoom) = transform.state().plan_position(&mut camera, crate::camera::constraints::AxisRegimes::RESTING);
-    let zoom = zoom.0;
+    let zoom = zoom.as_f64();
     let constrained = camera.center.unwrap();
     let moved = (constrained.latitude() - center.latitude()).hypot(constrained.longitude() - center.longitude());
     assert!(moved < 1e-12 && zoom == view.zoom(), "{what}: the bounds move the camera to {constrained:?} at {zoom}");

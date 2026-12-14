@@ -24,7 +24,7 @@ const BEARING_LOCK_HYSTERESIS: f64 = 0.25;
 
 /// Pans hold the planet at a fixed apparent size through latitude constraints.
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum ZoomIntent {
+pub(super) enum ZoomIntent {
     Absolute,
     KeepApparent(ApparentZoom),
 }
@@ -100,9 +100,11 @@ impl BearingLatch {
         match limit {
             BearingLimit::Free => None,
             BearingLimit::Locked { bearing } => Some(bearing),
-            BearingLimit::LockedBelow { min_zoom, bearing } => (apparent.0
-                < if self.locked { min_zoom + BEARING_LOCK_HYSTERESIS } else { min_zoom })
-            .then_some(bearing),
+            BearingLimit::LockedBelow { min_zoom, bearing } => {
+                let threshold = ApparentZoom::from_limit(min_zoom);
+                (apparent < if self.locked { threshold + BEARING_LOCK_HYSTERESIS } else { threshold })
+                    .then_some(bearing)
+            }
         }
     }
 
@@ -112,7 +114,7 @@ impl BearingLatch {
             let projection = &state.view().params().projection;
             let lat = state.view().center(WrapMode::Unwrapped).latitude();
             let floor = state.domain().zoom(lat, false).rest_min;
-            apparent = apparent.max(projection.apparent_zoom(MercatorZoom(floor), lat));
+            apparent = apparent.max(projection.apparent_zoom(MercatorZoom::from_public(floor), lat));
         }
         let locked = self.eval_at(state.limits().bearing, apparent);
         self.locked = locked.is_some();
@@ -496,7 +498,7 @@ impl<'a> CameraDomain<'a> {
     pub(crate) fn min_zoom(&self) -> ApparentZoom {
         let min = zoom_scale(self.limits.min_zoom);
         let floor = self.min_scale_for_mode(self.limits.constrain_mode, min);
-        ApparentZoom(if floor == min { self.limits.min_zoom } else { scale_zoom(floor) })
+        ApparentZoom::from_limit(if floor == min { self.limits.min_zoom } else { scale_zoom(floor) })
     }
 
     pub(crate) fn screen_floor(&self) -> Option<f64> {
@@ -518,7 +520,7 @@ impl<'a> CameraDomain<'a> {
         if (!self.relaxes_screen_bounds(regimes) || regimes.zoom == Regime::Resting)
             && let Some(floor) = self.screen_floor()
         {
-            return MercatorZoom(zoom.0.max(floor.min(self.limits.max_zoom)));
+            return zoom.max(MercatorZoom::from_public(floor.min(self.limits.max_zoom)));
         }
         zoom
     }
@@ -536,11 +538,11 @@ impl<'a> CameraDomain<'a> {
         if self.relaxes_screen_bounds(regimes) {
             return;
         }
-        let raised = zoom.0 - requested.0 > 1e-6;
+        let raised = zoom - requested > 1e-6;
         let world = self.projection.world();
         camera.center = camera.center.map(|c| self.bounds_copy(c));
         let center = camera.center.filter(|_| !raised).unwrap_or_else(|| self.current.center(WrapMode::Unwrapped));
-        let scale = zoom_scale(zoom.0);
+        let scale = zoom.to_scale();
         let Some((u, v)) = focus_pixels(world, &center, scale) else { return };
         let ((left, right), (top, bottom)) = bounds.inset(self.size, scale);
         let (cu, cv) = (mln_style::math::clamp_f64(u, left, right), mln_style::math::clamp_f64(v, top, bottom));
@@ -554,11 +556,11 @@ impl<'a> CameraDomain<'a> {
         if self.limits.constrain_mode == ConstrainMode::None || self.projection.globe_transition() == 0.0 {
             return None;
         }
-        let max = self.projection.apparent_zoom(MercatorZoom(self.limits.max_zoom), latitude);
-        Some(VerticalPerspectiveProjection::max_latitude(self.size, apparent.max(self.min_zoom()).min(max)))
+        let max = self.projection.apparent_zoom(MercatorZoom::from_public(self.limits.max_zoom), latitude);
+        Some(VerticalPerspectiveProjection::max_latitude(self.size, apparent.clamp(self.min_zoom(), max)))
     }
 
-    pub(crate) fn pan(&self, zoom: f64, latitude: f64) -> PanSpace {
+    pub(crate) fn pan(&self, zoom: MercatorZoom, latitude: f64) -> PanSpace {
         PanSpace::for_pose(zoom, latitude, self.projection)
     }
 
@@ -644,7 +646,7 @@ impl<'a> CameraDomain<'a> {
     fn globe_pan_axes(
         &self,
         regimes: AxisRegimes,
-        zoom: f64,
+        zoom: MercatorZoom,
         latitude: f64,
         lon_dpp: f64,
         lat_dpp: f64,
@@ -654,13 +656,13 @@ impl<'a> CameraDomain<'a> {
         let (lon_over, lat_over) =
             if cfg.is_enabled() { (cfg.max_overscroll * lon_dpp, cfg.max_overscroll * lat_dpp) } else { (0.0, 0.0) };
 
-        let pole_max = self.pole_limit(self.projection.apparent_zoom(MercatorZoom(zoom), latitude), latitude);
+        let pole_max = self.pole_limit(self.projection.apparent_zoom(zoom, latitude), latitude);
         let phys_max_lat = pole_max.unwrap_or(MAX_ELASTIC_GLOBE_LAT).max(MAX_ELASTIC_GLOBE_LAT);
 
         let geo_bounds =
             limits.bounds.filter(|_| !self.relaxes_screen_bounds(regimes) || mode != ConstrainMode::Screen).map(|b| {
                 if let Some(bounds) = self.screen {
-                    let scale = zoom_scale(zoom);
+                    let scale = zoom.to_scale();
                     let ((u_min, u_max), (v_min, v_max)) = bounds.inset(self.size, scale);
                     let world = self.projection.world();
                     let sw = world.unproject_from_center(&Point::new(u_min, v_max), scale, WrapMode::Unwrapped);
@@ -718,16 +720,16 @@ impl<'a> CameraDomain<'a> {
         let rest_max = limits.max_zoom;
         let globe = projection.globe_transition() > 0.0;
         let base_rest = if globe {
-            projection.zoom_for_apparent(ApparentZoom(limits.min_zoom), latitude).0
+            projection.zoom_for_apparent(ApparentZoom::from_limit(limits.min_zoom), latitude).as_f64()
         } else {
-            self.min_zoom().0
+            self.min_zoom().as_f64()
         };
         let screen_floor = self.screen_floor();
         let raise = |base: f64| screen_floor.map_or(base, |floor| base.max(floor.min(rest_max)));
         let rest_min = if relax_screen { base_rest } else { raise(base_rest) }.min(rest_max);
 
         let base_phys = if globe {
-            projection.zoom_for_apparent(ApparentZoom(MIN_ZOOM), latitude).0
+            projection.zoom_for_apparent(ApparentZoom::from_limit(MIN_ZOOM), latitude).as_f64()
         } else {
             let min_scale = zoom_scale(MIN_ZOOM);
             let floor = self.min_scale_for_mode(limits.constrain_mode, min_scale);
@@ -748,7 +750,7 @@ impl<'a> CameraDomain<'a> {
     pub(crate) fn pitch(&self, apparent: ApparentZoom) -> AxisDomain {
         let limits = self.limits;
         let cfg = limits.elasticity.pitch;
-        let rest_max = limits.max_pitch_rad_at(apparent.0);
+        let rest_max = limits.max_pitch_rad_at(apparent);
         let rest_min = limits.min_pitch_rad().min(rest_max);
         let max_over = if cfg.is_enabled() { cfg.max_overscroll_rad() } else { 0.0 };
         AxisDomain::new(
@@ -771,13 +773,13 @@ impl<'a> CameraDomain<'a> {
 
     pub(crate) fn bearing(&self, apparent: ApparentZoom, latch: Option<BearingLatch>) -> Option<f64> {
         match latch {
-            None => self.limits.bearing.locked_bearing_rad_at(apparent.0),
+            None => self.limits.bearing.locked_bearing_rad_at(apparent),
             Some(l) if l.is_locked() => l.eval_at(self.limits.bearing, apparent).map(mln_style::math::deg2rad),
             Some(_) => None,
         }
     }
 
-    pub(crate) fn constrain_pose(
+    pub(super) fn constrain_pose(
         &self,
         mut pose: Pose,
         intent: ZoomIntent,
@@ -844,19 +846,20 @@ impl<'a> CameraDomain<'a> {
         let relax = self.relaxes_screen_bounds(regimes);
         let zoom_at = |latitude| {
             let zoom = match intent {
-                ZoomIntent::Absolute => scale_zoom(pose.scale),
-                ZoomIntent::KeepApparent(apparent) => self.projection.zoom_for_apparent(apparent, latitude).0,
+                ZoomIntent::Absolute => MercatorZoom::from_scale(pose.scale),
+                ZoomIntent::KeepApparent(apparent) => self.projection.zoom_for_apparent(apparent, latitude),
             };
             match regimes.zoom {
-                Regime::Resting => self.zoom(latitude, relax).clamp_resting(zoom),
-                Regime::Elastic => self.zoom(latitude, relax).clamp_physical(zoom),
-                Regime::PhysicalOnly => {
-                    zoom.clamp(self.projection.zoom_for_apparent(ApparentZoom(MIN_ZOOM), latitude).0, MAX_ZOOM)
-                }
+                Regime::Resting => MercatorZoom::from_public(self.zoom(latitude, relax).clamp_resting(zoom.as_f64())),
+                Regime::Elastic => MercatorZoom::from_public(self.zoom(latitude, relax).clamp_physical(zoom.as_f64())),
+                Regime::PhysicalOnly => zoom.clamp(
+                    self.projection.zoom_for_apparent(ApparentZoom::from_limit(MIN_ZOOM), latitude),
+                    MercatorZoom::from_public(MAX_ZOOM),
+                ),
             }
         };
         let zoom = zoom_at(lat);
-        let mut scale = zoom_scale(zoom);
+        let mut scale = zoom.to_scale();
         let ws = world_size(scale);
         let focus = if center == original { pose.focus } else { world.project_from_center(&center, 1.0 / TILE_SIZE_D) };
         let (x, y) = (focus.x * ws, focus.y * ws);
@@ -879,7 +882,7 @@ impl<'a> CameraDomain<'a> {
                 let lon = clamp(center.longitude(), ua);
                 let lat = clamp(lat, va);
                 if lat != center.latitude() {
-                    scale = zoom_scale(zoom_at(lat));
+                    scale = zoom_at(lat).to_scale();
                 }
                 if (lon, lat) == (center.longitude(), center.latitude()) {
                     focus
@@ -901,20 +904,19 @@ impl<'a> CameraDomain<'a> {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum PanSpace {
     Flat { scale: f64 },
-    Globe { zoom: f64, lat: f64, lon_dpp: f64, lat_dpp: f64 },
+    Globe { zoom: MercatorZoom, lat: f64, lon_dpp: f64, lat_dpp: f64 },
 }
 
 impl PanSpace {
     #[must_use]
-    fn for_pose(zoom: f64, lat: f64, projection: &ViewProjection) -> Self {
+    fn for_pose(zoom: MercatorZoom, lat: f64, projection: &ViewProjection) -> Self {
         if projection.globe_transition() > 0.0 {
-            let radius_px =
-                VerticalPerspectiveProjection::globe_radius_at(projection.apparent_zoom(MercatorZoom(zoom), lat));
+            let radius_px = VerticalPerspectiveProjection::globe_radius_at(projection.apparent_zoom(zoom, lat));
             let lat_dpp = if !radius_px.is_finite() || radius_px <= 1e-6 { 0.0 } else { (180.0 / PI) / radius_px };
             let lon_dpp = lat_dpp / mln_style::math::deg2rad(lat).cos().max(0.05);
             Self::Globe { zoom, lat, lon_dpp, lat_dpp }
         } else {
-            Self::Flat { scale: zoom_scale(zoom) }
+            Self::Flat { scale: zoom.to_scale() }
         }
     }
 

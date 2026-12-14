@@ -730,7 +730,7 @@ fn the_globe_cover_keeps_consistent_detail_across_latitudes() {
     // equator to the north pole at constant apparent size.
     let z_eq = 3.0;
     let cover_at = |lat: f64, tolerance: f64| {
-        let zoom = projection.zoom_for_apparent(crate::camera::ApparentZoom(z_eq), lat).0;
+        let zoom = z_eq + projection.zoom_delta_for_latitudes(0.0, lat);
         let transform = globe(1024, &at(lat, 0.0, zoom));
         let mut parameters = TileCoverParameters { zoom_tolerance: tolerance, ..params(&transform) };
         parameters.requested_zoom = Some(zoom);
@@ -766,7 +766,7 @@ fn the_globe_cover_keeps_consistent_detail_across_latitudes() {
     // At higher equatorial zoom (z_eq = 8.0) over the north pole, the polar
     // tiles stay coarse to match their physical size instead of exploding
     // into 256 zoom-8 slivers.
-    let high_zoom = projection.zoom_for_apparent(crate::camera::ApparentZoom(8.0), 85.0).0;
+    let high_zoom = 8.0 + projection.zoom_delta_for_latitudes(0.0, 85.0);
     let pole_high = globe(1024, &at(85.0, 0.0, high_zoom));
     let mut pole_params = params(&pole_high);
     pole_params.requested_zoom = Some(high_zoom);

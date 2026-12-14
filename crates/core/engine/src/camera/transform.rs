@@ -12,7 +12,7 @@ use mln_style::size::Size;
 use mln_style::time::Instant;
 use parking_lot::Mutex;
 
-use crate::camera::constraints::{AxisRegimes, BearingLatch, Regime, ZoomIntent};
+use crate::camera::constraints::{AxisRegimes, BearingLatch, Regime};
 use crate::camera::{
     AnimationOptions, CameraLimits, CameraOptions, CameraProjection, CenterAndBearing, ConstrainMode,
     FreeCameraOptions, GlobePanMode, MercatorZoom, NorthOrientation, ProjectionResolver, TransformState, TransitionEnd,
@@ -87,12 +87,13 @@ pub(crate) enum TransformEvent {
 /// Camera properties owned by a motion. An anchor can own the center
 /// without a pan being part of the gesture reported to the host.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct CameraFields(u8);
+pub(crate) struct CameraFields(u8);
 
 impl CameraFields {
-    const NONE: Self = Self(0);
-    const CENTER: Self = Self(1 << 0);
-    const ZOOM: Self = Self(1 << 1);
+    pub(super) const NONE: Self = Self(0);
+    pub(super) const CENTER: Self = Self(1 << 0);
+    pub(super) const ZOOM: Self = Self(1 << 1);
+    pub(crate) const POSITION: Self = Self(Self::CENTER.0 | Self::ZOOM.0);
     const BEARING: Self = Self(1 << 2);
     const PITCH: Self = Self(1 << 3);
     const PADDING: Self = Self(1 << 4);
@@ -106,7 +107,7 @@ impl CameraFields {
     fn intersects(self, other: Self) -> bool {
         !(self & other).is_empty()
     }
-    fn contains(self, other: Self) -> bool {
+    pub(super) fn contains(self, other: Self) -> bool {
         self & other == other
     }
     fn remove(&mut self, other: Self) {
@@ -269,7 +270,7 @@ impl Transform {
         if camera.center.is_some() && self.in_transition() {
             self.cancel_transitions();
         }
-        self.state.commit_pose(self.view().params().pose, ZoomIntent::Absolute, self.regimes(), None);
+        self.state.commit_pose(self.view().params().pose, CameraFields::NONE, self.regimes(), None);
         let center_after = self.view().padding().center_in(self.view().size());
         let shift = ScreenCoordinate::new(center_after.x - center_before.x, center_after.y - center_before.y);
         self.move_held_pixels(&held, shift);
@@ -527,13 +528,13 @@ impl Transform {
         let target = if !animated && (bounds_changed || constrain_changed) {
             let mut preview = self.state.clone();
             preview.rebase_copy_for_limits();
-            preview.resolve_pose(preview.view().params().pose, ZoomIntent::Absolute, AxisRegimes::RESTING, None)
+            preview.resolve_pose(preview.view().params().pose, CameraFields::NONE, AxisRegimes::RESTING, None)
         } else {
-            self.state.resolve_pose(before.params().pose, ZoomIntent::Absolute, AxisRegimes::RESTING, None)
+            self.state.resolve_pose(before.params().pose, CameraFields::NONE, AxisRegimes::RESTING, None)
         };
         let (from, to) = (before.center(WrapMode::Unwrapped), target.center());
         let moved = (to.latitude() - from.latitude()).abs() > 1e-9 || (to.longitude() - from.longitude()).abs() > 1e-9;
-        let zoomed = moved || (target.zoom().0 - before.zoom()).abs() > 1e-9;
+        let zoomed = moved || (target.zoom() - before.mercator_zoom()).abs() > 1e-9;
         let tilted = (target.pose.pitch - before.pitch()).abs() > 1e-9;
         let turned = mln_style::math::wrap(target.pose.bearing - before.bearing_rad(), -PI, PI).abs() > 1e-6;
         if !(zoomed || tilted || turned) {
@@ -541,7 +542,7 @@ impl Transform {
         }
         Ok(Some(CameraOptions {
             center: moved.then_some(to),
-            zoom: zoomed.then_some(target.zoom().0),
+            zoom: zoomed.then_some(target.zoom().as_f64()),
             pitch: tilted.then(|| mln_style::math::rad2deg(target.pose.pitch)),
             bearing: turned.then(|| mln_style::math::rad2deg(target.pose.bearing)),
             ..Default::default()
@@ -554,7 +555,7 @@ impl Transform {
 
     pub(crate) fn at_zoom(&self, zoom: f64) -> TransformState {
         let mut state = self.state.clone();
-        state.set_projection(self.state.projection_at(MercatorZoom(zoom)));
+        state.set_projection(self.state.projection_at(MercatorZoom::from_public(zoom)));
         state
     }
 
@@ -620,7 +621,7 @@ impl Transform {
 
     pub(crate) fn set_north_orientation(&mut self, orientation: NorthOrientation) {
         self.state.set_north_orientation(orientation);
-        self.state.commit_pose(self.view().params().pose, ZoomIntent::Absolute, self.regimes(), None);
+        self.state.commit_pose(self.view().params().pose, CameraFields::NONE, self.regimes(), None);
     }
 
     pub(crate) fn set_center_clamped_to_ground(&mut self, clamped: bool) {
@@ -663,8 +664,7 @@ impl Transform {
 
     #[must_use]
     pub(crate) fn is_camera_moving(&self) -> bool {
-        self.gesture.in_progress()
-            || self.moving.intersects(CameraFields::CENTER | CameraFields::ZOOM | CameraFields::BEARING)
+        self.gesture.in_progress() || self.moving.intersects(CameraFields::POSITION | CameraFields::BEARING)
     }
 
     #[must_use]

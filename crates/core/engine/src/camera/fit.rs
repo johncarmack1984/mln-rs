@@ -5,10 +5,10 @@ use mln_style::error::Error;
 use mln_style::geo::{LatLng, LatLngBounds, WrapMode};
 use mln_style::geometry::Point;
 
-use crate::camera::constraints::{AxisRegimes, ZoomIntent};
+use crate::camera::constraints::AxisRegimes;
 use crate::camera::map_view::ViewProjection;
-use crate::camera::transform::Transform;
 use crate::camera::transform::anchor::FlatCameraFrame;
+use crate::camera::transform::{CameraFields, Transform};
 use crate::camera::view::max_mercator_horizon_angle;
 use crate::camera::view_converter::lat_lng_for_pixel;
 use crate::camera::{
@@ -228,10 +228,10 @@ fn camera_for_lat_lngs_on_globe(
 
     // Solve with the padding and pitch the returned camera is shown with.
     let mut state = transform.state().clone();
-    let mut pose = state.pose_at(fit_center, MercatorZoom(fit_zoom));
+    let mut pose = state.pose_at(fit_center, MercatorZoom::from_public(fit_zoom));
     pose.padding = *padding;
     pose.roll = 0.0;
-    state.commit_pose(pose, ZoomIntent::Absolute, AxisRegimes::POSITION, None);
+    state.commit_pose(pose, CameraFields::POSITION, AxisRegimes::POSITION, None);
     let matrix = state.view().globe_view_projection_matrix();
     let size = state.view().size();
     let width = f64::from(size.width);
@@ -804,8 +804,11 @@ fn camera_for_box_globe(
     let (sin_p, cos_p) = view.pitch().sin_cos();
     let (sin_psi, cos_psi) = (view.roll() - view.north_orientation_angle()).sin_cos();
     let fit_scale = perspective_box_scale(&relative, (0.5 * vw, 0.5 * vh), d, (sin_p, cos_p), (sin_psi, cos_psi))?;
-    let zoom =
-        view.params().projection.zoom_for_apparent(view.apparent_zoom() + fit_scale.log2(), target_center.latitude()).0;
+    let zoom = view
+        .params()
+        .projection
+        .zoom_for_apparent(view.apparent_zoom() + fit_scale.log2(), target_center.latitude())
+        .as_f64();
     Some((view.lat_lng_near_center(&target_center), zoom))
 }
 

@@ -737,7 +737,7 @@ mod globe {
         let whole_zoom = |zoom: f64| if state.round_zoom { zoom.round() } else { zoom.floor() };
 
         let center_lat_lng = transform.center(mln_style::geo::WrapMode::Unwrapped);
-        let center_scale_log2 = transform.params().projection.zoom_offset(center_lat_lng.latitude());
+        let equator_shift = transform.params().projection.zoom_delta_for_latitudes(center_lat_lng.latitude(), 0.0);
         let center_unit = VerticalPerspectiveProjection::surface_vector(&center_lat_lng);
         // Over terrain, the center at its altitude, where the camera stands
         // it on the ground. Without terrain the ground is at sea level, as
@@ -814,7 +814,7 @@ mod globe {
             let dist_3d = to_camera.length();
             let cos_incidence =
                 if dist_3d > 0.0 { (nearest.dot(to_camera) / dist_3d).clamp(min_cos_incidence, 1.0) } else { 1.0 };
-            let latitude_offset = tile_max_cos_lat(&tile).log2() - center_scale_log2;
+            let latitude_offset = tile_max_cos_lat(&tile).log2() + equator_shift;
             let desired_z = whole_zoom(tile_zoom.zoom_for_sphere(dist_3d, cos_incidence, latitude_offset));
             let target_zoom = desired_z.clamp(0.0, f64::from(max_zoom)) as u8;
 
