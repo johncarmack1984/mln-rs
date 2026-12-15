@@ -680,6 +680,10 @@ impl Runtime {
     }
 
     fn from_context(context: mln_engine::Context) -> Result<Runtime, Error> {
+        // The first map that uses the system's fonts waits until their
+        // matcher loads. Loading it from the runtime's start lets that
+        // overlap whatever the host does before it creates the map.
+        mln_engine::text::system_fonts::prefetch();
         let queued = BurstCounter::default();
         let failure = Arc::new(OnceLock::new());
         let queue = CoreQueue::default();
@@ -848,9 +852,6 @@ impl Runtime {
         let published = Arc::new(Published::new(options.event_mask));
         let map = Map::new(MapShared::new(id, Arc::clone(&self.shared), &options, Arc::clone(&published)));
         let mut reservation = Reservation { map, committed: false };
-        if options.map.system_fonts {
-            mln_engine::text::system_fonts::prefetch();
-        }
         let result = before_post(reservation.map.clone())?;
         let resolver = reply.into_resolver();
         reservation.committed = true;
