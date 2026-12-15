@@ -1,11 +1,11 @@
 use std::path::PathBuf;
 
+use mln_engine::geo::EdgeInsets;
 use mln_engine::tile::feature::Feature;
 use mln_style::bitmap::PremultipliedImage;
 
 use crate::operations::{Camera, Operation};
 use crate::options::{MapMode, Query, TerrainSkirtLength, TestOptions};
-use crate::padding::Padding;
 
 /// Why a call to a [`TestMap`] failed.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -72,8 +72,8 @@ pub trait TestMap {
     /// The rendered features that `query` finds in the last image.
     fn query(&mut self, query: &Query) -> Result<Vec<Feature>, MapError>;
 
-    /// The camera's padding.
-    fn padding(&mut self) -> Result<Padding, MapError>;
+    /// The viewport's padding.
+    fn padding(&mut self) -> Result<EdgeInsets, MapError>;
 
     /// Logs what the map is waiting for, for a test that timed out.
     fn dump_debug_logs(&mut self) {}

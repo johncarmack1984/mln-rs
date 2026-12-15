@@ -140,7 +140,7 @@ fn map_view(view: &mln_map_view, registry: &StyleRegistry) -> Result<MapView, Er
         camera: Camera {
             center: geo::lat_lng(camera.center)?,
             center_altitude: camera.center_altitude,
-            padding: geo::edge_insets(camera.padding, "view padding")?,
+            focus: geo::focus(camera.focus, "view camera")?,
             zoom: camera.zoom,
             bearing: camera.bearing,
             pitch: camera.pitch,
@@ -152,6 +152,7 @@ fn map_view(view: &mln_map_view, registry: &StyleRegistry) -> Result<MapView, Er
             scale_factor: view.extent.scale_factor,
         },
         viewport: Viewport {
+            padding: geo::edge_insets(viewport.padding, "view padding")?,
             north_orientation: north_orientation(viewport.north_orientation)?,
             frustum_offset: geo::edge_insets(viewport.frustum_offset, "view frustum offset")?,
             center_clamped_to_ground: viewport.center_clamped_to_ground,
@@ -174,6 +175,7 @@ pub(crate) fn from_map_view(view: &MapView) -> mln_map_view {
             scale_factor: view.extent.scale_factor,
         },
         viewport: mln_map_viewport {
+            padding: geo::from_edge_insets(viewport.padding),
             north_orientation: match viewport.north_orientation {
                 NorthOrientation::Upwards => MLN_NORTH_ORIENTATION_UP,
                 NorthOrientation::Rightwards => MLN_NORTH_ORIENTATION_RIGHT,

@@ -434,7 +434,7 @@ fn drawn_at(transform: &Transform, lat_lng: &LatLng, height: f64) -> ScreenCoord
 /// down): above it, a line of sight doesn't descend to the ground.
 fn horizon_row(transform: &Transform) -> f64 {
     let view = transform.view();
-    view.padding().center_in(view.size()).y - view.mercator_horizon()
+    view.focal_point().y - view.mercator_horizon()
 }
 
 // Within about a pixel: the eye can't tell a grabbed point from the pointer
@@ -551,7 +551,7 @@ fn anchored_moves_on_a_raised_pitched_flat_map_hold_their_ground() {
         let off = off_by(&transform, &grabbed, anchor);
         assert!(off < ABOUT_A_PIXEL, "{ms} ms of the ease: the ground is {off} px off");
     }
-    let camera = transform.camera_options(None);
+    let camera = transform.camera_options();
     assert_eq!((Some(11.5), Some(1000.0)), (camera.zoom, camera.center_altitude), "the ease ends where it asked");
 }
 
@@ -623,7 +623,7 @@ fn from_straight_above_at_sea_level_gestures_move_as_the_state_converts() {
     assert_abs_diff_eq!(expected_center.longitude(), actual.longitude(), epsilon = 1e-9);
 
     let mut expected = transform.state().clone();
-    let before = transform.camera_options(None);
+    let before = transform.camera_options();
     let location = expected.view().screen_coordinate_to_lat_lng(&anchor, WrapMode::Unwrapped).unwrap();
     transform
         .apply_camera_delta(&CameraDelta {
@@ -637,7 +637,7 @@ fn from_straight_above_at_sea_level_gestures_move_as_the_state_converts() {
     expected.set_bearing_rad(deg2rad(before.bearing.unwrap() - 12.0));
     expected.set_lat_lng_zoom(&UnwrappedLatLng::as_given(before.center.unwrap()), before.zoom.unwrap() + 1.3f64.log2());
     expected.move_lat_lng(&location, &anchor).unwrap();
-    let (expected, actual) = (expected.camera_options(None), transform.camera_options(None));
+    let (expected, actual) = (expected.camera_options(), transform.camera_options());
     assert_eq!((expected.zoom, expected.bearing), (actual.zoom, actual.bearing), "the pinch");
     let (expected, actual) = (expected.center.unwrap(), actual.center.unwrap());
     assert_abs_diff_eq!(expected.latitude(), actual.latitude(), epsilon = 1e-9);
@@ -673,7 +673,7 @@ fn a_tilt_that_carries_its_anchor_into_the_sky_turns_around_the_center() {
         };
         transform.apply_camera_delta(&delta).unwrap();
         assert!(anchor.y < horizon_row(&transform), "the tilt carries the anchor into the sky");
-        transform.camera_options(None)
+        transform.camera_options()
     };
     assert_eq!(tilt(false), tilt(true), "a gesture's tilt");
 
@@ -745,7 +745,7 @@ fn a_turn_under_a_roll_holds_only_a_point_on_the_ground() {
     assert!(!descends(sky) && descends(ground), "the roll turns the horizon upright");
     assert!(sky.y > horizon_row(&transform), "below the row of the unrolled horizon");
 
-    assert_eq!(turn(None).camera_options(None), turn(Some(sky)).camera_options(None), "a turn around the sky");
+    assert_eq!(turn(None).camera_options(), turn(Some(sky)).camera_options(), "a turn around the sky");
 
     let grabbed = flat_ground_under(&transform, ground);
     let off = off_by(&turn(Some(ground)), &grabbed, ground);
@@ -778,7 +778,7 @@ fn a_drag_back_from_the_sky_pans_on_the_center_plane() {
                 CameraDelta { offset: Some(offset), anchor: anchored.then_some(pointer), phase, ..Default::default() };
             transform.apply_camera_delta(&delta).unwrap();
         }
-        transform.camera_options(None)
+        transform.camera_options()
     };
     assert_eq!(pan(false), pan(true));
 }
@@ -942,12 +942,12 @@ fn high_pitch_pan_respects_bearing_roll_padding_and_altitude(
         bearing: Some(bearing),
         pitch: Some(85.0),
         roll: Some(roll),
-        padding: Some(padding),
         center_altitude: Some(altitude),
         ..Default::default()
     });
+    transform.set_padding(&padding, PaddingKeep::Center);
     let view = transform.view();
-    let center = view.padding().center_in(view.size());
+    let center = view.focal_point();
     // Screen direction pointing down into the foreground under `roll`.
     let (sin_r, cos_r) = deg2rad(roll).sin_cos();
     // Unrolled (u=0, v=-1) maps to screen (sx = sin_r, sy = -cos_r), so in
@@ -1078,8 +1078,8 @@ fn anchored_zoom_at_extreme_pitch_is_bounded_continuous_and_reversible() {
         let scale0 = base.view().scale();
         let before = world_px(&base, scale0);
         let horizon = horizon_row(&base);
-        let true_horizon = base.view().padding().center_in(base.view().size()).y
-            - base.view().camera_to_center_distance() / base.view().pitch().tan();
+        let true_horizon =
+            base.view().focal_point().y - base.view().camera_to_center_distance() / base.view().pitch().tan();
         let zoom_shift = |y: f64| {
             let mut t = setup(pitch);
             t.apply_camera_delta(&CameraDelta {
@@ -1276,7 +1276,7 @@ fn anchored_pivots_at_extreme_pitch_slide_smoothly_to_center() {
     })
     .unwrap();
     snap.update_transitions(None);
-    assert_abs_diff_eq!(snap.camera_options(None).bearing.unwrap(), 0.0, epsilon = 1e-6);
+    assert_abs_diff_eq!(snap.camera_options().bearing.unwrap(), 0.0, epsilon = 1e-6);
     assert!((world_px(&snap).x - before.x).hypot(world_px(&snap).y - before.y) < 1e-6);
 
     let mut tilt = setup();

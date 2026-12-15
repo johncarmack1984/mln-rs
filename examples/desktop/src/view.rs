@@ -406,7 +406,7 @@ struct View {
     gestures_animating: bool,
     /// When the recognizer next needs a tick, outside the frames it asks for.
     gestures_deadline: Option<Instant>,
-    /// Keep wheel/pinch/tap zoom anchored at the padded camera center (Follow mode).
+    /// Keep wheel/pinch/tap zoom anchored at the camera's center (Follow mode).
     center_anchored_zoom: bool,
     /// Whether the most recent `PointerDown` was a primary click/touch (vs right-click).
     last_pointer_primary: bool,
@@ -557,8 +557,8 @@ impl View {
                 LabEffect::Camera(update) => {
                     self.map_mut().update_camera(&update);
                 }
-                LabEffect::FitBounds { bounds, padding, mode, duration_ms } => {
-                    let update = mln_example_common::lab::fit_bounds_update(padding, mode, duration_ms);
+                LabEffect::FitBounds { bounds, margin, mode, duration_ms } => {
+                    let update = mln_example_common::lab::fit_bounds_update(margin, mode, duration_ms);
                     log_failure(self.map_mut().fit_camera(&CameraFitArea::Bounds(bounds), &update));
                 }
                 LabEffect::SetProjection(spec) => {
@@ -1431,7 +1431,7 @@ impl View {
     }
 }
 
-/// A discrete delta that zooms `levels` around the padded camera center, as a
+/// A discrete delta that zooms `levels` around the camera's center, as a
 /// button or a key does.
 fn zoom_step(levels: f64) -> Input {
     Input::Delta {

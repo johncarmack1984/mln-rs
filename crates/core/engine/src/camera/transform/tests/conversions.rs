@@ -1,5 +1,5 @@
 //! Where the flat map draws a location and which location a point shows:
-//! world copies, padding, anchors, moves, tile matrices and the Mercator
+//! world copies, the viewport's padding, anchors, moves, tile matrices and the Mercator
 //! transform's answers.
 
 use approx::{assert_abs_diff_eq, assert_relative_eq, assert_ulps_eq};
@@ -180,56 +180,136 @@ fn a_jump_around_an_anchor_holds_the_location_under_it(#[case] change: CameraOpt
     assert_abs_diff_eq!(anchor.y, point.y, epsilon = 1e-6);
 
     for transform in [&centered, &anchored] {
-        let options = transform.camera_options(None);
+        let options = transform.camera_options();
         assert_abs_diff_eq!(change.zoom.unwrap_or(10.0), options.zoom.unwrap(), epsilon = 1e-9);
         assert_abs_diff_eq!(change.bearing.unwrap_or(0.0), options.bearing.unwrap(), epsilon = 1e-9);
         assert_abs_diff_eq!(change.pitch.unwrap_or(0.0), options.pitch.unwrap(), epsilon = 1e-9);
     }
 }
 
-/// Padding moves the point that shows the center to the middle of the area
-/// it leaves, and keeps the center, in both perspective and oblique views.
+/// The location `transform` shows at `pixel`.
+fn shown_at(transform: &Transform, pixel: ScreenCoordinate) -> LatLng {
+    transform.screen_coordinate_to_lat_lng(&pixel, WrapMode::Unwrapped).unwrap()
+}
+
+fn assert_same_place(expected: LatLng, actual: LatLng) {
+    assert_abs_diff_eq!(expected.latitude(), actual.latitude(), epsilon = 1e-10);
+    assert_abs_diff_eq!(expected.longitude(), actual.longitude(), epsilon = 1e-10);
+}
+
+/// By default, a change of the viewport's padding keeps the center, which
+/// moves to the new focal point, and the picture moves with it, in both
+/// perspective and oblique views.
 #[rstest]
 #[case::perspective(CameraProjection::Perspective)]
 #[case::oblique(CameraProjection::oblique(0.4, -0.75))]
-fn padding_moves_the_center_to_the_middle_of_the_padded_area(#[case] camera_projection: CameraProjection) {
+fn a_padding_change_keeps_the_center_by_default(#[case] camera_projection: CameraProjection) {
     let mut transform = sized(1000, 1000);
     transform.set_camera_projection(camera_projection);
     let target = ll(10.0, -100.0);
     transform.jump_to(&CameraOptions { center: Some(target), zoom: Some(10.0), ..Default::default() });
-    let at =
-        |transform: &Transform, y| transform.screen_coordinate_to_lat_lng(&sc(500.0, y), WrapMode::Wrapped).unwrap();
-    let (middle, upper) = (at(&transform, 500.0), at(&transform, 250.0));
+    let (middle, upper) = (shown_at(&transform, sc(500.0, 500.0)), shown_at(&transform, sc(500.0, 250.0)));
 
-    transform.jump_to(&CameraOptions { padding: Some(insets(500.0, 0.0, 0.0, 0.0)), ..Default::default() });
+    transform.set_padding(&insets(500.0, 0.0, 0.0, 0.0), PaddingKeep::default());
     assert_ulps_eq!(10.0, center(&transform).latitude());
     assert_ulps_eq!(-100.0, center(&transform).longitude());
     let drawn = transform.lat_lng_to_screen_coordinate(&target);
     assert_abs_diff_eq!(500.0, drawn.x, epsilon = 1e-9);
     assert_abs_diff_eq!(750.0, drawn.y, epsilon = 1e-9);
-    for (expected, y) in [(middle, 750.0), (upper, 500.0)] {
-        let actual = at(&transform, y);
-        assert_abs_diff_eq!(expected.latitude(), actual.latitude(), epsilon = 1e-10);
-        assert_abs_diff_eq!(expected.longitude(), actual.longitude(), epsilon = 1e-10);
+    assert_same_place(middle, shown_at(&transform, sc(500.0, 750.0)));
+    assert_same_place(upper, shown_at(&transform, sc(500.0, 500.0)));
+}
+
+/// A change of the viewport's padding that keeps the picture moves nothing
+/// on the screen of an unpitched flat map: the location at the new focal
+/// point becomes the center.
+#[rstest]
+#[case::north_up(0.0)]
+#[case::turned(30.0)]
+fn a_padding_change_that_keeps_the_picture_moves_nothing_on_screen(#[case] bearing: f64) {
+    let mut transform = sized(1000, 800);
+    transform.jump_to(&CameraOptions {
+        center: Some(ll(10.0, -100.0)),
+        zoom: Some(10.0),
+        bearing: Some(bearing),
+        ..Default::default()
+    });
+    transform.set_padding(&insets(0.0, 100.0, 0.0, 0.0), PaddingKeep::Center);
+    let pixels = [sc(550.0, 400.0), sc(120.0, 700.0), sc(900.0, 60.0)];
+    let before = pixels.map(|pixel| shown_at(&transform, pixel));
+    let focal = sc(200.0 + 0.5 * 600.0, 100.0 + 0.5 * 400.0);
+    let at_focal_point = shown_at(&transform, focal);
+
+    transform.set_padding(&insets(100.0, 200.0, 300.0, 200.0), PaddingKeep::Picture);
+    assert_same_place(at_focal_point, unwrapped_center(&transform));
+    for (pixel, location) in pixels.into_iter().zip(before) {
+        assert_same_place(location, shown_at(&transform, pixel));
     }
 }
 
-/// Padding that would animate through NaN, from infinite padding, keeps the
-/// insets it has.
+/// A change of the viewport's padding that keeps the picture of a pitched
+/// view, flat or on the globe, makes the location drawn at the new focal
+/// point the center, and it stays where it drew.
+#[rstest]
+#[case::flat(sized(800, 600), 10.0)]
+#[case::globe(globe(ll(0.0, 0.0), 0.0, 0.0, 0.0), 5.0)]
+fn a_pitched_padding_change_that_keeps_the_picture_keeps_the_location_at_the_new_focal_point(
+    #[case] mut transform: Transform,
+    #[case] zoom: f64,
+) {
+    transform.jump_to(&CameraOptions {
+        center: Some(ll(10.0, -100.0)),
+        zoom: Some(zoom),
+        bearing: Some(30.0),
+        pitch: Some(50.0),
+        ..Default::default()
+    });
+    let focal = sc(200.0 + 0.5 * 400.0, 100.0 + 0.5 * 200.0);
+    let at_focal_point = shown_at(&transform, focal);
+
+    transform.set_padding(&insets(100.0, 200.0, 300.0, 200.0), PaddingKeep::Picture);
+    assert_same_place(at_focal_point, unwrapped_center(&transform));
+    let drawn = transform.lat_lng_to_screen_coordinate(&at_focal_point);
+    assert_abs_diff_eq!(focal.x, drawn.x, epsilon = 1e-6);
+    assert_abs_diff_eq!(focal.y, drawn.y, epsilon = 1e-6);
+}
+
+/// A change of the viewport's padding that keeps the picture keeps the
+/// center where the new focal point, 10 pixels from the top of the view,
+/// shows no location: in the sky above a pitched map, and in the space
+/// around the globe.
+#[rstest]
+#[case::sky(sized(800, 600), 12.0, 85.0)]
+#[case::space(globe(ll(0.0, 0.0), 0.0, 0.0, 0.0), 0.0, 0.0)]
+fn a_padding_change_that_keeps_the_picture_keeps_the_center_where_the_focal_point_shows_no_location(
+    #[case] mut transform: Transform,
+    #[case] zoom: f64,
+    #[case] pitch: f64,
+) {
+    limit(&mut transform, |limits| limits.max_pitch = crate::camera::PitchLimit::Fixed(85.0)).unwrap();
+    let camera =
+        CameraOptions { center: Some(ll(10.0, 20.0)), zoom: Some(zoom), pitch: Some(pitch), ..Default::default() };
+    transform.jump_to(&camera);
+    let before = unwrapped_center(&transform);
+    let padding = insets(0.0, 0.0, 580.0, 0.0);
+
+    transform.set_padding(&padding, PaddingKeep::Picture);
+    assert_eq!(padding, transform.view().padding());
+    assert_eq!(before, unwrapped_center(&transform));
+}
+
+/// A viewport padding with an inset that is negative or not finite leaves
+/// the padding as it was.
 #[test]
-fn infinite_padding_stays_where_animating_it_would_reach_nan() {
-    let mut transform = sized(1000, 1000);
-    let infinite = insets(f64::INFINITY, 0.0, 0.0, 0.0);
-    transform.jump_to(&CameraOptions { padding: Some(infinite), ..Default::default() });
-    assert_eq!(infinite, transform.state().view().padding());
-    transform.jump_to(&CameraOptions { padding: Some(EdgeInsets::default()), ..Default::default() });
-    assert_eq!(infinite, transform.state().view().padding());
-    transform.fly_to(
-        &CameraOptions { padding: Some(EdgeInsets::default()), ..Default::default() },
-        &AnimationOptions::default(),
-        false,
-    );
-    assert_eq!(infinite, transform.state().view().padding());
+fn an_invalid_padding_is_ignored() {
+    let mut transform = sized(800, 600);
+    let padding = insets(0.0, 0.0, 200.0, 0.0);
+    transform.set_padding(&padding, PaddingKeep::Center);
+
+    transform.set_padding(&insets(f64::NAN, 0.0, 0.0, 0.0), PaddingKeep::Center);
+    assert_eq!(padding, transform.view().padding());
+    transform.set_padding(&insets(0.0, -10.0, 0.0, 0.0), PaddingKeep::Picture);
+    assert_eq!(padding, transform.view().padding());
 }
 
 /// A move by an offset brings the location that offset from the middle to
@@ -297,7 +377,7 @@ fn a_gestures_camera_reports_the_world_copy_it_moved_to() {
     transform.move_by(&sc(-2.0 * degree, 0.0), &AnimationOptions::new(Duration::from_secs(10))).unwrap();
     run_to_end(&mut transform, start);
     assert_abs_diff_eq!(181.0, unwrapped_center(&transform).longitude(), epsilon = 1e-6);
-    let reported = transform.camera_options(None).center.unwrap();
+    let reported = transform.camera_options().center.unwrap();
     assert_abs_diff_eq!(unwrapped_center(&transform).longitude(), reported.longitude(), epsilon = 1e-9);
     let point = transform.lat_lng_to_screen_coordinate(&reported);
     assert_abs_diff_eq!(400.0, point.x, epsilon = 1e-6);
@@ -397,12 +477,12 @@ fn mercator_answers() -> Vec<(String, f64)> {
         let mut transform = new_transform();
         transform.set_limits(CameraLimits::fixed()).unwrap();
         transform.resize(size).unwrap();
+        transform.set_padding(&padding, PaddingKeep::Center);
         let options = CameraOptions {
             center: Some(center_ll),
             zoom: Some(zoom),
             bearing: Some(bearing),
             pitch: Some(pitch),
-            padding: Some(padding),
             ..CameraOptions::default()
         };
         transform.jump_to(&options);

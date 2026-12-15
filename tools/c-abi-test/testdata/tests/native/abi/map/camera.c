@@ -15,13 +15,13 @@ static mln_camera_options test_camera(void) {
   mln_camera_options camera = {.size = sizeof(mln_camera_options)};
   camera.fields = MLN_CAMERA_OPTION_CENTER | MLN_CAMERA_OPTION_ZOOM |
                   MLN_CAMERA_OPTION_BEARING | MLN_CAMERA_OPTION_PITCH |
-                  MLN_CAMERA_OPTION_PADDING | MLN_CAMERA_OPTION_ANCHOR;
+                  MLN_CAMERA_OPTION_FOCUS | MLN_CAMERA_OPTION_ANCHOR;
   camera.center.latitude = 37.7749;
   camera.center.longitude = -122.4194;
   camera.zoom = 11.0;
   camera.bearing = 12.0;
   camera.pitch = 30.0;
-  camera.padding = (mln_edge_insets){1.0, 2.0, 3.0, 4.0};
+  camera.focus = (mln_focus){.x = 0.4, .y = 0.6};
   camera.anchor = (mln_screen_point){25.0, 30.0};
   return camera;
 }
@@ -89,10 +89,15 @@ static void camera_nan_zoom(void* descriptor) {
   camera->fields = MLN_CAMERA_OPTION_ZOOM;
   camera->zoom = NAN;
 }
-static void camera_negative_padding(void* descriptor) {
+static void camera_focus_past_the_edge(void* descriptor) {
   mln_camera_options* camera = &((mln_camera_update*)descriptor)->camera;
-  camera->fields = MLN_CAMERA_OPTION_PADDING;
-  camera->padding.right = -1.0;
+  camera->fields = MLN_CAMERA_OPTION_FOCUS;
+  camera->focus = (mln_focus){.x = 0.5, .y = 1.25};
+}
+static void camera_nan_focus(void* descriptor) {
+  mln_camera_options* camera = &((mln_camera_update*)descriptor)->camera;
+  camera->fields = MLN_CAMERA_OPTION_FOCUS;
+  camera->focus = (mln_focus){.x = NAN, .y = 0.5};
 }
 static void camera_nan_anchor(void* descriptor) {
   mln_camera_options* camera = &((mln_camera_update*)descriptor)->camera;
@@ -138,8 +143,10 @@ static const mln_test_validation_case update_cases[] = {
   {"latitude past the pole", camera_latitude_past_the_pole,
    MLN_STATUS_INVALID_ARGUMENT, "within [-90, 90]"},
   {"NaN zoom", camera_nan_zoom, MLN_STATUS_INVALID_ARGUMENT, "must be finite"},
-  {"negative padding", camera_negative_padding, MLN_STATUS_INVALID_ARGUMENT,
-   "greater than or equal to 0"},
+  {"focus past the edge", camera_focus_past_the_edge,
+   MLN_STATUS_INVALID_ARGUMENT, "focus must be within 0 and 1"},
+  {"NaN focus", camera_nan_focus, MLN_STATUS_INVALID_ARGUMENT,
+   "focus must be within 0 and 1"},
   {"NaN anchor", camera_nan_anchor, MLN_STATUS_INVALID_ARGUMENT,
    "screen point values must be finite"},
   {"unknown animation field", animation_unknown_field,
@@ -187,10 +194,15 @@ static void fit_without_size(void* descriptor) {
 static void fit_unknown_field(void* descriptor) {
   ((mln_camera_fit_update*)descriptor)->fit.fields = UINT32_C(1) << 31;
 }
-static void fit_negative_padding(void* descriptor) {
+static void fit_focus_past_the_edge(void* descriptor) {
   mln_camera_fit_options* fit = &((mln_camera_fit_update*)descriptor)->fit;
-  fit->fields = MLN_CAMERA_FIT_OPTION_PADDING;
-  fit->padding.left = -1.0;
+  fit->fields = MLN_CAMERA_FIT_OPTION_FOCUS;
+  fit->focus = (mln_focus){.x = -0.25, .y = 0.5};
+}
+static void fit_center_past_the_pole(void* descriptor) {
+  mln_camera_fit_options* fit = &((mln_camera_fit_update*)descriptor)->fit;
+  fit->fields = MLN_CAMERA_FIT_OPTION_CENTER;
+  fit->center = (mln_lat_lng){.latitude = 90.5, .longitude = 0.0};
 }
 static void fit_negative_margin(void* descriptor) {
   mln_camera_fit_options* fit = &((mln_camera_fit_update*)descriptor)->fit;
@@ -222,8 +234,10 @@ static const mln_test_validation_case fit_update_cases[] = {
   {"fit without size", fit_without_size, MLN_STATUS_OK, NULL},
   {"unknown fit field", fit_unknown_field, MLN_STATUS_INVALID_ARGUMENT,
    "unknown bits"},
-  {"negative padding", fit_negative_padding, MLN_STATUS_INVALID_ARGUMENT,
-   "greater than or equal to 0"},
+  {"focus past the edge", fit_focus_past_the_edge, MLN_STATUS_INVALID_ARGUMENT,
+   "focus must be within 0 and 1"},
+  {"center past the pole", fit_center_past_the_pole,
+   MLN_STATUS_INVALID_ARGUMENT, "within [-90, 90]"},
   {"negative margin", fit_negative_margin, MLN_STATUS_INVALID_ARGUMENT,
    "greater than or equal to 0"},
   {"NaN pitch", fit_nan_pitch, MLN_STATUS_INVALID_ARGUMENT, "must be finite"},
@@ -256,10 +270,10 @@ static const camera_row camera_rows[] = {
    {.size = sizeof(mln_camera_options),
     .fields = MLN_CAMERA_OPTION_PITCH,
     .pitch = 40.0}},
-  {"padding",
+  {"focus",
    {.size = sizeof(mln_camera_options),
-    .fields = MLN_CAMERA_OPTION_PADDING,
-    .padding = {.top = 4.0, .left = 3.0, .bottom = 2.0, .right = 1.0}}},
+    .fields = MLN_CAMERA_OPTION_FOCUS,
+    .focus = {.x = 0.25, .y = 0.75}}},
   {"roll",
    {.size = sizeof(mln_camera_options),
     .fields = MLN_CAMERA_OPTION_ROLL,
@@ -290,19 +304,9 @@ static void assert_camera_field(
   if ((sent->fields & MLN_CAMERA_OPTION_PITCH) != 0U) {
     TEST_ASSERT_DOUBLE_WITHIN_MESSAGE(1e-9, sent->pitch, got->pitch, label);
   }
-  if ((sent->fields & MLN_CAMERA_OPTION_PADDING) != 0U) {
-    TEST_ASSERT_EQUAL_DOUBLE_MESSAGE(
-      sent->padding.top, got->padding.top, label
-    );
-    TEST_ASSERT_EQUAL_DOUBLE_MESSAGE(
-      sent->padding.left, got->padding.left, label
-    );
-    TEST_ASSERT_EQUAL_DOUBLE_MESSAGE(
-      sent->padding.bottom, got->padding.bottom, label
-    );
-    TEST_ASSERT_EQUAL_DOUBLE_MESSAGE(
-      sent->padding.right, got->padding.right, label
-    );
+  if ((sent->fields & MLN_CAMERA_OPTION_FOCUS) != 0U) {
+    TEST_ASSERT_EQUAL_DOUBLE_MESSAGE(sent->focus.x, got->focus.x, label);
+    TEST_ASSERT_EQUAL_DOUBLE_MESSAGE(sent->focus.y, got->focus.y, label);
   }
   if ((sent->fields & MLN_CAMERA_OPTION_ROLL) != 0U) {
     TEST_ASSERT_DOUBLE_WITHIN_MESSAGE(1e-9, sent->roll, got->roll, label);
@@ -796,18 +800,18 @@ static void camera_fits_round_trip_through_the_visible_bounds(void) {
   );
   TEST_ASSERT_DOUBLE_WITHIN(1e-9, fitted.zoom, geometry_fit.zoom);
 
-  // Padding leaves less of the viewport for the region, so the fit zooms out.
+  // A margin leaves less of the view for the region, so the fit zooms out.
   mln_camera_fit_options fit = {.size = sizeof(mln_camera_fit_options)};
-  fit.fields = MLN_CAMERA_FIT_OPTION_PADDING | MLN_CAMERA_FIT_OPTION_BEARING |
+  fit.fields = MLN_CAMERA_FIT_OPTION_MARGIN | MLN_CAMERA_FIT_OPTION_BEARING |
                MLN_CAMERA_FIT_OPTION_PITCH;
-  fit.padding =
+  fit.margin =
     (mln_edge_insets){.top = 64, .left = 64, .bottom = 64, .right = 64};
   fit.bearing = 5.0;
   fit.pitch = 15.0;
-  const mln_camera_options padded = camera_for_bounds(map, region, &fit);
-  TEST_ASSERT_LESS_THAN_DOUBLE(fitted.zoom, padded.zoom);
-  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 5.0, padded.bearing);
-  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 15.0, padded.pitch);
+  const mln_camera_options inset = camera_for_bounds(map, region, &fit);
+  TEST_ASSERT_LESS_THAN_DOUBLE(fitted.zoom, inset.zoom);
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 5.0, inset.bearing);
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 15.0, inset.pitch);
 
   const mln_camera current = query_camera(map).camera;
   TEST_ASSERT_DOUBLE_WITHIN(1e-9, 0.0, current.zoom);
@@ -943,17 +947,17 @@ static void a_fit_command_moves_the_camera_where_the_query_fits(void) {
   set_fixed_limits(map);
   mln_camera_fit_update update = {.size = sizeof(mln_camera_fit_update)};
   update.fit.size = sizeof(mln_camera_fit_options);
-  update.fit.fields = MLN_CAMERA_FIT_OPTION_PADDING |
+  update.fit.fields = MLN_CAMERA_FIT_OPTION_FOCUS |
                       MLN_CAMERA_FIT_OPTION_BEARING |
                       MLN_CAMERA_FIT_OPTION_PITCH;
-  update.fit.padding =
-    (mln_edge_insets){.top = 64, .left = 32, .bottom = 16, .right = 8};
+  update.fit.focus = (mln_focus){.x = 0.5, .y = 0.75};
   update.fit.bearing = 5.0;
   update.fit.pitch = 15.0;
   mln_camera_options start = {.size = sizeof(mln_camera_options)};
   start.fields = MLN_CAMERA_OPTION_CENTER | MLN_CAMERA_OPTION_ZOOM |
                  MLN_CAMERA_OPTION_BEARING | MLN_CAMERA_OPTION_PITCH |
-                 MLN_CAMERA_OPTION_PADDING;
+                 MLN_CAMERA_OPTION_FOCUS;
+  start.focus = (mln_focus){.x = 0.5, .y = 0.5};
   for (size_t index = 0; index < 3; index += 1) {
     const char* label = fit_area_labels[index];
     jump(map, start);
@@ -966,7 +970,7 @@ static void a_fit_command_moves_the_camera_where_the_query_fits(void) {
     assert_camera_matches_fit(&camera, &fit, label);
     TEST_ASSERT_DOUBLE_WITHIN_MESSAGE(1e-9, 5.0, camera.bearing, label);
     TEST_ASSERT_DOUBLE_WITHIN_MESSAGE(1e-9, 15.0, camera.pitch, label);
-    TEST_ASSERT_DOUBLE_WITHIN_MESSAGE(1e-9, 64.0, camera.padding.top, label);
+    TEST_ASSERT_EQUAL_DOUBLE_MESSAGE(0.75, camera.focus.y, label);
   }
   mln_test_destroy_map(map);
   mln_test_destroy_runtime(runtime);
@@ -1006,17 +1010,23 @@ static void assert_region_framed(
   TEST_ASSERT_TRUE_MESSAGE(touching, label);
 }
 
-// A fit keeps the map's padding, such as a bottom sheet's, and fits the area
-// inside it and the margin. The query reports the padding with the rest of
-// the view it computed.
-static void a_fit_keeps_the_maps_padding_and_adds_the_margin(void) {
+static void set_padding(mln_map map, mln_edge_insets padding) {
+  mln_map_options options = {.size = sizeof(mln_map_options)};
+  options.fields = MLN_MAP_OPTION_PADDING;
+  options.padding = padding;
+  MLN_TEST_AWAIT_OK(
+    mln_map_set_options(map, &options, &completion.descriptor, NULL)
+  );
+}
+
+// A fit frames the area in the map's visible area, such as what a bottom
+// sheet leaves, less the margin, with the area's middle at the camera's focus.
+// The query reports the focus with the rest of the view it computed.
+static void a_fit_frames_the_area_in_the_visible_area_less_the_margin(void) {
   mln_runtime runtime = mln_test_create_runtime();
   mln_map map = create_square_map(runtime, 512);
   const mln_edge_insets sheet = {.top = 200};
-  mln_camera_options start = {.size = sizeof(mln_camera_options)};
-  start.fields = MLN_CAMERA_OPTION_PADDING;
-  start.padding = sheet;
-  jump(map, start);
+  set_padding(map, sheet);
 
   mln_camera_fit_update update = {.size = sizeof(mln_camera_fit_update)};
   update.fit.size = sizeof(mln_camera_fit_options);
@@ -1032,24 +1042,64 @@ static void a_fit_keeps_the_maps_padding_and_adds_the_margin(void) {
       query_fit(map, fit_areas[index], &update.fit);
     const mln_camera_option_fields view_fields =
       MLN_CAMERA_OPTION_CENTER | MLN_CAMERA_OPTION_ZOOM |
-      MLN_CAMERA_OPTION_PADDING | MLN_CAMERA_OPTION_BEARING |
+      MLN_CAMERA_OPTION_FOCUS | MLN_CAMERA_OPTION_BEARING |
       MLN_CAMERA_OPTION_PITCH;
     TEST_ASSERT_EQUAL_UINT32_MESSAGE(
       view_fields, fit.fields & view_fields, label
     );
-    TEST_ASSERT_EQUAL_MEMORY_MESSAGE(
-      &sheet, &fit.padding, sizeof(sheet), label
-    );
+    TEST_ASSERT_EQUAL_DOUBLE_MESSAGE(0.5, fit.focus.x, label);
+    TEST_ASSERT_EQUAL_DOUBLE_MESSAGE(0.5, fit.focus.y, label);
 
     MLN_TEST_AWAIT_OK(
       submit_fit_command(map, fit_areas[index], &update, &completion.descriptor)
     );
     const mln_camera camera = query_camera(map).camera;
     assert_camera_matches_fit(&camera, &fit, label);
+    mln_map_snapshot snapshot = {.size = sizeof(mln_map_snapshot)};
+    MLN_TEST_OK(mln_map_get_snapshot(map, &snapshot, NULL));
     TEST_ASSERT_EQUAL_MEMORY_MESSAGE(
-      &sheet, &camera.padding, sizeof(sheet), label
+      &sheet, &snapshot.view.viewport.padding, sizeof(sheet), label
     );
     assert_region_framed(map, frame, 512, label);
+  }
+  mln_test_destroy_map(map);
+  mln_test_destroy_runtime(runtime);
+}
+
+// A fit with a center draws that location at the focal point and zooms as far
+// as every corner of the area stays in the visible area less the margin.
+static void a_fit_with_a_center_draws_it_at_the_focal_point(void) {
+  mln_runtime runtime = mln_test_create_runtime();
+  mln_map map = create_square_map(runtime, 512);
+  const mln_lat_lng center = {.latitude = 36.0, .longitude = -121.0};
+  mln_camera_fit_update update = {.size = sizeof(mln_camera_fit_update)};
+  update.fit.size = sizeof(mln_camera_fit_options);
+  update.fit.fields = MLN_CAMERA_FIT_OPTION_CENTER |
+                      MLN_CAMERA_FIT_OPTION_FOCUS |
+                      MLN_CAMERA_FIT_OPTION_MARGIN;
+  update.fit.center = center;
+  update.fit.focus = (mln_focus){.x = 0.5, .y = 0.75};
+  update.fit.margin =
+    (mln_edge_insets){.top = 16, .left = 16, .bottom = 16, .right = 16};
+  for (size_t index = 0; index < 3; index += 1) {
+    const char* label = fit_area_labels[index];
+    const mln_camera_options fit =
+      query_fit(map, fit_areas[index], &update.fit);
+    TEST_ASSERT_DOUBLE_WITHIN_MESSAGE(
+      1e-9, center.latitude, fit.center.latitude, label
+    );
+    TEST_ASSERT_DOUBLE_WITHIN_MESSAGE(
+      1e-9, center.longitude, fit.center.longitude, label
+    );
+    TEST_ASSERT_EQUAL_DOUBLE_MESSAGE(0.75, fit.focus.y, label);
+
+    MLN_TEST_AWAIT_OK(
+      submit_fit_command(map, fit_areas[index], &update, &completion.descriptor)
+    );
+    const mln_screen_point drawn = projected_pixel(map, center);
+    TEST_ASSERT_DOUBLE_WITHIN_MESSAGE(1e-6, 256.0, drawn.x, label);
+    TEST_ASSERT_DOUBLE_WITHIN_MESSAGE(1e-6, 384.0, drawn.y, label);
+    assert_region_framed(map, update.fit.margin, 512, label);
   }
   mln_test_destroy_map(map);
   mln_test_destroy_runtime(runtime);
@@ -1117,44 +1167,55 @@ static void a_fit_command_fits_the_map_that_earlier_commands_leave(void) {
   mln_test_destroy_runtime(runtime);
 }
 
-typedef struct padding_row {
+typedef struct room_row {
   const char* label;
   mln_edge_insets padding;
   mln_edge_insets margin;
+  mln_focus focus;
   mln_status expected;
-} padding_row;
+} room_row;
 
-static const padding_row padding_rows[] = {
-  {"left and right fill the width",
+static const room_row room_rows[] = {
+  {"padding fills the width",
    {.top = 0, .left = 256, .bottom = 0, .right = 256},
    {0},
+   {.x = 0.5, .y = 0.5},
    MLN_STATUS_INVALID_ARGUMENT},
-  {"top and bottom pass the height",
+  {"padding passes the height",
    {.top = 400, .left = 0, .bottom = 200, .right = 0},
    {0},
+   {.x = 0.5, .y = 0.5},
    MLN_STATUS_INVALID_ARGUMENT},
   {"padding and margin together fill the width",
    {.top = 0, .left = 256, .bottom = 0, .right = 0},
    {.top = 0, .left = 0, .bottom = 0, .right = 256},
+   {.x = 0.5, .y = 0.5},
+   MLN_STATUS_INVALID_ARGUMENT},
+  {"the margin covers the focal point",
+   {0},
+   {.top = 0, .left = 16, .bottom = 0, .right = 0},
+   {.x = 0.0, .y = 0.5},
    MLN_STATUS_INVALID_ARGUMENT},
   {"just under the width and height",
    {.top = 255.5, .left = 255.5, .bottom = 255.5, .right = 255.5},
    {0},
+   {.x = 0.5, .y = 0.5},
    MLN_STATUS_OK},
 };
 
-static void fits_reject_padding_that_leaves_no_room(void) {
+static void fits_reject_a_frame_with_no_room_around_the_focal_point(void) {
   mln_runtime runtime = mln_test_create_runtime();
   mln_map map = create_square_map(runtime, 512);
-  const size_t row_count = sizeof(padding_rows) / sizeof(*padding_rows);
+  const size_t row_count = sizeof(room_rows) / sizeof(*room_rows);
   for (size_t row_index = 0; row_index < row_count; row_index += 1) {
-    const padding_row* row = &padding_rows[row_index];
+    const room_row* row = &room_rows[row_index];
+    set_padding(map, row->padding);
     mln_camera_fit_update update = {.size = sizeof(mln_camera_fit_update)};
     update.fit.size = sizeof(mln_camera_fit_options);
     update.fit.fields =
-      MLN_CAMERA_FIT_OPTION_PADDING | MLN_CAMERA_FIT_OPTION_MARGIN;
-    update.fit.padding = row->padding;
+      MLN_CAMERA_FIT_OPTION_MARGIN | MLN_CAMERA_FIT_OPTION_FOCUS;
     update.fit.margin = row->margin;
+    update.fit.focus = row->focus;
     for (size_t index = 0; index < 3; index += 1) {
       char label[96];
       snprintf(
@@ -1180,7 +1241,7 @@ static void fits_reject_padding_that_leaves_no_room(void) {
       );
       if (row->expected != MLN_STATUS_OK) {
         TEST_ASSERT_NOT_NULL_MESSAGE(
-          strstr(mln_test_completion_diagnostic(&command), "padding"), label
+          strstr(mln_test_completion_diagnostic(&command), "room"), label
         );
         const mln_camera after = query_camera(map).camera;
         TEST_ASSERT_EQUAL_MEMORY_MESSAGE(
@@ -1786,10 +1847,11 @@ MLN_TEST_GROUP {
   RUN_TEST(an_immediate_anchored_pan_keeps_the_dragged_coordinate);
   RUN_TEST(camera_fits_round_trip_through_the_visible_bounds);
   RUN_TEST(a_fit_command_moves_the_camera_where_the_query_fits);
-  RUN_TEST(a_fit_keeps_the_maps_padding_and_adds_the_margin);
+  RUN_TEST(a_fit_frames_the_area_in_the_visible_area_less_the_margin);
+  RUN_TEST(a_fit_with_a_center_draws_it_at_the_focal_point);
   RUN_TEST(a_fit_of_one_coordinate_stops_at_the_maximum_zoom);
   RUN_TEST(a_fit_command_fits_the_map_that_earlier_commands_leave);
-  RUN_TEST(fits_reject_padding_that_leaves_no_room);
+  RUN_TEST(fits_reject_a_frame_with_no_room_around_the_focal_point);
   RUN_TEST(visible_bounds_unwrap_across_the_antimeridian);
   RUN_TEST(visible_bounds_hold_every_corner_of_a_rotated_view);
   RUN_TEST(unbounded_and_world_bounds_stay_distinct);

@@ -336,7 +336,7 @@ fn a_clamp_turned_on_again_mid_ease_heads_for_the_ground_from_where_it_is() {
         last = self::ground(map).0;
     });
     assert!(after < before, "{after} m in one frame once clamped again, {before} m at the start");
-    let camera = map.transform_state().camera_options(None);
+    let camera = map.transform_state().camera_options();
     let center = camera.center.unwrap();
     assert_abs_diff_eq!(destination().latitude(), center.latitude(), epsilon = 1e-9);
     assert_abs_diff_eq!(destination().longitude(), center.longitude(), epsilon = 1e-9);
@@ -410,7 +410,7 @@ fn a_flight_on_the_globe_eases_onto_the_ground() {
     frames(&mut map, clock + Duration::from_millis(990), Duration::from_millis(10), |_, _| {});
 
     assert!(!map.snapshot().transition_in_progress);
-    let camera = map.transform_state().camera_options(None);
+    let camera = map.transform_state().camera_options();
     let center = camera.center.unwrap();
     assert_abs_diff_eq!(destination().latitude(), center.latitude(), epsilon = 1e-9);
     assert_abs_diff_eq!(destination().longitude(), center.longitude(), epsilon = 1e-9);

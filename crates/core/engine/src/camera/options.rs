@@ -32,10 +32,36 @@ pub struct CameraFitUpdate {
     pub animation: AnimationOptions,
 }
 
+/// What a change of the viewport's padding keeps in place.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PaddingKeep {
+    /// The center's location, which moves with the focal point: what the
+    /// camera looks at stays in the middle of what the user can see, as when
+    /// a keyboard or a sheet opens.
+    #[default]
+    Center,
+    /// The picture at the new focal point: the location drawn there, over
+    /// terrain that clamps the center the ground drawn there, becomes the
+    /// center and stays where it is on screen, as when a panel slides over a
+    /// place the user is looking at. An unpitched flat map keeps what it
+    /// draws at the center's height in place too; what draws above or below
+    /// it, and the rest of the picture in a pitched view or on the globe,
+    /// shifts with the perspective. Where the new focal point shows no
+    /// location, as in the sky of a pitched view or in the space around the
+    /// globe, and while an animation moves the center along its own path, as
+    /// a flight does, the center stays where it is.
+    Picture,
+}
+
 /// How the map orients and projects its view. A setting that is `None`
 /// keeps its value.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ViewportOptions {
+    /// As [`Viewport::padding`](crate::camera::Viewport::padding).
+    pub padding: Option<EdgeInsets>,
+    /// What a change of `padding` keeps in place. Read only when `padding` is
+    /// set.
+    pub padding_keep: PaddingKeep,
     pub north_orientation: Option<NorthOrientation>,
     pub frustum_offset: Option<EdgeInsets>,
     /// As [`Viewport::center_clamped_to_ground`](crate::camera::Viewport::center_clamped_to_ground).
@@ -56,23 +82,13 @@ pub struct TileOptions {
 
 /// The camera that fits `area` in `map`'s view. Fails with
 /// [`ErrorKind::InvalidArgument`](mln_style::error::ErrorKind) for an empty area,
-/// and for padding and margin that leave no room for it, for which the core
-/// would keep the zoom.
+/// for a focus or a margin that isn't valid, and for a margin that leaves
+/// the focal point outside the frame, as [`CameraFitOptions`] describes.
 pub fn camera_for(
     map: &crate::map::Map,
     area: &CameraFitArea,
     options: &CameraFitOptions,
 ) -> Result<CameraOptions, Error> {
-    let size = map.transform_state().view().size();
-    let padding = options.padding.unwrap_or_else(|| map.end_padding());
-    let margin = options.margin;
-    if padding.left + margin.left + padding.right + margin.right >= f64::from(size.width)
-        || padding.top + margin.top + padding.bottom + margin.bottom >= f64::from(size.height)
-    {
-        return Err(Error::invalid_argument(
-            "camera fit padding and margin must be less than the map's width and height",
-        ));
-    }
     match area {
         CameraFitArea::Bounds(bounds) => map.camera_for_lat_lng_bounds(bounds, options),
         CameraFitArea::Coordinates(coordinates) if coordinates.is_empty() => {
@@ -98,10 +114,9 @@ pub(crate) fn fit_camera_on(
 ) -> Result<CameraCommandId, Error> {
     let CameraFitUpdate { mode, fit, animation } = *update;
     let mut camera = camera_for(map, area, &fit)?;
-    // A fit leaves running changes of the fields it keeps alone, but carries
-    // on a change of the padding that its center stops.
-    if fit.padding.is_none() && !map.center_stops_padding() {
-        camera.padding = None;
+    // A fit leaves running changes of the fields it keeps alone.
+    if fit.focus.is_none() {
+        camera.focus = None;
     }
     if fit.bearing.is_none() {
         camera.bearing = None;
@@ -116,11 +131,12 @@ pub(crate) fn fit_camera_on(
 #[doc(hidden)]
 pub fn set_viewport(map: &mut crate::map::Map, options: &ViewportOptions) {
     let mut viewport = map.snapshot().view.viewport;
+    viewport.padding = options.padding.unwrap_or(viewport.padding);
     viewport.north_orientation = options.north_orientation.unwrap_or(viewport.north_orientation);
     viewport.frustum_offset = options.frustum_offset.unwrap_or(viewport.frustum_offset);
     viewport.center_clamped_to_ground = options.center_clamped_to_ground.unwrap_or(viewport.center_clamped_to_ground);
     viewport.camera_projection = options.camera_projection.unwrap_or(viewport.camera_projection);
-    map.set_viewport(&viewport);
+    map.set_viewport_keeping(&viewport, options.padding_keep);
 }
 
 /// Applies `options` to `map`'s tile settings, leaving `None` fields unchanged.

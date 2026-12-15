@@ -34,7 +34,10 @@ extern "C" {
 typedef enum mln_gesture_anchor : uint32_t {
   /** The gesture's focal point: pointer position, pinch midpoint, or press. */
   MLN_GESTURE_ANCHOR_FOCAL_POINT = 0,
-  /** The camera's center, which the viewport's padding offsets. */
+  /**
+   * The camera's center, where the camera's focus places it in the visible
+   * area.
+   */
   MLN_GESTURE_ANCHOR_CAMERA_CENTER = 1,
 } mln_gesture_anchor;
 
@@ -607,7 +610,7 @@ typedef struct mln_gesture_pointer {
  * Camera movement from anything but a pointer, such as a wheel, a trackpad
  * scroll, a dial, a crown, keys, buttons, or a pinch or a pan that the
  * platform recognized, which the host converts into camera units. Zooms and
- * turns hold `anchor` in place when `has_anchor` is true, or the padded camera
+ * turns hold `anchor` in place when `has_anchor` is true, or the camera's
  * center when false. A platform pinch that scales by `s` and turns its fingers
  * `r` degrees clockwise is a zoom of log2(`s`) and a bearing of -`r` around
  * its center.
@@ -623,8 +626,10 @@ typedef struct mln_gesture_pointer {
  * zoom, 15 degrees of bearing, and 10 of pitch.
  */
 typedef struct mln_gesture_delta {
-  /** Whether `anchor` holds a screen point; false anchors at the padded camera
-   * center. */
+  /**
+   * Whether `anchor` holds a screen point; false anchors at the camera's
+   * center.
+   */
   bool has_anchor;
   mln_screen_point anchor;
   bool discrete;
@@ -641,11 +646,13 @@ typedef struct mln_gesture_delta {
 /**
  * The speeds of a release that the platform measured, per second in
  * mln_gesture_delta's units. Zooms and turns hold `anchor` in place when
- * `has_anchor` is true, or the padded camera center when false.
+ * `has_anchor` is true, or the camera's center when false.
  */
 typedef struct mln_gesture_fling {
-  /** Whether `anchor` holds a screen point; false anchors at the padded camera
-   * center. */
+  /**
+   * Whether `anchor` holds a screen point; false anchors at the camera's
+   * center.
+   */
   bool has_anchor;
   mln_screen_point anchor;
   /** Logical pixels per second that the map's content moves on the screen. */

@@ -41,7 +41,7 @@ pub(crate) use map_view::{ApparentZoom, GroundZoom, MercatorZoom};
 pub use map_view::{Camera, LogicalExtent, MapView, ViewProjection, Viewport};
 pub use mode::{ConstrainMode, GlobePanMode};
 pub(crate) use options::fit_camera_on;
-pub use options::{CameraFitArea, CameraFitUpdate, TileOptions, ViewportOptions, camera_for};
+pub use options::{CameraFitArea, CameraFitUpdate, PaddingKeep, TileOptions, ViewportOptions, camera_for};
 #[doc(hidden)]
 pub use options::{set_tile_options, set_viewport};
 pub use view_converter::ViewConverter;

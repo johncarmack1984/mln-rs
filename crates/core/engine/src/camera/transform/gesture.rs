@@ -285,7 +285,7 @@ impl Transform {
             if camera.bearing.is_some() && self.is_bearing_locked_for(&camera) {
                 camera.bearing = None;
             }
-            let current = self.camera_options(None);
+            let current = self.camera_options();
             let changes = |v: Option<f64>, now: Option<f64>| v.is_some() && v != now;
             parts = CameraParts {
                 pan: camera.center.is_some() && camera.center != current.center,

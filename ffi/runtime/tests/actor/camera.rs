@@ -80,12 +80,8 @@ fn a_fit_moves_the_camera_where_the_query_fits_or_ends_cancelled() {
     let moved = wait(|r| map.camera(r)).camera;
     assert_abs_diff_eq!(moved.zoom, camera.zoom.unwrap(), epsilon = 1e-9);
 
-    // The padding and the margin together leave no room.
-    let crowded = CameraFitOptions {
-        padding: Some(EdgeInsets { left: 128.0, ..EdgeInsets::default() }),
-        margin: EdgeInsets { right: 128.0, ..EdgeInsets::default() },
-        ..fit
-    };
+    // The margin leaves no room.
+    let crowded = CameraFitOptions { margin: EdgeInsets { left: 128.0, right: 128.0, ..EdgeInsets::default() }, ..fit };
     let refused = CameraFitUpdate { fit: crowded, animation: animation(Duration::from_secs(1)), ..Default::default() };
     let (on_end, ended) = end_channel();
     let error = wait_err(|r| map.fit_camera_then(area, &refused, on_end, r));

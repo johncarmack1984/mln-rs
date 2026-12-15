@@ -32,7 +32,7 @@ struct TestCamera {
 
 impl TestCamera {
     fn camera(&self) -> CameraOptions {
-        self.transform.camera_options(None)
+        self.transform.camera_options()
     }
 
     fn detents(&mut self, detents: CameraDetents) {

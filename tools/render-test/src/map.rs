@@ -10,6 +10,7 @@ use mln_engine::camera::{
     LogicalExtent, PitchLimit, TileOptions, ViewportOptions,
 };
 use mln_engine::exec::pool::Pool;
+use mln_engine::geo::EdgeInsets;
 use mln_engine::map::MapEvent;
 use mln_engine::query::{RenderedQueryGeometry, RenderedQueryOptions};
 use mln_engine::resources::{ResourceProvider, ResourceRequest};
@@ -28,7 +29,6 @@ use crate::file_source::{AssetFileSource, asset_path};
 use crate::manifest::LevelOfDetail;
 use crate::operations::{Camera, FeatureSelector, Operation, StyleSource};
 use crate::options::{MapMode, Query, TerrainSkirtLength, TestOptions};
-use crate::padding::Padding;
 use crate::test_map::{MapConfig, MapError, MapFactory, TestMap, TileId};
 use crate::watchdog;
 
@@ -325,6 +325,12 @@ impl EngineMap {
         }
     }
 
+    /// Sets the viewport's padding at once, keeping the center: the
+    /// shared tests' padding is a visible area with the center in its middle.
+    fn set_padding(&mut self, padding: EdgeInsets) {
+        self.map.set_viewport_options(&ViewportOptions { padding: Some(padding), ..Default::default() });
+    }
+
     fn set_layer_property(&mut self, layer: &str, name: &str, value: &str) -> Result<(), MapError> {
         self.map.set_style_layer_property(layer, name, value).map_err(map_error)
     }
@@ -378,12 +384,6 @@ fn engine_camera(camera: &Camera) -> mln_engine::camera::CameraOptions {
         pitch: camera.pitch,
         roll: camera.roll,
         fov: camera.fov,
-        padding: camera.padding.map(|padding| mln_engine::geo::EdgeInsets {
-            top: padding.top,
-            left: padding.left,
-            bottom: padding.bottom,
-            right: padding.right,
-        }),
         ..Default::default()
     }
 }
@@ -438,8 +438,10 @@ impl TestMap for EngineMap {
         } else {
             CameraProjection::Perspective
         };
-        // A test that unclamps the center leaves the map to the next one.
+        // A test that pads the viewport or unclamps the center leaves the map
+        // to the next one.
         self.map.set_viewport_options(&ViewportOptions {
+            padding: Some(EdgeInsets::default()),
             center_clamped_to_ground: Some(true),
             camera_projection: Some(camera_projection),
             ..Default::default()
@@ -476,7 +478,6 @@ impl TestMap for EngineMap {
             pitch: Some(number("pitch")?),
             roll: Some(number("roll")?),
             fov: None,
-            padding: None,
         })
     }
 
@@ -532,7 +533,14 @@ impl TestMap for EngineMap {
                 self.map.update_camera(&update);
                 Ok(())
             }
-            Operation::EaseTo { camera, duration } => {
+            Operation::SetPadding(padding) => {
+                self.set_padding(*padding);
+                Ok(())
+            }
+            Operation::EaseTo { camera, padding, duration } => {
+                if let Some(padding) = padding {
+                    self.set_padding(*padding);
+                }
                 let update = CameraUpdate {
                     mode: CameraUpdateMode::Ease,
                     camera: engine_camera(camera),
@@ -626,9 +634,8 @@ impl TestMap for EngineMap {
             .collect())
     }
 
-    fn padding(&mut self) -> Result<Padding, MapError> {
-        let padding = self.map.camera().padding;
-        Ok(Padding { top: padding.top, left: padding.left, bottom: padding.bottom, right: padding.right })
+    fn padding(&mut self) -> Result<EdgeInsets, MapError> {
+        Ok(self.map.snapshot().view.viewport.padding)
     }
 
     fn query(&mut self, query: &Query) -> Result<Vec<Feature>, MapError> {

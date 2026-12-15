@@ -28,7 +28,7 @@ typedef enum MLN_BINDING("kind=bitmask") mln_camera_option_field : uint32_t {
   MLN_CAMERA_OPTION_BEARING = 1U << 2U,
   MLN_CAMERA_OPTION_PITCH = 1U << 3U,
   MLN_CAMERA_OPTION_CENTER_ALTITUDE = 1U << 4U,
-  MLN_CAMERA_OPTION_PADDING = 1U << 5U,
+  MLN_CAMERA_OPTION_FOCUS = 1U << 5U,
   MLN_CAMERA_OPTION_ANCHOR = 1U << 6U,
   MLN_CAMERA_OPTION_ROLL = 1U << 7U,
   MLN_CAMERA_OPTION_FOV = 1U << 8U,
@@ -55,10 +55,11 @@ typedef enum MLN_BINDING(
   "kind=bitmask"
 ) mln_camera_fit_option_field : uint32_t {
   MLN_CAMERA_FIT_OPTION_MARGIN = 1U << 0U,
-  MLN_CAMERA_FIT_OPTION_PADDING = 1U << 1U,
-  MLN_CAMERA_FIT_OPTION_BEARING = 1U << 2U,
-  MLN_CAMERA_FIT_OPTION_PITCH = 1U << 3U,
-  MLN_CAMERA_FIT_OPTION_MAX_ZOOM = 1U << 4U,
+  MLN_CAMERA_FIT_OPTION_FOCUS = 1U << 1U,
+  MLN_CAMERA_FIT_OPTION_CENTER = 1U << 2U,
+  MLN_CAMERA_FIT_OPTION_BEARING = 1U << 3U,
+  MLN_CAMERA_FIT_OPTION_PITCH = 1U << 4U,
+  MLN_CAMERA_FIT_OPTION_MAX_ZOOM = 1U << 5U,
 } mln_camera_fit_option_field;
 
 /** A set of mln_camera_fit_option_field bits. */
@@ -234,6 +235,18 @@ typedef struct mln_edge_insets {
   double right;
 } mln_edge_insets;
 
+/**
+ * A point in the map's visible area, the view less the viewport's padding, as
+ * a fraction of the area's size.
+ *
+ * `x` runs from the area's left edge (0) to its right edge (1), and `y` from
+ * its top (0) to its bottom (1). (0.5, 0.5) is the area's middle.
+ */
+typedef struct mln_focus {
+  double x;
+  double y;
+} mln_focus;
+
 /** A geographic coordinate, in degrees. */
 typedef struct mln_lat_lng {
   double latitude;
@@ -253,9 +266,12 @@ typedef struct mln_camera_options {
   /** The altitude of the center, in meters above sea level. */
   double center_altitude
     MLN_BINDING("mask=fields;bit=MLN_CAMERA_OPTION_CENTER_ALTITUDE");
-  /** Insets from the map's edges. The camera centers within the rest. */
-  mln_edge_insets padding
-    MLN_BINDING("mask=fields;bit=MLN_CAMERA_OPTION_PADDING");
+  /**
+   * Where `center` draws in the visible area: (0.5, 0.5) in its middle, and
+   * (0.5, 0.75) three quarters of the way down. Both fractions are between 0
+   * and 1. A command animates it as it does the bearing.
+   */
+  mln_focus focus MLN_BINDING("mask=fields;bit=MLN_CAMERA_OPTION_FOCUS");
   /**
    * The screen point that a change to the zoom, bearing, or pitch keeps in
    * place. A `center` overrides it.
@@ -286,8 +302,8 @@ typedef struct mln_camera {
   mln_lat_lng center;
   /** The altitude of the center, in meters above sea level. */
   double center_altitude;
-  /** Insets from the map's edges. The camera centers within the rest. */
-  mln_edge_insets padding;
+  /** Where `center` draws in the visible area. */
+  mln_focus focus;
   double zoom;
   /**
    * The rotation from north, in degrees clockwise. In a registered
@@ -320,13 +336,13 @@ static inline mln_camera_options mln_camera_to_options(mln_camera camera) {
   mln_camera_options options;
   options.size = sizeof(options);
   options.fields = MLN_CAMERA_OPTION_CENTER |
-                   MLN_CAMERA_OPTION_CENTER_ALTITUDE |
-                   MLN_CAMERA_OPTION_PADDING | MLN_CAMERA_OPTION_ZOOM |
-                   MLN_CAMERA_OPTION_BEARING | MLN_CAMERA_OPTION_PITCH |
-                   MLN_CAMERA_OPTION_ROLL | MLN_CAMERA_OPTION_FOV;
+                   MLN_CAMERA_OPTION_CENTER_ALTITUDE | MLN_CAMERA_OPTION_FOCUS |
+                   MLN_CAMERA_OPTION_ZOOM | MLN_CAMERA_OPTION_BEARING |
+                   MLN_CAMERA_OPTION_PITCH | MLN_CAMERA_OPTION_ROLL |
+                   MLN_CAMERA_OPTION_FOV;
   options.center = camera.center;
   options.center_altitude = camera.center_altitude;
-  options.padding = camera.padding;
+  options.focus = camera.focus;
   options.anchor.x = 0.0;
   options.anchor.y = 0.0;
   options.zoom = camera.zoom;
@@ -364,9 +380,10 @@ typedef enum mln_camera_transition_outcome : uint32_t {
   MLN_CAMERA_TRANSITION_OUTCOME_COMPLETED = 0,
   /**
    * mln_map_cancel_camera_transitions(), a gesture that a gesture recognizer
-   * begins or cancels, mln_map_set_free_camera_options(), or a resize that
-   * moved the camera back inside its bounds stopped the change. A command that
-   * fails before it moves the camera also reports this.
+   * begins or cancels, mln_map_set_free_camera_options(), or a resize or a
+   * change of the map's padding that moved the camera back inside its bounds
+   * stopped the change. A command that fails before it moves the camera also
+   * reports this.
    */
   MLN_CAMERA_TRANSITION_OUTCOME_CANCELLED = 1,
   /** The map closed before the change ended. */
@@ -511,25 +528,43 @@ typedef struct mln_camera_update {
 /**
  * Options for finding the camera that fits an area.
  *
- * The area fits inside the view inset by the camera's padding and by
- * `margin`. Together, the left and right insets must add up to less than the
- * map's width, and the top and bottom to less than its height.
+ * The area fits inside a frame: the map's visible area, the view less the
+ * viewport's padding, less `margin`. The camera's center draws at its focal
+ * point, the camera's focus of the way across the visible area. Its center
+ * is `center`, or else the area's middle: on the flat map, the middle of the
+ * box around the area as a camera looking straight down draws it, and on the
+ * globe the center of bounds, or for other locations the middle of the box
+ * around them on a map that draws each at its distance and direction from
+ * their average.
+ *
+ * Looking straight down at the flat map, the area's middle is the middle of
+ * where it draws. A tilted camera draws the nearer half larger, and the globe
+ * curves away, so there the area can reach one edge of the frame and leave
+ * room at the opposite one.
  */
 typedef struct mln_camera_fit_options {
   uint32_t size;
   mln_camera_fit_option_fields fields;
   /**
-   * Space to leave between the area and each edge of the padded view, 0 by
-   * default. An uneven margin moves the area off the camera's center.
+   * Space to leave between the area and each edge of the visible area, 0 by
+   * default. It doesn't move the focal point: a fit meant to center the area
+   * in a frame off the visible area's middle sets `focus` to the frame's
+   * middle.
    */
   mln_edge_insets margin
     MLN_BINDING("mask=fields;bit=MLN_CAMERA_FIT_OPTION_MARGIN");
   /**
-   * The camera's padding. Without it, the camera keeps the padding that the
-   * map's camera animations head for, or else the map's padding.
+   * Where the camera's center draws in the visible area, as in
+   * mln_camera_options. Without it, the map's.
    */
-  mln_edge_insets padding
-    MLN_BINDING("mask=fields;bit=MLN_CAMERA_FIT_OPTION_PADDING");
+  mln_focus focus MLN_BINDING("mask=fields;bit=MLN_CAMERA_FIT_OPTION_FOCUS");
+  /**
+   * The camera's center, which the area fits around, as a navigation camera
+   * follows its location with the route ahead in view. Without it, the
+   * area's middle.
+   */
+  mln_lat_lng center
+    MLN_BINDING("mask=fields;bit=MLN_CAMERA_FIT_OPTION_CENTER");
   /**
    * The rotation from north, in degrees clockwise. In a registered
    * projection, the rotation is from the projection's y axis, which needn't
@@ -548,8 +583,8 @@ typedef struct mln_camera_fit_options {
 /**
  * A camera change that fits an area, for mln_map_fit_camera().
  *
- * Animations of the padding, bearing, and pitch that `fit` doesn't set keep
- * running, unless the change's center stops them, as
+ * Animations of the focus that `fit` doesn't set keep running. So do those of
+ * the bearing and pitch, unless the change's center stops them, as
  * MLN_CAMERA_TRANSITION_OUTCOME_REPLACED describes. A jump uses only the end
  * handler of `animation`, as in mln_camera_update.
  */
@@ -1348,6 +1383,7 @@ typedef struct mln_camera_projection {
  * Its members mean the same as those of mln_map_options.
  */
 typedef struct mln_map_viewport {
+  mln_edge_insets padding;
   mln_north_orientation north_orientation;
   mln_edge_insets frustum_offset;
   bool center_clamped_to_ground;
@@ -1434,7 +1470,7 @@ typedef enum mln_clip_depth_range : uint32_t {
  * and of latitude.
  *
  * `matrix` takes a world point to the clip coordinates where the frame drew
- * it, with the camera's padding, roll, field of view, and center altitude, and
+ * it, with the camera's focus, roll, field of view, and center altitude, and
  * the map's viewport. Clip y points up, as the map draws with OpenGL, Metal,
  * and WebGPU. The map negates clip y with Vulkan, so negate it there too. At
  * high zooms, single precision can't tell nearby world points apart: subtract
@@ -1493,36 +1529,61 @@ typedef struct mln_map_tile_settings {
   double lod_zoom_shift;
 } mln_map_tile_settings;
 
+/** What a change to the map's padding keeps in place. */
+typedef enum mln_padding_keep : uint32_t {
+  /**
+   * The center's location, which moves with the focal point, so what the
+   * camera looks at stays in the middle of what the user can see, as when a
+   * keyboard or a sheet opens.
+   */
+  MLN_PADDING_KEEP_CENTER = 0,
+  /**
+   * The picture at the new focal point: the location drawn there, over
+   * terrain that clamps the center the ground drawn there, becomes the center
+   * and stays where it is on the screen, as when a panel slides over a place
+   * the user is looking at. An unpitched flat map keeps what it draws at the
+   * center's height in place too; what draws above or below it, and the rest
+   * of the picture in a pitched view or on the globe, shifts with the
+   * perspective. Where the new focal point shows no location, as in the sky
+   * of a pitched view or in the space around the globe, and while an animation
+   * moves the center along its own path, as a flight does, the center stays
+   * where it is.
+   */
+  MLN_PADDING_KEEP_PICTURE = 1,
+} mln_padding_keep;
+
 /** The fields that mln_map_options sets. */
 typedef enum MLN_BINDING("kind=bitmask") mln_map_option_field : uint32_t {
-  MLN_MAP_OPTION_NORTH_ORIENTATION = 1U << 0U,
-  MLN_MAP_OPTION_CONSTRAIN_MODE = 1U << 1U,
-  MLN_MAP_OPTION_FRUSTUM_OFFSET = 1U << 2U,
-  MLN_MAP_OPTION_CENTER_CLAMPED_TO_GROUND = 1U << 3U,
-  MLN_MAP_OPTION_GLOBE_PAN_MODE = 1U << 4U,
-  MLN_MAP_OPTION_PREFETCH_ZOOM_DELTA = 1U << 5U,
-  MLN_MAP_OPTION_LOD_ZOOM_TOLERANCE = 1U << 6U,
-  MLN_MAP_OPTION_LOD_ZOOM_SHIFT = 1U << 7U,
-  MLN_MAP_OPTION_BOUNDS = 1U << 8U,
+  MLN_MAP_OPTION_PADDING = 1U << 0U,
+  MLN_MAP_OPTION_PADDING_KEEP = 1U << 1U,
+  MLN_MAP_OPTION_NORTH_ORIENTATION = 1U << 2U,
+  MLN_MAP_OPTION_CONSTRAIN_MODE = 1U << 3U,
+  MLN_MAP_OPTION_FRUSTUM_OFFSET = 1U << 4U,
+  MLN_MAP_OPTION_CENTER_CLAMPED_TO_GROUND = 1U << 5U,
+  MLN_MAP_OPTION_GLOBE_PAN_MODE = 1U << 6U,
+  MLN_MAP_OPTION_PREFETCH_ZOOM_DELTA = 1U << 7U,
+  MLN_MAP_OPTION_LOD_ZOOM_TOLERANCE = 1U << 8U,
+  MLN_MAP_OPTION_LOD_ZOOM_SHIFT = 1U << 9U,
+  MLN_MAP_OPTION_BOUNDS = 1U << 10U,
   /**
    * Removes the area that limits the camera's center. It can't be combined
    * with MLN_MAP_OPTION_BOUNDS.
    */
-  MLN_MAP_OPTION_UNBOUNDED = 1U << 9U,
-  MLN_MAP_OPTION_MIN_ZOOM = 1U << 10U,
-  MLN_MAP_OPTION_MAX_ZOOM = 1U << 11U,
-  MLN_MAP_OPTION_MIN_PITCH = 1U << 12U,
-  MLN_MAP_OPTION_MAX_PITCH = 1U << 13U,
-  MLN_MAP_OPTION_CAMERA_PROJECTION = 1U << 14U,
-  MLN_MAP_OPTION_EVENT_MASK = 1U << 15U,
-  MLN_MAP_OPTION_TRANSITION_EASING = 1U << 16U,
-  MLN_MAP_OPTION_ENABLE_PLACEMENT_TRANSITIONS = 1U << 17U,
-  MLN_MAP_OPTION_BEARING_LIMIT = 1U << 18U,
-  MLN_MAP_OPTION_BOUNDS_ANIMATION = 1U << 19U,
-  MLN_MAP_OPTION_ELASTICITY = 1U << 20U,
-  MLN_MAP_OPTION_DETENTS = 1U << 21U,
-  MLN_MAP_OPTION_NOTCHES = 1U << 22U,
-  MLN_MAP_OPTION_MOMENTUM = 1U << 23U,
+  MLN_MAP_OPTION_UNBOUNDED = 1U << 11U,
+  MLN_MAP_OPTION_MIN_ZOOM = 1U << 12U,
+  MLN_MAP_OPTION_MAX_ZOOM = 1U << 13U,
+  MLN_MAP_OPTION_MIN_PITCH = 1U << 14U,
+  MLN_MAP_OPTION_MAX_PITCH = 1U << 15U,
+  MLN_MAP_OPTION_CAMERA_PROJECTION = 1U << 16U,
+  MLN_MAP_OPTION_EVENT_MASK = 1U << 17U,
+  MLN_MAP_OPTION_TRANSITION_EASING = 1U << 18U,
+  MLN_MAP_OPTION_ENABLE_PLACEMENT_TRANSITIONS = 1U << 19U,
+  MLN_MAP_OPTION_BEARING_LIMIT = 1U << 20U,
+  MLN_MAP_OPTION_BOUNDS_ANIMATION = 1U << 21U,
+  MLN_MAP_OPTION_ELASTICITY = 1U << 22U,
+  MLN_MAP_OPTION_DETENTS = 1U << 23U,
+  MLN_MAP_OPTION_NOTCHES = 1U << 24U,
+  MLN_MAP_OPTION_MOMENTUM = 1U << 25U,
 } mln_map_option_field;
 
 /** A set of mln_map_option_field bits. */
@@ -1542,6 +1603,21 @@ typedef uint32_t mln_map_option_fields;
 typedef struct mln_map_options {
   uint32_t size;
   mln_map_option_fields fields;
+  /**
+   * Insets from the map's edges that leave its visible area: the part of the
+   * map that the app's layout, such as safe areas, bars, sheets, and the
+   * keyboard, leaves uncovered. The camera's focus places its center in the
+   * visible area, and fits and fly animations size themselves to it. A change
+   * applies at once, as a resize does: running camera animations go on, unless
+   * the map's bounds move the center. Each inset is finite and at least 0.
+   */
+  mln_edge_insets padding MLN_BINDING("mask=fields;bit=MLN_MAP_OPTION_PADDING");
+  /**
+   * What a change to `padding` keeps in place, MLN_PADDING_KEEP_CENTER
+   * without it. It applies only to a change that sets `padding`.
+   */
+  mln_padding_keep padding_keep
+    MLN_BINDING("mask=fields;bit=MLN_MAP_OPTION_PADDING_KEEP");
   mln_north_orientation north_orientation
     MLN_BINDING("mask=fields;bit=MLN_MAP_OPTION_NORTH_ORIENTATION");
   mln_constrain_mode constrain_mode

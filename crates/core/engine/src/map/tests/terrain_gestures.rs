@@ -278,7 +278,7 @@ fn a_grab_in_the_sky_pans_on_the_center_plane() {
             let error = drawn(map.transform_state().view(), &moving).distance(MIDDLE);
             assert!(error < 0.01, "anchor {anchor:?}, step {step}: the center's plane is {error} px off");
         }
-        map.transform_state().camera_options(None)
+        map.transform_state().camera_options()
     };
     assert_eq!(pan(None), pan(Some(DVec2::new(266.0, 40.0))));
 }
@@ -442,13 +442,13 @@ fn ground_that_loads_under_a_held_gesture_lifts_the_eye_over_it() {
         map.set_center_clamped_to_ground(clamped);
         map.jump_to(&CameraOptions { zoom: Some(16.0), pitch: Some(60.0), ..Default::default() });
         map.apply_camera_delta(&drag(GesturePhase::Begin, DVec2::new(0.0, 1.0), None)).unwrap();
-        let held = map.transform_state().camera_options(None);
+        let held = map.transform_state().camera_options();
         let high = flat(Some(3000.0), 3000.0);
         report(&mut map, ground_event(&high));
         let view = map.transform_state().view();
         let under = under_ground(view, &*high);
         assert!((-1e-6..=1e-6).contains(&under), "clamped {clamped}: {under} m under the ground");
-        let lifted = map.transform_state().camera_options(None);
+        let lifted = map.transform_state().camera_options();
         assert_eq!((held.center, held.zoom, held.pitch), (lifted.center, lifted.zoom, lifted.pitch));
     }
 }
@@ -520,7 +520,7 @@ fn a_gesture_end_comes_to_rest_without_moving_the_picture() {
     map.apply_camera_delta(&step(GesturePhase::Begin, Some((-60.0, 40.0)), None)).unwrap();
     map.apply_camera_delta(&step(GesturePhase::Update, None, Some(1.5))).unwrap();
     map.apply_camera_delta(&step(GesturePhase::Update, Some((-40.0, 10.0)), None)).unwrap();
-    let held = map.transform_state().camera_options(None);
+    let held = map.transform_state().camera_options();
     assert_eq!(Some(0.0), held.center_altitude, "the gesture holds the altitude");
     let view = map.transform_state().view();
     let eye = view.eye_position();
@@ -529,7 +529,7 @@ fn a_gesture_end_comes_to_rest_without_moving_the_picture() {
     camera_events(&mut map);
 
     map.apply_camera_delta(&step(GesturePhase::End, None, None)).unwrap();
-    let ended = map.transform_state().camera_options(None);
+    let ended = map.transform_state().camera_options();
     let altitude = ended.center_altitude.unwrap();
     assert!(altitude > 200.0, "the center moved onto the slope, to {altitude} m");
     assert!(ended.zoom.unwrap() > held.zoom.unwrap() + 0.01, "the zoom follows the nearer center");
@@ -668,13 +668,13 @@ fn a_command_that_takes_the_center_from_a_glide_ends_on_the_ground() {
             let altitude = map.transform_state().view().center_altitude();
             assert_abs_diff_eq!(from + (end - from) * k, altitude, epsilon = 1e-6);
         });
-        let ended = map.transform_state().camera_options(None);
+        let ended = map.transform_state().camera_options();
         assert_eq!(Some(end), ended.center_altitude, "turns {turns}: the command ends on the ground");
         assert_eq!(turns, map.snapshot().gesture_in_progress, "turns {turns}");
         super::set_time(&mut map, clock + Duration::from_secs(5));
         map.trigger_repaint();
         assert!(!map.snapshot().gesture_in_progress);
-        let rest = map.transform_state().camera_options(None);
+        let rest = map.transform_state().camera_options();
         assert_eq!(
             (ended.center, ended.zoom, ended.center_altitude),
             (rest.center, rest.zoom, rest.center_altitude),

@@ -252,10 +252,10 @@ impl ViewConverter {
     }
 
     /// The `(center, zoom)` that fits the screen box from `a` to `b` (logical
-    /// pixels, y down) into the padded viewport at the current bearing, pitch,
-    /// and roll, over the projection's ground. Returns `None` when the box is
-    /// degenerate or covers no visible ground (such as a box drawn in the sky
-    /// or off the globe).
+    /// pixels, y down) into the visible area, its middle at the focal point,
+    /// at the current bearing, pitch, and roll, over the projection's ground.
+    /// Returns `None` when the box is degenerate or covers no visible ground
+    /// (such as a box drawn in the sky or off the globe).
     #[must_use]
     pub fn camera_for_box(&self, a: ScreenCoordinate, b: ScreenCoordinate) -> Option<(LatLng, f64)> {
         crate::camera::fit::camera_for_box(&self.view, self.ground.as_deref(), a, b)

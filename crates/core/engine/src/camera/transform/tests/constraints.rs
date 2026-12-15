@@ -99,9 +99,8 @@ fn padding_keeps_the_minimum_pitch() {
         });
         for top in [28.0, 24.0] {
             let padding = insets(f64::from(size) * top, 392.0, 0.0, 0.0);
-            transform.jump_to(&CameraOptions { padding: Some(padding), ..Default::default() });
+            transform.set_padding(&padding, PaddingKeep::Center);
             assert_ulps_eq!(deg2rad(min_pitch), transform.view().pitch());
-            assert_eq!(padding, transform.state().view().padding());
         }
         transform.resize(Size::new(800, 600)).unwrap();
         assert_ulps_eq!(deg2rad(min_pitch), transform.view().pitch());

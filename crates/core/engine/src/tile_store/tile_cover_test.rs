@@ -5,8 +5,8 @@ use mln_style::size::Size;
 
 use super::*;
 use crate::camera::transform::Transform;
-use crate::camera::{CameraLimits, CameraOptions, ConstrainMode, ViewProjection};
-use crate::geo::{EdgeInsets, ScreenCoordinate};
+use crate::camera::{CameraLimits, CameraOptions, ConstrainMode, PaddingKeep, ViewProjection};
+use crate::geo::{EdgeInsets, Focus, ScreenCoordinate};
 
 const ZOOM_RANGE: Range<u8> = Range::new(0, 14);
 
@@ -328,8 +328,8 @@ fn sort_by_distance_keeps_ties_in_order() {
     assert_eq!(expected, tiles);
 }
 
-/// A Mercator view's cover, nearest the camera's center first, which padding
-/// moves off the middle of the view.
+/// A Mercator view's cover, nearest the camera's center first, which the
+/// focus moves off the middle of the view.
 #[test]
 fn a_mercator_view_covers_the_tiles_it_shows() {
     struct Case {
@@ -366,10 +366,11 @@ fn a_mercator_view_covers_the_tiles_it_shows() {
             tiles: vec![os(2, 3, 1), os(2, 2, 1), os(2, 3, 0), os(2, 2, 0), osw(2, 1, 2, 0, 0), osw(2, 1, 2, 1, 0)],
         },
         Case {
-            what: "pitched with its center moved down by padding",
+            what: "pitched with its center moved down by its focus",
             size: (512, 512),
             camera: CameraOptions {
-                padding: Some(EdgeInsets::new(376.0, 0.0, 0.0, 0.0)),
+                // 444 pixels down.
+                focus: Some(Focus::new(0.5, 0.867_187_5)),
                 bearing: Some(45.0),
                 pitch: Some(60.0),
                 ..at(0.1, -0.1, 8.0)
@@ -477,8 +478,8 @@ fn a_cover_holds_the_tiles_that_touch_the_view_when_their_content_overflows() {
 #[test]
 fn a_wide_pitched_view_lists_the_nearest_tiles_first() {
     let mut transform = transform(1024, 768);
+    transform.set_padding(&EdgeInsets::new(400.0, 0.0, 0.0, 0.0), PaddingKeep::Center);
     transform.jump_to(&CameraOptions {
-        padding: Some(EdgeInsets::new(400.0, 0.0, 0.0, 0.0)),
         bearing: Some(-142.263_000_000_352_92),
         pitch: Some(60.0),
         ..at(0.1, -0.1, 5.0)
@@ -992,10 +993,10 @@ impl Camera {
                 ..*transform.state().limits()
             })
             .unwrap();
+        transform.set_padding(&EdgeInsets::new(self.padding_top, 0.0, 0.0, 0.0), PaddingKeep::Center);
         transform.jump_to(&CameraOptions {
             center: Some(ll(self.center.1, self.center.0)),
             center_altitude: Some(self.elevation),
-            padding: Some(EdgeInsets::new(self.padding_top, 0.0, 0.0, 0.0)),
             zoom: Some(self.zoom),
             pitch: Some(self.pitch),
             bearing: Some(self.bearing),

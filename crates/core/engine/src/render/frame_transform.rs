@@ -66,7 +66,7 @@ mod tests {
     use super::*;
     use crate::camera::{Camera, LogicalExtent, MapView, ViewProjection, Viewport};
     use crate::draw::projection::zero_to_one_clip_z;
-    use crate::geo::EdgeInsets;
+    use crate::geo::{EdgeInsets, Focus};
 
     const SIZE: Size = Size { width: 300, height: 200 };
 
@@ -76,7 +76,7 @@ mod tests {
             camera: Camera {
                 center: LatLng::new(40.7, -74.0).unwrap(),
                 center_altitude: 30.0,
-                padding: EdgeInsets::new(40.0, 60.0, 10.0, 0.0),
+                focus: Focus::default(),
                 zoom: 15.5,
                 bearing: 25.0,
                 pitch: 55.0,
@@ -84,7 +84,7 @@ mod tests {
                 fov: 40.0,
             },
             extent: LogicalExtent::new(SIZE, 1.0),
-            viewport: Viewport::default(),
+            viewport: Viewport { padding: EdgeInsets::new(40.0, 60.0, 10.0, 0.0), ..Viewport::default() },
             projection: ViewProjection::mercator(),
         };
         TransformParameters::new(&view.to_view().unwrap())
@@ -199,7 +199,7 @@ mod tests {
             camera: Camera {
                 center: LatLng::new(0.0, 0.0).unwrap(),
                 center_altitude: 0.0,
-                padding: EdgeInsets::default(),
+                focus: Focus::default(),
                 zoom: 14.0,
                 bearing: 0.0,
                 pitch: 80.0,

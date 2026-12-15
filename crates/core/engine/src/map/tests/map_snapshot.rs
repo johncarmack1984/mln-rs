@@ -17,10 +17,10 @@ use crate::UpdateReader;
 use crate::camera::{
     AnimationOptions, CameraDelta, CameraDetents, CameraMomentum, CameraOptions, CameraProjection,
     CameraSettingsOptions, CameraUpdate, CameraUpdateMode, ConstrainMode, FreeCameraOptions, GesturePhase, MapView,
-    NorthOrientation, ViewConverter, ViewProjection, Viewport,
+    NorthOrientation, ViewConverter, ViewProjection, Viewport, ViewportOptions,
 };
 use crate::exec::queue::Queue;
-use crate::geo::{EdgeInsets, ScreenCoordinate};
+use crate::geo::{EdgeInsets, Focus, ScreenCoordinate};
 use crate::map::snapshot::{CameraSettings, FreeCamera, TileSettings};
 use crate::map::{Map, MapMode, MapOptions};
 use crate::storage::stub_file_source::{ResponseType, StubFileSource};
@@ -102,6 +102,7 @@ fn snapshot_reports_every_member() {
     .unwrap();
     map.set_tile_settings(&TileSettings { prefetch_zoom_delta: 2, lod_zoom_tolerance: 1.5, lod_zoom_shift: -0.5 });
     map.set_viewport(&Viewport {
+        padding: insets(10.0, 20.0, 30.0, 40.0),
         north_orientation: NorthOrientation::Rightwards,
         frustum_offset: insets(1.0, 2.0, 3.0, 4.0),
         center_clamped_to_ground: false,
@@ -110,7 +111,7 @@ fn snapshot_reports_every_member() {
     map.apply_camera_delta(&CameraDelta { phase: GesturePhase::Begin, ..CameraDelta::default() }).unwrap();
     let camera = CameraOptions {
         center: Some(ll(10.0, 20.0)),
-        padding: Some(insets(10.0, 20.0, 30.0, 40.0)),
+        focus: Some(Focus::new(0.25, 0.6)),
         zoom: Some(6.0),
         bearing: Some(30.0),
         pitch: Some(20.0),
@@ -167,7 +168,7 @@ fn snapshot_reports_every_member() {
     let camera = view.camera;
     assert_abs_diff_eq!(camera.center.latitude(), 10.0, epsilon = 1e-9);
     assert_abs_diff_eq!(camera.center.longitude(), 20.0, epsilon = 1e-9);
-    assert_eq!(camera.padding, insets(10.0, 20.0, 30.0, 40.0));
+    assert_eq!(camera.focus, Focus::new(0.25, 0.6));
     assert_abs_diff_eq!(camera.zoom, 6.0, epsilon = 1e-9);
     assert_abs_diff_eq!(camera.bearing, 30.0, epsilon = 1e-9);
     assert_abs_diff_eq!(camera.pitch, 20.0, epsilon = 1e-9);
@@ -179,6 +180,7 @@ fn snapshot_reports_every_member() {
     assert_eq!(view.viewport.camera_projection, CameraProjection::Oblique { height_offset: DVec2::new(0.25, -0.5) });
     assert_eq!(view.viewport.north_orientation, NorthOrientation::Rightwards);
     assert_eq!(snapshot.camera_settings.constrain_mode, ConstrainMode::WidthAndHeight);
+    assert_eq!(view.viewport.padding, insets(10.0, 20.0, 30.0, 40.0));
     assert_eq!(view.viewport.frustum_offset, insets(1.0, 2.0, 3.0, 4.0));
     assert!(!view.viewport.center_clamped_to_ground);
     assert!(!map.center_clamped_to_ground());
@@ -852,9 +854,10 @@ fn projection_from_a_view_matches_the_map() {
         zoom: Some(4.0),
         bearing: Some(15.0),
         pitch: Some(30.0),
-        padding: Some(insets(0.0, 40.0, 0.0, 0.0)),
+        focus: Some(Focus::new(0.4, 0.6)),
         ..Default::default()
     });
+    map.set_viewport_options(&ViewportOptions { padding: Some(insets(0.0, 40.0, 0.0, 0.0)), ..Default::default() });
 
     let view = map.snapshot().view;
     assert!(view.camera.center.longitude() > 180.0);
@@ -874,7 +877,7 @@ fn projection_from_a_view_matches_the_map() {
     assert_abs_diff_eq!(round_trip.camera.zoom, view.camera.zoom, epsilon = 1e-9);
     assert_abs_diff_eq!(round_trip.camera.bearing, view.camera.bearing, epsilon = 1e-9);
     assert_abs_diff_eq!(round_trip.camera.pitch, view.camera.pitch, epsilon = 1e-9);
-    assert_eq!(round_trip.camera.padding, view.camera.padding);
+    assert_eq!(round_trip.camera.focus, view.camera.focus);
 
     let center = ScreenCoordinate::new(220.0, 150.0);
     assert!(projection.lat_lng_for_pixel(&center, WrapMode::Unwrapped).is_ok());
@@ -887,12 +890,14 @@ fn projection_from_a_view_rejects_views_no_map_shows() {
     let view = map.snapshot().view;
     assert!(ViewConverter::from_view(&view).is_ok());
 
-    let invalid: [fn(&mut MapView); 9] = [
+    let invalid: [fn(&mut MapView); 11] = [
         |view| view.camera.zoom = f64::NAN,
         |view| view.camera.zoom = 26.0,
         |view| view.camera.pitch = -181.0,
         |view| view.camera.fov = 170.0,
-        |view| view.camera.padding.left = -1.0,
+        |view| view.camera.focus.x = f64::NAN,
+        |view| view.camera.focus.y = 1.5,
+        |view| view.viewport.padding.left = -1.0,
         |view| view.viewport.frustum_offset.top = f64::INFINITY,
         |view| view.extent.size = Size::new(0, 256),
         |view| view.extent.scale_factor = 0.0,

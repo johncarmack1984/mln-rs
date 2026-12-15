@@ -245,16 +245,22 @@ impl VerticalPerspectiveProjection {
         1.0 + view.center_altitude() / Self::GLOBE_RADIUS_METERS
     }
 
+    /// The distance from the camera to the near plane of the globe's
+    /// matrix, in pixels: half a pixel, or the terrain's ([`View::near_z`])
+    /// while terrain draws.
+    pub(crate) fn near_z(view: &View) -> f64 {
+        if view.terrain_min_elevation().is_some() { view.near_z() } else { 0.5 }
+    }
+
     /// The view-projection matrix that takes unit-sphere positions to clip
-    /// space. It draws the center, at its altitude, at the center of the
-    /// padded view. Its near plane is half a pixel from the eye, or the
-    /// terrain's ([`View::near_z`]) while terrain draws.
+    /// space. It draws the center, at its altitude, at the view's focal
+    /// point, from its near plane ([`near_z`](Self::near_z)).
     #[must_use]
     pub(crate) fn globe_view_projection_matrix(view: &View, radius: f64) -> DMat4 {
         let size = view.size();
         let camera_to_center_distance = view.camera_to_center_distance();
         let center = view.center(WrapMode::Unwrapped);
-        let near = if view.terrain_min_elevation().is_some() { view.near_z() } else { 0.5 };
+        let near = Self::near_z(view);
         let center_radius = Self::center_radius(view);
 
         let mut projection = perspective(
@@ -263,7 +269,7 @@ impl VerticalPerspectiveProjection {
             near,
             camera_to_center_distance + radius * (center_radius + 1.0),
         );
-        // Move the vanishing point to the center of the padded view.
+        // Move the vanishing point to the focal point.
         let offset = view.center_offset();
         projection.z_axis.x = -offset.x * 2.0 / f64::from(size.width);
         projection.z_axis.y = offset.y * 2.0 / f64::from(size.height);
@@ -408,7 +414,7 @@ impl VerticalPerspectiveProjection {
     /// to the center for its latitude, that is the anchor itself. Toward the
     /// limb, or as the anchor's location nears where no center can hold it
     /// with the bearing fixed ([`Self::center_for_location_at_point`]), the
-    /// point slides smoothly to the padded view's center, which it reaches
+    /// point slides smoothly to the view's focal point, which it reaches
     /// before holding the location would make the center swing from step to
     /// step; an anchor off the planet gives `None`. Off the globe it is the
     /// anchor.
@@ -427,8 +433,7 @@ impl VerticalPerspectiveProjection {
         let surface = (origin + ray * ray_sphere_intersection(origin, ray)?).normalize();
         let center_lat_lng = view.center(WrapMode::Unwrapped);
         let center = Self::surface_vector(&center_lat_lng);
-        let size = view.size();
-        let view_center = view.padding().center_in(size);
+        let view_center = view.focal_point();
 
         let cos_incidence = (-ray).dot(surface).max(1e-9);
         let slide = (surface - center).length() / cos_incidence;
@@ -830,8 +835,8 @@ impl VerticalPerspectiveProjection {
     /// The turn a drag with the bearing free makes at `point` (y down) as it
     /// moves in the unit direction `direction` (y down), on the sphere
     /// `height` meters above sea level, where [`Self::drag_camera`] would
-    /// grab it: at `point` while it is on the planet, and at the padded
-    /// view's center otherwise or without one. Near the planet's edge, where
+    /// grab it: at `point` while it is on the planet, and at the view's
+    /// focal point otherwise or without one. Near the planet's edge, where
     /// a pixel turns it several times as far as at the center, the rate is
     /// capped at `FLING_MAX_GAIN` times the center's. `None` where a drag
     /// doesn't turn the planet.
@@ -842,8 +847,7 @@ impl VerticalPerspectiveProjection {
         direction: &ScreenCoordinate,
         height: f64,
     ) -> Option<GlobeTurn> {
-        let size = view.size();
-        let view_center = view.padding().center_in(size);
+        let view_center = view.focal_point();
         let at_center = turn_at(view, &view_center, direction, height)?;
         let Some(point) = point.filter(|point| Self::screen_coordinate_hits_globe(view, point, height)) else {
             return Some(at_center);

@@ -1095,7 +1095,7 @@ fn simultaneous_zoom_and_pan_overscroll_lands_in_mutually_legal_pose() {
 
     // Final resting pose must satisfy both zoom and screen-bounds constraints.
     assert!(transform.view().zoom() >= min_screen_zoom - 1e-4);
-    let mut check_cam = transform.camera_options(None);
+    let mut check_cam = transform.camera_options();
     let landed_center = check_cam.center.unwrap();
     let (_, check) = transform.state.plan_position(&mut check_cam, crate::camera::constraints::AxisRegimes::RESTING);
     assert_abs_diff_eq!(check.as_f64(), transform.view().zoom(), epsilon = 1e-4);

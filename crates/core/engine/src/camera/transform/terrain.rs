@@ -176,7 +176,7 @@ impl Transform {
             return false;
         }
         let ground = Arc::clone(ground);
-        let center = view.padding().center_in(view.size());
+        let center = view.focal_point();
         if let Some(hit) = view.ground_at_pixel(&center, &*ground) {
             let _ = self.state.recenter_on(&hit);
         }

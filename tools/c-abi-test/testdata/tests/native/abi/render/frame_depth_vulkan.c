@@ -68,12 +68,12 @@ static void a_rings_depth_images_hold_the_frames_depth(void) {
   };
   update.camera.fields = MLN_CAMERA_OPTION_CENTER | MLN_CAMERA_OPTION_ZOOM |
                          MLN_CAMERA_OPTION_BEARING | MLN_CAMERA_OPTION_ROLL |
-                         MLN_CAMERA_OPTION_PADDING;
+                         MLN_CAMERA_OPTION_FOCUS;
   update.camera.center = center;
   update.camera.zoom = 16.0;
   update.camera.bearing = 20.0;
   update.camera.roll = 10.0;
-  update.camera.padding = (mln_edge_insets){.top = 10.0, .left = 6.0};
+  update.camera.focus = (mln_focus){.x = 0.6, .y = 0.4};
   MLN_TEST_AWAIT_OK(
     mln_map_update_camera(map, &update, &completion.descriptor, NULL)
   );

@@ -89,7 +89,7 @@ static void a_frame_transform_places_points_where_the_frame_drew_them(void) {
   };
   update.camera.fields = MLN_CAMERA_OPTION_CENTER | MLN_CAMERA_OPTION_ZOOM |
                          MLN_CAMERA_OPTION_BEARING | MLN_CAMERA_OPTION_PITCH |
-                         MLN_CAMERA_OPTION_ROLL | MLN_CAMERA_OPTION_PADDING;
+                         MLN_CAMERA_OPTION_ROLL | MLN_CAMERA_OPTION_FOCUS;
   update.camera.center = (mln_lat_lng){
     .latitude = dot.latitude + 0.01, .longitude = dot.longitude - 0.015
   };
@@ -97,7 +97,7 @@ static void a_frame_transform_places_points_where_the_frame_drew_them(void) {
   update.camera.bearing = 30.0;
   update.camera.pitch = 40.0;
   update.camera.roll = 12.0;
-  update.camera.padding = (mln_edge_insets){.top = 14.0, .left = 10.0};
+  update.camera.focus = (mln_focus){.x = 0.6, .y = 0.65};
   MLN_TEST_AWAIT_OK(
     mln_map_update_camera(map, &update, &completion.descriptor, NULL)
   );

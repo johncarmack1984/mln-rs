@@ -117,7 +117,7 @@ pub enum Input {
     /// recognized), which the host converts into camera units: `pan` moves
     /// the map's content on screen in logical pixels, `zoom` adds levels,
     /// `bearing` turns clockwise in degrees, and `pitch` tilts in degrees.
-    /// Zoom and turns hold `anchor` in place, or the padded camera center when
+    /// Zoom and turns hold `anchor` in place, or the camera's center when
     /// `anchor` is `None`. A pinch the platform recognized, which scales by
     /// `s` and turns its fingers `r` degrees clockwise, is a zoom of `log2(s)`
     /// and a bearing of `-r` around its center: the map turns with the
@@ -176,7 +176,7 @@ pub enum Input {
 
 /// The speeds of a release the platform measured, per second in
 /// [`Input::Delta`]'s units. Zooms and turns hold `anchor` in place, or the
-/// padded camera center when `None`.
+/// camera's center when `None`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Fling {
     pub anchor: Option<ScreenCoordinate>,

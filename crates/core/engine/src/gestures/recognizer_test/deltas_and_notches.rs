@@ -747,7 +747,7 @@ fn the_next_tick_is_every_frame_only_while_something_moves() {
 }
 
 #[test]
-fn camera_center_anchors_preserve_the_padded_center_across_gestures_and_deltas() {
+fn camera_center_anchors_hold_the_camera_center_across_gestures_and_deltas() {
     let mut options = GestureOptions::default();
     options.gestures.pinch.pan = false;
     options.gestures.pinch.zoom_anchor = GestureAnchor::CameraCenter;
@@ -755,16 +755,19 @@ fn camera_center_anchors_preserve_the_padded_center_across_gestures_and_deltas()
     options.gestures.double_tap.anchor = GestureAnchor::CameraCenter;
     let mut rig = Rig::with(&options);
     let padding = crate::geo::EdgeInsets { top: 0.0, left: 0.0, bottom: 200.0, right: 0.0 };
-    rig.input.camera.jump_to(&CameraOptions { padding: Some(padding), ..Default::default() });
-    // With bottom padding 200 on an 800x600 viewport, padded center is (400, 200).
-    let padded_center = p(400.0, 200.0);
-    let ground = rig.unproject(padded_center);
+    rig.input.camera.set_padding(&padding, crate::camera::PaddingKeep::Center);
+    let focus = crate::geo::Focus::new(0.75, 0.25);
+    rig.input.camera.jump_to(&CameraOptions { focus: Some(focus), ..Default::default() });
+    // The bottom padding leaves 800x400 of the 800x600 view, whose point
+    // three quarters across and a quarter down is (600, 100).
+    let camera_center = p(600.0, 100.0);
+    let ground = rig.unproject(camera_center);
 
-    // Delta with anchor: None holds the padded center.
+    // Delta with anchor: None holds the camera's center.
     rig.send(Input::Delta { anchor: None, discrete: false, pan: p(0.0, 0.0), zoom: 1.0, bearing: 30.0, pitch: 0.0 });
-    assert!(distance(rig.project(ground), padded_center) < 1e-5, "{:?}", rig.project(ground));
+    assert!(distance(rig.project(ground), camera_center) < 1e-5, "{:?}", rig.project(ground));
 
-    // Off-center pinch with CameraCenter anchors holds the padded center.
+    // Off-center pinch with CameraCenter anchors holds the camera's center.
     rig.down(1, PointerKind::Touch, 100.0, 400.0);
     rig.down(2, PointerKind::Touch, 300.0, 400.0);
     for i in 1..=10 {
@@ -778,9 +781,9 @@ fn camera_center_anchors_preserve_the_padded_center_across_gestures_and_deltas()
     rig.up(1, 100.0, 400.0);
     rig.up(2, 300.0, 400.0);
     rig.settle();
-    assert!(distance(rig.project(ground), padded_center) < 1e-4, "{:?}", rig.project(ground));
+    assert!(distance(rig.project(ground), camera_center) < 1e-4, "{:?}", rig.project(ground));
 
-    // Off-center double tap with CameraCenter anchor holds the padded center.
+    // Off-center double tap with CameraCenter anchor holds the camera's center.
     rig.now += 1000.0;
     rig.down(1, PointerKind::Touch, 100.0, 500.0);
     rig.up(1, 100.0, 500.0);
@@ -788,7 +791,7 @@ fn camera_center_anchors_preserve_the_padded_center_across_gestures_and_deltas()
     rig.down(1, PointerKind::Touch, 100.0, 500.0);
     rig.up(1, 100.0, 500.0);
     rig.settle();
-    assert!(distance(rig.project(ground), padded_center) < 1e-4, "{:?}", rig.project(ground));
+    assert!(distance(rig.project(ground), camera_center) < 1e-4, "{:?}", rig.project(ground));
 }
 
 #[test]
@@ -856,9 +859,9 @@ fn mixed_anchor_pinch_without_pan_applies_focal_before_center() {
 fn a_pan_delta_with_an_anchor_does_not_reanchor_an_in_flight_center_zoom_ease() {
     let mut rig = Rig::new();
     let padding = crate::geo::EdgeInsets { top: 0.0, left: 0.0, bottom: 200.0, right: 0.0 };
-    rig.input.camera.jump_to(&CameraOptions { padding: Some(padding), ..Default::default() });
-    let padded_center = p(400.0, 200.0);
-    let ground = rig.unproject(padded_center);
+    rig.input.camera.set_padding(&padding, crate::camera::PaddingKeep::Center);
+    let camera_center = p(400.0, 200.0);
+    let ground = rig.unproject(camera_center);
 
     rig.send(Input::Delta { anchor: None, discrete: true, pan: p(0.0, 0.0), zoom: 1.0, bearing: 0.0, pitch: 0.0 });
     rig.frame();
@@ -872,16 +875,16 @@ fn a_pan_delta_with_an_anchor_does_not_reanchor_an_in_flight_center_zoom_ease() 
         pitch: 0.0,
     });
     // Track where the ground moved to after the 20 px pan, then verify the
-    // remaining zoom ease holds the padded center (not (50, 550)).
-    let panned_center_ground = rig.unproject(padded_center);
+    // remaining zoom ease holds the camera's center (not (50, 550)).
+    let panned_center_ground = rig.unproject(camera_center);
     rig.settle();
     assert_abs_diff_eq!(rig.zoom(), 13.0, epsilon = 1e-6);
     assert!(
-        distance(rig.project(panned_center_ground), padded_center) < 1e-4,
+        distance(rig.project(panned_center_ground), camera_center) < 1e-4,
         "{:?}",
         rig.project(panned_center_ground)
     );
-    assert!(distance(rig.project(ground), padded_center) > 10.0);
+    assert!(distance(rig.project(ground), camera_center) > 10.0);
 }
 
 #[test]

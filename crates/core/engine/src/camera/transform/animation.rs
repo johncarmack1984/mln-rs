@@ -9,8 +9,8 @@ use mln_style::interpolate::interpolate;
 
 use super::motion::{Keyframe, PathSpec};
 use super::{
-    CameraCommandId, CameraFields, CenterAndBearing, Command, Transform, frame_edge_insets, frame_unproject,
-    nanos_from_secs, normalize_angle,
+    CameraCommandId, CameraFields, CenterAndBearing, Command, Transform, frame_unproject, nanos_from_secs,
+    normalize_angle,
 };
 use crate::camera::constraints::{AxisRegimes, Regime};
 use crate::camera::transform_state::ResolvedPose;
@@ -18,20 +18,8 @@ use crate::camera::{
     AnimationOptions, ApparentZoom, CameraOptions, GroundZoom, MercatorZoom, TransformState, TransitionOutcome,
     VerticalPerspectiveProjection, ViewProjection,
 };
-use crate::geo::EdgeInsets;
+use crate::geo::Focus;
 use crate::map::events::CameraChangeSource;
-
-fn interpolate_edge_insets(start: &EdgeInsets, end: &EdgeInsets, t: f64) -> Option<EdgeInsets> {
-    if start == end {
-        return Some(*end);
-    }
-    frame_edge_insets(
-        interpolate(&start.top, &end.top, t),
-        interpolate(&start.left, &end.left, t),
-        interpolate(&start.bottom, &end.bottom, t),
-        interpolate(&start.right, &end.right, t),
-    )
-}
 
 pub(super) struct Path {
     ground: GroundPath,
@@ -73,19 +61,16 @@ struct BearingLock {
 }
 
 impl Flight {
-    /// Solves the Van Wijk & Nuij flight curve, returning `(flight, duration, apex_apparent_zoom)`.
+    /// Solves the Van Wijk & Nuij flight curve, sized to the visible area,
+    /// returning `(flight, duration, apex_apparent_zoom)`.
     fn solve(
         path: &Path,
         state: &TransformState,
         animation: &AnimationOptions,
         linear: bool,
     ) -> (Self, Duration, ApparentZoom) {
-        let padding = path.to.padding.unwrap_or_default();
-        let size = state.view().size();
-        let w0 = f64::max(
-            f64::from(size.width) - padding.left - padding.right,
-            f64::from(size.height) - padding.top - padding.bottom,
-        );
+        let visible = state.view().visible_area();
+        let w0 = f64::max(visible.width(), visible.height());
         let w1 = w0 / crate::camera::zoom_scale(path.end_zoom - path.start_zoom);
         let u1 = match &path.ground {
             GroundPath::Endpoint => 0.0,
@@ -297,7 +282,7 @@ impl Path {
             zoom: if zoom.as_f64().is_nan() { b.zoom } else { zoom },
             center_altitude: interpolate(&a.center_altitude, &b.center_altitude, along),
             bearing: mln_style::math::wrap(bearing, -PI, PI),
-            padding: interpolate_edge_insets(&a.padding.unwrap_or_default(), &b.padding.unwrap_or_default(), t),
+            focus: Focus::new(mix(a.focus.x, b.focus.x), mix(a.focus.y, b.focus.y)),
             pitch: mix(a.pitch, b.pitch),
             roll: mix(a.roll, b.roll),
             fov: mix(a.fov, b.fov),
@@ -429,6 +414,7 @@ impl Transform {
             .into_iter()
             .flatten()
             .any(f64::is_nan)
+            || input_camera.focus.is_some_and(|focus| !focus.is_valid())
             || (travel != Travel::Ease && self.view().size().is_empty())
         {
             self.end_unstarted(cmd.id, animation, TransitionOutcome::Cancelled);
@@ -451,7 +437,7 @@ impl Transform {
         let mut start_lat_lng = self.view().center_unwrapped();
         let (lat_lng_end, destination) = self.destination(&mut camera, regimes);
         let zoom = destination.zoom();
-        let padding = camera.padding.unwrap_or(self.view().padding());
+        let focus = camera.focus.unwrap_or(self.view().focus());
         let mut bearing = camera.bearing.map_or_else(|| self.view().bearing_rad(), mln_style::math::deg2rad);
         let mut pitch = camera.pitch.map_or_else(|| self.view().pitch(), mln_style::math::deg2rad);
         let fov = destination.pose.fov;
@@ -550,16 +536,7 @@ impl Transform {
                 bearing: normalize_angle(self.view().bearing_rad(), bearing),
                 ..Keyframe::of(self.view())
             },
-            to: Keyframe {
-                center: lat_lng_end,
-                zoom,
-                bearing,
-                pitch,
-                roll,
-                fov,
-                center_altitude: center_alt,
-                padding: Some(padding),
-            },
+            to: Keyframe { center: lat_lng_end, zoom, bearing, pitch, roll, fov, center_altitude: center_alt, focus },
         };
         let duration = if travel == Travel::Ease {
             duration

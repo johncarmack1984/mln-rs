@@ -921,7 +921,7 @@ impl Transform {
                 }
                 continue;
             }
-            let center = self.view().padding().center_in(self.view().size());
+            let center = self.view().focal_point();
             let pt = ScreenCoordinate::new(center.x - step.x, center.y - step.y);
             let unwrapped = match self.center_panning_on_plane(&pt, &center, self.view().center_altitude()) {
                 Ok(ll) => ll,
@@ -984,7 +984,7 @@ impl Transform {
         elastic_zoom: bool,
     ) -> Option<PanSpringPlan> {
         let view = self.view();
-        let (vc, height) = (view.padding().center_in(view.size()), view.center_altitude());
+        let (vc, height) = (view.focal_point(), view.center_altitude());
         let (center, bearing) = if self.is_globe_trackball() {
             let drag = VerticalPerspectiveProjection::drag_camera(view, &vc, step, height);
             (drag.center, Some(drag.bearing))

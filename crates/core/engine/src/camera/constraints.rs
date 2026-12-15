@@ -440,7 +440,7 @@ impl ScreenBounds {
     }
 }
 
-fn focus_pixels(world: &WorldMapping, center: &LatLng, scale: f64) -> Option<(f64, f64)> {
+fn center_pixels(world: &WorldMapping, center: &LatLng, scale: f64) -> Option<(f64, f64)> {
     let p = world.project_from_center(center, scale);
     (p.x.is_finite() && p.y.is_finite()).then_some((p.x, p.y))
 }
@@ -543,7 +543,7 @@ impl<'a> CameraDomain<'a> {
         camera.center = camera.center.map(|c| self.bounds_copy(c));
         let center = camera.center.filter(|_| !raised).unwrap_or_else(|| self.current.center(WrapMode::Unwrapped));
         let scale = zoom.to_scale();
-        let Some((u, v)) = focus_pixels(world, &center, scale) else { return };
+        let Some((u, v)) = center_pixels(world, &center, scale) else { return };
         let ((left, right), (top, bottom)) = bounds.inset(self.size, scale);
         let (cu, cv) = (mln_style::math::clamp_f64(u, left, right), mln_style::math::clamp_f64(v, top, bottom));
         if raised || (u, v) != (cu, cv) {
@@ -787,29 +787,29 @@ impl<'a> CameraDomain<'a> {
         latch: Option<BearingLatch>,
     ) -> Pose {
         let current = &self.current.params().pose;
-        if let Some((focus, scale)) = self.position(&pose, intent, regimes) {
-            pose.focus = focus;
+        if let Some((center_point, scale)) = self.position(&pose, intent, regimes) {
+            pose.center_point = center_point;
             pose.scale = scale;
         } else {
-            pose.focus = current.focus;
+            pose.center_point = current.center_point;
             pose.scale = current.scale;
         }
         pose.fov = pose.fov.clamp(crate::camera::MIN_FIELD_OF_VIEW, crate::camera::MAX_FIELD_OF_VIEW);
+        // An easing that overshoots carries the focus past the visible area.
+        pose.focus.x = pose.focus.x.clamp(0.0, 1.0);
+        pose.focus.y = pose.focus.y.clamp(0.0, 1.0);
         for (field, fallback) in [
             (&mut pose.bearing, current.bearing),
             (&mut pose.pitch, current.pitch),
             (&mut pose.roll, current.roll),
             (&mut pose.fov, current.fov),
+            (&mut pose.focus.x, current.focus.x),
+            (&mut pose.focus.y, current.focus.y),
             (&mut pose.center_altitude, current.center_altitude),
         ] {
             if !field.is_finite() {
                 *field = fallback;
             }
-        }
-        // Infinite insets are valid inputs. An interpolation through NaN
-        // keeps the insets of the previous frame.
-        if [pose.padding.top, pose.padding.left, pose.padding.bottom, pose.padding.right].into_iter().any(f64::is_nan) {
-            pose.padding = current.padding;
         }
         let ground = pose.ground_zoom(self.projection);
         let pitch = match regimes.pitch {
@@ -830,7 +830,11 @@ impl<'a> CameraDomain<'a> {
     }
 
     fn position(&self, pose: &Pose, intent: ZoomIntent, regimes: AxisRegimes) -> Option<(Point<f64>, f64)> {
-        if !(pose.scale.is_finite() && pose.scale > 0.0 && pose.focus.x.is_finite() && pose.focus.y.is_finite()) {
+        if !(pose.scale.is_finite()
+            && pose.scale > 0.0
+            && pose.center_point.x.is_finite()
+            && pose.center_point.y.is_finite())
+        {
             return None;
         }
         let world = self.projection.world();
@@ -861,13 +865,14 @@ impl<'a> CameraDomain<'a> {
         let zoom = zoom_at(lat);
         let mut scale = zoom.to_scale();
         let ws = world_size(scale);
-        let focus = if center == original { pose.focus } else { world.project_from_center(&center, 1.0 / TILE_SIZE_D) };
-        let (x, y) = (focus.x * ws, focus.y * ws);
+        let point =
+            if center == original { pose.center_point } else { world.project_from_center(&center, 1.0 / TILE_SIZE_D) };
+        let (x, y) = (point.x * ws, point.y * ws);
         if !x.is_finite() || !y.is_finite() {
             return None;
         }
         if regimes.pan == Regime::PhysicalOnly {
-            return Some((focus, scale));
+            return Some((point, scale));
         }
 
         let space = self.pan(zoom, lat);
@@ -877,7 +882,7 @@ impl<'a> CameraDomain<'a> {
                 if regimes.pan == Regime::Elastic { a.clamp_physical(value) } else { a.clamp_resting(value) }
             })
         };
-        let focus = match space {
+        let point = match space {
             PanSpace::Globe { .. } => {
                 let lon = clamp(center.longitude(), ua);
                 let lat = clamp(lat, va);
@@ -885,17 +890,17 @@ impl<'a> CameraDomain<'a> {
                     scale = zoom_at(lat).to_scale();
                 }
                 if (lon, lat) == (center.longitude(), center.latitude()) {
-                    focus
+                    point
                 } else {
                     world.project_from_center(&LatLng::saturating(lat, lon, WrapMode::Unwrapped), 1.0 / TILE_SIZE_D)
                 }
             }
             PanSpace::Flat { .. } => {
                 let (u, v) = (clamp(x, ua), clamp(y, va));
-                if (x, y) == (u, v) { focus } else { Point::new(u / ws, v / ws) }
+                if (x, y) == (u, v) { point } else { Point::new(u / ws, v / ws) }
             }
         };
-        (focus.x.is_finite() && focus.y.is_finite()).then_some((focus, scale))
+        (point.x.is_finite() && point.y.is_finite()).then_some((point, scale))
     }
 }
 
@@ -923,7 +928,7 @@ impl PanSpace {
     #[must_use]
     pub(crate) fn coords(self, world: &WorldMapping, center: &LatLng) -> Option<(f64, f64)> {
         match self {
-            Self::Flat { scale } => focus_pixels(world, center, scale),
+            Self::Flat { scale } => center_pixels(world, center, scale),
             Self::Globe { .. } => Some((center.longitude(), center.latitude())),
         }
     }

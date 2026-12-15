@@ -1,16 +1,16 @@
 //! The headers' geometry values: coordinates and bounds, screen points, insets,
-//! GeoJSON geometries and tile IDs, checked as they enter and converted to the
-//! core's types.
+//! focuses, GeoJSON geometries and tile IDs, checked as they enter and
+//! converted to the core's types.
 
 use geo_types::Geometry;
 use geojson::GeoJson;
-use mln_engine::geo::{EdgeInsets, ScreenCoordinate};
+use mln_engine::geo::{EdgeInsets, Focus, ScreenCoordinate};
 use mln_style::geo::{LatLng, LatLngBounds};
 use mln_style::tile_id::CanonicalTileID;
 
 use crate::error::Error;
 use crate::generated::types::{
-    mln_canonical_tile_id, mln_edge_insets, mln_lat_lng, mln_lat_lng_bounds, mln_screen_point,
+    mln_canonical_tile_id, mln_edge_insets, mln_focus, mln_lat_lng, mln_lat_lng_bounds, mln_screen_point,
 };
 use crate::parse_thread;
 
@@ -126,6 +126,20 @@ pub(crate) fn edge_insets(insets: mln_edge_insets, name: &str) -> Result<EdgeIns
 
 pub(crate) fn from_edge_insets(insets: EdgeInsets) -> mln_edge_insets {
     mln_edge_insets { top: insets.top, left: insets.left, bottom: insets.bottom, right: insets.right }
+}
+
+/// A focus within 0 to 1 on both axes. `owner` names what it belongs to in
+/// diagnostics.
+pub(crate) fn focus(focus: mln_focus, owner: &str) -> Result<Focus, Error> {
+    let focus = Focus::new(focus.x, focus.y);
+    if !focus.is_valid() {
+        return Err(Error::invalid_argument(format!("{owner} focus must be within 0 and 1")));
+    }
+    Ok(focus)
+}
+
+pub(crate) fn from_focus(focus: Focus) -> mln_focus {
+    mln_focus { x: focus.x, y: focus.y }
 }
 
 /// A tile ID at a zoom from 0 to 32 whose `x` and `y` are within the zoom.

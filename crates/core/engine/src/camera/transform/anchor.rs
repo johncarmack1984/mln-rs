@@ -42,7 +42,7 @@ pub(crate) fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Unrolled camera screen frame about the padded view center (`u` right, `v` up toward horizon).
+/// Unrolled camera screen frame about the focal point (`u` right, `v` up toward horizon).
 pub(crate) struct FlatCameraFrame {
     center: ScreenCoordinate,
     pub(crate) d: f64,
@@ -55,7 +55,7 @@ pub(crate) struct FlatCameraFrame {
 impl FlatCameraFrame {
     pub(crate) fn from_view(view: &View) -> Self {
         let size = view.size();
-        let center = view.padding().center_in(size);
+        let center = view.focal_point();
         let d = 0.5 * f64::from(size.height) / (view.perspective_fov() / 2.0).tan();
         let (pitch, roll) = view.upright_pitch_and_roll();
         let (sin_psi, cos_psi) = (roll - view.north_orientation_angle()).sin_cos();
@@ -98,7 +98,7 @@ impl Transform {
     pub(super) fn anchor_plane(&self, grabbed: &ScreenCoordinate, anchor: &ScreenCoordinate) -> Option<f64> {
         let view = self.view();
         let height = self.clamp_anchor_height(self.grabbed_height(grabbed)?);
-        let center = view.padding().center_in(view.size());
+        let center = view.focal_point();
         let pivot = grabbed == anchor && (anchor.x - center.x).powi(2) + (anchor.y - center.y).powi(2) < NEAR_CENTER;
         (!pivot && sees_plane(view, anchor, height) && sees_plane(view, grabbed, height)).then_some(height)
     }

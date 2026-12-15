@@ -224,7 +224,7 @@ fn an_anchor_dropped_on_the_last_frame_ends_on_the_ground() {
     let ground = steep();
     let (mut transform, clock) = transform_over(&ground, 60.0);
     let view = transform.view();
-    let horizon = view.padding().center_in(view.size()).y - view.mercator_horizon();
+    let horizon = view.focal_point().y - view.mercator_horizon();
     transform.ease_to(
         &CameraOptions {
             pitch: Some(85.0),
@@ -787,7 +787,7 @@ fn an_empty_jump_keeps_the_camera_to_restore_when_terrain_leaves() {
 }
 
 #[test]
-fn turning_and_padding_a_raised_camera_preserve_the_requested_zoom_and_pitch() {
+fn turning_and_refocusing_a_raised_camera_preserve_the_requested_zoom_and_pitch() {
     let mut transform = Transform::new(ConstrainMode::HeightOnly);
     transform.resize(Size::new(512, 512)).unwrap();
     transform.jump_to(&CameraOptions {
@@ -801,9 +801,9 @@ fn turning_and_padding_a_raised_camera_preserve_the_requested_zoom_and_pitch() {
     transform.follow_terrain();
     assert!(transform.view().zoom() < asked.zoom);
     asked.bearing = 45.0;
-    asked.padding = crate::geo::EdgeInsets::new(8.0, 0.0, 0.0, 0.0);
+    asked.focus = crate::geo::Focus::new(0.5, 0.52);
     transform.jump_to(&CameraOptions { bearing: Some(asked.bearing), ..Default::default() });
-    transform.jump_to(&CameraOptions { padding: Some(asked.padding), ..Default::default() });
+    transform.jump_to(&CameraOptions { focus: Some(asked.focus), ..Default::default() });
     transform.set_terrain(None);
     assert_eq!(transform.view().camera(), asked);
 }

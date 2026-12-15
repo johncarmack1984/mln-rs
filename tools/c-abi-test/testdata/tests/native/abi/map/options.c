@@ -87,11 +87,16 @@ static void every_option_command_round_trips_through_the_snapshot(void) {
     );
   }
   mln_map_options viewport = {.size = sizeof(mln_map_options)};
-  viewport.fields = MLN_MAP_OPTION_FRUSTUM_OFFSET;
+  viewport.fields = MLN_MAP_OPTION_PADDING | MLN_MAP_OPTION_FRUSTUM_OFFSET;
+  viewport.padding = (mln_edge_insets){4.0, 3.0, 2.0, 1.0};
   viewport.frustum_offset = (mln_edge_insets){1.0, 2.0, 3.0, 4.0};
   COMMIT(
-    "frustum offset",
+    "padding and frustum offset",
     mln_map_set_options(map, &viewport, &completion.descriptor, NULL)
+  );
+  TEST_ASSERT_EQUAL_MEMORY(
+    &viewport.padding, &snapshot.view.viewport.padding,
+    sizeof(viewport.padding)
   );
   TEST_ASSERT_EQUAL_MEMORY(
     &viewport.frustum_offset, &snapshot.view.viewport.frustum_offset,
@@ -448,6 +453,22 @@ static void options_bad_north(void* descriptor) {
   options->fields = MLN_MAP_OPTION_NORTH_ORIENTATION;
   options->north_orientation = MLN_NORTH_ORIENTATION_LEFT + 1;
 }
+static void options_negative_padding(void* descriptor) {
+  mln_map_options* options = descriptor;
+  options->fields = MLN_MAP_OPTION_PADDING;
+  options->padding.bottom = -1.0;
+}
+static void options_bad_padding_keep(void* descriptor) {
+  mln_map_options* options = descriptor;
+  options->fields = MLN_MAP_OPTION_PADDING | MLN_MAP_OPTION_PADDING_KEEP;
+  options->padding_keep = MLN_PADDING_KEEP_PICTURE + 1;
+}
+// A padding without its keep mode's bit doesn't read the keep mode.
+static void options_padding_without_keep(void* descriptor) {
+  mln_map_options* options = descriptor;
+  options->fields = MLN_MAP_OPTION_PADDING;
+  options->padding_keep = MLN_PADDING_KEEP_PICTURE + 1;
+}
 static void options_infinite_offset(void* descriptor) {
   mln_map_options* options = descriptor;
   options->fields = MLN_MAP_OPTION_FRUSTUM_OFFSET;
@@ -593,6 +614,12 @@ static const mln_test_validation_case options_cases[] = {
    "unknown bits"},
   {"north orientation out of range", options_bad_north,
    MLN_STATUS_INVALID_ARGUMENT, "north_orientation is invalid"},
+  {"negative padding", options_negative_padding, MLN_STATUS_INVALID_ARGUMENT,
+   "padding values must be finite and greater than or equal to 0"},
+  {"padding keep out of range", options_bad_padding_keep,
+   MLN_STATUS_INVALID_ARGUMENT, "padding_keep is invalid"},
+  {"padding without its keep mode", options_padding_without_keep,
+   MLN_STATUS_OK, NULL},
   {"infinite frustum offset", options_infinite_offset,
    MLN_STATUS_INVALID_ARGUMENT, "must be finite"},
   {"negative frustum offset", options_negative_offset,
@@ -787,6 +814,86 @@ static void limits_are_checked_against_the_viewport_their_command_sets(void) {
     );
     mln_test_destroy_map(map);
   }
+  mln_test_destroy_runtime(runtime);
+}
+
+static mln_screen_point pixel_of(mln_map map, mln_lat_lng coordinate) {
+  mln_screen_point point = {0};
+  MLN_TEST_OK(
+    mln_map_pixels_for_lat_lngs(map, NULL, &coordinate, 1, &point, NULL)
+  );
+  return point;
+}
+
+// Sets the padding, and the keep mode when `keep` isn't null.
+static void set_padding_keeping(
+  mln_map map, mln_edge_insets padding, const mln_padding_keep* keep
+) {
+  mln_map_options options = {.size = sizeof(mln_map_options)};
+  options.fields = MLN_MAP_OPTION_PADDING;
+  options.padding = padding;
+  if (keep != NULL) {
+    options.fields |= MLN_MAP_OPTION_PADDING_KEEP;
+    options.padding_keep = *keep;
+  }
+  MLN_TEST_AWAIT_OK(
+    mln_map_set_options(map, &options, &completion.descriptor, NULL)
+  );
+}
+
+// A change of the padding without a keep mode keeps the center's location,
+// which then draws at the new focal point. Keeping the picture instead leaves
+// every location where it drew, and the one at the new focal point becomes
+// the center.
+static void a_padding_change_keeps_the_center_or_the_picture(void) {
+  mln_runtime runtime = mln_test_create_runtime();
+  mln_map map = mln_test_create_map(runtime);
+  mln_camera_update update = {
+    .size = sizeof(mln_camera_update),
+    .camera = {.size = sizeof(mln_camera_options)}
+  };
+  update.camera.fields = MLN_CAMERA_OPTION_CENTER | MLN_CAMERA_OPTION_ZOOM;
+  update.camera.center = (mln_lat_lng){.latitude = 37.0, .longitude = -122.0};
+  update.camera.zoom = 10.0;
+  MLN_TEST_AWAIT_OK(
+    mln_map_update_camera(map, &update, &completion.descriptor, NULL)
+  );
+  const mln_lat_lng center = update.camera.center;
+
+  // The map is 64 pixels square, so a sheet over its lower half moves the
+  // focal point to (32, 16).
+  const mln_edge_insets sheet = {.bottom = 32.0};
+  set_padding_keeping(map, sheet, NULL);
+  mln_map_snapshot snapshot = read_snapshot(map);
+  TEST_ASSERT_EQUAL_MEMORY(
+    &sheet, &snapshot.view.viewport.padding, sizeof(sheet)
+  );
+  TEST_ASSERT_DOUBLE_WITHIN(
+    1e-9, center.latitude, snapshot.view.camera.center.latitude
+  );
+  TEST_ASSERT_DOUBLE_WITHIN(
+    1e-9, center.longitude, snapshot.view.camera.center.longitude
+  );
+  mln_screen_point drawn = pixel_of(map, center);
+  TEST_ASSERT_DOUBLE_WITHIN(1e-6, 32.0, drawn.x);
+  TEST_ASSERT_DOUBLE_WITHIN(1e-6, 16.0, drawn.y);
+
+  const mln_padding_keep picture = MLN_PADDING_KEEP_PICTURE;
+  set_padding_keeping(map, (mln_edge_insets){0}, &picture);
+  snapshot = read_snapshot(map);
+  TEST_ASSERT_EQUAL_DOUBLE(0.0, snapshot.view.viewport.padding.bottom);
+  drawn = pixel_of(map, center);
+  TEST_ASSERT_DOUBLE_WITHIN(1e-6, 32.0, drawn.x);
+  TEST_ASSERT_DOUBLE_WITHIN(1e-6, 16.0, drawn.y);
+  TEST_ASSERT_LESS_THAN_DOUBLE(
+    center.latitude, snapshot.view.camera.center.latitude
+  );
+  const mln_screen_point new_center =
+    pixel_of(map, snapshot.view.camera.center);
+  TEST_ASSERT_DOUBLE_WITHIN(1e-6, 32.0, new_center.x);
+  TEST_ASSERT_DOUBLE_WITHIN(1e-6, 32.0, new_center.y);
+
+  mln_test_destroy_map(map);
   mln_test_destroy_runtime(runtime);
 }
 
@@ -1016,6 +1123,7 @@ MLN_TEST_GROUP {
   RUN_TEST(option_descriptors_reject_what_they_cannot_express);
   RUN_TEST(a_rejected_limit_leaves_the_other_settings_as_they_were);
   RUN_TEST(limits_are_checked_against_the_viewport_their_command_sets);
+  RUN_TEST(a_padding_change_keeps_the_center_or_the_picture);
   RUN_TEST(map_extent_snapshot_tracks_resize_and_scale_factor);
   RUN_TEST(transition_settings_read_back_and_outlast_a_style_load);
   RUN_TEST(resizes_apply_in_order_and_the_last_sets_the_extent);

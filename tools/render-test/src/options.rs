@@ -95,7 +95,7 @@ pub struct TestOptions {
     pub y_skew: f64,
     pub max_pitch: Option<f64>,
     pub max_zoom: Option<f64>,
-    /// Whether the image shows the camera's padding, as GL JS's
+    /// Whether the image shows the viewport's padding, as GL JS's
     /// `showPadding` draws it.
     pub show_padding: bool,
     /// Whether the image shows the boundaries of the tiles of one of the

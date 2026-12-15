@@ -4,13 +4,14 @@ use glam::{DQuat, DVec3};
 use mln_style::geo::LatLng;
 use mln_style::unitbezier::UnitBezier;
 
-use crate::geo::{EdgeInsets, ScreenCoordinate};
+use crate::geo::{EdgeInsets, Focus, ScreenCoordinate};
 
 /// Various options for describing the viewpoint of a map. All fields are
 /// optional.
 /// A partial command replaces animations of its specified fields. Omitted
 /// fields keep their original animation timing. Flights couple center and
-/// zoom; anchored commands couple center with their specified fields.
+/// zoom; anchored commands couple center with their specified fields but
+/// `focus`.
 /// Replacing any member of a coupled group stops that group.
 /// Anchor and center points are mutually exclusive, with preference for the
 /// center point when both are set.
@@ -26,9 +27,12 @@ pub struct CameraOptions {
     /// terrain that clamps the center (the map's `center_clamped_to_ground`)
     /// decides instead.
     pub center_altitude: Option<f64>,
-    /// Padding around the interior of the view that affects the frame of
-    /// reference for `center`.
-    pub padding: Option<EdgeInsets>,
+    /// Where `center` draws, as a fraction of the visible area, the view less
+    /// the viewport's padding ([`Camera::focus`](crate::camera::Camera::focus)).
+    /// Commands animate it as they do the bearing. Must be valid
+    /// ([`Focus::is_valid`]): a command with a focus that isn't, as with a NaN
+    /// zoom, doesn't start.
+    pub focus: Option<Focus>,
     /// Point of reference for `zoom` and `bearing`, assuming an origin at the
     /// top-left corner of the view: a command keeps the location under it in
     /// place, over terrain the ground drawn there.
@@ -50,13 +54,46 @@ pub struct CameraOptions {
 }
 
 /// How a camera fits an area in the map's view.
+///
+/// The fit's frame is the visible area, the view less the viewport's
+/// padding, less `margin`. The fitted camera draws its center at the focal
+/// point, its `focus` of the way across the visible area. Its center is
+/// `center`, or else the area's middle: on the flat map, the middle of the
+/// box around the area as a camera looking straight down draws it, and on
+/// the globe the center of bounds, or for other locations the middle of the
+/// box around them on a map that draws each at its distance and direction
+/// from their average.
+///
+/// Looking straight down at the flat map, the area's middle is the middle of
+/// where it draws. A tilted camera draws the nearer half larger, and the
+/// globe curves away, so there the area can reach one edge of the frame and
+/// leave room at the opposite one.
+///
+/// The fitted zoom is the highest that keeps the area inside the frame and
+/// on the ground the view draws, under the flat map's horizon and on the
+/// side of the globe the camera sees, no higher than `max_zoom`, within the
+/// map's zoom limits. An area that needs a lower zoom than the limits allow
+/// gets the lowest, as does one that no zoom shows whole on the globe, or
+/// that reaches past a focal point on the frame's edge. Of bounds on the
+/// globe, the fit keeps the corners and the middles of the edges inside the
+/// frame, and the edges bulge past it a little between them.
+///
+/// A fit fails with
+/// [`ErrorKind::InvalidArgument`](mln_style::error::ErrorKind) where the
+/// frame is empty or the focal point is outside it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CameraFitOptions {
-    /// The space to leave between the area and each edge of the padded view.
+    /// The space to leave between the area and each edge of the visible
+    /// area. It doesn't move the focal point: a fit meant to center the area
+    /// in a frame off the visible area's middle sets `focus` to the frame's
+    /// middle.
     pub margin: EdgeInsets,
-    /// The fitted camera's padding. `None` keeps the padding that the map's
-    /// running camera changes head for, or else the map's padding.
-    pub padding: Option<EdgeInsets>,
+    /// The fitted camera's focus. `None` keeps the map's.
+    pub focus: Option<Focus>,
+    /// The fitted camera's center, which the area fits around, as a
+    /// navigation camera follows its location with the route ahead in view.
+    /// `None` is the area's middle.
+    pub center: Option<LatLng>,
     /// The rotation from north, in degrees clockwise. In a registered
     /// projection, the rotation is from the projection's y axis, which
     /// needn't point north. `None` keeps the map's.
@@ -105,9 +142,10 @@ pub enum TransitionOutcome {
     #[default]
     Completed,
     /// `cancel_transitions` or `cancel_transitions_with_id`, a gesture's
-    /// begin or cancel phase, free camera options, or a resize that moved the
-    /// camera back inside its bounds stopped it. A command that fails before
-    /// it moves the camera also reports this.
+    /// begin or cancel phase, free camera options, or a resize or a change of
+    /// the viewport's padding that moved the camera back inside its bounds
+    /// stopped it. A command that fails before it moves the camera also
+    /// reports this.
     Cancelled,
     /// A later command took every field that the command (or a momentum part)
     /// was still animating, so it stopped. A later command that takes only

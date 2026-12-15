@@ -121,7 +121,7 @@ pub struct WebMap {
     /// CSS pixels, and device pixels per CSS pixel.
     size: Size,
     pixel_ratio: f64,
-    /// Keep wheel/pinch/tap zoom anchored at the padded camera center (Follow mode).
+    /// Keep wheel/pinch/tap zoom anchored at the camera's center (Follow mode).
     center_anchored_zoom: bool,
     /// The pointers that went down on the map and haven't lifted.
     pointers: Vec<u32>,
@@ -1084,8 +1084,8 @@ impl WebMap {
                 LabEffect::Camera(update) => {
                     self.gestures.camera_mut().update_camera(&update);
                 }
-                LabEffect::FitBounds { bounds, padding, mode, duration_ms } => {
-                    let update = mln_example_common::lab::fit_bounds_update(padding, mode, duration_ms);
+                LabEffect::FitBounds { bounds, margin, mode, duration_ms } => {
+                    let update = mln_example_common::lab::fit_bounds_update(margin, mode, duration_ms);
                     sent(self.gestures.camera_mut().fit_camera(&CameraFitArea::Bounds(bounds), &update));
                 }
                 LabEffect::SetProjection(spec) => {

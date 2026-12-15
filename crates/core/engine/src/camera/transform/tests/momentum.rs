@@ -342,12 +342,8 @@ fn momentum_stops_a_part_that_limits_hold() {
 #[test]
 fn momentum_pitches_a_padded_map_to_the_limit() {
     let mut transform = sized(1000, 1000);
-    transform.jump_to(&CameraOptions {
-        zoom: Some(8.0),
-        pitch: Some(40.0),
-        padding: Some(insets(400.0, 0.0, 0.0, 0.0)),
-        ..Default::default()
-    });
+    transform.jump_to(&CameraOptions { zoom: Some(8.0), pitch: Some(40.0), ..Default::default() });
+    transform.set_padding(&insets(400.0, 0.0, 0.0, 0.0), PaddingKeep::Center);
     let mut momentum = MomentumPlan::default();
     momentum.pitch.glide = Some(plain(200.0));
     let start = start_clock(&mut transform);

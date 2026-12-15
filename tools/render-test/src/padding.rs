@@ -1,17 +1,10 @@
-//! The `showPadding` overlay: lines along the edges of the camera's padding
-//! and a crosshair at the padded view's center, drawn over a render as GL
-//! JS draws them, with scissored clears in its canvas's pixels.
+//! The `showPadding` overlay: lines along the edges of the viewport's
+//! padding and a crosshair at the middle of the visible area it leaves,
+//! drawn over a render as GL JS draws them, with scissored clears in its
+//! canvas's pixels.
 
+use mln_engine::geo::EdgeInsets;
 use mln_style::bitmap::PremultipliedImage;
-
-/// The camera's padding, in logical pixels from each edge of the view.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Padding {
-    pub top: f64,
-    pub left: f64,
-    pub bottom: f64,
-    pub right: f64,
-}
 
 const TOP: [u8; 4] = [255, 0, 0, 255];
 const BOTTOM: [u8; 4] = [0, 255, 0, 255];
@@ -25,9 +18,10 @@ const LINE_WIDTH: f64 = 3.0;
 const CROSSHAIR_SIZE: f64 = 20.0;
 const CROSSHAIR_WIDTH: f64 = 2.0;
 
-/// Draws the overlay of `padding` over `image`, a render of a view
-/// `pixel_ratio` physical pixels to the logical one.
-pub(crate) fn draw(image: &mut PremultipliedImage, pixel_ratio: f64, padding: Padding) {
+/// Draws the overlay of `padding`, in logical pixels from each edge of the
+/// view, over `image`, a render of a view `pixel_ratio` physical pixels to
+/// the logical one.
+pub(crate) fn draw(image: &mut PremultipliedImage, pixel_ratio: f64, padding: EdgeInsets) {
     let (width, height) = (f64::from(image.size.width) / pixel_ratio, f64::from(image.size.height) / pixel_ratio);
     // In GL's coordinates, up from the bottom-left corner, as GL JS draws.
     let mut rect = |x: f64, y: f64, w: f64, h: f64, color| fill(image, pixel_ratio, [x, y, w, h], color);
@@ -73,9 +67,9 @@ mod tests {
     }
 
     #[test]
-    fn the_lines_mark_the_padding_and_the_crosshair_its_center() {
+    fn the_lines_mark_the_padding_and_the_crosshair_the_visible_areas_middle() {
         let mut image = PremultipliedImage::new(Size::new(100, 80));
-        draw(&mut image, 1.0, Padding { top: 10.0, left: 20.0, bottom: 30.0, right: 40.0 });
+        draw(&mut image, 1.0, EdgeInsets { top: 10.0, left: 20.0, bottom: 30.0, right: 40.0 });
         // The top line covers rows 80 - 10 + 1.5 = 71.5 to 74.5 up from the
         // bottom, truncated to 71 up to 74: rows 6 to 8 down from the top.
         assert_eq!(pixel(&image, 50, 6), TOP);
@@ -87,7 +81,7 @@ mod tests {
         assert_eq!((pixel(&image, 18, 0), pixel(&image, 20, 0), pixel(&image, 21, 0)), (LEFT, LEFT, [0; 4]));
         // The right line: 100 - 40 - 1.5 = 58.5, truncated to 58.
         assert_eq!(pixel(&image, 58, 79), RIGHT);
-        // The center of the padded view: x 40, y 30 + 20 = 50 up, 30 down.
+        // The middle of the visible area: x 40, y 30 + 20 = 50 up, 30 down.
         assert_eq!(pixel(&image, 40, 30), CENTER);
         assert_eq!(pixel(&image, 30, 30), CENTER);
         assert_eq!(pixel(&image, 40, 21), CENTER);

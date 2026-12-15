@@ -232,8 +232,9 @@ pub fn apply_volume_depth(data: &mut ProjectionData, frame: &LayerFrame<'_>, vol
 /// Computes a column-major world-to-clip matrix in `f64` relative to
 /// `origin_world` (`[world_x, world_y, altitude_m]`) before casting to `f32`.
 ///
-/// Accounts for viewport padding, center altitude, roll, FOV, and (when
-/// `volume_depth` is true) OpenGL `[0, 1]` clip-Z remapping.
+/// Accounts for the focal point (the viewport's padding and the camera's
+/// focus), center altitude, roll, FOV, and (when `volume_depth` is true)
+/// OpenGL `[0, 1]` clip-Z remapping.
 #[must_use]
 pub fn camera_relative_projection(frame: &LayerFrame<'_>, origin_world: [f64; 3], volume_depth: bool) -> [f32; 16] {
     let state = frame.view;

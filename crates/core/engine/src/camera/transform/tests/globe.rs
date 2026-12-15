@@ -458,119 +458,46 @@ fn a_globe_flight_uses_the_apparent_floor_once_at_high_latitude() {
     assert_abs_diff_eq!(transform.view().apparent_zoom().as_f64(), 5.0, epsilon = 1e-4);
 }
 
+/// A globe fit whose zoom is capped below the minimum takes the minimum,
+/// which the camera can take.
 #[test]
-fn camera_for_bounds_fits_the_globe() {
-    let mut transform = square_globe(ll(0.0, 0.0), 0.0);
-    let bounds = LatLngBounds::hull(ll(16.0, -133.0), ll(50.0, -68.0));
-    let corners = [bounds.northwest(), bounds.southwest(), bounds.southeast(), bounds.northeast()];
-
-    // The flat fit the globe starts from, which the globe's zooms are pinned
-    // to within 1e-7 of.
-    {
-        let mut flat = sized(512, 512);
-        flat.jump_to(&CameraOptions { center: Some(ll(0.0, 0.0)), zoom: Some(0.0), ..Default::default() });
-        let flat_fit = crate::camera::fit::camera_for_lat_lngs(
-            &corners,
-            &flat,
-            &EdgeInsets::default(),
-            &EdgeInsets::default(),
-            f64::INFINITY,
-        )
-        .unwrap();
-        assert!(flat_fit.zoom.is_some());
-        assert_abs_diff_eq!(2.469_485_283_301_220_4, flat_fit.zoom.unwrap(), epsilon = 1e-7);
-    }
-
-    let mut fit = crate::camera::fit::camera_for_lat_lngs(
-        &corners,
-        &transform,
-        &EdgeInsets::default(),
-        &EdgeInsets::default(),
-        f64::INFINITY,
-    )
-    .unwrap();
-    assert!(fit.center.is_some() && fit.zoom.is_some());
-    assert_abs_diff_eq!(-100.5, fit.center.unwrap().longitude(), epsilon = 1e-9);
-    assert_abs_diff_eq!(34.717_077_774_070_77, fit.center.unwrap().latitude(), epsilon = 1e-9);
-    assert_abs_diff_eq!(2.496_471_116_313_455, fit.zoom.unwrap(), epsilon = 1e-7);
-
-    fit = crate::camera::fit::camera_for_lat_lngs(
-        &corners,
-        &transform,
-        &insets(15.0, 15.0, 15.0, 15.0),
-        &EdgeInsets::default(),
-        f64::INFINITY,
-    )
-    .unwrap();
-    assert!(fit.center.is_some() && fit.zoom.is_some());
-    assert_abs_diff_eq!(-100.5, fit.center.unwrap().longitude(), epsilon = 1e-9);
-    assert_abs_diff_eq!(34.717_077_774_070_77, fit.center.unwrap().latitude(), epsilon = 1e-9);
-    assert_abs_diff_eq!(2.398_525_327_285_389, fit.zoom.unwrap(), epsilon = 1e-7);
-
-    transform.set_limits(CameraLimits::fixed()).unwrap();
-    transform.jump_to(&CameraOptions { bearing: Some(45.0), ..Default::default() });
-    fit = crate::camera::fit::camera_for_lat_lngs(
-        &corners,
-        &transform,
-        &EdgeInsets::default(),
-        &EdgeInsets::default(),
-        f64::INFINITY,
-    )
-    .unwrap();
-    assert!(fit.center.is_some() && fit.zoom.is_some());
-    assert_abs_diff_eq!(-100.5, fit.center.unwrap().longitude(), epsilon = 1e-9);
-    assert_abs_diff_eq!(34.717_077_774_070_77, fit.center.unwrap().latitude(), epsilon = 1e-9);
-    assert_abs_diff_eq!(2.449_918_948_890_396_7, fit.zoom.unwrap(), epsilon = 1e-7);
-
-    // A cap below the minimum zoom gives the minimum, which the camera can take.
-    let none = EdgeInsets::default();
-    fit = crate::camera::fit::camera_for_lat_lngs(&corners, &transform, &none, &none, -1.0).unwrap();
-    assert_abs_diff_eq!(transform.state().min_zoom(), fit.zoom.unwrap(), epsilon = 1e-9);
-}
-
-// Bounds fitted with uneven padding and margin fill the part of the view
-// inside both, for the camera with the padding: every corner and edge
-// midpoint lands inside it and the nearest touches its edge.
-#[rstest]
-#[case::bottom_padding(insets(0.0, 0.0, 200.0, 0.0), EdgeInsets::default())]
-#[case::top_left_padding(insets(150.0, 60.0, 0.0, 0.0), EdgeInsets::default())]
-#[case::top_left_margin(EdgeInsets::default(), insets(150.0, 60.0, 0.0, 0.0))]
-#[case::padding_and_margin(insets(100.0, 0.0, 0.0, 0.0), insets(50.0, 60.0, 20.0, 0.0))]
-fn camera_for_bounds_fits_the_padded_view(#[case] padding: EdgeInsets, #[case] margin: EdgeInsets) {
+fn a_globe_fit_capped_below_the_minimum_zoom_takes_the_minimum() {
     let transform = square_globe(ll(0.0, 0.0), 0.0);
     let bounds = LatLngBounds::hull(ll(16.0, -133.0), ll(50.0, -68.0));
     let corners = [bounds.northwest(), bounds.southwest(), bounds.southeast(), bounds.northeast()];
-    let mid_latitude = f64::midpoint(bounds.north(), bounds.south());
-    let mid_longitude = f64::midpoint(bounds.west(), bounds.east());
-    let samples = [
-        bounds.northwest(),
-        bounds.southwest(),
-        bounds.southeast(),
-        bounds.northeast(),
-        ll(mid_latitude, bounds.west()),
-        ll(mid_latitude, bounds.east()),
-        ll(bounds.north(), mid_longitude),
-        ll(bounds.south(), mid_longitude),
-    ];
+    let fit =
+        crate::camera::fit::camera_for_lat_lngs(&corners, &transform, &EdgeInsets::default(), None, -1.0).unwrap();
+    assert_abs_diff_eq!(transform.state().min_zoom(), fit.zoom.unwrap(), epsilon = 1e-9);
+}
 
-    let fit = crate::camera::fit::camera_for_lat_lngs(&corners, &transform, &padding, &margin, f64::INFINITY).unwrap();
-    assert!(fit.center.is_some() && fit.zoom.is_some());
-    let mut shown = Transform::from_state(transform.state().clone());
-    shown.jump_to(&CameraOptions { padding: Some(padding), ..fit });
-    let state = shown.state();
-    let left = (padding.left() + margin.left()) / 512.0 * 2.0 - 1.0;
-    let right = (512.0 - padding.right() - margin.right()) / 512.0 * 2.0 - 1.0;
-    let top = (padding.top() + margin.top()) / 512.0 * -2.0 + 1.0;
-    let bottom = (512.0 - padding.bottom() - margin.bottom()) / 512.0 * -2.0 + 1.0;
-    let mut nearest = f64::INFINITY;
-    for sample in &samples {
-        let surface = VerticalPerspectiveProjection::surface_vector(sample);
-        let clip = state.view().globe_view_projection_matrix() * surface.extend(1.0);
-        let x = clip[0] / clip[3];
-        let y = clip[1] / clip[3];
-        nearest = [x - left, right - x, top - y, y - bottom].into_iter().fold(nearest, f64::min);
+/// A globe fit around a center zooms in only as far as keeps the area on the
+/// side of the planet the camera sees, and takes the lowest zoom for an area
+/// that is never on that side.
+#[test]
+fn a_globe_fit_around_a_center_keeps_the_area_in_front_of_the_horizon() {
+    let transform = square_globe(ll(0.0, 0.0), 0.0);
+    let center = ll(0.0, 0.0);
+    let fitted_zoom = |location: LatLng| {
+        let margin = EdgeInsets::default();
+        let fit =
+            crate::camera::fit::camera_for_lat_lngs(&[location], &transform, &margin, Some(center), f64::INFINITY);
+        fit.unwrap().zoom.unwrap()
+    };
+    let at = |zoom: f64| {
+        let mut shown = Transform::from_state(transform.state().clone());
+        shown.jump_to(&CameraOptions { center: Some(center), zoom: Some(zoom), ..Default::default() });
+        shown
+    };
+
+    for longitude in [76.0, 78.0, 80.0, 82.0, 84.0] {
+        let near_the_horizon = ll(0.0, longitude);
+        let zoom = fitted_zoom(near_the_horizon);
+        assert!(!at(zoom).is_location_occluded(&near_the_horizon), "{longitude} at {zoom}");
+        assert!(at(zoom + 1e-4).is_location_occluded(&near_the_horizon), "{longitude} past {zoom}");
     }
-    assert_abs_diff_eq!(0.0, nearest, epsilon = 1e-3);
+
+    assert_abs_diff_eq!(transform.state().min_zoom(), fitted_zoom(ll(0.0, 120.0)), epsilon = 1e-9);
+    assert_abs_diff_eq!(transform.state().min_zoom(), fitted_zoom(ll(0.0, 180.0)), epsilon = 1e-9);
 }
 
 #[test]
@@ -683,7 +610,7 @@ fn a_globe_center_keeps_its_world_copy() {
     let mut transform = globe(ll(0.0, 179.0), 1.0, 0.0, 0.0);
     for longitude in [-179.0, 181.0] {
         transform.jump_to(&CameraOptions { center: Some(ll(0.0, longitude)), ..Default::default() });
-        assert_abs_diff_eq!(longitude, transform.camera_options(None).center.unwrap().longitude(), epsilon = 1e-9);
+        assert_abs_diff_eq!(longitude, transform.camera_options().center.unwrap().longitude(), epsilon = 1e-9);
         let middle = transform.lat_lng_to_screen_coordinate(&ll(0.0, longitude));
         let under = transform.screen_coordinate_to_lat_lng(&middle, WrapMode::Unwrapped).unwrap();
         assert_abs_diff_eq!(longitude, under.longitude(), epsilon = 1e-6);
@@ -839,7 +766,7 @@ fn camera_round_trips_inside_bounds_across_the_antimeridian() {
             .unwrap();
         transform.jump_to(&CameraOptions { center: Some(ll(0.0, 185.0)), ..Default::default() });
         assert_abs_diff_eq!(185.0, transform.view().center(WrapMode::Unwrapped).longitude(), epsilon = 1e-9);
-        let camera = transform.camera_options(None);
+        let camera = transform.camera_options();
         transform.jump_to(&camera);
         assert_abs_diff_eq!(185.0, transform.view().center(WrapMode::Unwrapped).longitude(), epsilon = 1e-9);
         if globe {

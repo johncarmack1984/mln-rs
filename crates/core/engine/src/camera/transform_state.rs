@@ -23,7 +23,7 @@ use crate::camera::view::{
     NorthOrientation, Pose, View, ViewParams, max_mercator_horizon_angle, scale_zoom, zoom_scale,
 };
 use crate::camera::{ApparentZoom, GroundZoom, MercatorZoom};
-use crate::geo::{EdgeInsets, ScreenCoordinate, world_size};
+use crate::geo::{EdgeInsets, Focus, ScreenCoordinate, world_size};
 
 fn center_world_box(world: &WorldMapping, bounds: Option<&LatLngBounds>) -> WorldBox {
     let valid = world.valid_world_box();
@@ -177,16 +177,16 @@ impl TransformState {
         }
         if let Some(desired) = &mut self.desired {
             let current = &self.view.params().pose;
-            // A turn or an inset change leaves the unraised eye's distance
+            // A turn or a focus change leaves the unraised eye's distance
             // and tilt intact. A new position supersedes the terrain correction.
             if params.pose.scale == current.scale
                 && params.pose.pitch == current.pitch
-                && params.pose.focus == current.focus
+                && params.pose.center_point == current.center_point
                 && params.pose.center_altitude == current.center_altitude
                 && params.projection == self.view.params().projection
             {
                 desired.pose = Pose {
-                    focus: desired.pose.focus,
+                    center_point: desired.pose.center_point,
                     scale: desired.pose.scale,
                     pitch: desired.pose.pitch,
                     ..params.pose
@@ -230,7 +230,10 @@ impl TransformState {
     }
 
     pub(super) fn pose_at_center(&self, center: LatLng) -> Pose {
-        Pose { focus: self.view.world().project_from_center(&center, 1.0 / TILE_SIZE_D), ..self.view.params().pose }
+        Pose {
+            center_point: self.view.world().project_from_center(&center, 1.0 / TILE_SIZE_D),
+            ..self.view.params().pose
+        }
     }
 
     pub(crate) fn pose_at(&self, center: LatLng, zoom: MercatorZoom) -> Pose {
@@ -358,8 +361,9 @@ impl TransformState {
                 candidate.scale = scale;
             }
             if projection.world() != world {
-                let focus = projection.world().project_from_center(&desired.center(world), 1.0 / TILE_SIZE_D);
-                candidate.focus = if focus.x.is_finite() && focus.y.is_finite() { focus } else { Point::default() };
+                let point = projection.world().project_from_center(&desired.center(world), 1.0 / TILE_SIZE_D);
+                candidate.center_point =
+                    if point.x.is_finite() && point.y.is_finite() { point } else { Point::default() };
             }
             let mut lon_shift = 0.0;
             let will_wall = projection.world().wraps()
@@ -370,9 +374,9 @@ impl TransformState {
                 if !(-LONGITUDE_MAX..=LONGITUDE_MAX).contains(&center.longitude()) {
                     let wrapped = projection.world().wrap(center);
                     lon_shift = wrapped.longitude() - center.longitude();
-                    let focus = projection.world().project_from_center(&wrapped, 1.0 / TILE_SIZE_D);
-                    if focus.x.is_finite() && focus.y.is_finite() {
-                        candidate.focus = focus;
+                    let point = projection.world().project_from_center(&wrapped, 1.0 / TILE_SIZE_D);
+                    if point.x.is_finite() && point.y.is_finite() {
+                        candidate.center_point = point;
                     }
                 }
             }
@@ -513,18 +517,16 @@ impl TransformState {
     pub(crate) fn set_center_clamped_to_ground(&mut self, clamped: bool) {
         self.edit(|p| p.center_clamped_to_ground = clamped);
     }
-    #[cfg(test)]
     pub(crate) fn set_padding(&mut self, padding: &EdgeInsets) {
-        self.edit(|p| p.pose.padding = *padding);
+        self.edit(|p| p.padding = *padding);
+    }
+    pub(crate) fn set_focus(&mut self, focus: Focus) {
+        self.edit(|p| p.pose.focus = focus);
     }
 
     #[must_use]
-    pub(crate) fn camera_options(&self, padding: Option<EdgeInsets>) -> CameraOptions {
-        let mut camera = self.view.camera();
-        if let Some(padding) = padding {
-            camera.padding = padding;
-        }
-        CameraOptions::from(camera)
+    pub(crate) fn camera_options(&self) -> CameraOptions {
+        CameraOptions::from(self.view.camera())
     }
 
     // MARK: - Zoom & limits
@@ -653,9 +655,9 @@ impl TransformState {
         };
         let shift = copy.longitude() - current.longitude();
         if shift.abs() > 1e-9 {
-            let focus = self.view.world().project_from_center(&copy.unwrapped(), 1.0 / TILE_SIZE_D);
-            if focus.x.is_finite() && focus.y.is_finite() {
-                self.edit(|p| p.pose.focus = focus);
+            let point = self.view.world().project_from_center(&copy.unwrapped(), 1.0 / TILE_SIZE_D);
+            if point.x.is_finite() && point.y.is_finite() {
+                self.edit(|p| p.pose.center_point = point);
                 return shift;
             }
         }
@@ -784,7 +786,7 @@ impl TransformState {
         if let Some(desired) = self.desired.take() {
             let mut pose = desired.pose;
             if desired.projection.world() != self.view.world() {
-                pose.focus = self.view.world().project_from_center(&desired.center(), 1.0 / TILE_SIZE_D);
+                pose.center_point = self.view.world().project_from_center(&desired.center(), 1.0 / TILE_SIZE_D);
             }
             pose.center_altitude = self.view.center_altitude();
             self.commit_pose(pose, CameraFields::POSITION, AxisRegimes::RESTING, None);

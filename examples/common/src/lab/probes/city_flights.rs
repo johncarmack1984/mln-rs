@@ -116,7 +116,7 @@ impl Probe for CityFlightsProbe {
                             let (mode, _, duration_ms) = self.camera_mode();
                             cx.emit(LabEffect::FitBounds {
                                 bounds: LatLngBounds::hull(sw, ne),
-                                padding: EdgeInsets::new(48.0, 48.0, 48.0, 48.0),
+                                margin: EdgeInsets::new(48.0, 48.0, 48.0, 48.0),
                                 mode,
                                 duration_ms,
                             });

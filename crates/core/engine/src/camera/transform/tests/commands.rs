@@ -224,17 +224,16 @@ fn a_flight_and_an_anchor_tie_the_center_to_their_other_properties() {
 }
 
 #[test]
-fn commands_on_padding_pitch_and_field_of_view_compose() {
+fn commands_on_focus_pitch_and_field_of_view_compose() {
     let mut transform = fixed_sized(1000, 1000);
     transform.jump_to(&CameraOptions { zoom: Some(8.0), ..Default::default() });
     let animation = AnimationOptions { easing: Some(LINEAR), ..AnimationOptions::new(Duration::from_secs(4)) };
     let start = start_clock(&mut transform);
-    transform
-        .ease_to(&CameraOptions { padding: Some(insets(300.0, 20.0, 0.0, 0.0)), ..Default::default() }, &animation);
+    transform.ease_to(&CameraOptions { focus: Some(Focus::new(0.3, 0.8)), ..Default::default() }, &animation);
     transform.ease_to(&CameraOptions { pitch: Some(60.0), fov: Some(45.0), ..Default::default() }, &animation);
     let end = start + Duration::from_secs(4);
     transform.update_transitions(Some(end));
-    assert_eq!(transform.state().view().padding(), insets(300.0, 20.0, 0.0, 0.0));
+    assert_eq!(transform.view().focus(), Focus::new(0.3, 0.8));
     assert_abs_diff_eq!(mln_style::math::rad2deg(transform.view().fov()), 45.0, epsilon = 1e-5);
     assert_abs_diff_eq!(transform.view().pitch(), deg2rad(60.0), epsilon = 1e-5);
     assert!(!transform.in_transition());
@@ -490,13 +489,23 @@ fn a_command_that_keeps_some_fields_completes_or_is_cancelled() {
     assert_eq!(outcome(&transform, &ended), Some(TransitionOutcome::Cancelled));
 }
 
-#[test]
-fn a_command_that_fails_before_it_moves_is_cancelled() {
+/// A command with a NaN zoom, or a focus that isn't valid, fails before it
+/// moves anything.
+#[rstest]
+#[case::nan_zoom(CameraOptions { zoom: Some(f64::NAN), ..Default::default() })]
+#[case::focus_past_the_visible_area(CameraOptions {
+    zoom: Some(9.0),
+    focus: Some(Focus::new(0.5, 1.5)),
+    ..Default::default()
+})]
+#[case::nan_focus(CameraOptions { zoom: Some(9.0), focus: Some(Focus::new(f64::NAN, 0.5)), ..Default::default() })]
+fn a_command_that_fails_before_it_moves_is_cancelled(#[case] camera: CameraOptions) {
     let mut transform = zoom_8();
     let (animation, ended) = record_end();
-    transform.ease_to(&CameraOptions { zoom: Some(f64::NAN), ..Default::default() }, &animation);
+    transform.ease_to(&camera, &animation);
     assert_eq!(outcome(&transform, &ended), Some(TransitionOutcome::Cancelled));
     assert_abs_diff_eq!(transform.view().zoom(), 8.0, epsilon = 1e-9);
+    assert_eq!(transform.view().focus(), Focus::default());
 }
 
 #[test]
@@ -714,7 +723,7 @@ fn overshooting_mercator_ease_interpolates_center_and_zoom_past_target() {
     roll: Some(12.0),
     fov: Some(42.0),
     center_altitude: Some(300.0),
-    padding: Some(insets(20.0, 10.0, 30.0, 15.0)),
+    focus: Some(Focus::new(0.3, 0.6)),
     anchor: None,
 })]
 #[case::mercator_anchored_zoom_and_bearing(false, CameraOptions {
@@ -774,16 +783,30 @@ fn immediate_jumps_match_timed_ease_endpoints(#[case] globe: bool, #[case] targe
     assert_abs_diff_eq!(jv.roll(), ev.roll(), epsilon = 1e-6);
     assert_abs_diff_eq!(jv.fov(), ev.fov(), epsilon = 1e-6);
     assert_abs_diff_eq!(jv.center_altitude(), ev.center_altitude(), epsilon = 1e-6);
-    assert_eq!(jv.padding(), ev.padding());
+    assert_eq!(jv.focus(), ev.focus());
 }
 
-/// A resize during an anchored animation moves the picture as a resize at
-/// rest does, keeping the center, and the animation goes on holding its
-/// anchor's location at the pixel the resize moved it to.
+fn shrink(transform: &mut Transform) {
+    transform.resize(Size::new(600, 500)).unwrap();
+}
+
+fn pad(transform: &mut Transform) {
+    transform.set_padding(&insets(120.0, 0.0, 200.0, 300.0), PaddingKeep::Center);
+}
+
+/// A resize or a change of the viewport's padding during an anchored
+/// animation moves the picture as at rest, keeping the center, and the
+/// animation goes on holding its anchor's location at the pixel that the
+/// move of the focal point took it to.
 #[rstest::rstest]
-#[case::flat(0.0)]
-#[case::pitched(50.0)]
-fn a_resize_during_an_anchored_animation_holds_the_anchor_where_the_resize_moved_it(#[case] pitch: f64) {
+#[case::flat_resize(0.0, shrink)]
+#[case::pitched_resize(50.0, shrink)]
+#[case::flat_padding_change(0.0, pad)]
+#[case::pitched_padding_change(50.0, pad)]
+fn a_reframe_during_an_anchored_animation_holds_the_anchor_where_the_focal_point_moved_it(
+    #[case] pitch: f64,
+    #[case] reframe: fn(&mut Transform),
+) {
     let mut transform = sized(1000, 800);
     transform.jump_to(&CameraOptions {
         center: Some(ll(10.0, 20.0)),
@@ -799,7 +822,7 @@ fn a_resize_during_an_anchored_animation_holds_the_anchor_where_the_resize_moved
     run_to(&mut transform, start, 0.5);
 
     let center_before = unwrapped_center(&transform);
-    transform.resize(Size::new(600, 500)).unwrap();
+    reframe(&mut transform);
     assert_abs_diff_eq!(unwrapped_center(&transform).latitude(), center_before.latitude(), epsilon = 1e-9);
     assert_abs_diff_eq!(unwrapped_center(&transform).longitude(), center_before.longitude(), epsilon = 1e-9);
     let moved = transform.lat_lng_to_screen_coordinate(&held);
@@ -815,24 +838,28 @@ fn a_resize_during_an_anchored_animation_holds_the_anchor_where_the_resize_moved
 }
 
 /// Jumping to the camera the transform reports changes nothing, whichever
-/// copy of the world the center is in, on Mercator and on a globe.
+/// copy of the world the center is in, on Mercator and on a globe, with any
+/// viewport padding.
 #[rstest::rstest]
-#[case::mercator(false)]
-#[case::globe(true)]
-fn a_jump_to_the_reported_camera_changes_nothing(#[case] on_globe: bool) {
+fn a_jump_to_the_reported_camera_changes_nothing(
+    #[values(false, true)] on_globe: bool,
+    #[values(EdgeInsets::default(), insets(40.0, 10.0, 200.0, 30.0))] padding: EdgeInsets,
+) {
     let mut transform = if on_globe { globe(ll(0.0, 0.0), 2.0, 0.0, 0.0) } else { sized(512, 512) };
+    transform.set_padding(&padding, PaddingKeep::Center);
     for longitude in [-190.0, 10.0, 370.0] {
         transform.jump_to(&CameraOptions {
             center: Some(ll(20.0, longitude)),
             zoom: Some(3.0),
             bearing: Some(30.0),
             pitch: Some(20.0),
+            focus: Some(Focus::new(0.5, 0.75)),
             ..Default::default()
         });
-        let camera = transform.camera_options(None);
+        let camera = transform.camera_options();
         assert_abs_diff_eq!(longitude, camera.center.unwrap().longitude(), epsilon = 1e-9);
         transform.jump_to(&camera);
-        assert_eq!(camera, transform.camera_options(None));
+        assert_eq!(camera, transform.camera_options());
     }
 }
 
@@ -902,4 +929,99 @@ fn a_rejected_pivot_does_not_borrow_a_running_zooms_anchor() {
     assert_eq!(before, center(&transform));
     run_to(&mut transform, start, 1.0);
     assert_eq!(10.0, transform.view().zoom());
+}
+
+/// A command animates the focus, sliding the center to the new focal point,
+/// and lands it exactly where it was given.
+#[rstest]
+#[case::ease(false)]
+#[case::flight(true)]
+fn a_focus_animates_with_a_command_and_lands_where_it_was_given(#[case] flies: bool) {
+    let mut transform = sized(800, 600);
+    transform.set_padding(&insets(0.0, 0.0, 200.0, 0.0), PaddingKeep::Center);
+    transform.jump_to(&CameraOptions { center: Some(ll(10.0, 20.0)), zoom: Some(10.0), ..Default::default() });
+    let target = ll(10.1, 20.1);
+    let camera = CameraOptions {
+        center: Some(target),
+        zoom: Some(12.0),
+        pitch: Some(50.0),
+        focus: Some(Focus::new(0.5, 0.75)),
+        ..Default::default()
+    };
+    let start = start_clock(&mut transform);
+    if flies {
+        transform.fly_to(&camera, &linear_second(), false);
+    } else {
+        transform.ease_to(&camera, &linear_second());
+    }
+
+    run_to(&mut transform, start, 0.5);
+    assert_abs_diff_eq!(transform.view().focus().x, 0.5, epsilon = 1e-9);
+    assert_abs_diff_eq!(transform.view().focus().y, 0.625, epsilon = 1e-9);
+    run_to(&mut transform, start, 1.0);
+    assert!(!transform.in_transition());
+    assert_eq!(transform.view().focus(), Focus::new(0.5, 0.75));
+    // Three quarters of the way down the 400 pixels the padding leaves.
+    let drawn = transform.lat_lng_to_screen_coordinate(&target);
+    assert_abs_diff_eq!(drawn.x, 400.0, epsilon = 1e-6);
+    assert_abs_diff_eq!(drawn.y, 300.0, epsilon = 1e-6);
+}
+
+/// An easing that overshoots carries the focus to the edge of the visible
+/// area and no farther, and the focus lands where it was given.
+#[test]
+fn an_overshooting_ease_holds_the_focus_within_the_visible_area() {
+    let mut transform = sized(800, 600);
+    let start = start_clock(&mut transform);
+    transform.ease_to(
+        &CameraOptions { focus: Some(Focus::new(0.5, 1.0)), ..Default::default() },
+        &AnimationOptions {
+            duration: Some(Duration::from_secs(1)),
+            easing: Some(UnitBezier::new(1.0 / 3.0, 0.0, 2.0 / 3.0, 2.0)),
+            ..AnimationOptions::default()
+        },
+    );
+
+    // At 75% elapsed time this curve evaluates to about 1.27.
+    run_to(&mut transform, start, 0.75);
+    assert!(transform.in_transition());
+    assert_eq!(Focus::new(0.5, 1.0), transform.view().focus());
+    run_to(&mut transform, start, 1.0);
+    assert!(!transform.in_transition());
+    assert_eq!(Focus::new(0.5, 1.0), transform.view().focus());
+}
+
+/// A change of the viewport's padding during a flight leaves the camera it
+/// reports, at once and for the rest of the flight's path, as they would be
+/// without it, whatever the change keeps.
+#[rstest]
+#[case::keeping_the_center(PaddingKeep::Center)]
+#[case::keeping_the_picture(PaddingKeep::Picture)]
+fn a_padding_change_during_a_flight_leaves_its_path_and_camera_alone(#[case] keep: PaddingKeep) {
+    let flying = || {
+        let mut transform = sized(800, 600);
+        transform.jump_to(&CameraOptions { center: Some(ll(10.0, 20.0)), zoom: Some(10.0), ..Default::default() });
+        let start = start_clock(&mut transform);
+        let camera = CameraOptions {
+            center: Some(ll(12.0, 24.0)),
+            zoom: Some(13.0),
+            pitch: Some(40.0),
+            focus: Some(Focus::new(0.5, 0.75)),
+            ..Default::default()
+        };
+        transform.fly_to(&camera, &linear_second(), false);
+        run_to(&mut transform, start, 0.5);
+        (transform, start)
+    };
+    let (mut expected, expected_start) = flying();
+    let (mut transform, start) = flying();
+
+    transform.set_padding(&insets(0.0, 0.0, 300.0, 0.0), keep);
+    assert_eq!(expected.camera_options(), transform.camera_options());
+    for k in [0.75, 1.0] {
+        run_to(&mut expected, expected_start, k);
+        run_to(&mut transform, start, k);
+        assert_eq!(expected.camera_options(), transform.camera_options(), "{k}");
+    }
+    assert!(!transform.in_transition());
 }

@@ -11,10 +11,13 @@ use glam::DVec2;
 use mln_style::Edit;
 use mln_style::geo::{LatLng, WrapMode};
 
+use super::terrain_camera::{map_over, pixel, start};
 use crate::camera::{
-    AnimationOptions, CameraOptions, CameraSettingsOptions, CameraUpdate, CameraUpdateMode, Elevation,
+    AnimationOptions, CameraOptions, CameraSettingsOptions, CameraUpdate, CameraUpdateMode, Elevation, PaddingKeep,
+    ViewportOptions,
 };
 use crate::exec::queue::Queue;
+use crate::geo::{EdgeInsets, ScreenCoordinate};
 use crate::map::{Map, MapEvent, MapMode, MapOptions};
 use crate::storage::stub_file_source::{ResponseType, StubFileSource};
 use crate::{RenderMode, RendererEvent, Repaint, StillImageId, UpdateId};
@@ -339,6 +342,32 @@ fn an_unclamped_center_keeps_its_altitude() {
     assert_eq!((500.0, Some(300.0)), ground(&map));
 }
 
+/// A change of the padding that keeps the picture, over terrain that clamps
+/// the center, makes the ground drawn at the new focal point the center: it
+/// stays where it drew, and the center stands on it.
+#[test]
+fn a_padding_change_that_keeps_the_picture_centers_the_ground_drawn_at_the_new_focal_point() {
+    let run_loop = Queue::<()>::new();
+    let slope: Arc<dyn Elevation> = Arc::new(Slope { x: world(&start()).x, height: 1000.0, rise: 1e7 });
+    let (mut map, _) = map_over(Some(&slope), &run_loop);
+    // The visible area is 312 by 412 pixels, 200 from the left edge.
+    let focal = ScreenCoordinate::new(200.0 + 0.5 * 312.0, 0.5 * 412.0);
+    let view = map.transform_state().view();
+    let hit = view.ground_at_pixel(&focal, &*slope).expect("ground at the new focal point");
+    assert!(hit.height > view.center_altitude() + 100.0, "the ground there rises above the center");
+
+    map.set_viewport_options(&ViewportOptions {
+        padding: Some(EdgeInsets::new(0.0, 200.0, 100.0, 0.0)),
+        padding_keep: PaddingKeep::Picture,
+        ..Default::default()
+    });
+    let view = map.transform_state().view();
+    let drawn = pixel(view, hit.world, hit.height);
+    assert_abs_diff_eq!(focal.x, drawn.x, epsilon = 1e-6);
+    assert_abs_diff_eq!(focal.y, drawn.y, epsilon = 1e-6);
+    assert_eq!(slope.at(view.center(WrapMode::Wrapped)).unwrap(), view.center_altitude());
+}
+
 /// Once terrain stops drawing, the planes fit the flat map and a clamped
 /// center goes back to sea level, once: an altitude the camera takes while
 /// the clamp is off stays once it is on again.
@@ -547,7 +576,7 @@ fn a_jump_below_sea_level_before_any_ground_looks_from_sea_level() {
         center_altitude: Some(0.0),
         ..Default::default()
     });
-    let camera = map.transform_state().camera_options(None);
+    let camera = map.transform_state().camera_options();
     assert_abs_diff_eq!(90.0, camera.pitch.unwrap(), epsilon = 1e-9);
     assert_abs_diff_eq!(13.0 + (1.0 / 95f64.to_radians().sin()).log2(), camera.zoom.unwrap(), epsilon = 1e-9);
     let moved = map.transform_state().view().center(WrapMode::Unwrapped);
@@ -594,7 +623,7 @@ fn a_jump_into_raised_ground_keeps_the_eye_above_it() {
     for point in view.near_plane_points() {
         assert!(point.z >= surface(point) - tolerance, "the near plane at {point}");
     }
-    let camera = map.transform_state().camera_options(None);
+    let camera = map.transform_state().camera_options();
     assert!(camera.pitch.unwrap() < 70.0 && camera.zoom.unwrap() < 14.0, "{camera:?}");
     let moved = view.center(WrapMode::Unwrapped);
     assert_abs_diff_eq!(center.latitude(), moved.latitude(), epsilon = 1e-9);
@@ -611,8 +640,8 @@ fn without_terrain_a_pitch_95_jump_stays_at_95() {
     let mut map = pitchable(r#"{"version": 8, "sources": {}, "layers": []}"#, &run_loop);
     map.jump_to(&CameraOptions { zoom: Some(13.0), pitch: Some(95.0), ..Default::default() });
     assert!(map.transform_state().view().eye_position().z < 0.0);
-    assert_abs_diff_eq!(95.0, map.transform_state().camera_options(None).pitch.unwrap(), epsilon = 1e-9);
-    assert_eq!(Some(13.0), map.transform_state().camera_options(None).zoom);
+    assert_abs_diff_eq!(95.0, map.transform_state().camera_options().pitch.unwrap(), epsilon = 1e-9);
+    assert_eq!(Some(13.0), map.transform_state().camera_options().zoom);
 }
 
 /// Ground that loads above the eye of a camera at rest, or above its near
@@ -654,7 +683,7 @@ fn ground_that_loads_over_a_resting_eye_raises_it() {
             assert!(point.z >= surface(point) - tolerance, "{mode:?}: the near plane at {point}");
         }
         assert_abs_diff_eq!(eye.truncate(), raised.truncate(), epsilon = 1e-12);
-        let camera = map.transform_state().camera_options(None);
+        let camera = map.transform_state().camera_options();
         assert!(camera.pitch.unwrap() < 60.0 && camera.zoom.unwrap() < 14.0, "{mode:?}: {camera:?}");
         assert_abs_diff_eq!(30.0, camera.bearing.unwrap(), epsilon = 1e-9);
         let moved = view.center(WrapMode::Unwrapped);
@@ -710,13 +739,13 @@ fn a_raised_resting_eye_lowers_again_once_the_ground_clears_it() {
         let mut map = new_map();
         let plateau: Arc<dyn Elevation> = Arc::new(Plateau { y: world(&center).y + 1e-6, height: 4000.0 });
         report(&mut map, ground_event(&plateau));
-        let raised = map.transform_state().camera_options(None);
+        let raised = map.transform_state().camera_options();
         assert!(raised.pitch.unwrap() < 60.0 && raised.zoom.unwrap() < 14.0, "{mode:?}: {raised:?}");
 
         // The center's ground lands on the plateau too, with the eye clear
         // of it at the camera that was asked for.
         report(&mut map, ground_event(&landed));
-        let lowered = map.transform_state().camera_options(None);
+        let lowered = map.transform_state().camera_options();
         assert_abs_diff_eq!(60.0, lowered.pitch.unwrap(), epsilon = 1e-9);
         assert_abs_diff_eq!(14.0, lowered.zoom.unwrap(), epsilon = 1e-9);
         assert_eq!(4000.0, lowered.center_altitude.unwrap(), "{mode:?}");
@@ -769,12 +798,12 @@ fn a_raised_resting_eye_is_placed_again_once_the_ground_stops_drawing() {
     map.jump_to(&CameraOptions { center: Some(center), zoom: Some(14.0), pitch: Some(60.0), ..Default::default() });
     let ledge: Arc<dyn Elevation> = Arc::new(Ledge { y: world(&center).y + 1e-6, height: 500.0, plateau: 4500.0 });
     report(&mut map, ground_event(&ledge));
-    let raised = map.transform_state().camera_options(None);
+    let raised = map.transform_state().camera_options();
     assert!(raised.zoom.unwrap() < 14.0, "{raised:?}");
     assert_eq!(500.0, raised.center_altitude.unwrap());
 
     report(&mut map, RendererEvent::TerrainElevation(None));
-    let placed = map.transform_state().camera_options(None);
+    let placed = map.transform_state().camera_options();
     assert_eq!(0.0, placed.center_altitude.unwrap());
     assert_abs_diff_eq!(14.0, placed.zoom.unwrap(), epsilon = 1e-9);
     assert_abs_diff_eq!(60.0, placed.pitch.unwrap(), epsilon = 1e-9);
@@ -811,14 +840,14 @@ fn raised_by_a_plateau(run_loop: &Queue<()>) -> (Map, (f64, f64)) {
     map.jump_to(&CameraOptions { center: Some(center), zoom: Some(14.0), pitch: Some(60.0), ..Default::default() });
     let plateau: Arc<dyn Elevation> = Arc::new(Plateau { y: world(&center).y + 1e-6, height: 4000.0 });
     report(&mut map, ground_event(&plateau));
-    let raised = map.transform_state().camera_options(None);
+    let raised = map.transform_state().camera_options();
     assert!(raised.zoom.unwrap() < 14.0 && raised.pitch.unwrap() < 60.0, "{raised:?}");
     (map, (raised.zoom.unwrap(), raised.pitch.unwrap()))
 }
 
 /// The zoom and pitch of `map`'s camera.
 fn zoom_and_pitch(map: &Map) -> (f64, f64) {
-    let camera = map.transform_state().camera_options(None);
+    let camera = map.transform_state().camera_options();
     (camera.zoom.unwrap(), camera.pitch.unwrap())
 }
 

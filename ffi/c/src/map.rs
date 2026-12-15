@@ -874,13 +874,17 @@ pub(crate) unsafe extern "C" fn mln_map_invalidate_expression_functions(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use mln_engine::camera::PaddingKeep;
+    use mln_engine::geo::EdgeInsets;
+
     use super::*;
     use crate::generated::types::{
         MLN_CAMERA_PROJECTION_KIND_OBLIQUE, MLN_MAP_OPTION_CAMERA_PROJECTION, MLN_MAP_OPTION_DETENTS,
-        MLN_MAP_OPTION_MOMENTUM, MLN_MAP_OPTION_NORTH_ORIENTATION, MLN_MAP_OPTION_NOTCHES,
-        MLN_MAP_OPTION_PREFETCH_ZOOM_DELTA, MLN_MOMENTUM_MODEL_FRICTION, MLN_MOMENTUM_MODEL_NONE,
-        MLN_STATUS_INVALID_ARGUMENT, MLN_STATUS_OK, mln_camera_projection, mln_camera_projection_data,
-        mln_json_document_data, mln_momentum_friction, mln_oblique_projection, mln_screen_point,
+        MLN_MAP_OPTION_MOMENTUM, MLN_MAP_OPTION_NORTH_ORIENTATION, MLN_MAP_OPTION_NOTCHES, MLN_MAP_OPTION_PADDING,
+        MLN_MAP_OPTION_PADDING_KEEP, MLN_MAP_OPTION_PREFETCH_ZOOM_DELTA, MLN_MOMENTUM_MODEL_FRICTION,
+        MLN_MOMENTUM_MODEL_NONE, MLN_PADDING_KEEP_PICTURE, MLN_STATUS_INVALID_ARGUMENT, MLN_STATUS_OK,
+        mln_camera_projection, mln_camera_projection_data, mln_edge_insets, mln_json_document_data,
+        mln_momentum_friction, mln_oblique_projection, mln_screen_point,
     };
     use crate::runtime::tests::Waiter;
 
@@ -1012,6 +1016,8 @@ pub(crate) mod tests {
         unread.detents.bearing.snap_tolerance = -1.0;
         unread.momentum.pan.model = 99;
         unread.transition_easing.x1 = 2.0;
+        unread.padding.top = -1.0;
+        unread.padding_keep = 99;
         unread.camera_projection = mln_camera_projection {
             kind: MLN_CAMERA_PROJECTION_KIND_OBLIQUE,
             data: mln_camera_projection_data {
@@ -1021,7 +1027,9 @@ pub(crate) mod tests {
         // SAFETY: a local struct whose members are all initialized.
         assert_eq!(unsafe { map_settings(&raw const unread) }.unwrap(), MapSettings::default());
 
-        let cases: [(_, fn(&mut mln_map_options), _); 12] = [
+        let cases: [(_, fn(&mut mln_map_options), _); 14] = [
+            (MLN_MAP_OPTION_PADDING, |o| o.padding.left = f64::NAN, "padding values must be finite"),
+            (MLN_MAP_OPTION_PADDING_KEEP, |o| o.padding_keep = 9, "padding_keep is invalid"),
             (MLN_MAP_OPTION_NOTCHES, |o| o.notches.zoom.notch_count = usize::MAX, "too many notches"),
             (MLN_MAP_OPTION_NOTCHES, |o| o.notches.bearing.notch_count = 1, "positive spacing"),
             (
@@ -1085,6 +1093,14 @@ pub(crate) mod tests {
         let settings = unsafe { map_settings(&raw const transitions) }.unwrap();
         assert_eq!(settings.map.transition_easing.map(<[f64; 4]>::from), Some([0.0, 0.0, 0.25, 1.0]));
         assert_eq!(settings.map.placement_transitions, Some(false));
+
+        let mut padding = settings_options(MLN_MAP_OPTION_PADDING | MLN_MAP_OPTION_PADDING_KEEP);
+        padding.padding = mln_edge_insets { top: 0.0, left: 0.0, bottom: 300.0, right: 0.0 };
+        padding.padding_keep = MLN_PADDING_KEEP_PICTURE;
+        // SAFETY: a local struct whose members are all initialized.
+        let viewport = unsafe { map_settings(&raw const padding) }.unwrap().map.viewport;
+        assert_eq!(viewport.padding, Some(EdgeInsets::new(0.0, 0.0, 300.0, 0.0)));
+        assert_eq!(viewport.padding_keep, PaddingKeep::Picture);
     }
 
     /// `MLN_MOMENTUM_MODEL_NONE` ignores `data`, `min_speed`, `max_speed`, and

@@ -11,7 +11,7 @@ use crate::camera::constants::DEFAULT_FOV;
 use crate::camera::transform::CameraFields;
 use crate::camera::view::NorthOrientation;
 use crate::camera::{Camera, CameraLimits, CameraProjection, LogicalExtent, MapView, ViewProjection, Viewport};
-use crate::geo::{EdgeInsets, world_size};
+use crate::geo::{EdgeInsets, Focus, world_size};
 
 /// A 512 by 512 view at `pitch` degrees, looking north.
 fn pitched(pitch: f64) -> TransformState {
@@ -65,7 +65,7 @@ fn the_map_ends_at_the_horizon() {
 
 /// At high pitch the far plane ends the map at the sky's horizon, which the
 /// sky draws from the middle of the view, so the padding moves it up the
-/// view from the padded center or down: the ground drawn below that row is
+/// view from the focal point or down: the ground drawn below that row is
 /// nearer than the far plane, and the ground above it is past it. The map
 /// never reaches past 89.25 degrees from straight down, which here stops
 /// top padding short of the sky's horizon, and always reaches its center,
@@ -414,7 +414,7 @@ fn alpine(pitched: bool) -> TransformState {
         camera: Camera {
             center: LatLng::new(46.5, 7.9).unwrap(),
             center_altitude,
-            padding: EdgeInsets::new(top, 0.0, 10.0, 25.0),
+            focus: Focus::default(),
             zoom: 12.25,
             bearing: 20.0,
             pitch,
@@ -422,7 +422,7 @@ fn alpine(pitched: bool) -> TransformState {
             fov: 37.0,
         },
         extent: LogicalExtent::new(Size::new(301, 200), 1.0),
-        viewport: Viewport::default(),
+        viewport: Viewport { padding: EdgeInsets::new(top, 0.0, 10.0, 25.0), ..Viewport::default() },
         projection: ViewProjection::mercator(),
     }
     .to_state()
@@ -516,7 +516,6 @@ fn the_center_at_its_altitude_draws_at_the_center() {
                     camera: Camera {
                         center: LatLng::new(20.0, 10.0).unwrap(),
                         center_altitude,
-                        padding,
                         zoom,
                         pitch: 60.0,
                         bearing: 45.0,
@@ -524,7 +523,7 @@ fn the_center_at_its_altitude_draws_at_the_center() {
                         ..Camera::default()
                     },
                     extent: LogicalExtent::new(Size::new(512, 512), 1.0),
-                    viewport: Viewport { camera_projection, ..Viewport::default() },
+                    viewport: Viewport { padding, camera_projection, ..Viewport::default() },
                     projection: ViewProjection::mercator(),
                 }
                 .to_state()
@@ -1359,7 +1358,6 @@ fn rolled(width: u32, height: u32, pitch: f64, roll: f64, padding: EdgeInsets) -
     let mut state = MapView {
         camera: Camera {
             center: LatLng::new(0.0, 0.0).unwrap(),
-            padding,
             zoom: 12.0,
             pitch,
             roll,
@@ -1367,7 +1365,7 @@ fn rolled(width: u32, height: u32, pitch: f64, roll: f64, padding: EdgeInsets) -
             ..Camera::default()
         },
         extent: LogicalExtent::new(Size::new(width, height), 1.0),
-        viewport: Viewport::default(),
+        viewport: Viewport { padding, ..Viewport::default() },
         projection: ViewProjection::mercator(),
     }
     .to_state()

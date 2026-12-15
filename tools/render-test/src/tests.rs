@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
+use mln_engine::geo::EdgeInsets;
 use mln_engine::image::encode_png;
 use mln_engine::tile::feature::Feature;
 use mln_style::bitmap::PremultipliedImage;
@@ -16,7 +17,6 @@ use crate::cli::{Arguments, Command, default_timeout, parse_arguments};
 use crate::manifest::{LevelOfDetail, load};
 use crate::operations::{Camera, FeatureSelector, Operation, parse_operations};
 use crate::options::{MapMode, Query, TestOptions, parse_options};
-use crate::padding::Padding;
 use crate::report::Status;
 use crate::runner::{RunResult, run};
 use crate::test_map::{MapError, MapFactory, TestMap, TileId};
@@ -119,8 +119,8 @@ impl TestMap for MockMap {
         Ok(Vec::new())
     }
 
-    fn padding(&mut self) -> Result<Padding, MapError> {
-        Ok(Padding::default())
+    fn padding(&mut self) -> Result<EdgeInsets, MapError> {
+        Ok(EdgeInsets::default())
     }
 }
 
@@ -315,13 +315,14 @@ fn operations_parse() {
 
     let padding = serde_json::json!({"top": 1, "left": 2, "bottom": 3, "right": 4});
     let operations = parse(serde_json::json!([["setPadding", padding], ["easeTo", {"padding": padding, "zoom": 2}]]));
-    let padding = Some(Padding { top: 1.0, left: 2.0, bottom: 3.0, right: 4.0 });
+    let padding = EdgeInsets { top: 1.0, left: 2.0, bottom: 3.0, right: 4.0 };
     assert_eq!(
         operations.unwrap(),
         [
-            Operation::Camera(Camera { padding, ..Camera::default() }),
+            Operation::SetPadding(padding),
             Operation::EaseTo {
-                camera: Camera { zoom: Some(2.0), padding, ..Camera::default() },
+                camera: Camera { zoom: Some(2.0), ..Camera::default() },
+                padding: Some(padding),
                 duration: Duration::from_millis(500)
             },
         ]

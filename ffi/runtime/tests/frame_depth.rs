@@ -8,7 +8,7 @@
 use approx::assert_abs_diff_eq;
 use glam::{DMat4, DVec4};
 use mln_engine::camera::{CameraOptions, CameraUpdate};
-use mln_engine::geo::EdgeInsets;
+use mln_engine::geo::Focus;
 use mln_engine::map::MapMode;
 use mln_runtime::{
     AcquiredFrame, AttachOptions, ClipDepthRange, Device, FrameDisposition, FrameResult, FrameTransform, Map,
@@ -59,8 +59,8 @@ fn style(terrain: bool) -> String {
     )
 }
 
-/// A map that looks at the wall from its east, with padding, roll, pitch
-/// and bearing, over [`serve_level_dem`]'s terrain if `terrain`.
+/// A map that looks at the wall from its east, with an off-center focus,
+/// roll, pitch and bearing, over [`serve_level_dem`]'s terrain if `terrain`.
 fn map_of(runtime: &Runtime, terrain: bool) -> Map {
     if terrain {
         serve_level_dem(runtime);
@@ -77,7 +77,7 @@ fn map_of(runtime: &Runtime, terrain: bool) -> Map {
         bearing: Some(-70.0),
         pitch: Some(50.0),
         roll: Some(6.0),
-        padding: Some(EdgeInsets::new(6.0, 10.0, 0.0, 0.0)),
+        focus: Some(Focus::new(0.578_125, 0.5625)),
         ..Default::default()
     };
     wait(|r| map.update_camera(CameraUpdate { camera, ..CameraUpdate::default() }, r));

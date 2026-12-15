@@ -1030,8 +1030,8 @@ static void a_fit_command_ends_its_handler_when_it_runs(void) {
   mln_test_transition_end failed;
   mln_test_transition_end_init(&failed);
   update.mode = MLN_CAMERA_UPDATE_MODE_EASE;
-  update.fit.fields = MLN_CAMERA_FIT_OPTION_PADDING;
-  update.fit.padding = (mln_edge_insets){.top = 64.0};
+  update.fit.fields = MLN_CAMERA_FIT_OPTION_MARGIN;
+  update.fit.margin = (mln_edge_insets){.top = 64.0};
   update.animation.fields = MLN_ANIMATION_OPTION_DURATION;
   update.animation.duration_ms = 60000.0;
   update.animation.end_handler = mln_test_transition_end_handler(&failed);

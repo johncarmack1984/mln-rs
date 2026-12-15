@@ -37,8 +37,8 @@ pub enum LabEffect {
     RestoreCatalogStyle,
     /// Move the map camera programmatically (`CameraChangeSource::Command`).
     Camera(Box<CameraUpdate>),
-    /// Fit camera to geographic bounds with padding, motion mode, and optional animation duration.
-    FitBounds { bounds: LatLngBounds, padding: EdgeInsets, mode: CameraUpdateMode, duration_ms: Option<u64> },
+    /// Fit camera to geographic bounds with a margin, motion mode, and optional animation duration.
+    FitBounds { bounds: LatLngBounds, margin: EdgeInsets, mode: CameraUpdateMode, duration_ms: Option<u64> },
     /// Override the map projection (`None` reverts to the style's own).
     SetProjection(Option<String>),
     /// Emitted when globe trackball panning toggles (`false` = turntable, `true` = trackball)

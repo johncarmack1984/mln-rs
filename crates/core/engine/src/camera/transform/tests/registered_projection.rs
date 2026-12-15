@@ -464,7 +464,7 @@ fn a_free_camera_in_a_registered_projection_is_in_its_world_square() {
         orientation: transform.view().free_camera_options().orientation,
     };
     transform.set_free_camera_options(&placed);
-    let camera_options = transform.camera_options(None);
+    let camera_options = transform.camera_options();
     assert_abs_diff_eq!(73.931_949_836_939_65, center(&transform).latitude(), epsilon = 1e-9);
     assert_abs_diff_eq!(36.691_498_217_875_11, center(&transform).longitude(), epsilon = 1e-9);
     assert_abs_diff_eq!(3.005_859_525_185_552, transform.view().zoom(), epsilon = 1e-9);
@@ -502,7 +502,7 @@ fn a_free_camera_in_a_registered_projection_is_in_its_world_square() {
 
         transform.jump_to(&CameraOptions { bearing: Some(0.0), pitch: Some(0.0), ..camera(70.0, -45.0, 2.0) });
         transform.set_free_camera_options(&free_camera);
-        let back = transform.camera_options(None);
+        let back = transform.camera_options();
         assert_abs_diff_eq!(center_from_camera.latitude(), center(&transform).latitude(), epsilon = 1e-9);
         assert_abs_diff_eq!(center_from_camera.longitude(), center(&transform).longitude(), epsilon = 1e-9);
         assert_abs_diff_eq!(view.zoom.unwrap(), transform.view().zoom(), epsilon = 1e-9);

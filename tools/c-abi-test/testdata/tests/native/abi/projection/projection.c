@@ -109,20 +109,10 @@ static void conversions_follow_committed_extent_viewport_and_camera_projection(
   MLN_TEST_AWAIT_OK(mln_map_resize(
     map, (mln_logical_extent){512, 256, 1.0}, &completion.descriptor, NULL
   ));
-  mln_camera_update padded = {
-    .size = sizeof(mln_camera_update),
-    .camera = {.size = sizeof(mln_camera_options)}
-  };
-  padded.mode = MLN_CAMERA_UPDATE_MODE_JUMP;
-  padded.camera = (mln_camera_options){.size = sizeof(mln_camera_options)};
-  padded.camera.fields = MLN_CAMERA_OPTION_PADDING;
-  padded.camera.padding = (mln_edge_insets){.top = 40.0, .left = 100.0};
-  MLN_TEST_AWAIT_OK(
-    mln_map_update_camera(map, &padded, &completion.descriptor, NULL)
-  );
   mln_map_options viewport = {.size = sizeof(mln_map_options)};
-  viewport.fields =
-    MLN_MAP_OPTION_NORTH_ORIENTATION | MLN_MAP_OPTION_CAMERA_PROJECTION;
+  viewport.fields = MLN_MAP_OPTION_PADDING | MLN_MAP_OPTION_NORTH_ORIENTATION |
+                    MLN_MAP_OPTION_CAMERA_PROJECTION;
+  viewport.padding = (mln_edge_insets){.top = 40.0, .left = 100.0};
   viewport.north_orientation = MLN_NORTH_ORIENTATION_RIGHT;
   viewport.camera_projection = (mln_camera_projection){
     .kind = MLN_CAMERA_PROJECTION_KIND_OBLIQUE,
@@ -138,10 +128,14 @@ static void conversions_follow_committed_extent_viewport_and_camera_projection(
     MLN_CAMERA_PROJECTION_KIND_OBLIQUE,
     snapshot.view.viewport.camera_projection.kind
   );
+  TEST_ASSERT_EQUAL_MEMORY(
+    &viewport.padding, &snapshot.view.viewport.padding,
+    sizeof(viewport.padding)
+  );
 
   const mln_lat_lng center = snapshot.view.camera.center;
-  // Padding moves the center to the middle of the padded area, at (306, 148),
-  // in oblique mode as in perspective.
+  // The center draws at the focal point, the middle of the visible area, at
+  // (306, 148), in oblique mode as in perspective.
   const mln_screen_point centered = projected_pixel(map, &snapshot.view, center);
   TEST_ASSERT_DOUBLE_WITHIN(1e-6, 306.0, centered.x);
   TEST_ASSERT_DOUBLE_WITHIN(1e-6, 148.0, centered.y);
@@ -194,7 +188,10 @@ static void latitude_past_the_pole(void* call) {
   ((view_call*)call)->view.camera.center.latitude = 90.5;
 }
 static void negative_padding(void* call) {
-  ((view_call*)call)->view.camera.padding.left = -1.0;
+  ((view_call*)call)->view.viewport.padding.left = -1.0;
+}
+static void focus_past_the_edge(void* call) {
+  ((view_call*)call)->view.camera.focus.x = 1.5;
 }
 static void nan_bearing(void* call) {
   ((view_call*)call)->view.camera.bearing = NAN;
@@ -292,6 +289,8 @@ static void conversions_reject_invalid_views(void) {
      MLN_STATUS_INVALID_ARGUMENT, "within [-90, 90]"},
     {"negative padding", negative_padding, MLN_STATUS_INVALID_ARGUMENT,
      "padding"},
+    {"focus past the edge", focus_past_the_edge, MLN_STATUS_INVALID_ARGUMENT,
+     "focus must be within 0 and 1"},
     {"non-finite bearing", nan_bearing, MLN_STATUS_INVALID_ARGUMENT, "finite"},
     {"zoom past the limit", zoom_past_the_limit, MLN_STATUS_INVALID_ARGUMENT,
      "limits"},

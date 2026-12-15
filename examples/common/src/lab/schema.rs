@@ -44,10 +44,10 @@ impl LiveCamera {
 
 /// Builds a [`CameraFitUpdate`] from a [`super::LabEffect::FitBounds`] payload.
 #[must_use]
-pub fn fit_bounds_update(padding: EdgeInsets, mode: CameraUpdateMode, duration_ms: Option<u64>) -> CameraFitUpdate {
+pub fn fit_bounds_update(margin: EdgeInsets, mode: CameraUpdateMode, duration_ms: Option<u64>) -> CameraFitUpdate {
     let animation =
         duration_ms.map_or_else(AnimationOptions::default, |ms| AnimationOptions::new(Duration::from_millis(ms)));
-    CameraFitUpdate { mode, fit: CameraFitOptions { margin: padding, ..CameraFitOptions::default() }, animation }
+    CameraFitUpdate { mode, fit: CameraFitOptions { margin, ..CameraFitOptions::default() }, animation }
 }
 
 impl Default for LiveCamera {

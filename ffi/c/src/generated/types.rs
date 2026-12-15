@@ -992,7 +992,7 @@ pub const MLN_CAMERA_OPTION_ZOOM: mln_camera_option_field = 2;
 pub const MLN_CAMERA_OPTION_BEARING: mln_camera_option_field = 4;
 pub const MLN_CAMERA_OPTION_PITCH: mln_camera_option_field = 8;
 pub const MLN_CAMERA_OPTION_CENTER_ALTITUDE: mln_camera_option_field = 16;
-pub const MLN_CAMERA_OPTION_PADDING: mln_camera_option_field = 32;
+pub const MLN_CAMERA_OPTION_FOCUS: mln_camera_option_field = 32;
 pub const MLN_CAMERA_OPTION_ANCHOR: mln_camera_option_field = 64;
 pub const MLN_CAMERA_OPTION_ROLL: mln_camera_option_field = 128;
 pub const MLN_CAMERA_OPTION_FOV: mln_camera_option_field = 256;
@@ -1011,10 +1011,11 @@ pub type mln_animation_option_field = u32;
 /// A set of mln_animation_option_field bits.
 pub type mln_animation_option_fields = u32;
 pub const MLN_CAMERA_FIT_OPTION_MARGIN: mln_camera_fit_option_field = 1;
-pub const MLN_CAMERA_FIT_OPTION_PADDING: mln_camera_fit_option_field = 2;
-pub const MLN_CAMERA_FIT_OPTION_BEARING: mln_camera_fit_option_field = 4;
-pub const MLN_CAMERA_FIT_OPTION_PITCH: mln_camera_fit_option_field = 8;
-pub const MLN_CAMERA_FIT_OPTION_MAX_ZOOM: mln_camera_fit_option_field = 16;
+pub const MLN_CAMERA_FIT_OPTION_FOCUS: mln_camera_fit_option_field = 2;
+pub const MLN_CAMERA_FIT_OPTION_CENTER: mln_camera_fit_option_field = 4;
+pub const MLN_CAMERA_FIT_OPTION_BEARING: mln_camera_fit_option_field = 8;
+pub const MLN_CAMERA_FIT_OPTION_PITCH: mln_camera_fit_option_field = 16;
+pub const MLN_CAMERA_FIT_OPTION_MAX_ZOOM: mln_camera_fit_option_field = 32;
 /// The fields that mln_camera_fit_options sets.
 pub type mln_camera_fit_option_field = u32;
 /// A set of mln_camera_fit_option_field bits.
@@ -1148,6 +1149,17 @@ pub struct mln_edge_insets {
     pub bottom: f64,
     pub right: f64,
 }
+/** A point in the map's visible area, the view less the viewport's padding, as
+ a fraction of the area's size.
+
+ `x` runs from the area's left edge (0) to its right edge (1), and `y` from
+ its top (0) to its bottom (1). (0.5, 0.5) is the area's middle.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_focus {
+    pub x: f64,
+    pub y: f64,
+}
 /// A geographic coordinate, in degrees.
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -1167,8 +1179,10 @@ pub struct mln_camera_options {
     pub center: mln_lat_lng,
     /// The altitude of the center, in meters above sea level.
     pub center_altitude: f64,
-    /// Insets from the map's edges. The camera centers within the rest.
-    pub padding: mln_edge_insets,
+    /** Where `center` draws in the visible area: (0.5, 0.5) in its middle, and
+ (0.5, 0.75) three quarters of the way down. Both fractions are between 0
+ and 1. A command animates it as it does the bearing.*/
+    pub focus: mln_focus,
     /** The screen point that a change to the zoom, bearing, or pitch keeps in
  place. A `center` overrides it.*/
     pub anchor: mln_screen_point,
@@ -1193,8 +1207,8 @@ pub struct mln_camera {
     pub center: mln_lat_lng,
     /// The altitude of the center, in meters above sea level.
     pub center_altitude: f64,
-    /// Insets from the map's edges. The camera centers within the rest.
-    pub padding: mln_edge_insets,
+    /// Where `center` draws in the visible area.
+    pub focus: mln_focus,
     pub zoom: f64,
     /** The rotation from north, in degrees clockwise. In a registered
  projection, the rotation is from the projection's y axis, which needn't
@@ -1224,9 +1238,10 @@ pub struct mln_unit_bezier {
 /// The camera finished the change.
 pub const MLN_CAMERA_TRANSITION_OUTCOME_COMPLETED: mln_camera_transition_outcome = 0;
 /** mln_map_cancel_camera_transitions(), a gesture that a gesture recognizer
- begins or cancels, mln_map_set_free_camera_options(), or a resize that
- moved the camera back inside its bounds stopped the change. A command that
- fails before it moves the camera also reports this.*/
+ begins or cancels, mln_map_set_free_camera_options(), or a resize or a
+ change of the map's padding that moved the camera back inside its bounds
+ stopped the change. A command that fails before it moves the camera also
+ reports this.*/
 pub const MLN_CAMERA_TRANSITION_OUTCOME_CANCELLED: mln_camera_transition_outcome = 1;
 /// The map closed before the change ended.
 pub const MLN_CAMERA_TRANSITION_OUTCOME_CLOSED: mln_camera_transition_outcome = 2;
@@ -1349,20 +1364,36 @@ pub struct mln_camera_update {
 }
 /** Options for finding the camera that fits an area.
 
- The area fits inside the view inset by the camera's padding and by
- `margin`. Together, the left and right insets must add up to less than the
- map's width, and the top and bottom to less than its height.*/
+ The area fits inside a frame: the map's visible area, the view less the
+ viewport's padding, less `margin`. The camera's center draws at its focal
+ point, the camera's focus of the way across the visible area. Its center
+ is `center`, or else the area's middle: on the flat map, the middle of the
+ box around the area as a camera looking straight down draws it, and on the
+ globe the center of bounds, or for other locations the middle of the box
+ around them on a map that draws each at its distance and direction from
+ their average.
+
+ Looking straight down at the flat map, the area's middle is the middle of
+ where it draws. A tilted camera draws the nearer half larger, and the globe
+ curves away, so there the area can reach one edge of the frame and leave
+ room at the opposite one.*/
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct mln_camera_fit_options {
     pub size: u32,
     pub fields: mln_camera_fit_option_fields,
-    /** Space to leave between the area and each edge of the padded view, 0 by
- default. An uneven margin moves the area off the camera's center.*/
+    /** Space to leave between the area and each edge of the visible area, 0 by
+ default. It doesn't move the focal point: a fit meant to center the area
+ in a frame off the visible area's middle sets `focus` to the frame's
+ middle.*/
     pub margin: mln_edge_insets,
-    /** The camera's padding. Without it, the camera keeps the padding that the
- map's camera animations head for, or else the map's padding.*/
-    pub padding: mln_edge_insets,
+    /** Where the camera's center draws in the visible area, as in
+ mln_camera_options. Without it, the map's.*/
+    pub focus: mln_focus,
+    /** The camera's center, which the area fits around, as a navigation camera
+ follows its location with the route ahead in view. Without it, the
+ area's middle.*/
+    pub center: mln_lat_lng,
     /** The rotation from north, in degrees clockwise. In a registered
  projection, the rotation is from the projection's y axis, which needn't
  point north. Without it, the map's.*/
@@ -1375,8 +1406,8 @@ pub struct mln_camera_fit_options {
 }
 /** A camera change that fits an area, for mln_map_fit_camera().
 
- Animations of the padding, bearing, and pitch that `fit` doesn't set keep
- running, unless the change's center stops them, as
+ Animations of the focus that `fit` doesn't set keep running. So do those of
+ the bearing and pitch, unless the change's center stops them, as
  MLN_CAMERA_TRANSITION_OUTCOME_REPLACED describes. A jump uses only the end
  handler of `animation`, as in mln_camera_update.*/
 #[repr(C)]
@@ -1937,6 +1968,7 @@ pub struct mln_camera_projection {
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct mln_map_viewport {
+    pub padding: mln_edge_insets,
     pub north_orientation: mln_north_orientation,
     pub frustum_offset: mln_edge_insets,
     pub center_clamped_to_ground: bool,
@@ -2012,7 +2044,7 @@ pub type mln_clip_depth_range = u32;
  and of latitude.
 
  `matrix` takes a world point to the clip coordinates where the frame drew
- it, with the camera's padding, roll, field of view, and center altitude, and
+ it, with the camera's focus, roll, field of view, and center altitude, and
  the map's viewport. Clip y points up, as the map draws with OpenGL, Metal,
  and WebGPU. The map negates clip y with Vulkan, so negate it there too. At
  high zooms, single precision can't tell nearby world points apart: subtract
@@ -2066,60 +2098,79 @@ pub struct mln_map_tile_settings {
     pub lod_zoom_tolerance: f64,
     pub lod_zoom_shift: f64,
 }
-pub const MLN_MAP_OPTION_NORTH_ORIENTATION: mln_map_option_field = 1;
-pub const MLN_MAP_OPTION_CONSTRAIN_MODE: mln_map_option_field = 2;
-pub const MLN_MAP_OPTION_FRUSTUM_OFFSET: mln_map_option_field = 4;
-pub const MLN_MAP_OPTION_CENTER_CLAMPED_TO_GROUND: mln_map_option_field = 8;
-pub const MLN_MAP_OPTION_GLOBE_PAN_MODE: mln_map_option_field = 16;
-pub const MLN_MAP_OPTION_PREFETCH_ZOOM_DELTA: mln_map_option_field = 32;
-pub const MLN_MAP_OPTION_LOD_ZOOM_TOLERANCE: mln_map_option_field = 64;
-pub const MLN_MAP_OPTION_LOD_ZOOM_SHIFT: mln_map_option_field = 128;
-pub const MLN_MAP_OPTION_BOUNDS: mln_map_option_field = 256;
+/** The center's location, which moves with the focal point, so what the
+ camera looks at stays in the middle of what the user can see, as when a
+ keyboard or a sheet opens.*/
+pub const MLN_PADDING_KEEP_CENTER: mln_padding_keep = 0;
+/** The picture at the new focal point: the location drawn there, over
+ terrain that clamps the center the ground drawn there, becomes the center
+ and stays where it is on the screen, as when a panel slides over a place
+ the user is looking at. An unpitched flat map keeps what it draws at the
+ center's height in place too; what draws above or below it, and the rest
+ of the picture in a pitched view or on the globe, shifts with the
+ perspective. Where the new focal point shows no location, as in the sky
+ of a pitched view or in the space around the globe, and while an animation
+ moves the center along its own path, as a flight does, the center stays
+ where it is.*/
+pub const MLN_PADDING_KEEP_PICTURE: mln_padding_keep = 1;
+/// What a change to the map's padding keeps in place.
+pub type mln_padding_keep = u32;
+pub const MLN_MAP_OPTION_PADDING: mln_map_option_field = 1;
+pub const MLN_MAP_OPTION_PADDING_KEEP: mln_map_option_field = 2;
+pub const MLN_MAP_OPTION_NORTH_ORIENTATION: mln_map_option_field = 4;
+pub const MLN_MAP_OPTION_CONSTRAIN_MODE: mln_map_option_field = 8;
+pub const MLN_MAP_OPTION_FRUSTUM_OFFSET: mln_map_option_field = 16;
+pub const MLN_MAP_OPTION_CENTER_CLAMPED_TO_GROUND: mln_map_option_field = 32;
+pub const MLN_MAP_OPTION_GLOBE_PAN_MODE: mln_map_option_field = 64;
+pub const MLN_MAP_OPTION_PREFETCH_ZOOM_DELTA: mln_map_option_field = 128;
+pub const MLN_MAP_OPTION_LOD_ZOOM_TOLERANCE: mln_map_option_field = 256;
+pub const MLN_MAP_OPTION_LOD_ZOOM_SHIFT: mln_map_option_field = 512;
+pub const MLN_MAP_OPTION_BOUNDS: mln_map_option_field = 1024;
 /** Removes the area that limits the camera's center. It can't be combined
  with MLN_MAP_OPTION_BOUNDS.*/
-pub const MLN_MAP_OPTION_UNBOUNDED: mln_map_option_field = 512;
+pub const MLN_MAP_OPTION_UNBOUNDED: mln_map_option_field = 2048;
 /** Removes the area that limits the camera's center. It can't be combined
  with MLN_MAP_OPTION_BOUNDS.*/
-pub const MLN_MAP_OPTION_MIN_ZOOM: mln_map_option_field = 1024;
+pub const MLN_MAP_OPTION_MIN_ZOOM: mln_map_option_field = 4096;
 /** Removes the area that limits the camera's center. It can't be combined
  with MLN_MAP_OPTION_BOUNDS.*/
-pub const MLN_MAP_OPTION_MAX_ZOOM: mln_map_option_field = 2048;
+pub const MLN_MAP_OPTION_MAX_ZOOM: mln_map_option_field = 8192;
 /** Removes the area that limits the camera's center. It can't be combined
  with MLN_MAP_OPTION_BOUNDS.*/
-pub const MLN_MAP_OPTION_MIN_PITCH: mln_map_option_field = 4096;
+pub const MLN_MAP_OPTION_MIN_PITCH: mln_map_option_field = 16384;
 /** Removes the area that limits the camera's center. It can't be combined
  with MLN_MAP_OPTION_BOUNDS.*/
-pub const MLN_MAP_OPTION_MAX_PITCH: mln_map_option_field = 8192;
+pub const MLN_MAP_OPTION_MAX_PITCH: mln_map_option_field = 32768;
 /** Removes the area that limits the camera's center. It can't be combined
  with MLN_MAP_OPTION_BOUNDS.*/
-pub const MLN_MAP_OPTION_CAMERA_PROJECTION: mln_map_option_field = 16384;
+pub const MLN_MAP_OPTION_CAMERA_PROJECTION: mln_map_option_field = 65536;
 /** Removes the area that limits the camera's center. It can't be combined
  with MLN_MAP_OPTION_BOUNDS.*/
-pub const MLN_MAP_OPTION_EVENT_MASK: mln_map_option_field = 32768;
+pub const MLN_MAP_OPTION_EVENT_MASK: mln_map_option_field = 131072;
 /** Removes the area that limits the camera's center. It can't be combined
  with MLN_MAP_OPTION_BOUNDS.*/
-pub const MLN_MAP_OPTION_TRANSITION_EASING: mln_map_option_field = 65536;
+pub const MLN_MAP_OPTION_TRANSITION_EASING: mln_map_option_field = 262144;
 /** Removes the area that limits the camera's center. It can't be combined
  with MLN_MAP_OPTION_BOUNDS.*/
-pub const MLN_MAP_OPTION_ENABLE_PLACEMENT_TRANSITIONS: mln_map_option_field = 131072;
+pub const MLN_MAP_OPTION_ENABLE_PLACEMENT_TRANSITIONS: mln_map_option_field = 524288;
 /** Removes the area that limits the camera's center. It can't be combined
  with MLN_MAP_OPTION_BOUNDS.*/
-pub const MLN_MAP_OPTION_BEARING_LIMIT: mln_map_option_field = 262144;
+pub const MLN_MAP_OPTION_BEARING_LIMIT: mln_map_option_field = 1048576;
 /** Removes the area that limits the camera's center. It can't be combined
  with MLN_MAP_OPTION_BOUNDS.*/
-pub const MLN_MAP_OPTION_BOUNDS_ANIMATION: mln_map_option_field = 524288;
+pub const MLN_MAP_OPTION_BOUNDS_ANIMATION: mln_map_option_field = 2097152;
 /** Removes the area that limits the camera's center. It can't be combined
  with MLN_MAP_OPTION_BOUNDS.*/
-pub const MLN_MAP_OPTION_ELASTICITY: mln_map_option_field = 1048576;
+pub const MLN_MAP_OPTION_ELASTICITY: mln_map_option_field = 4194304;
 /** Removes the area that limits the camera's center. It can't be combined
  with MLN_MAP_OPTION_BOUNDS.*/
-pub const MLN_MAP_OPTION_DETENTS: mln_map_option_field = 2097152;
+pub const MLN_MAP_OPTION_DETENTS: mln_map_option_field = 8388608;
 /** Removes the area that limits the camera's center. It can't be combined
  with MLN_MAP_OPTION_BOUNDS.*/
-pub const MLN_MAP_OPTION_NOTCHES: mln_map_option_field = 4194304;
+pub const MLN_MAP_OPTION_NOTCHES: mln_map_option_field = 16777216;
 /** Removes the area that limits the camera's center. It can't be combined
  with MLN_MAP_OPTION_BOUNDS.*/
-pub const MLN_MAP_OPTION_MOMENTUM: mln_map_option_field = 8388608;
+pub const MLN_MAP_OPTION_MOMENTUM: mln_map_option_field = 33554432;
 /// The fields that mln_map_options sets.
 pub type mln_map_option_field = u32;
 /// A set of mln_map_option_field bits.
@@ -2138,6 +2189,16 @@ pub type mln_map_option_fields = u32;
 pub struct mln_map_options {
     pub size: u32,
     pub fields: mln_map_option_fields,
+    /** Insets from the map's edges that leave its visible area: the part of the
+ map that the app's layout, such as safe areas, bars, sheets, and the
+ keyboard, leaves uncovered. The camera's focus places its center in the
+ visible area, and fits and fly animations size themselves to it. A change
+ applies at once, as a resize does: running camera animations go on, unless
+ the map's bounds move the center. Each inset is finite and at least 0.*/
+    pub padding: mln_edge_insets,
+    /** What a change to `padding` keeps in place, MLN_PADDING_KEEP_CENTER
+ without it. It applies only to a change that sets `padding`.*/
+    pub padding_keep: mln_padding_keep,
     pub north_orientation: mln_north_orientation,
     pub constrain_mode: mln_constrain_mode,
     pub frustum_offset: mln_edge_insets,
@@ -2628,7 +2689,8 @@ pub struct mln_cluster_feature_selection {
 }
 /// The gesture's focal point: pointer position, pinch midpoint, or press.
 pub const MLN_GESTURE_ANCHOR_FOCAL_POINT: mln_gesture_anchor = 0;
-/// The camera's center, which the viewport's padding offsets.
+/** The camera's center, where the camera's focus places it in the visible
+ area.*/
 pub const MLN_GESTURE_ANCHOR_CAMERA_CENTER: mln_gesture_anchor = 1;
 /// The point that a gesture's zoom or rotation holds in place.
 pub type mln_gesture_anchor = u32;
@@ -3090,7 +3152,7 @@ pub struct mln_gesture_pointer {
 /** Camera movement from anything but a pointer, such as a wheel, a trackpad
  scroll, a dial, a crown, keys, buttons, or a pinch or a pan that the
  platform recognized, which the host converts into camera units. Zooms and
- turns hold `anchor` in place when `has_anchor` is true, or the padded camera
+ turns hold `anchor` in place when `has_anchor` is true, or the camera's
  center when false. A platform pinch that scales by `s` and turns its fingers
  `r` degrees clockwise is a zoom of log2(`s`) and a bearing of -`r` around
  its center.
@@ -3107,7 +3169,7 @@ pub struct mln_gesture_pointer {
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct mln_gesture_delta {
-    /** Whether `anchor` holds a screen point; false anchors at the padded camera
+    /** Whether `anchor` holds a screen point; false anchors at the camera's
  center.*/
     pub has_anchor: bool,
     pub anchor: mln_screen_point,
@@ -3123,11 +3185,11 @@ pub struct mln_gesture_delta {
 }
 /** The speeds of a release that the platform measured, per second in
  mln_gesture_delta's units. Zooms and turns hold `anchor` in place when
- `has_anchor` is true, or the padded camera center when false.*/
+ `has_anchor` is true, or the camera's center when false.*/
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct mln_gesture_fling {
-    /** Whether `anchor` holds a screen point; false anchors at the padded camera
+    /** Whether `anchor` holds a screen point; false anchors at the camera's
  center.*/
     pub has_anchor: bool,
     pub anchor: mln_screen_point,

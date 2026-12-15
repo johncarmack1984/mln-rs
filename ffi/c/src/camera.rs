@@ -9,9 +9,9 @@ use ::mln_engine::camera::{
     AnimationOptions, AxisElasticity, BearingLimit, Camera, CameraDelta, CameraDetents, CameraElasticity,
     CameraMomentum, CameraNotches, CameraOptions, CameraSettingsOptions, CameraUpdate, CameraUpdateMode, ConstrainMode,
     Detent, FreeCameraOptions, GesturePhase, GlobePanMode, MAX_AXIS_NOTCHES, MomentumDecay, MomentumDecayModel,
-    MomentumEasing, NorthOrientation, Notch, PitchLimit, TransitionEnd, TransitionOutcome,
+    MomentumEasing, NorthOrientation, Notch, PaddingKeep, PitchLimit, TransitionEnd, TransitionOutcome,
 };
-use mln_engine::geo::{EdgeInsets, ScreenCoordinate};
+use mln_engine::geo::ScreenCoordinate;
 use mln_runtime::{CameraFitArea, CameraFitOptions, CameraFitUpdate, TileOptions, ViewportOptions};
 use mln_style::geo::LatLngBounds;
 use mln_style::geometry::for_each_point;
@@ -33,10 +33,10 @@ use crate::generated::types::{
     MLN_CAMERA_AXIS_NOTCH_CAPACITY, MLN_CAMERA_DELTA_ANCHOR, MLN_CAMERA_DELTA_BEARING, MLN_CAMERA_DELTA_OFFSET,
     MLN_CAMERA_DELTA_PITCH, MLN_CAMERA_DELTA_SCALE, MLN_CAMERA_FIT_AREA_KIND_BOUNDS,
     MLN_CAMERA_FIT_AREA_KIND_COORDINATES, MLN_CAMERA_FIT_AREA_KIND_GEOMETRY_JSON, MLN_CAMERA_FIT_OPTION_BEARING,
-    MLN_CAMERA_FIT_OPTION_MARGIN, MLN_CAMERA_FIT_OPTION_MAX_ZOOM, MLN_CAMERA_FIT_OPTION_PADDING,
-    MLN_CAMERA_FIT_OPTION_PITCH, MLN_CAMERA_OPTION_ANCHOR, MLN_CAMERA_OPTION_BEARING, MLN_CAMERA_OPTION_CENTER,
-    MLN_CAMERA_OPTION_CENTER_ALTITUDE, MLN_CAMERA_OPTION_FOV, MLN_CAMERA_OPTION_PADDING, MLN_CAMERA_OPTION_PITCH,
-    MLN_CAMERA_OPTION_ROLL, MLN_CAMERA_OPTION_ZOOM, MLN_CAMERA_TRANSITION_OUTCOME_CANCELLED,
+    MLN_CAMERA_FIT_OPTION_CENTER, MLN_CAMERA_FIT_OPTION_FOCUS, MLN_CAMERA_FIT_OPTION_MARGIN,
+    MLN_CAMERA_FIT_OPTION_MAX_ZOOM, MLN_CAMERA_FIT_OPTION_PITCH, MLN_CAMERA_OPTION_ANCHOR, MLN_CAMERA_OPTION_BEARING,
+    MLN_CAMERA_OPTION_CENTER, MLN_CAMERA_OPTION_CENTER_ALTITUDE, MLN_CAMERA_OPTION_FOCUS, MLN_CAMERA_OPTION_FOV,
+    MLN_CAMERA_OPTION_PITCH, MLN_CAMERA_OPTION_ROLL, MLN_CAMERA_OPTION_ZOOM, MLN_CAMERA_TRANSITION_OUTCOME_CANCELLED,
     MLN_CAMERA_TRANSITION_OUTCOME_CLOSED, MLN_CAMERA_TRANSITION_OUTCOME_COMPLETED,
     MLN_CAMERA_TRANSITION_OUTCOME_REPLACED, MLN_CAMERA_UPDATE_MODE_EASE, MLN_CAMERA_UPDATE_MODE_FLY,
     MLN_CAMERA_UPDATE_MODE_JUMP, MLN_CONSTRAIN_MODE_HEIGHT_ONLY, MLN_CONSTRAIN_MODE_NONE, MLN_CONSTRAIN_MODE_SCREEN,
@@ -46,17 +46,18 @@ use crate::generated::types::{
     MLN_MAP_OPTION_CONSTRAIN_MODE, MLN_MAP_OPTION_DETENTS, MLN_MAP_OPTION_ELASTICITY, MLN_MAP_OPTION_FRUSTUM_OFFSET,
     MLN_MAP_OPTION_GLOBE_PAN_MODE, MLN_MAP_OPTION_LOD_ZOOM_SHIFT, MLN_MAP_OPTION_LOD_ZOOM_TOLERANCE,
     MLN_MAP_OPTION_MAX_PITCH, MLN_MAP_OPTION_MAX_ZOOM, MLN_MAP_OPTION_MIN_PITCH, MLN_MAP_OPTION_MIN_ZOOM,
-    MLN_MAP_OPTION_MOMENTUM, MLN_MAP_OPTION_NORTH_ORIENTATION, MLN_MAP_OPTION_NOTCHES,
-    MLN_MAP_OPTION_PREFETCH_ZOOM_DELTA, MLN_MAP_OPTION_UNBOUNDED, MLN_MOMENTUM_MODEL_CURVE,
-    MLN_MOMENTUM_MODEL_FRICTION, MLN_MOMENTUM_MODEL_NONE, MLN_NORTH_ORIENTATION_DOWN, MLN_NORTH_ORIENTATION_LEFT,
-    MLN_NORTH_ORIENTATION_RIGHT, MLN_NORTH_ORIENTATION_UP, MLN_PITCH_LIMIT_KIND_CURVE, MLN_PITCH_LIMIT_KIND_FIXED,
-    mln_animation_options, mln_axis_detent, mln_axis_elasticity, mln_axis_momentum, mln_axis_notch, mln_axis_notches,
-    mln_bearing_limit, mln_bearing_limit_data, mln_bearing_limit_locked_below, mln_camera, mln_camera_delta,
-    mln_camera_detents, mln_camera_elasticity, mln_camera_fit_area, mln_camera_fit_options, mln_camera_fit_update,
-    mln_camera_momentum, mln_camera_notches, mln_camera_options, mln_camera_query_result, mln_camera_transition_end,
-    mln_camera_transition_handler, mln_camera_update, mln_completion, mln_diagnostic, mln_edge_insets,
-    mln_free_camera_options, mln_lat_lng, mln_map, mln_map_options, mln_momentum_curve, mln_momentum_friction,
-    mln_momentum_model_data, mln_pitch_limit, mln_pitch_limit_curve, mln_pitch_limit_data, mln_status, mln_unit_bezier,
+    MLN_MAP_OPTION_MOMENTUM, MLN_MAP_OPTION_NORTH_ORIENTATION, MLN_MAP_OPTION_NOTCHES, MLN_MAP_OPTION_PADDING,
+    MLN_MAP_OPTION_PADDING_KEEP, MLN_MAP_OPTION_PREFETCH_ZOOM_DELTA, MLN_MAP_OPTION_UNBOUNDED,
+    MLN_MOMENTUM_MODEL_CURVE, MLN_MOMENTUM_MODEL_FRICTION, MLN_MOMENTUM_MODEL_NONE, MLN_NORTH_ORIENTATION_DOWN,
+    MLN_NORTH_ORIENTATION_LEFT, MLN_NORTH_ORIENTATION_RIGHT, MLN_NORTH_ORIENTATION_UP, MLN_PADDING_KEEP_CENTER,
+    MLN_PADDING_KEEP_PICTURE, MLN_PITCH_LIMIT_KIND_CURVE, MLN_PITCH_LIMIT_KIND_FIXED, mln_animation_options,
+    mln_axis_detent, mln_axis_elasticity, mln_axis_momentum, mln_axis_notch, mln_axis_notches, mln_bearing_limit,
+    mln_bearing_limit_data, mln_bearing_limit_locked_below, mln_camera, mln_camera_delta, mln_camera_detents,
+    mln_camera_elasticity, mln_camera_fit_area, mln_camera_fit_options, mln_camera_fit_update, mln_camera_momentum,
+    mln_camera_notches, mln_camera_options, mln_camera_query_result, mln_camera_transition_end,
+    mln_camera_transition_handler, mln_camera_update, mln_completion, mln_diagnostic, mln_free_camera_options,
+    mln_lat_lng, mln_map, mln_map_options, mln_momentum_curve, mln_momentum_friction, mln_momentum_model_data,
+    mln_pitch_limit, mln_pitch_limit_curve, mln_pitch_limit_data, mln_status, mln_unit_bezier,
 };
 use crate::map::{command, query};
 use crate::{buffer, geo, handles};
@@ -79,9 +80,9 @@ pub(crate) fn camera_options(camera: &mln_camera_options) -> Result<CameraOption
         pitch: number(MLN_CAMERA_OPTION_PITCH, camera.pitch)?,
         roll: number(MLN_CAMERA_OPTION_ROLL, camera.roll)?,
         fov: number(MLN_CAMERA_OPTION_FOV, camera.field_of_view)?,
-        padding: fields
-            .get(MLN_CAMERA_OPTION_PADDING, camera.padding)
-            .map(|padding| geo::edge_insets(padding, "padding"))
+        focus: fields
+            .get(MLN_CAMERA_OPTION_FOCUS, camera.focus)
+            .map(|focus| geo::focus(focus, "camera"))
             .transpose()?,
         anchor: fields.get(MLN_CAMERA_OPTION_ANCHOR, camera.anchor).map(geo::screen_point).transpose()?,
     })
@@ -102,7 +103,7 @@ fn from_camera_options(camera: &CameraOptions) -> mln_camera_options {
     let presence = [
         (MLN_CAMERA_OPTION_CENTER, camera.center.is_some()),
         (MLN_CAMERA_OPTION_CENTER_ALTITUDE, camera.center_altitude.is_some()),
-        (MLN_CAMERA_OPTION_PADDING, camera.padding.is_some()),
+        (MLN_CAMERA_OPTION_FOCUS, camera.focus.is_some()),
         (MLN_CAMERA_OPTION_ANCHOR, camera.anchor.is_some()),
         (MLN_CAMERA_OPTION_ZOOM, camera.zoom.is_some()),
         (MLN_CAMERA_OPTION_BEARING, camera.bearing.is_some()),
@@ -115,7 +116,7 @@ fn from_camera_options(camera: &CameraOptions) -> mln_camera_options {
         fields: presence.iter().filter(|(_, set)| *set).fold(0, |fields, (bit, _)| fields | bit),
         center: camera.center.map_or(mln_lat_lng { latitude: 0.0, longitude: 0.0 }, geo::from_lat_lng),
         center_altitude: camera.center_altitude.unwrap_or_default(),
-        padding: geo::from_edge_insets(camera.padding.unwrap_or_default()),
+        focus: geo::from_focus(camera.focus.unwrap_or_default()),
         anchor: geo::from_screen_point(camera.anchor.unwrap_or_default()),
         zoom: camera.zoom.unwrap_or_default(),
         bearing: camera.bearing.unwrap_or_default(),
@@ -130,7 +131,7 @@ pub(crate) fn from_camera(camera: Camera) -> mln_camera {
     mln_camera {
         center: geo::from_lat_lng(camera.center),
         center_altitude: camera.center_altitude,
-        padding: geo::from_edge_insets(camera.padding),
+        focus: geo::from_focus(camera.focus),
         zoom: camera.zoom,
         bearing: camera.bearing,
         pitch: camera.pitch,
@@ -320,17 +321,12 @@ fn update_mode(mode: u32) -> Option<CameraUpdateMode> {
 
 // MARK: - Settings
 
-/// A frustum offset with members that are finite and at least 0.
-fn frustum_offset(offset: mln_edge_insets) -> Result<EdgeInsets, Error> {
-    let mln_edge_insets { top, left, bottom, right } = offset;
-    let members = [top, left, bottom, right];
-    if !members.iter().all(|value| value.is_finite()) {
-        return Err(Error::invalid_argument("frustum offset values must be finite"));
+fn padding_keep(keep: u32) -> Result<PaddingKeep, Error> {
+    match keep {
+        MLN_PADDING_KEEP_CENTER => Ok(PaddingKeep::Center),
+        MLN_PADDING_KEEP_PICTURE => Ok(PaddingKeep::Picture),
+        _ => Err(Error::invalid_argument("padding_keep is invalid")),
     }
-    if members.iter().any(|value| *value < 0.0) {
-        return Err(Error::invalid_argument("frustum offset values must be greater than or equal to 0"));
-    }
-    Ok(EdgeInsets { top, left, bottom, right })
 }
 
 /// The viewport settings of a caller's map options.
@@ -345,8 +341,10 @@ pub(crate) unsafe fn viewport_options(
 ) -> Result<ViewportOptions, Error> {
     // SAFETY: the caller's contract; each member is read only when its bit is
     // set.
-    let (north_orientation, frustum_offset, center_clamped_to_ground, camera_projection) = unsafe {
+    let (padding, padding_keep, north_orientation, frustum_offset, center_clamped_to_ground, camera_projection) = unsafe {
         (
+            fields.read(MLN_MAP_OPTION_PADDING, &raw const (*options).padding),
+            fields.read(MLN_MAP_OPTION_PADDING_KEEP, &raw const (*options).padding_keep),
             fields.read(MLN_MAP_OPTION_NORTH_ORIENTATION, &raw const (*options).north_orientation),
             fields.read(MLN_MAP_OPTION_FRUSTUM_OFFSET, &raw const (*options).frustum_offset),
             fields.read(MLN_MAP_OPTION_CENTER_CLAMPED_TO_GROUND, &raw const (*options).center_clamped_to_ground),
@@ -362,9 +360,18 @@ pub(crate) unsafe fn viewport_options(
         Some(MLN_NORTH_ORIENTATION_LEFT) => Some(NorthOrientation::Leftwards),
         Some(_) => return Err(invalid("north_orientation")),
     };
-    let frustum_offset = frustum_offset.map(self::frustum_offset).transpose()?;
+    let padding = padding.map(|padding| geo::edge_insets(padding, "padding")).transpose()?;
+    let padding_keep = padding_keep.map(self::padding_keep).transpose()?.unwrap_or_default();
+    let frustum_offset = frustum_offset.map(|offset| geo::edge_insets(offset, "frustum offset")).transpose()?;
     let camera_projection = camera_projection.map(crate::view::camera_projection).transpose()?;
-    Ok(ViewportOptions { north_orientation, frustum_offset, center_clamped_to_ground, camera_projection })
+    Ok(ViewportOptions {
+        padding,
+        padding_keep,
+        north_orientation,
+        frustum_offset,
+        center_clamped_to_ground,
+        camera_projection,
+    })
 }
 
 /// The tile settings of a caller's map options.
@@ -1009,17 +1016,16 @@ fn fit_fields(fit: &mln_camera_fit_options) -> Result<CameraFitOptions, Error> {
         .map(|margin| geo::edge_insets(margin, "margin"))
         .transpose()?
         .unwrap_or_default();
-    let padding = fields
-        .get(MLN_CAMERA_FIT_OPTION_PADDING, fit.padding)
-        .map(|padding| geo::edge_insets(padding, "padding"))
-        .transpose()?;
+    let focus =
+        fields.get(MLN_CAMERA_FIT_OPTION_FOCUS, fit.focus).map(|focus| geo::focus(focus, "camera fit")).transpose()?;
+    let center = fields.get(MLN_CAMERA_FIT_OPTION_CENTER, fit.center).map(geo::lat_lng).transpose()?;
     let bearing = fields.get(MLN_CAMERA_FIT_OPTION_BEARING, fit.bearing);
     let pitch = fields.get(MLN_CAMERA_FIT_OPTION_PITCH, fit.pitch);
     let max_zoom = fields.get(MLN_CAMERA_FIT_OPTION_MAX_ZOOM, fit.max_zoom);
     if ![bearing, pitch, max_zoom].into_iter().all(|value| value.is_none_or(f64::is_finite)) {
         return Err(Error::invalid_argument("camera fit bearing, pitch and max_zoom must be finite"));
     }
-    Ok(CameraFitOptions { margin, padding, bearing, pitch, max_zoom })
+    Ok(CameraFitOptions { margin, focus, center, bearing, pitch, max_zoom })
 }
 
 /// A caller's fit options, which may be null for the defaults.
@@ -1184,8 +1190,11 @@ pub(crate) unsafe extern "C" fn mln_map_set_free_camera_options(
 
 #[cfg(test)]
 mod tests {
+    use mln_engine::geo::Focus;
+    use mln_style::geo::LatLng;
+
     use super::*;
-    use crate::generated::types::{mln_buffer_view, mln_screen_point};
+    use crate::generated::types::{mln_buffer_view, mln_focus, mln_screen_point};
 
     fn options(fields: u32) -> mln_camera_options {
         mln_camera_options {
@@ -1193,7 +1202,7 @@ mod tests {
             fields,
             center: mln_lat_lng { latitude: 10.0, longitude: 20.0 },
             center_altitude: 0.0,
-            padding: mln_edge_insets { top: 1.0, left: 0.0, bottom: 0.0, right: 0.0 },
+            focus: mln_focus { x: 0.25, y: 0.75 },
             anchor: mln_screen_point { x: 0.0, y: 0.0 },
             zoom: 3.0,
             bearing: 0.0,
@@ -1208,10 +1217,15 @@ mod tests {
         let camera = camera_options(&options(MLN_CAMERA_OPTION_CENTER | MLN_CAMERA_OPTION_ZOOM)).unwrap();
         assert_eq!(camera.center.map(|center| center.longitude()), Some(20.0));
         assert_eq!(camera.zoom, Some(3.0));
-        assert_eq!((camera.padding, camera.fov), (None, None));
+        assert_eq!((camera.focus, camera.fov), (None, None));
 
         let error = camera_options(&options(MLN_CAMERA_OPTION_FOV)).unwrap_err();
         assert_eq!(error.message(), "enabled camera numeric fields must be finite");
+        let mut past_the_edge = options(MLN_CAMERA_OPTION_FOCUS);
+        past_the_edge.focus.y = 1.5;
+        assert_eq!(camera_options(&past_the_edge).unwrap_err().message(), "camera focus must be within 0 and 1");
+        past_the_edge.focus = mln_focus { x: f64::NAN, y: 0.5 };
+        assert!(camera_options(&past_the_edge).is_err());
         assert!(camera_options(&options(1 << 9)).unwrap_err().message().contains("unknown bits"));
         let mut past_the_pole = options(MLN_CAMERA_OPTION_CENTER);
         past_the_pole.center.latitude = 91.0;
@@ -1220,10 +1234,11 @@ mod tests {
 
     #[test]
     fn camera_options_round_trip_their_fields() {
-        let sent = options(MLN_CAMERA_OPTION_CENTER | MLN_CAMERA_OPTION_ZOOM | MLN_CAMERA_OPTION_PADDING);
+        let sent = options(MLN_CAMERA_OPTION_CENTER | MLN_CAMERA_OPTION_ZOOM | MLN_CAMERA_OPTION_FOCUS);
         let returned = from_camera_options(&camera_options(&sent).unwrap());
         assert_eq!(returned.fields, sent.fields);
-        assert_eq!((returned.center.longitude, returned.zoom, returned.padding.top), (20.0, 3.0, 1.0));
+        assert_eq!((returned.center.longitude, returned.zoom), (20.0, 3.0));
+        assert_eq!((returned.focus.x, returned.focus.y), (0.25, 0.75));
         assert_eq!(from_camera_options(&CameraOptions::default()).fields, 0);
     }
 
@@ -1315,6 +1330,36 @@ mod tests {
             let message = unsafe { fit_area(&raw const area) }.unwrap_err().message().to_owned();
             assert!(message.contains(expected), "{message}");
         }
+    }
+
+    fn fit(fields: u32) -> mln_camera_fit_options {
+        mln_camera_fit_options {
+            size: size_of::<mln_camera_fit_options>() as u32,
+            fields,
+            focus: mln_focus { x: 0.5, y: 0.75 },
+            center: mln_lat_lng { latitude: 10.0, longitude: 20.0 },
+            // SAFETY: zeros are valid fit options.
+            ..unsafe { core::mem::zeroed() }
+        }
+    }
+
+    #[test]
+    fn fit_options_read_their_focus_and_center() {
+        let read = fit_fields(&fit(MLN_CAMERA_FIT_OPTION_FOCUS | MLN_CAMERA_FIT_OPTION_CENTER)).unwrap();
+        assert_eq!(read.focus, Some(Focus::new(0.5, 0.75)));
+        assert_eq!(read.center, Some(LatLng::new(10.0, 20.0).unwrap()));
+
+        let mut unread = fit(0);
+        unread.focus.x = -1.0;
+        unread.center.latitude = 91.0;
+        assert_eq!(fit_fields(&unread).unwrap(), CameraFitOptions::default());
+
+        let mut past_the_edge = fit(MLN_CAMERA_FIT_OPTION_FOCUS);
+        past_the_edge.focus.x = -0.25;
+        assert_eq!(fit_fields(&past_the_edge).unwrap_err().message(), "camera fit focus must be within 0 and 1");
+        let mut past_the_pole = fit(MLN_CAMERA_FIT_OPTION_CENTER);
+        past_the_pole.center.latitude = 91.0;
+        assert!(fit_fields(&past_the_pole).unwrap_err().message().starts_with("latitude"));
     }
 
     #[test]

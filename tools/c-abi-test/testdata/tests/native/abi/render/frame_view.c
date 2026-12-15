@@ -111,7 +111,12 @@ typedef struct view_row {
   double bearing;
   double pitch;
   double center_altitude;
+  // The viewport's padding.
   mln_edge_insets padding;
+  // Whether the row sets `focus`, without which the center draws in the
+  // middle of the visible area.
+  bool focused;
+  mln_focus focus;
   uint32_t north_orientation;
   bool oblique;
   mln_screen_point height_offset;
@@ -142,8 +147,9 @@ static void apply(mln_map map, const view_row* row) {
     mln_map_set_options(map, &bounds, &completion.descriptor, NULL)
   );
   mln_map_options viewport = {.size = sizeof(mln_map_options)};
-  viewport.fields =
-    MLN_MAP_OPTION_NORTH_ORIENTATION | MLN_MAP_OPTION_CAMERA_PROJECTION;
+  viewport.fields = MLN_MAP_OPTION_PADDING | MLN_MAP_OPTION_NORTH_ORIENTATION |
+                    MLN_MAP_OPTION_CAMERA_PROJECTION;
+  viewport.padding = row->padding;
   viewport.north_orientation = row->north_orientation;
   viewport.camera_projection = (mln_camera_projection){
     .kind = row->oblique ? MLN_CAMERA_PROJECTION_KIND_OBLIQUE
@@ -160,7 +166,7 @@ static void apply(mln_map map, const view_row* row) {
   update.camera.fields = MLN_CAMERA_OPTION_CENTER | MLN_CAMERA_OPTION_ZOOM |
                          MLN_CAMERA_OPTION_BEARING | MLN_CAMERA_OPTION_PITCH |
                          MLN_CAMERA_OPTION_CENTER_ALTITUDE |
-                         MLN_CAMERA_OPTION_PADDING;
+                         MLN_CAMERA_OPTION_FOCUS;
   update.camera.center = (mln_lat_lng){
     .latitude = dot.latitude + row->latitude_offset,
     .longitude = dot.longitude + row->longitude_offset,
@@ -169,7 +175,8 @@ static void apply(mln_map map, const view_row* row) {
   update.camera.bearing = row->bearing;
   update.camera.pitch = row->pitch;
   update.camera.center_altitude = row->center_altitude;
-  update.camera.padding = row->padding;
+  update.camera.focus =
+    row->focused ? row->focus : (mln_focus){.x = 0.5, .y = 0.5};
   MLN_TEST_AWAIT_OK(
     mln_map_update_camera(map, &update, &completion.descriptor, NULL)
   );
@@ -233,6 +240,13 @@ static const view_row rows[] = {
    .longitude_offset = 0.03,
    .zoom = 9.0,
    .padding = {.top = 20.0, .left = 12.0}},
+  {.label = "an off-center focus",
+   .latitude_offset = 0.01,
+   .longitude_offset = -0.02,
+   .zoom = 9.0,
+   .pitch = 30.0,
+   .focused = true,
+   .focus = {.x = 0.3, .y = 0.7}},
   {.label = "north to the left",
    .latitude_offset = 0.012,
    .longitude_offset = -0.01,

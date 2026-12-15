@@ -10,9 +10,9 @@ use glam::DVec2;
 use mln_style::geo::{LatLng, LatLngBounds, WrapMode};
 
 use super::ground::{STYLE, flat, ground_event, pitchable, report, world};
-use crate::camera::{CameraFitOptions, CameraOptions, Elevation, View, ViewConverter};
+use crate::camera::{CameraFitOptions, CameraOptions, Elevation, View, ViewConverter, ViewportOptions};
 use crate::exec::queue::Queue;
-use crate::geo::{EdgeInsets, ScreenCoordinate};
+use crate::geo::{EdgeInsets, Focus, ScreenCoordinate};
 use crate::map::Map;
 
 /// One pixel at zoom 12, in Web Mercator at zoom 0.
@@ -313,7 +313,7 @@ fn a_projection_sees_as_far_as_its_map() {
 }
 
 /// Without terrain, the map and its projections convert on the flat map,
-/// to the bit, at any pitch, bearing, padding, center altitude and copy of
+/// to the bit, at any pitch, bearing, focus, center altitude and copy of
 /// the world.
 #[test]
 fn without_terrain_conversions_are_unchanged() {
@@ -324,7 +324,7 @@ fn without_terrain_conversions_are_unchanged() {
         CameraOptions {
             pitch: Some(60.0),
             bearing: Some(-120.0),
-            padding: Some(EdgeInsets::new(100.0, 20.0, 0.0, 50.0)),
+            focus: Some(Focus::new(0.4, 0.7)),
             ..Default::default()
         },
         CameraOptions { pitch: Some(30.0), center_altitude: Some(1200.0), ..Default::default() },
@@ -414,17 +414,16 @@ fn bounds() -> LatLngBounds {
     LatLngBounds::hull(LatLng::new(20.02, 10.03).unwrap(), LatLng::new(20.12, 10.13).unwrap())
 }
 
-/// Fit options that give the camera `padding` and fit the area inside it.
-fn padded(padding: &EdgeInsets, bearing: Option<f64>, pitch: Option<f64>) -> CameraFitOptions {
-    CameraFitOptions { padding: Some(*padding), bearing, pitch, ..CameraFitOptions::default() }
+fn set_padding(map: &mut Map, padding: EdgeInsets) {
+    map.set_viewport_options(&ViewportOptions { padding: Some(padding), ..ViewportOptions::default() });
 }
 
 /// Over terrain, a fit doesn't depend on the altitude the camera stands at:
 /// from a camera on ground 2000 m high, it is the fit from one at sea level,
 /// at any bearing and pitch. Once a camera that looks straight down moves
 /// there and stands on that ground, the bounds' corners, as high as the
-/// center, touch the padding and stay inside it; and the bounds the camera
-/// shows fit back to it.
+/// center, touch the viewport's padding and stay inside it; and the bounds
+/// the camera shows fit back to it.
 #[test]
 fn a_fit_over_terrain_shows_the_locations_as_high_as_the_center_inside_the_padding() {
     let run_loop = Queue::<()>::new();
@@ -435,10 +434,13 @@ fn a_fit_over_terrain_shows_the_locations_as_high_as_the_center_inside_the_paddi
     {
         let what = format!("from pitch {from}, bearing {bearing:?}, pitch {pitch:?}");
         let mut map = map_over(STYLE, Some(&high), true, pitched(from), &run_loop);
+        set_padding(&mut map, padding);
         assert_eq!(2000.0, map.transform_state().view().center_altitude());
-        let at_sea_level = map_over(STYLE, Some(&flat(Some(0.0), 0.0)), true, pitched(from), &run_loop);
-        let fit = map.camera_for_lat_lng_bounds(&bounds(), &padded(&padding, bearing, pitch)).unwrap();
-        let expected = at_sea_level.camera_for_lat_lng_bounds(&bounds(), &padded(&padding, bearing, pitch)).unwrap();
+        let mut at_sea_level = map_over(STYLE, Some(&flat(Some(0.0), 0.0)), true, pitched(from), &run_loop);
+        set_padding(&mut at_sea_level, padding);
+        let options = CameraFitOptions { bearing, pitch, ..CameraFitOptions::default() };
+        let fit = map.camera_for_lat_lng_bounds(&bounds(), &options).unwrap();
+        let expected = at_sea_level.camera_for_lat_lng_bounds(&bounds(), &options).unwrap();
         assert_same_place(expected.center.unwrap(), fit.center.unwrap(), 1e-9);
         assert_abs_diff_eq!(expected.zoom.unwrap(), fit.zoom.unwrap(), epsilon = 1e-9);
 
@@ -468,9 +470,9 @@ fn a_fit_over_terrain_shows_the_locations_as_high_as_the_center_inside_the_paddi
     }
 
     let map = map_over(STYLE, Some(&high), true, CameraOptions::default(), &run_loop);
-    let camera = map.transform_state().camera_options(None);
+    let camera = map.transform_state().camera_options();
     let shown = map.lat_lng_bounds_for_camera(&camera).unwrap();
-    let fit = map.camera_for_lat_lng_bounds(&shown, &padded(&EdgeInsets::default(), None, None)).unwrap();
+    let fit = map.camera_for_lat_lng_bounds(&shown, &CameraFitOptions::default()).unwrap();
     assert_same_place(camera.center.unwrap(), fit.center.unwrap(), 1e-9);
     assert_abs_diff_eq!(camera.zoom.unwrap(), fit.zoom.unwrap(), epsilon = 1e-9);
 }

@@ -222,7 +222,7 @@ fn height_zero_matches_the_flat_conversions_bit_for_bit() {
             camera: Camera {
                 center: LatLng::new(CENTER.0, CENTER.1).unwrap(),
                 center_altitude: 1200.0,
-                padding: EdgeInsets::new(60.0, 0.0, 10.0, 25.0),
+                focus: crate::geo::Focus::default(),
                 zoom: 12.25,
                 bearing,
                 pitch,
@@ -230,7 +230,10 @@ fn height_zero_matches_the_flat_conversions_bit_for_bit() {
                 fov: 37.0,
             },
             extent: LogicalExtent::new(Size::new(301, 200), 1.0),
-            viewport: crate::camera::Viewport::default(),
+            viewport: crate::camera::Viewport {
+                padding: EdgeInsets::new(60.0, 0.0, 10.0, 25.0),
+                ..crate::camera::Viewport::default()
+            },
             projection: ViewProjection::mercator(),
         }
         .to_view()
