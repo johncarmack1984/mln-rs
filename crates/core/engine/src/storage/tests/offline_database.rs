@@ -603,6 +603,32 @@ fn a_response_larger_than_the_ambient_cache_is_not_stored() {
     }
 }
 
+#[test]
+fn an_offline_region_distinguishes_absent_tiles_from_empty_ones_after_a_merge() {
+    let main = temp_path("main.db");
+    let side = main.sibling("side.db");
+    let tile_at = |x| tile("https://example.com/{z}/{x}/{y}", x, 0, 2);
+    let tiles = [
+        (tile_at(0), Response::absent_tile()),
+        (tile_at(1), Response::no_content()),
+        (tile_at(2), with_data(bytes(""))),
+    ];
+    {
+        let mut db = OfflineDatabase::new(&*side);
+        let region = region(&mut db, &world());
+        db.put_region_resources(region.id, &tiles, &mut OfflineRegionStatus::default());
+    }
+
+    let mut db = OfflineDatabase::new(&*main);
+    let merged = db.merge_database(&side).unwrap();
+    let status = db.region_completed_status(merged[0].id).unwrap();
+    assert_eq!((status.completed_tile_count, status.completed_tile_size), (3, 0));
+    for (tile, expected) in tiles {
+        assert_eq!(db.get(&tile).unwrap().body, expected.body);
+        assert_eq!(db.check_region_resource(&tile).map(|(size, _)| size), Some(0));
+    }
+}
+
 /// A region's copy reports its stored size and freshness, and a 304 for it
 /// reports the stored size again.
 #[test]

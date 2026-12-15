@@ -9,7 +9,7 @@ use crate::log_target;
 use crate::storage::chrono::{Timestamp, now};
 use crate::storage::compression::{compress, decompress};
 use crate::storage::resource::Resource;
-use crate::storage::response::{Caching, Response};
+use crate::storage::response::{Caching, Response, ResponseBody};
 
 /// The columns that `read_caching` reads.
 pub(super) const CACHING_COLUMNS: &str = "expires, must_revalidate";
@@ -188,8 +188,7 @@ impl OfflineDatabase {
         Ok(Some((response, size)))
     }
 
-    /// The stored size and caching rules of the copy of `resource`; `None`
-    /// without one, or for a copy without data.
+    /// The stored size and caching rules of a saved response, including one with no body.
     pub(super) fn has_internal(&mut self, resource: &Resource) -> DbResult<Option<(u64, Caching)>> {
         let stored = Stored::of(resource);
         let (sql, params) = match &stored {
@@ -202,16 +201,13 @@ impl OfflineDatabase {
                 ("SELECT length(data), expires, must_revalidate FROM resources WHERE url = ?", params![*url])
             }
         };
-        let row = self.query_row(sql, params, |row| {
-            let size: Option<i64> = row.get(0)?;
-            size.map(|size| Ok((size as u64, read_caching(row, 1)?))).transpose()
-        })?;
-        Ok(row.flatten())
+        self.query_row(sql, params, |row| {
+            Ok((row.get::<_, Option<i64>>(0)?.unwrap_or_default() as u64, read_caching(row, 1)?))
+        })
     }
 
-    /// `put(const Resource&, const Response&)`: (inserted, stored size). The ambient cache doesn't
-    /// keep a tile the tileset doesn't have (`ResponseBody::AbsentTile`), since it would read back as
-    /// an empty tile.
+    /// Stores a response in the ambient cache, which skips absent tiles.
+    /// Returns whether it added a row and the stored size.
     pub(crate) fn put(&mut self, resource: &Resource, response: &Response) -> (bool, u64) {
         if self.read_only || response.is_absent_tile() {
             return (false, 0);
@@ -256,17 +252,11 @@ impl OfflineDatabase {
         // rules.
         let renews = response.is_not_modified();
         let compressed = match response.data() {
-            Some(data) if !renews => {
-                Some(compress(data).map_err(DatabaseError::Failed)?).filter(|c| c.len() < data.len())
-            }
-            _ => None,
+            Some(data) => Some(compress(data).map_err(DatabaseError::Failed)?).filter(|c| c.len() < data.len()),
+            None => None,
         };
-        let data = if renews {
-            &[]
-        } else {
-            compressed.as_deref().or(response.data().map(|d| d.as_slice())).unwrap_or_default()
-        };
-        let size = data.len() as u64;
+        let data = compressed.as_deref().or_else(|| response.data().map(|d| d.as_slice()));
+        let size = data.map_or(0, |bytes| bytes.len() as u64);
 
         // A renewal only updates caching headers on an existing row and adds
         // no payload bytes, so it does not trigger eviction or size scanning.
@@ -296,13 +286,19 @@ impl OfflineDatabase {
     /// Writes `response`, with `data` as its stored bytes, to the row of
     /// `stored`, and gives whether it added the row. A copy the database has
     /// (`renews`) updates only its caching rules.
-    fn write(&mut self, stored: &Stored<'_>, response: &Response, data: &[u8], compressed: bool) -> DbResult<bool> {
+    fn write(
+        &mut self,
+        stored: &Stored<'_>,
+        response: &Response,
+        data: Option<&[u8]>,
+        compressed: bool,
+    ) -> DbResult<bool> {
         let secs = |time: Option<Timestamp>| time.map(Timestamp::secs_since_epoch);
         let (expires, modified) = (secs(response.caching.expires), secs(response.modified));
         let accessed = now().secs_since_epoch();
-        // An empty body is an empty blob, and no content is NULL.
-        let data = (!response.is_no_content()).then_some(data);
-        let compressed = compressed && data.is_some();
+        // A blob, even an empty one, holds bytes. With NULL there is nothing
+        // to decompress, so the bit distinguishes an absent tile from a 204.
+        let compressed = compressed || response.is_absent_tile();
 
         let must_revalidate = response.caching.must_revalidate;
 
@@ -574,11 +570,12 @@ impl OfflineDatabase {
 fn read_response(row: &Row<'_>) -> DbResult<(Response, u64, i64)> {
     let mut size = 0u64;
     let body = match row.get_ref(2)?.as_bytes_or_null()? {
-        None => crate::storage::response::ResponseBody::NoContent,
+        None if row.get(3)? => ResponseBody::AbsentTile,
+        None => ResponseBody::NoContent,
         Some(data) => {
             size = data.len() as u64;
             let data = if row.get(3)? { decompress(data).map_err(DatabaseError::Failed)? } else { data.to_vec() };
-            crate::storage::response::ResponseBody::Data(Arc::new(data))
+            ResponseBody::Data(Arc::new(data))
         }
     };
     let response = Response {

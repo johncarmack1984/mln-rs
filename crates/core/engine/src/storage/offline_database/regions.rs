@@ -224,8 +224,7 @@ impl OfflineDatabase {
         self.report(result, "read region resource").ok().flatten()
     }
 
-    /// The stored size and caching rules of the copy of `resource`; `None`
-    /// without one, or for a copy without data.
+    /// The stored size and caching rules of a saved response, including one with no body.
     pub(crate) fn check_region_resource(&mut self, resource: &Resource) -> Option<(u64, Caching)> {
         let result = self.has_internal(resource);
         self.report(result, "query region resource").ok().flatten()
