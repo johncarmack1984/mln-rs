@@ -55,3 +55,25 @@ fn is_open_now_tracks_host_clock_and_errors_on_invalid_syntax() {
     let host_prop = PropertyValue::<f32>::convert(&Convertible::from(&host_prop_json), &paint, functions).unwrap();
     assert!(host_prop.host_function_refs().is_some_and(|refs| refs.contains(IS_OPEN_NOW_EXPRESSION)));
 }
+
+/// 9999-12-31T23:59:59, the last second of the dates that `opening_hours`
+/// schedules cover.
+const LAST_SECOND: i64 = 253_402_300_799;
+/// +262142-12-31T23:59:59, the last second that the clock's date type holds.
+const LAST_DATE_TIME: i64 = 8_210_266_876_799;
+
+#[test]
+fn a_clock_past_the_dates_schedules_cover_is_an_evaluation_error() {
+    let clock = OpeningHoursClock::new(LAST_SECOND);
+    let mut builder = RegistryBuilder::new();
+    builder.add_expression_plugin(IsOpenNowPlugin::new(clock.clone())).expect("is-open-now");
+    let registry = builder.build();
+    let always_open = parse(registry.functions(), &serde_json::json!([IS_OPEN_NOW_EXPRESSION, "24/7"]));
+    assert_eq!(always_open.evaluate(&EvaluationContext::default()).expect("the last second"), Value::Bool(true));
+
+    for past in [LAST_SECOND + 1, LAST_DATE_TIME, i64::MAX] {
+        clock.set_unix_seconds(past);
+        let err = always_open.evaluate(&EvaluationContext::default()).unwrap_err();
+        assert!(err.message().contains("timestamp out of range"), "at {past}: {}", err.message());
+    }
+}

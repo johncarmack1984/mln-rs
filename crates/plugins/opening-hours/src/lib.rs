@@ -21,7 +21,7 @@ use chrono::DateTime;
 use mln_plugin::{
     ExprArg, ExprCapabilities, ExprEvalCx, ExprOverloadDesc, ExprParams, ExprType, ExprValue, ExpressionPlugin,
 };
-use opening_hours::OpeningHours;
+use opening_hours::{DATE_END, OpeningHours};
 use parking_lot::Mutex;
 
 /// Style expression name for [`IsOpenNowPlugin`].
@@ -94,6 +94,8 @@ impl OpeningHoursClock {
 }
 
 /// `["org.maplibre.is-open-now", ["get", "opening_hours"]] -> boolean` (`HOST` capability).
+/// Evaluating it is an error while the clock is past the year 9999, the last
+/// that schedules cover.
 #[derive(Clone)]
 pub struct IsOpenNowPlugin {
     clock: OpeningHoursClock,
@@ -136,9 +138,12 @@ impl ExpressionPlugin for IsOpenNowPlugin {
             return Err("org.maplibre.is-open-now expects (string)".into());
         };
         let seconds = self.clock.unix_seconds();
+        // Schedules cover the dates before `DATE_END`, and the state of a
+        // later time is not theirs to give.
         let now = DateTime::from_timestamp(seconds, 0)
-            .ok_or_else(|| format!("opening_hours timestamp out of range: {seconds}"))?
-            .naive_utc();
+            .map(|time| time.naive_utc())
+            .filter(|now| *now < DATE_END)
+            .ok_or_else(|| format!("opening_hours timestamp out of range: {seconds}"))?;
         let parsed = self.cache.get_or_parse(schedule)?;
         Ok(ExprValue::Bool(parsed.is_open(now)))
     }
