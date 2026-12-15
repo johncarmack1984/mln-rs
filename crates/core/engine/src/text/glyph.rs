@@ -179,6 +179,9 @@ pub struct Glyph {
 }
 
 impl Glyph {
+    /// Largest width or height of a glyph in pixels, excluding the SDF border.
+    pub(crate) const MAX_DIMENSION: u32 = 255;
+
     /// The SDF border around each glyph bitmap. We're using this value
     /// throughout the Mapbox GL ecosystem. If this is different, the glyphs
     /// also need to be reencoded.

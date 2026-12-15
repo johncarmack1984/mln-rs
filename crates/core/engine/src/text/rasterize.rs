@@ -55,6 +55,23 @@ impl Outline {
         point(x, y)
     }
 
+    /// Left, top, width and height rounded out to whole pixels. An
+    /// oversized glyph keeps its advance but has an empty bitmap.
+    fn bitmap_box(&self) -> (i32, i32, u32, u32) {
+        let [x_min, y_min, x_max, y_max] = self.bounds.unwrap_or_default().map(f64::from);
+        let (left, bottom, right, top) = (x_min.floor(), y_min.floor(), x_max.ceil(), y_max.ceil());
+        let (width, height) = (right - left, top - bottom);
+        // Overlapping contours need a raster four times as large on each axis.
+        if width <= f64::from(Glyph::MAX_DIMENSION)
+            && height <= f64::from(Glyph::MAX_DIMENSION)
+            && [left, bottom, right, top].iter().all(|v| (-32768.0..=32767.0).contains(v))
+        {
+            (left as i32, top as i32, width as u32, height as u32)
+        } else {
+            (0, 0, 0, 0)
+        }
+    }
+
     fn close_contour(&mut self) {
         if let Some(start) = self.start.take()
             && start != self.current
@@ -238,14 +255,7 @@ fn rasterize_glyph_with(face: &Face, glyph: GlyphID, scratch: &mut RasterScratch
         (0.0, false)
     };
 
-    // The bitmap box: the control box rounded out to whole pixels. A glyph
-    // too large for a 16-bit bitmap is empty.
-    let [x_min, y_min, x_max, y_max] = scratch.outline.bounds.unwrap_or_default().map(f64::from);
-    let (left, bottom, right, top) = (x_min.floor(), y_min.floor(), x_max.ceil(), y_max.ceil());
-    let fits = [left, bottom, right, top].iter().all(|v| (-32768.0..=32767.0).contains(v));
-    let (left, top, width, rows) =
-        if fits { (left as i32, top as i32, (right - left) as u32, (top - bottom) as u32) } else { (0, 0, 0, 0) };
-
+    let (left, top, width, rows) = scratch.outline.bitmap_box();
     let size = Size::new(width + border * 2, rows + border * 2);
     fixed_metrics.metrics.width = size.width;
     fixed_metrics.metrics.height = size.height;
@@ -293,6 +303,15 @@ mod tests {
     fn square(x0: f32, y0: f32, x1: f32, y1: f32) -> Vec<Segment> {
         let (a, b, c, d) = (point(x0, y0), point(x0, y1), point(x1, y1), point(x1, y0));
         vec![Segment::Line(a, b), Segment::Line(b, c), Segment::Line(c, d), Segment::Line(d, a)]
+    }
+
+    #[test]
+    fn glyph_dimensions_are_bounded_after_rounding_outwards() {
+        let bounds = |x, y| Outline { bounds: Some([-0.5, -0.5, x, y]), ..Outline::default() }.bitmap_box();
+        assert_eq!(bounds(254.0, 254.0), (-1, 254, 255, 255));
+        assert_eq!(bounds(254.5, 10.0), (0, 0, 0, 0));
+        assert_eq!(bounds(10.0, 254.5), (0, 0, 0, 0));
+        assert_eq!(bounds(32000.0, 32000.0), (0, 0, 0, 0));
     }
 
     #[test]

@@ -104,8 +104,8 @@ fn parse_glyph(glyph_range: GlyphRange, data: &[u8]) -> Result<Option<Glyph>, De
         || !has_left
         || !has_top
         || !has_advance
-        || m.width >= 256
-        || m.height >= 256
+        || m.width > Glyph::MAX_DIMENSION
+        || m.height > Glyph::MAX_DIMENSION
         || m.left < -128.0
         || m.left >= 128.0
         || m.top < -128.0
