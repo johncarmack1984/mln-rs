@@ -350,6 +350,17 @@ struct GlQuirks {
     /// return zeroed pixels when reading from a color-only readback FBO
     /// immediately after drawing to a separate FBO without a `glFinish`.
     finish_before_readback: bool,
+    /// Whether a pass invalidates only the depth or stencil that it clears,
+    /// and keeps what it loads even where it doesn't store it.
+    ///
+    /// Adreno drivers (seen on an Adreno 619, Android 15) can let a pass's
+    /// invalidation of a whole depth-stencil texture reach the passes before
+    /// it in the same flush: a pass that loads the texture, between one that
+    /// clears and stores it and one that loads it and discards it, tests
+    /// against depth that isn't the clear's. A layer composite that draws
+    /// with the frame's depth then draws nothing. A flush between the passes
+    /// prevents it, as does keeping either the depth or the stencil.
+    keeps_loaded_depth_stencil: bool,
 }
 
 impl GlQuirks {
@@ -359,7 +370,8 @@ impl GlQuirks {
         let flushes_after_link = renderer.starts_with("Adreno (TM) 3");
         let finish_before_readback =
             cfg!(target_os = "macos") && (renderer.contains("ANGLE") || renderer.contains("Paravirt"));
-        Self { coarse_anisotropy, flushes_after_link, finish_before_readback }
+        let keeps_loaded_depth_stencil = renderer.starts_with("Adreno");
+        Self { coarse_anisotropy, flushes_after_link, finish_before_readback, keeps_loaded_depth_stencil }
     }
 }
 
@@ -1554,7 +1566,7 @@ impl Gpu for GlGpu {
             Some(attachment) if self.invalidates => {
                 let has_stencil =
                     self.textures.get(attachment.texture).is_some_and(|texture| texture.format.has_stencil());
-                discarded_attachments(framebuffer, attachment, has_stencil)
+                discarded_attachments(framebuffer, attachment, has_stencil, self.quirks.keeps_loaded_depth_stencil)
             }
             _ => Vec::new(),
         };

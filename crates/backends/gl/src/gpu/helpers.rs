@@ -6,8 +6,8 @@ use glow::HasContext;
 use mln_gfx::color_mode::ColorMode;
 use mln_gfx::depth_mode::DepthMode;
 use mln_gfx::gpu::{
-    BufferUsage, DepthState, DepthStencilAttachment, DrawOffsets, DynamicState, GpuError, StencilState, StoreOp,
-    TextureFormat, TextureRegion, VertexStep,
+    BufferUsage, DepthState, DepthStencilAttachment, DrawOffsets, DynamicState, GpuError, LoadOp, StencilState,
+    StoreOp, TextureFormat, TextureRegion, VertexStep,
 };
 use mln_gfx::stencil_mode::StencilMode;
 use mln_gfx::types::DepthMaskType;
@@ -58,18 +58,22 @@ pub(crate) fn mesa_version(vendor_info: &str) -> Option<(u32, u32)> {
 
 /// The attachments of `framebuffer`, the default framebuffer where `None`,
 /// that `attachment`, of a format with stencil where `has_stencil`,
-/// discards when its pass ends.
+/// discards when its pass ends: those it doesn't store, but where
+/// `keeps_loaded` only those of them it clears.
 pub(super) fn discarded_attachments(
     framebuffer: Option<FramebufferID>,
     attachment: DepthStencilAttachment,
     has_stencil: bool,
+    keeps_loaded: bool,
 ) -> Vec<u32> {
     let (depth, stencil) = match framebuffer {
         Some(_) => (glow::DEPTH_ATTACHMENT, glow::STENCIL_ATTACHMENT),
         None => (glow::DEPTH, glow::STENCIL),
     };
-    let depth = (attachment.depth_store == StoreOp::Discard).then_some(depth);
-    let stencil = (has_stencil && attachment.stencil_store == StoreOp::Discard).then_some(stencil);
+    let discards = |loads: bool, store: StoreOp| store == StoreOp::Discard && !(keeps_loaded && loads);
+    let depth = discards(matches!(attachment.depth, LoadOp::Load), attachment.depth_store).then_some(depth);
+    let stencil = (has_stencil && discards(matches!(attachment.stencil, LoadOp::Load), attachment.stencil_store))
+        .then_some(stencil);
     depth.into_iter().chain(stencil).collect()
 }
 
@@ -236,4 +240,28 @@ pub(crate) fn read_pixels(
         flipped.extend_from_slice(texels);
     }
     flipped
+}
+
+#[cfg(test)]
+mod tests {
+    use mln_gfx::gpu::{DepthStencilAttachment, LoadOp, StoreOp, TextureId};
+
+    use super::discarded_attachments;
+
+    /// The depth and stencil of the default framebuffer that a pass with
+    /// `depth_stencil` discards, keeping what it loads where `keeps_loaded`.
+    fn discarded(depth_stencil: DepthStencilAttachment, keeps_loaded: bool) -> Vec<u32> {
+        discarded_attachments(None, depth_stencil, true, keeps_loaded)
+    }
+
+    #[test]
+    fn a_pass_that_keeps_what_it_loads_discards_only_what_it_clears() {
+        let cleared = DepthStencilAttachment::cleared(TextureId::default(), StoreOp::Discard);
+        let loaded = DepthStencilAttachment { depth: LoadOp::Load, stencil: LoadOp::Load, ..cleared };
+        let loads_depth = DepthStencilAttachment { stencil: LoadOp::Clear(0), ..loaded };
+        assert_eq!(discarded(cleared, true), [glow::DEPTH, glow::STENCIL]);
+        assert_eq!(discarded(loaded, true), Vec::<u32>::new());
+        assert_eq!(discarded(loads_depth, true), [glow::STENCIL]);
+        assert_eq!(discarded(loaded, false), [glow::DEPTH, glow::STENCIL]);
+    }
 }
