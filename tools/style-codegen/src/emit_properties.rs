@@ -2,7 +2,6 @@ use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote};
 
 use crate::defaults::default_expr;
-use crate::emit_table::{Entry, layer_entries};
 use crate::rust::{file, tokens};
 use crate::spec::{LayerSpec, Property, Scope};
 use crate::types::{EvaluatedType, camelize, evaluated_type, imports_for, is_color_ramp, is_data_driven, snake};
@@ -203,24 +202,45 @@ pub(crate) fn emit(layer: &LayerSpec) -> String {
     )
 }
 
-pub(crate) fn emit_spec_tables(layers: &[LayerSpec]) -> String {
+fn property_info(property: &Property, scope: Scope) -> TokenStream {
+    let (scope, name) = (format_ident!("{}", scope.name()), &property.name);
+    let flags = [
+        ("data_driven", is_data_driven(property)),
+        ("tokens", property.flag("tokens")),
+        ("overridable", property.flag("overridable")),
+        ("cross_faded", property.property_type() == Some("cross-faded-data-driven")),
+        ("interpolated", property.interpolated()),
+        ("elevation", property.expression_parameter("elevation")),
+    ];
+    let flags = flags.iter().filter(|(_, on)| *on).map(|(flag, _)| format_ident!("{flag}"));
+    quote! { PropertyInfo::#scope(#name) #(.#flags())* }
+}
+
+pub(crate) fn emit_spec_tables(layers: &[LayerSpec], light: &[Property], sky: &[Property]) -> String {
     let mut imports = vec![
         "crate::layer::LayerStyle".to_owned(),
+        "crate::light::Light".to_owned(),
         "crate::property::table::Properties".to_owned(),
         "crate::property::table::PropertyInfo".to_owned(),
         "crate::property::table::PropertyTable".to_owned(),
+        "crate::sky::Sky".to_owned(),
     ];
-    let rows: Vec<TokenStream> = layers
+    let mut rows: Vec<TokenStream> = layers
         .iter()
         .map(|layer| {
             let t = camelize(&layer.kind);
             imports.push(format!("crate::layers::{t}"));
             let (kind, t) = (&layer.kind, format_ident!("{t}"));
-            let infos = layer_entries(&layer.paint_properties, &layer.layout_properties);
-            let infos = infos.iter().map(Entry::info);
+            let paint = layer.paint_properties.iter().map(|p| property_info(p, Scope::Paint));
+            let layout = layer.layout_properties.iter().map(|p| property_info(p, Scope::Layout));
+            let infos = paint.chain(layout);
             quote! { (#kind, <LayerStyle<#t> as Properties>::TABLE, &[#(#infos),*]) }
         })
         .collect();
+    let light_infos = light.iter().map(|p| property_info(p, Scope::Paint));
+    rows.push(quote! { ("light", <Light as Properties>::TABLE, &[#(#light_infos),*]) });
+    let sky_infos = sky.iter().map(|p| property_info(p, Scope::Paint));
+    rows.push(quote! { ("sky", <Sky as Properties>::TABLE, &[#(#sky_infos),*]) });
     let count = Literal::usize_unsuffixed(rows.len());
     let table = quote! {
         pub(super) const SPEC_TABLES: [(&str, &PropertyTable, &[PropertyInfo]); #count] = [#(#rows),*];

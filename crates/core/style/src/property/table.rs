@@ -9,13 +9,14 @@
 //! value needs no downcast.
 
 use std::cmp::Ordering;
+use std::marker::PhantomData;
 use std::sync::Arc;
 
 use crate::conversion::to_value::make_transition_style_property;
 use crate::conversion::{Converter, Convertible, Error};
 use crate::expression::Functions;
 use crate::feature::{Value, ValueObject};
-use crate::layer::PropertyScope;
+use crate::layer::{LayoutSet, PaintSet, PropertyScope};
 use crate::property::set::TransitionableValue;
 use crate::property::transition::PropertyTransition;
 use crate::property::value::StyleValue;
@@ -198,13 +199,7 @@ pub struct PropertyTable {
 }
 
 impl PropertyTable {
-    /// `by_name` lists the slots of `properties` sorted by name.
-    #[must_use]
-    pub const fn new(properties: &'static [PropertyInfo], by_name: &'static [u8]) -> Self {
-        PropertyTable { paint: SetTable::new(properties, by_name), layout: SetTable::EMPTY }
-    }
-
-    /// Joins a layer type's paint table and layout table into one.
+    /// Joins a paint table and a layout table into one.
     ///
     /// # Panics
     ///
@@ -290,13 +285,23 @@ pub trait PropertyVisitor<S> {
     fn layout<V: StyleValue>(self, get: fn(&S) -> &V, get_mut: fn(&mut S) -> &mut V) -> Self::Output;
 }
 
-/// A type that holds the values of the properties in a table.
+/// A type that holds the paint and layout property sets in a table.
 pub(crate) trait Properties: Clone + 'static {
-    const TABLE: &'static PropertyTable;
+    type Paint: PaintSet;
+    type Layout: LayoutSet;
 
-    /// Calls `visitor` with the field of the property in `slot`, or returns
-    /// `None` for a slot past the table's end.
-    fn visit<V: PropertyVisitor<Self>>(slot: usize, visitor: V) -> Option<V::Output>;
+    const TABLE: &'static PropertyTable = &PropertyTable::joined(&Self::Paint::TABLE, &Self::Layout::TABLE);
+
+    fn paint(&self) -> &Self::Paint;
+    fn paint_mut(&mut self) -> &mut Self::Paint;
+
+    fn layout(&self) -> Option<&Self::Layout> {
+        None
+    }
+
+    fn layout_mut(&mut self) -> Option<&mut Self::Layout> {
+        None
+    }
 }
 
 /// Why setting a property failed.
@@ -318,35 +323,42 @@ pub(crate) fn property<S: Properties>(owner: &S, name: &str) -> StyleProperty {
 }
 
 fn style_property<S: Properties>(owner: &S, slot: usize, transition: bool) -> StyleProperty {
-    struct Get<'a, S> {
-        owner: &'a S,
+    struct Get<'a, Set> {
+        set: &'a Set,
         transition: bool,
     }
 
-    impl<S> PropertyVisitor<S> for Get<'_, S> {
+    impl<Set> PropertyVisitor<Set> for Get<'_, Set> {
         type Output = StyleProperty;
 
         fn paint<V: StyleValue>(
             self,
-            get: fn(&S) -> &TransitionableValue<V>,
-            _: fn(&mut S) -> &mut TransitionableValue<V>,
+            get: fn(&Set) -> &TransitionableValue<V>,
+            _: fn(&mut Set) -> &mut TransitionableValue<V>,
         ) -> StyleProperty {
-            paint_style_property(get(self.owner), self.transition)
+            paint_style_property(get(self.set), self.transition)
         }
 
-        fn layout<V: StyleValue>(self, get: fn(&S) -> &V, _: fn(&mut S) -> &mut V) -> StyleProperty {
-            get(self.owner).style_property()
+        fn layout<V: StyleValue>(self, get: fn(&Set) -> &V, _: fn(&mut Set) -> &mut V) -> StyleProperty {
+            get(self.set).style_property()
         }
     }
 
-    S::visit(slot, Get { owner, transition }).unwrap_or_default()
+    let paint = S::Paint::TABLE.len();
+    if slot < paint {
+        S::Paint::visit(slot, Get { set: owner.paint(), transition }).unwrap_or_default()
+    } else if let Some(layout) = owner.layout() {
+        S::Layout::visit(slot - paint, Get { set: layout, transition: false }).unwrap_or_default()
+    } else {
+        StyleProperty::default()
+    }
 }
 
 // The visitors' work is split by the type it depends on: what depends only on
 // the value type is in a function of its own, so that it compiles once per
 // value type rather than once per value type and owner. And what depends on
-// both is not inlined into `Properties::visit`, so that it compiles once per
-// pair rather than once per property.
+// both is not inlined into `PaintSet::visit` or `LayoutSet::visit`, so that it
+// compiles once per pair rather than once per property.
 
 #[inline(never)]
 fn paint_style_property<V: StyleValue>(property: &TransitionableValue<V>, transition: bool) -> StyleProperty {
@@ -387,6 +399,32 @@ impl<S> OwnerSlot<S> for InPlace<'_, S> {
     }
 }
 
+/// Projects an [`OwnerSlot`] onto its paint property set.
+struct PaintSlot<'a, S, O>(&'a mut O, PhantomData<fn() -> S>);
+
+impl<S: Properties, O: OwnerSlot<S>> OwnerSlot<S::Paint> for PaintSlot<'_, S, O> {
+    fn get(&self) -> Option<&S::Paint> {
+        self.0.get().map(S::paint)
+    }
+
+    fn make_mut(&mut self) -> Option<&mut S::Paint> {
+        self.0.make_mut().map(S::paint_mut)
+    }
+}
+
+/// Projects an [`OwnerSlot`] onto its layout property set.
+struct LayoutSlot<'a, S, O>(&'a mut O, PhantomData<fn() -> S>);
+
+impl<S: Properties, O: OwnerSlot<S>> OwnerSlot<S::Layout> for LayoutSlot<'_, S, O> {
+    fn get(&self) -> Option<&S::Layout> {
+        self.0.get().and_then(S::layout)
+    }
+
+    fn make_mut(&mut self) -> Option<&mut S::Layout> {
+        self.0.make_mut().and_then(S::layout_mut)
+    }
+}
+
 /// Sets the property `name` (or a paint property's `<name>-transition`) of
 /// the owner in `owner` from a style JSON value, whose expressions parse
 /// against `functions`. The owner is copied only if the value changes it and
@@ -410,14 +448,14 @@ pub(crate) fn set_property<S: Properties, O: OwnerSlot<S>>(
     // The change passes through a slot of the caller's, rather than by value,
     // so that this code, compiled for each pair of owner and value type, is
     // only calls.
-    impl<S, O: OwnerSlot<S>> PropertyVisitor<S> for Set<'_, '_, O> {
+    impl<SetTy, O: OwnerSlot<SetTy>> PropertyVisitor<SetTy> for Set<'_, '_, O> {
         type Output = ();
 
         #[inline(never)]
         fn paint<V: StyleValue>(
             self,
-            get: fn(&S) -> &TransitionableValue<V>,
-            get_mut: fn(&mut S) -> &mut TransitionableValue<V>,
+            get: fn(&SetTy) -> &TransitionableValue<V>,
+            get_mut: fn(&mut SetTy) -> &mut TransitionableValue<V>,
         ) {
             let mut change = PaintChange::None;
             let Some(current) = self.owner.get() else { return };
@@ -436,7 +474,7 @@ pub(crate) fn set_property<S: Properties, O: OwnerSlot<S>>(
         }
 
         #[inline(never)]
-        fn layout<V: StyleValue>(self, get: fn(&S) -> &V, get_mut: fn(&mut S) -> &mut V) {
+        fn layout<V: StyleValue>(self, get: fn(&SetTy) -> &V, get_mut: fn(&mut SetTy) -> &mut V) {
             let mut change = None;
             let Some(current) = self.owner.get() else { return };
             if changed_value(get(current), self.value, self.functions, self.info, &mut change, self.error)
@@ -450,8 +488,19 @@ pub(crate) fn set_property<S: Properties, O: OwnerSlot<S>>(
     let (slot, transition) = S::TABLE.resolve(name, scope).ok_or(SetPropertyError::Unknown)?;
     let info = S::TABLE.info(slot);
     let mut error = None;
-    S::visit(slot, Set { owner, value, functions, info, transition, error: &mut error })
+    let paint = S::Paint::TABLE.len();
+    if slot < paint {
+        let mut paint_slot = PaintSlot::<S, O>(owner, PhantomData);
+        S::Paint::visit(slot, Set { owner: &mut paint_slot, value, functions, info, transition, error: &mut error })
+            .ok_or(SetPropertyError::Unknown)?;
+    } else {
+        let mut layout_slot = LayoutSlot::<S, O>(owner, PhantomData);
+        S::Layout::visit(
+            slot - paint,
+            Set { owner: &mut layout_slot, value, functions, info, transition, error: &mut error },
+        )
         .ok_or(SetPropertyError::Unknown)?;
+    }
     error.map_or(Ok(()), |error| Err(SetPropertyError::Invalid(error)))
 }
 
@@ -575,14 +624,23 @@ pub(crate) fn layout_properties_differ<S: Properties>(a: &S, b: &S, section_over
             || (checks.constant && a.constant_differs(b))
     }
 
+    let paint = S::Paint::TABLE.len();
     S::TABLE.iter().enumerate().any(|(slot, info)| {
         let checks = Checks {
             any: info.scope == PropertyScope::Layout || info.cross_faded,
             data_driven: info.data_driven,
             constant: section_overrides && info.overridable,
         };
-        (checks.any || checks.data_driven || checks.constant)
-            && S::visit(slot, Differs { a, b, checks }).unwrap_or_default()
+        if !(checks.any || checks.data_driven || checks.constant) {
+            return false;
+        }
+        if slot < paint {
+            S::Paint::visit(slot, Differs { a: a.paint(), b: b.paint(), checks }).unwrap_or_default()
+        } else if let (Some(a), Some(b)) = (a.layout(), b.layout()) {
+            S::Layout::visit(slot - paint, Differs { a, b, checks }).unwrap_or_default()
+        } else {
+            false
+        }
     })
 }
 

@@ -51,20 +51,11 @@ fn a_set_table_finds_a_property_through_its_slots_sorted_by_name() {
 #[test]
 fn a_name_a_table_lacks_is_not_found() {
     const PAINT: &[PropertyInfo] = &[PropertyInfo::paint("line-color"), PropertyInfo::paint("line-width")];
-    let table = PropertyTable::new(PAINT, &[0, 1]);
+    let table = PropertyTable::joined(&SetTable::new(PAINT, &[0, 1]), &SetTable::EMPTY);
 
     for name in ["fill-color", "line-opacity", "text-color"] {
         assert_eq!(table.find(name, None), None, "{name}");
     }
-}
-
-#[test]
-fn a_table_of_one_set_finds_its_properties() {
-    const PAINT: &[PropertyInfo] = &[PropertyInfo::paint("light-color"), PropertyInfo::paint("light-intensity")];
-
-    let table = PropertyTable::new(PAINT, &[0, 1]);
-
-    assert_eq!(table.find("light-intensity", None), Some(1));
 }
 
 #[test]

@@ -6,8 +6,10 @@ use crate::layers::{
     Background, Circle, ColorRelief, Fill, FillExtrusion, Heatmap, Hillshade, Line,
     Raster, Symbol,
 };
+use crate::light::Light;
 use crate::property::table::{Properties, PropertyInfo, PropertyTable};
-pub(super) const SPEC_TABLES: [(&str, &PropertyTable, &[PropertyInfo]); 10] = [
+use crate::sky::Sky;
+pub(super) const SPEC_TABLES: [(&str, &PropertyTable, &[PropertyInfo]); 12] = [
     (
         "fill",
         <LayerStyle<Fill> as Properties>::TABLE,
@@ -228,6 +230,30 @@ pub(super) const SPEC_TABLES: [(&str, &PropertyTable, &[PropertyInfo]); 10] = [
             PropertyInfo::paint("background-color").interpolated(),
             PropertyInfo::paint("background-opacity").interpolated(),
             PropertyInfo::paint("background-pattern"),
+        ],
+    ),
+    (
+        "light",
+        <Light as Properties>::TABLE,
+        &[
+            PropertyInfo::paint("anchor"),
+            PropertyInfo::paint("position").interpolated(),
+            PropertyInfo::paint("color").interpolated(),
+            PropertyInfo::paint("intensity").interpolated(),
+            PropertyInfo::paint("shadow-intensity").interpolated(),
+        ],
+    ),
+    (
+        "sky",
+        <Sky as Properties>::TABLE,
+        &[
+            PropertyInfo::paint("sky-color").interpolated(),
+            PropertyInfo::paint("horizon-color").interpolated(),
+            PropertyInfo::paint("fog-color").interpolated(),
+            PropertyInfo::paint("fog-ground-blend").interpolated(),
+            PropertyInfo::paint("horizon-fog-blend").interpolated(),
+            PropertyInfo::paint("sky-horizon-blend").interpolated(),
+            PropertyInfo::paint("atmosphere-blend").interpolated(),
         ],
     ),
 ];

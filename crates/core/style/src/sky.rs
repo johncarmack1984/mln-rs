@@ -3,35 +3,49 @@ use std::sync::Arc;
 use crate::color::Color;
 use crate::conversion::{Convertible, Error};
 use crate::expression::Functions;
+use crate::layer::NoProperties;
 use crate::property::stage::{PropertySet, Stage, Transitionable};
-use crate::property::table::{self, InPlace, SetPropertyError, StyleProperty};
+use crate::property::table::{self, InPlace, Properties, SetPropertyError, StyleProperty};
 
 /// The sky's properties.
 #[derive(Clone, Debug, Default, PartialEq, PropertySet)]
 #[property_set(paint, crate = crate)]
 pub struct SkyProperties<S: Stage = Transitionable> {
-    #[property(default = 0.8_f32)]
-    pub atmosphere_blend: S::Of<f32>,
-    #[property(default = Color::white())]
-    pub fog_color: S::Of<Color>,
-    #[property(default = 0.5_f32)]
-    pub fog_ground_blend: S::Of<f32>,
-    #[property(default = Color::white())]
-    pub horizon_color: S::Of<Color>,
-    #[property(default = 0.8_f32)]
-    pub horizon_fog_blend: S::Of<f32>,
     #[property(
         default = Color::rgba(136.0_f32 / 255.0_f32, 198.0_f32 / 255.0_f32, 252.0_f32 / 255.0_f32, 1.0_f32)
     )]
     pub sky_color: S::Of<Color>,
+    #[property(default = Color::white())]
+    pub horizon_color: S::Of<Color>,
+    #[property(default = Color::white())]
+    pub fog_color: S::Of<Color>,
+    #[property(default = 0.5_f32)]
+    pub fog_ground_blend: S::Of<f32>,
+    #[property(default = 0.8_f32)]
+    pub horizon_fog_blend: S::Of<f32>,
     #[property(default = 0.8_f32)]
     pub sky_horizon_blend: S::Of<f32>,
+    #[property(default = 0.8_f32)]
+    pub atmosphere_blend: S::Of<f32>,
 }
 
 /// The style's sky.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sky {
     pub properties: SkyProperties,
+}
+
+impl Properties for Sky {
+    type Paint = SkyProperties;
+    type Layout = NoProperties;
+
+    fn paint(&self) -> &SkyProperties {
+        &self.properties
+    }
+
+    fn paint_mut(&mut self) -> &mut SkyProperties {
+        &mut self.properties
+    }
 }
 
 impl Sky {

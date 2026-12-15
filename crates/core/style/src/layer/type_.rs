@@ -21,9 +21,7 @@ use crate::filter::Filter;
 use crate::layer::{FontStack, PropertyScope};
 use crate::member::Members;
 use crate::property::evaluation::PropertyEvaluationParameters;
-use crate::property::table::{
-    self, OwnerSlot, Properties, PropertyTable, PropertyVisitor, SetPropertyError, SetTable, StyleProperty,
-};
+use crate::property::table::{self, OwnerSlot, Properties, PropertyVisitor, SetPropertyError, SetTable, StyleProperty};
 use crate::property::transition::TransitionParameters;
 use crate::property::value::PropertyValue;
 use crate::types::{LayerBlendType, VisibilityType};
@@ -62,10 +60,7 @@ pub trait LayoutSet: Clone + Default + PartialEq + std::fmt::Debug + Wire + Send
 
     /// Calls `visitor` with the field of the property in `slot` of
     /// [`TABLE`](Self::TABLE).
-    fn visit<L: StyleLayerType<LayoutProperties = Self>, V: PropertyVisitor<LayerStyle<L>>>(
-        slot: usize,
-        visitor: V,
-    ) -> Option<V::Output>;
+    fn visit<V: PropertyVisitor<Self>>(slot: usize, visitor: V) -> Option<V::Output>;
 
     /// The combined dependencies of the expressions.
     fn dependencies(&self) -> Dependency;
@@ -82,10 +77,7 @@ pub trait PaintSet: Clone + Default + PartialEq + std::fmt::Debug + Wire + Send 
 
     /// Calls `visitor` with the field of the property in `slot` of
     /// [`TABLE`](Self::TABLE).
-    fn visit<L: StyleLayerType<PaintProperties = Self>, V: PropertyVisitor<LayerStyle<L>>>(
-        slot: usize,
-        visitor: V,
-    ) -> Option<V::Output>;
+    fn visit<V: PropertyVisitor<Self>>(slot: usize, visitor: V) -> Option<V::Output>;
 
     /// The set evaluated for a frame: a value per property, which for a
     /// data-driven one can still differ by feature.
@@ -147,10 +139,7 @@ impl Wire for NoProperties {
 impl LayoutSet for NoProperties {
     const TABLE: SetTable = SetTable::EMPTY;
 
-    fn visit<L: StyleLayerType<LayoutProperties = Self>, V: PropertyVisitor<LayerStyle<L>>>(
-        _slot: usize,
-        _visitor: V,
-    ) -> Option<V::Output> {
+    fn visit<V: PropertyVisitor<Self>>(_slot: usize, _visitor: V) -> Option<V::Output> {
         None
     }
 
@@ -166,10 +155,7 @@ impl LayoutSet for NoProperties {
 impl PaintSet for NoProperties {
     const TABLE: SetTable = SetTable::EMPTY;
 
-    fn visit<L: StyleLayerType<PaintProperties = Self>, V: PropertyVisitor<LayerStyle<L>>>(
-        _slot: usize,
-        _visitor: V,
-    ) -> Option<V::Output> {
+    fn visit<V: PropertyVisitor<Self>>(_slot: usize, _visitor: V) -> Option<V::Output> {
         None
     }
 
@@ -415,16 +401,23 @@ impl<T: StyleLayerType> std::ops::DerefMut for LayerStyle<T> {
 }
 
 impl<T: StyleLayerType> Properties for LayerStyle<T> {
-    const TABLE: &'static PropertyTable =
-        &PropertyTable::joined(&<T::PaintProperties as PaintSet>::TABLE, &<T::LayoutProperties as LayoutSet>::TABLE);
+    type Paint = T::PaintProperties;
+    type Layout = T::LayoutProperties;
 
-    fn visit<V: PropertyVisitor<Self>>(slot: usize, visitor: V) -> Option<V::Output> {
-        let paint = <T::PaintProperties as PaintSet>::TABLE.len();
-        if slot < paint {
-            <T::PaintProperties as PaintSet>::visit::<T, V>(slot, visitor)
-        } else {
-            <T::LayoutProperties as LayoutSet>::visit::<T, V>(slot - paint, visitor)
-        }
+    fn paint(&self) -> &Self::Paint {
+        &self.paint
+    }
+
+    fn paint_mut(&mut self) -> &mut Self::Paint {
+        &mut self.paint
+    }
+
+    fn layout(&self) -> Option<&Self::Layout> {
+        Some(&self.layout)
+    }
+
+    fn layout_mut(&mut self) -> Option<&mut Self::Layout> {
+        Some(&mut self.layout)
     }
 }
 

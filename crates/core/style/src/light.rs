@@ -3,8 +3,9 @@ use std::sync::Arc;
 use crate::color::Color;
 use crate::conversion::{Convertible, Error};
 use crate::expression::Functions;
+use crate::layer::NoProperties;
 use crate::property::stage::{PropertySet, Stage, Transitionable};
-use crate::property::table::{self, InPlace, OwnerSlot, SetPropertyError, StyleProperty};
+use crate::property::table::{self, InPlace, Properties, SetPropertyError, StyleProperty};
 use crate::types::{LightAnchorType, Position};
 
 /// The light's properties.
@@ -29,6 +30,19 @@ pub struct Light {
     pub properties: LightProperties,
 }
 
+impl Properties for Light {
+    type Paint = LightProperties;
+    type Layout = NoProperties;
+
+    fn paint(&self) -> &LightProperties {
+        &self.properties
+    }
+
+    fn paint_mut(&mut self) -> &mut LightProperties {
+        &mut self.properties
+    }
+}
+
 impl Light {
     #[must_use]
     pub fn new() -> Self {
@@ -38,25 +52,16 @@ impl Light {
     /// Sets a property (or `<name>-transition`) from a style JSON value,
     /// whose expressions parse against `functions`.
     pub fn set_property(&mut self, name: &str, value: &Convertible<'_>, functions: &Arc<Functions>) -> Option<Error> {
-        set_property(&mut InPlace(self), name, value, functions)
+        match table::set_property(&mut InPlace(self), name, None, value, functions) {
+            Ok(()) => None,
+            Err(SetPropertyError::Invalid(error)) => Some(error),
+            Err(SetPropertyError::Unknown) => Some(Error::new("light doesn't support this property")),
+        }
     }
 
     #[must_use]
     pub fn property(&self, name: &str) -> StyleProperty {
         table::property(self, name)
-    }
-}
-
-fn set_property<O: OwnerSlot<Light>>(
-    owner: &mut O,
-    name: &str,
-    value: &Convertible<'_>,
-    functions: &Arc<Functions>,
-) -> Option<Error> {
-    match table::set_property(owner, name, None, value, functions) {
-        Ok(()) => None,
-        Err(SetPropertyError::Invalid(error)) => Some(error),
-        Err(SetPropertyError::Unknown) => Some(Error::new("light doesn't support this property")),
     }
 }
 

@@ -620,19 +620,11 @@ fn wire(set: &PropertySet, stage: &TokenStream2, properties: &[&Property]) -> To
 /// `TABLE` and `visit` of `PaintSet` or `LayoutSet`: the set's style
 /// properties, and the field of each.
 fn table(set: &PropertySet) -> TokenStream2 {
-    let (krate, name) = (&set.krate, &set.name);
+    let krate = &set.krate;
     let table = quote! { #krate::property::table };
-    let (scope, home, associated) = match set.scope {
-        Scope::Paint => (
-            format_ident!("paint"),
-            quote! { #krate::property::stage::Transitionable },
-            format_ident!("PaintProperties"),
-        ),
-        Scope::Layout => (
-            format_ident!("layout"),
-            quote! { #krate::property::stage::Unevaluated },
-            format_ident!("LayoutProperties"),
-        ),
+    let scope = match set.scope {
+        Scope::Paint => format_ident!("paint"),
+        Scope::Layout => format_ident!("layout"),
     };
     let styled: Vec<&Property> = set.properties.iter().filter(|property| property.source.is_none()).collect();
     let count = styled.len();
@@ -657,7 +649,7 @@ fn table(set: &PropertySet) -> TokenStream2 {
     });
     let arms = styled.iter().enumerate().map(|(slot, property)| {
         let field = &property.field;
-        quote! { #slot => visitor.#scope(|s| &s.#scope.#field, |s| &mut s.#scope.#field), }
+        quote! { #slot => visitor.#scope(|s| &s.#field, |s| &mut s.#field), }
     });
     quote! {
         const TABLE: #table::SetTable = {
@@ -665,11 +657,7 @@ fn table(set: &PropertySet) -> TokenStream2 {
             #table::SetTable::new(&PROPERTIES, &[#(#by_name),*])
         };
 
-        fn visit<L, V>(slot: usize, visitor: V) -> ::core::option::Option<V::Output>
-        where
-            L: #krate::layer::StyleLayerType<#associated = #name<#home>>,
-            V: #table::PropertyVisitor<#krate::layer::LayerStyle<L>>,
-        {
+        fn visit<V: #table::PropertyVisitor<Self>>(slot: usize, visitor: V) -> ::core::option::Option<V::Output> {
             ::core::option::Option::Some(match slot {
                 #(#arms)*
                 _ => return ::core::option::Option::None,

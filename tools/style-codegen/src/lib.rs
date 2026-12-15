@@ -2,16 +2,14 @@
 //! spec in v8.json.
 //!
 //! Each layer type gets a paint struct and a layout struct that derive
-//! `PropertySet`, plus a test that checks the derived table against the
-//! spec. The light and the sky each get a property table.
+//! `PropertySet`, plus a test that checks every derived table (layers, light
+//! and sky) against the spec.
 //!
 //! The output is checked in, and `generated_code_test` fails when it no
 //! longer matches what the generator writes.
 
 mod defaults;
 mod emit_properties;
-mod emit_root_properties;
-mod emit_table;
 mod rust;
 mod spec;
 mod types;
@@ -23,8 +21,8 @@ pub struct GeneratedFile {
     pub content: String,
 }
 
-/// Every generated file: each layer type's properties, the test of their
-/// tables, then the light's and the sky's properties.
+/// Every generated file: each layer type's properties and the test of the
+/// derived tables.
 pub fn generate(spec_text: &str) -> Result<Vec<GeneratedFile>, String> {
     let spec = spec::load(spec_text)?;
     let mut files = Vec::new();
@@ -36,14 +34,12 @@ pub fn generate(spec_text: &str) -> Result<Vec<GeneratedFile>, String> {
             content: emit_properties::emit(layer),
         });
     }
+    let light = spec::light_properties(&spec)?;
+    let sky = spec::sky_properties(&spec)?;
     files.push(GeneratedFile {
         path: "layers/spec_table_test.rs".into(),
-        content: emit_properties::emit_spec_tables(&layers),
+        content: emit_properties::emit_spec_tables(&layers, &light, &sky),
     });
-    let light = emit_root_properties::emit("light", &spec::light_properties(&spec)?);
-    files.push(GeneratedFile { path: "light_properties.rs".into(), content: light });
-    let sky = emit_root_properties::emit("sky", &spec::sky_properties(&spec)?);
-    files.push(GeneratedFile { path: "sky_properties.rs".into(), content: sky });
     Ok(files)
 }
 

@@ -24,7 +24,7 @@ fn generated_code_is_up_to_date() {
 }
 
 #[test]
-fn the_generator_writes_each_layer_type_s_sets_the_light_s_the_sky_s_and_the_table_test() {
+fn the_generator_writes_each_layer_type_s_sets_and_the_table_test() {
     let spec = std::fs::read_to_string(spec_path()).unwrap();
 
     let files = style_codegen::generate(&spec).unwrap();
@@ -45,8 +45,6 @@ fn the_generator_writes_each_layer_type_s_sets_the_light_s_the_sky_s_and_the_tab
             "layers/raster_layer_properties.rs",
             "layers/spec_table_test.rs",
             "layers/symbol_layer_properties.rs",
-            "light_properties.rs",
-            "sky_properties.rs",
         ]
     );
 }
