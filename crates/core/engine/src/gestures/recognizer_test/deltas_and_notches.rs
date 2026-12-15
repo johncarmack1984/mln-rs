@@ -29,6 +29,23 @@ fn cancelled_deltas_dont_glide_and_a_touch_takes_over() {
 }
 
 #[test]
+fn cancelled_deltas_leave_a_pending_tap_to_confirm() {
+    let mut rig = Rig::new();
+    let position = p(200.0, 200.0);
+    rig.down(1, PointerKind::Mouse, position.x, position.y);
+    rig.up(1, position.x, position.y);
+    assert_eq!(rig.input.take_events(), [GestureEvent::Tap { id: 1, position }]);
+    // A trackpad pinch starts inside the double-tap interval of 300 ms, and
+    // the platform takes it away.
+    rig.now += 50.0;
+    rig.pinch(1.1, 0.0);
+    assert!(rig.input.handle(Input::DeltaCancel, rig.now));
+    rig.now += 250.0;
+    rig.input.tick(rig.now);
+    assert_eq!(rig.input.take_events(), [GestureEvent::SingleTap { id: 1, position }]);
+}
+
+#[test]
 fn a_fling_releases_the_deltas_under_way_at_its_speed() {
     use crate::map::CameraChangeSource::{Gesture, Momentum};
     // Scrolls at 10 px per 16 ms, 625 px/s, then the platform's fling at

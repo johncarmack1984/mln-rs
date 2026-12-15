@@ -651,7 +651,7 @@ impl<C: GestureCamera> GestureRecognizer<C> {
                 self.delta(anchor.map(to_vec2), discrete, [pan.x, pan.y, zoom, bearing, pitch], now)
             }
             Input::DeltaEnd { fling } => self.delta_end(fling, now),
-            Input::DeltaCancel => self.delta_cancel(now),
+            Input::DeltaCancel => self.delta_cancel(),
             Input::DragDecision { id, drag_action } => self.drag_decision(id, drag_action),
             Input::ConfirmTap { id } => self.confirm_tap(id),
         }
@@ -1340,11 +1340,13 @@ impl<C: GestureCamera> GestureRecognizer<C> {
         Release { speeds, anchors: [anchor; 4] }
     }
 
-    fn delta_cancel(&mut self, now: f64) -> bool {
+    /// Ends the deltas alone: a tap waiting to confirm isn't theirs to drop.
+    fn delta_cancel(&mut self) -> bool {
         if !matches!(self.mode, Mode::Idle) || self.deltas.is_none() {
             return false;
         }
-        self.finish(now, Finish::Cancel);
+        self.deltas = None;
+        self.cancel_phase();
         true
     }
 }
