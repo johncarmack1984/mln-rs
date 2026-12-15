@@ -1133,11 +1133,16 @@ impl VulkanGpu {
         self.submit_batch(Some(command_buffer))
     }
 
-    /// Drops `command_buffer`, recording, unsubmitted.
+    /// Discards an unsubmitted command buffer, whether or not recording ended.
     pub(crate) fn abandon_recording(&mut self, command_buffer: vk::CommandBuffer) {
-        // SAFETY: the command buffer is recording, not pending.
-        let _ = unsafe { self.vk().reset_command_buffer(command_buffer, vk::CommandBufferResetFlags::empty()) };
-        self.free_command_buffers.push(command_buffer);
+        // SAFETY: the buffer belongs to this pool and was never submitted.
+        unsafe {
+            if self.vk().reset_command_buffer(command_buffer, vk::CommandBufferResetFlags::empty()).is_ok() {
+                self.free_command_buffers.push(command_buffer);
+            } else {
+                self.vk().free_command_buffers(self.command_pool, &[command_buffer]);
+            }
+        }
     }
 
     /// The render pass that draws over `texture`, a color render target,
@@ -1231,6 +1236,37 @@ impl VulkanGpu {
             }
         }
         command_buffers.extend(recorded);
+        let submitted = self.submit_commands(&command_buffers);
+        // The batch consumes its semaphores even on failure. The surface
+        // can destroy them before the next submit.
+        self.waits.clear();
+        self.signals.clear();
+        self.timeline = false;
+        let fence = match submitted {
+            Ok(fence) => fence,
+            Err(error) => {
+                // A fence failure can leave buffers recording. A lost device
+                // can still have the submission pending, so leave those
+                // buffers with their pool until teardown.
+                if self.device.lost().is_none() {
+                    for buffer in command_buffers {
+                        self.abandon_recording(buffer);
+                    }
+                }
+                return Err(error);
+            }
+        };
+        let serial = self.next_serial;
+        self.in_flight.push_back(Submission { serial, fence, command_buffers });
+        self.next_serial = serial + 1;
+        // Saved off this thread once no new pipeline has come for a while,
+        // even if nothing is drawn after.
+        self.device.shared.schedule_pipeline_cache_save();
+        Ok(())
+    }
+
+    /// Ends and submits the batch, returning the fence that tracks it.
+    fn submit_commands(&mut self, command_buffers: &[vk::CommandBuffer]) -> Result<vk::Fence, GpuError> {
         let fence = match self.free_fences.pop() {
             // SAFETY: the fence's submission has finished.
             Some(fence) => unsafe { self.vk().reset_fences(&[fence]) }.map(|()| fence),
@@ -1252,7 +1288,7 @@ impl VulkanGpu {
             .wait_semaphore_values(&wait_values)
             .signal_semaphore_values(&signal_values);
         let mut submit_info = vk::SubmitInfo::default()
-            .command_buffers(&command_buffers)
+            .command_buffers(command_buffers)
             .wait_semaphores(&wait_semaphores)
             .wait_dst_stage_mask(&wait_stages)
             .signal_semaphores(&signal_semaphores);
@@ -1267,19 +1303,9 @@ impl VulkanGpu {
         });
         if let Err(error) = submitted {
             self.free_fences.push(fence);
-            self.free_command_buffers.extend(command_buffers);
             return Err(vk_error("submitting")(error));
         }
-        self.waits.clear();
-        self.signals.clear();
-        self.timeline = false;
-        let serial = self.next_serial;
-        self.in_flight.push_back(Submission { serial, fence, command_buffers });
-        self.next_serial = serial + 1;
-        // Saved off this thread once no new pipeline has come for a while,
-        // even if nothing is drawn after.
-        self.device.shared.schedule_pipeline_cache_save();
-        Ok(())
+        Ok(fence)
     }
 
     /// Blocks until the submit of `serial` has finished.
