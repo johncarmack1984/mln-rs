@@ -1161,3 +1161,27 @@ fn a_failed_flush_stops_neither_a_resize_nor_a_region_deletion() {
     assert!(db.flush_accessed());
     assert_eq!(0, db.pending_accessed_count());
 }
+
+#[test]
+fn an_oversized_response_leaves_cached_copies_alone() {
+    let mut db = OfflineDatabase::new(":memory:");
+    db.set_maximum_ambient_cache_size(100 * 1024).unwrap();
+    let small = style("https://example.com/small");
+    assert!(db.put(&small, &with_data(incompressible(1024))).0);
+    assert!(!db.put(&style("https://example.com/big"), &with_data(incompressible(110 * 1024))).0);
+    assert!(db.get(&small).is_some());
+}
+
+#[test]
+fn shrinking_the_cache_releases_enough_space_across_batches() {
+    let path = temp_path("offline.db");
+    let mut db = OfflineDatabase::new(&*path);
+    sql(
+        &path,
+        "WITH RECURSIVE sequence(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM sequence WHERE n<150)
+         INSERT INTO resources(url,kind,accessed,data) SELECT 'evict-'||n,2,n,zeroblob(32768) FROM sequence",
+    );
+    db.set_maximum_ambient_cache_size(1024 * 1024).unwrap();
+    let bytes: i64 = query(&path, "SELECT coalesce(sum(length(data)), 0) FROM resources");
+    assert!(bytes <= 1024 * 1024, "{bytes} bytes left");
+}

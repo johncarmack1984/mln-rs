@@ -207,7 +207,7 @@ impl OfflineDatabase {
             self.ambient_cache_size()?;
 
             let stats = DatabaseSizeChangeStats::new(self)?;
-            self.evict(0, &stats, false)?;
+            self.evict(None, &stats)?;
             if self.autopack {
                 self.vacuum()?;
             }

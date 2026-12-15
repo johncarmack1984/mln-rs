@@ -275,7 +275,7 @@ impl OfflineDatabase {
             // before `stats` snapshots page counts.
             self.ambient_cache_size()?;
             let stats = DatabaseSizeChangeStats::new(self)?;
-            if !self.evict(size, &stats, true)? {
+            if !self.evict(Some(size), &stats)? {
                 tracing::info!(target: log_target::DATABASE, "Unable to make space for entry");
                 return Ok((false, 0));
             }
@@ -439,38 +439,23 @@ impl OfflineDatabase {
         self.report(result, "clear ambient cache")
     }
 
-    // Remove least-recently used resources and tiles until the used database
-    // size, as calculated by multiplying the number of in-use pages by the
-    // page size, is less than the maximum cache size. Returns false if this
-    // condition cannot be satisfied.
-    //
-    // SQLite database never shrinks in size unless we call VACUUM. We here
-    // are monitoring the soft limit (i.e. number of free pages in the file)
-    // and as it approaches to the hard limit (i.e. the actual file size) we
-    // delete an arbitrary number of old cache entries. The free pages
-    // approach saves us from calling VACUUM or keeping a running total,
-    // which can be costly.
-    //
-    // `apply_accessed` (put only) writes the pending `accessed` timestamps in
-    // the caller's transaction before choosing what to evict.
-    pub(super) fn evict(
-        &mut self,
-        needed_free_size: u64,
-        stats: &DatabaseSizeChangeStats,
-        apply_accessed: bool,
-    ) -> DbResult<bool> {
+    /// Frees enough pages to fit the ambient cache and any incoming copy,
+    /// oldest first. A put applies pending hits in its own transaction.
+    pub(super) fn evict(&mut self, incoming: Option<u64>, stats: &DatabaseSizeChangeStats) -> DbResult<bool> {
         self.check_flags()?;
-        let mut new_ambient_cache_size =
-            self.ambient_cache_size()?.saturating_add(needed_free_size).saturating_add(stats.page_size());
-
-        if apply_accessed
-            && new_ambient_cache_size > self.maximum_ambient_cache_size
-            && self.pending_accessed_count() > 0
-        {
+        let reserve = incoming.unwrap_or_default().saturating_add(stats.page_size());
+        if incoming.is_some() && reserve > self.maximum_ambient_cache_size {
+            return Ok(false);
+        }
+        let needed = self.ambient_cache_size()?.saturating_add(reserve).saturating_sub(self.maximum_ambient_cache_size);
+        if needed == 0 {
+            return Ok(true);
+        }
+        if incoming.is_some() && self.pending_accessed_count() > 0 {
             self.apply_pending_accessed()?;
             self.pending_applied_for_eviction = true;
         }
-        while new_ambient_cache_size > self.maximum_ambient_cache_size {
+        loop {
             let accessed = self.query_row(
                 "SELECT max(accessed) \
                  FROM ( \
@@ -518,17 +503,13 @@ impl OfflineDatabase {
                 params![accessed],
             )?;
 
-            // Update current ambient cache size, based on how many bytes were
-            // released.
-            let released = stats.bytes_released(self)?;
-            new_ambient_cache_size = new_ambient_cache_size.saturating_sub(released);
-
             if resource_changes == 0 && tile_changes == 0 {
                 return Ok(false);
             }
+            if stats.bytes_released(self)? >= needed {
+                return Ok(true);
+            }
         }
-
-        Ok(true)
     }
 
     /// The size of the ambient cache's rows, which it reads once and then
@@ -564,7 +545,7 @@ impl OfflineDatabase {
             self.maximum_ambient_cache_size = size;
             if current > size {
                 let stats = DatabaseSizeChangeStats::new(self)?;
-                self.evict(0, &stats, false)?;
+                self.evict(None, &stats)?;
                 if self.autopack {
                     self.vacuum()?;
                 }
