@@ -2953,6 +2953,7 @@ dependencies = [
  "geo-types",
  "mln-rs-builtins",
  "mln-rs-camera-scale",
+ "mln-rs-clip",
  "mln-rs-debug-overlays",
  "mln-rs-engine",
  "mln-rs-gltf",

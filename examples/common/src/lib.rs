@@ -64,6 +64,7 @@ pub fn registry_with_clock(clock: OpeningHoursClock) -> Arc<Registry> {
     builder.add_layer_plugin(GltfPlugin::new()).expect("gltf registers once");
     mln_image_process::register(&mut builder).expect("image-process registers once");
     mln_particles::register(&mut builder).expect("particles registers once");
+    mln_clip::register(&mut builder).expect("clip registers once");
 
     // Expression plugins
     builder.add_expression_plugin(CameraScalePlugin::new()).expect("camera-scale registers once");
@@ -115,6 +116,7 @@ mod tests {
         assert!(style.layer_type(mln_gltf::LAYER_TYPE).is_some());
         assert!(style.layer_type(mln_image_process::LAYER_TYPE).is_some());
         assert!(style.layer_type(mln_particles::LAYER_TYPE).is_some());
+        assert!(style.layer_type(mln_clip::LAYER_TYPE).is_some());
         assert!(style.functions().get(mln_camera_scale::CAMERA_SCALE_EXPRESSION).is_some());
         assert!(style.functions().get(mln_debug_overlays::TILE_DEBUG_COLOR_EXPRESSION).is_some());
         assert!(style.functions().get(mln_regex::REGEX_MATCH_EXPRESSION).is_some());

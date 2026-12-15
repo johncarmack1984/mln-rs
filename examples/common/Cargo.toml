@@ -18,6 +18,7 @@ name = "mln_example_common"
 geo-types.workspace = true
 mln_builtins.workspace = true
 mln_camera_scale.workspace = true
+mln_clip.workspace = true
 mln_debug_overlays.workspace = true
 mln_engine.workspace = true
 mln_gltf.workspace = true
