@@ -292,6 +292,52 @@ fn wide_gamut_and_rgba_stops_round_trip_through_json() {
     assert_eq!(to_string(&ExprValue::ColorArray(wide)), r#"["rgba(0,255,0,1)","rgba(127,0,0,0.5)"]"#);
 }
 
+/// `json`, a zoom expression of a `T` property, and what its serialization
+/// parses back to.
+fn through_json<T>(json: &str) -> [PropertyValue<T>; 2]
+where
+    T: Converter + ValueConverter + Clone,
+{
+    let original = convert_json::<T>(json, false).unwrap();
+    let serialized = original.as_expression().unwrap().expression().serialize();
+    let mut error = Error::default();
+    let reparsed = convert_property_value::<T>(
+        &Convertible::from(&serialized),
+        &mut error,
+        ParseOptions { allow_data_expressions: false, convert_tokens: false, interpolated: T::INTERPOLATED },
+        &Functions::with_builtins(),
+    )
+    .unwrap_or_else(|| panic!("{serialized:?}: {}", error.message));
+    [original, reparsed]
+}
+
+/// A padding and a transition between two projections are arrays in JSON,
+/// which an expression takes for a call unless `literal` holds them.
+#[test]
+fn padding_and_projection_literals_round_trip_through_json() {
+    use crate::padding::Padding;
+    use crate::types::ProjectionDefinition;
+
+    let [original, reparsed] =
+        through_json::<Padding>(r#"["step", ["zoom"], ["literal", [4, 4, 4, 4]], 10, ["literal", [2, 1]]]"#);
+    for (zoom, padding) in [(0.0, Padding::uniform(4.0)), (10.0, Padding::new(2.0, 1.0, 2.0, 1.0))] {
+        let cx = EvaluationContext::new(zoom);
+        assert_eq!(original.as_expression().unwrap().evaluate(&cx, Padding::default()), padding, "zoom {zoom}");
+        assert_eq!(reparsed.as_expression().unwrap().evaluate(&cx, Padding::default()), padding, "zoom {zoom}");
+    }
+
+    let [original, reparsed] = through_json::<ProjectionDefinition>(
+        r#"["step", ["zoom"], ["literal", ["mercator", "vertical-perspective", 0.5]], 10, "mercator"]"#,
+    );
+    let between = ProjectionDefinition::between("mercator", "vertical-perspective", 0.5);
+    for (zoom, projection) in [(0.0, between), (10.0, ProjectionDefinition::new("mercator"))] {
+        let cx = EvaluationContext::new(zoom);
+        let default = ProjectionDefinition::new("vertical-perspective");
+        assert_eq!(original.as_expression().unwrap().evaluate(&cx, default.clone()), projection, "zoom {zoom}");
+        assert_eq!(reparsed.as_expression().unwrap().evaluate(&cx, default), projection, "zoom {zoom}");
+    }
+}
+
 /// `["elevation"]` reads in the properties whose spec gives it, and fails in
 /// the others, which have no elevation to give it.
 #[test]

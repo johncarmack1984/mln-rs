@@ -66,3 +66,18 @@ fn every_operands_errors_are_reported_and_no_others() {
         assert_eq!(reported, errors, "{document}");
     }
 }
+
+/// A padding that constant folding made a literal keeps its type through
+/// JSON where nothing expects a padding, as beside a branch that is one
+/// only when it is evaluated.
+#[test]
+fn a_folded_padding_is_a_padding_again_after_a_round_trip() {
+    let document =
+        serde_json::json!(["to-string", ["case", ["has", "x"], ["to-padding", 4], ["to-padding", ["get", "p"]]]]);
+    let serialized = parse_expression(&document).unwrap().serialize();
+    let mut ctx = ParsingContext::new(&Functions::with_builtins());
+    let Some(reparsed) = ctx.parse_expression(&Convertible::from(&serialized), None) else {
+        panic!("{}", ctx.combined_errors());
+    };
+    assert_eq!(reparsed.serialize(), serialized);
+}
