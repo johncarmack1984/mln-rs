@@ -122,8 +122,9 @@ pub(crate) fn drawn_weight(tables: &[Table], probe: char, weight: u16) -> Option
     let wght = table(b"fvar").and_then(|data| Fvar::read(data).ok()).and_then(|fvar| {
         let axes = fvar.axes().ok()?;
         let axis = axes.iter().find(|axis| axis.axis_tag() == skrifa::Tag::new(b"wght"))?;
-        let range = axis.min_value().to_f64() as f32..=axis.max_value().to_f64() as f32;
-        Some(f32::from(weight).clamp(*range.start(), *range.end()).round() as u16)
+        let min = axis.min_value().to_f64() as f32;
+        let max = axis.max_value().to_f64() as f32;
+        crate::text::weight::within_axis(f32::from(weight), min, max).map(|w| w.round() as u16)
     });
     Some(
         wght.or_else(|| table(b"OS/2").and_then(|data| Os2::read(data).ok()).map(|os2| os2.us_weight_class()))
@@ -184,6 +185,11 @@ mod tests {
             table.extend_from_slice(&word.to_be_bytes());
         }
         (*b"cmap", table)
+    }
+
+    #[test]
+    fn an_inverted_weight_axis_falls_back_to_the_fonts_weight() {
+        assert_eq!(drawn_weight(&[cmap(), os2(300), fvar(900, 100)], 'A', 400), Some(300));
     }
 
     #[test]

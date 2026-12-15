@@ -79,3 +79,13 @@ fn a_variable_font_loaded_at_a_weight_draws_at_it() {
     assert_eq!(ink(&drawn_at(REGULAR, 100)), ink(&drawn_at(REGULAR, 900)));
     assert!(ink(&drawn_at(VARIABLE, 900)) > ink(&drawn_at(VARIABLE, 400)));
 }
+
+#[test]
+fn an_inverted_weight_axis_keeps_the_default_instance() {
+    let mut data = VARIABLE.to_vec();
+    // Set the maximum below the minimum of the fixture's sole fvar axis.
+    let axis = data.windows(8).position(|bytes| bytes == b"wght\x00\x64\x00\x00").unwrap();
+    data[axis + 12..axis + 16].copy_from_slice(&0_u32.to_be_bytes());
+    let font = skrifa::Font::new(data, 0).unwrap();
+    assert_eq!(at_weight(font, REGULAR_WEIGHT).normalized_coords(), []);
+}

@@ -10,13 +10,20 @@ use skrifa::Font;
 /// ([`FontFace::device`](crate::text::glyph::FontFace::device)).
 pub(crate) const REGULAR_WEIGHT: f32 = 400.0;
 
+/// An inverted weight range is unusable, just like a missing axis.
+pub(super) fn within_axis(weight: f32, min: f32, max: f32) -> Option<f32> {
+    (min <= max).then(|| weight.clamp(min, max))
+}
+
 /// `font` at `weight`, clamped to its `wght` axis: `font` itself when it has
 /// no such axis or that is its default.
 pub(crate) fn at_weight(font: Font, weight: f32) -> Font {
     let Some(axis) = font.axes().get_by_tag(skrifa::Tag::new(b"wght")) else {
         return font;
     };
-    let weight = weight.clamp(axis.min_value(), axis.max_value());
+    let Some(weight) = within_axis(weight, axis.min_value(), axis.max_value()) else {
+        return font;
+    };
     if weight == axis.default_value() {
         return font;
     }
@@ -28,5 +35,5 @@ pub(crate) fn at_weight(font: Font, weight: f32) -> Font {
 #[cfg(all(target_vendor = "apple", feature = "system-fonts"))]
 pub(crate) fn on_axis(font: &Font, weight: f32) -> Option<f32> {
     let axis = font.axes().get_by_tag(skrifa::Tag::new(b"wght"))?;
-    Some(weight.clamp(axis.min_value(), axis.max_value()))
+    within_axis(weight, axis.min_value(), axis.max_value())
 }
