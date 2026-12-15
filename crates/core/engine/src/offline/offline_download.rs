@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use geo_types::Geometry;
 use mln_style::Parser;
-use mln_style::collections::VecMap;
+use mln_style::collections::{VecMap, VecSet};
 use mln_style::crs::{WorldBox, WorldMapping};
 use mln_style::feature::Feature;
 use mln_style::hash::{HashMap, HashSet};
@@ -431,15 +431,16 @@ impl OfflineDownload {
         }
 
         if !parser.glyph_url.is_empty() {
-            let ttf_count = parser.font_faces.as_ref().map_or(0, |faces| faces.len() as u64); // custom faces
             let per_font_stack = if self.definition.include_ideographs() {
-                u64::from(GLYPH_RANGES_PER_FONT_STACK) + ttf_count
+                u64::from(GLYPH_RANGES_PER_FONT_STACK)
             } else {
-                u64::from(NON_IDEOGRAPH_GLYPH_RANGES_PER_FONT_STACK) + ttf_count
+                u64::from(NON_IDEOGRAPH_GLYPH_RANGES_PER_FONT_STACK)
             };
             result.required_resource_count =
                 result.required_resource_count.saturating_add(parser.font_stacks().len() as u64 * per_font_stack);
         }
+
+        result.required_resource_count = result.required_resource_count.saturating_add(font_urls(&parser).len() as u64);
 
         if !parser.sprites.is_empty() {
             result.required_resource_count =
@@ -540,13 +541,11 @@ impl OfflineDownload {
                             (range.first, range.second),
                         ));
                     }
-                    if let Some(faces) = &parser.font_faces {
-                        for face in faces.iter() {
-                            self.queue_resource(Resource::font_face(&face.url));
-                        }
-                    }
                 }
             }
+        }
+        for url in font_urls(&parser) {
+            self.queue_resource(Resource::font_face(url));
         }
 
         if !parser.sprites.is_empty() {
@@ -880,6 +879,17 @@ impl OfflineDownload {
         let message = format!("Can't parse {}: {error}", resource.url);
         self.observer.response_error(ResourceError::new(Reason::Other, message));
     }
+}
+
+/// A font file can serve several faces and any number of glyph ranges.
+fn font_urls(parser: &Parser) -> VecSet<&str> {
+    parser
+        .font_faces
+        .iter()
+        .flat_map(|faces| faces.iter())
+        .map(|face| face.url.as_str())
+        .filter(|url| downloads(url))
+        .collect()
 }
 
 /// Whether a download fetches `url`: local files and inline `data:` URIs have

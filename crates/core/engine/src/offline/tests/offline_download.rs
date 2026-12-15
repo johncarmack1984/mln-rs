@@ -1339,3 +1339,35 @@ fn a_download_fetches_the_files_plugin_layers_name_in_the_style() {
     // The style and the four files (including the default URL for expression fallbacks).
     assert_eq!(status.completed_resource_count, 5);
 }
+
+#[rstest::rstest]
+#[case::glyphs(true)]
+#[case::faces_only(false)]
+fn a_download_counts_a_font_file_once(#[case] glyphs: bool) {
+    let test = OfflineTest::new();
+    let region = test.create_region().unwrap();
+    let mut style = serde_json::json!({
+        "version": 8,
+        "font-faces": {
+            "Test": "https://example.com/font.ttf",
+            "Alias": "https://example.com/font.ttf",
+            "Local": "asset://local.ttf"
+        },
+        "sources": {},
+        "layers": [{"id":"labels", "type":"symbol", "source":"s", "layout":{"text-font":["Test"],"text-field":"a"}}]
+    });
+    if glyphs {
+        style["glyphs"] = "https://example.com/{fontstack}/{range}.pbf".into();
+    }
+    test.respond(Kind::Style, move |_| with_data(style.to_string()));
+    test.respond(Kind::Glyphs, |_| with_data("font"));
+    let download = test.download(region.id, STYLE_URL, true);
+    let active = run_until_inactive(&test, &download, None);
+    let stored = download.status();
+    // The style and one font file, plus the stack's glyph ranges.
+    let expected = if glyphs { 258 } else { 2 };
+    assert_eq!(
+        (active.required_resource_count, stored.required_resource_count, stored.completed_resource_count),
+        (expected, expected, expected)
+    );
+}
