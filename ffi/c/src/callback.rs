@@ -1,7 +1,6 @@
-//! Callback registrations: the host's function pointers, the `user_data` they
-//! take, and the `release_user_data` that frees it exactly once, after the
-//! last call. A registration that names a delivery queue runs its calls and
-//! its release from the queue's dispatch instead of on library threads.
+//! A registration and its queued calls share the host's `user_data`. Dispatch
+//! runs the normal release after the last call. If the queue closes first,
+//! the last owner runs the queue's native cleanup hook, if any.
 //!
 //! A registration is created unaccepted: dropping it then releases nothing,
 //! because the function that took it failed and the caller still owns its
@@ -13,7 +12,7 @@ use core::ffi::c_void;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
-use crate::delivery::{self, Call, Hold, Queue};
+use crate::delivery::{self, Queue};
 use crate::error::Error;
 use crate::generated::types::{mln_delivery_queue, mln_user_data_release, mln_wake, mln_wake_callback};
 use crate::{handles, process_exit};
@@ -115,7 +114,7 @@ impl WakeClaim {
 impl Drop for WakeClaim {
     fn drop(&mut self) {
         if let Some(wake) = self.0.take() {
-            wake.ownership.give_back();
+            wake.registration.ownership().give_back();
         }
     }
 }
@@ -130,16 +129,35 @@ fn call_release(release: unsafe extern "C" fn(*mut c_void), user_data: UserData)
     unsafe { release(user_data.get()) }
 }
 
-/// Frees an accepted registration's user data: now, or as the last call of
-/// its queue, which reports it abandoned instead when it is released first.
-fn retire(user_data: UserData, release: mln_user_data_release, queue: Option<&Arc<Queue>>, hold: Option<Hold>) {
-    let Some(release) = release else { return };
-    match queue {
-        None => call_release(release, user_data),
-        Some(queue) => {
-            // A released queue refuses the call, and reported the user data
-            // abandoned when it closed.
-            let _ = queue.push_last(Call::new(move || call_release(release, user_data)), hold);
+/// The last user releases accepted data. For queued calls this is the
+/// abandon hook, unless dispatch takes the data for normal delivery first.
+pub(crate) struct CallbackData {
+    user_data: UserData,
+    release: mln_user_data_release,
+    ownership: Ownership,
+}
+
+impl CallbackData {
+    pub(crate) fn new(user_data: UserData, release: mln_user_data_release) -> Self {
+        Self { user_data, release, ownership: Ownership::default() }
+    }
+
+    pub(crate) fn accept(&self) {
+        self.ownership.accept();
+    }
+
+    pub(crate) fn take(&self) -> UserData {
+        self.ownership.give_back();
+        self.user_data
+    }
+}
+
+impl Drop for CallbackData {
+    fn drop(&mut self) {
+        if self.ownership.is_owned()
+            && let Some(release) = self.release
+        {
+            call_release(release, self.user_data);
         }
     }
 }
@@ -151,15 +169,30 @@ pub(crate) fn resolve_queue(queue: mln_delivery_queue) -> Result<Option<Arc<Queu
 
 /// A registration whose calls take its user data, such as a resource
 /// provider or an event handler.
-pub(crate) struct Registration {
-    user_data: UserData,
-    release: mln_user_data_release,
-    queue: Option<Arc<Queue>>,
-    hold: Option<Hold>,
-    ownership: Ownership,
+pub(crate) enum Registration {
+    Direct(CallbackData),
+    Queued { queue: Arc<Queue>, data: Arc<CallbackData>, release: mln_user_data_release },
 }
 
 impl Registration {
+    fn from_parts(user_data: *mut c_void, release: mln_user_data_release, queue: Option<Arc<Queue>>) -> Self {
+        let user_data = UserData::new(user_data);
+        match queue {
+            None => Self::Direct(CallbackData::new(user_data, release)),
+            Some(queue) => {
+                let abandon = release.and(queue.abandon);
+                Self::Queued { queue, data: Arc::new(CallbackData::new(user_data, abandon)), release }
+            }
+        }
+    }
+
+    fn ownership(&self) -> &Ownership {
+        match self {
+            Self::Direct(data) => &data.ownership,
+            Self::Queued { data, .. } => &data.ownership,
+        }
+    }
+
     /// Checks a registration's members: `name` names it in diagnostics, and
     /// `callback` is the one it needs, which comes back with it.
     pub(crate) fn new<C: Copy>(
@@ -172,48 +205,43 @@ impl Registration {
         let Some(callback) = callback else {
             return Err(Error::invalid_argument(format!("{name} requires a callback")));
         };
-        let queue = resolve_queue(queue)?;
-        let user_data = UserData::new(user_data);
-        let hold = match (&queue, release) {
-            (Some(queue), Some(_)) => queue.hold(user_data)?,
-            _ => None,
-        };
-        Ok((callback, Self { user_data, release, queue, hold, ownership: Ownership::default() }))
+        Ok((callback, Self::from_parts(user_data, release, resolve_queue(queue)?)))
     }
 
-    /// Takes ownership of the user data: dropping the registration from here
-    /// on releases it.
     pub(crate) fn accept(&self) {
-        self.ownership.accept();
+        self.ownership().accept();
     }
 
-    /// Takes the user data now, and gives it back when the claim drops
-    /// uncommitted.
     pub(crate) fn claim(&self) -> Claim<'_> {
-        self.ownership.claim()
+        self.ownership().claim()
     }
 
-    /// Runs `call` with the user data: on this thread now, or from the queue's
-    /// dispatch. Returns false when the released queue refuses it. Once the
-    /// process is exiting, `call` doesn't run.
+    /// Returns false when the queue has closed. A queued callback keeps its
+    /// data alive even if it closes its own queue and discards its release.
     pub(crate) fn deliver(&self, call: impl FnOnce(UserData) + Send + 'static) -> bool {
-        let user_data = self.user_data;
-        match &self.queue {
-            None => {
+        match self {
+            Self::Direct(data) => {
                 if !process_exit::exiting() {
-                    call(user_data);
+                    call(data.user_data);
                 }
                 true
             }
-            Some(queue) => queue.push(Call::new(move || call(user_data))).is_ok(),
+            Self::Queued { queue, data, .. } => {
+                let data = Arc::clone(data);
+                queue.push(move || call(data.user_data))
+            }
         }
     }
 }
 
 impl Drop for Registration {
     fn drop(&mut self) {
-        if self.ownership.is_owned() {
-            retire(self.user_data, self.release, self.queue.as_ref(), self.hold.take());
+        if let Self::Queued { queue, data, release: Some(release) } = self
+            && data.ownership.owned()
+        {
+            let data = Arc::clone(data);
+            let release = *release;
+            queue.push(move || call_release(release, data.take()));
         }
     }
 }
@@ -229,13 +257,9 @@ const WANTED: u8 = 1 << 1;
 /// ([`withdraw`](Self::withdraw)).
 pub(crate) struct Wake {
     callback: mln_wake_callback,
-    user_data: UserData,
-    release: mln_user_data_release,
-    queue: Option<Arc<Queue>>,
-    hold: Option<Hold>,
+    registration: Registration,
     /// For a queued wake, its [`QUEUED`] and [`WANTED`] bits.
     state: Arc<AtomicU8>,
-    ownership: Ownership,
     closed: AtomicBool,
 }
 
@@ -253,33 +277,24 @@ impl Wake {
             None => None,
             Some(_) => resolve_queue(wake.queue)?,
         };
-        let user_data = UserData::new(wake.user_data);
-        let hold = match (&queue, wake.release_user_data) {
-            (Some(queue), Some(_)) => queue.hold(user_data)?,
-            _ => None,
-        };
         Ok(Self {
             callback: wake.callback,
-            user_data,
-            release: wake.release_user_data,
-            queue,
-            hold,
+            registration: Registration::from_parts(wake.user_data, wake.release_user_data, queue),
             state: Arc::new(AtomicU8::new(0)),
-            ownership: Ownership::default(),
             closed: AtomicBool::new(false),
         })
     }
 
     /// Takes ownership of the user data, and turns the wake on.
     pub(crate) fn accept(&self) {
-        self.ownership.accept();
+        self.registration.accept();
     }
 
     /// Takes the user data now, and gives it back when the claim drops
     /// uncommitted.
     pub(crate) fn claim_shared(this: &Arc<Self>) -> WakeClaim {
-        debug_assert!(!this.ownership.owned(), "user data claimed while already owned");
-        this.ownership.0.store(true, Ordering::Release);
+        debug_assert!(!this.registration.ownership().owned(), "user data claimed while already owned");
+        this.registration.accept();
         WakeClaim(Some(Arc::clone(this)))
     }
 
@@ -289,23 +304,22 @@ impl Wake {
     }
 
     pub(crate) fn notify(&self) {
-        if !self.ownership.owned() || self.closed.load(Ordering::Acquire) {
+        if !self.registration.ownership().owned() || self.closed.load(Ordering::Acquire) {
             return;
         }
         let Some(callback) = self.callback else { return };
-        let user_data = self.user_data;
-        let Some(queue) = &self.queue else {
-            if !process_exit::exiting() {
+        if !self.is_queued() {
+            self.registration.deliver(move |user_data| {
                 // SAFETY: the host's wake callback, with its user data.
                 unsafe { callback(user_data.get()) };
-            }
+            });
             return;
-        };
+        }
         if self.state.fetch_or(QUEUED | WANTED, Ordering::AcqRel) & QUEUED != 0 {
             return;
         }
         let state = Arc::clone(&self.state);
-        let call = Call::new(move || {
+        let queued = self.registration.deliver(move |user_data| {
             // Cleared before the callback, so that a notify from inside it
             // queues the next call.
             if state.fetch_and(!(QUEUED | WANTED), Ordering::AcqRel) & WANTED != 0 {
@@ -313,14 +327,14 @@ impl Wake {
                 unsafe { callback(user_data.get()) };
             }
         });
-        if queue.push(call).is_err() {
+        if !queued {
             self.state.store(0, Ordering::Release);
         }
     }
 
     /// Whether the wake names a delivery queue.
     pub(crate) fn is_queued(&self) -> bool {
-        self.queue.is_some()
+        matches!(self.registration, Registration::Queued { .. })
     }
 
     /// Withdraws the queued call that hasn't run yet, for a host that is about
@@ -330,14 +344,6 @@ impl Wake {
     /// has no call to withdraw.
     pub(crate) fn withdraw(&self) -> bool {
         self.state.fetch_and(!WANTED, Ordering::AcqRel) & WANTED != 0
-    }
-}
-
-impl Drop for Wake {
-    fn drop(&mut self) {
-        if self.ownership.is_owned() {
-            retire(self.user_data, self.release, self.queue.as_ref(), self.hold.take());
-        }
     }
 }
 
@@ -416,8 +422,10 @@ mod tests {
         let (queue, _) = queue_with_abandon(Some(Log::abandon));
         let registration =
             Registration::new("handler", Some(()), log.pointer('h'), Some(Log::release), queue).unwrap().1;
-        drop(registration);
+        let claim = registration.claim();
         crate::base::tests::dispose(queue);
+        drop(claim);
+        drop(registration);
         assert_eq!(log.take(), "");
     }
 
@@ -446,17 +454,32 @@ mod tests {
     }
 
     #[test]
-    fn a_released_queue_reports_a_held_registration_once() {
+    fn a_registration_on_a_closed_queue_abandons_its_data_when_retired() {
         let log = Log::new();
         let (queue, _) = queue_with_abandon(Some(Log::abandon));
         let registration =
             Registration::new("handler", Some(()), log.pointer('h'), Some(Log::release), queue).unwrap().1;
         registration.accept();
         crate::base::tests::dispose(queue);
-        assert_eq!(log.take(), "ha");
         assert!(!registration.deliver(|user_data| Log::record(user_data, 'c')));
         drop(registration);
-        assert_eq!(log.take(), "");
+        assert_eq!(log.take(), "ha");
+    }
+
+    #[test]
+    fn closing_the_queue_from_a_handler_keeps_its_data_alive_until_it_returns() {
+        let log = Log::new();
+        let (queue, _) = queue_with_abandon(Some(Log::abandon));
+        let registration =
+            Registration::new("handler", Some(()), log.pointer('h'), Some(Log::release), queue).unwrap().1;
+        registration.accept();
+        registration.deliver(move |data| {
+            crate::base::tests::dispose(queue);
+            Log::record(data, 'c');
+        });
+        drop(registration);
+        dispatch(queue);
+        assert_eq!(log.take(), "hcha");
     }
 
     #[test]

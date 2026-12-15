@@ -164,18 +164,24 @@ LOG_STATE_CASE(a_queue_handler_rejects_an_invalid_shape) {
   MLN_TEST_INVALID_STATE(mln_log_set_callback(&handler, NULL));
 }
 
-LOG_STATE_CASE(a_handler_on_a_released_queue_refuses_its_records) {
+LOG_STATE_CASE(a_log_handler_keeps_its_data_after_queue_disposal_until_cleared) {
   MLN_TEST_OK(mln_log_set_async_severity_mask(0, NULL));
   static mln_test_delivery_queue queue;
-  mln_test_delivery_queue_create(&queue);
-  int tag = 0;
-  const mln_log_handler handler = queue_handler(queue.handle, &tag);
+  mln_test_delivery_queue_create_abandoning(
+    &queue, mln_test_delivery_count_abandoned
+  );
+  static atomic_int abandoned;
+  atomic_store(&abandoned, 0);
+  const mln_log_handler handler = queue_handler(queue.handle, &abandoned);
   MLN_TEST_OK(mln_log_set_callback(&handler, NULL));
   mln_test_delivery_queue_release(&queue);
 
   log_one_warning();
   TEST_ASSERT_EQUAL_INT(0, atomic_load(&queue.wakes));
+  TEST_ASSERT_EQUAL_INT(0, atomic_load(&abandoned));
   MLN_TEST_OK(mln_log_set_callback(NULL, NULL));
+  TEST_ASSERT_TRUE(mln_test_wait_for_count(&abandoned, 1));
+  TEST_ASSERT_EQUAL_INT(1, atomic_load(&abandoned));
 }
 
 // What a dispatched log handler saw. It runs on the dispatching thread, so
@@ -255,6 +261,6 @@ MLN_TEST_GROUP {
   RUN_TEST(a_queue_handler_copies_each_record);
   RUN_TEST(replace_and_clear_release_a_queue_handler_once);
   RUN_TEST(a_queue_handler_rejects_an_invalid_shape);
-  RUN_TEST(a_handler_on_a_released_queue_refuses_its_records);
+  RUN_TEST(a_log_handler_keeps_its_data_after_queue_disposal_until_cleared);
   RUN_TEST(a_dispatched_handler_may_call_the_c_api);
 }

@@ -11,6 +11,7 @@ static MLN_TEST_THREAD_LOCAL bool on_case_thread;
 
 typedef struct queued_wake {
   atomic_int off_thread;
+  atomic_int abandoned;
   int calls;
   int releases;
   int calls_at_release;
@@ -138,22 +139,16 @@ static void a_queued_frame_wake_runs_only_while_its_results_wait(void) {
   mln_test_delivery_queue_release(&queue);
 }
 
-static atomic_int abandoned_wakes;
-
 static void count_abandoned(void* user_data) {
   queued_wake* wake = user_data;
-  if (!on_case_thread) {
-    atomic_fetch_add(&wake->off_thread, 1);
-    return;
-  }
-  atomic_fetch_add(&abandoned_wakes, 1);
+  atomic_fetch_add(&wake->abandoned, 1);
+  mln_test_pulse();
 }
 
 static void releasing_the_queue_reports_an_abandoned_wake(void) {
   on_case_thread = true;
   static queued_wake wake;
   memset(&wake, 0, sizeof(wake));
-  atomic_store(&abandoned_wakes, 0);
   mln_test_delivery_queue queue;
   mln_test_delivery_queue_create_abandoning(&queue, count_abandoned);
   mln_runtime runtime = mln_test_create_runtime();
@@ -178,13 +173,13 @@ static void releasing_the_queue_reports_an_abandoned_wake(void) {
   mln_test_completion_destroy(&attach);
 
   mln_test_delivery_queue_release(&queue);
-  TEST_ASSERT_EQUAL_INT(1, atomic_load(&abandoned_wakes));
 
   MLN_TEST_OK(mln_test_map_detach_target(fixture.map));
   mln_test_render_fixture_destroy(&fixture);
   mln_test_destroy_map(map);
   mln_test_destroy_runtime(runtime);
-  TEST_ASSERT_EQUAL_INT(1, atomic_load(&abandoned_wakes));
+  TEST_ASSERT_TRUE(mln_test_wait_for_count(&wake.abandoned, 1));
+  TEST_ASSERT_EQUAL_INT(1, atomic_load(&wake.abandoned));
   TEST_ASSERT_EQUAL_INT(0, wake.releases);
   TEST_ASSERT_EQUAL_INT(0, atomic_load(&wake.off_thread));
 }

@@ -4,19 +4,17 @@
 //! Calls run in push order. A queue wakes its host when it goes from empty to
 //! nonempty, and a dispatch takes every call queued by then, so a host that
 //! dispatches after each wake misses none. Registrations hold their queue, so
-//! a released queue lives on, closed, until the last of them goes; it refuses
-//! their calls, and reports the user data that it leaves unreleased to its
-//! `release_abandoned_user_data`.
+//! a released queue lives on, closed, until the last of them goes. Closing
+//! drops queued calls and refuses new ones. Each call owns its cleanup.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use mln_style::error::ErrorKind;
-use mln_style::hash::HashMap;
 use parking_lot::Mutex;
 
-use crate::callback::{UserData, Wake};
+use crate::callback::Wake;
 use crate::error::Error;
 use crate::generated::types::{
     mln_delivery_queue, mln_delivery_queue_options, mln_diagnostic, mln_status, mln_user_data_release, mln_wake,
@@ -24,40 +22,11 @@ use crate::generated::types::{
 use crate::handles::{self, HandleKind, HandleTable};
 use crate::{abi, process_exit};
 
-/// One queued call. Dropping it without running it drops what it owns.
-pub(crate) struct Call {
-    run: Box<dyn FnOnce() + Send>,
-    /// For a registration's last call, which owns its user data: what the
-    /// queue reports abandoned if the call never runs.
-    abandons: Option<UserData>,
-}
-
-impl Call {
-    pub(crate) fn new(run: impl FnOnce() + Send + 'static) -> Self {
-        Self { run: Box::new(run), abandons: None }
-    }
-}
-
-/// A registration's claim on its queue's abandon hook, from before the
-/// registration is accepted until its last call is queued
-/// ([`Queue::push_last`]). Dropping it withdraws the claim, as a rejected
-/// registration must.
-pub(crate) struct Hold {
-    queue: Arc<Queue>,
-    id: Option<u64>,
-}
-
-impl Drop for Hold {
-    fn drop(&mut self) {
-        if let Some(id) = self.id.take() {
-            self.queue.state.lock().held.remove(&id);
-        }
-    }
-}
+type Call = Box<dyn FnOnce() + Send>;
 
 pub(crate) struct Queue {
     state: Mutex<State>,
-    abandon: mln_user_data_release,
+    pub(crate) abandon: mln_user_data_release,
     // Set while a dispatch runs calls. A dispatch that finds one running sets
     // `dispatch_requested`, which makes the running one take the calls again.
     dispatching: AtomicBool,
@@ -70,8 +39,6 @@ struct State {
     /// The calls that the running dispatch took and hasn't run yet, which a
     /// release from inside one of them abandons.
     running: VecDeque<Call>,
-    held: HashMap<u64, UserData>,
-    next_hold: u64,
     closed: bool,
     wake: Option<Arc<Wake>>,
 }
@@ -86,48 +53,13 @@ impl Queue {
         }
     }
 
-    /// Holds `user_data` for the abandon hook, if the queue has one. Fails
-    /// when the queue was released, which then can't report the user data,
-    /// so the call that names the queue fails and leaves it with the caller.
-    pub(crate) fn hold(self: &Arc<Self>, user_data: UserData) -> Result<Option<Hold>, Error> {
-        let mut state = self.state.lock();
-        if state.closed {
-            return Err(Error::invalid_state("the delivery queue was released"));
-        }
-        if self.abandon.is_none() {
-            return Ok(None);
-        }
-        let id = state.next_hold;
-        state.next_hold += 1;
-        state.held.insert(id, user_data);
-        drop(state);
-        Ok(Some(Hold { queue: Arc::clone(self), id: Some(id) }))
-    }
-
-    /// Queues a call, or gives it back when the queue is released.
-    pub(crate) fn push(&self, call: Call) -> Result<(), Call> {
-        self.append(call, None)
-    }
-
-    /// Queues a registration's last call and settles its hold, as one step
-    /// against a release.
-    pub(crate) fn push_last(&self, call: Call, hold: Option<Hold>) -> Result<(), Call> {
-        let settled = hold.and_then(|mut hold| {
-            debug_assert!(core::ptr::eq(&raw const *hold.queue, self), "a hold settles on its own queue");
-            hold.id.take()
-        });
-        self.append(call, settled)
-    }
-
-    fn append(&self, mut call: Call, settled: Option<u64>) -> Result<(), Call> {
+    /// Queues a call, or drops it and returns false when the queue is closed.
+    pub(crate) fn push(&self, call: impl FnOnce() + Send + 'static) -> bool {
+        let call = Box::new(call);
         let wake = {
             let mut state = self.state.lock();
-            // A released queue already reported the settled hold.
             if state.closed {
-                return Err(call);
-            }
-            if let Some(id) = settled {
-                call.abandons = state.held.remove(&id);
+                return false;
             }
             let was_empty = state.pending.is_empty();
             state.pending.push_back(call);
@@ -138,7 +70,7 @@ impl Queue {
         if let Some(wake) = wake {
             wake.notify();
         }
-        Ok(())
+        true
     }
 
     /// Runs the queued calls on this thread, in push order. Returns false
@@ -182,44 +114,17 @@ impl Queue {
                     None => return,
                 }
             };
-            (call.run)();
+            call();
         }
     }
 
-    /// Refuses later calls, turns the wake off, drops the queued calls, and
-    /// reports the user data of the held registrations and of the abandoned
-    /// last calls.
+    /// Drop calls outside the lock. Their cleanup may call back into the library.
     fn close(&self) {
-        let (running, pending, held, wake) = {
-            let mut state = self.state.lock();
-            state.closed = true;
-            (
-                core::mem::take(&mut state.running),
-                core::mem::take(&mut state.pending),
-                core::mem::take(&mut state.held),
-                state.wake.take(),
-            )
-        };
-        if let Some(wake) = wake {
+        let mut state = self.state.lock();
+        let closed = core::mem::replace(&mut *state, State { closed: true, ..State::default() });
+        drop(state);
+        if let Some(wake) = closed.wake {
             wake.close();
-            // This releases the wake's user data, or the push whose notify
-            // still holds the wake does when it returns.
-            drop(wake);
-        }
-        let mut abandoned: Vec<UserData> = Vec::new();
-        for call in running.into_iter().chain(pending) {
-            abandoned.extend(call.abandons);
-            drop(call.run);
-        }
-        abandoned.extend(held.into_values());
-        if let Some(abandon) = self.abandon
-            && !process_exit::exiting()
-        {
-            for user_data in abandoned {
-                // SAFETY: the host's abandon hook, with the user data of a
-                // registration whose release will never run.
-                unsafe { abandon(user_data.get()) };
-            }
         }
     }
 }
@@ -310,6 +215,7 @@ pub(crate) mod tests {
     use std::sync::atomic::AtomicUsize;
 
     use super::*;
+    use crate::callback::UserData;
     use crate::generated::types::MLN_STATUS_OK;
 
     /// What a test's callbacks did, as a string of a tag and a kind per call.
@@ -400,7 +306,7 @@ pub(crate) mod tests {
     }
 
     fn push(queue: mln_delivery_queue, call: impl FnOnce() + Send + 'static) {
-        assert!(resolve(queue).unwrap().push(Call::new(call)).is_ok());
+        assert!(resolve(queue).unwrap().push(call));
     }
 
     #[test]

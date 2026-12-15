@@ -36,8 +36,14 @@ static inline void mln_test_delivery_count_wake_release(void* user_data) {
   mln_test_pulse();
 }
 
-// Creates a queue whose wake counts into queue, which must outlive it, and
-// whose release passes the user_data it abandons to abandon.
+// A registration or completion may outlive the queue and retire on a worker.
+static inline void mln_test_delivery_count_abandoned(void* user_data) {
+  atomic_fetch_add((atomic_int*)user_data, 1);
+  mln_test_pulse();
+}
+
+// Creates a queue whose wake counts into queue, which must outlive it.
+// Abandoned calls and registrations pass their user_data to abandon.
 static inline void mln_test_delivery_queue_create_abandoning(
   mln_test_delivery_queue* queue, mln_user_data_release abandon
 ) {

@@ -129,8 +129,9 @@ pub type mln_acquired_frame = u64;
 pub type mln_render_frame_batch = u64;
 /** A queue that holds callback calls until the caller dispatches them.
 
- Once you dispose of it, the calls in it, and any that registrations would
- add later, never run.*/
+ Disposing of the queue discards pending calls and refuses new ones. A
+ call already in progress can finish. Disposal doesn't wait for it or
+ unregister callbacks that use the queue.*/
 pub type mln_delivery_queue = u64;
 /** A builder that collects style and rendering registrations for a registry.
 
@@ -163,9 +164,11 @@ pub struct mln_buffer_view {
 /** Frees the `user_data` of a callback registration.
 
  Lifetimes:
- Native calls it once, after the last call to the registration's callback.
- When the function that takes the registration fails, native never calls it,
- and the caller still owns `user_data`.*/
+ If the function rejects the registration, the caller keeps `user_data`.
+ For an accepted registration, native calls `release_user_data` once after
+ the last callback. For a queued registration, dispatch runs the release.
+ If queue disposal prevents that release, native calls the queue's
+ `release_abandoned_user_data` instead, if set.*/
 pub type mln_user_data_release = ::core::option::Option<
     unsafe extern "C" fn(user_data: *mut ::core::ffi::c_void),
 >;
@@ -215,9 +218,10 @@ pub type mln_completion_callback = ::core::option::Option<
  lock that the callback takes across a library call.
 
  Lifetimes:
- When the function returns MLN_STATUS_OK, the callback runs once, and it can
- run before the function returns. When the function fails, the callback
- never runs. A command also accepts a null `completion` when the caller
+ When the function returns MLN_STATUS_OK, the callback runs once unless
+ you dispose of its queue before delivery. It can run before the function
+ returns. When the function fails, the callback never runs and you keep
+ `user_data`. A command also accepts a null `completion` when the caller
  doesn't need its result.*/
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -2561,9 +2565,19 @@ pub struct mln_delivery_queue_options {
     /** Tells the caller when the empty queue gains calls. Dispatch the queue after
  each wake.*/
     pub wake: mln_wake,
-    /** Runs in place of a registration's release function when you dispose of
- the queue before that function can run. Null leaves that user data
- unreleased.*/
+    /** Frees `user_data` when queue disposal prevents an accepted registration's
+ release or an accepted completion's callback from running. This includes
+ completions without a release function. Null leaves that data unreleased.
+
+ Threads:
+ Use a native function safe on any thread. The host environment may
+ already be gone. Do not call into its runtime.
+
+ Lifetimes:
+ Runs once after the last use, possibly after disposal returns. Keep
+ the function callable until then. A registration can retain its data
+ indefinitely. For example, a process-wide log handler keeps its data
+ until you clear or replace it.*/
     pub release_abandoned_user_data: mln_user_data_release,
 }
 pub const MLN_RENDERED_QUERY_GEOMETRY_TYPE_POINT: mln_rendered_query_geometry_type = 1;

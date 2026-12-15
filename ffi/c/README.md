@@ -307,8 +307,17 @@ mln_status mln_log_set_callback(
 );
 ```
 
-- The library calls `release_user_data` once, after the last call to the
-  callback.
+- A rejected registration or completion leaves `user_data` with the caller. An
+  accepted one keeps the data alive through the last callback. For queued
+  callbacks, dispatch also runs `release_user_data` when supplied.
+- Disposing of a queue stops delivery. It neither unregisters callbacks nor
+  waits for their data to be freed. For orderly teardown, keep dispatching until
+  the releases and completions the host needs have run.
+- A binding that needs cleanup after queue disposal supplies
+  `release_abandoned_user_data`. It must be native code that can run on any
+  thread after the host environment is gone. The TypeScript binding, for
+  example, deletes a JavaScript reference during normal dispatch. Its
+  abandonment hook just calls `free` on the native allocation.
 - A registration struct stays a struct even when it holds a single callback, so
   it can gain members without breaking callers.
 - Every callback accepts a delivery queue. A callback that the library needs an
