@@ -46,12 +46,11 @@ use crate::layer::paint_property_binder::{LayerBinders, PaintBinders};
 use crate::layer::render_layer::{
     EvaluateCx, Evaluation, Layer, LayerValues, OnTerrain, PrepareCx, RenderLayerBase, ShadersCx, TileCx, UpdateCx,
 };
-use crate::layer::tile_input::{Features, NoTiles, TileData};
+use crate::layer::tile_input::{DemTiles, Features, NoTiles, RasterTiles, TileData};
 use crate::render::layer_composite::Composite;
 use crate::render::static_data::RenderStaticData;
 use crate::render::terrain::SurfaceLight;
 use crate::render::tile::FrameTile;
-use crate::source::{DemTiles, RasterTiles};
 use crate::text::glyph::GlyphID;
 use crate::tile::OverscaledTileID;
 use crate::tile_store::tile_cover::{TileCoverParameters, tile_cover};

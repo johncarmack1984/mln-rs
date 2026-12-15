@@ -17,8 +17,8 @@
 //! 1. What it draws from, its [`Layer::Input`]: a geometry source's tiles,
 //!    whose features a [`Layout`] lays out into a [`Bucket`] per tile on a
 //!    tile worker ([`Features`]); a raster or image source's tiles, each
-//!    tile's image ([`RasterTiles`](crate::source::RasterTiles), [`RasterTile`]); a raster-dem source's
-//!    tiles, each tile's elevations ([`DemTiles`](crate::source::DemTiles), [`DemContents`]); or
+//!    tile's image ([`RasterTiles`], [`RasterTile`]); a raster-dem source's
+//!    tiles, each tile's elevations ([`DemTiles`], [`DemContents`]); or
 //!    nothing, for a layer without a source ([`NoTiles`]). The registration
 //!    doesn't compile for an input of another kind of source than the style
 //!    half names.
@@ -139,7 +139,9 @@ pub use crate::layer::render_layer::{
     DynamicPlacementParams, EvaluateCx, Evaluation, FrameQuery, Layer, LayerValues, OnTerrain, PrepareCx, ShadersCx,
     TileCx, UpdateCx,
 };
-pub use crate::layer::tile_input::{Features, ImageId, LayerBucket, NoTiles, RasterTile, TileData, TileInput};
+pub use crate::layer::tile_input::{
+    DemTiles, Features, ImageId, LayerBucket, NoTiles, RasterTile, RasterTiles, TileData, TileInput,
+};
 pub use crate::query::feature_index::{Hit, QueryRegion};
 #[doc(hidden)]
 pub use crate::render::shared_targets::{Router, Routes};

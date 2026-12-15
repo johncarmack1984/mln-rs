@@ -69,6 +69,10 @@ impl<'a> TileMut<'a> {
         self.tile
     }
 
+    pub(crate) fn tile_kind(&self) -> crate::source::TileKind {
+        self.source.kind
+    }
+
     #[cfg(test)]
     pub(crate) fn parts(&mut self) -> (&mut SourceInfo, &mut Tile) {
         (self.source, self.tile)
@@ -123,6 +127,7 @@ impl<'a> TileMut<'a> {
             origin_copy = state.map(|state| (state, answer));
         }
         if let Some(mut origin) = self.source.origin.take() {
+            self.tile.load.source_version = origin.source_version();
             self.tile.load.state = Some(origin.start(origin_copy, self));
             self.source.origin = Some(origin);
         }
@@ -166,15 +171,34 @@ impl<'a> TileMut<'a> {
         }
     }
 
-    /// Sets how much the cover needs the tile, which its origin acts on.
+    /// Sets how much the cover needs the tile, notifying its origin on first
+    /// assignment and whenever necessity changes.
     pub(crate) fn set_necessity(&mut self, necessity: TileNecessity) {
-        let previous = std::mem::replace(&mut self.tile.load.necessity, necessity);
-        self.with_origin(|origin, state, tile| origin.set_necessity(state, previous, tile));
+        let previous = self.tile.load.necessity.replace(necessity);
+        if previous != Some(necessity) {
+            self.with_origin(|origin, state, tile| origin.set_necessity(state, previous, tile));
+        }
+    }
+
+    /// Refreshes the tile if its recorded source version lags behind its
+    /// origin's [`source_version`](crate::source::TileOrigin::source_version).
+    pub(crate) fn refresh_if_stale(&mut self) {
+        let Some(version) = self.source.origin.as_deref().map(ErasedOrigin::source_version) else {
+            return;
+        };
+        if self.tile.load.source_version == version {
+            return;
+        }
+        self.with_origin(|origin, state, tile| {
+            if origin.refresh(state, tile) {
+                tile.tile.load.source_version = version;
+            }
+        });
     }
 
     /// Retries a required tile's failed loads.
     pub(crate) fn retry_failed_load(&mut self) {
-        if self.tile.load.necessity != TileNecessity::Required {
+        if self.tile.load.necessity() != TileNecessity::Required {
             return;
         }
         self.with_origin(|origin, state, tile| origin.retry(state, tile));
@@ -188,11 +212,11 @@ impl<'a> TileMut<'a> {
     /// Takes in a geometry tile's `data`, which a load delivered: `None` for
     /// an empty tile (installed inline without a worker).
     pub(crate) fn take_data(&mut self, data: Option<TileData>) {
-        self.tile.load.status = LoadStatus::Ready;
-        self.tile.load.stand_in = StandIn::Normal;
         let Pipeline::Layout(layout) = &mut self.tile.pipeline else {
             return;
         };
+        self.tile.load.status = LoadStatus::Ready;
+        self.tile.load.stand_in = StandIn::Normal;
         if let Some(data) = data {
             let key = DataKey { source: self.source.key, tile: self.tile.id.canonical, load: self.source.next() };
             layout.data = Some(LoadedGeometry { key, data });
@@ -238,12 +262,12 @@ impl<'a> TileMut<'a> {
     /// Takes in a raster or raster-dem tile's encoded image, which a load
     /// delivered. A tile without one installs `Contents::Empty` inline.
     pub(crate) fn take_image(&mut self, data: Option<Data>) {
-        self.tile.load.status = LoadStatus::Ready;
-        self.tile.load.stand_in = StandIn::Normal;
         let generation = self.source.next();
         let Pipeline::Decode(decode) = &mut self.tile.pipeline else {
             return;
         };
+        self.tile.load.status = LoadStatus::Ready;
+        self.tile.load.stand_in = StandIn::Normal;
         if let Some(image) = data {
             decode.queue(generation, image);
             self.report();

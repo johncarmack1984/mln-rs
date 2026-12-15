@@ -595,7 +595,7 @@ impl Map {
                     if let (Some(previous), Some(source)) = (previous, self.style.source(&load.id))
                         && self
                             .registry
-                            .source_type(source.info().name)
+                            .source_type(source.info().name())
                             .is_some_and(|source_type| source_type.metadata_changed(&previous, source))
                     {
                         self.emit(MapEvent::SourceChanged { source_id: load.id.to_string() });
@@ -1159,14 +1159,9 @@ impl Map {
     /// Adds `source` to the style, last, and starts loading its description.
     /// Fails with [`ErrorKind::AlreadyExists`](mln_style::error::ErrorKind) if the
     /// style has a source with its id, and with `InvalidArgument` if the
-    /// dynamic type isn't registered here or a layer can't draw this kind.
+    /// source type isn't registered here or a layer can't draw this kind.
     pub fn add_source(&mut self, source: Source) -> Result<(), Error> {
-        if let Some(data) = mln_style::source::dynamic::DynamicSourceData::recover(&source)
-            && !self
-                .registry()
-                .source_type(source.info().name)
-                .is_some_and(|ty| std::ptr::addr_eq(ty.style(), data.dynamic_type()))
-        {
+        if !self.registry().source_type(source.info().name()).is_some_and(|ty| ty.style().info() == source.info()) {
             return Err(Error::invalid_argument("source type is not registered on this map"));
         }
         self.edit_style(|style| style.apply(Edit::AddSource(source)))

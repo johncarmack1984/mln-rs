@@ -97,7 +97,7 @@ pub(crate) struct RenderOrchestrator {
     /// The style's sources in id order, the order of the per-source pass.
     sources_by_id: Vec<Source>,
 
-    render_sources: HashMap<String, Box<dyn RenderSource>>,
+    render_sources: HashMap<String, RenderSource>,
     /// The render layers, in the style's order: a layer's index is its
     /// place in the drawing order. A layer whose type has no render layer
     /// has none.
@@ -674,11 +674,7 @@ struct SourceContents<'a> {
 impl<'a> SourceContents<'a> {
     /// What the render tiles of `source`, an id and its render source,
     /// show, from `store`; none for no source.
-    fn of(
-        &mut self,
-        source: Option<(&'a str, &'a dyn RenderSource)>,
-        store: &'a TileStore,
-    ) -> &[Option<TileContent<'a>>] {
+    fn of(&mut self, source: Option<(&'a str, &'a RenderSource)>, store: &'a TileStore) -> &[Option<TileContent<'a>>] {
         let Some((id, source)) = source else {
             return &[];
         };
@@ -703,18 +699,17 @@ fn layer_source_id(layer: &dyn RenderLayer) -> Option<&str> {
 /// update found.
 fn layer_source<'a, 'c>(
     layer: &dyn RenderLayer,
-    render_sources: &'a HashMap<String, Box<dyn RenderSource>>,
+    render_sources: &'a HashMap<String, RenderSource>,
     tile_store: &'a TileStore,
     found: &'a [FoundTile],
     contents: &'c mut SourceContents<'a>,
 ) -> Option<FrameSourceTiles<'c>> {
-    let source = layer_source_id(layer).and_then(|id| render_sources.get_key_value(id));
-    let (id, source) = source.map(|(id, source)| (id.as_str(), &**source))?;
+    let (id, source) = layer_source_id(layer).and_then(|id| render_sources.get_key_value(id))?;
     Some(FrameSourceTiles::new(
         source.render_tiles(),
-        contents.of(Some((id, source)), tile_store),
+        contents.of(Some((id.as_str(), source)), tile_store),
         found,
-        source.clip_occluders(),
+        source.clip_occluders(tile_store),
     ))
 }
 

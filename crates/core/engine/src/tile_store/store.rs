@@ -13,7 +13,6 @@ use std::sync::Arc;
 
 use mln_style::error::Error;
 use mln_style::hash::{HashMap, HashSet};
-use mln_style::layer::SourceKind;
 use mln_style::sort;
 use mln_style::tileset::RasterEncoding;
 
@@ -31,9 +30,9 @@ use crate::placement::{BucketKey, LaidBuckets};
 use crate::render::events::RendererEvent;
 use crate::render::orchestrator::drop_on_workers;
 use crate::render::tile::RenderTile;
-use crate::source::Cover;
 use crate::source::erased::ErasedOrigin;
 use crate::source::source_state::SourceFeatureState;
+use crate::source::{Cover, TileKind};
 use crate::storage::FileSource;
 use crate::text::glyph_store::GlyphStore;
 use crate::tile::OverscaledTileID;
@@ -206,7 +205,7 @@ pub(crate) struct SourceInfo {
     pub(crate) key: SourceKey,
     pub(crate) id: String,
     /// The kind of data the origin delivers.
-    pub(crate) kind: SourceKind,
+    pub(crate) kind: TileKind,
     /// Where the tiles get their data; `None` only while one of its hooks
     /// has it.
     pub(crate) origin: Option<Box<dyn ErasedOrigin>>,
@@ -498,7 +497,13 @@ impl TileStore {
                         let running = |tile: &Tile| tile.pipeline.in_flight().is_some_and(|job| job.id == id);
                         match find(&mut self.sources, tile, running) {
                             Some((source, tile)) => {
-                                source.update(&tile, &mut self.ctx, |tile| tile.apply_reply(lane, id, body));
+                                let in_cover = source.is_in_cover(&tile);
+                                source.update(&tile, &mut self.ctx, |tile| {
+                                    tile.apply_reply(lane, id, body);
+                                    if in_cover && !tile.tile().pipeline.is_active() {
+                                        tile.refresh_if_stale();
+                                    }
+                                });
                             }
                             None => drop_on_workers(&self.ctx.pool, body),
                         }

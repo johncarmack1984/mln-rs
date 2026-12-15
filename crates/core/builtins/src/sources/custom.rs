@@ -6,6 +6,7 @@ use geojson::GeoJson;
 use mln_engine::source::{TileReply, TileRequest, TileSourceOptions, TileTimes};
 use mln_engine::tile::{MltTile, MvtTile, TileData};
 use mln_style::constants;
+use mln_style::conversion::Convertible;
 use mln_style::crs::WorldMapping;
 use mln_style::error::Error;
 use mln_style::geo::{LatLng, LatLngBounds};
@@ -38,79 +39,99 @@ impl Default for GeometryOptions {
     }
 }
 
+fn optional_member<'v, T>(
+    value: &'v Convertible<'_>,
+    name: &str,
+    read: impl FnOnce(&Convertible<'v>) -> Option<T>,
+) -> Result<Option<T>, String> {
+    value.object_member(name).map(|member| read(&member).ok_or_else(|| format!("invalid {name}"))).transpose()
+}
+
+fn non_negative_u32(value: &Convertible<'_>) -> Option<u32> {
+    let n = value.to_double()?;
+    ((0.0..=f64::from(u32::MAX)).contains(&n) && n.fract() == 0.0).then_some(n as u32)
+}
+
+fn parse_bounds(value: &Convertible<'_>) -> Result<LatLngBounds, String> {
+    if !value.is_array() || value.array_length() != 4 {
+        return Err("bounds must be an array of 4 numbers".to_owned());
+    }
+    let [Some(west), Some(south), Some(east), Some(north)] = std::array::from_fn(|i| value.array_member(i).to_double())
+    else {
+        return Err("bounds must be an array of 4 numbers".to_owned());
+    };
+    let sw = LatLng::new(south, west).map_err(|e| e.message)?;
+    let ne = LatLng::new(north, east).map_err(|e| e.message)?;
+    if south > north || west > east {
+        return Err("bounds southwest must be less than or equal to northeast".into());
+    }
+    Ok(LatLngBounds::hull(sw, ne))
+}
+
 impl Options {
     /// Applies a source's standard style members, leaving custom members to the provider.
     pub fn resolve(&self, kind: SourceKind, options_json: &str) -> Result<Self, String> {
         let value: serde_json::Value = serde_json::from_str(options_json).map_err(|e| e.to_string())?;
-        let obj = value.as_object().ok_or("source options must be a JSON object")?;
+        let conv = Convertible::from(&value);
+        if !conv.is_object() {
+            return Err("source options must be a JSON object".into());
+        }
         let mut options = self.clone();
         let grid = &mut options.grid;
-        let number =
-            |key: &str| obj.get(key).map(|v| v.as_f64().ok_or_else(|| format!("{key} must be a number"))).transpose();
-        let integer = |key: &str| -> Result<Option<u32>, String> {
-            number(key)?
-                .map(|n| {
-                    if (0.0..=f64::from(u32::MAX)).contains(&n) && n.fract() == 0.0 {
-                        Ok(n as u32)
-                    } else {
-                        Err(format!("{key} must be a non-negative integer"))
-                    }
-                })
-                .transpose()
-        };
-        if let Some(n) = number("minzoom")? {
+        if let Some(n) = optional_member(&conv, "minzoom", Convertible::to_double)? {
             grid.zoom_range.min = zoom(n, "min_zoom").map_err(|e| e.message)?;
         }
-        if let Some(n) = number("maxzoom")? {
+        if let Some(n) = optional_member(&conv, "maxzoom", Convertible::to_double)? {
             grid.zoom_range.max = zoom(n, "max_zoom").map_err(|e| e.message)?;
         }
-        if let Some(n) = integer("tileSize")? {
+        if let Some(n) = optional_member(&conv, "tileSize", non_negative_u32)? {
             grid.tile_size = TileSourceOptions::tile_size(n).map_err(|e| e.message)?;
         }
-        if let Some(v) = obj.get("scheme") {
-            grid.scheme = match v.as_str() {
-                Some("xyz") => Scheme::Xyz,
-                Some("tms") => Scheme::Tms,
+        if let Some(scheme) = optional_member(&conv, "scheme", Convertible::to_string)? {
+            grid.scheme = match scheme.as_str() {
+                "xyz" => Scheme::Xyz,
+                "tms" => Scheme::Tms,
                 _ => return Err("expected xyz or tms tile scheme".into()),
             };
         }
-        if let Some(v) = obj.get("bounds") {
-            let [west, south, east, north]: [f64; 4] =
-                serde_json::from_value(v.clone()).map_err(|e| format!("invalid bounds: {e}"))?;
-            let sw = LatLng::new(south, west).map_err(|e| e.message)?;
-            let ne = LatLng::new(north, east).map_err(|e| e.message)?;
-            if south > north || west > east {
-                return Err("bounds southwest must be less than or equal to northeast".into());
-            }
-            grid.bounds = Some(LatLngBounds::hull(sw, ne));
+        if let Some(bounds) = conv.object_member("bounds") {
+            grid.bounds = Some(parse_bounds(&bounds)?);
         }
-        if let Some(v) = obj.get("attribution") {
-            let s = v.as_str().ok_or("attribution must be a string")?;
-            if s.contains('\0') {
+        if let Some(attribution) = optional_member(&conv, "attribution", Convertible::to_string)? {
+            if attribution.contains('\0') {
                 return Err("attribution must not contain NUL bytes".into());
             }
-            grid.attribution = (!s.is_empty()).then(|| s.to_owned());
+            grid.attribution = (!attribution.is_empty()).then_some(attribution);
         }
-        if let Some(v) = obj.get("encoding") {
-            grid.dem_encoding = match v.as_str() {
-                Some("mapbox") => RasterEncoding::Mapbox,
-                Some("terrarium") => RasterEncoding::Terrarium,
-                _ => return Err("expected mapbox or terrarium encoding".into()),
+        if let Some(encoding) = optional_member(&conv, "encoding", Convertible::to_string)? {
+            let factor = |name, default| -> Result<f32, String> {
+                Ok(optional_member(&conv, name, Convertible::to_number)?.unwrap_or(default))
+            };
+            grid.dem_encoding = match encoding.as_str() {
+                "mapbox" => RasterEncoding::Mapbox,
+                "terrarium" => RasterEncoding::Terrarium,
+                "custom" => RasterEncoding::Custom {
+                    red_factor: factor("redFactor", 1.0)?,
+                    green_factor: factor("greenFactor", 1.0)?,
+                    blue_factor: factor("blueFactor", 1.0)?,
+                    base_shift: factor("baseShift", 0.0)?,
+                },
+                _ => return Err("expected mapbox, terrarium, or custom encoding".into()),
             };
         }
-        if let Some(n) = integer("buffer")? {
+        if let Some(n) = optional_member(&conv, "buffer", non_negative_u32)? {
             options.geometry.buffer = n;
         }
-        if let Some(n) = number("tolerance")? {
+        if let Some(n) = optional_member(&conv, "tolerance", Convertible::to_double)? {
             options.geometry.tolerance = n;
         }
-        if let Some(v) = obj.get("clip") {
-            options.geometry.clip = v.as_bool().ok_or("clip must be a boolean")?;
+        if let Some(clip) = optional_member(&conv, "clip", Convertible::to_bool)? {
+            options.geometry.clip = clip;
         }
-        if let Some(v) = obj.get("wrap") {
-            options.geometry.wrap = v.as_bool().ok_or("wrap must be a boolean")?;
+        if let Some(wrap) = optional_member(&conv, "wrap", Convertible::to_bool)? {
+            options.geometry.wrap = wrap;
         }
-        options.check(kind == SourceKind::Geometry || obj.contains_key("buffer")).map_err(|e| e.message)?;
+        options.check(kind == SourceKind::Geometry || conv.object_member("buffer").is_some()).map_err(|e| e.message)?;
         Ok(options)
     }
 
@@ -170,19 +191,20 @@ pub fn deliver(
             let size = options.grid.tile_size;
             request.build(times, move |req| {
                 let features = tile_features(geojson, &req.canonical(), &geometry, size, req.world());
-                TileReply::Geometry(TileData::Features(Arc::new(features)))
+                TileReply::Data(mln_engine::source::TilePayload::Geometry(TileData::Features(Arc::new(features))))
             });
             return Ok(());
         }
-        (SourceKind::Geometry, Response::Mvt(bytes)) => {
-            TileReply::Geometry(TileData::Mvt(MvtTile::new(Arc::new(bytes.to_vec()))))
-        }
-        (SourceKind::Geometry, Response::Mlt(bytes)) => {
-            TileReply::Geometry(TileData::Mlt(MltTile::new(Arc::new(bytes.to_vec()))))
-        }
+        (SourceKind::Geometry, Response::Mvt(bytes)) => TileReply::Data(mln_engine::source::TilePayload::Geometry(
+            TileData::Mvt(MvtTile::new(Arc::new(bytes.to_vec()))),
+        )),
+        (SourceKind::Geometry, Response::Mlt(bytes)) => TileReply::Data(mln_engine::source::TilePayload::Geometry(
+            TileData::Mlt(MltTile::new(Arc::new(bytes.to_vec()))),
+        )),
         (_, Response::Image([])) => return Err(Error::invalid_argument("image bytes must not be empty")),
-        (SourceKind::Raster, Response::Image(bytes)) => TileReply::Raster(Arc::new(bytes.to_vec())),
-        (SourceKind::RasterDem, Response::Image(bytes)) => TileReply::Dem(Arc::new(bytes.to_vec())),
+        (SourceKind::Raster | SourceKind::RasterDem, Response::Image(bytes)) => {
+            TileReply::Data(mln_engine::source::TilePayload::Image(Arc::new(bytes.to_vec())))
+        }
         _ => return Err(Error::invalid_argument("tile format does not match source kind")),
     };
     request.deliver(reply, times);
@@ -300,5 +322,16 @@ mod tests {
         assert!(resolve(r#"{"tolerance":-1}"#).is_err());
         assert!(resolve(r#"{"clip":"yes"}"#).is_err());
         assert!(resolve(r#"{"wrap":1}"#).is_err());
+
+        let custom_dem = defaults
+            .resolve(
+                SourceKind::RasterDem,
+                r#"{"encoding":"custom","redFactor":6553.6,"greenFactor":25.6,"blueFactor":0.1,"baseShift":10000}"#,
+            )
+            .unwrap();
+        assert_eq!(
+            custom_dem.grid.dem_encoding,
+            RasterEncoding::Custom { red_factor: 6553.6, green_factor: 25.6, blue_factor: 0.1, base_shift: 10000.0 }
+        );
     }
 }

@@ -59,8 +59,8 @@ pub(crate) enum StandIn {
 /// A tile's loading: what the cover asks of it, its latest load, and its
 /// origin's state of it.
 pub(crate) struct Load {
-    /// How much the cover last needed the tile.
-    pub(crate) necessity: TileNecessity,
+    /// How much the cover last needed the tile; `None` until assigned.
+    pub(crate) necessity: Option<TileNecessity>,
     /// When the tile's requests start among those waiting, shared with
     /// them.
     pub(crate) order: RequestOrder,
@@ -72,6 +72,8 @@ pub(crate) struct Load {
     pub(crate) stand_in: StandIn,
     /// The tile has done what it can while optional.
     pub(crate) tried_optional: bool,
+    /// The `TileOrigin::source_version` this tile has caught up to.
+    pub(crate) source_version: u64,
     pub(crate) times: TileTimes,
     /// The origin's state of the tile: `None` until the origin starts the
     /// tile, and while one of its hooks has it.
@@ -85,15 +87,21 @@ impl Load {
         let order = RequestOrder::default();
         order.set(TileLoadOrder::UNWANTED.value());
         Load {
-            necessity: TileNecessity::Optional,
+            necessity: None,
             order,
             current: None,
             status: LoadStatus::Loading,
             stand_in: StandIn::Normal,
             tried_optional: false,
+            source_version: 0,
             times: TileTimes::default(),
             state: None,
         }
+    }
+
+    /// How much the cover currently needs the tile (`Optional` before first assignment).
+    pub(crate) fn necessity(&self) -> TileNecessity {
+        self.necessity.unwrap_or(TileNecessity::Optional)
     }
 
     /// Whether the tile's latest load has answered (ready or failed), rather

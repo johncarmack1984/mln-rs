@@ -23,7 +23,7 @@ pub struct ImageSourceOptions {
 }
 
 impl StyleSourceType for ImageSourceType {
-    const INFO: SourceTypeInfo = SourceTypeInfo { name: "image", layer_kind: SourceKind::Raster, from_json: true };
+    const INFO: SourceTypeInfo = SourceTypeInfo::borrowed("image", SourceKind::Raster, true);
 
     type Options = ImageSourceOptions;
 

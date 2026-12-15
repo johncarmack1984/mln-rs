@@ -253,9 +253,11 @@ pub struct LayerUpdateParameters<'a> {
     pub update_parameters: &'a UpdateParameters,
     /// The layer's source, `None` for a layer without one or a source type
     /// the renderer has no render source for.
-    pub(crate) source: Option<&'a dyn RenderSource>,
+    pub(crate) source: Option<&'a RenderSource>,
     /// What each of the source's render tiles shows, at its index.
     pub(crate) contents: &'a [Option<TileContent<'a>>],
+    /// Uncovered ideal regions overlapping a rendered ancestor, sorted by id.
+    pub(crate) occluders: &'a [UnwrappedTileID],
     /// The images of the style.
     pub images: &'a ImageStore,
     /// The tiles of the frame's layers, as their updates find them, which
@@ -265,13 +267,13 @@ pub struct LayerUpdateParameters<'a> {
 
 impl<'a> LayerUpdateParameters<'a> {
     /// The source's tiles, and their indexes in `order`; `None` for a layer
-    /// without a source or a source without tiles.
+    /// without a source.
     #[must_use]
     pub(crate) fn tiles(&self, order: TileOrder) -> Option<(FrameSourceTiles<'a>, &'a [usize])> {
         let source = self.source?;
         Some((
-            FrameSourceTiles::new(source.render_tiles(), self.contents, &[], source.clip_occluders()),
-            source.tile_order(order)?,
+            FrameSourceTiles::new(source.render_tiles(), self.contents, &[], self.occluders),
+            source.tile_order(order),
         ))
     }
 }

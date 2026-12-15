@@ -24,16 +24,15 @@ pub struct RasterKind;
 pub struct RasterDemKind;
 
 impl TilesetKind for VectorKind {
-    const INFO: SourceTypeInfo = SourceTypeInfo { name: "vector", layer_kind: SourceKind::Geometry, from_json: true };
+    const INFO: SourceTypeInfo = SourceTypeInfo::borrowed("vector", SourceKind::Geometry, true);
 }
 
 impl TilesetKind for RasterKind {
-    const INFO: SourceTypeInfo = SourceTypeInfo { name: "raster", layer_kind: SourceKind::Raster, from_json: true };
+    const INFO: SourceTypeInfo = SourceTypeInfo::borrowed("raster", SourceKind::Raster, true);
 }
 
 impl TilesetKind for RasterDemKind {
-    const INFO: SourceTypeInfo =
-        SourceTypeInfo { name: "raster-dem", layer_kind: SourceKind::RasterDem, from_json: true };
+    const INFO: SourceTypeInfo = SourceTypeInfo::borrowed("raster-dem", SourceKind::RasterDem, true);
 }
 
 /// A source type whose tiles a tileset lists.

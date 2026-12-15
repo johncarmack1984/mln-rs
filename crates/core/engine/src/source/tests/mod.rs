@@ -209,7 +209,7 @@ struct Frames {
     requests: Arc<AtomicUsize>,
     source: Source,
     store: TileStore,
-    render_source: Box<dyn RenderSource>,
+    render_source: RenderSource,
     layers: Vec<Arc<dyn ErasedEvaluatedLayer>>,
     prefetch_zoom_delta: u8,
     latitude: f64,

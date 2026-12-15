@@ -3,7 +3,7 @@
 //!
 //! ```no_run
 //! use mln_rs::mln_style::layer::SourceKind;
-//! use mln_rs::source::{RegistryBuilder, TileSourceType, TileReply, TileRequest};
+//! use mln_rs::source::{RegistryBuilder, TilePayload, TileReply, TileRequest, TileSourceType};
 //! use mln_rs::{Context, ContextOptions, MapOptions};
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -16,7 +16,7 @@
 //! # map.set_style_json(r#"{"version":8,"sources":{},"layers":[]}"#).unwrap();
 //! let (source, tiles) = photos.source("aerial", Default::default(), move |request: TileRequest| {
 //!     let image = images.get(&request.id()).cloned();
-//!     request.respond(Ok(image.map_or(TileReply::Empty, TileReply::Raster)));
+//!     request.respond(Ok(image.map_or(TileReply::Empty, |bytes| TileReply::Data(TilePayload::Image(bytes)))));
 //! })?;
 //! map.add_source(source)?;
 //! # Ok(())
@@ -33,16 +33,20 @@
 //!
 //! For a source type with its own loading policy, implement the engine half
 //! ([`SourceType`], with its description's [`Load`], its [`Supply`] of
-//! tiles from a [`DataOrigin`] or of an image, and the kinds of data it
-//! supplies: [`GeometryTiles`], [`RasterTiles`] and [`DemTiles`]), the style
-//! half ([`StyleSourceType`] and its [`SourceTypeInfo`]), and the
-//! registration ([`RegistryBuilder::add_source_type`]).
+//! tiles from a [`TileOrigin`] delivering [`TilePayload`] or of a
+//! [`SourceImage`]), the style half ([`StyleSourceType`] and its
+//! [`SourceTypeInfo`]), and the registration
+//! ([`RegistryBuilder::add_source_type`]).
 //!
 //! `mln_engine::source` describes the contract. What an origin fetches with
 //! and the tiles it delivers are [`mln_engine::storage`]'s
 //! and [`mln_engine::tile`]'s.
 
-pub use mln_engine::source::*;
+pub use mln_engine::source::{
+    Cover, Described, Fetch, Load, LoadContext, MapSettings, OfflineResources, OptionsOf, OriginUpdate, Replier,
+    Respond, SourceImage, SourceType, Supply, TileInvalidator, TileNecessity, TileOperation, TileOrigin, TilePayload,
+    TileReply, TileRequest, TileSelection, TileSourceOptions, TileSourceType, TileTimes, WorldCopy,
+};
 pub use mln_engine::{Registry, RegistryBuilder};
 pub use mln_style::expression::functions::RegisterError;
 pub use mln_style::source::{ErasedDescription, SourceCommon, SourceData, SourceTypeInfo, StyleSourceType};

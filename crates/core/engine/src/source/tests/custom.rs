@@ -29,7 +29,7 @@ use crate::{Map, MapMode, MapOptions};
 struct Scene {
     test: SourceTest,
     source: Source,
-    render: Box<dyn RenderSource>,
+    render: RenderSource,
     store: TileStore,
     requests: Receiver<TileRequest>,
     refresh: TileInvalidator,
@@ -110,7 +110,7 @@ fn point(n: u64) -> TileReply {
         geometry: Some(geo_types::Point::new(4096, 4096).into()),
         ..Default::default()
     };
-    TileReply::Geometry(TileData::Features(Arc::new(vec![feature])))
+    TileReply::Data(crate::source::TilePayload::Geometry(TileData::Features(Arc::new(vec![feature]))))
 }
 
 #[test]
@@ -261,7 +261,7 @@ fn one_tms_row_refreshes_without_disturbing_the_other_tiles() {
     let request = scene.request();
     assert_eq!(request.id(), ids[0]);
     assert!(scene.requests.try_recv().is_err());
-    request.respond(Ok(TileReply::Raster(crate::tests::png(4, 4))));
+    request.respond(Ok(TileReply::Data(crate::source::TilePayload::Image(crate::tests::png(4, 4)))));
     scene.settle();
     let tiles = scene.store.source(scene.render.tiles().unwrap()).unwrap();
     let refreshed = tiles
@@ -349,7 +349,7 @@ fn invalidation_discards_pending_and_already_queued_answers() {
 #[case::missing(Some(Ok(TileReply::Missing)), false, false)]
 #[case::failed(Some(Err(Error::failed("offline"))), false, true)]
 #[case::abandoned(None, false, true)]
-#[case::wrong_kind(Some(Ok(point(1))), false, true)]
+#[case::wrong_kind_geometry(Some(Ok(point(1))), false, true)]
 fn replies_settle_the_tile(
     #[case] answer: Option<Result<TileReply, Error>>,
     #[case] renderable: bool,
@@ -380,7 +380,7 @@ fn an_inline_reply_decodes_a_dem_tile_without_cancelling_the_fetch() {
         .source("source", TileSourceOptions::default(), move |request: TileRequest| {
             let send = send.clone();
             request.on_cancel(move || send.send(()).unwrap());
-            request.respond(Ok(TileReply::Dem(crate::tests::dem_png(1))));
+            request.respond(Ok(TileReply::Data(crate::source::TilePayload::Image(crate::tests::dem_png(1)))));
         })
         .unwrap();
     let test = SourceTest::new();
@@ -418,9 +418,14 @@ fn a_retry_reopens_the_failed_tile_immediately_and_shares_it_across_copies() {
     let mut scene = Scene::new(SourceKind::Raster, TileSourceOptions::default());
     scene.test.transform.resize(Size::new(1280, 256)).unwrap();
     scene.frame(true);
-    scene.request().fail_retrying(Error::failed("offline"));
+    let first = scene.request();
+    let (send, released) = channel();
+    first.on_release(move || send.send(()).unwrap());
+    first.fail_retrying(Error::failed("offline"));
     scene.settle();
+    assert!(released.try_recv().is_err(), "entry is still held until retired");
     scene.store.retry_failed();
+    released.try_recv().expect("retiring the failed entry must fire on_release");
     assert!(!scene.render.is_loaded(&scene.store));
     let retry = scene.request();
     assert!(scene.requests.try_recv().is_err());
@@ -456,6 +461,27 @@ fn optional_tiles_are_only_requested_when_enabled(#[case] fetches_optional: bool
     let requests: Vec<_> = scene.requests.try_iter().collect();
     assert!(requests.iter().any(|req| req.necessity() == TileNecessity::Required));
     assert_eq!(requests.iter().any(|req| req.necessity() == TileNecessity::Optional), fetches_optional);
+}
+
+#[rstest]
+#[case::disabled(false)]
+#[case::enabled(true)]
+fn continuous_prefetch_tiles_respect_fetches_optional(#[case] fetches_optional: bool) {
+    let mut scene = Scene::new(SourceKind::Raster, TileSourceOptions { fetches_optional, ..Default::default() });
+    scene.test.look_at(LatLng::default(), 4.0);
+    let layers = Tiled::Raster.layers();
+    let mut params = scene.test.parameters(MapMode::Continuous, None);
+    params.prefetch_zoom_delta = 4;
+    scene.render.update(&mut scene.store, scene.source.clone(), &layers, true, false, &params);
+    scene.store.drive();
+
+    let requested_zooms: Vec<u8> = scene.requests.try_iter().map(|req| req.id().z).collect();
+    assert!(requested_zooms.contains(&4), "ideal zoom-4 tiles must be requested: {requested_zooms:?}");
+    assert_eq!(
+        requested_zooms.contains(&0),
+        fetches_optional,
+        "coarse zoom-0 prefetch tile should only be requested when fetches_optional is enabled: {requested_zooms:?}"
+    );
 }
 
 #[test]

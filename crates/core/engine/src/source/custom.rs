@@ -1,7 +1,7 @@
 //! Callback-driven tile sources.
 
-use std::any::Any;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::borrow::Cow;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use mln_style::crs::WorldMapping;
@@ -10,21 +10,20 @@ use mln_style::geo::LatLngBounds;
 use mln_style::hash::HashMap;
 use mln_style::layer::SourceKind;
 use mln_style::range::Range;
-use mln_style::source::SourceTypeInfo;
-use mln_style::source::dynamic::{DynamicSourceData, DynamicSourceParser, DynamicStyleSourceType};
+use mln_style::source::{
+    CustomSourceData, CustomSourceParser, CustomStyleSourceType, ErasedStyleSourceType, SourceTypeInfo,
+};
 use mln_style::tile_id::CanonicalTileID;
 use mln_style::tileset::{RasterEncoding, Scheme};
 use mln_style::{Edit, Source, Style, constants};
 use parking_lot::Mutex;
 
-use super::dynamic::{
-    DynamicLoadContext, DynamicOrigin, DynamicOriginUpdate, DynamicSourceHandler, DynamicSourceType, DynamicTileItem,
-    DynamicWorldCopy,
+use super::erased::ErasedSourceType;
+use super::{
+    Cover, LoadContext, OriginUpdate, Replier, Supplied, TileKind, TileNecessity, TileOrigin, TilePayload, TileTimes,
+    WorldCopy,
 };
-use super::{Cover, Replier, TileNecessity, TileTimes};
-use crate::exec::pool::TaskGroup;
-use crate::storage::Data;
-use crate::tile::TileData;
+use crate::exec::pool::Pool;
 use crate::tile::tile_range::TileRange;
 use crate::{Map, RegistryBuilder};
 
@@ -84,12 +83,15 @@ impl Default for TileSourceOptions {
 }
 
 /// A registered type of callback-driven tile source.
-#[derive(Clone, Copy, Debug)]
-pub struct TileSourceType(&'static DynamicSourceType);
+#[derive(Clone, Debug)]
+pub struct TileSourceType {
+    style: CustomStyleSourceType,
+}
 
 impl TileSourceType {
-    /// Registers a process-lifetime type feeding geometry, raster or raster-DEM
-    /// layers. Only the name and kind live for the process's lifetime.
+    /// Registers a callback-driven source type feeding geometry, raster or
+    /// raster-DEM layers. Its lifetime is tied to the registry built from
+    /// `builder`.
     pub fn register(builder: &mut RegistryBuilder, name: &str, kind: SourceKind) -> Result<Self, Error> {
         Self::register_type(builder, name, kind, None)
     }
@@ -97,15 +99,13 @@ impl TileSourceType {
     /// Registers a type that a style can instantiate. The factory receives
     /// each source's ID and its full JSON object once, at parse time.
     /// Reloading an unchanged source keeps its provider and cached tiles.
-    /// The registry keeps the type descriptor for the life of the process,
-    /// so capture per-registry resources weakly in the factory.
     pub fn register_json<P: Fn(TileRequest) + Send + Sync + 'static>(
         builder: &mut RegistryBuilder,
         name: &str,
         kind: SourceKind,
         create: impl Fn(&str, &str) -> Result<(TileSourceOptions, P), String> + Send + Sync + 'static,
     ) -> Result<Self, Error> {
-        let parser: DynamicSourceParser = Arc::new(move |id, json| {
+        let parser: CustomSourceParser = Arc::new(move |id, json| {
             let (options, provider) = create(id, json)?;
             let instance = Instance::new(options, provider).map_err(|e| e.message)?;
             Ok(Arc::new(instance))
@@ -117,7 +117,7 @@ impl TileSourceType {
         builder: &mut RegistryBuilder,
         name: &str,
         kind: SourceKind,
-        parser: Option<DynamicSourceParser>,
+        parser: Option<CustomSourceParser>,
     ) -> Result<Self, Error> {
         if name.is_empty() {
             return Err(Error::invalid_argument("source type name cannot be empty"));
@@ -125,19 +125,15 @@ impl TileSourceType {
         if builder.has_source_type(name) {
             return Err(Error::already_exists(format!("source type '{name}' is already registered")));
         }
-        if matches!(kind, SourceKind::None | SourceKind::Any) {
+        let Some(tile_kind) = TileKind::from_source_kind(kind) else {
             return Err(Error::invalid_argument("a tile source must feed layers of one source kind"));
-        }
-        let name = Box::leak(name.to_owned().into_boxed_str());
-        let style = DynamicStyleSourceType::leak(
-            SourceTypeInfo { name, layer_kind: kind, from_json: parser.is_some() },
-            parser,
-        )
-        .map_err(|e| Error::invalid_argument(e.to_string()))?;
-        let ty = DynamicSourceType::leak(style, Arc::new(Handler(kind)))
-            .map_err(|e| Error::invalid_argument(e.to_string()))?;
-        builder.add_dynamic_source_type(ty).map_err(|e| Error::already_exists(e.to_string()))?;
-        Ok(Self(ty))
+        };
+        let info = SourceTypeInfo { name: Cow::Owned(name.to_owned()), layer_kind: kind, from_json: parser.is_some() };
+        let style = CustomStyleSourceType::new(info, parser).map_err(|e| Error::invalid_argument(e.to_string()))?;
+        builder
+            .add_erased_source_type(Arc::new(CustomSourceType { style: style.clone(), kind: tile_kind }))
+            .map_err(|e| Error::already_exists(e.to_string()))?;
+        Ok(Self { style })
     }
 
     /// Creates a source for [`Map::add_source`] and a handle to refresh its tiles.
@@ -145,15 +141,34 @@ impl TileSourceType {
     /// request to a worker without blocking. World copies and overscaled
     /// tiles share a fetch for their canonical tile within a renderer.
     pub fn source(
-        self,
+        &self,
         id: &str,
         options: TileSourceOptions,
         provider: impl Fn(TileRequest) + Send + Sync + 'static,
     ) -> Result<(Source, TileInvalidator), Error> {
         let instance = Instance::new(options, provider)?;
         let invalidator = instance.invalidator.clone();
-        let source = self.0.style_type().create_source(id, "{}").with_description(Some(Arc::new(instance)));
+        let source = self.style.create_source(id, "{}").with_description(Some(Arc::new(instance)));
         Ok((source, invalidator))
+    }
+}
+
+struct CustomSourceType {
+    style: CustomStyleSourceType,
+    kind: TileKind,
+}
+
+impl ErasedSourceType for CustomSourceType {
+    fn style(&self) -> Arc<dyn ErasedStyleSourceType> {
+        Arc::new(self.style.clone())
+    }
+
+    fn supply(&self, source: &Source) -> Supplied {
+        Supplied::Tiles(Box::new(Origin { kind: self.kind, source: source.clone(), tiles: None }))
+    }
+
+    fn attribution(&self, source: &Source) -> Option<String> {
+        instance(source)?.options.attribution.clone()
     }
 }
 
@@ -171,10 +186,10 @@ impl Map {
     // before any renderer sees the new style.
     pub(crate) fn retain_tile_sources(&self, style: &mut Arc<Style>) {
         for old in self.sources() {
-            let Some(previous) = DynamicSourceData::recover(old) else { continue };
+            let Some(previous) = CustomSourceData::recover(old) else { continue };
             let Some(source) = style.source(old.id()) else { continue };
-            let Some(next) = DynamicSourceData::recover(source) else { continue };
-            if std::ptr::eq(previous.dynamic_type(), next.dynamic_type())
+            let Some(next) = CustomSourceData::recover(source) else { continue };
+            if old.info() == source.info()
                 && previous.options_json() == next.options_json()
                 && let (Some(a), Some(b)) = (instance(old), instance(source))
                 && a.options == b.options
@@ -208,12 +223,8 @@ impl Map {
 #[derive(Clone)]
 #[non_exhaustive]
 pub enum TileReply {
-    /// A vector tile or GeoJSON features in tile coordinates.
-    Geometry(TileData),
-    /// An encoded raster image.
-    Raster(Data),
-    /// An encoded elevation image.
-    Dem(Data),
+    /// Tile payload data matching the source's [`TileKind`].
+    Data(TilePayload),
     /// A tile with nothing to draw.
     Empty,
     /// A tile the source lacks. A parent may stand in.
@@ -226,15 +237,17 @@ struct Answer {
     times: TileTimes,
     retrying: bool,
 }
+
 type Cancel = Box<dyn FnOnce() + Send>;
-type Subscriber = Replier<Box<dyn Any + Send>>;
+
 // Release the lock before calling or dropping callbacks: a captured TileRequest locks it on drop.
 struct Tiles {
     entries: Mutex<HashMap<CanonicalTileID, Entry>>,
     world: WorldMapping,
     scheme: Scheme,
-    tasks: TaskGroup,
+    pool: Pool,
     clear: AtomicBool,
+    version: AtomicU64,
 }
 
 fn in_scheme(mut id: CanonicalTileID, scheme: Scheme) -> CanonicalTileID {
@@ -247,10 +260,13 @@ fn in_scheme(mut id: CanonicalTileID, scheme: Scheme) -> CanonicalTileID {
 struct Entry {
     // The first copy's load identifies the fetch even after that copy leaves.
     fetch: u64,
-    copies: Vec<Subscriber>,
+    copies: Vec<Replier<()>>,
     cancel: Option<Cancel>,
-    answer: Option<Answer>,
     release: Option<Cancel>,
+    answer: Option<Answer>,
+    /// Marked by `TileInvalidator`; drained and retired on the render thread
+    /// in `Origin::update` before any replacement fetch can start.
+    cancelled: bool,
 }
 
 /// A single fetch. Call [`respond`](Self::respond) once, from any thread.
@@ -289,12 +305,18 @@ impl TileRequest {
         &self.world
     }
 
+    /// The renderer's worker pool, if this request is still live.
+    #[must_use]
+    pub fn pool(&self) -> Option<Pool> {
+        self.tiles.upgrade().map(|tiles| tiles.pool.clone())
+    }
+
     /// Whether the engine has stopped waiting for this fetch.
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
-        self.tiles
-            .upgrade()
-            .is_none_or(|tiles| tiles.entries.lock().get(&self.id).is_none_or(|entry| entry.fetch != self.load))
+        self.tiles.upgrade().is_none_or(|tiles| {
+            tiles.entries.lock().get(&self.id).is_none_or(|entry| entry.fetch != self.load || entry.cancelled)
+        })
     }
 
     /// Installs a cancellation callback, replacing any previous one.
@@ -304,6 +326,7 @@ impl TileRequest {
             let mut entries = tiles.entries.lock();
             if let Some(entry) = entries.get_mut(&self.id)
                 && entry.fetch == self.load
+                && !entry.cancelled
             {
                 let old = entry.cancel.replace(Box::new(callback));
                 drop(entries);
@@ -314,31 +337,24 @@ impl TileRequest {
         callback();
     }
 
-    /// Runs a provider's work in request order off the render thread.
-    /// When the renderer lets go of the tile, even after a successful
-    /// answer, the same lane runs `release` after `fetch`.
-    #[doc(hidden)]
-    pub fn dispatch(self, fetch: impl FnOnce(Self) + Send + 'static, release: impl FnOnce() + Send + 'static) {
-        let Some(tiles) = self.tiles.upgrade() else { return };
-        let tasks = tiles.tasks.clone();
-        let id = self.id;
-        let load = self.load;
-        if self.is_cancelled() {
-            return;
+    /// Installs a callback invoked when the renderer no longer holds this tile
+    /// entry (on cancellation, invalidation, eviction, or teardown), even after
+    /// the request has been answered. Runs immediately if the entry is already
+    /// gone.
+    pub fn on_release(&self, callback: impl FnOnce() + Send + 'static) {
+        if let Some(tiles) = self.tiles.upgrade() {
+            let mut entries = tiles.entries.lock();
+            if let Some(entry) = entries.get_mut(&self.id)
+                && entry.fetch == self.load
+                && !entry.cancelled
+            {
+                let old = entry.release.replace(Box::new(callback));
+                drop(entries);
+                drop(old);
+                return;
+            }
         }
-        tasks.spawn(move || fetch(self));
-        let notify = move || tasks.spawn(release);
-        let mut entries = tiles.entries.lock();
-        if let Some(entry) = entries.get_mut(&id)
-            && entry.fetch == load
-        {
-            let old = entry.release.replace(Box::new(notify));
-            drop(entries);
-            drop(old);
-        } else {
-            drop(entries);
-            notify();
-        }
+        callback();
     }
 
     /// Answers this fetch. A late answer after cancellation has no effect.
@@ -359,7 +375,7 @@ impl TileRequest {
     /// Computes a tile on the worker pool if the fetch is still live.
     pub fn build(self, times: TileTimes, make: impl FnOnce(&Self) -> TileReply + Send + 'static) {
         if let Some(tiles) = self.tiles.upgrade() {
-            tiles.tasks.pool().spawn(move || {
+            tiles.pool.spawn(move || {
                 if !self.is_cancelled() {
                     let reply = make(&self);
                     self.deliver(reply, times);
@@ -372,7 +388,7 @@ impl TileRequest {
         let Some(tiles) = std::mem::take(&mut self.tiles).upgrade() else { return };
         let mut entries = tiles.entries.lock();
         let Some(entry) = entries.get_mut(&self.id) else { return };
-        if entry.fetch != self.load {
+        if entry.fetch != self.load || entry.cancelled {
             return;
         }
         let cancel = entry.cancel.take();
@@ -381,7 +397,7 @@ impl TileRequest {
         drop(entries);
         drop(cancel);
         for copy in copies {
-            copy.send(Box::new(()));
+            copy.send(());
         }
     }
 }
@@ -407,65 +423,102 @@ pub struct TileInvalidator(Arc<Mutex<Vec<Weak<Tiles>>>>);
 impl TileInvalidator {
     /// Invalidates all copies of `id`, in the same scheme as [`TileRequest::id`].
     pub fn invalidate(&self, id: CanonicalTileID) {
-        self.remove(|_, entries| entries.remove(&id).into_iter().collect());
+        self.mark(|_, tile_id| tile_id == id, false);
     }
 
     /// Refreshes all tiles, retaining their last data until a successful reply.
     pub fn invalidate_all(&self) {
-        self.remove(|_, entries| entries.drain().map(|(_, entry)| entry).collect());
+        self.mark(|_, _| true, false);
     }
 
     /// Discards even the last rendered data at the next cover update.
     pub fn clear(&self) {
-        self.remove(|tiles, entries| {
-            tiles.clear.store(true, Ordering::Release);
-            entries.drain().map(|(_, entry)| entry).collect()
-        });
+        self.mark(|_, _| true, true);
     }
 
     /// Invalidates tiles intersecting the region in each renderer's projection.
     pub fn invalidate_region(&self, bounds: LatLngBounds) {
-        self.remove(|tiles, entries| {
+        let renderers: Vec<_> = self.0.lock().iter().filter_map(Weak::upgrade).collect();
+        for tiles in renderers {
             let world = &tiles.world;
             let area = world.lng_lat_box_to_world_box(&bounds);
             let mut ranges = HashMap::default();
-            entries
-                .extract_if(|id, _| {
-                    let range = ranges
-                        .entry(id.z)
-                        .or_insert_with(|| TileRange::from_world_box_inclusive_for(world, &area, id.z, id.z));
-                    range.contains(&in_scheme(*id, tiles.scheme))
-                })
-                .map(|(_, entry)| entry)
-                .collect()
-        });
+            Self::mark_in(&tiles, false, |id| {
+                let range = ranges
+                    .entry(id.z)
+                    .or_insert_with(|| TileRange::from_world_box_inclusive_for(world, &area, id.z, id.z));
+                range.contains(&in_scheme(id, tiles.scheme))
+            });
+        }
     }
 
-    fn remove(&self, remove: impl Fn(&Tiles, &mut HashMap<CanonicalTileID, Entry>) -> Vec<Entry>) {
+    fn mark(&self, predicate: impl Fn(&Tiles, CanonicalTileID) -> bool, clear: bool) {
         let renderers: Vec<_> = self.0.lock().iter().filter_map(Weak::upgrade).collect();
         for tiles in renderers {
-            let removed = remove(&tiles, &mut tiles.entries.lock());
-            for mut entry in removed {
-                entry.cancel();
-                entry.wake_copies();
+            Self::mark_in(&tiles, clear, |id| predicate(&tiles, id));
+        }
+    }
+
+    fn mark_in(tiles: &Tiles, clear: bool, mut predicate: impl FnMut(CanonicalTileID) -> bool) {
+        let mut callbacks = Vec::new();
+        let mut retiring = Vec::new();
+        {
+            let mut entries = tiles.entries.lock();
+            if clear {
+                tiles.clear.store(true, Ordering::Release);
             }
+            for (&id, entry) in entries.iter_mut() {
+                if !entry.cancelled && predicate(id) {
+                    entry.cancelled = true;
+                    entry.answer = None;
+                    if let Some(cancel) = entry.cancel.take() {
+                        callbacks.push(cancel);
+                    }
+                    if let Some(release) = entry.release.take() {
+                        callbacks.push(release);
+                    }
+                    retiring.push((id, entry.fetch));
+                }
+            }
+        }
+        // Run cancel/release immediately while the cancelled entries stay in
+        // `tiles.entries`, preventing a concurrent renderer from starting a
+        // replacement fetch before cancellation has been delivered.
+        for callback in callbacks {
+            callback();
+        }
+        let mut wake = Vec::new();
+        if !retiring.is_empty() {
+            let mut entries = tiles.entries.lock();
+            for (id, fetch) in retiring {
+                if entries.get(&id).is_some_and(|entry| entry.fetch == fetch)
+                    && let Some(entry) = entries.remove(&id)
+                {
+                    wake.extend(entry.copies);
+                }
+            }
+            tiles.version.fetch_add(1, Ordering::Release);
+        }
+        for copy in wake {
+            copy.send(());
         }
     }
 }
 
 impl Entry {
-    fn wake_copies(self) {
-        for copy in self.copies {
-            copy.send(Box::new(()));
-        }
-    }
-
     fn cancel(&mut self) {
         if let Some(cancel) = self.cancel.take() {
             cancel();
         }
         if let Some(release) = self.release.take() {
             release();
+        }
+    }
+
+    fn retire(mut self) {
+        self.cancel();
+        for copy in self.copies {
+            copy.send(());
         }
     }
 }
@@ -487,20 +540,8 @@ fn instance(source: &Source) -> Option<&Instance> {
     source.data().description()?.downcast_ref()
 }
 
-struct Handler(SourceKind);
-
-impl DynamicSourceHandler for Handler {
-    fn supply(&self, source: &Source) -> Box<dyn DynamicOrigin> {
-        Box::new(Origin { kind: self.0, source: source.clone(), tiles: None })
-    }
-
-    fn attribution(&self, source: &Source) -> Option<String> {
-        instance(source)?.options.attribution.clone()
-    }
-}
-
 struct Origin {
-    kind: SourceKind,
+    kind: TileKind,
     source: Source,
     tiles: Option<Arc<Tiles>>,
 }
@@ -530,12 +571,70 @@ impl Drop for Subscription {
     }
 }
 
-impl DynamicOrigin for Origin {
-    fn kind(&self) -> SourceKind {
+impl Origin {
+    fn ensure_fetch(&mut self, subscription: &mut Option<Subscription>, cx: &mut LoadContext<'_, '_, ()>) {
+        let (Some(instance), Some(tiles)) = (instance(&self.source), &self.tiles) else { return };
+        if cx.necessity() == TileNecessity::Optional && !instance.options.fetches_optional {
+            if let Some(sub) = subscription.as_ref()
+                && tiles.entries.lock().get(&sub.id).is_some_and(|entry| entry.answer.is_none())
+            {
+                *subscription = None;
+                cx.keep_data();
+            }
+            return;
+        }
+        if let Some(sub) = subscription.as_ref() {
+            if tiles.entries.lock().get(&sub.id).is_some_and(|entry| entry.fetch == sub.fetch) {
+                return;
+            }
+            *subscription = None;
+        }
+        let canonical = cx.id().canonical;
+        let id = in_scheme(canonical, tiles.scheme);
+        cx.reload();
+        let copy = cx.begin_load();
+        let load = copy.load;
+        let mut entries = tiles.entries.lock();
+        let entry = entries.entry(id).or_insert_with(|| Entry {
+            fetch: load,
+            copies: Vec::new(),
+            cancel: None,
+            release: None,
+            answer: None,
+            cancelled: false,
+        });
+        *subscription = Some(Subscription { id, fetch: entry.fetch, load, tiles: Arc::clone(tiles) });
+        entry.copies.push(copy.clone());
+        if entry.answer.is_some() {
+            drop(entries);
+            copy.send(());
+        } else if entry.fetch == load {
+            drop(entries);
+            (instance.provider)(TileRequest {
+                id,
+                canonical,
+                necessity: cx.necessity(),
+                world: tiles.world.clone(),
+                load,
+                tiles: Arc::downgrade(tiles),
+            });
+        }
+    }
+}
+
+impl TileOrigin for Origin {
+    type Tile = Option<Subscription>;
+    type Reply = ();
+
+    fn kind(&self) -> TileKind {
         self.kind
     }
 
-    fn update(&mut self, update: &mut DynamicOriginUpdate<'_>) -> Option<Cover> {
+    fn source_version(&self) -> u64 {
+        self.tiles.as_ref().map_or(0, |tiles| tiles.version.load(Ordering::Acquire))
+    }
+
+    fn update(&mut self, update: &mut OriginUpdate<'_, Self>) -> Option<Cover> {
         let source = update.source();
         let previous = instance(&self.source);
         let instance = instance(source)?;
@@ -550,86 +649,63 @@ impl DynamicOrigin for Origin {
                 world,
                 scheme: instance.options.scheme,
                 entries: Mutex::default(),
-                tasks: TaskGroup::serial(update.pool()),
+                pool: update.pool().clone(),
                 clear: AtomicBool::new(false),
+                version: AtomicU64::new(1),
             });
             let mut renderers = instance.invalidator.0.lock();
             renderers.retain(|renderer| renderer.strong_count() > 0);
             renderers.push(Arc::downgrade(&tiles));
             self.tiles = Some(tiles);
-        } else if self.tiles.as_ref().is_some_and(|tiles| tiles.clear.swap(false, Ordering::Acquire)) {
+        } else if let Some(tiles) = &self.tiles
+            && tiles.clear.swap(false, Ordering::Acquire)
+        {
             update.clear_tiles();
         }
         let options = &instance.options;
-        if self.kind == SourceKind::RasterDem {
+        if self.kind == TileKind::Dem {
             update.set_encoding(options.dem_encoding);
         }
         Some(Cover {
             tile_size: options.tile_size,
             zoom_range: options.zoom_range,
             bounds: options.bounds,
-            round_zoom: self.kind != SourceKind::Geometry,
-            overscale: self.kind == SourceKind::Geometry,
-            prefetch: true,
+            round_zoom: self.kind != TileKind::Geometry,
+            overscale: self.kind == TileKind::Geometry,
+            prefetch: options.fetches_optional,
             synchronous: false,
         })
     }
 
-    fn start(&mut self, _: &mut DynamicLoadContext<'_, '_>, _: Option<DynamicWorldCopy<'_>>) -> Box<dyn Any> {
-        Box::new(None::<Subscription>)
+    fn start(
+        &mut self,
+        _cx: &mut LoadContext<'_, '_, ()>,
+        _copy: Option<WorldCopy<'_, Option<Subscription>>>,
+    ) -> Option<Subscription> {
+        None
     }
 
-    fn set_necessity(&mut self, tile: &mut dyn Any, _: TileNecessity, cx: &mut DynamicLoadContext<'_, '_>) {
-        let Some(subscription) = tile.downcast_mut::<Option<Subscription>>() else { return };
-        let (Some(instance), Some(tiles)) = (instance(&self.source), &self.tiles) else { return };
-        if cx.necessity() == TileNecessity::Optional && !instance.options.fetches_optional {
-            if let Some(sub) = subscription.as_ref()
-                && tiles.entries.lock().get(&sub.id).is_some_and(|entry| entry.answer.is_none())
-            {
-                *subscription = None;
-                cx.keep_data();
-            }
-            return;
-        }
-        if subscription.is_some() {
-            return;
-        }
-        let canonical = cx.id().canonical;
-        let id = in_scheme(canonical, tiles.scheme);
-        cx.reload();
-        let copy = cx.begin_load();
-        let load = copy.load;
-        let mut entries = tiles.entries.lock();
-        let entry = entries.entry(id).or_insert_with(|| Entry {
-            fetch: load,
-            copies: Vec::new(),
-            cancel: None,
-            answer: None,
-            release: None,
-        });
-        *subscription = Some(Subscription { id, fetch: entry.fetch, load, tiles: Arc::clone(tiles) });
-        entry.copies.push(copy.clone());
-        if entry.answer.is_some() {
-            drop(entries);
-            copy.send(Box::new(()));
-        } else if entry.fetch == load {
-            drop(entries);
-            (instance.provider)(TileRequest {
-                id,
-                canonical,
-                necessity: cx.necessity(),
-                world: tiles.world.clone(),
-                load,
-                tiles: Arc::downgrade(tiles),
-            });
-        }
+    fn set_necessity(
+        &mut self,
+        subscription: &mut Option<Subscription>,
+        _previous: Option<TileNecessity>,
+        cx: &mut LoadContext<'_, '_, ()>,
+    ) {
+        self.ensure_fetch(subscription, cx);
     }
 
-    fn retry(&mut self, tile: &mut dyn Any, cx: &mut DynamicLoadContext<'_, '_>) {
-        let Some(subscription) = tile.downcast_mut::<Option<Subscription>>() else { return };
+    fn refresh(&mut self, subscription: &mut Option<Subscription>, cx: &mut LoadContext<'_, '_, ()>) -> bool {
+        self.ensure_fetch(subscription, cx);
+        true
+    }
+
+    fn retry(&mut self, subscription: &mut Option<Subscription>, cx: &mut LoadContext<'_, '_, ()>) {
         let Some(sub) = subscription.as_ref() else { return };
         let mut entries = sub.tiles.entries.lock();
         let Some(entry) = entries.get(&sub.id) else { return };
+        if entry.cancelled {
+            return;
+        }
         // The first copy retires the failed answer. The others join its
         // replacement, even if the provider answered inline.
         let failed = if entry.fetch == sub.fetch {
@@ -642,24 +718,25 @@ impl DynamicOrigin for Origin {
         };
         drop(entries);
         if let Some(entry) = failed {
-            entry.wake_copies();
+            entry.retire();
         }
         *subscription = None;
-        self.set_necessity(tile, cx.necessity(), cx);
+        self.ensure_fetch(subscription, cx);
     }
 
-    fn receive(&mut self, tile: &mut dyn Any, _: Box<dyn Any + Send>, cx: &mut DynamicLoadContext<'_, '_>) {
-        let Some(subscription) = tile.downcast_mut::<Option<Subscription>>() else { return };
+    fn receive(&mut self, subscription: &mut Option<Subscription>, (): (), cx: &mut LoadContext<'_, '_, ()>) {
         let Some(sub) = subscription.as_ref() else { return };
-        // Look up the answer at consumption time. An invalidation can overtake
-        // a queued reply, even when a replacement fetch already answered.
-        let answer = sub
-            .tiles
-            .entries
-            .lock()
-            .get(&sub.id)
-            .filter(|entry| entry.fetch == sub.fetch)
-            .and_then(|entry| entry.answer.clone());
+        let (cancelled, answer) = {
+            let entries = sub.tiles.entries.lock();
+            match entries.get(&sub.id).filter(|entry| entry.fetch == sub.fetch) {
+                Some(entry) => (entry.cancelled, entry.answer.clone()),
+                None => (false, None),
+            }
+        };
+        if cancelled {
+            cx.changed();
+            return;
+        }
         let Some(answer) = answer else {
             *subscription = None;
             cx.changed();
@@ -667,9 +744,7 @@ impl DynamicOrigin for Origin {
         };
         cx.set_times(answer.times);
         match answer.result {
-            Ok(TileReply::Geometry(data)) => cx.deliver(Some(DynamicTileItem::Geometry(data))),
-            Ok(TileReply::Raster(data)) => cx.deliver(Some(DynamicTileItem::Raster(data))),
-            Ok(TileReply::Dem(data)) => cx.deliver(Some(DynamicTileItem::Dem(data))),
+            Ok(TileReply::Data(payload)) => cx.deliver(Some(payload)),
             Ok(TileReply::Empty) => cx.deliver(None),
             Ok(TileReply::Missing) => cx.missing(),
             Err(error) if answer.retrying => cx.fail_retrying(error),

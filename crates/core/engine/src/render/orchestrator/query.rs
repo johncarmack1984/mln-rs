@@ -301,9 +301,13 @@ impl RenderOrchestrator {
         extension_field: &str,
         args: Option<&PropertyMap>,
     ) -> Result<FeatureExtensionValue, Error> {
-        match self.render_sources.get(source_id) {
-            Some(source) => source.query_feature_extensions(feature, extension, extension_field, args),
-            None => Ok(FeatureExtensionValue::default()),
-        }
+        let Some(source) = self.render_sources.get(source_id) else {
+            return Ok(FeatureExtensionValue::default());
+        };
+        let style_source = &source.base().style_source;
+        let Some(source_type) = self.registry.source_type(style_source.info().name()) else {
+            return Ok(FeatureExtensionValue::default());
+        };
+        source_type.query_feature_extension(style_source, feature, extension, extension_field, args)
     }
 }

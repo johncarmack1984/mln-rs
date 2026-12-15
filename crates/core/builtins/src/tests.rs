@@ -31,7 +31,8 @@ fn builtins_register_the_builtin_projections() {
 
 #[test]
 fn builtins_register_five_source_types() {
-    let names: Vec<_> = registry().style().source_types().map(|source_type| source_type.info().name).collect();
+    let names: Vec<_> =
+        registry().style().source_types().map(|source_type| source_type.info().name.into_owned()).collect();
     assert_eq!(names, ["geojson", "image", "raster", "raster-dem", "vector"]);
 }
 

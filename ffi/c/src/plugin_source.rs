@@ -2,6 +2,7 @@
 
 use core::ffi::c_void;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use mln_builtins::sources::custom::{self, Options, Response};
 use mln_engine::source::{
@@ -127,27 +128,41 @@ fn read_tile_times(times: mln_plugin_tile_times) -> Result<TileTimes, Error> {
 
 impl Source {
     fn fetch(self: &Arc<Self>, tile: TileRequest) {
-        let fetch = Arc::clone(self);
-        let cancel = Arc::clone(self);
+        if tile.is_cancelled() {
+            return;
+        }
         let id = tile.id();
-        tile.dispatch(move |request| fetch.dispatch_fetch(request), move || cancel.dispatch_cancel(id));
-    }
-
-    fn dispatch_fetch(self: Arc<Self>, tile: TileRequest) {
         let tile_id = tile.canonical();
         let projection_name = LentText::new(tile.world().name());
         let tile_bounds = tile.world().tile_matrix_set().tile_bounds(tile_id.z, tile_id.x, tile_id.y);
-        let c_tile_id = to_c_tile_id(tile.id());
+        let c_tile_id = to_c_tile_id(id);
         let c_necessity = necessity_to_c(tile.necessity());
-        let Ok(handle) = TILE_REQUESTS.insert(Arc::new(Request { source: Arc::clone(&self), tile })) else { return };
+        let mut cancel_arm = None;
+        if self.callbacks.cancel_tile.is_some() {
+            let cancel = Arc::clone(self);
+            let delivered = Arc::new(AtomicBool::new(false));
+            let delivered_in_release = Arc::clone(&delivered);
+            tile.on_release(move || {
+                if delivered_in_release.swap(true, Ordering::AcqRel) {
+                    cancel.dispatch_cancel(id);
+                }
+            });
+            // If `on_release` ran immediately, the tile was invalidated before
+            // registration; suppress `fetch_tile` instead of cancelling before it.
+            if delivered.load(Ordering::Acquire) {
+                return;
+            }
+            cancel_arm = Some(delivered);
+        }
+        let Ok(handle) = TILE_REQUESTS.insert(Arc::new(Request { source: Arc::clone(self), tile })) else { return };
         let pending_handle = PendingTileHandle(handle);
-        let source = Arc::clone(&self);
+        let source = Arc::clone(self);
         let c_tile_bounds = crate::generated::types::mln_crs_bounds {
             min: crate::generated::types::mln_crs_point { x: tile_bounds.min.x, y: tile_bounds.min.y },
             max: crate::generated::types::mln_crs_point { x: tile_bounds.max.x, y: tile_bounds.max.y },
         };
         let fetch_fn = self.callbacks.fetch_tile;
-        let _ = self.callbacks.registration.deliver(move |user_data: UserData| {
+        let delivered = self.callbacks.registration.deliver(move |user_data: UserData| {
             let handle = pending_handle.hand_over();
             let info = mln_plugin_tile_fetch_info {
                 size: size_of::<mln_plugin_tile_fetch_info>() as u32,
@@ -162,6 +177,12 @@ impl Source {
             // ownership of `handle` transfers to the callback.
             unsafe { fetch_fn(user_data.get(), &raw const info, handle) };
         });
+        if delivered
+            && let Some(arm) = cancel_arm
+            && arm.swap(true, Ordering::AcqRel)
+        {
+            self.dispatch_cancel(id);
+        }
     }
 
     fn dispatch_cancel(self: &Arc<Self>, tile_id: CanonicalTileID) {
@@ -457,7 +478,7 @@ pub(crate) unsafe extern "C" fn mln_map_invalidate_source_tiles(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
     use parking_lot::{Condvar, Mutex};
 

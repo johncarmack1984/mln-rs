@@ -5,8 +5,8 @@
 use std::sync::Arc;
 
 use mln_style::bitmap::PremultipliedImage;
-use mln_style::crs::WorldBox;
-use mln_style::feature::GeometryCoordinates;
+use mln_style::crs::{WorldBox, WorldMapping};
+use mln_style::geo::LatLng;
 use mln_style::geometry::Point;
 use mln_style::range::Range;
 use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
@@ -19,14 +19,12 @@ use crate::draw::indexes::{IndexBuffer, Indexes};
 use crate::draw::range::DrawRange;
 use crate::draw::vertices::VertexBuffer;
 use crate::layer::layer_drawing::MadeFrom;
-use crate::layer::layer_type::ErasedEvaluatedLayer;
 use crate::log_target;
 use crate::render::tile::{RenderTile, TileContent};
-use crate::source::render_source::{RenderSource, RenderSourceBase, RenderTileParameters, TileOrder};
+use crate::source::render_source::{RenderSourceBase, RenderTileParameters};
 use crate::source::{ImageOf, SourceImage};
 use crate::tile::UnwrappedTileID;
 use crate::tile::tile_range::TileRange;
-use crate::tile_store::store::TileStore;
 use crate::tile_store::tile_cover::{TileCoverParameters, tile_cover};
 use crate::tile_store::tile_parameters::TileParameters;
 
@@ -51,9 +49,8 @@ impl Default for ImageWarp {
 /// the bilinear one.
 const BLENDED_WARP_CELLS: u32 = 16;
 
-fn is_parallelogram(corners: &GeometryCoordinates) -> bool {
-    let [top_left, top_right, bottom_right, bottom_left] =
-        [corners[0], corners[1], corners[2], corners[3]].map(|p| (i32::from(p.x), i32::from(p.y)));
+fn is_parallelogram(corners: &[Point<i16>; 4]) -> bool {
+    let [top_left, top_right, bottom_right, bottom_left] = corners.map(|p| (i32::from(p.x), i32::from(p.y)));
     top_left.0 + bottom_right.0 == top_right.0 + bottom_left.0
         && top_left.1 + bottom_right.1 == top_right.1 + bottom_left.1
 }
@@ -61,7 +58,7 @@ fn is_parallelogram(corners: &GeometryCoordinates) -> bool {
 /// The corner of a concave quad of `corners` (top left, top right, bottom
 /// right, bottom left) that points into it, by its index; `None` for a
 /// quad that isn't concave.
-fn concave_corner(corners: &GeometryCoordinates) -> Option<usize> {
+fn concave_corner(corners: &[Point<i16>; 4]) -> Option<usize> {
     let point = |i: usize| (i64::from(corners[i % 4].x), i64::from(corners[i % 4].y));
     // Which way the outline turns at each corner: a concave quad turns
     // against the other three at one.
@@ -72,17 +69,14 @@ fn concave_corner(corners: &GeometryCoordinates) -> Option<usize> {
     (0..4).find(|&i| turns[i] != 0 && (0..4).all(|j| j == i || turns[j] == -turns[i]))
 }
 
-fn image_warp(corners: &GeometryCoordinates) -> ImageWarp {
+fn image_warp(corners: &[Point<i16>; 4]) -> ImageWarp {
     const PROJECTIVE_FORESHORTENING: f64 = 4.0;
     const BILINEAR_FORESHORTENING: f64 = 512.0;
     // A parallelogram is warped affinely either way.
     if is_parallelogram(corners) {
         return ImageWarp::default();
     }
-    let top_left = corners[0];
-    let top_right = corners[1];
-    let bottom_right = corners[2];
-    let bottom_left = corners[3];
+    let [top_left, top_right, bottom_right, bottom_left] = *corners;
     let (tl_x, tl_y) = (i32::from(top_left.x), i32::from(top_left.y));
     let (tr_x, tr_y) = (i32::from(top_right.x), i32::from(top_right.y));
     let (br_x, br_y) = (i32::from(bottom_right.x), i32::from(bottom_right.y));
@@ -148,9 +142,8 @@ impl ImageQuad {
         }
     };
 
-    fn new(corners: &GeometryCoordinates, warp: &ImageWarp) -> ImageQuad {
-        let [top_left, top_right, bottom_right, bottom_left] =
-            [corners[0], corners[1], corners[2], corners[3]].map(|p| [f32::from(p.x), f32::from(p.y)]);
+    fn new(corners: &[Point<i16>; 4], warp: &ImageWarp) -> ImageQuad {
+        let [top_left, top_right, bottom_right, bottom_left] = corners.map(|p| [f32::from(p.x), f32::from(p.y)]);
         ImageQuad {
             coords_top: [top_left[0], top_left[1], top_right[0], top_right[1]],
             coords_bottom: [bottom_left[0], bottom_left[1], bottom_right[0], bottom_right[1]],
@@ -317,32 +310,185 @@ impl ImageTile {
     }
 }
 
+/// Geometry derived from an image source's coordinates and the map's world
+/// mapping, cached until either changes.
+struct CachedImageGeometry {
+    world: WorldMapping,
+    coordinates: [LatLng; 4],
+    /// Projected corners and bounds, or `None` when a corner is non-finite in
+    /// `world`.
+    projected: Option<ProjectedQuad>,
+}
+
+enum QuadResolution {
+    Pending,
+    Empty,
+    Resolved(ResolvedQuad),
+}
+
+struct ProjectedQuad {
+    tile_coordinates: [TileCoordinatePoint; 4],
+    sw_point: TileCoordinatePoint,
+    ne_point: TileCoordinatePoint,
+    d_max: f64,
+    zoom: u8,
+    /// Tile cover and quad geometry, populated once the quad is large enough to
+    /// draw. `Empty` caches an empty cover (outside latitude range or world square).
+    resolved: QuadResolution,
+}
+
+struct ResolvedQuad {
+    anchor_tile: UnwrappedTileID,
+    tile_cover_ids: Vec<UnwrappedTileID>,
+    geom_coords: [Point<i16>; 4],
+    image_quad: ImageQuad,
+    bounds: [i32; 4],
+    /// Whether a non-globe view needs a subdivided grid (blended warp on a
+    /// convex non-parallelogram quad).
+    blended_grid: bool,
+    /// Whether the mesh's cell diagonals split from top-left to bottom-right
+    /// (for a quad concave at corner 0 or 2).
+    split_from_top_left: bool,
+}
+
+impl CachedImageGeometry {
+    fn project(world: &WorldMapping, coordinates: [LatLng; 4]) -> Self {
+        let tile_coordinates: [TileCoordinatePoint; 4] = coordinates.map(|lat_lng| world.world_from_lat_lng(&lat_lng));
+        let mut ne_point: TileCoordinatePoint = Point::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
+        let mut sw_point: TileCoordinatePoint = Point::new(f64::INFINITY, f64::INFINITY);
+        for point in &tile_coordinates {
+            // A corner that a registered projection has no place for leaves the
+            // image nowhere to draw.
+            if !point.x.is_finite() || !point.y.is_finite() {
+                return CachedImageGeometry { world: world.clone(), coordinates, projected: None };
+            }
+            sw_point.x = sw_point.x.min(point.x);
+            ne_point.x = ne_point.x.max(point.x);
+            sw_point.y = sw_point.y.min(point.y);
+            ne_point.y = ne_point.y.max(point.y);
+        }
+
+        // Calculate the optimum zoom level to determine the tile ids to use
+        // for transforms.
+        let dx = ne_point.x - sw_point.x;
+        let dy = ne_point.y - sw_point.y;
+        let d_max = dx.max(dy);
+        let floor = (-d_max.log2()).floor();
+        let zoom = (if 0.0 < floor { floor } else { 0.0 }) as u8;
+
+        CachedImageGeometry {
+            world: world.clone(),
+            coordinates,
+            projected: Some(ProjectedQuad {
+                tile_coordinates,
+                sw_point,
+                ne_point,
+                d_max,
+                zoom,
+                resolved: QuadResolution::Pending,
+            }),
+        }
+    }
+}
+
+impl ProjectedQuad {
+    fn resolve(&mut self, world: &WorldMapping, coordinates: &[LatLng; 4]) -> Option<&ResolvedQuad> {
+        if matches!(self.resolved, QuadResolution::Pending) {
+            let resolved = (|| {
+                let [lat_min, lat_max] = world.latitude_range();
+                let outside_lat_range = coordinates.iter().all(|c| c.latitude() > lat_max)
+                    || coordinates.iter().all(|c| c.latitude() < lat_min);
+                let tile_cover_ids = if outside_lat_range {
+                    Vec::new()
+                } else {
+                    TileRange::unwrapped_for_world_box(
+                        world,
+                        &WorldBox { min: self.sw_point, max: self.ne_point },
+                        self.zoom,
+                    )
+                };
+                // The cover is empty, for example, when the image lies wholly outside
+                // the latitudes a Web Mercator map can show (beyond about ±85.05°), or
+                // outside a registered projection's world square.
+                let &anchor_tile = tile_cover_ids.first()?;
+
+                // The corners in the units of the cover's first tile, rounded to the
+                // nearest unit, so that an edge falls on the pixels the render tests'
+                // expected images draw it on.
+                let scale = 2.0f64.powi(i32::from(anchor_tile.canonical.z));
+                let extent = f64::from(constants::EXTENT);
+                let geom_coords = self.tile_coordinates.map(|point| {
+                    let x = point.x * scale - f64::from(anchor_tile.canonical.x) - f64::from(anchor_tile.wrap) * scale;
+                    let y = point.y * scale - f64::from(anchor_tile.canonical.y);
+                    Point::new(to_vertex_coordinate(x * extent), to_vertex_coordinate(y * extent))
+                });
+
+                let warp = image_warp(&geom_coords);
+                let concave = concave_corner(&geom_coords);
+                let image_quad = ImageQuad::new(&geom_coords, &warp);
+                let mut bounds = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
+                for corner in &geom_coords {
+                    let (x, y) = (i32::from(corner.x), i32::from(corner.y));
+                    bounds = [bounds[0].min(x), bounds[1].min(y), bounds[2].max(x), bounds[3].max(y)];
+                }
+
+                Some(ResolvedQuad {
+                    anchor_tile,
+                    tile_cover_ids,
+                    geom_coords,
+                    image_quad,
+                    bounds,
+                    blended_grid: warp.blend > 0.0 && !is_parallelogram(&geom_coords) && concave.is_none(),
+                    split_from_top_left: matches!(concave, Some(0 | 2)),
+                })
+            })();
+            self.resolved = match resolved {
+                Some(quad) => QuadResolution::Resolved(quad),
+                None => QuadResolution::Empty,
+            };
+        }
+        match &self.resolved {
+            QuadResolution::Resolved(quad) => Some(quad),
+            QuadResolution::Pending | QuadResolution::Empty => None,
+        }
+    }
+}
+
 pub(crate) struct RenderImageSource {
-    base: RenderSourceBase,
+    pub(crate) base: RenderSourceBase,
     /// Reads the image from each version of the source.
     image_of: ImageOf,
-    tile: Option<ImageTile>,
+    /// Cached result of `image_of(&base.style_source)`, updated only when
+    /// `base.style_source` changes.
+    source_image: Option<SourceImage>,
+    /// Projection- and coordinate-dependent quad geometry, cached until either
+    /// changes.
+    cached_geometry: Option<Box<CachedImageGeometry>>,
+    tile: Option<Box<ImageTile>>,
     /// The tile the image draws in, in each world copy it draws in: one
     /// canonical tile under different wraps.
     tile_ids: Vec<UnwrappedTileID>,
     /// The tiles of `tile_ids` that the frame draws, and their order.
     render_tiles: Vec<RenderTile>,
     order: Vec<usize>,
-    mesh_corners: GeometryCoordinates,
+    mesh_corners: [Point<i16>; 4],
     mesh_cells: u32,
 }
 
 impl RenderImageSource {
     #[must_use]
     pub(crate) fn new(style_source: Source, image_of: ImageOf) -> Self {
+        let source_image = image_of(&style_source);
         RenderImageSource {
             base: RenderSourceBase::new(style_source),
             image_of,
+            source_image,
+            cached_geometry: None,
             tile: None,
             tile_ids: Vec::new(),
             render_tiles: Vec::new(),
             order: Vec::new(),
-            mesh_corners: GeometryCoordinates::new(),
+            mesh_corners: [Point::new(0, 0); 4],
             mesh_cells: 0,
         }
     }
@@ -351,106 +497,61 @@ impl RenderImageSource {
     /// (one made without a url) has nothing to load, so a still render of it
     /// finishes.
     fn loaded(&self) -> bool {
-        self.tile.is_some() || self.image().is_none_or(|image| image.image.is_none())
-    }
-
-    fn image(&self) -> Option<SourceImage> {
-        (self.image_of)(&self.base.style_source)
-    }
-}
-
-impl RenderSource for RenderImageSource {
-    fn base(&self) -> &RenderSourceBase {
-        &self.base
+        self.tile.is_some() || self.source_image.as_ref().is_none_or(|image| image.image.is_none())
     }
 
     // A source that draws nowhere holds no frame back: the style tracks
     // the load of its image.
-    fn is_loaded(&self, _store: &TileStore) -> bool {
+    pub(crate) fn is_loaded(&self) -> bool {
         !self.base.enabled || self.loaded()
     }
 
-    fn update(
-        &mut self,
-        _store: &mut TileStore,
-        style_source: Source,
-        _layers: &[Arc<dyn ErasedEvaluatedLayer>],
-        needs_rendering: bool,
-        _needs_relayout: bool,
-        parameters: &TileParameters<'_>,
-    ) {
+    pub(crate) fn update(&mut self, style_source: Source, needs_rendering: bool, parameters: &TileParameters<'_>) {
+        if !Source::ptr_eq(&self.base.style_source, &style_source) {
+            self.source_image = (self.image_of)(&style_source);
+            self.base.style_source = style_source;
+        }
         self.base.enabled = needs_rendering;
         if !needs_rendering {
             return;
         }
 
-        let view = parameters.view;
-        self.base.style_source = style_source;
-
-        let Some(source_image) = self.image() else {
+        let Some(source_image) = &self.source_image else {
             self.base.enabled = false;
             return;
         };
         let coords = source_image.coordinates;
-        let image = source_image.image;
-
-        let Some(image) = image.filter(|image| image.valid()) else {
+        let Some(image) = source_image.image.as_ref().filter(|image| image.valid()) else {
             self.base.enabled = false;
             return;
         };
 
-        // Compute the z0 tile coordinates for the given LatLngs, in the world
-        // the map draws in
+        let view = parameters.view;
         let world = view.world();
-        let mut ne_point: TileCoordinatePoint = Point::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
-        let mut sw_point: TileCoordinatePoint = Point::new(f64::INFINITY, f64::INFINITY);
-        let mut tile_coordinates: Vec<TileCoordinatePoint> = Vec::new();
-        for lat_lng in &coords {
-            let point = world.world_from_lat_lng(lat_lng);
-            tile_coordinates.push(point);
-            sw_point.x = if point.x < sw_point.x { point.x } else { sw_point.x };
-            ne_point.x = if ne_point.x < point.x { point.x } else { ne_point.x };
-            sw_point.y = if point.y < sw_point.y { point.y } else { sw_point.y };
-            ne_point.y = if ne_point.y < point.y { point.y } else { ne_point.y };
+        let cache_hit =
+            self.cached_geometry.as_ref().is_some_and(|cached| cached.world == *world && cached.coordinates == coords);
+        if !cache_hit {
+            self.cached_geometry = Some(Box::new(CachedImageGeometry::project(world, coords)));
         }
-        // A corner that a registered projection has no place for leaves the
-        // image nowhere to draw.
-        if !tile_coordinates.iter().all(|point| point.x.is_finite() && point.y.is_finite()) {
+        let Some(projected) = self.cached_geometry.as_mut().and_then(|cached| cached.projected.as_mut()) else {
             self.base.enabled = false;
             return;
-        }
-
-        // Calculate the optimum zoom level to determine the tile ids to use
-        // for transforms
-        let dx = ne_point.x - sw_point.x;
-        let dy = ne_point.y - sw_point.y;
-        let d_max = if dx < dy { dy } else { dx };
-        let floor = (-d_max.log2()).floor();
-        let zoom = (if 0.0 < floor { floor } else { 0.0 }) as u8;
+        };
 
         // Only enable if the long side of the image is > 2 pixels. Resulting
         // in a display of at least 2 x 1 px image
-        self.base.enabled = d_max * 2.0f64.powf(view.zoom()) * constants::TILE_SIZE_D > 2.0;
+        self.base.enabled = projected.d_max * 2.0f64.powf(view.zoom()) * constants::TILE_SIZE_D > 2.0;
         if !self.base.enabled {
             return;
         }
 
-        let [lat_min, lat_max] = world.latitude_range();
-        let outside_lat_range =
-            coords.iter().all(|c| c.latitude() > lat_max) || coords.iter().all(|c| c.latitude() < lat_min);
-        let tile_cover_ids = if outside_lat_range {
-            Vec::new()
-        } else {
-            TileRange::unwrapped_for_world_box(world, &WorldBox { min: sw_point, max: ne_point }, zoom)
-        };
-        self.tile_ids.clear();
-        // The cover is empty, for example, when the image lies wholly outside
-        // the latitudes a Web Mercator map can show (beyond about ±85.05°), or
-        // outside a registered projection's world square.
-        let Some(&anchor_tile) = tile_cover_ids.first() else {
+        let zoom = projected.zoom;
+        let Some(quad) = projected.resolve(world, &coords) else {
             self.base.enabled = false;
             return;
         };
+        let anchor_tile = quad.anchor_tile;
+        self.tile_ids.clear();
 
         // A wrap does not move a tile on the globe, so the image draws once
         // there, in the world copy the cover chose.
@@ -476,7 +577,7 @@ impl RenderSource for RenderImageSource {
             ),
         };
         for tile in &ideal_tiles {
-            for covering_tile in &tile_cover_ids {
+            for covering_tile in &quad.tile_cover_ids {
                 if covering_tile.canonical == tile.canonical
                     || covering_tile.canonical.is_child_of(&tile.canonical)
                     || tile.canonical.is_child_of(&covering_tile.canonical)
@@ -510,26 +611,11 @@ impl RenderSource for RenderImageSource {
             return;
         }
 
-        // The corners in the units of the cover's first tile, rounded to the
-        // nearest unit, so that an edge falls on the pixels the render
-        // tests' expected images draw it on.
-        let tile = anchor_tile;
-        let scale = 2.0f64.powi(i32::from(tile.canonical.z));
-        let extent = f64::from(constants::EXTENT);
-        let geom_coords: GeometryCoordinates = tile_coordinates
-            .iter()
-            .map(|point| {
-                let x = point.x * scale - f64::from(tile.canonical.x) - f64::from(tile.wrap) * scale;
-                let y = point.y * scale - f64::from(tile.canonical.y);
-                Point::new(to_vertex_coordinate(x * extent), to_vertex_coordinate(y * extent))
-            })
-            .collect();
-
         // A changed image gets a new tile, whose id tells the layers to make
         // its texture.
         let tile = match &mut self.tile {
-            Some(tile) if Arc::ptr_eq(&tile.image, &image) => tile,
-            slot => slot.insert(ImageTile::new(image)),
+            Some(tile) if Arc::ptr_eq(&tile.image, image) => tile,
+            slot => slot.insert(Box::new(ImageTile::new(Arc::clone(image)))),
         };
 
         // The globe bends the quad over the sphere with the tile mesh
@@ -539,32 +625,25 @@ impl RenderSource for RenderImageSource {
         // it draws on a grid. A concave quad's bilinear warp folds over
         // itself, out of the quad: it draws on two triangles split along the
         // diagonal inside it.
-        let warp = image_warp(&geom_coords);
-        let concave = concave_corner(&geom_coords);
-        let cells = if view.is_globe() {
+        let cells = if globe {
             SubdivisionGranularitySetting::globe().tile.granularity_for_zoom_level(anchor_tile.canonical.z)
-        } else if warp.blend > 0.0 && !is_parallelogram(&geom_coords) && concave.is_none() {
+        } else if quad.blended_grid {
             BLENDED_WARP_CELLS
         } else {
             1
         };
-        if !tile.has_mesh() || geom_coords != self.mesh_corners || cells != self.mesh_cells {
-            build_image_mesh(tile, cells, matches!(concave, Some(0 | 2)));
-            tile.quad = ImageQuad::new(&geom_coords, &warp);
-            let mut bounds = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
-            for corner in &geom_coords {
-                let (x, y) = (i32::from(corner.x), i32::from(corner.y));
-                bounds = [bounds[0].min(x), bounds[1].min(y), bounds[2].max(x), bounds[3].max(y)];
-            }
-            tile.bounds = bounds;
-            self.mesh_corners = geom_coords;
+        if !tile.has_mesh() || quad.geom_coords != self.mesh_corners || cells != self.mesh_cells {
+            build_image_mesh(tile, cells, quad.split_from_top_left);
+            tile.quad = quad.image_quad;
+            tile.bounds = quad.bounds;
+            self.mesh_corners = quad.geom_coords;
             self.mesh_cells = cells;
         }
     }
 
     /// Makes a render tile of each tile the image draws in, once it has
     /// arrived. An image shrunk out of sight or out of view draws in none.
-    fn update_render_tiles(&mut self, _store: &mut TileStore, parameters: &RenderTileParameters<'_>) {
+    pub(crate) fn update_render_tiles(&mut self, parameters: &RenderTileParameters<'_>) {
         self.render_tiles.clear();
         self.order.clear();
         if !self.base.enabled || !self.loaded() {
@@ -580,42 +659,38 @@ impl RenderSource for RenderImageSource {
 
     /// A disabled source's tile ids and corners may be of other
     /// coordinates: it draws in no tile.
-    fn release_render_data(&mut self) {
+    pub(crate) fn release_render_data(&mut self) {
         self.render_tiles.clear();
         self.order.clear();
     }
 
-    fn upload(&mut self, _store: &mut TileStore, context: &mut Context) {
+    pub(crate) fn upload(&mut self, context: &mut Context) {
         if let Some(tile) = &mut self.tile {
             tile.upload(context);
         }
     }
 
-    fn render_tiles(&self) -> &[RenderTile] {
+    pub(crate) fn render_tiles(&self) -> &[RenderTile] {
         &self.render_tiles
     }
 
     /// The tiles in the order they cover the image, for every order: they
     /// are copies of one tile.
-    fn tile_order(&self, _order: TileOrder) -> Option<&[usize]> {
-        Some(&self.order)
+    pub(crate) fn tile_order(&self) -> &[usize] {
+        &self.order
     }
 
-    fn tile_contents<'a>(&'a self, _store: &'a TileStore, contents: &mut Vec<Option<TileContent<'a>>>) {
-        let tile = self.tile.as_ref().map(TileContent::Image);
+    pub(crate) fn tile_contents<'a>(&'a self, contents: &mut Vec<Option<TileContent<'a>>>) {
+        let tile = self.tile.as_deref().map(TileContent::Image);
         contents.extend(self.render_tiles.iter().map(|_| tile));
     }
 
-    fn dump_debug_logs(&self) {
+    pub(crate) fn dump_debug_logs(&self) {
         tracing::info!(
             target: log_target::GENERAL,
             "Image source {}: loaded {}",
             self.base.style_source.id(),
             self.loaded()
         );
-    }
-
-    fn max_zoom(&self) -> Option<u8> {
-        None
     }
 }

@@ -332,7 +332,7 @@ impl StyleLoader {
         let world = style.world();
         let mut edits = Vec::new();
         for source in sources.iter() {
-            let source_type = registry.source_type(source.info().name);
+            let source_type = registry.source_type(source.info().name());
             let load = SourceLoadId {
                 id: Arc::from(source.id()),
                 instance: source.instance(),
@@ -363,7 +363,7 @@ impl StyleLoader {
                     if let Some(source_type) = source_type {
                         entry.loaded = false;
                         entry.describing = 1;
-                        self.describe(source_type, source, &world, load.clone(), 1, None);
+                        self.describe(&**source_type, source, &world, load.clone(), 1, None);
                     }
                 }
                 Load::Fetch(target) => {
@@ -419,7 +419,7 @@ impl StyleLoader {
         if res.is_not_modified() {
             return;
         }
-        let Some(source_type) = registry.source_type(source.info().name) else { return };
+        let Some(source_type) = registry.source_type(source.info().name()) else { return };
         let data = match res.body {
             ResponseBody::Data(data) => Some(data),
             ResponseBody::NoContent | ResponseBody::AbsentTile | ResponseBody::NotModified | ResponseBody::Error(_) => {
@@ -436,7 +436,7 @@ impl StyleLoader {
             self.jobs.spawn(move || describe_image(data, describe, respond));
             return;
         }
-        self.describe(source_type, source, &style.world(), load, describing, data);
+        self.describe(&**source_type, source, &style.world(), load, describing, data);
     }
 
     /// Describes `data`, the `describing`th data of `source`'s load `load`,

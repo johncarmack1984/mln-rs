@@ -16,7 +16,6 @@ use mln_style::expression::Functions;
 use mln_style::expression::functions::RegisterError;
 use mln_style::layer::{ErasedStyleLayerType, StyleLayerType};
 use mln_style::member::{ErasedMember, Member, Place};
-use mln_style::source::StyleSourceType;
 use mln_style::{MapProjection, Source, StyleRegistry};
 
 use crate::layer::dynamic::DynamicLayerType;
@@ -25,9 +24,8 @@ use crate::layer::render_layer::Layer;
 use crate::layer::tile_input::input::Find;
 use crate::placement::{DynamicPlacement, ErasedPlacement, Placement, participant};
 use crate::render::shared_targets::Router;
-use crate::source::dynamic::DynamicSourceType;
+use crate::source::SourceType;
 use crate::source::erased::{self, ErasedSourceType};
-use crate::source::{SourceType, kind};
 
 /// Makes a renderer's participant of a placing layer type.
 #[derive(Clone, Copy)]
@@ -51,7 +49,7 @@ pub struct RegistryBuilder {
     functions: Functions,
     layer_types: VecMap<&'static str, &'static dyn ErasedLayerType>,
     placing_types: VecMap<&'static str, PlacementFactory>,
-    source_types: VecMap<&'static str, &'static dyn ErasedSourceType>,
+    source_types: VecMap<Arc<str>, Arc<dyn ErasedSourceType>>,
     members: Vec<Arc<dyn ErasedMember>>,
     routers: Vec<Arc<dyn Router>>,
     projections: VecMap<String, MapProjection>,
@@ -181,33 +179,24 @@ impl RegistryBuilder {
         crate::plugin::register_projection_plugin(self, plugin)
     }
 
-    /// Adds a runtime-defined source type under its style half's name. Fails
-    /// for a name that an earlier type took.
-    pub fn add_dynamic_source_type(&mut self, source_type: &'static DynamicSourceType) -> Result<(), RegisterError> {
-        let name = source_type.style_type().info().name;
-        if self.source_types.contains_key(name) {
-            return Err(RegisterError::Duplicate(name.to_owned()));
+    /// Adds a type-erased source type under its style half's name. Fails for
+    /// a name that an earlier type took.
+    pub(crate) fn add_erased_source_type(
+        &mut self,
+        source_type: Arc<dyn ErasedSourceType>,
+    ) -> Result<(), RegisterError> {
+        let name = source_type.style().info().name().to_owned();
+        if self.source_types.contains_key(name.as_str()) {
+            return Err(RegisterError::Duplicate(name));
         }
-        self.source_types.insert(name, source_type);
+        self.source_types.insert(Arc::from(name), source_type);
         Ok(())
     }
 
     /// Adds the source type `T`, both its halves. Fails for a name that an
-    /// earlier type took. A type whose halves name different kinds of data
-    /// doesn't compile.
+    /// earlier type took.
     pub fn add_source_type<T: SourceType>(&mut self) -> Result<(), RegisterError> {
-        const {
-            assert!(
-                T::Style::INFO.layer_kind as u8 == <T::Data as kind::Deliver>::KIND as u8,
-                "a source type's halves name the same kind of data"
-            );
-        }
-        let name = T::Style::INFO.name;
-        if self.source_types.contains_key(name) {
-            return Err(RegisterError::Duplicate(name.to_owned()));
-        }
-        self.source_types.insert(name, erased::entry::<T>());
-        Ok(())
+        self.add_erased_source_type(erased::entry::<T>())
     }
 
     /// Whether an extension member with `place` and `name` has already been registered.
@@ -338,7 +327,7 @@ pub struct Registry {
     style: Arc<StyleRegistry>,
     layer_types: VecMap<&'static str, &'static dyn ErasedLayerType>,
     placing_types: VecMap<&'static str, PlacementFactory>,
-    source_types: VecMap<&'static str, &'static dyn ErasedSourceType>,
+    source_types: VecMap<Arc<str>, Arc<dyn ErasedSourceType>>,
     routers: Vec<Arc<dyn Router>>,
 }
 
@@ -353,13 +342,13 @@ impl Registry {
         functions: Arc<Functions>,
         layer_types: VecMap<&'static str, &'static dyn ErasedLayerType>,
         placing_types: VecMap<&'static str, PlacementFactory>,
-        source_types: VecMap<&'static str, &'static dyn ErasedSourceType>,
+        source_types: VecMap<Arc<str>, Arc<dyn ErasedSourceType>>,
         members: Vec<Arc<dyn ErasedMember>>,
         routers: Vec<Arc<dyn Router>>,
         projections: impl IntoIterator<Item = MapProjection>,
     ) -> Arc<Registry> {
         let style_halves = layer_types.values().map(|&layer_type| style_half(layer_type));
-        let style_source_halves = source_types.values().map(|&source_type| source_type.style());
+        let style_source_halves = source_types.values().map(|source_type| source_type.style());
         let style = StyleRegistry::new(functions, style_halves, style_source_halves, members, projections);
         Arc::new(Registry { style: Arc::new(style), layer_types, placing_types, source_types, routers })
     }
@@ -390,15 +379,15 @@ impl Registry {
         &self.routers
     }
 
-    pub(crate) fn source_type(&self, name: &str) -> Option<&'static dyn ErasedSourceType> {
-        self.source_types.get(name).copied()
+    pub(crate) fn source_type(&self, name: &str) -> Option<&Arc<dyn ErasedSourceType>> {
+        self.source_types.get(name)
     }
 
     /// The attribution of `source`, as its type gives it: `None` for a type
     /// the registry lacks.
     #[must_use]
     pub fn source_attribution(&self, source: &Source) -> Option<String> {
-        self.source_type(source.info().name)?.attribution(source)
+        self.source_type(source.info().name())?.attribution(source)
     }
 }
 

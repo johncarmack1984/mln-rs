@@ -161,7 +161,7 @@ impl GeoJsonSourceOptions {
 }
 
 impl StyleSourceType for GeoJsonSourceType {
-    const INFO: SourceTypeInfo = SourceTypeInfo { name: "geojson", layer_kind: SourceKind::Geometry, from_json: true };
+    const INFO: SourceTypeInfo = SourceTypeInfo::borrowed("geojson", SourceKind::Geometry, true);
 
     type Options = GeoJsonSourceOptions;
 

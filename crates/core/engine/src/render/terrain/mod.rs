@@ -63,7 +63,6 @@ pub use ground::{FrameGround, GroundHeights, StandingDraw, height_binding, point
 use mln_gfx::gpu::Gpu;
 use mln_style::crs::WorldMapping;
 use mln_style::hash::HashMap;
-use mln_style::layer::SourceKind;
 use mln_style::tile_id::CanonicalTileID;
 use mln_style::tileset::RasterEncoding;
 pub(crate) use stacks::{DrapeStacks, Draped};
@@ -80,6 +79,7 @@ use crate::render::terrain::draws::TerrainDraws;
 use crate::render::terrain::ground::GroundDepth;
 use crate::render::terrain::ubo::{HillshadeEvaluatedPropsUBO, HillshadeTilePropsUBO, TerrainFog, TerrainProps};
 use crate::render::update_parameters::UpdateParameters;
+use crate::source::TileKind;
 use crate::tile::OverscaledTileID;
 use crate::tile::dem::DemUnpack;
 use crate::tile_store::source_tiles::SourceTiles;
@@ -212,7 +212,7 @@ impl RenderTerrain {
         }
         // Terrain draws only once its source's tiles have a cover, and not
         // at all from a source whose tiles aren't raster-dem.
-        let dem = dem(&terrain.source).filter(|dem| dem.info.kind == SourceKind::RasterDem)?;
+        let dem = dem(&terrain.source).filter(|dem| dem.info.kind == TileKind::Dem)?;
         let cover = dem.info.cover?;
 
         let skirt_length =

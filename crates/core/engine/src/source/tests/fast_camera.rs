@@ -199,8 +199,8 @@ struct Scene {
     raster: Source,
     fill_layers: Vec<Arc<dyn ErasedEvaluatedLayer>>,
     raster_layers: Vec<Arc<dyn ErasedEvaluatedLayer>>,
-    vector_render_source: Box<dyn RenderSource>,
-    raster_render_source: Box<dyn RenderSource>,
+    vector_render_source: RenderSource,
+    raster_render_source: RenderSource,
     store: TileStore,
     laid_out: bool,
 }

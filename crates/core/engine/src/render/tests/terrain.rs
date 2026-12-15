@@ -206,7 +206,7 @@ struct TerrainLoad {
     tiles: DemTiles,
     pool: TaskGroup,
     store: TileStore,
-    render_source: Box<dyn RenderSource>,
+    render_source: RenderSource,
     terrain: RenderTerrain,
     relayout: bool,
     errors: usize,

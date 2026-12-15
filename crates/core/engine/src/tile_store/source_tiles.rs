@@ -12,7 +12,6 @@ use std::time::Duration;
 use mln_style::collections::VecMap;
 use mln_style::crs::{WorldBox, WorldMapping};
 use mln_style::geo::{LatLngBounds, WrapMode};
-use mln_style::layer::SourceKind;
 use mln_style::property::value::PropertyValue;
 use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
 use mln_style::time::Instant;
@@ -30,7 +29,7 @@ use crate::layer::tile_layout::LayoutParams;
 use crate::log_target;
 use crate::map::MapMode;
 use crate::source::erased::UpdateParts;
-use crate::source::{Cover, MapSettings};
+use crate::source::{Cover, MapSettings, TileKind};
 use crate::tile::tile_range::TileRange;
 use crate::tile::{OverscaledTileID, UnwrappedTileID};
 use crate::tile_store::contents::Contents;
@@ -254,6 +253,10 @@ impl SourceTiles {
         self.tiles.get(id).map(|slot| &slot.tile)
     }
 
+    pub(crate) fn is_in_cover(&self, id: &OverscaledTileID) -> bool {
+        self.tiles.get(id).is_some_and(|slot| !slot.place.is_cached())
+    }
+
     /// Tile `id`, with where it is among the tiles (`contents_at`).
     pub(crate) fn tile_at(&self, id: &OverscaledTileID) -> Option<(usize, &Tile)> {
         let slot = self.tiles.index_of(id)?;
@@ -438,7 +441,7 @@ impl SourceTiles {
     }
 
     fn contents_installed(&mut self, id: &OverscaledTileID) {
-        let dem = self.info.kind == SourceKind::RasterDem;
+        let dem = self.info.kind == TileKind::Dem;
         if !dem || !self.tile(id).is_some_and(Tile::is_renderable) {
             return;
         }
@@ -462,7 +465,7 @@ impl SourceTiles {
     /// drapes keep what they drew.
     fn tile_fade(&self, update: &CoverUpdate<'_, '_>) -> Option<(Instant, Duration)> {
         let parameters = update.parameters;
-        let now = parameters.time.filter(|_| self.info.kind == SourceKind::Raster && parameters.terrain.is_none())?;
+        let now = parameters.time.filter(|_| self.info.kind == TileKind::Raster && parameters.terrain.is_none())?;
         let duration = update.layers.iter().map(|layer| layer.entry().tile_fade(layer)).max().unwrap_or_default();
         (!duration.is_zero()).then_some((now, duration))
     }
@@ -581,7 +584,7 @@ impl SourceTiles {
             max_content_elevation: f64::from(self.update_max_content_elevation(update.layers)),
             // A raster tile's pixels stay inside it, and in tile mode the one
             // tile draws its neighbors' features from its buffer.
-            content_overflows: self.info.kind == SourceKind::Geometry && parameters.mode != MapMode::Tile,
+            content_overflows: self.info.kind == TileKind::Geometry && parameters.mode != MapMode::Tile,
             ..TileCoverParameters::new(parameters.view)
         };
 
@@ -749,6 +752,7 @@ impl SourceTiles {
             }
             self.update(&key, ctx, |tile| {
                 tile.set_necessity(retained.necessity);
+                tile.refresh_if_stale();
                 // A new pixel ratio lays the tile out again, without the
                 // relayout that drops the cached tiles.
                 let pixel_ratio_changed = tile
@@ -807,7 +811,7 @@ impl SourceTiles {
                 continue;
             };
             let renderable = tile.is_renderable();
-            let loading_near = tile.load.necessity == TileNecessity::Required
+            let loading_near = tile.load.necessity() == TileNecessity::Required
                 && !tile.load.is_failed_retrying()
                 && wanted.is_near(&id);
             if relayout {
@@ -851,7 +855,7 @@ impl SourceTiles {
             }
         }
 
-        if self.info.kind == SourceKind::Geometry {
+        if self.info.kind == TileKind::Geometry {
             self.clip_occluders.clear();
             if !self.occluders.is_empty() && !self.rendered.is_empty() {
                 for &occ in &self.occluders {
@@ -1136,8 +1140,7 @@ impl SourceTiles {
     /// which reads them, draws the source. In the browser the tiles decoded
     /// without them load again once one does.
     fn update_raster_pixels(&mut self, layers: &[Arc<dyn ErasedEvaluatedLayer>], ctx: &mut StoreContext) {
-        let pixels =
-            self.info.kind == SourceKind::Raster && layers.iter().any(|layer| layer.entry().dynamic().is_some());
+        let pixels = self.info.kind == TileKind::Raster && layers.iter().any(|layer| layer.entry().dynamic().is_some());
         if pixels == self.info.raster_pixels {
             return;
         }

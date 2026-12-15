@@ -69,7 +69,7 @@ struct Clustered {
     options: Arc<GeoJSONOptions>,
     source: Source,
     store: TileStore,
-    render_source: Box<dyn RenderSource>,
+    render_source: RenderSource,
 }
 
 impl Clustered {
@@ -145,7 +145,7 @@ fn a_geojson_source_slices_inline_while_a_background_slice_runs() {
     let mut store = crate::tests::pool_store(&TaskGroup::new(&pool));
     let mut render_source = crate::tests::create_render_source(&source, &mut store);
     let layers = circle_layers();
-    let update = |render_source: &mut Box<dyn RenderSource>, store: &mut TileStore, source: &Source| {
+    let update = |render_source: &mut RenderSource, store: &mut TileStore, source: &Source| {
         render_source.update(store, source.clone(), &layers, true, true, &test.parameters(MapMode::Continuous, None));
         store.drive();
     };

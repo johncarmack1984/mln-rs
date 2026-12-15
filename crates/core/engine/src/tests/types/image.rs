@@ -9,14 +9,13 @@ use mln_style::sources::ImageSourceType;
 use mln_style::sources::image::ImageSourceOptions;
 use mln_style::{Edit, Source};
 
-use crate::source::{Described, Fetch, Load, OfflineResources, RasterTiles, SourceImage, SourceType, Supply};
+use crate::source::{Described, Fetch, Load, OfflineResources, SourceImage, SourceType, Supply};
 
 /// The tests' engine half of the image source type.
 pub(crate) struct TestImageSource;
 
 impl SourceType for TestImageSource {
     type Style = ImageSourceType;
-    type Data = RasterTiles;
     type Description = PremultipliedImage;
 
     fn load(source: &SourceData<ImageSourceType>) -> Load<PremultipliedImage> {
@@ -37,7 +36,7 @@ impl SourceType for TestImageSource {
         }
     }
 
-    fn supply(_source: &Source) -> Supply<RasterTiles> {
+    fn supply(_source: &Source) -> Supply {
         Supply::image(image_of)
     }
 }

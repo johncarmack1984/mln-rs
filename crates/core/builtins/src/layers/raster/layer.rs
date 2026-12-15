@@ -18,9 +18,8 @@ use mln_engine::draw::{
 };
 use mln_engine::layer::{
     EvaluateCx, EvaluatedLayer, Evaluation, FrameTile, ImageId, ImageQuad, Layer, LayerValues, OnTerrain, PrepareCx,
-    RasterLayoutVertex, RasterTile, ShadersCx, TileCx, TileData, TileFade,
+    RasterLayoutVertex, RasterTile, RasterTiles, ShadersCx, TileCx, TileData, TileFade,
 };
-use mln_engine::source::RasterTiles;
 use mln_engine::tile::{OverscaledTileID, UnwrappedTileID};
 use mln_gfx::gpu::ShaderKey;
 use mln_gfx::shaders::bindings::TextureSlot;

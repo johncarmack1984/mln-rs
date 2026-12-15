@@ -18,10 +18,9 @@ use half::slice::HalfFloatSliceExt as _;
 use mln_engine::draw::projection::{TileTransform, tile_projection_ubo};
 use mln_engine::draw::{Draw, Draws, Mesh, MeshDesc, Resources, Texture, Textures, Uniforms, VertexBinding};
 use mln_engine::layer::{
-    DemContents, EvaluateCx, Evaluation, FrameTile, ImageId, Layer, LayerValues, OnTerrain, PrepareCx,
+    DemContents, DemTiles, EvaluateCx, Evaluation, FrameTile, ImageId, Layer, LayerValues, OnTerrain, PrepareCx,
     RasterLayoutVertex, ShadersCx, TileCx, TileData,
 };
-use mln_engine::source::DemTiles;
 use mln_engine::tile::dem::DemUnpack;
 use mln_gfx::gpu::TextureFormat;
 use mln_gfx::shaders::bindings::TextureSlot;

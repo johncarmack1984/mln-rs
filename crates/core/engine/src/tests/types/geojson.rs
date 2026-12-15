@@ -25,8 +25,8 @@ use crate::camera::TileCoordinate;
 use crate::exec::pool::TaskGroup;
 use crate::map::MapMode;
 use crate::source::{
-    Cover, DataOrigin, Described, Fetch, GeometryTiles, Load, LoadContext, OfflineResources, OriginUpdate, Respond,
-    SourceType, Supply, TileNecessity, WorldCopy,
+    Cover, Described, Fetch, Load, LoadContext, OfflineResources, OriginUpdate, Respond, SourceType, Supply,
+    TileOrigin, TilePayload, WorldCopy,
 };
 use crate::storage::Data;
 use crate::tile::{GeoJsonFeature, TileData};
@@ -130,7 +130,6 @@ fn map_polygon(polygon: &Polygon<f64>, line: &mut impl FnMut(&LineString<f64>) -
 
 impl SourceType for TestGeoJsonSource {
     type Style = GeoJsonSourceType;
-    type Data = GeometryTiles;
     type Description = Arc<TestGeoJson>;
 
     const DESCRIBES_IN_BACKGROUND: bool = true;
@@ -172,7 +171,7 @@ impl SourceType for TestGeoJsonSource {
         }
     }
 
-    fn supply(_source: &Source) -> Supply<GeometryTiles> {
+    fn supply(_source: &Source) -> Supply {
         Supply::tiles(TestGeoJsonOrigin { data: None, version: 0, cuts: None, synchronous: false })
     }
 }
@@ -216,7 +215,7 @@ struct TileLoad {
 impl TestGeoJsonOrigin {
     /// Delivers the tile's features, after dropping its data and style for
     /// a `relayout`.
-    fn load(&self, tile: &mut TileLoad, cx: &mut LoadContext<'_, '_, Self>, relayout: bool) {
+    fn load(&self, tile: &mut TileLoad, cx: &mut LoadContext<'_, '_, TileData>, relayout: bool) {
         let Some(data) = &self.data else {
             return;
         };
@@ -232,24 +231,39 @@ impl TestGeoJsonOrigin {
             cuts.spawn(move || replier.send(TileData::Features(data.tile(&id))));
         } else {
             tile.cutting = false;
-            cx.deliver(Some(TileData::Features(data.tile(&id))));
+            cx.deliver(Some(TilePayload::Geometry(TileData::Features(data.tile(&id)))));
         }
     }
 
     /// Loads the tile again if its load is of older data, once it has cut
     /// and laid out what it was given; at once if it updates synchronously.
-    fn refresh(&self, tile: &mut TileLoad, cx: &mut LoadContext<'_, '_, Self>, relayout: bool) {
-        let busy = !self.synchronous && (tile.cutting || cx.is_pending());
-        if tile.version != self.version && !busy {
-            self.load(tile, cx, relayout);
+    fn refresh_tile(&self, tile: &mut TileLoad, cx: &mut LoadContext<'_, '_, TileData>, relayout: bool) -> bool {
+        if tile.version == self.version {
+            return true;
         }
+        if !self.synchronous && (tile.cutting || cx.is_pipeline_active()) {
+            return false;
+        }
+        if self.data.is_none() {
+            tile.version = self.version;
+            return true;
+        }
+        self.load(tile, cx, relayout);
+        true
     }
 }
 
-impl DataOrigin for TestGeoJsonOrigin {
-    type Data = GeometryTiles;
+impl TileOrigin for TestGeoJsonOrigin {
     type Tile = TileLoad;
     type Reply = TileData;
+
+    fn kind(&self) -> crate::source::TileKind {
+        crate::source::TileKind::Geometry
+    }
+
+    fn source_version(&self) -> u64 {
+        self.version
+    }
 
     /// New data loads the tiles again: on a continuous map in place, keeping
     /// what they show until it lays out, once each has finished what it was
@@ -280,7 +294,12 @@ impl DataOrigin for TestGeoJsonOrigin {
                 update.clear_cache();
                 let max_z = source.options.zoom_range().max;
                 let relayout = update.needs_relayout();
-                update.update_tiles(|id| id.canonical.z <= max_z, |tile, cx| self.refresh(tile, cx, relayout));
+                update.update_tiles(
+                    |id| id.canonical.z <= max_z,
+                    |tile, cx| {
+                        self.refresh_tile(tile, cx, relayout);
+                    },
+                );
             }
         }
         data?;
@@ -295,18 +314,18 @@ impl DataOrigin for TestGeoJsonOrigin {
         })
     }
 
-    fn start(&mut self, cx: &mut LoadContext<'_, '_, Self>, _copy: Option<WorldCopy<'_, TileLoad>>) -> TileLoad {
+    fn start(&mut self, cx: &mut LoadContext<'_, '_, TileData>, _copy: Option<WorldCopy<'_, TileLoad>>) -> TileLoad {
         let mut tile = TileLoad::default();
         self.load(&mut tile, cx, false);
         tile
     }
 
-    fn receive(&mut self, tile: &mut TileLoad, features: TileData, cx: &mut LoadContext<'_, '_, Self>) {
+    fn receive(&mut self, tile: &mut TileLoad, features: TileData, cx: &mut LoadContext<'_, '_, TileData>) {
         tile.cutting = false;
-        cx.deliver(Some(features));
+        cx.deliver(Some(TilePayload::Geometry(features)));
     }
 
-    fn set_necessity(&mut self, tile: &mut TileLoad, _previous: TileNecessity, cx: &mut LoadContext<'_, '_, Self>) {
-        self.refresh(tile, cx, false);
+    fn refresh(&mut self, tile: &mut TileLoad, cx: &mut LoadContext<'_, '_, TileData>) -> bool {
+        self.refresh_tile(tile, cx, false)
     }
 }

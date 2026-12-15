@@ -22,7 +22,7 @@ use crate::source::ErasedStyleSourceType;
 pub struct StyleRegistry {
     functions: Arc<Functions>,
     layer_types: VecMap<&'static str, &'static dyn ErasedStyleLayerType>,
-    source_types: VecMap<&'static str, &'static dyn ErasedStyleSourceType>,
+    source_types: VecMap<Arc<str>, Arc<dyn ErasedStyleSourceType>>,
     root_members: VecMap<Arc<str>, Arc<dyn ErasedMember>>,
     layer_members: VecMap<Arc<str>, Arc<dyn ErasedMember>>,
     projections: VecMap<String, MapProjection>,
@@ -41,7 +41,7 @@ impl StyleRegistry {
     pub fn new(
         functions: Arc<Functions>,
         layer_types: impl IntoIterator<Item = &'static dyn ErasedStyleLayerType>,
-        source_types: impl IntoIterator<Item = &'static dyn ErasedStyleSourceType>,
+        source_types: impl IntoIterator<Item = Arc<dyn ErasedStyleSourceType>>,
         members: impl IntoIterator<Item = Arc<dyn ErasedMember>>,
         projections: impl IntoIterator<Item = MapProjection>,
     ) -> Self {
@@ -51,7 +51,7 @@ impl StyleRegistry {
         }
         let mut sources_by_name = VecMap::new();
         for source_type in source_types {
-            sources_by_name.entry(source_type.info().name).or_insert(source_type);
+            sources_by_name.entry(Arc::from(source_type.info().name())).or_insert(source_type);
         }
         let (mut root_members, mut layer_members) = (VecMap::new(), VecMap::new());
         for member in members {
@@ -128,13 +128,13 @@ impl StyleRegistry {
     }
 
     #[must_use]
-    pub fn source_type(&self, name: &str) -> Option<&'static dyn ErasedStyleSourceType> {
-        self.source_types.get(name).copied()
+    pub fn source_type(&self, name: &str) -> Option<&dyn ErasedStyleSourceType> {
+        self.source_types.get(name).map(|source_type| &**source_type)
     }
 
     /// The source types, in name order.
-    pub fn source_types(&self) -> impl Iterator<Item = &'static dyn ErasedStyleSourceType> + '_ {
-        self.source_types.values().copied()
+    pub fn source_types(&self) -> impl Iterator<Item = Arc<dyn ErasedStyleSourceType>> + '_ {
+        self.source_types.values().cloned()
     }
 
     /// The registered projection `name`, which a style's `projection.type` can

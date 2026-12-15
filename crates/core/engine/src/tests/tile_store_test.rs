@@ -147,7 +147,11 @@ fn begin_load(tile: &mut OneTile) -> u64 {
 /// A reply to load `load` of tile `id` of source `key` that gives the tile
 /// `data`.
 fn data_reply(key: crate::worker::job::SourceKey, id: OverscaledTileID, load: u64, data: TileData) -> TileEvent {
-    TileEvent::Load { tile: TileKey { source: key, id }, load, reply: Box::new(Some(data)) }
+    TileEvent::Load {
+        tile: TileKey { source: key, id },
+        load,
+        reply: Box::new(Some(crate::source::TilePayload::Geometry(data))),
+    }
 }
 
 /// The style of a layout job.
@@ -737,7 +741,7 @@ fn a_retried_load_starts_parsing_again() {
     respond_to_oldest(&file_source, failed);
     tile.update();
     assert_eq!(tile.actions(), [RequestedFromNetwork, Error]);
-    assert!(tile.tile().is_complete() && !tile.tile().is_pending());
+    assert!(tile.tile().is_complete());
 
     tile.store.retry_failed();
     assert_eq!(tile.actions(), [RequestedFromNetwork]);

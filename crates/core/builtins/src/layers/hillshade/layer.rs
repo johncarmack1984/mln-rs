@@ -19,11 +19,10 @@ use mln_engine::draw::{
 };
 use mln_engine::geo::{HILLSHADE_SQUARE_AXES, HillshadeGroundFrames, hillshade_ground_frames};
 use mln_engine::layer::{
-    DemContents, EvaluateCx, EvaluatedLayer, Evaluation, FrameTile, ImageId, Layer, LayerValues, OnTerrain, PrepareCx,
-    RasterLayoutVertex, ShadersCx, SurfaceLight, TileCx, TileData, UpdateCx,
+    DemContents, DemTiles, EvaluateCx, EvaluatedLayer, Evaluation, FrameTile, ImageId, Layer, LayerValues, OnTerrain,
+    PrepareCx, RasterLayoutVertex, ShadersCx, SurfaceLight, TileCx, TileData, UpdateCx,
 };
 use mln_engine::shaders::terrain::ubo::{HillshadeEvaluatedPropsUBO, HillshadeTilePropsUBO, MAX_ILLUMINATION_SOURCES};
-use mln_engine::source::DemTiles;
 use mln_engine::tile::UnwrappedTileID;
 use mln_engine::tile::dem::{DemUnpack, TERRAIN_RGB_MAXZOOM};
 use mln_gfx::gpu::ShaderKey;

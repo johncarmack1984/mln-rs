@@ -3,11 +3,10 @@
 
 use std::sync::Arc;
 
-use mln_style::layer::SourceKind;
-
 use crate::layer::tile_layout::Dependencies;
 use crate::log_target;
 use crate::map::MapMode;
+use crate::source::TileKind;
 use crate::tile::OverscaledTileID;
 use crate::tile_store::contents::Contents;
 use crate::tile_store::loading::Load;
@@ -149,10 +148,6 @@ impl Tile {
         self.load.is_settled()
     }
 
-    pub(crate) fn is_pending(&self) -> bool {
-        self.pipeline.is_active()
-    }
-
     /// Whether the tile has done all it can to become renderable, which it
     /// may not be.
     pub(crate) fn is_complete(&self) -> bool {
@@ -196,11 +191,11 @@ impl Tile {
         self.shown.as_mut().is_some_and(|shown| shown.contents.layer_properties_updated(layer_properties))
     }
 
-    pub(crate) fn dump_debug_logs(&self, kind: SourceKind) {
+    pub(crate) fn dump_debug_logs(&self, kind: TileKind) {
         let kind = match kind {
-            SourceKind::Geometry | SourceKind::None | SourceKind::Any => "Geometry",
-            SourceKind::Raster => "Raster",
-            SourceKind::RasterDem => "RasterDEM",
+            TileKind::Geometry => "Geometry",
+            TileKind::Raster => "Raster",
+            TileKind::Dem => "RasterDEM",
         };
         tracing::info!(
             target: log_target::GENERAL,

@@ -143,7 +143,7 @@ struct FadingRasterLayer {
 
 impl Layer for FadingRasterLayer {
     type Style = FadingRasterStyle;
-    type Input = crate::source::RasterTiles;
+    type Input = crate::layer::RasterTiles;
     type Tile = ();
     const RETAIN_DRAWS: bool = true;
 

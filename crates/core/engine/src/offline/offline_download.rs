@@ -398,7 +398,7 @@ impl OfflineDownload {
 
         for source in &parser.sources {
             let record = source.clone();
-            let Some(source_type) = self.registry.source_type(record.info().name) else { continue };
+            let Some(source_type) = self.registry.source_type(record.info().name()) else { continue };
             let (tileset, tile_size, round_zoom) = match source_type.offline(&record) {
                 OfflineResources::None => continue,
                 OfflineResources::Source { .. } | OfflineResources::Image { .. } => {
@@ -473,13 +473,13 @@ impl OfflineDownload {
                 let Some(data) = response.data() else {
                     return Err("the TileJSON has no content".to_owned());
                 };
-                let source_type = self.registry.source_type(source.info().name);
+                let source_type = self.registry.source_type(source.info().name());
                 let source_type = source_type.ok_or_else(|| "a source of a type the registry lacks".to_owned())?;
                 let tileset = source_type.offline_tileset(source, data)?;
                 if tileset.tiles.is_empty() {
                     return Err("the TileJSON has no tile URLs".to_owned());
                 }
-                self.queue_tiles(source.info(), *tile_size, *round_zoom, &tileset);
+                self.queue_tiles(&source.info(), *tile_size, *round_zoom, &tileset);
                 if self.required_source_urls.remove(url) && self.required_source_urls.is_empty() {
                     self.status.required_resource_count_is_precise = true;
                 }
@@ -500,11 +500,11 @@ impl OfflineDownload {
 
         for source in &parser.sources {
             let record = source.clone();
-            let Some(source_type) = self.registry.source_type(record.info().name) else { continue };
+            let Some(source_type) = self.registry.source_type(record.info().name()) else { continue };
             match source_type.offline(&record) {
                 OfflineResources::None => {}
                 OfflineResources::Tiles { tileset, tile_size, round_zoom } => {
-                    self.queue_tiles(record.info(), tile_size, round_zoom, &tileset);
+                    self.queue_tiles(&record.info(), tile_size, round_zoom, &tileset);
                 }
                 OfflineResources::TileJson { url, tile_size, round_zoom } => {
                     self.status.required_resource_count_is_precise = false;
@@ -674,7 +674,7 @@ impl OfflineDownload {
     /// Queues the tiles of `tileset`, of a source of type `source`, that cover
     /// the region, at the zoom level nearest each of its zooms if
     /// `round_zoom`.
-    fn queue_tiles(&mut self, source: SourceTypeInfo, tile_size: u16, round_zoom: bool, tileset: &Tileset) {
+    fn queue_tiles(&mut self, source: &SourceTypeInfo, tile_size: u16, round_zoom: bool, tileset: &Tileset) {
         // A source without tile URLs has no tiles to download.
         let Some(url_template) = tileset.tiles.first() else {
             return;

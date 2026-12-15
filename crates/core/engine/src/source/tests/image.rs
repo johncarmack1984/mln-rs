@@ -2,6 +2,7 @@
 // corners land.
 
 use approx::assert_abs_diff_eq;
+use mln_style::Source;
 use mln_style::crs::WorldMapping;
 use mln_style::geo::LatLng;
 use mln_style::size::Size;
@@ -13,7 +14,7 @@ use crate::map::MapMode;
 use crate::render::paint_parameters::TransformParameters;
 use crate::render::tile::TileContent;
 use crate::source::render_image_source::RenderImageSource;
-use crate::source::render_source::{RenderSource, RenderTileParameters};
+use crate::source::render_source::RenderTileParameters;
 use crate::tests::types::image::set_image;
 
 /// A flat map `width` pixels wide and 256 high at `zoom`, centered at the
@@ -39,11 +40,10 @@ fn image_on(test: &SourceTest, corners: [[f64; 2]; 4]) -> RenderImageSource {
     let corners = corners.map(|[lng, lat]| LatLng::new(lat, lng).unwrap());
     let image = mln_style::bitmap::PremultipliedImage::from_vec(Size::new(1, 1), vec![255, 0, 0, 255]);
     let source = edited(&image_source("image", corners), set_image("image", image));
-    let mut store = test.store();
     let mut render_source = RenderImageSource::new(source.clone(), crate::tests::image_of(&source));
-    render_source.update(&mut store, source, &[], true, false, &test.parameters(MapMode::Static, None));
+    render_source.update(source, true, &test.parameters(MapMode::Static, None));
     let transform = TransformParameters::new(test.transform.state().view());
-    render_source.update_render_tiles(&mut store, &RenderTileParameters { transform: &transform, sort_by_y: false });
+    render_source.update_render_tiles(&RenderTileParameters { transform: &transform, sort_by_y: false });
     render_source
 }
 
@@ -90,11 +90,10 @@ fn an_image_draws_in_each_world_copy_the_view_sees() {
 /// Where the corners of `render_source`'s image land in the world square,
 /// from the top left clockwise, and how far a corner's rounding to its
 /// tile's units can move it.
-fn image_corners_in_world(test: &SourceTest, render_source: &RenderImageSource) -> ([[f64; 2]; 4], f64) {
+fn image_corners_in_world(render_source: &RenderImageSource) -> ([[f64; 2]; 4], f64) {
     let tile = render_source.render_tiles().first().expect("a tile the image draws in").id;
-    let store = test.store();
     let mut contents = Vec::new();
-    render_source.tile_contents(&store, &mut contents);
+    render_source.tile_contents(&mut contents);
     let Some(Some(TileContent::Image(image))) = contents.first() else {
         panic!("an image source's tile");
     };
@@ -129,7 +128,7 @@ fn an_images_corners_land_where_the_maps_projection_puts_them() {
     let in_identity = [[0.5, 1.0 / 6.0], [0.75, 1.0 / 6.0], [0.75, 1.0 / 3.0], [0.5, 1.0 / 3.0]];
     for (world, expected) in [(mercator, in_mercator), (crate::tests::crs::identity(), in_identity)] {
         let test = view_in(world.clone());
-        let (placed, tolerance) = image_corners_in_world(&test, &image_on(&test, corners));
+        let (placed, tolerance) = image_corners_in_world(&image_on(&test, corners));
         for (place, expected) in placed.iter().zip(expected) {
             for axis in 0..2 {
                 assert_abs_diff_eq!(place[axis], expected[axis], epsilon = tolerance);
@@ -154,5 +153,69 @@ fn an_image_out_of_view_is_loaded() {
     let test = image_view(256, 3.0, 15.0);
     let out_of_view = image_between(&test, 100.0, 110.0);
     assert!(out_of_view.render_tiles().is_empty());
-    assert!(out_of_view.is_loaded(&test.store()));
+    assert!(out_of_view.is_loaded());
+}
+
+/// Updating an image source while disabled still replaces its stored style
+/// source so it does not keep a stale version.
+#[test]
+fn disabled_update_still_refreshes_style_source() {
+    let test = image_view(256, 0.0, 0.0);
+    let corners_a =
+        [[0.0, 10.0], [10.0, 10.0], [10.0, 0.0], [0.0, 0.0]].map(|[lng, lat]| LatLng::new(lat, lng).unwrap());
+    let corners_b =
+        [[20.0, 10.0], [30.0, 10.0], [30.0, 0.0], [20.0, 0.0]].map(|[lng, lat]| LatLng::new(lat, lng).unwrap());
+    let source_a = image_source("image", corners_a);
+    let source_b = image_source("image", corners_b);
+    let mut render_source = RenderImageSource::new(source_a.clone(), crate::tests::image_of(&source_a));
+
+    render_source.update(source_b.clone(), false, &test.parameters(MapMode::Static, None));
+    assert!(!render_source.base.enabled);
+    assert!(Source::ptr_eq(&render_source.base.style_source, &source_b));
+}
+
+/// Cached quad geometry updates when coordinates or projection change while
+/// panning across views updates visible world copies without losing placement.
+#[test]
+fn cached_geometry_updates_on_coordinate_and_projection_change() {
+    let mut test = view_in(WorldMapping::default());
+    let corners_a = [[0.0, 60.0], [45.0, 60.0], [45.0, 30.0], [0.0, 30.0]];
+    let corners_b = [[-45.0, 60.0], [0.0, 60.0], [0.0, 30.0], [-45.0, 30.0]];
+    let make_source = |corners: [[f64; 2]; 4]| {
+        let corners = corners.map(|[lng, lat]| LatLng::new(lat, lng).unwrap());
+        let image = mln_style::bitmap::PremultipliedImage::from_vec(Size::new(1, 1), vec![255, 0, 0, 255]);
+        edited(&image_source("image", corners), set_image("image", image))
+    };
+    let source_a = make_source(corners_a);
+    let source_b = make_source(corners_b);
+    let mut render_source = RenderImageSource::new(source_a.clone(), crate::tests::image_of(&source_a));
+
+    let refresh = |render_source: &mut RenderImageSource, test: &SourceTest, source: &Source| {
+        render_source.update(source.clone(), true, &test.parameters(MapMode::Static, None));
+        let transform = TransformParameters::new(test.transform.state().view());
+        render_source.update_render_tiles(&RenderTileParameters { transform: &transform, sort_by_y: false });
+    };
+
+    refresh(&mut render_source, &test, &source_a);
+    let (mercator_a, tol) = image_corners_in_world(&render_source);
+
+    // Changing projection invalidates cached geometry for the same coordinates.
+    test.transform.set_projection(ViewProjection::planar(crate::tests::crs::identity()));
+    refresh(&mut render_source, &test, &source_a);
+    let (identity_a, identity_tol) = image_corners_in_world(&render_source);
+    let expected_identity_a = [[0.5, 1.0 / 6.0], [0.75, 1.0 / 6.0], [0.75, 1.0 / 3.0], [0.5, 1.0 / 3.0]];
+    for (place, expected) in identity_a.iter().zip(expected_identity_a) {
+        assert_abs_diff_eq!(place[0], expected[0], epsilon = identity_tol);
+        assert_abs_diff_eq!(place[1], expected[1], epsilon = identity_tol);
+    }
+    assert!((mercator_a[0][1] - identity_a[0][1]).abs() > tol);
+
+    // Changing coordinates invalidates cached geometry in the same projection.
+    refresh(&mut render_source, &test, &source_b);
+    let (identity_b, identity_tol) = image_corners_in_world(&render_source);
+    let expected_identity_b = [[0.25, 1.0 / 6.0], [0.5, 1.0 / 6.0], [0.5, 1.0 / 3.0], [0.25, 1.0 / 3.0]];
+    for (place, expected) in identity_b.iter().zip(expected_identity_b) {
+        assert_abs_diff_eq!(place[0], expected[0], epsilon = identity_tol);
+        assert_abs_diff_eq!(place[1], expected[1], epsilon = identity_tol);
+    }
 }

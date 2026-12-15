@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use mln_style::crs::WorldMapping;
 use mln_style::error::Error;
+use mln_style::layer::SourceKind;
 use mln_style::source::SourceData;
 use mln_style::sources::tileset::{
     RasterDemKind, RasterKind, TilesetKind, TilesetSourceOptions, TilesetSourceType, VectorKind,
@@ -20,8 +21,8 @@ use mln_style::tileset::{RasterEncoding, Scheme, Tileset};
 use mln_style::{Source, constants};
 
 use crate::source::{
-    Cover, DataOrigin, DemTiles, Described, Fetch, GeometryTiles, Load, LoadContext, OfflineResources, OriginUpdate,
-    RasterTiles, Respond, SourceType, Supply, TileKind, TileNecessity, TileOperation, TileTimes, WorldCopy,
+    Cover, Described, Fetch, Load, LoadContext, OfflineResources, OriginUpdate, Respond, SourceType, Supply,
+    TileNecessity, TileOperation, TileOrigin, TilePayload, TileTimes, WorldCopy,
 };
 use crate::storage::resource::TileFormat;
 use crate::storage::response::{Caching, Reason};
@@ -33,36 +34,23 @@ pub(crate) struct TestTileset<K>(PhantomData<fn() -> K>);
 
 /// A tileset kind's kind of tiles, and how a view covers them.
 pub(crate) trait TestTilesetKind: TilesetKind + Sized {
-    type Data: TileKind;
     const VECTOR: bool;
-
-    /// Sets how the tiles' pixels encode elevations, for a raster-dem
-    /// tileset.
-    fn set_encoding(_update: &mut OriginUpdate<'_, TestTilesetOrigin<Self>>, _encoding: RasterEncoding) {}
 }
 
 impl TestTilesetKind for VectorKind {
-    type Data = GeometryTiles;
     const VECTOR: bool = true;
 }
 
 impl TestTilesetKind for RasterKind {
-    type Data = RasterTiles;
     const VECTOR: bool = false;
 }
 
 impl TestTilesetKind for RasterDemKind {
-    type Data = DemTiles;
     const VECTOR: bool = false;
-
-    fn set_encoding(update: &mut OriginUpdate<'_, TestTilesetOrigin<Self>>, encoding: RasterEncoding) {
-        update.set_encoding(encoding);
-    }
 }
 
 impl<K: TestTilesetKind> SourceType for TestTileset<K> {
     type Style = TilesetSourceType<K>;
-    type Data = K::Data;
     type Description = Tileset;
 
     fn load(source: &SourceData<Self::Style>) -> Load<Tileset> {
@@ -109,7 +97,7 @@ impl<K: TestTilesetKind> SourceType for TestTileset<K> {
         source.options.tileset_with_tilejson(tilejson, K::INFO.layer_kind)
     }
 
-    fn supply(_source: &Source) -> Supply<K::Data> {
+    fn supply(_source: &Source) -> Supply {
         Supply::tiles(TestTilesetOrigin::<K> { tileset: None, pixel_ratio: 1.0, file_source: None, kind: PhantomData })
     }
 }
@@ -146,13 +134,13 @@ impl TestTilesetTile {
 
 impl<K: TestTilesetKind> TestTilesetOrigin<K> {
     /// Requests the tile's data, or fails it without a file source.
-    fn request(&self, tile: &mut TestTilesetTile, cx: &mut LoadContext<'_, '_, Self>) {
+    fn request(&self, tile: &mut TestTilesetTile, cx: &mut LoadContext<'_, '_, Response>) {
         let Some(file_source) = &self.file_source else {
             cx.fail(Error::failed("Can't load tile."));
             return;
         };
         cx.report(TileOperation::RequestedFromNetwork);
-        let replier = cx.begin_load_of::<Response>();
+        let replier = cx.begin_load();
         let (request, responder) = Request::new(move |response| replier.send(response));
         file_source.load(&tile.resource, responder);
         tile.failed = false;
@@ -162,7 +150,7 @@ impl<K: TestTilesetKind> TestTilesetOrigin<K> {
     /// Delivers what `res` brought: a 404 is a missing tile of a sparse
     /// tileset, drawn from an ancestor within its reach, and any other
     /// tile's 404 or response without content is an empty tile.
-    fn deliver(&self, res: &Response, cx: &mut LoadContext<'_, '_, Self>) {
+    fn deliver(&self, res: &Response, cx: &mut LoadContext<'_, '_, Response>) {
         let sparse = self.tileset.as_ref().is_some_and(|tileset| tileset.sparse);
         let not_found = res.is_absent_tile() || res.error_ref().is_some_and(|e| e.reason == Reason::NotFound);
         if not_found && sparse {
@@ -171,18 +159,21 @@ impl<K: TestTilesetKind> TestTilesetOrigin<K> {
         }
         let empty = res.is_no_content() || not_found;
         let data = if empty { None } else { res.data().cloned() };
-        if K::VECTOR {
-            cx.deliver_of::<GeometryTiles>(data.map(|data| TileData::Mvt(MvtTile::new(data))));
-        } else {
-            cx.deliver_of::<RasterTiles>(data);
-        }
+        let payload = data.map(|data| match K::INFO.layer_kind {
+            SourceKind::Geometry => TilePayload::Geometry(TileData::Mvt(MvtTile::new(data))),
+            SourceKind::Raster | SourceKind::RasterDem | SourceKind::None | SourceKind::Any => TilePayload::Image(data),
+        });
+        cx.deliver(payload);
     }
 }
 
-impl<K: TestTilesetKind> DataOrigin for TestTilesetOrigin<K> {
-    type Data = K::Data;
+impl<K: TestTilesetKind> TileOrigin for TestTilesetOrigin<K> {
     type Tile = TestTilesetTile;
     type Reply = Response;
+
+    fn kind(&self) -> crate::source::TileKind {
+        crate::source::TileKind::from_source_kind(K::INFO.layer_kind).expect("tileset source kind")
+    }
 
     /// Takes in the source's tileset once it has loaded, clearing the
     /// tiles of another; on a static map, also before it has.
@@ -206,15 +197,16 @@ impl<K: TestTilesetKind> DataOrigin for TestTilesetOrigin<K> {
             prefetch: true,
             synchronous: false,
         };
-        let encoding = tileset.raster_encoding.unwrap_or(RasterEncoding::Mapbox);
-        K::set_encoding(update, encoding);
+        if K::INFO.layer_kind == SourceKind::RasterDem {
+            update.set_encoding(tileset.raster_encoding.unwrap_or(RasterEncoding::Mapbox));
+        }
         Some(cover)
     }
 
     /// A tile starts idle, unless it takes its copy's contents.
     fn start(
         &mut self,
-        cx: &mut LoadContext<'_, '_, Self>,
+        cx: &mut LoadContext<'_, '_, Response>,
         copy: Option<WorldCopy<'_, TestTilesetTile>>,
     ) -> TestTilesetTile {
         let (url, scheme) = self.tileset.as_ref().map_or(("", Scheme::default()), |tileset| {
@@ -252,7 +244,7 @@ impl<K: TestTilesetKind> DataOrigin for TestTilesetOrigin<K> {
     /// Takes in an answer to the tile's open request. A streak of errors
     /// fails the tile once; the request stays open for the file source's
     /// retry.
-    fn receive(&mut self, tile: &mut TestTilesetTile, res: Response, cx: &mut LoadContext<'_, '_, Self>) {
+    fn receive(&mut self, tile: &mut TestTilesetTile, res: Response, cx: &mut LoadContext<'_, '_, Response>) {
         if tile.request.is_none() {
             return;
         }
@@ -290,12 +282,9 @@ impl<K: TestTilesetKind> DataOrigin for TestTilesetOrigin<K> {
     fn set_necessity(
         &mut self,
         tile: &mut TestTilesetTile,
-        previous: TileNecessity,
-        cx: &mut LoadContext<'_, '_, Self>,
+        _previous: Option<TileNecessity>,
+        cx: &mut LoadContext<'_, '_, Response>,
     ) {
-        if previous == cx.necessity() {
-            return;
-        }
         if cx.necessity() == TileNecessity::Required {
             let lasting = tile.has_data && tile.caching.expires.is_none();
             if tile.request.is_none() && !lasting {
@@ -307,7 +296,7 @@ impl<K: TestTilesetKind> DataOrigin for TestTilesetOrigin<K> {
     }
 
     /// Requests a tile whose request's last answer was an error again.
-    fn retry(&mut self, tile: &mut TestTilesetTile, cx: &mut LoadContext<'_, '_, Self>) {
+    fn retry(&mut self, tile: &mut TestTilesetTile, cx: &mut LoadContext<'_, '_, Response>) {
         if tile.failed {
             tile.request = None;
             self.request(tile, cx);
@@ -316,7 +305,7 @@ impl<K: TestTilesetKind> DataOrigin for TestTilesetOrigin<K> {
 
     /// The tile's data failed to lay out or decode: the tile loads it again
     /// when required again.
-    fn failed(&mut self, tile: &mut TestTilesetTile, _cx: &mut LoadContext<'_, '_, Self>) {
+    fn failed(&mut self, tile: &mut TestTilesetTile, _cx: &mut LoadContext<'_, '_, Response>) {
         tile.has_data = false;
     }
 }

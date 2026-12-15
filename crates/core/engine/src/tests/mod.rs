@@ -168,27 +168,36 @@ pub(crate) fn update(store: &mut crate::tile_store::store::TileStore) -> bool {
 
 /// An origin whose tiles load nothing themselves: the test gives
 /// them their data, at once or as a reply to a load it began, which
-/// delivers the item it holds. Its tiles cover 512-pixel tiles of every
+/// delivers the payload it holds. Its tiles cover 512-pixel tiles of every
 /// zoom.
-pub(crate) struct Given<K>(std::marker::PhantomData<fn() -> K>);
+pub(crate) struct Given(mln_style::layer::SourceKind);
 
-impl<K: crate::source::TileKind> crate::source::DataOrigin for Given<K>
-where
-    K::Item: Send,
-{
-    type Data = K;
+impl crate::source::TileOrigin for Given {
     type Tile = ();
-    type Reply = Option<K::Item>;
+    type Reply = Option<crate::source::TilePayload>;
+
+    fn kind(&self) -> crate::source::TileKind {
+        crate::source::TileKind::from_source_kind(self.0).expect("Given uses a tile source kind")
+    }
 
     fn update(&mut self, _: &mut crate::source::OriginUpdate<'_, Self>) -> Option<crate::source::Cover> {
-        Some(given_cover(<K as crate::source::kind::Deliver>::KIND))
+        Some(given_cover(self.0))
     }
 
-    fn start(&mut self, _: &mut crate::source::LoadContext<'_, '_, Self>, _: Option<crate::source::WorldCopy<'_, ()>>) {
+    fn start(
+        &mut self,
+        _: &mut crate::source::LoadContext<'_, '_, Self::Reply>,
+        _: Option<crate::source::WorldCopy<'_, ()>>,
+    ) {
     }
 
-    fn receive(&mut self, (): &mut (), item: Option<K::Item>, cx: &mut crate::source::LoadContext<'_, '_, Self>) {
-        cx.deliver(item);
+    fn receive(
+        &mut self,
+        (): &mut (),
+        payload: Option<crate::source::TilePayload>,
+        cx: &mut crate::source::LoadContext<'_, '_, Self::Reply>,
+    ) {
+        cx.deliver(payload);
     }
 }
 
@@ -210,19 +219,18 @@ fn given_cover(kind: mln_style::layer::SourceKind) -> crate::source::Cover {
 /// A [`Given`] origin of tiles of `kind`.
 pub(crate) fn given(kind: mln_style::layer::SourceKind) -> Box<dyn crate::source::erased::ErasedOrigin> {
     use mln_style::layer::SourceKind;
-    match kind {
-        SourceKind::Geometry | SourceKind::None | SourceKind::Any => {
-            Box::new(Given::<crate::source::GeometryTiles>(std::marker::PhantomData))
-        }
-        SourceKind::Raster => Box::new(Given::<crate::source::RasterTiles>(std::marker::PhantomData)),
-        SourceKind::RasterDem => Box::new(Given::<crate::source::DemTiles>(std::marker::PhantomData)),
-    }
+    let kind = match kind {
+        SourceKind::Geometry | SourceKind::None | SourceKind::Any => SourceKind::Geometry,
+        SourceKind::Raster => SourceKind::Raster,
+        SourceKind::RasterDem => SourceKind::RasterDem,
+    };
+    Box::new(Given(kind))
 }
 
 /// The origin that the tests' type of `source` supplies.
 pub(crate) fn origin_of(source: &mln_style::Source) -> Box<dyn crate::source::erased::ErasedOrigin> {
     let registry = registry();
-    let source_type = registry.source_type(source.info().name).expect("a source type of the tests");
+    let source_type = registry.source_type(source.info().name()).expect("a source type of the tests");
     match source_type.supply(source) {
         crate::source::Supplied::Tiles(origin) => origin,
         crate::source::Supplied::Image(_) => panic!("a source with tiles"),
@@ -233,7 +241,7 @@ pub(crate) fn origin_of(source: &mln_style::Source) -> Box<dyn crate::source::er
 /// image.
 pub(crate) fn image_of(source: &mln_style::Source) -> crate::source::ImageOf {
     let registry = registry();
-    let source_type = registry.source_type(source.info().name).expect("a source type of the tests");
+    let source_type = registry.source_type(source.info().name()).expect("a source type of the tests");
     match source_type.supply(source) {
         crate::source::Supplied::Image(image_of) => image_of,
         crate::source::Supplied::Tiles(_) => panic!("an image source"),
@@ -502,7 +510,7 @@ pub(crate) fn render_layer(
 pub(crate) fn create_render_source(
     source: &mln_style::Source,
     store: &mut crate::tile_store::store::TileStore,
-) -> Box<dyn crate::source::render_source::RenderSource> {
+) -> crate::source::render_source::RenderSource {
     crate::source::render_source::create(&registry(), source, store).expect("a source type of the tests")
 }
 
@@ -510,7 +518,8 @@ pub(crate) fn create_render_source(
 /// as the tileset or the GeoJSON a style lists, as the map's loader gives it
 /// on a Mercator map.
 pub(crate) fn ready(source: mln_style::Source) -> mln_style::Source {
-    let source_type = registry().source_type(source.info().name).expect("a source type of the tests");
+    let registry = registry();
+    let source_type = registry.source_type(source.info().name()).expect("a source type of the tests");
     match source_type.plan_load(&source) {
         crate::source::Load::Ready(description) => source.with_description(Some(description)),
         crate::source::Load::Describe => {
