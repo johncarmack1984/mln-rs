@@ -73,7 +73,6 @@ use mln_engine::layer::binders::PaintBinders as _;
 use mln_engine::layer::{
     BucketGeometry, EvaluateCx, EvaluatedLayer, Evaluation, Features, FrameTile, Hit, Layer, LayerValues, OnTerrain,
     PrepareCx, QueryRegion, ShadersCx, TileCx, TileData, bucket_indexes, bucket_vertices, derived_vertices,
-    paint_vertices,
 };
 use mln_engine::tile::{OverscaledTileID, UnwrappedTileID};
 use mln_gfx::gpu::{Caps, ClipDepthRange, ShaderKey};
@@ -1131,8 +1130,6 @@ impl TileBuilder<'_> {
         // A wall from each vertex to the next, but from the last, which
         // ends a ring.
         let walls = vertex_count.saturating_sub(1);
-        let buffer = &binders.interleaved_vertex_buffer;
-        let depends_on_feature_state = binders.depends_on_feature_state();
         // The walls' own quads, which the bucket's upload made of its
         // vertices and paint values before those moved to the vectors the
         // roofs draw.
@@ -1154,9 +1151,8 @@ impl TileBuilder<'_> {
         // The roofs read the paint values per vertex, the instanced walls per
         // instance and the pulled walls by vertex index, from the same
         // buffer.
-        let paint = paint_vertices(res, geometry, buffer, depends_on_feature_state);
-        let paint = paint.as_ref();
-        let paint_attributes = binders.paint(evaluated, paint);
+        let paint_attributes = binders.bind_paint(res, geometry, evaluated);
+        let paint = paint_attributes.buffer();
         let read = PaintRead { has_pattern: self.has_pattern, pitched };
         let roof_paint = paint_attributes.vertices.as_ref().map(|paint| read.attributes(paint, true));
         let paint_binding = paint_attributes.vertices.as_ref().map(|paint| read.attributes(paint, false));
@@ -1361,9 +1357,7 @@ impl GroundGeometry<'_> {
         let (bucket, geometry) = (tile_bucket.bucket, tile_bucket.geometry());
         let walls = bucket.vertices.len().saturating_sub(1);
         let vertices = bucket_vertices(geometry, &bucket.vertices).filter(|_| walls > 0)?;
-        let buffer = &binders.interleaved_vertex_buffer;
-        let paint = paint_vertices(res, geometry, buffer, binders.depends_on_feature_state());
-        let paint = binders.paint(evaluated, paint.as_ref());
+        let paint = binders.bind_paint(res, geometry, evaluated);
         let (corners, outline) = read_wall_instances(self.corners, &vertices);
         let instances: Vec<VertexBinding> = paint.vertices.into_iter().chain(outline).collect();
         let (occluded, resolve) = ground_occlusion_keys(res, paint.uniforms, self.projection_variant);
@@ -1422,11 +1416,11 @@ impl ExtrusionTile {
     ) {
         let walls = self.walls;
         let geometry = tile_bucket.geometry();
-        let buffer = &binders.interleaved_vertex_buffer;
-        let paint = paint_vertices(res, geometry, buffer, binders.depends_on_feature_state());
         let wall_count = tile_bucket.bucket.vertices.len().saturating_sub(1);
         let quad_paint = (walls == Walls::Quads).then(|| wall_paint(res, geometry, binders, wall_count)).flatten();
-        let paint_binding = binders.paint(evaluated, paint.as_ref()).vertices;
+        let paint_attributes = binders.bind_paint(res, geometry, evaluated);
+        let paint = paint_attributes.buffer().cloned();
+        let paint_binding = paint_attributes.vertices;
         let wall_binding = paint_binding.as_ref().map(|paint| self.read.attributes(paint, false));
         let roof_binding = paint_binding.as_ref().map(|paint| self.read.attributes(paint, true));
         for draw in self.draws.iter().chain(self.shadow_casters.iter()) {

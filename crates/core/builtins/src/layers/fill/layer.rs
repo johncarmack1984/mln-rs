@@ -3,10 +3,9 @@ use mln_engine::draw::{
     Composite, Depth, Draw, DrawRange, Draws, Group, IndexBuffer, LayerFrame, Mesh, MeshDesc, Pass, Resources,
     SubLayer, Uniforms, VertexAttribute, VertexBinding,
 };
-use mln_engine::layer::binders::PaintBinders as _;
 use mln_engine::layer::{
     EvaluateCx, EvaluatedLayer, Evaluation, Features, FrameTile, Hit, Layer, LayerValues, OnTerrain, PrepareCx,
-    QueryRegion, ShadersCx, TileCx, TileData, bucket_indexes, bucket_vertices, paint_vertices,
+    QueryRegion, ShadersCx, TileCx, TileData, bucket_indexes, bucket_vertices,
 };
 use mln_engine::tile::{OverscaledTileID, UnwrappedTileID};
 use mln_gfx::gpu::{Caps, ShaderKey};
@@ -368,9 +367,8 @@ impl TileBuilder<'_> {
         evaluated: &FillPaintProperties<PossiblyEvaluated>,
     ) -> Option<FillTile> {
         let (bucket, geometry) = (tile_bucket.bucket, tile_bucket.geometry());
-        let buffer = &binders.interleaved_vertex_buffer;
-        let paint = paint_vertices(res, geometry, buffer, binders.depends_on_feature_state());
-        let paint_attributes = binders.paint(evaluated, paint.as_ref());
+        let paint_attributes = binders.bind_paint(res, geometry, evaluated);
+        let paint = paint_attributes.buffer().cloned();
         let uniforms = corner_uniforms(paint_attributes.uniforms, bucket.rounds_corners);
 
         let fill_vertex_count = bucket.vertices.len();
@@ -800,9 +798,9 @@ impl Layer for RenderFillLayer {
             if changes.paint {
                 // The vertices of the paint values, and how the draws read
                 // them: the fill and the outline share one buffer.
-                let buffer = &binders.interleaved_vertex_buffer;
-                let paint = paint_vertices(res, geometry, buffer, binders.depends_on_feature_state());
-                let attributes = binders.paint(evaluated, paint.as_ref()).vertices;
+                let paint_attributes = binders.bind_paint(res, geometry, evaluated);
+                let paint = paint_attributes.buffer().cloned();
+                let attributes = paint_attributes.vertices;
                 if let (Some(fill), Some(attributes)) = (&cached.fill, &attributes) {
                     fill.mesh.set_paint(res, attributes);
                 }

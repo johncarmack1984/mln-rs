@@ -11,10 +11,9 @@ use mln_engine::draw::{
     Depth, Draw, Draws, Group, IndexBuffer, LayerFrame, Mesh, MeshDesc, Pass, Target, Texture, Textures, Uniforms,
     VertexBinding, VertexBuffer,
 };
-use mln_engine::layer::binders::PaintBinders as _;
 use mln_engine::layer::{
     EvaluateCx, Evaluation, Features, FrameTile, Layer, LayerValues, OnTerrain, PrepareCx, ShadersCx, TileCx, TileData,
-    bucket_indexes, bucket_vertices, paint_vertices,
+    bucket_indexes, bucket_vertices,
 };
 use mln_engine::tile::OverscaledTileID;
 use mln_gfx::projection_variant::ProjectionVariant;
@@ -143,9 +142,7 @@ impl Layer for RenderHeatmapLayer {
         let (vertices, indexes) =
             (bucket_vertices(geometry, &bucket.vertices)?, bucket_indexes(geometry, &bucket.triangles)?);
         let res = &mut cx.res;
-        let buffer = &binders.interleaved_vertex_buffer;
-        let paint = paint_vertices(res, geometry, buffer, binders.depends_on_feature_state());
-        let paint = binders.paint(&cx.values.evaluated.paint, paint.as_ref());
+        let paint = binders.bind_paint(res, geometry, &cx.values.evaluated.paint);
         let shader = res.shader_key(&programs::HEATMAP, paint.uniforms, cx.base.projection_variant);
         let mesh = res.mesh(MeshDesc {
             shader,
@@ -214,13 +211,10 @@ impl RenderHeatmapLayer {
             let Some((changes, draw)) = tiles.take_changes(&tile_id) else {
                 continue;
             };
-            if changes.paint {
-                let geometry = render_data.geometry();
-                let buffer = &binders.interleaved_vertex_buffer;
-                let paint = paint_vertices(res, geometry, buffer, binders.depends_on_feature_state());
-                if let Some(paint) = binders.paint(evaluated, paint.as_ref()).vertices {
-                    draw.set_paint(res, &paint, |_| per_quad(paint.clone()));
-                }
+            if changes.paint
+                && let Some(paint) = binders.bind_paint(res, render_data.geometry(), evaluated).vertices
+            {
+                draw.set_paint(res, &paint, |_| per_quad(paint.clone()));
             }
             // Over terrain, the kernels stand on the frame's ground. They
             // don't hide behind it: their density adds up on the screen.
@@ -250,9 +244,7 @@ impl RenderHeatmapLayer {
             let mesh = draw.mesh(use_grid, |heights_buffer| {
                 let geometry = render_data.geometry();
                 let vertices = bucket_vertices(geometry, &bucket.vertices)?;
-                let buffer = &binders.interleaved_vertex_buffer;
-                let paint = paint_vertices(res, geometry, buffer, binders.depends_on_feature_state());
-                let paint = binders.paint(evaluated, paint.as_ref());
+                let paint = binders.bind_paint(res, geometry, evaluated);
                 let template = grid_template.get_or_insert_with(|| PointGridTemplate::new(res));
                 let mut instances = vec![per_quad(VertexBinding::of::<HeatmapLayoutVertex>(&vertices))];
                 if let Some(paint) = paint.vertices {

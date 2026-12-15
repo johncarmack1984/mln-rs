@@ -6,7 +6,7 @@ use mln_engine::draw::{
 use mln_engine::layer::binders::PaintBinders as _;
 use mln_engine::layer::{
     EvaluateCx, EvaluatedLayer, Evaluation, Features, FrameTile, Hit, Layer, LayerValues, OnTerrain, PrepareCx,
-    QueryRegion, ShadersCx, TileCx, TileData, bucket_indexes, bucket_vertices, paint_vertices,
+    QueryRegion, ShadersCx, TileCx, TileData, bucket_indexes, bucket_vertices,
 };
 use mln_engine::tile::OverscaledTileID;
 use mln_gfx::shaders::bindings::TextureSlot;
@@ -228,9 +228,7 @@ impl Layer for RenderCircleLayer {
         let (vertices, indexes) =
             (bucket_vertices(geometry, &bucket.vertices)?, bucket_indexes(geometry, &bucket.triangles)?);
         let res = &mut cx.res;
-        let buffer = &binders.interleaved_vertex_buffer;
-        let paint = paint_vertices(res, geometry, buffer, binders.depends_on_feature_state());
-        let paint = binders.paint(&cx.values.evaluated.paint, paint.as_ref());
+        let paint = binders.bind_paint(res, geometry, &cx.values.evaluated.paint);
         let vertex_count = if bucket.segments.is_empty() { 0 } else { bucket.vertices.len() };
         let shader = res.shader_key(&programs::CIRCLE, paint.uniforms, cx.base.projection_variant);
         let mesh = res.mesh(MeshDesc {
@@ -280,15 +278,10 @@ impl Layer for RenderCircleLayer {
                 continue;
             };
             let res = &mut cx.res;
-            if changes.paint {
-                let geometry = render_data.geometry();
-                let buffer = &binders.interleaved_vertex_buffer;
-                let paint = paint_vertices(res, geometry, buffer, binders.depends_on_feature_state());
-                if let Some(paint) = binders.paint(evaluated, paint.as_ref()).vertices {
-                    draw.set_paint(res, &paint, |res| {
-                        grid_paint_binding(res, bucket, layer_id, binders, paint.clone())
-                    });
-                }
+            if changes.paint
+                && let Some(paint) = binders.bind_paint(res, render_data.geometry(), evaluated).vertices
+            {
+                draw.set_paint(res, &paint, |res| grid_paint_binding(res, bucket, layer_id, binders, paint.clone()));
             }
             draw.stand(res, ground, tile_id.to_unwrapped(), "ground_height", &bucket.centers);
             let (draw_ubo, projection) = Self::uniforms(layer, &tile_id, binders, cx.frame);
@@ -311,9 +304,7 @@ impl Layer for RenderCircleLayer {
             let mesh = draw.mesh(use_grid, |heights_buffer| {
                 let geometry = render_data.geometry();
                 let vertices = bucket_vertices(geometry, &bucket.vertices)?;
-                let buffer = &binders.interleaved_vertex_buffer;
-                let paint = paint_vertices(res, geometry, buffer, binders.depends_on_feature_state());
-                let paint = binders.paint(evaluated, paint.as_ref());
+                let paint = binders.bind_paint(res, geometry, evaluated);
                 let template = grid_template.get_or_insert_with(|| PointGridTemplate::new(res));
                 let mut instances = vec![per_quad(VertexBinding::of::<CircleLayoutVertex>(&vertices))];
                 if let Some(paint) = paint.vertices {

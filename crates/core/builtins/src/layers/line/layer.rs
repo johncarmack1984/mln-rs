@@ -6,10 +6,9 @@ use mln_engine::draw::{
     Composite, Draw, Draws, Group, LayerFrame, Mesh, MeshDesc, Pass, Passes, Resources, Texture, Textures, Uniforms,
     VertexBinding, refresh_paint_attributes,
 };
-use mln_engine::layer::binders::PaintBinders as _;
 use mln_engine::layer::{
     EvaluateCx, EvaluatedLayer, Evaluation, Features, FrameTile, Hit, Layer, LayerValues, OnTerrain, PrepareCx,
-    QueryRegion, ShadersCx, TileCx, TileData, UpdateCx, bucket_indexes, bucket_vertices, paint_vertices,
+    QueryRegion, ShadersCx, TileCx, TileData, UpdateCx, bucket_indexes, bucket_vertices,
 };
 use mln_engine::tile::{OverscaledTileID, UnwrappedTileID};
 use mln_gfx::gpu::{ShaderKey, TextureFormat};
@@ -395,9 +394,7 @@ impl Layer for RenderLineLayer {
             let res = &mut cx.res;
             cached.mesh.set_shader_define(res, programs::TILE_CLIP, tile_clip);
             refresh_paint_attributes(&cached.mesh, res, changes, |res| {
-                let buffer = &binders.interleaved_vertex_buffer;
-                let paint = paint_vertices(res, render_data.geometry(), buffer, binders.depends_on_feature_state());
-                binders.paint(evaluated, paint.as_ref()).vertices
+                binders.bind_paint(res, render_data.geometry(), evaluated).vertices
             });
             let tile = LineUniformTile { tile_id: tile_id.to_unwrapped(), bucket: render_data, binders };
             if let Some((blocks, projection)) = self.uniforms(&cx.values.evaluated, &tile, cached, cx.frame, res) {
@@ -551,9 +548,7 @@ impl RenderLineLayer {
     ) -> Option<LineTile> {
         let res = &mut cx.res;
         let (bucket, geometry) = (tile_bucket.bucket, tile_bucket.geometry());
-        let buffer = &binders.interleaved_vertex_buffer;
-        let paint = paint_vertices(res, geometry, buffer, binders.depends_on_feature_state());
-        let paint = binders.paint(evaluated, paint.as_ref());
+        let paint = binders.bind_paint(res, geometry, evaluated);
 
         // A pattern disables the dash array.
         let has_pattern = !cx.values.transitioning.line_pattern.is_undefined();

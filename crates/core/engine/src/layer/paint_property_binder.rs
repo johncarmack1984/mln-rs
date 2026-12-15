@@ -971,6 +971,14 @@ pub struct PaintAttributes {
     pub uniforms: Uniforms,
 }
 
+impl PaintAttributes {
+    /// The underlying paint vertex buffer, if any attribute reads from it.
+    #[must_use]
+    pub fn buffer(&self) -> Option<&VertexBuffer> {
+        self.vertices.as_ref().map(|binding| &binding.buffer)
+    }
+}
+
 /// Adds `binder`'s values in `buffer`, the interleaved vertex of the paint
 /// values, as the attributes `attributes` to `read`, or records the
 /// properties of those names in `uniforms` where the property is constant
@@ -1219,6 +1227,23 @@ macro_rules! paint_property_binders {
                     &mut uniforms,
                 );)+
                 $crate::layer::binders::paint_attributes(&self.interleaved_vertex_buffer, vertices, read, uniforms)
+            }
+
+            /// Uploads or reuses the paint vertex buffer for `geometry` and
+            /// returns its bound [`PaintAttributes`].
+            pub(crate) fn bind_paint(
+                &self,
+                res: &mut $crate::draw::Resources<'_>,
+                geometry: &$crate::layer::BucketGeometry,
+                evaluated: &$props,
+            ) -> $crate::layer::binders::PaintAttributes {
+                let paint = $crate::layer::paint_vertices(
+                    res,
+                    geometry,
+                    &self.interleaved_vertex_buffer,
+                    $crate::layer::binders::PaintBinders::depends_on_feature_state(self),
+                );
+                self.paint(evaluated, paint.as_ref())
             }
         }
     };

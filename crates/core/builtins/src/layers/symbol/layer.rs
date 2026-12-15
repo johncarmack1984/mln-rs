@@ -15,10 +15,10 @@ use mln_engine::draw::{
     Draw, DrawRange, Draws, IndexBuffer, LayerFrame, Mesh, MeshDesc, Pass, Passes, RenderTile, Resources, Uniforms,
     VertexAttribute, VertexBinding, VertexBuffer,
 };
-use mln_engine::layer::binders::{PaintAttributes, PaintBinders as _};
+use mln_engine::layer::binders::PaintAttributes;
 use mln_engine::layer::{
     BucketChanges, BucketGeometry, EvaluateCx, EvaluatedLayer, Evaluation, Features, FrameTile, Layer, LayerValues,
-    OnTerrain, PrepareCx, ShadersCx, TileOrder, bucket_vertices, paint_vertices,
+    OnTerrain, PrepareCx, ShadersCx, TileOrder, bucket_vertices,
 };
 use mln_engine::tile::{OverscaledTileID, UnwrappedTileID};
 use mln_gfx::projection_variant::ProjectionVariant;
@@ -378,15 +378,9 @@ fn binder_attributes(
     evaluated: &SymbolPaintProperties<PossiblyEvaluated>,
 ) -> PaintAttributes {
     if is_text {
-        let binders = &paint_props.text_binders;
-        let buffer = &binders.interleaved_vertex_buffer;
-        let shared = paint_vertices(res, geometry, buffer, binders.depends_on_feature_state());
-        binders.paint(evaluated, shared.as_ref())
+        paint_props.text_binders.bind_paint(res, geometry, evaluated)
     } else {
-        let binders = &paint_props.icon_binders;
-        let buffer = &binders.interleaved_vertex_buffer;
-        let shared = paint_vertices(res, geometry, buffer, binders.depends_on_feature_state());
-        binders.paint(evaluated, shared.as_ref())
+        paint_props.icon_binders.bind_paint(res, geometry, evaluated)
     }
 }
 
