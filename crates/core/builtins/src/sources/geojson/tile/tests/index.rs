@@ -217,3 +217,40 @@ fn cut_tile_puts_a_feature_in_its_tiles_units() {
     let [feature] = &tile[..] else { panic!("{tile:?}") };
     assert_eq!(feature.geometry, Some(Geometry::Point(Point::new(2048, 2048))));
 }
+
+/// A line that ends past the coordinates that a tile's vertices hold is cut
+/// where they end, so that it keeps its direction: without clipping, and
+/// with a buffer that reaches farther than they do.
+#[rstest::rstest]
+#[case::unclipped(64, false)]
+#[case::unclipped_with_a_wide_buffer(16384, false)]
+#[case::clipped_at_a_wide_buffer(16384, true)]
+fn cut_tile_keeps_the_direction_of_a_line_that_ends_far_from_the_tile(#[case] buffer: u16, #[case] clip: bool) {
+    // From the middle of tile 5/10/10 to 10 tiles east and 2 south of it.
+    let line = LineString::from(vec![(10.5 / 32.0, 10.5 / 32.0), (20.5 / 32.0, 12.5 / 32.0)]);
+    let options = TileOptions { extent: 8192, buffer, ..TileOptions::default() };
+    let tile = cut_tile(&[Feature::new(line)], 5, 10, 10, &options, false, clip);
+    let [feature] = &tile[..] else { panic!("{tile:?}") };
+    let Some(Geometry::LineString(line)) = &feature.geometry else { panic!("{feature:?}") };
+    let [start, end] = line.0[..] else { panic!("{line:?}") };
+    assert_eq!(start, Coord { x: 4096, y: 4096 });
+    // The farthest coordinate of a vertex that keeps a flag beside it.
+    assert_eq!(end.x, i16::MAX / 2);
+    let slope = f64::from(end.y - start.y) / f64::from(end.x - start.x);
+    assert_abs_diff_eq!(slope, 0.2, epsilon = 1e-3);
+}
+
+/// A tile keeps what its vertices' coordinates reach whole, which is
+/// farther before its edges than after them: two tiles before.
+#[rstest::rstest]
+#[case::within_reach(8.5, -12288)]
+#[case::past_reach(0.5, i16::MIN / 2)]
+fn cut_tile_keeps_an_unclipped_line_as_far_before_the_tile_as_its_vertices_reach(#[case] from: f64, #[case] x: i16) {
+    // Along the middle of tile 5/10/10, from column `from` to the tile's own.
+    let line = LineString::from(vec![(from / 32.0, 10.5 / 32.0), (10.5 / 32.0, 10.5 / 32.0)]);
+    let options = TileOptions { extent: 8192, ..TileOptions::default() };
+    let tile = cut_tile(&[Feature::new(line)], 5, 10, 10, &options, false, false);
+    let [feature] = &tile[..] else { panic!("{tile:?}") };
+    let Some(Geometry::LineString(line)) = &feature.geometry else { panic!("{feature:?}") };
+    assert_eq!(line.0[..], [Coord { x, y: 4096 }, Coord { x: 4096, y: 4096 }]);
+}
