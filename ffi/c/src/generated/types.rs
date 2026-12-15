@@ -1363,16 +1363,22 @@ pub struct mln_camera_update {
  The area fits inside a frame: the map's visible area, the view less the
  viewport's padding, less `margin`. The camera's center draws at its focal
  point, the camera's focus of the way across the visible area. Its center
- is `center`, or else the area's middle: on the flat map, the middle of the
- box around the area as a camera looking straight down draws it, and on the
- globe the center of bounds, or for other locations the middle of the box
- around them on a map that draws each at its distance and direction from
- their average.
+ is `center`, or else the one that puts the area's middle there: on the
+ flat map, the middle of the box around the area as the fitted camera draws
+ it, and on the globe the area's middle on the ground, which is the center
+ of bounds, or for other locations the middle of the box around them on a
+ map that draws each at its distance and direction from their average.
 
- Looking straight down at the flat map, the area's middle is the middle of
- where it draws. A tilted camera draws the nearer half larger, and the globe
- curves away, so there the area can reach one edge of the frame and leave
- room at the opposite one.*/
+ The flat map's fit centers the area's picture on the focal point, not in
+ the frame, so that at any tilt `focus` says where the area goes and
+ `margin` only how much room it keeps: with the focal point in the frame's
+ middle the area fills the frame, and with it elsewhere the area reaches the
+ frame's edge on the nearer side. On the globe, a tilted camera draws the
+ nearer half of the area larger and the planet curves away, so there the
+ area can reach one edge of the frame and leave room at the opposite one
+ wherever the focal point is. A tilted camera that the map's lowest zoom
+ stops has the center of the one that would fit the area, and draws the
+ area's middle off the focal point.*/
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct mln_camera_fit_options {
@@ -1388,7 +1394,7 @@ pub struct mln_camera_fit_options {
     pub focus: mln_focus,
     /** The camera's center, which the area fits around, as a navigation camera
  follows its location with the route ahead in view. Without it, the
- area's middle.*/
+ center that puts the area's middle at the focal point.*/
     pub center: mln_lat_lng,
     /** The rotation from north, in degrees clockwise. In a registered
  projection, the rotation is from the projection's y axis, which needn't

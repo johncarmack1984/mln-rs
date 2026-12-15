@@ -1,6 +1,6 @@
 //! Camera bounds fitting and visible-bounds queries for flat and globe views.
 
-use glam::{DVec2, DVec3, DVec4};
+use glam::{DMat2, DVec2, DVec3, DVec4};
 use mln_style::error::Error;
 use mln_style::geo::{LatLng, LatLngBounds, WrapMode};
 use mln_style::geometry::Point;
@@ -72,10 +72,11 @@ pub(crate) fn camera_for_lat_lng_bounds(
 /// draws, no higher than `max_zoom`, within the transform's limits. A
 /// location that no zoom shows there gets the lowest.
 ///
-/// Without `center`, the camera's center is the locations' middle: on the
-/// flat map, the middle of the box around them as a camera looking straight
-/// down draws them, and on the globe [`middle_on_globe`]'s, or the view's
-/// center where they have none.
+/// Without `center`, the camera's center is the one that puts the
+/// locations' middle at the focal point: on the flat map
+/// [`center_of_picture`]'s, which draws the middle of the box around them
+/// there, and on the globe [`middle_on_globe`]'s, their middle on the
+/// ground, or the view's center where they have none.
 ///
 /// Fails where the visible area less `margin` is empty or the focal point is
 /// outside it.
@@ -148,7 +149,217 @@ fn camera_for_world_points(
         let middle = (min + max) * 0.5;
         overhead.screen_coordinate_to_lat_lng_at(&ScreenCoordinate::new(middle.x, middle.y), 0.0, WrapMode::Unwrapped)
     };
-    fit(transform, margin, center.map_or_else(middle, Ok)?, max_zoom, draw)
+    let center = if let Some(center) = center {
+        center
+    } else {
+        let middle = middle()?;
+        center_of_picture(points, transform, margin, middle, max_zoom).unwrap_or(middle)
+    };
+    fit(transform, margin, center, max_zoom, draw)
+}
+
+/// The center of the camera at `transform`'s focus, bearing and pitch that
+/// draws the middle of the box around `points` of the flat map's world
+/// square, at sea level, at the focal point, at the highest zoom that keeps
+/// the box inside the visible area less `margin` and the points in front of
+/// the near plane and under the horizon, no higher than `max_zoom` or the
+/// transform's highest. `None` where `middle`, the area's middle on the
+/// ground, is that center: looking straight down, where the camera draws
+/// the map to scale, and where the focal point has no room beside it in the
+/// frame, the horizon is at or below the focal point, or the center has no
+/// location.
+///
+/// [`fit`] finds the zoom around this center: a little lower where the
+/// area strays from its samples, and higher where the transform's lowest
+/// zoom stops it, and the middle of the box is then off the focal point. So
+/// it is, a little, under a center above sea level, which draws as many
+/// pixels up as the scale at its latitude makes its altitude: the cameras
+/// here take `middle`'s.
+///
+/// The cameras that draw the area with its middle at the focal point are
+/// one for each depth ([`Picture::middle`]), and the nearest of them that
+/// the frame allows is at a depth that the area's outermost samples give
+/// ([`Picture::depth`]). Where that one is past the highest zoom or puts a
+/// point behind the near plane or over the horizon, the fit is the camera
+/// farther back that just isn't, between a depth that is too near and one
+/// that isn't.
+fn center_of_picture(
+    points: &[Point<f64>],
+    transform: &Transform,
+    margin: &EdgeInsets,
+    middle: LatLng,
+    max_zoom: f64,
+) -> Option<LatLng> {
+    let state = transform.state();
+    let base = state.view();
+    if base.pitch() == 0.0 {
+        return None;
+    }
+    let focal = base.focal_point();
+    let room = base.visible_area().inset(margin).centered_on(focal)?;
+    let reach = base.sea_level_reach();
+    if !reach.is_finite() || reach <= 0.0 {
+        return None;
+    }
+    let view = from_afar(transform, middle);
+    let (place, height) = (view.center_world(), view.center_altitude());
+    let center_pixel = view.world_to_homogeneous_pixel(&place, height);
+    let near_ratio = 2.0 * base.near_z() / center_pixel.w;
+    if !near_ratio.is_finite() || near_ratio >= 1.0 {
+        return None;
+    }
+    let about = |pixel: DVec4| DVec3::new(pixel.x - focal.x * pixel.w, pixel.y - focal.y * pixel.w, pixel.w);
+    let picture = Picture {
+        samples: points.iter().map(|point| about(view.world_to_homogeneous_pixel(point, 0.0) - center_pixel)).collect(),
+    };
+    // What moving the center the width of the world square along each of
+    // its axes takes from every sample.
+    let across = [DVec2::X, DVec2::Y].map(|step| {
+        about(view.world_to_homogeneous_pixel(&Point::new(place.x + step.x, place.y + step.y), height) - center_pixel)
+    });
+    let moved = DMat2::from_cols(across[0].truncate(), across[1].truncate()).inverse();
+    if !moved.is_finite() {
+        return None;
+    }
+    // The view draws a sample while it is no farther up the map from the
+    // focal point than sea level reaches: the camera's `reach * depth +
+    // up . place` is at least what the sample that needs the most does.
+    let up = base.up_the_map() * DVec2::new(1.0, -1.0);
+    let past = |sample: DVec3| up.dot(sample.truncate()) - reach * sample.z;
+    let horizon = picture.samples.iter().map(|sample| past(*sample)).fold(f64::NEG_INFINITY, f64::max);
+    // Every sample must stay at least twice the near plane in front of the
+    // camera: `sample.z + depth >= near_ratio * center`.
+    let nearest = picture.samples.iter().map(|sample| sample.z).fold(f64::INFINITY, f64::min);
+    // A camera's center is as deep at every zoom, in pixels at that zoom.
+    let closest = center_pixel.w / state.domain().zoom(0.0, false).clamp_resting(max_zoom).exp2();
+    // How far the camera at a depth moves the center, and how much nearer
+    // the highest zoom, the horizon and the near plane would let it stand.
+    let camera = |depth: f64| {
+        let place = DVec2::new(picture.middle(0, depth), picture.middle(1, depth));
+        let offset = moved * place;
+        let center = depth + across[0].z * offset.x + across[1].z * offset.y;
+        let spare = (center - closest)
+            .min(depth + (up.dot(place) - horizon) / reach)
+            .min((depth + nearest - near_ratio * center) / (1.0 - near_ratio));
+        (offset, spare)
+    };
+
+    let depth = f64::max(picture.depth(0, 0.5 * room.width()), picture.depth(1, 0.5 * room.height()));
+    let (mut offset, spare) = camera(depth);
+    if spare < 0.0 {
+        // A camera far enough back is within every limit, as it draws the
+        // area small at the focal point.
+        let (mut near, mut back) = ((depth, spare), -spare);
+        let mut far = loop {
+            let next = depth + back;
+            if !next.is_finite() {
+                return None;
+            }
+            let (at, spare) = camera(next);
+            let too_near = spare < 0.0;
+            if !too_near {
+                offset = at;
+                break (next, spare);
+            }
+            back *= 2.0;
+        };
+        // Regula falsi keeps the camera that just meets the limits between
+        // the two depths, and steps to where the line through what they
+        // spare crosses zero. The Illinois rule halves what an end spares
+        // when it stays for a second step, so that neither end stays for
+        // good and the steps close in faster than halving does.
+        let mut last = None;
+        loop {
+            let depth = near.0 + (far.0 - near.0) * (-near.1 / (far.1 - near.1));
+            if !(near.0 < depth && depth < far.0) {
+                break;
+            }
+            let (at, spare) = camera(depth);
+            let too_near = spare < 0.0;
+            let (end, other) = if too_near {
+                (&mut near, &mut far)
+            } else {
+                offset = at;
+                (&mut far, &mut near)
+            };
+            *end = (depth, spare);
+            if last.replace(too_near) == Some(too_near) {
+                other.1 *= 0.5;
+            }
+        }
+    }
+    view.world().lat_lng_from_world(&Point::new(place.x + offset.x, place.y + offset.y)).ok()
+}
+
+/// How an area draws for every camera that looks the way one view does,
+/// which a fit's choice of center and zoom moves without turning.
+///
+/// Such a camera is a place in the view: how far across and down the screen
+/// and how deep it stands from the view's camera. It draws a sample `(x -
+/// across) / (z + depth)` pixels right of the focal point and `(y - down) /
+/// (z + depth)` below it, so a sample is within `half` pixels of the focal
+/// point along an axis while `half * (z + depth)` is at least its distance
+/// from the camera along that axis: each side of a box around the focal
+/// point bounds the camera's place linearly.
+struct Picture {
+    /// What each sample's homogeneous pixel adds to the center's: `x` and `y`
+    /// from the focal point, as `x - focal.x * w`, and `z` its depth `w`.
+    samples: Vec<DVec3>,
+}
+
+impl Picture {
+    /// What the sides of a box `half` pixels either side of the focal point
+    /// along `axis` ask of a camera for the area to draw inside them, and
+    /// how fast that grows with `half`: the side before the focal point the
+    /// least `half * depth - place` and the side past it the least `half *
+    /// depth + place`, of a camera at `place` along the axis.
+    ///
+    /// Each is convex in `half`: the most of what the samples ask, each a
+    /// line in `half`.
+    fn sides(&self, axis: usize, half: f64) -> [(f64, f64); 2] {
+        let mut sides = [(f64::NEG_INFINITY, 0.0); 2];
+        for sample in &self.samples {
+            let (along, deep) = (sample[axis], half * sample.z);
+            if -along - deep > sides[0].0 {
+                sides[0] = (-along - deep, -sample.z);
+            }
+            if along - deep > sides[1].0 {
+                sides[1] = (along - deep, -sample.z);
+            }
+        }
+        sides
+    }
+
+    /// The depth of the nearest camera that draws the area within `half`
+    /// pixels either side of the focal point along `axis`: the one that
+    /// meets what both sides ask with nothing to spare.
+    fn depth(&self, axis: usize, half: f64) -> f64 {
+        let [before, past] = self.sides(axis, half);
+        (before.0 + past.0) / (2.0 * half)
+    }
+
+    /// The place along `axis` of the camera at `depth` that draws the middle
+    /// of the area at the focal point: the one for which the smallest box
+    /// around the focal point that holds the area touches it on both sides.
+    ///
+    /// That box is the smallest whose sides ask no more than `2 * half *
+    /// depth` between them. The steps climb to it along tangents, which
+    /// never rise above a convex function, so no step passes it. The
+    /// function is straight between the half-sizes where another sample
+    /// becomes the outermost, so a step either ends the climb or leaves one
+    /// of those pieces for good.
+    fn middle(&self, axis: usize, depth: f64) -> f64 {
+        let mut half = 0.0;
+        loop {
+            let [before, past] = self.sides(axis, half);
+            let short = before.0 + past.0 - 2.0 * half * depth;
+            let next = half - short / (before.1 + past.1 - 2.0 * depth);
+            if !(half < next && next < f64::INFINITY) {
+                return (past.0 - before.0) / 2.0;
+            }
+            half = next;
+        }
+    }
 }
 
 /// The camera that fits `lat_lngs` on the globe around `center` as
@@ -281,10 +492,7 @@ fn fit(
         Side::of_line(DVec2::NEG_Y, -frame.bottom),
         Side { normal: DVec4::W, offset: 2.0 * near },
     ];
-    // The solve is the same from any zoom. From zoom 0, rounding moves the
-    // pixels least.
-    let pose = state.pose_at(center, MercatorZoom::from_public(0.0));
-    let drawn = draw(&View::new(ViewParams { pose, ..base.params().clone() }));
+    let drawn = draw(&from_afar(transform, center));
     let zoom = if drawn.center.is_finite() && drawn.center.w > 0.0 {
         let scale = drawn.scale_inside(&sides).min(drawn.reach).max(0.0);
         // A fit on the globe uses the public zoom floor even where the globe
@@ -299,6 +507,14 @@ fn fit(
         base.zoom()
     };
     Ok(CameraOptions { center: Some(center), zoom: Some(zoom), ..Default::default() })
+}
+
+/// `transform`'s view with `center` at zoom 0. A fit solves the same from
+/// any zoom, and from zoom 0 rounding moves the pixels least.
+fn from_afar(transform: &Transform, center: LatLng) -> View {
+    let state = transform.state();
+    let pose = state.pose_at(center, MercatorZoom::from_public(0.0));
+    View::new(ViewParams { pose, ..state.view().params().clone() })
 }
 
 /// The bounds of the locations at the corners of `transform`'s view and the
