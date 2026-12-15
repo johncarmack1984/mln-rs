@@ -810,10 +810,10 @@ impl MetalGpu {
         Ok(())
     }
 
-    /// Flushes the work recorded so far with what `encode` encodes into the
-    /// frame's command buffer after it, native commands such as an
-    /// overlay's.
-    pub(crate) fn submit_native(
+    /// Encodes `encode` into the frame's command buffer after the work
+    /// recorded so far, for native commands such as an overlay's, without
+    /// committing it yet.
+    pub(crate) fn encode_native(
         &mut self,
         encode: impl FnOnce(&ProtocolObject<dyn MTLCommandBuffer>),
     ) -> Result<(), GpuError> {
@@ -822,7 +822,7 @@ impl MetalGpu {
         }
         autoreleasepool(|_| {
             encode(&*self.frame()?);
-            self.commit_frame()
+            Ok(())
         })
     }
 

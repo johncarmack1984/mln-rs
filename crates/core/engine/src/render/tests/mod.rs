@@ -175,3 +175,24 @@ impl Drop for TestRenderer {
         self.target.tear_down(&mut self.gpu);
     }
 }
+
+#[test]
+fn a_frame_flushes_once_in_end_frame() {
+    let pool = Pool::local();
+    let size = Size::new(64, 64);
+    let mut renderer = TestRenderer::new(size, &pool);
+    let style = Arc::new(style_of(r#"{"version": 8, "sources": {}, "layers": []}"#));
+    let mut transform = crate::camera::transform::Transform::new(crate::camera::ConstrainMode::None);
+    transform.resize(size).unwrap();
+    let parameters = Arc::new(update_parameters(style, transform.view().clone(), MapMode::Continuous));
+
+    let frame = renderer.renderer.update(&mut renderer.gpu, &parameters).expect("frame update");
+    let image = renderer.target.begin_frame(&mut renderer.gpu).expect("frame image");
+    let before = renderer.gpu.flushes();
+    let drawn = renderer.renderer.render(&mut renderer.gpu, &image, frame);
+    assert_eq!(renderer.gpu.flushes(), before, "Renderer::render must not flush before target::end_frame");
+    let handoff = renderer.target.end_frame(&mut renderer.gpu);
+    assert_eq!(renderer.gpu.flushes(), before + 1, "target::end_frame flushes the frame once");
+    renderer.renderer.finish_frame(&mut renderer.gpu, drawn, handoff);
+    assert_eq!(renderer.gpu.flushes(), before + 1, "Renderer::finish_frame adds no extra flush");
+}

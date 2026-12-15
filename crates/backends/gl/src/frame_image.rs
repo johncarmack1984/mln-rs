@@ -27,7 +27,6 @@ impl FrameImports {
     }
 
     /// The textures of the frame begun, if any.
-    #[cfg(any(windows, target_arch = "wasm32", all(unix, not(target_vendor = "apple"))))]
     pub(crate) fn get(&self) -> Option<FrameImage> {
         self.0.map(|(image, _)| image)
     }

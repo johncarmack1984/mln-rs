@@ -6,7 +6,7 @@ use std::convert::Infallible;
 
 use glow::HasContext;
 use mln_gfx::frame::{FrameImage, FrameTarget, Handoff};
-use mln_gfx::gpu::{GpuError, TargetFormats, TextureDesc, TextureId, TextureUsage};
+use mln_gfx::gpu::{Gpu as _, GpuError, TargetFormats, TextureDesc, TextureId, TextureUsage};
 use mln_gfx::ring::{self, RingBackend, RingTextures};
 use mln_gfx::{
     ConsumerSync, DepthStencilFormat, DepthStencilFormats, Error, GpuSync, Size, SyncKind, SyncKinds, SyncPlan,
@@ -254,9 +254,12 @@ impl FrameTarget for HostSurfaceTarget {
     }
 
     fn end_frame(&mut self, gpu: &mut GlGpu) -> Result<Handoff, Error> {
-        if !self.image.release(gpu) {
+        if self.image.get().is_none() {
             return Ok(Handoff::Dropped);
         }
+        let flushed = gpu.flush(false);
+        self.image.release(gpu);
+        flushed.map_err(|error| Error::failed(format!("Submitting a host surface's frame failed: {error}")))?;
         let _current = gpu.enter();
         self.swap.swap()?;
         Ok(Handoff::Presented)

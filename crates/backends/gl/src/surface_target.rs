@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use khronos_egl as egl;
 use mln_gfx::frame::{FrameImage, FrameTarget, Handoff};
-use mln_gfx::gpu::{TextureRegion, read_texels};
+use mln_gfx::gpu::{Gpu as _, TextureRegion, read_texels};
 use mln_gfx::window::raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use mln_gfx::{Error, FramePixels, Size, Window};
 use parking_lot::Mutex;
@@ -634,12 +634,17 @@ impl FrameTarget for SurfaceTarget {
         Some(image)
     }
 
-    /// Presents the frame, with the overlay over it.
+    /// Submits and presents the frame, with the overlay over it.
     fn end_frame(&mut self, gpu: &mut GlGpu) -> Result<Handoff, Error> {
         self.in_frame = false;
         let Some(image) = self.image.get() else {
             return Ok(Handoff::Dropped);
         };
+        if let Err(error) = gpu.flush(false) {
+            self.image.release(gpu);
+            tracing::error!(target: log_target::RENDER, error = %error, "Submitting a window's frame failed");
+            return Err(Error::failed(format!("Submitting a window's frame failed: {error}")));
+        }
         let mut current = gpu.enter();
         let gpu = &mut *current;
         if let Some(overlay) = self.overlay.as_mut() {

@@ -8,6 +8,7 @@
 use std::cell::Cell;
 
 use mln_gfx::frame::{FrameImage, FrameTarget, Handoff};
+use mln_gfx::gpu::Gpu as _;
 use mln_gfx::{Error, PowerPreference, Size};
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
@@ -423,7 +424,9 @@ impl FrameTarget for CanvasTarget {
 
     /// The browser presents the canvas after the task that drew into it.
     fn end_frame(&mut self, gpu: &mut GlGpu) -> Result<Handoff, Error> {
+        let flushed = gpu.flush(false);
         self.image.release(gpu);
+        flushed.map_err(|error| Error::failed(format!("Submitting a canvas frame failed: {error}")))?;
         Ok(Handoff::Presented)
     }
 

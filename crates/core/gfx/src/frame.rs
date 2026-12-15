@@ -1,7 +1,8 @@
 //! How a frame is drawn into a target: the target begins the frame, the
-//! renderer draws into the textures the target gives it and submits them,
-//! and the target ends the frame, which hands the image off. Each step
-//! takes the backend's `Gpu`, which the caller lends to all three.
+//! renderer encodes the frame's passes into the textures the target gives it,
+//! and the target ends the frame, submitting the work and handing the image
+//! off. Each step takes the backend's `Gpu`, which the caller lends to all
+//! three.
 
 use crate::error::Error;
 use crate::gpu::{Gpu, TargetFormats, TextureId};
@@ -222,8 +223,8 @@ pub trait FrameTarget {
     /// leave it for the next one.
     fn begin_frame(&mut self, gpu: &mut Self::Gpu) -> Option<FrameImage>;
 
-    /// Hands the frame's image off, once the renderer has submitted the
-    /// frame's passes to `gpu`.
+    /// Submits the frame's work on `gpu` and hands the frame's image off, once
+    /// the renderer has encoded the frame's passes.
     ///
     /// Returns [`Handoff::Dropped`] when there is no image to hand off (for
     /// example, no frame was begun, or the surface is occluded or out of date),

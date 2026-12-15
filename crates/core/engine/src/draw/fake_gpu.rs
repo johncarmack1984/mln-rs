@@ -113,10 +113,16 @@ pub(crate) struct FakeGpu {
     /// The depth and stencil textures that passes draw into only with one
     /// color texture, by that color.
     paired: HashMap<TextureId, TextureId>,
+    /// How many times [`Gpu::flush`] succeeded.
+    flushes: usize,
 }
 
 #[cfg_attr(not(test), expect(dead_code, reason = "inspection hooks used by mln_engine's own unit tests"))]
 impl FakeGpu {
+    /// How many times [`Gpu::flush`] succeeded.
+    pub(crate) fn flushes(&self) -> usize {
+        self.flushes
+    }
     /// How many resources are live: made and not destroyed, readbacks
     /// included.
     pub(crate) fn live(&self) -> usize {
@@ -416,7 +422,9 @@ impl Gpu for FakeGpu {
     }
 
     fn flush(&mut self, _wait: bool) -> Result<(), GpuError> {
-        self.outside_pass("flush")
+        self.outside_pass("flush")?;
+        self.flushes += 1;
+        Ok(())
     }
 
     fn read_texture(&mut self, texture: TextureId, region: TextureRegion) -> Result<ReadbackId, GpuError> {

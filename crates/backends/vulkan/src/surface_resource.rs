@@ -645,10 +645,11 @@ impl SurfaceResource {
         Err("the swapchain stays out of date".to_owned())
     }
 
-    /// Has the overlay draw over the acquired image in a submit of its own.
-    fn draw_overlay(&mut self, gpu: &mut VulkanGpu, texture: TextureId) -> Result<(), Error> {
+    /// Records the overlay over the acquired image into a command buffer for
+    /// [`end_frame`](Self::end_frame) to submit after the frame's commands.
+    fn record_overlay(&mut self, gpu: &mut VulkanGpu, texture: TextureId) -> Result<Option<vk::CommandBuffer>, Error> {
         let Some(overlay) = self.overlay.as_mut() else {
-            return Ok(());
+            return Ok(None);
         };
         let begun = gpu.load_pass(texture).and_then(|pass| Ok((pass, gpu.begin_recording()?)));
         let ((render_pass, framebuffer, extent), command_buffer) = match begun {
@@ -678,12 +679,7 @@ impl SurfaceResource {
         // SAFETY: the command buffer is in the overlay's render pass.
         unsafe { device.cmd_end_render_pass(command_buffer) };
         self.device.end_debug_label(command_buffer);
-        gpu.take_waits_into_next_submit(texture);
-        if let Err(error) = gpu.submit_recording(command_buffer) {
-            tracing::error!(target: log_target::RENDER, error = %error, "Submitting the overlay failed");
-            return Err(Error::failed(format!("Submitting the overlay failed: {error}")));
-        }
-        Ok(())
+        Ok(Some(command_buffer))
     }
 
     /// Draws the overlay over the acquired image, reads it back if asked,
@@ -699,9 +695,19 @@ impl SurfaceResource {
             };
             (image.texture, image.present_semaphore, state.swapchain, state.readable)
         };
-        let overlay = self.draw_overlay(gpu, texture);
+        let (mut overlay_cb, mut overlay) = match self.record_overlay(gpu, texture) {
+            Ok(cb) => (cb, Ok(())),
+            Err(error) => (None, Err(error)),
+        };
         if std::mem::take(&mut self.read_requested) {
             if readable {
+                if let Some(command_buffer) = overlay_cb.take() {
+                    gpu.take_waits_into_next_submit(texture);
+                    if let Err(error) = gpu.submit_recording(command_buffer) {
+                        tracing::error!(target: log_target::RENDER, error = %error, "Submitting the overlay failed");
+                        overlay = Err(Error::failed(format!("Submitting the overlay failed: {error}")));
+                    }
+                }
                 let extent = self.extent();
                 let size = Size::new(extent.width, extent.height);
                 match gpu.read_texture(texture, TextureRegion::whole(size)) {
@@ -720,7 +726,10 @@ impl SurfaceResource {
         }
         gpu.take_waits_into_next_submit(texture);
         gpu.signal_after_next_submit(present_semaphore, None);
-        let submitted = gpu.flush(false);
+        let submitted = match overlay_cb {
+            Some(command_buffer) => gpu.submit_recording(command_buffer),
+            None => gpu.flush(false),
+        };
         let serial = gpu.last_serial();
         if let Some(entry) = self.state.acquire_semaphores.get_mut(acquired.slot) {
             entry.1 = serial;

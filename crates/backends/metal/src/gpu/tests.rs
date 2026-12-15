@@ -409,3 +409,35 @@ fn stage_bound_tracks_offset_only_and_global_index_transitions() {
     // bind rather than an offset-only update.
     assert_eq!(record_buffer(&mut table, 2, &buf_b, 0), BufferBind::Changed);
 }
+
+#[test]
+fn encode_native_and_signal_share_the_frames_command_buffer() {
+    let device = Device::new(None).expect("Metal device");
+    let mut gpu = MetalGpu::new(&device);
+    let target = gpu
+        .create_texture(&TextureDesc {
+            label: "target",
+            size: Size { width: 4, height: 4 },
+            format: TextureFormat::Rgba8Unorm,
+            usage: TextureUsage { render_target: true, ..Default::default() },
+            mipmapped: false,
+        })
+        .unwrap();
+    let shared = device.device().newSharedEvent().expect("a shared event");
+    let event = ProtocolObject::<dyn MTLEvent>::from_ref(&*shared);
+    let committed_before = gpu.submitted;
+
+    gpu.begin_pass(&PassDesc {
+        label: "clear",
+        color: Some(ColorAttachment { texture: target, load: LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 1.0)) }),
+        depth_stencil: None,
+    })
+    .unwrap();
+    gpu.end_pass().unwrap();
+    gpu.encode_native(|_| {}).unwrap();
+    gpu.signal_after_next_submit(event, 1);
+    gpu.flush(true).unwrap();
+
+    assert_eq!(gpu.submitted, committed_before + 1, "frame pass, overlay, and signal commit in one command buffer");
+    assert_eq!(shared.signaledValue(), 1);
+}

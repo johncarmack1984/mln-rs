@@ -309,21 +309,34 @@ impl FailingMap {
             };
             // A frame fails through a shader only once it draws with it, and
             // after the frames that fail it, through one the backend refused;
-            // a handoff failure arrives after `render`.
+            // submission and handoff failures arrive in `end_frame`.
             let failed = drawn.error().is_some();
             let refused = matches!(self.fail, Fail::Shaders(_));
             let shader = refused || matches!(self.fail, Fail::ShadersOutOfMemory(_));
-            let handoff_fail = matches!(self.fail, Fail::Handoff);
+            let end_frame_fail = matches!(self.fail, Fail::Submits | Fail::Handoff);
             assert!(
-                failed == (failing && !handoff_fail) || (shader && (failing || refused)),
+                failed == (failing && !end_frame_fail) || (shader && (failing || refused)),
                 "{:?} failed: {:?}",
                 self.fail,
                 drawn.error()
             );
-            let handoff = self.target.end_frame(gpu);
-            self.shown = Some(self.target.read_image(gpu).expect("the frame's pixels").data);
-            let handoff =
-                if failing && handoff_fail { Err(mln_gfx::Error::failed("failed on purpose")) } else { handoff };
+            let handoff = if failing && matches!(self.fail, Fail::Submits) {
+                Failing { gpu, fail: self.fail, failing_pass: false }
+                    .flush(false)
+                    .map(|()| mln_gfx::frame::Handoff::ReadBack)
+                    .map_err(|error| mln_gfx::Error::failed(error.to_string()))
+            } else {
+                self.target.end_frame(gpu)
+            };
+            if handoff.is_ok() {
+                self.shown = Some(self.target.read_image(gpu).expect("the frame's pixels").data);
+            }
+            let handoff = if failing && matches!(self.fail, Fail::Handoff) {
+                Err(mln_gfx::Error::failed("failed on purpose"))
+            } else {
+                handoff
+            };
+            assert_eq!(handoff.is_err(), failing && end_frame_fail, "{:?} handoff: {:?}", self.fail, handoff);
             self.renderer.finish_frame(gpu, drawn, handoff);
         }
     }

@@ -106,6 +106,8 @@ pub struct UpdatedFrame {
 pub struct DrawnFrame {
     /// Why the frame failed on the GPU, if it did.
     error: Option<Error>,
+    /// Whether the frame's pass ended cleanly, so the target can submit it.
+    pass_ended: bool,
     mode: RenderMode,
     /// What the frame's transitions and placement ask for next.
     repaint: Repaint,
@@ -314,25 +316,33 @@ impl Renderer {
         Some(UpdatedFrame { frame, parameters: Arc::clone(update_parameters), updated: Instant::now() })
     }
 
-    /// Draws `frame`, which the last [`update`](Self::update) returned, into
+    /// Encodes `frame`, which the last [`update`](Self::update) returned, into
     /// `image`, textures of `gpu` that the host's target began a frame with,
-    /// and submits the frame's passes. Returns the frame, which the host
-    /// ends on its target, whether or not it failed ([`DrawnFrame::error`]),
-    /// and then [finishes](Self::finish_frame).
+    /// without flushing `gpu`. Returns the frame, which the host ends on its
+    /// target to submit and hand off, whether or not encoding failed
+    /// ([`DrawnFrame::error`]), and then [finishes](Self::finish_frame).
     pub fn render(&mut self, gpu: &mut dyn Gpu, image: &FrameImage, frame: UpdatedFrame) -> DrawnFrame {
         self.encoder.encode(gpu, &mut self.orchestrator, self.events.as_ref(), &mut self.pending_events, image, frame)
     }
 
-    /// Ends `frame`, which [`render`](Self::render) drew, once the host's
-    /// target handed it off as `handoff`: destroys what the frame replaced
-    /// and reports the frame with its rendering stats, and with its error
-    /// if drawing or handing off failed. For a still image, waits for deferred
+    /// Ends `frame`, which [`render`](Self::render) encoded, once the host's
+    /// target submitted and handed it off as `handoff`: invalidates state that
+    /// a failed submission dropped, destroys what the frame replaced, and
+    /// reports the frame with its rendering stats, and with its error if
+    /// encoding or handing off failed. For a still image, waits for deferred
     /// drops queued on the renderer's workers before reporting completion.
     pub fn finish_frame(&mut self, gpu: &mut dyn Gpu, frame: DrawnFrame, handoff: Result<Handoff, mln_gfx::Error>) {
         if frame.still_image.is_some() {
             self.orchestrator.wait_for_drops();
         }
-        self.encoder.finish(gpu, self.events.as_ref(), &mut self.pending_events, frame, handoff);
+        self.encoder.finish(
+            gpu,
+            &mut self.orchestrator,
+            self.events.as_ref(),
+            &mut self.pending_events,
+            frame,
+            handoff,
+        );
     }
 
     /// The buffer of the paint parameters that the frames' draws read.
@@ -591,16 +601,16 @@ impl Encoder {
     }
 
     /// The second phase of a frame: builds and refreshes the GPU objects of
-    /// the layers' draws of `frame` on `gpu`, draws them into `image` and
-    /// submits them. It reads the style, the sources, the tiles each layer
-    /// draws and the placement as the update left them, and changes only
-    /// what draws them on the GPU: the atlases' textures, the tiles'
-    /// buckets, which it uploads and binds to the atlases' textures, the
-    /// layers' drawing and the renderer's GPU state.
+    /// the layers' draws of `frame` on `gpu`, and encodes their passes into
+    /// `image` for the target's `end_frame` to submit. It reads the style,
+    /// the sources, the tiles each layer draws and the placement as the update
+    /// left them, and changes only what draws them on the GPU: the atlases'
+    /// textures, the tiles' buckets, which it uploads and binds to the
+    /// atlases' textures, the layers' drawing and the renderer's GPU state.
     ///
     /// It uploads the atlases and the tiles' buckets; then the draw update
     /// makes the layers' draws of the frame, the draw upload uploads what
-    /// they bind, and the draw section encodes the passes and submits them.
+    /// they bind, and the draw section encodes the passes.
     fn encode(
         &mut self,
         gpu: &mut dyn Gpu,
@@ -739,23 +749,12 @@ impl Encoder {
         draw(orchestrator, gpu, &mut parameters, &frame, image, draw_groups.count, depth_layout);
         orchestrator.terrain().count(parameters.context);
         let start_rendering = Instant::now();
-        let submitted = parameters.end_pass(gpu).and_then(|()| gpu.flush(false));
-        if let Err(error) = &submitted {
-            parameters.context.fail(format!("Submitting the frame failed: {error}"));
-            // The writes the submission dropped, of dynamic vertices too,
-            // which the next updates write only where they change.
-            parameters.context.write_dynamic_vertices_again();
+        let ended = parameters.end_pass(gpu);
+        if let Err(error) = &ended {
+            parameters.context.fail(format!("Ending the frame's pass failed: {error}"));
         }
-        // A target that a frame that failed drew may hold nothing.
-        parameters.context.end_targets(submitted.is_ok());
         let error = parameters.context.device().take_failure().map(Error::failed);
         drop(parameters);
-        // A drape or retained layer draw of a frame that failed may lack what
-        // failed: redraw every drape and rebuild layer draws in the next frame.
-        if error.is_some() {
-            orchestrator.terrain().redraw_drapes();
-            orchestrator.invalidate_layer_draws();
-        }
 
         self.timings.layers = layers_updated - uploaded;
         self.timings.upload = (uploaded - start) + (layers_uploaded - layers_updated);
@@ -768,6 +767,7 @@ impl Encoder {
         DrawnFrame {
             mode,
             error,
+            pass_ended: ended.is_ok(),
             repaint,
             placement_changed,
             still_image: update_parameters.still_image,
@@ -780,12 +780,14 @@ impl Encoder {
         }
     }
 
-    /// The end of a frame that [`encode`](Self::encode) drew, once its
-    /// target handed it off as `handoff`: destroys what the uploads and the
-    /// passes replaced, and reports the frame with the rendering stats.
+    /// The end of a frame that [`encode`](Self::encode) encoded, once its
+    /// target submitted and handed it off as `handoff`: invalidates state if
+    /// submission or drawing failed, destroys what the uploads and the passes
+    /// replaced, and reports the frame with the rendering stats.
     fn finish(
         &mut self,
         gpu: &mut dyn Gpu,
+        orchestrator: &mut RenderOrchestrator,
         events: Option<&RendererEvents>,
         pending: &mut Option<Vec<RendererEvent>>,
         frame: DrawnFrame,
@@ -793,6 +795,7 @@ impl Encoder {
     ) {
         let DrawnFrame {
             error,
+            pass_ended,
             mode,
             repaint,
             placement_changed,
@@ -805,9 +808,23 @@ impl Encoder {
             start_rendering,
         } = frame;
         let read_back = matches!(handoff, Ok(Handoff::ReadBack));
+        let submitted_ok = pass_ended && handoff.is_ok();
         let error = error.or_else(|| handoff.err().map(|error| Error::failed(error.message)));
         let submitted = Instant::now();
         let context = &mut self.context;
+        if !submitted_ok {
+            // The writes a failed submission dropped, of dynamic vertices too,
+            // which the next updates write only where they change.
+            context.write_dynamic_vertices_again();
+        }
+        // A target that a frame that failed to submit drew may hold nothing.
+        context.end_targets(submitted_ok);
+        // A drape or retained layer draw of a frame that failed may lack what
+        // failed: redraw every drape and rebuild layer draws in the next frame.
+        if error.is_some() {
+            orchestrator.terrain().redraw_drapes();
+            orchestrator.invalidate_layer_draws();
+        }
         {
             let stats = context.rendering_stats();
             // The frame read back counts as a framebuffer, as an offscreen

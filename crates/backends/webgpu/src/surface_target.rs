@@ -435,12 +435,20 @@ impl State {
     }
 
     fn end_frame(&mut self, gpu: &mut WebGpu) -> Result<Handoff, Error> {
+        let Some(current) = self.current.take() else {
+            if let Some(color) = self.color_import.take() {
+                destroy_unused(gpu, [ResourceId::Texture(color)]);
+            }
+            return Ok(Handoff::Dropped);
+        };
+        let flushed = gpu.flush(false);
         if let Some(color) = self.color_import.take() {
             destroy_unused(gpu, [ResourceId::Texture(color)]);
         }
-        let Some(current) = self.current.take() else {
-            return Ok(Handoff::Dropped);
-        };
+        if let Err(error) = flushed {
+            tracing::error!(target: log_target::RENDER, error = %error, "Submitting the frame failed");
+            return Err(Error::failed(format!("Submitting the frame failed: {error}")));
+        }
         if let Some(overlay) = self.overlay.as_mut() {
             let view = current.texture.create_view(&wgpu::TextureViewDescriptor::default());
             overlay(&OverlayTarget {

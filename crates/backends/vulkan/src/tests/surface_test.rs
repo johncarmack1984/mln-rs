@@ -343,6 +343,7 @@ fn render_frame(
         }
         draw = Some(scene.draw(gpu, image.size, image.targets));
     }
+    let serial_before = gpu.last_serial();
     gpu.begin_pass(&PassDesc {
         label: "main buffer",
         color: Some(ColorAttachment { texture: image.color, load: LoadOp::Clear(clear) }),
@@ -353,8 +354,10 @@ fn render_frame(
         gpu.draw(&draw).expect("the draw");
     }
     gpu.end_pass().expect("the pass's end");
-    gpu.flush(false).expect("the flush");
     target.end_frame(gpu).expect("the frame");
+    if !read {
+        assert_eq!(gpu.last_serial(), serial_before + 1, "a presented frame submits once");
+    }
 
     let image = backend.take_readback();
     assert_eq!(image.is_some(), read, "a frame is read back when asked, once");

@@ -10,6 +10,7 @@
 use std::sync::Arc;
 
 use mln_gfx::frame::{FrameImage, FrameTarget, Handoff};
+use mln_gfx::gpu::Gpu as _;
 use mln_gfx::window::raw_window_handle::RawWindowHandle;
 use mln_gfx::{Error, Size, Window};
 use windows_sys::Win32::Foundation::HWND;
@@ -184,11 +185,16 @@ impl FrameTarget for SurfaceTarget {
         self.image.get_or_import(|| default_framebuffer(gpu, size))
     }
 
-    /// Presents the frame, with the overlay over it.
+    /// Submits and presents the frame, with the overlay over it.
     fn end_frame(&mut self, gpu: &mut GlGpu) -> Result<Handoff, Error> {
         let Some(image) = self.image.get() else {
             return Ok(Handoff::Dropped);
         };
+        if let Err(error) = gpu.flush(false) {
+            self.image.release(gpu);
+            tracing::error!(target: log_target::RENDER, error = %error, "Submitting a window's frame failed");
+            return Err(Error::failed(format!("Submitting a window's frame failed: {error}")));
+        }
         let mut current = gpu.enter();
         let gpu = &mut *current;
         if let Some(overlay) = self.overlay.as_mut() {

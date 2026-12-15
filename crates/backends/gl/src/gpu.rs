@@ -1713,6 +1713,13 @@ impl Gpu for GlGpu {
         if self.pass.is_some() {
             return Err(open_pass("a flush"));
         }
+        #[cfg(feature = "bench")]
+        let has_timer = self.timer.is_some();
+        #[cfg(not(feature = "bench"))]
+        let has_timer = false;
+        if !wait && !has_timer {
+            return Ok(());
+        }
         self.current(|gpu| {
             if wait {
                 // SAFETY: the context is current.
