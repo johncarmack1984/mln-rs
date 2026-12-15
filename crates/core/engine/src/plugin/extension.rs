@@ -217,9 +217,7 @@ impl<M: StyleMember> ErasedMember for EngineStyleMember<M> {
         value: &Convertible<'_>,
         functions: &Arc<Functions>,
     ) -> Result<(Arc<dyn Any + Send + Sync>, Dependency), ConversionError> {
-        let style_val = mln_style::member::to_value(value);
-        let json = serde_json::to_string(&value_to_json(&style_val))
-            .map_err(|err| ConversionError::new(format!("failed to serialize member JSON: {err}")))?;
+        let json = value_to_json(&value.to_owned_value()).to_string();
         let mut backend = EngineExprCompileCx { functions, dependencies: Dependency::NONE };
         let mut cx = ExprCompileCx::from_backend(&mut backend);
         let parsed = self.member.parse(&json, &mut cx).map_err(|err| ConversionError::new(err.message))?;

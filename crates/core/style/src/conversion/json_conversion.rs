@@ -92,6 +92,10 @@ impl ConversionTraits for serde_json::Value {
         }
     }
 
+    fn to_owned_value(&self) -> Value {
+        super::json_to_value(self)
+    }
+
     fn to_geojson(&self, error: &mut Error) -> Option<GeoJson> {
         to_geojson(self, error)
     }

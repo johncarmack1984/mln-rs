@@ -321,14 +321,7 @@ impl ErasedStyleSourceType for CustomStyleSourceType {
         _functions: &Arc<Functions>,
         error: &mut Error,
     ) -> Option<Source> {
-        let val = crate::member::to_value(value);
-        let json = match serde_json::to_string(&value_to_json(&val)) {
-            Ok(s) => s,
-            Err(e) => {
-                error.message = format!("failed to serialize source options: {e}");
-                return None;
-            }
-        };
+        let json = value_to_json(&value.to_owned_value()).to_string();
         let mut data = CustomSourceData::new(self.clone(), json);
         if let Some(parser) = &self.0.parser {
             match parser(id, data.options_json()) {

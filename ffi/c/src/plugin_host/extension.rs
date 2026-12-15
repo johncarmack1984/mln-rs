@@ -207,9 +207,7 @@ impl ErasedMember for PluginStyleMember {
         value: &Convertible<'_>,
         functions: &Arc<Functions>,
     ) -> Result<(Arc<dyn Any + Send + Sync>, Dependency), ConversionError> {
-        let style_val = mln_style::member::to_value(value);
-        let json = serde_json::to_string(&value_to_json(&style_val))
-            .map_err(|err| ConversionError::new(format!("failed to serialize member JSON: {err}")))?;
+        let json = value_to_json(&value.to_owned_value()).to_string();
         let mut cx = HostExprCompileCx { functions, dependencies: Dependency::NONE };
         let scope = CallScope::enter();
         let compile_cx = scope.register(BorrowedEntry::ExprCompileCx(core::ptr::from_mut(&mut cx).cast()));

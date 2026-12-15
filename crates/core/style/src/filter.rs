@@ -7,7 +7,7 @@ use crate::expression::{
     feature_property_keys,
 };
 use crate::feature::Value;
-use crate::property::function::{conversion_errors, get, literal, matchable, number, op, owned};
+use crate::property::function::{conversion_errors, get, literal, matchable, number, op};
 use crate::wire::optional_expression;
 
 #[derive(Clone, Debug, Default, mln_wire::Wire)]
@@ -213,7 +213,7 @@ pub fn convert_filter_reading_camera(
         error.message = "camera expressions are only supported in symbol layer filters".to_owned();
         return None;
     }
-    let legacy_filter = legacy.is_some().then(|| owned(value)).filter(|_| !value.is_undefined());
+    let legacy_filter = legacy.is_some().then(|| value.to_owned_value()).filter(|_| !value.is_undefined());
     Some(Filter::new(Some(Arc::new(parsed)), legacy_filter))
 }
 
@@ -311,7 +311,7 @@ fn comparison(name: &str, filter: &Convertible<'_>, error: &mut Error) -> Option
     if filter.array_length() != 3 {
         return fail(error, "filter must compare a property with one value");
     }
-    let value = owned(&filter.array_member(2));
+    let value = filter.array_member(2).to_owned_value();
     match name {
         "==" => Some(equals(&property, value)),
         "!=" => Some(op("!", [equals(&property, value)])),
@@ -344,7 +344,7 @@ fn in_(filter: &Convertible<'_>, error: &mut Error) -> Option<Value> {
     };
     let mut values: Vec<Value> = Vec::new();
     for i in 2..filter.array_length() {
-        let value = owned(&filter.array_member(i));
+        let value = filter.array_member(i).to_owned_value();
         let value = number(&value).map_or(value, Value::Double);
         if !values.contains(&value) {
             values.push(value);
@@ -382,7 +382,7 @@ fn legacy_filter_expression(filter: &Convertible<'_>, error: &mut Error) -> Opti
         (1..filter.array_length()).map(|i| legacy_filter_expression(&filter.array_member(i), error)).collect()
     };
     match name.as_str() {
-        "within" => Some(owned(filter)),
+        "within" => Some(filter.to_owned_value()),
         "==" | "!=" | "<" | ">" | "<=" | ">=" => comparison(&name, filter, error),
         "any" | "all" => Some(op(&name, children(error)?)),
         "none" => Some(op("!", [op("any", children(error)?)])),

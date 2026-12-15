@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use crate::conversion::{Convertible, Error};
 use crate::expression::{Expr, Functions, ParsingContext, Type};
-use crate::feature::{Value, ValueObject};
+use crate::feature::Value;
 use crate::sort;
 
 /// The parser's errors for an expression a conversion wrote, without their
@@ -22,24 +22,6 @@ pub(crate) fn op(name: &str, args: impl IntoIterator<Item = Value>) -> Value {
 
 pub(crate) fn get(key: &str) -> Value {
     op("get", [key.into()])
-}
-
-/// A copy of `value`.
-pub(crate) fn owned(value: &Convertible<'_>) -> Value {
-    if value.is_undefined() {
-        Value::Null
-    } else if value.is_array() {
-        Value::Array((0..value.array_length()).map(|i| owned(&value.array_member(i))).collect())
-    } else if value.is_object() {
-        let mut object = ValueObject::new();
-        value.each_member(|key, member| {
-            object.insert(key.to_owned(), owned(member));
-            None
-        });
-        Value::Object(object)
-    } else {
-        value.to_value().unwrap_or(Value::Null)
-    }
 }
 
 /// An expression that evaluates to `value`.
@@ -155,7 +137,7 @@ fn stops(
             if stop.array_length() != 2 {
                 return fail(error, "function stop must have two elements");
             }
-            Some((owned(&stop.array_member(0)), output(owned(&stop.array_member(1)))))
+            Some((stop.array_member(0).to_owned_value(), output(stop.array_member(1).to_owned_value())))
         })
         .collect()
 }
@@ -357,7 +339,7 @@ fn function_expression(
         Some(Some(t)) if t == "identity" => None,
         Some(_) => return fail(error, "unsupported function type"),
     };
-    let default = function.object_member("default").map(|d| literal(owned(&d)));
+    let default = function.object_member("default").map(|d| literal(d.to_owned_value()));
 
     let Some(property) = function.object_member("property") else {
         let output = |output: Value| match output {

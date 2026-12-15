@@ -280,25 +280,6 @@ impl std::fmt::Debug for Members {
     }
 }
 
-/// `value` as a [`Value`], undefined as null.
-#[must_use]
-pub fn to_value(value: &Convertible<'_>) -> Value {
-    if value.is_undefined() {
-        Value::Null
-    } else if value.is_array() {
-        Value::Array((0..value.array_length()).map(|i| to_value(&value.array_member(i))).collect())
-    } else if value.is_object() {
-        let mut object = ValueObject::new();
-        value.each_member(|name, member| {
-            object.insert(name.to_owned(), to_value(member));
-            None
-        });
-        Value::Object(object)
-    } else {
-        value.to_value().unwrap_or(Value::Null)
-    }
-}
-
 #[cfg(test)]
 #[path = "member_test.rs"]
 mod tests;

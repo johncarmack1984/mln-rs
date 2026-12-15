@@ -42,6 +42,10 @@ pub(crate) trait ConversionTraits {
     /// `i64`, then `f64`.
     fn to_value(&self) -> Option<Value>;
 
+    /// The whole value, arrays and objects included, as a `Value`, undefined
+    /// as `Value::Null`.
+    fn to_owned_value(&self) -> Value;
+
     /// Converts the value to GeoJSON. The JSON front end deserializes it
     /// with the `geojson` crate and reports its error message in `error`. A front
     /// end without a GeoJSON conversion reports an error (added by `sources`
@@ -124,6 +128,13 @@ impl<'a> Convertible<'a> {
     #[must_use]
     pub fn to_value(&self) -> Option<Value> {
         self.traits().to_value()
+    }
+
+    /// The whole value, arrays and objects included, as a [`Value`], undefined
+    /// as null.
+    #[must_use]
+    pub fn to_owned_value(&self) -> Value {
+        self.traits().to_owned_value()
     }
 
     pub fn to_geojson(&self, error: &mut Error) -> Option<geojson::GeoJson> {

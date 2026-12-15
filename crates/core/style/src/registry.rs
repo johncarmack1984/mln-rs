@@ -11,7 +11,7 @@ use crate::expression::{Dependency, Functions};
 use crate::feature::Value;
 use crate::layer::{ErasedStyleLayerType, Layer, SourceKind};
 use crate::log_target;
-use crate::member::{self, ErasedMember, Place};
+use crate::member::{ErasedMember, Place};
 use crate::projection::{MapProjection, Projection};
 use crate::source::ErasedStyleSourceType;
 
@@ -182,7 +182,7 @@ impl StyleRegistry {
         if value.is_undefined() {
             return Ok(None);
         }
-        let json = member::to_value(value);
+        let json = value.to_owned_value();
         let Some(member) = self.member(place, name) else {
             let at = match place {
                 Place::Root => "the style's root",

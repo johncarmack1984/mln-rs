@@ -94,6 +94,10 @@ impl ConversionTraits for Value {
         }
     }
 
+    fn to_owned_value(&self) -> Value {
+        self.clone()
+    }
+
     /// The JSON front end's conversion of the JSON the value stringifies to
     /// (the GeoJSON argument of "within" and "distance").
     fn to_geojson(&self, error: &mut Error) -> Option<geojson::GeoJson> {
@@ -182,6 +186,8 @@ mod tests {
             None
         });
         assert_eq!(names, ["a", "b"]);
+        assert_eq!(j.to_owned_value(), value);
+        assert_eq!(v.to_owned_value(), value);
     }
 
     #[test]

@@ -109,6 +109,10 @@ impl ConversionTraits for Json<'_> {
         }
     }
 
+    fn to_owned_value(&self) -> Value {
+        borrowed_json_to_value(self)
+    }
+
     /// The `serde_json` front end's conversion: `serde_json_borrow` can't
     /// deserialize the enums of the `geojson` crate's types.
     fn to_geojson(&self, error: &mut Error) -> Option<GeoJson> {
@@ -170,7 +174,7 @@ mod tests {
             assert_eq!(jm.to_string(), bm.to_string(), "{i}");
             assert_eq!(jm.to_bool(), bm.to_bool(), "{i}");
         }
-        assert_eq!(crate::conversion::json_to_value(&json), borrowed_json_to_value(&borrowed));
+        assert_eq!(j.to_owned_value(), b.to_owned_value());
     }
 
     /// A key named twice reads once, at its first position, with its last
@@ -194,7 +198,7 @@ mod tests {
                 .collect();
             assert_eq!(names, expected);
             assert_eq!(Convertible::from(&borrowed).object_member("a").unwrap().to_value(), Some(Value::Uint(3)));
-            assert_eq!(crate::conversion::json_to_value(&json), borrowed_json_to_value(&borrowed));
+            assert_eq!(Convertible::from(&json).to_owned_value(), Convertible::from(&borrowed).to_owned_value());
         }
     }
 
