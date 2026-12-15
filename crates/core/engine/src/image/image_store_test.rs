@@ -2,8 +2,9 @@ use std::sync::Arc;
 
 use mln_style::bitmap::PremultipliedImage;
 use mln_style::hash::HashSet;
-use mln_style::image::StyleImage;
+use mln_style::image::{ImageContent, StyleImage, TextFit};
 use mln_style::size::Size;
+use rstest::rstest;
 
 use super::{DEFAULT_ON_DEMAND_IMAGES_CACHE_SIZE, ImageDependencies, ImageStore, ImageType, ImageWait};
 use crate::render::events::RendererEvent;
@@ -82,15 +83,34 @@ fn added_images_stay_until_removed() {
 }
 
 /// An update to an image says whether the tiles that use it lay out again:
-/// when its size or SDF flag changes. Otherwise the atlas patches its pixels.
-#[test]
-fn an_update_lays_out_again_when_the_size_or_sdf_flag_changes() {
-    for (size, sdf, lays_out) in [(16, false, false), (32, false, true), (16, true, true)] {
-        let mut store = ImageStore::default();
-        store.add_image(image("one", 16, 2.0, false));
-        assert_eq!(store.update_image(image("one", size, 2.0, sdf)), lays_out, "{size} px, sdf {sdf}");
-        assert_eq!(store.image("one").expect("one").sdf, sdf);
-    }
+/// when it changes anything a layout keeps of the image besides its pixels.
+/// Otherwise the atlas patches its pixels.
+#[rstest]
+#[case::pixels(|image: &mut StyleImage| image.image.fill(255), false)]
+#[case::keep_unused(|image: &mut StyleImage| image.keep_unused = true, false)]
+#[case::size(|image: &mut StyleImage| image.image = PremultipliedImage::new(Size::new(32, 32)), true)]
+#[case::sdf(|image: &mut StyleImage| image.sdf = true, true)]
+#[case::pixel_ratio(|image: &mut StyleImage| image.pixel_ratio = 3.0, true)]
+#[case::stretch_x(|image: &mut StyleImage| image.stretch_x = vec![(4.0, 12.0)], true)]
+#[case::stretch_y(|image: &mut StyleImage| image.stretch_y = vec![(4.0, 12.0)], true)]
+#[case::content(
+    |image: &mut StyleImage| image.content = Some(ImageContent { left: 2.0, top: 2.0, right: 14.0, bottom: 14.0 }),
+    true
+)]
+#[case::text_fit_width(|image: &mut StyleImage| image.text_fit_width = Some(TextFit::StretchOnly), true)]
+#[case::text_fit_height(|image: &mut StyleImage| image.text_fit_height = Some(TextFit::Proportional), true)]
+fn an_update_lays_out_again_when_it_changes_more_than_pixels(
+    #[case] change: fn(&mut StyleImage),
+    #[case] lays_out: bool,
+) {
+    let mut store = ImageStore::default();
+    let old = image("one", 16, 2.0, false);
+    store.add_image(Arc::clone(&old));
+    let mut new = StyleImage::clone(&old);
+    change(&mut new);
+    let new = Arc::new(new);
+    assert_eq!(store.update_image(Arc::clone(&new)), lays_out);
+    assert!(Arc::ptr_eq(store.image("one").expect("one"), &new));
 }
 
 #[test]

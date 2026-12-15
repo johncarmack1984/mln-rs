@@ -158,14 +158,22 @@ impl ImageStore {
     }
 
     /// Replaces an image; true when the tiles that use it need a relayout:
-    /// its size or SDF flag changed. Otherwise the atlas patches its bins.
+    /// the update changed something a layout keeps of the image besides its
+    /// pixels. Otherwise the atlas patches its bins.
     pub(crate) fn update_image(&mut self, image: Arc<StyleImage>) -> bool {
         let Some(old_image) = self.images.get(&image.id) else {
             debug_assert!(false);
             return false;
         };
         let size_changed = old_image.image.size != image.image.size;
-        let sdf_changed = old_image.sdf != image.sdf;
+        let layout_changed = size_changed
+            || old_image.sdf != image.sdf
+            || old_image.pixel_ratio != image.pixel_ratio
+            || old_image.stretch_x != image.stretch_x
+            || old_image.stretch_y != image.stretch_y
+            || old_image.content != image.content
+            || old_image.text_fit_width != image.text_fit_width
+            || old_image.text_fit_height != image.text_fit_height;
         if size_changed && self.requested.contains(&image.id) {
             self.requested_images_cache_size =
                 self.requested_images_cache_size - old_image.image.bytes() + image.image.bytes();
@@ -173,7 +181,7 @@ impl ImageStore {
         self.images.insert(image.id.clone(), image);
         self.revision += 1;
         self.images_version += 1;
-        size_changed || sdf_changed
+        layout_changed
     }
 
     pub(crate) fn remove_image(&mut self, id: &str) {

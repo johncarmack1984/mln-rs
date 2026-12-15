@@ -403,8 +403,8 @@ impl RenderOrchestrator {
     }
 
     /// Adding or removing an image changes the layout of the tiles whose
-    /// dependencies name it, and updating one does when its size or SDF
-    /// flag changes. An update of the same size patches its atlas bins.
+    /// dependencies name it, and updating one does when more than its pixels
+    /// change. An update of the same size patches its atlas bins.
     pub(super) fn apply_image_diff(&mut self, image_diff: &ItemChanges<Arc<StyleImage>>, sprite_loaded: bool) {
         let images = self.tile_store.images_mut();
         images.begin_update();
