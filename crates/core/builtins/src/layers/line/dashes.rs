@@ -397,38 +397,55 @@ fn is_dash_key(key: &DashKey, from: &[f32], to: &[f32], cap: LinePatternCap) -> 
 }
 
 /// A line layer's textures of the dash patterns of its constant dash
-/// arrays, each of two patterns that a frame cross-fades between.
+/// arrays, each of two patterns that a frame cross-fades between. It keeps
+/// those that an update of the layer asks for, so that a dash array that
+/// keeps changing doesn't keep the textures of its earlier values.
 #[derive(Default)]
 pub(crate) struct LineAtlas {
-    /// The textures, in the order they were made, with their keys.
-    textures: Vec<(DashKey, DashPatternTexture)>,
-    /// The indexes of the textures that need uploading.
-    needs_upload: Vec<usize>,
+    /// The textures, in the order they were made.
+    textures: Vec<LineAtlasTexture>,
+}
+
+struct LineAtlasTexture {
+    key: DashKey,
+    texture: DashPatternTexture,
+    /// Whether an `add` asked for the texture since the last `drop_unused`.
+    used: bool,
 }
 
 impl LineAtlas {
     /// The texture of the dash patterns `from` and `to` with `cap` ends,
-    /// made if the atlas has none, which the next upload uploads.
+    /// made if the atlas has none, which the next upload uploads. The next
+    /// `drop_unused` keeps it.
     pub(crate) fn add(&mut self, from: &[f32], to: &[f32], cap: LinePatternCap) -> &DashPatternTexture {
-        let index = self.textures.iter().position(|(key, _)| is_dash_key(key, from, to, cap)).unwrap_or_else(|| {
-            self.textures.push((dash_key(from, to, cap), DashPatternTexture::new(from, to, cap)));
-            self.needs_upload.push(self.textures.len() - 1);
-            self.textures.len() - 1
-        });
-        &self.textures[index].1
+        let index =
+            self.textures.iter().position(|entry| is_dash_key(&entry.key, from, to, cap)).unwrap_or_else(|| {
+                let texture = DashPatternTexture::new(from, to, cap);
+                self.textures.push(LineAtlasTexture { key: dash_key(from, to, cap), texture, used: false });
+                self.textures.len() - 1
+            });
+        let entry = &mut self.textures[index];
+        entry.used = true;
+        &entry.texture
     }
 
     /// The texture of the dash patterns `from` and `to` with `cap` ends, if
     /// the atlas has it.
     #[must_use]
     pub(crate) fn get(&self, from: &[f32], to: &[f32], cap: LinePatternCap) -> Option<&DashPatternTexture> {
-        self.textures.iter().find(|(key, _)| is_dash_key(key, from, to, cap)).map(|(_, texture)| texture)
+        self.textures.iter().find(|entry| is_dash_key(&entry.key, from, to, cap)).map(|entry| &entry.texture)
+    }
+
+    /// Drops the textures that no `add` asked for since the last call.
+    pub(crate) fn drop_unused(&mut self) {
+        self.textures.retain_mut(|entry| std::mem::take(&mut entry.used));
     }
 
     /// Uploads the textures to the GPU to be available when we need it.
     pub(crate) fn upload(&mut self, res: &mut Resources<'_>) {
-        for index in self.needs_upload.drain(..) {
-            self.textures[index].1.upload(res);
+        // A texture that has uploaded doesn't again.
+        for entry in &mut self.textures {
+            entry.texture.upload(res);
         }
     }
 }
@@ -504,5 +521,25 @@ mod tests {
         assert_eq!(atlas.add(&[1.0, 0.5], LinePatternCap::Round), SOLID_DASH);
         assert_eq!(atlas.add(&[1.0, 0.5], LinePatternCap::Square), SOLID_DASH);
         assert_eq!(atlas.image().size.height, MAX_DASH_ATLAS_HEIGHT);
+    }
+
+    #[test]
+    fn a_line_atlas_keeps_only_the_patterns_asked_for_since_it_last_dropped_the_unused() {
+        let cap = LinePatternCap::Square;
+        let (steady, fading) = ([2.0, 1.0], [4.0, 1.0]);
+        let mut atlas = LineAtlas::default();
+        atlas.add(&steady, &steady, cap);
+        atlas.add(&steady, &fading, cap);
+        atlas.drop_unused();
+        assert!(atlas.get(&steady, &steady, cap).is_some());
+        assert!(atlas.get(&steady, &fading, cap).is_some());
+
+        atlas.add(&steady, &fading, cap);
+        atlas.drop_unused();
+        assert!(atlas.get(&steady, &steady, cap).is_none());
+        assert!(atlas.get(&steady, &fading, cap).is_some());
+
+        atlas.drop_unused();
+        assert!(atlas.get(&steady, &fading, cap).is_none());
     }
 }

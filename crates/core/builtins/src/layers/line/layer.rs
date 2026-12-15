@@ -417,12 +417,11 @@ impl Layer for RenderLineLayer {
 
     /// Adds the dash patterns of the tiles' buckets to the layer's dash
     /// textures, then the layer's own, which the encode draws a dashed tile
-    /// with when its bucket has no per-feature patterns. A layer with a
-    /// `line-pattern` draws no dashes.
+    /// with when its bucket has no per-feature patterns, and drops the
+    /// textures of the patterns that it added before and not now. A layer
+    /// with a `line-pattern` draws no dashes.
     fn update(&mut self, cx: UpdateCx<'_, '_, Self>, tiles: &[FrameTile<'_, RenderLineLayer>]) {
-        if !cx.values.transitioning.line_pattern.is_undefined() {
-            return;
-        }
+        let tiles = if cx.values.transitioning.line_pattern.is_undefined() { tiles } else { &[] };
         for tile in tiles {
             let Some(bucket) = tile.data() else {
                 continue;
@@ -452,6 +451,7 @@ impl Layer for RenderLineLayer {
                 self.dashes.add(layer_dasharray.from, layer_dasharray.to, cap);
             }
         }
+        self.dashes.drop_unused();
     }
 
     // query
