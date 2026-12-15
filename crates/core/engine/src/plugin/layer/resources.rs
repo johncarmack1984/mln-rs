@@ -3,7 +3,6 @@
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
-use glam::Vec2 as GlamVec2;
 use mln_gfx::{Rgba, Size};
 use mln_plugin::backend::{
     LoadedResourceHandle, PaintResourcesBackend, ResourceBuilderBackend, ResourceDecodeCxBackend, ResourcesBackend,
@@ -377,23 +376,7 @@ impl ResourcesBackend for EngineResources<'_, '_> {
         let Some(ground) = token.downcast_ref::<Rc<FrameGround>>() else {
             return Err(PluginError::invalid_argument("frame does not belong to the mln_engine host"));
         };
-        if heights.is_valid_for(ground, tile) {
-            return Ok(());
-        }
-        let bounds = centers.first().map_or(([0, 0], [0, 0]), |first| {
-            let init = [first.x, first.y];
-            centers.iter().fold((init, init), |(mut min, mut max), c| {
-                min[0] = min[0].min(c.x);
-                min[1] = min[1].min(c.y);
-                max[0] = max[0].max(c.x);
-                max[1] = max[1].max(c.y);
-                (min, max)
-            })
-        });
-        let tile_ground = ground.tile(tile);
-        let sampled: Vec<f32> =
-            centers.iter().map(|c| tile_ground.height(GlamVec2::new(f32::from(c.x), f32::from(c.y)))).collect();
-        if let Some(vb) = heights.write_for(self.inner, ground, tile, bounds, &sampled) {
+        if let Some(vb) = heights.stand(self.inner, ground, tile, centers.iter().map(|c| [c.x, c.y])) {
             let binding = height_binding(&vb, static_attr);
             // `set_paint` binds into `instance_attributes` on instanced meshes
             // and `vertex_attributes` otherwise, matching `fill_extrusion`.

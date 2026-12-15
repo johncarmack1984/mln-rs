@@ -3,7 +3,6 @@
 
 use core::ffi::c_void;
 
-use glam::Vec2;
 use mln_engine::draw::ground::{GroundHeights, height_binding};
 use mln_engine::draw::{
     Composite, Depth, Draw, DrawRange, Draws, GpuEnd, LendAt, Mesh, MeshDesc, Resources, SendAfterGpu, SubLayer,
@@ -689,34 +688,18 @@ pub(crate) fn ground_heights_apply(
     let Some(ground) = frame.inner.ground.as_deref() else {
         return Ok(HostReply::empty());
     };
+    let (chunks, rem) = payload.as_chunks::<4>();
+    if !rem.is_empty() {
+        return Err(Error::invalid_argument("invalid ground_heights centers payload stride"));
+    }
+    let centers = chunks.iter().map(|c| [i16::from_le_bytes([c[0], c[1]]), i16::from_le_bytes([c[2], c[3]])]);
     with_render_handles(|tables| -> Result<(), Error> {
-        let already = tables
-            .ground_heights
-            .get(owner, handle)
-            .ok_or_else(|| Error::invalid_argument(format!("unknown ground_heights handle {handle}")))?
-            .are_of(ground);
-        if already {
-            return Ok(());
-        }
-        let (chunks, rem) = payload.as_chunks::<4>();
-        if !rem.is_empty() {
-            return Err(Error::invalid_argument("invalid ground_heights centers payload stride"));
-        }
-        let tile_ground = ground.tile(tile);
-        let sampled: Vec<f32> = chunks
-            .iter()
-            .map(|c| {
-                let x = i16::from_le_bytes([c[0], c[1]]);
-                let y = i16::from_le_bytes([c[2], c[3]]);
-                tile_ground.height(Vec2::new(f32::from(x), f32::from(y)))
-            })
-            .collect();
         let vb = {
             let heights = tables
                 .ground_heights
                 .get_mut(owner, handle)
                 .ok_or_else(|| Error::invalid_argument(format!("unknown ground_heights handle {handle}")))?;
-            res.with_result(|r| Ok(heights.write(r, ground, &sampled)))?
+            res.with_result(|r| Ok(heights.stand(r, ground, tile, centers)))?
         };
         if let Some(vb) = vb {
             let mesh = tables

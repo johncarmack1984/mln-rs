@@ -94,10 +94,9 @@ struct CachedTileGround {
 
 struct CachedGroundHeights {
     of: Weak<TerrainElevation>,
-    /// Per-tile terrain coverage stamp when the caller supplies the tile and
-    /// point bounds; avoids re-sampling unaffected tiles when distant terrain
-    /// tiles enter or leave the cover.
-    tile: Option<CachedTileGround>,
+    /// Per-tile terrain coverage stamp; avoids re-sampling unaffected tiles
+    /// when distant terrain tiles enter or leave the cover.
+    tile: CachedTileGround,
     vertices: VertexBuffer,
 }
 
@@ -107,13 +106,6 @@ struct CachedGroundHeights {
 pub struct GroundHeights(Option<CachedGroundHeights>);
 
 impl GroundHeights {
-    /// Whether they are of `ground`, which stays the frame's ground while
-    /// its `Arc` does.
-    #[must_use]
-    pub fn are_of(&self, ground: &FrameGround) -> bool {
-        self.0.as_ref().is_some_and(|cached| Weak::ptr_eq(&cached.of, &Arc::downgrade(ground.elevation())))
-    }
-
     /// Whether they are valid for `tile` under `ground`: O(1) when the global
     /// `TerrainElevation` pointer is unchanged, otherwise compares only the
     /// terrain tiles overlapping `tile`'s sampled point bounds.
@@ -123,12 +115,9 @@ impl GroundHeights {
         };
         let current = Arc::downgrade(ground.elevation());
         if Weak::ptr_eq(&cached.of, &current) {
-            return cached.tile.as_ref().is_none_or(|cached| cached.tile == tile);
+            return cached.tile.tile == tile;
         }
-        if let Some(cached_tile) = &cached.tile
-            && cached_tile.tile == tile
-            && ground.elevation().tile_stamp(tile, cached_tile.bounds) == cached_tile.stamp
-        {
+        if cached.tile.tile == tile && ground.elevation().tile_stamp(tile, cached.tile.bounds) == cached.tile.stamp {
             cached.of = current;
             return true;
         }
@@ -137,14 +126,10 @@ impl GroundHeights {
 
     /// Makes them `heights`, of `ground`, through `res`: written over those
     /// they were where they fit, which their readers read still, else in a
-    /// new buffer, which it returns for the readers to read.
-    pub fn write(&mut self, res: &mut Resources<'_>, ground: &FrameGround, heights: &[f32]) -> Option<VertexBuffer> {
-        self.write_inner(res, ground, None, heights)
-    }
-
-    /// Like [`write`](Self::write), recording the per-tile terrain coverage
-    /// stamp for `tile` and the inclusive point `bounds` so future frames can
-    /// skip re-sampling when only unrelated terrain tiles change.
+    /// new buffer, which it returns for the readers to read. Records the
+    /// per-tile terrain coverage stamp for `tile` and the inclusive point
+    /// `bounds` so future frames can skip re-sampling when only unrelated
+    /// terrain tiles change.
     pub fn write_for(
         &mut self,
         res: &mut Resources<'_>,
@@ -154,16 +139,7 @@ impl GroundHeights {
         heights: &[f32],
     ) -> Option<VertexBuffer> {
         let stamp = ground.elevation().tile_stamp(tile, bounds);
-        self.write_inner(res, ground, Some(CachedTileGround { tile, bounds, stamp }), heights)
-    }
-
-    fn write_inner(
-        &mut self,
-        res: &mut Resources<'_>,
-        ground: &FrameGround,
-        tile: Option<CachedTileGround>,
-        heights: &[f32],
-    ) -> Option<VertexBuffer> {
+        let tile = CachedTileGround { tile, bounds, stamp };
         let of = Arc::downgrade(ground.elevation());
         if let Some(cached) = &mut self.0
             && res.update_vertices(&cached.vertices, heights)
@@ -175,6 +151,28 @@ impl GroundHeights {
         let vertices = res.dynamic_vertices(heights);
         self.0 = Some(CachedGroundHeights { of, tile, vertices: vertices.clone() });
         Some(vertices)
+    }
+
+    /// Over `ground`, makes them the heights of the ground under `centers`,
+    /// points of `tile`, through `res`, unless they are valid for the tile
+    /// still ([`is_valid_for`](Self::is_valid_for)). Returns the buffer for
+    /// the readers to read where it is a new one
+    /// ([`write_for`](Self::write_for)).
+    pub fn stand(
+        &mut self,
+        res: &mut Resources<'_>,
+        ground: &FrameGround,
+        tile: UnwrappedTileID,
+        centers: impl Iterator<Item = [i16; 2]> + Clone,
+    ) -> Option<VertexBuffer> {
+        if self.is_valid_for(ground, tile) {
+            return None;
+        }
+        let bounds = point_bounds(centers.clone());
+        let tile_ground = ground.tile(tile);
+        let heights: Vec<f32> =
+            centers.map(|[x, y]| tile_ground.height(glam::Vec2::new(f32::from(x), f32::from(y)))).collect();
+        self.write_for(res, ground, tile, bounds, &heights)
     }
 }
 
@@ -213,14 +211,8 @@ impl StandingDraw {
         name: &'static str,
         centers: &[[i16; 2]],
     ) {
-        let Some(ground) = ground.filter(|ground| !self.heights.is_valid_for(ground, tile)) else {
-            return;
-        };
-        let bounds = point_bounds(centers.iter().copied());
-        let tile_ground = ground.tile(tile);
-        let heights: Vec<f32> =
-            centers.iter().map(|&[x, y]| tile_ground.height(glam::Vec2::new(f32::from(x), f32::from(y)))).collect();
-        if let Some(vertices) = self.heights.write_for(res, ground, tile, bounds, &heights)
+        if let Some(ground) = ground
+            && let Some(vertices) = self.heights.stand(res, ground, tile, centers.iter().copied())
             && let Some(attrs) = self.mesh.vertex_attributes_mut(res.context)
         {
             height_binding(&vertices, name).bind(attrs);
@@ -303,5 +295,50 @@ impl GroundDepth {
     pub(crate) fn clear(&mut self) {
         self.texture = None;
         self.depth = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mln_style::crs::WorldMapping;
+    use mln_style::tile_id::CanonicalTileID;
+    use mln_style::tileset::RasterEncoding;
+
+    use super::*;
+    use crate::render::terrain::cover::{ElevationRanges, TerrainCover, TerrainTile};
+    use crate::tile::OverscaledTileID;
+    use crate::tile::dem::DemUnpack;
+
+    // Terrain tiles enter and leave the cover as the camera pans, each time
+    // with a new ground: a tile's heights are sampled again only for a change
+    // of the ground under its own points.
+    #[test]
+    fn heights_stay_valid_when_an_unrelated_terrain_tile_changes() {
+        let tile = |z, x, y| TerrainTile { id: OverscaledTileID::new(z, 0, CanonicalTileID::new(z, x, y)), dem: None };
+        let ground = |tiles| {
+            let cover = TerrainCover {
+                source_id: "dem".to_owned(),
+                tile_size: 512,
+                tiles,
+                center: None,
+                dem_tiles: Vec::new(),
+                ranges: ElevationRanges::default(),
+                world: WorldMapping::default(),
+                full_globe: false,
+            };
+            let unpack = DemUnpack::of(RasterEncoding::Terrarium);
+            FrameGround::new(Arc::new(TerrainElevation::new(&cover, None, unpack, 1.0)), None)
+        };
+        let target = UnwrappedTileID::with_wrap(0, CanonicalTileID::new(2, 0, 0));
+        let centers = [[0, 0], [8192, 8192]];
+        crate::tests::with_context(|gpu, context| {
+            let mut res = Resources::new(gpu, context);
+            let mut heights = GroundHeights::default();
+            assert!(!heights.is_valid_for(&ground(vec![tile(2, 0, 0)]), target));
+            assert!(heights.stand(&mut res, &ground(vec![tile(2, 0, 0)]), target, centers.into_iter()).is_some());
+
+            assert!(heights.is_valid_for(&ground(vec![tile(2, 3, 3), tile(2, 0, 0)]), target), "a tile elsewhere");
+            assert!(!heights.is_valid_for(&ground(vec![tile(2, 0, 0), tile(2, 1, 0)]), target), "a tile on its edge");
+        });
     }
 }
