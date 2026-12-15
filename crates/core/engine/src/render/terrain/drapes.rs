@@ -1579,8 +1579,7 @@ mod tests {
 
         struct ScheduledStyle;
         impl StyleLayerType for ScheduledStyle {
-            const INFO: LayerTypeInfo =
-                LayerTypeInfo { name: "test.drape-scheduled", source: SourceKind::None, from_json: false };
+            const INFO: LayerTypeInfo = LayerTypeInfo::borrowed("test.drape-scheduled", SourceKind::None, false);
             type LayoutProperties = NoProperties;
             type PaintProperties = NoProperties;
             type Extra = Arc<AtomicBool>;
@@ -1612,7 +1611,7 @@ mod tests {
         let mut builder = RegistryBuilder::new();
         builder.add_layer_type::<ScheduledLayer>().unwrap();
         let registry = builder.build();
-        let layer_type = registry.layer_type(ScheduledStyle::INFO.name).unwrap();
+        let layer_type = registry.layer_type(mln_style::layer::layer_type_name::<ScheduledStyle>()).unwrap();
 
         let scheduled = Arc::new(AtomicBool::new(true));
         let mut style = LayerStyle::<ScheduledStyle>::new("scheduled".to_owned(), String::new());

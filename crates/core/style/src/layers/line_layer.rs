@@ -7,7 +7,7 @@ use crate::types::LayerBlendType;
 pub struct Line;
 
 impl StyleLayerType for Line {
-    const INFO: LayerTypeInfo = LayerTypeInfo { name: "line", source: SourceKind::Geometry, from_json: true };
+    const INFO: LayerTypeInfo = LayerTypeInfo::borrowed("line", SourceKind::Geometry, true);
 
     type LayoutProperties = LineLayoutProperties<Unevaluated>;
     type PaintProperties = LinePaintProperties<Transitionable>;

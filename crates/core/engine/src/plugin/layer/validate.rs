@@ -1,5 +1,6 @@
-//! Layer descriptor schema validation and static `DynamicLayerType` construction.
+//! Layer descriptor schema validation and [`DynamicLayerType`] construction.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use mln_plugin::{
@@ -58,8 +59,7 @@ pub(super) fn leak_str(s: String) -> &'static str {
     Box::leak(s.into_boxed_str())
 }
 
-/// A validated [`mln_plugin::LayerDesc`] ready to be committed and leaked into a
-/// `&'static DynamicLayerType`.
+/// A validated [`mln_plugin::LayerDesc`] ready to build a [`DynamicLayerType`].
 pub struct ValidatedLayerDesc {
     name: String,
     source_kind: SourceKind,
@@ -81,13 +81,13 @@ impl ValidatedLayerDesc {
         &self.name
     }
 
-    /// Leaks the validated descriptor into a `&'static DynamicLayerType` wired
-    /// to the handler returned by `make_handler`.
-    pub fn leak(
+    /// Builds a [`DynamicLayerType`] from the validated descriptor, wired to
+    /// the handler returned by `make_handler`.
+    pub fn build(
         self,
-        make_handler: impl FnOnce(&'static str) -> Arc<dyn DynamicLayerHandler>,
-    ) -> PluginResult<&'static DynamicLayerType> {
-        let name = leak_str(self.name);
+        make_handler: impl FnOnce(Arc<str>) -> Arc<dyn DynamicLayerHandler>,
+    ) -> PluginResult<DynamicLayerType> {
+        let name: Arc<str> = Arc::from(self.name.as_str());
         let dyn_properties: Vec<DynamicPropertyDesc> = self
             .properties
             .into_iter()
@@ -99,14 +99,13 @@ impl ValidatedLayerDesc {
                     ValidatedDefault::Vec2(v) => DynamicDefault::Vec2(v),
                     ValidatedDefault::LatLng(v) => DynamicDefault::LatLng(v),
                     ValidatedDefault::Rotation(v) => DynamicDefault::Rotation(v),
-                    ValidatedDefault::String(v) => DynamicDefault::String(leak_str(v)),
+                    ValidatedDefault::String(v) => DynamicDefault::String(Cow::Owned(v)),
                     ValidatedDefault::Enum { variants, default } => {
-                        let leaked_variants: Vec<&'static str> = variants.into_iter().map(leak_str).collect();
-                        DynamicDefault::Enum { variants: Box::leak(leaked_variants.into_boxed_slice()), default }
+                        DynamicDefault::Enum { variants: variants.into_iter().map(Cow::Owned).collect(), default }
                     }
                 };
                 DynamicPropertyDesc {
-                    name: leak_str(p.name),
+                    name: Cow::Owned(p.name),
                     scope: p.scope,
                     data_driven: p.data_driven,
                     default,
@@ -118,8 +117,8 @@ impl ValidatedLayerDesc {
             })
             .collect();
 
-        let style_type = DynamicStyleLayerType::leak(DynamicLayerDesc {
-            info: LayerTypeInfo { name, source: self.source_kind, from_json: true },
+        let style_type = DynamicStyleLayerType::new(DynamicLayerDesc {
+            info: LayerTypeInfo { name: Cow::Owned(self.name), source: self.source_kind, from_json: true },
             properties: dyn_properties,
             reports_content_elevation: self.reports_content_elevation,
         })
@@ -137,7 +136,7 @@ impl ValidatedLayerDesc {
         };
 
         let handler = make_handler(name);
-        Ok(DynamicLayerType::leak(config, handler))
+        Ok(DynamicLayerType::new(config, handler))
     }
 }
 

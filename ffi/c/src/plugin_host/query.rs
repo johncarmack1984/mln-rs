@@ -273,22 +273,22 @@ pub(crate) fn hit_cx_eval_property(handle: u64, req: &[u8]) -> Result<HostReply,
                     .dynamic_type()
                     .layout_property(idx)
                     .ok_or_else(|| Error::invalid_argument(format!("layout slot {slot} out of range")))?;
-                let DynamicDefault::Enum { variants, default } = desc.default else {
+                let DynamicDefault::Enum { variants, default } = &desc.default else {
                     return Err(Error::invalid_argument(format!("layout slot {slot} is not an enum property")));
                 };
                 let val = cx.eval_layout_value(slot, |prop, def| match (prop, def) {
                     (DynamicPropertyValue::Enum(pv), DynamicDefault::Enum { variants, default }) => {
-                        let s = variants.get(*default as usize).copied().unwrap_or_default();
+                        let s = variants.get(*default as usize).map(AsRef::as_ref).unwrap_or_default();
                         Some((pv, s.to_owned()))
                     }
                     _ => None,
                 })?;
-                let resolved = variants.iter().position(|v| *v == val.as_str()).map_or(default, |i| i as u32);
+                let resolved = variants.iter().position(|v| v.as_ref() == val.as_str()).map_or(*default, |i| i as u32);
                 PropertyValueReply::Enum(resolved)
             }
             HitValueKind::String => {
                 PropertyValueReply::String(cx.eval_layout_value(slot, |prop, def| match (prop, def) {
-                    (DynamicPropertyValue::String(pv), DynamicDefault::String(d)) => Some((pv, (*d).to_owned())),
+                    (DynamicPropertyValue::String(pv), DynamicDefault::String(d)) => Some((pv, d.as_ref().to_owned())),
                     _ => None,
                 })?)
             }

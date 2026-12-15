@@ -1257,18 +1257,18 @@ fn a_download_fetches_the_files_plugin_layers_name_in_the_style() {
         }
     }
 
-    let resource = |name, scope, data_driven, default| DynamicPropertyDesc {
-        name,
+    let resource = |name: &'static str, scope, data_driven, default: &'static str| DynamicPropertyDesc {
+        name: std::borrow::Cow::Borrowed(name),
         scope,
         data_driven,
-        default: DynamicDefault::String(default),
+        default: DynamicDefault::String(std::borrow::Cow::Borrowed(default)),
         attribute: None,
         paint_lays_out: false,
         resource: Some(ResourceSpec { usage: ResourceUse::DRAW, kind: 0 }),
         transitions: false,
     };
-    let style_type = DynamicStyleLayerType::leak(DynamicLayerDesc {
-        info: LayerTypeInfo { name: "test:offline-models", source: SourceKind::Geometry, from_json: true },
+    let style_type = DynamicStyleLayerType::new(DynamicLayerDesc {
+        info: LayerTypeInfo::borrowed("test:offline-models", SourceKind::Geometry, true),
         properties: vec![
             resource("model", PropertyScope::Layout, true, "https://example.com/fallback.glb"),
             resource("icon", PropertyScope::Paint, false, ""),
@@ -1276,7 +1276,7 @@ fn a_download_fetches_the_files_plugin_layers_name_in_the_style() {
         reports_content_elevation: false,
     })
     .unwrap();
-    let layer_type = DynamicLayerType::leak(DynamicLayerConfig::new(style_type), Arc::new(Models));
+    let layer_type = DynamicLayerType::new(DynamicLayerConfig::new(style_type), Arc::new(Models));
     let mut builder = crate::tests::registry_builder();
     builder.add_dynamic_layer_type(layer_type).unwrap();
     let registry = builder.build();

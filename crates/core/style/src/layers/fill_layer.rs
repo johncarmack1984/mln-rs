@@ -8,7 +8,7 @@ use crate::types::LayerBlendType;
 pub struct Fill;
 
 impl StyleLayerType for Fill {
-    const INFO: LayerTypeInfo = LayerTypeInfo { name: "fill", source: SourceKind::Geometry, from_json: true };
+    const INFO: LayerTypeInfo = LayerTypeInfo::borrowed("fill", SourceKind::Geometry, true);
 
     type LayoutProperties = FillLayoutProperties<Unevaluated>;
     type PaintProperties = FillPaintProperties<Transitionable>;

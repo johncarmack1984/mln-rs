@@ -90,7 +90,7 @@ fn edit_large(bench: &mut Bench) {
 fn edit(bench: &mut Bench, copies: usize) {
     let fixtures = Fixtures::open(bench);
     let mut style = parse_liberty(&fixtures, copies);
-    let original: Vec<(String, &'static str)> =
+    let original: Vec<_> =
         parse_liberty(&fixtures, 1).layers().map(|layer| (layer.id().to_owned(), layer.info().name)).collect();
     let stride = original.len() / EDITED;
 

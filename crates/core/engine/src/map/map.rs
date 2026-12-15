@@ -2104,7 +2104,7 @@ pub struct LayerInfo {
     pub id: String,
     /// The layer's [type](https://maplibre.org/maplibre-style-spec/layers/#type),
     /// such as `"fill"`.
-    pub layer_type: &'static str,
+    pub layer_type: std::borrow::Cow<'static, str>,
     /// The source's ID, for a layer that takes one.
     pub source_id: Option<String>,
     /// The layer of a vector source that the layer draws.

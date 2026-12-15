@@ -359,7 +359,7 @@ impl<T: StyleLayerType> LayerValues<T> {
     /// transition, and the base of a render layer that holds them.
     pub(crate) fn new(
         style: Arc<LayerStyle<T>>,
-        layer_type: &'static dyn crate::layer::layer_type::ErasedLayerType,
+        layer_type: Arc<dyn crate::layer::layer_type::ErasedLayerType>,
     ) -> (RenderLayerBase, Self) {
         let transitioning = style.paint.untransitioned();
         let evaluated = Arc::new(EvaluatedLayer::new(Arc::clone(&style), layer_type));
@@ -378,7 +378,7 @@ impl<T: StyleLayerType> LayerValues<T> {
     ) -> EvaluatedLayer<T> {
         let paint =
             T::PaintProperties::evaluate_with_previous(&mut self.transitioning, parameters, &self.evaluated.paint);
-        let layer_type = self.evaluated.layer_type;
+        let layer_type = Arc::clone(&self.evaluated.layer_type);
         let mut evaluated = EvaluatedLayer::with_paint(Arc::clone(&self.style), paint, layer_type);
         if crossfades {
             evaluated.crossfade = parameters.crossfade_parameters();
@@ -1466,7 +1466,7 @@ pub trait RenderLayer {
         &mut self,
         _drawn: bool,
         _retry_failed: bool,
-        _hold: &mut dyn FnMut(&'static DynamicLayerType, &[DrawResourceRef]) -> HeldResources,
+        _hold: &mut dyn FnMut(&DynamicLayerType, &[DrawResourceRef]) -> HeldResources,
     ) -> bool {
         true
     }

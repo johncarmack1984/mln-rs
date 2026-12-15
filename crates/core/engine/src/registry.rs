@@ -14,7 +14,7 @@ use mln_style::collections::VecMap;
 use mln_style::crs::Crs;
 use mln_style::expression::Functions;
 use mln_style::expression::functions::RegisterError;
-use mln_style::layer::{ErasedStyleLayerType, StyleLayerType};
+use mln_style::layer::{ErasedStyleLayerType, layer_type_name, layer_type_source};
 use mln_style::member::{ErasedMember, Member, Place};
 use mln_style::{MapProjection, Source, StyleRegistry};
 
@@ -29,10 +29,10 @@ use crate::source::SourceType;
 use crate::source::erased::{self, ErasedSourceType};
 
 /// Makes a renderer's participant of a placing layer type.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum PlacementFactory {
     Static(fn() -> Box<dyn ErasedPlacement>),
-    Dynamic(&'static str),
+    Dynamic(Arc<str>),
 }
 
 impl PlacementFactory {
@@ -48,8 +48,8 @@ impl PlacementFactory {
 #[derive(Default)]
 pub struct RegistryBuilder {
     functions: Functions,
-    layer_types: VecMap<&'static str, &'static dyn ErasedLayerType>,
-    placing_types: VecMap<&'static str, PlacementFactory>,
+    layer_types: VecMap<Arc<str>, Arc<dyn ErasedLayerType>>,
+    placing_types: VecMap<Arc<str>, PlacementFactory>,
     source_types: VecMap<Arc<str>, Arc<dyn ErasedSourceType>>,
     members: Vec<Arc<dyn ErasedMember>>,
     routers: Vec<Arc<dyn Router>>,
@@ -97,15 +97,15 @@ impl RegistryBuilder {
     pub fn add_layer_type<L: Layer>(&mut self) -> Result<(), RegisterError> {
         const {
             assert!(
-                L::Style::INFO.source as u8 == <L::Input as Find<L::Style>>::KIND as u8,
+                layer_type_source::<L::Style>() as u8 == <L::Input as Find<L::Style>>::KIND as u8,
                 "a layer type draws from the kind of source its style half names"
             );
         }
-        let name = L::Style::INFO.name;
+        let name = layer_type_name::<L::Style>();
         if self.layer_types.contains_key(name) {
             return Err(RegisterError::Duplicate(name.to_owned()));
         }
-        self.layer_types.insert(name, entry::<L>());
+        self.layer_types.insert(Arc::from(name), entry::<L>());
         Ok(())
     }
 
@@ -115,7 +115,10 @@ impl RegistryBuilder {
     pub fn add_placing_layer_type<P: Placement>(&mut self) -> Result<(), RegisterError> {
         const { assert!(<P::Layer as Layer>::PLACES, "a placing layer type says that it places") }
         self.add_layer_type::<P::Layer>()?;
-        self.placing_types.insert(<P::Layer as Layer>::Style::INFO.name, PlacementFactory::Static(participant::<P>));
+        self.placing_types.insert(
+            Arc::from(layer_type_name::<<P::Layer as Layer>::Style>()),
+            PlacementFactory::Static(participant::<P>),
+        );
         Ok(())
     }
 
@@ -145,14 +148,15 @@ impl RegistryBuilder {
 
     /// Adds a runtime-defined layer type under its style half's name. Fails
     /// for a name that an earlier type took.
-    pub fn add_dynamic_layer_type(&mut self, layer_type: &'static DynamicLayerType) -> Result<(), RegisterError> {
-        let name = layer_type.style_type().info().name;
-        if self.layer_types.contains_key(name) {
-            return Err(RegisterError::Duplicate(name.to_owned()));
+    pub fn add_dynamic_layer_type(&mut self, layer_type: DynamicLayerType) -> Result<(), RegisterError> {
+        let name: Arc<str> = Arc::from(layer_type.style_type().name());
+        if self.layer_types.contains_key(name.as_ref()) {
+            return Err(RegisterError::Duplicate(name.to_string()));
         }
-        self.layer_types.insert(name, layer_type);
-        if layer_type.config().participates_in_placement {
-            self.placing_types.insert(name, PlacementFactory::Dynamic(name));
+        let participates_in_placement = layer_type.config().participates_in_placement;
+        self.layer_types.insert(Arc::clone(&name), Arc::new(layer_type));
+        if participates_in_placement {
+            self.placing_types.insert(Arc::clone(&name), PlacementFactory::Dynamic(name));
         }
         Ok(())
     }
@@ -165,12 +169,7 @@ impl RegistryBuilder {
             return Err(mln_plugin::Error::already_exists(format!("layer type '{desc_name}' is already registered")));
         }
         let layer_type = crate::plugin::build_layer_type(plugin)?;
-        let name = layer_type.style_type().info().name;
-        self.layer_types.insert(name, layer_type);
-        if layer_type.config().participates_in_placement {
-            self.placing_types.insert(name, PlacementFactory::Dynamic(name));
-        }
-        Ok(())
+        self.add_dynamic_layer_type(layer_type).map_err(|err| mln_plugin::Error::already_exists(err.to_string()))
     }
 
     /// Registers an [`mln_plugin::ExpressionPlugin`] directly in-process (for
@@ -393,7 +392,7 @@ pub fn register_builtin_projections(builder: &mut RegistryBuilder) -> Result<(),
     builder.insert_projection(MapProjection::identity())
 }
 
-fn style_half(layer_type: &'static dyn ErasedLayerType) -> &'static dyn ErasedStyleLayerType {
+fn style_half(layer_type: &Arc<dyn ErasedLayerType>) -> Arc<dyn ErasedStyleLayerType> {
     layer_type.style()
 }
 
@@ -407,8 +406,8 @@ fn style_half(layer_type: &'static dyn ErasedLayerType) -> &'static dyn ErasedSt
 /// types and source types by name.
 pub struct Registry {
     style: Arc<StyleRegistry>,
-    layer_types: VecMap<&'static str, &'static dyn ErasedLayerType>,
-    placing_types: VecMap<&'static str, PlacementFactory>,
+    layer_types: VecMap<Arc<str>, Arc<dyn ErasedLayerType>>,
+    placing_types: VecMap<Arc<str>, PlacementFactory>,
     source_types: VecMap<Arc<str>, Arc<dyn ErasedSourceType>>,
     routers: Vec<Arc<dyn Router>>,
     feature_transforms: Vec<Arc<dyn FeatureTransformer>>,
@@ -424,15 +423,15 @@ impl Registry {
     #[expect(clippy::too_many_arguments, reason = "constructor gathers all RegistryBuilder fields")]
     fn new(
         functions: Arc<Functions>,
-        layer_types: VecMap<&'static str, &'static dyn ErasedLayerType>,
-        placing_types: VecMap<&'static str, PlacementFactory>,
+        layer_types: VecMap<Arc<str>, Arc<dyn ErasedLayerType>>,
+        placing_types: VecMap<Arc<str>, PlacementFactory>,
         source_types: VecMap<Arc<str>, Arc<dyn ErasedSourceType>>,
         members: Vec<Arc<dyn ErasedMember>>,
         routers: Vec<Arc<dyn Router>>,
         feature_transforms: Vec<Arc<dyn FeatureTransformer>>,
         projections: impl IntoIterator<Item = MapProjection>,
     ) -> Arc<Registry> {
-        let style_halves = layer_types.values().map(|&layer_type| style_half(layer_type));
+        let style_halves = layer_types.values().map(style_half);
         let style_source_halves = source_types.values().map(|source_type| source_type.style());
         let style = StyleRegistry::new(functions, style_halves, style_source_halves, members, projections);
         Arc::new(Registry {
@@ -456,14 +455,14 @@ impl Registry {
     }
 
     #[must_use]
-    pub fn layer_type(&self, name: &str) -> Option<&'static dyn ErasedLayerType> {
-        self.layer_types.get(name).copied()
+    pub fn layer_type(&self, name: &str) -> Option<Arc<dyn ErasedLayerType>> {
+        self.layer_types.get(name).map(Arc::clone)
     }
 
     /// The makers of the participants of the placing layer types, in the
     /// order they registered.
     pub(crate) fn placing_types(&self) -> impl Iterator<Item = PlacementFactory> + '_ {
-        self.placing_types.values().copied()
+        self.placing_types.values().cloned()
     }
 
     /// The routers, in the order they were added.

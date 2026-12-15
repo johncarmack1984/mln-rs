@@ -6,7 +6,7 @@ use crate::property::stage::{Transitionable, Unevaluated};
 pub struct Circle;
 
 impl StyleLayerType for Circle {
-    const INFO: LayerTypeInfo = LayerTypeInfo { name: "circle", source: SourceKind::Geometry, from_json: true };
+    const INFO: LayerTypeInfo = LayerTypeInfo::borrowed("circle", SourceKind::Geometry, true);
 
     type LayoutProperties = CircleLayoutProperties<Unevaluated>;
     type PaintProperties = CirclePaintProperties<Transitionable>;

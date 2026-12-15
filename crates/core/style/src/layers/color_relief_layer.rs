@@ -6,7 +6,7 @@ use crate::property::stage::Transitionable;
 pub struct ColorRelief;
 
 impl StyleLayerType for ColorRelief {
-    const INFO: LayerTypeInfo = LayerTypeInfo { name: "color-relief", source: SourceKind::RasterDem, from_json: true };
+    const INFO: LayerTypeInfo = LayerTypeInfo::borrowed("color-relief", SourceKind::RasterDem, true);
 
     type LayoutProperties = NoProperties;
     type PaintProperties = ColorReliefPaintProperties<Transitionable>;

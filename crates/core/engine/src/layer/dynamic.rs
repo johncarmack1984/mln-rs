@@ -12,7 +12,7 @@
 use std::any::Any;
 use std::num::NonZeroU64;
 use std::ops::Range;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use mln_gfx::Size;
@@ -422,12 +422,12 @@ pub struct DynamicEvaluatedLayer {
     pub style: Arc<DynamicLayerStyle>,
     pub paint: DynamicEvaluatedPaint,
     pub render_passes: Passes,
-    layer_type: &'static DynamicLayerType,
+    layer_type: DynamicLayerType,
 }
 
 impl DynamicEvaluatedLayer {
     #[must_use]
-    pub fn new(style: Arc<DynamicLayerStyle>, layer_type: &'static DynamicLayerType) -> Self {
+    pub fn new(style: Arc<DynamicLayerStyle>, layer_type: DynamicLayerType) -> Self {
         let paint = style.dynamic_type().default_evaluated_paint();
         DynamicEvaluatedLayer { style, paint, render_passes: Passes::EMPTY, layer_type }
     }
@@ -445,15 +445,15 @@ impl DynamicEvaluatedLayer {
     }
 
     #[must_use]
-    pub fn dynamic_type(&self) -> &'static DynamicLayerType {
-        self.layer_type
+    pub fn dynamic_type(&self) -> &DynamicLayerType {
+        &self.layer_type
     }
 }
 
 impl std::fmt::Debug for DynamicEvaluatedLayer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DynamicEvaluatedLayer")
-            .field("type", &self.style.info().name)
+            .field("type", &self.style.type_name())
             .field("id", &self.style.id)
             .field("render_passes", &self.render_passes)
             .finish_non_exhaustive()
@@ -461,8 +461,8 @@ impl std::fmt::Debug for DynamicEvaluatedLayer {
 }
 
 impl ErasedEvaluatedLayer for DynamicEvaluatedLayer {
-    fn entry(&self) -> &'static dyn ErasedLayerType {
-        self.layer_type
+    fn entry(&self) -> &dyn ErasedLayerType {
+        &self.layer_type
     }
 
     fn style(&self) -> &dyn ErasedLayerStyle {
@@ -504,7 +504,7 @@ pub struct DynamicLayerValues {
 }
 
 impl DynamicLayerValues {
-    fn new(style: Arc<DynamicLayerStyle>, layer_type: &'static DynamicLayerType) -> (RenderLayerBase, Self) {
+    fn new(style: Arc<DynamicLayerStyle>, layer_type: DynamicLayerType) -> (RenderLayerBase, Self) {
         let transitioning = style.untransitioned_paint();
         let evaluated = Arc::new(DynamicEvaluatedLayer::new(Arc::clone(&style), layer_type));
         let mut base = RenderLayerBase::new(Arc::<DynamicEvaluatedLayer>::clone(&evaluated));
@@ -519,7 +519,7 @@ impl DynamicLayerValues {
             style: Arc::clone(&self.style),
             paint,
             render_passes: Passes::EMPTY,
-            layer_type: self.evaluated.layer_type,
+            layer_type: self.evaluated.layer_type.clone(),
         }
     }
 
@@ -535,9 +535,9 @@ impl DynamicLayerValues {
 // ---------------------------------------------------------------------------
 
 /// Configuration of a [`DynamicLayerType`].
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct DynamicLayerConfig {
-    pub style: &'static DynamicStyleLayerType,
+    pub style: DynamicStyleLayerType,
     pub tile_order: TileOrder,
     pub terrain: OnTerrain,
     pub volume: bool,
@@ -550,7 +550,7 @@ pub struct DynamicLayerConfig {
 impl DynamicLayerConfig {
     /// Default configuration for `style` (flat, non-volume, `ById`).
     #[must_use]
-    pub fn new(style: &'static DynamicStyleLayerType) -> Self {
+    pub fn new(style: DynamicStyleLayerType) -> Self {
         DynamicLayerConfig {
             style,
             tile_order: TileOrder::ById,
@@ -921,7 +921,7 @@ impl<'a> DynamicBuildCx<'a> {
     /// if it was not requested, refused, or failed.
     #[must_use]
     pub fn layer_resource(&self, kind: u32, url: &str, origin: UrlOrigin) -> Option<&'a Arc<LayoutResource>> {
-        let layer_type = self.layers.first()?.style.dynamic_type().info().name;
+        let layer_type = self.layers.first()?.style.type_name();
         let key = LayoutResourceKey::new(layer_type, kind, url, origin);
         self.layer_resources?.get(&key)?.as_ref()
     }
@@ -1061,43 +1061,49 @@ pub trait DynamicLayerInstance: 'static {
 // DynamicLayerType & layout
 // ---------------------------------------------------------------------------
 
-/// A validated, process-lifetime dynamic engine layer type.
-pub struct DynamicLayerType {
+struct DynamicLayerTypeInner {
     config: DynamicLayerConfig,
     handler: Arc<dyn DynamicLayerHandler>,
-    self_ref: OnceLock<&'static Self>,
 }
 
+/// A validated, reference-counted dynamic engine layer type.
+#[derive(Clone)]
+pub struct DynamicLayerType(Arc<DynamicLayerTypeInner>);
+
 impl DynamicLayerType {
+    /// Creates a [`DynamicLayerType`] from `config` and `handler`.
+    #[must_use]
+    pub fn new(config: DynamicLayerConfig, handler: Arc<dyn DynamicLayerHandler>) -> Self {
+        DynamicLayerType(Arc::new(DynamicLayerTypeInner { config, handler }))
+    }
+
+    /// Whether `a` and `b` refer to the same dynamic layer type definition.
+    #[must_use]
+    pub fn ptr_eq(a: &Self, b: &Self) -> bool {
+        Arc::ptr_eq(&a.0, &b.0)
+    }
+
+    /// Stable identity of this layer type allocation, for resource cache keys.
+    pub(crate) fn identity(&self) -> usize {
+        Arc::as_ptr(&self.0).addr()
+    }
+
     pub(crate) fn handler(&self) -> &dyn DynamicLayerHandler {
-        &*self.handler
-    }
-
-    /// Leaks a process-lifetime [`DynamicLayerType`] from `config` and `handler`.
-    #[must_use]
-    pub fn leak(config: DynamicLayerConfig, handler: Arc<dyn DynamicLayerHandler>) -> &'static Self {
-        let leaked: &'static Self =
-            Box::leak(Box::new(DynamicLayerType { config, handler, self_ref: OnceLock::new() }));
-        let _ = leaked.self_ref.set(leaked);
-        leaked
-    }
-
-    fn static_ref(&self) -> Option<&'static Self> {
-        self.self_ref.get().copied()
+        &*self.0.handler
     }
 
     #[must_use]
-    pub fn config(&self) -> DynamicLayerConfig {
-        self.config
+    pub fn config(&self) -> &DynamicLayerConfig {
+        &self.0.config
     }
 
     #[must_use]
-    pub fn style_type(&self) -> &'static DynamicStyleLayerType {
-        self.config.style
+    pub fn style_type(&self) -> &DynamicStyleLayerType {
+        &self.0.config.style
     }
 
     fn has_tiles(&self) -> bool {
-        self.config.style.info().source != SourceKind::None
+        self.0.config.style.info().source != SourceKind::None
     }
 }
 
@@ -1113,7 +1119,7 @@ fn record_layout_resources(
 ) -> Result<(), Error> {
     let style = &leader.style;
     let layer_type = style.dynamic_type();
-    let type_name = layer_type.info().name;
+    let type_name = layer_type.name();
     let mut record = |kind: u32, url: String, origin: UrlOrigin| {
         if !url.is_empty() {
             dependencies.insert(LayoutResourceKey::new(type_name, kind, url, origin));
@@ -1127,8 +1133,8 @@ fn record_layout_resources(
         }
         let Some(prop) = style.layout.get(slot) else { continue };
         let DynamicPropertyValue::String(value) = prop else { continue };
-        let DynamicDefault::String(default) = desc.default else { continue };
-        let evaluated = Evaluated::plain(value, parameters, default.to_owned());
+        let DynamicDefault::String(default) = &desc.default else { continue };
+        let evaluated = Evaluated::plain(value, parameters, default.as_ref().to_owned());
         let origin = prop.url_origin();
         if let Some(url) = evaluated.constant() {
             record(spec.kind, url, origin);
@@ -1152,7 +1158,7 @@ fn record_layout_resources(
 }
 
 struct DynamicLayout {
-    layer_type: &'static DynamicLayerType,
+    layer_type: DynamicLayerType,
     layers: SmallVec<[Arc<DynamicEvaluatedLayer>; 4]>,
     selected_features: Vec<usize>,
 }
@@ -1172,7 +1178,7 @@ fn new_layer_binders(layers: &[Arc<DynamicEvaluatedLayer>], zoom: f32) -> LayerB
 
 impl ErasedLayout for DynamicLayout {
     fn needs_resources(&self) -> bool {
-        self.layer_type.config.style.lays_out_resources()
+        self.layer_type.style_type().lays_out_resources()
     }
 
     fn build(
@@ -1186,7 +1192,7 @@ impl ErasedLayout for DynamicLayout {
     ) -> Result<(), Error> {
         let DynamicLayout { layer_type, layers, selected_features } = *self;
         let zoom = f32::from(parameters.tile_id.overscaled_z);
-        let reads_style_images = layer_type.config.reads_style_images;
+        let reads_style_images = layer_type.config().reads_style_images;
         let mut cx = DynamicBuildCx {
             layers: &layers,
             parameters,
@@ -1200,12 +1206,12 @@ impl ErasedLayout for DynamicLayout {
             binders: new_layer_binders(&layers, zoom),
             layer_resources: resolved.map(|r| &r.layer_resources),
         };
-        let Some(mut bucket) = (match layer_type.handler.build_bucket(&mut cx) {
+        let Some(mut bucket) = (match layer_type.handler().build_bucket(&mut cx) {
             Ok(bucket) => bucket,
             Err(err) => {
                 tracing::error!(
                     target: crate::log_target::PARSE_TILE,
-                    layer_type = layer_type.config.style.info().name,
+                    layer_type = layer_type.style_type().name(),
                     tile_id = %parameters.tile_id,
                     error = %err,
                     "plugin layer tile geometry build failed"
@@ -1230,12 +1236,12 @@ impl ErasedLayout for DynamicLayout {
 fn find_laid_dynamic<'a>(
     contents: &'a GeometryContents,
     index: usize,
-    layer_type: &'static DynamicLayerType,
+    layer_type: &DynamicLayerType,
 ) -> Option<DynamicTileData<'a>> {
     let laid = contents.result.layer_render_data.laid(index)?;
     let bucket = laid.bucket.downcast_ref::<DynamicBucket>()?;
     let layer = DynamicEvaluatedLayer::recover_ref(laid.layer)?;
-    if !std::ptr::eq(layer.layer_type, layer_type) {
+    if !DynamicLayerType::ptr_eq(&layer.layer_type, layer_type) {
         return None;
     }
     Some(DynamicTileData::Geometry {
@@ -1251,9 +1257,9 @@ fn find_laid_dynamic<'a>(
 fn find_dynamic_tile_data<'a>(
     content: TileContent<'a>,
     layer_id: &str,
-    layer_type: &'static DynamicLayerType,
+    layer_type: &DynamicLayerType,
 ) -> Option<(DynamicTileData<'a>, ViewPlace)> {
-    match layer_type.config.style.info().source {
+    match layer_type.style_type().info().source {
         SourceKind::None | SourceKind::Any => None,
         SourceKind::Geometry => {
             let TileContent::Tile(contents) = content else { return None };
@@ -1279,9 +1285,9 @@ fn find_dynamic_tile_data<'a>(
 fn dynamic_tile_data_at<'a>(
     content: TileContent<'a>,
     place: ViewPlace,
-    layer_type: &'static DynamicLayerType,
+    layer_type: &DynamicLayerType,
 ) -> Option<DynamicTileData<'a>> {
-    match (layer_type.config.style.info().source, place) {
+    match (layer_type.style_type().info().source, place) {
         (SourceKind::Geometry, ViewPlace::Laid(index)) => {
             let TileContent::Tile(contents) = content else { return None };
             find_laid_dynamic(contents.geometry()?, index, layer_type)
@@ -1300,39 +1306,38 @@ fn dynamic_tile_data_at<'a>(
 }
 
 impl ErasedLayerType for DynamicLayerType {
-    fn style(&self) -> &'static dyn ErasedStyleLayerType {
-        self.config.style
+    fn style(&self) -> Arc<dyn ErasedStyleLayerType> {
+        Arc::new(self.style_type().clone())
     }
 
     fn fades_tiles(&self) -> bool {
-        self.config.participates_in_placement
+        self.config().participates_in_placement
     }
 
     fn places(&self) -> bool {
-        self.config.participates_in_placement
+        self.config().participates_in_placement
     }
 
     fn tile_fade(&self, layer: &Arc<dyn ErasedEvaluatedLayer>) -> Duration {
         let Some(layer) = DynamicEvaluatedLayer::recover(layer) else {
             return Duration::ZERO;
         };
-        if !std::ptr::eq(layer.style.dynamic_type(), self.config.style) {
+        if !DynamicStyleLayerType::ptr_eq(layer.style.dynamic_type(), self.style_type()) {
             return Duration::ZERO;
         }
-        self.handler.tile_fade(&layer)
+        self.handler().tile_fade(&layer)
     }
 
     fn create_render_layer(&self, style: &Arc<dyn ErasedLayerStyle>) -> Option<Box<dyn RenderLayer>> {
-        let layer_type = self.static_ref()?;
         let style = DynamicLayerStyle::recover(style)?;
-        if !std::ptr::eq(style.dynamic_type(), self.config.style) {
+        if !DynamicStyleLayerType::ptr_eq(style.dynamic_type(), self.style_type()) {
             return None;
         }
-        Some(DynamicHosted::boxed(style, layer_type))
+        Some(DynamicHosted::boxed(style, self.clone()))
     }
 
     fn needs_resources(&self, _group: &[Arc<dyn ErasedEvaluatedLayer>]) -> bool {
-        self.config.style.lays_out_resources()
+        self.style_type().lays_out_resources()
     }
 
     fn create_layout(
@@ -1340,21 +1345,18 @@ impl ErasedLayerType for DynamicLayerType {
         group: &[Arc<dyn ErasedEvaluatedLayer>],
         parameters: LayoutParameters<'_>,
     ) -> Result<Option<Box<dyn ErasedLayout>>, Error> {
-        if self.config.style.info().source != SourceKind::Geometry || self.config.data_only {
+        if self.style_type().info().source != SourceKind::Geometry || self.config().data_only {
             return Ok(None);
         }
-        let Some(layer_type) = self.static_ref() else {
-            return Err(Error::failed("uninitialized dynamic layer type"));
-        };
         let mut layers: SmallVec<[Arc<DynamicEvaluatedLayer>; 4]> = SmallVec::with_capacity(group.len());
         for layer in group {
             let recovered = DynamicEvaluatedLayer::recover(layer)
-                .filter(|l| std::ptr::eq(l.layer_type, layer_type))
+                .filter(|l| DynamicLayerType::ptr_eq(&l.layer_type, self))
                 .ok_or_else(|| {
                     Error::failed(format!(
                         "a {} layer in a group of {} layers",
-                        layer.style().info().name,
-                        self.config.style.info().name
+                        layer.style().type_name(),
+                        self.style_type().name()
                     ))
                 })?;
             layers.push(recovered);
@@ -1391,7 +1393,7 @@ impl ErasedLayerType for DynamicLayerType {
             }
             selected_features
         };
-        if self.config.style.lays_out_resources() {
+        if self.style_type().lays_out_resources() {
             let mut eval_params = PropertyEvaluationParameters::new(zoom);
             eval_params.global_state = bp.global_state.clone();
             eval_params.canonical = Some(bp.tile_id.canonical);
@@ -1404,53 +1406,49 @@ impl ErasedLayerType for DynamicLayerType {
                 parameters.layer_resource_dependencies,
             )?;
         }
-        Ok(Some(Box::new(DynamicLayout { layer_type, layers, selected_features })))
+        Ok(Some(Box::new(DynamicLayout { layer_type: self.clone(), layers, selected_features })))
     }
 
     fn query_radius(&self, contents: &GeometryContents, layer: &Arc<dyn ErasedEvaluatedLayer>) -> f32 {
-        let Some(layer_type) = self.static_ref() else {
-            return 0.0;
-        };
         let Some(layer) = DynamicEvaluatedLayer::recover(layer) else {
             return 0.0;
         };
-        if !std::ptr::eq(layer.layer_type, layer_type) {
+        if !DynamicLayerType::ptr_eq(&layer.layer_type, self) {
             return 0.0;
         }
         let Some(index) = contents.result.layer_render_data.find(&layer.style.id) else {
             return 0.0;
         };
-        let Some(DynamicTileData::Geometry { bucket, .. }) = find_laid_dynamic(contents, index, layer_type) else {
+        let Some(DynamicTileData::Geometry { bucket, .. }) = find_laid_dynamic(contents, index, self) else {
             return 0.0;
         };
-        self.handler.query_radius(bucket, &layer)
+        self.handler().query_radius(bucket, &layer)
     }
 
     fn read_evaluated(&self, r: &mut Reader<'_>) -> Option<Arc<dyn ErasedEvaluatedLayer>> {
-        let layer_type = self.static_ref()?;
         let style = shared::read::<SharedLayer>(r)?;
         let Some(style) = DynamicLayerStyle::recover(&style) else {
             return r.fail("evaluated values of a non-dynamic layer");
         };
-        if !std::ptr::eq(style.dynamic_type(), self.config.style) {
+        if !DynamicStyleLayerType::ptr_eq(style.dynamic_type(), self.style_type()) {
             return r.fail("evaluated values of another dynamic layer type");
         }
         let paint = DynamicEvaluatedPaint::read(r)?;
-        if paint.values.len() != self.config.style.paint_properties().len() {
+        if paint.values.len() != self.style_type().paint_properties().len() {
             return r.fail("dynamic evaluated paint count mismatch");
         }
-        Some(Arc::new(DynamicEvaluatedLayer { style, paint, render_passes: Wire::read(r)?, layer_type }))
+        Some(Arc::new(DynamicEvaluatedLayer { style, paint, render_passes: Wire::read(r)?, layer_type: self.clone() }))
     }
 
     fn read_bucket(&self, r: &mut Reader<'_>) -> Option<Box<dyn ErasedBucket>> {
-        if self.config.style.info().source != SourceKind::Geometry {
+        if self.style_type().info().source != SourceKind::Geometry {
             return r.fail("a bucket of a dynamic layer type without geometry");
         }
         Some(Box::new(Stored::new(DynamicBucket::read(r)?)))
     }
 
-    fn dynamic(&self) -> Option<&'static DynamicLayerType> {
-        self.static_ref()
+    fn dynamic(&self) -> Option<&DynamicLayerType> {
+        Some(self)
     }
 }
 
@@ -1465,7 +1463,7 @@ enum DynamicDrawsFor<'d> {
 
 /// Engine-side host of a [`DynamicLayerInstance`], implementing [`RenderLayer`].
 pub(crate) struct DynamicHosted {
-    layer_type: &'static DynamicLayerType,
+    layer_type: DynamicLayerType,
     base: RenderLayerBase,
     values: DynamicLayerValues,
     tiles: TileMap<Box<dyn Any>>,
@@ -1479,9 +1477,9 @@ pub(crate) struct DynamicHosted {
 }
 
 impl DynamicHosted {
-    fn new(style: Arc<DynamicLayerStyle>, layer_type: &'static DynamicLayerType) -> Self {
-        let (base, values) = DynamicLayerValues::new(style, layer_type);
-        let instance = layer_type.handler.create_instance(&values);
+    fn new(style: Arc<DynamicLayerStyle>, layer_type: DynamicLayerType) -> Self {
+        let (base, values) = DynamicLayerValues::new(style, layer_type.clone());
+        let instance = layer_type.handler().create_instance(&values);
         DynamicHosted {
             layer_type,
             base,
@@ -1495,7 +1493,7 @@ impl DynamicHosted {
         }
     }
 
-    fn boxed(style: Arc<DynamicLayerStyle>, layer_type: &'static DynamicLayerType) -> Box<dyn RenderLayer> {
+    fn boxed(style: Arc<DynamicLayerStyle>, layer_type: DynamicLayerType) -> Box<dyn RenderLayer> {
         Box::new(Self::new(style, layer_type))
     }
 
@@ -1603,17 +1601,17 @@ impl RenderLayer for DynamicHosted {
     }
 
     fn tile_order(&self) -> TileOrder {
-        self.layer_type.config.tile_order
+        self.layer_type.config().tile_order
     }
 
     fn renders_source(&self) -> bool {
-        !self.layer_type.config.data_only
+        !self.layer_type.config().data_only
     }
 
     fn restyle(&mut self, parameters: &TransitionParameters, style: &Arc<dyn ErasedLayerStyle>) {
         self.retire_draws();
         if let Some(recovered) = DynamicLayerStyle::recover(style)
-            && std::ptr::eq(recovered.dynamic_type(), self.layer_type.config.style)
+            && DynamicStyleLayerType::ptr_eq(recovered.dynamic_type(), self.layer_type.style_type())
         {
             self.values.style = recovered;
             self.base.style = Arc::clone(style);
@@ -1648,7 +1646,7 @@ impl RenderLayer for DynamicHosted {
     fn update(&mut self, parameters: &mut LayerUpdateParameters<'_>) {
         let DynamicHosted { layer_type, base, values, tiles: map, picked, instance, .. } = self;
         base.elevation_bounds = (0.0, 0.0);
-        let picks_tiles = layer_type.config.picks_tiles;
+        let picks_tiles = layer_type.config().picks_tiles;
         if !layer_type.has_tiles() {
             let mut cx = DynamicUpdateCx {
                 values,
@@ -1663,10 +1661,10 @@ impl RenderLayer for DynamicHosted {
         let start = parameters.found.len();
         let placement = parameters
             .placements
-            .get_by_layer_type(layer_type.config.style.info().name)
+            .get_by_layer_type(layer_type.style_type().name())
             .and_then(|p| p.downcast_ref::<DynamicPlacement>());
         let mut frame_tiles: SmallVec<[DynamicFrameTile<'_>; 64]> = SmallVec::new();
-        if let Some((source_tiles, order)) = parameters.tiles(layer_type.config.tile_order) {
+        if let Some((source_tiles, order)) = parameters.tiles(layer_type.config().tile_order) {
             let layer_id = base.style.base().id.as_str();
             for &index in order {
                 let Some(tile) = source_tiles.tile(index) else { continue };
@@ -1710,13 +1708,13 @@ impl RenderLayer for DynamicHosted {
         images: &ImageStore,
         placements: &Placements,
     ) {
-        let stands = self.layer_type.config.terrain.stands() && parameters.ground.is_some();
+        let stands = self.layer_type.config().terrain.stands() && parameters.ground.is_some();
         self.use_projection_variant(ProjectionVariant::new(parameters.view.is_globe(), stands));
         if !self.layer_type.has_tiles() {
-            if self.layer_type.config.picks_tiles {
+            if self.layer_type.config().picks_tiles {
                 self.tiles.set_tiles(self.picked.iter().copied());
             }
-            if self.layer_type.config.picks_tiles && self.tiles.is_empty() {
+            if self.layer_type.config().picks_tiles && self.tiles.is_empty() {
                 self.remove_all_draws();
             } else {
                 self.draw(gpu, parameters, &[], &[], DynamicDrawsFor::Map(targets), images);
@@ -1725,11 +1723,10 @@ impl RenderLayer for DynamicHosted {
         }
         let found_range = self.base.found();
         let placement = placements
-            .get_by_layer_type(self.layer_type.config.style.info().name)
+            .get_by_layer_type(self.layer_type.style_type().name())
             .and_then(|p| p.downcast_ref::<DynamicPlacement>());
         match source.map(|source| (source, source.found(found_range))) {
             Some((source, found)) if !found.is_empty() => {
-                let layer_type = self.layer_type;
                 let tiles: SmallVec<[DynamicFrameTile<'_>; 64]> = found
                     .iter()
                     .filter_map(|&FoundTile { tile: index, view }| {
@@ -1737,7 +1734,7 @@ impl RenderLayer for DynamicHosted {
                         let data = source
                             .content(index)
                             .zip(view)
-                            .and_then(|(content, place)| dynamic_tile_data_at(content, place, layer_type))
+                            .and_then(|(content, place)| dynamic_tile_data_at(content, place, &self.layer_type))
                             .unwrap_or(DynamicTileData::None);
                         let (placement_version, placement_states) = match (data, placement) {
                             (DynamicTileData::Geometry { bucket_id, .. }, Some(placement)) => {
@@ -1761,15 +1758,15 @@ impl RenderLayer for DynamicHosted {
     }
 
     fn terrain(&self) -> OnTerrain {
-        self.layer_type.config.terrain
+        self.layer_type.config().terrain
     }
 
     fn volume(&self) -> bool {
-        self.layer_type.config.volume
+        self.layer_type.config().volume
     }
 
     fn routes(&self) -> bool {
-        !self.layer_type.config.volume
+        !self.layer_type.config().volume
     }
 
     fn set_route(&mut self, route: Option<usize>) {
@@ -1809,22 +1806,21 @@ impl RenderLayer for DynamicHosted {
         draws: &mut Draws,
         images: &ImageStore,
     ) {
-        if !self.layer_type.config.terrain.drapes() {
+        if !self.layer_type.config().terrain.drapes() {
             debug_assert!(false, "a dynamic layer that doesn't drape in a drape");
             return;
         }
         self.use_projection_variant(ProjectionVariant::Mercator);
         if !self.layer_type.has_tiles() {
-            if self.layer_type.config.picks_tiles {
+            if self.layer_type.config().picks_tiles {
                 self.tiles.set_tiles(drape.tiles.iter().copied());
             }
             self.draw(gpu, parameters, &[], &[], DynamicDrawsFor::Drape(draws, &drape.tile), images);
             return;
         }
-        let layer_type = self.layer_type;
         let placement = drape
             .placements
-            .get_by_layer_type(self.layer_type.config.style.info().name)
+            .get_by_layer_type(self.layer_type.style_type().name())
             .and_then(|p| p.downcast_ref::<DynamicPlacement>());
         let (tiles, occluders): (SmallVec<[DynamicFrameTile<'_>; 64]>, SmallVec<[UnwrappedTileID; 16]>) = match source {
             Some(source) => {
@@ -1836,7 +1832,7 @@ impl RenderLayer for DynamicHosted {
                         let data = source
                             .content(index)
                             .zip(view)
-                            .and_then(|(content, place)| dynamic_tile_data_at(content, place, layer_type))
+                            .and_then(|(content, place)| dynamic_tile_data_at(content, place, &self.layer_type))
                             .unwrap_or(DynamicTileData::None);
                         let (placement_version, placement_states) = match (data, placement) {
                             (DynamicTileData::Geometry { bucket_id, .. }, Some(placement)) => placement
@@ -1876,13 +1872,13 @@ impl RenderLayer for DynamicHosted {
         &mut self,
         drawn: bool,
         retry_failed: bool,
-        hold: &mut dyn FnMut(&'static DynamicLayerType, &[DrawResourceRef]) -> HeldResources,
+        hold: &mut dyn FnMut(&DynamicLayerType, &[DrawResourceRef]) -> HeldResources,
     ) -> bool {
         if !drawn {
             self.paint_resources.clear();
             return true;
         }
-        let style_type = self.layer_type.config.style;
+        let style_type = self.layer_type.style_type();
         let mut wanted = Vec::new();
         for (slot, desc) in style_type.paint_properties().iter().enumerate() {
             let Some(spec) = desc.resource else {
@@ -1893,7 +1889,7 @@ impl RenderLayer for DynamicHosted {
                 wanted.push((slot, DrawResourceRef { kind: spec.kind, url: url.to_owned(), origin: UrlOrigin::Style }));
             }
         }
-        let layer_type = self.layer_type;
+        let layer_type = &self.layer_type;
         self.paint_resources.update_paint(wanted, retry_failed, |refs| hold(layer_type, refs));
         self.paint_resources.paint_settled()
     }
@@ -1988,7 +1984,7 @@ impl RenderLayer for DynamicHosted {
         hits: &mut Vec<Feature>,
     ) {
         if self.base.is_renderable {
-            let ground = ground.filter(|_| self.layer_type.config.terrain != OnTerrain::Flat);
+            let ground = ground.filter(|_| self.layer_type.config().terrain != OnTerrain::Flat);
             let query = DynamicFrameQuery { values: &self.values, view, geometry, ground };
             self.instance.hit_frame(&query, hits);
         }
@@ -2031,47 +2027,44 @@ mod tests {
         }
     }
 
-    fn binder_style_type() -> &'static DynamicStyleLayerType {
-        static STYLE: OnceLock<&'static DynamicStyleLayerType> = OnceLock::new();
-        STYLE.get_or_init(|| {
-            DynamicStyleLayerType::leak(DynamicLayerDesc {
-                info: LayerTypeInfo { name: "test:binder", source: SourceKind::Geometry, from_json: true },
-                properties: vec![
-                    DynamicPropertyDesc {
-                        name: "radius",
-                        scope: PropertyScope::Paint,
-                        data_driven: true,
-                        default: DynamicDefault::Float(5.0),
-                        attribute: Some("a_radius"),
-                        paint_lays_out: false,
-                        resource: None,
-                        transitions: true,
-                    },
-                    DynamicPropertyDesc {
-                        name: "tint",
-                        scope: PropertyScope::Paint,
-                        data_driven: true,
-                        default: DynamicDefault::Color(Color::white()),
-                        attribute: Some("a_tint"),
-                        paint_lays_out: false,
-                        resource: None,
-                        transitions: true,
-                    },
-                    DynamicPropertyDesc {
-                        name: "opacity",
-                        scope: PropertyScope::Paint,
-                        data_driven: false,
-                        default: DynamicDefault::Float(1.0),
-                        attribute: None,
-                        paint_lays_out: false,
-                        resource: None,
-                        transitions: true,
-                    },
-                ],
-                reports_content_elevation: false,
-            })
-            .unwrap()
+    fn binder_style_type() -> DynamicStyleLayerType {
+        DynamicStyleLayerType::new(DynamicLayerDesc {
+            info: LayerTypeInfo::borrowed("test:binder", SourceKind::Geometry, true),
+            properties: vec![
+                DynamicPropertyDesc {
+                    name: Cow::Borrowed("radius"),
+                    scope: PropertyScope::Paint,
+                    data_driven: true,
+                    default: DynamicDefault::Float(5.0),
+                    attribute: Some("a_radius"),
+                    paint_lays_out: false,
+                    resource: None,
+                    transitions: true,
+                },
+                DynamicPropertyDesc {
+                    name: Cow::Borrowed("tint"),
+                    scope: PropertyScope::Paint,
+                    data_driven: true,
+                    default: DynamicDefault::Color(Color::white()),
+                    attribute: Some("a_tint"),
+                    paint_lays_out: false,
+                    resource: None,
+                    transitions: true,
+                },
+                DynamicPropertyDesc {
+                    name: Cow::Borrowed("opacity"),
+                    scope: PropertyScope::Paint,
+                    data_driven: false,
+                    default: DynamicDefault::Float(1.0),
+                    attribute: None,
+                    paint_lays_out: false,
+                    resource: None,
+                    transitions: true,
+                },
+            ],
+            reports_content_elevation: false,
         })
+        .unwrap()
     }
 
     struct FnCx(Arc<Functions>);
@@ -2084,7 +2077,7 @@ mod tests {
     #[test]
     fn dynamic_paint_binders_populate_paint_feature_state_and_wire_roundtrip() {
         let style_type = binder_style_type();
-        let types: [&'static dyn ErasedStyleLayerType; 1] = [style_type];
+        let types: [Arc<dyn ErasedStyleLayerType>; 1] = [Arc::new(style_type.clone())];
         let registry = Arc::new(StyleRegistry::new(Functions::with_builtins(), types, [], [], []));
         let style = Style::from_json(
             &registry,
@@ -2107,9 +2100,9 @@ mod tests {
         let mut uneval = dyn_style.untransitioned_paint();
         let default_eval = style_type.default_evaluated_paint();
         let evaluated =
-            uneval.evaluate_with_previous(style_type, &PropertyEvaluationParameters::new(4.0), &default_eval);
+            uneval.evaluate_with_previous(&style_type, &PropertyEvaluationParameters::new(4.0), &default_eval);
 
-        let mut binders = DynamicPaintBinders::new_for_type(style_type, &evaluated, 4.0);
+        let mut binders = DynamicPaintBinders::new_for_type(&style_type, &evaluated, 4.0);
         assert!(binders.depends_on_feature_state());
         assert_eq!(binders.interpolation_factor(0, 4.0), 0.0);
 
@@ -2188,7 +2181,7 @@ mod tests {
                 &decoded_binder.interleaved_vertex_buffer,
                 decoded_binder.depends_on_feature_state(),
             );
-            let paint = decoded_binder.paint(style_type, &evaluated, verts.as_ref());
+            let paint = decoded_binder.paint(&style_type, &evaluated, verts.as_ref());
             assert!(paint.vertices.as_ref().is_some_and(|v| v.attributes.iter().any(|a| a.name == "a_radius")));
             assert!(paint.uniforms.contains("a_tint"));
             assert!(!paint.uniforms.contains("a_radius"));
@@ -2208,10 +2201,10 @@ mod tests {
             }
         }
 
-        let style_type = DynamicStyleLayerType::leak(DynamicLayerDesc {
-            info: LayerTypeInfo { name: "test:global-state-layout", source: SourceKind::Geometry, from_json: true },
+        let style_type = DynamicStyleLayerType::new(DynamicLayerDesc {
+            info: LayerTypeInfo::borrowed("test:global-state-layout", SourceKind::Geometry, true),
             properties: vec![DynamicPropertyDesc {
-                name: "scale",
+                name: Cow::Borrowed("scale"),
                 scope: PropertyScope::Layout,
                 default: DynamicDefault::Float(1.0),
                 data_driven: false,
@@ -2223,9 +2216,9 @@ mod tests {
             reports_content_elevation: false,
         })
         .unwrap();
-        let layer_type = DynamicLayerType::leak(DynamicLayerConfig::new(style_type), Arc::new(NoopHandler));
+        let layer_type = DynamicLayerType::new(DynamicLayerConfig::new(style_type.clone()), Arc::new(NoopHandler));
 
-        let types: [&'static dyn ErasedStyleLayerType; 1] = [style_type];
+        let types: [Arc<dyn ErasedStyleLayerType>; 1] = [Arc::new(style_type)];
         let registry = Arc::new(StyleRegistry::new(Functions::with_builtins(), types, [], [], []));
         let style = Style::from_json(
             &registry,
@@ -2288,57 +2281,57 @@ mod tests {
 
     #[test]
     fn dynamic_paint_binders_support_vec2_rotation_enum_and_bool_with_feature_state_and_wire() {
-        static STYLE: OnceLock<&'static DynamicStyleLayerType> = OnceLock::new();
-        let style_type = *STYLE.get_or_init(|| {
-            DynamicStyleLayerType::leak(DynamicLayerDesc {
-                info: LayerTypeInfo { name: "test:extended-binders", source: SourceKind::Geometry, from_json: true },
-                properties: vec![
-                    DynamicPropertyDesc {
-                        name: "offset",
-                        scope: PropertyScope::Paint,
-                        data_driven: true,
-                        default: DynamicDefault::Vec2([0.0, 0.0]),
-                        attribute: Some("a_offset"),
-                        paint_lays_out: false,
-                        resource: None,
-                        transitions: true,
+        let style_type = DynamicStyleLayerType::new(DynamicLayerDesc {
+            info: LayerTypeInfo::borrowed("test:extended-binders", SourceKind::Geometry, true),
+            properties: vec![
+                DynamicPropertyDesc {
+                    name: Cow::Borrowed("offset"),
+                    scope: PropertyScope::Paint,
+                    data_driven: true,
+                    default: DynamicDefault::Vec2([0.0, 0.0]),
+                    attribute: Some("a_offset"),
+                    paint_lays_out: false,
+                    resource: None,
+                    transitions: true,
+                },
+                DynamicPropertyDesc {
+                    name: Cow::Borrowed("heading"),
+                    scope: PropertyScope::Paint,
+                    data_driven: true,
+                    default: DynamicDefault::Rotation(Rotation::new(0.0)),
+                    attribute: Some("a_heading"),
+                    paint_lays_out: false,
+                    resource: None,
+                    transitions: true,
+                },
+                DynamicPropertyDesc {
+                    name: Cow::Borrowed("kind"),
+                    scope: PropertyScope::Paint,
+                    data_driven: true,
+                    default: DynamicDefault::Enum {
+                        variants: vec![Cow::Borrowed("alpha"), Cow::Borrowed("beta"), Cow::Borrowed("gamma")],
+                        default: 0,
                     },
-                    DynamicPropertyDesc {
-                        name: "heading",
-                        scope: PropertyScope::Paint,
-                        data_driven: true,
-                        default: DynamicDefault::Rotation(Rotation::new(0.0)),
-                        attribute: Some("a_heading"),
-                        paint_lays_out: false,
-                        resource: None,
-                        transitions: true,
-                    },
-                    DynamicPropertyDesc {
-                        name: "kind",
-                        scope: PropertyScope::Paint,
-                        data_driven: true,
-                        default: DynamicDefault::Enum { variants: &["alpha", "beta", "gamma"], default: 0 },
-                        attribute: Some("a_kind"),
-                        paint_lays_out: false,
-                        resource: None,
-                        transitions: false,
-                    },
-                    DynamicPropertyDesc {
-                        name: "highlighted",
-                        scope: PropertyScope::Paint,
-                        data_driven: true,
-                        default: DynamicDefault::Bool(false),
-                        attribute: Some("a_highlighted"),
-                        paint_lays_out: false,
-                        resource: None,
-                        transitions: false,
-                    },
-                ],
-                reports_content_elevation: false,
-            })
-            .unwrap()
-        });
-        let types: [&'static dyn ErasedStyleLayerType; 1] = [style_type];
+                    attribute: Some("a_kind"),
+                    paint_lays_out: false,
+                    resource: None,
+                    transitions: false,
+                },
+                DynamicPropertyDesc {
+                    name: Cow::Borrowed("highlighted"),
+                    scope: PropertyScope::Paint,
+                    data_driven: true,
+                    default: DynamicDefault::Bool(false),
+                    attribute: Some("a_highlighted"),
+                    paint_lays_out: false,
+                    resource: None,
+                    transitions: false,
+                },
+            ],
+            reports_content_elevation: false,
+        })
+        .unwrap();
+        let types: [Arc<dyn ErasedStyleLayerType>; 1] = [Arc::new(style_type.clone())];
         let registry = Arc::new(StyleRegistry::new(Functions::with_builtins(), types, [], [], []));
         let style = Style::from_json(
             &registry,
@@ -2364,9 +2357,9 @@ mod tests {
         let mut uneval = dyn_style.untransitioned_paint();
         let default_eval = style_type.default_evaluated_paint();
         let evaluated =
-            uneval.evaluate_with_previous(style_type, &PropertyEvaluationParameters::new(4.0), &default_eval);
+            uneval.evaluate_with_previous(&style_type, &PropertyEvaluationParameters::new(4.0), &default_eval);
 
-        let mut binders = DynamicPaintBinders::new_for_type(style_type, &evaluated, 4.0);
+        let mut binders = DynamicPaintBinders::new_for_type(&style_type, &evaluated, 4.0);
         assert!(binders.depends_on_feature_state());
         assert!((binders.interpolation_factor(1, 4.5) - 0.5).abs() < 1e-5);
 

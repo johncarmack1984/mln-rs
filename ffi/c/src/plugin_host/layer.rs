@@ -69,7 +69,7 @@ impl Drop for PluginTileState {
 // DynamicLayerHandler / DynamicLayerInstance bridge
 
 struct PluginLayerHandler {
-    name: &'static str,
+    name: Arc<str>,
     registration_id: u64,
     target: Weak<GuestTarget>,
 }
@@ -81,7 +81,7 @@ impl PluginLayerHandler {
 }
 
 struct PluginLayerInstance {
-    name: &'static str,
+    name: Arc<str>,
     instance_handle: u64,
     target: Arc<GuestTarget>,
     warned_unsupported_lend: bool,
@@ -119,7 +119,7 @@ impl DynamicLayerHandler for PluginLayerHandler {
             Err(err) => {
                 tracing::error!(
                     target: log_target::GENERAL,
-                    layer_type = self.name,
+                    layer_type = %self.name,
                     status = err.status(),
                     error = err.message(),
                     "plugin layer create_instance failed; disabling layer instance"
@@ -136,7 +136,7 @@ impl DynamicLayerHandler for PluginLayerHandler {
                 Err(err) => {
                     tracing::error!(
                         target: log_target::GENERAL,
-                        layer_type = self.name,
+                        layer_type = %self.name,
                         error = %err,
                         "plugin layer create_instance returned invalid handle; disabling layer instance"
                     );
@@ -144,7 +144,12 @@ impl DynamicLayerHandler for PluginLayerHandler {
                 }
             }
         };
-        Box::new(PluginLayerInstance { name: self.name, instance_handle, target, warned_unsupported_lend: false })
+        Box::new(PluginLayerInstance {
+            name: Arc::clone(&self.name),
+            instance_handle,
+            target,
+            warned_unsupported_lend: false,
+        })
     }
 
     fn tile_fade(&self, layer: &DynamicEvaluatedLayer) -> Duration {
@@ -264,7 +269,7 @@ impl DynamicLayerInstance for PluginLayerInstance {
         let Some(passes) = passes_from_flags(out.passes) else {
             tracing::error!(
                 target: log_target::GENERAL,
-                layer_type = self.name,
+                layer_type = %self.name,
                 passes = out.passes,
                 "plugin layer evaluate returned unknown render pass bits"
             );
@@ -278,7 +283,7 @@ impl DynamicLayerInstance for PluginLayerInstance {
                 Err(err) => {
                     tracing::error!(
                         target: log_target::GENERAL,
-                        layer_type = self.name,
+                        layer_type = %self.name,
                         error = err.message(),
                         "plugin layer evaluate returned invalid solid_color"
                     );
@@ -507,7 +512,7 @@ impl PluginLayerInstance {
             self.warned_unsupported_lend = true;
             tracing::warn!(
                 target: log_target::GENERAL,
-                layer_type = self.name,
+                layer_type = %self.name,
                 "Draws::lend is not supported on the active render backend or standalone WebAssembly plugin; WebGPU raw handle lending awaits maplibre/mln-rs#263"
             );
         }
@@ -794,11 +799,11 @@ impl StagedLayer {
         self.validated.name()
     }
 
-    pub(crate) fn leak(self) -> Result<&'static DynamicLayerType, Error> {
+    pub(crate) fn build(self) -> Result<DynamicLayerType, Error> {
         let registration_id = self.registration_id;
         let target = self.target;
         self.validated
-            .leak(|name| Arc::new(PluginLayerHandler { name, registration_id, target }))
+            .build(|name| Arc::new(PluginLayerHandler { name, registration_id, target }))
             .map_err(|e| Error::invalid_argument(e.message))
     }
 }

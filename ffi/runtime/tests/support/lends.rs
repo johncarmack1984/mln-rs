@@ -83,7 +83,7 @@ pub(crate) fn add_layer(map: &Map, id: &str, host: impl LendingHost, reply: Repl
 struct Lends;
 
 impl StyleLayerType for Lends {
-    const INFO: LayerTypeInfo = LayerTypeInfo { name: "lends", source: SourceKind::None, from_json: false };
+    const INFO: LayerTypeInfo = LayerTypeInfo::borrowed("lends", SourceKind::None, false);
 
     type LayoutProperties = NoProperties;
     type PaintProperties = NoProperties;

@@ -26,7 +26,7 @@ struct DotLayout<S: Stage = Unevaluated> {
 }
 
 impl StyleLayerType for Dot {
-    const INFO: LayerTypeInfo = LayerTypeInfo { name: "org.example.dot", source: SourceKind::None, from_json: true };
+    const INFO: LayerTypeInfo = LayerTypeInfo::borrowed("org.example.dot", SourceKind::None, true);
 
     type LayoutProperties = DotLayout;
     type PaintProperties = DotPaint;

@@ -129,7 +129,7 @@ struct PlacementRun {
 
 /// Engine-owned placement participant for one placing [`DynamicLayerType`].
 pub(crate) struct DynamicPlacement {
-    layer_type: &'static str,
+    layer_type: Arc<str>,
     layers: Vec<DynamicLayerFrame>,
     active: usize,
     buckets: Vec<PlacedDynamicBucket>,
@@ -147,9 +147,9 @@ pub(crate) struct DynamicPlacement {
 }
 
 impl DynamicPlacement {
-    pub(crate) fn new(layer_type: &'static str) -> Self {
+    pub(crate) fn new(layer_type: impl Into<Arc<str>>) -> Self {
         DynamicPlacement {
-            layer_type,
+            layer_type: layer_type.into(),
             layers: Vec::new(),
             active: 0,
             buckets: Vec::new(),
@@ -351,8 +351,8 @@ fn sorted_item_indexes(items: &[DynamicCollisionItem]) -> Vec<usize> {
 }
 
 impl ErasedPlacement for DynamicPlacement {
-    fn layer_type(&self) -> &'static str {
-        self.layer_type
+    fn layer_type(&self) -> &str {
+        &self.layer_type
     }
 
     fn begin_frame(&mut self) {

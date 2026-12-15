@@ -7,7 +7,7 @@ use crate::types::LayerBlendType;
 pub struct Raster;
 
 impl StyleLayerType for Raster {
-    const INFO: LayerTypeInfo = LayerTypeInfo { name: "raster", source: SourceKind::Raster, from_json: true };
+    const INFO: LayerTypeInfo = LayerTypeInfo::borrowed("raster", SourceKind::Raster, true);
 
     type LayoutProperties = NoProperties;
     type PaintProperties = RasterPaintProperties<Transitionable>;

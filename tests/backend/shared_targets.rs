@@ -77,7 +77,7 @@ static ROUTER: TestRouter = TestRouter;
 struct Copy;
 
 impl StyleLayerType for Copy {
-    const INFO: LayerTypeInfo = LayerTypeInfo { name: "test.copy", source: SourceKind::None, from_json: true };
+    const INFO: LayerTypeInfo = LayerTypeInfo::borrowed("test.copy", SourceKind::None, true);
 
     type LayoutProperties = NoProperties;
     type PaintProperties = NoProperties;
@@ -141,11 +141,8 @@ impl Layer for CopyLayer {
 struct Probe<const DRAPES: bool>;
 
 impl<const DRAPES: bool> StyleLayerType for Probe<DRAPES> {
-    const INFO: LayerTypeInfo = LayerTypeInfo {
-        name: if DRAPES { "test.drape-probe" } else { "test.stand-probe" },
-        source: SourceKind::None,
-        from_json: true,
-    };
+    const INFO: LayerTypeInfo =
+        LayerTypeInfo::borrowed(if DRAPES { "test.drape-probe" } else { "test.stand-probe" }, SourceKind::None, true);
 
     type LayoutProperties = NoProperties;
     type PaintProperties = NoProperties;

@@ -498,7 +498,7 @@ pub(crate) fn render_layer(
     style: &std::sync::Arc<dyn mln_style::layer::ErasedLayerStyle>,
 ) -> Box<dyn crate::layer::render_layer::RenderLayer> {
     let registry = registry();
-    let layer_type = registry.layer_type(style.info().name).expect("a layer type of the registry");
+    let layer_type = registry.layer_type(style.type_name()).expect("a layer type of the registry");
     layer_type.create_render_layer(style).expect("a layer of its type")
 }
 

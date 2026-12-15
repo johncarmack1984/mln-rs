@@ -112,11 +112,7 @@ impl StoreContext {
     }
 
     /// The resources of `refs`, files of `layer_type`, at the same indexes.
-    pub(crate) fn hold_resources(
-        &mut self,
-        layer_type: &'static DynamicLayerType,
-        refs: &[DrawResourceRef],
-    ) -> HeldResources {
+    pub(crate) fn hold_resources(&mut self, layer_type: &DynamicLayerType, refs: &[DrawResourceRef]) -> HeldResources {
         let cx = LoadCx { file_source: self.file_source.as_ref(), inbox: &self.inbox };
         let held = self.layer_resources.hold(layer_type, refs, &cx);
         self.collect_resource_events();
@@ -334,11 +330,7 @@ impl TileStore {
 
     /// The resources of `refs`, files held by a layer of `layer_type`, at the
     /// same indexes.
-    pub(crate) fn hold_resources(
-        &mut self,
-        layer_type: &'static DynamicLayerType,
-        refs: &[DrawResourceRef],
-    ) -> HeldResources {
+    pub(crate) fn hold_resources(&mut self, layer_type: &DynamicLayerType, refs: &[DrawResourceRef]) -> HeldResources {
         self.ctx.hold_resources(layer_type, refs)
     }
 

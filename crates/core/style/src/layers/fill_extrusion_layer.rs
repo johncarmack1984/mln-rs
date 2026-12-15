@@ -9,7 +9,7 @@ use crate::property::value::{PropertyValue, StyleValue as _};
 pub struct FillExtrusion;
 
 impl StyleLayerType for FillExtrusion {
-    const INFO: LayerTypeInfo = LayerTypeInfo { name: "fill-extrusion", source: SourceKind::Geometry, from_json: true };
+    const INFO: LayerTypeInfo = LayerTypeInfo::borrowed("fill-extrusion", SourceKind::Geometry, true);
 
     type LayoutProperties = FillExtrusionLayoutProperties<Unevaluated>;
     type PaintProperties = FillExtrusionPaintProperties<Transitionable>;

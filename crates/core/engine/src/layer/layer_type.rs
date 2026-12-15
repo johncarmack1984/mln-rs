@@ -1,5 +1,5 @@
 //! A layer type as the engine holds it, whichever it is: the registry holds
-//! each [`Layer`] as `&'static dyn ErasedLayerType` ([`entry`]).
+//! each [`Layer`] as `Arc<dyn ErasedLayerType>` ([`entry`]).
 //!
 //! A layer's values for a frame are an [`EvaluatedLayer<S>`] of its style
 //! half `S`, shared as an `Arc<dyn ErasedEvaluatedLayer>`. An erased value
@@ -14,7 +14,9 @@ use mln_style::CrossfadeParameters;
 use mln_style::collections::VecSet;
 use mln_style::error::Error;
 use mln_style::expression::Dependency;
-use mln_style::layer::{ErasedLayerStyle, ErasedStyleLayerType, LayerStyle, PaintSet, StyleLayerType, style_entry};
+use mln_style::layer::{
+    ErasedLayerStyle, ErasedStyleLayerType, LayerStyle, PaintSet, StyleLayerType, layer_type_name, style_entry,
+};
 use mln_style::wire::SharedLayer;
 use mln_wire::{Reader, Wire, Writer, shared};
 use smallvec::SmallVec;
@@ -38,7 +40,7 @@ pub struct EvaluatedLayer<T: StyleLayerType> {
     /// The passes the layer draws in.
     pub render_passes: Passes,
     /// The layer type whose layer has the values.
-    pub(crate) layer_type: &'static dyn ErasedLayerType,
+    pub(crate) layer_type: Arc<dyn ErasedLayerType>,
 }
 
 impl<T: StyleLayerType> EvaluatedLayer<T> {
@@ -50,7 +52,7 @@ impl<T: StyleLayerType> EvaluatedLayer<T> {
     }
 
     /// The values of the layer `style` of `layer_type`, before evaluation.
-    pub(crate) fn new(style: Arc<LayerStyle<T>>, layer_type: &'static dyn ErasedLayerType) -> Self {
+    pub(crate) fn new(style: Arc<LayerStyle<T>>, layer_type: Arc<dyn ErasedLayerType>) -> Self {
         EvaluatedLayer::with_paint(style, Default::default(), layer_type)
     }
 
@@ -60,7 +62,7 @@ impl<T: StyleLayerType> EvaluatedLayer<T> {
     pub fn with_paint(
         style: Arc<LayerStyle<T>>,
         paint: <T::PaintProperties as PaintSet>::PossiblyEvaluated,
-        layer_type: &'static dyn ErasedLayerType,
+        layer_type: Arc<dyn ErasedLayerType>,
     ) -> Self {
         EvaluatedLayer {
             style,
@@ -80,15 +82,15 @@ impl<T: StyleLayerType> EvaluatedLayer<T> {
         Self::new(style, Self::type_of(&crate::tests::registry()))
     }
 
-    fn type_of(registry: &crate::Registry) -> &'static dyn ErasedLayerType {
-        registry.layer_type(T::INFO.name).expect("a layer type of the registry")
+    fn type_of(registry: &crate::Registry) -> Arc<dyn ErasedLayerType> {
+        registry.layer_type(layer_type_name::<T>()).expect("a layer type of the registry")
     }
 }
 
 impl<T: StyleLayerType> std::fmt::Debug for EvaluatedLayer<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EvaluatedLayer")
-            .field("type", &T::INFO.name)
+            .field("type", &layer_type_name::<T>())
             .field("id", &self.style.id)
             .field("render_passes", &self.render_passes)
             .finish_non_exhaustive()
@@ -97,7 +99,7 @@ impl<T: StyleLayerType> std::fmt::Debug for EvaluatedLayer<T> {
 
 /// A layer's values for a frame, whichever its type.
 pub trait ErasedEvaluatedLayer: Any + Send + Sync {
-    fn entry(&self) -> &'static dyn ErasedLayerType;
+    fn entry(&self) -> &dyn ErasedLayerType;
 
     fn style(&self) -> &dyn ErasedLayerStyle;
 
@@ -124,8 +126,8 @@ pub trait ErasedEvaluatedLayer: Any + Send + Sync {
 }
 
 impl<T: StyleLayerType> ErasedEvaluatedLayer for EvaluatedLayer<T> {
-    fn entry(&self) -> &'static dyn ErasedLayerType {
-        self.layer_type
+    fn entry(&self) -> &dyn ErasedLayerType {
+        &*self.layer_type
     }
 
     fn style(&self) -> &dyn ErasedLayerStyle {
@@ -166,15 +168,15 @@ impl std::fmt::Debug for dyn ErasedEvaluatedLayer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EvaluatedLayer")
             .field("id", &self.style().base().id)
-            .field("type", &self.style().info().name)
+            .field("type", &self.style().type_name())
             .finish_non_exhaustive()
     }
 }
 
 /// A layer type that the renderer draws, whichever it is.
-pub trait ErasedLayerType: Sync {
+pub trait ErasedLayerType: Send + Sync + 'static {
     /// The type's style half.
-    fn style(&self) -> &'static dyn ErasedStyleLayerType;
+    fn style(&self) -> Arc<dyn ErasedStyleLayerType>;
 
     /// See [`Layer::FADES_TILES`].
     fn fades_tiles(&self) -> bool;
@@ -215,7 +217,7 @@ pub trait ErasedLayerType: Sync {
     fn read_bucket(&self, r: &mut Reader<'_>) -> Option<Box<dyn ErasedBucket>>;
 
     /// This layer type if it is a runtime-defined dynamic layer type.
-    fn dynamic(&self) -> Option<&'static crate::layer::dynamic::DynamicLayerType> {
+    fn dynamic(&self) -> Option<&crate::layer::dynamic::DynamicLayerType> {
         None
     }
 }
@@ -223,12 +225,8 @@ pub trait ErasedLayerType: Sync {
 /// The [`ErasedLayerType`] of `L`, which [`entry`] returns.
 struct LayerEntry<L>(PhantomData<fn() -> L>);
 
-impl<L: Layer> LayerEntry<L> {
-    const INSTANCE: &'static Self = &LayerEntry(PhantomData);
-}
-
 impl<L: Layer> ErasedLayerType for LayerEntry<L> {
-    fn style(&self) -> &'static dyn ErasedStyleLayerType {
+    fn style(&self) -> Arc<dyn ErasedStyleLayerType> {
         style_entry::<L::Style>()
     }
 
@@ -315,7 +313,11 @@ fn recover_group<T: StyleLayerType>(
         .iter()
         .map(|layer| {
             EvaluatedLayer::recover(layer).ok_or_else(|| {
-                Error::failed(format!("a {} layer in a group of {} layers", layer.style().info().name, T::INFO.name))
+                Error::failed(format!(
+                    "a {} layer in a group of {} layers",
+                    layer.style().type_name(),
+                    layer_type_name::<T>()
+                ))
             })
         })
         .collect()
@@ -384,8 +386,8 @@ impl<T: StyleLayerType, L: Layout<T>> ErasedLayout for TypedLayout<T, L> {
 }
 
 /// The layer type `L` as a value.
-pub(crate) const fn entry<L: Layer>() -> &'static dyn ErasedLayerType {
-    LayerEntry::<L>::INSTANCE
+pub(crate) fn entry<L: Layer>() -> Arc<dyn ErasedLayerType> {
+    Arc::new(LayerEntry::<L>(PhantomData))
 }
 
 #[cfg(test)]

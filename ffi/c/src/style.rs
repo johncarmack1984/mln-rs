@@ -378,7 +378,7 @@ impl LentLayer {
     fn new(info: LayerInfo) -> Self {
         Self {
             id: LentText::new(&info.id),
-            layer_type: LentText::new(info.layer_type),
+            layer_type: LentText::new(&info.layer_type),
             source_id: LentText::new(info.source_id.as_deref().unwrap_or_default()),
             source_layer: LentText::new(info.source_layer.as_deref().unwrap_or_default()),
             info,

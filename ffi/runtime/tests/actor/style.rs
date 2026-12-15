@@ -214,7 +214,7 @@ fn layers_move_below_their_before_layer() {
     let ids: Vec<_> = wait(|r| map.style_layers(r)).into_iter().map(|layer| layer.id).collect();
     assert_eq!(ids, ["dots", "paper"]);
     let [dots, paper] = <[_; 2]>::try_from(wait(|r| map.style_layers(r))).unwrap();
-    assert_eq!((dots.layer_type, dots.source_id.as_deref(), dots.visible), ("circle", Some("points"), true));
+    assert_eq!((dots.layer_type.as_ref(), dots.source_id.as_deref(), dots.visible), ("circle", Some("points"), true));
     assert_eq!((dots.source_layer, dots.min_zoom, dots.max_zoom), (None, None, None));
     assert_eq!(paper.source_id, None);
     let missing = wait_err(|r| map.move_style_layer("dots", Some("absent".to_owned()), r));

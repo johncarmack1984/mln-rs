@@ -96,7 +96,7 @@ fn create_group_key(style: &Arc<dyn ErasedLayerStyle>, transforms: &SourceTransf
     let zoom_bits = |zoom: f64| if zoom == 0.0 { 0 } else { zoom.to_bits() };
     let layer_transforms = transforms.for_layer(&style.base().id).cloned();
     let mut state = std::hash::DefaultHasher::new();
-    style.info().name.hash(&mut state);
+    style.type_name().hash(&mut state);
     style.base().source.hash(&mut state);
     style.base().source_layer.hash(&mut state);
     zoom_bits(style.base().min_zoom).hash(&mut state);
@@ -190,8 +190,9 @@ mod tests {
 
     /// A `T` layer `id` of `source_layer` in "source".
     fn layer<T: LayerType>(id: &str, source_layer: &str, filter: Option<&Filter>) -> Arc<dyn ErasedEvaluatedLayer> {
-        use mln_style::layer::StyleLayerType as _;
-        let mut layer = Layer::new(crate::tests::registry().style(), T::Style::INFO.name, id, "source").unwrap();
+        let mut layer =
+            Layer::new(crate::tests::registry().style(), mln_style::layer::layer_type_name::<T::Style>(), id, "source")
+                .unwrap();
         layer.set_source_layer(source_layer);
         if let Some(filter) = filter {
             layer.set_filter(filter);

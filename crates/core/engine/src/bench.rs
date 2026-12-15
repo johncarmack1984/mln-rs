@@ -108,11 +108,11 @@ impl TileLayout {
         let mut layers: Vec<Arc<dyn ErasedEvaluatedLayer>> = Vec::new();
         for layer in style.layers() {
             let base = layer.style().base();
-            if base.source != source || base.visibility == VisibilityType::None || !include(layer.info().name) {
+            if base.source != source || base.visibility == VisibilityType::None || !include(layer.style().type_name()) {
                 continue;
             }
             let mut render_layer = registry
-                .layer_type(layer.info().name)
+                .layer_type(layer.style().type_name())
                 .and_then(|layer_type| layer_type.create_render_layer(layer.style()))
                 .ok_or_else(|| Error::invalid_argument(format!("no render layer for {}", layer.id())))?;
             render_layer.evaluate(&parameters);

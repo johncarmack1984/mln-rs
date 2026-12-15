@@ -1,13 +1,15 @@
 //! Layer types as values.
 //!
-//! A layer type is a marker type that implements [`StyleLayerType`]. Each
-//! layer of the type holds a [`LayerStyle<T>`], shared as an
+//! A layer type is a marker type that implements [`StyleLayerType`], or a
+//! runtime-named [`DynamicStyleLayerType`](crate::layer::dynamic::DynamicStyleLayerType).
+//! Each layer of the type holds a [`LayerStyle<T>`], shared as an
 //! `Arc<dyn ErasedLayerStyle>`, and a [`StyleRegistry`](crate::StyleRegistry)
-//! holds the types as `&'static dyn ErasedStyleLayerType`, by name. An erased
+//! holds the types as `Arc<dyn ErasedStyleLayerType>`, by name. An erased
 //! value gets back to its type only through [`LayerStyle::recover`] and
 //! [`LayerStyle::recover_ref`].
 
 use std::any::Any;
+use std::borrow::Cow;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
@@ -44,13 +46,26 @@ pub enum SourceKind {
 /// What the engine needs to know about a layer type besides its properties.
 /// The name identifies the type: two registries that agree on a name agree
 /// on the type.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LayerTypeInfo {
     /// The layer type as style JSON names it.
-    pub name: &'static str,
+    pub name: Cow<'static, str>,
     pub source: SourceKind,
     /// Whether style JSON can create a layer of the type.
     pub from_json: bool,
+}
+
+impl LayerTypeInfo {
+    /// Creates a `LayerTypeInfo` with a static name (usable in `const`).
+    #[must_use]
+    pub const fn borrowed(name: &'static str, source: SourceKind, from_json: bool) -> Self {
+        LayerTypeInfo { name: Cow::Borrowed(name), source, from_json }
+    }
+
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
 }
 
 /// A set of layout properties as the style sets them, or [`NoProperties`].
@@ -427,6 +442,9 @@ pub trait ErasedLayerStyle: Any + Send + Sync {
 
     fn info(&self) -> LayerTypeInfo;
 
+    /// The layer type's style JSON name.
+    fn type_name(&self) -> &str;
+
     /// Whether going from `self` to `other` changes what the layer's tiles
     /// lay out. True when `other` is another type's.
     fn layout_difference(&self, other: &dyn ErasedLayerStyle) -> bool;
@@ -461,7 +479,7 @@ pub trait ErasedLayerStyle: Any + Send + Sync {
         false
     }
 
-    fn layer_type(&self) -> &'static dyn ErasedStyleLayerType;
+    fn layer_type(&self) -> Arc<dyn ErasedStyleLayerType>;
 
     /// The property `name` (or a paint property's `<name>-transition`),
     /// undefined for a name the type lacks.
@@ -485,6 +503,10 @@ impl<T: StyleLayerType> ErasedLayerStyle for LayerStyle<T> {
 
     fn info(&self) -> LayerTypeInfo {
         T::INFO
+    }
+
+    fn type_name(&self) -> &str {
+        layer_type_name::<T>()
     }
 
     fn layout_difference(&self, other: &dyn ErasedLayerStyle) -> bool {
@@ -526,7 +548,7 @@ impl<T: StyleLayerType> ErasedLayerStyle for LayerStyle<T> {
         T::content_elevation(self)
     }
 
-    fn layer_type(&self) -> &'static dyn ErasedStyleLayerType {
+    fn layer_type(&self) -> Arc<dyn ErasedStyleLayerType> {
         style_entry::<T>()
     }
 
@@ -561,6 +583,9 @@ fn layout_difference<T: StyleLayerType>(a: &LayerStyle<T>, b: &LayerStyle<T>) ->
 /// A layer type, whichever it is.
 pub trait ErasedStyleLayerType: Send + Sync + 'static {
     fn info(&self) -> LayerTypeInfo;
+
+    /// The layer type's style JSON name.
+    fn name(&self) -> &str;
 
     /// [`StyleLayerType::FILTER_READS_CAMERA`] of the type.
     fn filter_reads_camera(&self) -> bool {
@@ -606,9 +631,34 @@ impl<T: 'static> LayerTypeEntry<T> {
     pub const INSTANCE: &'static Self = &LayerTypeEntry(PhantomData);
 }
 
+/// The static name from `T::INFO`, usable in `const` contexts.
+#[must_use]
+pub const fn layer_type_name<T: StyleLayerType>() -> &'static str {
+    let info = T::INFO;
+    let name = match &info.name {
+        Cow::Borrowed(name) => *name,
+        Cow::Owned(_) => "",
+    };
+    std::mem::forget(info);
+    name
+}
+
+/// The source kind from `T::INFO`, usable in `const` contexts.
+#[must_use]
+pub const fn layer_type_source<T: StyleLayerType>() -> SourceKind {
+    let info = T::INFO;
+    let source = info.source;
+    std::mem::forget(info);
+    source
+}
+
 impl<T: StyleLayerType> ErasedStyleLayerType for LayerTypeEntry<T> {
     fn info(&self) -> LayerTypeInfo {
         T::INFO
+    }
+
+    fn name(&self) -> &str {
+        layer_type_name::<T>()
     }
 
     fn filter_reads_camera(&self) -> bool {
@@ -666,10 +716,10 @@ impl<T: StyleLayerType> OwnerSlot<LayerStyle<T>> for ErasedSlot<'_, T> {
     }
 }
 
-/// The layer type `T` as a value.
+/// The layer type `T` as an `Arc<dyn ErasedStyleLayerType>`.
 #[must_use]
-pub const fn style_entry<T: StyleLayerType>() -> &'static dyn ErasedStyleLayerType {
-    LayerTypeEntry::<T>::INSTANCE
+pub fn style_entry<T: StyleLayerType>() -> Arc<dyn ErasedStyleLayerType> {
+    Arc::new(LayerTypeEntry::<T>(PhantomData))
 }
 
 // Debug is not a supertrait of this trait, nor of the other layer and source
@@ -680,7 +730,7 @@ impl std::fmt::Debug for dyn ErasedLayerStyle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LayerStyle")
             .field("id", &self.base().id)
-            .field("type", &self.info().name)
+            .field("type", &self.type_name())
             .finish_non_exhaustive()
     }
 }

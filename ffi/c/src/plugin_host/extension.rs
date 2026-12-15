@@ -353,7 +353,7 @@ pub(crate) fn style_view_layer_infos(handle: u64) -> Result<HostReply, Error> {
             let base = style.base();
             StyleViewLayerInfo {
                 id: layer.id().to_owned(),
-                layer_type: style.info().name.to_owned(),
+                layer_type: style.type_name().to_owned(),
                 source: (!base.source.is_empty()).then(|| base.source.clone()),
                 source_layer: (!base.source_layer.is_empty()).then(|| base.source_layer.clone()),
                 visible: base.visibility != VisibilityType::None,

@@ -56,7 +56,7 @@ impl DynamicLayerInstance for DisabledLayerInstance {
 }
 
 struct PluginLayerHandler<P: LayerPlugin> {
-    name: &'static str,
+    name: Arc<str>,
     plugin: P,
 }
 
@@ -72,7 +72,7 @@ impl<P: LayerPlugin> DynamicLayerHandler for PluginLayerHandler<P> {
             Err(err) => {
                 tracing::error!(
                     target: crate::log_target::RENDER,
-                    layer_type = self.name,
+                    layer_type = %self.name,
                     error = %err,
                     "plugin layer create_instance failed; disabling layer instance"
                 );
@@ -246,16 +246,15 @@ impl<I: LayerInstance> DynamicLayerInstance for PluginLayerInstance<I> {
 }
 
 /// Validates and initializes a [`LayerPlugin`] into a reusable
-/// `&'static DynamicLayerType`.
+/// [`DynamicLayerType`].
 ///
 /// Hosts that register the same plugin into multiple [`crate::RegistryBuilder`]s
-/// can build it once (e.g. in a [`std::sync::LazyLock`]) and pass the returned
-/// type to [`crate::RegistryBuilder::add_dynamic_layer_type`].
-pub fn build_layer_type<P: LayerPlugin>(mut plugin: P) -> PluginResult<&'static DynamicLayerType> {
+/// can build it once and pass clones of the returned type to
+/// [`crate::RegistryBuilder::add_dynamic_layer_type`].
+pub fn build_layer_type<P: LayerPlugin>(mut plugin: P) -> PluginResult<DynamicLayerType> {
     let validated = validate_layer_desc(&plugin.desc())?;
-    // Initialize plugin (e.g., create shader programs) before leaking anything.
     plugin.init(&Host::from_backend(&EngineHost))?;
-    validated.leak(|name| Arc::new(PluginLayerHandler { name, plugin }))
+    validated.build(|name| Arc::new(PluginLayerHandler { name, plugin }))
 }
 
 #[cfg(test)]

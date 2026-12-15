@@ -30,7 +30,7 @@ impl Kind for SharedLayer {
     type Value = dyn ErasedLayerStyle;
 
     fn write(style: &dyn ErasedLayerStyle, w: &mut Writer<'_>) {
-        mln_wire::write_str(w, style.info().name);
+        mln_wire::write_str(w, style.type_name());
         style.write(w);
     }
 

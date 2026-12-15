@@ -48,7 +48,7 @@ struct ProbeHandle(Arc<Mutex<ProbeState>>);
 struct ProbeStyle;
 
 impl StyleLayerType for ProbeStyle {
-    const INFO: LayerTypeInfo = LayerTypeInfo { name: "test.probe", source: SourceKind::None, from_json: false };
+    const INFO: LayerTypeInfo = LayerTypeInfo::borrowed("test.probe", SourceKind::None, false);
 
     type LayoutProperties = NoProperties;
     type PaintProperties = NoProperties;
@@ -97,8 +97,7 @@ impl Layer for ProbeLayer {
 struct RetainedProbeStyle;
 
 impl StyleLayerType for RetainedProbeStyle {
-    const INFO: LayerTypeInfo =
-        LayerTypeInfo { name: "test.retained-probe", source: SourceKind::None, from_json: false };
+    const INFO: LayerTypeInfo = LayerTypeInfo::borrowed("test.retained-probe", SourceKind::None, false);
 
     type LayoutProperties = NoProperties;
     type PaintProperties = NoProperties;
@@ -129,8 +128,7 @@ impl Layer for RetainedProbeLayer {
 struct FadingRasterStyle;
 
 impl StyleLayerType for FadingRasterStyle {
-    const INFO: LayerTypeInfo =
-        LayerTypeInfo { name: "test.fading-raster", source: SourceKind::Raster, from_json: false };
+    const INFO: LayerTypeInfo = LayerTypeInfo::borrowed("test.fading-raster", SourceKind::Raster, false);
 
     type LayoutProperties = NoProperties;
     type PaintProperties = NoProperties;
@@ -177,7 +175,7 @@ impl Layer for FadingRasterLayer {
 struct DefaultEvalStyle;
 
 impl StyleLayerType for DefaultEvalStyle {
-    const INFO: LayerTypeInfo = LayerTypeInfo { name: "test.default-eval", source: SourceKind::None, from_json: false };
+    const INFO: LayerTypeInfo = LayerTypeInfo::borrowed("test.default-eval", SourceKind::None, false);
 
     type LayoutProperties = NoProperties;
     type PaintProperties = NoProperties;

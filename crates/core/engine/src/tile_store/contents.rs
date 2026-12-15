@@ -96,7 +96,7 @@ impl LayoutBuckets {
     /// `hold` makes for the bucket's layer type.
     pub(crate) fn hold_resources(
         &mut self,
-        mut hold: impl FnMut(&'static DynamicLayerType, &[DrawResourceRef]) -> HeldResources,
+        mut hold: impl FnMut(&DynamicLayerType, &[DrawResourceRef]) -> HeldResources,
     ) {
         for laid in &self.laid {
             let Some(bucket) = dynamic_bucket_mut(&mut *self.buckets[laid.bucket]) else { continue };
@@ -240,7 +240,7 @@ impl LayoutResult {
     #[inline]
     pub(crate) fn layer_bucket(&self, layer_impl: &dyn ErasedLayerStyle) -> Option<ErasedLayerBucket<'_>> {
         let result = self.layer_render_data.get(&layer_impl.base().id)?;
-        if result.layer.style().info().name != layer_impl.info().name {
+        if result.layer.style().type_name() != layer_impl.type_name() {
             return None;
         }
         Some(result)
@@ -641,7 +641,7 @@ impl Contents {
         };
         // A layer that changed type meanwhile isn't laid out (see
         // `layer_bucket`).
-        if layer.style().info().name != layer_impl.info().name {
+        if layer.style().type_name() != layer_impl.type_name() {
             return false;
         }
         if !Arc::ptr_eq(layer, layer_properties) && layer.constants_mask() == layer_properties.constants_mask() {

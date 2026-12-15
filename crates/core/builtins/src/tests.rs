@@ -56,7 +56,8 @@ fn each_layer_type_registers_on_its_own() {
         register(&mut builder).unwrap();
         assert_eq!(register(&mut builder), Err(RegisterError::Duplicate(name.to_owned())), "{name}");
         let registry = builder.build();
-        let names: Vec<_> = registry.style().layer_types().map(|layer_type| layer_type.info().name).collect();
+        let names: Vec<_> =
+            registry.style().layer_types().map(|layer_type| layer_type.info().name.into_owned()).collect();
         assert_eq!(names, [name]);
     }
 }

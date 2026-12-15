@@ -30,7 +30,7 @@ impl shared::Kind for SharedEvaluatedLayer {
     type Value = dyn ErasedEvaluatedLayer;
 
     fn write(layer: &dyn ErasedEvaluatedLayer, w: &mut Writer<'_>) {
-        mln_wire::write_str(w, layer.style().info().name);
+        mln_wire::write_str(w, layer.style().type_name());
         layer.write(w);
     }
 

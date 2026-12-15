@@ -505,12 +505,14 @@ fn add_layer_json_accepts_any_source_kind_on_every_source_type() {
     use crate::source::style_source_entry;
     use crate::sources::{GeoJsonSourceType, RasterDemSourceType};
 
-    let any_type: &'static dyn ErasedStyleLayerType = DynamicStyleLayerType::leak(DynamicLayerDesc {
-        info: LayerTypeInfo { name: "test:any-source", source: SourceKind::Any, from_json: true },
-        properties: Vec::new(),
-        reports_content_elevation: false,
-    })
-    .unwrap();
+    let any_type: Arc<dyn ErasedStyleLayerType> = Arc::new(
+        DynamicStyleLayerType::new(DynamicLayerDesc {
+            info: LayerTypeInfo::borrowed("test:any-source", SourceKind::Any, true),
+            properties: Vec::new(),
+            reports_content_elevation: false,
+        })
+        .unwrap(),
+    );
     let registry = Arc::new(StyleRegistry::new(
         Functions::with_builtins(),
         [any_type],

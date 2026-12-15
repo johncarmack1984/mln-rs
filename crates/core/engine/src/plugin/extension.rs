@@ -261,7 +261,7 @@ impl StyleViewBackend for EngineStyleView<'_> {
     }
 
     fn layer_type(&self, index: usize) -> Option<&str> {
-        Some(self.style.layers().nth(index)?.style().info().name)
+        Some(self.style.layers().nth(index)?.style().type_name())
     }
 
     fn layer_source(&self, index: usize) -> Option<&str> {

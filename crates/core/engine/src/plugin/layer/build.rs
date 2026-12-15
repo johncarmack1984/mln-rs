@@ -244,7 +244,7 @@ impl TileBuildCxBackend for EngineTileBuildCx<'_, '_> {
     ) -> PluginResult<&str> {
         let val =
             self.eval_layout_value(layer_index, layout_slot, for_current_feature, |prop, def| match (prop, def) {
-                (DynamicPropertyValue::String(pv), DynamicDefault::String(d)) => Some((pv, (*d).to_owned())),
+                (DynamicPropertyValue::String(pv), DynamicDefault::String(d)) => Some((pv, d.as_ref().to_owned())),
                 _ => None,
             })?;
         self.layout_text = val;
@@ -345,18 +345,18 @@ impl TileBuildCxBackend for EngineTileBuildCx<'_, '_> {
             .dynamic_type()
             .layout_property(slot)
             .ok_or_else(|| PluginError::invalid_argument(format!("layout slot {layout_slot} out of range")))?;
-        let DynamicDefault::Enum { variants, default } = desc.default else {
+        let DynamicDefault::Enum { variants, default } = &desc.default else {
             return Err(PluginError::invalid_argument(format!("layout slot {layout_slot} is not an enum property")));
         };
         let val =
             self.eval_layout_value(layer_index, layout_slot, for_current_feature, |prop, def| match (prop, def) {
                 (DynamicPropertyValue::Enum(pv), DynamicDefault::Enum { variants, default }) => {
-                    let s = variants.get(*default as usize).copied().unwrap_or_default();
+                    let s = variants.get(*default as usize).map(AsRef::as_ref).unwrap_or_default();
                     Some((pv, s.to_owned()))
                 }
                 _ => None,
             })?;
-        Ok(variants.iter().position(|v| *v == val.as_str()).map_or(default, |i| i as u32))
+        Ok(variants.iter().position(|v| v.as_ref() == val.as_str()).map_or(*default, |i| i as u32))
     }
 
     fn feature_count(&self) -> usize {

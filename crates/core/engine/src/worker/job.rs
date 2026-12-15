@@ -91,18 +91,16 @@ mod resource_layer_type {
 
     use super::{DynamicLayerType, Registry};
 
-    #[expect(clippy::trivially_copy_pass_by_ref, reason = "mln_wire::Wire derive passes &field")]
-    pub(crate) fn write(layer_type: &&'static DynamicLayerType, w: &mut Writer<'_>) {
-        mln_wire::write_str(w, layer_type.style_type().info().name);
+    pub(crate) fn write(layer_type: &DynamicLayerType, w: &mut Writer<'_>) {
+        mln_wire::write_str(w, layer_type.style_type().name());
     }
 
-    pub(crate) fn read(r: &mut Reader<'_>) -> Option<&'static DynamicLayerType> {
+    pub(crate) fn read(r: &mut Reader<'_>) -> Option<DynamicLayerType> {
         let name = mln_wire::read_str(r)?;
         let Some(registry) = r.context::<Registry>() else {
             return r.fail("a resource job without a registry to resolve its layer type against");
         };
-        let Some(layer_type) = registry.layer_type(name).and_then(crate::layer::layer_type::ErasedLayerType::dynamic)
-        else {
+        let Some(layer_type) = registry.layer_type(name).and_then(|ty| ty.dynamic().cloned()) else {
             return r.fail("unknown dynamic layer type");
         };
         Some(layer_type)
@@ -131,7 +129,7 @@ pub(crate) enum Job {
     /// layout and draw data.
     Resource {
         #[wire(with = "resource_layer_type")]
-        layer_type: &'static DynamicLayerType,
+        layer_type: DynamicLayerType,
         kind: u32,
         url: String,
         #[wire(with = "shared_bytes")]
@@ -309,13 +307,13 @@ pub(crate) fn run_job(
             guard.finish(dem.map_or_else(JobResult::Failed, JobResult::Dem), JobTimes::default());
         }),
         Job::Resource { layer_type, kind, url, bytes } => {
-            decode_resource_job(layer_type, kind, &url, &bytes, guard);
+            decode_resource_job(&layer_type, kind, &url, &bytes, guard);
         }
     }
 }
 
 fn decode_resource_job<F: FnOnce(Reply, JobTimes) + 'static>(
-    layer_type: &'static DynamicLayerType,
+    layer_type: &DynamicLayerType,
     kind: u32,
     url: &str,
     bytes: &[u8],

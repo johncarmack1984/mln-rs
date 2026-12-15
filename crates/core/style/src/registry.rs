@@ -21,7 +21,7 @@ use crate::source::ErasedStyleSourceType;
 /// can name.
 pub struct StyleRegistry {
     functions: Arc<Functions>,
-    layer_types: VecMap<&'static str, &'static dyn ErasedStyleLayerType>,
+    layer_types: VecMap<Arc<str>, Arc<dyn ErasedStyleLayerType>>,
     source_types: VecMap<Arc<str>, Arc<dyn ErasedStyleSourceType>>,
     root_members: VecMap<Arc<str>, Arc<dyn ErasedMember>>,
     layer_members: VecMap<Arc<str>, Arc<dyn ErasedMember>>,
@@ -40,14 +40,14 @@ impl StyleRegistry {
     #[must_use]
     pub fn new(
         functions: Arc<Functions>,
-        layer_types: impl IntoIterator<Item = &'static dyn ErasedStyleLayerType>,
+        layer_types: impl IntoIterator<Item = Arc<dyn ErasedStyleLayerType>>,
         source_types: impl IntoIterator<Item = Arc<dyn ErasedStyleSourceType>>,
         members: impl IntoIterator<Item = Arc<dyn ErasedMember>>,
         projections: impl IntoIterator<Item = MapProjection>,
     ) -> Self {
         let mut layers_by_name = VecMap::new();
         for layer_type in layer_types {
-            layers_by_name.entry(layer_type.info().name).or_insert(layer_type);
+            layers_by_name.entry(Arc::from(layer_type.name())).or_insert(layer_type);
         }
         let mut sources_by_name = VecMap::new();
         for source_type in source_types {
@@ -118,13 +118,13 @@ impl StyleRegistry {
     }
 
     #[must_use]
-    pub fn layer_type(&self, name: &str) -> Option<&'static dyn ErasedStyleLayerType> {
-        self.layer_types.get(name).copied()
+    pub fn layer_type(&self, name: &str) -> Option<Arc<dyn ErasedStyleLayerType>> {
+        self.layer_types.get(name).cloned()
     }
 
     /// The layer types, in name order.
-    pub fn layer_types(&self) -> impl Iterator<Item = &'static dyn ErasedStyleLayerType> + '_ {
-        self.layer_types.values().copied()
+    pub fn layer_types(&self) -> impl Iterator<Item = Arc<dyn ErasedStyleLayerType>> + '_ {
+        self.layer_types.values().cloned()
     }
 
     #[must_use]

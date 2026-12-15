@@ -40,7 +40,7 @@ struct Seen {
 struct Seeing;
 
 impl StyleLayerType for Seeing {
-    const INFO: LayerTypeInfo = LayerTypeInfo { name: "test.seen", source: SourceKind::None, from_json: false };
+    const INFO: LayerTypeInfo = LayerTypeInfo::borrowed("test.seen", SourceKind::None, false);
 
     type LayoutProperties = NoProperties;
     type PaintProperties = NoProperties;

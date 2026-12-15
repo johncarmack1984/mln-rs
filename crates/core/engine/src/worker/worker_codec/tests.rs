@@ -63,7 +63,7 @@ fn layer(json: &str, z: f64) -> Arc<dyn ErasedEvaluatedLayer> {
 /// [`layer`], of the type that `registry` registers under its type's name.
 fn layer_of(registry: &crate::Registry, json: &str, z: f64) -> Arc<dyn ErasedEvaluatedLayer> {
     let style = convert(json);
-    let layer_type = registry.layer_type(style.info().name).expect("a layer type of the registry");
+    let layer_type = registry.layer_type(style.style().type_name()).expect("a layer type of the registry");
     let mut render_layer = layer_type.create_render_layer(style.style()).expect("a layer of its type");
     render_layer.evaluate(&PropertyEvaluationParameters::new(z));
     Arc::clone(&render_layer.base().evaluated_properties)
@@ -660,11 +660,11 @@ fn answers_cross_without_pixels() {
 }
 
 /// Evaluated values without a wire form.
-struct Unknown(Arc<dyn mln_style::layer::ErasedLayerStyle>);
+struct Unknown(Arc<dyn mln_style::layer::ErasedLayerStyle>, Arc<dyn crate::layer::layer_type::ErasedLayerType>);
 
 impl ErasedEvaluatedLayer for Unknown {
-    fn entry(&self) -> &'static dyn crate::layer::layer_type::ErasedLayerType {
-        crate::layer::layer_type::entry::<crate::tests::types::layers::TestFeatures<mln_style::layers::Line>>()
+    fn entry(&self) -> &dyn crate::layer::layer_type::ErasedLayerType {
+        &*self.1
     }
     fn style(&self) -> &dyn mln_style::layer::ErasedLayerStyle {
         &*self.0
@@ -690,7 +690,10 @@ impl ErasedEvaluatedLayer for Unknown {
 fn failed_jobs_define_nothing() {
     let mut map = MapCodec::new(crate::tests::registry());
     let fill = layer(FILL, 0.0);
-    let unknown: Arc<dyn ErasedEvaluatedLayer> = Arc::new(Unknown(layer(LINE, 0.0).shared_style()));
+    let unknown: Arc<dyn ErasedEvaluatedLayer> = Arc::new(Unknown(
+        layer(LINE, 0.0).shared_style(),
+        crate::layer::layer_type::entry::<crate::tests::types::layers::TestFeatures<mln_style::layers::Line>>(),
+    ));
     let failed = style(&[Arc::clone(&fill), unknown]);
     assert!(map.encode_run(&job(&failed, DataInput::Cached(key(1)), Resolved::default())).is_err());
 
@@ -960,13 +963,13 @@ fn resource_decodes_cross() {
         }
     }
 
-    let style = DynamicStyleLayerType::leak(DynamicLayerDesc {
-        info: LayerTypeInfo { name: "test:wire-resource", source: SourceKind::Geometry, from_json: true },
+    let style = DynamicStyleLayerType::new(DynamicLayerDesc {
+        info: LayerTypeInfo::borrowed("test:wire-resource", SourceKind::Geometry, true),
         properties: vec![DynamicPropertyDesc {
-            name: "model",
+            name: std::borrow::Cow::Borrowed("model"),
             scope: PropertyScope::Layout,
             data_driven: true,
-            default: DynamicDefault::String(""),
+            default: DynamicDefault::String(std::borrow::Cow::Borrowed("")),
             attribute: None,
             paint_lays_out: false,
             resource: Some(ResourceSpec { usage: ResourceUse::DRAW, kind: 7 }),
@@ -975,9 +978,9 @@ fn resource_decodes_cross() {
         reports_content_elevation: false,
     })
     .unwrap();
-    let layer_type = DynamicLayerType::leak(DynamicLayerConfig::new(style), Arc::new(WireResourceHandler));
+    let layer_type = DynamicLayerType::new(DynamicLayerConfig::new(style), Arc::new(WireResourceHandler));
     let mut builder = RegistryBuilder::new();
-    builder.add_dynamic_layer_type(layer_type).unwrap();
+    builder.add_dynamic_layer_type(layer_type.clone()).unwrap();
     let registry = builder.build();
 
     let mut codec = ThroughCodec::of(&registry);
@@ -1066,13 +1069,13 @@ fn layout_resources_cross_without_reparsing() {
     }
 
     let decode_calls = Arc::new(AtomicUsize::new(0));
-    let style_type = DynamicStyleLayerType::leak(DynamicLayerDesc {
-        info: LayerTypeInfo { name: "test:wire-layout-resource", source: SourceKind::Geometry, from_json: true },
+    let style_type = DynamicStyleLayerType::new(DynamicLayerDesc {
+        info: LayerTypeInfo::borrowed("test:wire-layout-resource", SourceKind::Geometry, true),
         properties: vec![DynamicPropertyDesc {
-            name: "model",
+            name: std::borrow::Cow::Borrowed("model"),
             scope: PropertyScope::Layout,
             data_driven: true,
-            default: DynamicDefault::String("https://example.com/box.glb"),
+            default: DynamicDefault::String(std::borrow::Cow::Borrowed("https://example.com/box.glb")),
             attribute: None,
             paint_lays_out: false,
             resource: Some(ResourceSpec { usage: ResourceUse::LAYOUT, kind: 5 }),
@@ -1081,12 +1084,12 @@ fn layout_resources_cross_without_reparsing() {
         reports_content_elevation: false,
     })
     .unwrap();
-    let layer_type = DynamicLayerType::leak(
+    let layer_type = DynamicLayerType::new(
         DynamicLayerConfig::new(style_type),
         Arc::new(LayoutOnlyHandler { decode_calls: Arc::clone(&decode_calls) }),
     );
     let mut builder = RegistryBuilder::new();
-    builder.add_dynamic_layer_type(layer_type).unwrap();
+    builder.add_dynamic_layer_type(layer_type.clone()).unwrap();
     let registry = builder.build();
 
     let json = serde_json::json!({
@@ -1098,7 +1101,7 @@ fn layout_resources_cross_without_reparsing() {
     let mut err = ConversionError::default();
     let converted = convert_layer(registry.style(), &Convertible::from(&json), &mut err).unwrap();
     let mut render_layer =
-        crate::layer::layer_type::ErasedLayerType::create_render_layer(layer_type, converted.style()).unwrap();
+        crate::layer::layer_type::ErasedLayerType::create_render_layer(&layer_type, converted.style()).unwrap();
     render_layer.evaluate(&PropertyEvaluationParameters::new(0.0));
     let source_style = style(&[Arc::clone(&render_layer.base().evaluated_properties)]);
     let data = tile_data();

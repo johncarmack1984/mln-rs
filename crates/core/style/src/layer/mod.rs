@@ -35,7 +35,7 @@ pub(crate) use convert::{InvalidProperty, convert_layer_with, set_paint_properti
 pub use list::LayerList;
 pub use type_::{
     ErasedLayerStyle, ErasedStyleLayerType, LayerBase, LayerStyle, LayerTypeEntry, LayerTypeInfo, LayoutSet,
-    NoProperties, PaintSet, SourceKind, StyleLayerType, style_entry,
+    NoProperties, PaintSet, SourceKind, StyleLayerType, layer_type_name, layer_type_source, style_entry,
 };
 
 pub(crate) type FontStack = Vec<String>;
@@ -72,6 +72,7 @@ pub enum PropertyScope {
 #[derive(Clone)]
 pub struct Layer {
     style: Arc<dyn ErasedLayerStyle>,
+    layer_type: Arc<dyn ErasedStyleLayerType>,
     functions: Arc<Functions>,
 }
 
@@ -91,14 +92,16 @@ impl Layer {
         if !layer_type.info().from_json {
             return Err(crate::error::Error::invalid_argument(format!("layer type '{kind}' can't be created by name")));
         }
-        Ok(Layer::from_style(layer_type.create(id, source), Arc::clone(registry.functions())))
+        let style = layer_type.create(id, source);
+        Ok(Layer { style, layer_type, functions: Arc::clone(registry.functions()) })
     }
 
     /// The layer of `style`, whose property values parse against
     /// `functions`.
     #[must_use]
     pub fn from_style(style: Arc<dyn ErasedLayerStyle>, functions: Arc<Functions>) -> Layer {
-        Layer { style, functions }
+        let layer_type = style.layer_type();
+        Layer { style, layer_type, functions }
     }
 
     #[must_use]
@@ -108,7 +111,7 @@ impl Layer {
 
     /// Changes the base members, copying the style data if it is shared.
     fn mutate_base(&mut self, f: &mut dyn FnMut(&mut LayerBase)) {
-        self.style.layer_type().mutate_base(&mut self.style, f);
+        self.layer_type.mutate_base(&mut self.style, f);
     }
 
     #[must_use]
@@ -127,7 +130,7 @@ impl Layer {
     pub fn serialize(&self) -> Value {
         let mut result = ValueObject::new();
         result.insert("id".to_owned(), Value::String(self.id().to_owned()));
-        result.insert("type".to_owned(), Value::String(self.info().name.to_owned()));
+        result.insert("type".to_owned(), Value::String(self.info().name.into_owned()));
 
         let source = self.source_id();
         if !source.is_empty() {
@@ -183,7 +186,11 @@ impl Layer {
     /// paint properties.
     #[must_use]
     pub fn clone_ref(&self, id: &str) -> Layer {
-        Layer { style: self.style.copy_without_paint(id), functions: Arc::clone(&self.functions) }
+        Layer {
+            style: self.style.copy_without_paint(id),
+            layer_type: Arc::clone(&self.layer_type),
+            functions: Arc::clone(&self.functions),
+        }
     }
 
     /// Sets the property `name` (a property of the layer's type, its
@@ -192,8 +199,7 @@ impl Layer {
     /// (`visibility` is in `Layout`, and root members like `minzoom` match
     /// only when `scope` is `None`). Returns why it fails.
     pub fn set_property(&mut self, name: &str, value: &Convertible<'_>, scope: Option<PropertyScope>) -> Option<Error> {
-        let layer_type = self.style.layer_type();
-        match layer_type.set_property(&mut self.style, name, scope, value, &self.functions) {
+        match self.layer_type.set_property(&mut self.style, name, scope, value, &self.functions) {
             Ok(()) => return None,
             Err(SetPropertyError::Invalid(error)) => return Some(error),
             Err(SetPropertyError::Unknown) => {}
@@ -216,7 +222,7 @@ impl Layer {
                 return None;
             }
         } else if name == "filter" {
-            let reads_camera = self.style.layer_type().filter_reads_camera();
+            let reads_camera = self.layer_type.filter_reads_camera();
             if let Some(filter) = convert_filter_reading_camera(value, &self.functions, reads_camera, &mut error) {
                 self.set_filter(&filter);
                 return None;
@@ -428,7 +434,7 @@ impl std::fmt::Debug for Layer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Layer")
             .field("id", &self.style.base().id)
-            .field("type", &self.info().name)
+            .field("type", &self.info().name())
             .finish_non_exhaustive()
     }
 }

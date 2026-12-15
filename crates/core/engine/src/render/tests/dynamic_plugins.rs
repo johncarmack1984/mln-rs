@@ -2,8 +2,9 @@
 //! and `RegistryBuilder` dynamic registration hooks.
 
 use std::any::Any;
+use std::borrow::Cow;
 use std::num::NonZeroU64;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use mln_gfx::projection_variant::ProjectionVariant;
@@ -230,13 +231,13 @@ fn render_frame(
 
 #[test]
 fn registry_builder_tracks_and_deduplicates_dynamic_types_and_rejects_source_kind_none() {
-    let style_layer = DynamicStyleLayerType::leak(DynamicLayerDesc {
-        info: LayerTypeInfo { name: "test:reg-layer", source: SourceKind::None, from_json: true },
+    let style_layer = DynamicStyleLayerType::new(DynamicLayerDesc {
+        info: LayerTypeInfo::borrowed("test:reg-layer", SourceKind::None, true),
         properties: vec![],
         reports_content_elevation: false,
     })
     .unwrap();
-    let engine_layer = DynamicLayerType::leak(
+    let engine_layer = DynamicLayerType::new(
         DynamicLayerConfig::new(style_layer),
         Arc::new(OverlayHandler { probe: Arc::new(Mutex::new(OverlayProbe::default())) }),
     );
@@ -246,7 +247,7 @@ fn registry_builder_tracks_and_deduplicates_dynamic_types_and_rejects_source_kin
     assert!(!builder.has_layer_type("test:reg-layer"));
     assert!(!builder.has_source_type("test:reg-src"));
 
-    builder.add_dynamic_layer_type(engine_layer).unwrap();
+    builder.add_dynamic_layer_type(engine_layer.clone()).unwrap();
     TileSourceType::register(&mut builder, "test:reg-src", SourceKind::Geometry).unwrap();
     assert!(builder.has_layer_type("test:reg-layer"));
     assert!(builder.has_source_type("test:reg-src"));
@@ -263,10 +264,10 @@ fn dynamic_overlay_layer_receives_time_point_and_signals_repaints_through_render
     let until = t0 + Duration::from_millis(200);
     probe.lock().repaint_until = Some(until);
 
-    let style_layer = DynamicStyleLayerType::leak(DynamicLayerDesc {
-        info: LayerTypeInfo { name: "test:dyn-overlay", source: SourceKind::None, from_json: true },
+    let style_layer = DynamicStyleLayerType::new(DynamicLayerDesc {
+        info: LayerTypeInfo::borrowed("test:dyn-overlay", SourceKind::None, true),
         properties: vec![DynamicPropertyDesc {
-            name: "pulse",
+            name: Cow::Borrowed("pulse"),
             scope: PropertyScope::Paint,
             data_driven: false,
             default: DynamicDefault::Float(1.0),
@@ -278,7 +279,7 @@ fn dynamic_overlay_layer_receives_time_point_and_signals_repaints_through_render
         reports_content_elevation: false,
     })
     .unwrap();
-    let engine_layer = DynamicLayerType::leak(
+    let engine_layer = DynamicLayerType::new(
         DynamicLayerConfig::new(style_layer),
         Arc::new(OverlayHandler { probe: Arc::clone(&probe) }),
     );
@@ -313,28 +314,25 @@ fn dynamic_overlay_layer_receives_time_point_and_signals_repaints_through_render
 
 #[test]
 fn dynamic_geometry_source_and_layer_deliver_tiles_build_buckets_and_prepare() {
-    static STYLE_LAYER: OnceLock<&'static DynamicStyleLayerType> = OnceLock::new();
     let src_probe = Arc::new(Mutex::new(SourceProbe::default()));
     let layer_probe = Arc::new(Mutex::new(GeomLayerProbe::default()));
 
-    let style_layer = *STYLE_LAYER.get_or_init(|| {
-        DynamicStyleLayerType::leak(DynamicLayerDesc {
-            info: LayerTypeInfo { name: "test:dyn-geom-layer", source: SourceKind::Geometry, from_json: true },
-            properties: vec![DynamicPropertyDesc {
-                name: "dot-radius",
-                scope: PropertyScope::Paint,
-                data_driven: true,
-                default: DynamicDefault::Float(4.0),
-                attribute: Some("a_radius"),
-                paint_lays_out: false,
-                resource: None,
-                transitions: true,
-            }],
-            reports_content_elevation: false,
-        })
-        .unwrap()
-    });
-    let engine_layer = DynamicLayerType::leak(
+    let style_layer = DynamicStyleLayerType::new(DynamicLayerDesc {
+        info: LayerTypeInfo::borrowed("test:dyn-geom-layer", SourceKind::Geometry, true),
+        properties: vec![DynamicPropertyDesc {
+            name: Cow::Borrowed("dot-radius"),
+            scope: PropertyScope::Paint,
+            data_driven: true,
+            default: DynamicDefault::Float(4.0),
+            attribute: Some("a_radius"),
+            paint_lays_out: false,
+            resource: None,
+            transitions: true,
+        }],
+        reports_content_elevation: false,
+    })
+    .unwrap();
+    let engine_layer = DynamicLayerType::new(
         DynamicLayerConfig::new(style_layer),
         Arc::new(GeomLayerHandler { probe: Arc::clone(&layer_probe) }),
     );
@@ -1003,10 +1001,10 @@ fn feature_state_change_updates_dynamic_paint_binders_and_signals_tile_paint_cha
         }
     }
 
-    let style_layer = DynamicStyleLayerType::leak(DynamicLayerDesc {
-        info: LayerTypeInfo { name: "test:fs-wake-layer", source: SourceKind::Geometry, from_json: true },
+    let style_layer = DynamicStyleLayerType::new(DynamicLayerDesc {
+        info: LayerTypeInfo::borrowed("test:fs-wake-layer", SourceKind::Geometry, true),
         properties: vec![DynamicPropertyDesc {
-            name: "alpha",
+            name: Cow::Borrowed("alpha"),
             scope: PropertyScope::Paint,
             data_driven: true,
             default: DynamicDefault::Float(1.0),
@@ -1020,7 +1018,7 @@ fn feature_state_change_updates_dynamic_paint_binders_and_signals_tile_paint_cha
     .unwrap();
     let probe = Arc::new(Mutex::new(FsProbe::default()));
     let engine_layer =
-        DynamicLayerType::leak(DynamicLayerConfig::new(style_layer), Arc::new(FsHandler(Arc::clone(&probe))));
+        DynamicLayerType::new(DynamicLayerConfig::new(style_layer), Arc::new(FsHandler(Arc::clone(&probe))));
 
     let mut builder = RegistryBuilder::new();
     mln_style::expression::functions::register_builtin_functions(builder.functions_mut()).unwrap();
@@ -1137,14 +1135,14 @@ fn prepare_request_repaint_and_repaint_after_drive_frames() {
     }
 
     let probe = Arc::new(Mutex::new(PrepRepaintProbe { mode: Mode::Immediate, eval_count: 0, prepare_count: 0 }));
-    let style_layer = DynamicStyleLayerType::leak(DynamicLayerDesc {
-        info: LayerTypeInfo { name: "test:prep-repaint", source: SourceKind::None, from_json: true },
+    let style_layer = DynamicStyleLayerType::new(DynamicLayerDesc {
+        info: LayerTypeInfo::borrowed("test:prep-repaint", SourceKind::None, true),
         properties: vec![],
         reports_content_elevation: false,
     })
     .unwrap();
     let engine_layer =
-        DynamicLayerType::leak(DynamicLayerConfig::new(style_layer), Arc::new(PrepRepaintHandler(Arc::clone(&probe))));
+        DynamicLayerType::new(DynamicLayerConfig::new(style_layer), Arc::new(PrepRepaintHandler(Arc::clone(&probe))));
 
     let mut builder = RegistryBuilder::new();
     mln_style::expression::functions::register_builtin_functions(builder.functions_mut()).unwrap();
@@ -1231,8 +1229,8 @@ fn reads_style_images_triggers_missing_event_and_exposes_cpu_images() {
         }
     }
 
-    let style_layer = DynamicStyleLayerType::leak(DynamicLayerDesc {
-        info: LayerTypeInfo { name: "test:img-layer", source: SourceKind::Geometry, from_json: true },
+    let style_layer = DynamicStyleLayerType::new(DynamicLayerDesc {
+        info: LayerTypeInfo::borrowed("test:img-layer", SourceKind::Geometry, true),
         properties: vec![],
         reports_content_elevation: false,
     })
@@ -1240,7 +1238,7 @@ fn reads_style_images_triggers_missing_event_and_exposes_cpu_images() {
     let probe = Arc::new(Mutex::new(ImgProbe::default()));
     let mut config = DynamicLayerConfig::new(style_layer);
     config.reads_style_images = true;
-    let engine_layer = DynamicLayerType::leak(config, Arc::new(ImgHandler(Arc::clone(&probe))));
+    let engine_layer = DynamicLayerType::new(config, Arc::new(ImgHandler(Arc::clone(&probe))));
 
     let mut builder = RegistryBuilder::new();
     mln_style::expression::functions::register_builtin_functions(builder.functions_mut()).unwrap();
@@ -1459,31 +1457,31 @@ fn dynamic_placement_collides_by_sort_key_overlap_and_cross_tile_key() {
         }
     }
 
-    let style_layer = DynamicStyleLayerType::leak(DynamicLayerDesc {
-        info: LayerTypeInfo { name: "test:place-layer", source: SourceKind::Geometry, from_json: true },
+    let style_layer = DynamicStyleLayerType::new(DynamicLayerDesc {
+        info: LayerTypeInfo::borrowed("test:place-layer", SourceKind::Geometry, true),
         properties: vec![
             DynamicPropertyDesc {
-                name: "role",
+                name: Cow::Borrowed("role"),
                 scope: PropertyScope::Layout,
                 data_driven: false,
-                default: DynamicDefault::String("bottom"),
+                default: DynamicDefault::String(Cow::Borrowed("bottom")),
                 attribute: None,
                 paint_lays_out: false,
                 resource: None,
                 transitions: false,
             },
             DynamicPropertyDesc {
-                name: "overlap",
+                name: Cow::Borrowed("overlap"),
                 scope: PropertyScope::Paint,
                 data_driven: false,
-                default: DynamicDefault::String("never"),
+                default: DynamicDefault::String(Cow::Borrowed("never")),
                 attribute: None,
                 paint_lays_out: false,
                 resource: None,
                 transitions: false,
             },
             DynamicPropertyDesc {
-                name: "ignore-placement",
+                name: Cow::Borrowed("ignore-placement"),
                 scope: PropertyScope::Paint,
                 data_driven: false,
                 default: DynamicDefault::Bool(false),
@@ -1499,7 +1497,7 @@ fn dynamic_placement_collides_by_sort_key_overlap_and_cross_tile_key() {
     let probe = Arc::new(Mutex::new(PlacementProbe::default()));
     let mut config = DynamicLayerConfig::new(style_layer);
     config.participates_in_placement = true;
-    let engine_layer = DynamicLayerType::leak(config, Arc::new(PlacingHandler { probe: Arc::clone(&probe) }));
+    let engine_layer = DynamicLayerType::new(config, Arc::new(PlacingHandler { probe: Arc::clone(&probe) }));
 
     let mut builder = RegistryBuilder::new();
     mln_style::expression::functions::register_builtin_functions(builder.functions_mut()).unwrap();
@@ -1711,21 +1709,21 @@ fn dynamic_placement_continuous_fade_and_opacity_change() {
         }
     }
 
-    let style_layer = DynamicStyleLayerType::leak(DynamicLayerDesc {
-        info: LayerTypeInfo { name: "test:fade-layer", source: SourceKind::Geometry, from_json: true },
+    let style_layer = DynamicStyleLayerType::new(DynamicLayerDesc {
+        info: LayerTypeInfo::borrowed("test:fade-layer", SourceKind::Geometry, true),
         properties: vec![
             DynamicPropertyDesc {
-                name: "role",
+                name: Cow::Borrowed("role"),
                 scope: PropertyScope::Layout,
                 data_driven: false,
-                default: DynamicDefault::String("fader"),
+                default: DynamicDefault::String(Cow::Borrowed("fader")),
                 attribute: None,
                 paint_lays_out: false,
                 resource: None,
                 transitions: false,
             },
             DynamicPropertyDesc {
-                name: "block",
+                name: Cow::Borrowed("block"),
                 scope: PropertyScope::Paint,
                 data_driven: false,
                 default: DynamicDefault::Bool(false),
@@ -1741,7 +1739,7 @@ fn dynamic_placement_continuous_fade_and_opacity_change() {
     let probe = Arc::new(Mutex::new(FadeProbe::default()));
     let mut config = DynamicLayerConfig::new(style_layer);
     config.participates_in_placement = true;
-    let engine_layer = DynamicLayerType::leak(config, Arc::new(FadeHandler { probe: Arc::clone(&probe) }));
+    let engine_layer = DynamicLayerType::new(config, Arc::new(FadeHandler { probe: Arc::clone(&probe) }));
 
     let mut builder = RegistryBuilder::new();
     mln_style::expression::functions::register_builtin_functions(builder.functions_mut()).unwrap();

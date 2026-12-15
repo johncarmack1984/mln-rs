@@ -111,7 +111,7 @@ impl ResourceDecodeBuilder {
 /// One decoded resource of one layer type and format `kind`, shared by every
 /// tile (or layer) that uses it.
 pub struct LayerResource {
-    layer_type: &'static DynamicLayerType,
+    layer_type: DynamicLayerType,
     kind: u32,
     url: String,
     state: Mutex<ResourceState>,
@@ -224,7 +224,7 @@ impl std::fmt::Debug for LayerResource {
 }
 
 impl LayerResource {
-    pub(crate) fn new(layer_type: &'static DynamicLayerType, kind: u32, url: String) -> Self {
+    pub(crate) fn new(layer_type: DynamicLayerType, kind: u32, url: String) -> Self {
         LayerResource {
             layer_type,
             kind,
@@ -235,8 +235,8 @@ impl LayerResource {
         }
     }
 
-    pub(crate) fn layer_type(&self) -> &'static DynamicLayerType {
-        self.layer_type
+    pub(crate) fn layer_type(&self) -> &DynamicLayerType {
+        &self.layer_type
     }
 
     #[must_use]

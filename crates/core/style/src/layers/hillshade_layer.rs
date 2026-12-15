@@ -6,7 +6,7 @@ use crate::property::stage::Transitionable;
 pub struct Hillshade;
 
 impl StyleLayerType for Hillshade {
-    const INFO: LayerTypeInfo = LayerTypeInfo { name: "hillshade", source: SourceKind::RasterDem, from_json: true };
+    const INFO: LayerTypeInfo = LayerTypeInfo::borrowed("hillshade", SourceKind::RasterDem, true);
 
     type LayoutProperties = NoProperties;
     type PaintProperties = HillshadePaintProperties<Transitionable>;

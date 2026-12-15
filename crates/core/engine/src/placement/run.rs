@@ -4,7 +4,7 @@
 use std::any::Any;
 use std::sync::Arc;
 
-use mln_style::layer::{ErasedLayerStyle, StyleLayerType};
+use mln_style::layer::{ErasedLayerStyle, layer_type_name};
 use mln_style::time::Instant;
 
 use super::index::CollisionGroups;
@@ -27,7 +27,7 @@ use crate::worker::job::SourceKey;
 /// A [`Placement`] of any layer type, as the engine calls it.
 pub(crate) trait ErasedPlacement {
     /// The name of the participant's layer type.
-    fn layer_type(&self) -> &'static str;
+    fn layer_type(&self) -> &str;
     /// [`Placement::begin_frame`].
     fn begin_frame(&mut self);
     /// [`Placement::collect`] of `layer`, a layer of the participant's
@@ -58,8 +58,8 @@ pub(crate) fn participant<P: Placement>() -> Box<dyn ErasedPlacement> {
 }
 
 impl<P: Placement> ErasedPlacement for P {
-    fn layer_type(&self) -> &'static str {
-        <<P::Layer as Layer>::Style as StyleLayerType>::INFO.name
+    fn layer_type(&self) -> &str {
+        layer_type_name::<<P::Layer as Layer>::Style>()
     }
 
     fn begin_frame(&mut self) {
@@ -206,7 +206,7 @@ impl Placements {
         source: Option<SourceKey>,
     ) {
         let style = &layer.base().style;
-        let name = style.info().name;
+        let name = style.type_name();
         let Some(index) = self.participants.iter().position(|participant| participant.layer_type() == name) else {
             return;
         };

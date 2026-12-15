@@ -679,7 +679,7 @@ pub(crate) fn serialize_properties<S: Properties>(owner: &S, out: &mut ValueObje
     insert_properties(defined_properties(owner), out);
 }
 
-fn insert_properties(defined: Vec<(String, PropertyScope, StyleProperty)>, out: &mut ValueObject) {
+pub(crate) fn insert_properties(defined: Vec<(String, PropertyScope, StyleProperty)>, out: &mut ValueObject) {
     for (name, scope, property) in defined {
         let key = match scope {
             PropertyScope::Paint => "paint",

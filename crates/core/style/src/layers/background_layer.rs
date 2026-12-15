@@ -6,7 +6,7 @@ use crate::property::stage::Transitionable;
 pub struct Background;
 
 impl StyleLayerType for Background {
-    const INFO: LayerTypeInfo = LayerTypeInfo { name: "background", source: SourceKind::None, from_json: true };
+    const INFO: LayerTypeInfo = LayerTypeInfo::borrowed("background", SourceKind::None, true);
 
     type LayoutProperties = NoProperties;
     type PaintProperties = BackgroundPaintProperties<Transitionable>;

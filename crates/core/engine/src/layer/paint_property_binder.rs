@@ -518,7 +518,7 @@ pub struct EnumPaintPropertyBinder {
 impl EnumPaintPropertyBinder {
     /// Creates an enum binder for `value` at tile `zoom`.
     #[must_use]
-    pub fn create(value: &Evaluated<String>, zoom: f32, variants: &[&str], default_index: u32) -> Self {
+    pub fn create<S: AsRef<str>>(value: &Evaluated<String>, zoom: f32, variants: &[S], default_index: u32) -> Self {
         let kind = match value {
             Evaluated::Constant(constant) | Evaluated::CrossFaded(Faded { to: constant, .. }) => {
                 PaintPropertyBinderKind::Constant { constant: constant.clone() }
@@ -542,7 +542,7 @@ impl EnumPaintPropertyBinder {
                 }
             }
         };
-        Self { kind, variants: variants.iter().map(|s| (*s).to_owned()).collect(), default_index }
+        Self { kind, variants: variants.iter().map(|s| s.as_ref().to_owned()).collect(), default_index }
     }
 
     fn resolve(&self, label: &str) -> f32 {

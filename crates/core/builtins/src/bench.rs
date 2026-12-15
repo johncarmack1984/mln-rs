@@ -57,7 +57,8 @@ impl SymbolView {
         let mut held = Vec::new();
         for layer in update.style.layers() {
             let base = layer.style().base();
-            if base.source != source || base.visibility == VisibilityType::None || layer.info().name != "symbol" {
+            if base.source != source || base.visibility == VisibilityType::None || layer.style().type_name() != "symbol"
+            {
                 continue;
             }
             let style = LayerStyle::<Symbol>::recover(layer.style())

@@ -683,11 +683,11 @@ impl StagedLoad {
         builder: &mut mln_engine::RegistryBuilder,
         keep_alive: &mut Vec<Arc<dyn Any + Send + Sync>>,
     ) -> Result<(), Error> {
-        let mut leaked_layers = Vec::with_capacity(self.layers.len());
+        let mut built_layers = Vec::with_capacity(self.layers.len());
         for staged_layer in self.layers {
-            leaked_layers.push(staged_layer.leak()?);
+            built_layers.push(staged_layer.build()?);
         }
-        for layer_type in leaked_layers {
+        for layer_type in built_layers {
             builder.add_dynamic_layer_type(layer_type).map_err(|e| Error::invalid_argument(e.to_string()))?;
         }
         for (name, overloads) in self.expressions {

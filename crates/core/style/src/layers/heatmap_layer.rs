@@ -6,7 +6,7 @@ use crate::property::stage::Transitionable;
 pub struct Heatmap;
 
 impl StyleLayerType for Heatmap {
-    const INFO: LayerTypeInfo = LayerTypeInfo { name: "heatmap", source: SourceKind::Geometry, from_json: true };
+    const INFO: LayerTypeInfo = LayerTypeInfo::borrowed("heatmap", SourceKind::Geometry, true);
 
     type LayoutProperties = NoProperties;
     type PaintProperties = HeatmapPaintProperties<Transitionable>;

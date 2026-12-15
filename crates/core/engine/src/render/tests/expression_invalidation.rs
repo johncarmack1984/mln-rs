@@ -31,7 +31,7 @@ struct ProbePaint<S: Stage = Transitionable> {
 struct ProbeStyle;
 
 impl StyleLayerType for ProbeStyle {
-    const INFO: LayerTypeInfo = LayerTypeInfo { name: "test.expr-probe", source: SourceKind::None, from_json: true };
+    const INFO: LayerTypeInfo = LayerTypeInfo::borrowed("test.expr-probe", SourceKind::None, true);
 
     type LayoutProperties = NoProperties;
     type PaintProperties = ProbePaint;
