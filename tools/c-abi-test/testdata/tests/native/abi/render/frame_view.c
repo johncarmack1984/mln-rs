@@ -110,6 +110,7 @@ typedef struct view_row {
   double zoom;
   double bearing;
   double pitch;
+  double center_altitude;
   mln_edge_insets padding;
   uint32_t north_orientation;
   bool oblique;
@@ -158,6 +159,7 @@ static void apply(mln_map map, const view_row* row) {
   };
   update.camera.fields = MLN_CAMERA_OPTION_CENTER | MLN_CAMERA_OPTION_ZOOM |
                          MLN_CAMERA_OPTION_BEARING | MLN_CAMERA_OPTION_PITCH |
+                         MLN_CAMERA_OPTION_CENTER_ALTITUDE |
                          MLN_CAMERA_OPTION_PADDING;
   update.camera.center = (mln_lat_lng){
     .latitude = dot.latitude + row->latitude_offset,
@@ -166,6 +168,7 @@ static void apply(mln_map map, const view_row* row) {
   update.camera.zoom = row->zoom;
   update.camera.bearing = row->bearing;
   update.camera.pitch = row->pitch;
+  update.camera.center_altitude = row->center_altitude;
   update.camera.padding = row->padding;
   MLN_TEST_AWAIT_OK(
     mln_map_update_camera(map, &update, &completion.descriptor, NULL)
@@ -235,16 +238,18 @@ static const view_row rows[] = {
    .longitude_offset = -0.01,
    .zoom = 9.0,
    .north_orientation = MLN_NORTH_ORIENTATION_LEFT},
-  // Oblique camera projection ignores padding, which moves the dot only in
-  // perspective.
+  // With a negative center altitude, sea level sits above it so oblique
+  // height_offset shifts the dot horizontally as well as vertically,
+  // distinguishing it from perspective while keeping it inside the clip depth.
   {.label = "oblique camera projection",
    .latitude_offset = 0.01,
    .longitude_offset = -0.015,
    .zoom = 9.0,
    .pitch = 40.0,
+   .center_altitude = -1500.0,
    .padding = {.top = 24.0, .left = 16.0},
    .oblique = true,
-   .height_offset = {.x = 0.3, .y = -0.8}},
+   .height_offset = {.x = -0.6, .y = -0.8}},
   {.label = "another world copy",
    .latitude_offset = -0.01,
    .longitude_offset = 360.015,

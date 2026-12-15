@@ -11,7 +11,7 @@ use mln_style::tile_id::CanonicalTileID;
 use rstest::rstest;
 
 use super::*;
-use crate::camera::TileProjector;
+use crate::camera::{CameraProjection, TileProjector};
 use crate::tile::UnwrappedTileID;
 
 #[test]
@@ -188,11 +188,15 @@ fn a_jump_around_an_anchor_holds_the_location_under_it(#[case] change: CameraOpt
 }
 
 /// Padding moves the point that shows the center to the middle of the area
-/// it leaves, and keeps the center.
-#[test]
-fn padding_moves_the_center_to_the_middle_of_the_padded_area() {
+/// it leaves, and keeps the center, in both perspective and oblique views.
+#[rstest]
+#[case::perspective(CameraProjection::Perspective)]
+#[case::oblique(CameraProjection::oblique(0.4, -0.75))]
+fn padding_moves_the_center_to_the_middle_of_the_padded_area(#[case] camera_projection: CameraProjection) {
     let mut transform = sized(1000, 1000);
-    transform.jump_to(&CameraOptions { center: Some(ll(10.0, -100.0)), zoom: Some(10.0), ..Default::default() });
+    transform.set_camera_projection(camera_projection);
+    let target = ll(10.0, -100.0);
+    transform.jump_to(&CameraOptions { center: Some(target), zoom: Some(10.0), ..Default::default() });
     let at =
         |transform: &Transform, y| transform.screen_coordinate_to_lat_lng(&sc(500.0, y), WrapMode::Wrapped).unwrap();
     let (middle, upper) = (at(&transform, 500.0), at(&transform, 250.0));
@@ -200,6 +204,9 @@ fn padding_moves_the_center_to_the_middle_of_the_padded_area() {
     transform.jump_to(&CameraOptions { padding: Some(insets(500.0, 0.0, 0.0, 0.0)), ..Default::default() });
     assert_ulps_eq!(10.0, center(&transform).latitude());
     assert_ulps_eq!(-100.0, center(&transform).longitude());
+    let drawn = transform.lat_lng_to_screen_coordinate(&target);
+    assert_abs_diff_eq!(500.0, drawn.x, epsilon = 1e-9);
+    assert_abs_diff_eq!(750.0, drawn.y, epsilon = 1e-9);
     for (expected, y) in [(middle, 750.0), (upper, 500.0)] {
         let actual = at(&transform, y);
         assert_abs_diff_eq!(expected.latitude(), actual.latitude(), epsilon = 1e-10);

@@ -504,42 +504,49 @@ fn matrices_without_terrain_are_unchanged() {
 }
 
 /// Meters scale as at the center, as the center's altitude does, so a point
-/// at the center's altitude draws at the center of the view, even where the
-/// camera is far from the center, over another latitude.
+/// at the center's altitude draws at the focal point of the view, even where
+/// the camera is far from the center, over another latitude, or asymmetrically
+/// padded.
 #[test]
 fn the_center_at_its_altitude_draws_at_the_center() {
     for camera_projection in [CameraProjection::Perspective, CameraProjection::oblique(0.4, -0.75)] {
-        for (zoom, center_altitude) in [(0.0, 9000.0), (3.0, -4000.0), (14.0, 1200.0)] {
-            let state = MapView {
-                camera: Camera {
-                    center: LatLng::new(20.0, 10.0).unwrap(),
-                    center_altitude,
-                    zoom,
-                    pitch: 60.0,
-                    bearing: 45.0,
-                    fov: mln_style::math::rad2deg(DEFAULT_FOV),
-                    ..Camera::default()
-                },
-                extent: LogicalExtent::new(Size::new(512, 512), 1.0),
-                viewport: Viewport { camera_projection, ..Viewport::default() },
-                projection: ViewProjection::mercator(),
-            }
-            .to_state()
-            .unwrap();
-            let view = state.view();
-            let center = MERCATOR.project(&view.center(mln_style::geo::WrapMode::Unwrapped), view.scale());
-            let clip = view.projection_matrix() * DVec4::new(center.x, center.y, center_altitude, 1.0);
-            assert_abs_diff_eq!(clip.xy() / clip.w, DVec2::ZERO, epsilon = 1e-9);
-            if let CameraProjection::Oblique { height_offset } = camera_projection {
-                // One logical pixel of height above the center altitude shifts
-                // by `height_offset` screen pixels (x right, y down).
-                let dh_meters = view.meters_per_pixel();
-                let raised =
-                    view.projection_matrix() * DVec4::new(center.x, center.y, center_altitude + dh_meters, 1.0);
-                let ndc = raised.xy() / raised.w;
-                let screen_delta = DVec2::new(ndc.x * 256.0, -ndc.y * 256.0);
-                assert_abs_diff_eq!(screen_delta.x, height_offset.x, epsilon = 1e-9);
-                assert_abs_diff_eq!(screen_delta.y, height_offset.y, epsilon = 1e-9);
+        for padding in [EdgeInsets::default(), EdgeInsets::new(40.0, 100.0, 0.0, 0.0)] {
+            for (zoom, center_altitude) in [(0.0, 9000.0), (3.0, -4000.0), (14.0, 1200.0)] {
+                let state = MapView {
+                    camera: Camera {
+                        center: LatLng::new(20.0, 10.0).unwrap(),
+                        center_altitude,
+                        padding,
+                        zoom,
+                        pitch: 60.0,
+                        bearing: 45.0,
+                        fov: mln_style::math::rad2deg(DEFAULT_FOV),
+                        ..Camera::default()
+                    },
+                    extent: LogicalExtent::new(Size::new(512, 512), 1.0),
+                    viewport: Viewport { camera_projection, ..Viewport::default() },
+                    projection: ViewProjection::mercator(),
+                }
+                .to_state()
+                .unwrap();
+                let view = state.view();
+                let center = MERCATOR.project(&view.center(mln_style::geo::WrapMode::Unwrapped), view.scale());
+                let offset = view.center_offset();
+                let expected_ndc = DVec2::new(offset.x / 256.0, -offset.y / 256.0);
+                let clip = view.projection_matrix() * DVec4::new(center.x, center.y, center_altitude, 1.0);
+                assert_abs_diff_eq!(clip.xy() / clip.w, expected_ndc, epsilon = 1e-9);
+                if let CameraProjection::Oblique { height_offset } = camera_projection {
+                    // One logical pixel of height above the center altitude shifts
+                    // by `height_offset` screen pixels (x right, y down) from the
+                    // focal point.
+                    let dh_meters = view.meters_per_pixel();
+                    let raised =
+                        view.projection_matrix() * DVec4::new(center.x, center.y, center_altitude + dh_meters, 1.0);
+                    let ndc_delta = raised.xy() / raised.w - expected_ndc;
+                    let screen_delta = DVec2::new(ndc_delta.x * 256.0, -ndc_delta.y * 256.0);
+                    assert_abs_diff_eq!(screen_delta.x, height_offset.x, epsilon = 1e-9);
+                    assert_abs_diff_eq!(screen_delta.y, height_offset.y, epsilon = 1e-9);
+                }
             }
         }
     }

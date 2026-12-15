@@ -140,12 +140,26 @@ static void conversions_follow_committed_extent_viewport_and_camera_projection(
   );
 
   const mln_lat_lng center = snapshot.view.camera.center;
-  // Perspective mode draws the center at the middle of the padded area, at
-  // (306, 148). Oblique mode ignores padding, so the center stays at the
-  // middle of the extent.
+  // Padding moves the center to the middle of the padded area, at (306, 148),
+  // in oblique mode as in perspective.
   const mln_screen_point centered = projected_pixel(map, &snapshot.view, center);
-  TEST_ASSERT_DOUBLE_WITHIN(1e-6, 256.0, centered.x);
-  TEST_ASSERT_DOUBLE_WITHIN(1e-6, 128.0, centered.y);
+  TEST_ASSERT_DOUBLE_WITHIN(1e-6, 306.0, centered.x);
+  TEST_ASSERT_DOUBLE_WITHIN(1e-6, 148.0, centered.y);
+  // With a raised center altitude at 0 pitch, perspective keeps sea level at
+  // the focal point while oblique (height_offset (0, -1)) shifts sea level
+  // downward.
+  mln_map_view raised = snapshot.view;
+  raised.camera.center_altitude = 1000000.0;
+  const mln_screen_point oblique_raised = projected_pixel(map, &raised, center);
+  TEST_ASSERT_DOUBLE_WITHIN(1e-6, centered.x, oblique_raised.x);
+  TEST_ASSERT_GREATER_THAN_DOUBLE(centered.y + 1.0, oblique_raised.y);
+  raised.viewport.camera_projection = (mln_camera_projection){
+    .kind = MLN_CAMERA_PROJECTION_KIND_PERSPECTIVE,
+  };
+  const mln_screen_point perspective_raised =
+    projected_pixel(map, &raised, center);
+  TEST_ASSERT_DOUBLE_WITHIN(1e-6, centered.x, perspective_raised.x);
+  TEST_ASSERT_DOUBLE_WITHIN(1e-6, centered.y, perspective_raised.y);
   // North points right, so a coordinate north of the center lies to its right.
   const mln_screen_point northward = projected_pixel(
     map, &snapshot.view,

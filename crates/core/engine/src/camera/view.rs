@@ -1079,13 +1079,10 @@ impl View {
         let world_to_camera = camera.world_to_camera(self.scale(), pixels_per_meter);
         let mut camera_to_clip = perspective(self.perspective_fov(), width / height, near_z, self.far_z());
 
-        // The vanishing point moves to the center of the padded view, from -1
-        // to 1 across it. An oblique view has no perspective vanishing point
-        // for heights.
-        if !params.camera_projection.is_oblique() {
-            camera_to_clip.z_axis.x = -offset.x * 2.0 / width;
-            camera_to_clip.z_axis.y = offset.y * 2.0 / height;
-        }
+        // Move the focal point to the center of the padded view, from -1 to 1
+        // across it.
+        camera_to_clip.z_axis.x = -offset.x * 2.0 / width;
+        camera_to_clip.z_axis.y = offset.y * 2.0 / height;
 
         if params.north_orientation != NorthOrientation::Upwards {
             camera_to_clip *= DMat4::from_rotation_z(-self.north_orientation_angle());
