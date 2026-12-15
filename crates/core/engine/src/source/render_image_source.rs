@@ -688,9 +688,9 @@ impl RenderImageSource {
     pub(crate) fn dump_debug_logs(&self) {
         tracing::info!(
             target: log_target::GENERAL,
-            "Image source {}: loaded {}",
-            self.base.style_source.id(),
-            self.loaded()
+            source_id = self.base.style_source.id(),
+            loaded = self.loaded(),
+            "image source debug state",
         );
     }
 }
