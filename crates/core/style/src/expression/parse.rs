@@ -455,7 +455,7 @@ impl ParsingContext {
                 expr = annotate(expr, expected, type_annotation_option.unwrap_or(TypeAnnotationOption::Coerce));
             } else {
                 let t = expr.ty();
-                if self.check_type(&t).is_err() || !self.errors.is_empty() {
+                if self.check_type(&t).is_err() {
                     return None;
                 }
             }

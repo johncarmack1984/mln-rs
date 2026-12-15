@@ -264,7 +264,6 @@ pub(crate) fn parse_compound_expression(name: &str, value: &Convertible<'_>, ctx
 
             // First parse all the args, potentially coercing to the types
             // expected by this overload.
-            ctx.clear_errors();
             let mut arg_parse_failed = false;
             let mut args = Vec::with_capacity(length - 1);
 
@@ -298,7 +297,6 @@ pub(crate) fn parse_compound_expression(name: &str, value: &Convertible<'_>, ctx
 
     // No overload takes this many arguments. Parse the arguments without
     // expected types just for the error message
-    ctx.clear_errors();
     let mut args = Vec::with_capacity(length - 1);
 
     for i in 1..length {

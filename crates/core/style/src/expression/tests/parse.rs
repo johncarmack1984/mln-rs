@@ -1,6 +1,6 @@
 use super::parse_expression;
 use crate::conversion::Convertible;
-use crate::expression::{Functions, is_expression};
+use crate::expression::{Functions, ParsingContext, is_expression};
 
 #[test]
 fn every_operator_of_the_style_spec_is_an_expression() {
@@ -42,5 +42,27 @@ fn constant_expressions_fold_to_literals() {
     ] {
         let expression = parse_expression(&document).unwrap();
         assert_eq!(expression.literal_value().is_some(), folds, "{document}");
+    }
+}
+
+/// `at`, `index-of` and `slice` parse every operand before they fail, and
+/// report the errors of each: a later operand neither drops an earlier one's
+/// error nor fails for it.
+#[test]
+fn every_operands_errors_are_reported_and_no_others() {
+    let unknown = r#"Unknown expression "nope". If you wanted a literal array, use ["literal", [...]]."#;
+    let not_a_number = "Expected number but found string instead.";
+    for (document, errors) in [
+        (serde_json::json!(["at", "x", ["get", "a"]]), vec![("[1]", not_a_number)]),
+        (serde_json::json!(["index-of", ["nope"], ["get", "a"]]), vec![("[1][0]", unknown)]),
+        (serde_json::json!(["slice", ["nope"], ["get", "a"]]), vec![("[1][0]", unknown)]),
+        (serde_json::json!(["index-of", ["nope"], ["concat", ["number-format", 1, {}]]]), vec![("[1][0]", unknown)]),
+        (serde_json::json!(["slice", ["nope"], "x"]), vec![("[1][0]", unknown), ("[2]", not_a_number)]),
+    ] {
+        let mut ctx = ParsingContext::new(&Functions::with_builtins());
+        assert!(ctx.parse_expression(&Convertible::from(&document), None).is_none(), "{document}");
+        let reported = ctx.errors();
+        let reported: Vec<_> = reported.iter().map(|error| (error.key.as_str(), error.message.as_str())).collect();
+        assert_eq!(reported, errors, "{document}");
     }
 }
