@@ -13,14 +13,7 @@ use crate::feature::{Value as FeatureValue, ValueObject, ValueRef as FeatureValu
 use crate::geo::LatLng;
 use crate::padding::Padding;
 use crate::string::to_string_double;
-use crate::types::{
-    AlignmentType, CirclePitchScaleType, ColorArray, FillExtrusionRoofShapeType, HillshadeIlluminationAnchorType,
-    HillshadeMethodType, IconOverlapType, IconTextFitType, LayerBlendType, LightAnchorType, LineCapType, LineJoinType,
-    NumberArray, Position, ProjectionDefinition, RasterResamplingType, ResamplingType, RotateAnchorType, Rotation,
-    SymbolAnchorType, SymbolHeightAnchorType, SymbolPlacementType, SymbolZOrderType, TextJustifyType,
-    TextRotationAlignmentType, TextTransformType, TextWritingModeType, TranslateAnchorType,
-    VariableAnchorOffsetCollection, VisibilityType,
-};
+use crate::types::{ColorArray, NumberArray, Position, ProjectionDefinition, Rotation, VariableAnchorOffsetCollection};
 
 /// The object alternative of [`Value`], which iterates in key order.
 pub type ObjectType = crate::collections::VecMap<String, Value>;
@@ -666,60 +659,6 @@ impl ValueConverter for LatLng {
         LatLng::new(latitude, longitude).ok()
     }
 }
-
-macro_rules! enum_value_converter {
-    ($($t:ty),* $(,)?) => {
-        $(
-            impl ValueConverter for $t {
-                fn expression_type() -> Type {
-                    Type::String
-                }
-                fn evaluate(expression: &Expr, context: &EvaluationContext<'_>) -> Option<Self> {
-                    if !expression.has_type(&Type::String) {
-                        return Self::from_expression_value(&expression.evaluate(context).ok()?);
-                    }
-                    expression.eval_str(context).ok()?.parse().ok()
-                }
-                fn to_expression_value(&self) -> Value {
-                    Value::String(self.as_str().to_owned())
-                }
-                fn from_expression_value(value: &Value) -> Option<Self> {
-                    match value {
-                        Value::String(v) => v.parse().ok(),
-                        _ => None,
-                    }
-                }
-            }
-        )*
-    };
-}
-
-enum_value_converter!(
-    AlignmentType,
-    CirclePitchScaleType,
-    HillshadeIlluminationAnchorType,
-    FillExtrusionRoofShapeType,
-    HillshadeMethodType,
-    IconOverlapType,
-    IconTextFitType,
-    LayerBlendType,
-    LightAnchorType,
-    LineCapType,
-    LineJoinType,
-    RasterResamplingType,
-    ResamplingType,
-    RotateAnchorType,
-    SymbolAnchorType,
-    SymbolHeightAnchorType,
-    SymbolPlacementType,
-    SymbolZOrderType,
-    TextJustifyType,
-    TextRotationAlignmentType,
-    TextTransformType,
-    TextWritingModeType,
-    TranslateAnchorType,
-    VisibilityType,
-);
 
 #[cfg(test)]
 mod tests {

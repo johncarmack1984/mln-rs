@@ -4,12 +4,8 @@ use super::{Converter, Convertible, Error, convert};
 use crate::color::Color;
 use crate::padding::Padding;
 use crate::types::{
-    AlignmentType, AnchorOffsetPair, CirclePitchScaleType, ColorArray, FillExtrusionRoofShapeType,
-    HillshadeIlluminationAnchorType, HillshadeMethodType, IconOverlapType, IconTextFitType, LayerBlendType,
-    LightAnchorType, LineCapType, LineJoinType, NumberArray, ProjectionDefinition, RasterResamplingType,
-    ResamplingType, SymbolAnchorType, SymbolHeightAnchorType, SymbolPlacementType, SymbolZOrderType, TextJustifyType,
-    TextRotationAlignmentType, TextTransformType, TextWritingModeType, TranslateAnchorType,
-    VariableAnchorOffsetCollection, VisibilityType, is_interpolable_projection_name, is_plain_only_projection_name,
+    AnchorOffsetPair, ColorArray, NumberArray, ProjectionDefinition, SymbolAnchorType, TextWritingModeType,
+    VariableAnchorOffsetCollection, is_interpolable_projection_name, is_plain_only_projection_name,
 };
 
 impl Converter for bool {
@@ -56,7 +52,7 @@ impl Converter for String {
     }
 }
 
-fn convert_enum<T: FromStr>(value: &Convertible<'_>, error: &mut Error) -> Option<T> {
+pub(crate) fn convert_enum<T: FromStr>(value: &Convertible<'_>, error: &mut Error) -> Option<T> {
     let Some(string) = value.to_string() else {
         error.message = "value must be a string".to_owned();
         return None;
@@ -84,53 +80,6 @@ fn convert_enum_vector<T: FromStr>(value: &Convertible<'_>, error: &mut Error) -
     }
 
     Some(result)
-}
-
-// The style's enums, which convert from their string values.
-macro_rules! enum_converters {
-    ($($t:ty),* $(,)?) => {
-        $(impl Converter for $t {
-            fn convert(value: &Convertible<'_>, error: &mut Error) -> Option<$t> {
-                convert_enum::<$t>(value, error)
-            }
-        })*
-    };
-}
-
-enum_converters!(
-    AlignmentType,
-    CirclePitchScaleType,
-    HillshadeIlluminationAnchorType,
-    HillshadeMethodType,
-    IconOverlapType,
-    IconTextFitType,
-    LayerBlendType,
-    LightAnchorType,
-    LineCapType,
-    LineJoinType,
-    RasterResamplingType,
-    ResamplingType,
-    SymbolAnchorType,
-    SymbolHeightAnchorType,
-    SymbolPlacementType,
-    SymbolZOrderType,
-    TextJustifyType,
-    TextRotationAlignmentType,
-    TextTransformType,
-    TranslateAnchorType,
-    VisibilityType,
-);
-
-/// A roof shape that isn't one of the spec's is a flat roof, so that a style
-/// with a shape of a later spec still draws.
-impl Converter for FillExtrusionRoofShapeType {
-    fn convert(value: &Convertible<'_>, error: &mut Error) -> Option<FillExtrusionRoofShapeType> {
-        let Some(string) = value.to_string() else {
-            error.message = "value must be a string".to_owned();
-            return None;
-        };
-        Some(string.parse().unwrap_or(FillExtrusionRoofShapeType::Flat))
-    }
 }
 
 impl Converter for Vec<SymbolAnchorType> {

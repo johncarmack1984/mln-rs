@@ -124,43 +124,6 @@ impl<T: ValueFactory> ValueFactory for Vec<T> {
     }
 }
 
-/// Implements `ValueFactory` for enums, which make their names.
-macro_rules! enum_value_factory {
-    ($($t:ty),* $(,)?) => {
-        $(impl ValueFactory for $t {
-            fn make_value(&self) -> Value {
-                Value::String(self.as_str().to_owned())
-            }
-        })*
-    };
-}
-
-enum_value_factory!(
-    crate::types::AlignmentType,
-    crate::types::CirclePitchScaleType,
-    crate::types::HillshadeIlluminationAnchorType,
-    crate::types::FillExtrusionRoofShapeType,
-    crate::types::HillshadeMethodType,
-    crate::types::IconOverlapType,
-    crate::types::IconTextFitType,
-    crate::types::LayerBlendType,
-    crate::types::LightAnchorType,
-    crate::types::LineCapType,
-    crate::types::LineJoinType,
-    crate::types::RasterResamplingType,
-    crate::types::ResamplingType,
-    crate::types::SymbolAnchorType,
-    crate::types::SymbolHeightAnchorType,
-    crate::types::SymbolPlacementType,
-    crate::types::SymbolZOrderType,
-    crate::types::TextJustifyType,
-    crate::types::TextRotationAlignmentType,
-    crate::types::TextTransformType,
-    crate::types::TextWritingModeType,
-    crate::types::TranslateAnchorType,
-    crate::types::VisibilityType,
-);
-
 pub(crate) fn make_value<T: ValueFactory>(arg: &T) -> Value {
     arg.make_value()
 }
