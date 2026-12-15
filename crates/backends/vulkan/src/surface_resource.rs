@@ -196,19 +196,24 @@ impl SurfaceResource {
         let swapchain_loader = device.shared.swapchain().ok_or("The device has no swapchains")?;
         let surface = state.surface;
 
+        let mut surface_error = |operation: &str, error: vk::Result| {
+            state.lost |= error == vk::Result::ERROR_SURFACE_LOST_KHR;
+            format!("{operation}: {error}")
+        };
+
         // SAFETY: the surface is the instance's, and the device can present
         // to it.
         let (formats, present_modes, capabilities) = unsafe {
             (
                 surface_loader
                     .get_physical_device_surface_formats(physical_device, surface)
-                    .map_err(|e| format!("Surface formats: {e}"))?,
+                    .map_err(|e| surface_error("Surface formats", e))?,
                 surface_loader
                     .get_physical_device_surface_present_modes(physical_device, surface)
-                    .map_err(|e| format!("Surface present modes: {e}"))?,
+                    .map_err(|e| surface_error("Surface present modes", e))?,
                 surface_loader
                     .get_physical_device_surface_capabilities(physical_device, surface)
-                    .map_err(|e| format!("Surface capabilities: {e}"))?,
+                    .map_err(|e| surface_error("Surface capabilities", e))?,
             )
         };
         let format = formats
@@ -260,6 +265,8 @@ impl SurfaceResource {
         } else {
             vk::CompositeAlphaFlagsKHR::OPAQUE
         };
+        // Passing the old swapchain retires it even if creation fails.
+        let old = std::mem::take(&mut state.swapchain);
         let create_info = vk::SwapchainCreateInfoKHR::default()
             .surface(surface)
             .min_image_count(swapchain_image_count)
@@ -274,20 +281,18 @@ impl SurfaceResource {
             .composite_alpha(composite_alpha)
             // The device's one queue renders and presents.
             .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
-            .old_swapchain(state.swapchain);
+            .old_swapchain(old);
 
         // SAFETY: the create info is valid for the surface, and the old
         // swapchain's images aren't in use (the device is idle when a
         // swapchain is replaced).
         let images = unsafe {
-            let swapchain = swapchain_loader
-                .create_swapchain(&create_info, None)
-                .map_err(|e| format!("Failed to create a swapchain: {e}"))?;
-            if state.swapchain != vk::SwapchainKHR::null() {
-                swapchain_loader.destroy_swapchain(state.swapchain, None);
+            let created = swapchain_loader.create_swapchain(&create_info, None);
+            if old != vk::SwapchainKHR::null() {
+                swapchain_loader.destroy_swapchain(old, None);
             }
-            state.swapchain = swapchain;
-            swapchain_loader.get_swapchain_images(swapchain).map_err(|e| format!("Swapchain images: {e}"))?
+            state.swapchain = created.map_err(|e| surface_error("Failed to create a swapchain", e))?;
+            swapchain_loader.get_swapchain_images(state.swapchain).map_err(|e| surface_error("Swapchain images", e))?
         };
         state.color_format = format.format;
         state.extent = extent;
