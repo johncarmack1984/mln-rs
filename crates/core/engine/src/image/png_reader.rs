@@ -12,9 +12,10 @@ use mln_style::bitmap::{PremultipliedImage, UnassociatedImage};
 use mln_style::error::Error;
 use mln_style::size::Size;
 
-use crate::image::image::expand_to_rgba;
+use crate::image::image::{expand_to_rgba, rgba_buffer};
 use crate::image::premultiply::premultiply;
 
+/// Decodes a PNG to premultiplied RGBA8, up to 64 MiB of pixels.
 pub fn decode_png(data: &[u8]) -> Result<PremultipliedImage, Error> {
     decode_png_straight(data).map(premultiply)
 }
@@ -31,21 +32,14 @@ pub(crate) fn decode_png_straight(data: &[u8]) -> Result<UnassociatedImage, Erro
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().map_err(invalid)?;
 
-    let (width, height) = {
-        let info = reader.info();
-        (info.width, info.height)
-    };
+    let size = Size::new(reader.info().width, reader.info().height);
 
     // Each pixel decodes to at most four bytes, so the frame fits at the
     // front of the RGBA image, which then widens its pixels in place.
-    let bytes = (width as usize)
-        .checked_mul(height as usize)
-        .and_then(|n| n.checked_mul(4))
-        .ok_or_else(|| Error::invalid_argument("invalid PNG: image too large"))?;
-    let mut data = vec![0u8; bytes];
+    let mut data = rgba_buffer(size, "PNG")?;
     let output = reader.next_frame(&mut data).map_err(invalid)?;
     debug_assert_eq!(output.bit_depth, png::BitDepth::Eight);
-    debug_assert_eq!(output.line_size, width as usize * output.color_type.samples());
+    debug_assert_eq!(output.line_size, size.width as usize * output.color_type.samples());
 
     match output.color_type {
         // png_set_gray_to_rgb + png_set_add_alpha(0xff)
@@ -61,7 +55,7 @@ pub(crate) fn decode_png_straight(data: &[u8]) -> Result<UnassociatedImage, Erro
         }
     }
 
-    Ok(UnassociatedImage::from_vec(Size::new(width, height), data))
+    Ok(UnassociatedImage::from_vec(size, data))
 }
 
 #[cfg(test)]
@@ -81,6 +75,14 @@ mod tests {
         }
         encoder.write_header().unwrap().write_image_data(pixels).unwrap();
         data
+    }
+
+    #[test]
+    fn a_grayscale_png_must_fit_as_rgba_before_reading_pixels() {
+        let mut data = Vec::new();
+        let encoder = png::Encoder::new(&mut data, 4097, 4096);
+        encoder.write_header().unwrap().write_chunk(png::chunk::IDAT, &[]).unwrap();
+        assert_eq!(decode_png(&data).unwrap_err(), Error::invalid_argument("invalid PNG: image too large"));
     }
 
     #[test]

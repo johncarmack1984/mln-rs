@@ -2,6 +2,7 @@ use mln_style::bitmap::PremultipliedImage;
 #[cfg(not(target_family = "wasm"))]
 use mln_style::bitmap::UnassociatedImage;
 use mln_style::error::Error;
+use mln_style::size::Size;
 
 /// The image formats `decode_image` recognizes, by their magic bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +56,8 @@ pub(crate) const UNSUPPORTED: &str = "unsupported image type";
 /// it recognizes fails with
 /// [`ErrorKind::Unsupported`](mln_style::error::ErrorKind), and an image that
 /// doesn't decode with [`ErrorKind::InvalidArgument`](mln_style::error::ErrorKind).
+/// PNG and WebP images may occupy at most 64 MiB as RGBA8 pixels.
+/// Failure to reserve their pixel buffer returns [`ErrorKind::Failed`](mln_style::error::ErrorKind).
 pub fn decode_image(data: &[u8]) -> Result<PremultipliedImage, Error> {
     match image_type(data) {
         Some(ImageType::Webp) => crate::image::webp_reader::decode_webp(data),
@@ -79,6 +82,20 @@ pub(crate) fn decode_image_straight(data: &[u8]) -> Result<UnassociatedImage, Er
     }
 }
 
+/// The output buffer belongs to us, outside the codecs' own memory limits.
+/// Count the final RGBA pixels even when the decoder writes fewer channels.
+pub(super) fn rgba_buffer(size: Size, format: &str) -> Result<Vec<u8>, Error> {
+    const MAX_PIXELS: u64 = 4096 * 4096;
+    if size.area() > MAX_PIXELS {
+        return Err(Error::invalid_argument(format!("invalid {format}: image too large")));
+    }
+    let bytes = size.area() as usize * 4;
+    let mut data = Vec::new();
+    data.try_reserve_exact(bytes).map_err(|e| Error::failed(format!("allocating {format} pixels: {e}")))?;
+    data.resize(bytes, 0);
+    Ok(data)
+}
+
 /// Widens the pixels of `N` bytes packed at the front of `data` to the
 /// four-byte pixels that fill it, each by `to_rgba`, in place.
 pub(crate) fn expand_to_rgba<const N: usize>(data: &mut [u8], to_rgba: impl Fn([u8; N]) -> [u8; 4]) {
@@ -93,8 +110,6 @@ pub(crate) fn expand_to_rgba<const N: usize>(data: &mut [u8], to_rgba: impl Fn([
 
 #[cfg(test)]
 mod tests {
-    use mln_style::size::Size;
-
     use super::*;
 
     fn read_file(path: &str) -> Vec<u8> {
