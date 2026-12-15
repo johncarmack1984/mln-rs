@@ -1,18 +1,17 @@
 //! Showcase: "3D Landmarks" (`mln-rs-gltf` + Open Landmarks API).
 //!
-//! Fetches the live Open Landmarks catalogue from `open-landmarks.benmaps.fr`,
-//! overlays its binary glTF 2.0 (`.glb`) models onto Liberty using
-//! `org.maplibre.gltf`, and carves out Liberty's overlapping `building-3d`
-//! extrusions with `["distance", ...]` filters built from each landmark's
-//! `replacementFootprint`.
+//! Fetches the live Open Landmarks catalogue from `open-landmarks.benmaps.fr`
+//! and overlays its binary glTF 2.0 (`.glb`) models onto Protomaps Light
+//! using `org.maplibre.gltf`. It extrudes Protomaps' buildings from z15,
+//! leaving out the ones a landmark replaces: by the feature ids in its
+//! `basemapReplacement`, or, for a landmark without them, with a
+//! `["distance", ...]` filter on its `replacementFootprint`.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
 use mln_engine::camera::{AnimationOptions, CameraOptions, CameraUpdate, CameraUpdateMode, GesturePhase};
 use mln_gltf::LAYER_TYPE as GLTF_LAYER_TYPE;
-use mln_style::Style;
-use mln_style::error::Error;
 use mln_style::geo::LatLng;
 use serde::Deserialize;
 
@@ -29,13 +28,29 @@ const LAYER_LOW_STD: &str = "lab-landmarks-low";
 const LAYER_DETAIL_STD: &str = "lab-landmarks-detail";
 const ALL_LAYERS: [&str; 4] = [LAYER_LOW_MAJOR, LAYER_DETAIL_MAJOR, LAYER_LOW_STD, LAYER_DETAIL_STD];
 
-/// Liberty's building layers that we carve out (and restore on exit).
-const LIBERTY_BUILDING_3D: &str = "building-3d";
-const LIBERTY_BUILDING_2D: &str = "building";
-const LIBERTY_BUILDING_3D_DEFAULT_FILTER: &str = r#"["!",["has","hide_3d"]]"#;
+/// The catalogue style the showcase runs on.
+const BASE_STYLE: &str = "protomaps-light";
+/// Protomaps' vector source and its buildings layer.
+const PROTOMAPS_SOURCE: &str = "protomaps";
+const PROTOMAPS_BUILDINGS: &str = "buildings";
+/// Open Landmarks lists the buildings a landmark replaces by their feature ids
+/// in a Protomaps tileset. Protomaps derives feature ids from OSM ids, so they
+/// match any Protomaps build that still has those OSM elements.
+const PROTOMAPS_TILESET_PREFIX: &str = "protomaps-";
 
-/// Layers right above Liberty's `building-3d` so labels stay legible over 3D landmarks.
-const INSERT_BEFORE_CANDIDATES: &[&str] = &["boundary_3", "waterway_line_label", "poi_r20"];
+/// The 3D buildings the showcase adds; Protomaps Light draws buildings flat.
+const LAYER_BUILDINGS_3D: &str = "lab-landmarks-buildings-3d";
+/// Protomaps has one feature per building only at z15, its last zoom. Below
+/// it, buildings with the same properties share a feature, and a filter
+/// can't drop one building of a feature without the rest. So buildings
+/// stand from z15, where the landmarks' buildings can be left out, and stay
+/// flat below.
+const BUILDINGS_3D_MIN_ZOOM: f64 = 15.0;
+/// The height of a building whose data has none.
+const DEFAULT_BUILDING_HEIGHT_M: f64 = 8.0;
+
+/// Protomaps Light's first label layers, which the 3D buildings and landmarks go under.
+const INSERT_BEFORE_CANDIDATES: &[&str] = &["address_label", "water_waterway_label", "roads_oneway", "pois"];
 
 /// Open Landmarks models use X east / Y up / Z south with heading baked in.
 /// `org.maplibre.gltf` maps (+X, +Y, +Z) at heading 0 to (West, Up, North), so
@@ -170,6 +185,8 @@ struct LandmarkAsset {
     low_url: String,
     detail_url: String,
     attribution: String,
+    /// The Protomaps feature ids of the buildings the landmark replaces.
+    replaced_building_ids: Vec<u64>,
     /// Prepared carve-out polygons (each polygon is a list of closed `[lon, lat]` rings).
     footprints: Vec<Vec<Vec<[f64; 2]>>>,
 }
@@ -179,10 +196,9 @@ struct LoadedChannel {
     attribution: String,
     assets: Vec<LandmarkAsset>,
     source_json: String,
-    /// `MultiPolygon` GeoJSON of all landmark footprints (z14+ in Auto, z13+ in Low/Detail).
-    footprints_all_json: Option<String>,
-    /// `MultiPolygon` GeoJSON of major-tier footprints (`minZoom < 14.5`), the only ones visible at z13 in Auto.
-    footprints_major_json: Option<String>,
+    /// The filter that keeps the buildings no landmark replaces; `None` when
+    /// the landmarks replace none.
+    carve_out_filter: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -224,6 +240,8 @@ struct RawAsset {
     replacement_footprint: Option<RawFootprint>,
     #[serde(default)]
     bridge_replacement: Option<RawBridgeReplacement>,
+    #[serde(default)]
+    basemap_replacement: Option<RawBasemapReplacement>,
 }
 
 const fn default_min_zoom() -> f64 {
@@ -250,6 +268,14 @@ struct RawLod {
 struct RawBridgeReplacement {
     #[serde(default)]
     building_footprint: Option<RawFootprint>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawBasemapReplacement {
+    tileset: String,
+    #[serde(default)]
+    feature_ids: Vec<u64>,
 }
 
 #[derive(Deserialize)]
@@ -336,36 +362,44 @@ impl LandmarksProbe {
         for layer in ALL_LAYERS {
             cx.remove_layer(layer);
         }
+        cx.remove_layer(LAYER_BUILDINGS_3D);
         cx.remove_source(SOURCE_ID);
     }
 
-    fn restore_liberty_filters(cx: &mut ProbeCx<'_>) {
-        cx.edit_style(restore_liberty_cutouts_in_style);
+    /// The filter that keeps the buildings no landmark replaces, when the
+    /// carve-out is on.
+    fn carve_out_filter(&self) -> Option<&serde_json::Value> {
+        if !self.carve_out {
+            return None;
+        }
+        self.active_data()?.carve_out_filter.as_ref()
+    }
+
+    /// Adds the 3D buildings to a style that has Protomaps' buildings.
+    fn add_buildings_3d(&self, cx: &mut ProbeCx<'_>) {
+        let layer_json = buildings_3d_layer_json(self.carve_out_filter());
+        cx.edit_style(move |style| {
+            if style.source(PROTOMAPS_SOURCE).is_none() {
+                return Ok(());
+            }
+            let before = INSERT_BEFORE_CANDIDATES.iter().copied().find(|id| style.layer(id).is_some());
+            style.add_layer_json(&layer_json, before)
+        });
     }
 
     fn apply_carve_outs(&self, cx: &mut ProbeCx<'_>) {
-        let Some(data) = self.active_data() else {
-            Self::restore_liberty_filters(cx);
-            return;
-        };
-        if !self.carve_out {
-            Self::restore_liberty_filters(cx);
-            return;
-        }
-        let footprints_3d = data.footprints_all_json.clone();
-        // In Auto mode only major landmarks show at z13, where Liberty draws 2D buildings.
-        let footprints_2d = if self.detail_mode == "auto" {
-            data.footprints_major_json.clone()
-        } else {
-            data.footprints_all_json.clone()
-        };
+        let filter = buildings_3d_filter(self.carve_out_filter()).to_string();
         cx.edit_style(move |style| {
-            apply_liberty_cutouts_in_style(style, footprints_3d.as_deref(), footprints_2d.as_deref())
+            if style.layer(LAYER_BUILDINGS_3D).is_none() {
+                return Ok(());
+            }
+            style.set_layer_property_json(LAYER_BUILDINGS_3D, "filter", &filter)
         });
     }
 
     fn attach(&self, cx: &mut ProbeCx<'_>) {
         Self::clear_overlay(cx);
+        self.add_buildings_3d(cx);
         let Some(data) = self.active_data() else {
             return;
         };
@@ -374,7 +408,6 @@ impl LandmarksProbe {
         for layer_json in self.layer_specs() {
             cx.add_layer_json_before_first(&layer_json, INSERT_BEFORE_CANDIDATES);
         }
-        self.apply_carve_outs(cx);
     }
 
     fn attach_layers_only(&self, cx: &mut ProbeCx<'_>) {
@@ -387,7 +420,6 @@ impl LandmarksProbe {
         for layer_json in self.layer_specs() {
             cx.add_layer_json_before_first(&layer_json, INSERT_BEFORE_CANDIDATES);
         }
-        self.apply_carve_outs(cx);
     }
 
     pub(crate) fn layer_specs(&self) -> Vec<String> {
@@ -450,7 +482,7 @@ impl Probe for LandmarksProbe {
             id: "landmarks",
             title: "3D Landmarks",
             icon: "landmark",
-            description: "Open Landmarks overlaid on Liberty with building cutouts.",
+            description: "Open Landmarks overlaid on Protomaps with building cutouts.",
             needs_tap: true,
             owns_style: false,
         }
@@ -498,12 +530,10 @@ impl Probe for LandmarksProbe {
     }
 
     fn activate(&mut self, cx: &mut ProbeCx<'_>) {
-        cx.emit(LabEffect::LoadCatalogStyle("liberty"));
+        cx.emit(LabEffect::LoadCatalogStyle(BASE_STYLE));
         self.apply_light(cx);
         self.ensure_channel_loaded(cx);
-        if self.active_data().is_some() {
-            self.attach(cx);
-        }
+        self.attach(cx);
         let target =
             self.active_place.as_deref().and_then(|id| PRESETS.iter().find(|p| p.id == id)).unwrap_or(&PRESETS[0]);
         Self::fly_to_preset(target, cx);
@@ -512,9 +542,7 @@ impl Probe for LandmarksProbe {
     fn on_style_loaded(&mut self, cx: &mut ProbeCx<'_>) {
         self.apply_light(cx);
         self.ensure_channel_loaded(cx);
-        if self.active_data().is_some() {
-            self.attach(cx);
-        }
+        self.attach(cx);
     }
 
     fn on_control(&mut self, id: &str, value: ControlValue, cx: &mut ProbeCx<'_>) {
@@ -672,7 +700,6 @@ impl Probe for LandmarksProbe {
     fn deactivate(&mut self, cx: &mut ProbeCx<'_>) {
         self.pending = None;
         Self::clear_overlay(cx);
-        Self::restore_liberty_filters(cx);
         Self::reset_light(cx);
     }
 }
@@ -710,6 +737,11 @@ fn parse_assets_channel(body: &str, catalogue_attribution: &str) -> Result<Loade
         let height_m = raw.bounds_blender_m.map_or(0, |[min, max]| (max[2] - min[2]).max(0.0).round() as u32);
         let footprint_src = raw.bridge_replacement.and_then(|br| br.building_footprint).or(raw.replacement_footprint);
         let footprints = footprint_src.map(prepare_footprint_polygons).unwrap_or_default();
+        let replaced_building_ids = raw
+            .basemap_replacement
+            .filter(|r| r.tileset.starts_with(PROTOMAPS_TILESET_PREFIX))
+            .map(|r| r.feature_ids)
+            .unwrap_or_default();
         assets.push(LandmarkAsset {
             id: raw.id,
             name: raw.name,
@@ -723,6 +755,7 @@ fn parse_assets_channel(body: &str, catalogue_attribution: &str) -> Result<Loade
             low_url: resolve_url(&raw.lods.low.url),
             detail_url: resolve_url(&raw.lods.detail.url),
             attribution: raw.attribution.unwrap_or_else(|| catalogue_attribution.to_owned()),
+            replaced_building_ids,
             footprints,
         });
     }
@@ -766,59 +799,66 @@ fn parse_assets_channel(body: &str, catalogue_attribution: &str) -> Result<Loade
     })
     .to_string();
 
-    let all_polys: Vec<&Vec<Vec<[f64; 2]>>> = assets.iter().flat_map(|a| a.footprints.iter()).collect();
-    let major_polys: Vec<&Vec<Vec<[f64; 2]>>> =
-        assets.iter().filter(|a| a.min_zoom < 14.5).flat_map(|a| a.footprints.iter()).collect();
-
-    let footprints_all_json = (!all_polys.is_empty()).then(|| multipolygon_json(&all_polys));
-    let footprints_major_json = (!major_polys.is_empty()).then(|| multipolygon_json(&major_polys));
-
-    Ok(LoadedChannel { attribution, assets, source_json, footprints_all_json, footprints_major_json })
+    let carve_out_filter = carve_out_filter(&assets);
+    Ok(LoadedChannel { attribution, assets, source_json, carve_out_filter })
 }
 
-fn restore_liberty_cutouts_in_style(style: &mut Style) -> Result<(), Error> {
-    if style.layer(LIBERTY_BUILDING_3D).is_some() {
-        style.set_layer_property_json(LIBERTY_BUILDING_3D, "filter", LIBERTY_BUILDING_3D_DEFAULT_FILTER)?;
+/// The filter that keeps the buildings none of `assets` replaces: those
+/// without a replaced feature id, and away from the footprints of the
+/// landmarks that list no ids. `None` when `assets` replace no buildings.
+fn carve_out_filter(assets: &[LandmarkAsset]) -> Option<serde_json::Value> {
+    let mut ids: Vec<u64> = assets.iter().flat_map(|a| a.replaced_building_ids.iter().copied()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let unlisted: Vec<&Vec<Vec<[f64; 2]>>> =
+        assets.iter().filter(|a| a.replaced_building_ids.is_empty()).flat_map(|a| a.footprints.iter()).collect();
+
+    let mut keep = Vec::new();
+    if !ids.is_empty() {
+        keep.push(serde_json::json!(["match", ["id"], ids, false, true]));
     }
-    if style.layer(LIBERTY_BUILDING_2D).is_some() {
-        style.set_layer_property_json(LIBERTY_BUILDING_2D, "filter", "null")?;
+    if !unlisted.is_empty() {
+        keep.push(serde_json::json!([">", ["distance", multipolygon_geojson(&unlisted)], 0]));
     }
-    Ok(())
+    match keep.len() {
+        0 => None,
+        1 => keep.pop(),
+        _ => Some(serde_json::Value::Array([serde_json::json!("all")].into_iter().chain(keep).collect())),
+    }
 }
 
-/// Hides Liberty's 3D buildings under `footprints_3d` and its 2D buildings
-/// under `footprints_2d` (each a `MultiPolygon` GeoJSON, `None` for no cutouts).
-fn apply_liberty_cutouts_in_style(
-    style: &mut Style,
-    footprints_3d: Option<&str>,
-    footprints_2d: Option<&str>,
-) -> Result<(), Error> {
-    if style.layer(LIBERTY_BUILDING_3D).is_some() {
-        let filter_3d =
-            footprints_3d.map_or_else(|| LIBERTY_BUILDING_3D_DEFAULT_FILTER.to_owned(), build_building_3d_filter);
-        style.set_layer_property_json(LIBERTY_BUILDING_3D, "filter", &filter_3d)?;
-    }
-    if style.layer(LIBERTY_BUILDING_2D).is_some() {
-        let filter_2d = footprints_2d.map_or_else(|| "null".to_owned(), build_building_2d_filter);
-        style.set_layer_property_json(LIBERTY_BUILDING_2D, "filter", &filter_2d)?;
-    }
-    Ok(())
-}
-
-fn multipolygon_json(polygons: &[&Vec<Vec<[f64; 2]>>]) -> String {
+fn multipolygon_geojson(polygons: &[&Vec<Vec<[f64; 2]>>]) -> serde_json::Value {
     serde_json::json!({
         "type": "MultiPolygon",
         "coordinates": polygons,
     })
+}
+
+/// The 3D buildings' filter: Protomaps' buildings and building parts, less
+/// those `carve_out` leaves out.
+fn buildings_3d_filter(carve_out: Option<&serde_json::Value>) -> serde_json::Value {
+    let buildings = serde_json::json!(["match", ["get", "kind"], ["building", "building_part"], true, false]);
+    match carve_out {
+        Some(keep) => serde_json::json!(["all", buildings, keep]),
+        None => buildings,
+    }
+}
+
+fn buildings_3d_layer_json(carve_out: Option<&serde_json::Value>) -> String {
+    serde_json::json!({
+        "id": LAYER_BUILDINGS_3D,
+        "type": "fill-extrusion",
+        "source": PROTOMAPS_SOURCE,
+        "source-layer": PROTOMAPS_BUILDINGS,
+        "minzoom": BUILDINGS_3D_MIN_ZOOM,
+        "filter": buildings_3d_filter(carve_out),
+        "paint": {
+            "fill-extrusion-color": "#d9d6d1",
+            "fill-extrusion-height": ["coalesce", ["get", "height"], DEFAULT_BUILDING_HEIGHT_M],
+            "fill-extrusion-base": ["coalesce", ["get", "min_height"], 0],
+        }
+    })
     .to_string()
-}
-
-pub(crate) fn build_building_3d_filter(footprints_json: &str) -> String {
-    format!(r#"["all",["!",["has","hide_3d"]],[">",["distance",{footprints_json}],0]]"#)
-}
-
-pub(crate) fn build_building_2d_filter(footprints_json: &str) -> String {
-    format!(r#"[">",["distance",{footprints_json}],0]"#)
 }
 
 fn gltf_layer_json(id: &str, url_prop: &str, minzoom: f64, maxzoom: Option<f64>, tier: Option<&str>) -> String {
@@ -1070,6 +1110,14 @@ fn point_to_segment_dist2(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
+
+    use mln_style::expression::{EvaluationContext, Functions, Value, create_expression_from_str};
+    use mln_style::feature::{
+        FeatureType, GeometryCollection, GeometryTileFeature, Identifier, ValueRef, convert_geometry_to_tile,
+    };
+    use mln_style::tile_id::CanonicalTileID;
+
     use super::*;
 
     const SAMPLE_ASSETS_JSON: &str = r#"{
@@ -1097,6 +1145,12 @@ mod tests {
                         [2.2938, 48.8587],
                         [2.2938, 48.8578]
                     ]]
+                },
+                "basemapReplacement": {
+                    "tileset": "protomaps-20260911",
+                    "featureIds": [35184377102196, 52776562248087],
+                    "toleranceM": 0.75,
+                    "sourceZoom": 15
                 }
             },
             {
@@ -1131,69 +1185,101 @@ mod tests {
     }"#;
 
     #[test]
-    fn parses_assets_uses_bridge_building_footprint_and_builds_valid_style_edits() {
+    fn parses_assets_and_builds_layers_that_parse() {
         let loaded = parse_assets_channel(SAMPLE_ASSETS_JSON, "Open Landmarks; © OpenStreetMap contributors")
             .expect("assets parse");
         assert_eq!(loaded.assets.len(), 2);
         assert_eq!(loaded.assets[0].city, "Paris");
         assert_eq!(loaded.assets[0].height_m, 330);
         assert_eq!(loaded.assets[0].low_url, "https://open-landmarks.benmaps.fr/models/eiffel-tower/abc/low.glb");
+        assert_eq!(loaded.assets[0].replaced_building_ids, [35_184_377_102_196, 52_776_562_248_087]);
         // Bridge uses the two tower bases from bridgeReplacement.buildingFootprint, not the wide strait box.
         assert_eq!(loaded.assets[1].footprints.len(), 2);
-        assert!(loaded.footprints_all_json.is_some());
-        assert!(loaded.footprints_major_json.is_some());
 
-        // Verify the source, glTF layers, and zoom-gated building-3d cutouts parse against the Lab registry.
         let reg = crate::registry();
-        let style_reg = reg.style();
-        let source_val: serde_json::Value = serde_json::from_str(&loaded.source_json).expect("source json");
+        let source: serde_json::Value = serde_json::from_str(&loaded.source_json).expect("source json");
         let base = serde_json::json!({
             "version": 8,
             "sources": {
-                "openmaptiles": { "type": "vector", "tiles": ["https://example.com/{z}/{x}/{y}.pbf"] },
-                SOURCE_ID: source_val
+                PROTOMAPS_SOURCE: { "type": "vector", "tiles": ["https://example.com/{z}/{x}/{y}.mvt"] },
+                SOURCE_ID: source
             },
-            "layers": [
-                {
-                    "id": "building",
-                    "type": "fill",
-                    "source": "openmaptiles",
-                    "source-layer": "building",
-                    "minzoom": 13,
-                    "maxzoom": 14
-                },
-                {
-                    "id": "building-3d",
-                    "type": "fill-extrusion",
-                    "source": "openmaptiles",
-                    "source-layer": "building",
-                    "minzoom": 14,
-                    "filter": ["!", ["has", "hide_3d"]]
-                }
-            ]
+            "layers": []
         })
         .to_string();
-        let mut style = Style::from_json(style_reg, &base).expect("base style parses");
-        let probe = LandmarksProbe::default();
-        for layer_json in probe.layer_specs() {
-            style.add_layer_json(&layer_json, None).expect("gltf layer parses");
+        let mut style = mln_style::Style::from_json(reg.style(), &base).expect("base style parses");
+        style
+            .add_layer_json(&buildings_3d_layer_json(loaded.carve_out_filter.as_ref()), None)
+            .expect("3D buildings parse");
+        for layer_json in LandmarksProbe::default().layer_specs() {
+            style.add_layer_json(&layer_json, None).expect("glTF layer parses");
+        }
+    }
+
+    /// A Protomaps building at `lon`/`lat` with feature id `id`.
+    struct Building {
+        id: u64,
+        tile: CanonicalTileID,
+        geometry: GeometryCollection,
+    }
+
+    impl Building {
+        fn at(id: u64, lon: f64, lat: f64) -> Self {
+            let z = 15u8;
+            let n = f64::from(1u32 << z);
+            let x = ((lon + 180.0) / 360.0 * n).floor() as u32;
+            let lat_rad = lat.to_radians();
+            let y = ((1.0 - lat_rad.tan().asinh() / std::f64::consts::PI) / 2.0 * n).floor() as u32;
+            let tile = CanonicalTileID { z, x, y };
+            let d = 0.00005;
+            let ring = vec![
+                (lon - d, lat - d),
+                (lon + d, lat - d),
+                (lon + d, lat + d),
+                (lon - d, lat + d),
+                (lon - d, lat - d),
+            ];
+            let square = geo_types::Polygon::new(ring.into(), Vec::new());
+            let geometry = convert_geometry_to_tile(&square.into(), &tile);
+            Self { id, tile, geometry }
         }
 
-        apply_liberty_cutouts_in_style(
-            &mut style,
-            loaded.footprints_all_json.as_deref(),
-            loaded.footprints_major_json.as_deref(),
-        )
-        .expect("cutouts apply");
-        assert!(style.layer_property_json(LIBERTY_BUILDING_2D, "filter").expect("building filter").is_some());
+        fn drawn_with(&self, filter: &serde_json::Value) -> bool {
+            let expression =
+                create_expression_from_str(&filter.to_string(), &Functions::with_builtins()).expect("filter parses");
+            let cx = EvaluationContext::from_feature(Some(self)).with_canonical_tile_id(Some(&self.tile));
+            expression.evaluate(&cx).expect("filter evaluates") == Value::Bool(true)
+        }
+    }
 
-        // Restore resets building-3d and building back to Liberty defaults.
-        restore_liberty_cutouts_in_style(&mut style).expect("cutouts restore");
-        assert_eq!(
-            style.layer_property_json(LIBERTY_BUILDING_3D, "filter").expect("building-3d filter").as_deref(),
-            Some(LIBERTY_BUILDING_3D_DEFAULT_FILTER)
-        );
-        assert_eq!(style.layer_property_json(LIBERTY_BUILDING_2D, "filter").expect("building filter"), None);
+    impl GeometryTileFeature for Building {
+        fn feature_type(&self) -> FeatureType {
+            FeatureType::Polygon
+        }
+        fn value_ref(&self, key: &str) -> Option<ValueRef<'_>> {
+            (key == "kind").then_some(ValueRef::String("building"))
+        }
+        fn id(&self) -> Identifier {
+            Identifier::Uint(self.id)
+        }
+        fn geometries(&self) -> Result<Cow<'_, GeometryCollection>, mln_style::error::Error> {
+            Ok(Cow::Borrowed(&self.geometry))
+        }
+    }
+
+    #[test]
+    fn carve_out_leaves_out_listed_buildings_and_those_under_unlisted_footprints() {
+        let loaded = parse_assets_channel(SAMPLE_ASSETS_JSON, "").expect("assets parse");
+        let filter = buildings_3d_filter(loaded.carve_out_filter.as_ref());
+
+        // Listed by id, wherever it is.
+        assert!(!Building::at(35_184_377_102_196, 2.30, 48.86).drawn_with(&filter));
+        // Unlisted, but on a Golden Gate tower base: that landmark lists no ids.
+        assert!(!Building::at(1, -122.47925, 37.8255).drawn_with(&filter));
+        // Unlisted, on the Eiffel Tower's footprint: that landmark lists its buildings by id.
+        assert!(Building::at(2, 2.2945, 48.8582).drawn_with(&filter));
+        assert!(Building::at(3, 2.30, 48.86).drawn_with(&filter));
+        assert!(Building::at(35_184_377_102_196, 2.30, 48.86).drawn_with(&buildings_3d_filter(None)));
     }
 
     #[test]
