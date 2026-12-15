@@ -67,40 +67,72 @@ fn run_job(job: CompileJob) {
 
 /// Runs `jobs` and returns once they're done: compiles that a frame needs
 /// before its passes, such as its new pipelines'. Rather than queue them
-/// behind the pool's tile work, they run at once on threads of their own,
-/// one fewer than the machine runs at once, up to [`MAX_HELPERS`], and on
-/// the calling thread, which the threads end with. Where a thread doesn't
-/// start, the others run its share. Without threads, as in the browser,
-/// they run on the calling thread.
+/// behind the pool's tile work, they run at once on a dedicated persistent
+/// display-priority pool of up to [`MAX_HELPERS`] threads plus the calling
+/// thread. Reusing persistent workers avoids OS thread churn on cold frames
+/// and avoids drivers that leak per-thread state on thread exit (such as the
+/// Android emulator's `vulkan.ranchu.so` `QemuPipeStream`). Without threads,
+/// as in the browser, they run on the calling thread.
 pub(crate) fn run_now(jobs: Vec<CompileJob>) {
     #[cfg(not(target_family = "wasm"))]
     if jobs.len() > 1 {
-        let parallel = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-        let helpers = parallel.saturating_sub(1).min(MAX_HELPERS).min(jobs.len() - 1);
-        if helpers > 0 {
-            let queue = parking_lot::Mutex::new(jobs);
-            let run = || {
-                loop {
-                    let next = queue.lock().pop();
-                    let Some(job) = next else { break };
-                    run_job(job);
-                }
-            };
-            std::thread::scope(|scope| {
-                for _ in 0..helpers {
-                    let _ = crate::exec::thread::builder("mln-compile").spawn_scoped(scope, || {
-                        // The render thread waits on these helpers before the
-                        // frame's passes, so they share its display priority.
-                        crate::exec::thread::set_current_priority(crate::exec::thread::Priority::Display);
-                        run();
-                    });
-                }
-                run();
-            });
+        static HELPERS: std::sync::LazyLock<Pool> = std::sync::LazyLock::new(|| {
+            let parallel = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+            // The render thread waits on these helpers before the frame's
+            // passes, so they share its display priority.
+            Pool::with_priority(
+                parallel.saturating_sub(1).min(MAX_HELPERS),
+                "mln-compile",
+                crate::exec::thread::Priority::Display,
+            )
+        });
+        if HELPERS.threads() > 0 && !HELPERS.is_worker() {
+            let group = TaskGroup::new(&HELPERS);
+            for job in jobs {
+                group.spawn(move || run_job(job));
+            }
+            group.wait();
             return;
         }
     }
     for job in jobs {
         run_job(job);
+    }
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests {
+    use std::sync::Barrier;
+    use std::sync::atomic::AtomicUsize;
+
+    use super::*;
+
+    #[test]
+    fn run_now_completes_when_a_job_panics_and_under_concurrent_callers() {
+        let completed = Arc::new(AtomicUsize::new(0));
+        let start = Arc::new(Barrier::new(2));
+        std::thread::scope(|scope| {
+            for caller in 0..2 {
+                let completed = Arc::clone(&completed);
+                let start = Arc::clone(&start);
+                scope.spawn(move || {
+                    start.wait();
+                    let jobs: Vec<CompileJob> = (0..4)
+                        .map(|index| {
+                            let completed = Arc::clone(&completed);
+                            let job: CompileJob = Box::new(move || {
+                                if caller == 0 && index == 1 {
+                                    panic!("simulated compile failure");
+                                }
+                                completed.fetch_add(1, Ordering::Relaxed);
+                            });
+                            job
+                        })
+                        .collect();
+                    run_now(jobs);
+                });
+            }
+        });
+        assert_eq!(completed.load(Ordering::Relaxed), 7);
     }
 }

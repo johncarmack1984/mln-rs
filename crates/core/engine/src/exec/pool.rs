@@ -17,7 +17,7 @@ use std::thread::ThreadId;
 use parking_lot::{Condvar, Mutex};
 
 #[cfg(not(target_family = "wasm"))]
-use crate::exec::thread::Joined;
+use crate::exec::thread::{Joined, Priority};
 
 /// A task that runs on a pool.
 pub(crate) type Task = Box<dyn FnOnce() + Send + 'static>;
@@ -71,6 +71,12 @@ struct Shared {
     panic_handler: Mutex<Option<PanicHandler>>,
     /// The most worker threads the pool starts: none for a local pool.
     max_threads: usize,
+    /// Prefix for worker thread names (e.g. `"Worker"` -> `"Worker 1"`).
+    #[cfg(not(target_family = "wasm"))]
+    worker_name: &'static str,
+    /// OS scheduling priority for workers started by this pool.
+    #[cfg(not(target_family = "wasm"))]
+    priority: Priority,
     /// The workers started so far.
     threads: Mutex<Threads>,
     /// Signalled when an in-progress join of the pool's workers finishes.
@@ -137,14 +143,26 @@ impl Pool {
     #[cfg(not(target_family = "wasm"))]
     #[must_use]
     pub fn new(threads: usize) -> Pool {
-        Pool { workers: Arc::new(Workers { shared: Arc::new(Shared::new(threads)) }) }
+        Self::with_priority(threads, "Worker", Priority::Normal)
+    }
+
+    /// A pool of up to `threads` worker threads named `<name> <n>` at
+    /// `priority`, which start as tasks arrive.
+    #[cfg(not(target_family = "wasm"))]
+    #[must_use]
+    pub(crate) fn with_priority(threads: usize, name: &'static str, priority: Priority) -> Pool {
+        Pool { workers: Arc::new(Workers { shared: Arc::new(Shared::new(threads, name, priority)) }) }
     }
 
     /// A pool without threads, whose tasks run when [`run_until`](Self::run_until)
     /// runs them, on one thread.
     #[must_use]
     pub fn local() -> Pool {
-        Pool { workers: Arc::new(Workers { shared: Arc::new(Shared::new(0)) }) }
+        #[cfg(not(target_family = "wasm"))]
+        let shared = Shared::new(0, "Worker", Priority::Normal);
+        #[cfg(target_family = "wasm")]
+        let shared = Shared::new(0);
+        Pool { workers: Arc::new(Workers { shared: Arc::new(shared) }) }
     }
 
     /// The most worker threads the pool runs: none for a
@@ -303,7 +321,11 @@ impl std::fmt::Debug for TaskGroup {
 }
 
 impl Shared {
-    fn new(max_threads: usize) -> Shared {
+    fn new(
+        max_threads: usize,
+        #[cfg(not(target_family = "wasm"))] worker_name: &'static str,
+        #[cfg(not(target_family = "wasm"))] priority: Priority,
+    ) -> Shared {
         Shared {
             ring: Mutex::default(),
             work: Condvar::new(),
@@ -311,6 +333,10 @@ impl Shared {
             waker: Mutex::new(None),
             panic_handler: Mutex::new(None),
             max_threads,
+            #[cfg(not(target_family = "wasm"))]
+            worker_name,
+            #[cfg(not(target_family = "wasm"))]
+            priority,
             threads: Mutex::default(),
             #[cfg(not(target_family = "wasm"))]
             threads_done: Condvar::new(),
@@ -524,7 +550,11 @@ impl Shared {
                 return;
             }
             let shared = Arc::clone(self);
-            match crate::exec::thread::spawn(format!("Worker {}", threads.ids.len() + 1), move || shared.work()) {
+            match crate::exec::thread::spawn_with_priority(
+                format!("{} {}", self.worker_name, threads.ids.len() + 1),
+                self.priority,
+                move || shared.work(),
+            ) {
                 Ok(thread) => {
                     threads.ids.push(thread.thread().id());
                     threads.joined.push(Joined::new(thread));

@@ -46,16 +46,31 @@ pub fn harness_device() -> Result<Device, Error> {
     Device::with_backend(backend, options)
 }
 
-/// The maps of `registry`'s layer and source types, on [`harness_device`].
+/// The maps of `registry`'s layer and source types, sharing one
+/// [`harness_device`] across tests and replacing it if lost.
 pub fn factory(registry: Arc<Registry>) -> MapFactory {
     // The asset file source reads the tests' files on these threads.
     let pool = Pool::new(4);
+    let cached: Arc<parking_lot::Mutex<Option<Device>>> = Arc::default();
     Box::new(move |config: &MapConfig| {
-        watchdog::doing(Some("while creating the graphics device"));
-        let device = harness_device();
-        watchdog::check_deadline();
-        let device = device.map_err(|e| e.message)?;
-        Ok(Box::new(EngineMap::new(&registry, config, &pool, &device)?))
+        let existing = {
+            let mut slot = cached.lock();
+            if slot.as_ref().is_some_and(|device| device.lost().is_some()) {
+                *slot = None;
+            }
+            slot.clone()
+        };
+        let device = if let Some(device) = existing {
+            device
+        } else {
+            watchdog::doing(Some("while creating the graphics device"));
+            let created = harness_device();
+            watchdog::check_deadline();
+            let created = created.map_err(|e| e.message)?;
+            *cached.lock() = Some(created.clone());
+            created
+        };
+        Ok(Box::new(EngineMap::new(&registry, config, &pool, &device, Arc::clone(&cached))?))
     })
 }
 
@@ -101,6 +116,8 @@ impl ResourceProvider for Provider {
 /// A unified engine map drawn into an offscreen target on the runner's thread.
 struct EngineMap {
     map: Map,
+    /// Shared device cache from [`factory`], cleared if this map loses its target.
+    shared_device: Arc<parking_lot::Mutex<Option<Device>>>,
     /// Wakes the runner when background style, tile, or pool work arrives.
     signal: Arc<(parking_lot::Mutex<bool>, parking_lot::Condvar)>,
     /// A continuous map's pool without threads, which runs its background
@@ -120,7 +137,13 @@ struct EngineMap {
 }
 
 impl EngineMap {
-    fn new(registry: &Arc<Registry>, config: &MapConfig, pool: &Pool, device: &Device) -> Result<Self, String> {
+    fn new(
+        registry: &Arc<Registry>,
+        config: &MapConfig,
+        pool: &Pool,
+        device: &Device,
+        shared_device: Arc<parking_lot::Mutex<Option<Device>>>,
+    ) -> Result<Self, String> {
         let signal: Arc<(parking_lot::Mutex<bool>, parking_lot::Condvar)> = Arc::default();
         let continuous = config.map_mode == MapMode::Continuous;
         // A continuous map's background work runs on this thread, between
@@ -182,8 +205,12 @@ impl EngineMap {
             wake.1.notify_all();
         })));
         watchdog::doing(Some("while attaching the map's render target"));
-        map.set_target(MapTarget::Offscreen { size: config.size, device: Some(device.clone()) })
-            .map_err(|e| format!("a render target: {}", e.message))?;
+        if let Err(error) = map.set_target(MapTarget::Offscreen { size: config.size, device: Some(device.clone()) }) {
+            // Evict a cached device that failed to accept a target so the next
+            // test creates a fresh one.
+            *shared_device.lock() = None;
+            return Err(format!("a render target: {}", error.message));
+        }
         // Style-spec render tests expect unconstrained bearing and a fixed
         // pitch ceiling (60° unless the test overrides it).
         watchdog::doing(Some("while setting the map's bounds"));
@@ -203,6 +230,7 @@ impl EngineMap {
         }
         Ok(EngineMap {
             map,
+            shared_device,
             signal,
             local,
             assets: config.assets.clone(),
@@ -618,8 +646,10 @@ impl TestMap for EngineMap {
         watchdog::doing(None);
         image.map_err(|error| {
             if !self.map.has_target() {
-                // The target was abandoned after a device loss; the runner
-                // drops a map whose test panicked.
+                // The target was abandoned after a device loss; drop the shared
+                // device so the next test creates a fresh one, and panic so the
+                // runner drops this map.
+                *self.shared_device.lock() = None;
                 panic!("{}", error.message);
             }
             MapError::Failed(error.message)
