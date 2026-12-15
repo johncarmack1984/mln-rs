@@ -326,10 +326,10 @@ impl RenderSource {
 
     /// Uncovered ideal regions that overlap a rendered ancestor of a geometry
     /// source, sorted by id, so clipped layers stencil them out.
-    pub(crate) fn clip_occluders<'a>(&'a self, store: &'a TileStore) -> &'a [UnwrappedTileID] {
+    pub(crate) fn clip_occluders<'a>(&'a self, sources: &'a HashMap<SourceKey, SourceTiles>) -> &'a [UnwrappedTileID] {
         match self {
             Self::Tiles(source) if source.base.enabled => {
-                store.source(source.key).map_or(&[], SourceTiles::clip_occluders)
+                sources.get(&source.key).map_or(&[], SourceTiles::clip_occluders)
             }
             Self::Tiles(_) | Self::Image(_) => &[],
         }
@@ -348,11 +348,15 @@ impl RenderSource {
     }
 
     /// Adds to `contents` what each of the source's render tiles shows, at
-    /// its index, from `store`.
-    pub(crate) fn tile_contents<'a>(&'a self, store: &'a TileStore, contents: &mut Vec<Option<TileContent<'a>>>) {
+    /// its index, from `sources`.
+    pub(crate) fn tile_contents<'a>(
+        &'a self,
+        sources: &'a HashMap<SourceKey, SourceTiles>,
+        contents: &mut Vec<Option<TileContent<'a>>>,
+    ) {
         match self {
             Self::Tiles(source) => {
-                let tiles = store.source(source.key);
+                let tiles = sources.get(&source.key);
                 let content_of = |tile: &RenderTile| tiles?.contents_at(&tile.data_id(), tile.slot());
                 contents.extend(source.render_tiles.iter().map(|tile| content_of(tile).map(TileContent::Tile)));
             }

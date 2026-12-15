@@ -289,3 +289,26 @@ fn a_patched_pattern_is_queued_for_its_bin() {
     assert_eq!(pixel(1, 2 + 5), [15, 5, 0, 255]);
     assert_eq!(pixel(2 + 3, 2 + 16), [3, 0, 0, 255]);
 }
+
+#[test]
+fn pack_patterns_leases_single_page_and_releases_on_drop() {
+    let mut atlas = DynamicTextureAtlas::new();
+    assert!(atlas.pack_patterns(&[]).is_none());
+
+    let a = Arc::new(image_16("a"));
+    let b = Arc::new(image_16("b"));
+    let lease = atlas.pack_patterns(&[Arc::clone(&a), Arc::clone(&b)]).expect("patterns fit");
+    assert_eq!(atlas.page_count(), 1);
+    assert_eq!(lease.pixel_size(), super::START_SIZE);
+    assert!(lease.position("a").is_some());
+    assert!(lease.position("b").is_some());
+
+    // Duplicate IDs collapse onto one bin.
+    let same = atlas.pack_patterns(&[Arc::clone(&a), Arc::clone(&a)]).expect("duplicate fits");
+    assert_eq!(same.page(), lease.page());
+    assert!(same.position("a").is_some());
+
+    drop((lease, same));
+    atlas.free_released();
+    assert_eq!(atlas.page_count(), 0);
+}

@@ -137,6 +137,33 @@ pub(crate) struct ImagePage {
     pub(crate) lease: AtlasLease,
 }
 
+/// A hold on pattern images packed onto a single RGBA atlas page.
+///
+/// Dropping the lease returns its bins to the atlas on the next pack or upload.
+pub struct PatternLease {
+    positions: ImagePositions,
+    pixel_size: Size,
+    lease: AtlasLease,
+}
+
+impl PatternLease {
+    /// The packed position of pattern `id`, if it was packed onto this page.
+    #[must_use]
+    pub fn position(&self, id: &str) -> Option<&ImagePosition> {
+        self.positions.get(id)
+    }
+
+    /// The pixel dimensions of the atlas page holding these patterns.
+    #[must_use]
+    pub fn pixel_size(&self) -> Size {
+        self.pixel_size
+    }
+
+    pub(crate) fn page(&self) -> PageId {
+        self.lease.page()
+    }
+}
+
 /// Identifies an image's allocation: (page, image revision, usage).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct ImageAllocationKey {
@@ -541,9 +568,32 @@ impl DynamicTextureAtlas {
         }
     }
 
+    /// Packs `patterns` onto one RGBA atlas page and returns a [`PatternLease`]
+    /// holding their bins and positions. Returns `None` if no patterns fit.
+    pub(crate) fn pack_patterns(&mut self, patterns: &[Arc<StyleImage>]) -> Option<PatternLease> {
+        if patterns.is_empty() {
+            return None;
+        }
+        let mut map = ImageMap::default();
+        for image in patterns {
+            map.entry(image.id.clone()).or_insert_with(|| Arc::clone(image));
+        }
+        let page = self.pack_images(&ImageMap::default(), &map);
+        if page.patterns.is_empty() {
+            return None;
+        }
+        let pixel_size = self.page_size(page.lease.page())?;
+        Some(PatternLease { positions: page.patterns, pixel_size, lease: page.lease })
+    }
+
     /// The GPU texture of the page `page`, once the atlas uploaded it.
     pub(crate) fn page_texture(&self, page: PageId) -> Option<&Texture> {
         self.pages.iter().chain(&self.dummies).find(|candidate| candidate.id == page)?.texture.texture()
+    }
+
+    /// The pixel dimensions of `page`.
+    pub(crate) fn page_size(&self, page: PageId) -> Option<Size> {
+        self.pages.iter().chain(&self.dummies).find(|candidate| candidate.id == page).map(|p| p.texture.size())
     }
 
     /// The pages, for tests.

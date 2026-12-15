@@ -65,11 +65,9 @@ use crate::draw::context::Context;
 use crate::draw::draws::{DrawGroups, DrawOrder, Draws};
 use crate::draw::resources::{GpuTexture, attachment_bytes};
 use crate::draw::store::Texture;
-use crate::image::image_store::ImageStore;
 use crate::layer::layer_drawing::ChangedBuckets;
 use crate::layer::layer_type::ErasedEvaluatedLayer;
-use crate::layer::render_layer::{DrapeTile, FrameSourceTiles, RenderLayer};
-use crate::placement::Placements;
+use crate::layer::render_layer::{DrapeTile, FrameSourceTiles, FrameStores, RenderLayer};
 use crate::render::clip_masks::ClipMasks;
 use crate::render::events::Repaint;
 use crate::render::layer_composite::{FrameCopyFormats, LayerComposite};
@@ -925,7 +923,7 @@ impl Drapes {
     /// layers update in drawing order.
     #[expect(
         clippy::too_many_arguments,
-        reason = "drape layer update needs stack, gpu, parameters, layer, source, lit, images, and placements"
+        reason = "drape layer update needs stack, gpu, parameters, layer, source, lit, and stores"
     )]
     pub(crate) fn update_layer(
         &mut self,
@@ -935,8 +933,7 @@ impl Drapes {
         layer: &mut dyn RenderLayer,
         source: Option<FrameSourceTiles<'_>>,
         lit: bool,
-        images: &ImageStore,
-        placements: &Placements,
+        stores: FrameStores<'_>,
     ) {
         let (globe, tiles) = (self.globe, &self.tiles);
         let style = Arc::clone(&layer.base().style);
@@ -958,8 +955,8 @@ impl Drapes {
             let (unwrapped, size) = (tile.to_unwrapped(), Size::new(*size, *size));
             let mut parameters = parameters.drape(transform, clip_masks, layer_composite, size, unwrapped);
             parameters.drape_lit = lit;
-            let drape = DrapeTile { tile: *tile, globe, tiles, placements };
-            layer.update_drape_draws(gpu, &mut parameters, source, drape, &mut kept.draws, images);
+            let drape = DrapeTile { tile: *tile, globe, tiles, stores };
+            layer.update_drape_draws(gpu, &mut parameters, source, drape, &mut kept.draws);
             layers.push(kept);
         }
     }

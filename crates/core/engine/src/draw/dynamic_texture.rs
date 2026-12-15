@@ -157,6 +157,10 @@ impl DynamicTexture {
         self.texture.as_ref()
     }
 
+    pub(crate) fn size(&self) -> Size {
+        self.size
+    }
+
     pub(crate) fn pixel_format(&self) -> TexturePixelType {
         self.pixel_format
     }

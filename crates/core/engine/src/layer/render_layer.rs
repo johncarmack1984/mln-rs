@@ -25,6 +25,7 @@ use smallvec::SmallVec;
 use crate::camera::View;
 use crate::draw::context::Context;
 use crate::draw::draws::{ClipLayerDepth, DrawOrder, Draws, Group, LayerFrame, LendAt, Lent};
+use crate::draw::dynamic_texture_atlas::{DynamicTextureAtlas, PatternLease};
 use crate::draw::resources::Resources;
 use crate::draw::store::Texture;
 use crate::draw::vertex_attribute::Uniforms;
@@ -262,12 +263,22 @@ pub struct LayerUpdateParameters<'a> {
     pub(crate) occluders: &'a [UnwrappedTileID],
     /// The images of the style.
     pub images: &'a ImageStore,
+    /// The shared texture atlas for packing layer-owned pattern images.
+    pub(crate) atlas: &'a mut DynamicTextureAtlas,
     /// Per-layer-type placement participants holding the latest committed
     /// placement state for each world copy.
     pub(crate) placements: &'a Placements,
     /// The tiles of the frame's layers, as their updates find them, which
     /// the update adds the layer's to: those the encode draws.
     pub(crate) found: &'a mut Vec<FoundTile>,
+}
+
+/// Shared read-only frame stores passed into layer draw updates.
+#[derive(Clone, Copy)]
+pub struct FrameStores<'a> {
+    pub(crate) images: &'a ImageStore,
+    pub(crate) atlas: &'a DynamicTextureAtlas,
+    pub(crate) placements: &'a Placements,
 }
 
 impl<'a> LayerUpdateParameters<'a> {
@@ -593,6 +604,8 @@ pub struct PrepareCx<'a, 'f, L: Layer> {
     /// The renderer's placement participants, holding per-world-copy placement
     /// state for placing layer types.
     placements: &'a Placements,
+    /// The shared texture atlas for resolving [`PatternLease`] pages to textures.
+    atlas: &'a DynamicTextureAtlas,
 }
 
 impl<'a, L: Layer> PrepareCx<'a, '_, L> {
@@ -600,6 +613,13 @@ impl<'a, L: Layer> PrepareCx<'a, '_, L> {
     #[must_use]
     pub fn placement<P: Placement>(&self) -> Option<&'a P> {
         self.placements.get::<P>()
+    }
+
+    /// Resolves a [`PatternLease`] acquired during [`Layer::update`] to its
+    /// uploaded atlas texture.
+    #[must_use]
+    pub fn pattern_texture(&self, lease: &PatternLease) -> Option<Texture> {
+        self.atlas.page_texture(lease.page()).cloned()
     }
 
     /// Whether uncovered ideal regions overlap a rendered ancestor of this
@@ -692,6 +712,7 @@ pub struct UpdateCx<'a, 'p, L: Layer> {
     pub values: &'a LayerValues<L::Style>,
     pub parameters: &'a mut LayerUpdateParameters<'p>,
     picked: &'a mut Vec<OverscaledTileID>,
+    draws_dirty: &'a mut bool,
 }
 
 impl<L: Layer> UpdateCx<'_, '_, L> {
@@ -711,6 +732,20 @@ impl<L: Layer> UpdateCx<'_, '_, L> {
         self.picked.sort();
         self.picked.dedup();
     }
+
+    /// Packs `patterns` onto one shared RGBA atlas page and marks the layer's
+    /// draws dirty so [`Layer::prepare`] rebinds the updated texture and UBO.
+    pub fn pack_patterns(&mut self, patterns: &[Arc<mln_style::image::StyleImage>]) -> Option<PatternLease> {
+        let lease = self.parameters.atlas.pack_patterns(patterns)?;
+        *self.draws_dirty = true;
+        Some(lease)
+    }
+
+    /// Marks the layer's retained draws dirty so [`Layer::prepare`] runs on the
+    /// next encode even when tiles and epochs haven't changed.
+    pub fn mark_draws_dirty(&mut self) {
+        *self.draws_dirty = true;
+    }
 }
 
 /// A drape a layer draws in: its terrain tile, whether the frame is on the
@@ -721,7 +756,7 @@ pub struct DrapeTile<'a> {
     pub(crate) tile: OverscaledTileID,
     pub(crate) globe: bool,
     pub(crate) tiles: &'a [OverscaledTileID],
-    pub(crate) placements: &'a Placements,
+    pub(crate) stores: FrameStores<'a>,
 }
 
 /// The draws a layer makes in a frame: the map's, which read the frame's
@@ -1154,7 +1189,7 @@ impl<L: Layer> Hosted<L> {
         tiles: &[FrameTile<'_, L>],
         occluders: &[UnwrappedTileID],
         into: DrawsFor<'_>,
-        placements: &Placements,
+        stores: FrameStores<'_>,
     ) {
         let epochs = Self::relevant_epochs(parameters.draw_epochs);
         let is_map = matches!(into, DrawsFor::Map(_));
@@ -1205,7 +1240,8 @@ impl<L: Layer> Hosted<L> {
                 frame: &frame,
                 targets,
                 has_clip_occluders: !occluders.is_empty(),
-                placements,
+                placements: stores.placements,
+                atlas: stores.atlas,
             },
             tiles,
             draws,
@@ -1363,8 +1399,7 @@ pub trait RenderLayer {
         parameters: &mut PaintParameters<'_>,
         source: Option<FrameSourceTiles<'_>>,
         targets: &mut SharedTargets,
-        images: &ImageStore,
-        placements: &Placements,
+        stores: FrameStores<'_>,
     );
 
     /// How the layer meets terrain ([`Layer::TERRAIN`]).
@@ -1437,7 +1472,6 @@ pub trait RenderLayer {
         source: Option<FrameSourceTiles<'_>>,
         drape: DrapeTile<'_>,
         draws: &mut Draws,
-        images: &ImageStore,
     );
 
     /// Records that the buckets in `changed` changed, for the tiles whose
@@ -1626,7 +1660,7 @@ impl<L: Layer> RenderLayer for Hosted<L> {
     fn update(&mut self, parameters: &mut LayerUpdateParameters<'_>) {
         let Hosted { base, values, tiles: map, picked, draws_dirty, layer, .. } = self;
         if !has_tiles::<L>() {
-            layer.update(UpdateCx { values, parameters, picked }, &[]);
+            layer.update(UpdateCx { values, parameters, picked, draws_dirty }, &[]);
             return;
         }
         let start = parameters.found.len();
@@ -1642,7 +1676,7 @@ impl<L: Layer> RenderLayer for Hosted<L> {
         if base.passes != prev_passes {
             *draws_dirty = true;
         }
-        layer.update(UpdateCx { values, parameters, picked }, &tiles);
+        layer.update(UpdateCx { values, parameters, picked, draws_dirty }, &tiles);
         if map.set_tiles(tiles.iter().map(|tile| tile.id())) {
             *draws_dirty = true;
         }
@@ -1668,8 +1702,7 @@ impl<L: Layer> RenderLayer for Hosted<L> {
         parameters: &mut PaintParameters<'_>,
         source: Option<FrameSourceTiles<'_>>,
         targets: &mut SharedTargets,
-        _images: &ImageStore,
-        placements: &Placements,
+        stores: FrameStores<'_>,
     ) {
         let stands = L::TERRAIN.stands() && parameters.ground.is_some();
         self.use_projection_variant(ProjectionVariant::new(parameters.view.is_globe(), stands));
@@ -1681,14 +1714,14 @@ impl<L: Layer> RenderLayer for Hosted<L> {
             if L::PICKS_TILES && self.tiles.is_empty() {
                 self.remove_all_draws();
             } else {
-                self.draw(gpu, parameters, &[], &[], DrawsFor::Map(targets), placements);
+                self.draw(gpu, parameters, &[], &[], DrawsFor::Map(targets), stores);
             }
             return;
         }
         match source.map(|source| (source, source.found(self.base.found.clone()))) {
             Some((source, found)) if !found.is_empty() => {
                 let tiles = source.at::<L>(found, self.id());
-                self.draw(gpu, parameters, &tiles, source.occluders(), DrawsFor::Map(targets), placements);
+                self.draw(gpu, parameters, &tiles, source.occluders(), DrawsFor::Map(targets), stores);
             }
             _ => self.remove_all_draws(),
         }
@@ -1748,7 +1781,6 @@ impl<L: Layer> RenderLayer for Hosted<L> {
         source: Option<FrameSourceTiles<'_>>,
         drape: DrapeTile<'_>,
         draws: &mut Draws,
-        _images: &ImageStore,
     ) {
         // Only a layer that drapes, or that draws onto the ground it stands
         // on, builds the code of its draws in a drape.
@@ -1763,7 +1795,7 @@ impl<L: Layer> RenderLayer for Hosted<L> {
             if L::PICKS_TILES {
                 self.tiles.set_tiles(drape.tiles.iter().copied());
             }
-            self.draw(gpu, parameters, &[], &[], DrawsFor::Drape(draws, &drape.tile), drape.placements);
+            self.draw(gpu, parameters, &[], &[], DrawsFor::Drape(draws, &drape.tile), drape.stores);
             return;
         }
         let (tiles, occluders) = match source {
@@ -1782,7 +1814,7 @@ impl<L: Layer> RenderLayer for Hosted<L> {
         if tiles.is_empty() {
             draws.clear();
         } else {
-            self.draw(gpu, parameters, &tiles, &occluders, DrawsFor::Drape(draws, &drape.tile), drape.placements);
+            self.draw(gpu, parameters, &tiles, &occluders, DrawsFor::Drape(draws, &drape.tile), drape.stores);
         }
     }
 

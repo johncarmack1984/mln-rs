@@ -338,6 +338,20 @@ impl TileStore {
         &mut self.ctx.atlas
     }
 
+    pub(crate) fn atlas_ref(&self) -> &DynamicTextureAtlas {
+        &self.ctx.atlas
+    }
+
+    pub(crate) fn source_map(&self) -> &HashMap<SourceKey, SourceTiles> {
+        &self.sources
+    }
+
+    pub(crate) fn split_for_update(
+        &mut self,
+    ) -> (&HashMap<SourceKey, SourceTiles>, &ImageStore, &mut DynamicTextureAtlas) {
+        (&self.sources, &self.ctx.images, &mut self.ctx.atlas)
+    }
+
     #[cfg(test)]
     pub(crate) fn inbox(&self) -> &InboxSender {
         &self.ctx.inbox

@@ -64,12 +64,13 @@ use crate::layer::paint_property_binder::{
     PaintPropertyBinderBase, bind_paint_property, paint_attributes,
 };
 use crate::layer::render_layer::{
-    DrapeTile, Evaluation, FrameSourceTiles, LayerUpdateParameters, OnTerrain, RenderLayer, RenderLayerBase,
+    DrapeTile, Evaluation, FrameSourceTiles, FrameStores, LayerUpdateParameters, OnTerrain, RenderLayer,
+    RenderLayerBase,
 };
 use crate::layer::tile_input::RasterTile;
 use crate::layer::tile_layout::{Built, Resolved};
 use crate::map::MapMode;
-use crate::placement::{DynamicPlacement, Placements};
+use crate::placement::DynamicPlacement;
 use crate::query::feature_index::{FeatureIndexBuilder, Hit, QueryRegion};
 use crate::render::events::Repaint;
 use crate::render::paint_parameters::PaintParameters;
@@ -1705,8 +1706,7 @@ impl RenderLayer for DynamicHosted {
         parameters: &mut PaintParameters<'_>,
         source: Option<FrameSourceTiles<'_>>,
         targets: &mut SharedTargets,
-        images: &ImageStore,
-        placements: &Placements,
+        stores: FrameStores<'_>,
     ) {
         let stands = self.layer_type.config().terrain.stands() && parameters.ground.is_some();
         self.use_projection_variant(ProjectionVariant::new(parameters.view.is_globe(), stands));
@@ -1717,12 +1717,13 @@ impl RenderLayer for DynamicHosted {
             if self.layer_type.config().picks_tiles && self.tiles.is_empty() {
                 self.remove_all_draws();
             } else {
-                self.draw(gpu, parameters, &[], &[], DynamicDrawsFor::Map(targets), images);
+                self.draw(gpu, parameters, &[], &[], DynamicDrawsFor::Map(targets), stores.images);
             }
             return;
         }
         let found_range = self.base.found();
-        let placement = placements
+        let placement = stores
+            .placements
             .get_by_layer_type(self.layer_type.style_type().name())
             .and_then(|p| p.downcast_ref::<DynamicPlacement>());
         match source.map(|source| (source, source.found(found_range))) {
@@ -1751,7 +1752,7 @@ impl RenderLayer for DynamicHosted {
                         })
                     })
                     .collect();
-                self.draw(gpu, parameters, &tiles, source.occluders(), DynamicDrawsFor::Map(targets), images);
+                self.draw(gpu, parameters, &tiles, source.occluders(), DynamicDrawsFor::Map(targets), stores.images);
             }
             _ => self.remove_all_draws(),
         }
@@ -1804,7 +1805,6 @@ impl RenderLayer for DynamicHosted {
         source: Option<FrameSourceTiles<'_>>,
         drape: DrapeTile<'_>,
         draws: &mut Draws,
-        images: &ImageStore,
     ) {
         if !self.layer_type.config().terrain.drapes() {
             debug_assert!(false, "a dynamic layer that doesn't drape in a drape");
@@ -1815,10 +1815,11 @@ impl RenderLayer for DynamicHosted {
             if self.layer_type.config().picks_tiles {
                 self.tiles.set_tiles(drape.tiles.iter().copied());
             }
-            self.draw(gpu, parameters, &[], &[], DynamicDrawsFor::Drape(draws, &drape.tile), images);
+            self.draw(gpu, parameters, &[], &[], DynamicDrawsFor::Drape(draws, &drape.tile), drape.stores.images);
             return;
         }
         let placement = drape
+            .stores
             .placements
             .get_by_layer_type(self.layer_type.style_type().name())
             .and_then(|p| p.downcast_ref::<DynamicPlacement>());
@@ -1856,7 +1857,14 @@ impl RenderLayer for DynamicHosted {
         if tiles.is_empty() {
             draws.clear();
         } else {
-            self.draw(gpu, parameters, &tiles, &occluders, DynamicDrawsFor::Drape(draws, &drape.tile), images);
+            self.draw(
+                gpu,
+                parameters,
+                &tiles,
+                &occluders,
+                DynamicDrawsFor::Drape(draws, &drape.tile),
+                drape.stores.images,
+            );
         }
     }
 

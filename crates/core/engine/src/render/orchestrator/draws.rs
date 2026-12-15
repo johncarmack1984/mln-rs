@@ -521,15 +521,13 @@ impl RenderOrchestrator {
             if routes {
                 self.shared.begin_layer(index as usize, route);
             }
+            let stores = crate::layer::render_layer::FrameStores {
+                images: self.tile_store.images(),
+                atlas: self.tile_store.atlas_ref(),
+                placements: &self.placements,
+            };
             paint_parameters.shared_target_size = scaled_target;
-            render_layer.update_draws(
-                gpu,
-                paint_parameters,
-                layer_source,
-                &mut self.shared,
-                self.tile_store.images(),
-                &self.placements,
-            );
+            render_layer.update_draws(gpu, paint_parameters, layer_source, &mut self.shared, stores);
             paint_parameters.shared_target_size = None;
             if continuous {
                 prepared = prepared.merge(render_layer.repaint());
@@ -544,14 +542,7 @@ impl RenderOrchestrator {
                     continue;
                 }
                 if scaled_target.is_some() {
-                    render_layer.update_draws(
-                        gpu,
-                        paint_parameters,
-                        layer_source,
-                        &mut self.shared,
-                        self.tile_store.images(),
-                        &self.placements,
-                    );
+                    render_layer.update_draws(gpu, paint_parameters, layer_source, &mut self.shared, stores);
                 }
             }
             // The surface that shows what a layer draws onto the ground
@@ -620,16 +611,12 @@ impl RenderOrchestrator {
                     );
                     let render_layer = &mut *self.layers[*index as usize];
                     let lit = self.stacks.light(stack).is_some();
-                    drapes.update_layer(
-                        stack,
-                        gpu,
-                        paint_parameters,
-                        render_layer,
-                        layer_source,
-                        lit,
-                        self.tile_store.images(),
-                        &self.placements,
-                    );
+                    let stores = crate::layer::render_layer::FrameStores {
+                        images: self.tile_store.images(),
+                        atlas: self.tile_store.atlas_ref(),
+                        placements: &self.placements,
+                    };
+                    drapes.update_layer(stack, gpu, paint_parameters, render_layer, layer_source, lit, stores);
                     if continuous {
                         let repaint = render_layer.repaint();
                         prepared = prepared.merge(repaint);

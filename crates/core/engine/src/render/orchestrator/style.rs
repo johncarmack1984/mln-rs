@@ -207,21 +207,23 @@ impl RenderOrchestrator {
         let mut contents = SourceContents::default();
         self.found_tiles.clear();
         self.placements.begin_frame();
+        let (tile_sources, images, atlas) = self.tile_store.split_for_update();
         for &index in &frame.layers {
             let index = index as usize;
             let source = layer_source_id(&*self.layers[index]).and_then(|id| self.render_sources.get_key_value(id));
             let render_layer = &mut self.layers[index];
             let source = source.map(|(id, source)| (id.as_str(), source));
-            let source_contents = contents.of(source, &self.tile_store);
+            let source_contents = contents.of(source, tile_sources);
             let source = source.map(|(_, source)| source);
-            let occluders = source.map_or(&[][..], |source| source.clip_occluders(&self.tile_store));
+            let occluders = source.map_or(&[][..], |source| source.clip_occluders(tile_sources));
             render_layer.update(&mut LayerUpdateParameters {
                 view: &frame.transform.view,
                 update_parameters,
                 source,
                 contents: source_contents,
                 occluders,
-                images: self.tile_store.images(),
+                images,
+                atlas,
                 placements: &self.placements,
                 found: &mut self.found_tiles,
             });

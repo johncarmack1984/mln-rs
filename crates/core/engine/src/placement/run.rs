@@ -150,7 +150,7 @@ pub(crate) struct PlacedFrame {
 
 /// A renderer's placements: one participant of each placing layer type in
 /// its registry, the schedule, and the frame's placing layers.
-pub struct Placements {
+pub(crate) struct Placements {
     controller: PlacementController,
     participants: Vec<Box<dyn ErasedPlacement>>,
     /// The frame's placing layers, bottom to top.

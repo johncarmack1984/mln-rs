@@ -1,7 +1,10 @@
+use std::sync::Arc;
+
 use mln_engine::draw::globe::tile_mesh;
 use mln_engine::draw::projection::{TileTransform, tile_projection_ubo};
 use mln_engine::draw::{
-    Depth, Draw, DrawRange, Draws, LayerFrame, Mesh, MeshDesc, Pass, Passes, Resources, SubLayer, Textures, Uniforms,
+    Depth, Draw, DrawRange, Draws, LayerFrame, Mesh, MeshDesc, Pass, Passes, PatternLease, Resources, SubLayer,
+    Textures, Uniforms,
 };
 use mln_engine::layer::{
     EvaluateCx, Evaluation, FrameTile, Layer, LayerValues, NoTiles, OnTerrain, PrepareCx, ShadersCx, UpdateCx,
@@ -12,14 +15,12 @@ use mln_gfx::gpu::ShaderKey;
 use mln_gfx::projection_variant::ProjectionVariant;
 use mln_gfx::shaders::layer_ubo::ProjectionUBO;
 use mln_gfx::shaders::program::Program;
-use mln_gfx::texture2d::SamplerState;
-use mln_gfx::types::{TextureFilterType, TextureWrapType};
 use mln_gfx::{ColorMode, CullFaceMode, DepthMaskType, DrawMode};
+use mln_style::image::StyleImage;
 use mln_style::layers::Background;
 use mln_style::range::Range;
 use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
 
-use crate::layers::background::pattern_atlas::PatternAtlas;
 use crate::layers::background::programs;
 use crate::layers::background::ubo::{
     BackgroundDrawableUBO, BackgroundPatternDrawableUBO, BackgroundPatternPropsUBO, BackgroundPropsUBO,
@@ -40,9 +41,16 @@ enum DrawableBlock {
     Pattern(BackgroundPatternDrawableUBO),
 }
 
+/// The active `background-pattern` crossfade pair leased from the shared atlas.
+struct BackgroundPatterns {
+    from: Arc<StyleImage>,
+    to: Arc<StyleImage>,
+    lease: PatternLease,
+}
+
 pub(crate) struct RenderBackgroundLayer {
-    /// The patterns of `background-pattern`.
-    patterns: PatternAtlas,
+    /// The patterns of `background-pattern`, packed onto one shared atlas page.
+    patterns: Option<BackgroundPatterns>,
 }
 
 impl RenderBackgroundLayer {
@@ -133,7 +141,7 @@ impl Layer for RenderBackgroundLayer {
     const PICKS_TILES: bool = true;
 
     fn new(_values: &LayerValues<Background>) -> Self {
-        RenderBackgroundLayer { patterns: PatternAtlas::new() }
+        RenderBackgroundLayer { patterns: None }
     }
 
     /// Keeps a tile's draw built for the passes and pattern the layer draws
@@ -159,39 +167,32 @@ impl Layer for RenderBackgroundLayer {
         out: &mut Draws,
     ) {
         let RenderBackgroundLayer { patterns } = self;
-        let PrepareCx { base, values, tiles, picked, res, frame, .. } = cx;
-        let layer = &*values.evaluated;
-        let evaluated = &layer.paint;
-        let built_for = Self::built_for(values);
+        let built_for = Self::built_for(cx.values);
         let (draw_passes, has_pattern) = built_for;
-
-        let shader = res.shader_key(background_program(has_pattern), Uniforms::default(), base.projection_variant);
+        let layer = &*cx.values.evaluated;
+        let evaluated = &layer.paint;
 
         let faded = evaluated.background_pattern.faded();
-        let pattern_positions = if has_pattern {
-            let (Some(from), Some(to)) = (patterns.pattern(faded.from.id()), patterns.pattern(faded.to.id())) else {
+        let resolved_pattern = if has_pattern {
+            let Some(cached) = patterns.as_ref() else {
                 // The pattern isn't valid: the layer draws nothing.
                 return;
             };
-            Some((from, to))
+            let (Some(from), Some(to), Some(texture)) = (
+                cached.lease.position(faded.from.id()),
+                cached.lease.position(faded.to.id()),
+                cx.pattern_texture(&cached.lease),
+            ) else {
+                return;
+            };
+            Some((from, to, texture, cached.lease.pixel_size()))
         } else {
             None
         };
-        if has_pattern {
-            patterns.upload(res);
-        }
-        let pattern_texture = patterns.texture().filter(|_| has_pattern);
-        if let Some(texture) = pattern_texture {
-            res.set_sampler(
-                texture,
-                SamplerState {
-                    filter: TextureFilterType::Linear,
-                    wrap_u: TextureWrapType::Clamp,
-                    wrap_v: TextureWrapType::Clamp,
-                    ..Default::default()
-                },
-            );
-        }
+
+        let PrepareCx { base, tiles, picked, res, frame, .. } = cx;
+        let shader = res.shader_key(background_program(has_pattern), Uniforms::default(), base.projection_variant);
+        let pattern_texture = resolved_pattern.as_ref().map(|(_, _, texture, _)| texture);
 
         let variant = base.projection_variant;
         let color_mode = if draw_passes == Passes::only(Pass::Translucent) {
@@ -229,10 +230,9 @@ impl Layer for RenderBackgroundLayer {
             }
         }
 
-        let texsize = patterns.pixel_size();
         let opacity = *evaluated.background_opacity.uniform();
         let group = out.main();
-        if let Some((from, to)) = pattern_positions {
+        if let Some((from, to, _, texsize)) = resolved_pattern {
             let crossfade = &layer.crossfade;
             let props = BackgroundPatternPropsUBO {
                 pattern_tl_a: from.tl().map(f32::from),
@@ -285,8 +285,7 @@ impl Layer for RenderBackgroundLayer {
     /// source, and packs its patterns, again those whose images the style
     /// replaced.
     fn update(&mut self, mut cx: UpdateCx<'_, '_, Self>, _tiles: &[FrameTile<'_, RenderBackgroundLayer>]) {
-        let (state, update_parameters, images) =
-            (cx.parameters.view, cx.parameters.update_parameters, cx.parameters.images);
+        let (state, update_parameters) = (cx.parameters.view, cx.parameters.update_parameters);
         let zoom = state.integer_zoom();
         let tiles = tile_cover(
             &TileCoverParameters {
@@ -306,11 +305,32 @@ impl Layer for RenderBackgroundLayer {
 
         let evaluated = &cx.values.evaluated.paint;
         let faded = evaluated.background_pattern.faded();
-        if !faded.to.is_empty() {
-            // The encode uploads the atlas image with the patterns.
-            self.patterns.remove_stale(images);
-            self.patterns.add(faded.from.id(), images);
-            self.patterns.add(faded.to.id(), images);
+        let next_images = (!faded.to.is_empty()).then(|| {
+            let from = cx.parameters.images.image(faded.from.id())?;
+            let to = cx.parameters.images.image(faded.to.id())?;
+            Some((Arc::clone(from), Arc::clone(to)))
+        });
+        match next_images.flatten() {
+            Some((from, to)) => {
+                let unchanged = self
+                    .patterns
+                    .as_ref()
+                    .is_some_and(|cached| Arc::ptr_eq(&cached.from, &from) && Arc::ptr_eq(&cached.to, &to));
+                if !unchanged {
+                    // Drop the old lease first so its bins can be reused by `pack_patterns`.
+                    let had_old = self.patterns.take().is_some();
+                    if let Some(lease) = cx.pack_patterns(&[Arc::clone(&from), Arc::clone(&to)]) {
+                        self.patterns = Some(BackgroundPatterns { from, to, lease });
+                    } else if had_old {
+                        cx.mark_draws_dirty();
+                    }
+                }
+            }
+            None => {
+                if self.patterns.take().is_some() {
+                    cx.mark_draws_dirty();
+                }
+            }
         }
     }
 }

@@ -48,6 +48,7 @@ use crate::text::local_fonts::LocalGlyphs;
 use crate::tile_store::inbox::Waker;
 use crate::tile_store::source_tiles::SourceTiles;
 use crate::tile_store::store::{StoreEvent, TileStore};
+use crate::worker::job::SourceKey;
 use crate::worker::tile_workers::PoolWorkers;
 use crate::worker::worker_codec::RemoteWorkers;
 use crate::{Registry, log_target};
@@ -686,15 +687,19 @@ struct SourceContents<'a> {
 
 impl<'a> SourceContents<'a> {
     /// What the render tiles of `source`, an id and its render source,
-    /// show, from `store`; none for no source.
-    fn of(&mut self, source: Option<(&'a str, &'a RenderSource)>, store: &'a TileStore) -> &[Option<TileContent<'a>>] {
+    /// show, from `sources`; none for no source.
+    fn of(
+        &mut self,
+        source: Option<(&'a str, &'a RenderSource)>,
+        sources: &'a HashMap<SourceKey, SourceTiles>,
+    ) -> &[Option<TileContent<'a>>] {
         let Some((id, source)) = source else {
             return &[];
         };
         if self.source != Some(id) {
             self.source = Some(id);
             self.contents.clear();
-            source.tile_contents(store, &mut self.contents);
+            source.tile_contents(sources, &mut self.contents);
         }
         &self.contents
     }
@@ -718,11 +723,12 @@ fn layer_source<'a, 'c>(
     contents: &'c mut SourceContents<'a>,
 ) -> Option<FrameSourceTiles<'c>> {
     let (id, source) = layer_source_id(layer).and_then(|id| render_sources.get_key_value(id))?;
+    let sources = tile_store.source_map();
     Some(FrameSourceTiles::new(
         source.render_tiles(),
-        contents.of(Some((id.as_str(), source)), tile_store),
+        contents.of(Some((id.as_str(), source)), sources),
         found,
-        source.clip_occluders(tile_store),
+        source.clip_occluders(sources),
     ))
 }
 
