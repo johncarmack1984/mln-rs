@@ -37,7 +37,7 @@ pub use feel::{CameraAxis, CameraDetents, CameraNotch, CameraNotches, Detent, MA
 pub use frame_transform::{ClipDepthRange, FrameTransform};
 #[cfg(test)]
 pub(crate) use ground::GroundHit;
-pub(crate) use map_view::{ApparentZoom, MercatorZoom};
+pub(crate) use map_view::{ApparentZoom, GroundZoom, MercatorZoom};
 pub use map_view::{Camera, LogicalExtent, MapView, ViewProjection, Viewport};
 pub use mode::{ConstrainMode, GlobePanMode};
 pub(crate) use options::fit_camera_on;

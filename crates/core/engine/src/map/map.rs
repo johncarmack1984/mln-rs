@@ -1647,7 +1647,7 @@ impl Map {
             fitted = fit(&trial, &padding, max_zoom)?;
         }
         if !converged {
-            let floor = ApparentZoom::from_limit(state.limits().min_zoom);
+            let floor = state.view().params().projection.ground_zoom(ApparentZoom::from_limit(state.limits().min_zoom));
             pitch = domain.pitch(floor).clamp_resting(pitch);
             bearing = domain.bearing(floor, None).unwrap_or(bearing);
             // If two geometries alternate at a projection boundary, a

@@ -740,7 +740,14 @@ typedef enum mln_pitch_limit_kind : uint32_t {
   MLN_PITCH_LIMIT_KIND_CURVE = 1,
 } mln_pitch_limit_kind;
 
-/** Parameters of a zoom-curved pitch ceiling. */
+/**
+ * Parameters of a zoom-curved pitch ceiling.
+ *
+ * `low_zoom` and `high_zoom` are ground zooms: the Web Mercator zoom that shows
+ * the equator at the scale the camera shows its ground. In a registered
+ * projection, that is its zoom shifted by the ratio of the Earth's
+ * circumference to the width of its zoom 0 world in the meters it declares.
+ */
 typedef struct mln_pitch_limit_curve {
   double low_zoom;
   double high_zoom;
@@ -781,7 +788,10 @@ typedef enum mln_bearing_limit_kind : uint32_t {
 
 /** Parameters of a zoom-gated bearing lock. */
 typedef struct mln_bearing_limit_locked_below {
-  /** Apparent zoom below which bearing locks to `bearing`. */
+  /**
+   * Ground zoom below which bearing locks to `bearing`, as
+   * `mln_pitch_limit_curve` defines it.
+   */
   double min_zoom;
   /** The locked bearing, in degrees clockwise from north. */
   double bearing;

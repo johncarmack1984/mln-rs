@@ -255,7 +255,7 @@ impl Transform {
         }
         if r.pitch == Regime::Resting
             && e.pitch.is_enabled()
-            && domain.pitch(self.view().apparent_zoom()).is_overscrolled(self.view().pitch())
+            && domain.pitch(self.view().ground_zoom()).is_overscrolled(self.view().pitch())
         {
             r.pitch = Regime::Elastic;
         }
@@ -311,7 +311,7 @@ impl Transform {
         mln_style::math::rad2deg(
             self.state
                 .domain()
-                .pitch(self.state.apparent_zoom_at(MercatorZoom::from_public(resolved_zoom), lat))
+                .pitch(self.state.ground_zoom_at(MercatorZoom::from_public(resolved_zoom), lat))
                 .step(self.view().pitch(), mln_style::math::deg2rad(pitch_delta_deg)),
         )
     }
@@ -384,7 +384,7 @@ impl Transform {
             springs.scalars[2] = self
                 .state
                 .domain()
-                .pitch(projection.apparent_zoom(rest_zoom, rest_lat))
+                .pitch(projection.ground_zoom(projection.apparent_zoom(rest_zoom, rest_lat)))
                 .spring_from_release(self.view().pitch(), v, e.pitch.spring());
         }
         if e.bearing.is_enabled()
@@ -870,7 +870,7 @@ impl Transform {
             let step_regimes = self.physics_regimes(false, r.pan == Regime::Elastic);
             self.place_scalar(axis, raw, anchor, step_regimes);
         } else {
-            let target = self.state.domain().pitch(self.view().apparent_zoom()).clamp_resting(raw);
+            let target = self.state.domain().pitch(self.view().ground_zoom()).clamp_resting(raw);
             if target != before {
                 self.place_scalar(axis, target, anchor, regimes);
             }
@@ -884,7 +884,7 @@ impl Transform {
                 let c = self.state.limits().elasticity.pitch;
                 (
                     c.is_enabled(),
-                    self.state.domain().pitch(self.view().apparent_zoom()),
+                    self.state.domain().pitch(self.view().ground_zoom()),
                     self.view().pitch(),
                     mln_style::math::deg2rad(vel),
                     c.spring(),

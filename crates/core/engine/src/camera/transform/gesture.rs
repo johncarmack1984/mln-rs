@@ -274,7 +274,7 @@ impl Transform {
     fn is_bearing_locked_for(&self, camera: &CameraOptions) -> bool {
         let mut preview = *camera;
         let (_, target) = self.destination(&mut preview, AxisRegimes::RESTING);
-        self.bearing_latch.eval_at(self.state.limits().bearing, target.apparent_zoom()).is_some()
+        self.bearing_latch.eval_at(self.state.limits().bearing, target.ground_zoom()).is_some()
     }
 
     fn update_camera_now(&mut self, mut cmd: super::Command, update: &CameraUpdate) {

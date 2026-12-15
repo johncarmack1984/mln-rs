@@ -356,7 +356,7 @@ fn momentum_pitches_a_padded_map_to_the_limit() {
     assert!(!transform.in_transition());
     assert_abs_diff_eq!(
         transform.view().pitch(),
-        transform.state().domain().pitch(transform.view().apparent_zoom()).rest_max,
+        transform.state().domain().pitch(transform.view().ground_zoom()).rest_max,
         epsilon = 1e-12
     );
 }

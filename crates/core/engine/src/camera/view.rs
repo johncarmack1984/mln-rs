@@ -24,7 +24,7 @@ use crate::camera::map_view::{Camera, LogicalExtent, MapView, ViewProjection, Vi
 use crate::camera::projection::{ProjectionData, mercator_tile_matrix};
 use crate::camera::tile_coordinate::TileCoordinate;
 use crate::camera::vertical_perspective_projection::VerticalPerspectiveProjection;
-use crate::camera::{ApparentZoom, MercatorZoom};
+use crate::camera::{ApparentZoom, GroundZoom, MercatorZoom};
 pub use crate::geo::NorthOrientation;
 use crate::geo::{EdgeInsets, ScreenCoordinate, world_size};
 use crate::tile::UnwrappedTileID;
@@ -101,6 +101,10 @@ impl Pose {
         let latitude =
             if projection.globe_transition() > 0.0 { self.center(projection.world()).latitude() } else { 0.0 };
         projection.apparent_zoom(MercatorZoom::from_scale(self.scale), latitude)
+    }
+
+    pub(crate) fn ground_zoom(&self, projection: &ViewProjection) -> GroundZoom {
+        projection.ground_zoom(self.apparent_zoom(projection))
     }
 }
 
@@ -446,9 +450,14 @@ impl View {
         self.world().unproject_from_center(&self.params().pose.focus, 1.0 / TILE_SIZE_D, wrap_mode)
     }
 
-    /// Zoom in the units used for motion and dynamic limits.
+    /// Zoom in the units used for motion.
     pub(crate) fn apparent_zoom(&self) -> ApparentZoom {
         self.params().pose.apparent_zoom(&self.params().projection)
+    }
+
+    /// Zoom in the units used for dynamic limits.
+    pub(crate) fn ground_zoom(&self) -> GroundZoom {
+        self.params().pose.ground_zoom(&self.params().projection)
     }
 
     /// The globe's radius in logical pixels.

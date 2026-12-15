@@ -1,7 +1,7 @@
 //! One view of a map: the camera, size and projection that a map snapshot or a
 //! rendered frame shows.
 
-use mln_style::crs::WorldMapping;
+use mln_style::crs::{MERCATOR, WorldMapping};
 use mln_style::error::Error;
 use mln_style::geo::LatLng;
 use mln_style::size::Size;
@@ -143,7 +143,7 @@ impl MercatorZoom {
     }
 }
 
-/// The planet's size on screen, also used for dynamic camera limits.
+/// The planet's size on screen.
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
 pub(crate) struct ApparentZoom(f64);
 
@@ -205,6 +205,35 @@ macro_rules! impl_zoom_ops {
             }
         }
     };
+}
+
+/// The ground's scale on screen, as the Web Mercator zoom that shows the
+/// equator at that scale, which dynamic camera limits read: it measures how
+/// much ground a view takes in, also in a registered projection whose world
+/// is much smaller or larger than the Earth.
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+pub(crate) struct GroundZoom(f64);
+
+impl GroundZoom {
+    pub(crate) fn from_limit(zoom: f64) -> Self {
+        Self(zoom)
+    }
+
+    pub(crate) fn as_f64(self) -> f64 {
+        self.0
+    }
+
+    pub(crate) fn max(self, other: Self) -> Self {
+        Self(self.0.max(other.0))
+    }
+}
+
+impl std::ops::Add<f64> for GroundZoom {
+    type Output = Self;
+
+    fn add(self, delta: f64) -> Self {
+        Self(self.0 + delta)
+    }
 }
 
 impl_zoom_ops!(MercatorZoom);
@@ -360,6 +389,22 @@ impl ViewProjection {
     /// The Mercator zoom that gives the same planet size at `latitude`.
     pub(crate) fn zoom_for_apparent(&self, apparent: ApparentZoom, latitude: f64) -> MercatorZoom {
         MercatorZoom(apparent.0 + self.zoom_offset(latitude))
+    }
+
+    /// The zoom that sets the ground's scale at `apparent`: the same on
+    /// Mercator and the globe, and shifted by the size of a registered
+    /// projection's world against the Earth's, from its declared meters.
+    pub(crate) fn ground_zoom(&self, apparent: ApparentZoom) -> GroundZoom {
+        GroundZoom(apparent.0 + self.ground_zoom_offset())
+    }
+
+    /// The apparent zoom that gives the ground the scale of `ground`.
+    pub(crate) fn apparent_for_ground(&self, ground: GroundZoom) -> ApparentZoom {
+        ApparentZoom(ground.0 - self.ground_zoom_offset())
+    }
+
+    fn ground_zoom_offset(&self) -> f64 {
+        (MERCATOR.world_extent_meters() / self.world().world_extent_meters()).log2()
     }
 
     /// The change in Mercator zoom between two latitudes at a fixed planet size.

@@ -22,7 +22,7 @@ use crate::camera::vertical_perspective_projection::VerticalPerspectiveProjectio
 use crate::camera::view::{
     NorthOrientation, Pose, View, ViewParams, max_mercator_horizon_angle, scale_zoom, zoom_scale,
 };
-use crate::camera::{ApparentZoom, MercatorZoom};
+use crate::camera::{ApparentZoom, GroundZoom, MercatorZoom};
 use crate::geo::{EdgeInsets, ScreenCoordinate, world_size};
 
 fn center_world_box(world: &WorldMapping, bounds: Option<&LatLngBounds>) -> WorldBox {
@@ -82,8 +82,8 @@ impl ResolvedPose {
         MercatorZoom::from_scale(self.pose.scale)
     }
 
-    pub(crate) fn apparent_zoom(&self) -> ApparentZoom {
-        self.pose.apparent_zoom(&self.projection)
+    pub(crate) fn ground_zoom(&self) -> GroundZoom {
+        self.pose.ground_zoom(&self.projection)
     }
 }
 
@@ -224,8 +224,9 @@ impl TransformState {
         self.projection_at(MercatorZoom::from_public(zoom)).globe_transition() > 0.0
     }
 
-    pub(crate) fn apparent_zoom_at(&self, zoom: MercatorZoom, latitude: f64) -> ApparentZoom {
-        self.projection_at(zoom).apparent_zoom(zoom, latitude)
+    pub(crate) fn ground_zoom_at(&self, zoom: MercatorZoom, latitude: f64) -> GroundZoom {
+        let projection = self.projection_at(zoom);
+        projection.ground_zoom(projection.apparent_zoom(zoom, latitude))
     }
 
     pub(super) fn pose_at_center(&self, center: LatLng) -> Pose {

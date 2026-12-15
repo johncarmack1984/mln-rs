@@ -15,7 +15,7 @@ use super::{
 use crate::camera::constraints::{AxisRegimes, Regime};
 use crate::camera::transform_state::ResolvedPose;
 use crate::camera::{
-    AnimationOptions, ApparentZoom, CameraOptions, MercatorZoom, TransformState, TransitionOutcome,
+    AnimationOptions, ApparentZoom, CameraOptions, GroundZoom, MercatorZoom, TransformState, TransitionOutcome,
     VerticalPerspectiveProjection, ViewProjection,
 };
 use crate::geo::EdgeInsets;
@@ -143,14 +143,18 @@ impl Flight {
 
         let lock = match state.limits().bearing {
             crate::camera::BearingLimit::LockedBelow { min_zoom, bearing: locked_deg }
-                if has_arc_apex && total_s > 0.0 && apex_apparent < ApparentZoom::from_limit(min_zoom) =>
+                if has_arc_apex
+                    && total_s > 0.0
+                    && apex_apparent < path.projection.apparent_for_ground(GroundZoom::from_limit(min_zoom)) =>
             {
                 let locked = mln_style::math::deg2rad(locked_deg);
                 let rotates = mln_style::math::wrap(path.from.bearing - locked, -PI, PI).abs() > 1e-6
                     || mln_style::math::wrap(path.to.bearing - locked, -PI, PI).abs() > 1e-6;
                 rotates.then(|| {
                     let d = (r0.cosh()
-                        / crate::camera::zoom_scale(path.start_zoom - ApparentZoom::from_limit(min_zoom)))
+                        / crate::camera::zoom_scale(
+                            path.start_zoom - path.projection.apparent_for_ground(GroundZoom::from_limit(min_zoom)),
+                        ))
                     .max(1.0)
                     .acosh();
                     BearingLock {
@@ -467,11 +471,11 @@ impl Transform {
             pose.pitch = pitch;
             self.state.resolve_pose(pose, CameraFields::POSITION, regimes, None)
         };
-        let apparent = endpoint.apparent_zoom();
+        let ground = endpoint.ground_zoom();
         let domain = self.state.domain_for(&endpoint.projection);
         let raw_pitch = pitch;
         pitch = if regimes.pitch == Regime::Elastic {
-            domain.pitch(apparent).clamp_elastic(pitch)
+            domain.pitch(ground).clamp_elastic(pitch)
         } else {
             endpoint.pose.pitch
         };
@@ -481,7 +485,7 @@ impl Transform {
             && (pitch - raw_pitch).abs() > 1e-12
             && (camera.pitch.is_some() || moves_limits);
 
-        let locked_bearing = domain.bearing(apparent, None);
+        let locked_bearing = domain.bearing(ground, None);
         let bearing_clamped = !elastic
             && (cmd.source == CameraChangeSource::Command || camera.bearing.is_some())
             && (camera.bearing.is_some() || moves_limits)
@@ -564,7 +568,8 @@ impl Transform {
                 Flight::solve(&path, &self.state, animation, travel == Travel::Timed);
             if travel == Travel::Fly
                 && camera.pitch.is_none()
-                && f64::max(path.from.pitch, pitch) > self.state.domain().pitch(apex_apparent).rest_max + 1e-6
+                && f64::max(path.from.pitch, pitch)
+                    > self.state.domain().pitch(path.projection.ground_zoom(apex_apparent)).rest_max + 1e-6
             {
                 implicit_zoom_fields |= CameraFields::PITCH;
             }

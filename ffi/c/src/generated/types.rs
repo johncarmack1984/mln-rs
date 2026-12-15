@@ -1536,7 +1536,12 @@ pub const MLN_PITCH_LIMIT_KIND_FIXED: mln_pitch_limit_kind = 0;
 pub const MLN_PITCH_LIMIT_KIND_CURVE: mln_pitch_limit_kind = 1;
 /// How a map's maximum pitch varies with zoom.
 pub type mln_pitch_limit_kind = u32;
-/// Parameters of a zoom-curved pitch ceiling.
+/** Parameters of a zoom-curved pitch ceiling.
+
+ `low_zoom` and `high_zoom` are ground zooms: the Web Mercator zoom that shows
+ the equator at the scale the camera shows its ground. In a registered
+ projection, that is its zoom shifted by the ratio of the Earth's
+ circumference to the width of its zoom 0 world in the meters it declares.*/
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct mln_pitch_limit_curve {
@@ -1578,7 +1583,8 @@ pub type mln_bearing_limit_kind = u32;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct mln_bearing_limit_locked_below {
-    /// Apparent zoom below which bearing locks to `bearing`.
+    /** Ground zoom below which bearing locks to `bearing`, as
+ `mln_pitch_limit_curve` defines it.*/
     pub min_zoom: f64,
     /// The locked bearing, in degrees clockwise from north.
     pub bearing: f64,

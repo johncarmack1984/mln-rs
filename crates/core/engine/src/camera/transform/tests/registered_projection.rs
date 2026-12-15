@@ -10,6 +10,7 @@ use mln_style::geo::{LatLng, LatLngBounds, WrapMode};
 use mln_style::range::Range;
 use mln_style::size::Size;
 use parking_lot::Mutex;
+use rstest::rstest;
 
 use super::super::Transform;
 use super::{ll, sc, unwrapped_center as center};
@@ -193,6 +194,29 @@ fn the_identity_places_the_center_in_its_square() {
     covered.sort();
     let touching = [(1, 0, 0), (1, 0, 1), (1, 1, 0), (1, 1, 1)];
     assert_eq!(touching.map(|(z, x, y)| OverscaledTileID::from_zxy(z, x, y)).to_vec(), covered);
+}
+
+/// The default limits tilt and turn the camera by how much ground it
+/// shows, not by the size of the world: zoom 1 shows about a hundred meters
+/// of the identity's 180 m world, and a continent of a polar projection's.
+#[rstest]
+#[case::a_world_of_meters(identity(), ll(0.0, 0.0), true)]
+#[case::an_earth_sized_world(mapping(crs::north_polar_stereographic("test:polar")), ll(80.0, 0.0), false)]
+fn default_limits_tilt_and_turn_the_camera_by_the_ground_it_shows(
+    #[case] world: WorldMapping,
+    #[case] center: LatLng,
+    #[case] free: bool,
+) {
+    let mut transform = transform_in(world, 512, 512);
+    transform.jump_to(&CameraOptions {
+        bearing: Some(-15.0),
+        pitch: Some(48.0),
+        ..camera(center.latitude(), center.longitude(), 1.0)
+    });
+
+    let (pitch, bearing) = if free { (48.0, -15.0) } else { (0.0, 0.0) };
+    assert_abs_diff_eq!(pitch, transform.view().pitch().to_degrees(), epsilon = 0.1);
+    assert_abs_diff_eq!(bearing, transform.view().bearing_rad().to_degrees(), epsilon = 1e-9);
 }
 
 /// The identity keeps the center inside its square, past Mercator's

@@ -9,7 +9,7 @@ use mln_style::expression::CubicBezierInterpolator;
 use mln_style::geo::LatLngBounds;
 use mln_style::math::{deg2rad, rad2deg};
 
-use crate::camera::ApparentZoom;
+use crate::camera::GroundZoom;
 use crate::camera::constants::{MAX_ZOOM, MIN_ZOOM, PITCH_MAX, PITCH_MIN};
 use crate::camera::mode::{ConstrainMode, GlobePanMode};
 use crate::camera::spring::Spring;
@@ -20,7 +20,15 @@ pub const MIN_FIELD_OF_VIEW: f64 = 0.1 * std::f64::consts::PI / 180.0;
 pub const MAX_FIELD_OF_VIEW: f64 = 150.0 * std::f64::consts::PI / 180.0;
 
 /// The camera's pitch ceiling in degrees, fixed or interpolated along a
-/// cubic Bézier curve between two apparent zoom levels.
+/// cubic Bézier curve between two ground zoom levels.
+///
+/// Zoom-dependent limits read the ground zoom: the Web Mercator zoom that
+/// shows the equator at the scale the camera shows its ground. On Mercator
+/// that is the zoom, and on the globe the zoom that sets the planet's size.
+/// A registered projection's world can be far smaller or larger than the
+/// Earth, so its zoom shifts by the ratio of the Earth's circumference to the
+/// width of its zoom 0 world in the meters it declares: a view of a few
+/// hundred meters of a floor plan tilts like a street, whatever its zoom.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PitchLimit {
     /// Constant pitch ceiling at every zoom level.
@@ -79,23 +87,23 @@ impl PitchLimit {
         }
     }
 
-    /// The pitch ceiling in degrees at `apparent_zoom`.
+    /// The pitch ceiling in degrees at `ground_zoom`.
     #[must_use]
-    pub fn at(self, apparent_zoom: f64) -> f64 {
+    pub fn at(self, ground_zoom: f64) -> f64 {
         match self {
             Self::Fixed(pitch) => pitch,
             Self::Curve { low_zoom, high_zoom, low_pitch, high_pitch, curve } => {
-                if !apparent_zoom.is_finite() || apparent_zoom >= high_zoom {
+                if !ground_zoom.is_finite() || ground_zoom >= high_zoom {
                     return high_pitch;
                 }
-                if apparent_zoom <= low_zoom {
+                if ground_zoom <= low_zoom {
                     return low_pitch;
                 }
                 let span = high_zoom - low_zoom;
                 if span <= 0.0 || !span.is_finite() {
                     return high_pitch;
                 }
-                let t = ((apparent_zoom - low_zoom) / span).clamp(0.0, 1.0);
+                let t = ((ground_zoom - low_zoom) / span).clamp(0.0, 1.0);
                 let s = curve.solve(t).clamp(0.0, 1.0);
                 low_pitch + (high_pitch - low_pitch) * s
             }
@@ -159,12 +167,12 @@ pub enum BearingLimit {
     /// Bearing is locked to `bearing` degrees at every zoom level.
     Locked { bearing: f64 },
     /// Bearing is free at high zoom and locks to `bearing` degrees below
-    /// `min_zoom` (evaluated in apparent zoom).
+    /// `min_zoom`, a ground zoom as [`PitchLimit`] defines it.
     LockedBelow { min_zoom: f64, bearing: f64 },
 }
 
 impl BearingLimit {
-    /// Default apparent zoom threshold below which bearing locks to north.
+    /// Default ground zoom threshold below which bearing locks to north.
     pub const DEFAULT_LOCKED_BELOW_ZOOM: f64 = 5.5;
 
     /// Always locked to north (`0°`).
@@ -200,24 +208,24 @@ impl BearingLimit {
         }
     }
 
-    /// The locked bearing in degrees at `apparent_zoom`, or `None` when
+    /// The locked bearing in degrees at `ground_zoom`, or `None` when
     /// bearing is free there.
     #[must_use]
-    pub fn locked_bearing_at(self, apparent_zoom: f64) -> Option<f64> {
+    pub fn locked_bearing_at(self, ground_zoom: f64) -> Option<f64> {
         match self {
             Self::Free => None,
             Self::Locked { bearing } => Some(bearing),
             Self::LockedBelow { min_zoom, bearing } => {
-                (apparent_zoom.is_finite() && apparent_zoom < min_zoom).then_some(bearing)
+                (ground_zoom.is_finite() && ground_zoom < min_zoom).then_some(bearing)
             }
         }
     }
 
-    /// The locked bearing in clockwise radians at `apparent_zoom`, or `None`
+    /// The locked bearing in clockwise radians at `ground_zoom`, or `None`
     /// when bearing is free there.
     #[must_use]
-    pub(crate) fn locked_bearing_rad_at(self, apparent_zoom: ApparentZoom) -> Option<f64> {
-        self.locked_bearing_at(apparent_zoom.as_f64()).map(deg2rad)
+    pub(crate) fn locked_bearing_rad_at(self, ground_zoom: GroundZoom) -> Option<f64> {
+        self.locked_bearing_at(ground_zoom.as_f64()).map(deg2rad)
     }
 
     /// Target bearing when locked, if this limit ever locks bearing.
@@ -404,7 +412,7 @@ pub struct CameraLimits {
     pub max_zoom: f64,
     /// The least pitch, in degrees.
     pub min_pitch: f64,
-    /// The pitch ceiling, in degrees (fixed or zoom-curved).
+    /// The pitch ceiling, in degrees (fixed, or curved by ground zoom).
     pub max_pitch: PitchLimit,
     /// Bearing constraint (in degrees).
     pub bearing: BearingLimit,
@@ -461,11 +469,11 @@ impl CameraLimits {
         }
     }
 
-    /// The resting maximum pitch at `apparent_zoom`, in degrees (never below
+    /// The resting maximum pitch at `ground_zoom`, in degrees (never below
     /// `min_pitch`).
     #[must_use]
-    pub fn max_pitch_at(&self, apparent_zoom: f64) -> f64 {
-        self.max_pitch.at(apparent_zoom).max(self.min_pitch)
+    pub fn max_pitch_at(&self, ground_zoom: f64) -> f64 {
+        self.max_pitch.at(ground_zoom).max(self.min_pitch)
     }
 
     pub(crate) fn min_pitch_rad(&self) -> f64 {
@@ -476,8 +484,8 @@ impl CameraLimits {
         deg2rad(self.max_pitch.max())
     }
 
-    pub(crate) fn max_pitch_rad_at(&self, apparent_zoom: ApparentZoom) -> f64 {
-        deg2rad(self.max_pitch_at(apparent_zoom.as_f64()))
+    pub(crate) fn max_pitch_rad_at(&self, ground_zoom: GroundZoom) -> f64 {
+        deg2rad(self.max_pitch_at(ground_zoom.as_f64()))
     }
 
     /// These limits with each zoom and pitch clamped to the range that any

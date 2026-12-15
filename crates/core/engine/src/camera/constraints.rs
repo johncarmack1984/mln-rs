@@ -15,8 +15,8 @@ use crate::camera::mode::ConstrainMode;
 use crate::camera::vertical_perspective_projection::VerticalPerspectiveProjection;
 use crate::camera::view::{NorthOrientation, Pose, scale_zoom, zoom_scale};
 use crate::camera::{
-    ApparentZoom, BearingLimit, CameraLimits, CameraOptions, MercatorZoom, Spring, TransformState, ViewProjection,
-    rubber_band, rubber_band_inv,
+    ApparentZoom, BearingLimit, CameraLimits, CameraOptions, GroundZoom, MercatorZoom, Spring, TransformState,
+    ViewProjection, rubber_band, rubber_band_inv,
 };
 use crate::geo::world_size;
 
@@ -89,40 +89,40 @@ pub(crate) struct BearingLatch {
 
 impl BearingLatch {
     pub(crate) fn from_state(state: &TransformState) -> Self {
-        Self { locked: state.domain().bearing(state.view().apparent_zoom(), None).is_some() }
+        Self { locked: state.domain().bearing(state.view().ground_zoom(), None).is_some() }
     }
 
     pub(crate) const fn is_locked(self) -> bool {
         self.locked
     }
 
-    pub(crate) fn eval_at(self, limit: BearingLimit, apparent: ApparentZoom) -> Option<f64> {
+    pub(crate) fn eval_at(self, limit: BearingLimit, ground: GroundZoom) -> Option<f64> {
         match limit {
             BearingLimit::Free => None,
             BearingLimit::Locked { bearing } => Some(bearing),
             BearingLimit::LockedBelow { min_zoom, bearing } => {
-                let threshold = ApparentZoom::from_limit(min_zoom);
-                (apparent < if self.locked { threshold + BEARING_LOCK_HYSTERESIS } else { threshold })
-                    .then_some(bearing)
+                let threshold = GroundZoom::from_limit(min_zoom);
+                (ground < if self.locked { threshold + BEARING_LOCK_HYSTERESIS } else { threshold }).then_some(bearing)
             }
         }
     }
 
     pub(crate) fn latch(&mut self, state: &TransformState, elastic_zoom: bool) -> Option<f64> {
-        let mut apparent = state.view().apparent_zoom();
+        let mut ground = state.view().ground_zoom();
         if elastic_zoom {
             let projection = &state.view().params().projection;
             let lat = state.view().center(WrapMode::Unwrapped).latitude();
             let floor = state.domain().zoom(lat, false).rest_min;
-            apparent = apparent.max(projection.apparent_zoom(MercatorZoom::from_public(floor), lat));
+            ground =
+                ground.max(projection.ground_zoom(projection.apparent_zoom(MercatorZoom::from_public(floor), lat)));
         }
-        let locked = self.eval_at(state.limits().bearing, apparent);
+        let locked = self.eval_at(state.limits().bearing, ground);
         self.locked = locked.is_some();
         locked
     }
 
     pub(crate) fn sync(&mut self, state: &TransformState) {
-        self.locked = state.domain().bearing(state.view().apparent_zoom(), None).is_some();
+        self.locked = state.domain().bearing(state.view().ground_zoom(), None).is_some();
     }
 
     pub(crate) fn set(&mut self, locked: bool) {
@@ -747,10 +747,10 @@ impl<'a> CameraDomain<'a> {
     }
 
     #[must_use]
-    pub(crate) fn pitch(&self, apparent: ApparentZoom) -> AxisDomain {
+    pub(crate) fn pitch(&self, ground: GroundZoom) -> AxisDomain {
         let limits = self.limits;
         let cfg = limits.elasticity.pitch;
-        let rest_max = limits.max_pitch_rad_at(apparent);
+        let rest_max = limits.max_pitch_rad_at(ground);
         let rest_min = limits.min_pitch_rad().min(rest_max);
         let max_over = if cfg.is_enabled() { cfg.max_overscroll_rad() } else { 0.0 };
         AxisDomain::new(
@@ -771,10 +771,10 @@ impl<'a> CameraDomain<'a> {
         AxisDomain::new(0.0, 0.0, -d, d, d, cfg.resistance, BEARING_EPS)
     }
 
-    pub(crate) fn bearing(&self, apparent: ApparentZoom, latch: Option<BearingLatch>) -> Option<f64> {
+    pub(crate) fn bearing(&self, ground: GroundZoom, latch: Option<BearingLatch>) -> Option<f64> {
         match latch {
-            None => self.limits.bearing.locked_bearing_rad_at(apparent),
-            Some(l) if l.is_locked() => l.eval_at(self.limits.bearing, apparent).map(mln_style::math::deg2rad),
+            None => self.limits.bearing.locked_bearing_rad_at(ground),
+            Some(l) if l.is_locked() => l.eval_at(self.limits.bearing, ground).map(mln_style::math::deg2rad),
             Some(_) => None,
         }
     }
@@ -811,9 +811,9 @@ impl<'a> CameraDomain<'a> {
         if [pose.padding.top, pose.padding.left, pose.padding.bottom, pose.padding.right].into_iter().any(f64::is_nan) {
             pose.padding = current.padding;
         }
-        let apparent = pose.apparent_zoom(self.projection);
+        let ground = pose.ground_zoom(self.projection);
         let pitch = match regimes.pitch {
-            Regime::Resting => self.pitch(apparent).clamp_resting(pose.pitch),
+            Regime::Resting => self.pitch(ground).clamp_resting(pose.pitch),
             Regime::PhysicalOnly => pose.pitch.clamp(PITCH_MIN, PITCH_MAX),
             Regime::Elastic => pose.pitch,
         };
@@ -821,7 +821,7 @@ impl<'a> CameraDomain<'a> {
             pose.pitch = pitch;
         }
         if regimes.bearing == Regime::Resting
-            && let Some(locked) = self.bearing(apparent, latch)
+            && let Some(locked) = self.bearing(ground, latch)
             && mln_style::math::wrap(pose.bearing - locked, -PI, PI).abs() > 1e-12
         {
             pose.bearing = locked;
