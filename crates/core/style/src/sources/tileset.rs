@@ -136,7 +136,8 @@ fn convert_options(value: &Convertible<'_>, tiles: SourceKind) -> Result<Tileset
         return Err("source must have a url or tiles".to_owned());
     }
     let tile_size = optional_member(value, "tileSize", |size| {
-        size.to_number().filter(|size| (0.0..=f32::from(u16::MAX)).contains(size)).map(|size| size as u16)
+        let minimum = if tiles == SourceKind::Geometry { 0.0 } else { 1.0 };
+        size.to_number().filter(|size| (minimum..=f32::from(u16::MAX)).contains(size)).map(|size| size as u16)
     })?;
     // A vector source's tiles are always the default size.
     let tile_size = if tiles == SourceKind::Geometry {
