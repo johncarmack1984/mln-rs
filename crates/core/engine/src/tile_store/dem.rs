@@ -105,9 +105,6 @@ pub(crate) fn neighbors(id: &OverscaledTileID) -> impl Iterator<Item = (Offset, 
 /// of `border`, its neighbour's at `offset`, and `border`'s from `tile`'s, if
 /// `border` is renderable.
 pub(crate) fn backfill_pair(tile: &mut Contents, border: &mut Contents, offset: Offset) {
-    if !border.is_renderable() {
-        return;
-    }
     let (Contents::Dem(tile), Contents::Dem(border)) = (tile, border) else {
         return;
     };

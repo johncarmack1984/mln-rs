@@ -378,12 +378,12 @@ impl OneTile {
 
     /// Gives a geometry tile `data`, as a load of its own.
     pub(crate) fn set_data(&mut self, data: Option<crate::tile::TileData>) {
-        self.with(|tile| tile.take_data(data, false));
+        self.with(|tile| tile.take_data(data));
     }
 
     /// Gives raster tile `id` the image `data`, as a load of its own.
     pub(crate) fn set_image(&mut self, id: &crate::tile::OverscaledTileID, data: Option<crate::storage::Data>) {
-        self.with_at(id, |tile| tile.take_image(data, false));
+        self.with_at(id, |tile| tile.take_image(data));
     }
 
     /// Gives tile `id` no data, as a load that finds the tileset has no

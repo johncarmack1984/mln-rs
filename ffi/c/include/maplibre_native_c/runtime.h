@@ -344,7 +344,6 @@ typedef enum mln_tile_operation : uint32_t {
   MLN_TILE_OPERATION_END_PARSE = 5,
   MLN_TILE_OPERATION_ERROR = 6,
   MLN_TILE_OPERATION_CANCELLED = 7,
-  MLN_TILE_OPERATION_NULL = 8,
 } mln_tile_operation;
 
 /** The kind of a resource that the library loads. */

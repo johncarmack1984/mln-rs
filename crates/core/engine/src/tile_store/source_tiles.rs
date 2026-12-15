@@ -125,6 +125,9 @@ struct Rendered {
     /// For an entry the view left, held so that its symbols fade out, how
     /// many placements had committed when it left.
     held_since: Option<u64>,
+    /// The time of the continuous update that started rendering the entry,
+    /// since it last did, from which a layer that fades tiles in fades it.
+    shown_since: Option<Instant>,
     /// Whether the tile draws a visible layer here.
     needs_rendering: bool,
     /// How the tile fades, while it does.
@@ -151,7 +154,7 @@ pub(crate) struct TileFade {
 
 impl Rendered {
     fn ideal(key: OverscaledTileID) -> Self {
-        Rendered { key, held_since: None, needs_rendering: false, fade: None, mask: TileMask::Whole }
+        Rendered { key, held_since: None, shown_since: None, needs_rendering: false, fade: None, mask: TileMask::Whole }
     }
 
     fn is_held(&self) -> bool {
@@ -705,15 +708,11 @@ impl SourceTiles {
         for (&id, &key) in &scratch.plan.rendered {
             debug_assert!(self.tile(&key).is_some_and(Tile::is_renderable));
             let previous = scratch.previously_rendered.remove(&id).filter(|previous| previous.key == key);
-            if previous.is_none() {
-                // Fades start from the update that starts rendering the tile.
-                if let Some(slot) = self.tiles.get_mut(&key) {
-                    slot.tile.shown_since = parameters.time;
-                }
-            }
-            // A fade in keeps the image it started from.
+            // Fades start from the update that starts rendering the entry, and
+            // keep their start time and fade-in parent while it stays rendered.
+            let shown_since = previous.as_ref().map_or(parameters.time, |previous| previous.shown_since);
             let fade = previous.and_then(|previous| previous.fade).filter(|fade| fade.fade_in);
-            self.rendered.insert(id, Rendered { fade, ..Rendered::ideal(key) });
+            self.rendered.insert(id, Rendered { shown_since, fade, ..Rendered::ideal(key) });
         }
 
         // An entry the view left stays, held, until enough placements have
@@ -808,8 +807,9 @@ impl SourceTiles {
                 continue;
             };
             let renderable = tile.is_renderable();
-            let loading_near =
-                tile.load.necessity == TileNecessity::Required && !tile.load.failed && wanted.is_near(&id);
+            let loading_near = tile.load.necessity == TileNecessity::Required
+                && !tile.load.is_failed_retrying()
+                && wanted.is_near(&id);
             if relayout {
                 self.release(&id, ctx);
             } else if renderable {
@@ -1070,7 +1070,9 @@ impl SourceTiles {
             .tiles
             .values()
             .filter(|slot| {
-                slot.place.is_cached() && !slot.tile.is_renderable() && (slot.tile.load.failed || !keep(&slot.tile.id))
+                slot.place.is_cached()
+                    && !slot.tile.is_renderable()
+                    && (slot.tile.load.is_failed_retrying() || !keep(&slot.tile.id))
             })
             .map(|slot| slot.tile.id)
             .collect();

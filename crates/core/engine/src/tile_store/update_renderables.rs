@@ -11,6 +11,7 @@ use mln_style::range::Range;
 
 use crate::tile::tile_range::TileRange;
 use crate::tile::{OverscaledTileID, UnwrappedTileID};
+use crate::tile_store::loading::StandIn;
 use crate::tile_store::tile::{TileLoadOrder, TileNecessity};
 
 /// State of an existing cover tile observed in a single lookup during cover
@@ -18,11 +19,10 @@ use crate::tile_store::tile::{TileLoadOrder, TileNecessity};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TileStatus {
     pub(crate) renderable: bool,
-    pub(crate) tried_cache: bool,
+    pub(crate) tried_optional: bool,
     pub(crate) loaded: bool,
-    /// The lowest zoom level of a parent that may stand in for the tile,
-    /// which its source said it doesn't have; `None` doesn't limit it.
-    pub(crate) lowest_stand_in: Option<u8>,
+    /// Which tiles may stand in while this tile is non-renderable.
+    pub(crate) stand_in: StandIn,
 }
 
 /// How strongly a tile should be kept and loaded after cover planning.
@@ -171,12 +171,12 @@ fn probe_children<S: CoverStorage>(
     ideal_data_tile_id: OverscaledTileID,
     ideal_render_tile_id: UnwrappedTileID,
     zoom_range_max: u8,
-    lowest_stand_in: Option<u8>,
+    stand_in: StandIn,
     render: bool,
     plan: &mut CoverPlan,
     rank: &mut usize,
 ) -> (bool, bool) {
-    if lowest_stand_in.is_some() {
+    if matches!(stand_in, StandIn::Missing { .. }) {
         return (false, false);
     }
     let child_z = i32::from(ideal_data_tile_id.overscaled_z) + 1;
@@ -224,10 +224,14 @@ fn ascend_parents<S: CoverStorage>(
     plan: &mut CoverPlan,
     rank: &mut usize,
 ) -> bool {
-    let mut parent_has_tried_optional = ideal_status.tried_cache;
+    let mut parent_has_tried_optional = ideal_status.tried_optional;
     let mut parent_is_loaded = ideal_status.loaded;
     let mut overscaled_z = i32::from(ideal_data_tile_id.overscaled_z) - 1;
-    let mut lowest_z = i32::from(request.zoom_range.min).max(ideal_status.lowest_stand_in.map_or(0, i32::from));
+    let lowest_stand_in = match ideal_status.stand_in {
+        StandIn::Normal => None,
+        StandIn::Missing { lowest_zoom } => lowest_zoom,
+    };
+    let mut lowest_z = i32::from(request.zoom_range.min).max(lowest_stand_in.map_or(0, i32::from));
     if let Some(max_parent_overscale_factor) = request.max_parent_overscale_factor {
         lowest_z = lowest_z.max(i32::from(ideal_data_tile_id.overscaled_z) - i32::from(max_parent_overscale_factor));
     }
@@ -249,7 +253,7 @@ fn ascend_parents<S: CoverStorage>(
             // Adopt an existing parent's cache probe so a ready grandparent in
             // cache can stand in, but only escalate to network (`Required`)
             // once every finer tile down to this parent finished without data.
-            parent_has_tried_optional = parent_status.tried_cache;
+            parent_has_tried_optional = parent_status.tried_optional;
             parent_is_loaded &= parent_status.loaded;
 
             if parent_status.renderable {
@@ -298,7 +302,7 @@ fn plan_targets<S: CoverStorage>(
             ideal_data_tile_id,
             ideal_render_tile_id,
             zoom_range.max,
-            ideal_status.lowest_stand_in,
+            ideal_status.stand_in,
             render,
             plan,
             rank,
@@ -308,7 +312,8 @@ fn plan_targets<S: CoverStorage>(
         }
 
         let parent_found = ascend_parents(storage, ideal_data_tile_id, ideal_status, request, render, plan, rank);
-        if render && !(child_found || parent_found) && ideal_status.lowest_stand_in.is_none() {
+        let is_missing = matches!(ideal_status.stand_in, StandIn::Missing { .. });
+        if render && !(child_found || parent_found) && !is_missing {
             storage.for_each_renderable(zoom_range.max, &mut |prefetched_id| {
                 if prefetched_id.is_child_of(&ideal_data_tile_id) {
                     retain_in_band(plan, prefetched_id, TileNecessity::Optional, true, rank);

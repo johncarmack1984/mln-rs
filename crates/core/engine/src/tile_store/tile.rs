@@ -4,7 +4,6 @@
 use std::sync::Arc;
 
 use mln_style::layer::SourceKind;
-use mln_style::time::Instant;
 
 use crate::layer::tile_layout::Dependencies;
 use crate::log_target;
@@ -83,8 +82,6 @@ pub enum TileOperation {
     Error,
     /// Loading of a tile was cancelled
     Cancelled,
-    /// No operation has taken place
-    NullOp,
 }
 
 pub(crate) struct Shown {
@@ -126,17 +123,11 @@ pub(crate) struct Tile {
     pub(crate) load: Load,
     pub(crate) pipeline: Pipeline,
     pub(crate) shown: Option<Shown>,
-    /// The tile has shown contents, failed, or heard its data is still fresh
-    /// since it last started loading: it has done what it can for now.
-    pub(super) settled: bool,
-    /// The time of the continuous update that started rendering the tile,
-    /// since it last did, from which a layer that fades tiles in fades it.
-    pub(crate) shown_since: Option<Instant>,
 }
 
 impl Tile {
     pub(crate) fn new(id: OverscaledTileID, load: Load, pipeline: Pipeline) -> Self {
-        Tile { id, load, pipeline, shown: None, settled: false, shown_since: None }
+        Tile { id, load, pipeline, shown: None }
     }
 
     pub(crate) fn contents(&self) -> Option<&Contents> {
@@ -151,21 +142,21 @@ impl Tile {
 
     /// Whether the tile can draw, if only some of its layers.
     pub(crate) fn is_renderable(&self) -> bool {
-        self.contents().is_some_and(Contents::is_renderable)
+        self.shown.is_some()
     }
 
     pub(crate) fn is_settled(&self) -> bool {
-        self.settled
+        self.load.is_settled()
     }
 
     pub(crate) fn is_pending(&self) -> bool {
-        self.pipeline.is_pending(self.settled)
+        self.pipeline.is_active()
     }
 
     /// Whether the tile has done all it can to become renderable, which it
     /// may not be.
     pub(crate) fn is_complete(&self) -> bool {
-        self.settled && !self.is_pending()
+        self.load.is_settled() && !self.pipeline.is_active()
     }
 
     /// Whether every file that the tile's shown buckets draw with has loaded
@@ -211,11 +202,14 @@ impl Tile {
             SourceKind::Raster => "Raster",
             SourceKind::RasterDem => "RasterDEM",
         };
-        let yes = |value: bool| if value { "yes" } else { "no" };
-        tracing::info!(target: log_target::GENERAL, "Tile::Kind: {kind}");
-        tracing::info!(target: log_target::GENERAL, "Tile::id: {}", self.id);
-        tracing::info!(target: log_target::GENERAL, "Tile::renderable: {}", yes(self.is_renderable()));
-        tracing::info!(target: log_target::GENERAL, "Tile::complete: {}", yes(self.is_complete()));
-        tracing::info!(target: log_target::GENERAL, "Tile::loaded: {}", yes(self.settled));
+        tracing::info!(
+            target: log_target::GENERAL,
+            kind,
+            id = %self.id,
+            renderable = self.is_renderable(),
+            complete = self.is_complete(),
+            loaded = self.is_settled(),
+            "tile debug state",
+        );
     }
 }

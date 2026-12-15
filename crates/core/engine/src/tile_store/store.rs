@@ -151,7 +151,7 @@ impl StoreContext {
     /// The resume of `waiting`'s job, once the stores have all it needs or
     /// know them missing: packed into the atlas.
     pub(crate) fn resolve(&mut self, waiting: &mut Waiting) -> Option<Resume> {
-        let Waiting { lane, needs, wait, images: seen } = waiting;
+        let Waiting { needs, wait, images: seen } = waiting;
         let revisions = (self.glyphs.revision(), self.images.revision(), self.layer_resources.revision());
         if wait.revisions == Some(revisions) {
             return None;
@@ -197,7 +197,7 @@ impl StoreContext {
             failed_layer_resources: layer_resources.failed,
             held_layer_resources: std::mem::take(&mut wait.layer_resources.held),
         };
-        Some(Resume { lane: Some(*lane), known: std::mem::take(needs), answer, images: Arc::clone(seen) })
+        Some(Resume { known: std::mem::take(needs), answer, images: Arc::clone(seen) })
     }
 }
 
@@ -361,9 +361,9 @@ impl TileStore {
         for source in self.sources.values_mut() {
             source.update_each(
                 &mut self.ctx,
-                |slot| slot.tile.pipeline.lane().is_some(),
+                |slot| slot.tile.pipeline.in_flight().is_some(),
                 |tile| {
-                    if let Some(lane) = tile.tile().pipeline.lane() {
+                    if let Some(lane) = tile.tile().pipeline.in_flight().map(|job| job.lane) {
                         tile.lane_lost(lane);
                     }
                 },
@@ -519,7 +519,7 @@ impl TileStore {
                 self.ctx.jobs.lost(lane);
                 self.ctx.layer_resources.lane_lost(lane);
                 for source in self.sources.values_mut() {
-                    let holds = |slot: &Slot| slot.tile.pipeline.lane() == Some(lane);
+                    let holds = |slot: &Slot| slot.tile.pipeline.in_flight().is_some_and(|job| job.lane == lane);
                     source.update_each(&mut self.ctx, holds, |tile| tile.lane_lost(lane));
                 }
             }

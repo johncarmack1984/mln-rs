@@ -30,9 +30,9 @@ pub(super) struct CoverScratch {
     /// Snapshot of entries left behind from `previously_rendered` for fade-out holds.
     pub(super) previously: Vec<(UnwrappedTileID, OverscaledTileID, Option<u64>)>,
     /// Snapshot of currently rendered entries during [`fade_tiles`].
-    pub(super) fade_rendered: Vec<(UnwrappedTileID, OverscaledTileID, Option<TileFade>)>,
+    pub(super) fade_rendered: Vec<(UnwrappedTileID, OverscaledTileID, Option<Instant>, Option<TileFade>)>,
     /// Snapshot of previously rendered entries during [`fade_tiles`].
-    pub(super) fade_previously: Vec<(UnwrappedTileID, OverscaledTileID)>,
+    pub(super) fade_previously: Vec<(UnwrappedTileID, OverscaledTileID, Option<Instant>)>,
     /// Scratch renderables list for `update_tile_masks`.
     pub(super) mask_renderables: Vec<(UnwrappedTileID, bool)>,
     /// Scratch occluders list for `update_tile_masks`.
@@ -113,9 +113,9 @@ impl CoverStorage for CoverTileStorage<'_, '_> {
         match self.source.tiles.get(id) {
             Some(slot) if !slot.place.is_cached() => Some(TileStatus {
                 renderable: slot.tile.is_renderable(),
-                tried_cache: slot.tile.load.tried_optional,
-                loaded: slot.tile.is_settled(),
-                lowest_stand_in: slot.tile.load.lowest_stand_in,
+                tried_optional: slot.tile.load.tried_optional,
+                loaded: slot.tile.is_complete(),
+                stand_in: slot.tile.load.stand_in,
             }),
             _ => None,
         }
@@ -170,13 +170,14 @@ pub(super) fn fade_tiles(
     ctx: &mut StoreContext,
 ) {
     scratch.fade_rendered.clear();
-    scratch.fade_rendered.extend(source.rendered.iter().map(|(&id, entry)| (id, entry.key, entry.fade)));
+    scratch
+        .fade_rendered
+        .extend(source.rendered.iter().map(|(&id, entry)| (id, entry.key, entry.shown_since, entry.fade)));
     for i in 0..scratch.fade_rendered.len() {
-        let Some(&(id, key, started)) = scratch.fade_rendered.get(i) else {
+        let Some(&(id, key, shown_since, started)) = scratch.fade_rendered.get(i) else {
             break;
         };
-        let elapsed =
-            source.tile(&key).and_then(|tile| tile.shown_since).map(|since| now.saturating_duration_since(since));
+        let elapsed = shown_since.map(|since| now.saturating_duration_since(since));
         let fade = match elapsed {
             Some(elapsed) if elapsed < duration => {
                 let parent = match started {
@@ -195,9 +196,11 @@ pub(super) fn fade_tiles(
     }
 
     scratch.fade_previously.clear();
-    scratch.fade_previously.extend(scratch.previously_rendered.iter().map(|(&id, entry)| (id, entry.key)));
+    scratch
+        .fade_previously
+        .extend(scratch.previously_rendered.iter().map(|(&id, entry)| (id, entry.key, entry.shown_since)));
     for i in 0..scratch.fade_previously.len() {
-        let Some(&(id, key)) = scratch.fade_previously.get(i) else {
+        let Some(&(id, key, shown_since)) = scratch.fade_previously.get(i) else {
             break;
         };
         if source.rendered.contains_key(&id) || !source.tile(&key).is_some_and(Tile::is_renderable) {
@@ -209,7 +212,7 @@ pub(super) fn fade_tiles(
         // Optional, so that it requests nothing.
         scratch.plan.retain_optional_tail(key);
         let fade = TileFade { parent: Some(parent), elapsed: fade.elapsed, fade_in: false };
-        source.rendered.insert(id, Rendered { fade: Some(fade), ..Rendered::ideal(key) });
+        source.rendered.insert(id, Rendered { shown_since, fade: Some(fade), ..Rendered::ideal(key) });
     }
 }
 

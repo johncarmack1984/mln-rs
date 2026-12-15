@@ -905,10 +905,12 @@ impl TilesetTile {
     }
 
     /// The tile's data failed: it isn't fresh, and the tile no longer holds
-    /// it for the tiles cut from it.
+    /// it for the tiles cut from it or considers its hash unchanged.
     fn drop_data(&mut self) {
         self.from_network = false;
         self.held = None;
+        self.data_hash = None;
+        self.has_data = false;
     }
 
     /// Whether the tile's data came from the network and hasn't expired at

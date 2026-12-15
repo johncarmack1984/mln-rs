@@ -27,8 +27,9 @@ pub(crate) enum Pipeline {
 pub(crate) struct Layout {
     /// A resume shares its first try's generation.
     pub(crate) generation: u64,
-    /// The last load's data, kept for relayouts and lost lanes.
-    pub(crate) data: Option<LayoutData>,
+    /// The last load's geometry data, kept for relayouts and lost lanes.
+    /// `None` before data arrives, or when the tile is empty, missing, or reset.
+    pub(crate) data: Option<LoadedGeometry>,
     pub(crate) style: Option<Arc<SourceStyle>>,
     /// `first_load` is set as each job starts.
     pub(crate) params: LayoutParams,
@@ -36,21 +37,24 @@ pub(crate) struct Layout {
 }
 
 #[derive(Clone)]
-pub(crate) struct LayoutData {
+pub(crate) struct LoadedGeometry {
     pub(crate) key: DataKey,
-    pub(crate) data: Option<TileData>,
-    /// The tileset has no tile here: one of another zoom level draws instead.
-    pub(crate) missing: bool,
+    pub(crate) data: TileData,
 }
 
 pub(crate) enum LayoutWork {
-    /// Nothing to do for this generation.
-    Current,
-    /// This generation's first try is next, once there are data and style.
-    Outdated,
+    /// No work needed for the current generation.
+    Idle,
+    /// Needs a first-try layout once `data.is_some() && style.is_some()`.
+    Queued,
+    /// Current generation job in flight.
     Running(Running),
+    /// Stale job in flight; when its reply drops, transitions to `Queued` if
+    /// `requeue` else `Idle`.
+    Superseded { job: InFlight, requeue: bool },
+    /// A first try answered `NeedsDeps`; resolving dependencies on the render thread.
     Waiting(Waiting),
-    /// A resume waiting for a lane. A first try waits as `Outdated`.
+    /// Dependencies resolved; resume waiting for a lane.
     Ready(Resume),
 }
 
@@ -80,16 +84,12 @@ pub(crate) struct DependencyWait {
 
 /// A first try that answered `NeedsDeps`.
 pub(crate) struct Waiting {
-    pub(crate) lane: Lane,
     pub(crate) needs: Dependencies,
     pub(crate) wait: DependencyWait,
     pub(crate) images: Arc<VecSet<String>>,
 }
 
 pub(crate) struct Resume {
-    /// The lane whose worker kept what the first try discovered; `None`
-    /// once a worker lacked the data.
-    pub(crate) lane: Option<Lane>,
     pub(crate) known: Dependencies,
     pub(crate) answer: Answer,
     pub(crate) images: Arc<VecSet<String>>,
@@ -104,14 +104,10 @@ pub(crate) struct Decode {
 
 /// A decode holds an image only while it is queued or in flight.
 pub(crate) enum DecodeWork {
-    Current,
+    Idle,
     Queued(Data),
-    /// Stale unless its generation is current. `image` is the current
-    /// generation's, kept for a lost lane or a stale reply.
-    Running {
-        job: InFlight,
-        image: Option<Data>,
-    },
+    Running { job: InFlight, image: Data },
+    Superseded { job: InFlight, next: Option<Data> },
 }
 
 /// Whether `result`, of a job that got the images `then`, branched on one
@@ -134,14 +130,14 @@ impl Pipeline {
     /// The pipeline of a tile of a source of `kind`, whose elevations, for
     /// a raster-dem source, are of `encoding`.
     pub(crate) fn new(kind: SourceKind, encoding: RasterEncoding, generation: u64, params: LayoutParams) -> Self {
-        let decode = |dem| Pipeline::Decode(Decode { generation, dem, work: DecodeWork::Current });
+        let decode = |dem| Pipeline::Decode(Decode { generation, dem, work: DecodeWork::Idle });
         match kind {
             SourceKind::Geometry | SourceKind::None | SourceKind::Any => Pipeline::Layout(Box::new(Layout {
                 generation,
                 data: None,
                 style: None,
                 params,
-                work: LayoutWork::Outdated,
+                work: LayoutWork::Idle,
             })),
             SourceKind::Raster => decode(None),
             SourceKind::RasterDem => decode(Some(encoding)),
@@ -162,20 +158,20 @@ impl Pipeline {
         }
     }
 
-    /// Whether work is under way or to start. An outdated layout with its
-    /// style is pending while it has data to lay out, and while it waits for
-    /// data until the tile settles without any, so that a tile isn't complete
-    /// before its load answers.
-    pub(crate) fn is_pending(&self, settled: bool) -> bool {
+    /// Whether work for the current generation is queued, in flight, waiting
+    /// on dependencies, or ready to resume.
+    pub(crate) fn is_active(&self) -> bool {
         match self {
             Pipeline::Layout(layout) => match &layout.work {
-                LayoutWork::Current => false,
-                LayoutWork::Outdated => layout.style.is_some() && (layout.data.is_some() || !settled),
-                LayoutWork::Running(_) | LayoutWork::Waiting(_) | LayoutWork::Ready(_) => true,
+                LayoutWork::Idle => false,
+                LayoutWork::Superseded { requeue, .. } => *requeue,
+                LayoutWork::Queued | LayoutWork::Running(_) | LayoutWork::Waiting(_) | LayoutWork::Ready(_) => true,
             },
-            Pipeline::Decode(decode) => {
-                matches!(decode.work, DecodeWork::Queued(_) | DecodeWork::Running { image: Some(_), .. })
-            }
+            Pipeline::Decode(decode) => match &decode.work {
+                DecodeWork::Idle => false,
+                DecodeWork::Superseded { next, .. } => next.is_some(),
+                DecodeWork::Queued(_) | DecodeWork::Running { .. } => true,
+            },
         }
     }
 
@@ -184,48 +180,56 @@ impl Pipeline {
         match self {
             Pipeline::Layout(layout) => match &layout.work {
                 LayoutWork::Waiting(_) | LayoutWork::Ready(_) => true,
-                LayoutWork::Outdated => layout.data.is_some() && layout.style.is_some(),
-                LayoutWork::Current | LayoutWork::Running(_) => false,
+                LayoutWork::Queued => layout.data.is_some() && layout.style.is_some(),
+                LayoutWork::Idle | LayoutWork::Running(_) | LayoutWork::Superseded { .. } => false,
             },
             Pipeline::Decode(decode) => matches!(decode.work, DecodeWork::Queued(_)),
         }
     }
 
+    /// The job currently in flight on a worker, whether current or superseded.
     pub(crate) fn in_flight(&self) -> Option<&InFlight> {
         match self {
             Pipeline::Layout(layout) => match &layout.work {
                 LayoutWork::Running(running) => Some(&running.job),
-                LayoutWork::Current | LayoutWork::Outdated | LayoutWork::Waiting(_) | LayoutWork::Ready(_) => None,
+                LayoutWork::Superseded { job, .. } => Some(job),
+                LayoutWork::Idle | LayoutWork::Queued | LayoutWork::Waiting(_) | LayoutWork::Ready(_) => None,
             },
             Pipeline::Decode(decode) => match &decode.work {
-                DecodeWork::Running { job, .. } => Some(job),
-                DecodeWork::Current | DecodeWork::Queued(_) => None,
+                DecodeWork::Running { job, .. } | DecodeWork::Superseded { job, .. } => Some(job),
+                DecodeWork::Idle | DecodeWork::Queued(_) => None,
             },
-        }
-    }
-
-    /// The lane the work holds a place on, or whose worker keeps its state.
-    pub(crate) fn lane(&self) -> Option<Lane> {
-        match self {
-            Pipeline::Layout(layout) => match &layout.work {
-                LayoutWork::Running(Running { job: InFlight { lane, .. }, .. })
-                | LayoutWork::Waiting(Waiting { lane, .. })
-                | LayoutWork::Ready(Resume { lane: Some(lane), .. }) => Some(*lane),
-                LayoutWork::Current | LayoutWork::Outdated | LayoutWork::Ready(_) => None,
-            },
-            Pipeline::Decode(_) => self.in_flight().map(|job| job.lane),
         }
     }
 }
 
 impl Layout {
-    /// Takes `generation`: a job in flight becomes stale, other work outdated.
-    pub(crate) fn bump(&mut self, generation: u64) {
+    /// Advances to `generation` and queues a new first-try layout, superseding
+    /// any job in flight.
+    pub(crate) fn queue(&mut self, generation: u64) {
         self.generation = generation;
-        match &self.work {
-            LayoutWork::Running(running) => running.job.superseded.store(true, Ordering::Relaxed),
-            _ => self.work = LayoutWork::Outdated,
-        }
+        self.work = match std::mem::replace(&mut self.work, LayoutWork::Queued) {
+            LayoutWork::Running(running) => {
+                running.job.superseded.store(true, Ordering::Relaxed);
+                LayoutWork::Superseded { job: running.job, requeue: true }
+            }
+            LayoutWork::Superseded { job, .. } => LayoutWork::Superseded { job, requeue: true },
+            LayoutWork::Idle | LayoutWork::Queued | LayoutWork::Waiting(_) | LayoutWork::Ready(_) => LayoutWork::Queued,
+        };
+    }
+
+    /// Advances to `generation` and drops queued/waiting work, marking any job
+    /// in flight superseded without requeuing.
+    pub(crate) fn clear_work(&mut self, generation: u64) {
+        self.generation = generation;
+        self.work = match std::mem::replace(&mut self.work, LayoutWork::Idle) {
+            LayoutWork::Running(running) => {
+                running.job.superseded.store(true, Ordering::Relaxed);
+                LayoutWork::Superseded { job: running.job, requeue: false }
+            }
+            LayoutWork::Superseded { job, .. } => LayoutWork::Superseded { job, requeue: false },
+            LayoutWork::Idle | LayoutWork::Queued | LayoutWork::Waiting(_) | LayoutWork::Ready(_) => LayoutWork::Idle,
+        };
     }
 
     /// The dependencies the work names, apart from what the tile shows.
@@ -234,16 +238,35 @@ impl Layout {
             LayoutWork::Running(Running { known: Some(known), .. })
             | LayoutWork::Ready(Resume { known, .. })
             | LayoutWork::Waiting(Waiting { needs: known, .. }) => Some(known),
-            LayoutWork::Running(_) | LayoutWork::Current | LayoutWork::Outdated => None,
+            LayoutWork::Running(_) | LayoutWork::Idle | LayoutWork::Queued | LayoutWork::Superseded { .. } => None,
         }
     }
 }
 
 impl Decode {
-    /// Queues the image the decode in flight held, if any.
-    pub(crate) fn requeue(&mut self) {
-        if let DecodeWork::Running { image, .. } = &mut self.work {
-            self.work = image.take().map_or(DecodeWork::Current, DecodeWork::Queued);
-        }
+    /// Advances to `generation` and queues `image`, superseding any decode in
+    /// flight.
+    pub(crate) fn queue(&mut self, generation: u64, image: Data) {
+        self.generation = generation;
+        self.work = match std::mem::replace(&mut self.work, DecodeWork::Idle) {
+            DecodeWork::Running { job, .. } | DecodeWork::Superseded { job, .. } => {
+                job.superseded.store(true, Ordering::Relaxed);
+                DecodeWork::Superseded { job, next: Some(image) }
+            }
+            DecodeWork::Idle | DecodeWork::Queued(_) => DecodeWork::Queued(image),
+        };
+    }
+
+    /// Advances to `generation` and clears queued work, marking any decode in
+    /// flight superseded with nothing to decode next.
+    pub(crate) fn clear_work(&mut self, generation: u64) {
+        self.generation = generation;
+        self.work = match std::mem::replace(&mut self.work, DecodeWork::Idle) {
+            DecodeWork::Running { job, .. } | DecodeWork::Superseded { job, .. } => {
+                job.superseded.store(true, Ordering::Relaxed);
+                DecodeWork::Superseded { job, next: None }
+            }
+            DecodeWork::Idle | DecodeWork::Queued(_) => DecodeWork::Idle,
+        };
     }
 }

@@ -464,7 +464,6 @@ pub const MLN_TILE_OPERATION_START_PARSE: mln_tile_operation = 4;
 pub const MLN_TILE_OPERATION_END_PARSE: mln_tile_operation = 5;
 pub const MLN_TILE_OPERATION_ERROR: mln_tile_operation = 6;
 pub const MLN_TILE_OPERATION_CANCELLED: mln_tile_operation = 7;
-pub const MLN_TILE_OPERATION_NULL: mln_tile_operation = 8;
 /// A step in loading a tile.
 pub type mln_tile_operation = u32;
 pub const MLN_RESOURCE_KIND_UNKNOWN: mln_resource_kind = 0;

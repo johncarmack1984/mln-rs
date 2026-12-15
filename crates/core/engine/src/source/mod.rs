@@ -356,7 +356,7 @@ pub(crate) mod kind {
         const KIND: SourceKind = SourceKind::Geometry;
 
         fn deliver(tile: &mut TileMut<'_>, item: Option<<Self as TileKind>::Item>) {
-            tile.take_data(item, false);
+            tile.take_data(item);
         }
     }
 
@@ -364,7 +364,7 @@ pub(crate) mod kind {
         const KIND: SourceKind = SourceKind::Raster;
 
         fn deliver(tile: &mut TileMut<'_>, item: Option<<Self as TileKind>::Item>) {
-            tile.take_image(item, false);
+            tile.take_image(item);
         }
     }
 
@@ -372,7 +372,7 @@ pub(crate) mod kind {
         const KIND: SourceKind = SourceKind::RasterDem;
 
         fn deliver(tile: &mut TileMut<'_>, item: Option<<Self as TileKind>::Item>) {
-            tile.take_image(item, false);
+            tile.take_image(item);
         }
     }
 }
@@ -680,10 +680,7 @@ impl<'a, 't, O: ?Sized> LoadContext<'a, 't, O> {
     /// which must be the [`Reply`](DataOrigin::Reply) of the tile's origin:
     /// the origin gets no other replies.
     pub fn begin_load_of<R>(&mut self) -> Replier<R> {
-        let load = self.tile.next();
-        let tile = self.tile.tile_mut();
-        tile.load.current = Some(load);
-        tile.load.failed = false;
+        let load = self.tile.begin_load();
         let tile = self.tile.key();
         Replier { inbox: self.tile.store().inbox.clone(), tile, load, reply: PhantomData }
     }
@@ -691,27 +688,19 @@ impl<'a, 't, O: ?Sized> LoadContext<'a, 't, O> {
     /// [`deliver`](Self::deliver) for tiles of the kind `K`, which must be
     /// the [`Data`](DataOrigin::Data) of the tile's origin.
     pub fn deliver_of<K: TileKind>(&mut self, item: Option<K::Item>) {
-        let load = &mut self.tile.tile_mut().load;
-        (load.failed, load.lowest_stand_in) = (false, None);
         K::deliver(self.tile, item);
     }
 
     /// A load found that the source has no tile here: a tile of another
     /// zoom level draws in its place.
     pub fn missing(&mut self) {
-        self.missing_from(None);
+        self.tile.take_missing();
     }
 
     /// As [`missing`](Self::missing), but only a parent from zoom level
     /// `zoom` up stands in for the tile: without one there, nothing does.
     pub fn missing_down_to(&mut self, zoom: u8) {
-        self.missing_from(Some(zoom));
-    }
-
-    fn missing_from(&mut self, lowest_stand_in: Option<u8>) {
-        let load = &mut self.tile.tile_mut().load;
-        (load.failed, load.lowest_stand_in) = (false, lowest_stand_in);
-        self.tile.take_missing();
+        self.tile.take_missing_down_to(Some(zoom));
     }
 
     /// The tile couldn't load: it keeps what it shows, and the engine
@@ -730,15 +719,13 @@ impl<'a, 't, O: ?Sized> LoadContext<'a, 't, O> {
     /// nothing to show goes rather than wait in the cache for the retry, and
     /// is made anew if the view comes back.
     pub fn fail_retrying(&mut self, error: Error) {
-        self.tile.tile_mut().load.failed = true;
-        self.tile.fail(error);
+        self.tile.fail_retrying(error);
     }
 
     /// A load found the tile's data unchanged: the tile has done what it
-    /// can, unless work on its data is under way, which settles it as it
+    /// can, unless work on its data is under way, which completes once it
     /// ends.
     pub fn keep_data(&mut self) {
-        self.tile.tile_mut().load.failed = false;
         self.tile.keep_data();
     }
 

@@ -136,10 +136,7 @@ impl<'a, 't> DynamicLoadContext<'a, 't> {
     /// Starts an asynchronous load, returning a thread-safe [`Replier`] whose
     /// replies arrive in [`DynamicOrigin::receive`].
     pub fn begin_load(&mut self) -> Replier<Box<dyn Any + Send>> {
-        let load = self.tile.next();
-        let tile = self.tile.tile_mut();
-        tile.load.current = Some(load);
-        tile.load.failed = false;
+        let load = self.tile.begin_load();
         let tile = self.tile.key();
         Replier { inbox: self.tile.store().inbox.clone(), tile, load, reply: PhantomData }
     }
@@ -153,13 +150,12 @@ impl<'a, 't> DynamicLoadContext<'a, 't> {
     /// Delivers a tile payload matching the origin's [`SourceKind`], or `None`
     /// for an empty tile. A kind mismatch fails the tile cleanly.
     pub fn deliver(&mut self, item: Option<DynamicTileItem>) {
-        self.tile.tile_mut().load.failed = false;
         match (self.kind, item) {
-            (SourceKind::Geometry, Some(DynamicTileItem::Geometry(data))) => self.tile.take_data(Some(data), false),
-            (SourceKind::Geometry, None) => self.tile.take_data(None, false),
+            (SourceKind::Geometry, Some(DynamicTileItem::Geometry(data))) => self.tile.take_data(Some(data)),
+            (SourceKind::Geometry, None) => self.tile.take_data(None),
             (SourceKind::Raster, Some(DynamicTileItem::Raster(data)))
-            | (SourceKind::RasterDem, Some(DynamicTileItem::Dem(data))) => self.tile.take_image(Some(data), false),
-            (SourceKind::Raster | SourceKind::RasterDem, None) => self.tile.take_image(None, false),
+            | (SourceKind::RasterDem, Some(DynamicTileItem::Dem(data))) => self.tile.take_image(Some(data)),
+            (SourceKind::Raster | SourceKind::RasterDem, None) => self.tile.take_image(None),
             _ => {
                 self.tile.fail(Error::failed("dynamic source delivered a tile item of the wrong source kind"));
             }
@@ -167,7 +163,6 @@ impl<'a, 't> DynamicLoadContext<'a, 't> {
     }
 
     pub fn missing(&mut self) {
-        self.tile.tile_mut().load.failed = false;
         self.tile.take_missing();
     }
 
@@ -176,12 +171,10 @@ impl<'a, 't> DynamicLoadContext<'a, 't> {
     }
 
     pub fn fail_retrying(&mut self, error: Error) {
-        self.tile.tile_mut().load.failed = true;
-        self.tile.fail(error);
+        self.tile.fail_retrying(error);
     }
 
     pub fn keep_data(&mut self) {
-        self.tile.tile_mut().load.failed = false;
         self.tile.keep_data();
     }
 

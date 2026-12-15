@@ -40,8 +40,8 @@ use crate::text::atlas::ImagePositions;
 use crate::text::glyph::{GlyphID, GlyphPositions};
 use crate::text::glyph_store::{GlyphRanges, ShapeResults};
 use crate::text::tagged_string::font_stack_hash;
+use crate::tile::OverscaledTileID;
 use crate::tile::feature::Feature;
-use crate::tile::{OverscaledTileID, TileData};
 use crate::tile_store::dem::DemContents;
 use crate::tile_store::raster::RasterContents;
 
@@ -442,9 +442,6 @@ pub struct GeometryContents {
     /// The buckets, and the feature index, which holds the data the layout
     /// was built from.
     pub(crate) result: LayoutResult,
-    /// The tileset has no tile here: the tile lays out without data but
-    /// isn't renderable, so a tile of another zoom level draws in its place.
-    pub(crate) missing: bool,
     /// What its glyphs and images resolved to, with the leases on their bins.
     pub(crate) answer: Answer,
     /// What the layout used and asked for.
@@ -466,18 +463,11 @@ pub(crate) struct RenderedFeatureQuery<'a> {
 }
 
 impl GeometryContents {
-    pub(crate) fn new(result: LayoutResult, missing: bool, answer: Answer, deps: Dependencies) -> Self {
+    pub(crate) fn new(result: LayoutResult, answer: Answer, deps: Dependencies) -> Self {
         let textures = answer.atlases.as_ref().map_or_else(TileAtlasTextures::default, |atlases| {
             TileAtlasTextures::new(atlases.glyphs.page(), atlases.images.page())
         });
-        GeometryContents {
-            result,
-            missing,
-            answer,
-            deps: Rc::new(deps),
-            textures,
-            bucket_geometry: BucketGeometry::default(),
-        }
+        GeometryContents { result, answer, deps: Rc::new(deps), textures, bucket_geometry: BucketGeometry::default() }
     }
 
     pub(crate) fn pattern_positions(&self) -> Option<&ImagePositions> {
@@ -585,7 +575,7 @@ impl GeometryContents {
         let Some(data) = self.result.feature_index.data() else {
             return Ok(());
         };
-        if matches!(data, TileData::Features(_) | TileData::Parts(_)) {
+        if matches!(data, crate::tile::TileData::Features(_) | crate::tile::TileData::Parts(_)) {
             // Ignore the source layer: there is only one.
             if let Some(layer) = data.layer("")? {
                 query_layer_source_features(&layer, result, options, global_state, id, world)?;
@@ -611,27 +601,20 @@ impl GeometryContents {
     }
 }
 
-/// What a tile draws.
+/// What a tile draws. Every variant is renderable; a non-renderable tile has
+/// `Tile::shown == None`.
 pub(crate) enum Contents {
     Geometry(Box<GeometryContents>),
     /// A raster tile's image.
     Raster(RasterContents),
     /// A raster-dem tile's DEM.
     Dem(DemContents),
-    /// A raster tile without data: it draws nothing in its place.
+    /// A tile without data (empty geometry, raster, or raster-dem): it draws
+    /// nothing in its place.
     Empty,
 }
 
 impl Contents {
-    /// Whether the tile draws these contents, rather than a tile of another
-    /// zoom level in their place.
-    pub(crate) fn is_renderable(&self) -> bool {
-        match self {
-            Contents::Geometry(contents) => !contents.missing,
-            Contents::Raster(_) | Contents::Dem(_) | Contents::Empty => true,
-        }
-    }
-
     /// The bucket or the raster or raster-dem contents that these contents
     /// show at `place`, with their active mask stamp and DEM border generation.
     pub(crate) fn stamp(

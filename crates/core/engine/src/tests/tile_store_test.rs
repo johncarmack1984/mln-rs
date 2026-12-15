@@ -328,7 +328,7 @@ fn a_tile_revived_after_an_edit_lays_out_its_newest_generation() {
 
     let edited = style(&[icons(&json!("late"), 2.0)]);
     tile.set_style(&edited);
-    assert!(matches!(&tile.layout().work, LayoutWork::Outdated), "the wait is gone");
+    assert!(matches!(&tile.layout().work, LayoutWork::Queued), "the wait is gone");
     tile.store.images_mut().add_image(super::tile_jobs_test::image("late"));
     tile.store.images_mut().set_loaded(true);
     tile.update();
@@ -426,7 +426,7 @@ fn source_data_for_an_evicted_tile_reaches_no_tile_in_its_place() {
     tile.update();
     tile.update();
     assert!(tile.shows_layout());
-    let Some(data) = tile.layout().data.as_ref().and_then(|loaded| loaded.data.clone()) else {
+    let Some(data) = tile.layout().data.as_ref().map(|loaded| &loaded.data) else {
         panic!("data");
     };
     let TileData::Features(features) = data else {
@@ -607,7 +607,7 @@ fn data_from_the_inbox_starts_a_job_at_once() {
     let Job::Layout(job) = &run.job else {
         panic!("not a layout job");
     };
-    assert!(matches!(&job.data, DataInput::Full { data: Some(_), .. }));
+    assert!(matches!(&job.data, DataInput::Full { .. }));
 }
 
 /// A relayout that needs less than the layout before it keeps leases on only
@@ -669,7 +669,7 @@ fn a_tile_takes_every_answer_to_its_open_request() {
     responder.send(failed());
     responder.send(failed());
     tile.update();
-    assert_eq!(tile.actions(), [StartParse, RequestedFromNetwork, Error], "one error for the streak");
+    assert_eq!(tile.actions(), [RequestedFromNetwork, Error], "one error for the streak");
     assert!(tile.tile().is_complete(), "a failed tile has done what it can for now");
 
     // The retry's answer.
@@ -720,9 +720,9 @@ fn an_optional_tile_stops_retrying() {
     assert_eq!(file_source.held().len(), 1, "a new request");
 }
 
-/// A required tile whose load failed starts parsing again when it is
-/// retried: its parse events say `StartParse` once its new request is made,
-/// and `EndParse` once its layout shows.
+/// A required tile whose load failed requests again when retried and parses
+/// once its retry delivers data: `RequestedFromNetwork` on retry, then
+/// `LoadFromNetwork`, `StartParse`, and `EndParse` once its layout shows.
 #[test]
 fn a_retried_load_starts_parsing_again() {
     use TileOperation::{EndParse, Error, LoadFromNetwork, RequestedFromNetwork, StartParse};
@@ -736,15 +736,16 @@ fn a_retried_load_starts_parsing_again() {
     let failed = Response::error(ResourceError::new(Reason::Connection, "offline"));
     respond_to_oldest(&file_source, failed);
     tile.update();
-    assert_eq!(tile.actions(), [StartParse, RequestedFromNetwork, Error]);
+    assert_eq!(tile.actions(), [RequestedFromNetwork, Error]);
     assert!(tile.tile().is_complete() && !tile.tile().is_pending());
 
     tile.store.retry_failed();
-    assert_eq!(tile.actions(), [RequestedFromNetwork, StartParse]);
+    assert_eq!(tile.actions(), [RequestedFromNetwork]);
+    assert!(!tile.tile().is_complete());
     respond_to_oldest(&file_source, water());
     tile.update();
     tile.update();
-    assert_eq!(tile.actions(), [LoadFromNetwork, EndParse]);
+    assert_eq!(tile.actions(), [LoadFromNetwork, StartParse, EndParse]);
     assert!(tile.shows_layout() && tile.tile().is_complete());
 }
 
@@ -784,7 +785,7 @@ fn a_tile_lays_out_again_once_a_failed_glyph_range_loads() {
 
     tiles.with_at(&second, |tile| {
         tile.set_style(&labels, 1.0, mln_style::subdivision_granularity::SubdivisionGranularitySetting::none());
-        tile.take_data(Some(points()), false);
+        tile.take_data(Some(points()));
     });
     tiles.update();
     tiles.update();

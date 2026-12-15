@@ -350,7 +350,7 @@ static void check_tile_action(
   TEST_ASSERT_EQUAL_STRING(geojson_source_id, record->strings[0]);
   const mln_runtime_event_tile_action* action =
     &record->event.payload.tile_action;
-  TEST_ASSERT_LESS_OR_EQUAL_UINT32(MLN_TILE_OPERATION_NULL, action->operation);
+  TEST_ASSERT_LESS_OR_EQUAL_UINT32(MLN_TILE_OPERATION_CANCELLED, action->operation);
   const mln_tile_id* tile = &action->tile_id;
   TEST_ASSERT_LESS_OR_EQUAL_UINT32(tile->overscaled_z, tile->canonical_z);
   TEST_ASSERT_LESS_THAN_UINT32(32, tile->canonical_z);

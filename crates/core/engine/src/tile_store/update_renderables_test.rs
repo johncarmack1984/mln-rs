@@ -9,9 +9,9 @@ enum State {
     Tried,
     /// Nothing to show; loaded, so the network has nothing for it either.
     Loaded,
-    /// Loaded, and the source doesn't have it: only a parent from this zoom
-    /// level up stands in for it.
-    Missing(u8),
+    /// Loaded, and the source doesn't have it: only a parent (from `Some(z)`
+    /// up, or any parent if `None`) stands in for it.
+    Missing(Option<u8>),
     /// Ready to render.
     Ready,
 }
@@ -20,14 +20,23 @@ impl State {
     fn status(self) -> TileStatus {
         match self {
             State::Pending => {
-                TileStatus { renderable: false, tried_cache: false, loaded: false, lowest_stand_in: None }
+                TileStatus { renderable: false, tried_optional: false, loaded: false, stand_in: StandIn::Normal }
             }
-            State::Tried => TileStatus { renderable: false, tried_cache: true, loaded: false, lowest_stand_in: None },
-            State::Loaded => TileStatus { renderable: false, tried_cache: true, loaded: true, lowest_stand_in: None },
-            State::Missing(zoom) => {
-                TileStatus { renderable: false, tried_cache: true, loaded: true, lowest_stand_in: Some(zoom) }
+            State::Tried => {
+                TileStatus { renderable: false, tried_optional: true, loaded: false, stand_in: StandIn::Normal }
             }
-            State::Ready => TileStatus { renderable: true, tried_cache: true, loaded: true, lowest_stand_in: None },
+            State::Loaded => {
+                TileStatus { renderable: false, tried_optional: true, loaded: true, stand_in: StandIn::Normal }
+            }
+            State::Missing(lowest_zoom) => TileStatus {
+                renderable: false,
+                tried_optional: true,
+                loaded: true,
+                stand_in: StandIn::Missing { lowest_zoom },
+            },
+            State::Ready => {
+                TileStatus { renderable: true, tried_optional: true, loaded: true, stand_in: StandIn::Normal }
+            }
         }
     }
 }
@@ -320,7 +329,12 @@ fn renderables_stand_in_for_the_ideal_tiles_that_arent_ready() {
         Case {
             what: "a missing tile's parents stop at its lowest stand-in",
             ideal: vec![t(6, 0, 0)],
-            stored: vec![(t(6, 0, 0), Missing(4)), (t(5, 0, 0), Loaded), (t(4, 0, 0), Loaded), (t(3, 0, 0), Ready)],
+            stored: vec![
+                (t(6, 0, 0), Missing(Some(4))),
+                (t(5, 0, 0), Loaded),
+                (t(4, 0, 0), Loaded),
+                (t(3, 0, 0), Ready),
+            ],
             required: vec![t(6, 0, 0), t(5, 0, 0), t(4, 0, 0)],
             ..Case::default()
         },
@@ -328,7 +342,7 @@ fn renderables_stand_in_for_the_ideal_tiles_that_arent_ready() {
             what: "a missing tile's parent rather than its children",
             ideal: vec![t(6, 0, 0)],
             stored: vec![
-                (t(6, 0, 0), Missing(4)),
+                (t(6, 0, 0), Missing(Some(4))),
                 (t(7, 0, 0), Ready),
                 (t(7, 1, 0), Ready),
                 (t(7, 0, 1), Ready),
@@ -340,16 +354,35 @@ fn renderables_stand_in_for_the_ideal_tiles_that_arent_ready() {
             ..Case::default()
         },
         Case {
+            what: "an unbounded missing tile suppresses children and prefetched descendants",
+            ideal: vec![t(6, 0, 0)],
+            stored: vec![
+                (t(6, 0, 0), Missing(None)),
+                (t(7, 0, 0), Ready),
+                (t(8, 0, 0), Ready),
+                (t(5, 0, 0), Loaded),
+                (t(4, 0, 0), Ready),
+            ],
+            rendered: vec![t(4, 0, 0)],
+            required: vec![t(6, 0, 0), t(5, 0, 0), t(4, 0, 0)],
+            ..Case::default()
+        },
+        Case {
             what: "no children of a missing tile without a parent in reach",
             ideal: vec![t(6, 0, 0)],
-            stored: vec![(t(6, 0, 0), Missing(6)), (t(7, 0, 0), Ready)],
+            stored: vec![(t(6, 0, 0), Missing(Some(6))), (t(7, 0, 0), Ready)],
             required: vec![t(6, 0, 0)],
             ..Case::default()
         },
         Case {
             what: "a missing tile's parent at its lowest stand-in",
             ideal: vec![t(6, 0, 0)],
-            stored: vec![(t(6, 0, 0), Missing(3)), (t(5, 0, 0), Loaded), (t(4, 0, 0), Loaded), (t(3, 0, 0), Ready)],
+            stored: vec![
+                (t(6, 0, 0), Missing(Some(3))),
+                (t(5, 0, 0), Loaded),
+                (t(4, 0, 0), Loaded),
+                (t(3, 0, 0), Ready),
+            ],
             rendered: vec![t(3, 0, 0)],
             required: vec![t(6, 0, 0), t(5, 0, 0), t(4, 0, 0), t(3, 0, 0)],
             ..Case::default()
@@ -358,10 +391,10 @@ fn renderables_stand_in_for_the_ideal_tiles_that_arent_ready() {
             what: "a parent past another missing tile's lowest stand-in",
             ideal: vec![t(6, 0, 0), t(5, 1, 0)],
             stored: vec![
-                (t(6, 0, 0), Missing(4)),
+                (t(6, 0, 0), Missing(Some(4))),
                 (t(5, 0, 0), Loaded),
                 (t(4, 0, 0), Loaded),
-                (t(5, 1, 0), Missing(2)),
+                (t(5, 1, 0), Missing(Some(2))),
                 (t(3, 0, 0), Ready),
             ],
             rendered: vec![t(3, 0, 0)],
@@ -494,10 +527,10 @@ fn uncovered_ideal_tiles_emit_occluders_regardless_of_order() {
     // capped at z2. Whether z6 or z5 runs first, z6 is occluded and z3 renders.
     for ideal in [vec![t(6, 0, 0), t(5, 1, 0)], vec![t(5, 1, 0), t(6, 0, 0)]] {
         let mut tiles = Tiles::from_states([
-            (t(6, 0, 0), Missing(4)),
+            (t(6, 0, 0), Missing(Some(4))),
             (t(5, 0, 0), Loaded),
             (t(4, 0, 0), Loaded),
-            (t(5, 1, 0), Missing(2)),
+            (t(5, 1, 0), Missing(Some(2))),
             (t(3, 0, 0), Ready),
         ]);
         let request = CoverRequest {
@@ -517,7 +550,7 @@ fn uncovered_ideal_tiles_emit_occluders_regardless_of_order() {
     // the second tile is covered—not occluded—and doesn't fall back to
     // prefetched children.
     let mut tiles = Tiles::from_states([
-        (t(5, 1, 0), Missing(2)),
+        (t(5, 1, 0), Missing(Some(2))),
         (t(6, 0, 0), Pending),
         (t(5, 0, 0), Loaded),
         (t(4, 0, 0), Ready),

@@ -28,14 +28,14 @@ use crate::generated::types::{
     MLN_RUNTIME_EVENT_PAYLOAD_STYLE_IMAGE, MLN_RUNTIME_EVENT_PAYLOAD_TILE_ACTION, MLN_RUNTIME_EVENT_SOURCE_MAP,
     MLN_RUNTIME_EVENT_SOURCE_RUNTIME, MLN_TILE_OPERATION_CANCELLED, MLN_TILE_OPERATION_END_PARSE,
     MLN_TILE_OPERATION_ERROR, MLN_TILE_OPERATION_LOAD_FROM_CACHE, MLN_TILE_OPERATION_LOAD_FROM_NETWORK,
-    MLN_TILE_OPERATION_NULL, MLN_TILE_OPERATION_REQUESTED_FROM_CACHE, MLN_TILE_OPERATION_REQUESTED_FROM_NETWORK,
-    MLN_TILE_OPERATION_START_PARSE, mln_buffer_view, mln_camera_change_mode, mln_camera_change_source,
-    mln_event_batch_view, mln_offline_region_status, mln_rendering_stats, mln_resource_error_reason, mln_runtime_event,
-    mln_runtime_event_camera_change, mln_runtime_event_camera_notch, mln_runtime_event_glyphs,
-    mln_runtime_event_loading_failed, mln_runtime_event_offline_region_response_error,
-    mln_runtime_event_offline_region_status, mln_runtime_event_payload, mln_runtime_event_payload_type,
-    mln_runtime_event_render_frame, mln_runtime_event_source_changed, mln_runtime_event_sprite,
-    mln_runtime_event_style_image, mln_runtime_event_tile_action, mln_tile_id, mln_tile_operation,
+    MLN_TILE_OPERATION_REQUESTED_FROM_CACHE, MLN_TILE_OPERATION_REQUESTED_FROM_NETWORK, MLN_TILE_OPERATION_START_PARSE,
+    mln_buffer_view, mln_camera_change_mode, mln_camera_change_source, mln_event_batch_view, mln_offline_region_status,
+    mln_rendering_stats, mln_resource_error_reason, mln_runtime_event, mln_runtime_event_camera_change,
+    mln_runtime_event_camera_notch, mln_runtime_event_glyphs, mln_runtime_event_loading_failed,
+    mln_runtime_event_offline_region_response_error, mln_runtime_event_offline_region_status,
+    mln_runtime_event_payload, mln_runtime_event_payload_type, mln_runtime_event_render_frame,
+    mln_runtime_event_source_changed, mln_runtime_event_sprite, mln_runtime_event_style_image,
+    mln_runtime_event_tile_action, mln_tile_id, mln_tile_operation,
 };
 
 /// Events as C structs, with the text they lend. The structs point into
@@ -289,7 +289,6 @@ fn tile_operation(operation: TileOperation) -> mln_tile_operation {
         TileOperation::EndParse => MLN_TILE_OPERATION_END_PARSE,
         TileOperation::Error => MLN_TILE_OPERATION_ERROR,
         TileOperation::Cancelled => MLN_TILE_OPERATION_CANCELLED,
-        TileOperation::NullOp => MLN_TILE_OPERATION_NULL,
     }
 }
 

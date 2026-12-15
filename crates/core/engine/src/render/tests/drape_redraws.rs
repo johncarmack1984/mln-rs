@@ -146,7 +146,6 @@ impl TileWork {
                 self.unanswered.remove(&tile);
                 self.parsing.remove(&tile);
             }
-            TileOperation::NullOp => {}
         }
     }
 
