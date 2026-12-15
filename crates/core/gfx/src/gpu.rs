@@ -371,7 +371,7 @@ pub struct ShaderKey {
     /// The program's [`defines`](Program::defines) it has, a bit by index.
     defines: u8,
     /// The defines given by name ([`with_named_define`](Self::with_named_define)),
-    /// each once, in the order of their text.
+    /// each once, in name order.
     named: Option<Arc<[NamedDefine]>>,
 }
 
@@ -438,6 +438,7 @@ impl ShaderKey {
     /// The variant with the define `name` of `value` (`""` for none) too:
     /// one the program declares, which has no value, or another that none
     /// of the engine's defines name, for a program made at run time.
+    /// Giving the same name two different values is an error.
     pub fn with_named_define(mut self, name: &str, value: &str) -> Result<ShaderKey, InvalidDefine> {
         let invalid = |reason| InvalidDefine { name: name.to_owned(), reason };
         let identifier = name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
@@ -458,12 +459,11 @@ impl ShaderKey {
             self.defines |= 1 << index;
             return Ok(self);
         }
-        let define = NamedDefine { name: name.into(), value: value.into() };
-        let mut named: Vec<NamedDefine> = self.named.as_deref().unwrap_or_default().to_vec();
-        if let Err(at) =
-            named.binary_search_by(|other| define_text(&other.name, &other.value).cmp(define_text(name, value)))
-        {
-            named.insert(at, define);
+        let mut named = self.named.as_deref().unwrap_or_default().to_vec();
+        match named.binary_search_by(|other| other.name.as_ref().cmp(name)) {
+            Ok(at) if named[at].value.as_ref() != value => return Err(invalid("already has a different value")),
+            Ok(_) => return Ok(self),
+            Err(at) => named.insert(at, NamedDefine { name: name.into(), value: value.into() }),
         }
         self.named = Some(named.into());
         Ok(self)
@@ -1194,6 +1194,13 @@ mod tests {
             if value.is_empty() { name.to_string() } else { format!("{name}={value}") }
         };
         key.define_values().iter().map(text).collect()
+    }
+
+    #[test]
+    fn a_define_has_one_value() {
+        static P: Program = program("P");
+        let key = ShaderKey::new(&P).with_named_define("A", "1").unwrap();
+        assert!(key.with_named_define("A", "2").is_err());
     }
 
     #[test]
