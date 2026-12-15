@@ -1,11 +1,14 @@
 //! The hillshades' programs.
 
 use mln_engine::draw::POS;
-use mln_engine::shaders::terrain::ubo::{HillshadeEvaluatedPropsUBO, HillshadeTilePropsUBO};
+use mln_engine::shaders::terrain::programs as terrain;
 use mln_gfx::shaders::program::{Program, ProgramBuffer, Projection, Stages};
 use mln_gfx::shaders::source::Sources;
 
-use super::ubo::{HillshadeDrawableUBO, HillshadePrepareDrawableUBO, HillshadePrepareTilePropsUBO};
+use super::ubo::{
+    HillshadeDrawableUBO, HillshadeEvaluatedPropsUBO, HillshadePrepareDrawableUBO, HillshadePrepareTilePropsUBO,
+    HillshadeTilePropsUBO,
+};
 use super::{glsl, msl, wgsl};
 use crate::shaders::{IMAGE, TEXTURE_POS};
 
@@ -50,4 +53,29 @@ pub static HILLSHADE_PREPARE: Program = Program {
         .msl(&msl::HILLSHADE_PREPARE)
         .glsl(&glsl::HILLSHADE_PREPARE)
         .glsl_es(&glsl::HILLSHADE_PREPARE_ES),
+};
+
+/// Terrain surface shader that shades a viewport-lit hillshade drape holding
+/// premultiplied slope vectors with per-frame bearing-rotated lights.
+pub static TERRAIN_HILLSHADE: Program = Program {
+    name: "TerrainHillshadeShader",
+    buffers: &[
+        terrain::TERRAIN_DRAWABLE,
+        ProgramBuffer::storage::<HillshadeTilePropsUBO>("lightVector", Stages::Fragment),
+        terrain::TERRAIN_SURFACE_BOTH,
+        ProgramBuffer::uniform::<HillshadeEvaluatedPropsUBO>("props", 1, Stages::Fragment),
+    ],
+    paint_params: None,
+    projection: Projection::PerDraw,
+    clip_layer_depth: false,
+    attributes: terrain::TERRAIN.attributes,
+    instance_attributes: &[],
+    textures: terrain::TERRAIN.textures,
+    properties: &[],
+    defines: terrain::TERRAIN.defines,
+    sources: Sources::NONE
+        .wgsl(&wgsl::TERRAIN_HILLSHADE)
+        .msl(&msl::TERRAIN_HILLSHADE)
+        .glsl(&glsl::TERRAIN_HILLSHADE)
+        .glsl_es(&glsl::TERRAIN_HILLSHADE_ES),
 };

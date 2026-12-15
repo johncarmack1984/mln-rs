@@ -14,7 +14,7 @@ use mln_style::geometry::Point;
 use mln_style::tile_id::CanonicalTileID;
 
 use crate::geo::constants::EARTH_RADIUS_M;
-use crate::geo::{HILLSHADE_SQUARE_AXES, hillshade_ground_frames, world_size};
+use crate::geo::world_size;
 use crate::tests::crs::{self, crs, identity, mapping};
 
 fn ll(lat: f64, lng: f64) -> LatLng {
@@ -589,137 +589,6 @@ fn mappings_are_equal_when_they_are_the_same_one() {
     assert_ne!(a, identity());
     assert_ne!(a, WorldMapping::default());
     assert_eq!(WorldMapping::default(), WorldMapping::default());
-}
-
-// Hillshade's slopes take every world unit to span the world's width in
-// meters along both axes: a planar projection's ground is its own units
-// (log2 stretch 0), and Web Mercator's stretches both axes by 1 / cos(latitude),
-// with vertical midpoint curvature recovering unit stretch at the equator on
-// tile 0/0/0.
-#[test]
-fn a_hillshade_on_mercator_scales_by_cos_lat_and_planar_takes_the_squares_axes() {
-    let tile = CanonicalTileID::new(3, 2, 1);
-    let mercator = hillshade_ground_frames(&tile, &WorldMapping::default());
-    let north = -(LatLng::from_unwrapped_tile(3, 2, 1, 0).latitude().to_radians().cos().log2() as f32);
-    let south = -(LatLng::from_unwrapped_tile(3, 2, 2, 0).latitude().to_radians().cos().log2() as f32);
-    for (frame, expected) in [
-        (mercator.map.corners[0], north),
-        (mercator.map.corners[1], north),
-        (mercator.map.corners[2], south),
-        (mercator.map.corners[3], south),
-    ] {
-        assert_relative_eq!(&frame[..], &[0.0, -1.0, expected, expected][..], max_relative = 1e-5, epsilon = 1e-6);
-    }
-    assert_eq!(mercator.map, mercator.viewport);
-
-    // On tile 0/0/0, all four corners lie at ±85.051° while the tile center is
-    // on the equator: the quadratic midpoint curvature restores stretch = 1 at
-    // row_t = 0.5 and keeps 1 / cos(±85.051°) at row_t = 0 and 1.
-    let z0 = hillshade_ground_frames(&CanonicalTileID::new(0, 0, 0), &WorldMapping::default()).map;
-    let pole_log_stretch = -(LATITUDE_MAX.to_radians().cos().log2() as f32);
-    for corner in z0.corners {
-        assert_relative_eq!(&corner[..], &[0.0, -1.0, pole_log_stretch, pole_log_stretch][..], max_relative = 1e-5);
-    }
-    let eq_east = (z0.corners[0][2] + z0.scale_curve[0]).exp2();
-    let eq_north = (z0.corners[0][3] + z0.scale_curve[1]).exp2();
-    assert_relative_eq!(eq_east, 1.0, max_relative = 1e-5);
-    assert_relative_eq!(eq_north, 1.0, max_relative = 1e-5);
-
-    let planar = hillshade_ground_frames(&tile, &identity());
-    assert_abs_diff_eq!(&planar.map.scale_curve[..], &[0.0, 0.0][..], epsilon = 1e-6);
-    for frame in planar.map.corners {
-        assert_abs_diff_eq!(&frame[..], &HILLSHADE_SQUARE_AXES.corners[0][..], epsilon = 1e-6);
-    }
-}
-
-// The tile 3/2/1 of an equirectangular projection runs from 67.5° N down to
-// 45° N, where a step east spans cos(latitude) of the ground it spans on the
-// equator (stretch 1 / cos(latitude)), and a step north spans the same as there.
-#[test]
-fn a_hillshade_in_an_equirectangular_projection_stretches_east_with_the_latitude() {
-    let [top_left, top_right, bottom_left, bottom_right] =
-        hillshade_ground_frames(&CanonicalTileID::new(3, 2, 1), &equirectangular()).map.corners;
-    let east = |latitude: f64| -(latitude.to_radians().cos().log2() as f32);
-    for (frame, latitude) in [(top_left, 67.5), (top_right, 67.5), (bottom_left, 45.0), (bottom_right, 45.0)] {
-        assert_relative_eq!(&frame[..], &[0.0, -1.0, east(latitude), 0.0][..], max_relative = 1e-4, epsilon = 1e-6);
-    }
-}
-
-// The tile 1/0/0's top corners are on the pole, which has no ground frame on
-// a cylindrical projection: they take the tile's center's, at 45° N.
-#[test]
-fn a_hillshade_corner_on_a_cylindrical_pole_takes_the_tiles_center_frame() {
-    let [top_left, top_right, bottom_left, bottom_right] =
-        hillshade_ground_frames(&CanonicalTileID::new(1, 0, 0), &equirectangular()).map.corners;
-    let center = [0.0, -1.0, -(45f64.to_radians().cos().log2() as f32), 0.0];
-    assert_relative_eq!(&top_left[..], &center[..], max_relative = 1e-4, epsilon = 1e-6);
-    assert_relative_eq!(&top_right[..], &center[..], max_relative = 1e-4, epsilon = 1e-6);
-    assert_relative_eq!(&bottom_left[..], &HILLSHADE_SQUARE_AXES.corners[0][..], max_relative = 1e-4, epsilon = 1e-6);
-    assert_relative_eq!(&bottom_right[..], &HILLSHADE_SQUARE_AXES.corners[0][..], max_relative = 1e-4, epsilon = 1e-6);
-}
-
-// A polar stereographic projection is conformal: at each corner north points
-// at the pole, a step east is as long as a step north, and a step spans more
-// ground the closer it is to the pole, so stretch scales as 1 / (1 + sin lat).
-#[test]
-fn a_hillshade_in_a_polar_projection_points_each_corner_at_the_pole() {
-    let world = mapping(crs::north_polar_stereographic("test:north-polar"));
-    let frames = hillshade_ground_frames(&CanonicalTileID::new(3, 2, 2), &world).map.corners;
-    let places = [[0.25, 0.25], [0.375, 0.25], [0.25, 0.375], [0.375, 0.375]];
-    let pole = world.world_from_lat_lng(&ll(90.0, 0.0));
-    let scale = |[x, y]: [f64; 2]| 1.0 + lat_lng(&world, x, y).latitude().to_radians().sin();
-    let stretch0 = f64::from(frames[0][3]).exp2();
-    for ([nx, ny, east, north], place) in frames.into_iter().zip(places) {
-        let toward = [pole.x - place[0], pole.y - place[1]];
-        let length = toward[0].hypot(toward[1]);
-        assert_relative_eq!(f64::from(nx), toward[0] / length, max_relative = 1e-4);
-        assert_relative_eq!(f64::from(ny), toward[1] / length, max_relative = 1e-4);
-        assert_relative_eq!(east, north, max_relative = 1e-4);
-        assert_relative_eq!(f64::from(north).exp2() / stretch0, scale(places[0]) / scale(place), max_relative = 1e-4);
-    }
-}
-
-// North has no direction on the pole, where a polar projection's frame
-// stands in with the square's axes: a tile's corner on the pole takes the
-// tile's center's frame, whose north points at the pole along the diagonal.
-#[test]
-fn a_hillshade_corner_on_a_polar_pole_takes_the_tiles_center_frame() {
-    let world = mapping(crs::north_polar_stereographic("test:north-polar"));
-    let [.., bottom_right] = hillshade_ground_frames(&CanonicalTileID::new(8, 127, 127), &world).map.corners;
-    let diagonal = std::f32::consts::FRAC_1_SQRT_2;
-    assert_relative_eq!(&bottom_right[..2], &[diagonal, diagonal][..], max_relative = 1e-4);
-}
-
-// A viewport-anchored light counts from up the tile, so its frames point
-// north up the square, with the log2 stretches along x and y: in a
-// conformal projection, the map's frame's.
-#[test]
-fn a_viewport_lit_hillshade_frames_run_along_the_squares_axes() {
-    let world = mapping(crs::north_polar_stereographic("test:north-polar"));
-    let frames = hillshade_ground_frames(&CanonicalTileID::new(3, 2, 2), &world);
-    for (viewport, [.., east, north]) in frames.viewport.corners.into_iter().zip(frames.map.corners) {
-        assert_relative_eq!(&viewport[..], &[0.0, -1.0, east, north][..], max_relative = 1e-4, epsilon = 1e-6);
-    }
-    assert_relative_eq!(&frames.viewport.scale_curve[..], &frames.map.scale_curve[..], max_relative = 1e-4);
-}
-
-// Where east and north aren't square to each other, as in a planar CRS whose
-// x is longitude plus latitude, a step along y spans the ground of a step
-// north and east both: sqrt(3) of the prepared length (stretch 1 / sqrt(3)).
-#[test]
-fn a_viewport_lit_hillshade_measures_a_skewed_projections_steps_along_the_squares_axes() {
-    let mut skewed = crs("test:skewed", |[lng, lat]| [lng + lat, lat], |[x, y]| [x - y, y], [-180.0, 180.0], 360.0);
-    skewed.distance_metric = DistanceMetric::Planar;
-    let frames = hillshade_ground_frames(&CanonicalTileID::new(2, 1, 1), &mapping(skewed));
-    let log_inv_root_three = -(3f32.sqrt().log2());
-    for viewport in frames.viewport.corners {
-        assert_relative_eq!(
-            &viewport[..],
-            &[0.0, -1.0, 0.0, log_inv_root_three][..],
-            max_relative = 1e-4,
-            epsilon = 1e-6
-        );
-    }
 }
 
 #[test]

@@ -31,9 +31,9 @@
 //!    ([`RenderTerrain::render_drapes`]).
 //! 6. **Surface**: the frame's pass draws each stack's surface where the
 //!    stack's first layer draws, and between the stacks the layers that
-//!    don't drape, flat ([`RenderTerrain::render`]). The surface of a
-//!    hillshade's own stack shades its slopes with the frame's lights
-//!    ([`SurfaceLight`]), and the sky's fog covers it ([`terrain_fog`]).
+//!    don't drape, flat ([`RenderTerrain::render`]). A stack with custom
+//!    surface shading ([`SurfaceShading`]) draws with its own surface shader,
+//!    and the sky's fog covers it ([`terrain_fog`]).
 
 mod cover;
 mod dem_textures;
@@ -61,6 +61,8 @@ pub use elevation::{TerrainElevation, TileGround};
 pub(crate) use fog::terrain_fog;
 pub use ground::{FrameGround, GroundHeights, StandingDraw, height_binding, point_center};
 use mln_gfx::gpu::Gpu;
+use mln_gfx::shaders::block::Block;
+use mln_gfx::shaders::program::Program;
 use mln_style::crs::WorldMapping;
 use mln_style::hash::HashMap;
 use mln_style::tile_id::CanonicalTileID;
@@ -77,7 +79,7 @@ use crate::render::terrain::cover::dem_contents;
 use crate::render::terrain::dem_textures::DemTextures;
 use crate::render::terrain::draws::TerrainDraws;
 use crate::render::terrain::ground::GroundDepth;
-use crate::render::terrain::ubo::{HillshadeEvaluatedPropsUBO, HillshadeTilePropsUBO, TerrainFog, TerrainProps};
+use crate::render::terrain::ubo::{TerrainFog, TerrainProps};
 use crate::render::update_parameters::UpdateParameters;
 use crate::source::TileKind;
 use crate::tile::DataTileID;
@@ -126,17 +128,38 @@ impl Surface {
     }
 }
 
-/// The shading that the surface adds to a stack's drapes, which hold a
-/// hillshade's slopes, as the hillshade's own draws would shade them: so
-/// that a hillshade lit from the viewport keeps its drapes as the map
-/// turns, while its light stays where the viewport puts it.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct SurfaceLight {
-    /// The hillshade's lights, turned by the frame's bearing.
-    pub props: HillshadeEvaluatedPropsUBO,
-    /// The hillshade's values of a tile, but for its latitudes, which are
-    /// each terrain tile's.
-    pub tile: HillshadeTilePropsUBO,
+/// Custom shading that a draped layer attaches to the terrain surface pass.
+///
+/// The layer draws view-independent data (such as slope vectors) into its
+/// drape while [`LayerFrame::drape_lit`](crate::draw::LayerFrame::drape_lit)
+/// is true, and the terrain surface pass shades each tile with
+/// [`program`](Self::program) using the extra stack uniform and per-tile
+/// storage blocks supplied here.
+pub trait SurfaceShading {
+    /// The terrain surface [`Program`] used to draw tiles of this stack.
+    ///
+    /// Must use the terrain grid's `pos` (`Short4`) attribute, standard
+    /// terrain textures (`shadow_map`, `drape`, `ground_dem`), the `SHADOWS`
+    /// define, [`TERRAIN_DRAWABLE`](programs::TERRAIN_DRAWABLE) as its first
+    /// per-draw storage block, and
+    /// [`TERRAIN_SURFACE_BOTH`](programs::TERRAIN_SURFACE_BOTH) as uniform
+    /// slot 0.
+    fn program(&self) -> &'static Program;
+
+    /// Optional stack-level uniform block bound beyond
+    /// [`TERRAIN_SURFACE_BOTH`](programs::TERRAIN_SURFACE_BOTH).
+    fn uniform_block(&self) -> Option<(&'static Block, &[u8])> {
+        None
+    }
+
+    /// Updates any per-tile state for the terrain surface's current `tiles`
+    /// in `world` before [`write_tile_block`](Self::write_tile_block) runs
+    /// for each tile.
+    fn set_tiles(&mut self, _tiles: &[CanonicalTileID], _world: &WorldMapping) {}
+
+    /// Writes any extra per-tile storage block bytes for `tile` into `out`
+    /// (after [`TERRAIN_DRAWABLE`](programs::TERRAIN_DRAWABLE)).
+    fn write_tile_block(&self, _tile: &CanonicalTileID, _out: &mut Vec<u8>) {}
 }
 
 /// The textures of the DEM tiles that the frame's terrain tiles read, which
@@ -396,11 +419,19 @@ impl RenderTerrain {
         gpu: &mut dyn Gpu,
         parameters: &mut PaintParameters<'_>,
         stacks: &DrapeStacks,
+        layers: &mut [Box<dyn crate::layer::render_layer::RenderLayer>],
         fog: TerrainFog,
         (depth_first, ground): (bool, bool),
     ) {
         let cover = self.cover.as_ref().zip(self.dems.as_ref());
-        self.draws.update(gpu, parameters, cover, (self.surface, fog), (&self.drapes, stacks), (depth_first, ground));
+        self.draws.update(
+            gpu,
+            parameters,
+            cover,
+            (self.surface, fog),
+            (&self.drapes, stacks, layers),
+            (depth_first, ground),
+        );
     }
 
     /// Follow-up repaint needed for any deferred drapes from the last frame.

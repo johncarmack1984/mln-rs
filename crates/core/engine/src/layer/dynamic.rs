@@ -76,7 +76,7 @@ use crate::render::events::Repaint;
 use crate::render::paint_parameters::PaintParameters;
 use crate::render::pass::{Pass, Passes};
 use crate::render::shared_targets::SharedTargets;
-use crate::render::terrain::{SurfaceLight, TerrainElevation, TileGround};
+use crate::render::terrain::{SurfaceShading, TerrainElevation, TileGround};
 use crate::render::tile::{FoundTile, RenderTile, TileContent, ViewPlace};
 use crate::source::render_source::{RenderSource, TileOrder};
 use crate::text::atlas::ImagePositions;
@@ -1021,7 +1021,11 @@ pub trait DynamicLayerInstance: 'static {
         Evaluation::TRANSLUCENT
     }
 
-    fn surface_light(&mut self, _values: &DynamicLayerValues, _frame: &LayerFrame<'_>) -> Option<SurfaceLight> {
+    fn surface_shading(
+        &mut self,
+        _values: &DynamicLayerValues,
+        _frame: &LayerFrame<'_>,
+    ) -> Option<&mut dyn SurfaceShading> {
         None
     }
 
@@ -1782,16 +1786,8 @@ impl RenderLayer for DynamicHosted {
         self.base.is_renderable && self.draws.lends(LendAt::Pass)
     }
 
-    fn reads_backdrop(&self) -> bool {
-        self.base.evaluation.reads_backdrop
-    }
-
-    fn blends(&self) -> bool {
-        self.base.evaluation.blends
-    }
-
-    fn surface_light(&mut self, parameters: &PaintParameters<'_>) -> Option<SurfaceLight> {
-        self.instance.surface_light(&self.values, &parameters.frame())
+    fn surface_shading(&mut self, frame: &LayerFrame<'_>) -> Option<&mut dyn SurfaceShading> {
+        self.instance.surface_shading(&self.values, frame)
     }
 
     fn found(&self) -> Option<Range<usize>> {

@@ -102,184 +102,25 @@ static float ground_height(float2 pos, float4 dem_coords, texture2d<float, acces
 }
 pub(crate) use crate::terrain_msl_ground_height as ground_height;
 
-/// How a hillshade shades its slopes: `hillshade_color`, which shades a
-/// slope by the lights of a `HillshadeEvaluatedPropsUBO`. A macro, so that
-/// `concat!` puts it in the sources of the hillshade and of the terrain's
-/// surface.
+/// Builds an MSL terrain surface shader ([`MslSource`]): with no arguments for
+/// plain drapes, or with `($defs, $shade)` to inject custom fragment-stage
+/// helpers and shading (`color`, `in.tile_pos`, `in.cap` -> `shaded`).
 #[doc(hidden)]
 #[macro_export]
-macro_rules! terrain_msl_hillshade_shading {
+macro_rules! terrain_msl_surface {
     () => {
-        r"
-#define PI 3.141592653589793
-#define STANDARD 0
-#define COMBINED 1
-#define IGOR 2
-#define MULTIDIRECTIONAL 3
-#define BASIC 4
-
-// Helper function to calculate aspect (normalized direction of slope)
-float get_aspect(float2 deriv) {
-    return deriv.x != 0.0 ? atan2(deriv.y, -deriv.x) : PI / 2.0 * (deriv.y > 0.0 ? 1.0 : -1.0);
-}
-
-// MapLibre's legacy hillshade algorithm (Method 0: STANDARD)
-void standard_hillshade(float2 deriv, device const HillshadeTilePropsUBO& tileProps, device const HillshadeEvaluatedPropsUBO& props, thread half4& fragColor) {
-    float azimuth = props.azimuths.x + PI;
-    float slope = atan(0.625 * length(deriv));
-    float aspect = get_aspect(deriv);
-
-    float intensity = tileProps.exaggeration;
-
-    // Scale the slope exponentially by the tile's curve.
-    float scaledSlope = tileProps.curve_rate != 0.0 ? (exp2(tileProps.curve_rate * slope) - 1.0) * tileProps.curve_scale : slope;
-
-    float accent = cos(scaledSlope);
-    float4 accent_color = (1.0 - accent) * props.accent * clamp(intensity * 2.0, 0.0, 1.0);
-
-    float shade = abs(glMod((aspect + azimuth) / PI + 0.5, 2.0) - 1.0);
-    float4 shade_color = mix(props.shadows[0], props.highlights[0], shade) * sin(scaledSlope) * clamp(intensity * 2.0, 0.0, 1.0);
-
-    fragColor = half4(accent_color * (1.0 - shade_color.a) + shade_color);
-}
-
-// Basic directional hillshade (Method 4: BASIC)
-void basic_hillshade(float2 deriv, device const HillshadeTilePropsUBO& tileProps, device const HillshadeEvaluatedPropsUBO& props, thread half4& fragColor) {
-    deriv = deriv * tileProps.exaggeration * 2.0;
-    float azimuth = props.azimuths.x + PI;
-    float cos_az = cos(azimuth);
-    float sin_az = sin(azimuth);
-    float cos_alt = cos(props.altitudes.x);
-    float sin_alt = sin(props.altitudes.x);
-
-    // Calculate the cosine of the angle between the light vector and the surface normal
-    float cang = (sin_alt - (deriv.y * cos_az * cos_alt - deriv.x * sin_az * cos_alt)) / sqrt(1.0 + dot(deriv, deriv));
-    float shade = clamp(cang, 0.0, 1.0);
-
-    // Blend shadow and highlight based on intensity
-    if (shade > 0.5) {
-        fragColor = half4(props.highlights[0] * (2.0 * shade - 1.0));
-    } else {
-        fragColor = half4(props.shadows[0] * (1.0 - 2.0 * shade));
-    }
-}
-
-// Multidirectional hillshade (Method 3: MULTIDIRECTIONAL)
-void multidirectional_hillshade(float2 deriv, device const HillshadeTilePropsUBO& tileProps, device const HillshadeEvaluatedPropsUBO& props, thread half4& fragColor) {
-    deriv = deriv * tileProps.exaggeration * 2.0;
-    float4 total_color = float4(0, 0, 0, 0);
-
-    int num_lights = min(tileProps.num_lights, 4);
-
-    // Iterate through all light sources
-    for (int i = 0; i < num_lights; i++) {
-        // Access altitude and azimuth from vec4 UBOs
-        float altitude = (i == 0) ? props.altitudes.x : (i == 1) ? props.altitudes.y : (i == 2) ? props.altitudes.z : props.altitudes.w;
-        float azimuth = (i == 0) ? props.azimuths.x : (i == 1) ? props.azimuths.y : (i == 2) ? props.azimuths.z : props.azimuths.w;
-
-        float cos_alt = cos(altitude);
-        float sin_alt = sin(altitude);
-        // Negate cos/sin azimuth for correct light direction
-        float cos_az = -cos(azimuth);
-        float sin_az = -sin(azimuth);
-
-        // Calculate the cosine of the angle between the light vector and the surface normal
-        float cang = (sin_alt - (deriv.y * cos_az * cos_alt - deriv.x * sin_az * cos_alt)) / sqrt(1.0 + dot(deriv, deriv));
-        float shade = clamp(cang, 0.0, 1.0);
-
-        // Accumulate shadow/highlight contribution from each light
-        if (shade > 0.5) {
-            total_color += props.highlights[i] * (2.0 * shade - 1.0) / float(num_lights);
-        } else {
-            total_color += props.shadows[i] * (1.0 - 2.0 * shade) / float(num_lights);
-        }
-    }
-
-    fragColor = half4(total_color);
-}
-
-// Combined shadow and highlight method (Method 1: COMBINED)
-void combined_hillshade(float2 deriv, device const HillshadeTilePropsUBO& tileProps, device const HillshadeEvaluatedPropsUBO& props, thread half4& fragColor) {
-    // Only supports one light source (index 0)
-    deriv = deriv * tileProps.exaggeration * 2.0;
-    float azimuth = props.azimuths.x + PI;
-    float cos_az = cos(azimuth);
-    float sin_az = sin(azimuth);
-    float cos_alt = cos(props.altitudes.x);
-    float sin_alt = sin(props.altitudes.x);
-
-    // Calculate the angle between the light vector and the surface normal
-    float cang = acos((sin_alt - (deriv.y * cos_az * cos_alt - deriv.x * sin_az * cos_alt)) / sqrt(1.0 + dot(deriv, deriv)));
-
-    cang = clamp(cang, 0.0, PI / 2.0);
-
-    // Calculate shade and highlight components from angle and slope magnitude
-    float shade = cang * atan(length(deriv)) * 4.0 / PI / PI;
-    float highlight = (PI / 2.0 - cang) * atan(length(deriv)) * 4.0 / PI / PI;
-
-    fragColor = half4(props.shadows[0] * shade + props.highlights[0] * highlight);
-}
-
-// Igor's shadow/highlight method (Method 2: IGOR)
-void igor_hillshade(float2 deriv, device const HillshadeTilePropsUBO& tileProps, device const HillshadeEvaluatedPropsUBO& props, thread half4& fragColor) {
-    // Only supports one light source (index 0)
-    deriv = deriv * tileProps.exaggeration * 2.0;
-    float aspect = get_aspect(deriv);
-    float azimuth = props.azimuths.x + PI;
-
-    // Slope strength is magnitude of slope vector, normalized to [0, 1]
-    float slope_strength = atan(length(deriv)) * 2.0 / PI;
-
-    // Aspect strength is difference between aspect and light azimuth, normalized to [0, 1]
-    float aspect_strength = 1.0 - abs(glMod((aspect + azimuth) / PI + 0.5, 2.0) - 1.0);
-
-    float shadow_strength = slope_strength * aspect_strength;
-    float highlight_strength = slope_strength * (1.0 - aspect_strength);
-
-    fragColor = half4(props.shadows[0] * shadow_strength + props.highlights[0] * highlight_strength);
-}
-
-// The color of the slope `deriv`, shaded as `tileProps` says by the lights
-// of `props`.
-static half4 hillshade_color(float2 deriv, device const HillshadeTilePropsUBO& tileProps,
-                             device const HillshadeEvaluatedPropsUBO& props) {
-    thread half4 fragColor;
-    if (tileProps.method == BASIC) {
-        basic_hillshade(deriv, tileProps, props, fragColor);
-    } else if (tileProps.method == COMBINED) {
-        combined_hillshade(deriv, tileProps, props, fragColor);
-    } else if (tileProps.method == IGOR) {
-        igor_hillshade(deriv, tileProps, props, fragColor);
-    } else if (tileProps.method == MULTIDIRECTIONAL) {
-        multidirectional_hillshade(deriv, tileProps, props, fragColor);
-    } else {
-        standard_hillshade(deriv, tileProps, props, fragColor);
-    }
-    return fragColor;
-}
-"
+        $crate::terrain_msl_surface!("", "")
     };
-}
-pub(crate) use crate::terrain_msl_hillshade_shading as hillshade_shading;
-
-/// The terrain's surface: a tile's grid, raised to the heights of the tile's
-/// DEM with its skirts lowered and projected through the tile's entry of
-/// `projectionVector`, in the colors of the tile's drape. A pole's vertices
-/// stand at sea level. Rows of a pass's texture are stored north first, as
-/// the drape is read.
-/// Where the tile's entry of `lightVector` has lights, the drape holds a
-/// hillshade's slopes, premultiplied by its coverage, which the surface
-/// shades with them; a cap to a pole, which has no DEM of its own, shades as
-/// flat ground. The fog of its `TerrainSurfaceUBO` covers it.
-pub(crate) const TERRAIN: MslSource = MslSource {
-    vertex_main_function: r"vertexMain",
-    fragment_main_function: r"fragmentMain",
-    source: concat!(
-        ground_height!(),
-        hillshade_shading!(),
-        crate::shadow_msl_project!(),
-        crate::shadow_msl_sample!(),
-        r"
+    ($defs:expr, $shade:expr) => {
+        mln_gfx::shaders::source::MslSource {
+            vertex_main_function: r"vertexMain",
+            fragment_main_function: r"fragmentMain",
+            source: concat!(
+                $crate::terrain_msl_ground_height!(),
+                $defs,
+                $crate::shadow_msl_project!(),
+                $crate::shadow_msl_sample!(),
+                r"
 // The height of the surface's vertex at `pos`, in tile units of a tile that
 // reads its DEM at `dem_coords`: the ground's, or sea level at a pole.
 static float surface_height(float2 pos, float4 dem_coords, texture2d<float, access::read> dem,
@@ -316,7 +157,7 @@ struct FragmentStage {
     // How far along the view, in pixels: the clip w.
     float view_depth;
     // The position within the tile itself, 0 to 1 from its top left
-    // corner, for the latitude and the ground's scale.
+    // corner, for custom surface shading.
     float2 tile_pos;
     // Past 0 on a cap to a pole, whose vertex at the pole has 1.
     float cap;
@@ -358,25 +199,10 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
 
 half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
     const float4 color = drape.sample(drape_sampler, in.drape_pos);
-    device const HillshadeTilePropsUBO& light = lightVector[uboIndex];
     float4 shaded = color;
-    if (light.num_lights != 0 && color.a != 0.0) {
-        // The tile's ground frames run from its north edge, where the drape's rows
-        // start. Blended as a + (b - a) t, keeping a constant frame exact.
-        const float row_t = clamp(in.tile_pos.y, 0.0, 1.0);
-        const float4 top = light.ground_frames[0] + (light.ground_frames[1] - light.ground_frames[0]) * in.tile_pos.x;
-        const float4 bottom = light.ground_frames[2] + (light.ground_frames[3] - light.ground_frames[2]) * in.tile_pos.x;
-        const float4 frame = top + (bottom - top) * row_t;
-        const float2 north = length(frame.xy) > 1e-6 ? normalize(frame.xy) : float2(0.0, -1.0);
-        const float2 east = float2(-north.y, north.x);
-        const float2 stretch = exp2(frame.zw + light.scale_curve * (4.0 * row_t * (1.0 - row_t)));
-        // South as -north, not the slope north negated: flat ground's slope
-        // stays +0, whose aspect is the same on every GPU.
-        const float2 grid_slope = (color.rg / color.a - 128.0 / 255.0) * 8.0;
-        const float2 slope = float2(dot(grid_slope, east) * stretch.x, dot(grid_slope, -north) * stretch.y);
-        const float2 deriv = in.cap > 0.0 ? float2(0.0) : slope;
-        shaded = float4(hillshade_color(deriv, light, props)) * color.a;
-    }
+",
+                $shade,
+                r"
 #if defined(SHADOWS)
     const float occluded = shadow_occluded(in.shadow_coord, terrain.shadow_params.y, shadow_map, shadow_map_sampler);
     const float shadow_factor = 1.0 - terrain.shadow_params.x * occluded;
@@ -385,12 +211,18 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
     return half4(fogged(shaded, in.view_depth, terrain));
 }
 "
-    ),
-    // Fast math would let the compiler fuse or reorder the f32 operations of
-    // the terrain's height rule, which the CPU does one at a time, in order
-    // (`crate::tile::dem`).
-    fast_math: false,
-};
+            ),
+            fast_math: false,
+        }
+    };
+}
+
+/// The terrain's surface: a tile's grid, raised to the heights of the tile's
+/// DEM with its skirts lowered and projected through the tile's entry of
+/// `projectionVector`, in the colors of the tile's drape. A pole's vertices
+/// stand at sea level. Rows of a pass's texture are stored north first, as
+/// the drape is read. The fog of its `TerrainSurfaceUBO` covers it.
+pub(crate) const TERRAIN: MslSource = terrain_msl_surface!();
 
 /// The ground's depth: the surface's grid, raised and projected as
 /// `TERRAIN` does, writing each pixel's eye distance, an `f32`'s bits,

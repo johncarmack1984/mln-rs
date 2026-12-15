@@ -56,7 +56,7 @@ pub(crate) enum DrawsInto {
     /// The map.
     Map,
     /// A drape of a terrain tile, whose shading the terrain's surface adds
-    /// where `lit` ([`SurfaceLight`](crate::render::terrain::SurfaceLight)).
+    /// where `lit` ([`SurfaceShading`](crate::render::terrain::SurfaceShading)).
     Drape { lit: bool },
 }
 

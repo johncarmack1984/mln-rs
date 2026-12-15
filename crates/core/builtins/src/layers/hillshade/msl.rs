@@ -1,7 +1,159 @@
 //! The MSL of the hillshades' programs.
 
-use mln_engine::draw::ground::msl::hillshade_shading;
 use mln_gfx::shaders::source::MslSource;
+
+macro_rules! hillshade_shading {
+    () => {
+        r"
+#define PI 3.141592653589793
+#define STANDARD 0
+#define COMBINED 1
+#define IGOR 2
+#define MULTIDIRECTIONAL 3
+#define BASIC 4
+
+// Helper function to calculate aspect (normalized direction of slope)
+float get_aspect(float2 deriv) {
+    return deriv.x != 0.0 ? atan2(deriv.y, -deriv.x) : PI / 2.0 * (deriv.y > 0.0 ? 1.0 : -1.0);
+}
+
+// MapLibre's legacy hillshade algorithm (Method 0: STANDARD)
+void standard_hillshade(float2 deriv, device const HillshadeTilePropsUBO& tileProps, device const HillshadeEvaluatedPropsUBO& props, thread half4& fragColor) {
+    float azimuth = props.azimuths.x + PI;
+    float slope = atan(0.625 * length(deriv));
+    float aspect = get_aspect(deriv);
+
+    float intensity = tileProps.exaggeration;
+
+    // Scale the slope exponentially by the tile's curve.
+    float scaledSlope = tileProps.curve_rate != 0.0 ? (exp2(tileProps.curve_rate * slope) - 1.0) * tileProps.curve_scale : slope;
+
+    float accent = cos(scaledSlope);
+    float4 accent_color = (1.0 - accent) * props.accent * clamp(intensity * 2.0, 0.0, 1.0);
+
+    float shade = abs(glMod((aspect + azimuth) / PI + 0.5, 2.0) - 1.0);
+    float4 shade_color = mix(props.shadows[0], props.highlights[0], shade) * sin(scaledSlope) * clamp(intensity * 2.0, 0.0, 1.0);
+
+    fragColor = half4(accent_color * (1.0 - shade_color.a) + shade_color);
+}
+
+// Basic directional hillshade (Method 4: BASIC)
+void basic_hillshade(float2 deriv, device const HillshadeTilePropsUBO& tileProps, device const HillshadeEvaluatedPropsUBO& props, thread half4& fragColor) {
+    deriv = deriv * tileProps.exaggeration * 2.0;
+    float azimuth = props.azimuths.x + PI;
+    float cos_az = cos(azimuth);
+    float sin_az = sin(azimuth);
+    float cos_alt = cos(props.altitudes.x);
+    float sin_alt = sin(props.altitudes.x);
+
+    // Calculate the cosine of the angle between the light vector and the surface normal
+    float cang = (sin_alt - (deriv.y * cos_az * cos_alt - deriv.x * sin_az * cos_alt)) / sqrt(1.0 + dot(deriv, deriv));
+    float shade = clamp(cang, 0.0, 1.0);
+
+    // Blend shadow and highlight based on intensity
+    if (shade > 0.5) {
+        fragColor = half4(props.highlights[0] * (2.0 * shade - 1.0));
+    } else {
+        fragColor = half4(props.shadows[0] * (1.0 - 2.0 * shade));
+    }
+}
+
+// Multidirectional hillshade (Method 3: MULTIDIRECTIONAL)
+void multidirectional_hillshade(float2 deriv, device const HillshadeTilePropsUBO& tileProps, device const HillshadeEvaluatedPropsUBO& props, thread half4& fragColor) {
+    deriv = deriv * tileProps.exaggeration * 2.0;
+    float4 total_color = float4(0, 0, 0, 0);
+
+    int num_lights = min(tileProps.num_lights, 4);
+
+    // Iterate through all light sources
+    for (int i = 0; i < num_lights; i++) {
+        // Access altitude and azimuth from vec4 UBOs
+        float altitude = (i == 0) ? props.altitudes.x : (i == 1) ? props.altitudes.y : (i == 2) ? props.altitudes.z : props.altitudes.w;
+        float azimuth = (i == 0) ? props.azimuths.x : (i == 1) ? props.azimuths.y : (i == 2) ? props.azimuths.z : props.azimuths.w;
+
+        float cos_alt = cos(altitude);
+        float sin_alt = sin(altitude);
+        // Negate cos/sin azimuth for correct light direction
+        float cos_az = -cos(azimuth);
+        float sin_az = -sin(azimuth);
+
+        // Calculate the cosine of the angle between the light vector and the surface normal
+        float cang = (sin_alt - (deriv.y * cos_az * cos_alt - deriv.x * sin_az * cos_alt)) / sqrt(1.0 + dot(deriv, deriv));
+        float shade = clamp(cang, 0.0, 1.0);
+
+        // Accumulate shadow/highlight contribution from each light
+        if (shade > 0.5) {
+            total_color += props.highlights[i] * (2.0 * shade - 1.0) / float(num_lights);
+        } else {
+            total_color += props.shadows[i] * (1.0 - 2.0 * shade) / float(num_lights);
+        }
+    }
+
+    fragColor = half4(total_color);
+}
+
+// Combined shadow and highlight method (Method 1: COMBINED)
+void combined_hillshade(float2 deriv, device const HillshadeTilePropsUBO& tileProps, device const HillshadeEvaluatedPropsUBO& props, thread half4& fragColor) {
+    // Only supports one light source (index 0)
+    deriv = deriv * tileProps.exaggeration * 2.0;
+    float azimuth = props.azimuths.x + PI;
+    float cos_az = cos(azimuth);
+    float sin_az = sin(azimuth);
+    float cos_alt = cos(props.altitudes.x);
+    float sin_alt = sin(props.altitudes.x);
+
+    // Calculate the angle between the light vector and the surface normal
+    float cang = acos((sin_alt - (deriv.y * cos_az * cos_alt - deriv.x * sin_az * cos_alt)) / sqrt(1.0 + dot(deriv, deriv)));
+
+    cang = clamp(cang, 0.0, PI / 2.0);
+
+    // Calculate shade and highlight components from angle and slope magnitude
+    float shade = cang * atan(length(deriv)) * 4.0 / PI / PI;
+    float highlight = (PI / 2.0 - cang) * atan(length(deriv)) * 4.0 / PI / PI;
+
+    fragColor = half4(props.shadows[0] * shade + props.highlights[0] * highlight);
+}
+
+// Igor's shadow/highlight method (Method 2: IGOR)
+void igor_hillshade(float2 deriv, device const HillshadeTilePropsUBO& tileProps, device const HillshadeEvaluatedPropsUBO& props, thread half4& fragColor) {
+    // Only supports one light source (index 0)
+    deriv = deriv * tileProps.exaggeration * 2.0;
+    float aspect = get_aspect(deriv);
+    float azimuth = props.azimuths.x + PI;
+
+    // Slope strength is magnitude of slope vector, normalized to [0, 1]
+    float slope_strength = atan(length(deriv)) * 2.0 / PI;
+
+    // Aspect strength is difference between aspect and light azimuth, normalized to [0, 1]
+    float aspect_strength = 1.0 - abs(glMod((aspect + azimuth) / PI + 0.5, 2.0) - 1.0);
+
+    float shadow_strength = slope_strength * aspect_strength;
+    float highlight_strength = slope_strength * (1.0 - aspect_strength);
+
+    fragColor = half4(props.shadows[0] * shadow_strength + props.highlights[0] * highlight_strength);
+}
+
+// The color of the slope `deriv`, shaded as `tileProps` says by the lights
+// of `props`.
+static half4 hillshade_color(float2 deriv, device const HillshadeTilePropsUBO& tileProps,
+                             device const HillshadeEvaluatedPropsUBO& props) {
+    thread half4 fragColor;
+    if (tileProps.method == BASIC) {
+        basic_hillshade(deriv, tileProps, props, fragColor);
+    } else if (tileProps.method == COMBINED) {
+        combined_hillshade(deriv, tileProps, props, fragColor);
+    } else if (tileProps.method == IGOR) {
+        igor_hillshade(deriv, tileProps, props, fragColor);
+    } else if (tileProps.method == MULTIDIRECTIONAL) {
+        multidirectional_hillshade(deriv, tileProps, props, fragColor);
+    } else {
+        standard_hillshade(deriv, tileProps, props, fragColor);
+    }
+    return fragColor;
+}
+"
+    };
+}
 
 pub(crate) const HILLSHADE_PREPARE: MslSource = MslSource {
     vertex_main_function: r"vertexMain",
@@ -168,3 +320,23 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
     ),
     fast_math: true,
 };
+
+pub(crate) const TERRAIN_HILLSHADE: MslSource = mln_engine::shaders::terrain::msl::surface!(
+    hillshade_shading!(),
+    r"
+    device const HillshadeTilePropsUBO& light = lightVector[uboIndex];
+    if (light.num_lights != 0 && color.a != 0.0) {
+        const float row_t = clamp(in.tile_pos.y, 0.0, 1.0);
+        const float4 top = light.ground_frames[0] + (light.ground_frames[1] - light.ground_frames[0]) * in.tile_pos.x;
+        const float4 bottom = light.ground_frames[2] + (light.ground_frames[3] - light.ground_frames[2]) * in.tile_pos.x;
+        const float4 frame = top + (bottom - top) * row_t;
+        const float2 north = length(frame.xy) > 1e-6 ? normalize(frame.xy) : float2(0.0, -1.0);
+        const float2 east = float2(-north.y, north.x);
+        const float2 stretch = exp2(frame.zw + light.scale_curve * (4.0 * row_t * (1.0 - row_t)));
+        const float2 grid_slope = (color.rg / color.a - 128.0 / 255.0) * 8.0;
+        const float2 slope = float2(dot(grid_slope, east) * stretch.x, dot(grid_slope, -north) * stretch.y);
+        const float2 deriv = in.cap > 0.0 ? float2(0.0) : slope;
+        shaded = float4(hillshade_color(deriv, light, props)) * color.a;
+    }
+"
+);

@@ -17,32 +17,40 @@ use mln_engine::draw::projection::{TileTransform, tile_projection_ubo};
 use mln_engine::draw::{
     Draw, Draws, LayerFrame, Mesh, MeshDesc, Resources, Target, Texture, Textures, Uniforms, VertexBinding,
 };
-use mln_engine::geo::{HILLSHADE_SQUARE_AXES, HillshadeGroundFrames, hillshade_ground_frames};
 use mln_engine::layer::{
     DemContents, DemTiles, EvaluateCx, EvaluatedLayer, Evaluation, FrameTile, ImageId, Layer, LayerValues, OnTerrain,
-    PrepareCx, RasterLayoutVertex, ShadersCx, SurfaceLight, TileCx, TileData, UpdateCx,
+    PrepareCx, RasterLayoutVertex, ShadersCx, SurfaceShading, TileCx, TileData, UpdateCx,
 };
-use mln_engine::shaders::terrain::ubo::{HillshadeEvaluatedPropsUBO, HillshadeTilePropsUBO, MAX_ILLUMINATION_SOURCES};
 use mln_engine::tile::UnwrappedTileID;
 use mln_engine::tile::dem::{DemUnpack, TERRAIN_RGB_MAXZOOM};
 use mln_gfx::gpu::ShaderKey;
 use mln_gfx::projection_variant::ProjectionVariant;
 use mln_gfx::shaders::bindings::TextureSlot;
+use mln_gfx::shaders::block::{Block, UniformBlock};
 use mln_gfx::shaders::layer_ubo::ProjectionUBO;
+use mln_gfx::shaders::program::Program;
 use mln_gfx::texture2d::SamplerState;
 use mln_gfx::types::{TextureChannelDataType, TextureFilterType, TextureWrapType};
 use mln_gfx::{ColorMode, CullFaceMode, DrawMode, Rgba, Size};
 use mln_style::color::Color;
 use mln_style::constants::EXTENT;
 use mln_style::crs::WorldMapping;
+use mln_style::hash::HashMap;
 use mln_style::layers::Hillshade;
 use mln_style::layers::hillshade_layer_properties::HillshadePaintProperties;
 use mln_style::math::deg2radf;
 use mln_style::property::stage::PossiblyEvaluated;
+use mln_style::tile_id::CanonicalTileID;
 use mln_style::types::{HillshadeIlluminationAnchorType, HillshadeMethodType, ResamplingType};
 
+use crate::layers::hillshade::ground_frames::{
+    HILLSHADE_SQUARE_AXES, HillshadeGroundFrame, HillshadeGroundFrames, hillshade_ground_frames,
+};
 use crate::layers::hillshade::programs;
-use crate::layers::hillshade::ubo::{HillshadeDrawableUBO, HillshadePrepareDrawableUBO, HillshadePrepareTilePropsUBO};
+use crate::layers::hillshade::ubo::{
+    HillshadeDrawableUBO, HillshadeEvaluatedPropsUBO, HillshadePrepareDrawableUBO, HillshadePrepareTilePropsUBO,
+    HillshadeTilePropsUBO, MAX_ILLUMINATION_SOURCES,
+};
 use crate::layers::quads::{MaskedTileGeometry, TileGeometry};
 
 /// The slots of the programs' textures that the draws bind.
@@ -77,6 +85,47 @@ struct DemTarget {
     log2_world_width: f32,
 }
 
+#[derive(Default)]
+struct HillshadeSurfaceShading {
+    props: HillshadeEvaluatedPropsUBO,
+    tile: HillshadeTilePropsUBO,
+    /// Per-tile viewport ground frames cached for `frames_world` across frames
+    /// until tiles leave the terrain cover or the world mapping changes.
+    ground_frames: HashMap<CanonicalTileID, HillshadeGroundFrame>,
+    frames_world: WorldMapping,
+}
+
+impl SurfaceShading for HillshadeSurfaceShading {
+    fn program(&self) -> &'static Program {
+        &programs::TERRAIN_HILLSHADE
+    }
+
+    fn uniform_block(&self) -> Option<(&'static Block, &[u8])> {
+        Some((HillshadeEvaluatedPropsUBO::BLOCK, bytemuck::bytes_of(&self.props)))
+    }
+
+    fn set_tiles(&mut self, tiles: &[CanonicalTileID], world: &WorldMapping) {
+        if *world != self.frames_world {
+            self.ground_frames.clear();
+            self.frames_world = world.clone();
+        }
+        self.ground_frames.retain(|id, _| tiles.contains(id));
+        for &tile in tiles {
+            self.ground_frames.entry(tile).or_insert_with(|| hillshade_ground_frames(&tile, world).viewport);
+        }
+    }
+
+    fn write_tile_block(&self, tile: &CanonicalTileID, out: &mut Vec<u8>) {
+        let ground_frame = self.ground_frames.get(tile).copied().unwrap_or(HILLSHADE_SQUARE_AXES);
+        let ubo = HillshadeTilePropsUBO {
+            ground_frames: ground_frame.corners,
+            scale_curve: ground_frame.scale_curve,
+            ..self.tile
+        };
+        out.extend_from_slice(bytemuck::bytes_of(&ubo));
+    }
+}
+
 pub(crate) struct RenderHillshadeLayer {
     maxzoom: u8,
     /// The world the map draws in, which the DEMs' slopes are prepared for.
@@ -86,6 +135,7 @@ pub(crate) struct RenderHillshadeLayer {
     /// The illumination of the evaluation the draws last drew with, before
     /// a viewport anchor turns it by the map's bearing.
     illumination: Option<(Arc<EvaluatedLayer<Hillshade>>, Illumination)>,
+    surface: HillshadeSurfaceShading,
 }
 
 /// Structure to hold processed illumination properties
@@ -256,25 +306,32 @@ impl Layer for RenderHillshadeLayer {
             world: WorldMapping::default(),
             geometry: MaskedTileGeometry::new(),
             illumination: None,
+            surface: HillshadeSurfaceShading::default(),
         }
     }
 
     /// Lit from the viewport, the surface shades its slopes with its lights
     /// at the frame's bearing, so that its drapes don't turn with the map.
-    fn surface_light(&mut self, values: &LayerValues<Hillshade>, frame: &LayerFrame<'_>) -> Option<SurfaceLight> {
+    fn surface_shading(
+        &mut self,
+        values: &LayerValues<Hillshade>,
+        frame: &LayerFrame<'_>,
+    ) -> Option<&mut dyn SurfaceShading> {
         let evaluated = &values.evaluated;
         if !lit_by_bearing(evaluated) {
+            self.surface.ground_frames.clear();
             return None;
         }
         let Illumination { props, num_lights } = Self::illumination(&mut self.illumination, evaluated, frame);
         let paint = &evaluated.paint;
-        let tile = HillshadeTilePropsUBO::new(
+        self.surface.props = props;
+        self.surface.tile = HillshadeTilePropsUBO::new(
             HILLSHADE_SQUARE_AXES,
             *paint.hillshade_exaggeration.uniform(),
             method_to_int(*paint.hillshade_method.uniform()),
             num_lights as i32,
         );
-        Some(SurfaceLight { props, tile })
+        Some(&mut self.surface)
     }
 
     /// The layer draws a drape by the map's bearing where its light is

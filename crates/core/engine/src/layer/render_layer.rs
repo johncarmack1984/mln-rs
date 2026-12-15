@@ -44,7 +44,7 @@ use crate::render::events::Repaint;
 use crate::render::paint_parameters::{DrawFrameEpochs, PaintParameters};
 use crate::render::pass::{Pass, Passes};
 use crate::render::shared_targets::SharedTargets;
-use crate::render::terrain::{SurfaceLight, TerrainElevation, TileGround};
+use crate::render::terrain::{SurfaceShading, TerrainElevation, TileGround};
 use crate::render::tile::{FoundTile, FrameTile, RenderTile, TILE_BOUNDS, TileContent, TileFade, TileStamp, overlaps};
 use crate::render::update_parameters::UpdateParameters;
 use crate::shaders::programs;
@@ -860,11 +860,15 @@ pub trait Layer: Sized + 'static {
         Evaluation::TRANSLUCENT
     }
 
-    /// The light that the terrain's surface can shade the layer's drapes
-    /// with in `frame`, whose draws then put in them what it shades
-    /// ([`LayerFrame::drape_lit`]); `None` for a layer whose drapes hold its
-    /// colors.
-    fn surface_light(&mut self, _values: &LayerValues<Self::Style>, _frame: &LayerFrame<'_>) -> Option<SurfaceLight> {
+    /// Custom terrain surface shading for this layer's drapes in `frame`,
+    /// whose draws then put view-independent data in them while
+    /// [`LayerFrame::drape_lit`] is true; `None` for a layer whose drapes
+    /// hold its final colors.
+    fn surface_shading(
+        &mut self,
+        _values: &LayerValues<Self::Style>,
+        _frame: &LayerFrame<'_>,
+    ) -> Option<&mut dyn SurfaceShading> {
         None
     }
 
@@ -1440,16 +1444,20 @@ pub trait RenderLayer {
 
     /// Whether the layer's blend with its values of the frame reads what is
     /// drawn beneath it, which a shared target's pass can't give it.
-    fn reads_backdrop(&self) -> bool;
+    fn reads_backdrop(&self) -> bool {
+        self.base().evaluation.reads_backdrop
+    }
 
     /// Whether the layer blends with what is under it otherwise than by
     /// covering it, with its values of the frame: a layer blend
     /// ([`StyleLayerType::layer_blend`]) other than `normal`.
-    fn blends(&self) -> bool;
+    fn blends(&self) -> bool {
+        self.base().evaluation.blends
+    }
 
-    /// The light the terrain's surface can shade the layer's drapes with
-    /// ([`Layer::surface_light`]).
-    fn surface_light(&mut self, parameters: &PaintParameters<'_>) -> Option<SurfaceLight>;
+    /// Custom terrain surface shading for the layer's drapes
+    /// ([`Layer::surface_shading`]).
+    fn surface_shading(&mut self, frame: &LayerFrame<'_>) -> Option<&mut dyn SurfaceShading>;
 
     /// Where the tiles the layer's update found are among the frame's
     /// ([`LayerUpdateParameters::found`]); `None` for a type without a
@@ -1636,8 +1644,11 @@ impl<L: Layer> RenderLayer for Hosted<L> {
 
     fn evaluate(&mut self, parameters: &PropertyEvaluationParameters) {
         let mut evaluated = self.values.evaluate(parameters, L::crossfades(&self.values));
-        let evaluation =
+        let mut evaluation =
             self.layer.evaluate(EvaluateCx { values: &self.values, parameters, evaluated: &mut evaluated });
+        let layer_blend = L::Style::layer_blend(&evaluated.paint);
+        evaluation.reads_backdrop |= crate::render::layer_composite::reads_backdrop(layer_blend);
+        evaluation.blends |= layer_blend != LayerBlendType::Normal;
         self.base.passes = evaluation.passes();
         self.base.evaluation = evaluation;
         self.values.set_evaluated(&mut self.base, evaluated);
@@ -1758,16 +1769,8 @@ impl<L: Layer> RenderLayer for Hosted<L> {
         self.base.is_renderable && self.draws.lends(LendAt::Pass)
     }
 
-    fn reads_backdrop(&self) -> bool {
-        crate::render::layer_composite::reads_backdrop(L::Style::layer_blend(&self.values.evaluated.paint))
-    }
-
-    fn blends(&self) -> bool {
-        L::Style::layer_blend(&self.values.evaluated.paint) != LayerBlendType::Normal
-    }
-
-    fn surface_light(&mut self, parameters: &PaintParameters<'_>) -> Option<SurfaceLight> {
-        self.layer.surface_light(&self.values, &parameters.frame())
+    fn surface_shading(&mut self, frame: &LayerFrame<'_>) -> Option<&mut dyn SurfaceShading> {
+        self.layer.surface_shading(&self.values, frame)
     }
 
     fn found(&self) -> Option<Range<usize>> {

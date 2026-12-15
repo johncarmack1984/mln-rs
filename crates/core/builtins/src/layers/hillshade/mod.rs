@@ -1,6 +1,7 @@
 //! The hillshade layer type, which [`register`] adds to a registry: its
 //! programs, the blocks they read, and their text in each language.
 
+pub(crate) mod ground_frames;
 pub(crate) mod layer;
 #[rustfmt::skip]
 mod glsl;

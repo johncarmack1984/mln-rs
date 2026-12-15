@@ -49,7 +49,7 @@ use crate::layer::render_layer::{
 use crate::layer::tile_input::{DemTiles, Features, NoTiles, RasterTiles, TileData};
 use crate::render::layer_composite::Composite;
 use crate::render::static_data::RenderStaticData;
-use crate::render::terrain::SurfaceLight;
+use crate::render::terrain::SurfaceShading;
 use crate::render::tile::FrameTile;
 use crate::text::glyph::GlyphID;
 use crate::tile::OverscaledTileID;
@@ -544,10 +544,18 @@ impl TestDemStyle for Hillshade {
 
 impl TestDemStyle for ColorRelief {}
 
+struct TestSurfaceShading;
+
+impl SurfaceShading for TestSurfaceShading {
+    fn program(&self) -> &'static Program {
+        &crate::render::terrain::programs::TERRAIN
+    }
+}
+
 /// The tests' render half of the raster-dem layer type `S`: a layer lit
 /// by the bearing has the terrain's surface shade its drapes with a light
 /// of the frame's bearing.
-pub(crate) struct TestDem<S>(PhantomData<fn() -> S>);
+pub(crate) struct TestDem<S>(PhantomData<fn() -> S>, TestSurfaceShading);
 
 impl<S: TestDemStyle> Layer for TestDem<S> {
     type Style = S;
@@ -556,13 +564,11 @@ impl<S: TestDemStyle> Layer for TestDem<S> {
     const TERRAIN: OnTerrain = OnTerrain::Drapes;
 
     fn new(_values: &LayerValues<S>) -> Self {
-        TestDem(PhantomData)
+        TestDem(PhantomData, TestSurfaceShading)
     }
 
-    fn surface_light(&mut self, values: &LayerValues<S>, frame: &LayerFrame<'_>) -> Option<SurfaceLight> {
-        let mut light = SurfaceLight::default();
-        light.props.azimuths[0] = -frame.view().bearing_rad() as f32;
-        S::lit_by_bearing(&values.evaluated).then_some(light)
+    fn surface_shading(&mut self, values: &LayerValues<S>, _frame: &LayerFrame<'_>) -> Option<&mut dyn SurfaceShading> {
+        if S::lit_by_bearing(&values.evaluated) { Some(&mut self.1) } else { None }
     }
 
     fn evaluate(&mut self, cx: EvaluateCx<'_, Self>) -> Evaluation {

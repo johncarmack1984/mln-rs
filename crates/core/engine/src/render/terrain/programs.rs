@@ -5,7 +5,7 @@ use mln_gfx::gfx_types::AttributeDataType::{Float, Short4};
 use mln_gfx::shaders::program::{Attribute, Program, ProgramBuffer, ProgramTexture, Projection, Stages, Variants};
 use mln_gfx::shaders::source::Sources;
 
-use super::ubo::{HillshadeEvaluatedPropsUBO, HillshadeTilePropsUBO, TerrainDrawableUBO, TerrainSurfaceUBO};
+use super::ubo::{TerrainDrawableUBO, TerrainSurfaceUBO};
 use super::{glsl, msl, wgsl};
 use crate::render::shadow::{SHADOW_MAP, SHADOWS_DEFINE};
 
@@ -27,21 +27,21 @@ pub const GROUND_DEPTH: ProgramTexture =
 /// for its own textures.
 pub const GROUND_DEM: ProgramTexture = ProgramTexture::texels("ground_dem", Stages::Vertex);
 
-const TERRAIN_DRAWABLE: ProgramBuffer = ProgramBuffer::storage::<TerrainDrawableUBO>("drawableVector", Stages::Vertex);
+/// Per-tile terrain drawable storage block (DEM, drape, and shadow coordinates).
+pub const TERRAIN_DRAWABLE: ProgramBuffer =
+    ProgramBuffer::storage::<TerrainDrawableUBO>("drawableVector", Stages::Vertex);
 
-/// How the terrain's surface stands, and its fog.
+/// How the terrain's surface stands, and its fog (vertex stage).
 pub const TERRAIN_SURFACE: ProgramBuffer = ProgramBuffer::uniform::<TerrainSurfaceUBO>("terrain", 0, Stages::Vertex);
+
+/// How the terrain's surface stands, and its fog (vertex and fragment stages).
+pub const TERRAIN_SURFACE_BOTH: ProgramBuffer = ProgramBuffer { stages: Stages::Both, ..TERRAIN_SURFACE };
 
 /// The terrain's surface: a grid over a tile, raised by its DEM, with the
 /// tile's drape over it, which the fragment stage samples.
 pub static TERRAIN: Program = Program {
     name: "TerrainShader",
-    buffers: &[
-        TERRAIN_DRAWABLE,
-        ProgramBuffer::storage::<HillshadeTilePropsUBO>("lightVector", Stages::Fragment),
-        ProgramBuffer { stages: Stages::Both, ..TERRAIN_SURFACE },
-        ProgramBuffer::uniform::<HillshadeEvaluatedPropsUBO>("props", 1, Stages::Fragment),
-    ],
+    buffers: &[TERRAIN_DRAWABLE, TERRAIN_SURFACE_BOTH],
     paint_params: None,
     projection: Projection::PerDraw,
     clip_layer_depth: false,

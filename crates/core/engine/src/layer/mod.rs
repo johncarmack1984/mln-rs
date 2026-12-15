@@ -151,7 +151,7 @@ pub use crate::layer::tile_input::{
 pub use crate::query::feature_index::{Hit, QueryRegion};
 #[doc(hidden)]
 pub use crate::render::shared_targets::{Router, Routes};
-pub use crate::render::terrain::SurfaceLight;
+pub use crate::render::terrain::SurfaceShading;
 pub use crate::render::tile::{FrameTile, TileFade};
 pub use crate::source::render_image_source::{ImageQuad, RasterLayoutVertex};
 pub use crate::source::render_source::TileOrder;

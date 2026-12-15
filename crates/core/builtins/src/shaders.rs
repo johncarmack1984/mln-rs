@@ -48,6 +48,7 @@ pub static PROGRAMS: &[&Program] = &[
     &heatmap::programs::HEATMAP_TEXTURE,
     &hillshade::programs::HILLSHADE,
     &hillshade::programs::HILLSHADE_PREPARE,
+    &hillshade::programs::TERRAIN_HILLSHADE,
     &color_relief::programs::COLOR_RELIEF,
     &symbol::programs::SYMBOL_ICON,
     &symbol::programs::SYMBOL_SDF,

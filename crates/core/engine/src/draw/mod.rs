@@ -122,27 +122,19 @@ pub mod ground {
     };
 
     /// The GLSL snippets of the ground: `ground_visibility!()`, which a
-    /// program that hides behind the ground declares, and
-    /// `hillshade_shading!()`, the hillshade's shading of its slopes, which
-    /// the terrain's surface shades a lit hillshade's drapes with.
+    /// program that hides behind the ground declares.
     pub mod glsl {
-        pub use crate::{
-            terrain_glsl_ground_visibility as ground_visibility, terrain_glsl_hillshade_shading as hillshade_shading,
-        };
+        pub use crate::terrain_glsl_ground_visibility as ground_visibility;
     }
 
     /// [`glsl`]'s snippets in MSL.
     pub mod msl {
-        pub use crate::{
-            terrain_msl_ground_visibility as ground_visibility, terrain_msl_hillshade_shading as hillshade_shading,
-        };
+        pub use crate::terrain_msl_ground_visibility as ground_visibility;
     }
 
     /// [`glsl`]'s snippets in WGSL.
     pub mod wgsl {
-        pub use crate::{
-            terrain_wgsl_ground_visibility as ground_visibility, terrain_wgsl_hillshade_shading as hillshade_shading,
-        };
+        pub use crate::terrain_wgsl_ground_visibility as ground_visibility;
     }
 }
 

@@ -559,10 +559,14 @@ impl RenderOrchestrator {
                 if layer.draws_on_ground() {
                     return Some((index, Some(Draped::OnGround)));
                 }
-                let draped = layer.terrain().drapes().then(|| match layer.surface_light(paint_parameters) {
-                    Some(light) => Draped::Lit(light),
-                    None if layer.blends() => Draped::Blends,
-                    None => Draped::Plain,
+                let draped = layer.terrain().drapes().then(|| {
+                    if layer.surface_shading(&paint_parameters.frame()).is_some() {
+                        Draped::Lit
+                    } else if layer.blends() {
+                        Draped::Blends
+                    } else {
+                        Draped::Plain
+                    }
                 });
                 Some((index, draped))
             };
@@ -582,7 +586,7 @@ impl RenderOrchestrator {
                         &self.found_tiles,
                         &mut contents,
                     );
-                    let lit = self.stacks.light(stack).is_some();
+                    let lit = self.stacks.lit_layer(stack).is_some();
                     drapes.key_layer(stack, &*self.layers[*index as usize], layer_source, lit);
                 }
             }
@@ -604,7 +608,7 @@ impl RenderOrchestrator {
                         &mut contents,
                     );
                     let render_layer = &mut *self.layers[*index as usize];
-                    let lit = self.stacks.light(stack).is_some();
+                    let lit = self.stacks.lit_layer(stack).is_some();
                     let stores = crate::layer::render_layer::FrameStores {
                         images: self.tile_store.images(),
                         atlas: self.tile_store.atlas_ref(),
@@ -647,7 +651,14 @@ impl RenderOrchestrator {
         );
         let fog = crate::render::terrain::terrain_fog(frame.sky.as_ref(), paint_parameters.view());
         let ground = paint_parameters.ground.as_ref().is_some_and(|ground| ground.depth().is_some());
-        self.terrain.update_draws(gpu, paint_parameters, &self.stacks, fog, (needs_depth && surface, ground));
+        self.terrain.update_draws(
+            gpu,
+            paint_parameters,
+            &self.stacks,
+            &mut self.layers,
+            fog,
+            (needs_depth && surface, ground),
+        );
         prepared
     }
 }

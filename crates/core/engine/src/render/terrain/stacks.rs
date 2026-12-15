@@ -5,50 +5,46 @@
 
 use smallvec::SmallVec;
 
-use super::SurfaceLight;
-
 /// How a frame layer that drapes takes part in its stack.
-#[derive(Clone, Copy, Debug, PartialEq)]
-#[expect(clippy::large_enum_variant, reason = "one a frame layer, which the stacks take once; a box would allocate it")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Draped {
     /// It draws its colors over the layers under it.
     Plain,
     /// It blends with the layers under it otherwise than by covering them
     /// (a layer blend other than `normal`), so they must be in its drapes.
     Blends,
-    /// Its shading can come from the surface, with the frame's `light`: a
-    /// hillshade lit from the viewport, whose drapes then hold its slopes,
-    /// the same at every bearing.
-    Lit(SurfaceLight),
+    /// Its shading comes from the terrain surface pass, so its drapes hold
+    /// view-independent data (e.g. slopes) that don't redraw as the map turns.
+    Lit,
     /// It stands on terrain and draws onto the ground under it
     /// ([`Evaluation::draws_on_ground`]): over the layers under it, in their
     /// drapes, whose run it ends as any layer that stands does.
     ///
-    /// [`Evaluation::draws_on_ground`]: crate::layer::render_layer::Evaluation::draws_on_ground
+    /// [`Evaluation::draws_on_ground`]: crate::layer::Evaluation::draws_on_ground
     OnGround,
 }
 
 /// A frame's stacks of draped layers: each a run of consecutive frame layers
 /// that drape, ended by a frame layer that doesn't, with that layer where it
 /// draws onto the ground ([`Draped::OnGround`]). A layer that the surface
-/// can light ([`Draped::Lit`]) has a stack to itself, which the surface lights,
-/// unless a layer above it in its run blends with what is under it, whose
-/// drapes then hold its colors. Stacks are numbered bottom up from 0.
+/// shades ([`Draped::Lit`]) has a stack to itself unless a layer in the same
+/// run blends over it ([`Draped::Blends`]), which needs the layers under it
+/// in its drapes, in colors.
 #[derive(Default)]
 pub(crate) struct DrapeStacks {
     /// The draped layers' style indexes, stack after stack, each stack in
     /// drawing order.
     layers: SmallVec<[u32; 16]>,
-    /// Where each stack's layers end in `layers`, and the light the surface
-    /// shades the stack's drapes with, if it does.
-    ends: SmallVec<[(usize, Option<SurfaceLight>); 4]>,
+    /// Where each stack's layers end in `layers`, and whether its single layer
+    /// provides custom terrain surface shading.
+    ends: SmallVec<[(usize, bool); 4]>,
 }
 
 impl DrapeStacks {
-    /// The stacks of `layers`, the frame's layers in drawing order, each
-    /// with how it drapes, or `None` if it doesn't.
-    pub(crate) fn of(layers: impl IntoIterator<Item = (u32, Option<Draped>)>) -> DrapeStacks {
-        let mut stacks = DrapeStacks::default();
+    /// Splits the frame's layers into stacks from `(style index, how it
+    /// drapes)` in drawing order, with `None` for a layer that doesn't drape.
+    pub(crate) fn of(layers: impl IntoIterator<Item = (u32, Option<Draped>)>) -> Self {
+        let mut stacks = Self::default();
         let mut run: SmallVec<[(u32, Draped); 16]> = SmallVec::new();
         for (index, draped) in layers {
             match draped {
@@ -70,31 +66,31 @@ impl DrapeStacks {
         let blended = run.iter().rposition(|(_, draped)| *draped == Draped::Blends).map_or(0, |last| last + 1);
         for (at, (index, draped)) in run.drain(..).enumerate() {
             match draped {
-                Draped::Lit(light) if at >= blended => {
-                    self.end_stack(None);
+                Draped::Lit if at >= blended => {
+                    self.end_stack(false);
                     self.layers.push(index);
-                    self.end_stack(Some(&light));
+                    self.end_stack(true);
                 }
                 _ => self.layers.push(index),
             }
         }
-        self.end_stack(None);
+        self.end_stack(false);
     }
 
-    /// Ends the stack in progress, if it has layers, which the surface
-    /// shades with `light`.
-    fn end_stack(&mut self, light: Option<&SurfaceLight>) {
+    /// Ends the stack in progress, if it has layers, marking whether its
+    /// single layer supplies custom surface shading.
+    fn end_stack(&mut self, lit: bool) {
         if self.ends.last().map_or(0, |&(end, _)| end) < self.layers.len() {
-            self.ends.push((self.layers.len(), light.copied()));
+            self.ends.push((self.layers.len(), lit));
         }
     }
 
-    /// The number of stacks.
+    /// How many stacks the frame has.
     pub(crate) fn len(&self) -> usize {
         self.ends.len()
     }
 
-    /// Whether there is no stack: no frame layer drapes.
+    /// Whether the frame has no stacks.
     pub(crate) fn is_empty(&self) -> bool {
         self.ends.is_empty()
     }
@@ -105,15 +101,15 @@ impl DrapeStacks {
         &self.layers[start..self.ends[stack].0]
     }
 
-    /// The light that the surface shades the drapes of `stack` with, whose
-    /// one layer draws its slopes there; `None` for a stack whose drapes
-    /// hold its layers' colors.
-    pub(crate) fn light(&self, stack: usize) -> Option<&SurfaceLight> {
-        self.ends[stack].1.as_ref()
+    /// The style index of the single layer that applies custom surface shading
+    /// to `stack`, or `None` for a stack whose drapes hold its layers' final
+    /// colors.
+    pub(crate) fn lit_layer(&self, stack: usize) -> Option<usize> {
+        self.ends[stack].1.then(|| self.layers(stack)[0] as usize)
     }
 
     /// The style index of each stack's first layer, where its surface draws,
-    /// bottom up.
+    /// in stack order.
     pub(crate) fn starts(&self) -> impl Iterator<Item = u32> + '_ {
         (0..self.len()).map(|stack| self.layers(stack)[0])
     }
@@ -121,10 +117,11 @@ impl DrapeStacks {
 
 #[cfg(test)]
 mod tests {
-    use super::{DrapeStacks, Draped, SurfaceLight};
+    use super::{DrapeStacks, Draped};
 
     const PLAIN: Option<Draped> = Some(Draped::Plain);
     const BLENDS: Option<Draped> = Some(Draped::Blends);
+    const LIT: Option<Draped> = Some(Draped::Lit);
     const STANDS: Option<Draped> = None;
     const ON_GROUND: Option<Draped> = Some(Draped::OnGround);
 
@@ -136,7 +133,7 @@ mod tests {
         let split: Vec<Vec<u32>> = (0..stacks.len()).map(|stack| stacks.layers(stack).to_vec()).collect();
         let starts: Vec<u32> = stacks.starts().collect();
         assert_eq!(split.iter().map(|layers| layers[0]).collect::<Vec<_>>(), starts);
-        let lit = (0..stacks.len()).map(|stack| stacks.light(stack).is_some()).collect();
+        let lit = (0..stacks.len()).map(|stack| stacks.lit_layer(stack).is_some()).collect();
         (split, lit)
     }
 
@@ -157,8 +154,8 @@ mod tests {
             (&[], &[]),
         ];
         for (layers, expected) in cases {
-            let layers: Vec<_> = layers.iter().map(|&(index, drapes)| (index, PLAIN.filter(|_| drapes))).collect();
-            let (split, lit) = stacks_of(&layers);
+            let input: Vec<_> = layers.iter().map(|&(index, drapes)| (index, PLAIN.filter(|_| drapes))).collect();
+            let (split, lit) = stacks_of(&input);
             assert_eq!(expected, split, "{layers:?}");
             assert!(lit.iter().all(|lit| !lit), "{layers:?}");
         }
@@ -169,16 +166,15 @@ mod tests {
     /// or past a lit layer, whose stack holds slopes.
     #[test]
     fn a_layer_that_draws_onto_the_ground_ends_the_stack_it_draws_in() {
-        type Case = (Vec<(u32, Option<Draped>)>, &'static [&'static [u32]], &'static [bool]);
-        let lit = || Some(Draped::Lit(SurfaceLight::default()));
+        type Case = (&'static [(u32, Option<Draped>)], &'static [&'static [u32]], &'static [bool]);
         let cases: [Case; 4] = [
-            (vec![(0, PLAIN), (1, ON_GROUND), (2, PLAIN)], &[&[0, 1], &[2]], &[false, false]),
-            (vec![(0, ON_GROUND), (1, PLAIN)], &[&[0], &[1]], &[false, false]),
-            (vec![(0, PLAIN), (1, STANDS), (2, ON_GROUND), (3, ON_GROUND)], &[&[0], &[2], &[3]], &[false; 3]),
-            (vec![(0, lit()), (1, ON_GROUND)], &[&[0], &[1]], &[true, false]),
+            (&[(0, PLAIN), (1, ON_GROUND), (2, PLAIN)], &[&[0, 1], &[2]], &[false, false]),
+            (&[(0, ON_GROUND), (1, PLAIN)], &[&[0], &[1]], &[false, false]),
+            (&[(0, PLAIN), (1, STANDS), (2, ON_GROUND), (3, ON_GROUND)], &[&[0], &[2], &[3]], &[false; 3]),
+            (&[(0, LIT), (1, ON_GROUND)], &[&[0], &[1]], &[true, false]),
         ];
         for (layers, stacks, lit) in cases {
-            assert_eq!((stacks.iter().map(|stack| stack.to_vec()).collect(), lit.to_vec()), stacks_of(&layers));
+            assert_eq!((stacks.iter().map(|stack| stack.to_vec()).collect(), lit.to_vec()), stacks_of(layers));
         }
     }
 
@@ -189,16 +185,15 @@ mod tests {
     /// stands, doesn't keep it in its stack.
     #[test]
     fn a_lit_layer_stands_alone_but_for_a_blend_over_it() {
-        type Case = (Vec<(u32, Option<Draped>)>, &'static [&'static [u32]], &'static [bool]);
-        let lit = || Some(Draped::Lit(SurfaceLight::default()));
+        type Case = (&'static [(u32, Option<Draped>)], &'static [&'static [u32]], &'static [bool]);
         let cases: [Case; 4] = [
-            (vec![(0, PLAIN), (1, lit()), (2, PLAIN), (3, PLAIN)], &[&[0], &[1], &[2, 3]], &[false, true, false]),
-            (vec![(0, lit()), (1, lit()), (2, STANDS), (3, lit())], &[&[0], &[1], &[3]], &[true, true, true]),
-            (vec![(0, PLAIN), (1, lit()), (2, PLAIN), (3, BLENDS), (4, lit())], &[&[0, 1, 2, 3], &[4]], &[false, true]),
-            (vec![(0, BLENDS), (1, lit()), (2, STANDS), (3, BLENDS)], &[&[0], &[1], &[3]], &[false, true, false]),
+            (&[(0, PLAIN), (1, LIT), (2, PLAIN), (3, PLAIN)], &[&[0], &[1], &[2, 3]], &[false, true, false]),
+            (&[(0, LIT), (1, LIT), (2, STANDS), (3, LIT)], &[&[0], &[1], &[3]], &[true, true, true]),
+            (&[(0, PLAIN), (1, LIT), (2, PLAIN), (3, BLENDS), (4, LIT)], &[&[0, 1, 2, 3], &[4]], &[false, true]),
+            (&[(0, BLENDS), (1, LIT), (2, STANDS), (3, BLENDS)], &[&[0], &[1], &[3]], &[false, true, false]),
         ];
         for (layers, stacks, lit) in cases {
-            assert_eq!((stacks.iter().map(|stack| stack.to_vec()).collect(), lit.to_vec()), stacks_of(&layers));
+            assert_eq!((stacks.iter().map(|stack| stack.to_vec()).collect(), lit.to_vec()), stacks_of(layers));
         }
     }
 }
