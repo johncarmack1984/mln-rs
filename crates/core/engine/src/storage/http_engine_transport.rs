@@ -1,8 +1,8 @@
 //! Android HTTP transport built on `android.net.http.HttpEngine` (`UrlRequest`)
 //! when available (Android 14+, or Android 12–13 with SDK extension S ≥ 7 once
-//! [`init`](crate::storage::android::init) retains an application `Context`),
-//! falling back lazily to [`http_url_connection_transport::Transport`]
-//! otherwise.
+//! [`init`](crate::storage::android::init) retains an application `Context`
+//! that holds `ACCESS_NETWORK_STATE`), falling back lazily to
+//! [`http_url_connection_transport::Transport`] otherwise.
 //!
 //! `HttpEngine` runs asynchronous transfers over Chromium's network stack with
 //! Happy Eyeballs, HTTP/2, QUIC, and Android's TLS trust store, proxy settings,
@@ -62,6 +62,14 @@ const BUFFER_SIZE: i32 = 64 * 1024;
 
 /// Cap pre-allocation from untrusted `Content-Length` headers.
 const MAX_INITIAL_CAPACITY: usize = 16 * 1024 * 1024;
+
+/// The permission that `HttpEngine`'s network stack needs. Without it, building
+/// an engine throws on `HttpEngine`'s own thread, which kills the process
+/// before mln-rs can fall back.
+const ACCESS_NETWORK_STATE: &str = "android.permission.ACCESS_NETWORK_STATE";
+
+/// `android.content.pm.PackageManager.PERMISSION_GRANTED`.
+const PERMISSION_GRANTED: i32 = 0;
 
 /// `android.net.http.NetworkException.ERROR_OTHER`.
 const NETWORK_EXCEPTION_ERROR_OTHER: i32 = 11;
@@ -333,7 +341,8 @@ fn cancel_local(env: &mut Env<'_>, url_request: &JObject<'_>) {
 }
 
 /// Returns the shared `HttpEngine` once `android::init` has retained an
-/// application `Context` and the platform provides `android.net.http.HttpEngine`.
+/// application `Context` that holds `ACCESS_NETWORK_STATE` and the platform
+/// provides `android.net.http.HttpEngine`.
 fn shared_engine(env: &mut Env<'_>) -> Option<&'static SharedEngine> {
     let context = crate::storage::android::application_context()?;
     SHARED_ENGINE
@@ -361,6 +370,14 @@ fn init_shared_engine(env: &mut Env<'_>, context: &JObject<'_>) -> Result<Option
         }
         return Ok(None);
     };
+    if !holds_permission(env, context, ACCESS_NETWORK_STATE)? {
+        tracing::info!(
+            target: log_target::GENERAL,
+            permission = ACCESS_NETWORK_STATE,
+            "App lacks the permission that Android HttpEngine needs; using HttpURLConnection"
+        );
+        return Ok(None);
+    }
     let builder =
         env.new_object(builder_class, jni_sig!("(Landroid/content/Context;)V"), &[JValue::Object(context)])?;
     let engine = env.call_method(&builder, jni_str!("build"), jni_sig!("()Landroid/net/http/HttpEngine;"), &[])?.l()?;
@@ -404,6 +421,19 @@ fn init_shared_engine(env: &mut Env<'_>, context: &JObject<'_>) -> Result<Option
         executor: env.new_global_ref(&executor)?,
         bridge_class,
     }))
+}
+
+fn holds_permission(env: &mut Env<'_>, context: &JObject<'_>, permission: &str) -> Result<bool, JniError> {
+    let permission = env.new_string(permission)?;
+    let status = env
+        .call_method(
+            context,
+            jni_str!("checkSelfPermission"),
+            jni_sig!("(Ljava/lang/String;)I"),
+            &[JValue::Object(&permission)],
+        )?
+        .i()?;
+    Ok(status == PERMISSION_GRANTED)
 }
 
 fn load_and_register_bridge(
