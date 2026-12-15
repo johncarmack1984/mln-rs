@@ -1331,7 +1331,8 @@ fn a_still_image_fails_on_a_continuous_map_or_inside_a_command_group() {
 #[test]
 fn map_release_cancels_the_pending_still_image() {
     let runtime = runtime();
-    let map = map_in_mode(&runtime, MapMode::Static);
+    // The image waits for a session.
+    let map = solid_map(&runtime, MapMode::Static, "#ff0000");
     let pending = start(|r| map.request_still_image(r));
     assert_eq!(ErrorKind::InvalidState, wait_err(|r| map.request_still_image(r)).kind);
     wait(|r| map.release(r));

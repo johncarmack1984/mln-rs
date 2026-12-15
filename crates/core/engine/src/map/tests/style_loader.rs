@@ -180,6 +180,77 @@ fn json_that_is_no_style_fails_the_load() {
     assert!(!map.style_document_loaded());
 }
 
+/// A static map whose style requests `respond` answers.
+fn static_map_with_style_response(
+    responder: impl Fn(&Resource) -> Option<Response> + Send + Sync + 'static,
+) -> (Map, Queue<()>) {
+    let run_loop = Queue::<()>::new();
+    let file_source = StubFileSource::on_queue(&run_loop, ResponseType::Asynchronous);
+    file_source.set_response(Kind::Style, responder);
+    (map_over(file_source, MapOptions { map_mode: crate::map::MapMode::Static, ..Default::default() }), run_loop)
+}
+
+/// A still image completes with a frame of a loaded style, so a map that
+/// was given none refuses the request.
+#[test]
+fn a_still_image_does_not_start_without_a_style() {
+    let (mut map, _run_loop) = static_map_with_style_response(|_| None);
+    let error = map.request_still_image().expect_err("the image started");
+    assert_eq!(mln_style::error::ErrorKind::InvalidState, error.kind);
+}
+
+/// A still image asked for after the style's document failed to load fails
+/// with the document's error.
+#[rstest::rstest]
+#[case::a_request_that_fails(|| Response::not_found("HTTP status code 404"), "HTTP status code 404")]
+#[case::an_answer_without_content(Response::no_content, "the style request returned no content")]
+#[case::an_answer_that_is_no_style(|| style_response("[]"), "style must be an object")]
+fn a_still_image_fails_with_the_error_of_the_url_load(#[case] response: fn() -> Response, #[case] message: &str) {
+    let (mut map, run_loop) = static_map_with_style_response(move |_| Some(response()));
+    map.load_style_url("http://some-url");
+    run_loop.run_once(&mut ());
+    finish_style_jobs(&mut map);
+    let error = map.request_still_image().expect_err("the image started");
+    assert_eq!(message, error.message);
+}
+
+#[test]
+fn a_still_image_fails_with_the_error_of_json_that_is_no_style() {
+    let (mut map, _run_loop) = static_map_with_style_response(|_| None);
+    map.load_style_json("[]");
+    let error = map.request_still_image().expect_err("the image started");
+    assert_eq!("style must be an object", error.message);
+}
+
+/// JSON that is no style leaves the loaded style as it is, so a still image
+/// of it starts as before.
+#[test]
+fn a_still_image_starts_after_json_that_is_no_style_leaves_the_loaded_style() {
+    let (mut map, _run_loop) = static_map_with_style_response(|_| None);
+    map.load_style_json(REMOTE);
+    map.load_style_json("[]");
+    assert!(map.style_document_loaded());
+    map.request_still_image().expect("an image of the style that stays");
+}
+
+/// A still image waits for a style that is on its way, and starts again
+/// once a load that failed brings its style after all.
+#[test]
+fn a_still_image_starts_while_a_style_loads_and_once_a_failed_load_recovers() {
+    let (mut map, run_loop) = static_map_with_style_response(|_| Some(connection_error()));
+    map.load_style_url("http://some-url");
+    map.request_still_image().expect("an image of the style on its way");
+    run_loop.run_once(&mut ());
+    map.process_events();
+    assert!(map.take_still_image().expect("the image ended").is_err());
+    assert!(map.request_still_image().is_err());
+
+    // The file source's retry brings the style.
+    map.style_loader().push_style_response(style_response(REMOTE));
+    finish_style_jobs(&mut map);
+    map.request_still_image().expect("an image of the loaded style");
+}
+
 /// JSON loaded while a URL's style is on its way replaces it, and the URL's
 /// answer changes nothing.
 #[test]
@@ -330,9 +401,12 @@ fn sprite_error(
     let file_source = StubFileSource::on_queue(&run_loop, ResponseType::Asynchronous);
     file_source.set_response(Kind::SpriteImage, image);
     file_source.set_response(Kind::SpriteJSON, json);
-    let (map, event) = load_sprite(file_source, &default_sprite_path(), 1.0, &run_loop);
+    let (mut map, event) = load_sprite(file_source, &default_sprite_path(), 1.0, &run_loop);
     let MapEvent::SpriteError(Some(_), error) = event else { panic!("{event:?}") };
-    // A failed sprite stops failing still images only with the next load.
+    // A failed sprite stops failing still images only with the next style
+    // that loads: JSON that is none leaves the style, and its error.
+    assert_eq!(Some(&error), map.last_style_error());
+    map.load_style_json("[]");
     assert_eq!(Some(&error), map.last_style_error());
     error.to_string()
 }

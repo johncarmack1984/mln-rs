@@ -340,6 +340,7 @@ static void a_continuous_map_refuses_a_still_image(void) {
 static void map_release_cancels_the_pending_still_image(void) {
   mln_runtime runtime = mln_test_create_runtime();
   mln_map map = create_map_in_mode(runtime, MLN_MAP_MODE_STATIC);
+  mln_test_load_style_and_wait(map, mln_test_red_background_style_json);
 
   // Without a render session the first request waits for one.
   mln_test_completion pending = mln_test_completion_default(0);

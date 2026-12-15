@@ -178,7 +178,8 @@ pub(crate) struct StyleLoader {
     sprites: Vec<SpriteLoad>,
     pixel_ratio: f32,
     fallback_font_faces: Option<Arc<FontFaces>>,
-    /// The last error of a sprite or a source, which fails still images.
+    /// The last error of the style's document, a sprite or a source, which
+    /// fails still images.
     last_error: Option<Error>,
     /// A style document parsed, and no URL load began since.
     document_loaded: bool,
@@ -238,7 +239,6 @@ impl StyleLoader {
     /// Loads the style document `json`, parsed against `registry`, and
     /// cancels a URL load.
     pub(crate) fn load_json(&mut self, registry: &Arc<StyleRegistry>, json: &str) -> Vec<LoadEvent> {
-        self.last_error = None;
         let mut events = vec![LoadEvent::Loading];
         self.request = None;
         self.style_load = self.next_load();
@@ -479,10 +479,12 @@ impl StyleLoader {
             if let Some(error) = error {
                 let message = format!("loading style failed: {}", error.message);
                 tracing::error!(target: log_target::SETUP, error = %error.message, "Loading the style failed");
+                let error = Error::failed(error.message.clone());
                 if !self.delivered {
+                    self.last_error = Some(error.clone());
                     events.push(LoadEvent::Failed(StyleLoadError::Load(message)));
                 }
-                events.push(LoadEvent::ResourceError(Error::failed(error.message.clone())));
+                events.push(LoadEvent::ResourceError(error));
             }
             return;
         }
@@ -499,8 +501,10 @@ impl StyleLoader {
                     };
                     let message = format!("loading style failed: {error}");
                     tracing::error!(target: log_target::SETUP, error, "Loading the style failed");
+                    let error = Error::failed(error);
+                    self.last_error = Some(error.clone());
                     events.push(LoadEvent::Failed(StyleLoadError::Load(message)));
-                    events.push(LoadEvent::ResourceError(Error::failed(error)));
+                    events.push(LoadEvent::ResourceError(error));
                 }
             }
             ResponseBody::Data(data) => {
@@ -527,11 +531,20 @@ impl StyleLoader {
             Err(error) => {
                 let message = format!("Failed to parse style: {error}");
                 tracing::error!(target: log_target::PARSE_STYLE, error = %error, "Failed to parse the style");
+                // A document that fails to parse leaves a loaded style as it
+                // is, its error with it.
+                if !self.document_loaded {
+                    self.last_error = Some(error.clone());
+                }
                 events.push(LoadEvent::Failed(StyleLoadError::Parse(message)));
                 events.push(LoadEvent::ResourceError(error));
                 return;
             }
         };
+        // The document's sprites and sources load anew, so an error of the
+        // load so far, as of a request that failed before its retry brought
+        // this document, is past.
+        self.last_error = None;
         self.document_loaded = true;
         self.edited = false;
         self.sprites.clear();
@@ -697,12 +710,19 @@ impl StyleLoader {
         self.document_loaded
     }
 
+    /// Whether a URL's style document is requested, which its answer may
+    /// yet load.
+    pub(crate) fn document_requested(&self) -> bool {
+        self.request.is_some()
+    }
+
     /// Records that an edit changed the style since its document parsed.
     pub(crate) fn edited(&mut self) {
         self.edited = true;
     }
 
-    /// The last error of a sprite or a source since the last load began.
+    /// The last error of the style's document, a sprite or a source since
+    /// the last load began or the document last parsed.
     pub(crate) fn last_error(&self) -> Option<&Error> {
         self.last_error.as_ref()
     }

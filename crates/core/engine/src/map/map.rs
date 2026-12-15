@@ -911,8 +911,9 @@ impl Map {
     /// then reports it.
     ///
     /// Fails with [`ErrorKind::InvalidState`](mln_style::error::ErrorKind) for
-    /// a continuous map, while a command group is open, or while another still
-    /// image is on its way, and with the style's error when it failed to load.
+    /// a continuous map, while a command group is open, while another still
+    /// image is on its way, or for a map with no style loaded or on its way,
+    /// and with the style's error when it failed to load.
     pub fn request_still_image(&mut self) -> Result<(), Error> {
         if self.command_group_depth() > 0 {
             return Err(Error::invalid_state("a still image can't render while a command group is open"));
@@ -923,6 +924,11 @@ impl Map {
         }
         if let Some(error) = self.loader.last_error() {
             return Err(error.clone());
+        }
+        // No frame is complete without a loaded style, so the image would
+        // never end.
+        if !self.loader.document_loaded() && !self.loader.document_requested() {
+            return Err(Error::invalid_state("a still image can't render before a style is set"));
         }
         self.still_result = None;
         self.still_image_id = Some(StillImageId::after(self.still_image_id));
@@ -1355,8 +1361,8 @@ impl Map {
         self.loader.set_fallback_font_faces(Some(Arc::new(faces)));
     }
 
-    /// The last error of a sprite or a source of the style since its load
-    /// began, which fails still images.
+    /// The last error of the style's document, a sprite or a source, which
+    /// fails still images.
     #[must_use]
     #[cfg(test)]
     pub(crate) fn last_style_error(&self) -> Option<&Error> {
