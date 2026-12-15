@@ -10,6 +10,7 @@ use rstest::rstest;
 use super::*;
 use crate::camera::CameraUpdateMode;
 use crate::camera::constants::MAX_ZOOM;
+use crate::geo::NorthOrientation;
 
 #[rstest]
 #[case::zoom(CameraOptions { zoom: Some(f64::NAN), ..Default::default() })]
@@ -1249,4 +1250,327 @@ fn bounded_globe_gesture_filters_bearing_at_constrained_latitude() {
     });
     assert_abs_diff_eq!(transform.view().center(WrapMode::Unwrapped).latitude(), 59.0, epsilon = 1e-4);
     assert_abs_diff_eq!(bearing_degrees(&transform), 45.0, epsilon = 1e-6);
+}
+
+/// Under `ConstrainMode::Screen`, an off-center focal point (from `focus` or
+/// viewport padding) insets each side by its distance to that edge of the
+/// whole view, across all four `NorthOrientation` values and simultaneous
+/// `focus` + `center` updates.
+#[rstest]
+#[case::off_center_focus(
+    Size::new(500, 500),
+    insets(0.0, 0.0, 0.0, 0.0),
+    Focus::new(0.25, 0.75),
+    NorthOrientation::Upwards
+)]
+#[case::asymmetric_padding(
+    Size::new(500, 500),
+    insets(0.0, 0.0, 200.0, 100.0),
+    Focus::default(),
+    NorthOrientation::Upwards
+)]
+#[case::north_down(
+    Size::new(500, 300),
+    insets(0.0, 0.0, 0.0, 0.0),
+    Focus::new(0.25, 0.75),
+    NorthOrientation::Downwards
+)]
+#[case::north_right(
+    Size::new(500, 300),
+    insets(0.0, 0.0, 0.0, 0.0),
+    Focus::new(0.25, 0.75),
+    NorthOrientation::Rightwards
+)]
+#[case::north_left(
+    Size::new(500, 300),
+    insets(0.0, 0.0, 0.0, 0.0),
+    Focus::new(0.25, 0.75),
+    NorthOrientation::Leftwards
+)]
+fn off_center_screen_bounds_keep_the_whole_view_inside(
+    #[case] size: Size,
+    #[case] padding: EdgeInsets,
+    #[case] focus: Focus,
+    #[case] north: NorthOrientation,
+) {
+    let bounds = LatLngBounds::hull(ll(40.0, -10.0), ll(70.0, 40.0));
+    let mut transform = sized(size.width, size.height);
+    transform.set_north_orientation(north);
+    transform.set_padding(&padding, PaddingKeep::Center);
+    limit(&mut transform, |limits| {
+        limits.bounds = Some(bounds);
+        limits.constrain_mode = ConstrainMode::Screen;
+    })
+    .unwrap();
+
+    let (w, h) = (f64::from(size.width), f64::from(size.height));
+    let corners = [sc(0.0, 0.0), sc(w, 0.0), sc(0.0, h), sc(w, h)];
+    let view_extents = |t: &Transform| {
+        let mut west = f64::INFINITY;
+        let mut east = f64::NEG_INFINITY;
+        let mut south = f64::INFINITY;
+        let mut north_lat = f64::NEG_INFINITY;
+        for c in corners {
+            let p = t.screen_coordinate_to_lat_lng(&c, WrapMode::Unwrapped).unwrap();
+            west = west.min(p.longitude());
+            east = east.max(p.longitude());
+            south = south.min(p.latitude());
+            north_lat = north_lat.max(p.latitude());
+        }
+        (west, east, south, north_lat)
+    };
+
+    // Jump with `focus` and `center` together to every extreme.
+    for (req, check_edge) in [(ll(56.0, -65.0), 0usize), (ll(56.0, 65.0), 1), (ll(20.0, 15.0), 2), (ll(85.0, 15.0), 3)]
+    {
+        transform.jump_to(&CameraOptions {
+            center: Some(req),
+            zoom: Some(5.0),
+            focus: Some(focus),
+            ..Default::default()
+        });
+        let (west, east, south, north_lat) = view_extents(&transform);
+        assert!(west >= -10.0 - 1e-4 && east <= 40.0 + 1e-4, "{req:?}: lon [{west}, {east}]");
+        assert!(south >= 40.0 - 1e-4 && north_lat <= 70.0 + 1e-4, "{req:?}: lat [{south}, {north_lat}]");
+        match check_edge {
+            0 => assert_abs_diff_eq!(west, -10.0, epsilon = 1e-4),
+            1 => assert_abs_diff_eq!(east, 40.0, epsilon = 1e-4),
+            2 => assert_abs_diff_eq!(south, 40.0, epsilon = 1e-4),
+            _ => assert_abs_diff_eq!(north_lat, 70.0, epsilon = 1e-4),
+        }
+    }
+
+    // At the screen floor zoom, the whole view still fits inside the bounds.
+    transform.jump_to(&CameraOptions {
+        center: Some(ll(56.0, 15.0)),
+        zoom: Some(0.0),
+        focus: Some(focus),
+        ..Default::default()
+    });
+    let (west, east, south, north_lat) = view_extents(&transform);
+    assert!(west >= -10.0 - 1e-4 && east <= 40.0 + 1e-4, "floor lon [{west}, {east}]");
+    assert!(south >= 40.0 - 1e-4 && north_lat <= 70.0 + 1e-4, "floor lat [{south}, {north_lat}]");
+}
+
+/// Shifting only `focus` while resting on a `Screen` bound slides the center so
+/// the view stays inside the bounds, and changing viewport padding with
+/// `PaddingKeep::Picture` leaves the picture stationary on an edge.
+#[test]
+fn focus_and_picture_padding_changes_respect_screen_bounds() {
+    let bounds = LatLngBounds::hull(ll(40.0, -10.0), ll(70.0, 40.0));
+    let mut transform = sized(500, 500);
+    limit(&mut transform, |limits| {
+        limits.bounds = Some(bounds);
+        limits.constrain_mode = ConstrainMode::Screen;
+    })
+    .unwrap();
+
+    // Rest against the east edge with centered focus, then shift focus left.
+    transform.jump_to(&CameraOptions { center: Some(ll(56.0, 65.0)), zoom: Some(5.0), ..Default::default() });
+    transform.jump_to(&CameraOptions { focus: Some(Focus::new(0.25, 0.5)), ..Default::default() });
+    let east = transform.screen_coordinate_to_lat_lng(&sc(500.0, 250.0), WrapMode::Unwrapped).unwrap().longitude();
+    assert_abs_diff_eq!(east, 40.0, epsilon = 1e-4);
+
+    // Rest against the north edge, then add bottom padding with PaddingKeep::Picture:
+    // the world at the top edge stays put instead of jumping back.
+    transform.jump_to(&CameraOptions {
+        center: Some(ll(85.0, 15.0)),
+        zoom: Some(5.0),
+        focus: Some(Focus::default()),
+        ..Default::default()
+    });
+    let top_before = transform.screen_coordinate_to_lat_lng(&sc(250.0, 0.0), WrapMode::Unwrapped).unwrap();
+    transform.set_padding(&insets(0.0, 0.0, 200.0, 0.0), PaddingKeep::Picture);
+    let top_after = transform.screen_coordinate_to_lat_lng(&sc(250.0, 0.0), WrapMode::Unwrapped).unwrap();
+    assert_abs_diff_eq!(top_before.latitude(), top_after.latitude(), epsilon = 1e-6);
+    assert_abs_diff_eq!(top_after.latitude(), 70.0, epsilon = 1e-4);
+
+    // On the globe, `ConstrainMode::Screen` applies the same asymmetric insets.
+    let mut globe = globe(ll(56.0, 15.0), 5.0, 0.0, 0.0);
+    limit(&mut globe, |limits| {
+        limits.bounds = Some(bounds);
+        limits.constrain_mode = ConstrainMode::Screen;
+    })
+    .unwrap();
+    globe.jump_to(&CameraOptions {
+        center: Some(ll(56.0, 65.0)),
+        zoom: Some(5.0),
+        focus: Some(Focus::default()),
+        ..Default::default()
+    });
+    let centered_east = center(&globe).longitude();
+    globe.jump_to(&CameraOptions {
+        center: Some(ll(56.0, 65.0)),
+        zoom: Some(5.0),
+        focus: Some(Focus::new(0.25, 0.5)),
+        ..Default::default()
+    });
+    let left_focus_east = center(&globe).longitude();
+    assert!(
+        left_focus_east < centered_east - 1.0,
+        "expected left focus to pull globe east limit west: centered={centered_east}, left={left_focus_east}"
+    );
+    globe.jump_to(&CameraOptions {
+        center: Some(ll(56.0, -65.0)),
+        zoom: Some(5.0),
+        focus: Some(Focus::default()),
+        ..Default::default()
+    });
+    let centered_west = center(&globe).longitude();
+    globe.jump_to(&CameraOptions {
+        center: Some(ll(56.0, -65.0)),
+        zoom: Some(5.0),
+        focus: Some(Focus::new(0.25, 0.5)),
+        ..Default::default()
+    });
+    let left_focus_west = center(&globe).longitude();
+    assert!(
+        left_focus_west < centered_west - 1.0,
+        "expected left focus to let globe west limit move further west: centered={centered_west}, left={left_focus_west}"
+    );
+}
+
+/// Under `HeightOnly` and `WidthAndHeight`, world-edge clamping uses the
+/// focal point's distance to each edge of the view, and `PaddingKeep::Picture`
+/// stays stationary on the north edge.
+#[rstest]
+#[case::height_only(ConstrainMode::HeightOnly)]
+#[case::width_and_height(ConstrainMode::WidthAndHeight)]
+fn off_center_world_edges_keep_the_whole_view_inside(#[case] mode: ConstrainMode) {
+    let mut transform = sized(500, 500);
+    limit(&mut transform, |limits| limits.constrain_mode = mode).unwrap();
+    let focus = Focus::new(0.25, 0.25);
+
+    transform.jump_to(&CameraOptions {
+        center: Some(ll(-89.0, 0.0)),
+        zoom: Some(2.0),
+        focus: Some(focus),
+        ..Default::default()
+    });
+    assert_abs_diff_eq!(transform.view().screen_coordinate_to_world_at(&sc(250.0, 500.0), 0.0).y, 1.0, epsilon = 1e-6);
+
+    transform.jump_to(&CameraOptions {
+        center: Some(ll(89.0, 0.0)),
+        zoom: Some(2.0),
+        focus: Some(focus),
+        ..Default::default()
+    });
+    assert_abs_diff_eq!(transform.view().screen_coordinate_to_world_at(&sc(250.0, 0.0), 0.0).y, 0.0, epsilon = 1e-6);
+
+    if mode == ConstrainMode::WidthAndHeight {
+        transform.jump_to(&CameraOptions {
+            center: Some(ll(0.0, -179.0)),
+            zoom: Some(2.0),
+            focus: Some(focus),
+            ..Default::default()
+        });
+        assert_abs_diff_eq!(
+            transform.view().screen_coordinate_to_world_at(&sc(0.0, 250.0), 0.0).x,
+            0.0,
+            epsilon = 1e-6
+        );
+        transform.jump_to(&CameraOptions {
+            center: Some(ll(0.0, 179.0)),
+            zoom: Some(2.0),
+            focus: Some(focus),
+            ..Default::default()
+        });
+        assert_abs_diff_eq!(
+            transform.view().screen_coordinate_to_world_at(&sc(500.0, 250.0), 0.0).x,
+            1.0,
+            epsilon = 1e-6
+        );
+    }
+
+    // Opening a bottom sheet with PaddingKeep::Picture at the north edge keeps the picture still.
+    transform.jump_to(&CameraOptions {
+        center: Some(ll(89.0, 0.0)),
+        zoom: Some(2.0),
+        focus: Some(Focus::default()),
+        ..Default::default()
+    });
+    let top_before = transform.view().screen_coordinate_to_world_at(&sc(250.0, 0.0), 0.0).y;
+    transform.set_padding(&insets(0.0, 0.0, 200.0, 0.0), PaddingKeep::Picture);
+    assert_abs_diff_eq!(
+        transform.view().screen_coordinate_to_world_at(&sc(250.0, 0.0), 0.0).y,
+        top_before,
+        epsilon = 1e-6
+    );
+}
+
+/// Singleton screen bounds keep the center on the singleton even when the
+/// focal point is off center.
+#[test]
+fn singleton_screen_bounds_keep_center_inside_when_off_center() {
+    let sf = ll(37.7749, -122.4194);
+    let mut transform = sized(500, 500);
+    limit(&mut transform, |limits| {
+        limits.constrain_mode = ConstrainMode::Screen;
+        limits.bounds = Some(LatLngBounds::singleton(sf));
+    })
+    .unwrap();
+    transform.jump_to(&CameraOptions {
+        center: Some(ll(0.0, 0.0)),
+        zoom: Some(5.0),
+        focus: Some(Focus::new(0.25, 0.75)),
+        ..Default::default()
+    });
+    assert_abs_diff_eq!(center(&transform).latitude(), sf.latitude(), epsilon = 1e-6);
+    assert_abs_diff_eq!(center(&transform).longitude(), sf.longitude(), epsilon = 1e-6);
+}
+
+/// Anchored zoom + focus updates near a `Screen` edge keep the anchor when the
+/// anchored center fits, focus-only commands do not cancel a running pan, and
+/// changing padding together with `NorthOrientation` constrains against the
+/// final frame rather than an intermediate one.
+#[test]
+fn screen_bounds_preserve_anchors_running_pans_and_atomic_viewport_frames() {
+    let bounds = LatLngBounds::hull(ll(40.0, -10.0), ll(70.0, 40.0));
+
+    // S1: anchored zoom + left focus move from east edge keeps the anchor location.
+    let mut anchored = sized(500, 500);
+    limit(&mut anchored, |limits| {
+        limits.bounds = Some(bounds);
+        limits.constrain_mode = ConstrainMode::Screen;
+    })
+    .unwrap();
+    anchored.jump_to(&CameraOptions { center: Some(ll(56.0, 65.0)), zoom: Some(5.0), ..Default::default() });
+    let anchor = sc(125.0, 250.0);
+    let before = anchored.screen_coordinate_to_lat_lng(&anchor, WrapMode::Unwrapped).unwrap();
+    anchored.jump_to(&CameraOptions {
+        zoom: Some(5.2),
+        focus: Some(Focus::new(0.25, 0.5)),
+        anchor: Some(anchor),
+        ..Default::default()
+    });
+    let after = anchored.screen_coordinate_to_lat_lng(&anchor, WrapMode::Unwrapped).unwrap();
+    assert_abs_diff_eq!(after.longitude(), before.longitude(), epsilon = 1e-4);
+    assert_abs_diff_eq!(after.latitude(), before.latitude(), epsilon = 1e-4);
+
+    // S2: a focus-only ease tightening the east edge does not cancel a running pan heading west.
+    let mut panning = sized(500, 500);
+    limit(&mut panning, |limits| {
+        limits.bounds = Some(bounds);
+        limits.constrain_mode = ConstrainMode::Screen;
+    })
+    .unwrap();
+    panning.jump_to(&CameraOptions { center: Some(ll(56.0, 65.0)), zoom: Some(5.0), ..Default::default() });
+    let start = start_clock(&mut panning);
+    panning.ease_to(&CameraOptions { center: Some(ll(56.0, 15.0)), ..Default::default() }, &linear_second());
+    panning.ease_to(&CameraOptions { focus: Some(Focus::new(0.25, 0.5)), ..Default::default() }, &linear_second());
+    run_to(&mut panning, start, 1.0);
+    assert_abs_diff_eq!(center(&panning).longitude(), 15.0, epsilon = 1e-4);
+    assert_eq!(panning.view().focus(), Focus::new(0.25, 0.5));
+
+    // S3: adding bottom padding while flipping north downwards at the south edge keeps the center.
+    let mut reframed = sized(500, 500);
+    limit(&mut reframed, |limits| {
+        limits.bounds = Some(bounds);
+        limits.constrain_mode = ConstrainMode::Screen;
+    })
+    .unwrap();
+    reframed.jump_to(&CameraOptions { center: Some(ll(20.0, 15.0)), zoom: Some(5.0), ..Default::default() });
+    let before_lat = center(&reframed).latitude();
+    reframed.set_frame(&insets(0.0, 0.0, 200.0, 0.0), PaddingKeep::Center, NorthOrientation::Downwards);
+    assert_abs_diff_eq!(center(&reframed).latitude(), before_lat, epsilon = 1e-6);
 }

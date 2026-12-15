@@ -271,17 +271,34 @@ impl Transform {
     /// Sets the viewport's padding at once, keeping what `keep` says, as
     /// [`reframe`](Self::reframe) does. Leaves the padding as it is for an
     /// inset that is negative or not finite.
+    #[cfg(test)]
     pub(crate) fn set_padding(&mut self, padding: &EdgeInsets, keep: PaddingKeep) {
-        if !padding.is_valid() {
+        self.set_frame(padding, keep, self.view().north_orientation());
+    }
+
+    /// Sets the viewport's padding and north orientation together so a single
+    /// viewport update constrains against the final frame rather than an
+    /// intermediate one.
+    pub(crate) fn set_frame(&mut self, padding: &EdgeInsets, keep: PaddingKeep, orientation: NorthOrientation) {
+        let valid_padding = padding.is_valid();
+        if !valid_padding {
             tracing::warn!(
                 target: log_target::GENERAL,
                 ?padding,
                 "The viewport's padding must be finite and at least 0; keeping the padding"
             );
-            return;
         }
-        if self.view().padding() != *padding {
-            self.reframe(keep, |state| state.set_padding(padding));
+        let padding_changed = valid_padding && self.view().padding() != *padding;
+        let orientation_changed = self.view().north_orientation() != orientation;
+        if padding_changed {
+            self.reframe(keep, |state| {
+                state.set_padding(padding);
+                if orientation_changed {
+                    state.set_north_orientation(orientation);
+                }
+            });
+        } else if orientation_changed {
+            self.set_north_orientation(orientation);
         }
     }
 
@@ -311,9 +328,7 @@ impl Transform {
             let pose = Pose { center_altitude, ..self.state.pose_at_center(center) };
             self.state.commit_pose(pose, CameraFields::CENTER, self.regimes(), None);
         }
-        let mut camera = CameraOptions::default();
-        self.state.plan_position(&mut camera, AxisRegimes::RESTING);
-        if camera.center.is_some() && self.in_transition() {
+        if self.in_transition() && self.state.screen_clamps_current() {
             self.cancel_transitions();
         }
         self.state.commit_pose(self.view().params().pose, CameraFields::NONE, self.regimes(), None);

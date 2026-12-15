@@ -1786,18 +1786,14 @@ impl Map {
     /// [`set_viewport`](Self::set_viewport), with a change of the padding
     /// keeping what `keep` says.
     pub(crate) fn set_viewport_keeping(&mut self, viewport: &Viewport, keep: PaddingKeep) {
-        let state = self.transform.state();
-        let (orientation, frustum_offset) = (state.view().north_orientation(), state.view().frustum_offset());
+        let frustum_offset = self.transform.state().view().frustum_offset();
         if viewport.center_clamped_to_ground != self.center_clamped_to_ground() {
             self.transform.set_center_clamped_to_ground(viewport.center_clamped_to_ground);
         }
         // Keeping the picture reads the ground that the map draws now.
         let ground = self.terrain_ground();
         self.transform.set_terrain(ground);
-        self.transform.set_padding(&viewport.padding, keep);
-        if viewport.north_orientation != orientation {
-            self.transform.set_north_orientation(viewport.north_orientation);
-        }
+        self.transform.set_frame(&viewport.padding, keep, viewport.north_orientation);
         if viewport.frustum_offset != frustum_offset {
             self.transform.set_frustum_offset(&viewport.frustum_offset);
         }

@@ -18,7 +18,7 @@ use crate::camera::{
     ApparentZoom, BearingLimit, CameraLimits, CameraOptions, GroundZoom, MercatorZoom, Spring, TransformState,
     ViewProjection, rubber_band, rubber_band_inv,
 };
-use crate::geo::world_size;
+use crate::geo::{Focus, world_size};
 
 const BEARING_LOCK_HYSTERESIS: f64 = 0.25;
 
@@ -403,6 +403,20 @@ fn displayed_release_velocity(v_raw: f64, u0: f64, d: f64, resistance: f64) -> f
     v_raw * resistance.min(1.0) * ratio * ratio
 }
 
+/// Insets `[lo, hi]` by `lo_in` on the low side and `hi_in` on the high side.
+/// When the interval is narrower than `lo_in + hi_in`, collapses to the point
+/// that balances the overshoot on both sides while staying inside `[lo, hi]`.
+fn inset_interval(lo: f64, hi: f64, lo_in: f64, hi_in: f64) -> (f64, f64) {
+    let (lo, hi) = (lo.min(hi), lo.max(hi));
+    let (a, b) = (lo + lo_in, hi - hi_in);
+    if a <= b {
+        (a, b)
+    } else {
+        let mid = mln_style::math::clamp_f64(f64::midpoint(a, b), lo, hi);
+        (mid, mid)
+    }
+}
+
 /// The bounds in pixels at zoom zero. Only the viewport inset depends on
 /// the chosen scale. Neither the floor nor the inset needs a camera matrix.
 #[derive(Clone, Copy)]
@@ -413,30 +427,24 @@ struct ScreenBounds {
 }
 
 impl ScreenBounds {
-    fn new(world: &WorldMapping, center_world_box: WorldBox, size: Size) -> Self {
+    fn new(world: &WorldMapping, center_world_box: WorldBox, size: Size, rotated_north: bool) -> Self {
         let valid = world.valid_world_box();
         let WorldBox { min, max } = center_world_box;
         let (min_x, max_x) =
             if world.wraps() { (min.x, max.x) } else { (min.x.max(valid.min.x), max.x.min(valid.max.x)) };
         let ne = Point::new(max_x * TILE_SIZE_D, min.y.max(valid.min.y) * TILE_SIZE_D);
         let sw = Point::new(min_x * TILE_SIZE_D, max.y.min(valid.max.y) * TILE_SIZE_D);
-        let floor = scale_zoom(f64::max(f64::from(size.width) / (ne.x - sw.x), f64::from(size.height) / (sw.y - ne.y)));
+        let (u_span, v_span) = if rotated_north { (size.height, size.width) } else { (size.width, size.height) };
+        let floor = scale_zoom(f64::max(f64::from(u_span) / (ne.x - sw.x), f64::from(v_span) / (sw.y - ne.y)));
         Self { floor, u: (sw.x, ne.x), v: (ne.y, sw.y) }
     }
 
-    fn inset(self, size: Size, scale: f64) -> ((f64, f64), (f64, f64)) {
+    fn inset(self, insets: ((f64, f64), (f64, f64)), scale: f64) -> ((f64, f64), (f64, f64)) {
         let half = 0.5 * world_size(scale);
-        let inset = |(lo, hi): (f64, f64), span: u32| {
-            let (lo, hi, span) = (lo * scale, hi * scale, f64::from(span));
-            if hi - lo >= span {
-                let (a, b) = (lo + 0.5 * span - half, hi - 0.5 * span - half);
-                (a.min(b), a.max(b))
-            } else {
-                let mid = f64::midpoint(lo, hi) - half;
-                (mid, mid)
-            }
+        let axis = |(lo, hi): (f64, f64), (lo_in, hi_in): (f64, f64)| {
+            inset_interval(lo * scale - half, hi * scale - half, lo_in, hi_in)
         };
-        (inset(self.u, size.width), inset(self.v, size.height))
+        (axis(self.u, insets.0), axis(self.v, insets.1))
     }
 }
 
@@ -447,11 +455,13 @@ fn center_pixels(world: &WorldMapping, center: &LatLng, scale: f64) -> Option<(f
 
 /// Limits in the geometry of a candidate projection. All queries are independent
 /// of the camera matrices, including previews of a different zoom.
+#[derive(Clone, Copy)]
 pub(crate) struct CameraDomain<'a> {
     limits: &'a CameraLimits,
     projection: &'a ViewProjection,
     size: Size,
     north: NorthOrientation,
+    focus: Focus,
     center_world_box: WorldBox,
     current: &'a crate::camera::View,
     screen: Option<ScreenBounds>,
@@ -466,16 +476,41 @@ impl<'a> CameraDomain<'a> {
     ) -> Self {
         let size = current.size();
         let north = current.north_orientation();
+        let focus = current.focus();
+        let rotated_north = matches!(north, NorthOrientation::Leftwards | NorthOrientation::Rightwards);
         let screen = limits
             .bounds
             .as_ref()
             .filter(|_| limits.constrain_mode == ConstrainMode::Screen)
-            .map(|_| ScreenBounds::new(projection.world(), center_world_box, size));
-        Self { limits, projection, size, north, center_world_box, current, screen }
+            .map(|_| ScreenBounds::new(projection.world(), center_world_box, size, rotated_north));
+        Self { limits, projection, size, north, focus, center_world_box, current, screen }
+    }
+
+    fn with_focus(self, focus: Focus) -> Self {
+        Self { focus, ..self }
     }
 
     fn rotated_north(&self) -> bool {
         matches!(self.north, NorthOrientation::Leftwards | NorthOrientation::Rightwards)
+    }
+
+    /// Distances from the focal point to the edges of the whole view, mapped
+    /// onto world axes as `((west, east), (north, south))` in logical pixels.
+    fn view_insets(&self, focus: Focus) -> ((f64, f64), (f64, f64)) {
+        let (width, height) = (f64::from(self.size.width), f64::from(self.size.height));
+        let focal = self.current.focal_point_for(focus);
+        // Padding may exceed the view's size before a resize; clamping keeps
+        // both side insets non-negative and summing to the view's span.
+        let left = mln_style::math::clamp_f64(focal.x, 0.0, width);
+        let right = width - left;
+        let top = mln_style::math::clamp_f64(focal.y, 0.0, height);
+        let bottom = height - top;
+        match self.north {
+            NorthOrientation::Upwards => ((left, right), (top, bottom)),
+            NorthOrientation::Downwards => ((right, left), (bottom, top)),
+            NorthOrientation::Rightwards => ((top, bottom), (right, left)),
+            NorthOrientation::Leftwards => ((bottom, top), (left, right)),
+        }
     }
 
     pub(crate) fn min_scale_for_mode(&self, mode: ConstrainMode, min_scale: f64) -> f64 {
@@ -527,29 +562,39 @@ impl<'a> CameraDomain<'a> {
 
     /// Planning starts at the current center when the screen floor raises
     /// zoom. Placement always insets the actual center, even after anchoring.
+    /// Returns the clamped center when the screen bounds constrain the preview
+    /// position; only writes `camera.center` (and drops `camera.anchor`) when
+    /// the screen floor raised zoom or the caller asked for a center, so
+    /// anchored and focus-only commands keep their own field ownership.
     pub(super) fn plan_screen(
         &self,
         camera: &mut CameraOptions,
         requested: MercatorZoom,
         zoom: MercatorZoom,
         regimes: AxisRegimes,
-    ) {
-        let Some(bounds) = self.screen else { return };
+    ) -> Option<LatLng> {
+        let bounds = self.screen?;
         if self.relaxes_screen_bounds(regimes) {
-            return;
+            return None;
         }
         let raised = zoom - requested > 1e-6;
         let world = self.projection.world();
         camera.center = camera.center.map(|c| self.bounds_copy(c));
         let center = camera.center.filter(|_| !raised).unwrap_or_else(|| self.current.center(WrapMode::Unwrapped));
         let scale = zoom.to_scale();
-        let Some((u, v)) = center_pixels(world, &center, scale) else { return };
-        let ((left, right), (top, bottom)) = bounds.inset(self.size, scale);
+        let (u, v) = center_pixels(world, &center, scale)?;
+        let focus = camera.focus.filter(Focus::is_valid).unwrap_or(self.focus);
+        let ((left, right), (top, bottom)) = bounds.inset(self.view_insets(focus), scale);
         let (cu, cv) = (mln_style::math::clamp_f64(u, left, right), mln_style::math::clamp_f64(v, top, bottom));
         if raised || (u, v) != (cu, cv) {
-            camera.anchor = None;
-            camera.center = Some(world.unproject_from_center(&Point::new(cu, cv), scale, WrapMode::Unwrapped));
+            let clamped = world.unproject_from_center(&Point::new(cu, cv), scale, WrapMode::Unwrapped);
+            if raised || camera.center.is_some() {
+                camera.anchor = None;
+                camera.center = Some(clamped);
+            }
+            return Some(clamped);
         }
+        None
     }
 
     fn pole_limit(&self, apparent: ApparentZoom, latitude: f64) -> Option<f64> {
@@ -569,8 +614,6 @@ impl<'a> CameraDomain<'a> {
     fn flat_pan_axes(&self, scale: f64, regimes: AxisRegimes) -> (Option<AxisDomain>, Option<AxisDomain>) {
         let (world, limits, center_world_box) = (self.projection.world(), self.limits, self.center_world_box);
         let ws = world_size(scale);
-        let size = self.size;
-        let (width, height) = (f64::from(size.width), f64::from(size.height));
         let mode = limits.constrain_mode;
         let cfg = limits.elasticity.pan;
         let max_over = if cfg.is_enabled() { cfg.max_overscroll } else { 0.0 };
@@ -589,13 +632,14 @@ impl<'a> CameraDomain<'a> {
         };
         let phys_v = ((elastic.min.y - 0.5) * ws, (elastic.max.y - 0.5) * ws);
 
+        let view_insets = self.view_insets(self.focus);
         let (mut u_range, mut v_range) = if regimes.pan == Regime::Elastic {
             // Even an unbounded axis has a physical edge during overscroll.
             (Some(phys_u), Some(phys_v))
         } else if !self.relaxes_screen_bounds(regimes)
             && let Some(bounds) = self.screen
         {
-            let (ur, vr) = bounds.inset(size, scale);
+            let (ur, vr) = bounds.inset(view_insets, scale);
             (Some(ur), Some(vr))
         } else if !world.wraps() || (mode != ConstrainMode::Screen && limits.bounds.is_some()) {
             let WorldBox { min, max } = center_world_box;
@@ -607,20 +651,14 @@ impl<'a> CameraDomain<'a> {
         };
 
         if world.wraps() && matches!(mode, ConstrainMode::HeightOnly | ConstrainMode::WidthAndHeight) {
-            let inset_range = |range: Option<(f64, f64)>, lo_w: f64, hi_w: f64, span: f64| {
-                let (lo, hi) = ((lo_w - 0.5) * ws + 0.5 * span, (hi_w - 0.5) * ws - 0.5 * span);
-                let (lim_lo, lim_hi) = if lo <= hi {
-                    (lo, hi)
-                } else {
-                    let mid = f64::midpoint(lo, hi);
-                    (mid, mid)
-                };
+            let inset_range = |range: Option<(f64, f64)>, lo_w: f64, hi_w: f64, (lo_in, hi_in): (f64, f64)| {
+                let (lim_lo, lim_hi) = inset_interval((lo_w - 0.5) * ws, (hi_w - 0.5) * ws, lo_in, hi_in);
                 Some(range.map_or((lim_lo, lim_hi), |(a, b)| (a.clamp(lim_lo, lim_hi), b.clamp(lim_lo, lim_hi))))
             };
-            let (span_v, span_u) = if self.rotated_north() { (width, height) } else { (height, width) };
-            v_range = inset_range(v_range, valid.min.y, valid.max.y, span_v);
+            let (u_insets, v_insets) = view_insets;
+            v_range = inset_range(v_range, valid.min.y, valid.max.y, v_insets);
             if mode == ConstrainMode::WidthAndHeight {
-                u_range = inset_range(u_range, valid.min.x, valid.max.x, span_u);
+                u_range = inset_range(u_range, valid.min.x, valid.max.x, u_insets);
             }
         }
 
@@ -663,7 +701,7 @@ impl<'a> CameraDomain<'a> {
             limits.bounds.filter(|_| !self.relaxes_screen_bounds(regimes) || mode != ConstrainMode::Screen).map(|b| {
                 if let Some(bounds) = self.screen {
                     let scale = zoom.to_scale();
-                    let ((u_min, u_max), (v_min, v_max)) = bounds.inset(self.size, scale);
+                    let ((u_min, u_max), (v_min, v_max)) = bounds.inset(self.view_insets(self.focus), scale);
                     let world = self.projection.world();
                     let sw = world.unproject_from_center(&Point::new(u_min, v_max), scale, WrapMode::Unwrapped);
                     let ne = world.unproject_from_center(&Point::new(u_max, v_min), scale, WrapMode::Unwrapped);
@@ -787,6 +825,17 @@ impl<'a> CameraDomain<'a> {
         latch: Option<BearingLatch>,
     ) -> Pose {
         let current = &self.current.params().pose;
+        if !pose.focus.x.is_finite() {
+            pose.focus.x = current.focus.x;
+        }
+        if !pose.focus.y.is_finite() {
+            pose.focus.y = current.focus.y;
+        }
+        // An easing that overshoots carries the focus past the visible area.
+        // Clamp before constraining position so the view edge insets use this
+        // pose's focal point.
+        pose.focus.x = mln_style::math::clamp_f64(pose.focus.x, 0.0, 1.0);
+        pose.focus.y = mln_style::math::clamp_f64(pose.focus.y, 0.0, 1.0);
         if let Some((center_point, scale)) = self.position(&pose, intent, regimes) {
             pose.center_point = center_point;
             pose.scale = scale;
@@ -795,16 +844,11 @@ impl<'a> CameraDomain<'a> {
             pose.scale = current.scale;
         }
         pose.fov = pose.fov.clamp(crate::camera::MIN_FIELD_OF_VIEW, crate::camera::MAX_FIELD_OF_VIEW);
-        // An easing that overshoots carries the focus past the visible area.
-        pose.focus.x = pose.focus.x.clamp(0.0, 1.0);
-        pose.focus.y = pose.focus.y.clamp(0.0, 1.0);
         for (field, fallback) in [
             (&mut pose.bearing, current.bearing),
             (&mut pose.pitch, current.pitch),
             (&mut pose.roll, current.roll),
             (&mut pose.fov, current.fov),
-            (&mut pose.focus.x, current.focus.x),
-            (&mut pose.focus.y, current.focus.y),
             (&mut pose.center_altitude, current.center_altitude),
         ] {
             if !field.is_finite() {
@@ -876,7 +920,8 @@ impl<'a> CameraDomain<'a> {
         }
 
         let space = self.pan(zoom, lat);
-        let (ua, va) = space.axes(self, regimes);
+        let domain = self.with_focus(pose.focus);
+        let (ua, va) = space.axes(&domain, regimes);
         let clamp = |value, axis: Option<AxisDomain>| {
             axis.map_or(value, |a| {
                 if regimes.pan == Regime::Elastic { a.clamp_physical(value) } else { a.clamp_resting(value) }

@@ -383,6 +383,9 @@ impl Transform {
         let fields = CameraFields::from(&*camera);
         let (mut center, zoom) = self.state.plan_position(camera, regimes);
         let mut pose = self.state.pose_at(center, zoom);
+        if let Some(focus) = camera.focus {
+            pose.focus = focus;
+        }
         if let Some(fov) = camera.fov {
             pose.fov = mln_style::math::deg2rad(fov);
         }
@@ -453,6 +456,7 @@ impl Transform {
             destination
         } else {
             let mut pose = self.state.pose_at(limit_center, limit_zoom);
+            pose.focus = focus;
             pose.bearing = bearing;
             pose.pitch = pitch;
             self.state.resolve_pose(pose, CameraFields::POSITION, regimes, None)
@@ -484,7 +488,8 @@ impl Transform {
         }
 
         let moves_around_anchor = camera.anchor.is_some() && camera.center.is_none();
-        let moves_center = input_camera.center.is_some() || lat_lng_end.wrapped() != start_lat_lng.wrapped();
+        let moves_center =
+            camera.center.is_some() || (camera.zoom.is_some() && lat_lng_end.wrapped() != start_lat_lng.wrapped());
         if travel == Travel::Ease && globe && (moves_center || moves_around_anchor) {
             camera.zoom = Some(zoom.as_f64());
             if !moves_around_anchor {

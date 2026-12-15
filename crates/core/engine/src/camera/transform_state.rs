@@ -275,6 +275,15 @@ impl TransformState {
     }
 
     pub(crate) fn plan_position(&self, camera: &mut CameraOptions, regimes: AxisRegimes) -> (LatLng, MercatorZoom) {
+        let (center, zoom, _) = self.plan_position_inner(camera, regimes);
+        (center, zoom)
+    }
+
+    pub(crate) fn screen_clamps_current(&self) -> bool {
+        self.plan_position_inner(&mut CameraOptions::default(), AxisRegimes::RESTING).2
+    }
+
+    fn plan_position_inner(&self, camera: &mut CameraOptions, regimes: AxisRegimes) -> (LatLng, MercatorZoom, bool) {
         let requested = camera.zoom.map_or_else(|| self.view.mercator_zoom(), MercatorZoom::from_public);
         let (requested, mut projection) = self.before_screen_bounds(requested, regimes, || {
             camera.center.unwrap_or_else(|| self.view.center(WrapMode::Unwrapped))
@@ -293,12 +302,12 @@ impl TransformState {
                     continue;
                 }
             }
-            domain.plan_screen(camera, requested, zoom, regimes);
-            let mut center = camera.center.unwrap_or_else(|| self.view.center(WrapMode::Unwrapped));
+            let clamped = domain.plan_screen(camera, requested, zoom, regimes);
+            let mut center = clamped.or(camera.center).unwrap_or_else(|| self.view.center(WrapMode::Unwrapped));
             if self.limits.bounds.is_some() && regimes.pan == Regime::Resting {
                 center = domain.bounds_copy(center);
             }
-            return (center, zoom);
+            return (center, zoom, clamped.is_some());
         }
     }
 

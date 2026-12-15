@@ -504,16 +504,22 @@ impl View {
         ScreenRect { left: 0.0, top: 0.0, right: f64::from(width), bottom: f64::from(height) }.inset(&self.padding())
     }
 
-    /// The focal point: the pixel, from the top left, where the center
-    /// draws, the focus's fraction of the way across the visible area.
-    pub(crate) fn focal_point(&self) -> ScreenCoordinate {
+    /// The pixel, from the top left, where the center would draw at `focus`,
+    /// its fraction of the way across the visible area.
+    pub(crate) fn focal_point_for(&self, focus: Focus) -> ScreenCoordinate {
         // Interpolating between the edges puts a focus of 0 or 1 exactly on
         // one.
-        let (area, focus) = (self.visible_area(), self.focus());
+        let area = self.visible_area();
         ScreenCoordinate::new(
             interpolate(&area.left, &area.right, focus.x),
             interpolate(&area.top, &area.bottom, focus.y),
         )
+    }
+
+    /// The focal point: the pixel, from the top left, where the center
+    /// draws, the focus's fraction of the way across the visible area.
+    pub(crate) fn focal_point(&self) -> ScreenCoordinate {
+        self.focal_point_for(self.focus())
     }
 
     /// The focal point's offset from the middle of the view, in pixels.

@@ -165,7 +165,8 @@ static void conversions_follow_committed_extent_viewport_and_camera_projection(
   TEST_ASSERT_DOUBLE_WITHIN(1e-6, centered.y, northward.y);
 
   // Passing the earlier snapshot view keeps its earlier extent and viewport.
-  const mln_screen_point earlier = projected_pixel(map, &initial.view, center);
+  const mln_screen_point earlier =
+    projected_pixel(map, &initial.view, initial.view.camera.center);
   TEST_ASSERT_DOUBLE_WITHIN(1e-6, initial.view.extent.width / 2.0, earlier.x);
   TEST_ASSERT_DOUBLE_WITHIN(1e-6, initial.view.extent.height / 2.0, earlier.y);
 
