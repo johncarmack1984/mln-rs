@@ -1,8 +1,8 @@
 // Rendered and source feature queries, symbol queries, and feature extensions.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use mln_style::collections::VecSet;
 use mln_style::error::Error;
 use mln_style::expression::{EvaluationContext, with_geojson_feature};
 use mln_style::feature::PropertyMap;
@@ -68,7 +68,9 @@ impl QueryMode {
 #[derive(Default)]
 struct QueryGroup<'a> {
     layers: QueryLayers<'a>,
-    source_ids: VecSet<&'a str>,
+    /// The layers that draw each source. A source's tiles answer for these
+    /// only, whatever buckets they still hold of a layer that has left it.
+    of_source: BTreeMap<&'a str, QueryLayers<'a>>,
 }
 
 impl RenderOrchestrator {
@@ -95,7 +97,7 @@ impl RenderOrchestrator {
         };
         let mut layers = QueryLayers::default();
         for layer in render_layers {
-            layers.entry(layer.id().to_owned()).or_insert(layer);
+            layers.entry(layer.id()).or_insert(layer);
         }
 
         self.query_rendered_features_in(geometry, options, &layers)
@@ -197,7 +199,7 @@ impl RenderOrchestrator {
                 source.clone_into(&mut hit.source);
             }
             #[expect(clippy::iter_with_drain, reason = "the next layer reuses `hits`")]
-            results_by_layer.entry(id.clone()).or_default().extend(hits.drain(..).map(Found::from));
+            results_by_layer.entry((*id).to_owned()).or_default().extend(hits.drain(..).map(Found::from));
         }
     }
 
@@ -215,14 +217,14 @@ impl RenderOrchestrator {
                 continue;
             }
             if layer.base().evaluated_properties.entry().places() {
-                symbol_layers.insert(id.clone(), layer);
+                symbol_layers.insert(*id, layer);
             }
             let mode = QueryMode::for_layer(layer, elevation.is_some());
             let group = &mut groups[mode as usize];
-            group.layers.insert(id.clone(), layer);
+            group.layers.insert(*id, layer);
             let source_id = layer.base().style.base().source.as_str();
             if !source_id.is_empty() {
-                group.source_ids.insert(source_id);
+                group.of_source.entry(source_id).or_default().insert(*id, layer);
             }
         }
 
@@ -236,22 +238,21 @@ impl RenderOrchestrator {
             if group.layers.is_empty() {
                 continue;
             }
-            let query = RenderedFeatureQuery {
-                screen: &traced,
-                ground: mode.ground(elevation),
-                view: &self.view,
-                layers: &group.layers,
-                options,
-                global_state: self.global_state.as_deref(),
-                proj_matrix: &proj_matrix,
-            };
             let volume = mode.volume();
-            for &source_id in &group.source_ids {
-                if let Some(source) = self.source_tiles(source_id) {
-                    for (layer_id, features) in source.query_rendered_features(&query, volume)? {
-                        results_by_layer.entry(layer_id).or_insert(features);
-                    }
-                }
+            for (&source_id, layers) in &group.of_source {
+                let Some(source) = self.source_tiles(source_id) else {
+                    continue;
+                };
+                let query = RenderedFeatureQuery {
+                    screen: &traced,
+                    ground: mode.ground(elevation),
+                    view: &self.view,
+                    layers,
+                    options,
+                    global_state: self.global_state.as_deref(),
+                    proj_matrix: &proj_matrix,
+                };
+                results_by_layer.extend(source.query_rendered_features(&query, volume)?);
             }
         }
 

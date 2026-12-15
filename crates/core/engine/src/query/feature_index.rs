@@ -37,7 +37,7 @@ use crate::tile::feature::{Feature, feature_id_to_string};
 use crate::tile::{OverscaledTileID, TileData, TileLayers, UnwrappedTileID};
 
 /// The render layers a query looks at, by id.
-pub(crate) type QueryLayers<'a> = HashMap<String, &'a dyn RenderLayer>;
+pub(crate) type QueryLayers<'a> = HashMap<&'a str, &'a dyn RenderLayer>;
 
 /// What a query reads of a tile's features: those of its layers that its
 /// filter accepts, with their state.
@@ -672,7 +672,7 @@ impl FeatureIndex {
         // The source layer, the feature and its state are the same for every
         // layer of the bucket: they are read once, where one of its layers
         // is queried.
-        if !layer_ids.iter().any(|layer_id| layers.contains_key(layer_id)) {
+        if !layer_ids.iter().any(|layer_id| layers.contains_key(layer_id.as_str())) {
             return Ok(());
         }
         let Some(source_layer) = tile_layers.layer(source_layer_name)? else {
@@ -709,7 +709,7 @@ impl FeatureIndex {
         }
 
         for layer_id in layer_ids {
-            let Some(render_layer) = layers.get(layer_id) else {
+            let Some(render_layer) = layers.get(layer_id.as_str()) else {
                 continue;
             };
 

@@ -349,3 +349,44 @@ fn a_source_query_locates_features_in_the_styles_projection() {
     assert_abs_diff_eq!(point.x(), 45.0, epsilon = 1e-9);
     assert_abs_diff_eq!(point.y(), 45.0, epsilon = 1e-9);
 }
+
+/// A layer that moves to another source is found where that source's
+/// features are, and no longer where its first source's are, whichever way
+/// it moves.
+#[rstest::rstest]
+#[case::by_its_source_property(false)]
+#[case::removed_and_added_again(true)]
+fn a_layer_moved_to_another_source_is_found_in_that_source_only(#[case] added_again: bool) {
+    let point = |lng: f64| {
+        format!(
+            r#"{{"type":"geojson","data":{{"type":"Feature","properties":{{}},"geometry":{{"type":"Point","coordinates":[{lng},0]}}}}}}"#
+        )
+    };
+    let mut map = StillMap::still();
+    map.load_json(&format!(
+        r#"{{"version":8,"sources":{{"one":{},"two":{}}},"layers":[
+            {{"id":"stays","type":"circle","source":"one"}},
+            {{"id":"moves","type":"circle","source":"one"}}]}}"#,
+        point(0.0),
+        point(40.0)
+    ));
+    map.render();
+    if added_again {
+        map.map.remove_style_layer("moves").unwrap();
+        map.map.add_style_layer_json(r#"{"id":"moves","type":"circle","source":"two"}"#, None).unwrap();
+    } else {
+        map.map.set_style_layer_property("moves", "source", r#""two""#).unwrap();
+    }
+    map.render();
+
+    // The layer and the source of each feature at a longitude.
+    let mut found = |lng: f64| {
+        let at = pixel(&map, ll(0.0, lng));
+        let features = map.query_point(at.x, at.y, &RenderedQueryOptions::new(None, None));
+        let mut found: Vec<_> = features.into_iter().map(|feature| (feature.layer, feature.source)).collect();
+        found.sort();
+        found
+    };
+    assert_eq!(found(0.0), [("stays".to_owned(), "one".to_owned())]);
+    assert_eq!(found(40.0), [("moves".to_owned(), "two".to_owned())]);
+}
