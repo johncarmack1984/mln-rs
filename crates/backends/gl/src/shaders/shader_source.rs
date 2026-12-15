@@ -7,12 +7,13 @@
 
 use mln_gfx::shaders::bindings::{BlockBinding, BufferBinding};
 use mln_gfx::shaders::block::UniformBlock;
+use mln_gfx::shaders::glsl;
 use mln_gfx::shaders::layer_ubo::ProjectionUBO;
 use mln_gfx::shaders::program::{BufferKind, PROJECTION, Program, Projection};
 use mln_gfx::shaders::source::GlslEsSource;
 
 use super::declarations::{self, Stage};
-use super::prelude::{PRELUDE_FRAGMENT, PRELUDE_VERTEX};
+use super::prelude;
 
 /// The most bytes of a uniform block that holds a window of a storage
 /// buffer's elements.
@@ -133,13 +134,13 @@ pub(crate) fn compose(
     alignment: usize,
     packed: bool,
 ) -> Result<String, String> {
-    let (prelude, text) = match stage {
-        Stage::Vertex => (PRELUDE_VERTEX, source.vertex),
-        Stage::Fragment => (PRELUDE_FRAGMENT, source.fragment),
+    let (prefix, helpers, text) = match stage {
+        Stage::Vertex => (prelude::VERTEX, glsl::VERTEX, source.vertex),
+        Stage::Fragment => (prelude::FRAGMENT, glsl::FRAGMENT, source.fragment),
     };
     let engine = declarations::engine(program, stage, alignment, packed)?;
     let declarations = declarations::program(program, source.declarations, stage, alignment, packed)?;
-    Ok([header, &engine, prelude, &declarations, text].concat())
+    Ok([header, &engine, prefix, helpers, &declarations, text].concat())
 }
 
 /// Where a uniform block of a program's GLSL binds.

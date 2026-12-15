@@ -2,10 +2,11 @@
 // programs' GLSL avoids: combined image samplers, `bool` members of buffers, precision
 // qualifiers and samplers as function parameters.
 
+use mln_gfx::shaders::glsl;
 use mln_gfx::shaders::program::Stage;
 use naga::valid::{Capabilities, ModuleInfo, ValidationFlags, Validator};
 
-use crate::prelude::{PRELUDE_FRAGMENT, PRELUDE_VERTEX};
+use crate::prelude;
 
 /// The GLSL version every source is compiled as.
 const GLSL_VERSION: u32 = 450;
@@ -19,19 +20,15 @@ pub fn naga_stage(stage: Stage) -> naga::ShaderStage {
     }
 }
 
-/// The prelude of every shader of `stage`.
-fn prelude(stage: Stage) -> &'static str {
-    match stage {
-        Stage::Vertex => PRELUDE_VERTEX,
-        Stage::Fragment => PRELUDE_FRAGMENT,
-    }
-}
-
 /// The source of a stage: the version, the program's defines (`#define`
 /// lines), the engine's declarations, the program's declarations, the stage's
 /// prelude (which reads them), and the stage's source.
 pub(crate) fn compose(stage: Stage, defines: &str, engine: &str, declarations: &str, source: &str) -> String {
-    format!("#version {GLSL_VERSION}\n{defines}\n{engine}{declarations}{}\n{source}", prelude(stage))
+    let (prefix, helpers, extra) = match stage {
+        Stage::Vertex => (prelude::VERTEX, glsl::VERTEX, prelude::UNPACK),
+        Stage::Fragment => (prelude::FRAGMENT, glsl::FRAGMENT, ""),
+    };
+    format!("#version {GLSL_VERSION}\n{defines}\n{engine}{declarations}{prefix}{helpers}{extra}\n{source}")
 }
 
 /// A resource that a stage's entry point uses.

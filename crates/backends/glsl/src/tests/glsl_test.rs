@@ -740,5 +740,6 @@ fn no_stage_flips_y() {
         assert!(!text.contains("gl_Position.y*=-1"), "{}", program.name);
         assert!(!text.contains("applySurfaceTransform"), "{}", program.name);
     }
-    assert!(!prelude::PRELUDE_VERTEX.contains("applySurfaceTransform"));
+    assert!(!prelude::VERTEX.contains("applySurfaceTransform"));
+    assert!(!mln_gfx::shaders::glsl::VERTEX.contains("applySurfaceTransform"));
 }
