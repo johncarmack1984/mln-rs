@@ -7,7 +7,7 @@
 # devices-cli gives this checkout its own simulator and runs each test in it.
 # The go backend builds it with this Go.
 "core:go" = "1.27.3"
-"go:github.com/sargunv/devices-cli" = "v0.0.0-20261124175957-b99ab1cc3bc6"
+"go:github.com/sargunv/devices-cli" = "v0.0.0-20261214211339-b6c17de10ea7"
 
 [env]
 # Cargo's runners: a test gets its package directory and the RUST_ and MLN_

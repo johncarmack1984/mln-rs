@@ -9,7 +9,7 @@
 # or on a device assigned with `devices-cli assign`. The go backend builds it
 # with this Go.
 "core:go" = "1.27.3"
-"go:github.com/sargunv/devices-cli" = "v0.0.0-20261124175957-b99ab1cc3bc6"
+"go:github.com/sargunv/devices-cli" = "v0.0.0-20261214211339-b6c17de10ea7"
 # Google's SDK installer, which needs no JDK: setup:target-android installs the
 # NDK with it, and devices-cli the emulator and its system images.
 android-cli = "1.1.16919734"
