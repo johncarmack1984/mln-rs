@@ -782,7 +782,7 @@ pub fn translate_query_geometry(
     Some(
         query_geometry
             .iter()
-            .map(|p| GeometryCoordinate::new(p.x.wrapping_sub(translate_vec.x), p.y.wrapping_sub(translate_vec.y)))
+            .map(|p| GeometryCoordinate::new(p.x.saturating_sub(translate_vec.x), p.y.saturating_sub(translate_vec.y)))
             .collect(),
     )
 }
@@ -858,6 +858,12 @@ impl mln_wire::Wire for FeatureIndex {
 mod tests {
 
     use super::*;
+
+    #[test]
+    fn translating_a_query_does_not_flip_it_across_the_tile() {
+        let query = vec![Point::new(i16::MIN, i16::MAX)];
+        assert_eq!(translate_query_geometry(&query, [1.0, -1.0], TranslateAnchorType::Map, 0.0, 8.0), Some(query));
+    }
 
     #[test]
     fn a_translated_layer_queries_the_geometry_moved_against_its_translation() {
