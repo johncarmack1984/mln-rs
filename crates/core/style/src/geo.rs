@@ -342,11 +342,17 @@ impl LatLngBounds {
         self.sw.wrapped().longitude() > self.ne.wrapped().longitude()
     }
 
+    /// Whether `point` lies between the bounds' edges, taking its longitude
+    /// as given rather than as any of its copies whole turns east or west.
     #[must_use]
     pub fn contains(&self, point: &LatLng) -> bool {
         self.contains_with_mode(point, WrapMode::Unwrapped)
     }
 
+    /// Whether `point` lies between the bounds' edges. With
+    /// [`WrapMode::Wrapped`], a point is inside when any of its copies whole
+    /// turns east or west is, so bounds a full turn wide or wider hold every
+    /// longitude.
     #[must_use]
     pub fn contains_with_mode(&self, point: &LatLng, wrap: WrapMode) -> bool {
         self.contains_latitude(point.latitude()) && self.contains_longitude(point.longitude(), wrap)
@@ -361,18 +367,9 @@ impl LatLngBounds {
             return true;
         }
 
-        if wrap == WrapMode::Wrapped {
-            let wrapped = LatLngBounds::from_corners(self.sw.wrapped(), self.ne.wrapped());
-            let longitude = crate::math::wrap(longitude, -constants::LONGITUDE_MAX, constants::LONGITUDE_MAX);
-            if self.crosses_antimeridian() {
-                return (longitude >= -constants::LONGITUDE_MAX && longitude <= wrapped.east())
-                    || (longitude >= wrapped.west() && longitude <= constants::LONGITUDE_MAX);
-            }
-
-            return longitude >= wrapped.west() && longitude <= wrapped.east();
-        }
-
-        false
+        // Measure eastward from the west edge, keeping the bounds' full span.
+        wrap == WrapMode::Wrapped
+            && (longitude - self.west()).rem_euclid(constants::DEGREES_MAX) <= self.east() - self.west()
     }
 }
 
@@ -530,6 +527,16 @@ mod tests {
             assert_eq!(bounds.contains(&point), unwrapped, "{bounds:?} {point:?}");
             assert_eq!(bounds.contains_with_mode(&point, WrapMode::Wrapped), wrapped, "{bounds:?} {point:?} wrapped");
         }
+    }
+
+    #[test]
+    fn wrapped_world_contains_all_longitudes() {
+        let world = LatLngBounds::world();
+        assert!(world.contains_with_mode(&ll(0.0, 20.0), WrapMode::Wrapped));
+        assert!(world.contains_with_mode(&ll(0.0, 380.0), WrapMode::Wrapped));
+        let wide = LatLngBounds::hull(ll(-5.0, 0.0), ll(5.0, 400.0));
+        assert!(wide.contains_with_mode(&ll(0.0, -90.0), WrapMode::Wrapped));
+        assert!(!wide.contains_with_mode(&ll(6.0, -90.0), WrapMode::Wrapped));
     }
 
     /// A longitude takes its copy nearest bounds narrower than a full turn,
