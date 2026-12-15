@@ -44,7 +44,7 @@ Serve dist/ over HTTP and open `index.html`. It takes these URL parameters
 | `drape-cap`                              | enable the optional terrain drape GPU memory cap                                                                                  |
 | `projection=flat` or `globe`             | Mercator or the globe (handing off to Mercator at zoom 11–12), over the style's                                                   |
 | `freeBearing`                            | free bearing on the globe                                                                                                         |
-| `label-boxes`, `inspect`                 | label collision boxes and tap-to-inspect feature popups                                                                           |
+| `label-boxes`, `inspect`                 | label collision boxes and feature inspection on hover or tap                                                                      |
 | `tile-borders`, `tile-colors`            | tile boundary outlines and per-zoom tile color overlays                                                                           |
 | `lod=gl-js`, `by-size`, or `one-zoom`    | level-of-detail zoom tolerance preset                                                                                             |
 | `zoom-tolerance=<n>`, `zoom-shift=<n>`   | custom LOD zoom tolerance (`0`–`8`) and zoom shift (`-3`–`3`)                                                                     |
@@ -56,7 +56,7 @@ The page draws a React + Tailwind v4 + Radix UI shell over the map: a top-left
 Dock that expands into a two-tab Sheet (`Showcases` driven by the shared Rust
 definitions in [examples/common](../common), and `Styles` with live map previews
 that follow the viewport while open), a top-right instrument column (one-click
-Flat / Globe projection icons, a Tools popover for label boxes, tap inspect,
+Flat / Globe projection icons, a Tools popover for label boxes, inspection,
 side-by-side GL JS compare, performance telemetry, and renderer switching, a
 Camera popover for the camera's angles, a Level of detail popover for the zoom
 tolerance, its presets and the zoom shift, and for tile borders and colors, plus
@@ -68,6 +68,9 @@ and Liberty 3D are VersaTiles' Satellite and OpenFreeMap's Liberty with
 styles draw NASA GIBS's imagery in `EPSG:4326` and `EPSG:3413`, projections that
 the demo registers ([examples/common](../common)). The camera tilts up to 85°,
 past the map's default of 60°, to look across terrain.
+
+With **Tools → Inspect** on, hover over a feature to preview it. Click or tap to
+pin its details and coordinates. Dismiss the popup to resume live inspection.
 
 ## How it runs
 

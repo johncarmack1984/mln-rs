@@ -21,9 +21,9 @@ use mln_style::image::StyleImage;
 
 pub use self::overlays::apply_tool_overlays;
 pub use self::schema::{
-    ActiveProbeSnapshot, BearingLimitPreset, CameraField, Control, ControlKind, ControlValue, HostState, LabSnapshot,
-    LiveCamera, MapPopup, PitchLimitPreset, PlaceItem, ProbeListItem, ProbeMeta, QueryHit, SegmentOption, SegmentStyle,
-    TapEvent, ToolState, fit_bounds_update, popup_from_hits,
+    ActiveProbeSnapshot, BearingLimitPreset, CameraField, Control, ControlKind, ControlValue, HostState, Inspection,
+    LabSnapshot, LiveCamera, MapPopup, PitchLimitPreset, PlaceItem, ProbeListItem, ProbeMeta, QueryHit, SegmentOption,
+    SegmentStyle, TapEvent, ToolState, fit_bounds_update,
 };
 
 /// Host-level side effects emitted by [`Lab`] methods.
@@ -271,6 +271,12 @@ impl Lab {
         {
             self.revision += 1;
         }
+    }
+
+    /// A tap or showcase popup stays pinned until dismissed.
+    #[must_use]
+    pub fn can_hover(&self) -> bool {
+        self.tools.inspect && self.popup.is_none()
     }
 
     /// Dismisses the anchored map popup.
@@ -559,9 +565,8 @@ impl Lab {
             probe_set_popup = self.popup != before && self.popup.is_some();
         }
         if self.tools.inspect && !probe_set_popup {
-            let filtered: Vec<QueryHit> =
-                hits.iter().filter(|h| !overlays::is_tool_overlay_layer(&h.layer)).cloned().collect();
-            self.popup = Some(popup_from_hits(tap, &filtered));
+            let mut visible = hits.iter().filter(|hit| !overlays::is_tool_overlay_layer(&hit.layer));
+            self.popup = Some(schema::popup_from_hits(tap, visible.next(), visible.count()));
         }
         self.revision += 1;
         effects

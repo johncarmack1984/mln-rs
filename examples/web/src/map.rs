@@ -33,8 +33,8 @@ use mln_engine::target::{DemandMode, FrameDisposition, Surface};
 use mln_engine::web::{pump, shaper};
 use mln_engine::{Context, ContextOptions, Map, MapOptions, MapTarget};
 use mln_example_common::lab::{
-    BearingLimitPreset, ControlValue, Lab, LabEffect, LiveCamera, PitchLimitPreset, QueryHit, TapEvent,
-    apply_follow_anchors,
+    BearingLimitPreset, ControlValue, Inspection, Lab, LabEffect, LiveCamera, MapPopup, PitchLimitPreset, QueryHit,
+    TapEvent, apply_follow_anchors,
 };
 use mln_example_common::style::{Terrain, add_terrain, set_projection, style_projection_is_geographic};
 use mln_example_common::{IS_OPEN_NOW_EXPRESSION, PluginHandles};
@@ -79,6 +79,7 @@ const PHASES: usize = 3;
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 enum WebLabHostEffect {
+    Hover { popup: Option<MapPopup> },
     SyncClock { unix_seconds: f64 },
     FetchJson { request_id: u64, url: String },
     LoadCatalogStyle { key: String },
@@ -143,6 +144,10 @@ pub struct WebMap {
     projection: Option<String>,
     /// Shared Lab state machine for probes and global overlays.
     lab: Lab,
+    /// The latest pointer position and the hits already shown on the page.
+    hover: Option<ScreenCoordinate>,
+    hover_moved: bool,
+    inspection: Option<Inspection>,
     /// Pending host-side effects emitted by `lab` for `map-worker.ts`.
     lab_effects: Vec<WebLabHostEffect>,
     /// Last `frame(now)` timestamp for `Lab::tick`.
@@ -264,6 +269,9 @@ impl WebMap {
             terrain: None,
             projection: None,
             lab,
+            hover: None,
+            hover_moved: false,
+            inspection: None,
             lab_effects: Vec::new(),
             last_lab_tick: None,
             wake_key,
@@ -577,6 +585,7 @@ impl WebMap {
             let [rendering, submitting] = std::mem::take(&mut self.rendering);
             self.phases = [rendering, submitting, std::mem::take(&mut self.tasks)];
         }
+        self.inspect_hover(drew);
         Ok(drew)
     }
 
@@ -656,6 +665,7 @@ impl WebMap {
         modifiers: u32,
         time: f64,
     ) -> bool {
+        self.pointer_leave();
         let kind = match kind {
             "touch" => PointerKind::Touch,
             "pen" => PointerKind::Pen,
@@ -684,8 +694,20 @@ impl WebMap {
     }
 
     /// A pointer moved (see `pointer_down`).
-    pub fn pointer_move(&mut self, id: u32, x: f64, y: f64, time: f64) -> bool {
-        self.gesture(Input::PointerMove { id, position: ScreenCoordinate::new(x, y) }, time)
+    pub fn pointer_move(&mut self, id: u32, x: f64, y: f64, time: f64, hovering: bool) -> bool {
+        let position = ScreenCoordinate::new(x, y);
+        if hovering && self.pointers.is_empty() && self.lab.can_hover() {
+            self.hover_moved |= self.hover != Some(position);
+            self.hover = Some(position);
+        } else {
+            self.pointer_leave();
+        }
+        self.gesture(Input::PointerMove { id, position }, time)
+    }
+
+    /// Ends a transient inspection without dismissing a tap or a showcase.
+    pub fn pointer_leave(&mut self) {
+        self.hover = None;
     }
 
     /// A pointer went up (see `pointer_down`).
@@ -697,6 +719,7 @@ impl WebMap {
     /// The browser took a pointer away (`pointercancel`).
     pub fn pointer_cancel(&mut self, id: u32, time: f64) -> bool {
         self.pointers.retain(|&p| p != id);
+        self.pointer_leave();
         self.gesture(Input::PointerCancel { id }, time)
     }
 
@@ -793,6 +816,7 @@ impl WebMap {
 
     /// The canvas lost focus: its pointers and keys end here.
     pub fn blur(&mut self, time: f64) -> bool {
+        self.pointer_leave();
         self.gesture(Input::Modes(Modes::default()), time);
         self.cancel_pointers(time)
     }
@@ -886,6 +910,7 @@ impl WebMap {
 
     /// Dismisses the anchored map popup.
     pub fn lab_clear_popup(&mut self) {
+        self.pointer_leave();
         self.lab.clear_popup();
     }
 
@@ -1120,6 +1145,35 @@ impl WebMap {
                     self.lab_effects.push(WebLabHostEffect::FetchJson { request_id, url });
                 }
             }
+        }
+    }
+
+    // A stationary pointer can acquire a new feature as the map moves or a
+    // tile arrives. Idle frames and intermediate pointer samples need no query.
+    fn inspect_hover(&mut self, drew: bool) {
+        let moved = std::mem::take(&mut self.hover_moved);
+        if !self.lab.can_hover() {
+            self.hover = None;
+        }
+        let Some(screen) = self.hover else {
+            if self.inspection.take().is_some() {
+                self.lab_effects.push(WebLabHostEffect::Hover { popup: None });
+            }
+            return;
+        };
+        if !moved && !drew {
+            return;
+        }
+        let inspection = sent(
+            self.gestures
+                .camera_mut()
+                .query_rendered_features(&RenderedQueryGeometry::Point(screen), &RenderedQueryOptions::new(None, None)),
+        )
+        .and_then(|features| Inspection::from_features(&features));
+        if inspection != self.inspection {
+            let popup = inspection.as_ref().map(|hit| hit.popup(screen));
+            self.lab_effects.push(WebLabHostEffect::Hover { popup });
+            self.inspection = inspection;
         }
     }
 

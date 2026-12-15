@@ -91,7 +91,7 @@ export function App({ bridge }: { bridge: MapBridge }) {
       } else if (e.key === "d" || e.key === "D") {
         bridge.actions.setTelemetry(!bridge.getSnapshot().telemetry.enabled);
       } else if (e.key === "Escape") {
-        if (bridge.getSnapshot().lab?.popup) {
+        if (bridge.getSnapshot().lab?.popup || bridge.getSnapshot().hover) {
           bridge.actions.clearPopup();
         } else if (popover !== null) {
           setPopover(null);
@@ -111,6 +111,8 @@ export function App({ bridge }: { bridge: MapBridge }) {
 
   const lab = state.lab;
   const active = lab?.active ?? null;
+  const popup = lab?.popup ?? (lab?.tools.inspect ? state.hover : null);
+  const hovering = !lab?.popup;
   const tools = lab?.tools ?? {
     tile_borders: false,
     tile_colors: false,
@@ -674,48 +676,58 @@ export function App({ bridge }: { bridge: MapBridge }) {
           </div>
         )}
 
-        {/* Anchored Map Popup (Tap inspect or showcase feature tap) */}
-        {lab?.popup &&
+        {popup &&
           (() => {
-            const flipBelow = lab.popup.screen_y < 200;
+            const flipBelow = popup.screen_y < 200;
             const top = flipBelow
-              ? `clamp(12px, ${Math.round(lab.popup.screen_y) + 14}px, calc(100vh - 200px))`
-              : `clamp(200px, ${Math.round(lab.popup.screen_y) - 14}px, calc(100vh - 12px))`;
+              ? `clamp(12px, ${Math.round(popup.screen_y) + 14}px, calc(100vh - 200px))`
+              : `clamp(200px, ${Math.round(popup.screen_y) - 14}px, calc(100vh - 12px))`;
             return (
               <div
-                role="dialog"
-                aria-label={lab.popup.title}
-                style={{
-                  left: `clamp(12px, ${Math.round(lab.popup.screen_x)}px, calc(100vw - 276px))`,
-                  top,
-                }}
-                className={`survey-surface pointer-events-auto fixed z-40 w-[264px] rounded-[12px] p-3 text-ink ${
-                  flipBelow ? "" : "-translate-y-full"
+                role={hovering ? "tooltip" : "dialog"}
+                aria-label={popup.title}
+                style={
+                  hovering
+                    ? {
+                        left: "clamp(12px, var(--inspect-x), calc(100vw - 276px))",
+                        top: "var(--inspect-y)",
+                        transform: "translateY(var(--inspect-offset))",
+                      }
+                    : {
+                        left: `clamp(12px, ${Math.round(popup.screen_x)}px, calc(100vw - 276px))`,
+                        top,
+                        transform: flipBelow ? undefined : "translateY(-100%)",
+                      }
+                }
+                className={`survey-surface fixed z-40 w-[264px] rounded-[12px] p-3 text-ink ${
+                  hovering ? "pointer-events-none" : "pointer-events-auto"
                 }`}
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <div className="truncate text-[13px] font-semibold text-ink">
-                      {lab.popup.title}
+                      {popup.title}
                     </div>
-                    {lab.popup.subtitle && (
+                    {popup.subtitle && (
                       <div className="truncate text-[11px] text-ink-muted">
-                        {lab.popup.subtitle}
+                        {popup.subtitle}
                       </div>
                     )}
                   </div>
-                  <button
-                    type="button"
-                    aria-label="Dismiss popup"
-                    onClick={() => bridge.actions.clearPopup()}
-                    className="flex size-6 shrink-0 items-center justify-center rounded-[6px] text-ink-muted hover:bg-hover hover:text-ink"
-                  >
-                    <X className="size-3.5" />
-                  </button>
+                  {!hovering && (
+                    <button
+                      type="button"
+                      aria-label="Dismiss popup"
+                      onClick={() => bridge.actions.clearPopup()}
+                      className="flex size-6 shrink-0 items-center justify-center rounded-[6px] text-ink-muted hover:bg-hover hover:text-ink"
+                    >
+                      <X className="size-3.5" />
+                    </button>
+                  )}
                 </div>
-                {lab.popup.rows.length > 0 && (
+                {popup.rows.length > 0 && (
                   <dl className="mt-2 space-y-1 border-t border-rule pt-2 text-[11px]">
-                    {lab.popup.rows.map(([k, v]) => (
+                    {popup.rows.map(([k, v]) => (
                       <div
                         key={k}
                         className="flex items-baseline justify-between gap-2"

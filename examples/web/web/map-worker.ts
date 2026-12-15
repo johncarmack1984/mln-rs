@@ -981,7 +981,10 @@ function applyInput(map: WebMap, input: Input) {
       );
       break;
     case "pointer_move":
-      map.pointer_move(input.id, input.x, input.y, time);
+      map.pointer_move(input.id, input.x, input.y, time, input.hovering);
+      break;
+    case "pointer_leave":
+      map.pointer_leave();
       break;
     case "pointer_up":
       map.pointer_up(input.id, input.x, input.y, time);

@@ -425,6 +425,7 @@ const bridge = new MapBridge(
     mapSize: size,
     ratio,
     lab: null,
+    hover: null,
     compare: false,
     capDrapeMemory,
     telemetry: {
@@ -680,6 +681,9 @@ function applyLabSnapshot(snapshot: LabSnapshot) {
 
 function applyLabHostEffect(effect: WebLabHostEffect) {
   switch (effect.type) {
+    case "hover":
+      bridge.update({ hover: effect.popup });
+      break;
     case "loadCatalogStyle": {
       const next = styleFor(effect.key, savedStyles);
       if (probeOwnsStyle || !sameStyle(next, current)) {
@@ -855,8 +859,16 @@ canvas.addEventListener("pointerdown", (e) => {
 });
 
 const raw = "onpointerrawupdate" in HTMLElement.prototype;
+const hovering = (e: PointerEvent) =>
+  e.pointerType !== "touch" && e.buttons === 0;
 const move = (e: PointerEvent) =>
-  send({ kind: "pointer_move", id: e.pointerId, ...at(e), time: time(e) });
+  send({
+    kind: "pointer_move",
+    id: e.pointerId,
+    ...at(e),
+    time: time(e),
+    hovering: hovering(e),
+  });
 if (raw) {
   canvas.addEventListener("pointerrawupdate", (e) => {
     if (e instanceof PointerEvent && e.pointerType !== "touch") move(e);
@@ -864,7 +876,21 @@ if (raw) {
 }
 canvas.addEventListener("pointermove", (e) => {
   if (!raw || e.pointerType === "touch") move(e);
+  // Move the tooltip on coalesced events even when its content hasn't changed.
+  const lab = bridge.getSnapshot().lab;
+  if (hovering(e) && lab?.tools.inspect && !lab.popup) {
+    const below = e.clientY < window.innerHeight / 2;
+    uiRoot.style.setProperty("--inspect-x", `${e.clientX}px`);
+    uiRoot.style.setProperty(
+      "--inspect-y",
+      `${e.clientY + (below ? 16 : -16)}px`,
+    );
+    uiRoot.style.setProperty("--inspect-offset", below ? "0%" : "-100%");
+  }
 });
+const leave = (e: Event) => send({ kind: "pointer_leave", time: time(e) });
+canvas.addEventListener("pointerleave", leave);
+window.addEventListener("blur", leave);
 canvas.addEventListener("pointerup", (e) =>
   send({ kind: "pointer_up", id: e.pointerId, ...at(e), time: time(e) }),
 );

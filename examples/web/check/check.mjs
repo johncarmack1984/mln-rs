@@ -64,9 +64,11 @@ import { renderNative, writeTest } from "./native.mjs";
 import {
   checkCompare,
   checkGpu,
+  checkInspector,
   checkLostDevice,
   checkPanic,
   firstLines,
+  inspectionView,
   load,
   webgl2Renderer,
   webgpuAdapter,
@@ -122,7 +124,11 @@ const views = selectViews(options.filter, { suites, fixtures }).filter(
     return runs;
   },
 );
-const server = await startServer({ root, views, fixtures });
+const server = await startServer({
+  root,
+  views: [...views, inspectionView],
+  fixtures,
+});
 const browser = await launch({
   browser: options.browser,
   channel: options.channel,
@@ -158,6 +164,9 @@ try {
     );
     if (failure) failures.push(`a panic in ${instance}: ${failure}`);
   }
+  const inspection = await checkInspector(context);
+  console.log(`feature inspection: ${inspection ?? "passed"}`);
+  if (inspection) failures.push(`feature inspection: ${inspection}`);
   const comparing = await checkCompare(context, views[0]);
   console.log(
     `a comparison with GL JS: ${comparing ?? "GL JS's map covers the page's, right of the divider"}`,

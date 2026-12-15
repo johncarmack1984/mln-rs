@@ -38,33 +38,42 @@ pub fn signed_area(ring: &[Point<i16>]) -> f64 {
 /// Classifies an array of rings into polygons with outer rings and holes.
 #[must_use]
 pub fn classify_rings(rings: &GeometryCollection) -> Vec<GeometryCollection> {
+    classify_rings_if(rings, |_| true)
+}
+
+/// Classifies only the polygons whose outer ring passes `include`, keeping
+/// each selected polygon's holes.
+pub fn classify_rings_if(
+    rings: &GeometryCollection,
+    mut include: impl FnMut(&[Point<i16>]) -> bool,
+) -> Vec<GeometryCollection> {
     let mut polygons: Vec<GeometryCollection> = Vec::new();
 
-    let len = rings.len();
-
-    if len <= 1 {
-        polygons.push(rings.clone());
+    if rings.len() <= 1 {
+        if rings.first().is_none_or(|ring| include(ring)) {
+            polygons.push(rings.clone());
+        }
         return polygons;
     }
 
     let mut polygon = GeometryCollection::new();
-    let mut ccw: i8 = 0;
-
+    let mut exterior = None;
+    let mut keep = false;
     for ring in rings.iter() {
         let area = signed_area(ring);
         if area == 0.0 {
             continue;
         }
-
-        if ccw == 0 {
-            ccw = if area < 0.0 { -1 } else { 1 };
+        let clockwise = area > 0.0;
+        if *exterior.get_or_insert(clockwise) == clockwise {
+            if !polygon.is_empty() {
+                polygons.push(std::mem::take(&mut polygon));
+            }
+            keep = include(ring);
         }
-
-        if ccw == (if area < 0.0 { -1 } else { 1 }) && !polygon.is_empty() {
-            polygons.push(std::mem::take(&mut polygon));
+        if keep {
+            polygon.push(ring.clone());
         }
-
-        polygon.push(ring.clone());
     }
 
     if !polygon.is_empty() {
@@ -263,6 +272,20 @@ mod tests {
         GeometryCollection::from(
             rings.iter().map(|r| r.iter().map(|&(x, y)| Point::new(x, y)).collect()).collect::<Vec<_>>(),
         )
+    }
+
+    #[test]
+    fn selecting_an_exterior_keeps_only_its_own_holes() {
+        let first = &[(0, 0), (0, 40), (40, 40), (40, 0), (0, 0)][..];
+        let hole = &[(10, 10), (20, 10), (20, 20), (10, 10)][..];
+        let second = &[(50, 0), (50, 40), (90, 40), (90, 0), (50, 0)][..];
+        let rings = collection(&[first, hole, second, first, hole]);
+        assert_eq!(classify_rings_if(&rings, |ring| ring[0].x == 50), [collection(&[second])]);
+        assert_eq!(
+            classify_rings_if(&rings, |ring| ring[0].x == 0),
+            [collection(&[first, hole]), collection(&[first, hole])]
+        );
+        assert_eq!(classify_rings_if(&collection(&[first]), |_| false), Vec::<GeometryCollection>::new());
     }
 
     /// A ring of the first ring's winding starts a polygon; rings of the

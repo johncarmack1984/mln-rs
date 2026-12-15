@@ -10,6 +10,7 @@ import type {
   FrameSample,
   LabControlValue,
   LabSnapshot,
+  MapPopup,
   NorthDirection,
   ProjectionType,
 } from "./protocol.ts";
@@ -52,6 +53,7 @@ export interface BridgeState {
   mapSize: [number, number];
   ratio: number;
   lab: LabSnapshot | null;
+  hover: MapPopup | null;
   compare: boolean;
   capDrapeMemory: boolean;
   telemetry: TelemetryState;

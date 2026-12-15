@@ -146,6 +146,7 @@ export type CameraFull = [
 
 /** Host-level effect emitted by the Rust Lab inside the map worker. */
 export type WebLabHostEffect =
+  | { type: "hover"; popup: MapPopup | null }
   | { type: "syncClock"; unix_seconds: number }
   | { type: "fetchJson"; request_id: number; url: string }
   | { type: "loadCatalogStyle"; key: string }
@@ -203,7 +204,15 @@ export type Input =
       modifiers: number;
       time: number;
     }
-  | { kind: "pointer_move"; id: number; x: number; y: number; time: number }
+  | {
+      kind: "pointer_move";
+      id: number;
+      x: number;
+      y: number;
+      time: number;
+      hovering: boolean;
+    }
+  | { kind: "pointer_leave"; time: number }
   | { kind: "pointer_up"; id: number; x: number; y: number; time: number }
   | { kind: "pointer_cancel"; id: number; time: number }
   // `wheel` is WebMap::wheel's kind: WHEEL_NOTCHES or WHEEL_PIXELS.

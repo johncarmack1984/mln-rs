@@ -450,6 +450,7 @@ impl FeatureIndexBuilder {
     pub(crate) fn finish(self) -> FeatureIndex {
         FeatureIndex {
             tree: OnceLock::new(),
+            multipart: OnceLock::new(),
             entries: self.entries,
             boxes: self.boxes,
             origins: self.origins,
@@ -479,6 +480,9 @@ pub struct FeatureIndex {
     /// Indexes `boxes`, once a query has built it; `None` when there are
     /// none.
     tree: OnceLock<Option<RTree<i32>>>,
+    /// Decoded geometry of large multipart features picked by point
+    /// queries, by sort index. All the rings of one insertion share it.
+    multipart: OnceLock<HashMap<u32, OnceLock<GeometryCollection>>>,
     /// The rings' entries and boxes, in insertion order.
     entries: Vec<Entry>,
     boxes: Vec<Bounds>,
@@ -521,7 +525,24 @@ impl FeatureIndex {
 
     /// Sets the tile data the index's features are in.
     pub(crate) fn set_data(&mut self, tile_data: Option<TileData>) {
+        self.multipart.take();
         self.tile_data = tile_data;
+    }
+
+    // Large multipart features can recur at almost every pointer position.
+    // Area queries may visit a whole tile, so don't retain what they decode.
+    fn multipart_for_query(&self, screen: &[ScreenCoordinate]) -> Option<&HashMap<u32, OnceLock<GeometryCollection>>> {
+        const MIN_RINGS: usize = 16;
+        if screen.len() != 1 || !matches!(self.tile_data, Some(TileData::Mvt(_) | TileData::Mlt(_))) {
+            return None;
+        }
+        Some(self.multipart.get_or_init(|| {
+            self.entries
+                .chunk_by(|a, b| a.sort_index == b.sort_index)
+                .filter(|rings| rings.len() >= MIN_RINGS)
+                .map(|rings| (rings[0].sort_index, OnceLock::new()))
+                .collect()
+        }))
     }
 
     /// Adds the features of `selection` that `region` touches to `result`,
@@ -574,10 +595,12 @@ impl FeatureIndex {
         features.sort_unstable_by_key(|feature| Reverse(feature.sort_index));
         features.dedup_by_key(|feature| feature.sort_index);
         let tile_layers = TileLayers::new(tile_data);
+        let multipart = self.multipart_for_query(region.screen);
         for feature in features {
             let origin = &self.origins[feature.origin as usize];
             let entry = (feature.index as usize, &*origin.source_layer_name, &*origin.bucket_leader_id);
-            self.add_feature(result, &tile_layers, entry, selection, Some(region))?;
+            let cached = multipart.and_then(|geometries| geometries.get(&feature.sort_index));
+            self.add_feature(result, &tile_layers, entry, selection, Some(region), cached)?;
         }
         Ok(())
     }
@@ -620,7 +643,7 @@ impl FeatureIndex {
 
         for feature in sorted_features {
             let entry = (feature.index, &*feature.source_layer_name, &*feature.bucket_leader_id);
-            self.add_feature(&mut result, &tile_layers, entry, selection, None)?;
+            self.add_feature(&mut result, &tile_layers, entry, selection, None, None)?;
         }
         Ok(result)
     }
@@ -637,6 +660,7 @@ impl FeatureIndex {
         (index, source_layer_name, bucket_leader_id): (usize, &str, &str),
         selection: &FeatureSelection<'_>,
         region: Option<&QueryRegion<'_>>,
+        cached: Option<&OnceLock<GeometryCollection>>,
     ) -> Result<(), Error> {
         let FeatureSelection { layers, options, global_state, tile_id, feature_state, world } = *selection;
         // Every leader the index holds has its bucket's layers.
@@ -663,7 +687,19 @@ impl FeatureIndex {
             return Ok(());
         }
         let feature = source_layer.feature(index)?;
-        let geometry = feature.geometry()?;
+        let geometry = match cached {
+            // Transformed geometry is already stored in the layer's edits.
+            Some(cell) if !source_layer.is_feature_edited(index) => {
+                let geometry = if let Some(geometry) = cell.get() {
+                    geometry
+                } else {
+                    let geometry = feature.geometry()?.into_owned();
+                    cell.get_or_init(|| geometry)
+                };
+                Cow::Borrowed(geometry)
+            }
+            _ => feature.geometry()?,
+        };
         let source_layer_id = source_layer.name().to_owned();
         let mut state = FeatureState::default();
         if let Some(source_feature_state) = feature_state
@@ -807,6 +843,7 @@ impl mln_wire::Wire for FeatureIndex {
         }
         Some(FeatureIndex {
             tree: OnceLock::new(),
+            multipart: OnceLock::new(),
             entries,
             boxes,
             origins,
@@ -860,6 +897,25 @@ mod tests {
         assert_eq!(index.leaders(), ["a", "a"]);
         assert_eq!(index.entries.iter().map(|entry| entry.index).collect::<Vec<_>>(), [0, 3]);
         assert_eq!(index.boxes, [[10, 10, 20, 30], [10, 10, 20, 30]]);
+    }
+
+    #[test]
+    fn only_point_picks_retain_large_multipart_geometry_until_tile_data_changes() {
+        let tile = || TileData::Mvt(crate::tile::MvtTile::new(Arc::default()));
+        let ring = vec![Point::new(10, 10), Point::new(20, 30)];
+        let mut builder = FeatureIndexBuilder::new(Some(tile()));
+        builder.insert(&GeometryCollection::from(vec![ring.clone(); 15]), 0, "layer", "a");
+        let large = GeometryCollection::from(vec![ring; 16]);
+        builder.insert(&large, 1, "layer", "a");
+        let mut index = builder.finish();
+        let point = [ScreenCoordinate::new(1.0, 2.0)];
+        assert!(index.multipart_for_query(&[point[0], point[0]]).is_none());
+        let cache = index.multipart_for_query(&point).unwrap();
+        assert!(!cache.contains_key(&0));
+        cache[&1].set(large.clone()).unwrap();
+        assert_eq!(index.multipart_for_query(&point).unwrap()[&1].get(), Some(&large));
+        index.set_data(Some(tile()));
+        assert!(index.multipart_for_query(&point).unwrap()[&1].get().is_none());
     }
 
     #[test]

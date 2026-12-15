@@ -390,11 +390,11 @@ pub struct ToolState {
     pub tile_colors: bool,
     /// Draws symbol placement collision boxes (`org.maplibre.collision-boxes`).
     pub label_boxes: bool,
-    /// Tap anywhere on the map to inspect rendered features in an anchored popup.
+    /// Inspect rendered features at the pointer or a tap.
     pub inspect: bool,
 }
 
-/// Anchored map popup displayed for Tap Inspect or showcase feature taps.
+/// Map popup for inspection or a showcase feature tap.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MapPopup {
     pub screen_x: f64,
@@ -504,10 +504,30 @@ fn format_value(value: &Value) -> String {
     }
 }
 
-/// Builds a structured [`MapPopup`] from generic rendered-feature query hits.
-#[must_use]
-pub fn popup_from_hits(tap: TapEvent, hits: &[QueryHit]) -> MapPopup {
-    if let Some(first) = hits.first() {
+/// The top feature and the number underneath it, independent of the pointer's
+/// position. Only the top feature's properties need formatting on hover.
+#[derive(PartialEq, Eq)]
+pub struct Inspection {
+    first: QueryHit,
+    more: usize,
+}
+
+impl Inspection {
+    #[must_use]
+    pub fn from_features(features: &[Feature]) -> Option<Self> {
+        let mut visible = features.iter().filter(|f| !super::overlays::is_tool_overlay_layer(&f.layer));
+        let first = QueryHit::from_feature(visible.next()?);
+        Some(Self { first, more: visible.count() })
+    }
+
+    #[must_use]
+    pub fn popup(&self, screen: ScreenCoordinate) -> MapPopup {
+        popup_from_hits(TapEvent { screen, lng_lat: None }, Some(&self.first), self.more)
+    }
+}
+
+pub(super) fn popup_from_hits(tap: TapEvent, first: Option<&QueryHit>, more: usize) -> MapPopup {
+    if let Some(first) = first {
         let title = first.prop("name").or_else(|| first.prop("name:en")).or_else(|| first.prop("title")).map_or_else(
             || if first.layer.is_empty() { first.geometry.to_owned() } else { first.layer.clone() },
             str::to_owned,
@@ -517,8 +537,8 @@ pub fn popup_from_hits(tap: TapEvent, hits: &[QueryHit]) -> MapPopup {
         } else {
             format!("{} in {}", first.geometry, first.layer)
         };
-        if hits.len() > 1 {
-            let _ = write!(subtitle, " (+{} more)", hits.len() - 1);
+        if more > 0 {
+            let _ = write!(subtitle, " (+{more} more)");
         }
         let mut rows: Vec<(String, String)> =
             first.properties.iter().filter(|(k, _)| k != "name").take(6).cloned().collect();
