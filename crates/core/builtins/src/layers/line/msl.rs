@@ -14,6 +14,46 @@ macro_rules! line_constants {
     };
 }
 
+macro_rules! project_line {
+    () => {
+        r"
+    const float2 pos = floor(float2(vertx.pos_normal) * 0.5);
+
+    // x is 1 if it's a round cap, 0 otherwise
+    // y is 1 if the normal points up, and -1 if it points down
+    // We store these in the least significant bit of a_pos_normal
+    const float2 normal = float2(vertx.pos_normal) - 2.0 * pos;
+    const float2 v_normal = float2(normal.x, normal.y * 2.0 - 1.0);
+
+    const float halfwidth = width / 2.0;
+    const float inset = gapwidth + (gapwidth > 0.0 ? ANTIALIASING : 0.0);
+    const float outset = gapwidth + halfwidth * (gapwidth > 0.0 ? 2.0 : 1.0) + (halfwidth == 0.0 ? 0.0 : ANTIALIASING);
+
+    // Scale the extrusion vector down to a normal and then up by the line width of this vertex.
+    const float2 dist = outset * a_extrude * LINE_NORMAL_SCALE;
+
+    // Offset the line to the side: along the miter vector of a join, which
+    // every vertex of the join shares, and the vertex's normal elsewhere.
+    const float2 offset2 = offset * float2(vertx.offset_normal) * LINE_NORMAL_SCALE * v_normal.y;
+
+#if defined(PROJECTION_GLOBE)
+    const float adjustedThickness = projectLineThickness(pos.y, projectionVector[uboIndex]);
+    const float4 projected_no_extrude = projectTile(pos + offset2 / drawable.ratio * adjustedThickness, projectionVector[uboIndex]);
+    const float2 extrudedPos = pos + (offset2 + dist) / drawable.ratio * adjustedThickness;
+    const float4 position = projectTile(extrudedPos, projectionVector[uboIndex]);
+    const float4 projected_extrude = position - projected_no_extrude;
+#else
+    const float4 projected_extrude = drawable.matrix * float4(dist / drawable.ratio, 0.0, 0.0);
+    const float4 position = applyLayerDepth(drawable.matrix * float4(pos + offset2 / drawable.ratio, 0.0, 1.0) + projected_extrude, projectionVector[uboIndex]);
+#endif
+
+    // calculate how much the perspective view squishes or stretches the extrude
+    const float extrude_length_without_perspective = length(dist);
+    const float extrude_length_with_perspective = length(projected_extrude.xy / position.w * paintParams.units_to_pixels);
+"
+    };
+}
+
 pub(crate) const LINE_GRADIENT_SDF: MslSource = MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
@@ -83,41 +123,9 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
     const float2 a_extrude = float2(vertx.data.xy) - 128.0;
     const float linesofar = (floor(float(vertx.data.z) / 4.0) + float(vertx.data.w) * 64.0) * LINE_DISTANCE_SCALE;
     // Along the row of the tile's color ramp that covers the clipped line.
-    const float2 v_uv = float2(vertx.progress.x, (vertx.progress.y + 0.5) / drawable.ramp_height);
-    const float2 pos = floor(float2(vertx.pos_normal) * 0.5);
-
-    // x is 1 if it's a round cap, 0 otherwise
-    // y is 1 if the normal points up, and -1 if it points down
-    // We store these in the least significant bit of a_pos_normal
-    const float2 normal = float2(vertx.pos_normal) - 2.0 * pos;
-    const float2 v_normal = float2(normal.x, normal.y * 2.0 - 1.0);
-
-    const float halfwidth = width / 2.0;
-    const float inset = gapwidth + (gapwidth > 0.0 ? ANTIALIASING : 0.0);
-    const float outset = gapwidth + halfwidth * (gapwidth > 0.0 ? 2.0 : 1.0) + (halfwidth == 0.0 ? 0.0 : ANTIALIASING);
-
-    // Scale the extrusion vector down to a normal and then up by the line width of this vertex.
-    const float2 dist = outset * a_extrude * LINE_NORMAL_SCALE;
-
-    // Offset the line to the side: along the miter vector of a join, which
-    // every vertex of the join shares, and the vertex's normal elsewhere.
-    const float2 offset2 = offset * float2(vertx.offset_normal) * LINE_NORMAL_SCALE * v_normal.y;
-
-#if defined(PROJECTION_GLOBE)
-    const float adjustedThickness = projectLineThickness(pos.y, projectionVector[uboIndex]);
-    const float4 projected_no_extrude = projectTile(pos + offset2 / drawable.ratio * adjustedThickness, projectionVector[uboIndex]);
-    const float2 extrudedPos = pos + (offset2 + dist) / drawable.ratio * adjustedThickness;
-    const float4 position = projectTile(extrudedPos, projectionVector[uboIndex]);
-    const float4 projected_extrude = position - projected_no_extrude;
-#else
-    const float4 projected_extrude = drawable.matrix * float4(dist / drawable.ratio, 0.0, 0.0);
-    const float4 position = applyLayerDepth(drawable.matrix * float4(pos + offset2 / drawable.ratio, 0.0, 1.0) + projected_extrude, projectionVector[uboIndex]);
-#endif
-
-    // calculate how much the perspective view squishes or stretches the extrude
-    const float extrude_length_without_perspective = length(dist);
-    const float extrude_length_with_perspective = length(projected_extrude.xy / position.w * paintParams.units_to_pixels);
-
+    const float2 v_uv = float2(vertx.progress.x, (vertx.progress.y + 0.5) / drawable.ramp_height);",
+        project_line!(),
+        r"
 #if defined(HAS_UNIFORM_u_dasharray)
     const float2 patternscale_a = drawable.patternscale_a;
     const float2 patternscale_b = drawable.patternscale_b;
@@ -269,41 +277,9 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
 
     const float2 a_extrude = float2(vertx.data.xy) - 128.0;
     // Along the row of the tile's color ramp that covers the clipped line.
-    const float2 v_uv = float2(vertx.progress.x, (vertx.progress.y + 0.5) / drawable.ramp_height);
-    const float2 pos = floor(float2(vertx.pos_normal) * 0.5);
-
-    // x is 1 if it's a round cap, 0 otherwise
-    // y is 1 if the normal points up, and -1 if it points down
-    // We store these in the least significant bit of a_pos_normal
-    const float2 normal = float2(vertx.pos_normal) - 2.0 * pos;
-    const float2 v_normal = float2(normal.x, normal.y * 2.0 - 1.0);
-
-    const float halfwidth = width / 2.0;
-    const float inset = gapwidth + (gapwidth > 0.0 ? ANTIALIASING : 0.0);
-    const float outset = gapwidth + halfwidth * (gapwidth > 0.0 ? 2.0 : 1.0) + (halfwidth == 0.0 ? 0.0 : ANTIALIASING);
-
-    // Scale the extrusion vector down to a normal and then up by the line width of this vertex.
-    const float2 dist = outset * a_extrude * LINE_NORMAL_SCALE;
-
-    // Offset the line to the side: along the miter vector of a join, which
-    // every vertex of the join shares, and the vertex's normal elsewhere.
-    const float2 offset2 = offset * float2(vertx.offset_normal) * LINE_NORMAL_SCALE * v_normal.y;
-
-#if defined(PROJECTION_GLOBE)
-    const float adjustedThickness = projectLineThickness(pos.y, projectionVector[uboIndex]);
-    const float4 projected_no_extrude = projectTile(pos + offset2 / drawable.ratio * adjustedThickness, projectionVector[uboIndex]);
-    const float2 extrudedPos = pos + (offset2 + dist) / drawable.ratio * adjustedThickness;
-    const float4 position = projectTile(extrudedPos, projectionVector[uboIndex]);
-    const float4 projected_extrude = position - projected_no_extrude;
-#else
-    const float4 projected_extrude = drawable.matrix * float4(dist / drawable.ratio, 0.0, 0.0);
-    const float4 position = applyLayerDepth(drawable.matrix * float4(pos + offset2 / drawable.ratio, 0.0, 1.0) + projected_extrude, projectionVector[uboIndex]);
-#endif
-
-    // calculate how much the perspective view squishes or stretches the extrude
-    const float extrude_length_without_perspective = length(dist);
-    const float extrude_length_with_perspective = length(projected_extrude.xy / position.w * paintParams.units_to_pixels);
-
+    const float2 v_uv = float2(vertx.progress.x, (vertx.progress.y + 0.5) / drawable.ramp_height);",
+        project_line!(),
+        r"
     return {
         .position     = position,
 #if defined(PROJECTION_GLOBE)
@@ -424,41 +400,9 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
     const float LINE_DISTANCE_SCALE = 2.0;
 
     const float2 a_extrude = float2(vertx.data.xy) - 128.0;
-    const float linesofar = (floor(vertx.data.z / 4.0) + vertx.data.w * 64.0) * LINE_DISTANCE_SCALE;
-    const float2 pos = floor(float2(vertx.pos_normal) * 0.5);
-
-    // x is 1 if it's a round cap, 0 otherwise
-    // y is 1 if the normal points up, and -1 if it points down
-    // We store these in the least significant bit of a_pos_normal
-    const float2 normal = float2(vertx.pos_normal) - 2.0 * pos;
-    const float2 v_normal = float2(normal.x, normal.y * 2.0 - 1.0);
-
-    const float halfwidth = width / 2.0;
-    const float inset = gapwidth + (gapwidth > 0.0 ? ANTIALIASING : 0.0);
-    const float outset = gapwidth + halfwidth * (gapwidth > 0.0 ? 2.0 : 1.0) + (halfwidth == 0.0 ? 0.0 : ANTIALIASING);
-
-    // Scale the extrusion vector down to a normal and then up by the line width of this vertex.
-    const float2 dist = outset * a_extrude * LINE_NORMAL_SCALE;
-
-    // Offset the line to the side: along the miter vector of a join, which
-    // every vertex of the join shares, and the vertex's normal elsewhere.
-    const float2 offset2 = offset * float2(vertx.offset_normal) * LINE_NORMAL_SCALE * v_normal.y;
-
-#if defined(PROJECTION_GLOBE)
-    const float adjustedThickness = projectLineThickness(pos.y, projectionVector[uboIndex]);
-    const float4 projected_no_extrude = projectTile(pos + offset2 / drawable.ratio * adjustedThickness, projectionVector[uboIndex]);
-    const float2 extrudedPos = pos + (offset2 + dist) / drawable.ratio * adjustedThickness;
-    const float4 position = projectTile(extrudedPos, projectionVector[uboIndex]);
-    const float4 projected_extrude = position - projected_no_extrude;
-#else
-    const float4 projected_extrude = drawable.matrix * float4(dist / drawable.ratio, 0.0, 0.0);
-    const float4 position = applyLayerDepth(drawable.matrix * float4(pos + offset2 / drawable.ratio, 0.0, 1.0) + projected_extrude, projectionVector[uboIndex]);
-#endif
-
-    // calculate how much the perspective view squishes or stretches the extrude
-    const float extrude_length_without_perspective = length(dist);
-    const float extrude_length_with_perspective = length(projected_extrude.xy / position.w * paintParams.units_to_pixels);
-
+    const float linesofar = (floor(vertx.data.z / 4.0) + vertx.data.w * 64.0) * LINE_DISTANCE_SCALE;",
+        project_line!(),
+        r"
     return {
         .position     = position,
 #if defined(PROJECTION_GLOBE)
@@ -652,41 +596,9 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
     const float LINE_DISTANCE_SCALE = 2.0;
 
     const float2 a_extrude = float2(vertx.data.xy) - 128.0;
-    float linesofar = (floor(float(vertx.data.z) / 4.0) + float(vertx.data.w) * 64.0) * LINE_DISTANCE_SCALE;
-    const float2 pos = floor(float2(vertx.pos_normal) * 0.5);
-
-    // x is 1 if it's a round cap, 0 otherwise
-    // y is 1 if the normal points up, and -1 if it points down
-    // We store these in the least significant bit of a_pos_normal
-    const float2 normal = float2(vertx.pos_normal) - 2.0 * pos;
-    const float2 v_normal = float2(normal.x, normal.y * 2.0 - 1.0);
-
-    const float halfwidth = width / 2.0;
-    const float inset = gapwidth + (gapwidth > 0.0 ? ANTIALIASING : 0.0);
-    const float outset = gapwidth + halfwidth * (gapwidth > 0.0 ? 2.0 : 1.0) + (halfwidth == 0.0 ? 0.0 : ANTIALIASING);
-
-    // Scale the extrusion vector down to a normal and then up by the line width of this vertex.
-    const float2 dist = outset * a_extrude * LINE_NORMAL_SCALE;
-
-    // Offset the line to the side: along the miter vector of a join, which
-    // every vertex of the join shares, and the vertex's normal elsewhere.
-    const float2 offset2 = offset * float2(vertx.offset_normal) * LINE_NORMAL_SCALE * v_normal.y;
-
-#if defined(PROJECTION_GLOBE)
-    const float adjustedThickness = projectLineThickness(pos.y, projectionVector[uboIndex]);
-    const float4 projected_no_extrude = projectTile(pos + offset2 / drawable.ratio * adjustedThickness, projectionVector[uboIndex]);
-    const float2 extrudedPos = pos + (offset2 + dist) / drawable.ratio * adjustedThickness;
-    const float4 position = projectTile(extrudedPos, projectionVector[uboIndex]);
-    const float4 projected_extrude = position - projected_no_extrude;
-#else
-    const float4 projected_extrude = drawable.matrix * float4(dist / drawable.ratio, 0.0, 0.0);
-    const float4 position = applyLayerDepth(drawable.matrix * float4(pos + offset2 / drawable.ratio, 0.0, 1.0) + projected_extrude, projectionVector[uboIndex]);
-#endif
-
-    // calculate how much the perspective view squishes or stretches the extrude
-    const float extrude_length_without_perspective = length(dist);
-    const float extrude_length_with_perspective = length(projected_extrude.xy / position.w * paintParams.units_to_pixels);
-
+    float linesofar = (floor(float(vertx.data.z) / 4.0) + float(vertx.data.w) * 64.0) * LINE_DISTANCE_SCALE;",
+        project_line!(),
+        r"
 #if defined(HAS_UNIFORM_u_dasharray)
     const float2 patternscale_a = drawable.patternscale_a;
     const float2 patternscale_b = drawable.patternscale_b;
@@ -841,41 +753,9 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
     // Retina devices need a smaller distance to avoid aliasing.
     const float ANTIALIASING = 1.0 / paintParams.pixel_ratio / 2.0;
 
-    const float2 a_extrude = float2(vertx.data.xy) - 128.0;
-    const float2 pos = floor(float2(vertx.pos_normal) * 0.5);
-
-    // x is 1 if it's a round cap, 0 otherwise
-    // y is 1 if the normal points up, and -1 if it points down
-    // We store these in the least significant bit of a_pos_normal
-    const float2 normal = float2(vertx.pos_normal) - 2.0 * pos;
-    const float2 v_normal = float2(normal.x, normal.y * 2.0 - 1.0);
-
-    const float halfwidth = width / 2.0;
-    const float inset = gapwidth + (gapwidth > 0.0 ? ANTIALIASING : 0.0);
-    const float outset = gapwidth + halfwidth * (gapwidth > 0.0 ? 2.0 : 1.0) + (halfwidth == 0.0 ? 0.0 : ANTIALIASING);
-
-    // Scale the extrusion vector down to a normal and then up by the line width of this vertex.
-    const float2 dist = outset * a_extrude * LINE_NORMAL_SCALE;
-
-    // Offset the line to the side: along the miter vector of a join, which
-    // every vertex of the join shares, and the vertex's normal elsewhere.
-    const float2 offset2 = offset * float2(vertx.offset_normal) * LINE_NORMAL_SCALE * v_normal.y;
-
-#if defined(PROJECTION_GLOBE)
-    const float adjustedThickness = projectLineThickness(pos.y, projectionVector[uboIndex]);
-    const float4 projected_no_extrude = projectTile(pos + offset2 / drawable.ratio * adjustedThickness, projectionVector[uboIndex]);
-    const float2 extrudedPos = pos + (offset2 + dist) / drawable.ratio * adjustedThickness;
-    const float4 position = projectTile(extrudedPos, projectionVector[uboIndex]);
-    const float4 projected_extrude = position - projected_no_extrude;
-#else
-    const float4 projected_extrude = drawable.matrix * float4(dist / drawable.ratio, 0.0, 0.0);
-    const float4 position = applyLayerDepth(drawable.matrix * float4(pos + offset2 / drawable.ratio, 0.0, 1.0) + projected_extrude, projectionVector[uboIndex]);
-#endif
-
-    // calculate how much the perspective view squishes or stretches the extrude
-    const float extrude_length_without_perspective = length(dist);
-    const float extrude_length_with_perspective = length(projected_extrude.xy / position.w * paintParams.units_to_pixels);
-
+    const float2 a_extrude = float2(vertx.data.xy) - 128.0;",
+        project_line!(),
+        r"
     return {
         .position    = position,
 #if defined(PROJECTION_GLOBE)

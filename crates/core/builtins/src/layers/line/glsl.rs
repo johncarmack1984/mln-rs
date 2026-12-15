@@ -102,6 +102,53 @@ macro_rules! line_constants {
     };
 }
 
+macro_rules! project_line {
+    () => {
+        r"
+
+    // x is 1 if it's a round cap, 0 otherwise
+    // y is 1 if the normal points up, and -1 if it points down
+    // We store these in the least significant bit of a_pos_normal
+    mediump vec2 normal = pos_normal - 2.0 * pos;
+    normal.y = normal.y * 2.0 - 1.0;
+    v_normal = normal;
+
+    float halfwidth = width / 2.0;
+
+    float inset = gapwidth + (gapwidth > 0.0 ? ANTIALIASING : 0.0);
+    float outset = gapwidth + halfwidth * (gapwidth > 0.0 ? 2.0 : 1.0) + (halfwidth == 0.0 ? 0.0 : ANTIALIASING);
+
+    // Scale the extrusion vector down to a normal and then up by the line width
+    // of this vertex.
+    mediump vec2 dist = outset * a_extrude * LINE_NORMAL_SCALE;
+
+    // Offset the line to the side: along the miter vector of a join, which
+    // every vertex of the join shares, and the vertex's normal elsewhere.
+    mediump vec2 offset2 = offset * vec2(a_offset_normal) * LINE_NORMAL_SCALE * normal.y;
+
+    mediump float ratio = MLN_ELEM(drawableVector).ratio;
+#ifdef PROJECTION_GLOBE
+    float adjustedThickness = projectLineThickness(pos.y);
+    vec4 projected_no_extrude = projectTile(pos + offset2 / ratio * adjustedThickness);
+    vec2 extrudedPos = pos + (offset2 + dist) / ratio * adjustedThickness;
+    gl_Position = projectTile(extrudedPos);
+    v_tile_x = antimeridianClipX(extrudedPos);
+    vec4 projected_extrude = gl_Position - projected_no_extrude;
+#else
+    vec4 projected_extrude = MLN_ELEM(drawableVector).matrix * vec4(dist / ratio, 0.0, 0.0);
+    gl_Position = applyLayerDepth(MLN_ELEM(drawableVector).matrix * vec4(pos + offset2 / ratio, 0.0, 1.0) + projected_extrude);
+#endif
+
+    // calculate how much the perspective view squishes or stretches the extrude
+    float extrude_length_without_perspective = length(dist);
+    float extrude_length_with_perspective = length(projected_extrude.xy / gl_Position.w * paintParams.units_to_pixels);
+    v_gamma_scale = extrude_length_without_perspective / extrude_length_with_perspective;
+
+    v_width2 = vec2(outset, inset);
+"
+    };
+}
+
 pub(crate) const LINE: GlslSource = GlslSource {
     vertex: concat!(
         line_constants!(),
@@ -164,48 +211,9 @@ void main() {
 
     vec2 a_extrude = vec2(a_data.xy) - 128.0;
     vec2 pos_normal = vec2(a_pos_normal);
-    vec2 pos = floor(pos_normal * 0.5);
-
-    // x is 1 if it's a round cap, 0 otherwise
-    // y is 1 if the normal points up, and -1 if it points down
-    // We store these in the least significant bit of a_pos_normal
-    mediump vec2 normal = pos_normal - 2.0 * pos;
-    normal.y = normal.y * 2.0 - 1.0;
-    v_normal = normal;
-
-    float halfwidth = width / 2.0;
-
-    float inset = gapwidth + (gapwidth > 0.0 ? ANTIALIASING : 0.0);
-    float outset = gapwidth + halfwidth * (gapwidth > 0.0 ? 2.0 : 1.0) + (halfwidth == 0.0 ? 0.0 : ANTIALIASING);
-
-    // Scale the extrusion vector down to a normal and then up by the line width
-    // of this vertex.
-    mediump vec2 dist = outset * a_extrude * LINE_NORMAL_SCALE;
-
-    // Offset the line to the side: along the miter vector of a join, which
-    // every vertex of the join shares, and the vertex's normal elsewhere.
-    mediump vec2 offset2 = offset * vec2(a_offset_normal) * LINE_NORMAL_SCALE * normal.y;
-
-    mediump float ratio = MLN_ELEM(drawableVector).ratio;
-#ifdef PROJECTION_GLOBE
-    float adjustedThickness = projectLineThickness(pos.y);
-    vec4 projected_no_extrude = projectTile(pos + offset2 / ratio * adjustedThickness);
-    vec2 extrudedPos = pos + (offset2 + dist) / ratio * adjustedThickness;
-    gl_Position = projectTile(extrudedPos);
-    v_tile_x = antimeridianClipX(extrudedPos);
-    vec4 projected_extrude = gl_Position - projected_no_extrude;
-#else
-    vec4 projected_extrude = MLN_ELEM(drawableVector).matrix * vec4(dist / ratio, 0.0, 0.0);
-    gl_Position = applyLayerDepth(MLN_ELEM(drawableVector).matrix * vec4(pos + offset2 / ratio, 0.0, 1.0) + projected_extrude);
-#endif
-
-    // calculate how much the perspective view squishes or stretches the extrude
-    float extrude_length_without_perspective = length(dist);
-    float extrude_length_with_perspective = length(projected_extrude.xy / gl_Position.w * paintParams.units_to_pixels);
-    v_gamma_scale = extrude_length_without_perspective / extrude_length_with_perspective;
-
-    v_width2 = vec2(outset, inset);
-}
+    vec2 pos = floor(pos_normal * 0.5);",
+        project_line!(),
+        r"}
 ",
     ),
     fragment: r"
@@ -329,48 +337,9 @@ void main() {
     vec2 pos_normal = vec2(a_pos_normal);
     vec2 pos = floor(pos_normal * 0.5);
     // Along the row of the tile's color ramp that covers the clipped line.
-    v_uv = vec2(a_progress.x, (a_progress.y + 0.5) / MLN_ELEM(drawableVector).ramp_height);
-
-    // x is 1 if it's a round cap, 0 otherwise
-    // y is 1 if the normal points up, and -1 if it points down
-    // We store these in the least significant bit of a_pos_normal
-    mediump vec2 normal = pos_normal - 2.0 * pos;
-    normal.y = normal.y * 2.0 - 1.0;
-    v_normal = normal;
-
-    float halfwidth = width / 2.0;
-
-    float inset = gapwidth + (gapwidth > 0.0 ? ANTIALIASING : 0.0);
-    float outset = gapwidth + halfwidth * (gapwidth > 0.0 ? 2.0 : 1.0) + (halfwidth == 0.0 ? 0.0 : ANTIALIASING);
-
-    // Scale the extrusion vector down to a normal and then up by the line width
-    // of this vertex.
-    mediump vec2 dist = outset * a_extrude * LINE_NORMAL_SCALE;
-
-    // Offset the line to the side: along the miter vector of a join, which
-    // every vertex of the join shares, and the vertex's normal elsewhere.
-    mediump vec2 offset2 = offset * vec2(a_offset_normal) * LINE_NORMAL_SCALE * normal.y;
-
-    mediump float ratio = MLN_ELEM(drawableVector).ratio;
-#ifdef PROJECTION_GLOBE
-    float adjustedThickness = projectLineThickness(pos.y);
-    vec4 projected_no_extrude = projectTile(pos + offset2 / ratio * adjustedThickness);
-    vec2 extrudedPos = pos + (offset2 + dist) / ratio * adjustedThickness;
-    gl_Position = projectTile(extrudedPos);
-    v_tile_x = antimeridianClipX(extrudedPos);
-    vec4 projected_extrude = gl_Position - projected_no_extrude;
-#else
-    vec4 projected_extrude = MLN_ELEM(drawableVector).matrix * vec4(dist / ratio, 0.0, 0.0);
-    gl_Position = applyLayerDepth(MLN_ELEM(drawableVector).matrix * vec4(pos + offset2 / ratio, 0.0, 1.0) + projected_extrude);
-#endif
-
-    // calculate how much the perspective view squishes or stretches the extrude
-    float extrude_length_without_perspective = length(dist);
-    float extrude_length_with_perspective = length(projected_extrude.xy / gl_Position.w * paintParams.units_to_pixels);
-    v_gamma_scale = extrude_length_without_perspective / extrude_length_with_perspective;
-
-    v_width2 = vec2(outset, inset);
-}
+    v_uv = vec2(a_progress.x, (a_progress.y + 0.5) / MLN_ELEM(drawableVector).ramp_height);",
+        project_line!(),
+        r"}
 ",
     ),
     fragment: r"
@@ -508,48 +477,9 @@ void main() {
     vec4 data = vec4(a_data);
     vec2 a_extrude = data.xy - 128.0;
     vec2 pos_normal = vec2(a_pos_normal);
-    vec2 pos = floor(pos_normal * 0.5);
-
-    // x is 1 if it's a round cap, 0 otherwise
-    // y is 1 if the normal points up, and -1 if it points down
-    // We store these in the least significant bit of a_pos_normal
-    mediump vec2 normal = pos_normal - 2.0 * pos;
-    normal.y = normal.y * 2.0 - 1.0;
-    v_normal = normal;
-
-    float halfwidth = width / 2.0;
-
-    float inset = gapwidth + (gapwidth > 0.0 ? ANTIALIASING : 0.0);
-    float outset = gapwidth + halfwidth * (gapwidth > 0.0 ? 2.0 : 1.0) + (halfwidth == 0.0 ? 0.0 : ANTIALIASING);
-
-    // Scale the extrusion vector down to a normal and then up by the line width
-    // of this vertex.
-    mediump vec2 dist = outset * a_extrude * LINE_NORMAL_SCALE;
-
-    // Offset the line to the side: along the miter vector of a join, which
-    // every vertex of the join shares, and the vertex's normal elsewhere.
-    mediump vec2 offset2 = offset * vec2(a_offset_normal) * LINE_NORMAL_SCALE * normal.y;
-
-    mediump float ratio = MLN_ELEM(drawableVector).ratio;
-#ifdef PROJECTION_GLOBE
-    float adjustedThickness = projectLineThickness(pos.y);
-    vec4 projected_no_extrude = projectTile(pos + offset2 / ratio * adjustedThickness);
-    vec2 extrudedPos = pos + (offset2 + dist) / ratio * adjustedThickness;
-    gl_Position = projectTile(extrudedPos);
-    v_tile_x = antimeridianClipX(extrudedPos);
-    vec4 projected_extrude = gl_Position - projected_no_extrude;
-#else
-    vec4 projected_extrude = MLN_ELEM(drawableVector).matrix * vec4(dist / ratio, 0.0, 0.0);
-    gl_Position = applyLayerDepth(MLN_ELEM(drawableVector).matrix * vec4(pos + offset2 / ratio, 0.0, 1.0) + projected_extrude);
-#endif
-
-    // calculate how much the perspective view squishes or stretches the extrude
-    float extrude_length_without_perspective = length(dist);
-    float extrude_length_with_perspective = length(projected_extrude.xy / gl_Position.w * paintParams.units_to_pixels);
-    v_gamma_scale = extrude_length_without_perspective / extrude_length_with_perspective;
-
-    v_width2 = vec2(outset, inset);
-    v_linesofar = (floor(data.z / 4.0) + data.w * 64.0) * LINE_DISTANCE_SCALE;
+    vec2 pos = floor(pos_normal * 0.5);",
+        project_line!(),
+        r"    v_linesofar = (floor(data.z / 4.0) + data.w * 64.0) * LINE_DISTANCE_SCALE;
 }
 ",
     ),
@@ -762,48 +692,9 @@ void main() {
     vec2 a_extrude = data.xy - 128.0;
     float linesofar = (floor(data.z / 4.0) + data.w * 64.0) * LINE_DISTANCE_SCALE;
     vec2 pos_normal = vec2(a_pos_normal);
-    vec2 pos = floor(pos_normal * 0.5);
-
-    // x is 1 if it's a round cap, 0 otherwise
-    // y is 1 if the normal points up, and -1 if it points down
-    // We store these in the least significant bit of a_pos_normal
-    mediump vec2 normal = pos_normal - 2.0 * pos;
-    normal.y = normal.y * 2.0 - 1.0;
-    v_normal = normal;
-
-    float halfwidth = width / 2.0;
-
-    float inset = gapwidth + (gapwidth > 0.0 ? ANTIALIASING : 0.0);
-    float outset = gapwidth + halfwidth * (gapwidth > 0.0 ? 2.0 : 1.0) + (halfwidth == 0.0 ? 0.0 : ANTIALIASING);
-
-    // Scale the extrusion vector down to a normal and then up by the line width
-    // of this vertex.
-    mediump vec2 dist = outset * a_extrude * LINE_NORMAL_SCALE;
-
-    // Offset the line to the side: along the miter vector of a join, which
-    // every vertex of the join shares, and the vertex's normal elsewhere.
-    mediump vec2 offset2 = offset * vec2(a_offset_normal) * LINE_NORMAL_SCALE * normal.y;
-
-    mediump float ratio = MLN_ELEM(drawableVector).ratio;
-#ifdef PROJECTION_GLOBE
-    float adjustedThickness = projectLineThickness(pos.y);
-    vec4 projected_no_extrude = projectTile(pos + offset2 / ratio * adjustedThickness);
-    vec2 extrudedPos = pos + (offset2 + dist) / ratio * adjustedThickness;
-    gl_Position = projectTile(extrudedPos);
-    v_tile_x = antimeridianClipX(extrudedPos);
-    vec4 projected_extrude = gl_Position - projected_no_extrude;
-#else
-    vec4 projected_extrude = MLN_ELEM(drawableVector).matrix * vec4(dist / ratio, 0.0, 0.0);
-    gl_Position = applyLayerDepth(MLN_ELEM(drawableVector).matrix * vec4(pos + offset2 / ratio, 0.0, 1.0) + projected_extrude);
-#endif
-
-    // calculate how much the perspective view squishes or stretches the extrude
-    float extrude_length_without_perspective = length(dist);
-    float extrude_length_with_perspective = length(projected_extrude.xy / gl_Position.w * paintParams.units_to_pixels);
-    v_gamma_scale = extrude_length_without_perspective / extrude_length_with_perspective;
-
-    v_width2 = vec2(outset, inset);
-
+    vec2 pos = floor(pos_normal * 0.5);",
+        project_line!(),
+        r"
 #ifdef HAS_UNIFORM_u_dasharray
     highp vec2 patternscale_a = MLN_ELEM(drawableVector).patternscale_a;
     highp vec2 patternscale_b = MLN_ELEM(drawableVector).patternscale_b;
@@ -988,48 +879,9 @@ void main() {
     // Along the row of the tile's color ramp that covers the clipped line.
     v_uv = vec2(a_progress.x, (a_progress.y + 0.5) / MLN_ELEM(drawableVector).ramp_height);
     vec2 pos_normal = vec2(a_pos_normal);
-    vec2 pos = floor(pos_normal * 0.5);
-
-    // x is 1 if it's a round cap, 0 otherwise
-    // y is 1 if the normal points up, and -1 if it points down
-    // We store these in the least significant bit of a_pos_normal
-    mediump vec2 normal = pos_normal - 2.0 * pos;
-    normal.y = normal.y * 2.0 - 1.0;
-    v_normal = normal;
-
-    float halfwidth = width / 2.0;
-
-    float inset = gapwidth + (gapwidth > 0.0 ? ANTIALIASING : 0.0);
-    float outset = gapwidth + halfwidth * (gapwidth > 0.0 ? 2.0 : 1.0) + (halfwidth == 0.0 ? 0.0 : ANTIALIASING);
-
-    // Scale the extrusion vector down to a normal and then up by the line width
-    // of this vertex.
-    mediump vec2 dist = outset * a_extrude * LINE_NORMAL_SCALE;
-
-    // Offset the line to the side: along the miter vector of a join, which
-    // every vertex of the join shares, and the vertex's normal elsewhere.
-    mediump vec2 offset2 = offset * vec2(a_offset_normal) * LINE_NORMAL_SCALE * normal.y;
-
-    mediump float ratio = MLN_ELEM(drawableVector).ratio;
-#ifdef PROJECTION_GLOBE
-    float adjustedThickness = projectLineThickness(pos.y);
-    vec4 projected_no_extrude = projectTile(pos + offset2 / ratio * adjustedThickness);
-    vec2 extrudedPos = pos + (offset2 + dist) / ratio * adjustedThickness;
-    gl_Position = projectTile(extrudedPos);
-    v_tile_x = antimeridianClipX(extrudedPos);
-    vec4 projected_extrude = gl_Position - projected_no_extrude;
-#else
-    vec4 projected_extrude = MLN_ELEM(drawableVector).matrix * vec4(dist / ratio, 0.0, 0.0);
-    gl_Position = applyLayerDepth(MLN_ELEM(drawableVector).matrix * vec4(pos + offset2 / ratio, 0.0, 1.0) + projected_extrude);
-#endif
-
-    // calculate how much the perspective view squishes or stretches the extrude
-    float extrude_length_without_perspective = length(dist);
-    float extrude_length_with_perspective = length(projected_extrude.xy / gl_Position.w * paintParams.units_to_pixels);
-    v_gamma_scale = extrude_length_without_perspective / extrude_length_with_perspective;
-
-    v_width2 = vec2(outset, inset);
-
+    vec2 pos = floor(pos_normal * 0.5);",
+        project_line!(),
+        r"
 #ifdef HAS_UNIFORM_u_dasharray
     highp vec2 patternscale_a = MLN_ELEM(drawableVector).patternscale_a;
     highp vec2 patternscale_b = MLN_ELEM(drawableVector).patternscale_b;

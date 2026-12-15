@@ -11,6 +11,57 @@ const LINE_NORMAL_SCALE: f32 = 1.0 / 63.0;  // 1.0 / (127 / 2)
     };
 }
 
+macro_rules! project_line {
+    () => {
+        r"
+    let dist = outset * a_extrude * LINE_NORMAL_SCALE;
+
+    // Offset the line to the side: along the miter vector of a join, which
+    // every vertex of the join shares, and the vertex's normal elsewhere.
+    let offset2 = offset * vec2<f32>(in.offset_normal) * LINE_NORMAL_SCALE * v_normal.y;
+
+#ifdef PROJECTION_GLOBE
+    let adjustedThickness = projectLineThickness(pos.y, projectionVector[globalIndex.value]);
+    let projected_no_extrude = projectTile(pos + offset2 / drawable.ratio * adjustedThickness, projectionVector[globalIndex.value]);
+    let extrudedPos = pos + (offset2 + dist) / drawable.ratio * adjustedThickness;
+    let position_globe = projectTile(extrudedPos, projectionVector[globalIndex.value]);
+    out.v_tile_x = antimeridianClipX(extrudedPos, projectionVector[globalIndex.value]);
+    let projected_extrude = position_globe - projected_no_extrude;
+    let position = position_globe;
+#else
+    let projected_extrude = drawable.matrix * vec4<f32>(dist / drawable.ratio, 0.0, 0.0);
+    let projected_offset = drawable.matrix * vec4<f32>(offset2 / drawable.ratio, 0.0, 0.0);
+    let position = applyLayerDepth(drawable.matrix * vec4<f32>(pos, 0.0, 1.0) + projected_offset + projected_extrude, projectionVector[globalIndex.value]);
+#ifdef TILE_CLIP
+    let d = (offset2 + dist) / drawable.ratio + projectionVector[globalIndex.value].translate;
+    out.v_tile_clip = vec4<f32>(pos.x + d.x, (8192.0 - pos.x) - d.x, pos.y + d.y, (8192.0 - pos.y) - d.y);
+#endif
+#endif
+
+    // Calculate gamma scale
+    let extrude_length_without_perspective = length(dist);
+    let extrude_length_with_perspective = length(projected_extrude.xy / position.w * paintParams.units_to_pixels);
+"
+    };
+}
+
+macro_rules! clip_line_to_tile {
+    () => {
+        r"
+#ifdef TILE_CLIP
+    // Shift the half-open tile box [0, 8192) by 0.01 px via fwidth so pixel
+    // centers on a tile seam land on the right/bottom tile rather than both
+    // tiles discarding on f32 interpolation noise.
+    let tile_clip_eps = fwidth(in.v_tile_clip) * 0.01;
+    if (in.v_tile_clip.x < -tile_clip_eps.x || in.v_tile_clip.y <= tile_clip_eps.y
+        || in.v_tile_clip.z < -tile_clip_eps.z || in.v_tile_clip.w <= tile_clip_eps.w) {
+        discard;
+    }
+#endif
+"
+    };
+}
+
 pub(crate) const LINE_GRADIENT_SDF: WgslSource = WgslSource {
     vertex: Some(concat!(
         line_constants!(),
@@ -101,35 +152,9 @@ fn main(in: VertexInput) -> VertexOutput {
     let outset = gapwidth + halfwidth * select(1.0, 2.0, gapwidth > 0.0) +
                  select(0.0, antialiasing, halfwidth != 0.0);
 
-    // Scale the extrusion vector
-    let dist = outset * a_extrude * LINE_NORMAL_SCALE;
-
-    // Offset the line to the side: along the miter vector of a join, which
-    // every vertex of the join shares, and the vertex's normal elsewhere.
-    let offset2 = offset * vec2<f32>(in.offset_normal) * LINE_NORMAL_SCALE * v_normal.y;
-
-#ifdef PROJECTION_GLOBE
-    let adjustedThickness = projectLineThickness(pos.y, projectionVector[globalIndex.value]);
-    let projected_no_extrude = projectTile(pos + offset2 / drawable.ratio * adjustedThickness, projectionVector[globalIndex.value]);
-    let extrudedPos = pos + (offset2 + dist) / drawable.ratio * adjustedThickness;
-    let position_globe = projectTile(extrudedPos, projectionVector[globalIndex.value]);
-    out.v_tile_x = antimeridianClipX(extrudedPos, projectionVector[globalIndex.value]);
-    let projected_extrude = position_globe - projected_no_extrude;
-    let position = position_globe;
-#else
-    let projected_extrude = drawable.matrix * vec4<f32>(dist / drawable.ratio, 0.0, 0.0);
-    let projected_offset = drawable.matrix * vec4<f32>(offset2 / drawable.ratio, 0.0, 0.0);
-    let position = applyLayerDepth(drawable.matrix * vec4<f32>(pos, 0.0, 1.0) + projected_offset + projected_extrude, projectionVector[globalIndex.value]);
-#ifdef TILE_CLIP
-    let d = (offset2 + dist) / drawable.ratio + projectionVector[globalIndex.value].translate;
-    out.v_tile_clip = vec4<f32>(pos.x + d.x, (8192.0 - pos.x) - d.x, pos.y + d.y, (8192.0 - pos.y) - d.y);
-#endif
-#endif
-
-    // Calculate gamma scale
-    let extrude_length_without_perspective = length(dist);
-    let extrude_length_with_perspective = length(projected_extrude.xy / position.w * paintParams.units_to_pixels);
-
+    // Scale the extrusion vector",
+        project_line!(),
+        r"
     // Calculate texture coordinates
     var patternscale_a = drawable.patternscale_a;
     var patternscale_b = drawable.patternscale_b;
@@ -164,7 +189,7 @@ fn main(in: VertexInput) -> VertexOutput {
 }
 ",
     )),
-    fragment: Some(
+    fragment: Some(concat!(
         r"
 struct FragmentInput {
     @location(0) v_width2: vec2<f32>,
@@ -241,22 +266,13 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     // Sample gradient texture
     let color = textureSample(image, image_sampler, in.v_uv);
 
-#ifndef PROJECTION_GLOBE
-#ifdef TILE_CLIP
-    // Shift the half-open tile box [0, 8192) by 0.01 px via fwidth so pixel
-    // centers on a tile seam land on the right/bottom tile rather than both
-    // tiles discarding on f32 interpolation noise.
-    let tile_clip_eps = fwidth(in.v_tile_clip) * 0.01;
-    if (in.v_tile_clip.x < -tile_clip_eps.x || in.v_tile_clip.y <= tile_clip_eps.y
-        || in.v_tile_clip.z < -tile_clip_eps.z || in.v_tile_clip.w <= tile_clip_eps.w) {
-        discard;
-    }
-#endif
-#endif
+#ifndef PROJECTION_GLOBE",
+        clip_line_to_tile!(),
+        r"#endif
     return color * (alpha * opacity * sdf_alpha);
 }
 ",
-    ),
+    )),
     prelude: None,
 };
 
@@ -332,35 +348,9 @@ fn main(in: VertexInput) -> VertexOutput {
     let outset = gapwidth + halfwidth * select(1.0, 2.0, gapwidth > 0.0) +
                  select(0.0, antialiasing, halfwidth != 0.0);
 
-    // Scale the extrusion vector down to a normal and then up by the line width
-    let dist = outset * a_extrude * LINE_NORMAL_SCALE;
-
-    // Offset the line to the side: along the miter vector of a join, which
-    // every vertex of the join shares, and the vertex's normal elsewhere.
-    let offset2 = offset * vec2<f32>(in.offset_normal) * LINE_NORMAL_SCALE * v_normal.y;
-
-#ifdef PROJECTION_GLOBE
-    let adjustedThickness = projectLineThickness(pos.y, projectionVector[globalIndex.value]);
-    let projected_no_extrude = projectTile(pos + offset2 / drawable.ratio * adjustedThickness, projectionVector[globalIndex.value]);
-    let extrudedPos = pos + (offset2 + dist) / drawable.ratio * adjustedThickness;
-    let position_globe = projectTile(extrudedPos, projectionVector[globalIndex.value]);
-    out.v_tile_x = antimeridianClipX(extrudedPos, projectionVector[globalIndex.value]);
-    let projected_extrude = position_globe - projected_no_extrude;
-    let position = position_globe;
-#else
-    let projected_extrude = drawable.matrix * vec4<f32>(dist / drawable.ratio, 0.0, 0.0);
-    let projected_offset = drawable.matrix * vec4<f32>(offset2 / drawable.ratio, 0.0, 0.0);
-    let position = applyLayerDepth(drawable.matrix * vec4<f32>(pos, 0.0, 1.0) + projected_offset + projected_extrude, projectionVector[globalIndex.value]);
-#ifdef TILE_CLIP
-    let d = (offset2 + dist) / drawable.ratio + projectionVector[globalIndex.value].translate;
-    out.v_tile_clip = vec4<f32>(pos.x + d.x, (8192.0 - pos.x) - d.x, pos.y + d.y, (8192.0 - pos.y) - d.y);
-#endif
-#endif
-
-    // Calculate gamma scale
-    let extrude_length_without_perspective = length(dist);
-    let extrude_length_with_perspective = length(projected_extrude.xy / position.w * paintParams.units_to_pixels);
-
+    // Scale the extrusion vector down to a normal and then up by the line width",
+        project_line!(),
+        r"
     out.position = position;
     out.v_width2 = vec2<f32>(outset, inset);
     out.v_normal = v_normal;
@@ -371,7 +361,7 @@ fn main(in: VertexInput) -> VertexOutput {
 }
 ",
     )),
-    fragment: Some(
+    fragment: Some(concat!(
         r"
 struct FragmentInput {
     @location(0) v_width2: vec2<f32>,
@@ -422,22 +412,13 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     // Sample gradient texture
     let color = textureSample(image, image_sampler, in.v_uv);
 
-#ifndef PROJECTION_GLOBE
-#ifdef TILE_CLIP
-    // Shift the half-open tile box [0, 8192) by 0.01 px via fwidth so pixel
-    // centers on a tile seam land on the right/bottom tile rather than both
-    // tiles discarding on f32 interpolation noise.
-    let tile_clip_eps = fwidth(in.v_tile_clip) * 0.01;
-    if (in.v_tile_clip.x < -tile_clip_eps.x || in.v_tile_clip.y <= tile_clip_eps.y
-        || in.v_tile_clip.z < -tile_clip_eps.z || in.v_tile_clip.w <= tile_clip_eps.w) {
-        discard;
-    }
-#endif
-#endif
+#ifndef PROJECTION_GLOBE",
+        clip_line_to_tile!(),
+        r"#endif
     return color * (alpha * opacity);
 }
 ",
-    ),
+    )),
     prelude: None,
 };
 
@@ -565,7 +546,7 @@ fn main(in: VertexInput) -> VertexOutput {
 }
 ",
     )),
-    fragment: Some(
+    fragment: Some(concat!(
         r"
 struct FragmentInput {
     @location(0) v_width2: vec2<f32>,
@@ -682,22 +663,13 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
 
     let pattern_color = mix(color_a, color_b, tileProps.fade);
 
-#ifndef PROJECTION_GLOBE
-#ifdef TILE_CLIP
-    // Shift the half-open tile box [0, 8192) by 0.01 px via fwidth so pixel
-    // centers on a tile seam land on the right/bottom tile rather than both
-    // tiles discarding on f32 interpolation noise.
-    let tile_clip_eps = fwidth(in.v_tile_clip) * 0.01;
-    if (in.v_tile_clip.x < -tile_clip_eps.x || in.v_tile_clip.y <= tile_clip_eps.y
-        || in.v_tile_clip.z < -tile_clip_eps.z || in.v_tile_clip.w <= tile_clip_eps.w) {
-        discard;
-    }
-#endif
-#endif
+#ifndef PROJECTION_GLOBE",
+        clip_line_to_tile!(),
+        r"#endif
     return pattern_color * (alpha * opacity);
 }
 ",
-    ),
+    )),
     prelude: None,
 };
 
@@ -794,35 +766,9 @@ fn main(in: VertexInput) -> VertexOutput {
     let outset = gapwidth + halfwidth * select(1.0, 2.0, gapwidth > 0.0) +
                  select(0.0, antialiasing, halfwidth != 0.0);
 
-    // Scale the extrusion vector
-    let dist = outset * a_extrude * LINE_NORMAL_SCALE;
-
-    // Offset the line to the side: along the miter vector of a join, which
-    // every vertex of the join shares, and the vertex's normal elsewhere.
-    let offset2 = offset * vec2<f32>(in.offset_normal) * LINE_NORMAL_SCALE * v_normal.y;
-
-#ifdef PROJECTION_GLOBE
-    let adjustedThickness = projectLineThickness(pos.y, projectionVector[globalIndex.value]);
-    let projected_no_extrude = projectTile(pos + offset2 / drawable.ratio * adjustedThickness, projectionVector[globalIndex.value]);
-    let extrudedPos = pos + (offset2 + dist) / drawable.ratio * adjustedThickness;
-    let position_globe = projectTile(extrudedPos, projectionVector[globalIndex.value]);
-    out.v_tile_x = antimeridianClipX(extrudedPos, projectionVector[globalIndex.value]);
-    let projected_extrude = position_globe - projected_no_extrude;
-    let position = position_globe;
-#else
-    let projected_extrude = drawable.matrix * vec4<f32>(dist / drawable.ratio, 0.0, 0.0);
-    let projected_offset = drawable.matrix * vec4<f32>(offset2 / drawable.ratio, 0.0, 0.0);
-    let position = applyLayerDepth(drawable.matrix * vec4<f32>(pos, 0.0, 1.0) + projected_offset + projected_extrude, projectionVector[globalIndex.value]);
-#ifdef TILE_CLIP
-    let d = (offset2 + dist) / drawable.ratio + projectionVector[globalIndex.value].translate;
-    out.v_tile_clip = vec4<f32>(pos.x + d.x, (8192.0 - pos.x) - d.x, pos.y + d.y, (8192.0 - pos.y) - d.y);
-#endif
-#endif
-
-    // Calculate gamma scale
-    let extrude_length_without_perspective = length(dist);
-    let extrude_length_with_perspective = length(projected_extrude.xy / position.w * paintParams.units_to_pixels);
-
+    // Scale the extrusion vector",
+        project_line!(),
+        r"
     // Calculate texture coordinates
     var patternscale_a = drawable.patternscale_a;
     var patternscale_b = drawable.patternscale_b;
@@ -856,7 +802,7 @@ fn main(in: VertexInput) -> VertexOutput {
 }
 ",
     )),
-    fragment: Some(
+    fragment: Some(concat!(
         r"
 struct FragmentInput {
     @location(0) v_width2: vec2<f32>,
@@ -937,22 +883,13 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     // Calculate SDF alpha
     let sdf_alpha = smoothstep(0.5 - sdfgamma / floorwidth, 0.5 + sdfgamma / floorwidth, sdfdist);
 
-#ifndef PROJECTION_GLOBE
-#ifdef TILE_CLIP
-    // Shift the half-open tile box [0, 8192) by 0.01 px via fwidth so pixel
-    // centers on a tile seam land on the right/bottom tile rather than both
-    // tiles discarding on f32 interpolation noise.
-    let tile_clip_eps = fwidth(in.v_tile_clip) * 0.01;
-    if (in.v_tile_clip.x < -tile_clip_eps.x || in.v_tile_clip.y <= tile_clip_eps.y
-        || in.v_tile_clip.z < -tile_clip_eps.z || in.v_tile_clip.w <= tile_clip_eps.w) {
-        discard;
-    }
-#endif
-#endif
+#ifndef PROJECTION_GLOBE",
+        clip_line_to_tile!(),
+        r"#endif
     return color * (alpha * opacity * sdf_alpha);
 }
 ",
-    ),
+    )),
     prelude: None,
 };
 
@@ -1069,7 +1006,7 @@ fn main(in: VertexInput) -> VertexOutput {
 }
 ",
     )),
-    fragment: Some(
+    fragment: Some(concat!(
         r"
 struct FragmentInput {
     @location(0) v_width2: vec2<f32>,
@@ -1099,18 +1036,9 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     if (clippedAtAntimeridian(in.v_tile_x)) {
         discard;
     }
-#else
-#ifdef TILE_CLIP
-    // Shift the half-open tile box [0, 8192) by 0.01 px via fwidth so pixel
-    // centers on a tile seam land on the right/bottom tile rather than both
-    // tiles discarding on f32 interpolation noise.
-    let tile_clip_eps = fwidth(in.v_tile_clip) * 0.01;
-    if (in.v_tile_clip.x < -tile_clip_eps.x || in.v_tile_clip.y <= tile_clip_eps.y
-        || in.v_tile_clip.z < -tile_clip_eps.z || in.v_tile_clip.w <= tile_clip_eps.w) {
-        discard;
-    }
-#endif
-#endif
+#else",
+        clip_line_to_tile!(),
+        r"#endif
 #ifdef HAS_UNIFORM_u_color
     let color = props.color;
 #else
@@ -1138,6 +1066,6 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     return color * (alpha * opacity);
 }
 ",
-    ),
+    )),
     prelude: None,
 };
