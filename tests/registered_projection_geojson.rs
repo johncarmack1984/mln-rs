@@ -55,7 +55,7 @@ fn still(style: &str) -> StillMap {
     warnings();
     let options = StillOptions { size: Size::new(SIDE, SIDE), registry: Some(registry()), ..StillOptions::default() };
     let mut map = StillMap::new(options);
-    serve(&map.context, |_| Response { data: Some(Arc::new(POINT.as_bytes().to_vec())), ..Response::default() });
+    serve(&map.context, |_| Response::ok(Arc::new(POINT.as_bytes().to_vec())));
     map.load_json(style);
     map
 }

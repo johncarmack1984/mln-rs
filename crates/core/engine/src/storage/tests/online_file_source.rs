@@ -13,9 +13,9 @@ use crate::storage::chrono::{Timestamp, now, rfc1123};
 use crate::storage::file_source::FileSource;
 use crate::storage::network_status::Status;
 use crate::storage::request::Request;
-use crate::storage::resource::{Kind, Priority, Resource};
+use crate::storage::resource::{Kind, Prior, Priority, Resource};
 use crate::storage::resource_transform::{FinishedCallback, Transformed};
-use crate::storage::response::{Reason, ResourceError, Response};
+use crate::storage::response::{Caching, Reason, ResourceError, Response};
 
 /// The URL of `path` on the simulated server.
 fn url(path: &str) -> String {
@@ -27,7 +27,7 @@ fn resource(path: &str) -> Resource {
 }
 
 fn data(res: &Response) -> &[u8] {
-    res.data.as_deref().map(Vec::as_slice).expect("data")
+    res.data().map(|d| d.as_slice()).expect("data")
 }
 
 /// A server that answers every transfer with "Hello World!" and no
@@ -55,8 +55,8 @@ fn assert_uncached(res: &Response) {
 
 /// Checks an error response, which has no data and no caching rules.
 fn assert_error(res: &Response, reason: Reason) {
-    assert_eq!(reason, res.error.as_ref().expect("error").reason);
-    assert!(res.data.is_none());
+    assert_eq!(reason, res.error_ref().expect("error").reason);
+    assert!(res.data().is_none());
     assert!(res.caching.expires.is_none());
     assert!(!res.caching.must_revalidate);
     assert!(res.modified.is_none());
@@ -107,7 +107,7 @@ fn a_dropped_request_leaves_another_for_the_same_url_answered() {
     assert!(not_answered.lock().is_empty());
     let answers = answers.lock();
     assert_eq!(1, answers.len());
-    assert_eq!(None, answers[0].error);
+    assert!(!answers[0].is_error());
     assert_eq!(b"Hello World!", data(&answers[0]));
     assert_uncached(&answers[0]);
 }
@@ -121,7 +121,7 @@ fn temporary_error_is_retried_after_a_second() {
         let answers = answers.lock();
         assert_eq!(1, answers.len());
         assert_error(&answers[0], Reason::Server);
-        assert_eq!("HTTP status code 500", answers[0].error.as_ref().unwrap().message);
+        assert_eq!("HTTP status code 500", answers[0].error_ref().unwrap().message);
     }
 
     network.advance(Duration::from_millis(999));
@@ -129,7 +129,7 @@ fn temporary_error_is_retried_after_a_second() {
     network.advance(Duration::from_millis(1));
     let answers = answers.lock();
     assert_eq!(2, answers.len());
-    assert_eq!(None, answers[1].error);
+    assert!(!answers[1].is_error());
     assert_eq!(b"Hello World!", data(&answers[1]));
     assert_uncached(&answers[1]);
 }
@@ -168,7 +168,7 @@ fn a_response_is_revalidated_each_time_it_expires() {
         assert_eq!(answered + 1, answers.lock().len(), "a revalidation once it expires");
     }
     for res in answers.lock().iter() {
-        assert_eq!(None, res.error);
+        assert!(!res.is_error());
         assert_eq!(b"Hello World!", data(res));
         assert!(res.caching.expires.is_some());
         assert!(!res.caching.must_revalidate);
@@ -196,7 +196,7 @@ fn a_fresh_response_is_not_requested_again() {
 
     let answers = answers.lock();
     assert_eq!(1, answers.len());
-    assert_eq!(None, answers[0].error);
+    assert!(!answers[0].is_error());
     assert!(answers[0].caching.expires.is_some_and(|expires| expires > now()), "fresh");
     assert_eq!(1, network.server.requested().len());
 }
@@ -229,7 +229,7 @@ fn an_expired_response_is_not_requested_again() {
 
     let answers = answers.lock();
     assert_eq!(1, answers.len());
-    assert_eq!(None, answers[0].error);
+    assert!(!answers[0].is_error());
     assert!(now() >= answers[0].caching.expires.expect("expires"));
     assert!(!answers[0].caching.must_revalidate);
     assert_eq!(1, network.server.requested().len());
@@ -248,7 +248,7 @@ fn the_freshness_lifetime_counts_from_the_servers_date() {
     network.run();
 
     let answers = answers.lock();
-    assert_eq!(None, answers[0].error);
+    assert!(!answers[0].is_error());
     let lifetime = answers[0].caching.expires.expect("expires").secs_since_epoch() - now().secs_since_epoch();
     assert!((58..=60).contains(&lifetime), "a minute's lifetime, not {lifetime}s");
 }
@@ -260,9 +260,13 @@ fn a_copy_that_expires_later_is_not_requested_before() {
 
     // A copy that expires far ahead isn't requested before it does.
     let mut fresh = resource("/test");
-    fresh.prior_caching.expires = Some(far_ahead);
+    fresh.prior = Some(Prior {
+        caching: Caching { expires: Some(far_ahead), must_revalidate: false },
+        withheld: None,
+        ..Prior::default()
+    });
     let (_first, first) = network.request(&fresh);
-    // Without an expiry, at once.
+    // Without a prior copy, at once.
     let (_second, second) = network.request(&resource("/test"));
     let (_third, third) = network.request(&fresh);
     network.run();
@@ -278,7 +282,11 @@ fn a_copy_that_expires_later_is_not_requested_before() {
 fn an_update_waits_for_the_minimum_update_interval() {
     let mut network = hello();
     let mut resource = resource("/test");
-    resource.prior_caching.expires = Some(now());
+    resource.prior = Some(Prior {
+        caching: Caching { expires: Some(now()), must_revalidate: false },
+        withheld: None,
+        ..Prior::default()
+    });
     resource.minimum_update_interval = Duration::from_secs(1);
 
     let (_request, answers) = network.request(&resource);
@@ -310,7 +318,7 @@ fn reachability_does_not_restart_a_request_in_flight() {
     network.run();
     let answers = answers.lock();
     assert_eq!(2, answers.len());
-    assert_eq!(None, answers[1].error);
+    assert!(!answers[1].is_error());
     assert_eq!(b"Response", data(&answers[1]));
     assert_uncached(&answers[1]);
     assert_eq!(Vec::<String>::new(), network.server.requested());
@@ -346,15 +354,15 @@ fn offline_a_request_fails_at_once_and_loads_once_back_online() {
     let (_request, answers) = network.request(&resource("/test"));
     network.run();
     assert_eq!(1, answers.lock().len());
-    assert_eq!(Reason::Connection, answers.lock()[0].error.as_ref().expect("an error").reason);
+    assert_eq!(Reason::Connection, answers.lock()[0].error_ref().expect("an error").reason);
     assert_eq!(Vec::<String>::new(), network.server.requested());
 
     network.status.set(Status::Online);
     network.run();
     let answers = answers.lock();
     assert_eq!(2, answers.len());
-    assert_eq!(None, answers[1].error);
-    assert!(answers[1].data.is_some());
+    assert!(!answers[1].is_error());
+    assert!(answers[1].data().is_some());
 }
 
 /// A 429 reports when to retry, from `Retry-After` or `x-rate-limit-reset`,
@@ -380,7 +388,7 @@ fn a_rate_limit_reports_when_to_retry() {
         network.run();
 
         let answers = answers.lock();
-        let error = answers[0].error.as_ref().expect("error");
+        let error = answers[0].error_ref().expect("error");
         assert_eq!(Reason::RateLimit, error.reason, "{case}");
         match error.retry_after {
             Some(at) => assert!(retry_after && requested_at < at, "{case}"),
@@ -440,10 +448,10 @@ fn a_failed_resource_transform_fails_the_request() {
     let (_request, answers) = network.request(&resource("/test"));
     network.run();
     let answers = answers.lock();
-    let error = answers[0].error.as_ref().expect("error");
+    let error = answers[0].error_ref().expect("error");
     assert_eq!(Reason::Other, error.reason);
     assert_eq!("No credential", error.message);
-    assert!(answers[0].data.is_none());
+    assert!(answers[0].data().is_none());
     assert_eq!(Vec::<String>::new(), network.server.requested());
 }
 
@@ -469,7 +477,7 @@ fn a_retry_asks_a_failed_resource_transform_again() {
     network.run();
     {
         let answers = answers.lock();
-        let error = answers[0].error.as_ref().expect("error");
+        let error = answers[0].error_ref().expect("error");
         assert_eq!(Reason::Connection, error.reason);
         assert_eq!("Offline", error.message);
     }
@@ -478,7 +486,7 @@ fn a_retry_asks_a_failed_resource_transform_again() {
     network.run();
     let answers = answers.lock();
     assert_eq!(2, answers.len());
-    assert_eq!(None, answers[1].error);
+    assert!(!answers[1].is_error());
     assert_eq!(b"Hello World!", data(&answers[1]));
     assert_eq!(2, transforms.load(Ordering::SeqCst));
     assert_eq!(vec![url("/test")], network.server.requested());
@@ -508,7 +516,7 @@ fn the_resource_transform_runs_for_every_attempt() {
     network.advance(Duration::from_secs(1));
     let answers = answers.lock();
     assert_eq!(2, answers.len());
-    assert_eq!(None, answers[1].error);
+    assert!(!answers[1].is_error());
     assert_eq!(b"Hello World!", data(&answers[1]));
     let call = (Kind::Source, "localhost://temporary-error".to_owned());
     assert_eq!(vec![call.clone(), call], *calls.lock());
@@ -553,7 +561,12 @@ fn offline_a_requester_with_a_copy_keeps_it() {
     let mut network = hello();
     network.status.set(Status::Offline);
     let mut resource = resource("/test");
-    resource.prior_etag = Some("a".to_owned());
+    resource.prior = Some(Prior {
+        etag: Some("a".to_owned()),
+        caching: Caching { expires: Some(now()), must_revalidate: false },
+        withheld: None,
+        ..Prior::default()
+    });
 
     let (_request, answers) = network.request(&resource);
     network.run();
@@ -564,8 +577,8 @@ fn offline_a_requester_with_a_copy_keeps_it() {
     network.run();
     let answers = answers.lock();
     assert_eq!(1, answers.len());
-    assert_eq!(None, answers[0].error);
+    assert!(!answers[0].is_error());
     let revalidated = network.server.requested_resources();
     assert_eq!(1, revalidated.len());
-    assert_eq!(Some("a"), revalidated[0].prior_etag.as_deref());
+    assert_eq!(Some("a"), revalidated[0].prior.as_ref().and_then(|p| p.etag.as_deref()));
 }

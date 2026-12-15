@@ -133,9 +133,7 @@ fn run_until(map: &mut Map, run_loop: &Queue<()>, mut done: impl FnMut(&Map) -> 
 }
 
 fn data_response(data: &[u8]) -> Response {
-    let mut response = Response::new();
-    response.data = Some(Arc::new(data.to_vec()));
-    response
+    Response::ok(Arc::new(data.to_vec()))
 }
 
 /// A `FeatureCollection` of `count` points at 0, 0.
@@ -174,9 +172,7 @@ fn a_tilejson_that_fails_to_load_reports_why() {
     let file_source = StubFileSource::on_queue(&run_loop, ResponseType::Asynchronous);
     file_source.set_response(Kind::Source, |resource| {
         assert_eq!("url", resource.url);
-        let mut response = Response::new();
-        response.error = Some(Box::new(ResourceError::new(Reason::Other, "Failed by the test case")));
-        Some(response)
+        Some(Response::error(ResourceError::new(Reason::Other, "Failed by the test case")))
     });
     let mut map = map_over(&file_source);
     map.add_source(tileset_vector_source("source", Some("url".to_owned()), PartialTileset::default())).unwrap();

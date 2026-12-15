@@ -60,7 +60,7 @@ const CACHING_RULES: [(i64, bool, bool); 3] = [(i64::MAX, false, true), (0, fals
 /// An empty answer whose data expires at `expires` seconds and must
 /// revalidate once stale if `must_revalidate`.
 fn answer_expiring(frames: &Frames, expires: i64, must_revalidate: bool) {
-    let mut response = Response { no_content: true, ..Response::new() };
+    let mut response = Response::no_content();
     response.caching.expires = Some(Timestamp::from_secs(expires));
     response.caching.must_revalidate = must_revalidate;
     frames.answer_with(response);

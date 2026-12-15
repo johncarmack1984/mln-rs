@@ -17,7 +17,7 @@ use mln_rs::mln_engine::storage::chrono::Timestamp;
 use mln_rs::mln_engine::storage::resource::Priority;
 use mln_rs::mln_engine::storage::resource::TileFormat;
 use mln_rs::mln_engine::storage::response::Reason;
-use mln_rs::mln_engine::storage::{ResourceError, Response};
+use mln_rs::mln_engine::storage::{ResourceError, Response, ResponseBody};
 use mln_rs::mln_engine::tile::OverscaledTileID;
 use mln_rs::mln_style::size::Size;
 
@@ -57,18 +57,16 @@ fn expiring(mut response: Response, expires: Option<Timestamp>) -> Response {
 /// [`point_tile`] with other bytes: an unknown field the tile's reader skips.
 fn changed_point_tile() -> Response {
     let mut response = point_tile();
-    let mut bytes = response.data.as_deref().unwrap().clone();
+    let mut bytes = response.data().unwrap().as_ref().clone();
     // Field 15, a varint of 1.
     bytes.extend_from_slice(&[0x78, 0x01]);
-    response.data = Some(Arc::new(bytes));
+    response.body = ResponseBody::Data(Arc::new(bytes));
     response
 }
 
 /// A "not modified" answer, whose data has expired again.
 fn not_modified() -> Response {
-    let mut response = expiring(Response::new(), Some(LONG_AGO));
-    response.not_modified = true;
-    response
+    expiring(Response::not_modified(), Some(LONG_AGO))
 }
 
 /// What a case answers a request with.
@@ -76,9 +74,7 @@ fn not_modified() -> Response {
 type Answer = fn() -> Response;
 
 fn failed(reason: Reason, message: &str) -> Response {
-    let mut response = Response::new();
-    response.error = Some(Box::new(ResourceError::new(reason, message)));
-    response
+    Response::error(ResourceError::new(reason, message))
 }
 
 /// How many layouts of `actions` began, each of which ended.
@@ -155,8 +151,8 @@ fn a_tile_required_again_asks_again_for_data_that_expires() {
         }
         // The tile shows its data while it revalidates.
         let revalidation = host.answer(URL, not_modified());
-        assert_eq!(revalidation.prior_caching.expires, expires, "{case}");
-        assert_eq!(revalidation.prior_etag.as_deref(), Some("a"), "{case}");
+        assert_eq!(revalidation.prior.as_ref().and_then(|prior| prior.caching.expires), expires, "{case}");
+        assert_eq!(revalidation.prior.as_ref().and_then(|prior| prior.etag.as_deref()), Some("a"), "{case}");
         host.settle_forced();
         assert_eq!(layouts(&host.actions(tile())), 0, "{case}: \"not modified\" keeps the data");
 
@@ -166,7 +162,7 @@ fn a_tile_required_again_asks_again_for_data_that_expires() {
             (expiring(changed_point_tile(), Some(LONG_AGO)), 1),
         ];
         for (answer, expected) in answers {
-            let failure = answer.error.is_some();
+            let failure = answer.is_error();
             away_and_back(&mut host, 90.0, move || expiring(point_tile(), expires));
             host.answer(URL, answer);
             host.settle_forced();
@@ -220,7 +216,10 @@ fn a_world_copy_of_another_resource_loads_its_own() {
 
     host.wait_for("test://tiles/0/0/0@2x", 1);
     let requests = host.network.requests("test://tiles/0/0/0@2x");
-    assert!(requests.iter().all(|(resource, _)| resource.prior_etag.is_none()), "no validators of the copy's");
+    assert!(
+        requests.iter().all(|(resource, _)| resource.prior.as_ref().and_then(|p| p.etag.as_deref()).is_none()),
+        "no validators of the copy's"
+    );
     assert_ne!(host.frame().mode, RenderMode::Full, "the new world copy waits for its own tile");
 }
 
@@ -242,7 +241,10 @@ fn a_cut_tile_takes_no_ancestor_of_another_resource() {
 
     host.wait_for("test://tiles/0/0/0@2x", 1);
     let requests = host.network.requests("test://tiles/0/0/0@2x");
-    assert!(requests.iter().all(|(resource, _)| resource.prior_etag.is_none()), "no validators of the 1x tile's");
+    assert!(
+        requests.iter().all(|(resource, _)| resource.prior.as_ref().and_then(|p| p.etag.as_deref()).is_none()),
+        "no validators of the 1x tile's"
+    );
 }
 
 /// A stale copy from the cache shows while it revalidates at low priority,
@@ -256,7 +258,7 @@ fn a_stale_copy_shows_only_while_caching_rules_allow() {
     let offline = || failed(Reason::Connection, "offline");
     let cases: [(bool, Answer); 3] = [(false, offline), (true, not_modified), (true, offline)];
     for (must_revalidate, revalidated) in cases {
-        let failure = revalidated().error.is_some();
+        let failure = revalidated().is_error();
         let case = format!("must revalidate: {must_revalidate}, failed: {failure}");
         let style = style(r#","maxzoom":0"#);
         let earlier = style
@@ -285,7 +287,7 @@ fn a_stale_copy_shows_only_while_caching_rules_allow() {
         assert_eq!(network.loading_method, LoadingMethod::NetworkOnly, "{case}");
         let priority = if must_revalidate { Priority::Regular } else { Priority::Low };
         assert_eq!(network.priority, priority, "{case}");
-        assert_eq!(network.prior_etag.as_deref(), Some("a"), "{case}");
+        assert_eq!(network.prior.as_ref().and_then(|prior| prior.etag.as_deref()), Some("a"), "{case}");
         host.settle_forced();
         let shows = host.features("tiles", Some("points")) == 1;
         assert_eq!(shows, !must_revalidate || !failure, "{case}");

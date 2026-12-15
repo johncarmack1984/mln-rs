@@ -1,50 +1,48 @@
-// The file source hands each request to its `HttpTransport`, which finishes
-// it from whatever thread the transfer ends on, and the response goes to the
-// request's responder. Dropping the request cancels it: the transport's
-// cancel handler (`TransferRequest::set_cancel_handler`) stops an in-flight
-// transfer if it has one.
-//
-// Request headers: `Range` for data ranges (a 200 response that ignores it
-// is rejected before the body is read), `If-None-Match` from
-// the prior etag, else `If-Modified-Since` from the prior modification date,
-// default user agent (`USER_AGENT` unless configured otherwise), redirects
-// followed. A tile or image request also sends an `Accept` naming what it
-// decodes as (`accept_header`), so that a server that serves a tileset as
-// either MVT or MLT, such as Martin, sends the format the source's `encoding`
-// names. Then the host's headers from the resource transform, which a
-// redirect to another origin drops; a host's `Accept` or `User-Agent`
-// replaces the file source's default. Response headers are
-// read with case-insensitive names: `Last-Modified`, `ETag`, `Retry-After`,
-// `X-Rate-Limit-Reset`, and the caching headers, which give the response's
-// caching rules together (`CachingHeaders::freshness`) whatever their order:
-// the `Cache-Control` field lines' directives, `Expires`, `Date` and `Age`.
-// A vector tile whose `Content-Type` names the other vector format logs a
-// warning and decodes as its tileset's format all the same. A 408 is a
-// connection error, which is retried, and a 5xx takes its `Retry-After` as a
-// 429 does.
-//
-// The transfer itself is an `HttpTransport`, the platform's HTTP stack where
-// it has one: NSURLSession on Apple platforms, HttpEngine (falling back to
-// HttpURLConnection) on Android, ureq elsewhere. In the browser the source
-// calls fetch itself (`fetch_transport`), with the host's preloads, on the
-// thread that owns them.
-//
-// ureq sends `Accept-Encoding: gzip` and decodes gzip. Dates are read in the
-// three formats of RFC 9110 only.
+//! HTTP transport abstraction, request header construction, response building,
+//! and the shared demand-grown blocking worker pool for non-Apple native
+//! transports.
+//!
+//! Each platform uses its native HTTP stack where available: `NSURLSession` on
+//! Apple platforms, `HttpEngine` (falling back to `HttpURLConnection`) on
+//! Android, `ureq` elsewhere, and the browser's `fetch` on Wasm
+//! (`fetch_transport`).
+//!
+//! Request headers: `Range` for byte ranges (paired with
+//! `Accept-Encoding: identity`, since a range of a compressed body isn't a
+//! range of the resource; a 200 response that ignores `Range` is rejected
+//! before its body is read), `If-None-Match` from the prior `ETag` else
+//! `If-Modified-Since` from the prior modification date, `Accept` for tile and
+//! image resources (`accept_header`), default `User-Agent`, and host-supplied
+//! headers from the resource transform (which a cross-origin redirect drops; a
+//! host's `Accept` or `User-Agent` replaces the default).
+//!
+//! Response headers are matched ASCII-case-insensitively: `Last-Modified`,
+//! `ETag`, `Retry-After`, `X-Rate-Limit-Reset`, `Content-Type`, and the caching
+//! headers (`Cache-Control`, `Expires`, `Date`, `Age`), which determine
+//! freshness together regardless of header order.
 
-#[cfg(not(target_family = "wasm"))]
-use std::str::FromStr;
+#[cfg(not(any(target_family = "wasm", target_vendor = "apple")))]
+use std::collections::VecDeque;
 use std::sync::Arc;
+#[cfg(not(any(target_family = "wasm", target_vendor = "apple")))]
+use std::sync::mpsc;
+#[cfg(not(any(target_family = "wasm", target_vendor = "apple")))]
+use std::thread::JoinHandle;
+#[cfg(not(any(target_family = "wasm", target_vendor = "apple")))]
+use std::time::Duration;
+
+#[cfg(not(any(target_family = "wasm", target_vendor = "apple")))]
+use parking_lot::{Condvar, Mutex};
 
 use crate::log_target;
-use crate::storage::chrono::{now, parse_http_date};
 #[cfg(not(target_family = "wasm"))]
-use crate::storage::file_source::FileSource;
+use crate::storage::chrono::rfc1123;
+use crate::storage::chrono::{Timestamp, now, parse_http_date};
 use crate::storage::http_header::{CacheControl, CachingHeaders, parse_retry_headers};
 use crate::storage::request::Responder;
 use crate::storage::resource::{Kind, Resource, TileFormat};
 use crate::storage::resource_transform::HttpHeaders;
-use crate::storage::response::{Caching, Reason, ResourceError, Response};
+use crate::storage::response::{Caching, Reason, ResourceError, Response, ResponseBody};
 
 /// The default `User-Agent` of network requests outside the browser.
 #[cfg(not(target_family = "wasm"))]
@@ -67,22 +65,28 @@ pub(crate) fn validate_user_agent(value: &str) -> Result<(), mln_style::error::E
 
 /// The default `User-Agent` header for a request that sends the host's
 /// `headers`, or `None` when the host's headers set their own `User-Agent`.
-#[cfg(any(target_vendor = "apple", target_os = "android", test))]
+#[cfg(not(target_family = "wasm"))]
 #[must_use]
 pub(crate) fn user_agent_header<'a>(default: &'a str, headers: &[(String, String)]) -> Option<&'a str> {
     (!headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("user-agent"))).then_some(default)
 }
 
-/// The value of `line` if it is the header `name`, matched as an
-/// ASCII-case-insensitive prefix.
+/// The URL without its query string, for logging without leaking tokens.
+#[must_use]
+pub(crate) fn sanitize_url(url: &str) -> &str {
+    url.split_once('?').map_or(url, |(prefix, _)| prefix)
+}
+
+/// The value of `line` if its header name matches `header`
+/// ASCII-case-insensitively.
 fn header_value<'a>(name: &str, header: &str, line: &'a str) -> Option<&'a str> {
-    (name.eq_ignore_ascii_case(header)).then_some(line)
+    name.eq_ignore_ascii_case(header).then_some(line)
 }
 
 /// What a transport hands back: the status code, the response headers in
 /// order, and the body, which only a 200 (for an unranged request) or 206
 /// reads.
-pub(crate) struct Transfer {
+pub(crate) struct RawResponse {
     pub(crate) status: i64,
     pub(crate) headers: Vec<(String, String)>,
     pub(crate) body: Result<Vec<u8>, Box<ResourceError>>,
@@ -92,8 +96,8 @@ pub(crate) struct Transfer {
     pub(crate) stale: bool,
 }
 
-/// A request an `HTTPFileSource` hands to its transport: the resource to
-/// fetch, the host's headers, and where its response goes.
+/// A request handed to an HTTP transport: the resource to fetch, the host's
+/// headers, and where its response goes.
 pub(crate) struct TransferRequest {
     resource: Resource,
     headers: HttpHeaders,
@@ -101,6 +105,11 @@ pub(crate) struct TransferRequest {
 }
 
 impl TransferRequest {
+    #[must_use]
+    pub(crate) fn new(resource: Resource, headers: HttpHeaders, responder: Responder) -> Self {
+        TransferRequest { resource, headers, responder }
+    }
+
     #[must_use]
     pub(crate) fn resource(&self) -> &Resource {
         &self.resource
@@ -134,19 +143,20 @@ impl TransferRequest {
     /// failed before a response, such as a connection error, is an `Err`):
     /// builds the response ([`build_response`]) and sends it to the request's
     /// callback, unless the request was dropped. Any thread may call it.
-    pub(crate) fn finish(self, transfer: Result<Transfer, Box<ResourceError>>) {
+    pub(crate) fn finish(self, transfer: Result<RawResponse, Box<ResourceError>>) {
         self.responder.on_cancel(|| {});
-        if !self.is_cancelled() {
+        if !self.responder.is_cancelled() {
             self.responder.send(build_response(&self.resource, transfer));
         }
     }
 }
 
 #[cfg(test)]
-#[cfg(not(any(target_family = "wasm", target_vendor = "apple", target_os = "android")))]
+#[cfg(not(target_family = "wasm"))]
 impl TransferRequest {
     /// A request for `resource` whose response goes nowhere, until the
     /// returned request drops (tests).
+    #[cfg(not(any(target_vendor = "apple", target_os = "android")))]
     pub(crate) fn unanswered(resource: Resource) -> (TransferRequest, crate::storage::request::Request) {
         Self::answered(resource, |_| {})
     }
@@ -162,157 +172,232 @@ impl TransferRequest {
     }
 }
 
-/// How an `HTTPFileSource` performs its requests outside the browser, whose
-/// fetch it calls itself.
+/// How [`OnlineFileSource`](crate::storage::OnlineFileSource) performs its
+/// transfers outside the browser, whose `fetch` it calls itself.
 #[cfg(not(target_family = "wasm"))]
 pub(crate) trait HttpTransport: Send + Sync {
     /// Starts the transfer of `request` without blocking the caller, and
     /// calls `request.finish` once it is done, from any thread (ureq: one
     /// of its worker threads; `NSURLSession`: its delegate queue;
     /// `HttpURLConnection`: one of the transport's worker threads). A request
-    /// dropped without `finish` never answers, as if it had been cancelled.
+    /// dropped without `finish` answers with a transport error unless it was
+    /// already cancelled.
     fn start(&self, request: TransferRequest);
 }
 
 #[cfg(target_vendor = "apple")]
-fn default_transport(user_agent: &Arc<str>) -> Arc<dyn HttpTransport> {
+pub(crate) fn default_transport(user_agent: &Arc<str>) -> Arc<dyn HttpTransport> {
     Arc::new(crate::storage::nsurlsession_transport::NSURLSessionTransport::new(Arc::clone(user_agent)))
 }
 
 #[cfg(target_os = "android")]
-fn default_transport(user_agent: &Arc<str>) -> Arc<dyn HttpTransport> {
+pub(crate) fn default_transport(user_agent: &Arc<str>) -> Arc<dyn HttpTransport> {
     Arc::new(crate::storage::http_engine_transport::Transport::new(user_agent))
 }
 
 #[cfg(not(any(target_family = "wasm", target_vendor = "apple", target_os = "android")))]
-fn default_transport(user_agent: &Arc<str>) -> Arc<dyn HttpTransport> {
+pub(crate) fn default_transport(user_agent: &Arc<str>) -> Arc<dyn HttpTransport> {
     Arc::new(crate::storage::ureq_transport::Transport::new(user_agent))
 }
 
-/// The response to `resource` from a finished transfer: its status, headers
-/// and body, or the transfer's error.
-fn build_response(resource: &Resource, transfer: Result<Transfer, Box<ResourceError>>) -> Response {
-    let mut response = Response::new();
-    let transfer = match transfer {
-        Ok(transfer) => transfer,
-        Err(error) => {
-            response.error = Some(error);
-            return response;
-        }
-    };
-    if range_ignored(resource, transfer.status) {
-        response.error = Some(Box::new(range_not_supported_error()));
-        return response;
+/// Builds the outgoing HTTP request headers for `resource`, combining engine
+/// defaults (`Range`, `Accept-Encoding: identity` for ranged requests,
+/// conditional validators, `Accept`, and optional `default_user_agent`) with
+/// host-supplied `extra_headers`.
+///
+/// A host-supplied `Accept` or `User-Agent` replaces the engine default.
+#[cfg(not(target_family = "wasm"))]
+#[must_use]
+pub(crate) fn build_request_headers(
+    resource: &Resource,
+    extra_headers: &[(String, String)],
+    default_user_agent: Option<&str>,
+) -> Vec<(String, String)> {
+    let mut headers = Vec::with_capacity(extra_headers.len() + 4);
+    if let Some(range) = range_header(resource) {
+        // A range of a compressed body isn't a range of the resource.
+        headers.push(("Range".to_owned(), range));
+        headers.push(("Accept-Encoding".to_owned(), "identity".to_owned()));
     }
+    // If there's already a response, set the correct etags/modified headers to
+    // make sure we are getting a 304 response if possible. This avoids
+    // redownloading unchanged data.
+    if let Some(prior) = &resource.prior {
+        if let Some(etag) = &prior.etag {
+            headers.push(("If-None-Match".to_owned(), etag.clone()));
+        } else if let Some(modified) = prior.modified {
+            headers.push(("If-Modified-Since".to_owned(), rfc1123(modified)));
+        }
+    }
+    if let Some(accept) = accept_header(resource, extra_headers) {
+        headers.push(("Accept".to_owned(), accept.to_owned()));
+    }
+    if let Some(user_agent) = default_user_agent.and_then(|ua| user_agent_header(ua, extra_headers)) {
+        headers.push(("User-Agent".to_owned(), user_agent.to_owned()));
+    }
+    headers.extend(extra_headers.iter().cloned());
+    headers
+}
 
-    let mut retry_after: Option<String> = None;
-    let mut x_rate_limit_reset: Option<String> = None;
-    let mut cache_control: Option<String> = None;
-    let mut expires: Option<&str> = None;
-    let mut date = None;
-    let mut age = None;
-    let mut content_type = None;
-    for (name, value) in &transfer.headers {
+/// Parsed response headers relevant to caching, validation, retries and format
+/// diagnostics.
+struct ParsedHeaders<'a> {
+    modified: Option<Timestamp>,
+    etag: Option<String>,
+    cache_control: Option<String>,
+    expires: Option<&'a str>,
+    date: Option<Timestamp>,
+    age: Option<u64>,
+    retry_after: Option<String>,
+    x_rate_limit_reset: Option<String>,
+    content_type: Option<&'a str>,
+}
+
+fn parse_headers(headers: &[(String, String)]) -> ParsedHeaders<'_> {
+    let mut parsed = ParsedHeaders {
+        modified: None,
+        etag: None,
+        cache_control: None,
+        expires: None,
+        date: None,
+        age: None,
+        retry_after: None,
+        x_rate_limit_reset: None,
+        content_type: None,
+    };
+    for (name, value) in headers {
         let (name, value) = (name.as_str(), value.as_str());
         if let Some(value) = header_value(name, "last-modified", value) {
-            response.modified = parse_http_date(value);
+            parsed.modified = parse_http_date(value);
         } else if let Some(value) = header_value(name, "etag", value) {
-            response.etag = Some(value.to_owned());
+            parsed.etag = Some(value.to_owned());
         } else if let Some(value) = header_value(name, "cache-control", value) {
             // A field's lines are one comma-separated list (RFC 9110 §5.3).
-            match &mut cache_control {
+            match &mut parsed.cache_control {
                 Some(list) => {
                     list.push(',');
                     list.push_str(value);
                 }
-                None => cache_control = Some(value.to_owned()),
+                None => parsed.cache_control = Some(value.to_owned()),
             }
         } else if let Some(value) = header_value(name, "expires", value) {
-            expires = Some(value);
+            parsed.expires = Some(value);
         } else if let Some(value) = header_value(name, "date", value) {
-            date = parse_http_date(value);
+            parsed.date = parse_http_date(value);
         } else if let Some(value) = header_value(name, "age", value) {
             // Delta-seconds too large to hold are as old as can be.
             let value = value.trim();
-            age = (!value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()))
+            parsed.age = (!value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()))
                 .then(|| value.parse::<u64>().unwrap_or(u64::MAX));
         } else if let Some(value) = header_value(name, "retry-after", value) {
-            retry_after = Some(value.to_owned());
+            parsed.retry_after = Some(value.to_owned());
         } else if let Some(value) = header_value(name, "x-rate-limit-reset", value) {
-            x_rate_limit_reset = Some(value.to_owned());
+            parsed.x_rate_limit_reset = Some(value.to_owned());
         } else if let Some(value) = header_value(name, "content-type", value) {
-            content_type = Some(value);
+            parsed.content_type = Some(value);
         }
     }
-    if matches!(transfer.status, 200 | 206)
-        && let Some(content_type) = content_type
-    {
-        warn_of_other_vector_format(resource, content_type);
-    }
+    parsed
+}
 
-    // A response the cache may keep, and a 304 that renews the cached copy,
-    // carry caching rules; an error doesn't.
-    let not_modified = transfer.status == 304;
-    if not_modified && cache_control.is_none() && expires.is_none() && resource.prior_caching.must_revalidate {
+/// Computes caching rules and `no_store` from HTTP response headers.
+fn parse_caching(resource: &Resource, status: i64, stale: bool, headers: &ParsedHeaders<'_>) -> (Caching, bool) {
+    let mut caching = Caching::default();
+    let mut no_store = false;
+    let not_modified = status == 304;
+    let prior_must_revalidate = resource.prior.as_ref().is_some_and(|prior| prior.caching.must_revalidate);
+    if not_modified && headers.cache_control.is_none() && headers.expires.is_none() && prior_must_revalidate {
         // A 304 carries the caching headers its 200 would (RFC 9110
         // §15.4.5), so without them the 200 had none either, and the
         // heuristic below applies. A copy that must revalidate, though, came
         // with `Cache-Control`: it stays one, stale at once.
-        response.caching = Caching { expires: Some(now()), must_revalidate: true };
-    } else if matches!(transfer.status, 200 | 204 | 206 | 304)
-        || (transfer.status == 404 && resource.kind == Kind::Tile)
-    {
-        let cache_control = cache_control.as_deref().map(CacheControl::parse).unwrap_or_default();
+        caching = Caching { expires: Some(now()), must_revalidate: true };
+    } else if matches!(status, 200 | 204 | 206 | 304) || (status == 404 && resource.kind == Kind::Tile) {
+        let cache_control = headers.cache_control.as_deref().map(CacheControl::parse).unwrap_or_default();
         // A 304's heuristic counts from when the copy it renews changed.
-        let last_modified =
-            if not_modified { response.modified.or(resource.prior_modified) } else { response.modified };
-        let headers = CachingHeaders { cache_control: &cache_control, expires, date, age, last_modified };
-        let freshness = headers.freshness(now());
-        response.caching = Caching { expires: Some(freshness.expires), must_revalidate: freshness.must_revalidate };
-        response.no_store = freshness.no_store;
+        let prior_modified = resource.prior.as_ref().and_then(|prior| prior.modified);
+        let last_modified = if not_modified { headers.modified.or(prior_modified) } else { headers.modified };
+        let caching_headers = CachingHeaders {
+            cache_control: &cache_control,
+            expires: headers.expires,
+            date: headers.date,
+            age: headers.age,
+            last_modified,
+        };
+        let freshness = caching_headers.freshness(now());
+        caching = Caching { expires: Some(freshness.expires), must_revalidate: freshness.must_revalidate };
+        no_store = freshness.no_store;
     }
-    if transfer.stale {
+    if stale {
         let now = now();
-        response.caching.expires = Some(response.caching.expires.map_or(now, |expires| expires.min(now)));
+        caching.expires = Some(caching.expires.map_or(now, |expires| expires.min(now)));
+    }
+    (caching, no_store)
+}
+
+/// The response to `resource` from a finished transfer: its status, headers
+/// and body, or the transfer's error.
+pub(crate) fn build_response(resource: &Resource, transfer: Result<RawResponse, Box<ResourceError>>) -> Response {
+    let transfer = match transfer {
+        Ok(transfer) => transfer,
+        Err(error) => return Response { body: ResponseBody::Error(error), ..Response::no_content() },
+    };
+    if range_ignored(resource, transfer.status) {
+        return Response::error(range_not_supported_error());
+    }
+
+    let parsed = parse_headers(&transfer.headers);
+    if matches!(transfer.status, 200 | 206)
+        && let Some(content_type) = parsed.content_type
+    {
+        warn_of_other_vector_format(resource, content_type);
     }
 
     let response_code = transfer.status;
-    if response_code == 200 || response_code == 206 {
+    let body = if response_code == 200 || response_code == 206 {
         match transfer.body {
-            Ok(data) => response.data = Some(Arc::new(data)),
+            Ok(data) => ResponseBody::Data(Arc::new(data)),
             // A body that failed to arrive after a success status is the
             // transfer's error, not a status.
-            Err(error) => response.error = Some(error),
+            Err(error) => ResponseBody::Error(error),
         }
     } else if response_code == 204 {
-        response.no_content = true;
+        ResponseBody::NoContent
     } else if response_code == 404 && resource.kind == Kind::Tile {
-        response.no_content = true;
-        response.tile_not_found = true;
+        ResponseBody::AbsentTile
     } else if response_code == 304 {
-        response.not_modified = true;
+        ResponseBody::NotModified
     } else if response_code == 404 {
-        response.error = Some(Box::new(ResourceError::new(Reason::NotFound, "HTTP status code 404")));
+        ResponseBody::Error(Box::new(ResourceError::new(Reason::NotFound, "HTTP status code 404")))
     } else if response_code == 429 {
-        response.error = Some(Box::new(ResourceError::with_retry_after(
+        ResponseBody::Error(Box::new(ResourceError::with_retry_after(
             Reason::RateLimit,
             "HTTP status code 429",
-            parse_retry_headers(retry_after.as_deref(), x_rate_limit_reset.as_deref()),
-        )));
+            parse_retry_headers(parsed.retry_after.as_deref(), parsed.x_rate_limit_reset.as_deref()),
+        )))
     } else if response_code == 408 {
         // The server timed out waiting for the request, which may be sent again.
-        response.error = Some(Box::new(ResourceError::new(Reason::Connection, "HTTP status code 408")));
+        ResponseBody::Error(Box::new(ResourceError::new(Reason::Connection, "HTTP status code 408")))
     } else if (500..600).contains(&response_code) {
         // A 503's `Retry-After` says how long the server expects to be unavailable.
-        response.error = Some(Box::new(ResourceError::with_retry_after(
+        ResponseBody::Error(Box::new(ResourceError::with_retry_after(
             Reason::Server,
             format!("HTTP status code {response_code}"),
-            parse_retry_headers(retry_after.as_deref(), None),
-        )));
+            parse_retry_headers(parsed.retry_after.as_deref(), None),
+        )))
     } else {
-        response.error = Some(Box::new(ResourceError::new(Reason::Other, format!("HTTP status code {response_code}"))));
-    }
-    response
+        ResponseBody::Error(Box::new(ResourceError::new(Reason::Other, format!("HTTP status code {response_code}"))))
+    };
+
+    // A response the cache may keep, and a 304 that renews the cached copy,
+    // carry caching rules; an error doesn't.
+    let (caching, no_store) = if matches!(body, ResponseBody::Error(_)) {
+        (Caching::default(), false)
+    } else {
+        parse_caching(resource, response_code, transfer.stale, &parsed)
+    };
+
+    Response { body, modified: parsed.modified, etag: parsed.etag, caching, no_store }
 }
 
 /// Whether a response with `status` to `resource` ignored its `Range`
@@ -403,37 +488,6 @@ fn warn_of_other_vector_format(resource: &Resource, content_type: &str) {
     }
 }
 
-/// URL scheme for HTTP(S) requests.
-#[cfg(not(target_family = "wasm"))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum UrlScheme {
-    Http,
-    Https,
-}
-
-#[cfg(not(target_family = "wasm"))]
-impl FromStr for UrlScheme {
-    type Err = ();
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.to_ascii_lowercase().as_str() {
-            "http" => Ok(Self::Http),
-            "https" => Ok(Self::Https),
-            _ => Err(()),
-        }
-    }
-}
-
-#[cfg(not(target_family = "wasm"))]
-impl UrlScheme {
-    fn default_port(self) -> u16 {
-        match self {
-            Self::Http => 80,
-            Self::Https => 443,
-        }
-    }
-}
-
 /// Whether two absolute `http` or `https` URLs have the same origin: scheme,
 /// host and port, the scheme's default port when there's none, ignoring
 /// letter case. False when either isn't such a URL.
@@ -447,9 +501,12 @@ pub(crate) fn same_origin(left: &str, right: &str) -> bool {
 fn origin(url: &str) -> Option<(String, String, u16)> {
     let (scheme, rest) = url.split_once("://")?;
     let scheme_lower = scheme.to_ascii_lowercase();
-    let url_scheme = scheme_lower.parse::<UrlScheme>().ok()?;
-    let default_port = url_scheme.default_port();
-    let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    let default_port = match scheme_lower.as_str() {
+        "http" => 80,
+        "https" => 443,
+        _ => return None,
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
     let host_and_port = authority.rsplit_once('@').map_or(authority, |(_, host_and_port)| host_and_port);
     let (host, port) = match host_and_port.strip_prefix('[') {
         // An IPv6 address.
@@ -469,88 +526,206 @@ fn origin(url: &str) -> Option<(String, String, u16)> {
     (!host.is_empty()).then(|| (scheme_lower, host.to_ascii_lowercase(), port))
 }
 
-/// Plain HTTP(S) requests, used by the `OnlineFileSource`.
-pub(crate) struct HTTPFileSource {
-    /// The platform's HTTP stack, set up at the first transfer. Setting one
-    /// up isn't free (`NSURLSession` reads the main bundle's directory, ureq
-    /// starts its threads), and many sources never transfer: a host's
-    /// provider or the cache can serve everything.
-    #[cfg(not(target_family = "wasm"))]
-    transport: std::sync::OnceLock<Arc<dyn HttpTransport>>,
-    /// The default `User-Agent` header of transfers on the platform transport.
-    #[cfg(not(target_family = "wasm"))]
-    user_agent: Arc<str>,
-    /// The browser's fetch, which is the transport.
-    #[cfg(target_family = "wasm")]
-    fetch: crate::storage::fetch_transport::FetchTransport,
+/// How long shutting down a [`BlockingHttpPool`] waits for its workers.
+/// Interrupting active transfers ends reads, writes and TLS handshakes at once,
+/// so only an uninterruptible name lookup or TCP connect lasts longer: a second
+/// covers a lookup or connect that is merely slow without holding up runtime
+/// teardown for an OS connect timeout.
+#[cfg(not(any(target_family = "wasm", target_vendor = "apple")))]
+const STOP_TIMEOUT: Duration = Duration::from_secs(1);
+
+#[cfg(not(any(target_family = "wasm", target_vendor = "apple")))]
+struct PoolState {
+    inner: Mutex<PoolInner>,
+    wake: Condvar,
 }
 
-impl HTTPFileSource {
-    /// An HTTP file source over the platform's HTTP stack, which it sets up
-    /// at its first transfer.
-    #[cfg(not(target_family = "wasm"))]
-    #[must_use]
-    pub(crate) fn new() -> Self {
-        Self::with_user_agent(Arc::from(USER_AGENT))
+#[cfg(not(any(target_family = "wasm", target_vendor = "apple")))]
+struct PoolInner {
+    queue: VecDeque<TransferRequest>,
+    workers: usize,
+    idle: usize,
+    handles: Vec<JoinHandle<()>>,
+    closed: bool,
+    /// Cloned into each spawned worker; cleared on shutdown so `ended`
+    /// disconnects once the last worker exits.
+    running: Option<mpsc::Sender<()>>,
+}
+
+/// Demand-grown worker pool for blocking HTTP transports (`ureq` and Android
+/// `HttpURLConnection`). Spawns worker threads lazily only when queued work
+/// exceeds idle workers, up to `max_workers`.
+#[cfg(not(any(target_family = "wasm", target_vendor = "apple")))]
+pub(crate) struct BlockingHttpPool {
+    state: Arc<PoolState>,
+    /// Disconnects once every spawned worker has returned.
+    ended: Mutex<Option<mpsc::Receiver<()>>>,
+    handler: Arc<dyn Fn(TransferRequest) + Send + Sync>,
+    max_workers: usize,
+}
+
+#[cfg(not(any(target_family = "wasm", target_vendor = "apple")))]
+impl BlockingHttpPool {
+    pub(crate) fn new(max_workers: usize, handler: impl Fn(TransferRequest) + Send + Sync + 'static) -> Self {
+        let (running, ended) = mpsc::channel();
+        let state = Arc::new(PoolState {
+            inner: Mutex::new(PoolInner {
+                queue: VecDeque::new(),
+                workers: 0,
+                idle: 0,
+                handles: Vec::new(),
+                closed: false,
+                running: Some(running),
+            }),
+            wake: Condvar::new(),
+        });
+        BlockingHttpPool {
+            state,
+            ended: Mutex::new(Some(ended)),
+            handler: Arc::new(handler),
+            max_workers: max_workers.max(1),
+        }
     }
 
-    /// An HTTP file source whose default `User-Agent` is `user_agent` (already
-    /// validated with [`validate_user_agent`]).
-    #[cfg(not(target_family = "wasm"))]
-    #[must_use]
-    pub(crate) fn with_user_agent(user_agent: Arc<str>) -> Self {
-        HTTPFileSource { transport: std::sync::OnceLock::new(), user_agent }
+    pub(crate) fn start(&self, request: TransferRequest) {
+        if request.is_cancelled() {
+            return;
+        }
+        let spawn_args = {
+            let mut inner = self.state.inner.lock();
+            if inner.closed {
+                return;
+            }
+            inner.queue.push_back(request);
+            let args = if inner.idle < inner.queue.len()
+                && inner.workers < self.max_workers
+                && let Some(running) = inner.running.clone()
+            {
+                let index = inner.workers;
+                inner.workers += 1;
+                Some((index, running))
+            } else {
+                None
+            };
+            self.state.wake.notify_one();
+            args
+        };
+        let Some((index, running)) = spawn_args else {
+            return;
+        };
+        let state = Arc::clone(&self.state);
+        let handler = Arc::clone(&self.handler);
+        let mut failed: Vec<TransferRequest> = Vec::new();
+        let mut fail_message: Option<String> = None;
+        match crate::exec::thread::spawn(format!("HTTPTransport {index}"), move || {
+            let _running = running;
+            pool_worker(&state, &*handler);
+        }) {
+            Ok(handle) => {
+                let mut inner = self.state.inner.lock();
+                inner.handles.push(handle);
+            }
+            Err(error) => {
+                tracing::error!(
+                    target: log_target::HTTP_REQUEST,
+                    error = %error,
+                    "HTTP transport worker thread failed to start"
+                );
+                let mut inner = self.state.inner.lock();
+                inner.workers = inner.workers.saturating_sub(1);
+                if inner.workers == 0 {
+                    // Drain every queued transfer outside the mutex so none
+                    // are left stranded when no workers remain to run them.
+                    failed.extend(inner.queue.drain(..));
+                    fail_message = Some(error.to_string());
+                }
+            }
+        }
+        if let Some(message) = fail_message {
+            for request in failed {
+                request.finish(Err(Box::new(ResourceError::new(
+                    Reason::Other,
+                    format!("HTTP transport worker failed to start: {message}"),
+                ))));
+            }
+        }
     }
 
-    /// An HTTP file source over `transport` (`crate::storage::simulated_network`).
-    #[cfg(all(any(test, feature = "bench"), not(target_family = "wasm")))]
-    #[must_use]
-    pub(crate) fn with_transport(transport: Arc<dyn HttpTransport>) -> Self {
-        HTTPFileSource { transport: std::sync::OnceLock::from(transport), user_agent: Arc::from(USER_AGENT) }
+    /// Stops the pool, runs `interrupt` to unblock active transfers, and waits
+    /// up to `STOP_TIMEOUT` for spawned workers to finish.
+    pub(crate) fn shut_down(&mut self, interrupt: impl FnOnce()) {
+        let Some(ended) = self.ended.get_mut().take() else { return };
+        let (handles, pending) = {
+            let mut inner = self.state.inner.lock();
+            inner.closed = true;
+            let pending = std::mem::take(&mut inner.queue);
+            inner.running = None;
+            (std::mem::take(&mut inner.handles), pending)
+        };
+        // Drop queued transfers outside the pool mutex so their Drop error
+        // callbacks cannot deadlock by re-entering the transport.
+        drop(pending);
+        self.state.wake.notify_all();
+        interrupt();
+        if matches!(ended.recv_timeout(STOP_TIMEOUT), Err(mpsc::RecvTimeoutError::Disconnected)) {
+            for handle in handles {
+                let _ = handle.join();
+            }
+        }
     }
 
-    /// An HTTP file source over the browser's fetch.
-    #[cfg(target_family = "wasm")]
-    #[must_use]
-    pub(crate) fn new() -> Self {
-        HTTPFileSource { fetch: crate::storage::fetch_transport::FetchTransport::default() }
-    }
-
-    /// Sets the responses that the host fetched ahead (`FetchTransport`).
-    #[cfg(target_family = "wasm")]
-    pub(crate) fn set_fetch_preloads(&mut self, take: Option<js_sys::Function>) {
-        self.fetch.set_preloads(take);
-    }
-
-    /// Starts the transfer of `resource` with the host's `headers`, whose
-    /// response goes to `responder`, without blocking.
-    pub(crate) fn start(&self, resource: &Resource, headers: HttpHeaders, responder: Responder) {
-        let request = TransferRequest { resource: resource.clone(), headers, responder };
-        #[cfg(not(target_family = "wasm"))]
-        self.transport.get_or_init(|| default_transport(&self.user_agent)).start(request);
-        #[cfg(target_family = "wasm")]
-        self.fetch.start(request);
+    #[cfg(test)]
+    fn worker_count(&self) -> usize {
+        self.state.inner.lock().workers
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
-impl FileSource for HTTPFileSource {
-    fn load(&self, resource: &Resource, responder: Responder) {
-        self.start(resource, HttpHeaders::new(), responder);
+#[cfg(not(any(target_family = "wasm", target_vendor = "apple")))]
+impl Drop for BlockingHttpPool {
+    fn drop(&mut self) {
+        self.shut_down(|| {});
     }
+}
 
-    fn can_request(&self, _resource: &Resource) -> bool {
-        true
+#[cfg(not(any(target_family = "wasm", target_vendor = "apple")))]
+fn pool_worker(state: &PoolState, handler: &(dyn Fn(TransferRequest) + Send + Sync)) {
+    struct WorkerGuard<'a>(&'a PoolState);
+    impl Drop for WorkerGuard<'_> {
+        fn drop(&mut self) {
+            let mut inner = self.0.inner.lock();
+            inner.workers = inner.workers.saturating_sub(1);
+        }
+    }
+    let _guard = WorkerGuard(state);
+    loop {
+        let request = {
+            let mut inner = state.inner.lock();
+            loop {
+                if inner.closed {
+                    return;
+                }
+                if let Some(request) = inner.queue.pop_front() {
+                    break request;
+                }
+                inner.idle += 1;
+                state.wake.wait(&mut inner);
+                inner.idle -= 1;
+            }
+        };
+        if request.is_cancelled() {
+            continue;
+        }
+        handler(request);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage::chrono::Timestamp;
+    use crate::storage::resource::Prior;
 
     fn response(status: i64, headers: &[(&str, &str)], resource: &Resource) -> Response {
-        let transfer = Transfer {
+        let transfer = RawResponse {
             status,
             headers: headers.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect(),
             body: Ok(b"tile".to_vec()),
@@ -566,7 +741,7 @@ mod tests {
         let before = now();
         let fresh = response(200, headers, &resource);
         assert!(fresh.caching.expires.is_some_and(|expires| expires > before));
-        let transfer = Transfer {
+        let transfer = RawResponse {
             status: 200,
             headers: vec![("Cache-Control".to_owned(), "max-age=43200".to_owned())],
             body: Ok(b"tile".to_vec()),
@@ -575,7 +750,7 @@ mod tests {
         let stale = build_response(&resource, Ok(transfer));
         assert!(stale.caching.expires.is_some_and(|expires| expires <= now()));
         assert!(!stale.caching.must_revalidate);
-        assert!(stale.data.is_some() && stale.error.is_none());
+        assert!(stale.data().is_some() && !stale.is_error());
     }
 
     /// A 200 to a ranged request is rejected as an error without caching rules;
@@ -585,15 +760,15 @@ mod tests {
         let mut resource = Resource::new(Kind::Source, "https://example.com/archive.pmtiles");
         resource.data_range = Some((1, 2));
         let ignored = response(200, &[("Cache-Control", "max-age=600")], &resource);
-        let error = ignored.error.expect("error");
+        let error = ignored.error_ref().expect("error");
         assert_eq!(Reason::Other, error.reason);
         assert!(error.message.contains("Range"), "{}", error.message);
-        assert!(ignored.data.is_none());
+        assert!(ignored.data().is_none());
         assert_eq!(None, ignored.caching.expires);
 
         let partial = response(206, &[("Cache-Control", "max-age=600")], &resource);
-        assert_eq!(None, partial.error);
-        assert_eq!(Some(b"tile".as_slice()), partial.data.as_deref().map(Vec::as_slice));
+        assert_eq!(None, partial.error_ref());
+        assert_eq!(Some(b"tile".as_slice()), partial.data().map(|d| d.as_slice()));
         assert!(partial.caching.expires.is_some());
     }
 
@@ -632,7 +807,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hosts_accept_replaces_the_file_sources() {
+    fn a_hosts_accept_replaces_the_defaults() {
         let headers = [("accept".to_owned(), "application/x-custom".to_owned())];
         assert_eq!(None, accept_header(&tile_of(TileFormat::Mlt), &headers));
         let other = [("X-Token".to_owned(), "a".to_owned())];
@@ -646,6 +821,44 @@ mod tests {
         assert_eq!(None, user_agent_header("App/1.0", &headers));
         let other = [("X-Token".to_owned(), "a".to_owned())];
         assert_eq!(Some("App/1.0"), user_agent_header("App/1.0", &other));
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn request_headers_combine_engine_defaults_and_host_overrides() {
+        let mut resource = tile_of(TileFormat::Mlt);
+        resource.data_range = Some((10, 20));
+        resource.prior = Some(Prior {
+            etag: Some("\"v1\"".to_owned()),
+            modified: Some(Timestamp::from_secs(1_420_070_400)),
+            ..Prior::default()
+        });
+        let extra = [("X-Token".to_owned(), "secret".to_owned()), ("User-Agent".to_owned(), "Override/2.0".to_owned())];
+        let built = build_request_headers(&resource, &extra, Some("Default/1.0"));
+        assert_eq!(
+            built,
+            vec![
+                ("Range".to_owned(), "bytes=10-20".to_owned()),
+                ("Accept-Encoding".to_owned(), "identity".to_owned()),
+                ("If-None-Match".to_owned(), "\"v1\"".to_owned()),
+                ("Accept".to_owned(), "application/vnd.maplibre-tile, */*;q=0.1".to_owned()),
+                ("X-Token".to_owned(), "secret".to_owned()),
+                ("User-Agent".to_owned(), "Override/2.0".to_owned()),
+            ]
+        );
+        // Without host headers (e.g. after a cross-origin redirect), engine
+        // defaults return and no host headers remain.
+        let stripped = build_request_headers(&resource, &[], Some("Default/1.0"));
+        assert_eq!(
+            stripped,
+            vec![
+                ("Range".to_owned(), "bytes=10-20".to_owned()),
+                ("Accept-Encoding".to_owned(), "identity".to_owned()),
+                ("If-None-Match".to_owned(), "\"v1\"".to_owned()),
+                ("Accept".to_owned(), "application/vnd.maplibre-tile, */*;q=0.1".to_owned()),
+                ("User-Agent".to_owned(), "Default/1.0".to_owned()),
+            ]
+        );
     }
 
     #[test]
@@ -688,7 +901,7 @@ mod tests {
     fn a_vector_tile_of_the_other_format_warns_and_still_delivers() {
         let log = crate::tests::log_capture::LogCapture::new();
         let res = response(200, &[("Content-Type", "application/x-protobuf")], &tile_of(TileFormat::Mlt));
-        assert!(res.data.is_some() && res.error.is_none());
+        assert!(res.data().is_some() && !res.is_error());
         let warning = "The response's content type isn't the tileset's tile format \
                        url=https://example.com/0/0/0 expected=MLT actual=application/x-protobuf";
         assert_eq!(1, log.count(tracing::Level::WARN, log_target::HTTP_REQUEST, warning));
@@ -717,9 +930,6 @@ mod tests {
     /// date, unless it must revalidate. `None` is a response stale at once.
     #[test]
     fn caching_rules_come_from_the_headers() {
-        /// The status and headers, the copy's modification date and whether
-        /// it must revalidate, and the lifetime and whether it must
-        /// revalidate that the response gets.
         type Case = (i64, &'static [(&'static str, &'static str)], Option<Timestamp>, bool, Option<i64>, bool);
         let modified = Some(Timestamp::from_secs(now().secs_since_epoch() - 1000));
         #[rustfmt::skip]
@@ -737,10 +947,15 @@ mod tests {
         ];
         for (status, headers, prior_modified, prior_must_revalidate, expected, must_revalidate) in cases {
             let mut resource = tile();
-            resource.prior_modified = prior_modified;
-            resource.prior_caching.must_revalidate = prior_must_revalidate;
+            if prior_modified.is_some() || prior_must_revalidate {
+                resource.prior = Some(Prior {
+                    modified: prior_modified,
+                    caching: Caching { expires: None, must_revalidate: prior_must_revalidate },
+                    ..Prior::default()
+                });
+            }
             let res = response(status, headers, &resource);
-            assert_eq!(status == 304, res.not_modified, "{headers:?}");
+            assert_eq!(status == 304, res.is_not_modified(), "{headers:?}");
             assert_eq!(must_revalidate, res.caching.must_revalidate, "{headers:?}");
             match expected {
                 Some(expected) => assert!((lifetime(&res) - expected).abs() <= 1, "{headers:?}: {}s", lifetime(&res)),
@@ -757,7 +972,51 @@ mod tests {
     #[test]
     fn an_error_has_no_caching_rules() {
         let res = response(503, &[("Cache-Control", "max-age=600")], &tile());
-        assert!(res.error.is_some());
+        assert!(res.is_error());
         assert_eq!(None, res.caching.expires);
+    }
+
+    #[cfg(not(any(target_family = "wasm", target_vendor = "apple")))]
+    #[test]
+    fn blocking_pool_spawns_workers_lazily_up_to_cap() {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let release_worker = Arc::clone(&release);
+        let pool = BlockingHttpPool::new(3, move |request| {
+            let _ = entered_tx.send(());
+            let mut ready = release_worker.0.lock();
+            while !*ready {
+                release_worker.1.wait(&mut ready);
+            }
+            drop(ready);
+            request.finish(Ok(RawResponse { status: 204, headers: Vec::new(), body: Ok(Vec::new()), stale: false }));
+        });
+        assert_eq!(0, pool.worker_count());
+
+        // Start 4 concurrent requests against a cap of 3: exactly 3 workers spawn.
+        let (done_tx, done_rx) = mpsc::channel();
+        let _requests: Vec<_> = (0..4)
+            .map(|i| {
+                let done_tx = done_tx.clone();
+                let (transfer, request) =
+                    TransferRequest::answered(Resource::style(&format!("http://example.invalid/{i}")), move |_| {
+                        let _ = done_tx.send(());
+                    });
+                pool.start(transfer);
+                request
+            })
+            .collect();
+        for _ in 0..3 {
+            entered_rx.recv().unwrap();
+        }
+        assert_eq!(3, pool.worker_count());
+
+        // Unblock workers so all 4 requests complete without spawning a 4th thread.
+        *release.0.lock() = true;
+        release.1.notify_all();
+        for _ in 0..4 {
+            done_rx.recv().unwrap();
+        }
+        assert_eq!(3, pool.worker_count());
     }
 }

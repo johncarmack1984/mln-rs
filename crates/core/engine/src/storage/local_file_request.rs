@@ -19,7 +19,25 @@ pub(crate) fn path_from_utf8(path: &[u8]) -> Result<PathBuf, String> {
     }
 }
 
+/// Percent-decodes the path portion of a local URL (`file://` or `mbtiles://`),
+/// stripping the leading `/` before a Windows drive letter (e.g. `/C:/...`).
+pub(crate) fn decode_url_path(raw: &str) -> Vec<u8> {
+    #[cfg_attr(not(windows), expect(unused_mut, reason = "only Windows edits the path"))]
+    let mut path: Vec<u8> = percent_encoding::percent_decode_str(raw).collect();
+    #[cfg(windows)]
+    {
+        // file:///C:/path (and mbtiles:///C:/path) minus the scheme is /C:/path,
+        // which Windows rejects as a path.
+        if path.first() == Some(&b'/') && path.get(1).is_some_and(u8::is_ascii_alphabetic) && path.get(2) == Some(&b':')
+        {
+            path.remove(0);
+        }
+    }
+    path
+}
+
 /// The file at `path`, read as [`read_range`] reads it.
+#[cfg(test)]
 pub(crate) fn read_file(path: &std::path::Path, data_range: Option<(u64, u64)>) -> io::Result<Vec<u8>> {
     read_range(std::fs::File::open(path)?, data_range)
 }
@@ -55,38 +73,39 @@ pub(crate) fn read_range(mut file: impl Read + Seek, data_range: Option<(u64, u6
 /// The file at `path`, or `data_range`'s bytes of it, or the error that
 /// reading it ran into.
 pub(crate) fn local_file_response(path: &[u8], data_range: Option<(u64, u64)>) -> Response {
-    let mut response = Response::new();
     let path_display = String::from_utf8_lossy(path).into_owned();
     let path = match path_from_utf8(path) {
         Ok(path) => path,
-        Err(message) => {
-            response.error = Some(Box::new(ResourceError::new(Reason::Other, message)));
-            return response;
+        Err(message) => return Response::error(ResourceError::new(Reason::Other, message)),
+    };
+
+    // Open directly to avoid a TOCTOU metadata check; inspect metadata on the
+    // open handle so directories are reported as not found.
+    let file = match std::fs::File::open(&path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Response::not_found(format!("Cannot find file {path_display}"));
+        }
+        Err(e) if e.kind() == io::ErrorKind::IsADirectory => {
+            return Response::not_found(format!("Cannot read directory {path_display}"));
+        }
+        #[cfg(windows)]
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied && std::fs::metadata(&path).is_ok_and(|m| m.is_dir()) => {
+            return Response::not_found(format!("Cannot read directory {path_display}"));
+        }
+        Err(e) => {
+            return Response::error(ResourceError::new(Reason::Other, format!("Cannot read file {path_display}: {e}")));
         }
     };
 
-    // A failure other than "not found" (e.g. a name that is too long) is
-    // neither, and the read reports it.
-    let status = std::fs::metadata(&path);
-    let not_found = matches!(&status, Err(e) if e.kind() == io::ErrorKind::NotFound);
-    let is_directory = matches!(&status, Ok(metadata) if metadata.is_dir());
-
-    if not_found {
-        response.error =
-            Some(Box::new(ResourceError::new(Reason::NotFound, format!("Cannot find file {path_display}"))));
-    } else if is_directory {
-        response.error =
-            Some(Box::new(ResourceError::new(Reason::NotFound, format!("Cannot read directory {path_display}"))));
-    } else {
-        match read_file(&path, data_range) {
-            Ok(data) => response.data = Some(Arc::new(data)),
-            Err(e) => {
-                response.error =
-                    Some(Box::new(ResourceError::new(Reason::Other, format!("Cannot read file {path_display}: {e}"))));
-            }
-        }
+    if file.metadata().is_ok_and(|metadata| metadata.is_dir()) {
+        return Response::not_found(format!("Cannot read directory {path_display}"));
     }
-    response
+
+    match read_range(file, data_range) {
+        Ok(data) => Response::ok(Arc::new(data)),
+        Err(e) => Response::error(ResourceError::new(Reason::Other, format!("Cannot read file {path_display}: {e}"))),
+    }
 }
 
 #[cfg(test)]

@@ -131,11 +131,7 @@ fn lowest_jump(map: &mut Map) -> f64 {
 fn each_change_to_the_style_projection_reaches_the_transform() {
     let run_loop = Queue::<()>::new();
     let file_source = StubFileSource::on_queue(&run_loop, ResponseType::Asynchronous);
-    file_source.set_response(Kind::Style, |_| {
-        let mut response = Response::new();
-        response.data = Some(Arc::new(GLOBE_BELOW_3.as_bytes().to_vec()));
-        Some(response)
-    });
+    file_source.set_response(Kind::Style, |_| Some(Response::ok(Arc::new(GLOBE_BELOW_3.as_bytes().to_vec()))));
     let options = MapOptions { size: Size::new(512, 1024), ..Default::default() };
     let mut map = super::test_map(file_source, options);
     assert!(lowest_jump(&mut map) >= 1.0);

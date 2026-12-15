@@ -9,7 +9,7 @@ use std::path::Path;
 use mln_style::error::Error;
 
 #[cfg(has_cache_database)]
-use crate::offline::{DatabaseFileSourceExt, RegionDatabase};
+use crate::storage::DatabaseFileSource;
 use crate::storage::offline::{
     OfflineRegion, OfflineRegionDefinition, OfflineRegionDownloadState, OfflineRegionExpiry, OfflineRegionMetadata,
     OfflineRegionObserver, OfflineRegionStatus,
@@ -26,14 +26,14 @@ use crate::storage::offline_database::DatabaseError;
 /// [`ErrorKind::Unsupported`](mln_style::error::ErrorKind).
 pub struct Offline<'a> {
     #[cfg(has_cache_database)]
-    database: &'a RegionDatabase,
+    database: &'a DatabaseFileSource,
     #[cfg(not(has_cache_database))]
     _marker: PhantomData<&'a super::Context>,
 }
 
 #[cfg(has_cache_database)]
 pub(super) fn await_db<T: Send + 'static>(
-    database: &RegionDatabase,
+    database: &DatabaseFileSource,
     call: impl FnOnce(Box<dyn FnOnce(Result<T, DatabaseError>) + Send>),
 ) -> Result<T, Error> {
     if database.is_on_database_thread() {
@@ -51,7 +51,7 @@ pub(super) fn await_db<T: Send + 'static>(
 
 #[cfg(has_cache_database)]
 impl<'a> Offline<'a> {
-    pub(super) fn new(database: &'a RegionDatabase) -> Self {
+    pub(super) fn new(database: &'a DatabaseFileSource) -> Self {
         Offline { database }
     }
 
@@ -262,7 +262,6 @@ mod tests {
     use mln_style::geo::LatLngBounds;
 
     use super::*;
-    use crate::offline::region_database;
     use crate::storage::offline::OfflineRegionDownloadState::Active;
     use crate::storage::offline::OfflineTilePyramidRegionDefinition;
     use crate::storage::stub_file_source::{ResponseType, StubFileSource};
@@ -289,7 +288,7 @@ mod tests {
 
     #[test]
     fn a_database_worker_panic_cancels_waiting_and_later_region_queries() {
-        let database = region_database(":memory:", None, crate::tests::registry());
+        let database = DatabaseFileSource::with_offline(":memory:", None, crate::tests::registry());
         let paused = database.pause();
         database.invoke(|_| panic!("database task failed"));
         let waiting = await_db(&database, |reply| {
@@ -303,7 +302,7 @@ mod tests {
     #[test]
     fn updating_a_region_installs_the_observer_before_starting_the_download() {
         let network = Arc::new(StubFileSource::new(ResponseType::Manual));
-        let database = region_database(":memory:", Some(network), crate::tests::registry());
+        let database = DatabaseFileSource::with_offline(":memory:", Some(network), crate::tests::registry());
         let offline = Offline::new(&database);
         let region = create_region(&offline).unwrap();
         let (tx, rx) = channel();
@@ -320,7 +319,7 @@ mod tests {
     #[test]
     fn a_failed_download_update_leaves_region_metadata_unchanged() {
         // With no network source the database can save metadata but can't start a download.
-        let database = region_database(":memory:", None, crate::tests::registry());
+        let database = DatabaseFileSource::with_offline(":memory:", None, crate::tests::registry());
         let offline = Offline::new(&database);
         let region = create_region(&offline).unwrap();
         let update = |id| offline.update_region(id, Some(b"new".to_vec()), None, Some(Active));

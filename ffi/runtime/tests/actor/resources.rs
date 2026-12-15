@@ -20,7 +20,7 @@ use mln_style::geo::{LatLng, LatLngBounds};
 use crate::support::{EMPTY_STYLE, EventLog, TempDir, map, online_options, runtime, start, wait, wait_err};
 
 fn style_response() -> Response {
-    Response { data: Some(Arc::new(EMPTY_STYLE.as_bytes().to_vec())), ..Response::default() }
+    Response::ok(Arc::new(EMPTY_STYLE.as_bytes().to_vec()))
 }
 
 #[test]
@@ -181,17 +181,19 @@ fn a_not_modified_answer_delivers_the_cached_copy() {
     wait(|r| {
         runtime.set_resource_provider(
             move |request: ResourceRequest| {
-                if request.resource().prior_data.is_some() {
+                if let Some(prior) = request.resource().prior.as_ref().filter(|p| p.withheld.is_some()) {
                     counted.fetch_add(1, Ordering::SeqCst);
-                    assert_eq!(Some("\"v1\""), request.resource().prior_etag.as_deref());
-                    request.respond(Response { not_modified: true, ..Response::default() }).unwrap();
+                    assert_eq!(Some("\"v1\""), prior.etag.as_deref());
+                    request.respond(Response::not_modified()).unwrap();
                 } else {
                     // A copy that the cache keeps, but must check before each use.
                     let caching = Caching {
                         expires: Some(mln_engine::storage::chrono::Timestamp::from_secs(1)),
                         must_revalidate: true,
                     };
-                    let response = Response { etag: Some("\"v1\"".to_owned()), caching, ..style_response() };
+                    let mut response = style_response();
+                    response.etag = Some("\"v1\"".to_owned());
+                    response.caching = caching;
                     request.respond(response).unwrap();
                 }
             },

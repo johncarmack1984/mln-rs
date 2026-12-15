@@ -40,19 +40,18 @@ use crate::worker::tile_workers::{InlineWorkers, TileWorkers};
 fn water() -> Response {
     let path = std::path::Path::new(&std::env::var_os("CARGO_MANIFEST_DIR").unwrap())
         .join("testdata/test/fixtures/map/issue12432/0-0-0.mvt");
-    let mut response = Response::new();
-    response.data = Some(Arc::new(std::fs::read(path).expect("the tile")));
+    let mut response = Response::ok(Arc::new(std::fs::read(path).expect("the tile")));
     response.etag = Some("a".to_owned());
     response
 }
 
 /// `water()` with other bytes: an unknown field the tile's reader skips.
 fn water_changed() -> Response {
-    let mut response = water();
-    let mut bytes = response.data.as_deref().unwrap().clone();
+    let mut bytes = water().data().unwrap().as_ref().clone();
     // Field 15, a varint of 1.
     bytes.extend_from_slice(&[0x78, 0x01]);
-    response.data = Some(Arc::new(bytes));
+    let mut response = Response::ok(Arc::new(bytes));
+    response.etag = Some("a".to_owned());
     response
 }
 
@@ -64,9 +63,7 @@ fn expired(mut response: Response) -> Response {
 
 /// A `not_modified` answer whose data has expired again.
 fn not_modified() -> Response {
-    let mut response = expired(Response::new());
-    response.not_modified = true;
-    response
+    expired(Response::not_modified())
 }
 
 fn water_layer(id: &str, color: &str) -> Arc<dyn ErasedEvaluatedLayer> {
@@ -233,8 +230,7 @@ fn a_not_modified_reload_keeps_the_data() {
     // answer is all the retry brings, and the tile completes.
     tile.set_necessity(&id, TileNecessity::Optional);
     tile.set_necessity(&id, TileNecessity::Required);
-    let mut failed = Response::new();
-    failed.error = Some(Box::new(ResourceError::new(Reason::Connection, "offline")));
+    let failed = Response::error(ResourceError::new(Reason::Connection, "offline"));
     respond_to_oldest(&file_source, failed);
     tile.update();
     tile.store.retry_failed();
@@ -256,8 +252,7 @@ fn failed_data_is_requested_again() {
     let id = tile.id;
     tile.set_style(&style(&[water_layer("water", "red")]));
     tile.set_necessity(&id, TileNecessity::Required);
-    let mut response = Response::new();
-    response.data = Some(Arc::new(b"not a tile".to_vec()));
+    let response = Response::ok(Arc::new(b"not a tile".to_vec()));
     respond_to_oldest(&file_source, response);
     tile.update();
     manual.run();
@@ -669,11 +664,7 @@ fn a_tile_takes_every_answer_to_its_open_request() {
     let id = tile.id;
     tile.set_style(&style(&[water_layer("water", "red")]));
     tile.set_necessity(&id, TileNecessity::Required);
-    let failed = || {
-        let mut failed = Response::new();
-        failed.error = Some(Box::new(ResourceError::new(Reason::Connection, "offline")));
-        failed
-    };
+    let failed = || Response::error(ResourceError::new(Reason::Connection, "offline"));
     let responder = file_source.take_first(|_| true).expect("a held request").1;
     responder.send(failed());
     responder.send(failed());
@@ -719,8 +710,7 @@ fn an_optional_tile_stops_retrying() {
     tile.set_style(&style(&[water_layer("water", "red")]));
     tile.set_necessity(&id, TileNecessity::Required);
     let responder = file_source.take_first(|_| true).expect("a held request").1;
-    let mut failed = Response::new();
-    failed.error = Some(Box::new(ResourceError::new(Reason::Connection, "offline")));
+    let failed = Response::error(ResourceError::new(Reason::Connection, "offline"));
     responder.send(failed);
     tile.update();
 
@@ -743,8 +733,7 @@ fn a_retried_load_starts_parsing_again() {
     let id = tile.id;
     tile.set_style(&style(&[water_layer("water", "red")]));
     tile.set_necessity(&id, TileNecessity::Required);
-    let mut failed = Response::new();
-    failed.error = Some(Box::new(ResourceError::new(Reason::Connection, "offline")));
+    let failed = Response::error(ResourceError::new(Reason::Connection, "offline"));
     respond_to_oldest(&file_source, failed);
     tile.update();
     assert_eq!(tile.actions(), [StartParse, RequestedFromNetwork, Error]);
@@ -788,8 +777,7 @@ fn a_tile_lays_out_again_once_a_failed_glyph_range_loads() {
     tiles.update();
     tiles.update();
     assert_eq!(file_source.held().len(), 1, "the glyph range's request");
-    let mut failed = Response::new();
-    failed.error = Some(Box::new(ResourceError::new(Reason::Other, "offline")));
+    let failed = Response::error(ResourceError::new(Reason::Other, "offline"));
     respond_to_oldest(&file_source, failed);
     tiles.settle(&[first]);
     assert!(!has_glyph(&tiles, &first), "laid out without the glyph");
@@ -801,8 +789,7 @@ fn a_tile_lays_out_again_once_a_failed_glyph_range_loads() {
     tiles.update();
     tiles.update();
     assert_eq!(file_source.held().len(), 1, "the range's request again");
-    let mut glyphs = Response::new();
-    glyphs.data = Some(Arc::new(crate::tests::testdata("test/fixtures/resources/glyphs.pbf")));
+    let glyphs = Response::ok(Arc::new(crate::tests::testdata("test/fixtures/resources/glyphs.pbf")));
     respond_to_oldest(&file_source, glyphs);
     tiles.settle(&[first, second]);
     assert!(has_glyph(&tiles, &second));

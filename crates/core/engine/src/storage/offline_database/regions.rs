@@ -17,7 +17,7 @@ use crate::storage::response::{Caching, Response};
 impl OfflineDatabase {
     /// Makes the region's copies stale, so maps revalidate them when they
     /// next use them and its next download refreshes them. See `invalidate`.
-    pub fn invalidate_region(&mut self, region_id: i64) -> DbResult<()> {
+    pub(crate) fn invalidate_region(&mut self, region_id: i64) -> DbResult<()> {
         let result = self.invalidate(
             "id IN (SELECT tile_id FROM region_tiles WHERE region_id = ?1)",
             "id IN (SELECT resource_id FROM region_resources WHERE region_id = ?1)",
@@ -72,7 +72,7 @@ impl OfflineDatabase {
     }
 
     /// Creates a region without resources.
-    pub fn create_region(
+    pub(crate) fn create_region(
         &mut self,
         definition: &OfflineRegionDefinition,
         metadata: &OfflineRegionMetadata,
@@ -302,7 +302,7 @@ impl OfflineDatabase {
         self.check_flags()?;
 
         let mut size = self.put_internal(resource, response, false)?.1;
-        if response.not_modified {
+        if response.is_not_modified() {
             // A 304 keeps the stored data, so report the size it takes up.
             size = self.has_internal(resource)?.map_or(0, |(stored, _)| stored);
         }

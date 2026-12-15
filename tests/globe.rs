@@ -83,7 +83,7 @@ fn the_globes_hand_off_lays_its_tiles_out_again_once() {
 fn the_globe_keeps_its_tiles_across_the_antimeridian() {
     let mut map = StillMap::new(StillOptions { size: Size::new(512, 512), ..StillOptions::default() });
     let ocean = Arc::new(read_bytes("test/fixtures/map/globe_tile_masks/ocean.mvt"));
-    serve(&map.context, move |_| Response { data: Some(Arc::clone(&ocean)), ..Response::default() });
+    serve(&map.context, move |_| Response::ok(Arc::clone(&ocean)));
     map.load_json(
         r#"{"version": 8, "projection": {"type": "globe"},
             "sources": {"ocean": {"type": "vector", "tiles": ["a/{z}/{x}/{y}"]}},

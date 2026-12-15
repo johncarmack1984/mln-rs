@@ -189,12 +189,12 @@ fn releases_tiles_outside_zoom_range(source: &str, layer: &str, keeper: &str) {
     serve(&map.context, move |resource| match (resource.kind, &resource.tile_data) {
         (Kind::Glyphs, _) => file_response("test/fixtures/resources/glyphs.pbf"),
         (Kind::Tile, Some(tile)) => {
-            if tile.z == 15 && tile.x == SMALL_TILE.x as i32 && tile.y == SMALL_TILE.y as i32 {
-                Response { data: Some(Arc::clone(&small_tile)), ..Response::default() }
+            if tile.z == 15 && tile.x == SMALL_TILE.x && tile.y == SMALL_TILE.y {
+                Response::ok(Arc::clone(&small_tile))
             } else if tile.z == 15 && (tile.x == 16383 || tile.x == 16384) && (tile.y == 16383 || tile.y == 16384) {
-                Response { data: Some(Arc::clone(&large_tile)), ..Response::default() }
+                Response::ok(Arc::clone(&large_tile))
             } else {
-                Response { no_content: true, tile_not_found: true, ..Response::default() }
+                Response::absent_tile()
             }
         }
         _ => not_found(),

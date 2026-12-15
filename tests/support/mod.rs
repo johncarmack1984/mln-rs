@@ -50,17 +50,12 @@ pub(crate) fn decode_image(path: &str) -> PremultipliedImage {
 
 /// A response holding the fixture's bytes.
 pub(crate) fn file_response(path: &str) -> Response {
-    Response { data: Some(Arc::new(read_bytes(path))), ..Response::default() }
+    Response::ok(Arc::new(read_bytes(path)))
 }
 
 /// A response that the resource doesn't exist.
 pub(crate) fn not_found() -> Response {
-    let mut response = Response::new();
-    response.error = Some(Box::new(mln_engine::storage::ResourceError::new(
-        mln_engine::storage::response::Reason::NotFound,
-        "not found",
-    )));
-    response
+    Response::not_found("not found")
 }
 
 // MARK: - Images

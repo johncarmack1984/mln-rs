@@ -53,8 +53,7 @@ pub(crate) fn point_tile() -> Response {
     let mut tile = Vec::new();
     bytes_field(&mut tile, 3, &layer);
 
-    let mut response = Response::new();
-    response.data = Some(Arc::new(tile));
+    let mut response = Response::ok(Arc::new(tile));
     response.etag = Some("a".to_owned());
     response
 }

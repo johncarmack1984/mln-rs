@@ -18,9 +18,9 @@ use parking_lot::Mutex;
 
 use crate::Registry;
 use crate::exec::pool::Pool;
-#[cfg(has_cache_database)]
-use crate::offline::RegionDatabase;
 use crate::resources::{CacheDatabaseOperation, ProviderFileSource, ResourceHooks, ResourceProvider, sanitize_headers};
+#[cfg(has_cache_database)]
+use crate::storage::DatabaseFileSource;
 use crate::storage::network_status::{
     NetworkController, NetworkGuard, NetworkMode, NetworkStatus, Status as NetworkReachability,
 };
@@ -122,7 +122,7 @@ struct ContextInner {
     online: OnceLock<Arc<OnlineFileSource>>,
     network: OnceLock<Arc<dyn FileSource>>,
     #[cfg(has_cache_database)]
-    database: OnceLock<Arc<RegionDatabase>>,
+    database: OnceLock<Arc<DatabaseFileSource>>,
     #[cfg(has_memory_cache)]
     memory_cache: OnceLock<Arc<crate::storage::MemoryCache>>,
     loader: OnceLock<Arc<dyn FileSource>>,
@@ -580,7 +580,7 @@ impl Context {
     #[cfg(has_cache_database)]
     #[doc(hidden)]
     #[must_use]
-    pub fn cache_database(&self) -> &Arc<RegionDatabase> {
+    pub fn cache_database(&self) -> &Arc<DatabaseFileSource> {
         self.database()
     }
 
@@ -632,7 +632,7 @@ impl Context {
                 .asset_path(&self.inner.resource_options.asset_path)
                 .network(Arc::clone(self.network()));
             #[cfg(has_cache_database)]
-            let builder = builder.database(Arc::<RegionDatabase>::clone(self.database()));
+            let builder = builder.database(Arc::<DatabaseFileSource>::clone(self.database()));
             #[cfg(has_memory_cache)]
             let builder = builder.database(Arc::<crate::storage::MemoryCache>::clone(self.memory_cache()));
             Arc::new(builder.build())
@@ -667,9 +667,9 @@ impl Context {
     }
 
     #[cfg(has_cache_database)]
-    fn database(&self) -> &Arc<RegionDatabase> {
+    fn database(&self) -> &Arc<DatabaseFileSource> {
         self.inner.database.get_or_init(|| {
-            Arc::new(crate::offline::region_database(
+            Arc::new(DatabaseFileSource::with_offline(
                 &self.inner.resource_options.cache_path,
                 Some(Arc::clone(self.network())),
                 Arc::clone(&self.inner.registry),

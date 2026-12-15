@@ -67,21 +67,14 @@ fn read(file: &Path, range: Option<(u64, u64)>) -> std::io::Result<Vec<u8>> {
 }
 
 fn response(dirs: &[PathBuf], resource: &Resource) -> Response {
-    let mut response = Response::new();
-    let result = match asset_path(dirs, &resource.url) {
-        Some(file) => read(&file, resource.data_range)
-            .map_err(|e| ResourceError::new(Reason::Other, format!("{}: {e}", file.display()))),
-        None if resource.url.contains("/sparse204/1-") => {
-            response.no_content = true;
-            return response;
-        }
-        None => Err(ResourceError::new(Reason::NotFound, format!("No asset of the test has {}", resource.url))),
-    };
-    match result {
-        Ok(data) => response.data = Some(Arc::new(data)),
-        Err(error) => response.error = Some(Box::new(error)),
+    match asset_path(dirs, &resource.url) {
+        Some(file) => match read(&file, resource.data_range) {
+            Ok(data) => Response::ok(Arc::new(data)),
+            Err(e) => Response::error(ResourceError::new(Reason::Other, format!("{}: {e}", file.display()))),
+        },
+        None if resource.url.contains("/sparse204/1-") => Response::no_content(),
+        None => Response::not_found(format!("No asset of the test has {}", resource.url)),
     }
-    response
 }
 
 impl FileSource for AssetFileSource {
@@ -124,9 +117,9 @@ mod tests {
     fn a_missing_sparse_tile_has_no_content() {
         let resource = Resource::image;
         let sparse = response(&[], &resource("local://tiles/sparse204/1-0-0.png"));
-        assert!(sparse.no_content && sparse.error.is_none());
+        assert!(sparse.is_no_content() && !sparse.is_error());
         let missing = response(&[], &resource("local://tiles/sparse204/2-0-0.png"));
-        assert_eq!(missing.error.unwrap().reason, Reason::NotFound);
+        assert_eq!(missing.error_ref().unwrap().reason, Reason::NotFound);
     }
 
     #[test]

@@ -10,7 +10,7 @@ use parking_lot::{Mutex, RwLock};
 use crate::storage::resource::Kind;
 use crate::storage::resource_transform::HttpHeaders;
 use crate::storage::response::Reason;
-use crate::storage::{FileSource, OnlineFileSource, Resource, ResourceError, Responder, Response};
+use crate::storage::{FileSource, OnlineFileSource, Resource, ResourceError, Responder, Response, cache_policy};
 
 /// Serves a runtime's network requests in place of the library.
 ///
@@ -191,7 +191,7 @@ fn unsupported_scheme(scheme: &str, url: &str, declined: bool) -> Response {
     let message =
         format!("unsupported URL scheme \"{scheme}\" for network request \"{}\"; {advice}", redacted_url(url));
     // A reason that the library doesn't retry, since no retry can succeed.
-    Response { error: Some(Box::new(ResourceError::new(Reason::Other, message))), ..Response::default() }
+    Response::error(ResourceError::new(Reason::Other, message))
 }
 
 impl FileSource for ProviderFileSource {
@@ -282,10 +282,10 @@ impl RequestShared {
     }
 
     fn respond(&self, response: Response) {
-        // A revalidation may withhold the cached copy from the requester
-        // until a "not modified" answer delivers it, as the online file
-        // source's do.
-        let response = self.resource.deliver(response);
+        // Fill in missing validators on a 304 without resolving any withheld
+        // copy, so `Loader` can store the raw 304 before delivering to the
+        // requester.
+        let response = cache_policy::merge_not_modified_validators(self.resource.prior.as_ref(), response);
         self.responder.send(response);
     }
 
@@ -306,7 +306,7 @@ pub struct ResourceRequest {
 
 impl ResourceRequest {
     /// The resource as the style names it, with the cache's earlier copy in
-    /// its `prior_*` fields.
+    /// its `prior` field.
     #[must_use]
     pub fn resource(&self) -> &Resource {
         &self.resource
@@ -383,9 +383,8 @@ impl ResourceRequest {
 impl Drop for ResourceRequest {
     fn drop(&mut self) {
         if self.shared.is_some() {
-            let mut response = Response::new();
-            response.error =
-                Some(Box::new(ResourceError::new(Reason::Other, "resource request was released without a response")));
+            let response =
+                Response::error(ResourceError::new(Reason::Other, "resource request was released without a response"));
             let _ = self.answer(move |target| target.respond(response));
         }
     }

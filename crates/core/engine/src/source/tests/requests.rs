@@ -84,13 +84,12 @@ fn view_tiles_loaded_before_their_prefetched_parent_keep_their_requests() {
     };
 
     update(&test, &mut store, true);
-    let requested: Vec<i8> = requested_tiles(&file_source.requests()).into_iter().map(|(z, _, _)| z).collect();
+    let requested: Vec<u8> = requested_tiles(&file_source.requests()).into_iter().map(|(z, _, _)| z).collect();
     assert!(requested.contains(&0) && requested.contains(&1), "the view's tiles and their prefetched parent load");
 
     // The view's tiles load; their parent doesn't yet.
-    let mut response = Response::new();
     let image = mln_style::bitmap::PremultipliedImage::new(Size::new(1, 1));
-    response.data = Some(Arc::new(crate::image::encode_png(&image)));
+    let response = Response::ok(Arc::new(crate::image::encode_png(&image)));
     file_source.respond_held(|resource| {
         (resource.tile_data.as_ref().expect("only tiles are requested").z == 1).then(|| response.clone())
     });
@@ -195,8 +194,8 @@ fn bounds_pick_tiles_in_the_grid_of_the_maps_projection() {
 /// `answer`, given the tile's x, and records the zoom of each request.
 fn recording_source(
     test: &SourceTest,
-    answer: impl Fn(i32) -> Response + Send + Sync + 'static,
-) -> (Arc<dyn FileSource>, Arc<Mutex<Vec<i8>>>) {
+    answer: impl Fn(u32) -> Response + Send + Sync + 'static,
+) -> (Arc<dyn FileSource>, Arc<Mutex<Vec<u8>>>) {
     let file_source = StubFileSource::on_queue(&test.run_loop, ResponseType::Asynchronous);
     let zooms = Arc::new(Mutex::new(Vec::new()));
     let recorded = Arc::clone(&zooms);
@@ -211,10 +210,7 @@ fn recording_source(
 /// An empty answer, which marks the tile missing from the tileset when
 /// `missing`.
 fn empty_response(missing: bool) -> Response {
-    let mut response = Response::new();
-    response.no_content = true;
-    response.tile_not_found = missing;
-    response
+    if missing { Response::absent_tile() } else { Response::no_content() }
 }
 
 /// A raster-dem source covers a fractional zoom with the tiles of the
@@ -250,7 +246,7 @@ fn the_parents_a_source_requests_for_a_tile_the_tileset_doesnt_have(
     #[case] sparse: bool,
     #[case] min_zoom: u8,
     #[case] max_overscale_factor: Option<u8>,
-    #[case] requested: RangeInclusive<i8>,
+    #[case] requested: RangeInclusive<u8>,
 ) {
     let mut test = SourceTest::new();
     test.look_at(LatLng::default(), 14.0);
@@ -290,9 +286,7 @@ fn raster_dem_tiles_past_the_maxzoom_stay_at_their_zoom() {
     let counted = Arc::clone(&requests);
     let (file_source, _) = recording_source(&test, move |x| {
         counted.fetch_add(1, Ordering::SeqCst);
-        let mut response = Response::new();
-        response.data = Some(crate::tests::dem_png(x as u32));
-        response
+        Response::ok(crate::tests::dem_png(x))
     });
     let layers = Tiled::RasterDem.layers();
     let source = Tiled::RasterDem.source(PartialTileset { max_zoom: Some(3), ..tiles_tileset() });

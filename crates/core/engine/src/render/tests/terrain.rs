@@ -139,7 +139,7 @@ impl DemTiles {
 
     fn tile_id(resource: &Resource) -> CanonicalTileID {
         let data = resource.tile_data.as_ref().expect("only tiles are requested");
-        CanonicalTileID::new(data.z as u8, data.x as u32, data.y as u32)
+        CanonicalTileID::new(data.z, data.x, data.y)
     }
 
     fn file_source(&self) -> Arc<dyn FileSource> {
@@ -174,9 +174,7 @@ fn terrarium_png(height: u16) -> Response {
     for pixel in image.data.as_chunks_mut::<4>().0 {
         *pixel = [hi, lo, 0, 255];
     }
-    let mut response = Response::new();
-    response.data = Some(Arc::new(crate::image::encode_png(&image)));
-    response
+    Response::ok(Arc::new(crate::image::encode_png(&image)))
 }
 
 /// A DEM tile: 16 pixels a side, rising 7 m a pixel eastward and 3 m
@@ -188,21 +186,15 @@ fn terrarium_slope() -> Response {
         let [hi, lo] = (100 + 7 * x + 3 * y + 32768).to_be_bytes();
         *pixel = [hi, lo, 0, 255];
     }
-    let mut response = Response::new();
-    response.data = Some(Arc::new(crate::image::encode_png(&image)));
-    response
+    Response::ok(Arc::new(crate::image::encode_png(&image)))
 }
 
 fn not_found() -> Response {
-    let mut response = Response::new();
-    response.error = Some(Box::new(ResourceError::new(Reason::NotFound, "no such tile")));
-    response
+    Response::not_found("no such tile")
 }
 
 fn connection_error() -> Response {
-    let mut response = Response::new();
-    response.error = Some(Box::new(ResourceError::new(Reason::Connection, "offline")));
-    response
+    Response::error(ResourceError::new(Reason::Connection, "offline"))
 }
 
 /// The terrain of a style whose only source is the raster-dem source
@@ -1131,9 +1123,7 @@ fn terrarium_ramp() -> Response {
         let [hi, lo] = ((i % 16) as u16 + 32768).to_be_bytes();
         *pixel = [hi, lo, 0, 255];
     }
-    let mut response = Response::new();
-    response.data = Some(Arc::new(crate::image::encode_png(&image)));
-    response
+    Response::ok(Arc::new(crate::image::encode_png(&image)))
 }
 
 /// In a registered projection, a location's height is read from the DEM at

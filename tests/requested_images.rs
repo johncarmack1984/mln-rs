@@ -60,7 +60,7 @@ fn rendering_trims_unused_requested_images_past_the_cache_limit() {
 fn empty_image_name_is_no_image() {
     let mut map = StillMap::still();
     serve(&map.context, |resource| match resource.kind {
-        Kind::Glyphs => Response { no_content: true, ..Response::default() },
+        Kind::Glyphs => Response::no_content(),
         _ => not_found(),
     });
     map.load_json(

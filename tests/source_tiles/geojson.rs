@@ -27,9 +27,7 @@ fn style(color: &str) -> String {
 }
 
 fn line() -> Response {
-    let mut response = Response::new();
-    response.data = Some(Arc::new(LINE.as_bytes().to_vec()));
-    response
+    Response::ok(Arc::new(LINE.as_bytes().to_vec()))
 }
 
 /// A style that changes only a feature-dependent color lays the tiles there

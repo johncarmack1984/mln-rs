@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use mln_style::time::Instant;
 
-use crate::storage::http_file_source::{HttpTransport, TransferRequest};
+use crate::storage::http_transport::{HttpTransport, RawResponse, TransferRequest};
 use crate::storage::network_status::NetworkStatus;
 use crate::storage::online_file_source::{OnlineCore, OnlineFileSource, OnlineQueue};
 use crate::storage::resource::Resource;
@@ -25,8 +25,8 @@ pub type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
 pub struct Transfer(TransferRequest);
 
 impl Transfer {
-    /// What to transfer: its URL and kind, and the validators of the data
-    /// the requester has (`prior_etag`, `prior_modified`).
+    /// What to transfer: its URL and kind, and the prior copy's metadata
+    /// (`prior`), if any.
     #[must_use]
     pub fn resource(&self) -> &Resource {
         self.0.resource()
@@ -47,12 +47,7 @@ impl Transfer {
     /// Answers with an HTTP response: `status`, the response's `headers` in
     /// order, and its `body`, decoded, which only a 200 or 206 reads.
     pub fn respond(self, status: u16, headers: Vec<(String, String)>, body: Vec<u8>) {
-        let transfer = crate::storage::http_file_source::Transfer {
-            status: i64::from(status),
-            headers,
-            body: Ok(body),
-            stale: false,
-        };
+        let transfer = RawResponse { status: i64::from(status), headers, body: Ok(body), stale: false };
         self.0.finish(Ok(transfer));
     }
 

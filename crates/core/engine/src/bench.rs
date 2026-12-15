@@ -433,21 +433,20 @@ mod region_worker {
     use std::sync::Arc;
 
     use crate::Registry;
-    use crate::offline::Downloads;
     use crate::storage::FileSource;
-    use crate::storage::database_file_source::{DatabaseQueue, DatabaseWorker};
+    use crate::storage::database_file_source::{DatabaseFileSource, DatabaseQueue, DatabaseWorker};
     use crate::storage::offline::{
         OfflineRegionDefinition, OfflineRegionDownloadState, OfflineRegionMetadata, OfflineRegionObserver,
     };
     use crate::storage::offline_database::DatabaseError;
 
     /// An offline database and its regions' downloads, as
-    /// [`region_database`](crate::offline::region_database) makes them, whose
-    /// worker runs on the caller's thread: what they're sent, a response from
-    /// the network included, waits for [`run`](Self::run).
+    /// [`DatabaseFileSource::with_offline`] makes them, whose worker runs on
+    /// the caller's thread: what they're sent, a response from the network
+    /// included, waits for [`run`](Self::run).
     pub struct RegionWorker {
-        queue: DatabaseQueue<Downloads>,
-        worker: DatabaseWorker<Downloads>,
+        queue: DatabaseQueue,
+        worker: DatabaseWorker,
     }
 
     impl RegionWorker {
@@ -455,7 +454,7 @@ mod region_worker {
         /// and read their styles against `registry`.
         #[must_use]
         pub fn new(cache_path: &str, network: Arc<dyn FileSource>, registry: Arc<Registry>) -> RegionWorker {
-            let (queue, worker) = crate::offline::region_worker(cache_path, network, registry);
+            let (queue, worker) = DatabaseFileSource::region_worker(cache_path, network, registry);
             RegionWorker { queue, worker }
         }
 
@@ -466,9 +465,11 @@ mod region_worker {
             definition: &OfflineRegionDefinition,
             observer: Box<dyn OfflineRegionObserver>,
         ) -> Result<(), DatabaseError> {
-            let DatabaseWorker { db, extension } = &mut self.worker;
+            let DatabaseWorker { db, downloads } = &mut self.worker;
+            let downloads =
+                downloads.as_mut().ok_or_else(|| DatabaseError::Failed("Offline downloads unavailable.".to_owned()))?;
             let region = db.create_region(definition, &OfflineRegionMetadata::new())?;
-            let download = extension.download(db, region.id)?;
+            let download = downloads.download(db, region.id)?;
             download.set_observer(Some(observer));
             download.set_state(OfflineRegionDownloadState::Active);
             Ok(())

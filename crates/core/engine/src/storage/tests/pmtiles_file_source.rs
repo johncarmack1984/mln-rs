@@ -20,7 +20,7 @@ fn pmtiles_file_source() -> PMTilesFileSource {
     PMTilesFileSource::new(Arc::new(Loader::new(&ResourceOptions::default(), &super::pool())), super::pool())
 }
 
-fn tile(file_name: &str, z: i8) -> Resource {
+fn tile(file_name: &str, z: u8) -> Resource {
     Resource::tile(&fixture_url(file_name), 1.0, 0, 0, z, Scheme::Xyz, TileFormat::Image, LoadingMethod::All)
 }
 
@@ -36,8 +36,8 @@ fn it_loads_pmtiles_urls() {
 #[test]
 fn an_archive_answers_with_its_tilejson() {
     let res = answer(&pmtiles_file_source(), &Resource::new(Kind::Unknown, fixture_url("geography-class-png.pmtiles")));
-    assert_eq!(None, res.error);
-    let tilejson: serde_json::Value = serde_json::from_slice(&res.data.expect("data")).expect("JSON");
+    assert_eq!(None, res.error_ref());
+    let tilejson: serde_json::Value = serde_json::from_slice(res.data().expect("data")).expect("JSON");
     assert!(tilejson["tiles"][0].as_str().expect("tile URL").ends_with("geography-class-png.pmtiles"));
     assert_eq!("xyz", tilejson["scheme"]);
     assert_eq!((0, 1), (tilejson["minzoom"].as_i64().unwrap(), tilejson["maxzoom"].as_i64().unwrap()));
@@ -57,12 +57,8 @@ fn a_tile_answers_with_its_data_or_as_not_found() {
         ("uncompressed-tiles.pmtiles", 0, true),
     ] {
         let res = answer(&fs, &tile(file_name, z));
-        assert_eq!(None, res.error, "{file_name} {z}");
-        assert_eq!(
-            (has_data, !has_data, !has_data),
-            (res.data.is_some(), res.no_content, res.tile_not_found),
-            "{file_name} {z}"
-        );
+        assert_eq!(None, res.error_ref(), "{file_name} {z}");
+        assert_eq!((has_data, !has_data), (res.data().is_some(), res.is_absent_tile()), "{file_name} {z}");
     }
 }
 
@@ -82,7 +78,7 @@ fn an_archive_it_cannot_read_is_an_error() {
     let fs = pmtiles_file_source();
     for (resource, reason, message) in cases {
         let res = answer(&fs, &resource);
-        let error = res.error.as_ref().unwrap_or_else(|| panic!("{}: {res:?}", resource.url));
+        let error = res.error_ref().unwrap_or_else(|| panic!("{}: {res:?}", resource.url));
         assert_eq!(reason, error.reason, "{}", resource.url);
         assert!(error.message.contains(message), "{}", error.message);
     }

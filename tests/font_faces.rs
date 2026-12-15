@@ -29,7 +29,7 @@ fn a_maps_fallback_font_face_shapes_its_text() {
         ..StillOptions::default()
     });
     let requests = serve(&map.context, |resource| match resource.url.as_str() {
-        "fonts/khmer.ttf" => Response { data: Some(Arc::new(KHMER_FONT.to_vec())), ..Response::new() },
+        "fonts/khmer.ttf" => Response::ok(Arc::new(KHMER_FONT.to_vec())),
         _ => not_found(),
     });
     map.load_json(
@@ -62,7 +62,7 @@ fn a_map_draws_its_text_languages_forms() {
             ..StillOptions::default()
         });
         let _requests = serve(&map.context, |resource| match resource.url.as_str() {
-            "fonts/serbian.ttf" => Response { data: Some(Arc::new(SERBIAN_FORMS.to_vec())), ..Response::new() },
+            "fonts/serbian.ttf" => Response::ok(Arc::new(SERBIAN_FORMS.to_vec())),
             _ => not_found(),
         });
         map.load_json(

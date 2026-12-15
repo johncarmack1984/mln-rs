@@ -75,7 +75,7 @@ fn sea_level() -> Arc<dyn FileSource> {
     }
     let bytes = Arc::new(crate::image::encode_png(&image));
     let source = StubFileSource::new(ResponseType::Synchronous);
-    source.set_global_response(move |_| Some(Response { data: Some(Arc::clone(&bytes)), ..Response::new() }));
+    source.set_global_response(move |_| Some(Response::ok(Arc::clone(&bytes))));
     Arc::new(source)
 }
 

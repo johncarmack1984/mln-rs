@@ -12,6 +12,7 @@
 pub mod android;
 mod archive_tilejson;
 mod asset_file_source;
+pub mod cache_policy;
 pub mod chrono;
 pub mod compression;
 pub mod constants;
@@ -22,9 +23,9 @@ mod fetch_transport;
 pub(crate) mod file_source;
 #[cfg(target_os = "android")]
 mod http_engine_transport;
-mod http_file_source;
 pub(crate) mod http_header;
 mod http_timeout;
+pub(crate) mod http_transport;
 #[cfg(target_os = "android")]
 mod http_url_connection_transport;
 mod loader;
@@ -65,7 +66,7 @@ mod ureq_transport;
 
 #[cfg(feature = "sqlite-cache")]
 pub use database_file_source::DatabaseFileSource;
-#[cfg(any(feature = "sqlite-cache", all(feature = "memory-cache", not(target_family = "wasm"))))]
+#[cfg(has_ambient_cache)]
 pub use file_source::Cache;
 pub use file_source::{FileSource, FileSourceExt};
 pub use loader::{Loader, LoaderBuilder};
@@ -73,9 +74,9 @@ pub use loader::{Loader, LoaderBuilder};
 pub use memory_cache::MemoryCache;
 pub use online_file_source::OnlineFileSource;
 pub use request::{Callback, Request, Responder};
-pub use resource::{Kind, LoadingMethod, RequestOrder, Resource, StoragePolicy, TileAddressing, TileFormat};
+pub use resource::{Kind, LoadingMethod, Prior, RequestOrder, Resource, StoragePolicy, TileAddressing, TileFormat};
 pub use resource_options::ResourceOptions;
-pub use response::{Data, ResourceError, Response};
+pub use response::{Data, ResourceError, Response, ResponseBody};
 
 #[cfg(test)]
 pub(crate) mod tests;

@@ -162,7 +162,7 @@ fn expired_style_context(dir: &TempDir) -> (Context, Receiver<ResourceRequest>) 
     context.set_resource_provider(move |request: ResourceRequest| {
         // The cached copy is usable, so the revalidation carries its
         // validators rather than its data.
-        if request.resource().prior_caching.expires.is_some() {
+        if request.resource().prior.as_ref().and_then(|prior| prior.caching.expires).is_some() {
             sender.lock().send(request).unwrap();
         } else {
             let _ = request.respond(expired(file_response("test/fixtures/api/empty.json")));
@@ -190,7 +190,7 @@ fn live_revalidation(revalidations: &Receiver<ResourceRequest>) -> ResourceReque
 /// A fresh style with one layer, "revalidated".
 fn revalidated_style() -> Response {
     let style = r#"{"version": 8, "sources": {}, "layers": [{"id": "revalidated", "type": "background"}]}"#;
-    Response { data: Some(Arc::new(style.as_bytes().to_vec())), ..Response::default() }
+    Response::ok(Arc::new(style.as_bytes().to_vec()))
 }
 
 /// A map that shows an expired style from the cache takes the style that
@@ -257,7 +257,7 @@ fn online_fixture(file: &str) -> Response {
 fn revalidated_sprite_json() -> Response {
     let mut index: Value = serde_json::from_str(&read_file("test/fixtures/map/online/sprite.json")).unwrap();
     index["d"] = index["a"].clone();
-    Response { data: Some(Arc::new(index.to_string().into_bytes())), ..Response::default() }
+    Response::ok(Arc::new(index.to_string().into_bytes()))
 }
 
 /// A sprite sheet that expired in the cache loads again once the network
@@ -295,7 +295,7 @@ fn an_expired_sprite_sheet_loads_again_once_the_network_answers() {
                 // The cache asks the network about every copy. These are
                 // current: a new style would replace the one loaded, and its
                 // images, until its own sprite sheet loads.
-                _ => Response { not_modified: true, ..Response::default() },
+                _ => Response::not_modified(),
             }
         }
     });
@@ -326,7 +326,11 @@ fn an_expired_sprite_sheet_loads_again_once_the_network_answers() {
 fn style_switch_evicts_the_glyphs_of_unused_font_stacks() {
     let mut map = StillMap::still();
     let requests = serve(&map.context, |resource| match resource.kind {
-        Kind::Glyphs => Response { no_store: true, ..file_response("test/fixtures/resources/glyphs.pbf") },
+        Kind::Glyphs => {
+            let mut r = file_response("test/fixtures/resources/glyphs.pbf");
+            r.no_store = true;
+            r
+        }
         _ => not_found(),
     });
     let style = |fonts: &[&str]| {

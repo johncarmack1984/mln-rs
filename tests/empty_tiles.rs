@@ -9,7 +9,6 @@ use std::sync::Arc;
 use mln_rs::PitchLimit;
 use mln_rs::mln_engine::camera::TileOptions;
 use mln_rs::mln_engine::image::encode_png;
-use mln_rs::mln_engine::storage::response::{Reason, ResourceError};
 use mln_rs::mln_engine::storage::{Data, Response};
 use mln_rs::mln_style::bitmap::PremultipliedImage;
 use mln_rs::mln_style::size::Size;
@@ -110,22 +109,12 @@ fn a_tile_without_data_draws_its_parent_only_where_a_sparse_tileset_leaves_it_ou
         [0.0, 0.0],
         move |zxy| {
             if zxy != (1, 0, 0) {
-                let mut response = Response::new();
-                response.data = Some(Arc::clone(&tile));
-                return response;
+                return Response::ok(Arc::clone(&tile));
             }
             match answer {
-                Answer::NoContent => {
-                    let mut response = Response::new();
-                    response.no_content = true;
-                    response
-                }
+                Answer::NoContent => Response::no_content(),
                 Answer::NotFound => Response::absent_tile(),
-                Answer::NotFoundError => {
-                    let mut response = Response::new();
-                    response.error = Some(Box::new(ResourceError::new(Reason::NotFound, "not found")));
-                    response
-                }
+                Answer::NotFoundError => Response::not_found("not found"),
             }
         },
     );
@@ -152,9 +141,7 @@ fn a_sparse_tileset_draws_an_ancestor_from_ten_zoom_levels_up(#[case] data_zoom:
             if z != data_zoom {
                 return Response::absent_tile();
             }
-            let mut response = Response::new();
-            response.data = Some(Arc::clone(&tile));
-            response
+            Response::ok(Arc::clone(&tile))
         },
     );
     assert_eq!(pixel(&image, 128, 128), drawn);
@@ -175,9 +162,9 @@ fn an_ancestor_doesnt_draw_over_an_empty_tile_of_a_sparse_raster_tileset() {
     serve(&map.context, move |resource| {
         let tile_data = resource.tile_data.as_ref().expect("tile data");
         match (tile_data.z, tile_data.x, tile_data.y) {
-            (1, 0, 0) => Response { no_content: true, ..Response::default() },
+            (1, 0, 0) => Response::no_content(),
             (1, 1, 0) => Response::absent_tile(),
-            _ => Response { data: Some(Arc::clone(&green)), ..Response::default() },
+            _ => Response::ok(Arc::clone(&green)),
         }
     });
     map.load_json(
@@ -227,11 +214,7 @@ fn a_shared_ancestor_doesnt_paint_over_an_exhausted_sparse_region(#[case] raster
     map.map.set_tile_options(&TileOptions { lod_zoom_tolerance: Some(0.0), ..TileOptions::default() });
     serve(&map.context, move |resource| {
         let tile_data = resource.tile_data.as_ref().expect("tile data");
-        if tile_data.z == 1 {
-            Response { data: Some(Arc::clone(&payload)), ..Response::default() }
-        } else {
-            Response::absent_tile()
-        }
+        if tile_data.z == 1 { Response::ok(Arc::clone(&payload)) } else { Response::absent_tile() }
     });
     let (source, layer) = if raster {
         (
@@ -273,9 +256,9 @@ fn globe_antimeridian_vector_stencil_clips_ancestor_under_empty_sibling() {
     serve(&map.context, move |resource| {
         let tile_data = resource.tile_data.as_ref().expect("tile data");
         match (tile_data.z, tile_data.x, tile_data.y) {
-            (1, 1, 0) => Response { no_content: true, ..Response::default() },
+            (1, 1, 0) => Response::no_content(),
             (1, 0, 0) => Response::absent_tile(),
-            _ => Response { data: Some(Arc::clone(&tile)), ..Response::default() },
+            _ => Response::ok(Arc::clone(&tile)),
         }
     });
     map.load_json(
@@ -308,9 +291,9 @@ fn globe_antimeridian_raster_mask_excludes_empty_sibling() {
     serve(&map.context, move |resource| {
         let tile_data = resource.tile_data.as_ref().expect("tile data");
         match (tile_data.z, tile_data.x, tile_data.y) {
-            (1, 0, 0) => Response { no_content: true, ..Response::default() },
+            (1, 0, 0) => Response::no_content(),
             (1, 1, 0) => Response::absent_tile(),
-            _ => Response { data: Some(Arc::clone(&green)), ..Response::default() },
+            _ => Response::ok(Arc::clone(&green)),
         }
     });
     map.load_json(

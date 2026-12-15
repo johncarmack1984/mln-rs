@@ -70,9 +70,7 @@ fn png(pixel: [u8; 4]) -> Response {
     for texel in image.data.as_chunks_mut::<4>().0 {
         *texel = pixel;
     }
-    let mut response = Response::new();
-    response.data = Some(Arc::new(crate::image::encode_png(&image)));
-    response
+    Response::ok(Arc::new(crate::image::encode_png(&image)))
 }
 
 /// Answers every tile request at once, sea level for the DEM, grey for the
@@ -89,7 +87,7 @@ impl Tiles {
         let source = StubFileSource::new(ResponseType::Synchronous);
         source.set_global_response(move |resource| {
             let data = resource.tile_data.as_ref().expect("only tiles are requested");
-            let tile = CanonicalTileID::new(data.z as u8, data.x as u32, data.y as u32);
+            let tile = CanonicalTileID::new(data.z, data.x, data.y);
             let dem = data.url_template.starts_with("dem/");
             if !dem && *held_ref.lock() == Some(tile) { None } else { Some(Self::response(dem)) }
         });

@@ -183,6 +183,9 @@ pmtiles = { version = "0.28.1", default-features = false }
 # std's SipHash, and seeded per process, so keys from styles and tiles can't
 # be crafted to collide. hashbrown already depends on it.
 foldhash = { version = "0.2.0" }
+# O(1) linked hash map for bounded LRU caches (mln_engine). rusqlite already
+# depends on it.
+hashlink = { version = "0.12.2", default-features = false }
 # Locks without poisoning: a panic while a lock is held doesn't make every
 # later lock panic. wgpu already depends on it.
 parking_lot = { version = "0.12.5" }

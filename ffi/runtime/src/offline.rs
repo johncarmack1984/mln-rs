@@ -2,12 +2,11 @@
 //! [`mln_engine::Context::offline`].
 
 use mln_engine::Offline as EngineOffline;
-use mln_engine::offline::{DatabaseFileSourceExt, RegionDatabase};
-use mln_engine::storage::ResourceError;
 use mln_engine::storage::offline::{
     OfflineRegion, OfflineRegionDefinition, OfflineRegionExpiry, OfflineRegionMetadata, OfflineRegionObserver,
     OfflineRegionStatus,
 };
+use mln_engine::storage::{DatabaseFileSource, ResourceError};
 use mln_style::error::Error;
 
 use crate::completion::{Reply, Resolver};
@@ -131,7 +130,7 @@ impl<'a> Offline<'a> {
 /// with the region. A failure, such as a missing region, changes nothing, and
 /// updates apply in the order they were sent.
 fn update_region(
-    database: &RegionDatabase,
+    database: &DatabaseFileSource,
     core: &RuntimeCore,
     region_id: i64,
     update: OfflineRegionUpdate,

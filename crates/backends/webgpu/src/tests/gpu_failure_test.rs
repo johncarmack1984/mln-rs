@@ -255,11 +255,7 @@ impl FailingMap {
         let size = Size::new(SIDE, SIDE);
         let file_source = Arc::new(StubFileSource::new(ResponseType::Synchronous));
         let dem = Arc::new(sea_level_png());
-        file_source.set_response(Kind::Tile, move |_: &Resource| {
-            let mut response = Response::new();
-            response.data = Some(Arc::clone(&dem));
-            Some(response)
-        });
+        file_source.set_response(Kind::Tile, move |_: &Resource| Some(Response::ok(Arc::clone(&dem))));
         let options = MapOptions { map_mode: mode, size, ..Default::default() };
         let mut map = Map::with_file_source(file_source, options, mln_builtins::registry(), &pool).unwrap();
         let clock = Instant::now();

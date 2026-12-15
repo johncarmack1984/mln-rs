@@ -22,7 +22,7 @@ fn zoom(zoom: f64) -> CameraOptions {
 }
 
 fn no_content() -> Response {
-    Response { no_content: true, ..Response::default() }
+    Response::no_content()
 }
 
 /// A map loads tiles only at the zooms where a layer of their source shows.
@@ -136,8 +136,8 @@ fn globe_tile_drawn_for_its_children_meets_finer_tiles_without_a_gap() {
                 held.lock().push(request);
                 return;
             }
-            served.lock().insert(CanonicalTileID::new(tile.z as u8, tile.x as u32, tile.y as u32));
-            let _ = request.respond(Response { data: Some(Arc::clone(&ocean)), ..Response::default() });
+            served.lock().insert(CanonicalTileID::new(tile.z, tile.x, tile.y));
+            let _ = request.respond(Response::ok(Arc::clone(&ocean)));
         });
     }
     map.load_json(

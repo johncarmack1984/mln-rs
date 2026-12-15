@@ -1344,7 +1344,7 @@ const TILED_STYLE: &str = r##"{"version":8,"sources":{"tiles":{"type":"vector","
 
 /// A tile without content, which loads as an empty tile.
 fn empty_tile() -> Response {
-    Response { no_content: true, ..Response::default() }
+    Response::no_content()
 }
 
 /// A static map of `TILED_STYLE` whose provider holds the first tile
@@ -1487,7 +1487,7 @@ fn a_still_image_that_fails_ends_its_demand() {
         runtime.set_resource_provider(
             |request: ResourceRequest| {
                 let error = ResourceError::new(Reason::Other, "no tile here");
-                let _ = request.respond(Response { error: Some(Box::new(error)), ..Response::default() });
+                let _ = request.respond(Response::error(error));
             },
             r,
         )
@@ -1519,11 +1519,13 @@ struct TileServer {
 impl TileServer {
     fn answer(request: ResourceRequest, revalidation: bool) {
         let caching = Caching { expires: Some(Timestamp::from_secs(4_102_444_800)), ..Caching::default() };
-        let _ = request.respond(Response { caching, not_modified: revalidation, ..empty_tile() });
+        let mut response = if revalidation { Response::not_modified() } else { empty_tile() };
+        response.caching = caching;
+        let _ = request.respond(response);
     }
 
     fn serve(&self, request: ResourceRequest) {
-        let revalidation = request.resource().prior_caching.expires.is_some();
+        let revalidation = request.resource().prior.as_ref().is_some_and(|p| p.caching.expires.is_some());
         if request.resource().kind == Kind::Tile && !revalidation {
             self.loads.fetch_add(1, Ordering::SeqCst);
             if let Some(held) = self.held.lock().as_mut() {

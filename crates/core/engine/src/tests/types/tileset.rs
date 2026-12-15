@@ -164,13 +164,13 @@ impl<K: TestTilesetKind> TestTilesetOrigin<K> {
     /// tile's 404 or response without content is an empty tile.
     fn deliver(&self, res: &Response, cx: &mut LoadContext<'_, '_, Self>) {
         let sparse = self.tileset.as_ref().is_some_and(|tileset| tileset.sparse);
-        let not_found = res.tile_not_found || res.error.as_ref().is_some_and(|e| e.reason == Reason::NotFound);
+        let not_found = res.is_absent_tile() || res.error_ref().is_some_and(|e| e.reason == Reason::NotFound);
         if not_found && sparse {
             cx.missing_down_to(cx.id().canonical.z.saturating_sub(Tileset::SPARSE_REACH));
             return;
         }
-        let empty = res.no_content || not_found;
-        let data = if empty { None } else { res.data.clone() };
+        let empty = res.is_no_content() || not_found;
+        let data = if empty { None } else { res.data().cloned() };
         if K::VECTOR {
             cx.deliver_of::<GeometryTiles>(data.map(|data| TileData::Mvt(MvtTile::new(data))));
         } else {
@@ -222,8 +222,16 @@ impl<K: TestTilesetKind> DataOrigin for TestTilesetOrigin<K> {
         });
         let canonical = cx.id().canonical;
         let format = if K::VECTOR { TileFormat::Mvt } else { TileFormat::Image };
-        let (x, y, z) = (canonical.x as i32, canonical.y as i32, canonical.z as i8);
-        let mut resource = Resource::tile(url, self.pixel_ratio, x, y, z, scheme, format, LoadingMethod::NetworkOnly);
+        let mut resource = Resource::tile(
+            url,
+            self.pixel_ratio,
+            canonical.x,
+            canonical.y,
+            canonical.z,
+            scheme,
+            format,
+            LoadingMethod::NetworkOnly,
+        );
         resource.order = cx.order();
         let mut tile =
             TestTilesetTile { resource, request: None, failed: false, has_data: false, caching: Caching::default() };
@@ -233,8 +241,7 @@ impl<K: TestTilesetKind> DataOrigin for TestTilesetOrigin<K> {
         });
         match taken {
             Some(copy) => {
-                (tile.caching, tile.has_data, tile.resource.prior_caching) =
-                    (copy.caching, true, copy.resource.prior_caching);
+                (tile.caching, tile.has_data, tile.resource.prior) = (copy.caching, true, copy.resource.prior.clone());
             }
             None if self.tileset.is_some() && self.file_source.is_none() => cx.fail(Error::failed("Can't load tile.")),
             None => {}
@@ -249,7 +256,7 @@ impl<K: TestTilesetKind> DataOrigin for TestTilesetOrigin<K> {
         if tile.request.is_none() {
             return;
         }
-        if let Some(error) = res.error.as_ref().filter(|error| error.reason != Reason::NotFound) {
+        if let Some(error) = res.error_ref().filter(|error| error.reason != Reason::NotFound) {
             if !std::mem::replace(&mut tile.failed, true) {
                 tile.has_data = false;
                 cx.fail_retrying(Error::failed(error.message.clone()));
@@ -257,8 +264,10 @@ impl<K: TestTilesetKind> DataOrigin for TestTilesetOrigin<K> {
             return;
         }
         tile.failed = false;
-        if res.not_modified {
-            tile.resource.prior_caching = res.caching;
+        if res.is_not_modified() {
+            if let Some(prior) = &mut tile.resource.prior {
+                prior.caching = res.caching;
+            }
         } else {
             tile.resource.set_prior(&res);
         }
@@ -269,7 +278,7 @@ impl<K: TestTilesetKind> DataOrigin for TestTilesetOrigin<K> {
             usable_until: res.caching.usable_until(),
         });
         cx.report(TileOperation::LoadFromNetwork);
-        if res.not_modified {
+        if res.is_not_modified() {
             cx.keep_data();
         } else {
             self.deliver(&res, cx);

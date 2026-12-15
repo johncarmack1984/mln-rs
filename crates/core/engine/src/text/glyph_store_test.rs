@@ -394,15 +394,11 @@ fn pbf_range() -> GlyphRange {
 }
 
 fn data(bytes: Arc<Vec<u8>>) -> Response {
-    let mut response = Response::new();
-    response.data = Some(bytes);
-    response
+    Response::ok(bytes)
 }
 
 fn failure(reason: Reason) -> Response {
-    let mut response = Response::new();
-    response.error = Some(Box::new(ResourceError::new(reason, "Failed by the test case")));
-    response
+    Response::error(ResourceError::new(reason, "Failed by the test case"))
 }
 
 /// Answers every request with the fixture at `path`.
@@ -1486,14 +1482,7 @@ fn failed_fallback_face_and_missing_local_glyph_falls_back_to_pbf() {
     }])));
     fixture.respond(|resource| {
         if resource.url == "missing-fallback.ttf" {
-            Some(Response {
-                error: Some(Box::new(ResourceError {
-                    reason: Reason::NotFound,
-                    message: "missing".to_owned(),
-                    retry_after: None,
-                })),
-                ..Response::default()
-            })
+            Some(Response::not_found("missing"))
         } else {
             serve(CJK_GLYPHS)(resource)
         }

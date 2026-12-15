@@ -32,7 +32,7 @@ fn styled_map() -> (TestRuntime, Map) {
         runtime.set_resource_provider(
             |request: ResourceRequest| {
                 let error = ResourceError::new(Reason::NotFound, "the style tests serve nothing");
-                drop(request.respond(Response { error: Some(Box::new(error)), ..Response::default() }));
+                drop(request.respond(Response::error(error)));
             },
             r,
         )

@@ -15,7 +15,7 @@ use crate::storage::chrono::{Timestamp, now, rfc1123};
 use crate::storage::database_file_source::DatabaseFileSource;
 use crate::storage::file_source::{Cache, FileSource};
 use crate::storage::loader::Loader;
-use crate::storage::resource::{Kind, LoadingMethod, Resource, StoragePolicy};
+use crate::storage::resource::{Kind, LoadingMethod, Prior, Resource, StoragePolicy};
 use crate::storage::resource_transform::{FinishedCallback, Transformed};
 use crate::storage::response::{Caching, Data, Reason, Response};
 
@@ -51,13 +51,18 @@ fn routes() -> impl Fn(&Resource) -> Reply + Send + Sync + 'static {
                 let n = cached.fetch_add(1, Ordering::SeqCst) + 1;
                 Reply::ok(&format!("Response {n}")).header("Cache-Control", "max-age=30")
             }
-            "/revalidate-same" if resource.prior_etag.as_deref() == Some("snowfall") => revalidated(),
+            "/revalidate-same" if resource.prior.as_ref().and_then(|p| p.etag.as_deref()) == Some("snowfall") => {
+                revalidated()
+            }
             "/revalidate-same" => {
                 Reply::ok("Response").header("ETag", "snowfall").header("Cache-Control", "must-revalidate")
             }
             // A request sends `If-Modified-Since` only when it has no ETag.
             "/revalidate-modified"
-                if resource.prior_etag.is_none() && resource.prior_modified.is_some_and(|m| m >= JAN_1_2015) =>
+                if resource
+                    .prior
+                    .as_ref()
+                    .is_some_and(|p| p.etag.is_none() && p.modified.is_some_and(|m| m >= JAN_1_2015)) =>
             {
                 revalidated()
             }
@@ -95,7 +100,7 @@ impl Sources {
 
     fn serving(network: Network) -> Self {
         let online: Arc<dyn FileSource> = Arc::<crate::storage::OnlineFileSource>::clone(&network.source);
-        let database = Arc::new(DatabaseFileSource::new(":memory:", Some(Arc::clone(&online))));
+        let database = Arc::new(DatabaseFileSource::new(":memory:"));
         let loader = Loader::builder(&super::pool())
             .network(online)
             .database(Arc::<DatabaseFileSource>::clone(&database))
@@ -124,7 +129,7 @@ impl Sources {
 }
 
 fn data(res: &Response) -> &[u8] {
-    res.data.as_deref().map(Vec::as_slice).expect("data")
+    res.data().map(|d| d.as_slice()).expect("data")
 }
 
 fn bytes(s: &str) -> Data {
@@ -136,8 +141,7 @@ fn hours_from_now(hours: i64) -> Timestamp {
 }
 
 fn cached_value(expires: Timestamp) -> Response {
-    let mut response = Response::new();
-    response.data = Some(bytes("Cached value"));
+    let mut response = Response::ok(bytes("Cached value"));
     response.caching.expires = Some(expires);
     response
 }
@@ -155,7 +159,7 @@ fn a_cached_response_answers_a_later_request_unless_it_is_volatile() {
         resource.storage_policy = policy;
 
         let first = sources.answer(&resource);
-        assert_eq!((None, b"Response 1".as_slice()), (first.error.clone(), data(&first)));
+        assert_eq!((None, b"Response 1".as_slice()), (first.error_ref(), data(&first)));
         assert!(first.caching.expires.is_some() && !first.caching.must_revalidate);
         // The server would answer "Response 2".
         let second = sources.answer(&resource);
@@ -178,14 +182,14 @@ fn a_copy_that_must_revalidate_waits_for_the_server() {
         let mut sources = Sources::new();
         let resource = Resource::new(Kind::Unknown, url(path));
         let check = |res: &Response| {
-            assert_eq!(None, res.error, "{path}");
+            assert!(!res.is_error(), "{path}");
             assert!(res.caching.must_revalidate, "{path}");
             assert_eq!(validators, (res.modified, res.etag.as_deref()), "{path}");
         };
 
         let first = sources.answer(&resource);
         check(&first);
-        assert!(stale_at_once(&first) && !first.not_modified, "{path}");
+        assert!(stale_at_once(&first) && !first.is_not_modified(), "{path}");
         assert_eq!(b"Response", data(&first));
 
         let (request, answers) = sources.network.request_from(&sources.loader, &resource);
@@ -196,10 +200,10 @@ fn a_copy_that_must_revalidate_waits_for_the_server() {
         drop(request);
         let answers = answers.lock();
         check(&answers[0]);
-        assert!(!answers[0].not_modified, "the requester's first sight of it: {path}");
+        assert!(!answers[0].is_not_modified(), "the requester's first sight of it: {path}");
         assert_eq!(b"Response", data(&answers[0]));
         check(&answers[1]);
-        assert!(answers[1].not_modified && answers[1].data.is_none(), "{path}");
+        assert!(answers[1].is_not_modified() && answers[1].data().is_none(), "{path}");
         assert!(answers[1].caching.expires.is_some(), "{path}");
     }
 }
@@ -210,7 +214,7 @@ fn a_copy_whose_etag_changed_is_replaced() {
     let resource = Resource::new(Kind::Unknown, url("/revalidate-etag"));
     for n in 1..=2 {
         let res = sources.answer(&resource);
-        assert_eq!(None, res.error);
+        assert!(!res.is_error());
         assert_eq!(format!("Response {n}").as_bytes(), data(&res));
         assert_eq!(Some(format!("response-{n}")), res.etag);
         assert!(stale_at_once(&res) && res.caching.must_revalidate);
@@ -227,7 +231,7 @@ fn a_request_made_again_after_a_cancel_is_answered() {
     drop(cancelled);
 
     let res = sources.answer(&resource);
-    assert_eq!((None, b"Hello World!".as_slice()), (res.error.clone(), data(&res)));
+    assert_eq!((None, b"Hello World!".as_slice()), (res.error_ref(), data(&res)));
     assert!(stale_at_once(&res));
     assert!(not_answered.lock().is_empty());
 }
@@ -240,16 +244,16 @@ fn a_cache_only_request_returns_the_copy_fresh_or_stale() {
         sources.database.put(&resource, &cached_value(expires));
 
         let res = answer(&sources.loader, &resource);
-        assert_eq!((None, b"Cached value".as_slice()), (res.error.clone(), data(&res)));
+        assert_eq!((None, b"Cached value".as_slice()), (res.error_ref(), data(&res)));
         assert_eq!(Some(expires), res.caching.expires);
     }
 
     let sources = Sources::new();
     let resource = Resource::with_tile_data(Kind::Unknown, url("/test"), None, LoadingMethod::CacheOnly);
     let res = answer(&sources.loader, &resource);
-    let error = res.error.as_ref().expect("an error");
+    let error = res.error_ref().expect("an error");
     assert_eq!((Reason::NotFound, "Not found in offline database"), (error.reason, error.message.as_str()));
-    assert!(res.data.is_none());
+    assert!(res.data().is_none());
 }
 
 /// A network-only request asks the server with the validators it carries,
@@ -273,19 +277,25 @@ fn a_network_only_request_skips_the_cache() {
         let mut sources = Sources::new();
         let mut resource = Resource::new(Kind::Unknown, url(case.path));
         resource.loading_method = LoadingMethod::NetworkOnly;
-        resource.prior_etag = case.prior_etag.map(str::to_owned);
-        resource.prior_modified = case.prior_modified;
+        if case.prior_etag.is_some() || case.prior_modified.is_some() {
+            resource.prior = Some(Prior {
+                etag: case.prior_etag.map(str::to_owned),
+                modified: case.prior_modified,
+                caching: Caching::default(),
+                withheld: None,
+            });
+        }
         sources.database.put(&resource, &cached_value(hours_from_now(1)));
         // The 304 says max-age=60, counted from no earlier than the request.
         let requested = now();
 
         let res = sources.answer(&resource);
         let label = (case.path, case.prior_etag, case.prior_modified);
-        assert_eq!(None, res.error, "{label:?}");
-        assert_eq!(case.not_modified, res.not_modified, "{label:?}");
+        assert!(!res.is_error(), "{label:?}");
+        assert_eq!(case.not_modified, res.is_not_modified(), "{label:?}");
         assert!(res.caching.must_revalidate, "{label:?}");
         if case.not_modified {
-            assert!(res.data.is_none(), "{label:?}");
+            assert!(res.data().is_none(), "{label:?}");
             assert!(Some(Timestamp::from_secs(requested.secs_since_epoch() + 60)) <= res.caching.expires, "{label:?}");
         } else {
             assert_eq!(b"Response", data(&res), "{label:?}");
@@ -303,12 +313,12 @@ fn the_resource_transform_rewrites_urls_until_cleared() {
         done(Ok(Transformed { url, ..Transformed::default() }));
     })));
     let res = sources.answer(&Resource::new(Kind::Unknown, "localhost://test"));
-    assert_eq!((None, b"Hello World!".as_slice()), (res.error.clone(), data(&res)));
+    assert_eq!((None, b"Hello World!".as_slice()), (res.error_ref(), data(&res)));
     assert_eq!(vec![url("/test")], sources.network.server.requested());
 
     sources.network.source.set_resource_transform(None);
     let res = sources.answer(&Resource::new(Kind::Unknown, url("/test")));
-    assert_eq!((None, b"Hello World!".as_slice()), (res.error.clone(), data(&res)));
+    assert_eq!((None, b"Hello World!".as_slice()), (res.error_ref(), data(&res)));
 }
 
 /// A cache-only request returns a stale copy that must revalidate, which the
@@ -326,21 +336,23 @@ fn a_stale_copy_that_must_revalidate_is_revalidated_with_the_server() {
     sources.database.put(&resource, &cached);
 
     let res = answer(&sources.loader, &resource);
-    assert_eq!(None, res.error);
-    assert!(!res.caching.is_usable(now()) && !res.not_modified);
+    assert!(!res.is_error());
+    assert!(!res.caching.is_usable(now()) && !res.is_not_modified());
     assert_eq!(b"Cached value", data(&res));
     assert_eq!((cached.caching, cached.modified, cached.etag), (res.caching, res.modified, res.etag.clone()));
 
     resource.loading_method = LoadingMethod::NetworkOnly;
-    resource.prior_etag = res.etag;
-    resource.prior_modified = res.modified;
-    resource.prior_caching.expires = res.caching.expires;
-    // Not what the cache holds: the loader doesn't read the cache again.
-    resource.prior_data = Some(bytes("Prior value"));
+    resource.prior = Some(Prior {
+        etag: res.etag,
+        modified: res.modified,
+        caching: Caching { expires: res.caching.expires, must_revalidate: false },
+        // Not what the cache holds: the loader doesn't read the cache again.
+        withheld: Some(bytes("Prior value")),
+    });
     let res = sources.answer(&resource);
-    assert_eq!(None, res.error);
+    assert!(!res.is_error());
     // The requester sees the data for the first time from this request.
-    assert!(!res.not_modified);
+    assert!(!res.is_not_modified());
     assert_eq!(b"Prior value", data(&res));
     assert!(Some(now()) <= res.caching.expires && res.caching.must_revalidate);
     assert_eq!((Some(DEC_1_2014), Some("snowfall")), (res.modified, res.etag.as_deref()));
@@ -354,8 +366,8 @@ fn revalidating_a_cached_copy_waits_behind_new_resources() {
     let resource =
         |n: u32| Resource::with_tile_data(Kind::Unknown, url(&format!("/load/{n}")), None, LoadingMethod::All);
     for n in [3, 4] {
-        let mut response = cached_value(hours_from_now(-1));
-        response.data = Some(bytes(&format!("Cached Request {n}")));
+        let mut response = Response::ok(bytes(&format!("Cached Request {n}")));
+        response.caching.expires = Some(hours_from_now(-1));
         sources.database.put(&resource(n), &response);
     }
     sources.network.source.set_maximum_concurrent_requests(1);
@@ -385,17 +397,16 @@ fn revalidating_a_cached_copy_waits_behind_new_resources() {
 /// revalidates it comes as not modified.
 #[test]
 fn a_revalidated_copy_is_not_delivered_twice() {
-    let mut cached = Response::new();
-    cached.data = Some(bytes("data"));
+    let mut cached = Response::ok(bytes("data"));
     cached.etag = Some("snowfall".to_owned());
     let answers = Sources::new().answers_with_cached(&url("/revalidate-same"), &cached, 2);
 
     for res in &answers {
-        assert_eq!((None, None, Some("snowfall")), (res.error.clone(), res.modified, res.etag.as_deref()));
+        assert_eq!((None, None, Some("snowfall")), (res.error_ref(), res.modified, res.etag.as_deref()));
     }
     assert_eq!(b"data", data(&answers[0]));
-    assert!(!answers[0].not_modified);
-    assert!(answers[1].not_modified && answers[1].data.is_none());
+    assert!(!answers[0].is_not_modified());
+    assert!(answers[1].is_not_modified() && answers[1].data().is_none());
 }
 
 #[test]
@@ -403,8 +414,7 @@ fn a_request_no_source_accepts_is_unsupported() {
     let loader = Loader::builder(&super::pool()).build();
     let resource = Resource::with_tile_data(Kind::Unknown, "http://example.com/x.json", None, LoadingMethod::All);
     let res = answer(&loader, &resource);
-    assert!(res.no_content);
-    assert_eq!("Unsupported resource request.", res.error.unwrap().message);
+    assert_eq!("Unsupported resource request.", res.error_ref().unwrap().message);
 }
 
 fn with_caching(mut response: Response, change: impl FnOnce(&mut Caching)) -> Response {
@@ -435,9 +445,9 @@ fn a_stale_copy_shows_when_the_server_cant_be_reached() {
     let stale = cached_value(hours_from_now(-1));
     let answers = unreachable().answers_with_cached(&url("/test"), &stale, 2);
     assert_eq!(b"Cached value", data(&answers[0]));
-    assert_eq!(Reason::Connection, answers[1].error.as_ref().expect("an error").reason);
+    assert_eq!(Reason::Connection, answers[1].error_ref().expect("an error").reason);
 
     let must_revalidate = with_caching(stale, |caching| caching.must_revalidate = true);
     let answers = unreachable().answers_with_cached(&url("/test"), &must_revalidate, 1);
-    assert_eq!(Reason::Connection, answers[0].error.as_ref().expect("an error").reason);
+    assert_eq!(Reason::Connection, answers[0].error_ref().expect("an error").reason);
 }

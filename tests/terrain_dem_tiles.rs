@@ -115,7 +115,7 @@ fn serve_far_dem(context: &Context) -> DemRequests {
         if far {
             counts.far.fetch_add(1, Ordering::SeqCst);
         }
-        Response { data: Some(Arc::clone(if far { &high } else { &low })), ..Response::default() }
+        Response::ok(Arc::clone(if far { &high } else { &low }))
     });
     requests
 }

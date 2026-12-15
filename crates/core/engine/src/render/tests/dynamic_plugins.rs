@@ -602,9 +602,7 @@ fn a_draw_resource_loads_after_its_tile_draws_and_remakes_the_tiles_resources() 
     let recorded = Arc::clone(&requests);
     stub.set_response(crate::storage::Kind::Plugin, move |resource| {
         recorded.lock().push(resource.url.clone());
-        let mut response = crate::storage::Response::new();
-        response.data = Some(Arc::new(b"car".to_vec()));
-        Some(response)
+        Some(crate::storage::Response::ok(Arc::new(b"car".to_vec())))
     });
     let file_source: Arc<dyn crate::storage::FileSource> = Arc::<StubFileSource>::clone(&stub);
 
@@ -694,9 +692,7 @@ fn literal_match_over_file_url_is_trusted() {
 
     let stub = Arc::new(StubFileSource::new(ResponseType::Synchronous));
     stub.set_response(crate::storage::Kind::Plugin, |resource| {
-        let mut response = crate::storage::Response::new();
-        response.data = Some(Arc::new(resource.url.as_bytes().to_vec()));
-        Some(response)
+        Some(crate::storage::Response::ok(Arc::new(resource.url.as_bytes().to_vec())))
     });
     let file_source: Arc<dyn crate::storage::FileSource> = Arc::<StubFileSource>::clone(&stub);
     let pool = crate::exec::pool::Pool::local();
@@ -847,11 +843,7 @@ fn layout_resources_wait_for_decode_once_and_supply_draw() {
     );
 
     let stub = Arc::new(StubFileSource::new(ResponseType::Manual));
-    stub.set_response(crate::storage::Kind::Plugin, |_| {
-        let mut response = crate::storage::Response::new();
-        response.data = Some(Arc::new(b"oak".to_vec()));
-        Some(response)
-    });
+    stub.set_response(crate::storage::Kind::Plugin, |_| Some(crate::storage::Response::ok(Arc::new(b"oak".to_vec()))));
     let file_source: Arc<dyn crate::storage::FileSource> = Arc::<StubFileSource>::clone(&stub);
     let pool = crate::exec::pool::Pool::local();
     let mut renderer = TestRenderer::with_registry(Size::new(64, 64), Arc::clone(&registry), &pool);
@@ -967,14 +959,11 @@ fn paint_resources_load_switch_hide_and_retry_on_new_still() {
     let fail_down_cb = Arc::clone(&fail_down);
     let stub = Arc::new(StubFileSource::new(ResponseType::Manual));
     stub.set_response(crate::storage::Kind::Plugin, move |resource| {
-        let mut response = crate::storage::Response::new();
         if resource.url.contains("down") && fail_down_cb.load(std::sync::atomic::Ordering::Relaxed) {
-            response.error = Some(Box::new(crate::storage::response::ResourceError {
-                reason: crate::storage::response::Reason::Connection,
-                message: "connection failed".to_owned(),
-                retry_after: None,
-            }));
-            return Some(response);
+            return Some(crate::storage::Response::error(crate::storage::response::ResourceError::new(
+                crate::storage::response::Reason::Connection,
+                "connection failed",
+            )));
         }
         let body = if resource.url.contains("puck") {
             b"puck".to_vec()
@@ -983,8 +972,7 @@ fn paint_resources_load_switch_hide_and_retry_on_new_still() {
         } else {
             b"recovered".to_vec()
         };
-        response.data = Some(Arc::new(body));
-        Some(response)
+        Some(crate::storage::Response::ok(Arc::new(body)))
     });
     let file_source: Arc<dyn crate::storage::FileSource> = Arc::<StubFileSource>::clone(&stub);
     let pool = crate::exec::pool::Pool::local();
@@ -2111,9 +2099,7 @@ fn layout_resource_and_late_style_image_dependency_resolve_in_two_stages() {
 
     let stub = Arc::new(StubFileSource::new(ResponseType::Manual));
     stub.set_response(crate::storage::Kind::Plugin, |_resource| {
-        let mut response = crate::storage::Response::new();
-        response.data = Some(Arc::new(b"late-badge".to_vec()));
-        Some(response)
+        Some(crate::storage::Response::ok(Arc::new(b"late-badge".to_vec())))
     });
     let file_source: Arc<dyn crate::storage::FileSource> = Arc::<StubFileSource>::clone(&stub);
     let pool = crate::exec::pool::Pool::local();

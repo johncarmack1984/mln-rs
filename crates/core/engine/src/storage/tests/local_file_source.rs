@@ -5,7 +5,7 @@ use crate::storage::constants::FILE_PROTOCOL;
 use crate::storage::file_source::FileSource;
 use crate::storage::local_file_source::LocalFileSource;
 use crate::storage::resource::{Kind, Resource};
-use crate::storage::response::{Reason, Response};
+use crate::storage::response::{Reason, Response, ResponseBody};
 
 /// A `file://` URL for `path`, percent-encoding everything but unreserved
 /// characters, '/' and ':'.
@@ -44,9 +44,9 @@ fn local_file_source() -> LocalFileSource {
 
 /// The data of `res`, or its error's reason and message.
 fn outcome(res: &Response) -> Result<&[u8], (Reason, &str)> {
-    match (&res.error, &res.data) {
-        (None, Some(data)) => Ok(data),
-        (Some(error), None) => Err((error.reason, &error.message)),
+    match &res.body {
+        ResponseBody::Data(data) => Ok(data),
+        ResponseBody::Error(error) => Err((error.reason, &error.message)),
         _ => panic!("{res:?}"),
     }
 }
@@ -109,7 +109,7 @@ fn a_file_url_answers_with_the_files_bytes_or_an_error() {
         }
     }
     let res = answer(&fs, &Resource::new(Kind::Unknown, missing));
-    assert!(res.error.unwrap().message.ends_with("does_not_exist"));
+    assert!(res.error_ref().unwrap().message.ends_with("does_not_exist"));
 }
 
 #[test]

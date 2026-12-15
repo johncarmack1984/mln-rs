@@ -27,7 +27,6 @@
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak, mpsc};
-use std::thread::JoinHandle;
 use std::time::Duration;
 
 use parking_lot::Mutex;
@@ -42,10 +41,9 @@ use ureq::unversioned::transport::{
     Transport as UreqTransport,
 };
 
-use crate::storage::chrono::rfc1123;
-use crate::storage::http_file_source::{
-    HttpTransport, Transfer, TransferRequest, accept_header, range_header, range_ignored, range_not_supported_error,
-    same_origin,
+use crate::storage::http_transport::{
+    BlockingHttpPool, HttpTransport, RawResponse, TransferRequest, build_request_headers, range_ignored,
+    range_not_supported_error, same_origin,
 };
 use crate::storage::redirect::redirect_url;
 use crate::storage::resource::Resource;
@@ -146,7 +144,7 @@ fn start_attempt<A: Connector>(
     let run_connector = Arc::clone(&details.run_connector);
     let register_shutdown = Arc::clone(&details.register_shutdown);
     let per_address = Arc::clone(per_address);
-    crate::exec::thread::spawn("HTTPFileSource connect", move || {
+    crate::exec::thread::spawn("HTTPTransport connect", move || {
         // TcpConnector doesn't resolve; a resolver is only required.
         let resolver = DefaultResolver::default();
         let mut addrs = resolver.empty();
@@ -312,34 +310,22 @@ impl UreqTransport for Interruptible {
     }
 }
 
-/// The ureq transport: requests wait in a queue for the next free one
-/// of its worker threads, which runs the transfer.
+/// The ureq transport: requests run on a demand-grown [`BlockingHttpPool`].
 ///
 /// Dropping it ends the workers: their transfers fail at once, except a
 /// name lookup or a TCP connect, which nothing interrupts. It waits up to
 /// `STOP_TIMEOUT` for them, and a worker still in one after that ends alone
 /// once it returns, without finishing its request.
 pub(crate) struct Transport {
-    requests: Option<mpsc::Sender<TransferRequest>>,
+    pool: BlockingHttpPool,
     client: Arc<OnceLock<Client>>,
     stopping: Arc<AtomicBool>,
-    workers: Vec<JoinHandle<()>>,
-    /// Disconnects once every worker has returned.
-    ended: Mutex<mpsc::Receiver<()>>,
 }
 
-/// How long dropping a [`Transport`] waits for its workers. Shutting the
-/// agent down ends their reads, writes and TLS handshakes at once, so only
-/// a name lookup or a TCP connect lasts longer, which the operating system
-/// gives up on after tens of seconds or minutes: a bound that long would
-/// hold up a host that drops its runtime, and a second covers a lookup or
-/// connect that is merely slow.
-const STOP_TIMEOUT: Duration = Duration::from_secs(1);
-
 impl Transport {
-    /// Starts as many workers as the online file source's default
-    /// maximum of concurrent requests. Their client is made with the first
-    /// transfer.
+    /// Creates a transport whose worker pool grows on demand up to the online
+    /// file source's default maximum of concurrent requests. Their client is
+    /// made with the first transfer.
     pub(crate) fn new(user_agent: &Arc<str>) -> Self {
         Self::with_client(user_agent, Client::new)
     }
@@ -348,23 +334,25 @@ impl Transport {
     fn with_client(user_agent: &Arc<str>, make: fn(&str) -> Client) -> Self {
         let client = Arc::new(OnceLock::new());
         let stopping = Arc::new(AtomicBool::new(false));
-        let (requests, receiver) = mpsc::channel::<TransferRequest>();
-        let (running, ended) = mpsc::channel::<()>();
-        let receiver = Arc::new(Mutex::new(receiver));
-        let workers = (0..WORKERS)
-            .filter_map(|i| {
-                let worker = Worker {
-                    client: Arc::clone(&client),
-                    user_agent: Arc::clone(user_agent),
-                    make,
-                    requests: Arc::clone(&receiver),
-                    stopping: Arc::clone(&stopping),
-                    _running: running.clone(),
-                };
-                crate::exec::thread::spawn(format!("HTTPFileSource {i}"), move || worker.run()).ok()
-            })
-            .collect();
-        Transport { requests: Some(requests), client, stopping, workers, ended: Mutex::new(ended) }
+        let pool = BlockingHttpPool::new(WORKERS, {
+            let client = Arc::clone(&client);
+            let user_agent = Arc::clone(user_agent);
+            let stopping = Arc::clone(&stopping);
+            move |request| {
+                let client = client.get_or_init(|| make(&user_agent));
+                if stopping.load(Ordering::SeqCst) {
+                    return;
+                }
+                let interrupt = Arc::new(Interrupt::default());
+                let cancel = Arc::clone(&interrupt);
+                request.set_cancel_handler(move || cancel.cancel());
+                TRANSFER.set(Some(Arc::clone(&interrupt)));
+                let transfer = client.transfer(request.resource(), request.headers());
+                TRANSFER.set(None);
+                request.finish(transfer);
+            }
+        });
+        Transport { pool, client, stopping }
     }
 }
 
@@ -373,59 +361,17 @@ impl Drop for Transport {
         // Set first: a worker that checks it unset has its client made
         // already, which the shutdown below reaches.
         self.stopping.store(true, Ordering::SeqCst);
-        self.requests = None;
-        if let Some(client) = self.client.get() {
-            client.agent.clone().shutdown();
-        }
-        if matches!(self.ended.get_mut().recv_timeout(STOP_TIMEOUT), Err(mpsc::RecvTimeoutError::Disconnected)) {
-            for worker in self.workers.drain(..) {
-                let _ = worker.join();
+        self.pool.shut_down(|| {
+            if let Some(client) = self.client.get() {
+                client.agent.clone().shutdown();
             }
-        }
+        });
     }
 }
 
 impl HttpTransport for Transport {
     fn start(&self, request: TransferRequest) {
-        if let Some(requests) = &self.requests {
-            let _ = requests.send(request);
-        }
-    }
-}
-
-/// A worker thread of a [`Transport`].
-struct Worker {
-    client: Arc<OnceLock<Client>>,
-    user_agent: Arc<str>,
-    make: fn(&str) -> Client,
-    requests: Arc<Mutex<mpsc::Receiver<TransferRequest>>>,
-    stopping: Arc<AtomicBool>,
-    /// Tells the transport that the worker returned, when it drops.
-    _running: mpsc::Sender<()>,
-}
-
-impl Worker {
-    fn run(self) {
-        loop {
-            let request = self.requests.lock().recv();
-            let Ok(request) = request else {
-                return; // the transport is gone
-            };
-            if request.is_cancelled() {
-                continue;
-            }
-            let client = self.client.get_or_init(|| (self.make)(&self.user_agent));
-            if self.stopping.load(Ordering::SeqCst) {
-                return;
-            }
-            let interrupt = Arc::new(Interrupt::default());
-            let cancel = Arc::clone(&interrupt);
-            request.set_cancel_handler(move || cancel.cancel());
-            TRANSFER.set(Some(Arc::clone(&interrupt)));
-            let transfer = client.transfer(request.resource(), request.headers());
-            TRANSFER.set(None);
-            request.finish(transfer);
-        }
+        self.pool.start(request);
     }
 }
 
@@ -498,7 +444,7 @@ impl Client {
     }
 
     /// Fetches `resource` with the host's `headers`.
-    fn transfer(&self, resource: &Resource, headers: &[(String, String)]) -> Result<Transfer, Box<ResourceError>> {
+    fn transfer(&self, resource: &Resource, headers: &[(String, String)]) -> Result<RawResponse, Box<ResourceError>> {
         let mut url = resource.url.clone();
         let mut headers = headers;
         let mut redirects = 0;
@@ -538,7 +484,7 @@ impl Client {
             } else {
                 Ok(Vec::new())
             };
-            return Ok(Transfer { status, headers: response_headers, body, stale: false });
+            return Ok(RawResponse { status, headers: response_headers, body, stale: false });
         }
     }
 
@@ -552,25 +498,8 @@ impl Client {
         follows_redirects: bool,
     ) -> Result<ureq::http::Response<ureq::Body>, Box<ResourceError>> {
         let mut request = self.agent.get(url);
-        if let Some(range) = range_header(resource) {
-            // A range of a compressed body isn't a range of the resource.
-            request = request.header("Range", range).header("Accept-Encoding", "identity");
-        }
-
-        // If there's already a response, set the correct etags/modified headers to
-        // make sure we are getting a 304 response if possible. This avoids
-        // redownloading unchanged data.
-        if let Some(prior_etag) = &resource.prior_etag {
-            request = request.header("If-None-Match", prior_etag.as_str());
-        } else if let Some(prior_modified) = resource.prior_modified {
-            request = request.header("If-Modified-Since", rfc1123(prior_modified));
-        }
-        if let Some(accept) = accept_header(resource, headers) {
-            request = request.header("Accept", accept);
-        }
-
-        for (name, value) in headers {
-            request = request.header(name.as_str(), value.as_str());
+        for (name, value) in build_request_headers(resource, headers, None) {
+            request = request.header(&name, &value);
         }
         if follows_redirects {
             request.config().max_redirects(0).build().call().map_err(|e| Box::new(error(&e)))
@@ -586,13 +515,14 @@ mod tests {
     use std::net::{TcpListener, TcpStream};
     use std::sync::Barrier;
     use std::sync::atomic::AtomicUsize;
+    use std::thread::JoinHandle;
 
     use ureq::config::Config;
     use ureq::http::Uri;
     use ureq::unversioned::resolver::ResolvedSocketAddrs;
 
     use super::*;
-    use crate::storage::http_file_source::USER_AGENT;
+    use crate::storage::http_transport::USER_AGENT;
 
     /// Resolves every host to `addrs`, in order.
     #[derive(Debug)]

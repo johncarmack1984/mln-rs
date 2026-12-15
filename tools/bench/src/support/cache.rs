@@ -2,7 +2,7 @@
 //! source, in memory, which a scenario waits for after each request so that
 //! its answers come at the same step on every run.
 
-use std::sync::{Arc, mpsc};
+use std::sync::Arc;
 
 use mln_engine::storage::{Cache, DatabaseFileSource, FileSource, Resource, Responder, Response};
 
@@ -18,24 +18,14 @@ pub(crate) struct DiskCache {
 impl DiskCache {
     /// An empty cache.
     pub(crate) fn new() -> Arc<DiskCache> {
-        Arc::new(DiskCache { database: DatabaseFileSource::new(":memory:", None) })
-    }
-
-    /// Waits until the database has done what it was sent.
-    fn wait(&self) {
-        let (done, wait) = mpsc::channel();
-        // The database runs what it's sent in order: this runs after it.
-        self.database.invoke(move |_| {
-            let _ = done.send(());
-        });
-        wait.recv().expect("the database answers");
+        Arc::new(DiskCache { database: DatabaseFileSource::new(":memory:") })
     }
 }
 
 impl FileSource for DiskCache {
     fn load(&self, resource: &Resource, responder: Responder) {
         self.database.load(resource, responder);
-        self.wait();
+        self.database.flush();
     }
 
     fn can_request(&self, resource: &Resource) -> bool {
@@ -50,6 +40,6 @@ impl FileSource for DiskCache {
 impl Cache for DiskCache {
     fn put(&self, resource: &Resource, response: &Response) {
         self.database.put(resource, response);
-        self.wait();
+        self.database.flush();
     }
 }

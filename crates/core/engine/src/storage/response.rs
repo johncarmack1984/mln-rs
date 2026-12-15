@@ -38,52 +38,108 @@ impl ResourceError {
     }
 }
 
-/// The answer to a request. A clone copies the error and shares the data.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// What a resource request resolved to.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ResponseBody {
+    /// A body of bytes.
+    Data(Data),
+    /// A successful empty response (e.g., 204 No Content).
+    #[default]
+    NoContent,
+    /// A tile that the tileset or archive does not contain (e.g., 404 on a tile).
+    AbsentTile,
+    /// A 304 Not Modified confirming the requester's prior copy is still current.
+    NotModified,
+    /// The request failed.
+    Error(Box<ResourceError>),
+}
+
+/// The answer to a request. A clone copies metadata and shares the body bytes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Response {
-    /// Why the request failed; `None` when it succeeded.
-    pub error: Option<Box<ResourceError>>,
-
-    /// The response has no body: a 204 No Content, or a tile the tileset
-    /// doesn't have.
-    pub no_content: bool,
-
-    /// A 304 Not Modified: the requester's copy is still current.
-    pub not_modified: bool,
-
-    /// The data is the copy the request carried (`Resource::prior_data`),
-    /// which a 304 delivered: a cache that stored that copy has its data
-    /// already.
-    pub prior: bool,
-
-    /// Set, with `no_content`, for a tile the tileset doesn't have: a 404
-    /// Not Found for a tile, or a tile that an archive leaves out. A tile
-    /// loader tells it apart from a tile with nothing in it.
-    pub tile_not_found: bool,
-
-    /// The body, except for an error, a 304 or no content.
-    pub data: Option<Data>,
-
+    pub body: ResponseBody,
     pub modified: Option<Timestamp>,
     pub etag: Option<String>,
-
     /// How the data may be cached and reused. A response that never expires,
     /// as a local file's, has the default rules.
     pub caching: Caching,
-    /// The response must not be stored.
+    /// The response must not be stored in caches.
     pub no_store: bool,
 }
 
 impl Response {
+    /// An empty successful response (`NoContent`) with default caching metadata.
     #[must_use]
-    pub fn new() -> Self {
+    pub fn no_content() -> Self {
         Self::default()
     }
 
-    /// The answer for a tile that the tileset doesn't have.
+    /// A successful response carrying `data`.
+    #[must_use]
+    pub fn ok(data: Data) -> Self {
+        Response { body: ResponseBody::Data(data), ..Self::default() }
+    }
+
+    /// The answer for a tile that the tileset or archive doesn't have.
     #[must_use]
     pub fn absent_tile() -> Self {
-        Response { no_content: true, tile_not_found: true, ..Self::default() }
+        Response { body: ResponseBody::AbsentTile, ..Self::default() }
+    }
+
+    /// A 304 Not Modified answer.
+    #[must_use]
+    pub fn not_modified() -> Self {
+        Response { body: ResponseBody::NotModified, ..Self::default() }
+    }
+
+    /// A failed answer.
+    #[must_use]
+    pub fn error(error: ResourceError) -> Self {
+        Response { body: ResponseBody::Error(Box::new(error)), ..Self::default() }
+    }
+
+    /// A failed answer with `Reason::NotFound`.
+    #[must_use]
+    pub fn not_found(message: impl Into<String>) -> Self {
+        Self::error(ResourceError::new(Reason::NotFound, message))
+    }
+
+    /// The response body bytes, if this is [`ResponseBody::Data`].
+    #[must_use]
+    pub fn data(&self) -> Option<&Data> {
+        match &self.body {
+            ResponseBody::Data(data) => Some(data),
+            _ => None,
+        }
+    }
+
+    /// The error, if this is [`ResponseBody::Error`].
+    #[must_use]
+    pub fn error_ref(&self) -> Option<&ResourceError> {
+        match &self.body {
+            ResponseBody::Error(error) => Some(error),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn is_error(&self) -> bool {
+        matches!(self.body, ResponseBody::Error(_))
+    }
+
+    #[must_use]
+    pub fn is_not_modified(&self) -> bool {
+        matches!(self.body, ResponseBody::NotModified)
+    }
+
+    #[must_use]
+    pub fn is_no_content(&self) -> bool {
+        matches!(self.body, ResponseBody::NoContent)
+    }
+
+    #[must_use]
+    pub fn is_absent_tile(&self) -> bool {
+        matches!(self.body, ResponseBody::AbsentTile)
     }
 }
 

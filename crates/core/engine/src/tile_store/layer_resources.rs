@@ -31,7 +31,7 @@ use crate::layer::layer_resource::{
 use crate::layer::layer_type::ErasedLayerType;
 use crate::render::events::RendererEvent;
 use crate::storage::response::Reason;
-use crate::storage::{FileSource, Request, Resource, Response};
+use crate::storage::{FileSource, Request, Resource, Response, ResponseBody};
 use crate::tile_store::inbox::{InboxSender, TileEvent};
 use crate::worker::job::{Job, JobId, JobResult, Run};
 use crate::worker::tile_workers::{Jobs, Lane};
@@ -311,7 +311,7 @@ impl LayerResourceStore {
         // an answer.
         let mut answered = false;
         let (request, responder) = Request::new(move |response: Response| {
-            if response.not_modified || std::mem::replace(&mut answered, true) {
+            if response.is_not_modified() || std::mem::replace(&mut answered, true) {
                 return;
             }
             inbox.send(TileEvent::LayerResource { url: callback_url.clone(), id, result: load_result(response) });
@@ -543,15 +543,15 @@ impl LayerResourceStore {
 }
 
 fn load_result(response: Response) -> LoadResult {
-    match response.error {
-        Some(error) => {
+    match response.body {
+        ResponseBody::Error(error) => {
             let retry = matches!(error.reason, Reason::Connection | Reason::Server | Reason::RateLimit);
             Err(LoadFailure { error: Error::failed(error.message), retry })
         }
-        None if response.no_content => {
+        ResponseBody::Data(data) => Ok(data),
+        ResponseBody::NoContent | ResponseBody::AbsentTile | ResponseBody::NotModified => {
             Err(LoadFailure { error: Error::failed("the response has no content"), retry: false })
         }
-        None => Ok(response.data.unwrap_or_default()),
     }
 }
 

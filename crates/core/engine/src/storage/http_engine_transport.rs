@@ -38,10 +38,9 @@ use parking_lot::{Condvar, Mutex};
 
 use crate::exec::panic;
 use crate::log_target;
-use crate::storage::chrono::rfc1123;
-use crate::storage::http_file_source::{
-    HttpTransport, Transfer, TransferRequest, accept_header, range_header, range_ignored, range_not_supported_error,
-    same_origin, user_agent_header,
+use crate::storage::http_transport::{
+    HttpTransport, RawResponse, TransferRequest, build_request_headers, range_ignored, range_not_supported_error,
+    same_origin,
 };
 use crate::storage::http_url_connection_transport;
 use crate::storage::redirect::has_http_scheme;
@@ -270,24 +269,8 @@ fn build_url_request(
         env.delete_local_ref(value);
         Ok(())
     };
-    let resource = request.resource();
-    if let Some(range) = range_header(resource) {
-        add_header("Range", &range)?;
-        add_header("Accept-Encoding", "identity")?;
-    }
-    if let Some(prior_etag) = &resource.prior_etag {
-        add_header("If-None-Match", prior_etag)?;
-    } else if let Some(prior_modified) = resource.prior_modified {
-        add_header("If-Modified-Since", &rfc1123(prior_modified))?;
-    }
-    if let Some(accept) = accept_header(resource, headers) {
-        add_header("Accept", accept)?;
-    }
-    if let Some(user_agent) = user_agent_header(user_agent, headers) {
-        add_header("User-Agent", user_agent)?;
-    }
-    for (name, value) in headers {
-        add_header(name, value)?;
+    for (name, value) in build_request_headers(request.resource(), headers, Some(user_agent)) {
+        add_header(&name, &value)?;
     }
 
     let request =
@@ -798,7 +781,7 @@ fn handle_response_started(env: &mut Env<'_>, this: &JObject<'_>, request: &JObj
         }
         Action::FinishUnread(entry, status, headers) => {
             cancel_local(env, request);
-            entry.request.finish(Ok(Transfer { status, headers, body: Ok(Vec::new()), stale: false }));
+            entry.request.finish(Ok(RawResponse { status, headers, body: Ok(Vec::new()), stale: false }));
         }
         Action::Reject(entry, err) => {
             cancel_local(env, request);
@@ -876,7 +859,7 @@ fn handle_read_completed(env: &mut Env<'_>, this: &JObject<'_>, request: &JObjec
 fn handle_succeeded(env: &mut Env<'_>, this: &JObject<'_>) {
     let Some(id) = bridge_id(env, this) else { return };
     let Some(entry) = ACTIVE.lock().remove(&id) else { return };
-    entry.request.finish(Ok(Transfer {
+    entry.request.finish(Ok(RawResponse {
         status: entry.status,
         headers: entry.response_headers,
         body: Ok(entry.body),
@@ -1022,9 +1005,21 @@ mod tests {
     use httpmock::MockServer;
 
     use super::*;
-    use crate::storage::http_file_source::HTTPFileSource;
     use crate::storage::resource::{Kind, Resource};
-    use crate::storage::tests::answer;
+    use crate::storage::response::Response;
+
+    fn answer_transport(
+        transport: &dyn HttpTransport,
+        resource: &Resource,
+        headers: Vec<(String, String)>,
+    ) -> Response {
+        let (tx, rx) = mpsc::channel();
+        let (_req, responder) = crate::storage::request::Request::once(move |r| {
+            let _ = tx.send(r);
+        });
+        transport.start(TransferRequest::new(resource.clone(), headers, responder));
+        rx.recv().expect("an answer")
+    }
 
     /// Returns `false` on Android versions without `android.net.http.HttpEngine`;
     /// otherwise initializes `android::init` with ART's system `Context` inside
@@ -1114,7 +1109,7 @@ mod tests {
             return;
         }
 
-        let fs = HTTPFileSource::with_user_agent(Arc::from("MlnTest/1.0"));
+        let fs = Transport::new(&Arc::from("MlnTest/1.0"));
         let server = MockServer::start();
 
         // 1. GET + default User-Agent + response headers + gzip decompression.
@@ -1122,9 +1117,9 @@ mod tests {
             when.method("GET").path("/ok").header("User-Agent", "MlnTest/1.0");
             then.status(200).header("ETag", "\"e1\"").body("hello urlrequest");
         });
-        let res = answer(&fs, &Resource::new(Kind::Unknown, server.url("/ok")));
-        assert_eq!(None, res.error, "{res:?}");
-        assert_eq!(Some(b"hello urlrequest".as_slice()), res.data.as_deref().map(Vec::as_slice));
+        let res = answer_transport(&fs, &Resource::new(Kind::Unknown, server.url("/ok")), Vec::new());
+        assert_eq!(None, res.error_ref(), "{res:?}");
+        assert_eq!(Some(b"hello urlrequest".as_slice()), res.data().map(|d| d.as_slice()));
         assert_eq!(Some("\"e1\""), res.etag.as_deref());
 
         let mut gz = GzEncoder::new(Vec::new(), Compression::default());
@@ -1134,9 +1129,9 @@ mod tests {
             when.method("GET").path("/gz");
             then.status(200).header("Content-Encoding", "gzip").body(compressed.clone());
         });
-        let res = answer(&fs, &Resource::new(Kind::Unknown, server.url("/gz")));
-        assert_eq!(None, res.error, "{res:?}");
-        assert_eq!(Some(b"compressed payload".as_slice()), res.data.as_deref().map(Vec::as_slice));
+        let res = answer_transport(&fs, &Resource::new(Kind::Unknown, server.url("/gz")), Vec::new());
+        assert_eq!(None, res.error_ref(), "{res:?}");
+        assert_eq!(Some(b"compressed payload".as_slice()), res.data().map(|d| d.as_slice()));
 
         // 2. Range request with Accept-Encoding: identity, plus 200-to-Range abort before body.
         server.mock(|when, then| {
@@ -1145,17 +1140,17 @@ mod tests {
         });
         let mut ranged = Resource::new(Kind::Unknown, server.url("/range"));
         ranged.data_range = Some((3, 8));
-        let res = answer(&fs, &ranged);
-        assert_eq!(None, res.error, "{res:?}");
-        assert_eq!(Some(b"lo Wor".as_slice()), res.data.as_deref().map(Vec::as_slice));
+        let res = answer_transport(&fs, &ranged, Vec::new());
+        assert_eq!(None, res.error_ref(), "{res:?}");
+        assert_eq!(Some(b"lo Wor".as_slice()), res.data().map(|d| d.as_slice()));
 
         let (big_addr, _, big_eof_rx) = spawn_raw_server(Some(
             b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 1099511627776\r\n\r\npartial",
         ));
         let mut ignored_range = Resource::new(Kind::Unknown, format!("http://{big_addr}/big.pmtiles"));
         ignored_range.data_range = Some((3, 8));
-        let res = answer(&fs, &ignored_range);
-        assert_eq!(Reason::Other, res.error.expect("expected range error").reason);
+        let res = answer_transport(&fs, &ignored_range, Vec::new());
+        assert_eq!(Reason::Other, res.error_ref().expect("expected range error").reason);
         big_eof_rx.recv().unwrap();
 
         // 3. Same-origin redirect keeps host headers; cross-origin and
@@ -1173,18 +1168,13 @@ mod tests {
             when.method("GET").path("/same-target").header("X-Secret", "top").header("User-Agent", "Custom/2.0");
             then.status(302).header("Location", other.url("/final"));
         });
-        let (tx, rx) = mpsc::channel();
-        let (_req, responder) = crate::storage::request::Request::new(move |r| {
-            let _ = tx.send(r);
-        });
-        fs.start(
+        let res = answer_transport(
+            &fs,
             &Resource::new(Kind::Style, server.url("/same")),
             vec![("X-Secret".to_owned(), "top".to_owned()), ("User-Agent".to_owned(), "Custom/2.0".to_owned())],
-            responder,
         );
-        let res = rx.recv().unwrap();
-        assert_eq!(None, res.error, "{res:?}");
-        assert_eq!(Some(b"cross-origin ok".as_slice()), res.data.as_deref().map(Vec::as_slice));
+        assert_eq!(None, res.error_ref(), "{res:?}");
+        assert_eq!(Some(b"cross-origin ok".as_slice()), res.data().map(|d| d.as_slice()));
         same_target.assert_calls(1);
         elsewhere.assert_calls(1);
 
@@ -1196,25 +1186,24 @@ mod tests {
             when.method("GET").path(format!("/@{}/bs", other.address())).header("X-Secret", "top");
             then.status(302).header("Location", other.url("/after-backslash"));
         });
-        let (tx, rx) = mpsc::channel();
-        let (_req, responder) = crate::storage::request::Request::new(move |r| {
-            let _ = tx.send(r);
-        });
-        fs.start(
+        let res = answer_transport(
+            &fs,
             &Resource::new(Kind::Style, format!("http://{}\\@{}/bs", server.address(), other.address())),
             vec![("X-Secret".to_owned(), "top".to_owned()), ("User-Agent".to_owned(), "Custom/2.0".to_owned())],
-            responder,
         );
-        let res = rx.recv().unwrap();
-        assert_eq!(None, res.error, "{res:?}");
-        assert_eq!(Some(b"backslash stripped".as_slice()), res.data.as_deref().map(Vec::as_slice));
+        assert_eq!(None, res.error_ref(), "{res:?}");
+        assert_eq!(Some(b"backslash stripped".as_slice()), res.data().map(|d| d.as_slice()));
         backslash_elsewhere.assert_calls(1);
 
         // 4. NetworkException classification: refused & TLS -> Connection;
         // unsafe port & Chromium-rejected redirect -> Other.
         let closed_port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let res = answer(&fs, &Resource::new(Kind::Unknown, format!("http://127.0.0.1:{closed_port}/refused")));
-        assert_eq!(Reason::Connection, res.error.expect("expected connection error").reason);
+        let res = answer_transport(
+            &fs,
+            &Resource::new(Kind::Unknown, format!("http://127.0.0.1:{closed_port}/refused")),
+            Vec::new(),
+        );
+        assert_eq!(Reason::Connection, res.error_ref().expect("expected connection error").reason);
 
         let tls_listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let tls_addr = tls_listener.local_addr().unwrap();
@@ -1228,52 +1217,59 @@ mod tests {
                 }
             }
         });
-        let res = answer(&fs, &Resource::new(Kind::Unknown, format!("https://{tls_addr}/tls")));
+        let res = answer_transport(&fs, &Resource::new(Kind::Unknown, format!("https://{tls_addr}/tls")), Vec::new());
         stop_tls.store(true, Ordering::Relaxed);
         let _ = TcpStream::connect(tls_addr);
-        assert_eq!(Reason::Connection, res.error.expect("expected TLS error").reason);
+        assert_eq!(Reason::Connection, res.error_ref().expect("expected TLS error").reason);
 
-        let res = answer(&fs, &Resource::new(Kind::Unknown, "http://127.0.0.1:1/unsafe".to_owned()));
-        assert_eq!(Reason::Other, res.error.expect("expected unsafe-port refusal").reason);
+        let res =
+            answer_transport(&fs, &Resource::new(Kind::Unknown, "http://127.0.0.1:1/unsafe".to_owned()), Vec::new());
+        assert_eq!(Reason::Other, res.error_ref().expect("expected unsafe-port refusal").reason);
 
         server.mock(|when, then| {
             when.method("GET").path("/bad-redirect");
             then.status(302).header("Location", "file:///etc/hosts");
         });
-        let res = answer(&fs, &Resource::new(Kind::Unknown, server.url("/bad-redirect")));
-        assert_eq!(Reason::Other, res.error.expect("expected unsafe redirect refusal").reason);
+        let res = answer_transport(&fs, &Resource::new(Kind::Unknown, server.url("/bad-redirect")), Vec::new());
+        assert_eq!(Reason::Other, res.error_ref().expect("expected unsafe redirect refusal").reason);
 
         // 5. Idle timeout aborts a stalled server with Reason::Connection.
         let (stall_addr, stall_req_rx, stall_eof_rx) = spawn_raw_server(None);
         let (stall_res_tx, stall_res_rx) = mpsc::channel();
-        let (_stall_req, stall_responder) = crate::storage::request::Request::new(move |r| {
+        let (_stall_req, stall_responder) = crate::storage::request::Request::once(move |r| {
             let _ = stall_res_tx.send(r);
         });
-        fs.start(&Resource::new(Kind::Unknown, format!("http://{stall_addr}/stall")), Vec::new(), stall_responder);
+        fs.start(TransferRequest::new(
+            Resource::new(Kind::Unknown, format!("http://{stall_addr}/stall")),
+            Vec::new(),
+            stall_responder,
+        ));
         stall_req_rx.recv().unwrap();
         let (expired, _) = take_overdue(&mut ACTIVE.lock(), Instant::now() + IDLE_TIMEOUT + Duration::from_secs(1));
         assert_eq!(expired.len(), 1);
         finish_expired(expired);
         let res = stall_res_rx.recv().unwrap();
-        assert_eq!(Reason::Connection, res.error.expect("expected idle timeout").reason);
+        assert_eq!(Reason::Connection, res.error_ref().expect("expected idle timeout").reason);
         stall_eof_rx.recv().unwrap();
 
         // 6. Unread 404 cancels the UrlRequest immediately after headers.
         let (unread_addr, _, unread_eof_rx) = spawn_raw_server(Some(
             b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 1048576\r\n\r\npartial",
         ));
-        let res = answer(&fs, &Resource::new(Kind::Unknown, format!("http://{unread_addr}/missing")));
-        assert_eq!(Reason::NotFound, res.error.expect("expected 404").reason);
+        let res =
+            answer_transport(&fs, &Resource::new(Kind::Unknown, format!("http://{unread_addr}/missing")), Vec::new());
+        assert_eq!(Reason::NotFound, res.error_ref().expect("expected 404").reason);
         unread_eof_rx.recv().unwrap();
 
         // 7. Dropping the request cancels an in-flight transfer before any timeout.
-        let cancel_fs = HTTPFileSource::with_transport(Arc::new(Transport::with_idle_timeout(
-            &Arc::from("MlnTest/1.0"),
-            Duration::from_secs(3_600),
-        )));
+        let cancel_fs = Transport::with_idle_timeout(&Arc::from("MlnTest/1.0"), Duration::from_secs(3_600));
         let (hang_addr, req_rx_rx, eof_rx) = spawn_raw_server(None);
-        let (req, responder) = crate::storage::request::Request::new(|_| {});
-        cancel_fs.start(&Resource::new(Kind::Unknown, format!("http://{hang_addr}/hang")), Vec::new(), responder);
+        let (req, responder) = crate::storage::request::Request::once(|_| {});
+        cancel_fs.start(TransferRequest::new(
+            Resource::new(Kind::Unknown, format!("http://{hang_addr}/hang")),
+            Vec::new(),
+            responder,
+        ));
         req_rx_rx.recv().unwrap();
         drop(req);
         eof_rx.recv().unwrap();

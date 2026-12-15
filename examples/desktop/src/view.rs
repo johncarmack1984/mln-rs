@@ -601,9 +601,9 @@ impl View {
                     let inbox = Arc::clone(&self.inbox);
                     let resource = Resource::source(&url);
                     let req = online.request(&resource, move |response| {
-                        let result = if let Some(err) = response.error {
-                            Err(err.message)
-                        } else if let Some(data) = response.data {
+                        let result = if let Some(err) = response.error_ref() {
+                            Err(err.message.clone())
+                        } else if let Some(data) = response.data() {
                             String::from_utf8(data.to_vec()).map_err(|e| format!("invalid UTF-8: {e}"))
                         } else {
                             Err("empty response".to_owned())

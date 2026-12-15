@@ -3,31 +3,41 @@
 // A database that doesn't open or query and data that doesn't decompress
 // answer the request with an `Other` error carrying the message.
 
+use std::path::Path;
 use std::sync::Arc;
 
-use mln_style::collections::VecMap;
 use parking_lot::Mutex;
 use rusqlite::types::ValueRef;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, params};
 use serde_json::{Map, Value, json};
 
 use crate::exec::pool::Pool;
+use crate::lru::Lru;
 use crate::storage::archive_tilejson::archive_tilejson;
 use crate::storage::chrono::Timestamp;
 use crate::storage::compression::{decompress, is_compressed};
 use crate::storage::constants::MBTILES_PROTOCOL;
 use crate::storage::file_source::FileSource;
-use crate::storage::local_file_request::path_from_utf8;
+use crate::storage::local_file_request::{decode_url_path, path_from_utf8};
 use crate::storage::request::Responder;
 use crate::storage::resource::{Kind, Resource, flipped_row};
 use crate::storage::response::{Reason, ResourceError, Response};
+
+const DB_CACHE_CAPACITY: usize = 32;
 
 fn accepts_url(url: &str) -> bool {
     url.starts_with(MBTILES_PROTOCOL)
 }
 
-fn url_to_path(url: &str) -> Vec<u8> {
-    percent_encoding::percent_decode_str(&url[MBTILES_PROTOCOL.len().min(url.len())..]).collect()
+fn url_to_path(url: &str) -> Option<Vec<u8>> {
+    let rest = url.strip_prefix(MBTILES_PROTOCOL)?;
+    Some(decode_url_path(rest))
+}
+
+fn tile_url_to_path(url: &str) -> Option<Vec<u8>> {
+    let rest = url.strip_prefix(MBTILES_PROTOCOL)?;
+    let rest = rest.split_once('?').map_or(rest, |(path, _)| path);
+    Some(decode_url_path(rest))
 }
 
 /// The `N` comma-separated numbers of a metadata value such as `bounds`.
@@ -39,14 +49,7 @@ fn numbers<const N: usize>(value: &str) -> Option<[f64; N]> {
     numbers.try_into().ok()
 }
 
-fn db_path(path: &[u8]) -> &[u8] {
-    match path.iter().position(|&b| b == b'?') {
-        Some(i) => &path[..i],
-        None => path,
-    }
-}
-
-fn open_read_only(path: &std::path::Path) -> Result<Connection, String> {
+fn open_read_only(path: &Path) -> Result<Connection, String> {
     Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI)
         .map_err(|e| e.to_string())
 }
@@ -62,31 +65,73 @@ fn metadata_text(value: ValueRef<'_>) -> String {
     }
 }
 
-fn error_response(reason: Reason, message: impl Into<String>) -> Response {
-    let mut response = Response::new();
-    response.error = Some(Box::new(ResourceError::new(reason, message)));
-    response
+enum TileRow {
+    Absent,
+    Empty,
+    Data(Vec<u8>),
 }
 
-/// The open databases, so that several `.mbtiles` maps load at once.
-#[derive(Default)]
+/// Bounded cache of open read-only MBTiles connections, each guarded by its
+/// own mutex so reads on distinct archives never serialize behind one lock.
 struct Databases {
-    db_cache: Mutex<VecMap<Vec<u8>, Connection>>,
+    db_cache: Mutex<Lru<Vec<u8>, Arc<Mutex<Connection>>>>,
+}
+
+impl Default for Databases {
+    fn default() -> Self {
+        Databases { db_cache: Mutex::new(Lru::with_capacity(DB_CACHE_CAPACITY)) }
+    }
 }
 
 impl Databases {
-    /// The TileJSON of an `.mbtiles` file.
+    fn connection(&self, path: &[u8]) -> Result<Arc<Mutex<Connection>>, String> {
+        let cached = self.db_cache.lock().get(path).cloned();
+        if let Some(conn) = cached {
+            return Ok(conn);
+        }
+        // Open outside the cache lock so concurrent reads on other archives
+        // aren't blocked by filesystem/SQLite open latency.
+        let file = path_from_utf8(path)?;
+        let opened = open_read_only(&file)?;
+        let mut cache = self.db_cache.lock();
+        if let Some(conn) = cache.get(path).cloned() {
+            return Ok(conn);
+        }
+        let conn = Arc::new(Mutex::new(opened));
+        cache.try_insert(path.to_vec(), Arc::clone(&conn), 1);
+        Ok(conn)
+    }
+
+    /// The TileJSON of an `.mbtiles` file. Runs on the worker pool.
     fn request_tilejson(resource: &Resource) -> Response {
-        match Self::tilejson(resource) {
+        let Some(decoded) = url_to_path(&resource.url) else {
+            return Response::error(ResourceError::new(
+                Reason::Other,
+                "MBTilesFileSource only supports absolute path urls",
+            ));
+        };
+        let file = match path_from_utf8(&decoded) {
+            Ok(file) => file,
+            Err(message) => return Response::error(ResourceError::new(Reason::Other, message)),
+        };
+        if !file.is_absolute() {
+            return Response::error(ResourceError::new(
+                Reason::Other,
+                "MBTilesFileSource only supports absolute path urls",
+            ));
+        }
+        if matches!(std::fs::metadata(&file), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+            return Response::not_found(format!("path not found: {}", String::from_utf8_lossy(&decoded)));
+        }
+
+        match Self::tilejson(&file, &resource.url) {
             Ok(response) => response,
-            Err(message) => error_response(Reason::Other, message),
+            Err(message) => Response::error(ResourceError::new(Reason::Other, message)),
         }
     }
 
-    fn tilejson(resource: &Resource) -> Result<Response, String> {
-        let path = url_to_path(&resource.url);
-        let path = path_from_utf8(&path)?;
-        let conn = open_read_only(&path)?;
+    fn tilejson(file: &Path, url: &str) -> Result<Response, String> {
+        let conn = open_read_only(file)?;
 
         // The metadata table's rows as strings, and the members of its `json`
         // row (such as `vector_layers`) on their own.
@@ -132,7 +177,7 @@ impl Databases {
 
         // The tile request carries the tile's coordinates in a query parameter
         // of the file's URL.
-        let mut members = vec![("tiles", json!([format!("{}?file={{x}}/{{y}}/{{z}}.{format}", resource.url)]))];
+        let mut members = vec![("tiles", json!([format!("{url}?file={{x}}/{{y}}/{{z}}.{format}")]))];
         members.extend(minzoom.map(|zoom| ("minzoom", json!(zoom))));
         members.extend(maxzoom.map(|zoom| ("maxzoom", json!(zoom))));
         members.extend(row("bounds").and_then(numbers::<4>).map(|bounds| ("bounds", json!(bounds))));
@@ -144,70 +189,70 @@ impl Databases {
         }
         let tilejson = archive_tilejson(members, rows.into_iter().chain(json));
 
-        let mut response = Response::new();
-        response.data = Some(Arc::new(tilejson.into_bytes()));
-        Ok(response)
+        Ok(Response::ok(Arc::new(tilejson.into_bytes())))
     }
 
     /// A tile's data.
     fn request_tile(&self, resource: &Resource) -> Response {
         match self.tile(resource) {
             Ok(response) => response,
-            Err(message) => error_response(Reason::Other, message),
+            Err(message) => Response::error(ResourceError::new(Reason::Other, message)),
         }
     }
 
     fn tile(&self, resource: &Resource) -> Result<Response, String> {
         // The etag is the tile's URL, so a matching one means the loader
         // already has this tile: skip the re-read and its re-decode.
-        if resource.prior_etag.as_deref() == Some(resource.url.as_str()) {
-            let mut response = Response::new();
-            response.not_modified = true;
+        if resource.prior.as_ref().and_then(|prior| prior.etag.as_deref()) == Some(resource.url.as_str()) {
+            let mut response = Response::not_modified();
             response.caching.expires = Some(Timestamp::from_secs(i64::MAX));
             response.etag = Some(resource.url.clone());
             return Ok(response);
         }
 
-        let base_path = url_to_path(&resource.url);
-        let path = db_path(&base_path).to_vec();
-
         let tile_data = resource.tile_data.as_ref().ok_or("tile resource without tile data")?;
-        let x = tile_data.x.to_string();
-        let y = flipped_row(tile_data.y, tile_data.z).to_string();
-        let z = i32::from(tile_data.z as u8).to_string();
+        let z = tile_data.z;
+        let x = tile_data.x;
+        let y = flipped_row(tile_data.y, z);
 
-        let sql =
-            format!("SELECT tile_data FROM tiles where zoom_level = {z} AND tile_column = {x} AND tile_row = {y}");
+        let path = tile_url_to_path(&resource.url).ok_or("Invalid MBTiles URL")?;
+        let conn = self.connection(&path)?;
 
-        // Without a row, the archive leaves the tile out; a row without data
-        // is an empty tile.
-        let mut response = Response::absent_tile();
+        // Hold the per-database lock only while reading the raw blob.
+        let tile_row = {
+            let conn = conn.lock();
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT tile_data FROM tiles WHERE zoom_level = ?1 AND tile_column = ?2 AND tile_row = ?3",
+                )
+                .map_err(|e| e.to_string())?;
+            let mut rows = stmt.query(params![i64::from(z), i64::from(x), i64::from(y)]).map_err(|e| e.to_string())?;
+            let mut result = TileRow::Absent;
+            if let Some(row) = rows.next().map_err(|e| e.to_string())? {
+                let data = row.get_ref(0).and_then(|value| Ok(value.as_bytes_or_null()?)).map_err(|e| e.to_string())?;
+                result = match data {
+                    Some(bytes) => TileRow::Data(bytes.to_vec()),
+                    None => TileRow::Empty,
+                };
+            }
+            result
+        };
 
-        let mut db_cache = self.db_cache.lock();
-        if !db_cache.contains_key(&path) {
-            let file = path_from_utf8(&path)?;
-            db_cache.insert(path.clone(), open_read_only(&file)?);
-        }
-        let conn = &db_cache[&path];
-        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-        let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
-        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
-            response.tile_not_found = false;
-            let data = row.get_ref(0).and_then(|value| Ok(value.as_bytes_or_null()?)).map_err(|e| e.to_string())?;
-            if let Some(data) = data {
-                let mut data = data.to_vec();
-                response.no_content = false;
-                // A tile of a local archive never expires.
-                response.caching.expires = Some(Timestamp::from_secs(i64::MAX));
-                response.etag = Some(resource.url.clone());
-
+        // Decompress outside all locks.
+        match tile_row {
+            TileRow::Absent => Ok(Response::absent_tile()),
+            TileRow::Empty => Ok(Response::no_content()),
+            TileRow::Data(mut data) => {
                 if is_compressed(&data) {
                     data = decompress(&data)?;
                 }
-                response.data = Some(Arc::new(data));
+                let mut response = Response::ok(Arc::new(data));
+                // A tile of a local archive never expires.
+                response.caching.expires = Some(Timestamp::from_secs(i64::MAX));
+                response.etag = Some(resource.url.clone());
+                Ok(response)
             }
         }
-        Ok(response)
     }
 }
 
@@ -239,42 +284,13 @@ impl MBTilesFileSource {
 impl FileSource for MBTilesFileSource {
     fn load(&self, resource: &Resource, responder: Responder) {
         let resource = resource.clone();
-        // assume if there is a tile request, that the mbtiles file has been
-        // validated
+        // Assume if there is a tile request, that the mbtiles file has been
+        // validated.
         if resource.kind == Kind::Tile {
             self.read(responder, move |databases| databases.request_tile(&resource));
-            return;
+        } else {
+            self.read(responder, move |_| Databases::request_tilejson(&resource));
         }
-
-        let path = resource.url.split_once("://").map(|(_, path)| path);
-        if !path.is_some_and(|path| std::path::Path::new(path).is_absolute()) {
-            let mut response = Response::new();
-            response.no_content = true;
-            response.error =
-                Some(Box::new(ResourceError::new(Reason::Other, "MBTilesFileSource only supports absolute path urls")));
-            responder.send(response);
-            return;
-        }
-
-        // file must exist
-        let path = url_to_path(&resource.url);
-        let not_found = match path_from_utf8(&path) {
-            Ok(file) => matches!(std::fs::metadata(file), Err(e) if e.kind() == std::io::ErrorKind::NotFound),
-            Err(_) => false,
-        };
-        if not_found {
-            let mut response = Response::new();
-            response.no_content = true;
-            response.error = Some(Box::new(ResourceError::new(
-                Reason::NotFound,
-                format!("path not found: {}", String::from_utf8_lossy(&path)),
-            )));
-            responder.send(response);
-            return;
-        }
-
-        // return TileJSON
-        self.read(responder, move |_| Databases::request_tilejson(&resource));
     }
 
     fn can_request(&self, resource: &Resource) -> bool {

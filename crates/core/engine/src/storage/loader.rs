@@ -4,17 +4,20 @@ use parking_lot::Mutex;
 
 use crate::exec::pool::Pool;
 use crate::storage::asset_file_source::AssetFileSource;
-#[cfg(any(feature = "sqlite-cache", all(feature = "memory-cache", not(target_family = "wasm"))))]
+use crate::storage::cache_policy;
+#[cfg(has_ambient_cache)]
+use crate::storage::cache_policy::CacheDecision;
+#[cfg(has_ambient_cache)]
 use crate::storage::chrono::now;
 #[cfg(all(feature = "sqlite-cache", not(target_family = "wasm")))]
 use crate::storage::database_file_source::DatabaseFileSource;
-#[cfg(any(feature = "sqlite-cache", all(feature = "memory-cache", not(target_family = "wasm"))))]
+#[cfg(has_ambient_cache)]
 use crate::storage::file_source::Cache;
 use crate::storage::file_source::FileSource;
 use crate::storage::local_file_source::LocalFileSource;
 #[cfg(feature = "sqlite-cache")]
 use crate::storage::mbtiles_file_source::MBTilesFileSource;
-#[cfg(all(not(feature = "sqlite-cache"), feature = "memory-cache", not(target_family = "wasm")))]
+#[cfg(has_memory_cache)]
 use crate::storage::memory_cache::MemoryCache;
 #[cfg(not(target_family = "wasm"))]
 use crate::storage::network_status::NetworkStatus;
@@ -22,9 +25,9 @@ use crate::storage::network_status::NetworkStatus;
 use crate::storage::online_file_source::OnlineFileSource;
 use crate::storage::pmtiles_file_source::PMTilesFileSource;
 use crate::storage::request::{Request, Responder};
-#[cfg(any(feature = "sqlite-cache", all(feature = "memory-cache", not(target_family = "wasm"))))]
-use crate::storage::resource::Priority;
-use crate::storage::resource::{LoadingMethod, Resource};
+use crate::storage::resource::Resource;
+#[cfg(has_ambient_cache)]
+use crate::storage::resource::{LoadingMethod, Priority};
 #[cfg(not(target_family = "wasm"))]
 use crate::storage::resource_options::ResourceOptions;
 use crate::storage::response::{Reason, ResourceError, Response};
@@ -37,7 +40,7 @@ struct Sources {
     #[cfg(feature = "sqlite-cache")]
     mbtiles: Arc<dyn FileSource>,
     pmtiles: Option<Arc<dyn FileSource>>,
-    #[cfg(any(feature = "sqlite-cache", all(feature = "memory-cache", not(target_family = "wasm"))))]
+    #[cfg(has_ambient_cache)]
     database: Option<Arc<dyn Cache>>,
     network: Option<Arc<dyn FileSource>>,
 }
@@ -59,81 +62,81 @@ impl Sources {
             .find(|source| source.can_request(resource))
     }
 
-    #[cfg(any(feature = "sqlite-cache", all(feature = "memory-cache", not(target_family = "wasm"))))]
+    #[cfg(has_ambient_cache)]
     fn database_for(&self, resource: &Resource) -> Option<&Arc<dyn Cache>> {
         self.database.as_ref().filter(|database| database.can_request(resource))
-    }
-
-    #[cfg(not(any(feature = "sqlite-cache", all(feature = "memory-cache", not(target_family = "wasm")))))]
-    #[expect(clippy::unused_self, reason = "a build without either cache has none")]
-    fn database_for(&self, _resource: &Resource) -> Option<&Arc<dyn FileSource>> {
-        None
     }
 
     fn network_for(&self, resource: &Resource) -> Option<&Arc<dyn FileSource>> {
         self.network.as_ref().filter(|network| network.can_request(resource))
     }
 
-    #[cfg(any(feature = "sqlite-cache", all(feature = "memory-cache", not(target_family = "wasm"))))]
-    fn has_database(&self) -> bool {
-        self.database.is_some()
-    }
-
-    #[cfg(not(any(feature = "sqlite-cache", all(feature = "memory-cache", not(target_family = "wasm")))))]
-    #[expect(clippy::unused_self, reason = "a build without either cache has none")]
-    fn has_database(&self) -> bool {
-        false
-    }
-
-    /// Stores a response from the network in the database.
-    #[cfg(any(feature = "sqlite-cache", all(feature = "memory-cache", not(target_family = "wasm"))))]
-    fn store(&self, resource: &Resource, response: &Response) {
-        if let Some(database) = &self.database {
-            database.put(resource, response);
-        }
-    }
-
-    #[cfg(not(any(feature = "sqlite-cache", all(feature = "memory-cache", not(target_family = "wasm")))))]
-    #[expect(clippy::unused_self, reason = "a build without either cache has none")]
-    fn store(&self, _resource: &Resource, _response: &Response) {}
-
-    /// Requests `res` from the network for `resource`'s requester, in place
-    /// of `task`'s request before, and stores the responses in the database.
-    /// Without a network file source that loads `resource`, `task`'s request
-    /// stays.
-    ///
-    /// The callbacks that the file sources hold reach the sources weakly:
-    /// the network and the database refer to each other's file sources, and
-    /// a strong reference would leave the last of them to drop on its own
-    /// thread.
-    fn request_from_network(self: &Arc<Self>, resource: &Resource, res: &Resource, task: &Task, responder: &Responder) {
+    /// Requests `res` from the network for `resource`'s requester. When a
+    /// cache or a withheld prior copy is involved, intercepts network answers
+    /// with a single evolving [`Prior`]: stores raw responses (including
+    /// genuine 304s with merged validators) in the cache, consumes any
+    /// withheld body once to deliver on 304, and advances prior metadata on
+    /// every non-error response. Returns `false` if no network source handles
+    /// `resource`.
+    fn request_from_network(
+        self: &Arc<Self>,
+        resource: &Resource,
+        res: &Resource,
+        task: Option<&Task>,
+        responder: Responder,
+    ) -> bool {
         let Some(network) = self.network_for(resource) else {
-            return;
+            return false;
         };
-        if !self.has_database() {
-            let previous = task.lock().take();
-            drop(previous);
-            network.load(res, responder.clone());
-            return;
+        #[cfg(has_ambient_cache)]
+        let has_database = self.database.is_some();
+        #[cfg(not(has_ambient_cache))]
+        let has_database = false;
+        let needs_intercept = has_database || res.prior.as_ref().is_some_and(|p| p.withheld.is_some());
+        if !needs_intercept {
+            network.load(res, responder);
+            return true;
         }
-        let (sources, stored, responder) = (Arc::downgrade(self), res.clone(), responder.clone());
+        let task = if let Some(task) = task {
+            Arc::clone(task)
+        } else {
+            let task: Task = Arc::default();
+            let cancelled = Arc::clone(&task);
+            responder.on_cancel(move || drop(cancelled.lock().take()));
+            task
+        };
+        let sources = Arc::downgrade(self);
+        let mut prior = res.prior.clone();
+        #[cfg(has_ambient_cache)]
+        let stored = resource.clone();
         let (request, network_responder) = Request::new(move |response: Response| {
-            if let Some(sources) = sources.upgrade() {
-                sources.store(&stored, &response);
+            if response.is_error() {
+                responder.send(response);
+                return;
             }
+            let merged = cache_policy::merge_not_modified_validators(prior.as_ref(), response);
+            #[cfg(has_ambient_cache)]
+            if let Some(sources) = sources.upgrade()
+                && let Some(database) = &sources.database
+            {
+                database.put(&stored, &merged);
+            }
+            #[cfg(not(has_ambient_cache))]
+            let _ = &sources;
+            let response = cache_policy::resolve_network_response(&mut prior, merged);
             responder.send(response);
         });
         let previous = task.lock().replace(request);
         drop(previous);
         network.load(res, network_responder);
+        true
     }
 
     /// Loads `resource` from the cache, then from the network. A usable
     /// cached copy goes to the requester at once, and the network revalidates
     /// it at low priority once it is stale. A copy that must revalidate first
-    /// waits for the network, and the requester gets it on a 304
-    /// (`Resource::deliver`).
-    #[cfg(any(feature = "sqlite-cache", all(feature = "memory-cache", not(target_family = "wasm"))))]
+    /// waits for the network, and the requester gets it on a 304.
+    #[cfg(has_ambient_cache)]
     fn request_cached(self: &Arc<Self>, database: &dyn Cache, resource: &Resource, responder: Responder) {
         let task: Task = Arc::default();
         let cancelled = Arc::clone(&task);
@@ -143,19 +146,26 @@ impl Sources {
         let (request, database_responder) = Request::new(move |response: Response| {
             let Some(sources) = sources.upgrade() else { return };
             let mut res = resource_copy.clone();
-
-            // A cached copy.
-            if response.error.is_none() && !response.no_content {
-                res.set_prior(&response);
-                if response.caching.is_usable(now()) {
-                    responder.send(response.clone());
+            let delivered = match cache_policy::evaluate_cached(response, now()) {
+                CacheDecision::UseAndRevalidate { response, prior } => {
+                    res.prior = Some(prior);
                     res.set_priority(Priority::Low);
-                } else {
-                    res.prior_data = response.data.clone();
+                    responder.send(response);
+                    true
                 }
-            }
+                CacheDecision::WithholdAndRevalidate { prior } => {
+                    res.prior = Some(prior);
+                    false
+                }
+                CacheDecision::Miss => false,
+            };
 
-            sources.request_from_network(&resource_copy, &res, &chain, &responder);
+            if responder.is_cancelled() {
+                return;
+            }
+            if !sources.request_from_network(&resource_copy, &res, Some(&chain), responder.clone()) && !delivered {
+                responder.send(Response::not_found("Not found in offline database"));
+            }
         });
         *task.lock() = Some(request);
         database.load(resource, database_responder);
@@ -168,9 +178,11 @@ impl Sources {
 /// A request goes to the first local file source that loads its URL.
 /// Failing that, it goes to the database, and on to the network unless it's
 /// cache-only: the network revalidates a cached copy as its caching rules
-/// say, and the database stores what the network answers. A cache-only
-/// request gets the stored copy whatever its freshness; its caching rules
-/// say how it may be used.
+/// say, the database stores raw network responses (including 304 renewals),
+/// and `Loader` resolves any withheld [`Prior::withheld`](crate::storage::Prior::withheld)
+/// copy once on a 304 before delivering to the requester. A cache-only request
+/// gets the stored copy whatever its freshness; its caching rules say how it
+/// may be used.
 pub struct Loader {
     sources: Arc<Sources>,
 }
@@ -185,10 +197,10 @@ impl Loader {
     #[must_use]
     pub fn new(options: &ResourceOptions, pool: &Pool) -> Loader {
         let network: Arc<dyn FileSource> = Arc::new(OnlineFileSource::new(Arc::new(NetworkStatus::new())));
-        let builder = Loader::builder(pool).asset_path(&options.asset_path).network(Arc::clone(&network));
+        let builder = Loader::builder(pool).asset_path(&options.asset_path).network(network);
         #[cfg(feature = "sqlite-cache")]
-        let builder = builder.database(Arc::new(DatabaseFileSource::new(&options.cache_path, Some(network))));
-        #[cfg(all(not(feature = "sqlite-cache"), feature = "memory-cache"))]
+        let builder = builder.database(Arc::new(DatabaseFileSource::new(&options.cache_path)));
+        #[cfg(has_memory_cache)]
         let builder = builder.database(Arc::new(MemoryCache::new(pool)));
         builder.build()
     }
@@ -198,7 +210,7 @@ impl Loader {
     pub fn builder(pool: &Pool) -> LoaderBuilder {
         LoaderBuilder {
             asset_path: ".".to_owned(),
-            #[cfg(any(feature = "sqlite-cache", all(feature = "memory-cache", not(target_family = "wasm"))))]
+            #[cfg(has_ambient_cache)]
             database: None,
             network: None,
             pool: pool.clone(),
@@ -210,7 +222,7 @@ impl Loader {
 #[must_use]
 pub struct LoaderBuilder {
     asset_path: String,
-    #[cfg(any(feature = "sqlite-cache", all(feature = "memory-cache", not(target_family = "wasm"))))]
+    #[cfg(has_ambient_cache)]
     database: Option<Arc<dyn Cache>>,
     network: Option<Arc<dyn FileSource>>,
     pool: Pool,
@@ -226,7 +238,7 @@ impl LoaderBuilder {
 
     /// Caches responses in `database`, and answers cache-only requests from
     /// it.
-    #[cfg(any(feature = "sqlite-cache", all(feature = "memory-cache", not(target_family = "wasm"))))]
+    #[cfg(has_ambient_cache)]
     pub fn database(mut self, database: Arc<dyn Cache>) -> Self {
         self.database = Some(database);
         self
@@ -247,7 +259,7 @@ impl LoaderBuilder {
             #[cfg(feature = "sqlite-cache")]
             mbtiles: Arc::new(MBTilesFileSource::new(pool.clone())),
             pmtiles: None,
-            #[cfg(any(feature = "sqlite-cache", all(feature = "memory-cache", not(target_family = "wasm"))))]
+            #[cfg(has_ambient_cache)]
             database: self.database,
             network: self.network,
         };
@@ -261,37 +273,44 @@ impl LoaderBuilder {
 
 impl FileSource for Loader {
     fn supports_cache_only(&self) -> bool {
-        self.sources.has_database()
+        #[cfg(has_ambient_cache)]
+        {
+            self.sources.database.is_some()
+        }
+        #[cfg(not(has_ambient_cache))]
+        {
+            false
+        }
     }
 
     fn load(&self, resource: &Resource, responder: Responder) {
         let sources = &self.sources;
         if let Some(local) = sources.local_for(resource) {
             local.load(resource, responder);
-        } else if let Some(database) = sources.database_for(resource) {
+            return;
+        }
+        #[cfg(has_ambient_cache)]
+        if let Some(database) = sources.database_for(resource) {
             if resource.loading_method == LoadingMethod::CacheOnly {
                 database.load(resource, responder);
             } else {
-                #[cfg(any(feature = "sqlite-cache", all(feature = "memory-cache", not(target_family = "wasm"))))]
                 sources.request_cached(&**database, resource, responder);
             }
-        } else if sources.network_for(resource).is_some() {
-            let task: Task = Arc::default();
-            let cancelled = Arc::clone(&task);
-            responder.on_cancel(move || drop(cancelled.lock().take()));
-            sources.request_from_network(resource, resource, &task, &responder);
-        } else {
-            // No file source loads the resource.
-            let mut response = Response::new();
-            response.no_content = true;
-            response.error = Some(Box::new(ResourceError::new(Reason::Other, "Unsupported resource request.")));
-            responder.send(response);
+            return;
+        }
+        if !sources.request_from_network(resource, resource, None, responder.clone()) {
+            responder.send(Response::error(ResourceError::new(Reason::Other, "Unsupported resource request.")));
         }
     }
 
     fn can_request(&self, resource: &Resource) -> bool {
-        self.sources.local_for(resource).is_some()
-            || self.sources.database_for(resource).is_some()
-            || self.sources.network_for(resource).is_some()
+        if self.sources.local_for(resource).is_some() || self.sources.network_for(resource).is_some() {
+            return true;
+        }
+        #[cfg(has_ambient_cache)]
+        if self.sources.database_for(resource).is_some() {
+            return true;
+        }
+        false
     }
 }

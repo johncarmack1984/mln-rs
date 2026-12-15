@@ -282,7 +282,7 @@ fn a_source_query_reads_the_source_layers_it_names() {
     assert_eq!(query(&mut map, "source4", Some(r#"[">", ["number", ["get", "key2"]], 1]"#)), 1);
 
     let mut map = StillMap::still();
-    serve(&map.context, |_| Response { data: Some(Arc::new(TWO_LAYER_TILE.to_vec())), ..Response::default() });
+    serve(&map.context, |_| Response::ok(Arc::new(TWO_LAYER_TILE.to_vec())));
     map.load_json(
         r#"{
           "version": 8,
@@ -323,13 +323,11 @@ fn a_source_query_reads_the_source_layers_it_names() {
 fn a_source_query_locates_features_in_the_styles_projection() {
     let mut map = StillMap::still();
     serve(&map.context, |resource: &Resource| {
-        let mut response = Response::new();
         if resource.url == "http://example.com/1/1/0.pbf" {
-            response.data = Some(Arc::new(TWO_LAYER_TILE.to_vec()));
+            Response::ok(Arc::new(TWO_LAYER_TILE.to_vec()))
         } else {
-            response.no_content = true;
+            Response::no_content()
         }
-        response
     });
     map.load_json(
         r#"{

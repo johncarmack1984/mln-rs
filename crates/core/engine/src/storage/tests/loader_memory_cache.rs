@@ -21,8 +21,8 @@ fn a_fresh_response_is_served_from_the_cache_without_the_network() {
     let first = network.answers(&loader, &style, 1).remove(0);
     let second = network.answers(&loader, &style, 1).remove(0);
 
-    assert_eq!(Some(b"v1".to_vec()), first.data.as_deref().cloned());
-    assert_eq!(Some(b"v1".to_vec()), second.data.as_deref().cloned());
+    assert_eq!(Some(b"v1".as_slice()), first.data().map(|d| d.as_slice()));
+    assert_eq!(Some(b"v1".as_slice()), second.data().map(|d| d.as_slice()));
     assert_eq!(vec!["http://example.invalid/style.json".to_owned()], network.server.requested());
 }
 
@@ -44,7 +44,7 @@ fn a_volatile_resource_is_fetched_from_the_network_every_time() {
 #[test]
 fn a_copy_that_must_revalidate_is_sent_with_its_etag_and_kept_on_a_304() {
     let mut network = Network::serving(|resource| {
-        if resource.prior_etag.as_deref() == Some("v1") {
+        if resource.prior.as_ref().and_then(|p| p.etag.as_deref()) == Some("v1") {
             Reply::status(304).header("Cache-Control", "no-cache")
         } else {
             Reply::ok("v1").header("ETag", "v1").header("Cache-Control", "no-cache")
@@ -58,12 +58,12 @@ fn a_copy_that_must_revalidate_is_sent_with_its_etag_and_kept_on_a_304() {
     let first = network.answers(&loader, &style, 1).remove(0);
     let revalidated = network.answers(&loader, &style, 1).remove(0);
 
-    assert_eq!(Some(b"v1".to_vec()), first.data.as_deref().cloned());
-    assert_eq!(Some(b"v1".to_vec()), revalidated.data.as_deref().cloned());
+    assert_eq!(Some(b"v1".as_slice()), first.data().map(|d| d.as_slice()));
+    assert_eq!(Some(b"v1".as_slice()), revalidated.data().map(|d| d.as_slice()));
     let requests = network.server.requested_resources();
     assert_eq!(2, requests.len());
-    assert_eq!(None, requests[0].prior_etag);
-    assert_eq!(Some("v1"), requests[1].prior_etag.as_deref());
+    assert_eq!(None, requests[0].prior.as_ref().and_then(|p| p.etag.as_deref()));
+    assert_eq!(Some("v1"), requests[1].prior.as_ref().and_then(|p| p.etag.as_deref()));
 }
 
 #[test]
@@ -80,9 +80,9 @@ fn a_cache_only_request_fails_with_not_found_until_the_network_has_answered() {
     network.answers(&loader, &style, 1);
     let after = answer(&loader, &cache_only);
 
-    assert_eq!(Some(Reason::NotFound), before.error.as_ref().map(|error| error.reason));
-    assert_eq!(None, after.error);
-    assert_eq!(Some(b"v1".to_vec()), after.data.as_deref().cloned());
+    assert_eq!(Some(Reason::NotFound), before.error_ref().map(|error| error.reason));
+    assert!(!after.is_error());
+    assert_eq!(Some(b"v1".as_slice()), after.data().map(|d| d.as_slice()));
     assert_eq!(1, network.server.requested().len());
 }
 

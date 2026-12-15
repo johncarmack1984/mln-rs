@@ -95,6 +95,7 @@ geo-types.workspace = true
 geo-index.workspace = true
 geojson.workspace = true
 glam.workspace = true
+hashlink.workspace = true
 httpdate.workspace = true
 harfrust.workspace = true
 i_overlay.workspace = true

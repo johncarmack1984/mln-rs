@@ -18,9 +18,7 @@ fn accepts_url(url: &str) -> bool {
 }
 
 fn error_response(reason: Reason, message: impl Into<String>) -> Response {
-    let mut response = Response::new();
-    response.error = Some(Box::new(ResourceError::new(reason, message.into())));
-    response
+    Response::error(ResourceError::new(reason, message))
 }
 
 /// Rebuilds `relative` from normal path components only, rejecting `..`,
@@ -101,15 +99,25 @@ fn read_confined(root: &Path, relative: &Path, data_range: Option<(u64, u64)>) -
     if !canon_target.starts_with(&canon_root) {
         return error_response(Reason::Other, format!("Asset URL leaves the asset directory: {display}"));
     }
-    if std::fs::metadata(&canon_target).is_ok_and(|metadata| metadata.is_dir()) {
+    let file = match std::fs::File::open(&canon_target) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::IsADirectory => {
+            return error_response(Reason::NotFound, format!("Cannot read directory {display}"));
+        }
+        #[cfg(windows)]
+        Err(error)
+            if error.kind() == io::ErrorKind::PermissionDenied
+                && std::fs::metadata(&canon_target).is_ok_and(|metadata| metadata.is_dir()) =>
+        {
+            return error_response(Reason::NotFound, format!("Cannot read directory {display}"));
+        }
+        Err(error) => return error_response(Reason::Other, format!("Cannot read asset {display}: {error}")),
+    };
+    if file.metadata().is_ok_and(|metadata| metadata.is_dir()) {
         return error_response(Reason::NotFound, format!("Cannot read directory {display}"));
     }
-    match std::fs::File::open(&canon_target).and_then(|file| read_range(file, data_range)) {
-        Ok(data) => {
-            let mut response = Response::new();
-            response.data = Some(Arc::new(data));
-            response
-        }
+    match read_range(file, data_range) {
+        Ok(data) => Response::ok(Arc::new(data)),
         Err(error) => error_response(Reason::Other, format!("Cannot read asset {display}: {error}")),
     }
 }

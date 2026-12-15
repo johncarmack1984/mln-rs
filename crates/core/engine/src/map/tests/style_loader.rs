@@ -37,9 +37,7 @@ fn map_with_style_response(
 }
 
 fn style_response(json: &str) -> Response {
-    let mut response = Response::new();
-    response.data = Some(Arc::new(json.as_bytes().to_vec()));
-    response
+    Response::ok(Arc::new(json.as_bytes().to_vec()))
 }
 
 /// Processes queued replies, waits for the loader's background jobs, and
@@ -93,13 +91,9 @@ fn a_url_loads_the_style_it_answers_with() {
 /// the load with the reason.
 #[test]
 fn a_url_answered_without_a_style_fails_the_load() {
-    let error: fn() -> Response = || {
-        let mut response = Response::new();
-        response.error = Some(Box::new(ResourceError::new(Reason::NotFound, "HTTP status code 404")));
-        response
-    };
-    let no_content = || Response { no_content: true, ..Response::new() };
-    let not_modified = || Response { not_modified: true, ..Response::new() };
+    let error: fn() -> Response = || Response::not_found("HTTP status code 404");
+    let no_content: fn() -> Response = Response::no_content;
+    let not_modified: fn() -> Response = Response::not_modified;
     let cases = [
         (error, "HTTP status code 404"),
         (no_content, "the style request returned no content"),
@@ -124,10 +118,7 @@ fn load_url_ignores_no_content_and_not_modified_after_a_style() {
     map.drain_events();
     assert!(map.style_document_loaded());
     // A revalidation that confirms the style the first response brought.
-    for (no_content, not_modified) in [(true, false), (false, true)] {
-        let mut response = Response::new();
-        response.no_content = no_content;
-        response.not_modified = not_modified;
+    for response in [Response::no_content(), Response::not_modified()] {
         map.style_loader().push_style_response(response);
         let events = map.drain_events();
         assert!(load_failures(&events).is_empty(), "{events:?}");
@@ -137,9 +128,7 @@ fn load_url_ignores_no_content_and_not_modified_after_a_style() {
 }
 
 fn connection_error() -> Response {
-    let mut response = Response::new();
-    response.error = Some(Box::new(ResourceError::new(Reason::Connection, "offline")));
-    response
+    Response::error(ResourceError::new(Reason::Connection, "offline"))
 }
 
 /// The file source answers the style's request again as it retries an error
@@ -276,22 +265,16 @@ fn successful_response(
 ) -> impl Fn(&Resource) -> Option<Response> {
     move |resource: &Resource| {
         assert_eq!(format!("{sprite_path}{}{extension}", if pixel_ratio == 2.0 { "@2x" } else { "" }), resource.url);
-        let mut response = Response::new();
-        response.data = Some(Arc::new(std::fs::read(&resource.url).unwrap()));
-        Some(response)
+        Some(Response::ok(Arc::new(std::fs::read(&resource.url).unwrap())))
     }
 }
 
 fn failed_sprite_response() -> Response {
-    let mut response = Response::new();
-    response.error = Some(Box::new(ResourceError::new(Reason::Other, "Failed by the test case")));
-    response
+    Response::error(ResourceError::new(Reason::Other, "Failed by the test case"))
 }
 
 fn corrupt_sprite_response() -> Response {
-    let mut response = Response::new();
-    response.data = Some(Arc::new(b"CORRUPT".to_vec()));
-    response
+    Response::ok(Arc::new(b"CORRUPT".to_vec()))
 }
 
 /// Loads a style whose sprite is at `sprite_path`, and runs the loop until

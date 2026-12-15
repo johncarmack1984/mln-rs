@@ -13,9 +13,8 @@
 //!
 //! The host's headers (`TransferRequest::headers`) go with the request too.
 //! The session's delegate drops them from a redirect that leaves the origin,
-//! restoring the transport's default `User-Agent`. It keeps the request's
-//! `Accept`, which may be the host's in place of the transport's, as one of
-//! its own.
+//! rebuilding the transport's own headers (including default `Accept` and
+//! `User-Agent`) from the resource.
 
 #![expect(unsafe_code, reason = "Foundation through objc2 is the FFI here")]
 
@@ -39,10 +38,9 @@ use parking_lot::Mutex;
 
 use crate::exec::panic;
 use crate::log_target;
-use crate::storage::chrono::rfc1123;
-use crate::storage::http_file_source::{
-    HttpTransport, Transfer, TransferRequest, accept_header, range_header, range_ignored, range_not_supported_error,
-    same_origin, user_agent_header,
+use crate::storage::http_transport::{
+    HttpTransport, RawResponse, TransferRequest, build_request_headers, range_ignored, range_not_supported_error,
+    same_origin,
 };
 use crate::storage::response::{Reason, ResourceError};
 
@@ -66,11 +64,6 @@ const RESPONSE_HEADERS: [&str; 9] = [
     "X-Rate-Limit-Reset",
     "Content-Type",
 ];
-
-/// The request headers this transport copies across a cross-origin redirect.
-/// `User-Agent` is restored separately to the transport's default so a host's
-/// per-request `User-Agent` does not cross origins.
-const OWN_HEADERS: [&str; 5] = ["Range", "Accept-Encoding", "If-None-Match", "If-Modified-Since", "Accept"];
 
 /// State for one in-flight `NSURLSessionDataTask`, tracked by its
 /// `taskIdentifier` across the delegate's callbacks.
@@ -115,7 +108,7 @@ define_class!(
         fn will_perform_http_redirection(
             &self,
             _session: &NSURLSession,
-            _task: &NSURLSessionTask,
+            task: &NSURLSessionTask,
             response: &NSHTTPURLResponse,
             request: &NSURLRequest,
             completion_handler: &DynBlock<dyn Fn(*mut NSURLRequest)>,
@@ -137,17 +130,20 @@ define_class!(
                 }
                 match request.URL() {
                     Some(url) => {
+                        let headers = {
+                            let tasks = self.ivars().tasks.lock();
+                            let Some(active) = tasks.get(&task.taskIdentifier()) else {
+                                return Redirect::Stop;
+                            };
+                            build_request_headers(active.request.resource(), &[], Some(&self.ivars().user_agent))
+                        };
                         let redirect = NSMutableURLRequest::requestWithURL(&url);
-                        for name in OWN_HEADERS {
-                            let name = NSString::from_str(name);
-                            if let Some(value) = request.valueForHTTPHeaderField(&name) {
-                                redirect.setValue_forHTTPHeaderField(Some(&value), &name);
-                            }
+                        for (name, value) in &headers {
+                            redirect.setValue_forHTTPHeaderField(
+                                Some(&NSString::from_str(value)),
+                                &NSString::from_str(name),
+                            );
                         }
-                        redirect.setValue_forHTTPHeaderField(
-                            Some(&NSString::from_str(&self.ivars().user_agent)),
-                            &NSString::from_str("User-Agent"),
-                        );
                         Redirect::Rewritten(redirect)
                     }
                     // Nil: the task finishes with the redirect itself.
@@ -184,7 +180,7 @@ define_class!(
                 } else if let Some(error) = error {
                     Err(Box::new(ResourceError::new(reason(error.code()), error.localizedDescription().to_string())))
                 } else if let Some(status) = active.status {
-                    Ok(Transfer { status, headers: active.headers, body: Ok(active.body), stale: false })
+                    Ok(RawResponse { status, headers: active.headers, body: Ok(active.body), stale: false })
                 } else {
                     Err(Box::new(ResourceError::new(Reason::Other, "Response class is not NSHTTPURLResponse")))
                 };
@@ -379,32 +375,10 @@ struct TaskSlot {
 /// The request for `request`'s resource, with the headers it sends. `None`
 /// when NSURL can't parse the URL.
 fn url_request(request: &TransferRequest, user_agent: &str) -> Option<Retained<NSMutableURLRequest>> {
-    let resource = request.resource();
-    let url = NSURL::URLWithString(&NSString::from_str(&resource.url))?;
+    let url = NSURL::URLWithString(&NSString::from_str(&request.resource().url))?;
     let url_request = NSMutableURLRequest::requestWithURL(&url);
-    let set_header = |name: &str, value: &str| {
-        url_request.setValue_forHTTPHeaderField(Some(&NSString::from_str(value)), &NSString::from_str(name));
-    };
-    if let Some(range) = range_header(resource) {
-        set_header("Range", &range);
-        set_header("Accept-Encoding", "identity");
-    }
-    // If there's already a response, set the correct etags/modified headers to
-    // make sure we are getting a 304 response if possible. This avoids
-    // redownloading unchanged data.
-    if let Some(prior_etag) = &resource.prior_etag {
-        set_header("If-None-Match", prior_etag);
-    } else if let Some(prior_modified) = resource.prior_modified {
-        set_header("If-Modified-Since", &rfc1123(prior_modified));
-    }
-    if let Some(accept) = accept_header(resource, request.headers()) {
-        set_header("Accept", accept);
-    }
-    if let Some(user_agent) = user_agent_header(user_agent, request.headers()) {
-        set_header("User-Agent", user_agent);
-    }
-    for (name, value) in request.headers() {
-        set_header(name, value);
+    for (name, value) in build_request_headers(request.resource(), request.headers(), Some(user_agent)) {
+        url_request.setValue_forHTTPHeaderField(Some(&NSString::from_str(&value)), &NSString::from_str(&name));
     }
     Some(url_request)
 }

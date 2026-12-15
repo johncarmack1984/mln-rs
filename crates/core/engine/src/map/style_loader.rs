@@ -35,7 +35,7 @@ use crate::log_target;
 use crate::registry::Registry;
 use crate::source::erased::{DescribeImageJob, DescribeJob, ErasedSourceType};
 use crate::source::{Described, Fetch, Load, Respond};
-use crate::storage::{Data, FileSource, FileSourceExt, Request, Resource, ResourceError, Response};
+use crate::storage::{Data, FileSource, FileSourceExt, Request, Resource, ResourceError, Response, ResponseBody};
 use crate::text::glyph::{FontFaces, style_font_faces};
 
 /// What a request or a job of the loader answers.
@@ -416,11 +416,16 @@ impl StyleLoader {
             }
             return;
         }
-        if res.not_modified {
+        if res.is_not_modified() {
             return;
         }
         let Some(source_type) = registry.source_type(source.info().name) else { return };
-        let data = if res.no_content { None } else { Some(res.data.unwrap_or_default()) };
+        let data = match res.body {
+            ResponseBody::Data(data) => Some(data),
+            ResponseBody::NoContent | ResponseBody::AbsentTile | ResponseBody::NotModified | ResponseBody::Error(_) => {
+                None
+            }
+        };
         entry.describing += 1;
         let describing = entry.describing;
         if entry.image {
@@ -484,30 +489,34 @@ impl StyleLoader {
         // A response without content or not modified confirms the style an
         // earlier response brought. Without one, the load has no style, so
         // it fails.
-        let empty = res.no_content || res.not_modified;
-        if empty && !self.delivered {
-            let error = if res.no_content {
-                "the style request returned no content"
-            } else {
-                "the style request returned not modified, but no earlier response delivered the style"
-            };
-            let message = format!("loading style failed: {error}");
-            tracing::error!(target: log_target::SETUP, error, "Loading the style failed");
-            events.push(LoadEvent::Failed(StyleLoadError::Load(message)));
-            events.push(LoadEvent::ResourceError(Error::failed(error)));
-        }
-        if !empty && let Some(data) = &res.data {
-            self.delivered = true;
-            self.style_parsing += 1;
-            let parsing = self.style_parsing;
-            let data = Arc::clone(data);
-            let registry = Arc::clone(registry);
-            let replies = self.replies.clone();
-            self.jobs.spawn(move || {
-                let json = String::from_utf8_lossy(&data);
-                let result = Style::from_json(&registry, &json).map(Arc::new);
-                replies.push(Reply::StyleParsed { load, parsing, result });
-            });
+        match &res.body {
+            ResponseBody::NoContent | ResponseBody::NotModified | ResponseBody::AbsentTile => {
+                if !self.delivered {
+                    let error = if res.is_not_modified() {
+                        "the style request returned not modified, but no earlier response delivered the style"
+                    } else {
+                        "the style request returned no content"
+                    };
+                    let message = format!("loading style failed: {error}");
+                    tracing::error!(target: log_target::SETUP, error, "Loading the style failed");
+                    events.push(LoadEvent::Failed(StyleLoadError::Load(message)));
+                    events.push(LoadEvent::ResourceError(Error::failed(error)));
+                }
+            }
+            ResponseBody::Data(data) => {
+                self.delivered = true;
+                self.style_parsing += 1;
+                let parsing = self.style_parsing;
+                let data = Arc::clone(data);
+                let registry = Arc::clone(registry);
+                let replies = self.replies.clone();
+                self.jobs.spawn(move || {
+                    let json = String::from_utf8_lossy(&data);
+                    let result = Style::from_json(&registry, &json).map(Arc::new);
+                    replies.push(Reply::StyleParsed { load, parsing, result });
+                });
+            }
+            ResponseBody::Error(_) => {}
         }
     }
 
@@ -601,11 +610,15 @@ impl StyleLoader {
             }
             return;
         }
-        if res.not_modified {
+        if res.is_not_modified() {
             return;
         }
         // Only parse again for new data.
-        let value = if res.no_content { Some(Arc::new(Vec::new())) } else { res.data };
+        let value = match res.body {
+            ResponseBody::Data(data) => Some(data),
+            ResponseBody::NoContent => Some(Arc::new(Vec::new())),
+            ResponseBody::AbsentTile | ResponseBody::NotModified | ResponseBody::Error(_) => None,
+        };
         match part {
             SpritePart::Json => entry.json = value,
             SpritePart::Image => entry.image = value,
@@ -723,7 +736,7 @@ impl StyleLoader {
 /// reports once: returns `res`'s error as `Err`, which is `Some` only for
 /// the first of a streak.
 fn error_streak<'r>(failing: &mut bool, res: &'r Response) -> Result<(), Option<&'r ResourceError>> {
-    let Some(error) = res.error.as_deref() else {
+    let Some(error) = res.error_ref() else {
         *failing = false;
         return Ok(());
     };

@@ -6,7 +6,6 @@
 #![expect(clippy::disallowed_types, reason = "single-threaded test harness")]
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
@@ -15,10 +14,10 @@ use mln_style::geo::{LatLng, LatLngBounds};
 use mln_style::tileset::Scheme;
 use parking_lot::Mutex;
 
-use crate::exec::queue::Queue;
-use crate::offline::offline_download::{Downloads, OfflineDownload, Post};
+use crate::offline::offline_download::OfflineDownload;
 use crate::storage::chrono::{Timestamp, now};
 use crate::storage::compression::compress;
+use crate::storage::database_file_source::{DatabaseQueue, DatabaseWorker};
 use crate::storage::offline::{
     OfflineGeometryRegionDefinition, OfflineRegion, OfflineRegionDefinition, OfflineRegionDownloadState,
     OfflineRegionMetadata, OfflineRegionObserver, OfflineRegionStatus, OfflineTilePyramidRegionDefinition,
@@ -30,13 +29,6 @@ use crate::storage::stub_file_source::{ResponseType, StubFileSource};
 use crate::storage::tests::fixture;
 use crate::storage::{FileSource, Kind, LoadingMethod, Resource, Response, TileFormat};
 use crate::text::glyph::NON_IDEOGRAPH_GLYPH_RANGES_PER_FONT_STACK;
-
-/// The database and its downloads, which the test's thread owns as a
-/// database's worker does.
-struct Host {
-    db: OfflineDatabase,
-    downloads: Downloads,
-}
 
 /// Forwards to an observer that a test keeps.
 struct Shared(Rc<dyn OfflineRegionObserver>);
@@ -51,19 +43,19 @@ impl OfflineRegionObserver for Shared {
     }
 }
 
-/// A download in the test's host.
+/// A download in the test's worker.
 #[derive(Clone)]
 struct TestDownload {
-    host: Rc<RefCell<Host>>,
-    post: Post,
+    worker: Rc<RefCell<DatabaseWorker>>,
+    queue: DatabaseQueue,
     id: i64,
 }
 
 impl TestDownload {
     fn with<R>(&self, f: impl FnOnce(&mut OfflineDownload, &mut OfflineDatabase) -> R) -> R {
-        let mut host = self.host.borrow_mut();
-        let Host { db, downloads } = &mut *host;
-        f(downloads.get_mut(self.id).expect("the download"), db)
+        let mut worker = self.worker.borrow_mut();
+        let DatabaseWorker { db, downloads } = &mut *worker;
+        f(downloads.as_mut().expect("downloads").get_mut(self.id).expect("the download"), db)
     }
 
     fn set_observer(&self, observer: Option<Rc<dyn OfflineRegionObserver>>) {
@@ -89,25 +81,25 @@ impl TestDownload {
     /// A handle for the download's observer, which reaches the download in a
     /// task of the test's loop, after the download's work in progress.
     fn downgrade(&self) -> LaterDownload {
-        LaterDownload { post: Arc::clone(&self.post), id: self.id }
+        LaterDownload { queue: self.queue.clone(), id: self.id }
     }
 }
 
 /// What an observer does to its download, in a task.
 #[derive(Clone)]
 struct LaterDownload {
-    post: Post,
+    queue: DatabaseQueue,
     id: i64,
 }
 
 impl LaterDownload {
     fn set_state(&self, state: OfflineRegionDownloadState) {
         let id = self.id;
-        (self.post)(Box::new(move |_, downloads| {
-            if let Some(download) = downloads.get_mut(id) {
+        self.queue.post(move |worker| {
+            if let Some(download) = worker.downloads.as_mut().and_then(|downloads| downloads.get_mut(id)) {
                 download.set_state(state);
             }
-        }));
+        });
     }
 }
 
@@ -134,41 +126,27 @@ impl OfflineRegionObserver for Observer {
 
 /// A response of the fixture at `path`, adding its stored size to `size`.
 fn fixture_response(size: &AtomicU64, path: &str) -> Response {
-    let mut result = Response::new();
     let data = read_fixture(path);
     let uncompressed = data.len() as u64;
     let compressed = compress(&data).unwrap().len() as u64;
     size.fetch_add(uncompressed.min(compressed), Ordering::SeqCst);
-    result.data = Some(Arc::new(data));
-    result
+    Response::ok(Arc::new(data))
 }
 
-/// The test thread's loop: a queue whose tasks run with the test's host,
-/// and the closures that [`schedule`](Self::schedule) defers. Clones share
-/// the loop.
+/// The test thread's loop: the database queue running on the test's worker.
 #[derive(Clone)]
 struct TestLoop {
-    queue: Queue<Local>,
-    local: Local,
-}
-
-/// A closure that [`TestLoop::schedule`] defers.
-type Later = Box<dyn FnOnce()>;
-
-/// What the loop's tasks run with, on the test's thread.
-#[derive(Clone)]
-struct Local {
-    host: Rc<RefCell<Host>>,
-    later: Rc<RefCell<VecDeque<Later>>>,
+    queue: DatabaseQueue,
+    worker: Rc<RefCell<DatabaseWorker>>,
 }
 
 impl TestLoop {
     fn run(&self) {
-        self.queue.run(&mut self.local.clone());
+        self.queue.run(&mut *self.worker.borrow_mut());
     }
 
     fn run_once(&self) -> bool {
-        self.queue.run_once(&mut self.local.clone())
+        self.queue.run_once(&mut *self.worker.borrow_mut())
     }
 
     fn stop(&self) {
@@ -176,22 +154,16 @@ impl TestLoop {
     }
 
     /// Runs `f` in a later turn of the loop.
-    fn schedule(&self, f: impl FnOnce() + 'static) {
-        self.local.later.borrow_mut().push_back(Box::new(f));
-        self.queue.post(|local| {
-            let f = local.later.borrow_mut().pop_front();
-            if let Some(f) = f {
-                f();
-            }
-        });
+    fn schedule(&self, f: impl FnOnce() + Send + 'static) {
+        self.queue.post(move |_| f());
     }
 }
 
 struct OfflineTest {
     run_loop: TestLoop,
     file_source: Arc<StubFileSource>,
-    host: Rc<RefCell<Host>>,
-    post: Post,
+    worker: Rc<RefCell<DatabaseWorker>>,
+    queue: DatabaseQueue,
     size: Arc<AtomicU64>,
 }
 
@@ -201,33 +173,27 @@ impl OfflineTest {
     }
 
     fn with_path(path: &str) -> Self {
-        let queue = Queue::new();
+        let queue = DatabaseQueue::new();
         let file_source = StubFileSource::on_queue(&queue, ResponseType::Asynchronous);
-        // The downloads' tasks run on the test's loop, with the host.
-        let handle = queue.downgrade();
-        let post: Post = Arc::new(move |task| {
-            if let Some(queue) = handle.upgrade() {
-                queue.post(move |local: &mut Local| {
-                    let mut host = local.host.borrow_mut();
-                    let Host { db, downloads } = &mut *host;
-                    task(db, downloads);
-                });
-            }
-        });
         let network: Arc<dyn FileSource> = Arc::<StubFileSource>::clone(&file_source);
-        let host = Rc::new(RefCell::new(Host {
-            db: OfflineDatabase::new(path),
-            downloads: Downloads::new(Some(network), Arc::clone(&post), crate::tests::registry()),
-        }));
-        let run_loop = TestLoop { queue, local: Local { host: Rc::clone(&host), later: Rc::default() } };
-        OfflineTest { run_loop, file_source, host, post, size: Arc::default() }
+        let worker = Rc::new(RefCell::new(DatabaseWorker::new(
+            &queue,
+            path,
+            false,
+            Some(crate::storage::database_file_source::OfflineWorkerConfig {
+                network: Some(network),
+                registry: crate::tests::registry(),
+            }),
+        )));
+        let run_loop = TestLoop { queue: queue.clone(), worker: Rc::clone(&worker) };
+        OfflineTest { run_loop, file_source, worker, queue, size: Arc::default() }
     }
 
     fn db(&self) -> std::cell::RefMut<'_, OfflineDatabase> {
-        std::cell::RefMut::map(self.host.borrow_mut(), |host| &mut host.db)
+        std::cell::RefMut::map(self.worker.borrow_mut(), |worker| &mut worker.db)
     }
 
-    /// Adds the download of `region_id` over `file_source` to the host.
+    /// Adds the download of `region_id` over `file_source` to the worker.
     fn add_download(
         &self,
         region_id: i64,
@@ -235,9 +201,9 @@ impl OfflineTest {
         file_source: Arc<dyn FileSource>,
     ) -> TestDownload {
         let download =
-            OfflineDownload::new(region_id, definition, file_source, Arc::clone(&self.post), crate::tests::registry());
-        self.host.borrow_mut().downloads.insert(download);
-        TestDownload { host: Rc::clone(&self.host), post: Arc::clone(&self.post), id: region_id }
+            OfflineDownload::new(region_id, definition, file_source, self.queue.clone(), crate::tests::registry());
+        self.worker.borrow_mut().downloads.as_mut().expect("downloads").insert(download);
+        TestDownload { worker: Rc::clone(&self.worker), queue: self.queue.clone(), id: region_id }
     }
 
     fn create_region(&self) -> Result<OfflineRegion, DatabaseError> {
@@ -355,7 +321,7 @@ fn respond_to_full_style(test: &OfflineTest) {
 }
 
 /// Puts a tile of [`TILES`] in the ambient cache.
-fn put_tile(test: &OfflineTest, x: i32, y: i32, z: i8) {
+fn put_tile(test: &OfflineTest, x: u32, y: u32, z: u8) {
     let response = test.response("0-0-0.vector.pbf");
     test.db().put(&xyz_tile(TILES, x, y, z), &response);
 }
@@ -369,7 +335,7 @@ fn a_download_fetches_what_its_style_names() {
         style: &'static str,
         include_ideographs: bool,
         zoom: f64,
-        stored_tiles: &'static [(i32, i32, i8)],
+        stored_tiles: &'static [(u32, u32, u8)],
         resources: u64,
         tiles: u64,
     }
@@ -659,9 +625,7 @@ fn a_download_does_not_flood_the_file_source_with_requests() {
 }
 
 fn connection_error() -> Response {
-    let mut response = Response::new();
-    response.error = Some(Box::new(ResourceError::new(Reason::Connection, "connection error")));
-    response
+    Response::error(ResourceError::new(Reason::Connection, "connection error"))
 }
 
 #[test]
@@ -772,12 +736,13 @@ fn an_interrupted_download_resumes_and_counts_each_resource_once() {
 
     let interrupted = Cell::new(false);
     let (run_loop, later) = (test.run_loop.clone(), download.downgrade());
+    let stop_queue = test.queue.clone();
     download.set_observer(Some(Rc::new(Observer {
         status_changed_fn: Some(Box::new(move |status: OfflineRegionStatus| {
             if !interrupted.get() && status.completed_resource_count > 0 {
                 interrupted.set(true);
                 assert!(!status.complete());
-                let (stop, later) = (run_loop.clone(), later.clone());
+                let (stop, later) = (stop_queue.clone(), later.clone());
                 run_loop.schedule(move || {
                     later.set_state(OfflineRegionDownloadState::Inactive);
                     stop.stop();
@@ -816,28 +781,22 @@ fn stored_size(data: &[u8]) -> u64 {
 }
 
 fn with_data(data: impl Into<Vec<u8>>) -> Response {
-    let mut response = Response::new();
-    response.data = Some(Arc::new(data.into()));
-    response
+    Response::ok(Arc::new(data.into()))
 }
 
 fn no_content() -> Response {
-    let mut response = Response::new();
-    response.no_content = true;
-    response
+    Response::no_content()
 }
 
 fn not_found() -> Response {
-    let mut response = Response::new();
-    response.error = Some(Box::new(ResourceError::new(Reason::NotFound, "")));
-    response
+    Response::not_found("")
 }
 
 fn hours_from_now(hours: i64) -> Timestamp {
     Timestamp::from_secs(now().secs_since_epoch() + hours * 3600)
 }
 
-fn xyz_tile(url_template: &str, x: i32, y: i32, z: i8) -> Resource {
+fn xyz_tile(url_template: &str, x: u32, y: u32, z: u8) -> Resource {
     Resource::tile(url_template, 1.0, x, y, z, Scheme::Xyz, TileFormat::Mvt, LoadingMethod::All)
 }
 
@@ -930,14 +889,12 @@ fn a_download_refreshes_an_invalidated_region() {
         invalidate_region(&test, region.id);
 
         let revalidate = move |resource: &Resource, prior_etag: &str, not_modified: bool, data: &[u8], etag: &str| {
-            assert_eq!((Some(prior_etag), Some(modified)), (resource.prior_etag.as_deref(), resource.prior_modified));
-            let mut result = if not_modified {
-                let mut result = Response::new();
-                result.not_modified = true;
-                result
-            } else {
-                response(data, etag)
-            };
+            let prior = resource.prior.as_ref();
+            assert_eq!(
+                (Some(prior_etag), Some(modified)),
+                (prior.and_then(|p| p.etag.as_deref()), prior.and_then(|p| p.modified))
+            );
+            let mut result = if not_modified { Response::not_modified() } else { response(data, etag) };
             result.caching.expires = Some(expires);
             result
         };
@@ -964,7 +921,7 @@ fn a_download_refreshes_an_invalidated_region() {
         let check_stored = |resource: &Resource, data: &[u8], etag: &str| {
             let stored = test.db().get(resource).expect("stored");
             assert_eq!(Caching { expires: Some(expires), must_revalidate: false }, stored.caching);
-            assert_eq!((data, Some(etag)), (stored.data.expect("data").as_slice(), stored.etag.as_deref()));
+            assert_eq!((data, Some(etag)), (stored.data().expect("data").as_slice(), stored.etag.as_deref()));
         };
         check_stored(&Resource::style(STYLE_URL), style, if style_not_modified { "style-1" } else { "style-2" });
         check_stored(&xyz_tile(TILES, 0, 0, 0), tile, if tile_not_modified { "tile-1" } else { "tile-2" });
@@ -1000,9 +957,8 @@ fn a_download_revalidates_only_stale_stored_resources() {
     for kind in [Kind::Style, Kind::Tile] {
         let requests = Arc::clone(&requests);
         test.respond(kind, move |resource| {
-            requests.lock().push((resource.url.clone(), resource.prior_etag.clone()));
-            let mut response = Response::new();
-            response.not_modified = true;
+            requests.lock().push((resource.url.clone(), resource.prior.as_ref().and_then(|p| p.etag.clone())));
+            let mut response = Response::not_modified();
             response.caching.expires = Some(future);
             response
         });
@@ -1081,7 +1037,7 @@ fn a_refresh_keeps_tiles_that_only_an_earlier_style_listed() {
     let earlier = test.db().get(&xyz_tile(v1, 0, 0, 0)).expect("earlier tile");
     assert!(!earlier.caching.is_fresh(now()) && earlier.caching.is_usable(now()));
     let current = test.db().get(&xyz_tile(v2, 0, 0, 0)).expect("current tile");
-    assert_eq!(format!("tile {v2}").as_bytes(), current.data.expect("data").as_slice());
+    assert_eq!(format!("tile {v2}").as_bytes(), current.data().expect("data").as_slice());
 }
 
 /// A style or TileJSON that names no tiles, or that can't be read, leaves a
@@ -1239,7 +1195,7 @@ fn a_refresh_goes_on_from_the_stored_style_or_tilejson() {
         let tile = test.db().get(&xyz_tile(REFRESHED_TILE_URL, 0, 0, 0)).expect("tile");
         assert!(!tile.caching.must_revalidate, "{case}");
         let style = test.db().get(&Resource::style(STYLE_URL)).expect("style");
-        assert_eq!(TILE_JSON_SOURCE_STYLE.as_bytes(), style.data.expect("data").as_slice(), "{case}");
+        assert_eq!(TILE_JSON_SOURCE_STYLE.as_bytes(), style.data().expect("data").as_slice(), "{case}");
     }
 }
 
@@ -1361,11 +1317,11 @@ fn a_download_fetches_the_files_plugin_layers_name_in_the_style() {
         region.id,
         definition.into(),
         Arc::<StubFileSource>::clone(&test.file_source),
-        Arc::clone(&test.post),
+        test.queue.clone(),
         registry,
     );
-    test.host.borrow_mut().downloads.insert(download);
-    let download = TestDownload { host: Rc::clone(&test.host), post: Arc::clone(&test.post), id: region.id };
+    test.worker.borrow_mut().downloads.as_mut().expect("downloads").insert(download);
+    let download = TestDownload { worker: Rc::clone(&test.worker), queue: test.queue.clone(), id: region.id };
 
     let status = run_until_inactive(&test, &download, None);
     let mut fetched = files.lock().clone();

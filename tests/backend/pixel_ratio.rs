@@ -63,7 +63,7 @@ fn sprite_json(ratio: u32) -> Vec<u8> {
 }
 
 fn response(data: Vec<u8>) -> Response {
-    Response { data: Some(Arc::new(data)), ..Response::default() }
+    Response::ok(Arc::new(data))
 }
 
 /// A still map at `pixel_ratio` with the style, answering from the fixtures,

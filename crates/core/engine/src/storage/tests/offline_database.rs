@@ -11,6 +11,7 @@ use mln_style::tileset::Scheme;
 use rusqlite::{Connection, OpenFlags};
 
 use super::{TempPath, fixture, incompressible, temp_path};
+use crate::storage::cache_policy;
 use crate::storage::chrono::{Timestamp, now};
 use crate::storage::offline::{
     OfflineGeometryRegionDefinition, OfflineRegion, OfflineRegionDefinition, OfflineRegionExpiry,
@@ -24,7 +25,7 @@ fn style(url: &str) -> Resource {
     Resource::style(url)
 }
 
-fn tile(url: &str, x: i32, y: i32, z: i8) -> Resource {
+fn tile(url: &str, x: u32, y: u32, z: u8) -> Resource {
     Resource::tile(url, 1.0, x, y, z, Scheme::Xyz, TileFormat::Mvt, LoadingMethod::All)
 }
 
@@ -33,19 +34,15 @@ fn bytes(s: &str) -> Data {
 }
 
 fn with_data(data: Data) -> Response {
-    let mut response = Response::new();
-    response.data = Some(data);
-    response
+    Response::ok(data)
 }
 
 fn no_content() -> Response {
-    let mut response = Response::new();
-    response.no_content = true;
-    response
+    Response::no_content()
 }
 
 fn stored_data(db: &mut OfflineDatabase, resource: &Resource) -> Option<Vec<u8>> {
-    db.get(resource).and_then(|response| response.data).map(|data| data.to_vec())
+    db.get(resource).and_then(|response| response.data().cloned()).map(|data| data.to_vec())
 }
 
 fn pyramid(min_zoom: f64, max_zoom: f64, include_ideographs: bool) -> OfflineRegionDefinition {
@@ -231,27 +228,20 @@ fn a_stored_response_is_returned_and_replaced() {
 
         db.put(&resource, &no_content());
         let stored = db.get(&resource).expect("the copy without content");
-        assert!(stored.no_content && stored.data.is_none() && stored.error.is_none(), "{resource:?}");
+        assert!(stored.is_no_content() && stored.data().is_none() && !stored.is_error(), "{resource:?}");
     }
 }
 
 #[test]
 fn what_must_not_be_cached_is_not_stored() {
-    let error = |reason| {
-        let mut response = Response::new();
-        response.error = Some(Box::new(ResourceError::new(reason, "")));
-        response
-    };
-    // A tile's 404 would read back as an empty tile.
-    let mut tile_not_found = no_content();
-    tile_not_found.tile_not_found = true;
+    let error = |reason| Response::error(ResourceError::new(reason, ""));
     let mut no_store = with_data(bytes("data"));
     no_store.no_store = true;
     let tile = tile("http://example.com/{z}/{x}/{y}", 0, 0, 0);
     for (case, response) in [
         ("a connection error", error(Reason::Connection)),
         ("a server error", error(Reason::Server)),
-        ("a tile that isn't found", tile_not_found),
+        ("a tile that isn't found", Response::absent_tile()),
         ("what the server forbids storing", no_store),
     ] {
         let mut db = OfflineDatabase::new(":memory:");
@@ -274,7 +264,7 @@ fn a_byte_range_has_a_cache_key_of_its_own() {
     for (url, range, key) in cases {
         let mut resource = Resource::new(Kind::Source, url);
         resource.data_range = range;
-        assert_eq!(key, OfflineDatabase::cache_key(&resource));
+        assert_eq!(key, cache_policy::resource_url(&resource));
     }
 }
 
@@ -285,14 +275,14 @@ fn put_reports_the_stored_size() {
     let compressible = with_data(Arc::new(vec![0u8; 1024]));
     let size = db.put(&style("http://example.com/compressible"), &compressible).1;
     assert!(0 < size && size < 1024, "stored compressed: {size}");
-    assert_eq!(compressible.data, db.get(&style("http://example.com/compressible")).unwrap().data);
+    assert_eq!(compressible.data(), db.get(&style("http://example.com/compressible")).unwrap().data());
 
     assert_eq!(1024, db.put(&style("http://example.com/incompressible"), &with_data(incompressible(1024))).1);
     assert_eq!(0, db.put(&style("http://example.com/noContent"), &no_content()).1);
 }
 
-/// A 304, or the copy it delivered, renews a copy's caching rules and keeps
-/// its data.
+/// A 304 renews a copy's caching rules and merges non-null validators while
+/// keeping its data.
 #[test]
 fn a_renewal_keeps_the_data_and_takes_the_caching_rules() {
     let mut db = OfflineDatabase::new(":memory:");
@@ -300,24 +290,34 @@ fn a_renewal_keeps_the_data_and_takes_the_caching_rules() {
 
     for resource in [style("https://example.com/style"), tile("https://example.com/{z}/{x}/{y}.pbf", 0, 0, 0)] {
         let mut response = with_data(bytes("first"));
+        response.etag = Some("v1".to_owned());
+        response.modified = at(50);
         response.caching = Caching { expires: at(100), must_revalidate: true };
         db.put(&resource, &response);
         assert_eq!(response.caching, db.get(&resource).unwrap().caching);
 
-        let mut not_modified = Response::new();
-        not_modified.not_modified = true;
+        // A 304 without etag/modified preserves the existing validators.
+        let mut not_modified = Response::not_modified();
         not_modified.caching.expires = at(1000);
-        db.put(&resource, &not_modified);
+        assert_eq!((false, 0), db.put(&resource, &not_modified));
         let stored = db.get(&resource).unwrap();
-        assert_eq!((not_modified.caching, Some(bytes("first"))), (stored.caching, stored.data));
+        assert_eq!(
+            (not_modified.caching, Some(&bytes("first")), Some("v1"), at(50)),
+            (stored.caching, stored.data(), stored.etag.as_deref(), stored.modified)
+        );
 
-        // The copy a 304 delivered back is the stored one.
-        let mut delivered = with_data(bytes("delivered"));
-        delivered.prior = true;
-        delivered.caching.expires = at(2000);
-        assert_eq!((false, 0), db.put(&resource, &delivered));
+        // A 304 with updated validators (RFC 9111 §4.3.4) updates them without
+        // touching the stored payload.
+        let mut updated = Response::not_modified();
+        updated.caching.expires = at(2000);
+        updated.etag = Some("v2".to_owned());
+        updated.modified = at(150);
+        assert_eq!((false, 0), db.put(&resource, &updated));
         let stored = db.get(&resource).unwrap();
-        assert_eq!((delivered.caching, Some(bytes("first"))), (stored.caching, stored.data));
+        assert_eq!(
+            (updated.caching, Some(&bytes("first")), Some("v2"), at(150)),
+            (stored.caching, stored.data(), stored.etag.as_deref(), stored.modified)
+        );
     }
 }
 
@@ -422,7 +422,7 @@ fn the_ambient_caches_size_is_read_from_indexes_not_from_every_copy() {
             let resource_url = format!("https://example.com/style/{i}");
             let tile_url = "https://example.com/{z}/{x}/{y}";
             db.put(&style(&resource_url), &response);
-            db.put(&tile(tile_url, i as i32, 0, 10), &response);
+            db.put(&tile(tile_url, i as u32, 0, 10), &response);
             expected_bytes += (1024 + i) as i64 + resource_url.len() as i64 + 32;
             expected_bytes += (1024 + i) as i64 + tile_url.len() as i64 + 32;
         }
@@ -474,7 +474,8 @@ fn the_ambient_caches_size_is_read_from_indexes_not_from_every_copy() {
     let tiles_size_page = rootpage(&path, "tiles_size_1");
     for sql in [
         "UPDATE tiles SET accessed = MAX(accessed, 1) WHERE id = 1",
-        "UPDATE tiles SET accessed = 1, expires = 2, must_revalidate = 0 \
+        "UPDATE tiles SET accessed = 1, expires = 2, must_revalidate = 0, \
+         etag = COALESCE('v2', etag), modified = COALESCE(3, modified) \
          WHERE url_template = 'u' AND pixel_ratio = 1 AND x = 0 AND y = 0 AND z = 0",
         "UPDATE tiles SET expires = MIN(IFNULL(expires, 1), 1) WHERE id NOT IN (SELECT tile_id FROM region_tiles)",
     ] {
@@ -530,8 +531,7 @@ fn a_renewal_succeeds_without_evicting_when_the_cache_is_full() {
     // Tight limit: the stored copy fills the cache, leaving less than a page.
     db.set_maximum_ambient_cache_size(64 * 1024 + 512).unwrap();
 
-    let mut renewal = Response::new();
-    renewal.not_modified = true;
+    let mut renewal = Response::not_modified();
     renewal.caching.expires = at(2000);
     db.put(&resource, &renewal);
 
@@ -621,8 +621,7 @@ fn a_region_resource_reports_its_size_and_freshness() {
         db.invalidate_region(region.id).unwrap();
         assert_eq!(Some((5, false)), fresh(&mut db));
 
-        let mut not_modified = Response::new();
-        not_modified.not_modified = true;
+        let mut not_modified = Response::not_modified();
         not_modified.caching.expires = Some(Timestamp::from_secs(now().secs_since_epoch() + 3600));
         assert_eq!(5, db.put_region_resource(region.id, &resource, &not_modified));
         assert_eq!(Some((5, true)), fresh(&mut db));
@@ -684,7 +683,7 @@ fn invalidated_copies_stay_usable_unless_they_must_revalidate() {
         Caching::default(),
         Caching { expires: at(-60), must_revalidate: true },
     ];
-    let tile = |y: usize| tile("https://example.com/{z}/{x}/{y}.pbf", 0, y as i32, 1);
+    let tile = |y: usize| tile("https://example.com/{z}/{x}/{y}.pbf", 0, y as u32, 1);
     for (y, caching) in cases.iter().enumerate() {
         let mut response = with_data(bytes("data"));
         response.caching = *caching;
@@ -845,7 +844,7 @@ fn merging_adds_the_regions_of_another_database_with_their_resources() {
     let mut db = OfflineDatabase::new(&*main);
     let existing = region(&mut db, &pyramid(1.0, 2.0, false));
     let side = side_database(&main, &[("one", pyramid(5.0, 6.0, true)), ("two", pyramid(7.0, 8.0, true))]);
-    // A v6 side database produced without the size indexes still merges cleanly.
+    // A side database without the size indexes still merges cleanly.
     sql(&side, "DROP INDEX tiles_size_1; DROP INDEX resources_size_1;");
 
     let merged = db.merge_database(&side).unwrap();
@@ -885,7 +884,7 @@ fn merging_keeps_the_newer_copy_of_a_regions_resource() {
         assert_eq!(1, db.list_regions().unwrap().len(), "the same region");
         for resource in &resources {
             let (stored, _) = db.region_resource(resource).unwrap();
-            assert_eq!(Some(bytes(kept)), stored.data, "{main_modified} and {side_modified}: {resource:?}");
+            assert_eq!(Some(&bytes(kept)), stored.data(), "{main_modified} and {side_modified}: {resource:?}");
         }
     }
 }
@@ -1129,7 +1128,7 @@ fn pending_hits_count_in_the_eviction_that_a_put_makes() {
     assert_eq!(0, db.pending_accessed_count());
     assert!(db.get(&recent).is_some());
     assert_eq!(None, db.get(&Resource::new(Kind::Source, "evict-2")));
-    assert_eq!(response.data, db.get(&incoming).unwrap().data);
+    assert_eq!(response.data(), db.get(&incoming).unwrap().data());
 }
 
 #[test]

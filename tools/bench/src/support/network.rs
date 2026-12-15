@@ -293,7 +293,7 @@ impl Origin for Server {
             ("Cache-Control".to_owned(), format!("max-age={}", Server::MAX_AGE))
         };
         let mut headers = vec![expiry, ("ETag".to_owned(), etag.clone())];
-        if resource.prior_etag.as_deref() == Some(etag.as_str()) {
+        if resource.prior.as_ref().and_then(|p| p.etag.as_deref()) == Some(etag.as_str()) {
             return Answer { status: 304, headers, body: Vec::new(), wire: HEADER_BYTES };
         }
         let path = url.strip_prefix(ORIGIN).unwrap_or_else(|| panic!("a request off the server: {url}"));
@@ -728,7 +728,7 @@ mod tests {
         let (_one, answers) = request(&network, "https://t/1000");
         // 200 ms: the frame of 200.000004 ms.
         assert_eq!(frames_until(&mut network, &answers, 1), 12);
-        assert_eq!(answers.lock()[0].data.as_ref().map(|data| data.len()), Some(1000));
+        assert_eq!(answers.lock()[0].data().map(|data| data.len()), Some(1000));
 
         // Two at once take twice as long to receive: 300 ms.
         let mut network = Network::to(Arc::new(Sized), LINK);
@@ -758,8 +758,8 @@ mod tests {
         let (_request, answers) = request(&network, "https://t/10");
         assert_eq!(frames_until(&mut network, &answers, 3), 222 - 27);
         let answers = answers.lock();
-        assert!(answers[0].error.is_some() && answers[1].error.is_some());
-        assert_eq!(answers[2].data.as_ref().map(|data| data.len()), Some(10));
+        assert!(answers[0].is_error() && answers[1].is_error());
+        assert_eq!(answers[2].data().map(|data| data.len()), Some(10));
         let counts = network.counts();
         assert_eq!((counts.requests, counts.retries, counts.wasted), (3, 2, 0));
     }
@@ -773,7 +773,7 @@ mod tests {
         // Each 503 comes the frame after its transfer starts, and the next
         // starts a second after it came: 503s at frames 1, 62 and 123.
         assert_eq!(frames_until(&mut network, &answers, 3), 123);
-        assert!(answers.lock().iter().all(|answer| answer.error.is_some()));
+        assert!(answers.lock().iter().all(Response::is_error));
         let counts = network.counts();
         assert_eq!(
             (counts.requests, counts.retries, counts.bytes, counts.wasted),

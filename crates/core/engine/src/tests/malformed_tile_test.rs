@@ -64,11 +64,7 @@ fn load(tile: Vec<u8>, layers: &[Arc<dyn ErasedEvaluatedLayer>]) -> Outcome {
 
     let file_source = StubFileSource::on_queue(&run_loop, ResponseType::Asynchronous);
     let tile = Arc::new(tile);
-    file_source.set_response(Kind::Tile, move |_resource| {
-        let mut response = Response::new();
-        response.data = Some(Arc::clone(&tile));
-        Some(response)
-    });
+    file_source.set_response(Kind::Tile, move |_resource| Some(Response::ok(Arc::clone(&tile))));
 
     let style_source = crate::tests::ready(vector_source("source", None, tileset));
     // A loaded sprite with the icon "v" answers the symbol layer's request,

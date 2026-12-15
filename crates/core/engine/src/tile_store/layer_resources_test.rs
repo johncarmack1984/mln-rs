@@ -99,15 +99,11 @@ fn layer_type(name: &'static str) -> (&'static DynamicLayerType, Arc<TextLayer>)
 }
 
 fn data(bytes: &[u8]) -> Response {
-    let mut response = Response::new();
-    response.data = Some(Arc::new(bytes.to_vec()));
-    response
+    Response::ok(Arc::new(bytes.to_vec()))
 }
 
 fn failure(reason: Reason) -> Response {
-    let mut response = Response::new();
-    response.error = Some(Box::new(ResourceError::new(reason, "failed")));
-    response
+    Response::error(ResourceError::new(reason, "failed"))
 }
 
 fn resource_ref(kind: u32, url: &str, origin: UrlOrigin) -> DrawResourceRef {

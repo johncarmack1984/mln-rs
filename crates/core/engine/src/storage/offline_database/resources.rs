@@ -74,19 +74,6 @@ impl DatabaseSizeChangeStats {
 }
 
 impl OfflineDatabase {
-    /// Single-point transformer for offline storage keys. For sources where
-    /// the URL is not enough to guarantee uniqueness (eg. PMTiles where all
-    /// requests resolve to the same URL), this function creates a synthetic
-    /// key based on the requested data range.
-    #[must_use]
-    pub(crate) fn cache_key(resource: &Resource) -> String {
-        let Some((first, second)) = resource.data_range else {
-            return resource.url.clone();
-        };
-        let sep = if resource.url.contains('?') { '&' } else { '?' };
-        format!("{}{}_mlnRange={}-{}", resource.url, sep, first, second)
-    }
-
     /// Sets the callback that runs after a cache hit leaves `accessed`
     /// timestamps waiting to be written; the owner then calls
     /// [`flush_accessed`](Self::flush_accessed) later. It runs inside `get`
@@ -223,10 +210,10 @@ impl OfflineDatabase {
     }
 
     /// `put(const Resource&, const Response&)`: (inserted, stored size). The ambient cache doesn't
-    /// keep a tile the tileset doesn't have (`Response::tile_not_found`), since it would read back as
+    /// keep a tile the tileset doesn't have (`ResponseBody::AbsentTile`), since it would read back as
     /// an empty tile.
     pub(crate) fn put(&mut self, resource: &Resource, response: &Response) -> (bool, u64) {
-        if self.read_only || response.tile_not_found {
+        if self.read_only || response.is_absent_tile() {
             return (false, 0);
         }
 
@@ -256,7 +243,7 @@ impl OfflineDatabase {
         self.check_flags()?;
 
         // An error isn't stored, nor what the server forbids storing.
-        if response.error.is_some() || response.no_store {
+        if response.is_error() || response.no_store {
             return Ok((false, 0));
         }
 
@@ -267,8 +254,8 @@ impl OfflineDatabase {
 
         // A copy the database has, as for a 304, only renews its caching
         // rules.
-        let renews = renews(response);
-        let compressed = match &response.data {
+        let renews = response.is_not_modified();
+        let compressed = match response.data() {
             Some(data) if !renews => {
                 Some(compress(data).map_err(DatabaseError::Failed)?).filter(|c| c.len() < data.len())
             }
@@ -277,7 +264,7 @@ impl OfflineDatabase {
         let data = if renews {
             &[]
         } else {
-            compressed.as_deref().or(response.data.as_deref().map(Vec::as_slice)).unwrap_or_default()
+            compressed.as_deref().or(response.data().map(|d| d.as_slice())).unwrap_or_default()
         };
         let size = data.len() as u64;
 
@@ -314,19 +301,31 @@ impl OfflineDatabase {
         let (expires, modified) = (secs(response.caching.expires), secs(response.modified));
         let accessed = now().secs_since_epoch();
         // An empty body is an empty blob, and no content is NULL.
-        let data = (!response.no_content).then_some(data);
+        let data = (!response.is_no_content()).then_some(data);
         let compressed = compressed && data.is_some();
 
         let must_revalidate = response.caching.must_revalidate;
 
         // Not REPLACE, which would change the row's id. A copy that renews
         // only updates; another inserts the row when there's none to update.
-        let (update, insert, params) = match (stored, renews(response)) {
+        let (update, insert, params) = match (stored, response.is_not_modified()) {
             (Stored::Tile(t), true) => (
-                "UPDATE tiles SET accessed = ?, expires = ?, must_revalidate = ? \
+                "UPDATE tiles SET accessed = ?, expires = ?, must_revalidate = ?, \
+                 etag = COALESCE(?, etag), modified = COALESCE(?, modified) \
                  WHERE url_template = ? AND pixel_ratio = ? AND x = ? AND y = ? AND z = ?",
                 None,
-                params![accessed, expires, must_revalidate, t.url_template, t.pixel_ratio, t.x, t.y, t.z],
+                params![
+                    accessed,
+                    expires,
+                    must_revalidate,
+                    response.etag,
+                    modified,
+                    t.url_template,
+                    t.pixel_ratio,
+                    t.x,
+                    t.y,
+                    t.z
+                ],
             ),
             (Stored::Tile(t), false) => (
                 "UPDATE tiles SET accessed = ?, expires = ?, must_revalidate = ?, \
@@ -352,9 +351,10 @@ impl OfflineDatabase {
                 ],
             ),
             (Stored::Resource { url, .. }, true) => (
-                "UPDATE resources SET accessed = ?, expires = ?, must_revalidate = ? WHERE url = ?",
+                "UPDATE resources SET accessed = ?, expires = ?, must_revalidate = ?, \
+                 etag = COALESCE(?, etag), modified = COALESCE(?, modified) WHERE url = ?",
                 None,
-                params![accessed, expires, must_revalidate, *url],
+                params![accessed, expires, must_revalidate, response.etag, modified, *url],
             ),
             (Stored::Resource { url, kind }, false) => (
                 "UPDATE resources SET accessed = ?, expires = ?, must_revalidate = ?, \
@@ -588,27 +588,24 @@ impl OfflineDatabase {
     }
 }
 
-/// Whether `response` brings a copy the database has: a 304, or the copy
-/// the request carried, which a 304 delivered.
-fn renews(response: &Response) -> bool {
-    response.not_modified || response.prior
-}
-
 /// Reads `etag, modified, data, compressed, id`, then the caching columns:
 /// the response, its stored size, and its row id.
 fn read_response(row: &Row<'_>) -> DbResult<(Response, u64, i64)> {
-    let mut response = Response::new();
     let mut size = 0u64;
-    response.etag = row.get(0)?;
-    response.modified = row.get::<_, Option<i64>>(1)?.map(Timestamp::from_secs);
-    match row.get_ref(2)?.as_bytes_or_null()? {
-        None => response.no_content = true,
+    let body = match row.get_ref(2)?.as_bytes_or_null()? {
+        None => crate::storage::response::ResponseBody::NoContent,
         Some(data) => {
             size = data.len() as u64;
             let data = if row.get(3)? { decompress(data).map_err(DatabaseError::Failed)? } else { data.to_vec() };
-            response.data = Some(Arc::new(data));
+            crate::storage::response::ResponseBody::Data(Arc::new(data))
         }
-    }
-    response.caching = read_caching(row, 5)?;
+    };
+    let response = Response {
+        body,
+        etag: row.get(0)?,
+        modified: row.get::<_, Option<i64>>(1)?.map(Timestamp::from_secs),
+        caching: read_caching(row, 5)?,
+        no_store: false,
+    };
     Ok((response, size, row.get(4)?))
 }

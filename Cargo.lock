@@ -2876,6 +2876,7 @@ dependencies = [
  "geojson",
  "glam",
  "harfrust 0.15.0",
+ "hashlink",
  "httpdate",
  "httpmock",
  "i_overlay",

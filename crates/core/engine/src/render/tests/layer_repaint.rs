@@ -446,7 +446,7 @@ fn retained_raster_layer_reprepares_on_first_frame_after_tile_fade_expires() {
     let style = Arc::new(style);
 
     let file_source = StubFileSource::new(ResponseType::Synchronous);
-    file_source.set_global_response(move |_| Some(Response { data: Some(Arc::clone(&png)), ..Response::new() }));
+    file_source.set_global_response(move |_| Some(Response::ok(Arc::clone(&png))));
     let file_source: Arc<dyn FileSource> = Arc::new(file_source);
     let pool = crate::exec::pool::Pool::local();
     let mut renderer = TestRenderer::with_registry(Size::new(64, 64), registry, &pool);

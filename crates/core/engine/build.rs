@@ -17,6 +17,8 @@
 //!   and offline regions (the `sqlite-cache` feature, outside wasm).
 //! - `has_memory_cache`: the in-memory ambient cache (`memory-cache` without
 //!   `sqlite-cache`, outside wasm).
+//! - `has_ambient_cache`: either ambient cache (`sqlite-cache` or
+//!   `memory-cache` outside wasm).
 //! - `has_any_backend`: at least one graphics backend is available for this
 //!   target and feature set.
 
@@ -50,6 +52,7 @@ fn main() {
             has_gl_exported, \
             has_cache_database, \
             has_memory_cache, \
+            has_ambient_cache, \
             has_any_backend\
         )"
     );
@@ -97,6 +100,9 @@ fn main() {
     }
     if feature("memory_cache") && !feature("sqlite_cache") && !wasm {
         println!("cargo::rustc-cfg=has_memory_cache");
+    }
+    if feature("sqlite_cache") || (feature("memory_cache") && !wasm) {
+        println!("cargo::rustc-cfg=has_ambient_cache");
     }
     if has_metal || has_vulkan || has_d3d12 || has_native_webgpu || has_wasm_webgpu || has_native_gl || has_webgl {
         println!("cargo::rustc-cfg=has_any_backend");

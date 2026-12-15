@@ -191,7 +191,7 @@ fn circle_layers() -> Vec<Arc<dyn ErasedEvaluatedLayer>> {
 }
 
 /// The tile coordinates `(z, x, y)` of each tile request in `resources`.
-fn requested_tiles(resources: &[Resource]) -> Vec<(i8, i32, i32)> {
+fn requested_tiles(resources: &[Resource]) -> Vec<(u8, u32, u32)> {
     resources
         .iter()
         .map(|resource| {
@@ -241,9 +241,7 @@ impl Frames {
             let requests = Arc::clone(&requests);
             file_source.set_response(Kind::Tile, move |_| {
                 requests.fetch_add(1, Ordering::SeqCst);
-                let mut response = Response::new();
-                response.no_content = true;
-                Some(response)
+                Some(Response::no_content())
             });
         }
         let source = kind.source(PartialTileset { min_zoom: Some(min_zoom), max_zoom: Some(14), ..tiles_tileset() });

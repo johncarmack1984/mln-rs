@@ -884,10 +884,9 @@ fn each_still_image_ends_its_own_demand() {
         runtime.set_resource_provider(
             move |request: ResourceRequest| {
                 let response = if counter.fetch_add(1, Ordering::SeqCst) == 0 {
-                    let error = ResourceError::new(Reason::Other, "no tile here");
-                    Response { error: Some(Box::new(error)), ..Response::default() }
+                    Response::error(ResourceError::new(Reason::Other, "no tile here"))
                 } else {
-                    Response { no_content: true, ..Response::default() }
+                    Response::no_content()
                 };
                 let _ = request.respond(response);
             },

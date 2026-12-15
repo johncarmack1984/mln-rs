@@ -185,27 +185,22 @@ mod libc_seek {
 /// `data_range`'s bytes of it, as `local_file_response` reads a file.
 pub(crate) fn asset_response(name: &[u8], data_range: Option<(u64, u64)>) -> Response {
     let display = String::from_utf8_lossy(name).into_owned();
-    let mut response = Response::new();
-    let error = |reason, message: String| Some(Box::new(ResourceError::new(reason, message)));
+    let error = |reason, message: String| Response::error(ResourceError::new(reason, message));
     match (ASSETS.get(), CString::new(name.to_vec())) {
-        (None, _) => {
-            response.error =
-                error(Reason::Other, "the app's assets are unknown before Android initialization".to_owned());
-        }
-        (_, Err(_)) => response.error = error(Reason::NotFound, format!("Cannot find asset {display}")),
+        (None, _) => error(Reason::Other, "the app's assets are unknown before Android initialization".to_owned()),
+        (_, Err(_)) => error(Reason::NotFound, format!("Cannot find asset {display}")),
         (Some(assets), Ok(name)) => {
             // SAFETY: the app's live asset manager, which any thread may use,
             // and a C string.
             let asset = unsafe { AAssetManager_open(assets.manager as *mut c_void, name.as_ptr(), MODE_RANDOM) };
             if asset.is_null() {
-                response.error = error(Reason::NotFound, format!("Cannot find asset {display}"));
+                error(Reason::NotFound, format!("Cannot find asset {display}"))
             } else {
                 match read_range(Asset(asset), data_range) {
-                    Ok(data) => response.data = Some(Arc::new(data)),
-                    Err(e) => response.error = error(Reason::Other, format!("Cannot read asset {display}: {e}")),
+                    Ok(data) => Response::ok(Arc::new(data)),
+                    Err(e) => error(Reason::Other, format!("Cannot read asset {display}: {e}")),
                 }
             }
         }
     }
-    response
 }

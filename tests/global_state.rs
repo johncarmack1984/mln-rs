@@ -111,7 +111,7 @@ fn a_color_ramp_shows_the_current_state_after_an_unrelated_change() {
             *alpha = 255;
         }
         let dem = Arc::new(mln_engine::image::encode_png(&dem));
-        serve(&map.context, move |_| Response { data: Some(Arc::clone(&dem)), ..Response::default() });
+        serve(&map.context, move |_| Response::ok(Arc::clone(&dem)));
         map.load_json(
             r#"{
             "version": 8,

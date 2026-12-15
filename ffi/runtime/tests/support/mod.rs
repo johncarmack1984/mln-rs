@@ -188,7 +188,7 @@ pub(crate) fn serve_level_dem(runtime: &Runtime) {
     wait(|r| {
         runtime.set_resource_provider(
             move |request: ResourceRequest| {
-                let _ = request.respond(Response { data: Some(Arc::clone(&dem)), ..Response::default() });
+                let _ = request.respond(Response::ok(Arc::clone(&dem)));
             },
             r,
         )

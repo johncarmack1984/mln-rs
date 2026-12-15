@@ -5,6 +5,12 @@ use crate::storage::response::Response;
 /// A source of resources. File sources are shared between threads, hence
 /// `Send + Sync`. Each takes its configuration when it's made, or through
 /// methods of its own type.
+///
+/// Network file sources return raw network responses (including
+/// [`ResponseBody::NotModified`](crate::storage::ResponseBody::NotModified) on
+/// HTTP 304) and do not resolve [`Prior::withheld`](crate::storage::Prior::withheld);
+/// [`Loader`](crate::storage::Loader) resolves withheld copies once on 304
+/// after updating the cache.
 pub trait FileSource: Send + Sync {
     /// Starts loading `resource`, and sends its responses to `responder`
     /// from any thread. It returns at once.
@@ -24,7 +30,7 @@ pub trait FileSource: Send + Sync {
 /// The cache a [`Loader`](crate::storage::Loader) checks before the network
 /// and fills with network responses: the SQLite database, or a `MemoryCache`
 /// with `memory-cache` and without `sqlite-cache`.
-#[cfg(any(feature = "sqlite-cache", all(feature = "memory-cache", not(target_family = "wasm"))))]
+#[cfg(has_ambient_cache)]
 pub trait Cache: FileSource {
     /// Stores a response to `resource`, unless the resource is volatile.
     fn put(&self, resource: &Resource, response: &Response);

@@ -3,7 +3,7 @@ use mln_style::tileset::Scheme;
 use super::{answer, fixture, temp_path};
 use crate::storage::file_source::FileSource;
 use crate::storage::mbtiles_file_source::MBTilesFileSource;
-use crate::storage::resource::{Kind, LoadingMethod, Resource, TileFormat};
+use crate::storage::resource::{Kind, LoadingMethod, Prior, Resource, TileFormat};
 use crate::storage::response::{Reason, Response};
 
 /// The `mbtiles://` URL of the fixture `file_name`.
@@ -15,14 +15,14 @@ fn mbtiles_file_source() -> MBTilesFileSource {
     MBTilesFileSource::new(super::pool())
 }
 
-fn tile(file_name: &str, z: i8) -> Resource {
+fn tile(file_name: &str, z: u8) -> Resource {
     let url = fixture_url(&format!("{file_name}?file={{z}}/{{x}}/{{y}}.png"));
     Resource::tile(&url, 1.0, 0, 0, z, Scheme::Xyz, TileFormat::Image, LoadingMethod::All)
 }
 
 fn tilejson(res: &Response) -> serde_json::Value {
-    assert_eq!(None, res.error);
-    serde_json::from_slice(res.data.as_ref().expect("data")).expect("JSON")
+    assert_eq!(None, res.error_ref());
+    serde_json::from_slice(res.data().expect("data")).expect("JSON")
 }
 
 /// A database at a fresh path, made by `sql`.
@@ -56,13 +56,13 @@ fn an_archive_it_cannot_read_is_an_error() {
     let fs = mbtiles_file_source();
     for (url, reason, message) in cases {
         let res = answer(&fs, &Resource::new(Kind::Unknown, url.clone()));
-        let error = res.error.as_ref().unwrap_or_else(|| panic!("{url}: {res:?}"));
+        let error = res.error_ref().unwrap_or_else(|| panic!("{url}: {res:?}"));
         assert_eq!(reason, error.reason, "{url}");
         assert!(error.message.contains(message), "{url}: {}", error.message);
-        assert!(res.data.is_none(), "{url}");
+        assert!(res.data().is_none(), "{url}");
     }
     let res = answer(&fs, &tile("does_not_exist", 0));
-    assert_eq!(Reason::Other, res.error.expect("an error").reason);
+    assert_eq!(Reason::Other, res.error_ref().expect("an error").reason);
 }
 
 #[test]
@@ -98,9 +98,9 @@ fn bad_metadata_gives_way_to_the_tiles() {
 fn a_tile_answers_with_its_data_or_as_not_found() {
     let fs = mbtiles_file_source();
     let res = answer(&fs, &tile("geography-class-png.mbtiles", 0));
-    assert!(res.error.is_none() && res.data.is_some() && !res.no_content && !res.tile_not_found);
+    assert!(res.data().is_some());
     let res = answer(&fs, &tile("geography-class-png.mbtiles", 4));
-    assert!(res.error.is_none() && res.data.is_none() && res.no_content && res.tile_not_found);
+    assert!(res.is_absent_tile(), "{res:?}");
 }
 
 /// A tile whose row has no data is in the tileset, with nothing in it.
@@ -121,7 +121,7 @@ fn a_tile_without_data_is_empty() {
         LoadingMethod::All,
     );
     let res = answer(&mbtiles_file_source(), &resource);
-    assert!(res.error.is_none() && res.data.is_none() && res.no_content && !res.tile_not_found, "{res:?}");
+    assert!(res.is_no_content(), "{res:?}");
 }
 
 #[test]
@@ -132,9 +132,9 @@ fn a_tile_requested_with_its_etag_is_not_modified() {
     let etag = res.etag.expect("an etag");
 
     for (prior, not_modified) in [(etag, true), ("another etag".to_owned(), false)] {
-        resource.prior_etag = Some(prior);
+        resource.prior = Some(Prior { etag: Some(prior), ..Prior::default() });
         let res = answer(&fs, &resource);
-        assert_eq!(None, res.error);
-        assert_eq!((not_modified, !not_modified), (res.not_modified, res.data.is_some()));
+        assert_eq!(None, res.error_ref());
+        assert_eq!((not_modified, !not_modified), (res.is_not_modified(), res.data().is_some()));
     }
 }

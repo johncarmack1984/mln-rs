@@ -11,9 +11,9 @@ use mln_engine::Registry;
 use mln_engine::exec::pool::Pool;
 use mln_engine::exec::queue::{PostEffect, Queue, TimedTask};
 use mln_engine::exec::thread::Joined;
-#[cfg(has_cache_database)]
-use mln_engine::offline::RegionDatabase;
 use mln_engine::resources::{CacheDatabaseOperation, ResourceProvider};
+#[cfg(has_cache_database)]
+use mln_engine::storage::DatabaseFileSource;
 use mln_engine::storage::resource::Kind;
 use mln_engine::storage::resource_transform::FinishedCallback;
 use mln_engine::target::RendererFactory;
@@ -1010,7 +1010,7 @@ impl Runtime {
     pub(crate) fn offline_command<T: Send + 'static>(
         &self,
         reply: Reply<T>,
-        command: impl FnOnce(&RegionDatabase, &RuntimeCore, Resolver<T>) + Send + 'static,
+        command: impl FnOnce(&DatabaseFileSource, &RuntimeCore, Resolver<T>) + Send + 'static,
     ) -> Result<(), Error> {
         self.command(reply, move |core, _, resolver| command(core.context.cache_database(), core, resolver))
     }

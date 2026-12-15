@@ -106,15 +106,15 @@ pub enum StoragePolicy {
 pub struct TileData {
     pub url_template: String,
     pub(crate) pixel_ratio: u8,
-    pub x: i32,
-    pub y: i32,
-    pub z: i8,
+    pub x: u32,
+    pub y: u32,
+    pub z: u8,
     pub format: TileFormat,
 }
 
 /// What a tile's data is, which decides the media types that an HTTP
-/// request for it accepts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// request for it accepts and distinguishes cached tile representations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TileFormat {
     /// A Mapbox Vector Tile.
     Mvt,
@@ -149,6 +149,38 @@ impl LoadingMethod {
     }
 }
 
+/// A previously cached copy being revalidated: its HTTP validators, caching
+/// rules, and any `must-revalidate` bytes held back until a 304 confirms them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Prior {
+    pub modified: Option<Timestamp>,
+    pub etag: Option<String>,
+    pub caching: Caching,
+    /// Stale bytes held back for `must-revalidate` until a 304 Not Modified
+    /// confirms them; `None` when the requester already holds a usable copy.
+    pub withheld: Option<Data>,
+}
+
+impl Prior {
+    /// Builds prior metadata from a usable copy that the requester already has.
+    #[must_use]
+    pub fn from_response(response: &Response) -> Self {
+        Prior { modified: response.modified, etag: response.etag.clone(), caching: response.caching, withheld: None }
+    }
+
+    /// Builds prior metadata for a copy withheld from the requester until the
+    /// server confirms it with 304 Not Modified.
+    #[must_use]
+    pub fn withholding(response: &Response) -> Self {
+        Prior {
+            modified: response.modified,
+            etag: response.etag.clone(),
+            caching: response.caching,
+            withheld: response.data().cloned(),
+        }
+    }
+}
+
 /// A request for a resource: what to load, from where, and how.
 #[derive(Clone, Debug)]
 pub struct Resource {
@@ -165,41 +197,36 @@ pub struct Resource {
     pub tile_data: Option<TileData>,
 
     pub data_range: Option<(u64, u64)>,
-    /// The copy of the resource the requester has or the cache holds, which
-    /// a request revalidates: its validators and caching rules, and its data
-    /// if the requester waits for it (see [`Resource::deliver`]).
-    pub prior_modified: Option<Timestamp>,
-    pub prior_etag: Option<String>,
-    pub prior_caching: Caching,
-    pub prior_data: Option<Data>,
+    /// The cached copy being revalidated, if any.
+    pub prior: Option<Prior>,
     pub minimum_update_interval: Duration,
     pub storage_policy: StoragePolicy,
 }
 
 /// Row `y` of zoom `z` counted from the other edge of the zoom's rows: the
-/// TMS scheme counts rows from the bottom, XYZ from the top. A zoom with
-/// more rows than an `i32` holds, or none, leaves the row as it is.
-pub(crate) fn flipped_row(y: i32, z: i8) -> i32 {
-    match u32::try_from(z).ok().and_then(|z| 1i32.checked_shl(z)) {
-        Some(rows) => rows.wrapping_sub(y).wrapping_sub(1),
-        None => y,
+/// TMS scheme counts rows from the bottom, XYZ from the top. A zoom above 32
+/// leaves the row as it is.
+pub(crate) fn flipped_row(y: u32, z: u8) -> u32 {
+    if z > 32 {
+        return y;
     }
+    ((1u64 << u32::from(z)) - 1).wrapping_sub(u64::from(y)) as u32
 }
 
-fn quad_key(x: i32, y: i32, z: i8) -> String {
-    (0..u32::try_from(z).unwrap_or(0)).rev().map(|bit| char::from(b'0' + quadrant(x, y, bit))).collect()
+fn quad_key(x: u32, y: u32, z: u8) -> String {
+    (0..u32::from(z)).rev().map(|bit| char::from(b'0' + quadrant(x, y, bit))).collect()
 }
 
 /// The quadrant of tile `x`, `y` at its `bit`: 1 for the column's bit, plus
-/// 2 for the row's. Bits past an `i32`'s are 0.
-fn quadrant(x: i32, y: i32, bit: u32) -> u8 {
-    let set = |v: i32| (v as u32).checked_shr(bit).is_some_and(|v| v & 1 != 0);
+/// 2 for the row's. Bits past a `u32`'s are 0.
+fn quadrant(x: u32, y: u32, bit: u32) -> u8 {
+    let set = |v: u32| v.checked_shr(bit).is_some_and(|v| v & 1 != 0);
     u8::from(set(x)) + 2 * u8::from(set(y))
 }
 
 /// The box of the tile in column `x` and row `y`, counted from the top, at
 /// zoom `z` of `tile_matrix_set`, in its units, y up: `minX,minY,maxX,maxY`.
-fn tile_bbox_in(tile_matrix_set: &TileMatrixSet, x: i32, y: i32, z: i8) -> String {
+fn tile_bbox_in(tile_matrix_set: &TileMatrixSet, x: u32, y: u32, z: u8) -> String {
     let tiles = 2f64.powi(i32::from(z));
     let tile_extent = tile_matrix_set.extent_at_zoom0 / tiles;
     let grid_min_x = tile_matrix_set.origin.x;
@@ -275,10 +302,7 @@ impl Resource {
             url: url.into(),
             tile_data,
             data_range: None,
-            prior_modified: None,
-            prior_etag: None,
-            prior_caching: Caching::default(),
-            prior_data: None,
+            prior: None,
             minimum_update_interval: Duration::ZERO,
             storage_policy: StoragePolicy::Permanent,
         }
@@ -288,30 +312,13 @@ impl Resource {
     /// resource, as the prior copy's. The requester has that copy, so no data
     /// waits for it.
     pub fn set_prior(&mut self, response: &Response) {
-        self.prior_data = None;
-        self.prior_modified = response.modified;
-        self.prior_etag.clone_from(&response.etag);
-        self.prior_caching = response.caching;
+        self.prior = Some(Prior::from_response(response));
     }
 
-    /// What a revalidation's answer `response` delivers: a 304 keeps the
-    /// prior copy's validators it lacks, and to a requester that waits for
-    /// that copy in `prior_data`, delivers it. Any other answer as it is.
-    #[must_use]
-    pub fn deliver(&self, mut response: Response) -> Response {
-        if !response.not_modified {
-            return response;
-        }
-        response.modified = response.modified.or(self.prior_modified);
-        if response.etag.is_none() {
-            response.etag.clone_from(&self.prior_etag);
-        }
-        if let Some(data) = &self.prior_data {
-            response.data = Some(Arc::clone(data));
-            response.not_modified = false;
-            response.prior = true;
-        }
-        response
+    /// Takes `response` as a withheld prior copy so a 304 Not Modified can
+    /// deliver its bytes.
+    pub fn withhold_prior(&mut self, response: &Response) {
+        self.prior = Some(Prior::withholding(response));
     }
 
     #[cfg(any(test, feature = "sqlite-cache", all(feature = "memory-cache", not(target_family = "wasm"))))]
@@ -391,9 +398,9 @@ impl Resource {
     pub fn tile(
         url_template: &str,
         pixel_ratio: f32,
-        x: i32,
-        y: i32,
-        z: i8,
+        x: u32,
+        y: u32,
+        z: u8,
         addressing: impl Into<TileAddressing>,
         format: TileFormat,
         loading_method: LoadingMethod,
@@ -412,7 +419,7 @@ impl Resource {
                 TileTemplateToken::Bbox => tile_bbox_in(&tile_matrix_set, x, row, z),
                 TileTemplateToken::BboxEpsg3857 => tile_bbox_in(&TileMatrixSet::WEB_MERCATOR, x, row, z),
                 TileTemplateToken::Prefix => {
-                    [hex[x.rem_euclid(16) as usize] as char, hex[y.rem_euclid(16) as usize] as char].iter().collect()
+                    [hex[(x % 16) as usize] as char, hex[(y % 16) as usize] as char].iter().collect()
                 }
                 TileTemplateToken::Ratio => {
                     if pixel_ratio > 1.0 {
@@ -445,36 +452,6 @@ mod tests {
 
     use super::*;
 
-    mod deliver {
-        use super::super::*;
-
-        fn at(secs: i64) -> Timestamp {
-            Timestamp::from_secs(1000 + secs)
-        }
-
-        fn waiting(caching: Caching) -> Resource {
-            let mut resource = Resource::style("https://example.com/style.json");
-            resource.prior_data = Some(Arc::new(b"cached".to_vec()));
-            resource.prior_etag = Some("a".to_owned());
-            resource.prior_caching = caching;
-            resource
-        }
-
-        #[test]
-        fn a_304_delivers_the_copy_with_its_caching_rules() {
-            let resource = waiting(Caching { expires: Some(at(-10)), ..Caching::default() });
-            let renewed = Response {
-                not_modified: true,
-                caching: Caching { expires: Some(at(100)), ..Caching::default() },
-                ..Response::default()
-            };
-            let delivered = resource.deliver(renewed);
-            assert!(!delivered.not_modified);
-            assert_eq!(Some(b"cached".as_slice()), delivered.data.as_deref().map(Vec::as_slice));
-            assert_eq!((Some(at(100)), Some("a")), (delivered.caching.expires, delivered.etag.as_deref()));
-        }
-    }
-
     /// A tile's URL fills in its template's tokens, and the tile keeps its
     /// address: its row as the scheme counts it, and the map's pixel ratio
     /// only for a template that asks for one, else 1.
@@ -506,25 +483,24 @@ mod tests {
 
     /// The URL of tile `x`, `y` at zoom `z` of `url` in the identity
     /// projection's tile matrix set, whose root tile spans -90 to 90.
-    fn identity_tile_url(url: &str, x: i32, y: i32, z: i8, scheme: Scheme) -> String {
+    fn identity_tile_url(url: &str, x: u32, y: u32, z: u8, scheme: Scheme) -> String {
         let tile_matrix_set = TileMatrixSet::new(mln_style::crs::CrsPoint::new(-90.0, 90.0), 180.0);
         let addressing = TileAddressing { scheme, tile_matrix_set };
         Resource::tile(url, 1.0, x, y, z, addressing, TileFormat::Image, LoadingMethod::All).url
     }
 
-    /// A zoom with more rows than an `i32` holds, or a negative one, still
-    /// gives a URL: TMS leaves such a row as it is, and a quadkey's digits
-    /// past an `i32`'s bits are 0.
+    /// Zoom 32 flips unsigned `u32` rows cleanly; zooms past 32 leave the row
+    /// as it is, and a quadkey's digits past a `u32`'s bits are 0.
     #[test]
-    fn rows_and_quadkeys_at_zooms_past_an_i32s_bits() {
+    fn rows_and_quadkeys_at_high_zooms() {
         let deep = format!("{}1", "0".repeat(33));
         for (template, (x, y, z), scheme, url) in [
             ("{y}", (0, 0, 31), Scheme::Tms, "2147483647".to_owned()),
-            ("{y}", (0, 5, 32), Scheme::Tms, "5".to_owned()),
-            ("{y}", (0, 5, i8::MAX), Scheme::Tms, "5".to_owned()),
-            ("{y}", (0, 5, -1), Scheme::Tms, "5".to_owned()),
+            ("{y}", (0, 5, 32), Scheme::Tms, "4294967290".to_owned()),
+            ("{x}/{y}", (2_147_483_648, 2_147_483_648, 32), Scheme::Xyz, "2147483648/2147483648".to_owned()),
+            ("{y}", (0, 5, 33), Scheme::Tms, "5".to_owned()),
+            ("{y}", (0, 5, u8::MAX), Scheme::Tms, "5".to_owned()),
             ("{quadkey}", (1, 0, 34), Scheme::Xyz, deep),
-            ("{quadkey}", (0, 0, -1), Scheme::Xyz, String::new()),
         ] {
             assert_eq!(identity_tile_url(template, x, y, z, scheme), url, "{template} at {x}/{y}/{z}");
         }

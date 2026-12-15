@@ -240,7 +240,7 @@ impl Fixture {
         let context = Context::with_registry(&ContextOptions::default(), builder.build()).unwrap();
         if let Some(resource) = resource {
             context.set_resource_provider(move |request: ResourceRequest| {
-                let _ = request.respond(Response { data: Some(Arc::clone(&resource)), ..Response::default() });
+                let _ = request.respond(Response::ok(Arc::clone(&resource)));
             });
         }
         let options = MapOptions {

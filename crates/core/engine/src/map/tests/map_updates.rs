@@ -224,10 +224,8 @@ fn a_url_style_never_publishes_its_sources_with_the_old_feature_state() {
     let run_loop = Queue::<()>::new();
     let file_source = StubFileSource::on_queue(&run_loop, ResponseType::Asynchronous);
     file_source.set_response(Kind::Style, |_| {
-        let mut response = Response::new();
         let style = r#"{"version":8,"sources":{"points":{"type":"geojson","data":{"type":"FeatureCollection","features":[]}}},"layers":[]}"#;
-        response.data = Some(Arc::new(style.as_bytes().to_vec()));
-        Some(response)
+        Some(Response::ok(Arc::new(style.as_bytes().to_vec())))
     });
     let options = MapOptions { size: Size::new(256, 256), ..Default::default() };
     let mut map = super::test_map(file_source, options);

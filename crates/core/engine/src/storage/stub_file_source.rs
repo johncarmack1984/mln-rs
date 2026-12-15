@@ -172,7 +172,7 @@ impl StubFileSource {
             }
             if let Some(res) = self.answer(answer.as_ref(), &resource) {
                 // A request that failed is retried at the next poll.
-                if res.error.is_none() {
+                if !res.is_error() {
                     self.state.lock().pending.remove(&id);
                 }
                 responder.send(res);

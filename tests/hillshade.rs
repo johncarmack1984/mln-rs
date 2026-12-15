@@ -33,7 +33,7 @@ const EASTWARD_SLOPE_STYLE: &str = r#"{
 fn eastward_slope_map() -> Display {
     let mut map = Display::new(StillOptions { size: Size::new(64, 64), ..StillOptions::default() });
     let dem = eastward_slope_png();
-    serve(&map.context, move |_| Response { data: Some(Arc::clone(&dem)), ..Response::default() });
+    serve(&map.context, move |_| Response::ok(Arc::clone(&dem)));
     map.load_json(EASTWARD_SLOPE_STYLE);
     map
 }

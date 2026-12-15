@@ -107,9 +107,7 @@ impl Network {
                 continue;
             }
             if failing {
-                let mut response = Response::new();
-                response.error = Some(Box::new(ResourceError::new(Reason::Connection, "NetworkError")));
-                pending.responder.send(response);
+                pending.responder.send(Response::error(ResourceError::new(Reason::Connection, "NetworkError")));
                 let mut requests = self.requests.lock();
                 requests.failed.insert(pending.tile.clone());
                 requests.retrying.push(pending);
@@ -121,9 +119,8 @@ impl Network {
 
     /// Answers `pending` with its tile, fresh for an hour.
     fn answer(&self, pending: &Pending) {
-        let mut response = Response::new();
         let data = if pending.tile.starts_with("vector") { &self.vector_tile } else { &self.raster_tile };
-        response.data = Some(Arc::clone(data));
+        let mut response = Response::ok(Arc::clone(data));
         response.caching.expires = Some(Timestamp::from_secs(now().secs_since_epoch() + 3600));
         pending.responder.send(response);
     }
@@ -175,7 +172,7 @@ impl FileSource for Network {
         let tile = format!("{source}/{}/{}/{}", data.z, data.x, data.y);
         // A tile that is still fresh, which the online file source holds
         // until it expires: never answered.
-        if resource.prior_caching.expires.is_some_and(|expires| expires > now()) {
+        if resource.prior.as_ref().is_some_and(|prior| prior.caching.expires.is_some_and(|expires| expires > now())) {
             return;
         }
         let mut requests = self.requests.lock();

@@ -158,9 +158,9 @@ mod tests {
         let (responses, callback) = counter();
         let (request, responder) = Request::once(callback);
         assert!(!responder.is_cancelled());
-        responder.send(Response::new());
+        responder.send(Response::no_content());
         assert!(responder.is_cancelled());
-        responder.send(Response::new());
+        responder.send(Response::no_content());
         assert_eq!(responses.load(Ordering::SeqCst), 1);
         drop(request);
     }
@@ -171,9 +171,9 @@ mod tests {
     fn a_dropped_request_answers_nothing_more() {
         let (responses, callback) = counter();
         let (request, responder) = Request::new(callback);
-        responder.send(Response::new());
+        responder.send(Response::no_content());
         drop(request);
-        responder.send(Response::new());
+        responder.send(Response::no_content());
         assert_eq!(responses.load(Ordering::SeqCst), 1);
         assert_eq!(Arc::strong_count(&responses), 1, "the callback went with the request");
     }
@@ -186,7 +186,7 @@ mod tests {
         let held = Arc::clone(&slot);
         let (request, responder) = Request::new(move |_| drop(held.lock().take()));
         *slot.lock() = Some(request);
-        responder.send(Response::new());
+        responder.send(Response::no_content());
         assert!(responder.is_cancelled());
         assert!(slot.lock().is_none());
     }

@@ -8,16 +8,16 @@ use crate::storage::asset_file_source::{AssetFileSource, android_asset_name};
 use crate::storage::file_source::{FileSource, FileSourceExt};
 use crate::storage::request::Request;
 use crate::storage::resource::{Kind, Resource};
-use crate::storage::response::{Reason, Response};
+use crate::storage::response::{Reason, Response, ResponseBody};
 
 fn asset_file_source() -> AssetFileSource {
     AssetFileSource::new(fixture("storage/assets").to_str().unwrap(), super::pool())
 }
 
 fn outcome(res: &Response) -> Result<&str, Reason> {
-    match (&res.error, &res.data) {
-        (None, Some(data)) => Ok(std::str::from_utf8(data).unwrap()),
-        (Some(error), None) => Err(error.reason),
+    match &res.body {
+        ResponseBody::Data(data) => Ok(std::str::from_utf8(data).unwrap()),
+        ResponseBody::Error(error) => Err(error.reason),
         _ => panic!("{res:?}"),
     }
 }
@@ -157,7 +157,7 @@ impl Chain {
         // takes its place only after it is stored.
         let mut slot = self.request.lock();
         *slot = Some(self.fs.request(&Resource::new(Kind::Unknown, "asset://nonempty"), move |res: Response| {
-            if res.error.is_some() || res.data.as_deref().map(Vec::as_slice) != Some(b"content is here\n") {
+            if res.data().map(|d| d.as_slice()) != Some(b"content is here\n") {
                 this.wrong.lock().push(res);
             }
             let mut left = this.left.lock();

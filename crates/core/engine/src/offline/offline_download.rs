@@ -32,6 +32,7 @@ use crate::registry::Registry;
 use crate::source::OfflineResources;
 use crate::storage::chrono::now;
 use crate::storage::constants::DEFAULT_MAXIMUM_CONCURRENT_REQUESTS;
+use crate::storage::database_file_source::DatabaseQueue;
 use crate::storage::offline::{
     OfflineRegionDefinition, OfflineRegionDownloadState, OfflineRegionObserver, OfflineRegionStatus,
 };
@@ -157,28 +158,21 @@ fn tile_count(
     result
 }
 
-/// A task for the thread that owns a database and its downloads.
-pub(crate) type DownloadTask = Box<dyn FnOnce(&mut OfflineDatabase, &mut Downloads) + Send>;
-
-/// Hands a task to the thread that owns the database and its downloads,
-/// which runs it after what it runs now. Any thread may call it.
-pub(crate) type Post = Arc<dyn Fn(DownloadTask) + Send + Sync>;
-
 /// The downloads of a database's offline regions, by region id, on the
 /// thread that owns the database.
-pub struct Downloads {
+pub(crate) struct Downloads {
     downloads: HashMap<i64, OfflineDownload>,
     network: Option<Arc<dyn FileSource>>,
-    post: Post,
+    queue: DatabaseQueue,
     registry: Arc<Registry>,
 }
 
 impl Downloads {
-    /// Downloads that load through `network`, come back through `post`, and
+    /// Downloads that load through `network`, come back through `queue`, and
     /// read their styles against `registry`.
     #[must_use]
-    pub fn new(network: Option<Arc<dyn FileSource>>, post: Post, registry: Arc<Registry>) -> Self {
-        Downloads { downloads: HashMap::default(), network, post, registry }
+    pub(crate) fn new(network: Option<Arc<dyn FileSource>>, queue: DatabaseQueue, registry: Arc<Registry>) -> Self {
+        Downloads { downloads: HashMap::default(), network, queue, registry }
     }
 
     /// The download of the region `region_id`, made at its first use. Fails
@@ -199,7 +193,7 @@ impl Downloads {
                     region_id,
                     definition,
                     Arc::clone(network),
-                    Arc::clone(&self.post),
+                    self.queue.clone(),
                     Arc::clone(&self.registry),
                 );
                 Ok(entry.insert(download))
@@ -208,7 +202,8 @@ impl Downloads {
     }
 
     /// Adds a download that was made apart, in place of the region's.
-    pub fn insert(&mut self, download: OfflineDownload) {
+    #[cfg(test)]
+    pub(crate) fn insert(&mut self, download: OfflineDownload) {
         self.downloads.insert(download.id, download);
     }
 
@@ -278,11 +273,11 @@ struct QueuedTileset {
 }
 
 /// The download of an offline region's resources into the database.
-pub struct OfflineDownload {
+pub(crate) struct OfflineDownload {
     id: i64,
     definition: OfflineRegionDefinition,
     network: Arc<dyn FileSource>,
-    post: Post,
+    queue: DatabaseQueue,
     registry: Arc<Registry>,
     /// How lng/lat maps to the tiles of the region's style, once it's read.
     world: WorldMapping,
@@ -306,20 +301,20 @@ pub struct OfflineDownload {
 
 impl OfflineDownload {
     /// The download of the region `id`, which loads through `network`, comes
-    /// back through `post`, and reads the region's style against `registry`.
+    /// back through `queue`, and reads the region's style against `registry`.
     #[must_use]
-    pub fn new(
+    pub(crate) fn new(
         id: i64,
         definition: OfflineRegionDefinition,
         network: Arc<dyn FileSource>,
-        post: Post,
+        queue: DatabaseQueue,
         registry: Arc<Registry>,
     ) -> Self {
         OfflineDownload {
             id,
             definition,
             network,
-            post,
+            queue,
             registry,
             world: WorldMapping::default(),
             maximum_concurrent_requests: DEFAULT_MAXIMUM_CONCURRENT_REQUESTS,
@@ -343,7 +338,7 @@ impl OfflineDownload {
 
     /// Sets the download's observer, or the default one that ignores
     /// everything.
-    pub fn set_observer(&mut self, observer: Option<Box<dyn OfflineRegionObserver>>) {
+    pub(crate) fn set_observer(&mut self, observer: Option<Box<dyn OfflineRegionObserver>>) {
         self.observer = observer.unwrap_or_else(|| Box::new(NullObserver));
     }
 
@@ -358,7 +353,7 @@ impl OfflineDownload {
     }
 
     /// Starts or stops the download.
-    pub fn set_state(&mut self, state: OfflineRegionDownloadState) {
+    pub(crate) fn set_state(&mut self, state: OfflineRegionDownloadState) {
         if self.status.download_state == state {
             return;
         }
@@ -390,7 +385,7 @@ impl OfflineDownload {
         let mut parser = Parser::new(self.registry.style());
         // A download reports a style it can't read, and the count stays
         // imprecise.
-        let Some(style_data) = style_response.and_then(|response| response.data) else {
+        let Some(style_data) = style_response.and_then(|response| response.data().cloned()) else {
             return result;
         };
         if parser.parse(&String::from_utf8_lossy(&style_data)).is_err() {
@@ -415,8 +410,9 @@ impl OfflineDownload {
                     result.required_resource_count = result.required_resource_count.saturating_add(1);
                     let source_response = db.get(&Resource::source(&url));
                     let tileset = source_response
-                        .and_then(|response| response.data)
-                        .and_then(|data| source_type.offline_tileset(&record, &data).ok());
+                        .as_ref()
+                        .and_then(Response::data)
+                        .and_then(|data| source_type.offline_tileset(&record, data).ok());
                     // As a download does, count no tiles for a TileJSON that
                     // is missing, can't be read, or has no tile URLs, and
                     // leave the count imprecise.
@@ -473,7 +469,7 @@ impl OfflineDownload {
             Then::Nothing => Ok(()),
             Then::Style => self.on_style_response(response),
             Then::Source { url, source, tile_size, round_zoom } => {
-                let Some(data) = &response.data else {
+                let Some(data) = response.data() else {
                     return Err("the TileJSON has no content".to_owned());
                 };
                 let source_type = self.registry.source_type(source.info().name);
@@ -493,7 +489,7 @@ impl OfflineDownload {
 
     /// Queues the resources that the style lists.
     fn on_style_response(&mut self, style_response: &Response) -> Result<(), String> {
-        let Some(style_data) = &style_response.data else {
+        let Some(style_data) = style_response.data() else {
             return Err("the style has no content".to_owned());
         };
         let mut parser = Parser::new(self.registry.style());
@@ -659,9 +655,9 @@ impl OfflineDownload {
         let mut resource = Resource::tile(
             &tileset.url_template,
             self.definition.pixel_ratio(),
-            tile.x as i32,
-            tile.y as i32,
-            tile.z as i8,
+            tile.x,
+            tile.y,
+            tile.z,
             tileset.addressing,
             tileset.format,
             LoadingMethod::All,
@@ -721,7 +717,11 @@ impl OfflineDownload {
         let request = self.next_request();
         self.requests.insert(request, Pending::Queued { resource, then });
         let region = self.id;
-        (self.post)(Box::new(move |db, downloads| downloads.on_ensure(db, region, request)));
+        self.queue.post(move |worker| {
+            if let Some(downloads) = &mut worker.downloads {
+                downloads.on_ensure(&mut worker.db, region, request);
+            }
+        });
     }
 
     /// The queued check of `ensure_resource`.
@@ -759,13 +759,17 @@ impl OfflineDownload {
         let mut online_resource = resource.clone();
         if let Some((stored, _)) = &stale {
             // Lets the server answer 304 Not Modified.
-            online_resource.set_prior(stored);
+            online_resource.prior = Some(crate::storage::Prior::from_response(stored));
         }
 
         let request = self.next_request();
-        let (region, post) = (self.id, Arc::clone(&self.post));
+        let (region, queue) = (self.id, self.queue.clone());
         let (handle, responder) = Request::new(move |response: Response| {
-            post(Box::new(move |db, downloads| downloads.on_response(db, region, request, response)));
+            queue.post(move |worker| {
+                if let Some(downloads) = &mut worker.downloads {
+                    downloads.on_response(&mut worker.db, region, request, response);
+                }
+            });
         });
         self.requests.insert(request, Pending::Loading { _request: handle, resource, then, stale });
         self.network.load(&online_resource, responder);
@@ -778,8 +782,8 @@ impl OfflineDownload {
         };
         let (resource, then, stale) = (resource.clone(), then.clone(), stale.clone());
 
-        if let Some(error) = &online_response.error {
-            self.observer.response_error((**error).clone());
+        if let Some(error) = online_response.error_ref() {
+            self.observer.response_error(error.clone());
             // Another error keeps the request, which retries.
             if error.reason == Reason::NotFound {
                 self.requests.remove(&request);
@@ -817,13 +821,13 @@ impl OfflineDownload {
         if then.reads() {
             // A 304 response has no data, so pass on the stored copy.
             let parsed = match &stale {
-                Some((stored, _)) if online_response.not_modified => self.read(&then, stored),
+                Some((stored, _)) if online_response.is_not_modified() => self.read(&then, stored),
                 _ => self.read(&then, &online_response),
             };
             if let Err(error) = &parsed {
                 self.report_unparsable(&resource, error);
             }
-            if let (Err(_), Some(stale), false) = (&parsed, &stale, online_response.not_modified) {
+            if let (Err(_), Some(stale), false) = (&parsed, &stale, online_response.is_not_modified()) {
                 self.continue_from_stored_copy(db, &resource, &then, stale);
                 return;
             }

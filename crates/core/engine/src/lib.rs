@@ -18,6 +18,7 @@ pub mod geo;
 pub mod gestures;
 pub mod image;
 pub mod layer;
+pub(crate) mod lru;
 pub mod map;
 mod map_mode;
 #[cfg(feature = "sqlite-cache")]

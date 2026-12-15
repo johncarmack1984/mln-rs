@@ -55,7 +55,7 @@ fn map_update(
 
 /// The tiles, as zoom, x and y, that one update of a fresh `kind` source of
 /// `tileset` requests for the frame of `update`.
-fn requested(update: &UpdateParameters, kind: Tiled, tileset: PartialTileset) -> Vec<(i8, i32, i32)> {
+fn requested(update: &UpdateParameters, kind: Tiled, tileset: PartialTileset) -> Vec<(u8, u32, u32)> {
     let test = SourceTest::new();
     let file_source = Arc::new(StubFileSource::new(ResponseType::Manual));
     let parameters = TileParameters {
@@ -125,7 +125,7 @@ fn a_view_below_a_sources_lowest_zoom_requests_the_tiles_it_magnifies() {
         let camera = CameraOptions { zoom: Some(13.9), pitch: Some(60.0), ..CameraOptions::default() };
         let update = map_update(MapMode::Static, 512, "mercator", tile, &camera);
         let tileset = PartialTileset { min_zoom: Some(14), max_zoom: Some(18), ..tiles_tileset() };
-        let requested: BTreeSet<i8> = requested(&update, Tiled::Vector, tileset).iter().map(|&(z, ..)| z).collect();
+        let requested: BTreeSet<u8> = requested(&update, Tiled::Vector, tileset).iter().map(|&(z, ..)| z).collect();
         assert_eq!(BTreeSet::from_iter(zooms.iter().copied()), requested, "tolerance {tolerance}");
     }
 }
@@ -152,7 +152,7 @@ fn the_prefetch_zoom_delta_requests_a_coarser_zoom_down_to_the_minzoom() {
         let camera = CameraOptions { center: Some(center), zoom: Some(8.0), ..CameraOptions::default() };
         let update = map_update(MapMode::Continuous, 512, projection, tile, &camera);
         let tileset = PartialTileset { min_zoom: Some(min_zoom), ..tiles_tileset() };
-        let requested: BTreeSet<i8> = requested(&update, Tiled::Vector, tileset).iter().map(|&(z, ..)| z).collect();
+        let requested: BTreeSet<u8> = requested(&update, Tiled::Vector, tileset).iter().map(|&(z, ..)| z).collect();
         assert_eq!(
             BTreeSet::from_iter(zooms.iter().copied()),
             requested,

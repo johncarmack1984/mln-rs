@@ -14,7 +14,7 @@ use ::mln_runtime::{ResourceProvider, ResourceRequest};
 use mln_engine::storage::chrono::Timestamp;
 use mln_engine::storage::resource::{Kind, Priority, Usage};
 use mln_engine::storage::response::{Caching, Reason};
-use mln_engine::storage::{LoadingMethod, Resource, ResourceError, Response, StoragePolicy};
+use mln_engine::storage::{LoadingMethod, Resource, ResourceError, Response, ResponseBody, StoragePolicy};
 
 use crate::buffer::{self, LentText};
 use crate::callback::Registration;
@@ -198,9 +198,14 @@ impl RequestInfo {
                 fields |= bit;
             }
         };
+        let prior = resource.prior.as_ref();
+        let prior_modified = prior.and_then(|p| p.modified);
+        let prior_expires = prior.and_then(|p| p.caching.expires);
+        let prior_etag = prior.and_then(|p| p.etag.as_deref()).unwrap_or_default();
+        let prior_data = prior.and_then(|p| p.withheld.clone());
         flag(resource.data_range.is_some(), MLN_RESOURCE_REQUEST_RANGE);
-        flag(resource.prior_modified.is_some(), MLN_RESOURCE_REQUEST_PRIOR_MODIFIED);
-        flag(resource.prior_caching.expires.is_some(), MLN_RESOURCE_REQUEST_PRIOR_EXPIRES);
+        flag(prior_modified.is_some(), MLN_RESOURCE_REQUEST_PRIOR_MODIFIED);
+        flag(prior_expires.is_some(), MLN_RESOURCE_REQUEST_PRIOR_EXPIRES);
         let (start, end) = resource.data_range.unwrap_or_default();
         Self {
             fields,
@@ -224,10 +229,10 @@ impl RequestInfo {
                 StoragePolicy::Volatile => MLN_RESOURCE_STORAGE_POLICY_VOLATILE,
             },
             range: mln_resource_range { start, end },
-            prior_modified_unix_ms: resource.prior_modified.map_or(0, unix_ms),
-            prior_expires_unix_ms: resource.prior_caching.expires.map_or(0, unix_ms),
-            prior_etag: LentText::new(resource.prior_etag.as_deref().unwrap_or_default()),
-            prior_data: resource.prior_data.clone(),
+            prior_modified_unix_ms: prior_modified.map_or(0, unix_ms),
+            prior_expires_unix_ms: prior_expires.map_or(0, unix_ms),
+            prior_etag: LentText::new(prior_etag),
+            prior_data,
         }
     }
 
@@ -364,7 +369,7 @@ pub(crate) fn is_error_reason(reason: mln_resource_error_reason) -> bool {
 }
 
 fn failed(message: &str) -> Response {
-    Response { error: Some(Box::new(ResourceError::new(Reason::Other, message))), ..Response::default() }
+    Response::error(ResourceError::new(Reason::Other, message))
 }
 
 /// What a host's answer to a resource request does.
@@ -437,29 +442,32 @@ unsafe fn host_answer(response: *const mln_resource_response) -> Result<HostAnsw
         return Ok(HostAnswer::Respond(failed("resource provider returned a null byte buffer")));
     }
     let set = |bit: u32, unix_ms: i64| (fields & bit != 0).then(|| timestamp(unix_ms));
-    let mut native = Response {
-        no_content: status == MLN_RESOURCE_RESPONSE_STATUS_NO_CONTENT,
-        not_modified: status == MLN_RESOURCE_RESPONSE_STATUS_NOT_MODIFIED,
-        modified: set(MLN_RESOURCE_RESPONSE_MODIFIED, modified),
-        etag: (!etag.is_empty()).then(|| etag.to_owned()),
-        caching: Caching { expires: set(MLN_RESOURCE_RESPONSE_EXPIRES, expires), must_revalidate },
-        no_store,
-        ..Response::default()
+    let body = match status {
+        MLN_RESOURCE_RESPONSE_STATUS_OK => {
+            let bytes = if byte_count == 0 {
+                Vec::new()
+            } else {
+                // SAFETY: non-null, and the caller's contract makes `byte_count`
+                // bytes readable.
+                unsafe { core::slice::from_raw_parts(bytes, byte_count) }.to_vec()
+            };
+            ResponseBody::Data(Arc::new(bytes))
+        }
+        MLN_RESOURCE_RESPONSE_STATUS_NO_CONTENT => ResponseBody::NoContent,
+        MLN_RESOURCE_RESPONSE_STATUS_NOT_MODIFIED => ResponseBody::NotModified,
+        MLN_RESOURCE_RESPONSE_STATUS_ERROR => {
+            let message = if error_message.is_empty() { "resource provider failed" } else { error_message };
+            let retry_after = set(MLN_RESOURCE_RESPONSE_RETRY_AFTER, retry_after);
+            ResponseBody::Error(Box::new(resource_error(reason, message.to_owned(), retry_after)))
+        }
+        _ => return Ok(HostAnswer::Respond(failed("resource provider returned an unknown response status"))),
     };
-    if status == MLN_RESOURCE_RESPONSE_STATUS_ERROR {
-        let message = if error_message.is_empty() { "resource provider failed" } else { error_message };
-        let retry_after = set(MLN_RESOURCE_RESPONSE_RETRY_AFTER, retry_after);
-        native.error = Some(Box::new(resource_error(reason, message.to_owned(), retry_after)));
-    } else if status == MLN_RESOURCE_RESPONSE_STATUS_OK {
-        let bytes = if byte_count == 0 {
-            Vec::new()
-        } else {
-            // SAFETY: non-null, and the caller's contract makes `byte_count`
-            // bytes readable.
-            unsafe { core::slice::from_raw_parts(bytes, byte_count) }.to_vec()
-        };
-        native.data = Some(Arc::new(bytes));
-    }
+    let mut native = Response::no_content();
+    native.body = body;
+    native.modified = set(MLN_RESOURCE_RESPONSE_MODIFIED, modified);
+    native.etag = (!etag.is_empty()).then(|| etag.to_owned());
+    native.caching = Caching { expires: set(MLN_RESOURCE_RESPONSE_EXPIRES, expires), must_revalidate };
+    native.no_store = no_store;
     Ok(HostAnswer::Respond(native))
 }
 
@@ -652,10 +660,10 @@ mod tests {
         };
         // SAFETY: a local response.
         let native = unsafe { host_response(&raw const answer) }.unwrap();
-        assert_eq!(native.data.as_deref().map(Vec::as_slice), Some(&body[..]));
+        assert_eq!(native.data().map(|d| d.as_slice()), Some(&body[..]));
         assert_eq!(native.modified, Some(Timestamp::from_secs(1_700_000_000)));
         assert_eq!(native.caching.expires, None);
-        assert!(native.error.is_none());
+        assert!(!native.is_error());
 
         let error = mln_resource_response {
             status: MLN_RESOURCE_RESPONSE_STATUS_ERROR,
@@ -665,10 +673,10 @@ mod tests {
             ..response()
         };
         // SAFETY: a local response.
-        let failure = unsafe { host_response(&raw const error) }.unwrap().error.unwrap();
+        let failure = unsafe { host_response(&raw const error) }.unwrap();
         assert_eq!(
-            *failure,
-            ResourceError::with_retry_after(
+            failure.error_ref().unwrap(),
+            &ResourceError::with_retry_after(
                 Reason::RateLimit,
                 "resource provider failed",
                 Some(Timestamp::from_secs(2))
@@ -711,11 +719,14 @@ mod tests {
             let small = mln_resource_response { size: 4, ..response() };
             assert_eq!(host_response(&raw const small).unwrap_err().status(), MLN_STATUS_INVALID_ARGUMENT);
             let unknown = mln_resource_response { status: 9, ..response() };
-            let error = host_response(&raw const unknown).unwrap().error.unwrap();
-            assert_eq!(error.message, "resource provider returned an unknown response status");
+            let unknown_res = host_response(&raw const unknown).unwrap();
+            assert_eq!(
+                unknown_res.error_ref().unwrap().message,
+                "resource provider returned an unknown response status"
+            );
             let null = mln_resource_response { byte_count: 3, ..response() };
             assert_eq!(
-                host_response(&raw const null).unwrap().error.unwrap().message,
+                host_response(&raw const null).unwrap().error_ref().unwrap().message,
                 "resource provider returned a null byte buffer"
             );
         }

@@ -80,7 +80,7 @@ fn context_resource_provider_serves_and_drops_replaced() {
 
         fn request(&self, request: ResourceRequest) {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            let _ = request.respond(Response { data: Some(Arc::new(self.body.to_vec())), ..Response::default() });
+            let _ = request.respond(Response::ok(Arc::new(self.body.to_vec())));
         }
     }
 
@@ -102,7 +102,7 @@ fn context_resource_provider_serves_and_drops_replaced() {
         }),
     );
     let resp = rx.recv().expect("response");
-    assert_eq!(resp.data.as_deref().map(Vec::as_slice), Some(b"hello-v1".as_slice()));
+    assert_eq!(resp.data().map(|d| d.as_slice()), Some(b"hello-v1".as_slice()));
     assert_eq!(calls_first.load(Ordering::SeqCst), 1);
 
     // Replacing the provider drops the previous one outside any lock.

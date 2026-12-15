@@ -67,7 +67,7 @@ use parking_lot::Mutex;
 use crate::exec::pool::TaskGroup;
 use crate::log_target;
 use crate::render::events::RendererEvent;
-use crate::storage::{FileSource, Request, Resource, Response};
+use crate::storage::{FileSource, Request, Resource, Response, ResponseBody};
 use crate::text::font_face_engine::{FontFaceEngine, FontFaceShaper};
 use crate::text::font_stack::FontStack;
 pub(crate) use crate::text::glyph::ShapeResults;
@@ -1083,7 +1083,7 @@ impl GlyphStore {
         // it has one. A revalidation's not-modified isn't an answer.
         let mut answered = false;
         let (req, responder) = Request::new(move |response: Response| {
-            if response.not_modified || std::mem::replace(&mut answered, true) {
+            if response.is_not_modified() || std::mem::replace(&mut answered, true) {
                 return;
             }
             let font_stack = callback_font_stack.clone();
@@ -1379,9 +1379,10 @@ fn clusters(text: &[char]) -> impl Iterator<Item = &[char]> {
 /// What `response`, which isn't a not-modified one, brought: `None` when it
 /// had no content.
 fn font_data(response: Response) -> Result<Option<FontData>, Error> {
-    match response.error {
-        Some(error) => Err(Error::failed(error.message)),
-        None => Ok((!response.no_content).then(|| FontData::from(response.data.unwrap_or_default()))),
+    match response.body {
+        ResponseBody::Error(error) => Err(Error::failed(error.message)),
+        ResponseBody::Data(data) => Ok(Some(FontData::from(data))),
+        ResponseBody::NoContent | ResponseBody::AbsentTile | ResponseBody::NotModified => Ok(None),
     }
 }
 

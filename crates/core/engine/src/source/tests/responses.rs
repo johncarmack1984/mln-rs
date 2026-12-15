@@ -43,12 +43,9 @@ fn a_tile_answer_becomes_a_change_or_the_tiles_error() {
         Change,
         Error(Option<&'static str>),
     }
-    let empty = || Response { no_content: true, ..Response::new() };
-    let failed = || Response {
-        error: Some(Box::new(ResourceError::new(Reason::Other, "Failed by the test case"))),
-        ..Response::new()
-    };
-    let corrupt = || Response { data: Some(Arc::new(b"CORRUPTED".to_vec())), ..Response::new() };
+    let empty = Response::no_content;
+    let failed = || Response::error(ResourceError::new(Reason::Other, "Failed by the test case"));
+    let corrupt = || Response::ok(Arc::new(b"CORRUPTED".to_vec()));
     let cases = [
         (Tiled::Raster, empty(), Reported::Change),
         (Tiled::RasterDem, empty(), Reported::Change),
@@ -129,7 +126,7 @@ fn raster_dem_borders_across_a_world_wrap(#[case] projection: ViewProjection, #[
     let file_source = StubFileSource::on_queue(&test.run_loop, ResponseType::Asynchronous);
     file_source.set_response(Kind::Tile, |resource| {
         let tile = resource.tile_data.as_ref()?;
-        Some(Response { data: Some(crate::tests::dem_png(tile.x as u32)), ..Response::new() })
+        Some(Response::ok(crate::tests::dem_png(tile.x)))
     });
     let layers = Tiled::RasterDem.layers();
     let source = Tiled::RasterDem.source(tiles_tileset());

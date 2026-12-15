@@ -80,8 +80,7 @@ impl Network {
     pub(crate) fn apply(self, context: &Context) -> Result<(), Error> {
         if self == Network::Offline {
             context.set_resource_provider(|request: ResourceRequest| {
-                let mut response = Response::new();
-                response.error = Some(Box::new(ResourceError::new(Reason::Connection, "The application is offline")));
+                let response = Response::error(ResourceError::new(Reason::Connection, "The application is offline"));
                 let _ = request.respond(response);
             });
             return Ok(());
@@ -173,7 +172,7 @@ impl Throttle {
         let inner = Arc::clone(&self.0);
         let sent = Instant::now();
         let (upstream, responder) = Request::once(move |response: Response| {
-            let body = if response.not_modified { 0 } else { response.data.as_ref().map_or(0, |data| data.len()) };
+            let body = response.data().map_or(0, |data| data.len());
             let at = {
                 let mut busy_until = inner.busy_until.lock();
                 *busy_until = inner.link.arrival(sent, *busy_until, HEADER_BYTES + body as u64);

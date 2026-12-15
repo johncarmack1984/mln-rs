@@ -16,8 +16,9 @@ use mln_engine::source::{
     Cover, DataOrigin, DemTiles, Described, GeometryTiles, Load, LoadContext, OfflineResources, OriginUpdate,
     RasterTiles, Respond, SourceType, Supply, TileKind, TileNecessity, TileOperation, TileTimes, WorldCopy,
 };
+use mln_engine::storage::cache_policy::{self, CacheDecision};
 use mln_engine::storage::chrono::Timestamp;
-use mln_engine::storage::resource::{Priority, TileAddressing, TileFormat};
+use mln_engine::storage::resource::{Prior, Priority, TileAddressing, TileFormat};
 use mln_engine::storage::response::{Caching, Reason};
 use mln_engine::storage::{Data, FileSource, LoadingMethod, Request, Resource, Response, StoragePolicy};
 use mln_engine::tile::cut::{Ancestor, Cut, CutData};
@@ -358,9 +359,7 @@ impl Tilesets {
             return false;
         };
         let Fetched { modified, caching, etag } = fetched;
-        let resource = &mut tile.resource;
-        (resource.prior_modified, resource.prior_etag) = (modified, etag);
-        resource.prior_caching = caching;
+        tile.resource.prior = Some(Prior { modified, etag, caching, withheld: None });
         tile.took(modified, caching, true, cx);
         tile.data_hash = None;
         tile.held = held;
@@ -379,15 +378,10 @@ impl Tilesets {
         res: &Response,
         cx: &mut LoadContext<'_, '_, Self>,
     ) {
-        if res.not_modified {
-            tile.resource.prior_caching = res.caching;
-        } else {
-            tile.resource.set_prior(res);
-        }
         let from_network = method == Method::Network;
         tile.took(res.modified, res.caching, from_network, cx);
-        let hash = res.data.as_deref().filter(|_| !res.no_content).map(|data| hash_bytes(data));
-        let unchanged = res.not_modified || hash.is_some_and(|hash| tile.data_hash == Some(hash));
+        let hash = res.data().map(|data| hash_bytes(data));
+        let unchanged = res.is_not_modified() || hash.is_some_and(|hash| tile.data_hash == Some(hash));
         if !unchanged {
             tile.data_hash = hash;
         }
@@ -506,9 +500,17 @@ impl Tilesets {
             VectorTileEncoding::Mvt => TileFormat::Mvt,
             VectorTileEncoding::Mlt => TileFormat::Mlt,
         };
-        let (x, y, z) = (canonical.x as i32, canonical.y as i32, canonical.z as i8);
         let addressing = TileAddressing { scheme, tile_matrix_set: self.tile_matrix_set };
-        let mut resource = Resource::tile(url, self.pixel_ratio, x, y, z, addressing, format, LoadingMethod::CacheOnly);
+        let mut resource = Resource::tile(
+            url,
+            self.pixel_ratio,
+            canonical.x,
+            canonical.y,
+            canonical.z,
+            addressing,
+            format,
+            LoadingMethod::CacheOnly,
+        );
         resource.order = cx.order();
         let mut tile = TilesetTile::new(resource);
         // A copy made at another pixel ratio is of another resource.
@@ -534,7 +536,7 @@ impl Tilesets {
             Fetch::Idle => return,
         };
         if method == Method::Network {
-            if let Some(error) = res.error.as_ref().filter(|error| error.reason != Reason::NotFound) {
+            if let Some(error) = res.error_ref().filter(|error| error.reason != Reason::NotFound) {
                 // A streak of errors reports once. The request stays open,
                 // for the file source's retry.
                 if !std::mem::replace(&mut tile.failed, true) {
@@ -544,9 +546,7 @@ impl Tilesets {
                 return;
             }
             tile.failed = false;
-            // A 304 renews the copy the tile held back, if the file source
-            // didn't deliver it.
-            let res = if res.not_modified { tile.resource.deliver(res) } else { res };
+            let res = tile.resolve_network_response(res);
             self.take_response(tile, method, &res, cx);
             return;
         }
@@ -558,15 +558,15 @@ impl Tilesets {
         // shows while it revalidates unless its caching rules forbid that;
         // then the tile holds it back for the network request to revalidate.
         // An empty copy has nothing to hold back: the network loads anew.
-        if res.error.is_none() {
-            if res.caching.is_usable(mln_engine::storage::chrono::now()) {
-                tile.resource.set_prior(&res);
-                self.take_response(tile, method, &res, cx);
-            } else if !res.no_content {
-                // The network request carries it, so that a 304 delivers it.
-                tile.resource.set_prior(&res);
-                tile.resource.prior_data.clone_from(&res.data);
+        match cache_policy::evaluate_cached(res, mln_engine::storage::chrono::now()) {
+            CacheDecision::UseAndRevalidate { response, prior } => {
+                tile.resource.prior = Some(prior);
+                self.take_response(tile, method, &response, cx);
             }
+            CacheDecision::WithholdAndRevalidate { prior } => {
+                tile.resource.prior = Some(prior);
+            }
+            CacheDecision::Miss => {}
         }
         if cx.necessity() == TileNecessity::Required && tile.is_idle() {
             self.request(tile, Method::Network, cx);
@@ -651,7 +651,7 @@ impl TilesetData {
         res: &Response,
         network: bool,
     ) -> Option<Arc<Ancestor>> {
-        let not_found = res.tile_not_found || res.error.as_ref().is_some_and(|e| e.reason == Reason::NotFound);
+        let not_found = res.is_absent_tile() || res.error_ref().is_some_and(|e| e.reason == Reason::NotFound);
         if not_found && self.tileset.sparse {
             // The reach counts from the tile that isn't there, which a tile
             // past the tileset's last zoom is cut from.
@@ -659,9 +659,8 @@ impl TilesetData {
             cx.missing_down_to(absent.z.saturating_sub(Tileset::SPARSE_REACH));
             return None;
         }
-        let empty = res.no_content || not_found;
         let vector = tiles == Tiles::Vector;
-        let data = if empty { None } else { res.data.clone() };
+        let data = res.data().cloned();
         let (item, held) = match data {
             Some(data) if vector => {
                 let (data, held) = self.decode(cx.id(), url, data, network.then(|| Fetched::of(res)));
@@ -857,14 +856,13 @@ impl TilesetTile {
     /// requests of tiles without data if the tile has some.
     fn resource_for(&mut self, method: Method, params: NetworkParams) -> &Resource {
         let resource = &mut self.resource;
+        resource.storage_policy = if params.volatile { StoragePolicy::Volatile } else { StoragePolicy::Permanent };
         match method {
             Method::Cache => resource.loading_method = LoadingMethod::CacheOnly,
             Method::Network => {
                 resource.loading_method = LoadingMethod::NetworkOnly;
                 resource.priority = if self.has_data { Priority::Low } else { Priority::Regular };
                 resource.minimum_update_interval = params.minimum_update_interval;
-                resource.storage_policy =
-                    if params.volatile { StoragePolicy::Volatile } else { StoragePolicy::Permanent };
             }
         }
         &self.resource
@@ -874,11 +872,19 @@ impl TilesetTile {
     /// copy, with its data's caching rules and the hash of its bytes, as a
     /// cache's answer.
     fn take_validators(&mut self, copy: &TilesetTile) {
-        let resource = &mut self.resource;
-        resource.prior_modified = copy.resource.prior_modified;
-        resource.prior_caching = copy.resource.prior_caching;
-        resource.prior_etag.clone_from(&copy.resource.prior_etag);
+        self.resource.prior = copy.resource.prior.clone().map(|mut prior| {
+            prior.withheld = None;
+            prior
+        });
         (self.caching, self.data_hash, self.has_data) = (copy.caching, copy.data_hash, true);
+    }
+
+    /// Resolves a network response against `self.resource.prior`: merges
+    /// missing 304 validators, restores any withheld `must-revalidate` bytes
+    /// when a direct caller-supplied `FileSource` returned a raw 304, and
+    /// advances `self.resource.prior` to the resolved response.
+    fn resolve_network_response(&mut self, res: Response) -> Response {
+        cache_policy::resolve_network_response(&mut self.resource.prior, res)
     }
 
     /// Records that the tile took data last modified at `modified`, under
@@ -892,7 +898,9 @@ impl TilesetTile {
         cx: &mut LoadContext<'_, '_, Tilesets>,
     ) {
         (self.caching, self.from_network, self.has_data) = (caching, from_network, true);
-        self.resource.prior_data = None;
+        if let Some(prior) = &mut self.resource.prior {
+            prior.withheld = None;
+        }
         cx.set_times(TileTimes { modified, expires: caching.expires, usable_until: caching.usable_until() });
     }
 
@@ -946,5 +954,38 @@ mod tests {
         assert!(tile.is_fresh(Timestamp::from_secs(4)));
         assert!(!tile.is_fresh(Timestamp::from_secs(5)));
         assert!(!tile.is_requesting_network() && tile.is_idle(), "a new tile asks nothing");
+    }
+
+    #[test]
+    fn raw_304_from_direct_file_source_restores_withheld_bytes_before_replacing_prior() {
+        let mut tile = TilesetTile::new(Resource::source("tiles"));
+        let mut cached = Response::ok(Arc::new(b"withheld-tile".to_vec()));
+        cached.etag = Some("\"v1\"".to_owned());
+        cached.caching.expires = Some(Timestamp::from_secs(10));
+        cached.caching.must_revalidate = true;
+
+        match cache_policy::evaluate_cached(cached, Timestamp::from_secs(20)) {
+            CacheDecision::WithholdAndRevalidate { prior } => tile.resource.prior = Some(prior),
+            other => panic!("expected WithholdAndRevalidate, got {other:?}"),
+        }
+
+        let mut raw_304 = Response::not_modified();
+        raw_304.caching.expires = Some(Timestamp::from_secs(100));
+        let resolved = tile.resolve_network_response(raw_304);
+
+        assert_eq!(resolved.data().map(|d| d.as_slice()), Some(b"withheld-tile".as_slice()));
+        assert_eq!(resolved.etag.as_deref(), Some("\"v1\""));
+        assert_eq!(resolved.caching.expires, Some(Timestamp::from_secs(100)));
+        assert!(
+            tile.resource.prior.as_ref().is_some_and(|p| p.withheld.is_none() && p.etag.as_deref() == Some("\"v1\""))
+        );
+    }
+
+    #[test]
+    fn volatile_policy_applies_to_cache_and_network_requests() {
+        let mut tile = TilesetTile::new(Resource::source("tiles"));
+        let params = NetworkParams { volatile: true, minimum_update_interval: Duration::ZERO };
+        assert_eq!(tile.resource_for(Method::Cache, params).storage_policy, StoragePolicy::Volatile);
+        assert_eq!(tile.resource_for(Method::Network, params).storage_policy, StoragePolicy::Volatile);
     }
 }

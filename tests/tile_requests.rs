@@ -18,15 +18,11 @@ use crate::support::{StillMap, StillOptions, file_response, not_found, serve};
 
 /// A response that the server failed with `message`.
 fn server_error(message: &str) -> Response {
-    let mut response = Response::new();
-    response.error = Some(Box::new(ResourceError::new(Reason::Server, message)));
-    response
+    Response::error(ResourceError::new(Reason::Server, message))
 }
 
 fn no_content() -> Response {
-    let mut response = Response::new();
-    response.no_content = true;
-    response
+    Response::no_content()
 }
 
 fn loading_finished(events: &[MapEvent]) -> bool {
