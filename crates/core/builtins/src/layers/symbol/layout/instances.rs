@@ -178,7 +178,7 @@ impl SymbolLayout {
             SymbolLayoutProperties::default_text_size(),
         );
         let text_max_box_scale = self.tile_pixel_ratio * text_max_size / GLYPH_SIZE;
-        let symbol_spacing = self.tile_pixel_ratio * *layout.symbol_spacing.uniform();
+        let symbol_spacing = self.tile_pixel_ratio * layout.symbol_spacing.uniform().max(1.0);
         let text_max_angle = layout.text_max_angle.uniform().to_radians();
         let placement = *layout.symbol_placement.uniform();
         let text_placement = if values.text_rotation_alignment == TextRotationAlignmentType::Viewport {

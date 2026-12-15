@@ -167,7 +167,13 @@ fn resample(
                     }
                 }
             }
+            // In a deeply overscaled tile even a pixel can be smaller
+            // than the precision of the distance along the ancestor's line.
+            let previous = next;
             next += spacing;
+            if next == previous {
+                return resampled;
+            }
         }
         segment_start = segment_end;
     }
@@ -214,6 +220,18 @@ mod tests {
 
     fn up(y: f32, segment: usize) -> Anchor {
         Anchor::new(1.0, y, FRAC_PI_2, Some(segment))
+    }
+
+    #[test]
+    fn resampling_stops_when_spacing_cannot_advance_the_distance() {
+        let line = vertical(1);
+        let seen = std::cell::Cell::new(false);
+        let keep = |_| {
+            assert!(!seen.replace(true), "repeated the same anchor");
+            true
+        };
+        let result = resample(&line, &LABEL, 4.0, f32::EPSILON, PI, line_length(&line), &keep);
+        assert_eq!(result.kept.len(), 1);
     }
 
     #[test]

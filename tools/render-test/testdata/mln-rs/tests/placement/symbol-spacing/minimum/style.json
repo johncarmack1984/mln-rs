@@ -1,0 +1,71 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 128,
+      "height": 48
+    }
+  },
+  "sources": {
+    "line": {
+      "type": "geojson",
+      "data": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -42,
+            0
+          ],
+          [
+            42,
+            0
+          ]
+        ]
+      }
+    }
+  },
+  "sprite": "local://sprites/sprite",
+  "layers": [
+    {
+      "id": "background",
+      "type": "background",
+      "paint": {
+        "background-color": "white"
+      }
+    },
+    {
+      "id": "negative",
+      "type": "symbol",
+      "source": "line",
+      "layout": {
+        "symbol-placement": "line",
+        "symbol-spacing": -1,
+        "icon-image": "triangle-stroked-12",
+        "icon-allow-overlap": true
+      },
+      "paint": {
+        "icon-translate": [
+          0,
+          -12
+        ]
+      }
+    },
+    {
+      "id": "fractional",
+      "type": "symbol",
+      "source": "line",
+      "layout": {
+        "symbol-placement": "line",
+        "symbol-spacing": 0.001,
+        "icon-image": "triangle-stroked-12",
+        "icon-allow-overlap": true
+      },
+      "paint": {
+        "icon-translate": [
+          0,
+          12
+        ]
+      }
+    }
+  ]
+}
