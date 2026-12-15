@@ -312,3 +312,22 @@ fn mercator_clusters_retain_points_at_and_beyond_latitude_limits() {
         tile.iter().map(|f| if is_cluster(&f.properties) { uint(&f.properties, "point_count") } else { 1 }).sum();
     assert_eq!(total, 4);
 }
+
+#[test]
+fn mercator_clusters_points_past_the_antimeridian_at_their_place_in_the_world() {
+    // Two points at each longitude, at latitude 10.
+    let at = |longitude: f64| {
+        let point = Feature::new(Geometry::Point(Point::new(longitude, 10.0)));
+        mercator(vec![point.clone(), point], DEFAULT, None)
+    };
+    let clusters = at(190.0);
+
+    // Tile 2/0/1 holds longitude -170, which is longitude 190.
+    let tile = clusters.tile(2, 0, 1);
+    let [cluster] = &tile[..] else { panic!("{tile:?}") };
+    assert_eq!(cluster.geometry, at(-170.0).tile(2, 0, 1)[0].geometry);
+    let id = u32::try_from(uint(&cluster.properties, "cluster_id")).unwrap();
+    assert_eq!(clusters.leaves(id, Page { limit: u32::MAX, offset: 0 }).unwrap().len(), 2);
+    // Points at one place never part.
+    assert_eq!(clusters.expansion_zoom(id), Ok(DEFAULT.max_zoom + 1));
+}

@@ -175,7 +175,8 @@ impl Clusters {
     /// Clusters `features`, which must all be points in lng/lat, at their
     /// places in the world square of `world`, with cluster properties from
     /// `aggregate`. A point that `world` has no place for is left out, as
-    /// is one outside the square of a world that doesn't wrap.
+    /// is one outside the square of a world that doesn't wrap; one past the
+    /// sides of a world that wraps is where its copy in the square is.
     pub fn new(
         features: Vec<Feature<f64>>,
         world: &WorldMapping,
@@ -207,7 +208,9 @@ impl Clusters {
             .zip(&features)
             .enumerate()
             .filter_map(|(i, ([x, y], f))| {
-                let pos = Coord { x, y };
+                // The tiles are of the square, where a world that wraps has
+                // a copy of a point past its sides.
+                let pos = Coord { x: if world.wraps() { x.rem_euclid(1.0) } else { x }, y };
                 let placed = pos.x.is_finite()
                     && pos.y.is_finite()
                     && (world.wraps() || (valid.min.x..=valid.max.x).contains(&pos.x))
