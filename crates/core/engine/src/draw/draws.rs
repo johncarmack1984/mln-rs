@@ -958,6 +958,25 @@ impl Group {
         targets
     }
 
+    /// Conservative upper bound on stencil IDs this group can consume across
+    /// the opaque and translucent passes (used to decide whether
+    /// `StencilClearMethod::NewPass` can clear stencil mid-pass).
+    pub(crate) fn stencil_budget(&self) -> usize {
+        if self.draws.is_empty() {
+            return 0;
+        }
+        if !self.stencil_runs.is_empty() {
+            return PaintParameters::MAX_STENCIL_VALUE as usize;
+        }
+        if !self.stencil_tiles.is_empty() {
+            return self.stencil_tiles.len().saturating_mul(2);
+        }
+        if self.draws.iter().any(|draw| matches!(draw.depth, Depth::Volume { .. }) && draw.clip) {
+            return 2;
+        }
+        0
+    }
+
     /// Draws the draws of `parameters`' pass into the open pass of `gpu`,
     /// the context's: into the layer composite's texture in the translucent
     /// pass where they composite, and onto the frame otherwise. Where none
@@ -975,12 +994,18 @@ impl Group {
         // otherwise. Drawn in both, it would cover itself. Each pass decides
         // by the frame's pass, before a composite takes its place.
         let drawn_in = if parameters.opaque_pass_enabled_for_layer() { Pass::Opaque } else { Pass::Translucent };
-        let composited = (self.composite.is_some() && parameters.pass == Pass::Translucent)
-            .then(|| parameters.begin_composited(gpu, self.id))
+        let composited = (self.composite.is_some() && parameters.pass_state.pass == Pass::Translucent)
+            .then(|| {
+                parameters.begin_composited(
+                    gpu,
+                    self.id,
+                    self.stencil_budget() >= PaintParameters::MAX_STENCIL_VALUE as usize,
+                )
+            })
             .flatten();
         let drawing = composited.as_ref().is_none_or(Composited::draws);
         let draws = if drawing { &self.draws[..] } else { &[] };
-        let pass = parameters.pass;
+        let pass = parameters.pass_state.pass;
         let in_pass =
             |draw: &&GroupDraw| draw.passes.contains(pass) && (pass == drawn_in || draw.passes != Passes::ALL);
         let (volume, volume_clips) =
@@ -1462,8 +1487,10 @@ impl DrawOrder {
     /// Moves `parameters` to the depth of the group after the one it is at.
     pub(crate) fn step(self, parameters: &mut PaintParameters<'_>) {
         match self {
-            DrawOrder::BottomUp => parameters.current_layer = parameters.current_layer.saturating_sub(1),
-            DrawOrder::TopDown => parameters.current_layer += 1,
+            DrawOrder::BottomUp => {
+                parameters.pass_state.current_layer = parameters.pass_state.current_layer.saturating_sub(1);
+            }
+            DrawOrder::TopDown => parameters.pass_state.current_layer += 1,
         }
     }
 }

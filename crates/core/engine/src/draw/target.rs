@@ -109,45 +109,36 @@ impl Target {
         parameters: &mut PaintParameters<'_>,
         mut draw: impl FnMut(&mut dyn Gpu, &mut PaintParameters<'_>) -> bool,
     ) {
-        let begun = self.pass(gpu, parameters.context).and_then(|pass| parameters.begin_pass(gpu, pass).map(|()| pass));
-        let pass = match begun {
+        let pass = match self.pass(gpu, parameters.context) {
             Ok(pass) => pass,
             Err(error) => {
                 parameters.context.fail(format!("Beginning a render target's pass failed: {error}"));
                 return;
             }
         };
-        let frame = (
-            parameters.scissor_rect,
-            parameters.pass,
-            parameters.depth_layout,
-            parameters.current_layer,
-            parameters.opaque_pass_cutoff,
+        let state = crate::render::paint_parameters::PassState::new(
+            Pass::Opaque,
+            crate::render::paint_parameters::LayerDepthLayout::for_groups(1, parameters.needs_horizon_depth_span()),
+            Scissor::whole(pass.size),
         );
-        parameters.scissor_rect = Scissor::whole(pass.size);
-        parameters.opaque_pass_cutoff = 0;
-        let target_depth_layout =
-            crate::render::paint_parameters::LayerDepthLayout::for_groups(1, parameters.needs_horizon_depth_span());
-        let mut drawn = true;
-        for pass in [Pass::Opaque, Pass::Translucent] {
-            parameters.pass = pass;
-            parameters.depth_layout = target_depth_layout;
-            parameters.current_layer = 0;
-            drawn &= draw(gpu, parameters);
-        }
-        let ended = parameters.end_pass(gpu);
-        if let Err(error) = &ended {
-            parameters.context.fail(format!("Ending a render target's pass failed: {error}"));
-        }
-        (
-            parameters.scissor_rect,
-            parameters.pass,
-            parameters.depth_layout,
-            parameters.current_layer,
-            parameters.opaque_pass_cutoff,
-        ) = frame;
+        let result = parameters.with_pass(gpu, pass, state, |gpu, parameters| {
+            let mut drawn = true;
+            for pass in [Pass::Opaque, Pass::Translucent] {
+                parameters.pass_state.pass = pass;
+                parameters.pass_state.current_layer = 0;
+                drawn &= draw(gpu, parameters);
+            }
+            drawn
+        });
+        let drawn = match result {
+            Ok(drawn) => drawn,
+            Err(error) => {
+                parameters.context.fail(format!("Rendering a render target's pass failed: {error}"));
+                false
+            }
+        };
         if let Some(objects) = parameters.context.target_mut(self) {
-            objects.drawn = ended.is_ok() && drawn;
+            objects.drawn = drawn;
         }
     }
 

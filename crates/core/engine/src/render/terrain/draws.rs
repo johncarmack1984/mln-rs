@@ -122,7 +122,7 @@ impl TerrainDraws {
         let draws = stacks > 0 || ground;
         let has_shadows = parameters.shadow.as_deref().is_some_and(|shadow| shadow.params().ground_darkening > 1e-5);
         let shaders =
-            cover.filter(|_| draws).and_then(|_| self.shaders(gpu, parameters.context, parameters.view, has_shadows));
+            cover.filter(|_| draws).and_then(|_| self.shaders(gpu, parameters.context, parameters.view(), has_shadows));
         let (Some((cover, dems)), Some([surface_shader, depth_shader])) = (cover, shaders) else {
             self.stacks.clear();
             self.depth = None;
@@ -134,7 +134,7 @@ impl TerrainDraws {
         };
 
         let cull_face_mode = CullFaceMode::back_ccw();
-        let (view, proj_matrix) = (parameters.view, &parameters.transform_params.proj_matrix);
+        let (view, proj_matrix) = (parameters.view(), &parameters.transform_params.proj_matrix);
         let shadow = parameters.shadow.as_deref().filter(|_| has_shadows);
         let context = &mut *parameters.context;
         let built_for = (variant(view), surface.skirts);

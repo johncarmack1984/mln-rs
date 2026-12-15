@@ -38,9 +38,13 @@ pub(crate) struct Composited {
     frame: OpenPass,
     /// Whether the texture's pass began.
     began: bool,
-    /// The frame's tile masks and next stencil value, where the group's
-    /// draws don't share them: they draw with the texture's own stencil.
-    frame_stencil: Option<(VecMap<UnwrappedTileID, i32>, i32)>,
+    /// Whether the group drew with its own depth/stencil rather than the
+    /// frame's (so the resumed frame pass clears stencil instead of loading it).
+    own_stencil: bool,
+    /// Saved suspension/restart counts of the suspended outer pass.
+    outer_composites: usize,
+    outer_frame_depth_composites: usize,
+    outer_restarts_stencil: bool,
     unended: Unended,
 }
 
@@ -157,14 +161,87 @@ pub(crate) struct DrawTarget {
     pub(crate) scissor: Option<Scissor>,
 }
 
-/// The frame's tile masks in its stencil and its next stencil value, while
-/// a pass of a stencil of its own draws.
-pub(crate) struct FrameStencil(VecMap<UnwrappedTileID, i32>, i32);
+/// Per-pass mutable state scoped to one open GPU render pass.
+pub(crate) struct PassState {
+    open_pass: Option<OpenPass>,
+    /// Remaining composited draw groups that will suspend and resume this pass.
+    remaining_composites: usize,
+    /// Remaining composited draw groups that load the frame's own depth and
+    /// stencil attachments (`LayerComposite::draws_with_frame_depth`).
+    remaining_frame_depth_composites: usize,
+    /// Whether a `StencilClearMethod::NewPass` restart can occur inside this
+    /// pass.
+    restarts_for_stencil: bool,
+    pub(crate) pass: Pass,
+    pub(crate) current_layer: u32,
+    pub(crate) depth_layout: LayerDepthLayout,
+    /// The number of draw groups above the lowest active 3D volume layer,
+    /// which draw without sublayer depth testing
+    /// ([`RenderOrchestrator::pass_cutoffs`](crate::render::orchestrator::RenderOrchestrator::pass_cutoffs)).
+    pub(crate) depth_test_cutoff: u32,
+    /// The number of draw groups above the lowest active layer that draws 3D
+    /// volume geometry or bypasses depth testing (`Depth::Off`), which draw in
+    /// the translucent pass rather than ahead of it in the opaque pass
+    /// ([`RenderOrchestrator::pass_cutoffs`](crate::render::orchestrator::RenderOrchestrator::pass_cutoffs)).
+    pub(crate) opaque_pass_cutoff: u32,
+    pub(crate) scissor_rect: Scissor,
+    /// The stencil value of each tile whose mask the stencil buffer holds.
+    tile_clipping_mask_ids: VecMap<UnwrappedTileID, i32>,
+    next_stencil_id: i32,
+}
+
+impl PassState {
+    /// A fresh pass state with no mid-pass compositing or stencil-clear
+    /// restarts.
+    #[must_use]
+    pub(crate) fn new(pass: Pass, depth_layout: LayerDepthLayout, scissor_rect: Scissor) -> Self {
+        PassState {
+            open_pass: None,
+            remaining_composites: 0,
+            remaining_frame_depth_composites: 0,
+            restarts_for_stencil: false,
+            pass,
+            current_layer: 0,
+            depth_layout,
+            depth_test_cutoff: 0,
+            opaque_pass_cutoff: 0,
+            scissor_rect,
+            tile_clipping_mask_ids: VecMap::new(),
+            next_stencil_id: 1,
+        }
+    }
+
+    /// Accounts for `group` in this pass's remaining compositing counts and
+    /// worst-case `StencilClearMethod::NewPass` stencil budget.
+    pub(crate) fn account_group(
+        &mut self,
+        group: &crate::draw::draws::Group,
+        layer_composite: Option<&LayerComposite>,
+        stencil_budget: &mut usize,
+        new_pass_clears: bool,
+    ) {
+        if let Some((id, _)) = group.composited()
+            && let Some(lc) = layer_composite
+            && lc.composites(id)
+        {
+            self.remaining_composites += 1;
+            if lc.draws_with_frame_depth(id) {
+                self.remaining_frame_depth_composites += 1;
+            }
+        }
+        if new_pass_clears {
+            *stencil_budget = stencil_budget.saturating_add(group.stencil_budget());
+            if *stencil_budget >= PaintParameters::MAX_STENCIL_VALUE as usize {
+                self.restarts_for_stencil = true;
+            }
+        }
+    }
+}
 
 /// A pass of the backend's `Gpu` that draws draw into, and its
 /// attachments' size and formats. Its depth and stencil's store ops say what
-/// reads them once the pass is done; [`PaintParameters::begin_pass`] stores
-/// them too where the encode ends the pass and resumes it.
+/// reads them once the pass is done; [`PaintParameters::with_pass`] upgrades
+/// them only where the pass actually suspends or restarts for stencil clears.
 #[derive(Clone, Copy)]
 pub(crate) struct OpenPass {
     pub(crate) label: &'static str,
@@ -195,18 +272,11 @@ impl OpenPass {
 }
 
 /// The state of a frame's encode: the renderer's GPU state, which the
-/// encode changes, the frame's camera and values, and where its passes are.
+/// encode changes, the frame's camera and values, and the active pass's state.
 pub struct PaintParameters<'a> {
     pub(crate) context: &'a mut Context,
-    /// The pass of the backend's `Gpu` that draws draw into, while one
-    /// is open.
-    open_pass: Option<OpenPass>,
-    /// Whether a composited draw group can end the open pass and resume it
-    /// ([`begin_composited`](Self::begin_composited)).
-    open_pass_suspends: bool,
 
     pub(crate) transform_params: &'a TransformParameters,
-    pub(crate) view: &'a View,
     /// Whether a gesture or an animation moves the camera: draws favor speed
     /// over crispness then.
     pub(crate) camera_moving: bool,
@@ -218,36 +288,28 @@ pub struct PaintParameters<'a> {
     /// The light of the frame.
     pub(crate) light: &'a crate::render::light::EvaluatedLight,
 
-    pub(crate) pass: Pass,
-
     pub(crate) pixel_ratio: f32,
     pub(crate) renderable_size: Size,
     pub(crate) pixels_to_gl_units: [f32; 2],
+    /// The main frame's scissor rect (before any per-pass override).
+    pub(crate) frame_scissor: Scissor,
 
     /// The masks of the tiles that the frame's draw groups can clip to.
     pub(crate) clip_masks: &'a mut ClipMasks,
-    /// What the frame's layers drawn as a whole draw into and composite with.
-    pub(crate) layer_composite: &'a mut LayerComposite,
+    /// What the frame's layers drawn as a whole draw into and composite with;
+    /// `None` while preparing drape draws that don't render passes.
+    pub(crate) layer_composite: Option<&'a mut LayerComposite>,
     /// Whether a layer drawn as a whole can draw with the frame's depth and
     /// stencil: the frame has them, and a pass can draw into them together
     /// with the layer composite's texture.
     pub(crate) composites_with_frame_depth: bool,
-    /// The stencil value of each tile whose mask the stencil buffer holds.
-    tile_clipping_mask_ids: VecMap<UnwrappedTileID, i32>,
-    next_stencil_id: i32,
-    /// The tile of the drape that the draws go into, whose mask covers the
-    /// whole target; `None` for the frame.
-    drape_tile: Option<UnwrappedTileID>,
+    /// Whether the draws target the main map frame or a terrain drape (and if
+    /// so, whether the terrain surface shades it).
+    pub(crate) into: DrawsInto,
     /// Pixel size of the scaled shared target while preparing a layer routed
     /// into one whose dimensions differ from `renderable_size`.
     pub(crate) shared_target_size: Option<Size>,
-    /// Whether the draws go into a drape whose shading the terrain's surface
-    /// adds ([`SurfaceLight`](crate::render::terrain::SurfaceLight)): a hillshade
-    /// draws its slopes there, unlit.
-    pub(crate) drape_lit: bool,
 
-    pub(crate) current_layer: u32,
-    pub(crate) depth_layout: LayerDepthLayout,
     /// Whether the frame draws terrain, under which 2D layers draw without
     /// depth.
     pub(crate) terrain: bool,
@@ -257,18 +319,10 @@ pub struct PaintParameters<'a> {
     /// The frame's directional shadow map and fitted frustum when shadows are
     /// active (`None` in drapes, tile mode, or when shadows are disabled).
     pub(crate) shadow: Option<Rc<FrameShadow>>,
-    /// The number of draw groups above the lowest active 3D volume layer,
-    /// which draw without sublayer depth testing
-    /// ([`RenderOrchestrator::pass_cutoffs`](crate::render::orchestrator::RenderOrchestrator::pass_cutoffs)).
-    pub(crate) depth_test_cutoff: u32,
-    /// The number of draw groups above the lowest active layer that draws 3D
-    /// volume geometry or bypasses depth testing (`Depth::Off`), which draw in
-    /// the translucent pass rather than ahead of it in the opaque pass
-    /// ([`RenderOrchestrator::pass_cutoffs`](crate::render::orchestrator::RenderOrchestrator::pass_cutoffs)).
-    pub(crate) opaque_pass_cutoff: u32,
     pub(crate) symbol_fade_change: f32,
 
-    pub(crate) scissor_rect: Scissor,
+    /// Per-pass mutable state for the currently open GPU render pass.
+    pub(crate) pass_state: PassState,
     /// Epochs of the frame-wide inputs for retaining unchanged layer draws.
     pub(crate) draw_epochs: DrawFrameEpochs,
     /// Where the frame draws the map as it lends layers the backend's
@@ -376,106 +430,97 @@ impl<'a> PaintParameters<'a> {
 
         PaintParameters {
             context,
-            open_pass: None,
-            open_pass_suspends: false,
             transform_params,
-            view: state,
             camera_moving: frame.camera_moving,
             time_point: frame.time_point,
             collision_shapes: frame.collision_shapes.as_deref().map_or(&[], Vec::as_slice),
             light: &frame.light,
-            pass: Pass::Opaque,
             pixel_ratio: target.pixel_ratio,
             renderable_size: target.renderable_size,
             pixels_to_gl_units,
+            frame_scissor: target.scissor_rect,
             clip_masks,
-            layer_composite,
+            layer_composite: Some(layer_composite),
             composites_with_frame_depth: target.composites_with_frame_depth,
-            tile_clipping_mask_ids: VecMap::new(),
-            next_stencil_id: 1,
-            drape_tile: None,
+            into: DrawsInto::Map,
             shared_target_size: None,
-            drape_lit: false,
-            // The renderer sets these before use.
-            current_layer: 0,
-            depth_layout: LayerDepthLayout::default(),
             terrain: frame.terrain,
             ground: None,
             shadow: None,
-            depth_test_cutoff: 0,
-            opaque_pass_cutoff: 0,
             symbol_fade_change: frame.symbol_fade_change,
-            scissor_rect: target.scissor_rect,
+            pass_state: PassState::new(Pass::Opaque, LayerDepthLayout::default(), target.scissor_rect),
             draw_epochs: DrawFrameEpochs::default(),
             lent_transform: None,
         }
     }
 
+    /// The camera view of this encode (or drape).
+    #[must_use]
+    pub(crate) fn view(&self) -> &'a View {
+        &self.transform_params.view
+    }
+
     /// The parameters of the encode of a drape, which draws the frame's
-    /// layers into a texture of `size` over its tile `tile` with `transform`
+    /// layers into a texture of `size` with `transform`
     /// ([`TransformParameters::for_drape`]): with the transform's view, the
-    /// frame's GPU state and values, but its own clip masks and stencil
-    /// values, its layers drawn as a whole into and composited by
-    /// `layer_composite`, of `size`, with their own depth, and the whole
-    /// target as the scissor. The layers draw with depth, front to back in
-    /// the opaque pass. A map pixel is a pixel of the projection over the
-    /// transform's pixel scale, so
-    /// [`pixels_to_gl_units`](Self::pixels_to_gl_units) are the projection's
-    /// scale over the pixel scale.
+    /// frame's GPU state and values, its own clip masks and stencil values,
+    /// optional `layer_composite` (only needed when rendering passes), and the
+    /// whole target as the scissor.
     pub(crate) fn drape<'b>(
         &'b mut self,
         transform: &'b TransformParameters,
         clip_masks: &'b mut ClipMasks,
-        layer_composite: &'b mut LayerComposite,
+        layer_composite: Option<&'b mut LayerComposite>,
         size: Size,
-        tile: UnwrappedTileID,
+        lit: bool,
     ) -> PaintParameters<'b> {
         let proj_matrix = &transform.proj_matrix;
+        let scissor = Scissor::whole(size);
         PaintParameters {
             context: &mut *self.context,
-            open_pass: None,
-            open_pass_suspends: false,
             transform_params: transform,
-            view: &transform.view,
             camera_moving: self.camera_moving,
             time_point: self.time_point,
             collision_shapes: self.collision_shapes,
             light: self.light,
-            pass: Pass::Opaque,
             pixel_ratio: self.pixel_ratio,
             renderable_size: size,
             pixels_to_gl_units: [
                 (proj_matrix.x_axis.x / transform.pixel_scale) as f32,
                 (proj_matrix.y_axis.y / transform.pixel_scale) as f32,
             ],
+            frame_scissor: scissor,
             clip_masks,
             layer_composite,
             composites_with_frame_depth: false,
-            tile_clipping_mask_ids: VecMap::new(),
-            next_stencil_id: 1,
-            drape_tile: Some(tile),
+            into: DrawsInto::Drape { lit },
             shared_target_size: None,
-            drape_lit: false,
-            current_layer: 0,
-            depth_layout: LayerDepthLayout::default(),
             terrain: false,
             ground: None,
             shadow: None,
-            depth_test_cutoff: 0,
-            opaque_pass_cutoff: 0,
             // A drape draws no symbols, and keeps no fade of theirs.
             symbol_fade_change: 1.0,
-            scissor_rect: Scissor::whole(size),
+            pass_state: PassState::new(Pass::Opaque, LayerDepthLayout::default(), scissor),
             draw_epochs: self.draw_epochs,
             lent_transform: None,
         }
+    }
+
+    /// Global paint parameters for a drape of `size` and `transform` without
+    /// constructing a temporary child `PaintParameters`.
+    #[must_use]
+    pub(crate) fn drape_paint_params(&self, transform: &TransformParameters, size: Size) -> GlobalPaintParamsUBO {
+        let proj = &transform.proj_matrix;
+        let pixels_to_gl_units =
+            [(proj.x_axis.x / transform.pixel_scale) as f32, (proj.y_axis.y / transform.pixel_scale) as f32];
+        global_paint_params_ubo(&transform.view, size, pixels_to_gl_units, self.pixel_ratio, 1.0)
     }
 
     /// The frame as a layer reads it, to make its draws.
     #[must_use]
     pub(crate) fn frame(&self) -> LayerFrame<'a> {
         LayerFrame {
-            view: self.view,
+            view: self.view(),
             transform_params: self.transform_params,
             camera_moving: self.camera_moving,
             light: self.light,
@@ -490,7 +535,7 @@ impl<'a> PaintParameters<'a> {
             placement_fade: self.symbol_fade_change,
             collision_shapes: self.collision_shapes,
             clip_depth: self.context.caps().clip_depth,
-            into: if self.drape_tile.is_some() { DrawsInto::Drape { lit: self.drape_lit } } else { DrawsInto::Map },
+            into: self.into,
         }
     }
 
@@ -498,18 +543,13 @@ impl<'a> PaintParameters<'a> {
     /// and the pixels' scale, the camera and the frame's values.
     #[must_use]
     pub(crate) fn global_paint_params(&self) -> GlobalPaintParamsUBO {
-        GlobalPaintParamsUBO {
-            units_to_pixels: [1.0 / self.pixels_to_gl_units[0], 1.0 / self.pixels_to_gl_units[1]],
-            world_size: [self.renderable_size.width as f32, self.renderable_size.height as f32],
-            camera_to_center_distance: self.view.camera_to_center_distance() as f32,
-            symbol_fade_change: self.symbol_fade_change,
-            aspect_ratio: self.view.size().aspect_ratio(),
-            pixel_ratio: self.pixel_ratio,
-            map_zoom: self.view.zoom() as f32,
-            shows_horizon: i32::from(self.view.shows_horizon()),
-            pad2: 0.0,
-            pad3: 0.0,
-        }
+        global_paint_params_ubo(
+            self.view(),
+            self.renderable_size,
+            self.pixels_to_gl_units,
+            self.pixel_ratio,
+            self.symbol_fade_change,
+        )
     }
 
     /// The paint parameters that the frame's draws read instead of the
@@ -517,7 +557,7 @@ impl<'a> PaintParameters<'a> {
     /// drape's own, or a scaled shared target's.
     #[must_use]
     pub(crate) fn own_paint_params(&self) -> Option<GlobalPaintParamsUBO> {
-        if self.drape_tile.is_some() {
+        if matches!(self.into, DrawsInto::Drape { .. }) {
             return Some(self.global_paint_params());
         }
         let size = self.shared_target_size?;
@@ -532,55 +572,71 @@ impl<'a> PaintParameters<'a> {
     /// The size and formats of the attachments that draws draw into
     /// now, `None` outside a pass.
     pub(crate) fn pass_target(&self) -> Option<(Size, TargetFormats)> {
-        self.open_pass.map(|pass| (pass.size, pass.targets))
+        self.pass_state.open_pass.map(|pass| (pass.size, pass.targets))
     }
 
     /// Where draws draw now, `None` outside a pass.
     pub(crate) fn draw_target(&self) -> Option<DrawTarget> {
         let (size, targets) = self.pass_target()?;
-        let clamped = self.scissor_rect.clamp(size);
+        let clamped = self.pass_state.scissor_rect.clamp(size);
         Some(DrawTarget { size, targets, scissor: (!clamped.is_empty()).then_some(clamped) })
     }
 
-    /// Begins `pass` on `gpu`, the context's, which draws then draw
-    /// into. A composited draw group can end it and resume it, where the
-    /// layer composite composites any.
-    pub(crate) fn begin_pass(&mut self, gpu: &mut dyn Gpu, pass: OpenPass) -> Result<(), GpuError> {
-        let suspends = self.layer_composite.composites_any();
-        self.begin(gpu, pass, suspends)
+    /// Runs `draw` inside a scoped GPU render pass configured by `state`,
+    /// restoring the enclosing [`PassState`] when done.
+    ///
+    /// Depth and stencil `StoreOp`s are upgraded to `StoreOp::Store` only when
+    /// `state` indicates a remaining composite or `NewPass` stencil restart
+    /// will reload them.
+    pub(crate) fn with_pass<R>(
+        &mut self,
+        gpu: &mut dyn Gpu,
+        pass: OpenPass,
+        state: PassState,
+        draw: impl FnOnce(&mut dyn Gpu, &mut Self) -> R,
+    ) -> Result<R, GpuError> {
+        let prev = std::mem::replace(&mut self.pass_state, state);
+        if let Err(error) = self.begin_open(gpu, pass) {
+            self.pass_state = prev;
+            return Err(error);
+        }
+        let result = draw(gpu, self);
+        let ended = self.end_pass(gpu);
+        self.pass_state = prev;
+        ended.map(|()| result)
     }
 
-    /// Begins a self-contained pass on `gpu` that neither composites nor
-    /// restarts for stencil clears, honoring its own depth/stencil store ops.
-    pub(crate) fn begin_self_contained_pass(&mut self, gpu: &mut dyn Gpu, pass: OpenPass) -> Result<(), GpuError> {
+    /// Begins `pass` on `gpu`, upgrading depth/stencil store ops according to
+    /// `self.pass_state`.
+    fn begin_open(&mut self, gpu: &mut dyn Gpu, pass: OpenPass) -> Result<(), GpuError> {
+        gpu.begin_pass(&self.resumable(&pass))?;
+        self.pass_state.open_pass = Some(pass);
+        Ok(())
+    }
+
+    /// Begins `pass` on `gpu` with its exact `desc()`, without upgrading store
+    /// ops (used for backdrop copy and frame present passes).
+    fn begin_raw_pass(&mut self, gpu: &mut dyn Gpu, pass: OpenPass) -> Result<(), GpuError> {
         gpu.begin_pass(&pass.desc())?;
-        self.open_pass = Some(pass);
-        self.open_pass_suspends = false;
+        self.pass_state.open_pass = Some(pass);
         Ok(())
     }
 
-    /// Begins `pass` on `gpu`, the context's, which a composited draw group
-    /// can end and resume where `suspends`.
-    fn begin(&mut self, gpu: &mut dyn Gpu, pass: OpenPass, suspends: bool) -> Result<(), GpuError> {
-        gpu.begin_pass(&self.resumable(&pass, suspends))?;
-        self.open_pass = Some(pass);
-        self.open_pass_suspends = suspends;
-        Ok(())
-    }
-
-    /// The desc of `pass`, storing the depth and stencil that a pass that
-    /// resumes it loads, whatever `pass` does with them: the depth where
-    /// [`clear_stencil`](Self::clear_stencil) restarts the pass
-    /// ([`StencilClearMethod::NewPass`]), which clears the stencil, and both
-    /// where a composited draw group can end the pass and resume it, where
-    /// `suspends`.
-    fn resumable(&self, pass: &OpenPass, suspends: bool) -> PassDesc<'static> {
+    /// The desc of `pass`, upgrading depth/stencil store ops only where the
+    /// pass will actually suspend and reload them:
+    /// - depth is stored when a remaining composited group will resume the pass
+    ///   or when `StencilClearMethod::NewPass` can restart it mid-pass;
+    /// - stencil is stored only when a remaining composited group draws with
+    ///   the frame's own depth and stencil attachments (`own_stencil`
+    ///   composites resume with `LoadOp::Clear(0)` instead of reloading
+    ///   stencil from memory).
+    fn resumable(&self, pass: &OpenPass) -> PassDesc<'static> {
         let mut desc = pass.desc();
         if let Some(attachment) = &mut desc.depth_stencil {
-            if suspends || self.context.caps().stencil_clear == StencilClearMethod::NewPass {
+            if self.pass_state.remaining_composites > 0 || self.pass_state.restarts_for_stencil {
                 attachment.depth_store = StoreOp::Store;
             }
-            if suspends {
+            if self.pass_state.remaining_frame_depth_composites > 0 {
                 attachment.stencil_store = StoreOp::Store;
             }
         }
@@ -588,8 +644,8 @@ impl<'a> PaintParameters<'a> {
     }
 
     /// Ends the pass begun on `gpu`, the context's, if any.
-    pub(crate) fn end_pass(&mut self, gpu: &mut dyn Gpu) -> Result<(), GpuError> {
-        match self.open_pass.take() {
+    fn end_pass(&mut self, gpu: &mut dyn Gpu) -> Result<(), GpuError> {
+        match self.pass_state.open_pass.take() {
             Some(_) => gpu.end_pass(),
             None => Ok(()),
         }
@@ -598,11 +654,10 @@ impl<'a> PaintParameters<'a> {
     /// Ends the pass begun on `gpu`, the context's, and begins one over its
     /// attachments that loads them, with the stencil as `stencil` says.
     fn restart_pass(&mut self, gpu: &mut dyn Gpu, stencil: LoadOp<u32>) {
-        let Some(pass) = self.open_pass else {
+        let Some(pass) = self.pass_state.open_pass else {
             return;
         };
-        let suspends = self.open_pass_suspends;
-        let restarted = self.end_pass(gpu).and_then(|()| self.begin(gpu, pass.loading(stencil), suspends));
+        let restarted = self.end_pass(gpu).and_then(|()| self.begin_open(gpu, pass.loading(stencil)));
         if let Err(error) = restarted {
             self.context.fail(format!("Restarting the {} pass failed: {error}", pass.label));
         }
@@ -615,17 +670,38 @@ impl<'a> PaintParameters<'a> {
     /// [`Composited::draws`] says, and
     /// [`end_composited`](Self::end_composited) then composites the texture
     /// onto the pass begun. A group that draws with the texture's own
-    /// stencil starts with it cleared and leaves the frame's as it was; one
-    /// that draws with the frame's depth and stencil goes on with them.
-    pub(crate) fn begin_composited(&mut self, gpu: &mut dyn Gpu, group: SimpleIdentity) -> Option<Composited> {
-        let frame = self.open_pass.filter(|_| self.layer_composite.composites(group))?;
-        let composite = self.layer_composite.pass(group, &frame)?;
-        let own_stencil = !self.layer_composite.draws_with_frame_depth(group);
+    /// stencil starts with it cleared and resumes the frame pass with a fresh
+    /// cleared stencil; one that draws with the frame's depth and stencil goes
+    /// on with them.
+    pub(crate) fn begin_composited(
+        &mut self,
+        gpu: &mut dyn Gpu,
+        group: SimpleIdentity,
+        group_restarts_stencil: bool,
+    ) -> Option<Composited> {
+        let (frame, composite, own_stencil, backdrop) = {
+            let layer_composite = self.layer_composite.as_deref()?;
+            let frame = self.pass_state.open_pass.filter(|_| layer_composite.composites(group))?;
+            let composite = layer_composite.pass(group, &frame)?;
+            let own_stencil = !layer_composite.draws_with_frame_depth(group);
+            let backdrop = layer_composite.backdrop_pass(group);
+            (frame, composite, own_stencil, backdrop)
+        };
+
+        self.pass_state.remaining_composites = self.pass_state.remaining_composites.saturating_sub(1);
+        if !own_stencil {
+            self.pass_state.remaining_frame_depth_composites =
+                self.pass_state.remaining_frame_depth_composites.saturating_sub(1);
+        }
+        let outer_composites = self.pass_state.remaining_composites;
+        let outer_frame_depth_composites = self.pass_state.remaining_frame_depth_composites;
+        let outer_restarts_stencil = self.pass_state.restarts_for_stencil;
+
         let mut drawn = self.end_pass(gpu);
         if drawn.is_ok()
-            && let Some(backdrop) = self.layer_composite.backdrop_pass(group)
+            && let Some(backdrop) = backdrop
         {
-            drawn = self.begin_pass(gpu, backdrop);
+            drawn = self.begin_raw_pass(gpu, backdrop);
             if drawn.is_ok() {
                 if let Err(error) = self.copy_frame(gpu) {
                     self.context.fail(format!("Copying the frame failed: {error}"));
@@ -633,66 +709,84 @@ impl<'a> PaintParameters<'a> {
                 drawn = self.end_pass(gpu);
             }
         }
-        // The group's draws don't end the pass of the layer composite's
-        // texture.
-        drawn = drawn.and_then(|()| self.begin(gpu, composite, false));
+        // The group's draws don't nest another composite inside this pass;
+        // only keep depth_store if this single group can overflow stencil on NewPass.
+        self.pass_state.remaining_composites = 0;
+        self.pass_state.remaining_frame_depth_composites = 0;
+        self.pass_state.restarts_for_stencil =
+            group_restarts_stencil && self.context.caps().stencil_clear == StencilClearMethod::NewPass;
+        drawn = drawn.and_then(|()| self.begin_open(gpu, composite));
         let began = drawn.is_ok();
         if let Err(error) = drawn {
             self.context.fail(format!("Beginning the layer composite's pass failed: {error}"));
         }
-        let frame_stencil = (began && own_stencil).then(|| {
-            (std::mem::take(&mut self.tile_clipping_mask_ids), std::mem::replace(&mut self.next_stencil_id, 1))
-        });
-        Some(Composited { group, frame, began, frame_stencil, unended: Unended })
-    }
-
-    /// Gives the pass begun next a stencil of its own, cleared, which holds
-    /// no tile's mask, and returns the frame's tile masks and next stencil
-    /// value, which [`end_own_stencil`](Self::end_own_stencil) takes back.
-    pub(crate) fn begin_own_stencil(&mut self) -> FrameStencil {
-        FrameStencil(std::mem::take(&mut self.tile_clipping_mask_ids), std::mem::replace(&mut self.next_stencil_id, 1))
-    }
-
-    /// Makes `frame`, the frame's tile masks and next stencil value that
-    /// [`begin_own_stencil`](Self::begin_own_stencil) took, those of the
-    /// passes again.
-    pub(crate) fn end_own_stencil(&mut self, frame: FrameStencil) {
-        FrameStencil(self.tile_clipping_mask_ids, self.next_stencil_id) = frame;
+        if began && own_stencil {
+            self.pass_state.tile_clipping_mask_ids.clear();
+            self.pass_state.next_stencil_id = 1;
+        }
+        Some(Composited {
+            group,
+            frame,
+            began,
+            own_stencil,
+            outer_composites,
+            outer_frame_depth_composites,
+            outer_restarts_stencil,
+            unended: Unended,
+        })
     }
 
     /// Copies the layer composite's frame texture onto the open pass.
     fn copy_frame(&mut self, gpu: &mut dyn Gpu) -> Result<(), GpuError> {
-        match self.draw_target() {
-            Some(target) => self.layer_composite.copy_frame(gpu, target, self.context),
-            None => Ok(()),
-        }
+        let Some(target) = self.draw_target() else {
+            return Ok(());
+        };
+        let Some(layer_composite) = self.layer_composite.as_deref_mut() else {
+            return Ok(());
+        };
+        layer_composite.copy_frame(gpu, target, self.context)
     }
 
     /// Ends the draws `begin_composited` began, and composites what they drew
     /// onto the frame's pass, which this begins again.
     pub(crate) fn end_composited(&mut self, gpu: &mut dyn Gpu, composited: Composited) {
-        let Composited { group, frame, began, frame_stencil, unended } = composited;
+        let Composited {
+            group,
+            frame,
+            began,
+            own_stencil,
+            outer_composites,
+            outer_frame_depth_composites,
+            outer_restarts_stencil,
+            unended,
+        } = composited;
         std::mem::forget(unended);
-        if let Some((tile_clipping_mask_ids, next_stencil_id)) = frame_stencil {
-            self.tile_clipping_mask_ids = tile_clipping_mask_ids;
-            self.next_stencil_id = next_stencil_id;
-        }
         if began && let Err(error) = self.end_pass(gpu) {
             self.context.fail(format!("Ending the layer composite's pass failed: {error}"));
         }
-        if let Err(error) = self.begin_pass(gpu, frame.loading(LoadOp::Load)) {
+        self.pass_state.remaining_composites = outer_composites;
+        self.pass_state.remaining_frame_depth_composites = outer_frame_depth_composites;
+        self.pass_state.restarts_for_stencil = outer_restarts_stencil;
+        if own_stencil {
+            self.pass_state.tile_clipping_mask_ids.clear();
+            self.pass_state.next_stencil_id = 1;
+        }
+        let stencil_load = if own_stencil { LoadOp::Clear(0) } else { LoadOp::Load };
+        if let Err(error) = self.begin_open(gpu, frame.loading(stencil_load)) {
             self.context.fail(format!("Resuming the {} pass failed: {error}", frame.label));
         } else if began && let Some(target) = self.draw_target() {
             // What drew with the frame's depth tested it as it drew, and
             // left its own there, in front of the layer's. The others
             // composite at the depth of the current layer: layers above
             // that drew into the depth buffer hide them.
-            let depth = if self.layer_composite.draws_with_frame_depth(group) {
-                DepthMode::disabled()
-            } else {
+            let depth = if own_stencil {
                 self.depth_mode_for_sublayer(SubLayer::L0, DepthMaskType::ReadOnly)
+            } else {
+                DepthMode::disabled()
             };
-            self.layer_composite.draw(gpu, target, depth, self.context, group);
+            if let Some(layer_composite) = self.layer_composite.as_deref_mut() {
+                layer_composite.draw(gpu, target, depth, self.context, group);
+            }
         }
     }
 
@@ -700,11 +794,11 @@ impl<'a> PaintParameters<'a> {
     /// texture, and begins `present`, which the texture is copied into.
     /// Does nothing where the frame drew into its target.
     pub(crate) fn present_frame(&mut self, gpu: &mut dyn Gpu, present: OpenPass) -> Result<(), GpuError> {
-        if self.layer_composite.frame_texture().is_none() {
+        if self.layer_composite.as_deref().and_then(LayerComposite::frame_texture).is_none() {
             return Ok(());
         }
         self.end_pass(gpu)?;
-        self.begin_pass(gpu, present)?;
+        self.begin_raw_pass(gpu, present)?;
         self.copy_frame(gpu)
     }
 
@@ -715,9 +809,9 @@ impl<'a> PaintParameters<'a> {
     /// they draw flat, on top of it.
     #[must_use]
     pub(crate) fn opaque_pass_enabled_for_layer(&self) -> bool {
-        self.current_layer >= self.opaque_pass_cutoff
-            && self.open_pass.is_some_and(|pass| pass.targets.depth_stencil.is_some())
-            && !self.view.is_globe()
+        self.pass_state.current_layer >= self.pass_state.opaque_pass_cutoff
+            && self.pass_state.open_pass.is_some_and(|pass| pass.targets.depth_stencil.is_some())
+            && !self.view().is_globe()
             && !self.terrain
     }
 
@@ -727,14 +821,14 @@ impl<'a> PaintParameters<'a> {
     /// depth testing in the translucent pass.
     #[must_use]
     pub(crate) fn depth_test_enabled_for_layer(&self) -> bool {
-        self.current_layer >= self.depth_test_cutoff && !self.view.is_globe() && !self.terrain
+        self.pass_state.current_layer >= self.pass_state.depth_test_cutoff && !self.view().is_globe() && !self.terrain
     }
 
     /// Whether flat 2D layers need a non-zero per-sublayer depth span to clip
     /// cleanly at the horizon.
     #[must_use]
     pub(crate) fn needs_horizon_depth_span(&self) -> bool {
-        self.view.shows_horizon() && !self.view.is_globe() && !self.terrain
+        self.view().shows_horizon() && !self.view().is_globe() && !self.terrain
     }
 
     #[must_use]
@@ -749,8 +843,9 @@ impl<'a> PaintParameters<'a> {
             return DepthMode::disabled();
         }
 
-        let depth = self.depth_layout.sublayer_depth(self.current_layer, sub_layer).clamp(0.0, 1.0);
-        let lo = (depth - self.depth_layout.span).max(0.0);
+        let depth =
+            self.pass_state.depth_layout.sublayer_depth(self.pass_state.current_layer, sub_layer).clamp(0.0, 1.0);
+        let lo = (depth - self.pass_state.depth_layout.span).max(0.0);
         DepthMode { func: CompareFunction::LessEqual, mask, range: (lo, depth) }
     }
 
@@ -770,22 +865,22 @@ impl<'a> PaintParameters<'a> {
     /// depth, whether or not the current layer does.
     #[must_use]
     pub(crate) fn layer_depth(&self) -> f32 {
-        self.depth_layout.sublayer_depth(self.current_layer, SubLayer::L0)
+        self.pass_state.depth_layout.sublayer_depth(self.pass_state.current_layer, SubLayer::L0)
     }
 
     #[must_use]
     pub(crate) fn depth_mode_for_3d(&self, mask: DepthMaskType) -> DepthMode {
-        DepthMode { func: CompareFunction::LessEqual, mask, range: (0.0, self.depth_layout.range_size) }
+        DepthMode { func: CompareFunction::LessEqual, mask, range: (0.0, self.pass_state.depth_layout.range_size) }
     }
 
     pub(crate) fn clear_stencil(&mut self, gpu: &mut dyn Gpu) {
-        self.next_stencil_id = 1;
-        self.tile_clipping_mask_ids.clear();
+        self.pass_state.next_stencil_id = 1;
+        self.pass_state.tile_clipping_mask_ids.clear();
 
         match self.context.caps().stencil_clear {
             StencilClearMethod::NewPass => self.restart_pass(gpu, LoadOp::Clear(0)),
             StencilClearMethod::Command => {
-                if self.open_pass.is_some()
+                if self.pass_state.open_pass.is_some()
                     && let Err(error) = gpu.clear_stencil(0)
                 {
                     self.context.fail(format!("Clearing the stencil failed: {error}"));
@@ -809,29 +904,29 @@ impl<'a> PaintParameters<'a> {
     /// Renders the clipping masks of `tile_ids`, unless the stencil buffer
     /// already holds exactly theirs.
     pub(crate) fn render_tile_clipping_masks(&mut self, gpu: &mut dyn Gpu, tile_ids: &[UnwrappedTileID]) {
-        let covered = self.tile_clipping_mask_ids.len() == tile_ids.len()
-            && self.tile_clipping_mask_ids.keys().zip(tile_ids.iter()).all(|(a, b)| a == b);
+        let covered = self.pass_state.tile_clipping_mask_ids.len() == tile_ids.len()
+            && self.pass_state.tile_clipping_mask_ids.keys().zip(tile_ids.iter()).all(|(a, b)| a == b);
         if covered || self.pass_target().is_none() {
             return;
         }
 
-        self.tile_clipping_mask_ids.clear();
+        self.pass_state.tile_clipping_mask_ids.clear();
 
         // If the stencil value would overflow, clear the stencil buffer so
         // that none of the new values remain set somewhere in it. Otherwise
         // the masks overwrite it incrementally.
-        if self.next_stencil_id as usize + tile_ids.len() > Self::MAX_STENCIL_VALUE as usize {
+        if self.pass_state.next_stencil_id as usize + tile_ids.len() > Self::MAX_STENCIL_VALUE as usize {
             self.clear_stencil(gpu);
         }
 
         let mut masks = Vec::with_capacity(tile_ids.len());
         for tile_id in tile_ids {
-            if self.tile_clipping_mask_ids.contains_key(tile_id) {
+            if self.pass_state.tile_clipping_mask_ids.contains_key(tile_id) {
                 continue;
             }
-            self.tile_clipping_mask_ids.insert(*tile_id, self.next_stencil_id);
-            masks.push((*tile_id, self.next_stencil_id));
-            self.next_stencil_id += 1;
+            self.pass_state.tile_clipping_mask_ids.insert(*tile_id, self.pass_state.next_stencil_id);
+            masks.push((*tile_id, self.pass_state.next_stencil_id));
+            self.pass_state.next_stencil_id += 1;
         }
 
         if !masks.is_empty() {
@@ -860,15 +955,15 @@ impl<'a> PaintParameters<'a> {
         self.clear_stencil(gpu);
         let mut masks = Vec::with_capacity(tile_ids.len());
         for tile_id in tile_ids {
-            if self.tile_clipping_mask_ids.contains_key(tile_id) {
+            if self.pass_state.tile_clipping_mask_ids.contains_key(tile_id) {
                 continue;
             }
             if !run.contains(tile_id) {
                 masks.push((*tile_id, 0));
-            } else if self.next_stencil_id <= Self::MAX_STENCIL_VALUE {
-                self.tile_clipping_mask_ids.insert(*tile_id, self.next_stencil_id);
-                masks.push((*tile_id, self.next_stencil_id));
-                self.next_stencil_id += 1;
+            } else if self.pass_state.next_stencil_id <= Self::MAX_STENCIL_VALUE {
+                self.pass_state.tile_clipping_mask_ids.insert(*tile_id, self.pass_state.next_stencil_id);
+                masks.push((*tile_id, self.pass_state.next_stencil_id));
+                self.pass_state.next_stencil_id += 1;
             }
         }
         if !masks.is_empty() {
@@ -879,7 +974,7 @@ impl<'a> PaintParameters<'a> {
 
     #[must_use]
     pub(crate) fn stencil_mode_for_clipping(&self, tile_id: &UnwrappedTileID) -> StencilMode {
-        let it = self.tile_clipping_mask_ids.get(tile_id);
+        let it = self.pass_state.tile_clipping_mask_ids.get(tile_id);
         debug_assert!(it.is_some());
         Self::clipping_stencil(it.copied().unwrap_or(0b0000_0000))
     }
@@ -912,17 +1007,207 @@ impl<'a> PaintParameters<'a> {
     }
 
     pub(crate) fn stencil_mode_for_3d(&mut self, gpu: &mut dyn Gpu) -> StencilMode {
-        if self.next_stencil_id + 1 > Self::MAX_STENCIL_VALUE {
+        if self.pass_state.next_stencil_id + 1 > Self::MAX_STENCIL_VALUE {
             self.clear_stencil(gpu);
         }
 
         // We're potentially destroying the stencil clipping mask in this
         // pass. That means we'll have to recreate it for the next source if
         // any.
-        self.tile_clipping_mask_ids.clear();
+        self.pass_state.tile_clipping_mask_ids.clear();
 
-        let id = self.next_stencil_id;
-        self.next_stencil_id += 1;
+        let id = self.pass_state.next_stencil_id;
+        self.pass_state.next_stencil_id += 1;
         Self::volume_stencil(id)
+    }
+}
+
+fn global_paint_params_ubo(
+    view: &View,
+    size: Size,
+    pixels_to_gl_units: [f32; 2],
+    pixel_ratio: f32,
+    symbol_fade_change: f32,
+) -> GlobalPaintParamsUBO {
+    GlobalPaintParamsUBO {
+        units_to_pixels: [1.0 / pixels_to_gl_units[0], 1.0 / pixels_to_gl_units[1]],
+        world_size: [size.width as f32, size.height as f32],
+        camera_to_center_distance: view.camera_to_center_distance() as f32,
+        symbol_fade_change,
+        aspect_ratio: view.size().aspect_ratio(),
+        pixel_ratio,
+        map_zoom: view.zoom() as f32,
+        shows_horizon: i32::from(view.shows_horizon()),
+        pad2: 0.0,
+        pad3: 0.0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mln_gfx::color_mode::Rgba;
+    use mln_gfx::gpu::{Caps, TextureDesc, TextureFormat, TextureUsage};
+    use mln_style::types::LayerBlendType;
+
+    use super::*;
+    use crate::camera::ConstrainMode;
+    use crate::camera::transform::Transform;
+    use crate::draw::fake_gpu::FakeGpu;
+    use crate::render::layer_composite::Composite;
+
+    const TEST_SIZE: Size = Size::new(64, 64);
+    const DEPTH_STENCIL: TextureFormat = TextureFormat::Depth24PlusStencil8;
+    const TARGETS: TargetFormats =
+        TargetFormats { color: Some(TextureFormat::Rgba8Unorm), depth_stencil: Some(DEPTH_STENCIL) };
+
+    fn test_frame() -> Frame {
+        let mut transform = Transform::new(ConstrainMode::HeightOnly);
+        transform.resize(mln_style::size::Size::new(TEST_SIZE.width, TEST_SIZE.height)).unwrap();
+        Frame::new(transform.view(), false, None)
+    }
+
+    fn test_open_pass(gpu: &mut FakeGpu) -> OpenPass {
+        let desc = |format| TextureDesc {
+            label: "test",
+            size: TEST_SIZE,
+            format,
+            usage: TextureUsage { render_target: true, ..TextureUsage::default() },
+            mipmapped: false,
+        };
+        let color = gpu.create_texture(&desc(TextureFormat::Rgba8Unorm)).unwrap();
+        let depth_stencil = gpu.create_texture(&desc(DEPTH_STENCIL)).unwrap();
+        OpenPass {
+            label: "main",
+            color: Some(ColorAttachment { texture: color, load: LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 1.0)) }),
+            depth_stencil: Some(DepthStencilAttachment::cleared(depth_stencil, StoreOp::Discard)),
+            size: TEST_SIZE,
+            targets: TARGETS,
+        }
+    }
+
+    fn test_target() -> PaintTarget {
+        PaintTarget {
+            pixel_ratio: 1.0,
+            renderable_size: TEST_SIZE,
+            scissor_rect: Scissor::whole(TEST_SIZE),
+            composites_with_frame_depth: false,
+        }
+    }
+
+    fn run_pass(
+        stencil_clear: StencilClearMethod,
+        composite: Option<(SimpleIdentity, Composite)>,
+        configure: impl FnOnce(&mut PassState),
+        body: impl FnOnce(&mut dyn Gpu, &mut PaintParameters<'_>),
+    ) -> Vec<DepthStencilAttachment> {
+        let mut gpu = FakeGpu::default();
+        gpu.set_caps(Caps { stencil_clear, ..*gpu.caps() });
+        let mut context = Context::new(*gpu.caps());
+        let (mut clip_masks, mut layer_composite) = (ClipMasks::default(), LayerComposite::default());
+        if let Some(entry) = composite {
+            layer_composite.update(&mut gpu, &mut context, TEST_SIZE, None, &[entry]);
+        }
+        let frame = test_frame();
+        let pass = test_open_pass(&mut gpu);
+        let mut state = PassState::new(Pass::Translucent, LayerDepthLayout::default(), Scissor::whole(TEST_SIZE));
+        configure(&mut state);
+        let mut params =
+            PaintParameters::new(&mut context, &mut clip_masks, &mut layer_composite, &frame, test_target());
+        params.with_pass(&mut gpu, pass, state, body).unwrap();
+        assert_eq!(context.device().take_failure(), None);
+        let ds = gpu.passes().iter().map(|(_, ds)| ds.unwrap()).collect();
+        drop((clip_masks, layer_composite));
+        context.tear_down(&mut gpu);
+        ds
+    }
+
+    #[test]
+    fn new_pass_without_stencil_overflow_discards_depth_and_stencil() {
+        let passes = run_pass(StencilClearMethod::NewPass, None, |_| {}, |_, _| {});
+        assert_eq!(passes.len(), 1);
+        assert_eq!((passes[0].depth_store, passes[0].stencil_store), (StoreOp::Discard, StoreOp::Discard));
+    }
+
+    #[test]
+    fn new_pass_with_stencil_overflow_stores_depth_and_restarts_cleanly() {
+        let passes = run_pass(
+            StencilClearMethod::NewPass,
+            None,
+            |s| s.restarts_for_stencil = true,
+            |gpu, params| params.clear_stencil(gpu),
+        );
+        assert_eq!(passes.len(), 2);
+        assert_eq!((passes[0].depth_store, passes[0].stencil_store), (StoreOp::Store, StoreOp::Discard));
+        assert_eq!((passes[1].depth, passes[1].stencil), (LoadOp::Load, LoadOp::Clear(0)));
+    }
+
+    #[test]
+    fn own_stencil_composite_discards_stencil_and_final_pass_discards_depth() {
+        let group = SimpleIdentity::new();
+        let composite = Composite { opacity: 0.5, blend: LayerBlendType::Normal, frame_depth: false };
+        let passes = run_pass(
+            StencilClearMethod::Draw,
+            Some((group, composite)),
+            |s| s.remaining_composites = 1,
+            |gpu, params| {
+                let c = params.begin_composited(gpu, group, false).expect("composited");
+                params.end_composited(gpu, c);
+            },
+        );
+        assert_eq!(passes.len(), 3);
+        assert_eq!((passes[0].depth_store, passes[0].stencil_store), (StoreOp::Store, StoreOp::Discard));
+        assert_eq!((passes[1].depth_store, passes[1].stencil_store), (StoreOp::Discard, StoreOp::Discard));
+        assert_eq!((passes[2].depth, passes[2].stencil), (LoadOp::Load, LoadOp::Clear(0)));
+        assert_eq!((passes[2].depth_store, passes[2].stencil_store), (StoreOp::Discard, StoreOp::Discard));
+    }
+
+    #[test]
+    fn frame_depth_composite_stores_stencil_until_final_pass() {
+        let group = SimpleIdentity::new();
+        let composite = Composite { opacity: 0.5, blend: LayerBlendType::Normal, frame_depth: true };
+        let passes = run_pass(
+            StencilClearMethod::Draw,
+            Some((group, composite)),
+            |s| {
+                s.remaining_composites = 1;
+                s.remaining_frame_depth_composites = 1;
+            },
+            |gpu, params| {
+                let c = params.begin_composited(gpu, group, false).expect("composited");
+                params.end_composited(gpu, c);
+            },
+        );
+        assert_eq!(passes.len(), 3);
+        assert_eq!((passes[0].depth_store, passes[0].stencil_store), (StoreOp::Store, StoreOp::Store));
+        assert_eq!((passes[1].depth, passes[1].stencil), (LoadOp::Load, LoadOp::Load));
+        assert_eq!((passes[1].depth_store, passes[1].stencil_store), (StoreOp::Store, StoreOp::Store));
+        assert_eq!((passes[2].depth, passes[2].stencil), (LoadOp::Load, LoadOp::Load));
+        assert_eq!((passes[2].depth_store, passes[2].stencil_store), (StoreOp::Discard, StoreOp::Discard));
+    }
+
+    #[test]
+    fn with_pass_restores_enclosing_pass_state() {
+        let mut gpu = FakeGpu::default();
+        let mut context = Context::new(*gpu.caps());
+        let (mut clip_masks, mut layer_composite) = (ClipMasks::default(), LayerComposite::default());
+        let frame = test_frame();
+        let pass = test_open_pass(&mut gpu);
+        let mut params =
+            PaintParameters::new(&mut context, &mut clip_masks, &mut layer_composite, &frame, test_target());
+        params.pass_state.current_layer = 7;
+        params.pass_state.depth_test_cutoff = 3;
+        let inner_scissor = Scissor { x: 4, y: 4, width: 16, height: 16 };
+        let state = PassState::new(Pass::Opaque, LayerDepthLayout::default(), inner_scissor);
+        params
+            .with_pass(&mut gpu, pass, state, |_, params| {
+                assert_eq!((params.pass_state.current_layer, params.pass_state.depth_test_cutoff), (0, 0));
+                assert_eq!(params.pass_state.scissor_rect, inner_scissor);
+                params.pass_state.current_layer = 42;
+            })
+            .unwrap();
+        assert_eq!((params.pass_state.current_layer, params.pass_state.depth_test_cutoff), (7, 3));
+        assert_eq!(params.pass_state.scissor_rect, Scissor::whole(TEST_SIZE));
+        drop((clip_masks, layer_composite));
+        context.tear_down(&mut gpu);
     }
 }

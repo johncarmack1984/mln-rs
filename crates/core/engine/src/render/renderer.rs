@@ -682,12 +682,10 @@ impl Encoder {
         // - DRAW UPLOAD ---------------------------------------------------
         let draw_groups = DrawGroups::of(|visit| orchestrator.visit_draw_groups(visit));
         let cutoffs = orchestrator.pass_cutoffs();
-        parameters.depth_test_cutoff = cutoffs.depth_test;
-        parameters.opaque_pass_cutoff = cutoffs.opaque_pass;
         let clip_layer_depth =
             !frame.transform.view.is_globe() && !frame.transform.view.shows_horizon() && !frame.terrain;
         orchestrator.upload_draws(gpu, parameters.context, draw_groups.count, cutoffs, clip_layer_depth);
-        let (proj_state, transform) = (parameters.view, parameters.transform_params);
+        let (proj_state, transform) = (parameters.view(), parameters.transform_params);
         parameters.clip_masks.update(gpu, parameters.context, proj_state.is_globe(), &draw_groups.clip_tiles, |tile| {
             crate::draw::projection::tile_projection_ubo_for_transform(
                 tile,
@@ -706,25 +704,27 @@ impl Encoder {
             }
             (color, _) => color.map(|color| FrameCopyFormats { color, depth_stencil: None }),
         };
-        parameters.layer_composite.update(gpu, parameters.context, image.size, frame_copy, &draw_groups.composited);
-        // The pipelines of the draws, whose vertex layouts the uploads made,
-        // and of the layer composite, which made its texture, compile
-        // together before the passes need them, on a backend that compiles
-        // pipelines off the thread that draws.
-        if gpu.prepares_pipelines() {
-            let layers_test_depth = !frame.transform.view.is_globe() && !frame.terrain;
-            let mut jobs = Vec::new();
-            let passes = MapPasses {
-                targets: image.targets,
-                draw_groups_count: draw_groups.count,
-                depth_test_cutoff: cutoffs.depth_test,
-                layers_test_depth,
-            };
-            let (context, layer_composite) = (&mut *parameters.context, &mut *parameters.layer_composite);
-            let spawn = &mut |job| jobs.push(job);
-            orchestrator.prepare_pipelines(gpu, context, layer_composite, parameters.clip_masks, passes, spawn);
-            layer_composite.prepare_copy_pipeline(gpu, context, spawn);
-            crate::render::shader_compiles::run_now(jobs);
+        if let Some(layer_composite) = parameters.layer_composite.as_deref_mut() {
+            layer_composite.update(gpu, parameters.context, image.size, frame_copy, &draw_groups.composited);
+            // The pipelines of the draws, whose vertex layouts the uploads made,
+            // and of the layer composite, which made its texture, compile
+            // together before the passes need them, on a backend that compiles
+            // pipelines off the thread that draws.
+            if gpu.prepares_pipelines() {
+                let layers_test_depth = !frame.transform.view.is_globe() && !frame.terrain;
+                let mut jobs = Vec::new();
+                let passes = MapPasses {
+                    targets: image.targets,
+                    draw_groups_count: draw_groups.count,
+                    depth_test_cutoff: cutoffs.depth_test,
+                    layers_test_depth,
+                };
+                let context = &mut *parameters.context;
+                let spawn = &mut |job| jobs.push(job);
+                orchestrator.prepare_pipelines(gpu, context, layer_composite, parameters.clip_masks, passes, spawn);
+                layer_composite.prepare_copy_pipeline(gpu, context, spawn);
+                crate::render::shader_compiles::run_now(jobs);
+            }
         }
         let global_paint_params_ubo = parameters.global_paint_params();
         parameters.context.write_global_uniform_buffer(gpu, PAINT_PARAMS_ID, &global_paint_params_ubo);
@@ -746,10 +746,9 @@ impl Encoder {
         let frame_transform =
             frame_transform::compute(&frame.transform, depth_layout.range_size, clip_depth, frame.terrain);
         parameters.lent_transform = Some(frame_transform);
-        draw(orchestrator, gpu, &mut parameters, &frame, image, draw_groups.count, depth_layout);
+        let ended = draw(orchestrator, gpu, &mut parameters, &frame, image, draw_groups.count, cutoffs, depth_layout);
         orchestrator.terrain().count(parameters.context);
         let start_rendering = Instant::now();
-        let ended = parameters.end_pass(gpu);
         if let Err(error) = &ended {
             parameters.context.fail(format!("Ending the frame's pass failed: {error}"));
         }
@@ -871,6 +870,10 @@ impl Encoder {
 /// `image` through `gpu`, which holds the frame's work until it is
 /// submitted, each pass drawing the `num_draw_groups` draw groups at depths
 /// below `depth_range_size`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "frame draw entry point receives orchestrator, gpu, parameters, frame, image, group count, cutoffs, and depth layout"
+)]
 fn draw(
     orchestrator: &mut RenderOrchestrator,
     gpu: &mut dyn Gpu,
@@ -878,13 +881,12 @@ fn draw(
     frame: &Frame,
     image: &FrameImage,
     num_draw_groups: usize,
+    cutoffs: crate::render::orchestrator::PassCutoffs,
     depth_layout: crate::render::paint_parameters::LayerDepthLayout,
-) {
+) -> Result<(), mln_gfx::gpu::GpuError> {
     // The ground's depth, which the layers that stand on terrain hide
     // behind, in a pass of its own.
-    parameters.pass = Pass::Translucent;
-    parameters.depth_layout = depth_layout;
-    orchestrator.terrain().render_ground(gpu, parameters);
+    orchestrator.terrain().render_ground(gpu, parameters, depth_layout);
 
     // The layers' targets and the shared targets, which the passes sample,
     // and what the layers do with the frame's commands before its passes;
@@ -899,72 +901,71 @@ fn draw(
     let [r, g, b, a] = frame.background_color.to_premultiplied();
     let color = Rgba::new(r, g, b, a);
     let store = if image.keeps_depth { StoreOp::Store } else { StoreOp::Discard };
+    let layer_composite = parameters.layer_composite.as_deref();
+    let frame_texture = layer_composite.and_then(LayerComposite::frame_texture);
+    let frame_depth_stencil = layer_composite.and_then(LayerComposite::frame_depth_stencil);
     let pass = OpenPass {
         label: "main buffer",
-        color: Some(ColorAttachment {
-            texture: parameters.layer_composite.frame_texture().unwrap_or(image.color),
-            load: LoadOp::Clear(color),
-        }),
-        depth_stencil: (parameters.layer_composite.frame_depth_stencil().or(image.depth_stencil))
+        color: Some(ColorAttachment { texture: frame_texture.unwrap_or(image.color), load: LoadOp::Clear(color) }),
+        depth_stencil: (frame_depth_stencil.or(image.depth_stencil))
             .map(|texture| DepthStencilAttachment::cleared(texture, store)),
         size: image.size,
         targets: image.targets,
     };
-    if let Err(error) = parameters.begin_pass(gpu, pass) {
-        parameters.context.fail(format!("Beginning the frame's pass failed: {error}"));
-    }
+    let mut state =
+        crate::render::paint_parameters::PassState::new(Pass::Opaque, depth_layout, parameters.frame_scissor);
+    state.depth_test_cutoff = cutoffs.depth_test;
+    state.opaque_pass_cutoff = cutoffs.opaque_pass;
+    orchestrator.account_main_pass_groups(parameters, pass.targets.depth_stencil.is_some(), &mut state);
+    parameters.with_pass(gpu, pass, state, |gpu, parameters| {
+        // The sky.
+        if let Some(sky) = orchestrator.sky() {
+            parameters.pass_state.pass = Pass::Translucent;
+            parameters.pass_state.current_layer = num_draw_groups as u32 + 1;
+            sky.render(gpu, parameters);
+        }
 
-    // The sky.
-    if let Some(sky) = orchestrator.sky() {
-        parameters.pass = Pass::Translucent;
-        parameters.depth_layout = depth_layout;
-        parameters.current_layer = num_draw_groups as u32 + 1;
-        sky.render(gpu, parameters);
-    }
+        // The opaque pass: front to back with the depth buffer, except on the
+        // globe, where 2D layers carry no depth and are painted bottom to top.
+        parameters.pass_state.pass = Pass::Opaque;
+        if frame.transform.view.is_globe() {
+            parameters.pass_state.current_layer = (num_draw_groups as u32).wrapping_sub(1);
+            orchestrator.render_draw_groups(gpu, parameters, DrawOrder::BottomUp);
+        } else {
+            parameters.pass_state.current_layer = 0;
+            orchestrator.render_draw_groups(gpu, parameters, DrawOrder::TopDown);
+        }
 
-    // The opaque pass: front to back with the depth buffer, except on the
-    // globe, where 2D layers carry no depth and are painted bottom to top.
-    parameters.pass = Pass::Opaque;
-    parameters.depth_layout = depth_layout;
-    if frame.transform.view.is_globe() {
-        parameters.current_layer = (num_draw_groups as u32).wrapping_sub(1);
+        // The translucent pass. The planet goes into the depth buffer first, so
+        // 3D geometry behind the horizon stays hidden. Over terrain, each stack
+        // of draped layers draws its surface where its first layer draws, and
+        // the surface's depth goes first where a 3D layer draws before that.
+        parameters.pass_state.pass = Pass::Translucent;
+        orchestrator.globe_depth().render(gpu, parameters);
+        orchestrator.terrain().render_depth(gpu, parameters);
+        parameters.pass_state.current_layer = (num_draw_groups as u32).wrapping_sub(1);
         orchestrator.render_draw_groups(gpu, parameters, DrawOrder::BottomUp);
-    } else {
-        parameters.current_layer = 0;
-        orchestrator.render_draw_groups(gpu, parameters, DrawOrder::TopDown);
-    }
 
-    // The translucent pass. The planet goes into the depth buffer first, so
-    // 3D geometry behind the horizon stays hidden. Over terrain, each stack
-    // of draped layers draws its surface where its first layer draws, and
-    // the surface's depth goes first where a 3D layer draws before that.
-    parameters.pass = Pass::Translucent;
-    parameters.depth_layout = depth_layout;
-    orchestrator.globe_depth().render(gpu, parameters);
-    orchestrator.terrain().render_depth(gpu, parameters);
-    parameters.current_layer = (num_draw_groups as u32).wrapping_sub(1);
-    orchestrator.render_draw_groups(gpu, parameters, DrawOrder::BottomUp);
+        // The atmosphere.
+        if let Some(atmosphere) = orchestrator.atmosphere() {
+            parameters.pass_state.pass = Pass::Translucent;
+            parameters.pass_state.current_layer = num_draw_groups as u32 + 1;
+            atmosphere.render(gpu, parameters);
+        }
 
-    // The atmosphere.
-    if let Some(atmosphere) = orchestrator.atmosphere() {
-        parameters.pass = Pass::Translucent;
-        parameters.depth_layout = depth_layout;
-        parameters.current_layer = num_draw_groups as u32 + 1;
-        atmosphere.render(gpu, parameters);
-    }
-
-    // The frame, where it drew into the layer composite's texture, copied
-    // into the target.
-    let present = OpenPass {
-        label: "main buffer",
-        color: Some(ColorAttachment { texture: image.color, load: LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 0.0)) }),
-        depth_stencil: None,
-        size: image.size,
-        targets: TargetFormats { color: image.targets.color, depth_stencil: None },
-    };
-    if let Err(error) = parameters.present_frame(gpu, present) {
-        parameters.context.fail(format!("Copying the frame into its target failed: {error}"));
-    }
+        // The frame, where it drew into the layer composite's texture, copied
+        // into the target.
+        let present = OpenPass {
+            label: "main buffer",
+            color: Some(ColorAttachment { texture: image.color, load: LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 0.0)) }),
+            depth_stencil: None,
+            size: image.size,
+            targets: TargetFormats { color: image.targets.color, depth_stencil: None },
+        };
+        if let Err(error) = parameters.present_frame(gpu, present) {
+            parameters.context.fail(format!("Copying the frame into its target failed: {error}"));
+        }
+    })
 }
 
 /// Pushes what `orchestrator` reported since the last call to `events`, the

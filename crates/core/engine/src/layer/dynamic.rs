@@ -1709,7 +1709,7 @@ impl RenderLayer for DynamicHosted {
         stores: FrameStores<'_>,
     ) {
         let stands = self.layer_type.config().terrain.stands() && parameters.ground.is_some();
-        self.use_projection_variant(ProjectionVariant::new(parameters.view.is_globe(), stands));
+        self.use_projection_variant(ProjectionVariant::new(parameters.view().is_globe(), stands));
         if !self.layer_type.has_tiles() {
             if self.layer_type.config().picks_tiles {
                 self.tiles.set_tiles(self.picked.iter().copied());
@@ -1957,7 +1957,7 @@ impl RenderLayer for DynamicHosted {
         if base.is_renderable && base.route.is_some() != routed {
             draws.skip(parameters, order);
         } else if base.is_renderable {
-            let lends = draws.lends(LendAt::Pass) && parameters.pass == Pass::Translucent;
+            let lends = draws.lends(LendAt::Pass) && parameters.pass_state.pass == Pass::Translucent;
             let mut lend_pass = |gpu: &mut dyn Gpu, parameters: &mut PaintParameters<'_>| {
                 DynamicHosted::lend_commands(&mut **instance, gpu, parameters, LendAt::Pass);
             };

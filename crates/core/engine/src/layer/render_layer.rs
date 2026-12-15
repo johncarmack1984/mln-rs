@@ -1705,7 +1705,7 @@ impl<L: Layer> RenderLayer for Hosted<L> {
         stores: FrameStores<'_>,
     ) {
         let stands = L::TERRAIN.stands() && parameters.ground.is_some();
-        self.use_projection_variant(ProjectionVariant::new(parameters.view.is_globe(), stands));
+        self.use_projection_variant(ProjectionVariant::new(parameters.view().is_globe(), stands));
         if !has_tiles::<L>() {
             // A layer that picks tiles draws those its update picked.
             if L::PICKS_TILES && self.tiles.set_tiles(self.picked.iter().copied()) {
@@ -1884,7 +1884,7 @@ impl<L: Layer> RenderLayer for Hosted<L> {
         if base.is_renderable && base.route.is_some() != routed {
             draws.skip(parameters, order);
         } else if base.is_renderable {
-            let lends = draws.lends(LendAt::Pass) && parameters.pass == Pass::Translucent;
+            let lends = draws.lends(LendAt::Pass) && parameters.pass_state.pass == Pass::Translucent;
             let mut lend_pass = |gpu: &mut dyn Gpu, parameters: &mut PaintParameters<'_>| {
                 lend(layer, gpu, parameters, LendAt::Pass);
             };

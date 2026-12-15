@@ -431,12 +431,6 @@ impl LayerComposite {
         })
     }
 
-    /// Whether any draw group draws into the texture in this frame.
-    #[must_use]
-    pub(crate) fn composites_any(&self) -> bool {
-        self.target.is_some() && !self.groups.is_empty()
-    }
-
     /// Whether the draw group `group` draws into the texture in this frame.
     #[must_use]
     pub(crate) fn composites(&self, group: SimpleIdentity) -> bool {

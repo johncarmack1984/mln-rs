@@ -369,7 +369,7 @@ impl RenderTerrain {
         };
         let max_texture_size = parameters.context.caps().max_texture_size;
         self.drapes.begin(
-            parameters.view,
+            parameters.view(),
             cover,
             stacks,
             (self.drape_memory_limit.unwrap_or(u64::MAX), max_texture_size),
@@ -461,20 +461,27 @@ impl RenderTerrain {
     /// frame's passes, into its texture.
     ///
     /// [`update_ground`]: Self::update_ground
-    pub(crate) fn render_ground(&mut self, gpu: &mut dyn Gpu, parameters: &mut PaintParameters<'_>) {
+    pub(crate) fn render_ground(
+        &mut self,
+        gpu: &mut dyn Gpu,
+        parameters: &mut PaintParameters<'_>,
+        depth_layout: crate::render::paint_parameters::LayerDepthLayout,
+    ) {
         if !self.draws.draws_ground() {
             return;
         }
         let Some(pass) = self.ground_depth.pass(gpu, parameters.context) else {
             return;
         };
-        if let Err(error) = parameters.begin_self_contained_pass(gpu, pass) {
-            parameters.context.fail(format!("Beginning the ground's pass failed: {error}"));
-            return;
-        }
-        self.draws.render_ground(gpu, parameters);
-        if let Err(error) = parameters.end_pass(gpu) {
-            parameters.context.fail(format!("Ending the ground's pass failed: {error}"));
+        let state = crate::render::paint_parameters::PassState::new(
+            crate::render::pass::Pass::Translucent,
+            depth_layout,
+            parameters.frame_scissor,
+        );
+        if let Err(error) = parameters.with_pass(gpu, pass, state, |gpu, parameters| {
+            self.draws.render_ground(gpu, parameters);
+        }) {
+            parameters.context.fail(format!("Rendering the ground's pass failed: {error}"));
         }
     }
 

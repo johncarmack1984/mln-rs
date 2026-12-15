@@ -70,8 +70,12 @@ pub(crate) enum ShaderCall {
 
 #[derive(Default)]
 pub(crate) struct FakeGpu {
+    /// Custom capabilities, if overridden from [`CAPS`].
+    caps_override: Option<Caps>,
     /// The shader calls, in order.
     shader_calls: Vec<ShaderCall>,
+    /// Each pass begun, with its label and depth/stencil attachment.
+    passes: Vec<(String, Option<DepthStencilAttachment>)>,
     /// Where each prepared shader's job reports the thread it ran on.
     jobs: Option<Sender<(ShaderKey, ThreadId)>>,
     /// Whether it prepares no shaders, as a backend that compiles them only
@@ -123,6 +127,17 @@ impl FakeGpu {
     pub(crate) fn flushes(&self) -> usize {
         self.flushes
     }
+
+    /// Sets the capabilities reported by [`Gpu::caps`].
+    pub(crate) fn set_caps(&mut self, caps: Caps) {
+        self.caps_override = Some(caps);
+    }
+
+    /// Each pass begun, with its label and depth/stencil attachment.
+    pub(crate) fn passes(&self) -> &[(String, Option<DepthStencilAttachment>)] {
+        &self.passes
+    }
+
     /// How many resources are live: made and not destroyed, readbacks
     /// included.
     pub(crate) fn live(&self) -> usize {
@@ -224,7 +239,7 @@ impl FakeGpu {
 
 impl Gpu for FakeGpu {
     fn caps(&self) -> &Caps {
-        &CAPS
+        self.caps_override.as_ref().unwrap_or(&CAPS)
     }
 
     fn create_buffer(&mut self, desc: &BufferDesc<'_>) -> Result<BufferId, GpuError> {
@@ -391,6 +406,7 @@ impl Gpu for FakeGpu {
         }
         self.in_pass = true;
         self.open_depth_stencil = desc.depth_stencil;
+        self.passes.push((desc.label.to_owned(), desc.depth_stencil));
         Ok(())
     }
 

@@ -104,10 +104,15 @@ fn cleared_and_probed(gpu: &mut dyn Gpu, context: &mut Context) -> Result<Vec<u8
         size: SIZE,
         targets: TARGETS,
     };
-    parameters.begin_pass(gpu, pass)?;
-    parameters.clear_stencil(gpu);
-    let probed = probe(gpu, parameters.context);
-    parameters.end_pass(gpu)?;
+    let state = crate::render::paint_parameters::PassState::new(
+        crate::render::pass::Pass::Opaque,
+        crate::render::paint_parameters::LayerDepthLayout::default(),
+        Scissor::whole(SIZE),
+    );
+    let probed = parameters.with_pass(gpu, pass, state, |gpu, parameters| {
+        parameters.clear_stencil(gpu);
+        probe(gpu, parameters.context)
+    })?;
     probed?;
     assert_eq!(parameters.context.device().take_failure(), None, "the clear failed");
     let pixels = read_texels(gpu, color, TextureRegion::whole(SIZE));

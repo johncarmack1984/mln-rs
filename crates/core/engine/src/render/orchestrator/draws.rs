@@ -130,12 +130,8 @@ impl RenderOrchestrator {
         }
         for run_index in 0..self.shared.order().len() {
             let Run::Shared(target) = self.shared.order()[run_index] else { continue };
-            let mut groups = 0u32;
-            for index in self.shared.writers(target) {
-                self.layers[index].visit_draw_groups(&mut |_| groups += 1);
-            }
+            let (groups, target_cutoffs) = shared_target_plan(&self.shared, &self.layers, target);
             let target_depth_range_size = depth_range_size(groups as usize);
-            let target_cutoffs = pass_cutoffs_of(self.shared.writers(target).map(|index| (&*self.layers[index], true)));
             let writers: smallvec::SmallVec<[usize; 8]> = self.shared.writers(target).collect();
             let mut target_layer = groups.wrapping_sub(1);
             for index in writers {
@@ -163,11 +159,35 @@ impl RenderOrchestrator {
         }
     }
 
+    /// Accounts for the main map pass's unrouted draw groups in `state`.
+    pub(crate) fn account_main_pass_groups(
+        &self,
+        parameters: &PaintParameters<'_>,
+        has_depth_stencil: bool,
+        state: &mut crate::render::paint_parameters::PassState,
+    ) {
+        let new_pass_clears =
+            has_depth_stencil && parameters.context.caps().stencil_clear == mln_gfx::gpu::StencilClearMethod::NewPass;
+        let mut stencil_budget = 0;
+        for layer in &self.layers {
+            if !layer.is_routed() {
+                layer.visit_draw_groups(&mut |group| {
+                    state.account_group(
+                        group,
+                        parameters.layer_composite.as_deref(),
+                        &mut stencil_budget,
+                        new_pass_clears,
+                    );
+                });
+            }
+        }
+    }
+
     /// Draws the pass's draws of the layers' draw groups into the open pass
     /// of `gpu`, the context's, in `order`, each at the depth of
-    /// `parameters.current_layer`, which `order` steps after each group.
-    /// The translucent pass draws each stack's surface under the stack's
-    /// first layer, where it draws in the frame.
+    /// `parameters.pass_state.current_layer`, which `order` steps after each
+    /// group. The translucent pass draws each stack's surface under the
+    /// stack's first layer, where it draws in the frame.
     pub(crate) fn render_draw_groups(
         &mut self,
         gpu: &mut dyn Gpu,
@@ -175,7 +195,7 @@ impl RenderOrchestrator {
         order: DrawOrder,
     ) {
         match order {
-            DrawOrder::BottomUp if parameters.pass == Pass::Translucent && !self.stacks.is_empty() => {
+            DrawOrder::BottomUp if parameters.pass_state.pass == Pass::Translucent && !self.stacks.is_empty() => {
                 let mut starts = self.stacks.starts().enumerate().peekable();
                 for (index, layer) in self.layers.iter_mut().enumerate() {
                     if let Some((stack, _)) = starts.next_if(|&(_, start)| start as usize == index) {
@@ -184,7 +204,9 @@ impl RenderOrchestrator {
                     layer.render(gpu, parameters, order, false);
                 }
             }
-            DrawOrder::BottomUp if parameters.pass == Pass::Translucent && self.ground_shadow_pass.is_active() => {
+            DrawOrder::BottomUp
+                if parameters.pass_state.pass == Pass::Translucent && self.ground_shadow_pass.is_active() =>
+            {
                 let mut ground_drawn = false;
                 for layer in &mut self.layers {
                     if !ground_drawn
@@ -217,37 +239,20 @@ impl RenderOrchestrator {
         let Some(pass) = self.shadow_pass.pass(gpu, parameters.context) else {
             return;
         };
-        let shadow_size = pass.size;
-        if let Err(error) = parameters.begin_self_contained_pass(gpu, pass) {
-            parameters.context.fail(format!("Beginning the shadow map pass failed: {error}"));
-            return;
-        }
-        let saved = (
-            parameters.pass,
-            parameters.depth_layout,
-            parameters.current_layer,
-            parameters.opaque_pass_cutoff,
-            parameters.scissor_rect,
-        );
         // Full [0, 1] depth range and translucent-only selection so both opaque
         // and translucent casters render in a single depth-only pass.
-        parameters.pass = Pass::Translucent;
-        parameters.depth_layout = crate::render::paint_parameters::LayerDepthLayout::default();
-        parameters.current_layer = 0;
-        parameters.opaque_pass_cutoff = u32::MAX;
-        parameters.scissor_rect = Scissor::whole(shadow_size);
-        for layer in &mut self.layers {
-            layer.render_shadows(gpu, parameters);
-        }
-        (
-            parameters.pass,
-            parameters.depth_layout,
-            parameters.current_layer,
-            parameters.opaque_pass_cutoff,
-            parameters.scissor_rect,
-        ) = saved;
-        if let Err(error) = parameters.end_pass(gpu) {
-            parameters.context.fail(format!("Ending the shadow map pass failed: {error}"));
+        let mut state = crate::render::paint_parameters::PassState::new(
+            Pass::Translucent,
+            crate::render::paint_parameters::LayerDepthLayout::default(),
+            Scissor::whole(pass.size),
+        );
+        state.opaque_pass_cutoff = u32::MAX;
+        if let Err(error) = parameters.with_pass(gpu, pass, state, |gpu, parameters| {
+            for layer in &mut self.layers {
+                layer.render_shadows(gpu, parameters);
+            }
+        }) {
+            parameters.context.fail(format!("Rendering the shadow map pass failed: {error}"));
         }
     }
 
@@ -284,70 +289,59 @@ impl RenderOrchestrator {
             }
         };
         let target_size = pass.size;
-        if let Err(error) = parameters.begin_pass(gpu, pass) {
-            parameters.context.fail(format!("Beginning a shared target's pass failed: {error}"));
-            return;
-        }
         let RenderOrchestrator { shared, layers, .. } = self;
-        let mut groups = 0u32;
-        for index in shared.writers(target) {
-            layers[index].visit_draw_groups(&mut |_| groups += 1);
-        }
-        let frame = (
-            parameters.pass,
-            parameters.depth_layout,
-            parameters.current_layer,
-            parameters.depth_test_cutoff,
-            parameters.opaque_pass_cutoff,
-            parameters.scissor_rect,
-        );
-        if target_size != parameters.renderable_size {
+        let (groups, cutoffs) = shared_target_plan(shared, layers, target);
+        let scissor_rect = if target_size == parameters.renderable_size {
+            parameters.frame_scissor
+        } else {
             let sx = f64::from(target_size.width) / f64::from(parameters.renderable_size.width.max(1));
             let sy = f64::from(target_size.height) / f64::from(parameters.renderable_size.height.max(1));
-            let base = frame.5;
-            parameters.scissor_rect = Scissor {
+            let base = parameters.frame_scissor;
+            Scissor {
                 x: (f64::from(base.x) * sx).round() as u32,
                 y: (f64::from(base.y) * sy).round() as u32,
                 width: (f64::from(base.width) * sx).round() as u32,
                 height: (f64::from(base.height) * sy).round() as u32,
-            };
-        }
-        let stencil = parameters.begin_own_stencil();
-        parameters.depth_layout = crate::render::paint_parameters::LayerDepthLayout::for_groups(
-            groups as usize,
-            parameters.needs_horizon_depth_span(),
+            }
+        };
+        let mut state = crate::render::paint_parameters::PassState::new(
+            Pass::Opaque,
+            crate::render::paint_parameters::LayerDepthLayout::for_groups(
+                groups as usize,
+                parameters.needs_horizon_depth_span(),
+            ),
+            scissor_rect,
         );
-        let cutoffs = pass_cutoffs_of(shared.writers(target).map(|index| (&*layers[index], true)));
-        parameters.depth_test_cutoff = cutoffs.depth_test;
-        parameters.opaque_pass_cutoff = cutoffs.opaque_pass;
-        parameters.pass = Pass::Opaque;
-        if parameters.view.is_globe() {
-            parameters.current_layer = groups.wrapping_sub(1);
+        state.depth_test_cutoff = cutoffs.depth_test;
+        state.opaque_pass_cutoff = cutoffs.opaque_pass;
+        let new_pass_clears = pass.targets.depth_stencil.is_some()
+            && parameters.context.caps().stencil_clear == mln_gfx::gpu::StencilClearMethod::NewPass;
+        let mut stencil_budget = 0;
+        for index in shared.writers(target) {
+            layers[index].visit_draw_groups(&mut |group| {
+                state.account_group(group, parameters.layer_composite.as_deref(), &mut stencil_budget, new_pass_clears);
+            });
+        }
+        if let Err(error) = parameters.with_pass(gpu, pass, state, |gpu, parameters| {
+            parameters.pass_state.pass = Pass::Opaque;
+            if parameters.view().is_globe() {
+                parameters.pass_state.current_layer = groups.wrapping_sub(1);
+                for index in shared.writers(target) {
+                    layers[index].render(gpu, parameters, DrawOrder::BottomUp, true);
+                }
+            } else {
+                parameters.pass_state.current_layer = 0;
+                for index in shared.writers(target).rev() {
+                    layers[index].render(gpu, parameters, DrawOrder::TopDown, true);
+                }
+            }
+            parameters.pass_state.pass = Pass::Translucent;
+            parameters.pass_state.current_layer = groups.wrapping_sub(1);
             for index in shared.writers(target) {
                 layers[index].render(gpu, parameters, DrawOrder::BottomUp, true);
             }
-        } else {
-            parameters.current_layer = 0;
-            for index in shared.writers(target).rev() {
-                layers[index].render(gpu, parameters, DrawOrder::TopDown, true);
-            }
-        }
-        parameters.pass = Pass::Translucent;
-        parameters.current_layer = groups.wrapping_sub(1);
-        for index in shared.writers(target) {
-            layers[index].render(gpu, parameters, DrawOrder::BottomUp, true);
-        }
-        parameters.end_own_stencil(stencil);
-        (
-            parameters.pass,
-            parameters.depth_layout,
-            parameters.current_layer,
-            parameters.depth_test_cutoff,
-            parameters.opaque_pass_cutoff,
-            parameters.scissor_rect,
-        ) = frame;
-        if let Err(error) = parameters.end_pass(gpu) {
-            parameters.context.fail(format!("Ending a shared target's pass failed: {error}"));
+        }) {
+            parameters.context.fail(format!("Rendering a shared target's pass failed: {error}"));
         }
     }
 
@@ -382,7 +376,7 @@ impl RenderOrchestrator {
         };
         let current_shadow_epoch = paint_parameters.shadow.as_ref().map_or(0, |shadow| shadow.epoch());
         if let Some(prev) = &mut self.draw_frame_state {
-            if prev.view != *paint_parameters.view
+            if prev.view != *paint_parameters.view()
                 || prev.pixel_ratio_bits != pixel_ratio_bits
                 || prev.renderable_size != paint_parameters.renderable_size
                 || prev.camera_moving != paint_parameters.camera_moving
@@ -390,7 +384,7 @@ impl RenderOrchestrator {
                 || prev.composites_with_frame_depth != paint_parameters.composites_with_frame_depth
             {
                 self.draw_epochs.base = self.draw_epochs.base.wrapping_add(1);
-                prev.view = paint_parameters.view.clone();
+                prev.view = paint_parameters.view().clone();
                 prev.pixel_ratio_bits = pixel_ratio_bits;
                 prev.renderable_size = paint_parameters.renderable_size;
                 prev.camera_moving = paint_parameters.camera_moving;
@@ -410,7 +404,7 @@ impl RenderOrchestrator {
             self.draw_epochs.ground = self.draw_epochs.ground.wrapping_add(1);
             self.draw_epochs.shadow = self.draw_epochs.shadow.wrapping_add(1);
             self.draw_frame_state = Some(super::DrawFrameState {
-                view: paint_parameters.view.clone(),
+                view: paint_parameters.view().clone(),
                 pixel_ratio_bits,
                 renderable_size: paint_parameters.renderable_size,
                 camera_moving: paint_parameters.camera_moving,
@@ -481,7 +475,7 @@ impl RenderOrchestrator {
         };
         paint_parameters.shadow = self.shadow_pass.update(
             paint_parameters.context,
-            paint_parameters.view,
+            paint_parameters.view(),
             paint_parameters.light,
             &paint_parameters.transform_params.proj_matrix,
             paint_parameters.renderable_size,
@@ -638,7 +632,7 @@ impl RenderOrchestrator {
         let globe_cover = self.globe_depth_pass.update(
             gpu,
             paint_parameters.context,
-            paint_parameters.view,
+            paint_parameters.view(),
             update_parameters,
             needs_globe_depth,
         );
@@ -651,11 +645,26 @@ impl RenderOrchestrator {
             frame.terrain,
             &globe_cover,
         );
-        let fog = crate::render::terrain::terrain_fog(frame.sky.as_ref(), paint_parameters.view);
+        let fog = crate::render::terrain::terrain_fog(frame.sky.as_ref(), paint_parameters.view());
         let ground = paint_parameters.ground.as_ref().is_some_and(|ground| ground.depth().is_some());
         self.terrain.update_draws(gpu, paint_parameters, &self.stacks, fog, (needs_depth && surface, ground));
         prepared
     }
+}
+
+/// Counts draw groups and computes pass cutoffs for the writers routed into
+/// shared `target`.
+fn shared_target_plan(
+    shared: &crate::render::shared_targets::SharedTargets,
+    layers: &[Box<dyn RenderLayer>],
+    target: usize,
+) -> (u32, PassCutoffs) {
+    let mut groups = 0u32;
+    for index in shared.writers(target) {
+        layers[index].visit_draw_groups(&mut |_| groups += 1);
+    }
+    let cutoffs = pass_cutoffs_of(shared.writers(target).map(|index| (&*layers[index], true)));
+    (groups, cutoffs)
 }
 
 /// Layer-index cutoffs for a pass's draw groups.

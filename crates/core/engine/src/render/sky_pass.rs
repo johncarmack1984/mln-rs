@@ -105,7 +105,7 @@ impl SkyPass {
         parameters: &mut PaintParameters<'_>,
         evaluated: Option<&EvaluatedSky>,
     ) {
-        let state = parameters.view;
+        let state = parameters.view();
         let viewport_size = parameters.renderable_size;
         let pixel_ratio = parameters.pixel_ratio;
         let light = parameters.light;

@@ -678,7 +678,7 @@ impl Drapes {
         time_point: Option<Instant>,
         allow_defer: bool,
     ) {
-        let camera = CameraStamp::of(parameters.view);
+        let camera = CameraStamp::of(parameters.view());
         let zoom = camera.zoom;
         let zoom_moved = self.last_camera.is_some_and(|prev| prev.zoom != zoom);
         let camera_moved = self.last_camera.is_some_and(|prev| prev != camera);
@@ -718,7 +718,7 @@ impl Drapes {
         // Rank tiles nearest-to-view-center in normalized world coordinates so
         // the per-frame budget favors nearer tiles even on mixed-LOD or wrapped
         // covers, while leaving `self.drapes` in `cover.tiles` order.
-        let center = parameters.view.center_world();
+        let center = parameters.view().center_world();
         let center = (center.x, center.y);
         let globe = self.globe;
         let mut order: SmallVec<[usize; 16]> = (0..self.drapes.len()).collect();
@@ -739,11 +739,10 @@ impl Drapes {
         let mut live_lit: SmallVec<[usize; 16]> = smallvec::smallvec![0; n];
         for &tile_idx in &order {
             let Drape { tile, transform, stacks, .. } = &mut self.drapes[tile_idx];
-            let paint = stacks.iter().any(|drape| drape.by_zoom).then(|| {
-                let (clip_masks, composite) = (&mut ClipMasks::default(), &mut LayerComposite::default());
-                let drape = parameters.drape(transform, clip_masks, composite, Size::new(0, 0), tile.to_unwrapped());
-                drape.global_paint_params()
-            });
+            let paint = stacks
+                .iter()
+                .any(|drape| drape.by_zoom)
+                .then(|| parameters.drape_paint_params(transform, Size::new(0, 0)));
             let mut tile_held_plain = 0;
             let mut tile_held_lit = 0;
             let mut tile_live_plain = 0;
@@ -937,9 +936,6 @@ impl Drapes {
     ) {
         let (globe, tiles) = (self.globe, &self.tiles);
         let style = Arc::clone(&layer.base().style);
-        // The draws' updates don't read what the layers composite with, which
-        // the upload makes.
-        let layer_composite = &mut LayerComposite::default();
         for Drape { tile, transform, clip_masks, stacks, .. } in &mut self.drapes {
             let Some(StackDrape { size, layers, previous, .. }) = stacks.get_mut(stack).filter(|drape| drape.updated)
             else {
@@ -952,9 +948,8 @@ impl Drapes {
                 Some(index) => previous.swap_remove(index),
                 None => DrapeLayer { style: Arc::clone(&style), draws: Draws::default() },
             };
-            let (unwrapped, size) = (tile.to_unwrapped(), Size::new(*size, *size));
-            let mut parameters = parameters.drape(transform, clip_masks, layer_composite, size, unwrapped);
-            parameters.drape_lit = lit;
+            let size = Size::new(*size, *size);
+            let mut parameters = parameters.drape(transform, clip_masks, None, size, lit);
             let drape = DrapeTile { tile: *tile, globe, tiles, stores };
             layer.update_drape_draws(gpu, &mut parameters, source, drape, &mut kept.draws);
             layers.push(kept);
@@ -1247,13 +1242,10 @@ impl Drapes {
                 Err(error) => parameters.context.fail(format!("Making the drapes' depth and stencil failed: {error}")),
             }
         }
-        for Drape { tile, transform, size, clip_masks, stacks, .. } in &mut self.drapes {
+        for Drape { transform, clip_masks, stacks, .. } in &mut self.drapes {
             if !stacks.iter().any(|drape| drape.updated) {
                 continue;
             }
-            let composite = &mut LayerComposite::default();
-            let size = Size::new(*size, *size);
-            let parameters = parameters.drape(transform, clip_masks, composite, size, tile.to_unwrapped());
             for drape in stacks.iter_mut().filter(|drape| drape.updated) {
                 let layers = &drape.layers;
                 drape.groups = DrawGroups::of(|visit| {
@@ -1273,8 +1265,7 @@ impl Drapes {
                 .collect();
             clip_tiles.sort_unstable();
             clip_tiles.dedup();
-            let transform = parameters.transform_params;
-            parameters.clip_masks.update(gpu, parameters.context, false, &clip_tiles, |tile| {
+            clip_masks.update(gpu, parameters.context, false, &clip_tiles, |tile| {
                 (transform.projection_data_for_tile(tile, false)).ubo()
             });
         }
@@ -1297,7 +1288,7 @@ impl Drapes {
     /// that fails to draw fails the frame, and draws again in the next.
     pub(crate) fn render(&mut self, gpu: &mut dyn Gpu, parameters: &mut PaintParameters<'_>) {
         let formats = TargetFormats { color: Some(COLOR), depth_stencil: Some(DEPTH_STENCIL) };
-        for Drape { tile, transform, clip_masks, stacks, .. } in &mut self.drapes {
+        for Drape { transform, clip_masks, stacks, .. } in &mut self.drapes {
             for drape in stacks.iter_mut().filter(|drape| drape.updated) {
                 let StackDrape { texture: Some((texture, side)), layers, groups, drawn, key, .. } = drape else {
                     continue;
@@ -1334,45 +1325,52 @@ impl Drapes {
                 };
                 // The layers above the lowest group that draws without depth
                 // draw after the opaque pass, in their order.
+                let mut state = crate::render::paint_parameters::PassState::new(
+                    Pass::Opaque,
+                    crate::render::paint_parameters::LayerDepthLayout::for_groups(groups.count, false),
+                    mln_gfx::gpu::Scissor::whole(size),
+                );
+                let new_pass_clears =
+                    parameters.context.caps().stencil_clear == mln_gfx::gpu::StencilClearMethod::NewPass;
                 let mut opaque_pass_cutoff = None;
+                let mut stencil_budget = 0;
                 for layer in layers.iter() {
                     layer.draws.visit_groups(&mut |group| {
                         step_opaque_cutoff(&mut opaque_pass_cutoff, group.bypasses_depth());
+                        state.account_group(group, Some(layer_composite), &mut stencil_budget, new_pass_clears);
                     });
                 }
-                let unwrapped = tile.to_unwrapped();
-                let mut drape_parameters = parameters.drape(transform, clip_masks, layer_composite, size, unwrapped);
-                drape_parameters.opaque_pass_cutoff = opaque_pass_cutoff.unwrap_or(0);
-                let drawn_pass = drape_parameters.begin_pass(gpu, pass).and_then(|()| {
-                    drape_parameters.depth_layout =
-                        crate::render::paint_parameters::LayerDepthLayout::for_groups(groups.count, false);
-                    drape_parameters.pass = Pass::Opaque;
-                    drape_parameters.current_layer = 0;
-                    for layer in layers.iter_mut().rev() {
-                        layer.draws.render(gpu, &mut drape_parameters, DrawOrder::TopDown, None);
-                    }
-                    drape_parameters.pass = Pass::Translucent;
-                    drape_parameters.current_layer = (groups.count as u32).wrapping_sub(1);
-                    for layer in layers.iter_mut() {
-                        layer.draws.render(gpu, &mut drape_parameters, DrawOrder::BottomUp, None);
-                    }
-                    // A drape whose frame doesn't reach it failed, as one
-                    // whose pass did.
-                    let presented = match frame_texture {
-                        Some(_) => {
-                            let present = OpenPass {
-                                label: "drape",
-                                color: Some(ColorAttachment { texture: color, load: clear }),
-                                depth_stencil: None,
-                                size,
-                                targets: TargetFormats { color: Some(COLOR), depth_stencil: None },
-                            };
-                            drape_parameters.present_frame(gpu, present)
+                state.opaque_pass_cutoff = opaque_pass_cutoff.unwrap_or(0);
+                let mut drape_parameters = parameters.drape(transform, clip_masks, Some(layer_composite), size, false);
+                let drawn_pass = drape_parameters
+                    .with_pass(gpu, pass, state, |gpu, drape_parameters| {
+                        drape_parameters.pass_state.pass = Pass::Opaque;
+                        drape_parameters.pass_state.current_layer = 0;
+                        for layer in layers.iter_mut().rev() {
+                            layer.draws.render(gpu, drape_parameters, DrawOrder::TopDown, None);
                         }
-                        None => Ok(()),
-                    };
-                    drape_parameters.end_pass(gpu).and(presented)
-                });
+                        drape_parameters.pass_state.pass = Pass::Translucent;
+                        drape_parameters.pass_state.current_layer = (groups.count as u32).wrapping_sub(1);
+                        for layer in layers.iter_mut() {
+                            layer.draws.render(gpu, drape_parameters, DrawOrder::BottomUp, None);
+                        }
+                        // A drape whose frame doesn't reach it failed, as one
+                        // whose pass did.
+                        match frame_texture {
+                            Some(_) => {
+                                let present = OpenPass {
+                                    label: "drape",
+                                    color: Some(ColorAttachment { texture: color, load: clear }),
+                                    depth_stencil: None,
+                                    size,
+                                    targets: TargetFormats { color: Some(COLOR), depth_stencil: None },
+                                };
+                                drape_parameters.present_frame(gpu, present)
+                            }
+                            None => Ok(()),
+                        }
+                    })
+                    .and_then(|presented| presented);
                 match drawn_pass.and_then(|()| parameters.context.generate_mipmaps(gpu, texture)) {
                     Ok(()) => {
                         *drawn = Some(std::mem::take(key));
