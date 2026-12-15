@@ -138,7 +138,7 @@ struct Shader {
 /// read of it.
 #[cfg_attr(test, derive(Debug, PartialEq))]
 struct ShaderTable {
-    bindings: Vec<Binding>,
+    bindings: Vec<(Resource, Slot)>,
     reads: Vec<ShaderBinding>,
 }
 
@@ -156,16 +156,6 @@ enum Resource {
     Sampler(TextureSlot),
 }
 
-/// A resource that a pipeline's shader reads at argument table index
-/// `index` of its vertex stage, its fragment stage or both.
-#[cfg_attr(test, derive(Debug, PartialEq))]
-struct Binding {
-    resource: Resource,
-    index: usize,
-    vertex: bool,
-    fragment: bool,
-}
-
 struct Pipeline {
     state: Id<dyn MTLRenderPipelineState>,
     depth_stencil: Id<dyn MTLDepthStencilState>,
@@ -177,6 +167,7 @@ struct Pipeline {
 
 /// Where a stage's argument table takes a resource.
 #[derive(Clone, Copy)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
 struct Slot {
     index: usize,
     vertex: bool,
@@ -191,7 +182,7 @@ struct Bindings {
     textures: Vec<(Slot, Id<dyn MTLTexture>)>,
     samplers: Vec<(Slot, Id<dyn MTLSamplerState>)>,
     /// Where the functions read `globalIndex`.
-    global_index: Vec<Slot>,
+    global_index: Option<Slot>,
     tags: BindingsTags,
 }
 
@@ -928,7 +919,7 @@ impl MetalGpu {
             .ok_or_else(|| GpuError::Unsupported(format!("{:?} primitives", state.primitive)))?;
         let depth_stencil = self.depth_stencil_state(state.depth, state.stencil, desc.targets.depth_stencil)?;
         let device = self.device.device().clone();
-        let shader = self.shaders.get(desc.shader).ok_or(GpuError::UnknownId("shader"))?;
+        let shader = self.shaders.require_mut(desc.shader)?;
         let name = shader.program.name;
         let (vertex_descriptor, vertex_buffer_indices) =
             vertex_descriptor(shader.program, shader.active_attributes, desc.vertex_buffers.iter())?;
@@ -949,26 +940,26 @@ impl MetalGpu {
                 descriptor.setStencilAttachmentPixelFormat(pixel_format(format));
             }
         }
-        let mut reflection = None;
-        let pipeline_state = device
-            .newRenderPipelineStateWithDescriptor_options_reflection_error(
-                &descriptor,
-                MTLPipelineOption::BindingInfo,
-                Some(&mut reflection),
-            )
-            .map_err(|error| GpuError::Invalid(format!("{name}: {}", error.localizedDescription())))?;
-        let reflection =
-            reflection.ok_or_else(|| GpuError::Invalid(format!("{name}: Metal gave no pipeline reflection")))?;
-        if shader.table.is_none() {
+        let invalid = |error: Retained<NSError>| GpuError::Invalid(format!("{name}: {}", error.localizedDescription()));
+        let pipeline_state = if shader.table.is_some() {
+            device.newRenderPipelineStateWithDescriptor_error(&descriptor).map_err(invalid)?
+        } else {
+            let mut reflection = None;
+            let pipeline = device
+                .newRenderPipelineStateWithDescriptor_options_reflection_error(
+                    &descriptor,
+                    MTLPipelineOption::BindingInfo,
+                    Some(&mut reflection),
+                )
+                .map_err(invalid)?;
+            let reflection =
+                reflection.ok_or_else(|| GpuError::Invalid(format!("{name}: Metal gave no pipeline reflection")))?;
             let reflected = reflected(&reflection);
-            // Each pipeline of the tests reads as iOS 15 reads it, too.
             #[cfg(test)]
             assert_eq!(reflected_arguments(&reflection), reflected, "{name}'s MTLArguments");
-            let (bindings, reads) = shader_bindings(&reflected, shader.program, &vertex_buffer_indices)?;
-            if let Some(shader) = self.shaders.get_mut(desc.shader) {
-                shader.table = Some(ShaderTable { bindings, reads });
-            }
-        }
+            shader.table = Some(shader_bindings(&reflected, shader.program, &vertex_buffer_indices)?);
+            pipeline
+        };
 
         let CullFaceMode { enabled, side, winding } = state.cull;
         let tags = PipelineTags {
@@ -1327,13 +1318,12 @@ impl Gpu for MetalGpu {
             buffers: Vec::new(),
             textures: Vec::new(),
             samplers: Vec::new(),
-            global_index: Vec::new(),
+            global_index: None,
             tags: BindingsTags { shader: desc.shader, elements },
         };
-        for binding in &table.bindings {
-            let slot = Slot { index: binding.index, vertex: binding.vertex, fragment: binding.fragment };
-            match binding.resource {
-                Resource::GlobalIndex => bindings.global_index.push(slot),
+        for &(resource, slot) in &table.bindings {
+            match resource {
+                Resource::GlobalIndex => bindings.global_index = Some(slot),
                 Resource::Buffer(id) => {
                     let BufferRange { buffer, offset, size: _ } =
                         desc.buffer(id).ok_or_else(|| missing(format!("buffer {id}")))?;
@@ -1538,20 +1528,19 @@ impl Gpu for MetalGpu {
             }
         }
         let global_changed = open.state.set_global_index(draw.global_index);
-        if bindings_changed || global_changed {
+        if (bindings_changed || global_changed)
+            && let Some(slot) = bindings.global_index
+        {
             let bytes = NonNull::from(&draw.global_index).cast();
             let length = size_of::<u32>();
-            for slot in &bindings.global_index {
-                // SAFETY: `bytes` points at `length` bytes, which Metal
-                // copies.
-                unsafe {
-                    if slot.vertex && record_global_index(&mut bound.vertex.buffers, slot.index, draw.global_index) {
-                        encoder.setVertexBytes_length_atIndex(bytes, length, slot.index);
-                    }
-                    if slot.fragment && record_global_index(&mut bound.fragment.buffers, slot.index, draw.global_index)
-                    {
-                        encoder.setFragmentBytes_length_atIndex(bytes, length, slot.index);
-                    }
+            // SAFETY: `bytes` points at `length` bytes, which Metal
+            // copies.
+            unsafe {
+                if slot.vertex && record_global_index(&mut bound.vertex.buffers, slot.index, draw.global_index) {
+                    encoder.setVertexBytes_length_atIndex(bytes, length, slot.index);
+                }
+                if slot.fragment && record_global_index(&mut bound.fragment.buffers, slot.index, draw.global_index) {
+                    encoder.setFragmentBytes_length_atIndex(bytes, length, slot.index);
                 }
             }
         }

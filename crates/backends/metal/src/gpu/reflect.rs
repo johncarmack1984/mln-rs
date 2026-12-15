@@ -14,7 +14,7 @@ use objc2_metal::{
 };
 
 use super::conv::vertex_format;
-use super::{Binding, MAX_BUFFERS, Resource};
+use super::{MAX_BUFFERS, Resource, ShaderTable, Slot};
 use crate::Id;
 use crate::shaders::shader_source::{compose, first_vertex_buffer};
 
@@ -224,10 +224,10 @@ pub(super) fn shader_bindings(
     reflected: &[Reflected],
     program: &Program,
     vertex_buffer_indices: &[Option<usize>],
-) -> Result<(Vec<Binding>, Vec<ShaderBinding>), GpuError> {
+) -> Result<ShaderTable, GpuError> {
     let name = program.name;
     let first_vertex_buffer = first_vertex_buffer(program);
-    let mut bindings: Vec<Binding> = Vec::new();
+    let mut bindings: Vec<(Resource, Slot)> = Vec::new();
     let mut reads: Vec<ShaderBinding> = Vec::new();
     for &Reflected { vertex, used, argument, index, kind, buffer_size } in reflected {
         if !used {
@@ -264,13 +264,13 @@ pub(super) fn shader_bindings(
         if let Some(read) = read {
             ShaderBinding::merge(&mut reads, read);
         }
-        match bindings.iter_mut().find(|binding| binding.resource == resource && binding.index == index) {
-            Some(binding) if vertex => binding.vertex = true,
-            Some(binding) => binding.fragment = true,
-            None => bindings.push(Binding { resource, index, vertex, fragment: !vertex }),
+        match bindings.iter_mut().find(|(bound, _)| *bound == resource) {
+            Some((_, slot)) if vertex => slot.vertex = true,
+            Some((_, slot)) => slot.fragment = true,
+            None => bindings.push((resource, Slot { index, vertex, fragment: !vertex })),
         }
     }
-    Ok((bindings, reads))
+    Ok(ShaderTable { bindings, reads })
 }
 
 /// A shader's vertex function, and its fragment function, if it has one.
