@@ -17,6 +17,17 @@ pub enum Reason {
     Other = 6,
 }
 
+impl Reason {
+    /// Whether the network requests the resource again after this failure,
+    /// so that its requester may yet get an answer.
+    pub(crate) fn retries(self) -> bool {
+        match self {
+            Reason::Server | Reason::Connection | Reason::RateLimit => true,
+            Reason::NotFound | Reason::Other => false,
+        }
+    }
+}
+
 /// Why a resource request failed.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{message}")]

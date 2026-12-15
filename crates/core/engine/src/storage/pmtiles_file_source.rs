@@ -341,9 +341,7 @@ impl Runner {
     /// directory). Transient errors keep the upstream request alive so
     /// `OnlineFileSource`'s scheduled retry can still complete the step.
     fn upstream_error(&self, reason: Reason, response: Response) -> Next {
-        if self.resource.loading_method != LoadingMethod::CacheOnly
-            && matches!(reason, Reason::Connection | Reason::Server | Reason::RateLimit)
-        {
+        if self.resource.loading_method != LoadingMethod::CacheOnly && reason.retries() {
             Next::Deliver(response)
         } else {
             Next::Finish(response)

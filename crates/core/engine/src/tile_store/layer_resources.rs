@@ -29,7 +29,6 @@ use crate::layer::layer_resource::{
     DrawResourceRef, HeldResources, LayerResource, LayoutResource, LayoutResourceKey, ResourceState, reads_local_files,
 };
 use crate::render::events::RendererEvent;
-use crate::storage::response::Reason;
 use crate::storage::{FileSource, Request, Resource, Response, ResponseBody};
 use crate::tile_store::inbox::{InboxSender, TileEvent};
 use crate::worker::job::{Job, JobId, JobResult, Run};
@@ -541,7 +540,7 @@ impl LayerResourceStore {
 fn load_result(response: Response) -> LoadResult {
     match response.body {
         ResponseBody::Error(error) => {
-            let retry = matches!(error.reason, Reason::Connection | Reason::Server | Reason::RateLimit);
+            let retry = error.reason.retries();
             Err(LoadFailure { error: Error::failed(error.message), retry })
         }
         ResponseBody::Data(data) => Ok(data),

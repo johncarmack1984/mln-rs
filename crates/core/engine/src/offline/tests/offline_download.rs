@@ -760,19 +760,26 @@ fn an_interrupted_download_resumes_and_counts_each_resource_once() {
     assert_eq!(256 + 8, status.completed_resource_count);
 }
 
-#[test]
-fn a_resource_that_is_not_found_is_reported_and_the_download_completes() {
+/// An error that the network doesn't retry skips its resource: the region
+/// completes without it, and no longer counts it as required.
+#[rstest::rstest]
+#[case::a_sprite_not_found(Kind::SpriteJSON, Reason::NotFound)]
+#[case::a_sprite_forbidden(Kind::SpriteJSON, Reason::Other)]
+#[case::a_tile_forbidden(Kind::Tile, Reason::Other)]
+fn a_resource_that_fails_for_good_is_reported_and_the_download_completes(#[case] kind: Kind, #[case] reason: Reason) {
     let test = OfflineTest::new();
     let region = test.create_region().expect("region");
     let download = test.download(region.id, STYLE_URL, true);
     respond_to_full_style(&test);
-    test.respond(Kind::SpriteJSON, |_| not_found());
+    test.respond(kind, move |_| Response::error(ResourceError::new(reason, "")));
 
     let errors = collect_errors();
     let status = run_until_inactive(&test, &download, Some(Rc::clone(&errors)));
     assert!(status.complete());
+    assert_eq!(status.required_resource_count, status.completed_resource_count);
+    assert_eq!(status.required_tile_count, status.completed_tile_count);
     assert!(!errors.borrow().is_empty());
-    assert!(errors.borrow().iter().all(|error| error.reason == Reason::NotFound));
+    assert!(errors.borrow().iter().all(|error| error.reason == reason));
 }
 
 /// The size the database stores `data` in.

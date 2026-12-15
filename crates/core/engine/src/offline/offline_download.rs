@@ -789,8 +789,10 @@ impl OfflineDownload {
 
         if let Some(error) = online_response.error_ref() {
             self.observer.response_error(error.clone());
-            // Another error keeps the request, which retries.
-            if error.reason == Reason::NotFound {
+            // An error that the network retries keeps the request, which
+            // gets the retry's response. Any other is this resource's last
+            // answer.
+            if !error.reason.retries() {
                 self.requests.remove(&request);
                 if let Some(stale) = &stale
                     && then.reads()
@@ -799,15 +801,18 @@ impl OfflineDownload {
                     return;
                 }
 
-                // On error 404, we skip this request and go further.
+                // Skip the resource, so that the region completes without it.
                 if self.status.required_resource_count == 0 {
                     tracing::warn!(
                         target: crate::log_target::DATABASE,
                         url = %resource.url,
-                        "offline required resource count underflow on 404"
+                        "offline required resource count underflow on a failed resource"
                     );
                 } else {
                     self.status.required_resource_count -= 1;
+                    if resource.kind == Kind::Tile {
+                        self.status.required_tile_count = self.status.required_tile_count.saturating_sub(1);
+                    }
                 }
                 if resource.kind == Kind::Source
                     && self.required_source_urls.remove(&resource.url)

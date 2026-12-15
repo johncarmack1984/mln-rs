@@ -43,7 +43,7 @@ pub(crate) fn error_retry_timeout(
         // Immediate exponential backoff.
         (Reason::Connection, _) => Some(backoff(failed_requests.saturating_sub(1))),
         (Reason::RateLimit, None) => Some(DEFAULT_RATE_LIMIT_TIMEOUT),
-        // Not an error that triggers retries.
+        // The reasons without a retry: `Reason::retries` names the others.
         (Reason::NotFound | Reason::Other, _) => None,
     }
 }
@@ -89,6 +89,7 @@ mod tests {
                 timeout,
                 "{reason:?} after {failed} failures, retry after {retry_after:?}"
             );
+            assert_eq!(reason.retries(), timeout.is_some(), "{reason:?}");
         }
     }
 }
