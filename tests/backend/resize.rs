@@ -56,3 +56,15 @@ fn a_heatmap_whose_map_is_resized_renders_as_one_made_at_that_size() {
         assert_same(&map.render(), expected);
     }
 }
+
+/// A heatmap's target is half the map's size, which leaves a map one pixel
+/// across a target that is still a texel across.
+#[test]
+fn a_heatmap_renders_in_a_map_one_pixel_across() {
+    for size in [Size::new(256, 1), Size::new(1, 256)] {
+        let image = heatmap_map(size).render();
+        // The row or column crosses the points through the map's center.
+        let heat = image.data.chunks(4).filter(|pixel| pixel != &[255; 4]).count();
+        assert!(heat > 0, "{size:?}");
+    }
+}

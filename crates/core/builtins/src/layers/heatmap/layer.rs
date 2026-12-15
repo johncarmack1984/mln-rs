@@ -160,8 +160,8 @@ impl Layer for RenderHeatmapLayer {
     }
 
     /// Pushes the tiles' draws into the layer's target, of half the
-    /// view's size, and the layer's draw of the frame, which colors the
-    /// target's heat onto it.
+    /// view's size and at least a texel each way, and the layer's draw of
+    /// the frame, which colors the target's heat onto it.
     fn prepare(
         &mut self,
         cx: &mut PrepareCx<'_, '_, Self>,
@@ -169,7 +169,7 @@ impl Layer for RenderHeatmapLayer {
         out: &mut Draws,
     ) {
         let viewport_size = cx.frame.view.size();
-        let size = mln_gfx::Size::new(viewport_size.width / 2, viewport_size.height / 2);
+        let size = mln_gfx::Size::new((viewport_size.width / 2).max(1), (viewport_size.height / 2).max(1));
         // The tiles' draws add their heat to none.
         let target = self
             .target
