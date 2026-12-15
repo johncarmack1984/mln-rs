@@ -18,15 +18,10 @@ use crate::enums;
 use crate::state::State;
 use crate::types::{BufferID, FramebufferID, Gl, ProgramID};
 
-/// The internal format, format and type of a texture of `format` on a
-/// `desktop` context or an OpenGL ES one, or `None` for a format OpenGL ES
-/// 3.0 lacks. Desktop OpenGL has no alpha textures: its `A8Unorm` texture is
-/// a red one that [`ALPHA_SWIZZLE`] reads as alpha.
-pub(super) fn texture_format(format: TextureFormat, desktop: bool) -> Option<(u32, u32, u32)> {
+/// The internal format, format and type, or `None` for a format OpenGL ES 3.0 lacks.
+pub(super) fn texture_format(format: TextureFormat) -> Option<(u32, u32, u32)> {
     Some(match format {
         TextureFormat::R8Unorm => (glow::R8, glow::RED, glow::UNSIGNED_BYTE),
-        TextureFormat::A8Unorm if desktop => (glow::R8, glow::RED, glow::UNSIGNED_BYTE),
-        TextureFormat::A8Unorm => (glow::ALPHA, glow::ALPHA, glow::UNSIGNED_BYTE),
         TextureFormat::R16Float => (glow::R16F, glow::RED, glow::HALF_FLOAT),
         TextureFormat::R32Float => (glow::R32F, glow::RED, glow::FLOAT),
         TextureFormat::Rgba8Unorm => (glow::RGBA8, glow::RGBA, glow::UNSIGNED_BYTE),
@@ -43,15 +38,6 @@ pub(super) fn texture_format(format: TextureFormat, desktop: bool) -> Option<(u3
         TextureFormat::Bgra8Unorm | TextureFormat::Bgra8UnormSrgb => return None,
     })
 }
-
-/// The `GL_TEXTURE_SWIZZLE_R`, `_G`, `_B` and `_A` of a desktop OpenGL
-/// `A8Unorm` texture.
-pub(super) const ALPHA_SWIZZLE: [(u32, u32); 4] = [
-    (glow::TEXTURE_SWIZZLE_R, glow::ZERO),
-    (glow::TEXTURE_SWIZZLE_G, glow::ZERO),
-    (glow::TEXTURE_SWIZZLE_B, glow::ZERO),
-    (glow::TEXTURE_SWIZZLE_A, glow::RED),
-];
 
 /// The GL buffer target a buffer of `usage` binds to.
 pub(super) fn buffer_target(usage: BufferUsage) -> u32 {

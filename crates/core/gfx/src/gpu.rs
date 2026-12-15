@@ -170,10 +170,6 @@ pub struct BufferDesc<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TextureFormat {
     R8Unorm,
-    /// One 8-bit channel that shaders read as alpha, with red, green and
-    /// blue 0. WebGPU, which has no such format, stores it as `R8Unorm`,
-    /// which its shaders read as red.
-    A8Unorm,
     R16Float,
     R32Float,
     Rgba8Unorm,
@@ -191,9 +187,8 @@ pub enum TextureFormat {
 
 impl TextureFormat {
     /// Every format.
-    pub const ALL: [TextureFormat; 15] = [
+    pub const ALL: [TextureFormat; 14] = [
         TextureFormat::R8Unorm,
-        TextureFormat::A8Unorm,
         TextureFormat::R16Float,
         TextureFormat::R32Float,
         TextureFormat::Rgba8Unorm,
@@ -215,7 +210,7 @@ impl TextureFormat {
     #[must_use]
     pub const fn bytes_per_texel(self) -> Option<u32> {
         match self {
-            TextureFormat::R8Unorm | TextureFormat::A8Unorm => Some(1),
+            TextureFormat::R8Unorm => Some(1),
             TextureFormat::R16Float => Some(2),
             TextureFormat::R32Float
             | TextureFormat::Rgba8Unorm
@@ -254,8 +249,7 @@ impl TextureFormat {
     /// may still lack a format, as GL lacks the BGRA ones.)
     #[must_use]
     pub const fn mipmappable(self) -> bool {
-        !self.is_depth()
-            && !matches!(self, TextureFormat::A8Unorm | TextureFormat::R32Float | TextureFormat::Rgba32Float)
+        !self.is_depth() && !matches!(self, TextureFormat::R32Float | TextureFormat::Rgba32Float)
     }
 }
 

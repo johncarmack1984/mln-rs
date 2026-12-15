@@ -200,8 +200,8 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
     // line in case of an offset line (`v_width2.y`) or when fading out (`v_width2.x`)
     const float blur2 = (blur + 1.0 / paintParams.pixel_ratio) * in.gamma_scale;
 
-    const float sdfdist_a = image_dash.sample(image_dash_sampler, in.tex_a).a;
-    const float sdfdist_b = image_dash.sample(image_dash_sampler, in.tex_b).a;
+    const float sdfdist_a = image_dash.sample(image_dash_sampler, in.tex_a).r;
+    const float sdfdist_b = image_dash.sample(image_dash_sampler, in.tex_b).r;
     const float sdfdist = mix(sdfdist_a, sdfdist_b, tileProps.mix);
 #if defined(HAS_UNIFORM_u_dasharray)
     const float sdfgamma = tileProps.sdfgamma;
@@ -682,8 +682,8 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
     // line in case of an offset line (`v_width2.y`) or when fading out (`v_width2.x`)
     const float blur2 = (blur + 1.0 / paintParams.pixel_ratio) * in.gamma_scale;
 
-    const float sdfdist_a = image.sample(image_sampler, in.tex_a).a;
-    const float sdfdist_b = image.sample(image_sampler, in.tex_b).a;
+    const float sdfdist_a = image.sample(image_sampler, in.tex_a).r;
+    const float sdfdist_b = image.sample(image_sampler, in.tex_b).r;
     const float sdfdist = mix(sdfdist_a, sdfdist_b, tileProps.mix);
 #if defined(HAS_UNIFORM_u_dasharray)
     const float sdfgamma = tileProps.sdfgamma;

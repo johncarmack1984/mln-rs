@@ -730,8 +730,7 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
         inner_edge = inner_edge + gamma_scaled;
     }
 
-    let sample = textureSampleLevel(texture, texture_sampler, atlas_pos(in.tex_origin, in.tex), 0.0);
-    let dist = select(sample.a, sample.r, drawable.is_text_prop != 0);
+    let dist = textureSampleLevel(texture, texture_sampler, atlas_pos(in.tex_origin, in.tex), 0.0).r;
     var alpha = smoothstep(inner_edge - gamma_scaled, inner_edge + gamma_scaled, dist);
 
     // When drawing halos, make the inside transparent so the fill can show through

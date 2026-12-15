@@ -784,8 +784,8 @@ void main() {
     // line in case of an offset line (`v_width2.y`) or when fading out (`v_width2.x`)
     float blur2 = (blur + 1.0 / paintParams.pixel_ratio) * v_gamma_scale;
 
-    float sdfdist_a = texture(u_image, v_tex_a).a;
-    float sdfdist_b = texture(u_image, v_tex_b).a;
+    float sdfdist_a = texture(u_image, v_tex_a).r;
+    float sdfdist_b = texture(u_image, v_tex_b).r;
     float sdfdist = mix(sdfdist_a, sdfdist_b, MLN_ELEM(tilePropsVector).mix);
 #ifdef HAS_UNIFORM_u_dasharray
     highp float sdfgamma = MLN_ELEM(tilePropsVector).sdfgamma;
@@ -962,8 +962,8 @@ void main() {
     // line in case of an offset line (`v_width2.y`) or when fading out (`v_width2.x`)
     float blur2 = (blur + 1.0 / paintParams.pixel_ratio) * v_gamma_scale;
 
-    float sdfdist_a = texture(u_image_dash, v_tex_a).a;
-    float sdfdist_b = texture(u_image_dash, v_tex_b).a;
+    float sdfdist_a = texture(u_image_dash, v_tex_a).r;
+    float sdfdist_b = texture(u_image_dash, v_tex_b).r;
     float sdfdist = mix(sdfdist_a, sdfdist_b, MLN_ELEM(tilePropsVector).mix);
 #ifdef HAS_UNIFORM_u_dasharray
     highp float sdfgamma = MLN_ELEM(tilePropsVector).sdfgamma;

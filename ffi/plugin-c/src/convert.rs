@@ -469,7 +469,6 @@ pub(crate) const fn texture_format_to_wire(f: TextureFormat) -> WireTextureForma
     match f {
         TextureFormat::Rgba8Unorm => WireTextureFormat::Rgba8Unorm,
         TextureFormat::R8Unorm => WireTextureFormat::R8Unorm,
-        TextureFormat::A8Unorm => WireTextureFormat::A8Unorm,
         TextureFormat::R16Float => WireTextureFormat::R16Float,
         TextureFormat::R32Float => WireTextureFormat::R32Float,
         TextureFormat::Rgba16Float => WireTextureFormat::Rgba16Float,

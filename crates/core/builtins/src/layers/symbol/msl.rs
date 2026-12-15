@@ -438,7 +438,8 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
     // A halo's inner edge sits a gamma outside the fill's.
     const float fillInnerEdge = (256.0 - 64.0) / 256.0;
     const float innerEdge = in.is_halo ? fillInnerEdge + gammaScaled : fillInnerEdge;
-    const float dist = texture.sample(texture_sampler, atlas_pos(in.tex_origin, in.tex)).a;
+    const float4 texel = texture.sample(texture_sampler, atlas_pos(in.tex_origin, in.tex));
+    const float dist = drawable.is_text_prop ? texel.r : texel.a;
 
     float alpha = smoothstep(innerEdge - gammaScaled, innerEdge + gammaScaled, dist);
     if (in.is_halo) {
@@ -708,7 +709,7 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
     // A halo's inner edge sits a gamma outside the fill's.
     const float fillInnerEdge = (256.0 - 64.0) / 256.0;
     const float innerEdge = in.is_halo ? fillInnerEdge + gammaScaled : fillInnerEdge;
-    const float dist = texture.sample(texture_sampler, pos).a;
+    const float dist = texture.sample(texture_sampler, pos).r;
 
     float alpha = smoothstep(innerEdge - gammaScaled, innerEdge + gammaScaled, dist);
     if (in.is_halo) {

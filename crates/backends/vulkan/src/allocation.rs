@@ -176,16 +176,14 @@ impl ImageAllocation {
         &mut self,
         device: &ash::Device,
         format: vk::Format,
-        components: vk::ComponentMapping,
         aspect: vk::ImageAspectFlags,
         mip_levels: u32,
     ) -> bool {
-        let view = |components, level_count| {
+        let view = |level_count| {
             let create_info = vk::ImageViewCreateInfo::default()
                 .image(self.image)
                 .view_type(vk::ImageViewType::TYPE_2D)
                 .format(format)
-                .components(components)
                 .subresource_range(vk::ImageSubresourceRange {
                     aspect_mask: aspect,
                     base_mip_level: 0,
@@ -197,10 +195,10 @@ impl ImageAllocation {
             // levels or more.
             unsafe { device.create_image_view(&create_info, None) }.ok()
         };
-        let Some(image_view) = view(components, mip_levels) else { return false };
+        let Some(image_view) = view(mip_levels) else { return false };
         self.image_view = image_view;
         if mip_levels > 1 {
-            let Some(level_view) = view(vk::ComponentMapping::default(), 1) else { return false };
+            let Some(level_view) = view(1) else { return false };
             self.level_view = level_view;
         }
         true

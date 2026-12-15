@@ -328,7 +328,6 @@ pub(super) fn to_texture_format(f: TextureFormat) -> GfxTextureFormat {
     match f {
         TextureFormat::Rgba8Unorm => GfxTextureFormat::Rgba8Unorm,
         TextureFormat::R8Unorm => GfxTextureFormat::R8Unorm,
-        TextureFormat::A8Unorm => GfxTextureFormat::A8Unorm,
         TextureFormat::R16Float => GfxTextureFormat::R16Float,
         TextureFormat::R32Float => GfxTextureFormat::R32Float,
         TextureFormat::Rgba16Float => GfxTextureFormat::Rgba16Float,

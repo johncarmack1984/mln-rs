@@ -26,7 +26,7 @@ use mln_gfx::util_hash::HashMap;
 
 use self::elements::{Buffer, BufferObject, Elements, ElementsId};
 use self::helpers::{
-    ALPHA_SWIZZLE, attribute_pointers, buffer_target, build_error, delete_buffer, delete_program, delete_vertex_arrays,
+    attribute_pointers, buffer_target, build_error, delete_buffer, delete_program, delete_vertex_arrays,
     discarded_attachments, set_state, take_errors, texture_format,
 };
 pub(crate) use self::helpers::{mesa_version, read_pixels};
@@ -1161,7 +1161,7 @@ impl Gpu for GlGpu {
     }
 
     fn create_texture(&mut self, desc: &TextureDesc<'_>) -> Result<TextureId, GpuError> {
-        let (internal_format, format, kind) = texture_format(desc.format, self.desktop)
+        let (internal_format, format, kind) = texture_format(desc.format)
             .ok_or_else(|| GpuError::Unsupported(format!("{:?} textures on OpenGL ES 3.0", desc.format)))?;
         let max = self.caps.max_texture_size;
         if desc.size.width == 0 || desc.size.height == 0 || desc.size.width > max || desc.size.height > max {
@@ -1190,11 +1190,6 @@ impl Gpu for GlGpu {
                 }
                 // Its levels and no more, so that it is complete.
                 gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, levels as i32 - 1);
-                if desc.format == TextureFormat::A8Unorm && gpu.desktop {
-                    for (name, source) in ALPHA_SWIZZLE {
-                        gl.tex_parameter_i32(glow::TEXTURE_2D, name, source as i32);
-                    }
-                }
                 Ok::<_, GpuError>(object)
             }
         })?;
@@ -1211,7 +1206,7 @@ impl Gpu for GlGpu {
         region.write_bytes_per_row(entry.size, entry.format, data)?;
         let object = entry.object.name().ok_or_else(|| GpuError::Invalid("a write to a framebuffer".to_owned()))?;
         let format = entry.format;
-        let (_, gl_format, kind) = texture_format(format, self.desktop).ok_or(GpuError::UnknownId("texture"))?;
+        let (_, gl_format, kind) = texture_format(format).ok_or(GpuError::UnknownId("texture"))?;
         self.current(|gpu| {
             let (gl, state, uploads) = gpu.context.parts_with_bytes();
             state.set_pixel_store_unpack_alignment(gl, 1);
@@ -1249,7 +1244,7 @@ impl Gpu for GlGpu {
             return Err(GpuError::Invalid("a bitmap written outside its texture".to_owned()));
         }
         let object = entry.object.name().ok_or_else(|| GpuError::Invalid("a write to a framebuffer".to_owned()))?;
-        let (_, gl_format, kind) = texture_format(entry.format, self.desktop).ok_or(GpuError::UnknownId("texture"))?;
+        let (_, gl_format, kind) = texture_format(entry.format).ok_or(GpuError::UnknownId("texture"))?;
         self.current(|gpu| {
             use web_sys::WebGl2RenderingContext as Gl;
             let (gl, state) = gpu.context.parts();
@@ -1744,7 +1739,6 @@ impl Gpu for GlGpu {
         let red = match readback.format {
             TextureFormat::Rgba8Unorm | TextureFormat::Rgba8UnormSrgb => false,
             TextureFormat::R8Unorm => true,
-            TextureFormat::A8Unorm if self.desktop => true,
             format => return Err(GpuError::Unsupported(format!("reading {format:?} texels back"))),
         };
         let rgba = self.current(|gpu| {

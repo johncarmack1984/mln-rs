@@ -61,7 +61,7 @@ impl SamplerState {
 pub fn texture_format(pixel: TexturePixelType, channel: TextureChannelDataType) -> TextureFormat {
     match (pixel, channel) {
         (TexturePixelType::Alpha | TexturePixelType::Luminance, TextureChannelDataType::UnsignedByte) => {
-            TextureFormat::A8Unorm
+            TextureFormat::R8Unorm
         }
         (TexturePixelType::Alpha | TexturePixelType::Luminance, TextureChannelDataType::HalfFloat) => {
             TextureFormat::R16Float

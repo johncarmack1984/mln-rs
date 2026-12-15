@@ -271,7 +271,7 @@ impl DashPatternTexture {
             wrap_v: TextureWrapType::Clamp,
             ..Default::default()
         };
-        let texture = res.texture(TextureFormat::A8Unorm, sampler);
+        let texture = res.texture(TextureFormat::R8Unorm, sampler);
         let size = mln_gfx::Size::new(image.size.width, image.size.height);
         if let Err(error) = res.write_texture(&texture, &image.data, size) {
             res.fail(format!("Uploading a dash pattern failed: {error}"));

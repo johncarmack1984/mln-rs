@@ -195,7 +195,6 @@ pub(crate) fn texture_descriptor(format: MTLPixelFormat, size: Size) -> Retained
 pub(super) fn pixel_format(format: TextureFormat) -> MTLPixelFormat {
     match format {
         TextureFormat::R8Unorm => MTLPixelFormat::R8Unorm,
-        TextureFormat::A8Unorm => MTLPixelFormat::A8Unorm,
         TextureFormat::R16Float => MTLPixelFormat::R16Float,
         TextureFormat::R32Float => MTLPixelFormat::R32Float,
         TextureFormat::Rgba8Unorm => MTLPixelFormat::RGBA8Unorm,

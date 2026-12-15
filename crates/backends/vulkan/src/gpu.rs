@@ -448,13 +448,7 @@ impl VulkanGpu {
             placeholder_buffer.destroy(raw, &mut allocator);
             return Err(GpuError::Invalid("Vulkan couldn't make the placeholder image".to_owned()));
         };
-        if !placeholder_image.create_view(
-            raw,
-            vk::Format::R8G8B8A8_UNORM,
-            vk::ComponentMapping::default(),
-            vk::ImageAspectFlags::COLOR,
-            1,
-        ) {
+        if !placeholder_image.create_view(raw, vk::Format::R8G8B8A8_UNORM, vk::ImageAspectFlags::COLOR, 1) {
             placeholder_image.destroy(raw, &mut allocator);
             placeholder_buffer.destroy(raw, &mut allocator);
             return Err(GpuError::Invalid("Vulkan couldn't make the placeholder image's view".to_owned()));
@@ -826,7 +820,7 @@ impl VulkanGpu {
 
     fn vk_format(&self, format: TextureFormat) -> vk::Format {
         match format {
-            TextureFormat::R8Unorm | TextureFormat::A8Unorm => vk::Format::R8_UNORM,
+            TextureFormat::R8Unorm => vk::Format::R8_UNORM,
             TextureFormat::R16Float => vk::Format::R16_SFLOAT,
             TextureFormat::R32Float => vk::Format::R32_SFLOAT,
             TextureFormat::Rgba8Unorm => vk::Format::R8G8B8A8_UNORM,
@@ -1556,19 +1550,7 @@ impl Gpu for VulkanGpu {
             desc.label,
         )
         .ok_or_else(|| GpuError::Invalid(format!("{}: Vulkan couldn't make the texture", desc.label)))?;
-        // Alpha-only formats aren't core Vulkan: an `A8Unorm` texture is a
-        // red one whose view reads red as alpha.
-        let components = if format == TextureFormat::A8Unorm {
-            vk::ComponentMapping {
-                r: vk::ComponentSwizzle::ZERO,
-                g: vk::ComponentSwizzle::ZERO,
-                b: vk::ComponentSwizzle::ZERO,
-                a: vk::ComponentSwizzle::R,
-            }
-        } else {
-            vk::ComponentMapping::default()
-        };
-        if !image.create_view(self.vk(), vk_format, components, aspect, mip_levels) {
+        if !image.create_view(self.vk(), vk_format, aspect, mip_levels) {
             image.destroy(self.device.shared.device(), &mut self.allocator);
             return Err(GpuError::Invalid(format!("{}: Vulkan couldn't make the texture's view", desc.label)));
         }

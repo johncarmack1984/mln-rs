@@ -1037,8 +1037,7 @@ fn wgpu_store(store: StoreOp) -> wgpu::StoreOp {
 
 fn texture_format(format: TextureFormat) -> wgpu::TextureFormat {
     match format {
-        // WGSL reads an alpha texture's one channel as red.
-        TextureFormat::R8Unorm | TextureFormat::A8Unorm => wgpu::TextureFormat::R8Unorm,
+        TextureFormat::R8Unorm => wgpu::TextureFormat::R8Unorm,
         TextureFormat::R16Float => wgpu::TextureFormat::R16Float,
         TextureFormat::R32Float => wgpu::TextureFormat::R32Float,
         TextureFormat::Rgba8Unorm => wgpu::TextureFormat::Rgba8Unorm,

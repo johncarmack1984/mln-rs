@@ -182,7 +182,7 @@ fn dash_atlas_texture(res: &mut Resources<'_>, binders: &LineBinders) -> Option<
         wrap_v: TextureWrapType::Clamp,
         ..Default::default()
     };
-    let texture = res.texture(TextureFormat::A8Unorm, sampler);
+    let texture = res.texture(TextureFormat::R8Unorm, sampler);
     if let Err(error) =
         res.write_texture(&texture, &image.data, mln_gfx::Size::new(image.size.width, image.size.height))
     {

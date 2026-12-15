@@ -7,12 +7,9 @@
 //!   binds its element of that buffer as the uniform block.
 //! - Scissor rectangles arrive with a top-left origin and are flipped here.
 //!
-//! On desktop OpenGL 3.3 or later, of either profile, the backend draws as
-//! on OpenGL ES 3.0 but where the APIs differ: the GLSL compiles as
-//! `#version 330 core`, which every such context takes, alpha textures are
-//! red ones with a swizzle, and writes to an sRGB framebuffer are encoded, as
-//! OpenGL ES always encodes them. None of it is EGL's, so a desktop context
-//! of another platform draws through it too.
+//! On desktop OpenGL 3.3 or later, the backend compiles GLSL as
+//! `#version 330 core` and enables sRGB encoding for writes to an sRGB
+//! framebuffer. Both work on either profile and independently of EGL.
 //!
 //! A [`RendererBackend`] renders on a [`Device`], an EGL share group or one
 //! context that its backends take turns in, or on Windows a WGL share group,

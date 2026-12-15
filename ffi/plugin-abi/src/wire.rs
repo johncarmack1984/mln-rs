@@ -293,7 +293,6 @@ pub struct WireDrawOptions {
 pub enum WireTextureFormat {
     Rgba8Unorm,
     R8Unorm,
-    A8Unorm,
     R16Float,
     R32Float,
     Rgba16Float,

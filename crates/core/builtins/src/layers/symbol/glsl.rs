@@ -465,7 +465,8 @@ void main() {
     // A halo's inner edge sits a gamma outside the fill's.
     lowp float fillInnerEdge = (256.0 - 64.0) / 256.0;
     lowp float innerEdge = is_halo != 0 ? fillInnerEdge + gammaScaled : fillInnerEdge;
-    lowp float dist = texture(u_texture, atlas_pos(v_tex_origin, v_tex)).a;
+    lowp vec4 texel = texture(u_texture, atlas_pos(v_tex_origin, v_tex));
+    lowp float dist = is_text != 0 ? texel.r : texel.a;
     highp float alpha = smoothstep(innerEdge - gammaScaled, innerEdge + gammaScaled, dist);
     if (is_halo != 0) {
         // When drawing halos, if the fill is translucent we want
@@ -753,7 +754,7 @@ void main() {
     // A halo's inner edge sits a gamma outside the fill's.
     lowp float fillInnerEdge = (256.0 - 64.0) / 256.0;
     lowp float innerEdge = is_halo != 0 ? fillInnerEdge + gammaScaled : fillInnerEdge;
-    lowp float dist = texture(u_texture, pos).a;
+    lowp float dist = texture(u_texture, pos).r;
     highp float alpha = smoothstep(innerEdge - gammaScaled, innerEdge + gammaScaled, dist);
     if (is_halo != 0) {
         // When drawing halos, if the fill is translucent we want

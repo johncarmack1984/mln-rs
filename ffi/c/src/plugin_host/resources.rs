@@ -172,7 +172,6 @@ fn to_texture_format(fmt: WireTextureFormat) -> TextureFormat {
     match fmt {
         WireTextureFormat::Rgba8Unorm => TextureFormat::Rgba8Unorm,
         WireTextureFormat::R8Unorm => TextureFormat::R8Unorm,
-        WireTextureFormat::A8Unorm => TextureFormat::A8Unorm,
         WireTextureFormat::R16Float => TextureFormat::R16Float,
         WireTextureFormat::R32Float => TextureFormat::R32Float,
         WireTextureFormat::Rgba16Float => TextureFormat::Rgba16Float,

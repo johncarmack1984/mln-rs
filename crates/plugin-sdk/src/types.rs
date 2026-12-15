@@ -880,7 +880,6 @@ impl Default for DrawOptions {
 pub enum TextureFormat {
     Rgba8Unorm,
     R8Unorm,
-    A8Unorm,
     R16Float,
     R32Float,
     Rgba16Float,
