@@ -358,6 +358,13 @@ fn style_json_parsing_serialization_wire_and_layout_diff_work_for_dynamic_layers
     assert!(dd_updated.set_property("p-float", &Convertible::from(&serde_json::json!(["get", "r"])), None).is_none());
     assert!(dyn_style.layout_difference(dd_updated.style().as_ref()));
 
+    // The source and the source layer are what the tiles lay out.
+    for (name, value) in [("source", "other"), ("source-layer", "water")] {
+        let mut moved = layer.clone();
+        assert!(moved.set_property(name, &Convertible::from(&serde_json::json!(value)), None).is_none());
+        assert!(dyn_style.layout_difference(moved.style().as_ref()), "{name}");
+    }
+
     // Scope mismatches are rejected for dynamic layer properties too.
     let mut scoped = layer.clone();
     assert!(

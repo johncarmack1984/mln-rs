@@ -28,6 +28,14 @@ fn geometry_types_relayout_on_the_filter_and_visibility() {
 }
 
 #[test]
+fn geometry_types_relayout_on_the_source_and_source_layer() {
+    for kind in ["circle", "fill", "fill-extrusion", "heatmap", "line", "symbol"] {
+        assert!(relayouts(new_layer(kind, "l", "s"), &[("source", r#""other""#)]), "{kind}");
+        assert!(relayouts(new_layer(kind, "l", "s"), &[("source-layer", r#""water""#)]), "{kind}");
+    }
+}
+
+#[test]
 fn types_without_geometry_never_relayout() {
     let layers = [
         ("background", ("background-opacity", "0.5")),

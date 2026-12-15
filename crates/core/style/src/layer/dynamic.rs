@@ -1231,7 +1231,11 @@ impl ErasedLayerStyle for DynamicLayerStyle {
         if self.layer_type.info().source != SourceKind::Geometry {
             return false;
         }
-        if self.base.filter != other.base.filter || self.base.visibility != other.base.visibility {
+        if self.base.source != other.base.source
+            || self.base.source_layer != other.base.source_layer
+            || self.base.filter != other.base.filter
+            || self.base.visibility != other.base.visibility
+        {
             return true;
         }
         if self.layout != other.layout {

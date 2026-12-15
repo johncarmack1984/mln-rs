@@ -574,7 +574,9 @@ impl<T: StyleLayerType> ErasedLayerStyle for LayerStyle<T> {
 
 fn layout_difference<T: StyleLayerType>(a: &LayerStyle<T>, b: &LayerStyle<T>) -> bool {
     T::INFO.source == SourceKind::Geometry
-        && (a.base.filter != b.base.filter
+        && (a.base.source != b.base.source
+            || a.base.source_layer != b.base.source_layer
+            || a.base.filter != b.base.filter
             || a.base.visibility != b.base.visibility
             || table::layout_properties_differ(a, b, T::has_section_overrides(a))
             || T::paint_lays_out(a, b))
