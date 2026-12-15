@@ -534,8 +534,8 @@ impl SurfaceTarget {
     /// surface, an Xlib window, an Android window or an `OpenHarmony`
     /// window, which it keeps. It takes the window over with its first frame,
     /// not before: until then another target may present to it. With
-    /// `cap_frame_rate`, presenting to an X11 or Android window waits for the
-    /// display.
+    /// `cap_frame_rate`, presenting to an X11 window waits for the display.
+    /// Presenting to the other windows never waits.
     ///
     /// Fails with [`ErrorKind::Failed`](mln_gfx::ErrorKind) when EGL has no
     /// OpenGL ES 3.0 context for the window.
