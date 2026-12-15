@@ -6,6 +6,8 @@
 // (opacity, dynamic positions, binders) once for the draws of each buffer,
 // and replaces the triangle indices of the tile's draws.
 
+use std::cmp::Ordering;
+
 use glam::dcamera::rh::proj::opengl::orthographic;
 use glam::{DMat4, DVec3};
 use mln_engine::camera::Projection;
@@ -37,6 +39,7 @@ use mln_style::property::stage::PossiblyEvaluated;
 use mln_style::types::{IconTextFitType, SymbolPlacementType, TextRotationAlignmentType};
 
 use crate::layers::atlas_binding::AtlasBinding;
+use crate::layers::compare_sort_keys;
 use crate::layers::segments::SegmentBase;
 use crate::layers::symbol::alignment::{Alignment, LabelAlignment};
 use crate::layers::symbol::bucket::{
@@ -517,7 +520,7 @@ impl SymbolTile {
 
 /// One segment, or all the segments, of the triangles of a buffer of a
 /// tile's bucket, which the update builds draws of in the order of
-/// [`SegmentGroup::less`].
+/// [`SegmentGroup::draw_order`].
 struct SegmentGroup {
     sort_key: f32,
     kind: SymbolType,
@@ -533,26 +536,11 @@ struct SegmentGroup {
 }
 
 impl SegmentGroup {
-    fn less(lhs: &SegmentGroup, rhs: &SegmentGroup) -> bool {
-        // Sort renderable segments by a sort key.
-        if lhs.sort_key < rhs.sort_key {
-            return true;
-        }
-
-        // In cases when sort key is the same, sort by the type of a segment
-        // (text over icons), and for segments of the same type with the same
-        // sort key, sort by a tile id.
-        if lhs.sort_key == rhs.sort_key {
-            if lhs.kind != SymbolType::Text && rhs.kind == SymbolType::Text {
-                return true;
-            }
-
-            if lhs.kind == rhs.kind {
-                return lhs.tile_id < rhs.tile_id;
-            }
-        }
-
-        false
+    /// At equal keys, text draws over icons. Both kinds of icon follow the
+    /// same tile order and keep their insertion order within a tile.
+    fn draw_order(&self, other: &Self) -> Ordering {
+        let tie_break = |group: &Self| (group.kind == SymbolType::Text, group.tile_id);
+        compare_sort_keys(self.sort_key, other.sort_key).then_with(|| tie_break(self).cmp(&tie_break(other)))
     }
 }
 
@@ -989,17 +977,7 @@ impl Layer for RenderSymbolLayer {
             }
         }
 
-        // A stable sort keeps segments of the same order in the order they
-        // were added.
-        renderable_segments.sort_by(|a, b| {
-            if SegmentGroup::less(a, b) {
-                std::cmp::Ordering::Less
-            } else if SegmentGroup::less(b, a) {
-                std::cmp::Ordering::Greater
-            } else {
-                std::cmp::Ordering::Equal
-            }
-        });
+        renderable_segments.sort_by(SegmentGroup::draw_order);
 
         // Renderables come across tiles, out of order, so the atlases' textures
         // given to a tile's draws are kept by tile.
@@ -1162,5 +1140,44 @@ impl Layer for RenderSymbolLayer {
 
         self.renderable_segments = renderable_segments;
         Self::push_draws(cx, render_tiles, passes, symbol_projection_variant.stands(), out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cmp::Ordering::{Equal, Less};
+
+    use super::SymbolType::{IconRGBA, IconSDF, Text};
+    use super::*;
+
+    fn group(sort_key: f32, kind: SymbolType, x: i64) -> SegmentGroup {
+        SegmentGroup {
+            sort_key,
+            kind,
+            tile_id: UnwrappedTileID::new(1, x, 0),
+            tile_index: 0,
+            overscaled_z: 1,
+            map_aligned: false,
+            segment: None,
+        }
+    }
+
+    #[test]
+    fn both_icon_kinds_have_the_same_draw_order_relative_to_other_tiles() {
+        let plain = group(5.0, IconRGBA, 0);
+        let sdf = group(5.0, IconSDF, 0);
+        let next = group(5.0, IconRGBA, 1);
+        assert_eq!(plain.draw_order(&sdf), Equal);
+        assert_eq!(plain.draw_order(&next), Less);
+        assert_eq!(sdf.draw_order(&next), Less);
+        assert_eq!(next.draw_order(&group(5.0, Text, 0)), Less);
+    }
+
+    #[test]
+    fn draw_order_puts_nan_first_and_treats_both_zeros_as_equal() {
+        let first = group(f32::NAN, Text, 1);
+        let zero = group(0.0, IconRGBA, 0);
+        assert_eq!(first.draw_order(&zero), Less);
+        assert_eq!(zero.draw_order(&group(-0.0, IconRGBA, 0)), Equal);
     }
 }
