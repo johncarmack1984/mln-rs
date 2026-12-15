@@ -104,8 +104,11 @@ pub(crate) struct RenderOrchestrator {
     /// place in the drawing order. A layer whose type has no render layer
     /// has none.
     layers: Vec<Box<dyn RenderLayer>>,
-    /// The index in `layers` of each render layer, by layer id.
-    layer_indexes: HashMap<String, usize>,
+    /// Index mapping between `layers` and `style.layer_list()`. Both stay
+    /// empty while `layers` is 1-to-1 with `style.layer_list()` (the normal
+    /// case where every style layer has a render layer).
+    render_to_style: Vec<usize>,
+    style_to_render: Vec<Option<usize>>,
     render_light: crate::render::light::RenderLight,
     render_sky: Option<crate::render::sky::RenderSky>,
 
@@ -218,7 +221,8 @@ impl RenderOrchestrator {
             sources_by_id: Vec::new(),
             render_sources: HashMap::default(),
             layers: Vec::new(),
-            layer_indexes: HashMap::default(),
+            render_to_style: Vec::new(),
+            style_to_render: Vec::new(),
             render_light: crate::render::light::RenderLight::new(Arc::default()),
             render_sky: None,
             background_layer_as_color,
@@ -321,7 +325,7 @@ impl RenderOrchestrator {
         self.apply_layer_changes(&layer_changes, &layers, &clock);
         let routers = self.registry.routers();
         if !routers.is_empty() && style_changed {
-            self.routing = Routing::of(routers, style, &self.layer_indexes);
+            self.routing = Routing::of(routers, style, |style_index| self.render_index_of(style_index));
             // The frame's draws route only while the routing has routes.
             if self.routing.is_empty() {
                 for layer in &mut self.layers {
@@ -476,7 +480,6 @@ impl RenderOrchestrator {
         self.render_sources.clear();
         self.tile_store.clear();
         self.leave_layers();
-        self.layer_indexes.clear();
 
         self.placements.forget_buckets();
 
@@ -509,7 +512,26 @@ impl RenderOrchestrator {
     /// Drops every render layer, and the shared targets.
     pub(crate) fn leave_layers(&mut self) {
         self.layers.clear();
+        self.render_to_style.clear();
+        self.style_to_render.clear();
         self.shared.lose();
+    }
+
+    /// The index in `style.layer_list()` for `self.layers[render_index]`.
+    #[inline]
+    pub(super) fn style_index_of(&self, render_index: usize) -> usize {
+        if self.style_to_render.is_empty() { render_index } else { self.render_to_style[render_index] }
+    }
+
+    /// The index in `self.layers` for `style.layer_list()[style_index]`, if it
+    /// has a render layer.
+    #[inline]
+    pub(super) fn render_index_of(&self, style_index: usize) -> Option<usize> {
+        if self.style_to_render.is_empty() {
+            (style_index < self.layers.len()).then_some(style_index)
+        } else {
+            self.style_to_render.get(style_index).copied().flatten()
+        }
     }
 
     /// Drops the attached tile workers without scheduling replacement work, for

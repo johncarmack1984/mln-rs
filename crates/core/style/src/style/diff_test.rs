@@ -1,7 +1,6 @@
 use super::*;
 use crate::bitmap::PremultipliedImage;
 use crate::conversion::Convertible;
-use crate::layer::Layer;
 use crate::size::Size;
 use crate::sources::geojson::{GeoJSONOptions, geojson_source};
 use crate::sources::tileset::vector_source;
@@ -16,8 +15,38 @@ fn list(layers: &[&Layer]) -> Arc<LayerList> {
 }
 
 fn changes(old: &[&Layer], new: &[&Layer]) -> (Vec<(String, LayerChange)>, bool) {
-    let changes = LayerChanges::between(&list(old), &list(new));
-    (changes.iter().map(|(id, change)| (id.to_string(), change)).collect(), changes.order_changed)
+    let old_list = list(old);
+    let new_list = list(new);
+    let changes = LayerChanges::between(&old_list, &new_list);
+    // Verify `change_at` agrees with `changed()`.
+    for i in 0..new_list.len() {
+        let expected = changes.changed().iter().find(|&&(idx, _)| idx == i).map(|&(_, c)| c);
+        assert_eq!(expected, changes.change_at(i), "change_at({i})");
+    }
+    // Verify `old_indices` matches `order_changed` and maps kept layers back to the same id.
+    if changes.order_changed {
+        assert_eq!(changes.old_indices().len(), new_list.len());
+        for (new_idx, &old_idx) in changes.old_indices().iter().enumerate() {
+            let change = changes.change_at(new_idx);
+            match old_idx {
+                Some(old_idx) => {
+                    assert_eq!(old_list.as_slice()[old_idx].id(), new_list.as_slice()[new_idx].id());
+                    assert!(change.is_none_or(LayerChange::restyles));
+                }
+                None => assert!(change.is_some_and(LayerChange::adds)),
+            }
+        }
+    } else {
+        assert_eq!(changes.old_indices(), []);
+    }
+    let mut named: Vec<(String, LayerChange)> = changes
+        .changed()
+        .iter()
+        .map(|&(idx, change)| (new_list.as_slice()[idx].id().to_owned(), change))
+        .chain(changes.removed().iter().map(|&idx| (old_list.as_slice()[idx].id().to_owned(), LayerChange::Removed)))
+        .collect();
+    named.sort_by(|(a, _), (b, _)| a.cmp(b));
+    (named, changes.order_changed)
 }
 
 fn changed(mut layer: Layer, name: &str, json: &str) -> Layer {
@@ -44,10 +73,18 @@ fn layer_changes_name_each_layer_and_how_it_changed() {
         ("a moved layer", vec![&a, &b], vec![&b, &a], (vec![], true)),
         // An equal layer made apart is restyled, as nothing compares styles.
         ("an equal layer", vec![&a], vec![&a_again], (change("a", LayerChange::Restyled), false)),
-        ("a layer of another type", vec![&a], vec![&a_fill], (change("a", LayerChange::Replaced), true)),
+        ("a layer of another type", vec![&a, &b], vec![&a_fill, &b], (change("a", LayerChange::Replaced), true)),
         ("a restyled layer", vec![&a], vec![&a_red], (change("a", LayerChange::Restyled), false)),
         ("a relaid layer", vec![&a], vec![&a_wider], (change("a", LayerChange::Relaid), false)),
         ("a moved layer that changed", vec![&a, &b], vec![&b, &a_wider], (change("a", LayerChange::Relaid), true)),
+        ("insert at front with matching suffix", vec![&b], vec![&a, &b], (change("a", LayerChange::Added), true)),
+        ("remove at front with matching suffix", vec![&a, &b], vec![&b], (change("a", LayerChange::Removed), true)),
+        (
+            "replaced layer in suffix after front insert",
+            vec![&a],
+            vec![&b, &a_fill],
+            (vec![("a".to_owned(), LayerChange::Replaced), ("b".to_owned(), LayerChange::Added)], true),
+        ),
     ] {
         assert_eq!(expected, changes(&old, &new), "{name}");
     }
@@ -90,8 +127,19 @@ fn keys<V>(map: &VecMap<String, V>) -> Vec<&str> {
     map.keys().map(String::as_str).collect()
 }
 
-fn layer_changes(diff: &StyleDiff) -> Vec<(String, LayerChange)> {
-    diff.layers.iter().map(|(id, change)| (id.to_string(), change)).collect()
+fn layer_changes(old: Option<&Style>, new: &Style, diff: &StyleDiff) -> Vec<(String, LayerChange)> {
+    let mut named: Vec<(String, LayerChange)> = diff
+        .layers
+        .changed()
+        .iter()
+        .map(|&(idx, change)| (new.layer_list().as_slice()[idx].id().to_owned(), change))
+        .chain(diff.layers.removed().iter().map(|&idx| {
+            let old = old.expect("removed layers require an old style");
+            (old.layer_list().as_slice()[idx].id().to_owned(), LayerChange::Removed)
+        }))
+        .collect();
+    named.sort_by(|(a, _), (b, _)| a.cmp(b));
+    named
 }
 
 #[test]
@@ -99,7 +147,10 @@ fn a_renderer_with_nothing_gets_everything_added() {
     let mut style = style();
     style.apply(Edit::AddImage(image("i"))).unwrap();
     let diff = StyleDiff::between(None, &style);
-    assert_eq!([("bg".to_owned(), LayerChange::Added), ("dots".to_owned(), LayerChange::Added)], *layer_changes(&diff));
+    assert_eq!(
+        [("bg".to_owned(), LayerChange::Added), ("dots".to_owned(), LayerChange::Added)],
+        *layer_changes(None, &style, &diff)
+    );
     assert!(diff.layers.order_changed);
     assert_eq!(["a", "c"], *keys(&diff.sources.added));
     assert_eq!(["i"], *keys(&diff.images.added));
@@ -159,5 +210,5 @@ fn global_state_that_a_visibility_reads_relays_its_layer() {
     let mut shown = stateful.clone();
     shown.apply(Edit::SetGlobalState { name: "show".to_owned(), value: crate::feature::Value::Bool(true) }).unwrap();
     let diff = StyleDiff::between(Some(&stateful), &shown);
-    assert_eq!([("dots".to_owned(), LayerChange::Relaid)], *layer_changes(&diff));
+    assert_eq!([("dots".to_owned(), LayerChange::Relaid)], *layer_changes(Some(&stateful), &shown, &diff));
 }

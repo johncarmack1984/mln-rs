@@ -82,11 +82,15 @@ impl RenderOrchestrator {
         // A query answers from the layouts that arrived since the update.
         self.receive_tiles();
         let render_layers: Vec<&dyn RenderLayer> = match &options.layer_ids {
-            Some(layer_ids) => layer_ids
-                .iter()
-                .filter_map(|id| self.layer_indexes.get(id))
-                .map(|&index| &*self.layers[index])
-                .collect(),
+            Some(layer_ids) => match &self.style {
+                Some(style) => layer_ids
+                    .iter()
+                    .filter_map(|id| style.layer_index(id))
+                    .filter_map(|style_index| self.render_index_of(style_index))
+                    .map(|index| &*self.layers[index])
+                    .collect(),
+                None => Vec::new(),
+            },
             None => self.layers.iter().map(AsRef::as_ref).collect(),
         };
         let mut layers = QueryLayers::default();

@@ -139,5 +139,6 @@ fn a_change_to_a_layers_members_restyles_it_without_a_layout() {
     let mut after = before.clone();
     after.set_layer_property_json("dots", "test:group", r#""top""#).unwrap();
     let changes = LayerChanges::between(before.layer_list(), after.layer_list());
-    assert_eq!(Some(LayerChange::Restyled), changes.get("dots"));
+    let index = after.layer_index("dots").unwrap();
+    assert_eq!(Some(LayerChange::Restyled), changes.change_at(index));
 }

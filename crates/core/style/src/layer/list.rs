@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::collections::VecMap;
+use crate::hash::HashMap;
 use crate::layer::Layer;
 
 /// A style's layers in drawing order, bottom first, found by id. Ids are
@@ -9,8 +9,9 @@ use crate::layer::Layer;
 #[derive(Clone, Default)]
 pub struct LayerList {
     layers: Vec<Layer>,
-    /// Each layer's place in `layers`, by id.
-    places: VecMap<Arc<str>, usize>,
+    /// Each layer's place in `layers`, by id. Held behind an `Arc` so
+    /// in-place layer replacements share the index across versions.
+    places: Arc<HashMap<Arc<str>, usize>>,
 }
 
 impl LayerList {
@@ -22,6 +23,12 @@ impl LayerList {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.layers.is_empty()
+    }
+
+    /// The layers in drawing order, bottom first.
+    #[must_use]
+    pub fn as_slice(&self) -> &[Layer] {
+        &self.layers
     }
 
     #[must_use]
@@ -42,6 +49,13 @@ impl LayerList {
         self.places.get(id).copied()
     }
 
+    /// Whether `self` and `other` share the same id-to-index map, guaranteeing
+    /// identical layer ids in the same drawing order.
+    #[must_use]
+    pub(crate) fn places_ptr_eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.places, &other.places)
+    }
+
     /// The layers, bottom first.
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = &Layer> + ExactSizeIterator {
         self.layers.iter()
@@ -55,8 +69,9 @@ impl LayerList {
 
     /// Records the places of the layers from `from` on.
     fn renumber(&mut self, from: usize) {
+        let places = Arc::make_mut(&mut self.places);
         for (index, layer) in self.layers.iter().enumerate().skip(from) {
-            if let Some(place) = self.places.get_mut(layer.id()) {
+            if let Some(place) = places.get_mut(layer.id()) {
                 *place = index;
             }
         }
@@ -69,7 +84,7 @@ impl LayerList {
             return Err(layer);
         }
         let index = before.and_then(|before| self.index_of(before)).unwrap_or(self.layers.len());
-        self.places.insert(Arc::from(layer.id()), index);
+        Arc::make_mut(&mut self.places).insert(Arc::from(layer.id()), index);
         self.layers.insert(index, layer);
         self.renumber(index + 1);
         Ok(())
@@ -78,15 +93,21 @@ impl LayerList {
     /// Adds `layers` on top, in order. Their ids must differ from each other
     /// and from the list's.
     pub(crate) fn extend(&mut self, layers: impl IntoIterator<Item = Layer>) {
-        for layer in layers {
-            let previous = self.places.insert(Arc::from(layer.id()), self.layers.len());
+        let iter = layers.into_iter();
+        let (lower, _) = iter.size_hint();
+        self.layers.reserve(lower);
+        let places = Arc::make_mut(&mut self.places);
+        places.reserve(lower);
+        for layer in iter {
+            let previous = places.insert(Arc::from(layer.id()), self.layers.len());
             debug_assert!(previous.is_none(), "duplicate layer id");
             self.layers.push(layer);
         }
     }
 
     pub(crate) fn remove(&mut self, id: &str) -> Option<Layer> {
-        let index = self.places.remove(id)?;
+        let index = self.index_of(id)?;
+        Arc::make_mut(&mut self.places).remove(id);
         let layer = self.layers.remove(index);
         self.renumber(index);
         Some(layer)
@@ -102,6 +123,9 @@ impl LayerList {
             Some(before) => before,
             None => self.layers.len() - 1,
         };
+        if from == to {
+            return true;
+        }
         let layer = self.layers.remove(from);
         self.layers.insert(to, layer);
         self.renumber(from.min(to));

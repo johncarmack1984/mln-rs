@@ -436,37 +436,77 @@ impl RenderOrchestrator {
     /// Makes, removes and restyles the render layers for the layers that
     /// changed, and puts them in the style's order.
     pub(super) fn apply_layer_changes(&mut self, layer_changes: &LayerChanges, layers: &LayerList, clock: &FrameClock) {
+        let new_layers = layers.as_slice();
         if layer_changes.order_changed {
-            let mut by_id: HashMap<String, Box<dyn RenderLayer>> =
-                self.layers.drain(..).map(|layer| (layer.id().to_owned(), layer)).collect();
+            let mut old_layers: Vec<Option<Box<dyn RenderLayer>>> = self.layers.drain(..).map(Some).collect();
+            let old_style_to_render = std::mem::take(&mut self.style_to_render);
+            self.render_to_style.clear();
 
-            // Remove render layers for removed layers.
-            for (id, _) in layer_changes.iter().filter(|(_, change)| change.removes()) {
-                by_id.remove(&**id);
-            }
+            let old_indices = layer_changes.old_indices();
+            debug_assert_eq!(old_indices.len(), new_layers.len());
 
-            // Create render layers for newly added layers.
-            for (id, _) in layer_changes.iter().filter(|(_, change)| change.adds()) {
-                let Some(layer) = layers.get(id) else { continue };
-                if let Some(mut render_layer) = create_render_layer(&self.registry, layer.style()) {
-                    render_layer.transition(&clock.added_layer_transition);
-                    // A layer added twice keeps its first render layer.
-                    by_id.entry(id.to_string()).or_insert(render_layer);
+            // Extract retained layers first, then drop removed/replaced render
+            // layers before constructing replacements with the same layer id.
+            let mut retained: Vec<Option<Box<dyn RenderLayer>>> = old_indices
+                .iter()
+                .map(|old_style_idx| {
+                    let old_style_idx = (*old_style_idx)?;
+                    let idx = if old_style_to_render.is_empty() {
+                        old_style_idx
+                    } else {
+                        old_style_to_render.get(old_style_idx).copied().flatten()?
+                    };
+                    old_layers.get_mut(idx).and_then(Option::take)
+                })
+                .collect();
+            drop(old_layers);
+
+            let mut next_layers = Vec::with_capacity(new_layers.len());
+            let mut render_to_style = Vec::new();
+            let mut style_to_render = Vec::new();
+
+            for (new_idx, layer) in new_layers.iter().enumerate() {
+                let render_layer = match retained.get_mut(new_idx).and_then(Option::take) {
+                    Some(render_layer) => Some(render_layer),
+                    None if old_indices.get(new_idx).copied().flatten().is_none() => {
+                        create_render_layer(&self.registry, layer.style()).map(|mut render_layer| {
+                            render_layer.transition(&clock.added_layer_transition);
+                            render_layer
+                        })
+                    }
+                    // Retained style layer whose type had no render layer.
+                    None => None,
+                };
+                if let Some(render_layer) = render_layer {
+                    let render_idx = next_layers.len();
+                    next_layers.push(render_layer);
+                    if !style_to_render.is_empty() {
+                        render_to_style.push(new_idx);
+                        style_to_render.push(Some(render_idx));
+                    }
+                } else {
+                    // A layer type without a render layer is skipped.
+                    if style_to_render.is_empty() {
+                        render_to_style = (0..next_layers.len()).collect();
+                        style_to_render = Vec::with_capacity(new_layers.len());
+                        style_to_render.extend((0..next_layers.len()).map(Some));
+                    }
+                    style_to_render.push(None);
                 }
             }
 
-            // A layer type without a render layer is skipped.
-            self.layers = layers.iter().filter_map(|layer| by_id.remove(layer.id())).collect();
-            self.layer_indexes =
-                self.layers.iter().enumerate().map(|(index, layer)| (layer.id().to_owned(), index)).collect();
+            self.layers = next_layers;
+            self.render_to_style = render_to_style;
+            self.style_to_render = style_to_render;
         }
 
         // Update render layers for changed layers.
-        for (id, _) in layer_changes.iter().filter(|(_, change)| change.restyles()) {
-            if let (Some(&index), Some(layer)) = (self.layer_indexes.get(&**id), layers.get(id)) {
-                let new_layer = layer.style();
-                let render_layer = &mut self.layers[index];
-                render_layer.restyle(&clock.transition, new_layer);
+        for &(new_idx, change) in layer_changes.changed() {
+            if !change.restyles() {
+                continue;
+            }
+            if let (Some(render_idx), Some(layer)) = (self.render_index_of(new_idx), new_layers.get(new_idx)) {
+                self.layers[render_idx].restyle(&clock.transition, layer.style());
             }
         }
 
@@ -479,14 +519,18 @@ impl RenderOrchestrator {
     /// the added and changed ones, the ones whose values depend on a zoom or
     /// global state that changed, the ones still transitioning or crossfading,
     /// and the visible ones that asked for another frame or reached their
-    /// scheduled repaint time. Returns the ids of the layers whose evaluated
-    /// constants changed, which lays their sources out again.
-    pub(super) fn evaluate_layers(&mut self, layer_changes: &LayerChanges, clock: &mut FrameClock) -> VecSet<String> {
+    /// scheduled repaint time. Returns a per-layer mask (empty when none
+    /// changed) of the layers whose evaluated constants changed, which lays
+    /// their sources out again.
+    pub(super) fn evaluate_layers(&mut self, layer_changes: &LayerChanges, clock: &mut FrameClock) -> Vec<bool> {
         let zoom = self.zoom_history.last_zoom;
-        let mut constants_mask_changed: VecSet<String> = VecSet::new();
-        for layer in &mut self.layers {
-            let layer_added_or_changed =
-                layer_changes.get(layer.id()).is_some_and(|change| change != LayerChange::Removed);
+        let layer_count = self.layers.len();
+        let has_style_map = !self.style_to_render.is_empty();
+        let render_to_style = &self.render_to_style;
+        let mut constants_mask_changed: Vec<bool> = Vec::new();
+        for (render_idx, layer) in self.layers.iter_mut().enumerate() {
+            let style_idx = if has_style_map { render_to_style[render_idx] } else { render_idx };
+            let layer_added_or_changed = layer_changes.change_at(style_idx).is_some();
             clock.evaluation.layer_changed = layer_added_or_changed;
             clock.evaluation.has_crossfade = layer.has_crossfade();
 
@@ -532,7 +576,10 @@ impl RenderOrchestrator {
                 let previous_mask = layer.base().evaluated_properties.constants_mask();
                 layer.evaluate(&clock.evaluation);
                 if previous_mask != layer.base().evaluated_properties.constants_mask() {
-                    constants_mask_changed.insert(layer.id().to_owned());
+                    if constants_mask_changed.is_empty() {
+                        constants_mask_changed.resize(layer_count, false);
+                    }
+                    constants_mask_changed[render_idx] = true;
                 }
             }
         }
@@ -581,7 +628,7 @@ impl RenderOrchestrator {
         update_parameters: &UpdateParameters,
         layers: &LayerList,
         layer_changes: &LayerChanges,
-        constants_mask_changed: &VecSet<String>,
+        constants_mask_changed: &[bool],
         clock: &FrameClock,
         frame: &mut Frame,
     ) -> Vec<bool> {
@@ -748,7 +795,7 @@ impl RenderOrchestrator {
         aux_reads: &[DataTileID],
         update_parameters: &UpdateParameters,
         layer_changes: &LayerChanges,
-        constants_mask_changed: &VecSet<String>,
+        constants_mask_changed: &[bool],
         clock: &FrameClock,
         will_render: &mut [bool],
     ) {
@@ -823,9 +870,10 @@ impl RenderOrchestrator {
                     host_function_refs_intersect(Some(&refs), clock.invalidated_host_functions.as_deref())
                 }
             };
+            let style_idx = self.style_index_of(index);
             source_needs_relayout = source_needs_relayout
-                || constants_mask_changed.contains(layer.id())
-                || layer_changes.get(layer.id()).is_some_and(LayerChange::relayouts)
+                || constants_mask_changed.get(index).copied().unwrap_or(false)
+                || layer_changes.change_at(style_idx).is_some_and(LayerChange::relayouts)
                 || global_state_requires_relayout
                 || host_requires_relayout;
             if layer_is_visible {
