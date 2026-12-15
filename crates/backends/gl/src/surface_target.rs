@@ -241,6 +241,8 @@ pub(crate) struct EglWindow {
     /// Made when the context is first made current to present.
     surface: Option<egl::Surface>,
     context_state: ContextState,
+    /// The `wl_egl_window` of a Wayland surface, made with the window
+    /// surface and destroyed after it; null without one.
     wl_egl_window: *mut c_void,
     /// The display's use, given up after the context is gone.
     _display_use: DisplayUse,
@@ -354,7 +356,7 @@ impl EglWindow {
         }
         let size = self.size;
         let native_window = match self.handle {
-            WindowHandle::Wayland { surface, .. } => {
+            WindowHandle::Wayland { surface, .. } if self.wl_egl_window.is_null() => {
                 let library = self.wayland_egl.as_ref()?;
                 // SAFETY: the symbol has this signature, and the surface is
                 // the live one of `_window`.
@@ -365,6 +367,9 @@ impl EglWindow {
                 self.wl_egl_window = window;
                 window
             }
+            // An earlier call made it, and EGL refused its window surface:
+            // `resize` has kept it at the window's size since.
+            WindowHandle::Wayland { .. } => self.wl_egl_window,
             WindowHandle::Xlib { window, .. } => window as *mut c_void,
             #[cfg(target_os = "android")]
             WindowHandle::Android { window } => window,
@@ -375,7 +380,7 @@ impl EglWindow {
             }
         };
         // SAFETY: the native window is the live one of `_window`, or the
-        // `wl_egl_window` just made of it.
+        // `wl_egl_window` made of it.
         match unsafe { self.egl.create_window_surface(self.display, self.config, native_window, None) } {
             Ok(surface) => {
                 self.surface = Some(surface);
