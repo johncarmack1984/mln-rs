@@ -10,6 +10,7 @@ pub enum HostOp {
     RegisterProjection = 0x0003,
     RegisterMember = 0x0004,
     RegisterRouter = 0x0005,
+    RegisterFeatureTransform = 0x0006,
     ClockNowNs = 0x0010,
 
     // 0x0100: Shader programs & ground-height caches
@@ -154,14 +155,23 @@ pub enum HostOp {
     FrameQueryCxPushFeatureJson = 0x0A13,
     FrameQueryCxPushPointFeature = 0x0A14,
 
-    // 0x0B00: Style extensions (ExprCompileCx, StyleView & Routes)
+    // 0x0B00: Style extensions (ExprCompileCx, StyleView, Routes & FeatureTransform)
     ExprCompile = 0x0B01,
     CompiledExprRelease = 0x0B02,
     StyleViewLayers = 0x0B10,
     StyleViewRootMember = 0x0B11,
     StyleViewLayerMember = 0x0B12,
+    StyleViewLayerInfos = 0x0B13,
     RoutesTarget = 0x0B20,
     RoutesRoute = 0x0B21,
+    TransformPlanAttach = 0x0B30,
+    TransformCxInfo = 0x0B40,
+    TransformCxLoadFeature = 0x0B41,
+    TransformCxFeatureRing = 0x0B42,
+    TransformCxLoadAuxFeature = 0x0B43,
+    TransformCxAuxFeatureRing = 0x0B44,
+    TransformBuilderDropFeature = 0x0B50,
+    TransformBuilderReplaceGeometry = 0x0B51,
 }
 
 impl HostOp {
@@ -178,6 +188,7 @@ impl HostOp {
             0x0003 => Some(Self::RegisterProjection),
             0x0004 => Some(Self::RegisterMember),
             0x0005 => Some(Self::RegisterRouter),
+            0x0006 => Some(Self::RegisterFeatureTransform),
             0x0010 => Some(Self::ClockNowNs),
 
             0x0101 => Some(Self::ProgramCreate),
@@ -317,8 +328,17 @@ impl HostOp {
             0x0B10 => Some(Self::StyleViewLayers),
             0x0B11 => Some(Self::StyleViewRootMember),
             0x0B12 => Some(Self::StyleViewLayerMember),
+            0x0B13 => Some(Self::StyleViewLayerInfos),
             0x0B20 => Some(Self::RoutesTarget),
             0x0B21 => Some(Self::RoutesRoute),
+            0x0B30 => Some(Self::TransformPlanAttach),
+            0x0B40 => Some(Self::TransformCxInfo),
+            0x0B41 => Some(Self::TransformCxLoadFeature),
+            0x0B42 => Some(Self::TransformCxFeatureRing),
+            0x0B43 => Some(Self::TransformCxLoadAuxFeature),
+            0x0B44 => Some(Self::TransformCxAuxFeatureRing),
+            0x0B50 => Some(Self::TransformBuilderDropFeature),
+            0x0B51 => Some(Self::TransformBuilderReplaceGeometry),
 
             _ => None,
         }
@@ -356,10 +376,12 @@ pub enum GuestOp {
     ProjectionForward = 0x0301,
     ProjectionInverse = 0x0302,
 
-    // 0x0400: StyleMember & TargetRouter
+    // 0x0400: StyleMember, TargetRouter & FeatureTransform
     MemberParse = 0x0401,
     MemberDestroyValue = 0x0402,
     RouterRoute = 0x0403,
+    FeatureTransformPlan = 0x0404,
+    FeatureTransformRun = 0x0405,
 }
 
 impl GuestOp {
@@ -397,6 +419,8 @@ impl GuestOp {
             0x0401 => Some(Self::MemberParse),
             0x0402 => Some(Self::MemberDestroyValue),
             0x0403 => Some(Self::RouterRoute),
+            0x0404 => Some(Self::FeatureTransformPlan),
+            0x0405 => Some(Self::FeatureTransformRun),
 
             _ => None,
         }

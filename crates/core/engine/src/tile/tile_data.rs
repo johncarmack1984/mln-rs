@@ -9,6 +9,7 @@ use mln_style::geometry::{FeatureType, to_feature_type};
 use mln_style::sources::tileset::PromoteId;
 use mln_wire::{Reader, Wire, Writer, payload};
 
+use crate::layer::feature_transform::{FeatureEdit, TransformedFeatures};
 use crate::tile::TileError;
 use crate::tile::cut::{CutData, CutFeature, CutLayer, Uncut};
 use crate::tile::mlt::{MltFeature, MltLayer, MltTile};
@@ -88,15 +89,40 @@ impl TileData {
             TileData::Cut(data) => data.has_layer(name),
         }
     }
+
+    /// Cheap check for whether the data is known to carry zero features across
+    /// all layers (for example, an empty GeoJSON tile). Returns `false` for
+    /// encoded vector tiles without decoding them.
+    #[must_use]
+    pub(crate) fn is_known_empty(&self) -> bool {
+        match self {
+            TileData::Features(features) => features.is_empty(),
+            TileData::Parts(parts) => parts.features.is_empty(),
+            TileData::Mvt(tile) => tile.bytes().is_empty(),
+            TileData::Mlt(tile) => tile.bytes().is_empty(),
+            TileData::Cut(data) => data.ancestor().data().is_known_empty(),
+        }
+    }
+}
+
+enum TileLayersInner<'a> {
+    Raw {
+        data: &'a TileData,
+        /// The layers of MVT data. Other data keeps what it decodes, or has
+        /// nothing to decode.
+        mvt: Option<MvtLayers<'a>>,
+    },
+    Overridden {
+        data: &'a TileData,
+        inner: &'a dyn LayerSource,
+        edits: Arc<TransformedFeatures>,
+    },
 }
 
 /// The layers of a [`TileData`] for a pass over the tile's layouts or a query
 /// of its features, each decoded once however often the pass reads it.
 pub struct TileLayers<'a> {
-    data: &'a TileData,
-    /// The layers of MVT data. Other data keeps what it decodes, or has
-    /// nothing to decode.
-    mvt: Option<MvtLayers<'a>>,
+    inner: TileLayersInner<'a>,
 }
 
 impl<'a> TileLayers<'a> {
@@ -105,21 +131,32 @@ impl<'a> TileLayers<'a> {
             TileData::Mvt(tile) => Some(MvtLayers::new(tile)),
             _ => None,
         };
-        TileLayers { data, mvt }
+        TileLayers { inner: TileLayersInner::Raw { data, mvt } }
+    }
+
+    /// Returns a view over `self` that applies sparse [`TransformedFeatures`]
+    /// edits without copying untouched features or re-decoding MVT layers.
+    pub(crate) fn with_edits(&self, edits: Arc<TransformedFeatures>) -> TileLayers<'_> {
+        TileLayers { inner: TileLayersInner::Overridden { data: self.data(), inner: self, edits } }
     }
 
     /// The data whose layers these are.
     pub(crate) fn data(&self) -> &'a TileData {
-        self.data
+        match &self.inner {
+            TileLayersInner::Raw { data, .. } | TileLayersInner::Overridden { data, .. } => data,
+        }
     }
 
     /// [`TileData::layer`].
     pub(crate) fn layer(&self, name: &str) -> Result<Option<TileLayer<'_>>, TileError> {
-        match (self.data, &self.mvt) {
-            (TileData::Mvt(tile), Some(layers)) => {
+        match &self.inner {
+            TileLayersInner::Raw { data: TileData::Mvt(tile), mvt: Some(layers) } => {
                 Ok(layers.layer(name)?.map(|layer| TileLayer::Mvt(layer, id_property(tile.promote_id(), name))))
             }
-            (data, _) => data.layer(name),
+            TileLayersInner::Raw { data, .. } => data.layer(name),
+            TileLayersInner::Overridden { inner, edits, .. } => {
+                Ok(inner.layer(name)?.map(|layer| layer.with_edits(Arc::clone(edits))))
+            }
         }
     }
 }
@@ -154,9 +191,50 @@ pub enum TileLayer<'a> {
     /// The features of an ancestor's layer that reach a cut tile, with their
     /// geometry there.
     Cut(Arc<CutLayer>),
+    /// A base layer overlaid with sparse feature-transform edits.
+    Transformed(Box<TileLayer<'a>>, Arc<TransformedFeatures>),
 }
 
 impl TileLayer<'_> {
+    /// Wraps this layer with sparse feature-transform `edits`. Even when
+    /// `edits` is empty on this tile, wrapping marks the layer as transformed
+    /// so `whole_polygons()` is suppressed consistently across tile seams.
+    #[must_use]
+    pub(crate) fn with_edits(self, edits: Arc<TransformedFeatures>) -> Self {
+        TileLayer::Transformed(Box::new(self), edits)
+    }
+
+    /// Whether this layer carries feature-transform edits.
+    #[must_use]
+    pub(crate) fn is_transformed(&self) -> bool {
+        matches!(self, TileLayer::Transformed(..))
+    }
+
+    /// Whether feature `index` was modified or dropped by a feature transform.
+    #[must_use]
+    pub fn is_feature_edited(&self, index: usize) -> bool {
+        matches!(self, TileLayer::Transformed(_, edits) if edits.get(index).is_some())
+    }
+
+    /// Whether the feature at `index` was dropped by a feature transform.
+    #[inline]
+    #[must_use]
+    pub(crate) fn is_dropped(&self, index: usize) -> bool {
+        match self {
+            TileLayer::Transformed(_, edits) => edits.is_dropped(index),
+            _ => false,
+        }
+    }
+
+    /// The sparse edits overlaid on this layer, if any.
+    #[must_use]
+    pub(crate) fn edits(&self) -> Option<&Arc<TransformedFeatures>> {
+        match self {
+            TileLayer::Transformed(_, edits) => Some(edits),
+            _ => None,
+        }
+    }
+
     /// The layer's name; empty for features.
     #[must_use]
     pub(crate) fn name(&self) -> &str {
@@ -165,6 +243,7 @@ impl TileLayer<'_> {
             TileLayer::Mlt(layer, _) => layer.name(),
             TileLayer::Features(..) => "",
             TileLayer::Cut(layer) => layer.name(),
+            TileLayer::Transformed(inner, _) => inner.name(),
         }
     }
 
@@ -176,6 +255,7 @@ impl TileLayer<'_> {
             TileLayer::Mvt(layer, _) => layer.extent(),
             TileLayer::Mlt(layer, _) => layer.extent(),
             TileLayer::Features(..) | TileLayer::Cut(_) => mln_style::constants::EXTENT as u32,
+            TileLayer::Transformed(inner, _) => inner.extent(),
         }
     }
 
@@ -187,6 +267,7 @@ impl TileLayer<'_> {
             TileLayer::Mlt(layer, _) => layer.len(),
             TileLayer::Features(features, _) => features.len(),
             TileLayer::Cut(layer) => layer.features().len(),
+            TileLayer::Transformed(inner, _) => inner.len(),
         }
     }
 
@@ -196,11 +277,14 @@ impl TileLayer<'_> {
     }
 
     /// For a layer cut from an ancestor's, the ancestor's layer, which holds
-    /// each feature whole.
+    /// each feature whole. Forwarded for transformed layers so untouched
+    /// features keep ancestor-based placement; callers check
+    /// [`Self::is_feature_edited`] before using ancestor geometry.
     #[must_use]
     pub fn uncut(&self) -> Option<Uncut<'_>> {
         match self {
             TileLayer::Cut(layer) => Some(layer.uncut()),
+            TileLayer::Transformed(inner, _) => inner.uncut(),
             TileLayer::Mvt(..) | TileLayer::Mlt(..) | TileLayer::Features(..) => None,
         }
     }
@@ -225,6 +309,10 @@ impl TileLayer<'_> {
                 Some(feature) => Ok(Feature::Cut(feature, layer)),
                 None => Err(TileError::out_of_range(index, layer.features().len())),
             },
+            TileLayer::Transformed(inner, edits) => {
+                let base = inner.feature(index)?;
+                Ok(Feature::Transformed(Box::new(base), edits.get(index)))
+            }
         }
     }
 
@@ -238,7 +326,7 @@ impl TileLayer<'_> {
         match self {
             TileLayer::Mvt(layer, _) => layer.group_features(keys),
             TileLayer::Mlt(layer, _) => layer.group_features(keys),
-            TileLayer::Features(..) | TileLayer::Cut(_) => None,
+            TileLayer::Features(..) | TileLayer::Cut(_) | TileLayer::Transformed(..) => None,
         }
     }
 }
@@ -299,6 +387,10 @@ pub enum Feature<'a> {
     Features(&'a GeoJsonFeature, &'a [WholePolygon]),
     /// A feature of a cut layer, and the layer, which holds it whole.
     Cut(&'a CutFeature, &'a CutLayer),
+    /// A feature from a layer with active feature transforms, carrying an
+    /// optional sparse edit. Suppresses `whole_polygons()` so an unedited
+    /// neighbor tile cannot extrude a seam-crossing footprint back into a cut.
+    Transformed(Box<Feature<'a>>, Option<&'a FeatureEdit>),
 }
 
 impl Feature<'_> {
@@ -310,6 +402,9 @@ impl Feature<'_> {
             Feature::Mlt(feature, _) => Cow::Owned(feature.geometry()?),
             Feature::Features(feature, _) => Cow::Owned(to_geometry_collection(feature.geometry.as_ref())),
             Feature::Cut(feature, _) => Cow::Borrowed(feature.geometry()),
+            Feature::Transformed(inner, None) => inner.geometry()?,
+            Feature::Transformed(_, Some(FeatureEdit::Dropped)) => Cow::Owned(GeometryCollection::default()),
+            Feature::Transformed(_, Some(FeatureEdit::Geometry { rings, .. })) => Cow::Borrowed(rings),
         })
     }
 }
@@ -321,6 +416,9 @@ impl GeometryTileFeature for Feature<'_> {
             Feature::Mlt(feature, _) => feature.feature_type(),
             Feature::Features(feature, _) => to_feature_type(feature.geometry.as_ref()),
             Feature::Cut(feature, _) => feature.feature_type(),
+            Feature::Transformed(inner, None) => inner.feature_type(),
+            Feature::Transformed(_, Some(FeatureEdit::Dropped)) => FeatureType::Unknown,
+            Feature::Transformed(_, Some(FeatureEdit::Geometry { feature_type, .. })) => *feature_type,
         }
     }
 
@@ -330,6 +428,7 @@ impl GeometryTileFeature for Feature<'_> {
             Feature::Mlt(feature, _) => feature.value_ref(key),
             Feature::Features(feature, _) => feature.properties.get(key).map(ValueRef::from),
             Feature::Cut(feature, _) => feature.value_ref(key),
+            Feature::Transformed(inner, _) => inner.value_ref(key),
         }
     }
 
@@ -339,6 +438,7 @@ impl GeometryTileFeature for Feature<'_> {
             Feature::Mlt(feature, _) => Cow::Owned(feature.properties()),
             Feature::Features(feature, _) => Cow::Borrowed(&feature.properties),
             Feature::Cut(feature, _) => feature.properties(),
+            Feature::Transformed(inner, _) => inner.properties(),
         }
     }
 
@@ -351,6 +451,7 @@ impl GeometryTileFeature for Feature<'_> {
             Feature::Mlt(feature, None) => feature.id(),
             Feature::Features(feature, _) => feature.id.clone(),
             Feature::Cut(feature, _) => feature.id(),
+            Feature::Transformed(inner, _) => inner.id(),
         }
     }
 
@@ -360,7 +461,7 @@ impl GeometryTileFeature for Feature<'_> {
 
     fn whole_polygons(&self) -> Option<Cow<'_, GeometryCollection>> {
         match self {
-            Feature::Mvt(..) | Feature::Mlt(..) => None,
+            Feature::Mvt(..) | Feature::Mlt(..) | Feature::Transformed(..) => None,
             Feature::Features(feature, whole) => with_whole_polygons(feature, whole).map(Cow::Owned),
             Feature::Cut(feature, layer) => layer.whole_polygons(feature).map(Cow::Owned),
         }

@@ -158,11 +158,21 @@ fn tile_geometry(
         }
 
         FeatureType::Point => {
-            let first = geometries.first().ok_or(OutOfRange { index: 0, len: geometries.len() })?;
-            if let [p] = first.as_slice() {
-                Ok(Geometry::Point(point(p).into()))
+            if geometries.is_empty() {
+                return Err(OutOfRange { index: 0, len: 0 });
+            }
+            let mut points = geometries.iter().flat_map(|ring| ring.iter().map(|p| geo_types::Point(point(p))));
+            let Some(first) = points.next() else {
+                return Ok(Geometry::MultiPoint(geo_types::MultiPoint::new(Vec::new())));
+            };
+            if let Some(second) = points.next() {
+                let mut all = Vec::with_capacity(geometries.iter().map(Vec::len).sum());
+                all.push(first);
+                all.push(second);
+                all.extend(points);
+                Ok(Geometry::MultiPoint(geo_types::MultiPoint(all)))
             } else {
-                Ok(Geometry::MultiPoint(first.iter().map(|p| geo_types::Point(point(p))).collect()))
+                Ok(Geometry::Point(first))
             }
         }
 
@@ -275,5 +285,28 @@ mod tests {
             let polygons = classify_rings(&collection(rings));
             assert_eq!(polygons.iter().map(|p| p.len()).collect::<Vec<_>>(), expected, "{rings:?}");
         }
+    }
+
+    #[test]
+    fn tile_geometry_flattens_multi_ring_points() {
+        let single = tile_geometry(FeatureType::Point, &collection(&[&[(10, 20)]]), |p| Coord {
+            x: f64::from(p.x),
+            y: f64::from(p.y),
+        })
+        .unwrap();
+        assert_eq!(single, Geometry::Point(geo_types::Point::new(10.0, 20.0)));
+
+        let multi = tile_geometry(FeatureType::Point, &collection(&[&[(10, 20)], &[(30, 40)]]), |p| Coord {
+            x: f64::from(p.x),
+            y: f64::from(p.y),
+        })
+        .unwrap();
+        assert_eq!(
+            multi,
+            Geometry::MultiPoint(geo_types::MultiPoint(vec![
+                geo_types::Point::new(10.0, 20.0),
+                geo_types::Point::new(30.0, 40.0),
+            ]))
+        );
     }
 }

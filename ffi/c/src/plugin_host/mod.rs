@@ -33,7 +33,7 @@ use mln_engine::draw::{AfterGpu, IndexBuffer, Mesh, Pass, Passes, SendAfterGpu, 
 use mln_engine::layer::binders::PaintAttributes;
 use mln_engine::layer::dynamic::{DynamicBucket, DynamicEvaluatedLayer};
 use mln_engine::layer::layer_resource::{LayerResource, ResourceDecodeBuilder};
-use mln_engine::layer::{Router, Routes};
+use mln_engine::layer::{FeatureTransformer, Router, Routes, TransformContext, TransformEdits, TransformPlanner};
 use mln_engine::tile::{OverscaledTileID, UnwrappedTileID};
 use mln_gfx::projection_variant::ProjectionVariant;
 use mln_gfx::shaders::program::Program;
@@ -613,10 +613,12 @@ pub(crate) struct StagedLoad {
     projections: Vec<Crs>,
     members: Vec<Arc<dyn ErasedMember>>,
     routers: Vec<Arc<dyn Router>>,
+    feature_transforms: Vec<Arc<dyn FeatureTransformer>>,
     targets: Vec<Arc<GuestTarget>>,
     layer_names: HashSet<String>,
     function_names: HashSet<String>,
     projection_names: HashSet<String>,
+    transform_names: HashSet<String>,
 }
 
 impl StagedLoad {
@@ -634,6 +636,10 @@ impl StagedLoad {
 
     pub(crate) fn has_member(&self, place: Place, name: &str) -> bool {
         self.members.iter().any(|m| m.place() == place && m.name() == name)
+    }
+
+    pub(crate) fn has_feature_transform(&self, name: &str) -> bool {
+        self.transform_names.contains(name)
     }
 
     pub(crate) fn stage_layer(&mut self, staged_layer: layer::StagedLayer, target: Arc<GuestTarget>) {
@@ -664,6 +670,12 @@ impl StagedLoad {
         self.targets.push(target);
     }
 
+    pub(crate) fn stage_feature_transform(&mut self, transform: Arc<dyn FeatureTransformer>, target: Arc<GuestTarget>) {
+        self.transform_names.insert(transform.name().to_owned());
+        self.feature_transforms.push(transform);
+        self.targets.push(target);
+    }
+
     /// Commits all validated staged registrations into `builder` and appends
     /// their [`GuestTarget`]s to `keep_alive`.
     pub(crate) fn commit(
@@ -689,6 +701,11 @@ impl StagedLoad {
         }
         for router in self.routers {
             builder.add_arc_router(router);
+        }
+        for transform in self.feature_transforms {
+            builder
+                .add_arc_feature_transform(transform)
+                .map_err(|err| Error::new(ErrorKind::AlreadyExists, err.to_string()))?;
         }
         for target in self.targets {
             keep_alive.push(target);
@@ -725,6 +742,9 @@ pub(crate) enum BorrowedEntry {
     ExprCompileCx(*mut HostExprCompileCx<'static>),
     StyleView(*const Style),
     Routes(*mut Routes),
+    TransformPlanner(*mut TransformPlanner),
+    TransformContext(*mut TransformContext<'static>),
+    TransformEdits(*mut TransformEdits),
     AfterGpu(*const AfterGpu),
 }
 

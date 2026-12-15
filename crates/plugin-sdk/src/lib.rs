@@ -19,6 +19,7 @@ pub mod program;
 pub mod projection;
 pub mod shaders;
 pub mod source;
+pub mod transform;
 pub mod types;
 
 pub use error::{Error, Result, Status};
@@ -49,6 +50,10 @@ pub use projection::{
 pub use source::{
     GeometrySourceOptions, RasterDemSourceOptions, SourceKindOptions, SourcePlugin, SourceTypeOptions, TileCancelInfo,
     TileFetchInfo, TileRequest, TileResponse,
+};
+pub use transform::{
+    EmptyAux, FeatureTransform, FeatureTransformBuilder, FeatureTransformCx, TransformAux, TransformFeatureInfo,
+    TransformPlan,
 };
 pub use types::{
     Alignment, CanonicalTileId, CollisionItem, CollisionShape, CollisionShapeKind, Color, ColorMode, CullFaceMode,

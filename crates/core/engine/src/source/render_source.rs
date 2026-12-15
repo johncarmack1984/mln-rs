@@ -9,6 +9,7 @@ use mln_style::hash::HashMap;
 use mln_style::{Source, sort};
 
 use crate::draw::context::Context;
+use crate::layer::feature_transform::SourceTransforms;
 use crate::layer::layer_type::ErasedEvaluatedLayer;
 use crate::registry::Registry;
 use crate::render::paint_parameters::TransformParameters;
@@ -16,7 +17,7 @@ use crate::render::tile::{RenderFade, RenderTile, TileContent};
 use crate::render::update_parameters::UpdateParameters;
 use crate::source::render_image_source::RenderImageSource;
 use crate::source::{Cover, MapSettings, Supplied};
-use crate::tile::{OverscaledTileID, UnwrappedTileID};
+use crate::tile::{DataTileID, OverscaledTileID, UnwrappedTileID};
 use crate::tile_store::source_tiles::{CoverUpdate, SourceTiles};
 use crate::tile_store::store::TileStore;
 use crate::tile_store::tile_parameters::TileParameters;
@@ -140,11 +141,36 @@ impl RenderSource {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn update(
         &mut self,
         store: &mut TileStore,
         style_source: Source,
         layers: &[Arc<dyn ErasedEvaluatedLayer>],
+        needs_rendering: bool,
+        needs_relayout: bool,
+        parameters: &TileParameters<'_>,
+    ) {
+        self.update_with_transforms(
+            store,
+            style_source,
+            layers,
+            &SourceTransforms::default(),
+            &[],
+            needs_rendering,
+            needs_relayout,
+            parameters,
+        );
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "source cover update inputs")]
+    pub(crate) fn update_with_transforms(
+        &mut self,
+        store: &mut TileStore,
+        style_source: Source,
+        layers: &[Arc<dyn ErasedEvaluatedLayer>],
+        transforms: &SourceTransforms,
+        aux_reads: &[DataTileID],
         needs_rendering: bool,
         needs_relayout: bool,
         parameters: &TileParameters<'_>,
@@ -184,9 +210,11 @@ impl RenderSource {
                 let terrain_reads = parameters.terrain.filter(|terrain| terrain.source_id == source_id);
                 let update = CoverUpdate {
                     layers,
+                    transforms,
                     needs_rendering,
                     needs_relayout,
                     terrain_reads: terrain_reads.map_or(&[], |terrain| &terrain.dem_tiles),
+                    aux_reads,
                     parameters,
                     style_source: &ts.base.style_source,
                     cover,
@@ -271,6 +299,19 @@ impl RenderSource {
     pub(crate) fn tiles(&self) -> Option<SourceKey> {
         match self {
             Self::Tiles(source) => Some(source.key),
+            Self::Image(_) => None,
+        }
+    }
+
+    /// The source's current tile cover descriptor (prepared for this update if
+    /// [`Self::update_origin`] ran, otherwise the last stored cover).
+    pub(crate) fn cover(&self, store: &TileStore) -> Option<Cover> {
+        match self {
+            Self::Tiles(source) => source
+                .prepared_origin
+                .as_ref()
+                .and_then(|(_, cover)| *cover)
+                .or_else(|| store.source(source.key)?.info.cover),
             Self::Image(_) => None,
         }
     }

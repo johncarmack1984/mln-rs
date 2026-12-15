@@ -1,5 +1,6 @@
 #![cfg(not(target_family = "wasm"))]
 
+mod clip_plugin;
 mod common;
 mod debug_overlays_plugin;
 mod dynamic_loading;

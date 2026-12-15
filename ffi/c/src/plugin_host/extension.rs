@@ -5,22 +5,31 @@
 use std::any::Any;
 use std::sync::Arc;
 
-use mln_engine::layer::{Router, Routes};
-use mln_plugin_abi::json::{MemberDescJson, MemberPlaceJson, RouterDescJson};
-use mln_plugin_abi::pod::{MemberParseReqPod, RouterRouteReqPod};
+use mln_engine::layer::{
+    AuxRef, EmptyAuxBehavior, FeatureTransformer, Router, Routes, TransformContext, TransformEdits, TransformPlanner,
+};
+use mln_plugin_abi::json::{FeatureTransformDescJson, MemberDescJson, MemberPlaceJson, RouterDescJson};
+use mln_plugin_abi::pod::{
+    FeatureTransformPlanReqPod, FeatureTransformRunReqPod, MemberParseReqPod, RouterRouteReqPod,
+};
 use mln_plugin_abi::wire::{
     CompiledExprKind, CompiledExprValue, EvalCompiledExprReq, ExprCompileReq, MemberValueRef, NameReq,
-    OptionalMemberValueReply, RoutesRouteReq, RoutesTargetReq, StyleViewLayerMemberReq, WireVec2,
+    OptionalMemberValueReply, RoutesRouteReq, RoutesTargetReq, StyleViewLayerInfo, StyleViewLayerMemberReq,
+    TransformBuilderReplaceGeometryReq, TransformCxInfoReply, TransformPlanAttachReq, U32Req, WireEmptyAux,
+    WireFeatureId, WireFeatureType, WireTransformAux, WireTransformFeatureInfo, WireVec2,
 };
 use mln_plugin_abi::{GuestOp, decode_json, decode_json_or_default, decode_wire, pod};
 use mln_style::color::Color;
 use mln_style::conversion::{Convertible, Error as ConversionError, value_to_json};
-use mln_style::error::ErrorKind;
+use mln_style::error::{Error as StyleError, ErrorKind};
 use mln_style::expression::{Dependency, EvaluationContext, Functions, ValueConverter};
+use mln_style::feature::{GeometryCollection, Identifier};
+use mln_style::geometry::{FeatureType, Point};
 use mln_style::layer::ErasedLayerStyle;
 use mln_style::member::{ErasedMember, Place, is_extension_member};
 use mln_style::property::convert::{ParseOptions, convert_property_value};
 use mln_style::property::value::PropertyValue;
+use mln_style::types::VisibilityType;
 use mln_style::{PropertyEvaluationParameters, Style};
 
 use crate::error::Error;
@@ -28,7 +37,7 @@ use crate::plugin_host::context::{borrow_evaluate_cx, borrow_evaluated_layer};
 use crate::plugin_host::resources::to_channel_type;
 use crate::plugin_host::{
     BorrowedEntry, CallScope, GLOBAL_HANDLES, GuestTarget, HandleOwner, HostReply, abi_error, from_color,
-    lookup_borrowed, next_handle, parse_registration_target, to_color, with_registration,
+    from_overscaled_tile_id, lookup_borrowed, next_handle, parse_registration_target, to_color, with_registration,
 };
 use crate::process_exit;
 
@@ -335,6 +344,27 @@ pub(crate) fn style_view_layers(handle: u64) -> Result<HostReply, Error> {
     HostReply::wire(&ids)
 }
 
+pub(crate) fn style_view_layer_infos(handle: u64) -> Result<HostReply, Error> {
+    let style = borrow_style_view(handle)?;
+    let infos: Vec<StyleViewLayerInfo> = style
+        .layers()
+        .map(|layer| {
+            let style = layer.style();
+            let base = style.base();
+            StyleViewLayerInfo {
+                id: layer.id().to_owned(),
+                layer_type: style.info().name.to_owned(),
+                source: (!base.source.is_empty()).then(|| base.source.clone()),
+                source_layer: (!base.source_layer.is_empty()).then(|| base.source_layer.clone()),
+                visible: base.visibility != VisibilityType::None,
+                min_zoom: base.min_zoom as f32,
+                max_zoom: base.max_zoom as f32,
+            }
+        })
+        .collect();
+    HostReply::wire(&infos)
+}
+
 pub(crate) fn style_view_root_member(handle: u64, req: &[u8]) -> Result<HostReply, Error> {
     let style = borrow_style_view(handle)?;
     let NameReq { name } = decode_wire(req).map_err(abi_error)?;
@@ -376,5 +406,241 @@ pub(crate) fn routes_route(handle: u64, req: &[u8]) -> Result<HostReply, Error> 
     let routes = borrow_routes(handle)?;
     let RoutesRouteReq { layer_id, target_name } = decode_wire(req).map_err(abi_error)?;
     routes.route(&layer_id, &target_name);
+    Ok(HostReply::empty())
+}
+
+// Feature transforms
+
+struct PluginFeatureTransform {
+    registration_id: u64,
+    name: Box<str>,
+    target: Arc<GuestTarget>,
+}
+
+impl FeatureTransformer for PluginFeatureTransform {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn plan(&self, style: &Style, plan: &mut TransformPlanner) {
+        let scope = CallScope::enter();
+        let style_view = scope.register(BorrowedEntry::StyleView(core::ptr::from_ref(style)));
+        let plan_handle = scope.register(BorrowedEntry::TransformPlanner(core::ptr::from_mut(plan)));
+        let req = FeatureTransformPlanReqPod { style_view, plan: plan_handle }.to_bytes();
+        let _ = self.target.invoke_scoped(&scope, GuestOp::FeatureTransformPlan, self.registration_id, &req, &[]);
+        drop(scope);
+    }
+
+    fn transform(&self, cx: &mut TransformContext<'_>, out: &mut TransformEdits) -> Result<(), StyleError> {
+        let scope = CallScope::enter();
+        let cx_handle = scope.register(BorrowedEntry::TransformContext(core::ptr::from_mut(cx).cast()));
+        let builder_handle = scope.register(BorrowedEntry::TransformEdits(core::ptr::from_mut(out)));
+        let req = FeatureTransformRunReqPod { cx: cx_handle, builder: builder_handle }.to_bytes();
+        let res = self.target.invoke_scoped(&scope, GuestOp::FeatureTransformRun, self.registration_id, &req, &[]);
+        drop(scope);
+        res.map(|_| ()).map_err(|err| StyleError::failed(err.message().to_owned()))
+    }
+}
+
+pub(crate) fn register_feature_transform(owner: HandleOwner, req: &[u8], payload: &[u8]) -> Result<HostReply, Error> {
+    let desc: FeatureTransformDescJson = decode_json(req).map_err(abi_error)?;
+    if desc.name.is_empty() {
+        return Err(Error::invalid_argument("feature transform name must not be empty"));
+    }
+    let registration_id = next_handle();
+    let target = parse_registration_target(owner, payload, registration_id, true)?;
+    let name_box: Box<str> = Box::from(desc.name);
+
+    with_registration(|builder, staged| {
+        if builder.has_feature_transform(&name_box) || staged.has_feature_transform(&name_box) {
+            return Err(Error::new(
+                ErrorKind::AlreadyExists,
+                format!("feature transform '{name_box}' is already registered"),
+            ));
+        }
+        Ok(())
+    })?;
+
+    Ok(HostReply::reply(pod::encode_u64(registration_id).to_vec()).with_on_commit(move || {
+        with_registration(|builder, staged| {
+            if builder.has_feature_transform(&name_box) || staged.has_feature_transform(&name_box) {
+                return Err(Error::new(
+                    ErrorKind::AlreadyExists,
+                    format!("feature transform '{name_box}' is already registered"),
+                ));
+            }
+            let transform =
+                Arc::new(PluginFeatureTransform { registration_id, name: name_box, target: Arc::clone(&target) });
+            target.accept();
+            staged.stage_feature_transform(transform, target);
+            Ok(())
+        })
+    }))
+}
+
+fn borrow_transform_planner<'a>(handle: u64) -> Result<&'a mut TransformPlanner, Error> {
+    match lookup_borrowed(handle) {
+        // SAFETY: borrowed handle is valid for the enclosing synchronous `FeatureTransformPlan` call.
+        Some(BorrowedEntry::TransformPlanner(ptr)) => Ok(unsafe { &mut *ptr }),
+        _ => Err(Error::invalid_argument(format!("invalid transform_plan handle {handle}"))),
+    }
+}
+
+fn borrow_transform_cx<'a>(handle: u64) -> Result<&'a mut TransformContext<'a>, Error> {
+    match lookup_borrowed(handle) {
+        // SAFETY: borrowed handle is valid for the enclosing synchronous `FeatureTransformRun` call.
+        Some(BorrowedEntry::TransformContext(ptr)) => Ok(unsafe { &mut *ptr.cast::<TransformContext<'a>>() }),
+        _ => Err(Error::invalid_argument(format!("invalid transform_cx handle {handle}"))),
+    }
+}
+
+fn borrow_transform_edits<'a>(handle: u64) -> Result<&'a mut TransformEdits, Error> {
+    match lookup_borrowed(handle) {
+        // SAFETY: borrowed handle is valid for the enclosing synchronous `FeatureTransformRun` call.
+        Some(BorrowedEntry::TransformEdits(ptr)) => Ok(unsafe { &mut *ptr }),
+        _ => Err(Error::invalid_argument(format!("invalid transform_builder handle {handle}"))),
+    }
+}
+
+pub(crate) fn transform_plan_attach(handle: u64, req: &[u8], payload: &[u8]) -> Result<HostReply, Error> {
+    let plan = borrow_transform_planner(handle)?;
+    let TransformPlanAttachReq { target_layer, aux, empty_aux } = decode_wire(req).map_err(abi_error)?;
+    let aux_ref = match &aux {
+        WireTransformAux::None => AuxRef::None,
+        WireTransformAux::Layer(id) => AuxRef::Layer(id.as_str()),
+        WireTransformAux::Source { source, source_layer } => {
+            AuxRef::Source { source: source.as_str(), source_layer: source_layer.as_str() }
+        }
+    };
+    let empty_aux = match empty_aux {
+        WireEmptyAux::PassThrough => EmptyAuxBehavior::PassThrough,
+        WireEmptyAux::Run => EmptyAuxBehavior::Run,
+    };
+    plan.attach(&target_layer, aux_ref, payload, empty_aux);
+    Ok(HostReply::empty())
+}
+
+fn wire_feature_type(ft: FeatureType) -> WireFeatureType {
+    match ft {
+        FeatureType::Unknown => WireFeatureType::Unknown,
+        FeatureType::Point => WireFeatureType::Point,
+        FeatureType::LineString => WireFeatureType::LineString,
+        FeatureType::Polygon => WireFeatureType::Polygon,
+    }
+}
+
+fn from_wire_feature_type(ft: WireFeatureType) -> FeatureType {
+    match ft {
+        WireFeatureType::Unknown => FeatureType::Unknown,
+        WireFeatureType::Point => FeatureType::Point,
+        WireFeatureType::LineString => FeatureType::LineString,
+        WireFeatureType::Polygon => FeatureType::Polygon,
+    }
+}
+
+fn wire_identifier(id: Identifier) -> Option<WireFeatureId> {
+    match id {
+        Identifier::Null => None,
+        Identifier::Uint(u) => Some(WireFeatureId::U64(u)),
+        Identifier::Int(i) => Some(WireFeatureId::I64(i)),
+        Identifier::Double(d) => {
+            const MAX_SAFE_INT: f64 = 9_007_199_254_740_991.0;
+            if d.is_finite() && d.fract() == 0.0 && (-MAX_SAFE_INT..=MAX_SAFE_INT).contains(&d) {
+                if d >= 0.0 { Some(WireFeatureId::U64(d as u64)) } else { Some(WireFeatureId::I64(d as i64)) }
+            } else {
+                Some(WireFeatureId::String(d.to_string()))
+            }
+        }
+        Identifier::String(s) => Some(WireFeatureId::String(s)),
+    }
+}
+
+pub(crate) fn transform_cx_info(handle: u64) -> Result<HostReply, Error> {
+    let cx = borrow_transform_cx(handle)?;
+    let reply = TransformCxInfoReply {
+        tile_id: from_overscaled_tile_id(cx.tile_id()),
+        zoom: cx.zoom(),
+        feature_count: u32::try_from(cx.feature_count()).unwrap_or(u32::MAX),
+        aux_feature_count: u32::try_from(cx.aux_feature_count()).unwrap_or(u32::MAX),
+    };
+    HostReply::wire_with_payload(&reply, cx.config().to_vec())
+}
+
+pub(crate) fn transform_cx_load_feature(handle: u64, req: &[u8]) -> Result<HostReply, Error> {
+    let cx = borrow_transform_cx(handle)?;
+    let U32Req { value } = decode_wire(req).map_err(abi_error)?;
+    let meta = cx.load_feature(value as usize).map_err(|err| Error::invalid_argument(err.to_string()))?;
+    let reply = WireTransformFeatureInfo {
+        feature_index: u32::try_from(meta.feature_index).unwrap_or(u32::MAX),
+        feature_type: wire_feature_type(meta.feature_type),
+        ring_count: u32::try_from(meta.ring_count).unwrap_or(u32::MAX),
+        id: wire_identifier(meta.id),
+        bounds: meta.bounds,
+    };
+    HostReply::wire(&reply)
+}
+
+pub(crate) fn transform_cx_feature_ring(handle: u64, req: &[u8]) -> Result<HostReply, Error> {
+    let cx = borrow_transform_cx(handle)?;
+    let U32Req { value } = decode_wire(req).map_err(abi_error)?;
+    let Some(ring) = cx.feature_ring(value as usize) else {
+        return Err(Error::new(ErrorKind::NotFound, format!("feature ring {value} out of range")));
+    };
+    let pairs: Vec<[i16; 2]> = ring.iter().map(|p| [p.x, p.y]).collect();
+    Ok(HostReply::payload(pod::encode_i16_pairs(&pairs)))
+}
+
+pub(crate) fn transform_cx_load_aux_feature(handle: u64, req: &[u8]) -> Result<HostReply, Error> {
+    let cx = borrow_transform_cx(handle)?;
+    let U32Req { value } = decode_wire(req).map_err(abi_error)?;
+    let meta = cx.load_aux_feature(value as usize).map_err(|err| Error::invalid_argument(err.to_string()))?;
+    let reply = WireTransformFeatureInfo {
+        feature_index: u32::try_from(meta.feature_index).unwrap_or(u32::MAX),
+        feature_type: wire_feature_type(meta.feature_type),
+        ring_count: u32::try_from(meta.ring_count).unwrap_or(u32::MAX),
+        id: wire_identifier(meta.id),
+        bounds: meta.bounds,
+    };
+    HostReply::wire(&reply)
+}
+
+pub(crate) fn transform_cx_aux_feature_ring(handle: u64, req: &[u8]) -> Result<HostReply, Error> {
+    let cx = borrow_transform_cx(handle)?;
+    let U32Req { value } = decode_wire(req).map_err(abi_error)?;
+    let Some(ring) = cx.aux_feature_ring(value as usize) else {
+        return Err(Error::new(ErrorKind::NotFound, format!("aux feature ring {value} out of range")));
+    };
+    let pairs: Vec<[i16; 2]> = ring.iter().map(|p| [p.x, p.y]).collect();
+    Ok(HostReply::payload(pod::encode_i16_pairs(&pairs)))
+}
+
+pub(crate) fn transform_builder_drop_feature(handle: u64, req: &[u8]) -> Result<HostReply, Error> {
+    let out = borrow_transform_edits(handle)?;
+    let U32Req { value } = decode_wire(req).map_err(abi_error)?;
+    out.drop_feature(value as usize).map_err(|err| Error::invalid_argument(err.to_string()))?;
+    Ok(HostReply::empty())
+}
+
+pub(crate) fn transform_builder_replace_geometry(handle: u64, req: &[u8], payload: &[u8]) -> Result<HostReply, Error> {
+    let out = borrow_transform_edits(handle)?;
+    let TransformBuilderReplaceGeometryReq { feature_index, feature_type, ring_lengths } =
+        decode_wire(req).map_err(abi_error)?;
+    let pairs = pod::decode_i16_pairs(payload).map_err(abi_error)?;
+    let mut rings = Vec::with_capacity(ring_lengths.len());
+    let mut offset = 0usize;
+    for len in ring_lengths {
+        let len = len as usize;
+        let end = offset.checked_add(len).ok_or_else(|| Error::invalid_argument("ring point count overflow"))?;
+        let slice = pairs
+            .get(offset..end)
+            .ok_or_else(|| Error::invalid_argument("replace_geometry payload shorter than ring_lengths"))?;
+        rings.push(slice.iter().map(|&[x, y]| Point::new(x, y)).collect());
+        offset = end;
+    }
+    if offset != pairs.len() {
+        return Err(Error::invalid_argument("replace_geometry payload has trailing points"));
+    }
+    out.replace_geometry(feature_index as usize, from_wire_feature_type(feature_type), GeometryCollection::from(rings))
+        .map_err(|err| Error::invalid_argument(err.to_string()))?;
     Ok(HostReply::empty())
 }

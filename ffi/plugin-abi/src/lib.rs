@@ -136,6 +136,7 @@ mod tests {
             HostOp::RegisterProjection,
             HostOp::RegisterMember,
             HostOp::RegisterRouter,
+            HostOp::RegisterFeatureTransform,
             HostOp::ClockNowNs,
             HostOp::ProgramCreate,
             HostOp::ProgramRelease,
@@ -264,8 +265,17 @@ mod tests {
             HostOp::StyleViewLayers,
             HostOp::StyleViewRootMember,
             HostOp::StyleViewLayerMember,
+            HostOp::StyleViewLayerInfos,
             HostOp::RoutesTarget,
             HostOp::RoutesRoute,
+            HostOp::TransformPlanAttach,
+            HostOp::TransformCxInfo,
+            HostOp::TransformCxLoadFeature,
+            HostOp::TransformCxFeatureRing,
+            HostOp::TransformCxLoadAuxFeature,
+            HostOp::TransformCxAuxFeatureRing,
+            HostOp::TransformBuilderDropFeature,
+            HostOp::TransformBuilderReplaceGeometry,
         ];
         for op in host_ops {
             assert_eq!(HostOp::from_u32(op.as_u32()), Some(op));
@@ -295,6 +305,8 @@ mod tests {
             GuestOp::MemberParse,
             GuestOp::MemberDestroyValue,
             GuestOp::RouterRoute,
+            GuestOp::FeatureTransformPlan,
+            GuestOp::FeatureTransformRun,
         ];
         for op in guest_ops {
             assert_eq!(GuestOp::from_u32(op.as_u32()), Some(op));
@@ -761,7 +773,7 @@ mod tests {
                 guest_count += 1;
             }
         }
-        assert_eq!(host_count, 135, "HostOp count drifted from maplibre_plugin_abi.h");
-        assert_eq!(guest_count, 22, "GuestOp count drifted from maplibre_plugin_abi.h");
+        assert_eq!(host_count, 145, "HostOp count drifted from maplibre_plugin_abi.h");
+        assert_eq!(guest_count, 24, "GuestOp count drifted from maplibre_plugin_abi.h");
     }
 }

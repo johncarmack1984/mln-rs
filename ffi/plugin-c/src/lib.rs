@@ -28,8 +28,8 @@ mod transport;
 
 pub use mln_plugin;
 use mln_plugin::{
-    Error, ExpressionPlugin, LayerPlugin, PluginRegistrar as SdkPluginRegistrar, ProjectionPlugin, Result, StyleMember,
-    TargetRouter,
+    Error, ExpressionPlugin, FeatureTransform, LayerPlugin, PluginRegistrar as SdkPluginRegistrar, ProjectionPlugin,
+    Result, StyleMember, TargetRouter,
 };
 pub use mln_plugin_abi as abi;
 
@@ -98,6 +98,12 @@ impl<'a> PluginRegistrar<'a> {
         Ok(self)
     }
 
+    /// Registers a custom tile-layout [`FeatureTransform`] with the host.
+    pub fn register_feature_transform<T: FeatureTransform>(&mut self, transform: T) -> Result<&mut Self> {
+        extension::register_feature_transform(self.host, transform)?;
+        Ok(self)
+    }
+
     /// Returns the host's current monotonic clock timestamp in nanoseconds on
     /// the same epoch as [`mln_plugin::FrameInfo::time_point_ns`].
     pub fn clock_now_ns(&self) -> Result<i64> {
@@ -128,6 +134,11 @@ impl SdkPluginRegistrar for PluginRegistrar<'_> {
 
     fn add_router_plugin<R: TargetRouter>(&mut self, router: R) -> Result<()> {
         self.register_router(router)?;
+        Ok(())
+    }
+
+    fn add_feature_transform_plugin<T: FeatureTransform>(&mut self, transform: T) -> Result<()> {
+        self.register_feature_transform(transform)?;
         Ok(())
     }
 }

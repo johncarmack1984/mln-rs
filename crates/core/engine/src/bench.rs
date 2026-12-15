@@ -124,6 +124,7 @@ impl TileLayout {
             style: Arc::new(SourceStyle {
                 version: 0,
                 layers,
+                transforms: Arc::default(),
                 global_state: Some(Arc::clone(style.global_state())),
                 font_faces: style_font_faces(style.font_faces().map(|faces| &**faces), None),
                 glyph_pbfs: !style.glyph_url().is_empty(),
@@ -185,6 +186,7 @@ impl TileLayout {
             style: Arc::clone(&self.style),
             available_images: Arc::clone(&self.available_images),
             data: DataInput::Full { key, data: Some(data) },
+            aux_tiles: Vec::new(),
             params: self.params,
             resolved: Arc::clone(&self.resolved),
         };

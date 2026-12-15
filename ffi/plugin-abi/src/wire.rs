@@ -1013,6 +1013,75 @@ pub struct RoutesRouteReq {
     pub target_name: String,
 }
 
+/// Per-layer metadata returned by `HOST_OP_STYLE_VIEW_LAYER_INFOS`.
+#[derive(Clone, Debug, PartialEq, Wire)]
+pub struct StyleViewLayerInfo {
+    pub id: String,
+    pub layer_type: String,
+    pub source: Option<String>,
+    pub source_layer: Option<String>,
+    pub visible: bool,
+    pub min_zoom: f32,
+    pub max_zoom: f32,
+}
+
+/// How a feature transform behaves when its auxiliary source has zero features.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Wire)]
+pub enum WireEmptyAux {
+    #[default]
+    PassThrough,
+    Run,
+}
+
+/// Auxiliary source attachment inside `HOST_OP_TRANSFORM_PLAN_ATTACH`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Wire)]
+pub enum WireTransformAux {
+    #[default]
+    None,
+    Layer(String),
+    Source {
+        source: String,
+        source_layer: String,
+    },
+}
+
+/// `HOST_OP_TRANSFORM_PLAN_ATTACH` (`payload` carries raw `config` bytes).
+#[derive(Clone, Debug, PartialEq, Eq, Wire)]
+pub struct TransformPlanAttachReq {
+    pub target_layer: String,
+    pub aux: WireTransformAux,
+    pub empty_aux: WireEmptyAux,
+}
+
+/// `HOST_OP_TRANSFORM_CX_INFO` (`payload` carries raw `config` bytes).
+#[derive(Clone, Copy, Debug, PartialEq, Wire)]
+pub struct TransformCxInfoReply {
+    pub tile_id: WireTileId,
+    pub zoom: f64,
+    pub feature_count: u32,
+    pub aux_feature_count: u32,
+}
+
+/// Reply for `HOST_OP_TRANSFORM_CX_LOAD_FEATURE` and
+/// `HOST_OP_TRANSFORM_CX_LOAD_AUX_FEATURE`.
+#[derive(Clone, Debug, PartialEq, Eq, Wire)]
+pub struct WireTransformFeatureInfo {
+    pub feature_index: u32,
+    pub feature_type: WireFeatureType,
+    pub ring_count: u32,
+    pub id: Option<WireFeatureId>,
+    pub bounds: Option<[i16; 4]>,
+}
+
+/// `HOST_OP_TRANSFORM_BUILDER_REPLACE_GEOMETRY` (`payload` carries packed
+/// little-endian `[i16; 2]` vertices across all rings in order).
+#[derive(Clone, Debug, PartialEq, Eq, Wire)]
+pub struct TransformBuilderReplaceGeometryReq {
+    pub feature_index: u32,
+    pub feature_type: WireFeatureType,
+    pub ring_lengths: Vec<u32>,
+}
+
 // Guest callback wire messages
 
 /// `GUEST_OP_LAYER_DECODE_RESOURCE` (`payload` carries raw resource file bytes).

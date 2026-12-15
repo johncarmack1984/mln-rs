@@ -963,7 +963,9 @@ mod imp {
             | GuestOp::ProjectionForward
             | GuestOp::ProjectionInverse
             | GuestOp::MemberParse
-            | GuestOp::RouterRoute => {
+            | GuestOp::RouterRoute
+            | GuestOp::FeatureTransformPlan
+            | GuestOp::FeatureTransformRun => {
                 let reg = WASM_STATE
                     .lock()
                     .map_err(|_| Error::invalid_state("wasm plugin state poisoned"))?

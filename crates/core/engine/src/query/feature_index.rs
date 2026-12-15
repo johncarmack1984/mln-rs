@@ -28,6 +28,7 @@ use mln_style::types::{AlignmentType, CirclePitchScaleType, TranslateAnchorType}
 
 use crate::camera::{TileCoordinate, TileProjector, VerticalPerspectiveProjection, View};
 use crate::geo::ScreenCoordinate;
+use crate::layer::feature_transform::TransformedFeatures;
 use crate::layer::render_layer::RenderLayer;
 use crate::placement::Overlap;
 use crate::query::RenderedQueryOptions;
@@ -362,6 +363,9 @@ pub(crate) struct FeatureIndexBuilder {
     origins: Vec<Origin>,
     sort_index: u32,
     bucket_layer_ids: HashMap<String, Vec<String>>,
+    /// Sparse feature-transform edits per bucket leader ID, for buckets whose
+    /// features were modified during layout.
+    transformed_layers: HashMap<String, Arc<TransformedFeatures>>,
     tile_data: Option<TileData>,
 }
 
@@ -375,6 +379,7 @@ impl FeatureIndexBuilder {
             origins: Vec::new(),
             sort_index: 0,
             bucket_layer_ids: HashMap::default(),
+            transformed_layers: HashMap::default(),
             tile_data,
         }
     }
@@ -383,6 +388,13 @@ impl FeatureIndexBuilder {
     /// which a query of the bucket's features looks at.
     pub(crate) fn set_bucket_layer_ids(&mut self, bucket_leader_id: &str, layer_ids: &[String]) {
         self.bucket_layer_ids.insert(bucket_leader_id.to_owned(), layer_ids.to_vec());
+    }
+
+    /// Records sparse feature-transform edits for the bucket whose leader is
+    /// `bucket_leader_id`, so queries hit-test and return transformed geometry
+    /// (and suppress `whole_polygons()` consistently across tile seams).
+    pub(crate) fn set_transformed_layer(&mut self, bucket_leader_id: &str, edits: Arc<TransformedFeatures>) {
+        self.transformed_layers.insert(bucket_leader_id.to_owned(), edits);
     }
 
     /// The index of the origin of features of `source_layer_name` in the
@@ -442,6 +454,7 @@ impl FeatureIndexBuilder {
             boxes: self.boxes,
             origins: self.origins,
             bucket_layer_ids: self.bucket_layer_ids,
+            transformed_layers: self.transformed_layers,
             tile_data: self.tile_data,
         }
     }
@@ -471,6 +484,7 @@ pub struct FeatureIndex {
     boxes: Vec<Bounds>,
     origins: Vec<Origin>,
     bucket_layer_ids: HashMap<String, Vec<String>>,
+    transformed_layers: HashMap<String, Arc<TransformedFeatures>>,
     tile_data: Option<TileData>,
 }
 
@@ -641,6 +655,13 @@ impl FeatureIndex {
             debug_assert!(false, "source layer {source_layer_name} missing");
             return Ok(());
         };
+        let source_layer = match self.transformed_layers.get(bucket_leader_id) {
+            Some(edits) => source_layer.with_edits(Arc::clone(edits)),
+            None => source_layer,
+        };
+        if source_layer.is_dropped(index) {
+            return Ok(());
+        }
         let feature = source_layer.feature(index)?;
         let geometry = feature.geometry()?;
         let source_layer_id = source_layer.name().to_owned();
@@ -753,6 +774,13 @@ impl mln_wire::Wire for FeatureIndex {
         self.bucket_layer_ids().write(w);
         self.entries.write(w);
         self.boxes.write(w);
+        let transformed: VecMap<String, &TransformedFeatures> =
+            self.transformed_layers.iter().map(|(k, v)| (k.clone(), v.as_ref())).collect();
+        transformed.len().write(w);
+        for (leader, edits) in transformed {
+            leader.write(w);
+            edits.write(w);
+        }
     }
 
     fn read(r: &mut mln_wire::Reader<'_>) -> Option<Self> {
@@ -760,6 +788,13 @@ impl mln_wire::Wire for FeatureIndex {
         let bucket_layer_ids = VecMap::<String, Vec<String>>::read(r)?;
         let entries = Vec::<Entry>::read(r)?;
         let boxes = Vec::<Bounds>::read(r)?;
+        let transformed_len = r.length()?;
+        let mut transformed_layers = HashMap::default();
+        for _ in 0..transformed_len {
+            let leader = String::read(r)?;
+            let edits = TransformedFeatures::read(r)?;
+            transformed_layers.insert(leader, Arc::new(edits));
+        }
         if entries.len() != boxes.len() {
             return r.fail("feature index entries and boxes differ in number");
         }
@@ -770,7 +805,15 @@ impl mln_wire::Wire for FeatureIndex {
         if origins.iter().any(|origin| !bucket_layer_ids.contains_key(&origin.bucket_leader_id)) {
             return r.fail("feature index bucket leader unknown");
         }
-        Some(FeatureIndex { tree: OnceLock::new(), entries, boxes, origins, bucket_layer_ids, tile_data: None })
+        Some(FeatureIndex {
+            tree: OnceLock::new(),
+            entries,
+            boxes,
+            origins,
+            bucket_layer_ids,
+            transformed_layers,
+            tile_data: None,
+        })
     }
 }
 

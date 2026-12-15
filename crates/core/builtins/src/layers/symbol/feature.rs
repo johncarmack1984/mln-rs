@@ -37,6 +37,9 @@ pub(crate) struct SymbolFeature {
     pub(crate) icon: Option<Image>,
     pub(crate) sort_key: f32,
     pub(crate) index: usize,
+    /// Whether [`Self::geometry`] is in an overzoomed ancestor tile's units
+    /// (from [`Uncut`](mln_engine::tile::Uncut)) rather than this tile's units.
+    pub(crate) in_ancestor_units: bool,
 }
 
 impl SymbolFeature {
@@ -53,6 +56,7 @@ impl SymbolFeature {
             icon: None,
             sort_key: 0.0,
             index: 0,
+            in_ancestor_units: false,
         }
     }
 

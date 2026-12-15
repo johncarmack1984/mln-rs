@@ -16,8 +16,24 @@ use crate::text::glyph_store::GlyphWait;
 use crate::tile::TileData;
 use crate::tile_store::contents::Answer;
 use crate::tile_store::layer_resources::LayerResourceWait;
-use crate::worker::job::{DataKey, JobId, JobResult, SourceStyle};
+use crate::worker::job::{DataKey, JobId, JobResult, SourceKey, SourceStyle};
 use crate::worker::tile_workers::Lane;
+
+/// One resolved auxiliary tile input for a target tile's layout job.
+#[derive(Clone)]
+pub(crate) struct ResolvedAuxTile {
+    pub(crate) source: SourceKey,
+    pub(crate) data: Option<LoadedGeometry>,
+    pub(crate) known_empty: bool,
+}
+
+/// Snapshot of one auxiliary source's data state when a layout last ran.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AuxSnapshot {
+    pub(crate) source: SourceKey,
+    pub(crate) data_key: Option<DataKey>,
+    pub(crate) known_empty: bool,
+}
 
 pub(crate) enum Pipeline {
     Layout(Box<Layout>),
@@ -33,6 +49,8 @@ pub(crate) struct Layout {
     pub(crate) style: Option<Arc<SourceStyle>>,
     /// `first_load` is set as each job starts.
     pub(crate) params: LayoutParams,
+    /// External auxiliary tile snapshots used by the latest layout attempt.
+    pub(crate) last_aux: Vec<AuxSnapshot>,
     pub(crate) work: LayoutWork,
 }
 
@@ -71,6 +89,8 @@ pub(crate) struct Running {
     pub(crate) answer: Answer,
     /// The images that existed as the job started.
     pub(crate) images: Arc<VecSet<String>>,
+    /// Auxiliary data keys sent with this job (forgotten on `NeedsData`).
+    pub(crate) aux_keys: Vec<DataKey>,
 }
 
 #[derive(Default)]
@@ -137,6 +157,7 @@ impl Pipeline {
                 data: None,
                 style: None,
                 params,
+                last_aux: Vec::new(),
                 work: LayoutWork::Idle,
             })),
             TileKind::Raster => decode(None),

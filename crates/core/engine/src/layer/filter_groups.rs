@@ -304,6 +304,9 @@ impl FilterGroups {
         context: &EvaluationContext<'_>,
         passes: impl Fn(&dyn GeometryTileFeature) -> bool,
     ) -> Option<Selected> {
+        if layer.is_transformed() {
+            return None;
+        }
         if let Some(equality) = filter.equality() {
             // A literal that no value equals (NaN) is left to the filter.
             if !is_indexable_literal(equality.value) {

@@ -6,6 +6,7 @@
 mod cover;
 mod query;
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,6 +15,7 @@ use mln_style::crs::{WorldBox, WorldMapping};
 use mln_style::geo::{LatLngBounds, WrapMode};
 use mln_style::property::value::PropertyValue;
 use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
+use mln_style::tile_id::CanonicalTileID;
 use mln_style::time::Instant;
 use mln_style::{Source, constants};
 
@@ -23,6 +25,7 @@ use self::cover::{
 use crate::camera::ApparentZoom;
 use crate::draw::context::Context;
 use crate::draw::dynamic_texture_atlas::DynamicTextureAtlas;
+use crate::layer::feature_transform::SourceTransforms;
 use crate::layer::layer_drawing::ChangedBuckets;
 use crate::layer::layer_type::ErasedEvaluatedLayer;
 use crate::layer::tile_layout::LayoutParams;
@@ -63,11 +66,16 @@ const GLOBE_BASE_LEVEL_MAX_RADIUS: f64 = 2.0;
 pub(crate) struct CoverUpdate<'a, 'p> {
     /// The source's visible layers, in style order.
     pub(crate) layers: &'a [Arc<dyn ErasedEvaluatedLayer>],
+    /// Feature transforms attached to `layers` in this style version.
+    pub(crate) transforms: &'a SourceTransforms,
     pub(crate) needs_rendering: bool,
     pub(crate) needs_relayout: bool,
     /// The DEM tiles that the terrain reads, of the terrain's source: they
     /// are kept loaded, with or without a layer, and render nothing.
     pub(crate) terrain_reads: &'a [DataTileID],
+    /// Auxiliary geometry tiles kept loaded for feature transforms on other
+    /// sources, with or without visible layers of their own.
+    pub(crate) aux_reads: &'a [DataTileID],
     pub(crate) parameters: &'a TileParameters<'p>,
     pub(crate) style_source: &'a Source,
     /// What the source's origin said its tiles cover.
@@ -202,6 +210,9 @@ pub(crate) struct SourceTiles {
     /// The source's bounds in the world square of a registered projection,
     /// with the mapping and the bounds it was found for.
     bounds_world_box: Option<(WorldMapping, LatLngBounds, WorldBox)>,
+    /// The source-bounds tile range computed by the last cover update, used
+    /// when resolving auxiliary tiles against this source.
+    last_tile_range: Option<TileRange>,
     /// What each cover update builds, kept for the allocations.
     scratch: CoverScratch,
     /// The last update's ideal cover, inside the source's bounds, for the
@@ -227,6 +238,7 @@ impl SourceTiles {
             max_content_elevation: 0.0,
             style: None,
             bounds_world_box: None,
+            last_tile_range: None,
             scratch: CoverScratch::default(),
             #[cfg(feature = "bench")]
             ideal: Vec::new(),
@@ -254,6 +266,16 @@ impl SourceTiles {
 
     pub(crate) fn is_in_cover(&self, id: &DataTileID) -> bool {
         self.tiles.get(id).is_some_and(|slot| !slot.place.is_cached())
+    }
+
+    pub(crate) fn source_style_ref(&self) -> Option<&Arc<SourceStyle>> {
+        self.style.as_ref()
+    }
+
+    /// Whether `canonical` lies within the source bounds computed by the last
+    /// cover update (always `true` for unbounded sources).
+    pub(crate) fn contains_in_bounds(&self, canonical: &CanonicalTileID) -> bool {
+        self.last_tile_range.is_none_or(|range| range.contains(canonical))
     }
 
     /// Tile `id`, with where it is among the tiles (`contents_at`).
@@ -420,7 +442,9 @@ impl SourceTiles {
         let parameters = update.parameters;
         self.world_wraps = parameters.view.world().wraps();
         let subdivision_granularity = parameters.subdivision_granularity;
-        let relayout = update.needs_relayout || subdivision_granularity != self.last_subdivision_granularity;
+        let transforms_changed = self.style.as_ref().is_some_and(|prev| *prev.transforms != *update.transforms);
+        let relayout =
+            update.needs_relayout || transforms_changed || subdivision_granularity != self.last_subdivision_granularity;
         self.last_subdivision_granularity = subdivision_granularity;
         self.info.synchronous = update.cover.synchronous;
 
@@ -431,7 +455,7 @@ impl SourceTiles {
 
         // Nothing renders or reads them: the cover's tiles go to the cache,
         // or go.
-        if !update.needs_rendering && update.terrain_reads.is_empty() {
+        if !update.needs_rendering && update.terrain_reads.is_empty() && update.aux_reads.is_empty() {
             self.release_cover_when_idle(relayout, ctx);
             return;
         }
@@ -440,6 +464,7 @@ impl SourceTiles {
 
         let fade = self.tile_fade(update);
         let desired = self.compute_desired_covers(update);
+        self.last_tile_range = desired.tile_range;
 
         #[cfg(feature = "bench")]
         {
@@ -482,6 +507,7 @@ impl SourceTiles {
         self.rendered.clear();
         self.occluders.clear();
         self.clip_occluders.clear();
+        self.last_tile_range = None;
         #[cfg(feature = "bench")]
         self.ideal.clear();
     }
@@ -626,12 +652,23 @@ impl SourceTiles {
         ctx: &mut StoreContext,
     ) {
         let parameters = update.parameters;
-        let style = self.source_style(update.layers, parameters);
+        let style = self.source_style(update.layers, update.transforms, parameters);
+
+        let data_reads: Cow<'_, [DataTileID]> = if update.aux_reads.is_empty() {
+            Cow::Borrowed(update.terrain_reads)
+        } else if update.terrain_reads.is_empty() {
+            Cow::Borrowed(update.aux_reads)
+        } else {
+            let mut combined = Vec::with_capacity(update.terrain_reads.len() + update.aux_reads.len());
+            combined.extend_from_slice(update.terrain_reads);
+            combined.extend_from_slice(update.aux_reads);
+            Cow::Owned(combined)
+        };
 
         let request = CoverRequest {
             ideal: &desired.ideal,
             coarse: &desired.coarse,
-            terrain_reads: update.terrain_reads,
+            terrain_reads: &data_reads,
             zoom_range: update.cover.zoom_range,
             max_parent_overscale_factor: update.style_source.common().max_overscale_factor,
             tile_range: desired.tile_range.as_ref(),
@@ -650,7 +687,8 @@ impl SourceTiles {
                 .iter()
                 .map(|id| id.data_id())
                 .chain(desired.coarse.iter().copied())
-                .chain(update.terrain_reads.iter().copied()),
+                .chain(update.terrain_reads.iter().copied())
+                .chain(update.aux_reads.iter().copied()),
         );
 
         // `CoverTileStorage` runs inline creation, non-downgrading necessity
@@ -777,7 +815,8 @@ impl SourceTiles {
                 * 0.5) as usize;
             // A tilted view holds more tiles than its size suggests, and as it
             // turns it passes over more again.
-            let view_cache_size = (desired.ideal.len() + update.terrain_reads.len()) * VIEWS_CACHED;
+            let view_cache_size =
+                (desired.ideal.len() + update.terrain_reads.len() + update.aux_reads.len()) * VIEWS_CACHED;
             self.cache_set_size(conservative_cache_size.max(view_cache_size), ctx);
         } else {
             self.cache_set_size(0, ctx);
@@ -1123,19 +1162,21 @@ impl SourceTiles {
     fn source_style(
         &mut self,
         layers: &[Arc<dyn ErasedEvaluatedLayer>],
+        transforms: &SourceTransforms,
         parameters: &TileParameters<'_>,
     ) -> Arc<SourceStyle> {
         let global_state = parameters.global_state.as_ref();
         let font_faces = parameters.font_faces.as_ref();
         let world = parameters.view.world();
         match &self.style {
-            Some(style) if style.is(layers, global_state, font_faces, parameters.glyph_pbfs, world) => {
+            Some(style) if style.is(layers, transforms, global_state, font_faces, parameters.glyph_pbfs, world) => {
                 Arc::clone(style)
             }
             previous => {
                 let style = Arc::new(SourceStyle {
                     version: previous.as_ref().map_or(0, |style| style.version + 1),
                     layers: layers.to_vec(),
+                    transforms: Arc::new(transforms.clone()),
                     global_state: global_state.cloned(),
                     font_faces: font_faces.cloned(),
                     glyph_pbfs: parameters.glyph_pbfs,
@@ -1172,6 +1213,7 @@ impl SourceTiles {
         self.rendered.clear();
         self.occluders.clear();
         self.clip_occluders.clear();
+        self.last_tile_range = None;
         for (_, slot) in std::mem::take(&mut self.tiles) {
             retire(&self.info, slot.tile, ctx);
         }

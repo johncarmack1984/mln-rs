@@ -40,8 +40,11 @@ fn images() -> Arc<VecSet<String>> {
 fn memoized(style: &Arc<SourceStyle>, images: &Arc<VecSet<String>>) -> Memoized {
     let input = LayoutInput {
         id: OverscaledTileID::from_zxy(0, 0, 0),
+        primary_source: SourceKey(1),
         layers: None,
         groups: style.layer_groups(),
+        transforms: &style.transforms,
+        aux_tiles: &[],
         global_state: None,
         font_faces: None,
         glyph_pbfs: true,
@@ -82,6 +85,7 @@ fn run(
         style: Arc::clone(style),
         available_images: Arc::clone(images),
         data: DataInput::Full { key, data: Some(point()) },
+        aux_tiles: Vec::new(),
         params: params(),
         resolved: Arc::new(resolved),
     };

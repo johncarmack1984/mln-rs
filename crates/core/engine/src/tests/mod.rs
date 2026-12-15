@@ -468,6 +468,7 @@ pub(crate) fn style(
     std::sync::Arc::new(crate::worker::job::SourceStyle {
         version: 0,
         layers: layers.to_vec(),
+        transforms: std::sync::Arc::default(),
         global_state: None,
         font_faces: None,
         glyph_pbfs: true,

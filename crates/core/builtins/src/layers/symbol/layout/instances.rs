@@ -258,7 +258,8 @@ impl SymbolLayout {
             box_scale: text_max_box_scale,
         };
 
-        if let Some(cut) = self.cut
+        if feature.in_ancestor_units
+            && let Some(cut) = self.cut
             && self.add_whole_feature(
                 cut,
                 &symbols,

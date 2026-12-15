@@ -3,25 +3,36 @@
 
 use core::any::Any;
 use core::cell::UnsafeCell;
+use std::borrow::Cow;
 #[expect(clippy::disallowed_types, reason = "mln-rs-plugin-c intentionally avoids mln-rs-style dependency")]
 use std::collections::HashMap;
 #[expect(clippy::disallowed_types, reason = "mln-rs-plugin-c intentionally avoids parking_lot dependency")]
 use std::sync::{Arc, LazyLock, RwLock};
 
-use mln_plugin::backend::{CompiledExprHandle, ExprCompileCxBackend, RoutesBackend, StyleViewBackend};
-use mln_plugin::{
-    Color, CompiledExpr, Error, ExprCompileCx, Result, Routes, StyleMember, StyleView, TargetRouter,
-    TextureChannelType, Vec2,
+use mln_plugin::backend::{
+    CompiledExprHandle, ExprCompileCxBackend, FeatureTransformBuilderBackend, FeatureTransformCxBackend, RoutesBackend,
+    StyleViewBackend, TransformPlanBackend,
 };
-use mln_plugin_abi::json::{MemberDescJson, RouterDescJson};
-use mln_plugin_abi::pod::{self, MemberParseReqPod, RouterRouteReqPod};
+use mln_plugin::{
+    Color, CompiledExpr, EmptyAux, Error, ExprCompileCx, FeatureTransform, FeatureTransformBuilder, FeatureTransformCx,
+    FeatureType, PointI16, Result, Routes, StyleMember, StyleView, TargetRouter, TextureChannelType, TileId,
+    TransformAux, TransformFeatureInfo, TransformPlan, Vec2,
+};
+use mln_plugin_abi::json::{FeatureTransformDescJson, MemberDescJson, RouterDescJson};
+use mln_plugin_abi::pod::{
+    self, FeatureTransformPlanReqPod, FeatureTransformRunReqPod, MemberParseReqPod, RouterRouteReqPod,
+};
 use mln_plugin_abi::wire::{
     CompiledExprKind, ExprCompileReq, MemberValueRef, NameReq, OptionalMemberValueReply, RoutesRouteReq,
-    RoutesTargetReq, StyleViewLayerMemberReq,
+    RoutesTargetReq, StyleViewLayerInfo, StyleViewLayerMemberReq, TransformBuilderReplaceGeometryReq,
+    TransformCxInfoReply, TransformPlanAttachReq, U32Req, WireEmptyAux, WireTransformAux, WireTransformFeatureInfo,
 };
 use mln_plugin_abi::{GuestOp, HostOp};
 
-use crate::convert::{abi_err, member_place_to_json, texture_channel_type_to_wire};
+use crate::convert::{
+    abi_err, feature_id_from_wire, feature_type_from_wire, feature_type_to_wire, member_place_to_json,
+    texture_channel_type_to_wire, tile_id_from_wire,
+};
 use crate::transport::{GuestRegistration, GuestReply, HostClient, next_guest_handle};
 
 type SharedMemberValue = Arc<Box<dyn Any + Send + Sync>>;
@@ -186,14 +197,31 @@ pub(crate) fn register_member<M: StyleMember>(host: HostClient, member: M) -> Re
 struct AbiStyleView {
     host: HostClient,
     handle: u64,
-    layers: Vec<String>,
+    layers: Vec<StyleViewLayerInfo>,
     members: MemberBorrowCache,
 }
 
 impl AbiStyleView {
     fn new(host: HostClient, handle: u64) -> Self {
-        let layers =
-            host.call_wire_no_req::<Vec<String>>(HostOp::StyleViewLayers, handle).map(|(v, _)| v).unwrap_or_default();
+        let layers = match host.call_wire_no_req::<Vec<StyleViewLayerInfo>>(HostOp::StyleViewLayerInfos, handle) {
+            Ok((v, _)) => v,
+            Err(_) => host
+                .call_wire_no_req::<Vec<String>>(HostOp::StyleViewLayers, handle)
+                .map(|(ids, _)| {
+                    ids.into_iter()
+                        .map(|id| StyleViewLayerInfo {
+                            id,
+                            layer_type: String::new(),
+                            source: None,
+                            source_layer: None,
+                            visible: true,
+                            min_zoom: 0.0,
+                            max_zoom: 24.0,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        };
         Self { host, handle, layers, members: MemberBorrowCache::new() }
     }
 }
@@ -212,7 +240,28 @@ impl StyleViewBackend for AbiStyleView {
     }
 
     fn layer_id(&self, index: usize) -> Option<&str> {
-        self.layers.get(index).map(String::as_str)
+        self.layers.get(index).map(|layer| layer.id.as_str())
+    }
+
+    fn layer_type(&self, index: usize) -> Option<&str> {
+        self.layers.get(index).map(|layer| layer.layer_type.as_str())
+    }
+
+    fn layer_source(&self, index: usize) -> Option<&str> {
+        self.layers.get(index)?.source.as_deref()
+    }
+
+    fn layer_source_layer(&self, index: usize) -> Option<&str> {
+        self.layers.get(index)?.source_layer.as_deref()
+    }
+
+    fn layer_visible(&self, index: usize) -> bool {
+        self.layers.get(index).is_some_and(|layer| layer.visible)
+    }
+
+    fn layer_zoom_range(&self, index: usize) -> Option<(f32, f32)> {
+        let layer = self.layers.get(index)?;
+        Some((layer.min_zoom, layer.max_zoom))
     }
 
     fn layer_member_any(&self, index: usize, name: &str) -> Option<&(dyn Any + Send + Sync)> {
@@ -286,6 +335,204 @@ impl<R: TargetRouter> GuestRegistration for RouterReg<R> {
 pub(crate) fn register_router<R: TargetRouter>(host: HostClient, router: R) -> Result<()> {
     let desc_json = mln_plugin_abi::encode_json(&RouterDescJson::default()).map_err(abi_err)?;
     host.register(HostOp::RegisterRouter, &desc_json, Arc::new(RouterReg { router }))?;
+    Ok(())
+}
+
+// Feature transforms
+
+struct AbiTransformPlan {
+    host: HostClient,
+    handle: u64,
+}
+
+impl TransformPlanBackend for AbiTransformPlan {
+    fn attach(&mut self, target_layer: &str, aux: TransformAux<'_>, config: &[u8], empty_aux: EmptyAux) -> Result<()> {
+        let aux = match aux {
+            TransformAux::None => WireTransformAux::None,
+            TransformAux::Layer(id) => WireTransformAux::Layer(id.to_owned()),
+            TransformAux::Source { source, source_layer } => {
+                WireTransformAux::Source { source: source.to_owned(), source_layer: source_layer.to_owned() }
+            }
+        };
+        let empty_aux = match empty_aux {
+            EmptyAux::PassThrough => WireEmptyAux::PassThrough,
+            EmptyAux::Run => WireEmptyAux::Run,
+        };
+        let req = TransformPlanAttachReq { target_layer: target_layer.to_owned(), aux, empty_aux };
+        let _ = self.host.call_wire_no_reply(HostOp::TransformPlanAttach, self.handle, &req, config)?;
+        Ok(())
+    }
+}
+
+fn transform_feature_info_from_wire(info: WireTransformFeatureInfo) -> TransformFeatureInfo {
+    TransformFeatureInfo {
+        feature_index: info.feature_index as usize,
+        feature_type: feature_type_from_wire(info.feature_type),
+        ring_count: info.ring_count as usize,
+        id: info.id.map(feature_id_from_wire),
+        bounds: info.bounds,
+    }
+}
+
+struct AbiTransformCx {
+    host: HostClient,
+    handle: u64,
+    tile_id: TileId,
+    zoom: f64,
+    feature_count: usize,
+    aux_feature_count: usize,
+    config: Vec<u8>,
+}
+
+impl AbiTransformCx {
+    fn new(host: HostClient, handle: u64) -> Result<Self> {
+        let (info, config): (TransformCxInfoReply, Vec<u8>) = host.call_wire_no_req(HostOp::TransformCxInfo, handle)?;
+        Ok(Self {
+            host,
+            handle,
+            tile_id: tile_id_from_wire(info.tile_id),
+            zoom: info.zoom,
+            feature_count: info.feature_count as usize,
+            aux_feature_count: info.aux_feature_count as usize,
+            config,
+        })
+    }
+
+    fn read_ring(&self, op: HostOp, ring_index: usize) -> Option<Cow<'_, [PointI16]>> {
+        let value = u32::try_from(ring_index).ok()?;
+        let payload = self.host.call_wire_no_reply(op, self.handle, &U32Req { value }, &[]).ok()?;
+        let pairs = pod::decode_i16_pairs(&payload).ok()?;
+        Some(Cow::Owned(pairs.into_iter().map(|[x, y]| PointI16::new(x, y)).collect()))
+    }
+}
+
+impl FeatureTransformCxBackend for AbiTransformCx {
+    fn tile_id(&self) -> TileId {
+        self.tile_id
+    }
+
+    fn zoom(&self) -> f64 {
+        self.zoom
+    }
+
+    fn config(&self) -> &[u8] {
+        &self.config
+    }
+
+    fn feature_count(&self) -> usize {
+        self.feature_count
+    }
+
+    fn load_feature(&mut self, index: usize) -> Result<TransformFeatureInfo> {
+        let value = u32::try_from(index).map_err(|_| Error::invalid_argument("feature index exceeds u32::MAX"))?;
+        let (info, _): (WireTransformFeatureInfo, _) =
+            self.host.call_wire(HostOp::TransformCxLoadFeature, self.handle, &U32Req { value }, &[])?;
+        Ok(transform_feature_info_from_wire(info))
+    }
+
+    fn feature_ring(&self, ring_index: usize) -> Option<Cow<'_, [PointI16]>> {
+        self.read_ring(HostOp::TransformCxFeatureRing, ring_index)
+    }
+
+    fn aux_feature_count(&self) -> usize {
+        self.aux_feature_count
+    }
+
+    fn load_aux_feature(&mut self, index: usize) -> Result<TransformFeatureInfo> {
+        let value = u32::try_from(index).map_err(|_| Error::invalid_argument("aux feature index exceeds u32::MAX"))?;
+        let (info, _): (WireTransformFeatureInfo, _) =
+            self.host.call_wire(HostOp::TransformCxLoadAuxFeature, self.handle, &U32Req { value }, &[])?;
+        Ok(transform_feature_info_from_wire(info))
+    }
+
+    fn aux_feature_ring(&self, ring_index: usize) -> Option<Cow<'_, [PointI16]>> {
+        self.read_ring(HostOp::TransformCxAuxFeatureRing, ring_index)
+    }
+}
+
+struct AbiTransformBuilder {
+    host: HostClient,
+    handle: u64,
+}
+
+impl FeatureTransformBuilderBackend for AbiTransformBuilder {
+    fn drop_feature(&mut self, index: usize) -> Result<()> {
+        let value = u32::try_from(index).map_err(|_| Error::invalid_argument("feature index exceeds u32::MAX"))?;
+        let _ =
+            self.host.call_wire_no_reply(HostOp::TransformBuilderDropFeature, self.handle, &U32Req { value }, &[])?;
+        Ok(())
+    }
+
+    fn replace_geometry(&mut self, index: usize, feature_type: FeatureType, rings: &[&[PointI16]]) -> Result<()> {
+        let feature_index =
+            u32::try_from(index).map_err(|_| Error::invalid_argument("feature index exceeds u32::MAX"))?;
+        let mut ring_lengths = Vec::with_capacity(rings.len());
+        let mut total_points = 0usize;
+        for ring in rings {
+            let len = u32::try_from(ring.len()).map_err(|_| Error::invalid_argument("ring length exceeds u32::MAX"))?;
+            ring_lengths.push(len);
+            total_points = total_points.saturating_add(ring.len());
+        }
+        let mut pairs = Vec::with_capacity(total_points);
+        for ring in rings {
+            pairs.extend(ring.iter().map(|p| [p.x, p.y]));
+        }
+        let payload = pod::encode_i16_pairs(&pairs);
+        let req = TransformBuilderReplaceGeometryReq {
+            feature_index,
+            feature_type: feature_type_to_wire(feature_type),
+            ring_lengths,
+        };
+        let _ = self.host.call_wire_no_reply(HostOp::TransformBuilderReplaceGeometry, self.handle, &req, &payload)?;
+        Ok(())
+    }
+}
+
+struct FeatureTransformReg<T: FeatureTransform> {
+    transform: T,
+}
+
+impl<T: FeatureTransform> GuestRegistration for FeatureTransformReg<T> {
+    fn invoke(
+        &self,
+        host: HostClient,
+        op: GuestOp,
+        _handle: u64,
+        request: &[u8],
+        _payload: &[u8],
+    ) -> Result<GuestReply> {
+        match op {
+            GuestOp::FeatureTransformPlan => {
+                let req = FeatureTransformPlanReqPod::from_bytes(request).map_err(abi_err)?;
+                let style_backend = AbiStyleView::new(host, req.style_view);
+                let style_view = StyleView::from_backend(&style_backend);
+                let mut plan_backend = AbiTransformPlan { host, handle: req.plan };
+                let mut plan = TransformPlan::from_backend(&mut plan_backend);
+                self.transform.plan(&style_view, &mut plan);
+                Ok(GuestReply::empty())
+            }
+            GuestOp::FeatureTransformRun => {
+                let req = FeatureTransformRunReqPod::from_bytes(request).map_err(abi_err)?;
+                let mut cx_backend = AbiTransformCx::new(host, req.cx)?;
+                let mut cx = FeatureTransformCx::from_backend(&mut cx_backend);
+                let mut builder_backend = AbiTransformBuilder { host, handle: req.builder };
+                let mut builder = FeatureTransformBuilder::from_backend(&mut builder_backend);
+                self.transform.transform(&mut cx, &mut builder)?;
+                Ok(GuestReply::empty())
+            }
+            _ => Err(Error::unsupported("unsupported guest opcode for FeatureTransform")),
+        }
+    }
+}
+
+pub(crate) fn register_feature_transform<T: FeatureTransform>(host: HostClient, transform: T) -> Result<()> {
+    let name = transform.name();
+    if name.is_empty() {
+        return Err(Error::invalid_argument("feature transform name must not be empty"));
+    }
+    let desc = FeatureTransformDescJson { name: name.to_owned() };
+    let desc_json = mln_plugin_abi::encode_json(&desc).map_err(abi_err)?;
+    host.register(HostOp::RegisterFeatureTransform, &desc_json, Arc::new(FeatureTransformReg { transform }))?;
     Ok(())
 }
 

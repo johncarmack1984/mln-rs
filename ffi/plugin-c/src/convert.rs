@@ -272,6 +272,16 @@ pub(crate) const fn feature_type_from_wire(ft: WireFeatureType) -> FeatureType {
 }
 
 #[must_use]
+pub(crate) const fn feature_type_to_wire(ft: FeatureType) -> WireFeatureType {
+    match ft {
+        FeatureType::Unknown => WireFeatureType::Unknown,
+        FeatureType::Point => WireFeatureType::Point,
+        FeatureType::LineString => WireFeatureType::LineString,
+        FeatureType::Polygon => WireFeatureType::Polygon,
+    }
+}
+
+#[must_use]
 pub(crate) fn feature_id_from_wire(id: WireFeatureId) -> FeatureId {
     match id {
         WireFeatureId::U64(v) => FeatureId::U64(v),
@@ -777,6 +787,7 @@ pub(crate) fn layer_desc_to_json(desc: &LayerDesc<'_>) -> LayerDescJson {
         LayerInput::Frame => LayerInputJson::Frame,
         LayerInput::ViewportTiles => LayerInputJson::ViewportTiles,
         LayerInput::GeometryTiles => LayerInputJson::GeometryTiles,
+        LayerInput::GeometryData => LayerInputJson::GeometryData,
         LayerInput::RasterTiles => LayerInputJson::RasterTiles,
         LayerInput::RasterDemTiles => LayerInputJson::RasterDemTiles,
         LayerInput::SourceTiles => LayerInputJson::SourceTiles,

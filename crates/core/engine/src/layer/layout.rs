@@ -203,7 +203,8 @@ impl<'a, T: StyleLayerType> LayoutCx<'a, T> {
             filter.evaluate(&EvaluationContext { feature: Some(feature), ..context })
         };
         let selected = self.parameters.filter_groups.select(&leader.source_layer, layer, filter, &context, passes);
-        Selection { selected, filter, context }
+        let dropped = layer.edits().filter(|edits| edits.has_drops()).cloned();
+        Selection { selected, dropped, filter, context }
     }
 
     /// Asks for the style's image `id`, as `kind`, unless it is asked for.
@@ -225,42 +226,49 @@ pub struct Selection<'a> {
     /// Which features matched where feature groups or an equality index
     /// answered the filter; `None` where it evaluates each feature.
     selected: Option<Selected>,
+    /// Sparse feature-transform edits containing dropped features, skipped by
+    /// `candidates` / `indexes` / `may_select`.
+    dropped: Option<Arc<crate::layer::feature_transform::TransformedFeatures>>,
     filter: &'a Filter,
     context: EvaluationContext<'a>,
 }
 
 /// Iterates candidate feature indices of a [`Selection`] in ascending order.
-pub struct Candidates<'a>(SelectedIter<'a>);
+pub struct Candidates<'a> {
+    iter: SelectedIter<'a>,
+    dropped: Option<&'a crate::layer::feature_transform::TransformedFeatures>,
+}
 
 impl Iterator for Candidates<'_> {
     type Item = usize;
 
     #[inline]
     fn next(&mut self) -> Option<usize> {
-        self.0.next()
+        self.iter.by_ref().find(|&index| self.dropped.is_none_or(|d| !d.is_dropped(index)))
     }
 }
 
 impl Selection<'_> {
     /// Iterates the candidate feature indices of a layer of length `len` in
     /// ascending order, skipping features already rejected by feature groups
-    /// or an equality index.
+    /// or an equality index, as well as features dropped by a feature transform.
     #[inline]
     pub fn candidates(&self, len: usize) -> Candidates<'_> {
-        Candidates(match &self.selected {
+        let iter = match &self.selected {
             Some(selected) => selected.candidates(len),
             None => SelectedIter::Range(0..len),
-        })
+        };
+        Candidates { iter, dropped: self.dropped.as_deref() }
     }
 
     /// The indexes of the selected features of `layer`, in feature order,
     /// decoding only those that the filter evaluates.
     pub fn indexes(&self, layer: &TileLayer<'_>) -> Result<Vec<usize>, Error> {
-        if let Some(selected) = &self.selected {
-            return Ok(selected.candidates(layer.len()).collect());
+        if self.selected.is_some() {
+            return Ok(self.candidates(layer.len()).collect());
         }
         let mut indexes = Vec::new();
-        for i in 0..layer.len() {
+        for i in self.candidates(layer.len()) {
             if self.filter.evaluate(&EvaluationContext { feature: Some(&layer.feature(i)?), ..self.context }) {
                 indexes.push(i);
             }
@@ -269,11 +277,13 @@ impl Selection<'_> {
     }
 
     /// Whether the filter may select the feature at `index`: false for one
-    /// that its feature group's evaluation rejected, which needn't decode.
+    /// that its feature group's evaluation rejected or a transform dropped,
+    /// which needn't decode.
     #[inline]
     #[must_use]
     pub fn may_select(&self, index: usize) -> bool {
-        self.selected.as_ref().is_none_or(|selected| selected.contains(index))
+        self.dropped.as_ref().is_none_or(|d| !d.is_dropped(index))
+            && self.selected.as_ref().is_none_or(|selected| selected.contains(index))
     }
 
     /// Whether the filter selects `feature`, a feature that it

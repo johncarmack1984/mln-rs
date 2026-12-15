@@ -579,11 +579,14 @@ fn synchronous_missing_during_refresh_re_plans_to_parent_fallback() {
         };
         let (tiles, ctx) = store.source_mut(key).unwrap();
         let cover = tiles.update_origin(&source, ctx, &map, false).expect("cover");
+        let transforms = crate::layer::feature_transform::SourceTransforms::default();
         let update = CoverUpdate {
             layers: &layers,
+            transforms: &transforms,
             needs_rendering: true,
             needs_relayout: false,
             terrain_reads: &[],
+            aux_reads: &[],
             parameters: &params,
             style_source: &source,
             cover,

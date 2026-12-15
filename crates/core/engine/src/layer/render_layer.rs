@@ -1298,6 +1298,12 @@ pub trait RenderLayer {
     /// The order the layer draws its source's tiles in.
     fn tile_order(&self) -> TileOrder;
 
+    /// Whether this layer renders its own source's tiles (false for data-only
+    /// modifier layers such as `LayerInput::GeometryData`).
+    fn renders_source(&self) -> bool {
+        true
+    }
+
     /// Makes `style`, the changed style of the layer (of the same id and
     /// type), the layer's, drops the draws, which were built for the
     /// previous style's values, with the tile values unless the layer keeps

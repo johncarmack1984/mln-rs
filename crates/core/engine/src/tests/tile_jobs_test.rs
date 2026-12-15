@@ -577,6 +577,7 @@ fn a_panicking_native_job_fails() {
         style: style(&[mistyped]),
         available_images: Arc::default(),
         data: DataInput::Full { key, data: Some(points()) },
+        aux_tiles: Vec::new(),
         params: LayoutParams {
             mode: MapMode::Static,
             pixel_ratio: 1.0,

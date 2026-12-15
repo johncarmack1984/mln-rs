@@ -542,6 +542,7 @@ pub struct DynamicLayerConfig {
     pub terrain: OnTerrain,
     pub volume: bool,
     pub picks_tiles: bool,
+    pub data_only: bool,
     pub reads_style_images: bool,
     pub participates_in_placement: bool,
 }
@@ -556,6 +557,7 @@ impl DynamicLayerConfig {
             terrain: OnTerrain::Flat,
             volume: false,
             picks_tiles: false,
+            data_only: false,
             reads_style_images: false,
             participates_in_placement: false,
         }
@@ -1338,7 +1340,7 @@ impl ErasedLayerType for DynamicLayerType {
         group: &[Arc<dyn ErasedEvaluatedLayer>],
         parameters: LayoutParameters<'_>,
     ) -> Result<Option<Box<dyn ErasedLayout>>, Error> {
-        if self.config.style.info().source != SourceKind::Geometry {
+        if self.config.style.info().source != SourceKind::Geometry || self.config.data_only {
             return Ok(None);
         }
         let Some(layer_type) = self.static_ref() else {
@@ -1376,10 +1378,13 @@ impl ErasedLayerType for DynamicLayerType {
             |feature| filter.evaluate(&EvaluationContext { feature: Some(feature), ..filter_context }),
         );
         let selected_features = if let Some(mask) = selected_mask {
-            mask.candidates(tile_layer.len()).collect()
+            mask.candidates(tile_layer.len()).filter(|&i| !tile_layer.is_dropped(i)).collect()
         } else {
             let mut selected_features = Vec::new();
             for i in 0..tile_layer.len() {
+                if tile_layer.is_dropped(i) {
+                    continue;
+                }
                 if filter.evaluate(&EvaluationContext { feature: Some(&tile_layer.feature(i)?), ..filter_context }) {
                     selected_features.push(i);
                 }
@@ -1599,6 +1604,10 @@ impl RenderLayer for DynamicHosted {
 
     fn tile_order(&self) -> TileOrder {
         self.layer_type.config.tile_order
+    }
+
+    fn renders_source(&self) -> bool {
+        !self.layer_type.config.data_only
     }
 
     fn restyle(&mut self, parameters: &TransitionParameters, style: &Arc<dyn ErasedLayerStyle>) {

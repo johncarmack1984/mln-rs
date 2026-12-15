@@ -2,22 +2,35 @@
 //! [`mln_plugin::CompiledExpr`], and [`mln_plugin::TargetRouter`].
 
 use std::any::Any;
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use mln_gfx::types::TextureChannelDataType;
-use mln_plugin::backend::{CompiledExprHandle, ExprCompileCxBackend, RoutesBackend, StyleViewBackend};
+use mln_plugin::backend::{
+    CompiledExprHandle, ExprCompileCxBackend, FeatureTransformBuilderBackend, FeatureTransformCxBackend, RoutesBackend,
+    StyleViewBackend, TransformPlanBackend,
+};
 use mln_plugin::{
-    Color as PluginColor, CompiledExpr, Error as PluginError, ExprCompileCx, MemberPlace, Result as PluginResult,
-    Routes as PluginRoutes, StyleMember, StyleView, TargetRouter, TextureChannelType, Vec2 as PluginVec2,
+    Color as PluginColor, CompiledExpr, EmptyAux, Error as PluginError, ExprCompileCx, FeatureId, FeatureTransform,
+    FeatureTransformBuilder, FeatureTransformCx, FeatureType as PluginFeatureType, MemberPlace, PointI16,
+    Result as PluginResult, Routes as PluginRoutes, StyleMember, StyleView, TargetRouter, TextureChannelType,
+    TileId as PluginTileId, TransformAux, TransformFeatureInfo, TransformPlan, Vec2 as PluginVec2,
 };
 use mln_style::color::Color;
 use mln_style::conversion::{Convertible, Error as ConversionError, value_to_json};
+use mln_style::error::Error as StyleError;
 use mln_style::expression::{Dependency, EvaluationContext, Functions, ValueConverter};
+use mln_style::feature::{GeometryCollection, Identifier};
+use mln_style::geometry::{FeatureType, Point};
 use mln_style::member::{ErasedMember, Place, is_extension_member};
 use mln_style::property::convert::{ParseOptions, convert_property_value};
 use mln_style::property::value::PropertyValue;
+use mln_style::types::VisibilityType;
 use mln_style::{PropertyEvaluationParameters, Style};
 
+use crate::layer::feature_transform::{
+    AuxRef, EmptyAuxBehavior, FeatureTransformer, TransformContext, TransformEdits, TransformPlanner,
+};
 use crate::render::shared_targets::{Router, Routes};
 
 // Compiled expressions
@@ -247,6 +260,29 @@ impl StyleViewBackend for EngineStyleView<'_> {
         self.style.layers().nth(index).map(mln_style::Layer::id)
     }
 
+    fn layer_type(&self, index: usize) -> Option<&str> {
+        Some(self.style.layers().nth(index)?.style().info().name)
+    }
+
+    fn layer_source(&self, index: usize) -> Option<&str> {
+        let source = self.style.layers().nth(index)?.style().base().source.as_str();
+        (!source.is_empty()).then_some(source)
+    }
+
+    fn layer_source_layer(&self, index: usize) -> Option<&str> {
+        let source_layer = self.style.layers().nth(index)?.style().base().source_layer.as_str();
+        (!source_layer.is_empty()).then_some(source_layer)
+    }
+
+    fn layer_visible(&self, index: usize) -> bool {
+        self.style.layers().nth(index).is_some_and(|layer| layer.style().base().visibility != VisibilityType::None)
+    }
+
+    fn layer_zoom_range(&self, index: usize) -> Option<(f32, f32)> {
+        let base = self.style.layers().nth(index)?.style().base();
+        Some((base.min_zoom as f32, base.max_zoom as f32))
+    }
+
     fn layer_member_any(&self, index: usize, name: &str) -> Option<&(dyn Any + Send + Sync)> {
         self.style.layers().nth(index)?.members().parsed(name)
     }
@@ -302,4 +338,195 @@ impl<R: TargetRouter> Router for EngineTargetRouter<R> {
 
 pub(crate) fn build_router_plugin<R: TargetRouter>(router: R) -> Arc<dyn Router> {
     Arc::new(EngineTargetRouter { router })
+}
+
+// Feature transform adapter
+
+fn to_empty_aux_behavior(empty_aux: EmptyAux) -> EmptyAuxBehavior {
+    match empty_aux {
+        EmptyAux::PassThrough => EmptyAuxBehavior::PassThrough,
+        EmptyAux::Run => EmptyAuxBehavior::Run,
+    }
+}
+
+fn from_feature_type(ft: FeatureType) -> PluginFeatureType {
+    match ft {
+        FeatureType::Unknown => PluginFeatureType::Unknown,
+        FeatureType::Point => PluginFeatureType::Point,
+        FeatureType::LineString => PluginFeatureType::LineString,
+        FeatureType::Polygon => PluginFeatureType::Polygon,
+    }
+}
+
+fn to_feature_type(ft: PluginFeatureType) -> FeatureType {
+    match ft {
+        PluginFeatureType::Unknown => FeatureType::Unknown,
+        PluginFeatureType::Point => FeatureType::Point,
+        PluginFeatureType::LineString => FeatureType::LineString,
+        PluginFeatureType::Polygon => FeatureType::Polygon,
+    }
+}
+
+fn from_identifier(id: Identifier) -> Option<FeatureId> {
+    match id {
+        Identifier::Null => None,
+        Identifier::Uint(u) => Some(FeatureId::U64(u)),
+        Identifier::Int(i) => Some(FeatureId::I64(i)),
+        Identifier::Double(d) => {
+            const MAX_SAFE_INT: f64 = 9_007_199_254_740_991.0;
+            if d.is_finite() && d.fract() == 0.0 && (-MAX_SAFE_INT..=MAX_SAFE_INT).contains(&d) {
+                if d >= 0.0 { Some(FeatureId::U64(d as u64)) } else { Some(FeatureId::I64(d as i64)) }
+            } else {
+                Some(FeatureId::String(d.to_string()))
+            }
+        }
+        Identifier::String(s) => Some(FeatureId::String(s)),
+    }
+}
+
+struct EngineTransformPlan<'a> {
+    plan: &'a mut TransformPlanner,
+}
+
+impl TransformPlanBackend for EngineTransformPlan<'_> {
+    fn attach(
+        &mut self,
+        target_layer: &str,
+        aux: TransformAux<'_>,
+        config: &[u8],
+        empty_aux: EmptyAux,
+    ) -> PluginResult<()> {
+        let aux = match aux {
+            TransformAux::None => AuxRef::None,
+            TransformAux::Layer(id) => AuxRef::Layer(id),
+            TransformAux::Source { source, source_layer } => AuxRef::Source { source, source_layer },
+        };
+        self.plan.attach(target_layer, aux, config, to_empty_aux_behavior(empty_aux));
+        Ok(())
+    }
+}
+
+struct EngineTransformCx<'a, 'b> {
+    cx: &'a mut TransformContext<'b>,
+}
+
+impl FeatureTransformCxBackend for EngineTransformCx<'_, '_> {
+    fn tile_id(&self) -> PluginTileId {
+        let id = self.cx.tile_id();
+        PluginTileId {
+            overscaled_z: u32::from(id.overscaled_z),
+            canonical_z: u32::from(id.canonical.z),
+            canonical_x: id.canonical.x,
+            canonical_y: id.canonical.y,
+            wrap: i32::from(id.wrap),
+        }
+    }
+
+    fn zoom(&self) -> f64 {
+        self.cx.zoom()
+    }
+
+    fn config(&self) -> &[u8] {
+        self.cx.config()
+    }
+
+    fn feature_count(&self) -> usize {
+        self.cx.feature_count()
+    }
+
+    fn load_feature(&mut self, index: usize) -> PluginResult<TransformFeatureInfo> {
+        let meta = self.cx.load_feature(index).map_err(|err| PluginError::invalid_argument(err.to_string()))?;
+        Ok(TransformFeatureInfo {
+            feature_index: meta.feature_index,
+            feature_type: from_feature_type(meta.feature_type),
+            ring_count: meta.ring_count,
+            id: from_identifier(meta.id),
+            bounds: meta.bounds,
+        })
+    }
+
+    fn feature_ring(&self, ring_index: usize) -> Option<Cow<'_, [PointI16]>> {
+        let ring = self.cx.feature_ring(ring_index)?;
+        Some(Cow::Owned(ring.iter().map(|p| PointI16::new(p.x, p.y)).collect()))
+    }
+
+    fn aux_feature_count(&self) -> usize {
+        self.cx.aux_feature_count()
+    }
+
+    fn load_aux_feature(&mut self, index: usize) -> PluginResult<TransformFeatureInfo> {
+        let meta = self.cx.load_aux_feature(index).map_err(|err| PluginError::invalid_argument(err.to_string()))?;
+        Ok(TransformFeatureInfo {
+            feature_index: meta.feature_index,
+            feature_type: from_feature_type(meta.feature_type),
+            ring_count: meta.ring_count,
+            id: from_identifier(meta.id),
+            bounds: meta.bounds,
+        })
+    }
+
+    fn aux_feature_ring(&self, ring_index: usize) -> Option<Cow<'_, [PointI16]>> {
+        let ring = self.cx.aux_feature_ring(ring_index)?;
+        Some(Cow::Owned(ring.iter().map(|p| PointI16::new(p.x, p.y)).collect()))
+    }
+}
+
+struct EngineTransformBuilder<'a> {
+    out: &'a mut TransformEdits,
+}
+
+impl FeatureTransformBuilderBackend for EngineTransformBuilder<'_> {
+    fn drop_feature(&mut self, index: usize) -> PluginResult<()> {
+        self.out.drop_feature(index).map_err(|err| PluginError::invalid_argument(err.to_string()))
+    }
+
+    fn replace_geometry(
+        &mut self,
+        index: usize,
+        feature_type: PluginFeatureType,
+        rings: &[&[PointI16]],
+    ) -> PluginResult<()> {
+        let geom: Vec<Vec<Point<i16>>> =
+            rings.iter().map(|ring| ring.iter().map(|p| Point::new(p.x, p.y)).collect()).collect();
+        self.out
+            .replace_geometry(index, to_feature_type(feature_type), GeometryCollection::from(geom))
+            .map_err(|err| PluginError::invalid_argument(err.to_string()))
+    }
+}
+
+struct EngineFeatureTransform<T: FeatureTransform> {
+    name: Box<str>,
+    transform: T,
+}
+
+impl<T: FeatureTransform> FeatureTransformer for EngineFeatureTransform<T> {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn plan(&self, style: &Style, plan: &mut TransformPlanner) {
+        let style_backend = EngineStyleView { style };
+        let style_view = StyleView::from_backend(&style_backend);
+        let mut plan_backend = EngineTransformPlan { plan };
+        let mut plugin_plan = TransformPlan::from_backend(&mut plan_backend);
+        self.transform.plan(&style_view, &mut plugin_plan);
+    }
+
+    fn transform(&self, cx: &mut TransformContext<'_>, out: &mut TransformEdits) -> Result<(), StyleError> {
+        let mut cx_backend = EngineTransformCx { cx };
+        let mut plugin_cx = FeatureTransformCx::from_backend(&mut cx_backend);
+        let mut out_backend = EngineTransformBuilder { out };
+        let mut plugin_out = FeatureTransformBuilder::from_backend(&mut out_backend);
+        self.transform.transform(&mut plugin_cx, &mut plugin_out).map_err(|err| StyleError::failed(err.message))
+    }
+}
+
+pub(crate) fn build_feature_transform_plugin<T: FeatureTransform>(
+    transform: T,
+) -> PluginResult<Arc<dyn FeatureTransformer>> {
+    let name = transform.name();
+    if name.is_empty() {
+        return Err(PluginError::invalid_argument("feature transform name must not be empty"));
+    }
+    Ok(Arc::new(EngineFeatureTransform { name: Box::from(name), transform }))
 }

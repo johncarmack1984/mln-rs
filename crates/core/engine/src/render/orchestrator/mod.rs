@@ -27,6 +27,7 @@ use crate::draw::resources::Resources;
 use crate::draw::store::TextureKey;
 use crate::exec::pool::{Pool, TaskGroup};
 use crate::image::image_store::ImageStore;
+use crate::layer::feature_transform::TransformPlanning;
 use crate::layer::layer_drawing::ChangedBuckets;
 use crate::layer::layer_type::ErasedEvaluatedLayer;
 use crate::layer::render_layer::{FrameSourceTiles, RenderLayer};
@@ -140,6 +141,8 @@ pub(crate) struct RenderOrchestrator {
     /// The registry's routes of the version of the style the last update
     /// drew.
     routing: Routing,
+    /// The registry's feature transform attachments for the current style.
+    transform_plan: TransformPlanning,
     /// The shared targets, and the frame's routes and reads of them.
     shared: SharedTargets,
     /// The storage of the last drawn frame's tile projections, which the
@@ -239,6 +242,7 @@ impl RenderOrchestrator {
             terrain: RenderTerrain::default(),
             stacks: DrapeStacks::default(),
             routing: Routing::default(),
+            transform_plan: TransformPlanning::default(),
             shared: SharedTargets::default(),
         }
     }
@@ -323,6 +327,10 @@ impl RenderOrchestrator {
                     layer.set_route(None);
                 }
             }
+        }
+        let feature_transforms = self.registry.feature_transforms();
+        if !feature_transforms.is_empty() && style_changed {
+            self.transform_plan = TransformPlanning::of(feature_transforms, style);
         }
         let constants_mask_changed = self.evaluate_layers(&layer_changes, &mut clock);
         self.apply_source_diff(&source_diff, update_parameters);
@@ -462,6 +470,7 @@ impl RenderOrchestrator {
         self.style = None;
         self.sources_by_id.clear();
         self.routing = Routing::default();
+        self.transform_plan = TransformPlanning::default();
 
         self.render_sources.clear();
         self.tile_store.clear();

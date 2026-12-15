@@ -276,6 +276,21 @@ impl Jobs {
         self.hints.remove(&key);
     }
 
+    /// Whether `lane` already caches `key`; records `(key, lane)` if not.
+    pub(crate) fn is_cached_on(&mut self, key: DataKey, lane: Lane) -> bool {
+        if !self.workers.caches_data() {
+            return false;
+        }
+        if self.hints.get(&key) == Some(&lane) {
+            return true;
+        }
+        if self.hints.len() >= MAX_HINTS {
+            self.hints.clear();
+        }
+        self.hints.insert(key, lane);
+        false
+    }
+
     /// The least loaded lane with room, for a job that carries all it
     /// reads; `None` if no lane has room.
     pub(crate) fn lane(&self) -> Option<Lane> {

@@ -265,6 +265,9 @@ pub enum LayerInput {
     ViewportTiles,
     /// Vector/GeoJSON geometry source tiles; tile workers run `build_tile_geometry`.
     GeometryTiles,
+    /// Vector/GeoJSON geometry source whose raw tile data feeds a
+    /// [`crate::FeatureTransform`]; the layer itself builds no buckets and draws nothing.
+    GeometryData,
     /// Decoded RGBA raster source tiles.
     RasterTiles,
     /// Elevation DEM source tiles.

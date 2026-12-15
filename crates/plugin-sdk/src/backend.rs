@@ -17,12 +17,13 @@ use crate::layer::{
 };
 use crate::program::{Program, ProgramDesc, TextureSlot};
 use crate::source::TileResponse;
+use crate::transform::{EmptyAux, TransformAux, TransformFeatureInfo};
 use crate::types::{
-    Alignment, CollisionItem, CollisionShape, Color, DrawOptions, DrawRange, FrameInfo, GpuEnd, GroundFrame,
-    IndexStreamId, LatLng, LendAt, LightInfo, MapMode, PlacementItemState, PointI16, ProjectedPoint, ProjectionUbo,
-    RenderPass, RenderPasses, SamplerState, ScreenPoint, ShadowFrameReceiver, ShadowParams, ShadowTileReceiver,
-    SharedTargetInfo, StyleImageInfo, TextureChannelType, TextureFormat, TileChanges, TileId, TileTransform, Vec2,
-    VertexStreamId, ViewInfo,
+    Alignment, CollisionItem, CollisionShape, Color, DrawOptions, DrawRange, FeatureType, FrameInfo, GpuEnd,
+    GroundFrame, IndexStreamId, LatLng, LendAt, LightInfo, MapMode, PlacementItemState, PointI16, ProjectedPoint,
+    ProjectionUbo, RenderPass, RenderPasses, SamplerState, ScreenPoint, ShadowFrameReceiver, ShadowParams,
+    ShadowTileReceiver, SharedTargetInfo, StyleImageInfo, TextureChannelType, TextureFormat, TileChanges, TileId,
+    TileTransform, Vec2, VertexStreamId, ViewInfo,
 };
 
 // Host & owned resource handles
@@ -113,6 +114,11 @@ pub trait StyleViewBackend {
     fn root_member_any(&self, name: &str) -> Option<&(dyn Any + Send + Sync)>;
     fn layer_count(&self) -> usize;
     fn layer_id(&self, index: usize) -> Option<&str>;
+    fn layer_type(&self, index: usize) -> Option<&str>;
+    fn layer_source(&self, index: usize) -> Option<&str>;
+    fn layer_source_layer(&self, index: usize) -> Option<&str>;
+    fn layer_visible(&self, index: usize) -> bool;
+    fn layer_zoom_range(&self, index: usize) -> Option<(f32, f32)>;
     fn layer_member_any(&self, index: usize, name: &str) -> Option<&(dyn Any + Send + Sync)>;
 }
 
@@ -125,6 +131,27 @@ pub trait RoutesBackend {
         max_scale: Option<f32>,
     ) -> Result<()>;
     fn route(&mut self, layer_id: &str, target_name: &str) -> Result<()>;
+}
+
+pub trait TransformPlanBackend {
+    fn attach(&mut self, target_layer: &str, aux: TransformAux<'_>, config: &[u8], empty_aux: EmptyAux) -> Result<()>;
+}
+
+pub trait FeatureTransformCxBackend {
+    fn tile_id(&self) -> TileId;
+    fn zoom(&self) -> f64;
+    fn config(&self) -> &[u8];
+    fn feature_count(&self) -> usize;
+    fn load_feature(&mut self, index: usize) -> Result<TransformFeatureInfo>;
+    fn feature_ring(&self, ring_index: usize) -> Option<Cow<'_, [PointI16]>>;
+    fn aux_feature_count(&self) -> usize;
+    fn load_aux_feature(&mut self, index: usize) -> Result<TransformFeatureInfo>;
+    fn aux_feature_ring(&self, ring_index: usize) -> Option<Cow<'_, [PointI16]>>;
+}
+
+pub trait FeatureTransformBuilderBackend {
+    fn drop_feature(&mut self, index: usize) -> Result<()>;
+    fn replace_geometry(&mut self, index: usize, feature_type: FeatureType, rings: &[&[PointI16]]) -> Result<()>;
 }
 
 // Read-only context backends

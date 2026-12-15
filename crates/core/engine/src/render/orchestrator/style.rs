@@ -18,6 +18,7 @@ use mln_style::{
 use smallvec::SmallVec;
 
 use super::{RenderOrchestrator, SourceContents, layer_source_id};
+use crate::layer::feature_transform::SourceTransforms;
 use crate::layer::layer_drawing::ChangedBuckets;
 use crate::layer::render_layer::{FrameSourceTiles, LayerUpdateParameters, RenderLayer};
 use crate::map::MapMode;
@@ -26,7 +27,9 @@ use crate::render::frame::Frame;
 use crate::render::paint_parameters::TransformParameters;
 use crate::render::update_parameters::{HostExpressionEpochs, UpdateParameters};
 use crate::source::render_source::{self, RenderSource, RenderTileParameters, TileOrder};
+use crate::tile::DataTileID;
 use crate::tile_store::tile_parameters::TileParameters;
+use crate::worker::job::SourceKey;
 use crate::{Registry, log_target};
 
 /// The keys whose values differ between two global state snapshots. Values
@@ -580,25 +583,6 @@ impl RenderOrchestrator {
         clock: &FrameClock,
         frame: &mut Frame,
     ) -> Vec<bool> {
-        let tile_parameters = TileParameters {
-            pixel_ratio: update_parameters.pixel_ratio,
-            view: &update_parameters.view,
-            min_zoom: update_parameters.min_zoom,
-            max_zoom: update_parameters.max_zoom,
-            file_source: update_parameters.file_source.clone(),
-            mode: update_parameters.mode,
-            time: update_parameters.time_point,
-            prefetch_zoom_delta: update_parameters.prefetch_zoom_delta,
-            tile_lod_zoom_tolerance: update_parameters.tile_lod_zoom_tolerance,
-            tile_lod_zoom_shift: update_parameters.tile_lod_zoom_shift,
-            subdivision_granularity: update_parameters.subdivision_granularity,
-            global_state: self.global_state.clone(),
-            font_faces: update_parameters.font_faces.clone(),
-            glyph_pbfs: !update_parameters.style.glyph_url().is_empty(),
-            placement_commits: self.placements.commits(),
-            terrain: self.terrain.cover(),
-        };
-
         if !self.sources_by_id.is_empty() {
             self.filtered_layers_for_source.reserve(layers.len());
         }
@@ -649,113 +633,288 @@ impl RenderOrchestrator {
             }
         }
 
-        // Each source with a render source in turn takes its layers.
-        for (style_source, indexes) in self.sources_by_id.iter().zip(&layers_by_source) {
-            let Some(source) = self.render_sources.get_mut(style_source.id()) else {
+        let has_transforms = !self.transform_plan.is_empty();
+
+        // Prepare auxiliary sources and target sources that read external
+        // auxiliary sources before Pass 1 so their zoom ranges are current for
+        // compatibility checks and auxiliary tile reads.
+        if has_transforms {
+            for style_source in &self.sources_by_id {
+                let id = style_source.id();
+                if (self.transform_plan.is_aux_source(id) || !self.transform_plan.aux_sources_for(id).is_empty())
+                    && let Some(source) = self.render_sources.get_mut(id)
+                {
+                    source.update_origin(&mut self.tile_store, style_source, update_parameters);
+                }
+            }
+        }
+
+        // Pass 1: update all sources that are not external auxiliary sources.
+        for (source_idx, source_layers) in layers_by_source.iter().enumerate() {
+            if has_transforms && self.transform_plan.is_aux_source(self.sources_by_id[source_idx].id()) {
                 continue;
-            };
-            let mut source_needs_rendering = false;
-            let mut source_needs_relayout = false;
-            let mut source_min_elevation = 0.0_f32;
-            let source_tiles = source.tiles().and_then(|key| self.tile_store.source(key));
-            for &index in indexes {
-                let layer = &self.layers[index];
-                let style = &layer.base().style;
-                let layer_is_visible = style.base().visibility != mln_style::types::VisibilityType::None;
-                let zoom_fits_layer = layer.supports_zoom(self.zoom_history.last_zoom);
-                // A global state change requires a relayout of this layer's
-                // source if one of the changed state properties is
-                // referenced by anything that is baked into the tile's
-                // buckets.
-                let global_state_requires_relayout = {
-                    if !clock.global_state_changed
-                        || !(style.layout_dependencies() | layer.base().evaluated_properties.evaluated_dependencies())
-                            .intersects(Dependency::GLOBAL_STATE)
-                    {
-                        false
-                    } else if clock.changed_global_state_keys.is_none() {
-                        true
-                    } else {
-                        let mut refs = VecSet::new();
-                        style.collect_layout_global_state_refs(&mut refs);
-                        layer.base().evaluated_properties.collect_evaluated_global_state_refs(&mut refs);
-                        mln_style::expression::global_state_refs_intersect(
-                            Some(&refs),
-                            clock.changed_global_state_keys.as_deref(),
-                        )
-                    }
+            }
+            self.update_one_source(
+                source_idx,
+                source_layers,
+                &[],
+                update_parameters,
+                layer_changes,
+                constants_mask_changed,
+                clock,
+                &mut will_render,
+            );
+        }
+
+        // Pass 2: collect auxiliary tile reads from the updated target covers
+        // for the external auxiliary sources that remain active at this zoom,
+        // and update each auxiliary source.
+        if has_transforms {
+            let mut aux_reads_by_key: HashMap<SourceKey, Vec<DataTileID>> = HashMap::default();
+            for style_source in &self.sources_by_id {
+                if self.transform_plan.aux_sources_for(style_source.id()).is_empty() {
+                    continue;
+                }
+                let Some(target_tiles) = self
+                    .render_sources
+                    .get(style_source.id())
+                    .and_then(RenderSource::tiles)
+                    .and_then(|key| self.tile_store.source(key))
+                else {
+                    continue;
                 };
-                let host_requires_relayout = {
-                    if !clock.host_changed
-                        || !(style.layout_dependencies() | layer.base().evaluated_properties.evaluated_dependencies())
-                            .intersects(Dependency::HOST)
-                    {
-                        false
-                    } else if clock.invalidated_host_functions.is_none() {
-                        true
-                    } else {
-                        let mut refs = VecSet::new();
-                        style.collect_layout_host_function_refs(&mut refs);
-                        layer.base().evaluated_properties.collect_evaluated_host_function_refs(&mut refs);
-                        host_function_refs_intersect(Some(&refs), clock.invalidated_host_functions.as_deref())
-                    }
+                let Some(target_style) = target_tiles.source_style_ref() else {
+                    continue;
                 };
-                source_needs_relayout = source_needs_relayout
-                    || constants_mask_changed.contains(layer.id())
-                    || layer_changes.get(layer.id()).is_some_and(LayerChange::relayouts)
-                    || global_state_requires_relayout
-                    || host_requires_relayout;
-                if layer_is_visible {
-                    self.filtered_layers_for_source.push(Arc::clone(&layer.base().evaluated_properties));
-                    if zoom_fits_layer {
-                        source_needs_rendering = true;
-                        will_render[index] = true;
-                        let evaluation = layer.base().evaluation;
-                        if evaluation.min_elevation < source_min_elevation {
-                            source_min_elevation = evaluation.min_elevation;
+                for &aux_key in &target_style.transforms.external_aux {
+                    let Some(aux_cover) = self.tile_store.source(aux_key).and_then(|tiles| tiles.info.cover) else {
+                        continue;
+                    };
+                    let zoom_range = aux_cover.zoom_range;
+                    let reads = aux_reads_by_key.entry(aux_key).or_default();
+                    for tile in target_tiles.cover() {
+                        if tile.id.canonical.z < zoom_range.min {
+                            continue;
                         }
-                        if evaluation.min_elevation_from_buckets
-                            && let Some(tiles) = source_tiles
-                        {
-                            let layer_id = style.base().id.as_str();
-                            for contents in tiles.cover().filter_map(|tile| tile.contents()) {
-                                if let Some(bucket) = contents.bucket(&**style) {
-                                    let elevation = bucket.min_elevation(layer_id);
-                                    if elevation < source_min_elevation {
-                                        source_min_elevation = elevation;
-                                    }
+                        let aux_z = tile.id.canonical.z.min(zoom_range.max);
+                        let canonical = if aux_z == tile.id.canonical.z {
+                            tile.id.canonical
+                        } else {
+                            tile.id.canonical.scaled_to(aux_z)
+                        };
+                        reads.push(DataTileID::new(canonical.z, canonical));
+                    }
+                }
+            }
+
+            for (source_idx, source_layers) in layers_by_source.iter().enumerate() {
+                let source_id = self.sources_by_id[source_idx].id();
+                if !self.transform_plan.is_aux_source(source_id) {
+                    continue;
+                }
+                let mut reads = self
+                    .render_sources
+                    .get(source_id)
+                    .and_then(RenderSource::tiles)
+                    .and_then(|key| aux_reads_by_key.remove(&key))
+                    .unwrap_or_default();
+                reads.sort_unstable();
+                reads.dedup();
+                self.update_one_source(
+                    source_idx,
+                    source_layers,
+                    &reads,
+                    update_parameters,
+                    layer_changes,
+                    constants_mask_changed,
+                    clock,
+                    &mut will_render,
+                );
+            }
+        }
+
+        self.layers_by_source = layers_by_source;
+        frame.layers = (0..).zip(&will_render).filter_map(|(index, &draws)| draws.then_some(index)).collect();
+        will_render
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "per-source update helper")]
+    fn update_one_source(
+        &mut self,
+        source_idx: usize,
+        indexes: &[usize],
+        aux_reads: &[DataTileID],
+        update_parameters: &UpdateParameters,
+        layer_changes: &LayerChanges,
+        constants_mask_changed: &VecSet<String>,
+        clock: &FrameClock,
+        will_render: &mut [bool],
+    ) {
+        let tile_parameters = TileParameters {
+            pixel_ratio: update_parameters.pixel_ratio,
+            view: &update_parameters.view,
+            min_zoom: update_parameters.min_zoom,
+            max_zoom: update_parameters.max_zoom,
+            file_source: update_parameters.file_source.clone(),
+            mode: update_parameters.mode,
+            time: update_parameters.time_point,
+            prefetch_zoom_delta: update_parameters.prefetch_zoom_delta,
+            tile_lod_zoom_tolerance: update_parameters.tile_lod_zoom_tolerance,
+            tile_lod_zoom_shift: update_parameters.tile_lod_zoom_shift,
+            subdivision_granularity: update_parameters.subdivision_granularity,
+            global_state: self.global_state.clone(),
+            font_faces: update_parameters.font_faces.clone(),
+            glyph_pbfs: !update_parameters.style.glyph_url().is_empty(),
+            placement_commits: self.placements.commits(),
+            terrain: self.terrain.cover(),
+        };
+        let style_source = self.sources_by_id[source_idx].clone();
+        let Some(source_key) = self.render_sources.get(style_source.id()).map(RenderSource::tiles) else {
+            return;
+        };
+        let mut source_needs_rendering = false;
+        let mut source_needs_relayout = false;
+        let mut source_min_elevation = 0.0_f32;
+        let source_tiles = source_key.and_then(|key| self.tile_store.source(key));
+        for &index in indexes {
+            let layer = &self.layers[index];
+            if !layer.renders_source() {
+                continue;
+            }
+            let style = &layer.base().style;
+            let layer_is_visible = style.base().visibility != mln_style::types::VisibilityType::None;
+            let zoom_fits_layer = layer.supports_zoom(self.zoom_history.last_zoom);
+            // A global state change requires a relayout of this layer's
+            // source if one of the changed state properties is
+            // referenced by anything that is baked into the tile's
+            // buckets.
+            let global_state_requires_relayout = {
+                if !clock.global_state_changed
+                    || !(style.layout_dependencies() | layer.base().evaluated_properties.evaluated_dependencies())
+                        .intersects(Dependency::GLOBAL_STATE)
+                {
+                    false
+                } else if clock.changed_global_state_keys.is_none() {
+                    true
+                } else {
+                    let mut refs = VecSet::new();
+                    style.collect_layout_global_state_refs(&mut refs);
+                    layer.base().evaluated_properties.collect_evaluated_global_state_refs(&mut refs);
+                    mln_style::expression::global_state_refs_intersect(
+                        Some(&refs),
+                        clock.changed_global_state_keys.as_deref(),
+                    )
+                }
+            };
+            let host_requires_relayout = {
+                if !clock.host_changed
+                    || !(style.layout_dependencies() | layer.base().evaluated_properties.evaluated_dependencies())
+                        .intersects(Dependency::HOST)
+                {
+                    false
+                } else if clock.invalidated_host_functions.is_none() {
+                    true
+                } else {
+                    let mut refs = VecSet::new();
+                    style.collect_layout_host_function_refs(&mut refs);
+                    layer.base().evaluated_properties.collect_evaluated_host_function_refs(&mut refs);
+                    host_function_refs_intersect(Some(&refs), clock.invalidated_host_functions.as_deref())
+                }
+            };
+            source_needs_relayout = source_needs_relayout
+                || constants_mask_changed.contains(layer.id())
+                || layer_changes.get(layer.id()).is_some_and(LayerChange::relayouts)
+                || global_state_requires_relayout
+                || host_requires_relayout;
+            if layer_is_visible {
+                self.filtered_layers_for_source.push(Arc::clone(&layer.base().evaluated_properties));
+                if zoom_fits_layer {
+                    source_needs_rendering = true;
+                    will_render[index] = true;
+                    let evaluation = layer.base().evaluation;
+                    if evaluation.min_elevation < source_min_elevation {
+                        source_min_elevation = evaluation.min_elevation;
+                    }
+                    if evaluation.min_elevation_from_buckets
+                        && let Some(tiles) = source_tiles
+                    {
+                        let layer_id = style.base().id.as_str();
+                        for contents in tiles.cover().filter_map(|tile| tile.contents()) {
+                            if let Some(bucket) = contents.bucket(&**style) {
+                                let elevation = bucket.min_elevation(layer_id);
+                                if elevation < source_min_elevation {
+                                    source_min_elevation = elevation;
                                 }
                             }
                         }
                     }
                 }
             }
+        }
+        if !self.transform_plan.is_empty()
+            && self.transform_plan.aux_filter_needs_relayout(
+                &self.filtered_layers_for_source,
+                clock.global_state_changed,
+                clock.changed_global_state_keys.as_deref(),
+                clock.host_changed,
+                clock.invalidated_host_functions.as_deref(),
+            )
+        {
+            source_needs_relayout = true;
+        }
+        let source_transforms = if self.transform_plan.is_empty() {
+            SourceTransforms::default()
+        } else {
+            let target_max_zoom = self
+                .render_sources
+                .get(style_source.id())
+                .and_then(|src| src.cover(&self.tile_store))
+                .map(|cover| cover.zoom_range.max);
+            let render_sources = &self.render_sources;
+            let tile_store = &self.tile_store;
+            let zoom = self.zoom_history.last_zoom;
+            source_key.map_or_else(SourceTransforms::default, |key| {
+                self.transform_plan.for_source(
+                    style_source.id(),
+                    key,
+                    target_max_zoom,
+                    zoom,
+                    &self.filtered_layers_for_source,
+                    |id| {
+                        let src = render_sources.get(id)?;
+                        Some((src.tiles()?, src.cover(tile_store).map(|cover| cover.zoom_range.min)))
+                    },
+                )
+            })
+        };
+        if let Some(source) = self.render_sources.get_mut(style_source.id()) {
             if source_min_elevation < 0.0 {
                 let extended = update_parameters.view.with_min_content_elevation(f64::from(source_min_elevation));
                 let params = tile_parameters.with_view(&extended);
-                source.update(
+                source.update_with_transforms(
                     &mut self.tile_store,
-                    style_source.clone(),
+                    style_source,
                     &self.filtered_layers_for_source,
+                    &source_transforms,
+                    aux_reads,
                     source_needs_rendering,
                     source_needs_relayout,
                     &params,
                 );
             } else {
-                source.update(
+                source.update_with_transforms(
                     &mut self.tile_store,
-                    style_source.clone(),
+                    style_source,
                     &self.filtered_layers_for_source,
+                    &source_transforms,
+                    aux_reads,
                     source_needs_rendering,
                     source_needs_relayout,
                     &tile_parameters,
                 );
             }
-            self.filtered_layers_for_source.clear();
         }
-        self.layers_by_source = layers_by_source;
-        frame.layers = (0..).zip(&will_render).filter_map(|(index, &draws)| draws.then_some(index)).collect();
-        will_render
+        self.filtered_layers_for_source.clear();
     }
 
     /// The frame's placement step: places across tiles for a continuous

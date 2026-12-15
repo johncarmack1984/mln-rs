@@ -26,14 +26,14 @@ use crate::tile_store::contents::{Answer, Contents, GeometryContents, release};
 use crate::tile_store::dem::DemContents;
 use crate::tile_store::loading::{LoadStatus, StandIn};
 use crate::tile_store::pipeline::{
-    DecodeWork, DependencyWait, InFlight, Layout, LayoutWork, LoadedGeometry, Pipeline, Resume, Running, Waiting,
-    outdated_by,
+    AuxSnapshot, DecodeWork, DependencyWait, InFlight, Layout, LayoutWork, LoadedGeometry, Pipeline, ResolvedAuxTile,
+    Resume, Running, Waiting, outdated_by,
 };
 use crate::tile_store::raster::RasterContents;
 use crate::tile_store::store::{SourceInfo, StoreContext};
 use crate::tile_store::tile::{Shown, Tile, TileNecessity, TileOperation};
 use crate::worker::job::{
-    DataInput, DataKey, Job, JobId, JobResult, LayoutJob, LayoutOutput, Run, SourceStyle, TileKey,
+    AuxTileInput, DataInput, DataKey, Job, JobId, JobResult, LayoutJob, LayoutOutput, Run, SourceStyle, TileKey,
 };
 use crate::worker::tile_workers::{InlineWorkers, Lane, ReplyBody};
 
@@ -184,12 +184,18 @@ impl<'a> TileMut<'a> {
         if let Some(data) = data {
             let key = DataKey { source: self.source.key, tile: self.tile.id.canonical, load: self.source.next() };
             layout.data = Some(LoadedGeometry { key, data });
-            layout.queue(self.source.next());
-            // A request that follows, such as for the network after the
-            // cache's data, comes after the parse it starts.
-            self.report();
-            if self.source.synchronous {
-                self.run_inline();
+            if layout.style.as_ref().is_some_and(|style| style.layers.is_empty()) {
+                layout.clear_work(self.source.next());
+                self.install(Some(Contents::Empty));
+            } else {
+                let has_ext_aux = layout.style.as_ref().is_some_and(|style| style.transforms.has_external_aux());
+                layout.queue(self.source.next());
+                // A request that follows, such as for the network after the
+                // cache's data, comes after the parse it starts.
+                self.report();
+                if self.source.synchronous && !has_ext_aux {
+                    self.run_inline(&[]);
+                }
             }
         } else {
             layout.data = None;
@@ -291,9 +297,15 @@ impl<'a> TileMut<'a> {
             layout.params.pixel_ratio = pixel_ratio;
             layout.params.subdivision_granularity = granularity;
             if layout.data.is_some() {
-                layout.queue(self.source.next());
-                if self.source.synchronous {
-                    self.run_inline();
+                if style.layers.is_empty() {
+                    layout.clear_work(self.source.next());
+                    self.install(Some(Contents::Empty));
+                } else {
+                    let has_ext_aux = style.transforms.has_external_aux();
+                    layout.queue(self.source.next());
+                    if self.source.synchronous && !has_ext_aux {
+                        self.run_inline(&[]);
+                    }
                 }
             }
         }
@@ -407,8 +419,9 @@ impl<'a> TileMut<'a> {
         }
     }
 
-    /// Resolves the dependencies the tile waits for, and starts its next job.
-    pub(crate) fn drive(&mut self) {
+    /// Resolves the dependencies the tile waits for, and starts its next job
+    /// with the resolved external auxiliary tiles (if any).
+    pub(crate) fn drive_with_aux(&mut self, aux_tiles: &[ResolvedAuxTile]) {
         if let Pipeline::Layout(layout) = &mut self.tile.pipeline
             && let LayoutWork::Waiting(waiting) = &mut layout.work
             && let Some(resume) = self.store.resolve(waiting)
@@ -416,8 +429,8 @@ impl<'a> TileMut<'a> {
             layout.work = LayoutWork::Ready(resume);
         }
         if self.source.synchronous {
-            self.run_inline();
-        } else if let Some((lane, run)) = self.next_job(false) {
+            self.run_inline(aux_tiles);
+        } else if let Some((lane, run)) = self.next_job(false, aux_tiles) {
             self.store.jobs.submit(lane, run, &self.store.inbox);
         }
     }
@@ -534,30 +547,37 @@ impl<'a> TileMut<'a> {
         if let Pipeline::Layout(layout) = &mut self.tile.pipeline {
             layout.data = None;
             layout.style = None;
+            layout.last_aux.clear();
             layout.clear_work(generation);
         }
     }
 
     /// Lays the tile out again, without the answer of the layout it shows.
-    fn relayout(&mut self) {
+    pub(crate) fn relayout(&mut self) {
         if let Some(shown) = &mut self.tile.shown {
             shown.answer_outdated = true;
         }
         if let Pipeline::Layout(layout) = &mut self.tile.pipeline
             && layout.data.is_some()
         {
+            if layout.style.as_ref().is_some_and(|style| style.layers.is_empty()) {
+                layout.clear_work(self.source.next());
+                self.install(Some(Contents::Empty));
+                return;
+            }
+            let has_ext_aux = layout.style.as_ref().is_some_and(|style| style.transforms.has_external_aux());
             layout.queue(self.source.next());
-            if self.source.synchronous {
-                self.run_inline();
+            if self.source.synchronous && !has_ext_aux {
+                self.run_inline(&[]);
             }
         }
     }
 
     /// Runs the tile's jobs here until it shows contents or waits.
-    fn run_inline(&mut self) {
+    fn run_inline(&mut self, aux_tiles: &[ResolvedAuxTile]) {
         loop {
             self.report();
-            let Some((_, run)) = self.next_job(true) else {
+            let Some((_, run)) = self.next_job(true, aux_tiles) else {
                 break;
             };
             let reply = InlineWorkers::run(run);
@@ -566,7 +586,7 @@ impl<'a> TileMut<'a> {
     }
 
     /// Puts the tile's next job in flight, if it has one and a lane has room.
-    fn next_job(&mut self, inline: bool) -> Option<(Lane, Run)> {
+    fn next_job(&mut self, inline: bool, aux_tiles: &[ResolvedAuxTile]) -> Option<(Lane, Run)> {
         let tile = self.source.tile_key(self.tile);
         let (lane, id, job, superseded) = match &mut self.tile.pipeline {
             Pipeline::Layout(layout) => {
@@ -601,17 +621,37 @@ impl<'a> TileMut<'a> {
                 } else {
                     DataInput::Full { key: data.key, data: Some(data.data.clone()) }
                 };
+                layout.last_aux.clear();
+                let mut job_aux_tiles = Vec::with_capacity(aux_tiles.len());
+                let mut aux_keys = Vec::with_capacity(aux_tiles.len());
+                for aux in aux_tiles {
+                    layout.last_aux.push(AuxSnapshot {
+                        source: aux.source,
+                        data_key: aux.data.as_ref().map(|loaded| loaded.key),
+                        known_empty: aux.known_empty,
+                    });
+                    if let Some(loaded) = &aux.data {
+                        aux_keys.push(loaded.key);
+                        let aux_input = if !inline && self.store.jobs.is_cached_on(loaded.key, lane) {
+                            DataInput::Cached(loaded.key)
+                        } else {
+                            DataInput::Full { key: loaded.key, data: Some(loaded.data.clone()) }
+                        };
+                        job_aux_tiles.push(AuxTileInput { source: aux.source, data: aux_input });
+                    }
+                }
                 let job = Job::Layout(LayoutJob {
                     style: Arc::clone(style),
                     available_images: Arc::clone(&images),
                     data: input,
+                    aux_tiles: job_aux_tiles,
                     params: LayoutParams { first_load: shown.is_none(), ..layout.params },
                     resolved: Arc::clone(&answer.resolved),
                 });
                 let id = JobId::Tile { tile, generation: layout.generation };
                 let superseded = Arc::new(AtomicBool::new(false));
                 let in_flight = InFlight { id, lane, superseded: Arc::clone(&superseded) };
-                layout.work = LayoutWork::Running(Running { job: in_flight, known, answer, images });
+                layout.work = LayoutWork::Running(Running { job: in_flight, known, answer, images, aux_keys });
                 (lane, id, job, superseded)
             }
             Pipeline::Decode(decode) => {
@@ -659,13 +699,14 @@ impl<'a> TileMut<'a> {
                 };
             }
         };
-        let Running { job: _, known, answer, images } = match std::mem::replace(&mut layout.work, LayoutWork::Queued) {
-            LayoutWork::Running(running) => running,
-            work => {
-                layout.work = work;
-                return;
-            }
-        };
+        let Running { job: _, known, answer, images, aux_keys } =
+            match std::mem::replace(&mut layout.work, LayoutWork::Queued) {
+                LayoutWork::Running(running) => running,
+                work => {
+                    layout.work = work;
+                    return;
+                }
+            };
         let available = self.store.images.available_images();
         if !Arc::ptr_eq(&images, available) && outdated_by(&result, &images, available) {
             // The reply branched on an image that came or went since: the
@@ -712,6 +753,9 @@ impl<'a> TileMut<'a> {
                 };
                 if let Some(data) = &layout.data {
                     self.store.jobs.forget(data.key);
+                }
+                for key in aux_keys {
+                    self.store.jobs.forget(key);
                 }
             }
             JobResult::NeedsDeps(_) => {

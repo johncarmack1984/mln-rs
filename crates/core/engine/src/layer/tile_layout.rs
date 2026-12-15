@@ -16,6 +16,7 @@ use mln_wire::sorted;
 
 use crate::image::image_store::{ImageDependencies, ImageType};
 use crate::layer::bucket_parameters::BucketParameters;
+use crate::layer::feature_transform::{AttachedTransform, SourceTransforms, TransformedFeatures, run_transform_chain};
 use crate::layer::filter_groups::FilterGroups;
 use crate::layer::group_by_layout::LayerGroup;
 use crate::layer::layer_resource::{LayoutResource, LayoutResourceKey};
@@ -27,8 +28,9 @@ use crate::text::atlas::ImagePositions;
 use crate::text::glyph::{FontFaces, GlyphDependencies, GlyphPositions};
 use crate::text::glyph_store::ShapeResults;
 use crate::text::tagged_string::font_stack_hash;
-use crate::tile::{OverscaledTileID, TileData, TileLayers};
+use crate::tile::{LayerSource, OverscaledTileID, TileData, TileLayers};
 use crate::tile_store::contents::LayoutBuckets;
+use crate::worker::job::SourceKey;
 
 /// How a tile is laid out, apart from its style and data.
 #[derive(Clone, Copy, Debug, mln_wire::Wire)]
@@ -43,12 +45,18 @@ pub(crate) struct LayoutParams {
 /// What a tile's layout reads, apart from its dependencies.
 pub(crate) struct LayoutInput<'a> {
     pub(crate) id: OverscaledTileID,
+    /// The source that owns this tile.
+    pub(crate) primary_source: SourceKey,
     /// The tile's data, whose layers `discover` and `build` share, so that
     /// each is decoded once; `None` when the tile has no data.
     pub(crate) layers: Option<TileLayers<'a>>,
     /// The groups of the source's layers in group order, for every zoom: a
     /// layout lays out those of its tile's zoom.
     pub(crate) groups: &'a [LayerGroup],
+    /// Feature transforms attached to this source's layers.
+    pub(crate) transforms: &'a SourceTransforms,
+    /// Auxiliary tiles loaded from other sources for feature transforms.
+    pub(crate) aux_tiles: &'a [(SourceKey, Option<TileData>)],
     pub(crate) global_state: Option<&'a Arc<GlobalStateMap>>,
     pub(crate) font_faces: Option<&'a Arc<FontFaces>>,
     /// Whether the style has a `glyphs` URL.
@@ -179,6 +187,20 @@ struct DiscoveredGroup {
     /// features selected and evaluated; `None` for a group that `build`
     /// lays out.
     layout: Option<Box<dyn ErasedLayout>>,
+    /// Sparse feature-transform edits applied to this group's source layer, if
+    /// any transform modified or dropped at least one feature.
+    transformed: Option<Arc<TransformedFeatures>>,
+}
+
+struct CachedTransform {
+    source_layer: String,
+    chain: Arc<[AttachedTransform]>,
+    edits: Option<Arc<TransformedFeatures>>,
+}
+
+struct WaitingLayout {
+    layout: Box<dyn ErasedLayout>,
+    transformed: Option<Arc<TransformedFeatures>>,
 }
 
 /// A tile's buckets and feature index.
@@ -273,14 +295,56 @@ pub(crate) fn discover(input: &LayoutInput<'_>) -> Result<Discovered, Error> {
         }
     }
 
+    // Cache transform results per `(source_layer, transform_chain)` so groups
+    // sharing the same source layer and transforms only run them once per tile.
+    let chain_input = super::feature_transform::TransformChainInput {
+        tile_id: input.id,
+        primary_source: input.primary_source,
+        primary_data: data,
+        aux_tiles: input.aux_tiles,
+        global_state: input.global_state.map(Arc::as_ref),
+        world: input.world,
+    };
+    let mut transform_cache: Vec<CachedTransform> = Vec::new();
     for layers in active_groups {
+        let base = layers[0].style().base();
+        let transformed = if let Some(chain) = input.transforms.for_layer(&base.id) {
+            if let Some(cached) =
+                transform_cache.iter().find(|entry| entry.source_layer == base.source_layer && *entry.chain == **chain)
+            {
+                cached.edits.clone()
+            } else {
+                let edits = match tile_layers.layer(&base.source_layer)? {
+                    Some(layer) => run_transform_chain(chain, &layer, &chain_input)?,
+                    None => None,
+                };
+                // Even when a transform produced no edits on this tile, keep an
+                // empty overlay so `TileLayer::Transformed` suppresses
+                // `whole_polygons()` consistently across tile seams.
+                let edits = Some(edits.unwrap_or_else(|| Arc::new(TransformedFeatures::default())));
+                transform_cache.push(CachedTransform {
+                    source_layer: base.source_layer.clone(),
+                    chain: Arc::clone(chain),
+                    edits: edits.clone(),
+                });
+                edits
+            }
+        } else {
+            None
+        };
+
         let layer_type = layers[0].entry();
         let layout = if layer_type.needs_resources(layers) {
+            let overridden = transformed.as_ref().map(|edits| tile_layers.with_edits(Arc::clone(edits)));
+            let source: &dyn LayerSource = match &overridden {
+                Some(overridden) => overridden,
+                None => tile_layers,
+            };
             let layout = layer_type.create_layout(
                 layers,
                 LayoutParameters {
                     bucket_parameters: &bucket_parameters,
-                    tile_layers,
+                    tile_layers: source,
                     font_faces: input.font_faces,
                     glyph_pbfs: input.glyph_pbfs,
                     glyph_dependencies: &mut discovered.dependencies.glyphs,
@@ -297,7 +361,7 @@ pub(crate) fn discover(input: &LayoutInput<'_>) -> Result<Discovered, Error> {
         } else {
             None
         };
-        discovered.groups.push(DiscoveredGroup { layers: Arc::clone(layers), layout });
+        discovered.groups.push(DiscoveredGroup { layers: Arc::clone(layers), layout, transformed });
     }
 
     for id in unavailable_images.into_inner() {
@@ -327,12 +391,20 @@ pub(crate) fn build(discovered: Discovered, input: &LayoutInput<'_>, resolved: &
     let LayoutParams { first_load, .. } = input.params;
     let bucket_parameters = input.bucket_parameters();
 
-    let mut waiting = Vec::new();
-    for DiscoveredGroup { layers, layout } in groups {
+    let mut waiting: Vec<WaitingLayout> = Vec::new();
+    for DiscoveredGroup { layers, layout, transformed } in groups {
         let leader = layers[0].style();
         let layer_ids: Vec<String> = layers.iter().map(|layer| layer.style().base().id.clone()).collect();
         built.feature_index.set_bucket_layer_ids(&leader.base().id, &layer_ids);
+        if let Some(edits) = &transformed {
+            built.feature_index.set_transformed_layer(&leader.base().id, Arc::clone(edits));
+        }
 
+        let overridden = transformed.as_ref().map(|edits| tile_layers.with_edits(Arc::clone(edits)));
+        let source: &dyn LayerSource = match &overridden {
+            Some(overridden) => overridden,
+            None => tile_layers,
+        };
         let layout = match layout {
             Some(layout) => Some(layout),
             // Layouts of groups that need no glyphs or images record nothing.
@@ -340,7 +412,7 @@ pub(crate) fn build(discovered: Discovered, input: &LayoutInput<'_>, resolved: &
                 &layers,
                 LayoutParameters {
                     bucket_parameters: &bucket_parameters,
-                    tile_layers,
+                    tile_layers: source,
                     font_faces: input.font_faces,
                     glyph_pbfs: input.glyph_pbfs,
                     glyph_dependencies: &mut GlyphDependencies::default(),
@@ -355,21 +427,35 @@ pub(crate) fn build(discovered: Discovered, input: &LayoutInput<'_>, resolved: &
         // A group of a type that doesn't lay out has no bucket.
         let Some(layout) = layout else { continue };
         if layout.needs_resources() {
-            waiting.push(layout);
+            waiting.push(WaitingLayout { layout, transformed });
+        } else if let Some(overridden) = &overridden {
+            layout.build(None, overridden, &mut built, &bucket_parameters, input.available_images, first_load)?;
         } else {
             layout.build(None, tile_layers, &mut built, &bucket_parameters, input.available_images, first_load)?;
         }
     }
 
-    for layout in waiting {
-        layout.build(
-            Some(resolved),
-            tile_layers,
-            &mut built,
-            &bucket_parameters,
-            input.available_images,
-            first_load,
-        )?;
+    for WaitingLayout { layout, transformed } in waiting {
+        if let Some(edits) = transformed {
+            let overridden = tile_layers.with_edits(edits);
+            layout.build(
+                Some(resolved),
+                &overridden,
+                &mut built,
+                &bucket_parameters,
+                input.available_images,
+                first_load,
+            )?;
+        } else {
+            layout.build(
+                Some(resolved),
+                tile_layers,
+                &mut built,
+                &bucket_parameters,
+                input.available_images,
+                first_load,
+            )?;
+        }
     }
     built.buckets.shrink_to_fit();
     Ok(built)

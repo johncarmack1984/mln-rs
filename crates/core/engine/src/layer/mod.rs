@@ -100,6 +100,7 @@
 
 pub mod bucket;
 pub mod dynamic;
+pub mod feature_transform;
 pub mod layer_resource;
 
 /// The binders of a layer type's data-driven paint values: what a bucket
@@ -131,6 +132,11 @@ pub use crate::draw::tile_render_data::TileAtlasTextures;
 pub use crate::layer::bucket::{Bucket, Upload};
 pub use crate::layer::bucket_geometry::{
     BucketGeometry, GeometryVec, bucket_indexes, bucket_vertices, derived_vertices, paint_vertices,
+};
+#[doc(hidden)]
+pub use crate::layer::feature_transform::{
+    AuxRef, EmptyAuxBehavior, FeatureTransformer, TransformContext, TransformEdits, TransformFeatureMeta,
+    TransformPlanner,
 };
 pub use crate::layer::layer_drawing::BucketChanges;
 pub use crate::layer::layer_type::EvaluatedLayer;

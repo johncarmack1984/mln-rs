@@ -26,6 +26,7 @@ pub(crate) fn handle_host_call(
         HostOp::RegisterProjection => projection::register_projection(owner, req, payload),
         HostOp::RegisterMember => extension::register_member(owner, req, payload),
         HostOp::RegisterRouter => extension::register_router(owner, req, payload),
+        HostOp::RegisterFeatureTransform => extension::register_feature_transform(owner, req, payload),
         HostOp::ClockNowNs => Ok(HostReply::inline(&pod::encode_i64(mln_style::time::clock_now_ns()))),
 
         // 0x0100: Shader programs & ground-height caches
@@ -172,13 +173,22 @@ pub(crate) fn handle_host_call(
         HostOp::FrameQueryCxPushFeatureJson => query::frame_query_cx_push_feature_json(handle, payload),
         HostOp::FrameQueryCxPushPointFeature => query::frame_query_cx_push_point_feature(handle, req),
 
-        // 0x0B00: Style extensions (ExprCompileCx, StyleView & Routes)
+        // 0x0B00: Style extensions (ExprCompileCx, StyleView, Routes & FeatureTransform)
         HostOp::ExprCompile => extension::expr_compile(owner, handle, req, payload),
         HostOp::CompiledExprRelease => Ok(extension::compiled_expr_release(owner, handle)),
         HostOp::StyleViewLayers => extension::style_view_layers(handle),
         HostOp::StyleViewRootMember => extension::style_view_root_member(handle, req),
         HostOp::StyleViewLayerMember => extension::style_view_layer_member(handle, req),
+        HostOp::StyleViewLayerInfos => extension::style_view_layer_infos(handle),
         HostOp::RoutesTarget => extension::routes_target(handle, req),
         HostOp::RoutesRoute => extension::routes_route(handle, req),
+        HostOp::TransformPlanAttach => extension::transform_plan_attach(handle, req, payload),
+        HostOp::TransformCxInfo => extension::transform_cx_info(handle),
+        HostOp::TransformCxLoadFeature => extension::transform_cx_load_feature(handle, req),
+        HostOp::TransformCxFeatureRing => extension::transform_cx_feature_ring(handle, req),
+        HostOp::TransformCxLoadAuxFeature => extension::transform_cx_load_aux_feature(handle, req),
+        HostOp::TransformCxAuxFeatureRing => extension::transform_cx_aux_feature_ring(handle, req),
+        HostOp::TransformBuilderDropFeature => extension::transform_builder_drop_feature(handle, req),
+        HostOp::TransformBuilderReplaceGeometry => extension::transform_builder_replace_geometry(handle, req, payload),
     }
 }

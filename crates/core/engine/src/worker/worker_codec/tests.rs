@@ -82,6 +82,7 @@ fn style_in(layers: &[Arc<dyn ErasedEvaluatedLayer>], world: WorldMapping) -> Ar
     Arc::new(SourceStyle {
         version: 0,
         layers: layers.to_vec(),
+        transforms: Arc::default(),
         global_state: None,
         font_faces: None,
         glyph_pbfs: true,
@@ -107,6 +108,7 @@ fn job(style: &Arc<SourceStyle>, data: DataInput, resolved: Resolved) -> Run {
         style: Arc::clone(style),
         available_images: Arc::new(VecSet::new()),
         data,
+        aux_tiles: Vec::new(),
         params: LayoutParams {
             mode: MapMode::Static,
             pixel_ratio: 1.0,

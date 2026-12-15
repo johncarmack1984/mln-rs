@@ -699,6 +699,7 @@ fn validate_layer_type(desc: &LayerDescJson) -> Result<ValidatedLayerDesc, Error
         LayerInputJson::Frame => SdkLayerInput::Frame,
         LayerInputJson::ViewportTiles => SdkLayerInput::ViewportTiles,
         LayerInputJson::GeometryTiles => SdkLayerInput::GeometryTiles,
+        LayerInputJson::GeometryData => SdkLayerInput::GeometryData,
         LayerInputJson::RasterTiles => SdkLayerInput::RasterTiles,
         LayerInputJson::RasterDemTiles => SdkLayerInput::RasterDemTiles,
         LayerInputJson::SourceTiles => SdkLayerInput::SourceTiles,

@@ -64,6 +64,7 @@ pub struct ValidatedLayerDesc {
     name: String,
     source_kind: SourceKind,
     picks_tiles: bool,
+    data_only: bool,
     tile_order: TileOrder,
     terrain: OnTerrain,
     is_volume: bool,
@@ -130,6 +131,7 @@ impl ValidatedLayerDesc {
             terrain: self.terrain,
             volume: self.is_volume,
             picks_tiles: self.picks_tiles,
+            data_only: self.data_only,
             reads_style_images: self.reads_style_images,
             participates_in_placement: self.participates_in_placement,
         };
@@ -145,13 +147,14 @@ pub fn validate_layer_desc(desc: &mln_plugin::LayerDesc<'_>) -> PluginResult<Val
         return Err(PluginError::invalid_argument("layer.name must not be empty"));
     }
 
-    let (source_kind, picks_tiles) = match desc.input {
-        LayerInput::Frame => (SourceKind::None, false),
-        LayerInput::ViewportTiles => (SourceKind::None, true),
-        LayerInput::GeometryTiles => (SourceKind::Geometry, false),
-        LayerInput::RasterTiles => (SourceKind::Raster, false),
-        LayerInput::RasterDemTiles => (SourceKind::RasterDem, false),
-        LayerInput::SourceTiles => (SourceKind::Any, false),
+    let (source_kind, picks_tiles, data_only) = match desc.input {
+        LayerInput::Frame => (SourceKind::None, false, false),
+        LayerInput::ViewportTiles => (SourceKind::None, true, false),
+        LayerInput::GeometryTiles => (SourceKind::Geometry, false, false),
+        LayerInput::GeometryData => (SourceKind::Geometry, false, true),
+        LayerInput::RasterTiles => (SourceKind::Raster, false, false),
+        LayerInput::RasterDemTiles => (SourceKind::RasterDem, false, false),
+        LayerInput::SourceTiles => (SourceKind::Any, false, false),
     };
     let tile_order = match desc.tile_order {
         PluginTileOrder::ById => TileOrder::ById,
@@ -394,6 +397,7 @@ pub fn validate_layer_desc(desc: &mln_plugin::LayerDesc<'_>) -> PluginResult<Val
         name: desc.name.to_owned(),
         source_kind,
         picks_tiles,
+        data_only,
         tile_order,
         terrain,
         is_volume: desc.is_volume,

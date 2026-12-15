@@ -39,7 +39,9 @@ serde_json.workspace = true
 approx.workspace = true
 bytemuck.workspace = true
 maplibre_native_c = { package = "mln-rs-c", path = "../c" }
+mln_clip.workspace = true
 mln_debug_overlays.workspace = true
+mln_engine.workspace = true
 mln_gltf.workspace = true
 mln_image_process.workspace = true
 mln_location_puck.workspace = true

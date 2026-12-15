@@ -14,6 +14,7 @@ use std::sync::Arc;
 use mln_style::error::Error;
 use mln_style::hash::{HashMap, HashSet};
 use mln_style::sort;
+use mln_style::tile_id::CanonicalTileID;
 use mln_style::tileset::RasterEncoding;
 
 use crate::Registry;
@@ -35,16 +36,22 @@ use crate::source::source_state::SourceFeatureState;
 use crate::source::{Cover, TileKind};
 use crate::storage::FileSource;
 use crate::text::glyph_store::GlyphStore;
-use crate::tile::DataTileID;
+use crate::tile::cut::{Ancestor, Cut, CutData};
+use crate::tile::{DataTileID, TileData};
 use crate::tile_store::contents::{Answer, Contents, TileAtlases};
 use crate::tile_store::inbox::{Inbox, InboxSender, TileEvent, Waker};
 use crate::tile_store::layer_resources::{LayerResourceStore, LoadCx};
 use crate::tile_store::loading::Load;
-use crate::tile_store::pipeline::{Pipeline, Resume, Waiting};
+use crate::tile_store::pipeline::{LayoutWork, LoadedGeometry, Pipeline, ResolvedAuxTile, Resume, Waiting};
 use crate::tile_store::source_tiles::{Slot, SourceTiles};
 use crate::tile_store::tile::{Tile, TileLoadOrder, TileOperation};
-use crate::worker::job::{JobId, SourceKey, TileKey};
+use crate::worker::job::{DataKey, JobId, SourceKey, SourceStyle, TileKey};
 use crate::worker::tile_workers::{Jobs, TileWorkers};
+
+enum AuxResolution {
+    Pending,
+    Ready(Vec<ResolvedAuxTile>),
+}
 
 #[derive(Debug)]
 pub(crate) enum StoreEvent {
@@ -452,6 +459,7 @@ impl TileStore {
         self.ctx.layer_resources.sweep();
         self.glyphs_recovered();
         self.layer_resources_recovered();
+        self.reconcile_aux_dependents();
     }
 
     /// Lays out again the tiles that lacked glyphs of a range that has
@@ -554,9 +562,123 @@ impl TileStore {
         }
     }
 
+    /// Resolves external auxiliary tile inputs for a target tile at `canonical`.
+    fn resolve_aux_tiles(&self, style: &SourceStyle, canonical: CanonicalTileID) -> AuxResolution {
+        let external_aux = &style.transforms.external_aux;
+        if external_aux.is_empty() {
+            return AuxResolution::Ready(Vec::new());
+        }
+        let mut resolved = Vec::with_capacity(external_aux.len());
+        for &aux_key in external_aux {
+            let Some(aux_source) = self.sources.get(&aux_key) else {
+                resolved.push(ResolvedAuxTile { source: aux_key, data: None, known_empty: true });
+                continue;
+            };
+            let Some(cover) = aux_source.info.cover else {
+                resolved.push(ResolvedAuxTile { source: aux_key, data: None, known_empty: true });
+                continue;
+            };
+            if canonical.z < cover.zoom_range.min {
+                resolved.push(ResolvedAuxTile { source: aux_key, data: None, known_empty: true });
+                continue;
+            }
+            let aux_z = canonical.z.min(cover.zoom_range.max);
+            let aux_canonical = if aux_z == canonical.z { canonical } else { canonical.scaled_to(aux_z) };
+            if !aux_source.contains_in_bounds(&aux_canonical) {
+                resolved.push(ResolvedAuxTile { source: aux_key, data: None, known_empty: true });
+                continue;
+            }
+            let aux_id = DataTileID::new(aux_canonical.z, aux_canonical);
+            let Some(aux_tile) = aux_source.tile(&aux_id) else {
+                return AuxResolution::Pending;
+            };
+            if !aux_tile.is_settled() {
+                return AuxResolution::Pending;
+            }
+            let loaded = aux_tile.pipeline.layout().and_then(|layout| layout.data.as_ref());
+            match loaded {
+                Some(loaded) => {
+                    let known_empty = loaded.data.is_known_empty();
+                    let data = if canonical.z > aux_canonical.z && !known_empty {
+                        if let Some(cut) = Cut::of(&canonical, aux_canonical.z) {
+                            let cut_data = CutData::new(Arc::new(Ancestor::new(loaded.data.clone())), cut);
+                            LoadedGeometry {
+                                key: DataKey { source: aux_key, tile: canonical, load: loaded.key.load },
+                                data: TileData::Cut(Arc::new(cut_data)),
+                            }
+                        } else {
+                            loaded.clone()
+                        }
+                    } else {
+                        loaded.clone()
+                    };
+                    resolved.push(ResolvedAuxTile { source: aux_key, data: Some(data), known_empty });
+                }
+                None => {
+                    resolved.push(ResolvedAuxTile { source: aux_key, data: None, known_empty: true });
+                }
+            }
+        }
+        AuxResolution::Ready(resolved)
+    }
+
+    /// Re-lays out cover tiles whose external auxiliary tile data has changed
+    /// since their last layout attempt.
+    fn reconcile_aux_dependents(&mut self) {
+        let mut to_relayout: Vec<(SourceKey, DataTileID)> = Vec::new();
+        for &target_key in &self.order {
+            let Some(source) = self.sources.get(&target_key) else {
+                continue;
+            };
+            if !source.source_style_ref().is_some_and(|style| style.transforms.has_external_aux()) {
+                continue;
+            }
+            for tile in source.cover() {
+                let Some(layout) = tile.pipeline.layout() else { continue };
+                if layout.data.is_none() || matches!(layout.work, LayoutWork::Queued) {
+                    continue;
+                }
+                let Some(style) = layout.style.as_ref() else { continue };
+                if !style.transforms.has_external_aux() {
+                    continue;
+                }
+                let AuxResolution::Ready(current) = self.resolve_aux_tiles(style, tile.id.canonical) else {
+                    continue;
+                };
+                let changed = if layout.last_aux.len() == current.len() {
+                    layout.last_aux.iter().zip(&current).any(|(old, new)| {
+                        let new_key = new.data.as_ref().map(|loaded| loaded.key);
+                        if old.source != new.source {
+                            return true;
+                        }
+                        if old.data_key == new_key {
+                            return false;
+                        }
+                        !(old.known_empty && new.known_empty && !style.transforms.runs_on_empty_aux(new.source))
+                    })
+                } else {
+                    true
+                };
+                if changed {
+                    to_relayout.push((target_key, tile.id));
+                }
+            }
+        }
+        for (source_key, id) in to_relayout {
+            if let Some(source) = self.sources.get_mut(&source_key) {
+                #[expect(
+                    clippy::redundant_closure_for_method_calls,
+                    reason = "TileMut::relayout does not satisfy the higher-ranked FnOnce bound directly"
+                )]
+                source.update(&id, &mut self.ctx, |tile| tile.relayout());
+            }
+        }
+    }
+
     /// Moves the tiles' work on, the view's first. Returns whether a tile of
     /// a synchronous source laid out.
     pub(crate) fn drive(&mut self) -> bool {
+        self.reconcile_aux_dependents();
         let StoreContext { layer_resources, jobs, inbox, .. } = &mut self.ctx;
         layer_resources.drive(jobs, inbox);
         let mut tiles: Vec<(TileLoadOrder, usize, DataTileID)> = Vec::new();
@@ -573,12 +695,29 @@ impl TileStore {
         sort::sort_by_key(&mut tiles, |(order, index, _)| (*order, *index));
         let mut laid_out = false;
         for (_, index, id) in tiles {
-            let Some(source) = self.sources.get_mut(&self.order[index]) else {
+            let source_key = self.order[index];
+            let style = self
+                .sources
+                .get(&source_key)
+                .and_then(|source| source.tile(&id))
+                .and_then(|tile| tile.pipeline.layout())
+                .and_then(|layout| layout.style.as_ref())
+                .filter(|style| style.transforms.has_external_aux())
+                .cloned();
+            let aux_tiles = if let Some(style) = style {
+                match self.resolve_aux_tiles(&style, id.canonical) {
+                    AuxResolution::Pending => continue,
+                    AuxResolution::Ready(aux) => aux,
+                }
+            } else {
+                Vec::new()
+            };
+            let Some(source) = self.sources.get_mut(&source_key) else {
                 continue;
             };
             laid_out |= source
                 .update(&id, &mut self.ctx, |tile| {
-                    tile.drive();
+                    tile.drive_with_aux(&aux_tiles);
                     tile.installed
                 })
                 .unwrap_or(false);

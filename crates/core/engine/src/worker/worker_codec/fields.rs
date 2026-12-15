@@ -13,6 +13,7 @@ use mln_wire::{Context, Reader, Request, Wire, Writer};
 
 use crate::Registry;
 use crate::layer::bucket::ErasedBucket;
+use crate::layer::feature_transform::SourceTransforms;
 use crate::layer::layer_resource::LayoutResource;
 use crate::layer::layer_type::ErasedEvaluatedLayer;
 use crate::query::feature_index::FeatureIndex;
@@ -60,6 +61,7 @@ impl shared::Kind for SharedSourceStyle {
         for layer in &style.layers {
             shared::write::<SharedEvaluatedLayer>(layer, w);
         }
+        style.transforms.write(w);
         style.global_state.write(w);
         style.font_faces.write(w);
         style.glyph_pbfs.write(w);
@@ -73,9 +75,11 @@ impl shared::Kind for SharedSourceStyle {
         for _ in 0..len {
             layers.push(shared::read::<SharedEvaluatedLayer>(r)?);
         }
+        let transforms = Arc::new(SourceTransforms::read(r)?);
         Some(Arc::new(SourceStyle {
             version,
             layers,
+            transforms,
             global_state: Wire::read(r)?,
             font_faces: Wire::read(r)?,
             glyph_pbfs: Wire::read(r)?,

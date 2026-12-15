@@ -1,0 +1,30 @@
+# The `org.maplibre.clip` feature-transform plugin and its style members
+# (`org.maplibre:clip-layers`, `org.maplibre:clip-mode`).
+[package]
+name = "mln-rs-clip"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "A feature-transform plugin for mln-rs that clips other layers' features by geometry"
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+include.workspace = true
+
+[lib]
+name = "mln_clip"
+
+[dependencies]
+i_overlay.workspace = true
+mln_plugin.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+mln_builtins.workspace = true
+mln_engine = { workspace = true, features = ["testing"] }
+mln_style.workspace = true
+render_test.workspace = true
+
+[lints]
+workspace = true

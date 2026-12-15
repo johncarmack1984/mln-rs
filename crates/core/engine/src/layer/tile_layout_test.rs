@@ -54,10 +54,15 @@ fn params() -> LayoutParams {
 static MERCATOR: std::sync::LazyLock<WorldMapping> = std::sync::LazyLock::new(WorldMapping::default);
 
 fn input<'a>(data: &'a TileData, groups: &'a [LayerGroup], available: &'a VecSet<String>) -> LayoutInput<'a> {
+    static EMPTY_TRANSFORMS: std::sync::LazyLock<crate::layer::feature_transform::SourceTransforms> =
+        std::sync::LazyLock::new(crate::layer::feature_transform::SourceTransforms::default);
     LayoutInput {
         id: OverscaledTileID::from_zxy(0, 0, 0),
+        primary_source: SourceKey(1),
         layers: Some(TileLayers::new(data)),
         groups,
+        transforms: &EMPTY_TRANSFORMS,
+        aux_tiles: &[],
         global_state: None,
         font_faces: None,
         glyph_pbfs: true,
@@ -122,6 +127,7 @@ fn run(layers: &[Arc<dyn ErasedEvaluatedLayer>], available: &[&str], resolved: R
         style: crate::tests::style(layers),
         available_images: Arc::new(available.iter().map(|id| (*id).to_owned()).collect()),
         data: DataInput::Full { key, data: Some(data()) },
+        aux_tiles: Vec::new(),
         params: params(),
         resolved: Arc::new(resolved),
     };

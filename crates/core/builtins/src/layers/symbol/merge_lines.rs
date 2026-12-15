@@ -4,11 +4,11 @@ use mln_style::hash::HashMap;
 use crate::layers::symbol::feature::SymbolFeature;
 
 /// A line's end: the index of its feature's text among the distinct texts,
-/// and the end point.
-type End = (usize, i16, i16);
+/// whether its coordinates are in ancestor tile units, and the end point.
+type End = (usize, bool, i16, i16);
 
-fn end(text: usize, point: GeometryCoordinate) -> End {
-    (text, point.x, point.y)
+fn end(text: usize, in_ancestor_units: bool, point: GeometryCoordinate) -> End {
+    (text, in_ancestor_units, point.x, point.y)
 }
 
 /// The index of each feature's text among the distinct texts, if it has
@@ -63,9 +63,10 @@ pub(crate) fn merge_lines(features: &mut [SymbolFeature]) -> Vec<usize> {
         // TODO: the key should include the text's formatting, so that lines
         // whose text is formatted differently don't merge.
         let Some(text) = text else { continue };
+        let in_ancestor_units = features[k].in_ancestor_units;
         let Some(line) = features[k].geometry().first() else { continue };
         let (Some(&first), Some(&last)) = (line.first(), line.last()) else { continue };
-        let (start, finish) = (end(text, first), end(text, last));
+        let (start, finish) = (end(text, in_ancestor_units, first), end(text, in_ancestor_units, last));
 
         match (by_end.get(&start).copied(), by_start.get(&finish).copied()) {
             (Some(before), Some(after)) if before != after => {
@@ -77,7 +78,7 @@ pub(crate) fn merge_lines(features: &mut [SymbolFeature]) -> Vec<usize> {
                 by_end.remove(&start);
                 by_start.remove(&finish);
                 if let Some(&last) = features[before].geometry()[0].last() {
-                    by_end.insert(end(text, last), before);
+                    by_end.insert(end(text, in_ancestor_units, last), before);
                 }
             }
             (Some(before), _) => {

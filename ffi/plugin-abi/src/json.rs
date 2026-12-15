@@ -23,6 +23,7 @@ pub enum LayerInputJson {
     Frame,
     ViewportTiles,
     GeometryTiles,
+    GeometryData,
     RasterTiles,
     RasterDemTiles,
     SourceTiles,
@@ -557,5 +558,11 @@ pub struct MemberDescJson {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouterDescJson {
     #[serde(default)]
+    pub name: String,
+}
+
+/// Descriptor for `HOST_OP_REGISTER_FEATURE_TRANSFORM`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeatureTransformDescJson {
     pub name: String,
 }

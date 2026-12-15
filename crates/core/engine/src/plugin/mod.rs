@@ -12,7 +12,7 @@ mod program;
 mod projection;
 
 pub(crate) use expression::register_expression_plugin;
-pub(crate) use extension::{build_member_plugin, build_router_plugin};
+pub(crate) use extension::{build_feature_transform_plugin, build_member_plugin, build_router_plugin};
 pub use layer::{ValidatedLayerDesc, build_layer_type, tile_projection_for_plugin, validate_layer_desc};
 pub use program::{create_program_static, resolve_attribute_name, resolve_uniform_block, to_attribute_format};
 pub(crate) use projection::register_projection_plugin;

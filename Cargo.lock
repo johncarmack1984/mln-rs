@@ -2787,6 +2787,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "mln-rs-clip"
+version = "0.0.26"
+dependencies = [
+ "i_overlay",
+ "mln-rs-builtins",
+ "mln-rs-engine",
+ "mln-rs-plugin",
+ "mln-rs-render-test",
+ "mln-rs-style",
+ "serde_json",
+]
+
+[[package]]
 name = "mln-rs-color-expressions"
 version = "0.0.26"
 dependencies = [
@@ -3160,7 +3173,9 @@ dependencies = [
  "approx",
  "bytemuck",
  "mln-rs-c",
+ "mln-rs-clip",
  "mln-rs-debug-overlays",
+ "mln-rs-engine",
  "mln-rs-gltf",
  "mln-rs-image-process",
  "mln-rs-location-puck",
