@@ -99,16 +99,23 @@ fn a_world_copy_of_a_cached_tile_follows_its_caching_rules() {
         pan_away(&mut frames, 50.0, 2.0);
         let west_cached = frames.pyramid().slots().any(|slot| {
             let id = slot.tile.id;
-            slot.place().is_cached() && id.canonical.x == 0 && id.wrap == 0
+            slot.place().is_cached() && id.canonical.x == 0
         });
         assert!(west_cached, "the west tiles");
         // Across the antimeridian, the west quarter of the next world copy.
         frames.update(170.0, 2.0);
         let pyramid = frames.pyramid();
-        let copies: Vec<_> = pyramid.cover().filter(|tile| tile.id.wrap == 1 && tile.id.canonical.z == 2).collect();
-        assert!(!copies.is_empty(), "the view's tiles in the next world copy");
+        let copies: Vec<_> =
+            pyramid.cover().filter(|tile| tile.id.canonical.x == 0 && tile.id.canonical.z == 2).collect();
+        assert!(!copies.is_empty(), "the view's west tiles across the antimeridian");
         let renderable = copies.iter().all(|tile| tile.is_renderable());
         assert_eq!(reused, renderable, "data that expires at {expires}, must revalidate: {must_revalidate}");
+        if reused {
+            assert!(
+                pyramid.rendered().any(|r| r.id.wrap == 1 && r.id.canonical.z == 2 && r.id.canonical.x == 0),
+                "the reused tile renders in the next world copy"
+            );
+        }
     }
 }
 
@@ -118,6 +125,7 @@ fn a_world_copy_of_a_cached_tile_follows_its_caching_rules() {
 #[test]
 fn a_tile_the_view_leaves_is_held_for_two_placements() {
     let mut frames = Frames::new("mercator", Size::new(512, 512), 0);
+    frames.layers = super::symbol_layers();
     frames.placement_commits = 5;
     frames.load(0.0, 3.0);
     assert!(!frames.store.has_fading_tiles());
@@ -131,6 +139,14 @@ fn a_tile_the_view_leaves_is_held_for_two_placements() {
     frames.placement_commits += 1;
     frames.update(120.0, 3.0);
     assert!(!frames.store.has_fading_tiles(), "dropped after two");
+}
+
+#[test]
+fn a_non_placing_source_does_not_hold_departing_tiles_for_fade() {
+    let mut frames = Frames::new("mercator", Size::new(512, 512), 0);
+    frames.load(0.0, 3.0);
+    frames.update(120.0, 3.0);
+    assert!(!frames.store.has_fading_tiles(), "circle-only sources do not hold departed tiles for placement fade");
 }
 
 /// A raster tile fades in for its layers' fade duration from the update

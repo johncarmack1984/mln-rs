@@ -522,7 +522,14 @@ impl RenderOrchestrator {
                 self.shared.begin_layer(index as usize, route);
             }
             paint_parameters.shared_target_size = scaled_target;
-            render_layer.update_draws(gpu, paint_parameters, layer_source, &mut self.shared, self.tile_store.images());
+            render_layer.update_draws(
+                gpu,
+                paint_parameters,
+                layer_source,
+                &mut self.shared,
+                self.tile_store.images(),
+                &self.placements,
+            );
             paint_parameters.shared_target_size = None;
             if continuous {
                 prepared = prepared.merge(render_layer.repaint());
@@ -543,6 +550,7 @@ impl RenderOrchestrator {
                         layer_source,
                         &mut self.shared,
                         self.tile_store.images(),
+                        &self.placements,
                     );
                 }
             }
@@ -620,6 +628,7 @@ impl RenderOrchestrator {
                         layer_source,
                         lit,
                         self.tile_store.images(),
+                        &self.placements,
                     );
                     if continuous {
                         let repaint = render_layer.repaint();

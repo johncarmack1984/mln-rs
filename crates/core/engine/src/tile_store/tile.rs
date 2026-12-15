@@ -7,7 +7,7 @@ use crate::layer::tile_layout::Dependencies;
 use crate::log_target;
 use crate::map::MapMode;
 use crate::source::TileKind;
-use crate::tile::OverscaledTileID;
+use crate::tile::DataTileID;
 use crate::tile_store::contents::Contents;
 use crate::tile_store::loading::Load;
 use crate::tile_store::pipeline::{Layout, Pipeline};
@@ -90,14 +90,11 @@ pub(crate) struct Shown {
     /// The layout's answer resolved glyphs or images that changed since: no
     /// first try starts with it.
     pub(crate) answer_outdated: bool,
-    /// The contents are those of the tile in another world copy, without
-    /// the layers that are placed, which the tile has yet to lay out.
-    pub(crate) world_copy: bool,
 }
 
 impl Shown {
     pub(crate) fn new(contents: Contents, feature_state_version: u64) -> Self {
-        Shown { contents, feature_state_version, answer_outdated: false, world_copy: false }
+        Shown { contents, feature_state_version, answer_outdated: false }
     }
 }
 
@@ -118,14 +115,14 @@ impl crate::source::source_state::FeatureStateTarget for Shown {
 }
 
 pub(crate) struct Tile {
-    pub(crate) id: OverscaledTileID,
+    pub(crate) id: DataTileID,
     pub(crate) load: Load,
     pub(crate) pipeline: Pipeline,
     pub(crate) shown: Option<Shown>,
 }
 
 impl Tile {
-    pub(crate) fn new(id: OverscaledTileID, load: Load, pipeline: Pipeline) -> Self {
+    pub(crate) fn new(id: DataTileID, load: Load, pipeline: Pipeline) -> Self {
         Tile { id, load, pipeline, shown: None }
     }
 

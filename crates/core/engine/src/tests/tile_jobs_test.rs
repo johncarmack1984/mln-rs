@@ -33,7 +33,7 @@ use crate::render::events::RendererEvent;
 use crate::storage::FileSource;
 use crate::storage::stub_file_source::{ResponseType, StubFileSource};
 use crate::tests::{OneTile, layer, png, style, tile_store};
-use crate::tile::{OverscaledTileID, TileData};
+use crate::tile::{DataTileID, TileData};
 use crate::tile_store::contents::Contents;
 use crate::tile_store::inbox::{Inbox, InboxSender, TileEvent};
 use crate::worker::job::{DataInput, Job, JobId, JobResult, JobTimes, LayoutJob, Reply, Run};
@@ -152,7 +152,7 @@ impl Test {
             store.images_mut().add_image(image(id));
         }
         store.images_mut().set_loaded(true);
-        let id = OverscaledTileID::new(0, 0, CanonicalTileID::new(0, 0, 0));
+        let id = DataTileID::new(0, CanonicalTileID::new(0, 0, 0));
         let tile = OneTile::new(store, SourceKind::Geometry, id, MapMode::Static);
         Test { thread_pool, tile, asked: Vec::new(), resource_events: Vec::new() }
     }
@@ -567,7 +567,7 @@ fn a_panicking_native_job_fails() {
     let id = JobId::Tile {
         tile: crate::worker::job::TileKey {
             source: crate::worker::job::SourceKey(1),
-            id: OverscaledTileID::from_zxy(0, 0, 0),
+            id: DataTileID::from_zxy(0, 0, 0),
         },
         generation: 1,
     };
@@ -808,14 +808,14 @@ fn a_newer_generation_supersedes_the_job_in_flight() {
 /// whose jobs run on `workers`.
 fn raster_tiles(pool: &TaskGroup, workers: Box<dyn TileWorkers>, kind: SourceKind) -> OneTile {
     let store = tile_store(pool, workers);
-    let mut tiles = OneTile::new(store, kind, OverscaledTileID::from_zxy(1, 0, 0), MapMode::Static);
-    tiles.add(OverscaledTileID::from_zxy(1, 1, 0));
+    let mut tiles = OneTile::new(store, kind, DataTileID::from_zxy(1, 0, 0), MapMode::Static);
+    tiles.add(DataTileID::from_zxy(1, 1, 0));
     tiles
 }
 
 /// The size of the image a raster tile shows.
 fn raster_size(tiles: &OneTile, x: u32) -> Option<Size> {
-    let Some(Contents::Raster(raster)) = tiles.tile_at(&OverscaledTileID::from_zxy(1, x, 0)).contents() else {
+    let Some(Contents::Raster(raster)) = tiles.tile_at(&DataTileID::from_zxy(1, x, 0)).contents() else {
         return None;
     };
     Some(raster.image.size())
@@ -829,7 +829,7 @@ fn raster_decodes_apply_in_any_order() {
     let pool = TaskGroup::new(&crate::tests::pool());
     let manual = Manual::default();
     let mut tiles = raster_tiles(&pool, Box::new(manual.clone()), SourceKind::Raster);
-    let ids = [OverscaledTileID::from_zxy(1, 0, 0), OverscaledTileID::from_zxy(1, 1, 0)];
+    let ids = [DataTileID::from_zxy(1, 0, 0), DataTileID::from_zxy(1, 1, 0)];
     for (id, size) in ids.iter().zip([16, 32]) {
         tiles.set_image(id, Some(png(size, size)));
     }
@@ -890,43 +890,39 @@ fn a_decode_whose_worker_is_lost_runs_again_with_the_kept_data() {
     pool.wait();
 }
 
-/// A world copy made of a tile that hasn't uploaded copies the data of its
-/// buckets. The tile's upload moves it into the context's stores once, and
-/// the copy, laid out from the same data, takes what the upload moved and
-/// frees its own.
+/// A canonical tile's upload moves its bucket vertices into the context's
+/// stores once and frees the CPU vector; a second upload reuses the same
+/// stored buffer.
 #[test]
-fn a_tiles_upload_frees_the_data_its_world_copy_copied() {
+fn a_tiles_upload_moves_its_vertices_into_the_context() {
     use crate::layer::bucket_geometry::bucket_vertices;
     use crate::tests::types::layers::{TestBucket, TestCircleBinders};
     use crate::tile_store::source_tiles::SourceTiles;
 
     let thread_pool = TaskGroup::new(&crate::tests::pool());
-    let id = OverscaledTileID::new(0, 0, CanonicalTileID::new(0, 0, 0));
-    let copy_id = OverscaledTileID::new(0, 1, CanonicalTileID::new(0, 0, 0));
+    let id = DataTileID::new(0, CanonicalTileID::new(0, 0, 0));
     let mut tiles =
         OneTile::new(tile_store(&thread_pool, Box::new(InlineWorkers)), SourceKind::Geometry, id, MapMode::Continuous);
     tiles.set_style(&style(&[layer(json!({"id": "circles", "type": "circle"}))]));
     tiles.set_data(Some(points()));
     tiles.settle(&[id]);
-    let params = tiles.tile_params();
     let (source, ctx) = tiles.store.source_mut(tiles.key).expect("the source");
-    source.add_tile(copy_id, params, true, ctx).expect("a copy of the tile");
     // Whether the circles' vertices of tile `id` moved out of its bucket and
     // its data is gone, and the stored vertices they moved into.
-    let circles = |source: &SourceTiles, id: &OverscaledTileID| {
+    let circles = |source: &SourceTiles, id: &DataTileID| {
         let contents = source.tile(id)?.contents()?.geometry()?;
         let mut buckets = contents.result.layer_render_data.buckets();
         let vertices = &buckets.find_map(|bucket| bucket.downcast_ref::<TestBucket<TestCircleBinders>>())?.vertices;
         let stored = vertices.is_moved().then(|| bucket_vertices(&contents.bucket_geometry, vertices)).flatten();
         Some((vertices.is_moved(), vertices.data().is_empty(), stored))
     };
-    assert!(matches!(circles(source, &copy_id), Some((false, false, None))), "the copy holds a copy of the data");
+    assert!(matches!(circles(source, &id), Some((false, false, None))), "the tile holds CPU vertices before upload");
 
     crate::tests::with_context(|_, context| {
         source.upload_at(&id, None, &ctx.atlas, context);
-        let (tile, copy) = (circles(source, &id), circles(source, &copy_id));
-        assert!(matches!(&tile, Some((true, true, Some(_)))), "the tile's data moved");
-        assert!(matches!(&copy, Some((true, true, Some(_)))), "the copy freed its data");
-        assert!(tile.and_then(|tile| tile.2) == copy.and_then(|copy| copy.2), "both draw the same vertices");
+        let first = circles(source, &id);
+        assert!(matches!(&first, Some((true, true, Some(_)))), "the tile's data moved");
+        source.upload_at(&id, None, &ctx.atlas, context);
+        assert_eq!(first, circles(source, &id), "a second upload keeps the same stored vertices");
     });
 }

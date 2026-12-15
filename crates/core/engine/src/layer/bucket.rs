@@ -28,8 +28,8 @@ pub type LayerFeatureStates = mln_style::hash::HashMap<String, FeatureStates>;
 /// What a layout makes of a tile for a group of layers: the vertices,
 /// indices and paint values that their draws read.
 ///
-/// The engine moves a bucket from the worker to the render thread, copies
-/// it for the tile's other world copies, and uploads it.
+/// The engine moves a bucket from the worker to the render thread and uploads
+/// it.
 pub trait Bucket: Clone + Send + Wire + 'static {
     /// Names the bucket's `GeometryVec`s and `LayerBinders` to `up`: the
     /// engine moves them into the context's stores once the bucket reaches
@@ -64,15 +64,11 @@ enum Kind<'a> {
 }
 
 impl<'a> Upload<'a> {
-    /// The upload of a bucket whose geometry `geometry` keeps, through
-    /// `res`, sharing what `copies` keep: what the engine makes as a bucket
-    /// reaches the render thread, for a type's tests of its buckets.
-    pub fn geometry(
-        geometry: &'a mut BucketGeometry,
-        copies: &'a [&'a BucketGeometry],
-        res: &'a mut Resources<'_>,
-    ) -> Self {
-        Upload { kind: Kind::Geometry(GeometryUpload::new(geometry, copies, res.context)) }
+    /// The upload of a bucket whose geometry `geometry` keeps, through `res`:
+    /// what the engine makes as a bucket reaches the render thread, for a
+    /// type's tests of its buckets.
+    pub fn geometry(geometry: &'a mut BucketGeometry, res: &'a mut Resources<'_>) -> Self {
+        Upload { kind: Kind::Geometry(GeometryUpload::new(geometry, res.context)) }
     }
 }
 
@@ -162,6 +158,13 @@ impl<B> Stored<B> {
     }
 }
 
+/// Wraps a typed [`Bucket`] into a boxed [`ErasedBucket`] with a fresh
+/// [`SimpleIdentity`].
+#[must_use]
+pub fn erase<B: Bucket>(bucket: B) -> Box<dyn ErasedBucket> {
+    Box::new(Stored::new(bucket))
+}
+
 /// The dynamic layer bucket that `bucket` is, if it is one.
 pub(crate) fn dynamic_bucket(bucket: &dyn ErasedBucket) -> Option<&DynamicBucket> {
     let bucket: &dyn Any = bucket;
@@ -182,10 +185,8 @@ pub trait ErasedBucket: Any + Send {
     /// Whether the bucket has data its tile's stores don't have yet.
     fn needs_upload(&self) -> bool;
 
-    /// Moves the bucket's data into `geometry`'s stores in `context`,
-    /// sharing what `copies`, the geometry of the tile's other world
-    /// copies, keep of it.
-    fn upload(&mut self, geometry: &mut BucketGeometry, copies: &[&BucketGeometry], context: &mut Context);
+    /// Moves the bucket's data into `geometry`'s stores in `context`.
+    fn upload(&mut self, geometry: &mut BucketGeometry, context: &mut Context);
 
     /// Rewrites the values of the layer `layer_id` that read feature state
     /// for `states`, the states of `layer`'s features. Returns whether the
@@ -198,7 +199,8 @@ pub trait ErasedBucket: Any + Send {
     /// [`Bucket::min_elevation`].
     fn min_elevation(&self, layer_id: &str) -> f32;
 
-    /// A copy, for the tile in another world copy.
+    /// Clones the bucket for benchmark fixture replay.
+    #[cfg(feature = "bench")]
     fn clone_bucket(&self) -> Box<dyn ErasedBucket>;
 
     /// Writes the bucket for its layer type's
@@ -215,8 +217,8 @@ impl<B: Bucket> ErasedBucket for Stored<B> {
         !self.uploaded
     }
 
-    fn upload(&mut self, geometry: &mut BucketGeometry, copies: &[&BucketGeometry], context: &mut Context) {
-        let geometry = GeometryUpload::new(geometry, copies, context);
+    fn upload(&mut self, geometry: &mut BucketGeometry, context: &mut Context) {
+        let geometry = GeometryUpload::new(geometry, context);
         self.bucket.upload(&mut Upload { kind: Kind::Geometry(geometry) });
         self.uploaded = true;
     }
@@ -235,6 +237,7 @@ impl<B: Bucket> ErasedBucket for Stored<B> {
         self.bucket.min_elevation(layer_id)
     }
 
+    #[cfg(feature = "bench")]
     fn clone_bucket(&self) -> Box<dyn ErasedBucket> {
         Box::new(self.clone())
     }
@@ -249,11 +252,5 @@ impl dyn ErasedBucket {
     pub(crate) fn downcast_ref<B: Bucket>(&self) -> Option<&B> {
         let any: &dyn Any = self;
         Some(&any.downcast_ref::<Stored<B>>()?.bucket)
-    }
-
-    /// [`downcast_ref`](Self::downcast_ref), to change.
-    pub(crate) fn downcast_mut<B: Bucket>(&mut self) -> Option<&mut B> {
-        let any: &mut dyn Any = self;
-        Some(&mut any.downcast_mut::<Stored<B>>()?.bucket)
     }
 }

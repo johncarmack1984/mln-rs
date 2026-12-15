@@ -21,7 +21,6 @@ use parking_lot::Mutex;
 use super::erased::ErasedSourceType;
 use super::{
     Cover, LoadContext, OriginUpdate, Replier, Supplied, TileKind, TileNecessity, TileOrigin, TilePayload, TileTimes,
-    WorldCopy,
 };
 use crate::exec::pool::Pool;
 use crate::tile::tile_range::TileRange;
@@ -677,11 +676,7 @@ impl TileOrigin for Origin {
         })
     }
 
-    fn start(
-        &mut self,
-        _cx: &mut LoadContext<'_, '_, ()>,
-        _copy: Option<WorldCopy<'_, Option<Subscription>>>,
-    ) -> Option<Subscription> {
+    fn start(&mut self, _cx: &mut LoadContext<'_, '_, ()>) -> Option<Subscription> {
         None
     }
 

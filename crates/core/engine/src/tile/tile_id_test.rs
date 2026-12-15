@@ -114,6 +114,9 @@ fn an_unwrapped_id_wraps_x_into_its_world_and_clamps_y() {
 #[test]
 fn ids_format_as_zoom_x_y_and_wrap_or_overscaled_zoom() {
     assert_eq!("4/2/3=>6", ow(6, 0, c(4, 2, 3)).to_string());
+    assert_eq!("4/2/3+1=>6", ow(6, 1, c(4, 2, 3)).to_string());
+    assert_eq!("4/2/3-2=>6", ow(6, -2, c(4, 2, 3)).to_string());
+    assert_eq!("4/2/3=>6", DataTileID::new(6, c(4, 2, 3)).to_string());
     assert_eq!("4/2/3+1", uw(1, c(4, 2, 3)).to_string());
     assert_eq!("4/2/3-1", uw(-1, c(4, 2, 3)).to_string());
     assert_eq!("4/2/3+0", uw(0, c(4, 2, 3)).to_string());

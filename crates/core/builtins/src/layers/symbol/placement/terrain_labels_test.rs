@@ -123,7 +123,6 @@ fn assert_glyphs_draw_in_circles(dem: fn() -> PremultipliedImage, pitch: Alignme
         start_index: 0,
         angle: 0.0,
         height_offset: 0.0,
-        hidden: false,
     };
 
     // The glyphs as they draw, in the viewport.
@@ -141,6 +140,7 @@ fn assert_glyphs_draw_in_circles(dem: fn() -> PremultipliedImage, pitch: Alignme
     reproject_line_labels(
         &mut vertices,
         std::slice::from_ref(&symbol),
+        &[],
         &pools,
         &LineLabelProjection { projector: &projector, heights, size_binder: &size, translation: Vec2::ZERO, alignment },
         &mut scratch,

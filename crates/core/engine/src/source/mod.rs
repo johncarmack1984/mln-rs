@@ -34,11 +34,11 @@ use crate::query::FeatureExtensionValue;
 use crate::source::erased::{ErasedOrigin, UpdateParts, typed};
 use crate::storage::resource::RequestOrder;
 use crate::storage::{Data, FileSource};
-use crate::tile::{OverscaledTileID, TileData};
+use crate::tile::{DataTileID, TileData};
 use crate::tile_store::inbox::{InboxSender, TileEvent};
 pub use crate::tile_store::loading::TileTimes;
 pub use crate::tile_store::tile::{TileNecessity, TileOperation};
-use crate::tile_store::tile_mut::{CopyAnswer, TileMut};
+use crate::tile_store::tile_mut::TileMut;
 use crate::worker::job::TileKey;
 
 mod custom;
@@ -271,11 +271,7 @@ pub trait TileOrigin: 'static {
     fn update(&mut self, update: &mut OriginUpdate<'_, Self>) -> Option<Cover>;
 
     /// Starts a new tile and returns the origin's state of it.
-    fn start(
-        &mut self,
-        cx: &mut LoadContext<'_, '_, Self::Reply>,
-        copy: Option<WorldCopy<'_, Self::Tile>>,
-    ) -> Self::Tile;
+    fn start(&mut self, cx: &mut LoadContext<'_, '_, Self::Reply>) -> Self::Tile;
 
     /// Takes in `reply`, which came for the tile's latest load.
     fn receive(&mut self, tile: &mut Self::Tile, reply: Self::Reply, cx: &mut LoadContext<'_, '_, Self::Reply>);
@@ -379,7 +375,7 @@ impl<'a, O: TileOrigin + ?Sized> OriginUpdate<'a, O> {
     /// through `f`, which gets the origin's tile state.
     pub fn update_tiles(
         &mut self,
-        filter: impl Fn(&OverscaledTileID) -> bool,
+        filter: impl Fn(&DataTileID) -> bool,
         mut f: impl FnMut(&mut O::Tile, &mut LoadContext<'_, '_, O::Reply>),
     ) {
         self.parts.tiles.update_each(
@@ -408,9 +404,9 @@ impl<'a, 't, R> LoadContext<'a, 't, R> {
         LoadContext { tile, reply: PhantomData }
     }
 
-    /// The tile's id, with its world copy and the zoom it draws at.
+    /// The tile's canonical id and overscaled layout zoom.
     #[must_use]
-    pub fn id(&self) -> &OverscaledTileID {
+    pub fn id(&self) -> &DataTileID {
         &self.tile.tile().id
     }
 
@@ -535,31 +531,6 @@ impl<'a, 't, R> LoadContext<'a, 't, R> {
     /// The tile changed: the renderer needs a frame.
     pub fn changed(&mut self) {
         self.tile.store_mut().changed();
-    }
-}
-
-/// The same tile in another world copy, from whose contents a new tile starts
-/// ([`TileOrigin::start`]).
-pub struct WorldCopy<'a, T> {
-    pub(crate) state: &'a T,
-    pub(crate) answer: Option<CopyAnswer>,
-}
-
-impl<'a, T> WorldCopy<'a, T> {
-    /// The origin's state of the copy.
-    #[must_use]
-    pub fn state(&self) -> &'a T {
-        self.state
-    }
-
-    /// Settles the new tile on the copy's contents, returning whether the copy
-    /// had data to give.
-    pub fn take_into<R>(self, cx: &mut LoadContext<'_, '_, R>) -> bool {
-        let Some(answer) = self.answer else {
-            return false;
-        };
-        cx.tile.take_copy(answer);
-        true
     }
 }
 

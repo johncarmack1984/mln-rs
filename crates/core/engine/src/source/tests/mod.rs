@@ -34,7 +34,7 @@ use crate::map::MapMode;
 use crate::source::render_source::RenderSource;
 use crate::storage::stub_file_source::{ResponseType, StubFileSource};
 use crate::storage::{FileSource, Kind, Resource, Response};
-use crate::tile::OverscaledTileID;
+use crate::tile::DataTileID;
 use crate::tile_store::source_tiles::SourceTiles;
 use crate::tile_store::store::TileStore;
 use crate::tile_store::tile_parameters::TileParameters;
@@ -190,6 +190,12 @@ fn circle_layers() -> Vec<Arc<dyn ErasedEvaluatedLayer>> {
     vec![Arc::new(EvaluatedLayer::<Circle>::registered(LayerStyle::recover(layer.style()).unwrap()))]
 }
 
+/// A symbol layer "id" on "source", as evaluated values (a placing layer).
+fn symbol_layers() -> Vec<Arc<dyn ErasedEvaluatedLayer>> {
+    let layer = Layer::new(crate::tests::registry().style(), "symbol", "id", "source").unwrap();
+    vec![Arc::new(EvaluatedLayer::<mln_style::layers::Symbol>::registered(LayerStyle::recover(layer.style()).unwrap()))]
+}
+
 /// The tile coordinates `(z, x, y)` of each tile request in `resources`.
 fn requested_tiles(resources: &[Resource]) -> Vec<(u8, u32, u32)> {
     resources
@@ -320,7 +326,7 @@ impl Frames {
     }
 
     /// The tiles still loading that no rendered tile stands in for.
-    fn bare_tiles(&self) -> Vec<OverscaledTileID> {
+    fn bare_tiles(&self) -> Vec<DataTileID> {
         let rendered: Vec<CanonicalTileID> = self.pyramid().rendered().map(|rendered| rendered.id.canonical).collect();
         self.pyramid()
             .cover()

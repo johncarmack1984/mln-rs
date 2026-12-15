@@ -869,6 +869,7 @@ pub(crate) struct LineLabelProjection<'a> {
 pub(crate) fn reproject_line_labels(
     vertices: &mut Vec<SymbolDynamicLayoutVertex>,
     symbols: &[PlacedSymbol],
+    hidden: &[bool],
     pools: &PlacedSymbolPools,
     projection: &LineLabelProjection<'_>,
     scratch: &mut LinePlacerScratch,
@@ -901,7 +902,9 @@ pub(crate) fn reproject_line_labels(
             continue;
         }
         let vertical_shows = std::mem::take(&mut show_vertical);
-        if symbol.hidden || (symbol.writing_modes == WritingMode::Vertical && !vertical_shows) {
+        if hidden.get(index).copied().unwrap_or(false)
+            || (symbol.writing_modes == WritingMode::Vertical && !vertical_shows)
+        {
             hide_glyphs(glyph_count, vertices);
             continue;
         }
@@ -1001,7 +1004,6 @@ mod tests {
             start_index: 0,
             angle: 0.0,
             height_offset: 0.0,
-            hidden: false,
         };
         (symbol, pools)
     }
@@ -1033,6 +1035,7 @@ mod tests {
         reproject_line_labels(
             &mut vertices,
             std::slice::from_ref(&symbol),
+            &[],
             &pools,
             &LineLabelProjection {
                 projector: &projector,
@@ -1099,6 +1102,7 @@ mod tests {
         reproject_line_labels(
             &mut vertices,
             std::slice::from_ref(&symbol),
+            &[],
             &pools,
             &LineLabelProjection {
                 projector: &projector,

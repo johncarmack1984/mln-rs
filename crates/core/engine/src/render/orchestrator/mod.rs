@@ -342,6 +342,22 @@ impl RenderOrchestrator {
         }
         self.view = update_parameters.view.clone();
 
+        // When the view's center crosses the antimeridian, shift wrap-keyed
+        // state across the tile store, terrain drapes, placements, and layers
+        // before sources update their covers so fade timers and cached draws
+        // carry across the jump.
+        let longitude = update_parameters.view.world_copy_longitude() as f32;
+        let wrap_delta = ((longitude - self.longitude) / 360.0).round() as i16;
+        self.longitude = longitude;
+        if wrap_delta != 0 {
+            self.tile_store.shift_rendered_wraps(wrap_delta);
+            self.terrain.handle_wrap_jump();
+            self.placements.handle_wrap_jump(wrap_delta);
+            for layer in &mut self.layers {
+                layer.handle_wrap_jump(wrap_delta);
+            }
+        }
+
         // The terrain's cover is made of its DEM's, which the DEM's origin
         // makes of its source as the style has it now.
         let style = &update_parameters.style;
@@ -380,21 +396,9 @@ impl RenderOrchestrator {
             self.events.push(RendererEvent::Invalidate);
         }
 
-        // The sources' tiles are in other world copies once the center has
-        // crossed the antimeridian (`SourceTiles::handle_wrap_jump`), and
-        // the layers' draws go with them.
-        let longitude = update_parameters.view.world_copy_longitude() as f32;
-        let wrap_delta = ((longitude - self.longitude) / 360.0).round() as i16;
-        self.longitude = longitude;
-        if wrap_delta != 0 {
-            self.terrain.handle_wrap_jump();
-        }
         let tile_store = &mut self.tile_store;
         let mut paint_resources_settled = true;
         for (layer, will_render) in self.layers.iter_mut().zip(will_render) {
-            if wrap_delta != 0 {
-                layer.handle_wrap_jump(wrap_delta);
-            }
             if layer.is_renderable() != will_render {
                 layer.set_renderable(will_render);
             }
@@ -438,7 +442,7 @@ impl RenderOrchestrator {
             &frame.transform.view,
             update_parameters.mode,
             placed,
-            &mut self.tile_store,
+            &self.tile_store,
             &mut changed_buckets,
         );
         if !changed_buckets.is_empty() {

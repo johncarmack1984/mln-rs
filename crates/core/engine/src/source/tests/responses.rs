@@ -14,13 +14,13 @@ use crate::map::MapMode;
 use crate::storage::response::{Reason, ResourceError};
 use crate::storage::stub_file_source::{ResponseType, StubFileSource};
 use crate::storage::{FileSource, Kind, Response};
-use crate::tile::OverscaledTileID;
+use crate::tile::DataTileID;
 use crate::tile_store::contents::Contents;
 use crate::tile_store::store::{StoreEvent, TileStore};
 
 /// The errors `store` reported, with their sources and tiles, and whether
 /// it reported a change.
-fn take_errors(store: &mut TileStore) -> (Vec<(String, OverscaledTileID, String)>, bool) {
+fn take_errors(store: &mut TileStore) -> (Vec<(String, DataTileID, String)>, bool) {
     let mut changed = false;
     let mut errors = Vec::new();
     for event in store.take_events() {
@@ -72,7 +72,7 @@ fn a_tile_answer_becomes_a_change_or_the_tiles_error() {
         test.turn_until(&mut store, |store| render_source.is_loaded(store));
 
         let (errors, changed) = take_errors(&mut store);
-        let root = OverscaledTileID::from_zxy(0, 0, 0);
+        let root = DataTileID::from_zxy(0, 0, 0);
         match reported {
             Reported::Change => {
                 assert!(changed, "{kind:?}");
@@ -148,13 +148,18 @@ fn raster_dem_borders_across_a_world_wrap(#[case] projection: ViewProjection, #[
 
     let source = store.source(key).expect("the source's tiles");
     let tile = |x| {
-        let tile = source
-            .slots()
-            .map(|slot| &slot.tile)
-            .find(|tile| tile.id.canonical == CanonicalTileID::new(2, x, 1))
-            .unwrap_or_else(|| panic!("no tile 2/{x}/1"));
-        let Some(Contents::Dem(dem)) = tile.contents() else { panic!("tile 2/{x}/1 has no DEM") };
-        (tile.id.wrap, dem.dem())
+        let canonical = CanonicalTileID::new(2, x, 1);
+        let matching: Vec<_> =
+            source.slots().map(|slot| &slot.tile).filter(|tile| tile.id.canonical == canonical).collect();
+        assert_eq!(matching.len(), 1, "one canonical tile for 2/{x}/1");
+        let Some(Contents::Dem(dem)) = matching[0].contents() else { panic!("tile 2/{x}/1 has no DEM") };
+        let wrap = source
+            .rendered()
+            .find(|rendered| rendered.id.canonical == canonical)
+            .unwrap_or_else(|| panic!("no rendered entry for 2/{x}/1"))
+            .id
+            .wrap;
+        (wrap, dem.dem())
     };
     // The east edge of a copy of the world, and the west edge of the copy
     // east of it.

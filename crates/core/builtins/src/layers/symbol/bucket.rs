@@ -1,10 +1,10 @@
-// The bucket is built on a worker and then owned by its tile's contents on
-// the render thread, where placement, cross-tile indexing and sorting
-// change its `state` in the frame's update.
+// The bucket is built on a worker and then owned immutably by its tile's
+// contents on the render thread; per-world-copy placement, cross-tile indexing
+// and sorting state lives in `SymbolPlacement`.
 
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use glam::Vec2;
 use mln_engine::layer::binders::{PaintBinders as _, PaintPropertyBinder};
@@ -26,9 +26,7 @@ use mln_style::types::TextWritingModeType;
 use mln_wire::payload::pod;
 
 use crate::layers::segments::SegmentBase;
-use crate::layers::symbol::alignment::Alignment;
 use crate::layers::symbol::instance::{SymbolInstance, SymbolInstancePools, WritingMode};
-use crate::layers::symbol::placement::PositionsStamp;
 use crate::layers::symbol::pool::PoolRange;
 use crate::layers::symbol::quads::SymbolQuad;
 
@@ -341,35 +339,11 @@ pub(crate) struct PlacedSymbol {
     pub(crate) angle: f32,
     /// The symbol's `symbol-height-offset`, in meters above the ground.
     pub(crate) height_offset: f32,
-    /// Faded out or a duplicate, as the last opacity update found it.
-    pub(crate) hidden: bool,
 }
 
 #[derive(Clone, Debug, Default, mln_wire::Wire)]
 pub(crate) struct Buffer {
     pub(crate) attribute_data: GeometryVec<SymbolLayoutVertex>,
-    #[wire(with = "pod")]
-    pub(crate) dynamic_attribute_data: Vec<SymbolDynamicLayoutVertex>,
-    /// Positions for each layer that shares the bucket at another
-    /// translation than its leader's. A layer keeps them for the bucket's
-    /// life: draws moved back to the shared positions would keep bindings
-    /// to these. Placement makes them once the bucket is on the
-    /// map side, so they don't cross with it from a worker.
-    #[wire(skip)]
-    pub(crate) layer_dynamic_attribute_data: BTreeMap<String, Vec<SymbolDynamicLayoutVertex>>,
-    #[wire(with = "pod")]
-    pub(crate) opacity_attribute_data: Vec<SymbolOpacityVertex>,
-    /// The height above sea level, in meters, of each vertex's symbol, where
-    /// the placement's symbols stand on the ground over terrain: the ground
-    /// under the symbol's anchor and its `symbol-height-offset`. Empty
-    /// otherwise, where the layout vertices' offsets are the heights.
-    #[wire(skip)]
-    pub(crate) elevation_attribute_data: Vec<f32>,
-    /// Whether every placed symbol in this buffer was hidden on the last
-    /// opacity update. Lets moving frames skip redundant line-label
-    /// reprojection and dynamic buffer uploads when nothing is visible.
-    #[wire(skip)]
-    pub(crate) all_hidden: bool,
     /// The triangles of the quads, but those of icons that rotate with the
     /// map.
     pub(crate) triangles: Triangles,
@@ -413,44 +387,30 @@ impl PlacedSymbolPools {
     }
 }
 
+/// Whether any of the `count` opacity vertices from `offset` can draw. A
+/// range that placement hasn't filled yet counts as visible.
+pub(crate) fn has_visible_vertices(opacities: &[SymbolOpacityVertex], offset: usize, count: usize) -> bool {
+    let Some(range) = offset.checked_add(count).and_then(|end| opacities.get(offset..end)) else {
+        return true;
+    };
+    // Zero is an unplaced symbol at zero opacity. A placed symbol whose
+    // fade-in starts at zero, and one still fading out, are not zero.
+    range.iter().any(|vertex| vertex.a1[0] != 0.0)
+}
+
 impl Buffer {
-    /// The positions `layer_id` draws: its own when it has them, the
-    /// leader's otherwise.
-    pub(crate) fn dynamic_attribute_data_for(&self, layer_id: &str) -> &Vec<SymbolDynamicLayoutVertex> {
-        self.layer_dynamic_attribute_data.get(layer_id).unwrap_or(&self.dynamic_attribute_data)
-    }
-
-    /// The positions placement lays out, the leader's or, with a layer ID,
-    /// that layer's (made on first use), with the placed symbols they are
-    /// for and their pools.
-    pub(crate) fn positions_and_symbols(
-        &mut self,
-        layer_id: Option<&str>,
-    ) -> (&mut Vec<SymbolDynamicLayoutVertex>, &[PlacedSymbol], &PlacedSymbolPools) {
-        let positions = match layer_id {
-            None => &mut self.dynamic_attribute_data,
-            Some(layer_id) => self.layer_dynamic_attribute_data.entry(layer_id.to_owned()).or_default(),
-        };
-        (positions, &self.placed_symbols, &self.pools)
-    }
-
-    /// Whether any of the `count` opacity vertices from `offset` can draw. A
-    /// range that placement hasn't filled yet counts as visible.
-    pub(crate) fn has_visible_vertices(&self, offset: usize, count: usize) -> bool {
-        let Some(range) = offset.checked_add(count).and_then(|end| self.opacity_attribute_data.get(offset..end)) else {
-            return true;
-        };
-        // Zero is an unplaced symbol at zero opacity. A placed symbol whose
-        // fade-in starts at zero, and one still fading out, are not zero.
-        range.iter().any(|vertex| vertex.a1[0] != 0.0)
-    }
-
     /// Whether the draw of `segment` of the triangles of icons that rotate
     /// with the map or not (`map_aligned`), one segment or `None` for all of
-    /// them, has any vertex that can draw.
-    pub(crate) fn segment_has_visible_vertices(&self, map_aligned: bool, segment: Option<usize>) -> bool {
+    /// them, has any vertex in `opacities` that can draw.
+    pub(crate) fn segment_has_visible_vertices(
+        &self,
+        opacities: &[SymbolOpacityVertex],
+        map_aligned: bool,
+        segment: Option<usize>,
+    ) -> bool {
         let segments = &self.triangles(map_aligned).segments;
-        let visible = |segment: &SegmentBase| self.has_visible_vertices(segment.vertex_offset, segment.vertex_length);
+        let visible =
+            |segment: &SegmentBase| has_visible_vertices(opacities, segment.vertex_offset, segment.vertex_length);
         match segment {
             Some(i) => segments.get(i).is_none_or(visible),
             None => segments.iter().any(visible),
@@ -473,6 +433,18 @@ impl Buffer {
     pub(crate) fn has_triangles(&self) -> bool {
         !self.triangles.segments.is_empty() || !self.map_triangles.segments.is_empty()
     }
+
+    /// Synthesizes initial dynamic layout vertices at each symbol's anchor for
+    /// static point labels or pre-placement uploads, avoiding storing a second
+    /// copy on the bucket.
+    pub(crate) fn default_dynamic_attributes(&self) -> Vec<SymbolDynamicLayoutVertex> {
+        let mut out = Vec::with_capacity(self.attribute_data.len());
+        for placed in &self.placed_symbols {
+            let vertex = SymbolBucket::dynamic_layout_attributes(placed.anchor_point, 0.0, 0.0);
+            out.extend(std::iter::repeat_n(vertex, placed.glyph_offsets.len() * 4));
+        }
+        out
+    }
 }
 
 /// The paint property binders of one layer.
@@ -480,47 +452,6 @@ impl Buffer {
 pub(crate) struct PaintProperties {
     pub(crate) icon_binders: SymbolIconBinders,
     pub(crate) text_binders: SymbolTextBinders,
-}
-
-/// The state of a `SymbolBucket` that placement, cross-tile indexing and
-/// sorting change on the render thread.
-#[derive(Clone, Debug, Default, mln_wire::Wire)]
-pub(crate) struct SymbolBucketState {
-    pub(crate) sorted_angle: f32,
-    // Set and used by placement.
-    pub(crate) just_reloaded: bool,
-    pub(crate) has_variable_placement: bool,
-    pub(crate) has_uninitialized_symbols: bool,
-    /// Counts the times the cross-tile index changed the ids of the
-    /// bucket's symbols, which placement keys its symbols by.
-    pub(crate) cross_tile_ids_revision: u32,
-    /// The tile-unit translations the leader's dynamic positions carry,
-    /// which layers sharing the bucket compare.
-    pub(crate) dynamic_text_translation: Vec2,
-    pub(crate) dynamic_icon_translation: Vec2,
-    /// What placement laid the leader's dynamic positions out from, and
-    /// each layer's own; `None` until it lays them out.
-    #[wire(skip)]
-    pub(crate) positions_stamp: Option<PositionsStamp>,
-    #[wire(skip)]
-    pub(crate) layer_positions_stamps: BTreeMap<String, PositionsStamp>,
-
-    pub(crate) symbol_instances: Vec<SymbolInstance>,
-    pub(crate) symbol_instance_pools: SymbolInstancePools,
-
-    pub(crate) text: Buffer,
-    pub(crate) icon: Buffer,
-    pub(crate) sdf_icon: Buffer,
-
-    pub(crate) feature_sort_order: Option<Arc<Vec<usize>>>,
-}
-
-impl SymbolBucketState {
-    pub(crate) fn has_layer_dynamic_attribute_data(&self, layer_id: &str) -> bool {
-        self.text.layer_dynamic_attribute_data.contains_key(layer_id)
-            || self.icon.layer_dynamic_attribute_data.contains_key(layer_id)
-            || self.sdf_icon.layer_dynamic_attribute_data.contains_key(layer_id)
-    }
 }
 
 /// The filter of a bucket's layers that reads the camera, which placement
@@ -558,6 +489,44 @@ pub(crate) struct SymbolLayoutFlags {
     pub(crate) placement_modes: Vec<TextWritingModeType>,
 }
 
+/// One-shot flag set when a [`SymbolBucket`] comes from a tile reload rather
+/// than its first load, cleared on its first committed placement so it skips
+/// fade-in only once for its lifetime.
+#[derive(Default)]
+pub(crate) struct JustReloaded(AtomicBool);
+
+impl JustReloaded {
+    #[must_use]
+    pub(crate) const fn new(reloaded: bool) -> Self {
+        Self(AtomicBool::new(reloaded))
+    }
+
+    #[must_use]
+    pub(crate) fn get(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn clear(&self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
+}
+
+impl Clone for JustReloaded {
+    fn clone(&self) -> Self {
+        Self::new(self.get())
+    }
+}
+
+impl mln_wire::Wire for JustReloaded {
+    fn write(&self, w: &mut mln_wire::Writer<'_>) {
+        self.get().write(w);
+    }
+
+    fn read(r: &mut mln_wire::Reader<'_>) -> Option<Self> {
+        bool::read(r).map(Self::new)
+    }
+}
+
 #[derive(Clone, mln_wire::Wire)]
 pub(crate) struct SymbolBucket {
     pub(crate) layout: Arc<SymbolLayoutProperties<PossiblyEvaluated>>,
@@ -578,18 +547,20 @@ pub(crate) struct SymbolBucket {
     pub(crate) tile_pixel_ratio: f32,
     /// The highest `symbol-height-offset` of the bucket's symbols, in meters.
     pub(crate) max_height_offset: f32,
-    /// The id by which the cross-tile index and placement tell symbol
-    /// buckets apart, which the index gives the bucket the first time it
-    /// indexes it; 0 until then.
-    #[wire(skip)]
-    pub(crate) bucket_instance_id: u32,
     pub(crate) allow_vertical_placement: bool,
     pub(crate) placement_modes: Vec<TextWritingModeType>,
     /// The filter of the bucket's layers, where it reads the camera.
     pub(crate) camera_filter: Option<Box<CameraFilter>>,
+    /// One-shot reload flag; true when this bucket came from a tile reload and
+    /// cleared on its first committed placement.
+    pub(crate) just_reloaded: JustReloaded,
 
-    /// What placement, cross-tile indexing and sorting change.
-    pub(crate) state: SymbolBucketState,
+    pub(crate) symbol_instances: Vec<SymbolInstance>,
+    pub(crate) symbol_instance_pools: SymbolInstancePools,
+
+    pub(crate) text: Buffer,
+    pub(crate) icon: Buffer,
+    pub(crate) sdf_icon: Buffer,
 }
 
 impl std::fmt::Debug for SymbolBucket {
@@ -651,16 +622,15 @@ impl SymbolBucket {
             ),
             tile_pixel_ratio,
             max_height_offset,
-            bucket_instance_id: 0,
             allow_vertical_placement: flags.allow_vertical_placement,
             placement_modes: flags.placement_modes,
             camera_filter,
-            state: SymbolBucketState {
-                sorted_angle: f32::MAX,
-                symbol_instances,
-                symbol_instance_pools,
-                ..Default::default()
-            },
+            just_reloaded: JustReloaded::default(),
+            symbol_instances,
+            symbol_instance_pools,
+            text: Buffer::default(),
+            icon: Buffer::default(),
+            sdf_icon: Buffer::default(),
         }
     }
 
@@ -671,13 +641,13 @@ impl SymbolBucket {
     }
 
     pub(crate) fn has_text_data(&self) -> bool {
-        self.state.text.has_triangles()
+        self.text.has_triangles()
     }
     pub(crate) fn has_icon_data(&self) -> bool {
-        self.state.icon.has_triangles()
+        self.icon.has_triangles()
     }
     pub(crate) fn has_sdf_icon_data(&self) -> bool {
-        self.state.sdf_icon.has_triangles()
+        self.sdf_icon.has_triangles()
     }
 
     pub(crate) fn has_format_section_overrides(&self) -> bool {
@@ -689,74 +659,6 @@ impl SymbolBucket {
         let has_text_variable_anchor_offset =
             self.layout.text_variable_anchor_offset.constant().is_none_or(|offsets| !offsets.is_empty());
         has_text_variable_anchor_offset || !self.layout.text_variable_anchor.uniform().is_empty()
-    }
-
-    /// Sorts the symbols by their position along the screen's y axis at
-    /// the map's bearing `angle`, where the layout asks for that, and
-    /// returns whether that changed the order of the triangles.
-    pub(crate) fn sort_features(&mut self, angle: f32) -> bool {
-        if !self.sort_features_by_y {
-            return false;
-        }
-        debug_assert!(angle != f32::MAX);
-
-        let state = &mut self.state;
-        if state.sorted_angle == angle {
-            return false;
-        }
-
-        state.sorted_angle = angle;
-
-        // The current approach to sorting doesn't sort across text and icon
-        // segments so don't try. Sorting within segments separately seemed
-        // not to be worth the complexity. Icons of both alignments draw in
-        // segments that keep the features' order, which sorting would have
-        // to regroup, so they keep it.
-        let buffers = [&state.text, &state.icon, &state.sdf_icon];
-        if buffers.iter().any(|buffer| {
-            !buffer.mixes_alignments()
-                && (buffer.triangles.segments.len() > 1 || buffer.map_triangles.segments.len() > 1)
-        }) {
-            return false;
-        }
-        let sorts_icons = !state.icon.mixes_alignments();
-        let sorts_sdf_icons = !state.sdf_icon.mixes_alignments();
-
-        state.text.triangles.indexes.clear();
-        for buffer in [sorts_icons.then_some(&mut state.icon), sorts_sdf_icons.then_some(&mut state.sdf_icon)]
-            .into_iter()
-            .flatten()
-        {
-            buffer.triangles.indexes.clear();
-            buffer.map_triangles.indexes.clear();
-        }
-
-        let mut symbols_sort_order = Vec::with_capacity(state.symbol_instances.len());
-
-        // If the symbols are allowed to overlap sort them by their vertical
-        // screen position. The index array buffer is rewritten to reference
-        // the (unchanged) vertices in the sorted order.
-        for index in symbols_by_viewport_y(&state.symbol_instances, angle) {
-            let symbol = &state.symbol_instances[index];
-            symbols_sort_order.push(symbol.data_feature_index);
-            if let Some(text) = &symbol.text {
-                for (run, _) in text.runs.all() {
-                    add_placed_symbol(&mut state.text.triangles.indexes, &state.text.placed_symbols[run]);
-                }
-            }
-            if let Some(icon) = symbol.icon.as_ref().filter(|icon| if icon.sdf { sorts_sdf_icons } else { sorts_icons })
-            {
-                let buffer = if icon.sdf { &mut state.sdf_icon } else { &mut state.icon };
-                for (run, _) in icon.runs() {
-                    let triangles =
-                        if icon.rotation == Alignment::Map { &mut buffer.map_triangles } else { &mut buffer.triangles };
-                    add_placed_symbol(&mut triangles.indexes, &buffer.placed_symbols[run]);
-                }
-            }
-        }
-
-        state.feature_sort_order = Some(Arc::new(symbols_sort_order));
-        true
     }
 
     /// The indices into `symbol_instances` of a sort key range, or all
@@ -825,7 +727,7 @@ pub(crate) fn max_height_offset(symbol_instances: &[SymbolInstance]) -> f32 {
 }
 
 /// Adds the two triangles of each quad of `placed_symbol`.
-fn add_placed_symbol(triangles: &mut Vec<u16>, placed_symbol: &PlacedSymbol) {
+pub(crate) fn add_placed_symbol(triangles: &mut Vec<u16>, placed_symbol: &PlacedSymbol) {
     let start = placed_symbol.start_index;
     for quad in (start..start + placed_symbol.glyph_offsets.len() * 4).step_by(4) {
         let [a, b, c, d] = [quad, quad + 1, quad + 2, quad + 3].map(|i| i as u16);
@@ -860,8 +762,7 @@ pub(crate) fn symbols_by_viewport_y_into(symbol_instances: &[SymbolInstance], an
 
 impl Bucket for SymbolBucket {
     fn upload(&mut self, up: &mut Upload<'_>) {
-        let state = &mut self.state;
-        for buffer in [&mut state.text, &mut state.icon, &mut state.sdf_icon] {
+        for buffer in [&mut self.text, &mut self.icon, &mut self.sdf_icon] {
             up.vec(&mut buffer.attribute_data);
         }
         for (layer_id, paint) in &mut self.paint_properties {
@@ -891,42 +792,42 @@ mod tests {
 
     #[test]
     fn a_range_draws_unless_every_symbol_in_it_is_hidden() {
-        let mut buffer = Buffer::default();
+        let mut opacities = Vec::new();
         // Without placement results, leave rendering enabled.
-        assert!(buffer.has_visible_vertices(0, 1));
+        assert!(has_visible_vertices(&opacities, 0, 1));
 
-        buffer.opacity_attribute_data.extend([
+        opacities.extend([
             SymbolBucket::opacity_attributes(false, 0.0),
             SymbolBucket::opacity_attributes(true, 0.0),
             SymbolBucket::opacity_attributes(false, 0.5),
             SymbolBucket::opacity_attributes(true, 1.0),
         ]);
-        assert!(!buffer.has_visible_vertices(0, 1));
-        assert!(buffer.has_visible_vertices(1, 1)); // Just starting to fade in.
-        assert!(buffer.has_visible_vertices(2, 1)); // Still fading out.
-        assert!(buffer.has_visible_vertices(3, 1));
-        assert!(buffer.has_visible_vertices(0, 4)); // Mixed visibility in one segment.
-        assert!(buffer.has_visible_vertices(4, 1)); // Not placed yet.
-        assert!(buffer.has_visible_vertices(usize::MAX, 2));
+        assert!(!has_visible_vertices(&opacities, 0, 1));
+        assert!(has_visible_vertices(&opacities, 1, 1)); // Just starting to fade in.
+        assert!(has_visible_vertices(&opacities, 2, 1)); // Still fading out.
+        assert!(has_visible_vertices(&opacities, 3, 1));
+        assert!(has_visible_vertices(&opacities, 0, 4)); // Mixed visibility in one segment.
+        assert!(has_visible_vertices(&opacities, 4, 1)); // Not placed yet.
+        assert!(has_visible_vertices(&opacities, usize::MAX, 2));
     }
 
     #[test]
     fn segment_visibility_reads_the_segment_range() {
         let mut buffer = Buffer::default();
-        buffer.opacity_attribute_data.extend([
+        let opacities = [
             SymbolBucket::opacity_attributes(false, 0.0),
             SymbolBucket::opacity_attributes(false, 0.0),
             SymbolBucket::opacity_attributes(true, 1.0),
             SymbolBucket::opacity_attributes(true, 1.0),
-        ]);
+        ];
         buffer.triangles.segments.push(SegmentBase::with_lengths(0, 0, 2, 0));
         buffer.map_triangles.segments.push(SegmentBase::with_lengths(2, 0, 2, 0));
-        assert!(!buffer.segment_has_visible_vertices(false, Some(0)));
-        assert!(!buffer.segment_has_visible_vertices(false, None));
-        assert!(buffer.segment_has_visible_vertices(true, Some(0)));
-        assert!(buffer.segment_has_visible_vertices(true, None));
+        assert!(!buffer.segment_has_visible_vertices(&opacities, false, Some(0)));
+        assert!(!buffer.segment_has_visible_vertices(&opacities, false, None));
+        assert!(buffer.segment_has_visible_vertices(&opacities, true, Some(0)));
+        assert!(buffer.segment_has_visible_vertices(&opacities, true, None));
         // An unknown segment draws.
-        assert!(buffer.segment_has_visible_vertices(false, Some(1)));
+        assert!(buffer.segment_has_visible_vertices(&opacities, false, Some(1)));
     }
 
     #[test]
@@ -1041,9 +942,8 @@ mod tests {
         // inline images.
         assert!(rising.has_text_data(), "shaping must keep TILE|ZOOM text rising from 0 at bucket zoom");
         assert!(
-            rising.state.text.pools.glyph_offsets.iter().all(|o| o.is_finite())
+            rising.text.pools.glyph_offsets.iter().all(|o| o.is_finite())
                 && rising
-                    .state
                     .text
                     .attribute_data
                     .data()

@@ -776,7 +776,7 @@ pub(crate) fn tile_info(handle: u64) -> Result<HostReply, Error> {
     let (geometry_handle, placement_version) = match tile.inner.data() {
         DynamicTileData::Geometry { bucket, .. } => {
             let h = push_borrowed(BorrowedEntry::TileGeometry(core::ptr::from_ref(bucket)))?;
-            (h, bucket.placement_version)
+            (h, tile.inner.placement_version())
         }
         _ => (0, 0),
     };
@@ -884,14 +884,12 @@ pub(crate) fn tile_resource(owner: HandleOwner, handle: u64, req: &[u8]) -> Resu
 
 pub(crate) fn tile_placement_states(handle: u64) -> Result<HostReply, Error> {
     let tile = borrow_tile(handle)?;
-    let states: Vec<WirePlacementItemState> = match tile.inner.data() {
-        DynamicTileData::Geometry { bucket, .. } => bucket
-            .placement_states
-            .iter()
-            .map(|s| WirePlacementItemState { opacity: s.opacity, placed: s.placed })
-            .collect(),
-        _ => Vec::new(),
-    };
+    let states: Vec<WirePlacementItemState> = tile
+        .inner
+        .placement_states()
+        .iter()
+        .map(|s| WirePlacementItemState { opacity: s.opacity, placed: s.placed })
+        .collect();
     HostReply::wire(&states)
 }
 

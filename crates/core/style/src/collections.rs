@@ -105,6 +105,16 @@ impl<K, V> VecMap<K, V> {
         self.values.iter_mut()
     }
 
+    /// Transforms every key in place with an order-preserving function `f`.
+    pub fn map_keys_monotonic(&mut self, mut f: impl FnMut(&mut K))
+    where
+        K: Ord,
+    {
+        for key in &mut self.keys {
+            f(key);
+        }
+    }
+
     /// Keeps the entries for which `f` returns true, visiting them in key
     /// order.
     pub fn retain(&mut self, mut f: impl FnMut(&K, &mut V) -> bool) {

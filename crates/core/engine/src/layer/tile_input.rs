@@ -111,6 +111,12 @@ impl<'a, T: StyleLayerType, B: Bucket> LayerBucket<'a, T, B> {
 }
 
 impl<'a, T: StyleLayerType, B> LayerBucket<'a, T, B> {
+    /// The bucket's identity, shared across every world copy of its tile.
+    #[must_use]
+    pub fn id(self) -> SimpleIdentity {
+        self.id
+    }
+
     /// The geometry of the layout's buckets in the context's stores, which
     /// the draws bind.
     #[must_use]

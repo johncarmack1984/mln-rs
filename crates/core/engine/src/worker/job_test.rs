@@ -16,11 +16,11 @@ use super::{
 };
 use crate::layer::tile_layout::{Dependencies, LayoutInput, LayoutParams, Resolved, discover};
 use crate::map::MapMode;
-use crate::tile::{OverscaledTileID, TileData};
+use crate::tile::{DataTileID, OverscaledTileID, TileData};
 
 /// Job `generation` of tile 2/`x`/0.
 fn id(x: u32, generation: u64) -> JobId {
-    JobId::Tile { tile: TileKey { source: SourceKey(1), id: OverscaledTileID::from_zxy(2, x, 0) }, generation }
+    JobId::Tile { tile: TileKey { source: SourceKey(1), id: DataTileID::from_zxy(2, x, 0) }, generation }
 }
 
 fn params() -> LayoutParams {

@@ -17,8 +17,8 @@ use crate::layers::segments::Indexed;
 use crate::layers::symbol::alignment::Alignment;
 use crate::layers::symbol::anchor::Anchor;
 use crate::layers::symbol::bucket::{
-    Buffer, PaintProperties, PlacedSymbol, QuadCorner, SymbolBucket, SymbolBucketState, SymbolBucketStyle,
-    SymbolLayoutFlags, SymbolSizeBinder, max_height_offset,
+    Buffer, PaintProperties, PlacedSymbol, QuadCorner, SymbolBucket, SymbolBucketStyle, SymbolLayoutFlags,
+    SymbolSizeBinder, max_height_offset,
 };
 use crate::layers::symbol::feature::{SymbolFeature, VerticalText};
 use crate::layers::symbol::instance::{Justification, LaidOutSymbol, SymbolInstance, WritingMode};
@@ -58,7 +58,9 @@ fn tile_distances(line: &[GeometryCoordinate], anchor: &Anchor) -> Vec<f32> {
 
 /// Adds laid-out symbols' quads to a bucket's buffers, as runs.
 struct BucketWriter<'a> {
-    state: &'a mut SymbolBucketState,
+    text: &'a mut Buffer,
+    icon: &'a mut Buffer,
+    sdf_icon: &'a mut Buffer,
     paint_properties: &'a mut VecMap<String, PaintProperties>,
     text_size: &'a SymbolSizeBinder,
     icon_size: &'a SymbolSizeBinder,
@@ -111,7 +113,7 @@ impl BucketWriter<'_> {
         // Icons go first, so that a text's runs follow its icon's.
         if let Some(icon) = &mut symbol.icon {
             let size = self.icon_size.vertex_size_data(feature, self.canonical);
-            let buffer = if icon.sdf { &mut self.state.sdf_icon } else { &mut self.state.icon };
+            let buffer = if icon.sdf { &mut *self.sdf_icon } else { &mut *self.icon };
             let map_aligned = icon.rotation == Alignment::Map;
             let mut add = |run_quads: &[SymbolQuad], writing_modes| {
                 let line = PoolRange::extend(&mut buffer.pools.lines, quads.line.iter().copied());
@@ -141,8 +143,7 @@ impl BucketWriter<'_> {
             && let Some(formatted_text) = &feature.formatted_text
         {
             let size = self.text_size.vertex_size_data(feature, self.canonical);
-            let BucketWriter { state, paint_properties, canonical, world, section_overrides, .. } = self;
-            let buffer = &mut state.text;
+            let BucketWriter { text: buffer, paint_properties, canonical, world, section_overrides, .. } = self;
             // The text's runs share its line and the distances along it.
             let distances = tile_distances(&quads.line, &anchor);
             let tile_distances = PoolRange::extend(&mut buffer.pools.tile_distances, distances);
@@ -247,7 +248,6 @@ fn add_run(
         start_index: start_index.unwrap_or(0),
         angle: run.angle,
         height_offset: run.height_offset,
-        hidden: false,
     });
     (buffer.placed_symbols.len() - 1) as u32
 }
@@ -270,10 +270,6 @@ fn add_quad(buffer: &mut Buffer, run: &RunInfo, quad: &SymbolQuad) -> usize {
         .attribute_data
         .get_mut()
         .extend(corners.map(|corner| SymbolBucket::layout_vertex(anchor, quad, corner, run.size, run.height_offset)));
-    // Placement writes these before the quad draws; until then they agree
-    // in count with the layout vertices.
-    buffer.dynamic_attribute_data.extend([SymbolBucket::dynamic_layout_attributes(anchor, 0.0, 0.0); 4]);
-    buffer.opacity_attribute_data.extend([SymbolBucket::opacity_attributes(true, 1.0); 4]);
     // The icons that turn with the map and the rest draw the same vertices
     // with triangles of their own. A segment ends where the other's quads
     // come between, so that drawing the segments of both in the order of
@@ -310,14 +306,15 @@ impl SymbolLayout {
         };
         let pools = std::mem::take(&mut self.symbol_instance_pools);
         let mut bucket = SymbolBucket::new(style, flags, Vec::new(), pools, std::mem::take(&mut self.sort_key_ranges));
-        let mut state = std::mem::take(&mut bucket.state);
-        let mut paint_properties = std::mem::take(&mut bucket.paint_properties);
+        let section_overrides = bucket.has_format_section_overrides();
         let mut writer = BucketWriter {
-            state: &mut state,
-            paint_properties: &mut paint_properties,
+            text: &mut bucket.text,
+            icon: &mut bucket.icon,
+            sdf_icon: &mut bucket.sdf_icon,
+            paint_properties: &mut bucket.paint_properties,
             text_size: &bucket.text_size_binder,
             icon_size: &bucket.icon_size_binder,
-            section_overrides: bucket.has_format_section_overrides(),
+            section_overrides,
             allow_vertical_placement: self.allow_vertical_placement,
             canonical,
             world,
@@ -330,10 +327,8 @@ impl SymbolLayout {
             })
             .collect();
         bucket.max_height_offset = max_height_offset(&symbols);
-        state.symbol_instances = symbols;
-        state.just_reloaded = !first_load;
-        bucket.state = state;
-        bucket.paint_properties = paint_properties;
+        bucket.symbol_instances = symbols;
+        bucket.just_reloaded = crate::layers::symbol::bucket::JustReloaded::new(!first_load);
         bucket
     }
 }

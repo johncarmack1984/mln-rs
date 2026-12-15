@@ -16,13 +16,13 @@ use mln_style::property::value::PropertyValue;
 use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
 use mln_style::time::Instant;
 use mln_style::{Source, constants};
-use smallvec::SmallVec;
 
-use self::cover::{CoverScratch, CoverTileStorage, DesiredCovers, fade_tiles, keeps_globe_base_level};
+use self::cover::{
+    CoverScratch, CoverTileStorage, DesiredCovers, fade_tiles, keeps_globe_base_level, refresh_if_stale_fallback,
+};
 use crate::camera::ApparentZoom;
 use crate::draw::context::Context;
 use crate::draw::dynamic_texture_atlas::DynamicTextureAtlas;
-use crate::layer::bucket_geometry::BucketGeometry;
 use crate::layer::layer_drawing::ChangedBuckets;
 use crate::layer::layer_type::ErasedEvaluatedLayer;
 use crate::layer::tile_layout::LayoutParams;
@@ -31,7 +31,7 @@ use crate::map::MapMode;
 use crate::source::erased::UpdateParts;
 use crate::source::{Cover, MapSettings, TileKind};
 use crate::tile::tile_range::TileRange;
-use crate::tile::{OverscaledTileID, UnwrappedTileID};
+use crate::tile::{DataTileID, OverscaledTileID, UnwrappedTileID};
 use crate::tile_store::contents::Contents;
 use crate::tile_store::dem;
 use crate::tile_store::store::{SourceInfo, StoreContext};
@@ -40,7 +40,7 @@ use crate::tile_store::tile_cover::{
     TileCoverParameters, covering_zoom_level, globe_level_cover, terrain_tile_cover, tile_cover,
 };
 use crate::tile_store::tile_mask::TileMask;
-use crate::tile_store::tile_mut::{CopyStart, TileMut, retire};
+use crate::tile_store::tile_mut::{TileMut, retire};
 use crate::tile_store::tile_parameters::TileParameters;
 use crate::tile_store::update_renderables::{CoverRequest, plan_cover};
 use crate::tile_store::update_tile_masks::update_tile_masks;
@@ -67,7 +67,7 @@ pub(crate) struct CoverUpdate<'a, 'p> {
     pub(crate) needs_relayout: bool,
     /// The DEM tiles that the terrain reads, of the terrain's source: they
     /// are kept loaded, with or without a layer, and render nothing.
-    pub(crate) terrain_reads: &'a [OverscaledTileID],
+    pub(crate) terrain_reads: &'a [DataTileID],
     pub(crate) parameters: &'a TileParameters<'p>,
     pub(crate) style_source: &'a Source,
     /// What the source's origin said its tiles cover.
@@ -120,7 +120,7 @@ const PLACEMENTS_HELD_FOR_FADE: u64 = 2;
 /// A tile an update renders under one unwrapped id.
 #[derive(Clone, Debug)]
 struct Rendered {
-    key: OverscaledTileID,
+    key: DataTileID,
     /// For an entry the view left, held so that its symbols fade out, how
     /// many placements had committed when it left.
     held_since: Option<u64>,
@@ -142,7 +142,7 @@ pub(crate) struct TileFade {
     /// The loaded tile above it, whose image it blends with: the tile it
     /// fades in from, or out to. `None` for a tile that fades in over what
     /// is under it.
-    pub(crate) parent: Option<OverscaledTileID>,
+    pub(crate) parent: Option<DataTileID>,
     /// How long the fade has run at the update's time: since the tile first
     /// showed, for one that fades in, or since the parent did.
     pub(crate) elapsed: Duration,
@@ -152,7 +152,7 @@ pub(crate) struct TileFade {
 }
 
 impl Rendered {
-    fn ideal(key: OverscaledTileID) -> Self {
+    fn ideal(key: DataTileID) -> Self {
         Rendered { key, held_since: None, shown_since: None, needs_rendering: false, fade: None, mask: TileMask::Whole }
     }
 
@@ -176,10 +176,14 @@ pub(crate) struct RenderedTile<'a> {
 
 pub(crate) struct SourceTiles {
     pub(crate) info: SourceInfo,
-    tiles: VecMap<OverscaledTileID, Slot>,
+    tiles: VecMap<DataTileID, Slot>,
     /// Stamps the tiles that enter the cache.
     cache_clock: u64,
     cache_size: usize,
+    /// Number of tiles currently in `Place::Cached`.
+    cached_count: usize,
+    /// Whether the active world wraps horizontally across the antimeridian.
+    world_wraps: bool,
     rendered: VecMap<UnwrappedTileID, Rendered>,
     /// Ideal regions whose search for a stand-in stopped without finding one,
     /// sorted by id, so coarser ancestors standing in for neighbors don't
@@ -188,11 +192,6 @@ pub(crate) struct SourceTiles {
     /// The subset of `occluders` that overlap a rendered ancestor of a
     /// geometry source, so clipped layers stencil them out.
     clip_occluders: Vec<UnwrappedTileID>,
-    prev_lng: f32,
-    /// Whether the last cover update was on the full globe
-    /// (`projection_transition >= 1.0`), where every tile lives at wrap 0 and
-    /// DEM border neighbors across the antimeridian also live at wrap 0.
-    full_globe: bool,
     cache_enabled: bool,
     last_subdivision_granularity: SubdivisionGranularitySetting,
     /// The highest `symbol-height-offset` seen since the tiles were last
@@ -218,11 +217,11 @@ impl SourceTiles {
             tiles: VecMap::default(),
             cache_clock: 0,
             cache_size: 0,
+            cached_count: 0,
+            world_wraps: true,
             rendered: VecMap::default(),
             occluders: Vec::new(),
             clip_occluders: Vec::new(),
-            prev_lng: 0.0,
-            full_globe: false,
             cache_enabled: true,
             last_subdivision_granularity: SubdivisionGranularitySetting::none(),
             max_content_elevation: 0.0,
@@ -249,53 +248,43 @@ impl SourceTiles {
         TileRange::from_world_box_for(world, &world_box, min_zoom, max_zoom)
     }
 
-    pub(crate) fn tile(&self, id: &OverscaledTileID) -> Option<&Tile> {
+    pub(crate) fn tile(&self, id: &DataTileID) -> Option<&Tile> {
         self.tiles.get(id).map(|slot| &slot.tile)
     }
 
-    pub(crate) fn is_in_cover(&self, id: &OverscaledTileID) -> bool {
+    pub(crate) fn is_in_cover(&self, id: &DataTileID) -> bool {
         self.tiles.get(id).is_some_and(|slot| !slot.place.is_cached())
     }
 
     /// Tile `id`, with where it is among the tiles (`contents_at`).
-    pub(crate) fn tile_at(&self, id: &OverscaledTileID) -> Option<(usize, &Tile)> {
+    pub(crate) fn tile_at(&self, id: &DataTileID) -> Option<(usize, &Tile)> {
         let slot = self.tiles.index_of(id)?;
         Some((slot, &self.tiles.get_index(slot)?.1.tile))
     }
 
     /// What tile `id` shows, which is at `slot` of the tiles if they haven't
     /// changed since `rendered` said so.
-    pub(crate) fn contents_at(&self, id: &OverscaledTileID, slot: Option<usize>) -> Option<&Contents> {
+    pub(crate) fn contents_at(&self, id: &DataTileID, slot: Option<usize>) -> Option<&Contents> {
         match slot.and_then(|slot| self.tiles.get_index(slot)) {
             Some((key, slot)) if key == id => slot.tile.contents(),
             _ => self.tile(id)?.contents(),
         }
     }
 
-    /// What tile `id` shows, whose buckets the frame changes, see
-    /// `contents_at`.
-    pub(crate) fn contents_at_mut(&mut self, id: &OverscaledTileID, slot: Option<usize>) -> Option<&mut Contents> {
-        let index = self.index_at(id, slot)?;
-        self.tiles.get_index_mut(index)?.1.tile.contents_mut()
-    }
-
     /// The index of tile `id` among the tiles, which is `slot` if they
     /// haven't changed since `rendered` said so.
-    fn index_at(&self, id: &OverscaledTileID, slot: Option<usize>) -> Option<usize> {
+    fn index_at(&self, id: &DataTileID, slot: Option<usize>) -> Option<usize> {
         match slot.filter(|&slot| self.tiles.get_index(slot).is_some_and(|(key, _)| key == id)) {
             Some(slot) => Some(slot),
             None => self.tiles.index_of(id),
         }
     }
 
-    /// Readies the buckets of what tile `id` shows, see `contents_at_mut`,
-    /// for the frame's draws, finding its atlas pages' textures in `atlas`. A geometry tile's buckets share
-    /// what those of its other world copies, copies of them or they of
-    /// its, moved into `context`'s stores; and the copies laid out from the
-    /// same data then take what it moved, freeing their own.
+    /// Readies the buckets of what tile `id` shows for the frame's draws,
+    /// finding its atlas pages' textures in `atlas`.
     pub(crate) fn upload_at(
         &mut self,
-        id: &OverscaledTileID,
+        id: &DataTileID,
         slot: Option<usize>,
         atlas: &DynamicTextureAtlas,
         context: &mut Context,
@@ -303,85 +292,38 @@ impl SourceTiles {
         let Some(index) = self.index_at(id, slot) else {
             return;
         };
-        let Some((&id, slot)) = self.tiles.get_index_mut(index) else {
+        let Some((_, slot)) = self.tiles.get_index_mut(index) else {
             return;
         };
-        let feature_index = match slot.tile.contents_mut() {
-            Some(Contents::Geometry(geometry)) => {
-                geometry.textures.resolve(atlas);
-                if !geometry.needs_upload() {
-                    return;
-                }
-                Arc::clone(&geometry.result.feature_index)
-            }
-            Some(Contents::Raster(_) | Contents::Dem(_) | Contents::Empty) | None => return,
-        };
-        let mut same: SmallVec<[usize; 4]> = self.same_place(&id);
-        same.retain(|&mut at| at != index);
-        let slots = self.tiles.values_mut().into_slice();
-        upload_sharing(slots, index, &same, context);
-        for &copy in &same {
-            let laid_out_alike =
-                slots.get(copy).and_then(|slot| slot.tile.contents()?.geometry()).is_some_and(|geometry| {
-                    geometry.needs_upload() && Arc::ptr_eq(&geometry.result.feature_index, &feature_index)
-                });
-            if laid_out_alike {
-                let others: SmallVec<[usize; 4]> =
-                    same.iter().copied().chain([index]).filter(|&other| other != copy).collect();
-                upload_sharing(slots, copy, &others, context);
+        if let Some(Contents::Geometry(geometry)) = slot.tile.contents_mut() {
+            geometry.textures.resolve(atlas);
+            if geometry.needs_upload() {
+                geometry.upload(context);
             }
         }
     }
 
-    /// The indexes of the tiles that are `id` in any world copy, `id`'s own
-    /// among them if there is one. The tiles are in order of zoom, then
-    /// world copy, then place, so each world copy's tile is a search away.
-    fn same_place(&self, id: &OverscaledTileID) -> SmallVec<[usize; 4]> {
-        same_place(&self.tiles, id)
-    }
-
     /// Adds a new tile `id` to the cover, laid out with `params`, which its
-    /// origin starts before it joins the tiles: from its copy in another
-    /// world copy, if `from_copy` and one is renderable. `None` while the
-    /// source has no origin.
-    pub(crate) fn add_tile(
-        &mut self,
-        id: OverscaledTileID,
-        params: LayoutParams,
-        from_copy: bool,
-        store: &mut StoreContext,
-    ) -> Option<()> {
+    /// origin starts before it joins the tiles. `None` while the source has no
+    /// origin.
+    pub(crate) fn add_tile(&mut self, id: DataTileID, params: LayoutParams, store: &mut StoreContext) -> Option<()> {
         let mut tile = self.info.new_tile(id, params)?;
-        let SourceTiles { info, tiles, .. } = self;
-        let copy = if from_copy { Self::world_copy(tiles, &id) } else { None };
-        let ((), installed) = TileMut::with(info, &mut tile, store, |tile| tile.start(copy));
+        let ((), installed) = TileMut::with(&mut self.info, &mut tile, store, TileMut::start);
         self.insert(tile);
         if installed {
             self.contents_installed(&id);
         }
         Some(())
     }
-}
 
-/// The indexes in `tiles` of the tiles at `id`'s place in each world copy.
-fn same_place(tiles: &VecMap<OverscaledTileID, Slot>, id: &OverscaledTileID) -> SmallVec<[usize; 4]> {
-    {
-        let keys = tiles.keys().as_slice();
-        let mut found = SmallVec::new();
-        let mut at = keys.partition_point(|key| key.overscaled_z < id.overscaled_z);
-        while let Some(&OverscaledTileID { overscaled_z, wrap, .. }) = keys.get(at) {
-            if overscaled_z != id.overscaled_z {
-                break;
-            }
-            let rest = keys.get(at..).unwrap_or_default();
-            let end = at + rest.partition_point(|key| key.overscaled_z == overscaled_z && key.wrap == wrap);
-            let place = OverscaledTileID { wrap, ..*id };
-            if let Ok(offset) = keys.get(at..end).unwrap_or_default().binary_search(&place) {
-                found.push(at + offset);
-            }
-            at = end;
-        }
-        found
+    /// Shifts the world-copy wraps of rendered entries and occluders by
+    /// `wrap_delta` when the camera's longitude wraps across the antimeridian.
+    /// Canonical tiles in `self.tiles` are wrap-free and stay untouched.
+    ///
+    /// The cover clamps root wraps tightly around the camera, so a wrap jump
+    /// never overflows `i16` and shifting uniformly preserves sorted order.
+    pub(crate) fn shift_rendered_wraps(&mut self, wrap_delta: i16) {
+        self.rendered.map_keys_monotonic(|id| *id = id.shifted(wrap_delta));
     }
 }
 
@@ -396,7 +338,12 @@ impl SourceTiles {
 
     pub(crate) fn insert(&mut self, tile: Tile) {
         tile.load.set_order(TileLoadOrder::UNWANTED);
-        self.tiles.insert(tile.id, Slot { tile, place: Place::Cover { order: TileLoadOrder::UNWANTED } });
+        if let Some(old) =
+            self.tiles.insert(tile.id, Slot { tile, place: Place::Cover { order: TileLoadOrder::UNWANTED } })
+            && old.place.is_cached()
+        {
+            self.cached_count = self.cached_count.saturating_sub(1);
+        }
     }
 
     #[must_use]
@@ -428,7 +375,7 @@ impl SourceTiles {
     /// borders with its neighbours.
     pub(crate) fn update<R>(
         &mut self,
-        id: &OverscaledTileID,
+        id: &DataTileID,
         store: &mut StoreContext,
         f: impl FnOnce(&mut TileMut<'_>) -> R,
     ) -> Option<R> {
@@ -440,7 +387,7 @@ impl SourceTiles {
         Some(result)
     }
 
-    fn contents_installed(&mut self, id: &OverscaledTileID) {
+    fn contents_installed(&mut self, id: &DataTileID) {
         let dem = self.info.kind == TileKind::Dem;
         if !dem || !self.tile(id).is_some_and(Tile::is_renderable) {
             return;
@@ -449,8 +396,7 @@ impl SourceTiles {
         let Some(mut shown) = self.tiles.get_mut(id).and_then(|slot| slot.tile.shown.take()) else {
             return;
         };
-        for (offset, neighbor) in dem::neighbors(id) {
-            let neighbor = if self.full_globe { neighbor.unwrap_to(0) } else { neighbor };
+        for (offset, neighbor) in dem::neighbors(*id, self.world_wraps) {
             if let Some(border) = self.tiles.get_mut(&neighbor).and_then(|slot| slot.tile.shown.as_mut()) {
                 dem::backfill_pair(&mut shown.contents, &mut border.contents, offset);
             }
@@ -472,10 +418,10 @@ impl SourceTiles {
 
     pub(crate) fn update_cover(&mut self, update: &CoverUpdate<'_, '_>, ctx: &mut StoreContext) {
         let parameters = update.parameters;
+        self.world_wraps = parameters.view.world().wraps();
         let subdivision_granularity = parameters.subdivision_granularity;
         let relayout = update.needs_relayout || subdivision_granularity != self.last_subdivision_granularity;
         self.last_subdivision_granularity = subdivision_granularity;
-        self.full_globe = parameters.view.projection_transition() >= 1.0;
         self.info.synchronous = update.cover.synchronous;
 
         if relayout {
@@ -490,7 +436,6 @@ impl SourceTiles {
             return;
         }
 
-        self.handle_wrap_jump(parameters.view.world_copy_longitude() as f32, ctx);
         self.update_raster_pixels(update.layers, ctx);
 
         let fade = self.tile_fade(update);
@@ -508,23 +453,15 @@ impl SourceTiles {
         // back: there it would wait for a retry that may never come.
         self.cache_release_loading(ctx, |_| true);
 
-        if parameters.view.is_globe() {
-            if parameters.view.projection_transition() >= 1.0 {
-                self.normalize_globe_wraps(ctx);
-            } else {
-                self.move_tiles_to_wanted_wraps(&desired.ideal, &desired.pan, ctx);
-            }
-        }
-
         let mut scratch = std::mem::take(&mut self.scratch);
-        self.apply_cover_passes(update, &desired, relayout, fade, &mut scratch, ctx);
+        self.apply_cover(update, &desired, relayout, fade, &mut scratch, ctx);
         self.reconcile_cache_and_stale_tiles(update, &desired, &mut scratch, relayout, ctx);
         self.update_rendered_layers_and_masks(update.layers, &mut scratch);
         self.scratch = scratch;
     }
 
     fn release_cover_when_idle(&mut self, relayout: bool, ctx: &mut StoreContext) {
-        let cover: Vec<OverscaledTileID> = self.cover().map(|tile| tile.id).collect();
+        let cover: Vec<DataTileID> = self.cover().map(|tile| tile.id).collect();
         for id in cover {
             if relayout {
                 self.release(&id, ctx);
@@ -534,11 +471,12 @@ impl SourceTiles {
             // hasn't loaded stops loading, and goes.
             self.set_necessity(&id, ctx, TileNecessity::Optional);
             if self.tile(&id).is_some_and(Tile::is_renderable) {
-                self.cache_add(id, ctx);
+                self.cache_add_untrimmed(id, ctx);
             } else {
                 self.release(&id, ctx);
             }
         }
+        self.cache_trim(ctx);
         // So are the tiles that went on loading in the cache.
         self.cache_release_loading(ctx, |_| false);
         self.rendered.clear();
@@ -646,7 +584,6 @@ impl SourceTiles {
             {
                 let mut base_tiles =
                     globe_level_cover(&tile_cover_parameters, zoom_range.min, zoom_range, Some(tile_zoom as u8));
-                pan_tiles.retain(|id| !base_tiles.contains(id));
                 base_tiles.append(&mut pan_tiles);
                 pan_tiles = base_tiles;
             }
@@ -674,10 +611,12 @@ impl SourceTiles {
             .as_ref()
             .map(|bounds| self.tile_range(parameters.view.world(), bounds, zoom_range.min, zoom_range.max));
 
-        DesiredCovers { ideal: ideal_tiles, pan: pan_tiles, tile_range }
+        let coarse: Vec<DataTileID> = pan_tiles.into_iter().map(OverscaledTileID::data_id).collect();
+
+        DesiredCovers { ideal: ideal_tiles, coarse, tile_range }
     }
 
-    fn apply_cover_passes(
+    fn apply_cover(
         &mut self,
         update: &CoverUpdate<'_, '_>,
         desired: &DesiredCovers,
@@ -689,19 +628,44 @@ impl SourceTiles {
         let parameters = update.parameters;
         let style = self.source_style(update.layers, parameters);
 
-        scratch.previously_rendered.clear();
-        std::mem::swap(&mut self.rendered, &mut scratch.previously_rendered);
-
         let request = CoverRequest {
             ideal: &desired.ideal,
-            coarse: &desired.pan,
+            coarse: &desired.coarse,
             terrain_reads: update.terrain_reads,
             zoom_range: update.cover.zoom_range,
             max_parent_overscale_factor: update.style_source.common().max_overscale_factor,
             tile_range: desired.tile_range.as_ref(),
         };
+        let is_globe = parameters.view.is_globe();
+        let has_placing_layers = update.layers.iter().any(|layer| layer.entry().places());
+        let commits = parameters.placement_commits;
+
+        scratch.previously_rendered.clear();
+        std::mem::swap(&mut self.rendered, &mut scratch.previously_rendered);
+        scratch.relocated_prev.clear();
+        scratch.newly_added.clear();
+        scratch.wanted.set(
+            desired
+                .ideal
+                .iter()
+                .map(|id| id.data_id())
+                .chain(desired.coarse.iter().copied())
+                .chain(update.terrain_reads.iter().copied()),
+        );
+
+        // `CoverTileStorage` runs inline creation, non-downgrading necessity
+        // hooks, and stale-version refreshes before returning tile statuses, so
+        // `plan_cover` resolves the final cover and ancestor fallbacks in one
+        // pass.
         {
-            let mut storage = CoverTileStorage { source: self, ctx, style: &style, parameters };
+            let mut storage = CoverTileStorage {
+                source: self,
+                ctx,
+                style: &style,
+                parameters,
+                wanted: &scratch.wanted,
+                newly_added: &mut scratch.newly_added,
+            };
             plan_cover(&mut storage, &request, &mut scratch.plan);
         }
 
@@ -709,24 +673,45 @@ impl SourceTiles {
         self.occluders.extend_from_slice(&scratch.plan.occluders);
 
         for (&id, &key) in &scratch.plan.rendered {
-            debug_assert!(self.tile(&key).is_some_and(Tile::is_renderable));
-            let previous = scratch.previously_rendered.remove(&id).filter(|previous| previous.key == key);
+            let previous = scratch.previously_rendered.get(&id).filter(|previous| previous.key == key).or_else(|| {
+                if !is_globe {
+                    return None;
+                }
+                // On the globe a canonical tile occupies one wrap at a time;
+                // when blending into or out of Mercator moves it to another
+                // wrap, transfer its rendered state so it neither re-fades nor
+                // holds the departed wrap for fade-out.
+                let (&prev_id, prev) = scratch.previously_rendered.iter().find(|(prev_id, prev)| {
+                    prev_id.canonical == id.canonical
+                        && prev.key == key
+                        && !scratch.plan.rendered.contains_key(prev_id)
+                        && !scratch.relocated_prev.contains(prev_id)
+                })?;
+                scratch.relocated_prev.insert(prev_id);
+                Some(prev)
+            });
             // Fades start from the update that starts rendering the entry, and
             // keep their start time and fade-in parent while it stays rendered.
-            let shown_since = previous.as_ref().map_or(parameters.time, |previous| previous.shown_since);
+            let shown_since = previous.map_or(parameters.time, |previous| previous.shown_since);
             let fade = previous.and_then(|previous| previous.fade).filter(|fade| fade.fade_in);
             self.rendered.insert(id, Rendered { shown_since, fade, ..Rendered::ideal(key) });
         }
 
         // An entry the view left stays, held, until enough placements have
-        // committed since it left.
-        let commits = parameters.placement_commits;
+        // committed since it left, when the source draws any placing layers.
         scratch.previously.clear();
-        scratch
-            .previously
-            .extend(scratch.previously_rendered.iter().map(|(&id, entry)| (id, entry.key, entry.held_since)));
+        if has_placing_layers {
+            scratch.previously.extend(
+                scratch
+                    .previously_rendered
+                    .iter()
+                    .filter(|(id, _)| !self.rendered.contains_key(id) && !scratch.relocated_prev.contains(id))
+                    .map(|(&id, entry)| (id, entry.key, entry.held_since)),
+            );
+        }
         for &(unwrapped, key, held_since) in &scratch.previously {
-            let Some(tile) = self.tile(&key) else {
+            refresh_if_stale_fallback(self, &key, &scratch.wanted, ctx);
+            let Some(tile) = self.tile(&key).filter(|tile| tile.is_renderable()) else {
                 continue;
             };
             let held_since = held_since.unwrap_or(commits);
@@ -734,7 +719,6 @@ impl SourceTiles {
                 let entry = Rendered { held_since: Some(held_since), ..Rendered::ideal(key) };
                 // Optional, so that it requests nothing.
                 scratch.plan.retain_optional_tail(key);
-                debug_assert!(self.tile(&key).is_some_and(Tile::is_renderable));
                 self.rendered.entry(unwrapped).or_insert(entry);
             }
         }
@@ -744,15 +728,23 @@ impl SourceTiles {
             None => self.rendered.values_mut().for_each(|entry| entry.fade = None),
         }
 
+        // Finalize retained tiles once per canonical tile: apply final merged
+        // priority, any `Required -> Optional` downgrades, and relayout /
+        // pixel-ratio style updates for tiles not already styled on creation.
+        // Every rendered, held, and fade tile was already refreshed before
+        // entering `self.rendered`.
         for &(key, retained) in &scratch.plan.retained {
             if let Some(slot) = self.tiles.get_mut(&key).filter(|slot| !slot.place.is_cached()) {
                 slot.set_place(Place::Cover { order: retained.order });
             } else {
                 continue;
             }
+            let already_styled = scratch.newly_added.contains(&key);
             self.update(&key, ctx, |tile| {
                 tile.set_necessity(retained.necessity);
-                tile.refresh_if_stale();
+                if already_styled {
+                    return;
+                }
                 // A new pixel ratio lays the tile out again, without the
                 // relayout that drops the cached tiles.
                 let pixel_ratio_changed = tile
@@ -800,7 +792,6 @@ impl SourceTiles {
         // tile whose load failed isn't loading: it goes, and is requested
         // anew if the view comes back, rather than wait out a backoff.
         let CoverScratch { plan, wanted, stale, .. } = scratch;
-        wanted.set(desired.ideal.iter().chain(&desired.pan).chain(update.terrain_reads));
         self.cache_release_loading(ctx, |id| wanted.is_near(id));
 
         // The cover's tiles that weren't retained go to the cache, or go.
@@ -818,11 +809,11 @@ impl SourceTiles {
                 self.release(&id, ctx);
             } else if renderable {
                 self.set_necessity(&id, ctx, TileNecessity::Optional);
-                self.cache_add(id, ctx);
+                self.cache_add_untrimmed(id, ctx);
             } else if loading_near {
                 // Still loading, near the view: it keeps its necessity and
                 // goes on loading in the cache.
-                self.cache_add(id, ctx);
+                self.cache_add_untrimmed(id, ctx);
             } else {
                 // A fallback that looked only in the cache, and found nothing
                 // there, loads nothing: kept, it would only push the tiles
@@ -832,6 +823,7 @@ impl SourceTiles {
                 self.release(&id, ctx);
             }
         }
+        self.cache_trim(ctx);
     }
 
     fn update_rendered_layers_and_masks(
@@ -937,26 +929,29 @@ impl SourceTiles {
         max
     }
 
-    fn set_necessity(&mut self, id: &OverscaledTileID, ctx: &mut StoreContext, necessity: TileNecessity) {
+    fn set_necessity(&mut self, id: &DataTileID, ctx: &mut StoreContext, necessity: TileNecessity) {
         self.update(id, ctx, |tile| tile.set_necessity(necessity));
     }
 
-    pub(crate) fn release(&mut self, id: &OverscaledTileID, ctx: &mut StoreContext) {
+    pub(crate) fn release(&mut self, id: &DataTileID, ctx: &mut StoreContext) {
         if let Some(slot) = self.tiles.remove(id) {
+            if slot.place.is_cached() {
+                self.cached_count = self.cached_count.saturating_sub(1);
+            }
             retire(&self.info, slot.tile, ctx);
         }
     }
 
     /// Lets go of cached tile `id`. One still loading is made optional
     /// first, so that a custom source hears its load stop.
-    fn evict(&mut self, id: &OverscaledTileID, ctx: &mut StoreContext) {
+    fn evict(&mut self, id: &DataTileID, ctx: &mut StoreContext) {
         if self.tile(id).is_some_and(|tile| !tile.is_renderable()) {
             self.set_necessity(id, ctx, TileNecessity::Optional);
         }
         self.release(id, ctx);
     }
 
-    fn oldest_cached(&self) -> Option<OverscaledTileID> {
+    fn oldest_cached(&self) -> Option<DataTileID> {
         self.tiles
             .values()
             .filter_map(|slot| match slot.place {
@@ -967,20 +962,37 @@ impl SourceTiles {
             .map(|(_, id)| id)
     }
 
-    // A scan per eviction: a trim usually evicts one tile.
     fn cache_trim(&mut self, ctx: &mut StoreContext) {
-        let mut count = self.tiles.values().filter(|slot| slot.place.is_cached()).count();
-        while count > self.cache_size
-            && let Some(oldest) = self.oldest_cached()
-        {
-            self.evict(&oldest, ctx);
-            count -= 1;
+        if self.cached_count <= self.cache_size {
+            return;
+        }
+        let excess = self.cached_count - self.cache_size;
+        if excess == 1 {
+            if let Some(oldest) = self.oldest_cached() {
+                self.evict(&oldest, ctx);
+            }
+            return;
+        }
+        let mut cached: Vec<(u64, DataTileID)> = self
+            .tiles
+            .values()
+            .filter_map(|slot| match slot.place {
+                Place::Cached { since } => Some((since, slot.tile.id)),
+                Place::Cover { .. } => None,
+            })
+            .collect();
+        if cached.len() > excess {
+            cached.select_nth_unstable_by_key(excess, |(since, _)| *since);
+            cached.truncate(excess);
+        }
+        for (_, id) in cached {
+            self.evict(&id, ctx);
         }
     }
 
-    /// Moves cover tile `id` into the cache, where one still loading goes on
-    /// loading behind the cover's tiles.
-    fn cache_add(&mut self, id: OverscaledTileID, ctx: &mut StoreContext) {
+    /// Moves cover tile `id` into the cache without trimming; the caller trims
+    /// once after moving a batch of departing tiles.
+    fn cache_add_untrimmed(&mut self, id: DataTileID, ctx: &mut StoreContext) {
         if self.cache_size == 0 {
             self.evict(&id, ctx);
             return;
@@ -988,15 +1000,17 @@ impl SourceTiles {
         let Some(slot) = self.tiles.get_mut(&id) else {
             return;
         };
+        if !slot.place.is_cached() {
+            self.cached_count += 1;
+        }
         self.cache_clock += 1;
         slot.set_place(Place::Cached { since: self.cache_clock });
-        self.cache_trim(ctx);
     }
 
     /// Moves cached tile `id` back into the cover, unless caching rules
     /// forbid using its data: then the tile goes, and one made anew holds its
     /// data back until it revalidates.
-    fn cache_pop(&mut self, id: &OverscaledTileID, ctx: &mut StoreContext) -> bool {
+    fn cache_pop(&mut self, id: &DataTileID, ctx: &mut StoreContext) -> bool {
         let Some(slot) = self.tiles.get_mut(id).filter(|slot| slot.place.is_cached()) else {
             return false;
         };
@@ -1005,53 +1019,8 @@ impl SourceTiles {
             return false;
         }
         slot.set_place(Place::Cover { order: TileLoadOrder::UNWANTED });
+        self.cached_count = self.cached_count.saturating_sub(1);
         true
-    }
-
-    /// A copy of a renderable tile that is `id` in another world copy: of a
-    /// cached tile only if caching rules let it come back from the cache
-    /// (`cache_pop`). The copy's buckets, copies of the tile's, draw the
-    /// geometry that the first of either to upload moves into the context's
-    /// stores (`upload_at`).
-    fn world_copy<'a>(tiles: &'a VecMap<OverscaledTileID, Slot>, id: &OverscaledTileID) -> Option<CopyStart<'a>> {
-        let now = crate::storage::chrono::now();
-        let tile = same_place(tiles, id)
-            .into_iter()
-            .filter_map(|at| Some(tiles.get_index(at)?.1))
-            .filter(|slot| !slot.place.is_cached() || slot.tile.load.times.is_usable(now))
-            .map(|slot| &slot.tile)
-            .find(|tile| tile.id.wrap != id.wrap && tile.is_renderable())?;
-        CopyStart::of(tile)
-    }
-
-    /// Moves the tile cached under any wrap of `id` into the cover under
-    /// `id`'s: on the globe every wrap of a tile is the same piece of it.
-    fn cache_pop_any_wrap(&mut self, id: &OverscaledTileID, ctx: &mut StoreContext) -> bool {
-        let Some(found) = self
-            .same_place(id)
-            .into_iter()
-            .filter_map(|at| self.tiles.get_index(at))
-            .find(|(_, slot)| slot.place.is_cached())
-            .map(|(&found, _)| found)
-        else {
-            return false;
-        };
-        if !self.cache_pop(&found, ctx) {
-            return false;
-        }
-        self.rekey(&found, *id, ctx);
-        true
-    }
-
-    /// Moves tile `from` to `to`, where a cached tile makes way.
-    pub(crate) fn rekey(&mut self, from: &OverscaledTileID, to: OverscaledTileID, ctx: &mut StoreContext) {
-        if self.tiles.get(&to).is_some_and(|slot| slot.place.is_cached()) {
-            self.release(&to, ctx);
-        }
-        if let Some(mut slot) = self.tiles.remove(from) {
-            slot.tile.id = to;
-            self.tiles.insert(to, slot);
-        }
     }
 
     fn cache_set_size(&mut self, size: usize, ctx: &mut StoreContext) {
@@ -1060,7 +1029,7 @@ impl SourceTiles {
     }
 
     fn cache_clear(&mut self, ctx: &mut StoreContext) {
-        let cached: Vec<OverscaledTileID> =
+        let cached: Vec<DataTileID> =
             self.tiles.values().filter(|slot| slot.place.is_cached()).map(|slot| slot.tile.id).collect();
         for id in cached {
             self.evict(&id, ctx);
@@ -1069,8 +1038,8 @@ impl SourceTiles {
 
     /// Lets go of the cached tiles still loading that `keep` turns down, and
     /// of those whose load failed.
-    fn cache_release_loading(&mut self, ctx: &mut StoreContext, keep: impl Fn(&OverscaledTileID) -> bool) {
-        let released: Vec<OverscaledTileID> = self
+    fn cache_release_loading(&mut self, ctx: &mut StoreContext, keep: impl Fn(&DataTileID) -> bool) {
+        let released: Vec<DataTileID> = self
             .tiles
             .values()
             .filter(|slot| {
@@ -1188,6 +1157,7 @@ impl SourceTiles {
         map: &MapSettings,
         needs_relayout: bool,
     ) -> Option<Cover> {
+        self.world_wraps = map.world.wraps();
         let mut origin = self.info.origin.take()?;
         let cover = origin.update(UpdateParts { source, tiles: self, ctx, map, needs_relayout });
         self.info.origin = Some(origin);
@@ -1198,6 +1168,7 @@ impl SourceTiles {
     pub(crate) fn clear_all(&mut self, ctx: &mut StoreContext) {
         self.info.data_version += 1;
         self.max_content_elevation = 0.0;
+        self.cached_count = 0;
         self.rendered.clear();
         self.occluders.clear();
         self.clip_occluders.clear();
@@ -1219,28 +1190,4 @@ impl SourceTiles {
     pub(crate) fn has_tile_fades(&self) -> bool {
         self.rendered.values().any(|entry| entry.fade.is_some())
     }
-}
-
-/// Readies the buckets of the geometry tile at `at` of `slots` for the
-/// frame's draws, sharing what the buckets of the tiles at `copies`, its
-/// other world copies, moved into `context`'s stores.
-fn upload_sharing(slots: &mut [Slot], at: usize, copies: &[usize], context: &mut Context) {
-    let Some((before, rest)) = slots.split_at_mut_checked(at) else {
-        return;
-    };
-    let Some((slot, after)) = rest.split_first_mut() else {
-        return;
-    };
-    let Some(geometry) = slot.tile.contents_mut().and_then(Contents::geometry_mut) else {
-        return;
-    };
-    let shared: SmallVec<[&BucketGeometry; 4]> = copies
-        .iter()
-        .filter_map(|&copy| match copy.checked_sub(at + 1) {
-            Some(after_at) => after.get(after_at),
-            None => before.get(copy),
-        })
-        .filter_map(|slot| Some(&slot.tile.contents()?.geometry()?.bucket_geometry))
-        .collect();
-    geometry.upload(&shared, context);
 }

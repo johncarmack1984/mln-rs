@@ -581,8 +581,8 @@ fn the_ranges_outlive_the_dem_tiles() {
     load.transform.jump_to(&CameraOptions { center: Some(elsewhere), ..Default::default() });
     load.frame();
     let source = load.store.source(load.render_source.tiles().unwrap()).unwrap();
-    assert!(source.tile(&tile.scaled_to(9)).is_none(), "the source holds the DEM tile");
-    assert!(source.tile(&tile.scaled_to(5)).is_none(), "the source holds the coarse DEM tile");
+    assert!(source.tile(&tile.data_id().scaled_to(9)).is_none(), "the source holds the DEM tile");
+    assert!(source.tile(&tile.data_id().scaled_to(5)).is_none(), "the source holds the coarse DEM tile");
     assert_eq!(Some((850.0, 850.0)), load.frame().ranges.range(tile.canonical));
 
     let exaggerated = |exaggeration| Terrain { exaggeration, ..Terrain::new("dem") };
@@ -764,7 +764,7 @@ fn a_camera_below_the_ground_stands_on_the_dem_under_its_center() {
     let cover = load.terrain.cover().unwrap();
     assert!(cover.tiles.is_empty(), "{:?}", cover.tiles);
     let center = cover.center.expect("the tile under the center");
-    assert!(cover.dem_tiles.contains(&center.id.scaled_to(center.id.canonical.z - 1)));
+    assert!(cover.dem_tiles.contains(&center.id.data_id().scaled_to(center.id.canonical.z - 1)));
     let ground = load.ground_events().pop().flatten().expect("the ground");
     let center = LatLng::new(45.0, 10.0).unwrap();
     assert_eq!(Some(3_000_000.0), ground.at(center));

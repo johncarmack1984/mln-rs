@@ -303,7 +303,7 @@ fn world_copies_share_one_fetch_until_the_last_copy_leaves() {
     scene.test.transform.resize(Size::new(1280, 256)).unwrap();
     scene.frame(true);
     let pending = scene.request();
-    assert!(scene.store.source(scene.render.tiles().unwrap()).unwrap().cover().count() > 1);
+    assert_eq!(scene.store.source(scene.render.tiles().unwrap()).unwrap().cover().count(), 1);
     assert!(scene.requests.try_recv().is_err());
     let (send, cancel) = channel();
     pending.on_cancel(move || send.send(()).unwrap());
@@ -497,4 +497,134 @@ fn clearing_a_source_discards_the_previous_data_even_if_the_new_request_fails() 
     scene.request().respond(Err(Error::failed("offline")));
     scene.settle();
     assert_eq!(scene.ids(), []);
+}
+
+#[test]
+fn synchronous_missing_during_refresh_re_plans_to_parent_fallback() {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    use crate::source::{Cover, LoadContext, MapSettings, OriginUpdate, TileKind, TileOrigin, TilePayload};
+    use crate::tile_store::source_tiles::CoverUpdate;
+    use crate::tile_store::tile::TileNecessity;
+
+    struct SyncMissingOrigin {
+        version: Arc<AtomicU64>,
+        missing_z1: Arc<AtomicBool>,
+    }
+
+    impl TileOrigin for SyncMissingOrigin {
+        type Tile = ();
+        type Reply = ();
+
+        fn kind(&self) -> TileKind {
+            TileKind::Raster
+        }
+
+        fn source_version(&self) -> u64 {
+            self.version.load(Ordering::Acquire)
+        }
+
+        fn update(&mut self, _update: &mut OriginUpdate<'_, Self>) -> Option<Cover> {
+            Some(Cover {
+                tile_size: 512,
+                zoom_range: Range::new(0, 1),
+                bounds: None,
+                round_zoom: true,
+                overscale: false,
+                prefetch: false,
+                synchronous: false,
+            })
+        }
+
+        fn start(&mut self, cx: &mut LoadContext<'_, '_, ()>) {
+            if cx.id().canonical.z == 1 && self.missing_z1.load(Ordering::Acquire) {
+                cx.missing();
+            } else {
+                cx.deliver(Some(TilePayload::Image(crate::tests::png(4, 4))));
+            }
+        }
+
+        fn receive(&mut self, (): &mut (), (): (), _cx: &mut LoadContext<'_, '_, ()>) {}
+
+        fn set_necessity(&mut self, (): &mut (), _previous: Option<TileNecessity>, _cx: &mut LoadContext<'_, '_, ()>) {}
+
+        fn refresh(&mut self, (): &mut (), cx: &mut LoadContext<'_, '_, ()>) -> bool {
+            if cx.id().canonical.z == 1 && self.missing_z1.load(Ordering::Acquire) {
+                cx.missing();
+            }
+            true
+        }
+    }
+
+    let version = Arc::new(AtomicU64::new(1));
+    let missing_z1 = Arc::new(AtomicBool::new(false));
+    let mut test = SourceTest::new();
+    test.transform.resize(Size::new(256, 256)).unwrap();
+    let mut store = test.store();
+    let source = Tiled::Raster.source(mln_style::tileset::PartialTileset::default());
+    let layers = Tiled::Raster.layers();
+    let key = store.add_source(
+        "sync-missing".to_owned(),
+        Box::new(SyncMissingOrigin { version: Arc::clone(&version), missing_z1: Arc::clone(&missing_z1) }),
+    );
+
+    let update_cover = |test: &mut SourceTest, store: &mut TileStore| {
+        let params = test.parameters(MapMode::Continuous, None);
+        let map = MapSettings {
+            mode: params.mode,
+            pixel_ratio: params.pixel_ratio,
+            world: params.view.world().clone(),
+            max_zoom: params.max_zoom,
+            file_source: None,
+        };
+        let (tiles, ctx) = store.source_mut(key).unwrap();
+        let cover = tiles.update_origin(&source, ctx, &map, false).expect("cover");
+        let update = CoverUpdate {
+            layers: &layers,
+            needs_rendering: true,
+            needs_relayout: false,
+            terrain_reads: &[],
+            parameters: &params,
+            style_source: &source,
+            cover,
+        };
+        tiles.update_cover(&update, ctx);
+        store.drive();
+    };
+
+    // Load z=0 parent so it is cached and renderable.
+    test.look_at(LatLng::default(), 0.0);
+    update_cover(&mut test, &mut store);
+    while !store.source(key).unwrap().is_loaded() {
+        test.turn(&mut store);
+    }
+    update_cover(&mut test, &mut store);
+
+    // Zoom to z=1 and load all four z=1 tiles so they are actively rendered.
+    test.look_at(LatLng::default(), 1.0);
+    update_cover(&mut test, &mut store);
+    while !store.source(key).unwrap().is_loaded() {
+        test.turn(&mut store);
+    }
+    update_cover(&mut test, &mut store);
+    assert!(store.source(key).unwrap().rendered().any(|entry| entry.tile.id.canonical.z == 1));
+
+    // Bump source_version so refresh() calls cx.missing() synchronously on
+    // every retained z=1 tile. A single cover update must re-plan away from the
+    // now unrenderable z=1 tiles and render the z=0 parent fallback immediately.
+    missing_z1.store(true, Ordering::SeqCst);
+    version.fetch_add(1, Ordering::Release);
+    update_cover(&mut test, &mut store);
+
+    let tiles = store.source(key).unwrap();
+    let rendered: Vec<_> = tiles.rendered().collect();
+    assert!(!rendered.is_empty(), "parent fallback must be rendered");
+    for entry in rendered {
+        assert!(
+            entry.tile.is_renderable(),
+            "rendered entry {:?} must remain renderable after synchronous missing()",
+            entry.tile.id
+        );
+        assert_eq!(entry.tile.id.canonical.z, 0, "expected z=0 parent fallback, got {:?}", entry.tile.id);
+    }
 }

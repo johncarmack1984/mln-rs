@@ -17,10 +17,9 @@
 //! placement; tile mode's records, and the shapes a placement tested, which
 //! a frame's layer can ask for ([`TestedShape`]). A participant owns what its type
 //! places: it turns its layers' features into [`Shape`]s, decides which
-//! show, and keeps what each showed as, which its buckets draw. It reads and
-//! changes the frame's buckets by their [`BucketKey`]s
-//! ([`PlacementBuckets`], [`LaidBuckets`]), and where terrain draws, stands
-//! its marks on the ground the frame drew
+//! shows, and keeps what each showed as, which its layers draw. It reads
+//! the frame's buckets by their [`BucketKey`]s ([`LaidBuckets`]), and where
+//! terrain draws, stands its marks on the ground the frame drew
 //! ([`TerrainElevation`]).
 //!
 //! Each frame, the engine calls every participant:
@@ -66,7 +65,7 @@ pub(crate) use self::run::{ErasedPlacement, Placements, participant};
 pub(crate) use self::run::{place_alone, placing_layers};
 pub(crate) use self::schedule::{PlacementController, PlacementInputs};
 use crate::camera::View;
-use crate::draw::identity::SimpleIdentity;
+pub use crate::draw::identity::SimpleIdentity;
 use crate::layer::bucket::{Bucket, ErasedBucket};
 pub(crate) use crate::layer::layer_drawing::ChangedBuckets;
 use crate::layer::layer_type::EvaluatedLayer;
@@ -74,8 +73,40 @@ use crate::layer::render_layer::Layer;
 use crate::map::MapMode;
 use crate::render::terrain::TerrainElevation;
 use crate::render::tile::FrameTile;
-use crate::tile::OverscaledTileID;
-use crate::worker::job::SourceKey;
+use crate::tile::DataTileID;
+pub use crate::worker::job::SourceKey;
+
+/// Drops inactive `(bucket_id, wrap)` entries from `states`.
+///
+/// When `migrate_wraps` is true (on the globe, where a canonical tile occupies
+/// one wrap at a time), returns the departing state per `bucket_id` (breaking
+/// ties deterministically toward wrap 0) so the caller can transfer its
+/// placement identity to the tile's new wrap.
+pub fn extract_departing_states<S>(
+    states: &mut mln_style::hash::HashMap<(SimpleIdentity, i16), S>,
+    active: &mln_style::hash::HashSet<(SimpleIdentity, i16)>,
+    migrate_wraps: bool,
+) -> mln_style::hash::HashMap<SimpleIdentity, (i16, S)> {
+    let mut departing = mln_style::hash::HashMap::default();
+    if !migrate_wraps {
+        states.retain(|key, _| active.contains(key));
+        return departing;
+    }
+    for ((bucket_id, old_wrap), state) in states.extract_if(|key, _| !active.contains(key)) {
+        match departing.entry(bucket_id) {
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert((old_wrap, state));
+            }
+            std::collections::hash_map::Entry::Occupied(mut slot) => {
+                let existing_wrap = slot.get().0;
+                if (old_wrap.abs(), old_wrap) < (existing_wrap.abs(), existing_wrap) {
+                    slot.insert((old_wrap, state));
+                }
+            }
+        }
+    }
+    departing
+}
 
 /// A placing layer type's part of placement. Per layer, it turns the
 /// features of the layer's tiles into [`Shape`]s, shows those that collide
@@ -135,6 +166,10 @@ pub trait Placement: Default + 'static {
     /// Forgets the current placement: the engine dropped it, so what it
     /// showed is gone.
     fn forget_placement(&mut self);
+
+    /// Shifts wrap-keyed placement state by `wrap_delta` world copies east when
+    /// the camera's longitude wraps across the antimeridian.
+    fn handle_wrap_jump(&mut self, _wrap_delta: i16) {}
 }
 
 /// A layer that a [`Placement`] collects in the frame's update.
@@ -160,14 +195,14 @@ pub struct PlacingLayer {
     pub group: CollisionGroup,
 }
 
-/// What a [`Placement::prepare`] reads and changes.
+/// What a [`Placement::prepare`] reads.
 pub struct PrepareCx<'a> {
     /// The view the frame draws.
     pub view: &'a View,
     /// The ground the frame's marks stand on, where terrain draws.
     pub ground: Option<&'a TerrainElevation>,
     /// The buckets of the frame's tiles.
-    pub buckets: PlacementBuckets<'a>,
+    pub buckets: &'a dyn LaidBuckets,
 }
 
 /// What a [`Placement`] reads and changes while it places.
@@ -194,7 +229,7 @@ pub struct PlaceCx<'a> {
     pub tested: Option<&'a mut Vec<TestedShape>>,
 }
 
-/// What a [`Placement::commit`] reads and changes.
+/// What a [`Placement::commit`] reads.
 pub struct CommitCx<'a> {
     /// The map's mode: a continuous map fades what shows from the placement
     /// before, a still image shows it at once.
@@ -203,7 +238,7 @@ pub struct CommitCx<'a> {
     /// it started, 1 and past once it was done.
     pub fade: f32,
     /// The buckets of the frame's tiles.
-    pub buckets: PlacementBuckets<'a>,
+    pub buckets: &'a dyn LaidBuckets,
 }
 
 /// What a [`Placement::update`] reads and changes.
@@ -221,7 +256,7 @@ pub struct UpdateCx<'a> {
     /// keeps up to date with how its buckets sort their features.
     pub index: &'a mut CollisionIndex,
     /// The buckets of the frame's tiles.
-    pub buckets: PlacementBuckets<'a>,
+    pub buckets: &'a dyn LaidBuckets,
     /// The buckets whose vertices changed, which the draws that copied them
     /// copy again.
     pub changed: &'a mut ChangedBuckets,
@@ -310,15 +345,13 @@ pub struct PlacedSymbolData {
     pub layer: String,
 }
 
-/// Where a bucket is: its tile, in the tile store, with where the tile is
-/// among its source's tiles as the frame's render tiles found it
-/// ([`RenderTile::slot`](crate::render::tile::RenderTile::slot)), and its
-/// index among the tile's buckets.
+/// Where a canonical bucket is in the tile store: its source, its canonical
+/// tile (`DataTileID`), its slot hint, and its index among the tile's buckets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BucketKey {
     pub bucket: usize,
     pub slot: Option<usize>,
-    pub tile: OverscaledTileID,
+    pub tile: DataTileID,
     pub source: SourceKey,
 }
 
@@ -327,41 +360,11 @@ pub trait LaidBuckets {
     /// The identity of the bucket at `key`, which its draws' changes name.
     fn id(&self, key: &BucketKey) -> Option<SimpleIdentity>;
     fn bucket(&self, key: &BucketKey) -> Option<&dyn ErasedBucket>;
-    fn bucket_mut(&mut self, key: &BucketKey) -> Option<&mut dyn ErasedBucket>;
 }
 
 impl dyn LaidBuckets + '_ {
     /// The bucket at `key`, if it is there and is a `B`.
     pub fn get<B: Bucket>(&self, key: &BucketKey) -> Option<&B> {
         self.bucket(key)?.downcast_ref()
-    }
-}
-
-/// The buckets of the frame's tiles as a [`Placement`] reads and changes
-/// them, by their [`BucketKey`]s.
-pub struct PlacementBuckets<'a> {
-    store: &'a mut dyn LaidBuckets,
-}
-
-impl<'a> PlacementBuckets<'a> {
-    pub(crate) fn new(store: &'a mut dyn LaidBuckets) -> Self {
-        PlacementBuckets { store }
-    }
-
-    /// The identity of the bucket at `key`, which its draws' changes name.
-    #[must_use]
-    pub fn id(&self, key: &BucketKey) -> Option<SimpleIdentity> {
-        self.store.id(key)
-    }
-
-    /// The bucket at `key`, if it is there and is a `B`, to change.
-    pub fn get_mut<B: Bucket>(&mut self, key: &BucketKey) -> Option<&mut B> {
-        self.store.bucket_mut(key)?.downcast_mut()
-    }
-
-    /// The buckets, to read.
-    #[must_use]
-    pub fn store(&self) -> &dyn LaidBuckets {
-        self.store
     }
 }

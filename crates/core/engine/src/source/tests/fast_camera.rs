@@ -460,6 +460,26 @@ fn pan_to_a_new_world_copy_draws_it_at_once() {
     assert_eq!(BTreeMap::new(), scene.network.requested_again());
 }
 
+/// When multiple world copies of the same tile are visible simultaneously,
+/// the source fetches and lays out the canonical tile once and renders all
+/// visible world copies from that single tile.
+#[test]
+fn two_world_copies_fetch_and_lay_out_once_and_render_both() {
+    let mut scene = Scene::new(Size::new(1024, 256));
+    scene.frames_until_complete(0.0, (0.0, 0.0));
+    scene.frame(0.0, (0.0, 0.0));
+
+    let vector = scene.pyramids()[0];
+    let wraps = scene.vector_wraps();
+    assert!(wraps.len() >= 2, "expected multiple world copies visible simultaneously, got {wraps:?}");
+    assert_eq!(vector.slots().count(), 1, "one canonical tile in the store");
+    let rendered: Vec<_> = vector.rendered().collect();
+    assert_eq!(rendered.len(), wraps.len(), "one rendered entry per visible world copy");
+    let slot = rendered[0].slot;
+    assert!(rendered.iter().all(|entry| entry.slot == slot), "all world copies share the single canonical tile slot");
+    assert_eq!(BTreeMap::new(), scene.network.requested_again(), "each canonical tile is fetched once");
+}
+
 /// A fly from far away into a view at zoom 14 whose tile requests fail, as
 /// a dropped connection fails every request in flight on it.
 fn fly_into_failing_view(scene: &mut Scene, view: (f64, f64)) {

@@ -5,7 +5,6 @@
 //! an active tile is reset or let go of.
 
 use std::any::Any;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -23,9 +22,9 @@ use crate::source::erased::ErasedOrigin;
 use crate::storage::Data;
 use crate::text::glyph_store::GlyphRanges;
 use crate::tile::TileData;
-use crate::tile_store::contents::{Answer, Contents, GeometryContents, LayoutResult, release};
+use crate::tile_store::contents::{Answer, Contents, GeometryContents, release};
 use crate::tile_store::dem::DemContents;
-use crate::tile_store::loading::{LoadStatus, StandIn, TileTimes};
+use crate::tile_store::loading::{LoadStatus, StandIn};
 use crate::tile_store::pipeline::{
     DecodeWork, DependencyWait, InFlight, Layout, LayoutWork, LoadedGeometry, Pipeline, Resume, Running, Waiting,
     outdated_by,
@@ -115,20 +114,11 @@ impl<'a> TileMut<'a> {
         self.source.origin = Some(origin);
     }
 
-    /// Starts a new tile: from `copy`, of the tile in another world copy,
-    /// it shows the copy's contents at once, and its origin may take them
-    /// as its answer.
-    pub(crate) fn start(&mut self, copy: Option<CopyStart<'_>>) {
-        let mut origin_copy = None;
-        if let Some(CopyStart { shown, answer, state }) = copy {
-            self.tile.shown = Some(shown);
-            self.installed = true;
-            self.store.changed();
-            origin_copy = state.map(|state| (state, answer));
-        }
+    /// Starts a new tile through its source's origin.
+    pub(crate) fn start(&mut self) {
         if let Some(mut origin) = self.source.origin.take() {
             self.tile.load.source_version = origin.source_version();
-            self.tile.load.state = Some(origin.start(origin_copy, self));
+            self.tile.load.state = Some(origin.start(self));
             self.source.origin = Some(origin);
         }
     }
@@ -143,32 +133,6 @@ impl<'a> TileMut<'a> {
             self.tile.load.status = LoadStatus::Loading;
         }
         load
-    }
-
-    /// Settles a tile that starts from another world copy on the copy's
-    /// contents, which it shows, as `answer` says.
-    pub(crate) fn take_copy(&mut self, CopyAnswer { data, times }: CopyAnswer) {
-        self.tile.load.status = LoadStatus::Ready;
-        self.tile.load.stand_in = StandIn::Normal;
-        self.tile.load.times = times;
-        self.tile.load.tried_optional = true;
-        if let Some(data) = data {
-            if let Pipeline::Layout(layout) = &mut self.tile.pipeline {
-                layout.data = Some(data);
-                layout.queue(self.source.next());
-                if self.source.synchronous {
-                    self.run_inline();
-                }
-            }
-        } else {
-            // A raster, raster-dem, or empty geometry tile shows all it will:
-            // its parse starts and ends at once.
-            if !self.was_active {
-                self.action(TileOperation::StartParse);
-            }
-            self.action(TileOperation::EndParse);
-            self.was_active = self.tile.pipeline.is_active();
-        }
     }
 
     /// Sets how much the cover needs the tile, notifying its origin on first
@@ -641,9 +605,7 @@ impl<'a> TileMut<'a> {
                     style: Arc::clone(style),
                     available_images: Arc::clone(&images),
                     data: input,
-                    // A world copy's contents have none of the layers that
-                    // a first load fades in.
-                    params: LayoutParams { first_load: shown.is_none_or(|shown| shown.world_copy), ..layout.params },
+                    params: LayoutParams { first_load: shown.is_none(), ..layout.params },
                     resolved: Arc::clone(&answer.resolved),
                 });
                 let id = JobId::Tile { tile, generation: layout.generation };
@@ -770,74 +732,6 @@ impl<'a> TileMut<'a> {
                 self.fail_work(Error::failed("a geometry tile's layout answered as a decode"));
             }
         }
-    }
-}
-
-/// What a new tile starts with from the tile in another world copy: what
-/// that tile shows, what taking it settles the new tile on, and the origin's
-/// state of the copy.
-pub(crate) struct CopyStart<'a> {
-    shown: Shown,
-    answer: Option<CopyAnswer>,
-    state: Option<&'a dyn Any>,
-}
-
-/// What a tile that takes its copy's contents as its answer settles on:
-/// for a geometry tile with data, the data it lays out itself, and the times
-/// of the copy's data.
-pub(crate) struct CopyAnswer {
-    data: Option<LoadedGeometry>,
-    times: TileTimes,
-}
-
-impl<'a> CopyStart<'a> {
-    /// A copy of `tile`, if it is renderable. A geometry tile's copy draws
-    /// its buckets, apart from those of the layers that are placed: these
-    /// hold what placement made of them where their tile is. A raster or
-    /// raster-dem tile's copy has a bucket of its own, since each is masked
-    /// where it is. Its answer is there while its contents are of its latest
-    /// data: a geometry tile's data, which the new tile lays out itself, or
-    /// an empty geometry, raster, or raster-dem tile without newer work active.
-    pub(crate) fn of(tile: &'a Tile) -> Option<CopyStart<'a>> {
-        let shown = tile.shown.as_ref()?;
-        let contents = match &shown.contents {
-            Contents::Geometry(contents) => {
-                let layer_render_data = contents.result.layer_render_data.copy_where(|layer| !layer.entry().places());
-                Contents::Geometry(Box::new(GeometryContents {
-                    result: LayoutResult::new(layer_render_data, Arc::clone(&contents.result.feature_index)),
-                    answer: contents.answer.clone(),
-                    deps: Rc::clone(&contents.deps),
-                    textures: contents.textures.clone(),
-                    bucket_geometry: contents.bucket_geometry.clone(),
-                }))
-            }
-            Contents::Raster(raster) => Contents::Raster(RasterContents::new(raster.image.clone())),
-            Contents::Dem(dem) => Contents::Dem(DemContents::new(dem.dem().clone())),
-            Contents::Empty => Contents::Empty,
-        };
-        let times = tile.load.times;
-        let answer = match &tile.pipeline {
-            Pipeline::Layout(layout) => match &layout.data {
-                Some(data) => Some(CopyAnswer { data: Some(data.clone()), times }),
-                None if matches!(shown.contents, Contents::Empty) && !tile.pipeline.is_active() => {
-                    Some(CopyAnswer { data: None, times })
-                }
-                None => None,
-            },
-            // An image still to decode is newer than the one shown.
-            Pipeline::Decode(_) => (!tile.pipeline.is_active()).then_some(CopyAnswer { data: None, times }),
-        };
-        let world_copy = matches!(contents, Contents::Geometry(_));
-        Some(CopyStart {
-            shown: Shown {
-                contents,
-                feature_state_version: shown.feature_state_version,
-                answer_outdated: shown.answer_outdated,
-                world_copy,
-            },
-            answer,
-            state: tile.load.state.as_deref(),
-        })
     }
 }
 

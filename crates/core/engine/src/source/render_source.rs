@@ -95,7 +95,7 @@ impl TileSource {
         if let Some(&index) = tile_index.get(&parent) {
             return Some(index);
         }
-        let (slot, tile) = source.tile_at(&parent)?;
+        let (slot, tile) = source.tile_at(&parent.data_id())?;
         let mut render_tile = RenderTile::new(parent.to_unwrapped(), tile, slot, false);
         render_tile.fade_parent_only = true;
         render_tile.set_projection(parameters.transform);
@@ -219,12 +219,13 @@ impl RenderSource {
                         let mut tile_index: HashMap<OverscaledTileID, usize> = HashMap::default();
                         tile_index.reserve(ts.render_tiles.len());
                         for (i, tile) in ts.render_tiles.iter().enumerate() {
-                            tile_index.entry(*tile.overscaled_tile_id()).or_insert(i);
+                            tile_index.entry(tile.overscaled_tile_id()).or_insert(i);
                         }
                         for (index, fade) in fades {
-                            let parent = fade
-                                .parent
-                                .and_then(|parent| ts.fade_parent(source, parent, parameters, &mut tile_index));
+                            let wrap = ts.render_tiles.get(index).map_or(0, |tile| tile.id().wrap);
+                            let parent = fade.parent.and_then(|parent| {
+                                ts.fade_parent(source, parent.unwrap_to(wrap), parameters, &mut tile_index)
+                            });
                             if let Some(tile) = ts.render_tiles.get_mut(index) {
                                 tile.fade = Some(RenderFade { parent, elapsed: fade.elapsed, fade_in: fade.fade_in });
                             }
@@ -311,7 +312,7 @@ impl RenderSource {
         match self {
             Self::Tiles(source) => {
                 let tiles = store.source(source.key);
-                let content_of = |tile: &RenderTile| tiles?.contents_at(tile.overscaled_tile_id(), tile.slot());
+                let content_of = |tile: &RenderTile| tiles?.contents_at(&tile.data_id(), tile.slot());
                 contents.extend(source.render_tiles.iter().map(|tile| content_of(tile).map(TileContent::Tile)));
             }
             Self::Image(source) => source.tile_contents(contents),

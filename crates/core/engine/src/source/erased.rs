@@ -16,13 +16,13 @@ use mln_style::tileset::Tileset;
 use crate::query::FeatureExtensionValue;
 use crate::source::{
     Cover, Described, Load, LoadContext, MapSettings, OfflineResources, OriginUpdate, Respond, SourceType, Supplied,
-    TileKind, TileOrigin, WorldCopy,
+    TileKind, TileOrigin,
 };
 use crate::storage::Data;
 use crate::tile_store::source_tiles::SourceTiles;
 use crate::tile_store::store::StoreContext;
 use crate::tile_store::tile::TileNecessity;
-use crate::tile_store::tile_mut::{CopyAnswer, TileMut};
+use crate::tile_store::tile_mut::TileMut;
 
 /// A job that describes a source's fetched data, answering through the
 /// [`Respond`] it takes.
@@ -193,7 +193,7 @@ pub(crate) trait ErasedOrigin {
     fn kind(&self) -> TileKind;
     fn source_version(&self) -> u64;
     fn update(&mut self, parts: UpdateParts<'_>) -> Option<Cover>;
-    fn start(&mut self, copy: Option<(&dyn Any, Option<CopyAnswer>)>, tile: &mut TileMut<'_>) -> Box<dyn Any>;
+    fn start(&mut self, tile: &mut TileMut<'_>) -> Box<dyn Any>;
     fn receive(&mut self, state: &mut dyn Any, reply: Box<dyn Any + Send>, tile: &mut TileMut<'_>);
     fn set_necessity(&mut self, state: &mut dyn Any, previous: Option<TileNecessity>, tile: &mut TileMut<'_>);
     fn refresh(&mut self, state: &mut dyn Any, tile: &mut TileMut<'_>) -> bool;
@@ -221,9 +221,8 @@ impl<O: TileOrigin> ErasedOrigin for O {
         TileOrigin::update(self, &mut OriginUpdate { parts, origin: PhantomData })
     }
 
-    fn start(&mut self, copy: Option<(&dyn Any, Option<CopyAnswer>)>, tile: &mut TileMut<'_>) -> Box<dyn Any> {
-        let copy = copy.and_then(|(state, answer)| Some(WorldCopy { state: state.downcast_ref()?, answer }));
-        Box::new(TileOrigin::start(self, &mut LoadContext::new(tile), copy))
+    fn start(&mut self, tile: &mut TileMut<'_>) -> Box<dyn Any> {
+        Box::new(TileOrigin::start(self, &mut LoadContext::new(tile)))
     }
 
     fn receive(&mut self, state: &mut dyn Any, reply: Box<dyn Any + Send>, tile: &mut TileMut<'_>) {

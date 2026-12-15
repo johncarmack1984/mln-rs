@@ -45,31 +45,50 @@ impl BitOrAssign for BucketChanges {
     }
 }
 
-/// The buckets whose vertex data changed, by bucket id, with what changed.
+/// The buckets whose vertex data changed, by canonical bucket id (for feature
+/// state / paint changes shared across all world copies) and by `(bucket, wrap)`
+/// (for placement changes specific to one world copy).
 #[derive(Default)]
-pub struct ChangedBuckets(HashMap<SimpleIdentity, BucketChanges>);
+pub struct ChangedBuckets {
+    canonical: HashMap<SimpleIdentity, BucketChanges>,
+    wrapped: HashMap<(SimpleIdentity, i16), BucketChanges>,
+}
 
 impl ChangedBuckets {
-    /// Records that `changes` of the bucket `bucket` changed.
+    /// Records that `changes` of `bucket` changed across every world copy.
     pub fn mark(&mut self, bucket: SimpleIdentity, changes: BucketChanges) {
         if changes.any() {
-            *self.0.entry(bucket).or_default() |= changes;
+            *self.canonical.entry(bucket).or_default() |= changes;
+        }
+    }
+
+    /// Records that `changes` of `bucket` changed for world copy `wrap`.
+    pub fn mark_wrap(&mut self, bucket: SimpleIdentity, wrap: i16, changes: BucketChanges) {
+        if changes.any() {
+            *self.wrapped.entry((bucket, wrap)).or_default() |= changes;
         }
     }
 
     #[must_use]
     pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.canonical.is_empty() && self.wrapped.is_empty()
     }
 
-    /// Whether the bucket `bucket` changed.
+    /// Whether `bucket` changed globally or for world copy `wrap`.
     #[must_use]
-    pub(crate) fn contains(&self, bucket: SimpleIdentity) -> bool {
-        self.0.contains_key(&bucket)
+    pub(crate) fn contains_for(&self, bucket: SimpleIdentity, wrap: i16) -> bool {
+        self.canonical.contains_key(&bucket) || self.wrapped.contains_key(&(bucket, wrap))
     }
 
-    fn get(&self, bucket: SimpleIdentity) -> Option<BucketChanges> {
-        self.0.get(&bucket).copied()
+    fn get(&self, bucket: SimpleIdentity, wrap: i16) -> Option<BucketChanges> {
+        let mut combined = BucketChanges::default();
+        if let Some(&changes) = self.canonical.get(&bucket) {
+            combined |= changes;
+        }
+        if let Some(&changes) = self.wrapped.get(&(bucket, wrap)) {
+            combined |= changes;
+        }
+        combined.any().then_some(combined)
     }
 }
 
@@ -178,37 +197,13 @@ impl TileSet {
         true
     }
 
-    /// Moves the tiles' states to the tiles `wrap_delta` world copies east
-    /// of theirs. Returns whether that changed their order, which `moves`
-    /// then says; only a wrap that overflows does.
-    fn shift_wraps(&mut self, wrap_delta: i16) -> bool {
+    /// Moves the tiles' states to the tiles `wrap_delta` world copies east of
+    /// theirs. The cover clamps root wraps tightly around the camera, so a wrap
+    /// jump never overflows `i16` and shifting uniformly preserves sorted order.
+    fn shift_wraps(&mut self, wrap_delta: i16) {
         for id in &mut self.ids {
-            *id = id.unwrap_to(id.wrap.wrapping_add(wrap_delta));
+            *id = id.shifted(wrap_delta);
         }
-        if self.ids.is_sorted() {
-            return false;
-        }
-        // The shifted ids, in their old order.
-        self.incoming.clone_from(&self.ids);
-        self.ids.sort();
-        // For each tile's old index, its new one. A wrap overflows rarely
-        // enough that this allocates.
-        let mut new_index: Vec<usize> =
-            self.incoming.iter().map(|id| self.ids.binary_search(id).unwrap_or_default()).collect();
-        let moves = &mut self.moves;
-        moves.swaps.clear();
-        for old in 0..new_index.len() {
-            while new_index[old] != old {
-                let new = new_index[old];
-                moves.swaps.push((old, new));
-                new_index.swap(old, new);
-            }
-        }
-        moves.split = moves.swaps.len();
-        moves.kept = self.ids.len();
-        moves.len = self.ids.len();
-        moves.apply(&mut self.states, TileState::default);
-        true
     }
 
     /// The index of `tile_id`, if it is one of the set's.
@@ -236,8 +231,8 @@ impl TileSet {
 
     fn mark_changed(&mut self, changed: &ChangedBuckets) -> bool {
         let mut any = false;
-        for state in &mut self.states {
-            if let Some(changes) = state.made_from.and_then(|(bucket, _)| changed.get(bucket)) {
+        for (id, state) in self.ids.iter().zip(&mut self.states) {
+            if let Some(changes) = state.made_from.and_then(|(bucket, _)| changed.get(bucket, id.wrap)) {
                 state.changes |= changes;
                 any = true;
             }
@@ -338,9 +333,7 @@ impl<T> TileMap<T> {
     /// Moves the tiles' entries to the tiles `wrap_delta` world copies east
     /// of theirs.
     pub(crate) fn shift_wraps(&mut self, wrap_delta: i16) {
-        if self.set.shift_wraps(wrap_delta) {
-            self.set.moves.apply(&mut self.values, Slot::default);
-        }
+        self.set.shift_wraps(wrap_delta);
     }
 
     /// Adds `changed` to the changes of the tiles whose values were made from
@@ -648,8 +641,8 @@ mod tests {
     }
 
     /// What the layer keeps of a tile moves with the tile across a wrap jump,
-    /// even one that changes the tiles' order, and as other tiles come and
-    /// go, and goes when the tile leaves the frame or the map is cleared.
+    /// and as other tiles come and go, and goes when the tile leaves the frame
+    /// or the map is cleared.
     #[test]
     fn caches_follow_their_tiles() {
         let (tile, other) = (OverscaledTileID::with_zxy(1, 0, 1, 1, 0), OverscaledTileID::with_zxy(1, 0, 1, 0, 0));
@@ -670,18 +663,8 @@ mod tests {
         tiles.set_tiles([moved]);
         assert_eq!(Some(&1), tiles.get(&moved));
 
-        let (high, low) = (tile.unwrap_to(i16::MAX), other.unwrap_to(i16::MAX - 1));
-        tiles.set_tiles([high, low, tile]);
-        assert!(set(&mut tiles, &high, 3));
-        assert!(set(&mut tiles, &low, 4));
-        assert!(set(&mut tiles, &tile, 5));
-        tiles.shift_wraps(1);
-        assert_eq!(Some(&3), tiles.get(&tile.unwrap_to(i16::MIN)));
-        assert_eq!(Some(&4), tiles.get(&other.unwrap_to(i16::MAX)));
-        assert_eq!(Some(&5), tiles.get(&tile.unwrap_to(1)));
-
         tiles.clear();
-        assert!(tiles.has_tile(&other.unwrap_to(i16::MAX)));
-        assert!(tiles.get(&other.unwrap_to(i16::MAX)).is_none());
+        assert!(tiles.has_tile(&moved));
+        assert!(tiles.get(&moved).is_none());
     }
 }

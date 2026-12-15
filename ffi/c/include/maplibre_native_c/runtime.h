@@ -556,13 +556,10 @@ typedef struct mln_runtime_event_source_changed {
  *
  * `canonical_x` and `canonical_y` place the tile in the source's grid at zoom
  * `canonical_z`. `overscaled_z` is the zoom that the map draws the tile at,
- * and is greater when the source has no tiles that deep. `wrap` says which
- * copy of the world holds the tile: zero for the main one, negative to the
- * west, and positive to the east.
+ * and is greater when the source has no tiles that deep.
  */
 typedef struct mln_tile_id {
   uint32_t overscaled_z;
-  int32_t wrap;
   uint32_t canonical_z;
   uint32_t canonical_x;
   uint32_t canonical_y;

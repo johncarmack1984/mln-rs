@@ -8,6 +8,81 @@ use std::fmt;
 use mln_style::constants;
 use mln_style::tile_id::CanonicalTileID;
 
+/// A canonical tile at an overscaled layout zoom, without a world copy (`wrap`).
+/// Tiles in the tile store, worker jobs, and origins are keyed by `DataTileID`
+/// so all world copies of a canonical tile share fetching, decoding, layout,
+/// and GPU bucket buffers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, mln_wire::Wire)]
+pub struct DataTileID {
+    pub overscaled_z: u8,
+    pub canonical: CanonicalTileID,
+}
+
+impl DataTileID {
+    #[must_use]
+    pub const fn new(overscaled_z: u8, canonical: CanonicalTileID) -> Self {
+        let overscaled_z = if overscaled_z < canonical.z { canonical.z } else { overscaled_z };
+        DataTileID { overscaled_z, canonical }
+    }
+
+    /// A tile whose `canonical` coordinates are valid and whose `overscaled_z`
+    /// is at least the canonical zoom.
+    pub fn try_new(overscaled_z: u8, canonical: CanonicalTileID) -> Result<Self, mln_style::error::Error> {
+        let canonical = CanonicalTileID::try_new(canonical.z, canonical.x, canonical.y)?;
+        if overscaled_z < canonical.z {
+            return Err(mln_style::error::Error::invalid_argument(format!(
+                "overscaled zoom {overscaled_z} must be at least canonical zoom {}",
+                canonical.z
+            )));
+        }
+        Ok(DataTileID { overscaled_z, canonical })
+    }
+
+    #[must_use]
+    pub(crate) fn with_zxy(overscaled_z: u8, z: u8, x: u32, y: u32) -> Self {
+        Self::new(overscaled_z, CanonicalTileID::new(z, x, y))
+    }
+
+    #[must_use]
+    pub fn from_zxy(z: u8, x: u32, y: u32) -> Self {
+        DataTileID { overscaled_z: z, canonical: CanonicalTileID::new(z, x, y) }
+    }
+
+    #[must_use]
+    pub fn overscale_factor(&self) -> u32 {
+        1u32.wrapping_shl((i32::from(self.overscaled_z) - i32::from(self.canonical.z)) as u32)
+    }
+
+    #[must_use]
+    pub fn is_child_of(&self, rhs: &DataTileID) -> bool {
+        self.overscaled_z > rhs.overscaled_z
+            && (self.canonical == rhs.canonical || self.canonical.is_child_of(&rhs.canonical))
+    }
+
+    #[must_use]
+    pub fn scaled_to(&self, z: u8) -> DataTileID {
+        DataTileID::new(z, if z >= self.canonical.z { self.canonical } else { self.canonical.scaled_to(z) })
+    }
+
+    #[must_use]
+    pub const fn unwrap_to(self, wrap: i16) -> OverscaledTileID {
+        OverscaledTileID { overscaled_z: self.overscaled_z, wrap, canonical: self.canonical }
+    }
+}
+
+impl From<CanonicalTileID> for DataTileID {
+    fn from(canonical: CanonicalTileID) -> Self {
+        DataTileID { overscaled_z: canonical.z, canonical }
+    }
+}
+
+/// `z/x/y=>overscaled_z`.
+impl fmt::Display for DataTileID {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}=>{}", self.canonical, self.overscaled_z)
+    }
+}
+
 /// Has integer z/x/y coordinates. `overscaled_z` describes the zoom level
 /// this tile is intended to represent, e.g. when parsing data. z is never
 /// larger than the source's maxzoom.
@@ -27,13 +102,7 @@ impl OverscaledTileID {
 
     /// A tile whose `overscaled_z` is at least the canonical zoom.
     pub fn try_new(overscaled_z: u8, wrap: i16, canonical: CanonicalTileID) -> Result<Self, mln_style::error::Error> {
-        if overscaled_z < canonical.z {
-            return Err(mln_style::error::Error::invalid_argument(format!(
-                "overscaled zoom {overscaled_z} must be at least canonical zoom {}",
-                canonical.z
-            )));
-        }
-        Ok(OverscaledTileID { overscaled_z, wrap, canonical })
+        DataTileID::try_new(overscaled_z, canonical).map(|id| id.unwrap_to(wrap))
     }
 
     #[must_use]
@@ -48,23 +117,17 @@ impl OverscaledTileID {
 
     #[must_use]
     pub fn overscale_factor(&self) -> u32 {
-        1u32.wrapping_shl((i32::from(self.overscaled_z) - i32::from(self.canonical.z)) as u32)
+        self.data_id().overscale_factor()
     }
 
     #[must_use]
     pub fn is_child_of(&self, rhs: &OverscaledTileID) -> bool {
-        self.wrap == rhs.wrap
-            && self.overscaled_z > rhs.overscaled_z
-            && (self.canonical == rhs.canonical || self.canonical.is_child_of(&rhs.canonical))
+        self.wrap == rhs.wrap && self.data_id().is_child_of(&rhs.data_id())
     }
 
     #[must_use]
     pub fn scaled_to(&self, z: u8) -> OverscaledTileID {
-        OverscaledTileID::new(
-            z,
-            self.wrap,
-            if z >= self.canonical.z { self.canonical } else { self.canonical.scaled_to(z) },
-        )
+        self.data_id().scaled_to(z).unwrap_to(self.wrap)
     }
 
     #[must_use]
@@ -76,6 +139,22 @@ impl OverscaledTileID {
     pub fn unwrap_to(&self, new_wrap: i16) -> OverscaledTileID {
         OverscaledTileID::new(self.overscaled_z, new_wrap, self.canonical)
     }
+
+    /// This tile shifted east by `wrap_delta` world copies.
+    #[must_use]
+    pub const fn shifted(self, wrap_delta: i16) -> Self {
+        OverscaledTileID {
+            overscaled_z: self.overscaled_z,
+            wrap: self.wrap.wrapping_add(wrap_delta),
+            canonical: self.canonical,
+        }
+    }
+
+    /// The wrap-free tile identity in the tile store.
+    #[must_use]
+    pub const fn data_id(self) -> DataTileID {
+        DataTileID::new(self.overscaled_z, self.canonical)
+    }
 }
 
 impl From<CanonicalTileID> for OverscaledTileID {
@@ -84,10 +163,14 @@ impl From<CanonicalTileID> for OverscaledTileID {
     }
 }
 
-/// `z/x/y=>overscaled_z`.
+/// `z/x/y=>overscaled_z` (or `z/x/y+wrap=>overscaled_z` when `wrap != 0`).
 impl fmt::Display for OverscaledTileID {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}=>{}", self.canonical, self.overscaled_z)
+        if self.wrap == 0 {
+            fmt::Display::fmt(&self.data_id(), f)
+        } else {
+            write!(f, "{}{:+}=>{}", self.canonical, self.wrap, self.overscaled_z)
+        }
     }
 }
 
@@ -152,9 +235,10 @@ impl UnwrappedTileID {
                 / (constants::TILE_SIZE as f32 * 2.0f32.powf(zoom - f32::from(self.canonical.z))))
     }
 
+    /// This tile shifted east by `wrap_delta` world copies.
     #[must_use]
-    pub(crate) fn unwrap_to(&self, new_wrap: i16) -> UnwrappedTileID {
-        UnwrappedTileID::with_wrap(new_wrap, self.canonical)
+    pub const fn shifted(self, wrap_delta: i16) -> Self {
+        UnwrappedTileID::with_wrap(self.wrap.wrapping_add(wrap_delta), self.canonical)
     }
 }
 

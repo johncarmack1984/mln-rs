@@ -14,7 +14,7 @@ use crate::exec::event_queue::EventQueue;
 use crate::render::update_parameters::{StillImageId, UpdateId};
 pub use crate::text::font_stack::FontStack;
 pub use crate::text::glyph::GlyphRange;
-use crate::tile::OverscaledTileID;
+use crate::tile::DataTileID;
 pub use crate::tile_store::TileOperation;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,7 +142,7 @@ pub enum RendererEvent {
     /// response, the start or end of its parse, an error or a cancel.
     TileAction {
         op: TileOperation,
-        id: OverscaledTileID,
+        id: DataTileID,
         source_id: String,
     },
 }

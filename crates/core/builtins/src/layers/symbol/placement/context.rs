@@ -15,6 +15,7 @@ use mln_style::types::{IconTextFitType, SymbolPlacementType, SymbolZOrderType};
 
 use super::camera_filter::CameraFilterPass;
 use super::collision::{CollisionBoundaries, PartCollision, icon_overlap, text_overlap};
+use super::state::SymbolPlacementState;
 use super::{BucketPlacementData, PlacedTile, SymbolTranslate};
 use crate::layers::symbol::alignment::LabelAlignment;
 use crate::layers::symbol::bucket::{SymbolBucket, ZoomEvaluatedSize, symbols_by_viewport_y_into};
@@ -61,6 +62,7 @@ pub(crate) struct BucketOptions {
 /// What placing the symbols of one bucket reads.
 pub(crate) struct PlacementContext<'a> {
     pub(crate) bucket: &'a SymbolBucket,
+    pub(crate) state: &'a SymbolPlacementState,
     pub(crate) data: &'a BucketPlacementData,
     pub(crate) view: &'a View,
     /// The bucket's symbols skip their fade in: placement hasn't placed it
@@ -114,6 +116,7 @@ impl<'a> PlacementContext<'a> {
     pub(crate) fn new(
         data: &'a BucketPlacementData,
         bucket: &'a SymbolBucket,
+        state: &'a SymbolPlacementState,
         view: &'a View,
         ground: Option<&'a TerrainElevation>,
         placement_zoom: f32,
@@ -148,6 +151,7 @@ impl<'a> PlacementContext<'a> {
         let has_icons = bucket.has_icon_data() || bucket.has_sdf_icon_data();
         PlacementContext {
             bucket,
+            state,
             data,
             view,
             just_reloaded,
@@ -237,7 +241,7 @@ impl<'a> PlacementContext<'a> {
     /// [`bucket_symbols`](Self::bucket_symbols), into `order`, which it
     /// clears first.
     pub(crate) fn bucket_symbols_into(&self, order: &mut Vec<usize>) {
-        let symbols = &self.bucket.state.symbol_instances;
+        let symbols = &self.bucket.symbol_instances;
         if *self.layout().symbol_z_order.uniform() == SymbolZOrderType::ViewportY {
             symbols_by_viewport_y_into(symbols, self.bearing, order);
             order.reverse();

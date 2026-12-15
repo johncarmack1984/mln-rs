@@ -77,7 +77,7 @@ fn line_draws_build_from_the_counts_of_freed_indexes() {
     let index_count = bucket.triangles.len();
     with_resources(|res| {
         let mut geometry = BucketGeometry::default();
-        bucket.upload(&mut Upload::geometry(&mut geometry, &[], res));
+        bucket.upload(&mut Upload::geometry(&mut geometry, res));
 
         // Moving the indexes frees the bucket's CPU vector while keeping its
         // count so a layer rebuilding its draws shares the stored handle.

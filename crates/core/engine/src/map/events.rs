@@ -8,7 +8,7 @@ use mln_style::StyleLoadError;
 use mln_style::error::Error;
 use mln_style::sprite::Sprite;
 
-use crate::tile::OverscaledTileID;
+use crate::tile::DataTileID;
 use crate::{FontStack, GlyphRange, RenderMode, RenderingStats, TileOperation};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -148,7 +148,7 @@ pub enum MapEvent {
     /// A tile of the source `source_id` went through `op`.
     TileAction {
         op: TileOperation,
-        id: OverscaledTileID,
+        id: DataTileID,
         source_id: String,
     },
     /// A style source changed its description, as when its TileJSON

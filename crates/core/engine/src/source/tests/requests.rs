@@ -17,7 +17,7 @@ use crate::camera::{CameraOptions, ViewProjection};
 use crate::map::MapMode;
 use crate::storage::stub_file_source::{ResponseType, StubFileSource};
 use crate::storage::{FileSource, Kind, Response};
-use crate::tile::OverscaledTileID;
+use crate::tile::DataTileID;
 use crate::tile_store::store::{StoreEvent, TileStore};
 
 /// A tile that leaves the view while it loads goes on loading, and is the
@@ -307,8 +307,8 @@ fn raster_dem_tiles_past_the_maxzoom_stay_at_their_zoom() {
             test.turn(&mut store);
         }
         let tiles = render_source.tiles().and_then(|key| store.source(key)).expect("the source's tiles");
-        let cover: Vec<OverscaledTileID> = tiles.cover().map(|tile| tile.id).collect();
-        assert_eq!(vec![OverscaledTileID::with_zxy(3, 0, 3, 4, 3)], cover, "at zoom {zoom}");
+        let cover: Vec<DataTileID> = tiles.cover().map(|tile| tile.id).collect();
+        assert_eq!(vec![DataTileID::with_zxy(3, 3, 4, 3)], cover, "at zoom {zoom}");
         assert_eq!(1, requests.load(Ordering::SeqCst), "tile requests by zoom {zoom}");
     }
 }

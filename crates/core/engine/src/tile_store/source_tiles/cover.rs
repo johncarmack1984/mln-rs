@@ -8,12 +8,13 @@ use mln_style::hash::HashSet;
 use mln_style::range::Range;
 use mln_style::time::Instant;
 
-use super::{GLOBE_BASE_LEVEL_MAX_RADIUS, GLOBE_BASE_LEVEL_MAX_ZOOM, Rendered, SourceTiles, TileFade};
+use super::{GLOBE_BASE_LEVEL_MAX_RADIUS, GLOBE_BASE_LEVEL_MAX_ZOOM, Place, Rendered, SourceTiles, TileFade};
 use crate::layer::tile_layout::LayoutParams;
+use crate::source::erased::ErasedOrigin;
 use crate::tile::tile_range::TileRange;
-use crate::tile::{OverscaledTileID, UnwrappedTileID};
+use crate::tile::{DataTileID, OverscaledTileID, UnwrappedTileID};
 use crate::tile_store::store::StoreContext;
-use crate::tile_store::tile::Tile;
+use crate::tile_store::tile::{Tile, TileLoadOrder, TileNecessity};
 use crate::tile_store::tile_mask::TileMask;
 use crate::tile_store::tile_parameters::TileParameters;
 use crate::tile_store::update_renderables::{CoverPlan, CoverStorage, TileStatus};
@@ -27,12 +28,18 @@ pub(super) struct CoverScratch {
     pub(super) plan: CoverPlan,
     /// What the update before rendered.
     pub(super) previously_rendered: VecMap<UnwrappedTileID, Rendered>,
+    /// Previous-frame entries relocated to another wrap on the globe in the
+    /// current planning pass.
+    pub(super) relocated_prev: HashSet<UnwrappedTileID>,
+    /// Canonical tiles newly added during `plan_cover` that already received
+    /// `set_style` inline, so finalization does not lay them out a second time.
+    pub(super) newly_added: HashSet<DataTileID>,
     /// Snapshot of entries left behind from `previously_rendered` for fade-out holds.
-    pub(super) previously: Vec<(UnwrappedTileID, OverscaledTileID, Option<u64>)>,
+    pub(super) previously: Vec<(UnwrappedTileID, DataTileID, Option<u64>)>,
     /// Snapshot of currently rendered entries during [`fade_tiles`].
-    pub(super) fade_rendered: Vec<(UnwrappedTileID, OverscaledTileID, Option<Instant>, Option<TileFade>)>,
+    pub(super) fade_rendered: Vec<(UnwrappedTileID, DataTileID, Option<Instant>, Option<TileFade>)>,
     /// Snapshot of previously rendered entries during [`fade_tiles`].
-    pub(super) fade_previously: Vec<(UnwrappedTileID, OverscaledTileID, Option<Instant>)>,
+    pub(super) fade_previously: Vec<(UnwrappedTileID, DataTileID, Option<Instant>)>,
     /// Scratch renderables list for `update_tile_masks`.
     pub(super) mask_renderables: Vec<(UnwrappedTileID, bool)>,
     /// Scratch occluders list for `update_tile_masks`.
@@ -41,7 +48,7 @@ pub(super) struct CoverScratch {
     pub(super) mask_results: Vec<TileMask>,
     pub(super) wanted: WantedTiles,
     /// The cover's tiles the plan didn't retain.
-    pub(super) stale: Vec<OverscaledTileID>,
+    pub(super) stale: Vec<DataTileID>,
 }
 
 /// Whether every tile of the source's minimum zoom is kept loaded: on the
@@ -66,27 +73,32 @@ pub(super) fn keeps_globe_base_level(
     radius <= GLOBE_BASE_LEVEL_MAX_RADIUS * f64::from(std::cmp::max(size.width, size.height))
 }
 
-/// The tiles a view wants: its ideal and prefetched tiles.
+/// The tiles a view wants: its ideal, prefetched, and terrain-read tiles.
 #[derive(Default)]
-pub(super) struct WantedTiles(HashSet<(u8, u8, u32, u32)>);
+pub(super) struct WantedTiles(HashSet<DataTileID>);
 
 impl WantedTiles {
     /// Makes `ids` the wanted tiles.
-    pub(super) fn set<'a>(&mut self, ids: impl Iterator<Item = &'a OverscaledTileID>) {
+    pub(super) fn set(&mut self, ids: impl IntoIterator<Item = DataTileID>) {
         self.0.clear();
-        self.0.extend(ids.map(|id| (id.overscaled_z, id.canonical.z, id.canonical.x, id.canonical.y)));
+        self.0.extend(ids);
     }
 
-    /// Whether `id` is a wanted tile or next to one at its zoom level, in any
-    /// world copy. A view that turns or swings back and forth shows such
-    /// tiles at its edges for moments at a time.
-    pub(super) fn is_near(&self, id: &OverscaledTileID) -> bool {
+    /// Whether `id` is a direct wanted target of the current cover update.
+    pub(super) fn contains(&self, id: &DataTileID) -> bool {
+        self.0.contains(id)
+    }
+
+    /// Whether `id` is a wanted tile or next to one at its zoom level. A view
+    /// that turns or swings back and forth shows such tiles at its edges for
+    /// moments at a time.
+    pub(super) fn is_near(&self, id: &DataTileID) -> bool {
         let tiles = 1i64 << id.canonical.z;
         let (x, y) = (i64::from(id.canonical.x), i64::from(id.canonical.y));
         (y - 1..=y + 1).filter(|y| (0..tiles).contains(y)).any(|ny| {
             (x - 1..=x + 1).any(|nx| {
-                let nx = nx.rem_euclid(tiles);
-                self.0.contains(&(id.overscaled_z, id.canonical.z, nx as u32, ny as u32))
+                let nx = nx.rem_euclid(tiles) as u32;
+                self.0.contains(&DataTileID::with_zxy(id.overscaled_z, id.canonical.z, nx, ny as u32))
             })
         })
     }
@@ -96,8 +108,33 @@ impl WantedTiles {
 /// one cover update.
 pub(super) struct DesiredCovers {
     pub(super) ideal: Vec<OverscaledTileID>,
-    pub(super) pan: Vec<OverscaledTileID>,
+    pub(super) coarse: Vec<DataTileID>,
     pub(super) tile_range: Option<TileRange>,
+}
+
+/// Refreshes an active cover tile if its recorded `source_version` lags behind
+/// its origin, applying `Optional` necessity first when `id` is not a direct
+/// target of the current cover update.
+pub(super) fn refresh_if_stale_fallback(
+    source: &mut SourceTiles,
+    id: &DataTileID,
+    wanted: &WantedTiles,
+    ctx: &mut StoreContext,
+) {
+    let Some(version) = source.info.origin.as_deref().map(ErasedOrigin::source_version) else {
+        return;
+    };
+    let stale =
+        source.tiles.get(id).is_some_and(|slot| !slot.place.is_cached() && slot.tile.load.source_version != version);
+    if stale {
+        let downgrade = !wanted.contains(id);
+        source.update(id, ctx, |tile| {
+            if downgrade {
+                tile.set_necessity(TileNecessity::Optional);
+            }
+            tile.refresh_if_stale();
+        });
+    }
 }
 
 /// [`CoverStorage`] adapter over [`SourceTiles`] for `plan_cover`.
@@ -106,10 +143,12 @@ pub(super) struct CoverTileStorage<'s, 'p> {
     pub(super) ctx: &'s mut StoreContext,
     pub(super) style: &'s Arc<SourceStyle>,
     pub(super) parameters: &'s TileParameters<'p>,
+    pub(super) wanted: &'s WantedTiles,
+    pub(super) newly_added: &'s mut HashSet<DataTileID>,
 }
 
-impl CoverStorage for CoverTileStorage<'_, '_> {
-    fn status(&self, id: &OverscaledTileID) -> Option<TileStatus> {
+impl CoverTileStorage<'_, '_> {
+    fn read_status(&self, id: &DataTileID) -> Option<TileStatus> {
         match self.source.tiles.get(id) {
             Some(slot) if !slot.place.is_cached() => Some(TileStatus {
                 renderable: slot.tile.is_renderable(),
@@ -120,36 +159,63 @@ impl CoverStorage for CoverTileStorage<'_, '_> {
             _ => None,
         }
     }
+}
 
-    fn create(&mut self, id: &OverscaledTileID) -> Option<TileStatus> {
-        let parameters = self.parameters;
-        let mut found = self.source.cache_pop(id, self.ctx);
-        if !found && parameters.view.is_globe() {
-            found = self.source.cache_pop_any_wrap(id, self.ctx);
-        }
-        // A tile cached before the pixel ratio changed lays out again when
-        // retained tiles are applied after planning.
-        if found {
-            return self.status(id);
-        }
-        let params = LayoutParams {
-            mode: parameters.mode,
-            pixel_ratio: parameters.pixel_ratio,
-            subdivision_granularity: parameters.subdivision_granularity,
-            first_load: true,
-        };
-        // A flat map draws each world copy of a tile from a tile of its own,
-        // which starts from a loaded copy rather than leave its world bare
-        // until it has loaded and laid out the same data.
-        self.source.add_tile(*id, params, !parameters.view.is_globe(), self.ctx)?;
-        let style = self.style;
-        self.source.update(id, self.ctx, |tile| {
-            tile.set_style(style, params.pixel_ratio, params.subdivision_granularity);
-        });
-        self.status(id)
+impl CoverStorage for CoverTileStorage<'_, '_> {
+    fn status(&mut self, id: &DataTileID) -> Option<TileStatus> {
+        refresh_if_stale_fallback(self.source, id, self.wanted, self.ctx);
+        self.read_status(id)
     }
 
-    fn for_each_renderable(&self, max_zoom: u8, f: &mut dyn FnMut(OverscaledTileID)) {
+    fn ensure(&mut self, id: &DataTileID, necessity: TileNecessity, order: TileLoadOrder) -> Option<TileStatus> {
+        let existing = self.source.tiles.get(id).is_some_and(|slot| !slot.place.is_cached());
+        let mut newly_added = false;
+        if !existing && !self.source.cache_pop(id, self.ctx) {
+            let params = LayoutParams {
+                mode: self.parameters.mode,
+                pixel_ratio: self.parameters.pixel_ratio,
+                subdivision_granularity: self.parameters.subdivision_granularity,
+                first_load: true,
+            };
+            self.source.add_tile(*id, params, self.ctx)?;
+            newly_added = true;
+            self.newly_added.insert(*id);
+        }
+        if let Some(slot) = self.source.tiles.get_mut(id) {
+            slot.set_place(Place::Cover { order });
+        }
+        let style = self.style;
+        let parameters = self.parameters;
+        let is_direct_target = self.wanted.contains(id);
+        let origin_version = self.source.info.origin.as_deref().map(ErasedOrigin::source_version);
+        self.source.update(id, self.ctx, |tile| {
+            if newly_added {
+                tile.set_style(style, parameters.pixel_ratio, parameters.subdivision_granularity);
+            }
+            let stale = origin_version.is_some_and(|version| tile.tile().load.source_version != version);
+            if tile.tile().load.necessity.is_none()
+                || necessity == TileNecessity::Required
+                || (stale && !is_direct_target)
+            {
+                tile.set_necessity(necessity);
+            }
+            tile.refresh_if_stale();
+        });
+        self.read_status(id)
+    }
+
+    fn for_each_renderable(&mut self, max_zoom: u8, f: &mut dyn FnMut(DataTileID)) {
+        if let Some(version) = self.source.info.origin.as_deref().map(ErasedOrigin::source_version) {
+            let stale: Vec<DataTileID> = self
+                .source
+                .cover()
+                .filter(|tile| tile.id.canonical.z <= max_zoom && tile.load.source_version != version)
+                .map(|tile| tile.id)
+                .collect();
+            for id in stale {
+                refresh_if_stale_fallback(self.source, &id, self.wanted, self.ctx);
+            }
+        }
         for tile in self.source.cover() {
             if tile.is_renderable() && tile.id.canonical.z <= max_zoom {
                 f(tile.id);
@@ -181,10 +247,10 @@ pub(super) fn fade_tiles(
         let fade = match elapsed {
             Some(elapsed) if elapsed < duration => {
                 let parent = match started {
-                    Some(started) => {
-                        started.parent.filter(|parent| keep_parent(source, parent, &mut scratch.plan, ctx))
-                    }
-                    None => keep_loaded_parent(source, &key, &mut scratch.plan, ctx),
+                    Some(started) => started
+                        .parent
+                        .filter(|parent| keep_parent(source, parent, &mut scratch.plan, &scratch.wanted, ctx)),
+                    None => keep_loaded_parent(source, &key, &mut scratch.plan, &scratch.wanted, ctx),
                 };
                 Some(TileFade { parent, elapsed, fade_in: true })
             }
@@ -203,7 +269,11 @@ pub(super) fn fade_tiles(
         let Some(&(id, key, shown_since)) = scratch.fade_previously.get(i) else {
             break;
         };
-        if source.rendered.contains_key(&id) || !source.tile(&key).is_some_and(Tile::is_renderable) {
+        if source.rendered.contains_key(&id) || scratch.relocated_prev.contains(&id) {
+            continue;
+        }
+        refresh_if_stale_fallback(source, &key, &scratch.wanted, ctx);
+        if !source.tile(&key).is_some_and(Tile::is_renderable) {
             continue;
         }
         let Some((parent, fade)) = rendered_above(source, &id).filter(|(_, fade)| fade.fade_in) else {
@@ -220,27 +290,35 @@ pub(super) fn fade_tiles(
 /// update ([`keep_parent`]).
 fn keep_loaded_parent(
     source: &mut SourceTiles,
-    key: &OverscaledTileID,
+    key: &DataTileID,
     plan: &mut CoverPlan,
+    wanted: &WantedTiles,
     ctx: &mut StoreContext,
-) -> Option<OverscaledTileID> {
-    let parent = (0..key.overscaled_z)
-        .rev()
-        .map(|z| key.scaled_to(z))
-        .find(|parent| source.tile(parent).is_some_and(Tile::is_renderable))?;
-    keep_parent(source, &parent, plan, ctx).then_some(parent)
+) -> Option<DataTileID> {
+    for z in (0..key.overscaled_z).rev() {
+        let parent = key.scaled_to(z);
+        if keep_parent(source, &parent, plan, wanted, ctx) {
+            return Some(parent);
+        }
+    }
+    None
 }
 
 /// Keeps `parent`, a tile that another fades with, in the cover for this
 /// update, from the cache if need be; whether it can, loaded.
 fn keep_parent(
     source: &mut SourceTiles,
-    parent: &OverscaledTileID,
+    parent: &DataTileID,
     plan: &mut CoverPlan,
+    wanted: &WantedTiles,
     ctx: &mut StoreContext,
 ) -> bool {
     let in_cover = source.tiles.get(parent).is_some_and(|slot| !slot.place.is_cached());
     if !source.tile(parent).is_some_and(Tile::is_renderable) || (!in_cover && !source.cache_pop(parent, ctx)) {
+        return false;
+    }
+    refresh_if_stale_fallback(source, parent, wanted, ctx);
+    if !source.tile(parent).is_some_and(Tile::is_renderable) {
         return false;
     }
     // Optional, so that it requests nothing.
@@ -251,7 +329,7 @@ fn keep_parent(
 /// The nearest tile above `id` that the update renders, past those that fade
 /// out, with its fade, if it has one; `None` if an uncovered ideal region sits
 /// between them.
-fn rendered_above(source: &SourceTiles, id: &UnwrappedTileID) -> Option<(OverscaledTileID, TileFade)> {
+fn rendered_above(source: &SourceTiles, id: &UnwrappedTileID) -> Option<(DataTileID, TileFade)> {
     for z in (0..id.canonical.z).rev() {
         let above = UnwrappedTileID::with_wrap(id.wrap, id.canonical.scaled_to(z));
         if source.occluders.binary_search(&above).is_ok() {

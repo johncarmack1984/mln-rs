@@ -22,7 +22,7 @@ use crate::layer::tile_input::input::Find;
 use crate::render::paint_parameters::TransformParameters;
 use crate::render::pass::{Pass, Passes};
 use crate::source::render_image_source::ImageTile;
-use crate::tile::{OverscaledTileID, UnwrappedTileID};
+use crate::tile::{DataTileID, OverscaledTileID, UnwrappedTileID};
 use crate::tile_store::contents::Contents;
 use crate::tile_store::tile::Tile;
 use crate::tile_store::tile_mask::TileMask;
@@ -35,8 +35,9 @@ pub struct RenderTile {
     pub(crate) projection: ProjectionData,
     pub(crate) matrix: DMat4,
 
-    /// `tile.id`.
-    tile_id: OverscaledTileID,
+    /// The overscaled zoom level at which this tile's data was laid out
+    /// (`>= id.canonical.z`).
+    overscaled_z: u8,
     tile_hold_for_fade: bool,
     /// Where the tile is among its source's, which finds its contents
     /// first; `None` for a tile that isn't among a source's.
@@ -65,24 +66,31 @@ impl RenderTile {
     /// The render tile of `tile`, at `slot` of its source's tiles, drawn as
     /// `id`, before its first update.
     pub(crate) fn new(id: UnwrappedTileID, tile: &Tile, slot: usize, hold_for_fade: bool) -> Self {
-        RenderTile { slot: Some(slot), ..RenderTile::of_tile_id(id, tile.id, hold_for_fade) }
+        RenderTile { slot: Some(slot), ..RenderTile::of_data_id(id, tile.id, hold_for_fade) }
     }
 
-    /// The render tile of the tile `tile_id`, drawn as `id`, before it is
-    /// updated, which isn't among a source's tiles.
-    pub(crate) fn of_tile_id(id: UnwrappedTileID, tile_id: OverscaledTileID, hold_for_fade: bool) -> Self {
+    /// The render tile of the canonical tile `data_id`, drawn as `id`, before
+    /// it is updated, which isn't among a source's tiles.
+    pub(crate) fn of_data_id(id: UnwrappedTileID, data_id: DataTileID, hold_for_fade: bool) -> Self {
+        debug_assert_eq!(id.canonical, data_id.canonical);
         RenderTile {
             id,
             projection: ProjectionData::default(),
             // `set_projection` sets it.
             matrix: DMat4::ZERO,
-            tile_id,
+            overscaled_z: data_id.overscaled_z,
             tile_hold_for_fade: hold_for_fade,
             slot: None,
             fade: None,
             fade_parent_only: false,
             mask: TileMask::Whole,
         }
+    }
+
+    /// The render tile of `tile_id`, drawn as `id`, before it is updated,
+    /// which isn't among a source's tiles.
+    pub(crate) fn of_tile_id(id: UnwrappedTileID, tile_id: OverscaledTileID, hold_for_fade: bool) -> Self {
+        Self::of_data_id(id, tile_id.data_id(), hold_for_fade)
     }
 
     /// Sets the tile's draw mask.
@@ -113,10 +121,16 @@ impl RenderTile {
         self.id
     }
 
-    /// The tile's id.
+    /// The wrap-free canonical tile id in the tile store.
     #[must_use]
-    pub fn overscaled_tile_id(&self) -> &OverscaledTileID {
-        &self.tile_id
+    pub fn data_id(&self) -> DataTileID {
+        DataTileID::new(self.overscaled_z, self.id.canonical)
+    }
+
+    /// The tile's overscaled id in this world copy.
+    #[must_use]
+    pub fn overscaled_tile_id(&self) -> OverscaledTileID {
+        self.id.overscale_to(self.overscaled_z)
     }
 
     /// Where the tile is among its source's, as of its last update; `None`
@@ -259,6 +273,9 @@ pub(crate) enum ViewPlace {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TileStamp {
     pub(crate) tile: OverscaledTileID,
+    /// Original source tile wrap before drape re-wrapping; placement state in
+    /// drape draws can fall back to this wrap when the drawing wrap has none.
+    pub(crate) source_wrap: i16,
     pub(crate) bucket: Option<SimpleIdentity>,
     pub(crate) generations: [u64; 2],
 }
@@ -422,7 +439,7 @@ impl<'a, T: Layer> FrameTile<'a, T> {
     /// The tile's id.
     #[must_use]
     pub fn id(self) -> OverscaledTileID {
-        *self.tile.overscaled_tile_id()
+        self.tile.overscaled_tile_id()
     }
 
     /// The id that the layer draws the tile under: its own, but in a drape

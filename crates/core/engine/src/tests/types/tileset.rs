@@ -22,7 +22,7 @@ use mln_style::{Source, constants};
 
 use crate::source::{
     Cover, Described, Fetch, Load, LoadContext, OfflineResources, OriginUpdate, Respond, SourceType, Supply,
-    TileNecessity, TileOperation, TileOrigin, TilePayload, TileTimes, WorldCopy,
+    TileNecessity, TileOperation, TileOrigin, TilePayload, TileTimes,
 };
 use crate::storage::resource::TileFormat;
 use crate::storage::response::{Caching, Reason};
@@ -203,12 +203,8 @@ impl<K: TestTilesetKind> TileOrigin for TestTilesetOrigin<K> {
         Some(cover)
     }
 
-    /// A tile starts idle, unless it takes its copy's contents.
-    fn start(
-        &mut self,
-        cx: &mut LoadContext<'_, '_, Response>,
-        copy: Option<WorldCopy<'_, TestTilesetTile>>,
-    ) -> TestTilesetTile {
+    /// A tile starts idle.
+    fn start(&mut self, cx: &mut LoadContext<'_, '_, Response>) -> TestTilesetTile {
         let (url, scheme) = self.tileset.as_ref().map_or(("", Scheme::default()), |tileset| {
             (tileset.tiles.first().map_or("", String::as_str), tileset.scheme)
         });
@@ -225,18 +221,10 @@ impl<K: TestTilesetKind> TileOrigin for TestTilesetOrigin<K> {
             LoadingMethod::NetworkOnly,
         );
         resource.order = cx.order();
-        let mut tile =
+        let tile =
             TestTilesetTile { resource, request: None, failed: false, has_data: false, caching: Caching::default() };
-        let taken = copy.and_then(|copy| {
-            let state = copy.state();
-            copy.take_into(cx).then_some(state)
-        });
-        match taken {
-            Some(copy) => {
-                (tile.caching, tile.has_data, tile.resource.prior) = (copy.caching, true, copy.resource.prior.clone());
-            }
-            None if self.tileset.is_some() && self.file_source.is_none() => cx.fail(Error::failed("Can't load tile.")),
-            None => {}
+        if self.tileset.is_some() && self.file_source.is_none() {
+            cx.fail(Error::failed("Can't load tile."));
         }
         tile
     }

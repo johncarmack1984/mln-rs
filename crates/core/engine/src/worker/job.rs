@@ -36,20 +36,20 @@ use crate::layer::layer_type::ErasedEvaluatedLayer;
 use crate::layer::tile_layout::{Dependencies, Discovered, LayoutInput, LayoutParams, Resolved, build, discover};
 use crate::text::glyph::FontFaces;
 use crate::tile::dem_data::DEMData;
-use crate::tile::{GeoJsonFeature, OverscaledTileID, TileData, TileLayers};
+use crate::tile::{DataTileID, GeoJsonFeature, TileData, TileLayers};
 use crate::tile_store::contents::LayoutResult;
 use crate::tile_store::raster::RasterImage;
 use crate::worker::worker_codec::fields::{SharedAvailableImages, SharedSourceStyle};
 
 /// A source, as the renderer numbers it. Never reused within a renderer, so
 /// a late reply can't match a source that was removed and added again.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, mln_wire::Wire)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Debug, mln_wire::Wire)]
 pub struct SourceKey(pub(crate) u64);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) struct TileKey {
     pub(crate) source: SourceKey,
-    pub(crate) id: OverscaledTileID,
+    pub(crate) id: DataTileID,
 }
 
 /// Identifies one job on a worker: either a tile job (one generation of a
@@ -419,7 +419,7 @@ fn layout(
     let Some(tile_key) = id.tile() else {
         return (JobResult::Failed(Error::failed("layout job without a tile id")), times);
     };
-    let tile_id = tile_key.id;
+    let tile_id = tile_key.id.unwrap_to(0);
     let input = LayoutInput {
         id: tile_id,
         layers: data.as_ref().map(TileLayers::new),

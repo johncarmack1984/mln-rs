@@ -3,15 +3,17 @@
 //! side of a border agree on them.
 
 use glam::{DMat4, Vec2};
-use mln_engine::placement::{LaidBuckets, Overlap, PlacedSymbolData, PlacingLayer, Shape};
+use mln_engine::placement::{LaidBuckets, Overlap, PlacedSymbolData, PlacingLayer, Shape, SimpleIdentity};
 use mln_engine::tile::UnwrappedTileID;
 use mln_style::constants::EXTENT;
+use mln_style::hash::HashMap;
 use mln_style::sort;
 use mln_style::types::{SymbolAnchorType, SymbolPlacementType};
 
 use super::collision::{self, CollisionBoundaries, IntersectStatus};
 use super::collision_feature::CollisionBox;
 use super::context::PlacementContext;
+use super::state::SymbolPlacementState;
 use super::{JointPlacement, PlacedBucket, Placer, SymbolPlacement, VariableOffset};
 use crate::layers::symbol::bucket::SymbolBucket;
 use crate::layers::symbol::instance::SymbolInstance;
@@ -143,7 +145,7 @@ impl Placer<'_> {
         let text_collision_box = first_box(&self.run.text_boxes);
         let icon_collision_box = first_box(&self.run.icon_boxes);
         records.push(PlacedSymbolData {
-            key: String::from_utf8_lossy(ctx.bucket.state.symbol_instance_pools.key(symbol)).into_owned(),
+            key: String::from_utf8_lossy(ctx.bucket.symbol_instance_pools.key(symbol)).into_owned(),
             text_collision_box,
             icon_collision_box,
             text_placed: placement.text,
@@ -162,6 +164,7 @@ impl Placer<'_> {
         &mut self,
         layers: &[PlacingLayer],
         buckets: &[PlacedBucket],
+        bucket_states: &HashMap<(SimpleIdentity, i16), SymbolPlacementState>,
         store: &dyn LaidBuckets,
     ) {
         let Some(tile) = self.tile_state() else {
@@ -174,8 +177,10 @@ impl Placer<'_> {
         let mut intersections = Vec::new();
         for layer in layers.iter().rev() {
             for placed in SymbolPlacement::layer_buckets(buckets, layer.position) {
-                if let Some(bucket) = store.get::<SymbolBucket>(&placed.data.bucket) {
-                    let ctx = self.context(&placed.data, bucket, layer.group);
+                if let Some(bucket) = store.get::<SymbolBucket>(&placed.data.bucket)
+                    && let Some(state) = bucket_states.get(&(placed.bucket_id, placed.data.tile.id.wrap))
+                {
+                    let ctx = self.context(&placed.data, bucket, state, layer.group);
                     let found = self.intersections(&ctx, contexts.len());
                     if !found.is_empty() {
                         contexts.push(ctx);
@@ -198,17 +203,22 @@ impl Placer<'_> {
 
         let mut seen_cross_tile_ids = std::mem::take(&mut self.run.seen_cross_tile_ids);
         for intersection in &intersections {
-            let ctx = &contexts[intersection.ctx];
+            let Some(ctx) = contexts.get(intersection.ctx) else {
+                continue;
+            };
             if let Some(tile) = self.tile_state() {
                 tile.current_intersection_priority = intersection.priority;
             }
-            let symbol = &ctx.bucket.state.symbol_instances[intersection.symbol];
-            if symbol.cross_tile_id.is_some_and(|id| seen_cross_tile_ids.contains(&id)) {
+            let Some(symbol) = ctx.bucket.symbol_instances.get(intersection.symbol) else {
+                continue;
+            };
+            let cross_tile_id = ctx.state.cross_tile_id(intersection.symbol);
+            if cross_tile_id.is_some_and(|id| seen_cross_tile_ids.contains(&id)) {
                 continue;
             }
-            let placement = self.place_symbol(symbol, ctx);
+            let placement = self.place_symbol(intersection.symbol, symbol, ctx);
             if !self.should_retry_placement(placement, ctx)
-                && let Some(id) = symbol.cross_tile_id
+                && let Some(id) = cross_tile_id
             {
                 seen_cross_tile_ids.insert(id);
             }
@@ -274,7 +284,7 @@ impl Placer<'_> {
                 .unwrap_or_default()
         };
 
-        let pools = &ctx.bucket.state.symbol_instance_pools;
+        let pools = &ctx.bucket.symbol_instance_pools;
         let variable_icon = ctx.has_icon_text_fit && ctx.icon_overlap_mode == Overlap::Never;
         let symbol_crossing = |symbol: &SymbolInstance| {
             let text = symbol.text.as_ref();
@@ -316,7 +326,7 @@ impl Placer<'_> {
         ctx.bucket_symbols()
             .into_iter()
             .filter_map(|symbol_index| {
-                let symbol = &ctx.bucket.state.symbol_instances[symbol_index];
+                let symbol = ctx.bucket.symbol_instances.get(symbol_index)?;
                 let status = symbol_crossing(symbol);
                 (status.flags != IntersectStatus::NONE).then_some(Intersection {
                     ctx: ctx_index,

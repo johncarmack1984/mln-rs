@@ -193,6 +193,9 @@ pub(crate) trait TestGeometry: StyleLayerType + Sized {
         group.iter().any(|layer| Self::pattern(layer).is_some())
     }
 
+    /// Whether the layer type places items across tiles.
+    const PLACES: bool = false;
+
     /// Asks for what `feature`, which the layout selects, draws with but
     /// the group's pattern.
     fn need(_cx: &mut LayoutCx<'_, Self>, _feature: &dyn GeometryTileFeature) {}
@@ -307,6 +310,7 @@ impl TestGeometry for FillExtrusion {
 
 impl TestGeometry for Symbol {
     type Binders = TestSymbolBinders;
+    const PLACES: bool = true;
 
     fn needs_resources(_group: &[Arc<EvaluatedLayer<Self>>]) -> bool {
         true
@@ -432,6 +436,7 @@ impl<S: TestGeometry> Layer for TestFeatures<S> {
     type Tile = Mesh;
     const TERRAIN: OnTerrain = S::TERRAIN;
     const VOLUME: bool = S::VOLUME;
+    const PLACES: bool = S::PLACES;
 
     fn new(_values: &LayerValues<S>) -> Self {
         TestFeatures(PhantomData)

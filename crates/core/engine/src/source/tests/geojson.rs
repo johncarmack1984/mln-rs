@@ -23,7 +23,7 @@ use crate::map::MapMode;
 use crate::source::render_source::RenderSource;
 use crate::tests::types::geojson::{TestGeoJson, set_data};
 use crate::tests::{OneTile, map_settings};
-use crate::tile::{OverscaledTileID, TileData};
+use crate::tile::{DataTileID, TileData};
 use crate::tile_store::store::TileStore;
 use crate::tile_store::tile::Tile;
 use crate::worker::tile_workers::{PoolWorkers, TileWorkers};
@@ -197,7 +197,7 @@ fn geojson_tiles_keep_their_layout_until_new_data_lays_out() {
         ("worker instances", Box::new(crate::tests::remote_workers(2))),
     ];
     let layer = evaluated_circle_layer();
-    let ids = [OverscaledTileID::from_zxy(1, 0, 0), OverscaledTileID::from_zxy(1, 1, 0)];
+    let ids = [DataTileID::from_zxy(1, 0, 0), DataTileID::from_zxy(1, 1, 0)];
     for (on, workers) in workers {
         let store = crate::tests::tile_store(&thread_pool, workers);
         let mut tiles = OneTile::with_origin(store, &source_of(point()), None, &ids, MapMode::Continuous);

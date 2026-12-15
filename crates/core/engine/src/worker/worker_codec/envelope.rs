@@ -13,7 +13,7 @@ use mln_style::tile_id::CanonicalTileID;
 use mln_wire::payload::Payload;
 use mln_wire::{Context, Reader, Wire, Writer};
 
-use crate::tile::OverscaledTileID;
+use crate::tile::DataTileID;
 use crate::worker::job::{JobId, JobTimes, SourceKey, TileKey};
 
 /// A frame as it crosses between instances: its bytes, and the byte arrays
@@ -33,7 +33,7 @@ impl From<Vec<u8>> for Encoded {
 }
 
 /// The size of a tile `JobId` payload in a header.
-const TILE_JOB_ID_SIZE: usize = 8 + 1 + 2 + 1 + 4 + 4 + 8;
+const TILE_JOB_ID_SIZE: usize = 8 + 1 + 1 + 4 + 4 + 8;
 
 /// Appends a job frame's header: `id`.
 pub(crate) fn write_job_header(bytes: &mut Vec<u8>, id: &JobId) {
@@ -42,7 +42,6 @@ pub(crate) fn write_job_header(bytes: &mut Vec<u8>, id: &JobId) {
             bytes.push(0);
             bytes.extend_from_slice(&source.to_le_bytes());
             bytes.push(tile.overscaled_z);
-            bytes.extend_from_slice(&tile.wrap.to_le_bytes());
             bytes.push(tile.canonical.z);
             bytes.extend_from_slice(&tile.canonical.x.to_le_bytes());
             bytes.extend_from_slice(&tile.canonical.y.to_le_bytes());
@@ -63,13 +62,12 @@ pub(crate) fn read_job_id(bytes: &[u8]) -> Option<(JobId, &[u8])> {
             let (header, rest) = rest.split_at_checked(TILE_JOB_ID_SIZE)?;
             let (source, header) = header.split_first_chunk::<8>()?;
             let (&[overscaled_z], header) = header.split_first_chunk::<1>()?;
-            let (wrap, header) = header.split_first_chunk::<2>()?;
             let (&[z], header) = header.split_first_chunk::<1>()?;
             let (x, header) = header.split_first_chunk::<4>()?;
             let (y, header) = header.split_first_chunk::<4>()?;
             let (generation, _) = header.split_first_chunk::<8>()?;
-            let canonical = CanonicalTileID { z, x: u32::from_le_bytes(*x), y: u32::from_le_bytes(*y) };
-            let tile = OverscaledTileID { overscaled_z, wrap: i16::from_le_bytes(*wrap), canonical };
+            let canonical = CanonicalTileID::try_new(z, u32::from_le_bytes(*x), u32::from_le_bytes(*y)).ok()?;
+            let tile = DataTileID::try_new(overscaled_z, canonical).ok()?;
             let tile = TileKey { source: SourceKey(u64::from_le_bytes(*source)), id: tile };
             Some((JobId::Tile { tile, generation: u64::from_le_bytes(*generation) }, rest))
         }

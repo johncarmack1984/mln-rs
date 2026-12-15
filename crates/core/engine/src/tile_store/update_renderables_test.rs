@@ -41,32 +41,35 @@ impl State {
     }
 }
 
-/// Tiny in-memory cover backed by `HashMap<OverscaledTileID, TileStatus>`.
+/// Tiny in-memory cover backed by `HashMap<DataTileID, TileStatus>`.
 #[derive(Default)]
 struct Tiles {
-    tiles: HashMap<OverscaledTileID, TileStatus>,
-    created: Vec<OverscaledTileID>,
+    tiles: HashMap<DataTileID, TileStatus>,
+    created: Vec<DataTileID>,
 }
 
 impl Tiles {
-    fn from_states(stored: impl IntoIterator<Item = (OverscaledTileID, State)>) -> Self {
+    fn from_states(stored: impl IntoIterator<Item = (DataTileID, State)>) -> Self {
         Tiles { tiles: stored.into_iter().map(|(id, state)| (id, state.status())).collect(), created: Vec::new() }
     }
 }
 
 impl CoverStorage for Tiles {
-    fn status(&self, id: &OverscaledTileID) -> Option<TileStatus> {
+    fn status(&mut self, id: &DataTileID) -> Option<TileStatus> {
         self.tiles.get(id).copied()
     }
 
-    fn create(&mut self, id: &OverscaledTileID) -> Option<TileStatus> {
+    fn ensure(&mut self, id: &DataTileID, _necessity: TileNecessity, _order: TileLoadOrder) -> Option<TileStatus> {
+        if let Some(&status) = self.tiles.get(id) {
+            return Some(status);
+        }
         let status = State::Pending.status();
         self.tiles.insert(*id, status);
         self.created.push(*id);
         Some(status)
     }
 
-    fn for_each_renderable(&self, max_zoom: u8, f: &mut dyn FnMut(OverscaledTileID)) {
+    fn for_each_renderable(&mut self, max_zoom: u8, f: &mut dyn FnMut(DataTileID)) {
         for (&id, status) in &self.tiles {
             if status.renderable && id.canonical.z <= max_zoom {
                 f(id);
@@ -75,12 +78,17 @@ impl CoverStorage for Tiles {
     }
 }
 
-/// Tile `z/x/y`.
+/// Canonical tile `z/x/y`.
+fn d(z: u8, x: u32, y: u32) -> DataTileID {
+    DataTileID::from_zxy(z, x, y)
+}
+
+/// Ideal tile `z/x/y` at wrap 0.
 fn t(z: u8, x: u32, y: u32) -> OverscaledTileID {
     OverscaledTileID::from_zxy(z, x, y)
 }
 
-/// Tile `z/x/y`, overscaled to `overscaled_z`.
+/// Tile `z/x/y`, overscaled to `overscaled_z`, at wrap 0.
 fn o(overscaled_z: u8, (z, x, y): (u8, u32, u32)) -> OverscaledTileID {
     OverscaledTileID::with_zxy(overscaled_z, 0, z, x, y)
 }
@@ -90,19 +98,19 @@ fn w(wrap: i16, (z, x, y): (u8, u32, u32)) -> OverscaledTileID {
     OverscaledTileID::with_zxy(z, wrap, z, x, y)
 }
 
-fn sorted(mut list: Vec<OverscaledTileID>) -> Vec<OverscaledTileID> {
+fn sorted<T: Ord>(mut list: Vec<T>) -> Vec<T> {
     list.sort();
     list
 }
 
 fn rendered_ids(plan: &CoverPlan) -> Vec<OverscaledTileID> {
     for (&unwrapped, &key) in &plan.rendered {
-        assert_eq!(unwrapped, key.to_unwrapped(), "a tile renders where it is");
+        assert_eq!(unwrapped.canonical, key.canonical, "a tile renders its canonical position");
     }
-    sorted(plan.rendered.values().copied().collect())
+    sorted(plan.rendered.iter().map(|(&unwrapped, &key)| key.unwrap_to(unwrapped.wrap)).collect())
 }
 
-fn retained_by_necessity(plan: &CoverPlan, necessity: TileNecessity) -> Vec<OverscaledTileID> {
+fn retained_by_necessity(plan: &CoverPlan, necessity: TileNecessity) -> Vec<DataTileID> {
     sorted(plan.retained.iter().filter(|(_, entry)| entry.necessity == necessity).map(|&(id, _)| id).collect())
 }
 
@@ -279,13 +287,13 @@ fn renderables_stand_in_for_the_ideal_tiles_that_arent_ready() {
             ..Case::default()
         },
         Case {
-            what: "a parent in another world copy",
+            what: "a parent shared across world copies",
             ideal: vec![w(-1, (1, 1, 0)), t(1, 0, 0), t(1, 1, 0), w(1, (1, 0, 0))],
             stored: vec![(t(0, 0, 0), Ready)],
-            rendered: vec![t(0, 0, 0)],
-            required: vec![w(-1, (1, 1, 0)), t(1, 0, 0), t(1, 1, 0), w(1, (1, 0, 0))],
+            rendered: vec![w(-1, (0, 0, 0)), t(0, 0, 0), w(1, (0, 0, 0))],
+            required: vec![t(1, 0, 0), t(1, 1, 0)],
             optional: vec![t(0, 0, 0)],
-            created: vec![w(-1, (1, 1, 0)), t(1, 0, 0), t(1, 1, 0), w(1, (1, 0, 0))],
+            created: vec![t(1, 0, 0), t(1, 1, 0)],
             ..Case::default()
         },
         Case {
@@ -499,7 +507,7 @@ fn renderables_stand_in_for_the_ideal_tiles_that_arent_ready() {
 
     let mut plan = CoverPlan::default();
     for case in cases {
-        let mut tiles = Tiles::from_states(case.stored);
+        let mut tiles = Tiles::from_states(case.stored.into_iter().map(|(id, state)| (id.data_id(), state)));
         let request = CoverRequest {
             ideal: &case.ideal,
             coarse: &[],
@@ -510,10 +518,11 @@ fn renderables_stand_in_for_the_ideal_tiles_that_arent_ready() {
         };
         plan_cover(&mut tiles, &request, &mut plan);
         let what = case.what;
+        let data_ids = |ids: Vec<OverscaledTileID>| sorted(ids.into_iter().map(OverscaledTileID::data_id).collect());
         assert_eq!(sorted(case.rendered), rendered_ids(&plan), "{what}: rendered");
-        assert_eq!(sorted(case.required), retained_by_necessity(&plan, TileNecessity::Required), "{what}: required");
-        assert_eq!(sorted(case.optional), retained_by_necessity(&plan, TileNecessity::Optional), "{what}: optional");
-        assert_eq!(sorted(case.created), sorted(tiles.created), "{what}: created");
+        assert_eq!(data_ids(case.required), retained_by_necessity(&plan, TileNecessity::Required), "{what}: required");
+        assert_eq!(data_ids(case.optional), retained_by_necessity(&plan, TileNecessity::Optional), "{what}: optional");
+        assert_eq!(data_ids(case.created), sorted(tiles.created), "{what}: created");
     }
 }
 
@@ -527,11 +536,11 @@ fn uncovered_ideal_tiles_emit_occluders_regardless_of_order() {
     // capped at z2. Whether z6 or z5 runs first, z6 is occluded and z3 renders.
     for ideal in [vec![t(6, 0, 0), t(5, 1, 0)], vec![t(5, 1, 0), t(6, 0, 0)]] {
         let mut tiles = Tiles::from_states([
-            (t(6, 0, 0), Missing(Some(4))),
-            (t(5, 0, 0), Loaded),
-            (t(4, 0, 0), Loaded),
-            (t(5, 1, 0), Missing(Some(2))),
-            (t(3, 0, 0), Ready),
+            (d(6, 0, 0), Missing(Some(4))),
+            (d(5, 0, 0), Loaded),
+            (d(4, 0, 0), Loaded),
+            (d(5, 1, 0), Missing(Some(2))),
+            (d(3, 0, 0), Ready),
         ]);
         let request = CoverRequest {
             ideal: &ideal,
@@ -550,11 +559,11 @@ fn uncovered_ideal_tiles_emit_occluders_regardless_of_order() {
     // the second tile is covered—not occluded—and doesn't fall back to
     // prefetched children.
     let mut tiles = Tiles::from_states([
-        (t(5, 1, 0), Missing(Some(2))),
-        (t(6, 0, 0), Pending),
-        (t(5, 0, 0), Loaded),
-        (t(4, 0, 0), Ready),
-        (t(8, 0, 0), Ready),
+        (d(5, 1, 0), Missing(Some(2))),
+        (d(6, 0, 0), Pending),
+        (d(5, 0, 0), Loaded),
+        (d(4, 0, 0), Ready),
+        (d(8, 0, 0), Ready),
     ]);
     let request = CoverRequest {
         ideal: &[t(5, 1, 0), t(6, 0, 0)],
@@ -571,7 +580,7 @@ fn uncovered_ideal_tiles_emit_occluders_regardless_of_order() {
     // Non-sparse max_parent_overscale_factor cap: z6 capped at z5 is occluded
     // while z5 capped at z4 renders z4.
     let mut tiles =
-        Tiles::from_states([(t(6, 0, 0), Pending), (t(5, 0, 0), Pending), (t(5, 1, 0), Pending), (t(4, 0, 0), Ready)]);
+        Tiles::from_states([(d(6, 0, 0), Pending), (d(5, 0, 0), Pending), (d(5, 1, 0), Pending), (d(4, 0, 0), Ready)]);
     let request = CoverRequest {
         ideal: &[t(5, 1, 0), t(6, 0, 0)],
         coarse: &[],
@@ -592,41 +601,61 @@ fn monotonic_merge_upgrades_necessity_and_preserves_higher_priority() {
     let mut plan = CoverPlan::default();
 
     // `coarse` is load-only at coarse priority; `terrain_reads` retains its
-    // ready child `t(3, 0, 0)` as Optional at coarse priority and its ready
-    // ancestor `t(1, 0, 0)` as Optional via shared ascent cache; `ideal` then
-    // upgrades `t(3, 0, 0)` to Required while preserving coarse priority and
-    // still renders `t(1, 0, 0)` via the cached ascent hit.
+    // ready child `d(3, 0, 0)` as Optional at coarse priority and its ready
+    // ancestor `d(1, 0, 0)` as Optional via shared ascent cache; `ideal` then
+    // upgrades `d(3, 0, 0)` to Required while preserving coarse priority and
+    // still renders `d(1, 0, 0)` via the cached ascent hit.
     let mut tiles = Tiles::from_states([
-        (t(0, 0, 0), Pending),
-        (t(1, 0, 0), Ready),
-        (t(2, 0, 0), Pending),
-        (t(3, 0, 0), Ready),
-        (t(3, 1, 0), Pending),
+        (d(0, 0, 0), Pending),
+        (d(1, 0, 0), Ready),
+        (d(2, 0, 0), Pending),
+        (d(3, 0, 0), Ready),
+        (d(3, 1, 0), Pending),
     ]);
     let request = CoverRequest {
         ideal: &[t(3, 0, 0), t(3, 1, 0)],
-        coarse: &[t(0, 0, 0)],
-        terrain_reads: &[t(2, 0, 0)],
+        coarse: &[d(0, 0, 0)],
+        terrain_reads: &[d(2, 0, 0)],
         zoom_range: Range::new(0, 16),
         max_parent_overscale_factor: None,
         tile_range: None,
     };
     plan_cover(&mut tiles, &request, &mut plan);
 
-    // `coarse` `t(0, 0, 0)` is Required at coarse(0) and does not render.
+    // `coarse` `d(0, 0, 0)` is Required at coarse(0) and does not render.
     assert_eq!(
-        plan.get_retained(&t(0, 0, 0)),
+        plan.get_retained(&d(0, 0, 0)),
         Some(&RetainedTile { necessity: TileNecessity::Required, order: TileLoadOrder::coarse(0) })
     );
 
-    // `t(3, 0, 0)` was touched Optional by `terrain_reads` and upgraded to
+    // `d(3, 0, 0)` was touched Optional by `terrain_reads` and upgraded to
     // Required by `ideal`, keeping its coarse priority.
-    let child = plan.get_retained(&t(3, 0, 0)).expect("child retained");
+    let child = plan.get_retained(&d(3, 0, 0)).expect("child retained");
     assert_eq!(child.necessity, TileNecessity::Required);
     assert!(child.order < TileLoadOrder::ideal(0));
 
-    // `t(1, 0, 0)` was discovered by `terrain_reads` (non-rendering) and still
+    // `d(1, 0, 0)` was discovered by `terrain_reads` (non-rendering) and still
     // rendered when `ideal` tile `t(3, 1, 0)` ascended to it.
     assert_eq!(vec![t(1, 0, 0), t(3, 0, 0)], rendered_ids(&plan));
     assert_eq!(plan.occluders, Vec::new());
+}
+
+#[test]
+fn two_world_copies_render_shared_descendant_fallback_under_each_wrap() {
+    use State::*;
+
+    let mut plan = CoverPlan::default();
+    let mut tiles = Tiles::from_states([(d(2, 0, 0), Pending), (d(4, 0, 0), Ready)]);
+    let request = CoverRequest {
+        ideal: &[w(0, (2, 0, 0)), w(1, (2, 0, 0))],
+        coarse: &[],
+        terrain_reads: &[],
+        zoom_range: Range::new(0, 16),
+        max_parent_overscale_factor: None,
+        tile_range: None,
+    };
+    plan_cover(&mut tiles, &request, &mut plan);
+
+    assert_eq!(vec![w(0, (4, 0, 0)), w(1, (4, 0, 0))], rendered_ids(&plan));
+    assert_eq!(vec![d(4, 0, 0)], retained_by_necessity(&plan, TileNecessity::Optional));
 }

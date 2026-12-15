@@ -17,7 +17,7 @@ use crate::map::MapMode;
 use crate::tests::OneTile;
 use crate::tests::tile_jobs_test::Manual;
 use crate::tile::dem_data::DEMData;
-use crate::tile::{OverscaledTileID, TileData};
+use crate::tile::{DataTileID, TileData};
 use crate::tile_store::contents::Contents;
 use crate::worker::tile_workers::{InlineWorkers, TileWorkers};
 
@@ -30,26 +30,26 @@ impl Pools {
     }
 
     /// Tile `id` of `kind`, whose jobs run on `workers`.
-    fn tile_at(&self, kind: SourceKind, id: OverscaledTileID, workers: Box<dyn TileWorkers>) -> OneTile {
+    fn tile_at(&self, kind: SourceKind, id: DataTileID, workers: Box<dyn TileWorkers>) -> OneTile {
         OneTile::new(crate::tests::tile_store(&self.0, workers), kind, id, MapMode::Static)
     }
 
     /// Tile 0/0/0 of `kind`, whose jobs run on `workers`.
     fn tile(&self, kind: SourceKind, workers: Box<dyn TileWorkers>) -> OneTile {
-        self.tile_at(kind, OverscaledTileID::from_zxy(0, 0, 0), workers)
+        self.tile_at(kind, DataTileID::from_zxy(0, 0, 0), workers)
     }
 
     /// Tile 0/0/0 of `kind`, whose jobs run on the thread pool.
     fn pool_tile(&self, kind: SourceKind) -> OneTile {
-        OneTile::new(crate::tests::pool_store(&self.0), kind, OverscaledTileID::from_zxy(0, 0, 0), MapMode::Static)
+        OneTile::new(crate::tests::pool_store(&self.0), kind, DataTileID::from_zxy(0, 0, 0), MapMode::Static)
     }
 
     /// Tiles 1/0/0 and 1/1/0 of `kind`, whose jobs run in two worker
     /// instances on threads, reached only through the worker codec.
     fn remote_tiles(&self, kind: SourceKind) -> OneTile {
         let workers = Box::new(crate::tests::remote_workers(2));
-        let mut tiles = self.tile_at(kind, OverscaledTileID::from_zxy(1, 0, 0), workers);
-        tiles.add(OverscaledTileID::from_zxy(1, 1, 0));
+        let mut tiles = self.tile_at(kind, DataTileID::from_zxy(1, 0, 0), workers);
+        tiles.add(DataTileID::from_zxy(1, 1, 0));
         tiles
     }
 }
@@ -158,7 +158,7 @@ fn an_empty_raster_tile_draws_nothing_and_a_missing_one_cannot_draw() {
 }
 
 /// The size of the image raster tile `id` shows.
-fn image_size(tiles: &OneTile, id: &OverscaledTileID) -> Option<Size> {
+fn image_size(tiles: &OneTile, id: &DataTileID) -> Option<Size> {
     match tiles.tile_at(id).contents() {
         Some(Contents::Raster(raster)) => Some(raster.image.size()),
         _ => None,
@@ -166,7 +166,7 @@ fn image_size(tiles: &OneTile, id: &OverscaledTileID) -> Option<Size> {
 }
 
 /// The DEM raster-dem tile `id` shows.
-fn dem<'a>(tiles: &'a OneTile, id: &OverscaledTileID) -> &'a DEMData {
+fn dem<'a>(tiles: &'a OneTile, id: &DataTileID) -> &'a DEMData {
     match tiles.tile_at(id).contents() {
         Some(Contents::Dem(dem)) => dem.dem(),
         _ => panic!("tile {id} shows no DEM"),
@@ -180,7 +180,7 @@ fn dem<'a>(tiles: &'a OneTile, id: &OverscaledTileID) -> &'a DEMData {
 fn raster_decodes_cross_the_worker_codec() {
     let pools = Pools::new();
     let mut tiles = pools.remote_tiles(SourceKind::Raster);
-    let ids = [OverscaledTileID::from_zxy(1, 0, 0), OverscaledTileID::from_zxy(1, 1, 0)];
+    let ids = [DataTileID::from_zxy(1, 0, 0), DataTileID::from_zxy(1, 1, 0)];
     for (id, size) in ids.iter().zip([16, 32]) {
         tiles.set_image(id, Some(crate::tests::png(size, size)));
         assert!(!tiles.tile_at(id).is_complete());
@@ -206,7 +206,7 @@ fn raster_decodes_cross_the_worker_codec() {
 fn dem_decodes_and_backfills_cross_the_worker_codec() {
     let pools = Pools::new();
     let mut tiles = pools.remote_tiles(SourceKind::RasterDem);
-    let ids = [OverscaledTileID::from_zxy(1, 0, 0), OverscaledTileID::from_zxy(1, 1, 0)];
+    let ids = [DataTileID::from_zxy(1, 0, 0), DataTileID::from_zxy(1, 1, 0)];
     for (seed, id) in ids.iter().enumerate() {
         tiles.set_image(id, Some(crate::tests::dem_png(seed as u32)));
     }

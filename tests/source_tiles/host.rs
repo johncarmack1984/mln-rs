@@ -158,10 +158,11 @@ impl Host {
     /// last call.
     pub(crate) fn actions(&mut self, id: OverscaledTileID) -> Vec<TileOperation> {
         self.pump();
+        let target = Some(id.data_id());
         let actions = self.events[self.read..]
             .iter()
             .filter_map(|event| match event {
-                MapEvent::TileAction { op, id: tile, .. } if *tile == id => Some(*op),
+                MapEvent::TileAction { op, id: tile, .. } if Some(*tile) == target => Some(*op),
                 _ => None,
             })
             .collect();

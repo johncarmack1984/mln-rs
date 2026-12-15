@@ -567,7 +567,7 @@ pub(crate) fn insert_feature(
     stands_at: Option<(Point<f64>, f64)>,
 ) {
     debug_assert!(feature.along_line() || projected_boxes.len() <= 1);
-    let record = ctx.bucket.bucket_instance_id;
+    let record = ctx.state.bucket_instance_id;
     let item = Item { feature: &feature.indexed_feature, record, overlap, ignore_placement, stands_at };
     index.insert(projected_boxes, &item, ctx.collision_group);
 }
@@ -833,7 +833,6 @@ mod tests {
                 start_index: 0,
                 angle: 0.0,
                 height_offset: 0.0,
-                hidden: false,
             };
             let run = LabelRun { symbol: &symbol, vertical_symbol: None, pools: &pools, font_size: 16.0 };
             let boxes =
@@ -902,7 +901,6 @@ mod tests {
             start_index: 0,
             angle: 0.0,
             height_offset: 0.0,
-            hidden: false,
         }
     }
 

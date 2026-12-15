@@ -184,12 +184,7 @@ impl crate::source::TileOrigin for Given {
         Some(given_cover(self.0))
     }
 
-    fn start(
-        &mut self,
-        _: &mut crate::source::LoadContext<'_, '_, Self::Reply>,
-        _: Option<crate::source::WorldCopy<'_, ()>>,
-    ) {
-    }
+    fn start(&mut self, _: &mut crate::source::LoadContext<'_, '_, Self::Reply>) {}
 
     fn receive(
         &mut self,
@@ -275,7 +270,7 @@ pub(crate) fn map_settings(
 pub(crate) struct OneTile {
     pub(crate) store: crate::tile_store::store::TileStore,
     pub(crate) key: crate::worker::job::SourceKey,
-    pub(crate) id: crate::tile::OverscaledTileID,
+    pub(crate) id: crate::tile::DataTileID,
     mode: crate::map::MapMode,
 }
 
@@ -284,7 +279,7 @@ impl OneTile {
     pub(crate) fn new(
         mut store: crate::tile_store::store::TileStore,
         kind: mln_style::layer::SourceKind,
-        id: crate::tile::OverscaledTileID,
+        id: crate::tile::DataTileID,
         mode: crate::map::MapMode,
     ) -> Self {
         let key = store.add_source("s".to_owned(), given(kind));
@@ -312,7 +307,7 @@ impl OneTile {
         mut store: crate::tile_store::store::TileStore,
         source: &mln_style::Source,
         file_source: Option<std::sync::Arc<dyn crate::storage::FileSource>>,
-        ids: &[crate::tile::OverscaledTileID],
+        ids: &[crate::tile::DataTileID],
         mode: crate::map::MapMode,
     ) -> Self {
         let key = store.add_source("source".to_owned(), origin_of(source));
@@ -322,7 +317,7 @@ impl OneTile {
         let cover = tiles_of_source.update_origin(source, ctx, &map_settings(mode, file_source), false);
         assert!(cover.is_some(), "the source has tiles");
         for id in ids {
-            tiles_of_source.add_tile(*id, params, false, ctx).expect("a tile");
+            tiles_of_source.add_tile(*id, params, ctx).expect("a tile");
         }
         tiles
     }
@@ -330,14 +325,14 @@ impl OneTile {
     /// Sets how much tile `id` is needed.
     pub(crate) fn set_necessity(
         &mut self,
-        id: &crate::tile::OverscaledTileID,
+        id: &crate::tile::DataTileID,
         necessity: crate::tile_store::tile::TileNecessity,
     ) {
         self.with_at(id, |tile| tile.set_necessity(necessity));
     }
 
     /// Adds another tile, `id`, to the source, which loads nothing itself.
-    pub(crate) fn add(&mut self, id: crate::tile::OverscaledTileID) {
+    pub(crate) fn add(&mut self, id: crate::tile::DataTileID) {
         let params = self.params();
         let (source, _) = self.store.source_mut(self.key).expect("the source");
         let mut tile = source.info.new_tile(id, params).expect("a tile");
@@ -359,7 +354,7 @@ impl OneTile {
         self.tile().pipeline.layout().expect("a geometry tile")
     }
 
-    pub(crate) fn tile_at(&self, id: &crate::tile::OverscaledTileID) -> &crate::tile_store::tile::Tile {
+    pub(crate) fn tile_at(&self, id: &crate::tile::DataTileID) -> &crate::tile_store::tile::Tile {
         self.store.source(self.key).and_then(|source| source.tile(id)).expect("the tile")
     }
 
@@ -372,7 +367,7 @@ impl OneTile {
     /// Changes tile `id` through `f`.
     pub(crate) fn with_at<R>(
         &mut self,
-        id: &crate::tile::OverscaledTileID,
+        id: &crate::tile::DataTileID,
         f: impl FnOnce(&mut crate::tile_store::tile_mut::TileMut<'_>) -> R,
     ) -> R {
         let (source, ctx) = self.store.source_mut(self.key).expect("the source");
@@ -390,13 +385,13 @@ impl OneTile {
     }
 
     /// Gives raster tile `id` the image `data`, as a load of its own.
-    pub(crate) fn set_image(&mut self, id: &crate::tile::OverscaledTileID, data: Option<crate::storage::Data>) {
+    pub(crate) fn set_image(&mut self, id: &crate::tile::DataTileID, data: Option<crate::storage::Data>) {
         self.with_at(id, |tile| tile.take_image(data));
     }
 
     /// Gives tile `id` no data, as a load that finds the tileset has no
     /// tile there.
-    pub(crate) fn set_missing(&mut self, id: &crate::tile::OverscaledTileID) {
+    pub(crate) fn set_missing(&mut self, id: &crate::tile::DataTileID) {
         self.with_at(id, |tile| {
             tile.take_missing();
         });
@@ -437,7 +432,7 @@ impl OneTile {
 
     /// Updates the store until the tiles `ids` are all complete, updating at
     /// least once.
-    pub(crate) fn settle(&mut self, ids: &[crate::tile::OverscaledTileID]) {
+    pub(crate) fn settle(&mut self, ids: &[crate::tile::DataTileID]) {
         loop {
             self.update();
             if ids.iter().all(|id| self.tile_at(id).is_complete()) {
@@ -459,7 +454,7 @@ impl OneTile {
     }
 
     /// Lets go of tile `id`.
-    pub(crate) fn drop_tile_at(&mut self, id: &crate::tile::OverscaledTileID) {
+    pub(crate) fn drop_tile_at(&mut self, id: &crate::tile::DataTileID) {
         let (source, ctx) = self.store.source_mut(self.key).expect("the source");
         source.release(id, ctx);
     }

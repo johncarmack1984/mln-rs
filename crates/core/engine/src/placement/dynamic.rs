@@ -8,6 +8,7 @@
 //! border-crossing placement, cross-tile deduplication, continuous fade
 //! continuity, collision debug shapes, and `query_rendered_features`.
 
+use std::any::Any;
 use std::hash::{Hash, Hasher};
 use std::num::NonZeroU64;
 use std::sync::Arc;
@@ -22,8 +23,12 @@ use mln_style::sort;
 use super::grid::{Aabb, Shape};
 use super::index::{CollisionGroup, CollisionIndex, Item, RetainedQueryData, next_bucket_instance_id};
 use super::run::ErasedPlacement;
-use super::{BucketKey, CommitCx, PlaceCx, Placed, PlacingLayer, PrepareCx, Prepared, TestedShape, UpdateCx};
+use super::{
+    BucketKey, CommitCx, PlaceCx, Placed, PlacingLayer, PrepareCx, Prepared, TestedShape, UpdateCx,
+    extract_departing_states,
+};
 use crate::camera::{ProjectedTilePoint, ProjectionData, TileProjector, View};
+use crate::draw::identity::SimpleIdentity;
 use crate::layer::dynamic::{DynamicBucket, DynamicCollisionItem, DynamicPlacementState};
 use crate::layer::layer_drawing::BucketChanges;
 use crate::layer::render_layer::{DynamicPlacementParams, FrameSourceTiles, RenderLayer};
@@ -83,7 +88,7 @@ impl PlacedTile {
     fn new(tile: &RenderTile) -> Self {
         PlacedTile {
             id: tile.id(),
-            overscaled_id: *tile.overscaled_tile_id(),
+            overscaled_id: tile.overscaled_tile_id(),
             hold_for_fade: tile.hold_for_fade(),
             projection: *tile.projection(),
             matrix: *tile.matrix(),
@@ -119,8 +124,16 @@ struct PlacedDynamicBucket {
     layer: usize,
     layer_hash: u64,
     params: DynamicPlacementParams,
+    bucket_id: SimpleIdentity,
     instance_id: u32,
     data: BucketPlacementData,
+}
+
+/// Per-world-copy placement state for a canonical [`DynamicBucket`].
+struct PlacedDynamicBucketState {
+    instance_id: u32,
+    version: u64,
+    states: Vec<DynamicPlacementState>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -144,6 +157,13 @@ pub(crate) struct DynamicPlacement {
     active: usize,
     buckets: Vec<PlacedDynamicBucket>,
     placed: Option<Vec<PlacedDynamicBucket>>,
+    /// Per-world-copy placement state keyed by `(bucket_id, wrap)`.
+    bucket_states: HashMap<(SimpleIdentity, i16), PlacedDynamicBucketState>,
+    active_bucket_states: HashSet<(SimpleIdentity, i16)>,
+    /// Monotonic placement revision counter preserved across entry retirement
+    /// and `forget_placement` so returning cached buckets never see a version
+    /// go backwards.
+    next_version: u64,
     current: HashMap<ItemKey, DynamicPlacementState>,
     cross_tile_winners: HashMap<CrossTileId, (u32, usize)>,
     run: PlacementRun,
@@ -157,10 +177,17 @@ impl DynamicPlacement {
             active: 0,
             buckets: Vec::new(),
             placed: None,
+            bucket_states: HashMap::default(),
+            active_bucket_states: HashSet::default(),
+            next_version: 0,
             current: HashMap::default(),
             cross_tile_winners: HashMap::default(),
             run: PlacementRun::default(),
         }
+    }
+
+    pub(crate) fn bucket_state(&self, bucket: SimpleIdentity, wrap: i16) -> Option<(u64, &[DynamicPlacementState])> {
+        self.bucket_states.get(&(bucket, wrap)).map(|state| (state.version, state.states.as_slice()))
     }
 
     fn next_layer(
@@ -474,8 +501,8 @@ fn try_place_item(
 fn sorted_item_indexes(items: &[DynamicCollisionItem]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..items.len()).collect();
     order.sort_by(|&a, &b| {
-        let ka = items[a].sort_key;
-        let kb = items[b].sort_key;
+        let ka = items.get(a).map_or(f32::NAN, |item| item.sort_key);
+        let kb = items.get(b).map_or(f32::NAN, |item| item.sort_key);
         match (ka.is_nan(), kb.is_nan()) {
             (true, true) => a.cmp(&b),
             (true, false) => std::cmp::Ordering::Greater,
@@ -552,12 +579,8 @@ impl ErasedPlacement for DynamicPlacement {
             } else {
                 Arc::from(bucket.bucket_leader_id.as_str())
             };
-            let bucket_key = BucketKey {
-                source,
-                tile: *render_tile.overscaled_tile_id(),
-                slot: render_tile.slot(),
-                bucket: laid.bucket_index,
-            };
+            let bucket_key =
+                BucketKey { source, tile: render_tile.data_id(), slot: render_tile.slot(), bucket: laid.bucket_index };
             entry.buckets.push(BucketPlacementData {
                 bucket: bucket_key,
                 tile: PlacedTile::new(render_tile),
@@ -574,24 +597,76 @@ impl ErasedPlacement for DynamicPlacement {
             layer.buckets.clear();
         }
         self.buckets.clear();
+        self.active_bucket_states.clear();
+        for placing in layers.iter().rev() {
+            let Some(layer) = self.layers[..self.active].iter().find(|l| l.key == placing.key) else {
+                continue;
+            };
+            for data in &layer.buckets {
+                let Some(bucket_id) = cx.buckets.id(&data.bucket) else {
+                    continue;
+                };
+                if cx.buckets.get::<DynamicBucket>(&data.bucket).is_none() {
+                    continue;
+                }
+                self.active_bucket_states.insert((bucket_id, data.tile.id.wrap));
+            }
+        }
+        // On the globe, a canonical tile occupies one wrap at a time; when
+        // blending into or out of Mercator moves it to another wrap, migrate
+        // its departing state so its instance id and cross-tile fade survive.
+        let mut departing =
+            extract_departing_states(&mut self.bucket_states, &self.active_bucket_states, cx.view.is_globe());
+
         let mut added = false;
         for placing in layers.iter().rev() {
             let Some(layer) = self.layers[..self.active].iter().find(|l| l.key == placing.key) else {
                 continue;
             };
             for data in &layer.buckets {
-                let Some(bucket) = cx.buckets.get_mut::<DynamicBucket>(&data.bucket) else {
+                let Some(bucket_id) = cx.buckets.id(&data.bucket) else {
                     continue;
                 };
-                if bucket.bucket_instance_id == 0 {
-                    bucket.bucket_instance_id = next_bucket_instance_id();
-                    added = true;
+                if cx.buckets.get::<DynamicBucket>(&data.bucket).is_none() {
+                    continue;
                 }
+                let wrap = data.tile.id.wrap;
+                let state_key = (bucket_id, wrap);
+                let instance_id = if let Some(state) = self.bucket_states.get(&state_key) {
+                    state.instance_id
+                } else if let Some((old_wrap, state)) = departing.remove(&bucket_id) {
+                    let id = state.instance_id;
+                    let migrated_winners: Vec<(u64, NonZeroU64, (u32, usize))> = self
+                        .cross_tile_winners
+                        .extract_if(|&(_, w, _), &mut (owner_id, _)| w == old_wrap && owner_id == id)
+                        .map(|((layer_hash, _, cross_key), owner)| (layer_hash, cross_key, owner))
+                        .collect();
+                    for (layer_hash, cross_key, owner) in migrated_winners {
+                        let new_cross = (layer_hash, wrap, cross_key);
+                        self.cross_tile_winners.entry(new_cross).or_insert(owner);
+                        if let Some(item_state) =
+                            self.current.remove(&ItemKey::CrossTile((layer_hash, old_wrap, cross_key)))
+                        {
+                            self.current.entry(ItemKey::CrossTile(new_cross)).or_insert(item_state);
+                        }
+                    }
+                    self.bucket_states.insert(state_key, state);
+                    id
+                } else {
+                    added = true;
+                    let id = next_bucket_instance_id();
+                    self.next_version = self.next_version.wrapping_add(1);
+                    let version = self.next_version;
+                    self.bucket_states
+                        .insert(state_key, PlacedDynamicBucketState { instance_id: id, version, states: Vec::new() });
+                    id
+                };
                 self.buckets.push(PlacedDynamicBucket {
                     layer: placing.position,
                     layer_hash: layer.layer_hash,
                     params: layer.params,
-                    instance_id: bucket.bucket_instance_id,
+                    bucket_id,
+                    instance_id,
                     data: data.clone(),
                 });
             }
@@ -627,7 +702,9 @@ impl ErasedPlacement for DynamicPlacement {
                 let tile_edges = project_tile_boundaries(cx.index, &placed_bucket.data.tile.matrix);
                 let order = sorted_item_indexes(&bucket.collision_items);
                 for (sort_index, &item_index) in order.iter().enumerate() {
-                    let item = &bucket.collision_items[item_index];
+                    let Some(item) = bucket.collision_items.get(item_index) else {
+                        continue;
+                    };
                     let Some(ev) = evaluate_item_box(
                         cx.index,
                         cx.view,
@@ -646,8 +723,13 @@ impl ErasedPlacement for DynamicPlacement {
             }
             sort::sort_by_key(&mut crossing, |&(min_len, b_idx, _, sort_idx, _)| (min_len, b_idx, sort_idx));
             for (_, b_idx, item_index, sort_index, ev) in crossing {
-                let placed_bucket = &self.buckets[b_idx];
+                let Some(placed_bucket) = self.buckets.get(b_idx) else {
+                    continue;
+                };
                 let Some(bucket) = cx.buckets.get::<DynamicBucket>(&placed_bucket.data.bucket) else {
+                    continue;
+                };
+                let Some(item) = bucket.collision_items.get(item_index) else {
                     continue;
                 };
                 self.run.crossing_handled.insert((placed_bucket.instance_id, item_index));
@@ -656,7 +738,7 @@ impl ErasedPlacement for DynamicPlacement {
                     &mut self.run,
                     placed_bucket,
                     group,
-                    ItemRef { item_index, sort_index, item: &bucket.collision_items[item_index] },
+                    ItemRef { item_index, sort_index, item },
                     Some(ev),
                 );
             }
@@ -667,7 +749,9 @@ impl ErasedPlacement for DynamicPlacement {
         let start = self.buckets.partition_point(|bucket| bucket.layer < layer.position);
         let end = self.buckets.partition_point(|bucket| bucket.layer <= layer.position);
         for b_idx in start..end {
-            let placed_bucket = &self.buckets[b_idx];
+            let Some(placed_bucket) = self.buckets.get(b_idx) else {
+                continue;
+            };
             let Some(bucket) = cx.buckets.get::<DynamicBucket>(&placed_bucket.data.bucket) else {
                 continue;
             };
@@ -692,7 +776,9 @@ impl ErasedPlacement for DynamicPlacement {
                 if self.run.crossing_handled.contains(&(placed_bucket.instance_id, item_index)) {
                     continue;
                 }
-                let item = &bucket.collision_items[item_index];
+                let Some(item) = bucket.collision_items.get(item_index) else {
+                    continue;
+                };
                 let ev = evaluate_item_box(
                     cx.index,
                     cx.view,
@@ -787,20 +873,29 @@ impl ErasedPlacement for DynamicPlacement {
 
     fn update(&mut self, cx: &mut UpdateCx<'_>) {
         for placed_bucket in &self.buckets {
-            let Some(bucket) = cx.buckets.get_mut::<DynamicBucket>(&placed_bucket.data.bucket) else {
+            let Some(bucket) = cx.buckets.get::<DynamicBucket>(&placed_bucket.data.bucket) else {
                 continue;
             };
+            let wrap = placed_bucket.data.tile.id.wrap;
+            let next_version = &mut self.next_version;
+            let bucket_state = self.bucket_states.entry((placed_bucket.bucket_id, wrap)).or_insert_with(|| {
+                *next_version = next_version.wrapping_add(1);
+                PlacedDynamicBucketState {
+                    instance_id: placed_bucket.instance_id,
+                    version: *next_version,
+                    states: Vec::new(),
+                }
+            });
             let len = bucket.collision_items.len();
-            let needs_init = bucket.placement_states.len() != len;
+            let needs_init = bucket_state.states.len() != len;
             if !cx.placed && !needs_init {
                 continue;
             }
             let mut changed = needs_init;
             if needs_init {
-                bucket.placement_states.resize(len, DynamicPlacementState::default());
+                bucket_state.states.resize(len, DynamicPlacementState::default());
             }
-            let wrap = placed_bucket.data.tile.id.wrap;
-            for (idx, item) in bucket.collision_items.iter().enumerate() {
+            for ((idx, item), slot) in bucket.collision_items.iter().enumerate().zip(&mut bucket_state.states) {
                 let won_cross_tile = item.cross_tile_key.is_none_or(|key| {
                     self.cross_tile_winners.get(&(placed_bucket.layer_hash, wrap, key))
                         == Some(&(placed_bucket.instance_id, idx))
@@ -812,16 +907,19 @@ impl ErasedPlacement for DynamicPlacement {
                 } else {
                     DynamicPlacementState::default()
                 };
-                if bucket.placement_states[idx] != state {
-                    bucket.placement_states[idx] = state;
+                if *slot != state {
+                    *slot = state;
                     changed = true;
                 }
             }
             if changed {
-                bucket.placement_version += 1;
-                if let Some(id) = cx.buckets.id(&placed_bucket.data.bucket) {
-                    cx.changed.mark(id, BucketChanges { opacity: true, ..BucketChanges::default() });
-                }
+                self.next_version = self.next_version.wrapping_add(1);
+                bucket_state.version = self.next_version;
+                cx.changed.mark_wrap(
+                    placed_bucket.bucket_id,
+                    wrap,
+                    BucketChanges { opacity: true, ..BucketChanges::default() },
+                );
             }
         }
     }
@@ -833,7 +931,38 @@ impl ErasedPlacement for DynamicPlacement {
     fn forget_placement(&mut self) {
         self.current.clear();
         self.cross_tile_winners.clear();
+        self.bucket_states.clear();
         self.placed = None;
+    }
+
+    fn handle_wrap_jump(&mut self, wrap_delta: i16) {
+        let prev_states = std::mem::take(&mut self.bucket_states);
+        self.bucket_states.reserve(prev_states.len());
+        for ((bucket_id, wrap), state) in prev_states {
+            self.bucket_states.insert((bucket_id, wrap.wrapping_add(wrap_delta)), state);
+        }
+
+        let prev_winners = std::mem::take(&mut self.cross_tile_winners);
+        self.cross_tile_winners.reserve(prev_winners.len());
+        for ((layer_hash, wrap, key), owner) in prev_winners {
+            self.cross_tile_winners.insert((layer_hash, wrap.wrapping_add(wrap_delta), key), owner);
+        }
+
+        let prev_current = std::mem::take(&mut self.current);
+        self.current.reserve(prev_current.len());
+        for (key, state) in prev_current {
+            let shifted = match key {
+                ItemKey::BucketItem(instance_id, item) => ItemKey::BucketItem(instance_id, item),
+                ItemKey::CrossTile((layer_hash, wrap, cross_key)) => {
+                    ItemKey::CrossTile((layer_hash, wrap.wrapping_add(wrap_delta), cross_key))
+                }
+            };
+            self.current.insert(shifted, state);
+        }
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
     }
 }
 
@@ -845,21 +974,20 @@ mod tests {
     use super::*;
     use crate::camera::transform::Transform;
     use crate::camera::{CameraOptions, ConstrainMode};
-    use crate::draw::identity::SimpleIdentity;
     use crate::layer::bucket::{ErasedBucket, Stored};
-    use crate::placement::{ChangedBuckets, LaidBuckets, Overlap, PlacementBuckets};
+    use crate::placement::{ChangedBuckets, LaidBuckets, Overlap};
 
     struct TestBuckets(HashMap<BucketKey, Stored<DynamicBucket>>);
 
     impl TestBuckets {
-        fn state(&self, key: &BucketKey, idx: usize) -> DynamicPlacementState {
-            self.0[key].bucket.placement_states[idx]
+        fn id_of(&self, key: &BucketKey) -> SimpleIdentity {
+            ErasedBucket::id(&self.0[key])
         }
     }
 
     impl LaidBuckets for TestBuckets {
-        fn id(&self, _key: &BucketKey) -> Option<SimpleIdentity> {
-            None
+        fn id(&self, key: &BucketKey) -> Option<SimpleIdentity> {
+            self.0.get(key).map(ErasedBucket::id)
         }
 
         fn bucket(&self, key: &BucketKey) -> Option<&dyn ErasedBucket> {
@@ -868,13 +996,15 @@ mod tests {
                 erased
             })
         }
+    }
 
-        fn bucket_mut(&mut self, key: &BucketKey) -> Option<&mut dyn ErasedBucket> {
-            self.0.get_mut(key).map(|b| {
-                let erased: &mut dyn ErasedBucket = b;
-                erased
-            })
-        }
+    fn placement_state(
+        placement: &DynamicPlacement,
+        bucket_id: SimpleIdentity,
+        wrap: i16,
+        idx: usize,
+    ) -> DynamicPlacementState {
+        placement.bucket_state(bucket_id, wrap).unwrap().1[idx]
     }
 
     fn make_view() -> View {
@@ -885,9 +1015,8 @@ mod tests {
     }
 
     fn placed_bucket(
-        layer: usize,
-        layer_hash: u64,
-        instance_id: u32,
+        (layer, layer_hash): (usize, u64),
+        (bucket_id, instance_id): (SimpleIdentity, u32),
         tile_id: OverscaledTileID,
         hold_for_fade: bool,
         view: &View,
@@ -897,11 +1026,13 @@ mod tests {
         let proj_matrix = view.projection_matrix();
         let projection = view.projection_data_with(&unwrapped, &proj_matrix);
         let matrix = view.tile_matrix(&unwrapped);
-        let key = BucketKey { source: SourceKey(1), tile: tile_id, slot: Some(instance_id as usize), bucket: 0 };
+        let key =
+            BucketKey { source: SourceKey(1), tile: tile_id.data_id(), slot: Some(instance_id as usize), bucket: 0 };
         let pb = PlacedDynamicBucket {
             layer,
             layer_hash,
             params,
+            bucket_id,
             instance_id,
             data: BucketPlacementData {
                 bucket: key,
@@ -935,15 +1066,22 @@ mod tests {
     ) -> Placed {
         let mut index = CollisionIndex::new(view, mode);
         {
-            let mut place_cx =
-                PlaceCx { index: &mut index, view, mode, ground: None, buckets, records: None, tested: None };
+            let mut place_cx = PlaceCx {
+                index: &mut index,
+                view,
+                mode,
+                ground: None,
+                buckets: &*buckets,
+                records: None,
+                tested: None,
+            };
             placement.begin(&mut place_cx);
             for layer in layers {
                 placement.place(layer, &mut place_cx);
             }
         }
         let placed = {
-            let mut commit_cx = CommitCx { mode, fade, buckets: PlacementBuckets::new(buckets) };
+            let mut commit_cx = CommitCx { mode, fade, buckets };
             placement.commit(&mut commit_cx)
         };
         let mut changed = ChangedBuckets::default();
@@ -953,7 +1091,7 @@ mod tests {
             placed: true,
             ground: None,
             index: &mut index,
-            buckets: PlacementBuckets::new(buckets),
+            buckets: &*buckets,
             changed: &mut changed,
         };
         placement.update(&mut update_cx);
@@ -966,35 +1104,35 @@ mod tests {
         let layer_hash = hash_layer_id("markers");
         let params = DynamicPlacementParams { overlap: Overlap::Never, ..Default::default() };
 
+        let mut held_bucket = DynamicBucket::default();
+        held_bucket.collision_items.push(center_item(77));
+        let held_stored = Stored::new(held_bucket);
+        let held_id = ErasedBucket::id(&held_stored);
+
+        let mut live_bucket = DynamicBucket::default();
+        live_bucket.collision_items.push(center_item(77));
+        let live_stored = Stored::new(live_bucket);
+        let live_id = ErasedBucket::id(&live_stored);
+
         // Held tile appears BEFORE the replacement tile in bucket order.
         let (held_key, held_pb) = placed_bucket(
-            0,
-            layer_hash,
-            1,
+            (0, layer_hash),
+            (held_id, 1),
             OverscaledTileID::new(0, 0, CanonicalTileID::new(0, 0, 0)),
             true,
             &view,
             params,
         );
         let (live_key, live_pb) = placed_bucket(
-            0,
-            layer_hash,
-            2,
+            (0, layer_hash),
+            (live_id, 2),
             OverscaledTileID::new(0, 0, CanonicalTileID::new(0, 0, 0)),
             false,
             &view,
             params,
         );
 
-        let mut held_bucket = DynamicBucket::default();
-        held_bucket.collision_items.push(center_item(77));
-        let mut live_bucket = DynamicBucket::default();
-        live_bucket.collision_items.push(center_item(77));
-
-        let mut buckets = TestBuckets(HashMap::from_iter([
-            (held_key, Stored::new(held_bucket)),
-            (live_key, Stored::new(live_bucket)),
-        ]));
+        let mut buckets = TestBuckets(HashMap::from_iter([(held_key, held_stored), (live_key, live_stored)]));
         let mut placement = DynamicPlacement::new("test:markers");
         placement.buckets = vec![held_pb, live_pb];
 
@@ -1002,11 +1140,11 @@ mod tests {
         run_round(&mut placement, &mut buckets, &view, &layers, MapMode::Continuous, 1.0);
 
         assert!(
-            !buckets.state(&held_key, 0).placed,
+            !placement_state(&placement, buckets.id_of(&held_key), 0, 0).placed,
             "held tile must stay unplaced and not steal cross_tile_key or collision space"
         );
         assert!(
-            buckets.state(&live_key, 0).placed,
+            placement_state(&placement, buckets.id_of(&live_key), 0, 0).placed,
             "replacement tile must place cleanly despite held tile appearing earlier"
         );
     }
@@ -1018,46 +1156,51 @@ mod tests {
         let blocker_hash = hash_layer_id("blocker");
         let params = DynamicPlacementParams { overlap: Overlap::Never, ..Default::default() };
 
+        let mut owner_bucket = DynamicBucket::default();
+        owner_bucket.collision_items.push(center_item(99));
+        let owner_stored = Stored::new(owner_bucket);
+        let owner_id = ErasedBucket::id(&owner_stored);
+
+        let mut dup_bucket = DynamicBucket::default();
+        dup_bucket.collision_items.push(center_item(99));
+        let dup_stored = Stored::new(dup_bucket);
+        let dup_id = ErasedBucket::id(&dup_stored);
+
+        let mut blocker_bucket = DynamicBucket::default();
+        blocker_bucket.collision_items.push(center_item(0));
+        let blocker_stored = Stored::new(blocker_bucket);
+        let blocker_id = ErasedBucket::id(&blocker_stored);
+
         // Two buckets share cross_tile_key 99; bucket 1 wins, bucket 2 is a duplicate.
         let (owner_key, owner_pb) = placed_bucket(
-            1,
-            layer_hash,
-            10,
+            (1, layer_hash),
+            (owner_id, 10),
             OverscaledTileID::new(0, 0, CanonicalTileID::new(0, 0, 0)),
             false,
             &view,
             params,
         );
         let (dup_key, dup_pb) = placed_bucket(
-            1,
-            layer_hash,
-            11,
+            (1, layer_hash),
+            (dup_id, 11),
             OverscaledTileID::new(0, 0, CanonicalTileID::new(0, 0, 0)),
             false,
             &view,
             params,
         );
         let (blocker_key, blocker_pb) = placed_bucket(
-            0,
-            blocker_hash,
-            12,
+            (0, blocker_hash),
+            (blocker_id, 12),
             OverscaledTileID::new(0, 0, CanonicalTileID::new(0, 0, 0)),
             false,
             &view,
             params,
         );
 
-        let mut owner_bucket = DynamicBucket::default();
-        owner_bucket.collision_items.push(center_item(99));
-        let mut dup_bucket = DynamicBucket::default();
-        dup_bucket.collision_items.push(center_item(99));
-        let mut blocker_bucket = DynamicBucket::default();
-        blocker_bucket.collision_items.push(center_item(0));
-
         let mut buckets = TestBuckets(HashMap::from_iter([
-            (owner_key, Stored::new(owner_bucket)),
-            (dup_key, Stored::new(dup_bucket)),
-            (blocker_key, Stored::new(blocker_bucket)),
+            (owner_key, owner_stored),
+            (dup_key, dup_stored),
+            (blocker_key, blocker_stored),
         ]));
         let mut placement = DynamicPlacement::new("test:markers");
 
@@ -1066,8 +1209,8 @@ mod tests {
         let markers_only = [PlacingLayer { key: 1, position: 1, group: CollisionGroup::ALL }];
         run_round(&mut placement, &mut buckets, &view, &markers_only, MapMode::Continuous, 0.0);
         run_round(&mut placement, &mut buckets, &view, &markers_only, MapMode::Continuous, 1.0);
-        assert_eq!(buckets.state(&owner_key, 0), DynamicPlacementState { opacity: 1.0, placed: true });
-        assert_eq!(buckets.state(&dup_key, 0), DynamicPlacementState::default());
+        assert_eq!(placement_state(&placement, owner_id, 0, 0), DynamicPlacementState { opacity: 1.0, placed: true });
+        assert_eq!(placement_state(&placement, dup_id, 0, 0), DynamicPlacementState::default());
 
         // Round 3: blocker appears above markers and blocks the item; half a fade step later,
         // the original owner must retain opacity > 0 while fading out and the duplicate stays hidden.
@@ -1077,19 +1220,19 @@ mod tests {
             PlacingLayer { key: 1, position: 1, group: CollisionGroup::ALL },
         ];
         run_round(&mut placement, &mut buckets, &view, &with_blocker, MapMode::Continuous, 0.25);
-        let owner_fading = buckets.state(&owner_key, 0);
+        let owner_fading = placement_state(&placement, owner_id, 0, 0);
         assert!(!owner_fading.placed, "blocked cross-tile item must transition to unplaced");
         assert!(owner_fading.opacity > 0.0, "owner must preserve non-zero opacity while fading out");
         assert_eq!(
-            buckets.state(&dup_key, 0),
+            placement_state(&placement, dup_id, 0, 0),
             DynamicPlacementState::default(),
             "duplicate copy must stay hidden while owner fades out"
         );
 
         // Round 4: after full fade-out, both settle to opacity 0.
         run_round(&mut placement, &mut buckets, &view, &with_blocker, MapMode::Continuous, 1.0);
-        assert_eq!(buckets.state(&owner_key, 0), DynamicPlacementState::default());
-        assert_eq!(buckets.state(&dup_key, 0), DynamicPlacementState::default());
+        assert_eq!(placement_state(&placement, owner_id, 0, 0), DynamicPlacementState::default());
+        assert_eq!(placement_state(&placement, dup_id, 0, 0), DynamicPlacementState::default());
     }
 
     #[test]
@@ -1103,26 +1246,34 @@ mod tests {
         let layer_hash = hash_layer_id("markers");
         let params = DynamicPlacementParams { overlap: Overlap::Never, ..Default::default() };
 
-        let make_wrapped = |instance_id: u32, wrap: i16| {
-            let tile_id = OverscaledTileID::new(0, wrap, CanonicalTileID::new(0, 0, 0));
-            placed_bucket(0, layer_hash, instance_id, tile_id, false, &view, params)
-        };
-
-        let (wrap0_a_key, wrap0_a_pb) = make_wrapped(20, 0);
-        let (wrap0_b_key, wrap0_b_pb) = make_wrapped(21, 0);
-        let (wrap1_key, wrap1_pb) = make_wrapped(22, 1);
-
         let mut wrap0_a = DynamicBucket::default();
         wrap0_a.collision_items.push(center_item(555));
+        let wrap0_a_stored = Stored::new(wrap0_a);
+        let wrap0_a_id = ErasedBucket::id(&wrap0_a_stored);
+
         let mut wrap0_b = DynamicBucket::default();
         wrap0_b.collision_items.push(center_item(555));
+        let wrap0_b_stored = Stored::new(wrap0_b);
+        let wrap0_b_id = ErasedBucket::id(&wrap0_b_stored);
+
         let mut wrap1 = DynamicBucket::default();
         wrap1.collision_items.push(center_item(555));
+        let wrap1_stored = Stored::new(wrap1);
+        let wrap1_id = ErasedBucket::id(&wrap1_stored);
+
+        let make_wrapped = |bucket_id: SimpleIdentity, instance_id: u32, wrap: i16| {
+            let tile_id = OverscaledTileID::new(0, wrap, CanonicalTileID::new(0, 0, 0));
+            placed_bucket((0, layer_hash), (bucket_id, instance_id), tile_id, false, &view, params)
+        };
+
+        let (wrap0_a_key, wrap0_a_pb) = make_wrapped(wrap0_a_id, 20, 0);
+        let (wrap0_b_key, wrap0_b_pb) = make_wrapped(wrap0_b_id, 21, 0);
+        let (wrap1_key, wrap1_pb) = make_wrapped(wrap1_id, 22, 1);
 
         let mut buckets = TestBuckets(HashMap::from_iter([
-            (wrap0_a_key, Stored::new(wrap0_a)),
-            (wrap0_b_key, Stored::new(wrap0_b)),
-            (wrap1_key, Stored::new(wrap1)),
+            (wrap0_a_key, wrap0_a_stored),
+            (wrap0_b_key, wrap0_b_stored),
+            (wrap1_key, wrap1_stored),
         ]));
         let mut placement = DynamicPlacement::new("test:markers");
         placement.buckets = vec![wrap0_a_pb, wrap0_b_pb, wrap1_pb];
@@ -1130,11 +1281,39 @@ mod tests {
         let layers = [PlacingLayer { key: 0, position: 0, group: CollisionGroup::ALL }];
         run_round(&mut placement, &mut buckets, &view, &layers, MapMode::Static, 1.0);
 
-        assert!(buckets.state(&wrap0_a_key, 0).placed, "first tile in wrap 0 must place");
-        assert!(!buckets.state(&wrap0_b_key, 0).placed, "duplicate tile in same wrap 0 must be deduplicated");
+        assert!(placement_state(&placement, wrap0_a_id, 0, 0).placed, "first tile in wrap 0 must place");
         assert!(
-            buckets.state(&wrap1_key, 0).placed,
+            !placement_state(&placement, wrap0_b_id, 0, 0).placed,
+            "duplicate tile in same wrap 0 must be deduplicated"
+        );
+        assert!(
+            placement_state(&placement, wrap1_id, 1, 0).placed,
             "separate visible world copy (wrap 1) must not be suppressed by wrap 0's cross_tile_key"
         );
+    }
+
+    #[test]
+    fn returning_cached_bucket_gets_strictly_greater_version() {
+        let view = make_view();
+        let params = DynamicPlacementParams { overlap: Overlap::Never, ..Default::default() };
+        let mut bucket = DynamicBucket::default();
+        bucket.collision_items.push(center_item(42));
+        let stored = Stored::new(bucket);
+        let bucket_id = ErasedBucket::id(&stored);
+        let tile_id = OverscaledTileID::new(0, 0, CanonicalTileID::new(0, 0, 0));
+        let (key, pb) = placed_bucket((0, hash_layer_id("markers")), (bucket_id, 1), tile_id, false, &view, params);
+        let mut buckets = TestBuckets(HashMap::from_iter([(key, stored)]));
+        let layers = [PlacingLayer { key: 0, position: 0, group: CollisionGroup::ALL }];
+
+        let mut placement = DynamicPlacement::new("test:markers");
+        placement.buckets = vec![pb.clone()];
+        run_round(&mut placement, &mut buckets, &view, &layers, MapMode::Continuous, 0.0);
+        let v1 = placement.bucket_state(bucket_id, 0).unwrap().0;
+
+        placement.forget_placement();
+        placement.buckets = vec![pb];
+        run_round(&mut placement, &mut buckets, &view, &layers, MapMode::Continuous, 0.0);
+        let v2 = placement.bucket_state(bucket_id, 0).unwrap().0;
+        assert!(v2 > v1, "returning cached bucket must advance version monotonically: v1={v1}, v2={v2}");
     }
 }

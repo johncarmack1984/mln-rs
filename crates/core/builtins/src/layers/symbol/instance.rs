@@ -1,7 +1,6 @@
 //! A feature's symbol at one anchor: what layout makes of it, and what its
 //! bucket keeps for placement.
 
-use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use mln_engine::text::anchor_justification;
@@ -276,8 +275,6 @@ pub(crate) struct SymbolInstance {
     pub(crate) data_feature_index: usize,
     /// `symbol-height-offset`, in meters above the ground.
     pub(crate) height_offset: f32,
-    /// `None` until the cross-tile index assigns one, and for symbols it skips.
-    pub(crate) cross_tile_id: Option<NonZeroU32>,
     /// The text, where it has glyphs to draw.
     pub(crate) text: Option<TextPart>,
     pub(crate) icon: Option<IconPart>,
@@ -286,14 +283,6 @@ pub(crate) struct SymbolInstance {
 impl SymbolInstance {
     pub(crate) fn anchor(&self) -> &Anchor {
         &self.anchor
-    }
-
-    pub(crate) fn cross_tile_id(&self) -> Option<NonZeroU32> {
-        self.cross_tile_id
-    }
-
-    pub(crate) fn set_cross_tile_id(&mut self, id: Option<NonZeroU32>) {
-        self.cross_tile_id = id;
     }
 
     pub(crate) fn height_offset(&self) -> f32 {

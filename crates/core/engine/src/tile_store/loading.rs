@@ -39,7 +39,7 @@ impl TileTimes {
 pub(crate) enum LoadStatus {
     /// Waiting for first answer, an explicit refresh (`reload`), or a retry.
     Loading,
-    /// Origin delivered data/empty/missing, kept existing data, or took a world copy.
+    /// Origin delivered data/empty/missing or kept existing data.
     Ready,
     /// Last load or worker job failed. `retrying` = `fail_retrying` (cache evicts non-renderable).
     Failed { retrying: bool },

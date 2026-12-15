@@ -40,8 +40,8 @@ use crate::text::atlas::ImagePositions;
 use crate::text::glyph::{GlyphID, GlyphPositions};
 use crate::text::glyph_store::{GlyphRanges, ShapeResults};
 use crate::text::tagged_string::font_stack_hash;
-use crate::tile::OverscaledTileID;
 use crate::tile::feature::Feature;
+use crate::tile::{DataTileID, OverscaledTileID};
 use crate::tile_store::dem::DemContents;
 use crate::tile_store::raster::RasterContents;
 
@@ -201,11 +201,6 @@ impl LayoutBuckets {
     }
 
     /// The bucket at `index`, as [`ErasedLayerBucket::bucket_index`] gives it.
-    pub(crate) fn bucket_mut(&mut self, index: usize) -> Option<&mut dyn ErasedBucket> {
-        Some(&mut **self.buckets.get_mut(index)?)
-    }
-
-    /// The bucket at `index`, as [`ErasedLayerBucket::bucket_index`] gives it.
     pub(crate) fn bucket(&self, index: usize) -> Option<&dyn ErasedBucket> {
         Some(&**self.buckets.get(index)?)
     }
@@ -223,25 +218,6 @@ impl LayoutBuckets {
     pub(crate) fn layer_mut(&mut self, layer_id: &str) -> Option<&mut Arc<dyn ErasedEvaluatedLayer>> {
         let index = self.find(layer_id)?;
         Some(&mut self.laid.get_mut(index)?.layer)
-    }
-
-    /// A copy of the layers that `keep` keeps, and of their buckets.
-    pub(crate) fn copy_where(&self, mut keep: impl FnMut(&Arc<dyn ErasedEvaluatedLayer>) -> bool) -> Self {
-        let mut copy = LayoutBuckets::with_capacity(self.laid.len());
-        let mut copied: Vec<Option<usize>> = vec![None; self.buckets.len()];
-        for (id, &index) in &self.layers {
-            let laid = &self.laid[index];
-            if !keep(&laid.layer) {
-                continue;
-            }
-            let bucket = *copied[laid.bucket].get_or_insert_with(|| {
-                copy.buckets.push(self.buckets[laid.bucket].clone_bucket());
-                copy.buckets.len() - 1
-            });
-            copy.laid.push(LaidLayer { bucket, layer: Arc::clone(&laid.layer) });
-            copy.layers.insert(id.clone(), copy.laid.len() - 1);
-        }
-        copy
     }
 }
 
@@ -481,12 +457,11 @@ impl GeometryContents {
 
     /// Readies the buckets that are new or changed since their last upload
     /// for the tile's draws ([`ErasedBucket::upload`]), moving their geometry
-    /// into `context`'s stores, where `copies`, the geometry of the tile's other
-    /// world copies, hasn't some of it.
-    pub(crate) fn upload(&mut self, copies: &[&BucketGeometry], context: &mut Context) {
+    /// into `context`'s stores.
+    pub(crate) fn upload(&mut self, context: &mut Context) {
         for bucket in self.result.layer_render_data.buckets_mut() {
             if bucket.needs_upload() {
-                bucket.upload(&mut self.bucket_geometry, copies, context);
+                bucket.upload(&mut self.bucket_geometry, context);
             }
         }
         self.bucket_geometry.shrink();
@@ -566,7 +541,7 @@ impl GeometryContents {
     /// longitude/latitude as `world`, the map's mapping, gives them.
     pub(crate) fn query_source_features(
         &self,
-        id: &OverscaledTileID,
+        id: &DataTileID,
         result: &mut Vec<Feature>,
         options: &SourceQueryOptions,
         global_state: Option<&GlobalStateMap>,
@@ -701,7 +676,7 @@ pub(crate) fn query_layer_source_features(
     result: &mut Vec<Feature>,
     options: &SourceQueryOptions,
     global_state: Option<&GlobalStateMap>,
-    id: &OverscaledTileID,
+    id: &DataTileID,
     world: &WorldMapping,
 ) -> Result<(), Error> {
     for i in 0..layer.len() {

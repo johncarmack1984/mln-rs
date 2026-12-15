@@ -35,7 +35,7 @@ use crate::source::source_state::SourceFeatureState;
 use crate::source::{Cover, TileKind};
 use crate::storage::FileSource;
 use crate::text::glyph_store::GlyphStore;
-use crate::tile::OverscaledTileID;
+use crate::tile::DataTileID;
 use crate::tile_store::contents::{Answer, Contents, TileAtlases};
 use crate::tile_store::inbox::{Inbox, InboxSender, TileEvent, Waker};
 use crate::tile_store::layer_resources::{LayerResourceStore, LoadCx};
@@ -52,12 +52,12 @@ pub(crate) enum StoreEvent {
     Changed,
     Error {
         source: String,
-        tile: OverscaledTileID,
+        tile: DataTileID,
         error: Error,
     },
     Action {
         op: TileOperation,
-        tile: OverscaledTileID,
+        tile: DataTileID,
         source: String,
     },
 }
@@ -87,11 +87,11 @@ impl StoreContext {
         self.events.push(StoreEvent::Changed);
     }
 
-    pub(crate) fn error(&mut self, source: &str, tile: OverscaledTileID, error: Error) {
+    pub(crate) fn error(&mut self, source: &str, tile: DataTileID, error: Error) {
         self.events.push(StoreEvent::Error { source: source.to_owned(), tile, error });
     }
 
-    pub(crate) fn action(&mut self, source: &str, tile: OverscaledTileID, op: TileOperation) {
+    pub(crate) fn action(&mut self, source: &str, tile: DataTileID, op: TileOperation) {
         self.events.push(StoreEvent::Action { op, tile, source: source.to_owned() });
     }
 
@@ -253,7 +253,7 @@ impl SourceInfo {
 
     /// A new tile `id`, which its origin has yet to start; `None` while the
     /// source has nothing to make tiles from.
-    pub(crate) fn new_tile(&mut self, id: OverscaledTileID, params: LayoutParams) -> Option<Tile> {
+    pub(crate) fn new_tile(&mut self, id: DataTileID, params: LayoutParams) -> Option<Tile> {
         self.cover?;
         let generation = self.next();
         Some(Tile::new(id, Load::new(), Pipeline::new(self.kind, self.dem_encoding, generation, params)))
@@ -264,19 +264,14 @@ impl SourceInfo {
     }
 }
 
-/// The source of `key` and the id of its tile `is` holds for: `key`'s, or
-/// one that moved to another wrap since.
+/// The source of `key` if its tile `key.id` satisfies `is`.
 fn find(
     sources: &mut HashMap<SourceKey, SourceTiles>,
     key: TileKey,
     is: impl Fn(&Tile) -> bool,
-) -> Option<(&mut SourceTiles, OverscaledTileID)> {
+) -> Option<&mut SourceTiles> {
     let source = sources.get_mut(&key.source)?;
-    if source.tile(&key.id).is_some_and(&is) {
-        return Some((source, key.id));
-    }
-    let id = source.slots().find(|slot| is(&slot.tile))?.tile.id;
-    Some((source, id))
+    source.tile(&key.id).is_some_and(is).then_some(source)
 }
 
 pub(crate) struct TileStore {
@@ -424,7 +419,15 @@ impl TileStore {
             return;
         };
         for render_tile in render_tiles {
-            tiles.upload_at(render_tile.overscaled_tile_id(), render_tile.slot(), &self.ctx.atlas, context);
+            tiles.upload_at(&render_tile.data_id(), render_tile.slot(), &self.ctx.atlas, context);
+        }
+    }
+
+    /// Shifts the world-copy wraps of every source's rendered entries and
+    /// occluders when the camera's longitude wraps across the antimeridian.
+    pub(crate) fn shift_rendered_wraps(&mut self, wrap_delta: i16) {
+        for source in self.sources.values_mut() {
+            source.shift_rendered_wraps(wrap_delta);
         }
     }
 
@@ -483,8 +486,8 @@ impl TileStore {
     fn take(&mut self, event: TileEvent) {
         match event {
             TileEvent::Load { tile, load, reply } => {
-                if let Some((source, tile)) = find(&mut self.sources, tile, |tile| tile.load.awaits(load)) {
-                    source.update(&tile, &mut self.ctx, |tile| tile.receive(reply));
+                if let Some(source) = find(&mut self.sources, tile, |tile| tile.load.awaits(load)) {
+                    source.update(&tile.id, &mut self.ctx, |tile| tile.receive(reply));
                 }
             }
             TileEvent::Reply { lane, id, body, times } => {
@@ -496,9 +499,9 @@ impl TileStore {
                     JobId::Tile { tile, .. } => {
                         let running = |tile: &Tile| tile.pipeline.in_flight().is_some_and(|job| job.id == id);
                         match find(&mut self.sources, tile, running) {
-                            Some((source, tile)) => {
-                                let in_cover = source.is_in_cover(&tile);
-                                source.update(&tile, &mut self.ctx, |tile| {
+                            Some(source) => {
+                                let in_cover = source.is_in_cover(&tile.id);
+                                source.update(&tile.id, &mut self.ctx, |tile| {
                                     tile.apply_reply(lane, id, body);
                                     if in_cover && !tile.tile().pipeline.is_active() {
                                         tile.refresh_if_stale();
@@ -556,7 +559,7 @@ impl TileStore {
     pub(crate) fn drive(&mut self) -> bool {
         let StoreContext { layer_resources, jobs, inbox, .. } = &mut self.ctx;
         layer_resources.drive(jobs, inbox);
-        let mut tiles: Vec<(TileLoadOrder, usize, OverscaledTileID)> = Vec::new();
+        let mut tiles: Vec<(TileLoadOrder, usize, DataTileID)> = Vec::new();
         for (index, key) in self.order.iter().enumerate() {
             if let Some(source) = self.sources.get(key) {
                 tiles.extend(
@@ -696,10 +699,5 @@ impl LaidBuckets for TileStore {
     fn bucket(&self, key: &BucketKey) -> Option<&dyn ErasedBucket> {
         let contents = self.sources.get(&key.source)?.contents_at(&key.tile, key.slot)?.geometry()?;
         contents.result.layer_render_data.bucket(key.bucket)
-    }
-
-    fn bucket_mut(&mut self, key: &BucketKey) -> Option<&mut dyn ErasedBucket> {
-        let contents = self.sources.get_mut(&key.source)?.contents_at_mut(&key.tile, key.slot)?.geometry_mut()?;
-        contents.result.layer_render_data.bucket_mut(key.bucket)
     }
 }

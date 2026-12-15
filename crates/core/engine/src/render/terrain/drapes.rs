@@ -69,6 +69,7 @@ use crate::image::image_store::ImageStore;
 use crate::layer::layer_drawing::ChangedBuckets;
 use crate::layer::layer_type::ErasedEvaluatedLayer;
 use crate::layer::render_layer::{DrapeTile, FrameSourceTiles, RenderLayer};
+use crate::placement::Placements;
 use crate::render::clip_masks::ClipMasks;
 use crate::render::events::Repaint;
 use crate::render::layer_composite::{FrameCopyFormats, LayerComposite};
@@ -370,7 +371,12 @@ impl DrapeKey {
 
     /// Whether a bucket in `changed` is among the key's.
     fn holds(&self, changed: &ChangedBuckets) -> bool {
-        self.tiles.iter().any(|tile| tile.bucket.is_some_and(|bucket| changed.contains(bucket)))
+        self.tiles.iter().any(|tile| {
+            tile.bucket.is_some_and(|bucket| {
+                changed.contains_for(bucket, tile.tile.wrap)
+                    || (tile.source_wrap != tile.tile.wrap && changed.contains_for(bucket, tile.source_wrap))
+            })
+        })
     }
 }
 
@@ -919,7 +925,7 @@ impl Drapes {
     /// layers update in drawing order.
     #[expect(
         clippy::too_many_arguments,
-        reason = "drape layer update needs stack, gpu, parameters, layer, source, lit, and images"
+        reason = "drape layer update needs stack, gpu, parameters, layer, source, lit, images, and placements"
     )]
     pub(crate) fn update_layer(
         &mut self,
@@ -930,6 +936,7 @@ impl Drapes {
         source: Option<FrameSourceTiles<'_>>,
         lit: bool,
         images: &ImageStore,
+        placements: &Placements,
     ) {
         let (globe, tiles) = (self.globe, &self.tiles);
         let style = Arc::clone(&layer.base().style);
@@ -951,7 +958,7 @@ impl Drapes {
             let (unwrapped, size) = (tile.to_unwrapped(), Size::new(*size, *size));
             let mut parameters = parameters.drape(transform, clip_masks, layer_composite, size, unwrapped);
             parameters.drape_lit = lit;
-            let drape = DrapeTile { tile: *tile, globe, tiles };
+            let drape = DrapeTile { tile: *tile, globe, tiles, placements };
             layer.update_drape_draws(gpu, &mut parameters, source, drape, &mut kept.draws, images);
             layers.push(kept);
         }

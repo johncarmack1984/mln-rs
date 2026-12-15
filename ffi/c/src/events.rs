@@ -209,7 +209,6 @@ fn map_payload<'a>(
                 operation: tile_operation(*op),
                 tile_id: mln_tile_id {
                     overscaled_z: u32::from(id.overscaled_z),
-                    wrap: i32::from(id.wrap),
                     canonical_z: u32::from(id.canonical.z),
                     canonical_x: id.canonical.x,
                     canonical_y: id.canonical.y,
@@ -341,7 +340,7 @@ mod tests {
 
     use ::mln_engine::RenderingStats;
     use ::mln_engine::map::RenderFrameStatus;
-    use ::mln_engine::tile::OverscaledTileID;
+    use ::mln_engine::tile::DataTileID;
     use ::mln_style::tile_id::CanonicalTileID;
     use mln_engine::storage::ResourceError;
 
@@ -377,7 +376,7 @@ mod tests {
                 EventSource::Map { id: MapId(3), generation: 9 },
                 RuntimeEventKind::Map(MapEvent::TileAction {
                     op: TileOperation::EndParse,
-                    id: OverscaledTileID::new(4, -1, CanonicalTileID::new(3, 1, 2)),
+                    id: DataTileID::try_new(4, CanonicalTileID::new(3, 1, 2)).unwrap(),
                     source_id: "tiles".into(),
                 }),
             ),
@@ -427,7 +426,7 @@ mod tests {
                 // SAFETY: as above.
                 let action = unsafe { tile.payload.tile_action };
                 assert_eq!(text(action.source_id).0, "tiles");
-                assert_eq!((action.tile_id.overscaled_z, action.tile_id.wrap, action.tile_id.canonical_y), (4, -1, 2));
+                assert_eq!((action.tile_id.overscaled_z, action.tile_id.canonical_y), (4, 2));
 
                 assert_eq!(glyphs.type_, MLN_RUNTIME_EVENT_MAP_GLYPHS_ERROR);
                 assert_eq!(text(glyphs.message), ("no glyphs".to_owned(), true));

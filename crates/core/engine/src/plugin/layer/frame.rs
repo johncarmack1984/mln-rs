@@ -517,22 +517,15 @@ impl TileBackend for EngineTile<'_> {
     }
 
     fn placement_version(&self) -> u64 {
-        match self.inner.data() {
-            DynamicTileData::Geometry { bucket, .. } => bucket.placement_version,
-            _ => 0,
-        }
+        self.inner.placement_version()
     }
 
     fn placement_states(&self) -> Cow<'_, [PlacementItemState]> {
-        match self.inner.data() {
-            DynamicTileData::Geometry { bucket, .. } => Cow::Owned(
-                bucket
-                    .placement_states
-                    .iter()
-                    .map(|s| PlacementItemState { opacity: s.opacity, placed: s.placed })
-                    .collect(),
-            ),
-            _ => Cow::Borrowed(&[]),
+        let states = self.inner.placement_states();
+        if states.is_empty() {
+            Cow::Borrowed(&[])
+        } else {
+            Cow::Owned(states.iter().map(|s| PlacementItemState { opacity: s.opacity, placed: s.placed }).collect())
         }
     }
 }

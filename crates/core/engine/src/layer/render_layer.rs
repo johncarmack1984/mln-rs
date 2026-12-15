@@ -37,7 +37,7 @@ use crate::layer::layer_resource::{DrawResourceRef, HeldResources};
 use crate::layer::layer_type::{ErasedEvaluatedLayer, EvaluatedLayer, entry};
 use crate::layer::tile_input::input::Find;
 use crate::layer::tile_input::{TileData, TileInput};
-use crate::placement::Overlap;
+use crate::placement::{Overlap, Placement, Placements};
 use crate::query::feature_index::{Hit, QueryRegion};
 use crate::render::events::Repaint;
 use crate::render::paint_parameters::{DrawFrameEpochs, PaintParameters};
@@ -170,7 +170,7 @@ impl<'a> FrameSourceTiles<'a> {
         let parent = fade.parent.and_then(|index| {
             let parent = self.tiles.get(index)?;
             let (parent_tile, _) = FrameTile::<L>::find(parent, self.content(index), layer_id);
-            Some((*parent.overscaled_tile_id(), parent_tile.data()?))
+            Some((parent.overscaled_tile_id(), parent_tile.data()?))
         });
         Some(TileFade::new(parent, fade.elapsed, fade.fade_in))
     }
@@ -211,13 +211,15 @@ impl<'a> FrameSourceTiles<'a> {
                 let stamp =
                     self.content(index).zip(view).and_then(|(content, place)| content.stamp(place, &render_tile.mask));
                 TileStamp {
-                    tile: OverscaledTileID { wrap, ..*render_tile.overscaled_tile_id() },
+                    tile: OverscaledTileID { wrap, ..render_tile.overscaled_tile_id() },
+                    source_wrap: render_tile.id.wrap,
                     bucket: stamp.map(|(bucket, _)| bucket),
                     generations: stamp.map_or([0, 0], |(_, generations)| generations),
                 }
             })
             .chain(self.overlapping_occluders(tile, globe).map(|occ| TileStamp {
                 tile: occ.overscale_to(occ.canonical.z),
+                source_wrap: occ.wrap,
                 bucket: None,
                 generations: [0, 0],
             }))
@@ -260,6 +262,9 @@ pub struct LayerUpdateParameters<'a> {
     pub(crate) occluders: &'a [UnwrappedTileID],
     /// The images of the style.
     pub images: &'a ImageStore,
+    /// Per-layer-type placement participants holding the latest committed
+    /// placement state for each world copy.
+    pub(crate) placements: &'a Placements,
     /// The tiles of the frame's layers, as their updates find them, which
     /// the update adds the layer's to: those the encode draws.
     pub(crate) found: &'a mut Vec<FoundTile>,
@@ -585,9 +590,18 @@ pub struct PrepareCx<'a, 'f, L: Layer> {
     /// layer's source, so draws must clip against the stencil buffer rather
     /// than using disjoint shader-side tile clipping.
     has_clip_occluders: bool,
+    /// The renderer's placement participants, holding per-world-copy placement
+    /// state for placing layer types.
+    placements: &'a Placements,
 }
 
-impl<L: Layer> PrepareCx<'_, '_, L> {
+impl<'a, L: Layer> PrepareCx<'a, '_, L> {
+    /// Returns the registered [`Placement`] participant of type `P`, if any.
+    #[must_use]
+    pub fn placement<P: Placement>(&self) -> Option<&'a P> {
+        self.placements.get::<P>()
+    }
+
     /// Whether uncovered ideal regions overlap a rendered ancestor of this
     /// layer's source, so draws cannot assume rendered tiles are disjoint and
     /// must clip against the stencil buffer.
@@ -707,6 +721,7 @@ pub struct DrapeTile<'a> {
     pub(crate) tile: OverscaledTileID,
     pub(crate) globe: bool,
     pub(crate) tiles: &'a [OverscaledTileID],
+    pub(crate) placements: &'a Placements,
 }
 
 /// The draws a layer makes in a frame: the map's, which read the frame's
@@ -1139,6 +1154,7 @@ impl<L: Layer> Hosted<L> {
         tiles: &[FrameTile<'_, L>],
         occluders: &[UnwrappedTileID],
         into: DrawsFor<'_>,
+        placements: &Placements,
     ) {
         let epochs = Self::relevant_epochs(parameters.draw_epochs);
         let is_map = matches!(into, DrawsFor::Map(_));
@@ -1189,6 +1205,7 @@ impl<L: Layer> Hosted<L> {
                 frame: &frame,
                 targets,
                 has_clip_occluders: !occluders.is_empty(),
+                placements,
             },
             tiles,
             draws,
@@ -1341,6 +1358,7 @@ pub trait RenderLayer {
         source: Option<FrameSourceTiles<'_>>,
         targets: &mut SharedTargets,
         images: &ImageStore,
+        placements: &Placements,
     );
 
     /// How the layer meets terrain ([`Layer::TERRAIN`]).
@@ -1645,6 +1663,7 @@ impl<L: Layer> RenderLayer for Hosted<L> {
         source: Option<FrameSourceTiles<'_>>,
         targets: &mut SharedTargets,
         _images: &ImageStore,
+        placements: &Placements,
     ) {
         let stands = L::TERRAIN.stands() && parameters.ground.is_some();
         self.use_projection_variant(ProjectionVariant::new(parameters.view.is_globe(), stands));
@@ -1656,14 +1675,14 @@ impl<L: Layer> RenderLayer for Hosted<L> {
             if L::PICKS_TILES && self.tiles.is_empty() {
                 self.remove_all_draws();
             } else {
-                self.draw(gpu, parameters, &[], &[], DrawsFor::Map(targets));
+                self.draw(gpu, parameters, &[], &[], DrawsFor::Map(targets), placements);
             }
             return;
         }
         match source.map(|source| (source, source.found(self.base.found.clone()))) {
             Some((source, found)) if !found.is_empty() => {
                 let tiles = source.at::<L>(found, self.id());
-                self.draw(gpu, parameters, &tiles, source.occluders(), DrawsFor::Map(targets));
+                self.draw(gpu, parameters, &tiles, source.occluders(), DrawsFor::Map(targets), placements);
             }
             _ => self.remove_all_draws(),
         }
@@ -1738,7 +1757,7 @@ impl<L: Layer> RenderLayer for Hosted<L> {
             if L::PICKS_TILES {
                 self.tiles.set_tiles(drape.tiles.iter().copied());
             }
-            self.draw(gpu, parameters, &[], &[], DrawsFor::Drape(draws, &drape.tile));
+            self.draw(gpu, parameters, &[], &[], DrawsFor::Drape(draws, &drape.tile), drape.placements);
             return;
         }
         let (tiles, occluders) = match source {
@@ -1757,7 +1776,7 @@ impl<L: Layer> RenderLayer for Hosted<L> {
         if tiles.is_empty() {
             draws.clear();
         } else {
-            self.draw(gpu, parameters, &tiles, &occluders, DrawsFor::Drape(draws, &drape.tile));
+            self.draw(gpu, parameters, &tiles, &occluders, DrawsFor::Drape(draws, &drape.tile), drape.placements);
         }
     }
 
@@ -1769,9 +1788,7 @@ impl<L: Layer> RenderLayer for Hosted<L> {
 
     fn handle_wrap_jump(&mut self, wrap_delta: i16) {
         self.tiles.shift_wraps(wrap_delta);
-        if wrap_delta != 0 {
-            self.draws_dirty = true;
-        }
+        self.draws_dirty = true;
     }
 
     fn set_renderable(&mut self, renderable: bool) {

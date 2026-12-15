@@ -144,7 +144,6 @@ impl FeatureSymbols<'_> {
                 key: PoolRange::extend(&mut pools.keys, self.key.bytes()),
                 data_feature_index: self.data_feature_index,
                 height_offset: self.height_offset,
-                cross_tile_id: None,
                 text: text_part,
                 icon: icon_part,
             },
@@ -564,7 +563,7 @@ mod tests {
         let laid_out = layout.run(data.clone()).expect("the layout's buckets");
         laid_out
             .bucket::<SymbolBucket>(layer)
-            .map_or_else(Vec::new, |bucket| bucket.state.symbol_instances.iter().map(|symbol| symbol.anchor).collect())
+            .map_or_else(Vec::new, |bucket| bucket.symbol_instances.iter().map(|symbol| symbol.anchor).collect())
     }
 
     #[test]

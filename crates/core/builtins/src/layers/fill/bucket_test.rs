@@ -75,7 +75,7 @@ fn data_driven_fill_bucket(fill_color: &serde_json::Value) -> FillBucket {
 
 /// Uploads `bucket`, keeping its geometry in `geometry`, through `res`.
 fn upload(bucket: &mut FillBucket, geometry: &mut BucketGeometry, res: &mut Resources<'_>) {
-    bucket.upload(&mut Upload::geometry(geometry, &[], res));
+    bucket.upload(&mut Upload::geometry(geometry, res));
 }
 
 #[test]
@@ -136,33 +136,6 @@ fn a_fill_bucket_frees_its_outlines_and_stores_the_kind_it_draws() {
         } else {
             assert!(bucket_indexes(&geometry, &bucket.basic_lines).is_some());
         }
-    });
-}
-
-// The buckets of a tile's world copy are copies of the tile's, and the
-// upload of either shares what the other moved into the context's stores,
-// freeing its own data.
-#[test]
-fn world_copies_share_their_buckets_stored_geometry() {
-    let mut bucket = data_driven_fill_bucket(&serde_json::json!(["to-color", ["get", "c"]]));
-    let mut copy = bucket.clone();
-    with_resources(|res| {
-        let mut copy_geometry = BucketGeometry::default();
-        upload(&mut copy, &mut copy_geometry, res);
-        let mut geometry = BucketGeometry::default();
-        bucket.upload(&mut Upload::geometry(&mut geometry, &[&copy_geometry], res));
-
-        assert!(bucket.vertices.is_moved() && bucket.vertices.data().is_empty());
-        assert!(bucket.triangles.is_moved() && bucket.triangles.data().is_empty());
-        let vertices = bucket_vertices(&geometry, &bucket.vertices);
-        assert!(vertices.is_some() && vertices == bucket_vertices(&copy_geometry, &copy.vertices));
-        let indexes = bucket_indexes(&geometry, &bucket.triangles);
-        assert!(indexes.is_some() && indexes == bucket_indexes(&copy_geometry, &copy.triangles));
-        let mut paint = |bucket: &FillBucket, geometry: &BucketGeometry| {
-            let buffer = &bucket.paint_property_binders.get("fill").unwrap().interleaved_vertex_buffer;
-            paint_vertices(res, geometry, buffer, false)
-        };
-        assert_eq!(paint(&bucket, &geometry), paint(&copy, &copy_geometry));
     });
 }
 

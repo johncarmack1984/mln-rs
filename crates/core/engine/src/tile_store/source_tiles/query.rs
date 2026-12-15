@@ -1,18 +1,13 @@
-//! Rendered/source feature queries and world-wrap transitions for [`SourceTiles`].
+//! Rendered and source feature queries for [`SourceTiles`].
 
-use std::collections::{BTreeMap, BTreeSet};
-
-use mln_style::collections::VecMap;
 use mln_style::crs::WorldMapping;
 use mln_style::{constants, sort};
 
-use super::{Rendered, Slot, SourceTiles, TileFade};
+use super::SourceTiles;
 use crate::camera::VerticalPerspectiveProjection;
 use crate::query::feature_index::map_aligned_padding_scale;
-use crate::tile::{OverscaledTileID, UnwrappedTileID};
+use crate::tile::{DataTileID, UnwrappedTileID};
 use crate::tile_store::contents::{Contents, RenderedFeatureQuery};
-use crate::tile_store::store::StoreContext;
-use crate::tile_store::tile_mut::retire;
 
 impl SourceTiles {
     /// The features the source's rendered tiles draw in `query.screen`, screen
@@ -162,7 +157,7 @@ impl SourceTiles {
 
         // Sorted by (z, y, x, wrap), so that a tile's world copies follow
         // one another.
-        let mut sorted_tiles: Vec<(&UnwrappedTileID, &OverscaledTileID)> =
+        let mut sorted_tiles: Vec<(&UnwrappedTileID, &DataTileID)> =
             self.rendered.iter().map(|(id, entry)| (id, &entry.key)).collect();
         sorted_tiles.sort_by_key(|(id, _)| (id.canonical.z, id.canonical.y, id.canonical.x, id.wrap));
 
@@ -229,8 +224,9 @@ impl SourceTiles {
                     query_geometry.iter().map(|c| TileCoordinate::to_geometry_coordinate(copy, c)).collect();
 
                 let mut found = crate::query::feature_index::QueryResults::default();
+                let copy_id = copy.overscale_to(tile.id.overscaled_z);
                 contents.query_rendered_features(
-                    &tile.id,
+                    &copy_id,
                     &mut found,
                     &tile_space_query_geometry,
                     whole_tiles,
@@ -291,131 +287,5 @@ impl SourceTiles {
             }
         }
         Ok(result)
-    }
-
-    /// On the full globe every tile lives at wrap 0. When a view returns from
-    /// the Mercator handover, move any cover tile left at another wrap back to
-    /// wrap 0 instead of loading it again.
-    pub(super) fn normalize_globe_wraps(&mut self, ctx: &mut StoreContext) {
-        if !self.cover().any(|tile| tile.id.wrap != 0) {
-            return;
-        }
-        let non_zero: Vec<OverscaledTileID> = self.cover().map(|tile| tile.id).filter(|id| id.wrap != 0).collect();
-        for id in non_zero {
-            let target = id.unwrap_to(0);
-            if self.tiles.get(&target).is_some_and(|slot| !slot.place.is_cached()) {
-                continue;
-            }
-            let rendered_id = id.to_unwrapped();
-            self.rekey(&id, target, ctx);
-            if let Some(entry) = self.rendered.remove(&rendered_id) {
-                let fade =
-                    entry.fade.map(|fade| TileFade { parent: fade.parent.map(|parent| parent.unwrap_to(0)), ..fade });
-                self.rendered.entry(target.to_unwrapped()).or_insert(Rendered { key: target, fade, ..entry });
-            }
-        }
-    }
-
-    /// While the globe blends into Mercator, tiles follow the world copy the
-    /// center has reached. A tile the cover now wants under another wrap moves
-    /// there instead of loading again, which would leave its part of the globe
-    /// bare until it did.
-    pub(super) fn move_tiles_to_wanted_wraps(
-        &mut self,
-        ideal_tiles: &[OverscaledTileID],
-        pan_tiles: &[OverscaledTileID],
-        ctx: &mut StoreContext,
-    ) {
-        let mut wanted: BTreeSet<OverscaledTileID> = ideal_tiles.iter().copied().collect();
-        wanted.extend(pan_tiles.iter().copied());
-        for id in &wanted {
-            if self.tiles.get(id).is_some_and(|slot| !slot.place.is_cached()) {
-                continue;
-            }
-            let Some(loaded) = self
-                .cover()
-                .find(|tile| {
-                    tile.id.overscaled_z == id.overscaled_z
-                        && tile.id.canonical == id.canonical
-                        && !wanted.contains(&tile.id)
-                })
-                .map(|tile| tile.id)
-            else {
-                continue;
-            };
-            let rendered_id = loaded.to_unwrapped();
-            self.rekey(&loaded, *id, ctx);
-            // An entry already at the key stays.
-            if let Some(entry) = self.rendered.remove(&rendered_id) {
-                self.rendered.entry(id.to_unwrapped()).or_insert(Rendered { key: *id, ..entry });
-            }
-        }
-    }
-
-    /// Reassigns the cover's tiles' wrap values when the map pans by whole
-    /// worlds.
-    ///
-    /// On top of the regular z/x/y values, `TileIDs` have a `wrap` value that
-    /// specify which copy of the world the tile belongs to. For example, at
-    /// `lng: 10` you might render z/x/y/0 while at `lng: 370` you would
-    /// render z/x/y/1.
-    ///
-    /// When lng values get wrapped (going from `lng: 370` to `long: 10`) you
-    /// expect to see the same thing on the screen (370 degrees and 10
-    /// degrees is the same place in the world) but all the `TileIDs` will have
-    /// different wrap values.
-    ///
-    /// In order to make this transition seamless, we calculate the rounded
-    /// difference of "worlds" between the last frame and the current frame.
-    /// If the map panned by a world, then we can assign all the tiles new
-    /// `TileIDs` with updated wrap values. For example, assign z/x/y/1 a new
-    /// id: z/x/y/0. It is the same tile, just rendered in a different
-    /// position.
-    ///
-    /// This enables us to reuse the tiles at more ideal locations and
-    /// prevent flickering.
-    pub(crate) fn handle_wrap_jump(&mut self, lng: f32, ctx: &mut StoreContext) {
-        let lng_difference = lng - self.prev_lng;
-        let world_difference = lng_difference / 360.0f32;
-        let wrap_delta = world_difference.round() as i16;
-        self.prev_lng = lng;
-        if wrap_delta == 0 {
-            return;
-        }
-
-        let cover: Vec<OverscaledTileID> = self.cover().map(|tile| tile.id).collect();
-        let mut moved: Vec<Slot> = Vec::with_capacity(cover.len());
-        let mut key_map: BTreeMap<OverscaledTileID, OverscaledTileID> = BTreeMap::new();
-        for id in cover {
-            if let Some(mut slot) = self.tiles.remove(&id) {
-                let new_id = id.unwrap_to(id.wrap.wrapping_add(wrap_delta));
-                key_map.insert(id, new_id);
-                slot.tile.id = new_id;
-                moved.push(slot);
-            }
-        }
-        for slot in moved {
-            let id = slot.tile.id;
-            match self.tiles.get(&id) {
-                // A cached tile at the id makes way for the cover's.
-                Some(existing) if existing.place.is_cached() => self.release(&id, ctx),
-                // `emplace` keeps the first tile with an id.
-                Some(_) => {
-                    retire(&self.info, slot.tile, ctx);
-                    continue;
-                }
-                None => {}
-            }
-            self.tiles.insert(id, slot);
-        }
-
-        let mut new_render_tiles: VecMap<UnwrappedTileID, Rendered> = VecMap::default();
-        for (id, entry) in std::mem::take(&mut self.rendered) {
-            let new_id = id.unwrap_to(id.wrap.wrapping_add(wrap_delta));
-            let moved = |key: OverscaledTileID| key_map.get(&key).copied().unwrap_or(key);
-            let fade = entry.fade.map(|fade| TileFade { parent: fade.parent.map(moved), ..fade });
-            new_render_tiles.entry(new_id).or_insert(Rendered { key: moved(entry.key), fade, ..entry });
-        }
-        self.rendered = new_render_tiles;
     }
 }

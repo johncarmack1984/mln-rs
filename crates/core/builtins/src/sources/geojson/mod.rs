@@ -24,7 +24,7 @@ use mln_engine::exec::pool::TaskGroup;
 use mln_engine::query::FeatureExtensionValue;
 use mln_engine::source::{
     Cover, Described, Fetch, Load, LoadContext, OfflineResources, OriginUpdate, Replier, Respond, SourceType, Supply,
-    TileOrigin, TilePayload, WorldCopy,
+    TileOrigin, TilePayload,
 };
 use mln_engine::storage::Data;
 use mln_engine::tile::{FeatureParts, TileData};
@@ -575,7 +575,7 @@ impl TileOrigin for GeoJsonOrigin {
         })
     }
 
-    fn start(&mut self, cx: &mut LoadContext<'_, '_, TileData>, _copy: Option<WorldCopy<'_, TileLoad>>) -> TileLoad {
+    fn start(&mut self, cx: &mut LoadContext<'_, '_, TileData>) -> TileLoad {
         let mut tile = TileLoad::default();
         self.load(&mut tile, cx, false);
         tile

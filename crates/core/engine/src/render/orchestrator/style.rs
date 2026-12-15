@@ -219,6 +219,7 @@ impl RenderOrchestrator {
                 contents: source_contents,
                 occluders,
                 images: self.tile_store.images(),
+                placements: &self.placements,
                 found: &mut self.found_tiles,
             });
             let tiles = source.map(|source| {
@@ -767,8 +768,7 @@ impl RenderOrchestrator {
             self.layers.get(index as usize).is_some_and(|layer| layer.base().evaluation.reads_collision_shapes)
         });
         self.placements.record_tested(reads_collision_shapes);
-        let placed =
-            self.placements.place(update_parameters, self.terrain.ground(), &mut self.tile_store, fading_tiles);
+        let placed = self.placements.place(update_parameters, self.terrain.ground(), &self.tile_store, fading_tiles);
         frame.collision_shapes = self.placements.tested();
         frame.placement_changed = placed.changed;
         frame.symbol_fade_change = placed.fade;

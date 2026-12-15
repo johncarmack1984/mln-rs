@@ -18,14 +18,14 @@ use crate::camera::{Elevation, TileProjector, VerticalPerspectiveProjection, Vie
 use crate::geo::ScreenCoordinate;
 use crate::render::terrain::cover::{TerrainCover, dem_contents, place_in, world_copy};
 use crate::tile::dem::{self, DemCoords, DemUnpack};
-use crate::tile::{OverscaledTileID, UnwrappedTileID};
+use crate::tile::{DataTileID, OverscaledTileID, UnwrappedTileID};
 use crate::tile_store::dem::DemContents;
 use crate::tile_store::source_tiles::SourceTiles;
 
 /// The DEM a terrain tile drew with.
 struct DrawnDem {
     /// The DEM tile it read.
-    id: OverscaledTileID,
+    id: DataTileID,
     /// The DEM tile's bordered image, `dim + 4` texels a side.
     image: Arc<PremultipliedImage>,
     /// Monotonic identity of `image`'s contents.
@@ -42,7 +42,7 @@ struct DrawnDem {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct DrawnTileStamp {
     tile: OverscaledTileID,
-    dem: Option<(OverscaledTileID, DemCoords, u64)>,
+    dem: Option<(DataTileID, DemCoords, u64)>,
 }
 
 /// Identity of the subset of a [`TerrainElevation`] surface that overlaps one
@@ -229,7 +229,7 @@ fn dem_subrect_range(
 
 /// The DEM that a tile of `cover` bound, as `dem`, the terrain source's
 /// tiles, hold it.
-fn drawn_dem(dem: Option<&SourceTiles>, bound: Option<(OverscaledTileID, DemCoords)>) -> Option<DrawnDem> {
+fn drawn_dem(dem: Option<&SourceTiles>, bound: Option<(DataTileID, DemCoords)>) -> Option<DrawnDem> {
     let (id, coords) = bound?;
     let data = dem_contents(dem?.tile(&id)?)?.dem();
     let dim = u32::try_from(data.dim).ok()?;
@@ -272,7 +272,7 @@ impl TerrainElevation {
         let (tiles, mask) = ((1u32 << dz) as f32, (1u32 << dz) - 1);
         let (x, y) = ((tile.canonical.x & mask) as f32, (tile.canonical.y & mask) as f32);
         let coords = DemCoords { scale: 1.0 / tiles, offset: [x / tiles, y / tiles] };
-        let dem_tile = DrawnDem { id: dem_id, image, image_id: dem.image_id(), dim, coords, min, max };
+        let dem_tile = DrawnDem { id: dem_id.data_id(), image, image_id: dem.image_id(), dim, coords, min, max };
         let tiles = vec![DrawnTile { id: tile, dem: Some(dem_tile), drawn: true }];
         TerrainElevation::of_drawn(tiles, DemUnpack::of(dem.encoding), exaggeration, WorldMapping::default(), false)
     }
@@ -979,7 +979,7 @@ mod tests {
         let id = OverscaledTileID::new(0, 0, CanonicalTileID::new(0, 0, 0));
         let (min, max) = dem.range();
         let drawn_dem = DrawnDem {
-            id,
+            id: id.data_id(),
             image: Arc::clone(dem.shared_image()),
             image_id: dem.image_id(),
             dim: dim as u32,

@@ -8,7 +8,7 @@ use mln_rs::mln_engine::TileOperation;
 use mln_rs::mln_engine::camera::CameraOptions;
 use mln_rs::mln_engine::map::{MapEvent, MapMode};
 use mln_rs::mln_engine::storage::Response;
-use mln_rs::mln_engine::tile::OverscaledTileID;
+use mln_rs::mln_engine::tile::DataTileID;
 use mln_rs::mln_style::bitmap::PremultipliedImage;
 use mln_rs::mln_style::size::Size;
 
@@ -16,7 +16,7 @@ use crate::support::{StillMap, StillOptions, fixtures_root, ll, read_bytes, read
 
 /// The tiles of `source`, or of every source, that the map started to parse
 /// after the first `from` of its events.
-fn parsed_since(map: &StillMap, from: usize, source: Option<&str>) -> Vec<OverscaledTileID> {
+fn parsed_since(map: &StillMap, from: usize, source: Option<&str>) -> Vec<DataTileID> {
     map.events[from..]
         .iter()
         .filter_map(|event| match event {
@@ -32,7 +32,7 @@ fn parsed_since(map: &StillMap, from: usize, source: Option<&str>) -> Vec<Oversc
 
 /// Renders a still image, and returns the tiles of `source`, or of every
 /// source, that the map started to parse for it.
-fn render_parsing(map: &mut StillMap, source: Option<&str>) -> Vec<OverscaledTileID> {
+fn render_parsing(map: &mut StillMap, source: Option<&str>) -> Vec<DataTileID> {
     let from = map.events.len();
     map.render();
     parsed_since(map, from, source)
@@ -62,18 +62,18 @@ fn the_globes_hand_off_lays_its_tiles_out_again_once() {
     map.jump(CameraOptions { center: Some(center), zoom: Some(10.5), ..Default::default() });
     let first_visit = render_parsing(&mut map, Some("mapbox"));
     assert!(globe_rendering(&map));
-    assert_ne!(first_visit, Vec::<OverscaledTileID>::new());
+    assert_ne!(first_visit, Vec::<DataTileID>::new());
 
     // Zoom 12.5 is Mercator. The zoom 10 tiles stay on screen while their
     // children load.
     map.jump(CameraOptions { center: Some(center), zoom: Some(12.5), ..Default::default() });
     let parsed = render_parsing(&mut map, Some("mapbox"));
     assert!(!globe_rendering(&map));
-    let on_screen = OverscaledTileID::with_zxy(10, 0, 10, 163, 395);
+    let on_screen = DataTileID::from_zxy(10, 163, 395);
     assert!(first_visit.contains(&on_screen) && parsed.contains(&on_screen), "{parsed:?}");
 
     let again = render_parsing(&mut map, Some("mapbox"));
-    assert_eq!(again, Vec::<OverscaledTileID>::new());
+    assert_eq!(again, Vec::<DataTileID>::new());
 }
 
 /// The globe's zoom 0 tile takes the wrap of the world copy that the center
@@ -94,9 +94,9 @@ fn the_globe_keeps_its_tiles_across_the_antimeridian() {
     map.jump(CameraOptions { center: Some(ll(0.0, 179.0)), zoom: Some(0.0), ..Default::default() });
     let parsed = render_parsing(&mut map, None);
     assert!(globe_rendering(&map));
-    assert_ne!(parsed, Vec::<OverscaledTileID>::new());
+    assert_ne!(parsed, Vec::<DataTileID>::new());
     for id in &parsed {
-        assert_eq!(OverscaledTileID::with_zxy(0, 0, 0, 0, 0), *id);
+        assert_eq!(DataTileID::from_zxy(0, 0, 0), *id);
     }
 
     map.jump(CameraOptions { center: Some(ll(0.0, 181.0)), ..Default::default() });

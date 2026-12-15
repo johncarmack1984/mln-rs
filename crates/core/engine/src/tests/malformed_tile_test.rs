@@ -24,7 +24,7 @@ use crate::layer::layer_type::{ErasedEvaluatedLayer, EvaluatedLayer};
 use crate::map::MapMode;
 use crate::storage::stub_file_source::{ResponseType, StubFileSource};
 use crate::storage::{FileSource, Kind, Response};
-use crate::tile::OverscaledTileID;
+use crate::tile::DataTileID;
 use crate::tile::vector_tile_test::{bytes_field, mutate, mutation, varint, varint_field};
 use crate::tile_store::store::StoreEvent;
 use crate::tile_store::tile_parameters::TileParameters;
@@ -276,7 +276,7 @@ fn query_of_a_bad_value_is_an_error() {
         &mut result,
         &crate::query::SourceQueryOptions::default(),
         None,
-        &OverscaledTileID::from_zxy(0, 0, 0),
+        &DataTileID::from_zxy(0, 0, 0),
         &mln_style::crs::WorldMapping::default(),
     )
     .unwrap_err();

@@ -30,7 +30,7 @@ use crate::text::glyph_store::ShapeResults;
 use crate::text::tagged_string::font_stack_hash;
 #[cfg(feature = "mlt")]
 use crate::tile::MltTile;
-use crate::tile::{MvtTile, OverscaledTileID, TileData};
+use crate::tile::{DataTileID, MvtTile, TileData};
 use crate::tile_store::contents::LayoutResult;
 use crate::worker::job::{
     DataCache, DataInput, DataKey, Job, JobId, JobResult, LayoutJob, LayoutOutput, Run, SourceKey, SourceStyle,
@@ -92,7 +92,7 @@ fn style_in(layers: &[Arc<dyn ErasedEvaluatedLayer>], world: WorldMapping) -> Ar
 
 /// The job id of tile 0/0/0's `generation`.
 fn id(generation: u64) -> JobId {
-    let tile = TileKey { source: SourceKey(1), id: OverscaledTileID::new(0, 0, CanonicalTileID::new(0, 0, 0)) };
+    let tile = TileKey { source: SourceKey(1), id: DataTileID::new(0, CanonicalTileID::new(0, 0, 0)) };
     JobId::Tile { tile, generation }
 }
 

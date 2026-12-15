@@ -35,7 +35,7 @@ pub use mvt::{MvtFeature, MvtLayer, MvtTile};
 pub(crate) use mvt::{MvtKeyCodes, group_from_mvt_codes};
 pub use tile_data::{Feature, FeatureGroups, FeatureParts, GeoJsonFeature, TileData, TileLayer, WholePolygon};
 pub(crate) use tile_data::{LayerSource, TileLayers};
-pub use tile_id::{OverscaledTileID, UnwrappedTileID};
+pub use tile_id::{DataTileID, OverscaledTileID, UnwrappedTileID};
 
 #[cfg(test)]
 pub(crate) mod vector_tile_test;

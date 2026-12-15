@@ -69,6 +69,7 @@ use crate::layer::render_layer::{
 use crate::layer::tile_input::RasterTile;
 use crate::layer::tile_layout::{Built, Resolved};
 use crate::map::MapMode;
+use crate::placement::{DynamicPlacement, Placements};
 use crate::query::feature_index::{FeatureIndexBuilder, Hit, QueryRegion};
 use crate::render::events::Repaint;
 use crate::render::paint_parameters::PaintParameters;
@@ -320,8 +321,8 @@ pub struct DynamicCollisionItem {
     pub feature_index: u32,
 }
 
-/// Per-item placement state written into a [`DynamicBucket`] by engine
-/// placement.
+/// Per-item placement state tracked by engine placement for a [`DynamicBucket`]
+/// world copy.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct DynamicPlacementState {
@@ -354,15 +355,6 @@ pub struct DynamicBucket {
     pub collision_items: Vec<DynamicCollisionItem>,
     /// Leader style layer ID of the layout group that produced this bucket.
     pub bucket_leader_id: String,
-    /// Render-thread bucket instance id assigned by `DynamicPlacement`.
-    #[wire(skip)]
-    pub(crate) bucket_instance_id: u32,
-    /// Monotonic version incremented whenever `placement_states` changes.
-    #[wire(skip)]
-    pub placement_version: u64,
-    /// Latest per-item placement state (parallel to `collision_items`).
-    #[wire(skip)]
-    pub placement_states: Vec<DynamicPlacementState>,
 }
 
 impl DynamicBucket {
@@ -617,6 +609,8 @@ pub struct DynamicFrameTile<'a> {
     tile: &'a RenderTile,
     wrap: i16,
     data: DynamicTileData<'a>,
+    placement_version: u64,
+    placement_states: &'a [DynamicPlacementState],
 }
 
 impl<'a> DynamicFrameTile<'a> {
@@ -627,7 +621,7 @@ impl<'a> DynamicFrameTile<'a> {
 
     #[must_use]
     pub fn id(&self) -> OverscaledTileID {
-        *self.tile.overscaled_tile_id()
+        self.tile.overscaled_tile_id()
     }
 
     #[must_use]
@@ -638,6 +632,16 @@ impl<'a> DynamicFrameTile<'a> {
     #[must_use]
     pub fn data(&self) -> DynamicTileData<'a> {
         self.data
+    }
+
+    #[must_use]
+    pub fn placement_version(&self) -> u64 {
+        self.placement_version
+    }
+
+    #[must_use]
+    pub fn placement_states(&self) -> &'a [DynamicPlacementState] {
+        self.placement_states
     }
 
     #[must_use]
@@ -1648,6 +1652,10 @@ impl RenderLayer for DynamicHosted {
             return;
         }
         let start = parameters.found.len();
+        let placement = parameters
+            .placements
+            .get_by_layer_type(layer_type.config.style.info().name)
+            .and_then(|p| p.downcast_ref::<DynamicPlacement>());
         let mut frame_tiles: SmallVec<[DynamicFrameTile<'_>; 64]> = SmallVec::new();
         if let Some((source_tiles, order)) = parameters.tiles(layer_type.config.tile_order) {
             let layer_id = base.style.base().id.as_str();
@@ -1660,8 +1668,20 @@ impl RenderLayer for DynamicHosted {
                     Some((data, place)) => (data, Some(place)),
                     None => (DynamicTileData::None, None),
                 };
+                let (placement_version, placement_states) = match (data, placement) {
+                    (DynamicTileData::Geometry { bucket_id, .. }, Some(placement)) => {
+                        placement.bucket_state(bucket_id, tile.id.wrap).unwrap_or((0, &[]))
+                    }
+                    _ => (0, &[][..]),
+                };
                 base.passes |= data.render_passes();
-                frame_tiles.push(DynamicFrameTile { tile, wrap: tile.id.wrap, data });
+                frame_tiles.push(DynamicFrameTile {
+                    tile,
+                    wrap: tile.id.wrap,
+                    data,
+                    placement_version,
+                    placement_states,
+                });
                 parameters.found.push(FoundTile { tile: index, view });
             }
         }
@@ -1679,6 +1699,7 @@ impl RenderLayer for DynamicHosted {
         source: Option<FrameSourceTiles<'_>>,
         targets: &mut SharedTargets,
         images: &ImageStore,
+        placements: &Placements,
     ) {
         let stands = self.layer_type.config.terrain.stands() && parameters.ground.is_some();
         self.use_projection_variant(ProjectionVariant::new(parameters.view.is_globe(), stands));
@@ -1694,6 +1715,9 @@ impl RenderLayer for DynamicHosted {
             return;
         }
         let found_range = self.base.found();
+        let placement = placements
+            .get_by_layer_type(self.layer_type.config.style.info().name)
+            .and_then(|p| p.downcast_ref::<DynamicPlacement>());
         match source.map(|source| (source, source.found(found_range))) {
             Some((source, found)) if !found.is_empty() => {
                 let layer_type = self.layer_type;
@@ -1706,7 +1730,19 @@ impl RenderLayer for DynamicHosted {
                             .zip(view)
                             .and_then(|(content, place)| dynamic_tile_data_at(content, place, layer_type))
                             .unwrap_or(DynamicTileData::None);
-                        Some(DynamicFrameTile { tile: render_tile, wrap: render_tile.id.wrap, data })
+                        let (placement_version, placement_states) = match (data, placement) {
+                            (DynamicTileData::Geometry { bucket_id, .. }, Some(placement)) => {
+                                placement.bucket_state(bucket_id, render_tile.id.wrap).unwrap_or((0, &[]))
+                            }
+                            _ => (0, &[][..]),
+                        };
+                        Some(DynamicFrameTile {
+                            tile: render_tile,
+                            wrap: render_tile.id.wrap,
+                            data,
+                            placement_version,
+                            placement_states,
+                        })
                     })
                     .collect();
                 self.draw(gpu, parameters, &tiles, source.occluders(), DynamicDrawsFor::Map(targets), images);
@@ -1777,6 +1813,10 @@ impl RenderLayer for DynamicHosted {
             return;
         }
         let layer_type = self.layer_type;
+        let placement = drape
+            .placements
+            .get_by_layer_type(self.layer_type.config.style.info().name)
+            .and_then(|p| p.downcast_ref::<DynamicPlacement>());
         let (tiles, occluders): (SmallVec<[DynamicFrameTile<'_>; 64]>, SmallVec<[UnwrappedTileID; 16]>) = match source {
             Some(source) => {
                 let drape_id = drape.tile.to_unwrapped();
@@ -1789,7 +1829,14 @@ impl RenderLayer for DynamicHosted {
                             .zip(view)
                             .and_then(|(content, place)| dynamic_tile_data_at(content, place, layer_type))
                             .unwrap_or(DynamicTileData::None);
-                        DynamicFrameTile { tile: render_tile, wrap, data }
+                        let (placement_version, placement_states) = match (data, placement) {
+                            (DynamicTileData::Geometry { bucket_id, .. }, Some(placement)) => placement
+                                .bucket_state(bucket_id, wrap)
+                                .or_else(|| placement.bucket_state(bucket_id, render_tile.id.wrap))
+                                .unwrap_or((0, &[])),
+                            _ => (0, &[][..]),
+                        };
+                        DynamicFrameTile { tile: render_tile, wrap, data, placement_version, placement_states }
                     })
                     .collect();
                 let occluders = if source.occluders().is_empty() {
@@ -2123,7 +2170,7 @@ mod tests {
         crate::tests::with_context(|gpu, context| {
             let mut geometry = BucketGeometry::default();
             let mut res = Resources::new(gpu, context);
-            let mut up = Upload::geometry(&mut geometry, &[], &mut res);
+            let mut up = Upload::geometry(&mut geometry, &mut res);
             decoded.upload(&mut up);
             let decoded_binder = decoded.binders.get("b").unwrap();
             let verts = crate::layer::paint_vertices(

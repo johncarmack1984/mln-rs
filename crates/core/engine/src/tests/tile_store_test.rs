@@ -28,7 +28,7 @@ use crate::storage::response::{Reason, ResourceError};
 use crate::storage::stub_file_source::{ResponseType, StubFileSource};
 use crate::tests::{OneTile, dem_png, map_settings, origin_of, png, style, tile_store, tileset_tile};
 use crate::tile::dem_data::DEMData;
-use crate::tile::{OverscaledTileID, TileData};
+use crate::tile::{DataTileID, TileData};
 use crate::tile_store::contents::Contents;
 use crate::tile_store::inbox::TileEvent;
 use crate::tile_store::pipeline::LayoutWork;
@@ -98,14 +98,14 @@ impl Test {
         let file_source = Arc::<StubFileSource>::clone(file_source);
         let store = tile_store(&self.pool, workers);
         let source = vector_source(Tileset { tiles: vec!["tiles".to_owned()], ..Default::default() });
-        let id = OverscaledTileID::from_zxy(0, 0, 0);
+        let id = DataTileID::from_zxy(0, 0, 0);
         OneTile::with_origin(store, &source, Some(file_source), &[id], MapMode::Static)
     }
 
     /// Tile 0/0/0 of a source of its own, whose jobs run on `workers`.
     fn tile(&self, workers: Box<dyn TileWorkers>) -> OneTile {
         let store = tile_store(&self.pool, workers);
-        OneTile::new(store, SourceKind::Geometry, OverscaledTileID::from_zxy(0, 0, 0), MapMode::Static)
+        OneTile::new(store, SourceKind::Geometry, DataTileID::from_zxy(0, 0, 0), MapMode::Static)
     }
 }
 
@@ -146,7 +146,7 @@ fn begin_load(tile: &mut OneTile) -> u64 {
 
 /// A reply to load `load` of tile `id` of source `key` that gives the tile
 /// `data`.
-fn data_reply(key: crate::worker::job::SourceKey, id: OverscaledTileID, load: u64, data: TileData) -> TileEvent {
+fn data_reply(key: crate::worker::job::SourceKey, id: DataTileID, load: u64, data: TileData) -> TileEvent {
     TileEvent::Load {
         tile: TileKey { source: key, id },
         load,
@@ -472,7 +472,7 @@ fn a_replaced_source_takes_nothing_meant_for_the_old_one() {
     let (source, ctx) = tile.store.source_mut(new_key).expect("the source");
     let file_source_dyn = Arc::<StubFileSource>::clone(&file_source);
     source.update_origin(&new_source, ctx, &map_settings(MapMode::Static, Some(file_source_dyn)), false);
-    source.add_tile(id, params, false, ctx).expect("a tile");
+    source.add_tile(id, params, ctx).expect("a tile");
     tile.key = new_key;
     tile.set_style(&style(&layers));
 
@@ -502,7 +502,7 @@ fn a_replaced_source_takes_nothing_meant_for_the_old_one() {
 fn dems_fill_their_neighbours_borders_as_they_arrive() {
     let test = Test::new();
     let store = tile_store(&test.pool, Box::new(InlineWorkers));
-    let (left, right) = (OverscaledTileID::from_zxy(1, 0, 0), OverscaledTileID::from_zxy(1, 1, 0));
+    let (left, right) = (DataTileID::from_zxy(1, 0, 0), DataTileID::from_zxy(1, 1, 0));
     let mut tiles = OneTile::new(store, SourceKind::RasterDem, right, MapMode::Static);
     tiles.add(left);
     // Each update starts the decode, whose reply the next takes in.
@@ -518,7 +518,7 @@ fn dems_fill_their_neighbours_borders_as_they_arrive() {
 
     // The world's one tile at zoom 0 is in the first and the last row.
     let store = tile_store(&test.pool, Box::new(InlineWorkers));
-    let root = OverscaledTileID::from_zxy(0, 0, 0);
+    let root = DataTileID::from_zxy(0, 0, 0);
     let mut root_tile = OneTile::new(store, SourceKind::RasterDem, root, MapMode::Static);
     root_tile.set_image(&root, Some(png(16, 16)));
     root_tile.update();
@@ -527,7 +527,7 @@ fn dems_fill_their_neighbours_borders_as_they_arrive() {
 }
 
 /// The DEMs of tiles `left` and `right`, neighbours in a row.
-fn dems<'a>(tiles: &'a OneTile, left: &OverscaledTileID, right: &OverscaledTileID) -> [&'a DEMData; 2] {
+fn dems<'a>(tiles: &'a OneTile, left: &DataTileID, right: &DataTileID) -> [&'a DEMData; 2] {
     [left, right].map(|id| match tiles.tile_at(id).contents() {
         Some(Contents::Dem(dem)) => dem.dem(),
         _ => panic!("a DEM"),
@@ -536,7 +536,7 @@ fn dems<'a>(tiles: &'a OneTile, left: &OverscaledTileID, right: &OverscaledTileI
 
 /// Asserts that each of the DEMs of `left` and `right` has the other's edge
 /// as its border.
-fn assert_borders_match(tiles: &OneTile, left: &OverscaledTileID, right: &OverscaledTileID) {
+fn assert_borders_match(tiles: &OneTile, left: &DataTileID, right: &DataTileID) {
     let [left_dem, right_dem] = dems(tiles, left, right);
     for y in 0..16 {
         assert_eq!(left_dem.get(16, y), right_dem.get(0, y), "row {y} of the left tile's inner border");
@@ -552,7 +552,7 @@ fn assert_borders_match(tiles: &OneTile, left: &OverscaledTileID, right: &Oversc
 fn a_reloaded_dem_refills_both_borders() {
     let test = Test::new();
     let store = tile_store(&test.pool, Box::new(InlineWorkers));
-    let (left, right) = (OverscaledTileID::from_zxy(1, 0, 0), OverscaledTileID::from_zxy(1, 1, 0));
+    let (left, right) = (DataTileID::from_zxy(1, 0, 0), DataTileID::from_zxy(1, 1, 0));
     let mut tiles = OneTile::new(store, SourceKind::RasterDem, right, MapMode::Static);
     tiles.add(left);
     for id in [left, right] {
@@ -575,13 +575,13 @@ fn a_reloaded_dem_refills_both_borders() {
 }
 
 /// At zoom 1 a tile's neighbour across the antimeridian is the row's other
-/// tile, in the next world copy: the borders there fill from it.
+/// canonical tile: the borders there fill from it.
 #[test]
 fn dem_borders_across_the_antimeridian_at_zoom_1() {
     let test = Test::new();
     let store = tile_store(&test.pool, Box::new(InlineWorkers));
-    let west = OverscaledTileID::with_zxy(1, -1, 1, 1, 0);
-    let east = OverscaledTileID::from_zxy(1, 0, 0);
+    let west = DataTileID::from_zxy(1, 1, 0);
+    let east = DataTileID::from_zxy(1, 0, 0);
     let mut tiles = OneTile::new(store, SourceKind::RasterDem, east, MapMode::Static);
     tiles.add(west);
     for (id, seed) in [(west, 1), (east, 2)] {
@@ -760,15 +760,15 @@ fn a_tile_lays_out_again_once_a_failed_glyph_range_loads() {
     let test = Test::new();
     let file_source = Arc::new(StubFileSource::new(ResponseType::Manual));
     let store = tile_store(&test.pool, Box::new(InlineWorkers));
-    let first = OverscaledTileID::from_zxy(1, 0, 0);
-    let second = OverscaledTileID::from_zxy(1, 1, 0);
+    let first = DataTileID::from_zxy(1, 0, 0);
+    let second = DataTileID::from_zxy(1, 1, 0);
     let mut tiles = OneTile::new(store, SourceKind::Geometry, first, MapMode::Continuous);
     tiles.add(second);
     let glyph_source = Arc::<StubFileSource>::clone(&file_source);
     tiles.store.set_file_source(Some(glyph_source));
     tiles.store.glyphs().set_url("test://{fontstack}/{range}.pbf");
     let labels = style(&[layer(json!({"id": "labels", "type": "symbol", "layout": {"text-field": "a"}}))]);
-    let has_glyph = |tiles: &OneTile, id: &OverscaledTileID| {
+    let has_glyph = |tiles: &OneTile, id: &DataTileID| {
         let contents = tiles.tile_at(id).contents().and_then(Contents::geometry).expect("a layout");
         let glyphs = &contents.answer.resolved.glyphs;
         glyphs

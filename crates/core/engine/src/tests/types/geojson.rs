@@ -26,7 +26,7 @@ use crate::exec::pool::TaskGroup;
 use crate::map::MapMode;
 use crate::source::{
     Cover, Described, Fetch, Load, LoadContext, OfflineResources, OriginUpdate, Respond, SourceType, Supply,
-    TileOrigin, TilePayload, WorldCopy,
+    TileOrigin, TilePayload,
 };
 use crate::storage::Data;
 use crate::tile::{GeoJsonFeature, TileData};
@@ -314,7 +314,7 @@ impl TileOrigin for TestGeoJsonOrigin {
         })
     }
 
-    fn start(&mut self, cx: &mut LoadContext<'_, '_, TileData>, _copy: Option<WorldCopy<'_, TileLoad>>) -> TileLoad {
+    fn start(&mut self, cx: &mut LoadContext<'_, '_, TileData>) -> TileLoad {
         let mut tile = TileLoad::default();
         self.load(&mut tile, cx, false);
         tile

@@ -3,6 +3,7 @@
 //! (`mln_engine::bench`). Built only with the `bench` feature, and hidden
 //! from the documentation: they aren't API.
 
+use std::cell::Cell;
 use std::sync::Arc;
 
 use mln_engine::UpdateParameters;
@@ -24,13 +25,10 @@ use crate::layers::symbol::placement::{PlacedTile, SymbolLayer, SymbolPlacement,
 /// for the view, and the view's update.
 pub struct SymbolView {
     update: Arc<UpdateParameters>,
-    /// The style's symbol layers that lead or draw a bucket of the tiles,
-    /// in the style's order.
-    layers: Vec<SymbolLayer>,
     /// Those that lead a bucket, as placement gets them.
     placing: Vec<PlacingLayer>,
     /// The participant that places them.
-    placement: SymbolPlacement,
+    placement: Cell<SymbolPlacement>,
     /// The keys of the buckets `HeldBuckets` holds for the view.
     held: Vec<mln_engine::placement::BucketKey>,
 }
@@ -85,8 +83,8 @@ impl SymbolView {
 
         let placing: Vec<_> = layers.iter().filter(|layer| layer.places()).map(SymbolLayer::placing).collect();
         let placing = placing_layers(&placing, update.cross_source_collisions);
-        let placement = SymbolPlacement::with_layers(layers.clone());
-        Ok(SymbolView { update: Arc::new(update), layers, placing, placement, held })
+        let placement = Cell::new(SymbolPlacement::with_layers(layers));
+        Ok(SymbolView { update: Arc::new(update), placing, placement, held })
     }
 
     /// Adds the view's symbol buckets to `index`, as a renderer does before
@@ -95,15 +93,10 @@ impl SymbolView {
     /// drops the buckets of each layer that the view no longer has. Returns
     /// how many layers added a bucket.
     pub fn index(&self, index: &mut SymbolIndex) -> usize {
-        let longitude = self.update.view.center(mln_style::geo::WrapMode::Unwrapped).longitude() as f32;
-        let mut added = 0;
-        let mut buckets = HeldBuckets::take();
-        for layer in self.layers.iter().rev() {
-            let result = layer.index(&mut index.0, longitude, &self.update.view, &mut buckets.placement());
-            if result.buckets_added {
-                added += 1;
-            }
-        }
+        let buckets = HeldBuckets::take();
+        let mut placement = self.placement.take();
+        let added = placement.index_with(&mut index.0, &self.update.view, &buckets);
+        self.placement.set(placement);
         buckets.restore();
         added
     }
@@ -115,11 +108,12 @@ impl SymbolView {
     /// without one shows nowhere.
     #[must_use]
     pub fn place(&mut self) -> usize {
-        let mut buckets = HeldBuckets::take();
-        self.placement.prepare_alone(&self.placing, &buckets);
-        place_alone(&mut self.placement, &self.placing, &self.update, &mut buckets);
+        let buckets = HeldBuckets::take();
+        let placement = self.placement.get_mut();
+        placement.prepare_alone(&self.placing, &buckets);
+        place_alone(placement, &self.placing, &self.update, &buckets);
         buckets.restore();
-        self.placement.shown()
+        placement.shown()
     }
 }
 

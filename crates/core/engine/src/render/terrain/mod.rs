@@ -80,7 +80,7 @@ use crate::render::terrain::ground::GroundDepth;
 use crate::render::terrain::ubo::{HillshadeEvaluatedPropsUBO, HillshadeTilePropsUBO, TerrainFog, TerrainProps};
 use crate::render::update_parameters::UpdateParameters;
 use crate::source::TileKind;
-use crate::tile::OverscaledTileID;
+use crate::tile::DataTileID;
 use crate::tile::dem::DemUnpack;
 use crate::tile_store::source_tiles::SourceTiles;
 
@@ -152,7 +152,7 @@ pub(crate) struct DemBindings {
 impl DemBindings {
     /// The texture of the DEM tile `dem`, with its width in pixels, if a
     /// tile reads it.
-    pub(crate) fn dem(&self, dem: &OverscaledTileID) -> Option<(&Texture, u32)> {
+    pub(crate) fn dem(&self, dem: &DataTileID) -> Option<(&Texture, u32)> {
         self.textures.get(&dem.canonical).map(|(texture, dim)| (texture, *dim))
     }
 

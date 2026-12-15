@@ -1451,9 +1451,9 @@ fn dynamic_placement_collides_by_sort_key_overlap_and_cross_tile_key() {
                 p.collision_shape_count = cx.frame.collision_shapes().len();
             }
             for t in tiles {
-                if let DynamicTileData::Geometry { bucket, .. } = t.data() {
-                    p.states_by_layer.insert(self.layer_id.clone(), bucket.placement_states.clone());
-                    p.versions_by_layer.insert(self.layer_id.clone(), bucket.placement_version);
+                if matches!(t.data(), DynamicTileData::Geometry { .. }) {
+                    p.states_by_layer.insert(self.layer_id.clone(), t.placement_states().to_vec());
+                    p.versions_by_layer.insert(self.layer_id.clone(), t.placement_version());
                 }
             }
         }
@@ -1701,11 +1701,11 @@ fn dynamic_placement_continuous_fade_and_opacity_change() {
                 if cx.take_tile_changes(&t.id()).opacity {
                     p.opacity_changes += 1;
                 }
-                if let DynamicTileData::Geometry { bucket, .. } = t.data()
-                    && let Some(&first) = bucket.placement_states.first()
+                if matches!(t.data(), DynamicTileData::Geometry { .. })
+                    && let Some(&first) = t.placement_states().first()
                 {
                     p.states.push(first);
-                    p.versions.push(bucket.placement_version);
+                    p.versions.push(t.placement_version());
                 }
             }
         }

@@ -14,7 +14,7 @@ use std::time::Duration;
 use mln_engine::MapMode;
 use mln_engine::source::{
     Cover, Described, Load, LoadContext, OfflineResources, OriginUpdate, Respond, SourceType, Supply, TileNecessity,
-    TileOperation, TileOrigin, TilePayload, TileTimes, WorldCopy,
+    TileOperation, TileOrigin, TilePayload, TileTimes,
 };
 use mln_engine::storage::cache_policy::{self, CacheDecision};
 use mln_engine::storage::chrono::Timestamp;
@@ -22,7 +22,7 @@ use mln_engine::storage::resource::{Prior, Priority, TileAddressing, TileFormat}
 use mln_engine::storage::response::{Caching, Reason};
 use mln_engine::storage::{Data, FileSource, LoadingMethod, Request, Resource, Response, StoragePolicy};
 use mln_engine::tile::cut::{Ancestor, Cut, CutData};
-use mln_engine::tile::{OverscaledTileID, TileData};
+use mln_engine::tile::{DataTileID, TileData};
 use mln_style::crs::{TileMatrixSet, WorldMapping};
 use mln_style::error::Error;
 use mln_style::hash::{HashMap, hash_bytes};
@@ -384,6 +384,7 @@ impl TileOrigin for Tilesets {
             self.params = params;
             self.version += 1;
         }
+        let previous_pixel_ratio = self.pixel_ratio;
         self.pixel_ratio = update.map().pixel_ratio;
         // In Continuous mode, keep the existing tiles if the new tileset is
         // not yet available, thus providing smart style transitions without
@@ -400,15 +401,17 @@ impl TileOrigin for Tilesets {
         // A tileset without tiles makes no tiles, and the source counts as
         // loaded until its tiles are set.
         let tileset = self.tileset.as_ref().filter(|tileset| !tileset.tiles.is_empty())?;
-        // A tile's `{bbox}` is its box in the grid of the map's world, so the
-        // tiles of URLs that hold one load again when the grid changes.
+        // A tile's `{bbox}` depends on the map's grid, and `{ratio}` switches
+        // between 1x and `@2x` at pixel_ratio > 1.0; reload tiles when either changes.
         let tile_matrix_set = update.map().world.tile_matrix_set();
-        if self.tile_matrix_set != tile_matrix_set {
-            if tileset.tiles.iter().any(|url| url.contains("{bbox}")) {
-                update.clear_tiles();
-            }
-            self.tile_matrix_set = tile_matrix_set;
+        let grid_changed =
+            self.tile_matrix_set != tile_matrix_set && tileset.tiles.iter().any(|url| url.contains("{bbox}"));
+        let ratio_changed = (previous_pixel_ratio > 1.0) != (self.pixel_ratio > 1.0)
+            && tileset.tiles.iter().any(|url| url.contains("{ratio}"));
+        if grid_changed || ratio_changed {
+            update.clear_tiles();
         }
+        self.tile_matrix_set = tile_matrix_set;
         let vector = self.tiles == Tiles::Vector;
         let encoding = if vector && tileset.vector_encoding == Some(VectorEncoding::Mlt) {
             // The encoding is decided once, from the first tileset (`isMLT`).
@@ -461,13 +464,7 @@ impl TileOrigin for Tilesets {
         })
     }
 
-    /// A tile that starts from its copy in another world copy takes the
-    /// copy's validators with its contents, as a cache's answer.
-    fn start(
-        &mut self,
-        cx: &mut LoadContext<'_, '_, Response>,
-        copy: Option<WorldCopy<'_, TilesetTile>>,
-    ) -> TilesetTile {
+    fn start(&mut self, cx: &mut LoadContext<'_, '_, Response>) -> TilesetTile {
         // The source makes no tiles while it has no data, nor of a tileset
         // without tiles: such a tile can't load.
         let (url, canonical, scheme, encoding) = match &self.data {
@@ -497,15 +494,7 @@ impl TileOrigin for Tilesets {
         );
         resource.order = cx.order();
         let mut tile = TilesetTile::new(resource);
-        // A copy made at another pixel ratio is of another resource.
-        let taken = copy.filter(|copy| copy.state().resource.url == tile.resource.url).and_then(|copy| {
-            let state = copy.state();
-            copy.take_into(cx).then_some(state)
-        });
-        match taken {
-            Some(copy) => tile.take_validators(copy),
-            None => self.start_loading(&mut tile, cx),
-        }
+        self.start_loading(&mut tile, cx);
         tile
     }
 
@@ -665,7 +654,7 @@ impl TilesetData {
     /// cut from it, and holds it for them, as the second value.
     fn decode(
         &mut self,
-        id: &OverscaledTileID,
+        id: &DataTileID,
         url: &str,
         data: Data,
         fetched: Option<Fetched>,
@@ -690,7 +679,7 @@ impl TilesetData {
     /// `url` on the network and it hasn't expired at `now`, with what that
     /// load knew of it: cut from its ancestor at the tileset's last zoom, or
     /// for a tile at that zoom, its own, which it then holds.
-    fn in_memory(&mut self, id: &OverscaledTileID, url: &str, now: Timestamp) -> Option<(PayloadHeld, Fetched)> {
+    fn in_memory(&mut self, id: &DataTileID, url: &str, now: Timestamp) -> Option<(PayloadHeld, Fetched)> {
         let (ancestor, fetched) = self.ancestors.fresh(loaded_tile(&self.tileset, id), url, now)?;
         let payload = match Cut::of(&id.canonical, self.tileset.zoom_range.max) {
             Some(cut) => (TilePayload::Geometry(TileData::Cut(Arc::new(CutData::new(ancestor, cut)))), None),
@@ -716,7 +705,7 @@ impl Fetched {
 
 /// The tile of `tileset` that tile `id` loads: past the tileset's last zoom,
 /// its ancestor there, which it is cut from.
-fn loaded_tile(tileset: &Tileset, id: &OverscaledTileID) -> CanonicalTileID {
+fn loaded_tile(tileset: &Tileset, id: &DataTileID) -> CanonicalTileID {
     if id.canonical.z > tileset.zoom_range.max { id.scaled_to(tileset.zoom_range.max).canonical } else { id.canonical }
 }
 
@@ -852,17 +841,6 @@ impl TilesetTile {
             }
         }
         &self.resource
-    }
-
-    /// Takes the validators of `copy`, the same tile's in another world
-    /// copy, with its data's caching rules and the hash of its bytes, as a
-    /// cache's answer.
-    fn take_validators(&mut self, copy: &TilesetTile) {
-        self.resource.prior = copy.resource.prior.clone().map(|mut prior| {
-            prior.withheld = None;
-            prior
-        });
-        (self.caching, self.data_hash, self.has_data) = (copy.caching, copy.data_hash, true);
     }
 
     /// Resolves a network response against `self.resource.prior`: merges
