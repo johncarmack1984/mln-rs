@@ -283,6 +283,17 @@ impl ProgramBuffer {
         }
     }
 
+    /// Bytes needed for one block, one storage element including its padding,
+    /// or one word of a vertex buffer.
+    #[must_use]
+    pub const fn min_size(&self) -> usize {
+        match self.kind {
+            BufferKind::Uniform(block) | BufferKind::DrawUniform(block) => block.size,
+            BufferKind::Storage { stride, .. } => stride,
+            BufferKind::Vertices(_) => size_of::<u32>(),
+        }
+    }
+
     /// The bytes between its elements; `None` for a buffer of one block or
     /// of vertices.
     #[must_use]

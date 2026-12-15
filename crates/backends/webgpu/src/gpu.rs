@@ -15,7 +15,6 @@ use mln_gfx::gpu::{
     ShaderId, ShaderKey, SlotMap, StencilClearMethod, StoreOp, TextureDesc, TextureFormat, TextureId, TextureRegion,
     TextureUsage,
 };
-use mln_gfx::shaders::bindings::BufferBinding;
 use mln_gfx::texture2d::SamplerState;
 use mln_gfx::types::{TextureFilterType, TextureWrapType};
 use mln_gfx::{Rgba, Size};
@@ -24,7 +23,7 @@ use crate::bundles::{self, BundleCache, BundleDraw, BundleFormats, MIN_BUNDLE_DR
 use crate::index_table::IndexTable;
 use crate::mipmaps::Mipmapper;
 use crate::shaders::declaration;
-use crate::shaders::shader_program::{self, BindingInfo, BindingType, ShaderProgram, validated, wgpu_error};
+use crate::shaders::shader_program::{self, ShaderProgram, validated, wgpu_error};
 use crate::writes::Writes;
 use crate::{CustomLayerEncoder, CustomLayerPass, Device};
 
@@ -157,12 +156,6 @@ impl Texture {
     fn attachment(&self) -> &wgpu::TextureView {
         self.levels.first().unwrap_or(&self.view)
     }
-}
-
-/// A compiled program, and what it reads from its bindings.
-struct Shader {
-    program: ShaderProgram,
-    reads: Vec<ShaderBinding>,
 }
 
 struct Pipeline {
@@ -306,7 +299,7 @@ pub struct WebGpu {
     writes: Writes,
     textures: SlotMap<TextureId, Texture>,
     samplers: SlotMap<SamplerId, (wgpu::Sampler, bool)>,
-    shaders: SlotMap<ShaderId, Shader>,
+    shaders: SlotMap<ShaderId, ShaderProgram>,
     layout_tags: LayoutTags,
     pipelines: SlotMap<PipelineId, Pipeline>,
     bindings: SlotMap<BindingsId, Bindings>,
@@ -1062,44 +1055,6 @@ fn texture_format(format: TextureFormat) -> wgpu::TextureFormat {
     }
 }
 
-/// What `shader` reads from its bindings, by the shaders' ids.
-fn shader_bindings(shader: &ShaderProgram) -> Result<Vec<ShaderBinding>, GpuError> {
-    let unknown = |info: &BindingInfo| {
-        GpuError::Invalid(format!(
-            "{} reads binding {} of group {}, which binds no buffer id or texture slot",
-            shader.name(),
-            info.binding,
-            info.group
-        ))
-    };
-    let mut bindings = Vec::new();
-    for &group in shader.bind_group_order() {
-        if Some(group) == shader.index_group() {
-            continue;
-        }
-        for info in shader.binding_infos(group) {
-            let binding = match info.kind {
-                BindingType::UniformBuffer | BindingType::ReadOnlyStorageBuffer => {
-                    let id = BufferBinding::new(info.binding as usize).ok_or_else(|| unknown(info))?;
-                    ShaderBinding::Buffer { id, min_size: info.min_size }
-                }
-                BindingType::Sampler
-                | BindingType::NonFilteringSampler
-                | BindingType::ComparisonSampler
-                | BindingType::Texture
-                | BindingType::UnfilterableTexture
-                | BindingType::DepthTexture => {
-                    let slot = declaration::texture_slot(info.binding).ok_or_else(|| unknown(info))?;
-                    let depth_compare = matches!(info.kind, BindingType::ComparisonSampler | BindingType::DepthTexture);
-                    ShaderBinding::Texture { slot, depth_compare }
-                }
-            };
-            ShaderBinding::merge(&mut bindings, binding);
-        }
-    }
-    Ok(bindings)
-}
-
 /// The format of `format`, `None` for a format the interface has no name
 /// for.
 pub(crate) fn from_wgpu_format(format: wgpu::TextureFormat) -> Option<TextureFormat> {
@@ -1443,14 +1398,13 @@ impl Gpu for WebGpu {
         let source =
             declared.sources.wgsl.ok_or_else(|| GpuError::Unsupported(format!("{} has no WGSL", declared.name)))?;
         let program = shader_program::compile(self.device.device(), self.index_table.layout(), key, source)?;
-        let reads = shader_bindings(&program)?;
-        Ok(self.shaders.insert(Shader { program, reads }))
+        Ok(self.shaders.insert(program))
     }
 
     fn create_pipeline(&mut self, desc: &PipelineDesc<'_>) -> Result<PipelineId, GpuError> {
         let shader = self.shaders.require(desc.shader)?;
         let depth_stencil_format = desc.targets.depth_stencil.map(texture_format);
-        let pipeline = shader.program.render_pipeline(
+        let pipeline = shader.render_pipeline(
             desc.vertex_buffers,
             &desc.state,
             desc.targets.color.map(texture_format),
@@ -1483,63 +1437,43 @@ impl Gpu for WebGpu {
                 &lookup,
             )?
         };
-        let program = &shader.program;
         let mut groups = Vec::new();
-        let mut index_slot = None;
-        for &group in program.bind_group_order() {
-            if Some(group) == program.index_group() {
-                index_slot = Some(group);
-                continue;
-            }
-            let layout = program.bind_group_layout(group).ok_or(GpuError::UnknownId("bind group layout"))?;
+        let index_slot = shader.index_group();
+        for (group, layout, reads) in shader.groups() {
             let mut entries = Vec::new();
-            let mut bound = Vec::new();
-            for info in program.binding_infos(group) {
-                let missing = || {
-                    GpuError::Invalid(format!(
-                        "{} reads binding {} of group {}, which no entry binds",
-                        program.name(),
-                        info.binding,
-                        info.group
-                    ))
-                };
-                let resource = match info.kind {
-                    BindingType::UniformBuffer | BindingType::ReadOnlyStorageBuffer => {
-                        let id = BufferBinding::new(info.binding as usize).ok_or_else(missing)?;
+            let mut bound = Vec::with_capacity(reads.len());
+            for &read in reads {
+                let missing = || GpuError::Invalid(format!("{} has no entry for {read:?}", shader.name()));
+                match read {
+                    ShaderBinding::Buffer { id, .. } => {
                         let BufferRange { buffer, offset, size } = desc.buffer(id).ok_or_else(missing)?;
                         bound.push(BindGroupEntry::Buffer { id, buffer, offset, size });
                         let buffer = self.buffers.require(buffer)?;
-                        wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                            buffer: &buffer.buffer,
-                            offset: buffer.offset + offset,
-                            size: wgpu::BufferSize::new(size),
-                        })
+                        entries.push(wgpu::BindGroupEntry {
+                            binding: id.index() as u32,
+                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer: &buffer.buffer,
+                                offset: buffer.offset + offset,
+                                size: wgpu::BufferSize::new(size),
+                            }),
+                        });
                     }
-                    BindingType::Sampler
-                    | BindingType::NonFilteringSampler
-                    | BindingType::ComparisonSampler
-                    | BindingType::Texture
-                    | BindingType::UnfilterableTexture
-                    | BindingType::DepthTexture => {
-                        let sampler = matches!(
-                            info.kind,
-                            BindingType::Sampler | BindingType::NonFilteringSampler | BindingType::ComparisonSampler
-                        );
-                        let texture_slot = declaration::texture_slot(info.binding).ok_or_else(missing)?;
-                        let (texture, texture_sampler) = desc.texture(texture_slot).ok_or_else(missing)?;
-                        if sampler {
-                            wgpu::BindingResource::Sampler(&self.samplers.require(texture_sampler)?.0)
-                        } else {
-                            bound.push(BindGroupEntry::Texture {
-                                slot: texture_slot,
-                                texture,
-                                sampler: texture_sampler,
+                    ShaderBinding::Texture { slot, .. } => {
+                        let (texture, sampler) = desc.texture(slot).ok_or_else(missing)?;
+                        let (sampler_binding, binding) = declaration::texture_bindings(slot);
+                        if shader.sampled(slot) {
+                            entries.push(wgpu::BindGroupEntry {
+                                binding: sampler_binding,
+                                resource: wgpu::BindingResource::Sampler(&self.samplers.require(sampler)?.0),
                             });
-                            wgpu::BindingResource::TextureView(&self.textures.require(texture)?.view)
                         }
+                        entries.push(wgpu::BindGroupEntry {
+                            binding,
+                            resource: wgpu::BindingResource::TextureView(&self.textures.require(texture)?.view),
+                        });
+                        bound.push(BindGroupEntry::Texture { slot, texture, sampler });
                     }
-                };
-                entries.push(wgpu::BindGroupEntry { binding: info.binding, resource });
+                }
             }
             let bind_group = self.validated(desc.label, |device| {
                 device.create_bind_group(&wgpu::BindGroupDescriptor {

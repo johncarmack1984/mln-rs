@@ -6,24 +6,23 @@
 use std::fmt::Write as _;
 
 use mln_gfx::gfx_types::AttributeDataType;
+use mln_gfx::gpu::validation::ShaderBinding;
 use mln_gfx::gpu::{GpuError, ShaderKey};
 use mln_gfx::shaders::bindings::{GLOBAL_INDEX_ID, TextureSlot};
 use mln_gfx::shaders::block::{Block, MemberType, UniformBlock};
 use mln_gfx::shaders::layer_ubo::{GlobalPaintParamsUBO, ProjectionUBO};
-use mln_gfx::shaders::program::{Attribute, BufferKind, ProgramBuffer, ProgramTexture, Stages, VertexWord};
-
-use crate::shaders::shader_program::{BindingInfo, BindingType};
+use mln_gfx::shaders::program::{Attribute, BufferKind, Stages, TextureRead, VertexWord};
 
 /// The group of the buffers, each at the binding of its id.
-const BUFFER_GROUP: u32 = 0;
+pub(crate) const BUFFER_GROUP: u32 = 0;
 /// The group of the textures: of the texture at slot `s`, its sampler at
 /// binding `2s` and the texture at `2s + 1`.
-const TEXTURE_GROUP: u32 = 1;
+pub(crate) const TEXTURE_GROUP: u32 = 1;
 
-/// The slot of the texture whose texture, or whose sampler, binds at
-/// `binding` of the texture group.
-pub(crate) fn texture_slot(binding: u32) -> Option<TextureSlot> {
-    TextureSlot::try_from(binding / 2).ok()
+/// A slot's sampler and texture bindings, even where the sampler is omitted.
+pub(crate) fn texture_bindings(slot: TextureSlot) -> (u32, u32) {
+    let sampler = 2 * slot.index() as u32;
+    (sampler, sampler + 1)
 }
 
 /// The struct of the draw's index, `globalIndex`, a `u32` padded to the
@@ -38,8 +37,10 @@ pub(crate) struct Declaration {
     /// The vertex stage's input, `VertexInput`; empty for a program
     /// without attributes.
     pub(crate) vertex_input: String,
-    /// The bindings, by group and binding.
-    pub(crate) bindings: Vec<BindingInfo>,
+    /// One entry per logical buffer or texture, buffers first.
+    pub(crate) reads: Vec<ShaderBinding>,
+    pub(crate) buffers: Vec<wgpu::BindGroupLayoutEntry>,
+    pub(crate) textures: Vec<wgpu::BindGroupLayoutEntry>,
     /// The group of `globalIndex`, the index of the draw's elements in the
     /// storage buffers it reads, if it reads any: the group after the
     /// others, which holds only the index.
@@ -59,35 +60,36 @@ impl Declaration {
     /// between two of its buffers.
     pub(crate) fn new(key: &ShaderKey) -> Result<Declaration, GpuError> {
         let program = key.program();
-        let buffers: Vec<ProgramBuffer> =
-            program.all_buffers().filter(|buffer| key.includes(buffer.variants)).collect();
-        let textures: Vec<(TextureSlot, &ProgramTexture)> = TextureSlot::all()
-            .zip(program.textures)
-            .filter(|(_, texture)| !texture.is_unused() && key.includes(texture.variants))
-            .collect();
-
         let mut structs = Structs::default();
         structs.add(GlobalPaintParamsUBO::BLOCK, None)?;
         // The prelude's functions take a projection.
         structs.add(ProjectionUBO::BLOCK, None)?;
         let mut declarations = String::new();
-        let mut bindings = Vec::new();
-        for buffer in &buffers {
-            let (kind, space, ty, size) = match buffer.kind {
+        let mut reads = Vec::new();
+        let mut buffers = Vec::new();
+        let mut textures = Vec::new();
+        let mut indexed = false;
+        for buffer in key.buffers() {
+            let (kind, space, ty) = match buffer.kind {
                 BufferKind::Uniform(block) | BufferKind::DrawUniform(block) => {
                     structs.add(block, None)?;
-                    (BindingType::UniformBuffer, "uniform", block.name.to_owned(), block.size)
+                    (wgpu::BufferBindingType::Uniform, "uniform", block.name.to_owned())
                 }
                 BufferKind::Storage { block, stride } => {
+                    indexed = true;
                     structs.add(block, Some(stride))?;
-                    (BindingType::ReadOnlyStorageBuffer, "storage, read", format!("array<{}>", block.name), stride)
+                    (
+                        wgpu::BufferBindingType::Storage { read_only: true },
+                        "storage, read",
+                        format!("array<{}>", block.name),
+                    )
                 }
                 BufferKind::Vertices(word) => {
                     let word = match word {
                         VertexWord::Uint => "u32",
                         VertexWord::Float => "f32",
                     };
-                    (BindingType::ReadOnlyStorageBuffer, "storage, read", format!("array<{word}>"), 4)
+                    (wgpu::BufferBindingType::Storage { read_only: true }, "storage, read", format!("array<{word}>"))
                 }
             };
             let binding = buffer.id.index() as u32;
@@ -96,64 +98,57 @@ impl Declaration {
                 "@group({BUFFER_GROUP}) @binding({binding}) var<{space}> {}: {ty};",
                 buffer.name
             );
-            bindings.push(BindingInfo {
-                group: BUFFER_GROUP,
+            reads.push(ShaderBinding::Buffer { id: buffer.id, min_size: buffer.min_size() as u64 });
+            buffers.push(wgpu::BindGroupLayoutEntry {
                 binding,
-                kind,
                 visibility: visibility(buffer.stages),
-                min_size: size as u64,
+                ty: wgpu::BindingType::Buffer { ty: kind, has_dynamic_offset: false, min_binding_size: None },
+                count: None,
             });
         }
-        for &(slot, texture) in &textures {
+        for (slot, texture) in key.textures() {
             let visibility = visibility(texture.stages);
-            let binding = 2 * slot.index() as u32;
-            if texture.is_depth_compare() {
+            let (sampler, binding) = texture_bindings(slot);
+            let depth_compare = texture.is_depth_compare();
+            reads.push(ShaderBinding::Texture { slot, depth_compare });
+            let sampler_type = match texture.read {
+                TextureRead::Filtered => Some(wgpu::SamplerBindingType::Filtering),
+                TextureRead::Unfiltered => Some(wgpu::SamplerBindingType::NonFiltering),
+                TextureRead::DepthCompare => Some(wgpu::SamplerBindingType::Comparison),
+                TextureRead::Texels => None,
+            };
+            if let Some(kind) = sampler_type {
+                let ty = if depth_compare { "sampler_comparison" } else { "sampler" };
                 _ = writeln!(
                     declarations,
-                    "@group({TEXTURE_GROUP}) @binding({binding}) var {}_sampler: sampler_comparison;",
+                    "@group({TEXTURE_GROUP}) @binding({sampler}) var {}_sampler: {ty};",
                     texture.name
                 );
-                bindings.push(BindingInfo {
-                    group: TEXTURE_GROUP,
-                    binding,
-                    kind: BindingType::ComparisonSampler,
+                textures.push(wgpu::BindGroupLayoutEntry {
+                    binding: sampler,
                     visibility,
-                    min_size: 0,
+                    ty: wgpu::BindingType::Sampler(kind),
+                    count: None,
                 });
-                let binding = binding + 1;
-                _ = writeln!(
-                    declarations,
-                    "@group({TEXTURE_GROUP}) @binding({binding}) var {}: texture_depth_2d;",
-                    texture.name
-                );
-                bindings.push(BindingInfo {
-                    group: TEXTURE_GROUP,
-                    binding,
-                    kind: BindingType::DepthTexture,
-                    visibility,
-                    min_size: 0,
-                });
-                continue;
             }
-            if texture.sampled() {
-                _ = writeln!(
-                    declarations,
-                    "@group({TEXTURE_GROUP}) @binding({binding}) var {}_sampler: sampler;",
-                    texture.name
-                );
-                let kind = if texture.filterable() { BindingType::Sampler } else { BindingType::NonFilteringSampler };
-                bindings.push(BindingInfo { group: TEXTURE_GROUP, binding, kind, visibility, min_size: 0 });
-            }
-            let binding = binding + 1;
-            _ = writeln!(
-                declarations,
-                "@group({TEXTURE_GROUP}) @binding({binding}) var {}: texture_2d<f32>;",
-                texture.name
-            );
-            let kind = if texture.filterable() { BindingType::Texture } else { BindingType::UnfilterableTexture };
-            bindings.push(BindingInfo { group: TEXTURE_GROUP, binding, kind, visibility, min_size: 0 });
+            let (ty, sample_type) = if depth_compare {
+                ("texture_depth_2d", wgpu::TextureSampleType::Depth)
+            } else {
+                ("texture_2d<f32>", wgpu::TextureSampleType::Float { filterable: texture.filterable() })
+            };
+            _ = writeln!(declarations, "@group({TEXTURE_GROUP}) @binding({binding}) var {}: {ty};", texture.name);
+            textures.push(wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility,
+                count: None,
+                ty: wgpu::BindingType::Texture {
+                    sample_type,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+            });
         }
-        let index_group = buffers.iter().any(|buffer| matches!(buffer.kind, BufferKind::Storage { .. })).then(|| {
+        let index_group = indexed.then(|| {
             let group = if textures.is_empty() { TEXTURE_GROUP } else { TEXTURE_GROUP + 1 };
             _ = writeln!(
                 declarations,
@@ -178,7 +173,7 @@ impl Declaration {
             text.push_str(GLOBAL_INDEX_STRUCT);
         }
         text.push_str(&declarations);
-        Ok(Declaration { declarations: text, vertex_input, bindings, index_group })
+        Ok(Declaration { declarations: text, vertex_input, reads, buffers, textures, index_group })
     }
 }
 

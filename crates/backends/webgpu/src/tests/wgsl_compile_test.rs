@@ -11,7 +11,7 @@ use mln_gfx::cull_face_mode::CullFaceMode;
 use mln_gfx::depth_mode::DepthMode;
 use mln_gfx::gfx_types::DrawModeType;
 use mln_gfx::gpu::{DepthState, FixedState, StencilState, VertexAttribute, VertexBufferLayout, VertexStep};
-use mln_gfx::shaders::program::Program;
+use mln_gfx::shaders::program::{BufferKind, Program, Stage};
 use mln_gfx::shaders::source::WgslSource;
 use mln_gfx::stencil_mode::StencilMode;
 
@@ -110,7 +110,11 @@ fn every_program_compiles() {
                             program.name
                         );
                         assert!(
-                            compiled.vertex_storage_buffers() <= VERTEX_STAGE_STORAGE_BUFFERS,
+                            key.buffers()
+                                .filter(|buffer| Stage::Vertex.reads(buffer.stages)
+                                    && matches!(buffer.kind, BufferKind::Storage { .. } | BufferKind::Vertices(_)))
+                                .count()
+                                <= VERTEX_STAGE_STORAGE_BUFFERS as usize,
                             "{}'s vertex stage reads more than VERTEX_STAGE_STORAGE_BUFFERS storage buffers",
                             program.name
                         );

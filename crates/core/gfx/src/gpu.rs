@@ -49,8 +49,8 @@ use crate::log_target;
 use crate::projection_variant::ProjectionVariant;
 use crate::shaders::bindings::{BufferBinding, TextureSlot};
 use crate::shaders::program::{
-    Attribute, CLIP_LAYER_DEPTH_DEFINE, Define, ENGINE_DEFINES, GLOBE_DEFINE, Program, PropertySet, TERRAIN_DEFINE,
-    UNIFORM_DEFINE_PREFIX, Variants,
+    Attribute, CLIP_LAYER_DEPTH_DEFINE, Define, ENGINE_DEFINES, GLOBE_DEFINE, Program, ProgramBuffer, ProgramTexture,
+    PropertySet, TERRAIN_DEFINE, UNIFORM_DEFINE_PREFIX, Variants,
 };
 use crate::size::Size;
 use crate::stencil_mode::{StencilMode, Test};
@@ -551,6 +551,18 @@ impl ShaderKey {
         engine
             || self.program.define_index(name).is_some_and(|index| self.defines & 1 << index != 0)
             || self.named.iter().flat_map(|named| named.iter()).any(|define| &*define.name == name)
+    }
+
+    /// The buffers declared by this variant, including engine blocks.
+    pub fn buffers(&self) -> impl Iterator<Item = ProgramBuffer> {
+        self.program.all_buffers().filter(|buffer| self.includes(buffer.variants))
+    }
+
+    /// The textures declared by this variant, at their original slots.
+    pub fn textures(&self) -> impl Iterator<Item = (TextureSlot, &'static ProgramTexture)> {
+        TextureSlot::all()
+            .zip(self.program.textures)
+            .filter(|(_, texture)| !texture.is_unused() && self.includes(texture.variants))
     }
 
     /// Whether the variant's shaders declare the program's `attribute`: not
