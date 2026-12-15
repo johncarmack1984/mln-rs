@@ -600,13 +600,13 @@ impl DynamicTileData<'_> {
         }
     }
 
-    pub(crate) fn made_from(&self) -> Option<MadeFrom> {
+    pub(crate) fn made_from(&self, mask: &crate::tile_store::tile_mask::TileMask) -> Option<MadeFrom> {
         match *self {
             Self::None => None,
             Self::Geometry { bucket, bucket_id, .. } => Some((bucket_id, [bucket.held.revision(), 0])),
-            Self::Raster(RasterTile::Tile(r)) => Some(r.stamp()),
+            Self::Raster(RasterTile::Tile(r)) => Some(r.stamp(mask)),
             Self::Raster(RasterTile::Image(i)) => Some(i.stamp()),
-            Self::Dem(d) => Some(d.stamp()),
+            Self::Dem(d) => Some(d.stamp(mask)),
         }
     }
 }
@@ -652,7 +652,7 @@ impl<'a> DynamicFrameTile<'a> {
 
     #[must_use]
     pub(crate) fn made_from(&self) -> Option<MadeFrom> {
-        self.data.made_from()
+        self.data.made_from(&self.tile.mask)
     }
 }
 

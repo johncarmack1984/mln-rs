@@ -1,14 +1,12 @@
 use std::ops::RangeInclusive;
 
-use mln_style::constants;
-use mln_style::crs::{MERCATOR, WorldBox, WorldMapping};
-use mln_style::geo::{LatLng, LatLngBounds};
+use mln_style::crs::{WorldBox, WorldMapping};
 use mln_style::geometry::Point;
-use mln_style::math::{clamp_f64, wrap};
+use mln_style::math::clamp_f64;
 use mln_style::range::Range;
 use mln_style::tile_id::CanonicalTileID;
 
-use crate::camera::TileCoordinate;
+use crate::tile::UnwrappedTileID;
 
 /// Maps a finite interval `[min, max]` clipped to `[valid_min, valid_max]`
 /// onto inclusive tile indices at a level with `max_tile` tiles per axis.
@@ -35,7 +33,7 @@ fn axis_tile_range(
     let c_max = max.min(valid_max);
     let first = clamp_f64((c_min * max_tile).floor(), valid_first, valid_last);
     // Half-open area cover stops at the last tile before `c_max` (never before
-    // `first`, which `contains` would take for a range across the antimeridian);
+    // `first`, which `spans_at_zoom` would take for a range across the seam);
     // inclusive cover also includes the tile starting on `c_max`.
     let last_raw = if inclusive { (c_max * max_tile).floor() } else { (c_max * max_tile).ceil() - 1.0 };
     let last = clamp_f64(last_raw, first, valid_last);
@@ -48,94 +46,21 @@ struct ZoomSpans {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TileRange {
-    pub(crate) range: Range<Point<u32>>,
-    pub(crate) zoom_range: Range<u8>,
+struct TileRangeBounds {
+    range: Range<Point<u32>>,
+    zoom_range: Range<u8>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TileRange(Option<TileRangeBounds>);
+
 impl TileRange {
-    /// Compute the range of tiles covered by the bounds at `max_zoom`.
-    #[must_use]
-    pub(crate) fn from_lat_lng_bounds_range(bounds: &LatLngBounds, mut min_zoom: u8, mut max_zoom: u8) -> TileRange {
-        if min_zoom > max_zoom {
-            std::mem::swap(&mut min_zoom, &mut max_zoom);
-        }
-
-        // Wrap the west edge into the world and keep the bounds' width, so
-        // unwrapped longitudes name the same columns as wrapped ones. `%` (fmod)
-        // is exact, so it goes first, before any rounding: a huge longitude
-        // still lands on its own meridian. The width of bounds with huge
-        // longitudes can overflow to infinity, which covers the world. An
-        // inverted interval counts as its west edge.
-        let west = wrap(bounds.west() % constants::DEGREES_MAX, -constants::LONGITUDE_MAX, constants::LONGITUDE_MAX);
-        let width = f64::max(bounds.east() - bounds.west(), 0.0);
-        let covers_world = width.is_nan() || width >= constants::DEGREES_MAX;
-        let max_tile = 2.0f64.powf(f64::from(max_zoom));
-        // `LatLng::new` fails only for a NaN or infinite edge, which these
-        // finite, in-range edges can't be.
-        let (Ok(sw), Ok(ne)) = (
-            LatLng::new(bounds.south(), west),
-            LatLng::new(bounds.north(), if covers_world { west } else { west + width }),
-        ) else {
-            debug_assert!(false, "LatLng from LatLngBounds coordinates");
-            let max = (max_tile - 1.0) as u32;
-            return TileRange {
-                range: Range::new(Point::new(0, 0), Point::new(max, max)),
-                zoom_range: Range::new(min_zoom, max_zoom),
-            };
-        };
-        let sw_proj = TileCoordinate::from_lat_lng(f64::from(max_zoom), &sw, &MERCATOR).p;
-        let ne_proj = TileCoordinate::from_lat_lng(f64::from(max_zoom), &ne, &MERCATOR).p;
-
-        // An east edge at 180° ends in the last column. Uncapped, it would
-        // name the column past the last, which wraps to column 0. A west edge
-        // just under 180° can round to 180° when projected, so it's capped
-        // too.
-        let west_column = sw_proj.x.floor().min(max_tile - 1.0);
-        let east_column = if west + width <= constants::LONGITUDE_MAX {
-            ne_proj.x.floor().min(max_tile - 1.0)
-        } else {
-            ne_proj.x.floor()
-        };
-        let mut min_x = 0u32;
-        let mut max_x = (max_tile - 1.0) as u32;
-        // Bounds that reach every column cover the world. Otherwise, bounds
-        // that cross the antimeridian end east of the last column, and wrap.
-        if !covers_world && east_column - west_column + 1.0 < max_tile {
-            min_x = west_column as u32;
-            max_x = (if east_column < max_tile { east_column } else { east_column - max_tile }) as u32;
-        }
-        // An edge past Mercator's latitude limit projects past the first or
-        // last row: it ends in that row.
-        let min_y = clamp_f64(ne_proj.y.floor(), 0.0, max_tile - 1.0) as u32;
-        let max_y = clamp_f64(sw_proj.y.floor(), 0.0, max_tile - 1.0) as u32;
-
-        TileRange {
-            range: Range::new(Point::new(min_x, min_y), Point::new(max_x, max_y)),
-            zoom_range: Range::new(min_zoom, max_zoom),
-        }
-    }
-
-    /// Compute the range of tiles covered by the bounds.
-    #[must_use]
-    pub fn from_lat_lng_bounds(bounds: &LatLngBounds, z: u8) -> TileRange {
-        Self::from_lat_lng_bounds_range(bounds, z, z)
-    }
-
-    /// The tiles from `min_zoom` to `max_zoom` that a rectangle in the world
-    /// square covers part of: a tile that the rectangle only touches at its
-    /// edge doesn't count. A rectangle as thin as a line covers the tiles it
-    /// lies in, east and south of a tile edge it lies on, and one outside the
-    /// square covers none.
-    #[must_use]
-    pub fn from_world_box(world_box: &WorldBox, min_zoom: u8, max_zoom: u8) -> TileRange {
-        Self::from_world_box_in(world_box, WorldBox::FULL, false, false, min_zoom, max_zoom)
-    }
-
-    /// Like [`from_world_box`](Self::from_world_box), clipped to
-    /// `world.valid_world_box()` and wrapping horizontal coordinates modulo
-    /// `1.0` when `world.wraps()` is true (producing `range.min.x > range.max.x`
-    /// when the box crosses the seam at `x = 0` / `x = 1`).
+    /// The canonical tiles from `min_zoom` to `max_zoom` that `world_box`
+    /// covers part of in `world`, clipped to `world.valid_world_box()` and
+    /// wrapping horizontal coordinates modulo `1.0` when `world.wraps()` is
+    /// true. A tile that a non-degenerate box only touches at its east or
+    /// south edge is excluded; a box as thin as a line covers the tiles it
+    /// lies in, east and south of a tile edge it lies on.
     #[must_use]
     pub fn from_world_box_for(world: &WorldMapping, world_box: &WorldBox, min_zoom: u8, max_zoom: u8) -> TileRange {
         Self::from_world_box_in(world_box, world.valid_world_box(), world.wraps(), false, min_zoom, max_zoom)
@@ -154,6 +79,59 @@ impl TileRange {
         Self::from_world_box_in(world_box, world.valid_world_box(), world.wraps(), true, min_zoom, max_zoom)
     }
 
+    /// The unwrapped tiles at `zoom` covered by `world_box` in `world`,
+    /// clipped to `world.valid_world_box()`. When `world.wraps()` is true,
+    /// horizontal columns preserve their world-copy offset
+    /// (`UnwrappedTileID::wrap`) across world copies and are returned nearest
+    /// the box's center first; returns empty if any world copy falls outside
+    /// `i16` range. For non-wrapping worlds, tiles are returned row by row at
+    /// wrap `0`.
+    #[must_use]
+    pub fn unwrapped_for_world_box(world: &WorldMapping, world_box: &WorldBox, zoom: u8) -> Vec<UnwrappedTileID> {
+        let range = Self::from_world_box_for(world, world_box, zoom, zoom);
+        let Some(ZoomSpans { cols, rows }) = range.spans_at_zoom(zoom) else {
+            return Vec::new();
+        };
+        if !world.wraps() {
+            return rows
+                .flat_map(|y| {
+                    cols.clone().into_iter().flatten().flat_map(move |xs| {
+                        xs.map(move |x| UnwrappedTileID::with_wrap(0, CanonicalTileID::new(zoom, x, y)))
+                    })
+                })
+                .collect();
+        }
+        let scale = 2.0f64.powi(i32::from(zoom));
+        let first_x = (world_box.min.x * scale).floor();
+        let last_x = if world_box.min.x < world_box.max.x {
+            ((world_box.max.x * scale).ceil() - 1.0).max(first_x)
+        } else {
+            first_x
+        };
+        let first_wrap = (first_x / scale).floor();
+        let last_wrap = (last_x / scale).floor();
+        if !(first_x.is_finite() && last_x.is_finite())
+            || first_wrap < f64::from(i16::MIN)
+            || last_wrap > f64::from(i16::MAX)
+        {
+            return Vec::new();
+        }
+        let (first_x, last_x) = (first_x as i64, last_x as i64);
+        let mut ids: Vec<UnwrappedTileID> =
+            rows.flat_map(|y| (first_x..=last_x).map(move |x| UnwrappedTileID::new(zoom, x, i64::from(y)))).collect();
+        let cx = f64::midpoint(world_box.min.x, world_box.max.x) * scale;
+        let cy = f64::midpoint(world_box.min.y, world_box.max.y) * scale;
+        ids.sort_by(|a, b| {
+            let dist = |t: &UnwrappedTileID| {
+                let dx = f64::from(t.wrap) * scale + f64::from(t.canonical.x) + 0.5 - cx;
+                let dy = f64::from(t.canonical.y) + 0.5 - cy;
+                dx * dx + dy * dy
+            };
+            dist(a).total_cmp(&dist(b))
+        });
+        ids
+    }
+
     fn from_world_box_in(
         world_box: &WorldBox,
         valid_box: WorldBox,
@@ -165,15 +143,14 @@ impl TileRange {
         if min_zoom > max_zoom {
             std::mem::swap(&mut min_zoom, &mut max_zoom);
         }
-        let empty = TileRange { range: Range::new(Point::new(0, 0), Point::new(0, 0)), zoom_range: Range::new(1, 0) };
         let WorldBox { min, max } = *world_box;
         if !(min.x.is_finite() && max.x.is_finite() && min.x <= max.x) {
-            return empty;
+            return TileRange(None);
         }
         let max_tile = 2.0f64.powf(f64::from(max_zoom));
         let Some((min_y, max_y)) = axis_tile_range(min.y, max.y, valid_box.min.y, valid_box.max.y, max_tile, inclusive)
         else {
-            return empty;
+            return TileRange(None);
         };
         let (min_x, max_x) = if wraps {
             let width = max.x - min.x;
@@ -199,35 +176,36 @@ impl TileRange {
         } else {
             let Some(x_range) = axis_tile_range(min.x, max.x, valid_box.min.x, valid_box.max.x, max_tile, inclusive)
             else {
-                return empty;
+                return TileRange(None);
             };
             x_range
         };
-        TileRange {
+        TileRange(Some(TileRangeBounds {
             range: Range::new(Point::new(min_x, min_y), Point::new(max_x, max_y)),
             zoom_range: Range::new(min_zoom, max_zoom),
-        }
+        }))
     }
 
     /// Whether this range contains no tiles.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.zoom_range.min > self.zoom_range.max
+        self.0.is_none()
     }
 
     /// Resolves this range at zoom `z` into `(col_spans, row_span)`.
     fn spans_at_zoom(&self, z: u8) -> Option<ZoomSpans> {
-        if self.is_empty() || z < self.zoom_range.min || z > self.zoom_range.max {
+        let TileRangeBounds { range, zoom_range } = self.0?;
+        if z < zoom_range.min || z > zoom_range.max {
             return None;
         }
         if z == 0 {
             return Some(ZoomSpans { cols: [Some(0..=0), None], rows: 0..=0 });
         }
-        let dz = u32::from(self.zoom_range.max - z);
+        let dz = u32::from(zoom_range.max - z);
         let shift = |v: u32| if dz >= 32 { 0 } else { v >> dz };
-        let (x0, x1) = (shift(self.range.min.x), shift(self.range.max.x));
-        let (y0, y1) = (shift(self.range.min.y), shift(self.range.max.y));
-        let cols = if self.range.min.x > self.range.max.x {
+        let (x0, x1) = (shift(range.min.x), shift(range.max.x));
+        let (y0, y1) = (shift(range.min.y), shift(range.max.y));
+        let cols = if range.min.x > range.max.x {
             let max_col = ((1u64 << u32::from(z.min(32))) - 1) as u32;
             if x0 <= x1 { [Some(0..=max_col), None] } else { [Some(x0..=max_col), Some(0..=x1)] }
         } else {
@@ -264,24 +242,10 @@ impl TileRange {
 
     #[must_use]
     pub fn contains(&self, tile_id: &CanonicalTileID) -> bool {
-        if tile_id.z <= self.zoom_range.max && tile_id.z >= self.zoom_range.min {
-            if tile_id.z == 0 {
-                return true;
-            }
-            let dz = self.zoom_range.max - tile_id.z;
-            let x0 = self.range.min.x.wrapping_shr(u32::from(dz));
-            let x1 = self.range.max.x.wrapping_shr(u32::from(dz));
-            let y0 = self.range.min.y.wrapping_shr(u32::from(dz));
-            let y1 = self.range.max.y.wrapping_shr(u32::from(dz));
-            return (if self.range.min.x > self.range.max.x {
-                // For wrapped bounds
-                tile_id.x >= x0 || tile_id.x <= x1
-            } else {
-                tile_id.x <= x1 && tile_id.x >= x0
-            }) && tile_id.y <= y1
-                && tile_id.y >= y0;
-        }
-        false
+        let Some(ZoomSpans { cols, rows }) = self.spans_at_zoom(tile_id.z) else {
+            return false;
+        };
+        rows.contains(&tile_id.y) && cols.into_iter().flatten().any(|span| span.contains(&tile_id.x))
     }
 }
 

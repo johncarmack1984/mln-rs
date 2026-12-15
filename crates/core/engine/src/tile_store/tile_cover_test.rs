@@ -1,6 +1,7 @@
 use approx::assert_abs_diff_eq;
-use geo_types::{MultiLineString, MultiPoint, MultiPolygon};
 use mln_style::MapProjection;
+use mln_style::crs::MERCATOR;
+use mln_style::geo::{LatLng, WrapMode};
 use mln_style::size::Size;
 
 use super::*;
@@ -12,10 +13,6 @@ const ZOOM_RANGE: Range<u8> = Range::new(0, 14);
 
 fn ll(lat: f64, lon: f64) -> LatLng {
     LatLng::new(lat, lon).unwrap()
-}
-
-fn uw(z: u8, x: i64, y: i64) -> UnwrappedTileID {
-    UnwrappedTileID::new(z, x, y)
 }
 
 fn os(z: u8, x: u32, y: u32) -> OverscaledTileID {
@@ -32,16 +29,6 @@ fn cn(z: u8, x: u32, y: u32) -> CanonicalTileID {
 
 fn ids(tiles: &[(u8, u32, u32)]) -> Vec<OverscaledTileID> {
     tiles.iter().map(|&(z, x, y)| os(z, x, y)).collect()
-}
-
-fn line(coords: &[(f64, f64)]) -> LineString<f64> {
-    coords.iter().copied().collect()
-}
-
-/// The polygon of `rings`, the exterior first.
-fn polygon(rings: Vec<LineString<f64>>) -> Polygon<f64> {
-    let mut rings = rings.into_iter();
-    Polygon::new(rings.next().expect("an exterior"), rings.collect())
 }
 
 /// A Mercator view `width` by `height` pixels.
@@ -66,245 +53,19 @@ fn globe(size: u32, camera: &CameraOptions) -> Transform {
 
 /// The parameters of a cover of `transform`'s view at the default zoom
 /// tolerance.
-fn params(transform: &Transform) -> TileCoverParameters {
-    TileCoverParameters::new(transform.view().clone())
+fn params(transform: &Transform) -> TileCoverParameters<'_> {
+    TileCoverParameters::new(transform.view())
 }
 
 /// The parameters of a cover of `transform`'s view at a zoom tolerance of
 /// 0: each tile at the zoom its size on screen calls for.
-fn by_size(transform: &Transform) -> TileCoverParameters {
+fn by_size(transform: &Transform) -> TileCoverParameters<'_> {
     TileCoverParameters { zoom_tolerance: 0.0, ..params(transform) }
 }
 
 /// A camera over `(lat, lng)` at `zoom`.
 fn at(lat: f64, lng: f64, zoom: f64) -> CameraOptions {
     CameraOptions { center: Some(ll(lat, lng)), zoom: Some(zoom), ..Default::default() }
-}
-
-fn san_francisco() -> LatLngBounds {
-    LatLngBounds::hull(ll(37.6609, -122.5744), ll(37.8271, -122.3204))
-}
-
-fn san_francisco_wrapped() -> LatLngBounds {
-    LatLngBounds::hull(ll(37.6609, 238.5744), ll(37.8271, 238.3204))
-}
-
-#[test]
-fn a_cover_of_bounds_lists_the_tiles_they_reach() {
-    let point = LatLngBounds::singleton(ll(0.0, 0.0));
-    // (what, bounds, zoom, tiles)
-    let cases = [
-        ("empty bounds", LatLngBounds::empty(), 0, vec![]),
-        ("north of the Mercator square", LatLngBounds::hull(ll(86.0, -180.0), ll(90.0, 180.0)), 0, vec![]),
-        ("south of the Mercator square", LatLngBounds::hull(ll(-86.0, -180.0), ll(-90.0, 180.0)), 0, vec![]),
-        ("a point", point, 0, vec![]),
-        ("a point", point, 1, vec![]),
-        ("the world", LatLngBounds::world(), 0, vec![uw(0, 0, 0)]),
-        ("the world", LatLngBounds::world(), 1, vec![uw(1, 0, 0), uw(1, 0, 1), uw(1, 1, 0), uw(1, 1, 1)]),
-        ("a city", san_francisco(), 0, vec![uw(0, 0, 0)]),
-        ("a city", san_francisco(), 10, vec![uw(10, 163, 395), uw(10, 163, 396), uw(10, 164, 395), uw(10, 164, 396)]),
-        ("a city a world east", san_francisco_wrapped(), 0, vec![uw(0, 1, 0)]),
-    ];
-    for (what, bounds, zoom, tiles) in cases {
-        assert_eq!(tiles, tile_cover_bounds(&bounds, zoom), "{what} at {zoom}");
-    }
-}
-
-/// A streamed cover of bounds goes row by row through the tiles that
-/// [`tile_cover_bounds`] lists.
-#[test]
-fn a_streamed_cover_of_bounds_goes_row_by_row() {
-    let streamed: Vec<_> = TileCover::new_from_bounds(&LatLngBounds::world(), 1).collect();
-    assert_eq!(vec![uw(1, 0, 0), uw(1, 1, 0), uw(1, 0, 1), uw(1, 1, 1)], streamed);
-
-    let arctic = LatLngBounds::hull(ll(84.0, -180.0), ll(70.0, 180.0));
-    let mut streamed: Vec<_> = TileCover::new_from_bounds(&arctic, 3).collect();
-    streamed.sort();
-    let mut listed = tile_cover_bounds(&arctic, 3);
-    listed.sort();
-    assert_eq!(listed, streamed);
-}
-
-#[test]
-fn a_tile_count_of_bounds_counts_their_cover() {
-    let across_the_antimeridian = LatLngBounds::hull(ll(-20.9615, -214.309), ll(19.477, -155.830));
-    // (bounds, zoom, count)
-    let cases = [
-        (LatLngBounds::world(), 0, 1),
-        (LatLngBounds::world(), 1, 4),
-        (san_francisco(), 10, 4),
-        (san_francisco_wrapped(), 10, 4),
-        (san_francisco(), 22, 7_254_450),
-        (across_the_antimeridian, 0, 1),
-        (across_the_antimeridian, 3, 4),
-        (across_the_antimeridian, 4, 8),
-    ];
-    for (bounds, zoom, count) in cases {
-        assert_eq!(count, tile_count_bounds(&bounds, zoom), "{bounds:?} at {zoom}");
-    }
-}
-
-/// The streamed cover of a geometry and its count agree.
-#[test]
-fn a_cover_of_a_geometry_lists_the_tiles_it_touches() {
-    let san_francisco = polygon(vec![line(&[
-        (-122.514_381_408_691_4, 37.779_127_216_982_424),
-        (-122.508_115_768_432_62, 37.727_212_390_567_09),
-        (-122.503_137_588_500_99, 37.708_201_780_639_29),
-        (-122.393_875_122_070_3, 37.707_454_835_665_274),
-        (-122.375_679_016_113_28, 37.706_639_978_016_84),
-        (-122.362_976_074_218_74, 37.713_430_184_662_85),
-        (-122.354_736_328_125, 37.727_280_276_860_036),
-        (-122.364_692_687_988_28, 37.738_684_290_657_97),
-        (-122.380_142_211_914_08, 37.754_429_802_955_71),
-        (-122.383_918_762_207_02, 37.787_538_738_205_29),
-        (-122.359_199_523_925_78, 37.806_528_974_172_5),
-        (-122.356_796_264_648_44, 37.820_632_846_207_864),
-        (-122.371_215_820_312_5, 37.835_276_322_922_695),
-        (-122.381_858_825_683_6, 37.829_581_982_839_02),
-        (-122.371_902_465_820_31, 37.807_885_232_791_69),
-        (-122.387_351_989_746_08, 37.791_337_175_930_686),
-        (-122.409_667_968_749_99, 37.812_767_557_570_204),
-        (-122.464_256_286_621_08, 37.807_071_480_609_274),
-        (-122.468_032_836_914_05, 37.810_326_435_534_755),
-        (-122.479_019_165_039_06, 37.811_682_624_407_36),
-        (-122.489_662_170_410_16, 37.789_166_663_996_49),
-        (-122.505_798_339_843_75, 37.787_810_061_660_96),
-        (-122.514_381_408_691_4, 37.779_127_216_982_424),
-    ])]);
-    let row = |z, y, xs: std::ops::RangeInclusive<i64>| xs.map(move |x| uw(z, x, y));
-    // (what, geometry, zoom, tiles)
-    let cases: Vec<(&str, Geometry<f64>, u8, Vec<UnwrappedTileID>)> = vec![
-        ("a point", Geometry::Point(geo_types::Point::new(-122.5744, 37.6609)), 2, vec![uw(2, 0, 1)]),
-        (
-            "points",
-            Geometry::MultiPoint(MultiPoint(line(&[(-122.5, 37.76), (-122.4, 37.76)]).into_points())),
-            20,
-            vec![uw(20, 167_480, 405_351), uw(20, 167_772, 405_351)],
-        ),
-        (
-            "a line",
-            Geometry::LineString(line(&[
-                (-121.493_682_861_328_12, 38.579_037_146_674_59),
-                (-122.442_283_630_371_1, 37.773_157_169_570_695),
-            ])),
-            10,
-            vec![
-                uw(10, 166, 392),
-                uw(10, 165, 393),
-                uw(10, 166, 393),
-                uw(10, 164, 394),
-                uw(10, 165, 394),
-                uw(10, 163, 395),
-                uw(10, 164, 395),
-            ],
-        ),
-        (
-            "a short line that bends within a tile",
-            Geometry::LineString(line(&[
-                (-121.506_390_000_000_1, 40.470_099_999_999_945),
-                (-121.506_530_000_000_1, 40.470_369_999_999_946),
-                (-121.506_590_000_000_1, 40.470_519_999_999_944),
-            ])),
-            14,
-            vec![uw(14, 2662, 6174)],
-        ),
-        (
-            "a line west across the antimeridian",
-            Geometry::LineString(line(&[
-                (-179.933_429_145_813, 38.892_101_707_724_315),
-                (-180.023_944_854_736_33, 38.892_034_903_118_32),
-            ])),
-            10,
-            vec![uw(10, -1, 391), uw(10, 0, 391)],
-        ),
-        (
-            "a line east across the antimeridian",
-            Geometry::LineString(line(&[
-                (179.933_429_145_813, 38.892_101_707_724_315),
-                (180.023_944_854_736_33, 38.892_034_903_118_32),
-            ])),
-            10,
-            vec![uw(10, 1023, 391), uw(10, 1024, 391)],
-        ),
-        (
-            "lines",
-            Geometry::MultiLineString(MultiLineString(vec![
-                line(&[(-122.5, 37.76), (-122.4, 37.76)]),
-                line(&[(-122.5, 37.72), (-122.4, 37.72)]),
-            ])),
-            14,
-            row(14, 6333, 2616..=2621).chain(row(14, 6335, 2616..=2621)).collect(),
-        ),
-        (
-            "a polygon",
-            Geometry::Polygon(san_francisco),
-            12,
-            row(12, 1582, 654..=655).chain(row(12, 1583, 654..=655)).chain(row(12, 1584, 654..=655)).collect(),
-        ),
-        (
-            "an open polygon",
-            Geometry::Polygon(polygon(vec![line(&[(1.0, 34.2), (1.0, 34.4), (0.5, 34.3)])])),
-            10,
-            vec![uw(10, 513, 407), uw(10, 514, 407), uw(10, 513, 408), uw(10, 514, 408)],
-        ),
-        ("a line of one point", Geometry::LineString(line(&[(1.0, 35.0)])), 16, vec![]),
-        ("a polygon of one point", Geometry::Polygon(polygon(vec![line(&[(1.0, 35.0)])])), 16, vec![]),
-    ];
-    for (what, geometry, zoom, tiles) in cases {
-        assert_eq!(Ok(tiles.len() as u64), tile_count_geometry(&geometry, zoom), "{what}");
-        assert_eq!(Ok(tiles), tile_cover_geometry(&geometry, zoom), "{what}");
-    }
-}
-
-#[test]
-fn a_cover_of_a_polygon_leaves_out_its_holes() {
-    let europe = line(&[
-        (5.097_656_25, 53.067_626_642_387_374),
-        (2.373_046_875, 43.389_081_939_117_496),
-        (-4.746_093_75, 48.458_351_882_808_66),
-        (-1.494_140_625, 37.090_239_803_072_08),
-        (22.587_890_625, 36.244_273_184_939_09),
-        (31.640_625, 46.134_170_046_243_26),
-        (17.841_796_875, 54.724_620_194_924_5),
-        (5.097_656_25, 53.067_626_642_387_374),
-    ]);
-    let hole = line(&[
-        (19.6875, 49.667_627_822_621_94),
-        (22.851_562_5, 43.516_688_535_029_06),
-        (13.623_046_875, 45.089_035_564_831_036),
-        (16.347_656_25, 39.095_962_936_305_476),
-        (5.185_546_875, 41.244_772_343_082_076),
-        (8.701_171_874_999_998, 50.233_151_832_472_245),
-        (19.6875, 49.667_627_822_621_94),
-    ]);
-    let asia = line(&[
-        (59.150_390_625, 45.460_130_637_921_004),
-        (65.126_953_125, 41.112_468_789_180_88),
-        (69.169_921_875, 47.457_808_530_750_31),
-        (63.896_484_375, 50.064_191_736_659_104),
-        (59.150_390_625, 45.460_130_637_921_004),
-    ]);
-
-    let holed = tile_cover_geometry(&Geometry::Polygon(polygon(vec![europe.clone(), hole])), 8).unwrap();
-    assert!(holed.contains(&uw(8, 134, 87)));
-    assert!(holed.contains(&uw(8, 139, 87)));
-    assert!(!holed.contains(&uw(8, 136, 87)), "in the hole");
-
-    let multi = MultiPolygon(vec![polygon(vec![europe]), polygon(vec![asia])]);
-    let both = tile_cover_geometry(&Geometry::MultiPolygon(multi), 8).unwrap();
-    assert_eq!(424, both.len());
-    for tile in [uw(8, 139, 87), uw(8, 136, 87), uw(8, 174, 94)] {
-        assert!(both.contains(&tile), "{tile:?}");
-    }
-}
-
-#[test]
-fn a_geometry_past_the_poles_is_an_error() {
-    let point = Geometry::Point(geo_types::Point::new(-122.5744, 97.6609));
-    let error = Error::invalid_argument("latitude must be between -90 and 90");
-    assert_eq!(Err(error.clone()), tile_cover_geometry(&point, 2));
-    assert_eq!(Err(error), tile_count_geometry(&point, 2));
 }
 
 #[test]
@@ -548,7 +309,7 @@ fn a_pitched_view_keeps_the_tiles_whose_content_rises_into_it() {
 
             let mut parameters = params(&transform);
             parameters.requested_zoom = Some(transform.view().zoom());
-            let covers_below = |parameters: &TileCoverParameters| {
+            let covers_below = |parameters: &TileCoverParameters<'_>| {
                 let range = Range::new(0, 18);
                 let cover = match ranges {
                     Some(ranges) => terrain_tile_cover(parameters, 18, range, None, ranges),
@@ -585,8 +346,8 @@ fn the_default_tolerance_keeps_a_view_pitched_60_degrees_at_one_zoom() {
                         ViewProjection::mercator()
                     });
                     let (by_size, z, range, _) = source_cover(&transform, options);
-                    let held = TileCoverParameters { zoom_tolerance: DEFAULT_ZOOM_TOLERANCE, ..by_size.clone() };
-                    let cover = |parameters: &TileCoverParameters| match ranges {
+                    let held = TileCoverParameters { zoom_tolerance: DEFAULT_ZOOM_TOLERANCE, ..by_size };
+                    let cover = |parameters: &TileCoverParameters<'_>| match ranges {
                         Some(ranges) => terrain_tile_cover(parameters, z, range, None, ranges),
                         None => tile_cover(parameters, z, range, None),
                     };
@@ -611,7 +372,7 @@ fn a_zoom_tolerance_keeps_more_of_a_steep_view_at_the_nominal_zoom() {
     let transform = Camera { pitch: 75.0, ..Camera::new((1024, 768), (-73.9855, 40.758), 15.5) }.transform();
     let (by_size, z, range, _) = source_cover(&transform, options);
     let zooms = |tolerance: f64| {
-        let parameters = TileCoverParameters { zoom_tolerance: tolerance, ..by_size.clone() };
+        let parameters = TileCoverParameters { zoom_tolerance: tolerance, ..by_size };
         tile_cover(&parameters, z, range, None).iter().map(|tile| tile.canonical.z).collect::<Vec<_>>()
     };
     let coarsest = |tolerance: f64| zooms(tolerance).into_iter().min();
@@ -633,14 +394,14 @@ fn tiles_near_a_low_camera_load_finer_than_the_nominal_zoom_past_the_tolerance()
     let transform = Camera { pitch: 80.0, ..Camera::new((1024, 768), (-73.9855, 40.758), 15.9) }.transform();
     let (by_size, z, range, _) = source_cover(&transform, options);
     let finest = |tolerance: f64| {
-        let parameters = TileCoverParameters { zoom_tolerance: tolerance, ..by_size.clone() };
+        let parameters = TileCoverParameters { zoom_tolerance: tolerance, ..by_size };
         tile_cover(&parameters, z, range, None).iter().map(|tile| tile.canonical.z).max()
     };
     assert!(finest(0.0) > Some(z + 1), "{:?}", finest(0.0));
     assert_eq!(finest(1.0), finest(0.0).map(|zoom| zoom - 1));
     assert_eq!(finest(f64::INFINITY), Some(z));
     // The source has nothing finer than its finest zoom.
-    let parameters = TileCoverParameters { zoom_tolerance: 0.0, ..by_size.clone() };
+    let parameters = TileCoverParameters { zoom_tolerance: 0.0, ..by_size };
     assert_eq!(tile_cover(&parameters, z, Range::new(0, z), None).iter().map(|tile| tile.canonical.z).max(), Some(z));
 }
 
@@ -1011,7 +772,7 @@ impl Camera {
 /// of the cover of the view of `transform` for a source with `options`, as
 /// a source's tiles ask for it, at a zoom tolerance of 0: each tile at the
 /// zoom its size on screen calls for.
-fn source_cover(transform: &Transform, options: Options) -> (TileCoverParameters, u8, Range<u8>, Option<u8>) {
+fn source_cover(transform: &Transform, options: Options) -> (TileCoverParameters<'_>, u8, Range<u8>, Option<u8>) {
     let zoom = transform.view().zoom();
     let desired = covering_zoom_level(zoom, false, options.tile_size).max(0) as u8;
     let mut parameters = by_size(transform);
@@ -1266,7 +1027,7 @@ fn the_globe_cover_over_elevated_terrain_keeps_the_nominal_zoom() {
     let mut plateau = ElevationRanges::default();
     plateau.insert(cn(0, 0, 0), 3000.0, 3000.0);
     let (by_size, z, range, _) = source_cover(&transform, options);
-    let held = TileCoverParameters { zoom_tolerance: DEFAULT_ZOOM_TOLERANCE, ..by_size.clone() };
+    let held = TileCoverParameters { zoom_tolerance: DEFAULT_ZOOM_TOLERANCE, ..by_size };
     for parameters in [&by_size, &held] {
         let cover = terrain_tile_cover(parameters, z, range, None, &plateau);
         assert_ne!(Vec::<OverscaledTileID>::new(), cover);
@@ -1308,4 +1069,57 @@ fn the_globe_cover_keeps_the_sea_floor_under_the_camera() {
     let cover = terrain_cover_of(&transform, options, &sea_floor);
     assert_eq!(cover, terrain_cover_of(&transform, options, &ElevationRanges::default()));
     assert_ne!(Vec::<OverscaledTileID>::new(), cover);
+}
+
+/// `visible_world_copies` matches the wraps of a zoom-0 `tile_cover`
+/// across Mercator (normal, wide, shifted, pitched), globe (full and blending),
+/// non-wrapping planar, and empty views.
+#[test]
+fn visible_world_copies_matches_root_tile_cover() {
+    let cover_wraps = |view: &View| -> Vec<i16> {
+        let parameters = TileCoverParameters { content_overflows: false, ..TileCoverParameters::new(view) };
+        tile_cover(&parameters, 0, Range::new(0, 0), None).into_iter().map(|t| t.wrap).collect()
+    };
+
+    let mut mercator_normal = transform(512, 512);
+    mercator_normal.jump_to(&at(0.1, -0.1, 2.0));
+
+    let mut mercator_wide = transform(3 * 512, 512);
+    mercator_wide.jump_to(&at(0.0, 0.0, 0.0));
+
+    let mut mercator_shifted = transform(512, 512);
+    mercator_shifted.jump_to(&at(0.1, 1440.0 - 180.1, 1.0));
+
+    let mut mercator_pitched = transform(1024, 768);
+    mercator_pitched.jump_to(&CameraOptions { pitch: Some(60.0), bearing: Some(35.0), ..at(40.0, -179.0, 2.0) });
+
+    let full_globe = globe(512, &at(10.0, 20.0, 3.0));
+
+    let mut blending_globe = globe(512, &at(10.0, 20.0, 6.0));
+    blending_globe.set_projection(
+        ViewProjection::between(MapProjection::vertical_perspective(), MapProjection::mercator(), 0.5).unwrap(),
+    );
+    for step in 1..=6 {
+        blending_globe
+            .jump_to(&CameraOptions { center: Some(ll(10.0, 20.0 + 120.0 * f64::from(step))), ..Default::default() });
+    }
+
+    let mut non_wrapping = transform(512, 512);
+    non_wrapping.set_projection(ViewProjection::planar(crate::tests::crs::identity()));
+    non_wrapping.jump_to(&at(0.0, 0.0, 1.0));
+
+    let empty = Transform::new(ConstrainMode::HeightOnly);
+
+    for (what, view) in [
+        ("mercator normal", mercator_normal.view()),
+        ("mercator wide", mercator_wide.view()),
+        ("mercator shifted", mercator_shifted.view()),
+        ("mercator pitched", mercator_pitched.view()),
+        ("full globe", full_globe.view()),
+        ("blending globe", blending_globe.view()),
+        ("non-wrapping planar", non_wrapping.view()),
+        ("empty view", empty.view()),
+    ] {
+        assert_eq!(visible_world_copies(view).as_slice(), cover_wraps(view).as_slice(), "{what}");
+    }
 }

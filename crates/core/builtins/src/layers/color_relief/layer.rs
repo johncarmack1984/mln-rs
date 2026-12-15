@@ -417,7 +417,7 @@ impl Layer for RenderColorReliefLayer {
         let dem_texture = dem_texture(previous.map(|previous| previous.dem), res, dem);
 
         let TileGeometry { vertices, vertex_count, indexes, ranges } =
-            geometry.of_mask(res, cx.base.projection_variant, &tile_id.canonical, dem.masking.mask());
+            geometry.of_mask(res, cx.base.projection_variant, &tile_id.canonical, tile.mask());
         let mut draw_textures = Textures::default();
         draw_textures[IMAGE_SLOT] = Some(dem_texture.texture.clone());
         draw_textures[ELEVATION_STOPS_SLOT] = Some(elevation_stops_texture.clone());

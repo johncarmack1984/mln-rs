@@ -208,7 +208,8 @@ impl<'a> FrameSourceTiles<'a> {
         let found = self.found(found);
         self.overlaps(found, tile, globe)
             .map(move |(&FoundTile { tile: index, view }, render_tile, wrap)| {
-                let stamp = self.content(index).zip(view).and_then(|(content, place)| content.stamp(place));
+                let stamp =
+                    self.content(index).zip(view).and_then(|(content, place)| content.stamp(place, &render_tile.mask));
                 TileStamp {
                     tile: OverscaledTileID { wrap, ..*render_tile.overscaled_tile_id() },
                     bucket: stamp.map(|(bucket, _)| bucket),

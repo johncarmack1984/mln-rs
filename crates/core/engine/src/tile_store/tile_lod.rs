@@ -73,6 +73,19 @@ impl TileZoomFunction {
         distance_z: f64,
         distance_to_center_3d: f64,
     ) -> Self {
+        // A tolerance that isn't a number is none.
+        let tolerance = tolerance.max(0.0);
+        if tolerance.is_infinite() {
+            return TileZoomFunction {
+                requested_center_zoom,
+                tolerance,
+                distance_z,
+                distance_to_center_3d,
+                pitch_tile_loading_behavior: 0.0,
+                fov_scale: 1.0,
+                budget: 0.0,
+            };
+        }
         let half_fov = deg2rad(camera_vertical_fov_degrees / 2.0);
         let pitch_tile_loading_behavior = 2.0
             * ((MAX_ZOOM_LEVELS_ON_SCREEN - 1.0)
@@ -87,8 +100,7 @@ impl TileZoomFunction {
         let tile_count = integral_of_cos_x_by_p(pitch_tile_loading_behavior - 1.0, lowest_pitch, highest_pitch);
         TileZoomFunction {
             requested_center_zoom,
-            // A tolerance that isn't a number is none.
-            tolerance: tolerance.max(0.0),
+            tolerance,
             distance_z,
             distance_to_center_3d,
             pitch_tile_loading_behavior,
@@ -121,6 +133,9 @@ impl TileZoomFunction {
     /// the ground at, unrounded.
     #[must_use]
     pub(crate) fn zoom_for(&self, distance_to_tile_2d: f64) -> f64 {
+        if self.tolerance.is_infinite() {
+            return self.requested_center_zoom;
+        }
         let called_for = self.called_for(distance_to_tile_2d);
         let off = called_for - self.requested_center_zoom;
         // Not `called_for - off` within the tolerance: a level camera over

@@ -2,11 +2,11 @@
 //! a raster or raster-dem tile that its mask keeps, and their grids on the
 //! globe, which the layers that draw whole tiles share.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use mln_engine::draw::globe::{NORTH_POLE_Y, SOUTH_POLE_Y, tile_mesh};
 use mln_engine::draw::{DrawRange, IndexBuffer, Resources, VertexAttribute, VertexBinding, VertexBuffer};
-use mln_engine::layer::RasterLayoutVertex;
+use mln_engine::layer::{RasterLayoutVertex, TileMask};
 use mln_gfx::AttributeDataType;
 use mln_gfx::projection_variant::ProjectionVariant;
 use mln_style::constants::EXTENT;
@@ -15,10 +15,6 @@ use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
 use mln_style::tile_id::CanonicalTileID;
 
 use crate::layers::segments::{Indexed, MAX_SEGMENT_VERTICES, SegmentBase};
-
-/// The parts of a raster or raster-dem tile's extent that it draws: the
-/// whole tile's, `(0, 0, 0)`, unless better tiles cover some of it.
-pub(crate) type TileMask = BTreeSet<CanonicalTileID>;
 
 /// The most quads a segment draws: as many as its 16-bit indices reach.
 const SEGMENT_QUADS: usize = MAX_SEGMENT_VERTICES / 4;
@@ -95,7 +91,7 @@ pub(crate) fn pulled_quads_ranges(quads: usize) -> Vec<DrawRange> {
 fn mask_quads(mask: &TileMask) -> (Vec<RasterLayoutVertex>, Vec<u16>, Vec<SegmentBase>) {
     let mut vertices = Vec::new();
     let (mut indices, mut segments) = (Vec::new(), Vec::new());
-    if mask.len() == 1 && mask.first() == Some(&CanonicalTileID::new(0, 0, 0)) {
+    if mask.is_whole() || mask.is_empty() {
         return (vertices, indices, segments);
     }
     for id in mask {
@@ -218,6 +214,9 @@ impl MaskedTileGeometry {
         }
         if projection == ProjectionVariant::Globe {
             return self.globe_meshes.get(res, canonical, mask).clone();
+        }
+        if mask.is_whole() {
+            return self.quad(res);
         }
         let (vertices, indices, segments) = mask_quads(mask);
         if vertices.is_empty() {

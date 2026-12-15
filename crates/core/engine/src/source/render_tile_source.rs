@@ -168,7 +168,8 @@ impl RenderSource for RenderTileSource {
             let mut fades = Vec::new();
             for rendered in source.rendered() {
                 let mut render_tile =
-                    RenderTile::new(*rendered.id, rendered.tile, rendered.slot, rendered.hold_for_fade);
+                    RenderTile::new(*rendered.id, rendered.tile, rendered.slot, rendered.hold_for_fade)
+                        .with_mask(rendered.mask.clone());
                 render_tile.set_projection(parameters.transform);
                 if let Some(fade) = rendered.fade {
                     fades.push((self.render_tiles.len(), fade));

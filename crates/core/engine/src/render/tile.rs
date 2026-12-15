@@ -25,6 +25,7 @@ use crate::source::render_image_source::ImageTile;
 use crate::tile::{OverscaledTileID, UnwrappedTileID};
 use crate::tile_store::contents::Contents;
 use crate::tile_store::tile::Tile;
+use crate::tile_store::tile_mask::TileMask;
 
 /// A tile of a source that the frame draws: its id, its projection, and
 /// what of its contents the layers draw.
@@ -45,6 +46,9 @@ pub struct RenderTile {
     /// Whether the frame has the tile only for another that fades with its
     /// image: no layer draws it.
     pub(crate) fade_parent_only: bool,
+    /// The parts of the tile's extent that should be drawn, omitting sub-tiles
+    /// covered by finer rendered tiles.
+    pub(crate) mask: TileMask,
 }
 
 /// How a render tile fades
@@ -77,7 +81,13 @@ impl RenderTile {
             slot: None,
             fade: None,
             fade_parent_only: false,
+            mask: TileMask::Whole,
         }
+    }
+
+    /// Sets the tile's draw mask.
+    pub(crate) fn with_mask(self, mask: TileMask) -> Self {
+        RenderTile { mask, ..self }
     }
 
     /// The layer's translation in tile units, rotated for its anchor.
@@ -134,6 +144,13 @@ impl RenderTile {
         &self.matrix
     }
 
+    /// The parts of the tile's extent that should be drawn, omitting sub-tiles
+    /// covered by finer rendered tiles.
+    #[must_use]
+    pub fn mask(&self) -> &TileMask {
+        &self.mask
+    }
+
     /// Sets the tile's projection and its standard matrix for `transform`.
     pub(crate) fn set_projection(&mut self, transform: &TransformParameters) {
         self.projection = transform.view.projection_data_with(&self.id, &transform.proj_matrix);
@@ -152,11 +169,12 @@ pub(crate) enum TileContent<'a> {
 
 impl TileContent<'_> {
     /// The bucket or the raster, raster-dem or image contents that the
-    /// content shows at `place`, with the generations of their mask or mesh
-    /// and of their DEM's border.
-    pub(crate) fn stamp(self, place: ViewPlace) -> Option<(SimpleIdentity, [u64; 2])> {
+    /// content shows at `place`, with the stamp of `mask` (for raster and
+    /// raster-dem tiles) or the mesh/resource revision and the DEM's border
+    /// generation.
+    pub(crate) fn stamp(self, place: ViewPlace, mask: &TileMask) -> Option<(SimpleIdentity, [u64; 2])> {
         match (self, place) {
-            (TileContent::Tile(contents), place) => contents.stamp(place),
+            (TileContent::Tile(contents), place) => contents.stamp(place, mask),
             (TileContent::Image(image), ViewPlace::Own) => Some(image.stamp()),
             (TileContent::Image(_), ViewPlace::Laid(_)) => None,
         }
@@ -370,7 +388,14 @@ impl<'a, T: Layer> FrameTile<'a, T> {
     /// What the layer's value of the tile is made from, if the tile holds
     /// anything for the layer ([`TileContent::stamp`]).
     pub(crate) fn made_from(self) -> Option<MadeFrom> {
-        self.data.map(<T::Input as Find<T::Style>>::made_from)
+        self.data.map(|data| <T::Input as Find<T::Style>>::made_from(data, &self.tile.mask))
+    }
+
+    /// The parts of the tile's extent that should be drawn, omitting sub-tiles
+    /// covered by finer rendered tiles.
+    #[must_use]
+    pub fn mask(&self) -> &'a TileMask {
+        &self.tile.mask
     }
 
     /// The tile as the frame draws it.

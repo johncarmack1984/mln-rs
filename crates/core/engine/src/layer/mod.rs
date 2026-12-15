@@ -149,3 +149,4 @@ pub use crate::source::render_image_source::{ImageQuad, RasterLayoutVertex};
 pub use crate::source::render_source::TileOrder;
 pub use crate::tile_store::dem::DemContents;
 pub use crate::tile_store::raster::RasterImage;
+pub use crate::tile_store::tile_mask::TileMask;

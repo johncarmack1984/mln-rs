@@ -290,7 +290,7 @@ impl Layer for RenderBackgroundLayer {
         let zoom = state.integer_zoom();
         let tiles = tile_cover(
             &TileCoverParameters {
-                view: state.clone(),
+                view: state,
                 zoom_tolerance: update_parameters.tile_lod_zoom_tolerance,
                 requested_zoom: None,
                 round_zoom: false,

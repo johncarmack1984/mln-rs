@@ -26,7 +26,6 @@ use mln_plugin::{
 use mln_style::PropertyEvaluationParameters;
 use mln_style::geo::WrapMode;
 use mln_style::geometry::Point;
-use mln_style::range::Range;
 use mln_style::time::Instant;
 use mln_style::types::LightAnchorType;
 
@@ -55,7 +54,6 @@ use crate::render::events::Repaint;
 use crate::render::shared_targets::SharedTargets;
 use crate::render::tile::RenderTile;
 use crate::tile::OverscaledTileID;
-use crate::tile_store::tile_cover::{TileCoverParameters, tile_cover};
 
 // Evaluate, View, Frame, Tile, and Geometry backends
 
@@ -134,17 +132,9 @@ impl ViewBackend for EngineView<'_> {
     }
 
     fn world_copies(&self) -> PluginResult<Vec<i16>> {
-        let parameters = TileCoverParameters {
-            view: self.inner.clone(),
-            zoom_tolerance: crate::tile_store::DEFAULT_ZOOM_TOLERANCE,
-            requested_zoom: None,
-            round_zoom: false,
-            max_content_elevation: 0.0,
-            // The copies the view shows: a plugin adds its own for what it
-            // draws past them.
-            content_overflows: false,
-        };
-        Ok(tile_cover(&parameters, 0, Range::new(0, 0), None).iter().map(|t| t.wrap).collect())
+        // The copies the view shows: a plugin adds its own for what it draws
+        // past them.
+        Ok(crate::tile_store::tile_cover::visible_world_copies(self.inner).into_vec())
     }
 
     fn project_tile_point(&self, tile_id: TileId, x: f64, y: f64, elevation_m: f64) -> PluginResult<ProjectedPoint> {

@@ -28,6 +28,7 @@ use mln_style::tile_id::CanonicalTileID;
 use mln_style::tileset::{Tileset, VectorEncoding};
 
 use crate::layer::layer_resource::reads_local_files;
+use crate::offline::scan_cover::cover_world_geometry;
 use crate::registry::Registry;
 use crate::source::OfflineResources;
 use crate::storage::chrono::now;
@@ -45,7 +46,7 @@ use crate::text::glyph::{
     glyph_range,
 };
 use crate::tile::tile_range::TileRange;
-use crate::tile_store::tile_cover::{TileCover, covering_zoom_level};
+use crate::tile_store::tile_cover::covering_zoom_level;
 
 const RESOURCES_BATCH_SIZE: usize = 64;
 const MARK_BATCH_SIZE: usize = 200;
@@ -102,7 +103,7 @@ impl InWorld {
                 TileRange::from_world_box_for(&self.world, world_box, z, z).for_each_at_zoom(z, f);
             }
             InWorldShape::Geometry(Some(geometry)) => {
-                TileCover::cover_world_geometry(geometry, &self.world, z, f);
+                cover_world_geometry(geometry, &self.world, z, f);
             }
             InWorldShape::Geometry(None) => {}
         }

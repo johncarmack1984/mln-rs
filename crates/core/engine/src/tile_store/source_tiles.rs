@@ -19,7 +19,7 @@ use mln_style::time::Instant;
 use mln_style::{Source, constants};
 use smallvec::SmallVec;
 
-use self::cover::{CoverContext, CoverScratch, DesiredCovers, keeps_globe_base_level};
+use self::cover::{CoverScratch, CoverTileStorage, DesiredCovers, fade_tiles, keeps_globe_base_level};
 use crate::camera::ApparentZoom;
 use crate::draw::context::Context;
 use crate::draw::dynamic_texture_atlas::DynamicTextureAtlas;
@@ -40,9 +40,10 @@ use crate::tile_store::tile::{Tile, TileLoadOrder, TileNecessity};
 use crate::tile_store::tile_cover::{
     TileCoverParameters, covering_zoom_level, globe_level_cover, terrain_tile_cover, tile_cover,
 };
+use crate::tile_store::tile_mask::TileMask;
 use crate::tile_store::tile_mut::{CopyStart, TileMut, retire};
 use crate::tile_store::tile_parameters::TileParameters;
-use crate::tile_store::update_renderables::{RenderablesContext, update_renderables};
+use crate::tile_store::update_renderables::{CoverRequest, plan_cover};
 use crate::tile_store::update_tile_masks::update_tile_masks;
 use crate::worker::job::SourceStyle;
 
@@ -118,7 +119,7 @@ impl Place {
 const PLACEMENTS_HELD_FOR_FADE: u64 = 2;
 
 /// A tile an update renders under one unwrapped id.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Rendered {
     key: OverscaledTileID,
     /// For an entry the view left, held so that its symbols fade out, how
@@ -128,6 +129,8 @@ struct Rendered {
     needs_rendering: bool,
     /// How the tile fades, while it does.
     fade: Option<TileFade>,
+    /// The parts of a raster or raster-dem tile's extent drawn here.
+    mask: TileMask,
 }
 
 /// How a raster tile that an update renders fades, for the layers that fade
@@ -148,7 +151,7 @@ pub(crate) struct TileFade {
 
 impl Rendered {
     fn ideal(key: OverscaledTileID) -> Self {
-        Rendered { key, held_since: None, needs_rendering: false, fade: None }
+        Rendered { key, held_since: None, needs_rendering: false, fade: None, mask: TileMask::Whole }
     }
 
     fn is_held(&self) -> bool {
@@ -165,6 +168,8 @@ pub(crate) struct RenderedTile<'a> {
     pub(crate) hold_for_fade: bool,
     /// How the tile fades, while it does.
     pub(crate) fade: Option<TileFade>,
+    /// The parts of a raster or raster-dem tile's extent drawn here.
+    pub(crate) mask: &'a TileMask,
 }
 
 pub(crate) struct SourceTiles {
@@ -181,11 +186,6 @@ pub(crate) struct SourceTiles {
     /// The subset of `occluders` that overlap a rendered ancestor of a
     /// geometry source, so clipped layers stencil them out.
     clip_occluders: Vec<UnwrappedTileID>,
-    /// The raster or raster-dem tiles the last frame drew masked, in order,
-    /// whose quads go when they stop drawing, and the list before it, whose
-    /// memory the next frame's takes.
-    masked: Vec<OverscaledTileID>,
-    masked_before: Vec<OverscaledTileID>,
     prev_lng: f32,
     /// Whether the last cover update was on the full globe
     /// (`projection_transition >= 1.0`), where every tile lives at wrap 0 and
@@ -219,8 +219,6 @@ impl SourceTiles {
             rendered: VecMap::default(),
             occluders: Vec::new(),
             clip_occluders: Vec::new(),
-            masked: Vec::new(),
-            masked_before: Vec::new(),
             prev_lng: 0.0,
             full_globe: false,
             cache_enabled: true,
@@ -515,8 +513,8 @@ impl SourceTiles {
         let mut scratch = std::mem::take(&mut self.scratch);
         self.apply_cover_passes(update, &desired, relayout, fade, &mut scratch, ctx);
         self.reconcile_cache_and_stale_tiles(update, &desired, &mut scratch, relayout, ctx);
+        self.update_rendered_layers_and_masks(update.layers, &mut scratch);
         self.scratch = scratch;
-        self.update_rendered_layers_and_masks(update.layers);
     }
 
     fn release_cover_when_idle(&mut self, relayout: bool, ctx: &mut StoreContext) {
@@ -542,11 +540,6 @@ impl SourceTiles {
         self.clip_occluders.clear();
         #[cfg(feature = "bench")]
         self.ideal.clear();
-        if self.info.kind != SourceKind::Geometry {
-            std::mem::swap(&mut self.masked, &mut self.masked_before);
-            self.masked.clear();
-            self.unmask_stopped();
-        }
     }
 
     fn compute_desired_covers(&mut self, update: &CoverUpdate<'_, '_>) -> DesiredCovers {
@@ -577,21 +570,22 @@ impl SourceTiles {
         let mut ideal_tiles: Vec<OverscaledTileID> = Vec::new();
         let mut pan_tiles: Vec<OverscaledTileID> = Vec::new();
 
+        let requested_zoom = zoom + (constants::TILE_SIZE_D / f64::from(tile_size)).log2();
         let tile_cover_parameters = TileCoverParameters {
-            view: parameters.view.clone(),
             zoom_tolerance: parameters.tile_lod_zoom_tolerance,
-            requested_zoom: Some(zoom + (constants::TILE_SIZE_D / f64::from(tile_size)).log2()),
+            requested_zoom: Some(requested_zoom),
             round_zoom: info.round_zoom,
             max_content_elevation: f64::from(self.update_max_content_elevation(update.layers)),
             // A raster tile's pixels stay inside it, and in tile mode the one
             // tile draws its neighbors' features from its buffer.
             content_overflows: self.info.kind == SourceKind::Geometry && parameters.mode != MapMode::Tile,
+            ..TileCoverParameters::new(parameters.view)
         };
 
         // While terrain draws, every source's cover holds the tiles under
         // raised ground, as the terrain's does. Only a source that cuts
         // overscaled tiles loads them at a deeper zoom.
-        let cover = |parameters: &TileCoverParameters, z: u8, overscaled_z: Option<u8>| {
+        let cover = |parameters: &TileCoverParameters<'_>, z: u8, overscaled_z: Option<u8>| {
             let overscaled_z = overscaled_z.filter(|_| info.overscale);
             match update.parameters.terrain {
                 Some(terrain) => terrain_tile_cover(parameters, z, zoom_range, overscaled_z, &terrain.ranges),
@@ -620,11 +614,15 @@ impl SourceTiles {
 
                 if pan_zoom < ideal_zoom {
                     // The prefetch's level of detail falls off from its own,
-                    // coarser zoom.
-                    #[expect(clippy::redundant_clone, reason = "the ideal cover reads `tile_cover_parameters` below")]
-                    let mut pan_parameters = tile_cover_parameters.clone();
-                    pan_parameters.requested_zoom = None;
-                    pan_parameters.round_zoom = false;
+                    // coarser zoom, using the same shifted/clamped zoom base as
+                    // the ideal cover (clamped at `pan_zoom` when `min_zoom`
+                    // bounds the prefetch zoom).
+                    let pan_requested_zoom = f64::from(pan_zoom) + (requested_zoom - requested_zoom.floor());
+                    let pan_parameters = TileCoverParameters {
+                        requested_zoom: Some(pan_requested_zoom),
+                        round_zoom: false,
+                        ..tile_cover_parameters
+                    };
                     pan_tiles = cover(&pan_parameters, pan_zoom as u8, None);
                 }
             }
@@ -646,14 +644,18 @@ impl SourceTiles {
                 base_tiles.append(&mut pan_tiles);
                 pan_tiles = base_tiles;
             }
-            if parameters.mode == MapMode::Tile && !info.round_zoom && ideal_tiles.len() > 1 {
+            if parameters.mode == MapMode::Tile
+                && !info.round_zoom
+                && ideal_tiles.len() > 1
+                && let Some(&first) = ideal_tiles.first()
+            {
                 tracing::warn!(
                     target: log_target::GENERAL,
                     count = ideal_tiles.len(),
-                    tile = %ideal_tiles[0],
+                    tile = %first,
                     "The camera options cover several tiles, but Tile mode takes only one"
                 );
-                ideal_tiles = vec![ideal_tiles[0]];
+                ideal_tiles = vec![first];
             }
         }
 
@@ -679,76 +681,86 @@ impl SourceTiles {
         ctx: &mut StoreContext,
     ) {
         let parameters = update.parameters;
-        let zoom_range = update.cover.zoom_range;
-        let max_parent_tile_overscale_factor = update.style_source.common().max_overscale_factor;
-
-        // The ideal tiles, which may still be loading, and the tiles that
-        // stand in for them.
-        let CoverScratch { retain, pass_tiles, previously_rendered, previously, .. } = scratch;
-        retain.clear();
-        previously_rendered.clear();
-        self.occluders.clear();
-        std::mem::swap(&mut self.rendered, previously_rendered);
         let style = self.source_style(update.layers, parameters);
-        pass_tiles.clear();
-        pass_tiles.extend(desired.pan.iter().chain(update.terrain_reads).chain(&desired.ideal).copied());
 
-        let mut cover = CoverContext {
-            source: self,
-            ctx,
-            previously_rendered,
-            retain,
-            style: &style,
-            update,
-            pass_tiles,
+        scratch.previously_rendered.clear();
+        std::mem::swap(&mut self.rendered, &mut scratch.previously_rendered);
+
+        let request = CoverRequest {
+            ideal: &desired.ideal,
+            coarse: &desired.pan,
+            terrain_reads: update.terrain_reads,
+            zoom_range: update.cover.zoom_range,
+            max_parent_overscale_factor: update.style_source.common().max_overscale_factor,
             tile_range: desired.tile_range.as_ref(),
-            needs_relayout: relayout,
-            render: false,
-            pass_rank: 0,
         };
-
-        if !desired.pan.is_empty() {
-            // `[](const UnwrappedTileID&, Tile&) {}` and no prefetched tiles.
-            cover.render = false;
-            update_renderables(&mut cover, &desired.pan, zoom_range, max_parent_tile_overscale_factor);
+        {
+            let mut storage = CoverTileStorage { source: self, ctx, style: &style, parameters };
+            plan_cover(&mut storage, &request, &mut scratch.plan);
         }
 
-        // The terrain's DEM tiles load with the coarse ones, and stand in
-        // for each other as the view's do, but render nothing.
-        if !update.terrain_reads.is_empty() {
-            cover.render = false;
-            update_renderables(&mut cover, update.terrain_reads, zoom_range, max_parent_tile_overscale_factor);
+        self.occluders.clear();
+        self.occluders.extend_from_slice(&scratch.plan.occluders);
+
+        for (&id, &key) in &scratch.plan.rendered {
+            debug_assert!(self.tile(&key).is_some_and(Tile::is_renderable));
+            let previous = scratch.previously_rendered.remove(&id).filter(|previous| previous.key == key);
+            if previous.is_none() {
+                // Fades start from the update that starts rendering the tile.
+                if let Some(slot) = self.tiles.get_mut(&key) {
+                    slot.tile.shown_since = parameters.time;
+                }
+            }
+            // A fade in keeps the image it started from.
+            let fade = previous.and_then(|previous| previous.fade).filter(|fade| fade.fade_in);
+            self.rendered.insert(id, Rendered { fade, ..Rendered::ideal(key) });
         }
 
-        cover.render = true;
-        cover.pass_rank = 0;
-        update_renderables(&mut cover, &desired.ideal, zoom_range, max_parent_tile_overscale_factor);
-        cover.source.occluders.sort_unstable();
-        cover.source.occluders.dedup();
-
-        // An entry the view left stays, held, until enough placements
-        // have committed since it left.
+        // An entry the view left stays, held, until enough placements have
+        // committed since it left.
         let commits = parameters.placement_commits;
-        previously.clear();
-        previously.extend(cover.previously_rendered.iter().map(|(id, entry)| (*id, *entry)));
-        for &(unwrapped, entry) in previously.iter() {
-            let key = entry.key;
-            let Some(tile) = cover.tile(&key) else {
+        scratch.previously.clear();
+        scratch
+            .previously
+            .extend(scratch.previously_rendered.iter().map(|(&id, entry)| (id, entry.key, entry.held_since)));
+        for &(unwrapped, key, held_since) in &scratch.previously {
+            let Some(tile) = self.tile(&key) else {
                 continue;
             };
-            let held_since = entry.held_since.unwrap_or(commits);
+            let held_since = held_since.unwrap_or(commits);
             if tile.fades_out() && commits < held_since + PLACEMENTS_HELD_FOR_FADE {
-                let entry = Rendered { held_since: Some(held_since), needs_rendering: false, fade: None, ..entry };
+                let entry = Rendered { held_since: Some(held_since), ..Rendered::ideal(key) };
                 // Optional, so that it requests nothing.
-                cover.retain_tile(&key, TileNecessity::Optional);
-                debug_assert!(cover.is_renderable(&key));
-                cover.source.rendered.entry(unwrapped).or_insert(entry);
+                scratch.plan.retain_optional_tail(key);
+                debug_assert!(self.tile(&key).is_some_and(Tile::is_renderable));
+                self.rendered.entry(unwrapped).or_insert(entry);
             }
         }
 
         match fade {
-            Some((now, duration)) => cover.fade_tiles(now, duration),
-            None => cover.source.rendered.values_mut().for_each(|entry| entry.fade = None),
+            Some((now, duration)) => fade_tiles(self, now, duration, scratch, ctx),
+            None => self.rendered.values_mut().for_each(|entry| entry.fade = None),
+        }
+
+        for &(key, retained) in &scratch.plan.retained {
+            if let Some(slot) = self.tiles.get_mut(&key).filter(|slot| !slot.place.is_cached()) {
+                slot.set_place(Place::Cover { order: retained.order });
+            } else {
+                continue;
+            }
+            self.update(&key, ctx, |tile| {
+                tile.set_necessity(retained.necessity);
+                // A new pixel ratio lays the tile out again, without the
+                // relayout that drops the cached tiles.
+                let pixel_ratio_changed = tile
+                    .tile()
+                    .pipeline
+                    .layout()
+                    .is_some_and(|layout| layout.params.pixel_ratio != parameters.pixel_ratio);
+                if relayout || pixel_ratio_changed {
+                    tile.set_style(&style, parameters.pixel_ratio, parameters.subdivision_granularity);
+                }
+            });
         }
     }
 
@@ -784,13 +796,13 @@ impl SourceTiles {
         // it would hold up the requests and workers the view's tiles need. A
         // tile whose load failed isn't loading: it goes, and is requested
         // anew if the view comes back, rather than wait out a backoff.
-        let CoverScratch { retain, wanted, stale, .. } = scratch;
+        let CoverScratch { plan, wanted, stale, .. } = scratch;
         wanted.set(desired.ideal.iter().chain(&desired.pan).chain(update.terrain_reads));
         self.cache_release_loading(ctx, |id| wanted.is_near(id));
 
         // The cover's tiles that weren't retained go to the cache, or go.
         stale.clear();
-        stale.extend(self.cover().map(|tile| tile.id).filter(|id| !retain.contains(id)));
+        stale.extend(self.cover().map(|tile| tile.id).filter(|id| !plan.is_retained(id)));
         for &id in stale.iter() {
             let Some(tile) = self.tile(&id) else {
                 continue;
@@ -818,7 +830,11 @@ impl SourceTiles {
         }
     }
 
-    fn update_rendered_layers_and_masks(&mut self, layers: &[Arc<dyn ErasedEvaluatedLayer>]) {
+    fn update_rendered_layers_and_masks(
+        &mut self,
+        layers: &[Arc<dyn ErasedEvaluatedLayer>],
+        scratch: &mut CoverScratch,
+    ) {
         let SourceTiles { tiles, rendered, .. } = self;
         for entry in rendered.values_mut() {
             entry.needs_rendering = false;
@@ -851,10 +867,11 @@ impl SourceTiles {
             // Every rendered tile that draws, every shown empty tile (204),
             // and every ideal region whose stand-in search came up empty
             // occludes coarser ancestors above it.
-            let mut renderables: Vec<(UnwrappedTileID, bool)> = Vec::with_capacity(self.rendered.len());
-            let mut occluders: Vec<UnwrappedTileID> = Vec::with_capacity(self.rendered.len() + self.occluders.len());
+            let CoverScratch { mask_renderables, mask_occluders, mask_results, .. } = scratch;
+            mask_renderables.clear();
+            mask_occluders.clear();
             for (id, entry) in &self.rendered {
-                renderables.push((*id, entry.needs_rendering));
+                mask_renderables.push((*id, entry.needs_rendering));
                 let shown = !entry.is_held() && entry.fade.is_none_or(|fade| fade.fade_in);
                 let empty = shown
                     && self
@@ -863,43 +880,17 @@ impl SourceTiles {
                         .and_then(|slot| slot.tile.contents())
                         .is_some_and(|contents| matches!(contents, Contents::Empty));
                 if entry.needs_rendering || empty {
-                    occluders.push(*id);
+                    mask_occluders.push(*id);
                 }
             }
             if !self.occluders.is_empty() {
-                occluders.extend_from_slice(&self.occluders);
-                occluders.sort_unstable();
-                occluders.dedup();
+                mask_occluders.extend_from_slice(&self.occluders);
+                mask_occluders.sort_unstable();
+                mask_occluders.dedup();
             }
-            let masks = update_tile_masks(&renderables, &occluders);
-            let SourceTiles { tiles, rendered, masked, masked_before, .. } = self;
-            std::mem::swap(masked, masked_before);
-            masked.clear();
-            for (entry, mask) in rendered.values().zip(masks) {
-                let Some(contents) = tiles.get_mut(&entry.key).and_then(|slot| slot.tile.contents_mut()) else {
-                    continue;
-                };
-                if let Some(mask) = mask {
-                    contents.set_mask(mask);
-                }
-                if contents.is_masked() {
-                    masked.push(entry.key);
-                }
-            }
-            // The stable sort the renderer's other sorts of tile ids share.
-            masked.sort();
-            self.unmask_stopped();
-        }
-    }
-
-    /// Unmasks the tiles the frame before drew masked and this frame
-    /// doesn't: a tile that stopped drawing drops its quads until it draws
-    /// again, which masks it anew. `masked` is sorted.
-    fn unmask_stopped(&mut self) {
-        let SourceTiles { tiles, masked, masked_before, .. } = self;
-        for key in masked_before.iter().filter(|key| masked.binary_search(key).is_err()) {
-            if let Some(contents) = tiles.get_mut(key).and_then(|slot| slot.tile.contents_mut()) {
-                contents.unmask();
+            update_tile_masks(mask_renderables, mask_occluders, mask_results);
+            for (entry, mask) in self.rendered.values_mut().zip(mask_results.drain(..)) {
+                entry.mask = mask;
             }
         }
     }
@@ -1092,7 +1083,7 @@ impl SourceTiles {
         self.rendered.iter().filter_map(|(id, entry)| {
             let slot = self.tiles.index_of(&entry.key)?;
             let tile = &self.tiles.get_index(slot)?.1.tile;
-            Some(RenderedTile { id, tile, slot, hold_for_fade: entry.is_held(), fade: entry.fade })
+            Some(RenderedTile { id, tile, slot, hold_for_fade: entry.is_held(), fade: entry.fade, mask: &entry.mask })
         })
     }
 

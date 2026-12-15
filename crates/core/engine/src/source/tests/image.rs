@@ -54,40 +54,36 @@ fn image_between(test: &SourceTest, west: f64, east: f64) -> RenderImageSource {
 }
 
 /// An image draws in each world copy of it that the view sees, with wraps in
-/// range however far it is from the view's world. The only copy the view
-/// doesn't see that it may draw in is the image's own.
+/// range however far it is from the view's world, and in no copy out of view.
 #[test]
 fn an_image_draws_in_each_world_copy_the_view_sees() {
     let worlds = 32768.0 * 360.0;
-    // Each row gives the copies the view sees, and the image's own copy.
+    // Each row gives the copies the view sees.
     let cases = [
         // A view of zoom 0 480 px wide sees from -168.75° to 168.75°: both
         // ends of an image from 150° to 200°, the east one in the world copy
         // west of the image's own, through the one root tile.
-        (480, 0.0, 0.0, (150.0, 200.0), vec![-1, 0], 0),
+        (480, 0.0, 0.0, (150.0, 200.0), vec![-1, 0]),
         // An image wider than the world, in its own copy and those a world
         // east and west of it.
-        (480, 0.0, 0.0, (-200.0, 200.0), vec![-1, 0, 1], 0),
+        (480, 0.0, 0.0, (-200.0, 200.0), vec![-1, 0, 1]),
         // A view of three world copies: one in each world, and the east end
         // of the westernmost.
-        (3 * 512, 0.0, 0.0, (150.0, 200.0), vec![-2, -1, 0, 1], 0),
+        (3 * 512, 0.0, 0.0, (150.0, 200.0), vec![-2, -1, 0, 1]),
         // A view from about 3.75° to 26.25° sees an image from 370° to 380°
-        // in its own world.
-        (256, 3.0, 15.0, (370.0, 380.0), vec![0], 1),
+        // only in its own world (wrap 0), not in the offscreen wrap 1.
+        (256, 3.0, 15.0, (370.0, 380.0), vec![0]),
         // The same view sees an image 32768 worlds west of it, the farthest
-        // a wrap reaches, in its own world too.
-        (256, 3.0, 15.0, (10.0 - worlds, 20.0 - worlds), vec![0], -32768),
+        // a wrap reaches, only in wrap 0.
+        (256, 3.0, 15.0, (10.0 - worlds, 20.0 - worlds), vec![0]),
     ];
-    for (width, zoom, lng, (west, east), seen, own) in cases {
+    for (width, zoom, lng, (west, east), seen) in cases {
         let test = image_view(width, zoom, lng);
-        let drawn: Vec<i16> = image_between(&test, west, east).render_tiles().iter().map(|tile| tile.id.wrap).collect();
+        let mut drawn: Vec<i16> =
+            image_between(&test, west, east).render_tiles().iter().map(|tile| tile.id.wrap).collect();
+        drawn.sort_unstable();
         let view = format!("{west}° to {east}° in a view {width} px wide at zoom {zoom} over {lng}°");
-        for wrap in &seen {
-            assert!(drawn.contains(wrap), "{view}: copy {wrap} isn't drawn in {drawn:?}");
-        }
-        for wrap in &drawn {
-            assert!(seen.contains(wrap) || *wrap == own, "{view}: copy {wrap} is drawn out of view");
-        }
+        assert_eq!(drawn, seen, "{view}");
     }
 }
 

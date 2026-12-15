@@ -120,7 +120,7 @@ pub(crate) fn globe_ground_cover(view: &View, update_parameters: &UpdateParamete
     let zoom = view.integer_zoom();
     tile_cover(
         &TileCoverParameters {
-            view: view.clone(),
+            view,
             zoom_tolerance: update_parameters.tile_lod_zoom_tolerance,
             requested_zoom: None,
             round_zoom: false,

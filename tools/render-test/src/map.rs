@@ -628,10 +628,22 @@ impl TestMap for EngineMap {
 
     fn tile_cover(&mut self, camera: &Camera, zoom: u8) -> Result<Vec<TileId>, MapError> {
         let bounds = self.map.lat_lng_bounds_for_camera_unwrapped(&engine_camera(camera)).map_err(map_error)?;
-        Ok(mln_engine::tile_store::tile_cover::tile_cover_bounds(&bounds, zoom)
-            .into_iter()
-            .map(|id| TileId { z: id.canonical.z, x: id.canonical.x, y: id.canonical.y })
-            .collect())
+        if bounds.is_empty()
+            || bounds.south() > mln_style::constants::LATITUDE_MAX
+            || bounds.north() < -mln_style::constants::LATITUDE_MAX
+        {
+            return Ok(Vec::new());
+        }
+        let world_box = mln_style::crs::MERCATOR.lng_lat_box_to_world_box(&bounds);
+        let range = mln_engine::tile::tile_range::TileRange::from_world_box_for(
+            &mln_style::crs::MERCATOR,
+            &world_box,
+            zoom,
+            zoom,
+        );
+        let mut tiles = Vec::new();
+        range.for_each_at_zoom(zoom, |id| tiles.push(TileId { z: id.z, x: id.x, y: id.y }));
+        Ok(tiles)
     }
 
     fn padding(&mut self) -> Result<EdgeInsets, MapError> {

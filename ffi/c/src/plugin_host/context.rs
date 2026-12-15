@@ -23,7 +23,6 @@ use mln_engine::layer::layer_resource::{
 use mln_engine::layer::{GeometryVec, bucket_indexes, bucket_vertices, paint_vertices};
 use mln_engine::placement::Shape;
 use mln_engine::tile::{OverscaledTileID, TileLayer};
-use mln_engine::tile_store::tile_cover::{TileCoverParameters, tile_cover};
 use mln_gfx::shaders::layer_ubo::ProjectionUBO;
 use mln_plugin_abi::wire::{
     AddVerticesReq, BinderStatsReq, BoolReply, CameraRelativeProjectionReq, DecodedImageMeta, EvaluatedPaintQuery,
@@ -49,7 +48,6 @@ use mln_style::geometry::{FeatureType, Point};
 use mln_style::layer::dynamic::{DynamicDefault, DynamicEvaluated, DynamicPropertyValue};
 use mln_style::property::evaluated::Evaluated;
 use mln_style::property::value::PropertyValue;
-use mln_style::range::Range;
 use mln_style::tile_id::CanonicalTileID;
 use mln_style::types::LightAnchorType;
 
@@ -538,15 +536,7 @@ pub(crate) fn view_ground_meters_per_world_unit(handle: u64, req: &[u8]) -> Resu
 
 pub(crate) fn view_world_copies(handle: u64) -> Result<HostReply, Error> {
     let v = borrow_view(handle)?;
-    let parameters = TileCoverParameters {
-        view: v.clone(),
-        zoom_tolerance: mln_engine::tile_store::DEFAULT_ZOOM_TOLERANCE,
-        requested_zoom: None,
-        round_zoom: false,
-        max_content_elevation: 0.0,
-        content_overflows: false,
-    };
-    let wraps: Vec<i16> = tile_cover(&parameters, 0, Range::new(0, 0), None).iter().map(|t| t.wrap).collect();
+    let wraps: Vec<i16> = mln_engine::tile_store::tile_cover::visible_world_copies(v).into_vec();
     HostReply::wire(&wraps)
 }
 

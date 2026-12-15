@@ -1,4 +1,5 @@
 use mln_style::tile_id::CanonicalTileID;
+use smallvec::SmallVec;
 
 use crate::tile::UnwrappedTileID;
 use crate::tile_store::tile_mask::TileMask;
@@ -7,7 +8,7 @@ fn compute_tile_masks(
     root: &CanonicalTileID,
     ref_: &UnwrappedTileID,
     occluders: &[UnwrappedTileID],
-    mask: &mut TileMask,
+    parts: &mut SmallVec<[CanonicalTileID; 4]>,
 ) {
     // If the reference or any of its children is occluded, we need to recurse.
     for (i, id) in occluders.iter().enumerate() {
@@ -20,7 +21,7 @@ fn compute_tile_masks(
             // There's at least one child tile that is masked out, so
             // recursively descend.
             for child in ref_.children() {
-                compute_tile_masks(root, &child, &occluders[i..], mask);
+                compute_tile_masks(root, &child, &occluders[i..], parts);
             }
             return;
         }
@@ -30,26 +31,46 @@ fn compute_tile_masks(
     // the difference between the root tile ID and the reference tile ID,
     // since TileMask elements are always relative.
     let diff_z = ref_.canonical.z - root.z;
-    mask.insert(CanonicalTileID::new(
+    parts.push(CanonicalTileID::new(
         diff_z,
         ref_.canonical.x.wrapping_sub(root.x.wrapping_shl(u32::from(diff_z))),
         ref_.canonical.y.wrapping_sub(root.y.wrapping_shl(u32::from(diff_z))),
     ));
 }
 
-/// The `TileMask`s of the renderable tiles, sorted by id, each with whether
-/// it needs one (`None` for those that don't). A tile's mask describes the
-/// regions of the tile that are *not* covered by stricter descendants in
-/// `occluders` (sorted by id: tiles that draw, plus empty and uncovered
-/// regions), as tile ids relative to the tile.
+/// Computes a [`TileMask`] for each tile in `renderables` (sorted by id, each
+/// paired with whether it needs masking), writing results into `out`.
+///
+/// A tile's mask describes the regions of the tile *not* covered by stricter
+/// descendants in `occluders` (sorted by id: every rendered tile that draws or
+/// shows empty, plus uncovered ideal regions). Tiles with `needs_mask == false`
+/// receive [`TileMask::Whole`].
+///
+/// Precondition: every tile in `renderables` with `needs_mask == true` is also
+/// present in `occluders`, so when all `occluders` share a single zoom level
+/// no occluder can be a strict descendant of any masked tile.
 pub(crate) fn update_tile_masks(
     renderables: &[(UnwrappedTileID, bool)],
     occluders: &[UnwrappedTileID],
-) -> Vec<Option<TileMask>> {
-    let mut masks = Vec::with_capacity(renderables.len());
+    out: &mut Vec<TileMask>,
+) {
+    out.clear();
+    out.reserve(renderables.len());
+
+    // Fast path: when all occluders share a single zoom level (the common
+    // steady-state frame), no occluder can be a strict descendant of any tile,
+    // so every renderable tile draws whole with zero work.
+    let single_zoom =
+        occluders.first().is_none_or(|first| occluders.iter().all(|occ| occ.canonical.z == first.canonical.z));
+    if single_zoom {
+        out.resize(renderables.len(), TileMask::Whole);
+        return;
+    }
+
+    let mut parts = SmallVec::<[CanonicalTileID; 4]>::new();
     for (id, needs_mask) in renderables {
         if !needs_mask {
-            masks.push(None);
+            out.push(TileMask::Whole);
             continue;
         }
         // Only occluders strictly after `id` in the same wrap can be children
@@ -57,11 +78,15 @@ pub(crate) fn update_tile_masks(
         let start = occluders.partition_point(|occ| *occ <= *id);
         let rest = &occluders[start..];
         let children_end = rest.partition_point(|occ| occ.wrap == id.wrap);
-        let mut mask = TileMask::new();
-        compute_tile_masks(&id.canonical, id, &rest[..children_end], &mut mask);
-        masks.push(Some(mask));
+        let candidates = &rest[..children_end];
+        if candidates.is_empty() {
+            out.push(TileMask::Whole);
+            continue;
+        }
+        parts.clear();
+        compute_tile_masks(&id.canonical, id, candidates, &mut parts);
+        out.push(TileMask::from_parts(std::mem::take(&mut parts)));
     }
-    masks
 }
 
 #[cfg(test)]
@@ -83,10 +108,11 @@ mod tests {
         expected.sort_by_key(|a| a.0);
         let renderables: Vec<(UnwrappedTileID, bool)> = expected.iter().map(|(id, _)| (*id, true)).collect();
         let occluders: Vec<UnwrappedTileID> = expected.iter().map(|(id, _)| *id).collect();
-        let masks = update_tile_masks(&renderables, &occluders);
+        let mut masks = Vec::new();
+        update_tile_masks(&renderables, &occluders, &mut masks);
         for ((id, mask), actual) in expected.iter().zip(masks) {
             let expected_mask: TileMask = mask.iter().copied().collect();
-            assert_eq!(Some(expected_mask), actual, "mask of {id:?}");
+            assert_eq!(expected_mask, actual, "mask of {id:?}");
         }
     }
 
@@ -168,7 +194,8 @@ mod tests {
     fn empty_and_uncovered_occluders_carve_ancestors_without_needing_masks() {
         let renderables = vec![(u(0, 0, 0), true), (u(1, 0, 0), false)];
         let occluders = vec![u(0, 0, 0), u(1, 0, 0), u(1, 1, 1)];
-        let masks = update_tile_masks(&renderables, &occluders);
-        assert_eq!(vec![Some([c(1, 0, 1), c(1, 1, 0)].into_iter().collect()), None], masks,);
+        let mut masks = Vec::new();
+        update_tile_masks(&renderables, &occluders, &mut masks);
+        assert_eq!(vec![[c(1, 0, 1), c(1, 1, 0)].into_iter().collect(), TileMask::Whole], masks);
     }
 }

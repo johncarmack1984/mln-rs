@@ -1,46 +1,42 @@
 // Tile coordinates outside the `i64` range (or NaN) saturate (`as i64`).
 
-use std::collections::VecDeque;
-use std::convert::Infallible;
+use std::collections::{BTreeMap, VecDeque, btree_map};
 use std::iter::Peekable;
 
-use geo_types::{Coord, Geometry, Polygon};
-use mln_style::collections::VecMap;
-#[cfg(test)]
-use mln_style::crs::MERCATOR;
-#[cfg(test)]
-use mln_style::error::Error;
-#[cfg(test)]
-use mln_style::geo::LatLng;
+use geo_types::{Coord, Geometry, LineString, MultiLineString, MultiPoint, MultiPolygon, Polygon};
+use i_overlay::core::fill_rule::FillRule;
+use i_overlay::core::overlay_rule::OverlayRule;
+use i_overlay::float::single::SingleFloatOverlay;
+use mln_style::crs::{WorldBox, WorldMapping};
 use mln_style::geometry::{FeatureType, Point, to_feature_type};
+use mln_style::hash::HashSet;
 use mln_style::math::clamp_f64;
+use mln_style::tile_id::CanonicalTileID;
 
-#[cfg(test)]
-use crate::camera::TileCoordinate;
-use crate::tile::UnwrappedTileID;
+use crate::tile::cut::clip_line;
 
-pub(crate) type Bounds = Vec<Bound>;
-pub(crate) type BoundsMap = VecMap<u64, Bounds>;
+type Bounds = Vec<Bound>;
+type BoundsMap = BTreeMap<u64, Bounds>;
 
 /// A chain of points from a local minimum to a local maximum. `winding`
 /// indicates the direction of the original geometry.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Bound {
-    pub(crate) points: Vec<Point<f64>>,
-    pub(crate) current_point: usize,
-    pub(crate) winding: i8,
+struct Bound {
+    points: Vec<Point<f64>>,
+    current_point: usize,
+    winding: i8,
 }
 
 impl Bound {
-    /// Compute the interpolated x coordinate at y for the current edge
+    /// Compute the interpolated x coordinate at y for the current edge.
     #[must_use]
-    pub(crate) fn interpolate(&self, y: u64) -> f64 {
+    fn interpolate(&self, y: u64) -> f64 {
         let p0 = &self.points[self.current_point];
         let p1 = &self.points[self.current_point + 1];
 
         let dx = p1.x - p0.x;
         let dy = p1.y - p0.y;
-        let mut x = p0.x;
+        let x = p0.x;
         let yf = y as f64;
         if dx == 0.0 {
             return x;
@@ -53,8 +49,7 @@ impl Bound {
         if yf > p1.y {
             return p1.x;
         }
-        x = (dx / dy) * (yf - p0.y) + p0.x;
-        x
+        (dx / dy) * (yf - p0.y) + p0.x
     }
 }
 
@@ -68,7 +63,7 @@ struct TileSpan {
 }
 
 /// Reorder a ring of points such that it starts at a point with a local
-/// minimum y-coordinate
+/// minimum y-coordinate.
 fn start_list_on_local_minimum(points: &mut PointList) {
     // Iterators are indices; the caller guarantees `points.len() >= 2`.
     let end = points.len();
@@ -94,12 +89,14 @@ fn start_list_on_local_minimum(points: &mut PointList) {
         points.pop();
     }
     points.rotate_left(pt);
-    points.push(points[0]);
+    if let Some(&first) = points.first() {
+        points.push(first);
+    }
 }
 
-/// Create a bound towards a local maximum point, starting from pt.
-///  Traverse from current pt until the next pt changes y-direction, and copy
-///  all points from start to end (inclusive) into a Bound.
+/// Create a bound towards a local maximum point, starting from `pt`.
+/// Traverse from current `pt` until the next point changes y-direction, and
+/// copy all points from start to end (inclusive) into a `Bound`.
 fn create_bound_towards_maximum(points: &PointList, pt: &mut usize) -> Bound {
     if points.len() - *pt < 2 {
         return Bound::default();
@@ -126,13 +123,15 @@ fn create_bound_towards_maximum(points: &PointList, pt: &mut usize) -> Bound {
     bnd.points.extend_from_slice(&points[begin..next_pt]);
     // Purely horizontal bounds (first.y == last.y) do not cross scanlines and
     // must not alter the non-zero winding count.
-    bnd.winding = i8::from(bnd.points[0].y < bnd.points[bnd.points.len() - 1].y);
+    if let (Some(first), Some(last)) = (bnd.points.first(), bnd.points.last()) {
+        bnd.winding = i8::from(first.y < last.y);
+    }
     bnd
 }
 
-/// Create a bound towards a local minimum point, starting from pt.
-///  Traverse from current pt until the next pt changes y-direction, and copy
-///  all points from start to end (inclusive) into a Bound.
+/// Create a bound towards a local minimum point, starting from `pt`.
+/// Traverse from current `pt` until the next point changes y-direction, and
+/// copy all points from start to end (inclusive) into a `Bound`.
 fn create_bound_towards_minimum(points: &PointList, pt: &mut usize) -> Bound {
     if points.len() - *pt < 2 {
         return Bound::default();
@@ -157,7 +156,9 @@ fn create_bound_towards_minimum(points: &PointList, pt: &mut usize) -> Bound {
     bnd.points.reserve(next_pt - begin);
     // For bounds that start at a max, reverse copy so that all bounds start at a min
     bnd.points.extend(points[begin..next_pt].iter().rev().copied());
-    bnd.winding = -i8::from(bnd.points[0].y < bnd.points[bnd.points.len() - 1].y);
+    if let (Some(first), Some(last)) = (bnd.points.first(), bnd.points.last()) {
+        bnd.winding = -i8::from(first.y < last.y);
+    }
     bnd
 }
 
@@ -168,15 +169,15 @@ fn start_row(y: f64, max_tile: f64) -> u64 {
 }
 
 /// Given a set of points (ring or list) representing a shape, compute a set
-/// of Bounds, where each Bound represents edges going from a local minima to
-/// a local maxima point. The `BoundsMap` is an edge table indexed on the
-/// starting Y-tile of each Bound.
+/// of `Bound`s, where each `Bound` represents edges going from a local minima
+/// to a local maxima point. The `BoundsMap` is an edge table indexed on the
+/// starting Y-tile of each `Bound`.
 fn build_bounds_map(points: &mut PointList, max_tile: u64, et: &mut BoundsMap, closed: bool) {
     if points.len() < 2 {
         return;
     }
     // While traversing closed rings, start the bounds at a local minimum.
-    //  (For linestrings the starting point is always a local maxima/minima)
+    // (For linestrings the starting point is always a local maxima/minima)
     if closed {
         start_list_on_local_minimum(points);
     }
@@ -186,13 +187,17 @@ fn build_bounds_map(points: &mut PointList, max_tile: u64, et: &mut BoundsMap, c
         let to_max = create_bound_towards_maximum(points, &mut points_iter);
         let to_min = create_bound_towards_minimum(points, &mut points_iter);
 
-        if to_max.points.len() >= 2 {
+        if to_max.points.len() >= 2
+            && let Some(first) = to_max.points.first()
+        {
             // Projections may result in values beyond the bounds, clamp to max tile coordinates
-            let y = start_row(to_max.points[0].y, max_tile as f64);
+            let y = start_row(first.y, max_tile as f64);
             et.entry(y).or_default().push(to_max);
         }
-        if to_min.points.len() >= 2 {
-            let y = start_row(to_min.points[0].y, max_tile as f64);
+        if to_min.points.len() >= 2
+            && let Some(first) = to_min.points.first()
+        {
+            let y = start_row(first.y, max_tile as f64);
             et.entry(y).or_default().push(to_min);
         }
     }
@@ -209,7 +214,7 @@ fn update_span(xp: &mut TileSpan, x: f64) {
 /// Iterate all points of a bound until it exits the row (or ends) and compute
 /// the set of X tiles it spans across. The winding direction of the bound is
 /// also captured for each span to later fill tiles between bounds for
-/// polygons
+/// polygons.
 fn scan_row(y: u64, active_bounds: &mut Bounds, is_closed: bool) -> Vec<TileSpan> {
     let mut tile_range: Vec<TileSpan> = Vec::with_capacity(active_bounds.len());
 
@@ -218,7 +223,7 @@ fn scan_row(y: u64, active_bounds: &mut Bounds, is_closed: bool) -> Vec<TileSpan
     for b in active_bounds.iter_mut() {
         let mut xp = TileSpan { xmin: i64::MAX, xmax: i64::MIN, winding: b.winding };
         let mut x;
-        let num_edges = b.points.len() - 1;
+        let num_edges = b.points.len().saturating_sub(1);
         while b.current_point < num_edges {
             x = b.interpolate(y);
             update_span(&mut xp, x);
@@ -247,7 +252,8 @@ fn scan_row(y: u64, active_bounds: &mut Bounds, is_closed: bool) -> Vec<TileSpan
     // Erase bounds in the active table whose current edge ends inside this row,
     // or there are no more edges
     active_bounds.retain(|bound| {
-        !(bound.current_point == bound.points.len() - 1 && bound.points[bound.current_point].y <= y1 as f64)
+        !(bound.current_point == bound.points.len().saturating_sub(1)
+            && bound.points[bound.current_point].y <= y1 as f64)
     });
     // Sort the X-extents of each crossing bound by x_min, x_max
     tile_range.sort_by_key(|span| (span.xmin, span.xmax));
@@ -258,73 +264,71 @@ fn scan_row(y: u64, active_bounds: &mut Bounds, is_closed: bool) -> Vec<TileSpan
 /// The geometry visitor that builds the edge table, mapping each point through
 /// `project`.
 struct BuildBoundsMap<P> {
-    zoom: i32,
+    max_tile: u64,
     project: P,
 }
 
-impl<E, P: Fn(Point<f64>) -> Result<Point<f64>, E>> BuildBoundsMap<P> {
-    /// The world's width in tiles.
-    fn max_tile(&self) -> u64 {
-        1u64 << (self.zoom.clamp(0, 32) as u32)
-    }
-
-    fn build_table(&self, points: &[Coord<f64>], et: &mut BoundsMap, closed: bool) -> Result<(), E> {
+impl<P: Fn(Point<f64>) -> Point<f64>> BuildBoundsMap<P> {
+    fn build_table(&self, points: &[Coord<f64>], et: &mut BoundsMap, closed: bool) {
         let mut projected_points: PointList = Vec::with_capacity(points.len());
         for &p in points {
-            projected_points.push((self.project)(Point::from(p))?);
+            projected_points.push((self.project)(Point::from(p)));
         }
-        build_bounds_map(&mut projected_points, self.max_tile(), et, closed);
-        Ok(())
+        build_bounds_map(&mut projected_points, self.max_tile, et, closed);
     }
 
-    fn build_polygon_table(&self, polygon: &Polygon<f64>, et: &mut BoundsMap) -> Result<(), E> {
+    fn build_polygon_table(&self, polygon: &Polygon<f64>, et: &mut BoundsMap) {
         for ring in std::iter::once(polygon.exterior()).chain(polygon.interiors()) {
-            self.build_table(&ring.0, et, true)?;
+            self.build_table(&ring.0, et, true);
         }
-        Ok(())
     }
 
     /// Adds `p` as a bound of one zero-length edge.
-    fn point(&self, p: Coord<f64>, et: &mut BoundsMap) -> Result<(), E> {
+    fn point(&self, p: Coord<f64>, et: &mut BoundsMap) {
         let mut bnd = Bound::default();
-        let point = (self.project)(Point::from(p))?;
+        let point = (self.project)(Point::from(p));
         bnd.points.extend([point, point]);
         bnd.winding = 0;
-        let y = start_row(point.y, self.max_tile() as f64);
+        let y = start_row(point.y, self.max_tile as f64);
         et.entry(y).or_default().push(bnd);
-        Ok(())
     }
 
-    fn multi_point(&self, points: &geo_types::MultiPoint<f64>, et: &mut BoundsMap) -> Result<(), E> {
+    fn multi_point(&self, points: &MultiPoint<f64>, et: &mut BoundsMap) {
         for p in points {
-            self.point(p.0, et)?;
+            self.point(p.0, et);
         }
-        Ok(())
     }
 
-    fn apply(&self, geom: &Geometry<f64>) -> Result<BoundsMap, E> {
+    fn apply(&self, geom: &Geometry<f64>) -> BoundsMap {
         let mut et = BoundsMap::new();
         match geom {
-            Geometry::GeometryCollection(_) => {}
-            Geometry::Point(p) => self.point(p.0, &mut et)?,
-            Geometry::MultiPoint(points) => self.multi_point(points, &mut et)?,
-            Geometry::Line(line) => self.build_table(&[line.start, line.end], &mut et, false)?,
-            Geometry::LineString(line) => self.build_table(&line.0, &mut et, false)?,
-            Geometry::MultiLineString(lines) => {
-                for line in lines {
-                    self.build_table(&line.0, &mut et, false)?;
+            Geometry::GeometryCollection(collection) => {
+                for member in collection {
+                    let sub = self.apply(member);
+                    for (y, mut bounds) in sub {
+                        et.entry(y).or_default().append(&mut bounds);
+                    }
                 }
             }
-            Geometry::Rect(rect) => self.build_polygon_table(&rect.to_polygon(), &mut et)?,
-            Geometry::Triangle(triangle) => self.build_polygon_table(&triangle.to_polygon(), &mut et)?,
-            Geometry::Polygon(polygon) => self.build_polygon_table(polygon, &mut et)?,
+            Geometry::Point(p) => self.point(p.0, &mut et),
+            Geometry::MultiPoint(points) => self.multi_point(points, &mut et),
+            Geometry::Line(line) => self.build_table(&[line.start, line.end], &mut et, false),
+            Geometry::LineString(line) => self.build_table(&line.0, &mut et, false),
+            Geometry::MultiLineString(lines) => {
+                for line in lines {
+                    self.build_table(&line.0, &mut et, false);
+                }
+            }
+            Geometry::Rect(rect) => self.build_polygon_table(&rect.to_polygon(), &mut et),
+            Geometry::Triangle(triangle) => self.build_polygon_table(&triangle.to_polygon(), &mut et),
+            Geometry::Polygon(polygon) => self.build_polygon_table(polygon, &mut et),
             Geometry::MultiPolygon(polygons) => {
                 for polygon in polygons {
-                    self.build_polygon_table(polygon, &mut et)?;
+                    self.build_polygon_table(polygon, &mut et);
                 }
             }
         }
-        Ok(et)
+        et
     }
 }
 
@@ -333,15 +337,7 @@ impl<E, P: Fn(Point<f64>) -> Result<Point<f64>, E>> BuildBoundsMap<P> {
 /// of clipped concave polygons via `i_overlay`. When `wraps` is true, each
 /// point or connected component is also shifted by an integer world copy so
 /// its start lies in `[0, 1)`.
-#[cfg(feature = "sqlite-cache")]
-fn clip_world_geometry(geom: &Geometry<f64>, valid: mln_style::crs::WorldBox, wraps: bool) -> Option<Geometry<f64>> {
-    use geo_types::{LineString, MultiLineString, MultiPoint, MultiPolygon};
-    use i_overlay::core::fill_rule::FillRule;
-    use i_overlay::core::overlay_rule::OverlayRule;
-    use i_overlay::float::single::SingleFloatOverlay;
-
-    use crate::tile::cut::clip_line;
-
+fn clip_world_geometry(geom: &Geometry<f64>, valid: WorldBox, wraps: bool) -> Option<Geometry<f64>> {
     let in_y = |y: f64| y.is_finite() && (valid.min.y..=valid.max.y).contains(&y);
     let in_x = |x: f64| x.is_finite() && (wraps || (valid.min.x..=valid.max.x).contains(&x));
     let shift_x = |x: f64, shift: f64| if wraps { x - shift } else { x };
@@ -413,7 +409,7 @@ fn clip_world_geometry(geom: &Geometry<f64>, valid: mln_style::crs::WorldBox, wr
             [clip_max_x, valid.max.y],
             [clip_min_x, valid.max.y],
         ];
-        subj.overlay(&clip, OverlayRule::Intersect, FillRule::EvenOdd)
+        subj.overlay(&clip, OverlayRule::Intersect, FillRule::NonZero)
             .into_iter()
             .filter_map(|shape| {
                 let mut rings = shape.into_iter();
@@ -425,7 +421,10 @@ fn clip_world_geometry(geom: &Geometry<f64>, valid: mln_style::crs::WorldBox, wr
     };
 
     match geom {
-        Geometry::GeometryCollection(_) => None,
+        Geometry::GeometryCollection(collection) => {
+            let kept: Vec<_> = collection.iter().filter_map(|g| clip_world_geometry(g, valid, wraps)).collect();
+            (!kept.is_empty()).then_some(Geometry::GeometryCollection(geo_types::GeometryCollection(kept)))
+        }
         Geometry::Point(p) => (in_x(p.x()) && in_y(p.y())).then(|| {
             let x = if wraps { p.x() - p.x().floor() } else { p.x() };
             Geometry::Point(geo_types::Point::new(x, p.y()))
@@ -488,30 +487,21 @@ fn clip_world_geometry(geom: &Geometry<f64>, valid: mln_style::crs::WorldBox, wr
 
 type TileSpans = VecDeque<(i64, i64)>;
 
-/// Implements a modified scan-line algorithm to provide a streaming interface
-/// for tile cover on arbitrary shapes. A `BoundsMap` is generated from the
-/// input geometry where each tuple indicates the set of Bounds that start at a
-/// y tile coordinate. Each bound represents a chain of edges from a local
-/// y-minima to a local y-maxima. For each row, the `active_bounds` list
-/// aggregates all bounds that enter into or begin in that row. This running
-/// list of bounds is scanned, capturing the x-coordinates spanned by edges in
-/// a bound until the bound exits the row (or ends). The result is a set of
-/// (possibly overlapping) min,max pairs of x coordinates (spans). In the
-/// simplest case a span represents the x-coordinates at which a single edge
-/// intersects the top and bottom of a tile row. Interior tiles of a polygon
-/// are captured by merging spans using the non-zero rule. The result of a scan
-/// using `next_row` is a list of spans (`tile_x_spans`) of x-coordinates that
-/// includes edges and interiors of polygons. `next()` returns a tileID for each
-/// x-coordinate in `first..second` of each span in `tile_x_spans`.
-pub(crate) struct ScanCover {
-    zoom: i32,
+/// Implements a modified scan-line algorithm to provide a streaming iterator
+/// over `(raw_x, y)` tile coordinates covered by an arbitrary shape.
+///
+/// A `BoundsMap` edge table is built from the input geometry, indexed by the
+/// starting tile row of each monotonic `Bound`. For each row, `active_bounds`
+/// aggregates all bounds entering or starting in that row and scans their x
+/// extents; closed polygons merge spans using the non-zero winding rule.
+struct ScanCover {
     max_tile: u64,
     is_closed: bool,
 
     /// The bounds map's entries not yet moved into `active_bounds`, in key
     /// order.
-    current_bounds: Peekable<mln_style::collections::IntoIter<u64, Bounds>>,
-    /// List of bounds that begin at or before `tile_y`
+    current_bounds: Peekable<btree_map::IntoIter<u64, Bounds>>,
+    /// List of bounds that begin at or before `tile_y`.
     active_bounds: Bounds,
 
     tile_x_spans: TileSpans,
@@ -520,12 +510,14 @@ pub(crate) struct ScanCover {
 }
 
 impl ScanCover {
+    fn max_tile(z: u8) -> u64 {
+        1u64 << u32::from(z.min(32))
+    }
+
     /// An empty cover at zoom `z`.
-    #[cfg(feature = "sqlite-cache")]
-    fn empty(z: i32) -> ScanCover {
+    fn empty(z: u8) -> ScanCover {
         ScanCover {
-            zoom: z,
-            max_tile: 1u64 << (z.clamp(0, 32) as u32),
+            max_tile: Self::max_tile(z),
             is_closed: false,
             current_bounds: BoundsMap::new().into_iter().peekable(),
             active_bounds: Bounds::new(),
@@ -537,9 +529,8 @@ impl ScanCover {
 
     /// The cover at zoom `z` of `geom` in tile coordinates.
     #[cfg(test)]
-    pub(crate) fn new(z: i32, geom: &Geometry<f64>) -> ScanCover {
-        let Ok(this) = Self::build(z, geom, Ok::<_, Infallible>);
-        this
+    fn new(z: u8, geom: &Geometry<f64>) -> ScanCover {
+        Self::build(z, geom, |p| p)
     }
 
     /// The cover at zoom `z` of `geom` in the world square of `world`, clipped
@@ -548,47 +539,32 @@ impl ScanCover {
     /// `world.valid_world_box()` are nudged into the adjacent in-bounds tile so
     /// boundary geometries match
     /// [`TileRange::from_world_box_for`](crate::tile::tile_range::TileRange::from_world_box_for).
-    #[cfg(feature = "sqlite-cache")]
-    pub(crate) fn new_in_world_square(z: i32, geom: &Geometry<f64>, world: &mln_style::crs::WorldMapping) -> ScanCover {
+    fn new_in_world_square(z: u8, geom: &Geometry<f64>, world: &WorldMapping) -> ScanCover {
         let valid = world.valid_world_box();
         let wraps = world.wraps();
         let Some(clipped) = clip_world_geometry(geom, valid, wraps) else {
             return Self::empty(z);
         };
-        let scale = 2f64.powi(z);
-        let Ok(this) = Self::build(z, &clipped, |mut p: Point<f64>| {
+        let scale = 2f64.powi(i32::from(z));
+        Self::build(z, &clipped, |mut p: Point<f64>| {
             if p.y == valid.max.y {
                 p.y = p.y.next_down().max(valid.min.y);
             }
             if !wraps && p.x == valid.max.x {
                 p.x = p.x.next_down().max(valid.min.x);
             }
-            Ok::<_, Infallible>(Point::new(p.x * scale, p.y * scale))
-        });
-        this
-    }
-
-    /// The cover at zoom `z` of `geom` in longitudes and latitudes, or an
-    /// error for a point that isn't a valid `LatLng`.
-    #[cfg(test)]
-    pub(crate) fn new_projected(z: i32, geom: &Geometry<f64>) -> Result<ScanCover, Error> {
-        Self::build(z, geom, |p: Point<f64>| {
-            Ok(TileCoordinate::from_lat_lng(f64::from(z), &LatLng::new(p.y, p.x)?, &MERCATOR).p)
+            Point::new(p.x * scale, p.y * scale)
         })
     }
 
-    fn build<E>(
-        z: i32,
-        geom: &Geometry<f64>,
-        project: impl Fn(Point<f64>) -> Result<Point<f64>, E>,
-    ) -> Result<ScanCover, E> {
+    fn build(z: u8, geom: &Geometry<f64>, project: impl Fn(Point<f64>) -> Point<f64>) -> ScanCover {
         let is_closed = to_feature_type(Some(geom)) == FeatureType::Polygon;
+        let max_tile = Self::max_tile(z);
 
-        let bounds_map = BuildBoundsMap { zoom: z, project }.apply(geom)?;
+        let bounds_map = BuildBoundsMap { max_tile, project }.apply(geom);
         let empty = bounds_map.is_empty();
         let mut this = ScanCover {
-            zoom: z,
-            max_tile: 1u64 << (z.clamp(0, 32) as u32),
+            max_tile,
             is_closed,
             current_bounds: bounds_map.into_iter().peekable(),
             active_bounds: Bounds::new(),
@@ -597,47 +573,41 @@ impl ScanCover {
             tile_x: 0,
         };
         if empty {
-            return Ok(this);
+            return this;
         }
 
-        // Initialize the active edge table, and current row span
+        // Initialize the active edge table and current row span
         this.tile_y = 0;
         this.next_row();
         if let Some(&(first, _)) = this.tile_x_spans.front() {
             this.tile_x = first;
         }
-        Ok(this)
+        this
     }
 
-    /// Aggregate all Bounds that start in or enter into the next `tile_y` row.
-    /// Multi-geoms may have discontinuity in the `BoundsMap`, so skip forward to
-    /// the next `tile_y` row when the current/next row has no more bounds in it.
-    /// Use `scan_row` to generate the x spans. Merge spans to avoid
-    /// duplicate tiles in `ScanCover::next()`. For closed geometry, use the
-    /// non-zero rule to expand (fill) tiles between pairs of spans.
+    /// Aggregate all bounds that start in or enter into the next `tile_y` row,
+    /// skipping empty rows between disjoint geometries, scan their x extents,
+    /// and merge spans using the non-zero winding rule for polygons.
     fn next_row(&mut self) {
-        // Update `active_bounds` for the next row
         if let Some(&(first, _)) = self.current_bounds.peek()
             && self.active_bounds.is_empty()
             && first > self.tile_y
         {
-            // For multi-geoms: use the next row with an edge table starting point
             self.tile_y = first;
         }
         let tile_y = self.tile_y;
         if let Some((_, bounds)) = self.current_bounds.next_if(|&(first, _)| first == tile_y) {
             self.active_bounds.extend(bounds);
         }
-        // Scan the active bounds and update `tile_x_spans` with x_min, x_max pairs
         let xps = scan_row(self.tile_y, &mut self.active_bounds, self.is_closed);
-        if xps.is_empty() {
+        let Some((first, rest)) = xps.split_first() else {
             return;
-        }
+        };
 
-        let mut x_min = xps[0].xmin;
-        let mut x_max = xps[0].xmax;
-        let mut nz_rule: i32 = i32::from(xps[0].winding);
-        for xp in &xps[1..] {
+        let mut x_min = first.xmin;
+        let mut x_max = first.xmax;
+        let mut nz_rule: i32 = i32::from(first.winding);
+        for xp in rest {
             if (!self.is_closed || nz_rule == 0) && xp.xmin > x_max && xp.xmax >= x_max {
                 self.tile_x_spans.push_back((x_min, x_max));
                 x_min = xp.xmin;
@@ -647,26 +617,21 @@ impl ScanCover {
         }
         self.tile_x_spans.push_back((x_min, x_max));
     }
+}
 
-    #[must_use]
-    pub(crate) fn has_next(&self) -> bool {
-        match self.tile_x_spans.front() {
-            Some(&(_, second)) => self.tile_x < second && self.tile_y < self.max_tile,
-            None => false,
-        }
-    }
+impl Iterator for ScanCover {
+    type Item = (i64, u32);
 
-    /// Returns the next scanned `(raw_x, y)` tile coordinate without narrowing
-    /// the world copy to `i16`.
-    pub(crate) fn next_tile(&mut self) -> Option<(i64, u32)> {
-        if !self.has_next() {
+    fn next(&mut self) -> Option<(i64, u32)> {
+        let &(_, end) = self.tile_x_spans.front()?;
+        if self.tile_x >= end || self.tile_y >= self.max_tile {
             return None;
         }
 
         let x = self.tile_x;
         let y = self.tile_y as u32;
         self.tile_x += 1;
-        if self.tile_x_spans.front().is_some_and(|&(_, end)| self.tile_x >= end) {
+        if self.tile_x >= end {
             self.tile_x_spans.pop_front();
             if self.tile_x_spans.is_empty() {
                 self.tile_y += 1;
@@ -680,27 +645,91 @@ impl ScanCover {
     }
 }
 
-impl Iterator for ScanCover {
-    type Item = UnwrappedTileID;
+/// Calls `f` with each canonical tile of `world` at zoom `z` covered by `geom`
+/// (in world-square coordinates), respecting `world.valid_world_box()` and
+/// horizontal wrapping (`world.wraps()`, deduplicating wrapped columns).
+pub(crate) fn cover_world_geometry(
+    geom: &Geometry<f64>,
+    world: &WorldMapping,
+    z: u8,
+    mut f: impl FnMut(CanonicalTileID),
+) {
+    if let Geometry::GeometryCollection(collection) = geom {
+        let mut tiles = std::collections::BTreeSet::new();
+        let mut stack: Vec<&Geometry<f64>> = collection.0.iter().collect();
+        while let Some(member) = stack.pop() {
+            if let Geometry::GeometryCollection(nested) = member {
+                stack.extend(nested.0.iter());
+            } else {
+                cover_single_world_geometry(member, world, z, |id| {
+                    tiles.insert(id);
+                });
+            }
+        }
+        for id in tiles {
+            f(id);
+        }
+        return;
+    }
+    cover_single_world_geometry(geom, world, z, f);
+}
 
-    fn next(&mut self) -> Option<UnwrappedTileID> {
-        let (x, y) = self.next_tile()?;
-        // `zoom` came from a `u8`.
-        Some(UnwrappedTileID::new(self.zoom as u8, x, i64::from(y)))
+fn cover_single_world_geometry(geom: &Geometry<f64>, world: &WorldMapping, z: u8, mut f: impl FnMut(CanonicalTileID)) {
+    let wraps = world.wraps();
+    let grid = 1i64 << u32::from(z.min(32));
+    let mut seen_row: Option<u32> = None;
+    let mut seen_x: HashSet<u32> = HashSet::default();
+    for (raw_x, y) in ScanCover::new_in_world_square(z, geom, world) {
+        let x = if wraps {
+            raw_x.rem_euclid(grid) as u32
+        } else if (0..grid).contains(&raw_x) {
+            raw_x as u32
+        } else {
+            continue;
+        };
+        if wraps {
+            if seen_row != Some(y) {
+                seen_row = Some(y);
+                seen_x.clear();
+            }
+            if !seen_x.insert(x) {
+                continue;
+            }
+        }
+        f(CanonicalTileID::new(z, x, y));
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use geo_types::{Geometry, LineString, MultiLineString};
+    use geo_types::{Geometry, LineString, MultiLineString, MultiPoint, MultiPolygon, Polygon};
+    use mln_style::crs::{MERCATOR, WorldMapping};
+    use mln_style::feature::Feature;
+    use mln_style::sources::geojson::features_to_world;
+    use mln_style::tile_id::CanonicalTileID;
 
-    use super::ScanCover;
+    use super::{ScanCover, cover_world_geometry};
 
-    /// The `(x, y)` tiles at zoom 4 that cover `geom`, with `x` unwrapped.
-    fn cover(geom: &Geometry<f64>) -> Vec<(i64, u32)> {
-        ScanCover::new(4, geom)
-            .map(|id| (i64::from(id.canonical.x) + i64::from(id.wrap) * 16, id.canonical.y))
-            .collect()
+    fn cn(z: u8, x: u32, y: u32) -> CanonicalTileID {
+        CanonicalTileID::new(z, x, y)
+    }
+
+    fn line(coords: &[(f64, f64)]) -> LineString<f64> {
+        coords.iter().copied().collect()
+    }
+
+    fn polygon(rings: Vec<LineString<f64>>) -> Polygon<f64> {
+        let mut rings = rings.into_iter();
+        Polygon::new(rings.next().expect("an exterior"), rings.collect())
+    }
+
+    fn cover_lng_lat(geom: Geometry<f64>, z: u8) -> Vec<CanonicalTileID> {
+        let features = features_to_world(vec![Feature::new(geom)], &MERCATOR);
+        let mut tiles = Vec::new();
+        if let Some(world_geom) = features.into_iter().next().and_then(|f| f.geometry) {
+            cover_world_geometry(&world_geom, &MERCATOR, z, |id| tiles.push(id));
+        }
+        tiles
     }
 
     #[test]
@@ -709,12 +738,146 @@ mod tests {
             LineString::from(vec![(0.5, 0.5), (9.5, 0.5)]),
             LineString::from(vec![(2.5, 0.5), (3.5, 0.5)]),
         ]));
-        assert_eq!(cover(&lines), (0..10).map(|x| (x, 0)).collect::<Vec<_>>());
+        let tiles: Vec<_> = ScanCover::new(4, &lines).collect();
+        assert_eq!(tiles, (0..10).map(|x| (x, 0)).collect::<Vec<_>>());
     }
 
     #[test]
     fn a_span_west_of_the_world_ends_at_its_last_tile() {
         let line = Geometry::LineString(LineString::from(vec![(-5.5, 0.5), (-3.5, 0.5)]));
-        assert_eq!(cover(&line), vec![(-6, 0), (-5, 0), (-4, 0)]);
+        let tiles: Vec<_> = ScanCover::new(4, &line).collect();
+        assert_eq!(tiles, vec![(-6, 0), (-5, 0), (-4, 0)]);
+    }
+
+    #[test]
+    fn a_cover_of_a_geometry_lists_the_tiles_it_touches() {
+        let row = |z, y, xs: std::ops::RangeInclusive<u32>| xs.map(move |x| cn(z, x, y));
+        let cases: Vec<(&str, Geometry<f64>, u8, Vec<CanonicalTileID>)> = vec![
+            ("a point", Geometry::Point(geo_types::Point::new(-122.5744, 37.6609)), 2, vec![cn(2, 0, 1)]),
+            (
+                "points",
+                Geometry::MultiPoint(MultiPoint(line(&[(-122.5, 37.76), (-122.4, 37.76)]).into_points())),
+                20,
+                vec![cn(20, 167_480, 405_351), cn(20, 167_772, 405_351)],
+            ),
+            (
+                "a line",
+                Geometry::LineString(line(&[
+                    (-121.493_682_861_328_12, 38.579_037_146_674_59),
+                    (-122.442_283_630_371_1, 37.773_157_169_570_695),
+                ])),
+                10,
+                vec![
+                    cn(10, 166, 392),
+                    cn(10, 165, 393),
+                    cn(10, 166, 393),
+                    cn(10, 164, 394),
+                    cn(10, 165, 394),
+                    cn(10, 163, 395),
+                    cn(10, 164, 395),
+                ],
+            ),
+            (
+                "a line crossing the antimeridian",
+                Geometry::LineString(line(&[
+                    (-179.933_429_145_813, 38.892_101_707_724_315),
+                    (-180.023_944_854_736_33, 38.892_034_903_118_32),
+                ])),
+                10,
+                vec![cn(10, 1023, 391), cn(10, 0, 391)],
+            ),
+            (
+                "lines",
+                Geometry::MultiLineString(MultiLineString(vec![
+                    line(&[(-122.5, 37.76), (-122.4, 37.76)]),
+                    line(&[(-122.5, 37.72), (-122.4, 37.72)]),
+                ])),
+                14,
+                row(14, 6333, 2616..=2621).chain(row(14, 6335, 2616..=2621)).collect(),
+            ),
+            (
+                "an open polygon",
+                Geometry::Polygon(polygon(vec![line(&[(1.0, 34.2), (1.0, 34.4), (0.5, 34.3)])])),
+                10,
+                vec![cn(10, 513, 407), cn(10, 514, 407), cn(10, 513, 408), cn(10, 514, 408)],
+            ),
+            ("a line of one point", Geometry::LineString(line(&[(1.0, 35.0)])), 16, vec![]),
+            ("a polygon of one point", Geometry::Polygon(polygon(vec![line(&[(1.0, 35.0)])])), 16, vec![]),
+        ];
+        for (what, geometry, zoom, expected) in cases {
+            assert_eq!(expected, cover_lng_lat(geometry, zoom), "{what}");
+        }
+    }
+
+    #[test]
+    fn a_cover_of_a_polygon_leaves_out_its_holes() {
+        let europe = line(&[
+            (5.097_656_25, 53.067_626_642_387_374),
+            (2.373_046_875, 43.389_081_939_117_496),
+            (-4.746_093_75, 48.458_351_882_808_66),
+            (-1.494_140_625, 37.090_239_803_072_08),
+            (22.587_890_625, 36.244_273_184_939_09),
+            (31.640_625, 46.134_170_046_243_26),
+            (17.841_796_875, 54.724_620_194_924_5),
+            (5.097_656_25, 53.067_626_642_387_374),
+        ]);
+        let hole = line(&[
+            (19.6875, 49.667_627_822_621_94),
+            (22.851_562_5, 43.516_688_535_029_06),
+            (13.623_046_875, 45.089_035_564_831_036),
+            (16.347_656_25, 39.095_962_936_305_476),
+            (5.185_546_875, 41.244_772_343_082_076),
+            (8.701_171_874_999_998, 50.233_151_832_472_245),
+            (19.6875, 49.667_627_822_621_94),
+        ]);
+        let asia = line(&[
+            (59.150_390_625, 45.460_130_637_921_004),
+            (65.126_953_125, 41.112_468_789_180_88),
+            (69.169_921_875, 47.457_808_530_750_31),
+            (63.896_484_375, 50.064_191_736_659_104),
+            (59.150_390_625, 45.460_130_637_921_004),
+        ]);
+
+        let holed = cover_lng_lat(Geometry::Polygon(polygon(vec![europe.clone(), hole])), 8);
+        assert!(holed.contains(&cn(8, 134, 87)));
+        assert!(holed.contains(&cn(8, 139, 87)));
+        assert!(!holed.contains(&cn(8, 136, 87)), "in the hole");
+
+        let multi = MultiPolygon(vec![polygon(vec![europe]), polygon(vec![asia])]);
+        let both = cover_lng_lat(Geometry::MultiPolygon(multi), 8);
+        assert_eq!(424, both.len());
+        for tile in [cn(8, 139, 87), cn(8, 136, 87), cn(8, 174, 94)] {
+            assert!(both.contains(&tile), "{tile:?}");
+        }
+    }
+
+    /// Clipping polygons against valid bounds uses the same non-zero winding
+    /// fill rule as the scanline pass, so concentric same-winding rings stay
+    /// filled instead of turning into an even-odd hole.
+    #[test]
+    fn clipped_same_winding_rings_keep_nonzero_interior() {
+        // Outer ring extends past y < 0 to force clipping; inner ring has the
+        // same winding direction as the outer ring.
+        let outer = line(&[(0.1, -0.1), (0.9, -0.1), (0.9, 0.9), (0.1, 0.9), (0.1, -0.1)]);
+        let inner = line(&[(0.3, 0.3), (0.7, 0.3), (0.7, 0.7), (0.3, 0.7), (0.3, 0.3)]);
+        let poly = Geometry::Polygon(polygon(vec![outer, inner]));
+        let mut tiles = Vec::new();
+        cover_world_geometry(&poly, &WorldMapping::default(), 4, |id| tiles.push(id));
+        // Tile (4, 8, 8) lies strictly inside the inner ring [0.3, 0.7]^2 -> [4.8, 11.2]^2.
+        assert!(tiles.contains(&cn(4, 8, 8)), "interior tile must remain filled under non-zero rule");
+    }
+
+    #[test]
+    fn geometry_collection_covers_union_of_members_preserving_fill_semantics() {
+        let pt = Geometry::Point(geo_types::Point::new(-122.5744, 37.6609));
+        let poly =
+            Geometry::Polygon(polygon(vec![line(&[(0.0, 0.0), (45.0, 0.0), (45.0, 45.0), (0.0, 45.0), (0.0, 0.0)])]));
+        let gc = Geometry::GeometryCollection(geo_types::GeometryCollection(vec![pt.clone(), poly.clone()]));
+        let tiles = cover_lng_lat(gc, 2);
+        let mut expected = cover_lng_lat(pt, 2);
+        expected.extend(cover_lng_lat(poly, 2));
+        expected.sort();
+        expected.dedup();
+        assert_eq!(tiles, expected);
     }
 }

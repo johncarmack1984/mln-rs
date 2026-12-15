@@ -623,7 +623,7 @@ impl Layer for TestBackground {
         let zoom = view.integer_zoom();
         let tiles = tile_cover(
             &TileCoverParameters {
-                view: view.clone(),
+                view,
                 zoom_tolerance: update.tile_lod_zoom_tolerance,
                 requested_zoom: None,
                 round_zoom: false,

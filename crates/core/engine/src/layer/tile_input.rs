@@ -272,7 +272,7 @@ pub(crate) mod input {
 
         /// What a layer's value of a tile that holds `data` is made from:
         /// [`TileContent::stamp`] of where the tile holds it.
-        fn made_from(data: <Self as TileInput<T>>::Data<'_>) -> MadeFrom
+        fn made_from(data: <Self as TileInput<T>>::Data<'_>, mask: &crate::tile_store::tile_mask::TileMask) -> MadeFrom
         where
             Self: TileInput<T>;
 
@@ -333,7 +333,10 @@ pub(crate) mod input {
             LayerBucket::laid(contents.geometry()?, index)
         }
 
-        fn made_from(data: <Self as TileInput<T>>::Data<'_>) -> MadeFrom {
+        fn made_from(
+            data: <Self as TileInput<T>>::Data<'_>,
+            _mask: &crate::tile_store::tile_mask::TileMask,
+        ) -> MadeFrom {
             (data.id, [0, 0])
         }
 
@@ -365,9 +368,12 @@ pub(crate) mod input {
             }
         }
 
-        fn made_from(data: <Self as TileInput<T>>::Data<'_>) -> MadeFrom {
+        fn made_from(
+            data: <Self as TileInput<T>>::Data<'_>,
+            mask: &crate::tile_store::tile_mask::TileMask,
+        ) -> MadeFrom {
             match data {
-                RasterTile::Tile(raster) => raster.stamp(),
+                RasterTile::Tile(raster) => raster.stamp(mask),
                 RasterTile::Image(image) => image.stamp(),
             }
         }
@@ -391,8 +397,11 @@ pub(crate) mod input {
             }
         }
 
-        fn made_from(data: <Self as TileInput<T>>::Data<'_>) -> MadeFrom {
-            data.stamp()
+        fn made_from(
+            data: <Self as TileInput<T>>::Data<'_>,
+            mask: &crate::tile_store::tile_mask::TileMask,
+        ) -> MadeFrom {
+            data.stamp(mask)
         }
     }
 
@@ -410,7 +419,10 @@ pub(crate) mod input {
             None
         }
 
-        fn made_from(data: <Self as TileInput<T>>::Data<'_>) -> MadeFrom {
+        fn made_from(
+            data: <Self as TileInput<T>>::Data<'_>,
+            _mask: &crate::tile_store::tile_mask::TileMask,
+        ) -> MadeFrom {
             match data {}
         }
     }

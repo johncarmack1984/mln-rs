@@ -320,7 +320,7 @@ impl Layer for RenderHillshadeLayer {
         let log2_world_width = log2_world_width(world);
         let target = dem_target(previous, res, dem, &tile_id.to_unwrapped(), *maxzoom, log2_world_width, geometry);
 
-        let geometry = geometry.of_mask(res, projection, &tile_id.canonical, dem.masking.mask());
+        let geometry = geometry.of_mask(res, projection, &tile_id.canonical, tile.mask());
         let mesh = hillshade_mesh(res, hillshade_shader, ColorMode::alpha_blended(), geometry, target.target.texture());
         let ground_frames = hillshade_ground_frames(&tile_id.canonical, world);
         Some(HillshadeTile { mesh, dem: target, world: world.clone(), ground_frames })

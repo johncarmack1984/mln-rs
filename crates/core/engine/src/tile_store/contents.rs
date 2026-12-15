@@ -43,8 +43,7 @@ use crate::text::tagged_string::font_stack_hash;
 use crate::tile::feature::Feature;
 use crate::tile::{OverscaledTileID, TileData};
 use crate::tile_store::dem::DemContents;
-use crate::tile_store::raster::{Masking, RasterContents};
-use crate::tile_store::tile_mask::TileMask;
+use crate::tile_store::raster::RasterContents;
 
 /// A layout's buckets, each once, and the bucket of each layer it laid out,
 /// with the values it laid the layer out with. The layers of a layout group
@@ -634,17 +633,20 @@ impl Contents {
     }
 
     /// The bucket or the raster or raster-dem contents that these contents
-    /// show at `place`, with the generations of their mask and of their
-    /// DEM's border.
-    pub(crate) fn stamp(&self, place: ViewPlace) -> Option<(SimpleIdentity, [u64; 2])> {
+    /// show at `place`, with their active mask stamp and DEM border generation.
+    pub(crate) fn stamp(
+        &self,
+        place: ViewPlace,
+        mask: &crate::tile_store::tile_mask::TileMask,
+    ) -> Option<(SimpleIdentity, [u64; 2])> {
         match (self, place) {
             (Contents::Geometry(contents), ViewPlace::Laid(index)) => {
                 let bucket = contents.result.layer_render_data.laid(index)?.bucket;
                 let resources = dynamic_bucket(bucket).map_or(0, |bucket| bucket.held.revision());
                 Some((bucket.id(), [resources, 0]))
             }
-            (Contents::Raster(raster), ViewPlace::Own) => Some(raster.stamp()),
-            (Contents::Dem(dem), ViewPlace::Own) => Some(dem.stamp()),
+            (Contents::Raster(raster), ViewPlace::Own) => Some(raster.stamp(mask)),
+            (Contents::Dem(dem), ViewPlace::Own) => Some(dem.stamp(mask)),
             _ => None,
         }
     }
@@ -660,39 +662,6 @@ impl Contents {
         match self {
             Contents::Geometry(contents) => Some(contents),
             Contents::Raster(_) | Contents::Dem(_) | Contents::Empty => None,
-        }
-    }
-
-    /// The parts of a raster or raster-dem tile's extent that it draws.
-    fn masking_mut(&mut self) -> Option<&mut Masking> {
-        match self {
-            Contents::Raster(raster) => Some(&mut raster.masking),
-            Contents::Dem(dem) => Some(&mut dem.masking),
-            Contents::Geometry(_) | Contents::Empty => None,
-        }
-    }
-
-    /// Whether a raster or raster-dem tile is masked: it draws the tiles its
-    /// mask keeps rather than its whole extent.
-    pub(crate) fn is_masked(&self) -> bool {
-        match self {
-            Contents::Raster(raster) => raster.masking.is_masked(),
-            Contents::Dem(dem) => dem.masking.is_masked(),
-            Contents::Geometry(_) | Contents::Empty => false,
-        }
-    }
-
-    /// Masks a raster or raster-dem tile's whole extent again, for a tile
-    /// that stops drawing, so that it draws whole until it is masked anew.
-    pub(crate) fn unmask(&mut self) {
-        if let Some(masking) = self.masking_mut() {
-            masking.unmask();
-        }
-    }
-
-    pub(crate) fn set_mask(&mut self, mask: TileMask) {
-        if let Some(masking) = self.masking_mut() {
-            masking.set(mask);
         }
     }
 

@@ -321,7 +321,7 @@ pub(crate) fn cover_tiles(view: &View, dem_tile_size: u16, ranges: &ElevationRan
     let tile_size = terrain_tile_size(dem_tile_size);
     let zoom = view.zoom();
     let z = cover_zoom(view, dem_tile_size);
-    let mut parameters = TileCoverParameters::new(view.clone());
+    let mut parameters = TileCoverParameters::new(view);
     // The surface is as fine as each tile's size on screen calls for,
     // whatever detail the map keeps of its sources.
     parameters.zoom_tolerance = 0.0;

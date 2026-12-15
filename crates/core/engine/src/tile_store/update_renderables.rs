@@ -1,234 +1,363 @@
-// The caller's tile map is a `RenderablesContext`, which names tiles by
-// their key in the caller's tile storage (the `OverscaledTileID` the tile
-// was stored under).
+//! Single-pass tile cover planning: decides which tiles to retain (with
+//! monotonically merged necessity and load priority), which renderable tiles
+//! stand in for unready ideal tiles, and which uncovered ideal regions occlude
+//! coarser ancestors.
 
+use std::collections::hash_map::Entry;
+
+use mln_style::collections::VecMap;
 use mln_style::hash::HashMap;
 use mln_style::range::Range;
 
+use crate::tile::tile_range::TileRange;
 use crate::tile::{OverscaledTileID, UnwrappedTileID};
-use crate::tile_store::tile::TileNecessity;
+use crate::tile_store::tile::{TileLoadOrder, TileNecessity};
 
-/// The tile storage and the calls `update_renderables` works with.
-pub(crate) trait RenderablesContext {
-    /// Returns the key of the existing tile with this id, if there is one.
-    fn existing_tile(&mut self, id: &OverscaledTileID) -> Option<OverscaledTileID>;
-    /// Creates and stores the tile with this id and returns its key; `None`
-    /// if no tile is created (e.g. outside the TileJSON bounds).
-    fn create_tile(&mut self, id: &OverscaledTileID) -> Option<OverscaledTileID>;
-    fn retain_tile(&mut self, tile: &OverscaledTileID, necessity: TileNecessity);
-    fn render_tile(&mut self, id: &UnwrappedTileID, tile: &OverscaledTileID);
-    /// Records an ideal tile whose search for a stand-in ancestor stopped
-    /// without finding one, so a coarser ancestor standing in for a neighbor
-    /// doesn't paint over it.
-    fn occlude_tile(&mut self, id: &UnwrappedTileID);
-
-    /// Returns the prefetched tiles, as (tile id, storage key) pairs.
-    fn prefetched_tiles(&self) -> Vec<PrefetchedTile>;
-
-    fn is_renderable(&self, tile: &OverscaledTileID) -> bool;
-    fn has_tried_cache(&self, tile: &OverscaledTileID) -> bool;
-    fn is_loaded(&self, tile: &OverscaledTileID) -> bool;
+/// State of an existing cover tile observed in a single lookup during cover
+/// planning.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TileStatus {
+    pub(crate) renderable: bool,
+    pub(crate) tried_cache: bool,
+    pub(crate) loaded: bool,
     /// The lowest zoom level of a parent that may stand in for the tile,
     /// which its source said it doesn't have; `None` doesn't limit it.
-    fn lowest_stand_in(&self, tile: &OverscaledTileID) -> Option<u8>;
+    pub(crate) lowest_stand_in: Option<u8>,
 }
 
-/// A `PrefetchedTileMap` entry: a tile's id, and its key in the storage.
-pub(crate) type PrefetchedTile = (OverscaledTileID, OverscaledTileID);
-
-/// What an ancestor ascent passing a tile found.
-#[derive(Clone, Copy)]
-enum Ascent {
-    /// A renderable ancestor at this `overscaled_z`.
-    Found(u8),
-    /// No renderable ancestor down to this zoom level.
-    EmptyDownTo(i32),
+/// How strongly a tile should be kept and loaded after cover planning.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RetainedTile {
+    pub(crate) necessity: TileNecessity,
+    pub(crate) order: TileLoadOrder,
 }
 
-pub(crate) fn update_renderables<C: RenderablesContext>(
-    ctx: &mut C,
-    ideal_tile_ids: &[OverscaledTileID],
-    zoom_range: Range<u8>,
-    max_parent_overscale_factor: Option<u8>,
+/// Storage access needed by [`plan_cover`] to inspect and lazily create cover
+/// tiles.
+pub(crate) trait CoverStorage {
+    /// Single-lookup status of `id` in the cover (`None` if absent or cached).
+    fn status(&self, id: &OverscaledTileID) -> Option<TileStatus>;
+
+    /// Pops `id` from cache or creates it in the cover and returns its status
+    /// (`None` if creation was declined, e.g. while the source has no origin).
+    fn create(&mut self, id: &OverscaledTileID) -> Option<TileStatus>;
+
+    /// Visits every currently renderable cover tile with
+    /// `canonical.z <= max_zoom`.
+    fn for_each_renderable(&self, max_zoom: u8, f: &mut dyn FnMut(OverscaledTileID));
+}
+
+/// Inputs describing what [`plan_cover`] should retain and render.
+pub(crate) struct CoverRequest<'a> {
+    /// Renderable targets, ordered nearest-first.
+    pub(crate) ideal: &'a [OverscaledTileID],
+    /// Coarse prefetch targets (`pan` + `globe_level_cover`), load-only at
+    /// coarse load priority.
+    pub(crate) coarse: &'a [OverscaledTileID],
+    /// DEM tiles read by terrain, load-only with child/ancestor fallback at
+    /// coarse load priority.
+    pub(crate) terrain_reads: &'a [OverscaledTileID],
+    pub(crate) zoom_range: Range<u8>,
+    pub(crate) max_parent_overscale_factor: Option<u8>,
+    pub(crate) tile_range: Option<&'a TileRange>,
+}
+
+/// Reusable scratch buffers and output of [`plan_cover`].
+#[derive(Default)]
+pub(crate) struct CoverPlan {
+    /// Index of each retained tile in `retained`, for O(1) monotonic merges.
+    retained_index: HashMap<OverscaledTileID, usize>,
+    /// Retained tiles in deterministic first-retained order, with their
+    /// monotonically merged necessity and load priority.
+    pub(crate) retained: Vec<(OverscaledTileID, RetainedTile)>,
+    /// Tiles to render, keyed by unwrapped position (first tile wins).
+    pub(crate) rendered: VecMap<UnwrappedTileID, OverscaledTileID>,
+    /// Sorted, deduplicated ideal regions whose ancestor search came up empty.
+    pub(crate) occluders: Vec<UnwrappedTileID>,
+    /// Next ideal-band rank available for post-plan fade holds.
+    pub(crate) next_ideal_rank: usize,
+}
+
+impl CoverPlan {
+    fn clear(&mut self) {
+        self.retained_index.clear();
+        self.retained.clear();
+        self.rendered.clear();
+        self.occluders.clear();
+        self.next_ideal_rank = 0;
+    }
+
+    /// Whether `id` is retained in this plan.
+    #[must_use]
+    pub(crate) fn is_retained(&self, id: &OverscaledTileID) -> bool {
+        self.retained_index.contains_key(id)
+    }
+
+    /// Looks up the retained entry for `id`, if any.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn get_retained(&self, id: &OverscaledTileID) -> Option<&RetainedTile> {
+        let &index = self.retained_index.get(id)?;
+        self.retained.get(index).map(|(_, entry)| entry)
+    }
+
+    /// Retains `id` with monotonic merging: `Required` upgrades `Optional`,
+    /// and a lower `TileLoadOrder` (higher priority) wins. Returns whether `id`
+    /// was newly inserted.
+    pub(crate) fn retain(&mut self, id: OverscaledTileID, necessity: TileNecessity, order: TileLoadOrder) -> bool {
+        match self.retained_index.entry(id) {
+            Entry::Occupied(occupied) => {
+                if let Some((_, entry)) = self.retained.get_mut(*occupied.get()) {
+                    if necessity == TileNecessity::Required {
+                        entry.necessity = TileNecessity::Required;
+                    }
+                    if order < entry.order {
+                        entry.order = order;
+                    }
+                }
+                false
+            }
+            Entry::Vacant(vacant) => {
+                let index = self.retained.len();
+                vacant.insert(index);
+                self.retained.push((id, RetainedTile { necessity, order }));
+                true
+            }
+        }
+    }
+
+    /// Retains a post-plan fallback tile (held for symbol fade-out or raster
+    /// tile fade) as `Optional` at the tail of the ideal load band.
+    pub(crate) fn retain_optional_tail(&mut self, id: OverscaledTileID) {
+        let order = TileLoadOrder::ideal(self.next_ideal_rank);
+        if self.retain(id, TileNecessity::Optional, order) {
+            self.next_ideal_rank += 1;
+        }
+    }
+}
+
+fn retain_in_band(
+    plan: &mut CoverPlan,
+    id: OverscaledTileID,
+    necessity: TileNecessity,
+    render: bool,
+    rank: &mut usize,
 ) {
-    // The parents an ascent passed, each with what the ascent found: either
-    // a renderable ancestor's zoom level, or the lowest zoom level searched
-    // without finding one. Another ascent stops at a cached hit (treating it
-    // as a stand-in only if that ancestor is within its own reach), or at an
-    // empty search that reached at least as low.
-    let mut checked: HashMap<OverscaledTileID, Ascent> = HashMap::default();
-    let mut covered;
-    let mut parent_or_child_tile_found;
-    let mut overscaled_z: i32;
+    let order = if render { TileLoadOrder::ideal(*rank) } else { TileLoadOrder::coarse(*rank) };
+    if plan.retain(id, necessity, order) {
+        *rank += 1;
+    }
+}
 
-    // for (all in the set of ideal tiles of the source) {
-    for ideal_data_tile_id in ideal_tile_ids {
+fn ensure_tile<S: CoverStorage>(
+    storage: &mut S,
+    id: &OverscaledTileID,
+    tile_range: Option<&TileRange>,
+) -> Option<TileStatus> {
+    if let Some(status) = storage.status(id) {
+        return Some(status);
+    }
+    if tile_range.is_some_and(|range| !range.contains(&id.canonical)) {
+        return None;
+    }
+    storage.create(id)
+}
+
+/// Checks whether renderable direct children (or an overzoomed child) already
+/// cover `ideal_data_tile_id`. Returns `(fully_covered, found_any_child)`.
+#[expect(clippy::too_many_arguments, reason = "child probe takes target tile, bounds, and plan state")]
+fn probe_children<S: CoverStorage>(
+    storage: &S,
+    ideal_data_tile_id: OverscaledTileID,
+    ideal_render_tile_id: UnwrappedTileID,
+    zoom_range_max: u8,
+    lowest_stand_in: Option<u8>,
+    render: bool,
+    plan: &mut CoverPlan,
+    rank: &mut usize,
+) -> (bool, bool) {
+    if lowest_stand_in.is_some() {
+        return (false, false);
+    }
+    let child_z = i32::from(ideal_data_tile_id.overscaled_z) + 1;
+    if child_z > i32::from(zoom_range_max) {
+        let Ok(child_z_u8) = u8::try_from(child_z) else {
+            return (false, false);
+        };
+        let child_data_tile_id = ideal_data_tile_id.scaled_to(child_z_u8);
+        if storage.status(&child_data_tile_id).is_some_and(|s| s.renderable) {
+            retain_in_band(plan, child_data_tile_id, TileNecessity::Optional, render, rank);
+            if render {
+                plan.rendered.entry(ideal_render_tile_id).or_insert(child_data_tile_id);
+            }
+            return (true, true);
+        }
+        return (false, false);
+    }
+
+    let child_z_u8 = child_z as u8;
+    let mut covered = true;
+    let mut found_any = false;
+    for child_tile_id in ideal_data_tile_id.canonical.children() {
+        let child_data_tile_id = OverscaledTileID::new(child_z_u8, ideal_render_tile_id.wrap, child_tile_id);
+        if storage.status(&child_data_tile_id).is_some_and(|s| s.renderable) {
+            retain_in_band(plan, child_data_tile_id, TileNecessity::Optional, render, rank);
+            if render {
+                plan.rendered.entry(child_data_tile_id.to_unwrapped()).or_insert(child_data_tile_id);
+            }
+            found_any = true;
+        } else {
+            covered = false;
+        }
+    }
+    (covered, found_any)
+}
+
+/// Walks ancestors of `ideal_data_tile_id` down to the allowed stand-in zoom.
+/// Returns whether a renderable ancestor was found.
+fn ascend_parents<S: CoverStorage>(
+    storage: &mut S,
+    ideal_data_tile_id: OverscaledTileID,
+    ideal_status: TileStatus,
+    request: &CoverRequest<'_>,
+    render: bool,
+    plan: &mut CoverPlan,
+    rank: &mut usize,
+) -> bool {
+    let mut parent_has_tried_optional = ideal_status.tried_cache;
+    let mut parent_is_loaded = ideal_status.loaded;
+    let mut overscaled_z = i32::from(ideal_data_tile_id.overscaled_z) - 1;
+    let mut lowest_z = i32::from(request.zoom_range.min).max(ideal_status.lowest_stand_in.map_or(0, i32::from));
+    if let Some(max_parent_overscale_factor) = request.max_parent_overscale_factor {
+        lowest_z = lowest_z.max(i32::from(ideal_data_tile_id.overscaled_z) - i32::from(max_parent_overscale_factor));
+    }
+
+    while overscaled_z >= lowest_z {
+        let parent_data_tile_id = ideal_data_tile_id.scaled_to(overscaled_z as u8);
+        let parent_status = if parent_has_tried_optional || parent_is_loaded {
+            ensure_tile(storage, &parent_data_tile_id, request.tile_range)
+        } else {
+            storage.status(&parent_data_tile_id)
+        };
+
+        if let Some(parent_status) = parent_status {
+            // Once the child has finished loading without data, request the
+            // parent from the network; otherwise only probe cache.
+            let necessity = if parent_is_loaded { TileNecessity::Required } else { TileNecessity::Optional };
+            retain_in_band(plan, parent_data_tile_id, necessity, render, rank);
+
+            // Adopt an existing parent's cache probe so a ready grandparent in
+            // cache can stand in, but only escalate to network (`Required`)
+            // once every finer tile down to this parent finished without data.
+            parent_has_tried_optional = parent_status.tried_cache;
+            parent_is_loaded &= parent_status.loaded;
+
+            if parent_status.renderable {
+                if render {
+                    plan.rendered.entry(parent_data_tile_id.to_unwrapped()).or_insert(parent_data_tile_id);
+                }
+                return true;
+            }
+        }
+        overscaled_z -= 1;
+    }
+
+    false
+}
+
+fn plan_targets<S: CoverStorage>(
+    storage: &mut S,
+    targets: &[OverscaledTileID],
+    request: &CoverRequest<'_>,
+    render: bool,
+    plan: &mut CoverPlan,
+    rank: &mut usize,
+) {
+    let zoom_range = request.zoom_range;
+
+    for &ideal_data_tile_id in targets {
         debug_assert!(ideal_data_tile_id.canonical.z >= zoom_range.min);
         debug_assert!(ideal_data_tile_id.canonical.z <= zoom_range.max);
         debug_assert!(ideal_data_tile_id.overscaled_z >= ideal_data_tile_id.canonical.z);
 
         let ideal_render_tile_id = ideal_data_tile_id.to_unwrapped();
-        let ideal_tile = match ctx.existing_tile(ideal_data_tile_id) {
-            Some(tile) => tile,
-            None => match ctx.create_tile(ideal_data_tile_id) {
-                Some(tile) => tile,
-                // For source types where TileJSON.bounds is set, tiles
-                // outside the bounds are not created
-                None => continue,
-            },
+        let Some(ideal_status) = ensure_tile(storage, &ideal_data_tile_id, request.tile_range) else {
+            continue;
         };
 
-        // if (source has the tile and bucket is loaded) {
-        if ctx.is_renderable(&ideal_tile) {
-            ctx.retain_tile(&ideal_tile, TileNecessity::Required);
-            ctx.render_tile(&ideal_render_tile_id, &ideal_tile);
-        } else {
-            // We are now attempting to load child and parent tiles.
-            let mut parent_has_tried_optional = ctx.has_tried_cache(&ideal_tile);
-            let mut parent_is_loaded = ctx.is_loaded(&ideal_tile);
-
-            // The tile isn't loaded yet, but retain it anyway because it's an
-            // ideal tile.
-            ctx.retain_tile(&ideal_tile, TileNecessity::Required);
-            // A tile its source doesn't have, which only parents from a zoom
-            // level up may stand in for, takes no children in its place.
-            let lowest_stand_in = ctx.lowest_stand_in(&ideal_tile);
-            covered = true;
-            parent_or_child_tile_found = false;
-            overscaled_z = i32::from(ideal_data_tile_id.overscaled_z) + 1;
-            if lowest_stand_in.is_some() {
-                covered = false;
-            } else if overscaled_z > i32::from(zoom_range.max) {
-                // We're looking for an overzoomed child tile.
-                let child_data_tile_id = ideal_data_tile_id.scaled_to(overscaled_z as u8);
-                let tile = ctx.existing_tile(&child_data_tile_id);
-                match tile {
-                    Some(tile) if ctx.is_renderable(&tile) => {
-                        ctx.retain_tile(&tile, TileNecessity::Optional);
-                        ctx.render_tile(&ideal_render_tile_id, &tile);
-                        parent_or_child_tile_found = true;
-                    }
-                    _ => covered = false,
-                }
-            } else {
-                // Check all four actual child tiles.
-                for child_tile_id in ideal_data_tile_id.canonical.children() {
-                    let child_data_tile_id =
-                        OverscaledTileID::new(overscaled_z as u8, ideal_render_tile_id.wrap, child_tile_id);
-                    let tile = ctx.existing_tile(&child_data_tile_id);
-                    match tile {
-                        Some(tile) if ctx.is_renderable(&tile) => {
-                            ctx.retain_tile(&tile, TileNecessity::Optional);
-                            ctx.render_tile(&child_data_tile_id.to_unwrapped(), &tile);
-                            parent_or_child_tile_found = true;
-                        }
-                        _ => {
-                            // At least one child tile doesn't exist, so we
-                            // are going to look for parents as well.
-                            covered = false;
-                        }
-                    }
-                }
+        retain_in_band(plan, ideal_data_tile_id, TileNecessity::Required, render, rank);
+        if ideal_status.renderable {
+            if render {
+                plan.rendered.entry(ideal_render_tile_id).or_insert(ideal_data_tile_id);
             }
+            continue;
+        }
 
-            if !covered {
-                // We couldn't find child tiles that entirely cover the ideal
-                // tile.
-                overscaled_z = i32::from(ideal_data_tile_id.overscaled_z) - 1;
-                // Request / render parent tiles only down to the lowest
-                // stand-in and within the maximum overscale factor.
-                let mut lowest_z = i32::from(zoom_range.min).max(lowest_stand_in.map_or(0, i32::from));
-                if let Some(max_parent_overscale_factor) = max_parent_overscale_factor {
-                    lowest_z = lowest_z
-                        .max(i32::from(ideal_data_tile_id.overscaled_z) - i32::from(max_parent_overscale_factor));
+        let (covered, child_found) = probe_children(
+            storage,
+            ideal_data_tile_id,
+            ideal_render_tile_id,
+            zoom_range.max,
+            ideal_status.lowest_stand_in,
+            render,
+            plan,
+            rank,
+        );
+        if covered {
+            continue;
+        }
+
+        let parent_found = ascend_parents(storage, ideal_data_tile_id, ideal_status, request, render, plan, rank);
+        if render && !(child_found || parent_found) && ideal_status.lowest_stand_in.is_none() {
+            storage.for_each_renderable(zoom_range.max, &mut |prefetched_id| {
+                if prefetched_id.is_child_of(&ideal_data_tile_id) {
+                    retain_in_band(plan, prefetched_id, TileNecessity::Optional, true, rank);
+                    plan.rendered.entry(prefetched_id.to_unwrapped()).or_insert(prefetched_id);
                 }
-                let mut ascent_result = Ascent::EmptyDownTo(lowest_z);
-                let mut parent_found = false;
-                let mut ascent = Vec::new();
-                while overscaled_z >= lowest_z {
-                    let parent_data_tile_id = ideal_data_tile_id.scaled_to(overscaled_z as u8);
-
-                    if let Some(&cached) = checked.get(&parent_data_tile_id) {
-                        match cached {
-                            Ascent::Found(found_z) => {
-                                // Break parent tile ascent: this route already
-                                // reached a renderable ancestor, which covers
-                                // this tile only if it's within its reach.
-                                parent_found = i32::from(found_z) >= lowest_z;
-                                ascent_result = cached;
-                                break;
-                            }
-                            Ascent::EmptyDownTo(reached_z) if reached_z <= lowest_z => {
-                                // Break parent tile ascent: this route has
-                                // been searched at least as far before.
-                                ascent_result = cached;
-                                break;
-                            }
-                            Ascent::EmptyDownTo(_) => {}
-                        }
-                    }
-                    ascent.push(parent_data_tile_id);
-
-                    let mut tile = ctx.existing_tile(&parent_data_tile_id);
-                    if tile.is_none() && (parent_has_tried_optional || parent_is_loaded) {
-                        tile = ctx.create_tile(&parent_data_tile_id);
-                    }
-
-                    if let Some(tile) = tile {
-                        if parent_is_loaded {
-                            // Now that we've checked the child and know for
-                            // sure that we can't load it, we attempt to load
-                            // the parent from the network.
-                            ctx.retain_tile(&tile, TileNecessity::Required);
-                        } else {
-                            // We haven't completed loading the child, so we
-                            // only do an optional (cache) request in an
-                            // attempt to quickly load data that we can show.
-                            ctx.retain_tile(&tile, TileNecessity::Optional);
-                        }
-
-                        // Save the current values, since they're the parent
-                        // of the next iteration of the parent tile ascent
-                        // loop.
-                        parent_has_tried_optional = ctx.has_tried_cache(&tile);
-                        parent_is_loaded = ctx.is_loaded(&tile);
-
-                        if ctx.is_renderable(&tile) {
-                            ctx.render_tile(&parent_data_tile_id.to_unwrapped(), &tile);
-                            parent_found = true;
-                            ascent_result = Ascent::Found(overscaled_z as u8);
-                            // Break parent tile ascent, since we found one.
-                            break;
-                        }
-                    }
-                    overscaled_z -= 1;
-                }
-                for parent_data_tile_id in ascent {
-                    checked.insert(parent_data_tile_id, ascent_result);
-                }
-
-                parent_or_child_tile_found |= parent_found;
-
-                if !parent_or_child_tile_found && lowest_stand_in.is_none() {
-                    // Reuse prefetched tiles in order to avoid empty screen
-                    for (prefetched_data_tile_id, prefetched_tile) in ctx.prefetched_tiles() {
-                        let prefetched_render_tile_id = prefetched_data_tile_id.to_unwrapped();
-                        if ctx.is_renderable(&prefetched_tile)
-                            && prefetched_data_tile_id.canonical.z <= zoom_range.max
-                            && prefetched_data_tile_id.is_child_of(ideal_data_tile_id)
-                        {
-                            ctx.retain_tile(&prefetched_tile, TileNecessity::Optional);
-                            ctx.render_tile(&prefetched_render_tile_id, &prefetched_tile);
-                        }
-                    }
-                }
-
-                if !parent_found {
-                    ctx.occlude_tile(&ideal_render_tile_id);
-                }
-            }
+            });
+        }
+        if render && !parent_found {
+            plan.occluders.push(ideal_render_tile_id);
         }
     }
+}
+
+/// Plans cover retention, renderable stand-ins, and occluders for coarse
+/// prefetch, terrain reads, and ideal tiles in a single pass with shared
+/// scratch buffers.
+pub(crate) fn plan_cover<S: CoverStorage>(storage: &mut S, request: &CoverRequest<'_>, plan: &mut CoverPlan) {
+    plan.clear();
+    let mut coarse_rank = 0usize;
+    let mut ideal_rank = 0usize;
+
+    // Coarse prefetch tiles (`pan` + `globe_level_cover`): load-only at coarse
+    // priority.
+    for &id in request.coarse {
+        debug_assert!(id.canonical.z >= request.zoom_range.min);
+        debug_assert!(id.canonical.z <= request.zoom_range.max);
+        debug_assert!(id.overscaled_z >= id.canonical.z);
+
+        if ensure_tile(storage, &id, request.tile_range).is_some()
+            && plan.retain(id, TileNecessity::Required, TileLoadOrder::coarse(coarse_rank))
+        {
+            coarse_rank += 1;
+        }
+    }
+
+    // Terrain DEM reads: load-only with child/ancestor fallback at coarse
+    // priority.
+    if !request.terrain_reads.is_empty() {
+        plan_targets(storage, request.terrain_reads, request, false, plan, &mut coarse_rank);
+    }
+
+    // Ideal tiles: renderable targets ordered nearest-first.
+    if !request.ideal.is_empty() {
+        plan_targets(storage, request.ideal, request, true, plan, &mut ideal_rank);
+    }
+
+    plan.occluders.sort_unstable();
+    plan.occluders.dedup();
+    plan.next_ideal_rank = ideal_rank;
 }
 
 #[cfg(test)]

@@ -12,8 +12,6 @@ pub(crate) mod source_tiles;
 pub(crate) mod store;
 pub(crate) mod tile;
 pub mod tile_cover;
-#[cfg(any(test, feature = "sqlite-cache"))]
-pub(crate) mod tile_cover_impl;
 pub(crate) mod tile_lod;
 pub(crate) mod tile_mask;
 pub(crate) mod tile_mut;
@@ -23,3 +21,4 @@ pub(crate) mod update_tile_masks;
 
 pub use tile::TileOperation;
 pub use tile_lod::DEFAULT_ZOOM_TOLERANCE;
+pub use tile_mask::TileMask;

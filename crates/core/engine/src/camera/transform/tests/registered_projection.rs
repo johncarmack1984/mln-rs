@@ -33,7 +33,7 @@ fn camera(lat: f64, lng: f64, zoom: f64) -> CameraOptions {
 }
 
 fn cover(transform: &Transform, z: u8) -> Vec<OverscaledTileID> {
-    tile_cover(&TileCoverParameters::new(transform.view().clone()), z, Range::new(0, 22), None)
+    tile_cover(&TileCoverParameters::new(transform.view()), z, Range::new(0, 22), None)
 }
 
 fn bounded(transform: &mut Transform, bounds: LatLngBounds) {
@@ -358,7 +358,7 @@ fn the_cover_over_terrain_is_nearest_first_to_a_center_without_a_location_of_its
 
     // The view sees four tiles, the first the one under the center, as at a
     // center with a location of its own.
-    let parameters = TileCoverParameters::new(transform.view().clone());
+    let parameters = TileCoverParameters::new(transform.view());
     let cover = terrain_tile_cover(&parameters, 3, Range::new(0, 22), None, &ElevationRanges::default());
     assert_eq!(4, cover.len(), "{cover:?}");
     assert_eq!(OverscaledTileID::from_zxy(3, 0, 0), cover[0]);

@@ -363,8 +363,8 @@ impl Layer for RenderRasterLayer {
                     ranges: vec![mesh.range],
                 }
             }
-            RasterTile::Tile(raster) => {
-                self.geometry.of_mask(res, cx.base.projection_variant, &tile_id.canonical, raster.masking.mask())
+            RasterTile::Tile(_) => {
+                self.geometry.of_mask(res, cx.base.projection_variant, &tile_id.canonical, tile.mask())
             }
         };
         let texture = Self::texture(previous, sampler, mipmapped, res, data);

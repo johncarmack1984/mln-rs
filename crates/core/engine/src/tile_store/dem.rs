@@ -10,15 +10,12 @@ use crate::layer::layer_drawing::MadeFrom;
 use crate::tile::OverscaledTileID;
 use crate::tile::dem_data::DEMData;
 use crate::tile_store::contents::Contents;
-use crate::tile_store::raster::Masking;
 
-/// A raster-dem tile's DEM, which the tile backfills from its neighbours,
-/// and the parts of the tile it draws. The layers and the terrain that read
-/// it make their textures and quads of it.
+/// A raster-dem tile's DEM, which the tile backfills from its neighbours.
+/// The layers and the terrain that read it make their textures and quads of it.
 pub struct DemContents {
     id: SimpleIdentity,
     dem: DEMData,
-    pub masking: Masking,
     /// Counts the backfills of the DEM's border, after which what is made of
     /// the DEM is made again.
     generation: u64,
@@ -27,7 +24,7 @@ pub struct DemContents {
 impl DemContents {
     #[must_use]
     pub(crate) fn new(dem: DEMData) -> Self {
-        DemContents { id: SimpleIdentity::new(), dem, masking: Masking::default(), generation: 0 }
+        DemContents { id: SimpleIdentity::new(), dem, generation: 0 }
     }
 
     /// The contents' identity, by which the layers and the terrain keep what
@@ -49,11 +46,10 @@ impl DemContents {
     }
 
     /// What a layer's value of a tile of these contents is made from: their
-    /// identity, with the generations of their mask and of their DEM's
-    /// border.
+    /// identity, the active tile mask's stamp, and their DEM border generation.
     #[must_use]
-    pub(crate) fn stamp(&self) -> MadeFrom {
-        (self.id, [self.masking.generation(), self.generation])
+    pub(crate) fn stamp(&self, mask: &crate::tile_store::tile_mask::TileMask) -> MadeFrom {
+        (self.id, [mask.stamp(), self.generation])
     }
 
     /// Whether there is a DEM to draw.

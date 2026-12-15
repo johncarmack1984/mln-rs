@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use mln_engine::draw::globe::{NORTH_POLE_Y, tile_mesh};
-use mln_engine::layer::RasterLayoutVertex;
+use mln_engine::layer::{RasterLayoutVertex, TileMask};
 use mln_gfx::projection_variant::ProjectionVariant;
 use mln_style::constants::EXTENT;
 use mln_style::geometry::Point;
@@ -10,8 +10,8 @@ use mln_style::tile_id::CanonicalTileID;
 use rstest::rstest;
 
 use super::{
-    GlobeTileMeshCache, MAX_SEGMENT_VERTICES, MaskedTileGeometry, TileMask, globe_mesh_data, mask_quads,
-    pulled_quads_ranges, quads_ranges,
+    GlobeTileMeshCache, MAX_SEGMENT_VERTICES, MaskedTileGeometry, globe_mesh_data, mask_quads, pulled_quads_ranges,
+    quads_ranges,
 };
 use crate::layers::test_support::with_resources;
 
@@ -26,7 +26,7 @@ fn mask(parts: &[(u8, u32, u32)]) -> TileMask {
 fn a_masked_globe_mesh_keeps_the_uncovered_parts_gridded_like_their_tiles() {
     let tile = CanonicalTileID::new(1, 0, 0);
     let masked = globe_mesh_data(&tile, &mask(&[(1, 1, 0), (1, 0, 1), (1, 1, 1)]));
-    let child = globe_mesh_data(&CanonicalTileID::new(2, 0, 0), &mask(&[(0, 0, 0)]));
+    let child = globe_mesh_data(&CanonicalTileID::new(2, 0, 0), &TileMask::Whole);
     let vertices = &masked.vertices;
     let indices = &masked.indices;
     assert_eq!(1, masked.segments.len());
@@ -68,7 +68,7 @@ fn a_masked_globe_mesh_keeps_the_uncovered_parts_gridded_like_their_tiles() {
     }
     assert_eq!(33, north_pole);
 
-    let full = globe_mesh_data(&tile, &mask(&[(0, 0, 0)]));
+    let full = globe_mesh_data(&tile, &TileMask::Whole);
     let grid = tile_mesh(&tile, false, SubdivisionGranularitySetting::globe().tile);
     assert_eq!(grid.vertices.len(), full.vertices.len());
     for (grid, vertex) in grid.vertices.iter().zip(&full.vertices) {
@@ -76,7 +76,7 @@ fn a_masked_globe_mesh_keeps_the_uncovered_parts_gridded_like_their_tiles() {
     }
     assert_eq!(grid.triangles.as_flattened(), full.indices);
 
-    assert_eq!(globe_mesh_data(&tile, &TileMask::new()).vertices.len(), 0);
+    assert_eq!(globe_mesh_data(&tile, &TileMask::Empty).vertices.len(), 0);
 }
 
 // However many masks the tiles go through while they load, a layer's cache of
@@ -102,7 +102,7 @@ fn globe_mesh_cache_keeps_the_meshes_in_use() {
     with_resources(|res| {
         let mut cache = GlobeTileMeshCache::new();
         let tile = CanonicalTileID::new(3, 2, 2);
-        let whole = mask(&[(0, 0, 0)]);
+        let whole = TileMask::Whole;
         let vertices = cache.get(res, &tile, &whole).vertices.clone();
         for i in 0..256u32 {
             cache.get(res, &tile, &mask(&[(4, i % 16, i / 16)]));
@@ -163,7 +163,7 @@ fn a_covered_tile_draws_nothing_from_the_quad_on_the_globe() {
     with_resources(|res| {
         let mut geometry = MaskedTileGeometry::new();
         let tile = CanonicalTileID::new(3, 1, 2);
-        let covered = geometry.of_mask(res, ProjectionVariant::Globe, &tile, &mask(&[]));
+        let covered = geometry.of_mask(res, ProjectionVariant::Globe, &tile, &TileMask::Empty);
         assert_eq!((covered.vertex_count, covered.ranges.len()), (0, 0));
         assert_eq!(covered.indexes, geometry.quad(res).indexes);
     });

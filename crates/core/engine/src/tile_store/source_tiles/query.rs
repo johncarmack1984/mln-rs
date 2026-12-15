@@ -185,7 +185,7 @@ impl SourceTiles {
             };
 
             // 2 to the power of the zoom's distance above the tile's.
-            let scale = (view.scale() / f64::from(1u32 << id.canonical.z)) as f32;
+            let scale = (view.scale() / (1u64 << id.canonical.z) as f64) as f32;
             let query_padding =
                 f64::from(max_pitch_scale_factor * contents.query_padding(layers) * constants::EXTENT as f32)
                     / constants::TILE_SIZE_D
