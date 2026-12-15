@@ -528,6 +528,27 @@ fn resize_rebuilds_the_swapchain() {
     draw(&mut backend, Size::new(80, 20), true);
 }
 
+// A frame whose render returned before it drew stays begun, and the next
+// render draws into its image: one of the swapchain made before a resize
+// that came between them.
+#[test]
+fn a_frame_begun_before_a_resize_is_of_its_swapchains_size() {
+    let (old, new) = (Size::new(64, 32), Size::new(96, 48));
+    let Some(mut backend) = surface_backend(old, true) else {
+        return;
+    };
+    let scene = Scene::new(&mut backend);
+    let (clear, red, green) = (color(0.2, 0.4, 0.6), color(1.0, 0.0, 0.0), color(0.0, 1.0, 0.0));
+    let set = |color: Rgba| Change { color: Some(color), right: Some(true) };
+
+    assert!(backend.acquire_next_texture());
+    backend.set_framebuffer_size(new);
+    let image = render_frame(&mut backend, Some(&scene), set(red), clear, true).unwrap();
+    check_halves(&image, old, clear, red, "the frame begun before the resize");
+    let image = render_frame(&mut backend, Some(&scene), set(green), clear, true).unwrap();
+    check_halves(&image, new, clear, green, "the frame after it");
+}
+
 #[test]
 fn empty_framebuffer_draws_nothing() {
     let size = Size::new(64, 32);

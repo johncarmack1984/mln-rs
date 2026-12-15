@@ -314,19 +314,18 @@ fn is_empty(extent: vk::Extent2D) -> bool {
 impl FrameTarget for SurfaceTarget {
     type Gpu = VulkanGpu;
 
-    /// Sets the size of the window's framebuffer, in pixels. The next frame is
-    /// drawn into a swapchain of that size, or of the size the surface has
-    /// where the window system gives it one.
+    /// Sets the size of the window's framebuffer, in pixels. The next frame
+    /// to begin is drawn into a swapchain of that size, or of the size the
+    /// surface has where the window system gives it one; a frame already
+    /// begun keeps the swapchain it began in.
     fn resize(&mut self, _gpu: &mut VulkanGpu, size: Size) {
         self.size = size;
         if size.width == 0 || size.height == 0 {
             return;
         }
+        self.resource.request_extent(size);
         let extent = self.resource.extent();
         let changed = extent.width != size.width || extent.height != size.height;
-        if changed {
-            self.resource.set_extent(size);
-        }
         if changed || self.resource.image_count() == 0 {
             self.rebuild = true;
         }

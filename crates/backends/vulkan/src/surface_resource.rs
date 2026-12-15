@@ -75,6 +75,10 @@ struct SurfaceState {
     surface: vk::SurfaceKHR,
     swapchain: vk::SwapchainKHR,
     present_mode: vk::PresentModeKHR,
+    /// The size asked for, which the next swapchain is made with when the
+    /// surface doesn't give one.
+    requested: vk::Extent2D,
+    /// The extent of the swapchain and its images.
     extent: vk::Extent2D,
     color_format: vk::Format,
     /// Whether the images can be copied from (`TRANSFER_SRC`).
@@ -141,6 +145,7 @@ impl SurfaceResource {
                 surface,
                 swapchain: vk::SwapchainKHR::null(),
                 present_mode,
+                requested: vk::Extent2D { width: size.width, height: size.height },
                 extent: vk::Extent2D::default(),
                 color_format: vk::Format::UNDEFINED,
                 readable: false,
@@ -158,7 +163,7 @@ impl SurfaceResource {
             readback: None,
             torn_down: false,
         };
-        resource.init(gpu, size.width, size.height);
+        resource.init(gpu);
         resource
     }
 
@@ -186,11 +191,12 @@ impl SurfaceResource {
         self.state.images.len() as u32
     }
 
+    /// The extent of the swapchain last made, which the frame's images have.
     pub(crate) fn extent(&self) -> vk::Extent2D {
         self.state.extent
     }
 
-    fn init_swapchain(device: &Device, state: &mut SurfaceState, w: u32, h: u32) -> Result<Vec<vk::Image>, String> {
+    fn init_swapchain(device: &Device, state: &mut SurfaceState) -> Result<Vec<vk::Image>, String> {
         let physical_device = device.shared.physical_device();
         let surface_loader = device.shared.surface().ok_or("The instance has no surfaces")?;
         let swapchain_loader = device.shared.swapchain().ok_or("The device has no swapchains")?;
@@ -243,9 +249,10 @@ impl SurfaceResource {
 
         // The surface's extent, or the requested size within its limits.
         let extent = if capabilities.current_extent.width == u32::MAX {
+            let (min, max) = (capabilities.min_image_extent, capabilities.max_image_extent);
             vk::Extent2D {
-                width: w.max(capabilities.min_image_extent.width).min(capabilities.max_image_extent.width),
-                height: h.max(capabilities.min_image_extent.height).min(capabilities.max_image_extent.height),
+                width: state.requested.width.max(min.width).min(max.width),
+                height: state.requested.height.max(min.height).min(max.height),
             }
         } else {
             capabilities.current_extent
@@ -301,10 +308,8 @@ impl SurfaceResource {
 
     /// Makes the swapchain, its images and their textures in `gpu`, the
     /// depth and stencil attachment, and the semaphores.
-    fn init(&mut self, gpu: &mut VulkanGpu, w: u32, h: u32) -> bool {
-        match Self::init_swapchain(&self.device, &mut self.state, w, h)
-            .and_then(|images| self.init_images(gpu, &images))
-        {
+    fn init(&mut self, gpu: &mut VulkanGpu) -> bool {
+        match Self::init_swapchain(&self.device, &mut self.state).and_then(|images| self.init_images(gpu, &images)) {
             Ok(()) => true,
             Err(error) => {
                 tracing::error!(target: log_target::RENDER, error = %error, "Setting up the swapchain failed");
@@ -464,14 +469,14 @@ impl SurfaceResource {
                 }
             }
         }
-        let (width, height) = (self.state.extent.width, self.state.extent.height);
-        self.init(gpu, width, height)
+        self.init(gpu)
     }
 
-    /// Sets the size the swapchain is made with when the surface doesn't give
-    /// one.
-    pub(crate) fn set_extent(&mut self, size: Size) {
-        self.state.extent = vk::Extent2D { width: size.width, height: size.height };
+    /// Sets the size the next swapchain is made with when the surface doesn't
+    /// give one. The swapchain there is, and a frame begun in it, keep their
+    /// extent.
+    pub(crate) fn request_extent(&mut self, size: Size) {
+        self.state.requested = vk::Extent2D { width: size.width, height: size.height };
     }
 
     /// Has the swapchain rebuilt, a few frames from now or, without
