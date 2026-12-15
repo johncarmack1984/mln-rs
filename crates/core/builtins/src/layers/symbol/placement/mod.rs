@@ -26,10 +26,8 @@ mod vertices;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use glam::DMat4;
 use mln_engine::MapMode;
-use mln_engine::camera::{ProjectionData, View};
-use mln_engine::draw::RenderTile;
+use mln_engine::camera::View;
 use mln_engine::draw::ground::TerrainElevation;
 use mln_engine::layer::{BucketChanges, EvaluatedLayer, FrameTile};
 use mln_engine::placement::{
@@ -37,8 +35,8 @@ use mln_engine::placement::{
     Placement, PlacingLayer, PrepareCx, Prepared, RetainedQueryData, Shape, SimpleIdentity, TestedShape, UpdateCx,
     extract_departing_states,
 };
+pub(crate) use mln_engine::placement::{OpacityState, PlacedTile};
 use mln_engine::query::FeatureIndex;
-use mln_engine::tile::{OverscaledTileID, UnwrappedTileID};
 use mln_style::hash::{HashMap, HashSet};
 use mln_style::layer::{ErasedLayerStyle as _, LayerStyle};
 use mln_style::layers::Symbol;
@@ -54,39 +52,6 @@ use self::vertices::{PositionsInputs, Shown};
 use crate::layers::symbol::bucket::{SortKeyRange, SymbolBucket};
 use crate::layers::symbol::layer::RenderSymbolLayer;
 use crate::layers::symbol::projection::LinePlacerScratch;
-
-/// The opacity of a symbol's text or icon, and whether it fades in or out.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct OpacityState {
-    pub(crate) opacity: f32,
-    pub(crate) placed: bool,
-}
-
-impl OpacityState {
-    #[must_use]
-    pub(crate) fn new(placed: bool, skip_fade: bool) -> Self {
-        OpacityState { opacity: if skip_fade && placed { 1.0 } else { 0.0 }, placed }
-    }
-
-    /// `prev`, faded on by `increment` toward where it was placed, and
-    /// placed now as `placed` says.
-    #[must_use]
-    pub(crate) fn from_prev(prev: OpacityState, increment: f32, placed: bool) -> Self {
-        let step = if prev.placed { increment } else { -increment };
-        OpacityState { opacity: (prev.opacity + step).clamp(0.0, 1.0), placed }
-    }
-
-    #[must_use]
-    pub(crate) fn is_hidden(self) -> bool {
-        self.opacity == 0.0 && !self.placed
-    }
-
-    /// Whether the opacity has reached the end of its fade.
-    #[must_use]
-    pub(crate) fn is_settled(self) -> bool {
-        self.opacity == if self.placed { 1.0 } else { 0.0 }
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct JointOpacityState {
@@ -179,31 +144,6 @@ pub(crate) fn symbol_translates(values: &EvaluatedLayer<Symbol>) -> (SymbolTrans
         anchor: *evaluated.icon_translate_anchor.uniform(),
     };
     (text_translate, icon_translate)
-}
-
-/// What placement reads of the render tile of a symbol bucket, as the
-/// frame's update that collected the bucket's placement data found it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct PlacedTile {
-    pub(crate) id: UnwrappedTileID,
-    pub(crate) overscaled_id: OverscaledTileID,
-    pub(crate) hold_for_fade: bool,
-    /// The tile's projection; `matrix` is its main matrix.
-    pub(crate) projection: ProjectionData,
-    pub(crate) matrix: DMat4,
-}
-
-impl PlacedTile {
-    #[must_use]
-    pub(crate) fn new(tile: &RenderTile) -> PlacedTile {
-        PlacedTile {
-            id: tile.id(),
-            overscaled_id: tile.overscaled_tile_id(),
-            hold_for_fade: tile.hold_for_fade(),
-            projection: *tile.projection(),
-            matrix: *tile.matrix(),
-        }
-    }
 }
 
 /// A symbol bucket a layer places or draws, with its tile.

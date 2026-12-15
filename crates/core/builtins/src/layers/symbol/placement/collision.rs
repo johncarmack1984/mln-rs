@@ -3,9 +3,12 @@
 
 use glam::{DMat4, DVec4, Vec2};
 use mln_engine::camera::{ProjectedTilePoint, TileProjector};
-use mln_engine::placement::{Aabb, CollisionGroup, CollisionIndex, Item, Overlap, Shape};
+use mln_engine::placement::{
+    Aabb, CollisionGroup, CollisionIndex, Item, Overlap, PERSPECTIVE_RATIO_CUTOFF, PointBoxParams, ProjectedAnchor,
+    Shape, intersect_tile_edges, project_anchor, project_point_box, to_viewport,
+};
+pub(crate) use mln_engine::placement::{CollisionBoundaries, IntersectStatus, project_tile_boundaries};
 use mln_engine::text::constants::ONE_EM;
-use mln_style::constants::EXTENT;
 use mln_style::geometry::Point;
 use mln_style::layers::symbol_layer_properties::SymbolLayoutProperties;
 use mln_style::property::stage::PossiblyEvaluated;
@@ -17,24 +20,8 @@ use crate::layers::symbol::alignment::{Alignment, LabelAlignment};
 use crate::layers::symbol::bucket::{PlacedSymbol, PlacedSymbolPools};
 use crate::layers::symbol::projection::{
     LabelPlaneProjector, LineLabel, LinePlacement, LinePlacer, LinePlacerScratch, LineUnplaced, PlacedGlyph,
-    SymbolHeights, TileDistance, drawn_font_size, tile_skew_vectors,
+    SymbolHeights, TileDistance, drawn_font_size,
 };
-
-/// A box's edges: [x1, y1, x2, y2].
-pub(crate) type CollisionBoundaries = [f32; 4];
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct IntersectStatus {
-    pub(crate) flags: u8,
-    /// Assuming tile border divides box in two sections
-    pub(crate) min_section_length: i32,
-}
-
-impl IntersectStatus {
-    pub(crate) const NONE: u8 = 0;
-    pub(crate) const HORIZONTAL_BORDERS: u8 = 1 << 0;
-    pub(crate) const VERTICAL_BORDERS: u8 = 1 << 1;
-}
 
 /// The overlap of a symbol layer's text: its `text-overlap`, or its
 /// `text-allow-overlap` when `text-overlap` isn't set.
@@ -57,13 +44,6 @@ fn overlap(overlap: IconOverlapType, allow_overlap: bool) -> Overlap {
     }
 }
 
-/// A label whose anchor's perspective ratio is below this is never placed.
-/// The ratio is 0.5 + 0.5 × the camera-to-center distance over the anchor's
-/// distance from the camera, so this hides labels more than five times as far
-/// away as the center, which crowd the horizon at high pitch, and labels
-/// behind the camera, whose ratio is below 0.5.
-const PERSPECTIVE_RATIO_CUTOFF: f32 = 0.6;
-
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct PlacedFeatureResult {
     pub(crate) placed: bool,
@@ -74,20 +54,6 @@ pub(crate) struct PlacedFeatureResult {
     /// hides it: the point of its tile it draws at (translated), and its
     /// height in meters ([`Item::stands_at`]).
     pub(crate) stands_at: Option<(Point<f64>, f64)>,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct ProjectedAnchor {
-    point: Vec2,
-    perspective_ratio: f32,
-    signed_distance_from_camera: f32,
-    occluded: bool,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct ProjectedBox {
-    boundaries: CollisionBoundaries,
-    all_points_occluded: bool,
 }
 
 /// How the text or the icons of a bucket's symbols collide.
@@ -164,13 +130,6 @@ fn bounds([x1, y1, x2, y2]: CollisionBoundaries) -> Aabb {
     Aabb::new(Vec2::new(x1, y1), Vec2::new(x2, y2))
 }
 
-pub(crate) fn project_tile_boundaries(index: &CollisionIndex, pos_matrix: &DMat4) -> CollisionBoundaries {
-    let top_left = project_point(index, pos_matrix, Vec2::ZERO);
-    let bottom_right = project_point(index, pos_matrix, Vec2::new(EXTENT as f32, EXTENT as f32));
-
-    [top_left.x, top_left.y, bottom_right.x, bottom_right.y]
-}
-
 // The tile border checks below are only well defined when the tile boundaries
 // are axis-aligned We are relying on it only being used in MapMode::Tile, where
 // that is always the case
@@ -190,42 +149,7 @@ pub(crate) fn intersects_tile_edges(
     tile_edges: &CollisionBoundaries,
 ) -> IntersectStatus {
     let boundaries = projected_collision_boundaries(index, pos_matrix, shift, text_pixel_ratio, box_);
-    let mut result = IntersectStatus::default();
-    let x1 = boundaries[0];
-    let y1 = boundaries[1];
-    let x2 = boundaries[2];
-    let y2 = boundaries[3];
-
-    let tile_x1 = tile_edges[0];
-    let tile_y1 = tile_edges[1];
-    let tile_x2 = tile_edges[2];
-    let tile_y2 = tile_edges[3];
-
-    // The smaller of `a` and `b`, `a` where either is NaN, truncated
-    // where it is used.
-    let min = |a: f32, b: f32| if b < a { b } else { a };
-
-    // Check left border
-    let mut min_section_length = min(tile_x1 - x1, x2 - tile_x1) as i32;
-    if min_section_length <= 0 {
-        // Check right border
-        min_section_length = min(tile_x2 - x1, x2 - tile_x2) as i32;
-    }
-    if min_section_length > 0 {
-        result.flags |= IntersectStatus::VERTICAL_BORDERS;
-        result.min_section_length = min_section_length;
-    }
-    // Check top border
-    min_section_length = min(tile_y1 - y1, y2 - tile_y1) as i32;
-    if min_section_length <= 0 {
-        // Check bottom border
-        min_section_length = min(tile_y2 - y1, y2 - tile_y2) as i32;
-    }
-    if min_section_length > 0 {
-        result.flags |= IntersectStatus::HORIZONTAL_BORDERS;
-        result.min_section_length = result.min_section_length.min(min_section_length);
-    }
-    result
+    intersect_tile_edges(&boundaries, tile_edges)
 }
 
 /// Places `feature`, whose boxes are `boxes`, as `part` collides, and
@@ -257,7 +181,7 @@ pub(crate) fn place_feature(
     // `*-translate` moves on screen only, and a pitched box's corners
     // stand at its anchor's height, as the shaders draw the symbol.
     let elevation = part.heights.at(box_.anchor, run.symbol.height_offset);
-    let projected_point = project_and_get_perspective_ratio(index, part.tile_projector, anchor, elevation);
+    let projected_point = project_anchor(index, part.tile_projector, anchor, elevation);
     let behind_camera = projected_point.signed_distance_from_camera <= 0.0;
     let past_horizon =
         part.tile_projector.is_past_mercator_horizon(f64::from(projected_point.signed_distance_from_camera));
@@ -265,18 +189,24 @@ pub(crate) fn place_feature(
         return PlacedFeatureResult { placed: false, offscreen: false, occluded: true, stands_at: None };
     }
     let stands_at = Some((Point::new(f64::from(anchor.x), f64::from(anchor.y)), f64::from(elevation)));
-    let mut occluded = projected_point.occluded;
-    let collision_boundaries = if part.alignment.pitch == Alignment::Map || part.alignment.rotation == Alignment::Map {
-        let tile_to_viewport = part.pixel_ratio * projected_point.perspective_ratio;
-        let projected_box =
-            project_collision_box(index, box_, tile_to_viewport, part, &projected_point, shift, elevation);
-        if part.alignment.pitch == Alignment::Map {
-            occluded = projected_box.all_points_occluded;
-        }
-        projected_box.boundaries
-    } else {
-        projected_collision_boundaries_for_anchor(&projected_point, shift.unwrap_or(Vec2::ZERO), part.pixel_ratio, box_)
-    };
+    let projected_box = project_point_box(
+        index,
+        part.tile_projector,
+        &projected_point,
+        &PointBoxParams {
+            anchor,
+            box_edges: [box_.x1, box_.y1, box_.x2, box_.y2],
+            elevation,
+            pitch_with_map: part.alignment.pitch == Alignment::Map,
+            rotate_with_map: part.alignment.rotation == Alignment::Map,
+            viewport_scale: part.pixel_ratio,
+            map_tile_scale: 1.0 / f64::from(part.scale),
+            apply_perspective_scale: shift.is_none(),
+            shift,
+        },
+    );
+    let occluded = projected_box.all_points_occluded;
+    let collision_boundaries = projected_box.boundaries;
     let collision_bounds = bounds(collision_boundaries);
     let projected_collision_box = Shape::Box(collision_bounds);
     projected_boxes.push(Some(projected_collision_box));
@@ -305,7 +235,7 @@ fn place_line_feature(
     let tile_unit_anchor_point = symbol.anchor_point;
     // Line labels stand on the ground, never higher.
     let elevation = part.heights.at(tile_unit_anchor_point, 0.0);
-    let anchor = project_and_get_perspective_ratio(index, part.tile_projector, tile_unit_anchor_point, elevation);
+    let anchor = project_anchor(index, part.tile_projector, tile_unit_anchor_point, elevation);
     // The shaders test the ground in front of the label's anchor, where it
     // draws, while sampling elevation at the untranslated anchor.
     let drawn = tile_unit_anchor_point + part.translation;
@@ -313,7 +243,7 @@ fn place_line_feature(
         let drawn_anchor = if part.translation == Vec2::ZERO {
             anchor
         } else {
-            project_and_get_perspective_ratio(index, part.tile_projector, drawn, elevation)
+            project_anchor(index, part.tile_projector, drawn, elevation)
         };
         drawn_anchor.occluded
             || drawn_anchor.signed_distance_from_camera <= 0.0
@@ -572,38 +502,6 @@ pub(crate) fn insert_feature(
     index.insert(projected_boxes, &item, ctx.collision_group);
 }
 
-/// Projects `point`, `elevation` meters above sea level, to the
-/// viewport.
-fn project_and_get_perspective_ratio(
-    index: &CollisionIndex,
-    tile_projector: &TileProjector<'_>,
-    point: Vec2,
-    elevation: f32,
-) -> ProjectedAnchor {
-    to_viewport(
-        index,
-        &tile_projector.project(&Point::new(f64::from(point.x), f64::from(point.y)), f64::from(elevation)),
-    )
-}
-
-fn to_viewport(index: &CollisionIndex, projected: &ProjectedTilePoint) -> ProjectedAnchor {
-    let distance = projected.signed_distance_from_camera as f32;
-    ProjectedAnchor {
-        point: index.to_grid(projected.point.x, projected.point.y),
-        // See perspective ratio comment in symbol_sdf.vertex
-        // We're doing collision detection in viewport space so we need
-        // to scale down boxes in the distance
-        perspective_ratio: 0.5 + 0.5 * index.view().camera_to_center_distance() as f32 / distance,
-        signed_distance_from_camera: distance,
-        occluded: projected.occluded,
-    }
-}
-
-fn project_point(index: &CollisionIndex, pos_matrix: &DMat4, point: Vec2) -> Vec2 {
-    let p = transform(pos_matrix, point);
-    index.to_grid(p[0] / p[3], p[1] / p[3])
-}
-
 fn projected_collision_boundaries(
     index: &CollisionIndex,
     pos_matrix: &DMat4,
@@ -633,105 +531,6 @@ fn projected_collision_boundaries_for_anchor(
         (box_.x2 + shift.x) * tile_to_viewport + projected_point.point.x,
         (box_.y2 + shift.y) * tile_to_viewport + projected_point.point.y,
     ]
-}
-
-/// Projects a pitched or map-rotated box. The box outline is sampled at
-/// eight points and projected, so it turns and foreshortens the way the
-/// label does.
-fn project_collision_box(
-    index: &CollisionIndex,
-    box_: &CollisionBox,
-    tile_to_viewport: f32,
-    part: &PartCollision<'_>,
-    projected_point: &ProjectedAnchor,
-    shift: Option<Vec2>,
-    elevation: f32,
-) -> ProjectedBox {
-    let PartCollision { tile_projector, alignment, translation, scale, .. } = *part;
-    let anchor = box_.anchor + translation;
-    // These vectors hold for screen-space texts aligned with the viewport
-    // and for pitched texts aligned with the map.
-    let mut vec_east = Vec2::new(1.0f32, 0.0);
-    let mut vec_south = Vec2::new(0.0f32, 1.0);
-
-    if alignment.rotation == Alignment::Map && alignment.pitch == Alignment::Viewport {
-        // Screen-space texts that stay east-west aligned.
-        let projected_east =
-            project_and_get_perspective_ratio(index, tile_projector, Vec2::new(anchor.x + 1.0, anchor.y), elevation);
-        let to_east_x = projected_east.point.x - projected_point.point.x;
-        let to_east_y = projected_east.point.y - projected_point.point.y;
-        let angle = (to_east_y / to_east_x).atan() + if to_east_x < 0.0 { std::f32::consts::PI } else { 0.0 };
-        vec_east = Vec2::new(angle.cos(), angle.sin());
-        vec_south = Vec2::new(-angle.sin(), angle.cos());
-    } else if alignment.rotation == Alignment::Viewport && alignment.pitch == Alignment::Map {
-        // Pitched texts that stay aligned with the viewport's X axis.
-        let (east, south) = tile_skew_vectors(index.view());
-        vec_east = east.as_vec2();
-        vec_south = south.as_vec2();
-    }
-
-    let mut base_point = projected_point.point;
-    let mut distance_multiplier = tile_to_viewport;
-
-    if alignment.pitch == Alignment::Map {
-        // Offsets are in tile units for pitched boxes.
-        base_point = anchor;
-        distance_multiplier = (1.0 / f64::from(scale)
-            * tile_projector.map_aligned_scale_at(&Point::new(f64::from(anchor.x), f64::from(anchor.y))))
-            as f32;
-        // The shader scales the label by the perspective ratio; variable
-        // anchors already account for it.
-        if shift.is_none() {
-            let distance_ratio =
-                projected_point.signed_distance_from_camera / index.view().camera_to_center_distance() as f32;
-            let ratio = 0.5 + 0.5 * distance_ratio;
-            distance_multiplier *= ratio.clamp(0.0, 4.0);
-        }
-    }
-
-    if let Some(shift) = shift {
-        base_point += vec_east * (shift.x * distance_multiplier) + vec_south * (shift.y * distance_multiplier);
-    }
-
-    let x_min = box_.x1 * distance_multiplier;
-    let x_max = box_.x2 * distance_multiplier;
-    let x_half = f32::midpoint(x_min, x_max);
-    let y_min = box_.y1 * distance_multiplier;
-    let y_max = box_.y2 * distance_multiplier;
-    let y_half = f32::midpoint(y_min, y_max);
-
-    // 0--1--2
-    // |     |
-    // 7     3
-    // |     |
-    // 6--5--4
-    let offsets = [
-        (x_min, y_min),
-        (x_half, y_min),
-        (x_max, y_min),
-        (x_max, y_half),
-        (x_max, y_max),
-        (x_half, y_max),
-        (x_min, y_max),
-        (x_min, y_half),
-    ];
-
-    let mut any_point_visible = alignment.pitch == Alignment::Viewport;
-    let mut bounds: CollisionBoundaries = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
-    for (offset_x, offset_y) in offsets {
-        let mut point = base_point + vec_east * offset_x + vec_south * offset_y;
-        if alignment.pitch == Alignment::Map {
-            let projected = project_and_get_perspective_ratio(index, tile_projector, point, elevation);
-            any_point_visible = any_point_visible || !projected.occluded;
-            point = projected.point;
-        }
-        bounds[0] = f32::min(bounds[0], point.x);
-        bounds[1] = f32::min(bounds[1], point.y);
-        bounds[2] = f32::max(bounds[2], point.x);
-        bounds[3] = f32::max(bounds[3], point.y);
-    }
-
-    ProjectedBox { boundaries: bounds, all_points_occluded: !any_point_visible }
 }
 
 fn transform(pos_matrix: &DMat4, point: Vec2) -> DVec4 {
@@ -962,7 +761,7 @@ mod tests {
             line_collision: LineCollision::AlongPath { radius: 12.0 * pixels_to_tile_units },
         };
         let anchor = Vec2::new(4096.0, 4096.0);
-        let anchor_grid = project_and_get_perspective_ratio(&index, &tile_projector, anchor, 0.0).point;
+        let anchor_grid = project_anchor(&index, &tile_projector, anchor, 0.0).point;
 
         // Horizontal cases: expected sign of circle centers relative to anchor.x.
         let east_to_west = [Point::new(7000, 4096), Point::new(1000, 4096)];

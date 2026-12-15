@@ -13,7 +13,7 @@ use std::hash::{Hash, Hasher};
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
-use glam::{DMat4, DVec2, DVec4, Vec2};
+use glam::Vec2;
 use mln_style::constants::EXTENT;
 use mln_style::geometry::Point;
 use mln_style::hash::{HashMap, HashSet};
@@ -22,12 +22,16 @@ use mln_style::sort;
 
 use super::grid::{Aabb, Shape};
 use super::index::{CollisionGroup, CollisionIndex, Item, RetainedQueryData, next_bucket_instance_id};
+use super::point_box::{
+    OpacityState, PERSPECTIVE_RATIO_CUTOFF, PlacedTile, PointBoxParams, intersect_tile_edges, project_anchor,
+    project_point_box, project_tile_boundaries,
+};
 use super::run::ErasedPlacement;
 use super::{
     BucketKey, CommitCx, PlaceCx, Placed, PlacingLayer, PrepareCx, Prepared, TestedShape, UpdateCx,
     extract_departing_states,
 };
-use crate::camera::{ProjectedTilePoint, ProjectionData, TileProjector, View};
+use crate::camera::{TileProjector, View};
 use crate::draw::identity::SimpleIdentity;
 use crate::layer::dynamic::{DynamicBucket, DynamicCollisionItem, DynamicPlacementState};
 use crate::layer::layer_drawing::BucketChanges;
@@ -36,14 +40,8 @@ use crate::map::MapMode;
 use crate::query::feature_index::{FeatureIndex, IndexedSubfeature};
 use crate::render::terrain::{TerrainElevation, TileGround};
 use crate::render::tile::{FoundTile, RenderTile, TileContent, ViewPlace};
-use crate::tile::{OverscaledTileID, UnwrappedTileID};
 use crate::tile_store::contents::Contents;
 use crate::worker::job::SourceKey;
-
-/// Minimum perspective ratio for placing a point item (matches `symbol`).
-const PERSPECTIVE_RATIO_CUTOFF: f32 = 0.6;
-
-type CollisionBoundaries = [f32; 4];
 
 /// Cross-tile deduplication identity: `(layer_hash, world_wrap, cross_tile_key)`.
 /// Scoping by `world_wrap` deduplicates overlapping tiles within the same world
@@ -72,27 +70,6 @@ fn item_key(
     match cross_tile_key {
         Some(key) => ItemKey::CrossTile((layer_hash, wrap, key)),
         None => ItemKey::BucketItem(bucket_instance_id, item_index as u32),
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct PlacedTile {
-    id: UnwrappedTileID,
-    overscaled_id: OverscaledTileID,
-    hold_for_fade: bool,
-    projection: ProjectionData,
-    matrix: DMat4,
-}
-
-impl PlacedTile {
-    fn new(tile: &RenderTile) -> Self {
-        PlacedTile {
-            id: tile.id(),
-            overscaled_id: tile.overscaled_tile_id(),
-            hold_for_fade: tile.hold_for_fade(),
-            projection: *tile.projection(),
-            matrix: *tile.matrix(),
-        }
     }
 }
 
@@ -144,7 +121,7 @@ struct RunPlacement {
 
 #[derive(Default)]
 struct PlacementRun {
-    prev: Option<HashMap<ItemKey, DynamicPlacementState>>,
+    prev: Option<HashMap<ItemKey, OpacityState>>,
     next: HashMap<ItemKey, RunPlacement>,
     cross_tile_winners: HashMap<CrossTileId, (u32, usize)>,
     crossing_handled: HashSet<(u32, usize)>,
@@ -164,7 +141,7 @@ pub(crate) struct DynamicPlacement {
     /// and `forget_placement` so returning cached buckets never see a version
     /// go backwards.
     next_version: u64,
-    current: HashMap<ItemKey, DynamicPlacementState>,
+    current: HashMap<ItemKey, OpacityState>,
     cross_tile_winners: HashMap<CrossTileId, (u32, usize)>,
     run: PlacementRun,
 }
@@ -219,90 +196,6 @@ impl DynamicPlacement {
     }
 }
 
-#[derive(Clone, Copy)]
-struct ProjectedAnchor {
-    point: Vec2,
-    perspective_ratio: f32,
-    signed_distance_from_camera: f32,
-    occluded: bool,
-}
-
-fn to_viewport(index: &CollisionIndex, projected: &ProjectedTilePoint) -> ProjectedAnchor {
-    let distance = projected.signed_distance_from_camera as f32;
-    ProjectedAnchor {
-        point: index.to_grid(projected.point.x, projected.point.y),
-        perspective_ratio: 0.5 + 0.5 * index.view().camera_to_center_distance() as f32 / distance,
-        signed_distance_from_camera: distance,
-        occluded: projected.occluded,
-    }
-}
-
-fn project_anchor(
-    index: &CollisionIndex,
-    projector: &TileProjector<'_>,
-    point: Vec2,
-    elevation: f32,
-) -> ProjectedAnchor {
-    to_viewport(index, &projector.project(&Point::new(f64::from(point.x), f64::from(point.y)), f64::from(elevation)))
-}
-
-fn tile_skew_vectors(view: &View) -> (DVec2, DVec2) {
-    let cos_roll = view.roll().cos();
-    let sin_roll = view.roll().sin();
-    let cos_pitch = view.pitch().cos();
-    let cos_bearing = view.bearing_rad().cos();
-    let sin_bearing = view.bearing_rad().sin();
-    let unit = |v: DVec2| if v.length() < 1.0e-9 { DVec2::ZERO } else { v / v.length() };
-    let vec_south = unit(DVec2::new(
-        -cos_bearing * cos_pitch * sin_roll - sin_bearing * cos_roll,
-        -sin_bearing * cos_pitch * sin_roll + cos_bearing * cos_roll,
-    ));
-    let vec_east = unit(DVec2::new(
-        cos_bearing * cos_pitch * cos_roll - sin_bearing * sin_roll,
-        sin_bearing * cos_pitch * cos_roll + cos_bearing * sin_roll,
-    ));
-    (vec_east, vec_south)
-}
-
-fn project_tile_boundaries(index: &CollisionIndex, pos_matrix: &DMat4) -> CollisionBoundaries {
-    let project = |p: Vec2| {
-        let v = *pos_matrix * DVec4::new(f64::from(p.x), f64::from(p.y), 0.0, 1.0);
-        index.to_grid(v[0] / v[3], v[1] / v[3])
-    };
-    let tl = project(Vec2::ZERO);
-    let br = project(Vec2::new(EXTENT as f32, EXTENT as f32));
-    [tl.x, tl.y, br.x, br.y]
-}
-
-fn border_intersection_min_length(boundaries: &CollisionBoundaries, tile_edges: &CollisionBoundaries) -> Option<i32> {
-    let [x1, y1, x2, y2] = *boundaries;
-    let [tx1, ty1, tx2, ty2] = *tile_edges;
-    let min = |a: f32, b: f32| if b < a { b } else { a };
-
-    let mut min_len = i32::MAX;
-    let mut intersects = false;
-
-    let mut vlen = min(tx1 - x1, x2 - tx1) as i32;
-    if vlen <= 0 {
-        vlen = min(tx2 - x1, x2 - tx2) as i32;
-    }
-    if vlen > 0 {
-        intersects = true;
-        min_len = min_len.min(vlen);
-    }
-
-    let mut hlen = min(ty1 - y1, y2 - ty1) as i32;
-    if hlen <= 0 {
-        hlen = min(ty2 - y1, y2 - ty2) as i32;
-    }
-    if hlen > 0 {
-        intersects = true;
-        min_len = min_len.min(hlen);
-    }
-
-    intersects.then_some(min_len)
-}
-
 struct EvaluatedBox {
     shape: Shape,
     bounds: Aabb,
@@ -335,87 +228,31 @@ fn evaluate_item_box(
     }
 
     let scale = params.box_scale.max(0.0);
-    let [bx1, by1, bx2, by2] = item.base_box_px;
-    let mut occluded = projected.occluded;
-    let boundaries = if params.pitch_with_map || params.rotate_with_map {
-        let mut vec_east = Vec2::new(1.0, 0.0);
-        let mut vec_south = Vec2::new(0.0, 1.0);
-        if params.rotate_with_map && !params.pitch_with_map {
-            let east = project_anchor(index, &projector, Vec2::new(anchor.x + 1.0, anchor.y), elevation);
-            let dx = east.point.x - projected.point.x;
-            let dy = east.point.y - projected.point.y;
-            let angle = dy.atan2(dx);
-            vec_east = Vec2::new(angle.cos(), angle.sin());
-            vec_south = Vec2::new(-angle.sin(), angle.cos());
-        } else if !params.rotate_with_map && params.pitch_with_map {
-            let (east, south) = tile_skew_vectors(view);
-            vec_east = east.as_vec2();
-            vec_south = south.as_vec2();
-        }
+    let tile_zoom_scale = 2.0f32.powf(view.zoom() as f32 - f32::from(tile.overscaled_id.canonical.z));
+    let px_to_tile = EXTENT as f32 / (512.0 * tile_zoom_scale);
+    let projected_box = project_point_box(
+        index,
+        &projector,
+        &projected,
+        &PointBoxParams {
+            anchor,
+            box_edges: item.base_box_px,
+            elevation,
+            pitch_with_map: params.pitch_with_map,
+            rotate_with_map: params.rotate_with_map,
+            viewport_scale: scale,
+            map_tile_scale: f64::from(scale * px_to_tile),
+            apply_perspective_scale: true,
+            shift: None,
+        },
+    );
 
-        let (base_point, mult) = if params.pitch_with_map {
-            let tile_zoom_scale = 2.0f32.powf(view.zoom() as f32 - f32::from(tile.overscaled_id.canonical.z));
-            let px_to_tile = EXTENT as f32 / (512.0 * tile_zoom_scale);
-            let map_scale =
-                projector.map_aligned_scale_at(&Point::new(f64::from(anchor.x), f64::from(anchor.y))) as f32;
-            let distance_ratio = projected.signed_distance_from_camera / view.camera_to_center_distance() as f32;
-            let persp = (0.5 + 0.5 * distance_ratio).clamp(0.0, 4.0);
-            (anchor, scale * px_to_tile * map_scale * persp)
-        } else {
-            (projected.point, scale * projected.perspective_ratio)
-        };
-
-        let x_min = bx1 * mult;
-        let x_max = bx2 * mult;
-        let x_half = f32::midpoint(x_min, x_max);
-        let y_min = by1 * mult;
-        let y_max = by2 * mult;
-        let y_half = f32::midpoint(y_min, y_max);
-
-        let offsets = [
-            (x_min, y_min),
-            (x_half, y_min),
-            (x_max, y_min),
-            (x_max, y_half),
-            (x_max, y_max),
-            (x_half, y_max),
-            (x_min, y_max),
-            (x_min, y_half),
-        ];
-
-        let mut any_visible = !params.pitch_with_map;
-        let mut bounds: CollisionBoundaries = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
-        for (ox, oy) in offsets {
-            let mut pt = base_point + vec_east * ox + vec_south * oy;
-            if params.pitch_with_map {
-                let p = project_anchor(index, &projector, pt, elevation);
-                any_visible |= !p.occluded;
-                pt = p.point;
-            }
-            bounds[0] = bounds[0].min(pt.x);
-            bounds[1] = bounds[1].min(pt.y);
-            bounds[2] = bounds[2].max(pt.x);
-            bounds[3] = bounds[3].max(pt.y);
-        }
-        if params.pitch_with_map {
-            occluded = !any_visible;
-        }
-        bounds
-    } else {
-        let mult = scale * projected.perspective_ratio;
-        [
-            projected.point.x + bx1 * mult,
-            projected.point.y + by1 * mult,
-            projected.point.x + bx2 * mult,
-            projected.point.y + by2 * mult,
-        ]
-    };
-
-    let bounds = Aabb::new(Vec2::new(boundaries[0], boundaries[1]), Vec2::new(boundaries[2], boundaries[3]));
+    let [x1, y1, x2, y2] = projected_box.boundaries;
+    let bounds = Aabb::new(Vec2::new(x1, y1), Vec2::new(x2, y2));
     Some(EvaluatedBox {
         shape: Shape::Box(bounds),
         bounds,
-        occluded,
+        occluded: projected_box.all_points_occluded,
         perspective_ratio: projected.perspective_ratio,
         stands_at: (Point::new(f64::from(anchor.x), f64::from(anchor.y)), f64::from(elevation)),
     })
@@ -511,15 +348,6 @@ fn sorted_item_indexes(items: &[DynamicCollisionItem]) -> Vec<usize> {
         }
     });
     order
-}
-
-fn fade_state(prev: DynamicPlacementState, increment: f32, placed: bool) -> DynamicPlacementState {
-    let step = if prev.placed { increment } else { -increment };
-    DynamicPlacementState { opacity: (prev.opacity + step).clamp(0.0, 1.0), placed }
-}
-
-fn is_settled(state: DynamicPlacementState) -> bool {
-    state.opacity == if state.placed { 1.0 } else { 0.0 }
 }
 
 impl ErasedPlacement for DynamicPlacement {
@@ -716,8 +544,9 @@ impl ErasedPlacement for DynamicPlacement {
                         continue;
                     };
                     let b = [ev.bounds.min.x, ev.bounds.min.y, ev.bounds.max.x, ev.bounds.max.y];
-                    if let Some(min_len) = border_intersection_min_length(&b, &tile_edges) {
-                        crossing.push((min_len, start + b_offset, item_index, sort_index, ev));
+                    let hit = intersect_tile_edges(&b, &tile_edges);
+                    if hit.intersects() {
+                        crossing.push((hit.min_section_length, start + b_offset, item_index, sort_index, ev));
                     }
                 }
             }
@@ -803,7 +632,7 @@ impl ErasedPlacement for DynamicPlacement {
         let prev_map = self.run.prev.take().unwrap_or_default();
         let next_run = std::mem::take(&mut self.run.next);
         let continuous = cx.mode == MapMode::Continuous;
-        let mut next_current: HashMap<ItemKey, DynamicPlacementState> = HashMap::default();
+        let mut next_current: HashMap<ItemKey, OpacityState> = HashMap::default();
         next_current.reserve(next_run.len());
 
         let mut changed = false;
@@ -811,26 +640,23 @@ impl ErasedPlacement for DynamicPlacement {
 
         for (key, res) in next_run {
             let state = if !continuous {
-                DynamicPlacementState { opacity: if res.placed { 1.0 } else { 0.0 }, placed: res.placed }
+                OpacityState::new(res.placed, true)
             } else if let Some(&prev) = prev_map.get(&key) {
-                let next = fade_state(prev, cx.fade, res.placed);
+                let next = OpacityState::from_prev(prev, cx.fade, res.placed);
                 if prev.placed != next.placed {
                     changed = true;
                 }
                 next
             } else {
                 let skip_fade = res.offscreen;
-                let next = DynamicPlacementState {
-                    opacity: if skip_fade && res.placed { 1.0 } else { 0.0 },
-                    placed: res.placed,
-                };
+                let next = OpacityState::new(res.placed, skip_fade);
                 if next.placed && !skip_fade {
                     changed = true;
                 }
                 next
             };
             if continuous {
-                settled &= is_settled(state);
+                settled &= state.is_settled();
             }
             next_current.insert(key, state);
         }
@@ -840,7 +666,7 @@ impl ErasedPlacement for DynamicPlacement {
                 if next_current.contains_key(&key) {
                     continue;
                 }
-                let next = fade_state(prev, cx.fade, false);
+                let next = OpacityState::from_prev(prev, cx.fade, false);
                 if prev.placed {
                     changed = true;
                 }
@@ -903,7 +729,10 @@ impl ErasedPlacement for DynamicPlacement {
                 let state = if won_cross_tile {
                     let key =
                         item_key(placed_bucket.layer_hash, wrap, placed_bucket.instance_id, idx, item.cross_tile_key);
-                    self.current.get(&key).copied().unwrap_or_default()
+                    self.current.get(&key).map_or_else(DynamicPlacementState::default, |s| DynamicPlacementState {
+                        opacity: s.opacity,
+                        placed: s.placed,
+                    })
                 } else {
                     DynamicPlacementState::default()
                 };
@@ -976,6 +805,7 @@ mod tests {
     use crate::camera::{CameraOptions, ConstrainMode};
     use crate::layer::bucket::{ErasedBucket, Stored};
     use crate::placement::{ChangedBuckets, LaidBuckets, Overlap};
+    use crate::tile::OverscaledTileID;
 
     struct TestBuckets(HashMap<BucketKey, Stored<DynamicBucket>>);
 

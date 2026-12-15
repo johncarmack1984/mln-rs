@@ -52,6 +52,7 @@
 mod dynamic;
 mod grid;
 mod index;
+mod point_box;
 mod run;
 mod schedule;
 
@@ -60,6 +61,11 @@ use std::time::Duration;
 pub(crate) use self::dynamic::DynamicPlacement;
 pub use self::grid::{Aabb, Shape};
 pub use self::index::{CollisionGroup, CollisionIndex, Item, Overlap, RetainedQueryData, next_bucket_instance_id};
+pub use self::point_box::{
+    CollisionBoundaries, IntersectStatus, OpacityState, PERSPECTIVE_RATIO_CUTOFF, PlacedTile, PointBoxParams,
+    ProjectedAnchor, ProjectedBox, intersect_tile_edges, project_anchor, project_point_box, project_tile_boundaries,
+    tile_skew_vectors, to_viewport,
+};
 pub(crate) use self::run::{ErasedPlacement, Placements, participant};
 #[cfg(feature = "bench")]
 pub(crate) use self::run::{place_alone, placing_layers};

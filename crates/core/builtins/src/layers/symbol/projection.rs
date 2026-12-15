@@ -8,6 +8,7 @@ use std::iter;
 use glam::{DMat4, DVec2, DVec3, DVec4, Vec2};
 use mln_engine::camera::{ProjectedTilePoint, TileProjector, View};
 use mln_engine::draw::ground::{TerrainElevation, TileGround};
+pub(crate) use mln_engine::placement::tile_skew_vectors;
 use mln_engine::text::constants::ONE_EM;
 use mln_engine::tile::UnwrappedTileID;
 use mln_style::feature::GeometryCoordinate;
@@ -21,26 +22,6 @@ use crate::layers::symbol::bucket::{
     PlacedSymbol, PlacedSymbolPools, SymbolBucket, SymbolDynamicLayoutVertex, SymbolSizeBinder, ZoomEvaluatedSize,
 };
 use crate::layers::symbol::instance::WritingMode;
-
-/// The directions on screen that a pitched, unrotated label's east and south
-/// axes take, as unit vectors, or zero where an axis is edge-on.
-pub(crate) fn tile_skew_vectors(state: &View) -> (DVec2, DVec2) {
-    let cos_roll = state.roll().cos();
-    let sin_roll = state.roll().sin();
-    let cos_pitch = state.pitch().cos();
-    let cos_bearing = state.bearing_rad().cos();
-    let sin_bearing = state.bearing_rad().sin();
-    let unit = |v: DVec2| if v.length() < 1.0e-9 { DVec2::ZERO } else { v / v.length() };
-    let vec_south = unit(DVec2::new(
-        -cos_bearing * cos_pitch * sin_roll - sin_bearing * cos_roll,
-        -sin_bearing * cos_pitch * sin_roll + cos_bearing * cos_roll,
-    ));
-    let vec_east = unit(DVec2::new(
-        cos_bearing * cos_pitch * cos_roll - sin_bearing * sin_roll,
-        sin_bearing * cos_pitch * cos_roll + cos_bearing * sin_roll,
-    ));
-    (vec_east, vec_south)
-}
 
 pub(crate) fn tile_skew_matrix(state: &View) -> DMat4 {
     let (vec_east, vec_south) = tile_skew_vectors(state);
