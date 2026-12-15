@@ -1,25 +1,13 @@
-// The descriptor sets of every pipeline, and the binding of each buffer and
-// texture in them, for the ids of mln_gfx::shaders::bindings (see the crate's
-// doc comment).
-//
-// - A layer's uniform buffer binds at its id less one: the first one of a
-//   layer has the id 5, or 6 for the layers with a tile properties storage
-//   buffer at 5 (fill, fill extrusion, color relief), and binds at 4 or 5.
-// - A drawable's uniform buffers are the drawable set, with the vertex
-//   buffers that the pulled shaders read as storage buffers after them, at
-//   the ids after the uniform buffers'.
-// - A texture and its sampler are two descriptors, the sampler
-//   `MAX_TEXTURE_COUNT_PER_SHADER` bindings after the texture: naga's GLSL
-//   front end has separate textures and samplers only.
-// - The global set has no platform parameters: swapchains have the identity
-//   transform.
+//! Descriptor sets shared by Vulkan and D3D12. A layer storage buffer
+//! and a layer uniform can have the same logical id in different programs.
+//! Each has its own binding because the descriptor type is fixed by the layout.
 
 use mln_gfx::gpu::GpuError;
 use mln_gfx::shaders::bindings::{
     BUFFER_IDS, BufferBinding, FIRST_UNIFORM_ID, FIRST_VERTICES_ID, GLOBAL_INDEX_ID, MAX_TEXTURES, TextureSlot,
     VERTEX_DRAW_ID, VERTICES_SLOTS,
 };
-use mln_gfx::shaders::program::Program;
+use mln_gfx::shaders::program::{BufferKind, Program, ProgramBuffer};
 
 /// The descriptor sets of a pipeline layout, by set index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -40,11 +28,22 @@ impl DescriptorSetType {
         DescriptorSetType::DrawableImage,
     ];
 
-    /// `GLOBAL_SET_INDEX`, `LAYER_SET_INDEX`, `DRAWABLE_UBO_SET_INDEX` and
-    /// `DRAWABLE_IMAGE_SET_INDEX` of the GLSL.
+    /// The set number in GLSL.
     #[must_use]
     pub const fn set_index(self) -> u32 {
         self as u32
+    }
+
+    /// The logical buffer id at a descriptor binding of this set.
+    #[must_use]
+    pub fn buffer_id(self, binding: u32) -> Option<BufferBinding> {
+        let binding = binding as usize;
+        match self {
+            Self::Global => GLOBAL_UNIFORMS.buffer(binding),
+            Self::Layer => LAYER_STORAGE.buffer(binding).or_else(|| LAYER_UNIFORMS.buffer(binding)),
+            Self::DrawableUniform => DRAW_UNIFORMS.buffer(binding).or_else(|| VERTICES.buffer(binding)),
+            Self::DrawableImage => None,
+        }
     }
 
     /// The buffers of the type's sets; none for the image set.
@@ -121,44 +120,54 @@ pub const IMAGE_TEXTURE_COUNT: usize = MAX_TEXTURES;
 /// (`samplerBindingStartId` in the GLSL).
 pub const IMAGE_SAMPLER_START: usize = MAX_TEXTURES;
 
-/// The binding in the global set of the uniform buffer `id`.
-#[must_use]
-pub const fn global_uniform_binding(id: BufferBinding) -> Option<u32> {
-    let id = id.index();
-    if id < GLOBAL_UNIFORM_COUNT { Some(id as u32) } else { None }
+/// A contiguous run of logical buffer ids with the same descriptor type.
+struct BufferRange {
+    first_id: usize,
+    first_binding: usize,
+    count: usize,
 }
 
-/// The binding in the layer set of the storage buffer `id`.
-#[must_use]
-pub const fn layer_storage_binding(id: BufferBinding) -> Option<u32> {
-    let (id, start) = (id.index(), VERTEX_DRAW_ID.index());
-    if id >= start && id < start + LAYER_STORAGE_COUNT { Some((id - start) as u32) } else { None }
-}
-
-/// The binding in the layer set of the uniform buffer `id`.
-#[must_use]
-pub const fn layer_uniform_binding(id: BufferBinding) -> Option<u32> {
-    let (id, start) = (id.index(), FIRST_UNIFORM_ID.index());
-    if id >= start && id < BUFFER_IDS { Some((LAYER_STORAGE_COUNT + id - start) as u32) } else { None }
-}
-
-/// The binding in the drawable set of the uniform buffer `id`.
-#[must_use]
-pub const fn drawable_uniform_binding(id: BufferBinding) -> Option<u32> {
-    let (id, start) = (id.index(), VERTEX_DRAW_ID.index());
-    if id >= start && id < BUFFER_IDS { Some((id - start) as u32) } else { None }
-}
-
-/// The binding in the drawable set of the vertex buffer `id`, which a shader
-/// reads as a storage buffer.
-#[must_use]
-pub const fn drawable_vertex_binding(id: BufferBinding) -> Option<u32> {
-    let id = id.index();
-    if id >= FIRST_VERTICES_ID.index() && id < FIRST_VERTICES_ID.index() + DRAWABLE_VERTEX_COUNT {
-        Some((id - VERTEX_DRAW_ID.index()) as u32)
-    } else {
-        None
+impl BufferRange {
+    fn binding(&self, id: BufferBinding) -> Option<u32> {
+        let offset = id.index().checked_sub(self.first_id)?;
+        (offset < self.count).then_some((self.first_binding + offset) as u32)
     }
+
+    fn buffer(&self, binding: usize) -> Option<BufferBinding> {
+        let offset = binding.checked_sub(self.first_binding)?;
+        if offset >= self.count {
+            return None;
+        }
+        BufferBinding::new(self.first_id + offset)
+    }
+}
+
+const GLOBAL_UNIFORMS: BufferRange = BufferRange { first_id: 0, first_binding: 0, count: GLOBAL_UNIFORM_COUNT };
+const LAYER_STORAGE: BufferRange =
+    BufferRange { first_id: VERTEX_DRAW_ID.index(), first_binding: 0, count: LAYER_STORAGE_COUNT };
+const LAYER_UNIFORMS: BufferRange =
+    BufferRange { first_id: FIRST_UNIFORM_ID.index(), first_binding: LAYER_STORAGE_COUNT, count: LAYER_UNIFORM_COUNT };
+const DRAW_UNIFORMS: BufferRange =
+    BufferRange { first_id: VERTEX_DRAW_ID.index(), first_binding: 0, count: DRAWABLE_UNIFORM_COUNT };
+const VERTICES: BufferRange = BufferRange {
+    first_id: FIRST_VERTICES_ID.index(),
+    first_binding: DRAWABLE_UNIFORM_COUNT,
+    count: DRAWABLE_VERTEX_COUNT,
+};
+
+/// The descriptor for a buffer, if its id is valid for its kind.
+#[must_use]
+pub fn buffer_binding(buffer: &ProgramBuffer) -> Option<(DescriptorSetType, u32)> {
+    let (set, range) = match buffer.kind {
+        BufferKind::Uniform(_) if buffer.id.index() < GLOBAL_UNIFORM_COUNT => {
+            (DescriptorSetType::Global, GLOBAL_UNIFORMS)
+        }
+        BufferKind::Uniform(_) => (DescriptorSetType::Layer, LAYER_UNIFORMS),
+        BufferKind::Storage { .. } => (DescriptorSetType::Layer, LAYER_STORAGE),
+        BufferKind::DrawUniform(_) => (DescriptorSetType::DrawableUniform, DRAW_UNIFORMS),
+        BufferKind::Vertices(_) => (DescriptorSetType::DrawableUniform, VERTICES),
+    };
+    Some((set, range.binding(buffer.id)?))
 }
 
 /// The binding in the image set of the program's texture at `slot`.
@@ -192,33 +201,16 @@ pub enum Resource {
 /// binding past its set's range.
 #[must_use]
 pub fn resource(set: u32, binding: u32) -> Option<(DescriptorSetType, Resource)> {
-    let buffer = |id: u32| BufferBinding::new(id as usize).map(Resource::Buffer);
-    let start = VERTEX_DRAW_ID.index() as u32;
-    let storage = LAYER_STORAGE_COUNT as u32;
-    let set = match set {
-        0 => DescriptorSetType::Global,
-        1 => DescriptorSetType::Layer,
-        2 => DescriptorSetType::DrawableUniform,
-        3 => DescriptorSetType::DrawableImage,
-        _ => return None,
-    };
+    let set = *DescriptorSetType::ALL.get(set as usize)?;
     let resource = match set {
-        DescriptorSetType::Global if (binding as usize) < GLOBAL_UNIFORM_COUNT => buffer(binding),
-        DescriptorSetType::Layer if binding < storage => buffer(binding + start),
-        DescriptorSetType::Layer if (binding as usize) < LAYER_STORAGE_COUNT + LAYER_UNIFORM_COUNT => {
-            buffer(binding - storage + FIRST_UNIFORM_ID.index() as u32)
+        DescriptorSetType::DrawableImage if binding < IMAGE_SAMPLER_START as u32 => {
+            Resource::Texture(TextureSlot::try_from(binding).ok()?)
         }
-        DescriptorSetType::DrawableUniform if (binding as usize) < DRAWABLE_UNIFORM_COUNT + DRAWABLE_VERTEX_COUNT => {
-            buffer(binding + start)
+        DescriptorSetType::DrawableImage => {
+            Resource::Sampler(TextureSlot::try_from(binding - IMAGE_SAMPLER_START as u32).ok()?)
         }
-        DescriptorSetType::DrawableImage if (binding as usize) < IMAGE_TEXTURE_COUNT => {
-            TextureSlot::try_from(binding).ok().map(Resource::Texture)
-        }
-        DescriptorSetType::DrawableImage if (binding as usize) < IMAGE_SAMPLER_START + IMAGE_TEXTURE_COUNT => {
-            TextureSlot::try_from(binding - IMAGE_SAMPLER_START as u32).ok().map(Resource::Sampler)
-        }
-        _ => None,
-    }?;
+        _ => Resource::Buffer(set.buffer_id(binding)?),
+    };
     Some((set, resource))
 }
 

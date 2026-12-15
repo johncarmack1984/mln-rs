@@ -30,10 +30,7 @@ use mln_gfx::shaders::program::{
     write_conditional,
 };
 
-use crate::layout::{
-    DescriptorSetType, drawable_uniform_binding, drawable_vertex_binding, global_uniform_binding,
-    image_sampler_binding, image_texture_binding, layer_storage_binding, layer_uniform_binding,
-};
+use crate::layout::{DescriptorSetType, buffer_binding, image_sampler_binding, image_texture_binding};
 
 /// What `stage` reads of the engine's declarations, which the stage's
 /// prelude reads: the paint parameters, where the program reads them in the
@@ -143,16 +140,8 @@ fn input_type(attribute: &Attribute, property: bool) -> &'static str {
 /// `structs` doesn't have it. Fails for an id that the layout has no binding
 /// of its kind for, which the [`ProgramBuffer`] constructors give none.
 fn declare_buffer(out: &mut String, buffer: &ProgramBuffer, structs: &[&str]) -> Result<(), String> {
-    let (set, binding) = match buffer.kind {
-        BufferKind::Uniform(_) => match global_uniform_binding(buffer.id) {
-            Some(binding) => (DescriptorSetType::Global, Some(binding)),
-            None => (DescriptorSetType::Layer, layer_uniform_binding(buffer.id)),
-        },
-        BufferKind::DrawUniform(_) => (DescriptorSetType::DrawableUniform, drawable_uniform_binding(buffer.id)),
-        BufferKind::Storage { .. } => (DescriptorSetType::Layer, layer_storage_binding(buffer.id)),
-        BufferKind::Vertices(_) => (DescriptorSetType::DrawableUniform, drawable_vertex_binding(buffer.id)),
-    };
-    let binding = binding.ok_or_else(|| format!("the layout has no binding for buffer {}", buffer.name))?;
+    let (set, binding) =
+        buffer_binding(buffer).ok_or_else(|| format!("the layout has no binding for buffer {}", buffer.name))?;
     let (set, name) = (set.set_index(), buffer.name);
     match buffer.kind {
         BufferKind::Uniform(block) | BufferKind::DrawUniform(block) if structs.contains(&block.name) => {

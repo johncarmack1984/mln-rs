@@ -2,10 +2,10 @@
 //! made of them, and the pools the sets are allocated from.
 
 use ash::vk;
-use mln_gfx::shaders::bindings::{FRAGMENT_DRAW_ID, TextureSlot, VERTEX_DRAW_ID};
+use mln_gfx::shaders::bindings::{BufferBinding, FRAGMENT_DRAW_ID, TextureSlot, VERTEX_DRAW_ID};
 use mln_glsl::layout::{
     BufferSetShape, DRAWABLE_UNIFORM_COUNT, DRAWABLE_VERTEX_COUNT, DescriptorSetType, GLOBAL_UNIFORM_COUNT,
-    LAYER_STORAGE_COUNT, LAYER_UNIFORM_COUNT, image_sampler_binding, image_texture_binding, layer_storage_binding,
+    LAYER_STORAGE_COUNT, LAYER_UNIFORM_COUNT, image_sampler_binding, image_texture_binding,
 };
 
 use crate::device::Device;
@@ -36,18 +36,12 @@ pub(crate) const VERTEX_STAGE_STORAGE_BUFFERS: usize = LAYER_STORAGE_COUNT - 1 +
 /// but the fragment stage for a layer's vertex-only buffer and for a vertex
 /// buffer, and all but the vertex stage for a layer's fragment-only buffer.
 fn buffer_stages(kind: DescriptorSetType, binding: u32) -> vk::ShaderStageFlags {
-    let mut stages = vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT;
-    let shape = kind.buffer_shape();
-    if binding as usize >= shape.storage + shape.uniform {
-        stages = vk::ShaderStageFlags::VERTEX;
-    } else if kind == DescriptorSetType::Layer {
-        if layer_storage_binding(VERTEX_DRAW_ID.into()) == Some(binding) {
-            stages = vk::ShaderStageFlags::VERTEX;
-        } else if layer_storage_binding(FRAGMENT_DRAW_ID.into()) == Some(binding) {
-            stages = vk::ShaderStageFlags::FRAGMENT;
-        }
+    match (kind, kind.buffer_id(binding)) {
+        (_, Some(BufferBinding::Vertices(_)))
+        | (DescriptorSetType::Layer, Some(BufferBinding::Block(VERTEX_DRAW_ID))) => vk::ShaderStageFlags::VERTEX,
+        (DescriptorSetType::Layer, Some(BufferBinding::Block(FRAGMENT_DRAW_ID))) => vk::ShaderStageFlags::FRAGMENT,
+        _ => vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
     }
-    stages
 }
 
 pub(crate) struct PoolInfo {
