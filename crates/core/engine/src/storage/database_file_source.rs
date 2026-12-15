@@ -203,13 +203,20 @@ impl DatabaseFileSource {
         operation: CacheDatabaseOperation,
         callback: impl FnOnce(Result<(), DatabaseError>) + Send + 'static,
     ) {
-        let run = match operation {
-            CacheDatabaseOperation::Clear => OfflineDatabase::clear_ambient_cache,
-            CacheDatabaseOperation::Invalidate => OfflineDatabase::invalidate_ambient_cache,
-            CacheDatabaseOperation::Pack => OfflineDatabase::pack,
-            CacheDatabaseOperation::Reset => OfflineDatabase::reset_database,
-        };
-        self.invoke(move |worker| callback(run(&mut worker.db)));
+        self.invoke(move |worker| {
+            let result = match operation {
+                CacheDatabaseOperation::Clear => worker.db.clear_ambient_cache(),
+                CacheDatabaseOperation::Invalidate => worker.db.invalidate_ambient_cache(),
+                CacheDatabaseOperation::Pack => worker.db.pack(),
+                CacheDatabaseOperation::Reset => {
+                    if let Some(downloads) = &mut worker.downloads {
+                        downloads.clear();
+                    }
+                    worker.db.reset_database()
+                }
+            };
+            callback(result);
+        });
     }
 
     /// Limits the database to `size` bytes, evicting ambient resources to

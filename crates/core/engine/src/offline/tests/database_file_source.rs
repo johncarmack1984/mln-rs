@@ -7,6 +7,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use httpmock::MockServer;
 use mln_style::geo::{LatLng, LatLngBounds};
 
+use crate::resources::CacheDatabaseOperation;
 use crate::storage::offline::{
     OfflineRegion, OfflineRegionDefinition, OfflineRegionDownloadState, OfflineRegionObserver, OfflineRegionStatus,
     OfflineTilePyramidRegionDefinition,
@@ -155,6 +156,30 @@ fn a_deleted_region_stops_downloading() {
     wait(|done| source.list_offline_regions(done)).unwrap();
     assert!(statuses.try_recv().is_err());
     assert!(network.take_first(|_| true).is_none());
+}
+
+#[test]
+fn resetting_the_database_stops_downloads_before_region_ids_are_reused() {
+    let path = temp_path("cache.db");
+    let network = Arc::new(StubFileSource::new(ResponseType::Manual));
+    let source =
+        DatabaseFileSource::with_offline(&path, Some(Arc::<StubFileSource>::clone(&network)), crate::tests::registry());
+    let create = |url: &str| wait(|done| source.create_offline_region(&definition(url), &Vec::new(), done)).unwrap();
+    let start = |id| {
+        wait(|done| source.set_offline_region_download_state(id, OfflineRegionDownloadState::Active, done)).unwrap();
+        network.wait_for_held()
+    };
+
+    let old = create("https://example.com/old");
+    let (_, request) = start(old.id);
+    wait(|done| source.maintain(CacheDatabaseOperation::Reset, done)).unwrap();
+    assert!(request.is_cancelled());
+
+    let new = create("https://example.com/new");
+    assert_eq!(new.id, old.id);
+    let status = wait(|done| source.get_offline_region_status(new.id, done)).unwrap();
+    assert_eq!(status.download_state, OfflineRegionDownloadState::Inactive);
+    assert_eq!(start(new.id).0.url, "https://example.com/new");
 }
 
 /// A download after invalidating the region revalidates the style with the

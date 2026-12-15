@@ -12,6 +12,7 @@
 use std::collections::VecDeque;
 use std::collections::hash_map::Entry;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use geo_types::Geometry;
 use mln_style::Parser;
@@ -214,6 +215,11 @@ impl Downloads {
         self.downloads.get_mut(&region_id)
     }
 
+    /// Stops all downloads and drops their observers.
+    pub(crate) fn clear(&mut self) {
+        self.downloads.clear();
+    }
+
     /// Stops and forgets the download of `region_id`.
     pub(crate) fn remove(&mut self, region_id: i64) -> Option<OfflineDownload> {
         self.downloads.remove(&region_id)
@@ -288,7 +294,6 @@ pub(crate) struct OfflineDownload {
     observer: Box<dyn OfflineRegionObserver>,
     /// The resources it waits for, by request id.
     requests: VecMap<u64, Pending>,
-    next_request_id: u64,
     required_source_urls: HashSet<String>,
     /// The resources other than tiles left to load, the next one last. They
     /// load before the tiles.
@@ -322,7 +327,6 @@ impl OfflineDownload {
             status: OfflineRegionStatus::default(),
             observer: Box::new(NullObserver),
             requests: VecMap::new(),
-            next_request_id: 0,
             required_source_urls: HashSet::default(),
             resources_remaining: Vec::new(),
             tiles_remaining: VecDeque::new(),
@@ -347,10 +351,11 @@ impl OfflineDownload {
         self.observer.status_changed(self.status);
     }
 
-    fn next_request(&mut self) -> u64 {
-        let id = self.next_request_id;
-        self.next_request_id += 1;
-        id
+    // A response can already be queued when a reset cancels its request.
+    // The new database can reuse region ids, so request ids must outlive a download.
+    fn next_request() -> u64 {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        NEXT.fetch_add(1, Ordering::Relaxed)
     }
 
     /// Starts or stops the download.
@@ -714,7 +719,7 @@ impl OfflineDownload {
         debug_assert_eq!(resource.priority, Priority::Low);
         debug_assert_eq!(resource.usage, Usage::Offline);
 
-        let request = self.next_request();
+        let request = Self::next_request();
         self.requests.insert(request, Pending::Queued { resource, then });
         let region = self.id;
         self.queue.post(move |worker| {
@@ -762,7 +767,7 @@ impl OfflineDownload {
             online_resource.prior = Some(crate::storage::Prior::from_response(stored));
         }
 
-        let request = self.next_request();
+        let request = Self::next_request();
         let (region, queue) = (self.id, self.queue.clone());
         let (handle, responder) = Request::new(move |response: Response| {
             queue.post(move |worker| {
