@@ -507,7 +507,7 @@ impl RenderTerrain {
         let state = crate::render::paint_parameters::PassState::new(
             crate::render::pass::Pass::Translucent,
             depth_layout,
-            parameters.frame_scissor,
+            parameters.frame_scissor_in(pass.size),
         );
         if let Err(error) = parameters.with_pass(gpu, pass, state, |gpu, parameters| {
             self.draws.render_ground(gpu, parameters);

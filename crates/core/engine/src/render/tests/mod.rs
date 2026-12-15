@@ -8,6 +8,7 @@ mod drapes;
 mod dynamic_plugins;
 mod expression_invalidation;
 mod failed_builds;
+mod frame_scissor;
 mod layer_blend;
 mod layer_repaint;
 mod orchestrator;

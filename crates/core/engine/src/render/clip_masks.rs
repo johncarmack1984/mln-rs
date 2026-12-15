@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use glam::{Mat4, Vec3};
 use mln_gfx::gpu::{
     BindGroupEntry, BindingsDesc, BindingsId, BufferSlice, BufferUsage, CompileJob, DepthState, Draw, DynamicState,
-    FixedState, GeometryDesc, GeometryId, Gpu, GpuError, PipelineId, PipelineKey, Scissor, ShaderId, ShaderKey,
+    FixedState, GeometryDesc, GeometryId, Gpu, GpuError, PipelineId, PipelineKey, ShaderId, ShaderKey,
     StencilClearMethod, StencilState, TargetFormats, VertexAttribute, VertexBufferBinding, VertexBufferLayout,
     VertexStep,
 };
@@ -451,10 +451,9 @@ fn pipeline_key(shader: ShaderId, cull: CullFaceMode, targets: TargetFormats) ->
 /// The dynamic state of a draw into `target`, with a stencil reference of
 /// zero.
 fn dynamic_state(target: &DrawTarget) -> DynamicState {
-    let DrawTarget { size, scissor, .. } = *target;
     DynamicState {
         depth_range: DepthMode::disabled().range,
-        scissor: scissor.unwrap_or(Scissor { x: 0, y: 0, width: size.width, height: size.height }),
+        scissor: target.scissor,
         stencil_reference: 0,
         blend_constant: ColorMode::disabled().blend_color,
         line_width: 1.0,

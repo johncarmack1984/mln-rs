@@ -22,8 +22,8 @@ use mln_gfx::draw_mode::DrawMode;
 use mln_gfx::gfx_types::{AttributeDataType, DrawModeType, PrimitiveType};
 use mln_gfx::gpu::{
     BindGroupEntry, BindingsDesc, BindingsId, BufferId, BufferSlice, CompileJob, DepthState, Draw, DynamicState,
-    FixedState, GeometryDesc, GeometryId, Gpu, GpuError, PipelineId, PipelineKey, SamplerId, Scissor, ShaderId,
-    ShaderKey, StencilState, TargetFormats, TextureId, VertexAttribute as GpuVertexAttribute, VertexBufferBinding,
+    FixedState, GeometryDesc, GeometryId, Gpu, GpuError, PipelineId, PipelineKey, SamplerId, ShaderId, ShaderKey,
+    StencilState, TargetFormats, TextureId, VertexAttribute as GpuVertexAttribute, VertexBufferBinding,
     VertexBufferLayout, VertexStep,
 };
 use mln_gfx::shaders::bindings::{BUFFER_IDS, BlockBinding, MAX_TEXTURES, PerTexture, TextureSlot, VerticesBinding};
@@ -663,7 +663,7 @@ impl DrawObjects {
         at: DrawAt,
     ) -> Result<(), GpuError> {
         let DrawAt { global_index, ranges: at_ranges } = at;
-        let Some(DrawTarget { size, targets, scissor }) = parameters.draw_target() else {
+        let Some(DrawTarget { targets, scissor }) = parameters.draw_target() else {
             return Ok(());
         };
         let context = &mut *parameters.context;
@@ -710,10 +710,9 @@ impl DrawObjects {
             Some((indices, geometries)) if *indices == index_buffer => geometries,
             geometry => &mut geometry.insert((index_buffer, SmallVec::new())).1,
         };
-        let full = Scissor { x: 0, y: 0, width: size.width, height: size.height };
         let dynamic = DynamicState {
             depth_range: depth_mode.range,
-            scissor: scissor.unwrap_or(full),
+            scissor,
             stencil_reference: stencil_mode.ref_ as u32,
             blend_constant: self.color_mode.blend_color,
             line_width: 1.0,

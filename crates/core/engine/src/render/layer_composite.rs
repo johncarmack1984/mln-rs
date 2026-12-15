@@ -22,8 +22,8 @@ use mln_gfx::color_mode::{BlendFunction, LinearBlend};
 use mln_gfx::gpu::{
     BindGroupEntry, BindingsDesc, BindingsId, BufferSlice, BufferUsage, ColorAttachment, CompileJob, DepthState,
     DepthStencilAttachment, Draw, DynamicState, FixedState, GeometryDesc, GeometryId, Gpu, GpuError, LoadOp,
-    PipelineKey, SamplerId, Scissor, ShaderId, ShaderKey, StencilState, StoreOp, TargetFormats, TextureDesc,
-    TextureFormat, TextureId, TextureUsage, VertexAttribute, VertexBufferBinding, VertexBufferLayout, VertexStep,
+    PipelineKey, SamplerId, ShaderId, ShaderKey, StencilState, StoreOp, TargetFormats, TextureDesc, TextureFormat,
+    TextureId, TextureUsage, VertexAttribute, VertexBufferBinding, VertexBufferLayout, VertexStep,
 };
 use mln_gfx::projection_variant::ProjectionVariant;
 use mln_gfx::shaders::bindings::{BlockBinding, PROJECTION_ID, TextureSlot};
@@ -587,7 +587,7 @@ impl LayerComposite {
         else {
             return Ok(());
         };
-        let DrawTarget { size, targets, scissor } = draw_target;
+        let DrawTarget { targets, scissor } = draw_target;
         let shader_id = match self.shader_id {
             Some(id) => id,
             None => *self.shader_id.insert(context.shader(gpu, shader)?),
@@ -658,7 +658,6 @@ impl LayerComposite {
             geometry
         };
 
-        let full = Scissor { x: 0, y: 0, width: size.width, height: size.height };
         gpu.draw(&Draw {
             pipeline,
             bindings: bindings.id(),
@@ -671,7 +670,7 @@ impl LayerComposite {
             global_index: 0,
             dynamic: DynamicState {
                 depth_range: depth.range,
-                scissor: scissor.unwrap_or(full),
+                scissor,
                 stencil_reference: 0,
                 blend_constant: Rgba::default(),
                 line_width: 1.0,

@@ -151,14 +151,12 @@ impl TransformParameters {
     }
 }
 
-/// Where a draw draws in the open pass: the pass's attachments' size and
-/// formats, and the scissor rect within them, `None` where nothing of the
-/// frame's scissor rect is.
+/// Where a draw draws in the open pass: the pass's attachments' formats, and
+/// the scissor rect within them, which covers some of them.
 #[derive(Clone, Copy)]
 pub(crate) struct DrawTarget {
-    pub(crate) size: Size,
     pub(crate) targets: TargetFormats,
-    pub(crate) scissor: Option<Scissor>,
+    pub(crate) scissor: Scissor,
 }
 
 /// Per-pass mutable state scoped to one open GPU render pass.
@@ -575,11 +573,30 @@ impl<'a> PaintParameters<'a> {
         self.pass_state.open_pass.map(|pass| (pass.size, pass.targets))
     }
 
-    /// Where draws draw now, `None` outside a pass.
+    /// The frame's scissor rect in a target of `size`: scaled with the
+    /// target, for one of another size than the frame's.
+    #[must_use]
+    pub(crate) fn frame_scissor_in(&self, size: Size) -> Scissor {
+        let base = self.frame_scissor;
+        if size == self.renderable_size {
+            return base;
+        }
+        let sx = f64::from(size.width) / f64::from(self.renderable_size.width.max(1));
+        let sy = f64::from(size.height) / f64::from(self.renderable_size.height.max(1));
+        Scissor {
+            x: (f64::from(base.x) * sx).round() as u32,
+            y: (f64::from(base.y) * sy).round() as u32,
+            width: (f64::from(base.width) * sx).round() as u32,
+            height: (f64::from(base.height) * sy).round() as u32,
+        }
+    }
+
+    /// Where draws draw now, `None` outside a pass or where none of the
+    /// pass's scissor rect is within its attachments.
     pub(crate) fn draw_target(&self) -> Option<DrawTarget> {
         let (size, targets) = self.pass_target()?;
-        let clamped = self.pass_state.scissor_rect.clamp(size);
-        Some(DrawTarget { size, targets, scissor: (!clamped.is_empty()).then_some(clamped) })
+        let scissor = self.pass_state.scissor_rect.clamp(size);
+        (!scissor.is_empty()).then_some(DrawTarget { targets, scissor })
     }
 
     /// Runs `draw` inside a scoped GPU render pass configured by `state`,
@@ -703,7 +720,9 @@ impl<'a> PaintParameters<'a> {
         {
             drawn = self.begin_raw_pass(gpu, backdrop);
             if drawn.is_ok() {
-                if let Err(error) = self.copy_frame(gpu) {
+                if let Some(target) = self.draw_target()
+                    && let Err(error) = self.copy_frame(gpu, target)
+                {
                     self.context.fail(format!("Copying the frame failed: {error}"));
                 }
                 drawn = self.end_pass(gpu);
@@ -736,11 +755,9 @@ impl<'a> PaintParameters<'a> {
         })
     }
 
-    /// Copies the layer composite's frame texture onto the open pass.
-    fn copy_frame(&mut self, gpu: &mut dyn Gpu) -> Result<(), GpuError> {
-        let Some(target) = self.draw_target() else {
-            return Ok(());
-        };
+    /// Copies the layer composite's frame texture onto `target`, of the open
+    /// pass.
+    fn copy_frame(&mut self, gpu: &mut dyn Gpu, target: DrawTarget) -> Result<(), GpuError> {
         let Some(layer_composite) = self.layer_composite.as_deref_mut() else {
             return Ok(());
         };
@@ -791,15 +808,17 @@ impl<'a> PaintParameters<'a> {
     }
 
     /// Ends the frame's pass, which drew into the layer composite's frame
-    /// texture, and begins `present`, which the texture is copied into.
-    /// Does nothing where the frame drew into its target.
+    /// texture, and begins `present`, which the whole texture is copied
+    /// into: outside the frame's scissor rect, it holds what the frame's
+    /// pass cleared it to. Does nothing where the frame drew into its target.
     pub(crate) fn present_frame(&mut self, gpu: &mut dyn Gpu, present: OpenPass) -> Result<(), GpuError> {
         if self.layer_composite.as_deref().and_then(LayerComposite::frame_texture).is_none() {
             return Ok(());
         }
         self.end_pass(gpu)?;
         self.begin_raw_pass(gpu, present)?;
-        self.copy_frame(gpu)
+        let OpenPass { size, targets, .. } = present;
+        self.copy_frame(gpu, DrawTarget { targets, scissor: Scissor::whole(size) })
     }
 
     /// Whether the current layer draws in the opaque pass: front to back,

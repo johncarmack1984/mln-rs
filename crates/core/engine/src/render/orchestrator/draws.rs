@@ -291,19 +291,7 @@ impl RenderOrchestrator {
         let target_size = pass.size;
         let RenderOrchestrator { shared, layers, .. } = self;
         let (groups, cutoffs) = shared_target_plan(shared, layers, target);
-        let scissor_rect = if target_size == parameters.renderable_size {
-            parameters.frame_scissor
-        } else {
-            let sx = f64::from(target_size.width) / f64::from(parameters.renderable_size.width.max(1));
-            let sy = f64::from(target_size.height) / f64::from(parameters.renderable_size.height.max(1));
-            let base = parameters.frame_scissor;
-            Scissor {
-                x: (f64::from(base.x) * sx).round() as u32,
-                y: (f64::from(base.y) * sy).round() as u32,
-                width: (f64::from(base.width) * sx).round() as u32,
-                height: (f64::from(base.height) * sy).round() as u32,
-            }
-        };
+        let scissor_rect = parameters.frame_scissor_in(target_size);
         let mut state = crate::render::paint_parameters::PassState::new(
             Pass::Opaque,
             crate::render::paint_parameters::LayerDepthLayout::for_groups(

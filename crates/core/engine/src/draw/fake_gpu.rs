@@ -11,7 +11,8 @@
 //! would test undefined values, or that draws into a depth and stencil
 //! paired with another color ([`FakeGpu::pair_attachments`]). A readback
 //! reads zeros. Buffers keep what
-//! is written to them, for the tests to read ([`FakeGpu::buffer_bytes`]).
+//! is written to them, for the tests to read ([`FakeGpu::buffer_bytes`]),
+//! and it records each draw's scissor ([`FakeGpu::scissors`]).
 //! It records the shaders it prepares and makes ([`FakeGpu::shader_calls`]),
 //! and hands out a compile job for each it prepares, which reports where it
 //! ran, where a test asks for them ([`FakeGpu::send_jobs_to`]), and a job
@@ -29,7 +30,7 @@ use mln_gfx::gpu::validation::{self, BufferInfo, Dependents, TextureInfo};
 use mln_gfx::gpu::{
     BindGroupEntry, BindingsDesc, BindingsId, BufferDesc, BufferId, Caps, ClipDepthRange, CompileJob,
     DepthStencilAttachment, Draw, FramebufferOrigin, GeometryDesc, GeometryId, Gpu, GpuError, LoadOp, PassDesc,
-    PipelineDesc, PipelineId, PipelineKey, ReadbackId, ResourceId, SamplerId, ShaderId, ShaderKey, SlotMap,
+    PipelineDesc, PipelineId, PipelineKey, ReadbackId, ResourceId, SamplerId, Scissor, ShaderId, ShaderKey, SlotMap,
     StencilClearMethod, StoreOp, TextureDesc, TextureFormat, TextureId, TextureRegion,
 };
 use mln_gfx::texture2d::SamplerState;
@@ -76,6 +77,8 @@ pub(crate) struct FakeGpu {
     shader_calls: Vec<ShaderCall>,
     /// Each pass begun, with its label and depth/stencil attachment.
     passes: Vec<(String, Option<DepthStencilAttachment>)>,
+    /// The scissor of each draw, with the index in `passes` of its pass.
+    scissors: Vec<(usize, Scissor)>,
     /// Where each prepared shader's job reports the thread it ran on.
     jobs: Option<Sender<(ShaderKey, ThreadId)>>,
     /// Whether it prepares no shaders, as a backend that compiles them only
@@ -136,6 +139,12 @@ impl FakeGpu {
     /// Each pass begun, with its label and depth/stencil attachment.
     pub(crate) fn passes(&self) -> &[(String, Option<DepthStencilAttachment>)] {
         &self.passes
+    }
+
+    /// The scissor of each draw, with the index in [`passes`](Self::passes)
+    /// of the pass it drew in.
+    pub(crate) fn scissors(&self) -> &[(usize, Scissor)] {
+        &self.scissors
     }
 
     /// How many resources are live: made and not destroyed, readbacks
@@ -417,6 +426,7 @@ impl Gpu for FakeGpu {
         self.pipelines.check(draw.pipeline)?;
         self.bindings.check(draw.bindings)?;
         self.geometry.check(draw.geometry)?;
+        self.scissors.push((self.passes.len().saturating_sub(1), draw.dynamic.scissor));
         Ok(())
     }
 

@@ -297,6 +297,8 @@ impl TestGeometry for Line {
 
 impl TestGeometry for Circle {
     type Binders = TestCircleBinders;
+    /// Circles stand on the terrain, behind whatever ground is nearer.
+    const TERRAIN: OnTerrain = OnTerrain::Stands { hides_behind_ground: true };
 }
 
 impl TestGeometry for Heatmap {
