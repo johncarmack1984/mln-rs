@@ -39,14 +39,13 @@ fn jobs() -> Result<mpsc::Sender<Job>, Error> {
         return Ok(jobs.clone());
     }
     let (sender, receiver) = mpsc::channel::<Job>();
-    mln_engine::exec::thread::builder("mln-parse")
-        .spawn(move || {
-            ON_PARSE_THREAD.with(|flag| flag.set(true));
-            for job in receiver {
-                job();
-            }
-        })
-        .map_err(|error| Error::failed(format!("the parse thread didn't start: {error}")))?;
+    mln_engine::exec::thread::spawn("mln-parse", move || {
+        ON_PARSE_THREAD.with(|flag| flag.set(true));
+        for job in receiver {
+            job();
+        }
+    })
+    .map_err(|error| Error::failed(format!("the parse thread didn't start: {error}")))?;
     *jobs = Some(sender.clone());
     Ok(sender)
 }
