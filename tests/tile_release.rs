@@ -214,10 +214,14 @@ fn releases_tiles_outside_zoom_range(source: &str, layer: &str, keeper: &str) {
         layer_json("keeper", r#""minzoom":16.2,"maxzoom":16.35"#, keeper),
     ));
 
+    // The stats of a frame drawn after the map settles. The frame that
+    // settles it may also draw one-off work, such as preparing hillshade
+    // slopes, depending on whether a tile response arrived during it.
     let render = |map: &mut StillMap, center: LatLng, zoom: f64| -> Arc<RenderingStats> {
         map.jump(CameraOptions { center: Some(center), zoom: Some(zoom), ..Default::default() });
-        let settled = map.settle();
-        map.frame_status(&settled).rendering_stats
+        map.settle();
+        let frame = map.frame();
+        map.frame_status(&frame).rendering_stats
     };
     let leave_zoom_range = |map: &mut StillMap, center: LatLng| {
         render(map, center, 16.3);
