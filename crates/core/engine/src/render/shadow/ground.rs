@@ -21,7 +21,7 @@ use crate::draw::context::Context;
 use crate::draw::draws::{Depth, Draw, Group};
 use crate::draw::indexes::DrawIndexes;
 use crate::draw::objects::{DrawGeometry, Mesh, Textures, raw_vertices};
-use crate::draw::projection::{TileTransform, zero_to_one_clip_z};
+use crate::draw::projection::{TileTransform, adjust_clip_depth};
 use crate::draw::range::DrawRange;
 use crate::draw::store::{Texture, TextureKey};
 use crate::draw::vertex_attribute::Uniforms;
@@ -137,10 +137,7 @@ impl GroundShadowPass {
             DVec4::new(min_xy.x, min_xy.y, 0.0, 1.0),
         );
         let mut cam_matrix = transform.near_clipped_proj_matrix * quad_to_world;
-        cam_matrix.set_row(2, cam_matrix.row(2) + GROUND_DEPTH_SETBACK * cam_matrix.row(3));
-        if clip_depth == ClipDepthRange::NegativeOneToOne {
-            zero_to_one_clip_z(&mut cam_matrix);
-        }
+        adjust_clip_depth(&mut cam_matrix, GROUND_DEPTH_SETBACK, clip_depth == ClipDepthRange::NegativeOneToOne);
         let matrix = cast_matrix(&cam_matrix);
         let projection = ProjectionUBO { matrix, fallback_matrix: matrix, ..ProjectionUBO::default() };
 

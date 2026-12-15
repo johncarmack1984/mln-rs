@@ -172,11 +172,7 @@ pub(crate) fn globe_ground_projection(
     projection.main_matrix *=
         DMat4::from_translation(camera) * DMat4::from_scale(DVec3::splat(away)) * DMat4::from_translation(-camera);
     projection.fallback_matrix *= DMat4::from_translation(DVec3::new(0.0, 0.0, -setback));
-    for matrix in [&mut projection.main_matrix, &mut projection.fallback_matrix] {
-        // z + setback * w: the pixels the planet covers stay.
-        matrix.set_row(2, matrix.row(2) + depth_setback * matrix.row(3));
-    }
-    projection.ubo()
+    projection.ubo_with_depth(depth_setback, false)
 }
 
 /// The planet's depth mesh of the tiles with the key of `canonical`.

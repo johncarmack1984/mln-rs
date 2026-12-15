@@ -13,7 +13,7 @@ use mln_style::types::TranslateAnchorType;
 use parking_lot::Mutex;
 
 pub use crate::camera::ProjectionData;
-use crate::camera::View;
+use crate::camera::{ClipDepthRange, View};
 use crate::draw::draws::LayerFrame;
 use crate::geo::constants::M2PI;
 use crate::render::paint_parameters::TransformParameters;
@@ -71,6 +71,24 @@ pub fn tile_projection_ubo(
     transform: TileTransform,
 ) -> ProjectionUBO {
     cached_tile_projection(tile_id, frame.view, frame.transform_params, transform, |entry| entry.ubo)
+}
+
+/// The tile's projection with a clip-space setback and, for a volume,
+/// the same depth as the frame's 3D layers. A positive setback moves the
+/// geometry farther from the camera without changing the pixels it covers.
+#[must_use]
+pub fn tile_projection_ubo_with_depth(
+    tile_id: &UnwrappedTileID,
+    frame: &LayerFrame<'_>,
+    transform: TileTransform,
+    volume_depth: bool,
+    setback: f64,
+) -> ProjectionUBO {
+    let remap = volume_depth && needs_depth_remap(frame.view, frame.clip_depth);
+    if setback == 0.0 && !remap {
+        return tile_projection_ubo(tile_id, frame, transform);
+    }
+    tile_projection(tile_id, frame, transform).ubo_with_depth(setback, remap)
 }
 
 /// The shader block of `tile_id` for `transform_params` with no translation,
@@ -161,6 +179,13 @@ impl TransformKey {
 }
 
 impl ProjectionData {
+    /// Apply the same depth adjustment to both sides of a projection transition.
+    pub(crate) fn ubo_with_depth(mut self, setback: f64, remap: bool) -> ProjectionUBO {
+        adjust_clip_depth(&mut self.main_matrix, setback, remap);
+        adjust_clip_depth(&mut self.fallback_matrix, setback, remap);
+        self.ubo()
+    }
+
     /// The block that a program reads the projection from.
     #[must_use]
     pub fn ubo(&self) -> ProjectionUBO {
@@ -213,19 +238,20 @@ pub fn zero_to_one_clip_z(matrix: &mut DMat4) {
     matrix.set_row(2, 2.0 * matrix.row(2) - matrix.row(3));
 }
 
-/// Applies optional clip-space `depth_setback` (`z + setback * w`) and, when
-/// `volume_depth` is true on a `NegativeOneToOne` non-globe backend, remaps
-/// clip-Z to `[0, 1]` parity with Metal/Vulkan/WebGPU.
-pub fn apply_volume_depth(data: &mut ProjectionData, frame: &LayerFrame<'_>, volume_depth: bool, depth_setback: f32) {
-    if depth_setback != 0.0 {
-        let setback = f64::from(depth_setback);
-        for matrix in [&mut data.main_matrix, &mut data.fallback_matrix] {
-            matrix.set_row(2, matrix.row(2) + setback * matrix.row(3));
-        }
+/// The globe projects in the shader. Only planar volumes need the
+/// OpenGL depth conversion in their camera matrices.
+pub(crate) fn needs_depth_remap(view: &View, clip_depth: ClipDepthRange) -> bool {
+    clip_depth == ClipDepthRange::NegativeOneToOne && !view.is_globe()
+}
+
+/// The setback is in units of the frame's 3D depth, before conversion to
+/// OpenGL clip coordinates.
+pub(crate) fn adjust_clip_depth(matrix: &mut DMat4, setback: f64, remap: bool) {
+    if setback != 0.0 {
+        matrix.set_row(2, matrix.row(2) + setback * matrix.row(3));
     }
-    if volume_depth && frame.clip_depth == crate::camera::ClipDepthRange::NegativeOneToOne && !frame.view.is_globe() {
-        zero_to_one_clip_z(&mut data.main_matrix);
-        zero_to_one_clip_z(&mut data.fallback_matrix);
+    if remap {
+        zero_to_one_clip_z(matrix);
     }
 }
 
@@ -247,7 +273,7 @@ pub fn camera_relative_projection(frame: &LayerFrame<'_>, origin_world: [f64; 3]
     let mut matrix = proj_matrix
         * DMat4::from_scale(DVec3::new(world_size, world_size, 1.0))
         * DMat4::from_translation(DVec3::from_array(origin_world));
-    if volume_depth && frame.clip_depth == crate::camera::ClipDepthRange::NegativeOneToOne && !state.is_globe() {
+    if volume_depth && needs_depth_remap(state, frame.clip_depth) {
         zero_to_one_clip_z(&mut matrix);
     }
     cast_matrix(&matrix)

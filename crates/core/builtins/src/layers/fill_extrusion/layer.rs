@@ -63,7 +63,7 @@ use std::mem::offset_of;
 
 use mln_engine::camera::View;
 use mln_engine::draw::ground::{FrameGround, GroundHeights, height_binding};
-use mln_engine::draw::projection::{TileTransform, tile_projection, tile_projection_ubo, zero_to_one_clip_z};
+use mln_engine::draw::projection::{TileTransform, tile_projection_ubo_with_depth};
 use mln_engine::draw::shadow::{FrameShadow, globe_light_position, light_position};
 use mln_engine::draw::{
     Composite, Depth, Draw, DrawRange, Draws, EvaluatedLight, IndexBuffer, LayerFrame, Mesh, MeshDesc, Pass, Resources,
@@ -75,7 +75,7 @@ use mln_engine::layer::{
     PrepareCx, QueryRegion, ShadersCx, TileCx, TileData, bucket_indexes, bucket_vertices, derived_vertices,
 };
 use mln_engine::tile::{OverscaledTileID, UnwrappedTileID};
-use mln_gfx::gpu::{Caps, ClipDepthRange, ShaderKey};
+use mln_gfx::gpu::{Caps, ShaderKey};
 use mln_gfx::projection_variant::ProjectionVariant;
 use mln_gfx::shaders::bindings::{TextureSlot, VerticesBinding};
 use mln_gfx::shaders::layer_ubo::ProjectionUBO;
@@ -903,7 +903,6 @@ impl Layer for RenderFillExtrusionLayer {
                 }),
                 has_pattern,
                 !in_drape,
-                res,
                 cx.frame,
             );
             // A tile built opaque draws in color alone, which blends again
@@ -933,7 +932,7 @@ impl Layer for RenderFillExtrusionLayer {
                     clip: draw.clip,
                 };
                 let setback = if draw.priority == 0 { DEPTH_PASS_SETBACK } else { 0.0 };
-                let projection = uniforms.projection(setback, res, cx.frame);
+                let projection = uniforms.projection(setback, cx.frame);
                 if let Some(atlases) = &draw.atlases {
                     atlases.bind(&draw.mesh, res, cx.frame);
                 }
@@ -992,7 +991,7 @@ impl Layer for RenderFillExtrusionLayer {
                 cached.ground = geometry.draws(res, target, render_data, binders, &layer.paint);
             }
             let Some(ground) = &cached.ground else { continue };
-            let projection = uniforms.projection(0.0, res, cx.frame);
+            let projection = uniforms.projection_zero;
             let into_target = Draw { depth: Depth::Off, ..Draw::DEFAULT };
             out.target(target).push_at(&ground.occluded, tile_id, &projection, into_target, uniforms.drawable);
             occluded = true;
@@ -1000,7 +999,7 @@ impl Layer for RenderFillExtrusionLayer {
             // extrusion without a height does: nearer by the setback, they
             // draw over it as over the ground. A drape has that plane alone.
             let setback = if in_drape { 0.0 } else { -DEPTH_PASS_SETBACK };
-            let projection = uniforms.projection(setback, res, cx.frame);
+            let projection = uniforms.projection(setback, cx.frame);
             let onto_frame = Draw {
                 order: (GROUND_OCCLUSION_PRIORITY << 56) + ground.resolve.seq(),
                 opaque: false,
@@ -1464,7 +1463,6 @@ impl ExtrusionTileUniforms {
         ground_occlusion: Option<(f32, [f32; 2])>,
         has_pattern: bool,
         receives_shadow: bool,
-        res: &Resources<'_>,
         frame: &LayerFrame<'_>,
     ) -> Self {
         let (ground_occlusion_intensity, ground_occlusion_radius) = ground_occlusion.unwrap_or_default();
@@ -1482,7 +1480,7 @@ impl ExtrusionTileUniforms {
             near_clipped: !frame.terrain,
             ..TileTransform::NONE
         };
-        let projection_zero = build_projection(&unwrapped, transform, 0.0, res, frame);
+        let projection_zero = tile_projection_ubo_with_depth(&unwrapped, frame, transform, true, 0.0);
 
         let int_zoom = state.integer_zoom();
         let tile_ratio = 1.0f32 / unwrapped.pixels_to_tile_units(1.0, f32::from(int_zoom));
@@ -1541,11 +1539,11 @@ impl ExtrusionTileUniforms {
         }
     }
 
-    fn projection(&self, setback: f64, res: &Resources<'_>, frame: &LayerFrame<'_>) -> ProjectionUBO {
+    fn projection(&self, setback: f64, frame: &LayerFrame<'_>) -> ProjectionUBO {
         if setback == 0.0 {
             self.projection_zero
         } else {
-            build_projection(&self.tile_id, self.transform, setback, res, frame)
+            tile_projection_ubo_with_depth(&self.tile_id, frame, self.transform, true, setback)
         }
     }
 
@@ -1558,36 +1556,6 @@ impl ExtrusionTileUniforms {
             pixel_ratio_from: self.pixel_ratio_from,
             pixel_ratio_to: self.pixel_ratio_to,
         }
-    }
-}
-
-fn build_projection(
-    tile_id: &UnwrappedTileID,
-    transform: TileTransform,
-    setback: f64,
-    res: &Resources<'_>,
-    frame: &LayerFrame<'_>,
-) -> ProjectionUBO {
-    let needs_depth_remap = res.caps().clip_depth == ClipDepthRange::NegativeOneToOne && !frame.view.is_globe();
-    if setback != 0.0 || needs_depth_remap {
-        let mut projection = tile_projection(tile_id, frame, transform);
-        if setback != 0.0 {
-            // z + setback * w: x, y and w, and so the pixels the draw
-            // covers, stay those of the draw in color.
-            for matrix in [&mut projection.main_matrix, &mut projection.fallback_matrix] {
-                matrix.set_row(2, matrix.row(2) + setback * matrix.row(3));
-            }
-        }
-        // A backend whose clip depth runs from -1 writes the depth of one
-        // whose runs from 0 (`frame_projection`). The globe projects in its
-        // shaders.
-        if needs_depth_remap {
-            zero_to_one_clip_z(&mut projection.main_matrix);
-            zero_to_one_clip_z(&mut projection.fallback_matrix);
-        }
-        projection.ubo()
-    } else {
-        tile_projection_ubo(tile_id, frame, transform)
     }
 }
 

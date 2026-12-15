@@ -9,7 +9,9 @@ use std::time::Duration;
 use glam::Vec2;
 use mln_engine::MapMode;
 use mln_engine::camera::{TileProjector, View};
-use mln_engine::draw::projection::{TileTransform, camera_relative_projection, globe_extrude_scale};
+use mln_engine::draw::projection::{
+    TileTransform, camera_relative_projection, globe_extrude_scale, tile_projection_ubo_with_depth,
+};
 use mln_engine::draw::{DrawRange, LayerFrame, Pass, RenderTile};
 use mln_engine::image::ImageStore;
 use mln_engine::layer::binders::PaintBinders as _;
@@ -655,12 +657,12 @@ pub(crate) fn frame_tile_projection(handle: u64, req: &[u8]) -> Result<HostReply
     let frame = borrow_frame(handle)?;
     let TileProjectionReq { tile_id, transform: t } = decode_wire(req).map_err(abi_error)?;
     let tile = unwrapped_tile_id(tile_id)?;
-    let ubo = mln_engine::plugin::tile_projection_for_plugin(
+    let ubo = tile_projection_ubo_with_depth(
         &tile,
         frame.inner,
         to_tile_transform(t),
         t.volume_depth,
-        t.depth_setback,
+        f64::from(t.depth_setback),
     );
     HostReply::wire(&projection_ubo_to_wire(ubo))
 }

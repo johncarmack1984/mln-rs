@@ -9,7 +9,7 @@
 
 use mln_gfx::color_mode::ColorMode;
 use mln_gfx::cull_face_mode::CullFaceMode;
-use mln_gfx::gpu::{ClipDepthRange, Gpu, ShaderKey};
+use mln_gfx::gpu::{Gpu, ShaderKey};
 use mln_gfx::projection_variant::ProjectionVariant;
 use mln_gfx::shaders::bindings::TextureSlot;
 use mln_gfx::shaders::program::Define;
@@ -24,7 +24,7 @@ use crate::draw::context::Context;
 use crate::draw::draws::{Depth, Draw, Group};
 use crate::draw::indexes::Indexes;
 use crate::draw::objects::{DrawGeometry, Mesh, Textures};
-use crate::draw::projection::{TileTransform, zero_to_one_clip_z};
+use crate::draw::projection::{TileTransform, needs_depth_remap};
 use crate::draw::range::DrawRange;
 use crate::draw::store::IndexBuffer;
 use crate::draw::vertex_attribute::{SharedAttribute, Uniforms, VertexAttributeArray};
@@ -147,10 +147,7 @@ impl TerrainDraws {
             self.built_for = Some(built_for);
         }
 
-        // A backend whose clip depth runs from -1 writes the depth of one
-        // whose runs from 0, as fill extrusions do. The globe projects in its
-        // shaders.
-        let remap_clip_z = context.caps().clip_depth == ClipDepthRange::NegativeOneToOne && !view.is_globe();
+        let remap_clip_z = needs_depth_remap(view, context.caps().clip_depth);
         self.stacks.resize_with(stacks, StackDraws::default);
         for (set, wanted) in [(&mut self.depth, depth_first), (&mut self.ground, ground)] {
             if !wanted {
@@ -175,13 +172,8 @@ impl TerrainDraws {
                 }
                 None => (dems.flat(), [0.0; 4]),
             };
-            let mut projection = view.projection_data_with(&tile.id.to_unwrapped(), proj_matrix);
-            if remap_clip_z {
-                zero_to_one_clip_z(&mut projection.main_matrix);
-                zero_to_one_clip_z(&mut projection.fallback_matrix);
-            }
-            let projection = projection.ubo();
             let unwrapped = tile.id.to_unwrapped();
+            let projection = view.projection_data_with(&unwrapped, proj_matrix).ubo_with_depth(0.0, remap_clip_z);
             let shadow_tile = shadow.map(|shadow| shadow.tile_receiver(&unwrapped, TileTransform::NONE));
             let shadow_map = shadow.map(super::super::shadow::pass::FrameShadow::map);
             // Only a stack with a light reads them.

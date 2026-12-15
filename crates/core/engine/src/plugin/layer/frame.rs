@@ -33,14 +33,16 @@ use super::convert::{
     EngineArcEvaluatedLayer, EngineIndexBuffer, EnginePaintAttributes, EngineRefEvaluatedLayer, EngineTexture,
     EngineVertexBuffer, downcast_mesh, downcast_program, downcast_target, downcast_vertex_buffer, from_channel_type,
     from_color, from_draw_range, from_lat_lng, from_overscaled_tile_id, from_passes, from_projection_ubo,
-    instant_to_ns, overscaled_tile_id, tile_projection_for_plugin, to_draw_options, to_ground_frame, to_lat_lng,
-    to_layer_blend, to_pass, to_projection_ubo, to_translate_anchor, unwrapped_tile_id,
+    instant_to_ns, overscaled_tile_id, to_draw_options, to_ground_frame, to_lat_lng, to_layer_blend, to_pass,
+    to_projection_ubo, to_translate_anchor, unwrapped_tile_id,
 };
 use super::resources::{EngineLoadedResource, EnginePaintResources, EngineResources};
 use crate::camera::{TileProjector, View};
 use crate::draw::Composite;
 use crate::draw::draws::{Draws, Group, LayerFrame};
-use crate::draw::projection::{TileTransform, camera_relative_projection, globe_extrude_scale};
+use crate::draw::projection::{
+    TileTransform, camera_relative_projection, globe_extrude_scale, tile_projection_ubo_with_depth,
+};
 use crate::image::image_store::ImageStore;
 use crate::layer::binders::PaintBinders as _;
 use crate::layer::bucket_geometry::{bucket_indexes, bucket_vertices};
@@ -246,7 +248,13 @@ impl FrameBackend for EngineFrame<'_, '_> {
     fn tile_projection(&self, tile_id: TileId, transform: PluginTileTransform) -> PluginResult<ProjectionUbo> {
         let tile = unwrapped_tile_id(tile_id)?;
         let tf = to_tile_transform(transform);
-        let ubo = tile_projection_for_plugin(&tile, self.inner, tf, transform.volume_depth, transform.depth_setback);
+        let ubo = tile_projection_ubo_with_depth(
+            &tile,
+            self.inner,
+            tf,
+            transform.volume_depth,
+            f64::from(transform.depth_setback),
+        );
         Ok(from_projection_ubo(ubo))
     }
 

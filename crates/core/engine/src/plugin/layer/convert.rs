@@ -43,9 +43,8 @@ use mln_style::tile_id::CanonicalTileID;
 use mln_style::time::Instant;
 use mln_style::types::{AlignmentType, CirclePitchScaleType, LayerBlendType, TranslateAnchorType};
 
-use crate::draw::draws::{LayerFrame, SubLayer};
+use crate::draw::draws::SubLayer;
 use crate::draw::ground::GroundHeights;
-use crate::draw::projection::{TileTransform, apply_volume_depth, tile_projection, tile_projection_ubo};
 use crate::draw::{
     Depth, Draw, DrawRange, IndexBuffer, Mesh, Target, Texture, VertexAttribute, VertexBinding, VertexBuffer,
 };
@@ -745,30 +744,6 @@ pub(super) fn eval_paint_enum(layer: &DynamicEvaluatedLayer, slot: u32) -> Plugi
         .get(idx)
         .and_then(|v| v.enum_index(variants, *default))
         .ok_or_else(|| PluginError::invalid_argument(format!("paint slot {slot} is not an enum property")))
-}
-
-/// Computes the projection UBO for a plugin tile draw, taking the fast
-/// [`tile_projection_ubo`] path when no depth setback or negative-one-to-one
-/// planar volume depth adjustment is needed.
-#[must_use]
-pub fn tile_projection_for_plugin(
-    tile: &UnwrappedTileID,
-    frame: &LayerFrame<'_>,
-    transform: TileTransform,
-    volume_depth: bool,
-    depth_setback: f32,
-) -> ProjectionUBO {
-    if depth_setback == 0.0
-        && !(volume_depth
-            && frame.clip_depth == crate::camera::ClipDepthRange::NegativeOneToOne
-            && !frame.view.is_globe())
-    {
-        tile_projection_ubo(tile, frame, transform)
-    } else {
-        let mut proj = tile_projection(tile, frame, transform);
-        apply_volume_depth(&mut proj, frame, volume_depth, depth_setback);
-        proj.ubo()
-    }
 }
 
 /// Wrapper backing both owned (`Arc<DynamicEvaluatedLayer>`, supporting

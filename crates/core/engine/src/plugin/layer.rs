@@ -32,7 +32,6 @@ mod resources;
 mod validate;
 
 use self::build::{EngineTileBuildCx, EngineTileGeometryBuilder};
-pub use self::convert::tile_projection_for_plugin;
 use self::convert::{
     EngineArcEvaluatedLayer, EngineHost, EngineRefEvaluatedLayer, from_projection_variant, to_evaluation,
 };
