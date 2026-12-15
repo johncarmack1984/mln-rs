@@ -203,10 +203,15 @@ impl LineBucket {
         let evaluated = &layer.paint;
         let binders = self.paint_property_binders.get(&layer.style.id);
         let translate = evaluated.line_translate.uniform();
+        // A line is offset to either side, so the farthest is the larger of
+        // the smallest and the largest offsets' sizes.
         let offset = evaluated_or_max(
             evaluated.line_offset.constant(),
             LinePaintProperties::default_line_offset(),
-            binders.and_then(|b| b.line_offset.statistics.max()),
+            binders.and_then(|b| {
+                let statistics = &b.line_offset.statistics;
+                Some(statistics.min()?.abs().max(statistics.max()?.abs()))
+            }),
         );
         let mut line_width = evaluated_or_max(
             evaluated.line_width.constant(),
