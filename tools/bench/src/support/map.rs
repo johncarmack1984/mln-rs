@@ -508,13 +508,13 @@ impl HeadlessMap {
     /// The draw calls the renderer has made so far, those into terrain's
     /// drapes included.
     pub(crate) fn draw_calls(&self) -> u64 {
-        self.rendering_stats().total_draw_calls as u64
+        self.rendering_stats().total_draw_calls
     }
 
     /// The textures and buffers the renderer has made on the GPU so far.
     pub(crate) fn gpu_objects_created(&self) -> u64 {
         let stats = self.rendering_stats();
-        stats.num_created_textures as u64 + stats.total_buffer_objs as u64
+        stats.num_created_textures + stats.total_buffer_objs
     }
 
     /// The last frame, read back from the GPU.

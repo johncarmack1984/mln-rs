@@ -677,9 +677,7 @@ impl LayerComposite {
                 line_width: 1.0,
             },
         })?;
-        let stats = context.rendering_stats();
-        stats.num_draw_calls += 1;
-        stats.total_draw_calls += 1;
+        context.rendering_stats().count_draws(1);
         Ok(())
     }
 }

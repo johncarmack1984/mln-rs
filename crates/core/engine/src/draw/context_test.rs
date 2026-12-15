@@ -61,12 +61,12 @@ fn dynamic_vertices_write_only_what_changed() {
     let mut vertices = vec![[0u32; 4]; 2048];
     let typed = context.add_dynamic_vertices(&vertices);
     let buffer = context.upload_vertices(&mut gpu, &typed).expect("uploads").expect("a buffer");
-    let size = size_of_val(vertices.as_slice());
+    let size = size_of_val(vertices.as_slice()) as u64;
 
     // The vertices each update changes, whether an upload follows it, and
     // the writes that upload makes: two updates combined into one span before
     // upload, a small middle span, and an unchanged update.
-    let updates: [(&[usize], bool, usize); 4] =
+    let updates: [(&[usize], bool, u64); 4] =
         [(&[100, 1000], false, 0), (&[100, 107, 300], true, 1), (&[500, 505], true, 1), (&[], true, 0)];
     for (changed, upload, writes) in updates {
         for &index in changed {
@@ -112,7 +112,7 @@ fn dynamic_vertices_write_all_again_after_a_failed_submission() {
         assert!(context.update_vertices(&typed, &vertices));
         let before = context.rendering_stats().vertex_update_bytes;
         context.upload_vertices(gpu, &typed).expect("uploads");
-        assert_eq!(context.rendering_stats().vertex_update_bytes - before, size_of_val(&vertices));
+        assert_eq!(context.rendering_stats().vertex_update_bytes - before, size_of_val(&vertices) as u64);
     });
 }
 
@@ -156,7 +156,7 @@ fn a_draw_writes_an_update_of_the_vertices_it_binds() {
             assert!(context.update_vertices(&typed, &[vertex(x), vertex(x), vertex(x)]));
             mesh.upload(gpu, context);
             assert!(context.vertices(&typed).is_some_and(|stored| !stored.needs_upload()), "{x}");
-            assert_eq!(context.rendering_stats().buffer_updates, uploaded + x as usize - 2, "{x}");
+            assert_eq!(context.rendering_stats().buffer_updates, uploaded + x as u64 - 2, "{x}");
         }
         // Without an update, an upload writes nothing.
         mesh.upload(gpu, context);

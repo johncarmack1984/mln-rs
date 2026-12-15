@@ -718,7 +718,7 @@ impl DrawObjects {
             blend_constant: self.color_mode.blend_color,
             line_width: 1.0,
         };
-        let mut draws = 0;
+        let mut draws = 0u32;
         for range in ranges {
             if range.index_count == 0 {
                 continue;
@@ -752,9 +752,7 @@ impl DrawObjects {
             })?;
             draws += 1;
         }
-        let stats = context.rendering_stats();
-        stats.num_draw_calls += draws;
-        stats.total_draw_calls += draws;
+        context.rendering_stats().count_draws(draws);
         Ok(())
     }
 

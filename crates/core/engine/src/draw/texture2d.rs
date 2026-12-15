@@ -221,7 +221,7 @@ impl Texture2D {
         let image = bitmap.bitmap().ok_or_else(|| GpuError::Invalid("an image bitmap that is gone".to_owned()))?;
         gpu.write_texture_from_bitmap(texture, 0, 0, &image)?;
         device.stats.num_texture_updates += 1;
-        device.stats.texture_update_bytes += size.width as usize * size.height as usize * 4;
+        device.stats.texture_update_bytes += u64::from(size.width) * u64::from(size.height) * 4;
         if self.mipmapped { gpu.generate_mipmaps(texture) } else { Ok(()) }
     }
 
@@ -329,7 +329,7 @@ fn write(
 ) -> Result<(), GpuError> {
     gpu.write_texture(texture, region, data)?;
     stats.num_texture_updates += 1;
-    stats.texture_update_bytes += data.len();
+    stats.texture_update_bytes += data.len() as u64;
     Ok(())
 }
 

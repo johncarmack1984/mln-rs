@@ -184,6 +184,7 @@ fn map_payload<'a>(
         MapEvent::RenderError(error) => (MLN_RUNTIME_EVENT_PAYLOAD_NONE, Some(error.message.as_str())),
         MapEvent::RenderFrameFinished(status) => {
             let stats = &status.rendering_stats;
+            let running = |count: u64| i64::try_from(count).unwrap_or(i64::MAX);
             payload.render_frame = mln_runtime_event_render_frame {
                 mode: render_mode(status.mode),
                 needs_repaint: status.needs_repaint,
@@ -192,9 +193,9 @@ fn map_payload<'a>(
                     // The renderer measures these in seconds.
                     encoding_time_ms: stats.encoding_time * 1000.0,
                     rendering_time_ms: stats.rendering_time * 1000.0,
-                    frame_count: i64::from(stats.num_frames),
+                    frame_count: running(stats.num_frames),
                     draw_call_count: i64::from(stats.num_draw_calls),
-                    total_draw_call_count: i64::from(stats.total_draw_calls),
+                    total_draw_call_count: running(stats.total_draw_calls),
                 },
             };
             (MLN_RUNTIME_EVENT_PAYLOAD_RENDER_FRAME, None)
@@ -476,9 +477,15 @@ mod tests {
         });
     }
 
+    // The running counts arrive whole past what an `i32` holds.
     #[test]
     fn frame_stats_arrive_in_milliseconds() {
-        let stats = RenderingStats { encoding_time: 0.5, num_frames: 3, ..RenderingStats::default() };
+        let stats = RenderingStats {
+            encoding_time: 0.5,
+            num_frames: 3_000_000_000,
+            total_draw_calls: 5_000_000_000,
+            ..RenderingStats::default()
+        };
         let status = RenderFrameStatus {
             mode: RenderMode::Full,
             needs_repaint: true,
@@ -495,7 +502,8 @@ mod tests {
             assert_eq!(event.type_, MLN_RUNTIME_EVENT_MAP_RENDER_FRAME_FINISHED);
             // SAFETY: the member that the payload type names.
             let frame = unsafe { event.payload.render_frame };
-            assert_eq!((frame.mode, frame.needs_repaint, frame.stats.frame_count), (MLN_RENDER_MODE_FULL, true, 3));
+            assert_eq!((frame.mode, frame.needs_repaint), (MLN_RENDER_MODE_FULL, true));
+            assert_eq!((frame.stats.frame_count, frame.stats.total_draw_call_count), (3_000_000_000, 5_000_000_000));
             assert_eq!(frame.stats.encoding_time_ms, 500.0);
         });
     }

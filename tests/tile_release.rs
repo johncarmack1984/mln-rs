@@ -26,16 +26,17 @@ fn rendering_stats_count_the_draws_of_each_frame() {
     map.load_json(CIRCLE_STYLE);
     map.settle();
     let frame = map.frame();
+    let draws = |stats: &RenderingStats| u64::try_from(stats.num_draw_calls).expect("a count of draws");
     let first = map.frame_status(&frame).rendering_stats;
     assert!(first.num_frames > 0);
     assert!(first.num_draw_calls > 0);
-    assert!(first.total_draw_calls >= first.num_draw_calls);
+    assert!(first.total_draw_calls >= draws(&first));
 
     let frame = map.frame();
     let second = map.frame_status(&frame).rendering_stats;
     assert_eq!(first.num_frames + 1, second.num_frames);
     assert!(second.num_draw_calls > 0);
-    assert_eq!(first.total_draw_calls + second.num_draw_calls, second.total_draw_calls);
+    assert_eq!(first.total_draw_calls + draws(&second), second.total_draw_calls);
 
     map.map.set_style_layer_property("circle", "visibility", r#""none""#).unwrap();
     let hidden = map.map.update_generation();

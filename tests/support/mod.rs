@@ -408,9 +408,7 @@ impl StillMap {
             .iter()
             .rev()
             .find_map(|event| match event {
-                MapEvent::RenderFrameFinished(status)
-                    if u64::try_from(status.rendering_stats.num_frames) == Ok(drawn) =>
-                {
+                MapEvent::RenderFrameFinished(status) if status.rendering_stats.num_frames == drawn => {
                     Some(status.clone())
                 }
                 _ => None,

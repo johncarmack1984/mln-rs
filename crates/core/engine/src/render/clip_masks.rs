@@ -321,7 +321,7 @@ impl ClipMasks {
         // where a tile meets finer ones, its coarser edge leaves a sliver
         // between the masks that only a neighbor's border covers.
         let passes = if self.globe { 2 } else { 1 };
-        let mut draws = 0;
+        let mut draws = 0u32;
         for pass in 0..passes {
             for (tile, stencil_ref) in masks {
                 let Some((slot, keys)) = self.masks.get(tile) else {
@@ -348,9 +348,7 @@ impl ClipMasks {
                 draws += 1;
             }
         }
-        let stats = context.rendering_stats();
-        stats.num_draw_calls += draws;
-        stats.total_draw_calls += draws;
+        context.rendering_stats().count_draws(draws);
         Ok(())
     }
 
@@ -391,9 +389,7 @@ impl ClipMasks {
             global_index: 0,
             dynamic: dynamic_state(&target),
         })?;
-        let stats = context.rendering_stats();
-        stats.num_draw_calls += 1;
-        stats.total_draw_calls += 1;
+        context.rendering_stats().count_draws(1);
         Ok(())
     }
 }

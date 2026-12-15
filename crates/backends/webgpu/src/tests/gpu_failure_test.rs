@@ -386,7 +386,7 @@ impl FailingMap {
     }
 
     /// The frames the renderer drew.
-    fn frames(&self) -> i32 {
+    fn frames(&self) -> u64 {
         self.renderer.rendering_stats().num_frames
     }
 }

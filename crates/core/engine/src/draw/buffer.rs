@@ -99,15 +99,29 @@ pub(crate) fn count_write(stats: &mut RenderingStats, usage: BufferUsage, bytes:
     let update_bytes = match usage {
         BufferUsage::Uniform | BufferUsage::Storage => {
             stats.num_uniform_updates += 1;
-            stats.uniform_update_bytes = stats.uniform_update_bytes.wrapping_add(bytes);
+            stats.uniform_update_bytes += bytes as u64;
             return;
         }
         _ if !update => return,
         BufferUsage::Vertex => &mut stats.vertex_update_bytes,
         BufferUsage::Index => &mut stats.index_update_bytes,
     };
-    *update_bytes = update_bytes.wrapping_add(bytes);
+    *update_bytes += bytes as u64;
     stats.buffer_updates += 1;
     stats.buffer_obj_updates += 1;
-    stats.buffer_update_bytes = stats.buffer_update_bytes.wrapping_add(bytes);
+    stats.buffer_update_bytes += bytes as u64;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A context that renders for hours writes more uniform buffers than an
+    // `i32` counts.
+    #[test]
+    fn writes_keep_counting_past_i32_max() {
+        let mut stats = RenderingStats { num_uniform_updates: 0x7fff_ffff, ..RenderingStats::default() };
+        count_write(&mut stats, BufferUsage::Uniform, 4, false);
+        assert!(stats.num_uniform_updates > 0x7fff_ffff);
+    }
 }

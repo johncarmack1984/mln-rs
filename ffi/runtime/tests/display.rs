@@ -142,7 +142,7 @@ impl Display {
         assert!(drawn > 0, "the frame didn't render");
         let event = self.events.wait_for(|event| {
             matches!(&event.kind, RuntimeEventKind::Map(MapEvent::RenderFrameFinished(status))
-                if u64::try_from(status.rendering_stats.num_frames) == Ok(drawn))
+                if status.rendering_stats.num_frames == drawn)
         });
         let RuntimeEventKind::Map(MapEvent::RenderFrameFinished(status)) = event.kind else {
             unreachable!("the event is the frame's status");
