@@ -7,9 +7,11 @@ use mln_style::crs::WorldMapping;
 use mln_style::geo::LatLng;
 use mln_style::size::Size;
 use mln_style::sources::image_source;
+use mln_style::tile_id::CanonicalTileID;
 
 use super::{SourceTest, edited};
-use crate::camera::ViewProjection;
+use crate::camera::constants::MAX_ZOOM;
+use crate::camera::{CameraLimits, ViewProjection};
 use crate::map::MapMode;
 use crate::render::paint_parameters::TransformParameters;
 use crate::render::tile::TileContent;
@@ -134,6 +136,36 @@ fn an_images_corners_land_where_the_maps_projection_puts_them() {
                 assert_abs_diff_eq!(place[axis], expected[axis], epsilon = tolerance);
             }
         }
+    }
+}
+
+/// An image a few millimetres across, which a view shows only near the
+/// highest zoom a map allows, draws in tiles that exist, with its corners
+/// where the projection puts them.
+#[test]
+fn a_tiny_image_draws_in_tiles_that_exist() {
+    let mut test = SourceTest::new();
+    let limits = CameraLimits { max_zoom: MAX_ZOOM, ..*test.transform.state().limits() };
+    test.transform.set_limits(limits).unwrap();
+    test.look_at(LatLng::default(), MAX_ZOOM);
+    // Between 2^-34 and 2^-33 of the world wide: narrower than a tile of
+    // zoom 33, and more than two pixels at the view's zoom.
+    let half = 180.0 * 2.0f64.powf(-33.25);
+    let corners = [[-half, half], [half, half], [half, -half], [-half, -half]];
+    let render_source = image_on(&test, corners);
+
+    let tiles = render_source.render_tiles();
+    assert!(!tiles.is_empty(), "the image draws in no tile");
+    for tile in tiles {
+        let CanonicalTileID { z, x, y } = tile.id.canonical;
+        assert!(CanonicalTileID::try_new(z, x, y).is_ok(), "{z}/{x}/{y}");
+    }
+    let mercator = WorldMapping::default();
+    let (placed, tolerance) = image_corners_in_world(&render_source);
+    for (place, [lng, lat]) in placed.iter().zip(corners) {
+        let expected = mercator.world_from_lat_lng(&LatLng::new(lat, lng).unwrap());
+        assert_abs_diff_eq!(place[0], expected.x, epsilon = tolerance);
+        assert_abs_diff_eq!(place[1], expected.y, epsilon = tolerance);
     }
 }
 

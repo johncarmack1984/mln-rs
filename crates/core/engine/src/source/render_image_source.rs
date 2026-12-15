@@ -49,6 +49,10 @@ impl Default for ImageWarp {
 /// the bilinear one.
 const BLENDED_WARP_CELLS: u32 = 16;
 
+/// The deepest zoom whose tiles a tile id can name: its columns and rows
+/// count to 2^32.
+const MAX_TILE_ZOOM: u8 = 32;
+
 fn is_parallelogram(corners: &[Point<i16>; 4]) -> bool {
     let [top_left, top_right, bottom_right, bottom_left] = corners.map(|p| (i32::from(p.x), i32::from(p.y)));
     top_left.0 + bottom_right.0 == top_right.0 + bottom_left.0
@@ -369,12 +373,12 @@ impl CachedImageGeometry {
         }
 
         // Calculate the optimum zoom level to determine the tile ids to use
-        // for transforms.
+        // for transforms: the deepest whose tiles are no smaller than the
+        // quad, as deep as a tile id goes.
         let dx = ne_point.x - sw_point.x;
         let dy = ne_point.y - sw_point.y;
         let d_max = dx.max(dy);
-        let floor = (-d_max.log2()).floor();
-        let zoom = (if 0.0 < floor { floor } else { 0.0 }) as u8;
+        let zoom = (-d_max.log2()).floor().clamp(0.0, f64::from(MAX_TILE_ZOOM)) as u8;
 
         CachedImageGeometry {
             world: world.clone(),
