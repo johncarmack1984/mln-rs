@@ -1025,3 +1025,23 @@ fn a_padding_change_during_a_flight_leaves_its_path_and_camera_alone(#[case] kee
     }
     assert!(!transform.in_transition());
 }
+
+#[rstest]
+#[case::ease(false)]
+#[case::flight(true)]
+fn altitude_changes_throughout_a_stationary_animation(#[case] fly: bool) {
+    let mut transform = sized(1000, 1000);
+    let start = start_clock(&mut transform);
+    let animation = AnimationOptions { easing: Some(LINEAR), ..AnimationOptions::new(Duration::from_secs(1)) };
+    let camera = CameraOptions { center_altitude: Some(100.0), ..Default::default() };
+    if fly {
+        transform.fly_to(&camera, &animation, false);
+    } else {
+        transform.ease_to(&camera, &animation);
+    }
+    run_to(&mut transform, start, 0.5);
+    let halfway = transform.view().center_altitude();
+    run_to(&mut transform, start, 1.0);
+    assert_eq!(transform.view().center_altitude(), 100.0);
+    assert_abs_diff_eq!(halfway, 50.0, epsilon = 1e-5);
+}

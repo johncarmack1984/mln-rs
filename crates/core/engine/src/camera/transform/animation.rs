@@ -280,7 +280,7 @@ impl Path {
         Keyframe {
             center: center.map_or_else(|| state.view().center_unwrapped(), UnwrappedLatLng::as_given),
             zoom: if zoom.as_f64().is_nan() { b.zoom } else { zoom },
-            center_altitude: interpolate(&a.center_altitude, &b.center_altitude, along),
+            center_altitude: interpolate(&a.center_altitude, &b.center_altitude, travel),
             bearing: mln_style::math::wrap(bearing, -PI, PI),
             focus: Focus::new(mix(a.focus.x, b.focus.x), mix(a.focus.y, b.focus.y)),
             pitch: mix(a.pitch, b.pitch),
