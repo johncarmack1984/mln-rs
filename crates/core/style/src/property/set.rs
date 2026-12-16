@@ -24,27 +24,27 @@ use crate::unitbezier::UnitBezier;
 /// A value, and the values it transitions from.
 #[derive(Clone, Debug, Default)]
 pub struct TransitioningValue<V> {
-    /// The value transitioned from, until the transition ends: evaluating
-    /// after that drops it.
-    prior: Option<Box<Prior<V>>>,
-    /// When the transition from `prior` was set up; `None` without a clock,
-    /// where it has already ended.
-    start: Option<Instant>,
-    /// How long after `start` the transition begins.
-    delay: Duration,
-    /// How long it lasts once it has begun.
-    duration: Duration,
     value: V,
+    /// Only a property in transition needs its previous value and timing.
+    prior: Option<Box<Prior<V>>>,
 }
 
-/// The value a transition comes from, and how it eases from it.
 #[derive(Clone, Debug)]
 struct Prior<V> {
     value: TransitioningValue<V>,
-    easing: UnitBezier,
+    timing: Timing,
     /// Whether an evaluation has looked for something to ease and kept the
     /// transition, so that those after it don't look again.
     eases: bool,
+}
+
+#[derive(Clone, Debug)]
+struct Timing {
+    /// When the transition was set up; without a clock it has already ended.
+    start: Option<Instant>,
+    delay: Duration,
+    duration: Duration,
+    easing: UnitBezier,
 }
 
 /// Where a transition stands at a time.
@@ -56,10 +56,38 @@ enum Stage {
     Ended,
 }
 
+impl Timing {
+    fn new(transition: &PropertyTransition, easing: Option<CubicBezierInterpolator>, now: Option<Instant>) -> Self {
+        let easing = easing.map_or_else(
+            || {
+                let [x1, y1, x2, y2] = DEFAULT_STYLE_TRANSITION_EASE;
+                UnitBezier::new(x1, y1, x2, y2)
+            },
+            |easing| easing.bezier,
+        );
+        Timing {
+            start: now,
+            delay: transition.delay.unwrap_or_default(),
+            duration: transition.duration.unwrap_or_default(),
+            easing,
+        }
+    }
+
+    fn stage(&self, now: Option<Instant>) -> Stage {
+        let (Some(now), Some(start)) = (now, self.start) else {
+            return Stage::Ended;
+        };
+        let Some(running) = now.saturating_duration_since(start).checked_sub(self.delay) else {
+            return Stage::Delayed;
+        };
+        if running < self.duration { Stage::Running(running.div_duration_f64(self.duration)) } else { Stage::Ended }
+    }
+}
+
 impl<V: StyleValue> TransitioningValue<V> {
     #[must_use]
     pub fn new(value: V) -> Self {
-        TransitioningValue { prior: None, start: None, delay: Duration::ZERO, duration: Duration::ZERO, value }
+        TransitioningValue { value, prior: None }
     }
 
     /// A transition from `prior` that starts at `now`, or one that has
@@ -72,32 +100,10 @@ impl<V: StyleValue> TransitioningValue<V> {
         easing: Option<CubicBezierInterpolator>,
         now: Option<Instant>,
     ) -> Self {
-        TransitioningValue {
-            prior: transition.is_defined().then(|| {
-                let easing = easing.map_or_else(
-                    || {
-                        let [x1, y1, x2, y2] = DEFAULT_STYLE_TRANSITION_EASE;
-                        UnitBezier::new(x1, y1, x2, y2)
-                    },
-                    |easing| easing.bezier,
-                );
-                Box::new(Prior { value: prior, easing, eases: false })
-            }),
-            start: now,
-            delay: transition.delay.unwrap_or_default(),
-            duration: transition.duration.unwrap_or_default(),
-            value,
-        }
-    }
-
-    fn stage(&self, now: Option<Instant>) -> Stage {
-        let (Some(now), Some(start)) = (now, self.start) else {
-            return Stage::Ended;
-        };
-        let Some(running) = now.saturating_duration_since(start).checked_sub(self.delay) else {
-            return Stage::Delayed;
-        };
-        if running < self.duration { Stage::Running(running.div_duration_f64(self.duration)) } else { Stage::Ended }
+        let prior = transition
+            .is_defined()
+            .then(|| Box::new(Prior { value: prior, timing: Timing::new(transition, easing, now), eases: false }));
+        TransitioningValue { value, prior }
     }
 
     /// The value at `parameters.now`, as `evaluation` says, with `default`
@@ -118,10 +124,10 @@ impl<V: StyleValue> TransitioningValue<V> {
         V::Type: Interpolate + PartialEq,
     {
         let final_value = self.value.evaluate(evaluation, parameters, default.clone());
-        let stage = self.stage(parameters.now);
         let Some(prior) = self.prior.as_deref_mut() else {
             return final_value;
         };
+        let stage = prior.timing.stage(parameters.now);
         if matches!(stage, Stage::Ended) || self.value.is_data_driven() {
             // Transitions to data-driven properties are not supported: snap
             // to the data-driven value, so that layout sees the expression
@@ -148,7 +154,7 @@ impl<V: StyleValue> TransitioningValue<V> {
             }
             prior.eases = true;
         }
-        prior_value.interpolate(&final_value, prior.easing.solve(t, 1e-6))
+        prior_value.interpolate(&final_value, prior.timing.easing.solve(t, 1e-6))
     }
 
     pub fn has_transition(&self) -> bool {
