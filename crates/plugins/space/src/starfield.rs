@@ -109,7 +109,7 @@ struct Clock {
 }
 
 impl Clock {
-    fn phase(&mut self, origin: &OnceLock<i64>, now: Option<i64>, time: f32, speed: f32) -> f32 {
+    fn advance(&mut self, origin: &OnceLock<i64>, now: Option<i64>, time: f32, speed: f32) {
         if time >= 0.0 || now.is_none() {
             self.last = None;
             self.turns = f64::from(time.max(0.0)) * f64::from(speed);
@@ -121,6 +121,9 @@ impl Clock {
             self.turns += now.saturating_sub(last) as f64 * 1e-9 * f64::from(rate);
         }
         self.turns = self.turns.rem_euclid(1.0);
+    }
+
+    fn phase(&self) -> f32 {
         self.turns as f32
     }
 }
@@ -131,6 +134,10 @@ impl LayerInstance for Starfield {
     fn evaluate(&mut self, cx: EvaluateCx<'_>) -> Evaluation {
         let layer = cx.evaluated();
         let number = |slot: Slot| layer.paint_f32(slot as u32).unwrap_or_default();
+        let time = layer.paint_f32(Slot::Time as u32).unwrap_or(-1.0);
+        let speed = number(Slot::Speed).clamp(0.0, 60.0);
+        // Advance in evaluate so speed changes while the layer is hidden are recorded before it draws again.
+        self.clock.advance(&self.shared.origin, cx.time_point_ns(), time, speed);
         if number(Slot::Density) <= 0.0
             || number(Slot::Size) <= 0.0
             || number(Slot::Opacity) <= 0.0
@@ -140,10 +147,7 @@ impl LayerInstance for Starfield {
         }
         Evaluation {
             passes: RenderPasses::TRANSLUCENT,
-            needs_repaint: number(Slot::Twinkle) > 0.0
-                && number(Slot::Speed) > 0.0
-                && number(Slot::Time) < 0.0
-                && cx.time_point_ns().is_some(),
+            needs_repaint: number(Slot::Twinkle) > 0.0 && speed > 0.0 && time < 0.0 && cx.time_point_ns().is_some(),
             ..Evaluation::default()
         }
     }
@@ -178,12 +182,7 @@ impl Starfield {
         };
         let frame = cx.frame();
         let info = frame.info();
-        let phase = self.clock.phase(
-            &self.shared.origin,
-            info.time_point_ns,
-            number(Slot::Time)?,
-            number(Slot::Speed)?.clamp(0.0, 60.0),
-        );
+        let phase = self.clock.phase();
         let props = Stars {
             projection: sphere::projection(
                 frame,
@@ -224,10 +223,15 @@ mod tests {
     fn a_rate_change_preserves_phase_and_a_fixed_time_ignores_the_frame_clock() {
         let origin = OnceLock::new();
         let mut clock = Clock::default();
-        assert_eq!(clock.phase(&origin, Some(0), -1.0, 1.0), 0.0);
-        assert_eq!(clock.phase(&origin, Some(250_000_000), -1.0, 2.0), 0.25);
-        assert_eq!(clock.phase(&origin, Some(500_000_000), -1.0, 2.0), 0.75);
-        assert_eq!(clock.phase(&origin, Some(600_000_000), 0.25, 2.0), 0.5);
-        assert_eq!(clock.phase(&origin, None, 0.25, 2.0), 0.5);
+        clock.advance(&origin, Some(0), -1.0, 1.0);
+        assert_eq!(clock.phase(), 0.0);
+        clock.advance(&origin, Some(250_000_000), -1.0, 2.0);
+        assert_eq!(clock.phase(), 0.25);
+        clock.advance(&origin, Some(500_000_000), -1.0, 2.0);
+        assert_eq!(clock.phase(), 0.75);
+        clock.advance(&origin, Some(600_000_000), 0.25, 2.0);
+        assert_eq!(clock.phase(), 0.5);
+        clock.advance(&origin, None, 0.25, 2.0);
+        assert_eq!(clock.phase(), 0.5);
     }
 }
