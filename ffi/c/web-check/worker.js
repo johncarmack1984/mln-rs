@@ -744,8 +744,8 @@ async function showBorrowedWebGl() {
   };
 
   const contextHandle = glue.mlnWebObjectInsert(gl);
-  const deviceDesc = alloc(60);
-  view().setUint32(deviceDesc, 60, true); // sizeof(mln_gpu_device_descriptor) on wasm32
+  const deviceDesc = alloc(64);
+  view().setUint32(deviceDesc, 64, true); // sizeof(mln_gpu_device_descriptor) on wasm32
   view().setUint32(deviceDesc + 4, 6, true); // MLN_GPU_DEVICE_KIND_WEB_GL
   view().setUint32(deviceDesc + 8, contextHandle, true);
   out = alloc(8);
