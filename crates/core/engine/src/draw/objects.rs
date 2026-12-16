@@ -30,6 +30,7 @@ use mln_gfx::shaders::bindings::{BUFFER_IDS, BlockBinding, MAX_TEXTURES, PerText
 use mln_gfx::shaders::program::{Define, Program};
 use mln_gfx::stencil_mode::StencilMode;
 use mln_gfx::texture2d::SamplerState;
+use mln_gfx::types::CullFaceSideType;
 use mln_style::hash::HashMap;
 use smallvec::SmallVec;
 
@@ -623,6 +624,15 @@ impl DrawObjects {
         })
     }
 
+    /// Only triangles have faces. Some backends can cull just one side,
+    /// so discard fully culled triangles before making a pipeline.
+    fn draws_nothing(&self, ranges: Option<&Range<usize>>) -> bool {
+        (self.cull_face_mode.enabled
+            && self.cull_face_mode.side == CullFaceSideType::FrontAndBack
+            && self.mode.primitive_type() == PrimitiveType::Triangle)
+            || selected(&self.ranges, ranges).iter().all(|range| range.index_count == 0)
+    }
+
     /// Starts compiling, through `gpu`, the pipeline the objects would draw
     /// with in `pass` for `ranges`, unless they have it
     /// ([`Context::prepare_pipeline`]), as a draw of them makes it; a draw of
@@ -635,7 +645,7 @@ impl DrawObjects {
         ranges: Option<&Range<usize>>,
         spawn: &mut dyn FnMut(CompileJob),
     ) -> Result<(), GpuError> {
-        if selected(&self.ranges, ranges).iter().all(|range| range.index_count == 0) {
+        if self.draws_nothing(ranges) {
             return Ok(());
         }
         let shader_id = self.shader_id(gpu, context)?;
@@ -678,9 +688,7 @@ impl DrawObjects {
             return Err(GpuError::Invalid("its indexes aren't uploaded".to_owned()));
         };
 
-        // Nor does a selection of no indexes, which makes no pipeline or
-        // bindings.
-        if selected(&self.ranges, at_ranges.as_ref()).iter().all(|range| range.index_count == 0) {
+        if self.draws_nothing(at_ranges.as_ref()) {
             return Ok(());
         }
         let shader_id = self.shader_id(gpu, context)?;

@@ -20,7 +20,7 @@ use mln_rs::mln_engine::shaders::programs::LAYER_COMPOSITE;
 use mln_rs::mln_engine::shaders::ubo::{LayerCompositeBlendMode, LayerCompositeUBO};
 use mln_rs::mln_engine::storage::Response;
 use mln_rs::mln_gfx::projection_variant::ProjectionVariant;
-use mln_rs::mln_gfx::types::TextureChannelDataType;
+use mln_rs::mln_gfx::types::{CullFaceSideType, TextureChannelDataType};
 use mln_rs::mln_gfx::{AttributeDataType, ColorMode, CullFaceMode, DrawMode};
 use mln_rs::mln_style::Style;
 use mln_rs::mln_style::bitmap::PremultipliedImage;
@@ -52,6 +52,9 @@ static TARGETS: Member<Targets> = Member::root("test:targets", |value, _| {
 });
 static DESTINATION: Member<Name> = Member::layer("test:destination", |value, _| name(value).map(Name));
 static SOURCE: Member<Name> = Member::layer("test:source", |value, _| name(value).map(Name));
+
+static CULL_BOTH: Member<bool> =
+    Member::layer("test:cull-both", |value, _| value.to_bool().ok_or_else(|| Error::new("expected a boolean")));
 
 /// The extension's routes: the style's targets, and each layer that names
 /// one as its destination routed into it.
@@ -117,7 +120,11 @@ impl Layer for CopyLayer {
             let mesh = res.mesh(MeshDesc {
                 shader,
                 color_mode: ColorMode::alpha_blended(),
-                cull_face_mode: CullFaceMode::disabled(),
+                cull_face_mode: CullFaceMode {
+                    enabled: cx.values.style.members().get(&CULL_BOTH).copied().unwrap_or(false),
+                    side: CullFaceSideType::FrontAndBack,
+                    ..CullFaceMode::disabled()
+                },
                 mode: DrawMode::Triangles(),
                 vertices: vec![VertexBinding::new(&vertices, size_of::<[i16; 2]>() as u32, POSITION)],
                 vertex_count: corners.len(),
@@ -230,6 +237,7 @@ impl Fixture {
         builder.add_member(&TARGETS).unwrap();
         builder.add_member(&DESTINATION).unwrap();
         builder.add_member(&SOURCE).unwrap();
+        builder.add_member(&CULL_BOTH).unwrap();
         builder.add_layer_type::<CopyLayer>().unwrap();
         builder.add_layer_type::<ProbeLayer<true>>().unwrap();
         builder.add_layer_type::<ProbeLayer<false>>().unwrap();
@@ -376,6 +384,14 @@ fn layers_of_several_types_drawn_into_a_target_and_read_back_draw_as_on_the_map(
     let expected = render(&style(None, &[BACKGROUND.to_owned(), layer(FILL, None, paint)]));
     let layers = [BACKGROUND.to_owned(), layer(FILL, Some("t"), paint), copy("copy", "t", None)];
     assert_draws_as(&render(&style(Some(r#"["t"]"#), &layers)), &expected);
+}
+
+#[test]
+fn culling_both_faces_draws_neither_winding_of_a_quad() {
+    let reader = r#"{"id":"copy","type":"test.copy","test:source":"t","test:cull-both":true}"#;
+    let layers = [BACKGROUND.to_owned(), layer(FILL, Some("t"), ""), reader.to_owned()];
+    let image = render(&style(Some(r#"["t"]"#), &layers));
+    assert_eq!(0, distance(&image, &render(&style(None, &on_map(&[])))));
 }
 
 #[test]
