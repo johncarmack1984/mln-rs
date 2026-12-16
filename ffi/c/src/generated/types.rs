@@ -4394,10 +4394,13 @@ pub struct mln_vulkan_context_descriptor {
  `VK_KHR_external_memory_fd` for MLN_GPU_EXPORT_KIND_OPAQUE_FD, and that with
  `VK_EXT_external_memory_dma_buf` and `VK_EXT_image_drm_format_modifier` for
  MLN_GPU_EXPORT_KIND_DMA_BUF. List the ones you enabled in
- `enabled_extensions`. When the GPU supports timeline semaphores, also enable
- the `timelineSemaphore` feature, of Vulkan 1.2 or
- `VK_KHR_timeline_semaphore`: the device offers
- MLN_GPU_SYNC_VULKAN_TIMELINE_SEMAPHORE wherever the GPU supports it.*/
+ `enabled_extensions`.
+
+ Its sessions can use these device features where you enabled them:
+ `samplerAnisotropy` to filter textures anisotropically, `wideLines` to draw
+ lines wider than a pixel, and `timelineSemaphore`, of Vulkan 1.2 or
+ `VK_KHR_timeline_semaphore`, for MLN_GPU_SYNC_VULKAN_TIMELINE_SEMAPHORE.
+ Report the ones you enabled in `enabled_features`.*/
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct mln_vulkan_device_descriptor {
@@ -4412,6 +4415,16 @@ pub struct mln_vulkan_device_descriptor {
  here, and none of them when the list is empty.*/
     pub enabled_extensions: *const mln_buffer_view,
     pub enabled_extension_count: usize,
+    /** A `VkPhysicalDeviceFeatures2` that holds the features you enabled on
+ `context.device`, or null when you enabled none. Vulkan offers no way to
+ ask a device which features it has, so the device uses only the ones
+ reported here. The library reads `timelineSemaphore` from a
+ `VkPhysicalDeviceVulkan12Features` or
+ `VkPhysicalDeviceTimelineSemaphoreFeatures` in its `pNext` chain, and
+ skips the chain's other structures. If you enabled features through
+ `VkDeviceCreateInfo.pEnabledFeatures`, copy them into the
+ `VkPhysicalDeviceFeatures2`'s `features`.*/
+    pub enabled_features: *const ::core::ffi::c_void,
 }
 /// Your Metal device and command queue, for mln_gpu_device_wrap().
 #[repr(C)]

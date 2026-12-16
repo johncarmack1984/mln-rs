@@ -412,31 +412,66 @@ fn a_resize_that_makes_no_images_fails_the_session() {
 #[test]
 fn a_wrapped_device_exports_through_the_extensions_that_the_host_lists() {
     let Some(Device::Vulkan(library)) = device_of(BackendType::Vulkan) else { return };
-    let wrap = |enabled_extensions: Vec<std::ffi::CString>| {
-        let raw = library.raw();
-        let host = mln_vulkan::HostDevice {
-            get_instance_proc_addr: Some(raw.get_instance_proc_addr),
-            get_device_proc_addr: Some(raw.get_device_proc_addr),
-            instance: raw.instance,
-            physical_device: raw.physical_device,
-            device: raw.device,
-            queue_family_index: raw.queue_family_index,
-            queue: raw.queue,
-            queue_lock: None,
-            enabled_extensions,
-        };
-        // SAFETY: the library device's live handles, which outlive the wrap.
-        unsafe { mln_vulkan::Device::from_raw(host) }.unwrap()
-    };
-    let unlisted = wrap(Vec::new());
+    let features = library.enabled_features();
+    let unlisted = wrap_library_device(&library, Vec::new(), features);
     assert_eq!(ExportKinds::NONE, unlisted.export_kinds());
     let sync = unlisted.sync_kinds();
     for kind in [SyncKind::SyncFd, SyncKind::D3d12Fence] {
         assert!(!sync.producer.contains(kind) && !sync.consumer.contains(kind), "{kind:?}");
     }
-    let listed = wrap(library.enabled_extensions().to_vec());
+    let listed = wrap_library_device(&library, library.enabled_extensions().to_vec(), features);
     assert_eq!(library.export_kinds(), listed.export_kinds());
     assert_eq!(library.sync_kinds(), listed.sync_kinds());
+}
+
+/// A wrap of the host's device uses only the features that the host reports,
+/// since Vulkan can't say which it enabled either.
+#[cfg(has_vulkan)]
+#[test]
+fn a_wrapped_device_uses_only_the_features_that_the_host_reports() {
+    let Some(Device::Vulkan(library)) = device_of(BackendType::Vulkan) else { return };
+    let extensions = library.enabled_extensions().to_vec();
+    let unreported = wrap_library_device(&library, extensions.clone(), mln_vulkan::EnabledFeatures::default());
+    let features = unreported.enabled_features();
+    assert_eq!(features.features.sampler_anisotropy, mln_vulkan::ash::vk::FALSE);
+    assert_eq!(features.features.wide_lines, mln_vulkan::ash::vk::FALSE);
+    assert!(!features.timeline_semaphore);
+    let sync = unreported.sync_kinds();
+    for kind in [SyncKind::VulkanTimelineSemaphore, SyncKind::D3d12Fence, SyncKind::MetalSharedEvent] {
+        assert!(!sync.producer.contains(kind) && !sync.consumer.contains(kind), "{kind:?}");
+    }
+    let reported = wrap_library_device(&library, extensions, library.enabled_features());
+    let features = reported.enabled_features();
+    let expected = library.enabled_features();
+    assert_eq!(features.features.sampler_anisotropy, expected.features.sampler_anisotropy);
+    assert_eq!(features.features.wide_lines, expected.features.wide_lines);
+    assert_eq!(features.timeline_semaphore, expected.timeline_semaphore);
+    assert_eq!(library.sync_kinds(), reported.sync_kinds());
+}
+
+/// The library's Vulkan device, wrapped again as a host's device with
+/// `enabled_extensions` and `enabled_features`.
+#[cfg(has_vulkan)]
+fn wrap_library_device(
+    library: &mln_vulkan::Device,
+    enabled_extensions: Vec<std::ffi::CString>,
+    enabled_features: mln_vulkan::EnabledFeatures,
+) -> mln_vulkan::Device {
+    let raw = library.raw();
+    let host = mln_vulkan::HostDevice {
+        get_instance_proc_addr: Some(raw.get_instance_proc_addr),
+        get_device_proc_addr: Some(raw.get_device_proc_addr),
+        instance: raw.instance,
+        physical_device: raw.physical_device,
+        device: raw.device,
+        queue_family_index: raw.queue_family_index,
+        queue: raw.queue,
+        queue_lock: None,
+        enabled_extensions,
+        enabled_features,
+    };
+    // SAFETY: the library device's live handles, which outlive the wrap.
+    unsafe { mln_vulkan::Device::from_raw(host) }.unwrap()
 }
 
 #[cfg(target_os = "linux")]

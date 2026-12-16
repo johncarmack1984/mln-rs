@@ -53,7 +53,7 @@ pub use borrowed_target::{
     BorrowedDepth, BorrowedImage, BorrowedImages, BorrowedTarget, ConsumerWait, ImageOwner, VulkanRing,
 };
 pub use custom_layer::{CustomLayerEncoder, CustomLayerPass};
-pub use device::{AdapterId, Device, HostDevice, QueueLease, QueueLock, RawDevice};
+pub use device::{AdapterId, Device, EnabledFeatures, HostDevice, QueueLease, QueueLock, RawDevice};
 pub use exported_target::{ExportedImages, ExportedTarget, VulkanExporter};
 pub use gpu::{ImportedImage, VulkanGpu};
 /// Frames drawn into textures of the library's and read back.

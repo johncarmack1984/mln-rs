@@ -73,6 +73,10 @@ typedef struct mln_test_graphics_context {
   // none when the instance and device are the caller's.
   const char* const* MLN_TEST_GRAPHICS_NULLABLE vulkan_device_extensions;
   uint32_t vulkan_device_extension_count;
+  // Vulkan: a VkPhysicalDeviceFeatures2 of the device features that
+  // vulkan_device enabled, or null when the instance and device are the
+  // caller's.
+  const void* MLN_TEST_GRAPHICS_NULLABLE vulkan_device_features;
   // EGL: EGLDisplay, and an EGLConfig with EGL_PBUFFER_BIT and OpenGL ES 3.
   void* MLN_TEST_GRAPHICS_NULLABLE egl_display;
   void* MLN_TEST_GRAPHICS_NULLABLE egl_config;

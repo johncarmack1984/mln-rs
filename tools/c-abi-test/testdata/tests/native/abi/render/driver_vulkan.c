@@ -99,6 +99,7 @@ static void a_wrap_offers_what_the_hosts_extensions_allow(void) {
         },
       .enabled_extensions = extensions,
       .enabled_extension_count = vulkan_extension_views(&context, extensions),
+      .enabled_features = context.vulkan_device_features,
     },
   };
   bool listed = false;
@@ -121,6 +122,75 @@ static void a_wrap_offers_what_the_hosts_extensions_allow(void) {
   // The fixture enables no external memory extension.
   TEST_ASSERT_EQUAL_HEX32(0, capabilities.export_kinds);
   mln_handle_dispose(device, NULL);
+  mln_test_graphics_destroy(graphics);
+}
+
+// A wrap offers timeline sync only once the host reports the timelineSemaphore
+// feature, and rejects a report that isn't a VkPhysicalDeviceFeatures2.
+static void a_wrap_uses_only_the_features_the_host_reports(void) {
+  mln_test_graphics* graphics =
+    mln_test_graphics_create(MLN_TEST_GRAPHICS_BACKEND_VULKAN);
+  TEST_ASSERT_NOT_NULL_MESSAGE(graphics, mln_test_graphics_last_error());
+  mln_test_graphics_context context = {0};
+  TEST_ASSERT_TRUE(mln_test_graphics_get_context(graphics, &context));
+  TEST_ASSERT_NOT_NULL(context.vulkan_device_features);
+  bool timeline = false;
+  for (const VkBaseInStructure* next =
+         ((const VkPhysicalDeviceFeatures2*)context.vulkan_device_features)
+           ->pNext;
+       next != NULL; next = next->pNext) {
+    timeline |=
+      next->sType ==
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES &&
+      ((const VkPhysicalDeviceTimelineSemaphoreFeatures*)next)
+        ->timelineSemaphore;
+  }
+  mln_gpu_device_descriptor descriptor = {
+    .size = sizeof(mln_gpu_device_descriptor),
+    .kind = MLN_GPU_DEVICE_KIND_VULKAN,
+    .data.vulkan = {
+      .context =
+        {
+          .instance = context.vulkan_instance,
+          .physical_device = context.vulkan_physical_device,
+          .device = context.vulkan_device,
+          .graphics_queue = context.vulkan_queue,
+          .graphics_queue_family_index = context.vulkan_queue_family_index,
+          .get_instance_proc_addr = context.vulkan_get_instance_proc_addr,
+          .get_device_proc_addr = context.vulkan_get_device_proc_addr,
+        },
+    },
+  };
+  mln_gpu_device device = MLN_HANDLE_NULL;
+  mln_gpu_device_capabilities capabilities = {.size = sizeof(capabilities)};
+  MLN_TEST_OK(mln_gpu_device_wrap(&descriptor, &device, NULL));
+  MLN_TEST_OK(mln_gpu_device_get_capabilities(device, &capabilities, NULL));
+  TEST_ASSERT_BITS_LOW(
+    MLN_GPU_SYNC_KIND_FLAG_VULKAN_TIMELINE_SEMAPHORE, capabilities.sync_kinds
+  );
+  mln_handle_dispose(device, NULL);
+
+  descriptor.data.vulkan.enabled_features = context.vulkan_device_features;
+  device = MLN_HANDLE_NULL;
+  MLN_TEST_OK(mln_gpu_device_wrap(&descriptor, &device, NULL));
+  MLN_TEST_OK(mln_gpu_device_get_capabilities(device, &capabilities, NULL));
+  TEST_ASSERT_EQUAL(
+    timeline, (capabilities.sync_kinds &
+               MLN_GPU_SYNC_KIND_FLAG_VULKAN_TIMELINE_SEMAPHORE) != 0
+  );
+  mln_handle_dispose(device, NULL);
+
+  const VkPhysicalDeviceTimelineSemaphoreFeatures bare = {
+    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
+    .timelineSemaphore = VK_TRUE,
+  };
+  descriptor.data.vulkan.enabled_features = &bare;
+  device = MLN_HANDLE_NULL;
+  MLN_TEST_STATUS(
+    MLN_STATUS_INVALID_ARGUMENT,
+    mln_gpu_device_wrap(&descriptor, &device, MLN_TEST_DIAGNOSTIC)
+  );
+  TEST_ASSERT_EQUAL_UINT64(MLN_HANDLE_NULL, device);
   mln_test_graphics_destroy(graphics);
 }
 
@@ -959,6 +1029,7 @@ static void detach_destroys_a_borrowed_ring_with_a_disposed_frame(void) {
 MLN_TEST_GROUP {
   RUN_TEST(a_wrap_checks_the_queue_family_against_the_physical_device);
   RUN_TEST(a_wrap_offers_what_the_hosts_extensions_allow);
+  RUN_TEST(a_wrap_uses_only_the_features_the_host_reports);
   RUN_TEST(sessions_sharing_a_queue_call_their_own_device_functions);
   RUN_TEST(a_session_takes_the_host_queue_lock_around_its_queue_calls);
   RUN_TEST(abandon_drains_under_the_host_queue_lock_and_releases_it);

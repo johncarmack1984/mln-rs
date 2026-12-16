@@ -85,6 +85,7 @@ static mln_status attach(
         .user_data = &queue_lock,
         .release_user_data = session_releases_queue_lock,
       },
+      .enabled_features = context->vulkan_device_features,
     },
   };
   mln_gpu_device device = MLN_HANDLE_NULL;

@@ -282,6 +282,7 @@ static mln_gpu_device host_device(
         },
       .enabled_extensions = extensions,
       .enabled_extension_count = extension_count,
+      .enabled_features = context->vulkan_device_features,
     },
   };
   if (attach_queue_lock != NULL) {

@@ -163,6 +163,7 @@ static void an_attach_rejects_depth_that_the_ring_cannot_take(void) {
         .get_instance_proc_addr = context.vulkan_get_instance_proc_addr,
         .get_device_proc_addr = context.vulkan_get_device_proc_addr,
       },
+      .enabled_features = context.vulkan_device_features,
     },
   };
   mln_gpu_device device = MLN_HANDLE_NULL;

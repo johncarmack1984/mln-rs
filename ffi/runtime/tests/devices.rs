@@ -309,6 +309,7 @@ mod vulkan {
             queue: raw.queue,
             queue_lock: lock,
             enabled_extensions: library.enabled_extensions().to_vec(),
+            enabled_features: library.enabled_features(),
         };
         // SAFETY: the library device's live handles, which outlive the wrap:
         // the test drops the wrap's sessions first.

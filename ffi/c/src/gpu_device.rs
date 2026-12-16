@@ -538,6 +538,8 @@ unsafe fn wrap_vulkan(descriptor: mln_vulkan_device_descriptor, out_device: *mut
         };
         let lock = lock.map(std::sync::Arc::new);
         let queue_lock = lock.clone().map(|lock| -> std::sync::Arc<dyn mln_vulkan::QueueLock> { lock });
+        // SAFETY: the caller's contract.
+        let enabled_features = unsafe { vulkan_features(descriptor.enabled_features) }?;
         let host = mln_vulkan::HostDevice {
             get_instance_proc_addr,
             get_device_proc_addr,
@@ -548,6 +550,7 @@ unsafe fn wrap_vulkan(descriptor: mln_vulkan_device_descriptor, out_device: *mut
             queue: vk::Queue::from_raw(context.graphics_queue as u64),
             queue_lock,
             enabled_extensions,
+            enabled_features,
         };
         // SAFETY: the host's live objects, which outlive the device and its
         // sessions (the header's contract).
@@ -561,7 +564,7 @@ unsafe fn wrap_vulkan(descriptor: mln_vulkan_device_descriptor, out_device: *mut
     }
     #[cfg(not(backend_vulkan))]
     {
-        let _ = (lock, out_device, enabled_extensions);
+        let _ = (lock, out_device, enabled_extensions, descriptor.enabled_features);
         Err(Error::new(ErrorKind::Unsupported, "this build draws with no Vulkan"))
     }
 }
@@ -595,6 +598,56 @@ unsafe fn vulkan_extensions(
                 .map_err(|_| Error::invalid_argument(format!("{name} must not hold a NUL character")))
         })
         .collect()
+}
+
+/// The device features that a host reports: those of `features`, a
+/// `VkPhysicalDeviceFeatures2` chain, or none when it's null.
+///
+/// # Safety
+///
+/// `features` is null or points to a readable `VkPhysicalDeviceFeatures2`,
+/// whose `pNext` chain ends, and whose structures are each readable as the
+/// type that their `sType` names.
+#[cfg(backend_vulkan)]
+unsafe fn vulkan_features(features: *const c_void) -> Result<mln_vulkan::EnabledFeatures, Error> {
+    use mln_vulkan::ash::vk;
+    let mut enabled = mln_vulkan::EnabledFeatures::default();
+    if features.is_null() {
+        return Ok(enabled);
+    }
+    let head = features.cast::<vk::PhysicalDeviceFeatures2<'_>>();
+    // SAFETY: the caller's contract: every structure begins with its
+    // `sType`.
+    if unsafe { (*head.cast::<vk::BaseInStructure<'_>>()).s_type } != vk::StructureType::PHYSICAL_DEVICE_FEATURES_2 {
+        return Err(Error::invalid_argument(
+            "mln_vulkan_device_descriptor.enabled_features must be a VkPhysicalDeviceFeatures2",
+        ));
+    }
+    // SAFETY: as above, a `VkPhysicalDeviceFeatures2`.
+    enabled.features = unsafe { (*head).features };
+    // SAFETY: as above.
+    let mut next = unsafe { (*head).p_next }.cast_const().cast::<vk::BaseInStructure<'_>>();
+    while !next.is_null() {
+        // SAFETY: as above, each structure of the chain is readable as the
+        // type its `sType` names.
+        let timeline = unsafe {
+            match (*next).s_type {
+                vk::StructureType::PHYSICAL_DEVICE_VULKAN_1_2_FEATURES => {
+                    Some((*next.cast::<vk::PhysicalDeviceVulkan12Features<'_>>()).timeline_semaphore)
+                }
+                vk::StructureType::PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES => {
+                    Some((*next.cast::<vk::PhysicalDeviceTimelineSemaphoreFeatures<'_>>()).timeline_semaphore)
+                }
+                _ => None,
+            }
+        };
+        if timeline == Some(vk::TRUE) {
+            enabled.timeline_semaphore = true;
+        }
+        // SAFETY: as above.
+        next = unsafe { (*next).p_next };
+    }
+    Ok(enabled)
 }
 
 /// Wraps a host Metal device and optional command queue.
@@ -966,5 +1019,73 @@ mod tests {
         for (name, desc, expected) in cases {
             assert_eq!(wrap(core::ptr::from_ref(desc)), *expected, "{name}");
         }
+    }
+
+    #[cfg(backend_vulkan)]
+    #[test]
+    fn a_vulkan_hosts_features_come_from_its_features2_chain() {
+        use mln_vulkan::ash::vk;
+        let read = |features: *const c_void| {
+            // SAFETY: null or a live chain of the test's.
+            unsafe { vulkan_features(features) }
+        };
+        let none = read(core::ptr::null()).unwrap();
+        assert_eq!(none.features.sampler_anisotropy, vk::FALSE);
+        assert!(!none.timeline_semaphore);
+
+        let mut skipped = vk::PhysicalDeviceVulkan11Features::default().multiview(true);
+        let mut timeline = vk::PhysicalDeviceTimelineSemaphoreFeatures::default().timeline_semaphore(true);
+        let features = vk::PhysicalDeviceFeatures2::default()
+            .features(vk::PhysicalDeviceFeatures::default().sampler_anisotropy(true))
+            .push_next(&mut timeline)
+            .push_next(&mut skipped);
+        let enabled = read(core::ptr::from_ref(&features).cast()).unwrap();
+        assert_eq!(enabled.features.sampler_anisotropy, vk::TRUE);
+        assert_eq!(enabled.features.wide_lines, vk::FALSE);
+        assert!(enabled.timeline_semaphore);
+
+        let mut vulkan_12 = vk::PhysicalDeviceVulkan12Features::default().timeline_semaphore(true);
+        let features = vk::PhysicalDeviceFeatures2::default().push_next(&mut vulkan_12);
+        assert!(read(core::ptr::from_ref(&features).cast()).unwrap().timeline_semaphore);
+
+        let features = vk::PhysicalDeviceFeatures2::default();
+        assert!(!read(core::ptr::from_ref(&features).cast()).unwrap().timeline_semaphore);
+    }
+
+    #[cfg(backend_vulkan)]
+    #[test]
+    fn wrap_rejects_vulkan_features_that_arent_a_features2() {
+        use mln_vulkan::ash::vk;
+        let fake = core::ptr::without_provenance_mut::<c_void>(1);
+        let vulkan_12 = vk::PhysicalDeviceVulkan12Features::default().timeline_semaphore(true);
+        // SAFETY: zeros are a valid `mln_gpu_device_descriptor_data`.
+        let mut data: types::mln_gpu_device_descriptor_data = unsafe { core::mem::zeroed() };
+        data.vulkan = mln_vulkan_device_descriptor {
+            context: types::mln_vulkan_context_descriptor {
+                instance: fake,
+                physical_device: fake,
+                device: fake,
+                graphics_queue: fake,
+                graphics_queue_family_index: 0,
+                get_instance_proc_addr: core::ptr::null_mut(),
+                get_device_proc_addr: core::ptr::null_mut(),
+            },
+            // SAFETY: zeros are a valid `mln_queue_lock`, which holds none.
+            queue_lock: unsafe { core::mem::zeroed() },
+            enabled_extensions: core::ptr::null(),
+            enabled_extension_count: 0,
+            enabled_features: core::ptr::from_ref(&vulkan_12).cast(),
+        };
+        let descriptor = mln_gpu_device_descriptor {
+            size: size_of::<mln_gpu_device_descriptor>() as u32,
+            kind: MLN_GPU_DEVICE_KIND_VULKAN,
+            data,
+        };
+        let mut out = handles::NULL;
+        // SAFETY: a local descriptor, which fails before it reads the fake
+        // handles, and a valid output handle.
+        let status = unsafe { mln_gpu_device_wrap(&raw const descriptor, &raw mut out, core::ptr::null_mut()) };
+        assert_eq!(status, MLN_STATUS_INVALID_ARGUMENT);
+        assert_eq!(out, handles::NULL);
     }
 }

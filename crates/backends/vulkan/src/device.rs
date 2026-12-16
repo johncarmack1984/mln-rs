@@ -269,6 +269,11 @@ fn rank(device_type: vk::PhysicalDeviceType, preference: PowerPreference) -> u8 
     }
 }
 
+/// Whether renderers draw wide lines where the device enables `wideLines`.
+/// Android leaves them off for their limited device support, and macOS
+/// because Metal has no wide lines.
+const WIDE_LINES: bool = !cfg!(any(target_os = "android", target_os = "macos"));
+
 /// The raw handles of a device, for a host to make objects on it with.
 #[derive(Clone, Copy, Debug)]
 pub struct RawDevice {
@@ -301,6 +306,21 @@ pub struct HostDevice {
     /// no way to ask a device for them, so renderers export memory and use
     /// sync files only through the ones listed here.
     pub enabled_extensions: Vec<CString>,
+    /// The device features that the host enabled on `device`. Vulkan has no
+    /// way to ask a device for them either, so renderers use only the ones
+    /// set here.
+    pub enabled_features: EnabledFeatures,
+}
+
+/// The device features that a device was created with.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EnabledFeatures {
+    /// Vulkan 1.0's features. Renderers use `samplerAnisotropy` and
+    /// `wideLines`.
+    pub features: vk::PhysicalDeviceFeatures,
+    /// `timelineSemaphore`, of Vulkan 1.2 or `VK_KHR_timeline_semaphore`,
+    /// which timeline sync needs.
+    pub timeline_semaphore: bool,
 }
 
 /// The library's instance, with the extensions its devices use and, when the
@@ -584,8 +604,8 @@ pub(crate) struct Shared {
     physical_device: vk::PhysicalDevice,
     device: ash::Device,
     properties: vk::PhysicalDeviceProperties,
-    /// The features renderers may use: those the library enabled, or those
-    /// a host's GPU has of the ones the library would enable.
+    /// The Vulkan 1.0 features that renderers use, which the device has
+    /// enabled.
     enabled_features: vk::PhysicalDeviceFeatures,
     features: Features,
     queue_family_index: u32,
@@ -973,9 +993,7 @@ impl Device {
         }
 
         let mut enabled = vk::PhysicalDeviceFeatures::default();
-        // WideLines is left off on Android (limited device support) and macOS
-        // (Metal has no wide lines).
-        if !cfg!(any(target_os = "android", target_os = "macos")) {
+        if WIDE_LINES {
             if supported.wide_lines == vk::TRUE {
                 enabled.wide_lines = vk::TRUE;
             } else {
@@ -1038,12 +1056,15 @@ impl Device {
 
     /// The host's instance, device and queue, which renderers on the device
     /// render on and submit to, under the host's queue lock. A renderer uses
-    /// the extensions the host enabled on the device: `VK_KHR_swapchain` to
-    /// present, and timeline semaphores, and those of `enabled_extensions`
-    /// that it lists: `VK_KHR_external_semaphore_fd` for sync files,
-    /// `VK_KHR_external_memory_fd` for opaque file descriptors, that with
-    /// `VK_EXT_external_memory_dma_buf` and `VK_EXT_image_drm_format_modifier`
-    /// for dmabufs, `VK_KHR_external_memory_win32` for DXGI shared textures,
+    /// the features of `enabled_features`: `samplerAnisotropy` for
+    /// anisotropic filtering, `wideLines` for lines wider than a pixel, and
+    /// `timelineSemaphore` for timeline sync. It uses the extensions the
+    /// host enabled on the device: `VK_KHR_swapchain` to present, and those
+    /// of `enabled_extensions` that it lists: `VK_KHR_external_semaphore_fd`
+    /// for sync files, `VK_KHR_external_memory_fd` for opaque file
+    /// descriptors, that with `VK_EXT_external_memory_dma_buf` and
+    /// `VK_EXT_image_drm_format_modifier` for dmabufs,
+    /// `VK_KHR_external_memory_win32` for DXGI shared textures,
     /// `VK_KHR_external_semaphore_win32` for D3D12 fences, and
     /// `VK_ANDROID_external_memory_android_hardware_buffer` with
     /// `VK_EXT_queue_family_foreign` for Android hardware buffers.
@@ -1051,7 +1072,8 @@ impl Device {
     /// Fails with [`ErrorKind::Unsupported`](mln_gfx::ErrorKind) without a
     /// Vulkan library to look the functions up in, with
     /// [`ErrorKind::InvalidArgument`](mln_gfx::ErrorKind) for a queue family
-    /// that the GPU lacks or that has no graphics queue, and with
+    /// that the GPU lacks or that has no graphics queue, or for an enabled
+    /// feature that the GPU lacks, and with
     /// [`ErrorKind::Failed`](mln_gfx::ErrorKind) when the device's core
     /// functions can't be looked up.
     ///
@@ -1073,6 +1095,7 @@ impl Device {
             queue,
             queue_lock,
             enabled_extensions,
+            enabled_features: host_features,
         } = host;
         let enabled = |name: &CStr| enabled_extensions.iter().any(|enabled| enabled.as_c_str() == name);
         let entry = match get_instance_proc_addr {
@@ -1150,10 +1173,28 @@ impl Device {
             )
         };
         let mut timeline_supported = vk::PhysicalDeviceTimelineSemaphoreFeatures::default();
-        if instance_has(c"vkGetPhysicalDeviceFeatures2") {
+        if host_features.timeline_semaphore && instance_has(c"vkGetPhysicalDeviceFeatures2") {
             let mut features = vk::PhysicalDeviceFeatures2::default().push_next(&mut timeline_supported);
             // SAFETY: a plain query of the GPU.
             unsafe { instance.get_physical_device_features2(physical_device, &mut features) };
+        }
+        // The host could only have enabled the features its GPU has, so a
+        // report of others is wrong, and so may be the rest of it.
+        let host_enabled = host_features.features;
+        for (name, enabled, supported) in [
+            ("samplerAnisotropy", host_enabled.sampler_anisotropy, supported.sampler_anisotropy),
+            ("wideLines", host_enabled.wide_lines, supported.wide_lines),
+            (
+                "timelineSemaphore",
+                vk::Bool32::from(host_features.timeline_semaphore),
+                timeline_supported.timeline_semaphore,
+            ),
+        ] {
+            if enabled == vk::TRUE && supported != vk::TRUE {
+                return Err(Error::invalid_argument(format!(
+                    "the host reports enabling {name}, which the Vulkan device's GPU lacks"
+                )));
+            }
         }
         // DRM format modifiers need VK_KHR_image_format_list before Vulkan 1.2.
         let dma_buf = external_memory_fd
@@ -1177,7 +1218,7 @@ impl Device {
             };
         // Vulkan 1.2's, or VK_KHR_timeline_semaphore's: renderers only create
         // timelines and submit with them, which both share.
-        let timeline_semaphores = timeline_supported.timeline_semaphore == vk::TRUE
+        let timeline_semaphores = host_features.timeline_semaphore
             && (device_lookup(c"vkGetSemaphoreCounterValue") || device_lookup(c"vkGetSemaphoreCounterValueKHR"));
         let external_memory_win32 = enabled(ash::khr::external_memory_win32::NAME)
             && device_lookup(c"vkGetMemoryWin32HandlePropertiesKHR")
@@ -1215,15 +1256,11 @@ impl Device {
         let semaphore_win32 = (export_d3d12_fence || import_d3d12_fence)
             .then(|| ash::khr::external_semaphore_win32::Device::new(&instance, &ash_device));
         let metal_objects = metal_shared_event.then(|| ash::ext::metal_objects::Device::new(&instance, &ash_device));
-        // The features the library would enable, where the GPU has them. A
-        // host that didn't enable one gets the validation layer's warning.
+        // Of the features the host enabled, those the library's own devices
+        // would use on this platform.
         let enabled_features = vk::PhysicalDeviceFeatures {
-            wide_lines: if cfg!(any(target_os = "android", target_os = "macos")) {
-                vk::FALSE
-            } else {
-                supported.wide_lines
-            },
-            sampler_anisotropy: supported.sampler_anisotropy,
+            wide_lines: if WIDE_LINES { host_enabled.wide_lines } else { vk::FALSE },
+            sampler_anisotropy: host_enabled.sampler_anisotropy,
             ..Default::default()
         };
         let driver = instance_has(c"vkGetPhysicalDeviceProperties2")
@@ -1478,6 +1515,16 @@ impl Device {
     #[must_use]
     pub fn enabled_extensions(&self) -> &[CString] {
         &self.shared.device_extensions
+    }
+
+    /// The device features that renderers on the device use, which the
+    /// device has enabled.
+    #[must_use]
+    pub fn enabled_features(&self) -> EnabledFeatures {
+        EnabledFeatures {
+            features: self.shared.enabled_features,
+            timeline_semaphore: self.shared.features.timeline_semaphores,
+        }
     }
 
     /// The kinds of exported ring that the device shares its images in: those

@@ -238,6 +238,9 @@ struct mln_test_graphics {
   bool vulkan_borrowed;
   // The device extensions that the library's device enabled.
   const char* vulkan_device_extensions[6];
+  // The device features that the library's device enabled, as a chain.
+  VkPhysicalDeviceFeatures2 vulkan_features;
+  VkPhysicalDeviceTimelineSemaphoreFeatures vulkan_timeline_features;
   VkCommandPool vulkan_command_pool;
   bool vulkan_headless_surface;
   bool vulkan_metal_surface;
@@ -916,6 +919,15 @@ static bool vulkan_create_device(mln_test_graphics* graphics) {
       graphics->context.vulkan_device_extensions =
         graphics->vulkan_device_extensions;
       graphics->context.vulkan_device_extension_count = enabled_count;
+      graphics->vulkan_timeline_features = timeline;
+      graphics->vulkan_features = (VkPhysicalDeviceFeatures2){
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+        .pNext = timeline.timelineSemaphore
+                   ? &graphics->vulkan_timeline_features
+                   : NULL,
+        .features = features,
+      };
+      graphics->context.vulkan_device_features = &graphics->vulkan_features;
       break;
     }
     free(queues);
