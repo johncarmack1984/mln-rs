@@ -262,6 +262,7 @@ impl DynamicTexture {
             });
             if let Err(error) = context.create_texture(gpu, &texture) {
                 context.fail(format!("Making an atlas texture failed: {error}"));
+                return;
             }
             self.texture = Some(texture);
         }
@@ -273,8 +274,9 @@ impl DynamicTexture {
         }
         // The padded pixels of the glyph being uploaded, reused across bins.
         let mut padded = Vec::new();
-        for (rect, pixels) in self.images_to_upload.values() {
-            let data = match pixels {
+        // Other tiles can still share a failed bin on the next frame.
+        self.images_to_upload.retain(|_, (rect, pixels)| {
+            let data: &[u8] = match pixels {
                 QueuedPixels::Bytes(data) => data,
                 QueuedPixels::Glyph { glyph, padding } => {
                     pad_glyph(&glyph.bitmap, *rect, *padding, &mut padded);
@@ -291,9 +293,10 @@ impl DynamicTexture {
                 u32::from(rect.y),
             ) {
                 context.fail(format!("Uploading to an atlas texture failed: {error}"));
+                return true;
             }
-        }
-        self.images_to_upload.clear();
+            false
+        });
     }
 
     /// Releases `tex_handle`'s bin; true when that was its last reference.
@@ -315,7 +318,36 @@ impl DynamicTexture {
 
 #[cfg(test)]
 mod tests {
+    use mln_gfx::gpu::GpuError;
+
     use super::*;
+    use crate::draw::fake_gpu::FakeGpu;
+
+    #[rstest::rstest]
+    #[case::creation(true)]
+    #[case::upload(false)]
+    fn an_atlas_page_retries_its_pixels_after_a_gpu_failure(#[case] creation: bool) {
+        let mut gpu = FakeGpu::default();
+        let mut context = Context::new(*gpu.caps());
+        let mut page = DynamicTexture::new(Size::new(64, 64), TexturePixelType::Alpha);
+        page.add_image(vec![42; 64], Size::new(8, 8), None).unwrap();
+        page.add_image(vec![24; 64], Size::new(8, 8), None).unwrap();
+
+        let error = Some(GpuError::OutOfMemory("atlas".to_owned()));
+        if creation {
+            gpu.next_texture_creation_error = error;
+        } else {
+            gpu.next_texture_write_error = error;
+        }
+        page.upload(&mut gpu, &mut context);
+        assert!(context.device().take_failure().is_some());
+        assert_eq!(page.queued_uploads().len(), if creation { 2 } else { 1 });
+
+        page.upload(&mut gpu, &mut context);
+        assert!(!context.device().failed());
+        assert!(page.queued_uploads().is_empty());
+        assert_eq!(context.stats().texture_update_bytes, 128);
+    }
 
     #[test]
     fn bin_ids_are_nonzero_and_do_not_wrap() {

@@ -94,6 +94,8 @@ pub(crate) struct FakeGpu {
     buffers: SlotMap<BufferId, BufferInfo>,
     /// The bytes written to each buffer, zeros where nothing was.
     buffer_bytes: HashMap<BufferId, Vec<u8>>,
+    pub(crate) next_texture_creation_error: Option<GpuError>,
+    pub(crate) next_texture_write_error: Option<GpuError>,
     textures: SlotMap<TextureId, TextureInfo>,
     /// How many times the mips of each texture with mips were generated.
     mip_generations: HashMap<TextureId, usize>,
@@ -268,6 +270,9 @@ impl Gpu for FakeGpu {
     }
 
     fn create_texture(&mut self, desc: &TextureDesc<'_>) -> Result<TextureId, GpuError> {
+        if let Some(error) = self.next_texture_creation_error.take() {
+            return Err(error);
+        }
         validation::check_mips(desc)?;
         let texture =
             self.textures.insert(TextureInfo { format: Some(desc.format), size: desc.size, usage: desc.usage });
@@ -278,6 +283,9 @@ impl Gpu for FakeGpu {
     }
 
     fn write_texture(&mut self, texture: TextureId, region: TextureRegion, data: &[u8]) -> Result<(), GpuError> {
+        if let Some(error) = self.next_texture_write_error.take() {
+            return Err(error);
+        }
         let info = self.texture(texture)?;
         let format = info.format.ok_or_else(|| GpuError::Invalid("a texture without a format".to_owned()))?;
         let expected = region.bytes_per_row(info.size, format)? * region.size.height as usize;
