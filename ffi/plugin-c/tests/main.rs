@@ -16,4 +16,5 @@ mod projection_plugin;
 mod render_frame_api;
 mod resource_plugin;
 mod source_plugin;
+mod space_plugin;
 mod tile_geometry_plugin;

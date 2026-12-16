@@ -1,0 +1,60 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 384,
+      "height": 256,
+      "maxPitch": 85,
+      "operations": [
+        ["setRoll", 12],
+        [
+          "setPadding",
+          {
+            "top": 0,
+            "bottom": 40,
+            "left": 60,
+            "right": 0
+          }
+        ],
+        ["wait"]
+      ]
+    }
+  },
+  "sources": {},
+  "layers": [
+    {
+      "id": "stars",
+      "type": "org.maplibre.starfield",
+      "paint": {
+        "star-density": 1000,
+        "star-color": "#fff1db",
+        "star-size": 3.2,
+        "star-size-variation": 0.58,
+        "star-brightness-variation": 0.7,
+        "star-seed": 11,
+        "star-twinkle": 0.6,
+        "star-time": 0.125
+      }
+    },
+    {
+      "id": "space",
+      "type": "org.maplibre.backdrop",
+      "paint": {
+        "backdrop-color": "#070821"
+      }
+    },
+    {
+      "id": "water",
+      "type": "background",
+      "paint": {
+        "background-color": "#11506c"
+      }
+    }
+  ],
+  "zoom": 10,
+  "pitch": 80,
+  "sky": {
+    "sky-color": "rgba(80, 120, 180, 0.36)",
+    "sky-horizon-blend": 0.2
+  }
+}

@@ -252,6 +252,7 @@ pub(super) fn to_pass(pass: RenderPass) -> Pass {
 pub(super) fn to_color_mode(m: ColorMode) -> GfxColorMode {
     match m {
         ColorMode::AlphaBlended => GfxColorMode::alpha_blended(),
+        ColorMode::DestinationOver => GfxColorMode::destination_over(),
         ColorMode::Unblended => GfxColorMode::unblended(),
         ColorMode::Additive => GfxColorMode::additive(),
         ColorMode::Disabled => GfxColorMode::disabled(),

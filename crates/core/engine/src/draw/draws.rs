@@ -39,7 +39,7 @@ use crate::camera::{FrameTransform, View};
 use crate::draw::after_gpu::AfterGpu;
 use crate::draw::context::Context;
 use crate::draw::identity::SimpleIdentity;
-use crate::draw::objects::{DrawAt, DrawBuffers, Mesh, PipelinePass};
+use crate::draw::objects::{DrawAt, DrawBuffers, DrawObjects, Mesh, PipelinePass};
 use crate::draw::target::Target;
 use crate::placement::TestedShape;
 use crate::render::layer_composite::{Composite, LayerComposite};
@@ -831,6 +831,12 @@ impl Group {
     #[must_use]
     pub(crate) fn composited(&self) -> Option<(SimpleIdentity, Composite)> {
         self.composite.filter(|_| !self.draws.is_empty()).map(|composite| (self.id, composite))
+    }
+
+    /// Composited groups already draw into an RGBA texture.
+    pub(crate) fn needs_frame_alpha(&self, context: &Context) -> bool {
+        self.composite.is_none()
+            && self.draws.iter().any(|draw| context.mesh(&draw.mesh).is_some_and(DrawObjects::reads_destination_alpha))
     }
 
     /// The meshes of the draws, in drawing order.

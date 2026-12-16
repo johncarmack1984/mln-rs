@@ -793,6 +793,8 @@ pub struct ProjectedPoint {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ColorMode {
     AlphaBlended,
+    /// Composite premultiplied source pixels behind the destination.
+    DestinationOver,
     Unblended,
     Additive,
     Disabled,

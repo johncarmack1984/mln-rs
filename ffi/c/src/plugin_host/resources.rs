@@ -135,6 +135,7 @@ pub(crate) fn from_channel_type(ty: TextureChannelDataType) -> WireTextureChanne
 fn to_color_mode(mode: WireColorMode) -> ColorMode {
     match mode {
         WireColorMode::AlphaBlended => ColorMode::alpha_blended(),
+        WireColorMode::DestinationOver => ColorMode::destination_over(),
         WireColorMode::Unblended => ColorMode::unblended(),
         WireColorMode::Additive => ColorMode::additive(),
         WireColorMode::Disabled => ColorMode::disabled(),

@@ -6,6 +6,7 @@ mod landmarks;
 mod live_location;
 mod open_now;
 mod roof_gallery;
+mod starfield;
 mod street_names;
 mod true_width;
 mod weather;
@@ -19,6 +20,7 @@ pub(crate) fn all_probes() -> Vec<Box<dyn Probe>> {
         Box::new(landmarks::LandmarksProbe::default()),
         Box::new(live_location::LiveLocationProbe::default()),
         Box::new(weather::WeatherProbe::default()),
+        Box::new(starfield::StarfieldProbe::default()),
         Box::new(image_effects::ImageEffectsProbe::default()),
         Box::new(true_width::TrueWidthProbe::default()),
         Box::new(street_names::StreetNamesProbe::default()),
@@ -41,7 +43,7 @@ mod tests {
     fn every_showcase_has_a_unique_id_plain_copy_and_serializable_controls() {
         let lab = Lab::new();
         let snapshot = lab.snapshot();
-        assert_eq!(snapshot.showcases.len(), 9);
+        assert_eq!(snapshot.showcases.len(), 10);
 
         let forbidden = ["org.", "EPSG", "expression", "shader", "fragment", "GeoJSON", "HOST"];
         let mut ids = HashSet::default();
@@ -79,6 +81,9 @@ mod tests {
         Style::from_json(style_reg, &effects.build_style_json()).expect("image-effects neon style parses");
         effects.look = "watercolor".to_owned();
         Style::from_json(style_reg, &effects.build_style_json()).expect("image-effects watercolor style parses");
+
+        let sky = starfield::StarfieldProbe::default();
+        Style::from_json(style_reg, &sky.build_style_json()).expect("night sky style parses");
 
         let gallery = roof_gallery::RoofGalleryProbe::default();
         Style::from_json(style_reg, &gallery.build_style_json()).expect("roof-gallery style parses");

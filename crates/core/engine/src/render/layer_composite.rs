@@ -192,19 +192,17 @@ struct Target {
     depth_stencil: Option<GpuTexture>,
 }
 
-/// The textures of a frame with a layer that blends in the shader: the
-/// frame draws into `frame`, which is copied into `backdrop` for each such
-/// layer and onto the frame's target at the end, with `depth_stencil` where
-/// it doesn't draw with its target's.
+/// An intermediate frame that preserves destination alpha or supplies the
+/// backdrop for a shader blend. Only shader blends need the second texture.
 struct FrameCopy {
     formats: FrameCopyFormats,
     frame: Texture,
-    backdrop: Texture,
+    size: Size,
+    backdrop: Option<Texture>,
     depth_stencil: Option<GpuTexture>,
 }
 
-/// The formats of the textures a frame with a layer that blends in the
-/// shader draws into.
+/// The formats of the intermediate frame attachments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FrameCopyFormats {
     /// The frame's color, which the copy takes.
@@ -250,21 +248,20 @@ pub(crate) struct LayerComposite {
 }
 
 impl LayerComposite {
-    /// Makes what the frame composites `groups` with, each a draw group and
-    /// how it composites, onto a frame of `size` that draws into textures of
-    /// `formats` where a layer blends in the shader, and drops it where there
-    /// are none. Without `formats`, every group that blends in the shader
-    /// blends as `normal`.
+    /// Prepare the layer targets and any intermediate frame needed for shader
+    /// blends or for destination alpha on an opaque surface. Without `formats`,
+    /// groups that need a shader blend fall back to `normal`.
     pub(crate) fn update(
         &mut self,
         gpu: &mut dyn Gpu,
         context: &mut Context,
         size: Size,
         formats: Option<FrameCopyFormats>,
+        copy_for_alpha: bool,
         groups: &[(SimpleIdentity, Composite)],
     ) {
         self.groups.clear();
-        if groups.is_empty() || size.is_empty() {
+        if (groups.is_empty() && !copy_for_alpha) || size.is_empty() {
             self.drop_textures();
             self.quad = None;
             return;
@@ -278,8 +275,9 @@ impl LayerComposite {
             }
             self.groups.push((group, composite));
         }
-        let frame_formats = formats.filter(|_| self.groups.iter().any(|(_, c)| c.reads_backdrop()));
-        if let Err(error) = self.make(gpu, context, size, frame_formats) {
+        let needs_backdrop = self.groups.iter().any(|(_, c)| c.reads_backdrop());
+        let frame_formats = formats.filter(|_| copy_for_alpha || needs_backdrop);
+        if let Err(error) = self.make(gpu, context, size, frame_formats, needs_backdrop) {
             context.fail(format!("Making the layer composite's textures failed: {error}"));
             self.groups.clear();
             self.drop_textures();
@@ -329,9 +327,12 @@ impl LayerComposite {
         context: &mut Context,
         size: Size,
         frame_formats: Option<FrameCopyFormats>,
+        needs_backdrop: bool,
     ) -> Result<(), GpuError> {
-        if self.target.as_ref().is_none_or(|target| target.size != size) {
-            self.drop_textures();
+        if self.groups.is_empty() {
+            self.target = None;
+        } else if self.target.as_ref().is_none_or(|target| target.size != size) {
+            self.drop_bindings();
             let color = Texture::new(gpu, context, size, COLOR)?;
             self.target = Some(Target { size, color, depth_stencil: None });
         }
@@ -347,16 +348,20 @@ impl LayerComposite {
                     self.drop_bindings();
                 }
             }
-            Some(formats) if self.frame.as_ref().is_none_or(|frame| frame.formats != formats) => {
+            Some(formats)
+                if self.frame.as_ref().is_none_or(|frame| {
+                    frame.formats != formats || frame.size != size || frame.backdrop.is_some() != needs_backdrop
+                }) =>
+            {
                 self.frame = None;
                 self.drop_bindings();
                 let frame = Texture::new(gpu, context, size, formats.color)?;
-                let backdrop = Texture::new(gpu, context, size, formats.color)?;
+                let backdrop = needs_backdrop.then(|| Texture::new(gpu, context, size, formats.color)).transpose()?;
                 let depth_stencil = match formats.depth_stencil {
                     Some(format) => Some(context.device().attachment(gpu, "frame depth and stencil", size, format)?),
                     None => None,
                 };
-                self.frame = Some(FrameCopy { formats, frame, backdrop, depth_stencil });
+                self.frame = Some(FrameCopy { formats, frame, size, backdrop, depth_stencil });
             }
             Some(_) => {}
         }
@@ -373,20 +378,21 @@ impl LayerComposite {
     }
 
     /// The bytes of its textures: its target's color, depth and stencil,
-    /// and the frame, backdrop, and any depth and stencil of a frame with a
-    /// layer that blends in the shader.
+    /// and the intermediate frame and its optional attachments.
     pub(crate) fn bytes(&self) -> u64 {
-        let Some(target) = &self.target else { return 0 };
-        let depth_stencil = target.depth_stencil.as_ref().map_or(0, |_| attachment_bytes(target.size, DEPTH_STENCIL));
+        let layer = self.target.as_ref().map_or(0, |target| {
+            attachment_bytes(target.size, COLOR)
+                + target.depth_stencil.as_ref().map_or(0, |_| attachment_bytes(target.size, DEPTH_STENCIL))
+        });
         let frame = self.frame.as_ref().map_or(0, |frame| {
             let FrameCopyFormats { color, depth_stencil } = frame.formats;
-            2 * attachment_bytes(target.size, color) + depth_stencil.map_or(0, |f| attachment_bytes(target.size, f))
+            (1 + u64::from(frame.backdrop.is_some())) * attachment_bytes(frame.size, color)
+                + depth_stencil.map_or(0, |f| attachment_bytes(frame.size, f))
         });
-        attachment_bytes(target.size, COLOR) + depth_stencil + frame
+        layer + frame
     }
 
-    /// The texture the frame draws into rather than its target's, where a
-    /// layer of the frame blends in the shader.
+    /// The intermediate color attachment, if the frame uses one.
     #[must_use]
     pub(crate) fn frame_texture(&self) -> Option<TextureId> {
         self.frame.as_ref().map(|frame| frame.frame.id())
@@ -422,7 +428,7 @@ impl LayerComposite {
         composite.reads_backdrop().then_some(OpenPass {
             label: "layer composite backdrop",
             color: Some(ColorAttachment {
-                texture: frame.backdrop.id(),
+                texture: frame.backdrop.as_ref()?.id(),
                 load: LoadOp::Clear(Rgba::new(0.0, 0.0, 0.0, 0.0)),
             }),
             depth_stencil: None,
@@ -582,8 +588,10 @@ impl LayerComposite {
         blend: BlendFunction,
         depth: DepthMode,
     ) -> Result<(), GpuError> {
-        let (Some(shader), Some(target), Some(quad), Some(uniforms), Some(projection)) =
-            (&self.shader, &self.target, &mut self.quad, &self.uniforms, &self.projection)
+        let layer =
+            self.target.as_ref().map(|target| &target.color).or_else(|| self.frame.as_ref().map(|frame| &frame.frame));
+        let (Some(shader), Some(layer), Some(quad), Some(uniforms), Some(projection)) =
+            (&self.shader, layer, &mut self.quad, &self.uniforms, &self.projection)
         else {
             return Ok(());
         };
@@ -597,7 +605,6 @@ impl LayerComposite {
         // (`Gpu::create_bindings`).
         let pipeline = context.pipeline(gpu, &quad_pipeline_key(shader_id, blend, depth, targets))?;
 
-        let layer = &target.color;
         let frame = self.frame.as_ref();
         let slots = self.groups.len() + 1;
         let made = (context.global_uniform_buffers().epoch(), layer.id(), frame.map(|frame| frame.frame.id()), slots);
@@ -612,7 +619,7 @@ impl LayerComposite {
                 // frame's copy; the copy's image is the frame's texture.
                 let (image, backdrop) = match frame {
                     Some(frame) if slot + 1 == slots => (&frame.frame, &frame.frame),
-                    Some(frame) => (layer, &frame.backdrop),
+                    Some(frame) => (layer, frame.backdrop.as_ref().unwrap_or(layer)),
                     None => (layer, layer),
                 };
                 let mut entries = Entries::new();

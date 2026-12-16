@@ -681,7 +681,16 @@ impl Encoder {
         parameters.context.destroy_released(gpu);
 
         // - DRAW UPLOAD ---------------------------------------------------
-        let draw_groups = DrawGroups::of(|visit| orchestrator.visit_draw_groups(visit));
+        let preserves_alpha = gpu.preserves_alpha(image.color);
+        let mut copy_for_alpha = false;
+        let draw_groups = DrawGroups::of(|visit| {
+            orchestrator.visit_draw_groups(|group| {
+                if !preserves_alpha && !copy_for_alpha {
+                    copy_for_alpha = group.needs_frame_alpha(parameters.context);
+                }
+                visit(group);
+            });
+        });
         let cutoffs = orchestrator.pass_cutoffs();
         let clip_layer_depth =
             !frame.transform.view.is_globe() && !frame.transform.view.shows_horizon() && !frame.terrain;
@@ -706,7 +715,14 @@ impl Encoder {
             (color, _) => color.map(|color| FrameCopyFormats { color, depth_stencil: None }),
         };
         if let Some(layer_composite) = parameters.layer_composite.as_deref_mut() {
-            layer_composite.update(gpu, parameters.context, image.size, frame_copy, &draw_groups.composited);
+            layer_composite.update(
+                gpu,
+                parameters.context,
+                image.size,
+                frame_copy,
+                copy_for_alpha,
+                &draw_groups.composited,
+            );
             // The pipelines of the draws, whose vertex layouts the uploads made,
             // and of the layer composite, which made its texture, compile
             // together before the passes need them, on a backend that compiles

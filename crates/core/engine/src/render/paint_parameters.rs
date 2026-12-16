@@ -1124,7 +1124,7 @@ mod tests {
         let mut context = Context::new(*gpu.caps());
         let (mut clip_masks, mut layer_composite) = (ClipMasks::default(), LayerComposite::default());
         if let Some(entry) = composite {
-            layer_composite.update(&mut gpu, &mut context, TEST_SIZE, None, &[entry]);
+            layer_composite.update(&mut gpu, &mut context, TEST_SIZE, None, false, &[entry]);
         }
         let frame = test_frame();
         let pass = test_open_pass(&mut gpu);

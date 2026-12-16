@@ -1275,7 +1275,7 @@ impl Drapes {
             let composited: Vec<_> = redrawn.flat_map(|drape| drape.groups.composited.iter().copied()).collect();
             let size = Size::new(targets.side, targets.side);
             let formats = FrameCopyFormats { color: COLOR, depth_stencil: None };
-            targets.layer_composite.update(gpu, parameters.context, size, Some(formats), &composited);
+            targets.layer_composite.update(gpu, parameters.context, size, Some(formats), false, &composited);
         }
     }
 

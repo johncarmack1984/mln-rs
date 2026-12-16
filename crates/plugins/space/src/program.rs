@@ -1,0 +1,166 @@
+use core::mem::offset_of;
+
+use bytemuck::{Pod, Zeroable};
+use mln_plugin::{
+    AttributeDesc, AttributeFormat, BlockDesc, BlockMember, BlockMemberType, BufferDesc, BufferKind, ColorMode,
+    CullFaceMode, DepthMode, DrawMode, DrawOptions, DrawRange, Draws, Error, GlslEsSource, GlslSource, Host, Mesh,
+    MeshDesc, MslSource, PrepareCx, Program, ProgramDesc, ProjectionUniforms, ProjectionVariant, Result, ShaderStages,
+    TextureDesc, TextureRead, Variants, VertexAttribute, VertexBinding, WgslSource,
+};
+
+use crate::shaders;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(crate) struct Stars {
+    pub projection: [f32; 16],
+    pub color: [f32; 4],
+    /// Pole direction and inverse angular width (zero for uniform).
+    pub band: [f32; 4],
+    /// Diameter in clip units, blur, size variation.
+    pub shape: [f32; 4],
+    /// Target population, seed, brightness variation, twinkle amplitude.
+    pub population: [f32; 4],
+    /// Twinkle phase, sprite mode, aspect ratio and density map flag.
+    pub appearance: [f32; 4],
+}
+
+pub(crate) fn starfield(host: &Host<'_>) -> Result<Program> {
+    let members = [
+        BlockMember::new("projection", BlockMemberType::Mat4, offset_of!(Stars, projection) as u32),
+        BlockMember::new("color", BlockMemberType::Vec4, offset_of!(Stars, color) as u32),
+        BlockMember::new("band", BlockMemberType::Vec4, offset_of!(Stars, band) as u32),
+        BlockMember::new("shape", BlockMemberType::Vec4, offset_of!(Stars, shape) as u32),
+        BlockMember::new("population", BlockMemberType::Vec4, offset_of!(Stars, population) as u32),
+        BlockMember::new("appearance", BlockMemberType::Vec4, offset_of!(Stars, appearance) as u32),
+    ];
+    let block = BlockDesc { name: "StarfieldUBO", byte_size: size_of::<Stars>() as u32, members: &members };
+    create(
+        host,
+        "StarfieldShader",
+        block,
+        &[AttributeDesc::new("slot", AttributeFormat::Float)],
+        &[
+            TextureDesc {
+                name: "sprite_tex",
+                read: TextureRead::Filtered,
+                stages: ShaderStages::Fragment,
+                variants: Variants::All,
+            },
+            TextureDesc {
+                name: "density_tex",
+                read: TextureRead::Filtered,
+                stages: ShaderStages::Vertex,
+                variants: Variants::All,
+            },
+        ],
+        &shaders::STARS,
+    )
+}
+
+pub(crate) fn backdrop(host: &Host<'_>) -> Result<Program> {
+    let block = BlockDesc {
+        name: "BackdropUBO",
+        byte_size: 16,
+        members: &[BlockMember::new("color", BlockMemberType::Vec4, 0)],
+    };
+    create(host, "BackdropShader", block, &[], &[], &shaders::BACKDROP)
+}
+
+fn create(
+    host: &Host<'_>,
+    name: &str,
+    block: BlockDesc<'_>,
+    instances: &[AttributeDesc<'_>],
+    textures: &[TextureDesc<'_>],
+    sources: &shaders::Sources,
+) -> Result<Program> {
+    host.create_program(&ProgramDesc {
+        name,
+        buffers: &[BufferDesc {
+            name: "props",
+            kind: BufferKind::Uniform,
+            slot: 0,
+            stages: ShaderStages::Both,
+            variants: Variants::All,
+            block: Some(block),
+            storage_stride: 0,
+        }],
+        paint_params: None,
+        projection: ProjectionUniforms::None,
+        attributes: &[AttributeDesc::new("corner", AttributeFormat::Short2)],
+        instance_attributes: instances,
+        textures,
+        properties: &[],
+        wgsl: Some(WgslSource { vertex: sources.wgsl_vertex, fragment: sources.wgsl_fragment, prelude: "" }),
+        msl: Some(MslSource {
+            vertex_main_function: "vertexMain",
+            fragment_main_function: "fragmentMain",
+            source: sources.msl,
+            fast_math: true,
+        }),
+        glsl: Some(GlslSource { vertex: sources.glsl_vertex, fragment: sources.glsl_fragment }),
+        glsl_es: Some(GlslEsSource {
+            vertex: sources.glsl_vertex,
+            fragment: sources.glsl_fragment,
+            member_precisions: &[],
+            attribute_precisions: &[],
+            highp_samplers: &[],
+        }),
+    })
+}
+
+/// Reuse one mesh across frames, including density changes within its capacity.
+#[derive(Default)]
+pub(crate) struct Quad(Option<(ProjectionVariant, Option<u32>, Mesh)>);
+
+impl Quad {
+    pub(crate) fn mesh(&mut self, cx: &mut PrepareCx<'_, ()>, program: &Program, count: Option<u32>) -> Result<&Mesh> {
+        let variant = cx.projection_variant();
+        if !matches!(self.0, Some((v, n, _)) if v == variant && n == count) {
+            let mut res = cx.resources();
+            let corners: [[i16; 2]; 4] = [[-1, -1], [1, -1], [-1, 1], [1, 1]];
+            let vertices = res.create_vertices(bytemuck::cast_slice(&corners), 4, 4)?;
+            let indexes = res.quad_indexes()?;
+            let slots;
+            let binding;
+            let attributes = [VertexAttribute::new("slot", AttributeFormat::Float, 0)];
+            let instances = if let Some(n) = count {
+                let ranks: Vec<_> = (0..n).map(|i| i as f32).collect();
+                slots = res.create_vertices(bytemuck::cast_slice(&ranks), ranks.len(), 4)?;
+                binding = [VertexBinding { buffer: &slots, stride: 4, first_vertex: 0, attributes: &attributes }];
+                &binding[..]
+            } else {
+                &[]
+            };
+            let mesh = res.create_mesh(&MeshDesc {
+                program,
+                projection_variant: variant,
+                extra_defines: &[],
+                paint_attributes: None,
+                color_mode: ColorMode::DestinationOver,
+                cull_face_mode: CullFaceMode::DISABLED,
+                draw_mode: DrawMode::Triangles,
+                vertex_bindings: &[VertexBinding {
+                    buffer: &vertices,
+                    stride: 4,
+                    first_vertex: 0,
+                    attributes: &[VertexAttribute::new("corner", AttributeFormat::Short2, 0)],
+                }],
+                vertex_count: 4,
+                instance_bindings: instances,
+                indexes: &indexes,
+                ranges: &[DrawRange { instance_count: count.unwrap_or(1), ..DrawRange::indexes(6) }],
+                textures: &[],
+            })?;
+            self.0 = Some((variant, count, mesh));
+        }
+        self.0.as_ref().map(|(_, _, m)| m).ok_or_else(|| Error::invalid_state("missing space mesh"))
+    }
+}
+
+pub(crate) fn draw(draws: &mut Draws<'_>, program: &Program, mesh: &Mesh, props: &[u8]) -> Result<()> {
+    let mut main = draws.main();
+    main.set_block(program, "props", props)?;
+    main.push(mesh, DrawOptions { depth: DepthMode::Off, ..DrawOptions::default() }, &[])
+}

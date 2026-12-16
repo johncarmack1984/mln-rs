@@ -2963,6 +2963,7 @@ dependencies = [
  "mln-rs-plugin",
  "mln-rs-projections",
  "mln-rs-regex",
+ "mln-rs-space",
  "mln-rs-style",
  "serde",
  "serde_json",
@@ -3184,6 +3185,7 @@ dependencies = [
  "mln-rs-plugin-abi",
  "mln-rs-projections",
  "mln-rs-render-test",
+ "mln-rs-space",
  "mln-rs-style",
  "mln-rs-wire",
  "parking_lot",
@@ -3272,6 +3274,20 @@ dependencies = [
  "wgpu",
  "windows",
  "winit",
+]
+
+[[package]]
+name = "mln-rs-space"
+version = "0.0.26"
+dependencies = [
+ "bytemuck",
+ "glam",
+ "mln-rs-builtins",
+ "mln-rs-engine",
+ "mln-rs-plugin",
+ "mln-rs-render-test",
+ "mln-rs-style",
+ "rstest",
 ]
 
 [[package]]

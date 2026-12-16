@@ -1,0 +1,30 @@
+[package]
+name = "mln-rs-space"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Backdrop and starfield layer plugins for mln-rs"
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+include.workspace = true
+publish = false
+
+[lib]
+name = "mln_space"
+
+[dependencies]
+bytemuck.workspace = true
+glam.workspace = true
+mln_plugin.workspace = true
+
+[dev-dependencies]
+mln_builtins.workspace = true
+mln_engine = { workspace = true, features = ["testing"] }
+mln_style.workspace = true
+render_test.workspace = true
+rstest.workspace = true
+
+[lints]
+workspace = true

@@ -78,6 +78,7 @@ mln_regex = { package = "mln-rs-regex", path = "crates/plugins/regex", version =
 # Without its backends (its default features) unless a package asks for
 # them, so that a browser build of mln_c carries one. Internal FFI runtime; not published.
 mln_runtime = { package = "mln-rs-runtime", path = "ffi/runtime", default-features = false }
+mln_space = { package = "mln-rs-space", path = "crates/plugins/space" }
 mln_style = { package = "mln-rs-style", path = "crates/core/style", version = "=0.0.26" }
 mln_style_derive = { package = "mln-rs-style-derive", path = "crates/core/style-derive", version = "=0.0.26" }
 mln_vulkan = { package = "mln-rs-vulkan", path = "crates/backends/vulkan", version = "=0.0.26" }

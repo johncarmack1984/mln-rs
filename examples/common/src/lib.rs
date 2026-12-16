@@ -64,6 +64,7 @@ pub fn registry_with_clock(clock: OpeningHoursClock) -> Arc<Registry> {
     builder.add_layer_plugin(GltfPlugin::new()).expect("gltf registers once");
     mln_image_process::register(&mut builder).expect("image-process registers once");
     mln_particles::register(&mut builder).expect("particles registers once");
+    mln_space::register(&mut builder).expect("space registers once");
     mln_clip::register(&mut builder).expect("clip registers once");
 
     // Expression plugins

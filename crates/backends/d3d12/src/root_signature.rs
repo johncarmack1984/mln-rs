@@ -1,11 +1,10 @@
 //! The root signature of every pipeline, for the registers that
 //! `shaders::hlsl` puts the shaders' resources in: `ubo_index` as a root
 //! constant, each buffer as a root CBV or SRV (a vertex buffer that a
-//! shader reads as a storage buffer too), the textures as one table for
-//! both stages, the sampler heap as another, with the buffer of the indices
-//! in it of a draw's samplers as a root SRV, both for the pixel stage only,
-//! and naga's special constants as root constants. Binding a draw sets GPU
-//! addresses and constants only.
+//! shader reads as a storage buffer too), the textures and sampler heap as
+//! separate tables, the sampler indices as a root SRV, and naga's special
+//! constants as root constants. Both stages can sample textures. Binding a
+//! draw sets GPU addresses and constants only.
 
 use mln_gfx::gpu::GpuError;
 use mln_glsl::layout::DescriptorSetType;
@@ -16,8 +15,8 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_ROOT_PARAMETER, D3D12_ROOT_PARAMETER_0, D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
     D3D12_ROOT_PARAMETER_TYPE_CBV, D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, D3D12_ROOT_PARAMETER_TYPE_SRV,
     D3D12_ROOT_SIGNATURE_DESC, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT,
-    D3D12_SHADER_VISIBILITY_ALL, D3D12_SHADER_VISIBILITY_PIXEL, D3D12_SHADER_VISIBILITY_VERTEX,
-    D3D12SerializeRootSignature, ID3D12Device, ID3D12RootSignature,
+    D3D12_SHADER_VISIBILITY_ALL, D3D12_SHADER_VISIBILITY_VERTEX, D3D12SerializeRootSignature, ID3D12Device,
+    ID3D12RootSignature,
 };
 
 use crate::heaps::{SAMPLER_HEAP_SIZE, TABLE_SIZE};
@@ -88,7 +87,6 @@ pub(crate) fn buffer_parameter(set: u32, binding: u32) -> Option<(u32, View)> {
 /// Serializes and makes the root signature.
 pub(crate) fn create(device: &ID3D12Device) -> Result<ID3D12RootSignature, GpuError> {
     let all = D3D12_SHADER_VISIBILITY_ALL;
-    let pixel = D3D12_SHADER_VISIBILITY_PIXEL;
     let mut parameters = vec![D3D12_ROOT_PARAMETER {
         ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
         Anonymous: D3D12_ROOT_PARAMETER_0 {
@@ -100,12 +98,12 @@ pub(crate) fn create(device: &ID3D12Device) -> Result<ID3D12RootSignature, GpuEr
         },
         ShaderVisibility: all,
     }];
-    let descriptor = |kind, register, space, visibility| D3D12_ROOT_PARAMETER {
+    let descriptor = |kind, register, space| D3D12_ROOT_PARAMETER {
         ParameterType: kind,
         Anonymous: D3D12_ROOT_PARAMETER_0 {
             Descriptor: D3D12_ROOT_DESCRIPTOR { ShaderRegister: register, RegisterSpace: space },
         },
-        ShaderVisibility: visibility,
+        ShaderVisibility: all,
     };
     for set in BUFFER_SETS {
         let shape = set.buffer_shape();
@@ -115,7 +113,7 @@ pub(crate) fn create(device: &ID3D12Device) -> Result<ID3D12RootSignature, GpuEr
             } else {
                 D3D12_ROOT_PARAMETER_TYPE_CBV
             };
-            parameters.push(descriptor(kind, binding, set.set_index(), all));
+            parameters.push(descriptor(kind, binding, set.set_index()));
         }
     }
     let image_space = DescriptorSetType::DrawableImage.set_index();
@@ -142,7 +140,7 @@ pub(crate) fn create(device: &ID3D12Device) -> Result<ID3D12RootSignature, GpuEr
             OffsetInDescriptorsFromTableStart: 0,
         },
     ];
-    let table = |ranges: &[D3D12_DESCRIPTOR_RANGE], visibility| D3D12_ROOT_PARAMETER {
+    let table = |ranges: &[D3D12_DESCRIPTOR_RANGE]| D3D12_ROOT_PARAMETER {
         ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
         Anonymous: D3D12_ROOT_PARAMETER_0 {
             DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE {
@@ -150,13 +148,12 @@ pub(crate) fn create(device: &ID3D12Device) -> Result<ID3D12RootSignature, GpuEr
                 pDescriptorRanges: ranges.as_ptr(),
             },
         },
-        ShaderVisibility: visibility,
+        ShaderVisibility: all,
     };
     debug_assert_eq!(parameters.len() as u32, TEXTURE_TABLE);
-    // A vertex stage loads texels, without a sampler.
-    parameters.push(table(std::slice::from_ref(&textures), all));
-    parameters.push(descriptor(D3D12_ROOT_PARAMETER_TYPE_SRV, SAMPLER_INDEX_REGISTER, image_space, pixel));
-    parameters.push(table(&samplers, pixel));
+    parameters.push(table(std::slice::from_ref(&textures)));
+    parameters.push(descriptor(D3D12_ROOT_PARAMETER_TYPE_SRV, SAMPLER_INDEX_REGISTER, image_space));
+    parameters.push(table(&samplers));
     debug_assert_eq!(parameters.len() as u32, SPECIAL_CONSTANTS);
     parameters.push(D3D12_ROOT_PARAMETER {
         ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,

@@ -1067,6 +1067,13 @@ impl GlGpu {
 }
 
 impl Gpu for GlGpu {
+    // A native window can supply an RGB default framebuffer even though
+    // we describe its color as RGBA. Its destination alpha always reads as one.
+    #[cfg(not(target_family = "wasm"))]
+    fn preserves_alpha(&self, color: TextureId) -> bool {
+        !self.textures.get(color).is_some_and(|texture| matches!(texture.object, Object::Framebuffer(None)))
+    }
+
     fn caps(&self) -> &Caps {
         &self.caps
     }

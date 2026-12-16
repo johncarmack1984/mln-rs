@@ -414,6 +414,7 @@ pub(crate) const fn projected_point_from_wire(p: WireProjectedPoint) -> Projecte
 pub(crate) const fn color_mode_to_wire(m: ColorMode) -> WireColorMode {
     match m {
         ColorMode::AlphaBlended => WireColorMode::AlphaBlended,
+        ColorMode::DestinationOver => WireColorMode::DestinationOver,
         ColorMode::Unblended => WireColorMode::Unblended,
         ColorMode::Additive => WireColorMode::Additive,
         ColorMode::Disabled => WireColorMode::Disabled,

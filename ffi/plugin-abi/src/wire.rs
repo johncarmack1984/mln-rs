@@ -241,6 +241,7 @@ pub enum WireColorMode {
     Unblended,
     Additive,
     Disabled,
+    DestinationOver,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Wire)]

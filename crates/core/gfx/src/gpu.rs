@@ -963,6 +963,12 @@ pub struct DrawOffsets {
 pub trait Gpu {
     fn caps(&self) -> &Caps;
 
+    /// Whether a draw can read the destination alpha written by earlier
+    /// draws to this color attachment, including through fixed-function blending.
+    fn preserves_alpha(&self, _color: TextureId) -> bool {
+        true
+    }
+
     /// Makes a buffer of `desc`, whose contents are undefined until written.
     fn create_buffer(&mut self, desc: &BufferDesc<'_>) -> Result<BufferId, GpuError>;
     /// Writes `data` at `offset` bytes into `buffer`. `offset` and the

@@ -128,6 +128,19 @@ impl ColorMode {
         }
     }
 
+    /// Premultiplied destination over source, including the alpha channel.
+    #[must_use]
+    pub fn destination_over() -> ColorMode {
+        ColorMode {
+            blend_function: BlendFunction::Add(LinearBlend {
+                src_factor: ColorBlendFactorType::OneMinusDstAlpha,
+                dst_factor: ColorBlendFactorType::One,
+            }),
+            blend_color: Rgba::default(),
+            mask: Self::ALL,
+        }
+    }
+
     #[must_use]
     pub fn additive() -> ColorMode {
         ColorMode {

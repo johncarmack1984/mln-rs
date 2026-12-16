@@ -47,6 +47,7 @@ mln_image_process.workspace = true
 mln_location_puck.workspace = true
 mln_ngon.workspace = true
 mln_projections.workspace = true
+mln_space.workspace = true
 mln_style.workspace = true
 parking_lot.workspace = true
 render_test.workspace = true

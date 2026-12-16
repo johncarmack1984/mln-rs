@@ -1,0 +1,58 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 384,
+      "height": 256,
+      "maxPitch": 85,
+      "operations": [
+        ["addImage", "mask", "density.png"],
+        ["addImage", "spark", "spark.png"],
+        [
+          "addImage",
+          "diamond",
+          "diamond.png",
+          {
+            "sdf": true
+          }
+        ],
+        ["wait"]
+      ]
+    }
+  },
+  "sources": {},
+  "layers": [
+    {
+      "id": "big",
+      "type": "org.maplibre.starfield",
+      "paint": {
+        "star-image": "spark",
+        "star-density": 160,
+        "star-size": 12
+      }
+    },
+    {
+      "id": "dust",
+      "type": "org.maplibre.starfield",
+      "paint": {
+        "star-density-image": "mask",
+        "star-image": "diamond",
+        "star-color": "#82bbff",
+        "star-density": 1200,
+        "star-size": 9,
+        "star-seed": 22
+      }
+    },
+    {
+      "id": "space",
+      "type": "org.maplibre.backdrop",
+      "paint": {
+        "backdrop-color": "#070821"
+      }
+    }
+  ],
+  "zoom": 0,
+  "projection": {
+    "type": "globe"
+  }
+}

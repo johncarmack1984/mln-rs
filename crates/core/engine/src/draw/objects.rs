@@ -853,6 +853,13 @@ impl DrawObjects {
         }
     }
 
+    pub(crate) fn reads_destination_alpha(&self) -> bool {
+        use mln_gfx::types::ColorBlendFactorType::{DstAlpha, OneMinusDstAlpha, SrcAlphaSaturate};
+        let blend = self.color_mode.blend_function;
+        matches!(blend.src_factor(), DstAlpha | OneMinusDstAlpha | SrcAlphaSaturate)
+            || matches!(blend.dst_factor(), DstAlpha | OneMinusDstAlpha)
+    }
+
     /// Blends as `color_mode` says from the next draw on.
     pub(crate) fn set_color_mode(&mut self, color_mode: ColorMode) {
         if self.color_mode != color_mode {
