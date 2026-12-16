@@ -20,7 +20,9 @@ mise run web:dev    # Vite's dev server, from the sources
 (web/, TypeScript) into dist/. The default `dev-opt` profile builds optimized
 code with debug checks and keeps symbol names for debugging and profiling. Use
 `--profile dev` for unoptimized debugging, or `--profile release` for the
-size-optimized build GitHub Pages deploys.
+size-optimized build GitHub Pages deploys. Release builds use the pinned Rust
+nightly to rebuild the standard library for size. `mise install` installs that
+toolchain and its `rust-src` component.
 
 `pnpm -C examples/web typecheck` checks the page's TypeScript, and
 `pnpm -C examples/web test` checks how it tells a mouse wheel from a trackpad

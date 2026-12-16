@@ -16,10 +16,10 @@
 # which every browser with WebGPU supports, shrinking the module and offsetting
 # `HOT_CRATES`'s size cost. WebGL2 fallback builds (`c-gl`, `demo-webgl`, and
 # the demo's shared shaper) leave `simd128` off so older WebGL2 browsers such
-# as Safari 15.0–16.3 can still instantiate them. A release build is made
-# small, opt-level "s", except for the leaf crates whose hot loops decode,
-# decompress and triangulate tiles (`HOT_CRATES`), which take opt-level 3;
-# then wasm-opt when it's bound.
+# as Safari 15.0–16.3 can still instantiate them. Release builds optimize
+# std for size and use opt-level "s" except for the leaf crates whose hot
+# loops decode, decompress and triangulate tiles (`HOT_CRATES`), which take
+# opt-level 3.
 #
 # `web_bind <target dir> <profile> <crate> <out dir> [flag]...` makes
 # wasm-bindgen's output for a crate's module into the out directory. In a
@@ -37,7 +37,8 @@
 HOT_CRATES=(earcut fast-mvt zlib-rs)
 
 web_build() {
-    local checkout="$1" target="$2" profile="$3" build="$4" packages config=() crate simd=false
+    local checkout="$1" target="$2" profile="$3" build="$4"
+    local packages cargo=(cargo) config=() crate simd=false
     shift 4
     case "$build" in
         c-webgpu)
@@ -63,8 +64,9 @@ web_build() {
         # Fail before the build, not after it.
         command -v wasm-opt > /dev/null ||
             { echo "error: wasm-opt not found: put binaryen's wasm-opt on the PATH (examples/web/README.md)" >&2; return 1; }
-        # For these builds only: the wasm32 target has its own directory, so
-        # native release builds keep theirs.
+        # Only nightly can rebuild std with its smaller implementations.
+        cargo+=("+$MLN_NIGHTLY")
+        config+=("-Zbuild-std=std,panic_abort" -Zbuild-std-features=optimize_for_size)
         local -x CARGO_PROFILE_RELEASE_OPT_LEVEL=s
         for crate in "${HOT_CRATES[@]}"; do
             config+=(--config "profile.release.package.\"$crate\".opt-level=3")
@@ -76,7 +78,7 @@ web_build() {
     if [[ "$simd" == true ]]; then
         RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-feature=+simd128"
     fi
-    cargo build --profile "$profile" --target wasm32-unknown-unknown "${packages[@]}" ${config[@]+"${config[@]}"} "$@" \
+    "${cargo[@]}" build --profile "$profile" --target wasm32-unknown-unknown "${packages[@]}" ${config[@]+"${config[@]}"} "$@" \
         --manifest-path "$checkout/Cargo.toml" --target-dir "$target"
 }
 

@@ -136,7 +136,7 @@ angle_version = "chromium-7151_rev1"
 angle = "{{ xdg_cache_home }}/mln-rs/angle-{{ vars.angle_version }}"
 
 [hooks]
-# The nightly rustfmt that dprint runs.
+# Nightly rustfmt for dprint and rust-src for builds of std.
 postinstall = "mise run install-nightly"
 
 [env]
@@ -145,10 +145,9 @@ postinstall = "mise run install-nightly"
 # checks as CI does.
 CARGO_BUILD_WARNINGS = "{% if get_env(name='CARGO_BUILD_WARNINGS', default='') != '' %}{{ get_env(name='CARGO_BUILD_WARNINGS') }}{% elif get_env(name='CI', default='') != '' %}deny{% else %}warn{% endif %}"
 RUST_BACKTRACE = "{% if get_env(name='RUST_BACKTRACE', default='') != '' %}{{ get_env(name='RUST_BACKTRACE') }}{% elif get_env(name='CI', default='') != '' %}1{% else %}0{% endif %}"
-# The nightly whose rustfmt dprint runs (its import options,
-# imports_granularity and group_imports, are unstable), and that builds the
-# sanitizer tests and runs udeps. Pinned so every machine formats alike: bump
-# it on purpose, with the one in .config/dprint.jsonc, then run `mise run fix`.
+# Web releases and sanitizer tests rebuild std with this nightly. It also
+# runs udeps and provides rustfmt's unstable import options for dprint.
+# Bump it together with the pin in .config/dprint.jsonc, then run `mise run fix`.
 MLN_NIGHTLY = "nightly-2026-11-04"
 
 [tasks.check]
@@ -224,9 +223,9 @@ description = "Regenerate the style layer code (crates/core/style) from the styl
 run = "cargo run -p mln-rs-style-codegen -- --spec tools/style-codegen/v8.json --out crates/core/style/src"
 
 [tasks.install-nightly]
-description = "Install the nightly rustfmt that MLN_NIGHTLY names, for its unstable import options"
+description = "Install the pinned nightly with rustfmt and the standard library sources"
 hide = true
-run = "rustup toolchain install {{env.MLN_NIGHTLY}} --profile minimal --component rustfmt --no-self-update"
+run = "rustup toolchain install {{env.MLN_NIGHTLY}} --profile minimal --component rustfmt,rust-src --no-self-update"
 
 [tasks.licenses]
 description = "Check every dependency's license against .cargo/deny.toml"
