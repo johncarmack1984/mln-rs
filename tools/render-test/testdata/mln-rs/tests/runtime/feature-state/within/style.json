@@ -1,0 +1,103 @@
+{
+  "version": 8,
+  "zoom": 2,
+  "metadata": {
+    "test": {
+      "width": 96,
+      "height": 96,
+      "operations": [
+        [
+          "wait"
+        ],
+        [
+          "setFeatureState",
+          {
+            "source": "geojson",
+            "id": 1
+          },
+          {
+            "active": true
+          }
+        ],
+        [
+          "wait"
+        ]
+      ],
+      "description": "Setting active turns the point inside the polygon from blue to green. A point outside would be red."
+    }
+  },
+  "sources": {
+    "geojson": {
+      "type": "geojson",
+      "data": {
+        "type": "Feature",
+        "id": 1,
+        "properties": {},
+        "geometry": {
+          "type": "Point",
+          "coordinates": [
+            0,
+            0
+          ]
+        }
+      }
+    }
+  },
+  "layers": [
+    {
+      "id": "dots",
+      "source": "geojson",
+      "type": "circle",
+      "paint": {
+        "circle-radius": 25,
+        "circle-color": [
+          "case",
+          [
+            "within",
+            {
+              "type": "Polygon",
+              "coordinates": [
+                [
+                  [
+                    -5,
+                    -5
+                  ],
+                  [
+                    5,
+                    -5
+                  ],
+                  [
+                    5,
+                    5
+                  ],
+                  [
+                    -5,
+                    5
+                  ],
+                  [
+                    -5,
+                    -5
+                  ]
+                ]
+              ]
+            }
+          ],
+          [
+            "case",
+            [
+              "boolean",
+              [
+                "feature-state",
+                "active"
+              ],
+              false
+            ],
+            "#00ff00",
+            "#0000ff"
+          ],
+          "#ff0000"
+        ]
+      }
+    }
+  ]
+}

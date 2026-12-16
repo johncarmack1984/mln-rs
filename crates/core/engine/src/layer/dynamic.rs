@@ -2114,7 +2114,7 @@ mod tests {
         props.insert("r".to_owned(), FeatureValue::Double(12.0));
         let feature = StubFeature { id: Identifier::Uint(7), props: props.clone() };
         let canonical = CanonicalTileID::new(4, 0, 0);
-        let world = WorldMapping::new(Arc::new(Crs::identity()));
+        let world = style.world();
         let positions = ImagePositions::default();
         binders.populate(&crate::layer::binders::PopulateContext {
             feature: &feature,
@@ -2374,7 +2374,7 @@ mod tests {
         props.insert("k".to_owned(), FeatureValue::String("beta".to_owned()));
         let feature = StubFeature { id: Identifier::Uint(42), props: props.clone() };
         let canonical = CanonicalTileID::new(4, 0, 0);
-        let world = WorldMapping::new(Arc::new(Crs::identity()));
+        let world = style.world();
         let positions = ImagePositions::default();
         binders.populate(&crate::layer::binders::PopulateContext {
             feature: &feature,

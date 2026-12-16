@@ -1,0 +1,136 @@
+{
+  "version": 8,
+  "zoom": 12.5,
+  "metadata": {
+    "test": {
+      "width": 96,
+      "height": 96,
+      "operations": [
+        [
+          "wait"
+        ],
+        [
+          "setFeatureState",
+          {
+            "source": "geojson",
+            "id": 1
+          },
+          {
+            "active": true
+          }
+        ],
+        [
+          "wait"
+        ]
+      ],
+      "description": "After the state change the point is still within ten meters of its location in the National Grid projection. Its radius interpolates from 20 to 30."
+    }
+  },
+  "sources": {
+    "geojson": {
+      "type": "geojson",
+      "data": {
+        "type": "Feature",
+        "id": 1,
+        "properties": {},
+        "geometry": {
+          "type": "Point",
+          "coordinates": [
+            -1.5,
+            52
+          ]
+        }
+      }
+    }
+  },
+  "layers": [
+    {
+      "id": "dots",
+      "source": "geojson",
+      "type": "circle",
+      "paint": {
+        "circle-radius": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          12,
+          [
+            "case",
+            [
+              "<",
+              [
+                "distance",
+                {
+                  "type": "Point",
+                  "coordinates": [
+                    -1.5,
+                    52
+                  ]
+                }
+              ],
+              10
+            ],
+            [
+              "case",
+              [
+                "boolean",
+                [
+                  "feature-state",
+                  "active"
+                ],
+                false
+              ],
+              20,
+              5
+            ],
+            1
+          ],
+          13,
+          [
+            "case",
+            [
+              "<",
+              [
+                "distance",
+                {
+                  "type": "Point",
+                  "coordinates": [
+                    -1.5,
+                    52
+                  ]
+                }
+              ],
+              10
+            ],
+            [
+              "case",
+              [
+                "boolean",
+                [
+                  "feature-state",
+                  "active"
+                ],
+                false
+              ],
+              30,
+              5
+            ],
+            1
+          ]
+        ],
+        "circle-color": "#00ff00"
+      }
+    }
+  ],
+  "center": [
+    -1.5,
+    52
+  ],
+  "projection": {
+    "type": "EPSG:27700"
+  }
+}

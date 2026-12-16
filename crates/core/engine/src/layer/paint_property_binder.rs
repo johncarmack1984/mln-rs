@@ -41,7 +41,25 @@ pub(crate) struct FeatureVertexRange {
 /// on feature state. A layout adds features in tile order, not id order. It
 /// is written in id order (`mln_wire::sorted`), so that a bucket always
 /// encodes to the same bytes.
-pub(crate) type FeatureVertexRangeMap = HashMap<String, Vec<FeatureVertexRange>>;
+#[derive(Clone, Debug, mln_wire::Wire)]
+pub(crate) struct FeatureVertexRanges {
+    canonical: CanonicalTileID,
+    world: WorldMapping,
+    #[wire(with = "mln_wire::sorted::map")]
+    ranges: HashMap<String, Vec<FeatureVertexRange>>,
+}
+
+impl FeatureVertexRanges {
+    /// Keep the coordinate system with the vertices that need reevaluation.
+    /// A binder that never reads feature state needs neither.
+    fn record(map: &mut Option<Box<Self>>, cx: &PopulateContext<'_>, start: usize) {
+        let Some(id) = feature_id_to_string(&cx.feature.id()) else { return };
+        let map = map.get_or_insert_with(|| {
+            Box::new(Self { canonical: *cx.canonical, world: cx.world.clone(), ranges: HashMap::default() })
+        });
+        map.ranges.entry(id).or_default().push(FeatureVertexRange { feature_index: cx.index, start, end: cx.length });
+    }
+}
 
 /// The data-driven attribute values of all the binders of one
 /// `paint_property_binders!` struct, one interleaved vertex per layout
@@ -207,16 +225,14 @@ pub(crate) enum PaintPropertyBinderKind<T> {
     SourceFunction {
         expression: PropertyExpression<T>,
         default_value: T,
-        #[wire(with = "mln_wire::sorted::map")]
-        feature_map: FeatureVertexRangeMap,
+        feature_map: Option<Box<FeatureVertexRanges>>,
         vertex_data: InterleavedVertexData,
     },
     CompositeFunction {
         expression: PropertyExpression<T>,
         default_value: T,
         zoom_range: Range<f32>,
-        #[wire(with = "mln_wire::sorted::map")]
-        feature_map: FeatureVertexRangeMap,
+        feature_map: Option<Box<FeatureVertexRanges>>,
         vertex_data: InterleavedVertexData,
     },
 }
@@ -251,40 +267,37 @@ impl<T> PaintPropertyBinderKind<T> {
     }
 }
 
-impl<T: BinderValue> PaintPropertyBinderKind<T> {
-    fn update_vertex_vector(
+impl<T: Clone + ValueConverter> PaintPropertyBinderKind<T> {
+    /// Reevaluate each changed feature at the same tile and zoom stops
+    /// as in layout. A source function has only the first value.
+    fn update(
         &self,
-        statistics: &mut PaintPropertyStatistics<T>,
-        buffer: &mut InterleavedVertexBuffer,
-        vertex_offset: usize,
-        range: &FeatureVertexRange,
-        feature: &dyn GeometryTileFeature,
-        state: &mln_style::feature::FeatureState,
+        states: &crate::layer::bucket::FeatureStates,
+        layer: &TileLayer<'_>,
+        mut write: impl FnMut(std::ops::Range<usize>, T, Option<T>),
     ) {
-        match self {
-            Self::Constant { .. } => {}
-            Self::SourceFunction { expression, default_value, .. } => {
-                let evaluated = expression.evaluate(
-                    &EvaluationContext::from_feature(Some(feature)).with_feature_state(Some(state)),
-                    default_value.clone(),
-                );
-                statistics.add(&evaluated);
-                let value = evaluated.attribute_value();
-                buffer.fill(range.start..range.end, vertex_offset, bytemuck::cast_slice(&value[..T::DIMENSIONS]));
+        let (expression, default_value, feature_map, zoom) = match self {
+            Self::Constant { .. } => return,
+            Self::SourceFunction { expression, default_value, feature_map, .. } => {
+                (expression, default_value, feature_map, None)
             }
-            Self::CompositeFunction { expression, default_value, zoom_range, .. } => {
-                let min = expression.evaluate(
-                    &EvaluationContext::with_zoom_feature_state(f64::from(zoom_range.min), Some(feature), Some(state)),
-                    default_value.clone(),
-                );
-                let max = expression.evaluate(
-                    &EvaluationContext::with_zoom_feature_state(f64::from(zoom_range.max), Some(feature), Some(state)),
-                    default_value.clone(),
-                );
-                statistics.add(&min);
-                statistics.add(&max);
-                let value = zoom_stop_values(&min, &max);
-                buffer.fill(range.start..range.end, vertex_offset, bytemuck::cast_slice(&value[..2 * T::DIMENSIONS]));
+            Self::CompositeFunction { expression, default_value, feature_map, zoom_range, .. } => {
+                (expression, default_value, feature_map, Some(zoom_range))
+            }
+        };
+        let Some(map) = feature_map else { return };
+        for (id, state) in states {
+            let Some(positions) = map.ranges.get(id) else { continue };
+            for pos in positions {
+                let Ok(feature) = layer.feature(pos.feature_index) else { continue };
+                let inputs = EvaluationContext::from_feature(Some(&feature))
+                    .with_feature_state(Some(state))
+                    .with_canonical_tile_id(Some(&map.canonical))
+                    .with_world(Some(&map.world));
+                let evaluate = |zoom| expression.evaluate(&EvaluationContext { zoom, ..inputs }, default_value.clone());
+                let min = evaluate(zoom.map(|range| f64::from(range.min)));
+                let max = zoom.map(|range| evaluate(Some(f64::from(range.max))));
+                write(pos.start..pos.end, min, max);
             }
         }
     }
@@ -313,7 +326,7 @@ impl<T: BinderValue> PaintPropertyBinder<T> {
                     PaintPropertyBinderKind::SourceFunction {
                         expression: expression.clone(),
                         default_value,
-                        feature_map: FeatureVertexRangeMap::default(),
+                        feature_map: None,
                         vertex_data: InterleavedVertexData::Uninitialized,
                     }
                 } else {
@@ -321,7 +334,7 @@ impl<T: BinderValue> PaintPropertyBinder<T> {
                         expression: expression.clone(),
                         default_value,
                         zoom_range: Range::new(zoom, zoom + 1.0),
-                        feature_map: FeatureVertexRangeMap::default(),
+                        feature_map: None,
                         vertex_data: InterleavedVertexData::Uninitialized,
                     }
                 }
@@ -366,25 +379,20 @@ impl<T: BinderValue> PaintPropertyBinder<T> {
         matches!(self.kind, PaintPropertyBinderKind::CompositeFunction { .. })
     }
 
-    /// Writes the values of `feature`, the feature at `index`, into
-    /// `buffer` for the vertices up to `length`, evaluated with the feature
-    /// and `inputs`: its tile and world and the formatted section of its
-    /// text.
-    pub(crate) fn populate_vertex_vector(
-        &mut self,
-        buffer: &mut InterleavedVertexBuffer,
-        feature: &dyn GeometryTileFeature,
-        length: usize,
-        index: usize,
-        inputs: &EvaluationContext<'_>,
-    ) {
+    fn populate_vertex_vector(&mut self, buffer: &mut InterleavedVertexBuffer, cx: &PopulateContext<'_>) {
+        let feature = cx.feature;
+        let length = cx.length;
+        let inputs = EvaluationContext::default()
+            .with_formatted_section(Some(cx.formatted_section))
+            .with_canonical_tile_id(Some(cx.canonical))
+            .with_world(Some(cx.world));
         let Some(vertex_offset) = self.kind.vertex_offset() else { return };
         let elements = self.vertex_count(buffer);
         let (expression, feature_map) = match &mut self.kind {
             PaintPropertyBinderKind::Constant { .. } => return,
             PaintPropertyBinderKind::SourceFunction { expression, default_value, feature_map, .. } => {
-                let evaluated = expression
-                    .evaluate(&EvaluationContext { feature: Some(feature), ..*inputs }, default_value.clone());
+                let evaluated =
+                    expression.evaluate(&EvaluationContext { feature: Some(feature), ..inputs }, default_value.clone());
                 self.statistics.add(&evaluated);
                 let value = evaluated.attribute_value();
                 // The base attribute only.
@@ -395,7 +403,7 @@ impl<T: BinderValue> PaintPropertyBinder<T> {
                 expression, default_value, zoom_range, feature_map, ..
             } => {
                 let at =
-                    |zoom: f32| EvaluationContext { zoom: Some(f64::from(zoom)), feature: Some(feature), ..*inputs };
+                    |zoom: f32| EvaluationContext { zoom: Some(f64::from(zoom)), feature: Some(feature), ..inputs };
                 let min = expression.evaluate(&at(zoom_range.min), default_value.clone());
                 let max = expression.evaluate(&at(zoom_range.max), default_value.clone());
                 self.statistics.add(&min);
@@ -405,46 +413,8 @@ impl<T: BinderValue> PaintPropertyBinder<T> {
                 (expression, feature_map)
             }
         };
-        // Only a feature state change rewrites the values, so only a binder
-        // that depends on feature state needs to find a feature's vertices.
-        if expression.expression().has(Dependency::FEATURE_STATE)
-            && let Some(id_str) = feature_id_to_string(&feature.id())
-        {
-            feature_map.entry(id_str).or_default().push(FeatureVertexRange {
-                feature_index: index,
-                start: elements,
-                end: length,
-            });
-        }
-    }
-
-    pub(crate) fn update_vertex_vectors(
-        &mut self,
-        buffer: &mut InterleavedVertexBuffer,
-        states: &crate::layer::bucket::FeatureStates,
-        layer: &TileLayer<'_>,
-    ) {
-        let Self { kind, statistics } = self;
-        let (feature_map, vertex_data) = match &*kind {
-            PaintPropertyBinderKind::Constant { .. } => return,
-            PaintPropertyBinderKind::SourceFunction { feature_map, vertex_data, .. }
-            | PaintPropertyBinderKind::CompositeFunction { feature_map, vertex_data, .. } => (feature_map, vertex_data),
-        };
-        let Some(vertex_offset) = vertex_data.offset() else {
-            return;
-        };
-        for (id, state) in states {
-            let Some(positions) = feature_map.get(id) else {
-                continue;
-            };
-            for pos in positions {
-                // The worker read the feature from the same data, so it
-                // can be read again.
-                let Ok(feature) = layer.feature(pos.feature_index) else {
-                    continue;
-                };
-                kind.update_vertex_vector(statistics, buffer, vertex_offset, pos, &feature, state);
-            }
+        if expression.expression().has(Dependency::FEATURE_STATE) {
+            FeatureVertexRanges::record(feature_map, cx, elements);
         }
     }
 
@@ -528,7 +498,7 @@ impl EnumPaintPropertyBinder {
                     PaintPropertyBinderKind::SourceFunction {
                         expression: expression.clone(),
                         default_value: default.clone(),
-                        feature_map: FeatureVertexRangeMap::default(),
+                        feature_map: None,
                         vertex_data: InterleavedVertexData::Uninitialized,
                     }
                 } else {
@@ -536,7 +506,7 @@ impl EnumPaintPropertyBinder {
                         expression: expression.clone(),
                         default_value: default.clone(),
                         zoom_range: Range::new(zoom, zoom + 1.0),
-                        feature_map: FeatureVertexRangeMap::default(),
+                        feature_map: None,
                         vertex_data: InterleavedVertexData::Uninitialized,
                     }
                 }
@@ -609,14 +579,8 @@ impl PaintPropertyBinderBase for EnumPaintPropertyBinder {
                 (expression, feature_map)
             }
         };
-        if expression.expression().has(Dependency::FEATURE_STATE)
-            && let Some(id_str) = feature_id_to_string(&cx.feature.id())
-        {
-            feature_map.entry(id_str).or_default().push(FeatureVertexRange {
-                feature_index: cx.index,
-                start: elements,
-                end: cx.length,
-            });
+        if expression.expression().has(Dependency::FEATURE_STATE) {
+            FeatureVertexRanges::record(feature_map, cx, elements);
         }
     }
 
@@ -626,54 +590,15 @@ impl PaintPropertyBinderBase for EnumPaintPropertyBinder {
         states: &crate::layer::bucket::FeatureStates,
         layer: &TileLayer<'_>,
     ) {
-        let Some(vertex_offset) = self.kind.vertex_offset() else { return };
-        let (feature_map, is_composite) = match &self.kind {
-            PaintPropertyBinderKind::Constant { .. } => return,
-            PaintPropertyBinderKind::SourceFunction { feature_map, .. } => (feature_map, false),
-            PaintPropertyBinderKind::CompositeFunction { feature_map, .. } => (feature_map, true),
-        };
-        for (id, state) in states {
-            let Some(positions) = feature_map.get(id) else {
-                continue;
-            };
-            for pos in positions {
-                let Ok(feature) = layer.feature(pos.feature_index) else {
-                    continue;
-                };
-                if is_composite {
-                    if let PaintPropertyBinderKind::CompositeFunction {
-                        expression, default_value, zoom_range, ..
-                    } = &self.kind
-                    {
-                        let min = expression.evaluate(
-                            &EvaluationContext::with_zoom_feature_state(
-                                f64::from(zoom_range.min),
-                                Some(&feature),
-                                Some(state),
-                            ),
-                            default_value.clone(),
-                        );
-                        let max = expression.evaluate(
-                            &EvaluationContext::with_zoom_feature_state(
-                                f64::from(zoom_range.max),
-                                Some(&feature),
-                                Some(state),
-                            ),
-                            default_value.clone(),
-                        );
-                        let vals = [self.resolve(&min), self.resolve(&max)];
-                        buffer.fill(pos.start..pos.end, vertex_offset, bytemuck::cast_slice(&vals));
-                    }
-                } else if let PaintPropertyBinderKind::SourceFunction { expression, default_value, .. } = &self.kind {
-                    let evaluated = expression.evaluate(
-                        &EvaluationContext::from_feature(Some(&feature)).with_feature_state(Some(state)),
-                        default_value.clone(),
-                    );
-                    let val = [self.resolve(&evaluated)];
-                    buffer.fill(pos.start..pos.end, vertex_offset, bytemuck::cast_slice(&val));
-                }
+        let Some(offset) = self.kind.vertex_offset() else { return };
+        self.kind.update(states, layer, |range, min, max| {
+            let first = self.resolve(&min);
+            if let Some(max) = max {
+                buffer.fill(range, offset, bytemuck::cast_slice(&[first, self.resolve(&max)]));
+            } else {
+                buffer.fill(range, offset, bytemuck::bytes_of(&first));
             }
-        }
+        });
     }
 
     fn depends_on_feature_state(&self) -> bool {
@@ -910,11 +835,7 @@ impl<T: BinderValue> PaintPropertyBinderBase for PaintPropertyBinder<T> {
     /// Writes the values of `cx.feature`, the feature at `cx.index`, into
     /// `buffer` for the vertices up to `cx.length`.
     fn populate(&mut self, buffer: &mut InterleavedVertexBuffer, cx: &PopulateContext<'_>) {
-        let inputs = EvaluationContext::default()
-            .with_formatted_section(Some(cx.formatted_section))
-            .with_canonical_tile_id(Some(cx.canonical))
-            .with_world(Some(cx.world));
-        self.populate_vertex_vector(buffer, cx.feature, cx.length, cx.index, &inputs);
+        self.populate_vertex_vector(buffer, cx);
     }
     fn update_vectors(
         &mut self,
@@ -922,7 +843,18 @@ impl<T: BinderValue> PaintPropertyBinderBase for PaintPropertyBinder<T> {
         states: &crate::layer::bucket::FeatureStates,
         layer: &TileLayer<'_>,
     ) {
-        self.update_vertex_vectors(buffer, states, layer);
+        let Some(offset) = self.kind.vertex_offset() else { return };
+        self.kind.update(states, layer, |range, min, max| {
+            self.statistics.add(&min);
+            if let Some(max) = max {
+                self.statistics.add(&max);
+                let values = zoom_stop_values(&min, &max);
+                buffer.fill(range, offset, bytemuck::cast_slice(&values[..2 * T::DIMENSIONS]));
+            } else {
+                let values = min.attribute_value();
+                buffer.fill(range, offset, bytemuck::cast_slice(&values[..T::DIMENSIONS]));
+            }
+        });
     }
     fn depends_on_feature_state(&self) -> bool {
         match &self.kind {
