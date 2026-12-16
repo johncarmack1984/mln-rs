@@ -411,8 +411,7 @@ impl FillExtrusionBucket {
     /// the lines the tile was clipped at have no walls, and neither do rings
     /// in the tile's buffer, which the neighbouring tile draws. With rounded
     /// corners, the walls of an arc share their normals.
-    fn add_outline<R: AsRef<[Point<i16>]>>(&mut self, polygon: &[R]) {
-        let rounded = *self.layout.fill_extrusion_rounded_corner_distance.uniform() > 0.0;
+    fn add_outline<R: AsRef<[Point<i16>]>>(&mut self, polygon: &[R], rounded: bool) {
         let vertices = self.vertices.get_mut();
         for ring in polygon {
             let ring = ring.as_ref();
@@ -447,11 +446,12 @@ impl FillExtrusionBucket {
     fn add_polygon<R: AsRef<[Point<i16>]>>(
         &mut self,
         polygon: &[R],
+        rounded: bool,
         roof: Option<&SubdividedPolygon>,
         tessellator: &mut Tessellator,
     ) {
         let first = self.vertices.len();
-        self.add_outline(polygon);
+        self.add_outline(polygon, rounded);
         let vertices = self.vertices.get_mut();
         let mut triangles = Indexed { indexes: self.triangles.get_mut(), segments: &mut self.triangle_segments };
         // A roof vertex of its own draws no wall.
@@ -519,16 +519,16 @@ impl FillExtrusionBucket {
         tessellator: &mut Tessellator,
     ) {
         let flat = style.shape == FillExtrusionRoofShapeType::Flat;
+        let distance = f64::from(*self.layout.fill_extrusion_rounded_corner_distance.uniform());
+        let rounded = flat && distance > 0.0;
         for mut polygon in classify_rings(geometry) {
             // Optimize polygons with many interior rings for earcut
             // tessellation.
             limit_holes(&mut polygon, 500);
             let centroid = polygon_centroid(&polygon);
 
-            // Only a flat roof's corners are rounded.
-            let rounded_corner_distance = f64::from(*self.layout.fill_extrusion_rounded_corner_distance.uniform());
-            if rounded_corner_distance > 0.0 && flat {
-                polygon = round_polygon_corners(&polygon, rounded_corner_distance * self.units_per_meter);
+            if rounded {
+                polygon = round_polygon_corners(&polygon, distance * self.units_per_meter);
             }
 
             // The neighbouring tile draws a polygon that lies in this tile's
@@ -548,9 +548,9 @@ impl FillExtrusionBucket {
                 let subdivided_rings: Vec<GeometryCoordinates> =
                     polygon.iter().map(|ring| subdivide_vertex_line(ring, granularity, true)).collect();
                 let roof = subdivide_polygon(&polygon, canonical, granularity, false, tessellator);
-                self.add_polygon(&subdivided_rings, Some(&roof), tessellator);
+                self.add_polygon(&subdivided_rings, rounded, Some(&roof), tessellator);
             } else {
-                self.add_polygon(&polygon[..], None, tessellator);
+                self.add_polygon(&polygon[..], rounded, None, tessellator);
             }
             // A flat roof's vertices in a bucket with roofs that aren't.
             if self.has_pitched_roofs() {
@@ -586,7 +586,7 @@ impl FillExtrusionBucket {
         let first = self.vertices.len();
         // The vertices before this roof are those of flat roofs.
         self.roofs.get_mut().resize(first, FillExtrusionRoofVertex::default());
-        self.add_outline(&built.outline);
+        self.add_outline(&built.outline, false);
         let roofs = self.roofs.get_mut();
         for (_, rises) in built.rings() {
             roofs.extend(rises.iter().enumerate().map(|(i, &rise)| {
