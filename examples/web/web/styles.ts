@@ -7,7 +7,9 @@
 //
 // The satellite styles inline VersaTiles' satellite style to mark its tileset
 // `sparse`: it leaves out high-zoom tiles where it has no imagery, and a
-// lower zoom's tiles stand in for them.
+// lower zoom's tiles stand in for them. Mapterhorn's terrain source is
+// `sparse` for the same reason: it has tiles past zoom 12 only where it has
+// finer elevation data.
 
 import type {
   HillshadeLayerSpecification,

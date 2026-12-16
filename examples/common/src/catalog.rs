@@ -240,6 +240,14 @@ mod tests {
         assert_eq!(liberty_3d.hillshade.expect("Liberty 3D's hillshade").before.as_deref(), Some("building"));
         assert!(liberty_3d.sky.is_some());
 
+        // Mapterhorn has tiles past zoom 12 only where it has finer data: a
+        // lower zoom's tiles stand in for the ones it leaves out.
+        for key in ["satellite-3d", "liberty-3d"] {
+            let terrain = style_for(key).terrain.expect("a 3D style's terrain");
+            let source: serde_json::Value = serde_json::from_str(&terrain.source).unwrap();
+            assert_eq!(source["sparse"], true, "style {key} terrain source: {source}");
+        }
+
         let arctic = StyleCamera { center: LatLng::new(78.0, -40.0).unwrap(), zoom: 1.2 };
         assert_eq!(style_for("arctic").camera, Some(arctic));
         assert_eq!(default.camera, None);
