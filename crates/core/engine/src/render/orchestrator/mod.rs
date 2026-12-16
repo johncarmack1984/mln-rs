@@ -180,8 +180,10 @@ impl RenderOrchestrator {
     /// An orchestrator whose background work runs in a group of its own on
     /// `pool`, which its drop waits for, and whose tiles and glyphs call
     /// `waker` for an update (see `Renderer::with_glyph_cache`).
+    #[expect(clippy::too_many_arguments, reason = "the renderer supplies the device limit and the shared services")]
     pub(crate) fn new(
         background_layer_as_color: bool,
+        max_texture_size: u32,
         local_glyphs: LocalGlyphs,
         glyph_cache: Arc<GlyphCache>,
         font_face_engine: Arc<dyn crate::text::font_face_engine::FontFaceEngine>,
@@ -202,6 +204,7 @@ impl RenderOrchestrator {
             Box::new(pool_workers),
             glyph_store,
             ImageStore::default(),
+            max_texture_size,
             Arc::clone(&registry),
             drops.clone(),
             waker,

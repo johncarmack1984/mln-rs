@@ -518,7 +518,7 @@ fn resolve(
         .cloned()
         .collect();
 
-    let mut atlas = DynamicTextureAtlas::new();
+    let mut atlas = DynamicTextureAtlas::default();
     let glyph_page = atlas.pack_glyphs(&glyphs);
     let image_page = atlas.pack_images(&icons, &patterns);
     Ok(Resolved {

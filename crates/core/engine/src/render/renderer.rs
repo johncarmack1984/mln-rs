@@ -219,6 +219,7 @@ impl Renderer {
             compiles: ShaderCompiles::new(pool),
             orchestrator: RenderOrchestrator::new(
                 true,
+                gpu.caps().max_texture_size,
                 local_glyphs,
                 glyph_cache,
                 font_face_engine,

@@ -473,6 +473,21 @@ fn a_missing_image_resolves_as_missing_in_the_next_update() {
     assert!(test.shows_layout());
 }
 
+#[test]
+fn an_icon_that_exceeds_the_device_limit_leaves_the_tile_renderable() {
+    let manual = Manual::default();
+    let mut test = Test::new(Box::new(manual.clone()), &["marker"]);
+    *test.tile.store.atlas() = crate::draw::dynamic_texture_atlas::DynamicTextureAtlas::new(4);
+    test.load(&[icons(&json!("marker"), 1.0)]);
+    for _ in 0..2 {
+        test.update();
+        manual.run();
+    }
+    test.update();
+    assert!(test.shows_layout());
+    assert!(test.is_complete());
+}
+
 /// Removing an image the shown layout used lays the tile out again.
 #[test]
 fn removing_a_used_image_lays_out_again() {

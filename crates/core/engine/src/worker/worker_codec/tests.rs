@@ -152,15 +152,10 @@ fn answer(dependencies: &Dependencies) -> Resolved {
             None => None,
         };
     }
-    let missing_images = dependencies
-        .images
-        .keys()
-        .filter(|id| !icon_map.contains_key(*id) && !pattern_map.contains_key(*id))
-        .cloned()
-        .collect();
-    let mut atlas = DynamicTextureAtlas::new();
+    let mut atlas = DynamicTextureAtlas::default();
     let glyph_page = atlas.pack_glyphs(&glyph_map);
     let image_page = atlas.pack_images(&icon_map, &pattern_map);
+    let missing_images = image_page.missing(&dependencies.images);
     Resolved {
         glyphs: glyph_page.positions,
         shaping: ShapeResults::new(),

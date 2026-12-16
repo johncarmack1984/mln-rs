@@ -173,12 +173,7 @@ impl StoreContext {
 
         let glyph_page = self.atlas.pack_glyphs(&glyphs.glyphs);
         let image_page = self.atlas.pack_images(&images.icons, &images.patterns);
-        let missing_images = needs
-            .images
-            .keys()
-            .filter(|id| !images.icons.contains_key(*id) && !images.patterns.contains_key(*id))
-            .cloned()
-            .collect();
+        let missing_images = image_page.missing(&needs.images);
         let atlases = TileAtlases {
             glyphs: glyph_page.lease,
             images: image_page.lease,
@@ -295,6 +290,7 @@ impl TileStore {
         workers: Box<dyn TileWorkers>,
         glyphs: GlyphStore,
         images: ImageStore,
+        max_texture_size: u32,
         registry: Arc<Registry>,
         pool: TaskGroup,
         wake: Waker,
@@ -305,7 +301,7 @@ impl TileStore {
             jobs: Jobs::new(workers, inbox.sender()),
             glyphs,
             images,
-            atlas: DynamicTextureAtlas::new(),
+            atlas: DynamicTextureAtlas::new(max_texture_size),
             layer_resources: LayerResourceStore::default(),
             registry,
             pool,

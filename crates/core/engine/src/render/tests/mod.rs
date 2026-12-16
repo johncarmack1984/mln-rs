@@ -95,6 +95,7 @@ pub(super) fn style_of(json: &str) -> Style {
 pub(super) fn orchestrator(pool: &Pool) -> RenderOrchestrator {
     RenderOrchestrator::new(
         true,
+        8192,
         crate::text::local_fonts::LocalGlyphs::default(),
         Arc::default(),
         crate::text::font_face_engine::default_engine(),
