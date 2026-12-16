@@ -149,6 +149,7 @@ export type WebLabHostEffect =
   | { type: "hover"; popup: MapPopup | null }
   | { type: "syncClock"; unix_seconds: number }
   | { type: "fetchJson"; request_id: number; url: string }
+  | { type: "loadStyleImage"; probe: string; id: string; file: string }
   | { type: "loadCatalogStyle"; key: string }
   | { type: "restoreCatalogStyle" }
   | { type: "probeStyleDark"; dark: boolean }

@@ -1,13 +1,14 @@
 use std::sync::{Arc, OnceLock};
 
-use glam::{Mat4, Vec3};
 use mln_plugin::{
-    Color, Draws, Error, EvaluateCx, EvaluatedLayer, Evaluation, Frame, Host, LatLng, LayerDesc, LayerInput,
-    LayerInstance, LayerPlugin, PrepareCx, Program, PropertyDefault as Value, PropertyDesc as Property, RenderPasses,
-    Result, SamplerState, Texture, TextureFilter, TextureFormat, TextureSlot, TextureWrap, TileId, TileTransform,
+    Color, Draws, Error, EvaluateCx, EvaluatedLayer, Evaluation, Host, LatLng, LayerDesc, LayerInput, LayerInstance,
+    LayerPlugin, PrepareCx, Program, PropertyDefault as Value, PropertyDesc as Property, RenderPasses, Result,
+    TextureSlot, TextureWrap,
 };
 
+use crate::image::Image;
 use crate::program::{self, Quad, Stars};
+use crate::sphere;
 
 #[repr(u32)]
 enum Slot {
@@ -27,6 +28,8 @@ enum Slot {
     Seed,
     Time,
     DensityImage,
+    Center,
+    Roll,
 }
 
 const PAINT: &[Property<'static>] = &[
@@ -46,6 +49,8 @@ const PAINT: &[Property<'static>] = &[
     Property::paint("star-seed", Value::Float(0.0)).with_transitions(false),
     Property::paint("star-time", Value::Float(-1.0)).with_transitions(false),
     Property::paint("star-density-image", Value::String("")),
+    Property::paint("star-center", Value::LatLng(LatLng::new(0.0, 0.0))),
+    Property::paint("star-roll", Value::RotationDegrees(0.0)),
 ];
 
 /// A population of stars fixed to the celestial sphere.
@@ -96,45 +101,6 @@ pub struct Starfield {
     clock: Clock,
 }
 
-struct Image {
-    name: String,
-    version: u64,
-    texture: Texture,
-    aspect: f32,
-    mode: f32,
-}
-
-impl Image {
-    fn resolve<'a>(
-        cache: &'a mut Option<Self>,
-        cx: &mut PrepareCx<'_, ()>,
-        name: &str,
-        wrap_u: TextureWrap,
-    ) -> Result<Option<&'a Self>> {
-        let version = if name.is_empty() { 0 } else { cx.style_image_version() };
-        if !cache.as_ref().is_some_and(|image| image.name == name && image.version == version) {
-            let (pixels, width, height, mode) = if name.is_empty() {
-                (&[255u8; 4][..], 1, 1, 0.0)
-            } else {
-                let Some(info) = cx.style_image_info(name) else { return Ok(None) };
-                let Some(data) = cx.style_image_pixels(name) else { return Ok(None) };
-                if info.width == 0 || info.height == 0 {
-                    return Ok(None);
-                }
-                (data, info.width, info.height, if info.sdf { 2.0 } else { 1.0 })
-            };
-            let mut res = cx.resources();
-            let texture = res.create_texture(
-                TextureFormat::Rgba8Unorm,
-                SamplerState { filter: TextureFilter::Linear, wrap_u, max_anisotropy: 1, ..SamplerState::default() },
-            )?;
-            res.write_texture(&texture, pixels, width, height)?;
-            *cache = Some(Self { name: name.to_owned(), version, texture, aspect: width as f32 / height as f32, mode });
-        }
-        Ok(cache.as_ref())
-    }
-}
-
 // Integrate rate changes without multiplying the new speed by the whole age of the map.
 #[derive(Default)]
 struct Clock {
@@ -157,21 +123,6 @@ impl Clock {
         self.turns = self.turns.rem_euclid(1.0);
         self.turns as f32
     }
-}
-
-// A direction has w = 0, dropping the camera and tile translations. On a flat
-// map express that same sphere in the local east, north, up frame at the center.
-fn projection(frame: Frame<'_>) -> Result<[f32; 16]> {
-    let view = frame.view();
-    let info = view.info();
-    if info.is_globe {
-        return Ok(frame.tile_projection(TileId::from_canonical(0, 0, 0), TileTransform::default())?.matrix);
-    }
-    let m = Mat4::from_cols_array(&frame.camera_relative_projection([0.0; 3], false));
-    let scale = Mat4::from_scale(Vec3::new(1.0, -1.0, view.height_meters_per_world_unit() as f32));
-    let local = Mat4::from_rotation_x(info.center.latitude.to_radians() as f32)
-        * Mat4::from_rotation_y(-info.center.longitude.to_radians() as f32);
-    Ok((m * scale * local).to_cols_array())
 }
 
 impl LayerInstance for Starfield {
@@ -234,7 +185,12 @@ impl Starfield {
             number(Slot::Speed)?.clamp(0.0, 60.0),
         );
         let props = Stars {
-            projection: projection(frame)?,
+            projection: sphere::projection(
+                frame,
+                layer.paint_lat_lng(Slot::Center as u32)?,
+                layer.paint_rotation_degrees(Slot::Roll as u32)?,
+            )?
+            .to_cols_array(),
             color,
             band: [(sin_lon * cos_lat) as f32, sin_lat as f32, (cos_lon * cos_lat) as f32, width],
             shape: [

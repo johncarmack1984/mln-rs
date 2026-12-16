@@ -3,8 +3,10 @@
 #![forbid(unsafe_code)]
 
 mod backdrop;
+mod image;
 mod program;
 mod shaders;
+mod sphere;
 mod starfield;
 
 pub use backdrop::BackdropPlugin;

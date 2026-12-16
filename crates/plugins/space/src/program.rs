@@ -58,13 +58,37 @@ pub(crate) fn starfield(host: &Host<'_>) -> Result<Program> {
     )
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(crate) struct Backdrop {
+    pub rays: [f32; 16],
+    pub color: [f32; 4],
+    pub end_color: [f32; 4],
+    /// Screen-space axis, gradient kind and first stop.
+    pub axis: [f32; 4],
+    /// Inverse stop interval and panorama opacity.
+    pub params: [f32; 4],
+}
+
 pub(crate) fn backdrop(host: &Host<'_>) -> Result<Program> {
     let block = BlockDesc {
         name: "BackdropUBO",
-        byte_size: 16,
-        members: &[BlockMember::new("color", BlockMemberType::Vec4, 0)],
+        byte_size: size_of::<Backdrop>() as u32,
+        members: &[
+            BlockMember::new("rays", BlockMemberType::Mat4, offset_of!(Backdrop, rays) as u32),
+            BlockMember::new("color", BlockMemberType::Vec4, offset_of!(Backdrop, color) as u32),
+            BlockMember::new("end_color", BlockMemberType::Vec4, offset_of!(Backdrop, end_color) as u32),
+            BlockMember::new("axis", BlockMemberType::Vec4, offset_of!(Backdrop, axis) as u32),
+            BlockMember::new("params", BlockMemberType::Vec4, offset_of!(Backdrop, params) as u32),
+        ],
     };
-    create(host, "BackdropShader", block, &[], &[], &shaders::BACKDROP)
+    let texture = TextureDesc {
+        name: "sky_tex",
+        read: TextureRead::Filtered,
+        stages: ShaderStages::Fragment,
+        variants: Variants::All,
+    };
+    create(host, "BackdropShader", block, &[], &[texture], &shaders::BACKDROP)
 }
 
 fn create(

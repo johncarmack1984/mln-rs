@@ -6,7 +6,18 @@ use serde_json::json;
 
 use crate::lab::{Control, ControlValue, HostState, LabEffect, Probe, ProbeCx, ProbeMeta, SegmentOption};
 
+const PANORAMA: &str = "milky-way";
+const MASK: &str = "milky-way-density";
+
 pub(crate) struct StarfieldProbe {
+    gradient: String,
+    angle: f64,
+    stop: f64,
+    photo: f64,
+    longitude: f64,
+    latitude: f64,
+    roll: f64,
+    sampled: bool,
     backdrop: String,
     density: f64,
     size: f64,
@@ -21,6 +32,14 @@ impl Default for StarfieldProbe {
     fn default() -> Self {
         Self {
             backdrop: "midnight".into(),
+            gradient: "none".into(),
+            angle: 15.0,
+            stop: 0.65,
+            photo: 0.65,
+            longitude: 140.0,
+            latitude: -13.0,
+            roll: 25.0,
+            sampled: true,
             density: 2600.0,
             size: 3.6,
             twinkle: 0.35,
@@ -33,12 +52,32 @@ impl Default for StarfieldProbe {
 }
 
 impl StarfieldProbe {
-    fn color(&self) -> &'static str {
+    fn start_color(&self) -> &'static str {
+        match self.gradient.as_str() {
+            "linear" => "#1a4a77",
+            "radial" => "#16345e",
+            _ => self.space_color(),
+        }
+    }
+
+    fn space_color(&self) -> &'static str {
         match self.backdrop.as_str() {
             "black" => "#000000",
             "clear" => "transparent",
             _ => "#07091e",
         }
+    }
+
+    fn center(&self) -> [f64; 2] {
+        [self.longitude, self.latitude]
+    }
+
+    fn distribution(&self) -> &'static str {
+        if self.sampled { "uniform" } else { "band" }
+    }
+
+    fn mask(&self) -> &'static str {
+        if self.sampled { MASK } else { "" }
     }
 
     fn time(&self) -> f64 {
@@ -72,7 +111,10 @@ impl StarfieldProbe {
                     "id": "milky-way",
                     "type": "org.maplibre.starfield",
                     "paint": {
-                        "star-distribution": "band",
+                        "star-distribution": self.distribution(),
+                        "star-density-image": self.mask(),
+                        "star-center": self.center(),
+                        "star-roll": self.roll,
                         "star-band-pole": [self.pole, 52],
                         "star-band-width": self.width,
                         "star-density": self.band,
@@ -84,7 +126,21 @@ impl StarfieldProbe {
                         "star-seed": 17
                     }
                 },
-                { "id": "space", "type": "org.maplibre.backdrop", "paint": { "backdrop-color": self.color() } },
+                {
+                    "id": "space",
+                    "type": "org.maplibre.backdrop",
+                    "paint": {
+                        "backdrop-color": self.start_color(),
+                        "backdrop-gradient": self.gradient,
+                        "backdrop-gradient-color": self.space_color(),
+                        "backdrop-gradient-angle": self.angle,
+                        "backdrop-gradient-stops": [0, self.stop],
+                        "backdrop-image": PANORAMA,
+                        "backdrop-image-opacity": self.photo,
+                        "backdrop-center": self.center(),
+                        "backdrop-roll": self.roll
+                    }
+                },
                 { "id": "land", "type": "background", "paint": { "background-color": "#397b85" } },
                 {
                     "id": "water", "type": "fill", "source": "earth", "source-layer": "water",
@@ -107,17 +163,37 @@ impl Probe for StarfieldProbe {
             id: "starfield",
             title: "Night sky",
             icon: "orbit",
-            description: "Spin the globe under twinkling stars and shape the Milky Way.",
+            description: "Spin the globe under the Milky Way or sample the photo to place stars.",
             needs_tap: false,
             owns_style: true,
         }
     }
 
     fn controls(&self, _: &HostState) -> Vec<Control> {
-        vec![
+        let mut controls = vec![
+            Control::stat("credit", "Adapted from ESO/S. Brunier · CC BY 4.0"),
+            Control::slider("photo", "Panorama opacity", self.photo, 0.0, 1.0, 0.05, ""),
+            Control::segmented(
+                "distribution",
+                "Milky Way",
+                if self.sampled { "sampled" } else { "band" },
+                vec![SegmentOption::new("sampled", "From photo"), SegmentOption::new("band", "Band")],
+            ),
+            Control::slider("band", "Milky Way density", self.band, 0.0, 32000.0, 500.0, ""),
+        ];
+        if !self.sampled {
+            controls.extend([
+                Control::slider("width", "Band width", self.width, 1.0, 30.0, 0.5, "°"),
+                Control::slider("pole", "Band longitude", self.pole, -180.0, 180.0, 1.0, "°"),
+            ]);
+        }
+        controls.extend([
+            Control::slider("longitude", "Sky longitude", self.longitude, -180.0, 180.0, 1.0, "°"),
+            Control::slider("latitude", "Sky latitude", self.latitude, -90.0, 90.0, 1.0, "°"),
+            Control::slider("roll", "Sky roll", self.roll, -180.0, 180.0, 1.0, "°"),
             Control::segmented(
                 "backdrop",
-                "Backdrop",
+                "Space color",
                 &self.backdrop,
                 vec![
                     SegmentOption::new("midnight", "Midnight"),
@@ -125,14 +201,59 @@ impl Probe for StarfieldProbe {
                     SegmentOption::new("clear", "Clear"),
                 ],
             ),
+            Control::segmented(
+                "gradient",
+                "Gradient",
+                &self.gradient,
+                vec![
+                    SegmentOption::new("none", "Off"),
+                    SegmentOption::new("linear", "Linear"),
+                    SegmentOption::new("radial", "Radial"),
+                ],
+            ),
+        ]);
+        if self.gradient == "linear" {
+            controls.push(Control::slider("angle", "Gradient angle", self.angle, 0.0, 360.0, 5.0, "°"));
+        }
+        if self.gradient != "none" {
+            controls.push(Control::slider("stop", "End stop", self.stop, 0.1, 1.0, 0.05, ""));
+        }
+        controls.extend([
             Control::slider("density", "Star density", self.density, 0.0, 10000.0, 100.0, ""),
             Control::slider("size", "Star size", self.size, 0.5, 6.0, 0.1, " px"),
             Control::slider("twinkle", "Twinkle", self.twinkle, 0.0, 1.0, 0.05, ""),
             Control::switch("frozen", "Freeze twinkle", self.frozen),
-            Control::slider("band", "Milky Way density", self.band, 0.0, 32000.0, 500.0, ""),
-            Control::slider("width", "Band width", self.width, 1.0, 30.0, 0.5, "°"),
-            Control::slider("pole", "Band longitude", self.pole, -180.0, 180.0, 1.0, "°"),
-        ]
+        ]);
+        controls
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn on_style_loaded(&mut self, cx: &mut ProbeCx<'_>) {
+        cx.emit(LabEffect::LoadStyleImage { id: PANORAMA, file: "milky-way.webp" });
+        cx.emit(LabEffect::LoadStyleImage { id: MASK, file: "density.png" });
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn on_style_loaded(&mut self, cx: &mut ProbeCx<'_>) {
+        use mln_engine::image::decode_image;
+        use mln_style::image::StyleImage;
+
+        for (id, bytes) in [
+            (PANORAMA, include_bytes!("../../../assets/starfield/milky-way.webp").as_slice()),
+            (MASK, include_bytes!("../../../assets/starfield/density.png").as_slice()),
+        ] {
+            let image = decode_image(bytes).and_then(|bitmap| {
+                StyleImage::new(id.to_owned(), bitmap, 1.0, false, Vec::new(), Vec::new(), None, None, None)
+            });
+            match image {
+                Ok(mut image) => {
+                    // Switching back from the band or zero opacity needs the image again.
+                    image.keep_unused = true;
+                    cx.set_style_image(image);
+                }
+                Err(err) => crate::lab::log_err(Err(err)),
+            }
+        }
     }
 
     fn activate(&mut self, cx: &mut ProbeCx<'_>) {
@@ -156,9 +277,68 @@ impl Probe for StarfieldProbe {
 
     fn on_control(&mut self, id: &str, value: ControlValue, cx: &mut ProbeCx<'_>) {
         let (layer, property, value) = match (id, value) {
-            ("backdrop", ControlValue::String(v)) => {
-                self.backdrop = v;
-                ("space", "backdrop-color", json!(self.color()))
+            ("backdrop" | "gradient", ControlValue::String(v)) => {
+                if id == "backdrop" {
+                    self.backdrop = v;
+                } else {
+                    self.gradient = v;
+                }
+                cx.edit_style(|style| {
+                    style.set_layer_property_json("space", "backdrop-gradient", &json!(self.gradient).to_string())?;
+                    style.set_layer_property_json("space", "backdrop-color", &json!(self.start_color()).to_string())?;
+                    style.set_layer_property_json(
+                        "space",
+                        "backdrop-gradient-color",
+                        &json!(self.space_color()).to_string(),
+                    )
+                });
+                return;
+            }
+            ("angle", ControlValue::Number(v)) => {
+                self.angle = v;
+                ("space", "backdrop-gradient-angle", json!(v))
+            }
+            ("stop", ControlValue::Number(v)) => {
+                self.stop = v;
+                ("space", "backdrop-gradient-stops", json!([0, v]))
+            }
+            ("photo", ControlValue::Number(v)) => {
+                self.photo = v;
+                ("space", "backdrop-image-opacity", json!(v))
+            }
+            ("distribution", ControlValue::String(v)) => {
+                self.sampled = v == "sampled";
+                cx.edit_style(|style| {
+                    style.set_layer_property_json(
+                        "milky-way",
+                        "star-distribution",
+                        &json!(self.distribution()).to_string(),
+                    )?;
+                    style.set_layer_property_json("milky-way", "star-density-image", &json!(self.mask()).to_string())
+                });
+                return;
+            }
+            ("longitude" | "latitude" | "roll", ControlValue::Number(v)) => {
+                let (key, value) = match id {
+                    "roll" => {
+                        self.roll = v;
+                        ("roll", json!(v))
+                    }
+                    "latitude" => {
+                        self.latitude = v;
+                        ("center", json!(self.center()))
+                    }
+                    _ => {
+                        self.longitude = v;
+                        ("center", json!(self.center()))
+                    }
+                };
+                let value = value.to_string();
+                cx.edit_style(|style| {
+                    style.set_layer_property_json("space", &format!("backdrop-{key}"), &value)?;
+                    style.set_layer_property_json("milky-way", &format!("star-{key}"), &value)
+                });
+                return;
             }
             ("density", ControlValue::Number(v)) => {
                 self.density = v;
@@ -211,14 +391,35 @@ mod tests {
                 map.set_style_json(&json).unwrap();
             }
         }
+        lab.on_style_loaded(&mut map);
+        assert!(map.style().image(PANORAMA).is_some());
+        assert!(map.style().image(MASK).is_some());
+        assert_eq!(
+            map.style().layer_property_json("milky-way", "star-density-image").unwrap(),
+            Some(json!(MASK).to_string())
+        );
         let initial = map.style().layer_property_json("stars", "star-density").unwrap();
         lab.set_control("band", ControlValue::Number(0.0), &mut map);
         lab.set_control("frozen", ControlValue::Bool(true), &mut map);
         lab.set_control("backdrop", ControlValue::String("clear".into()), &mut map);
+        lab.set_control("photo", ControlValue::Number(0.0), &mut map);
+        lab.set_control("gradient", ControlValue::String("radial".into()), &mut map);
+        lab.set_control("longitude", ControlValue::Number(73.0), &mut map);
+        lab.set_control("roll", ControlValue::Number(-45.0), &mut map);
+        lab.set_control("distribution", ControlValue::String("band".into()), &mut map);
         let read = |id, name| map.style().layer_property_json(id, name).unwrap().unwrap();
         assert_eq!(map.style().layer_property_json("stars", "star-density").unwrap(), initial);
         assert_eq!(read("milky-way", "star-density").parse::<f32>().unwrap(), 0.0);
         assert_eq!(read("stars", "star-time").parse::<f32>().unwrap(), 0.0);
-        assert_eq!(read("space", "backdrop-color"), r#""rgba(0,0,0,0)""#);
+        assert_eq!(serde_json::from_str::<[f64; 2]>(&read("space", "backdrop-center")).unwrap(), [73.0, -13.0]);
+        assert_eq!(read("space", "backdrop-center"), read("milky-way", "star-center"));
+        assert_eq!(read("space", "backdrop-roll"), read("milky-way", "star-roll"));
+        assert_eq!(read("space", "backdrop-image-opacity").parse::<f32>().unwrap(), 0.0);
+        assert_eq!(read("space", "backdrop-gradient"), r#""radial""#);
+        assert_eq!(read("milky-way", "star-distribution"), r#""band""#);
+        assert_eq!(read("milky-way", "star-density-image"), r#""""#);
+        assert_eq!(read("space", "backdrop-gradient-color"), r#""rgba(0,0,0,0)""#);
+        lab.set_control("gradient", ControlValue::String("none".into()), &mut map);
+        assert_eq!(map.style().layer_property_json("space", "backdrop-color").unwrap().unwrap(), r#""rgba(0,0,0,0)""#);
     }
 }

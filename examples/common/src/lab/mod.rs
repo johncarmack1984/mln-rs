@@ -50,6 +50,9 @@ pub enum LabEffect {
     SyncOpeningHoursClock(i64),
     /// Run `Map::query_rendered_features` and feed results back to [`Lab::on_query_result`].
     QueryRenderedFeatures { screen: ScreenCoordinate, layers: Option<Vec<String>> },
+    /// Decode an opaque image from the showcase's asset directory in the browser.
+    #[cfg(target_family = "wasm")]
+    LoadStyleImage { id: &'static str, file: &'static str },
     /// Fetch a JSON document over HTTP(S) and feed the response back to [`Lab::on_fetch_result`].
     FetchJson { request_id: u64, url: String },
 }

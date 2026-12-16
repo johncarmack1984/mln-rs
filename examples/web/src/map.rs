@@ -38,9 +38,11 @@ use mln_example_common::lab::{
 };
 use mln_example_common::style::{Terrain, add_terrain, set_projection, style_projection_is_geographic};
 use mln_example_common::{IS_OPEN_NOW_EXPRESSION, PluginHandles};
+use mln_style::bitmap::PremultipliedImage;
 use mln_style::error::{Error, ErrorKind};
 use mln_style::geo::{LatLng, WrapMode};
 use mln_style::hash::HashMap;
+use mln_style::image::StyleImage;
 use mln_style::size::Size;
 use mln_style::time::Instant;
 use serde::Serialize;
@@ -82,6 +84,7 @@ enum WebLabHostEffect {
     Hover { popup: Option<MapPopup> },
     SyncClock { unix_seconds: f64 },
     FetchJson { request_id: u64, url: String },
+    LoadStyleImage { probe: &'static str, id: &'static str, file: &'static str },
     LoadCatalogStyle { key: String },
     RestoreCatalogStyle,
     ProbeStyleDark { dark: bool },
@@ -935,6 +938,24 @@ impl WebMap {
         self.gestures.camera_mut().invalidate_expression_functions(Some(&[IS_OPEN_NOW_EXPRESSION]));
     }
 
+    /// Installs opaque RGBA pixels only while their showcase is still active.
+    pub fn lab_style_image(&mut self, probe: &str, id: String, width: u32, height: u32, rgba: Vec<u8>) {
+        if self.lab.active_probe_id() != Some(probe)
+            || width.checked_mul(height).and_then(|n| n.checked_mul(4)) != Some(rgba.len() as u32)
+        {
+            return;
+        }
+        let bitmap = PremultipliedImage::from_vec(Size::new(width, height), rgba);
+        let result =
+            StyleImage::new(id, bitmap, 1.0, false, Vec::new(), Vec::new(), None, None, None).and_then(|mut image| {
+                image.keep_unused = true;
+                self.gestures.camera_mut().set_style_image(image)
+            });
+        if let Err(error) = result {
+            log_refused(&error);
+        }
+    }
+
     /// Delivers the result of a `WebLabHostEffect::FetchJson` back into the Lab.
     pub fn lab_fetch_result(&mut self, request_id: f64, ok: bool, payload: String) {
         let result = if ok { Ok(payload) } else { Err(payload) };
@@ -1139,6 +1160,11 @@ impl WebMap {
                     ) {
                         let hits: Vec<QueryHit> = features.iter().map(QueryHit::from_feature).collect();
                         queue.extend(self.lab.on_query_result(screen, &hits, self.gestures.camera_mut()));
+                    }
+                }
+                LabEffect::LoadStyleImage { id, file } => {
+                    if let Some(probe) = self.lab.active_probe_id() {
+                        self.lab_effects.push(WebLabHostEffect::LoadStyleImage { probe, id, file });
                     }
                 }
                 LabEffect::FetchJson { request_id, url } => {

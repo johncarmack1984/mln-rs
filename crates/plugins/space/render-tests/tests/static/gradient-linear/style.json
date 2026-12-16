@@ -1,0 +1,28 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 384,
+      "height": 256
+    }
+  },
+  "sources": {},
+  "layers": [
+    {
+      "id": "space",
+      "type": "org.maplibre.backdrop",
+      "paint": {
+        "backdrop-color": "rgba(20, 170, 240, 0.55)",
+        "backdrop-gradient": "linear",
+        "backdrop-gradient-color": "#160439",
+        "backdrop-gradient-angle": 35,
+        "backdrop-gradient-stops": [0.2, 0.7],
+        "backdrop-image": "missing"
+      }
+    }
+  ],
+  "zoom": 0,
+  "projection": {
+    "type": "globe"
+  }
+}

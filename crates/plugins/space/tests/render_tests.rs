@@ -16,6 +16,7 @@ fn render_tests() {
 
 #[rstest]
 #[case::steady("{}", false)]
+#[case::sampled(r#"{"star-density-image":"milky-way","star-center":[140,-13],"star-roll":25}"#, false)]
 #[case::live(r#"{"star-twinkle":0.5}"#, true)]
 #[case::frozen(r#"{"star-twinkle":0.5,"star-time":1}"#, false)]
 #[case::stopped(r#"{"star-twinkle":0.5,"star-twinkle-speed":0}"#, false)]

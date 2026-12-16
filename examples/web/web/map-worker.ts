@@ -83,6 +83,25 @@ globalThis.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
   );
 };
 
+// Vite gives these files content hashes. Fetch and decode only the selected
+// showcase's images so they stay out of the Wasm loaded by every worker.
+async function styleImage(probe: string, file: string) {
+  const url = new URL(`../../common/assets/${probe}/${file}`, import.meta.url);
+  const response = await fetch(url);
+  const bytes = await response.arrayBuffer();
+  if (!response.ok) throw new Error(`HTTP ${response.status} for ${url}`);
+  const bitmap = await createImageBitmap(new Blob([bytes]));
+  try {
+    const { width, height } = bitmap;
+    const ctx = new OffscreenCanvas(width, height).getContext("2d");
+    if (!ctx) throw new Error("Could not read showcase image pixels");
+    ctx.drawImage(bitmap, 0, 0);
+    return ctx.getImageData(0, 0, width, height);
+  } finally {
+    bitmap.close();
+  }
+}
+
 const webgl2 = self.name === "webgl2";
 
 // Imported rather than a static import, so that the preloads below don't
@@ -544,6 +563,23 @@ async function run({
               });
             }
           }
+        } else if (effect.type === "loadStyleImage") {
+          const { probe, id, file } = effect;
+          styleImage(probe, file).then(
+            ({ width, height, data }) => {
+              guard(() =>
+                map.lab_style_image(
+                  probe,
+                  id,
+                  width,
+                  height,
+                  new Uint8Array(data.buffer),
+                ),
+              );
+              requestFrame();
+            },
+            (err: unknown) => console.error("Showcase image failed", err),
+          );
         } else if (effect.type === "fetchJson") {
           const { request_id, url } = effect;
           fetch(url)

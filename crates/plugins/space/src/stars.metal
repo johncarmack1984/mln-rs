@@ -41,7 +41,14 @@ FragmentStage vertex vertexMain(thread const VertexStage in [[stage_in]] MLN_VER
     }
     if (props.appearance.w > 0.0) {
         float2 uv = float2(p.y, 0.5 - asin(y) * (2.0 / tau));
-        weight *= density_tex.sample(density_tex_sampler, uv, level(0.0)).r;
+        // The iOS simulator can use nearest filtering for vertex samples.
+        // Gather the red channel and interpolate it before the density cutoff.
+        float2 size = float2(density_tex.get_width(), density_tex.get_height());
+        float2 texel = uv * size - 0.5;
+        float2 f = fract(texel);
+        float4 mask = density_tex.gather(density_tex_sampler, (floor(texel) + 1.0) / size);
+        float2 rows = mix(mask.wx, mask.zy, f.x);
+        weight *= mix(rows.x, rows.y, f.y);
     }
     if (p.z >= weight) { return out; }
 

@@ -1,0 +1,39 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 384,
+      "height": 256,
+      "operations": [["addImage", "sky", "sky.png"], ["wait"]]
+    }
+  },
+  "sources": {},
+  "layers": [
+    {
+      "id": "stars",
+      "type": "org.maplibre.starfield",
+      "paint": {
+        "star-density-image": "sky",
+        "star-density": 3000,
+        "star-size": 4,
+        "star-center": [7, 5],
+        "star-roll": 32
+      }
+    },
+    {
+      "id": "space",
+      "type": "org.maplibre.backdrop",
+      "paint": {
+        "backdrop-image": "sky",
+        "backdrop-center": [7, 5],
+        "backdrop-roll": 32,
+        "backdrop-color": "#0e1035",
+        "backdrop-image-opacity": 0.65
+      }
+    }
+  ],
+  "zoom": 0,
+  "projection": {
+    "type": "globe"
+  }
+}
