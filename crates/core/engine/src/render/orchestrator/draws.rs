@@ -585,7 +585,6 @@ impl RenderOrchestrator {
                 update_parameters.time_point,
                 allow_defer,
             );
-            let mut drape_prepare_repaint = false;
             for stack in 0..self.stacks.len() {
                 for index in self.stacks.layers(stack) {
                     let layer_source = layer_source(
@@ -604,16 +603,11 @@ impl RenderOrchestrator {
                     };
                     drapes.update_layer(stack, gpu, paint_parameters, render_layer, layer_source, lit, stores);
                     if continuous {
-                        let repaint = render_layer.repaint();
-                        prepared = prepared.merge(repaint);
-                        drape_prepare_repaint |= repaint != Repaint::Idle;
+                        prepared = prepared.merge(render_layer.repaint());
                     }
                 }
             }
             drapes.finish_update(paint_parameters.context);
-            if drape_prepare_repaint {
-                drapes.redraw();
-            }
         }
         self.sky_pass.update(gpu, paint_parameters, frame.sky.as_ref());
         // Where the terrain's surface draws, its depth is the planet's: a

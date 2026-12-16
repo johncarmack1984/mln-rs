@@ -294,7 +294,7 @@ struct DrapeKey {
     /// than shaded colors).
     lit: bool,
     /// Whether any layer in this stack had an active paint transition or
-    /// continuous/scheduled repaint when keyed.
+    /// continuous/scheduled repaint during evaluation or draw preparation.
     has_transition: bool,
 }
 
@@ -936,6 +936,7 @@ impl Drapes {
     ) {
         let (globe, tiles) = (self.globe, &self.tiles);
         let style = Arc::clone(&layer.base().style);
+        let was_idle = layer.repaint() == Repaint::Idle;
         for Drape { tile, transform, clip_masks, stacks, .. } in &mut self.drapes {
             let Some(StackDrape { size, layers, previous, .. }) = stacks.get_mut(stack).filter(|drape| drape.updated)
             else {
@@ -953,6 +954,30 @@ impl Drapes {
             let drape = DrapeTile { tile: *tile, globe, tiles, stores };
             layer.update_drape_draws(gpu, &mut parameters, source, drape, &mut kept.draws);
             layers.push(kept);
+        }
+        if was_idle && layer.repaint() != Repaint::Idle {
+            self.mark_repainting(stack);
+        }
+    }
+
+    /// A layer can first request a repaint in prepare, after this frame's
+    /// stand-ins were chosen. Keep those textures for this frame, but prevent
+    /// them from standing in for the layer's next evaluation.
+    fn mark_repainting(&mut self, stack: usize) {
+        for drape in &mut self.drapes {
+            let Some(slot) = drape.stacks.get_mut(stack) else {
+                continue;
+            };
+            if slot.updated {
+                slot.key.has_transition = true;
+            } else if let Some(drawn) = &mut slot.drawn {
+                drawn.has_transition = true;
+            }
+        }
+        for ancestor in &mut self.retired {
+            if let Some(Some(slot)) = ancestor.stacks.get_mut(stack) {
+                slot.drawn.has_transition = true;
+            }
         }
     }
 

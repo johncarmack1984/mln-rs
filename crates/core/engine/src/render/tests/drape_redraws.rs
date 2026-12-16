@@ -19,7 +19,7 @@ use mln_style::time::Instant;
 use mln_style::{Edit, MapProjection, Style};
 use parking_lot::Mutex;
 
-use super::{TestRenderer, still, style_of, update_parameters};
+use super::{TestRenderer, still, style_with_registry, update_parameters};
 use crate::camera::transform::Transform;
 use crate::camera::{CameraOptions, ConstrainMode, Elevation};
 use crate::map::{MapMode, TerrainOptions};
@@ -183,6 +183,10 @@ struct DrapedMap {
 
 impl DrapedMap {
     fn new(tiles: Tiles) -> Self {
+        Self::with_style(tiles, crate::tests::registry(), STYLE)
+    }
+
+    fn with_style(tiles: Tiles, registry: Arc<crate::Registry>, json: &str) -> Self {
         let pool = crate::exec::pool::Pool::local();
         let queued = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let arrived = Arc::clone(&queued);
@@ -195,9 +199,9 @@ impl DrapedMap {
             ..Default::default()
         });
         DrapedMap {
-            renderer: TestRenderer::new(Size::new(SIDE, SIDE), &pool),
+            style: Arc::new(style_with_registry(&registry, json)),
+            renderer: TestRenderer::with_registry(Size::new(SIDE, SIDE), registry, &pool),
             tiles,
-            style: Arc::new(style_of(STYLE)),
             transform,
             elevation: None,
             terrain: TerrainOptions::default(),
@@ -993,6 +997,88 @@ fn new_child_drapes_sample_retired_ancestor_while_rendering_progressively() {
     assert!(!repaint);
     assert!((terrain2.mem_drapes as u64) <= limit, "frame 2 within cap: {terrain2:?}");
     assert_eq!(0, map.renderer.renderer.terrain().drapes().retired_count());
+}
+
+#[test]
+fn a_repaint_requested_during_prepare_preserves_coverage_and_refines_on_time() {
+    use mln_style::layer::dynamic::{DynamicLayerDesc, DynamicStyleLayerType};
+    use mln_style::layer::{LayerTypeInfo, SourceKind};
+
+    use crate::draw::Draws;
+    use crate::layer::OnTerrain;
+    use crate::layer::dynamic::{
+        DynamicFrameTile, DynamicLayerConfig, DynamicLayerHandler, DynamicLayerInstance, DynamicLayerType,
+        DynamicLayerValues, DynamicPrepareCx,
+    };
+
+    #[derive(Clone, Copy)]
+    struct Overlay {
+        split: Instant,
+    }
+
+    impl DynamicLayerHandler for Overlay {
+        fn create_instance(&self, _: &DynamicLayerValues) -> Box<dyn DynamicLayerInstance> {
+            Box::new(*self)
+        }
+    }
+
+    impl DynamicLayerInstance for Overlay {
+        fn prepare(&mut self, cx: &mut DynamicPrepareCx<'_, '_>, _: &[DynamicFrameTile<'_>], _: &mut Draws) {
+            if cx.frame.time_point() == Some(self.split) {
+                cx.request_repaint_after(DELAY);
+            }
+        }
+    }
+
+    const DELAY: Duration = Duration::from_secs(2);
+    let start = crate::tests::start_time();
+    let split = start + Duration::from_millis(16);
+    let overlay = DynamicStyleLayerType::new(DynamicLayerDesc {
+        info: LayerTypeInfo::borrowed("test:overlay", SourceKind::None, true),
+        properties: vec![],
+        reports_content_elevation: false,
+    })
+    .unwrap();
+    let mut config = DynamicLayerConfig::new(overlay);
+    config.terrain = OnTerrain::Drapes;
+    let mut builder = crate::tests::registry_builder();
+    builder.add_dynamic_layer_type(DynamicLayerType::new(config, Arc::new(Overlay { split }))).unwrap();
+    let style = r#"{
+        "version": 8,
+        "terrain": {"source": "dem"},
+        "sources": {"dem": {"type": "raster-dem", "tiles": ["dem/{z}/{x}/{y}.png"], "tileSize": 256}},
+        "layers": [{"id": "background", "type": "background"}, {"id": "overlay", "type": "test:overlay"}]
+    }"#;
+    let mut map = DrapedMap::with_style(Tiles::default(), builder.build(), style);
+    map.time_point = Some(start);
+    map.transform.jump_to(&CameraOptions { center: Some(LatLng::new(0.0, 0.0).unwrap()), ..Default::default() });
+    map.settle();
+
+    // Four children replace the four parents. The overlay asks for a later
+    // frame while the first children draw.
+    map.time_point = Some(split);
+    map.transform.jump_to(&CameraOptions { zoom: Some(3.5), ..Default::default() });
+    let (_, repaint, _, drawn) = map.frame_info();
+    let drapes = map.renderer.renderer.terrain().drapes();
+    let tiles = drapes.sizes();
+    assert_eq!(tiles.len(), 4);
+    assert_eq!(drawn.len(), 2);
+    for (tile, _) in &tiles {
+        assert!(drapes.texture(0, tile).is_some(), "missing coverage for {tile:?}");
+    }
+    assert!(repaint, "the waiting children need the next frame");
+
+    map.time_point = Some(split + Duration::from_millis(16));
+    let (_, _, deadline, _) = map.frame_info();
+    assert_eq!(map.textured().len(), 4);
+    assert_eq!(deadline, Some(split + DELAY));
+
+    // Even during a small zoom, every tile must show the overlay's new
+    // evaluation when the deadline arrives.
+    map.time_point = deadline;
+    map.camera_moving = true;
+    map.transform.jump_to(&CameraOptions { zoom: Some(3.55), ..Default::default() });
+    assert_eq!(map.frame_info().3.len(), 4);
 }
 
 /// Brand-new terrain drapes that have no retired ancestor stand-in (such as

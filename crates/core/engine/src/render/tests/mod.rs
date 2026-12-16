@@ -77,7 +77,10 @@ pub(super) fn update_parameters(style: Arc<Style>, view: View, mode: MapMode) ->
 /// The style of `json`: its sources with what their types know without a
 /// fetch, its layers, its terrain and its transition.
 pub(super) fn style_of(json: &str) -> Style {
-    let registry = crate::tests::registry();
+    style_with_registry(&crate::tests::registry(), json)
+}
+
+fn style_with_registry(registry: &crate::Registry, json: &str) -> Style {
     let parsed = Style::from_json(registry.style(), json).expect("the style");
     let mut style = Style::new(Arc::clone(registry.style()));
     for source in parsed.sources().iter() {
