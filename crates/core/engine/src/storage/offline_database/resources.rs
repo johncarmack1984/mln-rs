@@ -166,7 +166,7 @@ impl OfflineDatabase {
             Stored::Tile(t) => (
                 "SELECT etag, modified, data, compressed, id, expires, must_revalidate FROM tiles \
                  WHERE url_template = ? AND pixel_ratio = ? AND x = ? AND y = ? AND z = ?",
-                params![t.url_template, t.pixel_ratio, t.x, t.y, t.z],
+                params![t.template, t.pixel_ratio, t.x, t.y, t.z],
             ),
             Stored::Resource { url, .. } => (
                 "SELECT etag, modified, data, compressed, id, expires, must_revalidate FROM resources WHERE url = ?",
@@ -195,7 +195,7 @@ impl OfflineDatabase {
             Stored::Tile(t) => (
                 "SELECT length(data), expires, must_revalidate FROM tiles \
                  WHERE url_template = ? AND pixel_ratio = ? AND x = ? AND y = ? AND z = ?",
-                params![t.url_template, t.pixel_ratio, t.x, t.y, t.z],
+                params![t.template, t.pixel_ratio, t.x, t.y, t.z],
             ),
             Stored::Resource { url, .. } => {
                 ("SELECT length(data), expires, must_revalidate FROM resources WHERE url = ?", params![*url])
@@ -316,7 +316,7 @@ impl OfflineDatabase {
                     must_revalidate,
                     response.etag,
                     modified,
-                    t.url_template,
+                    t.template,
                     t.pixel_ratio,
                     t.x,
                     t.y,
@@ -339,7 +339,7 @@ impl OfflineDatabase {
                     modified,
                     data,
                     compressed,
-                    t.url_template,
+                    t.template,
                     t.pixel_ratio,
                     t.x,
                     t.y,

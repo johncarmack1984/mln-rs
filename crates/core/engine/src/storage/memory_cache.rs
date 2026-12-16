@@ -13,15 +13,15 @@ use crate::storage::chrono::{Timestamp, now};
 use crate::storage::constants::DEFAULT_MAX_CACHE_SIZE;
 use crate::storage::file_source::{Cache, FileSource};
 use crate::storage::request::Responder;
-use crate::storage::resource::{Kind, Resource, StoragePolicy, TileData, TileFormat};
+use crate::storage::resource::{Resource, StoragePolicy, TileFormat};
 use crate::storage::response::{Caching, Data, Response, ResponseBody};
 
 /// Bytes counted per entry on top of its data, key and etag.
 const ENTRY_OVERHEAD: u64 = 128;
 
-/// Cache key for the in-memory cache: tiles by template key, pixel ratio,
-/// coordinates, and negotiated format; other resources by URL plus optional
-/// byte range.
+/// Cache key for the in-memory cache: tiles by their
+/// [`TileKey`](crate::storage::resource::TileKey), other resources by URL
+/// plus optional byte range.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum CacheKey {
     Tile { url_template: String, pixel_ratio: u8, z: u8, x: u32, y: u32, format: TileFormat },
@@ -30,9 +30,9 @@ enum CacheKey {
 
 impl CacheKey {
     fn of(resource: &Resource) -> Self {
-        match resource.tile_data.as_ref().filter(|_| resource.kind == Kind::Tile) {
+        match resource.tile_key() {
             Some(tile) => CacheKey::Tile {
-                url_template: tile_template_key(resource, tile).to_owned(),
+                url_template: tile.template.to_owned(),
                 pixel_ratio: tile.pixel_ratio,
                 z: tile.z,
                 x: tile.x,
@@ -47,14 +47,6 @@ impl CacheKey {
         match self {
             CacheKey::Tile { url_template: url, .. } | CacheKey::Resource(url) => url.len() as u64,
         }
-    }
-}
-
-fn tile_template_key<'a>(resource: &'a Resource, tile: &'a TileData) -> &'a str {
-    if tile.url_template.is_empty() || tile.url_template.contains("{bbox") {
-        resource.url.as_str()
-    } else {
-        tile.url_template.as_str()
     }
 }
 
@@ -202,8 +194,10 @@ impl FileSource for MemoryCache {
 
 #[cfg(test)]
 mod tests {
+    use mln_style::crs::{CrsPoint, TileMatrixSet};
+
     use super::*;
-    use crate::storage::resource::LoadingMethod;
+    use crate::storage::resource::{Kind, LoadingMethod, TileAddressing};
     use crate::storage::response::Reason;
     use crate::storage::tests::answer;
 
@@ -416,6 +410,26 @@ mod tests {
         cache.put(&mlt, &response(b"mlt"));
         assert_eq!(Some(b"mvt".as_slice()), data(&answer(&cache, &mvt)));
         assert_eq!(Some(b"mlt".as_slice()), data(&answer(&cache, &mlt)));
+
+        let bbox_in = |tile_matrix_set| {
+            let addressing = TileAddressing { scheme: mln_style::tileset::Scheme::Xyz, tile_matrix_set };
+            Resource::tile(
+                "https://example.com/?bbox={bbox}",
+                1.0,
+                1,
+                0,
+                1,
+                addressing,
+                TileFormat::Image,
+                LoadingMethod::All,
+            )
+        };
+        let mercator = bbox_in(TileMatrixSet::WEB_MERCATOR);
+        let identity = bbox_in(TileMatrixSet::new(CrsPoint::new(-90.0, 90.0), 180.0));
+        cache.put(&mercator, &response(b"mercator"));
+        cache.put(&identity, &response(b"identity"));
+        assert_eq!(Some(b"mercator".as_slice()), data(&answer(&cache, &mercator)));
+        assert_eq!(Some(b"identity".as_slice()), data(&answer(&cache, &identity)));
     }
 
     #[test]

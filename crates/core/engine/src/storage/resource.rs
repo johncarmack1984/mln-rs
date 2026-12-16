@@ -112,6 +112,23 @@ pub struct TileData {
     pub format: TileFormat,
 }
 
+/// The identity of a tile in the ambient caches and offline regions: two
+/// tile resources with equal keys share one stored copy.
+#[cfg(has_ambient_cache)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TileKey<'a> {
+    /// The tileset's URL template, or the tile's own URL when the template,
+    /// pixel ratio and coordinates don't decide what the URL fetches: for a
+    /// `{bbox}` template, whose box is in the tile matrix set of the map's
+    /// world, and for an empty template.
+    pub(crate) template: &'a str,
+    pub(crate) pixel_ratio: u8,
+    pub(crate) x: u32,
+    pub(crate) y: u32,
+    pub(crate) z: u8,
+    pub(crate) format: TileFormat,
+}
+
 /// What a tile's data is, which decides the media types that an HTTP
 /// request for it accepts and distinguishes cached tile representations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -329,6 +346,19 @@ impl Resource {
     #[cfg(feature = "sqlite-cache")]
     pub(crate) fn set_usage(&mut self, u: Usage) {
         self.usage = u;
+    }
+
+    /// The key that caches store this tile under, or `None` for a resource
+    /// that isn't a tile with its address, which they store by its URL.
+    #[cfg(has_ambient_cache)]
+    pub(crate) fn tile_key(&self) -> Option<TileKey<'_>> {
+        let tile = self.tile_data.as_ref().filter(|_| self.kind == Kind::Tile)?;
+        let template = if tile.url_template.is_empty() || tile.url_template.contains("{bbox") {
+            self.url.as_str()
+        } else {
+            tile.url_template.as_str()
+        };
+        Some(TileKey { template, pixel_ratio: tile.pixel_ratio, x: tile.x, y: tile.y, z: tile.z, format: tile.format })
     }
 
     #[must_use]

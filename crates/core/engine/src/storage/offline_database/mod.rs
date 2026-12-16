@@ -24,7 +24,7 @@ use rusqlite::{Connection, Row, ffi};
 use crate::log_target;
 use crate::storage::cache_policy;
 use crate::storage::constants::DEFAULT_MAX_CACHE_SIZE;
-use crate::storage::resource::{Kind, Resource, TileData};
+use crate::storage::resource::{Resource, TileKey};
 
 /// The most rows whose `accessed` timestamp waits to be written. Reads of
 /// other rows while the queue is full don't update their timestamps.
@@ -407,12 +407,6 @@ fn exec(conn: &Connection, sql: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// The tile data of a tile resource. A tile resource without it is stored
-/// and found by its URL, as other resources are.
-fn tile_data(resource: &Resource) -> Option<&TileData> {
-    resource.tile_data.as_ref().filter(|_| resource.kind == Kind::Tile)
-}
-
 /// A table of copies.
 #[derive(Clone, Copy)]
 enum Table {
@@ -489,16 +483,18 @@ pub(crate) const AMBIENT_CACHE_SIZE_SQL: &str = concat!(
      )"
 );
 
-/// Where the database stores a resource's copy: a tile by its tileset and
-/// coordinates in `tiles`, another resource by its cache key in `resources`.
+/// Where the database stores a resource's copy: a tile by its [`TileKey`]
+/// in `tiles`, whose `url_template` column holds the key's template, and
+/// another resource by its cache key in `resources`. The schema has no
+/// column for the key's format.
 enum Stored<'a> {
-    Tile(&'a TileData),
+    Tile(TileKey<'a>),
     Resource { url: String, kind: i32 },
 }
 
 impl<'a> Stored<'a> {
     fn of(resource: &'a Resource) -> Self {
-        match tile_data(resource) {
+        match resource.tile_key() {
             Some(tile) => Stored::Tile(tile),
             None => Stored::Resource { url: cache_policy::resource_url(resource), kind: resource.kind as i32 },
         }

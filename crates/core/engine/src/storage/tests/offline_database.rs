@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use geo_types::{Geometry, Point};
+use mln_style::crs::{CrsPoint, TileMatrixSet};
 use mln_style::geo::{LatLng, LatLngBounds};
 use mln_style::tileset::Scheme;
 use rusqlite::{Connection, OpenFlags};
@@ -18,7 +19,7 @@ use crate::storage::offline::{
     OfflineRegionMetadata, OfflineRegionStatus, OfflineTilePyramidRegionDefinition,
 };
 use crate::storage::offline_database::{AMBIENT_CACHE_SIZE_SQL, DatabaseError, OfflineDatabase};
-use crate::storage::resource::{Kind, LoadingMethod, Resource, TileData, TileFormat};
+use crate::storage::resource::{Kind, LoadingMethod, Resource, TileAddressing, TileData, TileFormat};
 use crate::storage::response::{Caching, Data, Reason, ResourceError, Response};
 
 fn style(url: &str) -> Resource {
@@ -230,6 +231,40 @@ fn a_stored_response_is_returned_and_replaced() {
         let stored = db.get(&resource).expect("the copy without content");
         assert!(stored.is_no_content() && stored.data().is_none() && !stored.is_error(), "{resource:?}");
     }
+}
+
+/// A `{bbox}` tile's URL depends on the tile matrix set of the map's world,
+/// so the same template and coordinates in two tile matrix sets, which cover
+/// different areas, are two copies, in the ambient cache and in a region.
+#[test]
+fn a_bbox_tile_is_stored_apart_in_each_tile_matrix_set() {
+    let bbox_in = |tile_matrix_set| {
+        let addressing = TileAddressing { scheme: Scheme::Xyz, tile_matrix_set };
+        Resource::tile(
+            "https://example.com/?bbox={bbox}",
+            1.0,
+            1,
+            0,
+            1,
+            addressing,
+            TileFormat::Image,
+            LoadingMethod::All,
+        )
+    };
+    let mercator = bbox_in(TileMatrixSet::WEB_MERCATOR);
+    let identity = bbox_in(TileMatrixSet::new(CrsPoint::new(-90.0, 90.0), 180.0));
+
+    let mut db = OfflineDatabase::new(":memory:");
+    assert_eq!((true, 8), db.put(&mercator, &with_data(bytes("mercator"))));
+    assert_eq!((true, 8), db.put(&identity, &with_data(bytes("identity"))));
+    assert_eq!(Some(b"mercator".to_vec()), stored_data(&mut db, &mercator));
+    assert_eq!(Some(b"identity".to_vec()), stored_data(&mut db, &identity));
+
+    let mut db = OfflineDatabase::new(":memory:");
+    let region = region(&mut db, &world());
+    db.put_region_resource(region.id, &mercator, &with_data(bytes("mercator")));
+    assert_eq!(Some(b"mercator".to_vec()), stored_data(&mut db, &mercator));
+    assert_eq!(None, db.get(&identity));
 }
 
 #[test]

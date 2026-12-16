@@ -328,7 +328,7 @@ impl OfflineDatabase {
                 "SELECT 1 FROM tiles \
                  WHERE url_template = ? AND pixel_ratio = ? AND x = ? AND y = ? AND z = ? \
                  AND NOT EXISTS (SELECT 1 FROM region_tiles WHERE tile_id = tiles.id)",
-                params![t.url_template, t.pixel_ratio, t.x, t.y, t.z],
+                params![t.template, t.pixel_ratio, t.x, t.y, t.z],
                 |_| Ok(()),
             )?,
             Stored::Resource { url, .. } => self.query_row(
@@ -351,7 +351,7 @@ impl OfflineDatabase {
             Stored::Tile(t) => self.execute(
                 "INSERT OR IGNORE INTO region_tiles (region_id, tile_id) SELECT ?, id FROM tiles \
                  WHERE url_template = ? AND pixel_ratio = ? AND x = ? AND y = ? AND z = ?",
-                params![region_id, t.url_template, t.pixel_ratio, t.x, t.y, t.z],
+                params![region_id, t.template, t.pixel_ratio, t.x, t.y, t.z],
             )?,
             Stored::Resource { url, .. } => self.execute(
                 "INSERT OR IGNORE INTO region_resources (region_id, resource_id) SELECT ?, id FROM resources \
