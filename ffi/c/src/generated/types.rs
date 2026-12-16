@@ -360,6 +360,8 @@ pub const MLN_RUNTIME_EVENT_MAP_SPRITE_ERROR: mln_runtime_event_type = 24;
  at most once every 50 ms. A gesture starting on a notch must leave it
  and come back before reporting it.*/
 pub const MLN_RUNTIME_EVENT_MAP_CAMERA_NOTCH: mln_runtime_event_type = 25;
+/// Whether a gesture or animated camera transition is in progress changed.
+pub const MLN_RUNTIME_EVENT_MAP_CAMERA_MOTION_CHANGED: mln_runtime_event_type = 26;
 /** The kind of an event.
 
  Only maps in MLN_MAP_MODE_CONTINUOUS raise
@@ -393,9 +395,10 @@ pub const MLN_RUNTIME_EVENT_FLAG_MAP_SPRITE_REQUESTED: mln_runtime_event_flag = 
 pub const MLN_RUNTIME_EVENT_FLAG_MAP_SPRITE_LOADED: mln_runtime_event_flag = 8388608;
 pub const MLN_RUNTIME_EVENT_FLAG_MAP_SPRITE_ERROR: mln_runtime_event_flag = 16777216;
 pub const MLN_RUNTIME_EVENT_FLAG_MAP_CAMERA_NOTCH: mln_runtime_event_flag = 33554432;
-pub const MLN_RUNTIME_EVENT_FLAG_ALL_MAP_EVENTS: mln_runtime_event_flag = 66715646;
+pub const MLN_RUNTIME_EVENT_FLAG_MAP_CAMERA_MOTION_CHANGED: mln_runtime_event_flag = 67108864;
+pub const MLN_RUNTIME_EVENT_FLAG_ALL_MAP_EVENTS: mln_runtime_event_flag = 133824510;
 pub const MLN_RUNTIME_EVENT_FLAG_ALL_RUNTIME_EVENTS: mln_runtime_event_flag = 393216;
-pub const MLN_RUNTIME_EVENT_FLAG_ALL: mln_runtime_event_flag = 67108862;
+pub const MLN_RUNTIME_EVENT_FLAG_ALL: mln_runtime_event_flag = 134217726;
 /// An event type, as a bit in a set.
 pub type mln_runtime_event_flag = u64;
 /// A set of mln_runtime_event_flag bits.
@@ -416,6 +419,7 @@ pub const MLN_RUNTIME_EVENT_PAYLOAD_OFFLINE_REGION_RESPONSE_ERROR: mln_runtime_e
 pub const MLN_RUNTIME_EVENT_PAYLOAD_GLYPHS: mln_runtime_event_payload_type = 9;
 pub const MLN_RUNTIME_EVENT_PAYLOAD_SPRITE: mln_runtime_event_payload_type = 10;
 pub const MLN_RUNTIME_EVENT_PAYLOAD_CAMERA_NOTCH: mln_runtime_event_payload_type = 11;
+pub const MLN_RUNTIME_EVENT_PAYLOAD_CAMERA_MOTION: mln_runtime_event_payload_type = 12;
 /// The member of mln_runtime_event_payload that an event carries.
 pub type mln_runtime_event_payload_type = u32;
 pub const MLN_CAMERA_CHANGE_MODE_IMMEDIATE: mln_camera_change_mode = 0;
@@ -592,6 +596,20 @@ pub struct mln_runtime_event_camera_change {
     /** The parts of the camera that a gesture or its momentum moves. Empty for
  MLN_CAMERA_CHANGE_SOURCE_COMMAND.*/
     pub parts: mln_camera_change_part_flags,
+    /// Whether a gesture, or the glide and snap after it, is in progress.
+    pub gesture_in_progress: bool,
+    /// Whether any camera command is still animating.
+    pub transition_in_progress: bool,
+}
+/** The details of MLN_RUNTIME_EVENT_MAP_CAMERA_IS_CHANGING and
+ MLN_RUNTIME_EVENT_MAP_CAMERA_MOTION_CHANGED.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_runtime_event_camera_motion {
+    /// Whether a gesture, or the glide and snap after it, is in progress.
+    pub gesture_in_progress: bool,
+    /// Whether any camera command is still animating.
+    pub transition_in_progress: bool,
 }
 pub const MLN_CAMERA_AXIS_ZOOM: mln_camera_axis = 0;
 pub const MLN_CAMERA_AXIS_BEARING: mln_camera_axis = 1;
@@ -706,6 +724,7 @@ pub union mln_runtime_event_payload {
     pub glyphs: mln_runtime_event_glyphs,
     pub sprite: mln_runtime_event_sprite,
     pub camera_notch: mln_runtime_event_camera_notch,
+    pub camera_motion: mln_runtime_event_camera_motion,
 }
 /// An event that a runtime or one of its maps raised.
 #[repr(C)]

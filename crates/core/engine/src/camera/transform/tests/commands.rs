@@ -547,10 +547,13 @@ fn camera_changes_report_whether_a_command_or_a_momentum_made_them() {
     );
     assert_eq!(
         take_changes(&mut transform),
-        [('w', change(Animated, Command)), ('w', moving(Animated, Momentum, PAN))]
+        [
+            ('w', with_motion(change(Animated, Command), false, true)),
+            ('w', with_motion(moving(Animated, Momentum, PAN), false, true)),
+        ]
     );
     transform.update_transitions(Some(ease_start + Duration::from_secs(1)));
-    assert_eq!(take_changes(&mut transform), [('d', change(Animated, Command))]);
+    assert_eq!(take_changes(&mut transform), [('d', with_motion(change(Animated, Command), false, true))]);
     transform.update_transitions(None);
     assert_eq!(take_changes(&mut transform), [('d', moving(Animated, Momentum, PAN))]);
 }

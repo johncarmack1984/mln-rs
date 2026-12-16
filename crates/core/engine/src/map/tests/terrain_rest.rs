@@ -250,13 +250,14 @@ fn an_anchor_dropped_on_the_last_frame_ends_on_the_ground() {
         .drain_events()
         .map(|event| match event {
             TransformEvent::CameraWillChange(_) => "will",
-            TransformEvent::CameraIsChanging => "changing",
+            TransformEvent::CameraIsChanging(_) => "changing",
             TransformEvent::CameraDidChange(_) => "did",
             TransformEvent::CommandEnded(_) => "ended",
             TransformEvent::CameraNotch(_) => "notch",
+            TransformEvent::CameraMotionChanged(_) => "motion",
         })
         .collect();
-    assert_eq!(vec!["ended", "did"], events);
+    assert_eq!(vec!["ended", "did", "motion"], events);
     assert!(!transform.follow_terrain(), "at rest");
     assert_eq!(view, *transform.view());
 }

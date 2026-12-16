@@ -70,8 +70,18 @@ impl std::ops::BitOr for CameraParts {
     }
 }
 
-/// A camera change: whether it jumps or animates, what made it, and for a
-/// gesture or a momentum, what it moves.
+/// Whether a gesture or camera transition is running.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct CameraMotionState {
+    /// Whether a gesture, or the glide, spring or snap after it, is in
+    /// progress.
+    pub gesture_in_progress: bool,
+    /// Whether any camera command is still animating.
+    pub transition_in_progress: bool,
+}
+
+/// A camera change: whether it jumps or animates, what made it, for a gesture
+/// or a momentum what it moves, and the camera's motion state as of the event.
 ///
 /// [`MapEvent::CameraWillChange`] reports the command that starts. Each
 /// [`MapEvent::CameraDidChange`] ends one command and reports that command's
@@ -83,6 +93,10 @@ pub struct CameraChange {
     pub source: CameraChangeSource,
     /// Empty for [`CameraChangeSource::Command`].
     pub parts: CameraParts,
+    /// Whether a gesture, or its momentum, is in progress as of this event.
+    pub gesture_in_progress: bool,
+    /// Whether any camera command is still animating as of this event.
+    pub transition_in_progress: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -110,11 +124,13 @@ pub enum MapEvent {
     /// A camera command starts.
     CameraWillChange(CameraChange),
     /// An animated camera command moved the camera.
-    CameraIsChanging,
+    CameraIsChanging(CameraMotionState),
     /// A camera command ended.
     CameraDidChange(CameraChange),
     /// A gesture or its momentum reached a feedback point.
     CameraNotch(crate::camera::CameraNotch),
+    /// Whether a gesture or animated camera transition is in progress changed.
+    CameraMotionChanged(CameraMotionState),
 
     /// The style loaded and the map applied its default camera, unless a
     /// camera command came first.

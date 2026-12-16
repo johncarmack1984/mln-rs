@@ -94,10 +94,10 @@ fn a_gesture_reports_gesture_then_momentum_and_lasts_until_its_glide_ends() {
     assert_eq!(
         take_changes(&mut transform),
         [
-            ('w', moving(Immediate, Gesture, PAN)),
-            ('d', moving(Immediate, Gesture, PAN)),
-            ('w', moving(Immediate, Gesture, PAN)),
-            ('d', moving(Immediate, Gesture, PAN)),
+            ('w', with_motion(moving(Immediate, Gesture, PAN), true, false)),
+            ('d', with_motion(moving(Immediate, Gesture, PAN), true, false)),
+            ('w', with_motion(moving(Immediate, Gesture, PAN), true, false)),
+            ('d', with_motion(moving(Immediate, Gesture, PAN), true, false)),
         ]
     );
 
@@ -109,7 +109,7 @@ fn a_gesture_reports_gesture_then_momentum_and_lasts_until_its_glide_ends() {
             ..delta(GesturePhase::End)
         })
         .unwrap();
-    assert_eq!(take_changes(&mut transform), [('w', moving(Animated, Momentum, PAN))]);
+    assert_eq!(take_changes(&mut transform), [('w', with_motion(moving(Animated, Momentum, PAN), true, true))]);
     // The gesture's input ended, but it lasts until its momentum does.
     assert!(transform.is_gesture_in_progress());
     transform.update_transitions(None);
@@ -141,10 +141,10 @@ fn a_gesture_reports_the_parts_it_moves_and_not_the_center_an_anchor_holds() {
     assert_eq!(
         take_changes(&mut transform),
         [
-            ('w', moving(Immediate, Gesture, PAN)),
-            ('d', moving(Immediate, Gesture, PAN)),
-            ('w', moving(Immediate, Gesture, zoom_bearing)),
-            ('d', moving(Immediate, Gesture, zoom_bearing)),
+            ('w', with_motion(moving(Immediate, Gesture, PAN), true, false)),
+            ('d', with_motion(moving(Immediate, Gesture, PAN), true, false)),
+            ('w', with_motion(moving(Immediate, Gesture, zoom_bearing), true, false)),
+            ('d', with_motion(moving(Immediate, Gesture, zoom_bearing), true, false)),
         ]
     );
 
@@ -159,7 +159,10 @@ fn a_gesture_reports_the_parts_it_moves_and_not_the_center_an_anchor_holds() {
     let zoom = CameraParts { zoom: true, ..CameraParts::default() };
     assert_eq!(
         take_changes(&mut transform),
-        [('w', moving(Immediate, Gesture, zoom)), ('d', moving(Immediate, Gesture, zoom))]
+        [
+            ('w', with_motion(moving(Immediate, Gesture, zoom), true, false)),
+            ('d', with_motion(moving(Immediate, Gesture, zoom), true, false)),
+        ]
     );
 
     // The glide pans and zooms, and the bearing, which the gesture turned,
@@ -171,7 +174,7 @@ fn a_gesture_reports_the_parts_it_moves_and_not_the_center_an_anchor_holds() {
         })
         .unwrap();
     let glide = CameraParts { pan: true, zoom: true, bearing: true, pitch: false };
-    assert_eq!(take_changes(&mut transform), [('w', moving(Animated, Momentum, glide))]);
+    assert_eq!(take_changes(&mut transform), [('w', with_motion(moving(Animated, Momentum, glide), true, true))]);
     transform.update_transitions(None);
     assert_eq!(take_changes(&mut transform), [('d', moving(Animated, Momentum, glide))]);
 
@@ -1313,4 +1316,134 @@ fn anchored_pivots_at_extreme_pitch_slide_smoothly_to_center() {
     let p_zoom = world_px(&zoom_only);
     let p_pinch = world_px(&pinch);
     assert!((p_pinch.x - p_zoom.x).hypot(p_pinch.y - p_zoom.y) < 1.0);
+}
+
+#[test]
+fn camera_motion_events_report_silent_gesture_transitions_and_avoid_flickers() {
+    use crate::map::events::CameraMotionState;
+
+    let motion = |g, t| CameraMotionState { gesture_in_progress: g, transition_in_progress: t };
+    let drain_motion = |transform: &mut Transform| -> Vec<CameraMotionState> {
+        transform
+            .drain_events()
+            .filter_map(|event| match event {
+                TransformEvent::CameraMotionChanged(state) => Some(state),
+                _ => None,
+            })
+            .collect()
+    };
+
+    let mut transform = zoom_8();
+    transform.drain_events().for_each(drop);
+
+    // Empty Begin flips gesture_in_progress with no camera move.
+    transform.apply_camera_delta(&delta(GesturePhase::Begin)).unwrap();
+    assert_eq!(take_changes(&mut transform), []);
+    assert_eq!(drain_motion(&mut transform), [motion(true, false)]);
+
+    // Plain End without momentum flips gesture_in_progress back to false with no camera move.
+    transform.apply_camera_delta(&delta(GesturePhase::End)).unwrap();
+    assert_eq!(take_changes(&mut transform), []);
+    assert_eq!(drain_motion(&mut transform), [motion(false, false)]);
+
+    // Sub-threshold release in momentum path ends the gesture silently without camera change events.
+    transform.apply_camera_delta(&CameraDelta { offset: Some(sc(10.0, 0.0)), ..delta(GesturePhase::Begin) }).unwrap();
+    assert_eq!(drain_motion(&mut transform), [motion(true, false)]);
+    transform
+        .apply_camera_delta(&CameraDelta { release: Some(CameraRelease::default()), ..delta(GesturePhase::End) })
+        .unwrap();
+    assert_eq!(take_changes(&mut transform), []);
+    assert_eq!(drain_motion(&mut transform), [motion(false, false)]);
+
+    // Cancel without movement also reports idle motion state.
+    transform.apply_camera_delta(&delta(GesturePhase::Begin)).unwrap();
+    assert_eq!(drain_motion(&mut transform), [motion(true, false)]);
+    transform.apply_camera_delta(&delta(GesturePhase::Cancel)).unwrap();
+    assert_eq!(take_changes(&mut transform), []);
+    assert_eq!(drain_motion(&mut transform), [motion(false, false)]);
+
+    // Zero-duration fly_to (max_duration = 0) does not flicker transition_in_progress.
+    transform.fly_to(
+        &CameraOptions { zoom: Some(9.0), ..Default::default() },
+        &AnimationOptions { max_duration: Some(Duration::ZERO), ..AnimationOptions::default() },
+        false,
+    );
+    let changes = take_changes(&mut transform);
+    assert_eq!(changes.len(), 2);
+    assert!(changes.iter().all(|(_, c)| !c.gesture_in_progress && !c.transition_in_progress));
+    assert_eq!(drain_motion(&mut transform), []);
+
+    // Animated command -> CameraIsChanging -> replaced by another animated command -> interrupted by gesture Begin.
+    let start = start_clock(&mut transform);
+    transform.ease_to(
+        &CameraOptions { zoom: Some(10.0), ..Default::default() },
+        &AnimationOptions::new(Duration::from_secs(2)),
+    );
+    let ease_events: Vec<_> = transform.drain_events().collect();
+    assert_eq!(
+        ease_events,
+        [
+            TransformEvent::CameraWillChange(with_motion(
+                change(CameraChangeMode::Animated, CameraChangeSource::Command),
+                false,
+                true,
+            )),
+            TransformEvent::CameraMotionChanged(motion(false, true)),
+        ]
+    );
+
+    transform.update_transitions(Some(start + Duration::from_millis(500)));
+    let changing: Vec<_> = transform
+        .drain_events()
+        .filter_map(|event| match event {
+            TransformEvent::CameraIsChanging(state) => Some(state),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(changing, [motion(false, true)]);
+
+    // Replacing the running zoom ease with a new zoom ease keeps transition_in_progress true without flickering.
+    transform.ease_to(
+        &CameraOptions { zoom: Some(11.0), ..Default::default() },
+        &AnimationOptions::new(Duration::from_secs(2)),
+    );
+    let replaced = take_changes(&mut transform);
+    assert_eq!(replaced.len(), 2);
+    assert!(replaced.iter().all(|(_, c)| !c.gesture_in_progress && c.transition_in_progress));
+    assert_eq!(drain_motion(&mut transform), []);
+
+    // An animated gesture Begin replacing a running ease transitions directly from (false, true) to (true, true).
+    transform.update_camera(&crate::camera::CameraUpdate {
+        mode: crate::camera::CameraUpdateMode::Ease,
+        camera: CameraOptions { zoom: Some(12.0), ..Default::default() },
+        animation: AnimationOptions::new(Duration::from_secs(2)),
+        phase: GesturePhase::Begin,
+    });
+    assert_eq!(drain_motion(&mut transform), [motion(true, true)]);
+
+    // Gesture Begin cancels the transition and enters active gesture directly: (true, true) -> (true, false).
+    transform.apply_camera_delta(&delta(GesturePhase::Begin)).unwrap();
+    let cancelled = take_changes(&mut transform);
+    assert_eq!(cancelled.len(), 1);
+    assert_eq!(cancelled[0].0, 'd');
+    assert_eq!((cancelled[0].1.gesture_in_progress, cancelled[0].1.transition_in_progress), (true, false));
+    assert_eq!(drain_motion(&mut transform), [motion(true, false)]);
+    transform.apply_camera_delta(&delta(GesturePhase::End)).unwrap();
+    assert_eq!(drain_motion(&mut transform), [motion(false, false)]);
+
+    // An animated command interrupting a gesture's elastic spring transitions directly from (true, true) to (false, true).
+    transform.set_limits(CameraLimits { max_zoom: 10.0, ..*transform.state().limits() }).unwrap();
+    transform.jump_to(&CameraOptions { zoom: Some(10.0), ..Default::default() });
+    transform.drain_events().for_each(drop);
+    transform
+        .apply_camera_delta(&CameraDelta { scale: Some(2.0), phase: GesturePhase::Begin, ..Default::default() })
+        .unwrap();
+    assert_eq!(drain_motion(&mut transform), [motion(true, false)]);
+    transform.apply_camera_delta(&delta(GesturePhase::End)).unwrap();
+    assert_eq!(drain_motion(&mut transform), [motion(true, true)]);
+    transform.ease_to(
+        &CameraOptions { zoom: Some(8.0), ..Default::default() },
+        &AnimationOptions::new(Duration::from_secs(2)),
+    );
+    assert_eq!(drain_motion(&mut transform), [motion(false, true)]);
 }

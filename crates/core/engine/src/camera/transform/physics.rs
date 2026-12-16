@@ -10,7 +10,7 @@ use mln_style::time::Instant;
 use mln_style::unitbezier::UnitBezier;
 
 use super::motion::{Frame, Track, TrackKind};
-use super::{CameraCommandId, CameraFields, Transform, TransformEvent, nanos_from_secs};
+use super::{CameraCommandId, CameraFields, Transform, nanos_from_secs};
 use crate::camera::constraints::{
     AxisRegimes, AxisSpringPlan, PanSpace, PanSpringPlan, PeriodicGrid, Regime, ReleaseSprings, coast_axis,
 };
@@ -458,7 +458,8 @@ impl Transform {
     ) {
         let gesture = (phase != GesturePhase::None).then_some(self.gesture.serial);
         let report_notches = phase == GesturePhase::End && self.gesture.is_gliding();
-        let change_of = |mode, parts| CameraChange { mode, source: CameraChangeSource::Momentum, parts };
+        let change_of =
+            |mode, parts| CameraChange { mode, source: CameraChangeSource::Momentum, parts, ..CameraChange::default() };
         let (mut moving, mut settling) = (CameraFields::NONE, CameraFields::NONE);
         let (mut moving_parts, mut settling_parts) = (CameraParts::default(), CameraParts::default());
         let mut planned: Vec<(CameraFields, CameraFields, TrackKind)> = Vec::new();
@@ -592,7 +593,7 @@ impl Transform {
                 let (groups, interrupted) = self.release_fields(settling);
                 self.update_movement_flags();
                 self.finish_groups(groups, interrupted);
-                self.emit(TransformEvent::CameraWillChange(change_of(CameraChangeMode::Immediate, settling_parts)));
+                self.emit_camera_will_change(change_of(CameraChangeMode::Immediate, settling_parts));
                 land_springs(self);
                 for axis in Axis::ALL {
                     if let Some((snap, anchor)) = instant_snaps[axis.index()] {
@@ -612,14 +613,11 @@ impl Transform {
             self.end_gesture_momentum(gesture);
             let rests = self.come_to_rest();
             if settling.is_empty() && rests {
-                self.emit(TransformEvent::CameraWillChange(change_of(
-                    CameraChangeMode::Immediate,
-                    CameraParts::default(),
-                )));
+                self.emit_camera_will_change(change_of(CameraChangeMode::Immediate, CameraParts::default()));
             }
             self.end_unstarted(id, animation, TransitionOutcome::Completed);
             if !settling.is_empty() || rests {
-                self.emit(TransformEvent::CameraDidChange(change_of(CameraChangeMode::Immediate, settling_parts)));
+                self.emit_camera_did_change(change_of(CameraChangeMode::Immediate, settling_parts));
             }
             return;
         }
@@ -660,7 +658,7 @@ impl Transform {
         }
         self.update_movement_flags();
         self.finish_groups(finished_groups, interrupted);
-        self.emit(TransformEvent::CameraWillChange(change));
+        self.emit_camera_will_change(change);
     }
 
     // MARK: Physics track stepping

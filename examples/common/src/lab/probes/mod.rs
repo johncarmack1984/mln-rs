@@ -181,6 +181,7 @@ mod tests {
             mode: CameraChangeMode::Immediate,
             source: CameraChangeSource::Gesture,
             parts: CameraParts { zoom: true, ..CameraParts::default() },
+            ..CameraChange::default()
         };
         let zoom_effects = lab.on_camera_change(zoom_change, &mut map);
         assert!(zoom_effects.is_empty());
@@ -191,6 +192,7 @@ mod tests {
             mode: CameraChangeMode::Immediate,
             source: CameraChangeSource::Gesture,
             parts: CameraParts { bearing: true, ..CameraParts::default() },
+            ..CameraChange::default()
         };
         let _ = lab.on_camera_change(rotate_change, &mut map);
         assert_eq!(follow_value(&lab), "follow");
@@ -200,6 +202,7 @@ mod tests {
             mode: CameraChangeMode::Immediate,
             source: CameraChangeSource::Gesture,
             parts: CameraParts { pan: true, ..CameraParts::default() },
+            ..CameraChange::default()
         };
         let pan_effects = lab.on_camera_change(pan_change, &mut map);
         assert!(pan_effects.iter().any(|e| matches!(e, LabEffect::SetCenterAnchoredZoom(false))));

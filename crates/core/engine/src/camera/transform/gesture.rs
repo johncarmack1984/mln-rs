@@ -2,7 +2,7 @@
 
 use mln_style::geo::LatLng;
 
-use super::{CameraCommandId, Transform, TransformEvent};
+use super::{CameraCommandId, Transform};
 use crate::camera::constraints::{AxisRegimes, Regime, ReleaseSprings};
 use crate::camera::vertical_perspective_projection::TrackballHold;
 use crate::camera::{
@@ -309,7 +309,7 @@ impl Transform {
             self.sample_notches(start, parts, NotchSource::Active);
         }
         if update.phase == GesturePhase::Cancel {
-            self.cancel_transitions();
+            self.cancel_transitions_inner();
         }
         self.gesture_phase_after_delta(update.phase, false);
         if update.phase != GesturePhase::None {
@@ -363,9 +363,10 @@ impl Transform {
                     mode: CameraChangeMode::Immediate,
                     source: CameraChangeSource::Gesture,
                     parts: CameraParts::default(),
+                    ..CameraChange::default()
                 };
-                self.emit(TransformEvent::CameraWillChange(change));
-                self.emit(TransformEvent::CameraDidChange(change));
+                self.emit_camera_will_change(change);
+                self.emit_camera_did_change(change);
             }
         }
     }
@@ -383,6 +384,7 @@ impl Transform {
     #[cfg(test)]
     pub(crate) fn set_gesture_in_progress(&mut self, in_progress: bool) {
         self.gesture.stage = if in_progress { GestureStage::Gliding } else { GestureStage::Idle };
+        self.reported_motion = self.motion_state();
     }
 
     #[must_use]

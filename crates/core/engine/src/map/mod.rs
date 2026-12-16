@@ -13,7 +13,9 @@ pub(crate) mod snapshot;
 pub(crate) mod style_loader;
 mod target;
 
-pub use events::{CameraChange, CameraChangeMode, CameraChangeSource, CameraParts, MapEvent, RenderFrameStatus};
+pub use events::{
+    CameraChange, CameraChangeMode, CameraChangeSource, CameraMotionState, CameraParts, MapEvent, RenderFrameStatus,
+};
 #[doc(hidden)]
 pub use feature_state_api::SelectorKey;
 pub use feature_state_api::{FeatureState, FeatureStateSelector};

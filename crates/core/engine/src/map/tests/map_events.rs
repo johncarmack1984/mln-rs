@@ -304,7 +304,7 @@ fn a_frame_report_adds_no_update_while_the_frame_clock_samples_an_animation() {
         ..Default::default()
     });
     let moving =
-        |events: &[MapEvent]| events.iter().filter(|event| matches!(event, MapEvent::CameraIsChanging)).count();
+        |events: &[MapEvent]| events.iter().filter(|event| matches!(event, MapEvent::CameraIsChanging(_))).count();
 
     // The frame's sample updates the map once.
     let updates = map.update_generation();

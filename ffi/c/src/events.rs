@@ -1,7 +1,7 @@
 //! The events of a runtime and its maps as the C structs that an event
 //! handler receives: a batch that owns its text and lends views of it.
 
-use ::mln_engine::map::{CameraChange, CameraChangeMode, CameraChangeSource, CameraParts, MapEvent};
+use ::mln_engine::map::{CameraChange, CameraChangeMode, CameraChangeSource, CameraMotionState, CameraParts, MapEvent};
 use ::mln_engine::{RenderMode, TileOperation};
 use ::mln_runtime::{EventSource, MapId, RuntimeEvent, RuntimeEventKind};
 use mln_engine::camera::{CameraAxis, NotchSource};
@@ -21,16 +21,17 @@ use crate::generated::types::{
     MLN_OFFLINE_REGION_DOWNLOAD_ACTIVE, MLN_OFFLINE_REGION_DOWNLOAD_INACTIVE, MLN_RENDER_MODE_FULL,
     MLN_RENDER_MODE_PARTIAL, MLN_RESOURCE_ERROR_REASON_CONNECTION, MLN_RESOURCE_ERROR_REASON_NOT_FOUND,
     MLN_RESOURCE_ERROR_REASON_OTHER, MLN_RESOURCE_ERROR_REASON_RATE_LIMIT, MLN_RESOURCE_ERROR_REASON_SERVER,
-    MLN_RUNTIME_EVENT_PAYLOAD_CAMERA_CHANGE, MLN_RUNTIME_EVENT_PAYLOAD_CAMERA_NOTCH, MLN_RUNTIME_EVENT_PAYLOAD_GLYPHS,
-    MLN_RUNTIME_EVENT_PAYLOAD_LOADING_FAILED, MLN_RUNTIME_EVENT_PAYLOAD_NONE,
-    MLN_RUNTIME_EVENT_PAYLOAD_OFFLINE_REGION_RESPONSE_ERROR, MLN_RUNTIME_EVENT_PAYLOAD_OFFLINE_REGION_STATUS,
-    MLN_RUNTIME_EVENT_PAYLOAD_RENDER_FRAME, MLN_RUNTIME_EVENT_PAYLOAD_SOURCE_CHANGED, MLN_RUNTIME_EVENT_PAYLOAD_SPRITE,
-    MLN_RUNTIME_EVENT_PAYLOAD_STYLE_IMAGE, MLN_RUNTIME_EVENT_PAYLOAD_TILE_ACTION, MLN_RUNTIME_EVENT_SOURCE_MAP,
-    MLN_RUNTIME_EVENT_SOURCE_RUNTIME, MLN_TILE_OPERATION_CANCELLED, MLN_TILE_OPERATION_END_PARSE,
-    MLN_TILE_OPERATION_ERROR, MLN_TILE_OPERATION_LOAD_FROM_CACHE, MLN_TILE_OPERATION_LOAD_FROM_NETWORK,
-    MLN_TILE_OPERATION_REQUESTED_FROM_CACHE, MLN_TILE_OPERATION_REQUESTED_FROM_NETWORK, MLN_TILE_OPERATION_START_PARSE,
-    mln_buffer_view, mln_camera_change_mode, mln_camera_change_source, mln_event_batch_view, mln_offline_region_status,
-    mln_rendering_stats, mln_resource_error_reason, mln_runtime_event, mln_runtime_event_camera_change,
+    MLN_RUNTIME_EVENT_PAYLOAD_CAMERA_CHANGE, MLN_RUNTIME_EVENT_PAYLOAD_CAMERA_MOTION,
+    MLN_RUNTIME_EVENT_PAYLOAD_CAMERA_NOTCH, MLN_RUNTIME_EVENT_PAYLOAD_GLYPHS, MLN_RUNTIME_EVENT_PAYLOAD_LOADING_FAILED,
+    MLN_RUNTIME_EVENT_PAYLOAD_NONE, MLN_RUNTIME_EVENT_PAYLOAD_OFFLINE_REGION_RESPONSE_ERROR,
+    MLN_RUNTIME_EVENT_PAYLOAD_OFFLINE_REGION_STATUS, MLN_RUNTIME_EVENT_PAYLOAD_RENDER_FRAME,
+    MLN_RUNTIME_EVENT_PAYLOAD_SOURCE_CHANGED, MLN_RUNTIME_EVENT_PAYLOAD_SPRITE, MLN_RUNTIME_EVENT_PAYLOAD_STYLE_IMAGE,
+    MLN_RUNTIME_EVENT_PAYLOAD_TILE_ACTION, MLN_RUNTIME_EVENT_SOURCE_MAP, MLN_RUNTIME_EVENT_SOURCE_RUNTIME,
+    MLN_TILE_OPERATION_CANCELLED, MLN_TILE_OPERATION_END_PARSE, MLN_TILE_OPERATION_ERROR,
+    MLN_TILE_OPERATION_LOAD_FROM_CACHE, MLN_TILE_OPERATION_LOAD_FROM_NETWORK, MLN_TILE_OPERATION_REQUESTED_FROM_CACHE,
+    MLN_TILE_OPERATION_REQUESTED_FROM_NETWORK, MLN_TILE_OPERATION_START_PARSE, mln_buffer_view, mln_camera_change_mode,
+    mln_camera_change_source, mln_event_batch_view, mln_offline_region_status, mln_rendering_stats,
+    mln_resource_error_reason, mln_runtime_event, mln_runtime_event_camera_change, mln_runtime_event_camera_motion,
     mln_runtime_event_camera_notch, mln_runtime_event_glyphs, mln_runtime_event_loading_failed,
     mln_runtime_event_offline_region_response_error, mln_runtime_event_offline_region_status,
     mln_runtime_event_payload, mln_runtime_event_payload_type, mln_runtime_event_render_frame,
@@ -160,6 +161,10 @@ fn map_payload<'a>(
             payload.camera_change = camera_change(*change);
             (MLN_RUNTIME_EVENT_PAYLOAD_CAMERA_CHANGE, None)
         }
+        MapEvent::CameraIsChanging(motion) | MapEvent::CameraMotionChanged(motion) => {
+            payload.camera_motion = camera_motion(*motion);
+            (MLN_RUNTIME_EVENT_PAYLOAD_CAMERA_MOTION, None)
+        }
         MapEvent::CameraNotch(n) => {
             let axis = match n.axis {
                 CameraAxis::Zoom => MLN_CAMERA_AXIS_ZOOM,
@@ -237,8 +242,7 @@ fn map_payload<'a>(
             payload.sprite = self::sprite(sprite.as_ref(), builder);
             (MLN_RUNTIME_EVENT_PAYLOAD_SPRITE, Some(error.message.as_str()))
         }
-        MapEvent::CameraIsChanging
-        | MapEvent::StyleLoaded
+        MapEvent::StyleLoaded
         | MapEvent::LoadingStarted
         | MapEvent::LoadingFinished
         | MapEvent::Idle
@@ -269,7 +273,20 @@ fn camera_change(change: CameraChange) -> mln_runtime_event_camera_change {
     .into_iter()
     .filter(|&(moved, _)| moved)
     .fold(0, |parts, (_, part)| parts | part);
-    mln_runtime_event_camera_change { mode, source, parts }
+    mln_runtime_event_camera_change {
+        mode,
+        source,
+        parts,
+        gesture_in_progress: change.gesture_in_progress,
+        transition_in_progress: change.transition_in_progress,
+    }
+}
+
+fn camera_motion(motion: CameraMotionState) -> mln_runtime_event_camera_motion {
+    mln_runtime_event_camera_motion {
+        gesture_in_progress: motion.gesture_in_progress,
+        transition_in_progress: motion.transition_in_progress,
+    }
 }
 
 pub(crate) fn render_mode(mode: RenderMode) -> u32 {
@@ -371,6 +388,8 @@ mod tests {
                     mode: CameraChangeMode::Animated,
                     source: CameraChangeSource::Gesture,
                     parts: CameraParts { pan: true, bearing: true, ..CameraParts::default() },
+                    gesture_in_progress: true,
+                    transition_in_progress: true,
                 })),
             ),
             event(
@@ -414,11 +433,19 @@ mod tests {
                 // SAFETY: the member that the payload type names.
                 let change = unsafe { camera.payload.camera_change };
                 assert_eq!(
-                    (change.mode, change.source, change.parts),
+                    (
+                        change.mode,
+                        change.source,
+                        change.parts,
+                        change.gesture_in_progress,
+                        change.transition_in_progress
+                    ),
                     (
                         MLN_CAMERA_CHANGE_MODE_ANIMATED,
                         MLN_CAMERA_CHANGE_SOURCE_GESTURE,
-                        MLN_CAMERA_CHANGE_PART_PAN | MLN_CAMERA_CHANGE_PART_BEARING
+                        MLN_CAMERA_CHANGE_PART_PAN | MLN_CAMERA_CHANGE_PART_BEARING,
+                        true,
+                        true
                     )
                 );
                 assert_eq!(text(camera.message), (String::new(), true));

@@ -34,7 +34,7 @@ use gesture::GestureState;
 use motion::{CommandLedger, PathSpec, Track};
 pub(crate) use terrain::{TerrainGround, lowest_ground};
 
-use crate::map::events::{CameraChange, CameraChangeSource, CameraParts};
+use crate::map::events::{CameraChange, CameraChangeSource, CameraMotionState, CameraParts};
 
 pub(crate) const STALE_FRAME_TIME: Duration = Duration::from_millis(100);
 const BEARING_LOCK_RETURN_MIN_DURATION: Duration = Duration::from_millis(500);
@@ -73,9 +73,10 @@ pub struct CommandEnd {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum TransformEvent {
     CameraWillChange(CameraChange),
-    CameraIsChanging,
+    CameraIsChanging(CameraMotionState),
     CameraDidChange(CameraChange),
     CameraNotch(crate::camera::CameraNotch),
+    CameraMotionChanged(CameraMotionState),
     CommandEnded(CommandEnd),
 }
 
@@ -205,6 +206,7 @@ pub struct Transform {
     next_command: u64,
     ledger: CommandLedger,
     gesture: GestureState,
+    reported_motion: CameraMotionState,
     detents: CameraDetents,
     momentum: CameraMomentum,
     notches: Arc<CameraNotches>,
@@ -232,6 +234,7 @@ impl Transform {
             next_command: 0,
             ledger: CommandLedger::default(),
             gesture: GestureState::default(),
+            reported_motion: CameraMotionState::default(),
             detents: CameraDetents::DEFAULT,
             momentum: CameraMomentum::DEFAULT,
             notches: Arc::clone(&DEFAULT_NOTCHES),
@@ -250,6 +253,44 @@ impl Transform {
 
     fn emit(&mut self, event: TransformEvent) {
         self.events.push(event);
+    }
+
+    #[must_use]
+    pub(crate) fn motion_state(&self) -> CameraMotionState {
+        CameraMotionState {
+            gesture_in_progress: self.is_gesture_in_progress(),
+            transition_in_progress: self.in_transition(),
+        }
+    }
+
+    pub(super) fn sync_motion_state(&mut self) {
+        let current = self.motion_state();
+        if current != self.reported_motion {
+            self.reported_motion = current;
+            self.events.push(TransformEvent::CameraMotionChanged(current));
+        }
+    }
+
+    fn stamped_change(&self, mut change: CameraChange) -> CameraChange {
+        let motion = self.motion_state();
+        change.gesture_in_progress = motion.gesture_in_progress;
+        change.transition_in_progress = motion.transition_in_progress;
+        change
+    }
+
+    pub(super) fn emit_camera_will_change(&mut self, change: CameraChange) {
+        let change = self.stamped_change(change);
+        self.events.push(TransformEvent::CameraWillChange(change));
+    }
+
+    pub(super) fn emit_camera_is_changing(&mut self) {
+        let motion = self.motion_state();
+        self.events.push(TransformEvent::CameraIsChanging(motion));
+    }
+
+    pub(super) fn emit_camera_did_change(&mut self, change: CameraChange) {
+        let change = self.stamped_change(change);
+        self.events.push(TransformEvent::CameraDidChange(change));
     }
 
     // MARK: - View & Camera
@@ -314,7 +355,7 @@ impl Transform {
     /// the view shows none there or a running change moves the center along
     /// a path of its own.
     fn reframe(&mut self, keep: PaddingKeep, change: impl FnOnce(&mut TransformState)) {
-        self.emit(TransformEvent::CameraWillChange(CameraChange::default()));
+        self.emit_camera_will_change(CameraChange::default());
         let mut next = self.state.clone();
         change(&mut next);
         let (from, to) = (self.view().focal_point(), next.view().focal_point());
@@ -329,11 +370,12 @@ impl Transform {
             self.state.commit_pose(pose, CameraFields::CENTER, self.regimes(), None);
         }
         if self.in_transition() && self.state.screen_clamps_current() {
-            self.cancel_transitions();
+            self.cancel_transitions_inner();
         }
         self.state.commit_pose(self.view().params().pose, CameraFields::NONE, self.regimes(), None);
         self.move_held_pixels(&held, ScreenCoordinate::new(to.x - from.x, to.y - from.y));
-        self.emit(TransformEvent::CameraDidChange(CameraChange::default()));
+        self.emit_camera_did_change(CameraChange::default());
+        self.sync_motion_state();
     }
 
     /// The location that `pixel` shows, and its altitude: under terrain that
@@ -603,6 +645,7 @@ impl Transform {
         if self.state.apply_limits(&limits)? {
             self.cancel_elastic_transitions();
             self.bearing_latch.sync(&self.state);
+            self.sync_motion_state();
         }
         Ok(())
     }
@@ -639,6 +682,7 @@ impl Transform {
         let tilted = (target.pose.pitch - before.pitch()).abs() > 1e-9;
         let turned = mln_style::math::wrap(target.pose.bearing - before.bearing_rad(), -PI, PI).abs() > 1e-6;
         if !(zoomed || tilted || turned) {
+            self.sync_motion_state();
             return Ok(None);
         }
         Ok(Some(CameraOptions {

@@ -100,6 +100,16 @@ static bool is_gesture_change(const mln_runtime_event* event, void* context) {
   return true;
 }
 
+static bool is_motion_state(const mln_runtime_event* event, void* context) {
+  const mln_runtime_event_camera_motion* want = context;
+  if (event->type != MLN_RUNTIME_EVENT_MAP_CAMERA_MOTION_CHANGED) {
+    return false;
+  }
+  const mln_runtime_event_camera_motion got = event->payload.camera_motion;
+  return got.gesture_in_progress == want->gesture_in_progress &&
+         got.transition_in_progress == want->transition_in_progress;
+}
+
 static void a_drag_reports_that_it_pans(void) {
   mln_runtime runtime = mln_test_create_runtime();
   mln_map map = mln_test_create_map(runtime);
@@ -116,6 +126,17 @@ static void a_drag_reports_that_it_pans(void) {
   TEST_ASSERT_EQUAL_UINT32(
     MLN_CAMERA_CHANGE_PART_PAN, change.payload.camera_change.parts
   );
+  TEST_ASSERT_TRUE(change.payload.camera_change.gesture_in_progress);
+  TEST_ASSERT_FALSE(change.payload.camera_change.transition_in_progress);
+
+  // Lifting after a pause (no fling) ends the gesture via a motion event.
+  handle(recognizer, pointer(MLN_GESTURE_INPUT_POINTER_UP, 1, 60, 20), 500);
+  mln_runtime_event_camera_motion idle = {
+    .gesture_in_progress = false, .transition_in_progress = false
+  };
+  TEST_ASSERT_TRUE(mln_test_await_event_matching(
+    runtime, is_motion_state, &idle, mln_test_deadline_default()
+  ));
 
   mln_handle_dispose(recognizer, NULL);
   mln_test_destroy_map(map);

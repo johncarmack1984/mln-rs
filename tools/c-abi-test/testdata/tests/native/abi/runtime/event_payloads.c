@@ -300,20 +300,32 @@ static void check_camera_notch(
   TEST_ASSERT_EQUAL_UINT32(MLN_CAMERA_NOTCH_SOURCE_ACTIVE, notch.source);
 }
 
+static void check_camera_motion(
+  const recorded_event* record, const scenario_context* context
+) {
+  (void)context;
+  const mln_runtime_event_camera_motion motion =
+    record->event.payload.camera_motion;
+  if (record->event.type == MLN_RUNTIME_EVENT_MAP_CAMERA_IS_CHANGING) {
+    TEST_ASSERT_TRUE(motion.transition_in_progress);
+  }
+  TEST_ASSERT_FALSE(motion.gesture_in_progress);
+}
+
 static void check_camera_change(
   const recorded_event* record, const scenario_context* context
 ) {
   (void)context;
-  const uint32_t mode = record->event.payload.camera_change.mode;
+  const mln_runtime_event_camera_change change =
+    record->event.payload.camera_change;
   TEST_ASSERT_TRUE(
-    mode == MLN_CAMERA_CHANGE_MODE_IMMEDIATE ||
-    mode == MLN_CAMERA_CHANGE_MODE_ANIMATED
+    change.mode == MLN_CAMERA_CHANGE_MODE_IMMEDIATE ||
+    change.mode == MLN_CAMERA_CHANGE_MODE_ANIMATED
   );
   // The scenario's changes are commands, which report no parts.
-  TEST_ASSERT_EQUAL_UINT32(
-    MLN_CAMERA_CHANGE_SOURCE_COMMAND, record->event.payload.camera_change.source
-  );
-  TEST_ASSERT_EQUAL_UINT32(0, record->event.payload.camera_change.parts);
+  TEST_ASSERT_EQUAL_UINT32(MLN_CAMERA_CHANGE_SOURCE_COMMAND, change.source);
+  TEST_ASSERT_EQUAL_UINT32(0, change.parts);
+  TEST_ASSERT_FALSE(change.gesture_in_progress);
 }
 
 // The scenario's only failed load is a style JSON that doesn't parse.
@@ -433,13 +445,18 @@ static const payload_row payload_rows[] = {
   {MLN_RUNTIME_EVENT_MAP_CAMERA_WILL_CHANGE, SCENARIO_CAMERA, MAP,
    MLN_RUNTIME_EVENT_PAYLOAD_CAMERA_CHANGE,
    sizeof(mln_runtime_event_camera_change), .check = check_camera_change},
-  {MLN_RUNTIME_EVENT_MAP_CAMERA_IS_CHANGING, SCENARIO_RENDER, MAP},
+  {MLN_RUNTIME_EVENT_MAP_CAMERA_IS_CHANGING, SCENARIO_RENDER, MAP,
+   MLN_RUNTIME_EVENT_PAYLOAD_CAMERA_MOTION,
+   sizeof(mln_runtime_event_camera_motion), .check = check_camera_motion},
   {MLN_RUNTIME_EVENT_MAP_CAMERA_DID_CHANGE, SCENARIO_CAMERA, MAP,
    MLN_RUNTIME_EVENT_PAYLOAD_CAMERA_CHANGE,
    sizeof(mln_runtime_event_camera_change), .check = check_camera_change},
   {MLN_RUNTIME_EVENT_MAP_CAMERA_NOTCH, SCENARIO_NOTCH, MAP,
    MLN_RUNTIME_EVENT_PAYLOAD_CAMERA_NOTCH,
    sizeof(mln_runtime_event_camera_notch), .check = check_camera_notch},
+  {MLN_RUNTIME_EVENT_MAP_CAMERA_MOTION_CHANGED, SCENARIO_CAMERA, MAP,
+   MLN_RUNTIME_EVENT_PAYLOAD_CAMERA_MOTION,
+   sizeof(mln_runtime_event_camera_motion), .check = check_camera_motion},
   {MLN_RUNTIME_EVENT_MAP_STYLE_LOADED, SCENARIO_RENDER, MAP},
   {MLN_RUNTIME_EVENT_MAP_LOADING_STARTED, SCENARIO_RENDER, MAP},
   {MLN_RUNTIME_EVENT_MAP_LOADING_FINISHED, SCENARIO_RENDER, MAP},
@@ -662,11 +679,19 @@ static void camera_events_carry_their_change_mode(void) {
     MLN_CAMERA_CHANGE_MODE_IMMEDIATE,
     jump_will->event.payload.camera_change.mode
   );
+  TEST_ASSERT_FALSE(jump_will->event.payload.camera_change.gesture_in_progress);
+  TEST_ASSERT_FALSE(
+    jump_will->event.payload.camera_change.transition_in_progress
+  );
   const recorded_event* jump_did =
     log_find(log, MLN_RUNTIME_EVENT_MAP_CAMERA_DID_CHANGE, map);
   TEST_ASSERT_NOT_NULL(jump_did);
   TEST_ASSERT_EQUAL_UINT32(
     MLN_CAMERA_CHANGE_MODE_IMMEDIATE, jump_did->event.payload.camera_change.mode
+  );
+  TEST_ASSERT_FALSE(jump_did->event.payload.camera_change.gesture_in_progress);
+  TEST_ASSERT_FALSE(
+    jump_did->event.payload.camera_change.transition_in_progress
   );
 
   const size_t ease_start = log->count;
@@ -682,6 +707,24 @@ static void camera_events_carry_their_change_mode(void) {
     MLN_CAMERA_CHANGE_MODE_ANIMATED,
     log->events[ease_will].event.payload.camera_change.mode
   );
+  TEST_ASSERT_FALSE(
+    log->events[ease_will].event.payload.camera_change.gesture_in_progress
+  );
+  TEST_ASSERT_TRUE(
+    log->events[ease_will].event.payload.camera_change.transition_in_progress
+  );
+  const size_t ease_motion_start = log_next(
+    log, ease_will, MLN_RUNTIME_EVENT_MAP_CAMERA_MOTION_CHANGED, map
+  );
+  TEST_ASSERT_LESS_THAN_size_t(log->count, ease_motion_start);
+  TEST_ASSERT_FALSE(
+    log->events[ease_motion_start]
+      .event.payload.camera_motion.gesture_in_progress
+  );
+  TEST_ASSERT_TRUE(
+    log->events[ease_motion_start]
+      .event.payload.camera_motion.transition_in_progress
+  );
   // Stopping the animation ends it with an animated change.
   MLN_TEST_AWAIT_OK(
     mln_map_cancel_camera_transitions(map, NULL, &completion.descriptor, NULL)
@@ -693,6 +736,22 @@ static void camera_events_carry_their_change_mode(void) {
   TEST_ASSERT_EQUAL_UINT32(
     MLN_CAMERA_CHANGE_MODE_ANIMATED,
     log->events[ease_did].event.payload.camera_change.mode
+  );
+  TEST_ASSERT_FALSE(
+    log->events[ease_did].event.payload.camera_change.gesture_in_progress
+  );
+  TEST_ASSERT_FALSE(
+    log->events[ease_did].event.payload.camera_change.transition_in_progress
+  );
+  const size_t ease_motion_end =
+    log_next(log, ease_did, MLN_RUNTIME_EVENT_MAP_CAMERA_MOTION_CHANGED, map);
+  TEST_ASSERT_LESS_THAN_size_t(log->count, ease_motion_end);
+  TEST_ASSERT_FALSE(
+    log->events[ease_motion_end].event.payload.camera_motion.gesture_in_progress
+  );
+  TEST_ASSERT_FALSE(
+    log->events[ease_motion_end]
+      .event.payload.camera_motion.transition_in_progress
   );
 
   check_scenario_rows(SCENARIO_CAMERA, log, &context);

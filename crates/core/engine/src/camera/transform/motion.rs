@@ -22,7 +22,7 @@ use crate::camera::{
 };
 use crate::geo::{Focus, ScreenCoordinate};
 use crate::log_target;
-use crate::map::events::{CameraChange, CameraChangeMode, CameraChangeSource};
+use crate::map::events::{CameraChange, CameraChangeMode, CameraChangeSource, CameraMotionState};
 
 // MARK: - Command ledger
 
@@ -192,6 +192,10 @@ impl Track {
 
     pub(super) fn is_path(&self) -> bool {
         self.as_path().is_some()
+    }
+
+    fn is_zero_duration_path(&self) -> bool {
+        self.as_path().is_some_and(|p| p.duration.is_zero())
     }
 
     pub(super) fn is_command(&self) -> bool {
@@ -719,6 +723,7 @@ impl Transform {
             mode: if path.duration.is_zero() { CameraChangeMode::Immediate } else { CameraChangeMode::Animated },
             source: cmd.source,
             parts: cmd.parts,
+            ..CameraChange::default()
         };
         let (finished_groups, interrupted) = if during == AxisRegimes::PHYSICAL && !path.duration.is_zero() {
             let (groups, physical, spring) = self.reap_tracks(|_, _| true, |_, _| TransitionOutcome::Cancelled);
@@ -730,7 +735,7 @@ impl Transform {
         if synchronous {
             self.update_movement_flags();
             self.finish_groups(finished_groups, interrupted);
-            self.emit(TransformEvent::CameraWillChange(change));
+            self.emit_camera_will_change(change);
             let mut frame = self.compose_frame(std::iter::once((target, fields, during, cmd.source)));
             frame.pivot = path.pivot;
             frame.anchor =
@@ -738,7 +743,7 @@ impl Transform {
             self.evaluate_frame(frame, Some(self.now()), Some((cmd.source, path.anchor)));
             self.come_to_rest();
             self.report_end(cmd.id, animation.transition_id, TransitionEnd::default());
-            self.emit(TransformEvent::CameraDidChange(change));
+            self.emit_camera_did_change(change);
             return;
         }
 
@@ -769,7 +774,7 @@ impl Transform {
         });
         self.update_movement_flags();
         self.finish_groups(finished_groups, interrupted);
-        self.emit(TransformEvent::CameraWillChange(change));
+        self.emit_camera_will_change(change);
 
         if duration.is_zero() {
             let index = self.tracks.len() - 1;
@@ -823,13 +828,14 @@ impl Transform {
         let (completed, _, _) =
             self.reap_tracks(|t, _| t.has_run_out(now) || t.fields.is_empty(), |_, _| TransitionOutcome::Completed);
         self.update_movement_flags();
-        if !self.tracks.is_empty() {
-            self.emit(TransformEvent::CameraIsChanging);
+        if self.in_transition() {
+            self.emit_camera_is_changing();
         }
         self.finish_groups(completed, false);
         if ran_interactive {
             self.update_bearing_lock_at(now);
         }
+        self.sync_motion_state();
     }
 
     fn apply_path_tracks(&mut self, only: Option<usize>, now: Option<Instant>) {
@@ -884,7 +890,7 @@ impl Transform {
         }
         for group in groups {
             self.report_end(group.command, group.transition_id, group.end());
-            self.emit(TransformEvent::CameraDidChange(group.change));
+            self.emit_camera_did_change(group.change);
         }
     }
 
@@ -983,7 +989,7 @@ impl Transform {
 
     #[must_use]
     pub(crate) fn in_transition(&self) -> bool {
-        !self.tracks.is_empty()
+        self.tracks.iter().any(|t| !t.is_zero_duration_path())
     }
 
     #[must_use]
@@ -1029,9 +1035,14 @@ impl Transform {
         self.stop_tracks(|t, _| t.during() == AxisRegimes::BEARING_RETURN);
     }
 
-    pub(crate) fn cancel_transitions(&mut self) {
+    pub(super) fn cancel_transitions_inner(&mut self) {
         self.gesture.elastic_anchor = None;
         self.stop_tracks(|_, _| true);
+    }
+
+    pub(crate) fn cancel_transitions(&mut self) {
+        self.cancel_transitions_inner();
+        self.sync_motion_state();
     }
 
     pub(super) fn cancel_transitions_for_gesture_begin(&mut self, filter: Option<u64>) {
@@ -1049,11 +1060,17 @@ impl Transform {
     }
 
     pub(crate) fn cancel_transitions_with_id(&mut self, transition_id: u64) -> bool {
-        self.stop_tracks(|t, ledger| ledger.group_transition_id(t.group) == Some(transition_id))
+        let stopped = self.stop_tracks(|t, ledger| ledger.group_transition_id(t.group) == Some(transition_id));
+        if stopped {
+            self.sync_motion_state();
+        }
+        stopped
     }
 
     pub(crate) fn close(&mut self) {
         self.gesture = super::GestureState::default();
+        // Teardown closes command completions without emitting map events (no `CameraDidChange`).
+        self.reported_motion = CameraMotionState::default();
         let (groups, _, _) = self.reap_tracks(|_, _| true, |_, _| TransitionOutcome::Closed);
         for group in groups {
             self.report_end(group.command, group.transition_id, group.end());
@@ -1065,6 +1082,7 @@ impl Transform {
         let id = CameraCommandId(self.next_command);
         self.next_command += 1;
         start(self, Command { id: Some(id), ..Command::default() });
+        self.sync_motion_state();
         id
     }
 

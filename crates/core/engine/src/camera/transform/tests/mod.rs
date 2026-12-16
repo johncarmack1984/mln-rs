@@ -209,11 +209,15 @@ fn zoom_8() -> Transform {
 }
 
 fn change(mode: CameraChangeMode, source: CameraChangeSource) -> CameraChange {
-    CameraChange { mode, source, parts: CameraParts::default() }
+    CameraChange { mode, source, parts: CameraParts::default(), ..CameraChange::default() }
 }
 
 fn moving(mode: CameraChangeMode, source: CameraChangeSource, parts: CameraParts) -> CameraChange {
-    CameraChange { mode, source, parts }
+    CameraChange { mode, source, parts, ..CameraChange::default() }
+}
+
+fn with_motion(change: CameraChange, gesture_in_progress: bool, transition_in_progress: bool) -> CameraChange {
+    CameraChange { gesture_in_progress, transition_in_progress, ..change }
 }
 
 const PAN: CameraParts = CameraParts { pan: true, zoom: false, bearing: false, pitch: false };

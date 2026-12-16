@@ -607,13 +607,14 @@ fn an_empty_momentum_reports_its_rest_in_order() {
         .drain_events()
         .map(|event| match event {
             TransformEvent::CameraWillChange(change) => format!("will {:?}", change.source),
-            TransformEvent::CameraIsChanging => "changing".to_owned(),
+            TransformEvent::CameraIsChanging(_) => "changing".to_owned(),
             TransformEvent::CameraDidChange(change) => format!("did {:?}", change.source),
             TransformEvent::CommandEnded(_) => "ended".to_owned(),
             TransformEvent::CameraNotch(_) => "notch".to_owned(),
+            TransformEvent::CameraMotionChanged(_) => "motion".to_owned(),
         })
         .collect();
-    assert_eq!(vec!["will Momentum", "ended", "did Momentum"], events);
+    assert_eq!(vec!["will Momentum", "ended", "did Momentum", "motion"], events);
 }
 
 /// A command that takes the center from a gesture's glide, once the fingers

@@ -509,9 +509,10 @@ impl Map {
         for event in self.transform.drain_events() {
             match event {
                 TransformEvent::CameraWillChange(change) => self.events.push(MapEvent::CameraWillChange(change)),
-                TransformEvent::CameraIsChanging => self.events.push(MapEvent::CameraIsChanging),
+                TransformEvent::CameraIsChanging(motion) => self.events.push(MapEvent::CameraIsChanging(motion)),
                 TransformEvent::CameraDidChange(change) => self.events.push(MapEvent::CameraDidChange(change)),
                 TransformEvent::CameraNotch(notch) => self.events.push(MapEvent::CameraNotch(notch)),
+                TransformEvent::CameraMotionChanged(motion) => self.events.push(MapEvent::CameraMotionChanged(motion)),
                 TransformEvent::CommandEnded(end) => self.command_ends.push(end),
             }
         }
