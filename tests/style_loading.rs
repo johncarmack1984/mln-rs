@@ -9,6 +9,7 @@ use mln_rs::mln_engine::camera::CameraOptions;
 use mln_rs::mln_engine::map::{MapEvent, MapMode};
 use mln_rs::mln_engine::storage::chrono::Timestamp;
 use mln_rs::mln_engine::storage::{Kind, Response};
+use mln_rs::mln_style::bitmap::PremultipliedImage;
 use mln_rs::{Context, ContextOptions, MapOptions, ResourceRequest};
 use parking_lot::{Condvar, Mutex};
 use serde_json::Value;
@@ -367,4 +368,114 @@ fn style_switch_evicts_the_glyphs_of_unused_font_stacks() {
     map.load_json(&style(&["Kept", "Dropped"]));
     map.render();
     assert_eq!(requests.urls(Kind::Glyphs), ["test://glyphs/Dropped/0-255.pbf"]);
+}
+
+/// A style whose glyphs come from another URL draws the labels of the tiles
+/// that the map already shows with that URL's glyphs, as a map that began
+/// with it does: after a style with another glyphs URL, and after one with
+/// none, whose labels the device's fonts drew. The tiles stay: they are
+/// asked for once.
+#[rstest::rstest]
+#[case::after_another_url(r#""glyphs": "one://glyphs/{fontstack}/{range}.pbf","#)]
+#[case::after_no_url("")]
+fn a_new_glyphs_url_draws_the_shown_tiles_labels_with_its_glyphs(#[case] glyphs_before: &str) {
+    let serve_all = |map: &StillMap| {
+        serve(&map.context, |resource| {
+            let file = match (resource.kind, resource.url.split_once("://")) {
+                (Kind::Tile, _) => "test/fixtures/map/offline/0-0-0.vector.pbf",
+                (Kind::Glyphs, Some(("one", _))) => "test/fixtures/resources/glyphs.pbf",
+                (Kind::Glyphs, Some(("two", _))) => "test/fixtures/map/offline/glyph.pbf",
+                _ => return not_found(),
+            };
+            let mut response = file_response(file);
+            response.no_store = true;
+            response
+        })
+    };
+    let style = |glyphs: &str| {
+        format!(
+            r#"{{
+                "version": 8,
+                {glyphs}
+                "sources": {{"tiles": {{"type": "vector", "maxzoom": 0, "tiles": ["tiles://{{z}}-{{x}}-{{y}}"]}}}},
+                "layers": [{{"id": "label", "type": "symbol", "source": "tiles", "source-layer": "admin",
+                    "layout": {{"text-field": "Text", "text-font": ["Font"], "text-size": 48}}}}]
+            }}"#
+        )
+    };
+    let glyphs_after = r#""glyphs": "two://glyphs/{fontstack}/{range}.pbf","#;
+
+    let mut map = StillMap::still();
+    let requests = serve_all(&map);
+    map.load_json(&style(glyphs_before));
+    let before = map.render();
+    map.load_json(&style(glyphs_after));
+    let after = map.render();
+    assert_eq!(requests.count(Kind::Tile), 1, "{:?}", requests.all());
+    assert_eq!(requests.urls(Kind::Glyphs).last().map(String::as_str), Some("two://glyphs/Font/0-255.pbf"));
+
+    let mut began_with_it = StillMap::still();
+    serve_all(&began_with_it);
+    began_with_it.load_json(&style(glyphs_after));
+    assert_eq!(after.data, began_with_it.render().data);
+    assert_ne!(after.data, before.data, "the fixtures' glyphs differ");
+}
+
+/// A style with another font face shapes the labels of the tiles that the
+/// map already shows with it, as a map that began with it does.
+#[test]
+fn a_new_font_face_shapes_the_shown_tiles_labels() {
+    let options = || StillOptions {
+        map: MapOptions { system_fonts: false, local_ideographs: false, ..MapOptions::default() },
+        ..StillOptions::default()
+    };
+    let serve_all = |map: &StillMap| {
+        serve(&map.context, |resource| {
+            let file = match (resource.kind, resource.url.as_str()) {
+                (Kind::Tile, _) => "test/fixtures/map/offline/0-0-0.vector.pbf",
+                (_, "fonts/khmer.ttf") => "../crates/core/engine/tests/fixtures/khmer.ttf",
+                (_, "fonts/serbian.ttf") => "../crates/core/engine/tests/fixtures/serbian-forms.ttf",
+                _ => return not_found(),
+            };
+            // Kept out of the cache, so that each load asks here.
+            let mut response = file_response(file);
+            response.no_store = true;
+            response
+        })
+    };
+    let style = |font: &str| {
+        format!(
+            r#"{{
+                "version": 8,
+                "font-faces": {{"Font": [{{"url": "fonts/{font}.ttf"}}]}},
+                "sources": {{"tiles": {{"type": "vector", "maxzoom": 0, "tiles": ["tiles://{{z}}-{{x}}-{{y}}"]}}}},
+                "layers": [{{"id": "label", "type": "symbol", "source": "tiles", "source-layer": "admin",
+                    "layout": {{"text-field": "б", "text-font": ["Font"], "text-size": 48}}}}]
+            }}"#
+        )
+    };
+    let drawn =
+        |image: &PremultipliedImage| image.data.as_chunks::<4>().0.iter().filter(|pixel| pixel[3] > 200).count();
+
+    let mut map = StillMap::new(options());
+    let requests = serve_all(&map);
+    map.load_json(&style("khmer"));
+    assert_eq!(drawn(&map.render()), 0, "the Khmer font has no 'б'");
+    map.load_json(&style("serbian"));
+    let after = map.render();
+    assert_eq!(requests.count(Kind::Tile), 1, "{:?}", requests.all());
+
+    let mut began_with_it = StillMap::new(options());
+    serve_all(&began_with_it);
+    began_with_it.load_json(&style("serbian"));
+    let expected = began_with_it.render();
+    assert!(drawn(&expected) > 0, "the Serbian font draws 'б'");
+    assert_eq!(after.data, expected.data);
+
+    // The same style again has the same faces: its tiles stay as they are,
+    // and ask for nothing.
+    requests.clear();
+    map.load_json(&style("serbian"));
+    assert_eq!(map.render().data, expected.data);
+    assert_eq!(requests.all(), []);
 }

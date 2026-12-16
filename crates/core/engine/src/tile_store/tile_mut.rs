@@ -293,6 +293,13 @@ impl<'a> TileMut<'a> {
         granularity: SubdivisionGranularitySetting,
     ) {
         if let Pipeline::Layout(layout) = &mut self.tile.pipeline {
+            // The glyphs in the answer of the layout it shows are another
+            // glyphs URL's, or other font faces'.
+            if layout.style.as_ref().is_some_and(|laid| !laid.glyphs_as(style))
+                && let Some(shown) = &mut self.tile.shown
+            {
+                shown.answer_outdated = true;
+            }
             layout.style = Some(Arc::clone(style));
             layout.params.pixel_ratio = pixel_ratio;
             layout.params.subdivision_granularity = granularity;

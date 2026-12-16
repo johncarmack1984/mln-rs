@@ -813,7 +813,7 @@ impl RenderOrchestrator {
             subdivision_granularity: update_parameters.subdivision_granularity,
             global_state: self.global_state.clone(),
             font_faces: update_parameters.font_faces.clone(),
-            glyph_pbfs: !update_parameters.style.glyph_url().is_empty(),
+            glyph_url: update_parameters.style.glyph_url(),
             placement_commits: self.placements.commits(),
             terrain: self.terrain.cover(),
         };

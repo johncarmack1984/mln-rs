@@ -35,7 +35,7 @@ use crate::layer::group_by_layout::{LayerGroup, group_layers_with_transforms};
 use crate::layer::layer_resource::{DecodedImage, DecodedResource, ResourceDecodeBuilder};
 use crate::layer::layer_type::ErasedEvaluatedLayer;
 use crate::layer::tile_layout::{Dependencies, Discovered, LayoutInput, LayoutParams, Resolved, build, discover};
-use crate::text::glyph::FontFaces;
+use crate::text::glyph::{FontFaces, same_font_faces};
 use crate::tile::dem_data::DEMData;
 use crate::tile::{DataTileID, GeoJsonFeature, TileData, TileLayers};
 use crate::tile_store::contents::LayoutResult;
@@ -196,8 +196,9 @@ pub(crate) struct SourceStyle {
     pub(crate) transforms: Arc<SourceTransforms>,
     pub(crate) global_state: Option<Arc<GlobalStateMap>>,
     pub(crate) font_faces: Option<Arc<FontFaces>>,
-    /// Whether the style has a `glyphs` URL.
-    pub(crate) glyph_pbfs: bool,
+    /// The style's `glyphs` URL, which the layouts' glyph PBFs come from, or
+    /// "" without one.
+    pub(crate) glyph_url: String,
     /// The mapping of the map's world square, which the source's tiles
     /// divide and `within` and `distance` take their features to lng/lat
     /// through.
@@ -218,6 +219,12 @@ impl SourceStyle {
         })
     }
 
+    /// Whether text laid out with `other` gets the glyphs that it gets with
+    /// this style: from the same glyphs URL, and font faces that are equal.
+    pub(crate) fn glyphs_as(&self, other: &SourceStyle) -> bool {
+        same_font_faces(self.font_faces.as_ref(), other.font_faces.as_ref()) && self.glyph_url == other.glyph_url
+    }
+
     /// Whether this style has these exact values.
     pub(crate) fn is(
         &self,
@@ -225,7 +232,7 @@ impl SourceStyle {
         transforms: &SourceTransforms,
         global_state: Option<&Arc<GlobalStateMap>>,
         font_faces: Option<&Arc<FontFaces>>,
-        glyph_pbfs: bool,
+        glyph_url: &str,
         world: &WorldMapping,
     ) -> bool {
         fn same<T: ?Sized>(a: Option<&Arc<T>>, b: Option<&Arc<T>>) -> bool {
@@ -240,7 +247,7 @@ impl SourceStyle {
             && *self.transforms == *transforms
             && same(self.global_state.as_ref(), global_state)
             && same(self.font_faces.as_ref(), font_faces)
-            && self.glyph_pbfs == glyph_pbfs
+            && self.glyph_url == glyph_url
             && self.world == *world
     }
 }
@@ -456,7 +463,7 @@ fn layout(
         aux_tiles: &resolved_aux,
         global_state: style.global_state.as_ref(),
         font_faces: style.font_faces.as_ref(),
-        glyph_pbfs: style.glyph_pbfs,
+        glyph_pbfs: !style.glyph_url.is_empty(),
         world: &style.world,
         available_images: &available_images,
         params,

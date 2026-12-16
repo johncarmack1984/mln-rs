@@ -64,7 +64,7 @@ impl shared::Kind for SharedSourceStyle {
         style.transforms.write(w);
         style.global_state.write(w);
         style.font_faces.write(w);
-        style.glyph_pbfs.write(w);
+        style.glyph_url.write(w);
         style.world.write(w);
     }
 
@@ -82,7 +82,7 @@ impl shared::Kind for SharedSourceStyle {
             transforms,
             global_state: Wire::read(r)?,
             font_faces: Wire::read(r)?,
-            glyph_pbfs: Wire::read(r)?,
+            glyph_url: Wire::read(r)?,
             world: Wire::read(r)?,
             layer_groups: std::sync::OnceLock::new(),
         }))

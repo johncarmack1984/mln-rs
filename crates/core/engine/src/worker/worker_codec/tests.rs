@@ -85,7 +85,7 @@ fn style_in(layers: &[Arc<dyn ErasedEvaluatedLayer>], world: WorldMapping) -> Ar
         transforms: Arc::default(),
         global_state: None,
         font_faces: None,
-        glyph_pbfs: true,
+        glyph_url: "glyphs/{fontstack}/{range}.pbf".to_owned(),
         world,
         layer_groups: std::sync::OnceLock::new(),
     })

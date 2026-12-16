@@ -29,8 +29,8 @@ pub(crate) struct TileParameters<'a> {
     pub(crate) global_state: Option<Arc<GlobalStateMap>>,
     /// The style's font faces, which the tiles' layouts shape text with.
     pub(crate) font_faces: Option<Arc<FontFaces>>,
-    /// Whether the style has a `glyphs` URL.
-    pub(crate) glyph_pbfs: bool,
+    /// The style's `glyphs` URL, or "" without one.
+    pub(crate) glyph_url: &'a str,
     /// How many placements have committed before the update
     /// (`PlacementController::commits`), which the tiles the view leaves
     /// stay rendered for while their symbols fade out.

@@ -73,7 +73,7 @@ use crate::text::font_stack::FontStack;
 pub(crate) use crate::text::glyph::ShapeResults;
 use crate::text::glyph::{
     FontData, FontFace, FontFaces, Glyph, GlyphDependencies, GlyphFont, GlyphID, GlyphMap, GlyphRange, ShapeRequests,
-    TextOrientation, glyph_range,
+    TextOrientation, glyph_range, same_font_faces,
 };
 use crate::text::glyph_cache::{GlyphCache, GlyphCacheRange};
 use crate::text::glyph_pbf::parse_glyph_pbf;
@@ -389,10 +389,29 @@ impl GlyphStore {
         }
     }
 
+    /// Sets the URL that glyph PBFs load from. What the store resolved under
+    /// another URL goes ([`forget_resolved`](Self::forget_resolved)).
     pub(crate) fn set_url(&mut self, url: &str) {
         if self.glyph_url != url {
             url.clone_into(&mut self.glyph_url);
+            self.forget_resolved();
         }
+    }
+
+    /// Forgets what the store resolved for every font stack, with the
+    /// requests under way, and has waiting resolves look again. A glyph
+    /// comes from the first of the glyphs URL's PBFs, the font faces and
+    /// the device's fonts that has it, so that when the URL or the faces
+    /// change, none of the glyphs resolved before is known to be the one
+    /// that the font stack now draws.
+    fn forget_resolved(&mut self) {
+        self.entries.clear();
+        // The font files that wait for the engine answer requests of the
+        // entries.
+        self.deferred_responses.clear();
+        self.revision += 1;
+        self.shaping_revision += 1;
+        self.shape_cache.clear(self.shaping_revision);
     }
 
     /// What the store reported since the last call, oldest first.
@@ -1266,31 +1285,19 @@ impl GlyphStore {
     }
 
     /// Sets the style's font faces. Once a style has font faces, the engine
-    /// gets ready to load them while their files download.
+    /// gets ready to load them while their files download. What the store
+    /// resolved with other faces goes ([`forget_resolved`](Self::forget_resolved)),
+    /// with the faces it loaded but the device's; equal faces, as a style
+    /// that loads again has, change nothing.
     pub(crate) fn set_font_faces(&mut self, faces: Option<Arc<FontFaces>>) {
         let has_faces = faces.as_ref().is_some_and(|faces| !faces.is_empty());
-        let same = match (&self.font_faces, &faces) {
-            (Some(old), Some(new)) => Arc::ptr_eq(old, new),
-            (None, None) => true,
-            _ => false,
-        };
-        if !same {
-            self.revision += 1;
-            self.shaping_revision += 1;
-            self.shape_cache.clear(self.shaping_revision);
-            // Style face IDs can be reassigned when the style changes; keep
-            // only loaded device fonts and invalidate style font-face ranges
-            // so the new style's faces are requested and loaded.
+        if !same_font_faces(self.font_faces.as_ref(), faces.as_ref()) {
+            // A style's face types can be other faces' in the next style.
             let device_faces = &self.device_faces;
             let is_device = |font: GlyphFont| device_faces.iter().any(|face| face.font == font);
             self.shapers.retain(|font, _| is_device(*font));
             self.face_glyphs.retain(|id, _| is_device(id.font));
-            self.deferred_responses.retain(|(_, _, range, _)| is_device(range.font));
-            for entry in self.entries.values_mut() {
-                entry.ranges.retain(|range, _| range.font == GlyphFont::FontPBF || is_device(range.font));
-                entry.glyphs.retain(|id, _| id.font == GlyphFont::FontPBF || is_device(id.font));
-                entry.no_local.clear();
-            }
+            self.forget_resolved();
         }
         self.font_faces = faces;
         if has_faces {

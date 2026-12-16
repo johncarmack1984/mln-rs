@@ -472,7 +472,7 @@ pub(crate) fn style(
         transforms: std::sync::Arc::default(),
         global_state: None,
         font_faces: None,
-        glyph_pbfs: true,
+        glyph_url: "glyphs/{fontstack}/{range}.pbf".to_owned(),
         world: mln_style::crs::WorldMapping::default(),
         layer_groups: std::sync::OnceLock::new(),
     })

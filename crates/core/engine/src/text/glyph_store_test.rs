@@ -923,6 +923,44 @@ fn a_fallback_face_draws_local_glyphs_before_the_device() {
     assert_eq!(engine.loads(), 2);
 }
 
+/// The glyphs that fallback font faces drew go with them: other faces draw
+/// what they cover, and nothing of what only the faces before covered.
+#[test]
+fn other_fallback_faces_draw_local_glyphs_anew() {
+    let (fixture, _) = letter_fixture(&DeviceFonts::new(|_| None), LetterEngine::default());
+    fixture.respond(|resource| panic!("requested {}", resource.url));
+    let covering = |c: char, url: &str| {
+        let face = FontFace { font: face_type(url, "", &[]), ..FontFace::new("", url, vec![(c as u32, c as u32)]) };
+        Some(Arc::new(vec![face.with_data(FontData::new(Arc::new(b"font".to_vec())))]))
+    };
+
+    fixture.glyphs().set_font_faces(covering('中', "app://one.ttf"));
+    let answer = fixture.answered(dependencies(&['中', '文']));
+    assert!(glyph(&answer, '中').is_some() && glyph(&answer, '文').is_none());
+
+    fixture.glyphs().set_font_faces(covering('文', "app://two.ttf"));
+    let answer = fixture.answered(dependencies(&['中', '文']));
+    assert!(glyph(&answer, '中').is_none(), "the faces before drew it");
+    assert!(glyph(&answer, '文').is_some());
+}
+
+/// Equal font faces in a list of their own, as a style that loads again
+/// has, leave what the store loaded.
+#[test]
+fn equal_font_faces_keep_what_the_store_loaded() {
+    let engine = Arc::new(DeferredEngine::default());
+    let fixture = font_face_fixture(&engine);
+    engine.report(&Ok(()));
+    fixture.answered(font_face_dependencies());
+    let (loads, requests) = (engine.loads(), fixture.requests());
+
+    let faces = fixture.glyphs().font_faces.as_deref().cloned();
+    fixture.glyphs().set_font_faces(faces.map(Arc::new));
+    fixture.answered(font_face_dependencies());
+
+    assert_eq!((engine.loads(), fixture.requests()), (loads, requests));
+}
+
 /// The device's fonts as three: one for Hebrew, one for Arabic and one for
 /// everything else but marks, which none has on its own.
 fn script_fonts(c: char) -> Option<&'static str> {
@@ -1198,6 +1236,57 @@ fn a_local_glyph_stands_in_for_a_range_that_failed_to_load() {
     let answer = fixture.answered(dependencies(&['a']));
     assert_ne!(glyph(&answer, 'a').expect("a glyph").metrics.advance, 99, "the PBF's glyph");
     assert_eq!(fixture.glyphs().take_recovered(), VecSet::from([range]));
+}
+
+/// Each request's answer: the fixture its URL names, or a failure.
+fn its_url(resource: &Resource) -> Response {
+    if resource.url == "missing" {
+        failure(Reason::NotFound)
+    } else {
+        data(Arc::new(crate::tests::testdata(&resource.url)))
+    }
+}
+
+/// A new glyphs URL's PBFs answer the waits after it. What the local fonts
+/// drew in place of the URL before, for a glyph its PBF lacked or a range
+/// that failed, goes with that URL's ranges.
+#[test]
+fn a_new_url_answers_with_its_own_glyphs() {
+    for (before, c) in [(FAKE_GLYPHS, 'A'), ("missing", 'a')] {
+        let fixture = Fixture::new(local(wide_glyphs()), ResponseType::Synchronous);
+        fixture.respond(|resource| Some(its_url(resource)));
+        fixture.glyphs().set_url(before);
+        let answer = fixture.answered(dependencies(&[c, 'E']));
+        assert_eq!(glyph(&answer, c).expect("a glyph").metrics.advance, 99, "{before}: the rasterizer's glyph");
+        let e_before = glyph(&answer, 'E');
+
+        fixture.glyphs().set_url(GLYPHS);
+        let answer = fixture.answered(dependencies(&[c, 'E']));
+        assert_ne!(glyph(&answer, c).expect("a glyph").metrics.advance, 99, "{before}: the new URL's glyph");
+        assert_ne!(glyph(&answer, 'E'), e_before, "{before}: the new URL's 'E'");
+        assert_eq!(fixture.ranges("requested"), [(test_stack(), pbf_range()), (test_stack(), pbf_range())], "{before}");
+        assert_eq!(fixture.glyphs().take_recovered(), VecSet::new(), "{before}: a new URL's range didn't fail");
+    }
+}
+
+/// A wait that began under one glyphs URL is answered with the glyphs of
+/// the URL set while it waited.
+#[test]
+fn a_wait_is_answered_from_the_url_set_while_it_waited() {
+    let fixture = Fixture::new(LocalGlyphs::default(), ResponseType::Asynchronous);
+    fixture.respond(|resource| Some(its_url(resource)));
+    fixture.glyphs().set_url(FAKE_GLYPHS);
+    fixture.request(dependencies(&['A']));
+    let revision = fixture.glyphs().revision();
+    fixture.glyphs().set_url(GLYPHS);
+    // The revision tells a tile that waits to resolve again.
+    assert_ne!(fixture.glyphs().revision(), revision);
+    fixture.store.answer();
+
+    let answer = fixture.next_answer();
+
+    assert!(glyph(&answer, 'A').is_some(), "the first URL's PBF has no 'A'");
+    assert_eq!(fixture.ranges("loaded"), [(test_stack(), pbf_range())]);
 }
 
 /// A device glyph is the glyph its font maps the character to, as a PBF's

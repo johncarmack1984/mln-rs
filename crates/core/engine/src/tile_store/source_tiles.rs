@@ -774,8 +774,9 @@ impl SourceTiles {
         }
 
         // Finalize retained tiles once per canonical tile: apply final merged
-        // priority, any `Required -> Optional` downgrades, and relayout /
-        // pixel-ratio style updates for tiles not already styled on creation.
+        // priority, any `Required -> Optional` downgrades, and relayout,
+        // pixel-ratio and glyph style updates for tiles not already styled
+        // on creation.
         // Every rendered, held, and fade tile was already refreshed before
         // entering `self.rendered`.
         for &(key, retained) in &scratch.plan.retained {
@@ -790,14 +791,14 @@ impl SourceTiles {
                 if already_styled {
                     return;
                 }
-                // A new pixel ratio lays the tile out again, without the
-                // relayout that drops the cached tiles.
-                let pixel_ratio_changed = tile
-                    .tile()
-                    .pipeline
-                    .layout()
-                    .is_some_and(|layout| layout.params.pixel_ratio != parameters.pixel_ratio);
-                if relayout || pixel_ratio_changed {
+                // A new pixel ratio lays the tile out again, as do a new
+                // glyphs URL and new font faces, whose glyphs its labels then
+                // get, without the relayout that drops the cached tiles.
+                let laid_out_otherwise = tile.tile().pipeline.layout().is_some_and(|layout| {
+                    layout.params.pixel_ratio != parameters.pixel_ratio
+                        || layout.style.as_ref().is_some_and(|laid| !laid.glyphs_as(&style))
+                });
+                if relayout || laid_out_otherwise {
                     tile.set_style(&style, parameters.pixel_ratio, parameters.subdivision_granularity);
                 }
             });
@@ -1176,7 +1177,7 @@ impl SourceTiles {
         let font_faces = parameters.font_faces.as_ref();
         let world = parameters.view.world();
         match &self.style {
-            Some(style) if style.is(layers, transforms, global_state, font_faces, parameters.glyph_pbfs, world) => {
+            Some(style) if style.is(layers, transforms, global_state, font_faces, parameters.glyph_url, world) => {
                 Arc::clone(style)
             }
             previous => {
@@ -1186,7 +1187,7 @@ impl SourceTiles {
                     transforms: Arc::new(transforms.clone()),
                     global_state: global_state.cloned(),
                     font_faces: font_faces.cloned(),
-                    glyph_pbfs: parameters.glyph_pbfs,
+                    glyph_url: parameters.glyph_url.to_owned(),
                     world: world.clone(),
                     layer_groups: std::sync::OnceLock::new(),
                 });

@@ -466,6 +466,17 @@ impl mln_style::font_face::FontCoverage for FontFace {
 
 pub type FontFaces = Vec<FontFace>;
 
+/// Whether `a` and `b` are equal faces: the same list, or one that has the
+/// same faces, as a style that loads again makes.
+#[must_use]
+pub(crate) fn same_font_faces(a: Option<&Arc<FontFaces>>, b: Option<&Arc<FontFaces>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 /// The faces that a map draws a style's text with: the style's own
 /// `font-faces`, then `fallback`, the app's. `None` when the style has no
 /// `font-faces` and the app no fallback faces.

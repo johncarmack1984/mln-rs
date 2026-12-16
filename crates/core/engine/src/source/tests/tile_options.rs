@@ -72,7 +72,7 @@ fn requested(update: &UpdateParameters, kind: Tiled, tileset: PartialTileset) ->
         subdivision_granularity: update.subdivision_granularity,
         global_state: None,
         font_faces: None,
-        glyph_pbfs: true,
+        glyph_url: "glyphs/{fontstack}/{range}.pbf",
         placement_commits: 0,
         terrain: None,
     };

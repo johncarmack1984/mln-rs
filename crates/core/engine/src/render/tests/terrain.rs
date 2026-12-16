@@ -289,7 +289,7 @@ impl TerrainLoad {
             subdivision_granularity: SubdivisionGranularitySetting::none(),
             global_state: None,
             font_faces: None,
-            glyph_pbfs: false,
+            glyph_url: "",
             placement_commits: 0,
             terrain: self.terrain.cover(),
         };

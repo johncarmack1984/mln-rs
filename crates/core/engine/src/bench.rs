@@ -127,7 +127,7 @@ impl TileLayout {
                 transforms: Arc::default(),
                 global_state: Some(Arc::clone(style.global_state())),
                 font_faces: style_font_faces(style.font_faces().map(|faces| &**faces), None),
-                glyph_pbfs: !style.glyph_url().is_empty(),
+                glyph_url: style.glyph_url().to_owned(),
                 world: style.world(),
                 layer_groups: std::sync::OnceLock::new(),
             }),
