@@ -2439,10 +2439,13 @@ fn drain_owner_handles_reclaims_only_target_owner_handles() {
     let host_b = host_b.lock().take().expect("host B");
     let owner_a = super::HandleOwner::Native(host_a.0.context.addr());
 
-    let (gh_a_bytes, _) = host_call(&host_a.0, HostOp::GroundHeightsCreate, 0, &[], &[]).expect("gh A");
-    let gh_a = decode_u64(&gh_a_bytes).expect("gh A handle");
-    let (gh_b_bytes, _) = host_call(&host_b.0, HostOp::GroundHeightsCreate, 0, &[], &[]).expect("gh B");
-    let gh_b = decode_u64(&gh_b_bytes).expect("gh B handle");
+    let (gh_a, gh_b) = {
+        let scope = super::CallScope::enter();
+        let resources = register_placeholder_resources(&scope);
+        let (gh_a_bytes, _) = host_call(&host_a.0, HostOp::GroundHeightsCreate, resources, &[], &[]).expect("gh A");
+        let (gh_b_bytes, _) = host_call(&host_b.0, HostOp::GroundHeightsCreate, resources, &[], &[]).expect("gh B");
+        (decode_u64(&gh_a_bytes).expect("gh A handle"), decode_u64(&gh_b_bytes).expect("gh B handle"))
+    };
 
     super::drain_owner_handles(owner_a);
     assert!(!super::GLOBAL_HANDLES.lock().programs.contains_key(ha));
@@ -2452,6 +2455,46 @@ fn drain_owner_handles_reclaims_only_target_owner_handles() {
 
     host_call(&host_b.0, HostOp::GroundHeightsRelease, gh_b, &[], &[]).expect("release gh B");
     host_call(&host_b.0, HostOp::ProgramRelease, hb, &[], &[]).expect("release B");
+}
+
+/// Registers a `Resources` entry in `scope` for host calls that only check that
+/// they run in a render-time resources scope and never read the resources.
+fn register_placeholder_resources(scope: &super::CallScope) -> u64 {
+    static PLACEHOLDER: u8 = 0;
+    scope.register(super::BorrowedEntry::Resources((&raw const PLACEHOLDER).cast()))
+}
+
+#[test]
+fn ground_heights_create_requires_a_resources_scope() {
+    let host = Arc::new(Mutex::new(None));
+    let program = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let mut ctx = OwnerDrainEntryCtx { host: Arc::clone(&host), program_handle: Arc::clone(&program) };
+    let builder = new_builder();
+    let module = entry_module(Some(owner_drain_entry), (&raw mut ctx).cast(), &[]);
+    // SAFETY: live builder and local module.
+    unsafe {
+        assert_eq!(mln_registry_builder_load_plugin(builder, &raw const module, NO_DIAGNOSTIC), MLN_STATUS_OK);
+        crate::base::tests::dispose(builder);
+    }
+    let host = host.lock().take().expect("host").0;
+    let owner = super::HandleOwner::Native(host.context.addr());
+
+    let outside = host_call(&host, HostOp::GroundHeightsCreate, 0, &[], &[]);
+    assert_eq!(outside.map_err(|(status, _)| status), Err(STATUS_INVALID_ARGUMENT));
+
+    let scope = super::CallScope::enter();
+    let dummy: u8 = 0;
+    let view = scope.register(super::BorrowedEntry::View((&raw const dummy).cast()));
+    let wrong_scope = host_call(&host, HostOp::GroundHeightsCreate, view, &[], &[]);
+    assert_eq!(wrong_scope.map_err(|(status, _)| status), Err(STATUS_INVALID_ARGUMENT));
+
+    let resources = register_placeholder_resources(&scope);
+    let (reply, _) = host_call(&host, HostOp::GroundHeightsCreate, resources, &[], &[]).expect("create in scope");
+    let heights = decode_u64(&reply).expect("ground heights handle");
+    assert!(super::with_render_handles(|t| t.ground_heights.contains_key(heights)));
+    drop(scope);
+
+    super::drain_owner_handles(owner);
 }
 
 struct Zoom32HostState {

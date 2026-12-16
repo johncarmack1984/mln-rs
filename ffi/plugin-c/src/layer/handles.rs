@@ -30,15 +30,6 @@ impl HostBackend for AbiHost {
     fn create_program(&self, desc: &ProgramDesc<'_>) -> Result<Program> {
         create_program(self.host, desc)
     }
-
-    fn create_ground_heights(&self) -> Result<GroundHeights> {
-        create_ground_heights(self.host)
-    }
-}
-
-pub(crate) fn create_ground_heights(host: HostClient) -> Result<GroundHeights> {
-    let handle = host.call_u64(HostOp::GroundHeightsCreate, 0, &[], &[])?;
-    Ok(GroundHeights::from_handle(Box::new(AbiGroundHeights { host, handle })))
 }
 
 // Owned GPU resource handles

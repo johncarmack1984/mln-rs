@@ -650,12 +650,18 @@ pub(crate) fn mesh_release(owner: HandleOwner, handle: u64) -> HostReply {
 
 // 0x0105..0x0107: GroundHeights
 
-pub(crate) fn ground_heights_create(owner: HandleOwner) -> HostReply {
+/// Creates a ground-heights cache in the render thread's handle table. `handle`
+/// must be the borrowed `Resources` of a tile or prepare call: that pins
+/// creation to the thread whose `GroundHeightsApply` calls find the cache.
+pub(crate) fn ground_heights_create(owner: HandleOwner, handle: u64) -> Result<HostReply, Error> {
+    if !matches!(lookup_borrowed(handle), Some(BorrowedEntry::Resources(_))) {
+        return Err(Error::invalid_argument(format!("invalid resources handle {handle}")));
+    }
     let id = next_handle();
     with_render_handles(|tables| {
         tables.ground_heights.insert(owner, id, GroundHeights::default());
     });
-    HostReply::reply(pod::encode_u64(id).to_vec())
+    Ok(HostReply::reply(pod::encode_u64(id).to_vec()))
 }
 
 pub(crate) fn ground_heights_release(owner: HandleOwner, handle: u64) -> HostReply {

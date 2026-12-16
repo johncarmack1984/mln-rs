@@ -34,7 +34,7 @@ pub(crate) fn handle_host_call(
         HostOp::ProgramRelease => Ok(program::release_program(owner, handle)),
         HostOp::ProgramBufferId => program::buffer_id(owner, handle, req),
         HostOp::ProgramTextureSlot => program::texture_slot(owner, handle, req),
-        HostOp::GroundHeightsCreate => Ok(resources::ground_heights_create(owner)),
+        HostOp::GroundHeightsCreate => resources::ground_heights_create(owner, handle),
         HostOp::GroundHeightsRelease => Ok(resources::ground_heights_release(owner, handle)),
         HostOp::GroundHeightsApply => resources::ground_heights_apply(owner, handle, req, payload),
 

@@ -47,11 +47,6 @@ impl<'a> Host<'a> {
     pub fn create_program(&self, desc: &ProgramDesc<'_>) -> Result<Program> {
         self.backend.create_program(desc)
     }
-
-    /// Creates a reusable ground-height sampler cache.
-    pub fn create_ground_heights(&self) -> Result<GroundHeights> {
-        self.backend.create_ground_heights()
-    }
 }
 
 // Schema descriptors
@@ -1828,6 +1823,9 @@ impl<'a> Resources<'a> {
         self.backend.create_program(desc)
     }
 
+    /// Creates a ground-height sampler cache for [`GroundHeights::apply`]. The
+    /// cache holds GPU buffers, so plugins create it while rendering, never in
+    /// [`LayerPlugin::init`].
     pub fn create_ground_heights(&mut self) -> Result<GroundHeights> {
         self.backend.create_ground_heights()
     }

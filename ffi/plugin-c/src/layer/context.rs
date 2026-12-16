@@ -53,9 +53,9 @@ use crate::convert::{
 };
 use crate::extension::{MemberBorrowCache, downcast_compiled_expr, lookup_member_value};
 use crate::layer::handles::{
-    AbiIndexBuffer, AbiLoadedResource, AbiMesh, AbiPaintAttributes, AbiTarget, AbiTexture, AbiVertexBuffer,
-    create_ground_heights, downcast_ground_heights_mut, downcast_index_buffer, downcast_mesh,
-    downcast_paint_attributes, downcast_program, downcast_target, downcast_texture, downcast_vertex_buffer,
+    AbiGroundHeights, AbiIndexBuffer, AbiLoadedResource, AbiMesh, AbiPaintAttributes, AbiTarget, AbiTexture,
+    AbiVertexBuffer, downcast_ground_heights_mut, downcast_index_buffer, downcast_mesh, downcast_paint_attributes,
+    downcast_program, downcast_target, downcast_texture, downcast_vertex_buffer,
 };
 use crate::program::create_program;
 use crate::transport::{HostClient, ScratchBuf};
@@ -1357,7 +1357,8 @@ impl ResourcesBackend for AbiResources {
     }
 
     fn create_ground_heights(&mut self) -> Result<GroundHeights> {
-        create_ground_heights(self.host)
+        let handle = self.host.call_u64(HostOp::GroundHeightsCreate, self.handle, &[], &[])?;
+        Ok(GroundHeights::from_handle(Box::new(AbiGroundHeights { host: self.host, handle })))
     }
 
     fn create_vertices(&mut self, bytes: &[u8], vertex_count: usize, stride: u32) -> Result<VertexBuffer> {

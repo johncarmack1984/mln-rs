@@ -30,7 +30,6 @@ use crate::types::{
 
 pub trait HostBackend {
     fn create_program(&self, desc: &ProgramDesc<'_>) -> Result<Program>;
-    fn create_ground_heights(&self) -> Result<GroundHeights>;
 }
 
 pub trait ProgramHandle: Send + Sync + Debug + Any {

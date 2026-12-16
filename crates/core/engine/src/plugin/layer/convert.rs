@@ -463,10 +463,6 @@ impl HostBackend for EngineHost {
     fn create_program(&self, desc: &mln_plugin::ProgramDesc<'_>) -> PluginResult<mln_plugin::Program> {
         create_program(desc)
     }
-
-    fn create_ground_heights(&self) -> PluginResult<PluginGroundHeights> {
-        Ok(PluginGroundHeights::from_handle(Box::new(EngineGroundHeights { inner: GroundHeights::default() })))
-    }
 }
 
 #[derive(Debug)]
