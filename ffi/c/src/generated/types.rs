@@ -2709,7 +2709,8 @@ pub const MLN_GESTURE_ANCHOR_FOCAL_POINT: mln_gesture_anchor = 0;
 /** The camera's center, where the camera's focus places it in the visible
  area.*/
 pub const MLN_GESTURE_ANCHOR_CAMERA_CENTER: mln_gesture_anchor = 1;
-/// The point that a gesture's zoom or rotation holds in place.
+/** The point that a gesture's zoom or rotation holds in place. An
+ mln_gesture_delta or mln_gesture_fling carries its own anchor instead.*/
 pub type mln_gesture_anchor = u32;
 pub const MLN_GESTURE_AXES_PAN: mln_gesture_axes_field = 1;
 pub const MLN_GESTURE_AXES_ZOOM: mln_gesture_axes_field = 2;
@@ -2854,7 +2855,8 @@ pub const MLN_GESTURE_DELTA_OPTION_IDLE_MS: mln_gesture_delta_option_field = 4;
 pub type mln_gesture_delta_option_field = u32;
 /// A set of mln_gesture_delta_option_field bits.
 pub type mln_gesture_delta_option_fields = u32;
-/// How discrete and continuous deltas ease and idle.
+/** How discrete and continuous deltas ease and idle. Each delta holds the
+ anchor it carries.*/
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct mln_gesture_delta_options {

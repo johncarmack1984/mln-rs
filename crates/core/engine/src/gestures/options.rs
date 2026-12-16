@@ -3,7 +3,9 @@
 
 use std::time::Duration;
 
-/// The point that a gesture's zoom or rotation holds in place.
+/// The point that a gesture's zoom or rotation holds in place. An
+/// [`Input::Delta`](crate::gestures::Input::Delta) or a
+/// [`Fling`](crate::gestures::Fling) carries its own anchor instead.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum GestureAnchor {
     /// The gesture's focal point: pointer position, pinch midpoint, or press
@@ -147,7 +149,7 @@ impl Default for BoxZoomOptions {
 }
 
 /// How discrete and continuous deltas (wheel, trackpad, keys, rotary, tap
-/// zooms) step and end.
+/// zooms) step and end. Each delta holds the anchor it carries.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DeltaOptions {
     /// How long a discrete delta eases; zero applies the full delta immediately
