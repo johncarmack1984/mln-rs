@@ -32,8 +32,9 @@ package(mln-rs-vulkan)
 """
 threads-required = "num-test-threads"
 
-# Multi-layer shared-target ANGLE/Metal readbacks, IOSurface exported-ring
-# teardown, and abandon-at-exit Metal sessions trigger
+# Multi-layer shared-target ANGLE/Metal readbacks, offscreen-target readbacks
+# through the C API, IOSurface exported-ring teardown, and abandon-at-exit Metal
+# sessions trigger
 # kIOGPUCommandBufferCallbackErrorHang on Apple's paravirtualized macOS VM GPU
 # when run concurrently with other GPU tests.
 [[profile.default.overrides]]
@@ -43,6 +44,7 @@ test(=backend::shared_targets::layers_of_several_types_drawn_into_a_target_and_r
 | (package(mln-rs-c) & (
     test(=binding_support::tests::a_finalized_acquired_frame_is_discarded_before_or_after_its_session)
     | test(=binding_support::tests::abandon_at_exit_keeps_a_rendered_sessions_graphics)
+    | test(=render_session::tests::an_offscreen_target_renders_reads_back_and_detaches)
 ))
 """
 threads-required = "num-test-threads"
