@@ -76,10 +76,32 @@ mod table {
             }
         });
     }
+
+    /// A handle that the library lends the host, released when dropped.
+    #[cfg(feature = "gl")]
+    pub(crate) struct OwnedWebObject(u32);
+
+    #[cfg(feature = "gl")]
+    impl OwnedWebObject {
+        pub(crate) fn new(value: JsValue) -> Self {
+            Self(insert(value))
+        }
+
+        pub(crate) const fn handle(&self) -> u32 {
+            self.0
+        }
+    }
+
+    #[cfg(feature = "gl")]
+    impl Drop for OwnedWebObject {
+        fn drop(&mut self) {
+            release(self.0);
+        }
+    }
 }
 
 #[cfg(all(target_family = "wasm", feature = "gl"))]
-pub(crate) use table::insert;
+pub(crate) use table::OwnedWebObject;
 #[cfg(target_family = "wasm")]
 pub(crate) use table::{release, required};
 

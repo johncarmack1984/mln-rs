@@ -529,27 +529,14 @@ mod native {
     #[derive(Default)]
     pub(super) struct WebObjectGuard {
         #[cfg(all(target_family = "wasm", feature = "gl"))]
-        handles: [crate::generated::types::mln_web_object; 2],
-        #[cfg(all(target_family = "wasm", feature = "gl"))]
-        len: usize,
+        objects: [Option<crate::web::OwnedWebObject>; 2],
     }
 
     impl WebObjectGuard {
         #[cfg(all(target_family = "wasm", feature = "gl"))]
         fn insert(&mut self, value: wasm_bindgen::JsValue) -> crate::generated::types::mln_web_object {
-            let handle = crate::web::insert(value);
-            self.handles[self.len] = handle;
-            self.len += 1;
-            handle
-        }
-    }
-
-    #[cfg(all(target_family = "wasm", feature = "gl"))]
-    impl Drop for WebObjectGuard {
-        fn drop(&mut self) {
-            for &handle in &self.handles[..self.len] {
-                crate::web::release(handle);
-            }
+            let Some(slot) = self.objects.iter_mut().find(|slot| slot.is_none()) else { return 0 };
+            slot.insert(crate::web::OwnedWebObject::new(value)).handle()
         }
     }
 

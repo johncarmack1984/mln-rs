@@ -43,19 +43,13 @@ struct FrameObject {
     /// The web object handles of a WebGL2 frame's color and depth textures,
     /// kept alive until the frame and all its views end.
     #[cfg(all(target_family = "wasm", feature = "gl"))]
-    web_gl_textures: (u32, u32),
+    web_gl_textures: Option<WebGlTextures>,
 }
 
 #[cfg(all(target_family = "wasm", feature = "gl"))]
-impl Drop for FrameObject {
-    fn drop(&mut self) {
-        if self.web_gl_textures.0 != 0 {
-            crate::web::release(self.web_gl_textures.0);
-        }
-        if self.web_gl_textures.1 != 0 {
-            crate::web::release(self.web_gl_textures.1);
-        }
-    }
+struct WebGlTextures {
+    color: crate::web::OwnedWebObject,
+    depth: Option<crate::web::OwnedWebObject>,
 }
 
 /// What a frame's handle holds.
@@ -140,11 +134,11 @@ pub(crate) unsafe extern "C" fn mln_map_acquire_frame(
         };
         #[cfg(all(target_family = "wasm", feature = "gl"))]
         let web_gl_textures = match frame.texture().map(|texture| &texture.kind) {
-            Some(FrameTextureKind::WebGl { texture, depth, .. }) => (
-                crate::web::insert(texture.raw().clone().into()),
-                depth.as_ref().map_or(0, |depth| crate::web::insert(depth.raw().clone().into())),
-            ),
-            _ => (0, 0),
+            Some(FrameTextureKind::WebGl { texture, depth, .. }) => Some(WebGlTextures {
+                color: crate::web::OwnedWebObject::new(texture.raw().clone().into()),
+                depth: depth.as_ref().map(|depth| crate::web::OwnedWebObject::new(depth.raw().clone().into())),
+            }),
+            _ => None,
         };
         let fallback_scale_factor = map.map.snapshot().map_or(1.0, |snap| snap.view.extent.scale_factor);
         let frame = FrameObject {
@@ -546,13 +540,15 @@ fn texture_data(
         MLN_ACQUIRED_FRAME_TEXTURE_KIND_WEB_GL => {
             #[cfg(all(target_family = "wasm", feature = "gl"))]
             {
-                let Some(&FrameTextureKind::WebGl { target, .. }) = texture.native_kind() else {
+                let (Some(&FrameTextureKind::WebGl { target, .. }), Some(textures)) =
+                    (texture.native_kind(), &object.web_gl_textures)
+                else {
                     return Err(different_backend());
                 };
                 data.web_gl = mln_web_gl_texture_frame {
-                    texture: object.web_gl_textures.0,
+                    texture: textures.color.handle(),
                     target,
-                    depth_texture: object.web_gl_textures.1,
+                    depth_texture: textures.depth.as_ref().map_or(0, crate::web::OwnedWebObject::handle),
                 };
             }
             #[cfg(not(all(target_family = "wasm", feature = "gl")))]
