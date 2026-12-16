@@ -1,0 +1,23 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "description": "The sky meets the tilted ground across the view with both top and left padding.",
+      "width": 384,
+      "height": 256,
+      "maxPitch": 85,
+      "operations": [
+        ["setPadding", { "top": 40, "bottom": 0, "left": 60, "right": 0 }],
+        ["wait"]
+      ]
+    }
+  },
+  "zoom": 10,
+  "pitch": 80,
+  "roll": 12,
+  "sky": { "sky-color": "#5069b4", "sky-horizon-blend": 0.2 },
+  "sources": {},
+  "layers": [
+    { "id": "water", "type": "background", "paint": { "background-color": "#11506c" } }
+  ]
+}

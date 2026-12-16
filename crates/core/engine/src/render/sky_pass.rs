@@ -127,10 +127,8 @@ impl SkyPass {
             let depth = Depth::Layer { sub_layer: SubLayer::L0, mask: DepthMaskType::ReadWrite };
             fullscreen_draw(context, shader, "pos", depth)
         });
-        let horizon_distance = state.mercator_horizon() * f64::from(pixel_ratio);
-        // The horizon is toward the far side of the map.
-        let (_, roll) = state.upright_pitch_and_roll();
-        let normal = [(-roll.sin()) as f32, roll.cos() as f32];
+        let horizon_distance = state.sky_horizon() * f64::from(pixel_ratio);
+        let normal = state.up_the_map().as_vec2().to_array();
         let horizon = [
             (f64::from(viewport_size.width) * 0.5 + f64::from(normal[0]) * horizon_distance) as f32,
             (f64::from(viewport_size.height) * 0.5 + f64::from(normal[1]) * horizon_distance) as f32,

@@ -790,15 +790,33 @@ impl View {
         0.5 * f64::from(self.params().size.height) / (self.params().pose.fov / 2.0).tan()
     }
 
-    /// How far above the center of the view, in pixels, the map ends and the
-    /// sky starts. It is 0.85 of the way to the flat map's geometric horizon,
-    /// and never past 89.25 degrees from straight down; at a pitch past that it
-    /// is negative.
+    /// How far up the map the horizon can lie from the focal point, in
+    /// pixels. Past 89.25 degrees of pitch it lies behind the focal point.
+    fn horizon_limit(&self, distance: f64) -> f64 {
+        distance * (max_mercator_horizon_angle() - self.upright_pitch_and_roll().0).tan()
+    }
+
+    /// Signed distance up the map from the focal point to the viewport center.
+    fn focal_to_center_up(&self) -> f64 {
+        let offset = self.center_offset();
+        DVec2::new(-offset.x, offset.y).dot(self.up_the_map())
+    }
+
+    /// The horizon for a centered view, 0.85 of the way to the flat map's
+    /// geometric horizon, within the limit on tile coverage.
     #[must_use]
     pub(crate) fn mercator_horizon(&self) -> f64 {
         let pitch = self.upright_pitch_and_roll().0;
-        self.camera_to_center_distance()
-            * f64::min((PI / 2.0 - pitch).tan() * 0.85, (max_mercator_horizon_angle() - pitch).tan())
+        let distance = self.camera_to_center_distance();
+        (distance * ((PI / 2.0 - pitch).tan() * 0.85)).min(self.horizon_limit(distance))
+    }
+
+    /// How far up the map from the viewport center the sky starts, in pixels.
+    /// The horizon stays fixed until the focal point moves far enough that
+    /// the ground can no longer reach it.
+    #[must_use]
+    pub(crate) fn sky_horizon(&self) -> f64 {
+        self.mercator_horizon().min(self.horizon_limit(self.camera_to_center_distance()) - self.focal_to_center_up())
     }
 
     #[must_use]
@@ -1133,13 +1151,8 @@ impl View {
         reach / half_height * (params.pose.fov / 2.0).tan()
     }
 
-    /// The angle from the focal point up the map to the horizon, where the
-    /// map ends and the sky starts: at high pitch it is below the top of the
-    /// view. The sky draws the horizon
-    /// [`mercator_horizon`](Self::mercator_horizon) pixels up the map from the
-    /// middle of the view, so the focal point's offset up the map moves it,
-    /// but never past 89.25 degrees from straight down, nor below the
-    /// center.
+    /// The angle from the focal point up the map to the ground's horizon.
+    /// The ground must reach the focal point even when the sky starts below it.
     fn fov_center_to_horizon(&self) -> f64 {
         let camera_to_center = self.camera_to_center_distance();
         let horizon = self.mercator_horizon();
@@ -1147,10 +1160,9 @@ impl View {
         if (horizon / camera_to_center).atan() <= min_horizon_angle {
             return min_horizon_angle;
         }
-        let offset = self.center_offset();
-        let offset_up = DVec2::new(-offset.x, offset.y).dot(self.up_the_map());
-        let farthest = camera_to_center * (max_mercator_horizon_angle() - self.upright_pitch_and_roll().0).tan();
-        (mln_style::math::clamp_f64(horizon + offset_up, 0.0, farthest) / camera_to_center).atan()
+        let reach =
+            mln_style::math::clamp_f64(horizon + self.focal_to_center_up(), 0.0, self.horizon_limit(camera_to_center));
+        (reach / camera_to_center).atan()
     }
 
     /// How far up the map from the focal point, in pixels, the view draws a

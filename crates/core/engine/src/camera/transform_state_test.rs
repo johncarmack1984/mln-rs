@@ -63,14 +63,10 @@ fn the_map_ends_at_the_horizon() {
     assert!(past.iter().all(|(row, depth)| *row > 0.0 && *depth > 1.0));
 }
 
-/// At high pitch the far plane ends the map at the sky's horizon, which the
-/// sky draws from the middle of the view, so the padding moves it up the
-/// view from the focal point or down: the ground drawn below that row is
-/// nearer than the far plane, and the ground above it is past it. The map
-/// never reaches past 89.25 degrees from straight down, which here stops
-/// top padding short of the sky's horizon, and always reaches its center,
-/// though bottom padding moves the sky's horizon below it. With terrain,
-/// the far plane ends sea-level ground there too.
+/// Padding moves the focal point relative to the centered horizon. The far
+/// plane reaches that horizon within two limits: ground always reaches the
+/// focal point and never extends past 89.25 degrees from straight down.
+/// The same limits apply to sea-level terrain.
 #[test]
 fn padding_moves_the_map_s_end_with_the_sky_s_horizon() {
     for (top, bottom) in [(0.0, 40.0), (0.0, 80.0), (0.0, 160.0), (40.0, 0.0)] {
