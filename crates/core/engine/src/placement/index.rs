@@ -6,9 +6,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use glam::{DVec2, Vec2};
+use mln_style::conversion::Error;
 use mln_style::feature::{GeometryCoordinate, GeometryCoordinates};
 use mln_style::geometry::Point;
 use mln_style::hash::{HashMap, HashSet};
+use mln_style::member::Member;
 use smallvec::SmallVec;
 
 use super::grid::{Aabb, Grid, Shape};
@@ -64,48 +66,144 @@ pub enum Overlap {
     Cooperative,
 }
 
-/// The shapes a shape collides with: with the map's cross-source
-/// collisions, those of every layer; without, those of its own layer's
-/// source.
+/// The collision groups a layer is in, by name: the layer's extension
+/// member `org.maplibre:collision-groups`, an array of names. The layer's
+/// shapes collide with those of the layers that share a group with it,
+/// itself among them, and with no others'. A layer in no group (`[]`)
+/// collides with nothing.
+///
+/// A layer that doesn't set the member is in a group that has no name: one
+/// of every such layer, or without the map's cross-source collisions
+/// ([`MapOptions::cross_source_collisions`]), one of those on its source.
+///
+/// Layers that lay out the same, with one source, filter, zoom range and
+/// layout, share what they place: all of them show it as the first of them
+/// in the style places it, in that layer's groups.
+///
+/// ```json
+/// {"id": "pins", "type": "symbol", "source": "pois", "org.maplibre:collision-groups": ["pins"]}
+/// ```
+///
+/// [`MapOptions::cross_source_collisions`]: crate::map::MapOptions::cross_source_collisions
+pub static COLLISION_GROUPS: Member<Vec<String>> = Member::layer("org.maplibre:collision-groups", |value, _| {
+    let expected = || Error::new("collision groups are an array of their names");
+    if !value.is_array() {
+        return Err(expected());
+    }
+    (0..value.array_length()).map(|i| value.array_member(i).to_string().ok_or_else(expected)).collect()
+});
+
+/// The collision groups a layer is in ([`COLLISION_GROUPS`]), as a
+/// placement knows them: its layers that are in the same groups have the
+/// same one, and its [`CollisionIndex`] holds which of them collide.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct CollisionGroup(Option<u16>);
+pub struct CollisionGroup(u16);
 
 impl CollisionGroup {
-    /// The group of every shape, as with the map's cross-source collisions.
-    pub const ALL: CollisionGroup = CollisionGroup(None);
+    /// The groups of every layer of a placement whose layers all collide,
+    /// as in an index outside the engine's placements
+    /// ([`CollisionIndex::new`]).
+    pub const ALL: CollisionGroup = CollisionGroup(0);
+}
 
-    /// The id of the group's shapes in the grid: 0 for every group.
-    fn id(self) -> u16 {
-        self.0.unwrap_or(0)
-    }
+/// Which of a placement's [`CollisionGroup`]s collide.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Collisions {
+    /// How many words a row of `bits` takes.
+    stride: usize,
+    /// A row per group, with a bit for each group it collides with. Empty
+    /// where every group collides with every group.
+    bits: Vec<u64>,
+}
 
-    /// Whether a shape of this group collides with `collision_group_id`.
-    fn matches(self, collision_group_id: u16) -> bool {
-        self.0.is_none_or(|group| collision_group_id == group)
+impl Collisions {
+    /// The groups `group` collides with, a bit each: `None` for every
+    /// group, as for a group that isn't one of the placement's.
+    fn row(&self, group: CollisionGroup) -> Option<&[u64]> {
+        if self.stride == 0 {
+            return None;
+        }
+        let start = usize::from(group.0) * self.stride;
+        self.bits.get(start..start + self.stride)
     }
 }
 
-/// The collision groups of the sources of a placement's layers.
+/// Whether `row` has the bit of the group `id`.
+fn collides_with(row: &[u64], id: u16) -> bool {
+    row.get(usize::from(id / 64)).is_some_and(|word| word >> (id % 64) & 1 != 0)
+}
+
+/// A collision group among those of a placement's layers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GroupName<'a> {
+    /// That of the layers that set none, with the map's cross-source
+    /// collisions.
+    Unset,
+    /// That of the layers on a source that set none, without them.
+    UnsetOn(&'a str),
+    /// One that a layer names.
+    Named(&'a str),
+}
+
+/// The collision groups of a placement's layers.
 pub(crate) struct CollisionGroups<'a> {
-    ids: SmallVec<[&'a str; 4]>,
     cross_source_collisions: bool,
+    names: SmallVec<[GroupName<'a>; 4]>,
+    /// The layers' distinct sets of groups, each a [`CollisionGroup`]: the
+    /// groups by their indexes in `names`, in order.
+    sets: SmallVec<[SmallVec<[usize; 2]>; 4]>,
 }
 
 impl<'a> CollisionGroups<'a> {
     pub(crate) fn new(cross_source_collisions: bool) -> Self {
-        CollisionGroups { ids: SmallVec::new(), cross_source_collisions }
+        CollisionGroups { cross_source_collisions, names: SmallVec::new(), sets: SmallVec::new() }
     }
 
-    /// The group of the shapes of the layers on `source`.
-    pub(crate) fn get(&mut self, source: &'a str) -> CollisionGroup {
-        if self.cross_source_collisions {
-            return CollisionGroup(None);
+    /// The groups of a layer on `source` that sets `named`
+    /// ([`COLLISION_GROUPS`]).
+    pub(crate) fn get(&mut self, source: &'a str, named: Option<&'a [String]>) -> CollisionGroup {
+        let mut set = SmallVec::<[usize; 2]>::new();
+        match named {
+            Some(named) => set.extend(named.iter().map(|name| self.name(GroupName::Named(name)))),
+            None if self.cross_source_collisions => set.push(self.name(GroupName::Unset)),
+            None => set.push(self.name(GroupName::UnsetOn(source))),
         }
-        let index = self.ids.iter().position(|id| *id == source).unwrap_or_else(|| {
-            self.ids.push(source);
-            self.ids.len() - 1
+        set.sort_unstable();
+        set.dedup();
+        let index = self.sets.iter().position(|held| *held == set).unwrap_or_else(|| {
+            self.sets.push(set);
+            self.sets.len() - 1
         });
-        CollisionGroup(Some(index as u16 + 1))
+        CollisionGroup(index as u16)
+    }
+
+    fn name(&mut self, name: GroupName<'a>) -> usize {
+        self.names.iter().position(|held| *held == name).unwrap_or_else(|| {
+            self.names.push(name);
+            self.names.len() - 1
+        })
+    }
+
+    /// Writes which of the layers' groups collide to `collisions`: those
+    /// that share a group.
+    pub(crate) fn collisions(&self, collisions: &mut Collisions) {
+        let stride = self.sets.len().div_ceil(64);
+        collisions.bits.clear();
+        collisions.bits.resize(self.sets.len() * stride, 0);
+        let mut all = true;
+        for (row, a) in self.sets.iter().enumerate() {
+            for (column, b) in self.sets.iter().enumerate() {
+                let shared = a.iter().any(|name| b.contains(name));
+                all &= shared;
+                if shared {
+                    collisions.bits[row * stride + column / 64] |= 1 << (column % 64);
+                }
+            }
+        }
+        if all {
+            collisions.bits.clear();
+        }
+        collisions.stride = if all { 0 } else { stride };
     }
 }
 
@@ -165,6 +263,8 @@ pub struct CollisionIndex {
     size: DVec2,
 
     viewport_padding: f32,
+    /// Which of the groups of the placement's layers collide.
+    collisions: Collisions,
     collision_grid: Grid<PlacedShape>,
     ignored_grid: Grid<u32>,
     /// One entry per [`insert`](Self::insert) call with at least one shape,
@@ -213,6 +313,7 @@ impl CollisionIndex {
             view: view.clone(),
             size: DVec2::new(f64::from(size.width), f64::from(size.height)),
             viewport_padding,
+            collisions: Collisions::default(),
             collision_grid,
             ignored_grid,
             features,
@@ -222,6 +323,17 @@ impl CollisionIndex {
             grid_bottom_boundary: grid_height,
             retained_query_data,
         }
+    }
+
+    /// Which of the groups of the placement's layers collide.
+    pub(crate) fn collisions(&self) -> &Collisions {
+        &self.collisions
+    }
+
+    /// Has the groups of the placement's layers collide as `collisions`
+    /// says, before the layers place.
+    pub(crate) fn set_collisions(&mut self, collisions: &Collisions) {
+        self.collisions.clone_from(collisions);
     }
 
     /// The view the index places in.
@@ -281,17 +393,20 @@ impl CollisionIndex {
             && bounds.min.y < self.grid_bottom_boundary
     }
 
-    /// Whether `shape`, placed with `overlap`, collides with a shape of
-    /// `group` placed before it.
+    /// Whether `shape`, of a layer in `group` and placed with `overlap`,
+    /// collides with a shape placed before it, of a layer whose group
+    /// collides with `group`.
     #[inline]
     #[must_use]
     pub fn collides(&self, shape: &Shape, overlap: Overlap, group: CollisionGroup) -> bool {
+        let row = self.collisions.row(group);
+        let collides = |placed: &PlacedShape| row.is_none_or(|row| collides_with(row, placed.collision_group_id));
         match overlap {
-            Overlap::Never => self.collision_grid.any(shape, |placed| group.matches(placed.collision_group_id)),
+            Overlap::Never => self.collision_grid.any(shape, collides),
             Overlap::Always => false,
-            Overlap::Cooperative => self
-                .collision_grid
-                .any(shape, |placed| placed.overlap_mode == Overlap::Never && group.matches(placed.collision_group_id)),
+            Overlap::Cooperative => {
+                self.collision_grid.any(shape, |placed| placed.overlap_mode == Overlap::Never && collides(placed))
+            }
         }
     }
 
@@ -307,7 +422,7 @@ impl CollisionIndex {
         };
         self.features.push(IndexedSubfeature {
             bucket_instance_id: item.record,
-            collision_group_id: group.id(),
+            collision_group_id: group.0,
             overlap_mode: item.overlap,
             stands_at: item.stands_at,
             ..item.feature.clone()
@@ -318,8 +433,7 @@ impl CollisionIndex {
                 self.ignored_grid.insert(feature_idx, shape);
             }
         } else {
-            let placed =
-                PlacedShape { feature: feature_idx, collision_group_id: group.id(), overlap_mode: item.overlap };
+            let placed = PlacedShape { feature: feature_idx, collision_group_id: group.0, overlap_mode: item.overlap };
             self.collision_grid.insert(placed, first);
             for &shape in iter {
                 self.collision_grid.insert(placed, shape);
@@ -465,23 +579,85 @@ mod tests {
         }
     }
 
-    #[test]
-    fn cooperative_keeps_the_collision_group() {
+    /// The groups of layers on `source` that set `named`, top to bottom,
+    /// and which of them collide.
+    fn groups(cross_source_collisions: bool, layers: &[(&str, Option<&[&str]>)]) -> (Vec<CollisionGroup>, Collisions) {
+        let named: Vec<Option<Vec<String>>> = layers
+            .iter()
+            .map(|(_, named)| named.map(|named| named.iter().map(|&name| name.to_owned()).collect()))
+            .collect();
+        let mut groups = CollisionGroups::new(cross_source_collisions);
+        let layers =
+            layers.iter().zip(&named).map(|((source, _), named)| groups.get(source, named.as_deref())).collect();
+        let mut collisions = Collisions::default();
+        groups.collisions(&mut collisions);
+        (layers, collisions)
+    }
+
+    /// Whether a shape of `later` collides with one of `earlier` placed
+    /// before it, both placed with `overlap`, as `collisions` says.
+    fn group_collides(
+        collisions: &Collisions,
+        overlap: Overlap,
+        earlier: CollisionGroup,
+        later: CollisionGroup,
+    ) -> bool {
         let mut index = collision_index();
-        insert(&mut index, Overlap::Never, CollisionGroup(Some(2)));
-        assert!(collides(&index, Overlap::Cooperative, CollisionGroup(Some(2))));
-        assert!(!collides(&index, Overlap::Cooperative, CollisionGroup(Some(3))));
-        assert!(collides(&index, Overlap::Never, CollisionGroup(Some(2))));
-        assert!(!collides(&index, Overlap::Never, CollisionGroup(Some(3))));
+        index.set_collisions(collisions);
+        insert(&mut index, Overlap::Never, earlier);
+        collides(&index, overlap, later)
     }
 
     #[test]
-    fn sources_take_groups_unless_they_collide_across() {
-        let mut groups = CollisionGroups::new(false);
-        let (a, b) = (groups.get("a"), groups.get("b"));
-        assert_ne!(a, b);
-        assert_eq!(groups.get("a"), a);
-        assert_eq!(CollisionGroups::new(true).get("a"), ALL);
+    fn layers_collide_where_they_share_a_group() {
+        let (layers, collisions) = groups(
+            true,
+            &[("a", Some(&["pins"])), ("a", Some(&["labels"])), ("a", Some(&["labels", "pins"])), ("a", Some(&[]))],
+        );
+        let [pins, labels, both, none] = layers[..] else { panic!("four layers") };
+        for overlap in [Overlap::Never, Overlap::Cooperative] {
+            let collides = |earlier, later| group_collides(&collisions, overlap, earlier, later);
+            assert!(collides(pins, pins), "{overlap:?}");
+            assert!(!collides(pins, labels), "{overlap:?}");
+            assert!(collides(pins, both) && collides(both, pins) && collides(labels, both), "{overlap:?}");
+            assert!(!collides(none, none) && !collides(both, none) && !collides(none, both), "{overlap:?}");
+        }
+    }
+
+    #[test]
+    fn layers_that_set_no_groups_share_one_or_one_per_source() {
+        let unset: [(&str, Option<&[&str]>); 3] = [("a", None), ("b", None), ("a", None)];
+        let (layers, collisions) = groups(true, &unset);
+        let collides = |earlier, later| group_collides(&collisions, Overlap::Never, earlier, later);
+        assert!(collides(layers[0], layers[1]) && collides(layers[0], layers[2]));
+
+        let (layers, collisions) = groups(false, &unset);
+        let collides = |earlier, later| group_collides(&collisions, Overlap::Never, earlier, later);
+        assert!(collides(layers[0], layers[2]));
+        assert!(!collides(layers[0], layers[1]));
+    }
+
+    /// A layer's names are other groups than the one of the layers that
+    /// set none, whatever it is named after.
+    #[test]
+    fn a_named_group_is_not_the_group_of_layers_that_set_none() {
+        let (layers, collisions) = groups(false, &[("a", None), ("b", Some(&["a"])), ("a", Some(&["a"]))]);
+        let collides = |earlier, later| group_collides(&collisions, Overlap::Never, earlier, later);
+        assert!(!collides(layers[0], layers[1]));
+        assert!(collides(layers[1], layers[2]), "named groups cross sources");
+    }
+
+    /// More groups than a word of the index's rows holds.
+    #[test]
+    fn many_groups_collide_only_with_themselves() {
+        let names: Vec<String> = (0..130).map(|i| i.to_string()).collect();
+        let named: Vec<[&str; 1]> = names.iter().map(|name| [name.as_str()]).collect();
+        let layers: Vec<(&str, Option<&[&str]>)> = named.iter().map(|named| ("a", Some(&named[..]))).collect();
+        let (layers, collisions) = groups(true, &layers);
+        let collides = |earlier, later| group_collides(&collisions, Overlap::Never, earlier, later);
+        for (earlier, later) in [(0, 0), (0, 64), (64, 64), (64, 129), (129, 129), (129, 0)] {
+            assert_eq!(collides(layers[earlier], layers[later]), earlier == later, "{earlier} then {later}");
+        }
     }
 
     #[test]

@@ -7,8 +7,8 @@ use std::cell::Cell;
 use std::sync::Arc;
 
 use mln_engine::UpdateParameters;
-use mln_engine::bench::{HeldBuckets, LaidOut, place_alone, placing_layers, render_tiles};
-use mln_engine::placement::{LaidBuckets, PlacingLayer};
+use mln_engine::bench::{HeldBuckets, LaidOut, PlacingLayers, place_alone, placing_layers, render_tiles};
+use mln_engine::placement::LaidBuckets;
 use mln_style::error::Error;
 use mln_style::layer::LayerStyle;
 use mln_style::layers::Symbol;
@@ -26,7 +26,7 @@ use crate::layers::symbol::placement::{PlacedTile, SymbolLayer, SymbolPlacement,
 pub struct SymbolView {
     update: Arc<UpdateParameters>,
     /// Those that lead a bucket, as placement gets them.
-    placing: Vec<PlacingLayer>,
+    placing: PlacingLayers,
     /// The participant that places them.
     placement: Cell<SymbolPlacement>,
     /// The keys of the buckets `HeldBuckets` holds for the view.

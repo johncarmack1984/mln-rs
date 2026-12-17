@@ -7,11 +7,11 @@ use std::sync::Arc;
 use mln_style::layer::{ErasedLayerStyle, layer_type_name};
 use mln_style::time::Instant;
 
-use super::index::CollisionGroups;
+use super::index::{COLLISION_GROUPS, CollisionGroups, Collisions};
 use super::schedule::{PlacementState, Placing};
 use super::{
-    CollectCx, CommitCx, LaidBuckets, PlaceCx, Placed, PlacedSymbolData, Placement, PlacementController,
-    PlacementInputs, PlacingLayer, PrepareCx, Prepared, TestedShape, UpdateCx,
+    CollectCx, CollisionGroup, CommitCx, LaidBuckets, PlaceCx, Placed, PlacedSymbolData, Placement,
+    PlacementController, PlacementInputs, PlacingLayer, PrepareCx, Prepared, TestedShape, UpdateCx,
 };
 use crate::Registry;
 use crate::camera::View;
@@ -132,7 +132,7 @@ struct FrameLayer {
     participant: usize,
     /// What the participant collected the layer by.
     key: usize,
-    /// The layer's style, whose source names its collision group.
+    /// The layer's style, which says what collision groups it is in.
     style: Arc<dyn ErasedLayerStyle>,
 }
 
@@ -161,6 +161,11 @@ pub(crate) struct Placements {
     /// The frame's placing layers as each participant gets them, by
     /// participant, bottom to top.
     placing: Vec<Vec<PlacingLayer>>,
+    /// Which of the collision groups of the frame's placing layers collide.
+    collisions: Collisions,
+    /// The collision groups of the layers the current placement placed, in
+    /// the order they placed.
+    placed_groups: Vec<CollisionGroup>,
     /// Whether tile-mode placements record what they place.
     collect_records: bool,
     /// Whether placements record the shapes they test.
@@ -182,6 +187,8 @@ impl Placements {
             participants,
             layers: Vec::new(),
             order: Vec::new(),
+            collisions: Collisions::default(),
+            placed_groups: Vec::new(),
             collect_records: false,
             record_tested: false,
         }
@@ -262,7 +269,8 @@ impl Placements {
             // A placement that didn't record the shapes it tested places
             // again for a layer that reads them.
             let unrecorded = self.record_tested && self.controller.placement().tested().is_none();
-            let stale = self.controller.is_stale(&inputs) || prepared.changed || fading_tiles || unrecorded;
+            let stale =
+                self.controller.is_stale(&inputs) || prepared.changed || fading_tiles || unrecorded || self.regrouped();
             let next_placement_at = self.controller.next_placement_at(&inputs, period_override);
             let due = match (next_placement_at, time) {
                 (Some(at), Some(now)) => now >= at,
@@ -308,16 +316,24 @@ impl Placements {
     }
 
     /// Orders the frame's placing layers: their positions, topmost first,
-    /// and their sources' collision groups.
+    /// and their collision groups.
     fn order_layers(&mut self, cross_source_collisions: bool) {
         let layers = self.layers.iter().map(|layer| (layer.participant, layer.key, &*layer.style));
-        order_layers(layers, cross_source_collisions, &mut self.order);
+        order_layers(layers, cross_source_collisions, &mut self.order, &mut self.collisions);
         for layers in &mut self.placing {
             layers.clear();
         }
         for &(participant, layer) in self.order.iter().rev() {
             self.placing[participant].push(layer);
         }
+    }
+
+    /// Whether the frame's placing layers are in other collision groups
+    /// than the current placement placed them in, or the groups collide
+    /// otherwise.
+    fn regrouped(&self) -> bool {
+        self.collisions != *self.controller.placement().collision_index().collisions()
+            || !self.order.iter().map(|(_, layer)| layer.group).eq(self.placed_groups.iter().copied())
     }
 
     /// [`run`] of the renderer's participants.
@@ -327,7 +343,9 @@ impl Placements {
             .iter_mut()
             .map(|participant| -> &mut dyn ErasedPlacement { &mut **participant })
             .collect();
-        run(placement, &mut participants, &self.order, &self.placing, buckets)
+        self.placed_groups.clear();
+        self.placed_groups.extend(self.order.iter().map(|(_, layer)| layer.group));
+        run(placement, &mut participants, &self.order, &self.placing, &self.collisions, buckets)
     }
 
     /// Brings the buckets of the frame's layers to the current placement:
@@ -416,35 +434,41 @@ impl Placements {
 
 /// Puts `layers`, a frame's placing layers bottom to top, each by its
 /// participant, its key and its style, in `order` in the order they place,
-/// topmost first, each with its participant, its position and its source's
-/// collision group.
+/// topmost first, each with its participant, its position and its
+/// collision groups, and writes which of those collide to `collisions`.
 fn order_layers<'a>(
     layers: impl DoubleEndedIterator<Item = (usize, usize, &'a dyn ErasedLayerStyle)> + ExactSizeIterator,
     cross_source_collisions: bool,
     order: &mut Vec<(usize, PlacingLayer)>,
+    collisions: &mut Collisions,
 ) {
     order.clear();
     let mut groups = CollisionGroups::new(cross_source_collisions);
     for (position, (participant, key, style)) in layers.rev().enumerate() {
-        let group = groups.get(&style.base().source);
+        let base = style.base();
+        let group = groups.get(&base.source, base.members().get(&COLLISION_GROUPS).map(Vec::as_slice));
         order.push((participant, PlacingLayer { key, position, group }));
     }
+    groups.collisions(collisions);
 }
 
 /// Places `placement`: each of `participants` begins it, places its
 /// layers' items, topmost layer first by `order`, after the crossing round
-/// in tile mode with its layers of `placing`, and commits it.
+/// in tile mode with its layers of `placing`, and commits it. The layers'
+/// collision groups collide as `collisions` says.
 fn run(
     mut placement: PlacementState,
     participants: &mut [&mut dyn ErasedPlacement],
     order: &[(usize, PlacingLayer)],
     placing: &[Vec<PlacingLayer>],
+    collisions: &Collisions,
     buckets: &dyn LaidBuckets,
 ) -> PlacementState {
     let Placing { index, inputs, records, tested } = placement.placing();
     let Some(inputs) = inputs else {
         return placement;
     };
+    index.set_collisions(collisions);
     let mode = inputs.mode();
     let view = inputs.view();
     {
@@ -474,26 +498,44 @@ fn run(
     placement
 }
 
+/// A frame's placing layers, bottom to top, as a participant alone gets
+/// them, and which of their collision groups collide.
+#[cfg(feature = "bench")]
+pub struct PlacingLayers {
+    layers: Vec<PlacingLayer>,
+    collisions: Collisions,
+}
+
+#[cfg(feature = "bench")]
+impl std::ops::Deref for PlacingLayers {
+    type Target = [PlacingLayer];
+
+    fn deref(&self) -> &[PlacingLayer] {
+        &self.layers
+    }
+}
+
 /// The placing layers of `layers`, bottom to top, each by its key and its
-/// style, as a participant alone gets them.
+/// style.
 #[cfg(feature = "bench")]
 pub(crate) fn placing_layers(
     layers: &[(usize, Arc<dyn ErasedLayerStyle>)],
     cross_source_collisions: bool,
-) -> Vec<PlacingLayer> {
+) -> PlacingLayers {
     let mut order = Vec::new();
+    let mut collisions = Collisions::default();
     let layers = layers.iter().map(|(key, style)| (0, *key, &**style));
-    order_layers(layers, cross_source_collisions, &mut order);
-    order.into_iter().rev().map(|(_, layer)| layer).collect()
+    order_layers(layers, cross_source_collisions, &mut order, &mut collisions);
+    PlacingLayers { layers: order.into_iter().rev().map(|(_, layer)| layer).collect(), collisions }
 }
 
-/// A placement of `layers`, bottom to top, the placing layers of
-/// `participant` alone, which the benchmarks prepared from `buckets`, in a
-/// continuous map after one that placed nothing.
+/// A placement of `layers`, the placing layers of `participant` alone,
+/// which the benchmarks prepared from `buckets`, in a continuous map after
+/// one that placed nothing.
 #[cfg(feature = "bench")]
 pub(crate) fn place_alone(
     participant: &mut dyn ErasedPlacement,
-    layers: &[PlacingLayer],
+    layers: &PlacingLayers,
     update_parameters: &UpdateParameters,
     buckets: &dyn LaidBuckets,
 ) {
@@ -501,5 +543,5 @@ pub(crate) fn place_alone(
     let inputs = PlacementInputs::new(update_parameters, None);
     let prev = PlacementState::new_default();
     let placement = PlacementState::create(inputs, update_parameters.time_point, Some(prev));
-    run(placement, &mut [participant], &order, &[layers.to_vec()], buckets);
+    run(placement, &mut [participant], &order, &[layers.to_vec()], &layers.collisions, buckets);
 }

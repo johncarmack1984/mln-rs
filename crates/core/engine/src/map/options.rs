@@ -44,7 +44,9 @@ pub struct MapOptions {
     pub constrain_mode: ConstrainMode,
     /// Which way north points on the screen. Upwards by default.
     pub north_orientation: NorthOrientation,
-    /// Whether symbols collide across sources. On by default.
+    /// Whether the symbols of layers that set no collision groups
+    /// ([`COLLISION_GROUPS`](crate::placement::COLLISION_GROUPS)) collide
+    /// across sources. On by default.
     pub cross_source_collisions: bool,
     /// The size of the map and its renderer backend.
     pub size: Size,

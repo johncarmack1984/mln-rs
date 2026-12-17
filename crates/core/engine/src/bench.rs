@@ -30,7 +30,8 @@ use crate::layer::layer_type::{ErasedEvaluatedLayer, EvaluatedLayer};
 use crate::layer::render_layer::{Hosted, Layer, RenderLayer};
 use crate::layer::tile_layout::{Dependencies, LayoutParams, Resolved};
 use crate::map::MapMode;
-use crate::placement::{BucketKey, LaidBuckets, Placement, PlacingLayer};
+pub use crate::placement::PlacingLayers;
+use crate::placement::{BucketKey, LaidBuckets, Placement};
 use crate::query::FeatureIndex;
 use crate::render::paint_parameters::TransformParameters;
 use crate::render::tile::RenderTile;
@@ -233,10 +234,7 @@ pub fn ground(
 /// The placing layers of `layers`, bottom to top, each by its key and its
 /// style, as a participant alone gets them.
 #[must_use]
-pub fn placing_layers(
-    layers: &[(usize, Arc<dyn ErasedLayerStyle>)],
-    cross_source_collisions: bool,
-) -> Vec<PlacingLayer> {
+pub fn placing_layers(layers: &[(usize, Arc<dyn ErasedLayerStyle>)], cross_source_collisions: bool) -> PlacingLayers {
     crate::placement::placing_layers(layers, cross_source_collisions)
 }
 
@@ -245,7 +243,7 @@ pub fn placing_layers(
 /// map after one that placed nothing, at `update`.
 pub fn place_alone<P: Placement>(
     participant: &mut P,
-    layers: &[PlacingLayer],
+    layers: &PlacingLayers,
     update: &UpdateParameters,
     buckets: &HeldBuckets,
 ) {

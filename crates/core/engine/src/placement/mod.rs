@@ -39,13 +39,13 @@
 //!
 //! A still image places every frame, and every type forgets its buckets after
 //! it. The layers place topmost first, so a layer's shapes give way to those
-//! of the layers above it, whatever their types. Without the map's
-//! cross-source collisions, they give way only to those of layers on their
-//! source ([`PlacingLayer::group`]).
+//! of the layers above it, whatever their types, that share a collision
+//! group with it ([`COLLISION_GROUPS`]). Layers that set no groups share one,
+//! or without the map's cross-source collisions, one per source.
 //!
 //! A continuous map places when its schedule is due and placing would show
-//! something else: the view, the map mode, the style's transitions,
-//! cross-source collisions or the ground changed; the sources hold tiles that
+//! something else: the view, the map mode, the style's transitions, the
+//! layers' collision groups or the ground changed; the sources hold tiles that
 //! wait for placement to fade them out; what showed was still fading; or a
 //! participant says so ([`Prepared::changed`]).
 
@@ -60,12 +60,16 @@ use std::time::Duration;
 
 pub(crate) use self::dynamic::DynamicPlacement;
 pub use self::grid::{Aabb, Shape};
-pub use self::index::{CollisionGroup, CollisionIndex, Item, Overlap, RetainedQueryData, next_bucket_instance_id};
+pub use self::index::{
+    COLLISION_GROUPS, CollisionGroup, CollisionIndex, Item, Overlap, RetainedQueryData, next_bucket_instance_id,
+};
 pub use self::point_box::{
     CollisionBoundaries, IntersectStatus, OpacityState, PERSPECTIVE_RATIO_CUTOFF, PlacedTile, PointBoxParams,
     ProjectedAnchor, ProjectedBox, intersect_tile_edges, project_anchor, project_point_box, project_tile_boundaries,
     tile_skew_vectors, to_viewport,
 };
+#[cfg(feature = "bench")]
+pub use self::run::PlacingLayers;
 pub(crate) use self::run::{ErasedPlacement, Placements, participant};
 #[cfg(feature = "bench")]
 pub(crate) use self::run::{place_alone, placing_layers};
@@ -197,7 +201,7 @@ pub struct PlacingLayer {
     /// The layer's position among the frame's placing layers of every
     /// type, topmost first, which the order of their shapes follows.
     pub position: usize,
-    /// The shapes the layer's shapes collide with, and are in.
+    /// The layer's collision groups, which its shapes collide in.
     pub group: CollisionGroup,
 }
 

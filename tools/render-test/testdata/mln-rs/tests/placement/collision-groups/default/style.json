@@ -1,0 +1,126 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "height": 64,
+      "width": 64,
+      "description": "Layers collide where they share a collision group. Three icons show, overlapping: the upper pin, the upper label, and the icon of the layer that sets no groups. The lower pin and the lower label hide behind the upper ones, and the layer in both groups behind the upper label."
+    }
+  },
+  "center": [
+    0,
+    0
+  ],
+  "zoom": 0,
+  "sources": {
+    "point": {
+      "type": "geojson",
+      "data": {
+        "type": "FeatureCollection",
+        "features": [
+          {
+            "type": "Feature",
+            "geometry": {
+              "type": "Point",
+              "coordinates": [
+                0,
+                0
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "sprite": "local://sprites/sprite",
+  "layers": [
+    {
+      "id": "both",
+      "type": "symbol",
+      "source": "point",
+      "layout": {
+        "icon-image": "school-12",
+        "icon-offset": [
+          16,
+          -6
+        ]
+      },
+      "org.maplibre:collision-groups": [
+        "pins",
+        "labels"
+      ]
+    },
+    {
+      "id": "lower-pin",
+      "type": "symbol",
+      "source": "point",
+      "layout": {
+        "icon-image": "building-12",
+        "icon-offset": [
+          0,
+          -6
+        ]
+      },
+      "org.maplibre:collision-groups": [
+        "pins"
+      ]
+    },
+    {
+      "id": "upper-pin",
+      "type": "symbol",
+      "source": "point",
+      "layout": {
+        "icon-image": "night-building-12",
+        "icon-offset": [
+          0,
+          -6
+        ]
+      },
+      "org.maplibre:collision-groups": [
+        "pins"
+      ]
+    },
+    {
+      "id": "lower-label",
+      "type": "symbol",
+      "source": "point",
+      "layout": {
+        "icon-image": "restaurant-12",
+        "icon-offset": [
+          8,
+          6
+        ]
+      },
+      "org.maplibre:collision-groups": [
+        "labels"
+      ]
+    },
+    {
+      "id": "upper-label",
+      "type": "symbol",
+      "source": "point",
+      "layout": {
+        "icon-image": "night-restaurant-12",
+        "icon-offset": [
+          8,
+          6
+        ]
+      },
+      "org.maplibre:collision-groups": [
+        "labels"
+      ]
+    },
+    {
+      "id": "no-groups-set",
+      "type": "symbol",
+      "source": "point",
+      "layout": {
+        "icon-image": "night-school-12",
+        "icon-offset": [
+          -8,
+          6
+        ]
+      }
+    }
+  ]
+}
