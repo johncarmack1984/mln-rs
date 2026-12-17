@@ -15,16 +15,16 @@ use mln_builtins::shaders::{every_program, projection_variants};
 use mln_gfx::gfx_types::AttributeDataType;
 use mln_gfx::shaders::bindings::{BufferBinding, MAX_ATTRIBUTES, PAINT_PARAMS_ID, TextureSlot};
 use mln_gfx::shaders::layer_ubo::{GlobalPaintParamsUBO, ProjectionUBO};
+use mln_gfx::shaders::layout::{
+    self, DRAWABLE_UNIFORM_COUNT, DRAWABLE_VERTEX_COUNT, DescriptorSetType, GLOBAL_UNIFORM_COUNT, IMAGE_SAMPLER_START,
+    IMAGE_TEXTURE_COUNT, LAYER_STORAGE_COUNT, LAYER_UNIFORM_COUNT, UBO_INDEX_PUSH_CONSTANT_SIZE, buffer_binding,
+    image_sampler_binding, image_texture_binding,
+};
 use mln_gfx::shaders::program::{Attribute, BufferKind, Program, Variants};
 use mln_gfx::shaders::source::GlslSource;
 use naga::{AddressSpace, ArraySize, Binding, Interpolation, Module, ScalarKind, StorageAccess, TypeInner};
 
 use crate::front_end::parse;
-use crate::layout::{
-    self, DRAWABLE_UNIFORM_COUNT, DRAWABLE_VERTEX_COUNT, DescriptorSetType, GLOBAL_UNIFORM_COUNT, IMAGE_SAMPLER_START,
-    IMAGE_TEXTURE_COUNT, LAYER_STORAGE_COUNT, LAYER_UNIFORM_COUNT, UBO_INDEX_PUSH_CONSTANT_SIZE, buffer_binding,
-    image_sampler_binding, image_texture_binding,
-};
 use crate::variants::variants;
 use crate::{Stage, compose, prelude};
 
@@ -278,7 +278,7 @@ fn every_stage_reads_what_it_declares() {
                     .unwrap_or_else(|error| panic!("{} ({stage:?}): {error}", program.name));
                 let resources = resources(&module.module).unwrap_or_else(|message| panic!("{message}"));
                 declared.extend(resources.bindings.into_keys());
-                read.extend(module.resources().unwrap().iter().map(|resource| (resource.set, resource.binding)));
+                read.extend(module.resources());
             }
             let unread: Vec<(u32, u32)> = declared.difference(&read).copied().collect();
             if !unread.is_empty() {

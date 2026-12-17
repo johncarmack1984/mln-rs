@@ -7,7 +7,7 @@
 //! reads of its buffers, textures and attributes, come from the program
 //! ([`compose`]), and each stage starts with the engine's prelude.
 //!
-//! The descriptor sets ([`layout`]) are the global uniform buffers, a layer's
+//! The descriptor sets ([`mln_gfx::shaders::layout`]) are the global uniform buffers, a layer's
 //! buffers, a drawable's uniform buffers with the vertex buffers its shader
 //! reads as storage buffers, and a drawable's textures. The renderer's buffer
 //! ids are packed: a layer's uniform buffer can have the id of another layer's
@@ -27,7 +27,6 @@
 
 mod declarations;
 mod front_end;
-pub use mln_gfx::shaders::layout;
 /// The engine's GLSL helpers.
 #[rustfmt::skip]
 mod prelude;
@@ -35,7 +34,7 @@ mod program;
 #[cfg(any(test, feature = "variants"))]
 pub mod variants;
 
-pub use front_end::{Module, ResourceUse, naga_stage};
+pub use front_end::{Module, naga_stage};
 pub use mln_gfx::shaders::program::Stage;
 pub use program::compose;
 

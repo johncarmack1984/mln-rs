@@ -31,17 +31,6 @@ pub(crate) fn compose(stage: Stage, defines: &str, engine: &str, declarations: &
     format!("#version {GLSL_VERSION}\n{defines}\n{engine}{declarations}{prefix}{helpers}{extra}\n{source}")
 }
 
-/// A resource that a stage's entry point uses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ResourceUse {
-    pub set: u32,
-    pub binding: u32,
-    /// The size of a uniform or storage buffer's block: of its first element,
-    /// for a block that ends in an array of any length. 0 for a texture or
-    /// sampler.
-    pub size: u64,
-}
-
 /// A stage that naga parsed and validated, with the entry point `main`.
 #[derive(Debug)]
 pub struct Module {
@@ -62,29 +51,14 @@ impl Module {
     }
 
     /// The resources the entry point uses.
-    pub fn resources(&self) -> Result<Vec<ResourceUse>, String> {
+    #[cfg(test)]
+    pub(crate) fn resources(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
         let uses = self.info.get_entry_point(0);
-        let mut layouter = naga::proc::Layouter::default();
-        layouter.update(self.module.to_ctx()).map_err(|error| format!("{error:?}"))?;
-        Ok(self
-            .module
+        self.module
             .global_variables
             .iter()
-            .filter(|&(handle, _)| !uses[handle].is_empty())
-            .filter_map(|(_, global)| {
-                let size = match global.space {
-                    naga::AddressSpace::Uniform | naga::AddressSpace::Storage { .. } => {
-                        u64::from(layouter[global.ty].size)
-                    }
-                    _ => 0,
-                };
-                global.binding.as_ref().map(|binding| ResourceUse {
-                    set: binding.group,
-                    binding: binding.binding,
-                    size,
-                })
-            })
-            .collect())
+            .filter(move |&(handle, _)| !uses[handle].is_empty())
+            .filter_map(|(_, global)| global.binding.as_ref().map(|binding| (binding.group, binding.binding)))
     }
 }
 

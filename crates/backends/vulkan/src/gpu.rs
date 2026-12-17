@@ -25,15 +25,15 @@ use mln_gfx::gpu::{
 };
 use mln_gfx::prepared::Prepared;
 use mln_gfx::shaders::bindings::TextureSlot;
+use mln_gfx::shaders::layout::{
+    self, DescriptorSetType, IMAGE_TEXTURE_COUNT, UBO_INDEX_PUSH_CONSTANT_SIZE, image_sampler_binding,
+    image_texture_binding,
+};
 use mln_gfx::shaders::program::Program;
 use mln_gfx::texture2d::SamplerState;
 use mln_gfx::types::{TextureFilterType, TextureWrapType};
 use mln_gfx::util_hash::HashMap;
 use mln_glsl::Stage;
-use mln_glsl::layout::{
-    self, DescriptorSetType, IMAGE_TEXTURE_COUNT, UBO_INDEX_PUSH_CONSTANT_SIZE, image_sampler_binding,
-    image_texture_binding,
-};
 
 use self::helpers::{aspect, levels, memory_barrier, ownership_barrier, resting_layout, texture_info, vk_error};
 use self::pipeline::{build_pipeline, defines};
@@ -317,7 +317,7 @@ impl OpenPass {
 /// finished.
 ///
 /// Bindings are a descriptor set for each set of the shared pipeline layout
-/// that their shader uses (`mln_glsl::layout`), shared by bindings of the
+/// that their shader uses (`mln_gfx::shaders::layout`), shared by bindings of the
 /// same resources. `globalIndex` is a push constant.
 pub struct VulkanGpu {
     /// Before `device`: it drops while the device it frees memory on lives.

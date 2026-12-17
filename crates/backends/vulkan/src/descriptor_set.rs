@@ -1,9 +1,9 @@
-//! The descriptor set layouts of `mln_glsl::layout`, the pipeline layout
+//! The descriptor set layouts of `mln_gfx::shaders::layout`, the pipeline layout
 //! made of them, and the pools the sets are allocated from.
 
 use ash::vk;
 use mln_gfx::shaders::bindings::{BufferBinding, FRAGMENT_DRAW_ID, TextureSlot, VERTEX_DRAW_ID};
-use mln_glsl::layout::{
+use mln_gfx::shaders::layout::{
     BufferSetShape, DRAWABLE_UNIFORM_COUNT, DRAWABLE_VERTEX_COUNT, DescriptorSetType, GLOBAL_UNIFORM_COUNT,
     LAYER_STORAGE_COUNT, LAYER_UNIFORM_COUNT, image_sampler_binding, image_texture_binding,
 };

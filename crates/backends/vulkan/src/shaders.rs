@@ -6,7 +6,7 @@ use std::sync::Arc;
 use mln_gfx::gpu::OnceCache;
 use mln_gfx::shaders::program::Program;
 use mln_gfx::shaders::source::GlslSource;
-use mln_glsl::{Module, ResourceUse, Stage};
+use mln_glsl::{Module, Stage};
 use naga::back::spv;
 
 /// Makes a fragment stage's `texture(sampler, uv)` sample with an explicit
@@ -33,15 +33,12 @@ pub fn compile(stage: Stage, source: &str) -> Result<Vec<u32>, String> {
 /// A program's stage compiled to SPIR-V.
 pub(crate) struct Compiled {
     pub(crate) spirv: Vec<u32>,
-    /// The resources the entry point uses.
-    pub(crate) resources: Vec<ResourceUse>,
 }
 
-/// Compiles a `ShaderSource::compose`d stage, whose clip space is y-up, and
-/// finds the resources it uses, once a process: SPIR-V doesn't depend on
-/// the device, and every renderer compiles the same stages. A call for a
-/// stage that another thread is compiling waits for that compile; one that
-/// failed compiles again.
+/// Compiles a `ShaderSource::compose`d stage, whose clip space is y-up, once a
+/// process: SPIR-V doesn't depend on the device, and every renderer compiles
+/// the same stages. A call for a stage that another thread is compiling waits
+/// for that compile; one that failed compiles again.
 pub(crate) fn compile_program(stage: Stage, source: &str) -> Result<Arc<Compiled>, String> {
     /// A stage's source, and whether the stage is the vertex stage.
     static COMPILED: OnceCache<(bool, String), Compiled> = OnceCache::new();
@@ -49,7 +46,7 @@ pub(crate) fn compile_program(stage: Stage, source: &str) -> Result<Arc<Compiled
     COMPILED.get_or_try_init(&key, || {
         let module = Module::parse(stage, source)?;
         let spirv = write(stage, &module, spv::WriterFlags::ADJUST_COORDINATE_SPACE)?;
-        Ok(Compiled { spirv, resources: module.resources()? })
+        Ok(Compiled { spirv })
     })
 }
 

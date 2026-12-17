@@ -524,7 +524,7 @@ pub fn depth_only(gpu: &mut impl Gpu) -> Result<(), GpuError> {
 
 /// Checks rendering into a sampled `Depth16Unorm` texture in a depth-only pass
 /// and sampling it with a hardware comparison sampler (`TextureRead::DepthCompare`)
-/// respecting [`Caps::framebuffer_origin`].
+/// respecting [`mln_gfx::gpu::Caps::framebuffer_origin`].
 ///
 /// # Panics
 ///
@@ -910,7 +910,7 @@ pub fn mipmapped_targets_of(gpu: &mut impl Gpu, format: TextureFormat) -> Result
 /// Checks that the mips of a texture that writes fill, which no pass draws
 /// into, are made of what the writes left in level 0, as
 /// [`mipmapped_targets`] checks a render target's: a 4×4 texture written
-/// as [`columns`] draws one, sampled at a quarter of its size by
+/// as `columns` draws one, sampled at a quarter of its size by
 /// `minified`, reads as the average of its texels through a trilinear,
 /// anisotropic sampler, and as the texels at its center through one without
 /// mips. A second write and generation replace the mips with those of the

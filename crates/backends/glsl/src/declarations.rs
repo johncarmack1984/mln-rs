@@ -25,12 +25,11 @@ use mln_gfx::gfx_types::AttributeDataType;
 use mln_gfx::shaders::bindings::TextureSlot;
 use mln_gfx::shaders::block::{Block, MemberType, UniformBlock};
 use mln_gfx::shaders::layer_ubo::ProjectionUBO;
+use mln_gfx::shaders::layout::{DescriptorSetType, buffer_binding, image_sampler_binding, image_texture_binding};
 use mln_gfx::shaders::program::{
     Attribute, BufferKind, PAINT_PARAMS, Program, ProgramBuffer, Projection, Stage, VertexWord, try_write_conditional,
     write_conditional,
 };
-
-use crate::layout::{DescriptorSetType, buffer_binding, image_sampler_binding, image_texture_binding};
 
 /// What `stage` reads of the engine's declarations, which the stage's
 /// prelude reads: the paint parameters, where the program reads them in the

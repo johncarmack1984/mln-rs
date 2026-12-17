@@ -7,7 +7,7 @@ use mln_gfx::shaders::source::GlslSource;
 /// declarations of what the stage reads of the program, and the stage.
 /// Fails for an attribute of a format that no GLSL type reads, and for a
 /// buffer whose id has no binding of its kind in the
-/// [`layout`](crate::layout), which the
+/// [`layout`](mln_gfx::shaders::layout), which the
 /// [`ProgramBuffer`](mln_gfx::shaders::program::ProgramBuffer) constructors
 /// give none.
 pub fn compose(source: &GlslSource, program: &Program, stage: Stage, defines: &str) -> Result<String, String> {

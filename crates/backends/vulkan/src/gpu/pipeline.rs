@@ -11,9 +11,9 @@ use mln_gfx::gpu::{
     FixedState, GpuError, LoadOp, PassDesc, PipelineDesc, ShaderKey, StoreOp, TargetFormats, TextureId, VertexStep,
 };
 use mln_gfx::prepared::Prepared;
+use mln_gfx::shaders::layout::{self, DescriptorSetType};
 use mln_gfx::types::CompareFunction;
-use mln_glsl::layout::{self, DescriptorSetType};
-use mln_glsl::{ResourceUse, Stage};
+use mln_glsl::Stage;
 
 use super::helpers::{clear_color, vk_error};
 use super::{AttachmentKey, FramebufferKey, RenderPassKey, Shader, VulkanGpu};
@@ -22,12 +22,47 @@ use crate::{shaders, vk_state};
 impl VulkanGpu {
     /// Compiles the program of `key`.
     pub(super) fn compile(&self, key: &ShaderKey) -> Result<Shader, GpuError> {
-        let name = key.program().name;
-        let source = key.program().sources.glsl.ok_or_else(|| GpuError::Unsupported(format!("{name} has no GLSL")))?;
+        let program = key.program();
+        let name = program.name;
+        let source = program.sources.glsl.ok_or_else(|| GpuError::Unsupported(format!("{name} has no GLSL")))?;
         let defines = defines(key);
 
         let mut bindings: [Vec<(u32, layout::Resource)>; DescriptorSetType::COUNT] = Default::default();
         let mut reads: Vec<ShaderBinding> = Vec::new();
+        let mut bind = |kind: DescriptorSetType, binding, resource, size| {
+            let set_bindings = &mut bindings[kind as usize];
+            if !set_bindings.contains(&(binding, resource)) {
+                set_bindings.push((binding, resource));
+            }
+            let shader_binding = match resource {
+                layout::Resource::Buffer(id) => ShaderBinding::Buffer { id, min_size: size },
+                layout::Resource::Texture(slot) | layout::Resource::Sampler(slot) => {
+                    ShaderBinding::Texture { slot, depth_compare: program.is_depth_compare(slot) }
+                }
+            };
+            ShaderBinding::merge(&mut reads, shader_binding);
+        };
+        for buffer in key.buffers() {
+            let (kind, binding) = layout::buffer_binding(&buffer)
+                .ok_or_else(|| GpuError::Invalid(format!("{name}: no binding for {}", buffer.name)))?;
+            bind(kind, binding, layout::Resource::Buffer(buffer.id), buffer.min_size() as u64);
+        }
+        for (slot, texture) in key.textures() {
+            bind(
+                DescriptorSetType::DrawableImage,
+                layout::image_texture_binding(slot),
+                layout::Resource::Texture(slot),
+                0,
+            );
+            if texture.sampled() {
+                bind(
+                    DescriptorSetType::DrawableImage,
+                    layout::image_sampler_binding(slot),
+                    layout::Resource::Sampler(slot),
+                    0,
+                );
+            }
+        }
         let mut modules = Vec::with_capacity(2);
         let destroy = |modules: &[vk::ShaderModule]| {
             // SAFETY: no pipeline is made from them yet.
@@ -38,24 +73,10 @@ impl VulkanGpu {
             }
         };
         for stage in [Stage::Vertex, Stage::Fragment] {
-            let result = shaders::compose(source, key.program(), stage, &defines)
+            let result = shaders::compose(source, program, stage, &defines)
                 .and_then(|composed| shaders::compile_program(stage, &composed))
                 .map_err(|error| GpuError::Invalid(format!("{name}: {error}")))
                 .and_then(|compiled| {
-                    for &ResourceUse { set, binding, size } in &compiled.resources {
-                        let (kind, resource) = layout::resource_for(key.program(), set, binding)?;
-                        let set_bindings = &mut bindings[kind as usize];
-                        if !set_bindings.contains(&(binding, resource)) {
-                            set_bindings.push((binding, resource));
-                        }
-                        let shader_binding = match resource {
-                            layout::Resource::Buffer(id) => ShaderBinding::Buffer { id, min_size: size },
-                            layout::Resource::Texture(slot) | layout::Resource::Sampler(slot) => {
-                                ShaderBinding::Texture { slot, depth_compare: key.program().is_depth_compare(slot) }
-                            }
-                        };
-                        ShaderBinding::merge(&mut reads, shader_binding);
-                    }
                     let create_info = vk::ShaderModuleCreateInfo::default().code(&compiled.spirv);
                     // SAFETY: the code is the SPIR-V module naga wrote.
                     unsafe { self.vk().create_shader_module(&create_info, None) }.map_err(vk_error(name))
@@ -73,7 +94,7 @@ impl VulkanGpu {
         }
         self.device.set_debug_name(modules[0], &format!("{name}.vert"));
         self.device.set_debug_name(modules[1], &format!("{name}.frag"));
-        Ok(Shader { program: key.program(), vertex: modules[0], fragment: modules[1], bindings, reads })
+        Ok(Shader { program, vertex: modules[0], fragment: modules[1], bindings, reads })
     }
 
     /// The render pass of `key`, made on first use.
