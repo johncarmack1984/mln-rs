@@ -29,7 +29,6 @@ define_is_in_unicode_block! {
     is_in_arabic_extended_a, 0x08A0, 0x08FF;
     is_in_hangul_jamo, 0x1100, 0x11FF;
     is_in_unified_canadian_aboriginal_syllabics, 0x1400, 0x167F;
-    is_in_khmer, 0x1780, 0x17FF;
     is_in_unified_canadian_aboriginal_syllabics_extended, 0x18B0, 0x18FF;
     is_in_general_punctuation, 0x2000, 0x206F;
     is_in_letterlike_symbols, 0x2100, 0x214F;
@@ -494,24 +493,50 @@ pub fn verticalize_punctuation(chr: char) -> Option<char> {
     vertical_punctuation_get(chr)
 }
 
-/// Whether `chr` is in a supported script: not one of the common scripts
-/// that need complex shaping (Indic, Sinhala, Tibetan, Myanmar, Khmer).
+/// Whether `chr` is in a script that glyph PBFs can render legibly without
+/// OpenType shaping.
+///
+/// Glyph PBFs hold one BMP bitmap per code point and apply no `GSUB`/`GPOS`
+/// rules, so this allowlists only the BMP scripts and common ranges that render
+/// legibly one code point at a time (plus Arabic, whose joining forms
+/// `mln_engine` shapes into presentation forms). Combining marks, characters
+/// outside the BMP, and scripts that require shaping (Indic, Sinhala, Thai,
+/// Lao, Tibetan, Myanmar, Khmer, Javanese, Thaana, Syriac, Mongolian, etc.)
+/// return `false` so that font faces or system fonts shape them instead.
 #[must_use]
 pub fn char_in_supported_script(chr: char) -> bool {
-    // This is a rough heuristic: whether we "can render" a script
-    // actually depends on the properties of the font being used
-    // and whether differences from the ideal rendering are considered
-    // semantically significant.
-
-    // These blocks cover common scripts that require
-    // complex text shaping, based on unicode script metadata:
-    // http://www.unicode.org/repos/cldr/trunk/common/properties/scriptMetadata.txt
-    // where "Web Rank <= 32" "Shaping Required = YES"
-    !(('\u{0900}'..='\u{0DFF}').contains(&chr)
-        // Main blocks for Indic scripts and Sinhala
-        || ('\u{0F00}'..='\u{109F}').contains(&chr)
-        // Main blocks for Tibetan and Myanmar
-        || is_in_khmer(chr))
+    if u32::from(chr) > 0xFFFF || is_mark(chr) {
+        return false;
+    }
+    matches!(
+        chr,
+        // Basic Latin through Armenian, Hebrew, and Arabic (with Supplement
+        // and Extended-A; combining marks are excluded above).
+        '\u{0000}'..='\u{06FF}'
+            | '\u{0750}'..='\u{077F}'
+            | '\u{08A0}'..='\u{08FF}'
+            // Georgian, Ethiopic, Cherokee, Canadian Aboriginal Syllabics,
+            // Ogham, and Runic.
+            | '\u{10A0}'..='\u{10FF}'
+            | '\u{1200}'..='\u{16FF}'
+            | '\u{18B0}'..='\u{18FF}'
+            // Georgian Extended, Phonetic Extensions, Latin Extended
+            // Additional, and Greek Extended.
+            | '\u{1C90}'..='\u{1CBF}'
+            | '\u{1D00}'..='\u{1FFF}'
+            // General Punctuation through Dingbats, Glagolitic, Latin-C,
+            // Coptic, Georgian Supplement, Tifinagh, Ethiopic Extended, CJK,
+            // Kana, Bopomofo, Yi, Lisu, Vai, Cyrillic-B, Bamum, and Latin-D.
+            | '\u{2000}'..='\u{A7FF}'
+            // Ethiopic Extended-A, Latin Extended-E, and Cherokee Supplement.
+            | '\u{AB00}'..='\u{ABBF}'
+            // Precomposed Hangul Syllables.
+            | '\u{AC00}'..='\u{D7AF}'
+            // Private Use Area (inline image placeholders), CJK Compatibility,
+            // Presentation Forms, Vertical Forms, Halfwidth/Fullwidth, and
+            // Specials.
+            | '\u{E000}'..='\u{FFFF}'
+    )
 }
 
 /// Whether every character of `input` is in a supported script.
@@ -562,6 +587,13 @@ pub fn is_variation_selector(chr: char) -> bool {
     matches!(chr, '\u{180B}'..='\u{180D}' | '\u{180F}' | '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}')
 }
 
+/// Whether `chr` is Unicode whitespace that allows or forces a line break
+/// (every `White_Space` character except non-breaking spaces).
+#[must_use]
+pub fn is_breaking_whitespace(chr: char) -> bool {
+    chr.is_whitespace() && !matches!(chr, '\u{A0}' | '\u{2007}' | '\u{202F}')
+}
+
 /// Whether `chr` is drawn on its own rather than in a run that the device's
 /// fonts shape: a space, dash, slash or parenthesis that a line may break
 /// beside, or CJK text, which may break between any two characters or stand
@@ -569,23 +601,32 @@ pub fn is_variation_selector(chr: char) -> bool {
 /// time.
 #[must_use]
 pub fn breaks_or_stands_upright(chr: char) -> bool {
-    matches!(
-        chr,
-        '\n' | ' ' | '&' | '(' | ')' | '+' | '-' | '/' | '\u{AD}' | '\u{B7}'
-            | '\u{200B}' | '\u{2010}' | '\u{2013}' | '\u{2027}'
-            // CJK radicals through CJK Unified Ideographs, Yi, CJK
-            // Compatibility Ideographs, Vertical Forms, CJK Compatibility
-            // Forms, and Halfwidth and Fullwidth Forms.
-            | '\u{2E80}'..='\u{A4CF}' | '\u{F900}'..='\u{FAFF}' | '\u{FE10}'..='\u{FE1F}'
-            | '\u{FE30}'..='\u{FE4F}' | '\u{FF00}'..='\u{FFEF}'
-    ) || has_upright_vertical_orientation(chr)
+    char_in_supported_script(chr)
+        && (is_breaking_whitespace(chr)
+            || matches!(
+                chr,
+                '&' | '(' | ')' | '+' | '-' | '/' | '\u{AD}' | '\u{B7}' | '\u{200B}' | '\u{2010}' | '\u{2013}'
+                    | '\u{2027}'
+                    // CJK radicals through CJK Unified Ideographs, Yi, CJK
+                    // Compatibility Ideographs, Vertical Forms, CJK Compatibility
+                    // Forms, and Halfwidth and Fullwidth Forms.
+                    | '\u{2E80}'..='\u{A4CF}' | '\u{F900}'..='\u{FAFF}' | '\u{FE10}'..='\u{FE1F}'
+                    | '\u{FE30}'..='\u{FE4F}' | '\u{FF00}'..='\u{FFEF}'
+            )
+            || has_upright_vertical_orientation(chr))
+}
+
+/// Whether `chr` is a Unicode combining mark.
+#[must_use]
+pub fn is_mark(chr: char) -> bool {
+    chr.general_category_group() == GeneralCategoryGroup::Mark
 }
 
 /// Whether `chr` belongs with the character before it, so that the font
 /// that draws that one draws it too: a mark, or a joiner or non-joiner.
 #[must_use]
 pub fn extends_previous(chr: char) -> bool {
-    chr.general_category_group() == GeneralCategoryGroup::Mark || matches!(chr, '\u{200C}' | '\u{200D}')
+    is_mark(chr) || matches!(chr, '\u{200C}' | '\u{200D}')
 }
 
 #[cfg(test)]
@@ -625,5 +666,51 @@ mod tests {
         // A rotated neighbor keeps it horizontal.
         assert_eq!(verticalize_punctuation_str(&s("a(b")), s("a(b"));
         assert_eq!(verticalize_punctuation_str(&s("(")), s("\u{FE35}"));
+    }
+
+    #[test]
+    fn supported_script_allowlists_pbf_safe_scripts_only() {
+        // Scripts and common characters glyph PBFs render one code point at a time.
+        assert!(char_in_supported_script('A'));
+        assert!(char_in_supported_script('é'));
+        assert!(char_in_supported_script('ệ')); // Vietnamese precomposed (Latin Extended Additional)
+        assert!(char_in_supported_script('Ω'));
+        assert!(char_in_supported_script('Ж'));
+        assert!(char_in_supported_script('Ա')); // Armenian
+        assert!(char_in_supported_script('א')); // Hebrew (unpointed)
+        assert!(char_in_supported_script('ع')); // Arabic (unpointed)
+        assert!(char_in_supported_script('ა')); // Georgian
+        assert!(char_in_supported_script('Ა')); // Georgian Extended
+        assert!(char_in_supported_script('ሀ')); // Ethiopic
+        assert!(char_in_supported_script('Ꭰ')); // Cherokee
+        assert!(char_in_supported_script('ⴰ')); // Tifinagh
+        assert!(char_in_supported_script('中')); // Han
+        assert!(char_in_supported_script('あ')); // Hiragana
+        assert!(char_in_supported_script('한')); // Hangul Syllable
+        assert!(char_in_supported_script(' '));
+        assert!(char_in_supported_script('\u{200B}')); // ZWSP
+        assert!(char_in_supported_script('\u{200D}')); // ZWJ
+
+        // Scripts requiring OpenType shaping.
+        assert!(!char_in_supported_script('\u{0915}')); // Devanagari
+        assert!(!char_in_supported_script('\u{0D9A}')); // Sinhala
+        assert!(!char_in_supported_script('ก')); // Thai
+        assert!(!char_in_supported_script('ກ')); // Lao
+        assert!(!char_in_supported_script('\u{0F40}')); // Tibetan
+        assert!(!char_in_supported_script('\u{1000}')); // Myanmar
+        assert!(!char_in_supported_script('\u{1780}')); // Khmer
+        assert!(!char_in_supported_script('\u{0710}')); // Syriac
+        assert!(!char_in_supported_script('\u{0780}')); // Thaana
+        assert!(!char_in_supported_script('\u{1820}')); // Mongolian
+        assert!(!char_in_supported_script('\u{A984}')); // Javanese
+        assert!(!char_in_supported_script('\u{1100}')); // Conjoining Hangul Jamo
+
+        // Combining marks and non-BMP characters cannot be shaped by PBFs.
+        assert!(!char_in_supported_script('\u{0301}')); // Latin combining acute
+        assert!(!char_in_supported_script('\u{05B8}')); // Hebrew qamats
+        assert!(!char_in_supported_script('\u{064E}')); // Arabic fatha
+        assert!(!char_in_supported_script('\u{0E31}')); // Thai mai han-akat
+        assert!(!char_in_supported_script('\u{1F600}')); // Non-BMP emoji
+        assert!(!char_in_supported_script('\u{20000}')); // CJK Extension B
     }
 }

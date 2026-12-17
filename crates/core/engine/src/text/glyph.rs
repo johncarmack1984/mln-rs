@@ -413,11 +413,11 @@ impl FontFace {
     }
 
     /// The device's fonts, as a fallback face: in a style with glyph PBFs,
-    /// for the text in `ranges` (the scripts the PBFs can't shape that the
-    /// device has fonts for); in a style without, for all the text the
-    /// style's own faces don't draw. For each character, the glyph store has
-    /// the renderer's [`FontChooser`](crate::text::local_fonts::FontChooser) choose
-    /// the face that draws it.
+    /// for the text in `ranges` that PBFs can't shape; in a style without, for
+    /// all the text the style's own faces don't draw. For each character, the
+    /// glyph store has the renderer's
+    /// [`FontChooser`](crate::text::local_fonts::FontChooser) choose the face
+    /// that draws it.
     #[must_use]
     pub fn system(ranges: Vec<FontFaceRange>) -> Self {
         FontFace { font: GlyphFont::SYSTEM, ..FontFace::new("", "", ranges) }

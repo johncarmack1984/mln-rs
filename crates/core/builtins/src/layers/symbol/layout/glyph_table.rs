@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use mln_engine::text::glyph::{FontFace, FontFaces, GlyphFont};
 use mln_style::i18n;
+use smallvec::SmallVec;
 
 /// A run of code points that one font face draws.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -79,26 +80,94 @@ impl GlyphTypeTable {
         if i18n::is_variation_selector(c) || (previous != GlyphFont::FontPBF && i18n::extends_previous(c)) {
             return previous;
         }
-        if self.spans.is_empty() {
-            return self.rest_for(c);
+        let font = if self.spans.is_empty() {
+            self.rest
+        } else {
+            let code_point = u32::from(c);
+            let index = self.spans.partition_point(|span| span.range.last < code_point);
+            match self.spans.get(index) {
+                Some(span)
+                    if span.range.start <= code_point
+                        && !(span.fallback && self.glyph_pbfs && i18n::char_in_supported_script(c)) =>
+                {
+                    span.font
+                }
+                _ => self.rest,
+            }
+        };
+        if font == GlyphFont::SYSTEM && i18n::breaks_or_stands_upright(c) { GlyphFont::FontPBF } else { font }
+    }
+
+    /// Assigns each character of `chars` its glyph font, demoting PBF-safe
+    /// system-font characters when `upright` vertical layout needs them one at
+    /// a time, and promoting any `FontPBF` word containing a combining mark
+    /// that resolved to a shaped font (when that font covers the base) so the
+    /// mark shapes with its base and word instead of splitting off.
+    pub(super) fn assign(&self, chars: &[char], upright: bool) -> SmallVec<[GlyphFont; 32]> {
+        let mut previous = GlyphFont::FontPBF;
+        let mut types: SmallVec<[GlyphFont; 32]> = chars
+            .iter()
+            .map(|&ch| {
+                let font = match self.get(ch, previous) {
+                    GlyphFont::SYSTEM if upright && i18n::char_in_supported_script(ch) => GlyphFont::FontPBF,
+                    font => font,
+                };
+                previous = font;
+                font
+            })
+            .collect();
+        for i in 1..chars.len() {
+            let target = types[i];
+            if target != GlyphFont::FontPBF
+                && i18n::is_mark(chars[i])
+                && types[i - 1] == GlyphFont::FontPBF
+                && !i18n::is_breaking_whitespace(chars[i - 1])
+                && chars[i - 1] != '\u{200B}'
+                && self.covers(target, chars[i - 1])
+            {
+                let mut j = i - 1;
+                types[j] = target;
+                if is_word_char(chars[j]) {
+                    while j > 0
+                        && types[j - 1] == GlyphFont::FontPBF
+                        && is_word_char(chars[j - 1])
+                        && self.covers(target, chars[j - 1])
+                    {
+                        j -= 1;
+                        types[j] = target;
+                    }
+                    let mut k = i + 1;
+                    while k < chars.len()
+                        && ((types[k] == GlyphFont::FontPBF && is_word_char(chars[k]) && self.covers(target, chars[k]))
+                            || (types[k] == target
+                                && (i18n::extends_previous(chars[k]) || i18n::is_variation_selector(chars[k]))))
+                    {
+                        types[k] = target;
+                        k += 1;
+                    }
+                }
+            }
+        }
+        types
+    }
+
+    /// Whether `font` covers `c`: always true for `GlyphFont::SYSTEM` (which
+    /// chooses a device font per cluster), else whether a span of `font`
+    /// contains `c`.
+    fn covers(&self, font: GlyphFont, c: char) -> bool {
+        if font == GlyphFont::SYSTEM {
+            return true;
         }
         let code_point = u32::from(c);
         let index = self.spans.partition_point(|span| span.range.last < code_point);
-        match self.spans.get(index) {
-            Some(span)
-                if span.range.start <= code_point
-                    && !(span.fallback && self.glyph_pbfs && i18n::char_in_supported_script(c)) =>
-            {
-                span.font
-            }
-            _ => self.rest_for(c),
-        }
+        self.spans.get(index).is_some_and(|span| span.range.start <= code_point && span.font == font)
     }
+}
 
-    /// The type of `c` where no face draws it.
-    fn rest_for(&self, c: char) -> GlyphFont {
-        if self.rest == GlyphFont::SYSTEM && i18n::breaks_or_stands_upright(c) { GlyphFont::FontPBF } else { self.rest }
-    }
+/// Whether `c` is a non-CJK word letter, digit, or joiner that belongs to a
+/// shaped word without introducing a UAX #14 line-break opportunity.
+fn is_word_char(c: char) -> bool {
+    (c.is_alphanumeric() || matches!(c, '\u{200C}' | '\u{200D}')) && !i18n::breaks_or_stands_upright(c)
 }
 
 /// The glyph type tables of the font stacks that one layout's text uses, a
@@ -152,12 +221,13 @@ mod tests {
         let fallbacks =
             faces.iter().filter(|face| face.name.is_empty() && !(glyph_pbfs && char_in_supported_script(c)));
         let system = !glyph_pbfs && faces.iter().any(|face| face.font == GlyphFont::SYSTEM);
-        let rest = if system && !mln_style::i18n::breaks_or_stands_upright(c) {
-            GlyphFont::SYSTEM
-        } else {
+        let rest = if system { GlyphFont::SYSTEM } else { GlyphFont::FontPBF };
+        let font = named.chain(fallbacks).find(|face| covers(face)).map_or(rest, |face| face.font);
+        if font == GlyphFont::SYSTEM && mln_style::i18n::breaks_or_stands_upright(c) {
             GlyphFont::FontPBF
-        };
-        named.chain(fallbacks).find(|face| covers(face)).map_or(rest, |face| face.font)
+        } else {
+            font
+        }
     }
 
     fn face(name: &str, font: u16, ranges: &[(u32, u32)]) -> FontFace {
@@ -253,5 +323,95 @@ mod tests {
         let table = GlyphTypeTable::new(&["Open Sans".to_owned()], &faces, true);
         assert_eq!(table.spans, Vec::new());
         assert_eq!(table.get('\u{0620}', GlyphFont::FontPBF), GlyphFont::FontPBF);
+    }
+
+    #[test]
+    fn combining_marks_promote_their_pbf_word_to_system_shaping() {
+        let faces: FontFaces = vec![FontFace::system(vec![(0, u32::from(char::MAX))])];
+        let table = GlyphTypeTable::new(&["Open Sans".to_owned()], &faces, true);
+        let assign = |s: &str| {
+            let chars: Vec<char> = s.chars().collect();
+            table.assign(&chars, false)
+        };
+
+        // Precomposed Hangul and upright CJK stay on PBFs.
+        assert!(assign("東京한").iter().all(|&f| f == GlyphFont::FontPBF));
+
+        // Thai, Lao, conjoining Hangul Jamo, and supplementary characters go to system shaping.
+        assert!(assign("ถนนจักรวรรดิ").iter().all(|&f| f == GlyphFont::SYSTEM));
+        assert!(assign("ວຽງຈັນ").iter().all(|&f| f == GlyphFont::SYSTEM));
+        assert!(assign("\u{1112}\u{1161}\u{11AB}").iter().all(|&f| f == GlyphFont::SYSTEM));
+        assert_eq!(assign("\u{20000}").as_slice(), &[GlyphFont::SYSTEM]);
+
+        // Multiple separately marked clusters or joiners in one word stay in one shaped run.
+        assert!(assign("عَرَبي").iter().all(|&f| f == GlyphFont::SYSTEM));
+        assert!(assign("ب\u{200D}ب\u{0650}").iter().all(|&f| f == GlyphFont::SYSTEM));
+
+        // A Thai cluster's mark does not promote adjacent Latin text to system shaping.
+        assert_eq!(
+            assign("สถานีBTS").as_slice(),
+            &[
+                GlyphFont::SYSTEM,
+                GlyphFont::SYSTEM,
+                GlyphFont::SYSTEM,
+                GlyphFont::SYSTEM,
+                GlyphFont::SYSTEM,
+                GlyphFont::FontPBF,
+                GlyphFont::FontPBF,
+                GlyphFont::FontPBF,
+            ]
+        );
+
+        // Stacked combining marks on a Latin base promote only their word, stopping at mandatory line breaks.
+        let types = assign("Hi Cafe\u{0308}\u{0301}s\u{2028}bar");
+        let expected = [
+            GlyphFont::FontPBF,
+            GlyphFont::FontPBF,
+            GlyphFont::FontPBF, // "Hi "
+            GlyphFont::SYSTEM,
+            GlyphFont::SYSTEM,
+            GlyphFont::SYSTEM,
+            GlyphFont::SYSTEM,
+            GlyphFont::SYSTEM,
+            GlyphFont::SYSTEM,
+            GlyphFont::SYSTEM, // "Cafe\u{0308}\u{0301}s"
+            GlyphFont::FontPBF,
+            GlyphFont::FontPBF,
+            GlyphFont::FontPBF,
+            GlyphFont::FontPBF, // "\u{2028}bar"
+        ];
+        assert_eq!(types.as_slice(), &expected);
+
+        // A mandatory separator, Unicode space, or punctuation (e.g. em dash) is not absorbed into the shaped run.
+        assert_eq!(assign("\u{2028}\u{0301}").as_slice(), &[GlyphFont::FontPBF, GlyphFont::SYSTEM]);
+        for sep in ['\u{2009}', '\u{2014}'] {
+            assert_eq!(
+                assign(&format!("Foo{sep}Cafe\u{0301}")).as_slice(),
+                &[
+                    GlyphFont::FontPBF,
+                    GlyphFont::FontPBF,
+                    GlyphFont::FontPBF,
+                    GlyphFont::FontPBF,
+                    GlyphFont::SYSTEM,
+                    GlyphFont::SYSTEM,
+                    GlyphFont::SYSTEM,
+                    GlyphFont::SYSTEM,
+                    GlyphFont::SYSTEM,
+                ]
+            );
+        }
+
+        // A combining mark on a CJK character attaches only to its base character.
+        assert_eq!(
+            assign("東京か\u{3099}a").as_slice(),
+            &[GlyphFont::FontPBF, GlyphFont::FontPBF, GlyphFont::SYSTEM, GlyphFont::SYSTEM, GlyphFont::FontPBF]
+        );
+
+        // An explicit unnamed fallback face also promotes the word when it covers the base.
+        let fallback = GlyphFont::face(NonZeroU16::new(1).unwrap());
+        let fallback_faces: FontFaces = vec![face("", 1, &[(0x0000, 0xFFFF)])];
+        let fallback_table = GlyphTypeTable::new(&["Open Sans".to_owned()], &fallback_faces, true);
+        let chars: Vec<char> = "Cafe\u{0301}".chars().collect();
+        assert!(fallback_table.assign(&chars, false).iter().all(|&f| f == fallback));
     }
 }

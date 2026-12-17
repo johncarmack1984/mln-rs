@@ -427,19 +427,18 @@ fn section_runs(text: &TaggedString) -> impl Iterator<Item = (Range<usize>, Sect
     })
 }
 
-/// The runs of `text`, before font faces shape it, laid out vertically: its
-/// sections, with those that a font face shapes split where `upright`, which
-/// says which characters stand upright, changes. The device's fonts
-/// (`GlyphFont::SYSTEM`) shape only horizontally.
+/// The runs of `text`, before font faces or device fonts shape it, laid out
+/// vertically: its sections, with shaped sections split where `upright`, which
+/// says which characters stand upright, changes.
 pub(super) fn vertical_runs(
     text: &TaggedString,
     upright: &[bool],
 ) -> Vec<(Range<usize>, SectionIndex, TextOrientation)> {
     let mut runs: Vec<(Range<usize>, SectionIndex, TextOrientation)> = Vec::new();
     for (range, section_index) in section_runs(text) {
-        let section = &text.sections()[usize::from(section_index)];
-        let splits =
-            section.options().is_some_and(|options| !matches!(options.font, GlyphFont::FontPBF | GlyphFont::SYSTEM));
+        let splits = text.sections()[usize::from(section_index)]
+            .options()
+            .is_some_and(|options| options.font != GlyphFont::FontPBF);
         for i in range {
             let orientation = if splits && upright.get(i).copied().unwrap_or(false) {
                 TextOrientation::Upright
@@ -496,4 +495,47 @@ fn with_shaping(
     }
     shaped_string.set_unshaped_text(text.text().to_vec());
     shaped_string
+}
+
+#[cfg(test)]
+mod tests {
+    use mln_engine::text::shaping::upright_characters;
+    use mln_engine::text::tagged_string::SectionOptions;
+
+    use super::*;
+
+    #[test]
+    fn vertical_runs_keeps_system_shaped_upright_clusters_upright() {
+        let mut text = TaggedString::default();
+        let pbf = SectionOptions::new(1.0, vec!["Open Sans".to_owned()], GlyphFont::FontPBF, None);
+        let system = SectionOptions::new(1.0, vec!["Open Sans".to_owned()], GlyphFont::SYSTEM, None);
+        text.add_text_section(&['東', '京'], pbf.clone());
+        text.add_text_section(&['か', '\u{3099}'], system.clone());
+        text.add_text_section(&['a'], pbf);
+        text.add_text_section(&['क', '\u{093F}'], system.clone());
+        text.add_text_section(&['e', '\u{0301}'], system);
+
+        let line_upright = upright_characters(text.text(), false, |_| true);
+        assert_eq!(
+            vertical_runs(&text, &line_upright),
+            vec![
+                (0..2, 0, TextOrientation::Horizontal),
+                (2..4, 1, TextOrientation::Upright),
+                (4..5, 2, TextOrientation::Horizontal),
+                (5..7, 3, TextOrientation::Horizontal),
+                (7..9, 4, TextOrientation::Horizontal),
+            ]
+        );
+        let poi_upright = upright_characters(text.text(), true, |_| true);
+        assert_eq!(
+            vertical_runs(&text, &poi_upright),
+            vec![
+                (0..2, 0, TextOrientation::Horizontal),
+                (2..4, 1, TextOrientation::Upright),
+                (4..5, 2, TextOrientation::Horizontal),
+                (5..7, 3, TextOrientation::Horizontal),
+                (7..9, 4, TextOrientation::Upright),
+            ]
+        );
+    }
 }

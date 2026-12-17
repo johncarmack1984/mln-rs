@@ -435,14 +435,9 @@ impl SymbolLayout {
                     let section_scale = section.font_scale.unwrap_or(1.0);
                     let section_font_stack = section.font_stack.as_deref().unwrap_or(&base_font_stack);
                     let glyph_types = glyph_type_tables.get(section_font_stack);
-                    let type_of = |c: char, previous: GlyphFont| match glyph_types.get(c, previous) {
-                        GlyphFont::SYSTEM if upright && i18n::char_in_supported_script(c) => GlyphFont::FontPBF,
-                        font => font,
-                    };
-
+                    let char_types = glyph_types.assign(&chars, upright);
                     let mut sub_string: Vec<char> = Vec::new();
-                    // An empty string's first character is the terminating NUL.
-                    let mut sub_string_type = type_of(chars.first().copied().unwrap_or('\0'), GlyphFont::FontPBF);
+                    let mut sub_string_type = char_types.first().copied().unwrap_or(GlyphFont::FontPBF);
 
                     let mut add_sub_string =
                         |sub_string: &mut Vec<char>,
@@ -477,8 +472,7 @@ impl SymbolLayout {
                             }
                         };
 
-                    for ch in chars {
-                        let ch_type = type_of(ch, sub_string_type);
+                    for (ch, ch_type) in chars.into_iter().zip(char_types) {
                         if ch_type != sub_string_type {
                             add_sub_string(&mut sub_string, sub_string_type, false, &mut formatted_text);
                             sub_string.clear();

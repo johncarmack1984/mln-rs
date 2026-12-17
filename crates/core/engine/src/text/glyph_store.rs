@@ -882,14 +882,30 @@ impl GlyphStore {
                 let (font, orientation) = key;
                 let mut resolved_texts: Vec<(&Vec<char>, Arc<ShapedText>)> = Vec::with_capacity(strs.len());
                 if font == GlyphFont::SYSTEM {
-                    // The device's fonts shape horizontally.
                     for str_ in strs {
                         let shaped = if let Some(shaped) = self.shape_cache.get(font_stack, key, str_) {
                             Arc::clone(shaped)
                         } else {
                             let mut shaped = ShapedText::default();
-                            for run in visual_runs(str_) {
-                                self.shape_with_system_fonts(font_stack, &run, &mut shaped);
+                            match orientation {
+                                TextOrientation::Horizontal => {
+                                    for run in visual_runs(str_) {
+                                        self.shape_with_system_fonts(
+                                            font_stack,
+                                            &run.text,
+                                            ShapeDirection::horizontal(run.rtl),
+                                            &mut shaped,
+                                        );
+                                    }
+                                }
+                                TextOrientation::Upright => {
+                                    self.shape_with_system_fonts(
+                                        font_stack,
+                                        str_,
+                                        ShapeDirection::TopToBottom,
+                                        &mut shaped,
+                                    );
+                                }
                             }
                             let shaped = Arc::new(shaped);
                             self.shape_cache.insert(font_stack, key, str_, Arc::clone(&shaped));
@@ -997,13 +1013,19 @@ impl GlyphStore {
         results
     }
 
-    /// Shapes `run` with the device's fonts, a piece at a time: each piece
-    /// the clusters that one face was chosen for. A cluster that no face
-    /// draws, or whose face doesn't load, is left out.
-    fn shape_with_system_fonts(&self, font_stack: &FontStack, run: &BiDiRun, shaped: &mut ShapedText) {
+    /// Shapes `text` with the device's fonts in `direction`, a piece at a
+    /// time: each piece the clusters that one face was chosen for. A cluster
+    /// that no face draws, or whose face doesn't load, is left out.
+    fn shape_with_system_fonts(
+        &self,
+        font_stack: &FontStack,
+        text: &[char],
+        direction: ShapeDirection,
+        shaped: &mut ShapedText,
+    ) {
         let device = self.entries.get(font_stack).map(|entry| &entry.device);
         let mut pieces: Vec<(GlyphFont, Vec<char>)> = Vec::new();
-        for cluster in clusters(&run.text) {
+        for cluster in clusters(text) {
             let Some(DeviceFont::Chosen(Some(font))) = device.and_then(|device| device.get(cluster)).copied() else {
                 continue;
             };
@@ -1014,12 +1036,12 @@ impl GlyphStore {
         }
         // A right-to-left run's later pieces lie to the left of its earlier
         // ones.
-        if run.rtl {
+        if direction == ShapeDirection::RightToLeft {
             pieces.reverse();
         }
         for (font, piece) in pieces {
             if let Some(shaper) = self.shaper(font) {
-                shaper.shape(&piece, ShapeDirection::horizontal(run.rtl), self.language.as_deref(), shaped);
+                shaper.shape(&piece, direction, self.language.as_deref(), shaped);
             }
         }
     }

@@ -2,9 +2,9 @@
 //!
 //! - [`font_face`]: the system's fonts as a map's fallback face
 //!   (`FontFace::system`), which the map shapes text with: in a style with
-//!   glyph PBFs, the scripts they can't shape (the Indic scripts, Sinhala,
-//!   Tibetan, Myanmar and Khmer) that the system has fonts for; in a style
-//!   without, all the text the style's font faces don't draw.
+//!   glyph PBFs, any text outside the scripts PBFs can draw unshaped
+//!   (`i18n::char_in_supported_script`); in a style without, all the text the
+//!   style's font faces don't draw.
 //! - [`SystemFonts`]: the `FontChooser` that chooses the font of each
 //!   character of a label, for that shaping, and for the glyph of any other
 //!   character, one at a time: a glyph a style's PBFs lack, or a CJK
@@ -30,13 +30,13 @@
 
 use std::sync::OnceLock;
 
-use crate::text::glyph::{FontFace, FontFaceRange};
+use crate::text::glyph::FontFace;
 
 #[cfg(not(target_family = "wasm"))]
 mod glyphs;
 #[cfg(not(target_family = "wasm"))]
 mod languages;
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(test, not(target_family = "wasm")))]
 mod scripts;
 #[cfg(not(target_family = "wasm"))]
 mod sfnt;
@@ -55,77 +55,35 @@ mod fontconfig;
 #[cfg(not(target_family = "wasm"))]
 pub use glyphs::SystemFonts;
 
-/// The ranges of `shaped_ranges`, once found.
-static SHAPED: OnceLock<Vec<FontFaceRange>> = OnceLock::new();
-
-/// Starts loading the platform's font matcher and finding
-/// `shaped_ranges` on a thread of their own, unless that has started, so
-/// that the first map that needs them waits less.
+/// Starts loading the platform's font matcher on a thread of its own, unless
+/// that has started, so that the first map that needs it waits less.
 pub fn prefetch() {
     static STARTED: OnceLock<()> = OnceLock::new();
-    if SHAPED.get().is_some() {
-        return;
-    }
     STARTED.get_or_init(|| {
-        // Without a thread, the first `shaped_ranges` finds them.
-        let _ = crate::exec::thread::builder("system fonts").spawn(shaped_ranges);
+        // Without a thread, the first `font_face` or lookup loads it.
+        let _ = crate::exec::thread::builder("system fonts").spawn(|| {
+            #[cfg(not(target_family = "wasm"))]
+            if let Some(fonts) = &system().fonts {
+                #[cfg(target_os = "android")]
+                match &mut fonts.lock().finder {
+                    Finder::Android(matcher) => matcher.prepare(),
+                    Finder::AndroidFontList(list) => list.prepare(),
+                }
+                #[cfg(not(target_os = "android"))]
+                let _ = fonts;
+            }
+        });
     });
 }
 
-/// The code points of the scripts that glyph PBFs can't shape that the
-/// system has a font for. Finds them the first time, which can take a
-/// moment; then it returns the same ranges.
-pub(crate) fn shaped_ranges() -> &'static [FontFaceRange] {
-    SHAPED.get_or_init(find)
-}
-
-/// The system's fonts as a map's fallback face, for `shaped_ranges`
-/// where the style has glyph PBFs (`Map::set_fallback_font_face_list`):
+/// The system's fonts as a map's fallback face (`Map::set_fallback_font_face_list`):
 /// `None` without a font matcher, as in the browser.
 #[must_use]
 pub fn font_face() -> Option<FontFace> {
     #[cfg(target_family = "wasm")]
     return None;
     #[cfg(not(target_family = "wasm"))]
-    system().fonts.is_some().then(|| FontFace::system(shaped_ranges().to_vec()))
-}
-
-#[cfg(target_family = "wasm")]
-fn find() -> Vec<FontFaceRange> {
-    Vec::new()
-}
-
-#[cfg(not(target_family = "wasm"))]
-fn find() -> Vec<FontFaceRange> {
-    let Some(fonts) = &system().fonts else { return Vec::new() };
-    let mut fonts = fonts.lock();
-    let ranges = find_with(&mut fonts.finder);
-    #[cfg(target_os = "android")]
-    match &mut fonts.finder {
-        Finder::Android(matcher) => matcher.prepare(),
-        Finder::AndroidFontList(list) => list.prepare(),
-    }
-    ranges
-}
-
-/// The ranges of the scripts that `finder` has a font for.
-#[cfg(not(target_family = "wasm"))]
-fn find_with(finder: &mut Finder) -> Vec<FontFaceRange> {
-    let mut ranges = Vec::new();
-    for script in scripts::SCRIPTS {
-        let languages = [script.language.to_owned()];
-        let query =
-            Query { name: None, family: None, probe: script.probe, languages: &languages, weight: 400, italic: false };
-        let has_font = finder
-            .candidates(&query)
-            .iter()
-            .take(glyphs::MAX_CANDIDATES)
-            .any(|(_, source)| source.drawn_weight(script.probe, 400).is_some());
-        if has_font {
-            ranges.extend_from_slice(script.ranges);
-        }
-    }
-    ranges
+    system().fonts.is_some().then(|| FontFace::system(vec![(0, u32::from(char::MAX))]))
 }
 
 /// What to look a font up for.
@@ -228,7 +186,7 @@ mod tests {
 
     use skrifa::MetadataProvider;
 
-    use super::{SystemFonts, scripts, shaped_ranges};
+    use super::{SystemFonts, scripts};
     use crate::text::local_fonts::FontChooser;
     use crate::text::{ShapedText, Shaper};
 
@@ -246,6 +204,8 @@ mod tests {
             '\u{0C95}' => "ಕ್ಕ",
             '\u{0D15}' => "ക്ക",
             '\u{0D9A}' => "කො",
+            '\u{0E01}' => "น้ำ",
+            '\u{0E81}' => "ນ້ຳ",
             '\u{0F40}' => "སྒྲ",
             '\u{1000}' => "ကြ",
             '\u{1780}' => "ក្ក",
@@ -259,11 +219,9 @@ mod tests {
     /// font maps them.
     #[test]
     fn the_fonts_of_the_shaped_scripts_shape_them() {
-        let ranges = shaped_ranges();
-        println!("found fonts for {ranges:04X?}");
-        for script in scripts::SCRIPTS.iter().filter(|script| script.ranges.iter().all(|r| ranges.contains(r))) {
+        for script in scripts::SCRIPTS {
             let sample = shaped_sample(script.probe);
-            let face = SystemFonts.choose(&Vec::new(), &[script.probe]).expect("a font for a shaped script");
+            let Some(face) = SystemFonts.choose(&Vec::new(), &[script.probe]) else { continue };
             let data = face.data.clone().expect("a device face holds its file");
             let font = skrifa::FontRef::from_index(data.as_bytes(), data.face_index()).unwrap();
             let nominal: Vec<u16> =
@@ -278,7 +236,12 @@ mod tests {
             );
             let glyphs: Vec<u16> = shaped.glyphs.iter().map(|id| id.code).collect();
             let moved = shaped.adjusts.iter().any(|adjust| adjust.x_offset != 0.0 || adjust.y_offset != 0.0);
-            println!("{}: {sample} {nominal:?} -> {glyphs:?}{}", face.url, if moved { " moved" } else { "" });
+            println!(
+                "{} ({}): {sample} {nominal:?} -> {glyphs:?}{}",
+                face.url,
+                script.language,
+                if moved { " moved" } else { "" }
+            );
             assert!(glyphs != nominal || moved, "{} doesn't shape {sample}", face.url);
         }
     }
