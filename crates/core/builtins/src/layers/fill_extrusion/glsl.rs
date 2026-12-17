@@ -141,13 +141,6 @@ macro_rules! wall_height {
 MLN_LOC(",
             $location,
             r") out highp float v_wall_height;
-
-// The height the occlusion darkens a surface facing `normal` by,
-// `elevation` meters above the ground: a wall's own, and for any other
-// surface one above every radius.
-highp float wall_height(vec3 normal, highp float elevation) {
-    return normal.z == 0.0 ? elevation : 1.0e9;
-}
 #endif
 "
         )
@@ -277,9 +270,6 @@ highp vec4 extrusion_shadow_coord(highp vec2 pos, highp float z, vec3 normal, fl
 // Sets the outputs of a surface of `color` facing `normal` in the light
 // `light`, `elevation` meters above the ground, at `opacity`.
 void set_plain_color(vec4 color, vec3 normal, vec2 light, float opacity, float elevation, float color_t, highp vec2 pos, highp float world_z) {
-#ifdef WALL_OCCLUSION
-    v_wall_height = wall_height(normal, elevation);
-#endif
 #ifdef ELEVATION_COLOR
     v_color = vec4(0.0);
     v_elevation = elevation;
@@ -465,6 +455,9 @@ void main() {
 #endif
     float z = top + ele;
     gl_Position = projectTileFor3D(vec2(a_pos), z);
+#ifdef WALL_OCCLUSION
+    v_wall_height = 1.0e9;
+#endif
 
     vec2 light = light_of(normal, light_at(vec2(a_pos)), t, base, height);
     set_plain_color(color, normal, light, opacity, z - ele, MLN_ELEM(drawableVector).color_t, vec2(a_pos), z);
@@ -556,7 +549,7 @@ macro_rules! fill_extrusion_wall_main {
     // centroid, its base 10 m lower where it is at the ground, so that it
     // meets a slope.
 #ifdef TERRAIN
-    float ele = a_ground_height;
+    float ele = a_ground_height.x;
     float z = t > 0.0 ? top + ele : base + ele - (base != 0.0 ? 0.0 : 10.0);
 #else
     float ele = 0.0;
@@ -565,6 +558,13 @@ macro_rules! fill_extrusion_wall_main {
 
     vec2 at = pos_xy.x == 0.0 ? p1 : p2;
     gl_Position = projectTileFor3D(at, z);
+#ifdef WALL_OCCLUSION
+#ifdef TERRAIN
+    v_wall_height = z - (pos_xy.x == 0.0 ? a_ground_height.y : a_ground_height.z);
+#else
+    v_wall_height = z;
+#endif
+#endif
 
     set_plain_color(color, normal, light_of(normal, light_at(at), t, base, height), opacity, z - ele, MLN_ELEM(drawableVector).color_t, at, z);
 "
@@ -617,7 +617,11 @@ void main() {
     const uvec2 a_next_decimals_ed = uvec2(next_decimals_ed & 0xffffu, next_decimals_ed >> 16u);
 #ifdef TERRAIN
     // The height of the ground under the wall's polygon's centroid.
-    const float a_ground_height = wallHeights.words[wall];
+#ifdef WALL_OCCLUSION
+    const vec3 a_ground_height = vec3(wallHeights.words[2u * wall], wallHeights.words[2u * wall + 1u], wallHeights.words[2u * wall + 3u]);
+#else
+    const vec3 a_ground_height = vec3(wallHeights.words[wall], 0.0, 0.0);
+#endif
 #endif
 
     // The wall's paint values are its outline vertex's.
@@ -793,6 +797,9 @@ void main() {
 #endif
     float z = top + ele;
     gl_Position = projectTileFor3D(vec2(a_pos), z);
+#ifdef WALL_OCCLUSION
+    v_wall_height = 1.0e9;
+#endif
 
     highp vec4 pattern_from;
 #if defined(HAS_UNIFORM_u_pattern_from)
@@ -871,9 +878,6 @@ void main() {
         ),
         ndotl
     );
-#endif
-#ifdef WALL_OCCLUSION
-    v_wall_height = wall_height(normal, z - ele);
 #endif
     v_pos_a = get_pattern_pos(MLN_ELEM(drawableVector).pixel_coord_upper, MLN_ELEM(drawableVector).pixel_coord_lower, fromScale * display_size_a, tileZoomRatio, pos);
     v_pos_b = get_pattern_pos(MLN_ELEM(drawableVector).pixel_coord_upper, MLN_ELEM(drawableVector).pixel_coord_lower, toScale * display_size_b, tileZoomRatio, pos);
@@ -966,7 +970,7 @@ void main() {
     // centroid, its base 10 m lower where it is at the ground, so that it
     // meets a slope.
 #ifdef TERRAIN
-    float ele = a_ground_height;
+    float ele = a_ground_height.x;
     float z = t > 0.0 ? top + ele : base + ele - (base != 0.0 ? 0.0 : 10.0);
 #else
     float ele = 0.0;
@@ -975,6 +979,13 @@ void main() {
 
     vec2 at = pos_xy.x == 0.0 ? p1 : p2;
     gl_Position = projectTileFor3D(at, z);
+#ifdef WALL_OCCLUSION
+#ifdef TERRAIN
+    v_wall_height = z - (pos_xy.x == 0.0 ? a_ground_height.y : a_ground_height.z);
+#else
+    v_wall_height = z;
+#endif
+#endif
 
     highp vec4 pattern_from;
 #if defined(HAS_UNIFORM_u_pattern_from)
@@ -1053,9 +1064,6 @@ void main() {
         ),
         ndotl
     );
-#endif
-#ifdef WALL_OCCLUSION
-    v_wall_height = wall_height(normal, z - ele);
 #endif
     v_pos_a = get_pattern_pos(MLN_ELEM(drawableVector).pixel_coord_upper, MLN_ELEM(drawableVector).pixel_coord_lower, fromScale * display_size_a, tileZoomRatio, pos);
     v_pos_b = get_pattern_pos(MLN_ELEM(drawableVector).pixel_coord_upper, MLN_ELEM(drawableVector).pixel_coord_lower, toScale * display_size_b, tileZoomRatio, pos);

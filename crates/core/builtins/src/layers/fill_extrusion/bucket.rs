@@ -20,6 +20,7 @@ use mln_style::feature::{GeometryCollection, GeometryCoordinates, GeometryTileFe
 use mln_style::geometry::{FeatureType, Point};
 use mln_style::interpolate::NO_NUMBER;
 use mln_style::layers::FillExtrusion;
+use mln_style::layers::fill_extrusion_layer::occludes_walls;
 use mln_style::layers::fill_extrusion_layer_properties::{FillExtrusionLayoutProperties, FillExtrusionPaintProperties};
 use mln_style::property::evaluated::Evaluated;
 use mln_style::property::stage::PossiblyEvaluated;
@@ -272,6 +273,16 @@ pub(crate) struct FillExtrusionBucket {
     /// stands on over terrain, with the number of `vertices` it laid out,
     /// in their order.
     pub(crate) centroids: Vec<([i16; 2], u32)>,
+    /// Whether any layer sharing this bucket may darken its walls near the
+    /// ground, so upload retains vertex positions for terrain sampling.
+    pub(crate) keep_positions: bool,
+    /// Positions kept at upload when `keep_positions` is set so wall occlusion
+    /// can follow changes to the terrain.
+    #[wire(skip)]
+    pub(crate) positions: Vec<[i16; 2]>,
+    /// Inclusive `[min, max]` bounds of `positions`, computed once at upload.
+    #[wire(skip)]
+    pub(crate) position_bounds: ([i16; 2], [i16; 2]),
     pub(crate) triangles: GeometryVec<u16>,
     pub(crate) triangle_segments: Vec<SegmentBase>,
     pub(crate) subdivision_granularity: SubdivisionGranularitySetting,
@@ -376,6 +387,9 @@ impl FillExtrusionBucket {
             vertices: GeometryVec::default(),
             roofs: GeometryVec::default(),
             centroids: Vec::new(),
+            keep_positions: false,
+            positions: Vec::new(),
+            position_bounds: ([0, 0], [0, 0]),
             triangles: GeometryVec::default(),
             triangle_segments: Vec::new(),
             subdivision_granularity,
@@ -638,6 +652,23 @@ impl Bucket for FillExtrusionBucket {
                 up.derive(&self.roofs, wall_quad_roofs);
             }
         }
+        if self.keep_positions && up.caps().is_some() && !self.vertices.is_moved() {
+            let vertices = self.vertices.data();
+            let mut min = [i16::MAX; 2];
+            let mut max = [i16::MIN; 2];
+            self.positions = vertices
+                .iter()
+                .map(|vertex| {
+                    let p = vertex.a1;
+                    min[0] = min[0].min(p[0]);
+                    min[1] = min[1].min(p[1]);
+                    max[0] = max[0].max(p[0]);
+                    max[1] = max[1].max(p[1]);
+                    p
+                })
+                .collect();
+            self.position_bounds = if self.positions.is_empty() { ([0, 0], [0, 0]) } else { (min, max) };
+        }
         up.vec(&mut self.vertices);
         if self.has_pitched_roofs() {
             up.vec(&mut self.roofs);
@@ -719,7 +750,10 @@ impl PatternLayoutSpec for FillExtrusionLayoutSpec {
 
     fn create_bucket(layout: &Self::Layout, cx: &BuildCx<'_, FillExtrusion>) -> FillExtrusionBucket {
         let units_per_meter = tile_units_per_ground_meter(cx.world(), cx.canonical());
-        FillExtrusionBucket::new(layout.clone(), cx.binders(), cx.subdivision_granularity(), units_per_meter)
+        let mut bucket =
+            FillExtrusionBucket::new(layout.clone(), cx.binders(), cx.subdivision_granularity(), units_per_meter);
+        bucket.keep_positions = cx.layers().iter().any(|layer| occludes_walls(&layer.style));
+        bucket
     }
 
     fn add_feature(

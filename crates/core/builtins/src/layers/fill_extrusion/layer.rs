@@ -22,7 +22,11 @@
 // Over terrain, each extrusion stands on the ground under its polygon's
 // centroid: the tile keeps that height for each of its bucket's vertices,
 // which the roofs and instanced walls read as an attribute, the walls'
-// quads in a copy four times over, and the pulled walls by index.
+// quads in a copy four times over, and the pulled walls by index. With wall
+// occlusion, pulled walls pair each vertex's anchor with the local ground
+// height (reading the next vertex's local height for the wall's other end),
+// while instanced and quad walls pack the ground at both ends of the wall:
+// the face stays upright and the darkening follows the slope.
 //
 // A bucket with roofs that aren't flat has a second vector of vertices, each
 // bucket vertex's place on its roof, which its roofs read per vertex and its
@@ -62,7 +66,7 @@
 use std::mem::offset_of;
 
 use mln_engine::camera::View;
-use mln_engine::draw::ground::{FrameGround, GroundHeights, height_binding};
+use mln_engine::draw::ground::{FrameGround, GroundHeights};
 use mln_engine::draw::projection::{TileTransform, tile_projection_ubo_with_depth};
 use mln_engine::draw::shadow::{FrameShadow, globe_light_position, light_position};
 use mln_engine::draw::{
@@ -270,61 +274,101 @@ struct OcclusionTarget {
 }
 
 impl ExtrusionTile {
-    /// Over `ground`, has the draws read the height of the ground under the
-    /// centroid of each vertex's polygon in `tile`, from `centroids`
-    /// ([`FillExtrusionBucket::centroids`]), drawing their walls as `walls`
-    /// says: those of the ground they were of while it stays the frame's,
-    /// else written again, through `res`.
+    /// Places the tile on the terrain, resampling only when the ground under
+    /// its centroids or the walls it shades changes.
     fn stand(
         &mut self,
         res: &mut Resources<'_>,
         ground: &FrameGround,
         tile: UnwrappedTileID,
-        centroids: &[([i16; 2], u32)],
-        walls: Walls,
+        bucket: &FillExtrusionBucket,
     ) {
-        if self.heights.is_valid_for(ground, tile) {
+        if bucket.centroids.is_empty() || self.heights.is_valid_for(ground, tile) {
             return;
         }
-        let bounds = centroids.first().map_or(([0, 0], [0, 0]), |&(first, _)| {
-            centroids.iter().fold((first, first), |(mut min, mut max), &([x, y], _)| {
-                min[0] = min[0].min(x);
-                min[1] = min[1].min(y);
-                max[0] = max[0].max(x);
-                max[1] = max[1].max(y);
-                (min, max)
-            })
-        });
-        let vertex_count: usize = centroids.iter().map(|&(_, count)| count as usize).sum();
-        let mut sampler = ground.tile(tile).sampler(bounds);
-        let mut heights = Vec::with_capacity(vertex_count);
-        for &(centroid, count) in centroids {
-            heights.resize(heights.len() + count as usize, sampler.height(centroid));
+        let wall_heights = self.occludes.walls && !bucket.positions.is_empty();
+        let stride = if !self.occludes.walls {
+            1
+        } else if self.walls == Walls::Pulled {
+            2
+        } else {
+            3
+        };
+        let mut min = [i16::MAX; 2];
+        let mut max = [i16::MIN; 2];
+        let mut vertex_count = 0usize;
+        for &(centroid, count) in &bucket.centroids {
+            min[0] = min[0].min(centroid[0]);
+            min[1] = min[1].min(centroid[1]);
+            max[0] = max[0].max(centroid[0]);
+            max[1] = max[1].max(centroid[1]);
+            vertex_count += count as usize;
         }
-        let quad_heights = (walls == Walls::Quads)
-            .then(|| heights.iter().flat_map(|&height| [height; 4]).collect::<Vec<f32>>())
+        if wall_heights {
+            let (pmin, pmax) = bucket.position_bounds;
+            min[0] = min[0].min(pmin[0]);
+            min[1] = min[1].min(pmin[1]);
+            max[0] = max[0].max(pmax[0]);
+            max[1] = max[1].max(pmax[1]);
+        }
+        let bounds = (min, max);
+        let mut sampler = ground.tile(tile).sampler(bounds);
+        let mut heights = Vec::with_capacity(vertex_count * stride);
+        if wall_heights && stride == 2 {
+            // Single pass writes each `[anchor, local]` pair once and warms
+            // the sampler's cell cache with each polygon's centroid before
+            // sampling its outline vertices.
+            let mut positions = bucket.positions.iter().copied();
+            for &(centroid, count) in &bucket.centroids {
+                let anchor = sampler.height(centroid);
+                for pos in positions.by_ref().take(count as usize) {
+                    heights.push(anchor);
+                    heights.push(sampler.height(pos));
+                }
+            }
+        } else {
+            for &(centroid, count) in &bucket.centroids {
+                let anchor = sampler.height(centroid);
+                heights.resize(heights.len() + count as usize * stride, anchor);
+            }
+            if wall_heights {
+                // Adjacent walls share the sample at their common vertex. The
+                // last vertex of each ring starts no wall.
+                let mut points = bucket.positions.iter().copied().map(|pos| sampler.height(pos));
+                let mut start = points.next().unwrap_or_default();
+                for ([_, from, to], end) in heights.as_chunks_mut::<3>().0.iter_mut().zip(points) {
+                    *from = start;
+                    *to = end;
+                    start = end;
+                }
+            }
+        }
+        let quad_heights = (self.walls == Walls::Quads)
+            .then(|| {
+                heights
+                    .chunks_exact(stride)
+                    .flat_map(|wall| std::iter::repeat_n(wall, 4).flatten().copied())
+                    .collect::<Vec<f32>>()
+            })
             .and_then(|quad_heights| self.quad_heights.write_for(res, ground, tile, bounds, &quad_heights));
         let heights = self.heights.write_for(res, ground, tile, bounds, &heights);
-        // Draws read heights that were written over still.
         for draw in self.draws.iter_mut().chain(self.shadow_casters.iter_mut()) {
-            match (draw.walls, walls) {
+            let buffer = match (draw.walls, self.walls) {
                 (true, Walls::Pulled) => {
                     if let Some(heights) = &heights {
                         draw.mesh.read_as_storage(res, WALL_HEIGHTS_ID, Some(heights.clone()));
                     }
+                    continue;
                 }
-                (true, Walls::Quads) => {
-                    if let Some(quad_heights) = &quad_heights {
-                        draw.mesh.set_paint(res, &height_binding(quad_heights, "ground_height"));
-                    }
-                }
-                // The roofs read them per vertex, the instanced walls per
-                // instance.
-                _ => {
-                    if let Some(heights) = &heights {
-                        draw.mesh.set_paint(res, &height_binding(heights, "ground_height"));
-                    }
-                }
+                (true, Walls::Quads) => &quad_heights,
+                _ => &heights,
+            };
+            if let Some(buffer) = buffer {
+                const ANCHOR: &[VertexAttribute] = &[attribute("ground_height", AttributeDataType::Float, 0)];
+                const WALL: &[VertexAttribute] = &[attribute("ground_height", AttributeDataType::Float3, 0)];
+                let attrs = if draw.walls && self.occludes.walls { WALL } else { ANCHOR };
+                let binding = VertexBinding::new(buffer, (stride * size_of::<f32>()) as u32, attrs);
+                draw.mesh.set_paint(res, &binding);
             }
         }
     }
@@ -886,7 +930,7 @@ impl Layer for RenderFillExtrusionLayer {
                 cached.refresh_paint(res, render_data, binders, &layer.paint);
             }
             if let Some(ground) = ground {
-                cached.stand(res, ground, tile_id.to_unwrapped(), &bucket.centroids, cached.walls);
+                cached.stand(res, ground, tile_id.to_unwrapped(), bucket);
             }
             let uniforms = ExtrusionTileUniforms::new(
                 layer,
@@ -1192,7 +1236,10 @@ impl TileBuilder<'_> {
         };
         let (shader, wall_shader) = shaders.keys(res, paint_attributes.uniforms);
         let (depth_shader, depth_wall_shader) = if has_shadows || elevation_colors.is_some() {
-            ExtrusionShaders { shadows: false, wall_occlusion: false, by_elevation: false, ..shaders }
+            // The pulled walls index the same height records in every pass.
+            let wall_occlusion =
+                shaders.wall_occlusion && self.walls == Walls::Pulled && self.projection_variant.stands();
+            ExtrusionShaders { shadows: false, wall_occlusion, by_elevation: false, ..shaders }
                 .keys(res, paint_attributes.uniforms)
         } else {
             (shader.clone(), wall_shader.clone())

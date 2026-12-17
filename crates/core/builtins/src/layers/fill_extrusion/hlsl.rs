@@ -16,18 +16,6 @@ float2 wall_normal(uint bits, float2 own) {
 }
 ";
 
-const WALL_HEIGHT: &str = r"
-#ifdef WALL_OCCLUSION
-
-// The height the occlusion darkens a surface facing `normal` by,
-// `elevation` meters above the ground: a wall's own, and for any other
-// surface one above every radius.
-float wall_height(float3 normal, float elevation) {
-    return normal.z == 0.0 ? elevation : 1.0e9;
-}
-#endif
-";
-
 const SHADE: &str = r"
 // The color of a surface of `color` in the directional light `light`
 // (`light_of`), at `opacity`.
@@ -115,9 +103,6 @@ float4 extrusion_shadow_coord(float2 pos, float z, float3 normal, float ndotl) {
 // Sets the outputs of a surface of `color` facing `normal` in the light
 // `light`, `elevation` meters above the ground, at `opacity`.
 void set_plain_color(inout Varyings output, float4 color, float3 normal, float2 light, float opacity, float elevation, float color_t, float2 pos, float world_z) {
-#ifdef WALL_OCCLUSION
-    output.wall_height = wall_height(normal, elevation);
-#endif
 #ifdef ELEVATION_COLOR
     output.color = (float4)0.0;
     output.elevation = elevation;
@@ -170,7 +155,6 @@ struct Varyings {
 };
 ",
     vertex: &[
-        WALL_HEIGHT,
         SHADE,
         LIGHT_AT,
         r"
@@ -263,6 +247,9 @@ Varyings main(VertexInput input) {
 #endif
     float z = top + ele;
     output.position = projectTileFor3D(float2(input.a_pos), z);
+#ifdef WALL_OCCLUSION
+    output.wall_height = 1.0e9;
+#endif
 
     float2 light = light_of(normal, light_at(float2(input.a_pos)), t, base, height);
     set_plain_color(output, color, normal, light, opacity, z - ele, drawableVector[ubo_index].color_t, float2(input.a_pos), z);
@@ -367,7 +354,6 @@ pub(crate) const FILL_EXTRUSION_INSTANCED: HlslSource = HlslSource {
     shared: FILL_EXTRUSION.shared,
     vertex: &[
         WALL_NORMAL,
-        WALL_HEIGHT,
         SHADE,
         LIGHT_AT,
         r"
@@ -456,7 +442,7 @@ Varyings main(VertexInput input) {
     // centroid, its base 10 m lower where it is at the ground, so that it
     // meets a slope.
 #ifdef TERRAIN
-    float ele = input.a_ground_height;
+    float ele = input.a_ground_height.x;
     float z = t > 0.0 ? top + ele : base + ele - (base != 0.0 ? 0.0 : 10.0);
 #else
     float ele = 0.0;
@@ -465,6 +451,13 @@ Varyings main(VertexInput input) {
 
     float2 at = pos_xy.x == 0.0 ? p1 : p2;
     output.position = projectTileFor3D(at, z);
+#ifdef WALL_OCCLUSION
+#ifdef TERRAIN
+    output.wall_height = z - (pos_xy.x == 0.0 ? input.a_ground_height.y : input.a_ground_height.z);
+#else
+    output.wall_height = z;
+#endif
+#endif
 
     set_plain_color(output, color, normal, light_of(normal, light_at(at), t, base, height), opacity, z - ele, drawableVector[ubo_index].color_t, at, z);
     return output;
@@ -478,7 +471,6 @@ pub(crate) const FILL_EXTRUSION_PULLED: HlslSource = HlslSource {
     shared: FILL_EXTRUSION_INSTANCED.shared,
     vertex: &[
         WALL_NORMAL,
-        WALL_HEIGHT,
         SHADE,
         LIGHT_AT,
         r"
@@ -511,7 +503,11 @@ Varyings main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
     const uint2 a_next_decimals_ed = uint2(next_decimals_ed & 0xffffu, next_decimals_ed >> 16u);
 #ifdef TERRAIN
     // The height of the ground under the wall's polygon's centroid.
-    const float a_ground_height = wallHeights[wall];
+#ifdef WALL_OCCLUSION
+    const float3 a_ground_height = float3(wallHeights[2u * wall], wallHeights[2u * wall + 1u], wallHeights[2u * wall + 3u]);
+#else
+    const float3 a_ground_height = float3(wallHeights[wall], 0.0, 0.0);
+#endif
 #endif
 
     // The wall's paint values are its outline vertex's.
@@ -591,7 +587,7 @@ Varyings main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
     // centroid, its base 10 m lower where it is at the ground, so that it
     // meets a slope.
 #ifdef TERRAIN
-    float ele = a_ground_height;
+    float ele = a_ground_height.x;
     float z = t > 0.0 ? top + ele : base + ele - (base != 0.0 ? 0.0 : 10.0);
 #else
     float ele = 0.0;
@@ -600,6 +596,13 @@ Varyings main(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
 
     float2 at = pos_xy.x == 0.0 ? p1 : p2;
     output.position = projectTileFor3D(at, z);
+#ifdef WALL_OCCLUSION
+#ifdef TERRAIN
+    output.wall_height = z - (pos_xy.x == 0.0 ? a_ground_height.y : a_ground_height.z);
+#else
+    output.wall_height = z;
+#endif
+#endif
 
     set_plain_color(output, color, normal, light_of(normal, light_at(at), t, base, height), opacity, z - ele, drawableVector[ubo_index].color_t, at, z);
     return output;
@@ -633,7 +636,6 @@ struct Varyings {
 ",
     vertex: &[
         HLSL_PATTERN_POS,
-        WALL_HEIGHT,
         LIGHT_AT,
         r"
 #ifdef SHADOWS
@@ -699,6 +701,9 @@ Varyings main(VertexInput input) {
 #endif
     float z = top + ele;
     output.position = projectTileFor3D(float2(input.a_pos), z);
+#ifdef WALL_OCCLUSION
+    output.wall_height = 1.0e9;
+#endif
 
 #if defined(HAS_UNIFORM_u_pattern_from)
     float4 pattern_from = tilePropsVector[ubo_index].pattern_from;
@@ -774,9 +779,6 @@ Varyings main(VertexInput input) {
         ndotl
     );
 #endif
-#ifdef WALL_OCCLUSION
-    output.wall_height = wall_height(normal, z - ele);
-#endif
     output.pos_a = get_pattern_pos(drawableVector[ubo_index].pixel_coord_upper, drawableVector[ubo_index].pixel_coord_lower, fromScale * display_size_a, tileZoomRatio, pos);
     output.pos_b = get_pattern_pos(drawableVector[ubo_index].pixel_coord_upper, drawableVector[ubo_index].pixel_coord_lower, toScale * display_size_b, tileZoomRatio, pos);
     return output;
@@ -847,7 +849,6 @@ pub(crate) const FILL_EXTRUSION_PATTERN_INSTANCED: HlslSource = HlslSource {
     vertex: &[
         HLSL_PATTERN_POS,
         WALL_NORMAL,
-        WALL_HEIGHT,
         LIGHT_AT,
         r"
 #ifdef SHADOWS
@@ -926,7 +927,7 @@ Varyings main(VertexInput input) {
     // centroid, its base 10 m lower where it is at the ground, so that it
     // meets a slope.
 #ifdef TERRAIN
-    float ele = input.a_ground_height;
+    float ele = input.a_ground_height.x;
     float z = t > 0.0 ? top + ele : base + ele - (base != 0.0 ? 0.0 : 10.0);
 #else
     float ele = 0.0;
@@ -935,6 +936,13 @@ Varyings main(VertexInput input) {
 
     float2 at = pos_xy.x == 0.0 ? p1 : p2;
     output.position = projectTileFor3D(at, z);
+#ifdef WALL_OCCLUSION
+#ifdef TERRAIN
+    output.wall_height = z - (pos_xy.x == 0.0 ? input.a_ground_height.y : input.a_ground_height.z);
+#else
+    output.wall_height = z;
+#endif
+#endif
 
 #if defined(HAS_UNIFORM_u_pattern_from)
     float4 pattern_from = tilePropsVector[ubo_index].pattern_from;
@@ -1009,9 +1017,6 @@ Varyings main(VertexInput input) {
         ),
         ndotl
     );
-#endif
-#ifdef WALL_OCCLUSION
-    output.wall_height = wall_height(normal, z - ele);
 #endif
     output.pos_a = get_pattern_pos(drawableVector[ubo_index].pixel_coord_upper, drawableVector[ubo_index].pixel_coord_lower, fromScale * display_size_a, tileZoomRatio, pos);
     output.pos_b = get_pattern_pos(drawableVector[ubo_index].pixel_coord_upper, drawableVector[ubo_index].pixel_coord_lower, toScale * display_size_b, tileZoomRatio, pos);

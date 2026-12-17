@@ -3,7 +3,7 @@
 use mln_engine::draw::POS;
 use mln_engine::draw::ground::GROUND_HEIGHT;
 use mln_engine::draw::shadow::{SHADOW_MAP, SHADOWS_DEFINE};
-use mln_gfx::gfx_types::AttributeDataType::{Float2, Float4, Short2, UShort2, UShort4};
+use mln_gfx::gfx_types::AttributeDataType::{Float2, Float3, Float4, Short2, UShort2, UShort4};
 use mln_gfx::shaders::program::{
     Attribute, Define, Program, ProgramBuffer, ProgramTexture, Projection, Property, Stages, Variants, VertexWord,
 };
@@ -122,6 +122,10 @@ const FILL_EXTRUSION_NEXT_OUTLINE_POS: Attribute = Attribute::new("next_outline_
 
 const FILL_EXTRUSION_NEXT_DECIMALS_ED: Attribute = Attribute::new("next_decimals_ed", UShort2);
 
+/// The polygon's anchor height and, with wall occlusion, the ground at
+/// both ends of the wall. A scalar binding supplies just the anchor.
+const WALL_GROUND: Attribute = Attribute::new("ground_height", Float3).only_in(Variants::Standing);
+
 const FILL_EXTRUSION_PROPERTIES: &[Property] = &[
     Property::new("base"),
     Property::new("color"),
@@ -202,7 +206,7 @@ pub static FILL_EXTRUSION_INSTANCED: Program = Program {
         FILL_EXTRUSION_OPACITY,
         FILL_EXTRUSION_NEXT_OUTLINE_POS,
         FILL_EXTRUSION_NEXT_DECIMALS_ED,
-        GROUND_HEIGHT,
+        WALL_GROUND,
         FILL_EXTRUSION_ROOF,
         FILL_EXTRUSION_ROOF_HEIGHT,
     ],
@@ -237,7 +241,7 @@ pub static FILL_EXTRUSION_WALL: Program = Program {
         FILL_EXTRUSION_OPACITY,
         FILL_EXTRUSION_NEXT_OUTLINE_POS,
         FILL_EXTRUSION_NEXT_DECIMALS_ED,
-        GROUND_HEIGHT,
+        WALL_GROUND,
         FILL_EXTRUSION_ROOF,
         FILL_EXTRUSION_ROOF_HEIGHT,
     ],
@@ -338,7 +342,7 @@ pub static FILL_EXTRUSION_PATTERN_INSTANCED: Program = Program {
         FILL_EXTRUSION_PATTERN_PIXEL_RATIO,
         FILL_EXTRUSION_NEXT_OUTLINE_POS,
         FILL_EXTRUSION_NEXT_DECIMALS_ED,
-        GROUND_HEIGHT,
+        WALL_GROUND,
         FILL_EXTRUSION_ROOF,
         FILL_EXTRUSION_ROOF_HEIGHT,
     ],
@@ -374,7 +378,7 @@ pub static FILL_EXTRUSION_PATTERN_WALL: Program = Program {
         FILL_EXTRUSION_PATTERN_PIXEL_RATIO,
         FILL_EXTRUSION_NEXT_OUTLINE_POS,
         FILL_EXTRUSION_NEXT_DECIMALS_ED,
-        GROUND_HEIGHT,
+        WALL_GROUND,
         FILL_EXTRUSION_ROOF,
         FILL_EXTRUSION_ROOF_HEIGHT,
     ],

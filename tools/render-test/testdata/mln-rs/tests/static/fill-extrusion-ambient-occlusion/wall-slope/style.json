@@ -1,0 +1,81 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 384,
+      "height": 256,
+      "description": "Wall occlusion fades over 3 m above the local ground on a 25% slope. The roof stays level."
+    }
+  },
+  "sources": {
+    "geojson": {
+      "type": "geojson",
+      "data": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              -7e-05,
+              -0.00016
+            ],
+            [
+              7e-05,
+              -0.00016
+            ],
+            [
+              7e-05,
+              0.00016
+            ],
+            [
+              -7e-05,
+              0.00016
+            ],
+            [
+              -7e-05,
+              -0.00016
+            ]
+          ]
+        ]
+      }
+    },
+    "dem": {
+      "type": "raster-dem",
+      "tiles": [
+        "local://tiles/northward-slope/{z}-{x}-{y}.terrain.png"
+      ],
+      "minzoom": 13,
+      "maxzoom": 13,
+      "tileSize": 256
+    }
+  },
+  "center": [
+    0,
+    0
+  ],
+  "pitch": 60,
+  "bearing": 65,
+  "zoom": 19.25,
+  "layers": [
+    {
+      "id": "background",
+      "type": "background",
+      "paint": {
+        "background-color": "#e6e9ec"
+      }
+    },
+    {
+      "id": "extrusion",
+      "type": "fill-extrusion",
+      "source": "geojson",
+      "paint": {
+        "fill-extrusion-height": 12,
+        "fill-extrusion-color": "#f4f1ea",
+        "fill-extrusion-vertical-gradient": false,
+        "fill-extrusion-ambient-occlusion-wall-intensity": 0.8
+      }
+    }
+  ],
+  "terrain": {
+    "source": "dem"
+  }
+}

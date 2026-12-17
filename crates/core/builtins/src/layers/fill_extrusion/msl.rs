@@ -127,20 +127,11 @@ float3 light_at(const float2 pos, device const ProjectionUBO& projection, device
     };
 }
 
-/// `wall_height`, which the vertex stages of the variants that darken the
-/// walls near the ground pass their fragment stages, and `wall_occlusion`,
-/// which those read.
+/// The darkening of a wall near the ground.
 macro_rules! wall_occlusion {
     () => {
         r"
 #if defined(WALL_OCCLUSION)
-// The height the occlusion darkens a surface facing `normal` by,
-// `elevation` meters above the ground: a wall's own, and for any other
-// surface one above every radius.
-float wall_height(const float3 normal, const float elevation) {
-    return normal.z == 0.0 ? elevation : 1.0e9;
-}
-
 // How much of its color a wall keeps `height` meters above the ground: the
 // less the nearer the ground, and all of it from the wall occlusion's radius
 // up.
@@ -271,9 +262,6 @@ FragmentStage plain_stage(const float4 position, const float4 color, const float
                           device const FillExtrusionPropsUBO& props) {
     FragmentStage out;
     out.position = position;
-#if defined(WALL_OCCLUSION)
-    out.wall_height = wall_height(normal, elevation);
-#endif
 #if defined(ELEVATION_COLOR)
     out.color = half4(0.0);
     out.elevation = elevation;
@@ -422,7 +410,7 @@ FragmentStage wall(thread const Vertex& vertx,
     // centroid, its base 10 m lower where it is at the ground, so that it
     // meets a slope.
 #if defined(TERRAIN)
-    const float ele = vertx.ground_height;
+    const float ele = vertx.ground_height.x;
     const float z = (t != 0.0) ? top + ele : base + ele - (base != 0.0 ? 0.0 : 10.0);
 #else
     const float ele = 0.0;
@@ -442,7 +430,13 @@ FragmentStage wall(thread const Vertex& vertx,
 #endif
 
     const float3 light = light_at(at, projection, props);
-    return plain_stage(position, color, normal, light_of(normal, light, t, base, height, props), opacity, z - ele, drawable.color_t, at, z, drawable, projection, props);
+    FragmentStage out = plain_stage(position, color, normal, light_of(normal, light, t, base, height, props), opacity, z - ele, drawable.color_t, at, z, drawable, projection, props);
+#if defined(WALL_OCCLUSION) && defined(TERRAIN)
+    out.wall_height = z - (vertx.pos.x == 0 ? vertx.ground_height.y : vertx.ground_height.z);
+#elif defined(WALL_OCCLUSION)
+    out.wall_height = z;
+#endif
+    return out;
 }
 "
         )
@@ -506,7 +500,7 @@ struct WallVertex {
     float2 opacity;
 #endif
 #if defined(TERRAIN)
-    float ground_height;
+    float3 ground_height;
 #endif
 };
 ",
@@ -550,7 +544,11 @@ FragmentStage vertex vertexMain(uint vertex_id [[vertex_id]], uint instance_id [
     vertx.opacity = float2(*(device const packed_float2*)(paint + ((paint_layout >> 24) & 0x3f)));
 #endif
 #if defined(TERRAIN)
-    vertx.ground_height = wallHeights[wall_index];
+#if defined(WALL_OCCLUSION)
+    vertx.ground_height = float3(wallHeights[2 * wall_index], wallHeights[2 * wall_index + 1], wallHeights[2 * wall_index + 3]);
+#else
+    vertx.ground_height = float3(wallHeights[wall_index], 0.0, 0.0);
+#endif
 #endif
 
     return wall(vertx, drawable, projectionVector[uboIndex], props);
@@ -651,7 +649,7 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
     // centroid, its base 10 m lower where it is at the ground, so that it
     // meets a slope.
 #if defined(TERRAIN)
-    const float ele = vertx.ground_height;
+    const float ele = vertx.ground_height.x;
     const float z = (t != 0.0) ? top + ele : base + ele - (base != 0.0 ? 0.0 : 10.0);
 #else
     const float ele = 0.0;
@@ -742,8 +740,10 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
 #if !defined(HAS_UNIFORM_u_pattern_to)
         .pattern_to     = pattern_to,
 #endif
-#if defined(WALL_OCCLUSION)
-        .wall_height    = wall_height(normal, z - ele),
+#if defined(WALL_OCCLUSION) && defined(TERRAIN)
+        .wall_height    = z - (vertx.pos.x == 0 ? vertx.ground_height.y : vertx.ground_height.z),
+#elif defined(WALL_OCCLUSION)
+        .wall_height    = z,
 #endif
 #if defined(SHADOWS)
         .shadow_lighting = shadow_lighting,
@@ -956,7 +956,7 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
         .pos_a          = get_pattern_pos(drawable.pixel_coord_upper, drawable.pixel_coord_lower, fromScale * display_size_a, tileZoomRatio, pos),
         .pos_b          = get_pattern_pos(drawable.pixel_coord_upper, drawable.pixel_coord_lower, toScale * display_size_b, tileZoomRatio, pos),
 #if defined(WALL_OCCLUSION)
-        .wall_height    = wall_height(normal, z - ele),
+        .wall_height    = 1.0e9,
 #endif
 #if defined(SHADOWS)
         .shadow_lighting = shadow_lighting,
@@ -1083,6 +1083,9 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
 
     const float2 light = light_of(normal, light_at(float2(vertx.pos), projectionVector[uboIndex], props), t, base, height, props);
     FragmentStage out = plain_stage(position, color, normal, light, opacity, z - ele, drawable.color_t, float2(vertx.pos), z, drawable, projectionVector[uboIndex], props);
+#if defined(WALL_OCCLUSION)
+    out.wall_height = 1.0e9;
+#endif
 #if defined(ELEVATION_COLOR)
     if (roofed) {
         out.color = half4(shade(roof_color, light, opacity, props));

@@ -50,23 +50,6 @@ fn wall_occlusion(height: f32) -> f32 {
     };
 }
 
-/// `wall_height`, which the vertex stages of the variants that darken the
-/// walls near the ground pass their fragment stages.
-macro_rules! wall_height {
-    () => {
-        r"
-#ifdef WALL_OCCLUSION
-// The height the occlusion darkens a surface facing `normal` by,
-// `elevation` meters above the ground: a wall's own, and for any other
-// surface one above every radius.
-fn wall_height(normal: vec3<f32>, elevation: f32) -> f32 {
-    return select(1.0e9, elevation, normal.z == 0.0);
-}
-#endif
-"
-    };
-}
-
 /// The pattern roofs' and walls' fragment stage.
 const FILL_EXTRUSION_PATTERN_FRAGMENT: &str = concat!(
     r"
@@ -354,7 +337,6 @@ struct VertexOutput {
 };
 "#,
             light_at!(),
-            wall_height!(),
             extrusion_shadow_coord!(),
             r#"
 // The directional light `light` ([`light_at`]) of a surface facing
@@ -386,9 +368,6 @@ fn set_color(out: ptr<function, VertexOutput>, color: vec4<f32>, normal: vec3<f3
     (*out).light = vec3<f32>(light, opacity);
 #else
     (*out).color = shade(color, light, opacity);
-#endif
-#ifdef WALL_OCCLUSION
-    (*out).wall_height = wall_height(normal, elevation);
 #endif
 #ifdef SHADOWS
 #ifdef ELEVATION_COLOR
@@ -430,7 +409,6 @@ struct VertexOutput {
 };
 "#,
             light_at!(),
-            wall_height!(),
             extrusion_shadow_coord!(),
             r#"
 // The lighting of a surface facing `normal` in the light `light`
@@ -611,10 +589,13 @@ macro_rules! opacity {
 /// it is at the ground, so that it meets a slope; else `baseValue` and
 /// `topValue`.
 macro_rules! stand {
-    () => {
-        r#"
+    ($anchor:literal) => {
+        concat!(
+            r#"
 #ifdef TERRAIN
-    let ele = in.ground_height;
+    let ele = "#,
+            $anchor,
+            r#";
     let baseZ = baseValue + ele - select(10.0, 0.0, baseValue != 0.0);
     let heightZ = topValue + ele;
 #else
@@ -623,6 +604,7 @@ macro_rules! stand {
     let heightZ = topValue;
 #endif
 "#
+        )
     };
 }
 
@@ -694,6 +676,13 @@ macro_rules! wall {
     let z = select(baseZ, heightZ, t > 0.0);
 
     out.position = projectTileFor3D(at, z, projectionVector[globalIndex.value]);
+#ifdef WALL_OCCLUSION
+#ifdef TERRAIN
+    out.wall_height = z - select(in.ground_height.z, in.ground_height.y, in.pos.x == 0);
+#else
+    out.wall_height = z;
+#endif
+#endif
 "#
     };
 }
@@ -713,7 +702,7 @@ fn main(in: VertexInput) -> VertexOutput {
         base_and_height!(),
         opacity!(),
         roof_surface!(),
-        stand!(),
+        stand!("in.ground_height"),
         r#"
     out.position = projectTileFor3D(vec2<f32>(in.pos), heightZ, projectionVector[globalIndex.value]);
 
@@ -745,6 +734,9 @@ fn main(in: VertexInput) -> VertexOutput {
     let projection = projectionVector[globalIndex.value];
     let light = light_at(vec2<f32>(in.pos), projection);
     set_color(&out, color, normal, light, 1.0, baseValue, heightValue, opacity, topValue, drawable.color_t, vec2<f32>(in.pos), heightZ, drawable, projection);
+#ifdef WALL_OCCLUSION
+    out.wall_height = 1.0e9;
+#endif
 #ifdef ELEVATION_COLOR
     if (roofed) {
         let roof_light = light_of(normal, light, 1.0, baseValue, heightValue);
@@ -778,7 +770,7 @@ fn main(in: VertexInput) -> VertexOutput {
         base_and_height!(),
         opacity!(),
         wall_top!(),
-        stand!(),
+        stand!("in.ground_height.x"),
         wall!(),
         r#"
 
@@ -826,7 +818,7 @@ struct VertexInput {
     opacity: vec2<f32>,
 #endif
 #ifdef TERRAIN
-    ground_height: f32,
+    ground_height: vec3<f32>,
 #endif
 };
 "#,
@@ -859,7 +851,11 @@ fn main(@builtin(vertex_index) vertex_index: u32, @builtin(instance_index) insta
     in.next_outline_pos = vec2<i32>(i32(next_pos << 16u) >> 16u, i32(next_pos) >> 16u);
     in.next_decimals_ed = vec2<u32>(next_decimals_ed & 0xffffu, next_decimals_ed >> 16u);
 #ifdef TERRAIN
-    in.ground_height = wallHeights[wall];
+#ifdef WALL_OCCLUSION
+    in.ground_height = vec3<f32>(wallHeights[2u * wall], wallHeights[2u * wall + 1u], wallHeights[2u * wall + 3u]);
+#else
+    in.ground_height.x = wallHeights[wall];
+#endif
 #endif
 
     // The wall's paint values are its outline vertex's.
@@ -886,7 +882,7 @@ fn main(@builtin(vertex_index) vertex_index: u32, @builtin(instance_index) insta
         base_and_height!(),
         opacity!(),
         flat_wall_top!(),
-        stand!(),
+        stand!("in.ground_height.x"),
         wall!(),
         r#"
 
@@ -927,7 +923,7 @@ fn main(in: VertexInput) -> VertexOutput {
         opacity!(),
         patterns!(),
         roof_surface!(),
-        stand!(),
+        stand!("in.ground_height"),
         r#"
     out.position = projectTileFor3D(vec2<f32>(in.pos), heightZ, projectionVector[globalIndex.value]);
 
@@ -935,7 +931,7 @@ fn main(in: VertexInput) -> VertexOutput {
     let light = light_at(vec2<f32>(in.pos), projection);
     out.lighting = lighting_of(normal, light, 1.0, baseValue, heightValue, opacity);
 #ifdef WALL_OCCLUSION
-    out.wall_height = wall_height(normal, heightZ - ele);
+    out.wall_height = 1.0e9;
 #endif
 #ifdef SHADOWS
     out.shadow_lighting = lighting_of(normal, vec3<f32>(0.0), 1.0, baseValue, heightValue, opacity);
@@ -968,7 +964,7 @@ fn main(in: VertexInput) -> VertexOutput {
         opacity!(),
         patterns!(),
         wall_top!(),
-        stand!(),
+        stand!("in.ground_height.x"),
         wall!(),
         r#"
     // The pattern runs along the outline: p1's side is at the next vertex's
@@ -978,9 +974,6 @@ fn main(in: VertexInput) -> VertexOutput {
     let projection = projectionVector[globalIndex.value];
     let light = light_at(at, projection);
     out.lighting = lighting_of(normal, light, t, baseValue, heightValue, opacity);
-#ifdef WALL_OCCLUSION
-    out.wall_height = wall_height(normal, z - ele);
-#endif
 #ifdef SHADOWS
     out.shadow_lighting = lighting_of(normal, vec3<f32>(0.0), t, baseValue, heightValue, opacity);
     out.shadow_coord = extrusion_shadow_coord(at, z, normal, clamp(dot(normal, light), 0.0, 1.0), drawable, projection);

@@ -159,3 +159,25 @@ fn fill_rounded_corners_relayout_only_when_they_turn_on() {
         assert_eq!(relayouts(layer, &[(name, to)]), expected, "{from:?} -> {to}");
     }
 }
+
+#[test]
+fn fill_extrusion_wall_occlusion_relayouts_only_when_it_turns_on() {
+    let intensity = "fill-extrusion-ambient-occlusion-wall-intensity";
+    let radius = "fill-extrusion-ambient-occlusion-wall-radius";
+    let zoom_fn = r#"["interpolate", ["linear"], ["zoom"], 10, 0, 16, 0.5]"#;
+    let with_props = |props: &[(&str, &str)]| {
+        let mut layer = new_layer("fill-extrusion", "l", "s");
+        for &(name, json) in props {
+            let value = parse_json(json);
+            assert!(layer.set_property(name, &Convertible::from(&value), None).is_none());
+        }
+        layer
+    };
+    assert!(!relayouts(with_props(&[]), &[(intensity, "0")]));
+    assert!(relayouts(with_props(&[]), &[(intensity, "0.5")]));
+    assert!(relayouts(with_props(&[]), &[(intensity, zoom_fn)]));
+    assert!(!relayouts(with_props(&[(intensity, "0.5")]), &[(intensity, "0.8")]));
+    assert!(!relayouts(with_props(&[(intensity, "0.5")]), &[(intensity, "0")]));
+    assert!(!relayouts(with_props(&[(intensity, "0.5"), (radius, "0")]), &[(intensity, "0.8")]));
+    assert!(relayouts(with_props(&[(intensity, "0.5"), (radius, "0")]), &[(radius, "3")]));
+}
