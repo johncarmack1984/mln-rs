@@ -489,9 +489,15 @@ last line counts the marked changes; comparing a commit with itself gives none.
 `-Cprofile-generate`, runs the scenarios as `mise run bench` does, and merges
 what they counted into `target/pgo/mln-bench.profdata` (`--out` writes it
 elsewhere). A release build reads it with `-Cprofile-use=<path>` in its
-`RUSTFLAGS`. The profile counts the libraries' code that the scenarios ran, so a
-build of another package over them, such as `mln-rs-c`, reads it too, with the
-same Rust, release profile and target.
+`RUSTFLAGS`.
+
+LLVM finds a function's counts by its symbol name, and Cargo's names change with
+the target and with the features a library is built with, though not with
+`RUSTFLAGS`. So the profile applies to builds for its own target whose libraries
+have `mln-bench`'s features, their `bench` features among them. `mln-rs-c` built
+on its own matches none of the profile's Rust functions; built in one
+`cargo build` with `mln-rs-bench`, it matches all of them, and has those
+features.
 
 Profile every scenario: LLVM treats what the profile never ran as cold, so a
 scenario left out of it can get slower than with no profile at all.
