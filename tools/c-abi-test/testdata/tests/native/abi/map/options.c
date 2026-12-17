@@ -818,11 +818,11 @@ static void limits_are_checked_against_the_viewport_their_command_sets(void) {
 }
 
 static mln_screen_point pixel_of(mln_map map, mln_lat_lng coordinate) {
-  mln_screen_point point = {0};
+  mln_projected_point projected = {0};
   MLN_TEST_OK(
-    mln_map_pixels_for_lat_lngs(map, NULL, &coordinate, 1, &point, NULL)
+    mln_map_pixels_for_lat_lngs(map, NULL, &coordinate, 1, &projected, NULL)
   );
-  return point;
+  return projected.point;
 }
 
 // Sets the padding, and the keep mode when `keep` isn't null.

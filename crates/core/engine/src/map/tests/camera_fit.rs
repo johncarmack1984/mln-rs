@@ -111,17 +111,17 @@ fn assert_fills_the_frame(map: &mut Map, camera: &CameraOptions, area: &[LatLng]
         [left - pixel.x, pixel.x - right, top - pixel.y, pixel.y - bottom].into_iter().fold(f64::NEG_INFINITY, f64::max)
     };
     map.jump_to(&CameraOptions { zoom: camera.zoom.map(|zoom| zoom + 1e-4), ..*camera });
-    let closer: Vec<_> = area.iter().map(|place| map.pixel_for_lat_lng(place)).collect();
+    let closer: Vec<_> = area.iter().map(|place| map.pixel_for_lat_lng(place).point).collect();
     assert!(closer.iter().any(|pixel| outside(pixel) > 1e-6), "{closer:?} inside {left}, {top}, {right}, {bottom}");
     map.jump_to(camera);
-    let pixels: Vec<_> = area.iter().map(|place| map.pixel_for_lat_lng(place)).collect();
+    let pixels: Vec<_> = area.iter().map(|place| map.pixel_for_lat_lng(place).point).collect();
     assert!(pixels.iter().all(|pixel| outside(pixel) <= 1e-6), "{pixels:?} outside {left}, {top}, {right}, {bottom}");
 }
 
 /// Asserts that `map` draws the middle of the box around `area` at its focal
 /// point.
 fn assert_centered(map: &Map, area: &[LatLng]) {
-    let pixels: Vec<_> = area.iter().map(|place| map.pixel_for_lat_lng(place)).collect();
+    let pixels: Vec<_> = area.iter().map(|place| map.pixel_for_lat_lng(place).point).collect();
     let (middle, focal) = (middle(&pixels), focal_point(map));
     assert_abs_diff_eq!(middle.x, focal.x, epsilon = 1e-6);
     assert_abs_diff_eq!(middle.y, focal.y, epsilon = 1e-6);
@@ -305,7 +305,7 @@ fn a_fit_with_a_center_draws_it_at_the_focal_point_with_the_area_inside(
     assert_eq!(camera.focus, focus);
     assert_abs_diff_eq!(camera.center.latitude(), center.latitude(), epsilon = 1e-9);
     assert_abs_diff_eq!(camera.center.longitude(), center.longitude(), epsilon = 1e-9);
-    let (drawn, focal) = (map.pixel_for_lat_lng(&center), focal_point(&map));
+    let (drawn, focal) = (map.pixel_for_lat_lng(&center).point, focal_point(&map));
     assert_abs_diff_eq!(drawn.x, focal.x, epsilon = 1e-6);
     assert_abs_diff_eq!(drawn.y, focal.y, epsilon = 1e-6);
     let fitted = CameraOptions::from(camera);
@@ -648,7 +648,7 @@ fn camera_for_box_handles_extreme_tilt_sky_and_globe() {
     map.jump_to(&CameraOptions { center: Some(fg_center), zoom: Some(fg_zoom), ..Default::default() });
     let after = map.view_converter();
     for corner in fg_corners {
-        let px = after.pixel_for_lat_lng(&corner);
+        let px = after.pixel_for_lat_lng(&corner).point;
         assert!(px.x >= -1.0 && px.x <= 801.0 && px.y >= -1.0 && px.y <= 601.0, "corner {px:?} outside viewport");
     }
 
@@ -726,7 +726,7 @@ fn camera_for_box_handles_extreme_tilt_sky_and_globe() {
     map.jump_to(&CameraOptions { center: Some(diag_center), zoom: Some(diag_zoom), ..Default::default() });
     let after_diag = map.view_converter();
     for corner in diag_corners {
-        let px = after_diag.pixel_for_lat_lng(&corner);
+        let px = after_diag.pixel_for_lat_lng(&corner).point;
         assert!(px.x >= -1.0 && px.x <= 801.0 && px.y >= -1.0 && px.y <= 601.0, "rolled corner {px:?} outside");
     }
 
@@ -771,7 +771,7 @@ fn camera_for_box_handles_extreme_tilt_sky_and_globe() {
         map.jump_to(&CameraOptions { center: Some(tilted_center), zoom: Some(tilted_zoom), ..Default::default() });
         let after_tilted = map.view_converter();
         for corner in box_corners {
-            let px = after_tilted.pixel_for_lat_lng(&corner);
+            let px = after_tilted.pixel_for_lat_lng(&corner).point;
             assert!(
                 px.x >= -1.0 && px.x <= 801.0 && px.y >= -1.0 && px.y <= 601.0,
                 "roll={roll}: tilted globe corner {px:?} outside viewport"
@@ -882,7 +882,7 @@ fn camera_fit_clamps_pitch_and_bearing_at_fitted_zoom() {
     assert_abs_diff_eq!(landed.pitch, globe_pitch, epsilon = 1e-6);
     assert_abs_diff_eq!(landed.zoom, globe_pitched.zoom.unwrap(), epsilon = 1e-6);
     for corner in [north_south.northwest(), north_south.southwest()] {
-        let px = map.pixel_for_lat_lng(&corner);
+        let px = map.pixel_for_lat_lng(&corner).point;
         assert!(
             (-1e-3..=512.0 + 1e-3).contains(&px.x) && (-1e-3..=512.0 + 1e-3).contains(&px.y),
             "globe pitched corner {corner:?} projected outside viewport: {px:?}"
@@ -906,7 +906,7 @@ fn camera_fit_clamps_pitch_and_bearing_at_fitted_zoom() {
     assert_abs_diff_eq!(landed.pitch, globe_ns.pitch.unwrap(), epsilon = 1e-6);
     assert_abs_diff_eq!(landed.zoom, globe_ns.zoom.unwrap(), epsilon = 1e-6);
     for corner in [wide_ns.northwest(), wide_ns.southwest()] {
-        let px = map.pixel_for_lat_lng(&corner);
+        let px = map.pixel_for_lat_lng(&corner).point;
         assert!(
             (-1e-3..=512.0 + 1e-3).contains(&px.x) && (-1e-3..=512.0 + 1e-3).contains(&px.y),
             "globe corner {corner:?} projected outside viewport: {px:?}"
@@ -1016,7 +1016,7 @@ fn a_steep_fit_centers_the_area_s_picture_under_the_horizon(#[case] roll: f64) {
     assert_centered(&map, &points);
     let (view, focal) = (map.transform_state().view(), focal_point(&map));
     let up_the_map = |point: &LatLng| {
-        let pixel = map.pixel_for_lat_lng(point);
+        let pixel = map.pixel_for_lat_lng(point).point;
         view.up_the_map().dot(DVec2::new(pixel.x - focal.x, focal.y - pixel.y))
     };
     let farthest = points.iter().map(up_the_map).fold(f64::NEG_INFINITY, f64::max);
@@ -1135,7 +1135,7 @@ fn a_tilted_fit_stopped_by_the_near_plane_centers_the_area_s_picture() {
         let (_, clip) = map.transform_state().view().lat_lng_to_screen_coordinate_with_clip(point);
         assert!(clip.w > 0.0 && clip.z >= -1e-6, "{clip:?} at {camera:?}");
     }
-    let pixels = points.map(|place| map.pixel_for_lat_lng(&place));
+    let pixels = points.map(|place| map.pixel_for_lat_lng(&place).point);
     let (middle, focal) = (middle(&pixels), focal_point(&map));
     assert_abs_diff_eq!(middle.x, focal.x, epsilon = 1e-4);
     assert_abs_diff_eq!(middle.y, focal.y, epsilon = 1e-4);
@@ -1186,7 +1186,7 @@ fn a_tilted_fit_under_a_raised_center_fills_the_frame() {
     let camera =
         map.camera_for_lat_lng_bounds(&town(), &CameraFitOptions { pitch: Some(60.0), ..Default::default() }).unwrap();
     assert_fills_the_frame(&mut map, &camera, &outline(&town()), &EdgeInsets::default());
-    let pixels = outline(&town()).map(|place| map.pixel_for_lat_lng(&place));
+    let pixels = outline(&town()).map(|place| map.pixel_for_lat_lng(&place).point);
     let (middle, focal) = (middle(&pixels), focal_point(&map));
     assert_abs_diff_eq!(middle.x, focal.x, epsilon = 0.05);
     assert_abs_diff_eq!(middle.y, focal.y, epsilon = 0.05);
@@ -1242,7 +1242,7 @@ fn a_fit_from_mercator_to_the_globe_contains_both_points() {
     let points = [ll(40.0, -10.0), ll(50.0, 10.0)];
     map.fit_camera(&CameraFitArea::Coordinates(points.to_vec()), &CameraFitUpdate::default()).unwrap();
     for point in points {
-        let pixel = map.pixel_for_lat_lng(&point);
+        let pixel = map.pixel_for_lat_lng(&point).point;
         assert!([pixel.x, pixel.y].iter().all(|p| (-1e-6..=512.000_001).contains(p)), "{pixel:?}");
     }
 }

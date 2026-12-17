@@ -74,6 +74,18 @@ fn point_plane_signed_distance(plane: DVec4, point: DVec3) -> f64 {
     plane.dot(point.extend(1.0))
 }
 
+/// Whether the planet hides the point `height_scale` radii out along
+/// `surface`, a point on the unit sphere, from `camera`: the horizon plane
+/// hides a point on the surface, and only the planet itself hides a raised
+/// one.
+fn planet_hides(clipping_plane: DVec4, camera: DVec3, surface: DVec3, height_scale: f64) -> bool {
+    if height_scale <= 1.0 {
+        point_plane_signed_distance(clipping_plane, surface) < 0.0
+    } else {
+        line_of_sight_blocked(camera, surface * height_scale)
+    }
+}
+
 fn ray_direction_from_pixel(view: &View, point: &ScreenCoordinate, inverse_view_projection: &DMat4) -> DVec3 {
     let size = view.size();
     let clip =
@@ -506,6 +518,17 @@ impl VerticalPerspectiveProjection {
             (0.5 - clip.y / clip.w * 0.5) * f64::from(size.height),
         );
         (point, clip)
+    }
+
+    /// Whether the planet hides `lat_lng`, `height` meters above sea level,
+    /// from the camera.
+    pub(crate) fn hides(view: &View, lat_lng: &LatLng, height: f64) -> bool {
+        planet_hides(
+            view.globe_clipping_plane(),
+            view.globe_camera_position(),
+            Self::surface_vector(lat_lng),
+            1.0 + height / Self::GLOBE_RADIUS_METERS,
+        )
     }
 
     /// The center that puts `lat_lng`, on the sphere `height` meters above
@@ -1303,13 +1326,7 @@ impl VerticalPerspectiveProjection {
         let height_scale = 1.0 + elevation / Self::GLOBE_RADIUS_METERS;
         let sphere = surface * height_scale;
         let pos = data.main_matrix * sphere.extend(1.0);
-        // The horizon plane hides a point on the surface, and only the planet
-        // itself hides a raised one.
-        let occluded = if height_scale <= 1.0 {
-            point_plane_signed_distance(data.clipping_plane, surface) < 0.0
-        } else {
-            line_of_sight_blocked(data.camera_position, sphere)
-        };
+        let occluded = planet_hides(data.clipping_plane, data.camera_position, surface, height_scale);
         ProjectedTilePoint {
             point: Point::new(pos.x / pos.w, pos.y / pos.w),
             signed_distance_from_camera: pos.w,

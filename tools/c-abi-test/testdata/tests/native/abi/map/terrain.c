@@ -124,12 +124,12 @@ static void a_maps_projection_meets_and_reads_the_drawn_ground(void) {
     map, NULL, &below, 1, true, &on_ground, NULL
   ));
   TEST_ASSERT_TRUE(at_sea_level.latitude - on_ground.latitude > 1e-3);
-  mln_screen_point back = {0};
+  mln_projected_point back = {0};
   MLN_TEST_OK(
     mln_map_pixels_for_lat_lngs(map, NULL, &on_ground, 1, &back, NULL)
   );
-  TEST_ASSERT_DOUBLE_WITHIN(0.01, below.x, back.x);
-  TEST_ASSERT_DOUBLE_WITHIN(0.01, below.y, back.y);
+  TEST_ASSERT_DOUBLE_WITHIN(0.01, below.x, back.point.x);
+  TEST_ASSERT_DOUBLE_WITHIN(0.01, below.y, back.point.y);
 
   mln_lat_lng from_view = {0};
   MLN_TEST_OK(mln_map_lat_lngs_for_pixels(

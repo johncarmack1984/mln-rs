@@ -3,11 +3,11 @@
 static mln_screen_point pixel_for(
   mln_map map, const mln_map_view* view, mln_lat_lng coordinate
 ) {
-  mln_screen_point point = {0};
+  mln_projected_point projected = {0};
   MLN_TEST_OK(
-    mln_map_pixels_for_lat_lngs(map, view, &coordinate, 1, &point, NULL)
+    mln_map_pixels_for_lat_lngs(map, view, &coordinate, 1, &projected, NULL)
   );
-  return point;
+  return projected.point;
 }
 
 static mln_lat_lng coordinate_for(
@@ -49,14 +49,14 @@ static void conversions_agree_singly_and_in_batches_and_invert(void) {
   TEST_ASSERT_GREATER_THAN_DOUBLE(center.x, north_east.x);
   TEST_ASSERT_LESS_THAN_DOUBLE(center.y, north_east.y);
 
-  mln_screen_point points[2] = {0};
+  mln_projected_point points[2] = {0};
   MLN_TEST_OK(
     mln_map_pixels_for_lat_lngs(map, NULL, coordinates, 2, points, NULL)
   );
   const mln_screen_point singles[2] = {center, north_east};
   for (size_t index = 0; index < 2; index += 1) {
-    TEST_ASSERT_EQUAL_DOUBLE(singles[index].x, points[index].x);
-    TEST_ASSERT_EQUAL_DOUBLE(singles[index].y, points[index].y);
+    TEST_ASSERT_EQUAL_DOUBLE(singles[index].x, points[index].point.x);
+    TEST_ASSERT_EQUAL_DOUBLE(singles[index].y, points[index].point.y);
     const mln_lat_lng back = coordinate_for(map, NULL, singles[index]);
     TEST_ASSERT_DOUBLE_WITHIN(1e-6, coordinates[index].latitude, back.latitude);
     TEST_ASSERT_DOUBLE_WITHIN(
@@ -66,7 +66,7 @@ static void conversions_agree_singly_and_in_batches_and_invert(void) {
 
   mln_lat_lng round_trip[2] = {0};
   MLN_TEST_OK(
-    mln_map_lat_lngs_for_pixels(map, NULL, points, 2, true, round_trip, NULL)
+    mln_map_lat_lngs_for_pixels(map, NULL, singles, 2, true, round_trip, NULL)
   );
   for (size_t index = 0; index < 2; index += 1) {
     TEST_ASSERT_DOUBLE_WITHIN(

@@ -63,14 +63,14 @@ static mln_render_frame_result render_update(
 static mln_screen_point pixel_for(
   mln_map map, const mln_map_view* view, mln_lat_lng coordinate
 ) {
-  mln_screen_point point = {0};
+  mln_projected_point projected = {0};
   MLN_TEST_OK_MESSAGE(
     mln_map_pixels_for_lat_lngs(
-      map, view, &coordinate, 1, &point, MLN_TEST_DIAGNOSTIC
+      map, view, &coordinate, 1, &projected, MLN_TEST_DIAGNOSTIC
     ),
     mln_test_last_error()
   );
-  return point;
+  return projected.point;
 }
 
 // Reads the latest frame back and returns the centroid of its red pixels in

@@ -371,7 +371,7 @@ const _: unsafe extern "C" fn(
     *const mln_map_view,
     *const mln_lat_lng,
     usize,
-    *mut mln_screen_point,
+    *mut mln_projected_point,
     *mut mln_diagnostic,
 ) -> mln_status = crate::view::mln_map_pixels_for_lat_lngs;
 const _: unsafe extern "C" fn(

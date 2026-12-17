@@ -1203,7 +1203,7 @@ fn full_globe_terrain_surface_lookup_normalizes_world_copies() {
     let view = load.transform.view();
     let across_seam = LatLng::new(0.0, -179.0).unwrap();
     assert_eq!(Some(500.0), view.drawn_height_at(&across_seam, &ground), "drawn height across the antimeridian");
-    let east_screen = crate::camera::view_converter::pixel_for_lat_lng(view, Some(&ground), &across_seam);
+    let east_screen = crate::camera::view_converter::pixel_for_lat_lng(view, Some(&ground), &across_seam).point;
     let east_hit = view.ground_at_pixel(&east_screen, &ground).expect("ground hit east of antimeridian");
     assert!(east_hit.world.x > 1.0, "expected world.x in copy +1 across antimeridian, got {}", east_hit.world.x);
     assert!((east_hit.height - 500.0).abs() < 1.0, "expected 500m hit across antimeridian, got {}", east_hit.height);

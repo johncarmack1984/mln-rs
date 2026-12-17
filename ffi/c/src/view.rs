@@ -20,9 +20,9 @@ use crate::generated::types::{
     MLN_PROJECTION_NAME_CAPACITY, MLN_VIEW_LOCATION_INFO_METERS_PER_PIXEL, MLN_VIEW_LOCATION_INFO_NORTH_DIRECTION,
     MLN_VIEW_LOCATION_INFO_OCCLUDED, MLN_VIEW_LOCATION_INFO_TERRAIN_ELEVATION, mln_camera, mln_camera_projection,
     mln_camera_projection_data, mln_diagnostic, mln_lat_lng, mln_logical_extent, mln_map, mln_map_view,
-    mln_map_viewport, mln_north_direction, mln_north_direction_data, mln_oblique_projection, mln_projection_definition,
-    mln_screen_point, mln_status, mln_view_bearing_result, mln_view_location_info, mln_view_location_info_fields,
-    mln_world_point,
+    mln_map_viewport, mln_north_direction, mln_north_direction_data, mln_oblique_projection, mln_projected_point,
+    mln_projection_definition, mln_screen_point, mln_status, mln_view_bearing_result, mln_view_location_info,
+    mln_view_location_info_fields, mln_world_point,
 };
 use crate::{abi, camera, geo};
 
@@ -217,7 +217,7 @@ pub(crate) unsafe extern "C" fn mln_map_pixels_for_lat_lngs(
     view: *const mln_map_view,
     coordinates: *const mln_lat_lng,
     coordinate_count: usize,
-    out_points: *mut mln_screen_point,
+    out_points: *mut mln_projected_point,
     out_diagnostic: *mut mln_diagnostic,
 ) -> mln_status {
     export!(out_diagnostic, {
@@ -228,9 +228,16 @@ pub(crate) unsafe extern "C" fn mln_map_pixels_for_lat_lngs(
         let coordinates = unsafe { geo::lat_lngs(coordinates, coordinate_count) }?;
         // SAFETY: the caller's contract.
         let converter = unsafe { converter_for(map, view) }?;
-        let points: Vec<mln_screen_point> = coordinates
+        let points: Vec<mln_projected_point> = coordinates
             .iter()
-            .map(|coordinate| geo::from_screen_point(converter.pixel_for_lat_lng(coordinate)))
+            .map(|coordinate| {
+                let projected = converter.pixel_for_lat_lng(coordinate);
+                mln_projected_point {
+                    point: geo::from_screen_point(projected.point),
+                    camera_distance: projected.camera_distance,
+                    occluded: projected.occluded,
+                }
+            })
             .collect();
         // SAFETY: the caller's contract: `out_points` has room for as many
         // points as there are coordinates.
@@ -496,15 +503,20 @@ mod tests {
 
     const NULL_DIAGNOSTIC: *mut mln_diagnostic = core::ptr::null_mut();
 
-    fn pixel(map: mln_map, view: *const mln_map_view, latitude: f64, longitude: f64) -> mln_screen_point {
-        let mut point = mln_screen_point { x: -1.0, y: -1.0 };
+    fn project(map: mln_map, view: *const mln_map_view, latitude: f64, longitude: f64) -> mln_projected_point {
+        let mut projected =
+            mln_projected_point { point: mln_screen_point { x: -1.0, y: -1.0 }, camera_distance: -1.0, occluded: true };
         let coordinate = mln_lat_lng { latitude, longitude };
         // SAFETY: a local output and a null diagnostic.
         let status = unsafe {
-            mln_map_pixels_for_lat_lngs(map, view, &raw const coordinate, 1, &raw mut point, NULL_DIAGNOSTIC)
+            mln_map_pixels_for_lat_lngs(map, view, &raw const coordinate, 1, &raw mut projected, NULL_DIAGNOSTIC)
         };
         assert_eq!(status, MLN_STATUS_OK);
-        point
+        projected
+    }
+
+    fn pixel(map: mln_map, view: *const mln_map_view, latitude: f64, longitude: f64) -> mln_screen_point {
+        project(map, view, latitude, longitude).point
     }
 
     fn get_snapshot(map: mln_map) -> crate::generated::types::mln_map_snapshot {
@@ -564,6 +576,45 @@ mod tests {
         );
 
         release_map(map);
+        release(runtime);
+    }
+
+    /// A projected point says whether its coordinate draws: on a pitched map,
+    /// by its distance in front of the camera, and on a globe, by whether the
+    /// globe hides it.
+    #[test]
+    fn a_projected_point_tells_a_coordinate_that_draws_from_one_that_does_not() {
+        let runtime = create();
+        let styled_map = |projection: &str, zoom: f64, pitch: f64| {
+            let map = create_map(runtime, &options(1.0));
+            let styled = Waiter::new();
+            let style = format!(
+                r#"{{"version":8,"projection":{{"type":"{projection}"}},"center":[-77,38],"zoom":{zoom},"pitch":{pitch},"sources":{{}},"layers":[]}}"#
+            );
+            // SAFETY: local arguments.
+            unsafe { mln_map_set_style(map, &style_text(&style), &raw const styled.descriptor, NULL_DIAGNOSTIC) };
+            assert_eq!(styled.status(), MLN_STATUS_OK);
+            map
+        };
+
+        let pitched = styled_map("mercator", 18.0, 60.0);
+        let center = project(pitched, core::ptr::null(), 38.0, -77.0);
+        assert_relative_eq!(center.camera_distance, 1.0, max_relative = 1e-9);
+        assert!(!center.occluded);
+        let behind = project(pitched, core::ptr::null(), 37.9, -77.0);
+        assert!(behind.camera_distance < 0.0);
+        assert!(!behind.occluded);
+        release_map(pitched);
+
+        let globe = styled_map("globe", 2.0, 0.0);
+        let near_side = project(globe, core::ptr::null(), 38.0, -77.0);
+        assert_relative_eq!(near_side.camera_distance, 1.0, max_relative = 1e-9);
+        assert!(!near_side.occluded);
+        let far_side = project(globe, core::ptr::null(), -38.0, 103.0);
+        assert!(far_side.camera_distance > 1.0);
+        assert!(far_side.occluded);
+        release_map(globe);
+
         release(runtime);
     }
 

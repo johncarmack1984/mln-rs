@@ -1337,6 +1337,24 @@ impl View {
         self.clip_point_at(lat_lng, 0.0)
     }
 
+    /// The screen point of a location `height` meters above sea level, and how
+    /// far in front of the camera's eye plane it lies, over the camera's
+    /// distance to its center: zero or less behind the camera, where the
+    /// point is the location's mirror image through the camera. Both are
+    /// zero while the size is empty.
+    #[must_use]
+    pub(crate) fn lat_lng_to_screen_coordinate_and_depth_at(
+        &self,
+        lat_lng: &LatLng,
+        height: f64,
+    ) -> (ScreenCoordinate, f64) {
+        if self.params().size.is_empty() {
+            return (ScreenCoordinate::new(0.0, 0.0), 0.0);
+        }
+        let (point, clip) = self.clip_point_at(lat_lng, height);
+        (point, clip.w / self.camera_to_center_distance())
+    }
+
     /// Top-left pixel and homogeneous clip position, both zero for an empty view.
     fn clip_point_at(&self, lat_lng: &LatLng, height: f64) -> (ScreenCoordinate, DVec4) {
         if self.params().size.is_empty() {
@@ -1389,11 +1407,19 @@ impl View {
     /// hides nothing.
     #[must_use]
     pub(crate) fn is_location_occluded(&self, lat_lng: &LatLng) -> bool {
+        self.is_location_occluded_at(lat_lng, 0.0)
+    }
+
+    /// Whether the globe hides a location `height` meters above sea level
+    /// from the camera: its horizon hides a location on the surface, and only
+    /// the planet itself hides a raised one, which can draw past the horizon.
+    /// A Mercator view hides nothing.
+    #[must_use]
+    pub(crate) fn is_location_occluded_at(&self, lat_lng: &LatLng, height: f64) -> bool {
         if self.params().size.is_empty() || !self.is_globe() {
             return false;
         }
-        let surface = VerticalPerspectiveProjection::surface_vector(lat_lng);
-        self.globe_clipping_plane().dot(surface.extend(1.0)) < 0.0
+        VerticalPerspectiveProjection::hides(self, lat_lng, height)
     }
 
     /// The tile coordinate under a screen point (y down) at `at_zoom`.

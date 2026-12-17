@@ -143,7 +143,7 @@ fn a_pixel_meets_the_drawn_ground_and_its_location_stands_on_it() {
     for pixel in &pixels {
         let location = map.lat_lng_for_pixel(pixel, WrapMode::Unwrapped).unwrap();
         let height = ridge.surface_at(world(&location)).unwrap();
-        assert_same_pixel(*pixel, map.pixel_for_lat_lng(&location), 0.01);
+        assert_same_pixel(*pixel, map.pixel_for_lat_lng(&location).point, 0.01);
         if height > 100.0 {
             on_the_ridge += 1;
             let sea_level = view.lat_lng_to_screen_coordinate(&location);
@@ -177,7 +177,7 @@ fn where_no_ground_was_drawn_the_plane_through_the_center_stands_in() {
             // Above the plane's horizon, at pitch 85, the line of sight meets
             // it nowhere.
             if pitch < 80.0 {
-                assert_same_pixel(pixel, map.pixel_for_lat_lng(&actual), 1e-6);
+                assert_same_pixel(pixel, map.pixel_for_lat_lng(&actual).point, 1e-6);
                 let sea_level = on_plane(view, &pixel, 0.0);
                 assert!((sea_level.latitude() - actual.latitude()).abs() > 1e-3, "{pixel:?} meets sea level");
             }
@@ -224,10 +224,10 @@ fn a_projection_converts_on_the_ground_it_is_given() {
     for pixel in lower_half() {
         let expected = map.lat_lng_for_pixel(&pixel, WrapMode::Unwrapped).unwrap();
         assert_eq!(expected, from_map.lat_lng_for_pixel(&pixel, WrapMode::Unwrapped).unwrap());
-        assert_eq!(map.pixel_for_lat_lng(&expected), from_map.pixel_for_lat_lng(&expected));
+        assert_eq!(map.pixel_for_lat_lng(&expected).point, from_map.pixel_for_lat_lng(&expected).point);
         let on_ground = grounded.lat_lng_for_pixel(&pixel, WrapMode::Unwrapped).unwrap();
         assert_same_place(expected, on_ground, 1e-9);
-        assert_same_pixel(pixel, grounded.pixel_for_lat_lng(&expected), 0.01);
+        assert_same_pixel(pixel, grounded.pixel_for_lat_lng(&expected).point, 0.01);
 
         let sea_level = on_plane(state_view, &pixel, 0.0);
         assert_same_place(sea_level, flat.lat_lng_for_pixel(&pixel, WrapMode::Unwrapped).unwrap(), 1e-9);
@@ -342,8 +342,8 @@ fn without_terrain_conversions_are_unchanged() {
                 assert_eq!(expected, from_map.lat_lng_for_pixel(&pixel, wrap_mode).unwrap(), "{camera:?}");
                 let location = expected.wrapped();
                 let expected = view.lat_lng_to_screen_coordinate_at(&view.lat_lng_near_center(&location), 0.0);
-                assert_eq!(expected, map.pixel_for_lat_lng(&location), "{camera:?}");
-                assert_eq!(expected, from_map.pixel_for_lat_lng(&location), "{camera:?}");
+                assert_eq!(expected, map.pixel_for_lat_lng(&location).point, "{camera:?}");
+                assert_eq!(expected, from_map.pixel_for_lat_lng(&location).point, "{camera:?}");
             }
         }
     }
@@ -369,7 +369,7 @@ fn a_globe_view_converts_on_its_ground() {
         let moved =
             (on_ground.latitude() - at_sea_level.latitude()).hypot(on_ground.longitude() - at_sea_level.longitude());
         assert!(moved > 1e-4, "{pixel:?} meets the ground {moved} degrees from sea level");
-        assert_same_pixel(pixel, globe.pixel_for_lat_lng(&on_ground), 0.01);
+        assert_same_pixel(pixel, globe.pixel_for_lat_lng(&on_ground).point, 0.01);
     }
 }
 
@@ -404,7 +404,7 @@ fn a_pixel_on_a_polar_cap_converts_on_sea_level() {
         on_the_cap += 1;
         let location = globe.lat_lng_for_pixel(&pixel, WrapMode::Unwrapped).unwrap();
         assert_same_place(sea_level, location, 1e-9);
-        assert_same_pixel(pixel, globe.pixel_for_lat_lng(&location), 0.01);
+        assert_same_pixel(pixel, globe.pixel_for_lat_lng(&location).point, 0.01);
     }
     assert!(on_the_cap > 4, "{on_the_cap} pixels on the cap");
 }
@@ -451,7 +451,7 @@ fn a_fit_over_terrain_shows_the_locations_as_high_as_the_center_inside_the_paddi
             continue;
         }
         let corners = [bounds().northwest(), bounds().northeast(), bounds().southeast(), bounds().southwest()];
-        let pixels = corners.map(|corner| map.pixel_for_lat_lng(&corner));
+        let pixels = corners.map(|corner| map.pixel_for_lat_lng(&corner).point);
         let (left, top) = (padding.left(), padding.top());
         let (right, bottom) = (512.0 - padding.right(), 512.0 - padding.bottom());
         for pixel in pixels {

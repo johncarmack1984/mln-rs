@@ -27,7 +27,8 @@ use crate::camera::transform::{
 use crate::camera::{
     ApparentZoom, Camera, CameraDelta, CameraError, CameraFitArea, CameraFitOptions, CameraFitUpdate, CameraLimits,
     CameraOptions, CameraSettingsOptions, CameraUpdate, Elevation, LogicalExtent, MercatorZoom, PaddingKeep,
-    ProjectionResolver, TileOptions, TransformState, ViewConverter, ViewProjection, Viewport, ViewportOptions, fit,
+    ProjectedLocation, ProjectionResolver, TileOptions, TransformState, ViewConverter, ViewProjection, Viewport,
+    ViewportOptions, fit,
 };
 use crate::context::Context;
 use crate::exec::event_queue::{EventQueue, Waker};
@@ -1878,14 +1879,14 @@ impl Map {
 
     // MARK: - Projection
 
-    /// The screen point of `lat_lng`, in the copy of the world nearest the
+    /// Where `lat_lng` lands on screen, in the copy of the world nearest the
     /// camera's center, standing on the ground the map draws: over terrain,
     /// at the height the renderer drew the ground at there ([`Self::ground`]),
     /// or at the center's altitude where it drew none; on the flat map, at
     /// sea level. A location that nearer ground hides still has the point
     /// where its ground draws.
     #[must_use]
-    pub fn pixel_for_lat_lng(&self, lat_lng: &LatLng) -> ScreenCoordinate {
+    pub fn pixel_for_lat_lng(&self, lat_lng: &LatLng) -> ProjectedLocation {
         crate::camera::view_converter::pixel_for_lat_lng(self.transform.view(), self.ground().as_deref(), lat_lng)
     }
 

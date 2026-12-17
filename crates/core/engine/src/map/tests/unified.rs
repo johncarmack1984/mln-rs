@@ -178,7 +178,7 @@ fn headless_map_style_camera_projection_feature_state_and_target_not_ready() {
     assert!((map.camera().center.latitude() - 37.7749).abs() < 1e-4);
 
     let proj = map.view_converter();
-    let px = proj.pixel_for_lat_lng(&ll(37.7749, -122.4194));
+    let px = proj.pixel_for_lat_lng(&ll(37.7749, -122.4194)).point;
     assert!((px.x - 128.0).abs() < 1.0 && (px.y - 128.0).abs() < 1.0);
 
     let bounds = map.lat_lng_bounds_for_camera(&CameraOptions::default()).expect("bounds");

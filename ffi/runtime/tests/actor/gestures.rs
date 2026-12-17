@@ -82,7 +82,7 @@ fn the_recognizer_reads_a_runtime_map_in_its_registered_projection() {
     let (under, _) = map.camera_for_box(at(160.0, 32.0), at(224.0, 96.0)).unwrap();
     assert_abs_diff_eq!(56.25, under.latitude(), epsilon = 1e-6);
     assert_abs_diff_eq!(56.25, under.longitude(), epsilon = 1e-6);
-    let projected = map.view_converter(None).unwrap().pixel_for_lat_lng(&LatLng::new(56.25, 56.25).unwrap());
+    let projected = map.view_converter(None).unwrap().pixel_for_lat_lng(&LatLng::new(56.25, 56.25).unwrap()).point;
     assert_abs_diff_eq!(192.0, projected.x, epsilon = 1e-6);
     assert_abs_diff_eq!(64.0, projected.y, epsilon = 1e-6);
     let (min, max) = map.zoom_headroom();

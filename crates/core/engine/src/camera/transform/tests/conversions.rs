@@ -11,7 +11,8 @@ use mln_style::tile_id::CanonicalTileID;
 use rstest::rstest;
 
 use super::*;
-use crate::camera::{CameraProjection, TileProjector};
+use crate::camera::view_converter::pixel_for_lat_lng;
+use crate::camera::{CameraProjection, ProjectedLocation, TileProjector};
 use crate::tile::UnwrappedTileID;
 
 #[test]
@@ -23,21 +24,118 @@ fn the_integer_zoom_is_the_zoom_rounded_down() {
     }
 }
 
-#[test]
-fn a_location_behind_a_pitched_camera_draws_with_a_negative_w() {
+/// A 1000 by 1000 map pitched to look north across a street's width of
+/// ground, so that the ground a little south of the center is behind the
+/// camera.
+fn pitched_north() -> Transform {
     let mut transform = sized(1000, 1000);
-    let camera = |zoom| CameraOptions {
+    transform.jump_to(&CameraOptions {
         center: Some(ll(38.0, -77.0)),
-        zoom: Some(zoom),
-        pitch: Some(51.57),
+        zoom: Some(18.0),
+        pitch: Some(60.0),
         ..Default::default()
-    };
-    let location = ll(37.69, -76.76);
-    transform.jump_to(&camera(10.0));
-    assert!(transform.view().lat_lng_to_screen_coordinate_with_clip(&location).1.w > 0.0);
-    transform.jump_to(&camera(18.0));
-    let behind = ll(7.69, -76.76);
-    assert!(transform.view().lat_lng_to_screen_coordinate_with_clip(&behind).1.w < 0.0);
+    });
+    transform
+}
+
+fn projected(transform: &Transform, location: LatLng) -> ProjectedLocation {
+    pixel_for_lat_lng(transform.view(), None, &location)
+}
+
+#[test]
+fn a_location_behind_a_pitched_camera_has_no_screen_point() {
+    let transform = pitched_north();
+    let ahead = projected(&transform, ll(38.0005, -77.0));
+    assert!(ahead.camera_distance > 1.0, "{ahead:?}");
+    assert_eq!(Some(ahead.point), ahead.screen_point());
+
+    let behind = projected(&transform, ll(37.99, -77.0));
+    assert!(behind.camera_distance < 0.0, "{behind:?}");
+    assert_eq!(None, behind.screen_point());
+}
+
+/// The camera looks north, so a location to its southwest is down and to the
+/// left of the middle of the screen, where its mirror image is up and to the
+/// right.
+#[test]
+fn the_direction_to_a_location_behind_the_camera_points_away_from_its_mirror_image() {
+    let transform = pitched_north();
+    let middle = sc(500.0, 500.0);
+    let southwest = projected(&transform, ll(37.99, -77.01));
+    assert!(southwest.camera_distance < 0.0, "{southwest:?}");
+    assert!(southwest.point.x > middle.x && southwest.point.y < middle.y, "{southwest:?}");
+    let direction = southwest.direction_from(&middle).unwrap();
+    assert!(direction.x < 0.0 && direction.y > 0.0, "{direction:?}");
+    assert_relative_eq!(1.0, direction.x.hypot(direction.y), max_relative = 1e-12);
+
+    let south = projected(&transform, ll(37.99, -77.0)).direction_from(&middle).unwrap();
+    assert_abs_diff_eq!(0.0, south.x, epsilon = 1e-9);
+    assert_abs_diff_eq!(1.0, south.y, epsilon = 1e-9);
+}
+
+/// Walking south from beside the center to behind the camera, the direction
+/// to the walker never jumps, though their point leaves the top of the
+/// screen's plane and returns from its bottom.
+#[test]
+fn the_direction_to_a_location_turns_smoothly_as_it_passes_behind_the_camera() {
+    let transform = pitched_north();
+    let middle = sc(500.0, 500.0);
+    let walk: Vec<ProjectedLocation> =
+        (0..=200).map(|step| projected(&transform, ll(38.0 - f64::from(step) * 1e-4, -77.002))).collect();
+    assert!(walk[0].camera_distance > 0.0 && walk[200].camera_distance < 0.0);
+    for pair in walk.windows(2) {
+        let (from, to) = (pair[0].direction_from(&middle).unwrap(), pair[1].direction_from(&middle).unwrap());
+        assert!(from.x * to.x + from.y * to.y > 0.99, "{pair:?}");
+    }
+}
+
+#[test]
+fn a_location_that_draws_at_the_anchor_or_in_no_view_has_no_direction() {
+    let transform = pitched_north();
+    let center = projected(&transform, ll(38.0, -77.0));
+    assert_eq!(None, center.direction_from(&center.point));
+
+    let nowhere = projected(&new_transform(), ll(38.0, -77.0));
+    assert_eq!(ProjectedLocation { point: sc(0.0, 0.0), camera_distance: 0.0, occluded: false }, nowhere);
+    assert_eq!(None, nowhere.screen_point());
+    assert_eq!(None, nowhere.direction_from(&sc(1.0, 1.0)));
+}
+
+/// The camera's distance to a location is in units of its distance to the
+/// center, whatever the size, zoom, pitch, padding or projection.
+#[rstest]
+#[case::overhead(false, 0.0)]
+#[case::pitched(false, 60.0)]
+#[case::globe(true, 0.0)]
+#[case::pitched_globe(true, 45.0)]
+fn the_center_is_at_a_camera_distance_of_one(#[case] on_globe: bool, #[case] pitch: f64) {
+    let center = ll(38.0, -77.0);
+    let mut transform = if on_globe { globe(center, 3.0, 30.0, pitch) } else { sized(1000, 600) };
+    for zoom in [3.0, 12.0] {
+        transform.jump_to(&CameraOptions {
+            center: Some(center),
+            zoom: Some(zoom),
+            pitch: Some(pitch),
+            bearing: Some(30.0),
+            ..Default::default()
+        });
+        assert_relative_eq!(1.0, projected(&transform, center).camera_distance, max_relative = 1e-9);
+        transform.set_padding(&insets(100.0, 0.0, 0.0, 50.0), PaddingKeep::Center);
+        assert_relative_eq!(1.0, projected(&transform, center).camera_distance, max_relative = 1e-9);
+        transform.set_padding(&insets(0.0, 0.0, 0.0, 0.0), PaddingKeep::Center);
+    }
+}
+
+#[test]
+fn the_globe_occludes_a_location_on_its_far_side() {
+    let transform = square_globe(ll(0.0, 0.0), 2.0);
+    let near = projected(&transform, ll(10.0, 10.0));
+    assert!(!near.occluded);
+    assert_eq!(Some(near.point), near.screen_point());
+
+    let far = projected(&transform, ll(10.0, 170.0));
+    assert!(far.occluded && far.camera_distance > 1.0, "{far:?}");
+    assert_eq!(None, far.screen_point());
 }
 
 /// A location on another world copy converts to the screen and back on that

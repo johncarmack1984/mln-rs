@@ -526,11 +526,11 @@ static void every_camera_delta_field_follows_its_convention(void) {
 }
 
 static mln_screen_point projected_pixel(mln_map map, mln_lat_lng coordinate) {
-  mln_screen_point point = {0};
+  mln_projected_point projected = {0};
   MLN_TEST_OK(
-    mln_map_pixels_for_lat_lngs(map, NULL, &coordinate, 1, &point, NULL)
+    mln_map_pixels_for_lat_lngs(map, NULL, &coordinate, 1, &projected, NULL)
   );
-  return point;
+  return projected.point;
 }
 
 // Forwards a command's completion after copying the map snapshot. The
@@ -995,10 +995,11 @@ static void assert_region_framed(
   const double bottom = side - frame.bottom;
   bool touching = false;
   for (size_t index = 0; index < 4; index += 1) {
-    mln_screen_point point = {0};
-    MLN_TEST_OK(
-      mln_map_pixels_for_lat_lngs(map, NULL, &corners[index], 1, &point, NULL)
-    );
+    mln_projected_point projected = {0};
+    MLN_TEST_OK(mln_map_pixels_for_lat_lngs(
+      map, NULL, &corners[index], 1, &projected, NULL
+    ));
+    const mln_screen_point point = projected.point;
     TEST_ASSERT_TRUE_MESSAGE(point.x >= left - 1e-6, label);
     TEST_ASSERT_TRUE_MESSAGE(point.x <= right + 1e-6, label);
     TEST_ASSERT_TRUE_MESSAGE(point.y >= top - 1e-6, label);

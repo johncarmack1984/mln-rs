@@ -11,6 +11,51 @@ use crate::camera::{Camera, Elevation, MapView, View};
 use crate::geo::ScreenCoordinate;
 use crate::map::map::Map;
 
+/// Where a location lands on a view's screen
+/// ([`ViewConverter::pixel_for_lat_lng`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ProjectedLocation {
+    /// Where the location draws, in logical pixels from the view's top-left
+    /// corner. Behind the camera, where nothing draws, it is the location's
+    /// mirror image through the camera. It can be infinite or NaN where
+    /// `camera_distance` is zero.
+    pub point: ScreenCoordinate,
+    /// How far in front of the camera's eye plane the location lies, over
+    /// the camera's distance to its center: 1 at the center, and zero or less
+    /// behind the camera.
+    pub camera_distance: f64,
+    /// Whether the globe hides the location from the camera.
+    pub occluded: bool,
+}
+
+impl ProjectedLocation {
+    /// The point, where the location has one on screen: `None` behind the
+    /// camera and where the globe hides it. The point can lie outside the
+    /// view's bounds.
+    #[must_use]
+    pub fn screen_point(&self) -> Option<ScreenCoordinate> {
+        (self.camera_distance > 0.0 && !self.occluded).then_some(self.point)
+    }
+
+    /// The unit vector on screen from `anchor` toward the location, which
+    /// turns continuously as the location passes behind the camera. `None`
+    /// where the location draws at `anchor` or lies in the camera's eye
+    /// plane.
+    #[must_use]
+    pub fn direction_from(&self, anchor: &ScreenCoordinate) -> Option<Point<f64>> {
+        let side = if self.camera_distance > 0.0 {
+            1.0
+        } else if self.camera_distance < 0.0 {
+            -1.0
+        } else {
+            return None;
+        };
+        let (x, y) = (side * (self.point.x - anchor.x), side * (self.point.y - anchor.y));
+        let length = x.hypot(y);
+        (length.is_finite() && length > 0.0).then(|| Point::new(x / length, y / length))
+    }
+}
+
 /// Converts between geographic coordinates and screen points for one camera and
 /// size, without a map: on the ground a renderer drew of a terrain
 /// ([`with_ground`](Self::with_ground)), or else on the flat map. It holds only
@@ -69,11 +114,11 @@ impl ViewConverter {
         }
     }
 
-    /// The screen point of `lat_lng`, in the copy of the world nearest the
+    /// Where `lat_lng` lands on screen, in the copy of the world nearest the
     /// camera's center: standing on the projection's ground, or at sea
     /// level on the flat map ([`Map::pixel_for_lat_lng`]).
     #[must_use]
-    pub fn pixel_for_lat_lng(&self, lat_lng: &LatLng) -> ScreenCoordinate {
+    pub fn pixel_for_lat_lng(&self, lat_lng: &LatLng) -> ProjectedLocation {
         pixel_for_lat_lng(&self.view, self.ground.as_deref(), lat_lng)
     }
 
@@ -163,11 +208,11 @@ impl ViewConverter {
         self.view.bearing_for_heading_at(lat_lng, heading_deg)
     }
 
-    /// Whether the globe hides `lat_lng` from the camera; a Mercator view
-    /// hides nothing.
+    /// Whether the globe hides `lat_lng`, standing on the projection's
+    /// ground, from the camera; a Mercator view hides nothing.
     #[must_use]
     pub fn is_location_occluded(&self, lat_lng: &LatLng) -> bool {
-        self.view.is_location_occluded(lat_lng)
+        self.pixel_for_lat_lng(lat_lng).occluded
     }
 
     /// The location under `pixel`: on the projection's ground, or on the
@@ -268,14 +313,15 @@ impl ViewConverter {
     }
 }
 
-/// The screen point (y down) of `lat_lng` in `view`, in the copy of the world
+/// Where `lat_lng` lands on `view`'s screen (y down), in the copy of the world
 /// nearest its center: standing on `ground`, the ground a renderer drew of a
 /// terrain ([`View::drawn_height_at`]), or at sea level
 /// without one.
-pub(crate) fn pixel_for_lat_lng(view: &View, ground: Option<&dyn Elevation>, lat_lng: &LatLng) -> ScreenCoordinate {
+pub(crate) fn pixel_for_lat_lng(view: &View, ground: Option<&dyn Elevation>, lat_lng: &LatLng) -> ProjectedLocation {
     let lat_lng = view.lat_lng_near_center(lat_lng);
     let height = ground.map_or(0.0, |g| view.drawn_height_at(&lat_lng, g).unwrap_or_else(|| view.center_altitude()));
-    view.lat_lng_to_screen_coordinate_at(&lat_lng, height)
+    let (point, camera_distance) = view.lat_lng_to_screen_coordinate_and_depth_at(&lat_lng, height);
+    ProjectedLocation { point, camera_distance, occluded: view.is_location_occluded_at(&lat_lng, height) }
 }
 
 /// The location under `pixel` (y down) in `view`: on `ground`

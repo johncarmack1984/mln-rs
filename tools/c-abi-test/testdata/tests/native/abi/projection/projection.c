@@ -18,11 +18,11 @@ static void set_projection_name(
 static mln_screen_point projected_pixel(
   mln_map map, const mln_map_view* view, mln_lat_lng coordinate
 ) {
-  mln_screen_point point = {0};
+  mln_projected_point projected = {0};
   MLN_TEST_OK(
-    mln_map_pixels_for_lat_lngs(map, view, &coordinate, 1, &point, NULL)
+    mln_map_pixels_for_lat_lngs(map, view, &coordinate, 1, &projected, NULL)
   );
-  return point;
+  return projected.point;
 }
 
 // Null view converts for the map's current view, agreeing with its snapshot's
@@ -85,7 +85,7 @@ static void null_view_converts_for_the_maps_view(void) {
   ));
 
   mln_test_destroy_map(map);
-  mln_screen_point point = {0};
+  mln_projected_point point = {0};
   MLN_TEST_INVALID_STATE(
     mln_map_pixels_for_lat_lngs(map, NULL, &origin, 1, &point, NULL)
   );
@@ -262,14 +262,14 @@ static mln_status submit_view(
   (void)context;
   const view_call* call = descriptor;
   const mln_lat_lng origin = {0.0, 0.0};
-  mln_screen_point point = {-1.0, -2.0};
+  mln_projected_point projected = {.point = {-1.0, -2.0}};
   const mln_status status = mln_map_pixels_for_lat_lngs(
-    call->map, call->null_view ? NULL : &call->view, &origin, 1, &point,
+    call->map, call->null_view ? NULL : &call->view, &origin, 1, &projected,
     diagnostic
   );
   if (status != MLN_STATUS_OK) {
-    TEST_ASSERT_EQUAL_DOUBLE(-1.0, point.x);
-    TEST_ASSERT_EQUAL_DOUBLE(-2.0, point.y);
+    TEST_ASSERT_EQUAL_DOUBLE(-1.0, projected.point.x);
+    TEST_ASSERT_EQUAL_DOUBLE(-2.0, projected.point.y);
   }
   return status;
 }
@@ -366,7 +366,54 @@ static void a_globe_view_hides_the_far_side(void) {
     );
     TEST_ASSERT_EQUAL_UINT32(MLN_VIEW_LOCATION_INFO_OCCLUDED, info.fields);
     TEST_ASSERT_TRUE_MESSAGE(info.occluded, views[index].label);
+
+    const mln_lat_lng sides[] = {near_side, far_side};
+    mln_projected_point projected[2] = {0};
+    MLN_TEST_OK_MESSAGE(
+      mln_map_pixels_for_lat_lngs(map, &call.view, sides, 2, projected, NULL),
+      views[index].label
+    );
+    TEST_ASSERT_FALSE_MESSAGE(projected[0].occluded, views[index].label);
+    TEST_ASSERT_TRUE_MESSAGE(projected[1].occluded, views[index].label);
   }
+  mln_test_destroy_map(map);
+  mln_test_destroy_runtime(runtime);
+}
+
+// A view pitched to look north has its center at a camera distance of 1 and
+// the ground past it farther. A coordinate to the southwest is behind the
+// camera, where its point is a mirror image, up and to the right of the
+// center's.
+static void a_pitched_view_tells_a_coordinate_behind_the_camera_apart(void) {
+  mln_runtime runtime = mln_test_create_runtime();
+  mln_map map = mln_test_create_map(runtime);
+  mln_map_snapshot snapshot = {.size = sizeof(mln_map_snapshot)};
+  MLN_TEST_OK(mln_map_get_snapshot(map, &snapshot, NULL));
+
+  mln_map_view pitched = snapshot.view;
+  pitched.camera.center = (mln_lat_lng){38.0, -77.0};
+  pitched.camera.zoom = 18.0;
+  pitched.camera.pitch = 60.0;
+  const mln_lat_lng coordinates[] = {
+    {38.0, -77.0}, {38.0001, -77.0}, {37.9, -77.1}
+  };
+  mln_projected_point projected[3] = {0};
+  MLN_TEST_OK(
+    mln_map_pixels_for_lat_lngs(map, &pitched, coordinates, 3, projected, NULL)
+  );
+  const mln_projected_point center = projected[0];
+  const mln_projected_point ahead = projected[1];
+  const mln_projected_point behind = projected[2];
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 1.0, center.camera_distance);
+  TEST_ASSERT_GREATER_THAN_DOUBLE(1.0, ahead.camera_distance);
+  TEST_ASSERT_LESS_THAN_DOUBLE(center.point.y, ahead.point.y);
+  TEST_ASSERT_LESS_THAN_DOUBLE(0.0, behind.camera_distance);
+  TEST_ASSERT_GREATER_THAN_DOUBLE(center.point.x, behind.point.x);
+  TEST_ASSERT_LESS_THAN_DOUBLE(center.point.y, behind.point.y);
+  for (size_t index = 0; index < 3; index += 1) {
+    TEST_ASSERT_FALSE(projected[index].occluded);
+  }
+
   mln_test_destroy_map(map);
   mln_test_destroy_runtime(runtime);
 }
@@ -639,14 +686,14 @@ typedef struct view_thread_probe {
 
 static void view_foreign_thread(void* argument) {
   view_thread_probe* probe = argument;
-  mln_screen_point pixel = {0};
+  mln_projected_point projected = {0};
   probe->pixel_status = mln_map_pixels_for_lat_lngs(
     probe->map, &probe->view, &(mln_lat_lng){.latitude = 15.0, .longitude = 25.0},
-    1, &pixel, NULL
+    1, &projected, NULL
   );
   mln_lat_lng coordinate = {0};
   probe->coordinate_status = mln_map_lat_lngs_for_pixels(
-    probe->map, &probe->view, &pixel, 1, true, &coordinate, NULL
+    probe->map, &probe->view, &projected.point, 1, true, &coordinate, NULL
   );
   probe->round_trip_latitude = coordinate.latitude;
 }
@@ -680,10 +727,12 @@ static void conversions_reject_invalid_inputs_without_writing_outputs(void) {
   mln_runtime runtime = mln_test_create_runtime();
   mln_map map = mln_test_create_map(runtime);
   const mln_lat_lng coordinates[] = {{0.0, 0.0}, {10.0, 20.0}, {91.0, 0.0}};
-  mln_screen_point points[] = {{-1.0, -2.0}, {-3.0, -4.0}, {-5.0, -6.0}};
-  const mln_screen_point points_before[3] = {
-    {-1.0, -2.0}, {-3.0, -4.0}, {-5.0, -6.0}
-  };
+  mln_projected_point points[3] = {0};
+  points[0].point = (mln_screen_point){-1.0, -2.0};
+  points[1].point = (mln_screen_point){-3.0, -4.0};
+  points[2].point = (mln_screen_point){-5.0, -6.0};
+  mln_projected_point points_before[3];
+  memcpy(points_before, points, sizeof(points));
   MLN_TEST_INVALID(mln_map_pixels_for_lat_lngs(
     map, NULL, coordinates, 3, points, MLN_TEST_DIAGNOSTIC
   ));
@@ -858,6 +907,7 @@ MLN_TEST_GROUP {
   RUN_TEST(null_view_converts_for_the_maps_view);
   RUN_TEST(conversions_reject_invalid_views);
   RUN_TEST(a_globe_view_hides_the_far_side);
+  RUN_TEST(a_pitched_view_tells_a_coordinate_behind_the_camera_apart);
   RUN_TEST(a_mercator_view_hides_no_location);
   RUN_TEST(explicit_view_ignores_the_maps_constraints);
   RUN_TEST(unwrapped_conversion_preserves_world_copies);

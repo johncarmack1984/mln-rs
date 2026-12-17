@@ -44,7 +44,7 @@ pub(crate) use options::fit_camera_on;
 pub use options::{CameraFitArea, CameraFitUpdate, PaddingKeep, TileOptions, ViewportOptions, camera_for};
 #[doc(hidden)]
 pub use options::{set_tile_options, set_viewport};
-pub use view_converter::ViewConverter;
+pub use view_converter::{ProjectedLocation, ViewConverter};
 mod camera_pose;
 pub mod constants;
 pub(crate) mod tile_coordinate;

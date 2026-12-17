@@ -374,6 +374,24 @@ fn polar_view(pitch: f64, bearing: f64, center_altitude: f64) -> View {
     state.view().clone()
 }
 
+/// Ground that stands above the globe's horizon draws past it, so a location
+/// just past the horizon is occluded at sea level and not on a plateau,
+/// until the planet itself stands in the way.
+#[test]
+fn raised_ground_just_past_the_globe_s_horizon_is_not_occluded() {
+    use crate::camera::view_converter::pixel_for_lat_lng;
+
+    let view = polar_view(0.0, 0.0, 0.0);
+    let south = |tenths: u32| LatLng::new(84.0 - f64::from(tenths) * 0.1, 20.0).unwrap();
+    let horizon = (0..1000).find(|tenths| view.is_location_occluded(&south(*tenths))).unwrap();
+    let (just_past, far_past) = (south(horizon), south(horizon + 50));
+    let ground = high_plateau();
+
+    assert!(pixel_for_lat_lng(&view, None, &just_past).occluded);
+    assert!(!pixel_for_lat_lng(&view, Some(&ground), &just_past).occluded);
+    assert!(pixel_for_lat_lng(&view, Some(&ground), &far_past).occluded);
+}
+
 /// A plateau 1000 m high over all of Web Mercator's square, and nothing
 /// past it.
 fn high_plateau() -> Ground {
@@ -402,7 +420,7 @@ fn a_globe_ray_meets_a_polar_cap_at_sea_level() {
             let on =
                 crate::camera::view_converter::lat_lng_for_pixel(&view, Some(&ground), &pixel, WrapMode::Unwrapped)
                     .unwrap();
-            let back = crate::camera::view_converter::pixel_for_lat_lng(&view, Some(&ground), &on);
+            let back = crate::camera::view_converter::pixel_for_lat_lng(&view, Some(&ground), &on).point;
             let off = DVec2::new(back.x - pixel.x, back.y - pixel.y).length();
             assert!(off < 0.01, "{pixel:?} shows {on:?}, which comes back {off} px off");
             on_cap += 1;

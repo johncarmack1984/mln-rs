@@ -175,14 +175,15 @@ static void a_registered_projection_converts_and_releases_user_data(void) {
   TEST_ASSERT_EQUAL_STRING("test:planar-half-m", snapshot.view.projection.from);
   TEST_ASSERT_EQUAL_STRING("test:planar-half-m", snapshot.view.projection.to);
 
-  mln_screen_point pixel = {0};
+  mln_projected_point projected = {0};
   const mln_lat_lng target = {.latitude = 20.0, .longitude = 10.0};
   MLN_TEST_OK_MESSAGE(
     mln_map_pixels_for_lat_lngs(
-      map, NULL, &target, 1, &pixel, MLN_TEST_DIAGNOSTIC
+      map, NULL, &target, 1, &projected, MLN_TEST_DIAGNOSTIC
     ),
     mln_test_last_error()
   );
+  const mln_screen_point pixel = projected.point;
   mln_lat_lng back = {0};
   MLN_TEST_OK(
     mln_map_lat_lngs_for_pixels(map, NULL, &pixel, 1, true, &back, NULL)
@@ -228,7 +229,7 @@ static void a_registered_projection_converts_and_releases_user_data(void) {
   mln_map_snapshot bare_snapshot = {.size = sizeof(mln_map_snapshot)};
   MLN_TEST_OK(mln_map_get_snapshot(bare_map, &bare_snapshot, NULL));
   TEST_ASSERT_EQUAL_STRING("mercator", bare_snapshot.view.projection.from);
-  mln_screen_point bare_pixel = {0};
+  mln_projected_point bare_pixel = {0};
   MLN_TEST_OK_MESSAGE(
     mln_map_pixels_for_lat_lngs(
       bare_map, &bare_snapshot.view, &target, 1, &bare_pixel,

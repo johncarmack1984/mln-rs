@@ -59,8 +59,8 @@ fn a_projection_from_a_view_converts_in_its_registered_projection() {
     let projection = ViewConverter::from_view(&view).unwrap();
     let from_map = ViewConverter::new(&map);
     for lat_lng in [ll(70.0, 45.0), ll(75.0, 10.0), ll(66.0, 80.0)] {
-        let expected = from_map.pixel_for_lat_lng(&lat_lng);
-        let actual = projection.pixel_for_lat_lng(&lat_lng);
+        let expected = from_map.pixel_for_lat_lng(&lat_lng).point;
+        let actual = projection.pixel_for_lat_lng(&lat_lng).point;
         assert_abs_diff_eq!(actual.x, expected.x, epsilon = 1e-6);
         assert_abs_diff_eq!(actual.y, expected.y, epsilon = 1e-6);
         let back = projection.lat_lng_for_pixel(&actual, WrapMode::Unwrapped).unwrap();
@@ -81,7 +81,7 @@ fn a_kept_globe_view_draws_the_globe_and_the_maps_new_views_draw_flat() {
     let run_loop = Queue::<()>::new();
     let mut map = map(512, Vec::new(), &run_loop);
     let degree_of_latitude = |projection: &ViewConverter| {
-        projection.pixel_for_lat_lng(&ll(21.0, 10.0)).y - projection.pixel_for_lat_lng(&ll(20.0, 10.0)).y
+        projection.pixel_for_lat_lng(&ll(21.0, 10.0)).point.y - projection.pixel_for_lat_lng(&ll(20.0, 10.0)).point.y
     };
     map.load_style_json(&style("globe", [10.0, 20.0], 2.0));
     let kept = map.snapshot().view;
@@ -114,7 +114,7 @@ fn a_style_draws_in_the_registered_projection_it_names() {
     assert_eq!(ll(45.0, 45.0), view.center(WrapMode::Unwrapped));
 
     let projection = ViewConverter::from_view(&map.snapshot().view).unwrap();
-    let middle = projection.pixel_for_lat_lng(&ll(45.0, 45.0));
+    let middle = projection.pixel_for_lat_lng(&ll(45.0, 45.0)).point;
     assert_abs_diff_eq!(256.0, middle.x, epsilon = 1e-9);
     assert_abs_diff_eq!(256.0, middle.y, epsilon = 1e-9);
     let top_left = ScreenCoordinate::new(0.0, 0.0);
@@ -125,7 +125,7 @@ fn a_style_draws_in_the_registered_projection_it_names() {
         assert_abs_diff_eq!(90.0, top_left.latitude(), epsilon = 1e-6);
         assert_abs_diff_eq!(0.0, top_left.longitude(), epsilon = 1e-6);
     }
-    let bottom_right = map.pixel_for_lat_lng(&ll(0.0, 90.0));
+    let bottom_right = map.pixel_for_lat_lng(&ll(0.0, 90.0)).point;
     assert_abs_diff_eq!(512.0, bottom_right.x, epsilon = 1e-5);
     assert_abs_diff_eq!(512.0, bottom_right.y, epsilon = 1e-5);
 }
@@ -284,7 +284,7 @@ fn the_camera_for_a_polar_cap_centers_on_the_pole() {
     // view's bottom edge, as far inside as the box grew by how far its
     // edges curve between samples.
     map.jump_to(&camera);
-    let edge = map.pixel_for_lat_lng(&ll(60.0, -45.0));
+    let edge = map.pixel_for_lat_lng(&ll(60.0, -45.0)).point;
     assert!(500.0 < edge.y && edge.y <= 512.0, "{edge:?}");
 }
 
@@ -543,7 +543,7 @@ fn ground_hits_are_located_through_the_registered_projection() {
 
         let drawn = view.drawn_height_at(&location, &ground).unwrap();
         assert_abs_diff_eq!(hit.height, drawn, epsilon = 1e-3);
-        let back = crate::camera::view_converter::pixel_for_lat_lng(view, Some(&ground), &location);
+        let back = crate::camera::view_converter::pixel_for_lat_lng(view, Some(&ground), &location).point;
         assert_abs_diff_eq!(x, back.x, epsilon = 1e-4);
         assert_abs_diff_eq!(y, back.y, epsilon = 1e-4);
     }

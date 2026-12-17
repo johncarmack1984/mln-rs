@@ -5455,6 +5455,26 @@ pub struct mln_world_point {
     pub x: f64,
     pub y: f64,
 }
+/** Where a coordinate lands on a view's screen, as
+ mln_map_pixels_for_lat_lngs() reports it.
+
+ The coordinate draws at `point` when `camera_distance` is positive and
+ `occluded` is false. `point` can lie outside the map's bounds.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_projected_point {
+    /** Where the coordinate draws. Behind the camera, where nothing draws, it is
+ the coordinate's mirror image through the camera: seen from another screen
+ point, the coordinate lies in the direction away from `point`. It can be
+ infinite or NaN where `camera_distance` is zero.*/
+    pub point: mln_screen_point,
+    /** How far in front of the camera the coordinate lies along the camera's
+ line of sight, over the camera's distance to its center: 1 at the center,
+ more beyond it, and zero or less behind the camera.*/
+    pub camera_distance: f64,
+    /// Whether the globe hides the coordinate from the camera.
+    pub occluded: bool,
+}
 /// Whether the globe hides the location from the camera.
 pub const MLN_VIEW_LOCATION_INFO_OCCLUDED: mln_view_location_info_field = 1;
 /** Height of the terrain that the map drew, in meters above sea level with

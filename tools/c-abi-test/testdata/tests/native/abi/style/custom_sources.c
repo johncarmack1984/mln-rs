@@ -1203,14 +1203,15 @@ static void a_geometry_tile_is_cut_in_the_maps_registered_projection(void) {
   mln_test_render_fixture fixture = {0};
   TEST_ASSERT_TRUE(mln_test_render_fixture_create_offscreen(map, &fixture));
 
-  point_target target = {.fixture = &fixture};
+  mln_projected_point projected = {0};
   MLN_TEST_OK_MESSAGE(
     mln_map_pixels_for_lat_lngs(
       map, NULL, &(mln_lat_lng){.latitude = 30.0, .longitude = 10.0}, 1,
-      &target.point, MLN_TEST_DIAGNOSTIC
+      &projected, MLN_TEST_DIAGNOSTIC
     ),
     mln_test_last_error()
   );
+  point_target target = {.fixture = &fixture, .point = projected.point};
   TEST_ASSERT_TRUE(mln_test_style_render_until(
     &fixture, one_feature_at_point, &target, "the box at 10 E, 30 N"
   ));
