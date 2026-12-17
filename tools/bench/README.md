@@ -38,6 +38,7 @@ mise run bench:list                           # the scenarios and their question
 mise run bench:compare main                   # this checkout against main
 mise run bench:compare main -- --own-harness  # each side with its own harness
 mise run bench:fixtures                       # install the map data, once
+mise run bench:profile                        # write a profile for PGO
 ```
 
 `mise run bench` builds with the `benchmark` profile (`profile.toml`) and runs
@@ -481,6 +482,19 @@ share of the base. `noise` is a count's noise as a share of the base, or with
 rounds the tested time's adjusted p-value. `moved` marks a change beyond the
 noise, `more` or `less` of the metric; lower is better for every metric. The
 last line counts the marked changes; comparing a commit with itself gives none.
+
+## Profile-guided optimization
+
+`mise run bench:profile` builds `mln-bench` with the release profile and
+`-Cprofile-generate`, runs the scenarios as `mise run bench` does, and merges
+what they counted into `target/pgo/mln-bench.profdata` (`--out` writes it
+elsewhere). A release build reads it with `-Cprofile-use=<path>` in its
+`RUSTFLAGS`. The profile counts the libraries' code that the scenarios ran, so a
+build of another package over them, such as `mln-rs-c`, reads it too, with the
+same Rust, release profile and target.
+
+Profile every scenario: LLVM treats what the profile never ran as cold, so a
+scenario left out of it can get slower than with no profile at all.
 
 ## Adding a scenario
 

@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+#MISE description="Write a profile for profile-guided optimization from the benchmark scenarios (tools/bench/README.md)"
+#MISE depends=["bench:fixtures"]
+#USAGE flag "--out <path>" default="target/pgo/mln-bench.profdata" help="Where to write the merged profile"
+#USAGE arg "[args]..." var=#true help="Arguments to `mln-bench run`, such as `--filter`"
+set -euo pipefail
+source tools/dev-shell.sh
+eval "set -- ${usage_args:-}"
+
+# The profile's format must be the one this toolchain's LLVM reads, so the
+# merge uses the llvm-profdata of the toolchain's llvm-tools component.
+host=$(dev_shell rustc -vV | sed -n 's/^host: //p')
+profdata="$(dev_shell rustc --print sysroot)/lib/rustlib/$host/bin/llvm-profdata"
+[[ -x $profdata ]] || rustup component add llvm-tools-preview
+
+dir="$PWD/target/pgo"
+rm -rf "$dir/profraw"
+# The release profile, so that the profile matches the release builds that
+# read it. RUSTFLAGS replaces profile.toml's rustflags, so it repeats the cfg
+# the harness checks for. Each scenario's process writes its counts to the
+# directory as it exits, and the merge adds them up.
+RUSTFLAGS="--cfg mln_bench_fixed_hash -Cprofile-generate=$dir/profraw" CARGO_TARGET_DIR="$dir/build" \
+  dev_shell cargo run -q --release --config tools/bench/profile.toml -p mln-rs-bench -- run "$@"
+mkdir -p "$(dirname "$usage_out")"
+"$profdata" merge -o "$usage_out" "$dir"/profraw/*.profraw
+echo "wrote $usage_out"
