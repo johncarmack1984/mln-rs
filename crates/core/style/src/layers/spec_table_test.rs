@@ -147,6 +147,7 @@ pub(super) const SPEC_TABLES: [(&str, &PropertyTable, &[PropertyInfo]); 12] = [
             PropertyInfo::paint("heatmap-opacity").interpolated(),
             PropertyInfo::paint("heatmap-radius").data_driven().interpolated(),
             PropertyInfo::paint("heatmap-weight").data_driven().interpolated(),
+            PropertyInfo::layout("heatmap-geometry-mode"),
         ],
     ),
     (
@@ -241,6 +242,8 @@ pub(super) const SPEC_TABLES: [(&str, &PropertyTable, &[PropertyInfo]); 12] = [
             PropertyInfo::paint("color").interpolated(),
             PropertyInfo::paint("intensity").interpolated(),
             PropertyInfo::paint("shadow-intensity").interpolated(),
+            PropertyInfo::paint("ambient-color").interpolated(),
+            PropertyInfo::paint("ambient-intensity").interpolated(),
         ],
     ),
     (

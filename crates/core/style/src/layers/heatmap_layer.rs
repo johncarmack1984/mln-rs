@@ -1,6 +1,6 @@
-use crate::layer::{LayerTypeInfo, NoProperties, SourceKind, StyleLayerType};
-use crate::layers::heatmap_layer_properties::HeatmapPaintProperties;
-use crate::property::stage::Transitionable;
+use crate::layer::{LayerTypeInfo, SourceKind, StyleLayerType};
+use crate::layers::heatmap_layer_properties::{HeatmapLayoutProperties, HeatmapPaintProperties};
+use crate::property::stage::{Transitionable, Unevaluated};
 
 /// The `heatmap` layer type.
 pub struct Heatmap;
@@ -8,7 +8,7 @@ pub struct Heatmap;
 impl StyleLayerType for Heatmap {
     const INFO: LayerTypeInfo = LayerTypeInfo::borrowed("heatmap", SourceKind::Geometry, true);
 
-    type LayoutProperties = NoProperties;
+    type LayoutProperties = HeatmapLayoutProperties<Unevaluated>;
     type PaintProperties = HeatmapPaintProperties<Transitionable>;
     type Extra = ();
 }

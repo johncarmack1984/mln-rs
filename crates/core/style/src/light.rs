@@ -3,6 +3,7 @@ use std::sync::Arc;
 use crate::color::Color;
 use crate::conversion::{Convertible, Error};
 use crate::expression::Functions;
+use crate::interpolate::NO_NUMBER;
 use crate::layer::NoProperties;
 use crate::property::stage::{PropertySet, Stage, Transitionable};
 use crate::property::table::{self, InPlace, Properties, SetPropertyError, StyleProperty};
@@ -22,6 +23,14 @@ pub struct LightProperties<S: Stage = Transitionable> {
     pub intensity: S::Of<f32>,
     #[property(default = 0.0_f32)]
     pub shadow_intensity: S::Of<f32>,
+    /// [`Color::NONE`] until a style sets it: the ambient light then has the
+    /// light's `color`.
+    #[property(default = Color::NONE)]
+    pub ambient_color: S::Of<Color>,
+    /// [`NO_NUMBER`] until a style sets it: the ambient light's intensity is
+    /// then `1 - intensity`.
+    #[property(default = NO_NUMBER)]
+    pub ambient_intensity: S::Of<f32>,
 }
 
 /// The style's light.

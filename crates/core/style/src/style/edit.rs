@@ -18,12 +18,6 @@ use crate::terrain::Terrain;
 use crate::types::VisibilityType;
 
 /// A change to a style, which [`Style::apply`](crate::Style::apply) makes.
-// The variants' sizes differ by too little for the lint where pointers are
-// 32 bits wide.
-#[cfg_attr(
-    target_pointer_width = "64",
-    expect(clippy::large_enum_variant, reason = "an edit is made and applied at once, not stored")
-)]
 pub enum Edit {
     /// Adds `layer` below the layer `before`, or on top when `before` is
     /// `None` or names no layer.

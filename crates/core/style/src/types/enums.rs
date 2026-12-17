@@ -207,6 +207,19 @@ style_enum! {
 }
 
 style_enum! {
+    /// `heatmap-geometry-mode`: the most a line or a polygon is spread out as.
+    pub enum HeatmapGeometryModeType {
+        /// Every vertex as a point.
+        #[default]
+        Point => "point",
+        /// Lines and polygon outlines along their length.
+        Line => "line",
+        /// Lines along their length, and polygons over their area.
+        Polygon => "polygon",
+    }
+}
+
+style_enum! {
     pub enum HillshadeIlluminationAnchorType {
         #[default]
         Map => "map",

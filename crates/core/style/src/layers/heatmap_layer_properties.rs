@@ -7,7 +7,15 @@ use crate::expression::Functions;
 use crate::property::color_ramp::{
     ColorRampPropertyValue, convert_color_ramp_property_value,
 };
-use crate::property::stage::{PropertySet, Stage, Transitionable};
+use crate::property::stage::{PropertySet, Stage, Transitionable, Unevaluated};
+use crate::types::HeatmapGeometryModeType;
+/// The layout properties of a heatmap layer.
+#[derive(Clone, Debug, Default, PartialEq, PropertySet)]
+#[property_set(layout, crate = crate)]
+pub struct HeatmapLayoutProperties<S: Stage = Unevaluated> {
+    #[property(default = HeatmapGeometryModeType::Point)]
+    pub heatmap_geometry_mode: S::Of<HeatmapGeometryModeType>,
+}
 /// The paint properties of a heatmap layer.
 #[derive(Clone, Debug, Default, PartialEq, PropertySet)]
 #[property_set(paint, crate = crate)]
