@@ -45,6 +45,37 @@ struct DrawnTileStamp {
     dem: Option<(DataTileID, DemCoords, u64)>,
 }
 
+/// Effective ground surface in one cell of a normalized [`TileGroundStamp`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CellSurface {
+    Uncovered,
+    Flat,
+    Dem(DataTileID, u64),
+}
+
+/// Minimal tensor-product partition of the queried world box into
+/// [`CellSurface`] regions. Two terrain covers produce the same `SurfaceGrid`
+/// if and only if they define the same effective surface at every point in the
+/// box, making stamps invariant to terrain mesh LOD splits/merges even across
+/// DEM seams and partially covered frustum edges.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SurfaceGrid {
+    xs: SmallVec<[u64; 4]>,
+    ys: SmallVec<[u64; 4]>,
+    cells: SmallVec<[CellSurface; 4]>,
+}
+
+/// How [`TileGroundStamp`] identifies the ground surface over a tile's point
+/// bounds.
+#[derive(Clone, Debug, PartialEq)]
+enum StampCoverage {
+    /// Canonical minimal grid of effective DEM/flat/uncovered surfaces over
+    /// the queried box.
+    Grid(SurfaceGrid),
+    /// Full-globe antimeridian wrap or non-canonical DEM coordinate bindings.
+    Drawn(SmallVec<[DrawnTileStamp; 4]>),
+}
+
 /// Identity of the subset of a [`TerrainElevation`] surface that overlaps one
 /// tile's sampled points, so adding or dropping distant terrain tiles does not
 /// invalidate unaffected tiles' cached ground heights.
@@ -54,7 +85,7 @@ pub(crate) struct TileGroundStamp {
     exaggeration_bits: u32,
     valid_y_bits: (u64, u64),
     full_globe: bool,
-    tiles: SmallVec<[DrawnTileStamp; 4]>,
+    coverage: StampCoverage,
 }
 
 /// A terrain tile as a frame drew it.
@@ -169,6 +200,39 @@ fn drawn_tile_overlap_uv(
 
 fn drawn_tile_overlaps_box(id: OverscaledTileID, full_globe: bool, qx0: f64, qy0: f64, qx1: f64, qy1: f64) -> bool {
     drawn_tile_overlap_uv(id, full_globe, qx0, qy0, qx1, qy1).is_some()
+}
+
+/// Whether `dem` maps `tile` to its canonical sub-rectangle inside `dem.id`.
+fn is_canonical_dem_coords(tile: CanonicalTileID, dem: &DrawnDem) -> bool {
+    let dem_id = dem.id.canonical;
+    if tile.z < dem_id.z {
+        return false;
+    }
+    let dz = tile.z - dem_id.z;
+    if dz >= 32 {
+        return false;
+    }
+    let scale = 1.0 / (1u32 << dz) as f32;
+    let mask = (1u32 << dz) - 1;
+    let expected = DemCoords { scale, offset: [(tile.x & mask) as f32 * scale, (tile.y & mask) as f32 * scale] };
+    (tile.x >> dz) == dem_id.x && (tile.y >> dz) == dem_id.y && dem.coords == expected
+}
+
+/// World-square bounds `(x0, y0, x1, y1)` of a tile in its world copy.
+fn tile_world_bounds(id: OverscaledTileID) -> (f64, f64, f64, f64) {
+    let dtiles = (1u64 << id.canonical.z) as f64;
+    let dx0 = f64::from(id.wrap) + f64::from(id.canonical.x) / dtiles;
+    let dx1 = f64::from(id.wrap) + (f64::from(id.canonical.x) + 1.0) / dtiles;
+    let dy0 = f64::from(id.canonical.y) / dtiles;
+    let dy1 = (f64::from(id.canonical.y) + 1.0) / dtiles;
+    (dx0, dy0, dx1, dy1)
+}
+
+/// Whether `(x, y)` falls in the tile box `(dx0, dy0, dx1, dy1)` under
+/// [`TerrainElevation::drawn_tile_at`]'s half-open rule (closed on the bottom
+/// edge of the world `y == 1.0`).
+fn tile_box_contains(dx0: f64, dy0: f64, dx1: f64, dy1: f64, x: f64, y: f64) -> bool {
+    dx0 <= x && x < dx1 && dy0 <= y && (y < dy1 || (y == 1.0 && dy1 == 1.0))
 }
 
 /// Conservative min/max exaggerated elevation across every DEM texel that
@@ -357,31 +421,162 @@ impl TerrainElevation {
         range
     }
 
-    /// Identity of the drawn terrain tiles overlapping the inclusive tile-unit
-    /// bounding box `bounds = ([min_x, min_y], [max_x, max_y])` inside `tile`.
-    pub(crate) fn tile_stamp(&self, tile: UnwrappedTileID, bounds: ([i16; 2], [i16; 2])) -> TileGroundStamp {
+    /// World-square bounds `(qx0, qy0, qx1, qy1)` for inclusive tile-unit
+    /// `bounds` inside `tile`, with `y` clamped to `[0.0, 1.0]`.
+    fn query_world_box(tile: UnwrappedTileID, bounds: ([i16; 2], [i16; 2])) -> (f64, f64, f64, f64) {
         let tiles = (1u64 << tile.canonical.z) as f64;
         let extent = f64::from(mln_style::constants::EXTENT);
         let qx0 = f64::from(tile.wrap) + (f64::from(tile.canonical.x) + f64::from(bounds.0[0]) / extent) / tiles;
         let qx1 = f64::from(tile.wrap) + (f64::from(tile.canonical.x) + f64::from(bounds.1[0]) / extent) / tiles;
         let qy0 = ((f64::from(tile.canonical.y) + f64::from(bounds.0[1]) / extent) / tiles).clamp(0.0, 1.0);
         let qy1 = ((f64::from(tile.canonical.y) + f64::from(bounds.1[1]) / extent) / tiles).clamp(0.0, 1.0);
+        (qx0, qy0, qx1, qy1)
+    }
 
-        let mut matched: SmallVec<[DrawnTileStamp; 4]> = SmallVec::new();
-        for drawn in self.tiles.iter().filter(|drawn| drawn.drawn) {
-            if drawn_tile_overlaps_box(drawn.id, self.full_globe, qx0, qy0, qx1, qy1) {
-                let dem = drawn.dem.as_ref().map(|d| (d.id, d.coords, d.image_id));
-                matched.push(DrawnTileStamp { tile: drawn.id, dem });
+    /// Builds the minimal canonical [`SurfaceGrid`] over the closed world box
+    /// `[qx0, qx1] × [qy0, qy1]` from `matched`, returning `None` on full-globe
+    /// wrap or if any covering tile uses non-canonical DEM coordinates.
+    fn build_surface_grid(&self, matched: &[usize], qx0: f64, qy0: f64, qx1: f64, qy1: f64) -> Option<SurfaceGrid> {
+        struct MatchedTile {
+            idx: usize,
+            z: u8,
+            dx0: f64,
+            dy0: f64,
+            dx1: f64,
+            dy1: f64,
+        }
+        if self.full_globe || qx0 > qx1 || qy0 > qy1 {
+            return None;
+        }
+        let mut rects: SmallVec<[MatchedTile; 8]> = SmallVec::with_capacity(matched.len());
+        let mut xs: SmallVec<[f64; 16]> = SmallVec::new();
+        let mut ys: SmallVec<[f64; 16]> = SmallVec::new();
+        xs.push(qx0);
+        if qx1 != qx0 {
+            xs.push(qx1);
+        }
+        ys.push(qy0);
+        if qy1 != qy0 {
+            ys.push(qy1);
+        }
+        for &idx in matched {
+            let id = self.tiles[idx].id;
+            let (dx0, dy0, dx1, dy1) = tile_world_bounds(id);
+            rects.push(MatchedTile { idx, z: id.canonical.z, dx0, dy0, dx1, dy1 });
+            if dx0 > qx0 && dx0 < qx1 {
+                xs.push(dx0);
+            }
+            if dx1 > qx0 && dx1 < qx1 {
+                xs.push(dx1);
+            }
+            if dy0 > qy0 && dy0 < qy1 {
+                ys.push(dy0);
+            }
+            if dy1 > qy0 && dy1 < qy1 {
+                ys.push(dy1);
             }
         }
-        sort::sort_by(&mut matched, |a, b| a.tile.cmp(&b.tile));
+        sort::sort_by(&mut xs, f64::total_cmp);
+        xs.dedup();
+        sort::sort_by(&mut ys, f64::total_cmp);
+        ys.dedup();
+
+        let cols = xs.len();
+        let rows = ys.len();
+        let mut grid: SmallVec<[CellSurface; 16]> = SmallVec::with_capacity(rows * cols);
+        for &y in &ys {
+            for &x in &xs {
+                let mut best: Option<(usize, u8)> = None;
+                for rect in &rects {
+                    if tile_box_contains(rect.dx0, rect.dy0, rect.dx1, rect.dy1, x, y)
+                        && best.is_none_or(|(_, best_z)| rect.z > best_z)
+                    {
+                        best = Some((rect.idx, rect.z));
+                    }
+                }
+                let cell = match best {
+                    None => CellSurface::Uncovered,
+                    Some((idx, _)) => {
+                        let drawn = &self.tiles[idx];
+                        match &drawn.dem {
+                            None => CellSurface::Flat,
+                            Some(dem) => {
+                                if !is_canonical_dem_coords(drawn.id.canonical, dem) {
+                                    return None;
+                                }
+                                CellSurface::Dem(dem.id, dem.image_id)
+                            }
+                        }
+                    }
+                };
+                grid.push(cell);
+            }
+        }
+
+        // Drop redundant interior X breakpoints where adjacent columns match across all rows.
+        let mut kept_cols: SmallVec<[usize; 8]> = SmallVec::with_capacity(cols);
+        kept_cols.push(0);
+        for c in 1..cols {
+            let prev = *kept_cols.last().unwrap_or(&0);
+            if (0..rows).any(|r| grid[r * cols + c] != grid[r * cols + prev]) {
+                kept_cols.push(c);
+            }
+        }
+        // Drop redundant interior Y breakpoints where adjacent rows match across all kept columns.
+        let mut kept_rows: SmallVec<[usize; 8]> = SmallVec::with_capacity(rows);
+        kept_rows.push(0);
+        for r in 1..rows {
+            let prev = *kept_rows.last().unwrap_or(&0);
+            if kept_cols.iter().any(|&c| grid[r * cols + c] != grid[prev * cols + c]) {
+                kept_rows.push(r);
+            }
+        }
+
+        let mut cells = SmallVec::with_capacity(kept_rows.len() * kept_cols.len());
+        for &r in &kept_rows {
+            for &c in &kept_cols {
+                cells.push(grid[r * cols + c]);
+            }
+        }
+        Some(SurfaceGrid {
+            xs: kept_cols.into_iter().map(|c| xs[c].to_bits()).collect(),
+            ys: kept_rows.into_iter().map(|r| ys[r].to_bits()).collect(),
+            cells,
+        })
+    }
+
+    /// Identity of the drawn terrain tiles overlapping the inclusive tile-unit
+    /// bounding box `bounds = ([min_x, min_y], [max_x, max_y])` inside `tile`.
+    pub(crate) fn tile_stamp(&self, tile: UnwrappedTileID, bounds: ([i16; 2], [i16; 2])) -> TileGroundStamp {
+        let (qx0, qy0, qx1, qy1) = Self::query_world_box(tile, bounds);
+
+        let mut matched_indices: SmallVec<[usize; 8]> = SmallVec::new();
+        for (idx, drawn) in self.tiles.iter().enumerate() {
+            if drawn.drawn && drawn_tile_overlaps_box(drawn.id, self.full_globe, qx0, qy0, qx1, qy1) {
+                matched_indices.push(idx);
+            }
+        }
+        let coverage = if let Some(grid) = self.build_surface_grid(&matched_indices, qx0, qy0, qx1, qy1) {
+            StampCoverage::Grid(grid)
+        } else {
+            let mut matched: SmallVec<[DrawnTileStamp; 4]> = matched_indices
+                .into_iter()
+                .map(|idx| {
+                    let drawn = &self.tiles[idx];
+                    let dem = drawn.dem.as_ref().map(|d| (d.id, d.coords, d.image_id));
+                    DrawnTileStamp { tile: drawn.id, dem }
+                })
+                .collect();
+            sort::sort_by(&mut matched, |a, b| a.tile.cmp(&b.tile));
+            StampCoverage::Drawn(matched)
+        };
         let valid = self.world.valid_world_box();
         TileGroundStamp {
             unpack: self.unpack,
             exaggeration_bits: self.exaggeration.to_bits(),
             valid_y_bits: (valid.min.y.to_bits(), valid.max.y.to_bits()),
             full_globe: self.full_globe,
-            tiles: matched,
+            coverage,
         }
     }
 
@@ -1006,5 +1201,155 @@ mod tests {
         let (full_lo, full_hi) = ground.range_in_world_box(0.0, 0.0, 1.0, 1.0).expect("overlaps tile");
         assert!((full_lo - 100.0).abs() < 1.0, "expected full lo ~100 m, got {full_lo}");
         assert!((full_hi - 3000.0).abs() < 1.0, "expected full hi ~3000 m, got {full_hi}");
+    }
+
+    /// Terrain mesh splits/merges over the same canonical DEM(s) keep
+    /// `tile_stamp` unchanged, while DEM content changes or filling an
+    /// uncovered corner invalidate it.
+    #[test]
+    fn tile_stamp_collapses_mesh_lod_over_same_dems() {
+        use crate::tile::dem_data::DEMData;
+
+        let make_dem = |bias: f32| {
+            let dim = 8usize;
+            let mut pixels = vec![0u8; dim * dim * 4];
+            for y in 0..dim {
+                for x in 0..dim {
+                    let h = bias + (x as f32) * 20.0 + (y as f32) * 35.0;
+                    let v = (h + 32768.0).clamp(0.0, 65535.99);
+                    let start = (y * dim + x) * 4;
+                    pixels[start..start + 4].copy_from_slice(&[
+                        (v / 256.0).floor() as u8,
+                        (v % 256.0).floor() as u8,
+                        ((v - v.floor()) * 256.0).floor() as u8,
+                        255,
+                    ]);
+                }
+            }
+            let image = PremultipliedImage::from_vec(mln_style::size::Size::new(dim as u32, dim as u32), pixels);
+            DEMData::new(&image, RasterEncoding::Terrarium).expect("valid DEM")
+        };
+        let drawn = |tz: u8, tx: u32, ty: u32, dem_id: CanonicalTileID, dem: &DEMData| {
+            let dz = tz - dem_id.z;
+            let scale = 1.0 / (1u32 << dz) as f32;
+            let mask = (1u32 << dz) - 1;
+            let coords = DemCoords { scale, offset: [(tx & mask) as f32 * scale, (ty & mask) as f32 * scale] };
+            let (min, max) = dem.range();
+            DrawnTile {
+                id: OverscaledTileID::new(tz, 0, CanonicalTileID::new(tz, tx, ty)),
+                dem: Some(DrawnDem {
+                    id: DataTileID::new(dem_id.z, dem_id),
+                    image: Arc::clone(dem.shared_image()),
+                    image_id: dem.image_id(),
+                    dim: dem.dim as u32,
+                    coords,
+                    min,
+                    max,
+                }),
+                drawn: true,
+            }
+        };
+        let build = |tiles| {
+            TerrainElevation::of_drawn(
+                tiles,
+                DemUnpack::of(RasterEncoding::Terrarium),
+                1.1,
+                WorldMapping::default(),
+                false,
+            )
+        };
+
+        let dem_a = make_dem(100.0);
+        let dem_a_updated = make_dem(200.0);
+        let dem_b = make_dem(500.0);
+        let dem_a_id = CanonicalTileID::new(12, 654, 1583);
+        let dem_b_id = CanonicalTileID::new(12, 655, 1583);
+
+        // Coarse z16 vs split z17 terrain tiles all reading dem_a.
+        let g_coarse = build(vec![
+            drawn(16, 10478, 25334, dem_a_id, &dem_a),
+            drawn(16, 10478, 25335, dem_a_id, &dem_a),
+            drawn(16, 10479, 25334, dem_a_id, &dem_a),
+            drawn(16, 10479, 25335, dem_a_id, &dem_a),
+        ]);
+        let g_split = build(vec![
+            drawn(16, 10478, 25334, dem_a_id, &dem_a),
+            drawn(16, 10478, 25335, dem_a_id, &dem_a),
+            drawn(17, 20958, 50668, dem_a_id, &dem_a),
+            drawn(17, 20959, 50668, dem_a_id, &dem_a),
+            drawn(17, 20958, 50669, dem_a_id, &dem_a),
+            drawn(17, 20959, 50669, dem_a_id, &dem_a),
+            drawn(16, 10479, 25335, dem_a_id, &dem_a),
+        ]);
+        let g_changed = build(vec![
+            drawn(16, 10478, 25334, dem_a_id, &dem_a_updated),
+            drawn(16, 10478, 25335, dem_a_id, &dem_a_updated),
+            drawn(16, 10479, 25334, dem_a_id, &dem_a_updated),
+            drawn(16, 10479, 25335, dem_a_id, &dem_a_updated),
+        ]);
+
+        let tile = UnwrappedTileID::with_wrap(0, CanonicalTileID::new(17, 20957, 50669));
+        let bounds = ([-256, -256], [8448, 8448]);
+        assert_eq!(
+            g_coarse.tile_stamp(tile, bounds),
+            g_split.tile_stamp(tile, bounds),
+            "mesh LOD split over same DEM keeps stamp"
+        );
+        assert_ne!(
+            g_coarse.tile_stamp(tile, bounds),
+            g_changed.tile_stamp(tile, bounds),
+            "new DEM image_id invalidates stamp"
+        );
+
+        // Tile straddling the seam between dem_a (x=654) and dem_b (x=655).
+        let seam_tile = UnwrappedTileID::with_wrap(0, CanonicalTileID::new(17, 20959, 50669));
+        let g_seam_1 = build(vec![
+            drawn(16, 10479, 25334, dem_a_id, &dem_a),
+            drawn(16, 10479, 25335, dem_a_id, &dem_a),
+            drawn(16, 10480, 25334, dem_b_id, &dem_b),
+            drawn(16, 10480, 25335, dem_b_id, &dem_b),
+        ]);
+        let g_seam_2 = build(vec![
+            drawn(17, 20958, 50668, dem_a_id, &dem_a),
+            drawn(17, 20959, 50668, dem_a_id, &dem_a),
+            drawn(17, 20958, 50669, dem_a_id, &dem_a),
+            drawn(17, 20959, 50669, dem_a_id, &dem_a),
+            drawn(16, 10479, 25335, dem_a_id, &dem_a),
+            drawn(16, 10480, 25334, dem_b_id, &dem_b),
+            drawn(16, 10480, 25335, dem_b_id, &dem_b),
+        ]);
+        assert_eq!(
+            g_seam_1.tile_stamp(seam_tile, bounds),
+            g_seam_2.tile_stamp(seam_tile, bounds),
+            "mesh LOD split over same pair of disjoint DEMs keeps stamp"
+        );
+
+        // Partial coverage (NE corner uncovered): mesh split inside covered area
+        // still keeps the stamp equal, while filling the uncovered corner invalidates it.
+        let g_partial_1 = build(vec![
+            drawn(16, 10478, 25334, dem_a_id, &dem_a),
+            drawn(16, 10478, 25335, dem_a_id, &dem_a),
+            drawn(17, 20958, 50669, dem_a_id, &dem_a),
+            drawn(17, 20958, 50670, dem_a_id, &dem_a),
+        ]);
+        let g_partial_2 = build(vec![
+            drawn(16, 10478, 25334, dem_a_id, &dem_a),
+            drawn(17, 20956, 50670, dem_a_id, &dem_a),
+            drawn(17, 20957, 50670, dem_a_id, &dem_a),
+            drawn(17, 20956, 50671, dem_a_id, &dem_a),
+            drawn(17, 20957, 50671, dem_a_id, &dem_a),
+            drawn(17, 20958, 50669, dem_a_id, &dem_a),
+            drawn(17, 20958, 50670, dem_a_id, &dem_a),
+        ]);
+        assert_eq!(
+            g_partial_1.tile_stamp(tile, bounds),
+            g_partial_2.tile_stamp(tile, bounds),
+            "partial cover mesh split keeps stamp"
+        );
+        assert_ne!(
+            g_partial_1.tile_stamp(tile, bounds),
+            g_coarse.tile_stamp(tile, bounds),
+            "filling uncovered corner invalidates stamp"
+        );
     }
 }
