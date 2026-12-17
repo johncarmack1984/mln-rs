@@ -1039,17 +1039,18 @@ pub trait Gpu {
     /// [`create_shader`](Self::create_shader) of it, for a caller that
     /// expects to draw with it: returns the part of the compile the backend
     /// does off the calling thread, as a job for the caller to run on
-    /// another thread, or `None` where it has none, as by default. A later
-    /// `create_shader` of `key` takes what the job made, waiting for it only
-    /// while it runs, and compiles as it would have without it where the job
-    /// hasn't started or the caller dropped it. Either way it fails as it
-    /// would have without the job.
+    /// another thread, or `None` where it has none, as by default, or where
+    /// its API compiles on threads of its own once the call returns. A
+    /// later `create_shader` of `key` takes what the compile made, waiting
+    /// for it only while it runs, and compiles as it would have without it
+    /// where the job hasn't started or the caller dropped it. Either way it
+    /// fails as it would have without the call.
     fn prepare_shader(&mut self, _key: &ShaderKey) -> Option<CompileJob> {
         None
     }
-    /// Whether [`prepare_shader`](Self::prepare_shader) returns jobs, which
-    /// a caller works out the keys of the shaders it expects to draw with
-    /// for: not by default.
+    /// Whether [`prepare_shader`](Self::prepare_shader) starts compiles,
+    /// which a caller works out the keys of the shaders it expects to draw
+    /// with for: not by default.
     fn prepares_shaders(&self) -> bool {
         false
     }

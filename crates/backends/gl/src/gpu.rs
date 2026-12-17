@@ -14,10 +14,10 @@ use mln_gfx::gpu::validation::{
     TextureInfo, no_pass, open_pass,
 };
 use mln_gfx::gpu::{
-    BindingsDesc, BindingsId, BufferDesc, BufferId, BufferRange, BufferUsage, Caps, ClipDepthRange, Draw, DrawOffsets,
-    FixedState, FramebufferOrigin, GeometryDesc, GeometryId, Gpu, GpuError, LoadOp, PassDesc, PassState, PipelineDesc,
-    PipelineId, ReadbackId, ResourceId, SamplerId, ShaderId, ShaderKey, SlotMap, StencilClearMethod, TextureDesc,
-    TextureFormat, TextureId, TextureRegion, TextureUsage, VertexBufferLayout, VertexStep,
+    BindingsDesc, BindingsId, BufferDesc, BufferId, BufferRange, BufferUsage, Caps, ClipDepthRange, CompileJob, Draw,
+    DrawOffsets, FixedState, FramebufferOrigin, GeometryDesc, GeometryId, Gpu, GpuError, LoadOp, PassDesc, PassState,
+    PipelineDesc, PipelineId, ReadbackId, ResourceId, SamplerId, ShaderId, ShaderKey, SlotMap, StencilClearMethod,
+    TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage, VertexBufferLayout, VertexStep,
 };
 use mln_gfx::shaders::bindings::{BlockBinding, TextureSlot};
 use mln_gfx::texture2d::{MAX_ACTIVE_TEXTURE_UNITS, SamplerState};
@@ -143,6 +143,13 @@ pub(crate) struct Program {
     pub(crate) vertex_locations: Vec<(u32, u32)>,
     /// The GL location of each per-instance attribute, likewise.
     instance_locations: Vec<(u32, u32)>,
+}
+
+/// A program whose stages GL compiles and links, which nothing asked the
+/// outcome of yet, and its shaders, which hold a failed compile's log.
+struct Build {
+    object: ProgramID,
+    stages: [ShaderID; 2],
 }
 
 /// The textures of a framebuffer made elsewhere, which
@@ -361,6 +368,13 @@ struct GlQuirks {
     /// with the frame's depth then draws nothing. A flush between the passes
     /// prevents it, as does keeping either the depth or the stencil.
     keeps_loaded_depth_stencil: bool,
+    /// Whether the driver builds a program inside the calls that start its
+    /// build, though it has `KHR_parallel_shader_compile`.
+    ///
+    /// Mesa (seen on iris, Mesa 26.0) compiles and links inside
+    /// `glCompileShader` and `glLinkProgram`, and gives only what its
+    /// drivers compile after them to other threads.
+    builds_inside_calls: bool,
 }
 
 impl GlQuirks {
@@ -371,7 +385,14 @@ impl GlQuirks {
         let finish_before_readback =
             cfg!(target_os = "macos") && (renderer.contains("ANGLE") || renderer.contains("Paravirt"));
         let keeps_loaded_depth_stencil = renderer.starts_with("Adreno");
-        Self { coarse_anisotropy, flushes_after_link, finish_before_readback, keeps_loaded_depth_stencil }
+        let builds_inside_calls = mesa_version(vendor_info).is_some();
+        Self {
+            coarse_anisotropy,
+            flushes_after_link,
+            finish_before_readback,
+            keeps_loaded_depth_stencil,
+            builds_inside_calls,
+        }
     }
 }
 
@@ -420,6 +441,18 @@ pub struct GlGpu {
     textures: SlotMap<TextureId, Texture>,
     samplers: SlotMap<SamplerId, Sampler>,
     shaders: SlotMap<ShaderId, Program>,
+    /// The build of each key that `prepare_shader` started, until the
+    /// `create_shader` of the key takes it.
+    prepared: HashMap<ShaderKey, Build>,
+    /// Whether GL builds programs on threads of its own, after the calls
+    /// that start a build return: a context with
+    /// `KHR_parallel_shader_compile`, unless its driver builds inside the
+    /// calls all the same (`GlQuirks::builds_inside_calls`). Any other
+    /// context builds them one after another, inside those calls or before
+    /// it answers the first question about any of them, so builds started
+    /// ahead of their draws would only move the wait, and add to it the
+    /// builds of the programs that no draw comes to use.
+    builds_ahead: bool,
     layout_tags: LayoutTags,
     pipelines: SlotMap<PipelineId, Pipeline>,
     bindings: SlotMap<BindingsId, Bindings>,
@@ -458,7 +491,7 @@ impl GlGpu {
         let desktop = !gl.version().is_embedded;
         // SAFETY: the context is current, and the parameters and the
         // capability are GL ES 3.0's or desktop OpenGL 3.0's.
-        let (caps, max_anisotropy, line_widths, renderer, invalidates, quirks) = unsafe {
+        let (caps, max_anisotropy, line_widths, renderer, invalidates, quirks, builds_ahead) = unsafe {
             if desktop {
                 // OpenGL ES encodes what it writes to an sRGB framebuffer as
                 // sRGB; desktop OpenGL only with this.
@@ -500,7 +533,23 @@ impl GlGpu {
                 binds_vertex_buffers: false,
                 shader_tile_clip: false,
             };
-            (caps, max_anisotropy, line_widths[0].min(1.0)..=max_line_width, renderer, invalidates, quirks)
+            let builds_ahead = (has("KHR_parallel_shader_compile") || has("ARB_parallel_shader_compile"))
+                && !quirks.builds_inside_calls;
+            #[cfg(not(target_family = "wasm"))]
+            if builds_ahead {
+                // As many threads as the driver has for it: some start with
+                // none.
+                gl.max_shader_compiler_threads(u32::MAX);
+            }
+            (
+                caps,
+                max_anisotropy,
+                line_widths[0].min(1.0)..=max_line_width,
+                renderer,
+                invalidates,
+                quirks,
+                builds_ahead,
+            )
         };
         #[cfg(feature = "bench")]
         let timer = crate::bench::Timer::new(gl, caps.cpu_rasterizer);
@@ -520,6 +569,8 @@ impl GlGpu {
             textures: SlotMap::with_key(),
             samplers: SlotMap::with_key(),
             shaders: SlotMap::with_key(),
+            prepared: HashMap::default(),
+            builds_ahead,
             layout_tags: LayoutTags::default(),
             pipelines: SlotMap::with_key(),
             bindings: SlotMap::with_key(),
@@ -731,6 +782,13 @@ impl GlGpu {
         self.current(|gpu| unsafe { gpu.context.gl().delete_sync(fence) });
     }
 
+    /// Whether fragment shaders default to highp floats on OpenGL ES.
+    fn highp_fragment(&self) -> bool {
+        // Mesa's CPU rasterizers lower mediump to half floats, which cost
+        // them more instructions than highp.
+        self.caps.cpu_rasterizer
+    }
+
     /// What the program of a shader of `key` reads, whose fragment shader
     /// defaults to highp if `highp_fragment`, as
     /// [`compile`](Self::compile)'s does. Its GL program is deleted.
@@ -741,10 +799,26 @@ impl GlGpu {
         Ok(program)
     }
 
-    /// Compiles and links the program of `key`. On OpenGL ES, its fragment
+    /// Builds the program of `key` at once. On OpenGL ES, its fragment
     /// shader defaults to highp floats if `highp_fragment`, and to mediump
     /// otherwise.
     fn compile(&mut self, key: &ShaderKey, highp_fragment: bool) -> Result<Program, GpuError> {
+        // Errors recorded before the build belong to other calls: they're
+        // logged, so that a failed build's (`build_error`) are its own.
+        for error in take_errors(self.context.gl()) {
+            tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %format_args!("{error:#x}"), "OpenGL error before a shader build");
+        }
+        let build = self.start_build(key, highp_fragment)?;
+        let object = self.linked(key, build).map_err(|message| build_error(self.context.gl(), message))?;
+        self.describe(key, object)
+    }
+
+    /// Starts the build of the program of `key`, whose fragment shader
+    /// defaults to highp as [`compile`](Self::compile)'s does: compiles its
+    /// stages and links them, without asking GL how either went, which
+    /// would wait for it. A driver that builds on threads of its own builds
+    /// on after the calls return, the stages at once.
+    fn start_build(&mut self, key: &ShaderKey, highp_fragment: bool) -> Result<Build, GpuError> {
         let declared = key.program();
         let name = declared.name;
         let source = declared.sources.glsl_es.ok_or_else(|| GpuError::Unsupported(format!("{name} has no GLSL ES")))?;
@@ -758,13 +832,7 @@ impl GlGpu {
         let fragment_defines = if highp_fragment { "#define HIGHP_FRAGMENT\n" } else { "" };
         let alignment = self.caps.buffer_offset_alignment as usize;
         let packed = self.packed_storage_windows;
-        let flushes_after_link = self.quirks.flushes_after_link;
-        let (gl, state) = self.context.parts();
-        // Errors recorded before the build belong to other calls: they're
-        // logged, so that a failed build's (`build_error`) are its own.
-        for error in take_errors(gl) {
-            tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %format_args!("{error:#x}"), "OpenGL error before a shader build");
-        }
+        let gl = self.context.gl();
         let shader = |stage, stage_defines| {
             let text =
                 compose(source, declared, stage, &[version, &defines, stage_defines].concat(), alignment, packed)
@@ -775,50 +843,78 @@ impl GlGpu {
             };
             // GL makes no shader or program object only when it runs out of
             // memory or loses its context, which a later build may not.
-            // SAFETY: the shader is new, and deleted if it doesn't compile.
+            // SAFETY: the shader is new.
             unsafe {
-                let shader = gl.create_shader(stage).map_err(GpuError::OutOfMemory)?;
+                let shader: ShaderID = gl.create_shader(stage).map_err(GpuError::OutOfMemory)?;
                 gl.shader_source(shader, &text);
                 gl.compile_shader(shader);
-                if gl.get_shader_compile_status(shader) {
-                    return Ok(shader);
-                }
-                let log = gl.get_shader_info_log(shader);
-                gl.delete_shader(shader);
-                Err(build_error(gl, format!("{name} doesn't compile: {log}")))
+                Ok(shader)
             }
         };
-        let vertex: ShaderID = shader(Stage::Vertex, "")?;
-        let fragment = match shader(Stage::Fragment, fragment_defines) {
-            Ok(fragment) => fragment,
-            Err(error) => {
-                // SAFETY: the shader is alive and no program has it.
-                unsafe { gl.delete_shader(vertex) };
-                return Err(error);
-            }
-        };
-        // SAFETY: the shaders are alive, and the program is new and deleted
-        // if it doesn't link.
-        let object = unsafe {
-            let linked = gl.create_program().map_err(GpuError::OutOfMemory).and_then(|program| {
-                gl.attach_shader(program, vertex);
-                gl.attach_shader(program, fragment);
-                gl.link_program(program);
-                if gl.get_program_link_status(program) {
-                    if flushes_after_link {
-                        gl.flush();
-                    }
-                    return Ok(program);
-                }
-                let log = gl.get_program_info_log(program);
-                gl.delete_program(program);
-                Err(build_error(gl, format!("{name} doesn't link: {log}")))
+        let vertex = shader(Stage::Vertex, "")?;
+        // SAFETY: the shaders are alive and no program has them until the
+        // new program does.
+        unsafe {
+            let made = shader(Stage::Fragment, fragment_defines).and_then(|fragment| {
+                let program = gl.create_program().map_err(GpuError::OutOfMemory).inspect_err(|_| {
+                    gl.delete_shader(fragment);
+                })?;
+                Ok((fragment, program))
             });
-            gl.delete_shader(vertex);
-            gl.delete_shader(fragment);
-            linked?
-        };
+            let (fragment, object) = made.inspect_err(|_| gl.delete_shader(vertex))?;
+            gl.attach_shader(object, vertex);
+            gl.attach_shader(object, fragment);
+            gl.link_program(object);
+            Ok(Build { object, stages: [vertex, fragment] })
+        }
+    }
 
+    /// The program of `build`, the build of `key`, once it links, which
+    /// this waits for, or why it doesn't: the log of a stage that doesn't
+    /// compile, or else the link's. GL links no program of a stage that
+    /// doesn't compile, so the link's outcome is the only one a build that
+    /// works is asked for.
+    #[expect(clippy::needless_pass_by_value, reason = "the build ends here: its shaders are deleted")]
+    fn linked(&mut self, key: &ShaderKey, build: Build) -> Result<ProgramID, String> {
+        let name = key.program().name;
+        let flushes_after_link = self.quirks.flushes_after_link;
+        let (gl, state) = self.context.parts();
+        let Build { object, stages } = build;
+        // SAFETY: the program and its shaders are alive, and the program is
+        // deleted if it doesn't link.
+        unsafe {
+            let failure = if gl.get_program_link_status(object) {
+                None
+            } else {
+                let stage = stages.into_iter().find(|&stage| !gl.get_shader_compile_status(stage));
+                Some(match stage {
+                    Some(stage) => format!("{name} doesn't compile: {}", gl.get_shader_info_log(stage)),
+                    None => format!("{name} doesn't link: {}", gl.get_program_info_log(object)),
+                })
+            };
+            for stage in stages {
+                gl.delete_shader(stage);
+            }
+            if let Some(message) = failure {
+                delete_program(gl, state, object);
+                Err(message)
+            } else {
+                if flushes_after_link {
+                    gl.flush();
+                }
+                Ok(object)
+            }
+        }
+    }
+
+    /// What the linked program `object` of `key` reads, which is deleted
+    /// where it reads what the backend can't give it.
+    fn describe(&mut self, key: &ShaderKey, object: ProgramID) -> Result<Program, GpuError> {
+        let declared = key.program();
+        let name = declared.name;
+        let alignment = self.caps.buffer_offset_alignment as usize;
+        let packed = self.packed_storage_windows;
+        let (gl, state) = self.context.parts();
         let mut program = Program {
             name,
             object,
@@ -1375,11 +1471,36 @@ impl Gpu for GlGpu {
     }
 
     fn create_shader(&mut self, key: &ShaderKey) -> Result<ShaderId, GpuError> {
-        // Mesa's CPU rasterizers lower mediump to half floats, which cost
-        // them more instructions than highp.
-        let highp_fragment = self.caps.cpu_rasterizer;
-        let program = self.current(|gpu| gpu.compile(key, highp_fragment))?;
+        let highp_fragment = self.highp_fragment();
+        let program = self.current(|gpu| {
+            // A build started ahead that fails is built again, so that the
+            // errors GL recorded for the failure are its own.
+            let prepared = gpu.prepared.remove(key).and_then(|build| gpu.linked(key, build).ok());
+            match prepared {
+                Some(object) => gpu.describe(key, object),
+                None => gpu.compile(key, highp_fragment),
+            }
+        })?;
         Ok(self.shaders.insert(program))
+    }
+
+    fn prepares_shaders(&self) -> bool {
+        self.builds_ahead
+    }
+
+    /// Starts the build in GL, which has no job for another thread: a
+    /// context is one thread's. The build of a key that was prepared before
+    /// and not taken stands.
+    fn prepare_shader(&mut self, key: &ShaderKey) -> Option<CompileJob> {
+        if self.builds_ahead && !self.prepared.contains_key(key) {
+            let highp_fragment = self.highp_fragment();
+            // A build that doesn't start is `create_shader`'s to report.
+            let build = self.enter().start_build(key, highp_fragment);
+            if let Ok(build) = build {
+                self.prepared.insert(key.clone(), build);
+            }
+        }
+        None
     }
 
     fn create_pipeline(&mut self, desc: &PipelineDesc<'_>) -> Result<PipelineId, GpuError> {
@@ -1826,6 +1947,13 @@ impl Drop for GlGpu {
         }
         for (_, program) in self.shaders.drain() {
             delete_program(gl, state, program.object);
+        }
+        for (_, build) in self.prepared.drain() {
+            for stage in build.stages {
+                // SAFETY: the shader is alive, and only the backend's.
+                unsafe { gl.delete_shader(stage) };
+            }
+            delete_program(gl, state, build.object);
         }
         for (_, geometry) in self.geometries.drain() {
             delete_vertex_arrays(gl, state, &geometry);

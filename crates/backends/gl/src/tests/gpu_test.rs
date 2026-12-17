@@ -15,6 +15,8 @@ use mln_gfx::gpu::{
 };
 use mln_gfx::shaders::bindings::{BufferBinding, PROJECTION_ID};
 use mln_gfx::shaders::layer_ubo::ProjectionUBO;
+use mln_gfx::shaders::program::{Program, Projection};
+use mln_gfx::shaders::source::{GlslEsDeclarations, GlslEsSource, Sources};
 use mln_gfx::stencil_mode::StencilMode;
 use mln_gfx::types::CompareFunction;
 use mln_gfx::{Rgba, Size};
@@ -435,4 +437,92 @@ fn reads_mesa_versions_from_gl_version_strings() {
     assert_eq!(mesa_version("Mesa 22.2.5"), Some((22, 2)));
     assert_eq!(mesa_version("(Core Profile) Mesa 26.1.0-devel (git-1234abcd)"), Some((26, 1)));
     assert_eq!(mesa_version("NVIDIA 580.65.06"), None);
+}
+
+/// A program of `source` that reads no buffers, textures or attributes.
+const fn program(name: &'static str, source: &'static GlslEsSource) -> Program {
+    Program {
+        name,
+        buffers: &[],
+        paint_params: None,
+        projection: Projection::None,
+        clip_layer_depth: false,
+        attributes: &[],
+        instance_attributes: &[],
+        textures: &[],
+        properties: &[],
+        defines: &[],
+        sources: Sources::NONE.glsl_es(source),
+    }
+}
+
+const VERTEX: &str = "
+void main() {
+    gl_Position = vec4(0.0);
+}
+";
+
+/// A program whose fragment shader reads a name that nothing declares.
+static UNCOMPILED: Program = program(
+    "UncompiledShader",
+    &GlslEsSource {
+        vertex: VERTEX,
+        fragment: "
+void main() {
+    fragColor = undeclared;
+}
+",
+        declarations: &GlslEsDeclarations::DEFAULT,
+    },
+);
+
+/// A program whose stages compile, and whose fragment shader reads as a
+/// `vec3` what its vertex shader writes as a `vec2`.
+static UNLINKED: Program = program(
+    "UnlinkedShader",
+    &GlslEsSource {
+        vertex: "
+out vec2 v_mismatched;
+
+void main() {
+    v_mismatched = vec2(0.0);
+    gl_Position = vec4(0.0);
+}
+",
+        fragment: "
+in vec3 v_mismatched;
+
+void main() {
+    fragColor = vec4(v_mismatched, 1.0);
+}
+",
+        declarations: &GlslEsDeclarations::DEFAULT,
+    },
+);
+
+/// Why a backend refuses the shader of `program`, which it builds at once
+/// or, if `ahead`, started to build ahead where its context builds ahead.
+fn refusal(program: &'static Program, ahead: bool) -> Option<String> {
+    let mut gpu = gpu()?;
+    let key = ShaderKey::new(program);
+    if ahead {
+        drop(gpu.prepare_shader(&key));
+    }
+    match gpu.create_shader(&key) {
+        Err(GpuError::Invalid(message)) => Some(message),
+        Err(error) => panic!("{error}"),
+        Ok(_) => panic!("the backend made the shader of {}", program.name),
+    }
+}
+
+#[test]
+fn a_program_that_does_not_build_is_refused_with_the_log_of_the_step_that_failed() {
+    if gpu().is_none() {
+        return;
+    }
+    let starts = |program, ahead, start| refusal(program, ahead).is_some_and(|message| message.starts_with(start));
+    assert!(starts(&UNCOMPILED, false, "UncompiledShader doesn't compile: "));
+    assert!(starts(&UNCOMPILED, true, "UncompiledShader doesn't compile: "));
+    assert!(starts(&UNLINKED, false, "UnlinkedShader doesn't link: "));
+    assert!(starts(&UNLINKED, true, "UnlinkedShader doesn't link: "));
 }
