@@ -67,11 +67,11 @@
 //! GeoJSON is the `geojson` crate's and feature geometry is `geo_types`'.
 //! Both crates are re-exported.
 //!
-//! Each backend is a feature, which re-exports its crate: `metal`
-//! (`mln_mtl`), `vulkan` (`mln_vulkan`), `d3d12` (`mln_d3d12`), `gl`
-//! (`mln_gl`) and `webgpu` (`mln_webgpu`). All but `webgpu` are on by
-//! default; natively, wgpu renders through the same APIs as the others, so
-//! turn it on to share a wgpu device or surface with the map.
+//! The default backend features re-export their crates as `mln_mtl` (`metal`),
+//! `mln_vulkan` (`vulkan`), `mln_d3d12` (`d3d12`) and `mln_gl` (`gl`).
+//! The optional `webgpu` feature selects `mln_webgpu` in a browser and
+//! `mln_wgpu` natively. Enable it on native targets to share a wgpu device
+//! or surface with the map.
 //!
 //! The Vulkan and D3D12 backends keep what they compile, pipelines and DXIL,
 //! in a cache directory of the user's, so that the next process doesn't
@@ -153,8 +153,10 @@ pub use mln_style::error::{Error, ErrorKind};
 /// Empty on Apple platforms and in the browser build.
 #[cfg(feature = "vulkan")]
 pub use mln_vulkan;
-#[cfg(feature = "webgpu")]
+#[cfg(all(feature = "webgpu", target_family = "wasm"))]
 pub use mln_webgpu;
+#[cfg(all(feature = "webgpu", not(target_family = "wasm")))]
+pub use mln_wgpu;
 pub mod source;
 
 #[cfg(test)]

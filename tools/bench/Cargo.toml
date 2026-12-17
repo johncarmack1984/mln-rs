@@ -64,7 +64,7 @@ mln_engine = { package = "mln-rs-engine", path = "../../crates/core/engine", def
 # The style, and its edits.
 mln_style = { package = "mln-rs-style", path = "../../crates/core/style" }
 # What the GPU's pipeline ran, where the device counts it (support/map.rs).
-mln_webgpu = { package = "mln-rs-webgpu", path = "../../crates/backends/webgpu", features = [
+mln_wgpu = { package = "mln-rs-wgpu", path = "../../crates/backends/wgpu", features = [
   "bench",
 ] }
 # The libraries' warnings and errors, which the harness prints.

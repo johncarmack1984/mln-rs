@@ -14,10 +14,10 @@ use mln_gfx::gpu::{DepthState, FixedState, StencilState, VertexAttribute, Vertex
 use mln_gfx::shaders::program::{BufferKind, Program, Stage};
 use mln_gfx::shaders::source::WgslSource;
 use mln_gfx::stencil_mode::StencilMode;
+use mln_gfx::webgpu::PRELUDE;
 
 use crate::gpu::VERTEX_STAGE_STORAGE_BUFFERS;
 use crate::index_table::IndexTable;
-use crate::shaders::prelude::PRELUDE;
 use crate::shaders::shader_program::compile;
 
 /// Every program the renderer draws with that has WGSL, with its WGSL.

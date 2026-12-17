@@ -1,31 +1,26 @@
-//! Frames presented to a `wgpu::Surface`. The window stays with the host,
-//! which makes the surface and reports framebuffer resizes through
-//! [`SurfaceTarget::resize`].
+//! Frames presented to a browser `HTMLCanvasElement` or `OffscreenCanvas`
+//! through its `"webgpu"` `GPUCanvasContext`.
 
 use mln_gfx::frame::{FrameImage, FrameTarget, Handoff};
-use mln_gfx::gpu::{Gpu as _, ReadbackId, ResourceId, TargetFormats, TextureId, TextureRegion, destroy_unused};
+use mln_gfx::gpu::{
+    Gpu as _, ReadbackId, ResourceId, TargetFormats, TextureDesc, TextureFormat, TextureId, TextureRegion,
+    TextureUsage, destroy_unused,
+};
 use mln_gfx::{Error, FramePixels, Size};
+use wasm_bindgen::JsValue;
 
-use crate::device::Device;
-use crate::gpu::{WebGpu, from_wgpu_format};
+use super::device::{Device, RendererBackend, SurfaceFormat};
+use super::gpu::WebGpu;
+use super::js::{self, texture_usage};
 use crate::log_target;
-use crate::renderer_backend::RendererBackend;
-use crate::shaders::shader_program::validated;
-
-/// How a surface's frames composite with what is behind them. A browser's
-/// canvas shows the page where the map draws nothing, as a WebGL2 canvas
-/// does: the renderer's colors are premultiplied. Elsewhere the surface
-/// picks.
-const ALPHA_MODE: wgpu::CompositeAlphaMode =
-    if cfg!(target_family = "wasm") { wgpu::CompositeAlphaMode::PreMultiplied } else { wgpu::CompositeAlphaMode::Auto };
 
 /// What an overlay draws into ([`SurfaceTarget::set_overlay`]): the frame's
-/// surface texture, after the map and before it is presented.
+/// surface texture view, after the map and before it is presented.
 pub struct OverlayTarget<'a> {
-    pub device: &'a wgpu::Device,
-    pub queue: &'a wgpu::Queue,
-    pub view: &'a wgpu::TextureView,
-    pub format: wgpu::TextureFormat,
+    pub device: &'a JsValue,
+    pub queue: &'a JsValue,
+    pub view: &'a JsValue,
+    pub format: SurfaceFormat,
     /// In physical pixels.
     pub size: Size,
 }
@@ -34,163 +29,81 @@ pub struct OverlayTarget<'a> {
 /// commands to the queue.
 pub type Overlay = Box<dyn FnMut(&OverlayTarget<'_>)>;
 
-/// How a [`SurfaceTarget`] presents.
+/// How a [`SurfaceTarget`] configures its canvas context.
 #[derive(Clone, Copy, Debug)]
 pub struct SurfaceOptions {
-    /// Present in step with the display. Off, frames are presented at once,
-    /// tearing.
+    /// Ignored in the browser (the compositor paces presentation).
     pub cap_frame_rate: bool,
-    /// The usages the surface supports, where the host knows them better
-    /// than the device's adapter does, as for a browser's canvas, or where
-    /// the device has no adapter. Frames can be read back when they have
-    /// `COPY_SRC`.
-    pub usages: Option<wgpu::TextureUsages>,
-    /// The format to configure the surface with, in place of the device's
-    /// surface format.
-    pub format: Option<wgpu::TextureFormat>,
+    /// The canvas texture format, or `None` for the browser's preferred canvas
+    /// format (`navigator.gpu.getPreferredCanvasFormat()`).
+    pub format: Option<SurfaceFormat>,
 }
 
 impl Default for SurfaceOptions {
     fn default() -> Self {
-        SurfaceOptions { cap_frame_rate: true, usages: None, format: None }
+        Self { cap_frame_rate: true, format: None }
     }
 }
 
-/// Frames presented to a `wgpu::Surface`.
-///
-/// The surface is configured when a frame begins at a size it isn't
-/// configured at, so a target that replaces another on the same window
-/// configures it only after the other one has let go of it. A minimized
-/// window's frames keep the size the surface was last configured at.
+/// Frames presented to a browser WebGPU canvas context.
 pub struct SurfaceTarget {
     state: Box<State>,
 }
 
 struct State {
-    /// The surface texture of the frame begun, until it is presented.
-    current: Option<wgpu::SurfaceTexture>,
-    /// The depth and stencil texture, of the last frame's size.
-    depth_stencil: Option<wgpu::Texture>,
+    ctx: u32,
+    /// The canvas texture imported for this frame.
+    current: Option<(TextureId, Size)>,
+    /// Depth-stencil texture handle and physical size.
+    depth_stencil: Option<(TextureId, Size)>,
     overlay: Option<Overlay>,
-    surface: wgpu::Surface<'static>,
 
-    format: wgpu::TextureFormat,
-    usage: wgpu::TextureUsages,
-    present_mode: wgpu::PresentMode,
-    depth_stencil_format: wgpu::TextureFormat,
-    /// The size of the frames, as the host last reported it.
+    format: SurfaceFormat,
+    usage: u32,
+    depth_stencil_format: TextureFormat,
     size: Size,
-    /// The device's `max_texture_dimension_2d`, cached at target creation.
-    max_texture_dimension_2d: u32,
-    /// The size the surface is configured at; `None` before the first frame
-    /// and once the surface has to be configured again.
     configured: Option<Size>,
 
-    /// The textures of the frame begun, imported into the backend's
-    /// `WebGpu`: the surface texture until the frame ends, and the depth
-    /// and stencil texture until it is replaced.
-    color_import: Option<TextureId>,
-    depth_import: Option<TextureId>,
-
     readback_requested: bool,
-    /// The readback of the frame that `request_readback` asked for, and its
-    /// size, until it has the texels.
     pending_readback: Option<(ReadbackId, Size)>,
     readback: Option<FramePixels>,
     device: Device,
 }
 
 impl SurfaceTarget {
-    /// A target on `backend` that presents to `surface`, made with the
-    /// instance of the backend's device, at `framebuffer_size` physical
-    /// pixels. The surface is configured with the options' format, or the
-    /// device's surface format, or else an 8-bit RGBA or BGRA format that
-    /// the surface supports: in the browser the one the canvas prefers, and
-    /// elsewhere the first of BGRA8 and RGBA8.
-    ///
-    /// Fails with [`ErrorKind::Unsupported`](mln_gfx::ErrorKind) when the
-    /// device's adapter can't present to the surface or the surface supports
-    /// none of those formats, and with
-    /// [`ErrorKind::InvalidArgument`](mln_gfx::ErrorKind) when the device
-    /// has neither an adapter to ask nor a surface format.
-    pub fn new(
+    /// A target on `backend` presenting to `canvas` (`HTMLCanvasElement` or
+    /// `OffscreenCanvas`) at `framebuffer_size` physical pixels.
+    pub fn from_canvas(
         backend: &RendererBackend,
-        surface: wgpu::Surface<'static>,
+        canvas: &JsValue,
         framebuffer_size: Size,
         options: SurfaceOptions,
     ) -> Result<SurfaceTarget, Error> {
-        let device = backend.device();
-        let (format, mut usage, vsync_present_mode) = if let Some(adapter) = device.adapter() {
-            let capabilities = surface.get_capabilities(adapter);
-            if capabilities.formats.is_empty() {
-                return Err(Error::unsupported("The WebGPU adapter can't present to the surface"));
-            }
-            let format = match options.format.or(device.surface_format()) {
-                Some(format) if capabilities.formats.contains(&format) => format,
-                Some(format) => {
-                    return Err(Error::unsupported(format!("The surface does not take the {format:?} format")));
-                }
-                None => {
-                    const RENDERED: [wgpu::TextureFormat; 4] = [
-                        wgpu::TextureFormat::Bgra8Unorm,
-                        wgpu::TextureFormat::Bgra8UnormSrgb,
-                        wgpu::TextureFormat::Rgba8Unorm,
-                        wgpu::TextureFormat::Rgba8UnormSrgb,
-                    ];
-                    // A browser lists the canvas format it prefers first
-                    // (`getPreferredCanvasFormat()`), which it presents
-                    // without a copy.
-                    let format = if cfg!(target_family = "wasm") {
-                        capabilities.formats.iter().copied().find(|f| RENDERED.contains(f))
-                    } else {
-                        RENDERED.into_iter().find(|f| capabilities.formats.contains(f))
-                    };
-                    format
-                        .ok_or_else(|| Error::unsupported("The surface takes none of the formats the map renders in"))?
-                }
-            };
-            let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | (capabilities.usages & wgpu::TextureUsages::COPY_SRC);
-            // FIFO blocks in acquire and present on Wayland while the window
-            // is hidden, which stalls the host's event loop. Mailbox is in
-            // step with the display without blocking.
-            let present_mode = if capabilities.present_modes.contains(&wgpu::PresentMode::Mailbox) {
-                wgpu::PresentMode::Mailbox
-            } else {
-                wgpu::PresentMode::Fifo
-            };
-            (format, usage, present_mode)
-        } else {
-            let format = options.format.or(device.surface_format()).ok_or_else(|| {
-                Error::invalid_argument("A surface on a device without an adapter needs the device's surface format")
-            })?;
-            (format, wgpu::TextureUsages::RENDER_ATTACHMENT, wgpu::PresentMode::Fifo)
-        };
-        if let Some(usages) = options.usages {
-            usage = wgpu::TextureUsages::RENDER_ATTACHMENT | (usages & wgpu::TextureUsages::COPY_SRC);
+        let ctx =
+            js::get_canvas_context(canvas).map_err(|e| Error::failed(format!("creating a canvas context: {e:?}")))?;
+        if ctx == 0 {
+            return Err(Error::unsupported("the canvas has no WebGPU context"));
         }
-        let depth_stencil_format = if device.device().features().contains(wgpu::Features::DEPTH32FLOAT_STENCIL8) {
-            wgpu::TextureFormat::Depth32FloatStencil8
+        let device = backend.device();
+        let format = options.format.unwrap_or_else(|| SurfaceFormat::from_code(js::preferred_canvas_format()));
+        let depth_stencil_format = if device.limits().has_depth32float_stencil8 {
+            TextureFormat::Depth32FloatStencil8
         } else {
-            wgpu::TextureFormat::Depth24PlusStencil8
+            TextureFormat::Depth24PlusStencil8
         };
-
-        let max_texture_dimension_2d = device.device().limits().max_texture_dimension_2d;
+        let usage = texture_usage::RENDER_ATTACHMENT | texture_usage::COPY_SRC;
 
         Ok(SurfaceTarget {
             state: Box::new(State {
+                ctx,
                 current: None,
                 depth_stencil: None,
                 overlay: None,
-                surface,
                 format,
                 usage,
-                present_mode: if options.cap_frame_rate { vsync_present_mode } else { wgpu::PresentMode::Immediate },
                 depth_stencil_format,
                 size: framebuffer_size,
-                max_texture_dimension_2d,
                 configured: None,
-                color_import: None,
-                depth_import: None,
                 readback_requested: false,
                 pending_readback: None,
                 readback: None,
@@ -201,7 +114,7 @@ impl SurfaceTarget {
 
     /// The format the surface is configured with.
     #[must_use]
-    pub fn format(&self) -> wgpu::TextureFormat {
+    pub fn format(&self) -> SurfaceFormat {
         self.state.format
     }
 
@@ -217,11 +130,10 @@ impl SurfaceTarget {
     }
 
     /// The frame copied after [`request_readback`](Self::request_readback),
-    /// once it is presented and mapped: natively at once, and in the browser
-    /// on a later turn of the event loop.
+    /// once it is mapped on a later turn of the event loop.
     #[must_use]
     pub fn take_readback(&mut self, gpu: &mut WebGpu) -> Option<FramePixels> {
-        self.state.finish_readback(gpu, false);
+        self.state.finish_readback(gpu);
         self.state.readback.take()
     }
 
@@ -232,199 +144,118 @@ impl SurfaceTarget {
     }
 }
 
-/// Scales `size` proportionally so neither dimension exceeds `max_dim`,
-/// preserving aspect ratio and keeping non-zero dimensions at least 1.
-/// Returns `size` unchanged when either dimension is 0, `max_dim` is 0, or
-/// both dimensions already fit.
-pub(crate) fn clamp_size_to_limit(size: Size, max_dim: u32) -> Size {
-    if size.width == 0 || size.height == 0 || max_dim == 0 {
-        return size;
-    }
-    let largest = size.width.max(size.height);
-    if largest <= max_dim {
-        return size;
-    }
-    let scale = f64::from(max_dim) / f64::from(largest);
-    if size.width >= size.height {
-        let height = ((f64::from(size.height) * scale).round() as u32).clamp(1, max_dim);
-        Size::new(max_dim, height)
-    } else {
-        let width = ((f64::from(size.width) * scale).round() as u32).clamp(1, max_dim);
-        Size::new(width, max_dim)
-    }
-}
-
 impl State {
-    /// The size of the frame's surface texture, which is acquired, first
-    /// configuring the surface, if the frame has none yet. `None` when the
-    /// surface gives none, and the frame is skipped.
-    fn acquire(&mut self) -> Option<Size> {
-        let size_of = |texture: &wgpu::SurfaceTexture| Size::new(texture.texture.width(), texture.texture.height());
-        if let Some(current) = &self.current {
-            return Some(size_of(current));
+    fn acquire(&mut self, gpu: &mut WebGpu) -> Option<(TextureId, Size)> {
+        if self.current.is_some() {
+            return self.current;
         }
-        let size = clamp_size_to_limit(self.size, self.max_texture_dimension_2d);
-        // wgpu rejects a configuration without area, which a minimized
-        // window reports.
-        if self.configured != Some(size) && size.width != 0 && size.height != 0 {
-            self.surface.configure(
-                self.device.device(),
-                &wgpu::SurfaceConfiguration {
-                    usage: self.usage,
-                    format: self.format,
-                    width: size.width,
-                    height: size.height,
-                    present_mode: self.present_mode,
-                    desired_maximum_frame_latency: 2,
-                    alpha_mode: ALPHA_MODE,
-                    view_formats: vec![self.format],
-                    color_space: wgpu::SurfaceColorSpace::Auto,
-                },
-            );
-            self.configured = Some(size);
-        }
-        self.configured?;
-        let texture = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(texture) | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => texture,
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                self.configured = None;
-                return None;
-            }
-            wgpu::CurrentSurfaceTexture::Timeout
-            | wgpu::CurrentSurfaceTexture::Occluded
-            | wgpu::CurrentSurfaceTexture::Validation => return None,
-        };
-        let actual = size_of(&texture);
-        if actual.width == 0 || actual.height == 0 {
+        let max = self.device.limits().max_texture_dimension_2d;
+        let size = mln_gfx::webgpu::clamp_size_to_limit(self.size, max);
+        if size.width == 0 || size.height == 0 {
             return None;
         }
-        self.current = Some(texture);
-        Some(actual)
-    }
-
-    /// The depth and stencil texture of `size`, imported into `gpu`.
-    fn depth_stencil_import(&mut self, gpu: &mut WebGpu, size: Size) -> TextureId {
-        let texture = match self.depth_stencil.take() {
-            Some(texture) if (texture.width(), texture.height()) == (size.width, size.height) => texture,
-            old => {
-                if let Some(import) = self.depth_import.take() {
-                    destroy_unused(gpu, [ResourceId::Texture(import)]);
-                }
-                #[cfg(target_family = "wasm")]
-                if let Some(old) = old {
-                    gpu.retire_texture(old);
-                }
-                #[cfg(not(target_family = "wasm"))]
-                drop(old);
-                self.device.device().create_texture(&wgpu::TextureDescriptor {
-                    label: Some("surface depth and stencil"),
-                    size: wgpu::Extent3d { width: size.width, height: size.height, depth_or_array_layers: 1 },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    texture_binding_view_dimension: None,
-                    format: self.depth_stencil_format,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                    view_formats: &[],
-                })
+        if self.configured != Some(size) {
+            if let Err(error) = js::configure_context(
+                self.ctx,
+                self.device.id(),
+                self.format.code(),
+                self.usage,
+                size.width,
+                size.height,
+            ) {
+                tracing::error!(target: log_target::RENDER, ?error, "Configuring the WebGPU canvas failed");
+                return None;
             }
-        };
-        let import = *self.depth_import.get_or_insert_with(|| gpu.import_texture(&texture));
-        self.depth_stencil = Some(texture);
-        import
+            self.configured = Some(size);
+        }
+        let mut dims = [0u32; 2];
+        let tex = js::current_texture(self.ctx, &mut dims);
+        if tex == 0 {
+            self.configured = None;
+            return None;
+        }
+        let actual = Size::new(dims[0], dims[1]);
+        if actual.width == 0 || actual.height == 0 {
+            js::free(tex);
+            return None;
+        }
+        let color = gpu.import_texture_handle(
+            tex,
+            actual,
+            Some(self.format.to_texture_format()),
+            TextureUsage { sampled: false, render_target: true, copy_src: true },
+        );
+        self.current = Some((color, actual));
+        self.current
     }
 
-    /// Starts reading `texture`, the surface's, back.
-    fn read_back(&mut self, gpu: &mut WebGpu, texture: &wgpu::Texture) {
-        if !self.usage.contains(wgpu::TextureUsages::COPY_SRC) {
-            tracing::warn!(target: log_target::RENDER, "WebGPU: the surface does not support readback (no COPY_SRC)");
-            return;
+    fn depth_stencil(&mut self, gpu: &mut WebGpu, size: Size) -> Option<TextureId> {
+        if let Some((id, old_size)) = self.depth_stencil {
+            if size == old_size {
+                return Some(id);
+            }
+            destroy_unused(gpu, [ResourceId::Texture(id)]);
+            self.depth_stencil = None;
         }
-        let size = Size::new(texture.width(), texture.height());
-        let imported = gpu.import_texture(texture);
-        let readback = gpu.read_texture(imported, TextureRegion::whole(size));
-        destroy_unused(gpu, [ResourceId::Texture(imported)]);
+        let id = gpu
+            .create_texture(&TextureDesc {
+                label: "canvas depth and stencil",
+                size,
+                format: self.depth_stencil_format,
+                usage: TextureUsage { sampled: false, render_target: true, copy_src: false },
+                mipmapped: false,
+            })
+            .map_err(|error| tracing::error!(target: log_target::RENDER, %error, "Creating a depth texture failed"))
+            .ok()?;
+        self.depth_stencil = Some((id, size));
+        Some(id)
+    }
+
+    fn read_back(&mut self, gpu: &mut WebGpu, color: TextureId, size: Size) {
+        let readback = gpu.read_texture(color, TextureRegion::whole(size));
         match readback {
             Ok(readback) => {
                 if let Some((stale, _)) = self.pending_readback.replace((readback, size)) {
                     destroy_unused(gpu, [ResourceId::Readback(stale)]);
                 }
             }
-            Err(error) => {
-                tracing::error!(target: log_target::RENDER, error = %error, "WebGPU: reading the frame back failed");
-            }
+            Err(error) => log_readback_failed(&error),
         }
     }
 
-    /// Turns the pending readback into an RGBA image once it has the
-    /// texels, waiting for them with `wait` where the platform can.
-    fn finish_readback(&mut self, gpu: &mut WebGpu, wait: bool) {
+    fn finish_readback(&mut self, gpu: &mut WebGpu) {
         let Some((readback, size)) = self.pending_readback.take() else {
             return;
         };
-        let mut texels = match gpu.take_readback(readback, wait) {
+        let mut texels = match gpu.take_readback(readback, false) {
             Ok(Some(texels)) => texels,
             Ok(None) => {
                 self.pending_readback = Some((readback, size));
                 return;
             }
             Err(error) => {
-                return tracing::error!(target: log_target::RENDER, error = %error, "WebGPU: reading the frame back failed");
+                log_readback_failed(&error);
+                return;
             }
         };
-        if matches!(self.format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb) {
+        if self.format == SurfaceFormat::Bgra8Unorm {
             for texel in texels.as_chunks_mut::<4>().0 {
                 texel.swap(0, 2);
             }
         }
         self.readback = Some(FramePixels { size, data: texels });
     }
-}
 
-impl FrameTarget for SurfaceTarget {
-    type Gpu = WebGpu;
-
-    /// Draws the next frame at `size` physical pixels.
-    fn resize(&mut self, _gpu: &mut WebGpu, size: Size) {
-        self.state.size = size;
-    }
-
-    /// Acquires the surface's next texture, unless the frame has one. A
-    /// frame without one is skipped.
     fn begin_frame(&mut self, gpu: &mut WebGpu) -> Option<FrameImage> {
-        self.state.begin_frame(gpu)
-    }
-
-    /// Draws the overlay over the frame, reads it back if that was asked
-    /// for, and presents it.
-    fn end_frame(&mut self, gpu: &mut WebGpu) -> Result<Handoff, Error> {
-        self.state.end_frame(gpu)
-    }
-
-    fn tear_down(&mut self, gpu: &mut WebGpu) {
-        let state = &mut *self.state;
-        if let Some((readback, _)) = state.pending_readback.take() {
-            destroy_unused(gpu, [ResourceId::Readback(readback)]);
-        }
-        let imports = [state.color_import.take(), state.depth_import.take()].into_iter().flatten();
-        destroy_unused(gpu, imports.map(ResourceId::Texture));
-        #[cfg(target_family = "wasm")]
-        if let Some(depth_stencil) = state.depth_stencil.take() {
-            gpu.retire_texture(depth_stencil);
-        }
-    }
-}
-
-impl State {
-    fn begin_frame(&mut self, gpu: &mut WebGpu) -> Option<FrameImage> {
-        let size = self.acquire()?;
-        let depth_stencil = self.depth_stencil_import(gpu, size);
-        let current = self.current.as_ref()?;
-        let color = *self.color_import.get_or_insert_with(|| gpu.import_texture(&current.texture));
-        let targets = TargetFormats {
-            color: from_wgpu_format(self.format),
-            depth_stencil: from_wgpu_format(self.depth_stencil_format),
+        let (color, size) = self.acquire(gpu)?;
+        let Some(depth_stencil) = self.depth_stencil(gpu, size) else {
+            if let Some((stale, _)) = self.current.take() {
+                destroy_unused(gpu, [ResourceId::Texture(stale)]);
+            }
+            return None;
         };
+        let color_format = self.format.to_texture_format();
+        let targets = TargetFormats { color: Some(color_format), depth_stencil: Some(self.depth_stencil_format) };
         Some(FrameImage {
             size,
             color,
@@ -436,69 +267,60 @@ impl State {
     }
 
     fn end_frame(&mut self, gpu: &mut WebGpu) -> Result<Handoff, Error> {
-        let Some(current) = self.current.take() else {
-            if let Some(color) = self.color_import.take() {
-                destroy_unused(gpu, [ResourceId::Texture(color)]);
-            }
+        let Some((color, size)) = self.current.take() else {
             return Ok(Handoff::Dropped);
         };
-        let flushed = gpu.flush(false);
-        if let Some(color) = self.color_import.take() {
+        if let Err(error) = gpu.flush(false) {
             destroy_unused(gpu, [ResourceId::Texture(color)]);
+            return Err(Error::failed(format!("submitting a canvas frame: {error}")));
         }
-        if let Err(error) = flushed {
-            tracing::error!(target: log_target::RENDER, error = %error, "Submitting the frame failed");
-            return Err(Error::failed(format!("Submitting the frame failed: {error}")));
-        }
-        if let Some(overlay) = self.overlay.as_mut() {
-            let view = current.texture.create_view(&wgpu::TextureViewDescriptor::default());
-            overlay(&OverlayTarget {
-                device: self.device.device(),
-                queue: self.device.queue(),
-                view: &view,
-                format: self.format,
-                size: Size::new(current.texture.width(), current.texture.height()),
-            });
+        if let Some(overlay) = self.overlay.as_mut()
+            && let Some(view) = gpu.texture_view(color)
+        {
+            let device = self.device.device();
+            let queue = js::get_handle(self.device.queue_id());
+            overlay(&OverlayTarget { device: &device, queue: &queue, view: &view, format: self.format, size });
         }
         if std::mem::take(&mut self.readback_requested) {
-            self.read_back(gpu, &current.texture);
-            // Natively this waits for the copy; in the browser the event
-            // loop maps it later.
-            self.finish_readback(gpu, true);
+            self.read_back(gpu, color, size);
         }
-        validated(self.device.device(), || self.device.queue().present(current)).map_err(|error| {
-            tracing::error!(target: log_target::RENDER, error = %error, "Presenting the frame failed");
-            Error::failed(format!("Presenting the frame failed: {error}"))
-        })?;
-        if let Some(reason) = self.device.lost() {
-            return Err(Error::failed(reason.to_owned()));
-        }
+        destroy_unused(gpu, [ResourceId::Texture(color)]);
         Ok(Handoff::Presented)
     }
 }
 
-impl Drop for State {
-    fn drop(&mut self) {
-        // The surface texture goes before the surface.
-        drop(self.current.take());
-        drop(self.depth_stencil.take());
-        drop(self.overlay.take());
-        // Runs the callbacks still outstanding.
-        let _ = self.device.device().poll(wgpu::PollType::Poll);
+impl FrameTarget for SurfaceTarget {
+    type Gpu = WebGpu;
+
+    fn resize(&mut self, _gpu: &mut WebGpu, size: Size) {
+        self.state.size = size;
+    }
+
+    fn begin_frame(&mut self, gpu: &mut WebGpu) -> Option<FrameImage> {
+        self.state.begin_frame(gpu)
+    }
+
+    fn end_frame(&mut self, gpu: &mut WebGpu) -> Result<Handoff, Error> {
+        self.state.end_frame(gpu)
+    }
+
+    fn tear_down(&mut self, gpu: &mut WebGpu) {
+        let state = &mut *self.state;
+        if let Some((readback, _)) = state.pending_readback.take() {
+            destroy_unused(gpu, [ResourceId::Readback(readback)]);
+        }
+        for (id, _) in [state.current.take(), state.depth_stencil.take()].into_iter().flatten() {
+            destroy_unused(gpu, [ResourceId::Texture(id)]);
+        }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+fn log_readback_failed(error: &mln_gfx::gpu::GpuError) {
+    tracing::error!(target: log_target::RENDER, %error, "Reading a WebGPU frame failed");
+}
 
-    #[test]
-    fn clamp_size_to_limit_scales_proportionally_and_preserves_bounds() {
-        assert_eq!(clamp_size_to_limit(Size::new(16384, 8000), 16384), Size::new(16384, 8000));
-        assert_eq!(clamp_size_to_limit(Size::new(0, 20000), 16384), Size::new(0, 20000));
-        assert_eq!(clamp_size_to_limit(Size::new(20000, 10000), 0), Size::new(20000, 10000));
-        assert_eq!(clamp_size_to_limit(Size::new(36000, 8000), 16384), Size::new(16384, 3641));
-        assert_eq!(clamp_size_to_limit(Size::new(8000, 36000), 16384), Size::new(3641, 16384));
-        assert_eq!(clamp_size_to_limit(Size::new(100_000, 1), 4096), Size::new(4096, 1));
+impl Drop for State {
+    fn drop(&mut self) {
+        js::unconfigure_context(self.ctx);
     }
 }

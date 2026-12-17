@@ -67,6 +67,7 @@ changelog_include = [
   "mln-rs-style-derive",
   "mln-rs-vulkan",
   "mln-rs-webgpu",
+  "mln-rs-wgpu",
   "mln-rs-wire",
   "mln-rs-wire-derive",
 ]

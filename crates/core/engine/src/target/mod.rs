@@ -29,6 +29,10 @@ use mln_style::error::Error;
 #[cfg(has_any_backend)]
 use mln_style::error::ErrorKind;
 use mln_style::size::Size;
+#[cfg(has_wasm_webgpu)]
+use mln_webgpu as webgpu_backend;
+#[cfg(has_native_webgpu)]
+use mln_wgpu as webgpu_backend;
 pub use ring::{AcquiredFrame, DiscardFrameError, ReleaseFrameError};
 #[doc(hidden)]
 pub use ring::{PublishedFrame, RingPick, RingState};

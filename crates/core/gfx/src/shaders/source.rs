@@ -87,7 +87,7 @@ impl Sources {
     }
 }
 
-/// A program's WGSL, which `mln_webgpu` compiles.
+/// A program's WGSL, which `mln_webgpu` and `mln_wgpu` compile.
 ///
 /// Each stage follows the engine's prelude, the declarations of what the
 /// program reads, which the backend writes from the program, with the

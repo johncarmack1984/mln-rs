@@ -7,17 +7,16 @@
 // an error, or when a view's tiles got no worker replies. The interaction
 // views drag on the map back and forth before their frame, over a slow
 // network, and log the URLs the map fetched again. It also runs
-// mln_engine's conformance cases of writes from JS arrays, and of writes
-// while the instance's memory grows, on a GPU of the map's
-// backend (the page's `checkGpu`), makes the map's wasm instance and a tile worker's
-// panic (the page's `panic`), and fails unless the page stops and shows the
-// panic, and opens a comparison with GL JS (the page's `compare`), and
-// fails unless GL JS's map covers the page's and takes the input right of
-// the divider. Last, in Chromium with WebGPU, it crashes the browser's GPU
-// process under a loaded map, and fails unless the page loads again by
-// itself and draws the same frame with WebGPU, then loads again with WebGL2
-// after a second crash. CI runs it (the
-// `web` job); see ../README.md.
+// the GPU conformance cases for stencil persistence, JS array writes and
+// writes during memory growth (the page's `checkGpu`). It makes the map's
+// wasm instance and a tile worker's panic (the page's `panic`) and fails
+// unless the page stops and shows the panic. It opens a comparison with
+// GL JS (the page's `compare`) and fails unless GL JS's map covers the
+// page's and takes the input right of the divider. Last, in Chromium with
+// WebGPU, it crashes the browser's GPU process under a loaded map and fails
+// unless the page reloads and draws the same frame with WebGPU, then
+// reloads with WebGL2 after a second crash. CI runs it (the `web` job).
+// See ../README.md.
 //
 //   node examples/web/check/check.mjs [options]
 //
@@ -84,7 +83,7 @@ const testdata = path.join(repo, "tools/render-test/testdata");
 const suites = ["mln-rs", "style-spec"].map((suite) =>
   path.join(testdata, suite),
 );
-const assets = ["assets", "style-spec/assets"].map((dir) =>
+const assets = ["assets", "style-spec/assets", "mln-rs/assets"].map((dir) =>
   path.join(testdata, dir),
 );
 // The page as Vite builds it, as it deploys.

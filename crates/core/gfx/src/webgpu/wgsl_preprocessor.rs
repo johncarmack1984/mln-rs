@@ -1,10 +1,10 @@
 //! The `#ifdef`, `#ifndef`, `#else` and `#endif` blocks of the WGSL
 //! sources, kept or dropped by the shader's defines.
 
-use mln_gfx::util_hash::HashMap;
+use crate::util_hash::HashMap;
 
 /// Whether `b` is ASCII white space, vertical tab included.
-pub(crate) fn is_space(b: u8) -> bool {
+fn is_space(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\n' | b'\x0b' | b'\x0c' | b'\r')
 }
 
@@ -61,7 +61,7 @@ struct ConditionalFrame {
 /// Strips `#ifdef`/`#ifndef`/`#else`/`#endif` blocks according to
 /// `defines` (only key presence matters).
 #[must_use]
-pub(crate) fn preprocess_wgsl(source: &str, defines: &HashMap<String, bool>) -> String {
+pub(super) fn preprocess_wgsl(source: &str, defines: &HashMap<String, bool>) -> String {
     let mut output = String::with_capacity(source.len());
     let mut stack: Vec<ConditionalFrame> = Vec::new();
     let mut current_active = true;

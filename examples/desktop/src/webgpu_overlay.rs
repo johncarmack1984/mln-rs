@@ -3,7 +3,7 @@
 // the controls before the frame is presented.
 
 use mln_style::hash::HashMap;
-use mln_webgpu::{Overlay, OverlayTarget};
+use mln_wgpu::{Overlay, OverlayTarget};
 
 use crate::overlay::SharedPaint;
 use crate::overlay::mesh::{self, VERTEX_STRIDE};
@@ -265,7 +265,7 @@ mod tests {
     use egui::{ClippedPrimitive, Color32, ColorImage, Rect, TextureId, TextureOptions, pos2};
     use mln_gfx::gpu::{Gpu as _, TextureRegion};
     use mln_gfx::{ErrorKind, Size};
-    use mln_webgpu::{Device, WebGpu};
+    use mln_wgpu::{Device, WebGpu};
 
     use super::*;
 

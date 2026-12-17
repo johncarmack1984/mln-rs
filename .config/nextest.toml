@@ -64,7 +64,7 @@ default-filter = """
     | (binary_id(mln-rs-runtime::integration) & not test(/^actor::/))
     | test(=render_tests)
     | package(mln-rs-c) | package(mln-rs-gl) | package(mln-rs-vulkan) | package(mln-rs-mtl)
-    | package(mln-rs-d3d12) | package(mln-rs-webgpu)
+    | package(mln-rs-d3d12) | package(mln-rs-wgpu)
 ) & not test(/(^|::)render_tests_through_the_codec$/)
 """
 

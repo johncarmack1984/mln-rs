@@ -169,7 +169,7 @@ mod webgpu_rings {
     }
 
     fn borrowed_ring(textures: &[wgpu::Texture], size: Size) -> BorrowedRing {
-        BorrowedRing::webgpu(mln_webgpu::BorrowedTextures {
+        BorrowedRing::webgpu(mln_wgpu::BorrowedTextures {
             textures: textures.to_vec(),
             size: mln_gfx::Size::new(size.width, size.height),
             depth_textures: Vec::new(),

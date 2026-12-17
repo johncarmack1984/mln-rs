@@ -4,7 +4,7 @@ use crate::device::backend_type_to_string;
 
 #[test]
 fn a_device_logs_its_adapter() {
-    let (device, records) = capture("mln_webgpu", super::device);
+    let (device, records) = capture("mln_wgpu", super::device);
     let Some(device) = device else {
         return;
     };
@@ -15,5 +15,5 @@ fn a_device_logs_its_adapter() {
         info.name,
         backend_type_to_string(info.backend)
     );
-    assert_eq!(records, [(tracing::Level::INFO, "mln_webgpu::render".to_owned(), message)]);
+    assert_eq!(records, [(tracing::Level::INFO, "mln_wgpu::render".to_owned(), message)]);
 }

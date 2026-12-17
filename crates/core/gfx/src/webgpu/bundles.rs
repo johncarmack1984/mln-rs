@@ -1,9 +1,9 @@
-//! Steady-state `wgpu::RenderBundle` caching for contiguous draw runs.
+//! Steady-state render bundle caching for contiguous draw runs.
 //!
 //! Consecutive draws within one render pass that share WebGPU dynamic state
 //! (`viewport` depth range, `scissor`, `stencil_reference`, `blend_constant`)
 //! form a draw run. After a run of at least [`MIN_BUNDLE_DRAWS`] draws repeats
-//! once (2-hit promotion hysteresis), it is recorded into a `wgpu::RenderBundle`
+//! once (2-hit promotion hysteresis), it is recorded into a render bundle
 //! and replayed with a single `execute_bundles` call on subsequent frames.
 //!
 //! Cached bundles track reverse dependencies on every `PipelineId`,
@@ -13,39 +13,39 @@
 use std::collections::VecDeque;
 use std::hash::{BuildHasher, Hash, Hasher};
 
-use mln_gfx::gpu::{BindingsId, Draw, GeometryId, PipelineId, ResourceId};
-use mln_gfx::util_hash::{HashMap, HashSet, RandomState};
+use crate::gpu::{BindingsId, Draw, GeometryId, PipelineId, ResourceId};
+use crate::util_hash::{HashMap, HashSet, RandomState};
 
 /// Minimum draws in a constant-dynamic-state run before bundling pays off.
 /// WebGPU is primarily targeted at browsers, where JS/IPC encoding overhead
 /// makes even 2-draw runs worthwhile once steady-state.
-pub(crate) const MIN_BUNDLE_DRAWS: usize = 2;
+pub const MIN_BUNDLE_DRAWS: usize = 2;
 
-/// Maximum cached `wgpu::RenderBundle` entries before LRU eviction.
+/// Maximum cached render bundle entries before LRU eviction.
 const MAX_CACHED_BUNDLES: usize = 256;
 
 /// Maximum run hashes remembered for 2-hit promotion hysteresis.
 const MAX_SEEN_HASHES: usize = 512;
 
-/// Attachment formats a `wgpu::RenderBundle` is compatible with.
+/// Attachment formats a render bundle is compatible with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct BundleFormats {
-    pub(crate) color: Option<wgpu::TextureFormat>,
-    pub(crate) depth_stencil: Option<wgpu::TextureFormat>,
+pub struct BundleFormats<F> {
+    pub color: Option<F>,
+    pub depth_stencil: Option<F>,
 }
 
 /// The non-dynamic state of a single draw call inside a bundle run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct BundleDraw {
-    pub(crate) pipeline: PipelineId,
-    pub(crate) bindings: BindingsId,
-    pub(crate) geometry: GeometryId,
-    pub(crate) first_index: u32,
-    pub(crate) index_count: u32,
-    pub(crate) base_vertex: u16,
-    pub(crate) first_instance: u32,
-    pub(crate) instance_count: u32,
-    pub(crate) global_index: u32,
+pub struct BundleDraw {
+    pub pipeline: PipelineId,
+    pub bindings: BindingsId,
+    pub geometry: GeometryId,
+    pub first_index: u32,
+    pub index_count: u32,
+    pub base_vertex: u16,
+    pub first_instance: u32,
+    pub instance_count: u32,
+    pub global_index: u32,
 }
 
 impl From<&Draw> for BundleDraw {
@@ -82,48 +82,60 @@ impl BundleDep {
     }
 }
 
-struct CachedBundle {
+struct CachedBundle<F, B> {
     hash: u64,
-    formats: BundleFormats,
+    formats: BundleFormats<F>,
     draws: Vec<BundleDraw>,
-    bundle: wgpu::RenderBundle,
+    bundle: B,
     last_used: u64,
     deps: Vec<BundleDep>,
 }
 
 /// Result of looking up a draw run in [`BundleCache`].
-pub(crate) enum Lookup<'a> {
+pub enum Lookup<'a, B> {
     /// Cached bundle ready for `execute_bundles`.
-    Hit(&'a wgpu::RenderBundle),
+    Hit(&'a B),
     /// First time this run was seen; draw directly without recording a bundle.
     FirstSight,
-    /// Run has repeated; caller should record a `wgpu::RenderBundle` and pass
+    /// Run has repeated; caller should record a render bundle and pass
     /// it to [`BundleCache::insert`].
     Promote { hash: u64 },
 }
 
-/// Bounded LRU cache of `wgpu::RenderBundle`s with 2-hit promotion hysteresis
+/// Bounded LRU cache of render bundles with 2-hit promotion hysteresis
 /// and reverse-dependency eviction on resource destruction.
-#[derive(Default)]
-pub(crate) struct BundleCache {
+pub struct BundleCache<F, B> {
     hasher: RandomState,
     tick: u64,
     live: usize,
-    entries: Vec<Option<CachedBundle>>,
+    entries: Vec<Option<CachedBundle<F, B>>>,
     free: Vec<usize>,
     buckets: HashMap<u64, Vec<usize>>,
     dependents: HashMap<BundleDep, Vec<usize>>,
     seen: HashSet<u64>,
     seen_order: VecDeque<u64>,
     disabled: bool,
-    #[cfg(test)]
-    pub(crate) hits: usize,
-    #[cfg(test)]
-    pub(crate) promotions: usize,
 }
 
-impl BundleCache {
-    fn hash_run(&self, formats: BundleFormats, draws: &[BundleDraw]) -> u64 {
+impl<F, B> Default for BundleCache<F, B> {
+    fn default() -> Self {
+        Self {
+            hasher: RandomState::default(),
+            tick: 0,
+            live: 0,
+            entries: Vec::new(),
+            free: Vec::new(),
+            buckets: HashMap::default(),
+            dependents: HashMap::default(),
+            seen: HashSet::default(),
+            seen_order: VecDeque::new(),
+            disabled: false,
+        }
+    }
+}
+
+impl<F: Copy + Eq + Hash, B> BundleCache<F, B> {
+    fn hash_run(&self, formats: BundleFormats<F>, draws: &[BundleDraw]) -> u64 {
         let mut state = self.hasher.build_hasher();
         formats.hash(&mut state);
         draws.hash(&mut state);
@@ -133,13 +145,13 @@ impl BundleCache {
     /// Disables further bundle caching for this `WebGpu` instance and drops
     /// cached bundles, used after a native `wgpu` bundle recording panic so
     /// repeated runs do not retry promotion and leak registry entries.
-    pub(crate) fn disable(&mut self) {
+    pub fn disable(&mut self) {
         self.disabled = true;
         self.clear();
     }
 
     /// Looks up `(formats, draws)` without heap allocation on a cache hit.
-    pub(crate) fn lookup(&mut self, formats: BundleFormats, draws: &[BundleDraw]) -> Lookup<'_> {
+    pub fn lookup(&mut self, formats: BundleFormats<F>, draws: &[BundleDraw]) -> Lookup<'_, B> {
         if self.disabled {
             return Lookup::FirstSight;
         }
@@ -157,10 +169,7 @@ impl BundleCache {
         if let Some(slot) = hit_slot {
             if let Some(Some(entry)) = self.entries.get_mut(slot) {
                 entry.last_used = tick;
-                #[cfg(test)]
-                {
-                    self.hits += 1;
-                }
+
                 return Lookup::Hit(&entry.bundle);
             }
             Lookup::FirstSight
@@ -174,13 +183,7 @@ impl BundleCache {
 
     /// Stores a newly recorded bundle for `(formats, draws)` under `hash` and
     /// returns a reference to it for immediate `execute_bundles`.
-    pub(crate) fn insert(
-        &mut self,
-        hash: u64,
-        formats: BundleFormats,
-        draws: &[BundleDraw],
-        bundle: wgpu::RenderBundle,
-    ) -> &wgpu::RenderBundle {
+    pub fn insert(&mut self, hash: u64, formats: BundleFormats<F>, draws: &[BundleDraw], bundle: B) -> &B {
         if self.live >= MAX_CACHED_BUNDLES {
             self.evict_lru();
         }
@@ -208,16 +211,13 @@ impl BundleCache {
         }
         self.buckets.entry(hash).or_default().push(slot);
         self.live += 1;
-        #[cfg(test)]
-        {
-            self.promotions += 1;
-        }
+
         let entry = CachedBundle { hash, formats, draws: draws.to_vec(), bundle, last_used: self.tick, deps };
         &self.entries[slot].insert(entry).bundle
     }
 
     /// Evicts every cached bundle that references `resource`.
-    pub(crate) fn evict_resource(&mut self, resource: ResourceId) {
+    pub fn evict_resource(&mut self, resource: ResourceId) {
         let Some(dep) = BundleDep::from_resource(resource) else {
             return;
         };
@@ -230,7 +230,7 @@ impl BundleCache {
     }
 
     /// Drops every cached bundle (e.g. when the global index table buffer grows).
-    pub(crate) fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.entries.clear();
         self.free.clear();
         self.buckets.clear();
@@ -240,8 +240,13 @@ impl BundleCache {
         self.live = 0;
     }
 
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.live == 0
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
         self.live
     }
 

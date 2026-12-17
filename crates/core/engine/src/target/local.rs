@@ -33,6 +33,8 @@ use super::device::PowerPreference;
 use super::device::RingKind;
 use super::device::{BorrowedRing, Device, DeviceOptions, FrameTexture, Surface, SurfaceKind, SurfaceOverlay};
 use super::gfx_size;
+#[cfg(feature = "webgpu")]
+use super::webgpu_backend;
 #[cfg(has_any_backend)]
 use super::{backends, gfx_error};
 use crate::{Renderer, UpdateParameters};
@@ -690,7 +692,7 @@ fn surface_backend(
 #[non_exhaustive]
 pub enum BackendRef<'a> {
     #[cfg(feature = "webgpu")]
-    WebGpu(&'a mln_webgpu::RendererBackend),
+    WebGpu(&'a webgpu_backend::RendererBackend),
     #[cfg(has_metal)]
     Metal(&'a mln_mtl::RendererBackend),
     #[cfg(has_vulkan)]

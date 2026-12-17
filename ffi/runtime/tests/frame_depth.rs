@@ -571,7 +571,7 @@ fn webgpu_ring_depth(terrain: bool) {
     let textures = vec![texture(wgpu::TextureFormat::Rgba8Unorm), texture(wgpu::TextureFormat::Rgba8Unorm)];
     let depths =
         vec![texture(wgpu::TextureFormat::Depth32FloatStencil8), texture(wgpu::TextureFormat::Depth32FloatStencil8)];
-    let ring = mln_runtime::BorrowedRing::webgpu(mln_webgpu::BorrowedTextures {
+    let ring = mln_runtime::BorrowedRing::webgpu(mln_wgpu::BorrowedTextures {
         textures,
         size: TEXTURE_SIZE,
         depth_textures: depths.clone(),

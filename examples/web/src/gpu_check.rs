@@ -1,9 +1,6 @@
-//! The check of the browser's GPU that check/check.mjs runs:
-//! `mln_builtins`' conformance cases of writes from JS arrays
-//! (`conformance::host_writes`) and of writes while the instance's memory grows
-//! (`conformance::memory_growth`), on a `Gpu` of the map's backend made for
-//! the check alone, since the map's own is its render session's. The cases
-//! test how the backend takes bytes, not the map.
+//! Checks the browser GPU on a separate instance of the map's backend.
+//! Covers writes from JavaScript arrays, memory growth during transfers,
+//! and a stencil mask retained across passes after an earlier discard.
 
 use std::rc::Rc;
 
@@ -33,6 +30,7 @@ enum State {
 enum Case {
     HostWrites,
     MemoryGrowth,
+    StoredStencil,
 }
 
 /// The check, which a task of its own starts.
@@ -90,6 +88,15 @@ impl GpuCheck {
                     }
                     Case::MemoryGrowth => {
                         conformance::check_memory_growth(&pixels);
+                        let ran = conformance::stored_stencil_readback(&mut *backend.gpu());
+                        match ran {
+                            Ok(next) => (*case, *readback) = (Case::StoredStencil, next),
+                            Err(error) => *state = State::Failed(format!("the stored stencil case failed: {error}")),
+                        }
+                        Ok(false)
+                    }
+                    Case::StoredStencil => {
+                        conformance::check_clipped(&pixels);
                         *state = State::Idle;
                         Ok(true)
                     }

@@ -1126,9 +1126,9 @@ pub struct Lent<'a> {
     /// The backend's commands, as its `Gpu` lends them
     /// ([`Gpu::lend`]): before the passes `mln_vulkan::CustomLayerEncoder`,
     /// `mln_mtl::CustomLayerEncoder`, `mln_gl::CustomLayerEncoder`,
-    /// `mln_webgpu::CustomLayerEncoder` or `mln_d3d12::CustomLayerEncoder`,
-    /// and in a pass the same crate's `CustomLayerPass`, whose docs say what
-    /// the layer may change.
+    /// `mln_wgpu::CustomLayerEncoder`, `mln_webgpu::CustomLayerEncoder` or
+    /// `mln_d3d12::CustomLayerEncoder`, and in a pass the same crate's
+    /// `CustomLayerPass`, whose docs say what the layer may change.
     pub raw: &'a mut dyn Any,
     /// The frame.
     pub frame: &'a LayerFrame<'a>,

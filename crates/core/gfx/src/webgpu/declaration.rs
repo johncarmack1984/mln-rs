@@ -5,22 +5,23 @@
 
 use std::fmt::Write as _;
 
-use mln_gfx::gfx_types::AttributeDataType;
-use mln_gfx::gpu::validation::ShaderBinding;
-use mln_gfx::gpu::{GpuError, ShaderKey};
-use mln_gfx::shaders::bindings::{GLOBAL_INDEX_ID, TextureSlot};
-use mln_gfx::shaders::block::{Block, MemberType, UniformBlock};
-use mln_gfx::shaders::layer_ubo::{GlobalPaintParamsUBO, ProjectionUBO};
-use mln_gfx::shaders::program::{Attribute, BufferKind, Stages, TextureRead, VertexWord};
+use crate::gfx_types::AttributeDataType;
+use crate::gpu::validation::ShaderBinding;
+use crate::gpu::{GpuError, ShaderKey};
+use crate::shaders::bindings::{GLOBAL_INDEX_ID, TextureSlot};
+use crate::shaders::block::{Block, MemberType, UniformBlock};
+use crate::shaders::layer_ubo::{GlobalPaintParamsUBO, ProjectionUBO};
+use crate::shaders::program::{Attribute, BufferKind, Stages, TextureRead, VertexWord};
 
 /// The group of the buffers, each at the binding of its id.
-pub(crate) const BUFFER_GROUP: u32 = 0;
+pub const BUFFER_GROUP: u32 = 0;
 /// The group of the textures: of the texture at slot `s`, its sampler at
 /// binding `2s` and the texture at `2s + 1`.
-pub(crate) const TEXTURE_GROUP: u32 = 1;
+pub const TEXTURE_GROUP: u32 = 1;
 
 /// A slot's sampler and texture bindings, even where the sampler is omitted.
-pub(crate) fn texture_bindings(slot: TextureSlot) -> (u32, u32) {
+#[must_use]
+pub fn texture_bindings(slot: TextureSlot) -> (u32, u32) {
     let sampler = 2 * slot.index() as u32;
     (sampler, sampler + 1)
 }
@@ -29,36 +30,42 @@ pub(crate) fn texture_bindings(slot: TextureSlot) -> (u32, u32) {
 /// index table's entries (`index_table.rs`).
 const GLOBAL_INDEX_STRUCT: &str = "struct GlobalIndexUBO {\n    value: u32,\n    pad0: vec3<u32>,\n};\n";
 
+/// How a draw supplies its element index to the shader's storage buffers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrawIndex {
+    Unused,
+    Immediate,
+    /// A dynamic uniform in the bind group after the buffers and textures.
+    Uniform(u32),
+}
+
 /// What a variant of a program declares: the WGSL of its stages'
 /// declarations, and the bindings its layouts have.
-pub(crate) struct Declaration {
+pub struct Declaration {
     /// The structs and the variables, which both stages declare.
-    pub(crate) declarations: String,
+    pub declarations: String,
     /// The vertex stage's input, `VertexInput`; empty for a program
     /// without attributes.
-    pub(crate) vertex_input: String,
+    pub vertex_input: String,
     /// One entry per logical buffer or texture, buffers first.
-    pub(crate) reads: Vec<ShaderBinding>,
-    pub(crate) buffers: Vec<wgpu::BindGroupLayoutEntry>,
-    pub(crate) textures: Vec<wgpu::BindGroupLayoutEntry>,
-    /// The group of `globalIndex`, the index of the draw's elements in the
-    /// storage buffers it reads, if it reads any: the group after the
-    /// others, which holds only the index.
-    pub(crate) index_group: Option<u32>,
+    pub reads: Vec<ShaderBinding>,
+    pub buffers: Vec<LayoutEntry>,
+    pub textures: Vec<LayoutEntry>,
+    pub index: DrawIndex,
 }
 
 impl Declaration {
     /// The declaration of the variant of `key`.
     ///
     /// A variant reads each of the program's buffers, textures and
-    /// attributes that its [`Variants`] include, and of an attribute of a
+    /// attributes that its `Variants` include, and of an attribute of a
     /// property, only where it reads the property per vertex, without its
     /// `HAS_UNIFORM_u_<name>`. It reads the paint parameters where the
     /// program does, its projection as the program's
-    /// [`projection`](Program::projection) says, and `globalIndex` where it
+    /// `projection` says, and `globalIndex` where it
     /// reads a storage buffer. Fails where a block's struct would differ
     /// between two of its buffers.
-    pub(crate) fn new(key: &ShaderKey) -> Result<Declaration, GpuError> {
+    pub fn new(key: &ShaderKey, immediates: bool) -> Result<Declaration, GpuError> {
         let program = key.program();
         let mut structs = Structs::default();
         structs.add(GlobalPaintParamsUBO::BLOCK, None)?;
@@ -73,23 +80,19 @@ impl Declaration {
             let (kind, space, ty) = match buffer.kind {
                 BufferKind::Uniform(block) | BufferKind::DrawUniform(block) => {
                     structs.add(block, None)?;
-                    (wgpu::BufferBindingType::Uniform, "uniform", block.name.to_owned())
+                    (BindingKind::Uniform, "uniform", block.name.to_owned())
                 }
                 BufferKind::Storage { block, stride } => {
                     indexed = true;
                     structs.add(block, Some(stride))?;
-                    (
-                        wgpu::BufferBindingType::Storage { read_only: true },
-                        "storage, read",
-                        format!("array<{}>", block.name),
-                    )
+                    (BindingKind::Storage, "storage, read", format!("array<{}>", block.name))
                 }
                 BufferKind::Vertices(word) => {
                     let word = match word {
                         VertexWord::Uint => "u32",
                         VertexWord::Float => "f32",
                     };
-                    (wgpu::BufferBindingType::Storage { read_only: true }, "storage, read", format!("array<{word}>"))
+                    (BindingKind::Storage, "storage, read", format!("array<{word}>"))
                 }
             };
             let binding = buffer.id.index() as u32;
@@ -99,22 +102,17 @@ impl Declaration {
                 buffer.name
             );
             reads.push(ShaderBinding::Buffer { id: buffer.id, min_size: buffer.min_size() as u64 });
-            buffers.push(wgpu::BindGroupLayoutEntry {
-                binding,
-                visibility: visibility(buffer.stages),
-                ty: wgpu::BindingType::Buffer { ty: kind, has_dynamic_offset: false, min_binding_size: None },
-                count: None,
-            });
+            buffers.push(LayoutEntry { binding, visibility: buffer.stages, kind });
         }
         for (slot, texture) in key.textures() {
-            let visibility = visibility(texture.stages);
+            let visibility = texture.stages;
             let (sampler, binding) = texture_bindings(slot);
             let depth_compare = texture.is_depth_compare();
             reads.push(ShaderBinding::Texture { slot, depth_compare });
             let sampler_type = match texture.read {
-                TextureRead::Filtered => Some(wgpu::SamplerBindingType::Filtering),
-                TextureRead::Unfiltered => Some(wgpu::SamplerBindingType::NonFiltering),
-                TextureRead::DepthCompare => Some(wgpu::SamplerBindingType::Comparison),
+                TextureRead::Filtered => Some(BindingKind::Filtering),
+                TextureRead::Unfiltered => Some(BindingKind::NonFiltering),
+                TextureRead::DepthCompare => Some(BindingKind::Comparison),
                 TextureRead::Texels => None,
             };
             if let Some(kind) = sampler_type {
@@ -124,38 +122,30 @@ impl Declaration {
                     "@group({TEXTURE_GROUP}) @binding({sampler}) var {}_sampler: {ty};",
                     texture.name
                 );
-                textures.push(wgpu::BindGroupLayoutEntry {
-                    binding: sampler,
-                    visibility,
-                    ty: wgpu::BindingType::Sampler(kind),
-                    count: None,
-                });
+                textures.push(LayoutEntry { binding: sampler, visibility, kind });
             }
             let (ty, sample_type) = if depth_compare {
-                ("texture_depth_2d", wgpu::TextureSampleType::Depth)
+                ("texture_depth_2d", BindingKind::Depth)
             } else {
-                ("texture_2d<f32>", wgpu::TextureSampleType::Float { filterable: texture.filterable() })
+                ("texture_2d<f32>", BindingKind::Float { filterable: texture.filterable() })
             };
             _ = writeln!(declarations, "@group({TEXTURE_GROUP}) @binding({binding}) var {}: {ty};", texture.name);
-            textures.push(wgpu::BindGroupLayoutEntry {
-                binding,
-                visibility,
-                count: None,
-                ty: wgpu::BindingType::Texture {
-                    sample_type,
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-            });
+            textures.push(LayoutEntry { binding, visibility, kind: sample_type });
         }
-        let index_group = indexed.then(|| {
+        let index = if !indexed {
+            DrawIndex::Unused
+        } else if immediates {
+            declarations
+                .push_str("struct GlobalIndexUBO { value: u32, };\nvar<immediate> globalIndex: GlobalIndexUBO;\n");
+            DrawIndex::Immediate
+        } else {
             let group = if textures.is_empty() { TEXTURE_GROUP } else { TEXTURE_GROUP + 1 };
             _ = writeln!(
                 declarations,
                 "@group({group}) @binding({GLOBAL_INDEX_ID}) var<uniform> globalIndex: GlobalIndexUBO;"
             );
-            group
-        });
+            DrawIndex::Uniform(group)
+        };
 
         let mut vertex_input = String::new();
         let mut inputs = program.locations().filter(|(_, _, attribute)| key.reads(attribute)).peekable();
@@ -169,21 +159,30 @@ impl Declaration {
         }
 
         let mut text = structs.text;
-        if index_group.is_some() {
+        if matches!(index, DrawIndex::Uniform(_)) {
             text.push_str(GLOBAL_INDEX_STRUCT);
         }
         text.push_str(&declarations);
-        Ok(Declaration { declarations: text, vertex_input, reads, buffers, textures, index_group })
+        Ok(Declaration { declarations: text, vertex_input, reads, buffers, textures, index })
     }
 }
 
-/// The stages a binding is visible to.
-fn visibility(stages: Stages) -> wgpu::ShaderStages {
-    match stages {
-        Stages::Vertex => wgpu::ShaderStages::VERTEX,
-        Stages::Fragment => wgpu::ShaderStages::FRAGMENT,
-        Stages::Both => wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-    }
+/// One binding of a WebGPU bind group layout.
+pub struct LayoutEntry {
+    pub binding: u32,
+    pub visibility: Stages,
+    pub kind: BindingKind,
+}
+
+#[derive(Clone, Copy)]
+pub enum BindingKind {
+    Uniform,
+    Storage,
+    Filtering,
+    NonFiltering,
+    Comparison,
+    Depth,
+    Float { filterable: bool },
 }
 
 /// The WGSL type that the vertex stage reads `attribute` as: of its
@@ -256,83 +255,14 @@ impl Structs {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use mln_builtins::layers::circle::programs::CIRCLE;
-    use mln_builtins::layers::fill::ubo::FillDrawableUBO;
-    use mln_builtins::layers::fill_extrusion::programs::FILL_EXTRUSION_PULLED;
-    use mln_engine::shaders::programs::CLIPPING_MASK;
-    use mln_gfx::projection_variant::ProjectionVariant;
-    use mln_gfx::shaders::program::{Program, Property};
-
-    use super::*;
-
-    fn declaration(program: &'static Program, uniforms: &[Property], variant: ProjectionVariant) -> Declaration {
-        let key = program.variant_key(uniforms, variant);
-        Declaration::new(&key).unwrap()
-    }
-
-    /// The lines of `text` that declare a variable or a vertex input.
-    fn variables(text: &str) -> Vec<&str> {
-        text.lines().filter(|line| line.trim_start().starts_with('@')).collect()
-    }
-
-    #[test]
-    fn a_union_stride_pads_the_block_to_it() {
-        let mut structs = Structs::default();
-        structs.add(FillDrawableUBO::BLOCK, Some(112)).unwrap();
-        assert!(
-            structs.text.ends_with("    corner_distance: f32,\n    @size(36) pad2: f32,\n};\n"),
-            "{}",
-            structs.text
-        );
-        assert!(structs.add(FillDrawableUBO::BLOCK, Some(112)).is_ok());
-        assert!(structs.add(FillDrawableUBO::BLOCK, None).is_err());
-    }
-
-    #[test]
-    fn a_program_declares_its_buffers_at_their_ids() {
-        let declaration = declaration(&CLIPPING_MASK, &[], ProjectionVariant::Mercator);
-        assert_eq!(
-            variables(&declaration.declarations),
-            ["@group(0) @binding(4) var<uniform> projection: ProjectionUBO;"]
-        );
-        assert_eq!(variables(&declaration.vertex_input), ["    @location(0) pos: vec2<i32>,"]);
-        assert_eq!(declaration.index_group, None);
-    }
-
-    #[test]
-    fn a_variant_declares_what_it_reads() {
-        let plain = declaration(&CIRCLE, &[], ProjectionVariant::Mercator);
-        assert_eq!(
-            variables(&plain.declarations),
-            [
-                "@group(0) @binding(0) var<uniform> paintParams: GlobalPaintParamsUBO;",
-                "@group(0) @binding(4) var<storage, read> projectionVector: array<ProjectionUBO>;",
-                "@group(0) @binding(2) var<storage, read> drawableVector: array<CircleDrawableUBO>;",
-                "@group(0) @binding(5) var<uniform> props: CircleEvaluatedPropsUBO;",
-                "@group(1) @binding(1) var<uniform> globalIndex: GlobalIndexUBO;",
-            ]
-        );
-        assert!(plain.vertex_input.contains("    @location(1) color: vec4<f32>,\n"));
-        assert!(!plain.vertex_input.contains("ground_height"));
-
-        // Over terrain, with its color from its uniform.
-        let standing = declaration(&CIRCLE, &[Property::new("color")], ProjectionVariant::Terrain);
-        assert!(!standing.vertex_input.contains(" color:"));
-        assert!(standing.vertex_input.contains("    @location(8) ground_height: f32,\n"));
-        assert!(standing.declarations.contains("@group(1) @binding(3) var ground_depth: texture_2d<f32>;\n"));
-        assert!(!standing.declarations.contains("ground_depth_sampler"));
-        assert_eq!(standing.index_group, Some(2));
-    }
-
-    #[test]
-    fn a_pulled_program_reads_its_vertices_as_words() {
-        let declaration = declaration(&FILL_EXTRUSION_PULLED, &[], ProjectionVariant::Mercator);
-        let vertices = "@group(0) @binding(7) var<storage, read> wallVertices: array<u32>;\n";
-        assert!(declaration.declarations.contains(vertices));
-        assert!(declaration.declarations.contains("var<storage, read> wallPaint: array<f32>;\n"));
-        assert!(!declaration.declarations.contains("wallHeights"));
-        assert_eq!(declaration.vertex_input, "");
-    }
+#[test]
+fn a_union_stride_pads_the_block_to_it() {
+    use crate::shaders::block::Member;
+    const BLOCK: &Block =
+        &Block { name: "Item", size: 16, members: &[Member { name: "value", ty: MemberType::Vec4, offset: 0 }] };
+    let mut structs = Structs::default();
+    structs.add(BLOCK, Some(48)).unwrap();
+    assert!(structs.text.ends_with("    @size(48) value: vec4<f32>,\n};\n"));
+    assert!(structs.add(BLOCK, Some(48)).is_ok());
+    assert!(structs.add(BLOCK, None).is_err());
 }

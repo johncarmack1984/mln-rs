@@ -116,7 +116,7 @@ pub(crate) fn process_cpu() -> Duration {
 /// pipeline statistics that `support::map` counts, and the time that
 /// [`gpu_time`] reads.
 pub(crate) fn measure_render_passes() {
-    mln_webgpu::bench::measure_render_passes();
+    mln_wgpu::bench::measure_render_passes();
     #[cfg(all(mln_bench_vulkan, not(any(target_vendor = "apple", target_family = "wasm"))))]
     mln_vulkan::bench::measure_render_passes();
     #[cfg(mln_bench_gl)]
@@ -131,7 +131,7 @@ pub(crate) fn measure_render_passes() {
 /// scenario that no GPU time would describe, so that it doesn't pay for the
 /// timestamps. Their pipeline statistics stay counted.
 pub(crate) fn leave_gpu_untimed() {
-    mln_webgpu::bench::leave_render_passes_untimed();
+    mln_wgpu::bench::leave_render_passes_untimed();
     #[cfg(all(mln_bench_vulkan, not(any(target_vendor = "apple", target_family = "wasm"))))]
     mln_vulkan::bench::leave_render_passes_untimed();
     #[cfg(mln_bench_gl)]
@@ -155,7 +155,7 @@ pub(crate) fn gpu_time() -> Option<Duration> {
     static TOTAL: Mutex<(Option<Duration>, Vec<bool>, bool)> = Mutex::new((None, Vec::new(), false));
     let (total, timed, unknown) = &mut *TOTAL.lock();
     let taken = [
-        mln_webgpu::bench::take_gpu_time(),
+        mln_wgpu::bench::take_gpu_time(),
         #[cfg(all(mln_bench_vulkan, not(any(target_vendor = "apple", target_family = "wasm"))))]
         mln_vulkan::bench::take_gpu_time(),
         #[cfg(mln_bench_gl)]

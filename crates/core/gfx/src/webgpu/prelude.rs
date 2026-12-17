@@ -2,7 +2,7 @@
 
 /// The start of every program's stages: the engine's helpers, which any
 /// program can use.
-pub(crate) const PRELUDE: &str = r"
+pub const PRELUDE: &str = r"
 // Constants
 const PI: f32 = 3.14159265358979323846;
 

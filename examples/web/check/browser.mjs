@@ -13,13 +13,12 @@ const browsers = { chromium, firefox, webkit };
 
 // Chromium on SwiftShader, for WebGPU and for compositing through Vulkan:
 // with headless Chromium's default GL compositing, the copy of the frame
-// that the page reads back is never mapped. Its WebGL2 runs on ANGLE's
-// Vulkan, on the first device the Vulkan loader finds: lavapipe, or the
-// machine's GPU.
+// that the page reads back is never mapped. On macOS Chromium's ANGLE
+// has no Vulkan backend. Metal can present SwiftShader's frames there.
 const software = [
   "--enable-unsafe-webgpu",
   "--enable-features=Vulkan",
-  "--use-angle=vulkan",
+  process.platform === "darwin" ? "--use-angle=metal" : "--use-angle=vulkan",
   "--use-vulkan=swiftshader",
   "--use-webgpu-adapter=swiftshader",
 ];

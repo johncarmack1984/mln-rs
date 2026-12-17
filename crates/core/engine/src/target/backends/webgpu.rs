@@ -13,14 +13,14 @@ use crate::target::device::{
 };
 #[cfg(has_wasm_webgpu)]
 use crate::target::device::{CanvasFormat, DeviceOptions};
-use crate::target::gfx_error;
 use crate::target::local::{BackendRef, Borrowed, FramesInit, Gfx, LocalBackend, Target, gfx, overlay_of};
+use crate::target::{gfx_error, webgpu_backend};
 
 impl BorrowedRing {
     /// A ring of the host's WebGPU textures, of the WebGPU device that
     /// renders into them.
     #[must_use]
-    pub fn webgpu(textures: mln_webgpu::BorrowedTextures) -> BorrowedRing {
+    pub fn webgpu(textures: webgpu_backend::BorrowedTextures) -> BorrowedRing {
         BorrowedRing { kind: RingKind::WebGpu(textures) }
     }
 }
@@ -46,7 +46,7 @@ impl Device {
         queue: wgpu::Queue,
         format: wgpu::TextureFormat,
     ) -> Device {
-        Device::WebGpu(mln_webgpu::Device::from_wgpu(Some(instance), device, queue, Some(format)))
+        Device::WebGpu(webgpu_backend::Device::from_wgpu(Some(instance), device, queue, Some(format)))
     }
 
     /// In the browser, the library's device on the browser's WebGPU and the
@@ -54,7 +54,7 @@ impl Device {
     /// canvas without a device asks for one itself, and attaches once it
     /// has it.
     ///
-    /// Fails as [`mln_webgpu::Device::request`] does.
+    /// Fails as [`webgpu_backend::Device::request`] does.
     #[cfg(has_wasm_webgpu)]
     pub async fn request_web_gpu() -> Result<Device, Error> {
         Self::request_web_gpu_with_options(DeviceOptions::default()).await
@@ -66,34 +66,35 @@ impl Device {
     ///
     /// Fails with [`ErrorKind::Unsupported`](mln_style::error::ErrorKind)
     /// for an `options.adapter`, as the browser picks the adapter, and as
-    /// [`mln_webgpu::Device::request_with_options`] does.
+    /// [`webgpu_backend::Device::request_with_options`] does.
     #[cfg(has_wasm_webgpu)]
     pub async fn request_web_gpu_with_options(options: DeviceOptions) -> Result<Device, Error> {
         if options.adapter.is_some() {
             return Err(Error::unsupported("the browser picks the WebGPU adapter"));
         }
-        let options = mln_webgpu::DeviceOptions { power_preference: wgpu_power_preference(options.power_preference) };
-        mln_webgpu::Device::request_with_options(options).await.map(Device::WebGpu).map_err(gfx_error)
+        let options =
+            webgpu_backend::DeviceOptions { power_preference: wgpu_power_preference(options.power_preference) };
+        webgpu_backend::Device::request_with_options(options).await.map(Device::WebGpu).map_err(gfx_error)
     }
 }
 
 pub(in super::super) fn ring_depth_stencil_format(
-    textures: &mln_webgpu::BorrowedTextures,
+    textures: &webgpu_backend::BorrowedTextures,
 ) -> Option<DepthStencilFormat> {
     let texture = textures.depth_textures.first()?;
-    mln_webgpu::depth_stencil_format(texture.format())
+    webgpu_backend::depth_stencil_format(texture.format())
 }
 
 pub(in super::super) fn ring_same_texture(
-    textures: &mln_webgpu::BorrowedTextures,
+    textures: &webgpu_backend::BorrowedTextures,
     slot: usize,
-    others: &mln_webgpu::BorrowedTextures,
+    others: &webgpu_backend::BorrowedTextures,
     other_slot: usize,
 ) -> bool {
     textures.textures.get(slot).is_some_and(|texture| others.textures.get(other_slot) == Some(texture))
 }
 
-pub(in super::super) fn ring_texture(textures: &mln_webgpu::BorrowedTextures, slot: usize) -> Option<FrameTexture> {
+pub(in super::super) fn ring_texture(textures: &webgpu_backend::BorrowedTextures, slot: usize) -> Option<FrameTexture> {
     textures.textures.get(slot).map(|_| FrameTexture {
         size: textures.size,
         kind: FrameTextureKind::WebGpu,
@@ -108,29 +109,35 @@ pub(in super::super) fn create_device(
     adapter: Option<Adapter>,
     power_preference: PowerPreference,
 ) -> Result<Device, Error> {
-    let options = mln_webgpu::DeviceOptions {
+    let options = webgpu_backend::DeviceOptions {
         adapter_index: adapter_index(BackendType::WebGPU, adapter)?,
         power_preference: wgpu_power_preference(power_preference),
     };
-    mln_webgpu::Device::with_options(options).map(Device::WebGpu).map_err(gfx_error)
+    webgpu_backend::Device::with_options(options).map(Device::WebGpu).map_err(gfx_error)
 }
 
-fn wgpu_power_preference(preference: PowerPreference) -> wgpu::PowerPreference {
+#[cfg(has_wasm_webgpu)]
+use mln_webgpu::PowerPreference as BackendPreference;
+#[cfg(has_native_webgpu)]
+use wgpu::PowerPreference as BackendPreference;
+
+fn wgpu_power_preference(preference: PowerPreference) -> BackendPreference {
     match preference {
-        PowerPreference::Default => wgpu::PowerPreference::None,
-        PowerPreference::LowPower => wgpu::PowerPreference::LowPower,
-        PowerPreference::HighPerformance => wgpu::PowerPreference::HighPerformance,
+        PowerPreference::Default => BackendPreference::None,
+        PowerPreference::LowPower => BackendPreference::LowPower,
+        PowerPreference::HighPerformance => BackendPreference::HighPerformance,
     }
 }
 
-pub(in super::super) fn borrowed_sync_kinds(textures: &mln_webgpu::BorrowedTextures) -> Result<SyncPlan, Error> {
+pub(in super::super) fn borrowed_sync_kinds(textures: &webgpu_backend::BorrowedTextures) -> Result<SyncPlan, Error> {
     textures.check().map_err(gfx_error)?;
-    Ok(mln_webgpu::BorrowedTextures::sync_kinds())
+    Ok(webgpu_backend::BorrowedTextures::sync_kinds())
 }
 
 /// A wgpu surface of `kind`, made with the instance of `backend`'s device
 /// where the host didn't make it.
-fn surface(backend: &mln_webgpu::RendererBackend, kind: SurfaceKind) -> Result<wgpu::Surface<'static>, Error> {
+#[cfg(has_native_webgpu)]
+fn surface(backend: &webgpu_backend::RendererBackend, kind: SurfaceKind) -> Result<wgpu::Surface<'static>, Error> {
     let instance = || {
         backend
             .device()
@@ -141,15 +148,6 @@ fn surface(backend: &mln_webgpu::RendererBackend, kind: SurfaceKind) -> Result<w
         #[cfg(has_native_webgpu)]
         SurfaceKind::Wgpu(surface) => return Ok(surface),
         SurfaceKind::Window(window) => instance()?.create_surface(mln_gfx::window::with_win32_hinstance(window)),
-        #[cfg(target_family = "wasm")]
-        SurfaceKind::WebCanvas { canvas, .. } => {
-            use wasm_bindgen::JsCast as _;
-            let target = match canvas.dyn_into::<web_sys::OffscreenCanvas>() {
-                Ok(canvas) => wgpu::SurfaceTarget::OffscreenCanvas(canvas),
-                Err(canvas) => wgpu::SurfaceTarget::Canvas(canvas.unchecked_into()),
-            };
-            instance()?.create_surface(target)
-        }
         #[cfg(has_metal)]
         SurfaceKind::MetalLayer(_) => return Err(Error::unsupported("a Metal layer presents on a Metal device")),
         #[cfg(has_vulkan)]
@@ -164,8 +162,8 @@ fn surface(backend: &mln_webgpu::RendererBackend, kind: SurfaceKind) -> Result<w
     made.map_err(|error| Error::failed(format!("can't make a surface on the window: {error}")))
 }
 
-impl LocalBackend for mln_webgpu::RendererBackend {
-    type RingTextures = mln_webgpu::BorrowedTextures;
+impl LocalBackend for webgpu_backend::RendererBackend {
+    type RingTextures = webgpu_backend::BorrowedTextures;
 
     fn ring_textures(ring: RingKind) -> Option<Self::RingTextures> {
         match ring {
@@ -179,7 +177,7 @@ impl LocalBackend for mln_webgpu::RendererBackend {
     }
 
     fn borrowed(&mut self, textures: Self::RingTextures, producer: SyncKind) -> Result<Box<dyn Borrowed<Self>>, Error> {
-        Ok(Box::new(mln_webgpu::BorrowedTarget::new(self, textures, producer).map_err(gfx_error)?))
+        Ok(Box::new(webgpu_backend::BorrowedTarget::new(self, textures, producer).map_err(gfx_error)?))
     }
 
     fn surface(
@@ -189,32 +187,35 @@ impl LocalBackend for mln_webgpu::RendererBackend {
         size: mln_gfx::Size,
     ) -> Result<Target<Self>, Error> {
         let kind = target_surface.kind;
-        #[cfg(target_family = "wasm")]
-        let format = match &kind {
-            SurfaceKind::WebCanvas { format: Some(format), .. } => Some(match format {
-                CanvasFormat::Bgra8Unorm => wgpu::TextureFormat::Bgra8Unorm,
-                CanvasFormat::Rgba8Unorm => wgpu::TextureFormat::Rgba8Unorm,
-                CanvasFormat::Rgba16Float => wgpu::TextureFormat::Rgba16Float,
-            }),
-            _ => None,
-        };
-        #[cfg(not(target_family = "wasm"))]
-        let format = None;
         let overlay = overlay_of(overlay, |overlay| {
             if let SurfaceOverlay::WebGpu(overlay) = overlay { Ok(overlay) } else { Err(overlay) }
         })?;
-        let target = surface(self, kind)?;
-        let options = mln_webgpu::SurfaceOptions {
-            cap_frame_rate: target_surface.cap_frame_rate,
-            format,
-            ..mln_webgpu::SurfaceOptions::default()
+        #[cfg(has_native_webgpu)]
+        let mut target = {
+            let options = webgpu_backend::SurfaceOptions {
+                cap_frame_rate: target_surface.cap_frame_rate,
+                ..webgpu_backend::SurfaceOptions::default()
+            };
+            webgpu_backend::SurfaceTarget::new(self, surface(self, kind)?, size, options).map_err(gfx_error)?
         };
-        let mut target = mln_webgpu::SurfaceTarget::new(self, target, size, options).map_err(gfx_error)?;
+        #[cfg(has_wasm_webgpu)]
+        let mut target = {
+            let SurfaceKind::WebCanvas { canvas, format } = kind else {
+                return Err(Error::unsupported("browser WebGPU requires a canvas"));
+            };
+            let format = format.map(|format| match format {
+                CanvasFormat::Bgra8Unorm => mln_webgpu::SurfaceFormat::Bgra8Unorm,
+                CanvasFormat::Rgba8Unorm => mln_webgpu::SurfaceFormat::Rgba8Unorm,
+                CanvasFormat::Rgba16Float => mln_webgpu::SurfaceFormat::Rgba16Float,
+            });
+            let options = mln_webgpu::SurfaceOptions { format, cap_frame_rate: target_surface.cap_frame_rate };
+            mln_webgpu::SurfaceTarget::from_canvas(self, &canvas, size, options).map_err(gfx_error)?
+        };
         target.set_overlay(overlay);
         Ok(Box::new(target))
     }
 }
 
-pub(in super::super) fn new_gfx(device: &mln_webgpu::Device, init: FramesInit<'_>) -> Result<Box<dyn Gfx>, Error> {
-    gfx(mln_webgpu::RendererBackend::new(device), init)
+pub(in super::super) fn new_gfx(device: &webgpu_backend::Device, init: FramesInit<'_>) -> Result<Box<dyn Gfx>, Error> {
+    gfx(webgpu_backend::RendererBackend::new(device), init)
 }

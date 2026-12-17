@@ -315,6 +315,34 @@ fn draw_clipped_with(gpu: &mut impl Gpu, prepare: Prepare) -> Result<ClippedFram
 ///
 /// Where a check doesn't hold.
 pub fn stored_stencil(gpu: &mut impl Gpu) -> Result<(), GpuError> {
+    let (frame, color, depth_stencil) = draw_stored_stencil(gpu)?;
+    check_clipped(&read(gpu, color)?);
+
+    let discard = PassDesc {
+        depth_stencil: Some(DepthStencilAttachment::cleared(depth_stencil, StoreOp::Discard)),
+        ..frame_pass(color, depth_stencil)
+    };
+    frame.draw(gpu, discard, true)?;
+    check_clipped(&read(gpu, color)?);
+    frame.draw(gpu, frame_pass(color, depth_stencil), false)?;
+    let pixels = read(gpu, color)?;
+    for y in [0, SIZE.height - 1] {
+        for x in [0, SIZE.width - 1] {
+            assert_eq!(texel(&pixels, x, y), [0, 0, 0, 255], "the cleared stencil hides the background at ({x}, {y})");
+        }
+    }
+    Ok(())
+}
+
+/// Starts a readback of the mask stored by one pass and loaded by the next
+/// for a browser to check with [`check_clipped`] after the GPU finishes.
+#[cfg(target_family = "wasm")]
+pub fn stored_stencil_readback(gpu: &mut impl Gpu) -> Result<mln_gfx::gpu::ReadbackId, GpuError> {
+    let (_, color, _) = draw_stored_stencil(gpu)?;
+    gpu.read_texture(color, mln_gfx::gpu::TextureRegion::whole(SIZE))
+}
+
+fn draw_stored_stencil(gpu: &mut impl Gpu) -> Result<(ClippedFrame, TextureId, TextureId), GpuError> {
     let color = gpu.create_texture(&TextureDesc {
         label: "color",
         size: SIZE,
@@ -349,20 +377,12 @@ pub fn stored_stencil(gpu: &mut impl Gpu) -> Result<(), GpuError> {
         stencil: LoadOp::Load,
         stencil_store: StoreOp::Discard,
     };
+    // A texture that discarded both aspects may need ordinary backing
+    // when a later pass stores even one of them.
+    frame.draw(gpu, with(DepthStencilAttachment::cleared(depth_stencil, StoreOp::Discard)), true)?;
     frame.draw(gpu, with(store_stencil_only), true)?;
     frame.draw(gpu, with(load_stencil_clear_depth), false)?;
-    check_clipped(&read(gpu, color)?);
-
-    frame.draw(gpu, with(DepthStencilAttachment::cleared(depth_stencil, StoreOp::Discard)), true)?;
-    check_clipped(&read(gpu, color)?);
-    frame.draw(gpu, frame_pass(color, depth_stencil), false)?;
-    let pixels = read(gpu, color)?;
-    for y in [0, SIZE.height - 1] {
-        for x in [0, SIZE.width - 1] {
-            assert_eq!(texel(&pixels, x, y), [0, 0, 0, 255], "the cleared stencil hides the background at ({x}, {y})");
-        }
-    }
-    Ok(())
+    Ok((frame, color, depth_stencil))
 }
 
 /// The pass of [`clip_mask_and_background`]'s frame over `color` and
@@ -510,7 +530,11 @@ fn clipped_frame_with(gpu: &mut impl Gpu, prepare: Prepare) -> Result<ClippedFra
 /// Checks the texels of [`clip_mask_and_background`]'s frame: the
 /// background over the left half, which the mask covers, and the clear
 /// color over the right.
-fn check_clipped(pixels: &[u8]) {
+///
+/// # Panics
+///
+/// If the frame does not have the expected mask.
+pub fn check_clipped(pixels: &[u8]) {
     let pixel = |x, y| texel(pixels, x, y);
     for y in [0, SIZE.height / 2, SIZE.height - 1] {
         assert_eq!(pixel(0, y), [255, 0, 0, 255], "the mask's half has the background");

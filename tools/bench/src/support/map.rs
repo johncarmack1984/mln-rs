@@ -27,7 +27,7 @@ use mln_style::feature::Identifier;
 use mln_style::geo::LatLngBounds;
 use mln_style::image::StyleImage;
 use mln_style::size::Size;
-use mln_webgpu::bench::PipelineStatistics;
+use mln_wgpu::bench::PipelineStatistics;
 
 use super::fixtures::Fixtures;
 use crate::environment::Gpu;
@@ -401,7 +401,7 @@ impl HeadlessMap {
             return;
         };
         device.device().poll(wgpu::PollType::wait_indefinitely()).expect("the GPU finishes the frame");
-        if let Some(ran) = mln_webgpu::bench::take_pipeline_statistics() {
+        if let Some(ran) = mln_wgpu::bench::take_pipeline_statistics() {
             let total = self.frontend.pipeline.get().unwrap_or_default();
             self.frontend.pipeline.set(Some(PipelineStatistics {
                 vertex_shader_invocations: total.vertex_shader_invocations + ran.vertex_shader_invocations,

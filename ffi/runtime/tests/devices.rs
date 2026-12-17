@@ -1335,7 +1335,7 @@ fn webgpu_texture(device: &Device) -> wgpu::Texture {
 /// A ring of `textures`, of a WebGPU device.
 #[cfg(feature = "webgpu")]
 fn webgpu_borrowed(textures: &[wgpu::Texture]) -> BorrowedRing {
-    BorrowedRing::webgpu(mln_webgpu::BorrowedTextures {
+    BorrowedRing::webgpu(mln_wgpu::BorrowedTextures {
         textures: textures.to_vec(),
         size: TEXTURE_SIZE,
         depth_textures: Vec::new(),

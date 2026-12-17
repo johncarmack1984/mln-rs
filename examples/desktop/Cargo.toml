@@ -43,7 +43,7 @@ mln_engine = { workspace = true, features = [
 mln_style.workspace = true
 # Shared Lab core, plugin registry, style catalog, and runtime style helpers.
 mln_example_common = { package = "mln-rs-example-common", path = "../common" }
-mln_webgpu.workspace = true
+mln_wgpu.workspace = true
 parking_lot.workspace = true
 serde_json.workspace = true
 wgpu.workspace = true

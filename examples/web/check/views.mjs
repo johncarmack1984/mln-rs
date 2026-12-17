@@ -21,6 +21,11 @@ const VIEWS = [
   { id: "runtime/real-world/uruguay", name: "real-world/uruguay" },
   { id: "runtime/real-world/chicago", name: "real-world/chicago" },
   { id: "runtime/real-world/sanfrancisco", name: "real-world/sanfrancisco" },
+  // A depth-only pass and a comparison sampler for building shadows.
+  {
+    id: "static/light-shadow-intensity/ground-and-roof",
+    name: "light-shadow-intensity/ground-and-roof",
+  },
   { id: "static/raster-rotation/45", name: "raster-rotation/45" },
   {
     id: "static/raster-masking/overlapping-vector",

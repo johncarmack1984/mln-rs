@@ -23,10 +23,10 @@ doctest = false
 default = ["font-face-shaper", "mlt", "sqlite-cache", "system-fonts"]
 # The backends that render targets draw with, each where its platform has it:
 # Metal on Apple's, Vulkan elsewhere but in the browser, D3D12 on Windows,
-# OpenGL ES natively and the browser's WebGL2, and WebGPU (wgpu, and in the
-# browser the browser's) everywhere. Off by default so dependents that only
+# OpenGL ES natively and WebGL2 in browsers, and WebGPU through wgpu
+# natively or the browser API directly. Off by default so dependents that only
 # need the core engine or a single backend don't pull every backend.
-webgpu = ["dep:mln_webgpu", "dep:wgpu"]
+webgpu = ["dep:mln_webgpu", "dep:mln_wgpu", "dep:wgpu"]
 metal = ["dep:mln_mtl"]
 vulkan = ["dep:mln_vulkan"]
 d3d12 = ["dep:mln_d3d12"]
@@ -58,7 +58,7 @@ memory-cache = []
 # build the latter without the feature. Not API: hidden from the
 # documentation.
 bench = [
-  "mln_webgpu?/bench",
+  "mln_wgpu?/bench",
   "mln_vulkan?/bench",
   "mln_gl?/bench",
   "mln_d3d12?/bench",
@@ -105,7 +105,6 @@ mln_gfx.workspace = true
 mln_gl = { workspace = true, optional = true }
 mln_plugin.workspace = true
 mln_style.workspace = true
-mln_webgpu = { workspace = true, optional = true }
 mln_wire = { workspace = true, features = [
   "geo-types",
   "glam",
@@ -125,8 +124,6 @@ thiserror.workspace = true
 unicode-bidi.workspace = true
 unicode-linebreak.workspace = true
 unicode-properties.workspace = true
-# The host's WebGPU devices and surfaces.
-wgpu = { workspace = true, optional = true }
 wuff.workspace = true
 
 # Apple's platforms come with SQLite, and an app that links its own copy uses
@@ -207,6 +204,9 @@ ureq = { workspace = true, features = [
 # JPEG decoding, which the browser does on wasm, and the system fonts' files
 # and the device's languages.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+# The host's WebGPU devices and surfaces.
+mln_wgpu = { workspace = true, optional = true }
+wgpu = { workspace = true, optional = true }
 memmap2 = { workspace = true, optional = true }
 sys-locale = { workspace = true, optional = true }
 zune-jpeg.workspace = true
@@ -226,6 +226,7 @@ libc.workspace = true
 # The browser's fetch, online/offline events, pump, tile workers in Web Workers,
 # shaper module, and canvases.
 [target.'cfg(target_family = "wasm")'.dependencies]
+mln_webgpu = { workspace = true, optional = true }
 js-sys.workspace = true
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
@@ -240,11 +241,6 @@ web-sys = { workspace = true, features = [
   "OffscreenCanvas",
   "WebGl2RenderingContext",
   "Worker",
-] }
-# wgpu's objects are Send and Sync on an instance without threads, as the
-# engine's handles need.
-wgpu = { workspace = true, optional = true, features = [
-  "fragile-send-sync-non-atomic-wasm",
 ] }
 
 [dev-dependencies]

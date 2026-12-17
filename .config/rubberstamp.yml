@@ -401,6 +401,7 @@ ci:
         - if:
             files:
               - crates/backends/webgpu/**
+              - crates/core/gfx/src/webgpu/**
               - ffi/web-shaper/**
               - ffi/c/web-package/**
               - ffi/c/web-check/**

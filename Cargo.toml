@@ -86,6 +86,7 @@ mln_vulkan = { package = "mln-rs-vulkan", path = "crates/backends/vulkan", versi
 mln_wire = { package = "mln-rs-wire", path = "crates/core/wire", version = "=0.0.26", default-features = false }
 mln_wire_derive = { package = "mln-rs-wire-derive", path = "crates/core/wire-derive", version = "=0.0.26" }
 mln_webgpu = { package = "mln-rs-webgpu", path = "crates/backends/webgpu", version = "=0.0.26" }
+mln_wgpu = { package = "mln-rs-wgpu", path = "crates/backends/wgpu", version = "=0.0.26" }
 # The image comparison of the tests. Not published.
 image_diff = { package = "mln-rs-image-diff", path = "tools/image-diff" }
 # The render and query test runner, for the render tests of the plugin
@@ -425,17 +426,13 @@ web-sys = { version = "0.3.107", features = [
 # std::time's clocks, which panic on wasm32-unknown-unknown (mln_style::time):
 # performance.now() and Date.now() there, std::time everywhere else.
 web-time = { version = "1.1.0" }
-# The WebGPU backend (crates/backends/webgpu): Vulkan, Metal and DX12 natively
-# (wgpu builds each only where it runs), and on wasm32-unknown-unknown the
-# browser's WebGPU (examples/web). Not its default GLES backend, which
-# nothing selects.
+# The native wgpu backend builds each API only where it runs.
 wgpu = { version = "31.0.1", default-features = false, features = [
   "std",
   "wgsl",
   "dx12",
   "metal",
   "vulkan",
-  "webgpu",
 ] }
 # The Vulkan backend (crates/backends/vulkan): the bindings and the allocator that
 # wgpu's own Vulkan backend uses, at wgpu's versions.
@@ -600,7 +597,7 @@ path = "tests/main.rs"
 # each with its crate re-exported: by default the native ones.
 [features]
 default = ["metal", "vulkan", "d3d12", "gl", "mlt", "sqlite-cache"]
-webgpu = ["mln_engine/webgpu", "dep:mln_webgpu"]
+webgpu = ["mln_engine/webgpu", "dep:mln_webgpu", "dep:mln_wgpu"]
 metal = ["mln_engine/metal", "dep:mln_mtl"]
 vulkan = ["mln_engine/vulkan", "dep:mln_vulkan"]
 d3d12 = ["mln_engine/d3d12", "dep:mln_d3d12"]
@@ -634,6 +631,11 @@ mln_engine = { workspace = true, features = [
 mln_plugin.workspace = true
 mln_style.workspace = true
 mln_vulkan = { workspace = true, optional = true }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+mln_wgpu = { workspace = true, optional = true }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
 mln_webgpu = { workspace = true, optional = true }
 
 [dev-dependencies]

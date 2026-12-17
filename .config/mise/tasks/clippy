@@ -12,7 +12,8 @@ if [[ "$(uname -s)" == Linux ]]; then
     done
 fi
 for package in mln-rs mln-rs-c; do
-    if cargo tree -p "$package" --edges normal --prefix none | grep -Eq '^(mln-rs-webgpu|wgpu) '; then
+    tree="$(cargo tree -p "$package" --edges normal --prefix none)"
+    if grep -Eq '^(mln-rs-webgpu|mln-rs-wgpu|wgpu) ' <<< "$tree"; then
         echo "error: $package's default build has wgpu" >&2
         exit 1
     fi

@@ -143,13 +143,13 @@ mod webgpu {
 
     impl LendingHost for Host {
         fn prerender(&self, parameters: &mut PrerenderParameters<'_>) {
-            assert!(parameters.encoder.is::<mln_webgpu::CustomLayerEncoder>());
+            assert!(parameters.encoder.is::<mln_wgpu::CustomLayerEncoder>());
             self.calls.prerender(parameters);
         }
 
         fn render(&self, parameters: &mut RenderParameters<'_>) {
             self.calls.render(parameters);
-            let pass = parameters.pass.downcast_mut::<mln_webgpu::CustomLayerPass>().expect("a WebGPU pass");
+            let pass = parameters.pass.downcast_mut::<mln_wgpu::CustomLayerPass>().expect("a WebGPU pass");
             let mut pipeline = self.pipeline.lock();
             let pipeline = pipeline.get_or_insert_with(|| {
                 let module = pass.device.create_shader_module(wgpu::ShaderModuleDescriptor {

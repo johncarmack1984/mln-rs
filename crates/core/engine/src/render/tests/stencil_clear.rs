@@ -41,7 +41,7 @@ const BACKDROP: [u8; 4] = [51, 102, 153, 255];
 fn clearing_the_stencil_zeroes_every_pixel_on_the_globe() {
     use mln_gfx::RendererBackend as _;
     let requested = std::env::var("MLN_RENDER_BACKEND").is_ok_and(|backend| backend.eq_ignore_ascii_case("webgpu"));
-    let device = match mln_webgpu::Device::new(None) {
+    let device = match mln_wgpu::Device::new(None) {
         Ok(device) => device,
         Err(error) if error.kind == mln_gfx::ErrorKind::Unsupported && !requested => {
             eprintln!("skipped: {error}");
@@ -49,7 +49,7 @@ fn clearing_the_stencil_zeroes_every_pixel_on_the_globe() {
         }
         Err(error) => panic!("WebGPU device: {error}"),
     };
-    let mut backend = mln_webgpu::RendererBackend::new(&device);
+    let mut backend = mln_wgpu::RendererBackend::new(&device);
     let gpu = backend.gpu();
     let mut context = Context::new(*gpu.caps());
     let pixels = cleared_and_probed(gpu, &mut context);

@@ -1,7 +1,8 @@
 //! The backend-independent graphics layer: the [`gpu::Gpu`] interface a
 //! backend implements, and the renderer data drawn through it. `mln_webgpu`
-//! implements it on `wgpu`, `mln_mtl` on Metal, `mln_vulkan` on Vulkan and
-//! `mln_gl` on OpenGL ES 3.0.
+//! implements it on browser WebGPU, `mln_wgpu` on native `wgpu`, `mln_mtl`
+//! on Metal, `mln_vulkan` on Vulkan, `mln_d3d12` on Direct3D 12 and `mln_gl`
+//! on OpenGL ES 3.0 and WebGL2.
 //!
 //! A backend's `RendererBackend` owns its `Gpu` and lends it, to the
 //! renderer and to the `FrameTarget` that the renderer draws into; the `Gpu`
@@ -45,6 +46,9 @@ pub mod stencil_mode;
 pub mod texture2d;
 pub mod types;
 pub mod util_hash;
+#[cfg(feature = "wgsl")]
+#[doc(hidden)]
+pub mod webgpu;
 pub mod window;
 
 pub use backend::PowerPreference;

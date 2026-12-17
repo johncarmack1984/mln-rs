@@ -33,7 +33,7 @@ path = "tests/main.rs"
 # `gl`, so that it carries one backend and its shaders.
 [features]
 default = ["metal", "vulkan", "d3d12", "gl", "sqlite-cache"]
-webgpu = ["mln_engine/webgpu", "dep:mln_webgpu", "dep:wgpu"]
+webgpu = ["mln_engine/webgpu", "dep:mln_wgpu", "dep:wgpu"]
 metal = ["mln_engine/metal", "dep:mln_mtl"]
 vulkan = ["mln_engine/vulkan", "dep:mln_vulkan"]
 d3d12 = ["mln_engine/d3d12", "dep:mln_d3d12"]
@@ -58,15 +58,15 @@ mln_gfx.workspace = true
 mln_engine = { workspace = true, features = ["system-fonts"] }
 mln_style.workspace = true
 mln_gl = { workspace = true, optional = true }
-mln_webgpu = { workspace = true, optional = true }
 parking_lot.workspace = true
 serde_json.workspace = true
-# The host's WebGPU devices and surfaces.
-wgpu = { workspace = true, optional = true }
 
 # Font faces, the device's fonts among them, shaped in-process: natively there
 # is no second module to load a shaper from.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+# The host's WebGPU devices and surfaces.
+mln_wgpu = { workspace = true, optional = true }
+wgpu = { workspace = true, optional = true }
 mln_engine = { workspace = true, features = ["font-face-shaper"] }
 
 # The browser build's instance: runtime pump and async session preparation.

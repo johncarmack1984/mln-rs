@@ -24,6 +24,8 @@ use mln_style::error::Error;
 
 #[cfg(has_any_backend)]
 use super::backends;
+#[cfg(feature = "webgpu")]
+use super::webgpu_backend;
 
 /// A ring of the host's textures, of one backend.
 #[derive(Clone, Debug, PartialEq)]
@@ -40,7 +42,7 @@ pub(crate) enum RingKind {
     #[cfg(feature = "gl")]
     Gl(mln_gl::BorrowedTextures),
     #[cfg(feature = "webgpu")]
-    WebGpu(mln_webgpu::BorrowedTextures),
+    WebGpu(webgpu_backend::BorrowedTextures),
     #[cfg(has_d3d12)]
     D3d12(mln_d3d12::BorrowedTextures),
 }
@@ -306,7 +308,7 @@ pub struct Surface {
 /// of the backend that the target presents with.
 pub enum SurfaceOverlay {
     #[cfg(feature = "webgpu")]
-    WebGpu(mln_webgpu::Overlay),
+    WebGpu(webgpu_backend::Overlay),
     #[cfg(has_metal)]
     Metal(mln_mtl::surface_target::Overlay),
     #[cfg(has_vulkan)]
@@ -609,7 +611,7 @@ pub enum Device {
     /// (`Device::webgpu`). In the browser, the browser's
     /// (`Device::request_web_gpu`).
     #[cfg(feature = "webgpu")]
-    WebGpu(mln_webgpu::Device),
+    WebGpu(webgpu_backend::Device),
     /// A Metal device and command queue.
     #[cfg(has_metal)]
     Metal(mln_mtl::Device),
@@ -990,8 +992,10 @@ impl Device {
             Device::Gl(_) => mln_gl::BorrowedTextures::depth_stencil_formats(),
             #[cfg(has_webgl)]
             Device::WebGl { wrapped: Some(_), .. } => mln_gl::BorrowedTextures::depth_stencil_formats(),
-            #[cfg(feature = "webgpu")]
-            Device::WebGpu(ref device) => mln_webgpu::BorrowedTextures::depth_stencil_formats(device.device()),
+            #[cfg(has_native_webgpu)]
+            Device::WebGpu(ref device) => mln_wgpu::BorrowedTextures::depth_stencil_formats(device.device()),
+            #[cfg(has_wasm_webgpu)]
+            Device::WebGpu(ref device) => mln_webgpu::BorrowedTextures::depth_stencil_formats(device),
             #[cfg(target_family = "wasm")]
             _ => DepthStencilFormats::NONE,
         }

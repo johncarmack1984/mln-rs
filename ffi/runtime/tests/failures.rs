@@ -36,7 +36,7 @@ struct Breaking {
 impl LendingHost for Breaking {
     fn render(&self, parameters: &mut RenderParameters<'_>) {
         if self.broken.load(Ordering::SeqCst)
-            && let Some(lent) = parameters.pass.downcast_mut::<mln_webgpu::CustomLayerPass>()
+            && let Some(lent) = parameters.pass.downcast_mut::<mln_wgpu::CustomLayerPass>()
         {
             lent.pass.draw(0..3, 0..1);
         }

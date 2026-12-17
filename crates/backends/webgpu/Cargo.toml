@@ -15,41 +15,15 @@ name = "mln_webgpu"
 # The doc comments have no examples to run.
 doctest = false
 
-[features]
-# `bench`, how much work the GPU's pipeline ran, which the benchmarks
-# (tools/bench) count. Not API: hidden from the documentation.
-bench = []
-
 [dependencies]
-tracing.workspace = true
 mln_gfx = { workspace = true, features = ["wgsl"] }
-web-time.workspace = true
-parking_lot.workspace = true
-pollster.workspace = true
-wgpu.workspace = true
 
-# The shaders natively go to wgpu as naga modules (shader_program.rs).
-[target.'cfg(not(target_family = "wasm"))'.dependencies]
-wgpu = { workspace = true, features = ["naga-ir"] }
-
-# `write_buffer_from_host`: bytes in a JS array; `write_texture_from_bitmap`:
-# a decoded image in an `ImageBitmap`.
 [target.'cfg(target_family = "wasm")'.dependencies]
 js-sys.workspace = true
+tracing.workspace = true
+wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
 web-sys = { workspace = true, features = ["ImageBitmap"] }
-
-# The programs, which the tests compile and draw with, and the conformance
-# cases that `WebGpu`'s tests run; and the maps of the built-ins over a stub
-# file source that the GPU failure tests draw.
-[dev-dependencies]
-mln_builtins = { package = "mln-rs-builtins", path = "../../core/builtins", features = [
-  "gpu-conformance",
-] }
-mln_engine = { package = "mln-rs-engine", path = "../../core/engine", features = [
-  "stub-file-source",
-] }
-mln_style = { package = "mln-rs-style", path = "../../core/style" }
 
 [lints]
 workspace = true

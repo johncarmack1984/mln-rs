@@ -14,7 +14,7 @@ case "${1:-}" in
     vulkan) package=mln-rs-vulkan ;;
     metal) package=mln-rs-mtl ;;
     d3d12) package=mln-rs-d3d12 ;;
-    webgpu) package=mln-rs-webgpu ;;
+    webgpu) package=mln-rs-wgpu ;;
     *)
         echo "error: unknown backend for --backend-only: ${1:-}" >&2
         exit 1

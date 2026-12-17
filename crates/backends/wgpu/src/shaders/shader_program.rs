@@ -1,7 +1,6 @@
 //! WGSL programs and their pipelines. Shader modules and pipelines are
 //! created inside a validation error scope, so that a WGSL compile error or a
-//! rejected pipeline is an `Err`. On a browser's WebGPU the scope is skipped
-//! (see [`validated`]).
+//! rejected pipeline is an `Err`.
 
 use std::borrow::Cow;
 
@@ -15,41 +14,23 @@ use mln_gfx::types::{
     ColorBlendEquationType, ColorBlendFactorType, CompareFunction, CullFaceSideType, CullFaceWindingType, StencilOpType,
 };
 use mln_gfx::util_hash::HashMap;
+use mln_gfx::webgpu::declaration::{BindingKind, DrawIndex, LayoutEntry};
 
 use crate::shaders::declaration::{BUFFER_GROUP, Declaration, TEXTURE_GROUP};
-use crate::shaders::prelude::PRELUDE;
-use crate::shaders::wgsl_preprocessor::{is_space, preprocess_wgsl};
 
-/// Runs `create` inside error scopes for validation, out-of-memory, and
-/// internal errors and returns the error caught, out of memory first: what
-/// a device fails to make for lack of memory, the calls after it that use
-/// it fail to validate. On a browser's WebGPU
-/// the scopes are skipped here: popping them waits for the browser, which in
-/// the middle of a frame expires the canvas texture. Errors there reach
-/// per-submit async scopes or the device's uncaptured-error callback instead.
-#[cfg_attr(target_family = "wasm", expect(clippy::unnecessary_wraps, reason = "native scopes fail synchronously"))]
+/// Reports allocation failure first because using a resource that failed
+/// to allocate can also trigger a validation error.
 pub(crate) fn validated<T>(device: &wgpu::Device, create: impl FnOnce() -> T) -> Result<T, wgpu::Error> {
-    // The browser's WebGPU is wgpu's only backend in the browser build
-    // (Cargo.toml). Asking the device for its backend would copy the
-    // adapter's names on every call.
-    #[cfg(target_family = "wasm")]
-    {
-        let _ = device;
-        Ok(create())
-    }
-    #[cfg(not(target_family = "wasm"))]
-    {
-        let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
-        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let value = create();
-        let validation = pollster::block_on(validation.pop());
-        let internal = pollster::block_on(internal.pop());
-        let oom = pollster::block_on(oom.pop());
-        match oom.or(validation).or(internal) {
-            None => Ok(value),
-            Some(error) => Err(error),
-        }
+    let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let value = create();
+    let validation = pollster::block_on(validation.pop());
+    let internal = pollster::block_on(internal.pop());
+    let oom = pollster::block_on(oom.pop());
+    match oom.or(validation).or(internal) {
+        None => Ok(value),
+        Some(error) => Err(error),
     }
 }
 
@@ -65,7 +46,6 @@ pub(crate) fn wgpu_error(what: &str, error: &wgpu::Error) -> GpuError {
 /// WGSL is most of what creating a shader costs, and every renderer creates
 /// the same shaders, so the process parses each source once. A source that
 /// doesn't parse goes as WGSL, for wgpu to report its error.
-#[cfg(not(target_family = "wasm"))]
 fn shader_source(source: &str) -> wgpu::ShaderSource<'_> {
     match parsed(source) {
         Some(module) => wgpu::ShaderSource::Naga(Cow::Owned(module)),
@@ -73,14 +53,8 @@ fn shader_source(source: &str) -> wgpu::ShaderSource<'_> {
     }
 }
 
-#[cfg(target_family = "wasm")]
-fn shader_source(source: &str) -> wgpu::ShaderSource<'_> {
-    wgpu::ShaderSource::Wgsl(Cow::Borrowed(source))
-}
-
 /// The module naga parses `source` to, parsed once a process; `None` for a
 /// source that doesn't parse.
-#[cfg(not(target_family = "wasm"))]
 fn parsed(source: &str) -> Option<wgpu::naga::Module> {
     use parking_lot::Mutex;
 
@@ -91,10 +65,6 @@ fn parsed(source: &str) -> Option<wgpu::naga::Module> {
     let module = wgpu::naga::front::wgsl::parse_str(source).ok()?;
     PARSED.lock().get_or_insert_default().insert(source.to_owned(), module.clone());
     Some(module)
-}
-
-fn trim_string(value: &str) -> String {
-    value.trim_matches(|c: char| c.is_ascii() && is_space(c as u8)).to_owned()
 }
 
 fn webgpu_blend_operation(equation: ColorBlendEquationType) -> wgpu::BlendOperation {
@@ -254,7 +224,7 @@ impl ShaderProgram {
     ) -> Result<Self, GpuError> {
         let name = program.name;
         let create_module = |stage: &str, source: &str| -> Result<wgpu::ShaderModule, GpuError> {
-            if trim_string(source).is_empty() {
+            if source.trim_ascii().is_empty() {
                 return Err(GpuError::Invalid(format!("shader {name} has no {stage} stage")));
             }
             let label = format!("{name} {stage}");
@@ -269,13 +239,20 @@ impl ShaderProgram {
         let vertex_shader_module = create_module("vertex", vertex_source)?;
         let fragment_shader_module = create_module("fragment", fragment_source)?;
 
-        let index_group = declaration.index_group;
+        let index_group = match declaration.index {
+            DrawIndex::Uniform(slot) => Some(slot),
+            DrawIndex::Unused => None,
+            DrawIndex::Immediate => return Err(GpuError::Unsupported("WGSL immediate data".into())),
+        };
         // The layouts are device objects too, which a device out of memory
         // fails to make.
         let (buffers, textures, pipeline_layout) = validated(device, || {
-            let layout = |label, entries: &[wgpu::BindGroupLayoutEntry]| {
+            let layout = |label, entries: &[LayoutEntry]| {
                 (!entries.is_empty()).then(|| {
-                    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries })
+                    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                        label: Some(label),
+                        entries: &entries.iter().map(layout_entry).collect::<Vec<_>>(),
+                    })
                 })
             };
             let buffers = layout("Shader buffers", &declaration.buffers);
@@ -474,24 +451,40 @@ pub(crate) fn compile(
     key: &ShaderKey,
     source: &'static WgslSource,
 ) -> Result<ShaderProgram, GpuError> {
-    let declaration = Declaration::new(key)?;
-    // The common prelude goes through the preprocessor with the program, so
-    // its `#ifdef`s see the defines.
-    let shader_prelude = source.prelude.unwrap_or("");
-    let declarations = &declaration.declarations;
-    let vertex_input = &declaration.vertex_input;
-    let vertex = format!("{PRELUDE}\n{declarations}{vertex_input}{shader_prelude}{}", source.vertex.unwrap_or(""));
-    let fragment = format!("{PRELUDE}\n{declarations}{shader_prelude}{}", source.fragment.unwrap_or(""));
-    // WGSL's preprocessor supports only flag defines (`#ifdef NAME`), not
-    // macro value substitution.
-    let mut defines = HashMap::default();
-    for (name, value) in key.define_values() {
-        if !value.is_empty() {
-            return Err(GpuError::Unsupported(format!("WGSL shaders do not support valued define `{name}={value}`")));
-        }
-        defines.insert(name.into_owned(), true);
-    }
-    let vertex_source = preprocess_wgsl(&vertex, &defines);
-    let fragment_source = preprocess_wgsl(&fragment, &defines);
-    ShaderProgram::new(device, index_layout, &vertex_source, &fragment_source, key.program(), declaration)
+    let shader = mln_gfx::webgpu::specialize(key, source, false)?;
+    ShaderProgram::new(device, index_layout, &shader.vertex, &shader.fragment, key.program(), shader.declaration)
+}
+
+fn layout_entry(entry: &LayoutEntry) -> wgpu::BindGroupLayoutEntry {
+    use mln_gfx::shaders::program::Stages;
+    use wgpu::{BindingType, SamplerBindingType, TextureSampleType};
+    let visibility = match entry.visibility {
+        Stages::Vertex => wgpu::ShaderStages::VERTEX,
+        Stages::Fragment => wgpu::ShaderStages::FRAGMENT,
+        Stages::Both => wgpu::ShaderStages::VERTEX_FRAGMENT,
+    };
+    let ty = match entry.kind {
+        BindingKind::Uniform | BindingKind::Storage => BindingType::Buffer {
+            ty: if matches!(entry.kind, BindingKind::Uniform) {
+                wgpu::BufferBindingType::Uniform
+            } else {
+                wgpu::BufferBindingType::Storage { read_only: true }
+            },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        BindingKind::Filtering => BindingType::Sampler(SamplerBindingType::Filtering),
+        BindingKind::NonFiltering => BindingType::Sampler(SamplerBindingType::NonFiltering),
+        BindingKind::Comparison => BindingType::Sampler(SamplerBindingType::Comparison),
+        BindingKind::Depth | BindingKind::Float { .. } => BindingType::Texture {
+            sample_type: if let BindingKind::Float { filterable } = entry.kind {
+                TextureSampleType::Float { filterable }
+            } else {
+                TextureSampleType::Depth
+            },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+    };
+    wgpu::BindGroupLayoutEntry { binding: entry.binding, visibility, ty, count: None }
 }
