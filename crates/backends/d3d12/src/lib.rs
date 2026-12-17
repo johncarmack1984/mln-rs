@@ -45,7 +45,7 @@ pub use exported_target::{D3d12Exporter, ExportedTarget};
 pub use gpu::D3d12Gpu;
 /// Frames drawn into textures of the library's and read back.
 pub type OffscreenTarget = mln_gfx::offscreen_target::OffscreenTarget<D3d12Gpu>;
-pub use mln_glsl::Stage as ShaderStage;
+pub use mln_gfx::shaders::program::Stage as ShaderStage;
 pub use renderer_backend::RendererBackend;
 pub use shaders::{CompiledProgram, ShaderCompiler};
 pub use surface_target::{Composition, Overlay, OverlayTarget, SurfaceTarget};

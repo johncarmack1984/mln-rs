@@ -22,8 +22,9 @@
 
 use std::sync::LazyLock;
 
-use mln_glsl::layout::{DescriptorSetType, IMAGE_SAMPLER_START, IMAGE_TEXTURE_COUNT};
-use mln_glsl::{Module, Stage};
+use mln_gfx::shaders::layout::{DescriptorSetType, IMAGE_SAMPLER_START, IMAGE_TEXTURE_COUNT};
+use mln_gfx::shaders::program::Stage;
+use mln_glsl::Module;
 use naga::ResourceBinding;
 use naga::back::hlsl;
 

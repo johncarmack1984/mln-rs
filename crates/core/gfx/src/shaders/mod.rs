@@ -7,5 +7,7 @@ pub mod block;
 #[cfg(any(feature = "glsl", feature = "glsl-es"))]
 pub mod glsl;
 pub mod layer_ubo;
+#[cfg(feature = "glsl")]
+pub mod layout;
 pub mod program;
 pub mod source;

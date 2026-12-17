@@ -2,12 +2,12 @@
 //! and a layer uniform can have the same logical id in different programs.
 //! Each has its own binding because the descriptor type is fixed by the layout.
 
-use mln_gfx::gpu::GpuError;
-use mln_gfx::shaders::bindings::{
+use crate::gpu::GpuError;
+use crate::shaders::bindings::{
     BUFFER_IDS, BufferBinding, FIRST_UNIFORM_ID, FIRST_VERTICES_ID, GLOBAL_INDEX_ID, MAX_TEXTURES, TextureSlot,
     VERTEX_DRAW_ID, VERTICES_SLOTS,
 };
-use mln_gfx::shaders::program::{BufferKind, Program, ProgramBuffer};
+use crate::shaders::program::{BufferKind, Program, ProgramBuffer};
 
 /// The descriptor sets of a pipeline layout, by set index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -28,7 +28,7 @@ impl DescriptorSetType {
         DescriptorSetType::DrawableImage,
     ];
 
-    /// The set number in GLSL.
+    /// The descriptor set in Vulkan and register space in D3D12.
     #[must_use]
     pub const fn set_index(self) -> u32 {
         self as u32

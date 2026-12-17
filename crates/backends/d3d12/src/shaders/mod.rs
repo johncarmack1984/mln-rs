@@ -10,9 +10,9 @@ use std::sync::Arc;
 
 use mln_gfx::disk_cache::DiskCache;
 use mln_gfx::gpu::{CompileJob, GpuError, OnceCache, ShaderKey};
-use mln_gfx::shaders::program::Program;
+use mln_gfx::shaders::program::{Program, Stage};
 use mln_gfx::shaders::source::GlslSource;
-use mln_glsl::{Module, ResourceUse, Stage};
+use mln_glsl::Module;
 
 use self::dxc::Dxc;
 
@@ -31,8 +31,6 @@ pub struct CompiledProgram {
     pub program: &'static Program,
     pub vertex: Vec<u8>,
     pub fragment: Vec<u8>,
-    /// The resources the stages use, each once.
-    pub resources: Vec<ResourceUse>,
     /// Whether the vertex stage reads the vertex or instance index, which
     /// include the base vertex and the first instance in naga's special
     /// constants.
@@ -120,7 +118,6 @@ impl ShaderCompiler {
         source: &'static GlslSource,
         defines: &str,
     ) -> Result<CompiledProgram, String> {
-        let mut resources: Vec<ResourceUse> = Vec::new();
         let mut reads_draw_offsets = false;
         let mut compile = |stage| -> Result<Vec<u8>, String> {
             let module = Module::parse(stage, &mln_glsl::compose(source, program, stage, defines)?)?;
@@ -132,16 +129,11 @@ impl ShaderCompiler {
                     )
                 })
             });
-            for resource in module.resources()? {
-                if !resources.contains(&resource) {
-                    resources.push(resource);
-                }
-            }
             let hlsl = hlsl::write(stage, &module)?;
             self.dxc.compile(stage, &hlsl, self.cache.as_ref()).map_err(|error| format!("{stage:?}: {error}"))
         };
         let vertex = compile(Stage::Vertex)?;
         let fragment = compile(Stage::Fragment)?;
-        Ok(CompiledProgram { name: program.name, program, vertex, fragment, resources, reads_draw_offsets })
+        Ok(CompiledProgram { name: program.name, program, vertex, fragment, reads_draw_offsets })
     }
 }

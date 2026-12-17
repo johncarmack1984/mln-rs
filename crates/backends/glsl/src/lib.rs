@@ -28,7 +28,7 @@
 
 mod declarations;
 mod front_end;
-pub mod layout;
+pub use mln_gfx::shaders::layout;
 /// The engine's GLSL helpers.
 #[rustfmt::skip]
 mod prelude;
