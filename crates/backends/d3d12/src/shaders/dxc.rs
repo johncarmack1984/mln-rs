@@ -26,8 +26,14 @@ use windows::Win32::System::LibraryLoader::{
 };
 use windows::core::{GUID, HRESULT, Interface, PCWSTR, s, w};
 
-use super::hlsl::Hlsl;
 use crate::log_target;
+
+#[derive(Clone, Copy)]
+pub(super) enum EntryPoint<'a> {
+    Program,
+    /// Hosts supply their own entry point and use HLSL 2018.
+    Host(&'a str),
+}
 
 /// `DxcCreateInstance`.
 type CreateInstance = unsafe extern "system" fn(*const GUID, *const GUID, *mut *mut c_void) -> HRESULT;
@@ -120,32 +126,34 @@ impl Dxc {
 
     /// Compiles a stage's HLSL to DXIL, for shader model 6.0, or loads what
     /// a compile of the same left in `cache`.
-    pub(crate) fn compile(&self, stage: Stage, hlsl: &Hlsl, cache: Option<&DiskCache>) -> Result<Vec<u8>, String> {
-        let entry_point: Vec<u16> = hlsl.entry_point.encode_utf16().chain([0]).collect();
-        let arguments = stage_arguments(stage, PCWSTR(entry_point.as_ptr()));
-        let Some(cache) = cache else { return self.compile_uncached(hlsl, &arguments) };
-        let mut key = self.versions.clone();
-        append_arguments(&arguments, &mut key);
-        key.extend_from_slice(hlsl.source.as_bytes());
-        let name = disk_cache::entry_name("dxil", &key);
+    pub(super) fn compile(
+        &self,
+        stage: Stage,
+        hlsl: &str,
+        entry: EntryPoint<'_>,
+        cache: Option<&DiskCache>,
+    ) -> Result<Vec<u8>, String> {
+        let Some(cache) = cache else { return self.compile_stage(stage, hlsl, entry) };
+        let (name, key) = cache_entry(&self.versions, stage, hlsl, entry);
         if let Some(dxil) = cache.load(&name, &key) {
             return Ok(dxil);
         }
-        let dxil = self.compile_uncached(hlsl, &arguments)?;
+        let dxil = self.compile_stage(stage, hlsl, entry)?;
         cache.store(&name, &key, &dxil);
         Ok(dxil)
     }
 
-    /// Compiles a stage's HLSL to DXIL for shader model 6.0 without using the
-    /// HLSL-level disk cache (for callers that manage their own cache).
-    pub(super) fn compile_stage(&self, stage: Stage, hlsl: &Hlsl) -> Result<Vec<u8>, String> {
-        let entry_point: Vec<u16> = hlsl.entry_point.encode_utf16().chain([0]).collect();
-        let arguments = stage_arguments(stage, PCWSTR(entry_point.as_ptr()));
+    /// Compiles a stage's HLSL to DXIL without checking or updating the disk
+    /// cache.
+    pub(super) fn compile_stage(&self, stage: Stage, hlsl: &str, entry: EntryPoint<'_>) -> Result<Vec<u8>, String> {
+        let (name, version) = entry_args(entry);
+        let entry_point: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        let arguments = stage_arguments(stage, PCWSTR(entry_point.as_ptr()), version);
         self.compile_uncached(hlsl, &arguments)
     }
 
-    fn compile_uncached(&self, hlsl: &Hlsl, arguments: &[PCWSTR]) -> Result<Vec<u8>, String> {
-        let source = DxcBuffer { Ptr: hlsl.source.as_ptr().cast(), Size: hlsl.source.len(), Encoding: DXC_CP_UTF8.0 };
+    fn compile_uncached(&self, hlsl: &str, arguments: &[PCWSTR]) -> Result<Vec<u8>, String> {
+        let source = DxcBuffer { Ptr: hlsl.as_ptr().cast(), Size: hlsl.len(), Encoding: DXC_CP_UTF8.0 };
         // SAFETY: the buffer and the arguments outlive the call.
         let result: IDxcResult = unsafe { self.compiler.Compile(&raw const source, Some(arguments), None) }
             .map_err(|error| format!("DXC: {error}"))?;
@@ -163,8 +171,14 @@ impl Dxc {
     }
 }
 
-/// The DXC flags shared by every stage compile.
-fn stage_arguments(stage: Stage, entry_point: PCWSTR) -> [PCWSTR; 9] {
+fn entry_args(entry: EntryPoint<'_>) -> (&str, PCWSTR) {
+    match entry {
+        EntryPoint::Program => ("main", w!("2021")),
+        EntryPoint::Host(name) => (name, w!("2018")),
+    }
+}
+
+fn stage_arguments(stage: Stage, entry_point: PCWSTR, version: PCWSTR) -> [PCWSTR; 9] {
     let profile = match stage {
         Stage::Vertex => w!("vs_6_0"),
         Stage::Fragment => w!("ps_6_0"),
@@ -174,9 +188,8 @@ fn stage_arguments(stage: Stage, entry_point: PCWSTR) -> [PCWSTR; 9] {
         entry_point,
         w!("-T"),
         profile,
-        // naga writes HLSL 2018.
         w!("-HV"),
-        w!("2018"),
+        version,
         DXC_ARG_OPTIMIZATION_LEVEL3,
         w!("-no-warnings"),
         // Bindings come from ShaderKey, so the STAT reflection chunk is unused.
@@ -184,20 +197,23 @@ fn stage_arguments(stage: Stage, entry_point: PCWSTR) -> [PCWSTR; 9] {
     ]
 }
 
-/// Appends the stage's DXC flags to a disk-cache key so flag changes
-/// invalidate cached DXIL.
-pub(super) fn append_stage_arguments(stage: Stage, key: &mut Vec<u8>) {
-    append_arguments(&stage_arguments(stage, w!("")), key);
-}
-
-fn append_arguments(arguments: &[PCWSTR], key: &mut Vec<u8>) {
-    for &argument in arguments {
+/// Computes the disk-cache entry name and key for a stage without needing a
+/// loaded DXC instance.
+pub(super) fn cache_entry(dxc_versions: &[u8], stage: Stage, hlsl: &str, entry: EntryPoint<'_>) -> (String, Vec<u8>) {
+    let (name, version) = entry_args(entry);
+    let entry_point: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    let arguments = stage_arguments(stage, PCWSTR(entry_point.as_ptr()), version);
+    let mut key = dxc_versions.to_vec();
+    for argument in arguments {
         // SAFETY: each argument is a string that ends with a null.
         for unit in unsafe { argument.as_wide() } {
             key.extend_from_slice(&unit.to_le_bytes());
         }
         key.extend_from_slice(&[0, 0]);
     }
+    key.extend_from_slice(hlsl.as_bytes());
+    let entry_name = disk_cache::entry_name("dxil", &key);
+    (entry_name, key)
 }
 
 /// Appends the version of a DXC object, its commit where it reports one, or

@@ -47,6 +47,7 @@ tempfile.workspace = true
 wgsl = []
 msl = []
 glsl = []
+hlsl = []
 glsl-es = []
 
 [lints]

@@ -59,8 +59,14 @@ glam = { workspace = true, features = ["approx-05"] }
 # The unit tests' layouts of tiles (`mln_engine::bench`), and the GPU and
 # MLT tiles they upload and decode with.
 mln_engine = { workspace = true, features = ["bench", "mlt", "testing"] }
-# Cross-backend shader define-parity tests inspect all four target sources.
-mln_gfx = { workspace = true, features = ["wgsl", "msl", "glsl", "glsl-es"] }
+# Cross-backend shader define-parity tests inspect every target source.
+mln_gfx = { workspace = true, features = [
+  "wgsl",
+  "msl",
+  "hlsl",
+  "glsl",
+  "glsl-es",
+] }
 mlt-core = { workspace = true, features = ["full-encoding"] }
 rstest.workspace = true
 tracing-subscriber.workspace = true

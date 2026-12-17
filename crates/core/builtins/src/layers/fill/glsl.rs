@@ -1,4 +1,4 @@
-//! The GLSL (for Vulkan, D3D12, OpenGL, and OpenGL ES) of the fills'
+//! The GLSL (for Vulkan, OpenGL, and OpenGL ES) of the fills'
 //! programs.
 
 use mln_gfx::shaders::block::UniformBlock;
@@ -709,7 +709,7 @@ pub(crate) const FILL_OUTLINE_PATTERN_INSTANCED_ES: GlslEsSource =
 
 /// The outlines of the instanced outlines as quads without vertex
 /// inputs. A vertex reads its segment's ends and paint values from storage
-/// buffers, by its index. (Vulkan and D3D12 only; GL ES vertex stages read no
+/// buffers, by its index. (Vulkan only. GL ES vertex stages read no
 /// storage buffers.)
 pub(crate) const FILL_OUTLINE_PULLED: GlslSource = GlslSource {
     vertex: concat!(

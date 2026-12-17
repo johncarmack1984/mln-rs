@@ -1,9 +1,8 @@
 //! The D3D12 backend: `D3d12Gpu`, the backend's `mln_gfx::gpu::Gpu`, on the
 //! `windows` crate's bindings, with its shaders and offscreen frames.
 //!
-//! Its shaders are `mln_glsl`'s GLSL, which naga writes as HLSL and DXC,
-//! loaded from `dxcompiler.dll` at run time, compiles to DXIL
-//! (`ShaderCompiler`).
+//! `ShaderCompiler` loads DXC from `dxcompiler.dll` at run time and
+//! compiles each program's HLSL variants to DXIL.
 //!
 //! A `RendererBackend` renders on a `Device`, which backends on any thread
 //! share, into an `OffscreenTarget`, a `SurfaceTarget`, a `BorrowedTarget`

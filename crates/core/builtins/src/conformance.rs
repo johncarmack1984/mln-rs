@@ -36,6 +36,7 @@
 mod cases;
 #[rustfmt::skip]
 mod glsl;
+mod hlsl;
 #[cfg(not(target_family = "wasm"))]
 pub mod logs;
 #[rustfmt::skip]

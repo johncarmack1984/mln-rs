@@ -127,6 +127,11 @@ pub mod ground {
         pub use crate::terrain_glsl_ground_visibility as ground_visibility;
     }
 
+    /// HLSL ground helpers.
+    pub mod hlsl {
+        pub use mln_plugin::shaders::GROUND_VISIBILITY_HLSL as GROUND_VISIBILITY;
+    }
+
     /// [`glsl`]'s snippets in MSL.
     pub mod msl {
         pub use crate::terrain_msl_ground_visibility as ground_visibility;
@@ -152,6 +157,11 @@ pub mod shadow {
     /// `shadow_sample!()`).
     pub mod glsl {
         pub use crate::{shadow_glsl_project as shadow_project, shadow_glsl_sample as shadow_sample};
+    }
+
+    /// HLSL shadow helpers.
+    pub mod hlsl {
+        pub use crate::render::shadow::hlsl::{SHADOW_PROJECT, SHADOW_SAMPLE};
     }
 
     /// MSL shadow projection and sampling snippets.

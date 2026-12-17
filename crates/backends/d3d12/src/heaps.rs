@@ -27,8 +27,7 @@ const CPU_HEAP_SIZE: u32 = 256;
 const TABLES: u32 = 32 << 10;
 /// The descriptors of a texture table: one for each texture a shader reads.
 pub(crate) const TABLE_SIZE: u32 = IMAGE_TEXTURE_COUNT as u32;
-/// The samplers of the shader-visible sampler heap: as many as naga's
-/// sampler heap declares.
+/// The samplers of the shader-visible sampler heap: shared by all stages.
 pub(crate) const SAMPLER_HEAP_SIZE: u32 = 2048;
 
 fn create_heap(

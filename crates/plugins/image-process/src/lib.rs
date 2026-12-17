@@ -21,6 +21,8 @@ mod layer;
 mod members;
 #[rustfmt::skip]
 mod msl;
+#[cfg(windows)]
+mod hlsl;
 mod plan;
 mod program;
 #[rustfmt::skip]

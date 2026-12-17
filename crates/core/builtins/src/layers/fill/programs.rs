@@ -11,7 +11,7 @@ use super::ubo::{
     FillDrawableUBO, FillDrawableUnionUBO, FillEvaluatedPropsUBO, FillOutlineDrawableUBO, FillPatternDrawableUBO,
     FillPatternTilePropsUBO, FillTilePropsUnionUBO,
 };
-use super::{glsl, msl, wgsl};
+use super::{glsl, hlsl, msl, wgsl};
 use crate::layers::TILE_CLIP_DEFINES;
 use crate::shaders::IMAGE;
 
@@ -114,7 +114,12 @@ pub static FILL: Program = Program {
     textures: &[],
     properties: FILL_PROPERTIES,
     defines: TILE_CLIP_DEFINES,
-    sources: Sources::NONE.wgsl(&wgsl::FILL).msl(&msl::FILL).glsl(&glsl::FILL).glsl_es(&glsl::FILL_ES),
+    sources: Sources::NONE
+        .wgsl(&wgsl::FILL)
+        .msl(&msl::FILL)
+        .hlsl(&hlsl::FILL)
+        .glsl(&glsl::FILL)
+        .glsl_es(&glsl::FILL_ES),
 };
 
 pub static FILL_OUTLINE: Program = Program {
@@ -130,7 +135,11 @@ pub static FILL_OUTLINE: Program = Program {
     defines: TILE_CLIP_DEFINES,
     // No MSL: Metal draws no lines wider than 1 px, so it draws every
     // outline as quads.
-    sources: Sources::NONE.wgsl(&wgsl::FILL_OUTLINE).glsl(&glsl::FILL_OUTLINE).glsl_es(&glsl::FILL_OUTLINE_ES),
+    sources: Sources::NONE
+        .wgsl(&wgsl::FILL_OUTLINE)
+        .hlsl(&hlsl::FILL_OUTLINE)
+        .glsl(&glsl::FILL_OUTLINE)
+        .glsl_es(&glsl::FILL_OUTLINE_ES),
 };
 
 pub static FILL_PATTERN: Program = Program {
@@ -155,6 +164,7 @@ pub static FILL_PATTERN: Program = Program {
     sources: Sources::NONE
         .wgsl(&wgsl::FILL_PATTERN)
         .msl(&msl::FILL_PATTERN)
+        .hlsl(&hlsl::FILL_PATTERN)
         .glsl(&glsl::FILL_PATTERN)
         .glsl_es(&glsl::FILL_PATTERN_ES),
 };
@@ -181,6 +191,7 @@ pub static FILL_OUTLINE_PATTERN: Program = Program {
     // No MSL, as for `FILL_OUTLINE`.
     sources: Sources::NONE
         .wgsl(&wgsl::FILL_OUTLINE_PATTERN)
+        .hlsl(&hlsl::FILL_OUTLINE_PATTERN)
         .glsl(&glsl::FILL_OUTLINE_PATTERN)
         .glsl_es(&glsl::FILL_OUTLINE_PATTERN_ES),
 };
@@ -206,6 +217,7 @@ pub static FILL_OUTLINE_INSTANCED: Program = Program {
     sources: Sources::NONE
         .wgsl(&wgsl::FILL_OUTLINE_INSTANCED)
         .msl(&msl::FILL_OUTLINE_INSTANCED)
+        .hlsl(&hlsl::FILL_OUTLINE_INSTANCED)
         .glsl(&glsl::FILL_OUTLINE_INSTANCED)
         .glsl_es(&glsl::FILL_OUTLINE_INSTANCED_ES),
 };
@@ -234,6 +246,7 @@ pub static FILL_OUTLINE_PULLED: Program = Program {
     sources: Sources::NONE
         .wgsl(&wgsl::FILL_OUTLINE_PULLED)
         .msl(&msl::FILL_OUTLINE_PULLED)
+        .hlsl(&hlsl::FILL_OUTLINE_PULLED)
         .glsl(&glsl::FILL_OUTLINE_PULLED),
 };
 
@@ -261,6 +274,7 @@ pub static FILL_OUTLINE_PATTERN_INSTANCED: Program = Program {
     sources: Sources::NONE
         .wgsl(&wgsl::FILL_OUTLINE_PATTERN_INSTANCED)
         .msl(&msl::FILL_OUTLINE_PATTERN_INSTANCED)
+        .hlsl(&hlsl::FILL_OUTLINE_PATTERN_INSTANCED)
         .glsl(&glsl::FILL_OUTLINE_PATTERN_INSTANCED)
         .glsl_es(&glsl::FILL_OUTLINE_PATTERN_INSTANCED_ES),
 };

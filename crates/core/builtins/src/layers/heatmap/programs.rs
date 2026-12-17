@@ -7,7 +7,7 @@ use mln_gfx::shaders::program::{Attribute, Program, ProgramBuffer, ProgramTextur
 use mln_gfx::shaders::source::Sources;
 
 use super::ubo::{HeatmapDrawableUBO, HeatmapEvaluatedPropsUBO, HeatmapTexturePropsUBO};
-use super::{glsl, msl, wgsl};
+use super::{glsl, hlsl, msl, wgsl};
 use crate::layers::point_grid::EXTRUDE;
 use crate::shaders::IMAGE;
 
@@ -32,7 +32,12 @@ pub static HEATMAP: Program = Program {
     textures: &[],
     properties: HEATMAP_PROPERTIES,
     defines: &[],
-    sources: Sources::NONE.wgsl(&wgsl::HEATMAP).msl(&msl::HEATMAP).glsl(&glsl::HEATMAP).glsl_es(&glsl::HEATMAP_ES),
+    sources: Sources::NONE
+        .wgsl(&wgsl::HEATMAP)
+        .msl(&msl::HEATMAP)
+        .hlsl(&hlsl::HEATMAP)
+        .glsl(&glsl::HEATMAP)
+        .glsl_es(&glsl::HEATMAP_ES),
 };
 
 /// Draws each heatmap kernel as an instanced 3 by 3 grid whose per-vertex
@@ -52,6 +57,7 @@ pub static HEATMAP_GRID: Program = Program {
     sources: Sources::NONE
         .wgsl(&wgsl::HEATMAP_GRID)
         .msl(&msl::HEATMAP_GRID)
+        .hlsl(&hlsl::HEATMAP_GRID)
         .glsl(&glsl::HEATMAP_GRID)
         .glsl_es(&glsl::HEATMAP_GRID_ES),
 };
@@ -70,6 +76,7 @@ pub static HEATMAP_TEXTURE: Program = Program {
     sources: Sources::NONE
         .wgsl(&wgsl::HEATMAP_TEXTURE)
         .msl(&msl::HEATMAP_TEXTURE)
+        .hlsl(&hlsl::HEATMAP_TEXTURE)
         .glsl(&glsl::HEATMAP_TEXTURE)
         .glsl_es(&glsl::HEATMAP_TEXTURE_ES),
 };

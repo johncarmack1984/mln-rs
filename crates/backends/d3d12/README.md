@@ -6,13 +6,21 @@
 > Depend on [`mln-rs`](https://crates.io/crates/mln-rs) instead: it re-exports
 > this crate as `mln_rs::mln_d3d12`.
 
-The D3D12 backend: mln-rs's GPU interface on D3D12 through the `windows` crate,
-its shaders, and the targets that frames are drawn into. Its shaders are
-mln-rs-glsl's GLSL, which naga writes as HLSL and DXC compiles at run time, so
-apps that use it ship DXC's `dxcompiler.dll`, 1.8.2502 or later, which signs
-what it compiles; an older one needs `dxil.dll` beside it. It loads DXC from the
-directory of the executable or DLL that it's linked into, or else from the DLL
-search path. It is empty except on Windows.
+This Windows backend implements mln-rs's GPU interface through the `windows`
+crate. For each shader variant it generates HLSL declarations from the program's
+bindings and vertex layout, prepends the variant's defines, and compiles the
+HLSL 2021 stages to Shader Model 6.0 DXIL with DXC. Compiled programs are shared
+across devices in the process. With a disk cache enabled, later runs can load
+each stage by source, compiler arguments and DXC versions.
+
+Ship `dxcompiler.dll` 1.8.2502 or later for built-in DXIL signing. Older
+versions need `dxil.dll` alongside the compiler. The backend looks beside the
+executable or DLL containing mln-rs first, then on the DLL search path.
+
+Plugins targeting D3D12 must supply `hlsl` in their program descriptors. See
+`mln_plugin::HlslSource` for the generated shader interface. Hosts that compile
+their own overlay shaders through `ShaderCompiler::compile_hlsl` use HLSL 2018
+and supply their own declarations and entry points.
 
 Part of [mln-rs](https://github.com/maplibre/mln-rs), a MapLibre map renderer
 written in Rust. All its crates are released together, at the same version.

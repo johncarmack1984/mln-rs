@@ -1,4 +1,4 @@
-//! GLSL shaders (Vulkan, D3D12, OpenGL, and OpenGL ES) for
+//! GLSL shaders (Vulkan, OpenGL, and OpenGL ES) for
 //! `org.maplibre.particle-overlay`.
 
 pub(crate) const VERTEX: &str = r"

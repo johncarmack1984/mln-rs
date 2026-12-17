@@ -16,6 +16,7 @@
 pub(crate) mod fit;
 pub(crate) mod glsl;
 pub(crate) mod ground;
+pub(crate) mod hlsl;
 pub(crate) mod msl;
 pub(crate) mod pass;
 pub(crate) mod programs;

@@ -1,4 +1,4 @@
-//! The GLSL (for Vulkan, D3D12, OpenGL, and OpenGL ES) of the lines'
+//! The GLSL (for Vulkan, OpenGL, and OpenGL ES) of the lines'
 //! programs.
 
 use mln_gfx::shaders::block::{Block, UniformBlock};

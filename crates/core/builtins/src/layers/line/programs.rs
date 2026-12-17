@@ -11,7 +11,7 @@ use super::ubo::{
     LineDrawableUBO, LineDrawableUnionUBO, LineEvaluatedPropsUBO, LineGradientDrawableUBO, LinePatternDrawableUBO,
     LinePatternTilePropsUBO, LineSDFDrawableUBO, LineSDFTilePropsUBO, LineTilePropsUnionUBO,
 };
-use super::{glsl, msl, wgsl};
+use super::{glsl, hlsl, msl, wgsl};
 use crate::layers::TILE_CLIP_DEFINES;
 use crate::shaders::IMAGE;
 
@@ -94,7 +94,12 @@ pub static LINE: Program = Program {
         Property::new("width"),
     ],
     defines: TILE_CLIP_DEFINES,
-    sources: Sources::NONE.wgsl(&wgsl::LINE).msl(&msl::LINE).glsl(&glsl::LINE).glsl_es(&glsl::LINE_ES),
+    sources: Sources::NONE
+        .wgsl(&wgsl::LINE)
+        .msl(&msl::LINE)
+        .hlsl(&hlsl::LINE)
+        .glsl(&glsl::LINE)
+        .glsl_es(&glsl::LINE_ES),
 };
 
 pub static LINE_GRADIENT: Program = Program {
@@ -127,6 +132,7 @@ pub static LINE_GRADIENT: Program = Program {
     sources: Sources::NONE
         .wgsl(&wgsl::LINE_GRADIENT)
         .msl(&msl::LINE_GRADIENT)
+        .hlsl(&hlsl::LINE_GRADIENT)
         .glsl(&glsl::LINE_GRADIENT)
         .glsl_es(&glsl::LINE_GRADIENT_ES),
 };
@@ -164,6 +170,7 @@ pub static LINE_PATTERN: Program = Program {
     sources: Sources::NONE
         .wgsl(&wgsl::LINE_PATTERN)
         .msl(&msl::LINE_PATTERN)
+        .hlsl(&hlsl::LINE_PATTERN)
         .glsl(&glsl::LINE_PATTERN)
         .glsl_es(&glsl::LINE_PATTERN_ES),
 };
@@ -200,7 +207,12 @@ pub static LINE_SDF: Program = Program {
         Property::new("dasharray"),
     ],
     defines: TILE_CLIP_DEFINES,
-    sources: Sources::NONE.wgsl(&wgsl::LINE_SDF).msl(&msl::LINE_SDF).glsl(&glsl::LINE_SDF).glsl_es(&glsl::LINE_SDF_ES),
+    sources: Sources::NONE
+        .wgsl(&wgsl::LINE_SDF)
+        .msl(&msl::LINE_SDF)
+        .hlsl(&hlsl::LINE_SDF)
+        .glsl(&glsl::LINE_SDF)
+        .glsl_es(&glsl::LINE_SDF_ES),
 };
 
 pub static LINE_GRADIENT_SDF: Program = Program {
@@ -237,6 +249,7 @@ pub static LINE_GRADIENT_SDF: Program = Program {
     sources: Sources::NONE
         .wgsl(&wgsl::LINE_GRADIENT_SDF)
         .msl(&msl::LINE_GRADIENT_SDF)
+        .hlsl(&hlsl::LINE_GRADIENT_SDF)
         .glsl(&glsl::LINE_GRADIENT_SDF)
         .glsl_es(&glsl::LINE_GRADIENT_SDF_ES),
 };

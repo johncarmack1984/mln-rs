@@ -1,4 +1,4 @@
-//! The GLSL (for Vulkan, D3D12, OpenGL, and OpenGL ES) of the circles'
+//! The GLSL (for Vulkan, OpenGL, and OpenGL ES) of the circles'
 //! program.
 
 use mln_engine::draw::ground::glsl::ground_visibility;

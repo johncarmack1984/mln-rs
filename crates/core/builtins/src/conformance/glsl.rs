@@ -1,4 +1,4 @@
-//! The GLSL (for Vulkan, D3D12, OpenGL, and OpenGL ES) of the programs that
+//! The GLSL (for Vulkan, OpenGL, and OpenGL ES) of the programs that
 //! only the conformance cases draw with.
 
 use mln_engine::shaders::terrain::glsl::terrain_props;

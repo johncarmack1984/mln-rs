@@ -6,7 +6,7 @@ use mln_gfx::shaders::program::{Attribute, Program, ProgramBuffer, ProgramTextur
 use mln_gfx::shaders::source::Sources;
 
 use super::ubo::{TerrainDrawableUBO, TerrainSurfaceUBO};
-use super::{glsl, msl, wgsl};
+use super::{glsl, hlsl, msl, wgsl};
 use crate::render::shadow::{SHADOW_MAP, SHADOWS_DEFINE};
 
 /// Over terrain, the height of the ground under a feature's anchor, in
@@ -52,7 +52,12 @@ pub static TERRAIN: Program = Program {
     textures: &[SHADOW_MAP, ProgramTexture::new("drape", Stages::Fragment), GROUND_DEM],
     properties: &[],
     defines: &[SHADOWS_DEFINE],
-    sources: Sources::NONE.wgsl(&wgsl::TERRAIN).msl(&msl::TERRAIN).glsl(&glsl::TERRAIN).glsl_es(&glsl::TERRAIN_ES),
+    sources: Sources::NONE
+        .wgsl(&wgsl::TERRAIN)
+        .msl(&msl::TERRAIN)
+        .hlsl(&hlsl::TERRAIN)
+        .glsl(&glsl::TERRAIN)
+        .glsl_es(&glsl::TERRAIN_ES),
 };
 
 /// The ground's depth: the terrain's surface, as [`TERRAIN`] raises it,
@@ -72,6 +77,7 @@ pub static TERRAIN_DEPTH: Program = Program {
     sources: Sources::NONE
         .wgsl(&wgsl::TERRAIN_DEPTH)
         .msl(&msl::TERRAIN_DEPTH)
+        .hlsl(&hlsl::TERRAIN_DEPTH)
         .glsl(&glsl::TERRAIN_DEPTH)
         .glsl_es(&glsl::TERRAIN_DEPTH_ES),
 };

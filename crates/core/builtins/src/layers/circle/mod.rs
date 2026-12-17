@@ -6,6 +6,7 @@ pub(crate) mod layer;
 pub(crate) mod layout;
 #[rustfmt::skip]
 mod glsl;
+mod hlsl;
 #[rustfmt::skip]
 mod msl;
 pub mod programs;

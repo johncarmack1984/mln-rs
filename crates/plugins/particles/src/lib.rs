@@ -16,6 +16,8 @@ mod glsl;
 mod layer;
 #[rustfmt::skip]
 mod msl;
+#[cfg(windows)]
+mod hlsl;
 mod program;
 mod schema;
 mod sprite;

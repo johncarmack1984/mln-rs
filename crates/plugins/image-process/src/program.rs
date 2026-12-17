@@ -108,6 +108,10 @@ pub(crate) fn create_program(host: &Host<'_>) -> Result<Program> {
         properties: &[],
         wgsl: Some(wgsl::IMAGE_PROCESS),
         msl: Some(msl::IMAGE_PROCESS),
+        #[cfg(windows)]
+        hlsl: Some(crate::hlsl::IMAGE_PROCESS),
+        #[cfg(not(windows))]
+        hlsl: None,
         glsl: Some(glsl::IMAGE_PROCESS),
         glsl_es: Some(glsl::IMAGE_PROCESS_ES),
     })

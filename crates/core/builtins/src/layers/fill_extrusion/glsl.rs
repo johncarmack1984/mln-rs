@@ -1,4 +1,4 @@
-//! The GLSL (for Vulkan, D3D12, OpenGL, and OpenGL ES) of the fill extrusions'
+//! The GLSL (for Vulkan, OpenGL, and OpenGL ES) of the fill extrusions'
 //! programs.
 //!
 //! The variants that darken the walls near the ground (`WALL_OCCLUSION`)
@@ -575,7 +575,7 @@ pub(crate) const FILL_EXTRUSION_INSTANCED_ES: GlslEsSource = FILL_EXTRUSION_INST
 
 /// The walls of the instanced walls as quads without vertex
 /// inputs. A vertex reads its wall's outline vertices and paint values from
-/// storage buffers, by its index. (Vulkan and D3D12 only; GL ES vertex stages
+/// storage buffers, by its index. (Vulkan only. GL ES vertex stages
 /// read no storage buffers.)
 pub(crate) const FILL_EXTRUSION_PULLED: GlslSource = GlslSource {
     vertex: concat!(

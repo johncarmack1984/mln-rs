@@ -10,6 +10,8 @@
 #![cfg_attr(not(test), warn(clippy::unreachable, clippy::print_stdout, clippy::print_stderr))]
 
 mod glsl;
+#[cfg(windows)]
+mod hlsl;
 mod layer;
 mod msl;
 mod program;

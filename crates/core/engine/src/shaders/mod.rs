@@ -3,7 +3,7 @@
 //! with ([`PROGRAMS`]): those and the terrain's ([`terrain`]). A layer
 //! type's programs are in its own module.
 
-// Every built-in program has text in WGSL, MSL, GLSL and GLSL ES. Each
+// Every built-in program has text in WGSL, MSL, HLSL, GLSL and GLSL ES. Each
 // reads the vertex layouts and the blocks (`ubo`) that the renderer makes,
 // and they all draw the same.
 //
@@ -61,6 +61,7 @@
 
 #[rustfmt::skip]
 mod glsl;
+mod hlsl;
 #[rustfmt::skip]
 mod msl;
 pub mod programs;
@@ -81,6 +82,11 @@ pub mod terrain {
             terrain_glsl_ground_height as ground_height, terrain_glsl_surface as surface,
             terrain_glsl_terrain_fog as terrain_fog, terrain_glsl_terrain_props as terrain_props,
         };
+    }
+
+    /// HLSL terrain helpers.
+    pub mod hlsl {
+        pub use crate::render::terrain::hlsl::{FOG, GROUND_HEIGHT};
     }
 
     pub mod msl {

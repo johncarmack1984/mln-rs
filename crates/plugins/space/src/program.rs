@@ -123,6 +123,10 @@ fn create(
             source: sources.msl,
             fast_math: true,
         }),
+        #[cfg(windows)]
+        hlsl: Some(sources.hlsl),
+        #[cfg(not(windows))]
+        hlsl: None,
         glsl: Some(GlslSource { vertex: sources.glsl_vertex, fragment: sources.glsl_fragment }),
         glsl_es: Some(GlslEsSource {
             vertex: sources.glsl_vertex,

@@ -12,6 +12,8 @@
 
 mod anchor;
 mod glsl;
+#[cfg(windows)]
+mod hlsl;
 mod layer;
 mod msl;
 mod parts;

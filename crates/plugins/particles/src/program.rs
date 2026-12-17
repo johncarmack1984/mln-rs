@@ -157,6 +157,8 @@ pub(crate) fn create_program(host: &Host<'_>) -> Result<Program> {
 
     let wgsl_frag = format!("{GROUND_VISIBILITY_WGSL}{}", wgsl::FRAGMENT);
     let msl_src = format!("{GROUND_VISIBILITY_MSL}{}{}", msl::VERTEX, msl::FRAGMENT);
+    #[cfg(windows)]
+    let hlsl_fragment = format!("{}{}", mln_plugin::shaders::GROUND_VISIBILITY_HLSL, crate::hlsl::PARTICLES.fragment);
     let glsl_frag = format!("{GROUND_VISIBILITY_GLSL}{}", glsl::FRAGMENT);
 
     host.create_program(&ProgramDesc {
@@ -175,6 +177,10 @@ pub(crate) fn create_program(host: &Host<'_>) -> Result<Program> {
             source: &msl_src,
             fast_math: true,
         }),
+        #[cfg(windows)]
+        hlsl: Some(mln_plugin::HlslSource { fragment: &hlsl_fragment, ..crate::hlsl::PARTICLES }),
+        #[cfg(not(windows))]
+        hlsl: None,
         glsl: Some(GlslSource { vertex: glsl::VERTEX, fragment: &glsl_frag }),
         glsl_es: Some(GlslEsSource {
             vertex: glsl::VERTEX,

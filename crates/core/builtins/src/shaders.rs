@@ -180,6 +180,13 @@ mod tests {
         if let Some(msl) = program.sources.msl {
             targets.push(("msl", tested_defines(msl.source)));
         }
+        if let Some(hlsl) = program.sources.hlsl {
+            let mut set = tested_defines(hlsl.shared);
+            for section in hlsl.vertex.iter().chain(hlsl.fragment) {
+                set.extend(tested_defines(section));
+            }
+            targets.push(("hlsl", set));
+        }
         if let Some(glsl) = program.sources.glsl {
             let mut set = tested_defines(glsl.vertex);
             set.extend(tested_defines(glsl.fragment));
@@ -218,6 +225,7 @@ mod tests {
         for program in every_program() {
             let pulls_vertices = program.buffers.iter().any(|b| matches!(b.kind, BufferKind::Vertices(_)));
             assert!(program.sources.wgsl.is_some(), "{} is missing WGSL", program.name);
+            assert!(program.sources.hlsl.is_some(), "{} is missing HLSL", program.name);
             assert!(program.sources.glsl.is_some(), "{} is missing GLSL", program.name);
             assert_eq!(
                 program.sources.glsl_es.is_some(),

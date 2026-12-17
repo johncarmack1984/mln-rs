@@ -23,11 +23,9 @@ bench = []
 # The crate is empty except on Windows. DXC, which compiles its HLSL, loads at
 # run time.
 [target.'cfg(windows)'.dependencies]
-mln_gfx = { workspace = true, features = ["glsl"] }
-mln_glsl.workspace = true
+mln_gfx = { workspace = true, features = ["hlsl"] }
 gpu-allocator = { workspace = true, features = ["d3d12"] }
 tracing.workspace = true
-naga = { workspace = true, features = ["hlsl-out"] }
 parking_lot.workspace = true
 windows = { workspace = true, features = [
   "Win32_Graphics_Direct3D12",
@@ -41,7 +39,6 @@ windows = { workspace = true, features = [
 # The programs and the conformance cases that `D3d12Gpu`'s tests run, and
 # the sets of defines they compile the programs with.
 [target.'cfg(windows)'.dev-dependencies]
-mln_glsl = { workspace = true, features = ["variants"] }
 mln_builtins = { package = "mln-rs-builtins", path = "../../core/builtins", features = [
   "gpu-conformance",
 ] }

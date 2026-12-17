@@ -54,7 +54,7 @@ fn imported_textures_draw_like_the_backends_own() {
 #[test]
 fn every_program_compiles_for_gpu() {
     let mut gpu = gpu();
-    for program in every_program().filter(|program| program.sources.glsl.is_some()) {
+    for program in every_program() {
         for &variant in projection_variants(program) {
             for uniforms in [&[][..], program.properties] {
                 let key = program.variant_key(uniforms, variant);

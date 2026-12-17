@@ -1,0 +1,306 @@
+use mln_gfx::shaders::source::HlslSource;
+
+pub(crate) const CLIPPING_MASK: HlslSource = HlslSource {
+    shared: r"
+struct Varyings {
+    float4 position : SV_Position;
+};
+",
+    vertex: &[r"
+Varyings main(VertexInput input) {
+    Varyings output = (Varyings)0;
+    output.position = projectTile(float2(input.a_pos), float2(input.a_pos));
+    return output;
+}
+"],
+    fragment: &[r"
+float4 main(Varyings input) : SV_Target {
+    return (float4)1.0;
+}
+"],
+};
+
+pub(crate) const GLOBE_DEPTH: HlslSource = HlslSource {
+    shared: CLIPPING_MASK.shared,
+    vertex: &[r"
+Varyings main(VertexInput input) {
+    Varyings output = (Varyings)0;
+    output.position = projectTileFor3D(float2(input.a_pos), 0.0);
+    return output;
+}
+"],
+    fragment: &[r"
+float4 main(Varyings input) : SV_Target {
+    return (float4)0.0;
+}
+"],
+};
+
+pub(crate) const SKY: HlslSource = HlslSource {
+    shared: r"
+struct Varyings {
+    float4 position : SV_Position;
+    float2 pos : TEXCOORD0;
+    float3 view_direction : TEXCOORD1;
+};
+",
+    vertex: &[r"
+Varyings main(VertexInput input) {
+    Varyings output = (Varyings)0;
+    output.pos = float2(input.a_pos);
+    float4 view_position = mul(sky.inv_view_projection, float4(output.pos, 0.0, 1.0));
+    output.view_direction = view_position.xyz / view_position.w;
+    output.position = float4(output.pos, 1.0, 1.0);
+    return output;
+}
+"],
+    fragment: &[r"
+// The atmosphere's height in the planet's radii: 100 km over the Earth's.
+static const float ATMOSPHERE_HEIGHT = 100000.0 / 6371000.0;
+
+float4 main(Varyings input) : SV_Target {
+    float2 pixel = (input.pos * 0.5 + 0.5) * sky.viewport_size;
+    float distance_to_horizon = dot(pixel - sky.horizon, sky.horizon_normal);
+    float opacity = 1.0;
+    if (sky.sky_blend > 0.0) {
+        // On the globe the horizon is the planet's limb, and the sky shows
+        // where the ray passes through the atmosphere, from a camera within
+        // ten times its height.
+        float3 ray = normalize(input.view_direction);
+        float3 center = sky.globe_center.xyz;
+        float center_distance = length(center);
+        float angle_to_center = acos(clamp(dot(ray, center) / center_distance, -1.0, 1.0));
+        float horizon_angle = asin(min(1.0 / center_distance, 1.0));
+        float distance_to_limb = ((angle_to_center - horizon_angle) * sky.pixels_per_radian + 1.0) * sky.pixel_ratio;
+        distance_to_horizon = lerp(distance_to_horizon, distance_to_limb, sky.sky_blend);
+        float closest_approach = max(dot(ray, center), 0.0);
+        float lowest_altitude =
+            sqrt(max(center_distance * center_distance - closest_approach * closest_approach, 0.0)) - 1.0;
+        float inside = 1.0 - smoothstep(ATMOSPHERE_HEIGHT, 10.0 * ATMOSPHERE_HEIGHT, center_distance - 1.0);
+        float through = 1.0 - smoothstep(0.0, ATMOSPHERE_HEIGHT, lowest_altitude);
+        opacity = inside * through * (1.0 - sky.atmosphere_blend);
+    }
+    float4 color = (float4)0.0;
+    if (distance_to_horizon > 0.0) {
+        if (sky.sky_horizon_blend > 0.0 && distance_to_horizon < sky.sky_horizon_blend) {
+            float blend = 1.0 - distance_to_horizon / sky.sky_horizon_blend;
+            color = lerp(sky.sky_color, sky.horizon_color, blend * blend);
+        } else {
+            color = sky.sky_color;
+        }
+    }
+    return color * lerp(1.0, opacity, sky.sky_blend);
+}
+"],
+};
+
+pub(crate) const ATMOSPHERE: HlslSource = HlslSource {
+    shared: r"
+struct Varyings {
+    float4 position : SV_Position;
+    float3 view_direction : TEXCOORD0;
+};
+",
+    vertex: &[r"
+Varyings main(VertexInput input) {
+    Varyings output = (Varyings)0;
+    float2 pos = float2(input.a_pos);
+    float4 target = mul(atmosphere.inv_view_projection, float4(pos, 0.0, 1.0));
+    output.view_direction = target.xyz / target.w - atmosphere.camera_position.xyz;
+    // Place the atmosphere halfway through the depth range.
+    output.position = float4(pos, 0.5, 1.0);
+    return output;
+}
+"],
+    fragment: &[r"
+static const int PRIMARY_STEPS = 5;
+static const int LIGHT_STEPS = 3;
+static const float EARTH_RADIUS = 6371000.0;
+static const float ATMOSPHERE_RADIUS = 6471000.0;
+
+float2 ray_sphere_intersection(float3 origin, float3 direction, float radius) {
+    float a = dot(direction, direction);
+    float b = 2.0 * dot(direction, origin);
+    float c = dot(origin, origin) - radius * radius;
+    float discriminant = b * b - 4.0 * a * c;
+    if (discriminant < 0.0) return float2(1e5, -1e5);
+    float root = sqrt(discriminant);
+    return float2((-b - root) / (2.0 * a), (-b + root) / (2.0 * a));
+}
+
+float4 scatter(float3 direction, float3 origin, float3 sun) {
+    const float3 rayleigh_coefficient = float3(5.5e-6, 13.0e-6, 22.4e-6);
+    const float mie_coefficient = 21e-6;
+    const float rayleigh_height = 8e3;
+    const float mie_height = 1.2e3;
+    const float mie_direction = 0.758;
+    direction = normalize(direction);
+    sun = normalize(sun);
+
+    float2 bounds = ray_sphere_intersection(origin, direction, ATMOSPHERE_RADIUS);
+    if (bounds.x > bounds.y) return float4(0.0, 0.0, 0.0, 1.0);
+    bounds.x = max(bounds.x, 0.0);
+    float2 ground = ray_sphere_intersection(origin, direction, EARTH_RADIUS);
+    if (ground.x <= ground.y && ground.x > 0.0) bounds.y = min(bounds.y, ground.x);
+
+    float primary_step = (bounds.y - bounds.x) / float(PRIMARY_STEPS);
+    float primary_time = bounds.x + primary_step * 0.5;
+    float primary_rayleigh_depth = 0.0;
+    float primary_mie_depth = 0.0;
+    float3 total_rayleigh = (float3)0.0;
+    float3 total_mie = (float3)0.0;
+    float mu = dot(direction, sun);
+    float mu_squared = mu * mu;
+    float g_squared = mie_direction * mie_direction;
+    float rayleigh_phase = 3.0 / (16.0 * PI) * (1.0 + mu_squared);
+    float mie_phase = 3.0 / (8.0 * PI) * ((1.0 - g_squared) * (mu_squared + 1.0)) /
+        (pow(1.0 + g_squared - 2.0 * mu * mie_direction, 1.5) * (2.0 + g_squared));
+
+    for (int i = 0; i < PRIMARY_STEPS; ++i) {
+        float3 sample_position = origin + direction * primary_time;
+        float sample_height = length(sample_position) - EARTH_RADIUS;
+        float rayleigh_step = exp(-sample_height / rayleigh_height) * primary_step;
+        float mie_step = exp(-sample_height / mie_height) * primary_step;
+        primary_rayleigh_depth += rayleigh_step;
+        primary_mie_depth += mie_step;
+        float light_step = ray_sphere_intersection(sample_position, sun, ATMOSPHERE_RADIUS).y /
+            float(LIGHT_STEPS);
+        float light_time = light_step * 0.5;
+        float light_rayleigh_depth = 0.0;
+        float light_mie_depth = 0.0;
+        for (int j = 0; j < LIGHT_STEPS; ++j) {
+            float3 light_position = sample_position + sun * light_time;
+            float light_height = length(light_position) - EARTH_RADIUS;
+            light_rayleigh_depth += exp(-light_height / rayleigh_height) * light_step;
+            light_mie_depth += exp(-light_height / mie_height) * light_step;
+            light_time += light_step;
+        }
+        float3 attenuation = exp(-(mie_coefficient * (primary_mie_depth + light_mie_depth) +
+            rayleigh_coefficient * (primary_rayleigh_depth + light_rayleigh_depth)));
+        total_rayleigh += rayleigh_step * attenuation;
+        total_mie += mie_step * attenuation;
+        primary_time += primary_step;
+    }
+
+    float opacity = exp(-(length(rayleigh_coefficient) * length(total_rayleigh) +
+        mie_coefficient * length(total_mie)));
+    float3 color = 22.0 * (rayleigh_phase * rayleigh_coefficient * total_rayleigh +
+        mie_phase * mie_coefficient * total_mie);
+    return float4(color, opacity);
+}
+
+float4 main(Varyings input) : SV_Target {
+    float3 camera = atmosphere.camera_position.xyz * EARTH_RADIUS;
+    float4 color = scatter(input.view_direction, camera, atmosphere.sun_position.xyz);
+    color.rgb = 1.0 - exp(-color.rgb);
+    color = pow(color, 1.0 / 2.2);
+    return float4(color.rgb, 1.0 - color.a) * atmosphere.sun_position.w;
+}
+"],
+};
+
+pub(crate) const LAYER_COMPOSITE: HlslSource = HlslSource {
+    shared: GLOBE_DEPTH.shared,
+    vertex: &[r"
+Varyings main(VertexInput input) {
+    Varyings output = (Varyings)0;
+    output.position = float4(float2(input.a_pos) * 2.0 - 1.0, 0.0, 1.0);
+    return output;
+}
+"],
+    fragment: &[r"
+// The blend modes that no blend function expresses, of the W3C compositing
+// spec, on premultiplied colors.
+float lum(float3 c) {
+    return dot(c, float3(0.3, 0.59, 0.11));
+}
+
+// Pulls a color back into gamut around its luminosity, which it keeps.
+float3 clip_color(float3 c) {
+    float l = lum(c);
+    float n = min(min(c.r, c.g), c.b);
+    float x = max(max(c.r, c.g), c.b);
+    if (n < 0.0) c = l + (c - l) * l / max(l - n, 1e-6);
+    if (x > 1.0) c = l + (c - l) * (1.0 - l) / max(x - l, 1e-6);
+    return c;
+}
+
+float3 set_lum(float3 c, float l) {
+    return clip_color(c + (l - lum(c)));
+}
+
+float sat(float3 c) {
+    return max(max(c.r, c.g), c.b) - min(min(c.r, c.g), c.b);
+}
+
+// Scales a color to a saturation, keeping its hue: a gray gives black.
+float3 set_sat(float3 c, float s) {
+    float n = min(min(c.r, c.g), c.b);
+    float x = max(max(c.r, c.g), c.b);
+    return x > n ? (c - n) * s / (x - n) : (float3)0.0;
+}
+
+// The blend modes that the shader computes on straight colors: the
+// source's `cs` over the backdrop's `cb`.
+float3 blend(float3 cs, float3 cb, int mode) {
+    if (mode == 3) return set_lum(cs, lum(cb));
+    if (mode == 4) return set_lum(cb, lum(cs));
+    if (mode == 10) {
+        float3 d = lerp(sqrt(cb), ((16.0 * cb - 12.0) * cb + 4.0) * cb, step(cb, (float3)0.25));
+        float3 darkened = cb - (1.0 - 2.0 * cs) * cb * (1.0 - cb);
+        float3 lightened = cb + (2.0 * cs - 1.0) * (d - cb);
+        return lerp(darkened, lightened, step(0.5, cs));
+    }
+    // Color dodge and burn keep their divisors above zero, which gives the
+    // spec's results where the source or backdrop is 0 or 1.
+    if (mode == 11) return min((float3)1.0, cb / max(1.0 - cs, 1e-4));
+    if (mode == 12) return 1.0 - min((float3)1.0, (1.0 - cb) / max(cs, 1e-4));
+    if (mode == 13) return set_lum(set_sat(cs, sat(cb)), lum(cb));
+    return set_lum(set_sat(cb, sat(cs)), lum(cb));
+}
+
+float4 composite(float4 src, float4 dst, int mode) {
+    float inv_dst_a = 1.0 - dst.a;
+    float inv_src_a = 1.0 - src.a;
+    float3 co;
+    if (mode == 1) {
+        co = inv_dst_a * src.rgb + inv_src_a * dst.rgb + src.rgb * dst.rgb;
+    } else if (mode == 2 || mode == 5) {
+        // Overlay multiplies or screens by the backdrop, and hard light by
+        // the source.
+        float3 screen = mode == 2 ? step(dst.a, 2.0 * dst.rgb) : step(src.a, 2.0 * src.rgb);
+        float3 multiplied = inv_dst_a * src.rgb + inv_src_a * dst.rgb + 2.0 * dst.rgb * src.rgb;
+        float3 screened = src.rgb + dst.rgb + dst.a * src.rgb + src.a * dst.rgb - (src.a * dst.a) - 2.0 * dst.rgb * src.rgb;
+        co = lerp(multiplied, screened, screen);
+    } else if (mode == 6) {
+        co = src.rgb + dst.rgb - 2.0 * min(src.rgb * dst.a, dst.rgb * src.a);
+    } else if (mode == 7) {
+        co = src.rgb + dst.rgb - 2.0 * src.rgb * dst.rgb;
+    } else if (mode == 8) {
+        co = src.rgb + dst.rgb - max(src.rgb * dst.a, dst.rgb * src.a);
+    } else if (mode == 9) {
+        co = src.rgb + dst.rgb - min(src.rgb * dst.a, dst.rgb * src.a);
+    } else {
+        // Rounding to 8 bits can leave a premultiplied channel above its alpha.
+        float3 cs = src.a > 0.0 ? clamp(src.rgb / src.a, 0.0, 1.0) : (float3)0.0;
+        float3 cb = dst.a > 0.0 ? clamp(dst.rgb / dst.a, 0.0, 1.0) : (float3)0.0;
+        co = inv_dst_a * src.rgb + inv_src_a * dst.rgb + src.a * dst.a * blend(cs, cb, mode);
+    }
+    return float4(co, src.a + dst.a * inv_src_a);
+}
+
+float4 main(Varyings input) : SV_Target {
+    float4 fragColor = 0;
+    int2 texel = int2(input.position.xy);
+    float4 color = image_texture.Load(int3(texel, 0));
+
+    float4 src = color * props.opacity;
+    if (props.blend == 0) {
+        fragColor = src;
+    } else {
+        fragColor = composite(src, backdrop_texture.Load(int3(texel, 0)), props.blend);
+    }
+    return fragColor;
+}
+"],
+};

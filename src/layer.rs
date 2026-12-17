@@ -41,6 +41,8 @@ pub mod shaders {
     pub use mln_gfx::shaders::program::{
         Attribute, Program, ProgramBuffer, ProgramTexture, Projection, Property, Stages,
     };
-    pub use mln_gfx::shaders::source::{GlslEsDeclarations, GlslEsSource, GlslSource, MslSource, Sources, WgslSource};
+    pub use mln_gfx::shaders::source::{
+        GlslEsDeclarations, GlslEsSource, GlslSource, HlslSource, MslSource, Sources, WgslSource,
+    };
     pub use mln_gfx::uniform_block;
 }

@@ -4,7 +4,7 @@ use mln_gfx::shaders::program::{Program, ProgramBuffer, ProgramTexture, Projecti
 use mln_gfx::shaders::source::Sources;
 
 use super::ubo::{GroundShadowDrawableUBO, GroundShadowPropsUBO};
-use super::{glsl, msl, wgsl};
+use super::{glsl, hlsl, msl, wgsl};
 use crate::draw::POS;
 
 /// Shader define enabling shadow map sampling in shadow-receiving programs.
@@ -34,6 +34,7 @@ pub(crate) static GROUND_SHADOW: Program = Program {
     sources: Sources::NONE
         .wgsl(&wgsl::GROUND_SHADOW)
         .msl(&msl::GROUND_SHADOW)
+        .hlsl(&hlsl::GROUND_SHADOW)
         .glsl(&glsl::GROUND_SHADOW)
         .glsl_es(&glsl::GROUND_SHADOW_ES),
 };

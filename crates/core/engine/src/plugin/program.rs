@@ -14,7 +14,7 @@ use mln_gfx::shaders::program::{
     TextureRead, Variants, VertexWord,
 };
 use mln_gfx::shaders::source::{
-    GlslEsDeclarations, GlslEsSource, GlslSource, MslSource, Precision, Sources, WgslSource,
+    GlslEsDeclarations, GlslEsSource, GlslSource, HlslSource, MslSource, Precision, Sources, WgslSource,
 };
 use mln_plugin::backend::ProgramHandle;
 use mln_plugin::{
@@ -517,7 +517,8 @@ pub fn create_program_static(desc: &ProgramDesc<'_>) -> Result<&'static Program>
         properties.push(p.to_owned());
     }
 
-    if desc.wgsl.is_none() && desc.msl.is_none() && desc.glsl.is_none() && desc.glsl_es.is_none() {
+    if desc.wgsl.is_none() && desc.msl.is_none() && desc.hlsl.is_none() && desc.glsl.is_none() && desc.glsl_es.is_none()
+    {
         return Err(Error::invalid_argument(format!(
             "program '{}' must provide at least one shader source",
             desc.name
@@ -537,6 +538,14 @@ pub fn create_program_static(desc: &ProgramDesc<'_>) -> Result<&'static Program>
     {
         return Err(Error::invalid_argument(format!(
             "program '{}' msl source must provide non-empty vertex_main_function, fragment_main_function, and source",
+            desc.name
+        )));
+    }
+    if let Some(h) = desc.hlsl
+        && (h.vertex.is_empty() || h.fragment.is_empty())
+    {
+        return Err(Error::invalid_argument(format!(
+            "program '{}' hlsl source must provide non-empty vertex and fragment text",
             desc.name
         )));
     }
@@ -674,6 +683,15 @@ pub fn create_program_static(desc: &ProgramDesc<'_>) -> Result<&'static Program>
         }));
         sources = sources.msl(leaked);
     }
+    if Sources::HLSL_ENABLED
+        && let Some(h) = desc.hlsl
+    {
+        sources = sources.hlsl(Box::leak(Box::new(HlslSource {
+            shared: leak_str(h.shared.to_owned()),
+            vertex: leak_slice(vec![leak_str(h.vertex.to_owned())]),
+            fragment: leak_slice(vec![leak_str(h.fragment.to_owned())]),
+        })));
+    }
     if Sources::GLSL_ENABLED
         && let Some(g) = desc.glsl
     {
@@ -758,6 +776,7 @@ mod tests {
             properties: &[],
             wgsl: None,
             msl: None,
+            hlsl: None,
             glsl: None,
             glsl_es: None,
         }
@@ -776,6 +795,10 @@ mod tests {
             source: "kernel",
             fast_math: true,
         });
+        assert!(create_program_static(&desc).is_err());
+
+        let mut desc = empty_program();
+        desc.hlsl = Some(mln_plugin::HlslSource { shared: "", vertex: "void main() {}", fragment: "" });
         assert!(create_program_static(&desc).is_err());
 
         let mut desc = empty_program();

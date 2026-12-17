@@ -19,6 +19,8 @@
 
 mod glb;
 mod glsl;
+#[cfg(windows)]
+mod hlsl;
 mod layer;
 #[cfg(target_vendor = "apple")]
 mod msl;

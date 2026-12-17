@@ -4,7 +4,7 @@
 //! backend reads in its language.
 //!
 //! A build keeps a language's text only with the feature of the language
-//! (`wgsl`, `msl`, `glsl`, `glsl-es`), which the backend that reads the
+//! (`wgsl`, `msl`, `glsl`, `glsl-es`, `hlsl`), which the backend that reads the
 //! language turns on: without it, the [`Sources`] setter of the language
 //! drops the text, so that no program refers to it and the build leaves it
 //! out.
@@ -22,6 +22,7 @@ use crate::shaders::block::Block;
 pub struct Sources {
     pub wgsl: Option<&'static WgslSource>,
     pub msl: Option<&'static MslSource>,
+    pub hlsl: Option<&'static HlslSource>,
     pub glsl: Option<&'static GlslSource>,
     pub glsl_es: Option<&'static GlslEsSource>,
     /// The defines that the text tests and a draw adds to its key
@@ -36,13 +37,15 @@ impl Sources {
     pub const WGSL_ENABLED: bool = cfg!(feature = "wgsl");
     /// Whether this build compiles MSL sources (`msl` feature).
     pub const MSL_ENABLED: bool = cfg!(feature = "msl");
+    /// Whether this build compiles HLSL sources (`hlsl` feature).
+    pub const HLSL_ENABLED: bool = cfg!(feature = "hlsl");
     /// Whether this build compiles GLSL sources (`glsl` feature).
     pub const GLSL_ENABLED: bool = cfg!(feature = "glsl");
     /// Whether this build compiles GLSL ES sources (`glsl-es` feature).
     pub const GLSL_ES_ENABLED: bool = cfg!(feature = "glsl-es");
 
     /// No text in any language.
-    pub const NONE: Sources = Sources { wgsl: None, msl: None, glsl: None, glsl_es: None, defines: &[] };
+    pub const NONE: Sources = Sources { wgsl: None, msl: None, hlsl: None, glsl: None, glsl_es: None, defines: &[] };
 
     /// It, with `source` as its WGSL where the `wgsl` feature is on.
     #[must_use]
@@ -54,6 +57,12 @@ impl Sources {
     #[must_use]
     pub const fn msl(self, source: &'static MslSource) -> Sources {
         if cfg!(feature = "msl") { Sources { msl: Some(source), ..self } } else { self }
+    }
+
+    /// It, with `source` as its HLSL where the `hlsl` feature is on.
+    #[must_use]
+    pub const fn hlsl(self, source: &'static HlslSource) -> Sources {
+        if cfg!(feature = "hlsl") { Sources { hlsl: Some(source), ..self } } else { self }
     }
 
     /// It, with `source` as its GLSL where the `glsl` feature is on.
@@ -107,8 +116,19 @@ pub struct MslSource {
     pub fast_math: bool,
 }
 
+/// A program's HLSL for D3D12. Each stage has a `main` entry point after
+/// the variant's declarations, the engine's helpers and `shared`.
+#[derive(Debug)]
+pub struct HlslSource {
+    /// The interface between the vertex and pixel stages.
+    pub shared: &'static str,
+    /// Ordered sections following the shared interface in each stage.
+    pub vertex: &'static [&'static str],
+    pub fragment: &'static [&'static str],
+}
+
 /// A program's GLSL, for naga's GLSL front end, which `mln_glsl` composes
-/// for Vulkan and D3D12: its stages, which read the program's buffers,
+/// for Vulkan. Its stages read the program's buffers,
 /// textures and attributes by the names of the declarations that the
 /// backend writes from the program.
 #[derive(Debug)]

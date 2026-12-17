@@ -1,4 +1,4 @@
-//! The GLSL (for Vulkan, D3D12, OpenGL, and OpenGL ES) of the passes'
+//! The GLSL (for Vulkan, OpenGL, and OpenGL ES) of the passes'
 //! program.
 
 use mln_plugin::{GlslEsSource, GlslSource};

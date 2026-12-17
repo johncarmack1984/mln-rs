@@ -9,7 +9,7 @@ use super::ubo::{
     HillshadeDrawableUBO, HillshadeEvaluatedPropsUBO, HillshadePrepareDrawableUBO, HillshadePrepareTilePropsUBO,
     HillshadeTilePropsUBO,
 };
-use super::{glsl, msl, wgsl};
+use super::{glsl, hlsl, msl, wgsl};
 use crate::shaders::{IMAGE, TEXTURE_POS};
 
 pub static HILLSHADE: Program = Program {
@@ -30,6 +30,7 @@ pub static HILLSHADE: Program = Program {
     sources: Sources::NONE
         .wgsl(&wgsl::HILLSHADE)
         .msl(&msl::HILLSHADE)
+        .hlsl(&hlsl::HILLSHADE)
         .glsl(&glsl::HILLSHADE)
         .glsl_es(&glsl::HILLSHADE_ES),
 };
@@ -51,6 +52,7 @@ pub static HILLSHADE_PREPARE: Program = Program {
     sources: Sources::NONE
         .wgsl(&wgsl::HILLSHADE_PREPARE)
         .msl(&msl::HILLSHADE_PREPARE)
+        .hlsl(&hlsl::HILLSHADE_PREPARE)
         .glsl(&glsl::HILLSHADE_PREPARE)
         .glsl_es(&glsl::HILLSHADE_PREPARE_ES),
 };
@@ -76,6 +78,7 @@ pub static TERRAIN_HILLSHADE: Program = Program {
     sources: Sources::NONE
         .wgsl(&wgsl::TERRAIN_HILLSHADE)
         .msl(&msl::TERRAIN_HILLSHADE)
+        .hlsl(&hlsl::TERRAIN_HILLSHADE)
         .glsl(&glsl::TERRAIN_HILLSHADE)
         .glsl_es(&glsl::TERRAIN_HILLSHADE_ES),
 };

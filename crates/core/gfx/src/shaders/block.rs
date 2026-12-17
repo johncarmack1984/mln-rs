@@ -8,7 +8,8 @@
 /// Each member is at its offset in the Rust struct in every layout that the
 /// backends read a block with: `std140` uniform blocks and `std430` storage
 /// buffers in GLSL and GLSL ES, WGSL's uniform and storage address spaces,
-/// and MSL, which reads a [`Vec3`](MemberType::Vec3) as a `packed_float3`.
+/// HLSL constant and structured buffers, and MSL, which reads
+/// a [`Vec3`](MemberType::Vec3) as a `packed_float3`.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Block {
     /// The name of the Rust struct.

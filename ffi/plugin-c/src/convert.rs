@@ -20,7 +20,7 @@ use mln_plugin_abi::json::{
     AttributeDescJson, AttributeFormatJson, BlockDescJson, BlockMemberJson, BlockMemberTypeJson, BufferDescJson,
     BufferKindJson, CrsBoundsJson, CrsPointJson, DistanceMetricJson, ExprCapabilityJson, ExprParamsJson, ExprTypeJson,
     GlslEsAttributePrecisionJson, GlslEsMemberPrecisionJson, GlslEsSourceJson, GlslPrecisionJson, GlslSourceJson,
-    LayerDescJson, LayerInputJson, MemberPlaceJson, MslSourceJson, ProgramDescJson, ProjectionDescJson,
+    HlslSourceJson, LayerDescJson, LayerInputJson, MemberPlaceJson, MslSourceJson, ProgramDescJson, ProjectionDescJson,
     ProjectionModeJson, PropertyDefaultJson, PropertyDescJson, PropertyScopeJson, ResourceUseFlagJson,
     ShaderStagesJson, TerrainModeJson, TextureDescJson, TextureReadJson, TileMatrixSetJson, TileOrderJson,
     VariantsJson, WgslSourceJson,
@@ -870,6 +870,11 @@ pub(crate) fn program_desc_to_json(desc: &ProgramDesc<'_>) -> ProgramDescJson {
         properties: desc.properties.iter().map(|s| (*s).to_owned()).collect(),
         wgsl: desc.wgsl.map(wgsl_source_to_json),
         msl: desc.msl.map(msl_source_to_json),
+        hlsl: desc.hlsl.map(|h| HlslSourceJson {
+            shared: h.shared.to_owned(),
+            vertex: h.vertex.to_owned(),
+            fragment: h.fragment.to_owned(),
+        }),
         glsl: desc.glsl.map(glsl_source_to_json),
         glsl_es: desc.glsl_es.map(glsl_es_source_to_json),
     }

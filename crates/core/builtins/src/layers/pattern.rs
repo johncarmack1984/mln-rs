@@ -59,7 +59,7 @@ inline float2 get_pattern_pos(const float2 pixel_coord_upper, const float2 pixel
 pub(crate) use pattern_pos;
 }
 
-/// The GLSL (for Vulkan, D3D12, OpenGL, and OpenGL ES) snippets.
+/// The GLSL (for Vulkan, OpenGL, and OpenGL ES) snippets.
 #[rustfmt::skip]
 pub(crate) mod glsl {
 /// `get_pattern_pos`, the position in a pattern of a point in a tile, for
@@ -88,6 +88,15 @@ vec2 get_pattern_pos(const vec2 pixel_coord_upper, const vec2 pixel_coord_lower,
 }
 pub(crate) use pattern_pos;
 }
+
+/// Reduce the two 16-bit halves separately to retain precision at high zoom.
+pub(crate) const HLSL_PATTERN_POS: &str = r"
+float2 get_pattern_pos(const float2 pixel_coord_upper, const float2 pixel_coord_lower,
+                     const float2 pattern_size, const float tile_units_to_pixels, const float2 pos) {
+    float2 offset = modulo(modulo(modulo(pixel_coord_upper, pattern_size) * 256.0, pattern_size) * 256.0 + pixel_coord_lower, pattern_size);
+    return (tile_units_to_pixels * pos + offset) / pattern_size;
+}
+";
 
 #[cfg(test)]
 mod tests {

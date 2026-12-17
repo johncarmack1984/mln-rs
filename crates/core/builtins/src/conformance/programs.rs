@@ -5,7 +5,7 @@ use mln_gfx::gfx_types::AttributeDataType::{Float4, Short4};
 use mln_gfx::shaders::program::{Attribute, Program, ProgramTexture, Projection, Stages};
 use mln_gfx::shaders::source::Sources;
 
-use super::{glsl, msl, wgsl};
+use super::{glsl, hlsl, msl, wgsl};
 
 /// For the backend conformance cases: quads whose vertex stage reads their
 /// color from a texture, by texel. The renderer doesn't draw with it.
@@ -23,6 +23,7 @@ pub static VERTEX_TEXEL: Program = Program {
     sources: Sources::NONE
         .wgsl(&wgsl::VERTEX_TEXEL)
         .msl(&msl::VERTEX_TEXEL)
+        .hlsl(&hlsl::VERTEX_TEXEL)
         .glsl(&glsl::VERTEX_TEXEL)
         .glsl_es(&glsl::VERTEX_TEXEL_ES),
 };
@@ -52,6 +53,7 @@ pub static TERRAIN_PROBE: Program = Program {
     sources: Sources::NONE
         .wgsl(&wgsl::TERRAIN_PROBE)
         .msl(&msl::TERRAIN_PROBE)
+        .hlsl(&hlsl::TERRAIN_PROBE)
         .glsl(&glsl::TERRAIN_PROBE)
         .glsl_es(&glsl::TERRAIN_PROBE_ES),
 };
@@ -75,6 +77,7 @@ pub static DEPTH_COMPARE: Program = Program {
     sources: Sources::NONE
         .wgsl(&wgsl::DEPTH_COMPARE)
         .msl(&msl::DEPTH_COMPARE)
+        .hlsl(&hlsl::DEPTH_COMPARE)
         .glsl(&glsl::DEPTH_COMPARE)
         .glsl_es(&glsl::DEPTH_COMPARE_ES),
 };

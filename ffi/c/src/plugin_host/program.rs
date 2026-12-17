@@ -5,8 +5,8 @@ use mln_gfx::shaders::block::Block;
 use mln_gfx::shaders::program::Program;
 use mln_plugin::{
     AttributeDesc, AttributeFormat, BlockDesc, BlockMember, BlockMemberType, BufferDesc, BufferKind,
-    GlslEsAttributePrecision, GlslEsMemberPrecision, GlslEsSource, GlslPrecision, GlslSource, MslSource, ProgramDesc,
-    ProjectionUniforms, ShaderStages, TextureDesc, TextureRead, Variants, WgslSource,
+    GlslEsAttributePrecision, GlslEsMemberPrecision, GlslEsSource, GlslPrecision, GlslSource, HlslSource, MslSource,
+    ProgramDesc, ProjectionUniforms, ShaderStages, TextureDesc, TextureRead, Variants, WgslSource,
 };
 use mln_plugin_abi::json::{
     AttributeFormatJson, BlockMemberTypeJson, BufferKindJson, GlslPrecisionJson, ProgramDescJson, ProjectionModeJson,
@@ -314,6 +314,7 @@ fn create_program_from_json(desc: &ProgramDescJson) -> Result<&'static Program, 
         properties: &properties,
         wgsl,
         msl,
+        hlsl: desc.hlsl.as_ref().map(|h| HlslSource { shared: &h.shared, vertex: &h.vertex, fragment: &h.fragment }),
         glsl,
         glsl_es,
     };

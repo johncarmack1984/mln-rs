@@ -1,5 +1,5 @@
 //! GLSL 450 and GLSL ES 3.00 shaders for `org.maplibre.gltf`
-//! (Vulkan, D3D12, OpenGL, OpenGL ES, and WebGL2 backends).
+//! (Vulkan, OpenGL, OpenGL ES, and WebGL2 backends).
 
 pub(crate) const VERTEX: &str = r"
 const highp float GLTF_PI = 3.141592653589793;

@@ -11,7 +11,7 @@ use mln_gfx::shaders::source::Sources;
 
 use super::elevation::ELEVATION_COLOR_DEFINE;
 use super::ubo::{FillExtrusionDrawableUBO, FillExtrusionPropsUBO, FillExtrusionTilePropsUBO};
-use super::{glsl, msl, wgsl};
+use super::{glsl, hlsl, msl, wgsl};
 use crate::shaders::IMAGE;
 
 /// The fill extrusions' buffers. The uniform block is at slot 1, which
@@ -179,6 +179,7 @@ pub static FILL_EXTRUSION: Program = Program {
     sources: Sources::NONE
         .wgsl(&wgsl::FILL_EXTRUSION)
         .msl(&msl::FILL_EXTRUSION)
+        .hlsl(&hlsl::FILL_EXTRUSION)
         .glsl(&glsl::FILL_EXTRUSION)
         .glsl_es(&glsl::FILL_EXTRUSION_ES)
         .defines(FILL_EXTRUSION_DEFINES),
@@ -210,6 +211,7 @@ pub static FILL_EXTRUSION_INSTANCED: Program = Program {
     sources: Sources::NONE
         .wgsl(&wgsl::FILL_EXTRUSION_INSTANCED)
         .msl(&msl::FILL_EXTRUSION_INSTANCED)
+        .hlsl(&hlsl::FILL_EXTRUSION_INSTANCED)
         .glsl(&glsl::FILL_EXTRUSION_INSTANCED)
         .glsl_es(&glsl::FILL_EXTRUSION_INSTANCED_ES)
         .defines(FILL_EXTRUSION_DEFINES),
@@ -245,6 +247,7 @@ pub static FILL_EXTRUSION_WALL: Program = Program {
     // Metal leaves out the walls of devices that rasterize on the CPU.
     sources: Sources::NONE
         .wgsl(&wgsl::FILL_EXTRUSION_INSTANCED)
+        .hlsl(&hlsl::FILL_EXTRUSION_INSTANCED)
         .glsl(&glsl::FILL_EXTRUSION_INSTANCED)
         .glsl_es(&glsl::FILL_EXTRUSION_INSTANCED_ES)
         .defines(FILL_EXTRUSION_DEFINES),
@@ -275,6 +278,7 @@ pub static FILL_EXTRUSION_PULLED: Program = Program {
     sources: Sources::NONE
         .wgsl(&wgsl::FILL_EXTRUSION_PULLED)
         .msl(&msl::FILL_EXTRUSION_PULLED)
+        .hlsl(&hlsl::FILL_EXTRUSION_PULLED)
         .glsl(&glsl::FILL_EXTRUSION_PULLED)
         .defines(FILL_EXTRUSION_DEFINES),
 };
@@ -305,6 +309,7 @@ pub static FILL_EXTRUSION_PATTERN: Program = Program {
     sources: Sources::NONE
         .wgsl(&wgsl::FILL_EXTRUSION_PATTERN)
         .msl(&msl::FILL_EXTRUSION_PATTERN)
+        .hlsl(&hlsl::FILL_EXTRUSION_PATTERN)
         .glsl(&glsl::FILL_EXTRUSION_PATTERN)
         .glsl_es(&glsl::FILL_EXTRUSION_PATTERN_ES)
         .defines(FILL_EXTRUSION_DEFINES),
@@ -338,6 +343,7 @@ pub static FILL_EXTRUSION_PATTERN_INSTANCED: Program = Program {
     sources: Sources::NONE
         .wgsl(&wgsl::FILL_EXTRUSION_PATTERN_INSTANCED)
         .msl(&msl::FILL_EXTRUSION_PATTERN_INSTANCED)
+        .hlsl(&hlsl::FILL_EXTRUSION_PATTERN_INSTANCED)
         .glsl(&glsl::FILL_EXTRUSION_PATTERN_INSTANCED)
         .glsl_es(&glsl::FILL_EXTRUSION_PATTERN_INSTANCED_ES)
         .defines(FILL_EXTRUSION_DEFINES),
@@ -373,6 +379,7 @@ pub static FILL_EXTRUSION_PATTERN_WALL: Program = Program {
     // As `FILL_EXTRUSION_WALL`.
     sources: Sources::NONE
         .wgsl(&wgsl::FILL_EXTRUSION_PATTERN_INSTANCED)
+        .hlsl(&hlsl::FILL_EXTRUSION_PATTERN_INSTANCED)
         .glsl(&glsl::FILL_EXTRUSION_PATTERN_INSTANCED)
         .glsl_es(&glsl::FILL_EXTRUSION_PATTERN_INSTANCED_ES)
         .defines(FILL_EXTRUSION_DEFINES),
@@ -404,6 +411,7 @@ pub static FILL_EXTRUSION_GROUND_OCCLUSION: Program = Program {
     sources: Sources::NONE
         .wgsl(&wgsl::FILL_EXTRUSION_GROUND_OCCLUSION)
         .msl(&msl::FILL_EXTRUSION_GROUND_OCCLUSION)
+        .hlsl(&hlsl::FILL_EXTRUSION_GROUND_OCCLUSION)
         .glsl(&glsl::FILL_EXTRUSION_GROUND_OCCLUSION)
         .glsl_es(&glsl::FILL_EXTRUSION_GROUND_OCCLUSION_ES),
 };

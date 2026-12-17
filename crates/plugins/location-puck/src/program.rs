@@ -59,6 +59,8 @@ pub(crate) fn create_program(host: &Host<'_>) -> Result<Program> {
     ];
     let wgsl_vert = format!("{GROUND_VISIBILITY_WGSL}{}", wgsl::VERTEX);
     let msl_src = format!("{GROUND_VISIBILITY_MSL}{}", msl::SOURCE);
+    #[cfg(windows)]
+    let hlsl_vertex = format!("{}{}", mln_plugin::shaders::GROUND_VISIBILITY_HLSL, crate::hlsl::LOCATION_PUCK.vertex);
     let glsl_vert = format!("{GROUND_VISIBILITY_GLSL}{}", glsl::VERTEX);
     let highp_samplers = ["ground_depth"];
 
@@ -78,6 +80,10 @@ pub(crate) fn create_program(host: &Host<'_>) -> Result<Program> {
             source: &msl_src,
             fast_math: true,
         }),
+        #[cfg(windows)]
+        hlsl: Some(mln_plugin::HlslSource { vertex: &hlsl_vertex, ..crate::hlsl::LOCATION_PUCK }),
+        #[cfg(not(windows))]
+        hlsl: None,
         glsl: Some(GlslSource { vertex: &glsl_vert, fragment: glsl::FRAGMENT }),
         glsl_es: Some(GlslEsSource {
             vertex: &glsl_vert,

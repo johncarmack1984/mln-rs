@@ -92,6 +92,10 @@ pub(crate) fn create_program(host: &Host<'_>, name: &str) -> Result<Program> {
             source: MSL,
             fast_math: true,
         }),
+        #[cfg(windows)]
+        hlsl: Some(crate::hlsl::DEBUG_OVERLAYS),
+        #[cfg(not(windows))]
+        hlsl: None,
         glsl: Some(GlslSource { vertex: GLSL_VERTEX, fragment: GLSL_FRAGMENT }),
         glsl_es: Some(GlslEsSource {
             vertex: GLSL_VERTEX,

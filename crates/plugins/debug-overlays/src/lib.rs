@@ -29,6 +29,8 @@
 
 mod collision_boxes;
 mod font;
+#[cfg(windows)]
+mod hlsl;
 mod program;
 mod quads;
 mod tile_boundaries;

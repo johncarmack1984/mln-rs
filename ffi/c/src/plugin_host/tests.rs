@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use mln_plugin_abi::json::{
     AttributeDescJson, AttributeFormatJson, CrsPointJson, DistanceMetricJson, ExprFunctionDescJson,
-    ExprOverloadDescJson, ExprParamsJson, ExprTypeJson, GlslEsSourceJson, GlslSourceJson, LayerDescJson,
-    LayerInputJson, MemberDescJson, MemberPlaceJson, MslSourceJson, ProgramDescJson, ProjectionDescJson,
+    ExprOverloadDescJson, ExprParamsJson, ExprTypeJson, GlslEsSourceJson, GlslSourceJson, HlslSourceJson,
+    LayerDescJson, LayerInputJson, MemberDescJson, MemberPlaceJson, MslSourceJson, ProgramDescJson, ProjectionDescJson,
     ProjectionModeJson, PropertyDefaultJson, PropertyDescJson, PropertyScopeJson, RouterDescJson, ShaderStagesJson,
     TileMatrixSetJson, VariantsJson, WgslSourceJson,
 };
@@ -679,6 +679,33 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
 }
 ";
 
+fn quad_hlsl() -> HlslSourceJson {
+    HlslSourceJson {
+        shared: r"
+struct Varyings {
+    float4 position : SV_Position;
+    float4 color : TEXCOORD0;
+};
+"
+        .into(),
+        vertex: r"
+Varyings main(VertexInput input) {
+    Varyings output = (Varyings)0;
+    output.position = float4(input.a_pos, 0.0, 1.0);
+    output.color = input.a_color;
+    return output;
+}
+"
+        .into(),
+        fragment: r"
+float4 main(Varyings input) : SV_Target {
+    return input.color;
+}
+"
+        .into(),
+    }
+}
+
 const QUAD_GLSL_VERTEX: &str = r"
 MLN_LOC(0) out highp vec4 v_color;
 
@@ -1158,6 +1185,7 @@ unsafe extern "C" fn frame_layer_entry(
             source: QUAD_MSL.into(),
             fast_math: true,
         }),
+        hlsl: Some(quad_hlsl()),
         glsl: Some(GlslSourceJson { vertex: QUAD_GLSL_VERTEX.into(), fragment: QUAD_GLSL_FRAGMENT.into() }),
         glsl_es: Some(GlslEsSourceJson {
             vertex: QUAD_GLSL_VERTEX.into(),
@@ -2089,6 +2117,7 @@ unsafe extern "C" fn owner_a_entry(
             source: QUAD_MSL.into(),
             fast_math: true,
         }),
+        hlsl: Some(quad_hlsl()),
         glsl: Some(GlslSourceJson { vertex: QUAD_GLSL_VERTEX.into(), fragment: QUAD_GLSL_FRAGMENT.into() }),
         glsl_es: None,
     };
@@ -2388,6 +2417,7 @@ fn test_drain_program_desc() -> ProgramDescJson {
             source: QUAD_MSL.into(),
             fast_math: true,
         }),
+        hlsl: Some(quad_hlsl()),
         glsl: Some(GlslSourceJson { vertex: QUAD_GLSL_VERTEX.into(), fragment: QUAD_GLSL_FRAGMENT.into() }),
         glsl_es: None,
     }

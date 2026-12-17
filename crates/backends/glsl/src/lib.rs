@@ -1,5 +1,4 @@
-//! The GLSL of the Vulkan and D3D12 backends, and naga's front end for it:
-//! each backend writes the module naga parses as its own shading language.
+//! The Vulkan backend's GLSL and naga's front end for it.
 //!
 //! A program's GLSL ([`GlslSource`](mln_gfx::shaders::source::GlslSource))
 //! is Vulkan GLSL, written for naga's GLSL front end

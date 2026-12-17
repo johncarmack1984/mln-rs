@@ -1,14 +1,7 @@
 use mln_builtins::shaders::{every_program, projection_variants};
-use mln_gfx::shaders::program::Program;
-use mln_gfx::shaders::source::GlslSource;
-use mln_glsl::variants::variants;
+use mln_gfx::shaders::program::Stage;
 
 use crate::ShaderCompiler;
-
-/// Every program the renderer draws with that has GLSL, with its GLSL.
-fn programs() -> impl Iterator<Item = (&'static Program, &'static GlslSource)> {
-    every_program().filter_map(|program| Some((program, program.sources.glsl?)))
-}
 
 /// The first bytes of a DXIL container.
 const DXIL_MAGIC: &[u8] = b"DXBC";
@@ -19,45 +12,62 @@ fn compiler() -> ShaderCompiler {
     ShaderCompiler::new().unwrap_or_else(|error| panic!("{error}: put DXC's dxcompiler.dll on the DLL search path"))
 }
 
-// Every program compiles to DXIL, with every property per vertex, every
-// property as a uniform, and each property alone as a uniform, in both
-// projections.
 #[test]
 fn every_program_compiles_to_dxil() {
     let compiler = compiler();
     let mut failures = Vec::new();
-    let mut compiled = 0;
-    for (program, source) in programs() {
-        for variant in variants(program, projection_variants(program), true) {
-            let at = format!("{} ({})", program.name, variant.name);
-            match compiler.compile_source(program, source, &variant.defines) {
-                Ok(program) if program.vertex.starts_with(DXIL_MAGIC) && program.fragment.starts_with(DXIL_MAGIC) => {
-                    compiled += 1;
+    for program in every_program() {
+        for &projection in projection_variants(program) {
+            let per_vertex = program.variant_key([], projection);
+            let mut keys = vec![per_vertex.clone(), program.variant_key(program.properties, projection)];
+            keys.extend(program.properties.iter().map(|property| program.variant_key([property], projection)));
+            for name in program.variant_defines() {
+                keys.push(per_vertex.clone().with_named_define(name, "").unwrap());
+            }
+            for key in keys {
+                match compiler.compile(&key) {
+                    Ok(compiled) => {
+                        assert!(compiled.vertex.starts_with(DXIL_MAGIC));
+                        assert!(compiled.fragment.starts_with(DXIL_MAGIC));
+                    }
+                    Err(error) => {
+                        failures.push(format!("{} {projection:?} {:?}: {error}", program.name, key.define_values()));
+                        break;
+                    }
                 }
-                Ok(_) => failures.push(format!("{at}: no DXIL")),
-                Err(error) => failures.push(format!("{at}:\n{error}")),
             }
         }
     }
-    assert!(failures.is_empty(), "{} of {} programs failed:\n{}", failures.len(), compiled + failures.len(), {
-        failures.join("\n\n")
-    });
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
 // Only the pulled programs, and the symbols' SDF programs, which tell a
-// halo from a fill by its instance, read the vertex or instance index, and
-// so the base vertex and the first instance in naga's special constants.
+// halo from a fill by its instance, read the draw offsets.
 #[test]
 fn only_the_pulled_and_sdf_symbol_programs_read_the_draw_offsets() {
     let compiler = compiler();
-    for (program, source) in programs() {
-        for variant in variants(program, projection_variants(program), false) {
-            let compiled = compiler.compile_source(program, source, &variant.defines).expect("the program");
-            let reads = program.name.contains("Pulled")
-                || ["SymbolSDFShader", "SymbolTextAndIconShader"].contains(&program.name);
-            assert_eq!(compiled.reads_draw_offsets, reads, "{} ({})", program.name, variant.name);
+    for program in every_program() {
+        for &projection in projection_variants(program) {
+            for uniforms in [&[][..], program.properties] {
+                let key = program.variant_key(uniforms, projection);
+                let compiled = compiler.compile(&key).expect("the program");
+                let reads = program.name.contains("Pulled")
+                    || ["SymbolSDFShader", "SymbolTextAndIconShader"].contains(&program.name);
+                assert_eq!(compiled.reads_draw_offsets, reads, "{} {projection:?}", program.name);
+            }
         }
     }
+}
+
+#[test]
+fn host_shaders_accept_hlsl_2018_vector_conditionals() {
+    let source = r"
+        float4 overlay(float4 color : COLOR) : SV_Target {
+            return color > 0.5 ? color : 0.0;
+        }
+    ";
+    let dxil = compiler().compile_hlsl(Stage::Fragment, source, "overlay").expect("HLSL 2018 overlay");
+    assert!(dxil.starts_with(DXIL_MAGIC));
 }
 
 // What a compiler compiles is in the disk cache, which the compilers of the
@@ -69,7 +79,7 @@ fn dxil_is_kept_in_the_disk_cache() {
     let source = "float4 main(uint id : SV_VertexID) : SV_Position { return float4(id, 0, 0, 1); }";
     let compile = || {
         ShaderCompiler::new()
-            .and_then(|compiler| compiler.compile_hlsl(mln_glsl::Stage::Vertex, source, "main"))
+            .and_then(|compiler| compiler.compile_hlsl(Stage::Vertex, source, "main"))
             .expect("the DXIL")
     };
     let entries = || -> Vec<_> {
@@ -91,7 +101,7 @@ fn dxil_is_kept_in_the_disk_cache() {
 #[test]
 fn compiled_dxil_strips_reflection_metadata() {
     let source = "cbuffer B : register(b0) { float4 c; }; float4 main() : SV_Position { return c; }";
-    let dxil = compiler().compile_hlsl(mln_glsl::Stage::Vertex, source, "main").expect("the DXIL");
+    let dxil = compiler().compile_hlsl(Stage::Vertex, source, "main").expect("the DXIL");
     assert!(dxil.starts_with(DXIL_MAGIC));
     let parts = dxbc_part_fourccs(&dxil);
     assert!(parts.contains(b"DXIL"), "missing DXIL chunk: {parts:?}");

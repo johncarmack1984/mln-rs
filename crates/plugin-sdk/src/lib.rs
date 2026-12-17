@@ -40,8 +40,8 @@ pub use layer::{
 };
 pub use program::{
     AttributeDesc, AttributeFormat, BlockDesc, BlockMember, BlockMemberType, BufferBinding, BufferDesc, BufferKind,
-    GlslEsAttributePrecision, GlslEsMemberPrecision, GlslEsSource, GlslPrecision, GlslSource, MAX_TEXTURES, MslSource,
-    Program, ProgramDesc, ProjectionUniforms, ShaderStages, TextureDesc, TextureRead, TextureSlot, Variants,
+    GlslEsAttributePrecision, GlslEsMemberPrecision, GlslEsSource, GlslPrecision, GlslSource, HlslSource, MAX_TEXTURES,
+    MslSource, Program, ProgramDesc, ProjectionUniforms, ShaderStages, TextureDesc, TextureRead, TextureSlot, Variants,
     WgslSource,
 };
 pub use projection::{

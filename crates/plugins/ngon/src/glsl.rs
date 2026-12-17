@@ -1,4 +1,4 @@
-//! The GLSL (for Vulkan, D3D12, OpenGL, and OpenGL ES) of the polygons'
+//! The GLSL (for Vulkan, OpenGL, and OpenGL ES) of the polygons'
 //! program.
 
 pub(crate) const VERTEX: &str = r"

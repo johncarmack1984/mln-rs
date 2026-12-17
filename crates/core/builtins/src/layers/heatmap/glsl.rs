@@ -1,4 +1,4 @@
-//! The GLSL (for Vulkan, D3D12, OpenGL, and OpenGL ES) of the heatmaps'
+//! The GLSL (for Vulkan, OpenGL, and OpenGL ES) of the heatmaps'
 //! programs.
 
 use mln_gfx::shaders::block::UniformBlock;

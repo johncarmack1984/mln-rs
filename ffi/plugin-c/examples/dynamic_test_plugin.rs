@@ -30,7 +30,7 @@ use mln_plugin::{
 use mln_plugin_c::PluginRegistrar;
 
 // ---------------------------------------------------------------------------
-// Shaders (WGSL, MSL, GLSL 450, GLSL ES 3.00)
+// Shaders (WGSL, MSL, HLSL, GLSL 450, GLSL ES 3.00)
 // ---------------------------------------------------------------------------
 
 const WGSL_VERTEX: &str = r"
@@ -58,6 +58,29 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     return in.color;
 }
 ";
+
+#[cfg(windows)]
+const QUAD_HLSL: mln_plugin::HlslSource<'static> = mln_plugin::HlslSource {
+    shared: r"
+struct Varyings {
+    float4 position : SV_Position;
+    float4 color : TEXCOORD0;
+};
+",
+    vertex: r"
+Varyings main(VertexInput input) {
+    Varyings output = (Varyings)0;
+    output.position = float4(input.a_pos, 0.0, 1.0);
+    output.color = input.a_color;
+    return output;
+}
+",
+    fragment: r"
+float4 main(Varyings input) : SV_Target {
+    return input.color;
+}
+",
+};
 
 const GLSL_VERTEX: &str = r"
 MLN_LOC(0) out highp vec4 v_color;
@@ -148,6 +171,10 @@ impl LayerPlugin for DynamicLayerPlugin {
                 source: MSL_SOURCE,
                 fast_math: true,
             }),
+            #[cfg(windows)]
+            hlsl: Some(QUAD_HLSL),
+            #[cfg(not(windows))]
+            hlsl: None,
             glsl: Some(GlslSource { vertex: GLSL_VERTEX, fragment: GLSL_FRAGMENT }),
             glsl_es: Some(GlslEsSource {
                 vertex: GLSL_VERTEX,

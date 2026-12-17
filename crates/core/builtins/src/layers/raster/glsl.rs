@@ -1,4 +1,4 @@
-//! The GLSL (for Vulkan, D3D12, OpenGL, and OpenGL ES) of the rasters'
+//! The GLSL (for Vulkan, OpenGL, and OpenGL ES) of the rasters'
 //! program.
 
 use mln_gfx::shaders::source::{GlslEsDeclarations, GlslEsSource, GlslSource};

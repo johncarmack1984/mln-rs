@@ -1,4 +1,4 @@
-//! GLSL helpers shared by OpenGL, Vulkan and D3D12. The backend supplies
+//! GLSL helpers shared by OpenGL and Vulkan. The backend supplies
 //! the precision and binding macros and, for programs with a projection,
 //! the expression `MLN_PROJECTION` that reads it.
 

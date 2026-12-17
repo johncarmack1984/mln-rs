@@ -7,7 +7,7 @@ use mln_gfx::shaders::program::{Attribute, Program, ProgramBuffer, ProgramTextur
 use mln_gfx::shaders::source::Sources;
 
 use super::ubo::{CircleDrawableUBO, CircleEvaluatedPropsUBO};
-use super::{glsl, msl, wgsl};
+use super::{glsl, hlsl, msl, wgsl};
 use crate::layers::point_grid::EXTRUDE;
 
 const CIRCLE_BUFFERS: &[ProgramBuffer] = &[
@@ -50,7 +50,12 @@ pub static CIRCLE: Program = Program {
     textures: CIRCLE_TEXTURES,
     properties: CIRCLE_PROPERTIES,
     defines: &[],
-    sources: Sources::NONE.wgsl(&wgsl::CIRCLE).msl(&msl::CIRCLE).glsl(&glsl::CIRCLE).glsl_es(&glsl::CIRCLE_ES),
+    sources: Sources::NONE
+        .wgsl(&wgsl::CIRCLE)
+        .msl(&msl::CIRCLE)
+        .hlsl(&hlsl::CIRCLE)
+        .glsl(&glsl::CIRCLE)
+        .glsl_es(&glsl::CIRCLE_ES),
 };
 
 /// Draws each circle as an instanced 3 by 3 grid whose per-vertex `extrude`
@@ -70,6 +75,7 @@ pub static CIRCLE_GRID: Program = Program {
     sources: Sources::NONE
         .wgsl(&wgsl::CIRCLE_GRID)
         .msl(&msl::CIRCLE_GRID)
+        .hlsl(&hlsl::CIRCLE_GRID)
         .glsl(&glsl::CIRCLE_GRID)
         .glsl_es(&glsl::CIRCLE_GRID_ES),
 };

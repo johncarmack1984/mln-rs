@@ -8,7 +8,7 @@ use super::ubo::{
     BackgroundDrawableUBO, BackgroundDrawableUnionUBO, BackgroundPatternDrawableUBO, BackgroundPatternPropsUBO,
     BackgroundPropsUBO,
 };
-use super::{glsl, msl, wgsl};
+use super::{glsl, hlsl, msl, wgsl};
 use crate::shaders::IMAGE;
 
 /// The background's buffers: a background and a background pattern draw
@@ -40,6 +40,7 @@ pub static BACKGROUND: Program = Program {
     sources: Sources::NONE
         .wgsl(&wgsl::BACKGROUND)
         .msl(&msl::BACKGROUND)
+        .hlsl(&hlsl::BACKGROUND)
         .glsl(&glsl::BACKGROUND)
         .glsl_es(&glsl::BACKGROUND_ES),
 };
@@ -58,6 +59,7 @@ pub static BACKGROUND_PATTERN: Program = Program {
     sources: Sources::NONE
         .wgsl(&wgsl::BACKGROUND_PATTERN)
         .msl(&msl::BACKGROUND_PATTERN)
+        .hlsl(&hlsl::BACKGROUND_PATTERN)
         .glsl(&glsl::BACKGROUND_PATTERN)
         .glsl_es(&glsl::BACKGROUND_PATTERN_ES),
 };

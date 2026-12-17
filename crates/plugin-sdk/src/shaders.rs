@@ -199,3 +199,73 @@ highp float shadow_occluded(highp vec3 coord, highp float bias) {
 ///
 /// Requires a `shadow_map` depth-compare texture binding declared for `Variants::Defined("SHADOWS")`.
 pub const SHADOW_SAMPLE_GLSL: &str = concat!("\n#ifdef SHADOWS", shadow_sample_glsl_body!(), "#endif\n");
+
+/// HLSL ground visibility for standing layers with a `ground_depth` texel binding.
+pub const GROUND_VISIBILITY_HLSL: &str = r"
+#ifdef TERRAIN
+// 1 where a point `w` from the eye, at `ndc`, is in front of the ground drawn
+// there, fading to 0 behind it over a short ramp of its NDC depth, which
+// `depth_factor` scales; 1 where no ground is drawn there or `ndc` is outside
+// the view. Texture rows start at the top.
+float ground_depth_opacity(float2 ndc, float w, float depth_factor) {
+    if (any(abs(ndc) > 1.0)) {
+        return 1.0;
+    }
+    int2 size = texture_size(ground_depth_texture);
+    float2 pos = (float2(ndc.x, -ndc.y) * 0.5 + 0.5) * float2(size);
+    int2 texel = clamp(int2(floor(pos)), (int2)0, size - 1);
+    uint4 bytes = uint4(round(ground_depth_texture.Load(int3(texel, 0)) * 255.0));
+    float ground = asfloat(bytes.x | (bytes.y << 8u) | (bytes.z << 16u) | (bytes.w << 24u));
+    if (!(ground > 0.0)) {
+        return 1.0;
+    }
+    float d = depth_factor * (1.0 / w - 1.0 / ground) + 0.0001;
+    return 1.0 - clamp(-500.0 * d, 0.0, 1.0);
+}
+
+// The visibility of the point at `clip`: 1 where the ground drawn in front
+// doesn't hide it, 0 where it does, averaged with the point 0.01 NDC above it
+// where it is partly hidden. The ramp's scale is `2n` of a near plane `n` a
+// fiftieth of the view's height, in pixels, a `GlobalPaintParamsUBO`'s
+// `world_size.y / pixel_ratio`.
+float ground_visibility(float4 clip, float view_height) {
+    if (clip.w <= 0.0) {
+        return 1.0;
+    }
+    float2 ndc = clip.xy / clip.w;
+    float depth_factor = view_height / 25.0;
+    float visibility = ground_depth_opacity(ndc, clip.w, depth_factor);
+    if (visibility > 0.95) {
+        return 1.0;
+    }
+    return (visibility + ground_depth_opacity(ndc + float2(0.0, 0.01), clip.w, depth_factor)) / 2.0;
+}
+#endif
+";
+
+/// Unconditional HLSL `shadow_occluded(coord, bias)` helper body (shared with
+/// `mln-engine`).
+#[doc(hidden)]
+#[macro_export]
+macro_rules! shadow_sample_hlsl_body {
+    () => {
+        r"
+float shadow_occluded(float3 coord, float bias) {
+    bool in_bounds = coord.x > 0.0 && coord.x < 1.0
+        && coord.y > 0.0 && coord.y < 1.0
+        && coord.z > 0.0 && coord.z < 1.0;
+    float edge = min(min(coord.x, 1.0 - coord.x), min(coord.y, 1.0 - coord.y));
+    float border_fade = smoothstep(0.0, 0.06, edge);
+    float ref_z = clamp(coord.z - bias, 0.0, 1.0);
+    float2 uv = clamp(coord.xy, (float2)0.0, (float2)1.0);
+    float lit = shadow_map_texture.SampleCmpLevelZero(shadow_map_sampler, uv, ref_z);
+    return in_bounds ? (1.0 - lit) * border_fade : 0.0;
+}
+"
+    };
+}
+
+/// HLSL `shadow_occluded(coord, bias)` fragment helper guarded by `#ifdef SHADOWS`.
+///
+/// Requires a `shadow_map` depth-compare texture binding declared for `Variants::Defined("SHADOWS")`.
+pub const SHADOW_SAMPLE_HLSL: &str = concat!("\n#ifdef SHADOWS", shadow_sample_hlsl_body!(), "#endif\n");

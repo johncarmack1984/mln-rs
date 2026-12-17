@@ -1213,14 +1213,12 @@ impl Gpu for D3d12Gpu {
     /// Compiles the program to DXIL on the job's thread, into the
     /// process's programs (`ShaderCompiler::compile`).
     fn prepare_shader(&mut self, key: &ShaderKey) -> Option<CompileJob> {
-        self.compiler.prepare(key, key.program().sources.glsl?)
+        self.compiler.prepare(key)
     }
 
     fn create_shader(&mut self, key: &ShaderKey) -> Result<ShaderId, GpuError> {
         let declared = key.program();
-        let source =
-            declared.sources.glsl.ok_or_else(|| GpuError::Unsupported(format!("{} has no GLSL", declared.name)))?;
-        let program = self.compiler.compile(key, source)?;
+        let program = self.compiler.compile(key)?;
         let mut reads = Vec::new();
         let mut buffers = Vec::new();
         let mut textures = Vec::new();
@@ -1868,7 +1866,7 @@ fn create_pipeline_state(
                 )));
             }
             elements.push(D3D12_INPUT_ELEMENT_DESC {
-                // naga's HLSL names a vertex input of location N `LOC`N.
+                // The vertex shader names a vertex input of location N `LOC`N.
                 SemanticName: s!("LOC"),
                 SemanticIndex: location,
                 Format: format,

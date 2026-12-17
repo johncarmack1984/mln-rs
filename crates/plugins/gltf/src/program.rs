@@ -7,6 +7,8 @@ use bytemuck::{Pod, Zeroable};
 use mln_plugin::GlslSource;
 #[cfg(target_vendor = "apple")]
 use mln_plugin::MslSource;
+#[cfg(windows)]
+use mln_plugin::shaders::SHADOW_SAMPLE_HLSL;
 #[cfg(target_vendor = "apple")]
 use mln_plugin::shaders::SHADOW_SAMPLE_MSL;
 use mln_plugin::shaders::{SHADOW_SAMPLE_GLSL, SHADOW_SAMPLE_WGSL, SHADOWS_DEFINE};
@@ -216,6 +218,8 @@ pub(crate) fn create_programs(host: &Host<'_>) -> Result<GltfPrograms> {
     let properties = ["heading", "pitch", "roll", "scale", "altitude", "color"];
 
     let wgsl_fragment = format!("{SHADOW_SAMPLE_WGSL}{}", wgsl::FRAGMENT);
+    #[cfg(windows)]
+    let hlsl_fragment = format!("{SHADOW_SAMPLE_HLSL}{}", crate::hlsl::GLTF.fragment);
     let glsl_fragment = format!("{SHADOW_SAMPLE_GLSL}{}", glsl::FRAGMENT);
     #[cfg(target_vendor = "apple")]
     let msl_source = format!("{SHADOW_SAMPLE_MSL}{}", msl::SOURCE);
@@ -245,6 +249,10 @@ pub(crate) fn create_programs(host: &Host<'_>) -> Result<GltfPrograms> {
         properties: &properties,
         wgsl: Some(WgslSource { vertex: wgsl::VERTEX, fragment: &wgsl_fragment, prelude: wgsl::PRELUDE }),
         msl,
+        #[cfg(windows)]
+        hlsl: Some(mln_plugin::HlslSource { fragment: &hlsl_fragment, ..crate::hlsl::GLTF }),
+        #[cfg(not(windows))]
+        hlsl: None,
         glsl,
         glsl_es: Some(GlslEsSource {
             vertex: glsl::VERTEX,

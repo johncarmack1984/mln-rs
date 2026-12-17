@@ -6,6 +6,7 @@ pub(crate) mod elevation;
 pub(crate) mod layer;
 #[rustfmt::skip]
 mod glsl;
+mod hlsl;
 #[rustfmt::skip]
 mod msl;
 pub mod programs;

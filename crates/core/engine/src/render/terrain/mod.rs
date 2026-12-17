@@ -43,6 +43,7 @@ mod elevation;
 mod fog;
 pub(crate) mod glsl;
 mod ground;
+pub(crate) mod hlsl;
 mod mesh;
 pub(crate) mod msl;
 pub mod programs;

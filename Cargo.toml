@@ -456,9 +456,7 @@ gpu-allocator = { version = "0.28.0", default-features = false, features = [
   "std",
   "vulkan",
 ] }
-# The GLSL front end of the Vulkan and D3D12 backends' shaders
-# (crates/backends/glsl), whose back ends turn on their own features: SPIR-V for
-# Vulkan and HLSL for D3D12.
+# Vulkan enables SPIR-V output for the GLSL shaders in crates/backends/glsl.
 naga = { version = "31.0.1", features = ["glsl-in"] }
 # The CAMetalLayer of a window's view on Apple platforms: crates/backends/metal's
 # window surfaces, and examples/desktop's.

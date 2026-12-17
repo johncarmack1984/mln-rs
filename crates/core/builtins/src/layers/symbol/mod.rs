@@ -17,6 +17,7 @@ pub(crate) mod clip_lines;
 pub(crate) mod feature;
 #[rustfmt::skip]
 mod glsl;
+mod hlsl;
 pub(crate) mod instance;
 pub(crate) mod layer;
 pub(crate) mod layout;

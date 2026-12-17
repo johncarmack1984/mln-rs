@@ -1,4 +1,4 @@
-//! The GLSL (for Vulkan, D3D12, OpenGL, and OpenGL ES) of the terrain's
+//! The GLSL (for Vulkan, OpenGL, and OpenGL ES) of the terrain's
 //! programs, and the snippets of the ground that other programs include.
 
 use mln_gfx::shaders::source::{GlslEsDeclarations, GlslEsSource, GlslSource};
