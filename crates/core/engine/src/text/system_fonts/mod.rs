@@ -15,10 +15,12 @@
 //!   loads as it loads a style's font faces.
 //!
 //! It asks the platform's font matcher, for the user's preferred languages:
-//! fontconfig on Linux and the BSDs, `AFontMatcher` on Android 10 and later,
-//! CoreText on Apple's platforms and DirectWrite on Windows. Without one,
-//! such as on older Android, it finds no fonts. The browser build finds none
-//! either: the browser draws local glyphs itself (`BrowserGlyphRasterizer`).
+//! fontconfig on Linux and the BSDs, `AFontMatcher` on Android, or the
+//! system's font configuration before Android 10, CoreText on Apple's
+//! platforms and DirectWrite on Windows. Without one, such as on a Linux
+//! system without fontconfig, it finds no fonts. The browser build finds
+//! none either: the browser draws local glyphs itself
+//! (`BrowserGlyphRasterizer`).
 //!
 //! The matcher loads once per process, on a thread of its own
 //! ([`prefetch`]), and each font the first time a map needs it, off the
@@ -99,9 +101,9 @@ fn find() -> Vec<FontFaceRange> {
     let mut fonts = fonts.lock();
     let ranges = find_with(&mut fonts.finder);
     #[cfg(target_os = "android")]
-    {
-        let Finder::Android(matcher) = &fonts.finder;
-        matcher.prepare();
+    match &mut fonts.finder {
+        Finder::Android(matcher) => matcher.prepare(),
+        Finder::AndroidFontList(list) => list.prepare(),
     }
     ranges
 }
@@ -177,6 +179,9 @@ pub(crate) enum Finder {
     DirectWrite(directwrite::DirectWrite),
     #[cfg(target_os = "android")]
     Android(android::FontMatcher),
+    /// Android before API level 29, which has no font matcher.
+    #[cfg(target_os = "android")]
+    AndroidFontList(android::FontList),
     #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
     Fontconfig(fontconfig::Fontconfig),
 }
@@ -190,7 +195,7 @@ impl Finder {
         #[cfg(windows)]
         return directwrite::DirectWrite::new().map(Finder::DirectWrite);
         #[cfg(target_os = "android")]
-        return android::FontMatcher::new().map(Finder::Android);
+        return android::finder();
         #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
         return fontconfig::Fontconfig::new().map(Finder::Fontconfig);
         #[expect(unreachable_code, reason = "a platform without a matcher reaches it")]
@@ -207,6 +212,8 @@ impl Finder {
             Finder::DirectWrite(fallback) => fallback.candidates(query),
             #[cfg(target_os = "android")]
             Finder::Android(matcher) => matcher.candidates(query),
+            #[cfg(target_os = "android")]
+            Finder::AndroidFontList(list) => list.candidates(query),
             #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
             Finder::Fontconfig(fontconfig) => fontconfig.candidates(query),
         }

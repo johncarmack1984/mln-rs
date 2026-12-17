@@ -2901,6 +2901,7 @@ dependencies = [
  "pmtiles",
  "png 0.18.1",
  "proptest",
+ "roxmltree",
  "rstest",
  "rusqlite",
  "rustls",

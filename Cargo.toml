@@ -321,6 +321,9 @@ rustls = { version = "0.23.46", default-features = false, features = ["ring"] }
 # and android.icu for the locale-sensitive expressions, in the Java VM that
 # mln_android_init() gives, through JNI.
 jni = { version = "0.22.4", default-features = false }
+# Android's font configuration, an XML file, which lists the system's fonts
+# before API level 29.
+roxmltree = { version = "0.20.0" }
 # Apple platforms: Foundation's NSURLSession for the online file source.
 block2 = { version = "0.6.2" }
 objc2 = { version = "0.6.5" }

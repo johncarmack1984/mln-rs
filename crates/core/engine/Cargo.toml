@@ -68,13 +68,14 @@ bench = [
 # Not API: hidden from the documentation.
 testing = []
 # `text::system_fonts`: the device's fonts, found through fontconfig,
-# Android's font matcher, CoreText or DirectWrite, as font faces for the
-# glyphs that no style font has.
+# Android's font matcher or font configuration, CoreText or DirectWrite, as
+# font faces for the glyphs that no style font has.
 system-fonts = [
   "dep:libloading",
   "dep:memmap2",
   "dep:objc2-core-graphics",
   "dep:objc2-core-text",
+  "dep:roxmltree",
   "dep:sys-locale",
   "dep:windows",
   "dep:windows-core",
@@ -217,11 +218,13 @@ zune-jpeg.workspace = true
 libloading = { workspace = true, optional = true }
 
 # HttpURLConnection and the app's assets, the app's languages for the
-# system fonts, through the app's Java VM, and the eventfd/timerfd of the
-# frame pacer's choreographer looper.
+# system fonts, through the app's Java VM, the eventfd/timerfd of the frame
+# pacer's choreographer looper, and the font configuration that lists the
+# system fonts before API level 29.
 [target.'cfg(target_os = "android")'.dependencies]
 jni.workspace = true
 libc.workspace = true
+roxmltree = { workspace = true, optional = true }
 
 # The browser's fetch, online/offline events, pump, tile workers in Web Workers,
 # shaper module, and canvases.

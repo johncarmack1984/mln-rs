@@ -3,9 +3,10 @@
 //! files (`ASystemFontIterator`), then the font that the platform would draw
 //! the text in (`AFontMatcher`). The matcher knows only the families that the
 //! system's font configuration names, such as `serif`, and falls back to
-//! `sans-serif` for any other. The functions are looked up at run time, so
-//! that an app that runs on older versions finds no system fonts. And the
-//! app's languages, from Java, through [`init`].
+//! `sans-serif` for any other. The functions are looked up at run time: on
+//! the older versions, which lack them, the fonts come from the font
+//! configuration itself ([`FontList`]). And the app's languages, from Java,
+//! through [`init`].
 //!
 //! The matcher draws on the system font collection that an app process
 //! inherits; in a process that isn't an app, such as a test binary run from
@@ -23,8 +24,12 @@ use jni::objects::JString;
 use jni::{EnvUnowned, Outcome, jni_sig, jni_str};
 use libloading::Library;
 
-use crate::text::system_fonts::Query;
 use crate::text::system_fonts::source::Source;
+use crate::text::system_fonts::{Finder, Query};
+
+mod font_list;
+
+pub(crate) use font_list::FontList;
 
 /// The app's languages, most preferred first, once [`init`] ran: empty
 /// when it couldn't read them.
@@ -107,14 +112,18 @@ pub(crate) struct FontMatcher {
     _library: Library,
 }
 
-impl FontMatcher {
-    /// The font matcher in an app, once [`init`] ran: `None` before API level
-    /// 29, or outside an app.
-    pub(crate) fn new() -> Option<FontMatcher> {
-        LANGUAGES.get()?;
-        Self::load()
+/// The device's way to find fonts: the platform's font matcher from API
+/// level 29, once [`init`] ran, and the font configuration on the versions
+/// before. `None` from API level 29 until [`init`] ran, or where the
+/// configuration can't be read.
+pub(crate) fn finder() -> Option<Finder> {
+    match FontMatcher::load() {
+        Some(matcher) => LANGUAGES.get().map(|_| Finder::Android(matcher)),
+        None => FontList::load().map(Finder::AndroidFontList),
     }
+}
 
+impl FontMatcher {
     /// The matcher's functions, or `None` before API level 29.
     fn load() -> Option<FontMatcher> {
         // SAFETY: every app has libandroid loaded already.
@@ -257,7 +266,7 @@ fn of_family(fonts: &[SystemFont], family: &str, query: &Query<'_>) -> Vec<(Stri
 mod tests {
     use std::path::PathBuf;
 
-    use super::{FontMatcher, SystemFont, of_family};
+    use super::{FontMatcher, SystemFont, finder, of_family};
     use crate::text::system_fonts::Query;
     use crate::text::system_fonts::source::Source;
 
@@ -298,7 +307,7 @@ mod tests {
     }
 
     /// The device's API level, from `ro.build.version.sdk`.
-    fn api_level() -> u32 {
+    pub(super) fn api_level() -> u32 {
         let output = std::process::Command::new("getprop").arg("ro.build.version.sdk").output().unwrap();
         String::from_utf8_lossy(&output.stdout).trim().parse().unwrap()
     }
@@ -309,9 +318,10 @@ mod tests {
     }
 
     /// A test binary is no app, whose system font collection the matcher
-    /// needs, so it finds no system fonts.
+    /// needs, so it finds system fonts only where they come from the font
+    /// configuration.
     #[test]
     fn outside_an_app_the_matcher_is_left_out() {
-        assert!(FontMatcher::new().is_none());
+        assert_eq!(finder().is_some(), api_level() < 29);
     }
 }

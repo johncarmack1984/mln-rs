@@ -24,7 +24,13 @@ pub(crate) fn for_ideographs(preferred: &[String]) -> Vec<String> {
 /// languages, like Cantonese), Japanese or Korean.
 fn writes_ideographs(tag: &str) -> bool {
     let primary = tag.split(['-', '_']).next().unwrap_or_default().to_ascii_lowercase();
-    matches!(primary.as_str(), "zh" | "ja" | "ko" | "yue" | "cmn" | "wuu" | "hak" | "nan" | "gan" | "hsn")
+    is_chinese(&primary) || matches!(primary.as_str(), "ja" | "ko")
+}
+
+/// Whether `language`, a tag's language in lowercase, is Chinese or one of
+/// its languages, like Cantonese.
+pub(crate) fn is_chinese(language: &str) -> bool {
+    matches!(language, "zh" | "yue" | "cmn" | "wuu" | "hak" | "nan" | "gan" | "hsn")
 }
 
 #[cfg(test)]
