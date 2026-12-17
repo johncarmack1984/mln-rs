@@ -68,6 +68,10 @@ fn a_backend_renders_after_the_host_drops_its_device() {
 
 #[test]
 fn a_backend_renders_on_a_device_the_host_made() {
+    if cfg!(target_abi = "sim") && !super::webgpu_requested() {
+        eprintln!("skipped: WebGPU is unavailable on Apple simulators with wgpu 31.0.1 (gfx-rs/wgpu#11209)");
+        return;
+    }
     let backends = wgpu::Backends::from_env().unwrap_or(if cfg!(target_os = "linux") {
         wgpu::Backends::VULKAN
     } else {

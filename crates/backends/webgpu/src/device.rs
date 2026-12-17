@@ -178,6 +178,15 @@ impl Device {
             .map_err(|e| Error::unsupported(format!("No adapter found: {e}")))?,
         };
 
+        // wgpu-hal 31.0.1 runs a Metal render ICB probe in `Adapter::open`,
+        // where `MTLSimDevice` aborts with SIGABRT on Apple simulators
+        // (gfx-rs/wgpu#11209, v31 backport gfx-rs/wgpu#11365).
+        if cfg!(target_abi = "sim") {
+            return Err(Error::unsupported(
+                "WebGPU is unavailable on Apple simulators with wgpu 31.0.1 (gfx-rs/wgpu#11209)",
+            ));
+        }
+
         let (device, queue) = pollster::block_on(adapter.request_device(&device_descriptor(&adapter)))
             .map_err(|e| Error::failed(format!("Failed to create device: {e}")))?;
         let info = adapter.get_info();
