@@ -21,27 +21,24 @@ use mln_style::tileset::RasterEncoding;
 use super::{EXTENT, buffer, draw, dynamic, fixed, location, vertex_buffer, whole};
 use crate::conformance::programs;
 
-/// The most probes a frame draws, one per texel of a one-row target, which
-/// every backend's textures are wide enough for.
+/// The most probes a frame draws: one per texel of a one-row target that
+/// fits every backend's textures.
 const MAX_PROBES: usize = 1024;
 
-/// A DEM the probes read: how its texels decode, the exaggeration, and its
-/// texels behind a two-texel border.
+/// A DEM the probes read.
 struct Dem {
     unpack: DemUnpack,
     exaggeration: f32,
     /// Its width in pixels, 0 for flat ground.
     dim: u32,
-    /// RGBA, `dim + 4` texels a side (1 for flat ground), row by row from
-    /// the top.
+    /// RGBA rows from the top, `dim + 4` texels a side (1 for flat ground).
     texels: Vec<u8>,
 }
 
 impl Dem {
-    /// A DEM of `dim` pixels, whose texels `ordinary` makes from a random
-    /// number, but for a few of the lowest and highest heights that
-    /// `encoding` decodes to: in the corners, next to each other in the
-    /// middle, and in the border.
+    /// A DEM of `dim` pixels whose texels `ordinary` makes from random
+    /// numbers, but for `encoding`'s lowest and highest heights in the
+    /// corners, side by side in the middle, and in the border.
     fn new(encoding: RasterEncoding, exaggeration: f32, dim: u32, ordinary: impl Fn(u32) -> [u8; 3]) -> Dem {
         let side = dim + 4;
         // xorshift32, so that every backend's case reads the same texels.
@@ -70,8 +67,8 @@ impl Dem {
         Dem { unpack: DemUnpack::of(encoding), exaggeration, dim, texels }
     }
 
-    /// Flat ground, which a terrain tile without a DEM reads: one texel,
-    /// which no height reads.
+    /// Flat ground, as a terrain tile without a DEM reads: one texel that no
+    /// height reads.
     fn flat() -> Dem {
         let unpack = DemUnpack::of(RasterEncoding::Mapbox);
         Dem { unpack, exaggeration: 1.0, dim: 0, texels: vec![255; 4] }
@@ -81,31 +78,39 @@ impl Dem {
         if self.dim == 0 { 1 } else { self.dim + 4 }
     }
 
-    /// The height in meters of the bordered texel at `x`, `y`.
-    fn height(&self, x: u32, y: u32) -> f32 {
+    /// The bordered texel at `x`, `y`.
+    fn texel(&self, x: u32, y: u32) -> [u8; 4] {
         let i = ((y * self.side() + x) * 4) as usize;
-        self.unpack.decode([self.texels[i], self.texels[i + 1], self.texels[i + 2], self.texels[i + 3]])
+        [self.texels[i], self.texels[i + 1], self.texels[i + 2], self.texels[i + 3]]
     }
 
-    /// The height at `pos`, in tile units, of a tile that reads this DEM
-    /// through `coords`, by the CPU's rule, and the largest of the heights
-    /// it interpolates, both exaggerated.
+    /// The largest intermediate of decoding `texel`, in meters: its weighted
+    /// sum, before or after the base.
+    fn widest(&self, texel: [u8; 4]) -> f32 {
+        let [r, g, b, _] = texel.map(f32::from);
+        let [w0, w1, w2, base] = self.unpack.weights_and_base();
+        let sum = r * w0 + g * w1 + b * w2;
+        sum.abs().max((sum + base).abs()) * self.unpack.scale
+    }
+
+    /// The CPU's height at `pos`, in tile units, through `coords`, and the
+    /// largest decode intermediate of the texels it interpolates, both
+    /// exaggerated.
     fn sample(&self, coords: DemCoords, pos: [f32; 2]) -> (f32, f32) {
-        let largest = Cell::new(0.0_f32);
+        let widest = Cell::new(0.0_f32);
         let height = dem::sample(self.dim, coords, pos.map(|p| p / EXTENT), |x, y| {
-            let height = self.height(x, y);
-            largest.set(largest.get().max(height.abs()));
-            height
+            let texel = self.texel(x, y);
+            widest.set(widest.get().max(self.widest(texel)));
+            self.unpack.decode(texel)
         });
-        (height * self.exaggeration, largest.get() * self.exaggeration)
+        (height * self.exaggeration, widest.get() * self.exaggeration)
     }
 }
 
-/// Where along one axis of a tile the probes read, in tile units, for a
-/// tile that reads a DEM of `dim` pixels at `scale` and `offset` on that
-/// axis: the tile's edges and the texel next to them, mesh vertices, and
-/// the centres of the DEM pixels at the tile's ends and middle and the
-/// edges between them.
+/// Where the probes read along one axis, in tile units, of a tile that reads
+/// a DEM of `dim` pixels at `scale` and `offset`: the tile's edges and the
+/// texels next to them, mesh vertices, and the centres and edges of the DEM
+/// pixels at the tile's ends and middle.
 fn axis(dim: u32, scale: f32, offset: f32) -> Vec<f32> {
     let mut axis = vec![0.0, 1.0, 64.0, 4096.0, 4160.0, 8128.0, 8191.0, 8192.0];
     if dim > 0 {
@@ -129,17 +134,13 @@ fn axis(dim: u32, scale: f32, offset: f32) -> Vec<f32> {
     axis
 }
 
-/// Checks that the terrain's height rule on `gpu` reads the heights that
-/// `mln_engine::tile::dem` reads on the CPU, to within 1 mm and 4 ulp of the
-/// largest height interpolated.
+/// Checks that `gpu` reads the heights of `mln_engine::tile::dem`'s rule, to
+/// within 1 mm and 4 ulp of the decode's largest intermediate: a shader
+/// compiler may interpolate the texels' weighted sums and add the base after.
 ///
-/// The probes read Mapbox, Terrarium and custom DEMs, each with its lowest
-/// and highest heights next to ordinary ones and border texels unlike the
-/// pixels at their edge, and flat ground. Each DEM is read through its own
-/// tile, a quadrant of it, and a sub-rect of an ancestor, at the places of
-/// `axis`: the tile's edges (where the height reads the border), mesh
-/// vertices, DEM pixel centres and the edges between pixels. Returns the
-/// error of a call that should succeed.
+/// Probes Mapbox, Terrarium and custom DEMs and flat ground, each through its
+/// own tile, a quadrant of it, and a sub-rect of an ancestor, at the places
+/// of `axis`. Returns the error of a call that should succeed.
 ///
 /// # Panics
 ///
@@ -156,7 +157,6 @@ pub fn terrain_heights(gpu: &mut impl Gpu) -> Result<(), GpuError> {
         Dem::flat(),
     ];
     let shader = gpu.create_shader(&ShaderKey::new(&programs::TERRAIN_PROBE))?;
-    // A tile's own DEM, a quadrant of it, and a sub-rect of an ancestor's.
     let coords =
         [DemCoords::OWN, DemCoords { scale: 0.5, offset: [0.5, 0.0] }, DemCoords { scale: 0.25, offset: [0.25, 0.75] }];
     let mut failures = Vec::new();
@@ -175,8 +175,8 @@ pub fn terrain_heights(gpu: &mut impl Gpu) -> Result<(), GpuError> {
         for probes in probes.chunks(MAX_PROBES) {
             let heights = probe(gpu, shader, dem, probes)?;
             for (&(coords, pos), height) in probes.iter().zip(heights) {
-                let (expected, largest) = dem.sample(coords, pos);
-                let ulp = f32::from_bits(largest.to_bits() + 1) - largest;
+                let (expected, widest) = dem.sample(coords, pos);
+                let ulp = f32::from_bits(widest.to_bits() + 1) - widest;
                 let tolerance = 1e-3 + 4.0 * f64::from(ulp);
                 let off = (f64::from(height) - f64::from(expected)).abs();
                 if off.is_nan() || off > tolerance {
@@ -198,10 +198,10 @@ pub fn terrain_heights(gpu: &mut impl Gpu) -> Result<(), GpuError> {
     Ok(())
 }
 
-/// The heights that the probe shader reads on `gpu` from `dem` at each of
-/// `probes`, each a tile's DEM coords and a place in tile units: a quad
-/// over one texel each of a one-row target, whose texel's channels are the
-/// height's bits, least significant byte first.
+/// The heights that the probe shader reads from `dem` at `probes`, each a
+/// tile's DEM coords and a place in tile units. A probe is a quad over one
+/// texel of a one-row target, which holds the height's bits, least
+/// significant byte first.
 fn probe(
     gpu: &mut impl Gpu,
     shader: ShaderId,

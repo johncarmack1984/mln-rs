@@ -1,29 +1,23 @@
-//! The height rule of raster-dem sources: how a DEM texel decodes to meters,
-//! and how terrain reads a height between texels. The shaders follow it in
-//! the same `f32` operations, in the same order: hillshade's decode texels as
-//! [`DemUnpack::decode`] does, and terrain's read heights as [`sample`] does
-//! at its mesh's vertices. Color relief decodes its texels with
-//! [`DemUnpack::decode`] before they reach the GPU. So the CPU reads the
-//! heights the GPU draws at the vertices, bit for bit; between them the
-//! surface is linear across each quad, which spans a DEM tile's size / 256
-//! pixels or fewer, 2 for 512 px tiles. `mln_engine`'s conformance case
-//! `terrain_heights` checks each backend against [`sample`].
+//! The height rule of raster-dem sources: how a DEM texel decodes to meters
+//! ([`DemUnpack::decode`]) and how terrain reads a height between texels
+//! ([`sample`]), which it does at its mesh's vertices.
 //!
-//! A DEM tile of `dim` pixels a side is kept behind a two-texel border, so
-//! its bordered texels run from 0 to `dim + 3` and pixel `i` is texel
-//! `i + 2`. Pixel `i` describes the cell centred at `(i + 0.5) / dim` of the
-//! tile, as hillshade and color-relief read it.
+//! The shaders spell out the same `f32` operations in the same order, but a
+//! shader compiler may fuse or reorder them. So the GPU's heights match the
+//! CPU's to within a few ulp of the decode's largest intermediate: about a
+//! centimeter for Terrarium, whose sums are near 2^23. `mln_builtins`'s
+//! conformance case `terrain_heights` checks each backend.
+//!
+//! A DEM tile of `dim` pixels a side sits behind a two-texel border: pixel
+//! `i` is texel `i + 2`, and covers the cell centred at `(i + 0.5) / dim`.
 
 use mln_style::tileset::RasterEncoding;
 
 pub const TERRAIN_RGB_MAXZOOM: u8 = 15;
 
 /// How a DEM's texels decode: `(r·w0 + g·w1 + b·w2 + base) · scale`, over
-/// channels from 0 to 255.
-///
-/// For Mapbox and Terrarium the weights and base are integers and the sum is
-/// below 2^24, so the sum is exact in `f32` and the decode rounds once, the
-/// same on the CPU and the GPU.
+/// channels from 0 to 255. Mapbox's and Terrarium's sums are integers below
+/// 2^24, exact in `f32`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DemUnpack {
     pub(crate) weights: [f32; 3],
@@ -53,8 +47,7 @@ impl DemUnpack {
         (r * w0 + g * w1 + b * w2 + self.base) * self.scale
     }
 
-    /// The weights, then the base: the `unpack` of the shaders' uniform
-    /// blocks, which hold the scale beside it.
+    /// The weights, then the base: the shaders' `unpack` uniform.
     #[must_use]
     pub fn weights_and_base(&self) -> [f32; 4] {
         let [w0, w1, w2] = self.weights;
@@ -62,9 +55,8 @@ impl DemUnpack {
     }
 }
 
-/// Where a terrain tile reads its DEM: DEM uv = tile uv · `scale` +
-/// `offset`. A tile reading its own DEM tile has scale 1 and offset 0; one
-/// reading an ancestor's reads the sub-rect it covers.
+/// Where a terrain tile reads a DEM: DEM uv = tile uv · `scale` + `offset`,
+/// the sub-rect that the tile covers of its own DEM or an ancestor's.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DemCoords {
     pub scale: f32,
@@ -77,13 +69,12 @@ impl DemCoords {
 }
 
 /// The unexaggerated height at `uv` (0 to 1 across the tile, y down) of a
-/// DEM with `dim` pixels a side, read through `coords`. `texel(x, y)`
-/// decodes the bordered texel at `x`, `y`, each in `0..=dim + 3`. A `dim` of
-/// 0 is no DEM: the height is 0.
+/// DEM with `dim` pixels a side, read through `coords`; 0 where `dim` is 0.
+/// `texel(x, y)` decodes the bordered texel at `x`, `y`, each in
+/// `0..=dim + 3`.
 ///
-/// The height interpolates bilinearly, in `f32`, between the four texels
-/// around the texel coordinate `(uv · scale + offset) · dim + 1.5`, each
-/// clamped to the bordered texels.
+/// Interpolates bilinearly, in `f32`, around the texel coordinate
+/// `(uv · scale + offset) · dim + 1.5`, clamped to the bordered texels.
 pub fn sample(dim: u32, coords: DemCoords, uv: [f32; 2], texel: impl Fn(u32, u32) -> f32) -> f32 {
     if dim == 0 {
         return 0.0;
