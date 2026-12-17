@@ -1,6 +1,5 @@
 // The controls' overlay on Vulkan: egui's meshes drawn over the map's frame,
-// in its command buffer, as egui-wgpu draws them on WebGPU (overlay.rs): in
-// gamma space, premultiplied, with egui-wgpu's blending, but no dithering.
+// in its command buffer, blending premultiplied colors in gamma space.
 //
 // The textures and the frames' vertex and index buffers are the backend's
 // `Gpu`'s, which destroys them once the frames that use them are done. What
@@ -274,7 +273,7 @@ impl Painter {
             .line_width(1.0);
         let multisample =
             vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(vk::SampleCountFlags::TYPE_1);
-        // egui-wgpu's blending, of premultiplied colors.
+        // Blend premultiplied colors.
         let blend_attachments = [vk::PipelineColorBlendAttachmentState::default()
             .blend_enable(true)
             .color_blend_op(vk::BlendOp::ADD)

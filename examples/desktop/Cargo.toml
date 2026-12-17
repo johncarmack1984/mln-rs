@@ -22,7 +22,6 @@ doc = false
 
 [dependencies]
 egui.workspace = true
-egui-wgpu.workspace = true
 egui_extras.workspace = true
 egui-winit.workspace = true
 tracing.workspace = true
@@ -86,6 +85,10 @@ mln_gl.workspace = true
 [[test]]
 name = "liberty_style_test"
 path = "tests/liberty_style_test.rs"
+
+[dev-dependencies]
+# Read back a frame with the WebGPU controls.
+mln_gfx.workspace = true
 
 [lints]
 workspace = true

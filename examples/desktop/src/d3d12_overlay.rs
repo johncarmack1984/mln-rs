@@ -1,6 +1,5 @@
 // The controls' overlay on D3D12: egui's meshes drawn over the map's frame,
-// in its command list, as egui-wgpu draws them on WebGPU (overlay.rs): in
-// gamma space, premultiplied, with egui-wgpu's blending, but no dithering.
+// in its command list, blending premultiplied colors in gamma space.
 //
 // The textures and the frames' vertex and index buffers are the backend's
 // `Gpu`'s, which destroys them once the frames that use them are done. The
@@ -297,7 +296,7 @@ fn pipeline(
         element(s!("TEXCOORD"), DXGI_FORMAT_R32G32_FLOAT, 8),
         element(s!("COLOR"), DXGI_FORMAT_R8G8B8A8_UNORM, 16),
     ];
-    // egui-wgpu's blending, of premultiplied colors.
+    // Blend premultiplied colors.
     let mut blend = D3D12_BLEND_DESC::default();
     blend.RenderTarget[0] = D3D12_RENDER_TARGET_BLEND_DESC {
         BlendEnable: true.into(),

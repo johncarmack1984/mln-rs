@@ -322,6 +322,7 @@ impl State {
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
+                    texture_binding_view_dimension: None,
                     format: self.depth_stencil_format,
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                     view_formats: &[],

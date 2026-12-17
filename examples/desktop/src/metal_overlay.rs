@@ -1,6 +1,5 @@
 // The controls' overlay on Metal: egui's meshes drawn over the map's frame,
-// in its command buffer, as egui-wgpu draws them on WebGPU (overlay.rs): in
-// gamma space, premultiplied, with egui-wgpu's blending, but no dithering.
+// in its command buffer, blending premultiplied colors in gamma space.
 
 #![expect(unsafe_code, reason = "Metal through objc2 is the FFI here")]
 

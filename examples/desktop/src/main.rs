@@ -7,7 +7,7 @@
 //   it to the window (backend.rs), applies the messages and draws.
 // - ui.rs: the controls, which view.rs lays out and an overlay of the window's
 //   backend paints over the map (overlay.rs, metal_overlay.rs,
-//   vulkan_overlay.rs, d3d12_overlay.rs, gl_overlay.rs).
+//   vulkan_overlay.rs, d3d12_overlay.rs, webgpu_overlay.rs, gl_overlay.rs).
 // - benchmark.rs: the benchmark mode, a camera path of the benchmarks drawn
 //   in the window, timed.
 //
@@ -43,6 +43,7 @@ mod ui;
 mod view;
 #[cfg(not(target_vendor = "apple"))]
 mod vulkan_overlay;
+mod webgpu_overlay;
 mod widgets;
 #[cfg(windows)]
 mod win32_window;

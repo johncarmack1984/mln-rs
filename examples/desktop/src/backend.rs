@@ -128,7 +128,7 @@ impl Kind {
             Kind::Vulkan => SurfaceOverlay::Vulkan(crate::vulkan_overlay::vulkan_overlay(paint)),
             #[cfg(windows)]
             Kind::D3d12 => SurfaceOverlay::D3d12(crate::d3d12_overlay::d3d12_overlay(paint)),
-            Kind::WebGpu => SurfaceOverlay::WebGpu(crate::overlay::webgpu_overlay(paint)),
+            Kind::WebGpu => SurfaceOverlay::WebGpu(crate::webgpu_overlay::webgpu_overlay(paint)),
             #[cfg(target_os = "linux")]
             Kind::OpenGl => SurfaceOverlay::Gl(crate::gl_overlay::gl_overlay(paint)),
         }

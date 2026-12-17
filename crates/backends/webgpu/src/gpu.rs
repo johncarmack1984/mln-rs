@@ -204,7 +204,7 @@ struct Readback {
     bytes_per_row: usize,
     rows: usize,
     #[cfg_attr(target_family = "wasm", expect(dead_code, reason = "a browser can't wait for a submission"))]
-    submission: wgpu::SubmissionIndex,
+    submission: Option<wgpu::SubmissionIndex>,
     /// How the map ended, once it has.
     mapped: Arc<OnceLock<Result<(), wgpu::BufferAsyncError>>>,
 }
@@ -499,7 +499,10 @@ impl WebGpu {
     /// Submits the commands since the last flush after the copies of the
     /// writes made so far, with `then` recorded after them.
     #[cfg_attr(target_family = "wasm", expect(clippy::unnecessary_wraps, reason = "native submits fail synchronously"))]
-    fn submit(&mut self, then: impl FnOnce(&mut wgpu::CommandEncoder)) -> Result<wgpu::SubmissionIndex, GpuError> {
+    fn submit(
+        &mut self,
+        then: impl FnOnce(&mut wgpu::CommandEncoder),
+    ) -> Result<Option<wgpu::SubmissionIndex>, GpuError> {
         let mut encoder = self.encoder.take().unwrap_or_else(|| {
             self.device.device().create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") })
         });
@@ -543,6 +546,12 @@ impl WebGpu {
             });
             submission
         };
+        // Only a native queue can report that no work reached the GPU.
+        // Browser submissions never have a waitable index.
+        #[cfg(not(target_family = "wasm"))]
+        if submission.is_none() {
+            return Err(GpuError::Invalid("WebGPU submission failed".to_owned()));
+        }
         self.writes.submitted();
         self.uniform_pages.release();
         self.storage_pages.release();
@@ -737,7 +746,7 @@ impl WebGpu {
         }
 
         let execute_bundle = |open: &mut OpenPass, bundle: &wgpu::RenderBundle| {
-            // wgpu-core 30.0.1 only forwards `set_stencil_reference` to the raw
+            // wgpu-core only forwards `set_stencil_reference` to the raw
             // command encoder when a pipeline with `STENCIL_REFERENCE` is bound
             // on the parent pass, and `execute_bundles` does not flush a
             // deferred reference (nor set the default 0 on Vulkan). Bind one
@@ -1223,6 +1232,7 @@ impl Gpu for WebGpu {
                 mip_level_count,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
+                texture_binding_view_dimension: None,
                 format,
                 usage,
                 view_formats: &[],
@@ -1695,7 +1705,7 @@ impl Gpu for WebGpu {
         let submission = self.submit(|_| {})?;
         #[cfg(not(target_family = "wasm"))]
         if wait {
-            self.wait_for(Some(&submission))?;
+            self.wait_for(submission.as_ref())?;
         }
         let _ = (wait, submission);
         self.take_error()
@@ -1774,7 +1784,7 @@ impl Gpu for WebGpu {
         if mapped.get().is_none() {
             #[cfg(not(target_family = "wasm"))]
             if wait {
-                if let Err(error) = self.wait_for(Some(&entry.submission)) {
+                if let Err(error) = self.wait_for(entry.submission.as_ref()) {
                     self.readbacks.remove(readback);
                     return Err(error);
                 }

@@ -1,8 +1,6 @@
-// The controls' paint, which an overlay of the window's backend draws over
-// each frame of the map (`DriverWork::set_overlay`): egui's own renderer on
-// WebGPU, its own painter on OpenGL ES (gl_overlay.rs), and on Metal, Vulkan
-// and D3D12 egui's meshes drawn in the frame's command buffer or list
-// (metal_overlay.rs, vulkan_overlay.rs, d3d12_overlay.rs).
+// The controls' paint, which the window's backend draws over the map
+// before presenting each frame. OpenGL ES uses egui_glow. The other
+// backends draw the same prepared meshes with their own pipelines.
 
 use std::rc::Rc;
 
@@ -72,9 +70,7 @@ pub(crate) fn init_painter<'a, P, E: std::fmt::Display>(
     painter.as_mut()
 }
 
-/// Shared egui mesh/texture preparation for the Metal, Vulkan, and D3D12
-/// overlays.
-#[cfg(any(target_os = "macos", not(target_vendor = "apple")))]
+/// Shared mesh and texture preparation for the overlays.
 pub(crate) mod mesh {
     /// The size of an `epaint::Vertex`: position and texture coordinates as f32
     /// pairs, then the color as four bytes.
@@ -201,51 +197,4 @@ pub(crate) mod mesh {
         }
         Ok(tex)
     }
-}
-
-/// The overlay that paints the controls on WebGPU: egui's renderer on the
-/// map's device, made with the first frame.
-pub(crate) fn webgpu_overlay(paint: SharedPaint) -> mln_webgpu::Overlay {
-    let mut renderer: Option<egui_wgpu::Renderer> = None;
-    Box::new(move |target: &mln_webgpu::OverlayTarget<'_>| {
-        let renderer = renderer.get_or_insert_with(|| {
-            egui_wgpu::Renderer::new(target.device, target.format, egui_wgpu::RendererOptions::default())
-        });
-        let mut paint = paint.borrow_mut();
-        let mut textures = std::mem::take(&mut paint.textures);
-        for (id, deltas) in &textures.set {
-            for delta in deltas {
-                renderer.update_texture(target.device, target.queue, *id, delta);
-            }
-        }
-        if !paint.primitives.is_empty() {
-            let screen = egui_wgpu::ScreenDescriptor {
-                size_in_pixels: [target.size.width, target.size.height],
-                pixels_per_point: paint.pixels_per_point,
-            };
-            let mut encoder =
-                target.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("controls") });
-            let mut commands =
-                renderer.update_buffers(target.device, target.queue, &mut encoder, &paint.primitives, &screen);
-            {
-                let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("controls"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: target.view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
-                    })],
-                    ..Default::default()
-                });
-                renderer.render(&mut pass.forget_lifetime(), &paint.primitives, &screen);
-            }
-            commands.push(encoder.finish());
-            target.queue.submit(commands);
-        }
-        for id in &textures.free {
-            renderer.free_texture(id);
-        }
-        textures.clear();
-    })
 }

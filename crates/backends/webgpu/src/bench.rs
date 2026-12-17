@@ -150,11 +150,12 @@ impl Counted {
             let mut encoder =
                 timer.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("pass timestamps") });
             let resolved: Vec<Pending> = same.into_iter().map(|timed| timed.resolve(&mut encoder)).collect();
-            let submission = timer.queue.submit([encoder.finish()]);
+            #[expect(clippy::useless_conversion, reason = "a comparison's base may return a bare SubmissionIndex")]
+            let submission = timer.queue.submit([encoder.finish()]).into();
             self.pending.extend(resolved.into_iter().map(Pending::map));
             // Should the wait fail, the buffers that map later add up in a
             // later call.
-            let _ = timer.device.poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: None });
+            let _ = timer.device.poll(wgpu::PollType::Wait { submission_index: submission, timeout: None });
         }
     }
 }

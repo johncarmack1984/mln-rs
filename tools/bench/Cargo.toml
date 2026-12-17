@@ -18,10 +18,9 @@ path = "src/main.rs"
 # rest lies at other addresses (build.rs, `mln-bench compare`).
 layout-probe = []
 
-# `mln-bench compare` builds this package inside the base's workspace too, so
-# it names its dependencies itself instead of through the workspace's table:
-# the libraries by path, and other crates by requirements loose enough that
-# any base's Cargo.lock satisfies them as it stands.
+# `mln-bench compare` builds this package inside the base's workspace too.
+# It names the libraries by path and other crates by requirements loose
+# enough for the base's Cargo.lock, except where types cross crate boundaries.
 [dependencies]
 # The fixture snapshot and the camera paths, which the desktop example's
 # benchmark mode shares.
@@ -90,8 +89,9 @@ sha2 = "0.11"
 # The file each scenario's process writes its report to, and the directory
 # the fixtures are installed through.
 tempfile = "3"
-# The WebGPU adapter's description, and the wait for its queue.
-wgpu = { version = "30", default-features = false }
+# The adapter and queue come from the workspace's WebGPU backend and
+# have to use its version of wgpu, including in a comparison's base.
+wgpu.workspace = true
 
 [target.'cfg(not(any(target_vendor = "apple", target_family = "wasm")))'.dependencies]
 mln_vulkan = { package = "mln-rs-vulkan", path = "../../crates/backends/vulkan" }

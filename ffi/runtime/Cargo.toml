@@ -114,7 +114,7 @@ winit.workspace = true
 
 # The SPIR-V of the lent-command tests' Vulkan host.
 [target.'cfg(not(any(all(target_vendor = "apple", not(target_os = "macos")), target_family = "wasm")))'.dev-dependencies]
-naga.workspace = true
+naga = { workspace = true, features = ["wgsl-in"] }
 
 # The sync files of the exported ring tests, whose hardware buffers they
 # lock.

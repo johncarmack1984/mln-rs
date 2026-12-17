@@ -425,9 +425,8 @@ web-time = { version = "1.1.0" }
 # (wgpu builds each only where it runs), and on wasm32-unknown-unknown the
 # browser's WebGPU (examples/web). Not its default GLES backend, which
 # nothing selects.
-wgpu = { version = "30.0.1", default-features = false, features = [
+wgpu = { version = "31.0.1", default-features = false, features = [
   "std",
-  "parking_lot",
   "wgsl",
   "dx12",
   "metal",
@@ -459,9 +458,8 @@ gpu-allocator = { version = "0.28.0", default-features = false, features = [
 ] }
 # The GLSL front end of the Vulkan and D3D12 backends' shaders
 # (crates/backends/glsl), whose back ends turn on their own features: SPIR-V for
-# Vulkan and HLSL for D3D12. The GLSL front end needs a module that only
-# `wgsl-in` or `spv-in` builds.
-naga = { version = "30.0.1", features = ["glsl-in", "wgsl-in"] }
+# Vulkan and HLSL for D3D12.
+naga = { version = "31.0.1", features = ["glsl-in"] }
 # The CAMetalLayer of a window's view on Apple platforms: crates/backends/metal's
 # window surfaces, and examples/desktop's.
 raw-window-metal = { version = "1.1.0" }
@@ -475,13 +473,11 @@ winit = { version = "0.30.13", default-features = false, features = [
   "wayland-dlopen",
   "wayland-csd-adwaita",
 ] }
-# examples/desktop's controls over the map: egui, drawn with the map's wgpu
-# device or in its OpenGL ES context, its input from winit. `links` opens the
-# attribution's links.
+# examples/desktop's controls over the map: egui, with input from winit and
+# egui_glow for OpenGL ES. `links` opens the attribution's links.
 egui = { version = "0.37.0", default-features = false, features = [
   "default_fonts",
 ] }
-egui-wgpu = { version = "0.37.0", default-features = false }
 egui_glow = { version = "0.37.0", default-features = false }
 # The backends' SVG logos in examples/desktop's controls.
 egui_extras = { version = "0.37.0", default-features = false, features = [

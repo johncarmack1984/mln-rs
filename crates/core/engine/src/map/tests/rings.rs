@@ -159,6 +159,7 @@ mod webgpu_rings {
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
+                    texture_binding_view_dimension: None,
                     format: wgpu::TextureFormat::Rgba8Unorm,
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                     view_formats: &[],
@@ -208,7 +209,7 @@ mod webgpu_rings {
         slice.map_async(wgpu::MapMode::Read, move |res| {
             let _ = tx.send(res);
         });
-        let _ = wgpu_device.poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: None });
+        let _ = wgpu_device.poll(wgpu::PollType::Wait { submission_index: submission, timeout: None });
         rx.recv().expect("map recv").expect("map ok");
         let data = slice.get_mapped_range().expect("mapped range");
         let x = width / 2;

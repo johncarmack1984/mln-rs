@@ -30,7 +30,6 @@ pub(crate) fn gl_overlay(paint: SharedPaint) -> Overlay {
             // SAFETY: a query of the current context.
             let renderer = unsafe { target.gl.get_parameter_string(glow::RENDERER) };
             paint.borrow_mut().renderer = Some(renderer);
-            // As egui-wgpu does by default, with dithering.
             egui_glow::Painter::new(std::sync::Arc::clone(target.gl), "", None, true).map(Painter)
         }) else {
             return;
