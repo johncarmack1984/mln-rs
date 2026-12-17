@@ -58,7 +58,7 @@ pub(crate) use cover::{ElevationRanges, TerrainCover};
 #[cfg(test)]
 pub(crate) use cover::{REMEMBERED_RANGES, TerrainTile};
 pub(crate) use drapes::Drapes;
-pub use elevation::{TerrainElevation, TileGround};
+pub use elevation::{TerrainElevation, TileGround, TileGroundSampler};
 pub(crate) use fog::terrain_fog;
 pub use ground::{FrameGround, GroundHeights, StandingDraw, height_binding, point_center};
 use mln_gfx::gpu::Gpu;

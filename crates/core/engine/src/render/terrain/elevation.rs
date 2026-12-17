@@ -860,6 +860,193 @@ pub(crate) fn dem_height(
     f64::from(dem::sample(dim, coords, uv, texel) * exaggeration)
 }
 
+/// Pre-resolved affine sampler for one DEM tile with a 1-cell register cache.
+/// Adjacent building vertices (especially rounded corners) typically fall in
+/// the same DEM texel cell, turning 4 image loads and RGBA decodes into 3 FMAs.
+struct DemCellSampler<'a> {
+    data: &'a [u8],
+    stride: usize,
+    last: i32,
+    sx: f64,
+    ox: f64,
+    sy: f64,
+    oy: f64,
+    w0: f32,
+    w1: f32,
+    w2: f32,
+    base: f32,
+    scale: f32,
+    exaggeration: f32,
+    last_x: i32,
+    last_y: i32,
+    h00: f32,
+    h10: f32,
+    h01: f32,
+    h11: f32,
+}
+
+impl<'a> DemCellSampler<'a> {
+    fn new(
+        tile: UnwrappedTileID,
+        copy: f64,
+        dem_id: CanonicalTileID,
+        image: &'a PremultipliedImage,
+        dim: u32,
+        unpack: DemUnpack,
+        exaggeration: f32,
+    ) -> Option<Self> {
+        if dim == 0 || tile.canonical.z > 30 || dem_id.z > 30 {
+            return None;
+        }
+        let stride = dim as usize + 2 * crate::tile::dem_data::DEMData::BORDER as usize;
+        let required = stride.checked_mul(stride)?.checked_mul(4)?;
+        let data = image.data.as_slice();
+        if data.len() < required {
+            return None;
+        }
+        let tile_scale = (1u64 << tile.canonical.z) as f64;
+        let dem_scale = (1u64 << dem_id.z) as f64;
+        let extent = f64::from(mln_style::constants::EXTENT);
+        let dim_f = f64::from(dim);
+        let ratio = dem_scale / tile_scale;
+        let sx = (ratio / extent) * dim_f;
+        let ox = ((f64::from(tile.canonical.x) / tile_scale + f64::from(tile.wrap) - copy) * dem_scale
+            - f64::from(dem_id.x))
+            * dim_f
+            + 1.5;
+        let oy = (f64::from(tile.canonical.y) * ratio - f64::from(dem_id.y)) * dim_f + 1.5;
+        Some(DemCellSampler {
+            data,
+            stride,
+            last: (dim + 3) as i32,
+            sx,
+            ox,
+            sy: sx,
+            oy,
+            w0: unpack.weights[0],
+            w1: unpack.weights[1],
+            w2: unpack.weights[2],
+            base: unpack.base,
+            scale: unpack.scale,
+            exaggeration,
+            last_x: i32::MIN,
+            last_y: i32::MIN,
+            h00: 0.0,
+            h10: 0.0,
+            h01: 0.0,
+            h11: 0.0,
+        })
+    }
+
+    #[inline]
+    fn sample(&mut self, point: [i16; 2]) -> f32 {
+        let cx = (f64::from(point[0]) * self.sx + self.ox) as f32;
+        let cy = (f64::from(point[1]) * self.sy + self.oy) as f32;
+        let floor_x = cx.floor();
+        let floor_y = cy.floor();
+        let fx = cx - floor_x;
+        let fy = cy - floor_y;
+        let ix = floor_x as i32;
+        let iy = floor_y as i32;
+        if ix != self.last_x || iy != self.last_y {
+            self.load_cell(ix, iy);
+        }
+        let top = self.h00 * (1.0 - fx) + self.h10 * fx;
+        let bottom = self.h01 * (1.0 - fx) + self.h11 * fx;
+        (top * (1.0 - fy) + bottom * fy) * self.exaggeration
+    }
+
+    #[inline(never)]
+    fn load_cell(&mut self, ix: i32, iy: i32) {
+        self.last_x = ix;
+        self.last_y = iy;
+        let x0 = ix.clamp(0, self.last) as usize;
+        let x1 = (ix + 1).clamp(0, self.last) as usize;
+        let y0 = iy.clamp(0, self.last) as usize;
+        let y1 = (iy + 1).clamp(0, self.last) as usize;
+        let r0 = y0 * self.stride;
+        let r1 = y1 * self.stride;
+        let decode = |idx: usize| -> f32 {
+            let start = idx * 4;
+            let Some(b) = self.data.get(start..start + 4) else {
+                return 0.0;
+            };
+            (f32::from(b[0]) * self.w0 + f32::from(b[1]) * self.w1 + f32::from(b[2]) * self.w2 + self.base) * self.scale
+        };
+        self.h00 = decode(r0 + x0);
+        self.h10 = decode(r0 + x1);
+        self.h01 = decode(r1 + x0);
+        self.h11 = decode(r1 + x1);
+    }
+}
+
+/// One drawn terrain tile's footprint in the queried tile's `EXTENT` units.
+struct DrawnTileBox {
+    tx0: f64,
+    ty0: f64,
+    tx1: f64,
+    ty1: f64,
+    bottom_row: bool,
+    dem_idx: Option<u8>,
+}
+
+impl DrawnTileBox {
+    #[inline]
+    fn contains(&self, px: f64, py: f64) -> bool {
+        self.tx0 <= px && px < self.tx1 && self.ty0 <= py && (py < self.ty1 || (self.bottom_row && py == self.ty1))
+    }
+}
+
+struct BoxedSampler<'a> {
+    boxes: SmallVec<[DrawnTileBox; 8]>,
+    dems: SmallVec<[DemCellSampler<'a>; 4]>,
+    disjoint: bool,
+    last_box: usize,
+}
+
+/// Pre-resolved terrain height sampler for a tile's point bounds.
+///
+/// Created once per tile via [`TileGround::sampler`] so batch sampling avoids
+/// per-point world transforms, zoom loops, and hash lookups.
+pub struct TileGroundSampler<'a>(SamplerKind<'a>);
+
+enum SamplerKind<'a> {
+    Flat,
+    Single(DemCellSampler<'a>),
+    Boxed(Box<BoxedSampler<'a>>),
+    Fallback(TileGround<'a>),
+}
+
+impl TileGroundSampler<'_> {
+    /// Height in meters (with exaggeration) at `point` in `EXTENT` tile units.
+    #[inline]
+    #[must_use]
+    pub fn height(&mut self, point: [i16; 2]) -> f32 {
+        match &mut self.0 {
+            SamplerKind::Flat => 0.0,
+            SamplerKind::Single(dem) => dem.sample(point),
+            SamplerKind::Boxed(boxed) => {
+                let px = f64::from(point[0]);
+                let py = f64::from(point[1]);
+                if boxed.disjoint
+                    && let Some(b) = boxed.boxes.get(boxed.last_box)
+                    && b.contains(px, py)
+                {
+                    return b.dem_idx.map_or(0.0, |i| boxed.dems[usize::from(i)].sample(point));
+                }
+                for (i, b) in boxed.boxes.iter().enumerate() {
+                    if b.contains(px, py) {
+                        boxed.last_box = i;
+                        return b.dem_idx.map_or(0.0, |d| boxed.dems[usize::from(d)].sample(point));
+                    }
+                }
+                0.0
+            }
+            SamplerKind::Fallback(ground) => ground.height(Vec2::new(f32::from(point[0]), f32::from(point[1]))),
+        }
+    }
+}
+
 /// The ground under a tile's points, as a frame drew it: what the layers
 /// whose points the CPU places, as symbols, stand on.
 #[derive(Clone, Copy, Debug)]
@@ -873,6 +1060,182 @@ impl<'a> TileGround<'a> {
     #[must_use]
     pub fn new(ground: &'a TerrainElevation, tile: UnwrappedTileID) -> Self {
         TileGround { ground, tile }
+    }
+
+    /// Pre-resolves the DEM tile(s) covering inclusive tile-unit `bounds` for
+    /// fast batch sampling via [`TileGroundSampler::height`].
+    #[must_use]
+    pub fn sampler(&self, bounds: ([i16; 2], [i16; 2])) -> TileGroundSampler<'a> {
+        if bounds.0[0] > bounds.1[0]
+            || bounds.0[1] > bounds.1[1]
+            || self.tile.canonical.z > 30
+            || self.ground.full_globe
+        {
+            return TileGroundSampler(SamplerKind::Fallback(*self));
+        }
+        let tiles = (1u64 << self.tile.canonical.z) as f64;
+        let extent = f64::from(mln_style::constants::EXTENT);
+        let qx0 =
+            f64::from(self.tile.wrap) + (f64::from(self.tile.canonical.x) + f64::from(bounds.0[0]) / extent) / tiles;
+        let qx1 =
+            f64::from(self.tile.wrap) + (f64::from(self.tile.canonical.x) + f64::from(bounds.1[0]) / extent) / tiles;
+        let raw_qy0 = (f64::from(self.tile.canonical.y) + f64::from(bounds.0[1]) / extent) / tiles;
+        let raw_qy1 = (f64::from(self.tile.canonical.y) + f64::from(bounds.1[1]) / extent) / tiles;
+        let valid = self.ground.world.valid_world_box();
+        if raw_qy0 < valid.min.y
+            || raw_qy1 > valid.max.y
+            || qx0.floor() != qx1.floor()
+            || (!self.ground.world.wraps() && (qx0 < valid.min.x || qx1 >= valid.max.x))
+        {
+            return TileGroundSampler(SamplerKind::Fallback(*self));
+        }
+        let mut matched: SmallVec<[usize; 8]> = SmallVec::new();
+        for (idx, drawn) in self.ground.tiles.iter().enumerate() {
+            if drawn.drawn && drawn_tile_overlaps_box(drawn.id, false, qx0, raw_qy0, qx1, raw_qy1) {
+                matched.push(idx);
+            }
+        }
+        if (matched.is_empty() || matched.iter().all(|&idx| self.ground.tiles[idx].dem.is_none()))
+            && self.ground.clearance_zooms.is_empty()
+        {
+            return TileGroundSampler(SamplerKind::Flat);
+        }
+        let copy = qx0.floor();
+
+        // Fast path: if the canonical surface grid collapses to a single DEM
+        // (including frustum-culled corners served by the same loaded DEM),
+        // skip all per-point box checks.
+        if let Some(grid) = self.ground.build_surface_grid(&matched, qx0, raw_qy0, qx1, raw_qy1)
+            && grid.cells.len() == 1
+        {
+            match grid.cells[0] {
+                CellSurface::Uncovered | CellSurface::Flat => return TileGroundSampler(SamplerKind::Flat),
+                CellSurface::Dem(dem_id, image_id) => {
+                    let source = matched
+                        .iter()
+                        .find_map(|&idx| {
+                            let dem = self.ground.tiles[idx].dem.as_ref()?;
+                            (dem.id == dem_id && dem.image_id == image_id).then_some((dem.image.as_ref(), dem.dim))
+                        })
+                        .or_else(|| {
+                            let (image, dim, cid) = self.ground.clearance.get(&dem_id.canonical)?;
+                            (*cid == image_id).then_some((image.as_ref(), *dim))
+                        });
+                    if let Some((image, dim)) = source
+                        && let Some(cell) = DemCellSampler::new(
+                            self.tile,
+                            copy,
+                            dem_id.canonical,
+                            image,
+                            dim,
+                            self.ground.unpack,
+                            self.ground.exaggeration,
+                        )
+                    {
+                        return TileGroundSampler(SamplerKind::Single(cell));
+                    }
+                }
+            }
+        }
+
+        // Sort finest-zoom first to match `drawn_tile_at`.
+        sort::sort_by(&mut matched, |&a, &b| {
+            self.ground.tiles[b].id.canonical.z.cmp(&self.ground.tiles[a].id.canonical.z)
+        });
+
+        let mut dem_keys: SmallVec<[(DataTileID, u64); 4]> = SmallVec::new();
+        let mut dems: SmallVec<[DemCellSampler<'a>; 4]> = SmallVec::new();
+        let mut boxes: SmallVec<[DrawnTileBox; 8]> = SmallVec::with_capacity(matched.len());
+        let tile_wrap = f64::from(self.tile.wrap);
+        let tile_x = f64::from(self.tile.canonical.x);
+        let tile_y = f64::from(self.tile.canonical.y);
+        let mut push_dem = |dem_id: DataTileID, image: &'a PremultipliedImage, dim: u32, image_id: u64| -> Option<u8> {
+            let key = (dem_id, image_id);
+            if let Some(pos) = dem_keys.iter().position(|&k| k == key) {
+                return Some(pos as u8);
+            }
+            let pos = u8::try_from(dems.len()).ok()?;
+            let cell = DemCellSampler::new(
+                self.tile,
+                copy,
+                dem_id.canonical,
+                image,
+                dim,
+                self.ground.unpack,
+                self.ground.exaggeration,
+            )?;
+            dem_keys.push(key);
+            dems.push(cell);
+            Some(pos)
+        };
+
+        for &idx in &matched {
+            let drawn = &self.ground.tiles[idx];
+            let dem_idx = match &drawn.dem {
+                None => None,
+                Some(dem) => {
+                    if !is_canonical_dem_coords(drawn.id.canonical, dem) {
+                        return TileGroundSampler(SamplerKind::Fallback(*self));
+                    }
+                    let Some(pos) = push_dem(dem.id, dem.image.as_ref(), dem.dim, dem.image_id) else {
+                        return TileGroundSampler(SamplerKind::Fallback(*self));
+                    };
+                    Some(pos)
+                }
+            };
+            let (dx0, dy0, dx1, dy1) = tile_world_bounds(drawn.id);
+            boxes.push(DrawnTileBox {
+                tx0: ((dx0 - tile_wrap) * tiles - tile_x) * extent,
+                ty0: (dy0 * tiles - tile_y) * extent,
+                tx1: ((dx1 - tile_wrap) * tiles - tile_x) * extent,
+                ty1: (dy1 * tiles - tile_y) * extent,
+                bottom_row: dy1 == 1.0,
+                dem_idx,
+            });
+        }
+        // Append overlapping clearance DEM tiles after drawn tiles (finest-zoom
+        // first) so uncovered frustum corners resolve without falling back.
+        if !self.ground.clearance.is_empty() {
+            let Ok(wrap) = i16::try_from(copy as i64) else {
+                return TileGroundSampler(SamplerKind::Fallback(*self));
+            };
+            let mut clearance_hits: SmallVec<[(&CanonicalTileID, &PremultipliedImage, u32, u64); 4]> = SmallVec::new();
+            for (cid, (image, dim, image_id)) in &self.ground.clearance {
+                if drawn_tile_overlaps_box(OverscaledTileID::new(cid.z, wrap, *cid), false, qx0, raw_qy0, qx1, raw_qy1)
+                {
+                    clearance_hits.push((cid, image.as_ref(), *dim, *image_id));
+                }
+            }
+            sort::sort_by(&mut clearance_hits, |a, b| b.0.z.cmp(&a.0.z).then_with(|| a.0.cmp(b.0)));
+            for (cid, image, dim, image_id) in clearance_hits {
+                let Some(pos) = push_dem(DataTileID::new(cid.z, *cid), image, dim, image_id) else {
+                    return TileGroundSampler(SamplerKind::Fallback(*self));
+                };
+                let (dx0, dy0, dx1, dy1) = tile_world_bounds(OverscaledTileID::new(cid.z, wrap, *cid));
+                boxes.push(DrawnTileBox {
+                    tx0: ((dx0 - tile_wrap) * tiles - tile_x) * extent,
+                    ty0: (dy0 * tiles - tile_y) * extent,
+                    tx1: ((dx1 - tile_wrap) * tiles - tile_x) * extent,
+                    ty1: (dy1 * tiles - tile_y) * extent,
+                    bottom_row: dy1 == 1.0,
+                    dem_idx: Some(pos),
+                });
+            }
+        }
+
+        // Check whether drawn boxes are mutually disjoint so `last_box` lookup
+        // can short-circuit without checking finer-zoom predecessors.
+        let mut disjoint = true;
+        'overlap: for i in 0..boxes.len() {
+            for j in (i + 1)..boxes.len() {
+                let (a, b) = (&boxes[i], &boxes[j]);
+                if a.tx0 < b.tx1 && b.tx0 < a.tx1 && a.ty0 < b.ty1 && b.ty0 < a.ty1 {
+                    disjoint = false;
+                    break 'overlap;
+                }
+            }
+        }
+        TileGroundSampler(SamplerKind::Boxed(Box::new(BoxedSampler { boxes, dems, disjoint, last_box: 0 })))
     }
 
     /// The height of the surface the frame drew at `point`, in `EXTENT`
@@ -1313,10 +1676,10 @@ mod tests {
     }
 
     /// Terrain mesh splits/merges over the same canonical DEM(s) keep
-    /// `tile_stamp` unchanged, while DEM content changes or filling an
-    /// uncovered corner invalidate it.
+    /// `tile_stamp` unchanged, while DEM content changes or finer DEMs
+    /// invalidate it; `TileGroundSampler` matches `TileGround::height`.
     #[test]
-    fn tile_stamp_collapses_mesh_lod_over_same_dems() {
+    fn tile_stamp_and_sampler_collapse_mesh_lod_over_same_dems() {
         use crate::tile::dem_data::DEMData;
 
         let make_dem = |bias: f32| {
@@ -1410,6 +1773,14 @@ mod tests {
             "new DEM image_id invalidates stamp"
         );
 
+        let tg = TileGround::new(&g_split, tile);
+        let mut sampler = tg.sampler(bounds);
+        for &pt in &[[-256, -256], [0, 0], [100, 200], [4096, 4096], [8192, 8192], [8448, 8448]] {
+            let expected = tg.height(Vec2::new(f32::from(pt[0]), f32::from(pt[1])));
+            let actual = sampler.height(pt);
+            assert!((actual - expected).abs() < 1e-3, "single-DEM mismatch at {pt:?}: {actual} vs {expected}");
+        }
+
         // Tile straddling the seam between dem_a (x=654) and dem_b (x=655).
         let seam_tile = UnwrappedTileID::with_wrap(0, CanonicalTileID::new(17, 20959, 50669));
         let g_seam_1 = build(vec![
@@ -1432,9 +1803,16 @@ mod tests {
             g_seam_2.tile_stamp(seam_tile, bounds),
             "mesh LOD split over same pair of disjoint DEMs keeps stamp"
         );
+        let tg_seam = TileGround::new(&g_seam_2, seam_tile);
+        let mut seam_sampler = tg_seam.sampler(bounds);
+        for &pt in &[[-256, 0], [0, 0], [4096, 4096], [8191, 4096], [8192, 4096], [8448, 8448]] {
+            let expected = tg_seam.height(Vec2::new(f32::from(pt[0]), f32::from(pt[1])));
+            let actual = seam_sampler.height(pt);
+            assert!((actual - expected).abs() < 1e-3, "multi-DEM mismatch at {pt:?}: {actual} vs {expected}");
+        }
 
         // Partial coverage (NE corner uncovered): mesh split inside covered area
-        // still keeps the stamp equal, while filling the uncovered corner invalidates it.
+        // still keeps the stamp equal, and boxed sampler matches uncovered 0.0.
         let g_partial_1 = build(vec![
             drawn(16, 10478, 25334, dem_a_id, &dem_a),
             drawn(16, 10478, 25335, dem_a_id, &dem_a),
@@ -1460,10 +1838,17 @@ mod tests {
             g_coarse.tile_stamp(tile, bounds),
             "filling uncovered corner invalidates stamp"
         );
+        let tg_partial = TileGround::new(&g_partial_2, tile);
+        let mut partial_sampler = tg_partial.sampler(bounds);
+        for &pt in &[[-256, -256], [4096, 4096], [8448, -256], [8448, 4096], [8448, 8448]] {
+            let expected = tg_partial.height(Vec2::new(f32::from(pt[0]), f32::from(pt[1])));
+            let actual = partial_sampler.height(pt);
+            assert!((actual - expected).abs() < 1e-3, "partial mismatch at {pt:?}: {actual} vs {expected}");
+        }
 
         // With the same DEM loaded in `clearance`, frustum-culled corners
         // resolve to that DEM rather than `Uncovered` / 0 m, so stamps stay
-        // invariant as adjacent terrain tiles enter or leave the frustum.
+        // invariant and the sampler collapses to the single-DEM fast path.
         let mut g_partial_clearance = build(vec![
             drawn(16, 10478, 25334, dem_a_id, &dem_a),
             drawn(16, 10478, 25335, dem_a_id, &dem_a),
@@ -1479,12 +1864,11 @@ mod tests {
             g_coarse.tile_stamp(tile, bounds),
             "clearance DEM keeps stamp stable when neighbor terrain tile is frustum-culled"
         );
-        let culled_corner = Vec2::new(8448.0, -256.0);
-        assert_eq!(
-            TileGround::new(&g_partial_clearance, tile).height(culled_corner),
-            TileGround::new(&g_coarse, tile).height(culled_corner),
-            "culled corner reads clearance DEM instead of 0 m"
-        );
+        let culled_corner = [8448i16, -256i16];
+        let expected_corner = TileGround::new(&g_coarse, tile).height(Vec2::new(8448.0, -256.0));
+        let tg_clearance = TileGround::new(&g_partial_clearance, tile);
+        assert_eq!(tg_clearance.height(Vec2::new(8448.0, -256.0)), expected_corner);
+        assert!((tg_clearance.sampler(bounds).height(culled_corner) - expected_corner).abs() < 1e-3);
 
         // Coarse z0 standing tile with a single fine z14 clearance DEM stays
         // bounded to the loaded DEM's edges rather than subdividing all z14 tiles.

@@ -169,9 +169,8 @@ impl GroundHeights {
             return None;
         }
         let bounds = point_bounds(centers.clone());
-        let tile_ground = ground.tile(tile);
-        let heights: Vec<f32> =
-            centers.map(|[x, y]| tile_ground.height(glam::Vec2::new(f32::from(x), f32::from(y)))).collect();
+        let mut sampler = ground.tile(tile).sampler(bounds);
+        let heights: Vec<f32> = centers.map(|point| sampler.height(point)).collect();
         self.write_for(res, ground, tile, bounds, &heights)
     }
 }

@@ -118,7 +118,8 @@ pub mod globe {
 pub mod ground {
     pub use crate::render::terrain::programs::{GROUND_DEPTH, GROUND_HEIGHT};
     pub use crate::render::terrain::{
-        FrameGround, GroundHeights, StandingDraw, TerrainElevation, TileGround, height_binding, point_center,
+        FrameGround, GroundHeights, StandingDraw, TerrainElevation, TileGround, TileGroundSampler, height_binding,
+        point_center,
     };
 
     /// The GLSL snippets of the ground: `ground_visibility!()`, which a

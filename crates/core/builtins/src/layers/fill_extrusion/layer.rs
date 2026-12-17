@@ -295,14 +295,12 @@ impl ExtrusionTile {
                 (min, max)
             })
         });
-        let tile_ground = ground.tile(tile);
-        let heights: Vec<f32> = centroids
-            .iter()
-            .flat_map(|&([x, y], count)| {
-                let height = tile_ground.height(glam::Vec2::new(f32::from(x), f32::from(y)));
-                std::iter::repeat_n(height, count as usize)
-            })
-            .collect();
+        let vertex_count: usize = centroids.iter().map(|&(_, count)| count as usize).sum();
+        let mut sampler = ground.tile(tile).sampler(bounds);
+        let mut heights = Vec::with_capacity(vertex_count);
+        for &(centroid, count) in centroids {
+            heights.resize(heights.len() + count as usize, sampler.height(centroid));
+        }
         let quad_heights = (walls == Walls::Quads)
             .then(|| heights.iter().flat_map(|&height| [height; 4]).collect::<Vec<f32>>())
             .and_then(|quad_heights| self.quad_heights.write_for(res, ground, tile, bounds, &quad_heights));
