@@ -114,6 +114,9 @@ A test:
   those are the contract;
 - reads time from a held clock and waits on events, never on the wall clock or a
   sleep: nextest ends a test that hangs;
+- demands each frame whose content, slot or count it checks, and doesn't leave
+  those frames to the display's pacing, which draws as many as its refreshes
+  allow;
 - spells out its cases as idiomatic Rust: a few simple ones as one assert per
   line, and ones that need their own setup or name as `#[rstest]` cases with a
   descriptive name;

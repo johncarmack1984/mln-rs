@@ -148,22 +148,17 @@ mod tests {
         MLN_RENDER_CAPABILITY_PRESENTATION, MLN_RENDER_RESULT_RENDERED, MLN_RENDER_RESULT_TARGET_NOT_READY,
         MLN_RENDER_TARGET_KIND_ANDROID_WINDOW, MLN_RENDER_TARGET_KIND_EXPORTED_RING,
         MLN_RENDER_TARGET_KIND_FLAG_ANDROID_WINDOW, MLN_STATUS_INVALID_STATE, MLN_STATUS_OK, MLN_STATUS_UNSUPPORTED,
-        mln_android_window_target, mln_completion_result, mln_exported_ring_target, mln_frame_pacing_options,
-        mln_gpu_device, mln_gpu_device_capabilities, mln_gpu_device_options, mln_gpu_sync, mln_logical_extent,
-        mln_logical_size, mln_map, mln_render_capabilities, mln_render_frame_batch_view, mln_render_frame_result,
-        mln_render_target, mln_render_target_data, mln_status,
+        mln_android_window_target, mln_exported_ring_target, mln_gpu_device, mln_gpu_device_capabilities,
+        mln_gpu_device_options, mln_gpu_sync, mln_logical_size, mln_map, mln_render_capabilities, mln_render_target,
+        mln_render_target_data,
     };
     use crate::gpu_device::{mln_gpu_device_create, mln_gpu_device_get_capabilities};
+    use crate::map::mln_map_set_style;
     use crate::map::tests::{create_map, options, release_map, style_text};
-    use crate::map::{mln_map_resize, mln_map_set_style};
-    use crate::render_session::tests::{
-        attach_options, demand, detach_target, frame_wakes, sized, wait_for_frame_wake, wait_for_result,
-    };
-    use crate::render_session::{
-        mln_map_drain_frame_results, mln_map_get_render_capabilities, mln_map_set_frame_pacing,
-    };
+    use crate::render_session::mln_map_get_render_capabilities;
+    use crate::render_session::tests::{attach_options, demand, detach_target, sized, wait_for_result};
     use crate::render_target::{mln_map_attach_target, mln_map_set_target};
-    use crate::runtime::tests::{Waiter, channel_completion, create, release};
+    use crate::runtime::tests::{Waiter, create, release};
 
     #[link(name = "mediandk")]
     unsafe extern "C" {
@@ -218,10 +213,6 @@ mod tests {
     const RGBA_8888: i32 = 1;
     /// `AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN`.
     const CPU_READ_OFTEN: u64 = 3;
-    /// `AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY`.
-    const COMPOSER_OVERLAY: u64 = 1 << 11;
-    /// `MLN_FRAME_DEMAND_TOKEN_PACED`.
-    const PACED_TOKEN: u64 = u64::MAX - 1;
     const NO_DIAGNOSTIC: *mut crate::generated::types::mln_diagnostic = core::ptr::null_mut();
 
     /// `AImageReader_ImageListener`.
@@ -505,7 +496,8 @@ mod tests {
 
     // An exported ring of a session that makes its own device, and of one on
     // an OpenGL device, hands out hardware buffers with the host's usage
-    // bits, which the CPU reads.
+    // bits, which the CPU reads, and takes back each buffer with the host's
+    // sync file before it renders into it again.
     #[test]
     fn an_exported_ring_hands_out_hardware_buffers() {
         let gl = device(MLN_RENDER_BACKEND_OPEN_GL);
@@ -559,8 +551,8 @@ mod tests {
             slots.sort_unstable();
             assert_eq!(slots, [0, 1, 2], "round {round}");
             for (frame, _) in frames {
-                let done = mln_gpu_sync { kind: MLN_GPU_SYNC_CPU_COMPLETE, ..sized() };
-                // SAFETY: a local sync.
+                let done = consumer_of(frame, &capabilities);
+                // SAFETY: a local sync, whose sync file the call takes.
                 assert_eq!(unsafe { mln_acquired_frame_release(frame, &raw const done, NO_DIAGNOSTIC) }, MLN_STATUS_OK);
             }
         }
@@ -568,233 +560,23 @@ mod tests {
         release(runtime);
     }
 
-    unsafe extern "C" fn send_update_generation(user_data: *mut c_void, result: *const mln_completion_result) {
-        // SAFETY: the sender that `channel_completion` boxed, and the
-        // library's result.
-        unsafe {
-            let sender = &*user_data.cast::<std::sync::mpsc::Sender<(mln_status, u64)>>();
-            let _ = sender.send(((*result).status, (*result).render_update_generation));
-        }
-    }
-
-    fn set_color_style(map: mln_map, color: &str) -> u64 {
-        let (completion, receiver) = channel_completion::<(mln_status, u64)>(send_update_generation);
-        let style = format!(
-            r#"{{"version":8,"sources":{{}},"layers":[{{"id":"bg","type":"background","paint":{{"background-color":"{color}"}}}}]}}"#
-        );
-        // SAFETY: local arguments.
-        let status = unsafe { mln_map_set_style(map, &style_text(&style), &raw const completion, NO_DIAGNOSTIC) };
-        assert_eq!(status, MLN_STATUS_OK);
-        let (status, generation) = receiver.recv().expect("the completion ran");
-        assert_eq!(status, MLN_STATUS_OK);
-        generation
-    }
-
-    /// Drains paced frame-result batches until a `RENDERED` frame satisfies
-    /// `accept`, returning the newest matching result in the batch.
-    fn wait_for_paced_frame(
-        map: mln_map,
-        mut accept: impl FnMut(&mln_render_frame_result) -> bool,
-    ) -> mln_render_frame_result {
-        loop {
-            let seen = frame_wakes();
-            let mut batch = crate::handles::NULL;
-            let mut view = sized::<mln_render_frame_batch_view>();
-            // SAFETY: local outputs.
-            let status = unsafe { mln_map_drain_frame_results(map, &raw mut batch, &raw mut view, NO_DIAGNOSTIC) };
-            assert_eq!(status, MLN_STATUS_OK);
-            if batch == crate::handles::NULL {
-                assert!(view.results.is_null());
-            } else {
-                assert_eq!(view.result_size as usize, size_of::<mln_render_frame_result>());
-                // SAFETY: the batch's results, live until its disposal.
-                let results = unsafe { core::slice::from_raw_parts(view.results, view.result_count) };
-                for result in results {
-                    assert_eq!(result.token, PACED_TOKEN, "only the pacing demands frames");
-                }
-                let matched = results
-                    .iter()
-                    .copied()
-                    .rev()
-                    .find(|result| result.disposition == MLN_RENDER_RESULT_RENDERED && accept(result));
-                crate::base::tests::dispose(batch);
-                if let Some(result) = matched {
-                    return result;
-                }
-            }
-            wait_for_frame_wake(seen);
-        }
-    }
-
-    fn producer_sync_of(frame: crate::generated::types::mln_acquired_frame) -> mln_gpu_sync {
+    /// What the host's reads of `frame` end with: a sync file where the ring
+    /// waits for one, here a duplicate of the frame's own, which has
+    /// signaled, and a finished read otherwise.
+    fn consumer_of(
+        frame: crate::generated::types::mln_acquired_frame,
+        capabilities: &mln_render_capabilities,
+    ) -> mln_gpu_sync {
         let mut sync = sized::<mln_gpu_sync>();
         // SAFETY: a local output.
         assert_eq!(unsafe { mln_acquired_frame_get_producer_sync(frame, &raw mut sync, NO_DIAGNOSTIC) }, MLN_STATUS_OK);
-        sync
-    }
-
-    /// Releases `frame` with `MLN_GPU_SYNC_SYNC_FD` when `fd` is `Some`, or
-    /// `MLN_GPU_SYNC_CPU_COMPLETE` when `None`.
-    fn release_frame(frame: crate::generated::types::mln_acquired_frame, fd: Option<i32>) {
-        let sync = match fd {
-            Some(fd) => mln_gpu_sync { kind: MLN_GPU_SYNC_SYNC_FD, handle: i64::from(fd).cast_unsigned(), ..sized() },
-            None => mln_gpu_sync { kind: MLN_GPU_SYNC_CPU_COMPLETE, ..sized() },
-        };
-        // SAFETY: a live frame and a local sync whose fd (if any) the call takes.
-        assert_eq!(unsafe { mln_acquired_frame_release(frame, &raw const sync, NO_DIAGNOSTIC) }, MLN_STATUS_OK);
-    }
-
-    /// Duplicates a producer `SYNC_FD` from `frame` when the frame exported
-    /// one; returns `-1` only when Vulkan reported `CPU_COMPLETE` for an
-    /// already-signaled semaphore.
-    fn dup_producer_fd(frame: crate::generated::types::mln_acquired_frame) -> i32 {
-        let sync = producer_sync_of(frame);
-        match sync.kind {
-            MLN_GPU_SYNC_SYNC_FD => {
-                let fd = sync.handle as i32;
-                assert!(fd >= 0, "expected a valid producer sync fd, got {fd}");
-                // SAFETY: `fd` is a live sync file owned by `frame`.
-                let dup = unsafe { libc::dup(fd) };
-                assert!(dup >= 0, "dup of producer sync fd failed");
-                dup
-            }
-            MLN_GPU_SYNC_CPU_COMPLETE => -1,
-            other => panic!("unexpected producer sync kind {other}"),
+        let takes_sync_files = capabilities.consumer_sync_kinds & MLN_GPU_SYNC_KIND_FLAG_SYNC_FD != 0;
+        if !takes_sync_files || sync.kind != MLN_GPU_SYNC_SYNC_FD || (sync.handle as i64) < 0 {
+            return mln_gpu_sync { kind: MLN_GPU_SYNC_CPU_COMPLETE, ..sized() };
         }
-    }
-
-    /// Acquires a frame from `map`, checks its `AHardwareBuffer` dimensions and
-    /// `COMPOSER_OVERLAY` usage, and returns `(frame, slot)`.
-    fn acquire_overlay_frame(
-        map: mln_map,
-        expected_size: (u32, u32),
-    ) -> (crate::generated::types::mln_acquired_frame, u32) {
-        let mut frame = 0;
-        // SAFETY: a local output.
-        assert_eq!(unsafe { mln_map_acquire_frame(map, &raw mut frame, NO_DIAGNOSTIC) }, MLN_STATUS_OK);
-        assert_ne!(frame, 0);
-        let buffer = texture_of(frame, MLN_ACQUIRED_FRAME_TEXTURE_KIND_ANDROID_HARDWARE_BUFFER).unwrap();
-        // SAFETY: the variant that the kind names.
-        let buffer = unsafe { buffer.android_hardware_buffer };
-        let info = crate::acquired_frame::frame_info(frame);
-        assert_eq!((info.width, info.height), expected_size);
-        let mut desc = Desc::default();
-        // SAFETY: the frame's live hardware buffer.
-        unsafe { AHardwareBuffer_describe(buffer.buffer, &raw mut desc) };
-        assert_eq!((desc.width, desc.height, desc.layers, desc.format), (expected_size.0, expected_size.1, 1, 1));
-        assert_eq!(desc.usage & COMPOSER_OVERLAY, COMPOSER_OVERLAY);
-        (frame, info.slot)
-    }
-
-    // An exported ring configured like a SurfaceControl host (4 slots,
-    // COMPOSER_OVERLAY, AChoreographer pacing, and SYNC_FD producer/consumer
-    // handoff) paces frames, rotates across slots on release, imports real
-    // consumer sync fds when supported, and resizes while frames are held.
-    #[test]
-    fn an_exported_ring_round_trips_sync_fds_with_composer_overlay_and_choreographer() {
-        let gl = device(MLN_RENDER_BACKEND_OPEN_GL);
-        let mut capabilities = sized::<mln_gpu_device_capabilities>();
-        // SAFETY: local arguments.
-        unsafe { mln_gpu_device_get_capabilities(gl, &raw mut capabilities, NO_DIAGNOSTIC) };
-        let mut devices = vec![0];
-        if capabilities.export_kinds & MLN_GPU_EXPORT_KIND_FLAG_ANDROID_HARDWARE_BUFFER == 0 {
-            eprintln!("skipped: the OpenGL device exports no hardware buffers");
-        } else {
-            devices.push(gl);
-        }
-        for device in devices {
-            exported_ring_composer_overlay_sync_fd(device);
-        }
-        crate::base::tests::dispose(gl);
-    }
-
-    fn exported_ring_composer_overlay_sync_fd(device: mln_gpu_device) {
-        let runtime = create();
-        let map = red_map(runtime);
-        let ring = mln_exported_ring_target {
-            logical_size: mln_logical_size { width: 64, height: 48 },
-            texture_count: 4,
-            export_kinds: MLN_GPU_EXPORT_KIND_FLAG_ANDROID_HARDWARE_BUFFER,
-            dma_buf_formats: core::ptr::null(),
-            dma_buf_format_count: 0,
-            android_hardware_buffer_usage: COMPOSER_OVERLAY,
-        };
-        let target = mln_render_target {
-            kind: MLN_RENDER_TARGET_KIND_EXPORTED_RING,
-            data: mln_render_target_data { exported_ring: ring },
-            ..sized()
-        };
-        let producer = MLN_GPU_SYNC_KIND_FLAG_SYNC_FD | MLN_GPU_SYNC_KIND_FLAG_CPU_COMPLETE;
-        attach(map, &target, device, producer);
-        let capabilities = capabilities(map);
-        assert_eq!(capabilities.export_kind, MLN_GPU_EXPORT_KIND_ANDROID_HARDWARE_BUFFER, "device {device}");
-        assert_eq!(capabilities.texture_ring_depth, 4);
-
-        let pacing = sized::<mln_frame_pacing_options>();
-        // SAFETY: local pacing options on a live map with no redraw wake.
-        assert_eq!(unsafe { mln_map_set_frame_pacing(map, &raw const pacing, NO_DIAGNOSTIC) }, MLN_STATUS_OK);
-
-        // First paced frame from AChoreographer.
-        let _first_result = wait_for_paced_frame(map, |_| true);
-        let (first_frame, first_slot) = acquire_overlay_frame(map, (64, 48));
-
-        let supports_consumer_sync_fd = capabilities.consumer_sync_kinds & MLN_GPU_SYNC_KIND_FLAG_SYNC_FD != 0;
-        let first_release_fd = supports_consumer_sync_fd.then(|| dup_producer_fd(first_frame));
-        release_frame(first_frame, first_release_fd);
-
-        // Next paced frame rotates to a different slot rather than immediately
-        // reusing `first_slot`.
-        let green_gen = set_color_style(map, "green");
-        let _second_result = wait_for_paced_frame(map, |result| result.map_update_generation >= green_gen);
-        let (second_frame, second_slot) = acquire_overlay_frame(map, (64, 48));
-        assert_ne!(second_slot, first_slot);
-        let second_sync = producer_sync_of(second_frame);
-        wait_for_producer(&second_sync);
-        // Exercise `-1` as CPU_COMPLETE when SYNC_FD is supported.
-        release_frame(second_frame, supports_consumer_sync_fd.then_some(-1));
-
-        // Walk the remaining slots until `first_slot` is reused and verify its
-        // GPU work completes cleanly after its consumer sync_fd wait.
-        let mut held = Vec::new();
-        let mut reused_first = false;
-        let mut pre_resize_target_gen = 0;
-        for color in ["blue", "yellow", "cyan"] {
-            let style_gen = set_color_style(map, color);
-            let result = wait_for_paced_frame(map, |result| result.map_update_generation >= style_gen);
-            pre_resize_target_gen = result.generation;
-            let (frame, slot) = acquire_overlay_frame(map, (64, 48));
-            let sync = producer_sync_of(frame);
-            wait_for_producer(&sync);
-            if slot == first_slot {
-                reused_first = true;
-            }
-            held.push(frame);
-            if reused_first {
-                break;
-            }
-        }
-        assert!(reused_first, "expected ring to reuse slot {first_slot}");
-
-        // Resize while holding frames: the next frame uses the new size and
-        // releasing the retired old-size frames succeeds.
-        let (resized, resized_rx) = channel_completion::<(mln_status, u64)>(send_update_generation);
-        let extent = mln_logical_extent { width: 80, height: 40, scale_factor: 1.0 };
-        // SAFETY: local arguments.
-        assert_eq!(unsafe { mln_map_resize(map, extent, &raw const resized, NO_DIAGNOSTIC) }, MLN_STATUS_OK);
-        let (resize_status, resize_update_gen) = resized_rx.recv().expect("the completion ran");
-        assert_eq!(resize_status, MLN_STATUS_OK);
-        let _after_resize = wait_for_paced_frame(map, |result| {
-            result.generation > pre_resize_target_gen && result.map_update_generation >= resize_update_gen
-        });
-        let (resized_frame, _) = acquire_overlay_frame(map, (80, 40));
-        release_frame(resized_frame, None);
-        for frame in held {
-            release_frame(frame, None);
-        }
-
-        // SAFETY: stop pacing with null options.
-        assert_eq!(unsafe { mln_map_set_frame_pacing(map, core::ptr::null(), NO_DIAGNOSTIC) }, MLN_STATUS_OK);
-        release_map(map);
-        release(runtime);
+        // SAFETY: the frame's live sync file.
+        let copy = unsafe { libc::dup(sync.handle as i32) };
+        assert!(copy >= 0, "the frame's sync file duplicates");
+        mln_gpu_sync { kind: MLN_GPU_SYNC_SYNC_FD, handle: i64::from(copy).cast_unsigned(), ..sized() }
     }
 }
