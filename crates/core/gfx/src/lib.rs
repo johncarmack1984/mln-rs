@@ -58,6 +58,20 @@ pub use cull_face_mode::CullFaceMode;
 pub use depth_mode::DepthMode;
 pub use draw_mode::DrawMode;
 pub use error::{Error, ErrorKind};
+
+/// Embeds a generated Vulkan SPIR-V pack, or an empty slice while
+/// `tools/spirv` is compiling the shader-owning crates before the packs exist.
+#[macro_export]
+#[doc(hidden)]
+macro_rules! include_spirv {
+    ($path:literal) => {{
+        #[cfg(not(mln_generate_spirv))]
+        const BYTES: &[u8] = include_bytes!($path);
+        #[cfg(mln_generate_spirv)]
+        const BYTES: &[u8] = &[];
+        BYTES
+    }};
+}
 pub use export::{
     DepthStencilFormat, DepthStencilFormats, DmaBufFormat, DmaBufPlane, ExportKind, ExportKinds, ExportPlan,
     ExportedFrame, ExportedImage, ExportedRing, FrameDepth, NativeTexture,

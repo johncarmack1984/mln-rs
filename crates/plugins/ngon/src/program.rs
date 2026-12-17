@@ -6,8 +6,8 @@ use bytemuck::{Pod, Zeroable};
 use mln_plugin::shaders::{GROUND_VISIBILITY_GLSL, GROUND_VISIBILITY_MSL, GROUND_VISIBILITY_WGSL};
 use mln_plugin::{
     AttributeDesc, AttributeFormat, BlockDesc, BlockMember, BlockMemberType, BufferDesc, BufferKind, GlslEsSource,
-    GlslSource, Host, MslSource, Program, ProgramDesc, ProjectionUniforms, Result, ShaderStages, TextureDesc,
-    TextureRead, Variants, WgslSource,
+    Host, MslSource, Program, ProgramDesc, ProjectionUniforms, Result, ShaderStages, TextureDesc, TextureRead,
+    Variants, WgslSource,
 };
 
 use crate::{glsl, msl, wgsl};
@@ -184,7 +184,7 @@ pub(crate) fn create_program(host: &Host<'_>) -> Result<Program> {
         hlsl: Some(mln_plugin::HlslSource { vertex: &hlsl_vertex, ..crate::hlsl::NGON }),
         #[cfg(not(windows))]
         hlsl: None,
-        glsl: Some(GlslSource { vertex: &glsl_vert, fragment: glsl::FRAGMENT }),
+        spirv: mln_plugin::include_spirv!("shader.br"),
         glsl_es: Some(GlslEsSource {
             vertex: &glsl_vert,
             fragment: glsl::FRAGMENT,

@@ -7,14 +7,14 @@ use mln_gfx::shaders::program::{GLOBE_DEFINE, Program, TERRAIN_DEFINE};
 
 /// A set of defines a program compiles with.
 #[derive(Debug)]
-pub struct Variant {
-    pub name: String,
+pub(crate) struct Variant {
+    pub(crate) name: String,
     /// The projection variant it compiles.
-    pub projection: ProjectionVariant,
+    pub(crate) projection: ProjectionVariant,
     /// No property is a uniform: the vertex stage reads every attribute.
-    pub per_vertex: bool,
+    pub(crate) per_vertex: bool,
     /// The `#define` lines.
-    pub defines: String,
+    pub(crate) defines: String,
 }
 
 /// The `#define` lines of the projection `variant`, and a uniform define per
@@ -42,7 +42,7 @@ fn defines<'a>(program: &Program, variant: ProjectionVariant, uniforms: impl Int
 /// with each of the program's variant defines
 /// ([`Program::variant_defines`]).
 #[must_use]
-pub fn variants(program: &Program, projections: &[ProjectionVariant], all: bool) -> Vec<Variant> {
+pub(crate) fn variants(program: &Program, projections: &[ProjectionVariant], all: bool) -> Vec<Variant> {
     let properties: Vec<&str> = program.properties.iter().map(|property| property.name).collect();
     let mut variants = Vec::new();
     for &projection in projections {

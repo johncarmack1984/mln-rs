@@ -23,12 +23,12 @@ bench = []
 # The crate is empty on Apple platforms other than macOS and in the browser build.
 [target.'cfg(not(any(all(target_vendor = "apple", not(target_os = "macos")), target_family = "wasm")))'.dependencies]
 ash.workspace = true
+brotli-decompressor.workspace = true
 bytemuck.workspace = true
 gpu-allocator.workspace = true
 tracing.workspace = true
-mln_gfx.workspace = true
-mln_glsl.workspace = true
-naga = { workspace = true, features = ["spv-out"] }
+mln_gfx = { workspace = true, features = ["spirv"] }
+spirv.workspace = true
 parking_lot.workspace = true
 
 # The NT handles of D3D12 fences, and the D3D11 textures of exported rings.
@@ -42,7 +42,7 @@ libc.workspace = true
 # The programs and the conformance cases that `VulkanGpu`'s tests run, and
 # the sets of defines they compile the programs with.
 [target.'cfg(not(any(all(target_vendor = "apple", not(target_os = "macos")), target_family = "wasm")))'.dev-dependencies]
-mln_glsl = { workspace = true, features = ["variants"] }
+mln_glsl = { package = "mln-rs-glsl", path = "../glsl" }
 mln_builtins = { package = "mln-rs-builtins", path = "../../core/builtins", features = [
   "gpu-conformance",
 ] }

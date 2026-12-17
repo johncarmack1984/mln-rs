@@ -1,6 +1,6 @@
 //! The built-in layer types' programs ([`PROGRAMS`]), and every program a
 //! map of the built-ins draws with: those and the engine's
-//! ([`every_program`]).
+//! ([`map_programs`]).
 
 use mln_engine::shaders::projection_variants as variants;
 use mln_gfx::gfx_types::AttributeDataType::Short2;
@@ -15,8 +15,7 @@ pub(crate) const TEXTURE_POS: Attribute = Attribute::new("texture_pos", Short2);
 /// The image a program's fragment stage samples.
 pub(crate) const IMAGE: ProgramTexture = ProgramTexture::new("image", Stages::Fragment);
 
-/// The programs the built-in layer types draw with, and, with the
-/// `gpu-conformance` feature, those the conformance cases draw with.
+/// The programs the built-in layer types draw with.
 pub static PROGRAMS: &[&Program] = &[
     &background::programs::BACKGROUND,
     &background::programs::BACKGROUND_PATTERN,
@@ -53,6 +52,9 @@ pub static PROGRAMS: &[&Program] = &[
     &symbol::programs::SYMBOL_ICON,
     &symbol::programs::SYMBOL_SDF,
     &symbol::programs::SYMBOL_TEXT_AND_ICON,
+];
+
+const CONFORMANCE: &[&Program] = &[
     #[cfg(feature = "gpu-conformance")]
     &crate::conformance::programs::VERTEX_TEXEL,
     #[cfg(feature = "gpu-conformance")]
@@ -60,6 +62,7 @@ pub static PROGRAMS: &[&Program] = &[
 ];
 
 const _: () = Program::assert_textures_fit(PROGRAMS);
+const _: () = Program::assert_textures_fit(CONFORMANCE);
 
 /// Those of [`PROGRAMS`] with variants that stand on terrain: the programs
 /// of the built-in layer types that stand on it.
@@ -82,8 +85,13 @@ pub static STANDING: &[&Program] = &[
 
 /// Every program a map of the built-ins draws with: the engine's
 /// (`mln_engine::shaders::PROGRAMS`), then the built-in layer types'.
-pub fn every_program() -> impl Iterator<Item = &'static Program> {
+pub fn map_programs() -> impl Iterator<Item = &'static Program> {
     mln_engine::shaders::PROGRAMS.iter().chain(PROGRAMS).copied()
+}
+
+/// All the map programs and, with `gpu-conformance`, the test programs.
+pub fn every_program() -> impl Iterator<Item = &'static Program> {
+    map_programs().chain(CONFORMANCE.iter().copied())
 }
 
 /// Whether `program`, one of [`every_program`], has variants that stand on

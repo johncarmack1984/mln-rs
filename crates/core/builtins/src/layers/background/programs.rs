@@ -42,6 +42,7 @@ pub static BACKGROUND: Program = Program {
         .msl(&msl::BACKGROUND)
         .hlsl(&hlsl::BACKGROUND)
         .glsl(&glsl::BACKGROUND)
+        .spirv(mln_gfx::include_spirv!("../../spirv/BackgroundShader.br"))
         .glsl_es(&glsl::BACKGROUND_ES),
 };
 
@@ -61,5 +62,6 @@ pub static BACKGROUND_PATTERN: Program = Program {
         .msl(&msl::BACKGROUND_PATTERN)
         .hlsl(&hlsl::BACKGROUND_PATTERN)
         .glsl(&glsl::BACKGROUND_PATTERN)
+        .spirv(mln_gfx::include_spirv!("../../spirv/BackgroundPatternShader.br"))
         .glsl_es(&glsl::BACKGROUND_PATTERN_ES),
 };

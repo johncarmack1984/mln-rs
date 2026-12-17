@@ -2978,6 +2978,7 @@ dependencies = [
  "js-sys",
  "parking_lot",
  "raw-window-handle",
+ "sha2",
  "slotmap",
  "tempfile",
  "thiserror 2.0.21",
@@ -3012,10 +3013,14 @@ dependencies = [
 name = "mln-rs-glsl"
 version = "0.0.26"
 dependencies = [
+ "brotli",
  "mln-rs-builtins",
  "mln-rs-engine",
  "mln-rs-gfx",
+ "mln-rs-plugin",
  "naga",
+ "sha2",
+ "tempfile",
 ]
 
 [[package]]
@@ -3027,8 +3032,6 @@ dependencies = [
  "glam",
  "mln-rs-builtins",
  "mln-rs-engine",
- "mln-rs-gfx",
- "mln-rs-glsl",
  "mln-rs-plugin",
  "mln-rs-projections",
  "mln-rs-render-test",
@@ -3271,6 +3274,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "mln-rs-spirv"
+version = "0.0.26"
+dependencies = [
+ "mln-rs-builtins",
+ "mln-rs-debug-overlays",
+ "mln-rs-engine",
+ "mln-rs-gfx",
+ "mln-rs-glsl",
+ "mln-rs-gltf",
+ "mln-rs-image-process",
+ "mln-rs-location-puck",
+ "mln-rs-ngon",
+ "mln-rs-particles",
+ "mln-rs-plugin",
+ "mln-rs-space",
+ "parking_lot",
+]
+
+[[package]]
 name = "mln-rs-style"
 version = "0.0.26"
 dependencies = [
@@ -3342,6 +3364,7 @@ name = "mln-rs-vulkan"
 version = "0.0.26"
 dependencies = [
  "ash",
+ "brotli-decompressor",
  "bytemuck",
  "gpu-allocator",
  "libc",
@@ -3349,8 +3372,8 @@ dependencies = [
  "mln-rs-engine",
  "mln-rs-gfx",
  "mln-rs-glsl",
- "naga",
  "parking_lot",
+ "spirv",
  "tempfile",
  "tracing",
  "windows",

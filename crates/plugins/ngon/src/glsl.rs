@@ -46,58 +46,67 @@ MLN_LOC(10) out highp float v_visibility;
 #endif
 
 void main() {
+    highp float radius;
 #if defined(HAS_UNIFORM_u_radius)
-    highp float radius = props.radius;
+    radius = props.radius;
 #else
-    highp float radius = unpack_mix_float(a_radius, MLN_ELEM(drawableVector).radius_t);
+    radius = unpack_mix_float(a_radius, MLN_ELEM(drawableVector).radius_t);
     v_radius = radius;
 #endif
+    highp float corners;
 #if defined(HAS_UNIFORM_u_corners)
-    highp float corners = props.corners;
+    corners = props.corners;
 #else
-    highp float corners = unpack_mix_float(a_corners, MLN_ELEM(drawableVector).corners_t);
+    corners = unpack_mix_float(a_corners, MLN_ELEM(drawableVector).corners_t);
     v_corners = corners;
 #endif
+    highp float rotate;
 #if defined(HAS_UNIFORM_u_rotate)
-    highp float rotate = props.rotate;
+    rotate = props.rotate;
 #else
-    highp float rotate = unpack_mix_float(a_rotate, MLN_ELEM(drawableVector).rotate_t);
+    rotate = unpack_mix_float(a_rotate, MLN_ELEM(drawableVector).rotate_t);
     v_rotate = rotate;
 #endif
+    highp vec4 color;
 #if defined(HAS_UNIFORM_u_color)
-    highp vec4 color = props.color;
+    color = props.color;
 #else
-    highp vec4 color = unpack_mix_color(a_color, MLN_ELEM(drawableVector).color_t);
+    color = unpack_mix_color(a_color, MLN_ELEM(drawableVector).color_t);
     v_color = color;
 #endif
+    highp float blur;
 #if defined(HAS_UNIFORM_u_blur)
-    highp float blur = props.blur;
+    blur = props.blur;
 #else
-    highp float blur = unpack_mix_float(a_blur, MLN_ELEM(drawableVector).blur_t);
+    blur = unpack_mix_float(a_blur, MLN_ELEM(drawableVector).blur_t);
     v_blur = blur;
 #endif
+    highp float opacity;
 #if defined(HAS_UNIFORM_u_opacity)
-    highp float opacity = props.opacity;
+    opacity = props.opacity;
 #else
-    highp float opacity = unpack_mix_float(a_opacity, MLN_ELEM(drawableVector).opacity_t);
+    opacity = unpack_mix_float(a_opacity, MLN_ELEM(drawableVector).opacity_t);
     v_opacity = opacity;
 #endif
+    highp float stroke_width;
 #if defined(HAS_UNIFORM_u_stroke_width)
-    highp float stroke_width = props.stroke_width;
+    stroke_width = props.stroke_width;
 #else
-    highp float stroke_width = unpack_mix_float(a_stroke_width, MLN_ELEM(drawableVector).stroke_width_t);
+    stroke_width = unpack_mix_float(a_stroke_width, MLN_ELEM(drawableVector).stroke_width_t);
     v_stroke_width = stroke_width;
 #endif
+    highp vec4 stroke_color;
 #if defined(HAS_UNIFORM_u_stroke_color)
-    highp vec4 stroke_color = props.stroke_color;
+    stroke_color = props.stroke_color;
 #else
-    highp vec4 stroke_color = unpack_mix_color(a_stroke_color, MLN_ELEM(drawableVector).stroke_color_t);
+    stroke_color = unpack_mix_color(a_stroke_color, MLN_ELEM(drawableVector).stroke_color_t);
     v_stroke_color = stroke_color;
 #endif
+    highp float stroke_opacity;
 #if defined(HAS_UNIFORM_u_stroke_opacity)
-    highp float stroke_opacity = props.stroke_opacity;
+    stroke_opacity = props.stroke_opacity;
 #else
-    highp float stroke_opacity = unpack_mix_float(a_stroke_opacity, MLN_ELEM(drawableVector).stroke_opacity_t);
+    stroke_opacity = unpack_mix_float(a_stroke_opacity, MLN_ELEM(drawableVector).stroke_opacity_t);
     v_stroke_opacity = stroke_opacity;
 #endif
 
@@ -207,50 +216,59 @@ MLN_LOC(10) in highp float v_visibility;
 #endif
 
 void main() {
+    highp float radius;
 #if defined(HAS_UNIFORM_u_radius)
-    highp float radius = props.radius;
+    radius = props.radius;
 #else
-    highp float radius = v_radius;
+    radius = v_radius;
 #endif
+    highp float corners;
 #if defined(HAS_UNIFORM_u_corners)
-    highp float corners = props.corners;
+    corners = props.corners;
 #else
-    highp float corners = v_corners;
+    corners = v_corners;
 #endif
+    highp float rotate;
 #if defined(HAS_UNIFORM_u_rotate)
-    highp float rotate = props.rotate;
+    rotate = props.rotate;
 #else
-    highp float rotate = v_rotate;
+    rotate = v_rotate;
 #endif
+    highp vec4 color;
 #if defined(HAS_UNIFORM_u_color)
-    highp vec4 color = props.color;
+    color = props.color;
 #else
-    highp vec4 color = v_color;
+    color = v_color;
 #endif
+    highp float blur;
 #if defined(HAS_UNIFORM_u_blur)
-    highp float blur = props.blur;
+    blur = props.blur;
 #else
-    highp float blur = v_blur;
+    blur = v_blur;
 #endif
+    highp float opacity;
 #if defined(HAS_UNIFORM_u_opacity)
-    highp float opacity = props.opacity;
+    opacity = props.opacity;
 #else
-    highp float opacity = v_opacity;
+    opacity = v_opacity;
 #endif
+    highp float stroke_width;
 #if defined(HAS_UNIFORM_u_stroke_width)
-    highp float stroke_width = props.stroke_width;
+    stroke_width = props.stroke_width;
 #else
-    highp float stroke_width = v_stroke_width;
+    stroke_width = v_stroke_width;
 #endif
+    highp vec4 stroke_color;
 #if defined(HAS_UNIFORM_u_stroke_color)
-    highp vec4 stroke_color = props.stroke_color;
+    stroke_color = props.stroke_color;
 #else
-    highp vec4 stroke_color = v_stroke_color;
+    stroke_color = v_stroke_color;
 #endif
+    highp float stroke_opacity;
 #if defined(HAS_UNIFORM_u_stroke_opacity)
-    highp float stroke_opacity = props.stroke_opacity;
+    stroke_opacity = props.stroke_opacity;
 #else
-    highp float stroke_opacity = v_stroke_opacity;
+    stroke_opacity = v_stroke_opacity;
 #endif
 
     highp float sector = 2.0 * NGON_PI / ngon_corners(corners);

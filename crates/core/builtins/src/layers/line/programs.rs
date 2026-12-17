@@ -99,6 +99,7 @@ pub static LINE: Program = Program {
         .msl(&msl::LINE)
         .hlsl(&hlsl::LINE)
         .glsl(&glsl::LINE)
+        .spirv(mln_gfx::include_spirv!("../../spirv/LineShader.br"))
         .glsl_es(&glsl::LINE_ES),
 };
 
@@ -134,6 +135,7 @@ pub static LINE_GRADIENT: Program = Program {
         .msl(&msl::LINE_GRADIENT)
         .hlsl(&hlsl::LINE_GRADIENT)
         .glsl(&glsl::LINE_GRADIENT)
+        .spirv(mln_gfx::include_spirv!("../../spirv/LineGradientShader.br"))
         .glsl_es(&glsl::LINE_GRADIENT_ES),
 };
 
@@ -172,6 +174,7 @@ pub static LINE_PATTERN: Program = Program {
         .msl(&msl::LINE_PATTERN)
         .hlsl(&hlsl::LINE_PATTERN)
         .glsl(&glsl::LINE_PATTERN)
+        .spirv(mln_gfx::include_spirv!("../../spirv/LinePatternShader.br"))
         .glsl_es(&glsl::LINE_PATTERN_ES),
 };
 
@@ -212,6 +215,7 @@ pub static LINE_SDF: Program = Program {
         .msl(&msl::LINE_SDF)
         .hlsl(&hlsl::LINE_SDF)
         .glsl(&glsl::LINE_SDF)
+        .spirv(mln_gfx::include_spirv!("../../spirv/LineSDFShader.br"))
         .glsl_es(&glsl::LINE_SDF_ES),
 };
 
@@ -251,5 +255,6 @@ pub static LINE_GRADIENT_SDF: Program = Program {
         .msl(&msl::LINE_GRADIENT_SDF)
         .hlsl(&hlsl::LINE_GRADIENT_SDF)
         .glsl(&glsl::LINE_GRADIENT_SDF)
+        .spirv(mln_gfx::include_spirv!("../../spirv/LineGradientSDFShader.br"))
         .glsl_es(&glsl::LINE_GRADIENT_SDF_ES),
 };

@@ -136,7 +136,39 @@ pub(super) fn prepare_tree(root: &Path, tree: &Path, commit: &str, overlay: bool
     }
     let manifest_path = tree.join("Cargo.toml");
     let manifest = std::fs::read_to_string(&manifest_path).map_err(|error| error.to_string())?;
-    write_if_changed(&manifest_path, with_member(&manifest)?.as_bytes())
+    write_if_changed(&manifest_path, with_member(&manifest)?.as_bytes())?;
+    if tree.join("tools/spirv/Cargo.toml").is_file()
+        && !tree.join("crates/core/engine/src/spirv/SkyShader.br").is_file()
+    {
+        generate_spirv(root, &manifest_path, tree)?;
+    }
+    Ok(())
+}
+
+/// Generates gitignored Vulkan SPIR-V packs in a base comparison worktree when
+/// that commit uses offline SPIR-V packs.
+fn generate_spirv(root: &Path, manifest: &Path, tree: &Path) -> Result<(), String> {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
+    let mut rustflags = std::env::var_os("RUSTFLAGS").unwrap_or_default();
+    if !rustflags.is_empty() {
+        rustflags.push(" ");
+    }
+    rustflags.push("--cfg mln_generate_spirv");
+    let status = Command::new(cargo)
+        .current_dir(root)
+        .args(["run", "-q", "-p", "mln-rs-spirv", "--manifest-path"])
+        .arg(manifest)
+        .arg("--target-dir")
+        .arg(tree.join("target"))
+        .env("RUSTFLAGS", rustflags)
+        .env("CARGO_BUILD_WARNINGS", "allow")
+        .stdin(Stdio::null())
+        .status()
+        .map_err(|error| format!("cargo: {error}"))?;
+    if !status.success() {
+        return Err(format!("generating SPIR-V packs in {} failed", tree.display()));
+    }
+    Ok(())
 }
 
 /// The libraries' `bench` modules in the checkout at `root`, which belong to

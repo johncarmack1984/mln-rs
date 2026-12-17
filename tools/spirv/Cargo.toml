@@ -1,0 +1,27 @@
+[package]
+name = "mln-rs-spirv"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+mln_builtins = { workspace = true, features = ["gpu-conformance"] }
+mln_gfx.workspace = true
+mln_glsl.workspace = true
+parking_lot.workspace = true
+mln_engine.workspace = true
+mln_plugin.workspace = true
+mln_debug_overlays.workspace = true
+mln_gltf.workspace = true
+mln_image_process.workspace = true
+mln_location_puck.workspace = true
+mln_ngon.workspace = true
+mln_particles.workspace = true
+mln_space.workspace = true
+
+[lints]
+workspace = true

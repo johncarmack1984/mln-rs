@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+#MISE description="Compile Vulkan GLSL into SPIR-V packs with glslc, spirv-opt, and spirv-val"
+# The deps.spirv provider (.config/mise/config.toml) runs this whenever a GLSL
+# shader or program layout changes, or when the gitignored packs are missing.
+# Uses `--cfg mln_generate_spirv` so `tools/spirv` can compile the shader-owning
+# crates before their `.br` packs exist on disk.
+set -euo pipefail
+for var in $(git rev-parse --local-env-vars); do
+    unset "$var"
+done
+
+lock=tools/spirv/.spirv.lock
+stamp=tools/spirv/.generated
+trap 'exit 1' INT TERM
+
+mkdir -p "$(dirname "$lock")"
+until mkdir "$lock" 2>/dev/null; do
+    owner=$(cat "$lock/pid" 2>/dev/null || true)
+    if [[ -n $owner ]] && ! kill -0 "$owner" 2>/dev/null; then
+        rm -rf "$lock"
+        continue
+    fi
+    if ((SECONDS > 600)); then
+        echo "Another SPIR-V build holds $lock; remove it if none runs" >&2
+        exit 1
+    fi
+    sleep 1
+done
+echo $$ >"$lock/pid"
+trap 'rm -rf "$lock"' EXIT
+
+rm -f "$stamp"
+RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--cfg mln_generate_spirv" cargo run -q -p mln-rs-spirv || {
+    echo "Failed to generate Vulkan SPIR-V packs. Ensure glslc, spirv-opt, and spirv-val are installed (run \`mise bootstrap packages apply\`)." >&2
+    exit 1
+}
+date -u +%Y-%m-%dT%H:%M:%SZ >"$stamp"

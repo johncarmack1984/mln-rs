@@ -37,6 +37,7 @@ pub static HEATMAP: Program = Program {
         .msl(&msl::HEATMAP)
         .hlsl(&hlsl::HEATMAP)
         .glsl(&glsl::HEATMAP)
+        .spirv(mln_gfx::include_spirv!("../../spirv/HeatmapShader.br"))
         .glsl_es(&glsl::HEATMAP_ES),
 };
 
@@ -59,6 +60,7 @@ pub static HEATMAP_GRID: Program = Program {
         .msl(&msl::HEATMAP_GRID)
         .hlsl(&hlsl::HEATMAP_GRID)
         .glsl(&glsl::HEATMAP_GRID)
+        .spirv(mln_gfx::include_spirv!("../../spirv/HeatmapGridShader.br"))
         .glsl_es(&glsl::HEATMAP_GRID_ES),
 };
 
@@ -78,5 +80,6 @@ pub static HEATMAP_TEXTURE: Program = Program {
         .msl(&msl::HEATMAP_TEXTURE)
         .hlsl(&hlsl::HEATMAP_TEXTURE)
         .glsl(&glsl::HEATMAP_TEXTURE)
+        .spirv(mln_gfx::include_spirv!("../../spirv/HeatmapTextureShader.br"))
         .glsl_es(&glsl::HEATMAP_TEXTURE_ES),
 };

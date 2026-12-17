@@ -479,6 +479,12 @@ impl ShaderKey {
         self.projection
     }
 
+    /// The properties read from uniforms, one bit per property in declaration order.
+    #[must_use]
+    pub fn uniform_mask(&self) -> u32 {
+        u32::from(self.uniforms.bits())
+    }
+
     /// Each define it compiles with, by name with its value (`""` for none),
     /// in the order of their `NAME` or `NAME=value` text.
     #[must_use]

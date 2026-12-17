@@ -23,6 +23,20 @@ pub mod transform;
 pub mod types;
 
 pub use error::{Error, Result, Status};
+
+/// Embeds a generated Vulkan SPIR-V pack for in-tree plugins, or `None` while
+/// `tools/spirv` is generating the packs before they exist on disk.
+#[macro_export]
+#[doc(hidden)]
+macro_rules! include_spirv {
+    ($path:literal) => {{
+        #[cfg(not(mln_generate_spirv))]
+        const BYTES: &[u8] = include_bytes!($path);
+        #[cfg(mln_generate_spirv)]
+        const BYTES: &[u8] = &[];
+        $crate::program::vulkan_pack(BYTES)
+    }};
+}
 pub use expression::{
     ExprArg, ExprCamera, ExprCapabilities, ExprEvalCx, ExprOverloadDesc, ExprParams, ExprType, ExprValue,
     ExpressionPlugin,
@@ -40,8 +54,8 @@ pub use layer::{
 };
 pub use program::{
     AttributeDesc, AttributeFormat, BlockDesc, BlockMember, BlockMemberType, BufferBinding, BufferDesc, BufferKind,
-    GlslEsAttributePrecision, GlslEsMemberPrecision, GlslEsSource, GlslPrecision, GlslSource, HlslSource, MAX_TEXTURES,
-    MslSource, Program, ProgramDesc, ProjectionUniforms, ShaderStages, TextureDesc, TextureRead, TextureSlot, Variants,
+    GlslEsAttributePrecision, GlslEsMemberPrecision, GlslEsSource, GlslPrecision, HlslSource, MAX_TEXTURES, MslSource,
+    Program, ProgramDesc, ProjectionUniforms, ShaderStages, TextureDesc, TextureRead, TextureSlot, Variants,
     WgslSource,
 };
 pub use projection::{

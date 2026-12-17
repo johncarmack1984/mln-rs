@@ -1,13 +1,10 @@
-//! The Vulkan backend's GLSL and naga's front end for it.
+//! Offline GLSL compiler for Vulkan programs and plugins.
 //!
-//! A program's GLSL ([`GlslSource`](mln_gfx::shaders::source::GlslSource))
-//! is Vulkan GLSL, written for naga's GLSL front end
-//! ([`Module::parse`]). Its clip space is y-up, as naga's IR is: a back end
-//! for a y-down clip space flips Y. A program's declarations, what each stage
-//! reads of its buffers, textures and attributes, come from the program
-//! ([`compose`]), and each stage starts with the engine's prelude.
+//! Each stage starts with the engine's prelude and declares the buffers,
+//! textures and attributes it reads. Map shaders use Y-up clip space.
+//! The compiler flips Y for Vulkan.
 //!
-//! The descriptor sets ([`mln_gfx::shaders::layout`]) are the global uniform buffers, a layer's
+//! The descriptor sets ([`layout`]) are the global uniform buffers, a layer's
 //! buffers, a drawable's uniform buffers with the vertex buffers its shader
 //! reads as storage buffers, and a drawable's textures. The renderer's buffer
 //! ids are packed: a layer's uniform buffer can have the id of another layer's
@@ -25,16 +22,21 @@
 )]
 #![cfg(not(any(all(target_vendor = "apple", not(target_os = "macos")), target_family = "wasm")))]
 
+pub mod compiler;
 mod declarations;
+#[cfg(test)]
 mod front_end;
+pub use mln_gfx::shaders::layout;
 /// The engine's GLSL helpers.
 #[rustfmt::skip]
 mod prelude;
 mod program;
-#[cfg(any(test, feature = "variants"))]
-pub mod variants;
+#[cfg(test)]
+mod variants;
+pub mod vulkan;
 
-pub use front_end::{Module, naga_stage};
+#[cfg(test)]
+use front_end::Module;
 pub use mln_gfx::shaders::program::Stage;
 pub use program::compose;
 

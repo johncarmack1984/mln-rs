@@ -482,6 +482,10 @@ impl PropertySet {
         PropertySet(bits)
     }
 
+    pub(crate) fn bits(self) -> u16 {
+        self.0
+    }
+
     /// Whether it has the property at `index`.
     #[must_use]
     pub fn contains(self, index: usize) -> bool {

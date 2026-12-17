@@ -17,7 +17,7 @@ use mln_gfx::gpu::{Gpu as _, GpuError, ResourceId, SamplerId, TextureId, Texture
 use mln_gfx::texture2d::SamplerState;
 use mln_gfx::types::{TextureFilterType, TextureWrapType};
 use mln_style::hash::HashMap;
-use mln_vulkan::{Overlay, OverlayTarget, ShaderStage, VulkanGpu, compile_glsl};
+use mln_vulkan::{Overlay, OverlayTarget, VulkanGpu};
 
 use crate::overlay::mesh::{self, VERTEX_STRIDE};
 use crate::overlay::{SharedPaint, init_painter};
@@ -27,38 +27,9 @@ type FreeSets = Rc<std::cell::RefCell<Vec<vk::DescriptorSet>>>;
 
 // `screen_size` is in points, as the vertices are. Vulkan's clip space has y
 // down, as egui's points have.
-const VERTEX_SHADER: &str = r"#version 450
-layout(location = 0) in vec2 in_pos;
-layout(location = 1) in vec2 in_uv;
-layout(location = 2) in vec4 in_color;
+const VERTEX_SHADER: &[u8] = include_bytes!("overlay.vert.spv");
 
-layout(location = 0) out vec2 frag_uv;
-layout(location = 1) out vec4 frag_color;
-
-layout(push_constant) uniform Constants {
-    vec2 screen_size;
-} constant;
-
-void main() {
-    gl_Position = vec4(2.0 * in_pos / constant.screen_size - 1.0, 0.0, 1.0);
-    frag_uv = in_uv;
-    frag_color = in_color;
-}
-";
-
-const FRAGMENT_SHADER: &str = r"#version 450
-layout(location = 0) in vec2 frag_uv;
-layout(location = 1) in vec4 frag_color;
-
-layout(location = 0) out vec4 out_color;
-
-layout(set = 0, binding = 0) uniform texture2D tex;
-layout(set = 0, binding = 1) uniform sampler tex_sampler;
-
-void main() {
-    out_color = frag_color * texture(sampler2D(tex, tex_sampler), frag_uv);
-}
-";
+const FRAGMENT_SHADER: &[u8] = include_bytes!("overlay.frag.spv");
 
 /// The descriptor sets of a pool, one for each of egui's textures.
 const POOL_SETS: u32 = 16;
@@ -216,14 +187,14 @@ impl Painter {
 
     /// The pipeline for `render_pass`.
     fn create_pipeline(&self, device: &ash::Device, render_pass: vk::RenderPass) -> Result<vk::Pipeline, String> {
-        let module = |stage: ShaderStage, source: &str| {
-            let spirv = compile_glsl(stage, source)?;
+        let module = |bytes: &[u8]| {
+            let spirv = ash::util::read_spv(&mut std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
             let create_info = vk::ShaderModuleCreateInfo::default().code(&spirv);
-            // SAFETY: the code is the SPIR-V module naga wrote.
+            // SAFETY: the offline generator validates both bundled modules.
             unsafe { device.create_shader_module(&create_info, None) }.map_err(|e| format!("shader module: {e}"))
         };
-        let vertex = module(ShaderStage::Vertex, VERTEX_SHADER)?;
-        let pipeline = module(ShaderStage::Fragment, FRAGMENT_SHADER).and_then(|fragment| {
+        let vertex = module(VERTEX_SHADER)?;
+        let pipeline = module(FRAGMENT_SHADER).and_then(|fragment| {
             let pipeline = self.create_vk_pipeline(device, render_pass, vertex, fragment);
             // SAFETY: a pipeline keeps nothing of the modules it was made
             // from.

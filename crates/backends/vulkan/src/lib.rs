@@ -2,8 +2,8 @@
 //! the `ash` bindings, with its shaders and the targets the renderer draws
 //! frames into.
 //!
-//! It allocates memory with gpu-allocator and compiles `mln_glsl`'s GLSL to
-//! SPIR-V with naga.
+//! Both map programs and plugins supply offline-compiled SPIR-V. The
+//! driver specializes the paint properties when creating a pipeline.
 //!
 //! A `RendererBackend` renders on a `Device`, which backends on any thread
 //! share, into an `OffscreenTarget`, a `SurfaceTarget`, a `BorrowedTarget` or
@@ -33,9 +33,9 @@ mod descriptor_set;
 pub mod device;
 pub mod exported_target;
 mod gpu;
+mod offline;
 mod pipeline_cache;
 mod renderer_backend;
-mod shaders;
 mod surface_resource;
 mod surface_target;
 mod vk_state;
@@ -58,9 +58,7 @@ pub use exported_target::{ExportedImages, ExportedTarget, VulkanExporter};
 pub use gpu::{ImportedImage, VulkanGpu};
 /// Frames drawn into textures of the library's and read back.
 pub type OffscreenTarget = mln_gfx::offscreen_target::OffscreenTarget<VulkanGpu>;
-pub use mln_glsl::Stage as ShaderStage;
 pub use renderer_backend::RendererBackend;
-pub use shaders::compile as compile_glsl;
 pub use surface_target::{HostSurface, Overlay, OverlayTarget, SurfaceTarget};
 
 #[cfg(test)]

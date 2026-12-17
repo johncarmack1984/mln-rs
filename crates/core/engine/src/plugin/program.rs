@@ -343,6 +343,12 @@ fn leak_block(b: ValidatedBlock) -> &'static Block {
 /// Validates a [`ProgramDesc`] and leaks a static [`Program`] usable by the GPU
 /// backends.
 pub fn create_program_static(desc: &ProgramDesc<'_>) -> Result<&'static Program> {
+    program_with_source(desc, None)
+}
+
+/// Supplies the offline compiler with the same layout the renderer uses.
+#[doc(hidden)]
+pub fn program_with_source(desc: &ProgramDesc<'_>, source: Option<&'static GlslSource>) -> Result<&'static Program> {
     if desc.name.is_empty() {
         return Err(Error::invalid_argument("program.name must not be empty"));
     }
@@ -517,7 +523,12 @@ pub fn create_program_static(desc: &ProgramDesc<'_>) -> Result<&'static Program>
         properties.push(p.to_owned());
     }
 
-    if desc.wgsl.is_none() && desc.msl.is_none() && desc.hlsl.is_none() && desc.glsl.is_none() && desc.glsl_es.is_none()
+    if desc.wgsl.is_none()
+        && desc.msl.is_none()
+        && desc.hlsl.is_none()
+        && source.is_none()
+        && desc.spirv.is_none()
+        && desc.glsl_es.is_none()
     {
         return Err(Error::invalid_argument(format!(
             "program '{}' must provide at least one shader source",
@@ -549,13 +560,8 @@ pub fn create_program_static(desc: &ProgramDesc<'_>) -> Result<&'static Program>
             desc.name
         )));
     }
-    if let Some(g) = desc.glsl
-        && (g.vertex.is_empty() || g.fragment.is_empty())
-    {
-        return Err(Error::invalid_argument(format!(
-            "program '{}' glsl source must provide non-empty vertex and fragment text",
-            desc.name
-        )));
+    if source.is_none() && desc.spirv.is_some_and(<[u8]>::is_empty) {
+        return Err(Error::invalid_argument("empty Vulkan shader pack"));
     }
     if let Some(es) = desc.glsl_es {
         if es.vertex.is_empty() || es.fragment.is_empty() {
@@ -692,14 +698,12 @@ pub fn create_program_static(desc: &ProgramDesc<'_>) -> Result<&'static Program>
             fragment: leak_slice(vec![leak_str(h.fragment.to_owned())]),
         })));
     }
-    if Sources::GLSL_ENABLED
-        && let Some(g) = desc.glsl
+    if let Some(source) = source {
+        sources = sources.glsl(source);
+    } else if Sources::SPIRV_ENABLED
+        && let Some(pack) = desc.spirv
     {
-        let leaked = Box::leak(Box::new(GlslSource {
-            vertex: leak_str(g.vertex.to_owned()),
-            fragment: leak_str(g.fragment.to_owned()),
-        }));
-        sources = sources.glsl(leaked);
+        sources = sources.spirv(leak_slice(pack.to_vec()));
     }
     if Sources::GLSL_ES_ENABLED
         && let Some(es) = desc.glsl_es
@@ -750,7 +754,8 @@ pub fn create_program_static(desc: &ProgramDesc<'_>) -> Result<&'static Program>
     })))
 }
 
-pub(crate) fn create_program(desc: &ProgramDesc<'_>) -> Result<PluginProgram> {
+/// Creates a handle for a validated plugin program.
+pub fn create_program(desc: &ProgramDesc<'_>) -> Result<PluginProgram> {
     let program = create_program_static(desc)?;
     Ok(PluginProgram::from_handle(Arc::new(EngineProgram { program })))
 }
@@ -759,7 +764,7 @@ pub(crate) fn create_program(desc: &ProgramDesc<'_>) -> Result<PluginProgram> {
 mod tests {
     use mln_plugin::{
         BlockMember, BufferDesc, GlslEsAttributePrecision, GlslEsMemberPrecision, GlslEsSource as PluginGlslEsSource,
-        GlslSource as PluginGlslSource, MslSource as PluginMslSource, WgslSource as PluginWgslSource,
+        MslSource as PluginMslSource, WgslSource as PluginWgslSource,
     };
 
     use super::*;
@@ -777,7 +782,7 @@ mod tests {
             wgsl: None,
             msl: None,
             hlsl: None,
-            glsl: None,
+            spirv: None,
             glsl_es: None,
         }
     }
@@ -802,7 +807,7 @@ mod tests {
         assert!(create_program_static(&desc).is_err());
 
         let mut desc = empty_program();
-        desc.glsl = Some(PluginGlslSource { vertex: "void main() {}", fragment: "" });
+        desc.spirv = Some(&[]);
         assert!(create_program_static(&desc).is_err());
 
         let mut desc = empty_program();

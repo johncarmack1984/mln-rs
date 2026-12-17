@@ -112,7 +112,7 @@ pub(crate) fn create_program(host: &Host<'_>) -> Result<Program> {
         hlsl: Some(crate::hlsl::IMAGE_PROCESS),
         #[cfg(not(windows))]
         hlsl: None,
-        glsl: Some(glsl::IMAGE_PROCESS),
+        spirv: mln_plugin::include_spirv!("shader.br"),
         glsl_es: Some(glsl::IMAGE_PROCESS_ES),
     })
 }

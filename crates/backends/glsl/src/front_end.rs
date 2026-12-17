@@ -2,45 +2,28 @@
 // programs' GLSL avoids: combined image samplers, `bool` members of buffers, precision
 // qualifiers and samplers as function parameters.
 
-use mln_gfx::shaders::glsl;
 use mln_gfx::shaders::program::Stage;
 use naga::valid::{Capabilities, ModuleInfo, ValidationFlags, Validator};
 
-use crate::prelude;
-
-/// The GLSL version every source is compiled as.
-const GLSL_VERSION: u32 = 450;
-
 /// Maps `stage` to naga's shader stage.
 #[must_use]
-pub fn naga_stage(stage: Stage) -> naga::ShaderStage {
+fn naga_stage(stage: Stage) -> naga::ShaderStage {
     match stage {
         Stage::Vertex => naga::ShaderStage::Vertex,
         Stage::Fragment => naga::ShaderStage::Fragment,
     }
 }
 
-/// The source of a stage: the version, the program's defines (`#define`
-/// lines), the engine's declarations, the program's declarations, the stage's
-/// prelude (which reads them), and the stage's source.
-pub(crate) fn compose(stage: Stage, defines: &str, engine: &str, declarations: &str, source: &str) -> String {
-    let (prefix, helpers, extra) = match stage {
-        Stage::Vertex => (prelude::VERTEX, glsl::VERTEX, prelude::UNPACK),
-        Stage::Fragment => (prelude::FRAGMENT, glsl::FRAGMENT, ""),
-    };
-    format!("#version {GLSL_VERSION}\n{defines}\n{engine}{declarations}{prefix}{helpers}{extra}\n{source}")
-}
-
 /// A stage that naga parsed and validated, with the entry point `main`.
 #[derive(Debug)]
-pub struct Module {
-    pub module: naga::Module,
-    pub info: ModuleInfo,
+pub(crate) struct Module {
+    pub(crate) module: naga::Module,
+    pub(crate) info: ModuleInfo,
 }
 
 impl Module {
     /// Parses and validates GLSL, such as a [`compose`](crate::compose)d stage.
-    pub fn parse(stage: Stage, source: &str) -> Result<Module, String> {
+    pub(crate) fn parse(stage: Stage, source: &str) -> Result<Module, String> {
         let module = parse(stage, source)?;
         // Not the uniformity of control flow: it is WGSL's rule for
         // derivatives, which GLSL doesn't have.
@@ -51,7 +34,6 @@ impl Module {
     }
 
     /// The resources the entry point uses.
-    #[cfg(test)]
     pub(crate) fn resources(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
         let uses = self.info.get_entry_point(0);
         self.module

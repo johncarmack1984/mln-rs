@@ -6,21 +6,21 @@ use mln_plugin::{
     CollisionItem, CollisionShape, CollisionShapeKind, Color, ColorMode, Composite, CrsBounds, CrsPoint, CullFaceMode,
     CullFaceSide, CullFaceWinding, D3d12Encoder, D3d12Pass, DepthMode, DistanceMetric, DrawMode, DrawOptions,
     DrawRange, Error, Evaluation, ExprCapabilities, ExprParams, ExprType, FeatureId, FeatureType, FrameInfo,
-    GlslEsAttributePrecision, GlslEsMemberPrecision, GlslEsSource, GlslPrecision, GlslSource, GpuEnd, GroundFrame,
-    ImageAlpha, LatLng, LayerBlend, LayerDesc, LayerInput, LendAt, LendEncoder, LendFrame, LendPass, LendStage,
-    LightAnchor, LightInfo, MapMode, MemberPlace, MetalEncoder, MetalPass, MslSource, OpenGlEncoder, OpenGlPass,
-    OverlapMode, PlacementItemState, PlacementParams, PointI16, ProgramDesc, ProjectedPoint, ProjectionDesc,
-    ProjectionUbo, ProjectionUniforms, ProjectionVariant, PropertyDefault, PropertyDesc, PropertyScope, RenderBackend,
-    ResourceUse, SamplerState, ScreenPoint, ShaderStages, ShadowFrameReceiver, ShadowParams, ShadowTileReceiver,
-    SharedTargetInfo, Status, StyleImageInfo, SubLayer, TerrainMode, TextureChannelType, TextureDesc, TextureFilter,
-    TextureFormat, TextureRead, TextureWrap, TileId, TileMatrixSet, TileOrder, TileTransform, Variants, Vec2, ViewInfo,
+    GlslEsAttributePrecision, GlslEsMemberPrecision, GlslEsSource, GlslPrecision, GpuEnd, GroundFrame, ImageAlpha,
+    LatLng, LayerBlend, LayerDesc, LayerInput, LendAt, LendEncoder, LendFrame, LendPass, LendStage, LightAnchor,
+    LightInfo, MapMode, MemberPlace, MetalEncoder, MetalPass, MslSource, OpenGlEncoder, OpenGlPass, OverlapMode,
+    PlacementItemState, PlacementParams, PointI16, ProgramDesc, ProjectedPoint, ProjectionDesc, ProjectionUbo,
+    ProjectionUniforms, ProjectionVariant, PropertyDefault, PropertyDesc, PropertyScope, RenderBackend, ResourceUse,
+    SamplerState, ScreenPoint, ShaderStages, ShadowFrameReceiver, ShadowParams, ShadowTileReceiver, SharedTargetInfo,
+    Status, StyleImageInfo, SubLayer, TerrainMode, TextureChannelType, TextureDesc, TextureFilter, TextureFormat,
+    TextureRead, TextureWrap, TileId, TileMatrixSet, TileOrder, TileTransform, Variants, Vec2, ViewInfo,
     VulkanContextDescriptor, VulkanEncoder, VulkanPass, WebGpuEncoder, WgslSource,
 };
 use mln_plugin_abi::json::{
     AttributeDescJson, AttributeFormatJson, BlockDescJson, BlockMemberJson, BlockMemberTypeJson, BufferDescJson,
     BufferKindJson, CrsBoundsJson, CrsPointJson, DistanceMetricJson, ExprCapabilityJson, ExprParamsJson, ExprTypeJson,
-    GlslEsAttributePrecisionJson, GlslEsMemberPrecisionJson, GlslEsSourceJson, GlslPrecisionJson, GlslSourceJson,
-    HlslSourceJson, LayerDescJson, LayerInputJson, MemberPlaceJson, MslSourceJson, ProgramDescJson, ProjectionDescJson,
+    GlslEsAttributePrecisionJson, GlslEsMemberPrecisionJson, GlslEsSourceJson, GlslPrecisionJson, HlslSourceJson,
+    LayerDescJson, LayerInputJson, MemberPlaceJson, MslSourceJson, ProgramDescJson, ProjectionDescJson,
     ProjectionModeJson, PropertyDefaultJson, PropertyDescJson, PropertyScopeJson, ResourceUseFlagJson,
     ShaderStagesJson, TerrainModeJson, TextureDescJson, TextureReadJson, TileMatrixSetJson, TileOrderJson,
     VariantsJson, WgslSourceJson,
@@ -875,7 +875,7 @@ pub(crate) fn program_desc_to_json(desc: &ProgramDesc<'_>) -> ProgramDescJson {
             vertex: h.vertex.to_owned(),
             fragment: h.fragment.to_owned(),
         }),
-        glsl: desc.glsl.map(glsl_source_to_json),
+        spirv: desc.spirv.map(<[u8]>::to_vec),
         glsl_es: desc.glsl_es.map(glsl_es_source_to_json),
     }
 }
@@ -1006,10 +1006,6 @@ fn msl_source_to_json(m: MslSource<'_>) -> MslSourceJson {
         source: m.source.to_owned(),
         fast_math: m.fast_math,
     }
-}
-
-fn glsl_source_to_json(g: GlslSource<'_>) -> GlslSourceJson {
-    GlslSourceJson { vertex: g.vertex.to_owned(), fragment: g.fragment.to_owned() }
 }
 
 const fn glsl_precision_to_json(p: GlslPrecision) -> GlslPrecisionJson {

@@ -27,5 +27,6 @@ pub static RASTER: Program = Program {
         .msl(&msl::RASTER)
         .hlsl(&hlsl::RASTER)
         .glsl(&glsl::RASTER)
+        .spirv(mln_gfx::include_spirv!("../../spirv/RasterShader.br"))
         .glsl_es(&glsl::RASTER_ES),
 };

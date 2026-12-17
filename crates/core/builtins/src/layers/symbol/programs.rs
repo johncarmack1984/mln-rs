@@ -76,6 +76,7 @@ pub static SYMBOL_ICON: Program = Program {
         .msl(&msl::SYMBOL_ICON)
         .hlsl(&hlsl::SYMBOL_ICON)
         .glsl(&glsl::SYMBOL_ICON)
+        .spirv(mln_gfx::include_spirv!("../../spirv/SymbolIconShader.br"))
         .glsl_es(&glsl::SYMBOL_ICON_ES),
 };
 
@@ -108,6 +109,7 @@ pub static SYMBOL_SDF: Program = Program {
         .msl(&msl::SYMBOL_SDF)
         .hlsl(&hlsl::SYMBOL_SDF)
         .glsl(&glsl::SYMBOL_SDF)
+        .spirv(mln_gfx::include_spirv!("../../spirv/SymbolSDFShader.br"))
         .glsl_es(&glsl::SYMBOL_SDF_ES),
 };
 
@@ -139,5 +141,6 @@ pub static SYMBOL_TEXT_AND_ICON: Program = Program {
         .msl(&msl::SYMBOL_TEXT_AND_ICON)
         .hlsl(&hlsl::SYMBOL_TEXT_AND_ICON)
         .glsl(&glsl::SYMBOL_TEXT_AND_ICON)
+        .spirv(mln_gfx::include_spirv!("../../spirv/SymbolTextAndIconShader.br"))
         .glsl_es(&glsl::SYMBOL_TEXT_AND_ICON_ES),
 };

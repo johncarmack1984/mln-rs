@@ -110,6 +110,16 @@ jobs:
         run: |
           rustup toolchain install --profile minimal --no-self-update
 
+      # Precompile the gitignored Vulkan SPIR-V packs so `cargo package` and
+      # `cargo publish` bundle them into the published crates via
+      # `package.include`.
+      - name: Generate Vulkan SPIR-V packs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends glslc spirv-tools
+          RUSTFLAGS="--cfg mln_generate_spirv" cargo run --locked -q -p mln-rs-spirv
+          test -z "$(git status --porcelain --untracked-files=all)"
+
       # The version, and the packages to publish: all but the publish = false
       # ones.
       - name: Version
@@ -131,7 +141,7 @@ jobs:
             args+=("--package=$package")
           done
           log="$RUNNER_TEMP/package.log"
-          cargo package --locked --color never "${args[@]}" 2>&1 | tee "$log"
+          cargo package --locked --allow-dirty --color never "${args[@]}" 2>&1 | tee "$log"
           order=$(sed -nE 's/^ *Packaging ([^ ]+) v.*/\1/p' "$log" | xargs)
           if [[ $(xargs -n1 <<< "$order" | sort | xargs) != $(xargs -n1 <<< "$PACKAGES" | sort | xargs) ]]; then
             echo "::error::cargo package packaged \"$order\", not the packages \"$PACKAGES\"."
@@ -169,7 +179,7 @@ jobs:
             else
               token=$ACCOUNT_TOKEN
             fi
-            CARGO_REGISTRY_TOKEN=$token cargo publish --locked --no-verify --package "$package"
+            CARGO_REGISTRY_TOKEN=$token cargo publish --locked --no-verify --allow-dirty --package "$package"
           done
 
       # The release notes are the version's section of CHANGELOG.md, which

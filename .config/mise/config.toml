@@ -67,6 +67,13 @@ all_compile = false
 "brew:vulkan-loader" = { version = "latest", os = "macos" }
 "brew:vulkan-validationlayers" = { version = "latest", os = "macos" }
 "brew:vulkan-headers" = { version = "latest", os = "macos" }
+# Vulkan SPIR-V compiler and validator (`glslc`, `spirv-opt`, `spirv-val`) for
+# `deps.spirv` (`tools/spirv`).
+"brew:shaderc" = { version = "latest", os = "macos" }
+"brew:spirv-tools" = { version = "latest", os = "macos" }
+"apt:glslc" = { version = "latest", os = "linux" }
+"apt:spirv-tools" = { version = "latest", os = "linux" }
+"winget:KhronosGroup.VulkanSDK" = { version = "1.4.363.0", os = "windows" }
 
 # The browser demo's packages (examples/web/package.json). A CACHEDIR.TAG keeps
 # devices-cli from copying node_modules to a device with the root package's
@@ -113,6 +120,48 @@ outputs = [
 # again.
 run = "mise run --no-deps deps:style-spec"
 
+# Compiled Vulkan SPIR-V packs (`tools/spirv`), generated with `glslc`,
+# `spirv-opt`, and `spirv-val` (`mise bootstrap packages apply`). Git ignores
+# the packs; `cargo package` and `cargo publish` bundle them into the published
+# crates through `package.include`.
+[deps.spirv]
+auto = true
+description = "Compile Vulkan GLSL into SPIR-V packs with glslc, spirv-opt, and spirv-val"
+sources = [
+  ".config/mise/tasks/deps/spirv",
+  "crates/core/gfx/src/shaders/**/*.rs",
+  "crates/core/engine/src/shaders/**/*.rs",
+  "crates/core/engine/src/render/**/glsl.rs",
+  "crates/core/engine/src/render/**/programs.rs",
+  "crates/core/engine/src/render/**/ubo.rs",
+  "crates/core/builtins/src/shaders.rs",
+  "crates/core/builtins/src/conformance/*.rs",
+  "crates/core/builtins/src/layers/**/glsl.rs",
+  "crates/core/builtins/src/layers/**/programs.rs",
+  "crates/core/builtins/src/layers/**/ubo.rs",
+  "crates/backends/glsl/src/**/*.rs",
+  "crates/plugins/*/src/glsl.rs",
+  "crates/plugins/*/src/program.rs",
+  "crates/plugins/*/src/shaders.rs",
+  "examples/desktop/src/overlay.vert",
+  "examples/desktop/src/overlay.frag",
+  "ffi/plugin-c/examples/quad.vert",
+  "ffi/plugin-c/examples/quad.frag",
+  "tools/spirv/src/**/*.rs",
+]
+outputs = [
+  "tools/spirv/.generated",
+  "crates/core/engine/src/spirv/SkyShader.br",
+  "crates/core/builtins/src/spirv/FillShader.br",
+  "crates/plugins/gltf/src/shader.br",
+  "examples/desktop/src/overlay.vert.spv",
+  "examples/desktop/src/overlay.frag.spv",
+  "ffi/plugin-c/examples/quad.br",
+]
+# A task, so that bash runs it on Windows too, without running the providers
+# again.
+run = "mise run --no-deps deps:spirv"
+
 # Prebuilt ANGLE (libEGL.dylib, libGLESv2.dylib, headers) for macOS OpenGL
 # tests and the C ABI suite (`mise deps install angle` / `mise run deps:angle`).
 # libmaplibre_native_c links none of it.
@@ -137,7 +186,7 @@ angle = "{{ xdg_cache_home }}/mln-rs/angle-{{ vars.angle_version }}"
 
 [hooks]
 # Nightly rustfmt for dprint and rust-src for builds of std.
-postinstall = "mise run install-nightly"
+postinstall = "mise run --no-deps install-nightly"
 
 [env]
 # In CI (CI set), warnings are errors and a panic prints its backtrace, unless
@@ -192,7 +241,11 @@ run = [
 
 [tasks."ci:package"]
 description = "Run what CI's package job runs when a change can change the packages"
-run = ["mise run package", "mise run ci:assert-clean"]
+run = [
+  "mise run ci:assert-clean",
+  "mise run package",
+  "mise run ci:assert-clean",
+]
 
 [tasks.docs]
 description = "Build the API docs as docs.rs does; `--open` opens them"
@@ -208,6 +261,10 @@ run_windows = "cargo doc --no-deps --workspace {{ usage.args | default(value=[])
 [tasks."generate:c-abi"]
 description = "Regenerate the C library's bindings (ffi/c/src/generated) and the C plugin adapter's (ffi/plugin-c/src/sys/generated.rs) from its headers"
 run = "cargo run -q -p mln-rs-c-abi-gen"
+
+[tasks."generate:spirv"]
+description = "Compile Vulkan GLSL with glslc, spirv-opt, and spirv-val"
+run = "mise run --no-deps deps:spirv"
 
 # From the files of deps.ucd, which it downloads first if `mise deps` hasn't.
 [tasks."generate:unicode-tables"]

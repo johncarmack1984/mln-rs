@@ -32,5 +32,6 @@ pub static COLOR_RELIEF: Program = Program {
         .msl(&msl::COLOR_RELIEF)
         .hlsl(&hlsl::COLOR_RELIEF)
         .glsl(&glsl::COLOR_RELIEF)
+        .spirv(mln_gfx::include_spirv!("../../spirv/ColorReliefShader.br"))
         .glsl_es(&glsl::COLOR_RELIEF_ES),
 };

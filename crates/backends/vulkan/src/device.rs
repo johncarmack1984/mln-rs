@@ -27,10 +27,6 @@ use crate::pipeline_cache::{DevicePipelineCache, Persistence};
 
 const VALIDATION_LAYER: &CStr = c"VK_LAYER_KHRONOS_validation";
 
-/// The device extension for the storage class naga's SPIR-V declares its
-/// storage buffers with, which Vulkan 1.0 doesn't have.
-const STORAGE_BUFFER_STORAGE_CLASS: &CStr = c"VK_KHR_storage_buffer_storage_class";
-
 /// `VK_OHOS_surface`, `OpenHarmony`'s surface extension, which ash lacks.
 pub const OHOS_SURFACE: &CStr = c"VK_OHOS_surface";
 
@@ -670,16 +666,10 @@ impl std::fmt::Debug for Device {
     }
 }
 
-/// The queue families of `candidate` that render, if it has the extensions
-/// `required` names.
-fn graphics_queue_family(instance: &ash::Instance, candidate: vk::PhysicalDevice, required: &[&CStr]) -> Option<u32> {
+/// The first graphics queue family of `candidate`.
+fn graphics_queue_family(instance: &ash::Instance, candidate: vk::PhysicalDevice) -> Option<u32> {
     // SAFETY: `candidate` is a physical device of `instance`.
     unsafe {
-        let available = instance.enumerate_device_extension_properties(candidate).ok()?;
-        let available = extension_names(&available);
-        if !required.iter().all(|name| available.contains(name)) {
-            return None;
-        }
         instance
             .get_physical_device_queue_family_properties(candidate)
             .iter()
@@ -884,7 +874,6 @@ impl Device {
         if gpus.is_empty() {
             return Err(Error::unsupported("No Vulkan compatible GPU found"));
         }
-        let required = [STORAGE_BUFFER_STORAGE_CLASS];
         let candidates: Vec<vk::PhysicalDevice> = match selector {
             Selector::Index(index) => {
                 let count = gpus.len();
@@ -918,7 +907,7 @@ impl Device {
         };
         let (physical_device, queue_family_index) = candidates
             .iter()
-            .find_map(|&gpu| graphics_queue_family(instance, gpu, &required).map(|family| (gpu, family)))
+            .find_map(|&gpu| graphics_queue_family(instance, gpu).map(|family| (gpu, family)))
             .ok_or_else(|| Error::unsupported("No suitable GPU found"))?;
 
         // SAFETY: plain queries of the physical device.
@@ -944,7 +933,7 @@ impl Device {
             ash::khr::portability_subset::NAME,
             ash::ext::metal_objects::NAME,
         ];
-        let mut extensions: Vec<&'static CStr> = vec![STORAGE_BUFFER_STORAGE_CLASS];
+        let mut extensions: Vec<&'static CStr> = Vec::new();
         extensions.extend(optional.iter().filter(|name| available.contains(name)));
         // Exported rings: opaque file descriptors, and dmabufs, whose
         // modifiers need VK_KHR_image_format_list before Vulkan 1.2.

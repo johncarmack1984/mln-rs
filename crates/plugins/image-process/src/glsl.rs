@@ -1,13 +1,13 @@
 //! The GLSL (for Vulkan, OpenGL, and OpenGL ES) of the passes'
 //! program.
 
-use mln_plugin::{GlslEsSource, GlslSource};
+use mln_plugin::GlslEsSource;
 
 /// Every value at `highp`, the textures too: a scratch pass's are half
 /// floats.
 const HIGHP_SAMPLERS: &[&str] = &["image", "other", "original"];
 
-pub(crate) const IMAGE_PROCESS: GlslSource<'static> = GlslSource {
+pub(crate) const IMAGE_PROCESS_ES: GlslEsSource<'static> = GlslEsSource {
     vertex: r"
 void main() {
     gl_Position = vec4(vec2(a_pos) * 2.0 - 1.0, 0.0, 1.0);
@@ -272,11 +272,6 @@ void main() {
     fragColor = c;
 }
 ",
-};
-
-pub(crate) const IMAGE_PROCESS_ES: GlslEsSource<'static> = GlslEsSource {
-    vertex: IMAGE_PROCESS.vertex,
-    fragment: IMAGE_PROCESS.fragment,
     member_precisions: &[],
     attribute_precisions: &[],
     highp_samplers: HIGHP_SAMPLERS,

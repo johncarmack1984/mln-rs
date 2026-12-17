@@ -19,10 +19,15 @@
         # come from mise (.config/mise/config.toml); this adds the C toolchain,
         # for the crates that compile C, and the libraries.
         default = pkgs.mkShell {
-          # tools/c-abi-test builds the C ABI suite with
-          # CMake, against the Vulkan headers and loader, and for its OpenGL
-          # preset EGL and OpenGL ES (libglvnd).
-          packages = [ pkgs.cmake ];
+          # tools/c-abi-test builds the C ABI suite with CMake against the Vulkan
+          # headers and loader, and for its OpenGL preset EGL and OpenGL ES
+          # (libglvnd). shaderc (`glslc`) and spirv-tools (`spirv-opt`,
+          # `spirv-val`) compile Vulkan GLSL into SPIR-V packs (`deps.spirv`).
+          packages = [
+            pkgs.cmake
+            pkgs.shaderc
+            pkgs.spirv-tools
+          ];
 
           # sqlite-wasm-rs compiles SQLite for wasm32 (`mise run check:wasm`)
           # through the cc crate, which reads these before CC (gcc here).

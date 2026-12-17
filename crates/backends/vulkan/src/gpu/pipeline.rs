@@ -1,6 +1,4 @@
-//! Shader compilation, render pass/framebuffer caching, and graphics pipeline creation for Vulkan.
-
-use std::fmt::Write as _;
+//! Shader modules, render pass/framebuffer caching, and graphics pipeline creation for Vulkan.
 
 use ash::vk;
 use mln_gfx::Size;
@@ -13,35 +11,35 @@ use mln_gfx::gpu::{
 use mln_gfx::prepared::Prepared;
 use mln_gfx::shaders::layout::{self, DescriptorSetType};
 use mln_gfx::types::CompareFunction;
-use mln_glsl::Stage;
 
 use super::helpers::{clear_color, vk_error};
 use super::{AttachmentKey, FramebufferKey, RenderPassKey, Shader, VulkanGpu};
-use crate::{shaders, vk_state};
+use crate::{offline, vk_state};
 
 impl VulkanGpu {
-    /// Compiles the program of `key`.
-    pub(super) fn compile(&self, key: &ShaderKey) -> Result<Shader, GpuError> {
+    /// Loads the stage pair and builds the binding table for `key`.
+    pub(super) fn load_shader(&self, key: &ShaderKey) -> Result<Shader, GpuError> {
         let program = key.program();
         let name = program.name;
-        let source = program.sources.glsl.ok_or_else(|| GpuError::Unsupported(format!("{name} has no GLSL")))?;
-        let defines = defines(key);
-
+        let invalid = |e: String| GpuError::Invalid(format!("{name}: {e}"));
+        let stages = offline::load(key).map_err(invalid)?;
         let mut bindings: [Vec<(u32, layout::Resource)>; DescriptorSetType::COUNT] = Default::default();
-        let mut reads: Vec<ShaderBinding> = Vec::new();
+        let mut reads = Vec::new();
         let mut bind = |kind: DescriptorSetType, binding, resource, size| {
-            let set_bindings = &mut bindings[kind as usize];
-            if !set_bindings.contains(&(binding, resource)) {
-                set_bindings.push((binding, resource));
+            let set = &mut bindings[kind as usize];
+            if !set.contains(&(binding, resource)) {
+                set.push((binding, resource));
             }
-            let shader_binding = match resource {
+            let read = match resource {
                 layout::Resource::Buffer(id) => ShaderBinding::Buffer { id, min_size: size },
                 layout::Resource::Texture(slot) | layout::Resource::Sampler(slot) => {
                     ShaderBinding::Texture { slot, depth_compare: program.is_depth_compare(slot) }
                 }
             };
-            ShaderBinding::merge(&mut reads, shader_binding);
+            ShaderBinding::merge(&mut reads, read);
         };
+        let mut unused = Vec::new();
+        let mut uniforms = None;
         for buffer in key.buffers() {
             let (kind, binding) = layout::buffer_binding(&buffer)
                 .ok_or_else(|| GpuError::Invalid(format!("{name}: no binding for {}", buffer.name)))?;
@@ -63,38 +61,30 @@ impl VulkanGpu {
                 );
             }
         }
-        let mut modules = Vec::with_capacity(2);
-        let destroy = |modules: &[vk::ShaderModule]| {
-            // SAFETY: no pipeline is made from them yet.
-            unsafe {
-                for &module in modules {
-                    self.vk().destroy_shader_module(module, None);
+        if !program.properties.is_empty() {
+            uniforms = Some(key.uniform_mask());
+            for (location, _, attribute) in program.locations() {
+                if key.includes(attribute.variants) && !key.reads(attribute) {
+                    unused.push((location as u32, vk_state::format(attribute.format)));
                 }
             }
+        }
+        let create = |words: &[u32]| {
+            let info = vk::ShaderModuleCreateInfo::default().code(words);
+            // SAFETY: the pack contains validated SPIR-V for this program and stage.
+            unsafe { self.vk().create_shader_module(&info, None) }.map_err(vk_error(name))
         };
-        for stage in [Stage::Vertex, Stage::Fragment] {
-            let result = shaders::compose(source, program, stage, &defines)
-                .and_then(|composed| shaders::compile_program(stage, &composed))
-                .map_err(|error| GpuError::Invalid(format!("{name}: {error}")))
-                .and_then(|compiled| {
-                    let create_info = vk::ShaderModuleCreateInfo::default().code(&compiled.spirv);
-                    // SAFETY: the code is the SPIR-V module naga wrote.
-                    unsafe { self.vk().create_shader_module(&create_info, None) }.map_err(vk_error(name))
-                });
-            match result {
-                Ok(module) => modules.push(module),
-                Err(error) => {
-                    destroy(&modules);
-                    return Err(error);
-                }
-            }
+        let vertex = create(&stages.vertex)?;
+        let fragment = create(&stages.fragment).inspect_err(|_| {
+            // SAFETY: no pipeline uses this module yet.
+            unsafe { self.vk().destroy_shader_module(vertex, None) };
+        })?;
+        for set in &mut bindings {
+            set.sort_unstable_by_key(|&(binding, _)| binding);
         }
-        for set_bindings in &mut bindings {
-            set_bindings.sort_unstable_by_key(|&(binding, _)| binding);
-        }
-        self.device.set_debug_name(modules[0], &format!("{name}.vert"));
-        self.device.set_debug_name(modules[1], &format!("{name}.frag"));
-        Ok(Shader { program, vertex: modules[0], fragment: modules[1], bindings, reads })
+        self.device.set_debug_name(vertex, &format!("{name}.vert"));
+        self.device.set_debug_name(fragment, &format!("{name}.frag"));
+        Ok(Shader { program, vertex, fragment, bindings, reads, uniforms, unused })
     }
 
     /// The render pass of `key`, made on first use.
@@ -260,6 +250,20 @@ impl VulkanGpu {
                 );
             }
         }
+        // Vulkan requires a binding for each input declared in SPIR-V,
+        // including those whose uses specialize away.
+        if !shader.unused.is_empty() {
+            let slot = input_bindings.len() as u32;
+            input_bindings.push(vk::VertexInputBindingDescription::default().binding(slot));
+            for &(location, format) in &shader.unused {
+                if !input_attributes.iter().any(|a| a.location == location) {
+                    input_attributes.push(
+                        vk::VertexInputAttributeDescription::default().location(location).binding(slot).format(format),
+                    );
+                }
+            }
+        }
+        let uniforms = shader.uniforms;
         let (name, vertex, fragment) = (shader.program.name, shader.vertex, shader.fragment);
         let render_pass = self.compatible_render_pass(desc.targets)?;
         Ok(PipelineInputs {
@@ -270,6 +274,7 @@ impl VulkanGpu {
             has_color: desc.targets.color.is_some(),
             has_depth_stencil: desc.targets.depth_stencil.is_some(),
             dynamic_line_width: self.line_widths.is_some(),
+            uniforms,
             vertex,
             fragment,
             render_pass,
@@ -393,6 +398,7 @@ pub(super) struct PipelineInputs {
     has_depth_stencil: bool,
     /// Whether draws set the line width.
     dynamic_line_width: bool,
+    uniforms: Option<u32>,
     vertex: vk::ShaderModule,
     fragment: vk::ShaderModule,
     render_pass: vk::RenderPass,
@@ -486,7 +492,7 @@ pub(super) fn build_pipeline(
     let dynamic_states = &dynamic_states[..4 + usize::from(inputs.dynamic_line_width)];
     let dynamic_state = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(dynamic_states);
 
-    let shader_stages = [
+    let mut shader_stages = [
         vk::PipelineShaderStageCreateInfo::default()
             .stage(vk::ShaderStageFlags::VERTEX)
             .module(inputs.vertex)
@@ -496,6 +502,14 @@ pub(super) fn build_pipeline(
             .module(inputs.fragment)
             .name(c"main"),
     ];
+    let entries = [vk::SpecializationMapEntry::default().constant_id(0).size(size_of::<u32>())];
+    let specialization;
+    if let Some(mask) = &inputs.uniforms {
+        specialization = vk::SpecializationInfo::default().map_entries(&entries).data(bytemuck::bytes_of(mask));
+        for stage in &mut shader_stages {
+            *stage = stage.specialization_info(&specialization);
+        }
+    }
     let create_info = vk::GraphicsPipelineCreateInfo::default()
         .stages(&shader_stages)
         .vertex_input_state(&vertex_input_state)
@@ -513,13 +527,4 @@ pub(super) fn build_pipeline(
     let pipeline = unsafe { device.create_graphics_pipelines(cache, &[create_info], None) }
         .map_err(|(_, error)| vk_error(&format!("{name} pipeline"))(error))?[0];
     Ok(pipeline)
-}
-
-/// The `#define` lines of `key`'s defines.
-pub(super) fn defines(key: &ShaderKey) -> String {
-    let mut defines = String::new();
-    for (name, value) in &key.define_values() {
-        let _ = writeln!(defines, "#define {name} {value}");
-    }
-    defines
 }

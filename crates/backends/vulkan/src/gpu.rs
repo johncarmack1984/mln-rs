@@ -33,10 +33,9 @@ use mln_gfx::shaders::program::Program;
 use mln_gfx::texture2d::SamplerState;
 use mln_gfx::types::{TextureFilterType, TextureWrapType};
 use mln_gfx::util_hash::HashMap;
-use mln_glsl::Stage;
 
 use self::helpers::{aspect, levels, memory_barrier, ownership_barrier, resting_layout, texture_info, vk_error};
-use self::pipeline::{build_pipeline, defines};
+use self::pipeline::build_pipeline;
 use crate::allocation::{BufferAllocation, ImageAllocation, transition_image};
 use crate::custom_layer::{CustomLayerEncoder, CustomLayerPass};
 use crate::descriptor_set::{
@@ -44,7 +43,7 @@ use crate::descriptor_set::{
     build_pipeline_layout,
 };
 use crate::device::Device;
-use crate::shaders;
+use crate::offline;
 
 /// The sets each descriptor pool starts with room for.
 const DESCRIPTOR_POOL_SIZE: u32 = 256;
@@ -162,6 +161,10 @@ pub(crate) struct Shader {
     bindings: [Vec<(u32, layout::Resource)>; DescriptorSetType::COUNT],
     /// What its stages read from its bindings.
     reads: Vec<ShaderBinding>,
+    /// Bit i selects the uniform for property i in the offline stages.
+    uniforms: Option<u32>,
+    /// Inputs present in SPIR-V but unused by this specialization.
+    unused: Vec<(u32, vk::Format)>,
 }
 
 impl Shader {
@@ -178,6 +181,7 @@ impl Shader {
 struct Pipeline {
     pipeline: vk::Pipeline,
     tags: PipelineTags,
+    placeholder: bool,
 }
 
 /// A resource a descriptor set binds.
@@ -296,6 +300,7 @@ struct OpenPass {
     /// [`Gpu::clear_stencil`] clears.
     has_stencil: bool,
     sets: [vk::DescriptorSet; DescriptorSetType::COUNT],
+    placeholder_slot: Option<u32>,
 }
 
 impl OpenPass {
@@ -303,6 +308,7 @@ impl OpenPass {
     fn forget_state(&mut self) {
         self.state.forget();
         self.sets = [vk::DescriptorSet::null(); DescriptorSetType::COUNT];
+        self.placeholder_slot = None;
     }
 }
 
@@ -424,7 +430,9 @@ impl VulkanGpu {
             raw,
             &mut allocator,
             256,
-            vk::BufferUsageFlags::UNIFORM_BUFFER | vk::BufferUsageFlags::STORAGE_BUFFER,
+            vk::BufferUsageFlags::UNIFORM_BUFFER
+                | vk::BufferUsageFlags::STORAGE_BUFFER
+                | vk::BufferUsageFlags::VERTEX_BUFFER,
             MemoryLocation::GpuOnly,
             "Gpu_PlaceholderBuffer",
         )
@@ -1817,7 +1825,7 @@ impl Gpu for VulkanGpu {
     }
 
     fn create_shader(&mut self, key: &ShaderKey) -> Result<ShaderId, GpuError> {
-        let shader = self.compile(key)?;
+        let shader = self.load_shader(key)?;
         Ok(self.shaders.insert(shader))
     }
 
@@ -1825,39 +1833,21 @@ impl Gpu for VulkanGpu {
         true
     }
 
-    /// Compiles the stages to SPIR-V on the job's thread, into the
-    /// process's stages (`shaders::compile_program`), which the shader's
-    /// modules are made of.
+    /// Warm the same cache that `create_shader` reads. Errors are reported
+    /// there, on the thread requesting the shader.
     fn prepare_shader(&mut self, key: &ShaderKey) -> Option<CompileJob> {
-        let program = key.program();
-        let source = program.sources.glsl?;
-        let defines = defines(key);
+        let key = key.clone();
         Some(Box::new(move || {
-            // A stage that fails or panics here fails as the shader's
-            // compile again, on the thread that makes it.
-            if std::panic::catch_unwind(|| {
-                for stage in [Stage::Vertex, Stage::Fragment] {
-                    if let Ok(composed) = shaders::compose(source, program, stage, &defines) {
-                        let _ = shaders::compile_program(stage, &composed);
-                    }
-                }
-            })
-            .is_err()
-            {
-                tracing::error!(
-                    target: crate::log_target::RENDER,
-                    program = program.name,
-                    "A prepared Vulkan shader compile panicked; create_shader compiles it"
-                );
-            }
+            let _ = offline::load(&key);
         }))
     }
 
     fn create_pipeline(&mut self, desc: &PipelineDesc<'_>) -> Result<PipelineId, GpuError> {
+        let placeholder = !self.shaders.require(desc.shader)?.unused.is_empty();
         let pipeline = self.create_vk_pipeline(desc)?;
         let layout = self.layout_tags.tag(desc.shader, desc.vertex_buffers);
         let tags = PipelineTags { shader: desc.shader, layout, targets: desc.targets };
-        Ok(self.dependents.insert_pipeline(&mut self.pipelines, desc.shader, Pipeline { pipeline, tags }))
+        Ok(self.dependents.insert_pipeline(&mut self.pipelines, desc.shader, Pipeline { pipeline, tags, placeholder }))
     }
 
     fn prepares_pipelines(&self) -> bool {
@@ -2021,6 +2011,7 @@ impl Gpu for VulkanGpu {
                 .and_then(|attachment| self.textures.get(attachment.texture))
                 .is_some_and(|texture| texture.format.has_stencil()),
             sets: [vk::DescriptorSet::null(); DescriptorSetType::COUNT],
+            placeholder_slot: None,
         });
         Ok(())
     }
@@ -2078,6 +2069,18 @@ impl Gpu for VulkanGpu {
                 }
                 device.cmd_bind_index_buffer(command_buffer, geometry.index_buffer, 0, vk::IndexType::UINT16);
             }
+        }
+        let next = geometry.buffers.len() as u32;
+        if open.placeholder_slot.is_some_and(|slot| slot < next) {
+            open.placeholder_slot = None;
+        }
+        if pipeline.placeholder && open.placeholder_slot != Some(next) {
+            // The zero-stride binding follows the geometry. A subsequent
+            // geometry with more buffers can overwrite it.
+            unsafe {
+                device.cmd_bind_vertex_buffers(command_buffer, next, &[self.placeholder_buffer.buffer()], &[0]);
+            }
+            open.placeholder_slot = Some(next);
         }
         let changes = open.state.update_dynamic(draw.dynamic);
         let extent = open.extent;

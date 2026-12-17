@@ -25,6 +25,7 @@ pub static VERTEX_TEXEL: Program = Program {
         .msl(&msl::VERTEX_TEXEL)
         .hlsl(&hlsl::VERTEX_TEXEL)
         .glsl(&glsl::VERTEX_TEXEL)
+        .spirv(mln_gfx::include_spirv!("../spirv/VertexTexelShader.br"))
         .glsl_es(&glsl::VERTEX_TEXEL_ES),
 };
 
@@ -55,6 +56,7 @@ pub static TERRAIN_PROBE: Program = Program {
         .msl(&msl::TERRAIN_PROBE)
         .hlsl(&hlsl::TERRAIN_PROBE)
         .glsl(&glsl::TERRAIN_PROBE)
+        .spirv(mln_gfx::include_spirv!("../spirv/TerrainProbeShader.br"))
         .glsl_es(&glsl::TERRAIN_PROBE_ES),
 };
 
@@ -79,5 +81,6 @@ pub static DEPTH_COMPARE: Program = Program {
         .msl(&msl::DEPTH_COMPARE)
         .hlsl(&hlsl::DEPTH_COMPARE)
         .glsl(&glsl::DEPTH_COMPARE)
+        .spirv(mln_gfx::include_spirv!("../spirv/DepthCompareShader.br"))
         .glsl_es(&glsl::DEPTH_COMPARE_ES),
 };

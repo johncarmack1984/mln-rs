@@ -5,8 +5,8 @@ use mln_gfx::shaders::block::Block;
 use mln_gfx::shaders::program::Program;
 use mln_plugin::{
     AttributeDesc, AttributeFormat, BlockDesc, BlockMember, BlockMemberType, BufferDesc, BufferKind,
-    GlslEsAttributePrecision, GlslEsMemberPrecision, GlslEsSource, GlslPrecision, GlslSource, HlslSource, MslSource,
-    ProgramDesc, ProjectionUniforms, ShaderStages, TextureDesc, TextureRead, Variants, WgslSource,
+    GlslEsAttributePrecision, GlslEsMemberPrecision, GlslEsSource, GlslPrecision, HlslSource, MslSource, ProgramDesc,
+    ProjectionUniforms, ShaderStages, TextureDesc, TextureRead, Variants, WgslSource,
 };
 use mln_plugin_abi::json::{
     AttributeFormatJson, BlockMemberTypeJson, BufferKindJson, GlslPrecisionJson, ProgramDescJson, ProjectionModeJson,
@@ -250,7 +250,6 @@ fn create_program_from_json(desc: &ProgramDescJson) -> Result<&'static Program, 
         source: &m.source,
         fast_math: m.fast_math,
     });
-    let glsl = desc.glsl.as_ref().map(|g| GlslSource { vertex: &g.vertex, fragment: &g.fragment });
 
     let es_member_names: Vec<Vec<&str>> = desc
         .glsl_es
@@ -315,7 +314,7 @@ fn create_program_from_json(desc: &ProgramDescJson) -> Result<&'static Program, 
         wgsl,
         msl,
         hlsl: desc.hlsl.as_ref().map(|h| HlslSource { shared: &h.shared, vertex: &h.vertex, fragment: &h.fragment }),
-        glsl,
+        spirv: desc.spirv.as_deref(),
         glsl_es,
     };
     mln_engine::plugin::create_program_static(&sdk_desc).map_err(|e| Error::invalid_argument(e.message))

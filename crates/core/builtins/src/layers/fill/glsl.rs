@@ -54,10 +54,11 @@ void main() {
     v_opacity = unpack_mix_float(a_opacity, MLN_ELEM(drawableVector).opacity_t);
 #endif
 
+    highp vec2 rounded_pos;
 #if defined(HAS_UNIFORM_u_arc)
-    highp vec2 rounded_pos = vec2(a_pos);
+    rounded_pos = vec2(a_pos);
 #else
-    highp vec2 rounded_pos = round_corner(vec2(a_pos), vec4(a_arc), MLN_ELEM(drawableVector).corner_distance);
+    rounded_pos = round_corner(vec2(a_pos), vec4(a_arc), MLN_ELEM(drawableVector).corner_distance);
 #endif
     gl_Position = projectTile(rounded_pos, rounded_pos);
 }
@@ -74,16 +75,18 @@ MLN_LOC(1) in lowp float v_opacity;
 #endif
 
 void main() {
+    highp vec4 color;
 #if defined(HAS_UNIFORM_u_color)
-    highp vec4 color = props.color;
+    color = props.color;
 #else
-    highp vec4 color = v_color;
+    color = v_color;
 #endif
 
+    lowp float opacity;
 #if defined(HAS_UNIFORM_u_opacity)
-    lowp float opacity = props.opacity;
+    opacity = props.opacity;
 #else
-    lowp float opacity = v_opacity;
+    opacity = v_opacity;
 #endif
 
     fragColor = color * opacity;
@@ -117,10 +120,11 @@ void main() {
     v_opacity = unpack_mix_float(a_opacity, MLN_ELEM(drawableVector).opacity_t);
 #endif
 
+    highp vec2 rounded_pos;
 #if defined(HAS_UNIFORM_u_arc)
-    highp vec2 rounded_pos = vec2(a_pos);
+    rounded_pos = vec2(a_pos);
 #else
-    highp vec2 rounded_pos = round_corner(vec2(a_pos), vec4(a_arc), MLN_ELEM(drawableVector).corner_distance);
+    rounded_pos = round_corner(vec2(a_pos), vec4(a_arc), MLN_ELEM(drawableVector).corner_distance);
 #endif
     gl_Position = projectTile(rounded_pos, rounded_pos);
 
@@ -146,16 +150,18 @@ MLN_LOC(1) in lowp float v_opacity;
 MLN_LOC(2) in highp vec2 v_pos;
 
 void main() {
+    highp vec4 color;
 #if defined(HAS_UNIFORM_u_outline_color)
-    highp vec4 color = props.outline_color;
+    color = props.outline_color;
 #else
-    highp vec4 color = v_color;
+    color = v_color;
 #endif
 
+    lowp float opacity;
 #if defined(HAS_UNIFORM_u_opacity)
-    lowp float opacity = props.opacity;
+    opacity = props.opacity;
 #else
-    lowp float opacity = v_opacity;
+    opacity = v_opacity;
 #endif
 
     float dist = length(v_pos - gl_FragCoord.xy);
@@ -197,17 +203,19 @@ void main() {
     v_color = unpack_mix_color(a_color, MLN_ELEM(drawableVector).color_t);
 #endif
 
+    highp vec4 pattern_from;
 #if defined(HAS_UNIFORM_u_pattern_from)
-    highp vec4 pattern_from = MLN_ELEM(tilePropsVector).pattern_from;
+    pattern_from = MLN_ELEM(tilePropsVector).pattern_from;
 #else
-    highp vec4 pattern_from = vec4(a_pattern_from);
+    pattern_from = vec4(a_pattern_from);
     v_pattern_from = pattern_from;
 #endif
 
+    highp vec4 pattern_to;
 #if defined(HAS_UNIFORM_u_pattern_to)
-    highp vec4 pattern_to = MLN_ELEM(tilePropsVector).pattern_to;
+    pattern_to = MLN_ELEM(tilePropsVector).pattern_to;
 #else
-    highp vec4 pattern_to = vec4(a_pattern_to);
+    pattern_to = vec4(a_pattern_to);
     v_pattern_to = pattern_to;
 #endif
 
@@ -220,12 +228,14 @@ void main() {
     vec2 pattern_tl_b = pattern_to.xy;
     vec2 pattern_br_b = pattern_to.zw;
 
+    float pixel_ratio_a;
+    float pixel_ratio_b;
 #if defined(HAS_UNIFORM_u_pattern_pixel_ratio)
-    float pixel_ratio_a = MLN_ELEM(tilePropsVector).pixel_ratio_from;
-    float pixel_ratio_b = MLN_ELEM(tilePropsVector).pixel_ratio_to;
+    pixel_ratio_a = MLN_ELEM(tilePropsVector).pixel_ratio_from;
+    pixel_ratio_b = MLN_ELEM(tilePropsVector).pixel_ratio_to;
 #else
-    float pixel_ratio_a = a_pattern_pixel_ratio.x;
-    float pixel_ratio_b = a_pattern_pixel_ratio.x;
+    pixel_ratio_a = a_pattern_pixel_ratio.x;
+    pixel_ratio_b = a_pattern_pixel_ratio.x;
 #endif
     float tileZoomRatio = MLN_ELEM(drawableVector).tile_ratio;
     float fromScale = props.from_scale;
@@ -234,10 +244,11 @@ void main() {
     vec2 display_size_a = (pattern_br_a - pattern_tl_a) / pixel_ratio_a;
     vec2 display_size_b = (pattern_br_b - pattern_tl_b) / pixel_ratio_b;
 
+    highp vec2 rounded_pos;
 #if defined(HAS_UNIFORM_u_arc)
-    highp vec2 rounded_pos = vec2(a_pos);
+    rounded_pos = vec2(a_pos);
 #else
-    highp vec2 rounded_pos = round_corner(vec2(a_pos), vec4(a_arc), MLN_ELEM(drawableVector).corner_distance);
+    rounded_pos = round_corner(vec2(a_pos), vec4(a_arc), MLN_ELEM(drawableVector).corner_distance);
 #endif
     v_pos_a = get_pattern_pos(MLN_ELEM(drawableVector).pixel_coord_upper, MLN_ELEM(drawableVector).pixel_coord_lower, fromScale * display_size_a, tileZoomRatio, rounded_pos);
     v_pos_b = get_pattern_pos(MLN_ELEM(drawableVector).pixel_coord_upper, MLN_ELEM(drawableVector).pixel_coord_lower, toScale * display_size_b, tileZoomRatio, rounded_pos);
@@ -270,28 +281,32 @@ MLN_LOC(5) in lowp float v_opacity;
 #endif
 
 void main() {
+    highp vec4 pattern_from;
 #if defined(HAS_UNIFORM_u_pattern_from)
-    highp vec4 pattern_from = MLN_ELEM(tilePropsVector).pattern_from;
+    pattern_from = MLN_ELEM(tilePropsVector).pattern_from;
 #else
-    highp vec4 pattern_from = v_pattern_from;
+    pattern_from = v_pattern_from;
 #endif
 
+    highp vec4 pattern_to;
 #if defined(HAS_UNIFORM_u_pattern_to)
-    highp vec4 pattern_to = MLN_ELEM(tilePropsVector).pattern_to;
+    pattern_to = MLN_ELEM(tilePropsVector).pattern_to;
 #else
-    highp vec4 pattern_to = v_pattern_to;
+    pattern_to = v_pattern_to;
 #endif
 
+    lowp float opacity;
 #if defined(HAS_UNIFORM_u_opacity)
-    lowp float opacity = props.opacity;
+    opacity = props.opacity;
 #else
-    lowp float opacity = v_opacity;
+    opacity = v_opacity;
 #endif
 
+    highp vec4 color;
 #if defined(HAS_UNIFORM_u_color)
-    highp vec4 color = props.color;
+    color = props.color;
 #else
-    highp vec4 color = v_color;
+    color = v_color;
 #endif
 
     vec2 pattern_tl_a = pattern_from.xy;
@@ -361,17 +376,19 @@ void main() {
     v_color = unpack_mix_color(a_color, MLN_ELEM(drawableVector).color_t);
 #endif
 
+    highp vec4 pattern_from;
 #if defined(HAS_UNIFORM_u_pattern_from)
-    highp vec4 pattern_from = MLN_ELEM(tilePropsVector).pattern_from;
+    pattern_from = MLN_ELEM(tilePropsVector).pattern_from;
 #else
-    highp vec4 pattern_from = vec4(a_pattern_from);
+    pattern_from = vec4(a_pattern_from);
     v_pattern_from = pattern_from;
 #endif
 
+    highp vec4 pattern_to;
 #if defined(HAS_UNIFORM_u_pattern_to)
-    highp vec4 pattern_to = MLN_ELEM(tilePropsVector).pattern_to;
+    pattern_to = MLN_ELEM(tilePropsVector).pattern_to;
 #else
-    highp vec4 pattern_to = vec4(a_pattern_to);
+    pattern_to = vec4(a_pattern_to);
     v_pattern_to = pattern_to;
 #endif
 
@@ -384,12 +401,14 @@ void main() {
     vec2 pattern_tl_b = pattern_to.xy;
     vec2 pattern_br_b = pattern_to.zw;
 
+    float pixel_ratio_a;
+    float pixel_ratio_b;
 #if defined(HAS_UNIFORM_u_pattern_pixel_ratio)
-    float pixel_ratio_a = MLN_ELEM(tilePropsVector).pixel_ratio_from;
-    float pixel_ratio_b = MLN_ELEM(tilePropsVector).pixel_ratio_to;
+    pixel_ratio_a = MLN_ELEM(tilePropsVector).pixel_ratio_from;
+    pixel_ratio_b = MLN_ELEM(tilePropsVector).pixel_ratio_to;
 #else
-    float pixel_ratio_a = a_pattern_pixel_ratio.x;
-    float pixel_ratio_b = a_pattern_pixel_ratio.x;
+    pixel_ratio_a = a_pattern_pixel_ratio.x;
+    pixel_ratio_b = a_pattern_pixel_ratio.x;
 #endif
     float tileZoomRatio = MLN_ELEM(drawableVector).tile_ratio;
     float fromScale = props.from_scale;
@@ -398,10 +417,11 @@ void main() {
     vec2 display_size_a = (pattern_br_a - pattern_tl_a) / pixel_ratio_a;
     vec2 display_size_b = (pattern_br_b - pattern_tl_b) / pixel_ratio_b;
 
+    highp vec2 rounded_pos;
 #if defined(HAS_UNIFORM_u_arc)
-    highp vec2 rounded_pos = vec2(a_pos);
+    rounded_pos = vec2(a_pos);
 #else
-    highp vec2 rounded_pos = round_corner(vec2(a_pos), vec4(a_arc), MLN_ELEM(drawableVector).corner_distance);
+    rounded_pos = round_corner(vec2(a_pos), vec4(a_arc), MLN_ELEM(drawableVector).corner_distance);
 #endif
     gl_Position = projectTile(rounded_pos, rounded_pos);
 
@@ -441,28 +461,32 @@ MLN_LOC(6) in lowp float v_opacity;
 #endif
 
 void main() {
+    highp vec4 pattern_from;
 #if defined(HAS_UNIFORM_u_pattern_from)
-    highp vec4 pattern_from = MLN_ELEM(tilePropsVector).pattern_from;
+    pattern_from = MLN_ELEM(tilePropsVector).pattern_from;
 #else
-    highp vec4 pattern_from = v_pattern_from;
+    pattern_from = v_pattern_from;
 #endif
 
+    highp vec4 pattern_to;
 #if defined(HAS_UNIFORM_u_pattern_to)
-    highp vec4 pattern_to = MLN_ELEM(tilePropsVector).pattern_to;
+    pattern_to = MLN_ELEM(tilePropsVector).pattern_to;
 #else
-    highp vec4 pattern_to = v_pattern_to;
+    pattern_to = v_pattern_to;
 #endif
 
+    lowp float opacity;
 #if defined(HAS_UNIFORM_u_opacity)
-    lowp float opacity = props.opacity;
+    opacity = props.opacity;
 #else
-    lowp float opacity = v_opacity;
+    opacity = v_opacity;
 #endif
 
+    highp vec4 color;
 #if defined(HAS_UNIFORM_u_color)
-    highp vec4 color = props.color;
+    color = props.color;
 #else
-    highp vec4 color = v_color;
+    color = v_color;
 #endif
 
     vec2 pattern_tl_a = pattern_from.xy;
@@ -586,15 +610,17 @@ void main() {
     v_opacity = unpack_mix_float(a_opacity, MLN_ELEM(drawableVector).opacity_t);
 #endif
 
+    highp vec2 start;
 #if defined(HAS_UNIFORM_u_outline_pos_arc)
-    highp vec2 start = vec2(a_outline_pos);
+    start = vec2(a_outline_pos);
 #else
-    highp vec2 start = round_corner(vec2(a_outline_pos), vec4(a_outline_pos_arc), MLN_ELEM(drawableVector).corner_distance);
+    start = round_corner(vec2(a_outline_pos), vec4(a_outline_pos_arc), MLN_ELEM(drawableVector).corner_distance);
 #endif
+    highp vec2 end;
 #if defined(HAS_UNIFORM_u_outline_end_arc)
-    highp vec2 end = vec2(a_outline_end);
+    end = vec2(a_outline_end);
 #else
-    highp vec2 end = round_corner(vec2(a_outline_end), vec4(a_outline_end_arc), MLN_ELEM(drawableVector).corner_distance);
+    end = round_corner(vec2(a_outline_end), vec4(a_outline_end_arc), MLN_ELEM(drawableVector).corner_distance);
 #endif
     highp vec2 pos;
     highp float t;
@@ -647,17 +673,19 @@ void main() {
     v_color = unpack_mix_color(a_color, MLN_ELEM(drawableVector).color_t);
 #endif
 
+    highp vec4 pattern_from;
 #if defined(HAS_UNIFORM_u_pattern_from)
-    highp vec4 pattern_from = MLN_ELEM(tilePropsVector).pattern_from;
+    pattern_from = MLN_ELEM(tilePropsVector).pattern_from;
 #else
-    highp vec4 pattern_from = vec4(a_pattern_from);
+    pattern_from = vec4(a_pattern_from);
     v_pattern_from = pattern_from;
 #endif
 
+    highp vec4 pattern_to;
 #if defined(HAS_UNIFORM_u_pattern_to)
-    highp vec4 pattern_to = MLN_ELEM(tilePropsVector).pattern_to;
+    pattern_to = MLN_ELEM(tilePropsVector).pattern_to;
 #else
-    highp vec4 pattern_to = vec4(a_pattern_to);
+    pattern_to = vec4(a_pattern_to);
     v_pattern_to = pattern_to;
 #endif
 
@@ -665,25 +693,29 @@ void main() {
     v_opacity = unpack_mix_float(a_opacity, MLN_ELEM(drawableVector).opacity_t);
 #endif
 
+    float pixel_ratio_a;
+    float pixel_ratio_b;
 #if defined(HAS_UNIFORM_u_pattern_pixel_ratio)
-    float pixel_ratio_a = MLN_ELEM(tilePropsVector).pixel_ratio_from;
-    float pixel_ratio_b = MLN_ELEM(tilePropsVector).pixel_ratio_to;
+    pixel_ratio_a = MLN_ELEM(tilePropsVector).pixel_ratio_from;
+    pixel_ratio_b = MLN_ELEM(tilePropsVector).pixel_ratio_to;
 #else
-    float pixel_ratio_a = a_pattern_pixel_ratio.x;
-    float pixel_ratio_b = a_pattern_pixel_ratio.x;
+    pixel_ratio_a = a_pattern_pixel_ratio.x;
+    pixel_ratio_b = a_pattern_pixel_ratio.x;
 #endif
     vec2 display_size_a = (pattern_from.zw - pattern_from.xy) / pixel_ratio_a;
     vec2 display_size_b = (pattern_to.zw - pattern_to.xy) / pixel_ratio_b;
 
+    highp vec2 start;
 #if defined(HAS_UNIFORM_u_outline_pos_arc)
-    highp vec2 start = vec2(a_outline_pos);
+    start = vec2(a_outline_pos);
 #else
-    highp vec2 start = round_corner(vec2(a_outline_pos), vec4(a_outline_pos_arc), MLN_ELEM(drawableVector).corner_distance);
+    start = round_corner(vec2(a_outline_pos), vec4(a_outline_pos_arc), MLN_ELEM(drawableVector).corner_distance);
 #endif
+    highp vec2 end;
 #if defined(HAS_UNIFORM_u_outline_end_arc)
-    highp vec2 end = vec2(a_outline_end);
+    end = vec2(a_outline_end);
 #else
-    highp vec2 end = round_corner(vec2(a_outline_end), vec4(a_outline_end_arc), MLN_ELEM(drawableVector).corner_distance);
+    end = round_corner(vec2(a_outline_end), vec4(a_outline_end_arc), MLN_ELEM(drawableVector).corner_distance);
 #endif
     highp vec2 pos;
     highp float t;

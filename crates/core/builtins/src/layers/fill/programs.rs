@@ -119,6 +119,7 @@ pub static FILL: Program = Program {
         .msl(&msl::FILL)
         .hlsl(&hlsl::FILL)
         .glsl(&glsl::FILL)
+        .spirv(mln_gfx::include_spirv!("../../spirv/FillShader.br"))
         .glsl_es(&glsl::FILL_ES),
 };
 
@@ -139,6 +140,7 @@ pub static FILL_OUTLINE: Program = Program {
         .wgsl(&wgsl::FILL_OUTLINE)
         .hlsl(&hlsl::FILL_OUTLINE)
         .glsl(&glsl::FILL_OUTLINE)
+        .spirv(mln_gfx::include_spirv!("../../spirv/FillOutlineShader.br"))
         .glsl_es(&glsl::FILL_OUTLINE_ES),
 };
 
@@ -166,6 +168,7 @@ pub static FILL_PATTERN: Program = Program {
         .msl(&msl::FILL_PATTERN)
         .hlsl(&hlsl::FILL_PATTERN)
         .glsl(&glsl::FILL_PATTERN)
+        .spirv(mln_gfx::include_spirv!("../../spirv/FillPatternShader.br"))
         .glsl_es(&glsl::FILL_PATTERN_ES),
 };
 
@@ -193,6 +196,7 @@ pub static FILL_OUTLINE_PATTERN: Program = Program {
         .wgsl(&wgsl::FILL_OUTLINE_PATTERN)
         .hlsl(&hlsl::FILL_OUTLINE_PATTERN)
         .glsl(&glsl::FILL_OUTLINE_PATTERN)
+        .spirv(mln_gfx::include_spirv!("../../spirv/FillOutlinePatternShader.br"))
         .glsl_es(&glsl::FILL_OUTLINE_PATTERN_ES),
 };
 
@@ -219,6 +223,7 @@ pub static FILL_OUTLINE_INSTANCED: Program = Program {
         .msl(&msl::FILL_OUTLINE_INSTANCED)
         .hlsl(&hlsl::FILL_OUTLINE_INSTANCED)
         .glsl(&glsl::FILL_OUTLINE_INSTANCED)
+        .spirv(mln_gfx::include_spirv!("../../spirv/FillOutlineInstancedShader.br"))
         .glsl_es(&glsl::FILL_OUTLINE_INSTANCED_ES),
 };
 
@@ -247,7 +252,8 @@ pub static FILL_OUTLINE_PULLED: Program = Program {
         .wgsl(&wgsl::FILL_OUTLINE_PULLED)
         .msl(&msl::FILL_OUTLINE_PULLED)
         .hlsl(&hlsl::FILL_OUTLINE_PULLED)
-        .glsl(&glsl::FILL_OUTLINE_PULLED),
+        .glsl(&glsl::FILL_OUTLINE_PULLED)
+        .spirv(mln_gfx::include_spirv!("../../spirv/FillOutlinePulledShader.br")),
 };
 
 pub static FILL_OUTLINE_PATTERN_INSTANCED: Program = Program {
@@ -276,5 +282,6 @@ pub static FILL_OUTLINE_PATTERN_INSTANCED: Program = Program {
         .msl(&msl::FILL_OUTLINE_PATTERN_INSTANCED)
         .hlsl(&hlsl::FILL_OUTLINE_PATTERN_INSTANCED)
         .glsl(&glsl::FILL_OUTLINE_PATTERN_INSTANCED)
+        .spirv(mln_gfx::include_spirv!("../../spirv/FillOutlinePatternInstancedShader.br"))
         .glsl_es(&glsl::FILL_OUTLINE_PATTERN_INSTANCED_ES),
 };

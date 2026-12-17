@@ -33,16 +33,18 @@ MLN_LOC(0) out highp float v_weight;
 MLN_LOC(1) out vec2 v_extrude;
 
 void main() {
+    highp float weight;
 #if defined(HAS_UNIFORM_u_weight)
-    highp float weight = props.weight;
+    weight = props.weight;
 #else
-    highp float weight = unpack_mix_float(a_weight, MLN_ELEM(drawableVector).weight_t);
+    weight = unpack_mix_float(a_weight, MLN_ELEM(drawableVector).weight_t);
 #endif
 
+    mediump float radius;
 #if defined(HAS_UNIFORM_u_radius)
-    mediump float radius = props.radius;
+    radius = props.radius;
 #else
-    mediump float radius = unpack_mix_float(a_radius, MLN_ELEM(drawableVector).radius_t);
+    radius = unpack_mix_float(a_radius, MLN_ELEM(drawableVector).radius_t);
 #endif
 
 "#,
@@ -111,10 +113,11 @@ MLN_LOC(1) in vec2 v_extrude;
 void main() {
     // Kernel density estimation with a Gaussian kernel of size 5x5
     float d = -0.5 * 3.0 * 3.0 * dot(v_extrude, v_extrude);
+    highp float weight;
 #if defined(HAS_UNIFORM_u_weight)
-    highp float weight = props.weight;
+    weight = props.weight;
 #else
-    highp float weight = v_weight;
+    weight = v_weight;
 #endif
     float val = weight * props.intensity * GAUSS_COEF * exp(d);
 

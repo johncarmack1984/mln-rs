@@ -9,7 +9,10 @@
 # copy of the in-repo crates at the same version.
 set -euo pipefail
 rm -rf "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/mln-rs-* "${CARGO_TARGET_DIR:-target}"/debug/.fingerprint/mln-rs-*
-packages=$(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[] | select(.publish == null) | "--package=\(.name)"')
+packages=$(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[] | select(.publish == null) | "--package=\(.name)"' | tr -d '\r')
+# `--allow-dirty` is required because `deps.spirv` generates gitignored `.br`
+# packs under `src/`, which `package.include` bundles into the `.crate`
+# archives. `ci:package` checks `ci:assert-clean` before and after packaging.
 # shellcheck disable=SC2086 # one argument per package
-cargo package --locked $packages
+cargo package --locked --allow-dirty $packages
 cargo test --workspace --locked --no-run

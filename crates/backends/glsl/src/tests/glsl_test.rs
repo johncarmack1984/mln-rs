@@ -1,5 +1,5 @@
-//! Parses and validates every program's GLSL with naga, as the backends
-//! compose it: `#version 450`, a `HAS_UNIFORM_u_<name>` define per property passed as a uniform,
+//! Checks the offline compiler's GLSL declarations with naga. The source has
+//! `#version 450`, a `HAS_UNIFORM_u_<name>` define per property passed as a uniform,
 //! `PROJECTION_GLOBE` for the globe variant, then the engine's declarations,
 //! the stage's prelude, the program's declarations and the stage's source.
 //! Also checks that the buffers,

@@ -17,20 +17,19 @@ doctest = false
 
 # The crate is empty on Apple platforms other than macOS and in the browser build.
 [target.'cfg(not(any(all(target_vendor = "apple", not(target_os = "macos")), target_family = "wasm")))'.dependencies]
-mln_gfx = { workspace = true, features = ["glsl"] }
-naga.workspace = true
+mln_gfx = { workspace = true, features = ["glsl", "spirv"] }
+brotli.workspace = true
+tempfile.workspace = true
+mln_engine = { workspace = true, default-features = false }
+mln_plugin.workspace = true
+sha2.workspace = true
 
 # The programs, which the tests compile.
 [target.'cfg(not(any(all(target_vendor = "apple", not(target_os = "macos")), target_family = "wasm")))'.dev-dependencies]
 mln_builtins = { package = "mln-rs-builtins", path = "../../core/builtins", features = [
   "gpu-conformance",
 ] }
-mln_engine = { package = "mln-rs-engine", path = "../../core/engine" }
-
-[features]
-# `variants`, the sets of defines that the backends' tests compile each
-# program with.
-variants = []
+naga.workspace = true
 
 [lints]
 workspace = true

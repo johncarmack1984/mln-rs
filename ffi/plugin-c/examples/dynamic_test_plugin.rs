@@ -22,8 +22,8 @@
 use mln_plugin::{
     AttributeDesc, AttributeFormat, Color, ColorMode, CrsPoint, CullFaceMode, DepthMode, DrawMode, DrawOptions,
     DrawRange, Draws, Error, EvaluateCx, EvaluatedLayer, Evaluation, ExprArg, ExprEvalCx, ExprOverloadDesc, ExprParams,
-    ExprType, ExprValue, ExpressionPlugin, GlslEsSource, GlslSource, Host, IndexStreamId, LatLng, LayerDesc,
-    LayerInput, LayerInstance, LayerPlugin, Mesh, MeshDesc, MslSource, PrepareCx, Program, ProgramDesc, ProjectionDesc,
+    ExprType, ExprValue, ExpressionPlugin, GlslEsSource, Host, IndexStreamId, LatLng, LayerDesc, LayerInput,
+    LayerInstance, LayerPlugin, Mesh, MeshDesc, MslSource, PrepareCx, Program, ProgramDesc, ProjectionDesc,
     ProjectionPlugin, ProjectionUniforms, RenderPasses, Result, TileBuildCx, TileCx, TileGeometryBuilder,
     TileMatrixSet, VertexAttribute, VertexBinding, VertexStreamId, WgslSource,
 };
@@ -82,22 +82,9 @@ float4 main(Varyings input) : SV_Target {
 ",
 };
 
-const GLSL_VERTEX: &str = r"
-MLN_LOC(0) out highp vec4 v_color;
+const GLSL_VERTEX: &str = include_str!("quad.vert");
 
-void main() {
-    gl_Position = vec4(a_pos, 0.0, 1.0);
-    v_color = a_color;
-}
-";
-
-const GLSL_FRAGMENT: &str = r"
-MLN_LOC(0) in highp vec4 v_color;
-
-void main() {
-    fragColor = v_color;
-}
-";
+const GLSL_FRAGMENT: &str = include_str!("quad.frag");
 
 const MSL_SOURCE: &str = r"
 struct FragmentStage {
@@ -158,7 +145,7 @@ impl LayerPlugin for DynamicLayerPlugin {
         let program = host.create_program(&ProgramDesc {
             name: "test.dynamic-layer.program",
             buffers: &[],
-            paint_params: None,
+            paint_params: Some(mln_plugin::ShaderStages::Vertex),
             projection: ProjectionUniforms::None,
             attributes: &attributes,
             instance_attributes: &[],
@@ -175,7 +162,7 @@ impl LayerPlugin for DynamicLayerPlugin {
             hlsl: Some(QUAD_HLSL),
             #[cfg(not(windows))]
             hlsl: None,
-            glsl: Some(GlslSource { vertex: GLSL_VERTEX, fragment: GLSL_FRAGMENT }),
+            spirv: mln_plugin::program::vulkan_pack(include_bytes!("quad.br")),
             glsl_es: Some(GlslEsSource {
                 vertex: GLSL_VERTEX,
                 fragment: GLSL_FRAGMENT,

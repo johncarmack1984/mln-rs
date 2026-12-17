@@ -2,8 +2,8 @@
 //! vertices are in logical pixels from the view's top-left corner.
 
 use mln_plugin::{
-    AttributeDesc, AttributeFormat, GlslEsSource, GlslSource, Host, MslSource, Program, ProgramDesc,
-    ProjectionUniforms, Result, ShaderStages, WgslSource,
+    AttributeDesc, AttributeFormat, GlslEsSource, Host, MslSource, Program, ProgramDesc, ProjectionUniforms, Result,
+    ShaderStages, WgslSource,
 };
 
 const WGSL_VERTEX: &str = r"
@@ -96,7 +96,7 @@ pub(crate) fn create_program(host: &Host<'_>, name: &str) -> Result<Program> {
         hlsl: Some(crate::hlsl::DEBUG_OVERLAYS),
         #[cfg(not(windows))]
         hlsl: None,
-        glsl: Some(GlslSource { vertex: GLSL_VERTEX, fragment: GLSL_FRAGMENT }),
+        spirv: mln_plugin::include_spirv!("shader.br"),
         glsl_es: Some(GlslEsSource {
             vertex: GLSL_VERTEX,
             fragment: GLSL_FRAGMENT,

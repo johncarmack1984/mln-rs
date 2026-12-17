@@ -32,6 +32,7 @@ pub static HILLSHADE: Program = Program {
         .msl(&msl::HILLSHADE)
         .hlsl(&hlsl::HILLSHADE)
         .glsl(&glsl::HILLSHADE)
+        .spirv(mln_gfx::include_spirv!("../../spirv/HillshadeShader.br"))
         .glsl_es(&glsl::HILLSHADE_ES),
 };
 
@@ -54,6 +55,7 @@ pub static HILLSHADE_PREPARE: Program = Program {
         .msl(&msl::HILLSHADE_PREPARE)
         .hlsl(&hlsl::HILLSHADE_PREPARE)
         .glsl(&glsl::HILLSHADE_PREPARE)
+        .spirv(mln_gfx::include_spirv!("../../spirv/HillshadePrepareShader.br"))
         .glsl_es(&glsl::HILLSHADE_PREPARE_ES),
 };
 
@@ -80,5 +82,6 @@ pub static TERRAIN_HILLSHADE: Program = Program {
         .msl(&msl::TERRAIN_HILLSHADE)
         .hlsl(&hlsl::TERRAIN_HILLSHADE)
         .glsl(&glsl::TERRAIN_HILLSHADE)
+        .spirv(mln_gfx::include_spirv!("../../spirv/TerrainHillshadeShader.br"))
         .glsl_es(&glsl::TERRAIN_HILLSHADE_ES),
 };

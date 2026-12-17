@@ -187,22 +187,25 @@ void main() {
     v_opacity = unpack_mix_float(a_opacity, MLN_ELEM(drawableVector).opacity_t);
 #endif
 
+    mediump float gapwidth;
 #ifndef HAS_UNIFORM_u_gapwidth
-    mediump float gapwidth = unpack_mix_float(a_gapwidth, MLN_ELEM(drawableVector).gapwidth_t) / 2.0;
+    gapwidth = unpack_mix_float(a_gapwidth, MLN_ELEM(drawableVector).gapwidth_t) / 2.0;
 #else
-    mediump float gapwidth = props.gapwidth / 2.0;
+    gapwidth = props.gapwidth / 2.0;
 #endif
 
+    lowp float offset;
 #ifndef HAS_UNIFORM_u_offset
-    lowp float offset = unpack_mix_float(a_offset, MLN_ELEM(drawableVector).offset_t) * -1.0;
+    offset = unpack_mix_float(a_offset, MLN_ELEM(drawableVector).offset_t) * -1.0;
 #else
-    lowp float offset = props.offset * -1.0;
+    offset = props.offset * -1.0;
 #endif
 
+    mediump float width;
 #ifndef HAS_UNIFORM_u_width
-    mediump float width = unpack_mix_float(a_width, MLN_ELEM(drawableVector).width_t);
+    width = unpack_mix_float(a_width, MLN_ELEM(drawableVector).width_t);
 #else
-    mediump float width = props.width;
+    width = props.width;
 #endif
 
     // the distance over which the line edge fades out.
@@ -245,22 +248,25 @@ void main() {
     }
 #endif
 
+    highp vec4 color;
 #ifdef HAS_UNIFORM_u_color
-    highp vec4 color = props.color;
+    color = props.color;
 #else
-    highp vec4 color = v_color;
+    color = v_color;
 #endif
 
+    lowp float blur;
 #ifdef HAS_UNIFORM_u_blur
-    lowp float blur = props.blur;
+    blur = props.blur;
 #else
-    lowp float blur = v_blur;
+    blur = v_blur;
 #endif
 
+    lowp float opacity;
 #ifdef HAS_UNIFORM_u_opacity
-    lowp float opacity = props.opacity;
+    opacity = props.opacity;
 #else
-    lowp float opacity = v_opacity;
+    opacity = v_opacity;
 #endif
 
     // Calculate the distance of the pixel from the line in pixels.
@@ -310,22 +316,25 @@ void main() {
     v_opacity = unpack_mix_float(a_opacity, MLN_ELEM(drawableVector).opacity_t);
 #endif
 
+    mediump float gapwidth;
 #ifndef HAS_UNIFORM_u_gapwidth
-    mediump float gapwidth = unpack_mix_float(a_gapwidth, MLN_ELEM(drawableVector).gapwidth_t) / 2.0;
+    gapwidth = unpack_mix_float(a_gapwidth, MLN_ELEM(drawableVector).gapwidth_t) / 2.0;
 #else
-    mediump float gapwidth = props.gapwidth / 2.0;
+    gapwidth = props.gapwidth / 2.0;
 #endif
 
+    lowp float offset;
 #ifndef HAS_UNIFORM_u_offset
-    lowp float offset = unpack_mix_float(a_offset, MLN_ELEM(drawableVector).offset_t) * -1.0;
+    offset = unpack_mix_float(a_offset, MLN_ELEM(drawableVector).offset_t) * -1.0;
 #else
-    lowp float offset = props.offset * -1.0;
+    offset = props.offset * -1.0;
 #endif
 
+    mediump float width;
 #ifndef HAS_UNIFORM_u_width
-    mediump float width = unpack_mix_float(a_width, MLN_ELEM(drawableVector).width_t);
+    width = unpack_mix_float(a_width, MLN_ELEM(drawableVector).width_t);
 #else
-    mediump float width = props.width;
+    width = props.width;
 #endif
 
     // the distance over which the line edge fades out.
@@ -368,16 +377,18 @@ void main() {
     }
 #endif
 
+    lowp float blur;
 #ifdef HAS_UNIFORM_u_blur
-    lowp float blur = props.blur;
+    blur = props.blur;
 #else
-    lowp float blur = v_blur;
+    blur = v_blur;
 #endif
 
+    lowp float opacity;
 #ifdef HAS_UNIFORM_u_opacity
-    lowp float opacity = props.opacity;
+    opacity = props.opacity;
 #else
-    lowp float opacity = v_opacity;
+    opacity = v_opacity;
 #endif
 
     // Calculate the distance of the pixel from the line in pixels.
@@ -440,22 +451,25 @@ void main() {
     v_opacity = unpack_mix_float(a_opacity, MLN_ELEM(drawableVector).opacity_t);
 #endif
 
+    mediump float gapwidth;
 #ifndef HAS_UNIFORM_u_gapwidth
-    mediump float gapwidth = unpack_mix_float(a_gapwidth, MLN_ELEM(drawableVector).gapwidth_t) / 2.0;
+    gapwidth = unpack_mix_float(a_gapwidth, MLN_ELEM(drawableVector).gapwidth_t) / 2.0;
 #else
-    mediump float gapwidth = props.gapwidth / 2.0;
+    gapwidth = props.gapwidth / 2.0;
 #endif
 
+    lowp float offset;
 #ifndef HAS_UNIFORM_u_offset
-    lowp float offset = unpack_mix_float(a_offset, MLN_ELEM(drawableVector).offset_t) * -1.0;
+    offset = unpack_mix_float(a_offset, MLN_ELEM(drawableVector).offset_t) * -1.0;
 #else
-    lowp float offset = props.offset * -1.0;
+    offset = props.offset * -1.0;
 #endif
 
+    mediump float width;
 #ifndef HAS_UNIFORM_u_width
-    mediump float width = unpack_mix_float(a_width, MLN_ELEM(drawableVector).width_t);
+    width = unpack_mix_float(a_width, MLN_ELEM(drawableVector).width_t);
 #else
-    mediump float width = props.width;
+    width = props.width;
 #endif
 
 #ifndef HAS_UNIFORM_u_pattern_from
@@ -522,28 +536,32 @@ void main() {
     }
 #endif
 
+    lowp float blur;
 #ifdef HAS_UNIFORM_u_blur
-    lowp float blur = props.blur;
+    blur = props.blur;
 #else
-    lowp float blur = v_blur;
+    blur = v_blur;
 #endif
 
+    lowp float opacity;
 #ifdef HAS_UNIFORM_u_opacity
-    lowp float opacity = props.opacity;
+    opacity = props.opacity;
 #else
-    lowp float opacity = v_opacity;
+    opacity = v_opacity;
 #endif
 
+    highp vec4 pattern_from;
 #ifdef HAS_UNIFORM_u_pattern_from
-    highp vec4 pattern_from = MLN_ELEM(tilePropsVector).pattern_from;
+    pattern_from = MLN_ELEM(tilePropsVector).pattern_from;
 #else
-    highp vec4 pattern_from = v_pattern_from;
+    pattern_from = v_pattern_from;
 #endif
 
+    highp vec4 pattern_to;
 #ifdef HAS_UNIFORM_u_pattern_to
-    highp vec4 pattern_to = MLN_ELEM(tilePropsVector).pattern_to;
+    pattern_to = MLN_ELEM(tilePropsVector).pattern_to;
 #else
-    highp vec4 pattern_to = v_pattern_to;
+    pattern_to = v_pattern_to;
 #endif
 
     vec2 pattern_tl_a = pattern_from.xy;
@@ -563,10 +581,11 @@ void main() {
     vec2 pattern_size_a = vec2(display_size_a.x * fromScale / tileZoomRatio, display_size_a.y);
     vec2 pattern_size_b = vec2(display_size_b.x * toScale / tileZoomRatio, display_size_b.y);
 
+    float floorwidth;
 #if defined(HAS_UNIFORM_u_width)
-    float floorwidth = props.floorwidth;
+    floorwidth = props.floorwidth;
 #else
-    float floorwidth = v_floorwidth;
+    floorwidth = v_floorwidth;
 #endif
     float aspect_a = display_size_a.y / floorwidth;
     float aspect_b = display_size_b.y / floorwidth;
@@ -658,29 +677,33 @@ void main() {
     v_opacity = unpack_mix_float(a_opacity, MLN_ELEM(drawableVector).opacity_t);
 #endif
 
+    lowp float floorwidth;
 #ifndef HAS_UNIFORM_u_floorwidth
-    lowp float floorwidth = unpack_mix_float(a_floorwidth, MLN_ELEM(drawableVector).floorwidth_t);
+    floorwidth = unpack_mix_float(a_floorwidth, MLN_ELEM(drawableVector).floorwidth_t);
     v_floorwidth = floorwidth;
 #else
-    lowp float floorwidth = props.floorwidth;
+    floorwidth = props.floorwidth;
 #endif
 
+    lowp float offset;
 #ifndef HAS_UNIFORM_u_offset
-    lowp float offset = unpack_mix_float(a_offset, MLN_ELEM(drawableVector).offset_t) * -1.0;
+    offset = unpack_mix_float(a_offset, MLN_ELEM(drawableVector).offset_t) * -1.0;
 #else
-    lowp float offset = props.offset * -1.0;
+    offset = props.offset * -1.0;
 #endif
 
+    mediump float width;
 #ifndef HAS_UNIFORM_u_width
-    mediump float width = unpack_mix_float(a_width, MLN_ELEM(drawableVector).width_t);
+    width = unpack_mix_float(a_width, MLN_ELEM(drawableVector).width_t);
 #else
-    mediump float width = props.width;
+    width = props.width;
 #endif
 
+    mediump float gapwidth;
 #ifndef HAS_UNIFORM_u_gapwidth
-    mediump float gapwidth = unpack_mix_float(a_gapwidth, MLN_ELEM(drawableVector).gapwidth_t) / 2.0;
+    gapwidth = unpack_mix_float(a_gapwidth, MLN_ELEM(drawableVector).gapwidth_t) / 2.0;
 #else
-    mediump float gapwidth = props.gapwidth / 2.0;
+    gapwidth = props.gapwidth / 2.0;
 #endif
 
     // the distance over which the line edge fades out.
@@ -695,18 +718,22 @@ void main() {
     vec2 pos = floor(pos_normal * 0.5);",
         project_line!(),
         r"
+    highp vec2 patternscale_a;
+    highp vec2 patternscale_b;
+    highp float tex_y_a;
+    highp float tex_y_b;
 #ifdef HAS_UNIFORM_u_dasharray
-    highp vec2 patternscale_a = MLN_ELEM(drawableVector).patternscale_a;
-    highp vec2 patternscale_b = MLN_ELEM(drawableVector).patternscale_b;
-    highp float tex_y_a = MLN_ELEM(drawableVector).tex_y_a;
-    highp float tex_y_b = MLN_ELEM(drawableVector).tex_y_b;
+    patternscale_a = MLN_ELEM(drawableVector).patternscale_a;
+    patternscale_b = MLN_ELEM(drawableVector).patternscale_b;
+    tex_y_a = MLN_ELEM(drawableVector).tex_y_a;
+    tex_y_b = MLN_ELEM(drawableVector).tex_y_b;
 #else
     // The dash attribute: the pattern's middle row, row span and length.
     highp float atlas_height = MLN_ELEM(drawableVector).atlas_height;
-    highp vec2 patternscale_a = vec2(MLN_ELEM(drawableVector).patternscale_a.x / a_dasharray.z, -a_dasharray.y / 2.0 / atlas_height);
-    highp vec2 patternscale_b = vec2(MLN_ELEM(drawableVector).patternscale_b.x / a_dasharray.z, patternscale_a.y);
-    highp float tex_y_a = (a_dasharray.x + 0.5) / atlas_height;
-    highp float tex_y_b = tex_y_a;
+    patternscale_a = vec2(MLN_ELEM(drawableVector).patternscale_a.x / a_dasharray.z, -a_dasharray.y / 2.0 / atlas_height);
+    patternscale_b = vec2(MLN_ELEM(drawableVector).patternscale_b.x / a_dasharray.z, patternscale_a.y);
+    tex_y_a = (a_dasharray.x + 0.5) / atlas_height;
+    tex_y_b = tex_y_a;
     v_dash_width = a_dasharray.z;
 #endif
     v_tex_a = vec2(linesofar * patternscale_a.x / floorwidth, normal.y * patternscale_a.y + tex_y_a);
@@ -753,28 +780,32 @@ void main() {
     }
 #endif
 
+    highp vec4 color;
 #ifdef HAS_UNIFORM_u_color
-    highp vec4 color = props.color;
+    color = props.color;
 #else
-    highp vec4 color = v_color;
+    color = v_color;
 #endif
 
+    lowp float blur;
 #ifdef HAS_UNIFORM_u_blur
-    lowp float blur = props.blur;
+    blur = props.blur;
 #else
-    lowp float blur = v_blur;
+    blur = v_blur;
 #endif
 
+    lowp float opacity;
 #ifdef HAS_UNIFORM_u_opacity
-    lowp float opacity = props.opacity;
+    opacity = props.opacity;
 #else
-    lowp float opacity = v_opacity;
+    opacity = v_opacity;
 #endif
 
+    lowp float floorwidth;
 #ifdef HAS_UNIFORM_u_floorwidth
-    lowp float floorwidth = props.floorwidth;
+    floorwidth = props.floorwidth;
 #else
-    lowp float floorwidth = v_floorwidth;
+    floorwidth = v_floorwidth;
 #endif
 
     // Calculate the distance of the pixel from the line in pixels.
@@ -787,10 +818,11 @@ void main() {
     float sdfdist_a = texture(u_image, v_tex_a).r;
     float sdfdist_b = texture(u_image, v_tex_b).r;
     float sdfdist = mix(sdfdist_a, sdfdist_b, MLN_ELEM(tilePropsVector).mix);
+    highp float sdfgamma;
 #ifdef HAS_UNIFORM_u_dasharray
-    highp float sdfgamma = MLN_ELEM(tilePropsVector).sdfgamma;
+    sdfgamma = MLN_ELEM(tilePropsVector).sdfgamma;
 #else
-    highp float sdfgamma = MLN_ELEM(tilePropsVector).sdfgamma / v_dash_width;
+    sdfgamma = MLN_ELEM(tilePropsVector).sdfgamma / v_dash_width;
 #endif
     float alpha = clamp(min(dist - (v_width2.y - blur2), v_width2.x - dist) / blur2, 0.0, 1.0) *
                   smoothstep(0.5 - sdfgamma / floorwidth, 0.5 + sdfgamma / floorwidth, sdfdist);
@@ -843,29 +875,33 @@ void main() {
     v_opacity = unpack_mix_float(a_opacity, MLN_ELEM(drawableVector).opacity_t);
 #endif
 
+    lowp float floorwidth;
 #ifndef HAS_UNIFORM_u_floorwidth
-    lowp float floorwidth = unpack_mix_float(a_floorwidth, MLN_ELEM(drawableVector).floorwidth_t);
+    floorwidth = unpack_mix_float(a_floorwidth, MLN_ELEM(drawableVector).floorwidth_t);
     v_floorwidth = floorwidth;
 #else
-    lowp float floorwidth = props.floorwidth;
+    floorwidth = props.floorwidth;
 #endif
 
+    mediump float offset;
 #ifndef HAS_UNIFORM_u_offset
-    mediump float offset = unpack_mix_float(a_offset, MLN_ELEM(drawableVector).offset_t) * -1.0;
+    offset = unpack_mix_float(a_offset, MLN_ELEM(drawableVector).offset_t) * -1.0;
 #else
-    lowp float offset = props.offset * -1.0;
+    offset = props.offset * -1.0;
 #endif
 
+    mediump float width;
 #ifndef HAS_UNIFORM_u_width
-    mediump float width = unpack_mix_float(a_width, MLN_ELEM(drawableVector).width_t);
+    width = unpack_mix_float(a_width, MLN_ELEM(drawableVector).width_t);
 #else
-    mediump float width = props.width;
+    width = props.width;
 #endif
 
+    mediump float gapwidth;
 #ifndef HAS_UNIFORM_u_gapwidth
-    mediump float gapwidth = unpack_mix_float(a_gapwidth, MLN_ELEM(drawableVector).gapwidth_t) / 2.0;
+    gapwidth = unpack_mix_float(a_gapwidth, MLN_ELEM(drawableVector).gapwidth_t) / 2.0;
 #else
-    mediump float gapwidth = props.gapwidth / 2.0;
+    gapwidth = props.gapwidth / 2.0;
 #endif
 
     // the distance over which the line edge fades out.
@@ -882,18 +918,22 @@ void main() {
     vec2 pos = floor(pos_normal * 0.5);",
         project_line!(),
         r"
+    highp vec2 patternscale_a;
+    highp vec2 patternscale_b;
+    highp float tex_y_a;
+    highp float tex_y_b;
 #ifdef HAS_UNIFORM_u_dasharray
-    highp vec2 patternscale_a = MLN_ELEM(drawableVector).patternscale_a;
-    highp vec2 patternscale_b = MLN_ELEM(drawableVector).patternscale_b;
-    highp float tex_y_a = MLN_ELEM(drawableVector).tex_y_a;
-    highp float tex_y_b = MLN_ELEM(drawableVector).tex_y_b;
+    patternscale_a = MLN_ELEM(drawableVector).patternscale_a;
+    patternscale_b = MLN_ELEM(drawableVector).patternscale_b;
+    tex_y_a = MLN_ELEM(drawableVector).tex_y_a;
+    tex_y_b = MLN_ELEM(drawableVector).tex_y_b;
 #else
     // The dash attribute: the pattern's middle row, row span and length.
     highp float atlas_height = MLN_ELEM(drawableVector).atlas_height;
-    highp vec2 patternscale_a = vec2(MLN_ELEM(drawableVector).patternscale_a.x / a_dasharray.z, -a_dasharray.y / 2.0 / atlas_height);
-    highp vec2 patternscale_b = vec2(MLN_ELEM(drawableVector).patternscale_b.x / a_dasharray.z, patternscale_a.y);
-    highp float tex_y_a = (a_dasharray.x + 0.5) / atlas_height;
-    highp float tex_y_b = tex_y_a;
+    patternscale_a = vec2(MLN_ELEM(drawableVector).patternscale_a.x / a_dasharray.z, -a_dasharray.y / 2.0 / atlas_height);
+    patternscale_b = vec2(MLN_ELEM(drawableVector).patternscale_b.x / a_dasharray.z, patternscale_a.y);
+    tex_y_a = (a_dasharray.x + 0.5) / atlas_height;
+    tex_y_b = tex_y_a;
     v_dash_width = a_dasharray.z;
 #endif
     v_tex_a = vec2(linesofar * patternscale_a.x / floorwidth, normal.y * patternscale_a.y + tex_y_a);
@@ -937,22 +977,25 @@ void main() {
     }
 #endif
 
+    lowp float blur;
 #ifdef HAS_UNIFORM_u_blur
-    lowp float blur = props.blur;
+    blur = props.blur;
 #else
-    lowp float blur = v_blur;
+    blur = v_blur;
 #endif
 
+    lowp float opacity;
 #ifdef HAS_UNIFORM_u_opacity
-    lowp float opacity = props.opacity;
+    opacity = props.opacity;
 #else
-    lowp float opacity = v_opacity;
+    opacity = v_opacity;
 #endif
 
+    lowp float floorwidth;
 #ifdef HAS_UNIFORM_u_floorwidth
-    lowp float floorwidth = props.floorwidth;
+    floorwidth = props.floorwidth;
 #else
-    lowp float floorwidth = v_floorwidth;
+    floorwidth = v_floorwidth;
 #endif
 
     // Calculate the distance of the pixel from the line in pixels.
@@ -965,10 +1008,11 @@ void main() {
     float sdfdist_a = texture(u_image_dash, v_tex_a).r;
     float sdfdist_b = texture(u_image_dash, v_tex_b).r;
     float sdfdist = mix(sdfdist_a, sdfdist_b, MLN_ELEM(tilePropsVector).mix);
+    highp float sdfgamma;
 #ifdef HAS_UNIFORM_u_dasharray
-    highp float sdfgamma = MLN_ELEM(tilePropsVector).sdfgamma;
+    sdfgamma = MLN_ELEM(tilePropsVector).sdfgamma;
 #else
-    highp float sdfgamma = MLN_ELEM(tilePropsVector).sdfgamma / v_dash_width;
+    sdfgamma = MLN_ELEM(tilePropsVector).sdfgamma / v_dash_width;
 #endif
     float alpha = clamp(min(dist - (v_width2.y - blur2), v_width2.x - dist) / blur2, 0.0, 1.0) *
                   smoothstep(0.5 - sdfgamma / floorwidth, 0.5 + sdfgamma / floorwidth, sdfdist);

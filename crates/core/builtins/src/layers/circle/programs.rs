@@ -55,6 +55,7 @@ pub static CIRCLE: Program = Program {
         .msl(&msl::CIRCLE)
         .hlsl(&hlsl::CIRCLE)
         .glsl(&glsl::CIRCLE)
+        .spirv(mln_gfx::include_spirv!("../../spirv/CircleShader.br"))
         .glsl_es(&glsl::CIRCLE_ES),
 };
 
@@ -77,5 +78,6 @@ pub static CIRCLE_GRID: Program = Program {
         .msl(&msl::CIRCLE_GRID)
         .hlsl(&hlsl::CIRCLE_GRID)
         .glsl(&glsl::CIRCLE_GRID)
+        .spirv(mln_gfx::include_spirv!("../../spirv/CircleGridShader.br"))
         .glsl_es(&glsl::CIRCLE_GRID_ES),
 };

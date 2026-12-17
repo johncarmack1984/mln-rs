@@ -45,36 +45,42 @@ MLN_LOC(4) out highp vec3 v_shadow_coord;
 #endif
 
 void main() {
+    highp float heading_deg;
 #if defined(HAS_UNIFORM_u_heading)
-    highp float heading_deg = props.heading;
+    heading_deg = props.heading;
 #else
-    highp float heading_deg = unpack_mix_float(a_heading, MLN_ELEM(drawableVector).interp_a.x);
+    heading_deg = unpack_mix_float(a_heading, MLN_ELEM(drawableVector).interp_a.x);
 #endif
+    highp float pitch_deg;
 #if defined(HAS_UNIFORM_u_pitch)
-    highp float pitch_deg = props.pitch;
+    pitch_deg = props.pitch;
 #else
-    highp float pitch_deg = unpack_mix_float(a_pitch, MLN_ELEM(drawableVector).interp_a.y);
+    pitch_deg = unpack_mix_float(a_pitch, MLN_ELEM(drawableVector).interp_a.y);
 #endif
+    highp float roll_deg;
 #if defined(HAS_UNIFORM_u_roll)
-    highp float roll_deg = props.roll;
+    roll_deg = props.roll;
 #else
-    highp float roll_deg = unpack_mix_float(a_roll, MLN_ELEM(drawableVector).interp_a.z);
+    roll_deg = unpack_mix_float(a_roll, MLN_ELEM(drawableVector).interp_a.z);
 #endif
+    highp float scale_val;
 #if defined(HAS_UNIFORM_u_scale)
-    highp float scale_val = props.scale;
+    scale_val = props.scale;
 #else
-    highp float scale_val = unpack_mix_float(a_scale, MLN_ELEM(drawableVector).interp_a.w);
+    scale_val = unpack_mix_float(a_scale, MLN_ELEM(drawableVector).interp_a.w);
 #endif
+    highp float altitude_m;
 #if defined(HAS_UNIFORM_u_altitude)
-    highp float altitude_m = props.altitude;
+    altitude_m = props.altitude;
 #else
-    highp float altitude_m = unpack_mix_float(a_altitude, MLN_ELEM(drawableVector).interp_b.x);
+    altitude_m = unpack_mix_float(a_altitude, MLN_ELEM(drawableVector).interp_b.x);
 #endif
 #ifndef DEPTH_ONLY
+    highp vec4 tint_premul;
 #if defined(HAS_UNIFORM_u_color)
-    highp vec4 tint_premul = props.color;
+    tint_premul = props.color;
 #else
-    highp vec4 tint_premul = unpack_mix_color(a_color, MLN_ELEM(drawableVector).interp_b.y);
+    tint_premul = unpack_mix_color(a_color, MLN_ELEM(drawableVector).interp_b.y);
 #endif
 #endif
 

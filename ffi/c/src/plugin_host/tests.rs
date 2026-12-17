@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use mln_plugin_abi::json::{
     AttributeDescJson, AttributeFormatJson, CrsPointJson, DistanceMetricJson, ExprFunctionDescJson,
-    ExprOverloadDescJson, ExprParamsJson, ExprTypeJson, GlslEsSourceJson, GlslSourceJson, HlslSourceJson,
-    LayerDescJson, LayerInputJson, MemberDescJson, MemberPlaceJson, MslSourceJson, ProgramDescJson, ProjectionDescJson,
+    ExprOverloadDescJson, ExprParamsJson, ExprTypeJson, GlslEsSourceJson, HlslSourceJson, LayerDescJson,
+    LayerInputJson, MemberDescJson, MemberPlaceJson, MslSourceJson, ProgramDescJson, ProjectionDescJson,
     ProjectionModeJson, PropertyDefaultJson, PropertyDescJson, PropertyScopeJson, RouterDescJson, ShaderStagesJson,
     TileMatrixSetJson, VariantsJson, WgslSourceJson,
 };
@@ -706,22 +706,9 @@ float4 main(Varyings input) : SV_Target {
     }
 }
 
-const QUAD_GLSL_VERTEX: &str = r"
-MLN_LOC(0) out highp vec4 v_color;
+const QUAD_GLSL_VERTEX: &str = include_str!("../../../plugin-c/examples/quad.vert");
 
-void main() {
-    gl_Position = vec4(a_pos, 0.0, 1.0);
-    v_color = a_color;
-}
-";
-
-const QUAD_GLSL_FRAGMENT: &str = r"
-MLN_LOC(0) in highp vec4 v_color;
-
-void main() {
-    fragColor = v_color;
-}
-";
+const QUAD_GLSL_FRAGMENT: &str = include_str!("../../../plugin-c/examples/quad.frag");
 
 const QUAD_MSL: &str = r"
 struct FragmentStage {
@@ -1186,7 +1173,7 @@ unsafe extern "C" fn frame_layer_entry(
             fast_math: true,
         }),
         hlsl: Some(quad_hlsl()),
-        glsl: Some(GlslSourceJson { vertex: QUAD_GLSL_VERTEX.into(), fragment: QUAD_GLSL_FRAGMENT.into() }),
+        spirv: Some(include_bytes!("../../../plugin-c/examples/quad.br").to_vec()),
         glsl_es: Some(GlslEsSourceJson {
             vertex: QUAD_GLSL_VERTEX.into(),
             fragment: QUAD_GLSL_FRAGMENT.into(),
@@ -2118,7 +2105,7 @@ unsafe extern "C" fn owner_a_entry(
             fast_math: true,
         }),
         hlsl: Some(quad_hlsl()),
-        glsl: Some(GlslSourceJson { vertex: QUAD_GLSL_VERTEX.into(), fragment: QUAD_GLSL_FRAGMENT.into() }),
+        spirv: Some(include_bytes!("../../../plugin-c/examples/quad.br").to_vec()),
         glsl_es: None,
     };
     let (reply, _) = host_call(&raw_host, HostOp::ProgramCreate, 0, &serde_json::to_vec(&prog_desc).unwrap(), &[])
@@ -2418,7 +2405,7 @@ fn test_drain_program_desc() -> ProgramDescJson {
             fast_math: true,
         }),
         hlsl: Some(quad_hlsl()),
-        glsl: Some(GlslSourceJson { vertex: QUAD_GLSL_VERTEX.into(), fragment: QUAD_GLSL_FRAGMENT.into() }),
+        spirv: Some(include_bytes!("../../../plugin-c/examples/quad.br").to_vec()),
         glsl_es: None,
     }
 }

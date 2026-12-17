@@ -31,9 +31,5 @@ mln_projections.workspace = true
 mln_style.workspace = true
 render_test.workspace = true
 
-[target.'cfg(not(any(all(target_vendor = "apple", not(target_os = "macos")), target_family = "wasm")))'.dev-dependencies]
-mln_gfx.workspace = true
-mln_glsl.workspace = true
-
 [lints]
 workspace = true

@@ -20,6 +20,7 @@ doctest = false
 [dependencies]
 bytemuck.workspace = true
 foldhash.workspace = true
+sha2 = { workspace = true, optional = true }
 tracing.workspace = true
 # The windows of window targets (`Window`).
 raw-window-handle.workspace = true
@@ -47,6 +48,7 @@ tempfile.workspace = true
 wgsl = []
 msl = []
 glsl = []
+spirv = ["dep:sha2"]
 hlsl = []
 glsl-es = []
 

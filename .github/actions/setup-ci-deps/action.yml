@@ -230,6 +230,19 @@ runs:
       with:
         cache: false
 
+    # Vulkan shader compiler tools (`glslc`, `spirv-opt`, `spirv-val`) for
+    # `deps.spirv`. Windows jobs install the Vulkan SDK above via
+    # `setup-windows-vulkan-software`.
+    - name: Install SPIR-V compiler tools on Linux
+      if: ${{ runner.os == 'Linux' }}
+      shell: bash
+      run: mise bootstrap packages apply --manager apt --update --yes
+
+    - name: Install SPIR-V compiler tools on macOS
+      if: ${{ runner.os == 'macOS' }}
+      shell: bash
+      run: mise bootstrap packages apply --yes brew:shaderc brew:spirv-tools
+
     - name: Save toolchains
       if:
         ${{ inputs.save-toolchains == 'true' &&

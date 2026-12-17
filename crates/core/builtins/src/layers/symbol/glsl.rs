@@ -57,10 +57,11 @@ void main() {
     vec2 raw_fade_opacity = unpack_opacity(a_fade_opacity);
     float fade_change = raw_fade_opacity[1] > 0.5 ? paintParams.symbol_fade_change : -paintParams.symbol_fade_change;
     float fade_opacity = max(0.0, min(ground_visible, raw_fade_opacity[0] + fade_change));
+    float visibility;
 #if defined(HAS_UNIFORM_u_opacity)
-    float visibility = fade_opacity;
+    visibility = fade_opacity;
 #else
-    float visibility = unpack_mix_float(a_opacity, MLN_ELEM(drawableVector).opacity_t) * fade_opacity;
+    visibility = unpack_mix_float(a_opacity, MLN_ELEM(drawableVector).opacity_t) * fade_opacity;
 #endif
     // A quad that draws nothing goes to one point off screen, so it's never
     // rasterized. All four vertices of a quad share its fade and opacity.
@@ -195,10 +196,11 @@ MLN_LOC(1) in float v_fade_opacity;
 MLN_LOC(2) flat in highp vec2 v_tex_origin;
 
 void main() {
+    lowp float opacity;
 #if defined(HAS_UNIFORM_u_opacity)
-    lowp float opacity = (MLN_ELEM(drawableVector).is_text_prop != 0 ? props.text_opacity : props.icon_opacity) * v_fade_opacity;
+    opacity = (MLN_ELEM(drawableVector).is_text_prop != 0 ? props.text_opacity : props.icon_opacity) * v_fade_opacity;
 #else
-    lowp float opacity = v_fade_opacity; // fade_opacity is baked in for this case
+    opacity = v_fade_opacity; // fade_opacity is baked in for this case
 #endif
 
     fragColor = texture(u_texture, atlas_pos(v_tex_origin, v_tex)) * opacity;
@@ -254,11 +256,13 @@ void main() {
     vec2 raw_fade_opacity = unpack_opacity(a_fade_opacity);
     float fade_change = raw_fade_opacity[1] > 0.5 ? paintParams.symbol_fade_change : -paintParams.symbol_fade_change;
     float fade_opacity = max(0.0, min(ground_visible, raw_fade_opacity[0] + fade_change));
+    float visibility;
+    lowp float opacity;
 #if defined(HAS_UNIFORM_u_opacity)
-    float visibility = fade_opacity;
+    visibility = fade_opacity;
 #else
-    lowp float opacity = unpack_mix_float(a_opacity, MLN_ELEM(drawableVector).opacity_t);
-    float visibility = min(fade_opacity, opacity);
+    opacity = unpack_mix_float(a_opacity, MLN_ELEM(drawableVector).opacity_t);
+    visibility = min(fade_opacity, opacity);
 #endif
     // A quad that draws nothing goes to one point off screen, so it's never
     // rasterized. All four vertices of a quad share its fade and opacity.
@@ -390,15 +394,17 @@ void main() {
     v_fade_opacity = fade_opacity * opacity;
 #endif
 
+    lowp float halo_width;
 #if defined(HAS_UNIFORM_u_halo_width)
-    lowp float halo_width = is_text_prop != 0 ? props.text_halo_width : props.icon_halo_width;
+    halo_width = is_text_prop != 0 ? props.text_halo_width : props.icon_halo_width;
 #else
-    lowp float halo_width = unpack_mix_float(a_halo_width, MLN_ELEM(drawableVector).halo_width_t);
+    halo_width = unpack_mix_float(a_halo_width, MLN_ELEM(drawableVector).halo_width_t);
 #endif
+    lowp float halo_blur;
 #if defined(HAS_UNIFORM_u_halo_blur)
-    lowp float halo_blur = is_text_prop != 0 ? props.text_halo_blur : props.icon_halo_blur;
+    halo_blur = is_text_prop != 0 ? props.text_halo_blur : props.icon_halo_blur;
 #else
-    lowp float halo_blur = unpack_mix_float(a_halo_blur, MLN_ELEM(drawableVector).halo_blur_t);
+    halo_blur = unpack_mix_float(a_halo_blur, MLN_ELEM(drawableVector).halo_blur_t);
 #endif
     float EDGE_GAMMA = 0.105 / paintParams.pixel_ratio;
 #ifdef MLN_GL
@@ -444,20 +450,23 @@ void main() {
     int is_text = MLN_ELEM(drawableVector).is_text_prop;
     int is_halo = v_is_halo;
 
+    highp vec4 fill_color;
 #if defined(HAS_UNIFORM_u_fill_color)
-    highp vec4 fill_color = is_text != 0 ? props.text_fill_color : props.icon_fill_color;
+    fill_color = is_text != 0 ? props.text_fill_color : props.icon_fill_color;
 #else
-    highp vec4 fill_color = v_fill_color;
+    fill_color = v_fill_color;
 #endif
+    highp vec4 halo_color;
 #if defined(HAS_UNIFORM_u_halo_color)
-    highp vec4 halo_color = is_text != 0 ? props.text_halo_color : props.icon_halo_color;
+    halo_color = is_text != 0 ? props.text_halo_color : props.icon_halo_color;
 #else
-    highp vec4 halo_color = v_halo_color;
+    halo_color = v_halo_color;
 #endif
+    lowp float opacity;
 #if defined(HAS_UNIFORM_u_opacity)
-    lowp float opacity = (is_text != 0 ? props.text_opacity : props.icon_opacity) * v_fade_opacity;
+    opacity = (is_text != 0 ? props.text_opacity : props.icon_opacity) * v_fade_opacity;
 #else
-    lowp float opacity = v_fade_opacity;
+    opacity = v_fade_opacity;
 #endif
 
     float gammaScaled = v_gamma_scaled;
@@ -531,11 +540,13 @@ void main() {
     vec2 raw_fade_opacity = unpack_opacity(a_fade_opacity);
     float fade_change = raw_fade_opacity[1] > 0.5 ? paintParams.symbol_fade_change : -paintParams.symbol_fade_change;
     float fade_opacity = max(0.0, min(ground_visible, raw_fade_opacity[0] + fade_change));
+    float visibility;
+    lowp float opacity;
 #if defined(HAS_UNIFORM_u_opacity)
-    float visibility = fade_opacity;
+    visibility = fade_opacity;
 #else
-    lowp float opacity = unpack_mix_float(a_opacity, MLN_ELEM(drawableVector).opacity_t);
-    float visibility = min(fade_opacity, opacity);
+    opacity = unpack_mix_float(a_opacity, MLN_ELEM(drawableVector).opacity_t);
+    visibility = min(fade_opacity, opacity);
 #endif
     // A quad that draws nothing goes to one point off screen, so it's never
     // rasterized. All four vertices of a quad share its fade and opacity.
@@ -670,15 +681,17 @@ void main() {
 #endif
 
     int is_text_prop = MLN_ELEM(drawableVector).is_text_prop;
+    lowp float halo_width;
 #if defined(HAS_UNIFORM_u_halo_width)
-    lowp float halo_width = is_text_prop != 0 ? props.text_halo_width : props.icon_halo_width;
+    halo_width = is_text_prop != 0 ? props.text_halo_width : props.icon_halo_width;
 #else
-    lowp float halo_width = unpack_mix_float(a_halo_width, MLN_ELEM(drawableVector).halo_width_t);
+    halo_width = unpack_mix_float(a_halo_width, MLN_ELEM(drawableVector).halo_width_t);
 #endif
+    lowp float halo_blur;
 #if defined(HAS_UNIFORM_u_halo_blur)
-    lowp float halo_blur = is_text_prop != 0 ? props.text_halo_blur : props.icon_halo_blur;
+    halo_blur = is_text_prop != 0 ? props.text_halo_blur : props.icon_halo_blur;
 #else
-    lowp float halo_blur = unpack_mix_float(a_halo_blur, MLN_ELEM(drawableVector).halo_blur_t);
+    halo_blur = unpack_mix_float(a_halo_blur, MLN_ELEM(drawableVector).halo_blur_t);
 #endif
     float EDGE_GAMMA = 0.105 / paintParams.pixel_ratio;
 #ifdef MLN_GL
@@ -726,20 +739,23 @@ void main() {
     int is_text = MLN_ELEM(drawableVector).is_text_prop;
     int is_halo = v_is_halo;
 
+    highp vec4 fill_color;
 #if defined(HAS_UNIFORM_u_fill_color)
-    highp vec4 fill_color = is_text != 0 ? props.text_fill_color : props.icon_fill_color;
+    fill_color = is_text != 0 ? props.text_fill_color : props.icon_fill_color;
 #else
-    highp vec4 fill_color = v_fill_color;
+    fill_color = v_fill_color;
 #endif
+    highp vec4 halo_color;
 #if defined(HAS_UNIFORM_u_halo_color)
-    highp vec4 halo_color = is_text != 0 ? props.text_halo_color : props.icon_halo_color;
+    halo_color = is_text != 0 ? props.text_halo_color : props.icon_halo_color;
 #else
-    highp vec4 halo_color = v_halo_color;
+    halo_color = v_halo_color;
 #endif
+    lowp float opacity;
 #if defined(HAS_UNIFORM_u_opacity)
-    lowp float opacity = (is_text != 0 ? props.text_opacity : props.icon_opacity) * v_fade_opacity;
+    opacity = (is_text != 0 ? props.text_opacity : props.icon_opacity) * v_fade_opacity;
 #else
-    lowp float opacity = v_fade_opacity;
+    opacity = v_fade_opacity;
 #endif
 
     highp vec2 pos = atlas_pos(v_tex_origin, v_tex);

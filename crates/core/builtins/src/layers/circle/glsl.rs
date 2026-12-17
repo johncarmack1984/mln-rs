@@ -66,16 +66,18 @@ MLN_LOC(9) out highp float v_visibility;
 #endif
 
 void main() {
+    mediump float radius;
 #if defined(HAS_UNIFORM_u_radius)
-    mediump float radius = props.radius;
+    radius = props.radius;
 #else
-    mediump float radius = unpack_mix_float(a_radius, MLN_ELEM(drawableVector).radius_t);
+    radius = unpack_mix_float(a_radius, MLN_ELEM(drawableVector).radius_t);
 #endif
 
+    mediump float stroke_width;
 #if defined(HAS_UNIFORM_u_stroke_width)
-    mediump float stroke_width = props.stroke_width;
+    stroke_width = props.stroke_width;
 #else
-    mediump float stroke_width = unpack_mix_float(a_stroke_width, MLN_ELEM(drawableVector).stroke_width_t);
+    stroke_width = unpack_mix_float(a_stroke_width, MLN_ELEM(drawableVector).stroke_width_t);
 #endif
 
     vec2 pos = vec2(a_pos);
@@ -231,40 +233,47 @@ MLN_LOC(9) in highp float v_visibility;
 #endif
 
 void main() {
+    highp vec4 color;
 #if defined(HAS_UNIFORM_u_color)
-    highp vec4 color = props.color;
+    color = props.color;
 #else
-    highp vec4 color = v_color;
+    color = v_color;
 #endif
+    mediump float radius;
 #if defined(HAS_UNIFORM_u_radius)
-    mediump float radius = props.radius;
+    radius = props.radius;
 #else
-    mediump float radius = v_radius;
+    radius = v_radius;
 #endif
+    lowp float blur;
 #if defined(HAS_UNIFORM_u_blur)
-    lowp float blur = props.blur;
+    blur = props.blur;
 #else
-    lowp float blur = v_blur;
+    blur = v_blur;
 #endif
+    lowp float opacity;
 #if defined(HAS_UNIFORM_u_opacity)
-    lowp float opacity = props.opacity;
+    opacity = props.opacity;
 #else
-    lowp float opacity = v_opacity;
+    opacity = v_opacity;
 #endif
+    highp vec4 stroke_color;
 #if defined(HAS_UNIFORM_u_stroke_color)
-    highp vec4 stroke_color = props.stroke_color;
+    stroke_color = props.stroke_color;
 #else
-    highp vec4 stroke_color = v_stroke_color;
+    stroke_color = v_stroke_color;
 #endif
+    mediump float stroke_width;
 #if defined(HAS_UNIFORM_u_stroke_width)
-    mediump float stroke_width = props.stroke_width;
+    stroke_width = props.stroke_width;
 #else
-    mediump float stroke_width = v_stroke_width;
+    stroke_width = v_stroke_width;
 #endif
+    lowp float stroke_opacity;
 #if defined(HAS_UNIFORM_u_stroke_opacity)
-    lowp float stroke_opacity = props.stroke_opacity;
+    stroke_opacity = props.stroke_opacity;
 #else
-    lowp float stroke_opacity = v_stroke_opacity;
+    stroke_opacity = v_stroke_opacity;
 #endif
 
     float extrude_length = length(v_extrude);

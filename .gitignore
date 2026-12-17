@@ -11,3 +11,11 @@ rustc-ice-*.txt
 /tools/render-test/testdata/style-spec/
 /tools/expression-test/testdata/style-spec/
 /tools/render-test/testdata/.style-spec.lock/
+# Generated Vulkan SPIR-V packs, which mise deps compiles (.config/mise/config.toml).
+/crates/core/engine/src/spirv/
+/crates/core/builtins/src/spirv/
+/crates/plugins/*/src/*.br
+/examples/desktop/src/overlay.*.spv
+/ffi/plugin-c/examples/quad.br
+/tools/spirv/.generated
+/tools/spirv/.spirv.lock/

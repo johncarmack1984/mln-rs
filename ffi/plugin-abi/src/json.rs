@@ -368,12 +368,6 @@ pub struct HlslSourceJson {
     pub fragment: String,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GlslSourceJson {
-    pub vertex: String,
-    pub fragment: String,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GlslEsMemberPrecisionJson {
     pub block_name: String,
@@ -425,8 +419,8 @@ pub struct ProgramDescJson {
     pub msl: Option<MslSourceJson>,
     #[serde(default)]
     pub hlsl: Option<HlslSourceJson>,
-    #[serde(default)]
-    pub glsl: Option<GlslSourceJson>,
+    #[serde(default, with = "opt_base64")]
+    pub spirv: Option<Vec<u8>>,
     #[serde(default)]
     pub glsl_es: Option<GlslEsSourceJson>,
 }
@@ -575,4 +569,104 @@ pub struct RouterDescJson {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeatureTransformDescJson {
     pub name: String,
+}
+
+mod opt_base64 {
+    use serde::{Deserialize, Deserializer, Serializer, de};
+
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    #[expect(clippy::ref_option, reason = "serde `with` requires `&Option<T>`")]
+    pub(super) fn serialize<S: Serializer>(bytes: &Option<Vec<u8>>, serializer: S) -> Result<S::Ok, S::Error> {
+        match bytes {
+            Some(bytes) => serializer.serialize_some(&encode(bytes)),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Vec<u8>>, D::Error> {
+        Option::<String>::deserialize(deserializer)?.map(|text| decode(&text).map_err(de::Error::custom)).transpose()
+    }
+
+    fn encode(input: &[u8]) -> String {
+        let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+        for chunk in input.chunks(3) {
+            let b0 = u32::from(chunk[0]);
+            let b1 = chunk.get(1).copied().map_or(0, u32::from);
+            let b2 = chunk.get(2).copied().map_or(0, u32::from);
+            let n = (b0 << 16) | (b1 << 8) | b2;
+            out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+            out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+            out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 0x3f) as usize] as char } else { '=' });
+            out.push(if chunk.len() > 2 { TABLE[(n & 0x3f) as usize] as char } else { '=' });
+        }
+        out
+    }
+
+    fn decode(input: &str) -> Result<Vec<u8>, &'static str> {
+        let bytes = input.as_bytes();
+        if !bytes.len().is_multiple_of(4) {
+            return Err("invalid base64 length");
+        }
+        let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
+        let (chunks, _) = bytes.as_chunks::<4>();
+        for (idx, chunk) in chunks.iter().enumerate() {
+            let is_last = idx + 1 == chunks.len();
+            let v0 = decode_char(chunk[0])?;
+            let v1 = decode_char(chunk[1])?;
+            match (chunk[2], chunk[3]) {
+                (b'=', b'=') if is_last => {
+                    if v1 & 0x0f != 0 {
+                        return Err("non-zero base64 padding bits");
+                    }
+                    out.push((v0 << 2) | (v1 >> 4));
+                }
+                (c2, b'=') if is_last => {
+                    let v2 = decode_char(c2)?;
+                    if v2 & 0x03 != 0 {
+                        return Err("non-zero base64 padding bits");
+                    }
+                    out.push((v0 << 2) | (v1 >> 4));
+                    out.push((v1 << 4) | (v2 >> 2));
+                }
+                (c2, c3) => {
+                    let v2 = decode_char(c2)?;
+                    let v3 = decode_char(c3)?;
+                    out.push((v0 << 2) | (v1 >> 4));
+                    out.push((v1 << 4) | (v2 >> 2));
+                    out.push((v2 << 6) | v3);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn decode_char(byte: u8) -> Result<u8, &'static str> {
+        match byte {
+            b'A'..=b'Z' => Ok(byte - b'A'),
+            b'a'..=b'z' => Ok(byte - b'a' + 26),
+            b'0'..=b'9' => Ok(byte - b'0' + 52),
+            b'+' => Ok(62),
+            b'/' => Ok(63),
+            _ => Err("invalid base64 character"),
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn base64_round_trips_all_padding_lengths_and_rejects_bad_input() {
+            for sample in [b"".as_slice(), b"M", b"ML", b"MLN", b"MLN\x01\x00\xff\x80"] {
+                let encoded = encode(sample);
+                assert_eq!(decode(&encoded).unwrap(), sample);
+            }
+            assert_eq!(encode(b"MLN\x01"), "TUxOAQ==");
+            assert!(decode("abc").is_err());
+            assert!(decode("TUx!").is_err());
+            assert!(decode("AA==AAAA").is_err());
+            assert!(decode("AB==").is_err());
+        }
+    }
 }
