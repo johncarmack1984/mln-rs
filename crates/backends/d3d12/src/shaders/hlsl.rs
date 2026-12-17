@@ -88,6 +88,14 @@ fn options() -> hlsl::Options {
 
 static OPTIONS: LazyLock<hlsl::Options> = LazyLock::new(options);
 
+/// Identifies the crate version and naga HLSL writer options for pre-naga
+/// disk-cache keys.
+pub(super) fn cache_tag() -> &'static [u8] {
+    static TAG: LazyLock<Vec<u8>> =
+        LazyLock::new(|| format!("glsl-dxil-v1\0{}\0{:?}\0", env!("CARGO_PKG_VERSION"), *OPTIONS).into_bytes());
+    &TAG
+}
+
 /// A stage written as HLSL.
 pub(crate) struct Hlsl {
     pub(crate) source: String,

@@ -87,3 +87,23 @@ fn dxil_is_kept_in_the_disk_cache() {
     assert_eq!(compile(), compiled, "compiled again");
     assert_ne!(std::fs::read(entry).expect("the entry"), b"damaged");
 }
+
+#[test]
+fn compiled_dxil_strips_reflection_metadata() {
+    let source = "cbuffer B : register(b0) { float4 c; }; float4 main() : SV_Position { return c; }";
+    let dxil = compiler().compile_hlsl(mln_glsl::Stage::Vertex, source, "main").expect("the DXIL");
+    assert!(dxil.starts_with(DXIL_MAGIC));
+    let parts = dxbc_part_fourccs(&dxil);
+    assert!(parts.contains(b"DXIL"), "missing DXIL chunk: {parts:?}");
+    assert!(!parts.contains(b"STAT"), "unexpected STAT reflection chunk: {parts:?}");
+}
+
+fn dxbc_part_fourccs(dxbc: &[u8]) -> Vec<[u8; 4]> {
+    let count = u32::from_le_bytes(dxbc[28..32].try_into().expect("header")) as usize;
+    (0..count)
+        .map(|i| {
+            let off = u32::from_le_bytes(dxbc[32 + i * 4..36 + i * 4].try_into().expect("offset")) as usize;
+            dxbc[off..off + 4].try_into().expect("fourcc")
+        })
+        .collect()
+}

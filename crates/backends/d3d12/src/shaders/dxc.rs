@@ -87,6 +87,12 @@ pub(crate) struct Dxc {
 }
 
 impl Dxc {
+    /// The versions of the compiler and the validator, which the DXIL
+    /// depends on.
+    pub(super) fn versions(&self) -> &[u8] {
+        &self.versions
+    }
+
     /// Loads `dxcompiler.dll` and makes a compiler.
     pub(crate) fn load() -> Result<Dxc, String> {
         let library = load_library()?;
@@ -116,30 +122,10 @@ impl Dxc {
     /// a compile of the same left in `cache`.
     pub(crate) fn compile(&self, stage: Stage, hlsl: &Hlsl, cache: Option<&DiskCache>) -> Result<Vec<u8>, String> {
         let entry_point: Vec<u16> = hlsl.entry_point.encode_utf16().chain([0]).collect();
-        let profile = match stage {
-            Stage::Vertex => w!("vs_6_0"),
-            Stage::Fragment => w!("ps_6_0"),
-        };
-        let arguments = [
-            w!("-E"),
-            PCWSTR(entry_point.as_ptr()),
-            w!("-T"),
-            profile,
-            // naga writes HLSL 2018.
-            w!("-HV"),
-            w!("2018"),
-            DXC_ARG_OPTIMIZATION_LEVEL3,
-            w!("-no-warnings"),
-        ];
+        let arguments = stage_arguments(stage, PCWSTR(entry_point.as_ptr()));
         let Some(cache) = cache else { return self.compile_uncached(hlsl, &arguments) };
         let mut key = self.versions.clone();
-        for argument in arguments {
-            // SAFETY: each argument is a string that ends with a null.
-            for unit in unsafe { argument.as_wide() } {
-                key.extend_from_slice(&unit.to_le_bytes());
-            }
-            key.extend_from_slice(&[0, 0]);
-        }
+        append_arguments(&arguments, &mut key);
         key.extend_from_slice(hlsl.source.as_bytes());
         let name = disk_cache::entry_name("dxil", &key);
         if let Some(dxil) = cache.load(&name, &key) {
@@ -148,6 +134,14 @@ impl Dxc {
         let dxil = self.compile_uncached(hlsl, &arguments)?;
         cache.store(&name, &key, &dxil);
         Ok(dxil)
+    }
+
+    /// Compiles a stage's HLSL to DXIL for shader model 6.0 without using the
+    /// HLSL-level disk cache (for callers that manage their own cache).
+    pub(super) fn compile_stage(&self, stage: Stage, hlsl: &Hlsl) -> Result<Vec<u8>, String> {
+        let entry_point: Vec<u16> = hlsl.entry_point.encode_utf16().chain([0]).collect();
+        let arguments = stage_arguments(stage, PCWSTR(entry_point.as_ptr()));
+        self.compile_uncached(hlsl, &arguments)
     }
 
     fn compile_uncached(&self, hlsl: &Hlsl, arguments: &[PCWSTR]) -> Result<Vec<u8>, String> {
@@ -166,6 +160,43 @@ impl Dxc {
             let object = result.GetResult().map_err(|error| format!("DXC: {error}"))?;
             Ok(bytes(&object).to_vec())
         }
+    }
+}
+
+/// The DXC flags shared by every stage compile.
+fn stage_arguments(stage: Stage, entry_point: PCWSTR) -> [PCWSTR; 9] {
+    let profile = match stage {
+        Stage::Vertex => w!("vs_6_0"),
+        Stage::Fragment => w!("ps_6_0"),
+    };
+    [
+        w!("-E"),
+        entry_point,
+        w!("-T"),
+        profile,
+        // naga writes HLSL 2018.
+        w!("-HV"),
+        w!("2018"),
+        DXC_ARG_OPTIMIZATION_LEVEL3,
+        w!("-no-warnings"),
+        // Bindings come from ShaderKey, so the STAT reflection chunk is unused.
+        w!("-Qstrip_reflect"),
+    ]
+}
+
+/// Appends the stage's DXC flags to a disk-cache key so flag changes
+/// invalidate cached DXIL.
+pub(super) fn append_stage_arguments(stage: Stage, key: &mut Vec<u8>) {
+    append_arguments(&stage_arguments(stage, w!("")), key);
+}
+
+fn append_arguments(arguments: &[PCWSTR], key: &mut Vec<u8>) {
+    for &argument in arguments {
+        // SAFETY: each argument is a string that ends with a null.
+        for unit in unsafe { argument.as_wide() } {
+            key.extend_from_slice(&unit.to_le_bytes());
+        }
+        key.extend_from_slice(&[0, 0]);
     }
 }
 
