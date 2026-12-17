@@ -72,8 +72,9 @@ enum StampCoverage {
     /// Canonical minimal grid of effective DEM/flat/uncovered surfaces over
     /// the queried box.
     Grid(SurfaceGrid),
-    /// Full-globe antimeridian wrap or non-canonical DEM coordinate bindings.
-    Drawn(SmallVec<[DrawnTileStamp; 4]>),
+    /// Full-globe antimeridian wrap, non-canonical DEM coordinate bindings, or
+    /// grids above the subdivision cap.
+    Drawn { tiles: SmallVec<[DrawnTileStamp; 4]>, clearance: SmallVec<[(CanonicalTileID, u64); 4]> },
 }
 
 /// Identity of the subset of a [`TerrainElevation`] surface that overlaps one
@@ -130,9 +131,9 @@ pub struct TerrainElevation {
     /// sphere.
     full_globe: bool,
     /// The DEM tiles with data that the terrain's source held when this
-    /// ground was made, drawn or not, by their id, and their zoom levels,
-    /// finest first ([`Elevation::clearance_at`]).
-    clearance: HashMap<CanonicalTileID, (Arc<PremultipliedImage>, u32)>,
+    /// ground was made, drawn or not, by their id (with image, dim, and
+    /// monotonic `image_id`), and their zoom levels, finest first.
+    clearance: HashMap<CanonicalTileID, (Arc<PremultipliedImage>, u32, u64)>,
     clearance_zooms: Vec<u8>,
 }
 
@@ -434,9 +435,12 @@ impl TerrainElevation {
     }
 
     /// Builds the minimal canonical [`SurfaceGrid`] over the closed world box
-    /// `[qx0, qx1] × [qy0, qy1]` from `matched`, returning `None` on full-globe
-    /// wrap or if any covering tile uses non-canonical DEM coordinates.
+    /// `[qx0, qx1] × [qy0, qy1]` from `matched` (falling back to loaded
+    /// `clearance` DEMs for points outside the drawn terrain frustum),
+    /// returning `None` on full-globe wrap or if any covering tile uses
+    /// non-canonical DEM coordinates.
     fn build_surface_grid(&self, matched: &[usize], qx0: f64, qy0: f64, qx1: f64, qy1: f64) -> Option<SurfaceGrid> {
+        const MAX_SURFACE_GRID_CELLS: usize = 1024;
         struct MatchedTile {
             idx: usize,
             z: u8,
@@ -476,6 +480,54 @@ impl TerrainElevation {
                 ys.push(dy1);
             }
         }
+        let valid = self.world.valid_world_box();
+        if !self.world.wraps() {
+            if valid.min.x > qx0 && valid.min.x < qx1 {
+                xs.push(valid.min.x);
+            }
+            if valid.max.x > qx0 && valid.max.x < qx1 {
+                xs.push(valid.max.x);
+            }
+        }
+        // Include boundaries of loaded clearance DEMs that overlap the queried
+        // box so uncovered frustum corners resolve across DEM seams without
+        // enumerating unloaded tiles at fine DEM zooms.
+        if !self.clearance.is_empty() {
+            let copy_first = qx0.floor() as i64;
+            let copy_last = qx1.floor() as i64;
+            if copy_last.saturating_sub(copy_first) > 2 {
+                return None;
+            }
+            for &cid in self.clearance.keys() {
+                let (cx0, cy0, cx1, cy1) = tile_world_bounds(OverscaledTileID::new(cid.z, 0, cid));
+                if cy0 > qy1 || cy1 < qy0 {
+                    continue;
+                }
+                let mut overlaps_x = false;
+                for copy in copy_first..=copy_last {
+                    let dx0 = copy as f64 + cx0;
+                    let dx1 = copy as f64 + cx1;
+                    if dx0 > qx1 || dx1 < qx0 {
+                        continue;
+                    }
+                    overlaps_x = true;
+                    if dx0 > qx0 && dx0 < qx1 {
+                        xs.push(dx0);
+                    }
+                    if dx1 > qx0 && dx1 < qx1 {
+                        xs.push(dx1);
+                    }
+                }
+                if overlaps_x {
+                    if cy0 > qy0 && cy0 < qy1 {
+                        ys.push(cy0);
+                    }
+                    if cy1 > qy0 && cy1 < qy1 {
+                        ys.push(cy1);
+                    }
+                }
+            }
+        }
         sort::sort_by(&mut xs, f64::total_cmp);
         xs.dedup();
         sort::sort_by(&mut ys, f64::total_cmp);
@@ -483,6 +535,9 @@ impl TerrainElevation {
 
         let cols = xs.len();
         let rows = ys.len();
+        if rows.checked_mul(cols).is_none_or(|cells| cells > MAX_SURFACE_GRID_CELLS) {
+            return None;
+        }
         let mut grid: SmallVec<[CellSurface; 16]> = SmallVec::with_capacity(rows * cols);
         for &y in &ys {
             for &x in &xs {
@@ -495,7 +550,14 @@ impl TerrainElevation {
                     }
                 }
                 let cell = match best {
-                    None => CellSurface::Uncovered,
+                    None => {
+                        let in_x = self.world.wraps() || (valid.min.x..valid.max.x).contains(&x);
+                        in_x.then(|| self.finest_clearance_dem(DVec2::new(x, y)))
+                            .flatten()
+                            .map_or(CellSurface::Uncovered, |(id, _, _, image_id)| {
+                                CellSurface::Dem(DataTileID::new(id.z, id), image_id)
+                            })
+                    }
                     Some((idx, _)) => {
                         let drawn = &self.tiles[idx];
                         match &drawn.dem {
@@ -568,7 +630,16 @@ impl TerrainElevation {
                 })
                 .collect();
             sort::sort_by(&mut matched, |a, b| a.tile.cmp(&b.tile));
-            StampCoverage::Drawn(matched)
+            let mut clearance: SmallVec<[(CanonicalTileID, u64); 4]> = self
+                .clearance
+                .iter()
+                .filter(|&(&cid, _)| {
+                    drawn_tile_overlaps_box(OverscaledTileID::new(cid.z, 0, cid), true, qx0, qy0, qx1, qy1)
+                })
+                .map(|(&cid, &(_, _, image_id))| (cid, image_id))
+                .collect();
+            sort::sort_by(&mut clearance, |a, b| a.0.cmp(&b.0));
+            StampCoverage::Drawn { tiles: matched, clearance }
         };
         let valid = self.world.valid_world_box();
         TileGroundStamp {
@@ -581,19 +652,38 @@ impl TerrainElevation {
     }
 
     /// This ground, with the DEM tiles with data that `dem`, the terrain's
-    /// source's tiles, holds, drawn or not, for [`Elevation::clearance_at`].
+    /// source's tiles, holds, drawn or not, for [`Elevation::clearance_at`]
+    /// and frustum-edge standing lookups.
     pub(crate) fn with_clearance(mut self, dem: Option<&SourceTiles>) -> TerrainElevation {
         for slot in dem.into_iter().flat_map(SourceTiles::slots) {
             let Some(data) = dem_contents(&slot.tile).map(DemContents::dem) else { continue };
             let Ok(dim) = u32::try_from(data.dim) else { continue };
             let id = slot.tile.id.canonical;
-            self.clearance.entry(id).or_insert_with(|| (Arc::clone(data.shared_image()), dim));
+            self.clearance.entry(id).or_insert_with(|| (Arc::clone(data.shared_image()), dim, data.image_id()));
             if !self.clearance_zooms.contains(&id.z) {
                 self.clearance_zooms.push(id.z);
             }
         }
         sort::sort_by(&mut self.clearance_zooms, |a, b| b.cmp(a));
         self
+    }
+
+    /// The finest loaded DEM tile in `clearance` covering `world`.
+    fn finest_clearance_dem(&self, world: DVec2) -> Option<(CanonicalTileID, &PremultipliedImage, u32, u64)> {
+        if !world.x.is_finite() || self.clearance_zooms.is_empty() {
+            return None;
+        }
+        let x = world_copy(world.x).1;
+        let y = world.y.clamp(0.0, 1.0);
+        self.clearance_zooms.iter().find_map(|&z| {
+            let tiles = 1u64 << z;
+            let tiles_f = tiles as f64;
+            let max_coord = (tiles - 1) as f64;
+            let (column, row) = ((x * tiles_f).floor().min(max_coord), (y * tiles_f).floor().min(max_coord));
+            let id = CanonicalTileID::new(z, column as u32, row as u32);
+            let (image, dim, image_id) = self.clearance.get(&id)?;
+            Some((id, image.as_ref(), *dim, *image_id))
+        })
     }
 
     /// The height at `world` of the finest DEM tile of the clearance's
@@ -607,10 +697,28 @@ impl TerrainElevation {
             let max_coord = (tiles - 1) as f64;
             let (column, row) = (x.floor().min(max_coord), y.floor().min(max_coord));
             let id = CanonicalTileID::new(z, column as u32, row as u32);
-            let (image, dim) = self.clearance.get(&id)?;
+            let (image, dim, _) = self.clearance.get(&id)?;
             let uv = [(x - column) as f32, (y - row) as f32];
             Some(dem_height(image, *dim, DemCoords::OWN, uv, self.unpack, self.exaggeration))
         })
+    }
+
+    /// The ground height a standing feature reads at `world`: the drawn
+    /// terrain tile's height when drawn there, otherwise the finest loaded
+    /// clearance DEM so buffer points in frustum-culled neighbor tiles don't
+    /// drop to sea level.
+    fn standing_surface_at(&self, world: DVec2) -> Option<f64> {
+        let valid = self.world.valid_world_box();
+        if !(valid.min.y..=valid.max.y).contains(&world.y) {
+            return None;
+        }
+        if let Some((tile, uv)) = self.drawn_tile_at(world, !self.full_globe) {
+            return Some(self.height_of(tile, uv));
+        }
+        if !self.world.wraps() && !(valid.min.x..valid.max.x).contains(&world.x) {
+            return None;
+        }
+        self.finest_height(world)
     }
 
     /// Whether `other` is the same ground: the same tiles, drawn or kept
@@ -769,15 +877,16 @@ impl<'a> TileGround<'a> {
 
     /// The height of the surface the frame drew at `point`, in `EXTENT`
     /// units of the tile, in meters with the exaggeration
-    /// ([`Elevation::surface_at`]); 0 where none drew, as on flat ground. A
-    /// point past the tile's edges reads the ground there.
+    /// ([`Elevation::surface_at`], falling back to loaded DEM data for points
+    /// outside the drawn terrain frustum); 0 where none is available. A point
+    /// past the tile's edges reads the ground there.
     #[must_use]
     pub fn height(&self, point: Vec2) -> f32 {
         let tiles = (1u64 << self.tile.canonical.z) as f64;
         let extent = f64::from(mln_style::constants::EXTENT);
         let tile = DVec2::new(f64::from(self.tile.canonical.x), f64::from(self.tile.canonical.y));
         let world = (tile + point.as_dvec2() / extent) / tiles + DVec2::new(f64::from(self.tile.wrap), 0.0);
-        self.ground.surface_at(world).unwrap_or(0.0) as f32
+        self.ground.standing_surface_at(world).unwrap_or(0.0) as f32
     }
 
     /// How much of what stands at `point`, in `EXTENT` units of the tile,
@@ -1023,12 +1132,12 @@ mod tests {
         };
         let mut ground = TerrainElevation::new(&cover, None, DemUnpack::of(RasterEncoding::Terrarium), 1.0);
         // Terrarium heights everywhere in a DEM of 4 pixels a side (with a 2-pixel border).
-        let dem = |[red, green]: [u8; 2]| {
+        let dem = |[red, green]: [u8; 2], id: u64| {
             let texels = [red, green, 0, 255].repeat(8 * 8);
-            (Arc::new(PremultipliedImage::from_vec(mln_style::size::Size::new(8, 8), texels)), 4)
+            (Arc::new(PremultipliedImage::from_vec(mln_style::size::Size::new(8, 8), texels)), 4, id)
         };
-        ground.clearance.insert(CanonicalTileID::new(1, 0, 0), dem([131, 232]));
-        ground.clearance.insert(CanonicalTileID::new(2, 0, 0), dem([135, 208]));
+        ground.clearance.insert(CanonicalTileID::new(1, 0, 0), dem([131, 232], 1));
+        ground.clearance.insert(CanonicalTileID::new(2, 0, 0), dem([135, 208], 2));
         ground.clearance_zooms = vec![2, 1];
         assert_eq!(Some(2000.0), ground.clearance_at(DVec2::new(0.1, 0.1)));
         assert_eq!(Some(1000.0), ground.clearance_at(DVec2::new(0.4, 0.4)));
@@ -1350,6 +1459,73 @@ mod tests {
             g_partial_1.tile_stamp(tile, bounds),
             g_coarse.tile_stamp(tile, bounds),
             "filling uncovered corner invalidates stamp"
+        );
+
+        // With the same DEM loaded in `clearance`, frustum-culled corners
+        // resolve to that DEM rather than `Uncovered` / 0 m, so stamps stay
+        // invariant as adjacent terrain tiles enter or leave the frustum.
+        let mut g_partial_clearance = build(vec![
+            drawn(16, 10478, 25334, dem_a_id, &dem_a),
+            drawn(16, 10478, 25335, dem_a_id, &dem_a),
+            drawn(17, 20958, 50669, dem_a_id, &dem_a),
+            drawn(17, 20958, 50670, dem_a_id, &dem_a),
+        ]);
+        g_partial_clearance
+            .clearance
+            .insert(dem_a_id, (Arc::clone(dem_a.shared_image()), dem_a.dim as u32, dem_a.image_id()));
+        g_partial_clearance.clearance_zooms = vec![dem_a_id.z];
+        assert_eq!(
+            g_partial_clearance.tile_stamp(tile, bounds),
+            g_coarse.tile_stamp(tile, bounds),
+            "clearance DEM keeps stamp stable when neighbor terrain tile is frustum-culled"
+        );
+        let culled_corner = Vec2::new(8448.0, -256.0);
+        assert_eq!(
+            TileGround::new(&g_partial_clearance, tile).height(culled_corner),
+            TileGround::new(&g_coarse, tile).height(culled_corner),
+            "culled corner reads clearance DEM instead of 0 m"
+        );
+
+        // Coarse z0 standing tile with a single fine z14 clearance DEM stays
+        // bounded to the loaded DEM's edges rather than subdividing all z14 tiles.
+        let z0_tile = UnwrappedTileID::with_wrap(0, CanonicalTileID::new(0, 0, 0));
+        let z14_dem = CanonicalTileID::new(14, 2616, 6332);
+        let mut g_coarse_with_fine_dem = build(vec![]);
+        g_coarse_with_fine_dem
+            .clearance
+            .insert(z14_dem, (Arc::clone(dem_a.shared_image()), dem_a.dim as u32, dem_a.image_id()));
+        g_coarse_with_fine_dem.clearance_zooms = vec![z14_dem.z];
+        let coarse_stamp = g_coarse_with_fine_dem.tile_stamp(z0_tile, ([0, 0], [8192, 8192]));
+        match &coarse_stamp.coverage {
+            StampCoverage::Grid(grid) => assert!(grid.cells.len() <= 16, "unexpected grid size: {}", grid.cells.len()),
+            other @ StampCoverage::Drawn { .. } => panic!("expected bounded grid, got {other:?}"),
+        }
+
+        // On full globe, tile_stamp tracks overlapping clearance DEMs so loading
+        // or updating a fallback DEM invalidates cached heights.
+        let build_globe = |tiles: Vec<DrawnTile>| {
+            TerrainElevation::of_drawn(tiles, DemUnpack::of(dem_a.encoding), 1.0, WorldMapping::default(), true)
+        };
+        let g_globe_bare = build_globe(vec![drawn(16, 10478, 25334, dem_a_id, &dem_a)]);
+        let mut g_globe_clearance = build_globe(vec![drawn(16, 10478, 25334, dem_a_id, &dem_a)]);
+        g_globe_clearance
+            .clearance
+            .insert(dem_a_id, (Arc::clone(dem_a.shared_image()), dem_a.dim as u32, dem_a.image_id()));
+        g_globe_clearance.clearance_zooms = vec![dem_a_id.z];
+        let mut g_globe_updated = build_globe(vec![drawn(16, 10478, 25334, dem_a_id, &dem_a)]);
+        g_globe_updated
+            .clearance
+            .insert(dem_a_id, (Arc::clone(dem_b.shared_image()), dem_b.dim as u32, dem_b.image_id()));
+        g_globe_updated.clearance_zooms = vec![dem_a_id.z];
+        assert_ne!(
+            g_globe_bare.tile_stamp(tile, bounds),
+            g_globe_clearance.tile_stamp(tile, bounds),
+            "full-globe stamp detects added clearance DEM"
+        );
+        assert_ne!(
+            g_globe_clearance.tile_stamp(tile, bounds),
+            g_globe_updated.tile_stamp(tile, bounds),
+            "full-globe stamp detects updated clearance DEM"
         );
     }
 }
