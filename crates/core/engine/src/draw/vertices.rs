@@ -58,22 +58,29 @@ pub(crate) struct Vertices {
     dirty: Option<Range<usize>>,
 }
 
-/// The bytes of dynamic vertices that an update compares at once. A multiple
-/// of 4, as buffer writes take.
+/// Round the changed span out to this many bytes, a multiple of the buffer write alignment.
 const DIRTY_RUN: usize = 64;
 
 /// Copies the changed bounding span of `from` into `to`, which is as long, and
 /// widens `dirty` to cover it. Unchanged updates touch neither `to` nor `dirty`.
 fn copy_changes(to: &mut [u8], from: &[u8], dirty: &mut Option<Range<usize>>) {
-    let mut chunks = to.chunks(DIRTY_RUN).zip(from.chunks(DIRTY_RUN)).enumerate();
-    let Some((first_idx, (first_to, _))) = chunks.find(|(_, (a, b))| a != b) else {
+    // Slice equality can lower to a byte-at-a-time memcmp on Wasm. Comparing
+    // 128 bits at a time lets LLVM use SIMD where available, even for unaligned bytes.
+    const WORD: usize = size_of::<u128>();
+    let (old, old_tail) = to.as_chunks::<WORD>();
+    let (new, new_tail) = from.as_chunks::<WORD>();
+    let mut changed = old
+        .iter()
+        .zip(new)
+        .enumerate()
+        .filter_map(|(i, (&a, &b))| (u128::from_ne_bytes(a) != u128::from_ne_bytes(b)).then_some(i * WORD))
+        .chain((old_tail != new_tail).then_some(old.len() * WORD));
+    let Some(first) = changed.next() else {
         return;
     };
-    let start = first_idx * DIRTY_RUN;
-    let end = match chunks.rev().find(|(_, (a, b))| a != b) {
-        Some((last_idx, (last_to, _))) => last_idx * DIRTY_RUN + last_to.len(),
-        None => start + first_to.len(),
-    };
+    let last = changed.next_back().unwrap_or(first);
+    let start = first / DIRTY_RUN * DIRTY_RUN;
+    let end = (last + 1).next_multiple_of(DIRTY_RUN).min(from.len());
     to[start..end].copy_from_slice(&from[start..end]);
     *dirty = Some(match dirty.take() {
         Some(existing) => existing.start.min(start)..existing.end.max(end),
