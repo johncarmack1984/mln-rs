@@ -25,6 +25,21 @@ fn keys(value: &Value) -> Vec<&str> {
     keys
 }
 
+/// The collision groups of a symbol layer that sets `groups` in its layout.
+fn collision_groups(groups: &str) -> Option<Vec<String>> {
+    let layer = convert(&symbol(&format!(r#""org.maplibre:symbol-collision-groups": {groups}"#))).unwrap();
+    layer.style().collision_groups().map(<[String]>::to_vec)
+}
+
+#[test]
+fn a_symbol_layer_is_in_the_collision_groups_its_layout_names() {
+    assert_eq!(convert(&symbol("")).unwrap().style().collision_groups(), None);
+    assert_eq!(collision_groups(r#"["pins", "labels"]"#), Some(vec!["pins".to_owned(), "labels".to_owned()]));
+    assert_eq!(collision_groups("[]"), Some(Vec::new()));
+    assert_eq!(collision_groups(r#"["literal", ["pins"]]"#), Some(vec!["pins".to_owned()]));
+    assert!(convert(&symbol(r#""org.maplibre:symbol-collision-groups": "pins""#)).is_err());
+}
+
 #[test]
 fn a_layer_reads_its_root_members_and_transitions() {
     let layer = convert(

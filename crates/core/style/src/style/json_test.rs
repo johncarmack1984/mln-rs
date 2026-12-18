@@ -42,6 +42,24 @@ fn set_property(style: &mut Style, layer_id: &str, name: &str, json: &str) {
     style.set_layer_property_json(layer_id, name, json).unwrap();
 }
 
+/// A name of an extension's (`<namespace>:<name>`) that a layer's type has
+/// a property of is that property, not a member of the layer.
+#[test]
+fn a_layer_types_namespaced_property_is_not_a_member() {
+    const GROUPS: &str = "org.maplibre:symbol-collision-groups";
+    let mut style = style_with_dots();
+    style.add_layer_json(r#"{"id":"labels","type":"symbol","source":"points"}"#, None).unwrap();
+    assert_eq!(property(&style, "labels", GROUPS), None);
+
+    set_property(&mut style, "labels", GROUPS, r#"["pins"]"#);
+    assert_eq!(property(&style, "labels", GROUPS).as_deref(), Some(r#"["pins"]"#));
+    assert!(style.layer("labels").unwrap().members().is_empty());
+    assert_fails(style.set_layer_property_json("labels", GROUPS, "4"), ErrorKind::InvalidArgument, GROUPS);
+
+    set_property(&mut style, "labels", GROUPS, "null");
+    assert_eq!(property(&style, "labels", GROUPS), None);
+}
+
 #[test]
 fn missing_style_ids_report_not_found() {
     let mut style = loaded_style();

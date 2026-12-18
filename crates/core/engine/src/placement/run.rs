@@ -7,7 +7,7 @@ use std::sync::Arc;
 use mln_style::layer::{ErasedLayerStyle, layer_type_name};
 use mln_style::time::Instant;
 
-use super::index::{COLLISION_GROUPS, CollisionGroups, Collisions};
+use super::index::{CollisionGroups, Collisions};
 use super::schedule::{PlacementState, Placing};
 use super::{
     CollectCx, CollisionGroup, CommitCx, LaidBuckets, PlaceCx, Placed, PlacedSymbolData, Placement,
@@ -445,8 +445,7 @@ fn order_layers<'a>(
     order.clear();
     let mut groups = CollisionGroups::new(cross_source_collisions);
     for (position, (participant, key, style)) in layers.rev().enumerate() {
-        let base = style.base();
-        let group = groups.get(&base.source, base.members().get(&COLLISION_GROUPS).map(Vec::as_slice));
+        let group = groups.get(&style.base().source, style.collision_groups());
         order.push((participant, PlacingLayer { key, position, group }));
     }
     groups.collisions(collisions);

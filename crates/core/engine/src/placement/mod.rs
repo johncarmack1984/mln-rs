@@ -40,8 +40,11 @@
 //! A still image places every frame, and every type forgets its buckets after
 //! it. The layers place topmost first, so a layer's shapes give way to those
 //! of the layers above it, whatever their types, that share a collision
-//! group with it ([`COLLISION_GROUPS`]). Layers that set no groups share one,
-//! or without the map's cross-source collisions, one per source.
+//! group with it ([`StyleLayerType::collision_groups`]). Layers that set no
+//! groups share one, or without the map's cross-source collisions, one per
+//! source.
+//!
+//! [`StyleLayerType::collision_groups`]: mln_style::layer::StyleLayerType::collision_groups
 //!
 //! A continuous map places when its schedule is due and placing would show
 //! something else: the view, the map mode, the style's transitions, the
@@ -60,9 +63,7 @@ use std::time::Duration;
 
 pub(crate) use self::dynamic::DynamicPlacement;
 pub use self::grid::{Aabb, Shape};
-pub use self::index::{
-    COLLISION_GROUPS, CollisionGroup, CollisionIndex, Item, Overlap, RetainedQueryData, next_bucket_instance_id,
-};
+pub use self::index::{CollisionGroup, CollisionIndex, Item, Overlap, RetainedQueryData, next_bucket_instance_id};
 pub use self::point_box::{
     CollisionBoundaries, IntersectStatus, OpacityState, PERSPECTIVE_RATIO_CUTOFF, PlacedTile, PointBoxParams,
     ProjectedAnchor, ProjectedBox, intersect_tile_edges, project_anchor, project_point_box, project_tile_boundaries,

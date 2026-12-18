@@ -6,11 +6,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use glam::{DVec2, Vec2};
-use mln_style::conversion::Error;
 use mln_style::feature::{GeometryCoordinate, GeometryCoordinates};
 use mln_style::geometry::Point;
 use mln_style::hash::{HashMap, HashSet};
-use mln_style::member::Member;
 use smallvec::SmallVec;
 
 use super::grid::{Aabb, Grid, Shape};
@@ -66,36 +64,11 @@ pub enum Overlap {
     Cooperative,
 }
 
-/// The collision groups a layer is in, by name: the layer's extension
-/// member `org.maplibre:collision-groups`, an array of names. The layer's
-/// shapes collide with those of the layers that share a group with it,
-/// itself among them, and with no others'. A layer in no group (`[]`)
-/// collides with nothing.
+/// The collision groups a layer is in ([`StyleLayerType::collision_groups`]),
+/// as a placement knows them: its layers that are in the same groups have
+/// the same one, and its [`CollisionIndex`] holds which of them collide.
 ///
-/// A layer that doesn't set the member is in a group that has no name: one
-/// of every such layer, or without the map's cross-source collisions
-/// ([`MapOptions::cross_source_collisions`]), one of those on its source.
-///
-/// Layers that lay out the same, with one source, filter, zoom range and
-/// layout, share what they place: all of them show it as the first of them
-/// in the style places it, in that layer's groups.
-///
-/// ```json
-/// {"id": "pins", "type": "symbol", "source": "pois", "org.maplibre:collision-groups": ["pins"]}
-/// ```
-///
-/// [`MapOptions::cross_source_collisions`]: crate::map::MapOptions::cross_source_collisions
-pub static COLLISION_GROUPS: Member<Vec<String>> = Member::layer("org.maplibre:collision-groups", |value, _| {
-    let expected = || Error::new("collision groups are an array of their names");
-    if !value.is_array() {
-        return Err(expected());
-    }
-    (0..value.array_length()).map(|i| value.array_member(i).to_string().ok_or_else(expected)).collect()
-});
-
-/// The collision groups a layer is in ([`COLLISION_GROUPS`]), as a
-/// placement knows them: its layers that are in the same groups have the
-/// same one, and its [`CollisionIndex`] holds which of them collide.
+/// [`StyleLayerType::collision_groups`]: mln_style::layer::StyleLayerType::collision_groups
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CollisionGroup(u16);
 
@@ -159,8 +132,8 @@ impl<'a> CollisionGroups<'a> {
         CollisionGroups { cross_source_collisions, names: SmallVec::new(), sets: SmallVec::new() }
     }
 
-    /// The groups of a layer on `source` that sets `named`
-    /// ([`COLLISION_GROUPS`]).
+    /// The groups of a layer on `source` whose style sets `named`, if it
+    /// sets any.
     pub(crate) fn get(&mut self, source: &'a str, named: Option<&'a [String]>) -> CollisionGroup {
         let mut set = SmallVec::<[usize; 2]>::new();
         match named {

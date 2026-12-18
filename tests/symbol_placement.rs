@@ -124,19 +124,18 @@ fn a_fully_hidden_layer_can_reappear() {
     assert!(map.image() == initial, "the layer draws otherwise once it shows again");
 }
 
-/// Layers collide where they share a collision group, a layer that names
+/// Layers collide where they share a collision group, a layer that sets
 /// none shares the default one, and placement runs again when a layer's
 /// groups change.
 #[test]
 fn layers_collide_where_they_share_a_collision_group() {
-    const GROUPS: &str = "org.maplibre:collision-groups";
+    const GROUPS: &str = "org.maplibre:symbol-collision-groups";
     let mut map = colliding_icons(256, 0.0);
     let pins = json!({
         "id": "pins",
         "type": "symbol",
         "source": "points",
-        "layout": {"icon-image": "marker"},
-        GROUPS: ["pins"],
+        "layout": {"icon-image": "marker", GROUPS: ["pins"]},
     });
     map.map.add_style_layer_json(&pins.to_string(), None).unwrap();
     let shown = |map: &mut Display| {
@@ -157,6 +156,26 @@ fn layers_collide_where_they_share_a_collision_group() {
 
     map.map.set_style_layer_property("symbols", GROUPS, "[]").unwrap();
     assert_eq!(shown(&mut map), (1, 256), "a layer in no group collides with nothing");
+}
+
+/// Layers that differ only in their collision groups place apart, each in
+/// its own groups.
+#[test]
+fn layers_alike_but_for_their_collision_groups_place_apart() {
+    const GROUPS: &str = "org.maplibre:symbol-collision-groups";
+    let mut map = colliding_icons(1, 0.0);
+    let layer = |id: &str, groups: &[&str]| {
+        json!({"id": id, "type": "symbol", "source": "points", "layout": {"icon-image": "marker", GROUPS: groups}})
+            .to_string()
+    };
+    // Under them, a layer in the lower one's group alone.
+    map.map.add_style_layer_json(&layer("lower", &["a"]), Some("symbols")).unwrap();
+    map.map.add_style_layer_json(&layer("upper", &["b"]), None).unwrap();
+    map.map.set_style_layer_property("symbols", GROUPS, r#"["b"]"#).unwrap();
+    map.settle();
+    assert_eq!(visible_symbols(&mut map, Some("upper")), 1);
+    assert_eq!(visible_symbols(&mut map, Some("lower")), 1, "the lower layer shares no group with the upper");
+    assert_eq!(visible_symbols(&mut map, Some("symbols")), 0, "the middle layer shares the upper layer's group");
 }
 
 // MARK: - What placement reads

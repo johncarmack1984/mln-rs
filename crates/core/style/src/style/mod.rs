@@ -642,7 +642,9 @@ fn source_not_found(id: &str) -> Error {
 /// Sets the property `name` of `layer` to the style JSON `value`: a layer
 /// type's property or transition, `filter`, `minzoom`, `maxzoom`, `source`
 /// or `source-layer`, where null resets the ones with a default, or an
-/// extension member, which null unsets.
+/// extension member, which null unsets. A name of an extension's
+/// (`<namespace>:<name>`) is the layer type's property if it has one of the
+/// name, and else a member.
 fn set_layer_property(
     registry: &StyleRegistry,
     layer: &mut Layer,
@@ -652,6 +654,12 @@ fn set_layer_property(
     let type_info = layer.info();
     let id = layer.id().to_owned();
     if is_extension_member(name) {
+        let invalid = |error: crate::conversion::Error| {
+            Error::invalid_argument(format!("property \"{name}\" of layer \"{id}\": {}", error.message))
+        };
+        if let Some(set) = layer.set_type_property(name, &Convertible::from(value)) {
+            return set.map_err(invalid);
+        }
         let value = registry
             .member_value(Place::Layer, name, &Convertible::from(value))
             .map_err(|error| Error::invalid_argument(format!("layer \"{id}\": {}", error.message)))?;

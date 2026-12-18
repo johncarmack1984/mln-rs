@@ -266,6 +266,19 @@ pub trait StyleLayerType: Sized + Send + Sync + 'static {
         None
     }
 
+    /// The collision groups the layer is in, by name, if the type has a
+    /// property for them and the layer sets it to a constant, as a symbol
+    /// layer's `symbol-collision-groups`. What the layer places collides
+    /// with that of the layers that share a group with it, itself among
+    /// them, and with no others'; in no group (`[]`), with nothing.
+    ///
+    /// A layer that sets none is in a group that has no name: one of every
+    /// such layer, or without the map's cross-source collisions, one of
+    /// those on its source.
+    fn collision_groups(_style: &LayerStyle<Self>) -> Option<&[String]> {
+        None
+    }
+
     /// How a layer of the type with the paint values `paint` composites
     /// onto what is drawn beneath it: its `*-layer-blend`, or `normal` for a
     /// type without one.
@@ -473,6 +486,11 @@ pub trait ErasedLayerStyle: Any + Send + Sync {
 
     fn content_elevation(&self) -> Option<&PropertyValue<f32>>;
 
+    /// [`StyleLayerType::collision_groups`] of the layer.
+    fn collision_groups(&self) -> Option<&[String]> {
+        None
+    }
+
     /// Whether tile buckets built for this layer report content elevation
     /// (`Bucket::max_elevation`) even without a built-in elevation property.
     fn reports_bucket_elevation(&self) -> bool {
@@ -546,6 +564,10 @@ impl<T: StyleLayerType> ErasedLayerStyle for LayerStyle<T> {
 
     fn content_elevation(&self) -> Option<&PropertyValue<f32>> {
         T::content_elevation(self)
+    }
+
+    fn collision_groups(&self) -> Option<&[String]> {
+        T::collision_groups(self)
     }
 
     fn layer_type(&self) -> Arc<dyn ErasedStyleLayerType> {

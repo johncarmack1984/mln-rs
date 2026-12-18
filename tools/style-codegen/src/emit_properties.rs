@@ -89,7 +89,14 @@ fn type_interpolates(t: &EvaluatedType) -> bool {
 
 /// A field of a set, with its `#[property(..)]`.
 fn field(property: &Property, scope: Scope) -> TokenStream {
-    let name = format_ident!("{}", snake(&property.name));
+    // An extension's property (`<namespace>:<name>`) is a field named for
+    // what follows its namespace, and says its whole name.
+    let (namespace, unqualified) = property.name.rsplit_once(':').unzip();
+    let name = format_ident!("{}", snake(unqualified.unwrap_or(&property.name)));
+    let style_name = namespace.map(|_: &str| {
+        let style_name = &property.name;
+        quote! { name = #style_name, }
+    });
     let (kind, t) = kind_and_type(property, scope);
     let value_type = if kind == Kind::ColorRamp { EvaluatedType::Color } else { evaluated_type(property) };
     let flags = [
@@ -113,7 +120,7 @@ fn field(property: &Property, scope: Scope) -> TokenStream {
         quote! { #kind, }
     });
     quote! {
-        #[property(#kind #(#flags,)* #interpolated default = #default)]
+        #[property(#style_name #kind #(#flags,)* #interpolated default = #default)]
         pub #name: #ty,
     }
 }

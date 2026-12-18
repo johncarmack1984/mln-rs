@@ -193,6 +193,17 @@ impl Layer {
         }
     }
 
+    /// Sets the property `name` of the layer's type, or its
+    /// `<name>-transition`, from a style JSON value: `None` if the type has
+    /// no such property, and else why it fails.
+    pub(crate) fn set_type_property(&mut self, name: &str, value: &Convertible<'_>) -> Option<Result<(), Error>> {
+        match self.layer_type.set_property(&mut self.style, name, None, value, &self.functions) {
+            Ok(()) => Some(Ok(())),
+            Err(SetPropertyError::Invalid(error)) => Some(Err(error)),
+            Err(SetPropertyError::Unknown) => None,
+        }
+    }
+
     /// Sets the property `name` (a property of the layer's type, its
     /// `<name>-transition`, or a member every layer has) from a style JSON
     /// value. When `scope` is `Some`, only properties of that scope match

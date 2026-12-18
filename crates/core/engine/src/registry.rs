@@ -23,7 +23,7 @@ use crate::layer::feature_transform::FeatureTransformer;
 use crate::layer::layer_type::{ErasedLayerType, entry};
 use crate::layer::render_layer::Layer;
 use crate::layer::tile_input::input::Find;
-use crate::placement::{COLLISION_GROUPS, DynamicPlacement, ErasedPlacement, Placement, participant};
+use crate::placement::{DynamicPlacement, ErasedPlacement, Placement, participant};
 use crate::render::shared_targets::Router;
 use crate::source::SourceType;
 use crate::source::erased::{self, ErasedSourceType};
@@ -44,9 +44,8 @@ impl PlacementFactory {
     }
 }
 
-/// What a [`Registry`] is built from. It starts with the extension members
-/// the engine itself reads: the layers' collision groups
-/// ([`COLLISION_GROUPS`]).
+/// What a [`Registry`] is built from.
+#[derive(Default)]
 pub struct RegistryBuilder {
     functions: Functions,
     layer_types: VecMap<Arc<str>, Arc<dyn ErasedLayerType>>,
@@ -73,22 +72,6 @@ impl std::fmt::Debug for RegistryBuilder {
             )
             .field("projections", &self.projections.keys().collect::<Vec<_>>())
             .finish()
-    }
-}
-
-impl Default for RegistryBuilder {
-    fn default() -> Self {
-        let collision_groups: &'static dyn ErasedMember = &COLLISION_GROUPS;
-        RegistryBuilder {
-            functions: Functions::default(),
-            layer_types: VecMap::default(),
-            placing_types: VecMap::default(),
-            source_types: VecMap::default(),
-            members: vec![Arc::new(collision_groups)],
-            routers: Vec::new(),
-            feature_transforms: Vec::new(),
-            projections: VecMap::default(),
-        }
     }
 }
 

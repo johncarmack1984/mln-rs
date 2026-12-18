@@ -165,10 +165,17 @@ impl Style {
                 (zoom != f64::INFINITY).then_some(Value::Double(zoom))
             }
             "visibility" => layer.visibility_value(),
-            _ if is_extension_member(name) => layer.members().json(name).cloned(),
             _ => {
+                // A name of an extension's is the layer type's property if
+                // it has one of the name, and else a member.
                 let property = layer.property(name);
-                (property.kind() != Kind::Undefined).then(|| property.value().clone())
+                if property.kind() != Kind::Undefined {
+                    Some(property.value().clone())
+                } else if is_extension_member(name) {
+                    layer.members().json(name).cloned()
+                } else {
+                    None
+                }
             }
         };
         Ok(value.as_ref().map(json_text))
