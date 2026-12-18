@@ -96,6 +96,17 @@ slow-timeout = { period = "60s", terminate-after = 45 }
 threads-required = 1
 priority = 100
 
+# On the OpenHarmony emulator, a process that allocated surface buffers can
+# crash with SIGSEGV in exit(), after its test passed. The emulator's buffer
+# allocator (libdisplay_buffer_vendor) keeps its state in a function-local
+# static, which exit() destroys before libsurface's `g_displayBuffer`; that
+# static's destructor then deinitializes the destroyed allocator. Remove this
+# once the emulator image has a fix.
+[[profile.target.overrides]]
+platform = 'cfg(target_env = "ohos")'
+filter = "package(mln-rs-c) & test(=render_target::tests::an_ohos_window_target_holds_its_window_and_presents_on_each_backend)"
+retries = 2
+
 # AWS Device Farm's phones (tools/device-farm), with a JUnit report among the
 # run's artifacts. A test that fails gets no other try, as on CI's runners.
 [profile.device-farm]
