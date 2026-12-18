@@ -14,6 +14,14 @@ publish = false
 [lib]
 name = "mln_example_common"
 
+[features]
+default = []
+metal = ["mln_engine/metal", "dep:mln_mtl"]
+vulkan = ["mln_engine/vulkan", "dep:mln_vulkan", "dep:ash"]
+d3d12 = ["mln_engine/d3d12", "dep:mln_d3d12"]
+gl = ["mln_engine/gl", "dep:mln_gl"]
+webgpu = ["mln_engine/webgpu", "dep:mln_webgpu", "dep:mln_wgpu", "dep:wgpu"]
+
 [dependencies]
 geo-types.workspace = true
 mln_builtins.workspace = true
@@ -21,6 +29,7 @@ mln_camera_scale.workspace = true
 mln_clip.workspace = true
 mln_debug_overlays.workspace = true
 mln_engine.workspace = true
+mln_gfx.workspace = true
 mln_gltf.workspace = true
 mln_image_process.workspace = true
 mln_location_puck.workspace = true
@@ -35,6 +44,45 @@ serde.workspace = true
 serde_json.workspace = true
 serde_json_borrow.workspace = true
 tracing.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+mln_gl = { workspace = true, optional = true }
+mln_wgpu = { workspace = true, optional = true }
+wgpu = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+mln_mtl = { workspace = true, optional = true }
+
+[target.'cfg(not(any(all(target_vendor = "apple", not(target_os = "macos")), target_family = "wasm")))'.dependencies]
+ash = { workspace = true, optional = true }
+mln_vulkan = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+mln_d3d12 = { workspace = true, optional = true }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+js-sys.workspace = true
+mln_gl = { workspace = true, optional = true }
+mln_webgpu = { workspace = true, optional = true }
+wasm-bindgen.workspace = true
+web-sys = { workspace = true, features = [
+  "WebGl2RenderingContext",
+  "WebGlFramebuffer",
+  "WebGlProgram",
+  "WebGlShader",
+  "WebGlTexture",
+  "WebGlUniformLocation",
+  "WebGlVertexArrayObject",
+] }
+
+[build-dependencies]
+naga = { workspace = true, features = [
+  "wgsl-in",
+  "msl-out",
+  "hlsl-out",
+  "glsl-out",
+  "spv-out",
+] }
 
 [lints]
 workspace = true

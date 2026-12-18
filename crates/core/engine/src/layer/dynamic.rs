@@ -983,6 +983,10 @@ impl DynamicPrepareCx<'_, '_> {
         self.base.projection_variant
     }
 
+    pub fn style_image_texture(&mut self, name: &str) -> Option<Texture> {
+        self.res.context.style_image_texture(self.res.gpu, self.images, name)
+    }
+
     pub fn read_target(&mut self, name: &str) -> Option<Texture> {
         self.targets.as_deref_mut()?.read(&self.base.style.base().id, name)
     }

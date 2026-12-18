@@ -441,3 +441,37 @@ fn encode_native_and_signal_share_the_frames_command_buffer() {
     assert_eq!(gpu.submitted, committed_before + 1, "frame pass, overlay, and signal commit in one command buffer");
     assert_eq!(shared.signaledValue(), 1);
 }
+
+#[test]
+fn dynamic_images_copy_a_subregion_in_row_order_and_release_after_gpu_use() {
+    let device = Device::new(None).unwrap();
+    let mut gpu = MetalGpu::new(&device);
+    let size = Size::new(3, 2);
+    let desc = TextureDesc {
+        label: "image",
+        size,
+        format: TextureFormat::Rgba8Unorm,
+        usage: TextureUsage { sampled: true, copy_src: true, ..Default::default() },
+        mipmapped: false,
+    };
+    let src = gpu.create_texture(&desc).unwrap();
+    let dst = gpu.create_texture(&desc).unwrap();
+    let pixels = [0, 0, 0, 0, 50, 0, 0, 60, 0, 0, 80, 128, 0, 0, 0, 0, 0, 160, 0, 255, 1, 2, 3, 4];
+    gpu.write_texture(src, TextureRegion::whole(size), &pixels).unwrap();
+    let released = device.device().newSharedEvent().unwrap();
+    let mut image = crate::MetalImage::new(&gpu.texture(src).unwrap().texture).unwrap();
+    image.signal_release(&released, 7);
+    let source = mln_gfx::gpu::GpuImage::new(image);
+    let region = TextureRegion { x: 1, y: 0, size: Size::new(2, 2) };
+    let mut copy = mln_gfx::gpu::TextureCopy { source: region, x: 2, y: 0 };
+    assert!(gpu.write_texture_from_gpu(dst, &source, &[copy]).is_err());
+    copy.x = 0;
+    gpu.write_texture_from_gpu(dst, &source, &[copy]).unwrap();
+    drop(source);
+    assert_eq!(released.signaledValue(), 0);
+    let read = gpu.read_texture(dst, TextureRegion::whole(region.size)).unwrap();
+    let result = gpu.take_readback(read, true).unwrap().unwrap();
+    assert_eq!(result, [&pixels[4..12], &pixels[16..24]].concat());
+    gpu.flush(true).unwrap();
+    assert_eq!(released.signaledValue(), 7);
+}

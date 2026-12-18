@@ -43,6 +43,7 @@ use crate::log_target;
 /// textures, vertices, indexes, meshes and targets that draws share, which
 /// the GPU objects of each are made from and released with.
 pub struct Context {
+    style_textures: HashMap<String, style_textures::Sample>,
     device: Device,
     caps: Caps,
     global_uniform_buffers: UniformBufferArray,
@@ -113,6 +114,7 @@ impl Context {
             failed_pipelines: HashMap::default(),
             default_vertex_buffers: HashMap::default(),
             textures: Store::default(),
+            style_textures: HashMap::default(),
             indexes: Store::default(),
             quad_indexes: WeakShared::default(),
             meshes: Store::default(),
@@ -765,3 +767,5 @@ impl Drop for Context {
 #[cfg(test)]
 #[path = "context_test.rs"]
 mod tests;
+
+mod style_textures;

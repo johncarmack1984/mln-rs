@@ -75,6 +75,7 @@ pub enum HostOp {
     PrepareCxSharedTargetInfo = 0x0515,
     PrepareCxRequestRepaint = 0x0516,
     PaintResource = 0x0517,
+    PrepareCxStyleImageTexture = 0x0518,
 
     // 0x0600: TileBuildCx & TileGeometryBuilder
     TileBuildCxInfo = 0x0601,
@@ -248,6 +249,7 @@ impl HostOp {
             0x0515 => Some(Self::PrepareCxSharedTargetInfo),
             0x0516 => Some(Self::PrepareCxRequestRepaint),
             0x0517 => Some(Self::PaintResource),
+            0x0518 => Some(Self::PrepareCxStyleImageTexture),
 
             0x0601 => Some(Self::TileBuildCxInfo),
             0x0602 => Some(Self::TileBuildCxEvalLayout),

@@ -1077,6 +1077,77 @@ impl Gpu for D3d12Gpu {
         Ok(id)
     }
 
+    fn write_texture_from_gpu(
+        &mut self,
+        texture: TextureId,
+        source: &mln_gfx::gpu::GpuImage,
+        regions: &[mln_gfx::gpu::TextureCopy],
+    ) -> Result<(), GpuError> {
+        use windows::Win32::Graphics::Direct3D12::ID3D12Device;
+        if self.pass.is_some() {
+            return Err(open_pass("copying an image"));
+        }
+        let src = &source
+            .downcast_ref::<crate::D3d12Image>()
+            .ok_or_else(|| GpuError::Unsupported("expected a D3D12 image".into()))?
+            .resource;
+        let entry = self.textures.get(texture).ok_or(GpuError::UnknownId("texture"))?;
+        let mut owner: Option<ID3D12Device> = None;
+        // SAFETY: plain queries of a retained resource.
+        let desc = unsafe {
+            let _ = src.GetDevice(&raw mut owner);
+            src.GetDesc()
+        };
+        let Ok(src_width) = u32::try_from(desc.Width) else {
+            return Err(GpuError::Invalid("incompatible D3D12 image".into()));
+        };
+        if owner.as_ref() != Some(self.device.device())
+            || desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D
+            || desc.SampleDesc.Count != 1
+            || desc.Format != entry.format
+            || !entry.info.usage.sampled
+            || entry.info.format != Some(TextureFormat::Rgba8Unorm)
+            || src == &entry.memory.resource
+        {
+            return Err(GpuError::Invalid("incompatible D3D12 image".into()));
+        }
+        for copy in regions {
+            copy.validate(Size::new(src_width, desc.Height), entry.info.size)?;
+        }
+        if regions.is_empty() {
+            return Ok(());
+        }
+        let (dest, rest) = (entry.memory.resource.clone(), entry.rest);
+        let list = self.copy_list()?;
+        let location = |resource: &ID3D12Resource| D3D12_TEXTURE_COPY_LOCATION {
+            // SAFETY: these borrowed pointers stay valid through command recording.
+            pResource: unsafe { std::mem::transmute_copy(resource) },
+            Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+        };
+        let (from, to) = (location(src), location(&dest));
+        // SAFETY: both resources live through submission, regions are in
+        // bounds, and the destination returns to its resting state.
+        unsafe {
+            list.ResourceBarrier(&[transition(&dest, rest, D3D12_RESOURCE_STATE_COPY_DEST)]);
+            for copy in regions {
+                let r = copy.source;
+                let area = D3D12_BOX {
+                    left: r.x,
+                    top: r.y,
+                    front: 0,
+                    right: r.x + r.size.width,
+                    bottom: r.y + r.size.height,
+                    back: 1,
+                };
+                list.CopyTextureRegion(&raw const to, copy.x, copy.y, 0, &raw const from, Some(&raw const area));
+            }
+            list.ResourceBarrier(&[transition(&dest, D3D12_RESOURCE_STATE_COPY_DEST, rest)]);
+        }
+        self.destroy_later(Box::new(source.clone()));
+        Ok(())
+    }
+
     fn write_texture(&mut self, texture: TextureId, region: TextureRegion, data: &[u8]) -> Result<(), GpuError> {
         let entry = self.textures.get(texture).ok_or(GpuError::UnknownId("texture"))?;
         if !entry.info.usage.sampled {

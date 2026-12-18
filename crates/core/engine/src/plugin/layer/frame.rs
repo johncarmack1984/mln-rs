@@ -633,19 +633,20 @@ impl PrepareCxReadBackend for EnginePrepareCxRo<'_, '_> {
     fn style_image_info(&self, name: &str) -> Option<StyleImageInfo> {
         let img = self.images.image(name)?;
         Some(StyleImageInfo {
-            width: img.image.size.width,
-            height: img.image.size.height,
+            width: img.size().width,
+            height: img.size().height,
             pixel_ratio: img.pixel_ratio,
             sdf: img.sdf,
         })
     }
 
     fn style_image_pixels(&self, name: &str) -> Option<&[u8]> {
-        Some(self.images.image(name)?.image.data.as_slice())
+        self.images.image(name)?.pixels().map(|pixels| pixels.data.as_slice())
     }
 }
 
 pub(super) struct EnginePrepareCxRw<'r, 'a> {
+    pub(super) images: &'r ImageStore,
     pub(super) layer_id: &'r str,
     pub(super) tiles: &'r mut TileMap<Box<dyn Any>>,
     pub(super) res: EngineResources<'r, 'a>,
@@ -693,6 +694,11 @@ impl PrepareCxMutBackend for EnginePrepareCxRw<'_, '_> {
             changes |= TileChanges::SORT;
         }
         changes
+    }
+
+    fn style_image_texture(&mut self, name: &str) -> Option<PluginTexture> {
+        let inner = self.res.inner.context.style_image_texture(self.res.inner.gpu, self.images, name)?;
+        Some(PluginTexture::from_handle(Box::new(EngineTexture { inner })))
     }
 
     fn read_shared_target(&mut self, name: &str) -> Option<PluginTexture> {

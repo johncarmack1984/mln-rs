@@ -565,7 +565,7 @@ impl SurfaceTarget {
             })
         };
         let _ = window.clear_current();
-        let backend = RendererBackend::from_parts(gl, Box::new(WindowContext(window)));
+        let backend = RendererBackend::from_parts(gl, Box::new(WindowContext(window)), None);
         let target = SurfaceTarget {
             overlay: None,
             readback_requested: false,

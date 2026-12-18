@@ -81,6 +81,7 @@ pub use custom_layer::{CustomLayerEncoder, CustomLayerPass};
 pub use device::{Api, Device, DeviceOptions};
 #[cfg(any(windows, all(unix, not(target_vendor = "apple"))))]
 pub use exported_target::{ExportedTarget, GlExporter};
+pub use glow;
 pub use gpu::GlGpu;
 #[cfg(any(windows, all(unix, not(target_vendor = "apple"))))]
 pub use overlay::{Overlay, OverlayTarget};
@@ -89,6 +90,8 @@ pub use web_borrowed::{BorrowedTarget, BorrowedTextures, WebGlDevice, WebGlRing,
 /// Frames drawn into textures of the library's and read back.
 #[cfg(not(target_arch = "wasm32"))]
 pub type OffscreenTarget = mln_gfx::offscreen_target::OffscreenTarget<GlGpu>;
+#[cfg(not(target_arch = "wasm32"))]
+pub use renderer_backend::SharedContext;
 pub use renderer_backend::{GlScope, RendererBackend};
 #[cfg(all(unix, not(target_vendor = "apple")))]
 pub use surface_target::SurfaceTarget;
@@ -97,3 +100,73 @@ pub use wgl_surface_target::SurfaceTarget;
 
 #[cfg(test)]
 mod tests;
+
+/// A renderable RGBA8 2D texture, with the first row of the image at GL
+/// row zero. Finish writes before publication or use the renderer's context,
+/// and keep the texture immutable until all references are gone.
+pub struct GlImage {
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) texture: std::num::NonZeroU32,
+    #[cfg(target_family = "wasm")]
+    pub(crate) texture: WebTexture,
+    pub(crate) size: mln_gfx::Size,
+    owner: Option<std::sync::Arc<dyn std::any::Any + Send + Sync>>,
+}
+
+impl mln_gfx::gpu::GpuImageSource for GlImage {}
+
+impl GlImage {
+    /// Imports a host GL texture from the renderer's context or share group.
+    ///
+    /// # Safety
+    /// `texture` must be a valid, renderable, single-sample RGBA8 2D texture
+    /// of `size` with row zero at the top. Keep its storage and contents
+    /// intact until the image is dropped; on another context, use a fresh
+    /// texture since the GPU may still have queued reads.
+    #[cfg(not(target_family = "wasm"))]
+    #[must_use]
+    pub unsafe fn new(texture: std::num::NonZeroU32, size: mln_gfx::Size) -> Self {
+        Self { texture, size, owner: None }
+    }
+
+    /// Imports a host GL texture from `device`'s share group and transfers
+    /// deletion to `device` once the final reference drops.
+    ///
+    /// # Safety
+    /// `texture` must be a valid, renderable, single-sample RGBA8 2D texture
+    /// of `size` with row zero at the top in `device`'s share group. Do not
+    /// modify or delete `texture` after this call.
+    #[cfg(not(target_family = "wasm"))]
+    #[must_use]
+    pub unsafe fn owned(device: &Device, texture: std::num::NonZeroU32, size: mln_gfx::Size) -> Self {
+        struct DeferredDelete {
+            device: Device,
+            texture: std::num::NonZeroU32,
+        }
+        impl Drop for DeferredDelete {
+            fn drop(&mut self) {
+                self.device.retire_texture(self.texture);
+            }
+        }
+        // SAFETY: caller's contract; `DeferredDelete` retires `texture` only
+        // after all references to this image drop.
+        unsafe { Self::new(texture, size) }
+            .with_owner(std::sync::Arc::new(DeferredDelete { device: device.clone(), texture }))
+    }
+
+    /// Retains a `WebGLTexture` from the renderer's shared WebGL2 context.
+    /// The texture must be a renderable, single-sample RGBA8 2D texture of
+    /// `size` with row zero at the top, left immutable after publication.
+    #[cfg(target_family = "wasm")]
+    #[must_use]
+    pub fn new(texture: WebTexture, size: mln_gfx::Size) -> Self {
+        Self { texture, size, owner: None }
+    }
+
+    /// Keeps `owner` alive until all copies of this image have been issued.
+    #[must_use]
+    pub fn with_owner(mut self, owner: std::sync::Arc<dyn std::any::Any + Send + Sync>) -> Self {
+        self.owner = Some(owner);
+        self
+    }
+}

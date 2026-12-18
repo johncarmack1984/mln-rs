@@ -10,8 +10,10 @@
 #[cfg(target_family = "wasm")]
 mod browser_decoder;
 pub(crate) mod decoder;
+mod frame;
 #[expect(clippy::module_inception, reason = "`image::image` holds `decode_image`")]
 mod image;
+pub use frame::{GpuImage, GpuImageSource, ImageFrame, ImageFrames, WeakGpuImage};
 pub(crate) mod image_store;
 #[cfg(not(target_family = "wasm"))]
 mod jpeg_reader;

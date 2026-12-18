@@ -405,6 +405,7 @@ pub struct WebGpu {
     mip_pipelines: [Option<Handle>; TextureFormat::ALL.len()],
     spare_readback: Option<(u32, u64)>,
     encoder: Option<u32>,
+    image_sources: Vec<mln_gfx::gpu::GpuImage>,
     pass: Option<OpenPass>,
     pending_draws: Vec<BundleDraw>,
     cmd_buf: Vec<u32>,
@@ -457,6 +458,7 @@ impl WebGpu {
             mip_pipelines: std::array::from_fn(|_| None),
             spare_readback: None,
             encoder: None,
+            image_sources: Vec::new(),
             pass: None,
             pending_draws: Vec::new(),
             cmd_buf: Vec::new(),
@@ -538,6 +540,8 @@ impl WebGpu {
         let write_enc = self.writes.encode(&self.device, &mut self.deferred_destroy).unwrap_or(0);
         js::submit(self.device.queue_id(), write_enc, enc);
         self.writes.submitted();
+        // Later writes on this queue now follow every copy of these images.
+        self.image_sources.clear();
         self.release();
     }
 
@@ -1064,6 +1068,42 @@ impl Gpu for WebGpu {
             data,
         );
         self.writes.note_queue_write();
+        Ok(())
+    }
+
+    fn write_texture_from_gpu(
+        &mut self,
+        texture: TextureId,
+        source: &mln_gfx::gpu::GpuImage,
+        regions: &[mln_gfx::gpu::TextureCopy],
+    ) -> Result<(), GpuError> {
+        if self.pass.is_some() {
+            return Err(open_pass("copying an image"));
+        }
+        let image = source
+            .downcast_ref::<crate::WebGpuImage>()
+            .ok_or_else(|| GpuError::Unsupported("expected a WebGPU image".into()))?;
+        let entry = self.textures.get(texture).ok_or(GpuError::UnknownId("texture"))?;
+        if image.device().id() != self.device.id()
+            || !entry.usage.sampled
+            || entry.format != Some(TextureFormat::Rgba8Unorm)
+            || js::same_object(image.slot(), entry.texture)
+        {
+            return Err(GpuError::Invalid("incompatible WebGPU image".into()));
+        }
+        let mut packed = Vec::with_capacity(regions.len() * 6);
+        for copy in regions {
+            copy.validate(image.size(), entry.size)?;
+            let r = copy.source;
+            packed.extend_from_slice(&[r.x, r.y, copy.x, copy.y, r.size.width, r.size.height]);
+        }
+        if packed.is_empty() {
+            return Ok(());
+        }
+        let dev = self.device.id();
+        let enc = *self.encoder.get_or_insert_with(|| js::create_command_encoder(dev));
+        js::copy_texture_regions(enc, image.slot(), entry.texture, &packed);
+        self.image_sources.push(source.clone());
         Ok(())
     }
 

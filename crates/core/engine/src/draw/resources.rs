@@ -154,6 +154,9 @@ impl<'a> Resources<'a> {
     /// Writes `data`, the texels of an image of `size` in rows from the top,
     /// to the whole of `texture`, first making it of that size.
     pub fn write_texture(&mut self, texture: &Texture, data: &[u8], size: Size) -> Result<(), GpuError> {
+        if self.context.texture(texture).is_some_and(|tex| tex.read_only) {
+            return Err(GpuError::Invalid("read-only style image".into()));
+        }
         self.context.upload_texture_data(self.gpu, texture, data, size)
     }
 
@@ -167,6 +170,9 @@ impl<'a> Resources<'a> {
         y: u32,
         size: Size,
     ) -> Result<(), GpuError> {
+        if self.context.texture(texture).is_some_and(|tex| tex.read_only) {
+            return Err(GpuError::Invalid("read-only style image".into()));
+        }
         self.context.upload_texture_region(self.gpu, texture, data, size, x, y)
     }
 

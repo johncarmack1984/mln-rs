@@ -292,6 +292,7 @@ pub struct WebGpu {
     spare_readback: Option<wgpu::Buffer>,
     /// The commands recorded since the last flush.
     encoder: Option<wgpu::CommandEncoder>,
+    image_sources: Vec<mln_gfx::gpu::GpuImage>,
     pass: Option<OpenPass>,
     /// Draws buffered for the current constant-dynamic-state run in `pass`,
     /// reused across passes and frames.
@@ -373,6 +374,7 @@ impl WebGpu {
             queries: crate::bench::Queries::new(device.device())
                 .map(|queries| queries.timed(device.device(), device.queue())),
             encoder: None,
+            image_sources: Vec::new(),
             pass: None,
             pending_draws: Vec::new(),
             bundles: BundleCache::default(),
@@ -442,6 +444,8 @@ impl WebGpu {
         };
         let submission = submission.ok_or_else(|| GpuError::Invalid("WebGPU submission failed".to_owned()))?;
         self.writes.submitted();
+        // Later writes on this queue now follow every copy of these images.
+        self.image_sources.clear();
         self.uniform_pages.release();
         self.storage_pages.release();
         self.geometry_pages.release();
@@ -1106,6 +1110,56 @@ impl Gpu for WebGpu {
             Vec::new()
         };
         Ok(self.textures.insert(Texture { texture, view, levels, mip_groups: Vec::new() }))
+    }
+
+    fn write_texture_from_gpu(
+        &mut self,
+        texture: TextureId,
+        source: &mln_gfx::gpu::GpuImage,
+        regions: &[mln_gfx::gpu::TextureCopy],
+    ) -> Result<(), GpuError> {
+        if self.pass.is_some() {
+            return Err(open_pass("copying an image"));
+        }
+        let image = source
+            .downcast_ref::<crate::WebGpuImage>()
+            .ok_or_else(|| GpuError::Unsupported("expected a WebGPU image".into()))?;
+        let src = image.texture();
+        let dst = &self.textures.get(texture).ok_or(GpuError::UnknownId("texture"))?.texture;
+        let device = self.device.device();
+        if device != &image.device
+            || src == dst
+            || src.format() != wgpu::TextureFormat::Rgba8Unorm
+            || src.format() != dst.format()
+            || src.dimension() != wgpu::TextureDimension::D2
+            || src.sample_count() != 1
+            || !src.usage().contains(wgpu::TextureUsages::COPY_SRC)
+            || !dst.usage().contains(wgpu::TextureUsages::COPY_DST)
+        {
+            return Err(GpuError::Invalid("incompatible WebGPU image".into()));
+        }
+        for copy in regions {
+            copy.validate(Size::new(src.width(), src.height()), Size::new(dst.width(), dst.height()))?;
+        }
+        if regions.is_empty() {
+            return Ok(());
+        }
+        let encoder = self.encoder.get_or_insert_with(|| {
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") })
+        });
+        for copy in regions {
+            let r = copy.source;
+            encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo { origin: wgpu::Origin3d { x: r.x, y: r.y, z: 0 }, ..src.as_image_copy() },
+                wgpu::TexelCopyTextureInfo {
+                    origin: wgpu::Origin3d { x: copy.x, y: copy.y, z: 0 },
+                    ..dst.as_image_copy()
+                },
+                wgpu::Extent3d { width: r.size.width, height: r.size.height, depth_or_array_layers: 1 },
+            );
+        }
+        self.image_sources.push(source.clone());
+        Ok(())
     }
 
     fn write_texture(&mut self, texture: TextureId, region: TextureRegion, data: &[u8]) -> Result<(), GpuError> {

@@ -466,7 +466,8 @@ mod tests {
     #[test]
     fn markers_are_round_and_ringed() {
         let image = marker(0, &mut Random::new(5));
-        let pixel = |x: usize, y: usize| &image.image.data[(y * 24 + x) * 4..][..4];
+        let pixels = image.pixels().unwrap();
+        let pixel = |x: usize, y: usize| &pixels.data[(y * 24 + x) * 4..][..4];
         assert_eq!(pixel(0, 0), [0; 4]);
         assert_eq!(pixel(12, 2), [255; 4]);
         assert_eq!(pixel(12, 12)[3], 255);

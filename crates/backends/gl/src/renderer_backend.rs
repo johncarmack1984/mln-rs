@@ -176,13 +176,22 @@ impl RendererBackend {
     #[cfg(not(target_family = "wasm"))]
     pub fn new(device: &crate::device::Device) -> Result<Self, mln_gfx::Error> {
         let (gl, platform) = device.create_context()?;
-        Ok(RendererBackend { gpu: GlGpu::on(GlContext::new(gl, platform)), device: Some(device.clone()) })
+        Ok(Self::from_parts(gl, platform, Some(device.clone())))
     }
 
-    /// A backend on the functions of `platform`'s context.
+    /// A backend on the functions of `platform`'s context, optionally bound to
+    /// `device`'s share group.
     #[cfg(not(target_family = "wasm"))]
-    pub(crate) fn from_parts(gl: Gl, platform: Box<dyn PlatformContext>) -> Self {
-        RendererBackend { gpu: GlGpu::on(GlContext::new(gl, platform)), device: None }
+    pub(crate) fn from_parts(
+        gl: Gl,
+        platform: Box<dyn PlatformContext>,
+        device: Option<crate::device::Device>,
+    ) -> Self {
+        let mut gpu = GlGpu::on(GlContext::new(gl, platform));
+        if let Some(device) = device.clone() {
+            gpu = gpu.with_device(device);
+        }
+        RendererBackend { gpu, device }
     }
 
     /// The device the backend renders on, if it was created from one.
@@ -231,6 +240,21 @@ impl RendererBackend {
         self.gpu.context().lost()
     }
 
+    /// Runs `f` with the backend's `WebGL2RenderingContext` and marks the
+    /// backend's cached GL state dirty so the next render rebinds what it
+    /// needs.
+    #[cfg(target_arch = "wasm32")]
+    pub fn with_webgl2<R>(&self, f: impl FnOnce(&web_sys::WebGl2RenderingContext) -> R) -> R {
+        let gl = self.gpu.context().webgl2();
+        let result = f(gl);
+        let _ = js_sys::Reflect::set(
+            gl,
+            &wasm_bindgen::JsValue::from_str("mlnLastUser"),
+            &wasm_bindgen::JsValue::from(0u32),
+        );
+        result
+    }
+
     /// `GL_RENDERER`: the name of the GL implementation.
     #[must_use]
     pub fn renderer_name(&self) -> String {
@@ -241,6 +265,41 @@ impl RendererBackend {
     #[cfg(test)]
     pub(crate) fn context(&self) -> &GlContext {
         self.gpu.context()
+    }
+}
+
+/// A GL context sharing textures with a [`Device`](crate::Device), for hosts
+/// that draw dynamic [`GlImage`](crate::GlImage)s on the map's share group.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct SharedContext {
+    device: crate::device::Device,
+    gl: Gl,
+    platform: Box<dyn PlatformContext>,
+}
+
+// SAFETY: `SharedContext` is only made current inside `with_gl(&mut self, ...)`,
+// which releases the context before returning; moving an uncurrent GL context
+// between threads is safe when only one thread accesses it at a time.
+#[cfg(not(target_arch = "wasm32"))]
+unsafe impl Send for SharedContext {}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl SharedContext {
+    /// Creates a context in `device`'s share group (or a turn in its single
+    /// context).
+    pub fn new(device: &crate::device::Device) -> Result<Self, mln_gfx::Error> {
+        let (gl, platform) = device.create_context()?;
+        Ok(Self { device: device.clone(), gl, platform })
+    }
+
+    /// Runs `f` with this context current on the calling thread, then releases
+    /// it and restores any previous context.
+    pub fn with_gl<R>(&mut self, f: impl FnOnce(&glow::Context) -> R) -> R {
+        self.platform.make_current();
+        self.device.drain_retired_textures(&self.gl);
+        let result = f(&self.gl);
+        self.platform.done_current();
+        result
     }
 }
 

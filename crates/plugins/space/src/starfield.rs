@@ -211,6 +211,7 @@ impl Starfield {
         let mesh = self.quad.mesh(cx, program, Some(capacity))?;
         let mut res = cx.resources();
         mesh.set_texture(&mut res, self.shared.sprite, Some(&sprite.texture))?;
+        mesh.set_sampler(&mut res, self.shared.density, Image::sampler(TextureWrap::Repeat))?;
         mesh.set_texture(&mut res, self.shared.density, Some(&mask.texture))?;
         program::draw(draws, program, mesh, bytemuck::bytes_of(&props))
     }

@@ -52,3 +52,24 @@ pub use windows;
 
 #[cfg(test)]
 mod tests;
+
+/// A host image held through the last submission that copies it.
+pub struct D3d12Image {
+    pub(crate) resource: windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+}
+
+impl mln_gfx::gpu::GpuImageSource for D3d12Image {}
+
+impl D3d12Image {
+    /// Imports a host texture.
+    ///
+    /// # Safety
+    /// `resource` must be a single-sample 2D `DXGI_FORMAT_R8G8B8A8_UNORM`
+    /// texture in `D3D12_RESOURCE_STATE_COPY_SOURCE`. Finish producer writes
+    /// before publishing and keep the resource and its contents intact until
+    /// dropped, including while pending command lists run.
+    #[must_use]
+    pub unsafe fn new(resource: windows::Win32::Graphics::Direct3D12::ID3D12Resource) -> Self {
+        Self { resource }
+    }
+}

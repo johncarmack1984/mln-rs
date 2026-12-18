@@ -42,7 +42,13 @@ mln_engine = { workspace = true, features = [
 # The responses of the offline mode's resource provider.
 mln_style.workspace = true
 # Shared Lab core, plugin registry, style catalog, and runtime style helpers.
-mln_example_common = { package = "mln-rs-example-common", path = "../common" }
+mln_example_common = { package = "mln-rs-example-common", path = "../common", features = [
+  "metal",
+  "vulkan",
+  "d3d12",
+  "gl",
+  "webgpu",
+] }
 mln_wgpu.workspace = true
 parking_lot.workspace = true
 serde_json.workspace = true

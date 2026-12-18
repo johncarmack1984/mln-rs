@@ -75,7 +75,7 @@ fn added_images_stay_until_removed() {
     assert_eq!(store.available_images().iter().collect::<Vec<_>>(), ["three"]);
 
     store.add_image(image("one", 32, 1.0, false));
-    assert_eq!(store.image("one").expect("added again").image.size, Size::new(32, 32));
+    assert_eq!(store.image("one").expect("added again").size(), Size::new(32, 32));
 
     let quiet = store.revision();
     store.begin_update();
@@ -86,9 +86,16 @@ fn added_images_stay_until_removed() {
 /// when it changes anything a layout keeps of the image besides its pixels.
 /// Otherwise the atlas patches its pixels.
 #[rstest]
-#[case::pixels(|image: &mut StyleImage| image.image.fill(255), false)]
+#[case::pixels(
+    |image: &mut StyleImage| {
+        if let mln_style::image::StyleImageSource::Pixels(pixels) = &mut image.source {
+            pixels.fill(255);
+        }
+    },
+    false
+)]
 #[case::keep_unused(|image: &mut StyleImage| image.keep_unused = true, false)]
-#[case::size(|image: &mut StyleImage| image.image = PremultipliedImage::new(Size::new(32, 32)), true)]
+#[case::size(|image: &mut StyleImage| image.source = PremultipliedImage::new(Size::new(32, 32)).into(), true)]
 #[case::sdf(|image: &mut StyleImage| image.sdf = true, true)]
 #[case::pixel_ratio(|image: &mut StyleImage| image.pixel_ratio = 3.0, true)]
 #[case::stretch_x(|image: &mut StyleImage| image.stretch_x = vec![(4.0, 12.0)], true)]

@@ -31,7 +31,7 @@ use mln_gfx::gpu::{
     BindGroupEntry, BindingsDesc, BindingsId, BufferDesc, BufferId, Caps, ClipDepthRange, CompileJob,
     DepthStencilAttachment, Draw, FramebufferOrigin, GeometryDesc, GeometryId, Gpu, GpuError, LoadOp, PassDesc,
     PipelineDesc, PipelineId, PipelineKey, ReadbackId, ResourceId, SamplerId, Scissor, ShaderId, ShaderKey, SlotMap,
-    StencilClearMethod, StoreOp, TextureDesc, TextureFormat, TextureId, TextureRegion,
+    StencilClearMethod, StoreOp, TextureCopy, TextureDesc, TextureFormat, TextureId, TextureRegion,
 };
 use mln_gfx::texture2d::SamplerState;
 use mln_gfx::util_hash::{HashMap, HashSet};
@@ -291,6 +291,20 @@ impl Gpu for FakeGpu {
         let expected = region.bytes_per_row(info.size, format)? * region.size.height as usize;
         if data.len() != expected {
             return Err(GpuError::Invalid(format!("{} bytes for a region of {expected}", data.len())));
+        }
+        Ok(())
+    }
+
+    fn write_texture_from_gpu(
+        &mut self,
+        texture: TextureId,
+        _source: &mln_gfx::gpu::GpuImage,
+        _regions: &[TextureCopy],
+    ) -> Result<(), GpuError> {
+        self.outside_pass("write_texture_from_gpu")?;
+        self.texture(texture)?;
+        if let Some(error) = self.next_texture_write_error.take() {
+            return Err(error);
         }
         Ok(())
     }

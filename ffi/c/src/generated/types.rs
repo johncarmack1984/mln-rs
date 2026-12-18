@@ -2383,6 +2383,16 @@ pub struct mln_json_document {
     pub kind: mln_json_document_kind,
     pub data: mln_json_document_data,
 }
+/** A handle to a JavaScript object in this module instance's object table.
+
+ `0` names no object. Create handles with `mlnWebObjectInsert(value)`.
+
+ Lifetimes:
+ Valid only in the instance that created it. Functions that take a handle
+ retain their own reference before returning, so you may release the handle
+ right after the call. Handles given by the library stay valid until their
+ owner is released or the callback returns; don't release them.*/
+pub type mln_web_object = u32;
 /// A range of image pixels, from `from` to `to`, that stretches to fit text.
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -2542,7 +2552,7 @@ pub struct mln_style_image_info {
     pub height: u32,
     pub fields: mln_style_image_info_fields,
     /** The premultiplied RGBA pixels, in rows of `width` * 4 bytes, from the top
- row down.*/
+ row down. Empty when `dynamic` is true.*/
     pub pixels: mln_buffer_view,
     pub stretch_x: *const mln_image_stretch,
     pub stretch_x_count: usize,
@@ -2554,6 +2564,64 @@ pub struct mln_style_image_info {
     pub pixel_ratio: f32,
     pub sdf: bool,
     pub keep_unused: bool,
+    /// Whether frames are published independently of style updates.
+    pub dynamic: bool,
+}
+/// The rectangle of a texture that holds one dynamic style image's frame.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_style_image_region {
+    pub image_id: mln_buffer_view,
+    /// The rectangle's left edge, in pixels from the texture's left.
+    pub x: u32,
+    /// The rectangle's top edge, in pixels from the texture's top row.
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+/** A premultiplied Metal texture on the map's device, with row zero at the
+ top, and the events that order its use between the host and the renderer.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_metal_style_image_frame {
+    /// A copyable, single-sample 2D RGBA8Unorm `MTLTexture`.
+    pub texture: *mut ::core::ffi::c_void,
+    /// An `MTLEvent` or `MTLSharedEvent`, or null when writes have finished.
+    pub ready_event: *mut ::core::ffi::c_void,
+    pub ready_value: u64,
+    /// An `MTLSharedEvent`, or null for a texture that will stay immutable.
+    pub release_event: *mut ::core::ffi::c_void,
+    pub release_value: u64,
+}
+/** An immutable, single-sample, renderable RGBA8 `WebGLTexture` from the map's
+ shared WebGL2 context, with row zero at the top.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_web_gl_style_image_frame {
+    /// The `WebGLTexture`.
+    pub texture: mln_web_object,
+    pub width: u32,
+    pub height: u32,
+}
+pub const MLN_STYLE_IMAGE_FRAME_KIND_METAL: mln_style_image_frame_kind = 1;
+pub const MLN_STYLE_IMAGE_FRAME_KIND_WEB_GL: mln_style_image_frame_kind = 2;
+/// The kind of GPU texture in an mln_style_image_frame.
+pub type mln_style_image_frame_kind = u32;
+/// The texture of each kind that mln_map_update_style_images() accepts.
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub union mln_style_image_frame_data {
+    pub metal: mln_metal_style_image_frame,
+    pub web_gl: mln_web_gl_style_image_frame,
+}
+/** A GPU texture holding frames for one or more dynamic style images, for
+ mln_map_update_style_images(): one kind of texture, and its description.*/
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct mln_style_image_frame {
+    pub size: u32,
+    pub kind: mln_style_image_frame_kind,
+    pub data: mln_style_image_frame_data,
 }
 /** Tells the caller that work is ready for it.
 
@@ -3393,16 +3461,6 @@ pub struct mln_gesture_result {
  moves or taking focus.*/
     pub pointer_gesture_active: bool,
 }
-/** A handle to a JavaScript object in this module instance's object table.
-
- `0` names no object. Create handles with `mlnWebObjectInsert(value)`.
-
- Lifetimes:
- Valid only in the instance that created it. Functions that take a handle
- retain their own reference before returning, so you may release the handle
- right after the call. Handles given by the library stay valid until their
- owner is released or the callback returns; don't release them.*/
-pub type mln_web_object = u32;
 /// A Vulkan non-dispatchable handle, such as a `VkImage`, as an integer.
 pub type mln_vulkan_non_dispatchable_handle = u64;
 /// A library thread.

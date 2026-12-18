@@ -29,7 +29,8 @@ mod windows;
 
 use std::any::Any;
 use std::borrow::Cow;
-use std::sync::Arc;
+use std::fmt;
+use std::sync::{Arc, Weak};
 
 pub use self::ids::{
     BindingsId, BufferId, GeometryId, Id, IdData, PipelineId, ReadbackId, ResourceId, SamplerId, ShaderId, SlotMap,
@@ -284,6 +285,109 @@ impl TextureDesc<'_> {
     #[must_use]
     pub fn mip_level_count(&self) -> u32 {
         if self.mipmapped { self.size.width.max(self.size.height).max(1).bit_width() } else { 1 }
+    }
+}
+
+/// Backend-native GPU texture accepted by [`Gpu::write_texture_from_gpu`],
+/// implemented by each backend's image type (`MetalImage`, `VulkanImage`,
+/// `D3d12Image`, `GlImage`, `WebGpuImage`).
+pub trait GpuImageSource: Any + Send + Sync {}
+
+/// A shared, immutable handle to a backend-native GPU texture.
+///
+/// Cloning is cheap (reference-counted) so multiple style images can reference
+/// regions of one texture and release it together once no consumer holds it or
+/// has an in-flight GPU copy.
+#[derive(Clone)]
+pub struct GpuImage(Arc<dyn Any + Send + Sync>);
+
+impl GpuImage {
+    /// Wraps a backend-native image so it can be shared across frames.
+    #[must_use]
+    pub fn new<T: GpuImageSource>(source: T) -> Self {
+        Self(Arc::new(source))
+    }
+
+    /// Borrows the underlying backend image when it has type `T`.
+    #[must_use]
+    pub fn downcast_ref<T: GpuImageSource>(&self) -> Option<&T> {
+        self.0.downcast_ref::<T>()
+    }
+
+    /// Whether two handles refer to the exact same underlying image allocation.
+    #[must_use]
+    pub fn ptr_eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// Creates a weak handle so a producer can tell when its texture is free
+    /// for reuse.
+    #[must_use]
+    pub fn downgrade(&self) -> WeakGpuImage {
+        WeakGpuImage(Arc::downgrade(&self.0))
+    }
+}
+
+impl<T: GpuImageSource> From<T> for GpuImage {
+    fn from(source: T) -> Self {
+        Self::new(source)
+    }
+}
+
+impl fmt::Debug for GpuImage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GpuImage").finish_non_exhaustive()
+    }
+}
+
+/// Non-owning reference to a [`GpuImage`], for producer texture pools.
+#[derive(Clone)]
+pub struct WeakGpuImage(Weak<dyn Any + Send + Sync>);
+
+impl Default for WeakGpuImage {
+    fn default() -> Self {
+        Self(Weak::<()>::new())
+    }
+}
+
+impl WeakGpuImage {
+    /// Upgrades to a strong [`GpuImage`] if any consumer still holds it.
+    #[must_use]
+    pub fn upgrade(&self) -> Option<GpuImage> {
+        self.0.upgrade().map(GpuImage)
+    }
+
+    /// Whether any consumer or in-flight GPU copy still holds the image.
+    #[must_use]
+    pub fn is_live(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+}
+
+impl fmt::Debug for WeakGpuImage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WeakGpuImage").field("live", &self.is_live()).finish()
+    }
+}
+
+/// One unscaled level-zero copy between textures.
+#[derive(Clone, Copy, Debug)]
+pub struct TextureCopy {
+    pub source: TextureRegion,
+    pub x: u32,
+    pub y: u32,
+}
+
+impl TextureCopy {
+    /// Checks both rectangles before encoding a copy of an RGBA8 image.
+    pub fn validate(&self, source: Size, destination: Size) -> Result<(), GpuError> {
+        if self.source.size.is_empty() {
+            return Err(GpuError::Invalid("empty image region".to_owned()));
+        }
+        self.source.bytes_per_row(source, TextureFormat::Rgba8Unorm)?;
+        TextureRegion { x: self.x, y: self.y, size: self.source.size }
+            .bytes_per_row(destination, TextureFormat::Rgba8Unorm)?;
+        Ok(())
     }
 }
 
@@ -1004,6 +1108,18 @@ pub trait Gpu {
     /// padding, to `region` of `texture`, which is
     /// [`sampled`](TextureUsage::sampled).
     fn write_texture(&mut self, texture: TextureId, region: TextureRegion, data: &[u8]) -> Result<(), GpuError>;
+    /// Copies premultiplied RGBA8 texels from a backend-native image into
+    /// a sampled RGBA8 texture, outside a pass. Coordinates use the same
+    /// row order as `write_texture`. Keep the source alive until completion.
+    fn write_texture_from_gpu(
+        &mut self,
+        _texture: TextureId,
+        _source: &GpuImage,
+        _regions: &[TextureCopy],
+    ) -> Result<(), GpuError> {
+        Err(GpuError::Unsupported("GPU image import".to_owned()))
+    }
+
     /// Writes the texels of `bitmap`, premultiplied RGBA8 as the browser
     /// decoded them, rows from the top and without a colour conversion, to
     /// the region of its size at `x`, `y` of `texture`, which is

@@ -94,6 +94,9 @@ impl Drop for Handle {
 extern "C" {
     pub(crate) fn store(texture: &JsValue) -> u32;
     pub(crate) fn texture_info(texture: &JsValue, info: &mut [u32]) -> bool;
+    pub(crate) fn copy_texture_info(texture: &JsValue, info: &mut [u32]) -> bool;
+    pub(crate) fn same_object(a: u32, b: u32) -> bool;
+    pub(crate) fn copy_texture_regions(enc: u32, src: u32, dst: u32, regions: &[u32]);
     pub(crate) fn retire(slots: &[u32]);
     pub(crate) fn mip_pipeline(device: u32, code: &str, format: u8, compute: bool) -> u32;
     pub(crate) fn mip_chain(device: u32, program: u32, texture: u32, count: u32, compute: bool) -> u32;

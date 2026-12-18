@@ -63,3 +63,31 @@ pub use surface_target::{HostSurface, Overlay, OverlayTarget, SurfaceTarget};
 
 #[cfg(test)]
 mod tests;
+
+/// A host allocation held through the last submission that copies it.
+pub struct VulkanImage {
+    device: ash::vk::Device,
+    image: ash::vk::Image,
+    size: mln_gfx::Size,
+    _owner: std::sync::Arc<dyn std::any::Any + Send + Sync>,
+}
+
+impl mln_gfx::gpu::GpuImageSource for VulkanImage {}
+
+impl VulkanImage {
+    /// Imports the top level of a host image.
+    ///
+    /// # Safety
+    /// `image` must be a single-sample 2D `R8G8B8A8_UNORM` image of `size`
+    /// made on `device` with `TRANSFER_SRC` usage, owned by its graphics queue
+    /// family and ready for transfer reads in `TRANSFER_SRC_OPTIMAL`. Keep the
+    /// allocation and its contents and layout intact until `owner` is dropped.
+    pub unsafe fn new(
+        device: &Device,
+        image: ash::vk::Image,
+        size: mln_gfx::Size,
+        owner: std::sync::Arc<dyn std::any::Any + Send + Sync>,
+    ) -> Self {
+        Self { device: device.ash_device().handle(), image, size, _owner: owner }
+    }
+}

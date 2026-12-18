@@ -1302,7 +1302,7 @@ impl<'a, T: 'static> PrepareCx<'a, T> {
     }
 
     /// Monotonic version that increments whenever a style image is added,
-    /// updated, removed, or cleared.
+    /// updated, removed, or cleared. Publishing a frame leaves this unchanged.
     #[must_use]
     pub fn style_image_version(&self) -> u64 {
         self.ro.style_image_version()
@@ -1314,8 +1314,17 @@ impl<'a, T: 'static> PrepareCx<'a, T> {
         self.ro.style_image_info(name)
     }
 
-    /// Borrowed premultiplied RGBA8 pixel bytes of the style image named
-    /// `name`, or `None` if absent.
+    /// Read-only RGBA8 texture shared by consumers of this image. The
+    /// renderer updates its contents in place as frames arrive. Reacquire
+    /// it when the style image version changes. A dynamic image starts
+    /// transparent until its first frame.
+    #[must_use]
+    pub fn style_image_texture(&mut self, name: &str) -> Option<Texture> {
+        self.rw.style_image_texture(name)
+    }
+
+    /// Borrowed premultiplied RGBA8 bytes, or `None` for a missing or
+    /// dynamic image. This never reads back GPU pixels.
     #[must_use]
     pub fn style_image_pixels(&self, name: &str) -> Option<&'a [u8]> {
         self.ro.style_image_pixels(name)

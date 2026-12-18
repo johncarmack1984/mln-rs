@@ -128,6 +128,7 @@ pub use mln_engine::camera::{
     ClipDepthRange, FrameTransform, GlobePanMode, LogicalExtent, NorthDirection, PaddingKeep, PitchLimit, Pole,
     ProjectedLocation, Spring, TileOptions, ViewConverter, ViewportOptions,
 };
+pub use mln_engine::image::{GpuImage, GpuImageSource, ImageFrame, WeakGpuImage};
 pub use mln_engine::map::MapSnapshot;
 pub use mln_engine::query::{RenderedQueryGeometry, RenderedQueryOptions, SourceQueryOptions};
 pub use mln_engine::resources::{CacheDatabaseOperation, ResourceProvider, ResourceRequest, is_managed_http_header};

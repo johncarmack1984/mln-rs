@@ -56,7 +56,7 @@ impl SpriteCache {
     /// Resolves the sprite binding for `image_name`.
     ///
     /// - Empty `image_name`: returns `Ok(Some(Procedural))` with aspect `1.0`.
-    /// - Non-empty `image_name` present in the style image store: uploads on
+    /// - Non-empty `image_name` present in the style image store: resolves on
     ///   version change and returns `Ok(Some(Rgba | Sdf))` with `width / height`.
     /// - Non-empty `image_name` missing or still loading: returns `Ok(None)` so
     ///   the layer draws nothing instead of falling back to procedural circles.
@@ -75,39 +75,29 @@ impl SpriteCache {
                     _ => None,
                 });
             }
-            if let (Some(info), Some(pixels)) = (cx.style_image_info(image_name), cx.style_image_pixels(image_name))
-                && info.width > 0
-                && info.height > 0
-            {
-                let pixels_owned = pixels.to_vec();
-                let aspect = info.width as f32 / info.height as f32;
-                let mut res = cx.resources();
-                let sampler = SamplerState {
-                    filter: TextureFilter::Linear,
-                    wrap_u: TextureWrap::Clamp,
-                    wrap_v: TextureWrap::Clamp,
-                    max_anisotropy: 1,
-                    mipmapped: false,
-                };
-                let tex = match self.loaded_texture.as_ref() {
-                    Some(existing) => existing.clone(),
-                    None => res.create_texture(TextureFormat::Rgba8Unorm, sampler)?,
-                };
-                res.write_texture(&tex, &pixels_owned, info.width, info.height)?;
-                let mode = if info.sdf { SpriteMode::Sdf } else { SpriteMode::Rgba };
+            let Some(info) = cx.style_image_info(image_name) else {
                 self.loaded_name.clear();
                 self.loaded_name.push_str(image_name);
                 self.loaded_version = version;
-                self.loaded_mode = Some(mode);
-                self.loaded_aspect = aspect;
-                self.loaded_texture = Some(tex.clone());
-                return Ok(Some(SpriteBinding { mode, texture: tex, aspect }));
-            }
+                self.loaded_texture = None;
+                self.loaded_mode = None;
+                return Ok(None);
+            };
+            let Some(tex) = cx.style_image_texture(image_name) else {
+                self.loaded_name.clear();
+                self.loaded_texture = None;
+                self.loaded_mode = None;
+                return Ok(None);
+            };
+            let aspect = info.width as f32 / info.height as f32;
+            let mode = if info.sdf { SpriteMode::Sdf } else { SpriteMode::Rgba };
             self.loaded_name.clear();
             self.loaded_name.push_str(image_name);
             self.loaded_version = version;
-            self.loaded_mode = None;
-            return Ok(None);
+            self.loaded_mode = Some(mode);
+            self.loaded_aspect = aspect;
+            self.loaded_texture = Some(tex.clone());
+            return Ok(Some(SpriteBinding { mode, texture: tex, aspect }));
         }
 
         if self.fallback.is_none() {

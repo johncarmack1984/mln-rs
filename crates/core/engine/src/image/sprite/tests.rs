@@ -101,7 +101,7 @@ fn an_image_takes_its_pixels_from_its_sheet_at_any_ratio() {
     for (sheet, x, y, size, ratio, expected) in cases {
         let image = create(&read_image(sheet), x, y, size, size, ratio).unwrap();
         assert_eq!(f64::from(image.pixel_ratio), ratio, "{expected}");
-        assert_eq!(image.image, read_image(expected), "{expected}");
+        assert_eq!(image.pixels(), Some(&read_image(expected)), "{expected}");
     }
 }
 
@@ -117,7 +117,7 @@ fn a_sprite_has_an_image_for_each_entry() {
     keys.sort_unstable();
     assert_eq!(names, keys);
     let metro = images.iter().find(|image| image.id == "generic-metro").unwrap();
-    assert_eq!(metro.image, read_image("result-spriteparsing.png"));
+    assert_eq!(metro.pixels(), Some(&read_image("result-spriteparsing.png")));
 }
 
 #[test]
@@ -274,5 +274,5 @@ fn the_last_of_duplicate_entries_wins() {
     let json = br#"{ "image": { "width": 16, "height": 16 }, "image": { "width": 8, "height": 8 } }"#;
     let images = parse_sprite("default", &emerald(), json).unwrap();
     assert_eq!(1, images.len());
-    assert_eq!(8, images[0].image.size.width);
+    assert_eq!(8, images[0].size().width);
 }

@@ -42,3 +42,49 @@ pub type OffscreenTarget = mln_gfx::offscreen_target::OffscreenTarget<WebGpu>;
 
 #[cfg(test)]
 mod tests;
+
+/// A single-sample RGBA8 texture with `COPY_SRC` usage on the map's device.
+/// Submit producer writes on the same queue before publication. The producer
+/// must not destroy or overwrite the texture while the frame is held.
+pub struct WebGpuImage {
+    device: wgpu::Device,
+    texture: wgpu::Texture,
+}
+
+impl mln_gfx::gpu::GpuImageSource for WebGpuImage {}
+
+impl WebGpuImage {
+    /// Retains a host texture made on `device`.
+    #[must_use]
+    pub fn new(device: &Device, texture: wgpu::Texture) -> Self {
+        Self { device: device.device().clone(), texture }
+    }
+
+    /// Allocates a renderable image for the producer to fill.
+    pub fn allocate(device: &Device, size: mln_gfx::Size) -> Result<Self, mln_gfx::Error> {
+        if size.is_empty() || size.width.max(size.height) > device.device().limits().max_texture_dimension_2d {
+            return Err(mln_gfx::Error::invalid_argument("invalid WebGPU image size"));
+        }
+        let texture = device.device().create_texture(&wgpu::TextureDescriptor {
+            label: Some("dynamic style image"),
+            size: wgpu::Extent3d { width: size.width, height: size.height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::STORAGE_BINDING
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        Ok(Self::new(device, texture))
+    }
+
+    /// The producer's render target.
+    #[must_use]
+    pub fn texture(&self) -> &wgpu::Texture {
+        &self.texture
+    }
+}

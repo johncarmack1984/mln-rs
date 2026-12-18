@@ -1107,16 +1107,17 @@ pub(crate) fn prepare_cx_take_tile_changes(handle: u64, req: &[u8]) -> Result<Ho
 pub(crate) fn prepare_cx_style_image(handle: u64, req: &[u8]) -> Result<HostReply, Error> {
     let cx = borrow_prepare_cx(handle)?;
     let StyleImageReq { name, include_pixels } = decode_wire(req).map_err(abi_error)?;
-    let Some(img) = cx.images.image(&name) else {
+    let Some(img) = cx.images.image(&name).filter(|img| !include_pixels || !img.is_dynamic()) else {
         return HostReply::wire(&Option::<WireStyleImageInfo>::None);
     };
     let info = WireStyleImageInfo {
-        width: img.image.size.width,
-        height: img.image.size.height,
+        width: img.size().width,
+        height: img.size().height,
         pixel_ratio: img.pixel_ratio,
         sdf: img.sdf,
     };
-    let pixels = if include_pixels { img.image.data.clone() } else { Vec::new() };
+    let pixels =
+        if include_pixels { img.pixels().map_or_else(Vec::new, |pixels| pixels.data.clone()) } else { Vec::new() };
     HostReply::wire_with_payload(&Some(info), pixels)
 }
 
@@ -1124,7 +1125,18 @@ pub(crate) fn prepare_cx_read_shared_target(owner: HandleOwner, handle: u64, req
     let cx = borrow_prepare_cx(handle)?;
     let NameReq { name } = decode_wire(req).map_err(abi_error)?;
     // SAFETY: `cx.raw_cx` lives for the enclosing synchronous `prepare` call.
-    let Some(tex) = (unsafe { (*cx.raw_cx).read_target(&name) }) else {
+    texture_reply(owner, unsafe { (*cx.raw_cx).read_target(&name) })
+}
+
+pub(crate) fn prepare_cx_style_image_texture(owner: HandleOwner, handle: u64, req: &[u8]) -> Result<HostReply, Error> {
+    let cx = borrow_prepare_cx(handle)?;
+    let NameReq { name } = decode_wire(req).map_err(abi_error)?;
+    // SAFETY: the synchronous prepare callback owns the context until it returns.
+    texture_reply(owner, unsafe { (*cx.raw_cx).style_image_texture(&name) })
+}
+
+fn texture_reply(owner: HandleOwner, texture: Option<mln_engine::draw::Texture>) -> Result<HostReply, Error> {
+    let Some(tex) = texture else {
         return HostReply::wire(&Option::<TextureInfoReply>::None);
     };
     let id = tex.id();

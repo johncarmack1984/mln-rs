@@ -35,6 +35,7 @@ impl TextureImage {
 /// replaces it or drops, and which bindings made of it hold until they go. The context changes it, and lends it to set up as a
 /// `TextureMut`.
 pub(crate) struct Texture2D {
+    pub(crate) read_only: bool,
     texture: Option<SharedGpuTexture>,
     size: Size,
     format: TextureFormat,
@@ -53,6 +54,7 @@ impl Texture2D {
     pub(crate) fn new() -> Texture2D {
         Texture2D {
             texture: None,
+            read_only: false,
             size: Size::new(0, 0),
             format: TextureFormat::Rgba8Unorm,
             render_target: false,
@@ -255,6 +257,10 @@ pub(crate) struct TextureMut<'a> {
 impl<'a> TextureMut<'a> {
     pub(crate) fn new(texture: &'a mut Texture2D) -> TextureMut<'a> {
         TextureMut { texture }
+    }
+
+    pub(crate) fn set_read_only(&mut self) {
+        self.texture.read_only = true;
     }
 
     /// Sets the size the texture is made with. A texture made with another

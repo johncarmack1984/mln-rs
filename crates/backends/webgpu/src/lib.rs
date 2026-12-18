@@ -11,6 +11,8 @@ mod device;
 #[cfg(target_family = "wasm")]
 mod gpu;
 #[cfg(target_family = "wasm")]
+mod image;
+#[cfg(target_family = "wasm")]
 mod index_table;
 #[cfg(target_family = "wasm")]
 mod js;
@@ -30,6 +32,8 @@ pub use borrowed_target::{BorrowedTarget, BorrowedTextures, Texture, WebGpuRing,
 pub use device::{Device, DeviceOptions, PowerPreference, RendererBackend, SurfaceFormat};
 #[cfg(target_family = "wasm")]
 pub use gpu::{CustomLayerEncoder, CustomLayerPass, WebGpu};
+#[cfg(target_family = "wasm")]
+pub use image::WebGpuImage;
 #[cfg(target_family = "wasm")]
 pub use surface_target::{Overlay, OverlayTarget, SurfaceOptions, SurfaceTarget};
 

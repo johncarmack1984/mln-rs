@@ -1623,6 +1623,79 @@ impl Gpu for VulkanGpu {
         }))
     }
 
+    fn write_texture_from_gpu(
+        &mut self,
+        texture: TextureId,
+        source: &mln_gfx::gpu::GpuImage,
+        regions: &[mln_gfx::gpu::TextureCopy],
+    ) -> Result<(), GpuError> {
+        if self.pass.is_some() {
+            return Err(open_pass("copying an image"));
+        }
+        let src = source
+            .downcast_ref::<crate::VulkanImage>()
+            .ok_or_else(|| GpuError::Unsupported("expected a Vulkan image".into()))?;
+        let dst = self.textures.get(texture).ok_or(GpuError::UnknownId("texture"))?;
+        let (image, layout, aspect) = (dst.image.image(), dst.layout, dst.aspect);
+        if !dst.usage.sampled
+            || dst.format != TextureFormat::Rgba8Unorm
+            || src.device != self.device.ash_device().handle()
+            || image == src.image
+            || src.image == vk::Image::null()
+        {
+            return Err(GpuError::Invalid("incompatible Vulkan image".into()));
+        }
+        let layer =
+            vk::ImageSubresourceLayers { aspect_mask: aspect, mip_level: 0, base_array_layer: 0, layer_count: 1 };
+        let mut copies = Vec::with_capacity(regions.len());
+        for copy in regions {
+            copy.validate(src.size, dst.size)?;
+            let r = copy.source;
+            copies.push(
+                vk::ImageCopy::default()
+                    .src_subresource(layer)
+                    .dst_subresource(layer)
+                    .src_offset(vk::Offset3D { x: r.x as i32, y: r.y as i32, z: 0 })
+                    .dst_offset(vk::Offset3D { x: copy.x as i32, y: copy.y as i32, z: 0 })
+                    .extent(vk::Extent3D { width: r.size.width, height: r.size.height, depth: 1 }),
+            );
+        }
+        if copies.is_empty() {
+            return Ok(());
+        }
+        let uploads = self.uploads()?;
+        let device = self.device.shared.device();
+        let range = levels(aspect, 0, 1);
+        let transfer = vk::ImageLayout::TRANSFER_DST_OPTIMAL;
+        let stages = (vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::TRANSFER);
+        transition_image(
+            device,
+            uploads,
+            image,
+            range,
+            (layout, transfer),
+            (vk::AccessFlags::TRANSFER_WRITE, vk::AccessFlags::TRANSFER_WRITE),
+            stages,
+        );
+        // SAFETY: the host guarantees the source layout, usage and lifetime.
+        // The destination is a distinct RGBA8 texture in transfer layout.
+        unsafe {
+            device.cmd_copy_image(uploads, src.image, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, image, transfer, &copies);
+        }
+        transition_image(
+            device,
+            uploads,
+            image,
+            range,
+            (transfer, layout),
+            (vk::AccessFlags::TRANSFER_WRITE, vk::AccessFlags::empty()),
+            stages,
+        );
+        let lease = source.clone();
+        self.destroy_later(move |_| drop(lease));
+        Ok(())
+    }
+
     fn write_texture(&mut self, texture: TextureId, region: TextureRegion, data: &[u8]) -> Result<(), GpuError> {
         let entry = self.textures.get(texture).ok_or(GpuError::UnknownId("texture"))?;
         if !entry.usage.sampled {

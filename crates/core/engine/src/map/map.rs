@@ -122,6 +122,7 @@ pub struct Map {
     loader: StyleLoader,
     /// The state of the sources' features, which each update carries.
     feature_state: FeatureStateStore,
+    image_frames: Arc<crate::image::ImageFrames>,
     /// Monotonic invalidation counters for `Dependency::HOST` expression
     /// functions, preserved across style reloads.
     host_expression_epochs: Arc<HostExpressionEpochs>,
@@ -290,6 +291,7 @@ impl Map {
             font_faces: None,
             loader,
             feature_state: FeatureStateStore::default(),
+            image_frames: Arc::default(),
             host_expression_epochs: Arc::default(),
             camera_mutated: false,
             tile: TileSettings {
@@ -549,6 +551,7 @@ impl Map {
                     }
                     self.retain_tile_sources(&mut style);
                     self.style = style;
+                    self.image_frames = Arc::default();
                     self.font_faces = font_faces;
                     self.watch_sources();
                     // A style that loads takes every source's feature state
@@ -867,6 +870,7 @@ impl Map {
             } else {
                 SubdivisionGranularitySetting::none()
             },
+            image_frames: Arc::clone(&self.image_frames),
             host_expression_epochs: Arc::clone(&self.host_expression_epochs),
         };
 
@@ -1151,6 +1155,11 @@ impl Map {
             self.style = before;
             return false;
         }
+        if !self.image_frames.is_empty() && !Arc::ptr_eq(before.images(), self.style.images()) {
+            Arc::make_mut(&mut self.image_frames).retain(|id, _| {
+                before.image(id).zip(self.style.image(id)).is_some_and(|(old, new)| Arc::ptr_eq(old, new))
+            });
+        }
         let new_projection = !Arc::ptr_eq(before.projection(), self.style.projection());
         if new_projection || !Arc::ptr_eq(before.sources(), self.style.sources()) {
             self.watch_sources();
@@ -1304,6 +1313,70 @@ impl Map {
     /// Adds or replaces an image in the loaded style.
     pub fn set_style_image(&mut self, image: StyleImage) -> Result<(), Error> {
         self.edit_loaded_style(|style| style.apply(Edit::AddImage(Arc::new(image))))
+    }
+
+    /// Publishes the next frame of a dynamic image and requests a render.
+    /// The frame must match the registered size. A renderer that falls behind
+    /// skips directly to the newest frame.
+    pub fn update_style_image(&mut self, id: &str, frame: crate::image::ImageFrame) -> Result<(), Error> {
+        self.update_style_images([(id, frame)])
+    }
+
+    /// Publishes the next frames of several dynamic images together, as
+    /// [`update_style_image`](Self::update_style_image) does for one. A
+    /// renderer shows either all of them or none, and an error leaves every
+    /// image as it was.
+    pub fn update_style_images(
+        &mut self,
+        frames: impl IntoIterator<Item = (impl AsRef<str>, crate::image::ImageFrame)>,
+    ) -> Result<(), Error> {
+        use mln_style::hash::HashSet;
+
+        use crate::image::ImageFrame;
+
+        if !self.style_document_loaded() {
+            return Err(Error::invalid_state("style is not loaded"));
+        }
+        let frames: Vec<_> = frames.into_iter().collect();
+        let mut seen = HashSet::default();
+        for (id, frame) in &frames {
+            let id = id.as_ref();
+            if !seen.insert(id) {
+                return Err(Error::invalid_argument(format!("duplicate style image {id}")));
+            }
+            let image = self.style.image(id).ok_or_else(|| Error::not_found(format!("unknown image {id}")))?;
+            if !image.is_dynamic() {
+                return Err(Error::invalid_state(format!("style image {id} is static")));
+            }
+            if frame.size() != image.size() {
+                return Err(Error::invalid_argument(format!("frame dimensions differ from style image {id}")));
+            }
+            match frame {
+                ImageFrame::Pixels(pixels) => {
+                    let expected = u64::from(pixels.size.width)
+                        .checked_mul(u64::from(pixels.size.height))
+                        .and_then(|n| n.checked_mul(mln_style::bitmap::PremultipliedImage::CHANNELS as u64));
+                    if pixels.size.is_empty() || expected != u64::try_from(pixels.data.len()).ok() {
+                        return Err(Error::invalid_argument("invalid frame byte length"));
+                    }
+                }
+                ImageFrame::Texture { region, .. } => {
+                    let size = region.size;
+                    if region.x.checked_add(size.width).is_none() || region.y.checked_add(size.height).is_none() {
+                        return Err(Error::invalid_argument("frame region overflows"));
+                    }
+                }
+            }
+        }
+        if frames.is_empty() {
+            return Ok(());
+        }
+        let published = Arc::make_mut(&mut self.image_frames);
+        for (id, frame) in frames {
+            published.insert(id.as_ref().to_owned(), Arc::new(frame));
+        }
+        self.trigger_repaint();
+        Ok(())
     }
 
     /// Removes an image from the loaded style.

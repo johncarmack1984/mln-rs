@@ -1137,6 +1137,13 @@ impl<T: 'static> PrepareCxMutBackend for AbiPrepareCxMut<'_, T> {
             .unwrap_or_default()
     }
 
+    fn style_image_texture(&mut self, name: &str) -> Option<Texture> {
+        let req = NameReq { name: name.to_owned() };
+        let (info_opt, _): (Option<TextureInfoReply>, _) =
+            self.host.call_wire(HostOp::PrepareCxStyleImageTexture, self.handle, &req, &[]).ok()?;
+        info_opt.map(|meta| AbiTexture::from_info(self.host, meta))
+    }
+
     fn read_shared_target(&mut self, name: &str) -> Option<Texture> {
         let req = NameReq { name: name.to_owned() };
         let (info_opt, _): (Option<TextureInfoReply>, _) =

@@ -56,6 +56,7 @@ pub struct ImageStore {
     /// with it.
     loaded: bool,
     images: ImageMap,
+    pub(crate) frames: Arc<crate::image::ImageFrames>,
     /// The keys of `images`.
     available_images: Arc<VecSet<String>>,
     /// The images asked for with `styleimagemissing`, which the app may add
@@ -83,6 +84,7 @@ impl Default for ImageStore {
         ImageStore {
             loaded: false,
             images: ImageMap::new(),
+            frames: Arc::default(),
             available_images: Arc::default(),
             requested: VecSet::new(),
             requested_images_cache_size: 0,
@@ -122,6 +124,10 @@ impl ImageStore {
         }
     }
 
+    pub(crate) fn set_frames(&mut self, frames: &Arc<crate::image::ImageFrames>) {
+        self.frames = Arc::clone(frames);
+    }
+
     pub(crate) fn set_loaded(&mut self, loaded: bool) {
         if self.loaded != loaded {
             self.loaded = loaded;
@@ -149,7 +155,7 @@ impl ImageStore {
     pub(crate) fn add_image(&mut self, image: Arc<StyleImage>) {
         debug_assert!(!self.images.contains_key(&image.id));
         if self.requested.contains(&image.id) {
-            self.requested_images_cache_size += image.image.bytes();
+            self.requested_images_cache_size += image.pixels().map_or(0, mln_style::bitmap::PremultipliedImage::bytes);
         }
         Arc::make_mut(&mut self.available_images).insert(image.id.clone());
         self.images.entry(image.id.clone()).or_insert(image);
@@ -165,7 +171,7 @@ impl ImageStore {
             debug_assert!(false);
             return false;
         };
-        let size_changed = old_image.image.size != image.image.size;
+        let size_changed = old_image.size() != image.size();
         let layout_changed = size_changed
             || old_image.sdf != image.sdf
             || old_image.pixel_ratio != image.pixel_ratio
@@ -174,9 +180,10 @@ impl ImageStore {
             || old_image.content != image.content
             || old_image.text_fit_width != image.text_fit_width
             || old_image.text_fit_height != image.text_fit_height;
-        if size_changed && self.requested.contains(&image.id) {
-            self.requested_images_cache_size =
-                self.requested_images_cache_size - old_image.image.bytes() + image.image.bytes();
+        if self.requested.contains(&image.id) {
+            let old_bytes = old_image.pixels().map_or(0, mln_style::bitmap::PremultipliedImage::bytes);
+            let new_bytes = image.pixels().map_or(0, mln_style::bitmap::PremultipliedImage::bytes);
+            self.requested_images_cache_size = self.requested_images_cache_size - old_bytes + new_bytes;
         }
         self.images.insert(image.id.clone(), image);
         self.revision += 1;
@@ -190,7 +197,7 @@ impl ImageStore {
             return;
         };
         if self.requested.remove(id) {
-            self.requested_images_cache_size -= image.image.bytes();
+            self.requested_images_cache_size -= image.pixels().map_or(0, mln_style::bitmap::PremultipliedImage::bytes);
         }
         Arc::make_mut(&mut self.available_images).remove(id);
         self.revision += 1;
@@ -259,6 +266,7 @@ impl ImageStore {
 
     pub(crate) fn clear(&mut self) {
         self.images.clear();
+        self.frames = Arc::default();
         self.available_images = Arc::default();
         self.requested.clear();
         self.requested_images_cache_size = 0;

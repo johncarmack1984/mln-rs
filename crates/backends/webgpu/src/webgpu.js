@@ -150,6 +150,34 @@ export function texture_info(texture, info) {
   ]);
   return true;
 }
+export function copy_texture_info(texture, info) {
+  if (
+    !globalThis.GPUTexture ||
+    !(texture instanceof GPUTexture) ||
+    texture.dimension !== "2d" ||
+    texture.sampleCount !== 1 ||
+    texture.format !== "rgba8unorm" ||
+    !(texture.usage & GPUTextureUsage.COPY_SRC)
+  )
+    return false;
+  info.set([texture.width, texture.height]);
+  return true;
+}
+export function same_object(a, b) {
+  return objects[a] === objects[b];
+}
+export function copy_texture_regions(encoder, src, dst, regions) {
+  const enc = objects[encoder],
+    from = objects[src],
+    to = objects[dst];
+  for (let i = 0; i < regions.length; i += 6) {
+    enc.copyTextureToTexture(
+      { texture: from, origin: [regions[i], regions[i + 1]] },
+      { texture: to, origin: [regions[i + 2], regions[i + 3]] },
+      [regions[i + 4], regions[i + 5]],
+    );
+  }
+}
 export function create_texture(
   device,
   width,

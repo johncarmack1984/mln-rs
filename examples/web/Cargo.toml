@@ -26,8 +26,8 @@ crate-type = ["cdylib", "rlib"]
 # without WebGPU. `mise run web:build` builds both; the page loads one of the
 # two. Each carries only its backend and its shaders.
 default = ["webgpu"]
-webgpu = ["mln_engine/webgpu", "dep:mln_webgpu"]
-webgl = ["mln_engine/gl", "dep:mln_gl"]
+webgpu = ["mln_engine/webgpu", "dep:mln_webgpu", "mln_example_common/webgpu"]
+webgl = ["mln_engine/gl", "dep:mln_gl", "mln_example_common/gl"]
 # Test-only hooks for `mise run web:check` (examples/web/check/check.mjs):
 # GPU conformance checks (src/gpu_check.rs) and `panic_for_check`.
 gpu-check = ["dep:mln_builtins", "mln_builtins/gpu-conformance", "dep:mln_gfx"]

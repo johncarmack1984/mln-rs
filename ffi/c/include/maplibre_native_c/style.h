@@ -16,6 +16,7 @@
 #include "base.h"
 #include "completion.h"
 #include "map.h"
+#include "web.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -256,7 +257,7 @@ typedef struct mln_style_image_info {
   mln_style_image_info_fields fields;
   /**
    * The premultiplied RGBA pixels, in rows of `width` * 4 bytes, from the top
-   * row down.
+   * row down. Empty when `dynamic` is true.
    */
   mln_buffer_view pixels MLN_BINDING("encoding=bytes");
   const mln_image_stretch* stretch_x MLN_BINDING("length=stretch_x_count");
@@ -272,7 +273,72 @@ typedef struct mln_style_image_info {
   float pixel_ratio;
   bool sdf;
   bool keep_unused;
+  /** Whether frames are published independently of style updates. */
+  bool dynamic;
 } mln_style_image_info;
+
+/** The rectangle of a texture that holds one dynamic style image's frame. */
+typedef struct mln_style_image_region {
+  mln_buffer_view image_id MLN_BINDING("required=true");
+  /** The rectangle's left edge, in pixels from the texture's left. */
+  uint32_t x;
+  /** The rectangle's top edge, in pixels from the texture's top row. */
+  uint32_t y;
+  uint32_t width MLN_BINDING("required=true");
+  uint32_t height MLN_BINDING("required=true");
+} mln_style_image_region;
+
+/**
+ * A premultiplied Metal texture on the map's device, with row zero at the
+ * top, and the events that order its use between the host and the renderer.
+ */
+typedef struct mln_metal_style_image_frame {
+  /** A copyable, single-sample 2D RGBA8Unorm `MTLTexture`. */
+  void* texture MLN_BINDING("required=true");
+  /** An `MTLEvent` or `MTLSharedEvent`, or null when writes have finished. */
+  void* ready_event;
+  uint64_t ready_value;
+  /** An `MTLSharedEvent`, or null for a texture that will stay immutable. */
+  void* release_event;
+  uint64_t release_value;
+} mln_metal_style_image_frame;
+
+/**
+ * An immutable, single-sample, renderable RGBA8 `WebGLTexture` from the map's
+ * shared WebGL2 context, with row zero at the top.
+ */
+typedef struct mln_web_gl_style_image_frame {
+  /** The `WebGLTexture`. */
+  mln_web_object texture MLN_BINDING("required=true");
+  uint32_t width MLN_BINDING("required=true");
+  uint32_t height MLN_BINDING("required=true");
+} mln_web_gl_style_image_frame;
+
+/** The kind of GPU texture in an mln_style_image_frame. */
+typedef enum mln_style_image_frame_kind : uint32_t {
+  MLN_STYLE_IMAGE_FRAME_KIND_METAL = 1u,
+  MLN_STYLE_IMAGE_FRAME_KIND_WEB_GL = 2u,
+} mln_style_image_frame_kind;
+
+/** The texture of each kind that mln_map_update_style_images() accepts. */
+typedef union mln_style_image_frame_data {
+  mln_metal_style_image_frame metal MLN_BINDING(
+    "variant=MLN_STYLE_IMAGE_FRAME_KIND_METAL;"
+    "platforms=ios,macos,tvos,visionos"
+  );
+  mln_web_gl_style_image_frame web_gl
+    MLN_BINDING("variant=MLN_STYLE_IMAGE_FRAME_KIND_WEB_GL;platforms=web");
+} mln_style_image_frame_data;
+
+/**
+ * A GPU texture holding frames for one or more dynamic style images, for
+ * mln_map_update_style_images(): one kind of texture, and its description.
+ */
+typedef struct mln_style_image_frame {
+  uint32_t size;
+  mln_style_image_frame_kind kind;
+  mln_style_image_frame_data data MLN_BINDING("tag=kind");
+} mln_style_image_frame;
 
 /**
  * Adds a source to the map's style.
@@ -415,6 +481,104 @@ MLN_API mln_status mln_map_set_style_image(
   const mln_premultiplied_rgba8_image* image,
   const mln_style_image_options* options MLN_BINDING("nullable=true"),
   const mln_completion* completion, mln_diagnostic* out_diagnostic
+) MLN_NOEXCEPT;
+
+/**
+ * Adds a dynamic image to the map's style, or replaces the image named
+ * `image_id`.
+ *
+ * A dynamic image starts transparent at `width` by `height` physical pixels.
+ * Publish its frames with mln_map_update_style_image() or
+ * mln_map_update_style_images(). Replacing an existing image discards its
+ * previous frame.
+ *
+ * Returns:
+ * - MLN_STATUS_INVALID_ARGUMENT when `width` or `height` is zero, or when
+ *   `options` is invalid.
+ *
+ * Completes with:
+ * - MLN_STATUS_INVALID_STATE while the style isn't loaded, as
+ *   mln_map_set_style() describes.
+ */
+MLN_BINDING("execution=command")
+MLN_API mln_status mln_map_set_dynamic_style_image(
+  mln_map map, mln_buffer_view image_id, uint32_t width, uint32_t height,
+  const mln_style_image_options* options MLN_BINDING("nullable=true"),
+  const mln_completion* completion, mln_diagnostic* out_diagnostic
+) MLN_NOEXCEPT;
+
+/**
+ * Publishes new pixels for a dynamic style image and requests a redraw.
+ *
+ * Updating pixels does not edit the style or re-layout tiles. When frames
+ * arrive faster than the map draws, the renderer skips superseded frames and
+ * keeps the newest until replaced or removed.
+ *
+ * Returns:
+ * - MLN_STATUS_INVALID_ARGUMENT when `image` is invalid.
+ *
+ * Completes with:
+ * - MLN_STATUS_NOT_FOUND when the style has no image named `image_id`.
+ * - MLN_STATUS_INVALID_STATE when the image is static, or while the style
+ *   isn't loaded, as mln_map_set_style() describes.
+ * - MLN_STATUS_INVALID_ARGUMENT when `image`'s dimensions differ from the
+ *   registered image's.
+ */
+MLN_BINDING("execution=command")
+MLN_API mln_status mln_map_update_style_image(
+  mln_map map, mln_buffer_view image_id,
+  const mln_premultiplied_rgba8_image* image, const mln_completion* completion,
+  mln_diagnostic* out_diagnostic
+) MLN_NOEXCEPT;
+
+/**
+ * Publishes frames of dynamic style images from one GPU texture and requests
+ * a redraw.
+ *
+ * Each of `regions` is the next frame of the image it names. The images
+ * change together: a frame the map draws shows all of the new frames or none
+ * of them. Each rectangle must match its image's registered size.
+ *
+ * For MLN_STYLE_IMAGE_FRAME_KIND_METAL, the renderer waits on `ready_event`
+ * before reading the texture and can skip a superseded frame without waiting.
+ * For MLN_STYLE_IMAGE_FRAME_KIND_WEB_GL, submit writes on the shared WebGL2
+ * context before this call and leave the texture's storage and contents
+ * intact.
+ *
+ * Returns:
+ * - MLN_STATUS_INVALID_ARGUMENT when `frame` has an unknown kind or invalid
+ *   texture, `region_count` is zero, a rectangle reaches past the texture, or
+ *   two of `regions` name the same image.
+ * - MLN_STATUS_UNSUPPORTED when this build or platform lacks `frame`'s
+ *   texture kind.
+ *
+ * Completes with:
+ * - MLN_STATUS_NOT_FOUND when the style has no image with one of the names.
+ * - MLN_STATUS_INVALID_STATE when one of the images is static, or while the
+ *   style isn't loaded, as mln_map_set_style() describes.
+ * - MLN_STATUS_INVALID_ARGUMENT when a rectangle's size differs from its
+ *   image's.
+ * A failed call publishes none of the frames.
+ *
+ * Lifetimes:
+ * For MLN_STYLE_IMAGE_FRAME_KIND_METAL, the library retains the Metal
+ * objects. After a successful call, keep the texture's pixels unchanged until
+ * `release_event` reaches `release_value`, which happens once no renderer can
+ * read any of the regions again, including when the frames are skipped or the
+ * call completes with an error. Use a dedicated `release_event` per reusable
+ * texture and keep at most one outstanding publication per texture: publish all
+ * regions sharing a texture in one call and wait for its `release_event` to
+ * reach `release_value` before publishing it again, using increasing values for
+ * successive frames; without a release event, never write to the texture again.
+ * For MLN_STYLE_IMAGE_FRAME_KIND_WEB_GL, the library retains the browser
+ * object so the host can release its object handle after the call.
+ */
+MLN_BINDING("execution=command")
+MLN_API mln_status mln_map_update_style_images(
+  mln_map map, const mln_style_image_frame* frame,
+  const mln_style_image_region* regions MLN_BINDING("length=region_count"),
+  size_t region_count, const mln_completion* completion,
+  mln_diagnostic* out_diagnostic
 ) MLN_NOEXCEPT;
 
 /**

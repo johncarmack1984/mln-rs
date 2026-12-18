@@ -191,6 +191,7 @@ mod tests {
             HostOp::PrepareCxSharedTargetInfo,
             HostOp::PrepareCxRequestRepaint,
             HostOp::PaintResource,
+            HostOp::PrepareCxStyleImageTexture,
             HostOp::TileBuildCxInfo,
             HostOp::TileBuildCxEvalLayout,
             HostOp::TileBuildCxEvalDrawResource,
@@ -773,7 +774,7 @@ mod tests {
                 guest_count += 1;
             }
         }
-        assert_eq!(host_count, 145, "HostOp count drifted from maplibre_plugin_abi.h");
+        assert_eq!(host_count, 146, "HostOp count drifted from maplibre_plugin_abi.h");
         assert_eq!(guest_count, 24, "GuestOp count drifted from maplibre_plugin_abi.h");
     }
 }

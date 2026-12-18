@@ -210,6 +210,7 @@ mod tests {
             tile_lod_zoom_tolerance: mln_engine::tile_store::DEFAULT_ZOOM_TOLERANCE,
             tile_lod_zoom_shift: 0.0,
             subdivision_granularity: style.projection().subdivision_granularity(),
+            image_frames: Arc::default(),
             host_expression_epochs: Arc::default(),
         }
     }

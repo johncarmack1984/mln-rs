@@ -195,3 +195,50 @@ fn imported_images_go_to_their_queue_family_and_signal() {
     // SAFETY: no submit uses the semaphore any more.
     unsafe { vk_device.destroy_semaphore(timeline, None) };
 }
+
+#[test]
+fn dynamic_images_copy_the_producers_rows_in_order() {
+    use std::sync::Arc;
+    let Some(device) = super::device() else { return };
+    let mut gpu = VulkanGpu::new(&device).unwrap();
+    let size = Size::new(2, 2);
+    let bytes = [1, 2, 3, 4, 11, 22, 33, 44, 55, 66, 77, 88, 91, 92, 93, 255];
+    let desc = TextureDesc {
+        label: "image",
+        size,
+        format: TextureFormat::Rgba8Unorm,
+        usage: TextureUsage { sampled: true, copy_src: true, ..Default::default() },
+        mipmapped: false,
+    };
+    let src = gpu.create_texture(&desc).unwrap();
+    gpu.write_texture(src, TextureRegion::whole(size), &bytes).unwrap();
+    gpu.flush(true).unwrap();
+    let original = gpu.as_imported(src).unwrap();
+    let cmd = gpu.begin_recording().unwrap();
+    crate::allocation::transition_image(
+        device.ash_device(),
+        cmd,
+        original.image,
+        vk::ImageSubresourceRange {
+            aspect_mask: vk::ImageAspectFlags::COLOR,
+            base_mip_level: 0,
+            level_count: 1,
+            base_array_layer: 0,
+            layer_count: 1,
+        },
+        (original.layout, vk::ImageLayout::TRANSFER_SRC_OPTIMAL),
+        (vk::AccessFlags::TRANSFER_WRITE, vk::AccessFlags::TRANSFER_READ),
+        (vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::TRANSFER),
+    );
+    gpu.submit_recording(cmd).unwrap();
+    gpu.flush(true).unwrap();
+    // SAFETY: the producer texture belongs to this GPU and stays in transfer
+    // source layout until the test's synchronous readback finishes.
+    let image = unsafe { crate::VulkanImage::new(&device, original.image, size, Arc::new(())) };
+    let source = mln_gfx::gpu::GpuImage::new(image);
+    let dest = gpu.create_texture(&desc).unwrap();
+    let copy = mln_gfx::gpu::TextureCopy { source: TextureRegion::whole(size), x: 0, y: 0 };
+    gpu.write_texture_from_gpu(dest, &source, &[copy]).unwrap();
+    drop(source);
+    assert_eq!(read_texels(&mut gpu, dest, TextureRegion::whole(size)).unwrap(), bytes);
+}

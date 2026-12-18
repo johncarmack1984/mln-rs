@@ -147,7 +147,7 @@ impl SurfaceTarget {
         let _ = wgl::make_current(std::ptr::null_mut(), std::ptr::null_mut());
         let gl = gl?;
         let (hwnd, dc) = (window.window, window.dc.dc());
-        let backend = RendererBackend::from_parts(gl, Box::new(WindowContext(window)));
+        let backend = RendererBackend::from_parts(gl, Box::new(WindowContext(window)), None);
         let target =
             SurfaceTarget { window: hwnd, dc, size: framebuffer_size, image: FrameImports::default(), overlay: None };
         Ok((backend, target))

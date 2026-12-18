@@ -537,6 +537,9 @@ enum Kind {
 #[derive(Clone)]
 pub struct Device {
     kind: Arc<Kind>,
+    /// Textures handed to [`crate::GlImage::owned`] whose final reference has
+    /// dropped, waiting to be deleted on any context in this share group.
+    retired_textures: Arc<Mutex<Vec<std::num::NonZeroU32>>>,
     /// What exports the group's shared images, found once, when first asked.
     #[cfg(any(windows, all(unix, not(target_vendor = "apple"))))]
     exporter: Arc<OnceLock<Option<Arc<crate::exported_target::Exporter>>>>,
@@ -726,8 +729,27 @@ impl Device {
     fn of(kind: Kind) -> Device {
         Device {
             kind: Arc::new(kind),
+            retired_textures: Arc::default(),
             #[cfg(any(windows, all(unix, not(target_vendor = "apple"))))]
             exporter: Arc::default(),
+        }
+    }
+
+    /// Queues a share-group texture for deletion on the next active GL context.
+    pub(crate) fn retire_texture(&self, texture: std::num::NonZeroU32) {
+        self.retired_textures.lock().push(texture);
+    }
+
+    /// Deletes every retired texture on `gl`, which must be current in this
+    /// device's share group.
+    pub(crate) fn drain_retired_textures(&self, gl: &glow::Context) {
+        use glow::HasContext as _;
+
+        let retired = std::mem::take(&mut *self.retired_textures.lock());
+        for name in retired {
+            // SAFETY: `gl` belongs to this device's share group and `name` was
+            // passed to `GlImage::owned` whose last reference has dropped.
+            unsafe { gl.delete_texture(glow::NativeTexture(name)) };
         }
     }
 

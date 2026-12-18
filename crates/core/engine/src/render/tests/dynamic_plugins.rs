@@ -1225,7 +1225,7 @@ fn reads_style_images_triggers_missing_event_and_exposes_cpu_images() {
         fn prepare(&mut self, cx: &mut DynamicPrepareCx<'_, '_>, _tiles: &[DynamicFrameTile<'_>], _out: &mut Draws) {
             let mut p = self.0.lock();
             p.seen_versions.push(cx.images.images_version());
-            p.seen_pixels.push(cx.images.image("anim-sheet").map(|img| img.image.data.clone()));
+            p.seen_pixels.push(cx.images.image("anim-sheet").and_then(|img| img.pixels()).map(|p| p.data.clone()));
         }
     }
 

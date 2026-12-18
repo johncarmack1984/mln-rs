@@ -38,6 +38,9 @@ impl RenderOrchestrator {
     /// queued.
     pub(crate) fn upload_atlas(&mut self, gpu: &mut dyn Gpu, context: &mut Context) {
         self.tile_store.atlas().upload(gpu, context);
+        if context.refresh_style_textures(gpu, self.tile_store.images()) {
+            self.terrain.redraw_drapes();
+        }
     }
 
     /// Visits the groups of the layers' draws of the frame, in drawing order.

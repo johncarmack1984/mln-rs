@@ -526,3 +526,88 @@ fn a_program_that_does_not_build_is_refused_with_the_log_of_the_step_that_failed
     assert!(starts(&UNLINKED, false, "UnlinkedShader doesn't link: "));
     assert!(starts(&UNLINKED, true, "UnlinkedShader doesn't link: "));
 }
+
+#[test]
+fn dynamic_images_match_the_row_order_of_static_uploads() {
+    let Some(mut gpu) = gpu() else { return };
+    let size = Size::new(2, 2);
+    let bytes = [1, 2, 3, 4, 11, 22, 33, 44, 55, 66, 77, 88, 91, 92, 93, 255];
+    let desc = TextureDesc {
+        label: "image",
+        size,
+        format: TextureFormat::Rgba8Unorm,
+        usage: TextureUsage { sampled: true, copy_src: true, ..Default::default() },
+        mipmapped: false,
+    };
+    // SAFETY: the current context owns this new RGBA8 texture. Its
+    // storage stays intact until the readback completes.
+    let texture = gpu.with_gl(|gl| unsafe {
+        let name = gl.create_texture().unwrap();
+        gl.bind_texture(glow::TEXTURE_2D, Some(name));
+        gl.tex_image_2d(
+            glow::TEXTURE_2D,
+            0,
+            glow::RGBA8 as i32,
+            2,
+            2,
+            0,
+            glow::RGBA,
+            glow::UNSIGNED_BYTE,
+            glow::PixelUnpackData::Slice(Some(&bytes)),
+        );
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, 0);
+        name
+    });
+    // SAFETY: `texture` is a valid RGBA8 texture in the current context and
+    // stays intact until the readback finishes.
+    let image = unsafe { crate::GlImage::new(texture.0, size) };
+    let source = mln_gfx::gpu::GpuImage::new(image);
+    let dest = gpu.create_texture(&desc).unwrap();
+    let copy = mln_gfx::gpu::TextureCopy { source: TextureRegion::whole(size), x: 0, y: 0 };
+    gpu.write_texture_from_gpu(dest, &source, &[copy]).unwrap();
+    drop(source);
+    // GL readback flips framebuffer rows. Compare in that coordinate
+    // system with the ordinary top-down style image upload.
+    let reference = gpu.create_texture(&desc).unwrap();
+    gpu.write_texture(reference, TextureRegion::whole(size), &bytes).unwrap();
+    let expected = read_texels(&mut gpu, reference, TextureRegion::whole(size)).unwrap();
+    assert_eq!(expected, [&bytes[8..], &bytes[..8]].concat());
+    assert_eq!(read_texels(&mut gpu, dest, TextureRegion::whole(size)).unwrap(), expected);
+    // SAFETY: all reads of this texture have finished.
+    gpu.with_gl(|gl| unsafe { gl.delete_texture(texture) });
+}
+
+#[test]
+fn owned_gl_image_deletes_its_texture_after_its_final_reference_drops() {
+    let Some((device, mut gpu)) = with_device(|device| GlGpu::new(device).map(|gpu| (device.clone(), gpu))) else {
+        return;
+    };
+    let size = Size::new(2, 2);
+    // SAFETY: the context is current and owns this fresh RGBA8 texture.
+    let texture = gpu.with_gl(|gl| unsafe {
+        let name = gl.create_texture().unwrap();
+        gl.bind_texture(glow::TEXTURE_2D, Some(name));
+        gl.tex_image_2d(
+            glow::TEXTURE_2D,
+            0,
+            glow::RGBA8 as i32,
+            2,
+            2,
+            0,
+            glow::RGBA,
+            glow::UNSIGNED_BYTE,
+            glow::PixelUnpackData::Slice(None),
+        );
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, 0);
+        name
+    });
+    // SAFETY: `texture` is a fresh RGBA8 texture in `device`'s share group.
+    let source = mln_gfx::gpu::GpuImage::new(unsafe { crate::GlImage::owned(&device, texture.0, size) });
+    gpu.end_frame();
+    // SAFETY: `is_texture` accepts any texture name on a current context.
+    assert!(gpu.with_gl(|gl| unsafe { gl.is_texture(texture) }));
+    drop(source);
+    gpu.end_frame();
+    // SAFETY: `is_texture` accepts any texture name on a current context.
+    assert!(!gpu.with_gl(|gl| unsafe { gl.is_texture(texture) }));
+}

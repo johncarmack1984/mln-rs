@@ -7,7 +7,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use etagere::{AllocId, AtlasAllocator, size2};
-use mln_gfx::gpu::Gpu;
+use mln_gfx::gpu::{Gpu, GpuImage, TextureCopy, TextureRegion};
 use mln_gfx::texture2d::{SamplerState, texture_format};
 use mln_gfx::types::{TextureChannelDataType, TextureFilterType, TexturePixelType, TextureWrapType};
 use mln_style::bitmap::AlphaImage;
@@ -17,6 +17,7 @@ use mln_style::size::Size;
 use crate::draw::context::Context;
 use crate::draw::store::Texture;
 use crate::draw::texture2d::texture_size;
+use crate::image::ImageFrame;
 use crate::text::atlas::RectU16;
 use crate::text::glyph::Glyph;
 
@@ -83,6 +84,8 @@ struct Bin {
 /// The pixels queued for a bin.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum QueuedPixels {
+    /// Clear a new or recycled bin. A pending native copy fills the center.
+    Transparent { padding: u16 },
     /// The bin's pixels, row by row.
     Bytes(Vec<u8>),
     /// A glyph's bitmap, `padding` pixels in from the bin's corner, with the
@@ -104,6 +107,9 @@ pub(crate) struct DynamicTexture {
     max_id: Option<DynamicTextureBinId>,
     /// The images queued for the frame's next upload, keyed by handle id.
     images_to_upload: HashMap<DynamicTextureBinId, (RectU16, QueuedPixels)>,
+    /// GPU copies follow initial clears, so a newly leased bin never
+    /// samples an old occupant's padding.
+    copies: HashMap<DynamicTextureBinId, (Arc<ImageFrame>, Vec<TextureCopy>)>,
     /// The GPU texture, from the first upload.
     texture: Option<Texture>,
 }
@@ -139,6 +145,52 @@ fn pad_glyph(bitmap: &AlphaImage, rect: RectU16, padding: u16, padded: &mut Vec<
     }
 }
 
+fn clear_rect(
+    context: &mut Context,
+    gpu: &mut dyn Gpu,
+    texture: &Texture,
+    zeros: &mut Vec<u8>,
+    rect: RectU16,
+) -> Result<(), mln_gfx::gpu::GpuError> {
+    zeros.resize(usize::from(rect.w) * usize::from(rect.h) * 4, 0);
+    context.upload_texture_region(
+        gpu,
+        texture,
+        zeros,
+        mln_gfx::Size::new(u32::from(rect.w), u32::from(rect.h)),
+        u32::from(rect.x),
+        u32::from(rect.y),
+    )
+}
+
+fn clear_bin(
+    context: &mut Context,
+    gpu: &mut dyn Gpu,
+    texture: &Texture,
+    zeros: &mut Vec<u8>,
+    rect: RectU16,
+    padding: u16,
+    border_only: bool,
+) -> Result<(), mln_gfx::gpu::GpuError> {
+    let (x, y, w, h) = (rect.x, rect.y, rect.w, rect.h);
+    if border_only {
+        clear_rect(context, gpu, texture, zeros, RectU16 { x, y, w, h: padding })?;
+        clear_rect(context, gpu, texture, zeros, RectU16 { x, y: y + h - padding, w, h: padding })?;
+        clear_rect(context, gpu, texture, zeros, RectU16 { x, y: y + padding, w: padding, h: h - 2 * padding })?;
+        clear_rect(
+            context,
+            gpu,
+            texture,
+            zeros,
+            RectU16 { x: x + w - padding, y: y + padding, w: padding, h: h - 2 * padding },
+        )
+    } else {
+        (0..h).step_by(64).try_for_each(|row| {
+            clear_rect(context, gpu, texture, zeros, RectU16 { x, y: y + row, w, h: (h - row).min(64) })
+        })
+    }
+}
+
 impl DynamicTexture {
     pub(crate) fn new(size: Size, pixel_type: TexturePixelType) -> Self {
         DynamicTexture {
@@ -148,6 +200,7 @@ impl DynamicTexture {
             bins: HashMap::default(),
             max_id: None,
             images_to_upload: HashMap::default(),
+            copies: HashMap::default(),
             texture: None,
         }
     }
@@ -230,6 +283,11 @@ impl DynamicTexture {
         self.queue(tex_handle, QueuedPixels::Glyph { glyph, padding });
     }
 
+    /// Queues a transparent clear for a newly allocated bin.
+    pub(crate) fn upload_clear(&mut self, padding: u16, tex_handle: &mut TextureHandle) {
+        self.queue(tex_handle, QueuedPixels::Transparent { padding });
+    }
+
     fn queue(&mut self, tex_handle: &mut TextureHandle, pixels: QueuedPixels) {
         self.images_to_upload.entry(tex_handle.id).or_insert((tex_handle.rectangle, pixels));
         tex_handle.needs_upload = false;
@@ -238,7 +296,58 @@ impl DynamicTexture {
     /// Queues new pixels for the bin with id `id`, replacing any still
     /// queued for it: a same-size image update.
     pub(crate) fn queue_upload(&mut self, id: DynamicTextureBinId, rect: RectU16, data: Vec<u8>) {
+        self.copies.remove(&id);
         self.images_to_upload.insert(id, (rect, QueuedPixels::Bytes(data)));
+    }
+
+    /// Queues a transparent clear for an existing bin, replacing any pending
+    /// upload or GPU copy.
+    pub(crate) fn clear_image(&mut self, id: DynamicTextureBinId, rect: RectU16, padding: u16) {
+        self.copies.remove(&id);
+        self.images_to_upload.insert(id, (rect, QueuedPixels::Transparent { padding }));
+    }
+
+    /// Queues a GPU copy for `id`, discarding any superseded CPU pixel upload
+    /// while preserving a pending padding clear.
+    pub(crate) fn queue_frame(
+        &mut self,
+        id: DynamicTextureBinId,
+        rect: RectU16,
+        frame: &Arc<ImageFrame>,
+        padding: u16,
+        pattern: bool,
+    ) {
+        let ImageFrame::Texture { region, .. } = frame.as_ref() else { return };
+        if matches!(self.images_to_upload.get(&id), Some((_, QueuedPixels::Bytes(_)))) {
+            self.images_to_upload.remove(&id);
+        }
+        let (x, y) = (u32::from(rect.x + padding), u32::from(rect.y + padding));
+        let mut copies = Vec::with_capacity(if pattern { 5 } else { 1 });
+        copies.push(TextureCopy { source: *region, x, y });
+        if pattern {
+            let (w, h) = (region.size.width, region.size.height);
+            let mut edge = |sx: u32, sy: u32, width, height, x, y| {
+                copies.push(TextureCopy {
+                    source: TextureRegion {
+                        x: region.x + sx,
+                        y: region.y + sy,
+                        size: mln_gfx::Size::new(width, height),
+                    },
+                    x,
+                    y,
+                });
+            };
+            edge(0, h - 1, w, 1, x, y - 1);
+            edge(0, 0, w, 1, x, y + h);
+            edge(w - 1, 0, 1, h, x - 1, y);
+            edge(0, 0, 1, h, x + w, y);
+        }
+        self.copies.insert(id, (Arc::clone(frame), copies));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn queued_copies(&self, id: DynamicTextureBinId) -> Option<&[TextureCopy]> {
+        self.copies.get(&id).map(|(_, copies)| copies.as_slice())
     }
 
     /// The pixels queued for the frame's next upload, by handle id.
@@ -269,14 +378,23 @@ impl DynamicTexture {
         let Some(texture) = self.texture.as_ref() else {
             return;
         };
-        if self.images_to_upload.is_empty() {
+        if self.images_to_upload.is_empty() && self.copies.is_empty() {
             return;
         }
         // The padded pixels of the glyph being uploaded, reused across bins.
         let mut padded = Vec::new();
         // Other tiles can still share a failed bin on the next frame.
-        self.images_to_upload.retain(|_, (rect, pixels)| {
+        let mut zeros = Vec::new();
+        self.images_to_upload.retain(|id, (rect, pixels)| {
             let data: &[u8] = match pixels {
+                QueuedPixels::Transparent { padding } => {
+                    let border_only = self.copies.contains_key(id);
+                    if let Err(error) = clear_bin(context, gpu, texture, &mut zeros, *rect, *padding, border_only) {
+                        context.fail(format!("Clearing an atlas bin failed: {error}"));
+                        return true;
+                    }
+                    return false;
+                }
                 QueuedPixels::Bytes(data) => data,
                 QueuedPixels::Glyph { glyph, padding } => {
                     pad_glyph(&glyph.bitmap, *rect, *padding, &mut padded);
@@ -297,6 +415,39 @@ impl DynamicTexture {
             }
             false
         });
+        if let Some(dest) = context.gpu_texture(texture).map(|t| t.id()) {
+            // Group ready copies by source texture so each producer texture
+            // takes one GPU copy call (one wait, barrier/encoder, and lease).
+            type CopyEntry = (DynamicTextureBinId, Arc<ImageFrame>, Vec<TextureCopy>);
+            let mut deferred = HashMap::default();
+            let mut batches: Vec<(GpuImage, Vec<TextureCopy>, Vec<CopyEntry>)> = Vec::new();
+            for (id, (frame, regions)) in self.copies.drain() {
+                if self.images_to_upload.contains_key(&id) {
+                    deferred.insert(id, (frame, regions));
+                    continue;
+                }
+                let ImageFrame::Texture { source, .. } = frame.as_ref() else { continue };
+                if let Some((_, batched, entries)) = batches.iter_mut().find(|(s, _, _)| s.ptr_eq(source)) {
+                    batched.extend_from_slice(&regions);
+                    entries.push((id, frame, regions));
+                } else {
+                    batches.push((source.clone(), regions.clone(), vec![(id, frame, regions)]));
+                }
+            }
+            self.copies = deferred;
+            for (source, regions, entries) in batches {
+                if let Err(error) = gpu.write_texture_from_gpu(dest, &source, &regions) {
+                    context.fail(format!("Copying a dynamic image failed: {error}"));
+                    // Retain transient failures for retry on the next frame;
+                    // permanent invalid/unsupported frames would fail every frame.
+                    if !matches!(error, mln_gfx::gpu::GpuError::Invalid(_) | mln_gfx::gpu::GpuError::Unsupported(_)) {
+                        for (id, frame, bin_regions) in entries {
+                            self.copies.insert(id, (frame, bin_regions));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Releases `tex_handle`'s bin; true when that was its last reference.
@@ -312,6 +463,7 @@ impl DynamicTexture {
         self.bins.remove(&tex_handle.id);
         self.allocator.deallocate(alloc_id);
         self.images_to_upload.remove(&tex_handle.id);
+        self.copies.remove(&tex_handle.id);
         true
     }
 }
@@ -368,5 +520,30 @@ mod tests {
         assert_eq!(reused.id(), first.id());
         assert!(!reused.is_upload_needed());
         assert_eq!(reused.rectangle(), first.rectangle());
+    }
+
+    #[test]
+    fn an_atlas_page_retries_gpu_copies_after_a_transient_failure() {
+        struct StubImage;
+        impl mln_gfx::gpu::GpuImageSource for StubImage {}
+
+        let mut gpu = FakeGpu::default();
+        let mut context = Context::new(*gpu.caps());
+        let mut page = DynamicTexture::new(Size::new(64, 64), TexturePixelType::Rgba);
+        let bin = page.reserve_size(Size::new(12, 12), None).unwrap();
+        let frame = Arc::new(ImageFrame::texture(
+            GpuImage::new(StubImage),
+            TextureRegion { x: 0, y: 0, size: mln_gfx::Size::new(8, 8) },
+        ));
+        page.queue_frame(bin.id(), *bin.rectangle(), &frame, 2, false);
+
+        gpu.next_texture_write_error = Some(GpuError::OutOfMemory("copy".to_owned()));
+        page.upload(&mut gpu, &mut context);
+        assert!(context.device().take_failure().is_some());
+        assert!(page.queued_copies(bin.id()).is_some());
+
+        page.upload(&mut gpu, &mut context);
+        assert!(!context.device().failed());
+        assert!(page.queued_copies(bin.id()).is_none());
     }
 }

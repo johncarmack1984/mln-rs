@@ -13,7 +13,7 @@ use mln_style::bitmap::PremultipliedImage;
 use mln_style::collections::VecSet;
 use mln_style::geometry::Point;
 use mln_style::hash::{HashMap, RandomState};
-use mln_style::image::StyleImage;
+use mln_style::image::{StyleImage, StyleImageSource};
 use mln_style::size::Size;
 
 #[cfg(test)]
@@ -22,6 +22,7 @@ use super::dynamic_texture::{DynamicTexture, DynamicTextureBinId, TextureHandle}
 use crate::draw::context::Context;
 use crate::draw::store::Texture;
 use crate::image::image_store::{ImageDependencies, ImageMap, ImageType};
+use crate::image::{ImageFrame, ImageFrames};
 use crate::log_target;
 use crate::text::atlas::{ImagePosition, ImagePositions, RectU16};
 use crate::text::glyph::{Glyph, GlyphID, GlyphMap, GlyphPosition, GlyphPositions};
@@ -38,7 +39,7 @@ const DUMMY_BIN: DynamicTextureBinId = DynamicTextureBinId::first();
 /// The size of `image`'s bin, with the padding around it.
 fn padded_size(image: &StyleImage) -> Size {
     let padding = 2 * u32::from(PADDING);
-    Size::new(image.image.size.width.saturating_add(padding), image.image.size.height.saturating_add(padding))
+    Size::new(image.size().width.saturating_add(padding), image.size().height.saturating_add(padding))
 }
 
 fn rect_without_extra_padding(rect: RectU16) -> RectU16 {
@@ -70,6 +71,19 @@ fn padded_image(image: &PremultipliedImage, bin: RectU16, kind: ImageType) -> Pr
         let _ = PremultipliedImage::copy(image, &mut padded, Point::new(0, 0), Point::new(x + w, y), Size::new(1, h)); // R
     }
     padded
+}
+
+fn queue_frame(
+    texture: &mut DynamicTexture,
+    id: DynamicTextureBinId,
+    bin: RectU16,
+    kind: ImageType,
+    frame: &Arc<ImageFrame>,
+) {
+    match frame.as_ref() {
+        ImageFrame::Pixels(image) => texture.queue_upload(id, bin, padded_image(image, bin, kind).data),
+        ImageFrame::Texture { .. } => texture.queue_frame(id, bin, frame, PADDING, kind == ImageType::Pattern),
+    }
 }
 
 /// A page of the atlas, as the atlas numbers it. Never reused within an
@@ -235,7 +249,11 @@ pub(crate) struct DynamicTextureAtlas {
     /// while one of them holds it.
     dummies: Vec<Page>,
     next_page: PageId,
+    frames: Arc<ImageFrames>,
     image_allocations: HashMap<ImageAllocationKey, ImageAllocation>,
+    /// The bins of an image on all pages. Frame updates need only visit
+    /// the images that changed, even in a style with a large sprite.
+    bins_by_name: HashMap<String, Vec<ImageAllocationKey>>,
     image_allocation_keys: HashMap<BinKey, ImageAllocationKey>,
     glyph_allocations: HashMap<GlyphAllocationKey, GlyphAllocation>,
     glyph_allocation_keys: HashMap<BinKey, GlyphAllocationKey>,
@@ -257,7 +275,9 @@ impl DynamicTextureAtlas {
             pages: Vec::new(),
             dummies: Vec::new(),
             next_page: 0,
+            frames: Arc::default(),
             image_allocations: HashMap::default(),
+            bins_by_name: HashMap::default(),
             image_allocation_keys: HashMap::default(),
             glyph_allocations: HashMap::default(),
             glyph_allocation_keys: HashMap::default(),
@@ -405,8 +425,8 @@ impl DynamicTextureAtlas {
                     tracing::warn!(
                         target: log_target::RENDER,
                         image = %image.id,
-                        width = image.image.size.width,
-                        height = image.image.size.height,
+                        width = image.size().width,
+                        height = image.size().height,
                         "An image is too large for the atlas and isn't drawn"
                     );
                 }
@@ -436,7 +456,21 @@ impl DynamicTextureAtlas {
         for (tex_handle, (image, kind)) in texture_handles.iter_mut().zip(&images) {
             let rect = *tex_handle.rectangle();
             if tex_handle.is_upload_needed() {
-                texture.upload_image(padded_image(&image.image, rect, *kind).data, tex_handle);
+                match (&image.source, self.frames.get(&image.id).filter(|f| f.size() == image.size())) {
+                    (StyleImageSource::Dynamic(_), Some(frame)) => match frame.as_ref() {
+                        ImageFrame::Pixels(pixels) => {
+                            texture.upload_image(padded_image(pixels, rect, *kind).data, tex_handle);
+                        }
+                        ImageFrame::Texture { .. } => {
+                            texture.upload_clear(PADDING, tex_handle);
+                            texture.queue_frame(tex_handle.id(), rect, frame, PADDING, *kind == ImageType::Pattern);
+                        }
+                    },
+                    (StyleImageSource::Dynamic(_), None) => texture.upload_clear(PADDING, tex_handle),
+                    (StyleImageSource::Pixels(pixels), _) => {
+                        texture.upload_image(padded_image(pixels, rect, *kind).data, tex_handle);
+                    }
+                }
             }
             let positions = match kind {
                 ImageType::Icon => &mut positions.0,
@@ -502,6 +536,7 @@ impl DynamicTextureAtlas {
         if let Some(tex_handle) = &tex_handle
             && existing.is_none()
         {
+            self.bins_by_name.entry(image.id.clone()).or_default().push(key);
             self.image_allocations.insert(key, ImageAllocation { image: Arc::clone(image), bin_id: tex_handle.id() });
             self.image_allocation_keys.insert(BinKey { page: page.id, bin_id: tex_handle.id() }, key);
         }
@@ -538,8 +573,14 @@ impl DynamicTextureAtlas {
             // The last handle was released, so forget the image revision or
             // glyph; its bin may now be reused.
             let bin_key = BinKey { page: page.id, bin_id: tex_handle.id() };
-            if let Some(key) = self.image_allocation_keys.remove(&bin_key) {
-                self.image_allocations.remove(&key);
+            if let Some(key) = self.image_allocation_keys.remove(&bin_key)
+                && let Some(allocation) = self.image_allocations.remove(&key)
+                && let Some(bins) = self.bins_by_name.get_mut(&allocation.image.id)
+            {
+                bins.retain(|&bin| bin != key);
+                if bins.is_empty() {
+                    self.bins_by_name.remove(&allocation.image.id);
+                }
             }
             if let Some(key) = self.glyph_allocation_keys.remove(&bin_key) {
                 self.glyph_allocations.remove(&key);
@@ -570,17 +611,50 @@ impl DynamicTextureAtlas {
     /// Copies `image` into the bins of every revision of it of the same size,
     /// so the layouts that draw them show it without laying out again.
     pub(crate) fn patch_image(&mut self, image: &StyleImage) {
-        for (key, allocation) in &self.image_allocations {
-            if allocation.image.id != image.id || allocation.image.image.size != image.image.size {
+        for key in self.bins_by_name.get(&image.id).into_iter().flatten() {
+            let Some(allocation) = self.image_allocations.get(key) else { continue };
+            if allocation.image.size() != image.size() {
                 continue;
             }
             let Some(page) = self.pages.iter_mut().find(|page| page.id == key.page) else {
                 continue;
             };
             if let Some(bin) = page.texture.bin(allocation.bin_id) {
-                page.texture.queue_upload(allocation.bin_id, bin, padded_image(&image.image, bin, key.kind).data);
+                match &image.source {
+                    StyleImageSource::Dynamic(_) => page.texture.clear_image(allocation.bin_id, bin, PADDING),
+                    StyleImageSource::Pixels(pixels) => {
+                        page.texture.queue_upload(allocation.bin_id, bin, padded_image(pixels, bin, key.kind).data);
+                    }
+                }
             }
         }
+    }
+
+    /// Pins one frame per image for both existing and newly packed bins.
+    /// Only updated patterns can change a cached terrain drape.
+    pub(crate) fn set_frames(&mut self, frames: &Arc<ImageFrames>) -> bool {
+        if Arc::ptr_eq(frames, &self.frames) {
+            return false;
+        }
+        let mut pattern = false;
+        for (id, frame) in frames.iter() {
+            if self.frames.get(id).is_some_and(|old| Arc::ptr_eq(old, frame)) {
+                continue;
+            }
+            for key in self.bins_by_name.get(id).into_iter().flatten() {
+                let Some(allocation) = self.image_allocations.get(key) else { continue };
+                if frame.size() != allocation.image.size() {
+                    continue;
+                }
+                let Some(page) = self.pages.iter_mut().find(|p| p.id == key.page) else { continue };
+                if let Some(bin) = page.texture.bin(allocation.bin_id) {
+                    queue_frame(&mut page.texture, allocation.bin_id, bin, key.kind, frame);
+                    pattern |= key.kind == ImageType::Pattern;
+                }
+            }
+        }
+        self.frames = Arc::clone(frames);
+        pattern
     }
 
     /// Makes the pages' GPU textures and uploads what was queued for them.

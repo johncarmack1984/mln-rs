@@ -1,6 +1,7 @@
 //! Registered showcases, one self-contained module per scene.
 
 mod city_flights;
+mod forecast;
 mod image_effects;
 mod landmarks;
 mod live_location;
@@ -19,6 +20,7 @@ pub(crate) fn all_probes() -> Vec<Box<dyn Probe>> {
     vec![
         Box::new(landmarks::LandmarksProbe::default()),
         Box::new(live_location::LiveLocationProbe::default()),
+        Box::new(forecast::ForecastProbe::default()),
         Box::new(weather::WeatherProbe::default()),
         Box::new(starfield::StarfieldProbe::default()),
         Box::new(image_effects::ImageEffectsProbe::default()),
@@ -43,7 +45,7 @@ mod tests {
     fn every_showcase_has_a_unique_id_plain_copy_and_serializable_controls() {
         let lab = Lab::new();
         let snapshot = lab.snapshot();
-        assert_eq!(snapshot.showcases.len(), 10);
+        assert_eq!(snapshot.showcases.len(), 11);
 
         let forbidden = ["org.", "EPSG", "expression", "shader", "fragment", "GeoJSON", "HOST"];
         let mut ids = HashSet::default();
@@ -87,6 +89,8 @@ mod tests {
 
         let gallery = roof_gallery::RoofGalleryProbe::default();
         Style::from_json(style_reg, &gallery.build_style_json()).expect("roof-gallery style parses");
+
+        Style::from_json(style_reg, &forecast::ForecastProbe::build_style_json()).expect("forecast style parses");
 
         let true_width = true_width::TrueWidthProbe::default();
         Style::from_json(style_reg, &true_width.build_style_json()).expect("true-width style parses");

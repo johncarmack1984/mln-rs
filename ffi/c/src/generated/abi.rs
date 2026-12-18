@@ -288,6 +288,10 @@ const _: () = assert!(core::mem::offset_of!(mln_style_expression_options, size) 
 unsafe impl crate::abi::Versioned for mln_style_expression_options {
     const NAME: &'static str = "mln_style_expression_options";
 }
+const _: () = assert!(core::mem::offset_of!(mln_style_image_frame, size) == 0);
+unsafe impl crate::abi::Versioned for mln_style_image_frame {
+    const NAME: &'static str = "mln_style_image_frame";
+}
 const _: () = assert!(core::mem::offset_of!(mln_style_image_options, size) == 0);
 unsafe impl crate::abi::Versioned for mln_style_image_options {
     const NAME: &'static str = "mln_style_image_options";

@@ -130,8 +130,8 @@ fn a_resized_image_of_the_same_area_gets_its_own_shape() {
     let position = &pages.images(&map(&wide), &ImageMap::new()).icons["image"];
 
     let padding = 2 * ImagePosition::PADDING;
-    assert_eq!(u32::from(position.padded_rect.w - padding), wide.image.size.width);
-    assert_eq!(u32::from(position.padded_rect.h - padding), wide.image.size.height);
+    assert_eq!(u32::from(position.padded_rect.w - padding), wide.size().width);
+    assert_eq!(u32::from(position.padded_rect.h - padding), wide.size().height);
 }
 
 /// A pack that fits no page takes a new one, as large as it needs.
@@ -348,4 +348,120 @@ fn pack_patterns_leases_single_page_and_releases_on_drop() {
     drop((lease, same));
     atlas.free_released();
     assert_eq!(atlas.page_count(), 0);
+}
+
+#[test]
+fn dynamic_images_seed_new_bins_while_paused_and_only_patterns_invalidate_drapes() {
+    use mln_style::image::StyleImageSource;
+
+    use crate::image::{ImageFrame, ImageFrames};
+    let mut pages = Pages::new();
+    let image = Arc::new(
+        StyleImage::new(
+            "live".into(),
+            StyleImageSource::Dynamic(Size::new(16, 16)),
+            1.0,
+            false,
+            vec![],
+            vec![],
+            None,
+            None,
+            None,
+        )
+        .unwrap(),
+    );
+    let next = || {
+        Arc::new(ImageFrames::from_iter([(
+            "live".to_owned(),
+            Arc::new(ImageFrame::Pixels(gradient("live").pixels().unwrap().clone())),
+        )]))
+    };
+    let icon = pages.image(&image, ImageType::Icon);
+    let frames = next();
+    assert!(!pages.atlas.set_frames(&frames));
+    let pattern = pages.image(&image, ImageType::Pattern);
+    let queued = pages.atlas.queued_uploads(pages.images[0].lease.page()).unwrap();
+    let pixel = |handle: TextureHandle, x: usize, y: usize| {
+        let (rect, QueuedPixels::Bytes(bytes)) = &queued[&handle.id()] else { panic!() };
+        let i = (y * usize::from(rect.w) + x) * 4;
+        &bytes[i..i + 4]
+    };
+    assert_eq!(pixel(icon, 5, 7), [3, 5, 0, 255]);
+    assert_eq!(pixel(icon, 1, 7), [0; 4]);
+    assert_eq!(pixel(pattern, 1, 7), [15, 5, 0, 255]);
+    assert_eq!(pixel(pattern, 5, 18), [3, 0, 0, 255]);
+    assert!(!pages.atlas.set_frames(&frames));
+    assert!(pages.atlas.set_frames(&next()));
+}
+
+#[test]
+fn a_gpu_region_updates_every_live_page_and_wraps_only_pattern_edges() {
+    use mln_gfx::gpu::TextureRegion;
+    use mln_style::image::StyleImageSource;
+
+    use crate::image::{ImageFrame, ImageFrames};
+
+    struct StubImage;
+    impl mln_gfx::gpu::GpuImageSource for StubImage {}
+
+    let mut atlas = DynamicTextureAtlas::new(512);
+    let badge = Arc::new(
+        StyleImage::new(
+            "badge".into(),
+            StyleImageSource::Dynamic(Size::new(16, 16)),
+            1.0,
+            false,
+            vec![],
+            vec![],
+            None,
+            None,
+            None,
+        )
+        .unwrap(),
+    );
+    let pack = |other: &str| {
+        ImageMap::from([
+            ("badge".into(), Arc::clone(&badge)),
+            (other.to_owned(), image(other, false, Size::new(490, 320))),
+        ])
+    };
+    let a = atlas.pack_images(&pack("first"), &ImageMap::new());
+    let b = atlas.pack_images(&pack("second"), &ImageMap::new());
+    assert_ne!(a.lease.page(), b.lease.page());
+    let pattern = atlas.pack_images(&ImageMap::new(), &map(&badge));
+
+    let region = TextureRegion { x: 9, y: 13, size: mln_gfx::Size::new(16, 16) };
+    let publish =
+        || Arc::new(ImageFrames::from_iter([("badge".into(), Arc::new(ImageFrame::texture(StubImage, region)))]));
+    let old = publish();
+    assert!(atlas.set_frames(&old));
+    let superseded = Arc::downgrade(&old["badge"]);
+    drop(old);
+    assert!(atlas.set_frames(&publish()));
+    assert!(superseded.upgrade().is_none());
+    for page in [&a, &b, &pattern] {
+        let texture = &atlas.pages.iter().find(|p| p.id == page.lease.page()).unwrap().texture;
+        let copies = texture.queued_copies(handle(page).id()).unwrap();
+        let bin = handle(page);
+        let rect = bin.rectangle();
+        let at = |x: u16, y: u16| {
+            let x = u32::from(rect.x + x);
+            let y = u32::from(rect.y + y);
+            copies.iter().find_map(|copy| {
+                let dx = x.checked_sub(copy.x)?;
+                let dy = y.checked_sub(copy.y)?;
+                let src = copy.source;
+                (dx < src.size.width && dy < src.size.height).then_some((src.x + dx, src.y + dy))
+            })
+        };
+        assert_eq!(at(2, 2), Some((9, 13)));
+        assert_eq!(at(17, 17), Some((24, 28)));
+        assert_eq!(at(0, 5), None);
+        assert_eq!(at(1, 1), None);
+        let wraps = !page.patterns.is_empty();
+        assert_eq!(at(1, 5), wraps.then_some((24, 16)));
+        assert_eq!(at(18, 5), wraps.then_some((9, 16)));
+        assert_eq!(at(5, 1), wraps.then_some((12, 28)));
+        assert_eq!(at(5, 18), wraps.then_some((12, 13)));
+    }
 }

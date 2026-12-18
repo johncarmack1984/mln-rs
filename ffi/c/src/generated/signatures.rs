@@ -456,6 +456,15 @@ const _: unsafe extern "C" fn(
 const _: unsafe extern "C" fn(mln_map, *mut mln_diagnostic) -> mln_status = crate::render_session::mln_map_service_driver_work;
 const _: unsafe extern "C" fn(
     mln_map,
+    mln_buffer_view,
+    u32,
+    u32,
+    *const mln_style_image_options,
+    *const mln_completion,
+    *mut mln_diagnostic,
+) -> mln_status = crate::style::mln_map_set_dynamic_style_image;
+const _: unsafe extern "C" fn(
+    mln_map,
     *const mln_feature_state_selector,
     mln_buffer_view,
     *const mln_completion,
@@ -547,6 +556,21 @@ const _: unsafe extern "C" fn(
     *const mln_completion,
     *mut mln_diagnostic,
 ) -> mln_status = crate::style::mln_map_update_image_source;
+const _: unsafe extern "C" fn(
+    mln_map,
+    mln_buffer_view,
+    *const mln_premultiplied_rgba8_image,
+    *const mln_completion,
+    *mut mln_diagnostic,
+) -> mln_status = crate::style::mln_map_update_style_image;
+const _: unsafe extern "C" fn(
+    mln_map,
+    *const mln_style_image_frame,
+    *const mln_style_image_region,
+    usize,
+    *const mln_completion,
+    *mut mln_diagnostic,
+) -> mln_status = crate::style::mln_map_update_style_images;
 const _: unsafe extern "C" fn(
     mln_map,
     *const mln_map_view,

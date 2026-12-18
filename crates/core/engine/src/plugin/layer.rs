@@ -201,6 +201,7 @@ impl<I: LayerInstance> DynamicLayerInstance for PluginLayerInstance<I> {
             images: cx.images,
         };
         let mut rw = EnginePrepareCxRw {
+            images: cx.images,
             layer_id,
             tiles: cx.tiles,
             res: EngineResources { inner: &mut cx.res },

@@ -233,7 +233,7 @@ impl HostSurfaceTarget {
         size: Size,
     ) -> Result<(RendererBackend, HostSurfaceTarget), Error> {
         let (gl, platform, swap) = device.create_surface_context(surface.0)?;
-        let backend = RendererBackend::from_parts(gl, platform);
+        let backend = RendererBackend::from_parts(gl, platform, Some(device.clone()));
         Ok((backend, HostSurfaceTarget { swap, size, image: FrameImports::default() }))
     }
 }

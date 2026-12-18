@@ -462,6 +462,9 @@ pub struct GlGpu {
     /// The framebuffer of each pair of attachments a pass has drawn into,
     /// or a readback has read.
     framebuffers: HashMap<(Option<TextureId>, Option<TextureId>), FramebufferID>,
+    /// Reusable framebuffer for copying from host textures (`write_texture_from_gpu`)
+    /// without per-frame FBO creation or completeness stalls.
+    copy_framebuffer: Option<FramebufferID>,
     pass: Option<OpenPass>,
     /// The texels each readback read.
     readbacks: SlotMap<ReadbackId, Vec<u8>>,
@@ -470,6 +473,10 @@ pub struct GlGpu {
     packed_storage_windows: bool,
     /// Driver-specific workarounds detected at context creation.
     quirks: GlQuirks,
+    /// The share-group device, when created from one, used to drain textures
+    /// retired by [`crate::GlImage::owned`].
+    #[cfg(not(target_family = "wasm"))]
+    device: Option<crate::device::Device>,
     /// The time queries of each pass, where the context has them.
     #[cfg(feature = "bench")]
     timer: Option<crate::bench::Timer>,
@@ -481,7 +488,15 @@ impl GlGpu {
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn new(device: &crate::device::Device) -> Result<GlGpu, mln_gfx::Error> {
         let (gl, platform) = device.create_context()?;
-        Ok(GlGpu::on(GlContext::new(gl, platform)))
+        Ok(GlGpu::on(GlContext::new(gl, platform)).with_device(device.clone()))
+    }
+
+    /// Associates this backend with `device` so retired owned images are
+    /// deleted on its active GL context.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn with_device(mut self, device: crate::device::Device) -> Self {
+        self.device = Some(device);
+        self
     }
 
     /// A backend on `context`.
@@ -577,10 +592,13 @@ impl GlGpu {
             geometries: SlotMap::with_key(),
             dependents: validation::Dependents::default(),
             framebuffers: HashMap::default(),
+            copy_framebuffer: None,
             pass: None,
             readbacks: SlotMap::with_key(),
             packed_storage_windows: cfg!(target_family = "wasm"),
             quirks,
+            #[cfg(not(target_family = "wasm"))]
+            device: None,
             #[cfg(feature = "bench")]
             timer,
         }
@@ -650,6 +668,10 @@ impl GlGpu {
     /// recorded, which waits for GL to run every call so far.
     pub(crate) fn end_frame(&mut self) {
         self.current(|gpu| {
+            #[cfg(not(target_family = "wasm"))]
+            if let Some(device) = &gpu.device {
+                device.drain_retired_textures(gpu.context.gl());
+            }
             let shared = gpu.context.shared_with_host();
             let (gl, state) = gpu.context.parts();
             if shared {
@@ -1311,6 +1333,105 @@ impl Gpu for GlGpu {
         let object = Object::Texture { name: object, owned: true };
         let (size, format, usage, mipmapped) = (desc.size, desc.format, desc.usage, desc.mipmapped);
         Ok(self.textures.insert(Texture { object, size, format, usage, mipmapped }))
+    }
+
+    fn write_texture_from_gpu(
+        &mut self,
+        texture: TextureId,
+        source: &mln_gfx::gpu::GpuImage,
+        regions: &[mln_gfx::gpu::TextureCopy],
+    ) -> Result<(), GpuError> {
+        if self.pass.is_some() {
+            return Err(open_pass("copying an image"));
+        }
+        let image = source
+            .downcast_ref::<crate::GlImage>()
+            .ok_or_else(|| GpuError::Unsupported("expected a GL image".into()))?;
+        let entry = self.textures.get(texture).ok_or(GpuError::UnknownId("texture"))?;
+        let dest = entry.object.name().ok_or(GpuError::UnknownId("destination texture"))?;
+        if entry.format != TextureFormat::Rgba8Unorm || !entry.usage.sampled {
+            return Err(GpuError::Invalid("incompatible GL image destination".into()));
+        }
+        for copy in regions {
+            copy.validate(image.size, entry.size)?;
+        }
+        if regions.is_empty() {
+            return Ok(());
+        }
+        self.current(|gpu| {
+            #[cfg(not(target_family = "wasm"))]
+            let src_name = {
+                let name = glow::NativeTexture(image.texture);
+                // SAFETY: the context is current. is_texture accepts any name.
+                if name == dest || !unsafe { gpu.context.gl().is_texture(name) } {
+                    return Err(GpuError::Invalid("invalid GL image".into()));
+                }
+                name
+            };
+            let fbo = if let Some(fbo) = gpu.copy_framebuffer {
+                fbo
+            } else {
+                // SAFETY: the context is current.
+                let fbo = unsafe { gpu.context.gl().create_framebuffer() }.map_err(GpuError::Invalid)?;
+                gpu.copy_framebuffer = Some(fbo);
+                fbo
+            };
+            let (gl, state) = gpu.context.parts();
+            state.bind_framebuffer(gl, Some(fbo));
+            #[cfg(not(target_family = "wasm"))]
+            // SAFETY: `fbo` is bound and `src_name` is a live texture in the context/share group.
+            unsafe {
+                gl.framebuffer_texture_2d(
+                    glow::FRAMEBUFFER,
+                    glow::COLOR_ATTACHMENT0,
+                    glow::TEXTURE_2D,
+                    Some(src_name),
+                    0,
+                );
+            }
+            #[cfg(target_family = "wasm")]
+            gpu.context.webgl2().framebuffer_texture_2d(
+                web_sys::WebGl2RenderingContext::FRAMEBUFFER,
+                web_sys::WebGl2RenderingContext::COLOR_ATTACHMENT0,
+                web_sys::WebGl2RenderingContext::TEXTURE_2D,
+                Some(image.texture.raw()),
+                0,
+            );
+            let (gl, state) = gpu.context.parts();
+            state.activate_texture(gl, 0, Some(dest));
+            for copy in regions {
+                let r = copy.source;
+                // SAFETY: `fbo` has the RGBA8 source attached and `dest` is bound
+                // on unit 0. Both rectangles were validated above.
+                unsafe {
+                    gl.copy_tex_sub_image_2d(
+                        glow::TEXTURE_2D,
+                        0,
+                        copy.x as i32,
+                        copy.y as i32,
+                        r.x as i32,
+                        r.y as i32,
+                        r.size.width as i32,
+                        r.size.height as i32,
+                    );
+                }
+            }
+            // Detach the host texture so the cached FBO doesn't retain it.
+            #[cfg(not(target_family = "wasm"))]
+            // SAFETY: `fbo` is still bound.
+            unsafe {
+                gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, None, 0);
+            }
+            #[cfg(target_family = "wasm")]
+            gpu.context.webgl2().framebuffer_texture_2d(
+                web_sys::WebGl2RenderingContext::FRAMEBUFFER,
+                web_sys::WebGl2RenderingContext::COLOR_ATTACHMENT0,
+                web_sys::WebGl2RenderingContext::TEXTURE_2D,
+                None,
+                0,
+            );
+            Ok(())
+        })
     }
 
     fn write_texture(&mut self, texture: TextureId, region: TextureRegion, data: &[u8]) -> Result<(), GpuError> {
@@ -1975,7 +2096,7 @@ impl Drop for GlGpu {
                     gl.delete_sampler(object);
                 }
             }
-            for &framebuffer in self.framebuffers.values() {
+            for &framebuffer in self.framebuffers.values().chain(self.copy_framebuffer.iter()) {
                 state.forget_framebuffer(framebuffer);
                 gl.delete_framebuffer(framebuffer);
             }
@@ -1983,6 +2104,10 @@ impl Drop for GlGpu {
                 state.forget_vertex_array(vertex_array);
                 gl.delete_vertex_array(vertex_array);
             }
+        }
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(device) = &self.device {
+            device.drain_retired_textures(gl);
         }
         // Ends this call's, or `begin_pass`'s.
         self.context.done_current();

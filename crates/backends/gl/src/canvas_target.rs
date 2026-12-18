@@ -80,17 +80,21 @@ impl PlatformContext for CanvasContext {
 pub(crate) struct OffscreenCanvasContext {
     #[expect(dead_code, reason = "keeps the OffscreenCanvas alive for the lifetime of its WebGL2 context")]
     canvas: OffscreenCanvas,
-    webgl2: WebGl2RenderingContext,
+    context: CanvasContext,
 }
 
 impl PlatformContext for OffscreenCanvasContext {
     fn make_current(&mut self) {}
     fn done_current(&mut self) {}
+
+    fn take_state_lost(&mut self) -> bool {
+        self.context.take_state_lost()
+    }
 }
 
 impl Drop for OffscreenCanvasContext {
     fn drop(&mut self) {
-        if let Ok(Some(ext)) = self.webgl2.get_extension("WEBGL_lose_context")
+        if let Ok(Some(ext)) = self.context.webgl2.get_extension("WEBGL_lose_context")
             && let Ok(lose) = js_sys::Reflect::get(&ext, &JsValue::from_str("loseContext"))
             && let Ok(func) = lose.dyn_into::<js_sys::Function>()
         {
@@ -213,7 +217,10 @@ pub(crate) fn check_not_lost(webgl2: &WebGl2RenderingContext) -> Result<(), Erro
 pub(crate) fn offscreen_webgl2_backend(power_preference: PowerPreference) -> Result<RendererBackend, Error> {
     let canvas = OffscreenCanvas::new(1, 1).map_err(|error| Error::failed(format!("{error:?}")))?;
     let webgl2 = open_webgl2_context(&WebCanvas::Offscreen(canvas.clone()), power_preference)?;
-    Ok(RendererBackend::from_parts(webgl2.clone(), Box::new(OffscreenCanvasContext { canvas, webgl2 })))
+    Ok(RendererBackend::from_parts(
+        webgl2.clone(),
+        Box::new(OffscreenCanvasContext { canvas, context: CanvasContext::new(webgl2) }),
+    ))
 }
 
 /// A canvas that a [`CanvasTarget`] draws into.

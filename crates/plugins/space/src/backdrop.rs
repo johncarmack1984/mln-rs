@@ -161,6 +161,7 @@ impl Backdrop {
         };
         let program = &self.shared.program;
         let mesh = self.quad.mesh(cx, program, None)?;
+        mesh.set_sampler(&mut cx.resources(), self.shared.texture, Image::sampler(TextureWrap::Repeat))?;
         mesh.set_texture(&mut cx.resources(), self.shared.texture, Some(&image.texture))?;
         program::draw(draws, program, mesh, bytemuck::bytes_of(&props))
     }

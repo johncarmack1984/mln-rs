@@ -6,7 +6,7 @@ use std::sync::Arc;
 use ::mln_runtime::{Applied, ImageSourceContent, LayerInfo, SourceOptions};
 use mln_style::bitmap::PremultipliedImage;
 use mln_style::geo::{LatLng, LatLngBounds};
-use mln_style::image::{ImageContent, StyleImage, TextFit};
+use mln_style::image::{ImageContent, StyleImage, StyleImageSource, TextFit};
 use mln_style::size::Size;
 
 use crate::buffer::LentText;
@@ -224,14 +224,12 @@ unsafe fn stretches(stretches: *const mln_image_stretch, count: usize, name: &st
 ///
 /// # Safety
 ///
-/// `pixels` and `options` are null or valid for the header's use of them.
+/// `options` is null or valid for the header’s use of it.
 unsafe fn style_image(
     id: String,
-    pixels: *const mln_premultiplied_rgba8_image,
+    pixels: StyleImageSource,
     options: *const mln_style_image_options,
 ) -> Result<StyleImage, Error> {
-    // SAFETY: the caller's contract.
-    let pixels = unsafe { image(pixels) }?;
     let options = if options.is_null() {
         None
     } else {
@@ -439,11 +437,15 @@ impl LentImage {
             | image.text_fit_width.map_or(0, |_| MLN_STYLE_IMAGE_INFO_TEXT_FIT_WIDTH)
             | image.text_fit_height.map_or(0, |_| MLN_STYLE_IMAGE_INFO_TEXT_FIT_HEIGHT);
         let content = image.content.unwrap_or_default();
+        let pixels = image.pixels().map_or(&[][..], |pixels| pixels.data.as_slice());
         mln_style_image_info {
-            width: image.image.size.width,
-            height: image.image.size.height,
+            width: image.size().width,
+            height: image.size().height,
             fields,
-            pixels: mln_buffer_view { data: image.image.data.as_ptr().cast(), size: image.image.data.len() },
+            pixels: mln_buffer_view {
+                data: if pixels.is_empty() { core::ptr::null() } else { pixels.as_ptr().cast() },
+                size: pixels.len(),
+            },
             stretch_x: lend_stretches(&self.stretch_x),
             stretch_x_count: self.stretch_x.len(),
             stretch_y: lend_stretches(&self.stretch_y),
@@ -459,6 +461,7 @@ impl LentImage {
             pixel_ratio: image.pixel_ratio,
             sdf: image.sdf,
             keep_unused: image.keep_unused,
+            dynamic: image.is_dynamic(),
         }
     }
 }
@@ -701,9 +704,199 @@ pub(crate) unsafe extern "C" fn mln_map_set_style_image(
 ) -> mln_status {
     export!(out_diagnostic, {
         // SAFETY: the caller's contract, for each input.
-        let image = unsafe { style_image(required_text(image_id, "image_id")?, image, options) }?;
+        let image = unsafe { style_image(required_text(image_id, "image_id")?, self::image(image)?.into(), options) }?;
         // SAFETY: the caller's contract.
         unsafe { command(map, completion, |map, reply| map.set_style_image(image, reply)) }
+    })
+}
+
+/// # Safety
+/// All views and pointers follow the contract of `mln_map_set_dynamic_style_image`.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn mln_map_set_dynamic_style_image(
+    map: mln_map,
+    image_id: mln_buffer_view,
+    width: u32,
+    height: u32,
+    options: *const mln_style_image_options,
+    completion: *const mln_completion,
+    out_diagnostic: *mut mln_diagnostic,
+) -> mln_status {
+    export!(out_diagnostic, {
+        let source = StyleImageSource::Dynamic(Size::new(width, height));
+        // SAFETY: the caller's contract.
+        unsafe {
+            let image = style_image(required_text(image_id, "image_id")?, source, options)?;
+            command(map, completion, |map, reply| map.set_style_image(image, reply))
+        }
+    })
+}
+
+/// # Safety
+/// All views and pointers follow the contract of `mln_map_update_style_image`.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn mln_map_update_style_image(
+    map: mln_map,
+    image_id: mln_buffer_view,
+    pixels: *const mln_premultiplied_rgba8_image,
+    completion: *const mln_completion,
+    out_diagnostic: *mut mln_diagnostic,
+) -> mln_status {
+    export!(out_diagnostic, {
+        // SAFETY: the caller's contract.
+        unsafe {
+            let id = required_text(image_id, "image_id")?;
+            let frame = mln_engine::image::ImageFrame::Pixels(image(pixels)?);
+            command(map, completion, |map, reply| map.update_style_image(id, frame, reply))
+        }
+    })
+}
+
+/// Validates `regions` against a texture of `size` and checks for duplicate
+/// image names.
+///
+/// # Safety
+/// `regions` points to `region_count` readable regions with valid `image_id`
+/// views when `region_count` is nonzero.
+#[cfg(any(backend_metal, all(target_family = "wasm", feature = "gl")))]
+unsafe fn image_regions(
+    regions: *const crate::generated::types::mln_style_image_region,
+    region_count: usize,
+    size: mln_gfx::Size,
+) -> Result<Vec<(String, mln_gfx::gpu::TextureRegion)>, Error> {
+    use mln_gfx::gpu::{TextureFormat, TextureRegion};
+
+    if region_count == 0 {
+        return Err(Error::invalid_argument("regions must not be empty"));
+    }
+    if regions.is_null() {
+        return Err(Error::invalid_argument("regions must not be null when region_count is nonzero"));
+    }
+    // SAFETY: caller's contract.
+    let regions = unsafe { core::slice::from_raw_parts(regions, region_count) };
+    let mut placed = Vec::with_capacity(regions.len());
+    let mut ids = mln_style::hash::HashSet::default();
+    for region in regions {
+        // SAFETY: caller's contract on each region's `image_id`.
+        let id = unsafe { required_text(region.image_id, "image_id") }?;
+        if !ids.insert(id.clone()) {
+            return Err(Error::invalid_argument(format!("regions name image {id} twice")));
+        }
+        let rect = TextureRegion { x: region.x, y: region.y, size: mln_gfx::Size::new(region.width, region.height) };
+        rect.bytes_per_row(size, TextureFormat::Rgba8Unorm).map_err(|e| Error::invalid_argument(e.to_string()))?;
+        placed.push((id, rect));
+    }
+    Ok(placed)
+}
+
+/// # Safety
+/// All views, regions, and native handles follow the contract of
+/// `mln_map_update_style_images`.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn mln_map_update_style_images(
+    map: mln_map,
+    frame: *const crate::generated::types::mln_style_image_frame,
+    regions: *const crate::generated::types::mln_style_image_region,
+    region_count: usize,
+    completion: *const mln_completion,
+    out_diagnostic: *mut mln_diagnostic,
+) -> mln_status {
+    use crate::generated::types::{MLN_STYLE_IMAGE_FRAME_KIND_METAL, MLN_STYLE_IMAGE_FRAME_KIND_WEB_GL};
+
+    export!(out_diagnostic, {
+        // SAFETY: caller's contract on `frame`.
+        let f = unsafe { abi::read_sized(frame) }?;
+        match f.kind {
+            MLN_STYLE_IMAGE_FRAME_KIND_METAL => {
+                #[cfg(backend_metal)]
+                {
+                    use mln_engine::image::{GpuImage, ImageFrame};
+                    use mln_mtl::objc2::runtime::ProtocolObject;
+                    use mln_mtl::objc2_metal::{MTLEvent, MTLSharedEvent, MTLTexture};
+
+                    // SAFETY: `f.kind == MLN_STYLE_IMAGE_FRAME_KIND_METAL`
+                    // selects the `metal` union variant.
+                    let metal = unsafe { f.data.metal };
+                    // SAFETY: caller's contract on the Metal texture, optional
+                    // events, regions, and completion.
+                    unsafe {
+                        let texture = metal
+                            .texture
+                            .cast::<ProtocolObject<dyn MTLTexture>>()
+                            .as_ref()
+                            .ok_or_else(|| Error::invalid_argument("missing Metal texture"))?;
+                        let size = mln_gfx::Size::new(texture.width() as u32, texture.height() as u32);
+                        let placed = image_regions(regions, region_count, size)?;
+                        let mut source = mln_mtl::MetalImage::new(texture)?;
+                        if let Some(event) = metal.ready_event.cast::<ProtocolObject<dyn MTLEvent>>().as_ref() {
+                            source.wait_for(event, metal.ready_value);
+                        }
+                        let release = metal
+                            .release_event
+                            .cast::<ProtocolObject<dyn MTLSharedEvent>>()
+                            .as_ref()
+                            .map(|event| (event, metal.release_value));
+                        // Arm the release event only when the command is
+                        // accepted; cancel it if queuing fails synchronously.
+                        command(map, completion, |map, reply| {
+                            if let Some((event, value)) = release {
+                                source.signal_release(event, value);
+                            }
+                            let source = GpuImage::new(source);
+                            let frames = placed
+                                .into_iter()
+                                .map(|(id, region)| (id, ImageFrame::texture(source.clone(), region)))
+                                .collect();
+                            let result = map.update_style_images(frames, reply);
+                            if result.is_err()
+                                && let Some(metal) = source.downcast_ref::<mln_mtl::MetalImage>()
+                            {
+                                metal.cancel_release();
+                            }
+                            result
+                        })
+                    }
+                }
+                #[cfg(not(backend_metal))]
+                {
+                    let _ = (map, regions, region_count, completion);
+                    Err(mln_gfx::Error::unsupported("Metal style images").into())
+                }
+            }
+            MLN_STYLE_IMAGE_FRAME_KIND_WEB_GL => {
+                #[cfg(all(target_family = "wasm", feature = "gl"))]
+                {
+                    use mln_engine::image::{GpuImage, ImageFrame};
+                    use wasm_bindgen::JsCast;
+
+                    // SAFETY: `f.kind == MLN_STYLE_IMAGE_FRAME_KIND_WEB_GL`
+                    // selects the `web_gl` union variant.
+                    let web_gl = unsafe { f.data.web_gl };
+                    let size = mln_gfx::Size::new(web_gl.width, web_gl.height);
+                    if size.is_empty() {
+                        return Err(Error::invalid_argument("WebGL texture dimensions must be non-zero"));
+                    }
+                    // SAFETY: caller's contract on `regions`.
+                    let placed = unsafe { image_regions(regions, region_count, size) }?;
+                    let texture = crate::web::required(web_gl.texture, "texture")?
+                        .dyn_into::<web_sys::WebGlTexture>()
+                        .map_err(|_| Error::invalid_argument("expected a WebGLTexture"))?;
+                    let source = GpuImage::new(mln_gl::GlImage::new(mln_gl::WebTexture::new(texture), size));
+                    let frames = placed
+                        .into_iter()
+                        .map(|(id, region)| (id, ImageFrame::texture(source.clone(), region)))
+                        .collect();
+                    // SAFETY: caller's contract on `completion`.
+                    unsafe { command(map, completion, |map, reply| map.update_style_images(frames, reply)) }
+                }
+                #[cfg(not(all(target_family = "wasm", feature = "gl")))]
+                {
+                    let _ = (map, regions, region_count, completion);
+                    Err(mln_gfx::Error::unsupported("WebGL style images").into())
+                }
+            }
+            _ => Err(Error::invalid_argument("unknown mln_style_image_frame.kind")),
+        }
     })
 }
 
@@ -1054,5 +1247,162 @@ mod tests {
         assert!(bounds(mln_lat_lng_bounds { southwest: point(-1.0, -1.0), northeast: point(1.0, 1.0) }).is_ok());
         let inverted = bounds(mln_lat_lng_bounds { southwest: point(1.0, 1.0), northeast: point(-1.0, -1.0) });
         assert!(inverted.unwrap_err().message().contains("southwest must be less than or equal"));
+    }
+
+    #[cfg(backend_metal)]
+    mod metal_images {
+        use mln_mtl::objc2::rc::Retained;
+        use mln_mtl::objc2::runtime::ProtocolObject;
+        use mln_mtl::objc2_metal::{MTLCreateSystemDefaultDevice, MTLDevice, MTLSharedEvent};
+
+        use super::super::*;
+        use crate::generated::types::{
+            MLN_STATUS_INVALID_ARGUMENT, MLN_STATUS_NOT_FOUND, MLN_STATUS_OK, MLN_STYLE_IMAGE_FRAME_KIND_METAL,
+            mln_metal_style_image_frame, mln_style_image_frame, mln_style_image_frame_data, mln_style_image_region,
+        };
+        use crate::handles::NULL as MLN_HANDLE_NULL;
+        use crate::map::mln_map_set_style;
+        use crate::map::tests::{create_map, options, release_map, style_text, view};
+        use crate::runtime::tests::{Waiter, create, release};
+
+        const NO_DIAGNOSTIC: *mut mln_diagnostic = core::ptr::null_mut();
+        const SIDE: u32 = 2;
+
+        type Event = Retained<ProtocolObject<dyn MTLSharedEvent>>;
+
+        struct Sheet {
+            _image: mln_mtl::MetalImage,
+            frame: mln_style_image_frame,
+            released: Event,
+        }
+
+        /// A map whose style has the dynamic images `left` and `right`.
+        fn map_with_images(runtime: crate::generated::types::mln_runtime) -> mln_map {
+            let map = create_map(runtime, &options(1.0));
+            let styled = Waiter::new();
+            let style = style_text(r#"{"version":8,"sources":{},"layers":[]}"#);
+            // SAFETY: local arguments.
+            unsafe { mln_map_set_style(map, &raw const style, &raw const styled.descriptor, NO_DIAGNOSTIC) };
+            assert_eq!(styled.status(), MLN_STATUS_OK);
+            for id in ["left", "right"] {
+                let registered = Waiter::new();
+                // SAFETY: local arguments.
+                unsafe {
+                    mln_map_set_dynamic_style_image(
+                        map,
+                        view(id),
+                        SIDE,
+                        SIDE,
+                        core::ptr::null(),
+                        &raw const registered.descriptor,
+                        NO_DIAGNOSTIC,
+                    )
+                };
+                assert_eq!(registered.status(), MLN_STATUS_OK);
+            }
+            map
+        }
+
+        /// A texture two images wide, with the event that reports its release.
+        fn sheet(device: &ProtocolObject<dyn MTLDevice>) -> Sheet {
+            let image = mln_mtl::MetalImage::allocate(device, mln_gfx::Size::new(2 * SIDE, SIDE)).unwrap();
+            let released = device.newSharedEvent().expect("a shared event");
+            let frame = mln_style_image_frame {
+                size: size_of::<mln_style_image_frame>() as u32,
+                kind: MLN_STYLE_IMAGE_FRAME_KIND_METAL,
+                data: mln_style_image_frame_data {
+                    metal: mln_metal_style_image_frame {
+                        texture: core::ptr::from_ref(image.texture()).cast_mut().cast(),
+                        ready_event: core::ptr::null_mut(),
+                        ready_value: 0,
+                        release_event: Retained::as_ptr(&released).cast_mut().cast(),
+                        release_value: 1,
+                    },
+                },
+            };
+            Sheet { _image: image, frame, released }
+        }
+
+        fn region(image_id: &str, x: u32) -> mln_style_image_region {
+            mln_style_image_region { image_id: view(image_id), x, y: 0, width: SIDE, height: SIDE }
+        }
+
+        /// Publishes `regions` of `sheet`. Returns the call's status, or the
+        /// completion's when the call was accepted.
+        fn publish(map: mln_map, sheet: &Sheet, regions: &[mln_style_image_region]) -> mln_status {
+            let published = Waiter::new();
+            // SAFETY: local arguments, and `sheet` keeps the Metal objects alive.
+            let status = unsafe {
+                mln_map_update_style_images(
+                    map,
+                    &raw const sheet.frame,
+                    regions.as_ptr(),
+                    regions.len(),
+                    &raw const published.descriptor,
+                    NO_DIAGNOSTIC,
+                )
+            };
+            if status != MLN_STATUS_OK {
+                published.unused();
+                return status;
+            }
+            published.status()
+        }
+
+        fn released(event: &Event) -> bool {
+            event.waitUntilSignaledValue_timeoutMS(1, 10_000)
+        }
+
+        #[test]
+        fn a_texture_is_released_once_each_of_its_images_has_a_newer_frame() {
+            let device = MTLCreateSystemDefaultDevice().expect("a Metal device");
+            let runtime = create();
+            let map = map_with_images(runtime);
+            let first = sheet(&device);
+            let second = sheet(&device);
+            let third = sheet(&device);
+
+            assert_eq!(publish(map, &first, &[region("left", 0), region("right", SIDE)]), MLN_STATUS_OK);
+            assert_eq!(publish(map, &second, &[region("left", 0)]), MLN_STATUS_OK);
+            // `right` still shows the first texture.
+            assert_eq!(first.released.signaledValue(), 0);
+            assert_eq!(publish(map, &third, &[region("right", SIDE)]), MLN_STATUS_OK);
+            assert!(released(&first.released));
+            assert_eq!(second.released.signaledValue(), 0);
+
+            release_map(map);
+            release(runtime);
+            assert!(released(&second.released));
+            assert!(released(&third.released));
+        }
+
+        #[test]
+        fn a_rejected_frame_publishes_none_of_its_regions_and_releases_its_texture() {
+            let device = MTLCreateSystemDefaultDevice().expect("a Metal device");
+            let runtime = create();
+            let map = map_with_images(runtime);
+
+            // Rejected synchronously: the library never held the texture and
+            // must not signal the release event.
+            let first = sheet(&device);
+            let past_the_edge = [region("left", 0), region("right", SIDE + 1)];
+            assert_eq!(publish(map, &first, &[]), MLN_STATUS_INVALID_ARGUMENT);
+            assert_eq!(publish(map, &first, &past_the_edge), MLN_STATUS_INVALID_ARGUMENT);
+            assert_eq!(publish(map, &first, &[region("left", 0), region("left", SIDE)]), MLN_STATUS_INVALID_ARGUMENT);
+            assert_eq!(publish(MLN_HANDLE_NULL, &first, &[region("left", 0)]), MLN_STATUS_INVALID_ARGUMENT);
+            assert_eq!(first.released.signaledValue(), 0);
+
+            // Rejected asynchronously by the map: `left` keeps the previous
+            // frame and the rejected texture's release event still signals.
+            assert_eq!(publish(map, &first, &[region("left", 0)]), MLN_STATUS_OK);
+            let next = sheet(&device);
+            assert_eq!(publish(map, &next, &[region("left", 0), region("missing", SIDE)]), MLN_STATUS_NOT_FOUND);
+            assert!(released(&next.released));
+            assert_eq!(first.released.signaledValue(), 0);
+
+            release_map(map);
+            release(runtime);
+            assert!(released(&first.released));
+        }
     }
 }

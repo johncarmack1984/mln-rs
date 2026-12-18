@@ -206,6 +206,26 @@ impl Map {
         self.command(reply, move |map| map.set_style_image(image))
     }
 
+    /// Publishes a frame without replacing the style image.
+    pub fn update_style_image(
+        &self,
+        id: String,
+        frame: mln_engine::image::ImageFrame,
+        reply: Reply<Applied>,
+    ) -> Result<(), Error> {
+        self.command(reply, move |map| map.update_style_image(&id, frame))
+    }
+
+    /// Publishes frames of several images together. A rejected call
+    /// publishes none of them.
+    pub fn update_style_images(
+        &self,
+        frames: Vec<(String, mln_engine::image::ImageFrame)>,
+        reply: Reply<Applied>,
+    ) -> Result<(), Error> {
+        self.command(reply, move |map| map.update_style_images(frames))
+    }
+
     /// Removes an image from the style. Completes with
     /// [`ErrorKind::NotFound`](mln_style::error::ErrorKind) when the style has no
     /// such image.

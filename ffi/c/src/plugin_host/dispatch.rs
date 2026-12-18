@@ -89,6 +89,7 @@ pub(crate) fn handle_host_call(
         HostOp::PrepareCxTileResources => context::prepare_cx_tile_resources(handle, req),
         HostOp::PrepareCxTakeTileChanges => context::prepare_cx_take_tile_changes(handle, req),
         HostOp::PrepareCxStyleImage => context::prepare_cx_style_image(handle, req),
+        HostOp::PrepareCxStyleImageTexture => context::prepare_cx_style_image_texture(owner, handle, req),
         HostOp::PrepareCxReadSharedTarget => context::prepare_cx_read_shared_target(owner, handle, req),
         HostOp::PrepareCxSharedTargetInfo => context::prepare_cx_shared_target_info(handle, req),
         HostOp::PrepareCxRequestRepaint => context::prepare_cx_request_repaint(handle, req),

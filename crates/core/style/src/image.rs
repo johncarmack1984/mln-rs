@@ -23,11 +23,25 @@ pub struct ImageContent {
     pub bottom: f32,
 }
 
+/// Where the pixels of a style image come from.
+#[derive(Clone, Debug, mln_wire::Wire)]
+pub enum StyleImageSource {
+    Pixels(PremultipliedImage),
+    /// Frames supplied to the map after registration, in physical pixels.
+    Dynamic(Size),
+}
+
+impl From<PremultipliedImage> for StyleImageSource {
+    fn from(image: PremultipliedImage) -> Self {
+        Self::Pixels(image)
+    }
+}
+
 /// An image in a style, by the ID that layers name it with.
 #[derive(Clone, Debug, mln_wire::Wire)]
 pub struct StyleImage {
     pub id: String,
-    pub image: PremultipliedImage,
+    pub source: StyleImageSource,
     /// Pixel ratio of the sprite image.
     pub pixel_ratio: f32,
     /// Whether this image should be interpreted as a signed distance field
@@ -87,6 +101,30 @@ fn validate_content(content: &ImageContent, size: Size) -> bool {
 }
 
 impl StyleImage {
+    /// The physical dimensions of the image.
+    #[must_use]
+    pub fn size(&self) -> Size {
+        match &self.source {
+            StyleImageSource::Pixels(image) => image.size,
+            StyleImageSource::Dynamic(size) => *size,
+        }
+    }
+
+    /// Static pixels, or `None` for a dynamic image.
+    #[must_use]
+    pub fn pixels(&self) -> Option<&PremultipliedImage> {
+        match &self.source {
+            StyleImageSource::Pixels(image) => Some(image),
+            StyleImageSource::Dynamic(_) => None,
+        }
+    }
+
+    /// Whether frames can be published independently of the style.
+    #[must_use]
+    pub fn is_dynamic(&self) -> bool {
+        matches!(self.source, StyleImageSource::Dynamic(_))
+    }
+
     /// Creates an image. Fails with
     /// [`ErrorKind::InvalidArgument`](crate::error::ErrorKind) for an empty image,
     /// a pixel ratio that isn't positive, or stretches or a content area
@@ -94,7 +132,7 @@ impl StyleImage {
     #[expect(clippy::too_many_arguments, reason = "each argument is a field of the image")]
     pub fn new(
         id: String,
-        image: PremultipliedImage,
+        source: impl Into<StyleImageSource>,
         pixel_ratio: f32,
         sdf: bool,
         stretch_x: ImageStretches,
@@ -103,20 +141,9 @@ impl StyleImage {
         text_fit_width: Option<TextFit>,
         text_fit_height: Option<TextFit>,
     ) -> Result<Self, Error> {
-        if !image.valid() {
-            return Err(Error::invalid_argument("dimensions may not be zero"));
-        } else if pixel_ratio <= 0.0 {
-            return Err(Error::invalid_argument("pixelRatio may not be <= 0"));
-        } else if !validate_stretch(&stretch_x, image.size.width as f32) {
-            return Err(Error::invalid_argument("stretchX is out of bounds or overlapping"));
-        } else if !validate_stretch(&stretch_y, image.size.height as f32) {
-            return Err(Error::invalid_argument("stretchY is out of bounds or overlapping"));
-        } else if content.as_ref().is_some_and(|content| !validate_content(content, image.size)) {
-            return Err(Error::invalid_argument("content area is invalid"));
-        }
-        Ok(StyleImage {
+        StyleImage {
             id,
-            image,
+            source: source.into(),
             pixel_ratio,
             sdf,
             stretch_x,
@@ -125,7 +152,27 @@ impl StyleImage {
             text_fit_width,
             text_fit_height,
             keep_unused: false,
-        })
+        }
+        .validated()
+    }
+
+    /// The image, when its fields describe one that can be drawn.
+    fn validated(self) -> Result<Self, Error> {
+        let size = match &self.source {
+            StyleImageSource::Pixels(image) if image.valid() => image.size,
+            StyleImageSource::Dynamic(size) if !size.is_empty() => *size,
+            _ => return Err(Error::invalid_argument("dimensions may not be zero")),
+        };
+        if !self.pixel_ratio.is_finite() || self.pixel_ratio <= 0.0 {
+            return Err(Error::invalid_argument("pixelRatio may not be <= 0"));
+        } else if !validate_stretch(&self.stretch_x, size.width as f32) {
+            return Err(Error::invalid_argument("stretchX is out of bounds or overlapping"));
+        } else if !validate_stretch(&self.stretch_y, size.height as f32) {
+            return Err(Error::invalid_argument("stretchY is out of bounds or overlapping"));
+        } else if self.content.as_ref().is_some_and(|content| !validate_content(content, size)) {
+            return Err(Error::invalid_argument("content area is invalid"));
+        }
+        Ok(self)
     }
 }
 
@@ -187,7 +234,7 @@ mod tests {
         let image =
             image((20, 12), 1.5, vec![(2.0, 14.0)], vec![(0.0, 4.0), (8.0, 12.0)], Some(content(2.0, 2.0, 14.0, 10.0)))
                 .unwrap();
-        assert_eq!((Size::new(20, 12), 1.5), (image.image.size, image.pixel_ratio));
+        assert_eq!((Size::new(20, 12), 1.5), (image.size(), image.pixel_ratio));
         assert_eq!(vec![(2.0, 14.0)], image.stretch_x);
         assert_eq!(vec![(0.0, 4.0), (8.0, 12.0)], image.stretch_y);
         assert_eq!(Some(content(2.0, 2.0, 14.0, 10.0)), image.content);

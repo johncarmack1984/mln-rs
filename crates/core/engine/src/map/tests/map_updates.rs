@@ -420,3 +420,81 @@ fn tiles_are_subdivided_only_while_the_view_shows_the_sphere() {
         assert_eq!(update.parameters.subdivision_granularity, expected, "{projection} at zoom {zoom}");
     }
 }
+
+#[test]
+fn frames_published_together_appear_together_or_not_at_all() {
+    use mln_style::bitmap::PremultipliedImage;
+    use mln_style::image::{StyleImage, StyleImageSource};
+
+    use crate::image::ImageFrame;
+
+    let run_loop = Queue::<()>::new();
+    let mut map = map(&run_loop);
+    map.load_style_json(r#"{"version":8,"sources":{},"layers":[]}"#);
+    map.process_events();
+    let size = Size::new(2, 1);
+    for id in ["one", "two"] {
+        let source = StyleImageSource::Dynamic(size);
+        map.set_style_image(StyleImage::new(id.into(), source, 1.0, false, vec![], vec![], None, None, None).unwrap())
+            .unwrap();
+    }
+    let frame = |value| ImageFrame::Pixels(PremultipliedImage::from_vec(size, vec![value; 8]));
+    let reader = map.update_reader();
+    let before = reader.latest().unwrap();
+
+    assert!(map.update_style_images([("one", frame(1)), ("missing", frame(1))]).is_err());
+    assert!(map.update_style_images([("one", frame(1)), ("one", frame(2))]).is_err());
+    let wrong_size = ImageFrame::Pixels(PremultipliedImage::new(Size::new(1, 1)));
+    assert!(map.update_style_images([("one", frame(1)), ("two", wrong_size)]).is_err());
+    assert_eq!(reader.latest().unwrap().generation, before.generation);
+
+    map.update_style_images([("one", frame(1)), ("two", frame(2))]).unwrap();
+    let after = reader.latest().unwrap();
+    assert_eq!(after.parameters.image_frames.len(), 2);
+    assert!(Arc::ptr_eq(&before.parameters.style, &after.parameters.style));
+}
+
+#[test]
+fn dynamic_images_publish_only_the_latest_frame_without_changing_the_style() {
+    use mln_style::bitmap::PremultipliedImage;
+    use mln_style::image::{StyleImage, StyleImageSource};
+
+    use crate::image::ImageFrame;
+
+    let run_loop = Queue::<()>::new();
+    let mut map = map(&run_loop);
+    let style = r#"{"version":8,"sources":{},"layers":[]}"#;
+    map.load_style_json(style);
+    map.process_events();
+    let size = Size::new(2, 1);
+    let register =
+        |source| StyleImage::new("badge".into(), source, 1.0, false, vec![], vec![], None, None, None).unwrap();
+    let next = |value| ImageFrame::Pixels(PremultipliedImage::from_vec(size, vec![value; 8]));
+    map.set_style_image(register(StyleImageSource::Pixels(PremultipliedImage::new(size)))).unwrap();
+    assert!(map.update_style_image("badge", next(1)).is_err());
+    map.set_style_image(register(StyleImageSource::Dynamic(size))).unwrap();
+    let reader = map.update_reader();
+    let before = reader.latest().unwrap();
+    assert!(map.update_style_image("missing", next(1)).is_err());
+    assert!(map.update_style_image("badge", ImageFrame::Pixels(PremultipliedImage::new(Size::new(1, 2)))).is_err());
+    assert!(
+        map.update_style_image("badge", ImageFrame::Pixels(PremultipliedImage::from_vec(size, vec![1; 4]))).is_err()
+    );
+    assert_eq!(reader.latest().unwrap().generation, before.generation);
+    map.update_style_image("badge", next(2)).unwrap();
+    let first = Arc::downgrade(&reader.latest().unwrap().parameters.image_frames["badge"]);
+    map.update_style_image("badge", next(3)).unwrap();
+    assert!(first.upgrade().is_none());
+    let latest = reader.latest().unwrap();
+    assert!(Arc::ptr_eq(&before.parameters.style, &latest.parameters.style));
+    assert!(before.parameters.image_frames.is_empty());
+    let ImageFrame::Pixels(pixels) = &*latest.parameters.image_frames["badge"] else { panic!() };
+    assert_eq!(pixels.data, [3; 8]);
+    map.remove_style_image("badge").unwrap();
+    assert!(reader.latest().unwrap().parameters.image_frames.is_empty());
+    map.set_style_image(register(StyleImageSource::Dynamic(size))).unwrap();
+    map.update_style_image("badge", next(4)).unwrap();
+    map.load_style_json(style);
+    map.process_events();
+    assert!(reader.latest().unwrap().parameters.image_frames.is_empty());
+}

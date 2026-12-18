@@ -1318,10 +1318,7 @@ impl Device {
     /// Runs `f` with the queue, holding the queue's mutex and the host's
     /// lock. Fails with `VK_ERROR_DEVICE_LOST` when the host's lock refuses,
     /// or the device's hold on it was revoked.
-    pub(crate) fn with_queue<T>(
-        &self,
-        f: impl FnOnce(vk::Queue) -> ash::prelude::VkResult<T>,
-    ) -> ash::prelude::VkResult<T> {
+    pub fn with_queue<T>(&self, f: impl FnOnce(vk::Queue) -> ash::prelude::VkResult<T>) -> ash::prelude::VkResult<T> {
         let _guard = self.shared.queue_mutex.lock();
         let Some(hold) = &self.host_lock else { return self.note_loss("using its queue", f(self.shared.queue)) };
         // Held through the call, so a revoke waits for it.
@@ -1435,6 +1432,13 @@ impl Device {
             queue_family_index: shared.queue_family_index,
             queue: shared.queue,
         }
+    }
+
+    /// The instance's handle and functions, as ash loads them. The instance
+    /// lives as long as a clone of `self` does.
+    #[must_use]
+    pub fn ash_instance(&self) -> &ash::Instance {
+        &self.shared.instance
     }
 
     /// The device's handle and functions, as ash loads them. The device lives

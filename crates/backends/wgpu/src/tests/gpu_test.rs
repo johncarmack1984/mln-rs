@@ -473,3 +473,37 @@ fn a_texture_past_the_device_limit_is_invalid() {
     assert!(matches!(gpu.create_texture(&desc(Size::new(1, max + 1))), Err(mln_gfx::gpu::GpuError::Invalid(_))));
     gpu.flush(false).expect("a flush after the refused textures");
 }
+
+#[test]
+fn dynamic_images_preserve_texels_on_the_producer_queue() {
+    let Some(device) = super::device() else { return };
+    let mut gpu = WebGpu::new(&device);
+    let size = Size::new(2, 2);
+    let image = crate::WebGpuImage::allocate(&device, size).unwrap();
+    let pixels = [0, 0, 0, 0, 1, 2, 3, 4, 12, 14, 19, 20, 125, 54, 9, 255];
+    device.queue().write_texture(
+        image.texture().as_image_copy(),
+        &pixels,
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(8), rows_per_image: Some(2) },
+        image.texture().size(),
+    );
+    let dst = gpu
+        .create_texture(&TextureDesc {
+            label: "atlas",
+            size,
+            format: TextureFormat::Rgba8Unorm,
+            usage: TextureUsage { sampled: true, copy_src: true, ..Default::default() },
+            mipmapped: false,
+        })
+        .unwrap();
+    let source = mln_gfx::gpu::GpuImage::new(image);
+    gpu.write_texture_from_gpu(
+        dst,
+        &source,
+        &[mln_gfx::gpu::TextureCopy { source: TextureRegion::whole(size), x: 0, y: 0 }],
+    )
+    .unwrap();
+    drop(source);
+    let read = gpu.read_texture(dst, TextureRegion::whole(size)).unwrap();
+    assert_eq!(gpu.take_readback(read, true).unwrap().unwrap(), pixels);
+}

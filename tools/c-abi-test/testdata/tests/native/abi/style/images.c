@@ -207,7 +207,46 @@ static void style_image_inputs_are_validated_at_submission(void) {
   mln_test_destroy_runtime(runtime);
 }
 
+static void dynamic_frames_leave_the_registered_metadata_and_no_pixels(void) {
+  mln_runtime runtime = mln_test_create_runtime();
+  mln_map map = mln_test_create_styled_map(runtime);
+  const mln_buffer_view id = MLN_BUFFER_LITERAL("animated");
+  const mln_style_image_options options = {
+    .size = sizeof(mln_style_image_options),
+    .fields = MLN_STYLE_IMAGE_OPTION_PIXEL_RATIO | MLN_STYLE_IMAGE_OPTION_SDF,
+    .pixel_ratio = 2.0f,
+    .sdf = true,
+  };
+  MLN_TEST_AWAIT_OK(mln_map_set_dynamic_style_image(
+    map, id, 2, 1, &options, &completion.descriptor, NULL
+  ));
+  const uint8_t pixels[] = {1, 2, 3, 4, 5, 6, 7, 8};
+  const mln_premultiplied_rgba8_image frame = {
+    .size = sizeof(mln_premultiplied_rgba8_image),
+    .width = 2,
+    .height = 1,
+    .stride = 8,
+    .pixels = pixels,
+    .byte_length = sizeof(pixels),
+  };
+  MLN_TEST_AWAIT_OK(mln_map_update_style_image(
+    map, id, &frame, &completion.descriptor, NULL
+  ));
+  image_probe probe = read_image(runtime, map, "animated");
+  TEST_ASSERT_TRUE(probe.found);
+  TEST_ASSERT_EQUAL_UINT32(2, probe.info.width);
+  TEST_ASSERT_EQUAL_UINT32(1, probe.info.height);
+  TEST_ASSERT_EQUAL_FLOAT(2.0f, probe.info.pixel_ratio);
+  TEST_ASSERT_TRUE(probe.info.sdf);
+  TEST_ASSERT_TRUE(probe.info.dynamic);
+  TEST_ASSERT_EQUAL_size_t(0, probe.pixel_size);
+  TEST_ASSERT_NULL(probe.info.pixels.data);
+  mln_test_destroy_map(map);
+  mln_test_destroy_runtime(runtime);
+}
+
 MLN_TEST_GROUP {
+  RUN_TEST(dynamic_frames_leave_the_registered_metadata_and_no_pixels);
   RUN_TEST(style_images_copy_their_metadata_pixels_and_stretches);
   RUN_TEST(style_image_inputs_are_validated_at_submission);
 }

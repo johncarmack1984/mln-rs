@@ -486,6 +486,9 @@ pub struct MetalGpu {
     windows: WindowRing,
     /// The command buffer of the passes since the last flush.
     frame: Option<Id<dyn MTLCommandBuffer>>,
+    /// Producer textures copied into this frame, dropped once its command
+    /// buffer finishes.
+    frame_leases: Vec<mln_gfx::gpu::GpuImage>,
     pass: Option<OpenPass>,
     /// The number of command buffers committed so far, one for each flush
     /// that had work.
@@ -552,6 +555,7 @@ impl MetalGpu {
             private_pages: Pages::new(PRIVATE_PAGE),
             windows: WindowRing::new(WINDOWS),
             frame: None,
+            frame_leases: Vec::new(),
             pass: None,
             submitted: 0,
             in_flight: VecDeque::new(),
@@ -750,11 +754,13 @@ impl MetalGpu {
             before_commit(command_buffer);
         }
         let completion = Arc::new(Completion::default());
+        let leases = Mutex::new(std::mem::take(&mut self.frame_leases));
         let handler = RcBlock::new({
             let completion = Arc::clone(&completion);
             let loss = self.device.loss();
             move |cb: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
                 let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    leases.lock().clear();
                     // SAFETY: Metal invokes the completed handler with the
                     // finished command buffer.
                     let cb = unsafe { cb.as_ref() };
@@ -1202,6 +1208,61 @@ impl Gpu for MetalGpu {
             self.uploads.push(Upload::Texture { staging, from, to, region, bytes_per_row });
         }
         Ok(())
+    }
+
+    fn write_texture_from_gpu(
+        &mut self,
+        texture: TextureId,
+        source: &mln_gfx::gpu::GpuImage,
+        regions: &[mln_gfx::gpu::TextureCopy],
+    ) -> Result<(), GpuError> {
+        if self.pass.is_some() {
+            return Err(open_pass("copying an image"));
+        }
+        let image = source
+            .downcast_ref::<crate::MetalImage>()
+            .ok_or_else(|| GpuError::Unsupported("expected a Metal image".to_owned()))?;
+        let src = &image.texture;
+        let dst = self.texture(texture)?.texture.clone();
+        if Retained::as_ptr(&src.device()) != Retained::as_ptr(self.device.device())
+            || dst.pixelFormat() != MTLPixelFormat::RGBA8Unorm
+            || !dst.usage().contains(MTLTextureUsage::ShaderRead)
+            || Retained::as_ptr(src) == Retained::as_ptr(&dst)
+        {
+            return Err(GpuError::Invalid("incompatible Metal image or destination".to_owned()));
+        }
+        let size = |t: &Id<dyn MTLTexture>| Size::new(t.width() as u32, t.height() as u32);
+        for copy in regions {
+            copy.validate(size(src), size(&dst))?;
+        }
+        if regions.is_empty() {
+            return Ok(());
+        }
+        autoreleasepool(|_| {
+            let frame = self.frame()?;
+            if let Some((event, value)) = &image.ready {
+                frame.encodeWaitForEvent_value(event, *value);
+            }
+            let blit = frame
+                .blitCommandEncoder()
+                .ok_or_else(|| GpuError::Invalid("Metal gave no image blit encoder".to_owned()))?;
+            let origin = |x: u32, y: u32| MTLOrigin { x: x as usize, y: y as usize, z: 0 };
+            for copy in regions {
+                let r = copy.source;
+                // SAFETY: distinct 2D textures on this device, matching format
+                // and samples, with both rectangles checked above.
+                unsafe {
+                    blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
+                        src, 0, 0, origin(r.x, r.y),
+                        MTLSize { width: r.size.width as usize, height: r.size.height as usize, depth: 1 },
+                        &dst, 0, 0, origin(copy.x, copy.y),
+                    );
+                }
+            }
+            blit.endEncoding();
+            self.frame_leases.push(source.clone());
+            Ok(())
+        })
     }
 
     /// Encodes Metal's blit that makes the mips, in the frame's command

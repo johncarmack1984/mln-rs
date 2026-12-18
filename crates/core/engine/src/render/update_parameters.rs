@@ -73,6 +73,8 @@ pub struct UpdateParameters {
     /// The version of the style to draw. A renderer compares it with the
     /// version it drew last ([`mln_style::diff::StyleDiff`]).
     pub style: Arc<Style>,
+    /// Latest published content of the dynamic images in this style.
+    pub image_frames: Arc<crate::image::ImageFrames>,
     /// The faces that the style's text draws with: the style's own
     /// `font-faces`, then the app's fallback faces
     /// (`style_font_faces`).

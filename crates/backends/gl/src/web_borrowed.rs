@@ -40,7 +40,9 @@ impl WebGlDevice {
         WebGlDevice { context }
     }
 
-    pub(crate) fn context(&self) -> &WebGl2RenderingContext {
+    /// The wrapped `WebGL2RenderingContext`.
+    #[must_use]
+    pub fn context(&self) -> &WebGl2RenderingContext {
         &self.context
     }
 

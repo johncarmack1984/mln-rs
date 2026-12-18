@@ -659,6 +659,22 @@ mod c_abi {
             completion: *const mln_completion,
             out_diagnostic: *mut Diagnostic,
         ) -> RawStatus;
+        pub fn mln_map_set_dynamic_style_image(
+            map: mln_map,
+            image_id: BufferView,
+            width: u32,
+            height: u32,
+            options: *const mln_style_image_options,
+            completion: *const mln_completion,
+            out_diagnostic: *mut Diagnostic,
+        ) -> RawStatus;
+        pub fn mln_map_update_style_image(
+            map: mln_map,
+            image_id: BufferView,
+            image: *const mln_premultiplied_rgba8_image,
+            completion: *const mln_completion,
+            out_diagnostic: *mut Diagnostic,
+        ) -> RawStatus;
         pub fn mln_map_set_style_image(
             map: mln_map,
             image_id: BufferView,
@@ -1425,6 +1441,45 @@ impl CMapHost {
         assert_eq!(st, STATUS_OK, "mln_map_set_style failed: {}", diag_str(&diag));
         let (cst, cmsg) = rx.recv().expect("set_style_json completion");
         assert_eq!(cst, STATUS_OK, "set_style_json completed with error: {cmsg}");
+    }
+
+    pub fn dynamic_icon(&self, id: &str, pixel: Option<[u8; 4]>) {
+        let mut diag = new_diag();
+        let (comp, rx) = completion_channel::<(RawStatus, String)>(on_status_done);
+        let status = if let Some(pixel) = pixel {
+            let image = c_abi::mln_premultiplied_rgba8_image {
+                size: size_of::<c_abi::mln_premultiplied_rgba8_image>() as u32,
+                width: 1,
+                height: 1,
+                stride: 4,
+                pixels: pixel.as_ptr(),
+                byte_length: pixel.len(),
+            };
+            unsafe {
+                c_abi::mln_map_update_style_image(
+                    self.map,
+                    view_from_str(id),
+                    &raw const image,
+                    &raw const comp,
+                    &raw mut diag,
+                )
+            }
+        } else {
+            unsafe {
+                c_abi::mln_map_set_dynamic_style_image(
+                    self.map,
+                    view_from_str(id),
+                    1,
+                    1,
+                    core::ptr::null(),
+                    &raw const comp,
+                    &raw mut diag,
+                )
+            }
+        };
+        assert_eq!(status, STATUS_OK, "{}", diag_str(&diag));
+        let (status, message) = rx.recv().unwrap();
+        assert_eq!(status, STATUS_OK, "{message}");
     }
 
     pub fn set_style_image(&self, image_id: &str, width: u32, height: u32, pixels: &[u8], pixel_ratio: f32, sdf: bool) {

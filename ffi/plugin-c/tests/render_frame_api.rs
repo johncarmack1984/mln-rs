@@ -25,6 +25,8 @@ struct Probe {
     seen_versions: Vec<u64>,
     seen_info: Option<StyleImageInfo>,
     seen_pixels: Option<Vec<u8>>,
+    texture: Option<u64>,
+    writable: bool,
     missing_info: Option<StyleImageInfo>,
     missing_pixels_present: bool,
     invalid_tile_lookup_failed: bool,
@@ -35,6 +37,7 @@ struct Phase2Plugin {
 }
 
 struct Phase2Instance {
+    texture: Option<mln_plugin::Texture>,
     probe: Arc<Mutex<Probe>>,
 }
 
@@ -56,7 +59,7 @@ impl LayerPlugin for Phase2Plugin {
     }
 
     fn create_instance(&self, _evaluated: EvaluatedLayer<'_>) -> Result<Self::Instance> {
-        Ok(Phase2Instance { probe: Arc::clone(&self.probe) })
+        Ok(Phase2Instance { texture: None, probe: Arc::clone(&self.probe) })
     }
 
     fn build_tile_geometry(&self, cx: &mut TileBuildCx<'_>, out: &mut TileGeometryBuilder<'_>) -> Result<()> {
@@ -98,6 +101,10 @@ impl LayerInstance for Phase2Instance {
         let version = cx.style_image_version();
         let info = cx.style_image_info("anim-icon");
         let pixels = cx.style_image_pixels("anim-icon").map(<[u8]>::to_vec);
+        let texture = cx.style_image_texture("anim-icon");
+        let writable =
+            texture.as_ref().is_some_and(|texture| cx.resources().write_texture(texture, &[0; 4], 1, 1).is_ok());
+        self.texture = texture;
         let missing_info = cx.style_image_info("does-not-exist");
         let missing_pixels_present = cx.style_image_pixels("does-not-exist").is_some();
         let invalid_tile = TileId { overscaled_z: 0, wrap: 0, canonical_z: 1, canonical_x: 0, canonical_y: 0 };
@@ -108,9 +115,9 @@ impl LayerInstance for Phase2Instance {
         if info.is_some() {
             p.seen_info = info;
         }
-        if pixels.is_some() {
-            p.seen_pixels = pixels;
-        }
+        p.seen_pixels = pixels;
+        p.texture = self.texture.as_ref().map(mln_plugin::Texture::id);
+        p.writable = writable;
         p.missing_info = missing_info;
         p.missing_pixels_present = missing_pixels_present;
         p.invalid_tile_lookup_failed = invalid_tile_lookup_failed;
@@ -215,4 +222,26 @@ fn phase2_c_plugin_abi_surface() {
     assert!(p.build_count > builds_v1, "changing depended-on image dimensions must trigger relayout");
     assert_eq!(p.seen_info, Some(StyleImageInfo { width: 1, height: 1, pixel_ratio: 1.0, sdf: false }));
     assert_eq!(p.seen_pixels.as_deref(), Some(pixels_v2.as_slice()));
+    assert!(p.texture.is_some());
+    assert!(!p.writable);
+    drop(p);
+
+    host.dynamic_icon("anim-icon", None);
+    host.render_still();
+    let p = probe.lock();
+    assert_eq!(p.seen_pixels, None);
+    let texture = p.texture.expect("transparent dynamic texture");
+    let version = *p.seen_versions.last().unwrap();
+    let builds = p.build_count;
+    drop(p);
+    for rgba in [[1, 2, 3, 4], [50, 0, 0, 128]] {
+        host.dynamic_icon("anim-icon", Some(rgba));
+        host.render_still();
+        let p = probe.lock();
+        assert_eq!(p.seen_pixels, None);
+        assert_eq!(p.texture, Some(texture));
+        assert!(!p.writable);
+        assert_eq!(p.seen_versions.last(), Some(&version));
+        assert_eq!(p.build_count, builds);
+    }
 }

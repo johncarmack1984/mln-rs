@@ -300,6 +300,7 @@ pub trait PrepareCxMutBackend {
     fn tile_resources_mut(&mut self, tile_id: TileId) -> Result<Option<&mut dyn Any>>;
     fn tile_resources_and_allocator(&mut self, tile_id: TileId) -> Result<(Option<&mut dyn Any>, Resources<'_>)>;
     fn take_tile_changes(&mut self, tile_id: TileId) -> TileChanges;
+    fn style_image_texture(&mut self, name: &str) -> Option<Texture>;
     fn read_shared_target(&mut self, name: &str) -> Option<Texture>;
     fn shared_target_info(&self, name: &str) -> Option<SharedTargetInfo>;
     fn request_repaint(&mut self);
