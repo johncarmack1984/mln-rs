@@ -1,0 +1,52 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 384,
+      "height": 320,
+      "description": "Building footprints clipped to four adjoining vector tiles. The expected density integrates the source polygons on a grid of eight samples per pixel along each axis."
+    }
+  },
+  "zoom": 14,
+  "center": [
+    13.42529296875,
+    52.49615953109709
+  ],
+  "sources": {
+    "city": {
+      "type": "vector",
+      "tiles": [
+        "local://tiles/{z}-{x}-{y}.mvt"
+      ],
+      "maxzoom": 14
+    }
+  },
+  "layers": [
+    {
+      "id": "density",
+      "type": "heatmap",
+      "source": "city",
+      "layout": {
+        "heatmap-geometry-mode": "polygon"
+      },
+      "paint": {
+        "heatmap-radius": 9,
+        "heatmap-weight": 0.8,
+        "heatmap-color": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "heatmap-density"
+          ],
+          0,
+          "black",
+          1,
+          "white"
+        ]
+      },
+      "source-layer": "building"
+    }
+  ]
+}

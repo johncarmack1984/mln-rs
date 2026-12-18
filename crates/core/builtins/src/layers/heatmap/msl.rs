@@ -101,7 +101,13 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
 #endif
     const float val = weight * props.intensity * GAUSS_COEF * exp(d);
 
-    return half4(val, 1.0, 1.0, 1.0);
+    if (props.density_range > 0.0) {
+        float scaled = val / props.density_range;
+        float coarse = round(scaled * 255.0) / 255.0;
+        float fine = (scaled - coarse) * 32.0;
+        return half4(max(float4(coarse, -coarse, fine, -fine), float4(0.0)));
+    }
+    return half4(val, 0.0, 0.0, 0.0);
 }
 "#,
         )
@@ -145,9 +151,145 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
 
 half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
 
-    float t = image.sample(image_sampler, in.pos).r;
+    float4 heat = image.sample(image_sampler, in.pos);
+    float t = ubo.density_range > 0.0 ? ubo.density_range * ((heat.r - heat.g) + (heat.b - heat.a) / 32.0) : heat.r + heat.g + heat.b;
     float4 color = color_ramp.sample(color_ramp_sampler, float2(t, 0.5));
     return half4(color * ubo.opacity);
+}
+",
+    fast_math: true,
+};
+
+pub(crate) const HEATMAP_SHAPE: MslSource = MslSource {
+    vertex_main_function: "vertexMain",
+    fragment_main_function: "fragmentMain",
+    source: r"
+struct FragmentStage {
+    float4 position [[position, invariant]];
+    float4 edge;
+    float kind;
+};
+
+FragmentStage vertex vertexMain(thread const VertexStage v [[stage_in]] MLN_VERTEX_BINDINGS) {
+    device const HeatmapDrawableUBO& drawable = drawableVector[uboIndex];
+#ifdef HAS_UNIFORM_u_weight
+    float weight = props.weight;
+#else
+    float weight = unpack_mix_float(v.weight, drawable.weight_t);
+#endif
+#ifdef HAS_UNIFORM_u_radius
+    float radius = props.radius;
+#else
+    float radius = unpack_mix_float(v.radius, drawable.radius_t);
+#endif
+    float2 corner = float2(v.corner);
+    float2 startPos = float2(v.start_pos);
+    float2 endPos = float2(v.end_pos);
+    float2 pos = corner.x < 0.0 ? startPos : (corner.x > 0.0 ? endPos : float2(v.third_pos));
+#ifdef TERRAIN
+    float ele = corner.x < 0.0 ? v.ground_height.x : (corner.x > 0.0 ? v.ground_height.y : v.ground_height.z);
+#else
+    float ele = 0.0;
+#endif
+    float density = weight * props.intensity;
+    device const ProjectionUBO& projection = projectionVector[uboIndex];
+    float4 position;
+    float kind = abs(corner.y);
+    float4 edge = float4(0.0, 0.0, 0.0, density);
+    float2 shift = float2(0.0, 0.0);
+    if (corner.y != 0.0) {
+        float2 delta = endPos - startPos;
+        float side = sign(corner.y);
+#ifdef TERRAIN
+        // Express the projected slope in the horizontal plane of the kernel.
+        // Otherwise the strip can fold over itself on a steep descent.
+        if (v.ground_height.x != v.ground_height.y || v.ground_height.x != v.ground_height.z) {
+            float4 p = projectTileWithElevation(startPos, v.ground_height.x, projection);
+            float4 q = projectTileWithElevation(endPos, v.ground_height.y, projection);
+            float4 px = projectTileWithElevation(startPos + float2(16.0, 0.0), v.ground_height.x, projection);
+            float4 py = projectTileWithElevation(startPos + float2(0.0, 16.0), v.ground_height.x, projection);
+            float2 dx = px.xy * p.w - p.xy * px.w;
+            float2 dy = py.xy * p.w - p.xy * py.w;
+            float2 d = q.xy * p.w - p.xy * q.w;
+            float det = dx.x * dy.y - dx.y * dy.x;
+            if (abs(det) > 0.000001 && dot(d, d) > 0.0) {
+                delta = float2(d.x * dy.y - d.y * dy.x, dx.x * d.y - dx.y * d.x) * (16.0 / det);
+                if (abs(corner.y) < 3.0) {
+                    float4 r = projectTileWithElevation(float2(v.third_pos), v.ground_height.z, projection);
+                    float2 other = r.xy * p.w - p.xy * r.w;
+                    side *= sign((d.x * other.y - d.y * other.x) * det);
+                }
+            }
+        }
+#endif
+        float2 axis = normalize(delta);
+        float scale = drawable.extrude_scale;
+#ifdef PROJECTION_GLOBE
+        float midY = 0.5 * (startPos.y + endPos.y);
+        float radiansPerUnit = 6.28318530718 * projection.tile_mercator_coords.z * circumferenceRatioAtTileY(midY, projection);
+        scale = mix(scale, drawable.globe_extrude_scale / radiansPerUnit, projection.projection_transition);
+#endif
+        float sigma = max(radius, 1.0) * scale / 3.0;
+        float2 offset = (corner - sign(corner)) * 4.0;
+        bool isLine = corner.y >= 3.0;
+        if (isLine) { offset = float2(corner.x - sign(corner.x), corner.y - 5.0) * 2.0; }
+        shift = (axis * offset.x + float2(-axis.y, axis.x) * offset.y) * (max(radius, 1.0) / 3.0);
+        float2 ends = max(sign(float2(corner.x, -corner.x)), float2(0.0, 0.0)) * (length(delta) / sigma);
+        edge = float4(ends + float2(offset.x, -offset.x), offset.y, density);
+        if (!isLine) {
+            edge.z = abs(offset.y);
+            edge.w = -side * density;
+        }
+    }
+    float2 flatPos = pos + shift * drawable.extrude_scale;
+#ifdef PROJECTION_GLOBE
+    float3 sphere = projectToSphere(pos, pos, projection);
+    if (corner.y != 0.0) {
+        sphere = globeRotateVector(sphere, shift * drawable.globe_extrude_scale, projection);
+    }
+    position = interpolateProjection(flatPos, sphere, ele, projection);
+#else
+    position = projectTileWithElevation(flatPos, ele, projection);
+#endif
+    return {position, edge, kind};
+}
+
+float mass(float2 uv, texture2d<float> table, sampler s) {
+    float2 coord = (uv * 128.0 + 0.5) / 129.0;
+    float2 packedMass = table.sample(s, coord, level(0.0)).rg;
+    return dot(packedMass, float2(256.0, 1.0) / 1028.0);
+}
+
+float normalIntegral(float t, texture2d<float> table, sampler s) {
+    return sign(t) * (0.5 - 2.0 * mass(float2(1.0, abs(t) * 0.25), table, s));
+}
+
+float tail(float t, float h, float dt, float dh, texture2d<float> table, sampler s) {
+    bool atEnd = abs(t) + abs(h) < 0.001 * (abs(dt) + abs(dh));
+    float along = atEnd ? dt : t;
+    float across = atEnd ? abs(dh) : abs(h);
+    float u = abs(along) / max(abs(along) + across, 0.000001);
+    return sign(along) * mass(float2(u, h * 0.25), table, s);
+}
+
+half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
+    float4 edge = in.edge;
+    float density = edge.w;
+    float3 dx = dfdx(edge.xyz);
+    if (in.kind > 2.5) {
+        float along = normalIntegral(edge.x, integral, integral_sampler) + normalIntegral(edge.y, integral, integral_sampler);
+        density *= along * exp(-0.5 * edge.z * edge.z);
+    } else if (in.kind > 0.5) {
+        density *= tail(edge.x, edge.z, dx.x, dx.z, integral, integral_sampler) + tail(edge.y, edge.z, dx.y, dx.z, integral, integral_sampler);
+    }
+    if (props.density_range > 0.0) {
+        float scaled = density / props.density_range;
+        float coarse = round(scaled * 255.0) / 255.0;
+        float fine = (scaled - coarse) * 32.0;
+        return half4(max(float4(coarse, -coarse, fine, -fine), float4(0.0)));
+    }
+    float whole = round(density * 256.0) / 256.0;
+    return half4(0.0, whole, density - whole, 0.0);
 }
 ",
     fast_math: true,

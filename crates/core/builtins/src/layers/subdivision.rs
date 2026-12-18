@@ -38,7 +38,19 @@ pub(crate) fn subdivide_polygon(
     let points: Vec<Point<i16>> = polygon.iter().flatten().copied().collect();
     let triangles = tessellator.triangulate(polygon).to_vec();
     let outline = if outline { Some(polygon) } else { None };
-    subdivide_mesh(&points, &triangles, outline, true, canonical, granularity).0
+    subdivide_mesh(&points, &triangles, outline, true, Some(canonical), granularity).0
+}
+
+/// Splits a polygon and its outline at grid lines without extending the
+/// fill beyond its boundary. A heatmap needs both to cover the same area.
+pub(crate) fn subdivide_polygon_grid(
+    polygon: &GeometryCollection,
+    granularity: u32,
+    outline: bool,
+    tessellator: &mut Tessellator,
+) -> SubdividedPolygon {
+    let points: Vec<_> = polygon.iter().flatten().copied().collect();
+    subdivide_mesh(&points, tessellator.triangulate(polygon), outline.then_some(polygon), true, None, granularity).0
 }
 
 /// Splits `triangles`, indices into `points`, on a grid of `granularity`
@@ -54,7 +66,7 @@ pub(crate) fn subdivide_triangles(
     canonical: &CanonicalTileID,
     granularity: u32,
 ) -> (SubdividedPolygon, Vec<u32>) {
-    subdivide_mesh(points, triangles, None, false, canonical, granularity)
+    subdivide_mesh(points, triangles, None, false, Some(canonical), granularity)
 }
 
 /// The mesh of [`subdivide_triangles`], with the `outline` of the polygon
@@ -65,13 +77,12 @@ fn subdivide_mesh(
     triangles: &[[u32; 3]],
     outline: Option<&GeometryCollection>,
     share_points: bool,
-    canonical: &CanonicalTileID,
+    canonical: Option<&CanonicalTileID>,
     granularity: u32,
 ) -> (SubdividedPolygon, Vec<u32>) {
     let mut subdivider = Subdivider {
         vertices: Vec::new(),
         indices: HashMap::default(),
-        canonical: *canonical,
         granularity,
         cell_size: f64::from(EXTENT) / f64::from(granularity),
     };
@@ -106,9 +117,11 @@ fn subdivide_mesh(
     }
     let mut lines = outline.map(|polygon| subdivider.outline(polygon)).unwrap_or_default();
 
-    subdivider.move_off_pole_rows();
-    subdivider.add_pole_caps(&mut triangles);
-    if granularity >= 2 && canonical.z == 0 {
+    if let Some(tile) = canonical {
+        subdivider.move_off_pole_rows();
+        subdivider.add_pole_caps(&mut triangles, tile);
+    }
+    if granularity >= 2 && canonical.is_some_and(|tile| tile.z == 0) {
         let inside = |i: &u32| (0..=EXTENT).contains(&i32::from(subdivider.vertices[*i as usize].x));
         triangles.retain(|triangle| triangle.iter().all(inside));
         lines.retain(|line| line.iter().all(inside));
@@ -121,7 +134,6 @@ struct Subdivider {
     vertices: Vec<Point<i16>>,
     /// The index of the vertex at each position.
     indices: HashMap<u32, u32>,
-    canonical: CanonicalTileID,
     granularity: u32,
     cell_size: f64,
 }
@@ -319,10 +331,9 @@ impl Subdivider {
 
     /// On a tile at a pole, extends every triangle edge on the pole's edge
     /// of the tile to the pole, with a quad.
-    fn add_pole_caps(&mut self, triangles: &mut Vec<[u32; 3]>) {
-        let last_row = (1u32 << self.canonical.z) - 1;
-        let poles =
-            [(self.canonical.y == 0, 0, NORTH_POLE_Y), (self.canonical.y == last_row, EXTENT as i16, SOUTH_POLE_Y)];
+    fn add_pole_caps(&mut self, triangles: &mut Vec<[u32; 3]>, tile: &CanonicalTileID) {
+        let last_row = (1u32 << tile.z) - 1;
+        let poles = [(tile.y == 0, 0, NORTH_POLE_Y), (tile.y == last_row, EXTENT as i16, SOUTH_POLE_Y)];
         for i in 0..triangles.len() {
             let triangle = triangles[i];
             for (at_pole, edge_y, pole_y) in poles {

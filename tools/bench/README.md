@@ -130,6 +130,8 @@ its sizes are the ones it uses.
 | `micro/draw/heatmap/constant`                | What does drawing a month's earthquakes over the world as a heatmap of equal weights cost?                                                              |
 | `micro/draw/heatmap/data-driven`             | What does drawing a month's earthquakes over the world as a heatmap weighted by magnitude cost?                                                         |
 | `micro/draw/heatmap/globe`                   | What does drawing a month's earthquakes over the globe as a heatmap of equal weights cost?                                                              |
+| `micro/draw/heatmap/line`                    | What does drawing the density of a city's roads along their length cost?                                                                                |
+| `micro/draw/heatmap/polygon`                 | What does drawing the density of a city's building footprints with radii set by height cost?                                                            |
 | `micro/draw/symbol/icon`                     | What does drawing a city's points of interest as icons cost, those that collide hidden?                                                                 |
 | `micro/draw/symbol/text`                     | What does drawing a city's points of interest as haloed labels cost, those that collide hidden?                                                         |
 | `micro/draw/symbol/text-and-icon`            | What does drawing a city's points of interest as haloed labels led by their icon cost, those that collide hidden?                                       |

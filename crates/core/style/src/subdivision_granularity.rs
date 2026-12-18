@@ -40,6 +40,8 @@ pub struct SubdivisionGranularitySetting {
     pub line: SubdivisionGranularityExpression,
     pub tile: SubdivisionGranularityExpression,
     pub stencil: SubdivisionGranularityExpression,
+    /// Minimum cells per tile axis for geometry sampling the terrain at its vertices.
+    pub terrain: u32,
     /// Circle vertices per axis: 1, 3, 5 or 7.
     pub(crate) circle: u8,
 }
@@ -58,6 +60,7 @@ impl SubdivisionGranularitySetting {
             line: SubdivisionGranularityExpression::new(0, 0),
             tile: SubdivisionGranularityExpression::new(0, 0),
             stencil: SubdivisionGranularityExpression::new(0, 0),
+            terrain: 1,
             circle: 1,
         }
     }
@@ -70,6 +73,7 @@ impl SubdivisionGranularitySetting {
             line: SubdivisionGranularityExpression::new(512, 0),
             tile: SubdivisionGranularityExpression::new(128, 32),
             stencil: SubdivisionGranularityExpression::new(128, 1).with_surface_granularity(32),
+            terrain: 1,
             circle: 3,
         }
     }

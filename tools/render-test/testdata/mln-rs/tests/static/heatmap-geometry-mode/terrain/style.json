@@ -1,0 +1,121 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 300,
+      "height": 256,
+      "description": "The line and polygon agree with integrating point kernels every two pixels on a plateau 2000 m high, level with the camera\u2019s ground."
+    }
+  },
+  "zoom": 12,
+  "center": [
+    0,
+    0
+  ],
+  "sources": {
+    "shapes": {
+      "type": "geojson",
+      "tolerance": 0,
+      "data": {
+        "type": "FeatureCollection",
+        "features": [
+          {
+            "type": "Feature",
+            "properties": {
+              "weight": 0.62
+            },
+            "geometry": {
+              "type": "Polygon",
+              "coordinates": [
+                [
+                  [
+                    -0.017852783203125,
+                    0.012359619
+                  ],
+                  [
+                    -0.017852783203125,
+                    -0.0082397461
+                  ],
+                  [
+                    -0.0034332275390625,
+                    -0.0082397461
+                  ],
+                  [
+                    -0.0034332275390625,
+                    0.012359619
+                  ],
+                  [
+                    -0.017852783203125,
+                    0.012359619
+                  ]
+                ]
+              ]
+            }
+          },
+          {
+            "type": "Feature",
+            "properties": {
+              "weight": 0.56
+            },
+            "geometry": {
+              "type": "LineString",
+              "coordinates": [
+                [
+                  -0.0102996826171875,
+                  -0.0144195555
+                ],
+                [
+                  0.0171661376953125,
+                  0.0061798096
+                ]
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "dem": {
+      "type": "raster-dem",
+      "tiles": [
+        "local://tiles/plateau-2000.terrain.png"
+      ],
+      "tileSize": 256,
+      "maxzoom": 14
+    }
+  },
+  "layers": [
+    {
+      "id": "density",
+      "type": "heatmap",
+      "source": "shapes",
+      "layout": {
+        "heatmap-geometry-mode": "polygon"
+      },
+      "paint": {
+        "heatmap-weight": [
+          "get",
+          "weight"
+        ],
+        "heatmap-radius": 24,
+        "heatmap-color": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "heatmap-density"
+          ],
+          0,
+          "black",
+          1,
+          "white"
+        ]
+      }
+    }
+  ],
+  "terrain": {
+    "source": "dem"
+  },
+  "pitch": 48,
+  "bearing": 25
+}

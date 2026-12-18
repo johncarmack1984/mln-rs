@@ -25,12 +25,15 @@ fn clip_segment(
     true
 }
 
-/// Clips `lines` to the box `[x1, x2) × [y1, y2)`. A segment that crosses
-/// the box is cut where it meets an edge, so it can end on `x2` or `y2`.
-/// Consecutive clipped segments that meet are joined into one line, also
-/// across the input lines.
-#[must_use]
-pub(crate) fn clip_lines(lines: &GeometryCollection, x1: i16, y1: i16, x2: i16, y2: i16) -> GeometryCollection {
+/// Clips one segment to a half-open box. A crossing may end on either
+/// side, but a segment along the upper bound belongs to the next box.
+pub(crate) fn clip_to_box(
+    mut segment: [GeometryCoordinate; 2],
+    x1: i16,
+    y1: i16,
+    x2: i16,
+    y2: i16,
+) -> Option<[GeometryCoordinate; 2]> {
     let at_x = |x| {
         move |p0: GeometryCoordinate, p1: GeometryCoordinate| {
             GeometryCoordinate::new(x, intersect(p0.y, p1.y, x, p0.x, p1.x))
@@ -42,19 +45,25 @@ pub(crate) fn clip_lines(lines: &GeometryCollection, x1: i16, y1: i16, x2: i16, 
         }
     };
 
+    (clip_segment(&mut segment, |p| p.x >= x1, at_x(x1))
+        && clip_segment(&mut segment, |p| p.y >= y1, at_y(y1))
+        && clip_segment(&mut segment, |p| p.x < x2, at_x(x2))
+        && clip_segment(&mut segment, |p| p.y < y2, at_y(y2)))
+    .then_some(segment)
+}
+
+/// Clips `lines` to the box `[x1, x2) × [y1, y2)`. A segment that crosses
+/// the box is cut where it meets an edge, so it can end on `x2` or `y2`.
+/// Consecutive clipped segments that meet are joined into one line, also
+/// across the input lines.
+#[must_use]
+pub(crate) fn clip_lines(lines: &GeometryCollection, x1: i16, y1: i16, x2: i16, y2: i16) -> GeometryCollection {
     let mut clipped_lines = GeometryCollection::new();
     for line in lines.iter() {
         for segment in line.windows(2) {
-            let mut segment = [segment[0], segment[1]];
-            let inside = clip_segment(&mut segment, |p| p.x >= x1, at_x(x1))
-                && clip_segment(&mut segment, |p| p.y >= y1, at_y(y1))
-                && clip_segment(&mut segment, |p| p.x < x2, at_x(x2))
-                && clip_segment(&mut segment, |p| p.y < y2, at_y(y2));
-            if !inside {
+            let Some([p0, p1]) = clip_to_box([segment[0], segment[1]], x1, y1, x2, y2) else {
                 continue;
-            }
-
-            let [p0, p1] = segment;
+            };
             match clipped_lines.last_mut() {
                 Some(last) if last.last() == Some(&p0) => last.push(p1),
                 _ => clipped_lines.push(vec![p0, p1]),

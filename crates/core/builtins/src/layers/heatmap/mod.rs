@@ -10,6 +10,7 @@ mod hlsl;
 #[rustfmt::skip]
 mod msl;
 pub mod programs;
+mod shape;
 pub mod ubo;
 mod wgsl;
 

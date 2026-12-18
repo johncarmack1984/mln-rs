@@ -1,0 +1,184 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 384,
+      "height": 256,
+      "description": "Gaussian mass of rectangles with different radii and weights, including a hole, an overlap and a strip narrower than the radius. The rectangles cross tile boundaries. The interior of the high-intensity rectangle stays hot up to its edges."
+    }
+  },
+  "center": [
+    0,
+    0
+  ],
+  "zoom": 3,
+  "sources": {
+    "areas": {
+      "type": "geojson",
+      "tolerance": 0,
+      "data": {
+        "type": "FeatureCollection",
+        "features": [
+          {
+            "type": "Feature",
+            "properties": {
+              "radius": 30,
+              "weight": 0.16
+            },
+            "geometry": {
+              "type": "Polygon",
+              "coordinates": [
+                [
+                  [
+                    -13.18359375,
+                    7.5367643221
+                  ],
+                  [
+                    -13.18359375,
+                    -7.5367643221
+                  ],
+                  [
+                    2.28515625,
+                    -7.5367643221
+                  ],
+                  [
+                    2.28515625,
+                    7.5367643221
+                  ],
+                  [
+                    -13.18359375,
+                    7.5367643221
+                  ]
+                ],
+                [
+                  [
+                    -8.96484375,
+                    3.5134210456
+                  ],
+                  [
+                    -2.4609375,
+                    3.5134210456
+                  ],
+                  [
+                    -2.4609375,
+                    -3.5134210456
+                  ],
+                  [
+                    -8.96484375,
+                    -3.5134210456
+                  ],
+                  [
+                    -8.96484375,
+                    3.5134210456
+                  ]
+                ]
+              ]
+            }
+          },
+          {
+            "type": "Feature",
+            "properties": {
+              "radius": 18,
+              "weight": 1.0
+            },
+            "geometry": {
+              "type": "Polygon",
+              "coordinates": [
+                [
+                  [
+                    0.17578125,
+                    5.2660078828
+                  ],
+                  [
+                    0.17578125,
+                    -5.2660078828
+                  ],
+                  [
+                    8.61328125,
+                    -5.2660078828
+                  ],
+                  [
+                    8.61328125,
+                    5.2660078828
+                  ],
+                  [
+                    0.17578125,
+                    5.2660078828
+                  ]
+                ]
+              ]
+            }
+          },
+          {
+            "type": "Feature",
+            "properties": {
+              "radius": 24,
+              "weight": 0.225
+            },
+            "geometry": {
+              "type": "Polygon",
+              "coordinates": [
+                [
+                  [
+                    11.162109375,
+                    7.7980785314
+                  ],
+                  [
+                    11.162109375,
+                    -7.7980785314
+                  ],
+                  [
+                    11.689453125,
+                    -7.7980785314
+                  ],
+                  [
+                    11.689453125,
+                    7.7980785314
+                  ],
+                  [
+                    11.162109375,
+                    7.7980785314
+                  ]
+                ]
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "layers": [
+    {
+      "id": "density",
+      "type": "heatmap",
+      "source": "areas",
+      "layout": {
+        "heatmap-geometry-mode": "polygon"
+      },
+      "paint": {
+        "heatmap-intensity": 4,
+        "heatmap-radius": [
+          "get",
+          "radius"
+        ],
+        "heatmap-weight": [
+          "get",
+          "weight"
+        ],
+        "heatmap-color": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "heatmap-density"
+          ],
+          0,
+          "black",
+          1,
+          "white"
+        ]
+      }
+    }
+  ]
+}

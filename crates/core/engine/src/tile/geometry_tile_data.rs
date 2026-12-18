@@ -6,6 +6,7 @@ use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay::{Overlay, ShapeType};
 use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::i_float::int::point::IntPoint;
+use mln_style::constants::EXTENT;
 use mln_style::crs::WorldMapping;
 use mln_style::feature::{
     Feature, GeometryCollection, GeometryCoordinates, GeometryTileFeature, convert_geometry, signed_area,
@@ -22,13 +23,28 @@ use crate::tile::TileError;
 /// is closed.
 #[must_use]
 pub(crate) fn fixup_polygons(rings: &GeometryCollection) -> GeometryCollection {
+    overlay_rings(rings, OverlayRule::Subject)
+}
+
+/// Intersect a polygon with the tile proper. A hole that reaches a tile
+/// edge becomes part of the outline, and a concave polygon can split.
+#[must_use]
+pub fn clip_polygon_to_tile(rings: &GeometryCollection) -> GeometryCollection {
+    overlay_rings(rings, OverlayRule::Intersect)
+}
+
+fn overlay_rings(rings: &GeometryCollection, rule: OverlayRule) -> GeometryCollection {
     let mut overlay = Overlay::new(rings.iter().map(Vec::len).sum());
     for ring in rings.iter() {
         overlay.add_path_iter(ring.iter().map(|p| IntPoint::new(i32::from(p.x), i32::from(p.y))), ShapeType::Subject);
     }
 
+    if rule == OverlayRule::Intersect {
+        let corners = [(0, 0), (EXTENT, 0), (EXTENT, EXTENT), (0, EXTENT)];
+        overlay.add_path_iter(corners.into_iter().map(|(x, y)| IntPoint::new(x, y)), ShapeType::Clip);
+    }
     let mut result = GeometryCollection::new();
-    for shape in overlay.overlay(OverlayRule::Subject, FillRule::EvenOdd) {
+    for shape in overlay.overlay(rule, FillRule::EvenOdd) {
         for contour in shape {
             // The union's vertices lie within the input's bounding box, so
             // they fit an i16.

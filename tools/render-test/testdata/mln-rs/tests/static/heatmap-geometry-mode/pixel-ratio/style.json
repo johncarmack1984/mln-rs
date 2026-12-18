@@ -1,0 +1,128 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 256,
+      "height": 180,
+      "pixelRatio": 2,
+      "description": "Two overlapping rectangles at twice the pixel ratio. One has the minimum radius of one logical pixel."
+    }
+  },
+  "center": [
+    0,
+    0
+  ],
+  "zoom": 3,
+  "sources": {
+    "areas": {
+      "type": "geojson",
+      "tolerance": 0,
+      "data": {
+        "type": "FeatureCollection",
+        "features": [
+          {
+            "type": "Feature",
+            "properties": {
+              "radius": 1,
+              "weight": 0.45
+            },
+            "geometry": {
+              "type": "Polygon",
+              "coordinates": [
+                [
+                  [
+                    -8.876953125,
+                    6.0531612957
+                  ],
+                  [
+                    -8.876953125,
+                    -3.0746950724
+                  ],
+                  [
+                    2.197265625,
+                    -3.0746950724
+                  ],
+                  [
+                    2.197265625,
+                    6.0531612957
+                  ],
+                  [
+                    -8.876953125,
+                    6.0531612957
+                  ]
+                ]
+              ]
+            }
+          },
+          {
+            "type": "Feature",
+            "properties": {
+              "radius": 12,
+              "weight": 0.35
+            },
+            "geometry": {
+              "type": "Polygon",
+              "coordinates": [
+                [
+                  [
+                    -2.4609375,
+                    3.1624555302
+                  ],
+                  [
+                    -2.4609375,
+                    -5.6159858192
+                  ],
+                  [
+                    8.96484375,
+                    -5.6159858192
+                  ],
+                  [
+                    8.96484375,
+                    3.1624555302
+                  ],
+                  [
+                    -2.4609375,
+                    3.1624555302
+                  ]
+                ]
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "layers": [
+    {
+      "id": "density",
+      "type": "heatmap",
+      "source": "areas",
+      "layout": {
+        "heatmap-geometry-mode": "polygon"
+      },
+      "paint": {
+        "heatmap-radius": [
+          "get",
+          "radius"
+        ],
+        "heatmap-weight": [
+          "get",
+          "weight"
+        ],
+        "heatmap-color": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "heatmap-density"
+          ],
+          0,
+          "black",
+          1,
+          "white"
+        ]
+      }
+    }
+  ]
+}

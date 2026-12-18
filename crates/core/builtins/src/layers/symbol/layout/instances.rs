@@ -19,11 +19,11 @@ use mln_style::types::{
 
 use super::shaping::ShapedFeature;
 use super::{CutTransform, SymbolLayout, evaluate_size, feature_context};
+use crate::layers::clip_lines::clip_lines;
 use crate::layers::symbol::alignment::{Alignment, icon_rotation};
 use crate::layers::symbol::anchor::{Anchor, line_around, line_length, point_along};
 use crate::layers::symbol::anchors::{LineAnchor, LineLabel, center_anchor, line_anchors, line_anchors_where};
 use crate::layers::symbol::bucket::SortKeyRange;
-use crate::layers::symbol::clip_lines::clip_lines;
 use crate::layers::symbol::feature::SymbolFeature;
 use crate::layers::symbol::instance::{
     IconPart, Justification, LaidOutSymbol, SymbolInstance, SymbolInstancePools, SymbolQuadSet, TextPart, TextRuns,

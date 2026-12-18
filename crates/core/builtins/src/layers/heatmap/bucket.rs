@@ -11,6 +11,7 @@ use mln_style::geometry::Point;
 use mln_style::layers::heatmap_layer_properties::HeatmapPaintProperties;
 use mln_style::property::stage::PossiblyEvaluated;
 
+use super::shape::ShapeBucket;
 use crate::layers::segments::{Indexed, SegmentBase, add_point_quads};
 
 mln_engine::paint_property_binders!(
@@ -33,6 +34,7 @@ pub(crate) type HeatmapTextureLayoutVertex = HeatmapLayoutVertex;
 
 #[derive(Clone, Default, mln_wire::Wire)]
 pub(crate) struct HeatmapBucket {
+    pub(crate) shapes: Vec<ShapeBucket>,
     pub(crate) vertices: GeometryVec<HeatmapLayoutVertex>,
     /// The center of each vertex's point, which the upload keeps before the
     /// vertices move: where the heights of the ground under them are.
@@ -63,6 +65,9 @@ impl Bucket for HeatmapBucket {
     fn upload(&mut self, up: &mut Upload<'_>) {
         if up.caps().is_some() && !self.vertices.is_moved() {
             self.centers = self.vertices.data().iter().map(|vertex| point_center(vertex.a1)).collect();
+        }
+        for shapes in &mut self.shapes {
+            shapes.upload(up);
         }
         up.vec(&mut self.vertices);
         up.indexes(&mut self.triangles);

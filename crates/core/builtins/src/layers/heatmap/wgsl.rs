@@ -92,7 +92,13 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     let weight = in.weight;
 #endif
     let val = weight * props.intensity * GAUSS_COEF * exp(d);
-    return vec4<f32>(val, 1.0, 1.0, 1.0);
+    if (props.density_range > 0.0) {
+        let scaled = val / props.density_range;
+        let coarse = round(scaled * 255.0) / 255.0;
+        let fine = (scaled - coarse) * 32.0;
+        return max(vec4<f32>(coarse, -coarse, fine, -fine), vec4<f32>(0.0));
+    }
+    return vec4<f32>(val, 0.0, 0.0, 0.0);
 }
 ";
 
@@ -140,9 +146,151 @@ struct FragmentInput {
 
 @fragment
 fn main(in: FragmentInput) -> @location(0) vec4<f32> {
-    let t = textureSample(image, image_sampler, in.tex_coord).r;
+    let heat = textureSample(image, image_sampler, in.tex_coord);
+    let t = select(heat.r + heat.g + heat.b, ubo.density_range * ((heat.r - heat.g) + (heat.b - heat.a) / 32.0), ubo.density_range > 0.0);
     let color = textureSample(color_ramp, color_ramp_sampler, vec2<f32>(t, 0.5));
     return color * ubo.opacity;
+}
+",
+    ),
+    prelude: None,
+};
+
+pub(crate) const HEATMAP_SHAPE: WgslSource = WgslSource {
+    vertex: Some(
+        r"
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) edge: vec4<f32>,
+    @location(1) kind: f32,
+};
+
+@vertex
+fn main(in: VertexInput) -> VertexOutput {
+    var out: VertexOutput;
+    let drawable = drawableVector[globalIndex.value];
+#ifdef HAS_UNIFORM_u_weight
+    let weight = props.weight;
+#else
+    let weight = unpack_mix_float(in.weight, drawable.weight_t);
+#endif
+#ifdef HAS_UNIFORM_u_radius
+    let radius = props.radius;
+#else
+    let radius = unpack_mix_float(in.radius, drawable.radius_t);
+#endif
+    let corner = vec2<f32>(in.corner);
+    let startPos = vec2<f32>(in.start_pos);
+    let endPos = vec2<f32>(in.end_pos);
+    let pos = select(select(vec2<f32>(in.third_pos), endPos, corner.x > 0.0), startPos, corner.x < 0.0);
+#ifdef TERRAIN
+    let ele = select(select(in.ground_height.z, in.ground_height.y, corner.x > 0.0), in.ground_height.x, corner.x < 0.0);
+#else
+    let ele = 0.0;
+#endif
+    let density = weight * props.intensity;
+    let projection = projectionVector[globalIndex.value];
+    out.kind = abs(corner.y);
+    out.edge = vec4<f32>(0.0, 0.0, 0.0, density);
+    var shift = vec2<f32>(0.0, 0.0);
+    if (corner.y != 0.0) {
+        var delta = endPos - startPos;
+        var side = sign(corner.y);
+#ifdef TERRAIN
+        // Express the projected slope in the horizontal plane of the kernel.
+        // Otherwise the strip can fold over itself on a steep descent.
+        if (in.ground_height.x != in.ground_height.y || in.ground_height.x != in.ground_height.z) {
+            let p = projectTileWithElevation(startPos, in.ground_height.x, projection);
+            let q = projectTileWithElevation(endPos, in.ground_height.y, projection);
+            let px = projectTileWithElevation(startPos + vec2<f32>(16.0, 0.0), in.ground_height.x, projection);
+            let py = projectTileWithElevation(startPos + vec2<f32>(0.0, 16.0), in.ground_height.x, projection);
+            let dx = px.xy * p.w - p.xy * px.w;
+            let dy = py.xy * p.w - p.xy * py.w;
+            let d = q.xy * p.w - p.xy * q.w;
+            let det = dx.x * dy.y - dx.y * dy.x;
+            if (abs(det) > 0.000001 && dot(d, d) > 0.0) {
+                delta = vec2<f32>(d.x * dy.y - d.y * dy.x, dx.x * d.y - dx.y * d.x) * (16.0 / det);
+                if (abs(corner.y) < 3.0) {
+                    let r = projectTileWithElevation(vec2<f32>(in.third_pos), in.ground_height.z, projection);
+                    let other = r.xy * p.w - p.xy * r.w;
+                    side *= sign((d.x * other.y - d.y * other.x) * det);
+                }
+            }
+        }
+#endif
+        let axis = normalize(delta);
+        var scale = drawable.extrude_scale;
+#ifdef PROJECTION_GLOBE
+        let midY = 0.5 * (startPos.y + endPos.y);
+        let radiansPerUnit = 6.28318530718 * projection.tile_mercator_coords.z * circumferenceRatioAtTileY(midY, projection);
+        scale = mix(scale, drawable.globe_extrude_scale / radiansPerUnit, projection.projection_transition);
+#endif
+        let sigma = max(radius, 1.0) * scale / 3.0;
+        var offset = (corner - sign(corner)) * 4.0;
+        let isLine = corner.y >= 3.0;
+        if (isLine) { offset = vec2<f32>(corner.x - sign(corner.x), corner.y - 5.0) * 2.0; }
+        shift = (axis * offset.x + vec2<f32>(-axis.y, axis.x) * offset.y) * (max(radius, 1.0) / 3.0);
+        let ends = max(sign(vec2<f32>(corner.x, -corner.x)), vec2<f32>(0.0, 0.0)) * (length(delta) / sigma);
+        out.edge = vec4<f32>(ends + vec2<f32>(offset.x, -offset.x), offset.y, density);
+        if (!isLine) {
+            out.edge.z = abs(offset.y);
+            out.edge.w = -side * density;
+        }
+    }
+    let flatPos = pos + shift * drawable.extrude_scale;
+#ifdef PROJECTION_GLOBE
+    var sphere = projectToSphere(pos, pos, projection);
+    if (corner.y != 0.0) {
+        sphere = globeRotateVector(sphere, shift * drawable.globe_extrude_scale, projection);
+    }
+    out.position = interpolateProjection(flatPos, sphere, ele, projection);
+#else
+    out.position = projectTileWithElevation(flatPos, ele, projection);
+#endif
+    return out;
+}
+",
+    ),
+    fragment: Some(
+        r"
+fn mass(uv: vec2<f32>) -> f32 {
+    let coord = (uv * 128.0 + 0.5) / 129.0;
+    let packedMass = textureSampleLevel(integral, integral_sampler, coord, 0.0).rg;
+    return dot(packedMass, vec2<f32>(256.0, 1.0) / 1028.0);
+}
+
+fn normalIntegral(t: f32) -> f32 {
+    return sign(t) * (0.5 - 2.0 * mass(vec2<f32>(1.0, abs(t) * 0.25)));
+}
+
+fn tail(t: f32, h: f32, dt: f32, dh: f32) -> f32 {
+    // At an endpoint the angle is undefined. Take the limit from the
+    // right, consistent with the rasterizer including left edges.
+    let atEnd = abs(t) + abs(h) < 0.001 * (abs(dt) + abs(dh));
+    let along = select(t, dt, atEnd);
+    let across = select(abs(h), abs(dh), atEnd);
+    let u = abs(along) / max(abs(along) + across, 0.000001);
+    return sign(along) * mass(vec2<f32>(u, h * 0.25));
+}
+
+@fragment
+fn main(@location(0) edge: vec4<f32>, @location(1) kind: f32) -> @location(0) vec4<f32> {
+    var density = edge.w;
+    let dx = dpdx(edge.xyz);
+    if (kind > 2.5) {
+        let along = normalIntegral(edge.x) + normalIntegral(edge.y);
+        density *= along * exp(-0.5 * edge.z * edge.z);
+    } else if (kind > 0.5) {
+        density *= tail(edge.x, edge.z, dx.x, dx.z) + tail(edge.y, edge.z, dx.y, dx.z);
+    }
+    if (props.density_range > 0.0) {
+        let scaled = density / props.density_range;
+        let coarse = round(scaled * 255.0) / 255.0;
+        let fine = (scaled - coarse) * 32.0;
+        return max(vec4<f32>(coarse, -coarse, fine, -fine), vec4<f32>(0.0));
+    }
+    let whole = round(density * 256.0) / 256.0;
+    return vec4<f32>(0.0, whole, density - whole, 0.0);
 }
 ",
     ),

@@ -99,7 +99,13 @@ float4 main(Varyings input) : SV_Target {
 #endif
     float val = weight * props.intensity * GAUSS_COEF * exp(d);
 
-    return float4(val, 1.0, 1.0, 1.0);
+    if (props.density_range > 0.0) {
+        float scaled = val / props.density_range;
+        float coarse = round(scaled * 255.0) / 255.0;
+        float fine = (scaled - coarse) * 32.0;
+        return max(float4(coarse, -coarse, fine, -fine), float4(0.0, 0.0, 0.0, 0.0));
+    }
+    return float4(val, 0.0, 0.0, 0.0);
 }
 "],
 };
@@ -129,9 +135,142 @@ Varyings main(VertexInput input) {
 "],
     fragment: &[r"
 float4 main(Varyings input) : SV_Target {
-    float t = image_texture.Sample(image_sampler, input.pos).r;
+    float4 heat = image_texture.Sample(image_sampler, input.pos);
+    float t = ubo.density_range > 0.0 ? ubo.density_range * ((heat.r - heat.g) + (heat.b - heat.a) / 32.0) : heat.r + heat.g + heat.b;
     float4 color = color_ramp_texture.Sample(color_ramp_sampler, float2(t, 0.5));
     return color * ubo.opacity;
+}
+"],
+};
+
+pub(crate) const HEATMAP_SHAPE: HlslSource = HlslSource {
+    shared: r"
+struct Varyings {
+    float4 position : SV_Position;
+    float4 edge : TEXCOORD0;
+    float kind : TEXCOORD1;
+};
+",
+    vertex: &[r"
+Varyings main(VertexInput input) {
+    Varyings output = (Varyings)0;
+#ifdef HAS_UNIFORM_u_weight
+    float weight = props.weight;
+#else
+    float weight = unpack_mix_float(input.a_weight, drawableVector[ubo_index].weight_t);
+#endif
+#ifdef HAS_UNIFORM_u_radius
+    float radius = props.radius;
+#else
+    float radius = unpack_mix_float(input.a_radius, drawableVector[ubo_index].radius_t);
+#endif
+    float2 corner = float2(input.a_corner);
+    float2 startPos = float2(input.a_start_pos);
+    float2 endPos = float2(input.a_end_pos);
+    float2 pos = corner.x < 0.0 ? startPos : (corner.x > 0.0 ? endPos : float2(input.a_third_pos));
+#ifdef TERRAIN
+    float ele = corner.x < 0.0 ? input.a_ground_height.x : (corner.x > 0.0 ? input.a_ground_height.y : input.a_ground_height.z);
+#else
+    float ele = 0.0;
+#endif
+    float density = weight * props.intensity;
+    output.kind = abs(corner.y);
+    output.edge = float4(0.0, 0.0, 0.0, density);
+    float2 shift = float2(0.0, 0.0);
+    if (corner.y != 0.0) {
+        float2 delta = endPos - startPos;
+        float side = sign(corner.y);
+#ifdef TERRAIN
+        // Express the projected slope in the horizontal plane of the kernel.
+        // Otherwise the strip can fold over itself on a steep descent.
+        if (input.a_ground_height.x != input.a_ground_height.y || input.a_ground_height.x != input.a_ground_height.z) {
+            float4 p = projectTileWithElevation(startPos, input.a_ground_height.x);
+            float4 q = projectTileWithElevation(endPos, input.a_ground_height.y);
+            float4 px = projectTileWithElevation(startPos + float2(16.0, 0.0), input.a_ground_height.x);
+            float4 py = projectTileWithElevation(startPos + float2(0.0, 16.0), input.a_ground_height.x);
+            float2 dx = px.xy * p.w - p.xy * px.w;
+            float2 dy = py.xy * p.w - p.xy * py.w;
+            float2 d = q.xy * p.w - p.xy * q.w;
+            float det = dx.x * dy.y - dx.y * dy.x;
+            if (abs(det) > 0.000001 && dot(d, d) > 0.0) {
+                delta = float2(d.x * dy.y - d.y * dy.x, dx.x * d.y - dx.y * d.x) * (16.0 / det);
+                if (abs(corner.y) < 3.0) {
+                    float4 r = projectTileWithElevation(float2(input.a_third_pos), input.a_ground_height.z);
+                    float2 other = r.xy * p.w - p.xy * r.w;
+                    side *= sign((d.x * other.y - d.y * other.x) * det);
+                }
+            }
+        }
+#endif
+        float2 axis = normalize(delta);
+        float scale = drawableVector[ubo_index].extrude_scale;
+#ifdef PROJECTION_GLOBE
+        float midY = 0.5 * (startPos.y + endPos.y);
+        float radiansPerUnit = 6.28318530718 * MLN_PROJECTION.tile_mercator_coords.z * circumferenceRatioAtTileY(midY);
+        scale = lerp(scale, drawableVector[ubo_index].globe_extrude_scale / radiansPerUnit, MLN_PROJECTION.projection_transition);
+#endif
+        float sigma = max(radius, 1.0) * scale / 3.0;
+        float2 offset = (corner - sign(corner)) * 4.0;
+        bool isLine = corner.y >= 3.0;
+        if (isLine) { offset = float2(corner.x - sign(corner.x), corner.y - 5.0) * 2.0; }
+        shift = (axis * offset.x + float2(-axis.y, axis.x) * offset.y) * (max(radius, 1.0) / 3.0);
+        float2 ends = max(sign(float2(corner.x, -corner.x)), float2(0.0, 0.0)) * (length(delta) / sigma);
+        output.edge = float4(ends + float2(offset.x, -offset.x), offset.y, density);
+        if (!isLine) {
+            output.edge.z = abs(offset.y);
+            output.edge.w = -side * density;
+        }
+    }
+    float2 flatPos = pos + shift * drawableVector[ubo_index].extrude_scale;
+#ifdef PROJECTION_GLOBE
+    float3 sphere = projectToSphere(pos, pos);
+    if (corner.y != 0.0) {
+        sphere = globeRotateVector(sphere, shift * drawableVector[ubo_index].globe_extrude_scale);
+    }
+    output.position = interpolateProjection(flatPos, sphere, ele);
+#else
+    output.position = projectTileWithElevation(flatPos, ele);
+#endif
+    return output;
+}
+"],
+    fragment: &[r"
+float mass(float2 uv) {
+    float2 coord = (uv * 128.0 + 0.5) / 129.0;
+    float2 packedMass = integral_texture.SampleLevel(integral_sampler, coord, 0.0).rg;
+    return dot(packedMass, float2(256.0, 1.0) / 1028.0);
+}
+
+float normalIntegral(float t) {
+    return sign(t) * (0.5 - 2.0 * mass(float2(1.0, abs(t) * 0.25)));
+}
+
+float tail(float t, float h, float dt, float dh) {
+    bool atEnd = abs(t) + abs(h) < 0.001 * (abs(dt) + abs(dh));
+    float along = atEnd ? dt : t;
+    float across = atEnd ? abs(dh) : abs(h);
+    float u = abs(along) / max(abs(along) + across, 0.000001);
+    return sign(along) * mass(float2(u, h * 0.25));
+}
+
+float4 main(Varyings input) : SV_Target {
+    float4 edge = input.edge;
+    float density = edge.w;
+    float3 dx = ddx(edge.xyz);
+    if (input.kind > 2.5) {
+        float along = normalIntegral(edge.x) + normalIntegral(edge.y);
+        density *= along * exp(-0.5 * edge.z * edge.z);
+    } else if (input.kind > 0.5) {
+        density *= tail(edge.x, edge.z, dx.x, dx.z) + tail(edge.y, edge.z, dx.y, dx.z);
+    }
+    if (props.density_range > 0.0) {
+        float scaled = density / props.density_range;
+        float coarse = round(scaled * 255.0) / 255.0;
+        float fine = (scaled - coarse) * 32.0;
+        return max(float4(coarse, -coarse, fine, -fine), float4(0.0, 0.0, 0.0, 0.0));
+    }
+    float whole = round(density * 256.0) / 256.0;
+    return float4(0.0, whole, density - whole, 0.0);
 }
 "],
 };

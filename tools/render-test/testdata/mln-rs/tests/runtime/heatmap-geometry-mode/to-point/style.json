@@ -1,0 +1,202 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 384,
+      "height": 256,
+      "description": "Switching to point mode draws each vertex, including the closing coordinate of the ring.",
+      "operations": [
+        [
+          "wait"
+        ],
+        [
+          "setLayoutProperty",
+          "density",
+          "heatmap-geometry-mode",
+          "point"
+        ],
+        [
+          "wait"
+        ]
+      ]
+    }
+  },
+  "center": [
+    0,
+    0
+  ],
+  "zoom": 3,
+  "sources": {
+    "features": {
+      "type": "geojson",
+      "tolerance": 0,
+      "data": {
+        "type": "FeatureCollection",
+        "features": [
+          {
+            "type": "Feature",
+            "properties": {
+              "r": 24,
+              "w": 0.6
+            },
+            "geometry": {
+              "type": "Polygon",
+              "coordinates": [
+                [
+                  [
+                    -12.65625,
+                    7.4496242602
+                  ],
+                  [
+                    -12.65625,
+                    -4.2149431414
+                  ],
+                  [
+                    -4.21875,
+                    -4.2149431414
+                  ],
+                  [
+                    -4.21875,
+                    7.4496242602
+                  ],
+                  [
+                    -12.65625,
+                    7.4496242602
+                  ]
+                ]
+              ]
+            }
+          },
+          {
+            "type": "Feature",
+            "properties": {
+              "r": 18,
+              "w": 0.55
+            },
+            "geometry": {
+              "type": "LineString",
+              "coordinates": [
+                [
+                  -14.765625,
+                  0.0
+                ],
+                [
+                  9.228515625,
+                  0.0
+                ]
+              ]
+            }
+          },
+          {
+            "type": "Feature",
+            "properties": {
+              "r": 12,
+              "w": 0.4
+            },
+            "geometry": {
+              "type": "LineString",
+              "coordinates": [
+                [
+                  0.0,
+                  7.0136679276
+                ],
+                [
+                  0.0,
+                  -7.0136679276
+                ]
+              ]
+            }
+          },
+          {
+            "type": "Feature",
+            "properties": {
+              "r": 30,
+              "w": 0.7
+            },
+            "geometry": {
+              "type": "LineString",
+              "coordinates": [
+                [
+                  3.69140625,
+                  -7.3624668655
+                ],
+                [
+                  12.3046875,
+                  4.9158328013
+                ]
+              ]
+            }
+          },
+          {
+            "type": "Feature",
+            "properties": {
+              "r": 36,
+              "w": 1.5
+            },
+            "geometry": {
+              "type": "Point",
+              "coordinates": [
+                10.8984375,
+                4.2149431414
+              ]
+            }
+          },
+          {
+            "type": "Feature",
+            "properties": {
+              "r": 36,
+              "w": 2.2
+            },
+            "geometry": {
+              "type": "LineString",
+              "coordinates": [
+                [
+                  3.955078125,
+                  7.1881008712
+                ],
+                [
+                  4.306640625,
+                  7.1881008712
+                ]
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "layers": [
+    {
+      "id": "density",
+      "type": "heatmap",
+      "source": "features",
+      "layout": {
+        "heatmap-geometry-mode": "line"
+      },
+      "paint": {
+        "heatmap-intensity": 0.8,
+        "heatmap-radius": [
+          "get",
+          "r"
+        ],
+        "heatmap-weight": [
+          "get",
+          "w"
+        ],
+        "heatmap-color": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "heatmap-density"
+          ],
+          0,
+          "black",
+          1,
+          "white"
+        ]
+      }
+    }
+  ]
+}

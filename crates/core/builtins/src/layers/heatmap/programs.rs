@@ -2,8 +2,10 @@
 
 use mln_engine::draw::POS;
 use mln_engine::draw::ground::GROUND_HEIGHT;
-use mln_gfx::gfx_types::AttributeDataType::Float2;
-use mln_gfx::shaders::program::{Attribute, Program, ProgramBuffer, ProgramTexture, Projection, Property, Stages};
+use mln_gfx::gfx_types::AttributeDataType::{Float2, Float3, Short2};
+use mln_gfx::shaders::program::{
+    Attribute, Program, ProgramBuffer, ProgramTexture, Projection, Property, Stages, Variants,
+};
 use mln_gfx::shaders::source::Sources;
 
 use super::ubo::{HeatmapDrawableUBO, HeatmapEvaluatedPropsUBO, HeatmapTexturePropsUBO};
@@ -82,4 +84,26 @@ pub static HEATMAP_TEXTURE: Program = Program {
         .glsl(&glsl::HEATMAP_TEXTURE)
         .spirv(mln_gfx::include_spirv!("../../spirv/HeatmapTextureShader.br"))
         .glsl_es(&glsl::HEATMAP_TEXTURE_ES),
+};
+
+pub static HEATMAP_SHAPE: Program = Program {
+    name: "HeatmapShapeShader",
+    attributes: &[Attribute::new("corner", Short2)],
+    instance_attributes: &[
+        Attribute::new("start_pos", Short2),
+        Attribute::new("end_pos", Short2),
+        Attribute::new("third_pos", Short2),
+        Attribute::new("weight", Float2),
+        Attribute::new("radius", Float2),
+        Attribute::new("ground_height", Float3).only_in(Variants::Standing),
+    ],
+    textures: &[ProgramTexture::new("integral", Stages::Fragment)],
+    sources: Sources::NONE
+        .wgsl(&wgsl::HEATMAP_SHAPE)
+        .msl(&msl::HEATMAP_SHAPE)
+        .hlsl(&hlsl::HEATMAP_SHAPE)
+        .glsl(&glsl::HEATMAP_SHAPE)
+        .spirv(mln_gfx::include_spirv!("../../spirv/HeatmapShapeShader.br"))
+        .glsl_es(&glsl::HEATMAP_SHAPE_ES),
+    ..HEATMAP
 };

@@ -21,7 +21,7 @@ uniform_block! {
         pub weight: f32,
         pub radius: f32,
         pub intensity: f32,
-        pub padding: f32,
+        pub density_range: f32,
     }
 }
 
@@ -30,7 +30,7 @@ uniform_block! {
     pub struct HeatmapTexturePropsUBO {
         pub matrix: [f32; 4 * 4],
         pub opacity: f32,
-        pub pad1: f32,
+        pub density_range: f32,
         pub pad2: f32,
         pub pad3: f32,
     }

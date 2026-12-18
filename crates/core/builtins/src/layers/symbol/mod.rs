@@ -1,7 +1,7 @@
 //! The symbol layer type's render half: its layer (`layer`), the layout that
 //! turns a tile's features into labels and icons (`layout`, `feature`,
 //! `instance`), the anchors, lines and quads it places them along
-//! (`anchors`, `anchor`, `check_max_angle`, `clip_lines`, `merge_lines`,
+//! (`anchors`, `anchor`, `check_max_angle`, `merge_lines`,
 //! `quads`) and a polygon's label point (`polylabel`), its bucket
 //! (`bucket`), the projections that draw and place them (`projection`), its
 //! part of placement, which decides which symbols show (`placement`), and its
@@ -13,7 +13,6 @@ pub(crate) mod anchor;
 pub(crate) mod anchors;
 pub(crate) mod bucket;
 pub(crate) mod check_max_angle;
-pub(crate) mod clip_lines;
 pub(crate) mod feature;
 #[rustfmt::skip]
 mod glsl;

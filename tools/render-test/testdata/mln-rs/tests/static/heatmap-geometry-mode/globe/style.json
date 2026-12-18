@@ -1,0 +1,173 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 300,
+      "height": 256,
+      "description": "The line and polygon agree with integrating point kernels every two pixels on the sphere. The opposite side of the globe contributes no heat."
+    }
+  },
+  "zoom": 1,
+  "center": [
+    0,
+    0
+  ],
+  "sources": {
+    "shapes": {
+      "type": "geojson",
+      "tolerance": 0,
+      "data": {
+        "type": "FeatureCollection",
+        "features": [
+          {
+            "type": "Feature",
+            "properties": {
+              "weight": 0.62,
+              "radius": 24
+            },
+            "geometry": {
+              "type": "Polygon",
+              "coordinates": [
+                [
+                  [
+                    -36.5625,
+                    24.5271348226
+                  ],
+                  [
+                    -36.5625,
+                    -16.6361918784
+                  ],
+                  [
+                    -7.03125,
+                    -16.6361918784
+                  ],
+                  [
+                    -7.03125,
+                    24.5271348226
+                  ],
+                  [
+                    -36.5625,
+                    24.5271348226
+                  ]
+                ]
+              ]
+            }
+          },
+          {
+            "type": "Feature",
+            "properties": {
+              "weight": 0.56,
+              "radius": 60
+            },
+            "geometry": {
+              "type": "LineString",
+              "coordinates": [
+                [
+                  -21.09375,
+                  -28.304380683
+                ],
+                [
+                  35.15625,
+                  12.5545635286
+                ]
+              ]
+            }
+          },
+          {
+            "type": "Feature",
+            "properties": {
+              "weight": 1,
+              "radius": 24
+            },
+            "geometry": {
+              "type": "Polygon",
+              "coordinates": [
+                [
+                  [
+                    158.203125,
+                    21.9430455334
+                  ],
+                  [
+                    158.203125,
+                    -19.3111433551
+                  ],
+                  [
+                    171.5625,
+                    -19.3111433551
+                  ],
+                  [
+                    171.5625,
+                    21.9430455334
+                  ],
+                  [
+                    158.203125,
+                    21.9430455334
+                  ]
+                ]
+              ]
+            }
+          },
+          {
+            "type": "Feature",
+            "properties": {
+              "weight": 1,
+              "radius": 60
+            },
+            "geometry": {
+              "type": "LineString",
+              "coordinates": [
+                [
+                  157.5,
+                  -28.304380683
+                ],
+                [
+                  171.5625,
+                  -28.304380683
+                ]
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "layers": [
+    {
+      "id": "density",
+      "type": "heatmap",
+      "source": "shapes",
+      "layout": {
+        "heatmap-geometry-mode": "polygon"
+      },
+      "paint": {
+        "heatmap-weight": [
+          "get",
+          "weight"
+        ],
+        "heatmap-radius": [
+          "get",
+          "radius"
+        ],
+        "heatmap-color": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "heatmap-density"
+          ],
+          0,
+          "black",
+          1,
+          "white"
+        ]
+      }
+    }
+  ],
+  "projection": {
+    "type": "globe"
+  },
+  "sky": {
+    "atmosphere-blend": 0
+  }
+}

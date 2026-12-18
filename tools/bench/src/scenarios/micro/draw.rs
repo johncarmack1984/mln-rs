@@ -95,6 +95,18 @@ scenarios! {
         heatmap_data_driven => Case::earthquakes(|_| heatmap(&json!(["interpolate", ["linear"], ["get", "mag"], 0, 0, 6, 1])));
     "micro/draw/heatmap/globe", "What does drawing a month's earthquakes over the globe as a heatmap of equal weights cost?",
         heatmap_globe => Case::earthquakes_on_globe(|_| heatmap(&json!(1)));
+    "micro/draw/heatmap/line", "What does drawing the density of a city's roads along their length cost?",
+        heatmap_line => Case::street(|_| json!({
+            "id": "layer", "type": "heatmap", "source": "openmaptiles", "source-layer": "transportation",
+            "layout": { "heatmap-geometry-mode": "line" },
+            "paint": { "heatmap-radius": 12, "heatmap-weight": 0.2 },
+        }));
+    "micro/draw/heatmap/polygon", "What does drawing the density of a city's building footprints with radii set by height cost?",
+        heatmap_polygon => Case::street(|_| json!({
+            "id": "layer", "type": "heatmap", "source": "openmaptiles", "source-layer": "building",
+            "layout": { "heatmap-geometry-mode": "polygon" },
+            "paint": { "heatmap-radius": ["interpolate", ["linear"], ["coalesce", ["get", "render_height"], 0], 0, 6, 60, 24] },
+        }));
     "micro/draw/symbol/icon", "What does drawing a city's points of interest as icons cost, those that collide hidden?",
         symbol_icon => Case::street(|_| json!({
             "id": "layer", "type": "symbol", "source": "openmaptiles", "source-layer": "poi",

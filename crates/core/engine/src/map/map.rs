@@ -840,6 +840,16 @@ impl Map {
         self.follow_terrain();
 
         self.update_id = self.update_id.next();
+        let mut subdivision_granularity = if self.transform.state().view().is_globe() {
+            self.style.projection().subdivision_granularity()
+        } else {
+            SubdivisionGranularitySetting::none()
+        };
+        if self.terrain_applies() {
+            // Standing geometry samples heights at vertices. Keep samples
+            // at most one 16th of a tile apart along either axis.
+            subdivision_granularity.terrain = 16;
+        }
         let params = UpdateParameters {
             style_loaded: self.style_loaded(),
             mode: self.mode,
@@ -864,12 +874,7 @@ impl Map {
             elevation: self.elevation.clone(),
             tile_lod_zoom_tolerance: self.tile.lod_zoom_tolerance,
             tile_lod_zoom_shift: self.tile.lod_zoom_shift,
-            // Crossing to or from plain Mercator re-lays a source's tiles out.
-            subdivision_granularity: if self.transform.state().view().is_globe() {
-                self.style.projection().subdivision_granularity()
-            } else {
-                SubdivisionGranularitySetting::none()
-            },
+            subdivision_granularity,
             image_frames: Arc::clone(&self.image_frames),
             host_expression_epochs: Arc::clone(&self.host_expression_epochs),
         };

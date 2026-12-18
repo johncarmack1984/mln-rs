@@ -369,7 +369,7 @@ impl<'a, T: StyleLayerType> BuildCx<'a, T> {
         self.first_load
     }
 
-    /// How finely geometry splits to follow the globe's curve.
+    /// How finely geometry splits to follow the globe and terrain.
     #[must_use]
     pub fn subdivision_granularity(&self) -> SubdivisionGranularitySetting {
         self.parameters.subdivision_granularity

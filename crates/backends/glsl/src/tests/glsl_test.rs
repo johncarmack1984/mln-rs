@@ -547,6 +547,7 @@ fn the_programs_fit_a_shader() {
             program.name,
             "CircleGridShader"
                 | "HeatmapGridShader"
+                | "HeatmapShapeShader"
                 | "FillExtrusionGroundOcclusionShader"
                 | "FillExtrusionInstancedShader"
                 | "FillExtrusionPatternInstancedShader"

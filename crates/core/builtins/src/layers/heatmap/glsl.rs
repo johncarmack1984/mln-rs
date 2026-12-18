@@ -121,7 +121,14 @@ void main() {
 #endif
     float val = weight * props.intensity * GAUSS_COEF * exp(d);
 
-    fragColor = vec4(val, 1.0, 1.0, 1.0);
+    if (props.density_range > 0.0) {
+        highp float scaled = val / props.density_range;
+        highp float coarse = round(scaled * 255.0) / 255.0;
+        highp float fine = (scaled - coarse) * 32.0;
+        fragColor = max(vec4(coarse, -coarse, fine, -fine), 0.0);
+    } else {
+        fragColor = vec4(val, 0.0, 0.0, 0.0);
+    }
 }
 ";
 
@@ -158,7 +165,8 @@ void main() {
 MLN_LOC(0) in highp vec2 v_pos;
 
 void main() {
-    float t = texture(u_image, v_pos).r;
+    highp vec4 heat = texture(u_image, v_pos);
+    float t = ubo.density_range > 0.0 ? ubo.density_range * ((heat.r - heat.g) + (heat.b - heat.a) / 32.0) : heat.r + heat.g + heat.b;
     vec4 color = texture(u_color_ramp, vec2(t, 0.5));
     fragColor = color * ubo.opacity;
 }
@@ -166,3 +174,133 @@ void main() {
 };
 
 pub(crate) const HEATMAP_TEXTURE_ES: GlslEsSource = HEATMAP_TEXTURE.es(&GlslEsDeclarations::DEFAULT);
+
+pub(crate) const HEATMAP_SHAPE: GlslSource = GlslSource {
+    vertex: r"
+MLN_LOC(0) out highp vec4 v_edge;
+MLN_LOC(1) out highp float v_kind;
+void main() {
+    highp float weight;
+#if defined(HAS_UNIFORM_u_weight)
+    weight = props.weight;
+#else
+    weight = unpack_mix_float(a_weight, MLN_ELEM(drawableVector).weight_t);
+#endif
+    highp float radius;
+#if defined(HAS_UNIFORM_u_radius)
+    radius = props.radius;
+#else
+    radius = unpack_mix_float(a_radius, MLN_ELEM(drawableVector).radius_t);
+#endif
+    highp vec2 corner = vec2(a_corner);
+    highp vec2 startPos = vec2(a_start_pos);
+    highp vec2 endPos = vec2(a_end_pos);
+    highp vec2 pos = corner.x < 0.0 ? startPos : (corner.x > 0.0 ? endPos : vec2(a_third_pos));
+#ifdef TERRAIN
+    highp float ele = corner.x < 0.0 ? a_ground_height.x : (corner.x > 0.0 ? a_ground_height.y : a_ground_height.z);
+#else
+    highp float ele = 0.0;
+#endif
+    highp float density = weight * props.intensity;
+    v_kind = abs(corner.y);
+    v_edge = vec4(0.0, 0.0, 0.0, density);
+    highp vec2 shift = vec2(0.0, 0.0);
+    if (corner.y != 0.0) {
+        highp vec2 delta = endPos - startPos;
+        highp float side = sign(corner.y);
+#ifdef TERRAIN
+        // Express the projected slope in the horizontal plane of the kernel.
+        // Otherwise the strip can fold over itself on a steep descent.
+        if (a_ground_height.x != a_ground_height.y || a_ground_height.x != a_ground_height.z) {
+            highp vec4 p = projectTileWithElevation(startPos, a_ground_height.x);
+            highp vec4 q = projectTileWithElevation(endPos, a_ground_height.y);
+            highp vec4 px = projectTileWithElevation(startPos + vec2(16.0, 0.0), a_ground_height.x);
+            highp vec4 py = projectTileWithElevation(startPos + vec2(0.0, 16.0), a_ground_height.x);
+            highp vec2 dx = px.xy * p.w - p.xy * px.w;
+            highp vec2 dy = py.xy * p.w - p.xy * py.w;
+            highp vec2 d = q.xy * p.w - p.xy * q.w;
+            highp float det = dx.x * dy.y - dx.y * dy.x;
+            if (abs(det) > 0.000001 && dot(d, d) > 0.0) {
+                delta = vec2(d.x * dy.y - d.y * dy.x, dx.x * d.y - dx.y * d.x) * (16.0 / det);
+                if (abs(corner.y) < 3.0) {
+                    highp vec4 r = projectTileWithElevation(vec2(a_third_pos), a_ground_height.z);
+                    highp vec2 other = r.xy * p.w - p.xy * r.w;
+                    side *= sign((d.x * other.y - d.y * other.x) * det);
+                }
+            }
+        }
+#endif
+        highp vec2 axis = normalize(delta);
+        highp float scale = MLN_ELEM(drawableVector).extrude_scale;
+#ifdef PROJECTION_GLOBE
+        highp float midY = 0.5 * (startPos.y + endPos.y);
+        highp float radiansPerUnit = 6.28318530718 * MLN_PROJECTION.tile_mercator_coords.z * circumferenceRatioAtTileY(midY);
+        scale = mix(scale, MLN_ELEM(drawableVector).globe_extrude_scale / radiansPerUnit, MLN_PROJECTION.projection_transition);
+#endif
+        highp float sigma = max(radius, 1.0) * scale / 3.0;
+        highp vec2 offset = (corner - sign(corner)) * 4.0;
+        bool isLine = corner.y >= 3.0;
+        if (isLine) { offset = vec2(corner.x - sign(corner.x), corner.y - 5.0) * 2.0; }
+        shift = (axis * offset.x + vec2(-axis.y, axis.x) * offset.y) * (max(radius, 1.0) / 3.0);
+        highp vec2 ends = max(sign(vec2(corner.x, -corner.x)), vec2(0.0, 0.0)) * (length(delta) / sigma);
+        v_edge = vec4(ends + vec2(offset.x, -offset.x), offset.y, density);
+        if (!isLine) {
+            v_edge.z = abs(offset.y);
+            v_edge.w = -side * density;
+        }
+    }
+    highp vec2 flatPos = pos + shift * MLN_ELEM(drawableVector).extrude_scale;
+#ifdef PROJECTION_GLOBE
+    highp vec3 sphere = projectToSphere(pos, pos);
+    if (corner.y != 0.0) {
+        sphere = globeRotateVector(sphere, shift * MLN_ELEM(drawableVector).globe_extrude_scale);
+    }
+    gl_Position = interpolateProjection(flatPos, sphere, ele);
+#else
+    gl_Position = projectTileWithElevation(flatPos, ele);
+#endif
+}
+",
+    fragment: r"
+MLN_LOC(0) in highp vec4 v_edge;
+MLN_LOC(1) in highp float v_kind;
+highp float mass(highp vec2 uv) {
+    highp vec2 coord = (uv * 128.0 + 0.5) / 129.0;
+    highp vec2 packedMass = textureLod(u_integral, coord, 0.0).rg;
+    return dot(packedMass, vec2(256.0, 1.0) / 1028.0);
+}
+
+highp float normalIntegral(highp float t) {
+    return sign(t) * (0.5 - 2.0 * mass(vec2(1.0, abs(t) * 0.25)));
+}
+
+highp float tail(highp float t, highp float h, highp float dt, highp float dh) {
+    bool atEnd = abs(t) + abs(h) < 0.001 * (abs(dt) + abs(dh));
+    highp float along = atEnd ? dt : t;
+    highp float across = atEnd ? abs(dh) : abs(h);
+    highp float u = abs(along) / max(abs(along) + across, 0.000001);
+    return sign(along) * mass(vec2(u, h * 0.25));
+}
+void main() {
+    highp float density = v_edge.w;
+    highp vec3 dx = dFdx(v_edge.xyz);
+    if (v_kind > 2.5) {
+        highp float along = normalIntegral(v_edge.x) + normalIntegral(v_edge.y);
+        density *= along * exp(-0.5 * v_edge.z * v_edge.z);
+    } else if (v_kind > 0.5) {
+        density *= tail(v_edge.x, v_edge.z, dx.x, dx.z) + tail(v_edge.y, v_edge.z, dx.y, dx.z);
+    }
+    if (props.density_range > 0.0) {
+        highp float scaled = density / props.density_range;
+        highp float coarse = round(scaled * 255.0) / 255.0;
+        highp float fine = (scaled - coarse) * 32.0;
+        fragColor = max(vec4(coarse, -coarse, fine, -fine), 0.0);
+    } else {
+        highp float whole = round(density * 256.0) / 256.0;
+        fragColor = vec4(0.0, whole, density - whole, 0.0);
+    }
+}
+",
+};
+
+pub(crate) const HEATMAP_SHAPE_ES: GlslEsSource = HEATMAP_SHAPE.es(&HEATMAP_DECLARATIONS);
