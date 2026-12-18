@@ -349,7 +349,7 @@ float4 main(Varyings input) : SV_Target {
     }
 #endif
 #endif
-    return color;
+    return mln_fog(color, input.position);
 }
 ",
     ],
@@ -849,7 +849,7 @@ float4 main(Varyings input) : SV_Target {
     lighting = float4(lit, 1.0) * lighting.w;
 #endif
     float4 color = lerp(color1, color2, props.fade) * lighting;
-    return color;
+    return mln_fog(color, input.position);
 }
 ",
     ],

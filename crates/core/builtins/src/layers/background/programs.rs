@@ -29,7 +29,7 @@ const BACKGROUND_PATTERN_BUFFERS: &[ProgramBuffer] = &[
 pub static BACKGROUND: Program = Program {
     name: "BackgroundShader",
     buffers: BACKGROUND_BUFFERS,
-    paint_params: None,
+    paint_params: Some(Stages::Fragment),
     projection: Projection::PerDraw,
     clip_layer_depth: true,
     attributes: &[POS],
@@ -49,7 +49,7 @@ pub static BACKGROUND: Program = Program {
 pub static BACKGROUND_PATTERN: Program = Program {
     name: "BackgroundPatternShader",
     buffers: BACKGROUND_PATTERN_BUFFERS,
-    paint_params: None,
+    paint_params: Some(Stages::Fragment),
     projection: Projection::PerDraw,
     clip_layer_depth: true,
     attributes: &[POS],

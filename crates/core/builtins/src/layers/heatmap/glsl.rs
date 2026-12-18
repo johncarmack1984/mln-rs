@@ -1,6 +1,7 @@
 //! The GLSL (for Vulkan, OpenGL, and OpenGL ES) of the heatmaps'
 //! programs.
 
+use mln_engine::draw::ground::glsl::ground_visibility;
 use mln_gfx::shaders::block::UniformBlock;
 use mln_gfx::shaders::source::Precision::{Low, Medium};
 use mln_gfx::shaders::source::{GlslEsDeclarations, GlslEsSource, GlslSource};
@@ -160,20 +161,39 @@ void main() {
 #endif
 }
 ",
-    fragment: r"
+    fragment: concat!(
+        r"
 
 MLN_LOC(0) in highp vec2 v_pos;
+",
+        ground_visibility!(),
+        r"
 
 void main() {
     highp vec4 heat = texture(u_image, v_pos);
     float t = ubo.density_range > 0.0 ? ubo.density_range * ((heat.r - heat.g) + (heat.b - heat.a) / 32.0) : heat.r + heat.g + heat.b;
-    vec4 color = texture(u_color_ramp, vec2(t, 0.5));
-    fragColor = color * ubo.opacity;
+    highp vec4 color = texture(u_color_ramp, vec2(t, 0.5)) * ubo.opacity;
+#ifdef TERRAIN
+    highp float ground = ground_depth_at(v_pos);
+    highp float inv_w = ground > 0.0 ? 1.0 / ground : 0.0;
+#else
+#ifdef MLN_GL
+    highp vec2 uv = vec2(v_pos.x, 1.0 - v_pos.y);
+#else
+    highp vec2 uv = v_pos;
+#endif
+    highp float inv_w = dot(uv, ubo.inv_w_slope) + ubo.inv_w_intercept;
+#endif
+    fragColor = mln_fog(color, inv_w);
 }
-",
+"
+    ),
 };
 
-pub(crate) const HEATMAP_TEXTURE_ES: GlslEsSource = HEATMAP_TEXTURE.es(&GlslEsDeclarations::DEFAULT);
+/// The ground's depth is the bits of `f32`s, which only a `highp` sampler
+/// reads whole.
+pub(crate) const HEATMAP_TEXTURE_ES: GlslEsSource =
+    HEATMAP_TEXTURE.es(&GlslEsDeclarations { highp_samplers: &["ground_depth"], ..GlslEsDeclarations::DEFAULT });
 
 pub(crate) const HEATMAP_SHAPE: GlslSource = GlslSource {
     vertex: r"

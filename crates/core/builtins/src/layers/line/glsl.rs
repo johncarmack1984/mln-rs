@@ -278,7 +278,7 @@ void main() {
     float blur2 = (blur + 1.0 / paintParams.pixel_ratio) * v_gamma_scale;
     float alpha = clamp(min(dist - (v_width2.t - blur2), v_width2.s - dist) / blur2, 0.0, 1.0);
 
-    fragColor = color * (alpha * opacity);
+    fragColor = mln_fog(color * (alpha * opacity), gl_FragCoord.w);
 }
 ",
 };
@@ -402,7 +402,7 @@ void main() {
 
     vec4 color = texture(u_image, v_uv);
 
-    fragColor = color * (alpha * opacity);
+    fragColor = mln_fog(color * (alpha * opacity), gl_FragCoord.w);
 }
 ",
 };
@@ -622,7 +622,7 @@ void main() {
 
     vec4 color = mix(color_a, color_b, fade);
 
-    fragColor = color * (alpha * opacity);
+    fragColor = mln_fog(color * (alpha * opacity), gl_FragCoord.w);
 }
 ",
 };
@@ -827,7 +827,7 @@ void main() {
     float alpha = clamp(min(dist - (v_width2.y - blur2), v_width2.x - dist) / blur2, 0.0, 1.0) *
                   smoothstep(0.5 - sdfgamma / floorwidth, 0.5 + sdfgamma / floorwidth, sdfdist);
 
-    fragColor = color * (alpha * opacity);
+    fragColor = mln_fog(color * (alpha * opacity), gl_FragCoord.w);
 }
 ",
 };
@@ -1019,7 +1019,7 @@ void main() {
 
     vec4 color = texture(u_image, v_uv);
 
-    fragColor = color * (alpha * opacity);
+    fragColor = mln_fog(color * (alpha * opacity), gl_FragCoord.w);
 }
 ",
 };

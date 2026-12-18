@@ -1,11 +1,6 @@
-//! The terrain's draws: one per terrain tile and stack of draped layers, of
-//! the shared grids, each with the tile's projection, where it reads its
-//! DEM and its drape's light in entries of its stack's storage buffers,
-//! raised by the DEM's texture and sampling the tile's drape of the stack,
-//! which they shade with the stack's light, if it has one, and cover with
-//! the frame's fog; one per terrain tile of the surface's depth, where 3D
-//! layers draw before the surface; and one per terrain tile of the ground's
-//! depth into its texture, where layers hide behind the ground.
+//! Draws for the terrain surface, one per tile and drape stack. A depth
+//! prepass occludes 3D layers that precede the surface. Layers that sample
+//! ground depth get a separate texture of eye distances.
 
 use mln_gfx::color_mode::ColorMode;
 use mln_gfx::cull_face_mode::CullFaceMode;
@@ -33,7 +28,7 @@ use crate::log_target;
 use crate::render::paint_parameters::PaintParameters;
 use crate::render::shadow::SHADOWS_DEFINE;
 use crate::render::terrain::programs;
-use crate::render::terrain::ubo::{TerrainDrawableUBO, TerrainFog, TerrainSurfaceUBO};
+use crate::render::terrain::ubo::{TerrainDrawableUBO, TerrainSurfaceUBO};
 
 /// The slots of the programs' textures that the draws bind.
 const SHADOW_MAP_SLOT: TextureSlot = programs::TERRAIN.texture_slot("shadow_map");
@@ -95,21 +90,14 @@ pub(crate) struct TerrainDraws {
 }
 
 impl TerrainDraws {
-    /// Makes the frame's draws of the tiles of `cover`, one for each of the
-    /// stacks of `drapes`, which read the DEM textures of `dems`, sample the
-    /// tile's drape of their stack, shade it with the stack's light of
-    /// `stacks` if it has one, cover it with `fog`, and draw as `surface`
-    /// says, and, if `depth_first`, one of the surface's depth, and, if
-    /// `ground`, one of the ground's depth; or drops the draws and what they
-    /// share for `None`, a frame without terrain, or where there is nothing
-    /// to draw. Each tile projects as the frame's view does, onto the globe
-    /// on a globe.
+    /// Prepare the surface and the requested depth passes. Release their
+    /// resources when the frame has no terrain cover.
     pub(crate) fn update(
         &mut self,
         gpu: &mut dyn Gpu,
         parameters: &mut PaintParameters<'_>,
         cover: Option<(&TerrainCover, &DemBindings)>,
-        (surface, fog): (Surface, TerrainFog),
+        surface: Surface,
         (drapes, lights, layers): (&Drapes, &DrapeStacks, &mut [Box<dyn crate::layer::render_layer::RenderLayer>]),
         (depth_first, ground): (bool, bool),
     ) {
@@ -286,12 +274,11 @@ impl TerrainDraws {
                 let p = shadow.params();
                 TerrainSurfaceUBO::with_shadow(
                     &surface.props,
-                    &fog,
                     [p.ground_darkening, p.depth_bias, 0.0, 0.0],
                     shadow.frame_receiver(),
                 )
             }
-            None => TerrainSurfaceUBO::new(&surface.props, &fog),
+            None => TerrainSurfaceUBO::new(&surface.props),
         };
         for (set, StackDraws { frame, .. }) in sets(&mut self.stacks, &mut self.depth, &mut self.ground) {
             frame.block(&surface_ubo);

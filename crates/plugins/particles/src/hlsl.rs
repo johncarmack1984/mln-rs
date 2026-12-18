@@ -4,8 +4,8 @@ struct Varyings {
     float4 position : SV_Position;
     float4 uv : TEXCOORD0; // Along, across, span in radii, antialiasing width.
     nointerpolation float4 color : TEXCOORD1;
+    nointerpolation float2 inv_w_ends : TEXCOORD2;
 #ifdef TERRAIN
-    nointerpolation float2 terrain_inv_w : TEXCOORD2;
     float2 terrain_ndc : TEXCOORD3;
 #endif
 };
@@ -17,8 +17,8 @@ void collapse_vertex(out Varyings output) {
     output.position = float4(2.0, 2.0, 2.0, 1.0);
     output.uv = (float4)0.0;
     output.color = (float4)0.0;
+    output.inv_w_ends = (float2)0.0;
 #ifdef TERRAIN
-    output.terrain_inv_w = (float2)0.0;
     output.terrain_ndc = (float2)0.0;
 #endif
 }
@@ -281,8 +281,8 @@ Varyings main(VertexInput input) {
     output.position = float4(ndc, 0.0, 1.0);
     output.uv = uv;
     output.color = props.color * strength;
+    output.inv_w_ends = float2(1.0 / tail_clip.w, 1.0 / head_clip.w);
 #ifdef TERRAIN
-    output.terrain_inv_w = float2(1.0 / tail_clip.w, 1.0 / head_clip.w);
     output.terrain_ndc = ndc;
 #endif
     return output;
@@ -322,13 +322,14 @@ float4 main(Varyings input) : SV_Target {
         out_color = input.color * coverage;
     }
 
-#ifdef TERRAIN
     float t_depth = span > 0.0 ? clamp(p.x / max(span, 1e-6), 0.0, 1.0) : 1.0;
-    float inv_w = lerp(input.terrain_inv_w.x, input.terrain_inv_w.y, t_depth);
+    float inv_w = lerp(input.inv_w_ends.x, input.inv_w_ends.y, t_depth);
+#ifdef TERRAIN
     float w = 1.0 / max(inv_w, 1e-6);
     float view_height = 2.0 / max(abs(props.screen.y), 1e-6);
     out_color *= ground_visibility(float4(input.terrain_ndc * w, 0.0, w), view_height);
 #endif
+    out_color = mln_fog(out_color, inv_w);
     return out_color;
 }
 ",

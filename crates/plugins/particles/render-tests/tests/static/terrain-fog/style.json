@@ -1,0 +1,50 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "description": "A wide viewport puts the farthest particles in the fog. Nearby particles stay white.",
+      "width": 512,
+      "height": 128,
+      "maxPitch": 85
+    }
+  },
+  "center": [0, 0],
+  "zoom": 10,
+  "pitch": 85,
+  "terrain": {
+    "source": "dem"
+  },
+  "sky": {
+    "fog-color": "magenta",
+    "fog-ground-blend": 0,
+    "horizon-fog-blend": 1
+  },
+  "sources": {
+    "dem": {
+      "type": "raster-dem",
+      "tiles": ["local://tiles/sea-level.terrain.png"],
+      "tileSize": 256,
+      "maxzoom": 10
+    }
+  },
+  "layers": [
+    {
+      "id": "background",
+      "type": "background",
+      "paint": {
+        "background-color": "#1e293b"
+      }
+    },
+    {
+      "id": "snow",
+      "type": "org.maplibre.particle-overlay",
+      "paint": {
+        "particle-density": 6.0,
+        "particle-color": "white",
+        "particle-size": 24.0,
+        "particle-blur": 0.2,
+        "particle-time": 1.5
+      }
+    }
+  ]
+}

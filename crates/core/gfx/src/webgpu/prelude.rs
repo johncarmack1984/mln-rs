@@ -299,3 +299,28 @@ fn atlas_pos(origin: vec2<f32>, offset: vec2<f32>) -> vec2<f32> {
     return origin + round(offset * 16777216.0) / 16777216.0;
 }
 ";
+
+/// Mix a premultiplied color with the sky fog in linear light, preserving
+/// coverage. Perspective depth is affine in the fragment's reciprocal clip w.
+pub(crate) const FOG: &str = r"
+fn mln_fog(color: vec4<f32>, inv_w: f32) -> vec4<f32> {
+    let near = paintParams.fog_depth_range.x;
+    let far = paintParams.fog_depth_range.y;
+    if (paintParams.fog_ground_blend >= 1.0 || far <= near || color.a == 0.0) {
+        return color;
+    }
+    let depth = min(far / (far - near) * (1.0 - near * inv_w), 1.0);
+    if (depth <= paintParams.fog_ground_blend) {
+        return color;
+    }
+    let horizon_blend = paintParams.fog_horizon_blend;
+    let horizon = smoothstep(0.0, 1.0, (depth - horizon_blend) / max(1.0 - horizon_blend, 1e-6));
+    let tint = mix(paintParams.fog_color, paintParams.fog_horizon_color, horizon);
+    let along = (depth - paintParams.fog_ground_blend) / (1.0 - paintParams.fog_ground_blend);
+    let strength = along * along;
+    let gamma = vec3<f32>(2.2);
+    let surface = pow(max(color.rgb / color.a, vec3<f32>(0.0)), gamma);
+    let mixed = surface * (1.0 - strength * tint.a) + tint.rgb * strength;
+    return vec4<f32>(pow(mixed, 1.0 / gamma) * color.a, color.a);
+}
+";

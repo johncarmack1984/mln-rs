@@ -213,7 +213,7 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
 
     const float4 color = image.sample(image_sampler, in.uv);
 
-    return half4(color * (alpha * opacity));
+    return half4(mln_fog(float4(color * (alpha * opacity)), in.position.w, paintParams));
 }
 ",
     ),
@@ -327,7 +327,7 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
 
     const float4 color = image.sample(image_sampler, in.uv);
 
-    return half4(color * (alpha * opacity));
+    return half4(mln_fog(float4(color * (alpha * opacity)), in.position.w, paintParams));
 }
 ",
     ),
@@ -520,7 +520,7 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
 
     const float4 color = mix(color_a, color_b, tileProps.fade);
 
-    return half4(color * alpha * opacity);
+    return half4(mln_fog(float4(color * alpha * opacity), in.position.w, paintParams));
 }
 ",
     ),
@@ -693,7 +693,7 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
     const float alpha = clamp(min(dist - (in.width2.y - blur2), in.width2.x - dist) / blur2, 0.0, 1.0) *
                         smoothstep(0.5 - sdfgamma / floorwidth, 0.5 + sdfgamma / floorwidth, sdfdist);
 
-    return half4(color * (alpha * opacity));
+    return half4(mln_fog(float4(color * (alpha * opacity)), in.position.w, paintParams));
 }
 ",
     ),
@@ -810,7 +810,7 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
     const float blur2 = (blur + 1.0 / paintParams.pixel_ratio) * in.gamma_scale;
     const float alpha = clamp(min(dist - (in.width2.y - blur2), in.width2.x - dist) / blur2, 0.0, 1.0);
 
-    return half4(color * (alpha * opacity));
+    return half4(mln_fog(float4(color * (alpha * opacity)), in.position.w, paintParams));
 }
 ",
     ),

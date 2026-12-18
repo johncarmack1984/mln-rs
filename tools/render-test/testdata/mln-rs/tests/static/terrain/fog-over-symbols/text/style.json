@@ -1,0 +1,63 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "description": "The far label and its halo take the tint of the ground at the anchor.",
+      "width": 256,
+      "height": 256,
+      "maxPitch": 85
+    }
+  },
+  "center": [0, 0],
+  "zoom": 10,
+  "pitch": 75,
+  "terrain": {"source": "dem"},
+  "sky": {"fog-color": "magenta", "fog-ground-blend": 0, "horizon-fog-blend": 1},
+  "glyphs": "local://glyphs/{fontstack}/{range}.pbf",
+  "sources": {
+    "dem": {
+      "type": "raster-dem",
+      "tiles": ["local://tiles/sea-level.terrain.png"],
+      "tileSize": 256,
+      "maxzoom": 10
+    },
+    "points": {
+      "type": "geojson",
+      "data": {
+        "type": "FeatureCollection",
+        "features": [
+          {"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": [0, 0.4]}},
+          {"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": [0, -0.04]}}
+        ]
+      }
+    },
+    "west": {
+      "type": "geojson",
+      "data": {"type": "Polygon", "coordinates": [[[-170, -80], [0, -80], [0, 80], [-170, 80], [-170, -80]]]}
+    }
+  },
+  "layers": [
+    {"id": "background", "type": "background", "paint": {"background-color": "white"}},
+    {
+      "id": "west",
+      "type": "fill",
+      "source": "west",
+      "paint": {"fill-color": "lime", "fill-antialias": false}
+    },
+    {
+      "id": "symbols",
+      "type": "symbol",
+      "source": "points",
+      "layout": {
+        "icon-allow-overlap": true,
+        "icon-ignore-placement": true,
+        "text-allow-overlap": true,
+        "text-ignore-placement": true,
+        "text-field": "WW",
+        "text-font": ["Open Sans Semibold", "Arial Unicode MS Bold"],
+        "text-size": 16
+      },
+      "paint": {"text-color": "black", "text-halo-color": "lime", "text-halo-width": 3}
+    }
+  ]
+}

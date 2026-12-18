@@ -42,7 +42,7 @@ const CIRCLE_PROPERTIES: &[Property] = &[
 pub static CIRCLE: Program = Program {
     name: "CircleShader",
     buffers: CIRCLE_BUFFERS,
-    paint_params: Some(Stages::Vertex),
+    paint_params: Some(Stages::Both),
     projection: Projection::PerDraw,
     clip_layer_depth: true,
     attributes: CIRCLE_ATTRIBUTES,
@@ -65,7 +65,7 @@ pub static CIRCLE: Program = Program {
 pub static CIRCLE_GRID: Program = Program {
     name: "CircleGridShader",
     buffers: CIRCLE_BUFFERS,
-    paint_params: Some(Stages::Vertex),
+    paint_params: Some(Stages::Both),
     projection: Projection::PerDraw,
     clip_layer_depth: true,
     attributes: &[EXTRUDE],

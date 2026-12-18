@@ -14,10 +14,10 @@ use crate::render::shadow::{SHADOW_MAP, SHADOWS_DEFINE};
 /// that stand on it read.
 pub const GROUND_HEIGHT: Attribute = Attribute::new("ground_height", Float).only_in(Variants::Standing);
 
-/// The ground's depth: each pixel's eye distance to the nearest ground drawn
-/// there, the bits of an `f32`, least significant byte first, in an RGBA8
-/// texel; 0 where none is. The terrain variants of the programs that hide
-/// behind the ground read it, in the slot their own textures leave free.
+/// Eye distance to the nearest ground at each pixel, or zero off the map.
+/// Each RGBA8 texel stores an `f32` with its least significant byte first.
+/// Occlusion reads it in the vertex stage. Screen-space fog binds it in
+/// the fragment stage.
 pub const GROUND_DEPTH: ProgramTexture =
     ProgramTexture::texels("ground_depth", Stages::Vertex).only_in(Variants::Standing);
 
@@ -31,18 +31,18 @@ pub const GROUND_DEM: ProgramTexture = ProgramTexture::texels("ground_dem", Stag
 pub const TERRAIN_DRAWABLE: ProgramBuffer =
     ProgramBuffer::storage::<TerrainDrawableUBO>("drawableVector", Stages::Vertex);
 
-/// How the terrain's surface stands, and its fog (vertex stage).
+/// How the terrain's surface stands (vertex stage).
 pub const TERRAIN_SURFACE: ProgramBuffer = ProgramBuffer::uniform::<TerrainSurfaceUBO>("terrain", 0, Stages::Vertex);
 
-/// How the terrain's surface stands, and its fog (vertex and fragment stages).
+/// How the terrain's surface stands, and how it receives shadows (vertex and
+/// fragment stages).
 pub const TERRAIN_SURFACE_BOTH: ProgramBuffer = ProgramBuffer { stages: Stages::Both, ..TERRAIN_SURFACE };
 
-/// The terrain's surface: a grid over a tile, raised by its DEM, with the
-/// tile's drape over it, which the fragment stage samples.
+/// Raise the grid to the tile's DEM and apply fog to its shaded drape.
 pub static TERRAIN: Program = Program {
     name: "TerrainShader",
     buffers: &[TERRAIN_DRAWABLE, TERRAIN_SURFACE_BOTH],
-    paint_params: None,
+    paint_params: Some(Stages::Fragment),
     projection: Projection::PerDraw,
     clip_layer_depth: false,
     // A grid vertex: x and y in tile units, whether it is a skirt's lower

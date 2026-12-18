@@ -35,7 +35,8 @@ pub(crate) fn compose(source: &MslSource, program: &Program) -> Result<String, G
         let parameters = if parameters.is_empty() { parameters } else { format!("\n{parameters}") };
         text = text.replacen(placeholder, &parameters, 1);
     }
-    Ok(format!("{HEADER}{}{PRELUDE}{}{text}", declarations::blocks(program)?, declarations::vertex_input(program)))
+    let fog = if program.fragment_reads_paint_params() { super::prelude::FOG } else { "" };
+    Ok(format!("{HEADER}{}{PRELUDE}{fog}{}{text}", declarations::blocks(program)?, declarations::vertex_input(program)))
 }
 
 /// The buffer index of `program`'s first vertex buffer, past the indexes of

@@ -272,6 +272,7 @@ fn main() -> @location(0) vec4<f32> {
 }
 #else
 struct FragmentInput {
+    @builtin(position) position: vec4<f32>,
     @location(0) normal_esu: vec3<f32>,
     @location(1) uv: vec2<f32>,
     @location(2) color_lin: vec4<f32>,
@@ -326,7 +327,7 @@ fn main(in: FragmentInput, @builtin(front_facing) front_facing: bool) -> @locati
     }
 
     let out_srgb = gltf_linear_to_srgb(lit_lin);
-    return vec4<f32>(out_srgb * final_alpha, final_alpha);
+    return mln_fog(vec4<f32>(out_srgb * final_alpha, final_alpha), in.position.w);
 }
 #endif
 ";

@@ -50,8 +50,9 @@ The first nine are data-driven and may read feature state; the last four are the
 same for every feature, as a circle layer's are, and mean what theirs do. A
 polygon aligned with the map lies in its plane and turns with it; one aligned
 with the viewport keeps its first corner up on the screen. Over terrain, each
-polygon stands on the ground under its center. A rendered-feature query hits the
-polygon as drawn, stroke included.
+polygon stands on the ground under its center. On flat maps and terrain,
+polygons fade into the sky's fog. A rendered-feature query hits the polygon as
+drawn, stroke included.
 
 Its code is under the root license ([LICENSE.md](LICENSE.md)).
 

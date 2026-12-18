@@ -293,5 +293,6 @@ void main() {
 #ifdef TERRAIN
     fragColor *= v_visibility;
 #endif
+    fragColor = mln_fog(fragColor, gl_FragCoord.w);
 }
 ";

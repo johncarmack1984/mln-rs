@@ -164,7 +164,7 @@ pub(crate) fn create_program(host: &Host<'_>) -> Result<Program> {
     host.create_program(&ProgramDesc {
         name: "ParticleOverlayShader",
         buffers: &buffers,
-        paint_params: None,
+        paint_params: Some(ShaderStages::Fragment),
         projection: ProjectionUniforms::PerDraw,
         attributes: &attributes,
         instance_attributes: &instance_attributes,

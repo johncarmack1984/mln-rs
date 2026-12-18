@@ -14,7 +14,9 @@ use mln_rs::mln_engine::RegistryBuilder;
 use mln_rs::mln_engine::draw::{
     Draw, DrawRange, Draws, Mesh, MeshDesc, Texture, Textures, Uniforms, VertexAttribute, VertexBinding,
 };
-use mln_rs::mln_engine::layer::{FrameTile, Layer, LayerValues, NoTiles, OnTerrain, PrepareCx, Router, Routes};
+use mln_rs::mln_engine::layer::{
+    FrameTile, GroundDepth, Layer, LayerValues, NoTiles, OnTerrain, PrepareCx, Router, Routes,
+};
 use mln_rs::mln_engine::map::MapMode;
 use mln_rs::mln_engine::shaders::programs::LAYER_COMPOSITE;
 use mln_rs::mln_engine::shaders::ubo::{LayerCompositeBlendMode, LayerCompositeUBO};
@@ -182,7 +184,7 @@ impl<const DRAPES: bool> Layer for ProbeLayer<DRAPES> {
     type Input = NoTiles;
     type Tile = ();
 
-    const TERRAIN: OnTerrain = if DRAPES { OnTerrain::Drapes } else { OnTerrain::Stands { hides_behind_ground: true } };
+    const TERRAIN: OnTerrain = if DRAPES { OnTerrain::Drapes } else { OnTerrain::Stands(GroundDepth::Occlusion) };
 
     fn new(_values: &LayerValues<Probe<DRAPES>>) -> Self {
         ProbeLayer

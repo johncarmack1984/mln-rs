@@ -37,8 +37,8 @@ use mln_gfx::gpu::{
     VertexStep,
 };
 use mln_gfx::projection_variant::ProjectionVariant;
-use mln_gfx::shaders::bindings::{BufferBinding, PROJECTION_ID};
-use mln_gfx::shaders::layer_ubo::ProjectionUBO;
+use mln_gfx::shaders::bindings::{BufferBinding, PAINT_PARAMS_ID, PROJECTION_ID};
+use mln_gfx::shaders::layer_ubo::{GlobalPaintParamsUBO, ProjectionUBO};
 use mln_gfx::stencil_mode::StencilMode;
 use mln_gfx::types::CompareFunction;
 use mln_gfx::{Error, FramePixels, RendererBackend as _, Rgba, Size};
@@ -210,6 +210,7 @@ impl Scene {
         }];
         let tile_vertices: [[i16; 2]; 4] = [[0, 0], [EXTENT, 0], [0, EXTENT], [EXTENT, EXTENT]];
         let tile_indexes: [u16; 6] = [0, 1, 2, 1, 2, 3];
+        let paint = buffer(gpu, BufferUsage::Uniform, bytemuck::bytes_of(&GlobalPaintParamsUBO::default()));
         let props = buffer(gpu, BufferUsage::Uniform, bytemuck::bytes_of(&BackgroundPropsUBO::zeroed()));
         let drawable = buffer(gpu, BufferUsage::Storage, bytemuck::bytes_of(&BackgroundDrawableUnionUBO::zeroed()));
         let projection = buffer(gpu, BufferUsage::Storage, bytemuck::bytes_of(&ProjectionUBO::default()));
@@ -222,6 +223,7 @@ impl Scene {
         let entries = [
             entry(const { BACKGROUND.buffer_id("props") }, props, size_of::<BackgroundPropsUBO>()),
             entry(const { BACKGROUND.buffer_id("drawableVector") }, drawable, size_of::<BackgroundDrawableUnionUBO>()),
+            entry(PAINT_PARAMS_ID.into(), paint, size_of::<GlobalPaintParamsUBO>()),
             entry(PROJECTION_ID.into(), projection, size_of::<ProjectionUBO>()),
         ];
         let vertices = buffer(gpu, BufferUsage::Vertex, bytemuck::cast_slice(&tile_vertices));

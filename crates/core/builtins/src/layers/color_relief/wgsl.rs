@@ -35,6 +35,7 @@ fn main(in: VertexInput) -> VertexOutput {
     fragment: Some(
         r"
 struct FragmentInput {
+    @builtin(position) position: vec4<f32>,
     @location(0) frag_position: vec2<f32>,
 };
 
@@ -99,7 +100,7 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     }
     let final_color = mix(color_l, color_r, t) * props.opacity;
 
-    return vec4<f32>(final_color);
+    return mln_fog(vec4<f32>(final_color), in.position.w);
 }
 ",
     ),

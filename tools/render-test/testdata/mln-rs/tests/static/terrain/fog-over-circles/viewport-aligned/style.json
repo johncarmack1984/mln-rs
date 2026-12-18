@@ -1,0 +1,60 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "description": "The far circle and its stroke take one tint at the depth of the center.",
+      "width": 256,
+      "height": 256,
+      "maxPitch": 85
+    }
+  },
+  "center": [0, 0],
+  "zoom": 10,
+  "pitch": 75,
+  "terrain": {"source": "dem"},
+  "sky": {"fog-color": "magenta", "fog-ground-blend": 0, "horizon-fog-blend": 1},
+  "sources": {
+    "dem": {
+      "type": "raster-dem",
+      "tiles": ["local://tiles/sea-level.terrain.png"],
+      "tileSize": 256,
+      "maxzoom": 10
+    },
+    "points": {
+      "type": "geojson",
+      "data": {
+        "type": "FeatureCollection",
+        "features": [
+          {"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": [0, -0.04]}},
+          {"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": [0, 0.4]}}
+        ]
+      }
+    },
+    "west": {
+      "type": "geojson",
+      "data": {"type": "Polygon", "coordinates": [[[-170, -80], [0, -80], [0, 80], [-170, 80], [-170, -80]]]}
+    }
+  },
+  "layers": [
+    {"id": "background", "type": "background", "paint": {"background-color": "white"}},
+    {
+      "id": "west",
+      "type": "fill",
+      "source": "west",
+      "paint": {"fill-color": "lime", "fill-antialias": false}
+    },
+    {
+      "id": "circles",
+      "type": "circle",
+      "source": "points",
+      "paint": {
+        "circle-radius": 24,
+        "circle-color": "lime",
+        "circle-stroke-width": 6,
+        "circle-stroke-color": "blue",
+        "circle-pitch-alignment": "viewport",
+        "circle-pitch-scale": "viewport"
+      }
+    }
+  ]
+}

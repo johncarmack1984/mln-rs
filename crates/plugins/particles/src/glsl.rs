@@ -7,9 +7,9 @@ const highp float TAU = 6.2831853;
 // (u_along, v_across, capsule_span_in_radii, aa_width)
 MLN_LOC(0) out highp vec4 v_uv;
 MLN_LOC(1) flat out highp vec4 v_color;
-#ifdef TERRAIN
 // Flat endpoint reciprocal depths (1 / tail.w, 1 / head.w) clamped along centerline.
-MLN_LOC(2) flat out highp vec2 v_terrain_inv_w;
+MLN_LOC(2) flat out highp vec2 v_inv_w_ends;
+#ifdef TERRAIN
 MLN_LOC(3) out highp vec2 v_terrain_ndc;
 #endif
 
@@ -17,8 +17,8 @@ void collapse_vertex() {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     v_uv = vec4(0.0);
     v_color = vec4(0.0);
+    v_inv_w_ends = vec2(0.0);
 #ifdef TERRAIN
-    v_terrain_inv_w = vec2(0.0);
     v_terrain_ndc = vec2(0.0);
 #endif
 }
@@ -280,8 +280,8 @@ void main() {
     gl_Position = vec4(ndc, 0.0, 1.0);
     v_uv = uv;
     v_color = props.color * strength;
+    v_inv_w_ends = vec2(1.0 / tail_clip.w, 1.0 / head_clip.w);
 #ifdef TERRAIN
-    v_terrain_inv_w = vec2(1.0 / tail_clip.w, 1.0 / head_clip.w);
     v_terrain_ndc = ndc;
 #endif
 }
@@ -290,8 +290,8 @@ void main() {
 pub(crate) const FRAGMENT: &str = r"
 MLN_LOC(0) in highp vec4 v_uv;
 MLN_LOC(1) flat in highp vec4 v_color;
+MLN_LOC(2) flat in highp vec2 v_inv_w_ends;
 #ifdef TERRAIN
-MLN_LOC(2) flat in highp vec2 v_terrain_inv_w;
 MLN_LOC(3) in highp vec2 v_terrain_ndc;
 #endif
 
@@ -327,13 +327,14 @@ void main() {
         out_color = v_color * coverage;
     }
 
-#ifdef TERRAIN
     highp float t_depth = span > 0.0 ? clamp(p.x / max(span, 1e-6), 0.0, 1.0) : 1.0;
-    highp float inv_w = mix(v_terrain_inv_w.x, v_terrain_inv_w.y, t_depth);
+    highp float inv_w = mix(v_inv_w_ends.x, v_inv_w_ends.y, t_depth);
+#ifdef TERRAIN
     highp float w = 1.0 / max(inv_w, 1e-6);
     highp float view_height = 2.0 / max(abs(props.screen.y), 1e-6);
     out_color *= ground_visibility(vec4(v_terrain_ndc * w, 0.0, w), view_height);
 #endif
+    out_color = mln_fog(out_color, inv_w);
     fragColor = out_color;
 }
 ";

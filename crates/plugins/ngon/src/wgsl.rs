@@ -177,6 +177,7 @@ fn main(in: VertexInput) -> VertexOutput {
 
 pub(crate) const FRAGMENT: &str = r"
 struct FragmentInput {
+    @builtin(position) position: vec4<f32>,
     @location(0) local: vec2<f32>,
 #ifndef HAS_UNIFORM_u_radius
     @location(1) radius: f32,
@@ -278,9 +279,9 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
 
     let final_color = coverage * mix(color * opacity, stroke_color * stroke_opacity, stroke_t);
 #ifdef TERRAIN
-    return final_color * in.visibility;
+    return mln_fog(final_color * in.visibility, in.position.w);
 #else
-    return final_color;
+    return mln_fog(final_color, in.position.w);
 #endif
 }
 ";

@@ -285,3 +285,27 @@ bool clippedAtAntimeridian(highp float tileX) {
 }
 #endif
 ";
+
+/// Mix a premultiplied color with the sky fog in linear light, preserving
+/// coverage. Perspective depth is affine in the fragment's reciprocal clip w.
+pub const FOG: &str = r"
+highp vec4 mln_fog(highp vec4 color, highp float inv_w) {
+    highp float near = paintParams.fog_depth_range.x;
+    highp float far = paintParams.fog_depth_range.y;
+    if (paintParams.fog_ground_blend >= 1.0 || far <= near || color.a == 0.0) {
+        return color;
+    }
+    highp float depth = min(far / (far - near) * (1.0 - near * inv_w), 1.0);
+    if (depth <= paintParams.fog_ground_blend) {
+        return color;
+    }
+    highp float horizon_blend = paintParams.fog_horizon_blend;
+    highp float horizon = smoothstep(0.0, 1.0, (depth - horizon_blend) / max(1.0 - horizon_blend, 1e-6));
+    highp vec4 tint = mix(paintParams.fog_color, paintParams.fog_horizon_color, horizon);
+    highp float along = (depth - paintParams.fog_ground_blend) / (1.0 - paintParams.fog_ground_blend);
+    highp float strength = along * along;
+    highp vec3 surface = pow(max(color.rgb / color.a, vec3(0.0)), vec3(2.2));
+    highp vec3 mixed = surface * (1.0 - strength * tint.a) + tint.rgb * strength;
+    return vec4(pow(mixed, vec3(1.0 / 2.2)) * color.a, color.a);
+}
+";

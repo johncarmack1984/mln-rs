@@ -43,38 +43,15 @@ float surface_height(float2 pos, float4 dem_coords) {
 }
 ";
 
-pub const FOG: &str = r"
-// `color`, premultiplied, of the surface `view_depth` pixels along the view,
-// covered by the fog of `terrain`: mixed in linear components toward the fog's
-// color by the square of how far past the ground blend the fog's depth is. The
-// fog's alpha weighs its color; the coverage stays.
-float4 fogged(float4 color, float view_depth) {
-    float near = terrain.depth_range.x;
-    float far = terrain.depth_range.y;
-    float depth = min(far / (far - near) * (1.0 - near / view_depth), 1.0);
-    if (terrain.ground_blend >= 1.0 || depth <= terrain.ground_blend || color.a == 0.0) {
-        return color;
-    }
-    float horizon = smoothstep(0.0, 1.0, (depth - terrain.horizon_blend) / max(1.0 - terrain.horizon_blend, 1e-6));
-    float4 tint = lerp(terrain.fog_color, terrain.horizon_color, horizon);
-    float along = (depth - terrain.ground_blend) / (1.0 - terrain.ground_blend);
-    float strength = along * along;
-    float3 surface = pow(color.rgb / color.a, (float3)2.2);
-    float3 mixed = surface * (1.0 - strength * tint.a) + tint.rgb * strength;
-    return float4(pow(mixed, 1.0 / 2.2) * color.a, color.a);
-}
-";
-
 pub(crate) const TERRAIN: HlslSource = HlslSource {
     shared: r"
 struct Varyings {
     float4 position : SV_Position;
     float2 drape_pos : TEXCOORD0;
-    float view_depth : TEXCOORD1;
-    float2 tile_pos : TEXCOORD2;
-    float cap : TEXCOORD3;
+    float2 tile_pos : TEXCOORD1;
+    float cap : TEXCOORD2;
 #ifdef SHADOWS
-    float3 shadow_coord : TEXCOORD4;
+    float3 shadow_coord : TEXCOORD3;
 #endif
 };
 ",
@@ -97,7 +74,6 @@ Varyings main(VertexInput input) {
     output.position = projectTileFor3D(pos, elev);
     float2 drape_pos = tile_pos * drawableVector[ubo_index].drape_coords.x + drawableVector[ubo_index].drape_coords.yz;
     output.drape_pos = drape_pos;
-    output.view_depth = output.position.w;
     output.tile_pos = tile_pos;
     output.cap = pos.y < GLOBE_POLE_NORTH_Y || pos.y > GLOBE_POLE_SOUTH_Y ? 1.0 : 0.0;
 #ifdef SHADOWS
@@ -117,7 +93,6 @@ Varyings main(VertexInput input) {
 ",
     ],
     fragment: &[
-        FOG,
         r"
 #ifdef SHADOWS
 ",
@@ -134,7 +109,7 @@ float4 main(Varyings input) : SV_Target {
     float shadow_factor = 1.0 - terrain.shadow_params.x * occluded;
     shaded.rgb *= shadow_factor;
 #endif
-    return fogged(shaded, input.view_depth);
+    return mln_fog(shaded, input.position);
 }
 ",
     ],

@@ -19,8 +19,8 @@ use mln_engine::draw::{
 };
 use mln_engine::layer::binders::PaintAttributes;
 use mln_engine::layer::{
-    BucketChanges, BucketGeometry, EvaluateCx, EvaluatedLayer, Evaluation, Features, FrameTile, Layer, LayerValues,
-    OnTerrain, PrepareCx, ShadersCx, TileOrder, bucket_vertices,
+    BucketChanges, BucketGeometry, EvaluateCx, EvaluatedLayer, Evaluation, Features, FrameTile, GroundDepth, Layer,
+    LayerValues, OnTerrain, PrepareCx, ShadersCx, TileOrder, bucket_vertices,
 };
 use mln_engine::tile::{OverscaledTileID, UnwrappedTileID};
 use mln_gfx::projection_variant::ProjectionVariant;
@@ -770,9 +770,10 @@ impl Layer for RenderSymbolLayer {
     const PLACES: bool = true;
 
     /// Over terrain, the symbols stand on the ground under their anchors,
-    /// which placement gives them from the surface the frame drew, and hide
-    /// behind the ground in front.
-    const TERRAIN: OnTerrain = OnTerrain::Stands { hides_behind_ground: true };
+    /// which placement gives them from the surface the frame drew, hide
+    /// behind the ground in front, and are fogged as the ground at their
+    /// anchors.
+    const TERRAIN: OnTerrain = OnTerrain::Stands(GroundDepth::Occlusion);
 
     fn new(_values: &LayerValues<Symbol>) -> Self {
         RenderSymbolLayer {

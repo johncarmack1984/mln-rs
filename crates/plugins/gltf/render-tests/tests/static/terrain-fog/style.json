@@ -1,0 +1,75 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "description": "The far pyramid fades toward magenta while the near pyramid keeps its material color.",
+      "width": 256,
+      "height": 256,
+      "maxPitch": 85
+    }
+  },
+  "center": [0, 0],
+  "zoom": 10,
+  "pitch": 75,
+  "terrain": {
+    "source": "dem"
+  },
+  "sky": {
+    "fog-color": "magenta",
+    "fog-ground-blend": 0,
+    "horizon-fog-blend": 1
+  },
+  "sources": {
+    "dem": {
+      "type": "raster-dem",
+      "tiles": ["local://tiles/sea-level.terrain.png"],
+      "tileSize": 256,
+      "maxzoom": 10
+    },
+    "points": {
+      "type": "geojson",
+      "data": {
+        "type": "FeatureCollection",
+        "features": [
+          {
+            "type": "Feature",
+            "properties": {},
+            "geometry": {
+              "type": "Point",
+              "coordinates": [0, -0.04]
+            }
+          },
+          {
+            "type": "Feature",
+            "properties": {},
+            "geometry": {
+              "type": "Point",
+              "coordinates": [0, 0.45]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "layers": [
+    {
+      "id": "background",
+      "type": "background",
+      "paint": {
+        "background-color": "white"
+      }
+    },
+    {
+      "id": "pyramids",
+      "type": "org.maplibre.gltf",
+      "source": "points",
+      "layout": {
+        "model-url": "local://models/quantized-pyramid.glb"
+      },
+      "paint": {
+        "model-scale-mode": "viewport",
+        "model-scale": 24
+      }
+    }
+  ]
+}

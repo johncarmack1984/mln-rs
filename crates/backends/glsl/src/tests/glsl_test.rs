@@ -297,7 +297,7 @@ fn every_stage_reads_what_it_declares() {
 #[test]
 fn buffers_are_the_renderers() {
     assert_eq!(size_of::<ProjectionUBO>(), 208);
-    assert_eq!(size_of::<GlobalPaintParamsUBO>(), 48);
+    assert_eq!(size_of::<GlobalPaintParamsUBO>(), 96);
 
     let mut failures = Vec::new();
     for (program, source) in programs() {

@@ -208,9 +208,11 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
         smoothstep(antialiased_blur, 0.0, extrude_length - radius / (radius + stroke_width));
 
 #if defined(TERRAIN)
-    return half4(opacity_t * mix(color * opacity, stroke_color * stroke_opacity, color_t) * in.visibility);
+    const float4 shaded = float4(opacity_t * mix(color * opacity, stroke_color * stroke_opacity, color_t) * in.visibility);
+    return half4(mln_fog(shaded, in.position.w, paintParams));
 #else
-    return half4(opacity_t * mix(color * opacity, stroke_color * stroke_opacity, color_t));
+    const float4 shaded = float4(opacity_t * mix(color * opacity, stroke_color * stroke_opacity, color_t));
+    return half4(mln_fog(shaded, in.position.w, paintParams));
 #endif
 }
 ",

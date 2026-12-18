@@ -20,6 +20,7 @@ use crate::draw::identity::SimpleIdentity;
 use crate::draw::projection::TileProjections;
 use crate::placement::TestedShape;
 use crate::render::clip_masks::ClipMasks;
+use crate::render::fog::{self, Fog};
 use crate::render::frame::Frame;
 use crate::render::layer_composite::LayerComposite;
 use crate::render::pass::Pass;
@@ -314,6 +315,8 @@ pub struct PaintParameters<'a> {
     /// The ground that the layers that stand on terrain stand on, where the
     /// frame has terrain and such layers.
     pub(crate) ground: Option<Rc<FrameGround>>,
+    /// The sky's fog. Disabled in drapes, which the surface fogs.
+    pub(crate) fog: Fog,
     /// The frame's directional shadow map and fitted frustum when shadows are
     /// active (`None` in drapes, tile mode, or when shadows are disabled).
     pub(crate) shadow: Option<Rc<FrameShadow>>,
@@ -444,6 +447,7 @@ impl<'a> PaintParameters<'a> {
             shared_target_size: None,
             terrain: frame.terrain,
             ground: None,
+            fog: fog::evaluate(frame.sky.as_ref(), state),
             shadow: None,
             symbol_fade_change: frame.symbol_fade_change,
             pass_state: PassState::new(Pass::Opaque, LayerDepthLayout::default(), target.scissor_rect),
@@ -495,6 +499,7 @@ impl<'a> PaintParameters<'a> {
             shared_target_size: None,
             terrain: false,
             ground: None,
+            fog: Fog::NONE,
             shadow: None,
             // A drape draws no symbols, and keeps no fade of theirs.
             symbol_fade_change: 1.0,
@@ -504,14 +509,13 @@ impl<'a> PaintParameters<'a> {
         }
     }
 
-    /// Global paint parameters for a drape of `size` and `transform` without
-    /// constructing a temporary child `PaintParameters`.
+    /// A drape uses its own projection and leaves fog to the terrain surface.
     #[must_use]
     pub(crate) fn drape_paint_params(&self, transform: &TransformParameters, size: Size) -> GlobalPaintParamsUBO {
         let proj = &transform.proj_matrix;
         let pixels_to_gl_units =
             [(proj.x_axis.x / transform.pixel_scale) as f32, (proj.y_axis.y / transform.pixel_scale) as f32];
-        global_paint_params_ubo(&transform.view, size, pixels_to_gl_units, self.pixel_ratio, 1.0)
+        global_paint_params_ubo(&transform.view, size, pixels_to_gl_units, self.pixel_ratio, 1.0, &Fog::NONE)
     }
 
     /// The frame as a layer reads it, to make its draws.
@@ -526,6 +530,7 @@ impl<'a> PaintParameters<'a> {
             renderable_size: self.renderable_size,
             pixels_to_gl_units: self.pixels_to_gl_units,
             terrain: self.terrain,
+            fog: self.fog.covers(),
             composites_with_frame_depth: self.composites_with_frame_depth,
             ground: self.ground.clone(),
             shadow: self.shadow.clone(),
@@ -538,7 +543,7 @@ impl<'a> PaintParameters<'a> {
     }
 
     /// What every draw of the encode reads of its frame: the target's size
-    /// and the pixels' scale, the camera and the frame's values.
+    /// and the pixels' scale, the camera, the frame's values and its fog.
     #[must_use]
     pub(crate) fn global_paint_params(&self) -> GlobalPaintParamsUBO {
         global_paint_params_ubo(
@@ -547,6 +552,7 @@ impl<'a> PaintParameters<'a> {
             self.pixels_to_gl_units,
             self.pixel_ratio,
             self.symbol_fade_change,
+            &self.fog,
         )
     }
 
@@ -1047,6 +1053,7 @@ fn global_paint_params_ubo(
     pixels_to_gl_units: [f32; 2],
     pixel_ratio: f32,
     symbol_fade_change: f32,
+    fog: &Fog,
 ) -> GlobalPaintParamsUBO {
     GlobalPaintParamsUBO {
         units_to_pixels: [1.0 / pixels_to_gl_units[0], 1.0 / pixels_to_gl_units[1]],
@@ -1059,6 +1066,11 @@ fn global_paint_params_ubo(
         shows_horizon: i32::from(view.shows_horizon()),
         pad2: 0.0,
         pad3: 0.0,
+        fog_color: fog.fog_color,
+        fog_horizon_color: fog.horizon_color,
+        fog_depth_range: fog.depth_range,
+        fog_ground_blend: fog.ground_blend,
+        fog_horizon_blend: fog.horizon_blend,
     }
 }
 

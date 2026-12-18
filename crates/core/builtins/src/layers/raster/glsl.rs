@@ -80,7 +80,7 @@ void main() {
     vec3 high_vec = vec3(props.brightness_low, props.brightness_low, props.brightness_low);
     vec3 low_vec = vec3(props.brightness_high, props.brightness_high, props.brightness_high);
 
-    fragColor = vec4(mix(high_vec, low_vec, rgb) * alpha, alpha);
+    fragColor = mln_fog(vec4(mix(high_vec, low_vec, rgb) * alpha, alpha), gl_FragCoord.w);
 }
 ",
 };

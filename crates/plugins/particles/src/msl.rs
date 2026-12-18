@@ -8,9 +8,9 @@ struct FragmentStage {
     // (u_along, v_across, capsule_span_in_radii, aa_width)
     float4 uv;
     float4 color [[flat]];
-#if defined(TERRAIN)
     // Flat endpoint reciprocal depths (1 / tail.w, 1 / head.w) clamped along centerline.
-    float2 terrain_inv_w [[flat]];
+    float2 inv_w_ends [[flat]];
+#if defined(TERRAIN)
     float2 terrain_ndc;
 #endif
 };
@@ -20,8 +20,8 @@ static FragmentStage collapsed_vertex() {
     out.position = float4(2.0, 2.0, 2.0, 1.0);
     out.uv = float4(0.0);
     out.color = float4(0.0);
+    out.inv_w_ends = float2(0.0);
 #if defined(TERRAIN)
-    out.terrain_inv_w = float2(0.0);
     out.terrain_ndc = float2(0.0);
 #endif
     return out;
@@ -273,8 +273,8 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
     out.position = float4(ndc, 0.0, 1.0);
     out.uv = uv;
     out.color = props.color * strength;
+    out.inv_w_ends = float2(1.0 / tail_clip.w, 1.0 / head_clip.w);
 #if defined(TERRAIN)
-    out.terrain_inv_w = float2(1.0 / tail_clip.w, 1.0 / head_clip.w);
     out.terrain_ndc = ndc;
 #endif
     return out;
@@ -314,13 +314,14 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
         out_color = in.color * coverage;
     }
 
-#if defined(TERRAIN)
     const float t_depth = span > 0.0 ? clamp(p.x / max(span, 1e-6), 0.0, 1.0) : 1.0;
-    const float inv_w = mix(in.terrain_inv_w.x, in.terrain_inv_w.y, t_depth);
+    const float inv_w = mix(in.inv_w_ends.x, in.inv_w_ends.y, t_depth);
+#if defined(TERRAIN)
     const float w = 1.0 / max(inv_w, 1e-6);
     const float view_height = 2.0 / max(abs(props.screen.y), 1e-6);
     out_color *= ground_visibility(float4(in.terrain_ndc * w, 0.0, w), view_height, ground_depth);
 #endif
+    out_color = mln_fog(out_color, inv_w, paintParams);
     return half4(out_color);
 }
 ";

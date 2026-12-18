@@ -239,7 +239,7 @@ pub(crate) fn create_programs(host: &Host<'_>) -> Result<GltfPrograms> {
     let program = host.create_program(&ProgramDesc {
         name: "GltfShader",
         buffers: &buffers,
-        paint_params: Some(ShaderStages::Vertex),
+        paint_params: Some(ShaderStages::Both),
         projection: ProjectionUniforms::PerDraw,
         attributes: &attributes,
         instance_attributes: &instance_attributes,

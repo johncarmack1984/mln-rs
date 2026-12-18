@@ -26,3 +26,8 @@ declaring a resource property (`PropertyDesc::resource` or
 on a worker (worker thread natively, Web Worker in the browser) with
 `LayerPlugin::decode_resource`, and hands the decoded buffers and images to
 every tile or layer that draws with it.
+
+Fragment shaders that read the frame's paint parameters can call `mln_fog` to
+fade their colors toward the horizon on flat maps and 3D terrain. See
+`mln_plugin::shaders` for the depth convention and the helpers for ground
+visibility and shadows.

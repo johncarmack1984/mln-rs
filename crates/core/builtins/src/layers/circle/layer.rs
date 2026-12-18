@@ -5,8 +5,8 @@ use mln_engine::draw::{
 };
 use mln_engine::layer::binders::PaintBinders as _;
 use mln_engine::layer::{
-    EvaluateCx, EvaluatedLayer, Evaluation, Features, FrameTile, Hit, Layer, LayerValues, OnTerrain, PrepareCx,
-    QueryRegion, ShadersCx, TileCx, TileData, bucket_indexes, bucket_vertices,
+    EvaluateCx, EvaluatedLayer, Evaluation, Features, FrameTile, GroundDepth, Hit, Layer, LayerValues, OnTerrain,
+    PrepareCx, QueryRegion, ShadersCx, TileCx, TileData, bucket_indexes, bucket_vertices,
 };
 use mln_engine::tile::OverscaledTileID;
 use mln_gfx::shaders::bindings::TextureSlot;
@@ -182,7 +182,7 @@ impl Layer for RenderCircleLayer {
     }
     type Tile = PointDraw;
 
-    const TERRAIN: OnTerrain = OnTerrain::Stands { hides_behind_ground: true };
+    const TERRAIN: OnTerrain = OnTerrain::Stands(GroundDepth::Occlusion);
 
     fn new(_values: &LayerValues<Circle>) -> Self {
         RenderCircleLayer::default()

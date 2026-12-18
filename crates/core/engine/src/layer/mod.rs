@@ -142,8 +142,8 @@ pub use crate::layer::layer_drawing::BucketChanges;
 pub use crate::layer::layer_type::EvaluatedLayer;
 pub use crate::layer::layout::{BuildCx, Layout, LayoutCx, layers_by_id};
 pub use crate::layer::render_layer::{
-    DynamicPlacementParams, EvaluateCx, Evaluation, FrameQuery, Layer, LayerValues, OnTerrain, PrepareCx, ShadersCx,
-    TileCx, UpdateCx,
+    DynamicPlacementParams, EvaluateCx, Evaluation, FrameQuery, GroundDepth, Layer, LayerValues, OnTerrain, PrepareCx,
+    ShadersCx, TileCx, UpdateCx,
 };
 pub use crate::layer::tile_input::{
     DemTiles, Features, ImageId, LayerBucket, NoTiles, RasterTile, RasterTiles, TileData, TileInput,

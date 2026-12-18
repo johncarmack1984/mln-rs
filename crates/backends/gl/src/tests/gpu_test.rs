@@ -13,8 +13,8 @@ use mln_gfx::gpu::{
     TargetFormats, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage, VertexAttribute,
     VertexBufferBinding, VertexBufferLayout, VertexStep, read_texels,
 };
-use mln_gfx::shaders::bindings::{BufferBinding, PROJECTION_ID};
-use mln_gfx::shaders::layer_ubo::ProjectionUBO;
+use mln_gfx::shaders::bindings::{BufferBinding, PAINT_PARAMS_ID, PROJECTION_ID};
+use mln_gfx::shaders::layer_ubo::{GlobalPaintParamsUBO, ProjectionUBO};
 use mln_gfx::shaders::program::{Program, Projection};
 use mln_gfx::shaders::source::{GlslEsDeclarations, GlslEsSource, Sources};
 use mln_gfx::stencil_mode::StencilMode;
@@ -170,12 +170,15 @@ fn background(gpu: &mut GlGpu, props: &BackgroundPropsUBO, projections: &[Projec
     let drawable = bytemuck::cast_slice(&drawable);
     let projection_buffer = buffer(gpu, BufferUsage::Storage, projection);
     let drawable_buffer = buffer(gpu, BufferUsage::Storage, drawable);
+    let paint = GlobalPaintParamsUBO::default();
+    let paint_buffer = buffer(gpu, BufferUsage::Uniform, bytemuck::bytes_of(&paint));
     let props_buffer = buffer(gpu, BufferUsage::Uniform, bytemuck::bytes_of(props));
     let bindings = gpu
         .create_bindings(&BindingsDesc {
             label: "background layer",
             shader,
             entries: &[
+                whole(PAINT_PARAMS_ID.into(), paint_buffer, bytemuck::bytes_of(&paint)),
                 whole(PROJECTION_ID.into(), projection_buffer, projection),
                 whole(const { BACKGROUND.buffer_id("drawableVector") }, drawable_buffer, drawable),
                 whole(const { BACKGROUND.buffer_id("props") }, props_buffer, bytemuck::bytes_of(props)),

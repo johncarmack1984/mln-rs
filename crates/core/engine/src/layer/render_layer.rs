@@ -553,14 +553,21 @@ pub enum OnTerrain {
     /// textures (`RenderLayer::update_drape_draws`) rather than onto the
     /// frame.
     Drapes,
-    /// The layer stands on terrain: over terrain, its draws are of the
-    /// terrain variant ([`ProjectionVariant::stands`]), and their points
-    /// stand on the frame's ground, whose heights a program reads where it
-    /// declares [`GROUND_HEIGHT`](crate::draw::ground::GROUND_HEIGHT). One
-    /// that `hides_behind_ground` hides its points behind the ground in
-    /// front of them, which reads the ground's depth
-    /// ([`GROUND_DEPTH`](crate::draw::ground::GROUND_DEPTH)).
-    Stands { hides_behind_ground: bool },
+    /// The layer draws at the height of the terrain under each point.
+    /// Its program can read [ground heights](crate::draw::ground::GROUND_HEIGHT)
+    /// and request a [depth texture](crate::draw::ground::GROUND_DEPTH).
+    Stands(GroundDepth),
+}
+
+/// When a standing layer needs the terrain's depth texture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroundDepth {
+    /// The geometry supplies its own depth.
+    None,
+    /// Hide features behind nearer terrain.
+    Occlusion,
+    /// Fog a screen-space pass by the depth of the ground at each pixel.
+    Fog,
 }
 
 impl OnTerrain {
@@ -571,12 +578,11 @@ impl OnTerrain {
 
     /// Whether the layer stands on terrain.
     pub(crate) fn stands(self) -> bool {
-        matches!(self, OnTerrain::Stands { .. })
+        matches!(self, OnTerrain::Stands(_))
     }
 
-    /// Whether the layer hides behind the ground in front of it.
-    pub(crate) fn hides_behind_ground(self) -> bool {
-        self == OnTerrain::Stands { hides_behind_ground: true }
+    pub(crate) fn reads_ground_depth(self, fog: bool) -> bool {
+        matches!(self, Self::Stands(GroundDepth::Occlusion)) || (fog && self == Self::Stands(GroundDepth::Fog))
     }
 }
 

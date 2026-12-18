@@ -330,7 +330,7 @@ void main() {
     }
 
     highp vec3 out_srgb = gltf_linear_to_srgb(lit_lin);
-    fragColor = vec4(out_srgb * final_alpha, final_alpha);
+    fragColor = mln_fog(vec4(out_srgb * final_alpha, final_alpha), gl_FragCoord.w);
 }
 #endif
 ";

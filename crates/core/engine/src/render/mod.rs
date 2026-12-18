@@ -4,6 +4,7 @@
 
 pub(crate) mod clip_masks;
 pub(crate) mod events;
+mod fog;
 pub(crate) mod frame;
 pub(crate) mod frame_transform;
 pub(crate) mod globe;

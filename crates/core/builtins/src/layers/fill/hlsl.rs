@@ -109,7 +109,7 @@ float4 main(Varyings input) : SV_Target {
     float opacity = input.opacity;
 #endif
 
-    return color * opacity;
+    return mln_fog(color * opacity, input.position);
 }
 "],
 };
@@ -169,7 +169,7 @@ float4 main(Varyings input) : SV_Target {
 
     float dist = length(input.pos - input.position.xy);
     float alpha = 1.0 - smoothstep(0.0, 1.0, dist);
-    return color * (alpha * opacity);
+    return mln_fog(color * (alpha * opacity), input.position);
 }
 "],
 };
@@ -311,7 +311,7 @@ float4 main(Varyings input) : SV_Target {
     } else {
         fragColor = lerp(color1, color2, props.fade) * opacity;
     }
-    return fragColor;
+    return mln_fog(fragColor, input.position);
 }
 "],
 };
@@ -459,7 +459,7 @@ float4 main(Varyings input) : SV_Target {
     } else {
         fragColor = lerp(color1, color2, props.fade) * alpha * opacity;
     }
-    return fragColor;
+    return mln_fog(fragColor, input.position);
 }
 "],
 };

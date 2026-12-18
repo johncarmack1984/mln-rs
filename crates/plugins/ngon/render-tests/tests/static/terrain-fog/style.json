@@ -1,0 +1,98 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "description": "The far polygon takes the fog tint at its center. The near polygon stays lime.",
+      "width": 256,
+      "height": 256,
+      "maxPitch": 85
+    }
+  },
+  "center": [0, 0],
+  "zoom": 10,
+  "pitch": 75,
+  "terrain": {
+    "source": "dem"
+  },
+  "sky": {
+    "fog-color": "magenta",
+    "fog-ground-blend": 0,
+    "horizon-fog-blend": 1
+  },
+  "sources": {
+    "dem": {
+      "type": "raster-dem",
+      "tiles": ["local://tiles/sea-level.terrain.png"],
+      "tileSize": 256,
+      "maxzoom": 10
+    },
+    "points": {
+      "type": "geojson",
+      "data": {
+        "type": "FeatureCollection",
+        "features": [
+          {
+            "type": "Feature",
+            "properties": {},
+            "geometry": {
+              "type": "Point",
+              "coordinates": [0, -0.04]
+            }
+          },
+          {
+            "type": "Feature",
+            "properties": {},
+            "geometry": {
+              "type": "Point",
+              "coordinates": [0, 0.45]
+            }
+          }
+        ]
+      }
+    },
+    "west": {
+      "type": "geojson",
+      "data": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [-170, -80],
+            [0, -80],
+            [0, 80],
+            [-170, 80],
+            [-170, -80]
+          ]
+        ]
+      }
+    }
+  },
+  "layers": [
+    {
+      "id": "background",
+      "type": "background",
+      "paint": {
+        "background-color": "white"
+      }
+    },
+    {
+      "id": "west",
+      "type": "fill",
+      "source": "west",
+      "paint": {
+        "fill-color": "rgb(8, 255, 8)",
+        "fill-antialias": false
+      }
+    },
+    {
+      "id": "ngons",
+      "type": "org.maplibre.ngon",
+      "source": "points",
+      "paint": {
+        "ngon-radius": 12,
+        "ngon-corners": 6,
+        "ngon-color": "lime",
+        "ngon-pitch-scale": "viewport"
+      }
+    }
+  ]
+}

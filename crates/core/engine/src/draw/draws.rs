@@ -76,6 +76,8 @@ pub struct LayerFrame<'a> {
     /// Whether the frame draws terrain, under which 2D layers draw without
     /// depth.
     pub terrain: bool,
+    /// Whether a screen-space layer needs to supply depth for sky fog.
+    pub fog: bool,
     /// Whether a group drawn as a whole ([`Group::composite`]) can draw
     /// with the frame's depth and stencil: the frame has them, and a pass can
     /// draw into them together with the layer composite's texture.

@@ -76,7 +76,7 @@ float4 main(Varyings input) : SV_Target {
     float3 high_vec = float3(props.brightness_low, props.brightness_low, props.brightness_low);
     float3 low_vec = float3(props.brightness_high, props.brightness_high, props.brightness_high);
 
-    return float4(lerp(high_vec, low_vec, rgb) * alpha, alpha);
+    return mln_fog(float4(lerp(high_vec, low_vec, rgb) * alpha, alpha), input.position);
 }
 "],
 };

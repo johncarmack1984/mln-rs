@@ -5,15 +5,15 @@
 use std::rc::Rc;
 
 use glam::dcamera::rh::proj::opengl::orthographic;
-use mln_engine::draw::ground::{GroundHeights, height_binding};
+use mln_engine::draw::ground::{FrameGround, GroundHeights, height_binding};
 use mln_engine::draw::projection::{TileTransform, globe_extrude_scale, tile_projection_ubo};
 use mln_engine::draw::{
     Depth, Draw, Draws, Group, IndexBuffer, LayerFrame, Mesh, MeshDesc, Pass, Target, Texture, Textures, Uniforms,
     VertexAttribute, VertexBinding, VertexBuffer,
 };
 use mln_engine::layer::{
-    EvaluateCx, Evaluation, Features, FrameTile, Layer, LayerValues, OnTerrain, PrepareCx, ShadersCx, TileCx, TileData,
-    bucket_indexes, bucket_vertices,
+    EvaluateCx, Evaluation, Features, FrameTile, GroundDepth, Layer, LayerValues, OnTerrain, PrepareCx, ShadersCx,
+    TileCx, TileData, bucket_indexes, bucket_vertices,
 };
 use mln_engine::tile::OverscaledTileID;
 use mln_gfx::gfx_types::AttributeDataType;
@@ -46,6 +46,7 @@ use crate::layers::segments::SegmentBase;
 /// The slots of the programs' textures that the draws bind.
 const COLOR_RAMP_SLOT: TextureSlot = programs::HEATMAP_TEXTURE.texture_slot("color_ramp");
 const IMAGE_SLOT: TextureSlot = programs::HEATMAP_TEXTURE.texture_slot("image");
+const GROUND_DEPTH_SLOT: TextureSlot = programs::HEATMAP_TEXTURE.texture_slot("ground_depth");
 
 /// The pass the layer's draws draw in, onto the frame and into its render
 /// target.
@@ -79,8 +80,8 @@ pub(crate) struct RenderHeatmapLayer {
     target: Option<Target>,
 
     shared_texture_vertices: Option<VertexBuffer>,
-    /// The mesh of the layer's draw of the frame, built on its first frame.
-    texture: Option<Mesh>,
+    /// The color pass needs a different mesh when the depth binding changes.
+    texture: Option<(ProjectionVariant, Mesh)>,
     /// The texture of the color ramp image that `texture` samples, made
     /// again for a new image.
     color_ramp_texture: Option<(Rc<PremultipliedImage>, Texture)>,
@@ -113,7 +114,7 @@ impl Layer for RenderHeatmapLayer {
     type Input = Features<HeatmapLayout>;
     type Tile = HeatmapTile;
 
-    const TERRAIN: OnTerrain = OnTerrain::Stands { hides_behind_ground: false };
+    const TERRAIN: OnTerrain = OnTerrain::Stands(GroundDepth::Fog);
 
     fn new(_values: &LayerValues<Heatmap>) -> Self {
         RenderHeatmapLayer {
@@ -139,7 +140,7 @@ impl Layer for RenderHeatmapLayer {
     }
 
     /// The kernels' shader, of the variant that reads the constant paint
-    /// values from uniforms, and the shader that colors their heat.
+    /// values from uniforms, and the color pass with and without a depth texture.
     fn shaders(&self, cx: &mut ShadersCx<'_, '_, Self>) {
         let uniforms = HeatmapBinders::uniforms(&cx.values.evaluated.paint);
         let kernels = cx.res.shader_key(&programs::HEATMAP, uniforms, cx.projection);
@@ -149,6 +150,11 @@ impl Layer for RenderHeatmapLayer {
         }
         let texture = cx.res.shader_key(&programs::HEATMAP_TEXTURE, Uniforms::default(), ProjectionVariant::Mercator);
         cx.add(texture);
+        if cx.projection.stands() {
+            let texture =
+                cx.res.shader_key(&programs::HEATMAP_TEXTURE, Uniforms::default(), ProjectionVariant::Terrain);
+            cx.add(texture);
+        }
     }
 
     /// The draw of a tile's kernels into the layer's target.
@@ -414,17 +420,15 @@ impl RenderHeatmapLayer {
         }
     }
 
-    /// Pushes into `out`'s main group the layer's draw of the frame, which
-    /// colors the heat of the layer's target onto it through the layer's
-    /// color ramp, with a mesh it builds once.
+    /// Apply the color ramp and fog to the accumulated heat.
     fn draw_texture(&mut self, cx: &mut PrepareCx<'_, '_, Self>, out: &mut Draws, density_range: f32) {
         let RenderHeatmapLayer { color_ramp, target, shared_texture_vertices, texture, color_ramp_texture, .. } = self;
         let Some(target) = target.as_ref() else {
             return;
         };
+        let ground_depth = cx.frame.ground.as_deref().filter(|_| cx.frame.fog).and_then(FrameGround::depth);
+        let variant = ProjectionVariant::new(false, ground_depth.is_some());
         let res = &mut cx.res;
-        let heatmap_texture_shader =
-            res.shader_key(&programs::HEATMAP_TEXTURE, Uniforms::default(), ProjectionVariant::Mercator);
         if !color_ramp_texture.as_ref().is_some_and(|(image, _)| Rc::ptr_eq(image, color_ramp)) {
             let sampler = SamplerState {
                 filter: TextureFilterType::Linear,
@@ -436,8 +440,9 @@ impl RenderHeatmapLayer {
             *color_ramp_texture = Some((Rc::clone(color_ramp), texture));
         }
         let color_ramp = color_ramp_texture.as_ref().map(|(_, texture)| texture);
-        if let Some(draw) = texture {
+        if let Some((_, draw)) = texture.as_mut().filter(|(drawn, _)| *drawn == variant) {
             draw.set_texture(res, COLOR_RAMP_SLOT, color_ramp);
+            draw.set_texture(res, GROUND_DEPTH_SLOT, ground_depth);
         } else {
             let vertices = shared_texture_vertices
                 .get_or_insert_with(|| res.vertices(&crate::layers::heatmap::heatmap_texture_vertices()))
@@ -445,9 +450,11 @@ impl RenderHeatmapLayer {
             let mut textures = Textures::default();
             textures[IMAGE_SLOT] = Some(target.texture().clone());
             textures[COLOR_RAMP_SLOT] = color_ramp.cloned();
+            textures[GROUND_DEPTH_SLOT] = ground_depth.cloned();
             let indexes: IndexBuffer = res.indexes(&quad_triangle_indices());
+            let shader = res.shader_key(&programs::HEATMAP_TEXTURE, Uniforms::default(), variant);
             let mesh = res.mesh(MeshDesc {
-                shader: heatmap_texture_shader,
+                shader,
                 color_mode: ColorMode::alpha_blended(),
                 cull_face_mode: CullFaceMode::disabled(),
                 mode: DrawMode::Triangles(),
@@ -458,17 +465,25 @@ impl RenderHeatmapLayer {
                 ranges: vec![QUAD_RANGE],
                 textures,
             });
-            *texture = Some(mesh);
+            *texture = Some((variant, mesh));
         }
-        let Some(draw) = texture.as_ref() else {
+        let Some((_, draw)) = texture.as_ref() else {
             return;
         };
         let size = cx.destination_size();
         let m = orthographic(0.0, f64::from(size.width), f64::from(size.height), 0.0, -1.0, 1.0);
+        let (inv_w_slope, inv_w_intercept) = if cx.frame.fog && ground_depth.is_none() {
+            mln_engine::draw::projection::ground_inv_w(cx.frame)
+        } else {
+            Default::default()
+        };
         let props = HeatmapTexturePropsUBO {
             matrix: m.as_mat4().to_cols_array(),
             opacity: *cx.values.evaluated.paint.heatmap_opacity.uniform(),
+            inv_w_slope,
+            inv_w_intercept,
             density_range,
+            pad1: 0.0,
             pad2: 0.0,
             pad3: 0.0,
         };

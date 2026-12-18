@@ -317,6 +317,21 @@ fn cast_matrix(m: &DMat4) -> [f32; 16] {
     m.as_mat4().to_cols_array()
 }
 
+/// Reciprocal clip w on the sea-level plane as a function of normalized
+/// screen coordinates (origin at the top left). A full-screen color pass
+/// can use `dot(uv, slope) + intercept` when it has no geometry of its own.
+#[must_use]
+pub fn ground_inv_w(frame: &LayerFrame<'_>) -> ([f32; 2], f32) {
+    use glam::{DMat3, Vec4Swizzles as _};
+
+    // Restrict the projection to z = 0. The last row of its inverse maps
+    // (ndc.x, ndc.y, 1) to 1/w, even with roll and an off-center camera.
+    let m = frame.transform_params.proj_matrix;
+    let plane = DMat3::from_cols(m.x_axis.xyw(), m.y_axis.xyw(), m.w_axis.xyw());
+    let row = plane.inverse_or_zero().row(2);
+    ([(2.0 * row.x) as f32, (-2.0 * row.y) as f32], (row.z - row.x + row.y) as f32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

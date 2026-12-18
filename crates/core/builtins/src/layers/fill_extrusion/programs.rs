@@ -161,7 +161,7 @@ const FILL_EXTRUSION_PATTERN_PROPERTIES: &[Property] = &[
 pub static FILL_EXTRUSION: Program = Program {
     name: "FillExtrusionShader",
     buffers: FILL_EXTRUSION_BUFFERS,
-    paint_params: None,
+    paint_params: Some(Stages::Fragment),
     projection: Projection::PerDraw,
     clip_layer_depth: false,
     attributes: &[
@@ -193,7 +193,7 @@ pub static FILL_EXTRUSION: Program = Program {
 pub static FILL_EXTRUSION_INSTANCED: Program = Program {
     name: "FillExtrusionInstancedShader",
     buffers: FILL_EXTRUSION_BUFFERS,
-    paint_params: None,
+    paint_params: Some(Stages::Fragment),
     projection: Projection::PerDraw,
     clip_layer_depth: false,
     attributes: &[POS],
@@ -228,7 +228,7 @@ pub static FILL_EXTRUSION_INSTANCED: Program = Program {
 pub static FILL_EXTRUSION_WALL: Program = Program {
     name: "FillExtrusionWallShader",
     buffers: FILL_EXTRUSION_BUFFERS,
-    paint_params: None,
+    paint_params: Some(Stages::Fragment),
     projection: Projection::PerDraw,
     clip_layer_depth: false,
     attributes: &[
@@ -273,7 +273,7 @@ pub static FILL_EXTRUSION_PULLED: Program = Program {
         ProgramBuffer::vertices("wallPaint", 1, VertexWord::Float).only_in(Variants::PerVertex),
         ProgramBuffer::vertices("wallHeights", 2, VertexWord::Float).only_in(Variants::Standing),
     ],
-    paint_params: None,
+    paint_params: Some(Stages::Fragment),
     projection: Projection::PerDraw,
     clip_layer_depth: false,
     attributes: &[],
@@ -294,7 +294,7 @@ pub static FILL_EXTRUSION_PULLED: Program = Program {
 pub static FILL_EXTRUSION_PATTERN: Program = Program {
     name: "FillExtrusionPatternShader",
     buffers: FILL_EXTRUSION_PATTERN_BUFFERS,
-    paint_params: None,
+    paint_params: Some(Stages::Fragment),
     projection: Projection::PerDraw,
     clip_layer_depth: false,
     attributes: &[
@@ -327,7 +327,7 @@ pub static FILL_EXTRUSION_PATTERN: Program = Program {
 pub static FILL_EXTRUSION_PATTERN_INSTANCED: Program = Program {
     name: "FillExtrusionPatternInstancedShader",
     buffers: FILL_EXTRUSION_PATTERN_BUFFERS,
-    paint_params: None,
+    paint_params: Some(Stages::Fragment),
     projection: Projection::PerDraw,
     clip_layer_depth: false,
     attributes: &[POS],
@@ -363,7 +363,7 @@ pub static FILL_EXTRUSION_PATTERN_INSTANCED: Program = Program {
 pub static FILL_EXTRUSION_PATTERN_WALL: Program = Program {
     name: "FillExtrusionPatternWallShader",
     buffers: FILL_EXTRUSION_PATTERN_BUFFERS,
-    paint_params: None,
+    paint_params: Some(Stages::Fragment),
     projection: Projection::PerDraw,
     clip_layer_depth: false,
     attributes: &[

@@ -7,61 +7,6 @@ use mln_gfx::shaders::source::{GlslEsDeclarations, GlslEsSource, GlslSource};
 pub const TERRAIN_DECLARATIONS: GlslEsDeclarations =
     GlslEsDeclarations { highp_samplers: &["ground_dem"], ..GlslEsDeclarations::DEFAULT };
 
-/// What the terrain variant of a program that hides behind the ground in
-/// front of it reads of the ground's depth, within `#ifdef TERRAIN` of its
-/// vertex stage: whether that ground hides a point (`ground_visibility`).
-#[doc(hidden)]
-#[macro_export]
-macro_rules! terrain_glsl_ground_visibility {
-    () => {
-        r"
-#ifdef TERRAIN
-// 1 where a point `w` from the eye, at `ndc`, is in front of the ground drawn
-// there, fading to 0 behind it over a short ramp of its NDC depth, which
-// `depth_factor` scales; 1 where no ground is drawn there or `ndc` is outside
-// the view. GL stores rows from the bottom; Vulkan/D3D12 from the top.
-highp float ground_depth_opacity(highp vec2 ndc, highp float w, highp float depth_factor) {
-    if (any(greaterThan(abs(ndc), vec2(1.0)))) {
-        return 1.0;
-    }
-    ivec2 size = textureSize(u_ground_depth, 0);
-#ifdef MLN_GL
-    highp vec2 pos = (ndc * 0.5 + 0.5) * vec2(size);
-#else
-    highp vec2 pos = (vec2(ndc.x, -ndc.y) * 0.5 + 0.5) * vec2(size);
-#endif
-    ivec2 texel = clamp(ivec2(floor(pos)), ivec2(0), size - 1);
-    highp uvec4 bytes = uvec4(round(texelFetch(u_ground_depth, texel, 0) * 255.0));
-    highp float ground = uintBitsToFloat(bytes.x | (bytes.y << 8u) | (bytes.z << 16u) | (bytes.w << 24u));
-    if (!(ground > 0.0)) {
-        return 1.0;
-    }
-    highp float d = depth_factor * (1.0 / w - 1.0 / ground) + 0.0001;
-    return 1.0 - clamp(-500.0 * d, 0.0, 1.0);
-}
-
-// The visibility of the point at `clip`: 1 where the ground drawn in front
-// doesn't hide it, 0 where it does, averaged with the point 0.01 NDC above it
-// where it is partly hidden. The ramp's scale is `2n` of a near plane `n` a
-// fiftieth of the view's height, in pixels, a `GlobalPaintParamsUBO`'s
-// `world_size.y / pixel_ratio`.
-highp float ground_visibility(highp vec4 clip, highp float view_height) {
-    if (clip.w <= 0.0) {
-        return 1.0;
-    }
-    highp vec2 ndc = clip.xy / clip.w;
-    highp float depth_factor = view_height / 25.0;
-    highp float visibility = ground_depth_opacity(ndc, clip.w, depth_factor);
-    if (visibility > 0.95) {
-        return 1.0;
-    }
-    return (visibility + ground_depth_opacity(ndc + vec2(0.0, 0.01), clip.w, depth_factor)) / 2.0;
-}
-#endif
-"
-    };
-}
-
 /// The height rule of `crate::tile::dem`, over the DEM tile a draw reads: its
 /// RGBA8 texels behind a two-texel border, decoded by the terrain's uniform
 /// block, `terrain`. A macro, so that `concat!` puts it in the vertex stages
@@ -100,37 +45,6 @@ highp float ground_height(highp vec2 pos, highp vec4 dem_coords) {
     highp float top = tl * (1.0 - f.x) + tr * f.x;
     highp float bottom = bl * (1.0 - f.x) + br * f.x;
     return (top * (1.0 - f.y) + bottom * f.y) * terrain.exaggeration;
-}
-"
-    };
-}
-
-/// `fogged`, which covers a color of the surface with the fog of the
-/// terrain's uniform block, `terrain`.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! terrain_glsl_terrain_fog {
-    () => {
-        r"
-
-// `color`, premultiplied, of the surface `view_depth` pixels along the view,
-// covered by the fog of `terrain`: mixed in linear components toward the fog's
-// color by the square of how far past the ground blend the fog's depth is. The
-// fog's alpha weighs its color; the coverage stays.
-highp vec4 fogged(highp vec4 color, highp float view_depth) {
-    highp float near = terrain.depth_range.x;
-    highp float far = terrain.depth_range.y;
-    highp float depth = min(far / (far - near) * (1.0 - near / view_depth), 1.0);
-    if (terrain.ground_blend >= 1.0 || depth <= terrain.ground_blend || color.a == 0.0) {
-        return color;
-    }
-    highp float horizon = smoothstep(0.0, 1.0, (depth - terrain.horizon_blend) / max(1.0 - terrain.horizon_blend, 1e-6));
-    highp vec4 tint = mix(terrain.fog_color, terrain.horizon_color, horizon);
-    highp float along = (depth - terrain.ground_blend) / (1.0 - terrain.ground_blend);
-    highp float strength = along * along;
-    highp vec3 surface = pow(color.rgb / color.a, vec3(2.2));
-    highp vec3 mixed = surface * (1.0 - strength * tint.a) + tint.rgb * strength;
-    return vec4(pow(mixed, vec3(1.0 / 2.2)) * color.a, color.a);
 }
 "
     };
@@ -177,15 +91,13 @@ macro_rules! terrain_glsl_surface {
                 r"
 
 MLN_LOC(0) out vec2 v_drape_pos;
-// How far along the view, in pixels: the clip w.
-MLN_LOC(1) out highp float v_view_depth;
 // The position within the tile itself, 0 to 1 from its top left
 // corner, for custom surface shading.
-MLN_LOC(2) out vec2 v_tile_pos;
+MLN_LOC(1) out vec2 v_tile_pos;
 // Past 0 on a cap to a pole, whose vertex at the pole has 1.
-MLN_LOC(3) out float v_cap;
+MLN_LOC(2) out float v_cap;
 #ifdef SHADOWS
-MLN_LOC(4) out highp vec3 v_shadow_coord;
+MLN_LOC(3) out highp vec3 v_shadow_coord;
 #endif
 
 void main() {
@@ -201,7 +113,6 @@ void main() {
 #else
     v_drape_pos = drape_pos;
 #endif
-    v_view_depth = gl_Position.w;
     v_tile_pos = tile_pos;
     v_cap = pos.y < GLOBE_POLE_NORTH_Y || pos.y > GLOBE_POLE_SOUTH_Y ? 1.0 : 0.0;
 #ifdef SHADOWS
@@ -220,16 +131,14 @@ void main() {
 "
             ),
             fragment: concat!(
-                $crate::terrain_glsl_terrain_fog!(),
                 $crate::shadow_glsl_sample!(),
                 r"
 
 MLN_LOC(0) in vec2 v_drape_pos;
-MLN_LOC(1) in highp float v_view_depth;
-MLN_LOC(2) in vec2 v_tile_pos;
-MLN_LOC(3) in float v_cap;
+MLN_LOC(1) in vec2 v_tile_pos;
+MLN_LOC(2) in float v_cap;
 #ifdef SHADOWS
-MLN_LOC(4) in highp vec3 v_shadow_coord;
+MLN_LOC(3) in highp vec3 v_shadow_coord;
 #endif
 
 ",
@@ -246,7 +155,7 @@ void main() {
     highp float shadow_factor = 1.0 - terrain.shadow_params.x * occluded;
     shaded.rgb *= shadow_factor;
 #endif
-    fragColor = fogged(shaded, v_view_depth);
+    fragColor = mln_fog(shaded, gl_FragCoord.w);
 }
 "
             ),
@@ -258,7 +167,6 @@ void main() {
 /// DEM with its skirts lowered and projected through the tile's projection,
 /// in the colors of the tile's drape. A pole's vertices stand at sea level.
 /// GL stores the drape's rows bottom first, so GL samples it at `1 - v`.
-/// The fog of `terrain` covers it.
 pub(crate) const TERRAIN: GlslSource = terrain_glsl_surface!();
 
 pub(crate) const TERRAIN_ES: GlslEsSource = TERRAIN.es(&TERRAIN_DECLARATIONS);

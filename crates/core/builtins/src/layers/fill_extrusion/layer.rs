@@ -78,8 +78,8 @@ use mln_engine::draw::{
 };
 use mln_engine::layer::binders::PaintBinders as _;
 use mln_engine::layer::{
-    BucketGeometry, EvaluateCx, EvaluatedLayer, Evaluation, Features, FrameTile, Hit, Layer, LayerValues, OnTerrain,
-    PrepareCx, QueryRegion, ShadersCx, TileCx, TileData, bucket_indexes, bucket_vertices, derived_vertices,
+    BucketGeometry, EvaluateCx, EvaluatedLayer, Evaluation, Features, FrameTile, GroundDepth, Hit, Layer, LayerValues,
+    OnTerrain, PrepareCx, QueryRegion, ShadersCx, TileCx, TileData, bucket_indexes, bucket_vertices, derived_vertices,
 };
 use mln_engine::tile::{OverscaledTileID, UnwrappedTileID};
 use mln_gfx::gpu::{Caps, ShaderKey};
@@ -742,7 +742,7 @@ impl Layer for RenderFillExtrusionLayer {
     }
     type Tile = ExtrusionTile;
 
-    const TERRAIN: OnTerrain = OnTerrain::Stands { hides_behind_ground: false };
+    const TERRAIN: OnTerrain = OnTerrain::Stands(GroundDepth::None);
     const VOLUME: bool = true;
 
     fn new(_values: &LayerValues<FillExtrusion>) -> Self {

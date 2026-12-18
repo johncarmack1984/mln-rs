@@ -1,32 +1,62 @@
-//! The fog over the terrain's surface, from the style's `sky`.
+//! Sky fog for flat maps and terrain.
 
 use mln_style::color::Color;
 
 use crate::camera::View;
 use crate::render::sky::EvaluatedSky;
-use crate::render::terrain::ubo::TerrainFog;
 
-/// The fog over the surface in `view` under `sky`, or none without a sky.
+/// Frame-wide inputs to the fragment shader's `mln_fog` helper.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Fog {
+    /// Linear, through a gamma of 2.2, and premultiplied.
+    pub(crate) fog_color: [f32; 4],
+    /// Linear and premultiplied, as `fog_color`.
+    pub(crate) horizon_color: [f32; 4],
+    /// Camera distances to sea level and the far plane, in pixels.
+    pub(crate) depth_range: [f32; 2],
+    /// Where in the depth the fog starts, from 0 to 1. At 1 there is no fog.
+    pub(crate) ground_blend: f32,
+    /// Where in the depth the fog starts to turn to the horizon's color,
+    /// from 0 to 1.
+    pub(crate) horizon_blend: f32,
+}
+
+impl Fog {
+    /// No fog.
+    pub(crate) const NONE: Fog = Fog {
+        fog_color: [0.0; 4],
+        horizon_color: [0.0; 4],
+        depth_range: [0.0; 2],
+        ground_blend: 1.0,
+        horizon_blend: 1.0,
+    };
+
+    /// Whether a layer needs depth to apply the fog.
+    pub(crate) fn covers(&self) -> bool {
+        self.ground_blend < 1.0 && self.depth_range[1] > self.depth_range[0]
+    }
+}
+
+/// The fog visible in this view.
 ///
 /// The fog's depth runs from the camera's distance to sea level to the far
-/// plane, which the view fits to its horizon. A view
-/// pitched less than 60° shows no horizon, and its far plane is just past
-/// the top of the view, so the fog fades in from 60° to 70°. It fades out
-/// as the view turns to the globe, whose atmosphere covers its limb.
-pub(crate) fn terrain_fog(sky: Option<&EvaluatedSky>, view: &View) -> TerrainFog {
+/// plane. At low pitch the far plane sits just beyond the top of the
+/// viewport, so fade in from 60° to 70° to avoid fogging nearby ground.
+/// The globe's atmosphere takes over as the projection changes.
+pub(crate) fn evaluate(sky: Option<&EvaluatedSky>, view: &View) -> Fog {
     let Some(sky) = sky else {
-        return TerrainFog::NONE;
+        return Fog::NONE;
     };
     let pitch = view.upright_pitch_and_roll().0.to_degrees();
     let opacity = ((pitch - 60.0) / 10.0).clamp(0.0, 1.0) * (1.0 - view.projection_transition()).clamp(0.0, 1.0);
     if opacity <= 0.0 {
-        return TerrainFog::NONE;
+        return Fog::NONE;
     }
     let opacity = opacity as f32;
-    TerrainFog {
+    Fog {
         fog_color: linear(sky.fog_color.uniform(), opacity),
         horizon_color: linear(sky.horizon_color.uniform(), opacity),
-        depth_range: [view.camera_to_sea_level_distance() as f32, view.terrain_far_z() as f32],
+        depth_range: [view.camera_to_sea_level_distance() as f32, view.ground_far_z() as f32],
         ground_blend: sky.fog_ground_blend.uniform().clamp(0.0, 1.0),
         horizon_blend: sky.horizon_fog_blend.uniform().clamp(0.0, 1.0),
     }
@@ -99,10 +129,10 @@ mod tests {
         for (sky, pitch, projection, expected) in cases {
             let mut state = pitched(pitch);
             state.set_projection(projection.clone());
-            let fog = terrain_fog(sky.as_ref(), state.view());
+            let fog = evaluate(sky.as_ref(), state.view());
             match expected {
                 Some(opacity) => assert_abs_diff_eq!(fog.horizon_color[3], opacity, epsilon = 1e-6),
-                None => assert_eq!(TerrainFog::NONE, fog, "pitch {pitch}, {projection:?}"),
+                None => assert_eq!(Fog::NONE, fog, "pitch {pitch}, {projection:?}"),
             }
         }
     }
@@ -112,7 +142,7 @@ mod tests {
     #[test]
     fn a_transparent_fog_color_has_no_color() {
         let sky = EvaluatedSky { fog_color: Evaluated::Constant(Color::default()), ..sky() };
-        assert_eq!([0.0; 4], terrain_fog(Some(&sky), pitched(75.0).view()).fog_color);
+        assert_eq!([0.0; 4], evaluate(Some(&sky), pitched(75.0).view()).fog_color);
     }
 
     /// The blends are clamped to 0..=1, since the style's sky passes on
@@ -124,7 +154,7 @@ mod tests {
             horizon_fog_blend: Evaluated::Constant(1.5),
             ..sky()
         };
-        let fog = terrain_fog(Some(&sky), pitched(75.0).view());
+        let fog = evaluate(Some(&sky), pitched(75.0).view());
         assert_eq!((0.0, 1.0), (fog.ground_blend, fog.horizon_blend));
     }
 }

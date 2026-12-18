@@ -96,7 +96,7 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
     float4 color = mix(color_l, color_r, t);
     color *= props.opacity;
     fragColor = half4(color);
-    return fragColor;
+    return half4(mln_fog(float4(fragColor), in.position.w, paintParams));
 }
 ",
     fast_math: true,

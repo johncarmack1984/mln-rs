@@ -1,7 +1,7 @@
 //! The heatmaps' programs.
 
 use mln_engine::draw::POS;
-use mln_engine::draw::ground::GROUND_HEIGHT;
+use mln_engine::draw::ground::{GROUND_DEPTH, GROUND_HEIGHT};
 use mln_gfx::gfx_types::AttributeDataType::{Float2, Float3, Short2};
 use mln_gfx::shaders::program::{
     Attribute, Program, ProgramBuffer, ProgramTexture, Projection, Property, Stages, Variants,
@@ -66,15 +66,21 @@ pub static HEATMAP_GRID: Program = Program {
         .glsl_es(&glsl::HEATMAP_GRID_ES),
 };
 
+/// The kernels add heat in screen space. Fog the ramp color at the ground
+/// depth under each pixel, including pixels where the density is zero.
 pub static HEATMAP_TEXTURE: Program = Program {
     name: "HeatmapTextureShader",
     buffers: &[ProgramBuffer::uniform::<HeatmapTexturePropsUBO>("ubo", 0, Stages::Both)],
-    paint_params: Some(Stages::Vertex),
+    paint_params: Some(Stages::Both),
     projection: Projection::None,
     clip_layer_depth: false,
     attributes: &[POS],
     instance_attributes: &[],
-    textures: &[IMAGE, ProgramTexture::new("color_ramp", Stages::Fragment)],
+    textures: &[
+        IMAGE,
+        ProgramTexture::new("color_ramp", Stages::Fragment),
+        ProgramTexture { stages: Stages::Fragment, ..GROUND_DEPTH },
+    ],
     properties: &[],
     defines: &[],
     sources: Sources::NONE

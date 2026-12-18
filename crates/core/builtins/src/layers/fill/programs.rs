@@ -106,7 +106,7 @@ const FILL_OUTLINE_PATTERN_INSTANCED_PROPERTIES: &[Property] = &[
 pub static FILL: Program = Program {
     name: "FillShader",
     buffers: FILL_BUFFERS,
-    paint_params: None,
+    paint_params: Some(Stages::Fragment),
     projection: Projection::PerDraw,
     clip_layer_depth: true,
     attributes: &[POS, FILL_COLOR, FILL_OPACITY, FILL_ARC],
@@ -126,7 +126,7 @@ pub static FILL: Program = Program {
 pub static FILL_OUTLINE: Program = Program {
     name: "FillOutlineShader",
     buffers: FILL_OUTLINE_BUFFERS,
-    paint_params: Some(Stages::Vertex),
+    paint_params: Some(Stages::Both),
     projection: Projection::PerDraw,
     clip_layer_depth: true,
     attributes: &[POS, FILL_OUTLINE_COLOR, FILL_OPACITY, FILL_ARC],
@@ -147,7 +147,7 @@ pub static FILL_OUTLINE: Program = Program {
 pub static FILL_PATTERN: Program = Program {
     name: "FillPatternShader",
     buffers: FILL_PATTERN_BUFFERS,
-    paint_params: None,
+    paint_params: Some(Stages::Fragment),
     projection: Projection::PerDraw,
     clip_layer_depth: true,
     attributes: &[
@@ -175,7 +175,7 @@ pub static FILL_PATTERN: Program = Program {
 pub static FILL_OUTLINE_PATTERN: Program = Program {
     name: "FillOutlinePatternShader",
     buffers: FILL_PATTERN_BUFFERS,
-    paint_params: Some(Stages::Vertex),
+    paint_params: Some(Stages::Both),
     projection: Projection::PerDraw,
     clip_layer_depth: true,
     attributes: &[
@@ -203,7 +203,7 @@ pub static FILL_OUTLINE_PATTERN: Program = Program {
 pub static FILL_OUTLINE_INSTANCED: Program = Program {
     name: "FillOutlineInstancedShader",
     buffers: FILL_OUTLINE_BUFFERS,
-    paint_params: Some(Stages::Vertex),
+    paint_params: Some(Stages::Both),
     projection: Projection::PerDraw,
     clip_layer_depth: true,
     attributes: &[POS],
@@ -239,7 +239,7 @@ pub static FILL_OUTLINE_PULLED: Program = Program {
         ProgramBuffer::vertices("outlineEnds", 1, VertexWord::Uint),
         ProgramBuffer::vertices("outlinePaint", 2, VertexWord::Float).only_in(Variants::PerVertex),
     ],
-    paint_params: Some(Stages::Vertex),
+    paint_params: Some(Stages::Both),
     projection: Projection::PerDraw,
     clip_layer_depth: true,
     attributes: &[],
@@ -259,7 +259,7 @@ pub static FILL_OUTLINE_PULLED: Program = Program {
 pub static FILL_OUTLINE_PATTERN_INSTANCED: Program = Program {
     name: "FillOutlinePatternInstancedShader",
     buffers: FILL_PATTERN_BUFFERS,
-    paint_params: Some(Stages::Vertex),
+    paint_params: Some(Stages::Both),
     projection: Projection::PerDraw,
     clip_layer_depth: true,
     attributes: &[POS],

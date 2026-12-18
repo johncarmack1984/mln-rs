@@ -1,5 +1,6 @@
 //! The MSL of the heatmaps' programs.
 
+use mln_engine::draw::ground::msl::ground_visibility;
 use mln_gfx::shaders::source::MslSource;
 
 macro_rules! heatmap_source {
@@ -131,12 +132,15 @@ pub(crate) const HEATMAP_GRID: MslSource = MslSource {
 pub(crate) const HEATMAP_TEXTURE: MslSource = MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
-    source: r"
+    source: concat!(
+        ground_visibility!(),
+        r"
 
 struct FragmentStage {
     float4 position [[position, invariant]];
     float2 pos;
 };
+
 
 FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_VERTEX_BINDINGS) {
 
@@ -153,10 +157,17 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
 
     float4 heat = image.sample(image_sampler, in.pos);
     float t = ubo.density_range > 0.0 ? ubo.density_range * ((heat.r - heat.g) + (heat.b - heat.a) / 32.0) : heat.r + heat.g + heat.b;
-    float4 color = color_ramp.sample(color_ramp_sampler, float2(t, 0.5));
-    return half4(color * ubo.opacity);
+    float4 color = color_ramp.sample(color_ramp_sampler, float2(t, 0.5)) * ubo.opacity;
+#if defined(TERRAIN)
+    const float ground = ground_depth_at(in.pos, ground_depth);
+    const float inv_w = ground > 0.0 ? 1.0 / ground : 0.0;
+#else
+    const float inv_w = dot(in.pos, ubo.inv_w_slope) + ubo.inv_w_intercept;
+#endif
+    return half4(mln_fog(color, inv_w, paintParams));
 }
-",
+"
+    ),
     fast_math: true,
 };
 

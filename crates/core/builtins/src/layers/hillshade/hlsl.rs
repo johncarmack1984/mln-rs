@@ -1,5 +1,5 @@
 use mln_engine::draw::shadow::hlsl::{SHADOW_PROJECT, SHADOW_SAMPLE};
-use mln_engine::shaders::terrain::hlsl::{FOG, GROUND_HEIGHT};
+use mln_engine::shaders::terrain::hlsl::GROUND_HEIGHT;
 use mln_gfx::shaders::source::HlslSource;
 
 const SHADING: &str = r"
@@ -181,7 +181,7 @@ float4 main(Varyings input) : SV_Target {
     // Without lights, the slopes as they were prepared, which the terrain's
     // surface shades.
     if (num_lights == 0) {
-        return pixel;
+        return mln_fog(pixel, input.position);
     }
 
     float row_t = clamp(1.0 - input.pos.y, 0.0, 1.0);
@@ -213,7 +213,7 @@ float4 main(Varyings input) : SV_Target {
     }
 
     float2 curve = float2(tilePropsVector[ubo_index].curve_rate, tilePropsVector[ubo_index].curve_scale);
-    return hillshade(deriv, tilePropsVector[ubo_index].exaggeration, curve, num_lights, tilePropsVector[ubo_index].method);
+    return mln_fog(hillshade(deriv, tilePropsVector[ubo_index].exaggeration, curve, num_lights, tilePropsVector[ubo_index].method), input.position);
 }
 ",
     ],
@@ -309,11 +309,10 @@ pub(crate) const TERRAIN_HILLSHADE: HlslSource = HlslSource {
 struct Varyings {
     float4 position : SV_Position;
     float2 drape_pos : TEXCOORD0;
-    float view_depth : TEXCOORD1;
-    float2 tile_pos : TEXCOORD2;
-    float cap : TEXCOORD3;
+    float2 tile_pos : TEXCOORD1;
+    float cap : TEXCOORD2;
 #ifdef SHADOWS
-    float3 shadow_coord : TEXCOORD4;
+    float3 shadow_coord : TEXCOORD3;
 #endif
 };
 ",
@@ -336,7 +335,6 @@ Varyings main(VertexInput input) {
     output.position = projectTileFor3D(pos, elev);
     float2 drape_pos = tile_pos * drawableVector[ubo_index].drape_coords.x + drawableVector[ubo_index].drape_coords.yz;
     output.drape_pos = drape_pos;
-    output.view_depth = output.position.w;
     output.tile_pos = tile_pos;
     output.cap = pos.y < GLOBE_POLE_NORTH_Y || pos.y > GLOBE_POLE_SOUTH_Y ? 1.0 : 0.0;
 #ifdef SHADOWS
@@ -356,7 +354,6 @@ Varyings main(VertexInput input) {
 ",
     ],
     fragment: &[
-        FOG,
         r"
 #ifdef SHADOWS
 ",
@@ -397,7 +394,7 @@ float4 main(Varyings input) : SV_Target {
     float shadow_factor = 1.0 - terrain.shadow_params.x * occluded;
     shaded.rgb *= shadow_factor;
 #endif
-    return fogged(shaded, input.view_depth);
+    return mln_fog(shaded, input.position);
 }
 ",
     ],

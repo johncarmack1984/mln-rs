@@ -153,7 +153,7 @@ float4 main(Varyings input) : SV_Target {
     float blur2 = (blur + 1.0 / paintParams.pixel_ratio) * input.gamma_scale;
     float alpha = clamp(min(dist - (input.width2.y - blur2), input.width2.x - dist) / blur2, 0.0, 1.0);
 
-    return color * (alpha * opacity);
+    return mln_fog(color * (alpha * opacity), input.position);
 }
 "],
 };
@@ -247,7 +247,7 @@ float4 main(Varyings input) : SV_Target {
 
     float4 color = image_texture.Sample(image_sampler, input.uv);
 
-    return color * (alpha * opacity);
+    return mln_fog(color * (alpha * opacity), input.position);
 }
 "],
 };
@@ -421,7 +421,7 @@ float4 main(Varyings input) : SV_Target {
 
     float4 color = lerp(color_a, color_b, fade);
 
-    return color * (alpha * opacity);
+    return mln_fog(color * (alpha * opacity), input.position);
 }
 "],
 };
@@ -574,7 +574,7 @@ float4 main(Varyings input) : SV_Target {
     float alpha = clamp(min(dist - (input.width2.y - blur2), input.width2.x - dist) / blur2, 0.0, 1.0) *
                   smoothstep(0.5 - sdfgamma / floorwidth, 0.5 + sdfgamma / floorwidth, sdfdist);
 
-    return color * (alpha * opacity);
+    return mln_fog(color * (alpha * opacity), input.position);
 }
 "],
 };
@@ -719,7 +719,7 @@ float4 main(Varyings input) : SV_Target {
 
     float4 color = image_texture.Sample(image_sampler, input.uv);
 
-    return color * (alpha * opacity);
+    return mln_fog(color * (alpha * opacity), input.position);
 }
 "],
 };

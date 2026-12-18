@@ -35,6 +35,7 @@ pub(crate) const SYMBOL_ICON: GlslSource = GlslSource {
         r"
 
 MLN_LOC(0) out highp vec2 v_tex;
+MLN_LOC(11) flat out highp float v_anchor_inv_w;
 // The fade opacity, times the opacity when it's per vertex.
 MLN_LOC(1) out float v_fade_opacity;
 
@@ -117,6 +118,7 @@ void main() {
         }
     }
     highp float camera_to_anchor_distance = projectedPoint.w;
+    v_anchor_inv_w = 1.0 / camera_to_anchor_distance;
     // See comments in symbol_sdf.vertex
     highp float distance_ratio = pitch_with_map != 0 ?
         camera_to_anchor_distance / paintParams.camera_to_center_distance :
@@ -189,6 +191,7 @@ void main() {
     fragment: r"
 
 MLN_LOC(0) in highp vec2 v_tex;
+MLN_LOC(11) flat in highp float v_anchor_inv_w;
 MLN_LOC(1) in float v_fade_opacity;
 
 // The texture coordinate is relative to the quad's atlas origin, which
@@ -203,7 +206,7 @@ void main() {
     opacity = v_fade_opacity; // fade_opacity is baked in for this case
 #endif
 
-    fragColor = texture(u_texture, atlas_pos(v_tex_origin, v_tex)) * opacity;
+    fragColor = mln_fog(texture(u_texture, atlas_pos(v_tex_origin, v_tex)) * opacity, v_anchor_inv_w);
 }
 ",
 };
@@ -219,6 +222,7 @@ pub(crate) const SYMBOL_SDF: GlslSource = GlslSource {
 #define SDF_PX 8.0
 
 MLN_LOC(0) out highp vec2 v_tex;
+MLN_LOC(11) flat out highp float v_anchor_inv_w;
 // The fade opacity, times the opacity when it's per vertex.
 MLN_LOC(1) out float v_fade_opacity;
 // A glyph's edge's gamma, scaled by clip w, and the inner edge of its halo:
@@ -315,6 +319,7 @@ void main() {
         }
     }
     highp float camera_to_anchor_distance = projectedPoint.w;
+    v_anchor_inv_w = 1.0 / camera_to_anchor_distance;
     // If the label is pitched with the map, layout is done in pitched space,
     // which makes labels in the distance smaller relative to viewport space.
     // We counteract part of that effect by multiplying by the perspective ratio.
@@ -429,6 +434,7 @@ void main() {
     fragment: r"
 
 MLN_LOC(0) in highp vec2 v_tex;
+MLN_LOC(11) flat in highp float v_anchor_inv_w;
 MLN_LOC(1) in float v_fade_opacity;
 MLN_LOC(2) in float v_gamma_scaled;
 MLN_LOC(3) in float v_halo_edge;
@@ -483,7 +489,7 @@ void main() {
         alpha = min(smoothstep(v_halo_edge - gammaScaled, v_halo_edge + gammaScaled, dist), 1.0 - alpha);
     }
 
-    fragColor = color * (alpha * opacity);
+    fragColor = mln_fog(color * (alpha * opacity), v_anchor_inv_w);
 }
 ",
 };
@@ -501,6 +507,7 @@ pub(crate) const SYMBOL_TEXT_AND_ICON: GlslSource = GlslSource {
 #define SDF_PX 8.0
 
 MLN_LOC(0) out highp vec2 v_tex;
+MLN_LOC(11) flat out highp float v_anchor_inv_w;
 // The fade opacity, times the opacity when it's per vertex.
 MLN_LOC(1) out float v_fade_opacity;
 // A glyph's edge's gamma, scaled by clip w, and the inner edge of its halo:
@@ -599,6 +606,7 @@ void main() {
         }
     }
     highp float camera_to_anchor_distance = projectedPoint.w;
+    v_anchor_inv_w = 1.0 / camera_to_anchor_distance;
     // If the label is pitched with the map, layout is done in pitched space,
     // which makes labels in the distance smaller relative to viewport space.
     // We counteract part of that effect by multiplying by the perspective ratio.
@@ -716,6 +724,7 @@ void main() {
     fragment: r"
 
 MLN_LOC(0) in highp vec2 v_tex;
+MLN_LOC(11) flat in highp float v_anchor_inv_w;
 MLN_LOC(1) in float v_fade_opacity;
 MLN_LOC(2) in float v_gamma_scaled;
 MLN_LOC(3) in float v_halo_edge;
@@ -761,7 +770,7 @@ void main() {
     highp vec2 pos = atlas_pos(v_tex_origin, v_tex);
 
     if (v_is_icon != 0) {
-        fragColor = texture(u_texture_icon, pos) * opacity;
+        fragColor = mln_fog(texture(u_texture_icon, pos) * opacity, v_anchor_inv_w);
         return;
     }
 
@@ -778,7 +787,7 @@ void main() {
         alpha = min(smoothstep(v_halo_edge - gammaScaled, v_halo_edge + gammaScaled, dist), 1.0 - alpha);
     }
 
-    fragColor = color * (alpha * opacity);
+    fragColor = mln_fog(color * (alpha * opacity), v_anchor_inv_w);
 }
 ",
 };

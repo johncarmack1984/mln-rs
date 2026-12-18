@@ -387,7 +387,7 @@ void main() {
     }
 #endif
 #endif
-    fragColor = color;
+    fragColor = mln_fog(color, gl_FragCoord.w);
 }
 "
 );
@@ -744,7 +744,7 @@ void main() {
     lighting = vec4(lit, 1.0) * lighting.w;
 #endif
     highp vec4 color = mix(color1, color2, props.fade) * lighting;
-    fragColor = color;
+    fragColor = mln_fog(color, gl_FragCoord.w);
 }
 "
 );

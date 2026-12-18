@@ -192,6 +192,7 @@ fn main(in: VertexInput) -> VertexOutput {
     fragment: Some(concat!(
         r"
 struct FragmentInput {
+    @builtin(position) position: vec4<f32>,
     @location(0) v_width2: vec2<f32>,
     @location(1) v_normal: vec2<f32>,
     @location(2) v_gamma_scale: f32,
@@ -269,7 +270,7 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
 #ifndef PROJECTION_GLOBE",
         clip_line_to_tile!(),
         r"#endif
-    return color * (alpha * opacity * sdf_alpha);
+    return mln_fog(color * (alpha * opacity * sdf_alpha), in.position.w);
 }
 ",
     )),
@@ -364,6 +365,7 @@ fn main(in: VertexInput) -> VertexOutput {
     fragment: Some(concat!(
         r"
 struct FragmentInput {
+    @builtin(position) position: vec4<f32>,
     @location(0) v_width2: vec2<f32>,
     @location(1) v_normal: vec2<f32>,
     @location(2) v_gamma_scale: f32,
@@ -415,7 +417,7 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
 #ifndef PROJECTION_GLOBE",
         clip_line_to_tile!(),
         r"#endif
-    return color * (alpha * opacity);
+    return mln_fog(color * (alpha * opacity), in.position.w);
 }
 ",
     )),
@@ -549,6 +551,7 @@ fn main(in: VertexInput) -> VertexOutput {
     fragment: Some(concat!(
         r"
 struct FragmentInput {
+    @builtin(position) position: vec4<f32>,
     @location(0) v_width2: vec2<f32>,
     @location(1) v_normal: vec2<f32>,
     @location(2) v_gamma_scale: f32,
@@ -666,7 +669,7 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
 #ifndef PROJECTION_GLOBE",
         clip_line_to_tile!(),
         r"#endif
-    return pattern_color * (alpha * opacity);
+    return mln_fog(pattern_color * (alpha * opacity), in.position.w);
 }
 ",
     )),
@@ -805,6 +808,7 @@ fn main(in: VertexInput) -> VertexOutput {
     fragment: Some(concat!(
         r"
 struct FragmentInput {
+    @builtin(position) position: vec4<f32>,
     @location(0) v_width2: vec2<f32>,
     @location(1) v_normal: vec2<f32>,
     @location(2) v_gamma_scale: f32,
@@ -886,7 +890,7 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
 #ifndef PROJECTION_GLOBE",
         clip_line_to_tile!(),
         r"#endif
-    return color * (alpha * opacity * sdf_alpha);
+    return mln_fog(color * (alpha * opacity * sdf_alpha), in.position.w);
 }
 ",
     )),
@@ -1009,6 +1013,7 @@ fn main(in: VertexInput) -> VertexOutput {
     fragment: Some(concat!(
         r"
 struct FragmentInput {
+    @builtin(position) position: vec4<f32>,
     @location(0) v_width2: vec2<f32>,
     @location(1) v_normal: vec2<f32>,
     @location(2) v_gamma_scale: f32,
@@ -1063,7 +1068,7 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     let denom = max(blur2, 1e-6);
     let alpha = clamp(min(dist - (in.v_width2.y - blur2), in.v_width2.x - dist) / denom, 0.0, 1.0);
 
-    return color * (alpha * opacity);
+    return mln_fog(color * (alpha * opacity), in.position.w);
 }
 ",
     )),

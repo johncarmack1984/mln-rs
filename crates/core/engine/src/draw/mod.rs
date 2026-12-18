@@ -125,7 +125,7 @@ pub mod ground {
     /// The GLSL snippets of the ground: `ground_visibility!()`, which a
     /// program that hides behind the ground declares.
     pub mod glsl {
-        pub use crate::terrain_glsl_ground_visibility as ground_visibility;
+        pub use mln_plugin::terrain_glsl_ground_visibility as ground_visibility;
     }
 
     /// HLSL ground helpers.
@@ -135,12 +135,12 @@ pub mod ground {
 
     /// [`glsl`]'s snippets in MSL.
     pub mod msl {
-        pub use crate::terrain_msl_ground_visibility as ground_visibility;
+        pub use mln_plugin::terrain_msl_ground_visibility as ground_visibility;
     }
 
     /// [`glsl`]'s snippets in WGSL.
     pub mod wgsl {
-        pub use crate::terrain_wgsl_ground_visibility as ground_visibility;
+        pub use mln_plugin::terrain_wgsl_ground_visibility as ground_visibility;
     }
 }
 

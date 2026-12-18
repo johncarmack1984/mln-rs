@@ -42,56 +42,16 @@ pub struct TerrainProps {
     pub skirt_length: f32,
 }
 
-/// The fog over the terrain's surface, from the style's `sky`, the last
-/// members of a [`TerrainSurfaceUBO`]. It covers a fragment of the surface
-/// by how far along the view it is: from none at `ground_blend` of the depth
-/// range to all at its far end, in `fog_color` that turns to `horizon_color`
-/// past `horizon_blend`.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct TerrainFog {
-    /// Linear, through a gamma of 2.2, and premultiplied.
-    pub fog_color: [f32; 4],
-    /// Linear and premultiplied, as `fog_color`.
-    pub horizon_color: [f32; 4],
-    /// The distances along the view, in pixels, at which the fog's depth is
-    /// 0 and 1, the second beyond the first where there is fog. The depth
-    /// between them is a perspective depth, which grows fastest near the
-    /// first.
-    pub depth_range: [f32; 2],
-    /// Where in the depth the fog starts, from 0 to 1. At 1 there is no fog.
-    pub ground_blend: f32,
-    /// Where in the depth the fog starts to turn to the horizon's color,
-    /// from 0 to 1.
-    pub horizon_blend: f32,
-}
-
-impl TerrainFog {
-    /// No fog.
-    pub const NONE: TerrainFog = TerrainFog {
-        fog_color: [0.0; 4],
-        horizon_color: [0.0; 4],
-        depth_range: [0.0; 2],
-        ground_blend: 1.0,
-        horizon_blend: 1.0,
-    };
-}
-
 uniform_block! {
     /// The uniform block of the terrain's programs: how the surface stands
-    /// ([`TerrainProps`]), which its vertex stage reads, the fog over it
-    /// ([`TerrainFog`]), which its fragment stage reads, and per-frame shadow
-    /// receiver parameters read under `SHADOWS`.
+    /// ([`TerrainProps`]), which its vertex stage reads, and per-frame shadow
+    /// receiver parameters, which its fragment stage reads under `SHADOWS`.
     pub struct TerrainSurfaceUBO {
         pub unpack: [f32; 4],
         pub unpack_scale: f32,
         pub exaggeration: f32,
         pub skirt_length: f32,
         pub pad0: f32,
-        pub fog_color: [f32; 4],
-        pub horizon_color: [f32; 4],
-        pub depth_range: [f32; 2],
-        pub ground_blend: f32,
-        pub horizon_blend: f32,
         /// `[ground_darkening, depth_bias, 0.0, 0.0]`.
         pub shadow_params: [f32; 4],
         /// `[shear_u, shear_v, z_scale, z_offset]` for flat Mercator elevation terms.
@@ -104,20 +64,15 @@ uniform_block! {
 }
 
 impl TerrainSurfaceUBO {
-    /// The block of a surface that stands as `props` say, under `fog`.
+    /// The block of a surface that stands as `props` say.
     #[must_use]
-    pub const fn new(props: &TerrainProps, fog: &TerrainFog) -> TerrainSurfaceUBO {
+    pub const fn new(props: &TerrainProps) -> TerrainSurfaceUBO {
         TerrainSurfaceUBO {
             unpack: props.unpack,
             unpack_scale: props.unpack_scale,
             exaggeration: props.exaggeration,
             skirt_length: props.skirt_length,
             pad0: 0.0,
-            fog_color: fog.fog_color,
-            horizon_color: fog.horizon_color,
-            depth_range: fog.depth_range,
-            ground_blend: fog.ground_blend,
-            horizon_blend: fog.horizon_blend,
             shadow_params: [0.0; 4],
             shadow_flat_z: [0.0; 4],
             shadow_globe_row0: [0.0; 4],
@@ -126,11 +81,10 @@ impl TerrainSurfaceUBO {
         }
     }
 
-    /// The block of a shadow-receiving surface under `fog` and per-frame shadow state.
+    /// The block of a shadow-receiving surface with per-frame shadow state.
     #[must_use]
     pub const fn with_shadow(
         props: &TerrainProps,
-        fog: &TerrainFog,
         shadow_params: [f32; 4],
         shadow_frame: crate::render::shadow::ShadowFrameReceiver,
     ) -> TerrainSurfaceUBO {
@@ -140,7 +94,7 @@ impl TerrainSurfaceUBO {
             shadow_globe_row0: shadow_frame.globe_rows[0],
             shadow_globe_row1: shadow_frame.globe_rows[1],
             shadow_globe_row2: shadow_frame.globe_rows[2],
-            ..TerrainSurfaceUBO::new(props, fog)
+            ..TerrainSurfaceUBO::new(props)
         }
     }
 }

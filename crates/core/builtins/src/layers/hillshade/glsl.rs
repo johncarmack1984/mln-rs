@@ -197,7 +197,7 @@ void main() {
     // Without lights, the slopes as they were prepared, which the terrain's
     // surface shades.
     if (num_lights == 0) {
-        fragColor = pixel;
+        fragColor = mln_fog(pixel, gl_FragCoord.w);
         return;
     }
 
@@ -235,6 +235,7 @@ void main() {
 
     highp vec2 curve = vec2(MLN_ELEM(tilePropsVector).curve_rate, MLN_ELEM(tilePropsVector).curve_scale);
     hillshade(deriv, MLN_ELEM(tilePropsVector).exaggeration, curve, num_lights, MLN_ELEM(tilePropsVector).method);
+    fragColor = mln_fog(fragColor, gl_FragCoord.w);
 }
 "
     ),

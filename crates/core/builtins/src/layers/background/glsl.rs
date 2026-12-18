@@ -18,7 +18,7 @@ void main() {
 ",
     fragment: r"
 void main() {
-    fragColor = props.color * props.opacity;
+    fragColor = mln_fog(props.color * props.opacity, gl_FragCoord.w);
 }
 ",
 };
@@ -68,7 +68,7 @@ void main() {
         color2 = texture(u_image, pos2);
     }
 
-    fragColor = mix(color1, color2, props.mix) * props.opacity;
+    fragColor = mln_fog(mix(color1, color2, props.mix) * props.opacity, gl_FragCoord.w);
 }
 ",
 };

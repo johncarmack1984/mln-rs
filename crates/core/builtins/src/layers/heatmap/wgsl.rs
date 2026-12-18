@@ -1,5 +1,6 @@
 //! The WGSL of the heatmaps' programs.
 
+use mln_engine::draw::ground::wgsl::ground_visibility;
 use mln_gfx::shaders::source::WgslSource;
 
 macro_rules! heatmap_vertex {
@@ -138,21 +139,30 @@ fn main(in: VertexInput) -> VertexOutput {
 }
 ",
     ),
-    fragment: Some(
+    fragment: Some(concat!(
         r"
 struct FragmentInput {
     @location(0) tex_coord: vec2<f32>,
 };
+",
+        ground_visibility!(),
+        r"
 
 @fragment
 fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     let heat = textureSample(image, image_sampler, in.tex_coord);
     let t = select(heat.r + heat.g + heat.b, ubo.density_range * ((heat.r - heat.g) + (heat.b - heat.a) / 32.0), ubo.density_range > 0.0);
-    let color = textureSample(color_ramp, color_ramp_sampler, vec2<f32>(t, 0.5));
-    return color * ubo.opacity;
+    let color = textureSample(color_ramp, color_ramp_sampler, vec2<f32>(t, 0.5)) * ubo.opacity;
+#ifdef TERRAIN
+    let ground = ground_depth_at(in.tex_coord);
+    let inv_w = select(0.0, 1.0 / ground, ground > 0.0);
+#else
+    let inv_w = dot(in.tex_coord, ubo.inv_w_slope) + ubo.inv_w_intercept;
+#endif
+    return mln_fog(color, inv_w);
 }
-",
-    ),
+"
+    )),
     prelude: None,
 };
 

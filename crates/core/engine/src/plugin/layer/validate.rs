@@ -19,7 +19,7 @@ use mln_style::types::Rotation;
 
 use super::convert::{to_color, to_lat_lng};
 use crate::layer::dynamic::{DynamicLayerConfig, DynamicLayerHandler, DynamicLayerType};
-use crate::layer::render_layer::OnTerrain;
+use crate::layer::render_layer::{GroundDepth, OnTerrain};
 use crate::source::render_source::TileOrder;
 
 // Schema validation & layer type builder
@@ -246,8 +246,8 @@ pub fn validate_layer_desc(desc: &mln_plugin::LayerDesc<'_>) -> PluginResult<Val
     };
     let terrain = match desc.terrain_mode {
         TerrainMode::Flat => OnTerrain::Flat,
-        TerrainMode::Stands => OnTerrain::Stands { hides_behind_ground: false },
-        TerrainMode::StandsHidingBehindGround => OnTerrain::Stands { hides_behind_ground: true },
+        TerrainMode::Stands => OnTerrain::Stands(GroundDepth::None),
+        TerrainMode::StandsHidingBehindGround => OnTerrain::Stands(GroundDepth::Occlusion),
         TerrainMode::Drapes => OnTerrain::Drapes,
     };
 

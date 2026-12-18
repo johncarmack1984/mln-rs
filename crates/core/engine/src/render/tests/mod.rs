@@ -9,6 +9,7 @@ mod dynamic_plugins;
 mod expression_invalidation;
 mod failed_builds;
 mod frame_scissor;
+mod ground_depth;
 mod layer_blend;
 mod layer_repaint;
 mod orchestrator;
@@ -24,17 +25,20 @@ use std::sync::Arc;
 
 use mln_gfx::frame::FrameTarget;
 use mln_gfx::offscreen_target::OffscreenTarget;
+use mln_style::bitmap::PremultipliedImage;
 use mln_style::size::Size;
 use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
 use mln_style::{Edit, Style};
 
-use crate::camera::View;
+use crate::camera::{Elevation, View};
 use crate::exec::pool::Pool;
 use crate::map::{MapMode, TerrainOptions};
-use crate::render::events::{RendererEvent, RendererEvents};
+use crate::render::events::{RenderMode, RendererEvent, RendererEvents};
 use crate::render::orchestrator::RenderOrchestrator;
 use crate::render::renderer::Renderer;
 use crate::render::update_parameters::{StillImageId, UpdateId, UpdateParameters};
+use crate::storage::stub_file_source::{ResponseType, StubFileSource};
+use crate::storage::{FileSource, Response};
 use crate::tests::fake_gpu::FakeGpu;
 
 /// The still image request numbered `n`.
@@ -76,7 +80,7 @@ pub(super) fn update_parameters(style: Arc<Style>, view: View, mode: MapMode) ->
 }
 
 /// The style of `json`: its sources with what their types know without a
-/// fetch, its layers, its terrain and its transition.
+/// fetch, its layers, its terrain, its sky and its transition.
 pub(super) fn style_of(json: &str) -> Style {
     style_with_registry(&crate::tests::registry(), json)
 }
@@ -91,8 +95,51 @@ fn style_with_registry(registry: &crate::Registry, json: &str) -> Style {
         style.apply(Edit::AddLayer { layer: layer.clone(), before: None }).unwrap();
     }
     style.apply(Edit::SetTerrain(parsed.terrain().map(|terrain| (**terrain).clone()))).unwrap();
+    style.apply(Edit::SetSky(parsed.sky().map(|sky| (**sky).clone()))).unwrap();
     style.apply(Edit::SetTransition(parsed.transition())).unwrap();
     style
+}
+
+/// A file source whose every response is a DEM tile at sea level, in the
+/// Mapbox encoding: (1 · 65536 + 134 · 256 + 160) · 0.1 − 10000 = 0 m.
+pub(super) fn sea_level_dem() -> Arc<dyn FileSource> {
+    let mut sea_level = PremultipliedImage::new(Size::new(256, 256));
+    for texel in sea_level.data.as_chunks_mut::<4>().0 {
+        *texel = [1, 134, 160, 255];
+    }
+    let tile = Response::ok(Arc::new(crate::image::encode_png(&sea_level)));
+    let tiles = StubFileSource::new(ResponseType::Synchronous);
+    tiles.set_global_response(move |_| Some(tile.clone()));
+    Arc::new(tiles)
+}
+
+/// Draws frames of `parameters` until one draws the whole map, running the
+/// background work they start between them and telling each the ground the
+/// last one drew.
+pub(super) fn draw_whole_map(renderer: &mut TestRenderer, pool: &Pool, mut parameters: UpdateParameters) {
+    for _ in 0..20 {
+        let mut full = false;
+        let mut elevation: Option<Option<Arc<dyn Elevation>>> = None;
+        for event in renderer.frame(&Arc::new(parameters.clone())) {
+            match event {
+                RendererEvent::RenderFrameFinished { mode, error, .. } => {
+                    assert_eq!(error, None, "the frame's error");
+                    full = mode == RenderMode::Full;
+                }
+                RendererEvent::TerrainElevation(ground) => elevation = Some(ground),
+                _ => {}
+            }
+        }
+        let grounded = elevation.is_none();
+        if let Some(elevation) = elevation {
+            parameters.elevation = elevation;
+        }
+        if full && grounded {
+            return;
+        }
+        pool.run_all();
+    }
+    panic!("the frames never drew the whole map");
 }
 
 /// An orchestrator whose background work runs on `pool`.

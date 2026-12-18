@@ -167,7 +167,7 @@ pub(crate) fn create_program(host: &Host<'_>) -> Result<Program> {
     host.create_program(&ProgramDesc {
         name: "NgonShader",
         buffers: &buffers,
-        paint_params: Some(ShaderStages::Vertex),
+        paint_params: Some(ShaderStages::Both),
         projection: ProjectionUniforms::PerDraw,
         attributes: &attributes,
         instance_attributes: &[],

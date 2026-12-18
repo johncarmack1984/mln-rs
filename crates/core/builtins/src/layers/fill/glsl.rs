@@ -89,7 +89,7 @@ void main() {
     opacity = v_opacity;
 #endif
 
-    fragColor = color * opacity;
+    fragColor = mln_fog(color * opacity, gl_FragCoord.w);
 }
 ",
 };
@@ -166,7 +166,7 @@ void main() {
 
     float dist = length(v_pos - gl_FragCoord.xy);
     float alpha = 1.0 - smoothstep(0.0, 1.0, dist);
-    fragColor = color * (alpha * opacity);
+    fragColor = mln_fog(color * (alpha * opacity), gl_FragCoord.w);
 }
 ",
 };
@@ -335,9 +335,9 @@ void main() {
         highp float sdf_gamma_b = max(fwidth(color2.a) * 0.5, 1.0 / 255.0 / 16.0);
         float sdf_alpha_a = smoothstep(sdf_edge - sdf_gamma_a, sdf_edge + sdf_gamma_a, color1.a);
         float sdf_alpha_b = smoothstep(sdf_edge - sdf_gamma_b, sdf_edge + sdf_gamma_b, color2.a);
-        fragColor = mix(color * sdf_alpha_a, color * sdf_alpha_b, props.fade) * opacity;
+        fragColor = mln_fog(mix(color * sdf_alpha_a, color * sdf_alpha_b, props.fade) * opacity, gl_FragCoord.w);
     } else {
-        fragColor = mix(color1, color2, props.fade) * opacity;
+        fragColor = mln_fog(mix(color1, color2, props.fade) * opacity, gl_FragCoord.w);
     }
 }
 ",
@@ -518,9 +518,9 @@ void main() {
         highp float sdf_gamma_b = max(fwidth(color2.a) * 0.5, 1.0 / 255.0 / 16.0);
         float sdf_alpha_a = smoothstep(sdf_edge - sdf_gamma_a, sdf_edge + sdf_gamma_a, color1.a);
         float sdf_alpha_b = smoothstep(sdf_edge - sdf_gamma_b, sdf_edge + sdf_gamma_b, color2.a);
-        fragColor = mix(color * sdf_alpha_a, color * sdf_alpha_b, props.fade) * alpha * opacity;
+        fragColor = mln_fog(mix(color * sdf_alpha_a, color * sdf_alpha_b, props.fade) * alpha * opacity, gl_FragCoord.w);
     } else {
-        fragColor = mix(color1, color2, props.fade) * alpha * opacity;
+        fragColor = mln_fog(mix(color1, color2, props.fade) * alpha * opacity, gl_FragCoord.w);
     }
 }
 ",

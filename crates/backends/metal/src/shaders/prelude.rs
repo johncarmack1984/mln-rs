@@ -288,3 +288,27 @@ inline float projectLineThickness(float, device const ProjectionUBO&) {
 #endif
 
 ";
+
+/// Mix a premultiplied color with the sky fog in linear light, preserving
+/// coverage. Perspective depth is affine in the fragment's reciprocal clip w.
+pub(crate) const FOG: &str = r"
+static float4 mln_fog(float4 color, float inv_w, device const GlobalPaintParamsUBO& params) {
+    const float near = params.fog_depth_range.x;
+    const float far = params.fog_depth_range.y;
+    if (params.fog_ground_blend >= 1.0 || far <= near || color.a == 0.0) {
+        return color;
+    }
+    const float depth = min(far / (far - near) * (1.0 - near * inv_w), 1.0);
+    if (depth <= params.fog_ground_blend) {
+        return color;
+    }
+    const float horizon_blend = params.fog_horizon_blend;
+    const float horizon = smoothstep(0.0, 1.0, (depth - horizon_blend) / max(1.0 - horizon_blend, 1e-6));
+    const float4 tint = mix(params.fog_color, params.fog_horizon_color, horizon);
+    const float along = (depth - params.fog_ground_blend) / (1.0 - params.fog_ground_blend);
+    const float strength = along * along;
+    const float3 surface = pow(max(color.rgb / color.a, float3(0.0)), float3(2.2));
+    const float3 mixed = surface * (1.0 - strength * tint.a) + tint.rgb * strength;
+    return float4(pow(mixed, float3(1.0 / 2.2)) * color.a, color.a);
+}
+";

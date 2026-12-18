@@ -39,6 +39,9 @@ pub(crate) fn compose(key: &ShaderKey, stage: Stage, source: &HlslSource) -> Res
         out.push_str(prelude::VERTEX);
     } else {
         out.push_str(prelude::FRAGMENT);
+        if key.program().fragment_reads_paint_params() {
+            out.push_str(prelude::FOG);
+        }
     }
     out.push_str(source.shared);
     out.push('\n');

@@ -57,8 +57,8 @@ use mln_gfx::gpu::{
     TargetFormats, TextureDesc, TextureFormat, TextureId, TextureUsage, VertexAttribute, VertexBufferBinding,
     VertexBufferLayout, VertexStep,
 };
-use mln_gfx::shaders::bindings::{BufferBinding, PROJECTION_ID};
-use mln_gfx::shaders::layer_ubo::ProjectionUBO;
+use mln_gfx::shaders::bindings::{BufferBinding, PAINT_PARAMS_ID, PROJECTION_ID};
+use mln_gfx::shaders::layer_ubo::{GlobalPaintParamsUBO, ProjectionUBO};
 use mln_gfx::shaders::program::Program;
 use mln_gfx::stencil_mode::{StencilMode, Test};
 use mln_gfx::types::StencilOpType;
@@ -140,6 +140,12 @@ fn buffer(gpu: &mut (impl Gpu + ?Sized), usage: BufferUsage, data: &[u8]) -> Res
     let buffer = gpu.create_buffer(&BufferDesc { label: "test", usage, size: data.len() as u64 })?;
     gpu.write_buffer(buffer, 0, data)?;
     Ok(buffer)
+}
+
+fn paint_params(gpu: &mut (impl Gpu + ?Sized)) -> Result<BindGroupEntry, GpuError> {
+    let params = GlobalPaintParamsUBO::default();
+    let bytes = bytemuck::bytes_of(&params);
+    Ok(whole(PAINT_PARAMS_ID, buffer(gpu, BufferUsage::Uniform, bytes)?, bytes))
 }
 
 fn whole(id: impl Into<BufferBinding>, buffer: BufferId, data: &[u8]) -> BindGroupEntry {
@@ -502,6 +508,7 @@ fn clipped_frame_with(gpu: &mut impl Gpu, prepare: Prepare) -> Result<ClippedFra
     let projections = bytemuck::cast_slice(&projections);
     let drawables = bytemuck::cast_slice(&drawables);
     let props = bytemuck::bytes_of(&props);
+    let paint = paint_params(gpu)?;
     let projection_buffer = buffer(gpu, BufferUsage::Storage, projections)?;
     let drawable_buffer = buffer(gpu, BufferUsage::Storage, drawables)?;
     let props_buffer = buffer(gpu, BufferUsage::Uniform, props)?;
@@ -509,6 +516,7 @@ fn clipped_frame_with(gpu: &mut impl Gpu, prepare: Prepare) -> Result<ClippedFra
         label: "background layer",
         shader: background_shader,
         entries: &[
+            paint,
             whole(PROJECTION_ID, projection_buffer, projections),
             whole(const { BACKGROUND.buffer_id("drawableVector") }, drawable_buffer, drawables),
             whole(const { BACKGROUND.buffer_id("props") }, props_buffer, props),

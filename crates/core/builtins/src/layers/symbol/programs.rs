@@ -54,7 +54,7 @@ pub static SYMBOL_ICON: Program = Program {
     name: "SymbolIconShader",
     // Only the icons' fragment stage reads the uniform block.
     buffers: &[SYMBOL_BUFFERS[0], ProgramBuffer { stages: Stages::Fragment, ..SYMBOL_BUFFERS[1] }],
-    paint_params: Some(Stages::Vertex),
+    paint_params: Some(Stages::Both),
     projection: Projection::PerDraw,
     clip_layer_depth: true,
     attributes: &[
@@ -83,7 +83,7 @@ pub static SYMBOL_ICON: Program = Program {
 pub static SYMBOL_SDF: Program = Program {
     name: "SymbolSDFShader",
     buffers: SYMBOL_BUFFERS,
-    paint_params: Some(Stages::Vertex),
+    paint_params: Some(Stages::Both),
     projection: Projection::PerDraw,
     clip_layer_depth: true,
     attributes: &[
@@ -116,7 +116,7 @@ pub static SYMBOL_SDF: Program = Program {
 pub static SYMBOL_TEXT_AND_ICON: Program = Program {
     name: "SymbolTextAndIconShader",
     buffers: SYMBOL_BUFFERS,
-    paint_params: Some(Stages::Vertex),
+    paint_params: Some(Stages::Both),
     projection: Projection::PerDraw,
     clip_layer_depth: true,
     attributes: &[

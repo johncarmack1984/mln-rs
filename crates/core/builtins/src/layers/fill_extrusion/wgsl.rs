@@ -52,6 +52,7 @@ fn wall_occlusion(height: f32) -> f32 {
 const FILL_EXTRUSION_PATTERN_FRAGMENT: &str = concat!(
     r"
 struct FragmentInput {
+    @builtin(position) position: vec4<f32>,
     @location(0) lighting: vec4<f32>,
     @location(1) pos_a: vec2<f32>,
     @location(2) pos_b: vec2<f32>,
@@ -126,7 +127,7 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     let lit = lit_color(vec3<f32>(1.0), lighting.z, lighting.x, lighting.y, wall_occlusion(in.wall_height));
     lighting = vec4<f32>(lit, 1.0) * lighting.w;
 #endif
-    return mix(color_a, color_b, props.fade) * lighting;
+    return mln_fog(mix(color_a, color_b, props.fade) * lighting, in.position.w);
 }
 "
 );
@@ -139,6 +140,7 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
 const FILL_EXTRUSION_FRAGMENT: &str = concat!(
     r"
 struct FragmentInput {
+    @builtin(position) position: vec4<f32>,
     @location(0) color: vec4<f32>,
 #ifdef ELEVATION_COLOR
     @location(1) elevation: f32,
@@ -234,7 +236,7 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     }
 #endif
 #endif
-    return color;
+    return mln_fog(color, in.position.w);
 }
 "
 );

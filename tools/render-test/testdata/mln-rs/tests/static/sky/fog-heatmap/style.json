@@ -1,0 +1,39 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "description": "Fog tints the translucent blue at zero density as well as the lime kernels.",
+      "width": 256,
+      "height": 256,
+      "maxPitch": 85
+    }
+  },
+  "center": [0, 0],
+  "zoom": 10,
+  "pitch": 75,
+  "sky": {"fog-color": "magenta", "fog-ground-blend": 0, "horizon-fog-blend": 1},
+  "sources": {
+    "points": {
+      "type": "geojson",
+      "data": {
+        "type": "FeatureCollection",
+        "features": [
+          {"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": [0, -0.04]}},
+          {"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": [0, 0.4]}}
+        ]
+      }
+    }
+  },
+  "layers": [
+    {"id": "background", "type": "background", "paint": {"background-color": "white"}},
+    {
+      "id": "heat",
+      "type": "heatmap",
+      "source": "points",
+      "paint": {
+        "heatmap-radius": 80,
+        "heatmap-color": ["interpolate", ["linear"], ["heatmap-density"], 0, "rgba(0, 0, 255, 0.5)", 0.02, "lime"]
+      }
+    }
+  ]
+}

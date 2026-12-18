@@ -1452,7 +1452,7 @@ fn far_plane_extends_for_negative_content_elevation_preserving_near_and_terrain_
         let base = state.view();
         let extended = base.with_min_content_elevation(-30.0);
         assert_eq!(extended.near_z(), base.near_z());
-        assert_eq!(extended.terrain_far_z(), base.far_z());
+        assert_eq!(extended.ground_far_z(), base.far_z());
         assert!(extended.far_z() > base.far_z(), "pitch {pitch}: far_z should grow for -30 m");
     }
 }

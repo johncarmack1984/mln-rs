@@ -1080,10 +1080,10 @@ impl View {
         self.far_z_with(self.params().min_content_elevation)
     }
 
-    /// [`far_z`](Self::far_z) for the terrain surface alone, ignoring any
+    /// [`far_z`](Self::far_z) for the ground plane or terrain surface, ignoring any
     /// below-ground content extension (for fog depth normalization).
     #[must_use]
-    pub(crate) fn terrain_far_z(&self) -> f64 {
+    pub(crate) fn ground_far_z(&self) -> f64 {
         self.far_z_with(0.0)
     }
 

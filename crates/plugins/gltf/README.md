@@ -74,7 +74,8 @@ per glTF mesh unit.
   (`OPAQUE`, `MASK`, `BLEND`), `doubleSided`, and `KHR_materials_unlit`
 - Style directional and ambient lighting (`Frame::light()`), linear-space
   shading with sRGB conversion, 3D depth compositing with depth pre-pass
-  fallback, terrain standing (`TerrainMode::Stands`), and globe projection
+  fallback, sky fog, terrain standing (`TerrainMode::Stands`), and globe
+  projection
 
 Unsupported required extensions (such as Draco or Meshopt compression) and
 malformed or cyclic `.glb` files are rejected cleanly without panicking.

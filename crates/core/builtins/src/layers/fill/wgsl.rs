@@ -246,7 +246,7 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
         discard;
     }
 #endif
-    return out_color;
+    return mln_fog(out_color, in.position.w);
 }
 ",
     ),
@@ -349,7 +349,7 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     // The outline fades over a pixel from the line, as in the GLSL shaders.
     let dist = length(in.pos - in.position.xy);
     let alpha = 1.0 - smoothstep(0.0, 1.0, dist);
-    return color * alpha * opacity;
+    return mln_fog(color * alpha * opacity, in.position.w);
 }
 ",
     ),
@@ -468,6 +468,7 @@ fn main(in: VertexInput) -> VertexOutput {
     fragment: Some(
         r"
 struct FragmentInput {
+    @builtin(position) position: vec4<f32>,
     @location(0) v_pos_a: vec2<f32>,
     @location(1) v_pos_b: vec2<f32>,
 #ifndef HAS_UNIFORM_u_color
@@ -560,7 +561,7 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
         discard;
     }
 #endif
-    return out_color;
+    return mln_fog(out_color, in.position.w);
 }
 ",
     ),
@@ -655,7 +656,7 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     opacity = in.opacity;
 #endif
 
-    return color * opacity;
+    return mln_fog(color * opacity, in.position.w);
 }
 ",
     ),

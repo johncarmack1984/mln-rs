@@ -6,19 +6,15 @@
 use std::sync::Arc;
 
 use mln_gfx::gpu::Scissor;
-use mln_style::bitmap::PremultipliedImage;
 use mln_style::size::Size;
 
-use super::{TestRenderer, style_of, update_parameters};
+use super::{TestRenderer, draw_whole_map, sea_level_dem, style_of, update_parameters};
 use crate::camera::transform::Transform;
-use crate::camera::{CameraOptions, ConstrainMode, Elevation};
+use crate::camera::{CameraOptions, ConstrainMode};
 use crate::exec::pool::Pool;
 use crate::geo::EdgeInsets;
 use crate::map::MapMode;
-use crate::render::events::{RenderMode, RendererEvent};
 use crate::render::update_parameters::UpdateParameters;
-use crate::storage::stub_file_source::{ResponseType, StubFileSource};
-use crate::storage::{FileSource, Response};
 
 const SIDE: u32 = 256;
 
@@ -35,35 +31,6 @@ fn transform(offset: EdgeInsets) -> Transform {
     transform.jump_to(&CameraOptions { zoom: Some(2.0), ..Default::default() });
     transform.set_frustum_offset(&offset);
     transform
-}
-
-/// Draws frames of `parameters` until one draws the whole map, running the
-/// background work they start between them and telling each the ground the
-/// last one drew.
-fn draw_whole_map(renderer: &mut TestRenderer, pool: &Pool, mut parameters: UpdateParameters) {
-    for _ in 0..20 {
-        let mut full = false;
-        let mut elevation: Option<Option<Arc<dyn Elevation>>> = None;
-        for event in renderer.frame(&Arc::new(parameters.clone())) {
-            match event {
-                RendererEvent::RenderFrameFinished { mode, error, .. } => {
-                    assert_eq!(error, None, "the frame's error");
-                    full = mode == RenderMode::Full;
-                }
-                RendererEvent::TerrainElevation(ground) => elevation = Some(ground),
-                _ => {}
-            }
-        }
-        let grounded = elevation.is_none();
-        if let Some(elevation) = elevation {
-            parameters.elevation = elevation;
-        }
-        if full && grounded {
-            return;
-        }
-        pool.run_all();
-    }
-    panic!("the frames never drew the whole map");
 }
 
 /// The scissors of the draws in the passes that `picked` picks by their
@@ -145,21 +112,11 @@ fn the_grounds_depth_draws_within_the_scissor_at_its_textures_scale() {
             {"id": "circle", "type": "circle", "source": "point"}
         ]
     }"#;
-    // Every DEM tile is at sea level: (1 · 65536 + 134 · 256 + 160) · 0.1 − 10000 = 0 m.
-    let mut sea_level = PremultipliedImage::new(Size::new(256, 256));
-    for texel in sea_level.data.as_chunks_mut::<4>().0 {
-        *texel = [1, 134, 160, 255];
-    }
-    let tile = Response::ok(Arc::new(crate::image::encode_png(&sea_level)));
-    let tiles = StubFileSource::new(ResponseType::Synchronous);
-    tiles.set_global_response(move |_| Some(tile.clone()));
-    let file_source: Arc<dyn FileSource> = Arc::new(tiles);
-
     let pool = Pool::local();
     let mut renderer = TestRenderer::new(Size::new(SIDE, SIDE), &pool);
     let view = transform(EdgeInsets::new(32.0, 64.0, 0.0, 0.0)).view().clone();
     let parameters = UpdateParameters {
-        file_source: Some(file_source),
+        file_source: Some(sea_level_dem()),
         ..update_parameters(Arc::new(style_of(STYLE)), view, MapMode::Continuous)
     };
     draw_whole_map(&mut renderer, &pool, parameters);

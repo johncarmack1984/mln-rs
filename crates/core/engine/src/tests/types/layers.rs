@@ -44,7 +44,8 @@ use crate::layer::layer_type::EvaluatedLayer;
 use crate::layer::layout::{BuildCx, Layout, LayoutCx};
 use crate::layer::paint_property_binder::{LayerBinders, PaintBinders};
 use crate::layer::render_layer::{
-    EvaluateCx, Evaluation, Layer, LayerValues, OnTerrain, PrepareCx, RenderLayerBase, ShadersCx, TileCx, UpdateCx,
+    EvaluateCx, Evaluation, GroundDepth, Layer, LayerValues, OnTerrain, PrepareCx, RenderLayerBase, ShadersCx, TileCx,
+    UpdateCx,
 };
 use crate::layer::tile_input::{DemTiles, Features, NoTiles, RasterTiles, TileData};
 use crate::render::layer_composite::Composite;
@@ -298,11 +299,14 @@ impl TestGeometry for Line {
 impl TestGeometry for Circle {
     type Binders = TestCircleBinders;
     /// Circles stand on the terrain, behind whatever ground is nearer.
-    const TERRAIN: OnTerrain = OnTerrain::Stands { hides_behind_ground: true };
+    const TERRAIN: OnTerrain = OnTerrain::Stands(GroundDepth::Occlusion);
 }
 
 impl TestGeometry for Heatmap {
     type Binders = TestHeatmapBinders;
+    /// Heatmaps stand on the terrain and are fogged as the ground drawn at
+    /// each of their pixels.
+    const TERRAIN: OnTerrain = OnTerrain::Stands(GroundDepth::Fog);
 }
 
 impl TestGeometry for FillExtrusion {

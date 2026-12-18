@@ -687,6 +687,12 @@ impl Program {
         }
     }
 
+    /// Whether the fragment prelude can use the frame's paint parameters.
+    #[must_use]
+    pub fn fragment_reads_paint_params(&self) -> bool {
+        self.paint_params.is_some_and(Stages::fragment)
+    }
+
     /// Every buffer the program reads: the paint parameters (with the stages
     /// that read them), the projection buffer if any, and its own buffers.
     pub fn all_buffers(&self) -> impl Iterator<Item = ProgramBuffer> + use<'_> {

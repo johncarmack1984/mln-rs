@@ -14,7 +14,7 @@ pub static RASTER: Program = Program {
         ProgramBuffer::storage::<RasterDrawableUBO>("drawableVector", Stages::Vertex),
         ProgramBuffer::uniform::<RasterEvaluatedPropsUBO>("props", 0, Stages::Both),
     ],
-    paint_params: None,
+    paint_params: Some(Stages::Fragment),
     projection: Projection::PerDraw,
     clip_layer_depth: true,
     attributes: &[POS, TEXTURE_POS],

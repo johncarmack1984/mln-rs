@@ -83,7 +83,7 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
     float3 high_vec = float3(props.brightness_low, props.brightness_low, props.brightness_low);
     float3 low_vec = float3(props.brightness_high, props.brightness_high, props.brightness_high);
 
-    return half4(half3(mix(high_vec, low_vec, rgb) * color.a), color.a);
+    return half4(mln_fog(float4(mix(high_vec, low_vec, rgb) * color.a, color.a), in.position.w, paintParams));
 }
 ",
     fast_math: true,

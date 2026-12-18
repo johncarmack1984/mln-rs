@@ -291,3 +291,33 @@ bool clippedAtAntimeridian(float tileX) {
 }
 #endif
 ";
+
+/// Mix a premultiplied color with the sky fog in linear light, preserving
+/// coverage. Perspective depth is affine in the fragment's reciprocal clip w.
+pub(crate) const FOG: &str = r"
+float4 mln_fog(float4 color, float inv_w) {
+    float near = paintParams.fog_depth_range.x;
+    float far = paintParams.fog_depth_range.y;
+    if (paintParams.fog_ground_blend >= 1.0 || far <= near || color.a == 0.0) {
+        return color;
+    }
+    float depth = min(far / (far - near) * (1.0 - near * inv_w), 1.0);
+    if (depth <= paintParams.fog_ground_blend) {
+        return color;
+    }
+    float horizon_blend = paintParams.fog_horizon_blend;
+    float horizon = smoothstep(0.0, 1.0, (depth - horizon_blend) / max(1.0 - horizon_blend, 1e-6));
+    float4 tint = lerp(paintParams.fog_color, paintParams.fog_horizon_color, horizon);
+    float along = (depth - paintParams.fog_ground_blend) / (1.0 - paintParams.fog_ground_blend);
+    float strength = along * along;
+    float3 surface = pow(max(color.rgb / color.a, (float3)0.0), (float3)2.2);
+    float3 mixed = surface * (1.0 - strength * tint.a) + tint.rgb * strength;
+    return float4(pow(mixed, (float3)(1.0 / 2.2)) * color.a, color.a);
+}
+
+// A pixel shader receives clip w in SV_Position.w. Screen-space layers
+// supply reciprocal depth directly to the scalar overload.
+float4 mln_fog(float4 color, float4 position) {
+    return mln_fog(color, rcp(position.w));
+}
+";

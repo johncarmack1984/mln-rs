@@ -411,7 +411,7 @@ impl RenderOrchestrator {
     /// the sky and globe depth passes. Over terrain, the layers that drape
     /// over it make theirs in the terrain's drapes rather than in the frame,
     /// and those that stand on it stand on the frame's ground, whose depth
-    /// draws first where a layer hides behind it.
+    /// draws first where a layer reads it.
     ///
     /// Returns the repaint request raised by layers during draw preparation
     /// in continuous mode.
@@ -439,8 +439,9 @@ impl RenderOrchestrator {
         // since a target is of the frame's size and projection.
         let layers = || frame.layers.iter().map(|&index| &*self.layers[index as usize]);
         let stands = frame.terrain && layers().any(|layer| layer.terrain().stands());
-        let hides = layers().any(|layer| layer.terrain().hides_behind_ground());
-        paint_parameters.ground = self.terrain.update_ground(paint_parameters, stands, hides);
+        let fogs = paint_parameters.fog.covers();
+        let reads_depth = layers().any(|layer| layer.terrain().reads_ground_depth(fogs));
+        paint_parameters.ground = self.terrain.update_ground(paint_parameters, stands, reads_depth);
 
         let shadow_wanted = update_parameters.mode != MapMode::Tile
             && *paint_parameters.light.shadow_intensity.uniform() > 0.0
@@ -634,14 +635,12 @@ impl RenderOrchestrator {
             frame.terrain,
             &globe_cover,
         );
-        let fog = crate::render::terrain::terrain_fog(frame.sky.as_ref(), paint_parameters.view());
         let ground = paint_parameters.ground.as_ref().is_some_and(|ground| ground.depth().is_some());
         self.terrain.update_draws(
             gpu,
             paint_parameters,
             &self.stacks,
             &mut self.layers,
-            fog,
             (needs_depth && surface, ground),
         );
         prepared

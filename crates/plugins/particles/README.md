@@ -5,8 +5,8 @@ The `org.maplibre.particle-overlay` layer type for
 GPU-instanced volumetric particles over the viewport for weather and ambient
 effects such as rain, snow, ash, and embers. Particles move inside a dual-octave
 world-locked 3D lattice around the camera, crossfading across zoom levels
-without popping, hiding behind 3D terrain when terrain is enabled, and working
-on both Mercator and globe projections.
+without popping. Terrain occludes particles on both Mercator and globe
+projections. On pitched Mercator maps, distant particles fade into sky fog.
 
 An app adds it to the registry it starts its context with
 (`mln_rs::Context::with_registry`):

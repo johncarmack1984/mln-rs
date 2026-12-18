@@ -189,6 +189,12 @@ pub struct WgslSource<'a> {
 }
 
 /// Metal Shading Language source strings.
+///
+/// The vertex and fragment functions' parameter lists end with the
+/// placeholders `MLN_VERTEX_BINDINGS` and `MLN_FRAGMENT_BINDINGS`, where the
+/// host puts the parameters of the buffers and textures that each stage
+/// reads, `paintParams` among them, as in
+/// `half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)`.
 #[derive(Clone, Copy, Debug)]
 pub struct MslSource<'a> {
     pub vertex_main_function: &'a str,
@@ -257,6 +263,9 @@ pub const fn vulkan_pack(bytes: &[u8]) -> Option<&[u8]> {
 pub struct ProgramDesc<'a> {
     pub name: &'a str,
     pub buffers: &'a [BufferDesc<'a>],
+    /// The stages that read the frame's paint parameters, which the host
+    /// declares to them as `paintParams`. The [fog](crate::shaders#fog)
+    /// reads them in the fragment stage.
     pub paint_params: Option<ShaderStages>,
     pub projection: ProjectionUniforms,
     pub attributes: &'a [AttributeDesc<'a>],

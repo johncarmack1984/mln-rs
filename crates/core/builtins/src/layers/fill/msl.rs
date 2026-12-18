@@ -239,11 +239,12 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
         const float sdf_gamma_b = max(fwidth(color2.a) * 0.5, 1.0 / 255.0 / 16.0);
         const float sdf_alpha_a = smoothstep(sdf_edge - sdf_gamma_a, sdf_edge + sdf_gamma_a, color1.a);
         const float sdf_alpha_b = smoothstep(sdf_edge - sdf_gamma_b, sdf_edge + sdf_gamma_b, color2.a);
-        return half4(mix(color * sdf_alpha_a, color * sdf_alpha_b, props.fade) * alpha * opacity);
+        const float4 shaded = float4(mix(color * sdf_alpha_a, color * sdf_alpha_b, props.fade) * alpha * opacity);
+        return half4(mln_fog(shaded, in.position.w, paintParams));
     }
     // The outline fades over a pixel from the line, as in the GL and Vulkan
     // shaders.
-    return half4(mix(color1, color2, props.fade) * alpha * opacity);
+    return half4(mln_fog(float4(mix(color1, color2, props.fade) * alpha * opacity), in.position.w, paintParams));
 }
 "
     ),
@@ -287,7 +288,7 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
     const half opacity = in.opacity;
 #endif
 
-    return half4(color * opacity * half(alpha));
+    return half4(mln_fog(float4(color * opacity * half(alpha)), in.position.w, paintParams));
 }
 "
         )
@@ -530,9 +531,10 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
         const float sdf_gamma_b = max(fwidth(color2.a) * 0.5, 1.0 / 255.0 / 16.0);
         const float sdf_alpha_a = smoothstep(sdf_edge - sdf_gamma_a, sdf_edge + sdf_gamma_a, color1.a);
         const float sdf_alpha_b = smoothstep(sdf_edge - sdf_gamma_b, sdf_edge + sdf_gamma_b, color2.a);
-        return half4(mix(color * sdf_alpha_a, color * sdf_alpha_b, props.fade) * opacity);
+        const float4 shaded = float4(mix(color * sdf_alpha_a, color * sdf_alpha_b, props.fade) * opacity);
+        return half4(mln_fog(shaded, in.position.w, paintParams));
     }
-    return half4(mix(color1, color2, props.fade) * opacity);
+    return half4(mln_fog(float4(mix(color1, color2, props.fade) * opacity), in.position.w, paintParams));
 }
 ",
     ),
@@ -590,7 +592,7 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
     const half opacity = in.opacity;
 #endif
 
-    return half4(color * opacity);
+    return half4(mln_fog(float4(color * opacity), in.position.w, paintParams));
 }
 "
     ),

@@ -2,6 +2,9 @@ use crate::shaders::block::uniform_block;
 
 uniform_block! {
     /// The global paint parameters uniform block.
+    ///
+    /// Fog is disabled for an empty depth range or a ground blend of 1.
+    /// Terrain drapes disable it until the surface samples them.
     pub struct GlobalPaintParamsUBO {
         pub units_to_pixels: [f32; 2],
         pub world_size: [f32; 2],
@@ -14,6 +17,21 @@ uniform_block! {
         pub shows_horizon: i32,
         pub pad2: f32,
         pub pad3: f32,
+        /// The fog's color: linear sRGB components through a gamma of 2.2,
+        /// premultiplied by its alpha, which weighs how strongly it tints.
+        pub fog_color: [f32; 4],
+        /// The color the fog turns to toward the horizon, linear and
+        /// premultiplied as `fog_color`.
+        pub fog_horizon_color: [f32; 4],
+        /// The distances along the view, in pixels of the clip w, at which
+        /// the fog's depth is 0 and 1. The depth between them is a
+        /// perspective depth, which grows fastest near the first.
+        pub fog_depth_range: [f32; 2],
+        /// Where in the fog's depth the fog starts, from 0 to 1.
+        pub fog_ground_blend: f32,
+        /// Where in the fog's depth the fog starts to turn to
+        /// `fog_horizon_color`, from 0 to 1.
+        pub fog_horizon_blend: f32,
     }
 }
 

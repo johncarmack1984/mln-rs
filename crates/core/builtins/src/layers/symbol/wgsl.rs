@@ -21,6 +21,7 @@ pub(crate) const SYMBOL_ICON: WgslSource = WgslSource {
         ground_visibility!(),
         r"
 struct VertexOutput {
+    @location(11) @interpolate(flat) anchor_inv_w: f32,
     @builtin(position) position: vec4<f32>,
     @location(0) tex: vec2<f32>,
     @location(1) fade_opacity: f32,
@@ -111,6 +112,7 @@ fn main(in: VertexInput) -> VertexOutput {
         }
     }
     let camera_to_anchor_distance = projectedPoint.w;
+    out.anchor_inv_w = 1.0 / camera_to_anchor_distance;
     let pitch_with_map = drawable.pitch_with_map != 0;
     let distance_ratio = select(
         paintParams.camera_to_center_distance / camera_to_anchor_distance,
@@ -180,6 +182,7 @@ fn main(in: VertexInput) -> VertexOutput {
     fragment: Some(
         r"
 struct FragmentInput {
+    @location(11) @interpolate(flat) anchor_inv_w: f32,
     @location(0) tex: vec2<f32>,
     @location(1) fade_opacity: f32,
 #ifndef HAS_UNIFORM_u_opacity
@@ -198,7 +201,7 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     // The vertex stage multiplies the fade opacity in.
     let opacity = in.opacity;
 #endif
-    return textureSample(texture, texture_sampler, atlas_pos(in.tex_origin, in.tex)) * opacity;
+    return mln_fog(textureSample(texture, texture_sampler, atlas_pos(in.tex_origin, in.tex)) * opacity, in.anchor_inv_w);
 }
 ",
     ),
@@ -215,6 +218,7 @@ pub(crate) const SYMBOL_SDF: WgslSource = WgslSource {
         ground_visibility!(),
         r"
 struct VertexOutput {
+    @location(11) @interpolate(flat) anchor_inv_w: f32,
     @builtin(position) position: vec4<f32>,
     @location(0) tex: vec2<f32>,
     @location(1) fade_opacity: f32,
@@ -312,6 +316,7 @@ fn main(in: VertexInput, @builtin(instance_index) instance_index: u32) -> Vertex
         }
     }
     let camera_to_anchor_distance = projectedPoint.w;
+    out.anchor_inv_w = 1.0 / camera_to_anchor_distance;
     let pitch_with_map = drawable.pitch_with_map != 0;
     let distance_ratio = select(
         paintParams.camera_to_center_distance / camera_to_anchor_distance,
@@ -408,6 +413,7 @@ fn main(in: VertexInput, @builtin(instance_index) instance_index: u32) -> Vertex
     fragment: Some(
         r"
 struct FragmentInput {
+    @location(11) @interpolate(flat) anchor_inv_w: f32,
     @location(0) tex: vec2<f32>,
     @location(1) fade_opacity: f32,
     @location(2) gamma_scaled: f32,
@@ -462,7 +468,7 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     let coverage = alpha * opacity;
     let outAlpha = color.a * coverage;
 
-    return vec4<f32>(color.rgb * coverage, outAlpha);
+    return mln_fog(vec4<f32>(color.rgb * coverage, outAlpha), in.anchor_inv_w);
 }
 ",
     ),
@@ -480,6 +486,7 @@ pub(crate) const SYMBOL_TEXT_AND_ICON: WgslSource = WgslSource {
         ground_visibility!(),
         r"
 struct VertexOutput {
+    @location(11) @interpolate(flat) anchor_inv_w: f32,
     @builtin(position) position: vec4<f32>,
     @location(0) tex: vec2<f32>,
     @location(1) fade_opacity: f32,
@@ -581,6 +588,7 @@ fn main(in: VertexInput, @builtin(instance_index) instance_index: u32) -> Vertex
         }
     }
     let camera_to_anchor_distance = projectedPoint.w;
+    out.anchor_inv_w = 1.0 / camera_to_anchor_distance;
     let pitch_with_map = drawable.pitch_with_map != 0;
     let distance_ratio = select(
         paintParams.camera_to_center_distance / camera_to_anchor_distance,
@@ -681,6 +689,7 @@ fn main(in: VertexInput, @builtin(instance_index) instance_index: u32) -> Vertex
     fragment: Some(
         r"
 struct FragmentInput {
+    @location(11) @interpolate(flat) anchor_inv_w: f32,
     @location(0) tex: vec2<f32>,
     @location(1) fade_opacity: f32,
     @location(2) gamma_scaled: f32,
@@ -718,7 +727,7 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     if (in.is_icon != 0.0) {
         let alpha = opacity;
         let iconSample = textureSampleLevel(texture_icon, texture_icon_sampler, atlas_pos(in.tex_origin, in.tex), 0.0);
-        return iconSample * alpha;
+        return mln_fog(iconSample * alpha, in.anchor_inv_w);
     }
 
     let color = select(fill_color, halo_color, in.is_halo != 0u);
@@ -741,7 +750,7 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     let coverage = alpha * opacity;
     let outAlpha = color.a * coverage;
 
-    return vec4<f32>(color.rgb * coverage, outAlpha);
+    return mln_fog(vec4<f32>(color.rgb * coverage, outAlpha), in.anchor_inv_w);
 }
 ",
     ),

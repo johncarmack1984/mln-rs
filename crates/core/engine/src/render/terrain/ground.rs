@@ -1,7 +1,5 @@
-//! The ground that the layers that stand on terrain stand on, and hide
-//! behind, in a frame: the ground the frame's surface drew, which gives
-//! their points their heights ([`TileGround`]), and the depth of that
-//! ground, which the layers that hide behind it read.
+//! Terrain heights for placing features and a depth texture for occlusion
+//! and screen-space fog.
 
 use std::sync::{Arc, Weak};
 
@@ -21,8 +19,7 @@ use crate::draw::vertices::VertexBuffer;
 use crate::render::paint_parameters::OpenPass;
 use crate::tile::UnwrappedTileID;
 
-/// The texel format of the ground's depth: an `f32`'s bits in RGBA8, which
-/// every backend draws into and reads in a vertex stage.
+/// RGBA8 preserves the bits of a 32-bit depth on every backend.
 const DEPTH_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
 
 /// The format of the depth attachment the ground's pass tests, so that the
@@ -31,7 +28,7 @@ const DEPTH_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
 const DEPTH_STENCIL: TextureFormat = TextureFormat::Depth24PlusStencil8;
 
 /// The ground of a frame: the ground its surface drew, and, where a layer
-/// hides behind it, the texture of its depth.
+/// reads it, the texture of its depth.
 pub struct FrameGround {
     elevation: Arc<TerrainElevation>,
     depth: Option<Texture>,
@@ -39,7 +36,7 @@ pub struct FrameGround {
 
 impl FrameGround {
     /// The ground `elevation`, whose depth draws into `depth` where a layer
-    /// hides behind it.
+    /// reads it.
     pub(crate) fn new(elevation: Arc<TerrainElevation>, depth: Option<Texture>) -> FrameGround {
         FrameGround { elevation, depth }
     }
@@ -55,7 +52,7 @@ impl FrameGround {
         TileGround::new(&self.elevation, tile)
     }
 
-    /// The texture of the ground's depth, where a layer hides behind it:
+    /// The texture of the ground's depth, where a layer reads it:
     /// each pixel's eye distance, an `f32`'s bits, least significant byte
     /// first, 0 where no ground drew.
     #[must_use]

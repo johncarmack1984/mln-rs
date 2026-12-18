@@ -48,6 +48,7 @@ fn main(in: VertexInput) -> VertexOutput {
     fragment: Some(
         r"
 struct FragmentInput {
+    @builtin(position) position: vec4<f32>,
     @location(0) pos_a: vec2<f32>,
     @location(1) pos_b: vec2<f32>,
 };
@@ -71,7 +72,7 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     }
 
     // Mix patterns and apply opacity
-    return mix(color_a, color_b, props.mix) * props.opacity;
+    return mln_fog(mix(color_a, color_b, props.mix) * props.opacity, in.position.w);
 }
 ",
     ),
@@ -99,8 +100,8 @@ fn main(in: VertexInput) -> VertexOutput {
     fragment: Some(
         r"
 @fragment
-fn main() -> @location(0) vec4<f32> {
-    return props.color * props.opacity;
+fn main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    return mln_fog(props.color * props.opacity, position.w);
 }
 ",
     ),

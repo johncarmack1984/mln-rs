@@ -71,8 +71,9 @@ mod wgsl;
 /// The terrain's programs and the blocks they read, which the terrain keeps
 /// with its text, and its surface's prelude in each language, for a program
 /// that reads the surface as the terrain's programs do: `ground_height!()`,
-/// with `terrain_fog!()` and `terrain_props!()` in GLSL, and the prelude as
-/// one text in WGSL.
+/// with `terrain_props!()` in GLSL, and the prelude as one text in WGSL. A
+/// surface (`surface!`) covers its color with the fog of the paint
+/// parameters, which its program reads in its fragment stage.
 pub mod terrain {
     pub use crate::render::terrain::{programs, ubo};
 
@@ -80,13 +81,13 @@ pub mod terrain {
         pub use crate::render::terrain::glsl::TERRAIN_DECLARATIONS;
         pub use crate::{
             terrain_glsl_ground_height as ground_height, terrain_glsl_surface as surface,
-            terrain_glsl_terrain_fog as terrain_fog, terrain_glsl_terrain_props as terrain_props,
+            terrain_glsl_terrain_props as terrain_props,
         };
     }
 
     /// HLSL terrain helpers.
     pub mod hlsl {
-        pub use crate::render::terrain::hlsl::{FOG, GROUND_HEIGHT};
+        pub use crate::render::terrain::hlsl::GROUND_HEIGHT;
     }
 
     pub mod msl {

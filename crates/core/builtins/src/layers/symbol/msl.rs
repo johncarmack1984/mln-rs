@@ -25,6 +25,7 @@ pub(crate) const SYMBOL_ICON: MslSource = MslSource {
 #define c_offscreen_degenerate_triangle_location -2.0
 
 struct FragmentStage {
+    float anchor_inv_w [[flat]];
     float4 position [[position, invariant]];
     // The texture coordinate relative to the quad's atlas origin, which
     // atlas_pos adds back.
@@ -172,6 +173,7 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
     const float2 tex_origin = float2(vertx.tex_origin);
 
     return {
+        .anchor_inv_w = 1.0 / camera_to_anchor_distance,
         .position     = position,
         .tex          = (a_tex - tex_origin) / drawable.texsize,
         .tex_origin   = tex_origin / drawable.texsize,
@@ -191,7 +193,8 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
     const float opacity = in.opacity; // fade_opacity is baked in for this case
 #endif
 
-    return half4(texture.sample(texture_sampler, atlas_pos(in.tex_origin, in.tex)) * opacity);
+    const float4 shaded = float4(texture.sample(texture_sampler, atlas_pos(in.tex_origin, in.tex)) * opacity);
+    return half4(mln_fog(shaded, in.anchor_inv_w, paintParams));
 }
 "
     ),
@@ -211,6 +214,7 @@ pub(crate) const SYMBOL_SDF: MslSource = MslSource {
 #define SDF_PX 8.0
 
 struct FragmentStage {
+    float anchor_inv_w [[flat]];
     float4 position [[position, invariant]];
 
 #if !defined(HAS_UNIFORM_u_fill_color)
@@ -398,6 +402,7 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]], uin
 #endif
 
     return {
+        .anchor_inv_w = 1.0 / camera_to_anchor_distance,
         .position     = position,
 #if !defined(HAS_UNIFORM_u_fill_color)
         .fill_color   = half4(unpack_mix_color(vertx.fill_color, drawable.fill_color_t)),
@@ -448,7 +453,7 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
         alpha = min(smoothstep(haloEdge - gammaScaled, haloEdge + gammaScaled, dist), 1.0 - alpha);
     }
 
-    return half4(color * (alpha * opacity));
+    return half4(mln_fog(float4(color * (alpha * opacity)), in.anchor_inv_w, paintParams));
 }
 "
     ),
@@ -471,6 +476,7 @@ pub(crate) const SYMBOL_TEXT_AND_ICON: MslSource = MslSource {
 #define ICON 0.0
 
 struct FragmentStage {
+    float anchor_inv_w [[flat]];
     float4 position [[position, invariant]];
 
 #if !defined(HAS_UNIFORM_u_fill_color)
@@ -662,6 +668,7 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]], uin
 #endif
 
     return {
+        .anchor_inv_w = 1.0 / camera_to_anchor_distance,
         .position     = position,
 #if !defined(HAS_UNIFORM_u_fill_color)
         .fill_color   = half4(unpack_mix_color(vertx.fill_color, drawable.fill_color_t)),
@@ -701,7 +708,8 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
     const float2 pos = atlas_pos(in.tex_origin, in.tex);
 
     if (in.is_icon) {
-        return half4(texture_icon.sample(texture_icon_sampler, pos) * float(opacity));
+        const float4 shaded = float4(texture_icon.sample(texture_icon_sampler, pos) * float(opacity));
+        return half4(mln_fog(shaded, in.anchor_inv_w, paintParams));
     }
 
     const float gammaScaled = in.gamma_scaled;
@@ -718,7 +726,7 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
         alpha = min(smoothstep(haloEdge - gammaScaled, haloEdge + gammaScaled, dist), 1.0 - alpha);
     }
 
-    return half4(color * (alpha * opacity));
+    return half4(mln_fog(float4(color * (alpha * opacity)), in.anchor_inv_w, paintParams));
 }
 "
     ),

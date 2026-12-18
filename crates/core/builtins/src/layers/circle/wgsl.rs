@@ -164,6 +164,7 @@ fn main(in: VertexInput) -> VertexOutput {
 
 const CIRCLE_FRAGMENT: &str = r"
 struct FragmentInput {
+    @builtin(position) position: vec4<f32>,
     @location(0) extrude: vec2<f32>,
     @location(1) antialiasblur: f32,
 #ifndef HAS_UNIFORM_u_color
@@ -244,9 +245,9 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
 
     let final_color = mix(color * opacity, stroke_color * stroke_opacity, color_t);
 #ifdef TERRAIN
-    return opacity_t * final_color * in.visibility;
+    return mln_fog(opacity_t * final_color * in.visibility, in.position.w);
 #else
-    return opacity_t * final_color;
+    return mln_fog(opacity_t * final_color, in.position.w);
 #endif
 }
 ";

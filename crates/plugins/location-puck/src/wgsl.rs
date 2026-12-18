@@ -41,6 +41,7 @@ fn main(in: VertexInput) -> VertexOutput {
 
 pub(crate) const FRAGMENT: &str = r"
 struct FragmentInput {
+    @builtin(position) position: vec4<f32>,
     @location(0) point: vec2<f32>,
     @location(1) @interpolate(flat) style: vec4<f32>,
     @location(2) @interpolate(flat) fill: vec4<f32>,
@@ -108,9 +109,9 @@ fn puck_shape(in: FragmentInput) -> vec4<f32> {
 @fragment
 fn main(in: FragmentInput) -> @location(0) vec4<f32> {
 #ifdef TERRAIN
-    return puck_shape(in) * in.visibility;
+    return mln_fog(puck_shape(in) * in.visibility, in.position.w);
 #else
-    return puck_shape(in);
+    return mln_fog(puck_shape(in), in.position.w);
 #endif
 }
 ";

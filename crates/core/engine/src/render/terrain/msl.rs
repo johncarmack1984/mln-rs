@@ -3,58 +3,6 @@
 
 use mln_gfx::shaders::source::MslSource;
 
-/// What the terrain variant of a program that hides behind the ground in
-/// front of it reads of the ground's depth, within `#if defined(TERRAIN)`:
-/// whether that ground hides a point (`ground_visibility`). Its vertex
-/// function reads the ground's depth from the program's `ground_depth`.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! terrain_msl_ground_visibility {
-    () => {
-        r#"
-#if defined(TERRAIN)
-// 1 where a point `w` from the eye, at `ndc`, is in front of the ground drawn
-// there, fading to 0 behind it over a short ramp of its NDC depth, which
-// `depth_factor` scales; 1 where no ground is drawn there or `ndc` is outside
-// the view. The texels' rows run from the top.
-static float ground_depth_opacity(float2 ndc, float w, float depth_factor, texture2d<float, access::read> depth) {
-    if (any(abs(ndc) > float2(1.0))) {
-        return 1.0;
-    }
-    const int2 size = int2(int(depth.get_width()), int(depth.get_height()));
-    const float2 pos = (float2(ndc.x, -ndc.y) * 0.5 + 0.5) * float2(size);
-    const int2 texel = clamp(int2(floor(pos)), int2(0), size - 1);
-    const uint4 bytes = uint4(round(depth.read(uint2(texel)) * 255.0));
-    const float ground = as_type<float>(bytes.x | (bytes.y << 8) | (bytes.z << 16) | (bytes.w << 24));
-    if (!(ground > 0.0)) {
-        return 1.0;
-    }
-    const float d = depth_factor * (1.0 / w - 1.0 / ground) + 0.0001;
-    return 1.0 - clamp(-500.0 * d, 0.0, 1.0);
-}
-
-// The visibility of the point at `clip`: 1 where the ground drawn in front
-// doesn't hide it, 0 where it does, averaged with the point 0.01 NDC above it
-// where it is partly hidden. The ramp's scale is `2n` of a near plane `n` a
-// fiftieth of the view's height, in pixels, a `GlobalPaintParamsUBO`'s
-// `world_size.y / pixel_ratio`.
-static float ground_visibility(float4 clip, float view_height, texture2d<float, access::read> depth) {
-    if (clip.w <= 0.0) {
-        return 1.0;
-    }
-    const float2 ndc = clip.xy / clip.w;
-    const float depth_factor = view_height / 25.0;
-    const float visibility = ground_depth_opacity(ndc, clip.w, depth_factor, depth);
-    if (visibility > 0.95) {
-        return 1.0;
-    }
-    return (visibility + ground_depth_opacity(ndc + float2(0.0, 0.01), clip.w, depth_factor, depth)) / 2.0;
-}
-#endif
-"#
-    };
-}
-
 /// The height rule of `crate::tile::dem`, over the DEM tile a draw reads: its
 /// RGBA8 texels behind a two-texel border, decoded by a `TerrainSurfaceUBO`.
 /// A macro, so that `concat!` puts it in the sources of the programs that
@@ -131,31 +79,9 @@ static float surface_height(float2 pos, float4 dem_coords, texture2d<float, acce
     return ground_height(pos, dem_coords, dem, props);
 }
 
-// `color`, premultiplied, of the surface `view_depth` pixels along the view,
-// covered by `fog`: mixed in linear components toward the fog's color by the
-// square of how far past the ground blend the fog's depth is. The fog's alpha
-// weighs its color; the coverage stays.
-static float4 fogged(float4 color, float view_depth, device const TerrainSurfaceUBO& fog) {
-    const float near = fog.depth_range.x;
-    const float far = fog.depth_range.y;
-    const float depth = min(far / (far - near) * (1.0 - near / view_depth), 1.0);
-    if (fog.ground_blend >= 1.0 || depth <= fog.ground_blend || color.a == 0.0) {
-        return color;
-    }
-    const float horizon = smoothstep(0.0, 1.0, (depth - fog.horizon_blend) / max(1.0 - fog.horizon_blend, 1e-6));
-    const float4 tint = mix(fog.fog_color, fog.horizon_color, horizon);
-    const float along = (depth - fog.ground_blend) / (1.0 - fog.ground_blend);
-    const float strength = along * along;
-    const float3 surface = pow(color.rgb / color.a, float3(2.2));
-    const float3 mixed = surface * (1.0 - strength * tint.a) + tint.rgb * strength;
-    return float4(pow(mixed, float3(1.0 / 2.2)) * color.a, color.a);
-}
-
 struct FragmentStage {
     float4 position [[position, invariant]];
     float2 drape_pos;
-    // How far along the view, in pixels: the clip w.
-    float view_depth;
     // The position within the tile itself, 0 to 1 from its top left
     // corner, for custom surface shading.
     float2 tile_pos;
@@ -178,7 +104,6 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
     FragmentStage out;
     out.position = position;
     out.drape_pos = tile_pos * drawable.drape_coords.x + drawable.drape_coords.yz;
-    out.view_depth = position.w;
     out.tile_pos = tile_pos;
     out.cap = pos.y < GLOBE_POLE_NORTH_Y || pos.y > GLOBE_POLE_SOUTH_Y ? 1.0 : 0.0;
 #if defined(SHADOWS)
@@ -208,7 +133,7 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
     const float shadow_factor = 1.0 - terrain.shadow_params.x * occluded;
     shaded.rgb *= shadow_factor;
 #endif
-    return half4(fogged(shaded, in.view_depth, terrain));
+    return half4(mln_fog(shaded, in.position.w, paintParams));
 }
 "
             ),
@@ -221,7 +146,7 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
 /// DEM with its skirts lowered and projected through the tile's entry of
 /// `projectionVector`, in the colors of the tile's drape. A pole's vertices
 /// stand at sea level. Rows of a pass's texture are stored north first, as
-/// the drape is read. The fog of its `TerrainSurfaceUBO` covers it.
+/// the drape is read.
 pub(crate) const TERRAIN: MslSource = terrain_msl_surface!();
 
 /// The ground's depth: the surface's grid, raised and projected as

@@ -8,9 +8,9 @@ struct VertexOutput {
     // (u_along, v_across, capsule_span_in_radii, aa_width)
     @location(0) uv: vec4<f32>,
     @location(1) @interpolate(flat) color: vec4<f32>,
-#ifdef TERRAIN
     // Flat endpoint reciprocal depths (1 / tail.w, 1 / head.w) clamped along centerline.
-    @location(2) @interpolate(flat) terrain_inv_w: vec2<f32>,
+    @location(2) @interpolate(flat) inv_w_ends: vec2<f32>,
+#ifdef TERRAIN
     @location(3) terrain_ndc: vec2<f32>,
 #endif
 };
@@ -20,8 +20,8 @@ fn collapsed_vertex() -> VertexOutput {
     out.position = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     out.uv = vec4<f32>(0.0);
     out.color = vec4<f32>(0.0);
+    out.inv_w_ends = vec2<f32>(0.0);
 #ifdef TERRAIN
-    out.terrain_inv_w = vec2<f32>(0.0);
     out.terrain_ndc = vec2<f32>(0.0);
 #endif
     return out;
@@ -274,8 +274,8 @@ fn main(in: VertexInput) -> VertexOutput {
     out.position = vec4<f32>(ndc, 0.0, 1.0);
     out.uv = uv;
     out.color = props.color * strength;
+    out.inv_w_ends = vec2<f32>(1.0 / tail_clip.w, 1.0 / head_clip.w);
 #ifdef TERRAIN
-    out.terrain_inv_w = vec2<f32>(1.0 / tail_clip.w, 1.0 / head_clip.w);
     out.terrain_ndc = ndc;
 #endif
     return out;
@@ -286,8 +286,8 @@ pub(crate) const FRAGMENT: &str = r"
 struct FragmentInput {
     @location(0) uv: vec4<f32>,
     @location(1) @interpolate(flat) color: vec4<f32>,
+    @location(2) @interpolate(flat) inv_w_ends: vec2<f32>,
 #ifdef TERRAIN
-    @location(2) @interpolate(flat) terrain_inv_w: vec2<f32>,
     @location(3) terrain_ndc: vec2<f32>,
 #endif
 };
@@ -325,13 +325,14 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
         out_color = in.color * coverage;
     }
 
-#ifdef TERRAIN
     let t_depth = select(1.0, clamp(p.x / max(span, 1e-6), 0.0, 1.0), span > 0.0);
-    let inv_w = mix(in.terrain_inv_w.x, in.terrain_inv_w.y, t_depth);
+    let inv_w = mix(in.inv_w_ends.x, in.inv_w_ends.y, t_depth);
+#ifdef TERRAIN
     let w = 1.0 / max(inv_w, 1e-6);
     let view_height = 2.0 / max(abs(props.screen.y), 1e-6);
     out_color *= ground_visibility(vec4<f32>(in.terrain_ndc * w, 0.0, w), view_height);
 #endif
+    out_color = mln_fog(out_color, inv_w);
     return out_color;
 }
 ";

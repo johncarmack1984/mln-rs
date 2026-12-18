@@ -73,10 +73,12 @@ fn solid_at(gpu: &mut impl Gpu, format: TextureFormat, color: [f32; 4], matrix: 
     let props = BackgroundPropsUBO { color, opacity: 1.0, ..BackgroundPropsUBO::default() };
     let (projection, drawable) = (bytemuck::cast_slice(&projection), bytemuck::cast_slice(&drawable));
     let props = bytemuck::bytes_of(&props);
+    let paint = super::paint_params(gpu)?;
     let projection_buffer = buffer(gpu, BufferUsage::Storage, projection)?;
     let drawable_buffer = buffer(gpu, BufferUsage::Storage, drawable)?;
     let props_buffer = buffer(gpu, BufferUsage::Uniform, props)?;
     let entries = vec![
+        paint,
         whole(PROJECTION_ID, projection_buffer, projection),
         whole(const { BACKGROUND.buffer_id("drawableVector") }, drawable_buffer, drawable),
         whole(const { BACKGROUND.buffer_id("props") }, props_buffer, props),
@@ -190,7 +192,7 @@ pub fn invalid_calls(gpu: &mut impl Gpu) -> Result<(), GpuError> {
         size,
     };
     let with = |entry: Option<BindGroupEntry>| -> Vec<BindGroupEntry> {
-        frame.entries[..2].iter().copied().chain(entry).collect()
+        frame.entries[..3].iter().copied().chain(entry).collect()
     };
     let shader = frame.shader;
     let mut bindings =
@@ -1034,6 +1036,7 @@ fn raster_draw(
     };
     let (projection, drawable) = (bytemuck::cast_slice(&projection), bytemuck::cast_slice(&drawable));
     let props = bytemuck::bytes_of(&props);
+    let paint = super::paint_params(gpu)?;
     let projection_buffer = buffer(gpu, BufferUsage::Storage, projection)?;
     let drawable_buffer = buffer(gpu, BufferUsage::Storage, drawable)?;
     let props_buffer = buffer(gpu, BufferUsage::Uniform, props)?;
@@ -1041,6 +1044,7 @@ fn raster_draw(
         label: "minified",
         shader,
         entries: &[
+            paint,
             whole(PROJECTION_ID, projection_buffer, projection),
             whole(const { RASTER.buffer_id("drawableVector") }, drawable_buffer, drawable),
             whole(const { RASTER.buffer_id("props") }, props_buffer, props),
@@ -1098,6 +1102,7 @@ pub fn vertex_layouts(gpu: &mut impl Gpu) -> Result<(), GpuError> {
     let props = FillEvaluatedPropsUBO { opacity: 1.0, ..FillEvaluatedPropsUBO::default() };
     let (projection, drawable) = (bytemuck::cast_slice(&projection), bytemuck::cast_slice(&drawable));
     let props = bytemuck::bytes_of(&props);
+    let paint = super::paint_params(gpu)?;
     let projection_buffer = buffer(gpu, BufferUsage::Storage, projection)?;
     let drawable_buffer = buffer(gpu, BufferUsage::Storage, drawable)?;
     let props_buffer = buffer(gpu, BufferUsage::Uniform, props)?;
@@ -1105,6 +1110,7 @@ pub fn vertex_layouts(gpu: &mut impl Gpu) -> Result<(), GpuError> {
         label: "fill layer",
         shader,
         entries: &[
+            paint,
             whole(PROJECTION_ID, projection_buffer, projection),
             whole(const { FILL.buffer_id("drawableVector") }, drawable_buffer, drawable),
             whole(const { FILL.buffer_id("props") }, props_buffer, props),
@@ -1206,11 +1212,13 @@ fn wall_frame(
     };
     let (projection, drawable) = (bytemuck::cast_slice(&projection), bytemuck::cast_slice(&drawable));
     let (tile_props, props) = (bytemuck::cast_slice(&tile_props), bytemuck::bytes_of(&props));
+    let paint = super::paint_params(gpu)?;
     let projection_buffer = buffer(gpu, BufferUsage::Storage, projection)?;
     let drawable_buffer = buffer(gpu, BufferUsage::Storage, drawable)?;
     let tile_props_buffer = buffer(gpu, BufferUsage::Storage, tile_props)?;
     let props_buffer = buffer(gpu, BufferUsage::Uniform, props)?;
     let mut entries = vec![
+        paint,
         whole(PROJECTION_ID, projection_buffer, projection),
         whole(const { FILL_EXTRUSION_PATTERN.buffer_id("drawableVector") }, drawable_buffer, drawable),
         whole(const { FILL_EXTRUSION_PATTERN.buffer_id("tilePropsVector") }, tile_props_buffer, tile_props),
@@ -1718,11 +1726,13 @@ pub fn host_writes<G: Gpu + ?Sized>(
     let bindings = |gpu: &mut G, props, x_max| {
         let projection = [ProjectionUBO { matrix: tile_matrix(x_max), ..ProjectionUBO::default() }];
         let projection = bytemuck::cast_slice(&projection);
+        let paint = super::paint_params(gpu)?;
         let projection_buffer = buffer(gpu, BufferUsage::Storage, projection)?;
         gpu.create_bindings(&BindingsDesc {
             label: "host writes",
             shader,
             entries: &[
+                paint,
                 whole(PROJECTION_ID, projection_buffer, projection),
                 whole(const { BACKGROUND.buffer_id("drawableVector") }, drawable_buffer, drawable),
                 BindGroupEntry::Buffer {
@@ -1827,6 +1837,7 @@ pub fn memory_growth(gpu: &mut impl Gpu, mut arm: impl FnMut(usize)) -> Result<m
     let (left, whole_target) = (projection(0.0), projection(1.0));
     let (left, whole_target): (&[u8], &[u8]) = (bytemuck::cast_slice(&left), bytemuck::cast_slice(&whole_target));
     let bindings = |gpu: &mut _, projection| {
+        let paint = super::paint_params(gpu)?;
         let projection_buffer = buffer(gpu, BufferUsage::Storage, projection)?;
         let bindings = Gpu::create_bindings(
             gpu,
@@ -1834,6 +1845,7 @@ pub fn memory_growth(gpu: &mut impl Gpu, mut arm: impl FnMut(usize)) -> Result<m
                 label: "memory growth",
                 shader,
                 entries: &[
+                    paint,
                     whole(PROJECTION_ID, projection_buffer, projection),
                     whole(const { BACKGROUND.buffer_id("drawableVector") }, drawable_buffer, drawable),
                     whole(const { BACKGROUND.buffer_id("props") }, props_buffer, props),

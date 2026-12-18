@@ -23,9 +23,8 @@
 //!    The layers that stand on terrain stand on the frame's ground
 //!    ([`FrameGround`], [`RenderTerrain::update_ground`]): their points'
 //!    heights are the ground's under them ([`TileGround`]).
-//! 4. **Ground**: before the frame's passes, where layers hide behind the
-//!    ground, the surface draws its depth into the ground's depth texture
-//!    ([`RenderTerrain::render_ground`]), which they read.
+//! 4. **Ground**: [draw terrain depth](`RenderTerrain::render_ground`) when
+//!    a layer needs it for occlusion or screen-space fog.
 //! 5. **Drapes**: before the frame's pass, the drapes whose layers draw
 //!    from something new draw into their textures; the others keep theirs
 //!    ([`RenderTerrain::render_drapes`]).
@@ -33,14 +32,13 @@
 //!    stack's first layer draws, and between the stacks the layers that
 //!    don't drape, flat ([`RenderTerrain::render`]). A stack with custom
 //!    surface shading ([`SurfaceShading`]) draws with its own surface shader,
-//!    and the sky's fog covers it ([`terrain_fog`]).
+//!    and the surface applies the frame's fog to the shaded color.
 
 mod cover;
 mod dem_textures;
 mod drapes;
 mod draws;
 mod elevation;
-mod fog;
 pub(crate) mod glsl;
 mod ground;
 pub(crate) mod hlsl;
@@ -59,7 +57,6 @@ pub(crate) use cover::{ElevationRanges, TerrainCover};
 pub(crate) use cover::{REMEMBERED_RANGES, TerrainTile};
 pub(crate) use drapes::Drapes;
 pub use elevation::{TerrainElevation, TileGround, TileGroundSampler};
-pub(crate) use fog::terrain_fog;
 pub use ground::{FrameGround, GroundHeights, StandingDraw, height_binding, point_center};
 use mln_gfx::gpu::Gpu;
 use mln_gfx::shaders::block::Block;
@@ -80,7 +77,7 @@ use crate::render::terrain::cover::dem_contents;
 use crate::render::terrain::dem_textures::DemTextures;
 use crate::render::terrain::draws::TerrainDraws;
 use crate::render::terrain::ground::GroundDepth;
-use crate::render::terrain::ubo::{TerrainFog, TerrainProps};
+use crate::render::terrain::ubo::TerrainProps;
 use crate::render::update_parameters::UpdateParameters;
 use crate::source::TileKind;
 use crate::tile::DataTileID;
@@ -309,7 +306,7 @@ impl RenderTerrain {
 
     /// The ground of the frame of the last update, where it has terrain and
     /// a layer `stands` on it: the ground its cover drew ([`ground`]), and,
-    /// where a layer `hides` behind it, the texture of its depth, which the
+    /// where a layer `reads_depth`, the texture of its depth, which the
     /// frame draws first ([`render_ground`]). Drops the ground's depth
     /// otherwise.
     ///
@@ -319,12 +316,12 @@ impl RenderTerrain {
         &mut self,
         parameters: &mut PaintParameters<'_>,
         stands: bool,
-        hides: bool,
+        reads_depth: bool,
     ) -> Option<Rc<FrameGround>> {
         let elevation = self.elevation.clone().filter(|_| stands && self.cover.is_some());
         let depth = elevation
             .as_ref()
-            .filter(|_| hides)
+            .filter(|_| reads_depth)
             .map(|_| self.ground_depth.texture(parameters.context, parameters.renderable_size));
         if depth.is_none() {
             self.ground_depth.clear();
@@ -401,38 +398,17 @@ impl RenderTerrain {
         Some(&mut self.drapes)
     }
 
-    /// Makes the draws of the frame of the last update, a set for each stack
-    /// of the drapes the encode began ([`begin_drapes`]), which read the DEM
-    /// textures of the frame ([`update_dems`]), sample their stack's drapes,
-    /// shade them with the stack's light of `stacks`, if it has one, and
-    /// cover them with `fog`, and, if `depth_first`, draws of the surface's
-    /// depth alone ([`render_depth`]), and, if `ground`, draws of the
-    /// ground's depth into its texture ([`render_ground`]). Without either,
-    /// which a frame without terrain has neither of, it makes no draws, and
-    /// drops what the draws hold.
-    ///
-    /// [`begin_drapes`]: Self::begin_drapes
-    /// [`update_dems`]: Self::update_dems
-    /// [`render_depth`]: Self::render_depth
-    /// [`render_ground`]: Self::render_ground
+    /// Prepare each stack's surface and any depth passes the frame needs.
     pub(crate) fn update_draws(
         &mut self,
         gpu: &mut dyn Gpu,
         parameters: &mut PaintParameters<'_>,
         stacks: &DrapeStacks,
         layers: &mut [Box<dyn crate::layer::render_layer::RenderLayer>],
-        fog: TerrainFog,
         (depth_first, ground): (bool, bool),
     ) {
         let cover = self.cover.as_ref().zip(self.dems.as_ref());
-        self.draws.update(
-            gpu,
-            parameters,
-            cover,
-            (self.surface, fog),
-            (&self.drapes, stacks, layers),
-            (depth_first, ground),
-        );
+        self.draws.update(gpu, parameters, cover, self.surface, (&self.drapes, stacks, layers), (depth_first, ground));
     }
 
     /// Follow-up repaint needed for any deferred drapes from the last frame.
@@ -488,8 +464,8 @@ impl RenderTerrain {
         self.draws.render(stack, gpu, parameters);
     }
 
-    /// Draws the ground's depth, where the frame has a ground that a layer
-    /// hides behind ([`update_ground`]), in a pass of its own before the
+    /// Draws the ground's depth, where the frame has a ground whose depth a
+    /// layer reads ([`update_ground`]), in a pass of its own before the
     /// frame's passes, into its texture.
     ///
     /// [`update_ground`]: Self::update_ground

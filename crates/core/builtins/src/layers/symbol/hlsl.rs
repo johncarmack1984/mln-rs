@@ -12,6 +12,7 @@ pub(crate) const SYMBOL_ICON: HlslSource = HlslSource {
     shared: r"
 struct Varyings {
     float4 position : SV_Position;
+    nointerpolation float anchor_inv_w : TEXCOORD11;
     float2 tex : TEXCOORD0;
     float fade_opacity : TEXCOORD1;
     nointerpolation float2 tex_origin : TEXCOORD2;
@@ -96,6 +97,7 @@ Varyings main(VertexInput input) {
         }
     }
     float camera_to_anchor_distance = projectedPoint.w;
+    output.anchor_inv_w = 1.0 / camera_to_anchor_distance;
     // See comments in symbol_sdf.vertex
     float distance_ratio = pitch_with_map != 0 ?
         camera_to_anchor_distance / paintParams.camera_to_center_distance :
@@ -175,7 +177,7 @@ float4 main(Varyings input) : SV_Target {
     float opacity = input.fade_opacity; // fade_opacity is baked in for this case
 #endif
 
-    return texture_texture.Sample(texture_sampler, atlas_pos(input.tex_origin, input.tex)) * opacity;
+    return mln_fog(texture_texture.Sample(texture_sampler, atlas_pos(input.tex_origin, input.tex)) * opacity, input.anchor_inv_w);
 }
 "],
 };
@@ -184,6 +186,7 @@ pub(crate) const SYMBOL_SDF: HlslSource = HlslSource {
     shared: r"
 struct Varyings {
     float4 position : SV_Position;
+    nointerpolation float anchor_inv_w : TEXCOORD11;
     float2 tex : TEXCOORD0;
     float fade_opacity : TEXCOORD1;
     float gamma_scaled : TEXCOORD2;
@@ -277,6 +280,7 @@ Varyings main(VertexInput input, uint instance_id : SV_InstanceID) {
         }
     }
     float camera_to_anchor_distance = projectedPoint.w;
+    output.anchor_inv_w = 1.0 / camera_to_anchor_distance;
     // If the label is pitched with the map, layout is done in pitched space,
     // which makes labels in the distance smaller relative to viewport space.
     // We counteract part of that effect by multiplying by the perspective ratio.
@@ -419,7 +423,7 @@ float4 main(Varyings input) : SV_Target {
         alpha = min(smoothstep(input.halo_edge - gammaScaled, input.halo_edge + gammaScaled, dist), 1.0 - alpha);
     }
 
-    return color * (alpha * opacity);
+    return mln_fog(color * (alpha * opacity), input.anchor_inv_w);
 }
 "],
 };
@@ -428,6 +432,7 @@ pub(crate) const SYMBOL_TEXT_AND_ICON: HlslSource = HlslSource {
     shared: r"
 struct Varyings {
     float4 position : SV_Position;
+    nointerpolation float anchor_inv_w : TEXCOORD11;
     float2 tex : TEXCOORD0;
     float fade_opacity : TEXCOORD1;
     float gamma_scaled : TEXCOORD2;
@@ -524,6 +529,7 @@ Varyings main(VertexInput input, uint instance_id : SV_InstanceID) {
         }
     }
     float camera_to_anchor_distance = projectedPoint.w;
+    output.anchor_inv_w = 1.0 / camera_to_anchor_distance;
     // If the label is pitched with the map, layout is done in pitched space,
     // which makes labels in the distance smaller relative to viewport space.
     // We counteract part of that effect by multiplying by the perspective ratio.
@@ -660,7 +666,7 @@ float4 main(Varyings input) : SV_Target {
 
     if (input.is_icon != 0) {
         fragColor = texture_icon_texture.Sample(texture_icon_sampler, pos) * opacity;
-        return fragColor;
+        return mln_fog(fragColor, input.anchor_inv_w);
     }
 
     float gammaScaled = input.gamma_scaled;
@@ -677,7 +683,7 @@ float4 main(Varyings input) : SV_Target {
     }
 
     fragColor = color * (alpha * opacity);
-    return fragColor;
+    return mln_fog(fragColor, input.anchor_inv_w);
 }
 "],
 };

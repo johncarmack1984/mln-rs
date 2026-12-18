@@ -55,7 +55,7 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
         color2 = image.sample(image_sampler, pos2);
     }
 
-    return half4(mix(color1, color2, props.mix) * props.opacity);
+    return half4(mln_fog(float4(mix(color1, color2, props.mix) * props.opacity), in.position.w, paintParams));
 }
 ",
     ),
@@ -81,7 +81,7 @@ FragmentStage vertex vertexMain(VertexStage in [[stage_in]] MLN_VERTEX_BINDINGS)
 }
 
 half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
-    return half4(props.color * props.opacity);
+    return half4(mln_fog(float4(props.color * props.opacity), in.position.w, paintParams));
 }
 ",
     fast_math: true,

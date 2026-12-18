@@ -236,7 +236,8 @@ mod tests {
         );
         assert_eq!(
             parameters(&CIRCLE, Stage::Fragment),
-            ", device const CircleEvaluatedPropsUBO& props [[buffer(5)]]\n"
+            ", device const GlobalPaintParamsUBO& paintParams [[buffer(0)]]\n\
+             , device const CircleEvaluatedPropsUBO& props [[buffer(5)]]\n"
         );
     }
 

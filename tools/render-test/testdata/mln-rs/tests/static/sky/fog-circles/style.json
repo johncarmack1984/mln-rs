@@ -1,0 +1,55 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "description": "A line the same color as the background stays invisible through the fog. The far circle fades with the ground.",
+      "width": 256,
+      "height": 256,
+      "maxPitch": 85
+    }
+  },
+  "center": [0, 0],
+  "zoom": 10,
+  "pitch": 75,
+  "sky": {"fog-color": "magenta", "fog-ground-blend": 0, "horizon-fog-blend": 1},
+  "sources": {
+    "points": {
+      "type": "geojson",
+      "data": {
+        "type": "FeatureCollection",
+        "features": [
+          {"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": [0, -0.04]}},
+          {"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": [0, 0.4]}}
+        ]
+      }
+    },
+    "west": {
+      "type": "geojson",
+      "data": {"type": "Polygon", "coordinates": [[[-170, -80], [0, -80], [0, 80], [-170, 80], [-170, -80]]]}
+    },
+    "line": {"type": "geojson", "data": {"type": "LineString", "coordinates": [[0.12, -0.2], [0.12, 1.6]]}}
+  },
+  "layers": [
+    {"id": "background", "type": "background", "paint": {"background-color": "white"}},
+    {
+      "id": "west",
+      "type": "fill",
+      "source": "west",
+      "paint": {"fill-color": "lime", "fill-antialias": false}
+    },
+    {"id": "line", "type": "line", "source": "line", "paint": {"line-color": "white", "line-width": 8}},
+    {
+      "id": "circles",
+      "type": "circle",
+      "source": "points",
+      "paint": {
+        "circle-radius": 48,
+        "circle-color": "lime",
+        "circle-stroke-width": 10,
+        "circle-stroke-color": "blue",
+        "circle-pitch-alignment": "map",
+        "circle-pitch-scale": "viewport"
+      }
+    }
+  ]
+}

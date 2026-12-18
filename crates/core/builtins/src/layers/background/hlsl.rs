@@ -17,7 +17,7 @@ Varyings main(VertexInput input) {
 "],
     fragment: &[r"
 float4 main(Varyings input) : SV_Target {
-    return props.color * props.opacity;
+    return mln_fog(props.color * props.opacity, input.position);
 }
 "],
 };
@@ -67,7 +67,7 @@ float4 main(Varyings input) : SV_Target {
         color2 = image_texture.Sample(image_sampler, pos2);
     }
 
-    return lerp(color1, color2, props.mix) * props.opacity;
+    return mln_fog(lerp(color1, color2, props.mix) * props.opacity, input.position);
 }
 "],
 };

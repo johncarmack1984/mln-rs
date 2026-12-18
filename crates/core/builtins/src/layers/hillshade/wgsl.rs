@@ -242,6 +242,7 @@ fn main(in: VertexInput) -> VertexOutput {
         hillshade_shading!(),
         r"
 struct FragmentInput {
+    @builtin(position) position: vec4<f32>,
     @location(0) tex_coord: vec2<f32>,
     @location(1) cap: f32,
 };
@@ -255,7 +256,7 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     // Without lights, the slopes as they were prepared, which the terrain's
     // surface shades.
     if (tileProps.num_lights == 0) {
-        return pixel;
+        return mln_fog(pixel, in.position.w);
     }
 
     // The ground's frame, blended across the tile from its corners, turns
@@ -277,7 +278,7 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     let slope = vec2<f32>(dot(grid_slope, east) * stretch.x, dot(grid_slope, -north) * stretch.y);
     // A cap to a pole has no DEM of its own, so it shades as flat ground.
     let deriv = select(slope, vec2<f32>(0.0), in.cap > 0.0);
-    return hillshade_color(deriv, tileProps);
+    return mln_fog(hillshade_color(deriv, tileProps), in.position.w);
 }
 "
     )),

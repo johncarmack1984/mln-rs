@@ -319,7 +319,7 @@ float4 main(Varyings input, bool front : SV_IsFrontFace) : SV_Target {
     }
 
     float3 out_srgb = gltf_linear_to_srgb(lit_lin);
-    return float4(out_srgb * final_alpha, final_alpha);
+    return mln_fog(float4(out_srgb * final_alpha, final_alpha), input.position);
 }
 #endif
 ",

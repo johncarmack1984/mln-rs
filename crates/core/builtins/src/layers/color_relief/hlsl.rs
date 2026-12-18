@@ -80,7 +80,7 @@ float4 main(Varyings input) : SV_Target {
     float denom = el_r - el_l;
     float t = (abs(denom) < 0.0001) ? 0.0 : clamp((el - el_l) / denom, 0.0, 1.0);
 
-    return props.opacity * lerp(color_l, color_r, t);
+    return mln_fog(props.opacity * lerp(color_l, color_r, t), input.position);
 }
 "],
 };
