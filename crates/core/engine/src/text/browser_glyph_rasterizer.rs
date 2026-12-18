@@ -77,13 +77,41 @@ impl BrowserGlyphRasterizer {
         let style = if first.italic { "italic" } else { "normal" };
         let mut families: Vec<String> = Vec::new();
         for name in font_stack {
-            let family = format!("\"{}\"", crate::text::font_name::parse(name).family.replace(['"', '\\'], ""));
+            let family = css_family(crate::text::font_name::parse(name).family);
             if !families.contains(&family) {
                 families.push(family);
             }
         }
         families.push(self.font_family.clone());
         format!("{style} {} {FONT_SIZE}px {}", first.weight, families.join(", "))
+    }
+}
+
+/// CSS's generic font families. A name that is one of these stays a keyword,
+/// so `serif` asks the browser for its serif font rather than for a font named
+/// "serif".
+const GENERIC_FAMILIES: [&str; 13] = [
+    "serif",
+    "sans-serif",
+    "monospace",
+    "cursive",
+    "fantasy",
+    "system-ui",
+    "ui-serif",
+    "ui-sans-serif",
+    "ui-monospace",
+    "ui-rounded",
+    "math",
+    "emoji",
+    "fangsong",
+];
+
+/// `family` as a CSS font family: a generic family's keyword, or else a quoted
+/// name.
+fn css_family(family: &str) -> String {
+    match GENERIC_FAMILIES.iter().find(|generic| family.eq_ignore_ascii_case(generic)) {
+        Some(generic) => (*generic).to_owned(),
+        None => format!("\"{}\"", family.replace(['"', '\\'], "")),
     }
 }
 
