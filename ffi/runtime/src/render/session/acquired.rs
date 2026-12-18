@@ -37,9 +37,15 @@ impl AcquiredFrame {
         self.frame.result()
     }
 
-    /// What to wait for before reading the frame's texture. The object it
-    /// names is the session's, and stays valid until the frame is given
-    /// back.
+    /// What to wait for before reading the frame's texture. Raw GPU objects
+    /// (`VkSemaphore`, `MTLSharedEvent`, `GLsync`) and GPU-side waits belong to
+    /// the session and stay valid until the frame is given back or the session
+    /// fails or is detached, abandoned, or disposed (or while a [`FrameView`]
+    /// from [`view`](Self::view) is open); do not close or destroy raw
+    /// descriptors, handles, or GPU objects. For `SyncFd` and `D3d12Fence`,
+    /// this frame retains the underlying OS handle so both its raw `handle`
+    /// number and `producer_sync_fd` / `producer_fence_handle` stay open until
+    /// this frame drops, even across session teardown.
     #[must_use]
     pub fn producer_sync(&self) -> GpuSync {
         self.frame.producer_sync()
@@ -49,6 +55,61 @@ impl AcquiredFrame {
     #[must_use]
     pub fn texture(&self) -> Option<&FrameTexture> {
         self.frame.texture()
+    }
+
+    /// Borrows the file descriptor of dmabuf `plane`, when this frame holds an
+    /// [`ExportedImage::DmaBuf`](crate::ExportedImage::DmaBuf).
+    ///
+    /// Call [`std::os::fd::BorrowedFd::try_clone_to_owned`] if your importing
+    /// API takes ownership of the descriptor.
+    #[cfg(unix)]
+    #[must_use]
+    pub fn dma_buf_plane_fd(&self, plane: usize) -> Option<std::os::fd::BorrowedFd<'_>> {
+        self.frame.dma_buf_plane_fd(plane)
+    }
+
+    /// Borrows the opaque memory file descriptor, when this frame holds an
+    /// [`ExportedImage::OpaqueFd`](crate::ExportedImage::OpaqueFd).
+    ///
+    /// Call [`std::os::fd::BorrowedFd::try_clone_to_owned`] if your importing
+    /// API takes ownership of the descriptor.
+    #[cfg(unix)]
+    #[must_use]
+    pub fn opaque_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+        self.frame.opaque_fd()
+    }
+
+    /// Borrows the producer sync file descriptor, when
+    /// [`producer_sync`](Self::producer_sync) has kind [`SyncKind::SyncFd`].
+    ///
+    /// Call [`std::os::fd::BorrowedFd::try_clone_to_owned`] if your importing
+    /// API takes ownership of the descriptor.
+    #[cfg(unix)]
+    #[must_use]
+    pub fn producer_sync_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+        self.frame.producer_sync_fd()
+    }
+
+    /// Borrows the DXGI shared NT handle, when this frame holds an
+    /// [`ExportedImage::DxgiSharedTexture`](crate::ExportedImage::DxgiSharedTexture).
+    ///
+    /// Call [`std::os::windows::io::BorrowedHandle::try_clone_to_owned`] if
+    /// your importing API takes ownership of the handle.
+    #[cfg(windows)]
+    #[must_use]
+    pub fn dxgi_shared_handle(&self) -> Option<std::os::windows::io::BorrowedHandle<'_>> {
+        self.frame.dxgi_shared_handle()
+    }
+
+    /// Borrows the shared D3D12 fence NT handle, when
+    /// [`producer_sync`](Self::producer_sync) has kind [`SyncKind::D3d12Fence`].
+    ///
+    /// Call [`std::os::windows::io::BorrowedHandle::try_clone_to_owned`] if
+    /// your importing API takes ownership of the handle.
+    #[cfg(windows)]
+    #[must_use]
+    pub fn producer_fence_handle(&self) -> Option<std::os::windows::io::BorrowedHandle<'_>> {
+        self.frame.producer_fence_handle()
     }
 
     /// Whether [`release`](Self::release) takes a sync of `kind`.

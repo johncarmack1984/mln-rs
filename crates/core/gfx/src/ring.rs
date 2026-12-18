@@ -13,7 +13,7 @@
 
 use crate::error::Error;
 use crate::export::{ExportKind, ExportedFrame, ExportedRing, Generations};
-use crate::frame::{ConsumerSync, FrameImage, FrameTarget, GpuSync, Handoff, SyncKind};
+use crate::frame::{ConsumerSync, FrameImage, FrameTarget, GpuSync, Handoff, ProducerSync, SyncKind};
 use crate::gpu::{Gpu, GpuError, ResourceId, TargetFormats, TextureDesc, TextureId, TextureUsage, destroy_unused};
 use crate::log_target;
 use crate::renderer_backend::RendererBackend;
@@ -134,7 +134,7 @@ pub trait RingBackend: Sized {
     /// until the host gives it back. `None` when there is none, which drops
     /// the frame. A frame that hands nothing to keep leaves what the slot
     /// kept of an earlier frame until the host gives the slot back.
-    fn producer_sync(&mut self, gpu: &mut Self::Gpu) -> Option<(GpuSync, Option<Self::Handed>)> {
+    fn producer_sync(&mut self, gpu: &mut Self::Gpu) -> Option<(ProducerSync, Option<Self::Handed>)> {
         let _ = gpu;
         None
     }
@@ -262,12 +262,15 @@ struct Slot<B: RingBackend> {
     /// The texture that has the next submit that draws into it wait for
     /// `wait`, from the frame begun on the slot until it ends.
     attached: Option<TextureId>,
+    /// The producer sync of the slot's last frame, keeping any OS handle it
+    /// owns open until the host gives the slot back.
+    sync: Option<ProducerSync>,
     handed: Option<B::Handed>,
 }
 
 impl<B: RingBackend> Slot<B> {
     fn new(wait: Option<B::Wait>) -> Self {
-        Slot { wait, attached: None, handed: None }
+        Slot { wait, attached: None, sync: None, handed: None }
     }
 
     /// Lets go of what the slot waits for, and of what the slot handed the
@@ -278,6 +281,7 @@ impl<B: RingBackend> Slot<B> {
         if let Some(wait) = self.wait.take() {
             if taken { B::waited(gpu, wait) } else { B::forget(wait) }
         }
+        self.sync = None;
         if let Some(handed) = self.handed.take() {
             B::release_handed(gpu, handed);
         }
@@ -300,6 +304,9 @@ pub struct BorrowedTarget<B: RingBackend> {
     selected: usize,
     slots: Vec<Slot<B>>,
     producer: SyncKind,
+    /// The sync of the last release or replacement of the textures, keeping
+    /// any OS handle it owns open until the next one or the target goes.
+    released_sync: Option<ProducerSync>,
     /// What the sync of the last release or replacement of the textures
     /// handed the host, until the next one or the target goes.
     handed: Option<B::Handed>,
@@ -324,6 +331,7 @@ impl<B: RingBackend> BorrowedTarget<B> {
             selected: 0,
             slots,
             producer,
+            released_sync: None,
             handed: None,
             torn_down: false,
             ring,
@@ -465,20 +473,22 @@ impl<B: RingBackend> BorrowedTarget<B> {
         self.ring.signal_after_next_submit(gpu);
         let wait = self.producer == SyncKind::CpuComplete;
         gpu.flush(wait).map_err(|error| Error::failed(format!("Submitting a ring's frames failed: {error}")))?;
-        let (sync, handed) =
+        let (produced, handed) =
             self.producer_sync(gpu).ok_or_else(|| Error::failed("Making the sync of a ring's frames failed"))?;
+        let raw = produced.gpu_sync();
+        self.released_sync = Some(produced);
         if let Some(old) = std::mem::replace(&mut self.handed, handed) {
             B::release_handed(gpu, old);
         }
-        Ok(sync)
+        Ok(raw)
     }
 
     /// The sync that the host waits for, once the frame was submitted, and
     /// what the slot keeps of it.
-    fn producer_sync(&mut self, gpu: &mut B::Gpu) -> Option<(GpuSync, Option<B::Handed>)> {
+    fn producer_sync(&mut self, gpu: &mut B::Gpu) -> Option<(ProducerSync, Option<B::Handed>)> {
         match self.producer {
-            SyncKind::QueueOrder => Some((GpuSync::of(SyncKind::QueueOrder), None)),
-            SyncKind::CpuComplete => Some((GpuSync::of(SyncKind::CpuComplete), None)),
+            SyncKind::QueueOrder => Some((ProducerSync::queue_order(), None)),
+            SyncKind::CpuComplete => Some((ProducerSync::cpu_complete(), None)),
             _ => self.ring.producer_sync(gpu),
         }
     }
@@ -532,16 +542,18 @@ impl<B: RingBackend> FrameTarget for BorrowedTarget<B> {
             tracing::error!(target: log_target::RENDER, error = %error, "Submitting a borrowed texture's frame failed");
             return Err(Error::failed(format!("Submitting a borrowed texture's frame failed: {error}")));
         }
-        let Some((sync, handed)) = self.producer_sync(gpu) else {
+        let Some((produced, handed)) = self.producer_sync(gpu) else {
             return Err(Error::failed("Making the sync of a ring's frame failed"));
         };
-        if let Some(handed) = handed
-            && let Some(state) = self.slots.get_mut(slot)
-            && let Some(old) = state.handed.replace(handed)
-        {
-            B::release_handed(gpu, old);
+        if let Some(state) = self.slots.get_mut(slot) {
+            state.sync = Some(produced.clone());
+            if let Some(handed) = handed
+                && let Some(old) = state.handed.replace(handed)
+            {
+                B::release_handed(gpu, old);
+            }
         }
-        Ok(Handoff::GivenBack { slot, sync })
+        Ok(Handoff::GivenBack { slot, sync: produced })
     }
 
     /// Lets go of what the slots wait for, submits the work recorded so
@@ -551,6 +563,7 @@ impl<B: RingBackend> FrameTarget for BorrowedTarget<B> {
         for mut slot in std::mem::take(&mut self.slots) {
             slot.forget(gpu);
         }
+        self.released_sync = None;
         if let Some(handed) = self.handed.take() {
             B::release_handed(gpu, handed);
         }

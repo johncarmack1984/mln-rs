@@ -20,8 +20,8 @@ pub use device::WebSurface;
 pub use device::{
     Adapter, BackendType, BorrowedRing, CanvasFormat, ConsumerSync, DepthStencilFormat, DepthStencilFormats, Device,
     DeviceOptions, DmaBufFormat, DmaBufPlane, ExportKind, ExportKinds, ExportPlan, ExportedImage, ExportedRing,
-    FrameDepth, FrameTexture, FrameTextureKind, GlApi, GpuSync, NativeTexture, PowerPreference, Surface,
-    SurfaceOverlay, SurfaceType, SyncKind, SyncKinds, SyncPlan,
+    FrameDepth, FrameTexture, FrameTextureKind, GlApi, GpuSync, NativeTexture, PowerPreference, SharedFd, SharedHandle,
+    Surface, SurfaceOverlay, SurfaceType, SyncKind, SyncKinds, SyncPlan,
 };
 pub use frame::{DemandMode, DemandOrigin, FrameDemand, FrameDisposition, FrameResult};
 pub use local::{BackendRef, LocalTarget};

@@ -11,11 +11,11 @@
 // Windows installation without them.
 
 use std::ffi::c_void;
-use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
+use std::os::windows::io::{FromRawHandle as _, OwnedHandle};
 use std::sync::{Arc, OnceLock};
 
 use glow::HasContext;
-use mln_gfx::{Error, ExportKind, ExportedImage, ExportedRing, Size, SyncKind, SyncKinds, SyncPlan};
+use mln_gfx::{Error, ExportKind, ExportedImage, ExportedRing, SharedHandle, Size, SyncKind, SyncKinds, SyncPlan};
 use windows::Win32::Foundation::{HMODULE, LUID};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL};
 use windows::Win32::Graphics::Direct3D11::{
@@ -323,7 +323,7 @@ impl TextureDevice {
             let handle = resource
                 .CreateSharedHandle(None, (DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE).0, PCWSTR::null())
                 .map_err(native("D3D11 can't share the texture"))?;
-            let shared = Memory { texture, handle: OwnedHandle::from_raw_handle(handle.0) };
+            let shared = Memory { texture, handle: SharedHandle::new(OwnedHandle::from_raw_handle(handle.0)) };
             // Flush any implicit driver initialization before WGL locks it.
             self.sync.wait_idle()?;
             Ok(shared)
@@ -358,7 +358,7 @@ fn candidate_adapters(functions: &D3dFunctions, preferred_luid: Option<[u8; 8]>)
 /// A shared D3D11 texture and the NT handle that shares it.
 pub(super) struct Memory {
     texture: ID3D11Texture2D,
-    handle: OwnedHandle,
+    handle: SharedHandle,
 }
 
 /// No per-ring layout choices: DXGI shared textures are always BGRA8.
@@ -366,7 +366,7 @@ pub(super) struct Layout;
 
 impl PlatformMemory<Layout> for Memory {
     fn exported(&self, _layout: &Layout) -> ExportedImage {
-        ExportedImage::DxgiSharedTexture { handle: self.handle.as_raw_handle() as usize as u64, format: FORMAT }
+        ExportedImage::DxgiSharedTexture { handle: self.handle.clone(), format: FORMAT }
     }
 }
 

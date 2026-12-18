@@ -16,6 +16,6 @@ pub use target::{
     Adapter, AttachOptions, BackendType, BorrowedRing, CanvasFormat, ConsumerSync, DepthStencilFormat,
     DepthStencilFormats, Device, DeviceOptions, DmaBufFormat, DmaBufPlane, Driver, ExportKind, ExportKinds, ExportPlan,
     ExportedImage, ExportedRing, FrameDepth, FrameTexture, FrameTextureKind, GlApi, GpuSync, NativeTexture,
-    PowerPreference, RenderTarget, Surface, SurfaceType, SyncKind, SyncKinds, SyncPlan, Wake,
+    PowerPreference, RenderTarget, SharedFd, SharedHandle, Surface, SurfaceType, SyncKind, SyncKinds, SyncPlan, Wake,
 };
 pub(crate) use worker::{SessionQueue, Worker};

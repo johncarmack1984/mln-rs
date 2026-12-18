@@ -17,8 +17,8 @@ use mln_gfx::Window;
 pub use mln_gfx::backend::Type as BackendType;
 pub use mln_gfx::{
     ConsumerSync, DepthStencilFormat, DepthStencilFormats, DmaBufFormat, DmaBufPlane, ExportKind, ExportKinds,
-    ExportPlan, ExportedImage, ExportedRing, FrameDepth, GpuSync, NativeTexture, PowerPreference, SyncKind, SyncKinds,
-    SyncPlan,
+    ExportPlan, ExportedImage, ExportedRing, FrameDepth, GpuSync, NativeTexture, PowerPreference, SharedFd,
+    SharedHandle, SyncKind, SyncKinds, SyncPlan,
 };
 use mln_style::error::Error;
 
@@ -47,8 +47,11 @@ pub(crate) enum RingKind {
     D3d12(mln_d3d12::BorrowedTextures),
 }
 
-/// The host's texture that an acquired frame was rendered into, of `size`
-/// pixels.
+/// The texture or exported image that an acquired frame was rendered into, of
+/// `size` pixels.
+///
+/// For an exported ring, see [`ExportedImage`] for ownership, lifetime, and
+/// per-generation slot-reuse guarantees.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FrameTexture {
     pub size: mln_gfx::Size,
@@ -70,6 +73,48 @@ impl FrameTexture {
             FrameTextureKind::Exported(_) => self.native.as_ref(),
             kind => Some(kind),
         }
+    }
+
+    /// Borrows the file descriptor of dmabuf `plane`, when this frame holds an
+    /// [`ExportedImage::DmaBuf`].
+    ///
+    /// Call [`std::os::fd::BorrowedFd::try_clone_to_owned`] if your importing
+    /// API takes ownership of the descriptor.
+    #[cfg(unix)]
+    #[must_use]
+    pub fn dma_buf_plane_fd(&self, plane: usize) -> Option<std::os::fd::BorrowedFd<'_>> {
+        let FrameTextureKind::Exported(ExportedImage::DmaBuf { planes, .. }) = &self.kind else {
+            return None;
+        };
+        Some(std::os::fd::AsFd::as_fd(&planes.get(plane)?.fd))
+    }
+
+    /// Borrows the opaque memory file descriptor, when this frame holds an
+    /// [`ExportedImage::OpaqueFd`].
+    ///
+    /// Call [`std::os::fd::BorrowedFd::try_clone_to_owned`] if your importing
+    /// API takes ownership of the descriptor.
+    #[cfg(unix)]
+    #[must_use]
+    pub fn opaque_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+        let FrameTextureKind::Exported(ExportedImage::OpaqueFd { fd, .. }) = &self.kind else {
+            return None;
+        };
+        Some(std::os::fd::AsFd::as_fd(fd))
+    }
+
+    /// Borrows the DXGI shared NT handle, when this frame holds an
+    /// [`ExportedImage::DxgiSharedTexture`].
+    ///
+    /// Call [`std::os::windows::io::BorrowedHandle::try_clone_to_owned`] if
+    /// your importing API takes ownership of the handle.
+    #[cfg(windows)]
+    #[must_use]
+    pub fn dxgi_shared_handle(&self) -> Option<std::os::windows::io::BorrowedHandle<'_>> {
+        let FrameTextureKind::Exported(ExportedImage::DxgiSharedTexture { handle, .. }) = &self.kind else {
+            return None;
+        };
+        Some(std::os::windows::io::AsHandle::as_handle(handle))
     }
 
     /// An exported ring's frame, of the session's `device`.

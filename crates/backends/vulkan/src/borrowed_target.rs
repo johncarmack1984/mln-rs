@@ -4,9 +4,13 @@
 // the target waits for before it draws into an image the host read.
 
 use ash::vk;
+#[cfg(unix)]
+use mln_gfx::SharedFd;
+#[cfg(windows)]
+use mln_gfx::SharedHandle;
 use mln_gfx::gpu::{GpuError, TargetFormats, TextureFormat, TextureId, TextureUsage};
 use mln_gfx::ring::{self, RingBackend, RingTextures};
-use mln_gfx::{ConsumerSync, Error, GpuSync, Size, SyncKind};
+use mln_gfx::{ConsumerSync, Error, ProducerSync, Size, SyncKind};
 
 use crate::device::Device;
 use crate::gpu::{ImportedImage, VulkanGpu};
@@ -241,7 +245,7 @@ pub struct VulkanRing {
     /// The NT handle that shares `timeline` as a D3D12 fence, for a D3D12
     /// fence producer.
     #[cfg(windows)]
-    shared_fence: Option<std::os::windows::io::OwnedHandle>,
+    shared_fence: Option<SharedHandle>,
     /// The `MTLSharedEvent` backing `timeline`, owned by `timeline` for a
     /// Metal shared event producer.
     #[cfg(target_os = "macos")]
@@ -282,7 +286,7 @@ impl VulkanRing {
                         .get_semaphore_win32_handle(&get)
                         .map_err(|e| Error::failed(format!("Failed to share the timeline as a D3D12 fence: {e}")))?;
                     // The export makes an NT handle, which is the target's.
-                    self.shared_fence = Some(OwnedHandle::from_raw_handle(handle as RawHandle));
+                    self.shared_fence = Some(SharedHandle::new(OwnedHandle::from_raw_handle(handle as RawHandle)));
                 }
                 #[cfg(target_os = "macos")]
                 SyncKind::MetalSharedEvent => {
@@ -371,8 +375,8 @@ impl VulkanRing {
 
     /// Exports the sync file that the submitted frame signals.
     #[cfg(unix)]
-    fn export_sync_file(&self) -> Option<(GpuSync, Option<std::os::fd::OwnedFd>)> {
-        use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+    fn export_sync_file(&self) -> Option<(ProducerSync, Option<std::convert::Infallible>)> {
+        use std::os::fd::{FromRawFd as _, OwnedFd};
         let loader = self.device.shared.semaphore_fd()?;
         let info = vk::SemaphoreGetFdInfoKHR::default()
             .semaphore(self.export_semaphore)
@@ -389,12 +393,11 @@ impl VulkanRing {
         // A semaphore that signaled already exports no descriptor: the frame
         // is complete.
         if fd == -1 {
-            return Some((GpuSync::of(SyncKind::CpuComplete), None));
+            return Some((ProducerSync::cpu_complete(), None));
         }
-        // SAFETY: the export made the descriptor, which is the target's.
-        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-        let sync = GpuSync { kind: SyncKind::SyncFd, handle: fd.as_raw_fd() as u64, value: 0 };
-        Some((sync, Some(fd)))
+        // SAFETY: the export made the descriptor, which `SharedFd` owns.
+        let fd = SharedFd::new(unsafe { OwnedFd::from_raw_fd(fd) });
+        Some((ProducerSync::sync_fd(fd), None))
     }
 }
 
@@ -416,19 +419,12 @@ impl Drop for VulkanRing {
     }
 }
 
-/// What a slot's last frame handed the host: the frame's sync file, which
-/// the host may read until it gives the slot back.
-#[cfg(unix)]
-type Handed = std::os::fd::OwnedFd;
-#[cfg(not(unix))]
-type Handed = std::convert::Infallible;
-
 impl RingBackend for VulkanRing {
     type Gpu = VulkanGpu;
     type Renderer = RendererBackend;
     type Textures = BorrowedImages;
     type Wait = ConsumerWait;
-    type Handed = Handed;
+    type Handed = std::convert::Infallible;
 
     /// Fails as [`BorrowedImages::check`] does, with
     /// [`ErrorKind::Unsupported`](mln_gfx::ErrorKind) for a producer kind
@@ -596,34 +592,22 @@ impl RingBackend for VulkanRing {
         }
     }
 
-    fn producer_sync(&mut self, _gpu: &mut VulkanGpu) -> Option<(GpuSync, Option<Handed>)> {
+    fn producer_sync(&mut self, _gpu: &mut VulkanGpu) -> Option<(ProducerSync, Option<std::convert::Infallible>)> {
         use ash::vk::Handle as _;
         match self.producer {
-            SyncKind::VulkanTimelineSemaphore => Some((
-                GpuSync {
-                    kind: SyncKind::VulkanTimelineSemaphore,
-                    handle: self.timeline.as_raw(),
-                    value: self.timeline_value,
-                },
-                None,
-            )),
+            SyncKind::VulkanTimelineSemaphore => {
+                Some((ProducerSync::vulkan_timeline(self.timeline.as_raw(), self.timeline_value), None))
+            }
             #[cfg(unix)]
             SyncKind::SyncFd => self.export_sync_file(),
             #[cfg(windows)]
-            SyncKind::D3d12Fence => self.shared_fence.as_ref().map(|handle| {
-                use std::os::windows::io::AsRawHandle as _;
-                let handle = handle.as_raw_handle() as usize as u64;
-                (GpuSync { kind: SyncKind::D3d12Fence, handle, value: self.timeline_value }, None)
-            }),
+            SyncKind::D3d12Fence => self
+                .shared_fence
+                .as_ref()
+                .map(|handle| (ProducerSync::d3d12_fence(handle.clone(), self.timeline_value), None)),
             #[cfg(target_os = "macos")]
-            SyncKind::MetalSharedEvent => (self.shared_metal_event != 0).then_some((
-                GpuSync {
-                    kind: SyncKind::MetalSharedEvent,
-                    handle: self.shared_metal_event,
-                    value: self.timeline_value,
-                },
-                None,
-            )),
+            SyncKind::MetalSharedEvent => (self.shared_metal_event != 0)
+                .then_some((ProducerSync::metal_shared_event(self.shared_metal_event, self.timeline_value), None)),
             _ => None,
         }
     }

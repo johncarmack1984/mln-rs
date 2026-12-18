@@ -9,7 +9,7 @@ use mln_gfx::frame::{FrameImage, FrameTarget, Handoff};
 use mln_gfx::gpu::{Gpu as _, GpuError, TargetFormats, TextureDesc, TextureId, TextureUsage};
 use mln_gfx::ring::{self, RingBackend, RingTextures};
 use mln_gfx::{
-    ConsumerSync, DepthStencilFormat, DepthStencilFormats, Error, GpuSync, Size, SyncKind, SyncKinds, SyncPlan,
+    ConsumerSync, DepthStencilFormat, DepthStencilFormats, Error, ProducerSync, Size, SyncKind, SyncKinds, SyncPlan,
 };
 
 use crate::device::SurfaceSwap;
@@ -192,14 +192,12 @@ impl RingBackend for GlRing {
         true
     }
 
-    fn producer_sync(&mut self, gpu: &mut GlGpu) -> Option<(GpuSync, Option<glow::NativeFence>)> {
+    fn producer_sync(&mut self, gpu: &mut GlGpu) -> Option<(ProducerSync, Option<glow::NativeFence>)> {
         if self.producer != SyncKind::OpenGlFence {
             return None;
         }
         match gpu.fence_sync() {
-            Ok(fence) => {
-                Some((GpuSync { kind: SyncKind::OpenGlFence, handle: fence.0 as usize as u64, value: 0 }, Some(fence)))
-            }
+            Ok(fence) => Some((ProducerSync::opengl_fence(fence.0 as usize as u64), Some(fence))),
             Err(error) => {
                 tracing::error!(target: log_target::GRAPHICS_BACKEND, error = %error, "Making a ring's fence failed");
                 None

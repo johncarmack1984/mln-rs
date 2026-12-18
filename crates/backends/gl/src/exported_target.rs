@@ -12,16 +12,17 @@
 // ring target (mln_gfx::ring) keeps the generations that a resize leaves to
 // the frames the host holds.
 
-#[cfg(not(target_os = "android"))]
 use std::convert::Infallible;
 use std::sync::Arc;
 
 use glow::HasContext;
+#[cfg(target_os = "android")]
+use mln_gfx::SharedFd;
 use mln_gfx::gpu::{GpuError, TargetFormats, TextureDesc, TextureId, TextureUsage};
 use mln_gfx::ring::{self, RingBackend, RingTextures};
 use mln_gfx::{
-    ConsumerSync, Error, ExportKind, ExportKinds, ExportedFrame, ExportedImage, ExportedRing, FrameDepth, GpuSync,
-    NativeTexture, Size, SyncKind, SyncKinds, SyncPlan,
+    ConsumerSync, Error, ExportKind, ExportKinds, ExportedFrame, ExportedImage, ExportedRing, FrameDepth,
+    NativeTexture, ProducerSync, Size, SyncKind, SyncKinds, SyncPlan,
 };
 
 use crate::borrowed_target::leave_host_depth;
@@ -638,13 +639,6 @@ pub struct ConsumerWait(hardware_buffer::NativeSync);
 #[cfg(not(target_os = "android"))]
 type ConsumerWait = Infallible;
 
-/// What a slot's last frame handed the host: on Android, the sync file that
-/// the host waits on until it gives the slot back.
-#[cfg(target_os = "android")]
-type Handed = std::os::fd::OwnedFd;
-#[cfg(not(target_os = "android"))]
-type Handed = Infallible;
-
 /// The ring backend of an [`ExportedTarget`] on OpenGL: it renders into the
 /// generation's canvas, blits upside down into the slot's exported buffer at
 /// frame end, and hands frames over with a finished frame or (on Android) a
@@ -662,7 +656,7 @@ impl RingBackend for ExportedGlRing {
     type Renderer = RendererBackend;
     type Textures = ExportedGlTextures;
     type Wait = ConsumerWait;
-    type Handed = Handed;
+    type Handed = Infallible;
 
     fn new(backend: &mut RendererBackend, _textures: &ExportedGlTextures, producer: SyncKind) -> Result<Self, Error> {
         let device = backend.device().ok_or_else(|| Error::unsupported("an exported ring needs an OpenGL device"))?;
@@ -767,17 +761,13 @@ impl RingBackend for ExportedGlRing {
         ok
     }
 
-    fn producer_sync(&mut self, gpu: &mut GlGpu) -> Option<(GpuSync, Option<Handed>)> {
+    fn producer_sync(&mut self, gpu: &mut GlGpu) -> Option<(ProducerSync, Option<Infallible>)> {
         #[cfg(target_os = "android")]
         if self.producer == SyncKind::SyncFd {
-            use std::os::fd::AsRawFd as _;
             let fences = self.exporter.fences()?;
             let mut current = gpu.enter();
             return match fences.signal(current.context_mut().gl()) {
-                Ok(file) => {
-                    let handle = file.as_raw_fd() as u64;
-                    Some((GpuSync { kind: SyncKind::SyncFd, handle, value: 0 }, Some(file)))
-                }
+                Ok(file) => Some((ProducerSync::sync_fd(SharedFd::new(file)), None)),
                 Err(error) => {
                     tracing::error!(target: log_target::RENDER, error = %error.message, "Handing an exported frame over failed");
                     None

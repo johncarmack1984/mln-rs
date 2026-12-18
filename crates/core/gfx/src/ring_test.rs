@@ -276,9 +276,8 @@ impl RingBackend for FakeRing {
         self.value += 1;
         gpu.signals = self.value;
     }
-    fn producer_sync(&mut self, _: &mut FakeGpu) -> Option<(GpuSync, Option<u64>)> {
-        let sync = GpuSync { kind: SyncKind::VulkanTimelineSemaphore, handle: 1, value: self.value };
-        Some((sync, Some(self.value)))
+    fn producer_sync(&mut self, _: &mut FakeGpu) -> Option<(ProducerSync, Option<u64>)> {
+        Some((ProducerSync::vulkan_timeline(1, self.value), Some(self.value)))
     }
     fn release_handed(gpu: &mut FakeGpu, handed: u64) {
         gpu.released_handed.push(handed);
@@ -315,13 +314,7 @@ fn a_frame_waits_for_the_hosts_reads_of_its_slot_once() {
     assert_eq!(ring.begin_frame(gpu), Some(image));
     assert_eq!(gpu.texture_waits[&image.color], [7]);
     assert!(image.depth_stencil.is_some_and(|depth| gpu.textures.get(depth) == Some(&None)));
-    assert_eq!(
-        ring.end_frame(gpu),
-        Ok(Handoff::GivenBack {
-            slot: 1,
-            sync: GpuSync { kind: SyncKind::VulkanTimelineSemaphore, handle: 1, value: 1 }
-        })
-    );
+    assert_eq!(ring.end_frame(gpu), Ok(Handoff::GivenBack { slot: 1, sync: ProducerSync::vulkan_timeline(1, 1) }));
     assert_eq!(gpu.submits, [vec![7]]);
     assert_eq!(gpu.signals, 1);
     // The submit took the wait: the next frame waits for nothing.
@@ -572,19 +565,19 @@ impl Exporter for FakeExporter {
         Ok(((), Images { names, size, depth: false }))
     }
     fn frame(&self, (): &(), images: &Images, slot: usize) -> Option<ExportedFrame> {
-        let fd = *images.names.get(slot)? as i32;
+        let surface = u64::from(*images.names.get(slot)?);
         Some(ExportedFrame {
             size: images.size,
-            image: ExportedImage::OpaqueFd { fd, allocation_size: 0, dedicated: true, format: 0 },
+            image: ExportedImage::IoSurface { surface },
             texture: None,
             depth: None,
         })
     }
 }
 
-fn fd(frame: Option<ExportedFrame>) -> Option<i32> {
+fn surface(frame: Option<ExportedFrame>) -> Option<u64> {
     match frame?.image {
-        ExportedImage::OpaqueFd { fd, .. } => Some(fd),
+        ExportedImage::IoSurface { surface } => Some(surface),
         _ => None,
     }
 }
@@ -615,11 +608,11 @@ fn a_held_frame_keeps_its_generation_until_it_comes_back() {
     assert!(target.resize(&mut backend, Size::new(8, 8), &[1]).expect("a resize"));
     assert_eq!(target.size(), Some(Size::new(8, 8)));
     // The host holds slot 1 of the first generation.
-    assert_eq!((fd(target.image(0)), fd(target.image(1))), (Some(30), Some(20)));
+    assert_eq!((surface(target.image(0)), surface(target.image(1))), (Some(30), Some(20)));
     assert_eq!(backend.gpu.imported(), [10, 20, 30, 40]);
     target.release(&mut backend.gpu, 1, timeline(7)).expect("a release");
     assert_eq!(backend.gpu.imported(), [30, 40]);
-    assert_eq!(fd(target.image(1)), Some(40));
+    assert_eq!(surface(target.image(1)), Some(40));
     // A frame of an older generation that the host gives up lets go of
     // its generation too.
     target.select(0);
@@ -696,7 +689,7 @@ fn a_cpu_complete_ring_flushes_once_with_wait() {
     let mut ring = BorrowedTarget::<FakeRing>::new(&mut backend, images(&[10]), SyncKind::CpuComplete).expect("a ring");
     let gpu = &mut backend.gpu;
     ring.begin_frame(gpu);
-    assert_eq!(ring.end_frame(gpu), Ok(Handoff::GivenBack { slot: 0, sync: GpuSync::of(SyncKind::CpuComplete) }));
+    assert_eq!(ring.end_frame(gpu), Ok(Handoff::GivenBack { slot: 0, sync: ProducerSync::cpu_complete() }));
     assert_eq!(gpu.flush_waits, [true]);
     assert_eq!(ring.release_textures(gpu).expect("release"), GpuSync::of(SyncKind::CpuComplete));
     assert_eq!(gpu.flush_waits, [true, true]);

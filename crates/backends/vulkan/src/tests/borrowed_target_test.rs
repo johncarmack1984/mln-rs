@@ -224,18 +224,17 @@ fn draw_without_ending(target: &mut BorrowedTarget, gpu: &mut crate::VulkanGpu) 
 /// no descriptor (`fd == -1`).
 #[cfg(unix)]
 fn sync_file(producer: &mut BorrowedTarget, gpu: &mut crate::VulkanGpu) -> mln_gfx::ConsumerSync {
-    use std::os::fd::BorrowedFd;
     let serial_before = gpu.last_serial();
     draw_without_ending(producer, gpu);
     let Ok(mln_gfx::frame::Handoff::GivenBack { sync, .. }) = producer.end_frame(gpu) else { panic!("a handed frame") };
     assert_eq!(gpu.last_serial(), serial_before + 1, "a borrowed frame submits once");
-    match sync.kind {
+    let raw = sync.gpu_sync();
+    match raw.kind {
         SyncKind::SyncFd => {
-            // SAFETY: the producer keeps the file open until its slot is given back.
-            let file = unsafe { BorrowedFd::borrow_raw(sync.handle as i32) }.try_clone_to_owned().unwrap();
-            mln_gfx::ConsumerSync { sync, sync_file: Some(file) }
+            let file = sync.as_fd().expect("sync fd").try_clone_to_owned().unwrap();
+            mln_gfx::ConsumerSync { sync: raw, sync_file: Some(file) }
         }
-        SyncKind::CpuComplete => mln_gfx::ConsumerSync::of(sync),
+        SyncKind::CpuComplete => mln_gfx::ConsumerSync::of(raw),
         other => panic!("expected SyncFd or CpuComplete, got {other:?}"),
     }
 }

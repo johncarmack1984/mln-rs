@@ -16,11 +16,9 @@
 // resize leaves to the frames the host holds.
 
 #[cfg(unix)]
-use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+use std::os::fd::{FromRawFd as _, OwnedFd};
 
 use ash::vk;
-#[cfg(unix)]
-use mln_gfx::DmaBufPlane;
 use mln_gfx::export::{
     DMA_BUF_MAX_PLANES, DRM_FORMAT_ABGR8888, DRM_FORMAT_ARGB8888, DRM_FORMAT_MOD_LINEAR, DmaBufChoice,
     choose_dma_buf_format,
@@ -30,6 +28,8 @@ use mln_gfx::{
     DmaBufFormat, Error, ExportKind, ExportKinds, ExportedFrame, ExportedImage, ExportedRing, FrameDepth,
     NativeTexture, Size, SyncKind, SyncKinds, SyncPlan,
 };
+#[cfg(unix)]
+use mln_gfx::{DmaBufPlane, SharedFd};
 
 use crate::borrowed_target::{BorrowedDepth, BorrowedImage, BorrowedImages, ImageOwner, VulkanRing};
 use crate::device::{Device, depth_vk_format};
@@ -333,8 +333,6 @@ struct DepthMemory {
     view: vk::ImageView,
     memory: vk::DeviceMemory,
     format: vk::Format,
-    #[cfg(unix)]
-    _fd: Option<OwnedFd>,
     export: Option<ExportedImage>,
 }
 
@@ -350,8 +348,6 @@ impl DepthMemory {
             view: vk::ImageView::null(),
             memory: vk::DeviceMemory::null(),
             format,
-            #[cfg(unix)]
-            _fd: None,
             export: None,
         };
         let handle_type = vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD;
@@ -418,7 +414,6 @@ impl DepthMemory {
     /// Exports the image's memory of `allocation_size` bytes as an opaque
     /// file descriptor, which the image keeps, and names it in `export`.
     #[cfg(unix)]
-    #[expect(clippy::used_underscore_binding, reason = "the image keeps the descriptor only to close it")]
     fn export_fd(&mut self, device: &Device, allocation_size: u64) -> Result<(), Error> {
         let loader =
             device.shared.memory_fd().ok_or_else(|| Error::unsupported("the Vulkan device exports no memory"))?;
@@ -429,14 +424,9 @@ impl DepthMemory {
         let fd = unsafe { loader.get_memory_fd(&get) }
             .map_err(|e| Error::failed(format!("Exporting the depth image's memory failed: {e}")))?;
         // SAFETY: the export made the descriptor, which is the image's.
-        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-        self.export = Some(ExportedImage::OpaqueFd {
-            fd: fd.as_raw_fd(),
-            allocation_size,
-            dedicated: true,
-            format: self.format.as_raw() as u32,
-        });
-        self._fd = Some(fd);
+        let fd = SharedFd::new(unsafe { OwnedFd::from_raw_fd(fd) });
+        self.export =
+            Some(ExportedImage::OpaqueFd { fd, allocation_size, dedicated: true, format: self.format.as_raw() as u32 });
         Ok(())
     }
 
@@ -486,9 +476,6 @@ struct ExportedMemory {
     image: vk::Image,
     view: vk::ImageView,
     memory: vk::DeviceMemory,
-    /// The exported file descriptor, which `export` names.
-    #[cfg(unix)]
-    _fd: Option<OwnedFd>,
     /// The imported hardware buffer, which `export` names. It goes after
     /// the memory, which `drop` frees.
     #[cfg(target_os = "android")]
@@ -497,7 +484,7 @@ struct ExportedMemory {
     /// handle `export` names. It goes after the image and its memory.
     #[cfg(windows)]
     _texture: Option<crate::win32::SharedTexture>,
-    export: ExportedImage,
+    export: Option<ExportedImage>,
 }
 
 impl ExportedMemory {
@@ -511,13 +498,11 @@ impl ExportedMemory {
             image: vk::Image::null(),
             view: vk::ImageView::null(),
             memory: vk::DeviceMemory::null(),
-            #[cfg(unix)]
-            _fd: None,
             #[cfg(target_os = "android")]
             _buffer: None,
             #[cfg(windows)]
             _texture: None,
-            export: ExportedImage::OpaqueFd { fd: -1, allocation_size: 0, dedicated: true, format: 0 },
+            export: None,
         };
         let format = layout.format();
         let mut external = vk::ExternalMemoryImageCreateInfo::default().handle_types(layout.handle_type());
@@ -674,7 +659,7 @@ impl ExportedMemory {
         // SAFETY: the memory was imported for the image, which has none.
         unsafe { self.device.bind_image_memory(self.image, self.memory, 0) }
             .map_err(|e| Error::failed(format!("Binding the hardware buffer failed: {e}")))?;
-        self.export = ExportedImage::AndroidHardwareBuffer { buffer: buffer.as_ptr() as u64 };
+        self.export = Some(ExportedImage::AndroidHardwareBuffer { buffer: buffer.as_ptr() as u64 });
         self._buffer = Some(buffer);
         Ok(())
     }
@@ -684,7 +669,6 @@ impl ExportedMemory {
     /// have the offsets and strides of `planes`, or opaque memory of
     /// `allocation_size` bytes.
     #[cfg(unix)]
-    #[expect(clippy::used_underscore_binding, reason = "the image keeps the descriptor only to close it")]
     fn export_fd(
         &mut self,
         device: &Device,
@@ -700,23 +684,16 @@ impl ExportedMemory {
         let fd = unsafe { loader.get_memory_fd(&get) }
             .map_err(|e| Error::failed(format!("Exporting the image's memory failed: {e}")))?;
         // SAFETY: the export made the descriptor, which is the image's.
-        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-        let raw = fd.as_raw_fd();
-        self._fd = Some(fd);
-        self.export = if let Layout::DmaBuf { fourcc, .. } = layout {
+        let fd = SharedFd::new(unsafe { OwnedFd::from_raw_fd(fd) });
+        self.export = Some(if let Layout::DmaBuf { fourcc, .. } = layout {
             ExportedImage::DmaBuf {
                 fourcc: *fourcc,
                 modifier,
-                planes: planes.iter().map(|&(offset, stride)| DmaBufPlane { fd: raw, offset, stride }).collect(),
+                planes: planes.iter().map(|&(offset, stride)| DmaBufPlane { fd: fd.clone(), offset, stride }).collect(),
             }
         } else {
-            ExportedImage::OpaqueFd {
-                fd: raw,
-                allocation_size,
-                dedicated: true,
-                format: layout.format().as_raw() as u32,
-            }
-        };
+            ExportedImage::OpaqueFd { fd, allocation_size, dedicated: true, format: layout.format().as_raw() as u32 }
+        });
         Ok(())
     }
 
@@ -770,7 +747,7 @@ impl ExportedMemory {
         unsafe { self.device.bind_image_memory(self.image, self.memory, 0) }
             .map_err(|e| Error::failed(format!("Binding the D3D11 texture's memory failed: {e}")))?;
         self.export =
-            ExportedImage::DxgiSharedTexture { handle: texture.handle() as u64, format: crate::win32::FORMAT };
+            Some(ExportedImage::DxgiSharedTexture { handle: texture.shared_handle(), format: crate::win32::FORMAT });
         self._texture = Some(texture);
         Ok(())
     }
@@ -985,7 +962,7 @@ impl Exporter for VulkanExporter {
         };
         Some(ExportedFrame {
             size: images.size,
-            image: image.export.clone(),
+            image: image.export.clone()?,
             texture: Some(native(image.image, image.view, self.layout.format())),
             depth: generation.depth_images.get(slot).map(|depth| FrameDepth {
                 texture: native(depth.image, depth.view, depth.format),

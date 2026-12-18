@@ -95,7 +95,8 @@ pub use render::{
     DmaBufPlane, Driver, DriverWork, ExportKind, ExportKinds, ExportPlan, ExportedImage, ExportedRing, FrameDemand,
     FrameDepth, FrameDisposition, FrameResult, FrameTexture, FrameTextureKind, FrameView, GlApi, GpuSync, LocalTarget,
     NativeTexture, PowerPreference, RenderSessionCapabilities, RenderSessionSnapshot, RenderSessionState, RenderTarget,
-    RenderedQueryGeometry, ServiceOutcome, Surface, SurfaceType, SyncKind, SyncKinds, SyncPlan, Wake,
+    RenderedQueryGeometry, ServiceOutcome, SharedFd, SharedHandle, Surface, SurfaceType, SyncKind, SyncKinds, SyncPlan,
+    Wake,
 };
 pub use runtime::{Runtime, RuntimeOptions};
 pub use style::{ImageSourceContent, LayerInfo, SourceOptions};

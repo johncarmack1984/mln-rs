@@ -2,7 +2,7 @@
 //! ways a texture's memory crosses to another API or process, how a ring
 //! picks one of those that the host imports, and what each frame hands over.
 
-use crate::frame::SyncPlan;
+use crate::frame::{SharedFd, SharedHandle, SyncPlan};
 use crate::size::Size;
 
 /// A way to share a texture's memory with another API or process.
@@ -147,16 +147,46 @@ pub struct ExportedRing {
 }
 
 /// Where one plane of a dmabuf keeps its data.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+///
+/// `fd` is a [`SharedFd`] that stays open while the target or any clone of this
+/// plane is alive; borrow it through `std::os::fd::AsFd` (or
+/// `AcquiredFrame::dma_buf_plane_fd`) and call `try_clone_to_owned()` when an
+/// importing API takes ownership. Do not close `fd.as_raw()`. See
+/// [`ExportedImage`] for lifetime and per-generation slot-reuse guarantees.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct DmaBufPlane {
-    /// The dmabuf's file descriptor, which the target owns.
-    pub fd: i32,
+    /// The dmabuf's file descriptor.
+    pub fd: SharedFd,
     pub offset: u32,
     pub stride: u32,
 }
 
-/// The shared memory of a frame's image. The objects it names are the
-/// target's, and stay valid until the host gives the frame back.
+/// The shared memory of a frame's image.
+///
+/// The target owns every underlying OS object (`IOSurfaceRef`,
+/// `AHardwareBuffer*`, Unix fd, or Windows NT `HANDLE`); do not close or
+/// release raw values read from this enum.
+///
+/// **Lifetime:** On Unix and Windows, [`SharedFd`] and [`SharedHandle`] keep
+/// the underlying OS descriptor or NT handle open until both the target and
+/// every frame or clone referencing it have dropped, so both borrowed access
+/// (`AsFd`/`AsHandle`, or `AcquiredFrame::dma_buf_plane_fd`, `opaque_fd`,
+/// `dxgi_shared_handle`) and the raw number from `as_raw()` remain open even
+/// across target teardown; call `try_clone_to_owned()` when an importing API
+/// takes ownership. GPU-side access to the frame's contents and raw native
+/// pointers (`IOSurfaceRef`, `AHardwareBuffer*`) follow the acquired-frame
+/// contract: valid until the frame is released or discarded, or until the
+/// target is cleared, replaced, abandoned, or dropped. Resizing an exported
+/// ring retires in-flight slots so held frames keep their previous
+/// generation's objects until released or discarded.
+///
+/// **Slot reuse:** Within one ring generation (between resizes,
+/// `release_target`/`restore_exported`, or target replacement), a given slot
+/// keeps the same backing image and fd/handle across frames, so hosts may cache
+/// imports per `(frame.result().generation, frame.slot())` within a map.
+/// `frame.result().generation` advances on every reallocation, including a
+/// same-size `restore_exported` or target replacement, where the OS may recycle
+/// closed fd numbers or handles.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ExportedImage {
@@ -170,10 +200,9 @@ pub enum ExportedImage {
     /// A Vulkan image's memory: `allocation_size` bytes, the image's own
     /// when `dedicated`, holding an image of the `VkFormat` `format` with
     /// optimal tiling.
-    OpaqueFd { fd: i32, allocation_size: u64, dedicated: bool, format: u32 },
-    /// A D3D11 texture's NT `HANDLE`, as an integer, of the `DXGI_FORMAT`
-    /// `format`.
-    DxgiSharedTexture { handle: u64, format: u32 },
+    OpaqueFd { fd: SharedFd, allocation_size: u64, dedicated: bool, format: u32 },
+    /// A D3D11 or D3D12 texture's NT `HANDLE`, of the `DXGI_FORMAT` `format`.
+    DxgiSharedTexture { handle: SharedHandle, format: u32 },
 }
 
 /// A format of depth and stencil textures.

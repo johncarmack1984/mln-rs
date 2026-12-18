@@ -484,10 +484,12 @@ mod vulkan {
         };
         check_frame_depth("a Vulkan exported ring", target, ClipDepthRange::ZeroToOne, None, |frame| {
             let depth = frame.texture().unwrap().depth.clone().expect("the frame keeps its depth");
-            let Some(ExportedImage::OpaqueFd { fd, allocation_size, dedicated: true, .. }) = depth.export else {
+            let Some(ExportedImage::OpaqueFd { fd, allocation_size, dedicated: true, .. }) = &depth.export else {
                 panic!("the frame shares no depth memory: {depth:?}");
             };
-            assert!(fd >= 0 && allocation_size > 0);
+            assert!(fd.as_raw() >= 0 && *allocation_size > 0);
+            #[cfg(unix)]
+            assert!(std::os::fd::AsFd::as_fd(fd).try_clone_to_owned().is_ok());
             let NativeTexture::Vulkan { image, format, layout, .. } = depth.texture else {
                 panic!("the frame has no depth image on the device: {depth:?}");
             };

@@ -476,7 +476,7 @@ fn wrap_library_device(
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use std::os::fd::{AsRawFd as _, BorrowedFd};
+    use std::os::fd::AsRawFd as _;
 
     use super::*;
 
@@ -487,13 +487,18 @@ mod linux {
         let (size, image) = exported_image(frame);
         let ExportedImage::DmaBuf { fourcc, modifier, planes } = image else { panic!("the frame has no dmabuf") };
         assert_eq!((ABGR8888, LINEAR, 1), (fourcc, modifier, planes.len()));
-        let plane = planes[0];
+        let plane = &planes[0];
+        let borrowed = frame.dma_buf_plane_fd(0).expect("dmabuf plane 0 fd");
+        assert_eq!(borrowed.as_raw_fd(), plane.fd.as_raw());
+        assert!(frame.dma_buf_plane_fd(1).is_none());
+        assert!(frame.opaque_fd().is_none());
         assert!(plane.stride >= size.width * 4);
         let length = plane.offset as usize + plane.stride as usize * size.height as usize;
         // SAFETY: a read-only shared mapping of the session's live dmabuf,
         // which the frame keeps, unmapped below.
         unsafe {
-            let data = libc::mmap(std::ptr::null_mut(), length, libc::PROT_READ, libc::MAP_SHARED, plane.fd, 0);
+            let data =
+                libc::mmap(std::ptr::null_mut(), length, libc::PROT_READ, libc::MAP_SHARED, plane.fd.as_raw(), 0);
             assert_ne!(libc::MAP_FAILED, data, "the dmabuf maps");
             let offset = plane.offset as usize
                 + (size.height / 2) as usize * plane.stride as usize
@@ -532,9 +537,9 @@ mod linux {
                 // here a copy of the frame's, which has signaled.
                 let sync = frame.producer_sync();
                 if frame.accepts(SyncKind::SyncFd) && sync.kind == SyncKind::SyncFd && (sync.handle as i64) >= 0 {
-                    // SAFETY: the frame's live sync file, which the copy
-                    // outlives.
-                    let copy = unsafe { BorrowedFd::borrow_raw(sync.handle as i32) }.try_clone_to_owned().unwrap();
+                    let sync_fd = frame.producer_sync_fd().expect("producer sync fd");
+                    assert_eq!(sync_fd.as_raw_fd() as u64, sync.handle);
+                    let copy = sync_fd.try_clone_to_owned().unwrap();
                     let handle = copy.as_raw_fd() as u64;
                     let consumer = ConsumerSync {
                         sync: GpuSync { kind: SyncKind::SyncFd, handle, value: 0 },
@@ -548,16 +553,46 @@ mod linux {
         }
     }
 
+    #[test]
+    fn borrowed_fds_remain_valid_after_session_dispose() {
+        let runtime = runtime();
+        let producer = SyncKinds::of(&[SyncKind::SyncFd, SyncKind::CpuComplete]);
+        for kind in [ExportKind::DmaBuf, ExportKind::OpaqueFd] {
+            for (backend, session) in sessions_exporting(&runtime, kind, producer) {
+                let frame = render_and_acquire(&session, 1);
+                let sync = frame.producer_sync();
+                let expected_sync_fd =
+                    (sync.kind == SyncKind::SyncFd && (sync.handle as i64) >= 0).then_some(sync.handle as i32);
+                // Dispose the map/target without an open FrameView so the core worker tears down
+                // and drops the backend target's own fd references before we check the frame.
+                wait(|r| session.dispose(r));
+                assert!(!frame.session_live(), "{backend:?} {kind:?}");
+                let borrowed = if kind == ExportKind::DmaBuf {
+                    frame.dma_buf_plane_fd(0).expect("dmabuf plane 0 fd")
+                } else {
+                    frame.opaque_fd().expect("opaque fd")
+                };
+                assert!(borrowed.try_clone_to_owned().is_ok(), "{backend:?} {kind:?}");
+                if let Some(raw_sync) = expected_sync_fd {
+                    let sync_fd = frame.producer_sync_fd().expect("producer sync fd");
+                    assert_eq!(sync_fd.as_raw_fd(), raw_sync, "{backend:?} {kind:?}");
+                    assert!(sync_fd.try_clone_to_owned().is_ok(), "{backend:?} {kind:?}");
+                }
+            }
+        }
+    }
+
     /// The pixel of a frame's linear ABGR8888 dmabuf at `x`, `y` from its
     /// first row.
     fn dma_buf_pixel(frame: &AcquiredFrame, x: u32, y: u32) -> [u8; 4] {
         let (size, image) = exported_image(frame);
         let ExportedImage::DmaBuf { planes, .. } = image else { panic!("the frame has no dmabuf") };
-        let plane = planes[0];
+        let plane = &planes[0];
         let length = plane.offset as usize + plane.stride as usize * size.height as usize;
         // SAFETY: as in dma_buf_center.
         unsafe {
-            let data = libc::mmap(std::ptr::null_mut(), length, libc::PROT_READ, libc::MAP_SHARED, plane.fd, 0);
+            let data =
+                libc::mmap(std::ptr::null_mut(), length, libc::PROT_READ, libc::MAP_SHARED, plane.fd.as_raw(), 0);
             assert_ne!(libc::MAP_FAILED, data, "the dmabuf maps");
             let offset = plane.offset as usize + y as usize * plane.stride as usize + x as usize * 4;
             let mut pixel = [0u8; 4];
@@ -617,6 +652,8 @@ mod linux {
         let ExportedImage::OpaqueFd { fd, allocation_size, dedicated, format } = image else {
             panic!("the frame has no opaque file descriptor")
         };
+        assert_eq!(frame.opaque_fd().expect("opaque fd").as_raw_fd(), fd.as_raw());
+        assert!(frame.dma_buf_plane_fd(0).is_none());
         assert_eq!(vk::Format::R8G8B8A8_UNORM.as_raw() as u32, format);
 
         // SAFETY: a second device on the library device's GPU, made, used
@@ -673,7 +710,7 @@ mod linux {
                     .unwrap()
             };
             // An import takes the descriptor, so it takes a copy.
-            let copy = BorrowedFd::borrow_raw(fd).try_clone_to_owned().unwrap();
+            let copy = std::os::fd::AsFd::as_fd(&fd).try_clone_to_owned().unwrap();
             let mut import = vk::ImportMemoryFdInfoKHR::default()
                 .handle_type(vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD)
                 .fd(copy.as_raw_fd());
@@ -886,12 +923,18 @@ mod win32 {
         let ExportedImage::DxgiSharedTexture { handle, format } = image else {
             panic!("the frame has no DXGI shared texture")
         };
+        assert_eq!(
+            std::os::windows::io::AsRawHandle::as_raw_handle(&frame.dxgi_shared_handle().expect("dxgi handle")) as usize
+                as u64,
+            handle.as_raw(),
+        );
         assert_eq!(DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32, format);
         // SAFETY: the frame's live NT handle, which the session keeps, and
         // D3D11 calls of the host's live device.
         unsafe {
-            let texture: ID3D11Texture2D =
-                device.OpenSharedResource1(HANDLE(std::ptr::with_exposed_provenance_mut(handle as usize))).unwrap();
+            let texture: ID3D11Texture2D = device
+                .OpenSharedResource1(HANDLE(std::ptr::with_exposed_provenance_mut(handle.as_raw() as usize)))
+                .unwrap();
             let mut description = D3D11_TEXTURE2D_DESC::default();
             texture.GetDesc(&raw mut description);
             assert_eq!((size.width, size.height), (description.Width, description.Height));
@@ -1162,6 +1205,11 @@ mod win32 {
             let sync = frame.producer_sync();
             assert_eq!(SyncKind::D3d12Fence, sync.kind);
             assert_ne!(0, sync.handle);
+            assert_eq!(
+                std::os::windows::io::AsRawHandle::as_raw_handle(&frame.producer_fence_handle().expect("fence handle"))
+                    as usize as u64,
+                sync.handle,
+            );
             assert!(sync.value > last_value, "the session's fence counts up");
             last_value = sync.value;
             // SAFETY: the session's live fence handle, and D3D11 calls of the
@@ -1487,13 +1535,14 @@ mod android {
     /// session waits for one, here a duplicate of the frame's own, which
     /// has signaled, and a finished read otherwise.
     fn consumer_of(frame: &AcquiredFrame, consumers: SyncKinds) -> ConsumerSync {
-        use std::os::fd::{AsRawFd as _, BorrowedFd};
+        use std::os::fd::AsRawFd as _;
         let sync = frame.producer_sync();
         if !consumers.contains(SyncKind::SyncFd) || sync.kind != SyncKind::SyncFd || (sync.handle as i64) < 0 {
             return ConsumerSync::of(GpuSync::of(SyncKind::CpuComplete));
         }
-        // SAFETY: the frame's live sync file, which the frame keeps.
-        let file = unsafe { BorrowedFd::borrow_raw(sync.handle as i32) }.try_clone_to_owned().unwrap();
+        let sync_fd = frame.producer_sync_fd().expect("producer sync fd");
+        assert_eq!(sync_fd.as_raw_fd() as u64, sync.handle);
+        let file = sync_fd.try_clone_to_owned().unwrap();
         let handle = file.as_raw_fd() as u64;
         ConsumerSync { sync: GpuSync { kind: SyncKind::SyncFd, handle, value: 0 }, sync_file: Some(file) }
     }

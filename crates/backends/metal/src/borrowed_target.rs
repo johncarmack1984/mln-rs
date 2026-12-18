@@ -11,7 +11,7 @@ use std::ptr::NonNull;
 use mln_gfx::gpu::{GpuError, TargetFormats, TextureFormat, TextureId};
 use mln_gfx::ring::{self, RingBackend, RingTextures};
 use mln_gfx::{
-    ConsumerSync, DepthStencilFormat, DepthStencilFormats, Error, GpuSync, Size, SyncKind, SyncKinds, SyncPlan,
+    ConsumerSync, DepthStencilFormat, DepthStencilFormats, Error, ProducerSync, Size, SyncKind, SyncKinds, SyncPlan,
 };
 use objc2::Message;
 use objc2::rc::Retained;
@@ -303,9 +303,9 @@ impl RingBackend for MetalRing {
         }
     }
 
-    fn producer_sync(&mut self, _gpu: &mut MetalGpu) -> Option<(GpuSync, Option<Infallible>)> {
+    fn producer_sync(&mut self, _gpu: &mut MetalGpu) -> Option<(ProducerSync, Option<Infallible>)> {
         let event = self.event.as_ref()?;
         let handle = Retained::as_ptr(event) as usize as u64;
-        Some((GpuSync { kind: SyncKind::MetalSharedEvent, handle, value: self.event_value }, None))
+        Some((ProducerSync::metal_shared_event(handle, self.event_value), None))
     }
 }

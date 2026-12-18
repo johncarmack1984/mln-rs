@@ -8,8 +8,8 @@ use mln_engine::target::WebSurface;
 pub use mln_engine::target::{
     Adapter, BackendType, BorrowedRing, CanvasFormat, ConsumerSync, DepthStencilFormat, DepthStencilFormats, Device,
     DeviceOptions, DmaBufFormat, DmaBufPlane, ExportKind, ExportKinds, ExportPlan, ExportedImage, ExportedRing,
-    FrameDepth, FrameTexture, FrameTextureKind, GlApi, GpuSync, NativeTexture, PowerPreference, Surface, SurfaceType,
-    SyncKind, SyncKinds, SyncPlan,
+    FrameDepth, FrameTexture, FrameTextureKind, GlApi, GpuSync, NativeTexture, PowerPreference, SharedFd, SharedHandle,
+    Surface, SurfaceType, SyncKind, SyncKinds, SyncPlan,
 };
 #[cfg(target_family = "wasm")]
 use mln_gfx::Window;

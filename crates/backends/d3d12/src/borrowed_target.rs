@@ -4,13 +4,14 @@
 // target waits for before it draws into a texture the host read.
 
 use std::convert::Infallible;
-use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
+use std::os::windows::io::{FromRawHandle as _, OwnedHandle};
 
 use mln_gfx::gpu::{GpuError, TargetFormats, TextureFormat, TextureId};
 use mln_gfx::ring::{self, RingBackend, RingTextures};
 use mln_gfx::util_hash::HashMap;
 use mln_gfx::{
-    ConsumerSync, DepthStencilFormat, DepthStencilFormats, Error, GpuSync, Size, SyncKind, SyncKinds, SyncPlan,
+    ConsumerSync, DepthStencilFormat, DepthStencilFormats, Error, ProducerSync, SharedHandle, Size, SyncKind,
+    SyncKinds, SyncPlan,
 };
 use windows::Win32::Foundation::{GENERIC_ALL, HANDLE};
 use windows::Win32::Graphics::Direct3D12::{
@@ -190,7 +191,7 @@ fn check_texture(
 /// open through its NT handle.
 pub(crate) struct SharedFence {
     pub(crate) fence: ID3D12Fence,
-    pub(crate) handle: OwnedHandle,
+    pub(crate) handle: SharedHandle,
 }
 
 impl SharedFence {
@@ -205,7 +206,7 @@ impl SharedFence {
                 .device()
                 .CreateSharedHandle(&fence, None, GENERIC_ALL.0, PCWSTR::null())
                 .map_err(native("Sharing a fence"))?;
-            Ok(SharedFence { fence, handle: OwnedHandle::from_raw_handle(handle.0) })
+            Ok(SharedFence { fence, handle: SharedHandle::new(OwnedHandle::from_raw_handle(handle.0)) })
         }
     }
 }
@@ -345,10 +346,9 @@ impl RingBackend for D3d12Ring {
         }
     }
 
-    fn producer_sync(&mut self, _gpu: &mut D3d12Gpu) -> Option<(GpuSync, Option<Infallible>)> {
+    fn producer_sync(&mut self, _gpu: &mut D3d12Gpu) -> Option<(ProducerSync, Option<Infallible>)> {
         let fence = self.fence.as_ref()?;
-        let handle = fence.handle.as_raw_handle() as usize as u64;
-        Some((GpuSync { kind: SyncKind::D3d12Fence, handle, value: self.fence_value }, None))
+        Some((ProducerSync::d3d12_fence(fence.handle.clone(), self.fence_value), None))
     }
 }
 

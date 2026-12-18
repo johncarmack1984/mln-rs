@@ -8,10 +8,10 @@
 // the library loads on a Windows without them.
 
 use std::ffi::c_void;
-use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
+use std::os::windows::io::{FromRawHandle as _, OwnedHandle};
 use std::sync::OnceLock;
 
-use mln_gfx::Error;
+use mln_gfx::{Error, SharedHandle};
 use parking_lot::Mutex;
 use windows::Win32::Foundation::{HMODULE, LUID};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL};
@@ -176,7 +176,8 @@ impl TextureDevice {
             let handle = resource
                 .CreateSharedHandle(None, (DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE).0, PCWSTR::null())
                 .map_err(native("D3D11 can't share the texture"))?;
-            let shared = SharedTexture { _texture: texture, handle: OwnedHandle::from_raw_handle(handle.0) };
+            let shared =
+                SharedTexture { _texture: texture, handle: SharedHandle::new(OwnedHandle::from_raw_handle(handle.0)) };
             // A driver may clear the texture with work on the immediate
             // context, as DXVK does, which must not land after Vulkan renders
             // into it.
@@ -204,7 +205,7 @@ impl TextureDevice {
 /// A texture of a [`TextureDevice`], and the NT handle that shares it.
 pub(crate) struct SharedTexture {
     _texture: ID3D11Texture2D,
-    handle: OwnedHandle,
+    handle: SharedHandle,
 }
 
 // SAFETY: the texture is only kept, and released from whichever thread drops
@@ -216,6 +217,11 @@ unsafe impl Sync for SharedTexture {}
 impl SharedTexture {
     /// The texture's NT handle, which the texture owns.
     pub(crate) fn handle(&self) -> isize {
-        self.handle.as_raw_handle() as isize
+        self.handle.as_raw() as isize
+    }
+
+    /// A shared reference to the texture's NT handle.
+    pub(crate) fn shared_handle(&self) -> SharedHandle {
+        self.handle.clone()
     }
 }

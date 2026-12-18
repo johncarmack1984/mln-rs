@@ -6,12 +6,10 @@
 // The textures are committed resources in a shared heap, which rest in the
 // common state between frames, as a texture that another device opens must.
 
-use std::os::windows::io::{AsRawHandle as _, OwnedHandle};
-
 use mln_gfx::ring::{self, Exporter};
 use mln_gfx::{
-    Error, ExportKind, ExportKinds, ExportedFrame, ExportedImage, ExportedRing, FrameDepth, NativeTexture, Size,
-    SyncKind, SyncPlan,
+    Error, ExportKind, ExportKinds, ExportedFrame, ExportedImage, ExportedRing, FrameDepth, NativeTexture,
+    SharedHandle, Size, SyncKind, SyncPlan,
 };
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_HEAP_FLAG_NONE, D3D12_HEAP_FLAG_SHARED, D3D12_HEAP_FLAGS, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_DEFAULT,
@@ -115,7 +113,7 @@ fn committed_texture(
 /// A texture of the ring, and the NT handle that shares it.
 struct SharedTexture {
     resource: ID3D12Resource,
-    handle: OwnedHandle,
+    handle: SharedHandle,
 }
 
 impl SharedTexture {
@@ -128,8 +126,9 @@ impl SharedTexture {
             D3D12_HEAP_FLAG_SHARED,
             STATE,
         )?;
-        let handle =
-            share(device, &resource).map_err(|e| Error::failed(format!("D3D12 can't share a texture: {e}")))?;
+        let handle = SharedHandle::new(
+            share(device, &resource).map_err(|e| Error::failed(format!("D3D12 can't share a texture: {e}")))?,
+        );
         Ok(SharedTexture { resource, handle })
     }
 }
@@ -223,10 +222,7 @@ impl Exporter for D3d12Exporter {
             };
         Some(ExportedFrame {
             size: textures.size,
-            image: ExportedImage::DxgiSharedTexture {
-                handle: texture.handle.as_raw_handle() as usize as u64,
-                format: FORMAT.0 as u32,
-            },
+            image: ExportedImage::DxgiSharedTexture { handle: texture.handle.clone(), format: FORMAT.0 as u32 },
             texture: Some(native(&texture.resource, FORMAT, STATE)),
             depth: images
                 .depth_textures

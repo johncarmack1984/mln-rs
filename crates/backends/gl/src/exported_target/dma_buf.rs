@@ -11,7 +11,7 @@ use khronos_egl as egl;
 #[cfg(target_os = "linux")]
 use mln_gfx::export::DRM_FORMAT_MOD_LINEAR;
 use mln_gfx::export::{DMA_BUF_MAX_PLANES, DRM_FORMAT_ABGR8888, DmaBufChoice};
-use mln_gfx::{DmaBufFormat, DmaBufPlane, Error, ExportKind, ExportedImage, ExportedRing, Size};
+use mln_gfx::{DmaBufFormat, DmaBufPlane, Error, ExportKind, ExportedImage, ExportedRing, SharedFd, Size};
 
 use super::Images;
 use crate::egl::Egl;
@@ -88,12 +88,11 @@ impl Gbm {
     }
 }
 
-/// A dmabuf that an allocator made: the descriptors it owns, and where each
-/// of its planes lies.
+/// A dmabuf that an allocator made: its modifier and planes (each holding a
+/// [`SharedFd`], sharing the same descriptor across planes of the same file).
 pub(super) struct Memory {
     modifier: u64,
     planes: Vec<DmaBufPlane>,
-    _fds: Vec<OwnedFd>,
 }
 
 impl Memory {
@@ -181,7 +180,7 @@ impl Allocator {
                     if !(1..=DMA_BUF_MAX_PLANES as i32).contains(&count) {
                         return Err(Error::failed("GBM made a dmabuf of too many planes"));
                     }
-                    let mut fds: Vec<OwnedFd> = Vec::new();
+                    let mut fds: Vec<SharedFd> = Vec::new();
                     let mut planes = Vec::new();
                     for plane in 0..count {
                         // SAFETY: as above, of one of its planes.
@@ -199,18 +198,17 @@ impl Allocator {
                         let fd = unsafe { OwnedFd::from_raw_fd(fd) };
                         // GBM exports each plane as a descriptor of its own,
                         // even of one dmabuf: such planes share the first.
-                        let shared =
-                            fds.iter().find(|earlier| same_file(earlier, &fd)).map(std::os::fd::AsRawFd::as_raw_fd);
-                        let raw = if let Some(raw) = shared {
-                            raw
+                        let shared = fds.iter().find(|earlier| same_file(earlier.as_raw(), fd.as_raw_fd())).cloned();
+                        let fd = if let Some(existing) = shared {
+                            existing
                         } else {
-                            let raw = fd.as_raw_fd();
-                            fds.push(fd);
-                            raw
+                            let shared = SharedFd::new(fd);
+                            fds.push(shared.clone());
+                            shared
                         };
-                        planes.push(DmaBufPlane { fd: raw, offset, stride });
+                        planes.push(DmaBufPlane { fd, offset, stride });
                     }
-                    Ok(Memory { modifier, planes, _fds: fds })
+                    Ok(Memory { modifier, planes })
                 })();
                 // SAFETY: the buffer object is the allocator's.
                 unsafe { (gbm.destroy)(object) };
@@ -235,13 +233,13 @@ impl Drop for Allocator {
     }
 }
 
-fn same_file(a: &OwnedFd, b: &OwnedFd) -> bool {
+fn same_file(a: i32, b: i32) -> bool {
     // SAFETY: plain queries of two open descriptors.
     unsafe {
         let mut first: libc::stat = std::mem::zeroed();
         let mut second: libc::stat = std::mem::zeroed();
-        libc::fstat(a.as_raw_fd(), &raw mut first) == 0
-            && libc::fstat(b.as_raw_fd(), &raw mut second) == 0
+        libc::fstat(a, &raw mut first) == 0
+            && libc::fstat(b, &raw mut second) == 0
             && first.st_dev == second.st_dev
             && first.st_ino == second.st_ino
     }
@@ -307,9 +305,9 @@ fn udmabuf_allocate(device: &OwnedFd, size: Size) -> Result<Memory, Error> {
         return Err(Error::failed("udmabuf can't share the dmabuf's memory"));
     }
     // SAFETY: the ioctl made the descriptor.
-    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-    let plane = DmaBufPlane { fd: fd.as_raw_fd(), offset: 0, stride };
-    Ok(Memory { modifier: DRM_FORMAT_MOD_LINEAR, planes: vec![plane], _fds: vec![fd] })
+    let fd = SharedFd::new(unsafe { OwnedFd::from_raw_fd(fd) });
+    let plane = DmaBufPlane { fd, offset: 0, stride };
+    Ok(Memory { modifier: DRM_FORMAT_MOD_LINEAR, planes: vec![plane] })
 }
 
 /// What makes a display's dmabufs: the query of the modifiers that it
@@ -375,7 +373,7 @@ impl Source {
         for (plane, names) in buffer.planes.iter().zip(PLANE_ATTRIBUTES) {
             attributes.extend([
                 names[0],
-                plane.fd,
+                plane.fd.as_raw(),
                 names[1],
                 plane.offset as egl::Int,
                 names[2],

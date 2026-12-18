@@ -128,7 +128,7 @@ pub(crate) unsafe extern "C" fn mln_map_acquire_frame(
         let dma_buf_planes = match frame.texture().map(|texture| &texture.kind) {
             Some(FrameTextureKind::Exported(ExportedImage::DmaBuf { planes, .. })) => planes
                 .iter()
-                .map(|plane| mln_dma_buf_plane { fd: plane.fd, offset: plane.offset, stride: plane.stride })
+                .map(|plane| mln_dma_buf_plane { fd: plane.fd.as_raw(), offset: plane.offset, stride: plane.stride })
                 .collect(),
             _ => Vec::new(),
         };
@@ -598,27 +598,28 @@ fn texture_data(
             data.android_hardware_buffer = mln_android_hardware_buffer_frame { buffer: buffer as usize as *mut c_void };
         }
         MLN_ACQUIRED_FRAME_TEXTURE_KIND_DXGI_SHARED_TEXTURE => {
-            let &ExportedImage::DxgiSharedTexture { handle, format } = exported()? else {
+            let ExportedImage::DxgiSharedTexture { handle, format } = exported()? else {
                 return Err(other_export());
             };
-            data.dxgi_shared_texture = mln_dxgi_shared_texture_frame { format, handle: handle as usize as *mut c_void };
+            data.dxgi_shared_texture =
+                mln_dxgi_shared_texture_frame { format: *format, handle: handle.as_raw() as usize as *mut c_void };
         }
         MLN_ACQUIRED_FRAME_TEXTURE_KIND_OPAQUE_FD => {
-            let &ExportedImage::OpaqueFd { fd, allocation_size, dedicated, format } = exported()? else {
+            let ExportedImage::OpaqueFd { fd, allocation_size, dedicated, format } = exported()? else {
                 return Err(other_export());
             };
             let (depth_fd, depth_allocation_size, depth_dedicated, depth_format) = match &texture.depth {
                 Some(FrameDepth {
                     export: Some(ExportedImage::OpaqueFd { fd, allocation_size, dedicated, format }),
                     ..
-                }) => (*fd, *allocation_size, *dedicated, *format),
+                }) => (fd.as_raw(), *allocation_size, *dedicated, *format),
                 _ => (-1, 0, false, 0),
             };
             data.opaque_fd = mln_opaque_fd_frame {
-                fd,
-                allocation_size,
-                dedicated,
-                format,
+                fd: fd.as_raw(),
+                allocation_size: *allocation_size,
+                dedicated: *dedicated,
+                format: *format,
                 depth_fd,
                 depth_allocation_size,
                 depth_dedicated,

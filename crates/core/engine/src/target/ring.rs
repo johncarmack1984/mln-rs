@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use mln_gfx::ProducerSync;
 use mln_style::error::Error;
 
 use super::device::{BorrowedRing, ConsumerSync, FrameTexture, GpuSync, SyncKind, SyncKinds};
@@ -15,15 +16,36 @@ use super::frame::FrameResult;
 /// sample its texture and pass it back to [`crate::Map::release_frame`] or
 /// [`crate::Map::discard_frame`] on the map's thread.
 ///
-/// The texture and any object named by [`producer_sync`](Self::producer_sync)
-/// stay valid until the frame is released or discarded, or until the map's
-/// target is cleared, replaced, abandoned, or dropped.
+/// **Ownership and lifetimes:** The target owns the primary OS objects behind
+/// [`texture`](Self::texture) and [`producer_sync`](Self::producer_sync); do
+/// not close or destroy raw file descriptors, handles, or GPU objects. GPU-side
+/// access to the frame's contents and raw native objects (`IOSurfaceRef`,
+/// `AHardwareBuffer*`, `VkSemaphore`, `MTLSharedEvent`, `GLsync`) stay valid
+/// until the frame is released or discarded, or until the map's target is
+/// cleared, replaced, abandoned, or dropped (an exported-ring resize retires
+/// held slots so their previous generation stays alive until released or
+/// discarded).
+///
+/// On Unix and Windows, [`SharedFd`](super::SharedFd) and
+/// [`SharedHandle`](super::SharedHandle) inside the frame (`DmaBuf`,
+/// `OpaqueFd`, `SyncFd`, `DxgiSharedTexture`, `D3d12Fence`) keep those OS descriptors and NT handles open until the last owning reference
+/// drops (both the target/slot and any held frames or clones), so both borrowed
+/// accessors and their raw descriptor/handle numbers stay open even across
+/// target teardown. Call `try_clone_to_owned()` on the borrowed handle when
+/// passing ownership to an importing API.
+///
+/// **Slot reuse:** Within one exported-ring generation (between resizes,
+/// `release_target`/`restore_exported`, or target replacement), a slot keeps
+/// the same backing image and fd/handle across frames, so hosts may cache
+/// imports per `(frame.result().generation, frame.slot())` within a map
+/// (`frame.result().generation` advances on every reallocation, including
+/// same-size restoration).
 #[must_use = "release or discard an acquired frame so its ring slot can be reused"]
 pub struct AcquiredFrame {
     pub(crate) ring_id: u64,
     slot: usize,
     result: FrameResult,
-    producer_sync: GpuSync,
+    producer_sync: ProducerSync,
     texture: Option<FrameTexture>,
     consumer_sync_kinds: SyncKinds,
 }
@@ -33,7 +55,7 @@ impl fmt::Debug for AcquiredFrame {
         f.debug_struct("AcquiredFrame")
             .field("slot", &self.slot)
             .field("result", &self.result)
-            .field("producer_sync", &self.producer_sync)
+            .field("producer_sync", &self.producer_sync.gpu_sync())
             .field("texture", &self.texture)
             .field("consumer_sync_kinds", &self.consumer_sync_kinds)
             .finish_non_exhaustive()
@@ -64,18 +86,81 @@ impl AcquiredFrame {
         &self.result
     }
 
-    /// What to wait for before reading the frame's texture. Any object it
-    /// names belongs to the target and stays valid until the frame is released
-    /// or discarded.
+    /// What to wait for before reading the frame's texture.
+    ///
+    /// Native GPU sync objects (`VkSemaphore`, `MTLSharedEvent`, `GLsync`) and
+    /// GPU-side waits belong to the target and stay valid until the frame is
+    /// released or discarded, or until the target is cleared, replaced,
+    /// abandoned, or dropped; do not close or destroy raw descriptors, handles,
+    /// or GPU objects. For [`SyncKind::SyncFd`] and [`SyncKind::D3d12Fence`],
+    /// this frame retains the underlying OS handle so both `handle` and
+    /// `producer_sync_fd` / `producer_fence_handle` stay open until the last
+    /// owning reference drops, including across target teardown (see the
+    /// type-level docs on [`AcquiredFrame`] and [`GpuSync`]).
     #[must_use]
     pub fn producer_sync(&self) -> GpuSync {
-        self.producer_sync
+        self.producer_sync.gpu_sync()
     }
 
     /// The texture or exported image that holds this frame.
     #[must_use]
     pub fn texture(&self) -> Option<&FrameTexture> {
         self.texture.as_ref()
+    }
+
+    /// Borrows the file descriptor of dmabuf `plane`, when this frame holds an
+    /// [`ExportedImage::DmaBuf`](super::ExportedImage::DmaBuf).
+    ///
+    /// Call [`std::os::fd::BorrowedFd::try_clone_to_owned`] if your importing
+    /// API takes ownership of the descriptor.
+    #[cfg(unix)]
+    #[must_use]
+    pub fn dma_buf_plane_fd(&self, plane: usize) -> Option<std::os::fd::BorrowedFd<'_>> {
+        self.texture.as_ref()?.dma_buf_plane_fd(plane)
+    }
+
+    /// Borrows the opaque memory file descriptor, when this frame holds an
+    /// [`ExportedImage::OpaqueFd`](super::ExportedImage::OpaqueFd).
+    ///
+    /// Call [`std::os::fd::BorrowedFd::try_clone_to_owned`] if your importing
+    /// API takes ownership of the descriptor.
+    #[cfg(unix)]
+    #[must_use]
+    pub fn opaque_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+        self.texture.as_ref()?.opaque_fd()
+    }
+
+    /// Borrows the producer sync file descriptor, when
+    /// [`producer_sync`](Self::producer_sync) has kind [`SyncKind::SyncFd`].
+    ///
+    /// Call [`std::os::fd::BorrowedFd::try_clone_to_owned`] if your importing
+    /// API takes ownership of the descriptor.
+    #[cfg(unix)]
+    #[must_use]
+    pub fn producer_sync_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+        self.producer_sync.as_fd()
+    }
+
+    /// Borrows the DXGI shared NT handle, when this frame holds an
+    /// [`ExportedImage::DxgiSharedTexture`](super::ExportedImage::DxgiSharedTexture).
+    ///
+    /// Call [`std::os::windows::io::BorrowedHandle::try_clone_to_owned`] if
+    /// your importing API takes ownership of the handle.
+    #[cfg(windows)]
+    #[must_use]
+    pub fn dxgi_shared_handle(&self) -> Option<std::os::windows::io::BorrowedHandle<'_>> {
+        self.texture.as_ref()?.dxgi_shared_handle()
+    }
+
+    /// Borrows the shared D3D12 fence NT handle, when
+    /// [`producer_sync`](Self::producer_sync) has kind [`SyncKind::D3d12Fence`].
+    ///
+    /// Call [`std::os::windows::io::BorrowedHandle::try_clone_to_owned`] if
+    /// your importing API takes ownership of the handle.
+    #[cfg(windows)]
+    #[must_use]
+    pub fn producer_fence_handle(&self) -> Option<std::os::windows::io::BorrowedHandle<'_>> {
+        self.producer_sync.as_handle()
     }
 
     /// The kinds of consumer sync accepted by [`crate::Map::release_frame`]
@@ -149,7 +234,7 @@ impl std::error::Error for DiscardFrameError {
 #[derive(Clone, Debug)]
 pub struct PublishedFrame {
     pub result: FrameResult,
-    pub sync: GpuSync,
+    pub sync: ProducerSync,
     pub texture: Option<FrameTexture>,
 }
 
@@ -408,7 +493,7 @@ mod tests {
                 mode: crate::RenderMode::Full,
                 transform: None,
             },
-            sync: GpuSync::of(SyncKind::QueueOrder),
+            sync: ProducerSync::queue_order(),
             texture: None,
         }
     }
@@ -525,5 +610,97 @@ mod tests {
             assert_eq!(acquired, expected);
             ring.complete_release(expected, Some(SyncKind::SyncFd), true);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exported_frame_retains_unix_fds_after_owner_drops() {
+        use std::os::fd::{AsFd as _, OwnedFd};
+
+        use mln_gfx::{DmaBufPlane, ExportedImage, FrameDepth, NativeTexture, SharedFd};
+
+        use crate::target::FrameTextureKind;
+
+        let make_fd = || -> SharedFd {
+            let (reader, _writer) = std::io::pipe().expect("pipe");
+            SharedFd::new(OwnedFd::from(reader))
+        };
+
+        let plane_fd = make_fd();
+        let sync_fd = make_fd();
+        let depth_fd = make_fd();
+
+        let depth = FrameDepth {
+            texture: NativeTexture::OpenGl { texture: 1, target: 0x0DE1, internal_format: 0 },
+            export: Some(ExportedImage::OpaqueFd {
+                fd: depth_fd.clone(),
+                allocation_size: 64,
+                dedicated: true,
+                format: 0,
+            }),
+        };
+        let texture = FrameTexture {
+            size: mln_gfx::Size::new(16, 16),
+            kind: FrameTextureKind::Exported(ExportedImage::DmaBuf {
+                fourcc: mln_gfx::export::DRM_FORMAT_ABGR8888,
+                modifier: 0,
+                planes: vec![DmaBufPlane { fd: plane_fd.clone(), offset: 0, stride: 64 }],
+            }),
+            native: None,
+            depth: Some(depth),
+        };
+        let mut pub_frame = published(1);
+        pub_frame.sync = ProducerSync::sync_fd(sync_fd.clone());
+        pub_frame.texture = Some(texture);
+        let frame = AcquiredFrame::new(1, 0, pub_frame, SyncKinds::of(&[SyncKind::SyncFd]));
+
+        // Dropping the target's own references leaves the frame's borrowed fds open and duplicable.
+        drop((plane_fd, sync_fd, depth_fd));
+
+        assert!(frame.dma_buf_plane_fd(0).expect("plane 0").try_clone_to_owned().is_ok());
+        assert!(frame.producer_sync_fd().expect("sync").try_clone_to_owned().is_ok());
+        let Some(ExportedImage::OpaqueFd { fd, .. }) =
+            frame.texture().and_then(|t| t.depth.as_ref()).and_then(|d| d.export.as_ref())
+        else {
+            panic!("expected exported depth");
+        };
+        assert!(fd.as_fd().try_clone_to_owned().is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn exported_frame_retains_windows_handles_after_owner_drops() {
+        use std::os::windows::io::OwnedHandle;
+
+        use mln_gfx::{ExportedImage, SharedHandle};
+
+        use crate::target::FrameTextureKind;
+
+        let make_handle = || -> SharedHandle {
+            let (reader, _writer) = std::io::pipe().expect("pipe");
+            SharedHandle::new(OwnedHandle::from(reader))
+        };
+
+        let texture_handle = make_handle();
+        let fence_handle = make_handle();
+
+        let texture = FrameTexture {
+            size: mln_gfx::Size::new(16, 16),
+            kind: FrameTextureKind::Exported(ExportedImage::DxgiSharedTexture {
+                handle: texture_handle.clone(),
+                format: 87,
+            }),
+            native: None,
+            depth: None,
+        };
+        let mut pub_frame = published(1);
+        pub_frame.sync = ProducerSync::d3d12_fence(fence_handle.clone(), 3);
+        pub_frame.texture = Some(texture);
+        let frame = AcquiredFrame::new(1, 0, pub_frame, SyncKinds::of(&[SyncKind::D3d12Fence]));
+
+        drop((texture_handle, fence_handle));
+
+        assert!(frame.dxgi_shared_handle().expect("dxgi handle").try_clone_to_owned().is_ok());
+        assert!(frame.producer_fence_handle().expect("fence handle").try_clone_to_owned().is_ok());
     }
 }

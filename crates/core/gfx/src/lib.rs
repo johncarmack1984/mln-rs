@@ -80,7 +80,10 @@ pub use export::{
     DepthStencilFormat, DepthStencilFormats, DmaBufFormat, DmaBufPlane, ExportKind, ExportKinds, ExportPlan,
     ExportedFrame, ExportedImage, ExportedRing, FrameDepth, NativeTexture,
 };
-pub use frame::{ConsumerSync, FrameImage, FramePixels, FrameTarget, GpuSync, Handoff, SyncKind, SyncKinds, SyncPlan};
+pub use frame::{
+    ConsumerSync, FrameImage, FramePixels, FrameTarget, GpuSync, Handoff, ProducerSync, SharedFd, SharedHandle,
+    SyncKind, SyncKinds, SyncPlan,
+};
 pub use gfx_types::{AttributeDataType, DrawModeType, PrimitiveType};
 pub use renderer_backend::RendererBackend;
 pub use size::Size;

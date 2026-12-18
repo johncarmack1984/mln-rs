@@ -145,6 +145,20 @@ pub struct SyncPlan {
 /// A point in one side's GPU work that the other side waits for before it
 /// uses a shared texture: the object to wait on, as an integer, for the
 /// kinds that name one, and the value a timeline reaches.
+///
+/// For a producer sync returned by a frame, the target owns the underlying
+/// object; do not close or destroy the raw descriptor, handle, or GPU object.
+/// Native GPU sync objects (`VkSemaphore`, `MTLSharedEvent`, `GLsync`) and
+/// GPU-side synchronization follow the acquired-frame contract: valid until the
+/// frame is released or discarded, or until the target is cleared, replaced,
+/// abandoned, or dropped. For `SyncFd` and `D3d12Fence`, the target drops its
+/// per-frame sync file on release/teardown and its shared D3D12 fence on target
+/// teardown, while an `AcquiredFrame` retains a [`SharedFd`] or
+/// [`SharedHandle`] so the OS descriptor or NT handle (both its raw `handle`
+/// number and its borrowed accessor, `producer_sync_fd` or
+/// `producer_fence_handle`) stays open until the last owning reference drops,
+/// including across target teardown; call `try_clone_to_owned()` when an
+/// importing API takes ownership.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct GpuSync {
     pub kind: SyncKind,
@@ -157,6 +171,280 @@ impl GpuSync {
     #[must_use]
     pub fn of(kind: SyncKind) -> GpuSync {
         GpuSync { kind, handle: 0, value: 0 }
+    }
+}
+
+/// A reference-counted Unix file descriptor shared between a target and any
+/// frames that reference it.
+///
+/// Cloning keeps the descriptor open until the last clone drops, so borrowing
+/// it through `std::os::fd::AsFd` stays I/O-safe even after the target is
+/// resized, cleared, abandoned, or dropped. On non-Unix targets this wraps the
+/// raw `i32` descriptor value.
+#[derive(Clone, Debug)]
+pub struct SharedFd {
+    #[cfg(unix)]
+    inner: std::sync::Arc<std::os::fd::OwnedFd>,
+    #[cfg(not(unix))]
+    raw: i32,
+}
+
+impl SharedFd {
+    /// Wraps an owned Unix file descriptor for shared retention.
+    #[cfg(unix)]
+    #[must_use]
+    pub fn new(fd: std::os::fd::OwnedFd) -> Self {
+        Self { inner: std::sync::Arc::new(fd) }
+    }
+
+    /// The underlying raw file descriptor number.
+    ///
+    /// This `SharedFd` and its clones own the descriptor; do not close the
+    /// returned value.
+    #[must_use]
+    pub fn as_raw(&self) -> i32 {
+        #[cfg(unix)]
+        {
+            std::os::fd::AsRawFd::as_raw_fd(&*self.inner)
+        }
+        #[cfg(not(unix))]
+        {
+            self.raw
+        }
+    }
+}
+
+#[cfg(unix)]
+impl From<std::os::fd::OwnedFd> for SharedFd {
+    fn from(fd: std::os::fd::OwnedFd) -> Self {
+        Self::new(fd)
+    }
+}
+
+#[cfg(unix)]
+impl std::os::fd::AsFd for SharedFd {
+    fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.inner.as_fd()
+    }
+}
+
+#[cfg(unix)]
+impl std::os::fd::AsRawFd for SharedFd {
+    fn as_raw_fd(&self) -> std::os::fd::RawFd {
+        self.inner.as_raw_fd()
+    }
+}
+
+impl PartialEq for SharedFd {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_raw() == other.as_raw()
+    }
+}
+
+impl Eq for SharedFd {}
+
+impl std::hash::Hash for SharedFd {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.as_raw().hash(state);
+    }
+}
+
+/// A reference-counted Windows NT `HANDLE` shared between a target and any
+/// frames that reference it.
+///
+/// Cloning keeps the handle open until the last clone drops, so borrowing it
+/// through `std::os::windows::io::AsHandle` stays I/O-safe even after the
+/// target is resized, cleared, abandoned, or dropped. On non-Windows targets
+/// this wraps the raw `u64` handle value.
+#[derive(Clone, Debug)]
+pub struct SharedHandle {
+    #[cfg(windows)]
+    inner: std::sync::Arc<std::os::windows::io::OwnedHandle>,
+    #[cfg(not(windows))]
+    raw: u64,
+}
+
+impl SharedHandle {
+    /// Wraps an owned Windows NT handle for shared retention.
+    #[cfg(windows)]
+    #[must_use]
+    pub fn new(handle: std::os::windows::io::OwnedHandle) -> Self {
+        Self { inner: std::sync::Arc::new(handle) }
+    }
+
+    /// The underlying raw NT `HANDLE` value as an integer.
+    ///
+    /// This `SharedHandle` and its clones own the handle; do not close the
+    /// returned value.
+    #[must_use]
+    pub fn as_raw(&self) -> u64 {
+        #[cfg(windows)]
+        {
+            std::os::windows::io::AsRawHandle::as_raw_handle(&*self.inner) as usize as u64
+        }
+        #[cfg(not(windows))]
+        {
+            self.raw
+        }
+    }
+}
+
+#[cfg(windows)]
+impl From<std::os::windows::io::OwnedHandle> for SharedHandle {
+    fn from(handle: std::os::windows::io::OwnedHandle) -> Self {
+        Self::new(handle)
+    }
+}
+
+#[cfg(windows)]
+impl std::os::windows::io::AsHandle for SharedHandle {
+    fn as_handle(&self) -> std::os::windows::io::BorrowedHandle<'_> {
+        self.inner.as_handle()
+    }
+}
+
+#[cfg(windows)]
+impl std::os::windows::io::AsRawHandle for SharedHandle {
+    fn as_raw_handle(&self) -> std::os::windows::io::RawHandle {
+        self.inner.as_raw_handle()
+    }
+}
+
+impl PartialEq for SharedHandle {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_raw() == other.as_raw()
+    }
+}
+
+impl Eq for SharedHandle {}
+
+impl std::hash::Hash for SharedHandle {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.as_raw().hash(state);
+    }
+}
+
+/// The producer synchronization object handed off with a rendered frame.
+///
+/// For OS-backed sync kinds ([`SyncKind::SyncFd`] on Unix,
+/// [`SyncKind::D3d12Fence`] on Windows), `ProducerSync` retains a [`SharedFd`]
+/// or [`SharedHandle`] so [`gpu_sync`](Self::gpu_sync) and the typed borrowed
+/// accessor (`as_fd` / `as_handle`) always name the same live OS object.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProducerSync(ProducerSyncKind);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ProducerSyncKind {
+    QueueOrder,
+    CpuComplete,
+    OpenGlFence(u64),
+    VulkanTimeline {
+        handle: u64,
+        value: u64,
+    },
+    MetalSharedEvent {
+        handle: u64,
+        value: u64,
+    },
+    #[cfg(unix)]
+    SyncFd(SharedFd),
+    #[cfg(windows)]
+    D3d12Fence {
+        handle: SharedHandle,
+        value: u64,
+    },
+}
+
+impl ProducerSync {
+    /// A [`SyncKind::QueueOrder`] producer sync.
+    #[must_use]
+    pub fn queue_order() -> Self {
+        Self(ProducerSyncKind::QueueOrder)
+    }
+
+    /// A [`SyncKind::CpuComplete`] producer sync.
+    #[must_use]
+    pub fn cpu_complete() -> Self {
+        Self(ProducerSyncKind::CpuComplete)
+    }
+
+    /// A [`SyncKind::OpenGlFence`] producer sync for a `GLsync` handle.
+    #[must_use]
+    pub fn opengl_fence(handle: u64) -> Self {
+        Self(ProducerSyncKind::OpenGlFence(handle))
+    }
+
+    /// A [`SyncKind::VulkanTimelineSemaphore`] producer sync for a timeline
+    /// semaphore handle and signaled `value`.
+    #[must_use]
+    pub fn vulkan_timeline(handle: u64, value: u64) -> Self {
+        Self(ProducerSyncKind::VulkanTimeline { handle, value })
+    }
+
+    /// A [`SyncKind::MetalSharedEvent`] producer sync for an `MTLSharedEvent`
+    /// pointer and signaled `value`.
+    #[must_use]
+    pub fn metal_shared_event(handle: u64, value: u64) -> Self {
+        Self(ProducerSyncKind::MetalSharedEvent { handle, value })
+    }
+
+    /// A [`SyncKind::SyncFd`] producer sync backed by `fd`.
+    #[cfg(unix)]
+    #[must_use]
+    pub fn sync_fd(fd: SharedFd) -> Self {
+        Self(ProducerSyncKind::SyncFd(fd))
+    }
+
+    /// A [`SyncKind::D3d12Fence`] producer sync backed by `handle` and
+    /// signaled `value`.
+    #[cfg(windows)]
+    #[must_use]
+    pub fn d3d12_fence(handle: SharedHandle, value: u64) -> Self {
+        Self(ProducerSyncKind::D3d12Fence { handle, value })
+    }
+
+    /// The raw [`GpuSync`] view of this producer sync.
+    #[must_use]
+    pub fn gpu_sync(&self) -> GpuSync {
+        match &self.0 {
+            ProducerSyncKind::QueueOrder => GpuSync::of(SyncKind::QueueOrder),
+            ProducerSyncKind::CpuComplete => GpuSync::of(SyncKind::CpuComplete),
+            ProducerSyncKind::OpenGlFence(handle) => GpuSync { kind: SyncKind::OpenGlFence, handle: *handle, value: 0 },
+            ProducerSyncKind::VulkanTimeline { handle, value } => {
+                GpuSync { kind: SyncKind::VulkanTimelineSemaphore, handle: *handle, value: *value }
+            }
+            ProducerSyncKind::MetalSharedEvent { handle, value } => {
+                GpuSync { kind: SyncKind::MetalSharedEvent, handle: *handle, value: *value }
+            }
+            #[cfg(unix)]
+            ProducerSyncKind::SyncFd(fd) => GpuSync { kind: SyncKind::SyncFd, handle: fd.as_raw() as u64, value: 0 },
+            #[cfg(windows)]
+            ProducerSyncKind::D3d12Fence { handle, value } => {
+                GpuSync { kind: SyncKind::D3d12Fence, handle: handle.as_raw(), value: *value }
+            }
+        }
+    }
+
+    /// Borrows the retained Unix sync file descriptor when this is a
+    /// [`SyncKind::SyncFd`] sync.
+    #[cfg(unix)]
+    #[must_use]
+    pub fn as_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+        match &self.0 {
+            ProducerSyncKind::SyncFd(fd) => Some(std::os::fd::AsFd::as_fd(fd)),
+            _ => None,
+        }
+    }
+
+    /// Borrows the retained Windows NT fence handle when this is a
+    /// [`SyncKind::D3d12Fence`] sync.
+    #[cfg(windows)]
+    #[must_use]
+    pub fn as_handle(&self) -> Option<std::os::windows::io::BorrowedHandle<'_>> {
+        match &self.0 {
+            ProducerSyncKind::D3d12Fence { handle, .. } => Some(std::os::windows::io::AsHandle::as_handle(handle)),
+            _ => None,
+        }
     }
 }
 
@@ -187,7 +475,7 @@ impl ConsumerSync {
 }
 
 /// Where a frame's image went when its frame ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Handoff {
     /// A window or surface shows it.
@@ -197,12 +485,12 @@ pub enum Handoff {
     /// The host's texture at `slot` of its ring holds it, once the host
     /// waits for `sync`. The object `sync` names stays the target's until
     /// the host gives the slot back.
-    GivenBack { slot: usize, sync: GpuSync },
+    GivenBack { slot: usize, sync: ProducerSync },
     /// The target's own image at `slot` of its exported ring holds it, for
     /// the host to acquire and read once it waits for `sync`. The image and
     /// the object `sync` names stay the target's until the host gives the
     /// slot back.
-    Queued { slot: usize, sync: GpuSync },
+    Queued { slot: usize, sync: ProducerSync },
     /// Nothing took it: the target had no image to hand off.
     Dropped,
 }
