@@ -573,9 +573,9 @@ impl RenderOrchestrator {
                 || layer.has_transition()
                 || repaint_due
             {
-                let previous_mask = layer.base().evaluated_properties.constants_mask();
+                let previous_evaluated = Arc::clone(&layer.base().evaluated_properties);
                 layer.evaluate(&clock.evaluation);
-                if previous_mask != layer.base().evaluated_properties.constants_mask() {
+                if !previous_evaluated.has_same_constants(layer.base().evaluated_properties.as_ref()) {
                     if constants_mask_changed.is_empty() {
                         constants_mask_changed.resize(layer_count, false);
                     }

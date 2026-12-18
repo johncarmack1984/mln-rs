@@ -109,6 +109,12 @@ pub trait ErasedEvaluatedLayer: Any + Send + Sync {
     /// every feature.
     fn constants_mask(&self) -> u64;
 
+    /// Whether `self` and `other` have the same constant vs. per-feature paint
+    /// properties, including per-key constancy for dynamic map properties.
+    fn has_same_constants(&self, other: &dyn ErasedEvaluatedLayer) -> bool {
+        self.constants_mask() == other.constants_mask()
+    }
+
     /// The combined dependencies of the evaluated paint properties that still
     /// differ by feature.
     fn evaluated_dependencies(&self) -> Dependency;

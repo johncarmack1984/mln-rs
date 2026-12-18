@@ -40,7 +40,7 @@ pub(crate) fn handle_host_call(
 
         // 0x0200: EvaluatedLayer & EvaluateCx
         HostOp::EvaluatedLayerId => context::evaluated_layer_id(handle),
-        HostOp::EvaluatedLayerPaint => context::evaluated_layer_paint(handle, req),
+        HostOp::EvaluatedLayerPaint => context::evaluated_layer_paint(handle, req, payload),
         HostOp::EvaluatedLayerMember => extension::evaluated_layer_member(handle, req),
         HostOp::EvaluateCxEvalExpr => extension::evaluate_cx_eval_expr(owner, handle, req),
 
@@ -71,13 +71,13 @@ pub(crate) fn handle_host_call(
         HostOp::TileInfo => context::tile_info(handle),
         HostOp::TileGeometryVertices => context::tile_geometry_vertices(owner, handle, req),
         HostOp::TileGeometryIndexes => context::tile_geometry_indexes(owner, handle, req),
-        HostOp::TilePaintAttributes => context::tile_paint_attributes(owner, handle, req),
+        HostOp::TilePaintAttributes => context::tile_paint_attributes(owner, handle, req, payload),
         HostOp::TileRasterInfo => context::tile_raster_info(handle),
         HostOp::TileResource => context::tile_resource(owner, handle, req),
         HostOp::TilePlacementStates => context::tile_placement_states(handle),
         HostOp::TileGeometryInfo => context::tile_geometry_info(handle),
         HostOp::TileGeometryBinderInterpolationFactor => {
-            context::tile_geometry_binder_interpolation_factor(handle, req)
+            context::tile_geometry_binder_interpolation_factor(handle, req, payload)
         }
         HostOp::TileGeometryBinderStatisticsMaxF32 => context::tile_geometry_binder_statistics_max_f32(handle, req),
 

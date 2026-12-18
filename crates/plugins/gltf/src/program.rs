@@ -46,7 +46,8 @@ pub(crate) struct GltfDrawableUbo {
     pub(crate) pixels_to_tile_units: f32,
     /// `[u_offset, v_offset, u_scale, v_scale]` for flat Mercator tile shadow coordinates.
     pub(crate) shadow_flat: [f32; 4],
-    /// `[origin_u, origin_v, origin_z, 0.0]` for globe anchor-relative shadow coordinates.
+    /// `[origin_u, origin_v, origin_z, material_color_t]`: globe anchor-relative
+    /// shadow coordinates (`xyz`) and per-material color binder interpolation (`w`).
     pub(crate) shadow_globe: [f32; 4],
 }
 
@@ -195,6 +196,7 @@ pub(crate) fn create_programs(host: &Host<'_>) -> Result<GltfPrograms> {
         AttributeDesc::new("scale", AttributeFormat::Float2),
         AttributeDesc::new("altitude", AttributeFormat::Float2),
         AttributeDesc::new("color", AttributeFormat::Float4),
+        AttributeDesc::new("material_color", AttributeFormat::Float4),
         AttributeDesc::standing("ground_height", AttributeFormat::Float),
     ];
 
@@ -213,7 +215,7 @@ pub(crate) fn create_programs(host: &Host<'_>) -> Result<GltfPrograms> {
         },
     ];
 
-    let properties = ["heading", "pitch", "roll", "scale", "altitude", "color"];
+    let properties = ["heading", "pitch", "roll", "scale", "altitude", "color", "material_color"];
 
     let wgsl_fragment = format!("{SHADOW_SAMPLE_WGSL}{}", wgsl::FRAGMENT);
     #[cfg(windows)]

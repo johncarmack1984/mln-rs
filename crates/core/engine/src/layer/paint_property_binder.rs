@@ -900,6 +900,9 @@ pub struct PaintAttributes {
     /// ([`MeshDesc::vertices`](crate::draw::MeshDesc::vertices), or
     /// `instances` for a draw of instances); `None` where it reads none.
     pub vertices: Option<VertexBinding>,
+    /// Additional bounded-stride vertex bindings for keyed map paint properties
+    /// selected by a draw.
+    pub extra_vertices: Vec<VertexBinding>,
     pub uniforms: Uniforms,
 }
 
@@ -908,6 +911,11 @@ impl PaintAttributes {
     #[must_use]
     pub fn buffer(&self) -> Option<&VertexBuffer> {
         self.vertices.as_ref().map(|binding| &binding.buffer)
+    }
+
+    /// Every vertex binding carried by these paint attributes.
+    pub fn bindings(&self) -> impl Iterator<Item = &VertexBinding> {
+        self.vertices.iter().chain(&self.extra_vertices)
     }
 }
 
@@ -948,7 +956,7 @@ pub fn paint_attributes(
         debug_assert_eq!(vertices.count() / buffer.stride.max(1), buffer.vertex_count);
         VertexBinding::new(vertices, buffer.stride as u32, read)
     });
-    PaintAttributes { vertices, uniforms }
+    PaintAttributes { vertices, extra_vertices: Vec::new(), uniforms }
 }
 
 /// A layer type's binders of its data-driven paint properties, one per
@@ -976,8 +984,15 @@ pub trait PaintBinders: Clone + Send + mln_wire::Wire + 'static {
     /// of the features of `layer`.
     fn feature_state(&mut self, states: &crate::layer::bucket::FeatureStates, layer: &TileLayer<'_>);
 
-    /// Whether a feature state change rewrites the values.
+    /// Whether a feature state change rewrites any of the binder's values.
     fn depends_on_feature_state(&self) -> bool;
+
+    /// Visits every paint vertex buffer owned by these binders, paired with
+    /// whether that stream depends on feature state.
+    fn visit_vertices_mut(&mut self, mut f: impl FnMut(&mut InterleavedVertexBuffer, bool)) {
+        let depends = self.depends_on_feature_state();
+        f(self.vertices_mut(), depends);
+    }
 }
 
 /// A set of binders `P` for each layer of a layout's group, which their

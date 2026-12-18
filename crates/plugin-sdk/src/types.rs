@@ -16,10 +16,19 @@ impl Color {
     pub const BLACK: Self = Self::rgba(0.0, 0.0, 0.0, 1.0);
     pub const WHITE: Self = Self::rgba(1.0, 1.0, 1.0, 1.0);
     pub const TRANSPARENT: Self = Self::rgba(0.0, 0.0, 0.0, 0.0);
+    /// Sentinel representing an absent color (for example, the per-entry
+    /// fallback of an optional color map property).
+    pub const NONE: Self = Self::rgba(f32::MIN, 0.0, 0.0, 0.0);
 
     #[must_use]
     pub const fn rgba(r: f32, g: f32, b: f32, a: f32) -> Self {
         Self { r, g, b, a }
+    }
+
+    /// Returns `true` when this color is [`Color::NONE`].
+    #[must_use]
+    pub const fn is_none(self) -> bool {
+        self.r == f32::MIN
     }
 
     /// Converts this straight extended-sRGB color into clipped premultiplied

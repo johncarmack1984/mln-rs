@@ -13,6 +13,7 @@ pub mod evaluated;
 pub mod evaluation;
 pub mod expression;
 pub mod function;
+pub mod map;
 pub mod set;
 pub mod stage;
 #[doc(hidden)]

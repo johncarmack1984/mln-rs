@@ -686,6 +686,39 @@ mod native {
     }
 }
 
+fn scalar_default_from_json<'a>(
+    default: &'a PropertyDefaultJson,
+    variants: &'a [&'a str],
+) -> Result<SdkPropertyDefault<'a>, Error> {
+    match default {
+        PropertyDefaultJson::Float { value } => Ok(SdkPropertyDefault::Float(*value)),
+        PropertyDefaultJson::Bool { value } => Ok(SdkPropertyDefault::Bool(*value)),
+        PropertyDefaultJson::Color { r, g, b, a, none } => {
+            Ok(SdkPropertyDefault::Color(if *none { SdkColor::NONE } else { SdkColor::rgba(*r, *g, *b, *a) }))
+        }
+        PropertyDefaultJson::Vec2 { x, y } => Ok(SdkPropertyDefault::Vec2(SdkVec2::new(*x, *y))),
+        PropertyDefaultJson::LatLng { latitude, longitude } => {
+            Ok(SdkPropertyDefault::LatLng(SdkLatLng::new(*latitude, *longitude)))
+        }
+        PropertyDefaultJson::RotationDegrees { value } => Ok(SdkPropertyDefault::RotationDegrees(*value)),
+        PropertyDefaultJson::String { value } => Ok(SdkPropertyDefault::String(value)),
+        PropertyDefaultJson::Enum { default_index, .. } => {
+            Ok(SdkPropertyDefault::Enum { variants, default_index: *default_index })
+        }
+        PropertyDefaultJson::Resource { default_url, usage: raw_usage, kind } => {
+            let mut usage = SdkResourceUse::NONE;
+            for flag in raw_usage {
+                match flag {
+                    ResourceUseFlagJson::Draw => usage |= SdkResourceUse::DRAW,
+                    ResourceUseFlagJson::Layout => usage |= SdkResourceUse::LAYOUT,
+                }
+            }
+            Ok(SdkPropertyDefault::Resource { default_url, usage, kind: *kind })
+        }
+        PropertyDefaultJson::Map { .. } => Err(Error::invalid_argument("nested map properties are not supported")),
+    }
+}
+
 fn validate_layer_type(desc: &LayerDescJson) -> Result<ValidatedLayerDesc, Error> {
     let input = match desc.input {
         LayerInputJson::Frame => SdkLayerInput::Frame,
@@ -712,44 +745,39 @@ fn validate_layer_type(desc: &LayerDescJson) -> Result<ValidatedLayerDesc, Error
         .iter()
         .map(|p| match &p.default {
             PropertyDefaultJson::Enum { variants, .. } => variants.iter().map(String::as_str).collect(),
+            PropertyDefaultJson::Map { value } => match value.as_ref() {
+                PropertyDefaultJson::Enum { variants, .. } => variants.iter().map(String::as_str).collect(),
+                _ => Vec::new(),
+            },
             _ => Vec::new(),
         })
         .collect();
+
+    let map_inners: Vec<Option<SdkPropertyDefault<'_>>> = desc
+        .properties
+        .iter()
+        .zip(&enum_variants)
+        .map(|(p, variants)| match &p.default {
+            PropertyDefaultJson::Map { value } => scalar_default_from_json(value, variants).map(Some),
+            _ => Ok(None),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
 
     let properties: Vec<SdkPropertyDesc<'_>> = desc
         .properties
         .iter()
         .zip(&enum_variants)
-        .map(|(p, variants)| {
+        .zip(&map_inners)
+        .map(|((p, variants), map_inner)| {
             let scope = match p.scope {
                 PropertyScopeJson::Paint => SdkPropertyScope::Paint,
                 PropertyScopeJson::Layout => SdkPropertyScope::Layout,
             };
-            let default = match &p.default {
-                PropertyDefaultJson::Float { value } => SdkPropertyDefault::Float(*value),
-                PropertyDefaultJson::Bool { value } => SdkPropertyDefault::Bool(*value),
-                PropertyDefaultJson::Color { r, g, b, a } => SdkPropertyDefault::Color(SdkColor::rgba(*r, *g, *b, *a)),
-                PropertyDefaultJson::Vec2 { x, y } => SdkPropertyDefault::Vec2(SdkVec2::new(*x, *y)),
-                PropertyDefaultJson::LatLng { latitude, longitude } => {
-                    SdkPropertyDefault::LatLng(SdkLatLng::new(*latitude, *longitude))
-                }
-                PropertyDefaultJson::RotationDegrees { value } => SdkPropertyDefault::RotationDegrees(*value),
-                PropertyDefaultJson::String { value } => SdkPropertyDefault::String(value),
-                PropertyDefaultJson::Enum { default_index, .. } => {
-                    SdkPropertyDefault::Enum { variants, default_index: *default_index }
-                }
-                PropertyDefaultJson::Resource { default_url, usage: raw_usage, kind } => {
-                    let mut usage = SdkResourceUse::NONE;
-                    for flag in raw_usage {
-                        match flag {
-                            ResourceUseFlagJson::Draw => usage |= SdkResourceUse::DRAW,
-                            ResourceUseFlagJson::Layout => usage |= SdkResourceUse::LAYOUT,
-                        }
-                    }
-                    SdkPropertyDefault::Resource { default_url, usage, kind: *kind }
-                }
+            let default = match map_inner {
+                Some(inner) => SdkPropertyDefault::Map(inner),
+                None => scalar_default_from_json(&p.default, variants)?,
             };
-            SdkPropertyDesc {
+            Ok(SdkPropertyDesc {
                 name: &p.name,
                 scope,
                 data_driven: p.data_driven,
@@ -757,9 +785,9 @@ fn validate_layer_type(desc: &LayerDescJson) -> Result<ValidatedLayerDesc, Error
                 attribute_name: &p.attribute_name,
                 default,
                 transitions: scope == SdkPropertyScope::Paint && p.effective_transitions(),
-            }
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>, Error>>()?;
 
     let sdk_desc = SdkLayerDesc {
         name: &desc.name,

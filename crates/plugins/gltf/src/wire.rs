@@ -12,6 +12,9 @@ pub(crate) const ALPHA_MODE_BLEND: u8 = 2;
 /// Sentinel [`DecodedPrimitive::image_index`] when a primitive has no base-color texture.
 pub(crate) const NO_IMAGE: u32 = u32::MAX;
 
+/// Sentinel [`DecodedPrimitive::material_name_index`] when a primitive's material is unnamed.
+pub(crate) const NO_MATERIAL_NAME: u32 = u32::MAX;
+
 /// Packed sampler flags in [`DecodedPrimitive::sampler_flags`].
 pub(crate) const SAMPLER_NEAREST: u32 = 1 << 0;
 pub(crate) const SAMPLER_CLAMP_U: u32 = 1 << 1;
@@ -22,6 +25,7 @@ pub(crate) const BUFFER_PRIMITIVES: usize = 0;
 pub(crate) const BUFFER_VERTICES: usize = 1;
 pub(crate) const BUFFER_INDICES: usize = 2;
 pub(crate) const BUFFER_BOUNDS: usize = 3;
+pub(crate) const BUFFER_MATERIAL_NAMES: usize = 4;
 
 /// Local-space vertical and radial bounds of a decoded glTF model in meters
 /// (`+Y` up), used to fit conservative shadow-slab elevations once loaded.
@@ -134,7 +138,8 @@ pub(crate) struct DecodedPrimitive {
     /// Non-zero when `KHR_materials_unlit` is present on the material.
     pub(crate) unlit: u8,
     pub(crate) pad: u8,
-    pub(crate) pad2: u32,
+    /// Index into [`BUFFER_MATERIAL_NAMES`], or [`NO_MATERIAL_NAME`] when unnamed.
+    pub(crate) material_name_index: u32,
 }
 
 impl DecodedPrimitive {
@@ -256,6 +261,43 @@ pub(crate) fn decode_indices(bytes: &[u8]) -> Vec<u16> {
     bytes.as_chunks::<2>().0.iter().map(|chunk| u16::from_le_bytes(*chunk)).collect()
 }
 
+/// Encodes a model's deduplicated material name table into worker buffer 4.
+pub(crate) fn encode_material_names(names: &[String]) -> Vec<u8> {
+    let total: usize = 4 + names.iter().map(|n| 4 + n.len()).sum::<usize>();
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(&(names.len() as u32).to_le_bytes());
+    for name in names {
+        out.extend_from_slice(&(name.len() as u32).to_le_bytes());
+        out.extend_from_slice(name.as_bytes());
+    }
+    out
+}
+
+/// Decodes a model's material name table from worker buffer 4 safely.
+/// Returns an empty vector if `bytes` is malformed or truncated.
+pub(crate) fn decode_material_names(bytes: &[u8]) -> Vec<String> {
+    let Some((header, mut rest)) = bytes.split_at_checked(4) else {
+        return Vec::new();
+    };
+    let count = u32::from_le_bytes([header[0], header[1], header[2], header[3]]) as usize;
+    let mut out = Vec::with_capacity(count.min(rest.len() / 4));
+    for _ in 0..count {
+        let Some((len_bytes, after_len)) = rest.split_at_checked(4) else {
+            return Vec::new();
+        };
+        let len = u32::from_le_bytes([len_bytes[0], len_bytes[1], len_bytes[2], len_bytes[3]]) as usize;
+        let Some((str_bytes, after_str)) = after_len.split_at_checked(len) else {
+            return Vec::new();
+        };
+        let Ok(name) = core::str::from_utf8(str_bytes) else {
+            return Vec::new();
+        };
+        out.push(name.to_owned());
+        rest = after_str;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -314,7 +356,7 @@ mod tests {
             double_sided: 1,
             unlit: 0,
             pad: 0,
-            pad2: 0,
+            material_name_index: NO_MATERIAL_NAME,
         };
         let sampler = prim.sampler_state();
         assert_eq!(sampler.filter, TextureFilter::Nearest);
@@ -322,5 +364,16 @@ mod tests {
         assert_eq!(sampler.wrap_v, TextureWrap::Repeat);
         let bytes = bytemuck::bytes_of(&prim);
         assert_eq!(decode_primitives(bytes), vec![prim]);
+    }
+
+    #[test]
+    fn material_names_round_trip_and_reject_malformed() {
+        let names = vec!["body".to_owned(), "glass".to_owned(), "trim-accent".to_owned()];
+        let encoded = encode_material_names(&names);
+        assert_eq!(decode_material_names(&encoded), names);
+        assert_eq!(decode_material_names(&encode_material_names(&[])), Vec::<String>::new());
+        assert_eq!(decode_material_names(&[]), Vec::<String>::new());
+        assert_eq!(decode_material_names(&[1, 0, 0, 0, 10, 0, 0, 0, b'a']), Vec::<String>::new());
+        assert_eq!(decode_material_names(&[1, 0, 0, 0, 2, 0, 0, 0, 0xFF, 0xFE]), Vec::<String>::new());
     }
 }

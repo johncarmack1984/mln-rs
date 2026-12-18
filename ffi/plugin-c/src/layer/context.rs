@@ -140,9 +140,18 @@ impl AbiEvaluatedLayer {
     }
 
     fn query_paint(&self, slot: u32, query: EvaluatedPaintQuery) -> Result<PropertyValueReply> {
+        self.query_paint_with_payload(slot, query, &[])
+    }
+
+    fn query_paint_with_payload(
+        &self,
+        slot: u32,
+        query: EvaluatedPaintQuery,
+        payload: &[u8],
+    ) -> Result<PropertyValueReply> {
         let req = EvaluatedPaintReq { slot, query };
         let (reply, _): (PropertyValueReply, _) =
-            self.host.call_wire(HostOp::EvaluatedLayerPaint, self.handle, &req, &[])?;
+            self.host.call_wire(HostOp::EvaluatedLayerPaint, self.handle, &req, payload)?;
         Ok(reply)
     }
 }
@@ -228,6 +237,116 @@ impl EvaluatedLayerBackend for AbiEvaluatedLayer {
         match self.query_paint(slot, EvaluatedPaintQuery::Enum)? {
             PropertyValueReply::Enum(v) => Ok(v),
             _ => Err(Error::native("unexpected reply type for paint_enum")),
+        }
+    }
+
+    fn paint_map_keys(&self, slot: u32) -> Result<Vec<String>> {
+        match self.query_paint(slot, EvaluatedPaintQuery::MapKeys)? {
+            PropertyValueReply::StringList(keys) => Ok(keys),
+            _ => Err(Error::native("unexpected reply type for paint_map_keys")),
+        }
+    }
+
+    fn paint_map_is_constant(&self, slot: u32, key: &str) -> bool {
+        matches!(
+            self.query_paint_with_payload(slot, EvaluatedPaintQuery::MapIsConstant, key.as_bytes()),
+            Ok(PropertyValueReply::Bool(true))
+        )
+    }
+
+    fn paint_map_f32(&self, slot: u32, key: &str) -> Result<Option<f32>> {
+        match self.query_paint_with_payload(
+            slot,
+            EvaluatedPaintQuery::MapEntry(LayoutValueKind::F32),
+            key.as_bytes(),
+        )? {
+            PropertyValueReply::None => Ok(None),
+            PropertyValueReply::F32(v) => Ok(Some(v)),
+            _ => Err(Error::native("unexpected reply type for paint_map_f32")),
+        }
+    }
+
+    fn paint_map_bool(&self, slot: u32, key: &str) -> Result<Option<bool>> {
+        match self.query_paint_with_payload(
+            slot,
+            EvaluatedPaintQuery::MapEntry(LayoutValueKind::Bool),
+            key.as_bytes(),
+        )? {
+            PropertyValueReply::None => Ok(None),
+            PropertyValueReply::Bool(v) => Ok(Some(v)),
+            _ => Err(Error::native("unexpected reply type for paint_map_bool")),
+        }
+    }
+
+    fn paint_map_color(&self, slot: u32, key: &str) -> Result<Option<Color>> {
+        match self.query_paint_with_payload(
+            slot,
+            EvaluatedPaintQuery::MapEntry(LayoutValueKind::Color),
+            key.as_bytes(),
+        )? {
+            PropertyValueReply::None => Ok(None),
+            PropertyValueReply::Color(c) => Ok(Some(color_from_wire(c))),
+            _ => Err(Error::native("unexpected reply type for paint_map_color")),
+        }
+    }
+
+    fn paint_map_vec2(&self, slot: u32, key: &str) -> Result<Option<Vec2>> {
+        match self.query_paint_with_payload(
+            slot,
+            EvaluatedPaintQuery::MapEntry(LayoutValueKind::Vec2),
+            key.as_bytes(),
+        )? {
+            PropertyValueReply::None => Ok(None),
+            PropertyValueReply::Vec2(v) => Ok(Some(vec2_from_wire(v))),
+            _ => Err(Error::native("unexpected reply type for paint_map_vec2")),
+        }
+    }
+
+    fn paint_map_lat_lng(&self, slot: u32, key: &str) -> Result<Option<LatLng>> {
+        match self.query_paint_with_payload(
+            slot,
+            EvaluatedPaintQuery::MapEntry(LayoutValueKind::LatLng),
+            key.as_bytes(),
+        )? {
+            PropertyValueReply::None => Ok(None),
+            PropertyValueReply::LatLng(ll) => Ok(Some(lat_lng_from_wire(ll))),
+            _ => Err(Error::native("unexpected reply type for paint_map_lat_lng")),
+        }
+    }
+
+    fn paint_map_rotation_degrees(&self, slot: u32, key: &str) -> Result<Option<f32>> {
+        match self.query_paint_with_payload(
+            slot,
+            EvaluatedPaintQuery::MapEntry(LayoutValueKind::RotationDegrees),
+            key.as_bytes(),
+        )? {
+            PropertyValueReply::None => Ok(None),
+            PropertyValueReply::F32(v) => Ok(Some(v)),
+            _ => Err(Error::native("unexpected reply type for paint_map_rotation_degrees")),
+        }
+    }
+
+    fn paint_map_string(&self, slot: u32, key: &str) -> Result<Option<String>> {
+        match self.query_paint_with_payload(
+            slot,
+            EvaluatedPaintQuery::MapEntry(LayoutValueKind::String),
+            key.as_bytes(),
+        )? {
+            PropertyValueReply::None => Ok(None),
+            PropertyValueReply::String(s) => Ok(Some(s)),
+            _ => Err(Error::native("unexpected reply type for paint_map_string")),
+        }
+    }
+
+    fn paint_map_enum(&self, slot: u32, key: &str) -> Result<Option<u32>> {
+        match self.query_paint_with_payload(
+            slot,
+            EvaluatedPaintQuery::MapEntry(LayoutValueKind::Enum),
+            key.as_bytes(),
+        )? {
+            PropertyValueReply::None => Ok(None),
+            PropertyValueReply::Enum(v) => Ok(Some(v)),
+            _ => Err(Error::native("unexpected reply type for paint_map_enum")),
         }
     }
 
@@ -640,6 +759,21 @@ impl TileGeometryBackend for AbiTileGeometry {
             .unwrap_or(0.0)
     }
 
+    fn binder_map_interpolation_factor(&self, layer_id: &str, paint_slot: u32, key: &str, zoom: f32) -> f32 {
+        let mut req_buf = ScratchBuf::take();
+        if encode_binder_interp_req_into(req_buf.vec_mut(), layer_id, paint_slot, zoom).is_err() {
+            return 0.0;
+        }
+        let Ok(payload) = mln_plugin_abi::encode_wire(&key.to_owned()) else {
+            return 0.0;
+        };
+        self.host
+            .call_with(HostOp::TileGeometryBinderInterpolationFactor, self.handle, &req_buf, &payload, |reply, _| {
+                mln_plugin_abi::decode_wire::<f32>(reply).map_err(abi_err)
+            })
+            .unwrap_or(0.0)
+    }
+
     fn binder_statistics_max_f32(&self, layer_id: &str, paint_slot: u32) -> Option<f32> {
         let req = BinderStatsReq { layer_id: layer_id.to_owned(), paint_slot };
         let (v, _) = self
@@ -720,11 +854,26 @@ impl TileBackend for AbiTile {
     }
 
     fn paint_attributes(&self, res: &mut Resources<'_>, evaluated: EvaluatedLayer<'_>) -> Option<PaintAttributes> {
+        self.paint_attributes_with_keys(res, evaluated, &[])
+    }
+
+    fn paint_attributes_with_keys(
+        &self,
+        res: &mut Resources<'_>,
+        evaluated: EvaluatedLayer<'_>,
+        keys: &[(u32, &str)],
+    ) -> Option<PaintAttributes> {
         let resources_handle = downcast_resources(res).ok()?;
         let evaluated_handle = downcast_evaluated(evaluated).ok()?;
         let req = TilePaintAttributesReq { resources_handle, evaluated_handle };
+        let payload = if keys.is_empty() {
+            Vec::new()
+        } else {
+            let map_keys: Vec<(u32, String)> = keys.iter().map(|&(s, k)| (s, k.to_owned())).collect();
+            mln_plugin_abi::encode_wire(&map_keys).ok()?
+        };
         let (handle_opt, _): (Option<u64>, _) =
-            self.host.call_wire(HostOp::TilePaintAttributes, self.handle, &req, &[]).ok()?;
+            self.host.call_wire(HostOp::TilePaintAttributes, self.handle, &req, &payload).ok()?;
         let handle = handle_opt.filter(|&h| h != 0)?;
         Some(PaintAttributes::from_handle(Box::new(AbiPaintAttributes { host: self.host, handle })))
     }

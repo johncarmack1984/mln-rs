@@ -82,3 +82,33 @@ fn validate_layer_desc_rejects_invalid_resource_properties() {
     let desc = LayerDesc { properties: &[paint_transitions], ..LayerDesc::new("test", LayerInput::GeometryTiles) };
     assert!(validate_layer_desc(&desc).is_err());
 }
+
+#[test]
+fn validate_layer_desc_rejects_invalid_map_properties() {
+    use mln_plugin::{LayerDesc, LayerInput, PropertyDefault, PropertyDesc, ResourceUse};
+
+    use crate::plugin::validate_layer_desc;
+
+    let float_default = PropertyDefault::Float(1.0);
+    let map_default = PropertyDefault::Map(&float_default);
+    let nested_default = PropertyDefault::Map(&map_default);
+    let res_default = PropertyDefault::Resource { default_url: "", usage: ResourceUse::DRAW, kind: 0 };
+    let res_map_default = PropertyDefault::Map(&res_default);
+
+    let layout_map = PropertyDesc::layout("m", map_default);
+    let desc = LayerDesc { properties: &[layout_map], ..LayerDesc::new("test", LayerInput::GeometryTiles) };
+    assert!(validate_layer_desc(&desc).is_err());
+
+    let mut paint_lays_out_map = PropertyDesc::paint("m", map_default);
+    paint_lays_out_map.paint_lays_out = true;
+    let desc = LayerDesc { properties: &[paint_lays_out_map], ..LayerDesc::new("test", LayerInput::GeometryTiles) };
+    assert!(validate_layer_desc(&desc).is_err());
+
+    let nested_map = PropertyDesc::paint("m", nested_default);
+    let desc = LayerDesc { properties: &[nested_map], ..LayerDesc::new("test", LayerInput::GeometryTiles) };
+    assert!(validate_layer_desc(&desc).is_err());
+
+    let res_map = PropertyDesc::paint("m", res_map_default);
+    let desc = LayerDesc { properties: &[res_map], ..LayerDesc::new("test", LayerInput::GeometryTiles) };
+    assert!(validate_layer_desc(&desc).is_err());
+}

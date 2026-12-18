@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use rstest::rstest;
+
 use super::*;
 use crate::feature::{PropertyMap, Value};
 use crate::property::set::TransitionableValue;
@@ -613,4 +615,336 @@ fn transitions_disabled_snaps_immediately_and_reports_content_elevation() {
     // `smooth-val` interpolates to ~50 at midpoint.
     let smooth_mid = eval_mid.get(1).and_then(DynamicEvaluated::uniform_float).unwrap();
     assert!((smooth_mid - 50.0).abs() < 1.0, "expected midpoint near 50, got {smooth_mid}");
+}
+
+fn map_layer_type() -> DynamicStyleLayerType {
+    DynamicStyleLayerType::new(DynamicLayerDesc {
+        info: LayerTypeInfo::borrowed("test:color-map", SourceKind::Geometry, true),
+        properties: vec![
+            DynamicPropertyDesc {
+                name: Cow::Borrowed("part-colors"),
+                scope: PropertyScope::Paint,
+                data_driven: true,
+                default: DynamicDefault::Map(Box::new(DynamicDefault::Color(Color::NONE))),
+                attribute: Some("part_color"),
+                paint_lays_out: false,
+                resource: None,
+                transitions: true,
+            },
+            DynamicPropertyDesc {
+                name: Cow::Borrowed("part-opacity"),
+                scope: PropertyScope::Paint,
+                data_driven: true,
+                default: DynamicDefault::Map(Box::new(DynamicDefault::Float(1.0))),
+                attribute: Some("part_opacity"),
+                paint_lays_out: false,
+                resource: None,
+                transitions: true,
+            },
+            DynamicPropertyDesc {
+                name: Cow::Borrowed("part-mode"),
+                scope: PropertyScope::Paint,
+                data_driven: false,
+                default: DynamicDefault::Map(Box::new(enum_default(&["flat", "lit"], 1))),
+                attribute: None,
+                paint_lays_out: false,
+                resource: None,
+                transitions: false,
+            },
+        ],
+        reports_content_elevation: false,
+    })
+    .unwrap()
+}
+
+const MAP_STYLE_A: &str = r##"{
+    "version": 8,
+    "sources": {},
+    "layers": [{
+        "id": "l",
+        "type": "test:color-map",
+        "source": "s",
+        "paint": {
+            "part-colors": {
+                "body": "#ff0000",
+                "glass": "rgba(0, 0, 255, 0.5)",
+                "trim": ["get", "trim_color"],
+                "accent": ["to-color", ["global-state", "accent"]],
+                "ignored": null
+            },
+            "part-opacity": {
+                "glass": 1.0,
+                "fade": 0.2
+            },
+            "part-mode": {
+                "top": "flat"
+            }
+        }
+    }]
+}"##;
+
+const MAP_STYLE_B_CONST_EDIT: &str = r##"{
+    "version": 8,
+    "sources": {},
+    "layers": [{
+        "id": "l",
+        "type": "test:color-map",
+        "source": "s",
+        "paint": {
+            "part-colors": {
+                "body": "#0000ff",
+                "trim": ["get", "trim_color"],
+                "added": "#00ff00"
+            },
+            "part-opacity": {
+                "glass": 1.0
+            }
+        }
+    }]
+}"##;
+
+#[rstest]
+#[case::layout_scope(PropertyScope::Layout, DynamicDefault::Color(Color::NONE), false)]
+#[case::nested_map(PropertyScope::Paint, DynamicDefault::Map(Box::new(DynamicDefault::Float(1.0))), false)]
+#[case::paint_lays_out(PropertyScope::Paint, DynamicDefault::Float(1.0), true)]
+fn map_descriptor_rejects_invalid_configurations(
+    #[case] scope: PropertyScope,
+    #[case] inner_default: DynamicDefault,
+    #[case] paint_lays_out: bool,
+) {
+    let err = DynamicStyleLayerType::new(DynamicLayerDesc {
+        info: LayerTypeInfo::borrowed("test:bad-map", SourceKind::Geometry, true),
+        properties: vec![DynamicPropertyDesc {
+            name: Cow::Borrowed("bad-map"),
+            scope,
+            data_driven: false,
+            default: DynamicDefault::Map(Box::new(inner_default)),
+            attribute: None,
+            paint_lays_out,
+            resource: None,
+            transitions: false,
+        }],
+        reports_content_elevation: false,
+    })
+    .unwrap_err();
+    assert!(matches!(err, DynamicLayerError::InvalidMapProperty { .. }));
+}
+
+#[rstest]
+#[case::non_object("part-colors", serde_json::json!("#ff0000"), "object")]
+#[case::invalid_entry_value("part-colors", serde_json::json!({"body": 123}), "body")]
+#[case::invalid_enum_variant("part-mode", serde_json::json!({"top": "bogus"}), "bogus")]
+fn map_property_rejects_invalid_values(
+    #[case] prop_name: &str,
+    #[case] value: serde_json::Value,
+    #[case] expected_substr: &str,
+) {
+    let layer_type = map_layer_type();
+    let registry = registry_with(&layer_type);
+    let style = Style::from_json(
+        &registry,
+        r##"{"version":8,"sources":{},"layers":[{"id":"l","type":"test:color-map","source":"s","paint":{"part-colors":"#ff0000"}}]}"##,
+    )
+    .unwrap();
+    let mut layer = style.layer("l").unwrap().clone();
+    assert_eq!(layer.style().property("part-colors").kind(), Kind::Undefined);
+
+    let err = layer
+        .set_property(prop_name, &Convertible::from(&value), Some(PropertyScope::Paint))
+        .expect("invalid map property value must fail");
+    assert!(err.message.contains(expected_substr), "unexpected error: {}", err.message);
+}
+
+#[test]
+fn map_property_layout_diff_tracks_only_data_driven_entries() {
+    let layer_type = map_layer_type();
+    let registry = registry_with(&layer_type);
+    let json_c_dd_edit = r##"{
+        "version": 8,
+        "sources": {},
+        "layers": [{
+            "id": "l",
+            "type": "test:color-map",
+            "source": "s",
+            "paint": {
+                "part-colors": {
+                    "body": "#0000ff",
+                    "trim": ["get", "other_trim"]
+                }
+            }
+        }]
+    }"##;
+
+    let style_a = Style::from_json(&registry, MAP_STYLE_A).unwrap();
+    let style_b = Style::from_json(&registry, MAP_STYLE_B_CONST_EDIT).unwrap();
+    let style_c = Style::from_json(&registry, json_c_dd_edit).unwrap();
+    let dyn_a = DynamicLayerStyle::recover(style_a.layer("l").unwrap().style()).unwrap();
+    let dyn_b = DynamicLayerStyle::recover(style_b.layer("l").unwrap().style()).unwrap();
+    let dyn_c = DynamicLayerStyle::recover(style_c.layer("l").unwrap().style()).unwrap();
+
+    assert!(!dyn_a.layout_difference(&*dyn_b));
+    assert!(dyn_b.layout_difference(&*dyn_c));
+}
+
+#[test]
+fn map_property_serialization_omits_null_entries() {
+    let layer_type = map_layer_type();
+    let registry = registry_with(&layer_type);
+    let style = Style::from_json(&registry, MAP_STYLE_A).unwrap();
+    let dyn_a = DynamicLayerStyle::recover(style.layer("l").unwrap().style()).unwrap();
+
+    let prop = dyn_a.property("part-colors");
+    assert_eq!(prop.kind(), Kind::Expression);
+    let Value::Object(obj) = prop.value() else {
+        panic!("expected object StyleProperty");
+    };
+    assert!(obj.contains_key("body"));
+    assert!(obj.contains_key("glass"));
+    assert!(obj.contains_key("trim"));
+    assert!(!obj.contains_key("ignored"));
+}
+
+#[test]
+fn map_property_evaluates_color_float_enum_and_global_state() {
+    let layer_type = map_layer_type();
+    let registry = registry_with(&layer_type);
+    let style = Style::from_json(&registry, MAP_STYLE_A).unwrap();
+    let dyn_a = DynamicLayerStyle::recover(style.layer("l").unwrap().style()).unwrap();
+
+    let t0 = Instant::now();
+    let default_eval = layer_type.default_evaluated_paint();
+    let mut uneval = dyn_a.untransitioned_paint();
+    let eval_t0 = uneval.evaluate_with_previous(&layer_type, &eval_params(t0), &default_eval);
+
+    let colors_t0 = eval_t0.get(0).unwrap().as_map().unwrap();
+    assert_eq!(colors_t0.constant_color("body"), Some(Color::red()));
+    assert_eq!(colors_t0.constant_color("glass"), Some(Color::rgba(0.0, 0.0, 1.0, 0.5)));
+    assert_eq!(colors_t0.constant_color("trim"), None);
+    assert!(!colors_t0.is_key_constant("trim"));
+    assert!(colors_t0.is_key_constant("body"));
+    assert!(colors_t0.is_key_constant("missing"));
+    assert_eq!(colors_t0.constant_color("accent"), None);
+    assert_eq!(colors_t0.keys(), vec!["body", "glass", "trim"]);
+
+    let opacity_t0 = eval_t0.get(1).unwrap().as_map().unwrap();
+    assert_eq!(opacity_t0.constant_float("glass"), Some(1.0));
+    assert_eq!(opacity_t0.constant_float("fade"), Some(0.2));
+    assert_eq!(opacity_t0.constant_float("missing"), None);
+    assert_eq!(opacity_t0.keys(), vec!["fade", "glass"]);
+    assert_eq!(eval_t0.get(2).unwrap().as_map().unwrap().constant_str("top"), Some("flat"));
+    assert_eq!(eval_t0.constants_mask(&layer_type), 0b10);
+
+    let mut gs_params = eval_params(t0);
+    let mut gs = crate::expression::GlobalStateMap::new();
+    gs.insert("accent".to_owned(), Value::String("#00ff00".to_owned()));
+    gs_params.global_state = Some(Arc::new(gs));
+    gs_params.global_state_changed = true;
+    gs_params.changed_global_state_keys = Some(Arc::new(VecSet::from_iter(["accent".to_owned()])));
+    let eval_gs = uneval.evaluate_with_previous(&layer_type, &gs_params, &eval_t0);
+    assert_eq!(eval_gs.get(0).unwrap().as_map().unwrap().constant_color("accent"), Some(Color::green()));
+}
+
+#[test]
+fn map_property_per_key_constancy_tracks_individual_key_flips() {
+    let layer_type = map_layer_type();
+    let registry = registry_with(&layer_type);
+    let json_d_extra_dd = r#"{
+        "version": 8,
+        "sources": {},
+        "layers": [{
+            "id": "l",
+            "type": "test:color-map",
+            "source": "s",
+            "paint": {
+                "part-colors": {
+                    "body": ["get", "body_color"],
+                    "trim": ["get", "trim_color"]
+                }
+            }
+        }]
+    }"#;
+
+    let style_a = Style::from_json(&registry, MAP_STYLE_A).unwrap();
+    let style_b = Style::from_json(&registry, MAP_STYLE_B_CONST_EDIT).unwrap();
+    let style_d = Style::from_json(&registry, json_d_extra_dd).unwrap();
+    let dyn_a = DynamicLayerStyle::recover(style_a.layer("l").unwrap().style()).unwrap();
+    let dyn_b = DynamicLayerStyle::recover(style_b.layer("l").unwrap().style()).unwrap();
+    let dyn_d = DynamicLayerStyle::recover(style_d.layer("l").unwrap().style()).unwrap();
+
+    let t0 = Instant::now();
+    let default_eval = layer_type.default_evaluated_paint();
+    let eval_a = dyn_a.untransitioned_paint().evaluate_with_previous(&layer_type, &eval_params(t0), &default_eval);
+    let eval_b = dyn_b.untransitioned_paint().evaluate_with_previous(&layer_type, &eval_params(t0), &default_eval);
+    let eval_d = dyn_d.untransitioned_paint().evaluate_with_previous(&layer_type, &eval_params(t0), &default_eval);
+
+    assert_eq!(eval_a.constants_mask(&layer_type), eval_b.constants_mask(&layer_type));
+    assert_eq!(eval_a.constants_mask(&layer_type), eval_d.constants_mask(&layer_type));
+    assert!(eval_a.has_same_constants(&layer_type, &eval_b));
+    assert!(!eval_a.has_same_constants(&layer_type, &eval_d));
+}
+
+#[test]
+fn map_property_transitions_interpolate_and_snap_per_key() {
+    let layer_type = map_layer_type();
+    let registry = registry_with(&layer_type);
+    let style_a = Style::from_json(&registry, MAP_STYLE_A).unwrap();
+    let style_b = Style::from_json(&registry, MAP_STYLE_B_CONST_EDIT).unwrap();
+    let dyn_a = DynamicLayerStyle::recover(style_a.layer("l").unwrap().style()).unwrap();
+    let dyn_b = DynamicLayerStyle::recover(style_b.layer("l").unwrap().style()).unwrap();
+
+    let t0 = Instant::now();
+    let default_eval = layer_type.default_evaluated_paint();
+    let mut uneval = dyn_a.untransitioned_paint();
+    let eval_t0 = uneval.evaluate_with_previous(&layer_type, &eval_params(t0), &default_eval);
+
+    let trans_params = TransitionParameters {
+        now: Some(t0),
+        transition: PropertyTransition::with_duration(Duration::from_millis(1000)),
+        easing: None,
+        global_state_change: None,
+    };
+    let mut transitioned = dyn_b.transitioned_paint(&trans_params, uneval);
+    assert!(transitioned.has_transition());
+
+    let eval_mid =
+        transitioned.evaluate_with_previous(&layer_type, &eval_params(t0 + Duration::from_millis(500)), &eval_t0);
+    let body_mid = eval_mid.get(0).unwrap().as_map().unwrap().constant_color("body").unwrap();
+    let [r, _, b, _] = body_mid.straight_rgba();
+    assert!(r > 0.2 && r < 0.8 && b > 0.2 && b < 0.8, "expected midpoint red->blue, got {body_mid:?}");
+    assert_eq!(eval_mid.get(0).unwrap().as_map().unwrap().constant_color("glass"), None);
+    assert_eq!(eval_mid.get(0).unwrap().as_map().unwrap().constant_color("added"), Some(Color::green()));
+    let fade_mid = eval_mid.get(1).unwrap().as_map().unwrap().constant_float("fade").unwrap();
+    assert!((fade_mid - 0.6).abs() < 0.05, "expected fade midpoint ~0.6, got {fade_mid}");
+
+    let eval_end =
+        transitioned.evaluate_with_previous(&layer_type, &eval_params(t0 + Duration::from_millis(1000)), &eval_mid);
+    assert_eq!(eval_end.get(0).unwrap().as_map().unwrap().constant_color("body"), Some(Color::blue()));
+    assert_eq!(eval_end.get(1).unwrap().as_map().unwrap().constant_float("fade"), None);
+    assert_eq!(eval_end.get(1).unwrap().as_map().unwrap().constant_float("glass"), Some(1.0));
+    assert!(!transitioned.has_transition());
+}
+
+#[test]
+fn map_property_style_and_evaluated_paint_round_trip_wire() {
+    let layer_type = map_layer_type();
+    let registry = registry_with(&layer_type);
+    let style = Style::from_json(&registry, MAP_STYLE_A).unwrap();
+    let dyn_a = DynamicLayerStyle::recover(style.layer("l").unwrap().style()).unwrap();
+
+    let t0 = Instant::now();
+    let default_eval = layer_type.default_evaluated_paint();
+    let eval_a = dyn_a.untransitioned_paint().evaluate_with_previous(&layer_type, &eval_params(t0), &default_eval);
+
+    let mut writer = Writer::new();
+    dyn_a.write(&mut writer);
+    eval_a.write(&mut writer);
+    let bytes = writer.finish().unwrap();
+    let mut ctx = &*registry;
+    let mut reader = Reader::new(&bytes).with_context(&mut ctx);
+    let decoded_style = layer_type.read_style(&mut reader).unwrap();
+    let decoded_eval = DynamicEvaluatedPaint::read(&mut reader).unwrap();
+    assert_eq!(reader.rest(), b"");
+    let decoded_dyn = DynamicLayerStyle::recover(&decoded_style).unwrap();
+    assert_eq!(decoded_dyn.paint, dyn_a.paint);
+    assert_eq!(decoded_eval, eval_a);
 }

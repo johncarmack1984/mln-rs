@@ -10,8 +10,8 @@ use mln_plugin::{Error, Result};
 use serde_json::Value;
 
 use crate::wire::{
-    ALPHA_MODE_BLEND, ALPHA_MODE_MASK, ALPHA_MODE_OPAQUE, DecodedPrimitive, ModelVertex, NO_IMAGE, SAMPLER_CLAMP_U,
-    SAMPLER_CLAMP_V, SAMPLER_NEAREST,
+    ALPHA_MODE_BLEND, ALPHA_MODE_MASK, ALPHA_MODE_OPAQUE, DecodedPrimitive, ModelVertex, NO_IMAGE, NO_MATERIAL_NAME,
+    SAMPLER_CLAMP_U, SAMPLER_CLAMP_V, SAMPLER_NEAREST,
 };
 
 const GLB_MAGIC: u32 = 0x4654_6C67; // "glTF"
@@ -48,6 +48,8 @@ pub(crate) struct DecodedModel<'a> {
     pub(crate) primitives: Vec<DecodedPrimitive>,
     /// Deduplicated encoded image slices (PNG/JPEG/WebP) referencing the BIN chunk.
     pub(crate) images: Vec<&'a [u8]>,
+    /// Deduplicated non-empty glTF material names indexed by [`DecodedPrimitive::material_name_index`].
+    pub(crate) material_names: Vec<String>,
 }
 
 /// Parses a binary glTF 2.0 (`.glb`) buffer and bakes the default scene's node
@@ -402,6 +404,8 @@ struct BakeState<'a> {
     source_primitives: usize,
     images: Vec<&'a [u8]>,
     image_map: BTreeMap<usize, u32>,
+    material_names: Vec<String>,
+    material_name_map: BTreeMap<String, u32>,
 }
 
 impl<'a> GltfDoc<'a, '_> {
@@ -443,6 +447,8 @@ impl<'a> GltfDoc<'a, '_> {
             source_primitives: 0,
             images: Vec::new(),
             image_map: BTreeMap::new(),
+            material_names: Vec::new(),
+            material_name_map: BTreeMap::new(),
         };
 
         for root_idx in root_node_indices {
@@ -458,6 +464,7 @@ impl<'a> GltfDoc<'a, '_> {
             indices: state.indices,
             primitives: state.primitives,
             images: state.images,
+            material_names: state.material_names,
         })
     }
 
@@ -810,6 +817,20 @@ impl<'a> GltfDoc<'a, '_> {
             .get("extensions")
             .and_then(Value::as_object)
             .is_some_and(|exts| exts.contains_key("KHR_materials_unlit"));
+        if let Some(name) = mat.get("name").and_then(Value::as_str)
+            && !name.is_empty()
+        {
+            let idx = if let Some(&existing) = state.material_name_map.get(name) {
+                existing
+            } else {
+                let idx = state.material_names.len() as u32;
+                let owned = name.to_owned();
+                state.material_names.push(owned.clone());
+                state.material_name_map.insert(owned, idx);
+                idx
+            };
+            parsed.material_name_index = idx;
+        }
 
         Ok(parsed)
     }
@@ -1117,6 +1138,7 @@ struct ParsedMaterial {
     unlit: bool,
     image_index: u32,
     sampler_flags: u32,
+    material_name_index: u32,
 }
 
 impl Default for ParsedMaterial {
@@ -1130,6 +1152,7 @@ impl Default for ParsedMaterial {
             unlit: false,
             image_index: NO_IMAGE,
             sampler_flags: 0,
+            material_name_index: NO_MATERIAL_NAME,
         }
     }
 }
@@ -1156,7 +1179,7 @@ impl ParsedMaterial {
             double_sided: if self.double_sided { 1 } else { 0 },
             unlit: if self.unlit { 1 } else { 0 },
             pad: 0,
-            pad2: 0,
+            material_name_index: self.material_name_index,
         }
     }
 }
@@ -1819,5 +1842,43 @@ mod tests {
         assert_eq!(decoded.primitives[1].index_count, 6);
         assert_eq!(decoded.primitives[0].unlit, 1);
         assert!(decoded.vertices.iter().any(|v| (v.pos()[1] - 2.0).abs() < 1e-5));
+    }
+
+    #[test]
+    fn extracts_deduplicated_material_names_and_handles_unnamed() {
+        let positions: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let bin: Vec<u8> = bytemuck::cast_slice(&positions).to_vec();
+        let root = json!({
+            "asset": { "version": "2.0" },
+            "scene": 0,
+            "scenes": [{ "nodes": [0] }],
+            "nodes": [{ "mesh": 0 }],
+            "meshes": [{
+                "primitives": [
+                    { "attributes": { "POSITION": 0 }, "material": 0 },
+                    { "attributes": { "POSITION": 0 }, "material": 1 },
+                    { "attributes": { "POSITION": 0 }, "material": 2 },
+                    { "attributes": { "POSITION": 0 }, "material": 3 },
+                    { "attributes": { "POSITION": 0 } }
+                ]
+            }],
+            "materials": [
+                { "name": "body" },
+                { "name": "glass" },
+                { "name": "body" },
+                { "name": "" }
+            ],
+            "buffers": [{ "byteLength": bin.len() }],
+            "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": bin.len() }],
+            "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" }]
+        });
+        let bytes = pack_glb(&root, &bin);
+        let decoded = parse_glb(&bytes).expect("named materials GLB");
+        assert_eq!(decoded.material_names, vec!["body".to_owned(), "glass".to_owned()]);
+        assert_eq!(decoded.primitives[0].material_name_index, 0);
+        assert_eq!(decoded.primitives[1].material_name_index, 1);
+        assert_eq!(decoded.primitives[2].material_name_index, 0);
+        assert_eq!(decoded.primitives[3].material_name_index, NO_MATERIAL_NAME);
+        assert_eq!(decoded.primitives[4].material_name_index, NO_MATERIAL_NAME);
     }
 }

@@ -44,9 +44,8 @@ use crate::draw::projection::{
     TileTransform, camera_relative_projection, globe_extrude_scale, tile_projection_ubo_with_depth,
 };
 use crate::image::image_store::ImageStore;
-use crate::layer::binders::PaintBinders as _;
 use crate::layer::bucket_geometry::{bucket_indexes, bucket_vertices};
-use crate::layer::dynamic::{DynamicBucket, DynamicFrameTile, DynamicTileData, DynamicUpdateCx};
+use crate::layer::dynamic::{DynamicBucket, DynamicFrameTile, DynamicTileData, DynamicUpdateCx, PaintVertexCache};
 use crate::layer::layer_drawing::TileMap;
 use crate::layer::layer_resource::PaintResources;
 use crate::layer::render_layer::Evaluation;
@@ -408,6 +407,13 @@ impl TileGeometryBackend for EngineTileGeometry<'_> {
         self.inner.binders.get(layer_id).map_or(0.0, |b| b.interpolation_factor(slot, zoom))
     }
 
+    fn binder_map_interpolation_factor(&self, layer_id: &str, paint_slot: u32, key: &str, zoom: f32) -> f32 {
+        let Ok(slot) = u16::try_from(paint_slot) else {
+            return 0.0;
+        };
+        self.inner.binders.get(layer_id).map_or(0.0, |b| b.map_interpolation_factor(slot, key, zoom))
+    }
+
     fn binder_statistics_max_f32(&self, layer_id: &str, paint_slot: u32) -> Option<f32> {
         let slot = u16::try_from(paint_slot).ok()?;
         let binder = self.inner.binders.get(layer_id)?;
@@ -418,6 +424,7 @@ impl TileGeometryBackend for EngineTileGeometry<'_> {
 pub(super) struct EngineTile<'a> {
     pub(super) inner: DynamicFrameTile<'a>,
     pub(super) bucket: Option<EngineTileGeometry<'a>>,
+    paint_vertices: PaintVertexCache,
 }
 
 impl<'a> EngineTile<'a> {
@@ -426,7 +433,7 @@ impl<'a> EngineTile<'a> {
             DynamicTileData::Geometry { bucket, .. } => Some(EngineTileGeometry { inner: bucket }),
             _ => None,
         };
-        Self { inner, bucket }
+        Self { inner, bucket, paint_vertices: PaintVertexCache::default() }
     }
 }
 
@@ -474,24 +481,31 @@ impl TileBackend for EngineTile<'_> {
         res: &mut PluginResources<'_>,
         evaluated: EvaluatedLayer<'_>,
     ) -> Option<PluginPaintAttributes> {
+        self.paint_attributes_with_keys(res, evaluated, &[])
+    }
+
+    fn paint_attributes_with_keys(
+        &self,
+        res: &mut PluginResources<'_>,
+        evaluated: EvaluatedLayer<'_>,
+        keys: &[(u32, &str)],
+    ) -> Option<PluginPaintAttributes> {
         let DynamicTileData::Geometry { bucket, geometry, .. } = self.inner.data() else {
             return None;
         };
         let eval = evaluated.backend().as_any()?.downcast_ref::<EngineArcEvaluatedLayer>()?;
         let binders = bucket.binders.get(&eval.inner.style.id)?;
-        let vertices = if binders.depends_on_feature_state() {
-            let data = binders.interleaved_vertex_buffer.shared_vertex_vector.data();
-            let stride = u32::try_from(binders.interleaved_vertex_buffer.stride).unwrap_or(0);
-            if stride == 0 {
-                None
-            } else {
-                let vb = res.create_vertices(&data, binders.interleaved_vertex_buffer.vertex_count, stride).ok()?;
-                downcast_vertex_buffer(&vb).ok().cloned()
-            }
-        } else {
-            bucket_vertices(geometry, &binders.interleaved_vertex_buffer.shared_vertex_vector)
-        };
-        let paint = binders.paint(eval.inner.style.dynamic_type(), &eval.inner.paint, vertices.as_ref());
+        let paint = binders.paint_with_keys(
+            eval.inner.style.dynamic_type(),
+            &eval.inner.paint,
+            keys,
+            |buffer, depends_on_feature_state| {
+                self.paint_vertices.resolve(geometry, buffer, depends_on_feature_state, |data, count, stride| {
+                    let vb = res.create_vertices(data, count, stride).ok()?;
+                    downcast_vertex_buffer(&vb).ok().cloned()
+                })
+            },
+        );
         Some(PluginPaintAttributes::from_handle(Box::new(EnginePaintAttributes { inner: paint })))
     }
 

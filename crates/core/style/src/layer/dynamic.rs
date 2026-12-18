@@ -28,6 +28,7 @@ use crate::layer::{
 };
 use crate::property::evaluated::Evaluated;
 use crate::property::evaluation::PropertyEvaluationParameters;
+use crate::property::map::PropertyMapValue;
 use crate::property::set::TransitioningValue;
 use crate::property::stage::{PossiblyEvaluated, Stage, Transitionable, Transitioning, Unevaluated};
 use crate::property::table::{self, Kind, PropertyInfo, SetPropertyError, StyleProperty};
@@ -54,39 +55,51 @@ pub const MAX_DYNAMIC_DATA_DRIVEN_PAINT: usize = 64;
 ///   of another stage.
 macro_rules! each_kind {
     ($value:expr, $v:ident => $body:expr) => {
+        each_kind!($value, $v => $body, map $v => $body)
+    };
+    ($value:expr, $v:ident => $scalar:expr, map $m:ident => $map:expr) => {
         match $value {
-            DynamicValue::Float($v) => $body,
-            DynamicValue::Bool($v) => $body,
-            DynamicValue::Color($v) => $body,
-            DynamicValue::Vec2($v) => $body,
-            DynamicValue::LatLng($v) => $body,
-            DynamicValue::Rotation($v) => $body,
-            DynamicValue::String($v) | DynamicValue::Enum($v) => $body,
+            DynamicValue::Float($v) => $scalar,
+            DynamicValue::Bool($v) => $scalar,
+            DynamicValue::Color($v) => $scalar,
+            DynamicValue::Vec2($v) => $scalar,
+            DynamicValue::LatLng($v) => $scalar,
+            DynamicValue::Rotation($v) => $scalar,
+            DynamicValue::String($v) | DynamicValue::Enum($v) => $scalar,
+            DynamicValue::Map($m) => $map,
         }
     };
     (map $value:expr, $v:ident => $body:expr) => {
+        each_kind!(map $value, $v => $body, map $v => $body)
+    };
+    (map $value:expr, $v:ident => $scalar:expr, map $m:ident => $map:expr) => {
         match $value {
-            DynamicValue::Float($v) => DynamicValue::Float($body),
-            DynamicValue::Bool($v) => DynamicValue::Bool($body),
-            DynamicValue::Color($v) => DynamicValue::Color($body),
-            DynamicValue::Vec2($v) => DynamicValue::Vec2($body),
-            DynamicValue::LatLng($v) => DynamicValue::LatLng($body),
-            DynamicValue::Rotation($v) => DynamicValue::Rotation($body),
-            DynamicValue::String($v) => DynamicValue::String($body),
-            DynamicValue::Enum($v) => DynamicValue::Enum($body),
+            DynamicValue::Float($v) => DynamicValue::Float($scalar),
+            DynamicValue::Bool($v) => DynamicValue::Bool($scalar),
+            DynamicValue::Color($v) => DynamicValue::Color($scalar),
+            DynamicValue::Vec2($v) => DynamicValue::Vec2($scalar),
+            DynamicValue::LatLng($v) => DynamicValue::LatLng($scalar),
+            DynamicValue::Rotation($v) => DynamicValue::Rotation($scalar),
+            DynamicValue::String($v) => DynamicValue::String($scalar),
+            DynamicValue::Enum($v) => DynamicValue::Enum($scalar),
+            DynamicValue::Map($m) => DynamicValue::Map($map),
         }
     };
     (($lhs:expr, $rhs:expr), ($a:ident, $b:ident) => $body:expr, _ => $fallback:expr) => {
+        each_kind!(($lhs, $rhs), ($a, $b) => $body, map ($a, $b) => $body, _ => $fallback)
+    };
+    (($lhs:expr, $rhs:expr), ($a:ident, $b:ident) => $scalar:expr, map ($ma:ident, $mb:ident) => $map:expr, _ => $fallback:expr) => {
         match ($lhs, $rhs) {
-            (DynamicValue::Float($a), DynamicValue::Float($b)) => $body,
-            (DynamicValue::Bool($a), DynamicValue::Bool($b)) => $body,
-            (DynamicValue::Color($a), DynamicValue::Color($b)) => $body,
-            (DynamicValue::Vec2($a), DynamicValue::Vec2($b)) => $body,
-            (DynamicValue::LatLng($a), DynamicValue::LatLng($b)) => $body,
-            (DynamicValue::Rotation($a), DynamicValue::Rotation($b)) => $body,
+            (DynamicValue::Float($a), DynamicValue::Float($b)) => $scalar,
+            (DynamicValue::Bool($a), DynamicValue::Bool($b)) => $scalar,
+            (DynamicValue::Color($a), DynamicValue::Color($b)) => $scalar,
+            (DynamicValue::Vec2($a), DynamicValue::Vec2($b)) => $scalar,
+            (DynamicValue::LatLng($a), DynamicValue::LatLng($b)) => $scalar,
+            (DynamicValue::Rotation($a), DynamicValue::Rotation($b)) => $scalar,
             (DynamicValue::String($a), DynamicValue::String($b)) | (DynamicValue::Enum($a), DynamicValue::Enum($b)) => {
-                $body
+                $scalar
             }
+            (DynamicValue::Map($ma), DynamicValue::Map($mb)) => $map,
             _ => $fallback,
         }
     };
@@ -100,6 +113,59 @@ macro_rules! each_kind {
             (DynamicValue::Rotation($a), DynamicValue::Rotation($b)) => DynamicValue::Rotation($body),
             (DynamicValue::String($a), DynamicValue::String($b)) => DynamicValue::String($body),
             (DynamicValue::Enum($a), DynamicValue::Enum($b)) => DynamicValue::Enum($body),
+            (DynamicValue::Map($a), DynamicValue::Map($b)) => DynamicValue::Map($body),
+            _ => $fallback,
+        }
+    };
+}
+
+macro_rules! each_map_kind {
+    ($value:expr, $v:ident => $body:expr) => {
+        match $value {
+            DynamicMapValue::Float($v) => $body,
+            DynamicMapValue::Bool($v) => $body,
+            DynamicMapValue::Color($v) => $body,
+            DynamicMapValue::Vec2($v) => $body,
+            DynamicMapValue::LatLng($v) => $body,
+            DynamicMapValue::Rotation($v) => $body,
+            DynamicMapValue::String($v) | DynamicMapValue::Enum($v) => $body,
+        }
+    };
+    (map $value:expr, $v:ident => $body:expr) => {
+        match $value {
+            DynamicMapValue::Float($v) => DynamicMapValue::Float($body),
+            DynamicMapValue::Bool($v) => DynamicMapValue::Bool($body),
+            DynamicMapValue::Color($v) => DynamicMapValue::Color($body),
+            DynamicMapValue::Vec2($v) => DynamicMapValue::Vec2($body),
+            DynamicMapValue::LatLng($v) => DynamicMapValue::LatLng($body),
+            DynamicMapValue::Rotation($v) => DynamicMapValue::Rotation($body),
+            DynamicMapValue::String($v) => DynamicMapValue::String($body),
+            DynamicMapValue::Enum($v) => DynamicMapValue::Enum($body),
+        }
+    };
+    (($lhs:expr, $rhs:expr), ($a:ident, $b:ident) => $body:expr, _ => $fallback:expr) => {
+        match ($lhs, $rhs) {
+            (DynamicMapValue::Float($a), DynamicMapValue::Float($b)) => $body,
+            (DynamicMapValue::Bool($a), DynamicMapValue::Bool($b)) => $body,
+            (DynamicMapValue::Color($a), DynamicMapValue::Color($b)) => $body,
+            (DynamicMapValue::Vec2($a), DynamicMapValue::Vec2($b)) => $body,
+            (DynamicMapValue::LatLng($a), DynamicMapValue::LatLng($b)) => $body,
+            (DynamicMapValue::Rotation($a), DynamicMapValue::Rotation($b)) => $body,
+            (DynamicMapValue::String($a), DynamicMapValue::String($b))
+            | (DynamicMapValue::Enum($a), DynamicMapValue::Enum($b)) => $body,
+            _ => $fallback,
+        }
+    };
+    (map ($lhs:expr, $rhs:expr), ($a:ident, $b:ident) => $body:expr, _ => $fallback:expr) => {
+        match ($lhs, $rhs) {
+            (DynamicMapValue::Float($a), DynamicMapValue::Float($b)) => DynamicMapValue::Float($body),
+            (DynamicMapValue::Bool($a), DynamicMapValue::Bool($b)) => DynamicMapValue::Bool($body),
+            (DynamicMapValue::Color($a), DynamicMapValue::Color($b)) => DynamicMapValue::Color($body),
+            (DynamicMapValue::Vec2($a), DynamicMapValue::Vec2($b)) => DynamicMapValue::Vec2($body),
+            (DynamicMapValue::LatLng($a), DynamicMapValue::LatLng($b)) => DynamicMapValue::LatLng($body),
+            (DynamicMapValue::Rotation($a), DynamicMapValue::Rotation($b)) => DynamicMapValue::Rotation($body),
+            (DynamicMapValue::String($a), DynamicMapValue::String($b)) => DynamicMapValue::String($body),
+            (DynamicMapValue::Enum($a), DynamicMapValue::Enum($b)) => DynamicMapValue::Enum($body),
             _ => $fallback,
         }
     };
@@ -115,7 +181,14 @@ pub enum DynamicDefault {
     LatLng(LatLng),
     Rotation(Rotation),
     String(Cow<'static, str>),
-    Enum { variants: Vec<Cow<'static, str>>, default: u32 },
+    Enum {
+        variants: Vec<Cow<'static, str>>,
+        default: u32,
+    },
+    /// Keyed map from string names to values of a scalar [`DynamicDefault`]
+    /// (default: empty map; the inner default sets the value type and per-entry
+    /// fallback). Nested maps are rejected by [`DynamicStyleLayerType::new`].
+    Map(Box<DynamicDefault>),
 }
 
 impl DynamicDefault {
@@ -130,36 +203,62 @@ impl DynamicDefault {
             DynamicDefault::LatLng(_) => LatLng::INTERPOLATED,
             DynamicDefault::Rotation(_) => Rotation::INTERPOLATED,
             DynamicDefault::String(_) | DynamicDefault::Enum { .. } => String::INTERPOLATED,
+            DynamicDefault::Map(inner) => inner.is_interpolated(),
         }
     }
 
     /// Whether a paint property of this type can be bound as a vertex attribute
     /// in dynamic paint binders (`Float`, `Color`, `Vec2`, `Rotation`, `Enum`,
-    /// or `Bool`).
+    /// `Bool`, or a `Map` of any of those).
     #[must_use]
     pub fn supports_paint_binder(&self) -> bool {
-        matches!(
-            self,
+        match self {
             DynamicDefault::Float(_)
-                | DynamicDefault::Color(_)
-                | DynamicDefault::Vec2(_)
-                | DynamicDefault::Rotation(_)
-                | DynamicDefault::Enum { .. }
-                | DynamicDefault::Bool(_)
-        )
+            | DynamicDefault::Color(_)
+            | DynamicDefault::Vec2(_)
+            | DynamicDefault::Rotation(_)
+            | DynamicDefault::Enum { .. }
+            | DynamicDefault::Bool(_) => true,
+            DynamicDefault::String(_) | DynamicDefault::LatLng(_) => false,
+            DynamicDefault::Map(inner) => inner.supports_paint_binder(),
+        }
     }
 
     /// Whether a paint property of this type transitions by default.
     #[must_use]
     pub fn default_transitions(&self) -> bool {
-        matches!(
-            self,
+        match self {
             DynamicDefault::Float(_)
-                | DynamicDefault::Color(_)
-                | DynamicDefault::Vec2(_)
-                | DynamicDefault::LatLng(_)
-                | DynamicDefault::Rotation(_)
-        )
+            | DynamicDefault::Color(_)
+            | DynamicDefault::Vec2(_)
+            | DynamicDefault::LatLng(_)
+            | DynamicDefault::Rotation(_) => true,
+            DynamicDefault::Bool(_) | DynamicDefault::String(_) | DynamicDefault::Enum { .. } => false,
+            DynamicDefault::Map(inner) => inner.default_transitions(),
+        }
+    }
+
+    fn undefined_map<S: Stage>(&self) -> DynamicMapValue<S>
+    where
+        S::MapOf<f32>: Default,
+        S::MapOf<bool>: Default,
+        S::MapOf<Color>: Default,
+        S::MapOf<[f32; 2]>: Default,
+        S::MapOf<LatLng>: Default,
+        S::MapOf<Rotation>: Default,
+        S::MapOf<String>: Default,
+    {
+        match self {
+            DynamicDefault::Float(_) => DynamicMapValue::Float(Default::default()),
+            DynamicDefault::Bool(_) => DynamicMapValue::Bool(Default::default()),
+            DynamicDefault::Color(_) => DynamicMapValue::Color(Default::default()),
+            DynamicDefault::Vec2(_) => DynamicMapValue::Vec2(Default::default()),
+            DynamicDefault::LatLng(_) => DynamicMapValue::LatLng(Default::default()),
+            DynamicDefault::Rotation(_) => DynamicMapValue::Rotation(Default::default()),
+            DynamicDefault::String(_) => DynamicMapValue::String(Default::default()),
+            DynamicDefault::Enum { .. } => DynamicMapValue::Enum(Default::default()),
+            DynamicDefault::Map(inner) => inner.undefined_map(),
+        }
     }
 
     /// An undefined [`DynamicValue`] at stage `S` matching this default's type.
@@ -172,6 +271,13 @@ impl DynamicDefault {
         S::Of<LatLng>: Default,
         S::Of<Rotation>: Default,
         S::Of<String>: Default,
+        S::MapOf<f32>: Default,
+        S::MapOf<bool>: Default,
+        S::MapOf<Color>: Default,
+        S::MapOf<[f32; 2]>: Default,
+        S::MapOf<LatLng>: Default,
+        S::MapOf<Rotation>: Default,
+        S::MapOf<String>: Default,
     {
         match self {
             DynamicDefault::Float(_) => DynamicValue::Float(Default::default()),
@@ -182,6 +288,7 @@ impl DynamicDefault {
             DynamicDefault::Rotation(_) => DynamicValue::Rotation(Default::default()),
             DynamicDefault::String(_) => DynamicValue::String(Default::default()),
             DynamicDefault::Enum { .. } => DynamicValue::Enum(Default::default()),
+            DynamicDefault::Map(inner) => DynamicValue::Map(inner.undefined_map()),
         }
     }
 
@@ -212,21 +319,37 @@ impl DynamicDefault {
                 let s = variants.get(*default as usize).map_or("", AsRef::as_ref);
                 DynamicEvaluated::Enum(Evaluated::Constant(s.to_owned()))
             }
+            DynamicDefault::Map(inner) => DynamicEvaluated::Map(inner.undefined_map()),
         }
     }
 
-    fn matches<S: Stage>(&self, value: &DynamicValue<S>) -> bool {
+    fn matches_map<S: Stage>(&self, value: &DynamicMapValue<S>) -> bool {
         matches!(
             (self, value),
-            (DynamicDefault::Float(_), DynamicValue::Float(_))
-                | (DynamicDefault::Bool(_), DynamicValue::Bool(_))
-                | (DynamicDefault::Color(_), DynamicValue::Color(_))
-                | (DynamicDefault::Vec2(_), DynamicValue::Vec2(_))
-                | (DynamicDefault::LatLng(_), DynamicValue::LatLng(_))
-                | (DynamicDefault::Rotation(_), DynamicValue::Rotation(_))
-                | (DynamicDefault::String(_), DynamicValue::String(_))
-                | (DynamicDefault::Enum { .. }, DynamicValue::Enum(_))
+            (DynamicDefault::Float(_), DynamicMapValue::Float(_))
+                | (DynamicDefault::Bool(_), DynamicMapValue::Bool(_))
+                | (DynamicDefault::Color(_), DynamicMapValue::Color(_))
+                | (DynamicDefault::Vec2(_), DynamicMapValue::Vec2(_))
+                | (DynamicDefault::LatLng(_), DynamicMapValue::LatLng(_))
+                | (DynamicDefault::Rotation(_), DynamicMapValue::Rotation(_))
+                | (DynamicDefault::String(_), DynamicMapValue::String(_))
+                | (DynamicDefault::Enum { .. }, DynamicMapValue::Enum(_))
         )
+    }
+
+    fn matches<S: Stage>(&self, value: &DynamicValue<S>) -> bool {
+        match (self, value) {
+            (DynamicDefault::Float(_), DynamicValue::Float(_))
+            | (DynamicDefault::Bool(_), DynamicValue::Bool(_))
+            | (DynamicDefault::Color(_), DynamicValue::Color(_))
+            | (DynamicDefault::Vec2(_), DynamicValue::Vec2(_))
+            | (DynamicDefault::LatLng(_), DynamicValue::LatLng(_))
+            | (DynamicDefault::Rotation(_), DynamicValue::Rotation(_))
+            | (DynamicDefault::String(_), DynamicValue::String(_))
+            | (DynamicDefault::Enum { .. }, DynamicValue::Enum(_)) => true,
+            (DynamicDefault::Map(inner), DynamicValue::Map(map)) => inner.matches_map(map),
+            _ => false,
+        }
     }
 }
 
@@ -381,6 +504,8 @@ pub enum DynamicLayerError {
     DuplicateAttributeName(String),
     #[error("invalid resource property '{property}': {reason}")]
     InvalidResource { property: String, reason: &'static str },
+    #[error("invalid map property '{property}': {reason}")]
+    InvalidMapProperty { property: String, reason: &'static str },
 }
 
 /// Validates `desc`.
@@ -412,25 +537,29 @@ pub fn validate_dynamic_layer_desc(desc: &DynamicLayerDesc) -> Result<(), Dynami
             }
         }
         if let DynamicDefault::Enum { variants, default } = &prop.default {
-            if variants.is_empty() {
-                return Err(DynamicLayerError::EmptyEnumVariants(prop_name.to_owned()));
-            }
-            if (*default as usize) >= variants.len() {
-                return Err(DynamicLayerError::InvalidEnumDefault {
+            validate_enum(prop_name, variants, *default)?;
+        }
+        if let DynamicDefault::Map(inner) = &prop.default {
+            if matches!(inner.as_ref(), DynamicDefault::Map(_)) {
+                return Err(DynamicLayerError::InvalidMapProperty {
                     property: prop_name.to_owned(),
-                    default: *default,
-                    count: variants.len(),
+                    reason: "nested map properties are not supported",
                 });
             }
-            let mut seen_variants = VecSet::<&str>::new();
-            for variant in variants {
-                let variant: &str = variant;
-                if !seen_variants.insert(variant) {
-                    return Err(DynamicLayerError::DuplicateEnumVariant {
-                        property: prop_name.to_owned(),
-                        variant: variant.to_owned(),
-                    });
-                }
+            if prop.scope != PropertyScope::Paint {
+                return Err(DynamicLayerError::InvalidMapProperty {
+                    property: prop_name.to_owned(),
+                    reason: "map properties are only supported in paint",
+                });
+            }
+            if prop.paint_lays_out {
+                return Err(DynamicLayerError::InvalidMapProperty {
+                    property: prop_name.to_owned(),
+                    reason: "map properties cannot set paint_lays_out",
+                });
+            }
+            if let DynamicDefault::Enum { variants, default } = inner.as_ref() {
+                validate_enum(prop_name, variants, *default)?;
             }
         }
         if prop.resource.is_some() {
@@ -481,6 +610,30 @@ pub fn validate_dynamic_layer_desc(desc: &DynamicLayerDesc) -> Result<(), Dynami
         }
     }
 
+    Ok(())
+}
+
+fn validate_enum(prop_name: &str, variants: &[Cow<'static, str>], default: u32) -> Result<(), DynamicLayerError> {
+    if variants.is_empty() {
+        return Err(DynamicLayerError::EmptyEnumVariants(prop_name.to_owned()));
+    }
+    if (default as usize) >= variants.len() {
+        return Err(DynamicLayerError::InvalidEnumDefault {
+            property: prop_name.to_owned(),
+            default,
+            count: variants.len(),
+        });
+    }
+    let mut seen_variants = VecSet::<&str>::new();
+    for variant in variants {
+        let variant: &str = variant;
+        if !seen_variants.insert(variant) {
+            return Err(DynamicLayerError::DuplicateEnumVariant {
+                property: prop_name.to_owned(),
+                variant: variant.to_owned(),
+            });
+        }
+    }
     Ok(())
 }
 
@@ -664,10 +817,27 @@ pub enum UrlOrigin {
     TileData,
 }
 
-/// One dynamic property's value at stage `S`.
+/// One dynamic keyed map property's value at stage `S`, parameterized by its
+/// scalar value type.
 #[derive(Clone, Debug, PartialEq, mln_wire::Wire)]
 #[wire(
-    bound = "S::Of<f32>: Wire, S::Of<bool>: Wire, S::Of<Color>: Wire, S::Of<[f32; 2]>: Wire, S::Of<LatLng>: Wire, S::Of<Rotation>: Wire, S::Of<String>: Wire"
+    bound = "S::MapOf<f32>: Wire, S::MapOf<bool>: Wire, S::MapOf<Color>: Wire, S::MapOf<[f32; 2]>: Wire, S::MapOf<LatLng>: Wire, S::MapOf<Rotation>: Wire, S::MapOf<String>: Wire"
+)]
+pub enum DynamicMapValue<S: Stage> {
+    Float(S::MapOf<f32>),
+    Bool(S::MapOf<bool>),
+    Color(S::MapOf<Color>),
+    Vec2(S::MapOf<[f32; 2]>),
+    LatLng(S::MapOf<LatLng>),
+    Rotation(S::MapOf<Rotation>),
+    String(S::MapOf<String>),
+    Enum(S::MapOf<String>),
+}
+
+/// One dynamic property's value at stage `S`.
+#[derive(mln_wire::Wire)]
+#[wire(
+    bound = "S::Of<f32>: Wire, S::Of<bool>: Wire, S::Of<Color>: Wire, S::Of<[f32; 2]>: Wire, S::Of<LatLng>: Wire, S::Of<Rotation>: Wire, S::Of<String>: Wire, DynamicMapValue<S>: Wire"
 )]
 pub enum DynamicValue<S: Stage> {
     Float(S::Of<f32>),
@@ -678,6 +848,65 @@ pub enum DynamicValue<S: Stage> {
     Rotation(S::Of<Rotation>),
     String(S::Of<String>),
     Enum(S::Of<String>),
+    Map(DynamicMapValue<S>),
+}
+
+impl<S: Stage> Clone for DynamicValue<S>
+where
+    S::Of<f32>: Clone,
+    S::Of<bool>: Clone,
+    S::Of<Color>: Clone,
+    S::Of<[f32; 2]>: Clone,
+    S::Of<LatLng>: Clone,
+    S::Of<Rotation>: Clone,
+    S::Of<String>: Clone,
+    DynamicMapValue<S>: Clone,
+{
+    fn clone(&self) -> Self {
+        each_kind!(map self, v => v.clone())
+    }
+}
+
+impl<S: Stage> std::fmt::Debug for DynamicValue<S>
+where
+    S::Of<f32>: std::fmt::Debug,
+    S::Of<bool>: std::fmt::Debug,
+    S::Of<Color>: std::fmt::Debug,
+    S::Of<[f32; 2]>: std::fmt::Debug,
+    S::Of<LatLng>: std::fmt::Debug,
+    S::Of<Rotation>: std::fmt::Debug,
+    S::Of<String>: std::fmt::Debug,
+    DynamicMapValue<S>: std::fmt::Debug,
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Float(v) => f.debug_tuple("Float").field(v).finish(),
+            Self::Bool(v) => f.debug_tuple("Bool").field(v).finish(),
+            Self::Color(v) => f.debug_tuple("Color").field(v).finish(),
+            Self::Vec2(v) => f.debug_tuple("Vec2").field(v).finish(),
+            Self::LatLng(v) => f.debug_tuple("LatLng").field(v).finish(),
+            Self::Rotation(v) => f.debug_tuple("Rotation").field(v).finish(),
+            Self::String(v) => f.debug_tuple("String").field(v).finish(),
+            Self::Enum(v) => f.debug_tuple("Enum").field(v).finish(),
+            Self::Map(v) => f.debug_tuple("Map").field(v).finish(),
+        }
+    }
+}
+
+impl<S: Stage> PartialEq for DynamicValue<S>
+where
+    S::Of<f32>: PartialEq,
+    S::Of<bool>: PartialEq,
+    S::Of<Color>: PartialEq,
+    S::Of<[f32; 2]>: PartialEq,
+    S::Of<LatLng>: PartialEq,
+    S::Of<Rotation>: PartialEq,
+    S::Of<String>: PartialEq,
+    DynamicMapValue<S>: PartialEq,
+{
+    fn eq(&self, other: &Self) -> bool {
+        each_kind!((self, other), (a, b) => a == b, _ => false)
+    }
 }
 
 /// One dynamic property's style value (undefined, constant, or expression).
@@ -691,6 +920,249 @@ pub type DynamicTransitioning = DynamicValue<Transitioning>;
 
 /// One dynamic paint property evaluated for a frame.
 pub type DynamicEvaluated = DynamicValue<PossiblyEvaluated>;
+
+impl DynamicMapValue<Unevaluated> {
+    fn convert(
+        prop_name: &str,
+        inner: &DynamicDefault,
+        value: &Convertible<'_>,
+        info: &PropertyInfo,
+        functions: &Arc<Functions>,
+    ) -> Result<Self, ConversionError> {
+        match inner {
+            DynamicDefault::Float(_) => PropertyMapValue::<f32>::convert(value, info, functions).map(Self::Float),
+            DynamicDefault::Bool(_) => PropertyMapValue::<bool>::convert(value, info, functions).map(Self::Bool),
+            DynamicDefault::Color(_) => PropertyMapValue::<Color>::convert(value, info, functions).map(Self::Color),
+            DynamicDefault::Vec2(_) => PropertyMapValue::<[f32; 2]>::convert(value, info, functions).map(Self::Vec2),
+            DynamicDefault::LatLng(_) => PropertyMapValue::<LatLng>::convert(value, info, functions).map(Self::LatLng),
+            DynamicDefault::Rotation(_) => {
+                PropertyMapValue::<Rotation>::convert(value, info, functions).map(Self::Rotation)
+            }
+            DynamicDefault::String(_) => PropertyMapValue::<String>::convert(value, info, functions).map(Self::String),
+            DynamicDefault::Enum { variants, .. } => {
+                let converted = PropertyMapValue::<String>::convert(value, info, functions)?;
+                if let Some(entries) = converted.entries() {
+                    for (key, entry) in entries {
+                        if let PropertyValue::Constant(s) = entry
+                            && !variants.iter().any(|v| v == s)
+                        {
+                            return Err(ConversionError::new(format!(
+                                "invalid value '{s}' for enum map property '{prop_name}' key '{key}'"
+                            )));
+                        }
+                    }
+                }
+                Ok(Self::Enum(converted))
+            }
+            DynamicDefault::Map(_) => Err(ConversionError::new("nested map properties are not supported")),
+        }
+    }
+
+    #[must_use]
+    pub fn style_property(&self) -> StyleProperty {
+        each_map_kind!(self, v => v.style_property())
+    }
+
+    #[must_use]
+    pub fn is_undefined(&self) -> bool {
+        each_map_kind!(self, v => v.is_undefined())
+    }
+
+    #[must_use]
+    pub fn is_data_driven(&self) -> bool {
+        each_map_kind!(self, v => v.is_data_driven())
+    }
+
+    #[must_use]
+    pub fn has_data_driven_property_difference(&self, other: &Self) -> bool {
+        each_map_kind!((self, other), (a, b) => a.has_data_driven_property_difference(b), _ => true)
+    }
+
+    #[must_use]
+    pub fn dependencies(&self) -> Dependency {
+        each_map_kind!(self, v => v.dependencies())
+    }
+
+    pub fn collect_global_state_refs(&self, refs: &mut VecSet<String>) {
+        each_map_kind!(self, v => v.collect_global_state_refs(refs));
+    }
+
+    pub fn collect_host_function_refs(&self, refs: &mut VecSet<String>) {
+        each_map_kind!(self, v => v.collect_host_function_refs(refs));
+    }
+}
+
+impl DynamicMapValue<Transitionable> {
+    fn style_property(&self) -> StyleProperty {
+        each_map_kind!(self, v => v.value.style_property())
+    }
+
+    fn options(&self) -> &PropertyTransition {
+        each_map_kind!(self, v => &v.options)
+    }
+
+    fn set_options(&mut self, options: PropertyTransition) {
+        each_map_kind!(self, v => v.options = options);
+    }
+
+    fn value_eq(&self, value: &DynamicMapValue<Unevaluated>) -> bool {
+        each_map_kind!((self, value), (a, b) => a.value == *b, _ => false)
+    }
+
+    fn set_value(&mut self, value: DynamicMapValue<Unevaluated>) {
+        each_map_kind!((self, value), (a, b) => a.value = b, _ => {});
+    }
+
+    fn has_data_driven_property_difference(&self, other: &Self) -> bool {
+        each_map_kind!((self, other), (a, b) => a.value.has_data_driven_property_difference(&b.value), _ => true)
+    }
+
+    fn value_differs(&self, other: &Self) -> bool {
+        each_map_kind!((self, other), (a, b) => a.value != b.value, _ => true)
+    }
+
+    fn dependencies(&self) -> Dependency {
+        each_map_kind!(self, v => v.value.dependencies())
+    }
+
+    fn collect_global_state_refs(&self, refs: &mut VecSet<String>) {
+        each_map_kind!(self, v => v.value.collect_global_state_refs(refs));
+    }
+
+    fn collect_host_function_refs(&self, refs: &mut VecSet<String>) {
+        each_map_kind!(self, v => v.value.collect_host_function_refs(refs));
+    }
+
+    fn untransitioned(&self) -> DynamicMapValue<Transitioning> {
+        each_map_kind!(map self, v => v.untransitioned())
+    }
+
+    fn transition(
+        &self,
+        parameters: &TransitionParameters,
+        prior: DynamicMapValue<Transitioning>,
+    ) -> DynamicMapValue<Transitioning> {
+        each_map_kind!(map (self, prior), (v, p) => v.transition(parameters, p), _ => self.untransitioned())
+    }
+}
+
+impl DynamicMapValue<Transitioning> {
+    fn has_transition(&self) -> bool {
+        each_map_kind!(self, v => v.has_transition())
+    }
+
+    fn dependencies(&self) -> Dependency {
+        each_map_kind!(self, v => v.dependencies())
+    }
+
+    fn evaluate_with_previous(
+        &mut self,
+        inner: &DynamicDefault,
+        parameters: &PropertyEvaluationParameters,
+        previous: &DynamicMapValue<PossiblyEvaluated>,
+    ) -> DynamicMapValue<PossiblyEvaluated> {
+        match (self, inner, previous) {
+            (Self::Float(u), DynamicDefault::Float(d), DynamicMapValue::Float(p)) => {
+                DynamicMapValue::Float(u.evaluate_with_previous(Evaluated::plain, parameters, d, false, p))
+            }
+            (Self::Bool(u), DynamicDefault::Bool(d), DynamicMapValue::Bool(p)) => {
+                DynamicMapValue::Bool(u.evaluate_with_previous(Evaluated::plain, parameters, d, false, p))
+            }
+            (Self::Color(u), DynamicDefault::Color(d), DynamicMapValue::Color(p)) => {
+                let omit_default = *d == Color::NONE;
+                DynamicMapValue::Color(u.evaluate_with_previous(Evaluated::plain, parameters, d, omit_default, p))
+            }
+            (Self::Vec2(u), DynamicDefault::Vec2(d), DynamicMapValue::Vec2(p)) => {
+                DynamicMapValue::Vec2(u.evaluate_with_previous(Evaluated::plain, parameters, d, false, p))
+            }
+            (Self::LatLng(u), DynamicDefault::LatLng(d), DynamicMapValue::LatLng(p)) => {
+                DynamicMapValue::LatLng(u.evaluate_with_previous(Evaluated::plain, parameters, d, false, p))
+            }
+            (Self::Rotation(u), DynamicDefault::Rotation(d), DynamicMapValue::Rotation(p)) => {
+                DynamicMapValue::Rotation(u.evaluate_with_previous(Evaluated::plain, parameters, d, false, p))
+            }
+            (Self::String(u), DynamicDefault::String(d), DynamicMapValue::String(p)) => {
+                let def = d.as_ref().to_owned();
+                DynamicMapValue::String(u.evaluate_with_previous(Evaluated::plain, parameters, &def, false, p))
+            }
+            (Self::Enum(u), DynamicDefault::Enum { variants, default: idx }, DynamicMapValue::Enum(p)) => {
+                let def = variants.get(*idx as usize).map_or("", AsRef::as_ref).to_owned();
+                let mut eval = u.evaluate_with_previous(Evaluated::plain, parameters, &def, false, p);
+                for entry in eval.entries.values_mut() {
+                    if let Evaluated::Constant(s) = entry
+                        && !variants.iter().any(|v| v == s)
+                    {
+                        *s = def.clone();
+                    }
+                }
+                DynamicMapValue::Enum(eval)
+            }
+            _ => inner.undefined_map(),
+        }
+    }
+}
+
+impl DynamicMapValue<PossiblyEvaluated> {
+    #[must_use]
+    pub fn is_constant(&self) -> bool {
+        each_map_kind!(self, v => v.is_constant())
+    }
+
+    #[must_use]
+    pub fn is_key_constant(&self, key: &str) -> bool {
+        each_map_kind!(self, v => v.is_key_constant(key))
+    }
+
+    #[must_use]
+    pub fn non_constant_keys_eq(&self, other: &Self) -> bool {
+        each_map_kind!((self, other), (a, b) => a.non_constant_keys_eq(b), _ => false)
+    }
+
+    #[must_use]
+    pub fn keys(&self) -> Vec<String> {
+        each_map_kind!(self, v => v.keys())
+    }
+
+    #[must_use]
+    pub fn dependencies(&self) -> Dependency {
+        each_map_kind!(self, v => v.dependencies())
+    }
+
+    pub fn collect_global_state_refs(&self, refs: &mut VecSet<String>) {
+        each_map_kind!(self, v => v.collect_global_state_refs(refs));
+    }
+
+    pub fn collect_host_function_refs(&self, refs: &mut VecSet<String>) {
+        each_map_kind!(self, v => v.collect_host_function_refs(refs));
+    }
+
+    #[must_use]
+    pub fn constant_float(&self, key: &str) -> Option<f32> {
+        match self {
+            Self::Float(map) => map.constant(key),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn constant_color(&self, key: &str) -> Option<Color> {
+        match self {
+            Self::Color(map) => map.constant(key).filter(|c| *c != Color::NONE),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn constant_str(&self, key: &str) -> Option<&str> {
+        let (Self::String(map) | Self::Enum(map)) = self else {
+            return None;
+        };
+        let Evaluated::Constant(s) = map.get(key)? else {
+            return None;
+        };
+        Some(s.as_str())
+    }
+}
 
 impl DynamicPropertyValue {
     /// Converts a style JSON value for `desc`.
@@ -718,6 +1190,10 @@ impl DynamicPropertyValue {
                     return Err(ConversionError::new(format!("invalid value '{s}' for enum property '{}'", desc.name)));
                 }
                 Ok(Self::Enum(converted))
+            }
+            DynamicDefault::Map(inner) => {
+                DynamicMapValue::<Unevaluated>::convert(desc.name.as_ref(), inner, value, &info, functions)
+                    .map(Self::Map)
             }
         }?;
         if desc.paint_lays_out && converted.dependencies().intersects(Dependency::CAMERA) {
@@ -765,7 +1241,10 @@ impl DynamicPropertyValue {
 
     #[must_use]
     pub fn has_data_driven_property_difference(&self, other: &Self) -> bool {
-        (self.is_data_driven() || other.is_data_driven()) && self != other
+        match (self, other) {
+            (Self::Map(a), Self::Map(b)) => a.has_data_driven_property_difference(b),
+            _ => (self.is_data_driven() || other.is_data_driven()) && self != other,
+        }
     }
 
     #[must_use]
@@ -773,14 +1252,28 @@ impl DynamicPropertyValue {
         each_kind!(self, v => v.dependencies())
     }
 
-    #[must_use]
-    pub fn global_state_refs(&self) -> Option<&VecSet<String>> {
-        each_kind!(self, v => v.global_state_refs())
+    pub fn collect_global_state_refs(&self, refs: &mut VecSet<String>) {
+        each_kind!(
+            self,
+            v => {
+                if let Some(prop_refs) = v.global_state_refs() {
+                    refs.extend(prop_refs.iter().cloned());
+                }
+            },
+            map m => m.collect_global_state_refs(refs)
+        );
     }
 
-    #[must_use]
-    pub fn host_function_refs(&self) -> Option<&VecSet<String>> {
-        each_kind!(self, v => v.host_function_refs())
+    pub fn collect_host_function_refs(&self, refs: &mut VecSet<String>) {
+        each_kind!(
+            self,
+            v => {
+                if let Some(prop_refs) = v.host_function_refs() {
+                    refs.extend(prop_refs.iter().cloned());
+                }
+            },
+            map m => m.collect_host_function_refs(refs)
+        );
     }
 }
 
@@ -790,54 +1283,73 @@ impl DynamicTransitionable {
         if transition {
             return make_transition_style_property(self.options());
         }
-        each_kind!(self, v => v.value.style_property())
+        each_kind!(self, v => v.value.style_property(), map m => m.style_property())
     }
 
     #[must_use]
     pub(crate) fn options(&self) -> &PropertyTransition {
-        each_kind!(self, v => &v.options)
+        each_kind!(self, v => &v.options, map m => m.options())
     }
 
     fn set_options(&mut self, options: PropertyTransition) {
-        each_kind!(self, v => v.options = options);
+        each_kind!(self, v => v.options = options, map m => m.set_options(options));
     }
 
     fn value_eq(&self, value: &DynamicPropertyValue) -> bool {
-        each_kind!((self, value), (a, b) => a.value == *b, _ => false)
+        each_kind!((self, value), (a, b) => a.value == *b, map (a, b) => a.value_eq(b), _ => false)
     }
 
     fn set_value(&mut self, value: DynamicPropertyValue) {
-        each_kind!((self, value), (a, b) => a.value = b, _ => {});
+        each_kind!((self, value), (a, b) => a.value = b, map (a, b) => a.set_value(b), _ => {});
     }
 
     #[must_use]
     pub fn has_data_driven_property_difference(&self, other: &Self) -> bool {
-        each_kind!((self, other), (a, b) => a.value.has_data_driven_property_difference(&b.value), _ => true)
+        each_kind!(
+            (self, other),
+            (a, b) => a.value.has_data_driven_property_difference(&b.value),
+            map (a, b) => a.has_data_driven_property_difference(b),
+            _ => true
+        )
     }
 
     #[must_use]
     pub fn value_differs(&self, other: &Self) -> bool {
-        each_kind!((self, other), (a, b) => a.value != b.value, _ => true)
+        each_kind!((self, other), (a, b) => a.value != b.value, map (a, b) => a.value_differs(b), _ => true)
     }
 
     #[must_use]
     pub fn dependencies(&self) -> Dependency {
-        each_kind!(self, v => v.value.dependencies())
+        each_kind!(self, v => v.value.dependencies(), map m => m.dependencies())
     }
 
-    #[must_use]
-    pub fn global_state_refs(&self) -> Option<&VecSet<String>> {
-        each_kind!(self, v => v.value.global_state_refs())
+    pub fn collect_global_state_refs(&self, refs: &mut VecSet<String>) {
+        each_kind!(
+            self,
+            v => {
+                if let Some(prop_refs) = v.value.global_state_refs() {
+                    refs.extend(prop_refs.iter().cloned());
+                }
+            },
+            map m => m.collect_global_state_refs(refs)
+        );
     }
 
-    #[must_use]
-    pub fn host_function_refs(&self) -> Option<&VecSet<String>> {
-        each_kind!(self, v => v.value.host_function_refs())
+    pub fn collect_host_function_refs(&self, refs: &mut VecSet<String>) {
+        each_kind!(
+            self,
+            v => {
+                if let Some(prop_refs) = v.value.host_function_refs() {
+                    refs.extend(prop_refs.iter().cloned());
+                }
+            },
+            map m => m.collect_host_function_refs(refs)
+        );
     }
 
     #[must_use]
     pub fn untransitioned(&self) -> DynamicTransitioning {
-        each_kind!(map self, v => TransitioningValue::new(v.value.clone()))
+        each_kind!(map self, v => TransitioningValue::new(v.value.clone()), map m => m.untransitioned())
     }
 
     #[must_use]
@@ -854,7 +1366,7 @@ impl DynamicTransitioning {
 
     #[must_use]
     pub fn dependencies(&self) -> Dependency {
-        each_kind!(self, v => v.value().dependencies())
+        each_kind!(self, v => v.value().dependencies(), map m => m.dependencies())
     }
 
     pub fn evaluate_with_previous(
@@ -894,6 +1406,9 @@ impl DynamicTransitioning {
                     *s = def;
                 }
                 DynamicEvaluated::Enum(eval)
+            }
+            (Self::Map(u), DynamicDefault::Map(inner), DynamicEvaluated::Map(p)) => {
+                DynamicEvaluated::Map(u.evaluate_with_previous(inner, parameters, p))
             }
             _ => default.default_evaluated(),
         }
@@ -935,14 +1450,41 @@ impl DynamicEvaluated {
         each_kind!(self, v => v.dependencies())
     }
 
-    #[must_use]
-    pub fn global_state_refs(&self) -> Option<&VecSet<String>> {
-        each_kind!(self, v => v.global_state_refs())
+    pub fn collect_global_state_refs(&self, refs: &mut VecSet<String>) {
+        each_kind!(
+            self,
+            v => {
+                if let Some(prop_refs) = v.global_state_refs() {
+                    refs.extend(prop_refs.iter().cloned());
+                }
+            },
+            map m => m.collect_global_state_refs(refs)
+        );
+    }
+
+    pub fn collect_host_function_refs(&self, refs: &mut VecSet<String>) {
+        each_kind!(
+            self,
+            v => {
+                if let Some(prop_refs) = v.host_function_refs() {
+                    refs.extend(prop_refs.iter().cloned());
+                }
+            },
+            map m => m.collect_host_function_refs(refs)
+        );
     }
 
     #[must_use]
-    pub fn host_function_refs(&self) -> Option<&VecSet<String>> {
-        each_kind!(self, v => v.host_function_refs())
+    pub fn as_map(&self) -> Option<&DynamicMapValue<PossiblyEvaluated>> {
+        match self {
+            Self::Map(map) => Some(map),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn map_is_constant(&self, key: &str) -> bool {
+        self.as_map().is_none_or(|map| map.is_key_constant(key))
     }
 
     evaluated_getters!(
@@ -1101,6 +1643,26 @@ impl DynamicEvaluatedPaint {
         mask
     }
 
+    /// Whether `self` and `other` agree on constant vs. per-feature evaluation
+    /// for every paint property, including per-key constancy inside map
+    /// properties.
+    #[must_use]
+    pub fn has_same_constants(&self, layer_type: &DynamicStyleLayerType, other: &Self) -> bool {
+        if self.constants_mask(layer_type) != other.constants_mask(layer_type)
+            || self.values.len() != other.values.len()
+        {
+            return false;
+        }
+        for (a, b) in self.values.iter().zip(&other.values) {
+            if let (DynamicEvaluated::Map(ma), DynamicEvaluated::Map(mb)) = (a, b)
+                && !ma.non_constant_keys_eq(mb)
+            {
+                return false;
+            }
+        }
+        true
+    }
+
     #[must_use]
     pub fn dependencies(&self) -> Dependency {
         self.values.iter().fold(Dependency::NONE, |acc, v| acc | v.dependencies())
@@ -1108,17 +1670,13 @@ impl DynamicEvaluatedPaint {
 
     pub fn collect_global_state_refs(&self, refs: &mut VecSet<String>) {
         for value in &self.values {
-            if let Some(prop_refs) = value.global_state_refs() {
-                refs.extend(prop_refs.iter().cloned());
-            }
+            value.collect_global_state_refs(refs);
         }
     }
 
     pub fn collect_host_function_refs(&self, refs: &mut VecSet<String>) {
         for value in &self.values {
-            if let Some(prop_refs) = value.host_function_refs() {
-                refs.extend(prop_refs.iter().cloned());
-            }
+            value.collect_host_function_refs(refs);
         }
     }
 }
@@ -1266,15 +1824,11 @@ impl ErasedLayerStyle for DynamicLayerStyle {
     fn collect_layout_global_state_refs(&self, refs: &mut VecSet<String>) {
         self.base.collect_filter_global_state_refs(refs);
         for value in &self.layout {
-            if let Some(prop_refs) = value.global_state_refs() {
-                refs.extend(prop_refs.iter().cloned());
-            }
+            value.collect_global_state_refs(refs);
         }
         for (desc, value) in self.layer_type.paint_properties().iter().zip(&self.paint) {
-            if desc.paint_lays_out
-                && let Some(prop_refs) = value.global_state_refs()
-            {
-                refs.extend(prop_refs.iter().cloned());
+            if desc.paint_lays_out {
+                value.collect_global_state_refs(refs);
             }
         }
     }
@@ -1282,15 +1836,11 @@ impl ErasedLayerStyle for DynamicLayerStyle {
     fn collect_layout_host_function_refs(&self, refs: &mut VecSet<String>) {
         self.base.collect_filter_host_function_refs(refs);
         for value in &self.layout {
-            if let Some(prop_refs) = value.host_function_refs() {
-                refs.extend(prop_refs.iter().cloned());
-            }
+            value.collect_host_function_refs(refs);
         }
         for (desc, value) in self.layer_type.paint_properties().iter().zip(&self.paint) {
-            if desc.paint_lays_out
-                && let Some(prop_refs) = value.host_function_refs()
-            {
-                refs.extend(prop_refs.iter().cloned());
+            if desc.paint_lays_out {
+                value.collect_host_function_refs(refs);
             }
         }
     }

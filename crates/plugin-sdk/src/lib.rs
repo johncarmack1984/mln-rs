@@ -48,7 +48,7 @@ pub use layer::{
     AfterGpu, AfterGpuRef, Composite, DecodedImage, DrawGroup, Draws, EvaluateCx, EvaluatedLayer, Evaluation, Frame,
     FrameQueryCx, FrameShadow, GroundHeights, Hit, HitCx, HitInfo, Host, ImageAlpha, IndexBuffer, LayerBlend,
     LayerDesc, LayerInstance, LayerPlugin, LayoutResource, LendParameters, LoadedFeatureInfo, LoadedResource, Mesh,
-    MeshDesc, PaintAttributes, PrepareCx, PropertyDefault, PropertyDesc, PropertyScope, RasterTileInfo,
+    MeshDesc, PaintAttributes, PaintMap, PrepareCx, PropertyDefault, PropertyDesc, PropertyScope, RasterTileInfo,
     ResourceBuilder, ResourceDecodeCx, ResourceId, ResourceUse, Resources, Target, Texture, Tile, TileBuildCx, TileCx,
     TileGeometry, TileGeometryBuilder, UpdateCx, VertexAttribute, VertexBinding, VertexBuffer, View, WeakResource,
 };

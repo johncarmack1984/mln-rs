@@ -224,9 +224,20 @@ Varyings main(VertexInput input) {
 #endif
 
     output.uv = float2(input.a_pos_u.w, input.a_normal_v.w);
+    float4 mat_factor = drawableVector[ubo_index].base_color_factor;
+#if !defined(HAS_UNIFORM_u_material_color)
+    float mat_t = drawableVector[ubo_index].shadow_globe.w;
+    bool has_mat_color = (mat_t >= 1.0 || input.a_material_color.x >= 0.0)
+        && (mat_t <= 0.0 || input.a_material_color.z >= 0.0);
+    if (has_mat_color) {
+        float4 mat_premul = unpack_mix_color(input.a_material_color, mat_t);
+        float3 mat_srgb = mat_premul.a > 0.0 ? clamp(mat_premul.rgb / mat_premul.a, (float3)0.0, (float3)1.0) : (float3)0.0;
+        mat_factor = float4(gltf_srgb_to_linear(mat_srgb), mat_premul.a);
+    }
+#endif
     float3 tint_srgb = tint_premul.a > 0.0 ? clamp(tint_premul.rgb / tint_premul.a, (float3)0.0, (float3)1.0) : (float3)1.0;
     float3 tint_lin = gltf_srgb_to_linear(tint_srgb);
-    output.color_lin = float4(input.a_vertex_color.rgb * tint_lin, input.a_vertex_color.a * tint_premul.a);
+    output.color_lin = float4(mat_factor.rgb * input.a_vertex_color.rgb * tint_lin, mat_factor.a * input.a_vertex_color.a * tint_premul.a);
     output.light_dir = light_dir;
 #endif
     return output;
@@ -265,14 +276,13 @@ float3 gltf_linear_to_srgb(float3 c) {
 }
 
 float4 main(Varyings input, bool front : SV_IsFrontFace) : SV_Target {
-    float4 base_factor = drawableVector[ubo_index].base_color_factor;
     float4 emissive_cutoff = drawableVector[ubo_index].emissive_and_cutoff;
     int alpha_mode = drawableVector[ubo_index].alpha_mode;
     int unlit = drawableVector[ubo_index].unlit;
     int has_texture = drawableVector[ubo_index].has_texture;
 
-    float3 base_rgb = base_factor.rgb * input.color_lin.rgb;
-    float base_alpha = base_factor.a * input.color_lin.a;
+    float3 base_rgb = input.color_lin.rgb;
+    float base_alpha = input.color_lin.a;
 
     float4 texel = base_color_texture.Sample(base_color_sampler, input.uv);
     if (has_texture != 0) {

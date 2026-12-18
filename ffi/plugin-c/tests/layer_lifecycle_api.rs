@@ -314,3 +314,164 @@ fn phase1_c_plugin_abi_surface() {
     assert_eq!(p.hit_layout_enum, Some(1));
     assert_eq!(p.hit_layout_str.as_deref(), Some("hello"));
 }
+
+#[derive(Default)]
+struct MapProbe {
+    color_keys: Vec<String>,
+    body_color: Option<Color>,
+    trim_is_const: bool,
+    trim_color: Option<Color>,
+    missing_color: Option<Color>,
+    float_keys: Vec<String>,
+    glass_f32: Option<f32>,
+    bool_flag: Option<bool>,
+    vec2_val: Option<Vec2>,
+    lat_lng_val: Option<mln_plugin::LatLng>,
+    rot_val: Option<f32>,
+    str_val: Option<String>,
+    enum_str: Option<String>,
+    enum_idx: Option<u32>,
+}
+
+const MAP_PROPS: &[PropertyDesc<'static>] = &[
+    PropertyDesc::paint_data_driven("m-color", "a_mcolor", PropertyDefault::Map(&PropertyDefault::Color(Color::NONE))),
+    PropertyDesc::paint_data_driven("m-float", "a_mfloat", PropertyDefault::Map(&PropertyDefault::Float(1.0))),
+    PropertyDesc::paint_data_driven("m-bool", "a_mbool", PropertyDefault::Map(&PropertyDefault::Bool(false))),
+    PropertyDesc::paint("m-vec2", PropertyDefault::Map(&PropertyDefault::Vec2(Vec2::new(0.0, 0.0)))),
+    PropertyDesc::paint("m-latlng", PropertyDefault::Map(&PropertyDefault::LatLng(mln_plugin::LatLng::new(0.0, 0.0)))),
+    PropertyDesc::paint_data_driven("m-rot", "a_mrot", PropertyDefault::Map(&PropertyDefault::RotationDegrees(0.0))),
+    PropertyDesc::paint("m-str", PropertyDefault::Map(&PropertyDefault::String(""))),
+    PropertyDesc::paint_data_driven(
+        "m-enum",
+        "a_menum",
+        PropertyDefault::Map(&PropertyDefault::Enum { variants: &["flat", "lit"], default_index: 1 }),
+    ),
+];
+
+struct MapProbePlugin {
+    probe: Arc<Mutex<MapProbe>>,
+}
+
+struct MapProbeInstance {
+    probe: Arc<Mutex<MapProbe>>,
+}
+
+impl LayerPlugin for MapProbePlugin {
+    type Instance = MapProbeInstance;
+
+    fn desc(&self) -> LayerDesc<'_> {
+        LayerDesc {
+            name: "org.maplibre.test-paint-maps",
+            input: LayerInput::GeometryTiles,
+            tile_order: TileOrder::ById,
+            terrain_mode: TerrainMode::Flat,
+            is_volume: false,
+            reports_content_elevation: false,
+            reads_style_images: false,
+            participates_in_placement: false,
+            properties: MAP_PROPS,
+        }
+    }
+
+    fn create_instance(&self, _evaluated: EvaluatedLayer<'_>) -> Result<Self::Instance> {
+        Ok(MapProbeInstance { probe: Arc::clone(&self.probe) })
+    }
+
+    fn build_tile_geometry(&self, _cx: &mut TileBuildCx<'_>, _builder: &mut TileGeometryBuilder<'_>) -> Result<()> {
+        Ok(())
+    }
+}
+
+impl LayerInstance for MapProbeInstance {
+    type TileResources = ();
+
+    fn evaluate(&mut self, cx: EvaluateCx<'_>) -> Evaluation {
+        let ev = cx.evaluated();
+        let mut p = self.probe.lock();
+        let mc = ev.paint_map(0);
+        p.color_keys = mc.keys().unwrap();
+        p.body_color = mc.color("body").unwrap();
+        p.trim_is_const = mc.is_constant("trim");
+        p.trim_color = mc.color("trim").unwrap();
+        p.missing_color = mc.color("missing").unwrap();
+
+        let mf = ev.paint_map(1);
+        p.float_keys = mf.keys().unwrap();
+        p.glass_f32 = mf.f32("glass").unwrap();
+        p.bool_flag = ev.paint_map(2).bool("visible").unwrap();
+        p.vec2_val = ev.paint_map(3).vec2("offset").unwrap();
+        p.lat_lng_val = ev.paint_map(4).lat_lng("pin").unwrap();
+        p.rot_val = ev.paint_map(5).rotation_degrees("turret").unwrap();
+        p.str_val = ev.paint_map(6).string("label").unwrap();
+        p.enum_str = ev.paint_map(7).string("top").unwrap();
+        p.enum_idx = ev.paint_map(7).enum_index("top").unwrap();
+        Evaluation::passes(RenderPasses::TRANSLUCENT)
+    }
+
+    fn prepare(&mut self, _cx: &mut PrepareCx<'_, Self::TileResources>, _draws: &mut Draws<'_>) {}
+}
+
+#[test]
+fn paint_map_properties_round_trip_over_c_abi() {
+    let probe = Arc::new(Mutex::new(MapProbe::default()));
+    let mut builder = RegistryBuilder::with_builtins().expect("registry builder");
+    builder.register_layer(MapProbePlugin { probe: Arc::clone(&probe) }).expect("register map plugin");
+    let registry = builder.build().expect("build registry");
+    let host = CMapHost::new(&registry, 64, 64);
+
+    let style_json = r##"{
+        "version": 8,
+        "sources": {
+            "pts": {
+                "type": "geojson",
+                "data": {
+                    "type": "FeatureCollection",
+                    "features": [{
+                        "type": "Feature",
+                        "properties": { "trim": "#0000ff" },
+                        "geometry": { "type": "Point", "coordinates": [0, 0] }
+                    }]
+                }
+            }
+        },
+        "layers": [{
+            "id": "maps",
+            "type": "org.maplibre.test-paint-maps",
+            "source": "pts",
+            "paint": {
+                "m-color": {
+                    "body": "#ff0000",
+                    "trim": ["get", "trim"],
+                    "absent": null
+                },
+                "m-float": { "glass": 1.0, "tint": 0.4 },
+                "m-bool": { "visible": true },
+                "m-vec2": { "offset": [3, -4] },
+                "m-latlng": { "pin": [-122.25, 37.5] },
+                "m-rot": { "turret": 90 },
+                "m-str": { "label": "cab" },
+                "m-enum": { "top": "flat" }
+            }
+        }]
+    }"##;
+    host.set_style_json(style_json);
+    host.render_still();
+
+    let p = probe.lock();
+    assert_eq!(p.color_keys, vec!["body", "trim"]);
+    let body = p.body_color.expect("body color");
+    assert!((body.r - 1.0).abs() < 1e-3 && body.g.abs() < 1e-3 && body.b.abs() < 1e-3);
+    assert!(!p.trim_is_const);
+    assert_eq!(p.trim_color, None);
+    assert_eq!(p.missing_color, None);
+    assert_eq!(p.float_keys, vec!["glass", "tint"]);
+    assert_eq!(p.glass_f32, Some(1.0));
+    assert_eq!(p.bool_flag, Some(true));
+    assert_eq!(p.vec2_val, Some(Vec2::new(3.0, -4.0)));
+    let ll = p.lat_lng_val.expect("pin lat_lng");
+    assert!((ll.latitude - 37.5).abs() < 1e-4 && (ll.longitude - -122.25).abs() < 1e-4);
+    assert_eq!(p.rot_val, Some(90.0));
+    assert_eq!(p.str_val.as_deref(), Some("cab"));
+    assert_eq!(p.enum_str.as_deref(), Some("flat"));
+    assert_eq!(p.enum_idx, Some(0));
+}

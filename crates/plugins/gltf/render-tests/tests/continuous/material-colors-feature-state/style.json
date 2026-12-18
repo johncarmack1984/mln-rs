@@ -1,0 +1,92 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 256,
+      "height": 256,
+      "allowed": 0.002,
+      "mapMode": "continuous",
+      "operations": [
+        ["wait"],
+        [
+          "setFeatureState",
+          { "source": "models", "id": 1 },
+          { "selected": true }
+        ],
+        ["wait"]
+      ]
+    }
+  },
+  "center": [0.0, 0.0],
+  "zoom": 16,
+  "pitch": 55,
+  "bearing": 20,
+  "light": {
+    "anchor": "map",
+    "position": [1.5, 45, 55],
+    "intensity": 0.6
+  },
+  "sources": {
+    "models": {
+      "type": "geojson",
+      "data": {
+        "type": "FeatureCollection",
+        "features": [
+          {
+            "type": "Feature",
+            "id": 1,
+            "properties": {},
+            "geometry": {
+              "type": "Point",
+              "coordinates": [-0.00035, 0.0]
+            }
+          },
+          {
+            "type": "Feature",
+            "id": 2,
+            "properties": {},
+            "geometry": {
+              "type": "Point",
+              "coordinates": [0.00035, 0.0]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "layers": [
+    {
+      "id": "background",
+      "type": "background",
+      "paint": {
+        "background-color": "#e8eef5"
+      }
+    },
+    {
+      "id": "gltf-feature-state",
+      "type": "org.maplibre.gltf",
+      "source": "models",
+      "layout": {
+        "model-url": "local://models/named-box.glb"
+      },
+      "paint": {
+        "model-scale": 28,
+        "model-scale-mode": "meters",
+        "model-material-colors": {
+          "body": [
+            "case",
+            ["boolean", ["feature-state", "selected"], false],
+            "#e85d04",
+            "#336699"
+          ],
+          "top": [
+            "case",
+            ["boolean", ["feature-state", "selected"], false],
+            "#ffbe0b",
+            "#1d3557"
+          ]
+        }
+      }
+    }
+  ]
+}

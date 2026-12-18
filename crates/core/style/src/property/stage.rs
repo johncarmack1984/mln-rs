@@ -21,9 +21,11 @@
 /// its attributes.
 pub use mln_style_derive::PropertySet;
 
+use crate::collections::VecMap;
 use crate::color::Color;
 use crate::property::color_ramp::ColorRampPropertyValue;
 use crate::property::evaluated::Evaluated;
+use crate::property::map::{EvaluatedMap, PropertyMapValue, TransitionableMap, TransitioningMap};
 use crate::property::set::{TransitionableValue, TransitioningValue};
 use crate::property::value::PropertyValue;
 
@@ -31,6 +33,8 @@ use crate::property::value::PropertyValue;
 pub trait Stage {
     /// A property whose values evaluate to `T`.
     type Of<T>;
+    /// A keyed map property whose per-key values evaluate to `T`.
+    type MapOf<T>;
     /// A `color_ramp` property.
     type ColorRamp;
     /// A value derived from another property, not set by the style.
@@ -59,30 +63,35 @@ pub struct Values;
 
 impl Stage for Transitionable {
     type Of<T> = TransitionableValue<PropertyValue<T>>;
+    type MapOf<T> = TransitionableMap<T>;
     type ColorRamp = TransitionableValue<ColorRampPropertyValue>;
     type Derived<T> = ();
 }
 
 impl Stage for Transitioning {
     type Of<T> = TransitioningValue<PropertyValue<T>>;
+    type MapOf<T> = TransitioningMap<T>;
     type ColorRamp = TransitioningValue<ColorRampPropertyValue>;
     type Derived<T> = TransitioningValue<PropertyValue<T>>;
 }
 
 impl Stage for PossiblyEvaluated {
     type Of<T> = Evaluated<T>;
+    type MapOf<T> = EvaluatedMap<T>;
     type ColorRamp = Evaluated<Color>;
     type Derived<T> = Evaluated<T>;
 }
 
 impl Stage for Unevaluated {
     type Of<T> = PropertyValue<T>;
+    type MapOf<T> = PropertyMapValue<T>;
     type ColorRamp = ();
     type Derived<T> = ();
 }
 
 impl Stage for Values {
     type Of<T> = T;
+    type MapOf<T> = VecMap<String, T>;
     type ColorRamp = ();
     type Derived<T> = ();
 }

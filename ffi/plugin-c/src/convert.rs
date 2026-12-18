@@ -815,15 +815,17 @@ pub(crate) fn layer_desc_to_json(desc: &LayerDesc<'_>) -> LayerDescJson {
     }
 }
 
-fn property_desc_to_json(p: &PropertyDesc<'_>) -> PropertyDescJson {
-    let scope = match p.scope {
-        PropertyScope::Paint => PropertyScopeJson::Paint,
-        PropertyScope::Layout => PropertyScopeJson::Layout,
-    };
-    let default = match p.default {
+fn property_default_to_json(default: PropertyDefault<'_>) -> PropertyDefaultJson {
+    match default {
         PropertyDefault::Float(value) => PropertyDefaultJson::Float { value },
         PropertyDefault::Bool(value) => PropertyDefaultJson::Bool { value },
-        PropertyDefault::Color(c) => PropertyDefaultJson::Color { r: c.r, g: c.g, b: c.b, a: c.a },
+        PropertyDefault::Color(c) => {
+            if c.is_none() {
+                PropertyDefaultJson::Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0, none: true }
+            } else {
+                PropertyDefaultJson::Color { r: c.r, g: c.g, b: c.b, a: c.a, none: false }
+            }
+        }
         PropertyDefault::Vec2(v) => PropertyDefaultJson::Vec2 { x: v.x, y: v.y },
         PropertyDefault::LatLng(ll) => PropertyDefaultJson::LatLng { latitude: ll.latitude, longitude: ll.longitude },
         PropertyDefault::RotationDegrees(value) => PropertyDefaultJson::RotationDegrees { value },
@@ -841,7 +843,16 @@ fn property_desc_to_json(p: &PropertyDesc<'_>) -> PropertyDescJson {
             }
             PropertyDefaultJson::Resource { default_url: default_url.to_owned(), usage: flags, kind }
         }
+        PropertyDefault::Map(inner) => PropertyDefaultJson::Map { value: Box::new(property_default_to_json(*inner)) },
+    }
+}
+
+fn property_desc_to_json(p: &PropertyDesc<'_>) -> PropertyDescJson {
+    let scope = match p.scope {
+        PropertyScope::Paint => PropertyScopeJson::Paint,
+        PropertyScope::Layout => PropertyScopeJson::Layout,
     };
+    let default = property_default_to_json(p.default);
     PropertyDescJson {
         name: p.name.to_owned(),
         scope,

@@ -421,12 +421,12 @@ pub(crate) fn create_mesh(owner: HandleOwner, handle: u64, req: &[u8]) -> Result
 
     let mut uniforms = Uniforms::default();
     if let Some(paint_handle) = desc.paint_attributes_handle {
-        let (paint_uniforms, paint_binding) = with_render_handles(|tables| {
-            tables.paint_attributes.get(owner, paint_handle).map(|p| (p.uniforms, p.vertices.clone()))
+        let (paint_uniforms, paint_bindings): (_, Vec<_>) = with_render_handles(|tables| {
+            tables.paint_attributes.get(owner, paint_handle).map(|p| (p.uniforms, p.bindings().cloned().collect()))
         })
         .ok_or_else(|| Error::invalid_argument(format!("unknown paint_attributes handle {paint_handle}")))?;
         uniforms = paint_uniforms;
-        if let Some(binding) = paint_binding {
+        for binding in paint_bindings {
             if let Some(ref mut inst) = instances {
                 inst.push(binding);
             } else {
@@ -544,21 +544,23 @@ pub(crate) fn mesh_set_sampler(owner: HandleOwner, handle: u64, req: &[u8]) -> R
 pub(crate) fn mesh_set_paint(owner: HandleOwner, handle: u64, req: &[u8]) -> Result<HostReply, Error> {
     let res = borrow_resources(handle)?;
     let MeshSetPaintReq { mesh_handle, paint_handle } = decode_wire(req).map_err(abi_error)?;
-    let binding = with_render_handles(|tables| {
+    let bindings: Vec<_> = with_render_handles(|tables| {
         tables
             .paint_attributes
             .get(owner, paint_handle)
-            .map(|p| p.vertices.clone())
+            .map(|p| p.bindings().cloned().collect())
             .ok_or_else(|| Error::invalid_argument(format!("unknown paint_attributes handle {paint_handle}")))
     })?;
-    if let Some(binding) = binding {
+    if !bindings.is_empty() {
         with_render_handles(|tables| -> Result<(), Error> {
             let mesh = tables
                 .meshes
                 .get(owner, mesh_handle)
                 .ok_or_else(|| Error::invalid_argument(format!("unknown mesh handle {mesh_handle}")))?;
             res.with_result(|r| {
-                mesh.set_paint(r, &binding);
+                for binding in &bindings {
+                    mesh.set_paint(r, binding);
+                }
                 Ok(())
             })
         })?;

@@ -129,7 +129,9 @@ impl Upload<'_> {
     pub fn paint<P: PaintBinders>(&mut self, layer_id: &str, binders: &mut P) {
         let depends_on_feature_state = binders.depends_on_feature_state();
         match &mut self.kind {
-            Kind::Geometry(geometry) => geometry.move_paint(binders.vertices_mut(), depends_on_feature_state),
+            Kind::Geometry(geometry) => {
+                binders.visit_vertices_mut(|buffer, depends| geometry.move_paint(buffer, depends));
+            }
             Kind::FeatureState { states, layer, layer_id: changed, rewrote } => {
                 if layer_id == *changed && depends_on_feature_state {
                     binders.feature_state(states, layer);

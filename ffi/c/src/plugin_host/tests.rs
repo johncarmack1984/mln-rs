@@ -1236,7 +1236,7 @@ unsafe extern "C" fn frame_layer_entry(
             data_driven: false,
             paint_lays_out: false,
             attribute_name: String::new(),
-            default: PropertyDefaultJson::Color { r: 0.0, g: 1.0, b: 0.0, a: 1.0 },
+            default: PropertyDefaultJson::Color { r: 0.0, g: 1.0, b: 0.0, a: 1.0, none: false },
             transitions: Some(false),
         }],
         ..LayerDescJson::default()

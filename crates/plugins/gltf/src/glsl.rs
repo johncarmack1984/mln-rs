@@ -227,9 +227,20 @@ void main() {
 #endif
 
     v_uv = vec2(a_pos_u.w, a_normal_v.w);
+    highp vec4 mat_factor = MLN_ELEM(drawableVector).base_color_factor;
+#if !defined(HAS_UNIFORM_u_material_color)
+    highp float mat_t = MLN_ELEM(drawableVector).shadow_globe.w;
+    bool has_mat_color = (mat_t >= 1.0 || a_material_color.x >= 0.0)
+        && (mat_t <= 0.0 || a_material_color.z >= 0.0);
+    if (has_mat_color) {
+        highp vec4 mat_premul = unpack_mix_color(a_material_color, mat_t);
+        highp vec3 mat_srgb = mat_premul.a > 0.0 ? clamp(mat_premul.rgb / mat_premul.a, vec3(0.0), vec3(1.0)) : vec3(0.0);
+        mat_factor = vec4(gltf_srgb_to_linear(mat_srgb), mat_premul.a);
+    }
+#endif
     highp vec3 tint_srgb = tint_premul.a > 0.0 ? clamp(tint_premul.rgb / tint_premul.a, vec3(0.0), vec3(1.0)) : vec3(1.0);
     highp vec3 tint_lin = gltf_srgb_to_linear(tint_srgb);
-    v_color_lin = vec4(a_vertex_color.rgb * tint_lin, a_vertex_color.a * tint_premul.a);
+    v_color_lin = vec4(mat_factor.rgb * a_vertex_color.rgb * tint_lin, mat_factor.a * a_vertex_color.a * tint_premul.a);
     v_light_dir = light_dir;
 #endif
 }
@@ -276,14 +287,13 @@ MLN_LOC(4) in highp vec3 v_shadow_coord;
 #endif
 
 void main() {
-    highp vec4 base_factor = MLN_ELEM(drawableVector).base_color_factor;
     highp vec4 emissive_cutoff = MLN_ELEM(drawableVector).emissive_and_cutoff;
     int alpha_mode = MLN_ELEM(drawableVector).alpha_mode;
     int unlit = MLN_ELEM(drawableVector).unlit;
     int has_texture = MLN_ELEM(drawableVector).has_texture;
 
-    highp vec3 base_rgb = base_factor.rgb * v_color_lin.rgb;
-    highp float base_alpha = base_factor.a * v_color_lin.a;
+    highp vec3 base_rgb = v_color_lin.rgb;
+    highp float base_alpha = v_color_lin.a;
 
     highp vec4 texel = texture(u_base_color, v_uv);
     if (has_texture != 0) {

@@ -644,7 +644,7 @@ impl Contents {
         if layer.style().type_name() != layer_impl.type_name() {
             return false;
         }
-        if !Arc::ptr_eq(layer, layer_properties) && layer.constants_mask() == layer_properties.constants_mask() {
+        if !Arc::ptr_eq(layer, layer_properties) && layer.has_same_constants(layer_properties.as_ref()) {
             *layer = Arc::clone(layer_properties);
         }
         true

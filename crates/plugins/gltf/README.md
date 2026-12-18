@@ -46,18 +46,19 @@ per glTF mesh unit.
 
 ## Properties
 
-| property           | scope  | data-driven | default    |                                                                       |
-| ------------------ | ------ | ----------- | ---------- | --------------------------------------------------------------------- |
-| `model-url`        | layout | yes         | `""`       | `.glb` resource URL; empty or failed URLs draw nothing                |
-| `model-heading`    | paint  | yes         | `0`        | degrees clockwise from north (at `0`, glTF `+Z` faces north)          |
-| `model-pitch`      | paint  | yes         | `0`        | degrees nose-up around the model's local right axis                   |
-| `model-roll`       | paint  | yes         | `0`        | degrees clockwise around the model's local forward axis               |
-| `model-scale`      | paint  | yes         | `1`        | meters (`"meters"`) or logical pixels (`"viewport"`) per mesh unit    |
-| `model-scale-mode` | paint  | no          | `"meters"` | `"meters"` or `"viewport"`                                            |
-| `model-altitude`   | paint  | yes         | `0`        | meters above sea level (or above terrain ground height)               |
-| `model-color`      | paint  | yes         | white      | multiplicative sRGB tint over the material base color                 |
-| `model-opacity`    | paint  | no          | `1`        | layer opacity in `[0, 1]`                                             |
-| `model-occlusion`  | paint  | no          | `true`     | depth-test against 3D map geometry (`true`) or draw over it (`false`) |
+| property                | scope  | data-driven | default    |                                                                           |
+| ----------------------- | ------ | ----------- | ---------- | ------------------------------------------------------------------------- |
+| `model-url`             | layout | yes         | `""`       | `.glb` resource URL; empty or failed URLs draw nothing                    |
+| `model-heading`         | paint  | yes         | `0`        | degrees clockwise from north (at `0`, glTF `+Z` faces north)              |
+| `model-pitch`           | paint  | yes         | `0`        | degrees nose-up around the model's local right axis                       |
+| `model-roll`            | paint  | yes         | `0`        | degrees clockwise around the model's local forward axis                   |
+| `model-scale`           | paint  | yes         | `1`        | meters (`"meters"`) or logical pixels (`"viewport"`) per mesh unit        |
+| `model-scale-mode`      | paint  | no          | `"meters"` | `"meters"` or `"viewport"`                                                |
+| `model-altitude`        | paint  | yes         | `0`        | meters above sea level (or above terrain ground height)                   |
+| `model-color`           | paint  | yes         | white      | multiplicative sRGB tint over the material base color                     |
+| `model-material-colors` | paint  | yes         | `{}`       | map from glTF material name to sRGB color replacing its `baseColorFactor` |
+| `model-opacity`         | paint  | no          | `1`        | layer opacity in `[0, 1]`                                                 |
+| `model-occlusion`       | paint  | no          | `true`     | depth-test against 3D map geometry (`true`) or draw over it (`false`)     |
 
 ## Supported glTF subset
 

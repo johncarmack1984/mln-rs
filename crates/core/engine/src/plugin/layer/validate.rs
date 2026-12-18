@@ -33,14 +33,110 @@ pub(super) enum ValidatedDefault {
     Rotation(Rotation),
     String(String),
     Enum { variants: Vec<String>, default: u32 },
+    Map(Box<ValidatedDefault>),
 }
 
 impl ValidatedDefault {
     pub(super) fn supports_paint_binder(&self) -> bool {
-        matches!(
-            self,
-            Self::Float(_) | Self::Color(_) | Self::Vec2(_) | Self::Rotation(_) | Self::Enum { .. } | Self::Bool(_)
-        )
+        match self {
+            Self::Float(_) | Self::Color(_) | Self::Vec2(_) | Self::Rotation(_) | Self::Enum { .. } | Self::Bool(_) => {
+                true
+            }
+            Self::String(_) | Self::LatLng(_) => false,
+            Self::Map(inner) => inner.supports_paint_binder(),
+        }
+    }
+
+    fn into_dynamic_default(self) -> DynamicDefault {
+        match self {
+            Self::Float(v) => DynamicDefault::Float(v),
+            Self::Bool(v) => DynamicDefault::Bool(v),
+            Self::Color(v) => DynamicDefault::Color(v),
+            Self::Vec2(v) => DynamicDefault::Vec2(v),
+            Self::LatLng(v) => DynamicDefault::LatLng(v),
+            Self::Rotation(v) => DynamicDefault::Rotation(v),
+            Self::String(v) => DynamicDefault::String(Cow::Owned(v)),
+            Self::Enum { variants, default } => {
+                DynamicDefault::Enum { variants: variants.into_iter().map(Cow::Owned).collect(), default }
+            }
+            Self::Map(inner) => DynamicDefault::Map(Box::new(inner.into_dynamic_default())),
+        }
+    }
+}
+
+fn validate_scalar_default(prop_name: &str, default: PropertyDefault<'_>) -> PluginResult<ValidatedDefault> {
+    match default {
+        PropertyDefault::Float(v) => {
+            if !v.is_finite() {
+                return Err(PluginError::invalid_argument(format!(
+                    "property '{prop_name}' default float must be finite"
+                )));
+            }
+            Ok(ValidatedDefault::Float(v))
+        }
+        PropertyDefault::Bool(v) => Ok(ValidatedDefault::Bool(v)),
+        PropertyDefault::Color(c) => {
+            if !c.r.is_finite() || !c.g.is_finite() || !c.b.is_finite() || !c.a.is_finite() {
+                return Err(PluginError::invalid_argument(format!(
+                    "property '{prop_name}' default color components must be finite"
+                )));
+            }
+            if !(0.0..=1.0).contains(&c.a) {
+                return Err(PluginError::invalid_argument(format!(
+                    "property '{prop_name}' default color alpha {} must be in 0.0..=1.0",
+                    c.a
+                )));
+            }
+            Ok(ValidatedDefault::Color(to_color(c)))
+        }
+        PropertyDefault::Vec2(v) => {
+            if !v.x.is_finite() || !v.y.is_finite() {
+                return Err(PluginError::invalid_argument(format!(
+                    "property '{prop_name}' default vec2 must be finite"
+                )));
+            }
+            Ok(ValidatedDefault::Vec2([v.x, v.y]))
+        }
+        PropertyDefault::LatLng(ll) => Ok(ValidatedDefault::LatLng(to_lat_lng(ll)?)),
+        PropertyDefault::RotationDegrees(deg) => {
+            if !deg.is_finite() {
+                return Err(PluginError::invalid_argument(format!(
+                    "property '{prop_name}' default rotation_degrees must be finite"
+                )));
+            }
+            Ok(ValidatedDefault::Rotation(Rotation::new(f64::from(deg))))
+        }
+        PropertyDefault::String(s) => Ok(ValidatedDefault::String(s.to_owned())),
+        PropertyDefault::Enum { variants, default_index } => {
+            if variants.is_empty() {
+                return Err(PluginError::invalid_argument(format!(
+                    "enum property '{prop_name}' must declare at least one variant"
+                )));
+            }
+            if (default_index as usize) >= variants.len() {
+                return Err(PluginError::invalid_argument(format!(
+                    "enum property '{prop_name}' default index {default_index} is out of range for {} variants",
+                    variants.len()
+                )));
+            }
+            let mut seen = HashSet::default();
+            let mut owned = Vec::with_capacity(variants.len());
+            for &v in variants {
+                if !seen.insert(v.to_owned()) {
+                    return Err(PluginError::invalid_argument(format!(
+                        "enum property '{prop_name}' has duplicate variant '{v}'"
+                    )));
+                }
+                owned.push(v.to_owned());
+            }
+            Ok(ValidatedDefault::Enum { variants: owned, default: default_index })
+        }
+        PropertyDefault::Resource { .. } => Err(PluginError::invalid_argument(format!(
+            "property '{prop_name}': resource values are not supported inside map properties"
+        ))),
+        PropertyDefault::Map(_) => Err(PluginError::invalid_argument(format!(
+            "property '{prop_name}': nested map properties are not supported"
+        ))),
     }
 }
 
@@ -92,18 +188,7 @@ impl ValidatedLayerDesc {
             .properties
             .into_iter()
             .map(|p| {
-                let default = match p.default {
-                    ValidatedDefault::Float(v) => DynamicDefault::Float(v),
-                    ValidatedDefault::Bool(v) => DynamicDefault::Bool(v),
-                    ValidatedDefault::Color(v) => DynamicDefault::Color(v),
-                    ValidatedDefault::Vec2(v) => DynamicDefault::Vec2(v),
-                    ValidatedDefault::LatLng(v) => DynamicDefault::LatLng(v),
-                    ValidatedDefault::Rotation(v) => DynamicDefault::Rotation(v),
-                    ValidatedDefault::String(v) => DynamicDefault::String(Cow::Owned(v)),
-                    ValidatedDefault::Enum { variants, default } => {
-                        DynamicDefault::Enum { variants: variants.into_iter().map(Cow::Owned).collect(), default }
-                    }
-                };
+                let default = p.default.into_dynamic_default();
                 DynamicPropertyDesc {
                     name: Cow::Owned(p.name),
                     scope: p.scope,
@@ -223,78 +308,22 @@ pub fn validate_layer_desc(desc: &mln_plugin::LayerDesc<'_>) -> PluginResult<Val
                 resource = Some(ResourceSpec { usage: style_usage, kind });
                 ValidatedDefault::String(default_url.to_owned())
             }
-            PropertyDefault::Float(v) => {
-                if !v.is_finite() {
+            PropertyDefault::Map(inner) => {
+                if scope != StylePropertyScope::Paint {
                     return Err(PluginError::invalid_argument(format!(
-                        "property '{}' default float must be finite",
+                        "property '{}': map properties are only supported in paint",
                         p.name
                     )));
                 }
-                ValidatedDefault::Float(v)
-            }
-            PropertyDefault::Bool(v) => ValidatedDefault::Bool(v),
-            PropertyDefault::Color(c) => {
-                if !c.r.is_finite() || !c.g.is_finite() || !c.b.is_finite() || !c.a.is_finite() {
+                if p.paint_lays_out {
                     return Err(PluginError::invalid_argument(format!(
-                        "property '{}' default color components must be finite",
+                        "property '{}': map properties cannot set paint_lays_out",
                         p.name
                     )));
                 }
-                if !(0.0..=1.0).contains(&c.a) {
-                    return Err(PluginError::invalid_argument(format!(
-                        "property '{}' default color alpha {} must be in 0.0..=1.0",
-                        p.name, c.a
-                    )));
-                }
-                ValidatedDefault::Color(to_color(c))
+                ValidatedDefault::Map(Box::new(validate_scalar_default(p.name, *inner)?))
             }
-            PropertyDefault::Vec2(v) => {
-                if !v.x.is_finite() || !v.y.is_finite() {
-                    return Err(PluginError::invalid_argument(format!(
-                        "property '{}' default vec2 must be finite",
-                        p.name
-                    )));
-                }
-                ValidatedDefault::Vec2([v.x, v.y])
-            }
-            PropertyDefault::LatLng(ll) => ValidatedDefault::LatLng(to_lat_lng(ll)?),
-            PropertyDefault::RotationDegrees(deg) => {
-                if !deg.is_finite() {
-                    return Err(PluginError::invalid_argument(format!(
-                        "property '{}' default rotation_degrees must be finite",
-                        p.name
-                    )));
-                }
-                ValidatedDefault::Rotation(Rotation::new(f64::from(deg)))
-            }
-            PropertyDefault::String(s) => ValidatedDefault::String(s.to_owned()),
-            PropertyDefault::Enum { variants, default_index } => {
-                if variants.is_empty() {
-                    return Err(PluginError::invalid_argument(format!(
-                        "enum property '{}' must declare at least one variant",
-                        p.name
-                    )));
-                }
-                if (default_index as usize) >= variants.len() {
-                    return Err(PluginError::invalid_argument(format!(
-                        "enum property '{}' default index {default_index} is out of range for {} variants",
-                        p.name,
-                        variants.len()
-                    )));
-                }
-                let mut seen = HashSet::default();
-                let mut owned = Vec::with_capacity(variants.len());
-                for &v in variants {
-                    if !seen.insert(v.to_owned()) {
-                        return Err(PluginError::invalid_argument(format!(
-                            "enum property '{}' has duplicate variant '{v}'",
-                            p.name
-                        )));
-                    }
-                    owned.push(v.to_owned());
-                }
-                ValidatedDefault::Enum { variants: owned, default: default_index }
-            }
+            scalar => validate_scalar_default(p.name, scalar)?,
         };
 
         let attribute = if p.attribute_name.is_empty() {

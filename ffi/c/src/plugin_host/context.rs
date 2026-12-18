@@ -14,15 +14,14 @@ use mln_engine::draw::projection::{
 };
 use mln_engine::draw::{DrawRange, LayerFrame, Pass, RenderTile};
 use mln_engine::image::ImageStore;
-use mln_engine::layer::binders::PaintBinders as _;
 use mln_engine::layer::dynamic::{
     DynamicBucket, DynamicBuildCx, DynamicCollisionItem, DynamicEvaluatedLayer, DynamicFrameTile, DynamicPrepareCx,
-    DynamicTileCx, DynamicTileData, DynamicUpdateCx,
+    DynamicTileCx, DynamicTileData, DynamicUpdateCx, PaintVertexCache,
 };
 use mln_engine::layer::layer_resource::{
     DecodedResource, DrawResourceRef, LayerResource, PaintResources, ResourceDecodeBuilder,
 };
-use mln_engine::layer::{GeometryVec, bucket_indexes, bucket_vertices, paint_vertices};
+use mln_engine::layer::{GeometryVec, bucket_indexes, bucket_vertices};
 use mln_engine::placement::Shape;
 use mln_engine::tile::{OverscaledTileID, TileLayer};
 use mln_gfx::shaders::layer_ubo::ProjectionUBO;
@@ -47,7 +46,7 @@ use mln_style::expression::{EvaluationContext, UnavailableImages, ValueConverter
 use mln_style::feature::{GeometryCollection, GeometryTileFeature, Identifier};
 use mln_style::geo::{LatLng, WrapMode};
 use mln_style::geometry::{FeatureType, Point};
-use mln_style::layer::dynamic::{DynamicDefault, DynamicEvaluated, DynamicPropertyValue};
+use mln_style::layer::dynamic::{DynamicDefault, DynamicEvaluated, DynamicMapValue, DynamicPropertyValue};
 use mln_style::property::evaluated::Evaluated;
 use mln_style::property::value::PropertyValue;
 use mln_style::tile_id::CanonicalTileID;
@@ -70,11 +69,12 @@ pub(crate) struct HostEvaluateCx<'a> {
 
 pub(crate) struct HostTile<'a> {
     pub(crate) inner: DynamicFrameTile<'a>,
+    paint_vertices: PaintVertexCache,
 }
 
 impl<'a> HostTile<'a> {
     pub(crate) fn new(inner: DynamicFrameTile<'a>) -> Self {
-        Self { inner }
+        Self { inner, paint_vertices: PaintVertexCache::default() }
     }
 }
 
@@ -386,105 +386,175 @@ pub(crate) fn evaluated_layer_id(handle: u64) -> Result<HostReply, Error> {
     HostReply::wire(&StringReply { value: layer.style.id.clone() })
 }
 
-pub(crate) fn evaluated_layer_paint(handle: u64, req: &[u8]) -> Result<HostReply, Error> {
+pub(crate) fn evaluated_layer_paint(handle: u64, req: &[u8], payload: &[u8]) -> Result<HostReply, Error> {
     let layer = borrow_evaluated_layer(handle)?;
     let EvaluatedPaintReq { slot, query } = decode_wire(req).map_err(abi_error)?;
     let idx = slot as usize;
 
-    let reply =
-        match query {
-            EvaluatedPaintQuery::IsConstant => {
-                PropertyValueReply::Bool(layer.paint.get(idx).is_some_and(DynamicEvaluated::is_constant))
+    let reply = match query {
+        EvaluatedPaintQuery::IsConstant => {
+            PropertyValueReply::Bool(layer.paint.get(idx).is_some_and(DynamicEvaluated::is_constant))
+        }
+        EvaluatedPaintQuery::F32 => {
+            let v = layer
+                .paint
+                .get(idx)
+                .and_then(DynamicEvaluated::uniform_float)
+                .ok_or_else(|| Error::invalid_argument(format!("paint slot {slot} is not a float property")))?;
+            PropertyValueReply::F32(v)
+        }
+        EvaluatedPaintQuery::F32ConstantOr(fallback) => {
+            let prop = layer
+                .paint
+                .get(idx)
+                .ok_or_else(|| Error::invalid_argument(format!("paint slot {slot} out of range")))?;
+            if prop.as_float().is_none() {
+                return Err(Error::invalid_argument(format!("paint slot {slot} is not a float property")));
             }
-            EvaluatedPaintQuery::F32 => {
-                let v = layer
-                    .paint
-                    .get(idx)
-                    .and_then(DynamicEvaluated::uniform_float)
-                    .ok_or_else(|| Error::invalid_argument(format!("paint slot {slot} is not a float property")))?;
-                PropertyValueReply::F32(v)
+            PropertyValueReply::F32(prop.constant_or_float(fallback))
+        }
+        EvaluatedPaintQuery::Bool => {
+            let v = layer
+                .paint
+                .get(idx)
+                .and_then(DynamicEvaluated::uniform_bool)
+                .ok_or_else(|| Error::invalid_argument(format!("paint slot {slot} is not a bool property")))?;
+            PropertyValueReply::Bool(v)
+        }
+        EvaluatedPaintQuery::Color => {
+            let v = layer
+                .paint
+                .get(idx)
+                .and_then(DynamicEvaluated::uniform_color)
+                .ok_or_else(|| Error::invalid_argument(format!("paint slot {slot} is not a color property")))?;
+            PropertyValueReply::Color(from_color(v))
+        }
+        EvaluatedPaintQuery::ColorConstantOr(fallback) => {
+            let prop = layer
+                .paint
+                .get(idx)
+                .ok_or_else(|| Error::invalid_argument(format!("paint slot {slot} out of range")))?;
+            if prop.as_color().is_none() {
+                return Err(Error::invalid_argument(format!("paint slot {slot} is not a color property")));
             }
-            EvaluatedPaintQuery::F32ConstantOr(fallback) => {
-                let prop = layer
-                    .paint
-                    .get(idx)
-                    .ok_or_else(|| Error::invalid_argument(format!("paint slot {slot} out of range")))?;
-                if prop.as_float().is_none() {
-                    return Err(Error::invalid_argument(format!("paint slot {slot} is not a float property")));
-                }
-                PropertyValueReply::F32(prop.constant_or_float(fallback))
-            }
-            EvaluatedPaintQuery::Bool => {
-                let v = layer
-                    .paint
-                    .get(idx)
-                    .and_then(DynamicEvaluated::uniform_bool)
-                    .ok_or_else(|| Error::invalid_argument(format!("paint slot {slot} is not a bool property")))?;
-                PropertyValueReply::Bool(v)
-            }
-            EvaluatedPaintQuery::Color => {
-                let v = layer
-                    .paint
-                    .get(idx)
-                    .and_then(DynamicEvaluated::uniform_color)
-                    .ok_or_else(|| Error::invalid_argument(format!("paint slot {slot} is not a color property")))?;
-                PropertyValueReply::Color(from_color(v))
-            }
-            EvaluatedPaintQuery::ColorConstantOr(fallback) => {
-                let prop = layer
-                    .paint
-                    .get(idx)
-                    .ok_or_else(|| Error::invalid_argument(format!("paint slot {slot} out of range")))?;
-                if prop.as_color().is_none() {
-                    return Err(Error::invalid_argument(format!("paint slot {slot} is not a color property")));
-                }
-                PropertyValueReply::Color(from_color(prop.constant_or_color(to_color(fallback)?)))
-            }
-            EvaluatedPaintQuery::Vec2 => {
-                let [x, y] = layer
-                    .paint
-                    .get(idx)
-                    .and_then(DynamicEvaluated::uniform_vec2)
-                    .ok_or_else(|| Error::invalid_argument(format!("paint slot {slot} is not a vec2 property")))?;
-                PropertyValueReply::Vec2(WireVec2 { x, y })
-            }
-            EvaluatedPaintQuery::LatLng => {
-                let v =
-                    layer.paint.get(idx).and_then(DynamicEvaluated::uniform_lat_lng).ok_or_else(|| {
-                        Error::invalid_argument(format!("paint slot {slot} is not a lat_lng property"))
-                    })?;
-                PropertyValueReply::LatLng(from_lat_lng(v))
-            }
-            EvaluatedPaintQuery::RotationDegrees => {
-                let v =
-                    layer.paint.get(idx).and_then(DynamicEvaluated::uniform_rotation).ok_or_else(|| {
-                        Error::invalid_argument(format!("paint slot {slot} is not a rotation property"))
-                    })?;
-                PropertyValueReply::F32(v.angle() as f32)
-            }
-            EvaluatedPaintQuery::String => {
-                let v = layer.paint.get(idx).and_then(DynamicEvaluated::uniform_str).ok_or_else(|| {
+            PropertyValueReply::Color(from_color(prop.constant_or_color(to_color(fallback)?)))
+        }
+        EvaluatedPaintQuery::Vec2 => {
+            let [x, y] = layer
+                .paint
+                .get(idx)
+                .and_then(DynamicEvaluated::uniform_vec2)
+                .ok_or_else(|| Error::invalid_argument(format!("paint slot {slot} is not a vec2 property")))?;
+            PropertyValueReply::Vec2(WireVec2 { x, y })
+        }
+        EvaluatedPaintQuery::LatLng => {
+            let v = layer
+                .paint
+                .get(idx)
+                .and_then(DynamicEvaluated::uniform_lat_lng)
+                .ok_or_else(|| Error::invalid_argument(format!("paint slot {slot} is not a lat_lng property")))?;
+            PropertyValueReply::LatLng(from_lat_lng(v))
+        }
+        EvaluatedPaintQuery::RotationDegrees => {
+            let v = layer
+                .paint
+                .get(idx)
+                .and_then(DynamicEvaluated::uniform_rotation)
+                .ok_or_else(|| Error::invalid_argument(format!("paint slot {slot} is not a rotation property")))?;
+            PropertyValueReply::F32(v.angle() as f32)
+        }
+        EvaluatedPaintQuery::String => {
+            let v =
+                layer.paint.get(idx).and_then(DynamicEvaluated::uniform_str).ok_or_else(|| {
                     Error::invalid_argument(format!("paint slot {slot} is not a string/enum property"))
                 })?;
-                PropertyValueReply::String(v.to_owned())
+            PropertyValueReply::String(v.to_owned())
+        }
+        EvaluatedPaintQuery::Enum => {
+            let desc = layer
+                .style
+                .dynamic_type()
+                .paint_property(idx)
+                .ok_or_else(|| Error::invalid_argument(format!("paint slot {slot} out of range")))?;
+            let DynamicDefault::Enum { variants, default } = &desc.default else {
+                return Err(Error::invalid_argument(format!("paint slot {slot} is not an enum property")));
+            };
+            let index = layer
+                .paint
+                .get(idx)
+                .and_then(|v| v.enum_index(variants, *default))
+                .ok_or_else(|| Error::invalid_argument(format!("paint slot {slot} is not an enum property")))?;
+            PropertyValueReply::Enum(index)
+        }
+        EvaluatedPaintQuery::MapKeys => {
+            let map = layer
+                .paint
+                .get(idx)
+                .and_then(DynamicEvaluated::as_map)
+                .ok_or_else(|| Error::invalid_argument(format!("paint slot {slot} is not a map property")))?;
+            PropertyValueReply::StringList(map.keys())
+        }
+        EvaluatedPaintQuery::MapIsConstant => {
+            let key =
+                core::str::from_utf8(payload).map_err(|_| Error::invalid_argument("map key must be valid UTF-8"))?;
+            PropertyValueReply::Bool(layer.paint.get(idx).is_none_or(|v| v.map_is_constant(key)))
+        }
+        EvaluatedPaintQuery::MapEntry(kind) => {
+            let key =
+                core::str::from_utf8(payload).map_err(|_| Error::invalid_argument("map key must be valid UTF-8"))?;
+            let map = layer
+                .paint
+                .get(idx)
+                .and_then(DynamicEvaluated::as_map)
+                .ok_or_else(|| Error::invalid_argument(format!("paint slot {slot} is not a map property")))?;
+            match (kind, map) {
+                (LayoutValueKind::F32, DynamicMapValue::Float(m)) => {
+                    m.constant(key).map_or(PropertyValueReply::None, PropertyValueReply::F32)
+                }
+                (LayoutValueKind::Bool, DynamicMapValue::Bool(m)) => {
+                    m.constant(key).map_or(PropertyValueReply::None, PropertyValueReply::Bool)
+                }
+                (LayoutValueKind::Color, DynamicMapValue::Color(m)) => m
+                    .constant(key)
+                    .filter(|c| *c != mln_style::color::Color::NONE)
+                    .map_or(PropertyValueReply::None, |c| PropertyValueReply::Color(from_color(c))),
+                (LayoutValueKind::Vec2, DynamicMapValue::Vec2(m)) => m
+                    .constant(key)
+                    .map_or(PropertyValueReply::None, |[x, y]| PropertyValueReply::Vec2(WireVec2 { x, y })),
+                (LayoutValueKind::LatLng, DynamicMapValue::LatLng(m)) => {
+                    m.constant(key).map_or(PropertyValueReply::None, |ll| PropertyValueReply::LatLng(from_lat_lng(ll)))
+                }
+                (LayoutValueKind::RotationDegrees, DynamicMapValue::Rotation(m)) => {
+                    m.constant(key).map_or(PropertyValueReply::None, |r| PropertyValueReply::F32(r.angle() as f32))
+                }
+                (LayoutValueKind::String, DynamicMapValue::String(m) | DynamicMapValue::Enum(m)) => {
+                    m.constant(key).map_or(PropertyValueReply::None, PropertyValueReply::String)
+                }
+                (LayoutValueKind::Enum, DynamicMapValue::Enum(m)) => {
+                    let desc = layer
+                        .style
+                        .dynamic_type()
+                        .paint_property(idx)
+                        .ok_or_else(|| Error::invalid_argument(format!("paint slot {slot} out of range")))?;
+                    let DynamicDefault::Map(inner) = &desc.default else {
+                        return Err(Error::invalid_argument(format!("paint slot {slot} is not an enum map property")));
+                    };
+                    let DynamicDefault::Enum { variants, default } = inner.as_ref() else {
+                        return Err(Error::invalid_argument(format!("paint slot {slot} is not an enum map property")));
+                    };
+                    m.constant(key).map_or(PropertyValueReply::None, |s| {
+                        let i = variants.iter().position(|v| v.as_ref() == s).map_or(*default, |i| i as u32);
+                        PropertyValueReply::Enum(i)
+                    })
+                }
+                _ => {
+                    return Err(Error::invalid_argument(format!(
+                        "paint slot {slot} map value type does not match query"
+                    )));
+                }
             }
-            EvaluatedPaintQuery::Enum => {
-                let desc = layer
-                    .style
-                    .dynamic_type()
-                    .paint_property(idx)
-                    .ok_or_else(|| Error::invalid_argument(format!("paint slot {slot} out of range")))?;
-                let DynamicDefault::Enum { variants, default } = &desc.default else {
-                    return Err(Error::invalid_argument(format!("paint slot {slot} is not an enum property")));
-                };
-                let index = layer
-                    .paint
-                    .get(idx)
-                    .and_then(|v| v.enum_index(variants, *default))
-                    .ok_or_else(|| Error::invalid_argument(format!("paint slot {slot} is not an enum property")))?;
-                PropertyValueReply::Enum(index)
-            }
-        };
+        }
+    };
     HostReply::wire(&reply)
 }
 
@@ -830,9 +900,16 @@ pub(crate) fn tile_geometry_indexes(owner: HandleOwner, handle: u64, req: &[u8])
     HostReply::wire(&Some(buf_handle))
 }
 
-pub(crate) fn tile_paint_attributes(owner: HandleOwner, handle: u64, req: &[u8]) -> Result<HostReply, Error> {
+pub(crate) fn tile_paint_attributes(
+    owner: HandleOwner,
+    handle: u64,
+    req: &[u8],
+    payload: &[u8],
+) -> Result<HostReply, Error> {
     let tile = borrow_tile(handle)?;
     let TilePaintAttributesReq { resources_handle, evaluated_handle } = decode_wire(req).map_err(abi_error)?;
+    let map_keys: Vec<(u32, String)> =
+        if payload.is_empty() { Vec::new() } else { decode_wire(payload).map_err(abi_error)? };
     let res = crate::plugin_host::resources::borrow_resources(resources_handle)?;
     let evaluated = borrow_evaluated_layer(evaluated_handle)?;
     let DynamicTileData::Geometry { bucket, geometry, .. } = tile.inner.data() else {
@@ -841,10 +918,12 @@ pub(crate) fn tile_paint_attributes(owner: HandleOwner, handle: u64, req: &[u8])
     let Some(binders) = bucket.binders.get(&evaluated.style.id) else {
         return HostReply::wire(&Option::<u64>::None);
     };
-    let vertices = res.with_result(|r| {
-        Ok(paint_vertices(r, geometry, &binders.interleaved_vertex_buffer, binders.depends_on_feature_state()))
+    let key_refs: Vec<(u32, &str)> = map_keys.iter().map(|(s, k)| (*s, k.as_str())).collect();
+    let paint = res.with_result(|r| {
+        Ok(binders.paint_with_keys(evaluated.style.dynamic_type(), &evaluated.paint, &key_refs, |buffer, depends| {
+            tile.paint_vertices.resolve_with_resources(r, geometry, buffer, depends)
+        }))
     })?;
-    let paint = binders.paint(evaluated.style.dynamic_type(), &evaluated.paint, vertices.as_ref());
     let paint_handle = next_handle();
     with_render_handles(|tables| {
         tables.paint_attributes.insert(owner, paint_handle, paint);
@@ -916,12 +995,22 @@ pub(crate) fn tile_geometry_info(handle: u64) -> Result<HostReply, Error> {
     HostReply::wire_with_payload(&reply, bucket.metadata.clone())
 }
 
-pub(crate) fn tile_geometry_binder_interpolation_factor(handle: u64, req: &[u8]) -> Result<HostReply, Error> {
+pub(crate) fn tile_geometry_binder_interpolation_factor(
+    handle: u64,
+    req: &[u8],
+    payload: &[u8],
+) -> Result<HostReply, Error> {
     let bucket = borrow_bucket(handle)?;
     let (layer_id, paint_slot, zoom) = decode_binder_interp_req_borrowed(req).map_err(abi_error)?;
+    let key: Option<String> = if payload.is_empty() { None } else { Some(decode_wire(payload).map_err(abi_error)?) };
     let factor = u16::try_from(paint_slot)
         .ok()
-        .and_then(|slot| bucket.binders.get(layer_id).map(|b| b.interpolation_factor(slot, zoom)))
+        .and_then(|slot| {
+            bucket.binders.get(layer_id).map(|b| match key.as_deref() {
+                Some(k) => b.map_interpolation_factor(slot, k, zoom),
+                None => b.interpolation_factor(slot, zoom),
+            })
+        })
         .unwrap_or(0.0);
     HostReply::wire(&factor)
 }

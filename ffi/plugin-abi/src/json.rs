@@ -81,6 +81,9 @@ pub enum PropertyDefaultJson {
         b: f32,
         #[serde(default = "default_alpha")]
         a: f32,
+        /// When `true`, encodes `Color::NONE` (absent color sentinel).
+        #[serde(default, skip_serializing_if = "is_false")]
+        none: bool,
     },
     Vec2 {
         #[serde(default)]
@@ -115,24 +118,33 @@ pub enum PropertyDefaultJson {
         #[serde(default)]
         kind: u32,
     },
+    Map {
+        value: Box<PropertyDefaultJson>,
+    },
 }
 
 const fn default_alpha() -> f32 {
     1.0
 }
 
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde skip_serializing_if passes a reference")]
+const fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 impl PropertyDefaultJson {
     /// Whether paint properties with this default transition by default.
     #[must_use]
-    pub const fn default_transitions(&self) -> bool {
-        matches!(
-            self,
+    pub fn default_transitions(&self) -> bool {
+        match self {
             Self::Float { .. }
-                | Self::Color { .. }
-                | Self::Vec2 { .. }
-                | Self::LatLng { .. }
-                | Self::RotationDegrees { .. }
-        )
+            | Self::Color { .. }
+            | Self::Vec2 { .. }
+            | Self::LatLng { .. }
+            | Self::RotationDegrees { .. } => true,
+            Self::Bool { .. } | Self::String { .. } | Self::Enum { .. } | Self::Resource { .. } => false,
+            Self::Map { value } => value.default_transitions(),
+        }
     }
 }
 
@@ -155,7 +167,7 @@ pub struct PropertyDescJson {
 
 impl PropertyDescJson {
     #[must_use]
-    pub const fn effective_transitions(&self) -> bool {
+    pub fn effective_transitions(&self) -> bool {
         match self.transitions {
             Some(v) => v,
             None => matches!(self.scope, PropertyScopeJson::Paint) && self.default.default_transitions(),

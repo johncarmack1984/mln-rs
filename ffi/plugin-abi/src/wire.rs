@@ -545,6 +545,14 @@ pub enum EvaluatedPaintQuery {
     RotationDegrees,
     String,
     Enum,
+    /// Keys currently present in a `Map` paint property, in sorted order.
+    MapKeys,
+    /// Whether UTF-8 `payload` key in a `Map` paint property is absent or constant.
+    MapIsConstant,
+    /// Constant entry for UTF-8 `payload` key in a `Map` paint property.
+    /// Replies with `PropertyValueReply::None` when absent or data-driven, or
+    /// the typed scalar variant otherwise.
+    MapEntry(LayoutValueKind),
 }
 
 /// `HOST_OP_EVALUATED_LAYER_PAINT`.
@@ -564,6 +572,8 @@ pub enum PropertyValueReply {
     LatLng(WireLatLng),
     String(String),
     Enum(u32),
+    None,
+    StringList(Vec<String>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Wire)]
@@ -673,6 +683,9 @@ pub struct TileInfoReply {
 }
 
 /// `HOST_OP_TILE_PAINT_ATTRIBUTES`.
+///
+/// Optional RPC `payload` carries wire-encoded `Vec<(u32, String)>` map key
+/// selections when non-empty; an empty payload selects scalar bindings only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Wire)]
 pub struct TilePaintAttributesReq {
     pub resources_handle: u64,
@@ -689,6 +702,9 @@ pub struct TileGeometryInfoReply {
 }
 
 /// `HOST_OP_TILE_GEOMETRY_BINDER_INTERPOLATION_FACTOR`.
+///
+/// Optional RPC `payload` carries a wire-encoded map key `String` when
+/// non-empty; an empty payload queries the scalar binder.
 #[derive(Clone, Debug, PartialEq, Wire)]
 pub struct BinderInterpReq {
     pub layer_id: String,

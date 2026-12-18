@@ -10,19 +10,21 @@ use mln_plugin::{
     AttributeFormat, Color, ColorMode, Composite, CullFaceMode, CullFaceSide, CullFaceWinding, DepthMode, DrawMode,
     DrawOptions, DrawRange, Draws, Error, EvaluateCx, EvaluatedLayer, Evaluation, FeatureType, FrameShadow,
     GroundFrame, GroundHeights, Hit, HitCx, Host, ImageAlpha, IndexBuffer, LayerBlend, LayerDesc, LayerInput,
-    LayerInstance, LayerPlugin, LightAnchor, LightInfo, LoadedResource, MapMode, Mesh, MeshDesc, PointI16, PrepareCx,
-    ProjectionVariant, PropertyDefault, PropertyDesc, RenderPass, RenderPasses, ResourceBuilder, ResourceDecodeCx,
-    ResourceId, ResourceUse, Resources, Result, SamplerState, ShadowFrameReceiver, TILE_EXTENT, TerrainMode, Texture,
-    TextureFormat, TextureSlot, Tile, TileBuildCx, TileCx, TileGeometry, TileGeometryBuilder, TileOrder, TileTransform,
-    UpdateCx, VertexAttribute, VertexBinding, VertexBuffer, VertexStreamId, ViewInfo, WeakResource,
+    LayerInstance, LayerPlugin, LightAnchor, LightInfo, LoadedResource, MapMode, Mesh, MeshDesc, PaintAttributes,
+    PointI16, PrepareCx, ProjectionVariant, PropertyDefault, PropertyDesc, RenderPass, RenderPasses, ResourceBuilder,
+    ResourceDecodeCx, ResourceId, ResourceUse, Resources, Result, SamplerState, ShadowFrameReceiver, TILE_EXTENT,
+    TerrainMode, Texture, TextureFormat, TextureSlot, Tile, TileBuildCx, TileCx, TileGeometry, TileGeometryBuilder,
+    TileOrder, TileTransform, UpdateCx, VertexAttribute, VertexBinding, VertexBuffer, VertexStreamId, ViewInfo,
+    WeakResource,
 };
 
 use crate::glb;
 use crate::program::{DEPTH_ONLY_DEFINE, GltfDrawableUbo, GltfPrograms, GltfPropsUbo, create_programs};
 use crate::wire::{
-    ALPHA_MODE_BLEND, ALPHA_MODE_MASK, BUFFER_BOUNDS, BUFFER_INDICES, BUFFER_PRIMITIVES, BUFFER_VERTICES,
-    DecodedPrimitive, ModelBounds, ModelInstance, ModelVertex, ResourceGroup, decode_bounds, decode_indices,
-    decode_primitives, decode_tile_groups, decode_tile_metadata, encode_tile_metadata,
+    ALPHA_MODE_BLEND, ALPHA_MODE_MASK, BUFFER_BOUNDS, BUFFER_INDICES, BUFFER_MATERIAL_NAMES, BUFFER_PRIMITIVES,
+    BUFFER_VERTICES, DecodedPrimitive, ModelBounds, ModelInstance, ModelVertex, NO_MATERIAL_NAME, ResourceGroup,
+    decode_bounds, decode_indices, decode_material_names, decode_primitives, decode_tile_groups, decode_tile_metadata,
+    encode_material_names, encode_tile_metadata,
 };
 
 /// The style layer type name for [`GltfPlugin`].
@@ -43,6 +45,7 @@ const SLOT_ALTITUDE: u32 = 5;
 const SLOT_COLOR: u32 = 6;
 const SLOT_OPACITY: u32 = 7;
 const SLOT_OCCLUSION: u32 = 8;
+const SLOT_MATERIAL_COLORS: u32 = 9;
 
 const SCALE_MODES: &[&str] = &["meters", "viewport"];
 
@@ -57,6 +60,11 @@ const GLTF_PROPERTIES: &[PropertyDesc<'static>] = &[
     PropertyDesc::paint_data_driven("model-color", "color", PropertyDefault::Color(Color::WHITE)),
     PropertyDesc::paint("model-opacity", PropertyDefault::Float(1.0)),
     PropertyDesc::paint("model-occlusion", PropertyDefault::Bool(true)),
+    PropertyDesc::paint_data_driven(
+        "model-material-colors",
+        "material_color",
+        PropertyDefault::Map(&PropertyDefault::Color(Color::NONE)),
+    ),
 ];
 
 /// Layer plugin for `org.maplibre.gltf`.
@@ -105,6 +113,7 @@ struct CachedModel {
     indices: IndexBuffer,
     textures: Vec<Option<Texture>>,
     primitives: Vec<DecodedPrimitive>,
+    material_names: Vec<String>,
 }
 
 /// One instanced draw (and optional depth pre-pass and shadow-caster draws)
@@ -117,6 +126,54 @@ struct TileDraw {
     shadow_mesh: Option<Mesh>,
     shadow_ground_heights: Option<GroundHeights>,
     primitive: DecodedPrimitive,
+    material_name: Option<String>,
+}
+
+/// Resolves and caches per-material `PaintAttributes` for a single tile pass,
+/// sharing `base_paint` for constant/unnamed materials and lazily fetching one
+/// keyed `PaintAttributes` per distinct data-driven material name.
+struct TilePaintCache<'a> {
+    tile: Tile<'a>,
+    evaluated: EvaluatedLayer<'a>,
+    mat_map_has_data: bool,
+    base: Option<PaintAttributes>,
+    keyed: BTreeMap<String, PaintAttributes>,
+}
+
+impl<'a> TilePaintCache<'a> {
+    fn new(tile: Tile<'a>, res: &mut Resources<'_>, evaluated: EvaluatedLayer<'a>) -> Self {
+        Self {
+            tile,
+            evaluated,
+            mat_map_has_data: !evaluated.paint_is_constant(SLOT_MATERIAL_COLORS),
+            base: tile.paint_attributes(res, evaluated),
+            keyed: BTreeMap::new(),
+        }
+    }
+
+    /// Resolves `(color_paint, depth_paint)` for a primitive.
+    fn paint_for(
+        &mut self,
+        res: &mut Resources<'_>,
+        material_name: Option<&str>,
+        is_mask: bool,
+    ) -> (Option<&PaintAttributes>, Option<&PaintAttributes>) {
+        if let Some(name) = material_name
+            && self.mat_map_has_data
+            && !self.evaluated.paint_map(SLOT_MATERIAL_COLORS).is_constant(name)
+        {
+            if !self.keyed.contains_key(name)
+                && let Some(p) =
+                    self.tile.paint_attributes_with_keys(res, self.evaluated, &[(SLOT_MATERIAL_COLORS, name)])
+            {
+                self.keyed.insert(name.to_owned(), p);
+            }
+            let paint = self.keyed.get(name).or(self.base.as_ref());
+            let depth_paint = if is_mask { paint } else { self.base.as_ref() };
+            return (paint, depth_paint);
+        }
+        (self.base.as_ref(), self.base.as_ref())
+    }
 }
 
 /// Per-layer render-thread instance for [`GltfPlugin`].
@@ -165,6 +222,8 @@ impl GltfInstance {
                     .ok_or_else(|| Error::invalid_state("decoded glTF missing index buffer"))?;
 
                 let primitives = decode_primitives(prim_bytes);
+                let material_names =
+                    loaded.buffer(BUFFER_MATERIAL_NAMES).map(decode_material_names).unwrap_or_default();
                 let vertex_stride = size_of::<ModelVertex>() as u32;
                 let vertex_count = vert_bytes.len() / size_of::<ModelVertex>();
                 let indices_vec = decode_indices(idx_bytes);
@@ -197,6 +256,7 @@ impl GltfInstance {
                     indices,
                     textures,
                     primitives,
+                    material_names,
                 }))
             }
         }
@@ -217,7 +277,7 @@ impl GltfInstance {
         let Some(tile_anchors) = tile.geometry_vertices(VertexStreamId::new(0)) else {
             return Ok(Vec::new());
         };
-        let paint = tile.paint_attributes(res, evaluated);
+        let mut paint_cache = TilePaintCache::new(tile, res, evaluated);
         let white = self.ensure_white_texture(res)?;
 
         let vertex_attrs = [
@@ -270,6 +330,12 @@ impl GltfInstance {
                 if prim.index_count == 0 {
                     continue;
                 }
+                let material_name = (prim.material_name_index != NO_MATERIAL_NAME)
+                    .then(|| model.material_names.get(prim.material_name_index as usize).cloned())
+                    .flatten();
+                let is_blend = prim.alpha_mode == ALPHA_MODE_BLEND;
+                let is_mask = prim.alpha_mode == ALPHA_MODE_MASK;
+                let (paint, depth_paint) = paint_cache.paint_for(res, material_name.as_deref(), is_mask);
                 let cull_face_mode = if prim.double_sided != 0 {
                     CullFaceMode::DISABLED
                 } else {
@@ -288,8 +354,6 @@ impl GltfInstance {
                     instance_count: group.instance_count,
                 }];
 
-                let is_blend = prim.alpha_mode == ALPHA_MODE_BLEND;
-                let is_mask = prim.alpha_mode == ALPHA_MODE_MASK;
                 let color_mode = if is_blend || !render_mode.occlusion || render_mode.use_depth_prepass {
                     ColorMode::AlphaBlended
                 } else {
@@ -307,7 +371,7 @@ impl GltfInstance {
                     program: &self.programs.program,
                     projection_variant: variant,
                     extra_defines: color_defines,
-                    paint_attributes: paint.as_ref(),
+                    paint_attributes: paint,
                     color_mode,
                     cull_face_mode,
                     draw_mode: DrawMode::Triangles,
@@ -330,7 +394,7 @@ impl GltfInstance {
                         program: &self.programs.program,
                         projection_variant: variant,
                         extra_defines: depth_defines,
-                        paint_attributes: paint.as_ref(),
+                        paint_attributes: depth_paint,
                         color_mode: ColorMode::Disabled,
                         cull_face_mode,
                         draw_mode: DrawMode::Triangles,
@@ -369,6 +433,7 @@ impl GltfInstance {
                     shadow_mesh,
                     shadow_ground_heights,
                     primitive: prim,
+                    material_name,
                 });
             }
         }
@@ -416,6 +481,7 @@ impl LayerPlugin for GltfPlugin {
         out.add_buffer(bytemuck::cast_slice(&model.vertices))?;
         out.add_buffer(bytemuck::cast_slice(&model.indices))?;
         out.add_buffer(bytemuck::bytes_of(&bounds))?;
+        out.add_buffer(&encode_material_names(&model.material_names))?;
         Ok(())
     }
 
@@ -686,6 +752,7 @@ impl LayerInstance for GltfInstance {
         let casts_shadow = has_shadows && meters_mode;
         let shadow_map_id = shadow_map.as_ref().map(Texture::id);
         let layer_id = evaluated.id();
+        let mat_map_has_data = !evaluated.paint_is_constant(SLOT_MATERIAL_COLORS);
         let tile_count = cx.tile_count();
 
         if render_mode.use_composite {
@@ -739,16 +806,21 @@ impl LayerInstance for GltfInstance {
                     tile_res.casts_shadow = casts_shadow;
                     tile_res.shadow_map_id = shadow_map_id;
                 }
-            } else if changes.any_paint()
-                && let Some(paint) = tile.paint_attributes(&mut res, evaluated)
-            {
+            } else if changes.any_paint() {
+                let mut paint_cache = TilePaintCache::new(tile, &mut res, evaluated);
                 for d in &tile_res.draws {
-                    let _ = d.mesh.set_paint(&mut res, &paint);
-                    if let Some(ref dm) = d.depth_mesh {
-                        let _ = dm.set_paint(&mut res, &paint);
+                    let is_mask = d.primitive.alpha_mode == ALPHA_MODE_MASK;
+                    let (paint, depth_paint) = paint_cache.paint_for(&mut res, d.material_name.as_deref(), is_mask);
+                    if let Some(paint) = paint {
+                        let _ = d.mesh.set_paint(&mut res, paint);
                     }
-                    if let Some(ref sm) = d.shadow_mesh {
-                        let _ = sm.set_paint(&mut res, &paint);
+                    if let Some(depth_paint) = depth_paint {
+                        if let Some(ref dm) = d.depth_mesh {
+                            let _ = dm.set_paint(&mut res, depth_paint);
+                        }
+                        if let Some(ref sm) = d.shadow_mesh {
+                            let _ = sm.set_paint(&mut res, depth_paint);
+                        }
                     }
                 }
             }
@@ -837,10 +909,32 @@ impl LayerInstance for GltfInstance {
                 height_tile_units_per_meter,
             ];
 
+            let material_colors = evaluated.paint_map(SLOT_MATERIAL_COLORS);
             for d in &tile_res.draws {
                 let p = d.primitive;
+                let (base_color_factor, material_color_t) = match d.material_name.as_deref() {
+                    Some(name) => {
+                        let bcf = match material_colors.color(name).ok().flatten() {
+                            Some(c) if c.a > 0.0 => [
+                                srgb_to_linear_channel(c.r),
+                                srgb_to_linear_channel(c.g),
+                                srgb_to_linear_channel(c.b),
+                                c.a.clamp(0.0, 1.0),
+                            ],
+                            Some(_) => [0.0; 4],
+                            None => p.base_color_factor,
+                        };
+                        let t = if mat_map_has_data && !material_colors.is_constant(name) {
+                            geometry.binder_map_interpolation_factor(layer_id, SLOT_MATERIAL_COLORS, name, zoom)
+                        } else {
+                            0.0
+                        };
+                        (bcf, t)
+                    }
+                    None => (p.base_color_factor, 0.0),
+                };
                 let ubo = GltfDrawableUbo {
-                    base_color_factor: p.base_color_factor,
+                    base_color_factor,
                     emissive_and_cutoff: [
                         p.emissive_factor[0],
                         p.emissive_factor[1],
@@ -854,7 +948,7 @@ impl LayerInstance for GltfInstance {
                     has_texture: i32::from(p.has_texture()),
                     pixels_to_tile_units,
                     shadow_flat: shadow_tile.flat,
-                    shadow_globe: shadow_tile.globe,
+                    shadow_globe: [shadow_tile.globe[0], shadow_tile.globe[1], shadow_tile.globe[2], material_color_t],
                 };
                 let bytes = bytemuck::bytes_of(&ubo);
 
@@ -1040,11 +1134,16 @@ mod tests {
         assert!(desc.reports_content_elevation);
         assert!(!desc.reads_style_images);
         assert!(!desc.participates_in_placement);
-        assert_eq!(desc.properties.len(), 10);
+        assert_eq!(desc.properties.len(), 11);
         assert_eq!(desc.properties[0].name, "model-url");
         assert!(matches!(
             desc.properties[0].default,
             PropertyDefault::Resource { default_url: "", usage, kind: 0 } if usage == ResourceUse::DRAW
+        ));
+        assert_eq!(desc.properties[10].name, "model-material-colors");
+        assert!(matches!(
+            desc.properties[10].default,
+            PropertyDefault::Map(PropertyDefault::Color(c)) if c.is_none()
         ));
     }
 
@@ -1080,6 +1179,10 @@ mod tests {
                     "model-scale-mode": "viewport",
                     "model-altitude": 15,
                     "model-color": "#ff8844",
+                    "model-material-colors": {
+                        "body": ["get", "brand_color"],
+                        "glass": "rgba(20, 30, 40, 0.6)"
+                    },
                     "model-opacity": 0.75,
                     "model-occlusion": false
                 }

@@ -168,6 +168,16 @@ pub trait EvaluatedLayerBackend {
     fn paint_rotation_degrees(&self, slot: u32) -> Result<f32>;
     fn paint_str(&self, slot: u32) -> Result<&str>;
     fn paint_enum(&self, slot: u32) -> Result<u32>;
+    fn paint_map_keys(&self, slot: u32) -> Result<Vec<String>>;
+    fn paint_map_is_constant(&self, slot: u32, key: &str) -> bool;
+    fn paint_map_f32(&self, slot: u32, key: &str) -> Result<Option<f32>>;
+    fn paint_map_bool(&self, slot: u32, key: &str) -> Result<Option<bool>>;
+    fn paint_map_color(&self, slot: u32, key: &str) -> Result<Option<Color>>;
+    fn paint_map_vec2(&self, slot: u32, key: &str) -> Result<Option<Vec2>>;
+    fn paint_map_lat_lng(&self, slot: u32, key: &str) -> Result<Option<LatLng>>;
+    fn paint_map_rotation_degrees(&self, slot: u32, key: &str) -> Result<Option<f32>>;
+    fn paint_map_string(&self, slot: u32, key: &str) -> Result<Option<String>>;
+    fn paint_map_enum(&self, slot: u32, key: &str) -> Result<Option<u32>>;
     fn member_any(&self, name: &str) -> Option<&(dyn Any + Send + Sync)>;
     fn as_any(&self) -> Option<&dyn Any> {
         None
@@ -229,6 +239,7 @@ pub trait TileGeometryBackend {
     fn metadata(&self) -> &[u8];
     fn max_elevation(&self) -> f32;
     fn binder_interpolation_factor(&self, layer_id: &str, paint_slot: u32, zoom: f32) -> f32;
+    fn binder_map_interpolation_factor(&self, layer_id: &str, paint_slot: u32, key: &str, zoom: f32) -> f32;
     fn binder_statistics_max_f32(&self, layer_id: &str, paint_slot: u32) -> Option<f32>;
 }
 
@@ -241,6 +252,12 @@ pub trait TileBackend {
     fn geometry_vertices(&self, stream: VertexStreamId) -> Option<VertexBuffer>;
     fn geometry_indexes(&self, stream: IndexStreamId) -> Option<IndexBuffer>;
     fn paint_attributes(&self, res: &mut Resources<'_>, evaluated: EvaluatedLayer<'_>) -> Option<PaintAttributes>;
+    fn paint_attributes_with_keys(
+        &self,
+        res: &mut Resources<'_>,
+        evaluated: EvaluatedLayer<'_>,
+        keys: &[(u32, &str)],
+    ) -> Option<PaintAttributes>;
     fn raster_info(&self) -> Option<RasterTileInfo<'_>>;
     /// The tile's draw resource at `index`, once it has loaded and decoded.
     fn resource(&self, index: usize) -> Option<LoadedResource>;

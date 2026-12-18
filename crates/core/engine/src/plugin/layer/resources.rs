@@ -270,7 +270,7 @@ impl ResourcesBackend for EngineResources<'_, '_> {
         if let Some(paint) = desc.paint_attributes {
             let paint = downcast_paint_attributes(paint)?;
             uniforms = paint.uniforms;
-            if let Some(ref paint_binding) = paint.vertices {
+            for paint_binding in paint.bindings() {
                 if let Some(ref mut inst) = instances {
                     inst.push(paint_binding.clone());
                 } else {
@@ -344,7 +344,7 @@ impl ResourcesBackend for EngineResources<'_, '_> {
     fn mesh_set_paint(&mut self, mesh: &PluginMesh, paint: &PluginPaintAttributes) -> PluginResult<()> {
         let mesh = downcast_mesh(mesh)?;
         let paint = downcast_paint_attributes(paint)?;
-        if let Some(ref binding) = paint.vertices {
+        for binding in paint.bindings() {
             mesh.set_paint(self.inner, binding);
         }
         Ok(())

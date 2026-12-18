@@ -244,9 +244,20 @@ fn main(in: VertexInput) -> VertexOutput {
 #endif
 
     out.uv = vec2<f32>(in.pos_u.w, in.normal_v.w);
+    var mat_factor = drawable.base_color_factor;
+#ifndef HAS_UNIFORM_u_material_color
+    let mat_t = drawable.shadow_globe.w;
+    let has_mat_color = (mat_t >= 1.0 || in.material_color.x >= 0.0)
+        && (mat_t <= 0.0 || in.material_color.z >= 0.0);
+    if (has_mat_color) {
+        let mat_premul = unpack_mix_color(in.material_color, mat_t);
+        let mat_srgb = select(vec3<f32>(0.0), clamp(mat_premul.rgb / mat_premul.a, vec3<f32>(0.0), vec3<f32>(1.0)), mat_premul.a > 0.0);
+        mat_factor = vec4<f32>(gltf_srgb_to_linear(mat_srgb), mat_premul.a);
+    }
+#endif
     let tint_srgb = select(vec3<f32>(1.0), clamp(tint_premul.rgb / tint_premul.a, vec3<f32>(0.0), vec3<f32>(1.0)), tint_premul.a > 0.0);
     let tint_lin = gltf_srgb_to_linear(tint_srgb);
-    out.color_lin = vec4<f32>(in.vertex_color.rgb * tint_lin, in.vertex_color.a * tint_premul.a);
+    out.color_lin = vec4<f32>(mat_factor.rgb * in.vertex_color.rgb * tint_lin, mat_factor.a * in.vertex_color.a * tint_premul.a);
     out.light_dir = light_dir;
 #endif
     return out;
@@ -274,8 +285,8 @@ struct FragmentInput {
 fn main(in: FragmentInput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
     let drawable = drawableVector[globalIndex.value];
 
-    var base_rgb = drawable.base_color_factor.rgb * in.color_lin.rgb;
-    var base_alpha = drawable.base_color_factor.a * in.color_lin.a;
+    var base_rgb = in.color_lin.rgb;
+    var base_alpha = in.color_lin.a;
 
     let texel = textureSample(base_color, base_color_sampler, in.uv);
     if (drawable.has_texture != 0) {

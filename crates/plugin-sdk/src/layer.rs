@@ -146,13 +146,25 @@ pub enum PropertyDefault<'a> {
         usage: ResourceUse,
         kind: u32,
     },
+    /// Keyed map from string names to values of a scalar [`PropertyDefault`].
+    ///
+    /// The inner default specifies both the value type and the per-entry
+    /// fallback (for example `&PropertyDefault::Color(Color::NONE)` for
+    /// optional color overrides, or `&PropertyDefault::Float(1.0)` for
+    /// per-part multipliers). Nested maps and [`PropertyDefault::Resource`]
+    /// values are rejected at registration time.
+    Map(&'a PropertyDefault<'a>),
 }
 
 impl PropertyDefault<'_> {
     /// Whether paint properties with this value type transition by default.
     #[must_use]
     pub const fn default_transitions(&self) -> bool {
-        matches!(self, Self::Float(_) | Self::Color(_) | Self::Vec2(_) | Self::LatLng(_) | Self::RotationDegrees(_))
+        match self {
+            Self::Float(_) | Self::Color(_) | Self::Vec2(_) | Self::LatLng(_) | Self::RotationDegrees(_) => true,
+            Self::Bool(_) | Self::String(_) | Self::Enum { .. } | Self::Resource { .. } => false,
+            Self::Map(inner) => inner.default_transitions(),
+        }
     }
 }
 
@@ -757,10 +769,88 @@ impl<'a> EvaluatedLayer<'a> {
         self.backend.paint_enum(slot)
     }
 
+    /// Returns a read-only view over a [`PropertyDefault::Map`] paint property
+    /// at `slot`.
+    #[must_use]
+    pub fn paint_map(&self, slot: u32) -> PaintMap<'a> {
+        PaintMap { backend: self.backend, slot }
+    }
+
     /// Reads the parsed value of layer extension member `name`, if set and of type `T`.
     #[must_use]
     pub fn member<T: 'static>(&self, name: &str) -> Option<&'a T> {
         self.backend.member_any(name)?.downcast_ref()
+    }
+}
+
+/// Read-only view of a [`PropertyDefault::Map`] paint property on an
+/// [`EvaluatedLayer`].
+#[derive(Clone, Copy)]
+pub struct PaintMap<'a> {
+    backend: &'a dyn EvaluatedLayerBackend,
+    slot: u32,
+}
+
+impl PaintMap<'_> {
+    /// Returns the keys currently present in the evaluated map (both constant
+    /// and data-driven entries), in sorted order.
+    pub fn keys(&self) -> Result<Vec<String>> {
+        self.backend.paint_map_keys(self.slot)
+    }
+
+    /// Returns `true` if `key` is absent or has a constant (non-data-driven)
+    /// value.
+    #[must_use]
+    pub fn is_constant(&self, key: &str) -> bool {
+        self.backend.paint_map_is_constant(self.slot, key)
+    }
+
+    /// Reads the constant float entry for `key`, or `Ok(None)` if `key` is
+    /// absent or data-driven.
+    pub fn f32(&self, key: &str) -> Result<Option<f32>> {
+        self.backend.paint_map_f32(self.slot, key)
+    }
+
+    /// Reads the constant bool entry for `key`, or `Ok(None)` if `key` is
+    /// absent or data-driven.
+    pub fn bool(&self, key: &str) -> Result<Option<bool>> {
+        self.backend.paint_map_bool(self.slot, key)
+    }
+
+    /// Reads the constant color entry for `key`, or `Ok(None)` if `key` is
+    /// absent, evaluates to [`Color::NONE`], or is data-driven.
+    pub fn color(&self, key: &str) -> Result<Option<Color>> {
+        self.backend.paint_map_color(self.slot, key)
+    }
+
+    /// Reads the constant 2-vector entry for `key`, or `Ok(None)` if `key` is
+    /// absent or data-driven.
+    pub fn vec2(&self, key: &str) -> Result<Option<Vec2>> {
+        self.backend.paint_map_vec2(self.slot, key)
+    }
+
+    /// Reads the constant geographic position entry for `key`, or `Ok(None)`
+    /// if `key` is absent or data-driven.
+    pub fn lat_lng(&self, key: &str) -> Result<Option<LatLng>> {
+        self.backend.paint_map_lat_lng(self.slot, key)
+    }
+
+    /// Reads the constant rotation entry in degrees for `key`, or `Ok(None)`
+    /// if `key` is absent or data-driven.
+    pub fn rotation_degrees(&self, key: &str) -> Result<Option<f32>> {
+        self.backend.paint_map_rotation_degrees(self.slot, key)
+    }
+
+    /// Reads the constant string (or enum label) entry for `key`, or
+    /// `Ok(None)` if `key` is absent or data-driven.
+    pub fn string(&self, key: &str) -> Result<Option<String>> {
+        self.backend.paint_map_string(self.slot, key)
+    }
+
+    /// Reads the constant enum entry for `key` as its 0-based variant index,
+    /// or `Ok(None)` if `key` is absent or data-driven.
+    pub fn enum_index(&self, key: &str) -> Result<Option<u32>> {
+        self.backend.paint_map_enum(self.slot, key)
     }
 }
 
@@ -1305,6 +1395,18 @@ impl<'a> Tile<'a> {
         self.backend.paint_attributes(res, evaluated)
     }
 
+    /// Like [`paint_attributes`](Self::paint_attributes), selecting the keyed
+    /// entry `key` for each `(paint_slot, key)` map property.
+    #[must_use]
+    pub fn paint_attributes_with_keys(
+        &self,
+        res: &mut Resources<'_>,
+        evaluated: EvaluatedLayer<'_>,
+        keys: &[(u32, &str)],
+    ) -> Option<PaintAttributes> {
+        self.backend.paint_attributes_with_keys(res, evaluated, keys)
+    }
+
     #[must_use]
     pub fn raster_info(&self) -> Option<RasterTileInfo<'a>> {
         self.backend.raster_info()
@@ -1389,6 +1491,13 @@ impl<'a> TileGeometry<'a> {
     #[must_use]
     pub fn binder_interpolation_factor(&self, layer_id: &str, paint_slot: u32, zoom: f32) -> f32 {
         self.backend.binder_interpolation_factor(layer_id, paint_slot, zoom)
+    }
+
+    /// Zoom interpolation factor for `key` in a keyed map paint binder at
+    /// `paint_slot`, or `0.0` when absent or zoom-constant.
+    #[must_use]
+    pub fn binder_map_interpolation_factor(&self, layer_id: &str, paint_slot: u32, key: &str, zoom: f32) -> f32 {
+        self.backend.binder_map_interpolation_factor(layer_id, paint_slot, key, zoom)
     }
 
     #[must_use]

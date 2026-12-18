@@ -242,6 +242,17 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
 #endif
 #endif
 
+    float4 mat_factor = drawable.base_color_factor;
+#if !defined(HAS_UNIFORM_u_material_color)
+    const float mat_t = drawable.shadow_globe.w;
+    const bool has_mat_color = (mat_t >= 1.0 || vertx.material_color.x >= 0.0)
+        && (mat_t <= 0.0 || vertx.material_color.z >= 0.0);
+    if (has_mat_color) {
+        const float4 mat_premul = unpack_mix_color(vertx.material_color, mat_t);
+        const float3 mat_srgb = mat_premul.a > 0.0 ? clamp(mat_premul.rgb / mat_premul.a, float3(0.0), float3(1.0)) : float3(0.0);
+        mat_factor = float4(gltf_srgb_to_linear(mat_srgb), mat_premul.a);
+    }
+#endif
     const float3 tint_srgb = tint_premul.a > 0.0 ? clamp(tint_premul.rgb / tint_premul.a, float3(0.0), float3(1.0)) : float3(1.0);
     const float3 tint_lin = gltf_srgb_to_linear(tint_srgb);
 
@@ -249,7 +260,7 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
         .position = position,
         .normal_esu = normal_esu,
         .uv = float2(vertx.pos_u.w, vertx.normal_v.w),
-        .color_lin = float4(vertx.vertex_color.rgb * tint_lin, vertx.vertex_color.a * tint_premul.a),
+        .color_lin = float4(mat_factor.rgb * vertx.vertex_color.rgb * tint_lin, mat_factor.a * vertx.vertex_color.a * tint_premul.a),
         .light_dir = light_dir,
 #if defined(SHADOWS)
         .shadow_coord = shadow_coord,
@@ -264,8 +275,8 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]], bool front_facing [[f
 #else
     device const GltfDrawableUBO& drawable = drawableVector[uboIndex];
 
-    float3 base_rgb = drawable.base_color_factor.rgb * in.color_lin.rgb;
-    float base_alpha = drawable.base_color_factor.a * in.color_lin.a;
+    float3 base_rgb = in.color_lin.rgb;
+    float base_alpha = in.color_lin.a;
 
     const float4 texel = base_color.sample(base_color_sampler, in.uv);
     if (drawable.has_texture != 0) {
