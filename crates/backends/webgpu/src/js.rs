@@ -113,6 +113,7 @@ extern "C" {
     ) -> Result<(), JsValue>;
     pub(crate) fn get_handle(id: u32) -> JsValue;
     pub(crate) fn request_device(pref: u8) -> js_sys::Promise;
+    pub(crate) fn wrap_device(device: &JsValue) -> JsValue;
     pub(crate) fn free(id: u32);
     pub(crate) fn destroy_free(id: u32);
     pub(crate) fn preferred_canvas_format() -> u8;

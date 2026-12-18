@@ -1084,7 +1084,7 @@ impl Gpu for WebGpu {
             .downcast_ref::<crate::WebGpuImage>()
             .ok_or_else(|| GpuError::Unsupported("expected a WebGPU image".into()))?;
         let entry = self.textures.get(texture).ok_or(GpuError::UnknownId("texture"))?;
-        if image.device().id() != self.device.id()
+        if (image.device().id() != self.device.id() && !js::same_object(image.device().id(), self.device.id()))
             || !entry.usage.sampled
             || entry.format != Some(TextureFormat::Rgba8Unorm)
             || js::same_object(image.slot(), entry.texture)

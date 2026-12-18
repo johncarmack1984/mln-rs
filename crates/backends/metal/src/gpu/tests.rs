@@ -475,3 +475,60 @@ fn dynamic_images_copy_a_subregion_in_row_order_and_release_after_gpu_use() {
     gpu.flush(true).unwrap();
     assert_eq!(released.signaledValue(), 7);
 }
+
+#[test]
+fn io_surface_image_copies_a_subregion_and_releases_after_gpu_use() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct ReleaseFlag(Arc<AtomicBool>);
+    impl Drop for ReleaseFlag {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    let device = Device::new(None).unwrap();
+    let mut gpu = MetalGpu::new(&device);
+    let size = Size::new(3, 2);
+    let (metal_image, surface) = crate::MetalImage::allocate_iosurface(device.device(), size).unwrap();
+    let pixels: [u8; 24] = [0, 0, 0, 0, 50, 0, 0, 60, 0, 0, 80, 128, 0, 0, 0, 0, 0, 160, 0, 255, 1, 2, 3, 4];
+    // Write known pixels directly into the IOSurface-backed MTLTexture.
+    let region = objc2_metal::MTLRegion {
+        origin: MTLOrigin { x: 0, y: 0, z: 0 },
+        size: MTLSize { width: size.width as usize, height: size.height as usize, depth: 1 },
+    };
+    // SAFETY: `pixels` holds `size.width * size.height * 4` bytes matching `bytesPerRow = size.width * 4`.
+    unsafe {
+        metal_image.texture().replaceRegion_mipmapLevel_withBytes_bytesPerRow(
+            region,
+            0,
+            NonNull::new_unchecked(pixels.as_ptr().cast_mut().cast()),
+            size.width as usize * 4,
+        );
+    }
+    drop(metal_image);
+
+    let released = Arc::new(AtomicBool::new(false));
+    let io_image = crate::IoSurfaceImage::new(&surface).unwrap();
+    let source = mln_gfx::gpu::GpuImage::new(io_image).with_owner(Arc::new(ReleaseFlag(Arc::clone(&released))));
+
+    let dst = gpu
+        .create_texture(&TextureDesc {
+            label: "dst",
+            size: Size::new(2, 2),
+            format: TextureFormat::Rgba8Unorm,
+            usage: TextureUsage { sampled: true, copy_src: true, ..Default::default() },
+            mipmapped: false,
+        })
+        .unwrap();
+    let copy = mln_gfx::gpu::TextureCopy { source: TextureRegion { x: 1, y: 0, size: Size::new(2, 2) }, x: 0, y: 0 };
+    gpu.write_texture_from_gpu(dst, &source, &[copy]).unwrap();
+    drop(source);
+    assert!(!released.load(Ordering::Acquire));
+    let read = gpu.read_texture(dst, TextureRegion::whole(Size::new(2, 2))).unwrap();
+    let result = gpu.take_readback(read, true).unwrap().unwrap();
+    assert_eq!(result, [&pixels[4..12], &pixels[16..24]].concat());
+    gpu.flush(true).unwrap();
+    assert!(released.load(Ordering::Acquire));
+}

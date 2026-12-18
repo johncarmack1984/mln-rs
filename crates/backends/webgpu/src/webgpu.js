@@ -23,6 +23,50 @@ export function retire(slots) {
   for (let i = 0; i < slots.length; i++) destroy_free(slots[i]);
 }
 
+function pack_device(device, isFallback) {
+  const state = {};
+  device.lost.then((info) => {
+    state.lost =
+      "the WebGPU device was lost (" + info.reason + "): " + info.message;
+  });
+  // Report submission failures through the same listener as resource errors,
+  // avoiding three async scopes per frame.
+  device.addEventListener("uncapturederror", (event) => {
+    state.error ??= event.error.message;
+  });
+  const limits = device.limits;
+  const depth = device.features.has("depth32float-stencil8");
+  return new Uint32Array([
+    store(device),
+    store(device.queue),
+    store(state),
+    depth,
+    limits.minUniformBufferOffsetAlignment,
+    limits.minStorageBufferOffsetAlignment,
+    limits.maxTextureDimension2D,
+    limits.maxStorageBuffersPerShaderStage,
+    limits.maxStorageTexturesPerShaderStage,
+    limits.maxComputeWorkgroupSizeX,
+    limits.maxComputeWorkgroupSizeY,
+    limits.maxComputeInvocationsPerWorkgroup,
+    isFallback,
+    Math.min(limits.maxBufferSize, 0xffffffff),
+    limits.maxImmediateSize >= 4 &&
+      typeof globalThis.GPURenderPassEncoder?.prototype.setImmediates ===
+        "function" &&
+      typeof globalThis.GPURenderBundleEncoder?.prototype.setImmediates ===
+        "function",
+    globalThis.GPUTextureUsage?.TRANSIENT_ATTACHMENT,
+  ]);
+}
+
+export function wrap_device(device) {
+  if (!device || !device.queue || !device.limits || !device.features) {
+    return null;
+  }
+  return pack_device(device, false);
+}
+
 export async function request_device(preference) {
   const gpu = globalThis.navigator?.gpu;
   if (!gpu) return null;
@@ -37,39 +81,10 @@ export async function request_device(preference) {
       maxTextureDimension2D: adapter.limits.maxTextureDimension2D,
     },
   });
-  const state = {};
-  device.lost.then((info) => {
-    state.lost =
-      "the WebGPU device was lost (" + info.reason + "): " + info.message;
-  });
-  // The renderer owns this device. Report submission failures through the
-  // same listener as resource errors, avoiding three async scopes per frame.
-  device.addEventListener("uncapturederror", (event) => {
-    state.error ??= event.error.message;
-  });
-  const limits = device.limits;
-  return new Uint32Array([
-    store(device),
-    store(device.queue),
-    store(state),
-    depth,
-    limits.minUniformBufferOffsetAlignment,
-    limits.minStorageBufferOffsetAlignment,
-    limits.maxTextureDimension2D,
-    limits.maxStorageBuffersPerShaderStage,
-    limits.maxStorageTexturesPerShaderStage,
-    limits.maxComputeWorkgroupSizeX,
-    limits.maxComputeWorkgroupSizeY,
-    limits.maxComputeInvocationsPerWorkgroup,
+  return pack_device(
+    device,
     adapter.info?.isFallbackAdapter ?? adapter.isFallbackAdapter,
-    Math.min(limits.maxBufferSize, 0xffffffff),
-    limits.maxImmediateSize >= 4 &&
-      typeof globalThis.GPURenderPassEncoder?.prototype.setImmediates ===
-        "function" &&
-      typeof globalThis.GPURenderBundleEncoder?.prototype.setImmediates ===
-        "function",
-    globalThis.GPUTextureUsage?.TRANSIENT_ATTACHMENT,
-  ]);
+  );
 }
 export function device_lost(slot) {
   return objects[slot].lost;

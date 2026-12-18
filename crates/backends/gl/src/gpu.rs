@@ -477,6 +477,13 @@ pub struct GlGpu {
     /// retired by [`crate::GlImage::owned`].
     #[cfg(not(target_family = "wasm"))]
     device: Option<crate::device::Device>,
+    /// Dynamic GPU image leases copied since the last [`flush`](Gpu::flush),
+    /// fenced together once per submission instead of flushing per copy.
+    #[cfg(not(target_family = "wasm"))]
+    pending_frame_images: Vec<mln_gfx::gpu::GpuImage>,
+    /// Dynamic GPU image batches held until their submission fence completes.
+    #[cfg(not(target_family = "wasm"))]
+    in_flight_images: Vec<(FenceID, Vec<mln_gfx::gpu::GpuImage>)>,
     /// The time queries of each pass, where the context has them.
     #[cfg(feature = "bench")]
     timer: Option<crate::bench::Timer>,
@@ -489,6 +496,182 @@ impl GlGpu {
     pub(crate) fn new(device: &crate::device::Device) -> Result<GlGpu, mln_gfx::Error> {
         let (gl, platform) = device.create_context()?;
         Ok(GlGpu::on(GlContext::new(gl, platform)).with_device(device.clone()))
+    }
+
+    /// Copies `regions` from an Android `AHardwareBuffer` imported via
+    /// `EGL_ANDROID_image_native_buffer`, waiting on its optional sync fd.
+    #[cfg(target_os = "android")]
+    fn copy_from_android_hardware_buffer(
+        &mut self,
+        dest: TextureID,
+        source: &mln_gfx::gpu::GpuImage,
+        ahb: &mln_gfx::gpu::AndroidHardwareBufferImage,
+        regions: &[mln_gfx::gpu::TextureCopy],
+    ) -> Result<(), GpuError> {
+        use std::ffi::c_void;
+        use std::os::fd::IntoRawFd as _;
+
+        use khronos_egl as egl;
+
+        const NATIVE_BUFFER_ANDROID: egl::Enum = 0x3140;
+        const IMAGE_PRESERVED: egl::Int = 0x30D2;
+        const SYNC_NATIVE_FENCE: egl::Enum = 0x3144;
+        const SYNC_NATIVE_FENCE_FD: egl::Int = 0x3145;
+
+        type GetNativeClientBuffer = unsafe extern "system" fn(*const c_void) -> *mut c_void;
+        type CreateImage =
+            unsafe extern "system" fn(*mut c_void, *mut c_void, egl::Enum, *mut c_void, *const egl::Int) -> *mut c_void;
+        type DestroyImage = unsafe extern "system" fn(*mut c_void, *mut c_void) -> egl::Boolean;
+        type ImageTargetTexture2D = unsafe extern "system" fn(u32, *mut c_void);
+        type CreateSync = unsafe extern "system" fn(*mut c_void, egl::Enum, *const egl::Int) -> *mut c_void;
+        type WaitSync = unsafe extern "system" fn(*mut c_void, *mut c_void, egl::Int) -> egl::Int;
+        type DestroySync = unsafe extern "system" fn(*mut c_void, *mut c_void) -> egl::Boolean;
+
+        struct AhbProcs {
+            get_client_buf: GetNativeClientBuffer,
+            create_img: CreateImage,
+            destroy_img: DestroyImage,
+            bind_img: ImageTargetTexture2D,
+            sync: Option<(CreateSync, WaitSync, DestroySync)>,
+        }
+
+        static PROCS: std::sync::OnceLock<Option<AhbProcs>> = std::sync::OnceLock::new();
+
+        let Some(device) = self.device.clone() else {
+            return Err(GpuError::Unsupported("OpenGL AHardwareBuffer import requires an EGL device".into()));
+        };
+        let (egl_lib, display) = device.display();
+        let procs = PROCS
+            .get_or_init(|| {
+                let lookup = |name: &str| egl_lib.get_proc_address(name).map(|f| f as *const c_void);
+                // SAFETY: EGL extension function pointers loaded from the active EGL library.
+                unsafe {
+                    let get_client_buf = std::mem::transmute::<*const c_void, GetNativeClientBuffer>(lookup(
+                        "eglGetNativeClientBufferANDROID",
+                    )?);
+                    let create_img = std::mem::transmute::<*const c_void, CreateImage>(lookup("eglCreateImageKHR")?);
+                    let destroy_img = std::mem::transmute::<*const c_void, DestroyImage>(lookup("eglDestroyImageKHR")?);
+                    let bind_img = std::mem::transmute::<*const c_void, ImageTargetTexture2D>(lookup(
+                        "glEGLImageTargetTexture2DOES",
+                    )?);
+                    let sync = lookup("eglCreateSyncKHR")
+                        .zip(lookup("eglWaitSyncKHR"))
+                        .zip(lookup("eglDestroySyncKHR"))
+                        .map(|((c, w), d)| {
+                            (
+                                std::mem::transmute::<*const c_void, CreateSync>(c),
+                                std::mem::transmute::<*const c_void, WaitSync>(w),
+                                std::mem::transmute::<*const c_void, DestroySync>(d),
+                            )
+                        });
+                    Some(AhbProcs { get_client_buf, create_img, destroy_img, bind_img, sync })
+                }
+            })
+            .as_ref()
+            .ok_or_else(|| GpuError::Unsupported("EGL lacks Android hardware buffer image import extensions".into()))?;
+        let sync_fd = ahb
+            .dup_sync_fd()
+            .map_err(|e| GpuError::Invalid(format!("duplicating AHardwareBuffer sync_fd failed: {e}")))?;
+        let sync_fns = if sync_fd.is_some() {
+            Some(procs.sync.ok_or_else(|| GpuError::Unsupported("EGL lacks native fence sync extensions".into()))?)
+        } else {
+            None
+        };
+        let (get_client_buf, create_img, destroy_img, bind_img) =
+            (procs.get_client_buf, procs.create_img, procs.destroy_img, procs.bind_img);
+
+        self.current(|gpu| {
+            if let (Some(fd), Some((create_sync, wait_sync, destroy_sync))) = (sync_fd, sync_fns) {
+                let raw = fd.into_raw_fd();
+                let attrs = [SYNC_NATIVE_FENCE_FD, raw, egl::NONE];
+                // SAFETY: `raw` is a valid sync fd; EGL takes ownership on success.
+                let sync = unsafe { create_sync(display.as_ptr(), SYNC_NATIVE_FENCE, attrs.as_ptr()) };
+                if sync.is_null() {
+                    // SAFETY: EGL did not take ownership of `raw`.
+                    unsafe { libc::close(raw) };
+                    return Err(GpuError::Invalid("eglCreateSyncKHR failed for AHardwareBuffer sync_fd".into()));
+                }
+                // SAFETY: current context waits on the imported fence, then destroys handle.
+                unsafe {
+                    wait_sync(display.as_ptr(), sync, 0);
+                    destroy_sync(display.as_ptr(), sync);
+                }
+            }
+
+            let fbo = if let Some(fbo) = gpu.copy_framebuffer {
+                fbo
+            } else {
+                // SAFETY: context is current.
+                let fbo = unsafe { gpu.context.gl().create_framebuffer() }.map_err(GpuError::Invalid)?;
+                gpu.copy_framebuffer = Some(fbo);
+                fbo
+            };
+            // SAFETY: `ahb` holds a live `AHardwareBuffer*`.
+            let client = unsafe { get_client_buf(ahb.buffer() as *const c_void) };
+            if client.is_null() {
+                return Err(GpuError::Invalid("eglGetNativeClientBufferANDROID returned null".into()));
+            }
+            let attrs = [IMAGE_PRESERVED, egl::TRUE as egl::Int, egl::NONE];
+            // SAFETY: `client` is valid for `display`.
+            let egl_image = unsafe {
+                create_img(display.as_ptr(), std::ptr::null_mut(), NATIVE_BUFFER_ANDROID, client, attrs.as_ptr())
+            };
+            if egl_image.is_null() {
+                return Err(GpuError::Invalid("eglCreateImageKHR failed for AHardwareBuffer".into()));
+            }
+
+            let (gl, state) = gpu.context.parts();
+            // SAFETY: context is current.
+            let temp_tex = match unsafe { gl.create_texture() } {
+                Ok(t) => t,
+                Err(e) => {
+                    // SAFETY: clean up `egl_image`.
+                    unsafe { destroy_img(display.as_ptr(), egl_image) };
+                    return Err(GpuError::Invalid(e));
+                }
+            };
+            state.activate_texture(gl, 0, Some(temp_tex));
+            // SAFETY: `temp_tex` is bound to `GL_TEXTURE_2D` and `egl_image` is live.
+            unsafe { bind_img(glow::TEXTURE_2D, egl_image) };
+            state.bind_framebuffer(gl, Some(fbo));
+            // SAFETY: attaching the EGLImage-backed texture to our copy FBO.
+            unsafe {
+                gl.framebuffer_texture_2d(
+                    glow::FRAMEBUFFER,
+                    glow::COLOR_ATTACHMENT0,
+                    glow::TEXTURE_2D,
+                    Some(temp_tex),
+                    0,
+                );
+            }
+            state.activate_texture(gl, 0, Some(dest));
+            for copy in regions {
+                let r = copy.source;
+                // SAFETY: `fbo` has the RGBA8 AHardwareBuffer attached and `dest` is bound.
+                unsafe {
+                    gl.copy_tex_sub_image_2d(
+                        glow::TEXTURE_2D,
+                        0,
+                        copy.x as i32,
+                        copy.y as i32,
+                        r.x as i32,
+                        r.y as i32,
+                        r.size.width as i32,
+                        r.size.height as i32,
+                    );
+                }
+            }
+            // SAFETY: detach FBO and destroy temporary GL texture and EGLImage;
+            // the AHardwareBuffer lease is fenced at the end of the frame.
+            unsafe {
+                gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, None, 0);
+                state.forget_texture(temp_tex);
+                gl.delete_texture(temp_tex);
+                destroy_img(display.as_ptr(), egl_image);
+            }
+            gpu.pending_frame_images.push(source.clone());
+            Ok(())
+        })
     }
 
     /// Associates this backend with `device` so retired owned images are
@@ -599,6 +782,10 @@ impl GlGpu {
             quirks,
             #[cfg(not(target_family = "wasm"))]
             device: None,
+            #[cfg(not(target_family = "wasm"))]
+            pending_frame_images: Vec::new(),
+            #[cfg(not(target_family = "wasm"))]
+            in_flight_images: Vec::new(),
             #[cfg(feature = "bench")]
             timer,
         }
@@ -1344,16 +1531,29 @@ impl Gpu for GlGpu {
         if self.pass.is_some() {
             return Err(open_pass("copying an image"));
         }
-        let image = source
-            .downcast_ref::<crate::GlImage>()
-            .ok_or_else(|| GpuError::Unsupported("expected a GL image".into()))?;
         let entry = self.textures.get(texture).ok_or(GpuError::UnknownId("texture"))?;
         let dest = entry.object.name().ok_or(GpuError::UnknownId("destination texture"))?;
+        let dst_size = entry.size;
         if entry.format != TextureFormat::Rgba8Unorm || !entry.usage.sampled {
             return Err(GpuError::Invalid("incompatible GL image destination".into()));
         }
+
+        #[cfg(target_os = "android")]
+        if let Some(ahb) = source.downcast_ref::<mln_gfx::gpu::AndroidHardwareBufferImage>() {
+            for copy in regions {
+                copy.validate(ahb.size(), dst_size)?;
+            }
+            if regions.is_empty() {
+                return Ok(());
+            }
+            return self.copy_from_android_hardware_buffer(dest, source, ahb, regions);
+        }
+
+        let image = source
+            .downcast_ref::<crate::GlImage>()
+            .ok_or_else(|| GpuError::Unsupported("expected a GL image".into()))?;
         for copy in regions {
-            copy.validate(image.size, entry.size)?;
+            copy.validate(image.size, dst_size)?;
         }
         if regions.is_empty() {
             return Ok(());
@@ -1368,6 +1568,12 @@ impl Gpu for GlGpu {
                 }
                 name
             };
+            #[cfg(not(target_family = "wasm"))]
+            if let Some(fence) = image.ready_fence {
+                // SAFETY: the host keeps `fence` live in this share group until
+                // the `GpuImage` drops.
+                unsafe { gpu.context.gl().wait_sync(fence, 0, glow::TIMEOUT_IGNORED) };
+            }
             let fbo = if let Some(fbo) = gpu.copy_framebuffer {
                 fbo
             } else {
@@ -1418,9 +1624,12 @@ impl Gpu for GlGpu {
             }
             // Detach the host texture so the cached FBO doesn't retain it.
             #[cfg(not(target_family = "wasm"))]
-            // SAFETY: `fbo` is still bound.
-            unsafe {
-                gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, None, 0);
+            {
+                // SAFETY: `fbo` is still bound.
+                unsafe {
+                    gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, None, 0);
+                }
+                gpu.pending_frame_images.push(source.clone());
             }
             #[cfg(target_family = "wasm")]
             gpu.context.webgl2().framebuffer_texture_2d(
@@ -1978,13 +2187,43 @@ impl Gpu for GlGpu {
         let has_timer = self.timer.is_some();
         #[cfg(not(feature = "bench"))]
         let has_timer = false;
-        if !wait && !has_timer {
+        #[cfg(not(target_family = "wasm"))]
+        let has_in_flight = !self.pending_frame_images.is_empty() || !self.in_flight_images.is_empty();
+        #[cfg(target_family = "wasm")]
+        let has_in_flight = false;
+        if !wait && !has_timer && !has_in_flight {
             return Ok(());
         }
         self.current(|gpu| {
             if wait {
                 // SAFETY: the context is current.
                 unsafe { gpu.context.gl().finish() };
+            }
+            #[cfg(not(target_family = "wasm"))]
+            {
+                let gl = gpu.context.gl();
+                if !gpu.pending_frame_images.is_empty() {
+                    let batch = std::mem::take(&mut gpu.pending_frame_images);
+                    if wait {
+                        drop(batch);
+                    } else {
+                        // SAFETY: the context is current.
+                        if let Ok(fence) = unsafe { gl.fence_sync(glow::SYNC_GPU_COMMANDS_COMPLETE, 0) } {
+                            // SAFETY: the context is current; flush so the fence is submitted.
+                            unsafe { gl.flush() };
+                            gpu.in_flight_images.push((fence, batch));
+                        } else {
+                            // Never drop leases while GPU reads may still be in flight.
+                            // SAFETY: the context is current.
+                            unsafe { gl.finish() };
+                            drop(batch);
+                        }
+                    }
+                }
+                // SAFETY: the context is current.
+                unsafe {
+                    drain_in_flight_images(gl, &mut gpu.in_flight_images, wait);
+                }
             }
             #[cfg(feature = "bench")]
             if let Some(timer) = &mut gpu.timer {
@@ -2106,12 +2345,55 @@ impl Drop for GlGpu {
             }
         }
         #[cfg(not(target_family = "wasm"))]
+        // SAFETY: the context is current; finish any queued copies so their
+        // Finish any unfenced pending copies and wait on in-flight fences so
+        // `GpuImage` leases (and release callbacks / owned textures) drop before
+        // draining retired textures.
+        #[cfg(not(target_family = "wasm"))]
+        {
+            if !self.pending_frame_images.is_empty() {
+                // SAFETY: the context is current.
+                unsafe { gl.finish() };
+                self.pending_frame_images.clear();
+            }
+            // SAFETY: the context is current.
+            unsafe {
+                drain_in_flight_images(gl, &mut self.in_flight_images, true);
+            }
+        }
+        #[cfg(not(target_family = "wasm"))]
         if let Some(device) = &self.device {
             device.drain_retired_textures(gl);
         }
         // Ends this call's, or `begin_pass`'s.
         self.context.done_current();
     }
+}
+
+/// Polls (or waits on when `wait` is true) fences guarding `write_texture_from_gpu`
+/// copy batches and drops completed `GpuImage` leases.
+#[cfg(not(target_family = "wasm"))]
+unsafe fn drain_in_flight_images(gl: &Gl, in_flight: &mut Vec<(FenceID, Vec<mln_gfx::gpu::GpuImage>)>, wait: bool) {
+    let mut keep = Vec::new();
+    for (fence, batch) in in_flight.drain(..) {
+        let flags = if wait { glow::SYNC_FLUSH_COMMANDS_BIT } else { 0 };
+        let status = loop {
+            let timeout = if wait { i32::MAX } else { 0 };
+            // SAFETY: `gl` is current and `fence` is a live sync object from this context.
+            let status = unsafe { gl.client_wait_sync(fence, flags, timeout) };
+            if !wait || status != glow::TIMEOUT_EXPIRED {
+                break status;
+            }
+        };
+        if wait || status == glow::ALREADY_SIGNALED || status == glow::CONDITION_SATISFIED {
+            // SAFETY: `fence` is no longer needed.
+            unsafe { gl.delete_sync(fence) };
+            drop(batch);
+        } else {
+            keep.push((fence, batch));
+        }
+    }
+    *in_flight = keep;
 }
 
 /// A [`GlGpu`] with its context current until it drops

@@ -296,22 +296,39 @@ pub trait GpuImageSource: Any + Send + Sync {}
 /// A shared, immutable handle to a backend-native GPU texture.
 ///
 /// Cloning is cheap (reference-counted) so multiple style images can reference
-/// regions of one texture and release it together once no consumer holds it or
-/// has an in-flight GPU copy.
+/// regions of one texture and release it (along with any attached ownership
+/// guard) together once no consumer holds it or has an in-flight GPU copy.
 #[derive(Clone)]
-pub struct GpuImage(Arc<dyn Any + Send + Sync>);
+pub struct GpuImage(Arc<GpuImageInner>);
+
+struct GpuImageInner {
+    source: Arc<dyn Any + Send + Sync>,
+    /// Owners attached via [`GpuImage::with_owner`], kept in place so weak
+    /// references stay attached and declared after `source` so `source` drops first.
+    owners: parking_lot::Mutex<Vec<Arc<dyn Any + Send + Sync>>>,
+}
 
 impl GpuImage {
     /// Wraps a backend-native image so it can be shared across frames.
     #[must_use]
     pub fn new<T: GpuImageSource>(source: T) -> Self {
-        Self(Arc::new(source))
+        Self(Arc::new(GpuImageInner { source: Arc::new(source), owners: parking_lot::Mutex::new(Vec::new()) }))
+    }
+
+    /// Keeps `owner` alive until the last reference to this image (including
+    /// any in-flight GPU copy submission) drops. Calling this multiple times
+    /// retains every owner and drops them after the source without dissociating
+    /// existing [`WeakGpuImage`] handles.
+    #[must_use]
+    pub fn with_owner(self, owner: Arc<dyn Any + Send + Sync>) -> Self {
+        self.0.owners.lock().push(owner);
+        self
     }
 
     /// Borrows the underlying backend image when it has type `T`.
     #[must_use]
     pub fn downcast_ref<T: GpuImageSource>(&self) -> Option<&T> {
-        self.0.downcast_ref::<T>()
+        self.0.source.downcast_ref::<T>()
     }
 
     /// Whether two handles refer to the exact same underlying image allocation.
@@ -342,11 +359,67 @@ impl fmt::Debug for GpuImage {
 
 /// Non-owning reference to a [`GpuImage`], for producer texture pools.
 #[derive(Clone)]
-pub struct WeakGpuImage(Weak<dyn Any + Send + Sync>);
+pub struct WeakGpuImage(Weak<GpuImageInner>);
+
+/// An Android `AHardwareBuffer*` imported as a cross-API dynamic GPU image,
+/// consumable by both Vulkan and OpenGL ES backends without CPU readback.
+#[cfg(target_os = "android")]
+pub struct AndroidHardwareBufferImage {
+    buffer: usize,
+    size: Size,
+    sync_fd: Option<std::os::fd::OwnedFd>,
+}
+
+#[cfg(target_os = "android")]
+impl GpuImageSource for AndroidHardwareBufferImage {}
+
+#[cfg(target_os = "android")]
+impl AndroidHardwareBufferImage {
+    /// Wraps a retained `AHardwareBuffer*` address (`buffer`) of `size`
+    /// (`AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM`, top row first).
+    ///
+    /// # Safety
+    /// `buffer` must be a valid non-null `AHardwareBuffer*` whose format is
+    /// RGBA8888, whose dimensions match `size`, and whose reference count is
+    /// kept alive (for example via [`GpuImage::with_owner`]) until this image
+    /// drops.
+    #[expect(unsafe_code, reason = "constructor wraps a caller-owned raw AHardwareBuffer pointer")]
+    #[must_use]
+    pub unsafe fn new(buffer: usize, size: Size) -> Self {
+        Self { buffer, size, sync_fd: None }
+    }
+
+    /// Supplies a producer-ready Android sync fence fd to wait on before
+    /// copying from this buffer.
+    #[must_use]
+    pub fn with_sync_fd(mut self, fd: std::os::fd::OwnedFd) -> Self {
+        self.sync_fd = Some(fd);
+        self
+    }
+
+    /// The underlying `AHardwareBuffer*` address.
+    #[must_use]
+    pub fn buffer(&self) -> usize {
+        self.buffer
+    }
+
+    /// Dimensions in pixels.
+    #[must_use]
+    pub fn size(&self) -> Size {
+        self.size
+    }
+
+    /// Duplicates the producer-ready sync fence fd so a backend copy can
+    /// import it without consuming the stored fd (allowing retries or copies
+    /// to multiple atlas pages).
+    pub fn dup_sync_fd(&self) -> std::io::Result<Option<std::os::fd::OwnedFd>> {
+        self.sync_fd.as_ref().map(std::os::fd::OwnedFd::try_clone).transpose()
+    }
+}
 
 impl Default for WeakGpuImage {
     fn default() -> Self {
-        Self(Weak::<()>::new())
+        Self(Weak::new())
     }
 }
 
@@ -1514,5 +1587,30 @@ mod tests {
     fn a_disabled_stencil_mode_leaves_the_stencil_alone() {
         assert!(StencilState::from(&StencilMode::disabled()).is_disabled());
         assert!(!StencilState::from(&StencilMode { mask: 0xFF, ..StencilMode::disabled() }).is_disabled());
+    }
+
+    #[test]
+    fn with_owner_preserves_weak_tracking_and_drops_owners_after_source() {
+        struct DropOrder(Arc<parking_lot::Mutex<Vec<&'static str>>>, &'static str);
+        impl Drop for DropOrder {
+            fn drop(&mut self) {
+                self.0.lock().push(self.1);
+            }
+        }
+        impl GpuImageSource for DropOrder {}
+
+        let order = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let image = GpuImage::new(DropOrder(Arc::clone(&order), "source"));
+        let weak = image.downgrade();
+        let decorated = image.with_owner(Arc::new(DropOrder(Arc::clone(&order), "owner")));
+        assert!(weak.is_live());
+        let upgraded = weak.upgrade().expect("weak handle must stay attached after with_owner");
+        assert!(decorated.ptr_eq(&upgraded));
+        drop(decorated);
+        assert!(weak.is_live());
+        assert!(order.lock().is_empty());
+        drop(upgraded);
+        assert!(!weak.is_live());
+        assert_eq!(&*order.lock(), &["source", "owner"]);
     }
 }

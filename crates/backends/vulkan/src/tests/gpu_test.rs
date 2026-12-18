@@ -242,3 +242,127 @@ fn dynamic_images_copy_the_producers_rows_in_order() {
     drop(source);
     assert_eq!(read_texels(&mut gpu, dest, TextureRegion::whole(size)).unwrap(), bytes);
 }
+
+#[test]
+fn allocated_vulkan_image_with_layout_and_timeline_sync_copies_and_signals_release() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct ReleaseFlag(Arc<AtomicBool>);
+    impl Drop for ReleaseFlag {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    let Some(device) = super::device() else { return };
+    let mut gpu = VulkanGpu::new(&device).unwrap();
+    let size = Size::new(2, 2);
+    let bytes = [10u8, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255];
+
+    let allocated = crate::AllocatedImage::allocate(&device, size, None).unwrap();
+    assert_eq!(crate::AllocatedImage::INITIAL_LAYOUT, vk::ImageLayout::UNDEFINED);
+    // Seed the allocated image via a transfer copy from a staging texture, leaving it in GENERAL layout.
+    let desc = TextureDesc {
+        label: "seed",
+        size,
+        format: TextureFormat::Rgba8Unorm,
+        usage: TextureUsage { sampled: true, copy_src: true, ..Default::default() },
+        mipmapped: false,
+    };
+    let seed = gpu.create_texture(&desc).unwrap();
+    gpu.write_texture(seed, TextureRegion::whole(size), &bytes).unwrap();
+    gpu.flush(true).unwrap();
+    let seed_imported = gpu.as_imported(seed).unwrap();
+    let cmd = gpu.begin_recording().unwrap();
+    let range = vk::ImageSubresourceRange {
+        aspect_mask: vk::ImageAspectFlags::COLOR,
+        base_mip_level: 0,
+        level_count: 1,
+        base_array_layer: 0,
+        layer_count: 1,
+    };
+    crate::allocation::transition_image(
+        device.ash_device(),
+        cmd,
+        seed_imported.image,
+        range,
+        (seed_imported.layout, vk::ImageLayout::TRANSFER_SRC_OPTIMAL),
+        (vk::AccessFlags::TRANSFER_WRITE, vk::AccessFlags::TRANSFER_READ),
+        (vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::TRANSFER),
+    );
+    crate::allocation::transition_image(
+        device.ash_device(),
+        cmd,
+        allocated.image(),
+        range,
+        (vk::ImageLayout::UNDEFINED, vk::ImageLayout::TRANSFER_DST_OPTIMAL),
+        (vk::AccessFlags::empty(), vk::AccessFlags::TRANSFER_WRITE),
+        (vk::PipelineStageFlags::TOP_OF_PIPE, vk::PipelineStageFlags::TRANSFER),
+    );
+    let copy_region = vk::ImageCopy {
+        src_subresource: vk::ImageSubresourceLayers {
+            aspect_mask: vk::ImageAspectFlags::COLOR,
+            mip_level: 0,
+            base_array_layer: 0,
+            layer_count: 1,
+        },
+        src_offset: vk::Offset3D::default(),
+        dst_subresource: vk::ImageSubresourceLayers {
+            aspect_mask: vk::ImageAspectFlags::COLOR,
+            mip_level: 0,
+            base_array_layer: 0,
+            layer_count: 1,
+        },
+        dst_offset: vk::Offset3D::default(),
+        extent: vk::Extent3D { width: size.width, height: size.height, depth: 1 },
+    };
+    // SAFETY: both images are live and in TRANSFER_SRC/DST_OPTIMAL.
+    unsafe {
+        device.ash_device().cmd_copy_image(
+            cmd,
+            seed_imported.image,
+            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+            allocated.image(),
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+            &[copy_region],
+        );
+    }
+    crate::allocation::transition_image(
+        device.ash_device(),
+        cmd,
+        allocated.image(),
+        range,
+        (vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::GENERAL),
+        (vk::AccessFlags::TRANSFER_WRITE, vk::AccessFlags::MEMORY_READ),
+        (vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::ALL_COMMANDS),
+    );
+    gpu.submit_recording(cmd).unwrap();
+    gpu.flush(true).unwrap();
+
+    let timeline = if device.features().timeline_semaphores {
+        let mut type_info =
+            vk::SemaphoreTypeCreateInfo::default().semaphore_type(vk::SemaphoreType::TIMELINE).initial_value(1);
+        let create = vk::SemaphoreCreateInfo::default().push_next(&mut type_info);
+        // SAFETY: valid timeline semaphore create info.
+        Some(unsafe { device.ash_device().create_semaphore(&create, None) }.unwrap())
+    } else {
+        None
+    };
+
+    let released = Arc::new(AtomicBool::new(false));
+    let ready = timeline.map(|semaphore| crate::VulkanReady::TimelineSemaphore { semaphore, value: 1 });
+    let source =
+        allocated.as_frame(vk::ImageLayout::GENERAL, ready).with_owner(Arc::new(ReleaseFlag(Arc::clone(&released))));
+    let dest = gpu.create_texture(&desc).unwrap();
+    let copy = mln_gfx::gpu::TextureCopy { source: TextureRegion::whole(size), x: 0, y: 0 };
+    gpu.write_texture_from_gpu(dest, &source, &[copy]).unwrap();
+    drop(source);
+    assert_eq!(read_texels(&mut gpu, dest, TextureRegion::whole(size)).unwrap(), bytes);
+    gpu.flush(true).unwrap();
+    assert!(released.load(Ordering::Acquire));
+    if let Some(sem) = timeline {
+        // SAFETY: no submit uses `sem` any more.
+        unsafe { device.ash_device().destroy_semaphore(sem, None) };
+    }
+}

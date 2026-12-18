@@ -118,6 +118,16 @@ impl Device {
         Self::request_with_options(DeviceOptions::default()).await
     }
 
+    /// Wraps a host-owned browser `GPUDevice` so render sessions and dynamic
+    /// textures share its queue.
+    pub fn from_raw(device: &wasm_bindgen::JsValue) -> Result<Device, Error> {
+        let result = js::wrap_device(device);
+        if result.is_null() {
+            return Err(Error::invalid_argument("expected a browser GPUDevice"));
+        }
+        Self::from_packed(result)
+    }
+
     /// Requests a WebGPU device from the browser using `options`.
     pub async fn request_with_options(options: DeviceOptions) -> Result<Device, Error> {
         let pref = match options.power_preference {
@@ -131,6 +141,10 @@ impl Device {
         if result.is_null() {
             return Err(Error::unsupported("the browser has no WebGPU adapter"));
         }
+        Self::from_packed(result)
+    }
+
+    fn from_packed(result: wasm_bindgen::JsValue) -> Result<Device, Error> {
         let arr: js_sys::Uint32Array = result.dyn_into().map_err(|_| Error::failed("invalid WebGPU device limits"))?;
         let mut info = [0u32; 16];
         if arr.length() != info.len() as u32 {

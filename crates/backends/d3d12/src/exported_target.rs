@@ -80,7 +80,7 @@ pub fn sync_kinds() -> SyncPlan {
 
 /// A committed 2D texture of `size`, `format` and `flags`, in a heap with
 /// `heap_flags`, made in `state`.
-fn committed_texture(
+pub(crate) fn committed_texture(
     device: &ID3D12Device,
     size: Size,
     format: DXGI_FORMAT,

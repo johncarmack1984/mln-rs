@@ -49,6 +49,13 @@ impl Device {
         Device::WebGpu(webgpu_backend::Device::from_wgpu(Some(instance), device, queue, Some(format)))
     }
 
+    /// In the browser, wraps the host's `GPUDevice` so sessions and dynamic
+    /// textures share its queue.
+    #[cfg(has_wasm_webgpu)]
+    pub fn web_gpu(device: &wasm_bindgen::JsValue) -> Result<Device, Error> {
+        webgpu_backend::Device::from_raw(device).map(Device::WebGpu).map_err(gfx_error)
+    }
+
     /// In the browser, the library's device on the browser's WebGPU and the
     /// adapter it picks, which arrive asynchronously. A surface session on a
     /// canvas without a device asks for one itself, and attaches once it

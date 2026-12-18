@@ -581,6 +581,70 @@ fn dynamic_images_match_the_row_order_of_static_uploads() {
 }
 
 #[test]
+fn allocated_gl_texture_with_ready_fence_and_owner_release() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct DropFlag(Arc<AtomicBool>);
+    impl Drop for DropFlag {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    let Some((device, mut gpu)) = with_device(|device| GlGpu::new(device).map(|gpu| (device.clone(), gpu))) else {
+        return;
+    };
+    let size = Size::new(2, 2);
+    let bytes = [10u8, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255];
+    let allocated = device.allocate_texture(size).unwrap();
+    let fence = gpu.with_gl(|gl| {
+        // SAFETY: the allocated texture belongs to this device's share group.
+        unsafe {
+            gl.bind_texture(glow::TEXTURE_2D, Some(glow::NativeTexture(allocated.texture())));
+            gl.tex_sub_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                0,
+                0,
+                size.width as i32,
+                size.height as i32,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(Some(&bytes)),
+            );
+            gl.fence_sync(glow::SYNC_GPU_COMMANDS_COMPLETE, 0).unwrap()
+        }
+    });
+
+    let released = Arc::new(AtomicBool::new(false));
+    // SAFETY: `fence` is a live `GLsync` in this share group until deleted below.
+    let source = unsafe { allocated.as_frame(Some(fence)) }.with_owner(Arc::new(DropFlag(Arc::clone(&released))));
+
+    let desc = TextureDesc {
+        label: "dst",
+        size,
+        format: TextureFormat::Rgba8Unorm,
+        usage: TextureUsage { sampled: true, copy_src: true, ..Default::default() },
+        mipmapped: false,
+    };
+    let dest = gpu.create_texture(&desc).unwrap();
+    let copy = mln_gfx::gpu::TextureCopy { source: TextureRegion::whole(size), x: 0, y: 0 };
+    gpu.write_texture_from_gpu(dest, &source, &[copy]).unwrap();
+    drop(source);
+    gpu.flush(true).unwrap();
+    assert!(released.load(Ordering::Acquire), "owner drops once GPU copy completes");
+    // Host retains ownership of `fence` and deletes it after release.
+    // SAFETY: `fence` is no longer waited on by the GPU.
+    gpu.with_gl(|gl| unsafe { gl.delete_sync(fence) });
+
+    let reference = gpu.create_texture(&desc).unwrap();
+    gpu.write_texture(reference, TextureRegion::whole(size), &bytes).unwrap();
+    let expected = read_texels(&mut gpu, reference, TextureRegion::whole(size)).unwrap();
+    assert_eq!(read_texels(&mut gpu, dest, TextureRegion::whole(size)).unwrap(), expected);
+}
+
+#[test]
 fn owned_gl_image_deletes_its_texture_after_its_final_reference_drops() {
     let Some((device, mut gpu)) = with_device(|device| GlGpu::new(device).map(|gpu| (device.clone(), gpu))) else {
         return;

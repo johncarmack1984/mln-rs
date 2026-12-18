@@ -51,6 +51,104 @@ impl WebGlDevice {
     pub fn matches_canvas(&self, canvas: &wasm_bindgen::JsValue) -> bool {
         self.context.canvas().is_some_and(|own| AsRef::<wasm_bindgen::JsValue>::as_ref(&own) == canvas)
     }
+
+    /// Allocates a renderable `RGBA8` `GL_TEXTURE_2D` in this WebGL2 context
+    /// for host writes and dynamic image publication.
+    pub fn allocate_texture(&self, size: Size) -> Result<AllocatedWebTexture, Error> {
+        if size.is_empty() {
+            return Err(Error::invalid_argument("WebGL texture dimensions must be positive"));
+        }
+        let gl = &self.context;
+        let max_side = gl
+            .get_parameter(WebGl2RenderingContext::MAX_TEXTURE_SIZE)
+            .ok()
+            .and_then(|value| value.as_f64())
+            .and_then(|value| (value.is_finite() && value >= 1.0).then_some(value as u32))
+            .unwrap_or(0)
+            .min(i32::MAX as u32);
+        if size.width > max_side || size.height > max_side {
+            return Err(Error::invalid_argument("WebGL texture dimensions exceed device limit"));
+        }
+        let tex = gl.create_texture().ok_or_else(|| Error::failed("WebGL2 could not allocate a texture"))?;
+        gl.bind_texture(WebGl2RenderingContext::TEXTURE_2D, Some(&tex));
+        gl.tex_parameteri(
+            WebGl2RenderingContext::TEXTURE_2D,
+            WebGl2RenderingContext::TEXTURE_MIN_FILTER,
+            WebGl2RenderingContext::LINEAR as i32,
+        );
+        gl.tex_parameteri(
+            WebGl2RenderingContext::TEXTURE_2D,
+            WebGl2RenderingContext::TEXTURE_MAG_FILTER,
+            WebGl2RenderingContext::LINEAR as i32,
+        );
+        gl.tex_parameteri(
+            WebGl2RenderingContext::TEXTURE_2D,
+            WebGl2RenderingContext::TEXTURE_WRAP_S,
+            WebGl2RenderingContext::CLAMP_TO_EDGE as i32,
+        );
+        gl.tex_parameteri(
+            WebGl2RenderingContext::TEXTURE_2D,
+            WebGl2RenderingContext::TEXTURE_WRAP_T,
+            WebGl2RenderingContext::CLAMP_TO_EDGE as i32,
+        );
+        // Drain any pre-existing GL error so we only report errors from `tex_storage_2d`.
+        while gl.get_error() != WebGl2RenderingContext::NO_ERROR {}
+        gl.tex_storage_2d(
+            WebGl2RenderingContext::TEXTURE_2D,
+            1,
+            WebGl2RenderingContext::RGBA8,
+            size.width as i32,
+            size.height as i32,
+        );
+        let err = gl.get_error();
+        gl.bind_texture(WebGl2RenderingContext::TEXTURE_2D, None);
+        if err != WebGl2RenderingContext::NO_ERROR {
+            gl.delete_texture(Some(&tex));
+            return Err(Error::failed(format!("WebGL2 could not allocate texture storage (GL error {err:#x})")));
+        }
+        Ok(AllocatedWebTexture {
+            size,
+            storage: std::sync::Arc::new(OwnedWebTexture { context: self.clone(), texture: WebTexture::new(tex) }),
+        })
+    }
+}
+
+struct OwnedWebTexture {
+    context: WebGlDevice,
+    texture: WebTexture,
+}
+
+impl Drop for OwnedWebTexture {
+    fn drop(&mut self) {
+        self.context.context().delete_texture(Some(self.texture.raw()));
+    }
+}
+
+/// An engine-allocated writable `RGBA8` `WebGLTexture`, backing
+/// `mln_gpu_texture` in the browser.
+pub struct AllocatedWebTexture {
+    size: Size,
+    storage: std::sync::Arc<OwnedWebTexture>,
+}
+
+impl AllocatedWebTexture {
+    #[must_use]
+    pub fn texture(&self) -> &WebTexture {
+        &self.storage.texture
+    }
+
+    #[must_use]
+    pub fn size(&self) -> Size {
+        self.size
+    }
+
+    #[must_use]
+    pub fn as_frame(&self) -> mln_gfx::gpu::GpuImage {
+        let image = crate::GlImage::new(self.storage.texture.clone(), self.size);
+        let storage: std::sync::Arc<dyn std::any::Any + Send + Sync> =
+            std::sync::Arc::<OwnedWebTexture>::clone(&self.storage);
+        mln_gfx::gpu::GpuImage::new(image).with_owner(storage)
+    }
 }
 
 /// A host-owned `WebGL2RenderingContext`, whose state the host mutates between

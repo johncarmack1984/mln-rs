@@ -537,8 +537,9 @@ enum Kind {
 #[derive(Clone)]
 pub struct Device {
     kind: Arc<Kind>,
-    /// Textures handed to [`crate::GlImage::owned`] whose final reference has
-    /// dropped, waiting to be deleted on any context in this share group.
+    /// Textures handed to [`crate::GlImage::owned`] or [`crate::AllocatedTexture`]
+    /// whose final reference has dropped, waiting to be deleted on any context
+    /// in this share group.
     retired_textures: Arc<Mutex<Vec<std::num::NonZeroU32>>>,
     /// What exports the group's shared images, found once, when first asked.
     #[cfg(any(windows, all(unix, not(target_vendor = "apple"))))]
@@ -748,9 +749,66 @@ impl Device {
         let retired = std::mem::take(&mut *self.retired_textures.lock());
         for name in retired {
             // SAFETY: `gl` belongs to this device's share group and `name` was
-            // passed to `GlImage::owned` whose last reference has dropped.
+            // passed to `GlImage::owned` or `AllocatedTexture` whose last
+            // reference has dropped.
             unsafe { gl.delete_texture(glow::NativeTexture(name)) };
         }
+    }
+
+    /// Allocates a renderable, single-sample `RGBA8` `GL_TEXTURE_2D` in this
+    /// device's share group for host writes and dynamic image publication.
+    pub fn allocate_texture(&self, size: mln_gfx::Size) -> Result<crate::AllocatedTexture, Error> {
+        use glow::HasContext as _;
+
+        if size.is_empty() {
+            return Err(Error::invalid_argument("OpenGL image dimensions must be positive"));
+        }
+        let (gl, mut platform) = self.create_context()?;
+        platform.make_current();
+        let result = (|| {
+            // SAFETY: `gl` is current in this share group.
+            let max_size = u32::try_from(unsafe { gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE) }).unwrap_or(0);
+            if size.width > max_size || size.height > max_size {
+                return Err(Error::invalid_argument("OpenGL image dimensions exceed MAX_TEXTURE_SIZE"));
+            }
+            // SAFETY: `gl` is current.
+            let tex = unsafe { gl.create_texture() }
+                .map_err(|e| Error::failed(format!("OpenGL could not allocate a texture: {e}")))?;
+            // SAFETY: `tex` is a freshly created `GL_TEXTURE_2D`.
+            let err = unsafe {
+                gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+                while gl.get_error() != glow::NO_ERROR {}
+                gl.tex_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    glow::RGBA8 as i32,
+                    size.width as i32,
+                    size.height as i32,
+                    0,
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelUnpackData::Slice(None),
+                );
+                let err = gl.get_error();
+                gl.bind_texture(glow::TEXTURE_2D, None);
+                if err == glow::NO_ERROR {
+                    gl.flush();
+                } else {
+                    gl.delete_texture(tex);
+                }
+                err
+            };
+            if err != glow::NO_ERROR {
+                return Err(Error::failed(format!("OpenGL could not allocate texture storage (GL error {err:#x})")));
+            }
+            Ok(crate::AllocatedTexture::new(self.clone(), tex.0, size))
+        })();
+        platform.done_current();
+        result
     }
 
     /// The EGL library and the display of the group.

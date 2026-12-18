@@ -1219,28 +1219,38 @@ impl Gpu for MetalGpu {
         if self.pass.is_some() {
             return Err(open_pass("copying an image"));
         }
-        let image = source
-            .downcast_ref::<crate::MetalImage>()
-            .ok_or_else(|| GpuError::Unsupported("expected a Metal image".to_owned()))?;
-        let src = &image.texture;
+        let (src, ready) = if let Some(image) = source.downcast_ref::<crate::MetalImage>() {
+            (image.texture.clone(), image.ready.clone())
+        } else if let Some(io) = source.downcast_ref::<crate::IoSurfaceImage>() {
+            let descriptor = texture_descriptor(MTLPixelFormat::RGBA8Unorm, io.size);
+            descriptor.setUsage(MTLTextureUsage::ShaderRead);
+            let texture = self
+                .device
+                .device()
+                .newTextureWithDescriptor_iosurface_plane(&descriptor, &io.surface, 0)
+                .ok_or_else(|| GpuError::Invalid("Metal could not wrap IOSurface".to_owned()))?;
+            (texture, io.ready.clone())
+        } else {
+            return Err(GpuError::Unsupported("expected a Metal image or IOSurface".to_owned()));
+        };
         let dst = self.texture(texture)?.texture.clone();
         if Retained::as_ptr(&src.device()) != Retained::as_ptr(self.device.device())
             || dst.pixelFormat() != MTLPixelFormat::RGBA8Unorm
             || !dst.usage().contains(MTLTextureUsage::ShaderRead)
-            || Retained::as_ptr(src) == Retained::as_ptr(&dst)
+            || Retained::as_ptr(&src) == Retained::as_ptr(&dst)
         {
             return Err(GpuError::Invalid("incompatible Metal image or destination".to_owned()));
         }
         let size = |t: &Id<dyn MTLTexture>| Size::new(t.width() as u32, t.height() as u32);
         for copy in regions {
-            copy.validate(size(src), size(&dst))?;
+            copy.validate(size(&src), size(&dst))?;
         }
         if regions.is_empty() {
             return Ok(());
         }
         autoreleasepool(|_| {
             let frame = self.frame()?;
-            if let Some((event, value)) = &image.ready {
+            if let Some((event, value)) = &ready {
                 frame.encodeWaitForEvent_value(event, *value);
             }
             let blit = frame
@@ -1253,7 +1263,7 @@ impl Gpu for MetalGpu {
                 // and samples, with both rectangles checked above.
                 unsafe {
                     blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
-                        src, 0, 0, origin(r.x, r.y),
+                        &src, 0, 0, origin(r.x, r.y),
                         MTLSize { width: r.size.width as usize, height: r.size.height as usize, depth: 1 },
                         &dst, 0, 0, origin(copy.x, copy.y),
                     );

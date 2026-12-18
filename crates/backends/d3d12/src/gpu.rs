@@ -1087,10 +1087,10 @@ impl Gpu for D3d12Gpu {
         if self.pass.is_some() {
             return Err(open_pass("copying an image"));
         }
-        let src = &source
+        let image = source
             .downcast_ref::<crate::D3d12Image>()
-            .ok_or_else(|| GpuError::Unsupported("expected a D3D12 image".into()))?
-            .resource;
+            .ok_or_else(|| GpuError::Unsupported("expected a D3D12 image".into()))?;
+        let src = &image.resource;
         let entry = self.textures.get(texture).ok_or(GpuError::UnknownId("texture"))?;
         let mut owner: Option<ID3D12Device> = None;
         // SAFETY: plain queries of a retained resource.
@@ -1117,6 +1117,10 @@ impl Gpu for D3d12Gpu {
         if regions.is_empty() {
             return Ok(());
         }
+        if let Some((fence, value)) = &image.ready {
+            self.waits.push((fence.clone(), *value));
+        }
+        let src_state = image.state;
         let (dest, rest) = (entry.memory.resource.clone(), entry.rest);
         let list = self.copy_list()?;
         let location = |resource: &ID3D12Resource| D3D12_TEXTURE_COPY_LOCATION {
@@ -1127,9 +1131,16 @@ impl Gpu for D3d12Gpu {
         };
         let (from, to) = (location(src), location(&dest));
         // SAFETY: both resources live through submission, regions are in
-        // bounds, and the destination returns to its resting state.
+        // bounds, and both resources return to their resting states.
         unsafe {
-            list.ResourceBarrier(&[transition(&dest, rest, D3D12_RESOURCE_STATE_COPY_DEST)]);
+            if src_state == D3D12_RESOURCE_STATE_COPY_SOURCE {
+                list.ResourceBarrier(&[transition(&dest, rest, D3D12_RESOURCE_STATE_COPY_DEST)]);
+            } else {
+                list.ResourceBarrier(&[
+                    transition(src, src_state, D3D12_RESOURCE_STATE_COPY_SOURCE),
+                    transition(&dest, rest, D3D12_RESOURCE_STATE_COPY_DEST),
+                ]);
+            }
             for copy in regions {
                 let r = copy.source;
                 let area = D3D12_BOX {
@@ -1142,7 +1153,14 @@ impl Gpu for D3d12Gpu {
                 };
                 list.CopyTextureRegion(&raw const to, copy.x, copy.y, 0, &raw const from, Some(&raw const area));
             }
-            list.ResourceBarrier(&[transition(&dest, D3D12_RESOURCE_STATE_COPY_DEST, rest)]);
+            if src_state == D3D12_RESOURCE_STATE_COPY_SOURCE {
+                list.ResourceBarrier(&[transition(&dest, D3D12_RESOURCE_STATE_COPY_DEST, rest)]);
+            } else {
+                list.ResourceBarrier(&[
+                    transition(src, D3D12_RESOURCE_STATE_COPY_SOURCE, src_state),
+                    transition(&dest, D3D12_RESOURCE_STATE_COPY_DEST, rest),
+                ]);
+            }
         }
         self.destroy_later(Box::new(source.clone()));
         Ok(())
