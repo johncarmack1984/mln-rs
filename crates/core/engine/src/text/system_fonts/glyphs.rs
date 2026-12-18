@@ -20,7 +20,7 @@ use crate::text::font_stack::FontStack;
 use crate::text::glyph::FontFace;
 use crate::text::local_fonts::FontChooser;
 use crate::text::system_fonts::source::{self, Source};
-use crate::text::system_fonts::{Finder, Query, languages, system};
+use crate::text::system_fonts::{Finder, Query, system};
 
 /// The system's fonts as a [`FontChooser`] (see the module docs). Every
 /// chooser shares the fonts the process has found.
@@ -168,12 +168,12 @@ pub(crate) fn named_fonts(finder: &mut Finder, name: &str, parsed: &FontName<'_>
 /// `first`, the font stack's first name, the weight closest to it first,
 /// with their family names.
 pub(crate) fn picked_fonts(finder: &mut Finder, first: &FontName<'_>, c: char) -> Vec<(String, Source)> {
-    let languages = if class(c) == u32::MAX { languages::for_ideographs(&system().preferred) } else { Vec::new() };
+    let languages: &[String] = if class(c) == u32::MAX { &system().preferred } else { &[] };
     let query = Query {
         name: None,
         family: Some(first.family).filter(|family| !family.is_empty()),
         probe: c,
-        languages: &languages,
+        languages,
         weight: first.weight,
         italic: first.italic,
     };

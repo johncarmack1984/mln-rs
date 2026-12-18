@@ -6,7 +6,7 @@
 //! `sans-serif` for any other. The functions are looked up at run time: on
 //! the older versions, which lack them, the fonts come from the font
 //! configuration itself ([`FontList`]). And the app's languages, from Java,
-//! through [`init`].
+//! through [`init`], and the scripts they write, from the system's ICU.
 //!
 //! The matcher draws on the system font collection that an app process
 //! inherits; in a process that isn't an app, such as a test binary run from
@@ -20,9 +20,12 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-use jni::objects::JString;
-use jni::{EnvUnowned, Outcome, jni_sig, jni_str};
+use jni::errors::Error as JniError;
+use jni::objects::{JObject, JString, JValue};
+use jni::{Env, EnvUnowned, Outcome, jni_sig, jni_str};
 use libloading::Library;
+use mln_style::hash::HashMap;
+use parking_lot::Mutex;
 
 use crate::text::system_fonts::source::Source;
 use crate::text::system_fonts::{Finder, Query};
@@ -79,6 +82,52 @@ pub unsafe fn init(jni_env: *mut c_void) {
 /// The app's languages, once [`init`] read them.
 pub(crate) fn languages() -> Option<Vec<String>> {
     LANGUAGES.get().filter(|languages| !languages.is_empty()).cloned()
+}
+
+/// A language tag with its likely subtags, from the system's ICU
+/// (`ULocale.addLikelySubtags`), through the app's Java VM: `None` without
+/// one, or for a tag that names no locale. Each tag's is read once.
+pub(crate) fn maximized(tag: &str) -> Option<String> {
+    static MAXIMIZED: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
+    let cache = MAXIMIZED.get_or_init(Mutex::default);
+    if let Some(maximized) = cache.lock().get(tag) {
+        return maximized.clone();
+    }
+    let vm = mln_style::android::java_vm()?;
+    let maximized = vm.attach_current_thread(|env| read_maximized(env, tag)).ok().flatten();
+    cache.lock().insert(tag.to_owned(), maximized.clone());
+    maximized
+}
+
+fn read_maximized(env: &mut Env<'_>, tag: &str) -> Result<Option<String>, JniError> {
+    fn string(env: &mut Env<'_>, object: JObject<'_>) -> Result<String, JniError> {
+        env.cast_local::<JString<'_>>(object)?.try_to_string(env)
+    }
+    let tag = env.new_string(tag)?;
+    let locale = env
+        .call_static_method(
+            jni_str!("android/icu/util/ULocale"),
+            jni_str!("forLanguageTag"),
+            jni_sig!("(Ljava/lang/String;)Landroid/icu/util/ULocale;"),
+            &[JValue::from(&tag)],
+        )?
+        .l()?;
+    // A malformed tag reads as the root locale, whose likely subtags are
+    // English's.
+    let base = env.call_method(&locale, jni_str!("getBaseName"), jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
+    if string(env, base)?.is_empty() {
+        return Ok(None);
+    }
+    let likely = env
+        .call_static_method(
+            jni_str!("android/icu/util/ULocale"),
+            jni_str!("addLikelySubtags"),
+            jni_sig!("(Landroid/icu/util/ULocale;)Landroid/icu/util/ULocale;"),
+            &[JValue::from(&locale)],
+        )?
+        .l()?;
+    let maximized = env.call_method(&likely, jni_str!("toLanguageTag"), jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
+    string(env, maximized).map(Some)
 }
 
 /// A system font, with the family its file names.

@@ -24,8 +24,9 @@ use skrifa::raw::{FontData as RawData, FontRead};
 
 use super::{SystemFont, of_family};
 use crate::log_target;
+use crate::text::system_fonts::languages::{self, Subtags};
 use crate::text::system_fonts::source::Source;
-use crate::text::system_fonts::{Query, languages, sfnt};
+use crate::text::system_fonts::{Query, sfnt};
 
 const CONFIGURATION: &str = "/system/etc/fonts.xml";
 
@@ -233,9 +234,12 @@ fn ordered<'a>(families: &'a [Family], aliases: &[Alias], query: &Query<'_>) -> 
         .filter(|(index, family)| *index != primary && (*index == 0 || family.name.is_none()))
         .map(|(_, family)| family)
         .collect();
+    // The families that write the scripts of the text's languages, as their
+    // readers expect ideographs drawn, in the order of the languages.
+    let scripts: Vec<&str> = languages::ideographic(query.languages).map(|(_, script)| script).collect();
     let preference = |family: &&Family| {
-        let written_by = |tag: &String| family.languages.iter().any(|language| written_alike(language, tag));
-        query.languages.iter().position(written_by).unwrap_or(query.languages.len())
+        let written_in = |script: &&str| family.languages.iter().any(|language| writes(language, script));
+        scripts.iter().position(written_in).unwrap_or(scripts.len())
     };
     // A stable sort: families that the languages prefer alike stay in the
     // configuration's order.
@@ -248,30 +252,11 @@ fn ordered<'a>(families: &'a [Family], aliases: &[Alias], query: &Query<'_>) -> 
         .collect()
 }
 
-/// Whether the BCP 47 tags `a` and `b` name one language, in one script
-/// where both tell theirs: `zh-Hant` and `zh-TW`, or `ja` and `ja-JP`, but
-/// not `zh-Hant` and `zh-CN`.
-fn written_alike(a: &str, b: &str) -> bool {
-    let ((a_language, a_script), (b_language, b_script)) = (writing(a), writing(b));
-    a_language == b_language && (a_script.is_none() || b_script.is_none() || a_script == b_script)
-}
-
-/// The language of a BCP 47 tag, and the script it is written in where the
-/// tag names one, both lowercase. Chinese's languages count as Chinese,
-/// whose fonts they share, and its script follows the region where the tag
-/// names none: traditional in Taiwan, Hong Kong and Macau, else simplified.
-fn writing(tag: &str) -> (String, Option<String>) {
-    let tag = tag.replace('_', "-").to_ascii_lowercase();
-    let mut subtags = tag.split('-');
-    let language = subtags.next().unwrap_or_default();
-    let rest: Vec<&str> = subtags.collect();
-    let script = rest.iter().find(|subtag| subtag.len() == 4 && subtag.chars().all(|c| c.is_ascii_alphabetic()));
-    let script = script.map(|script| (*script).to_owned());
-    if !languages::is_chinese(language) {
-        return (language.to_owned(), script);
-    }
-    let traditional = rest.iter().any(|subtag| matches!(*subtag, "tw" | "hk" | "mo"));
-    ("zh".to_owned(), script.or_else(|| Some(if traditional { "hant" } else { "hans" }.to_owned())))
+/// Whether the language of the BCP 47 tag `tag` is most likely written in
+/// `script`: `zh-Hant` in `Hant`, and `ja` in `Jpan`.
+fn writes(tag: &str, script: &str) -> bool {
+    let maximized = languages::maximized(tag);
+    maximized.as_deref().and_then(|tag| Subtags::of(tag).script).is_some_and(|own| own.eq_ignore_ascii_case(script))
 }
 
 /// The code points that a font has glyphs for, as ranges in order.
@@ -317,7 +302,7 @@ impl Coverage {
 mod tests {
     use std::path::Path;
 
-    use super::{Coverage, FontList, ordered, written_alike};
+    use super::{Coverage, FontList, ordered, writes};
     use crate::text::system_fonts::Query;
     use crate::text::system_fonts::source::Source;
 
@@ -408,22 +393,19 @@ mod tests {
 
     #[test]
     fn the_families_of_the_texts_languages_come_before_the_others() {
-        let languages = ["ja-JP".to_owned(), "zh-TW".to_owned()];
+        let languages = ["en-US".to_owned(), "ja-JP".to_owned(), "zh-TW".to_owned()];
         let expected = ["Sans-Regular.ttf", "CJK.ttc", "CJK.ttc#3", "Khmer-VF.ttf", "CJK.ttc#2"];
         assert_eq!(order(&list(), &query(None, &languages, 400, false)), expected);
     }
 
     #[test]
-    fn chinese_matches_by_the_script_its_tag_or_region_tells() {
-        assert!(written_alike("zh-Hant", "zh-TW"));
-        assert!(written_alike("zh-Hant", "yue-Hant-HK"));
-        assert!(written_alike("zh-Hans", "zh"));
-        assert!(written_alike("zh-Hans", "zh_CN"));
-        assert!(!written_alike("zh-Hans", "zh-HK"));
-        assert!(!written_alike("zh-Hant", "zh-Hans-HK"));
-        assert!(written_alike("ja", "ja-JP"));
-        assert!(!written_alike("ja", "ko"));
-        assert!(!written_alike("und-Arab", "ar"));
+    fn a_family_writes_the_script_its_languages_most_likely_have() {
+        assert!(writes("zh-Hant", "Hant"));
+        assert!(writes("zh-Hans", "Hans"));
+        assert!(writes("ja", "Jpan"));
+        assert!(writes("ko", "Kore"));
+        assert!(!writes("zh-Bopo", "Hant"));
+        assert!(!writes("ja-Latn", "Jpan"));
     }
 
     #[test]

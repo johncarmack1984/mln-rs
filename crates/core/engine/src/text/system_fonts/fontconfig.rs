@@ -20,6 +20,7 @@ use std::ptr;
 use libloading::Library;
 
 use crate::text::system_fonts::Query;
+use crate::text::system_fonts::languages::{self, Subtags};
 use crate::text::system_fonts::source::Source;
 
 /// How many of the sorted fonts that have the character to try.
@@ -199,7 +200,9 @@ fn pattern(query: &Query<'_>) -> String {
         }),
         None => String::from("sans-serif"),
     };
-    if let Some(language) = query.languages.first().map(|tag| fontconfig_language(tag)).filter(|tag| !tag.is_empty()) {
+    if let Some(language) =
+        languages::for_lookup(query.languages).map(fontconfig_language).filter(|tag| !tag.is_empty())
+    {
         name.push_str(":lang=");
         name.push_str(&language);
     }
@@ -237,27 +240,39 @@ fn fontconfig_weight(weight: u16) -> u16 {
 }
 
 /// A BCP 47 tag as fontconfig names its language: lowercase, with a region
-/// rather than a script for Chinese (`zh-Hant` is `zh-tw`), and nothing
-/// fontconfig's names can't hold.
+/// and nothing fontconfig's names can't hold. Chinese, in any of its
+/// languages, is one of fontconfig's Chinese orthographies, which a region
+/// names: `zh-Hant` is `zh-tw`, `yue` is `zh-hk`.
 fn fontconfig_language(tag: &str) -> String {
-    let tag = tag.replace('_', "-").to_ascii_lowercase();
-    let mut subtags = tag.split('-');
-    let primary = subtags.next().unwrap_or_default();
-    let rest: Vec<&str> = subtags.collect();
-    let language = if primary == "zh" {
-        let region = rest.iter().find(|subtag| subtag.len() == 2 && subtag.chars().all(|c| c.is_ascii_alphabetic()));
-        match (rest.contains(&"hant"), region) {
-            (_, Some(region)) => format!("zh-{region}"),
-            (true, None) => "zh-tw".to_owned(),
-            (false, None) => "zh-cn".to_owned(),
-        }
-    } else {
-        match rest.iter().find(|subtag| subtag.len() == 2) {
-            Some(region) => format!("{primary}-{region}"),
-            None => primary.to_owned(),
-        }
+    let maximized = languages::maximized(tag);
+    if let Some(chinese) = maximized.as_deref().and_then(chinese_orthography) {
+        return chinese.to_owned();
+    }
+    let tag = tag.to_ascii_lowercase();
+    let subtags = Subtags::of(&tag);
+    let language = match subtags.region {
+        Some(region) => format!("{}-{region}", subtags.language),
+        None => subtags.language.to_owned(),
     };
     language.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect()
+}
+
+/// The Chinese orthography of fontconfig's that a tag with its likely
+/// subtags writes: traditional characters as Hong Kong, Macau or else
+/// Taiwan writes them, or simplified as Singapore or else China does.
+/// `None` for a tag in another script.
+fn chinese_orthography(maximized: &str) -> Option<&'static str> {
+    let subtags = Subtags::of(maximized);
+    let region = subtags.region.unwrap_or_default().to_ascii_uppercase();
+    match subtags.script? {
+        script if script.eq_ignore_ascii_case("Hant") => Some(match region.as_str() {
+            "HK" => "zh-hk",
+            "MO" => "zh-mo",
+            _ => "zh-tw",
+        }),
+        script if script.eq_ignore_ascii_case("Hans") => Some(if region == "SG" { "zh-sg" } else { "zh-cn" }),
+        _ => None,
+    }
 }
 
 // SAFETY: fontconfig's configuration may be used from any thread, one at a
@@ -302,6 +317,9 @@ mod tests {
         assert_eq!(fontconfig_language("zh-Hant"), "zh-tw");
         assert_eq!(fontconfig_language("zh-Hant-HK"), "zh-hk");
         assert_eq!(fontconfig_language("zh_TW"), "zh-tw");
+        assert_eq!(fontconfig_language("zh-SG"), "zh-sg");
+        assert_eq!(fontconfig_language("yue"), "zh-hk");
+        assert_eq!(fontconfig_language("cmn"), "zh-cn");
         assert_eq!(fontconfig_language("sr-Latn-RS"), "sr-rs");
         assert_eq!(fontconfig_language("en:x"), "enx");
     }

@@ -371,6 +371,18 @@ mod tests {
         }
     }
 
+    /// CoreText takes the user's languages whole: the first that writes
+    /// ideographs chooses their font, after any that don't.
+    #[test]
+    fn ideographs_take_the_font_of_the_first_language_that_writes_them() {
+        let first_font = |languages: &[&str]| {
+            let languages: Vec<String> = languages.iter().map(|tag| (*tag).to_owned()).collect();
+            CoreText::default().candidates(&query('\u{4E2D}', &languages)).remove(0).1
+        };
+        assert_eq!(first_font(&["en-US", "zh-Hant"]), first_font(&["zh-Hant"]));
+        assert_eq!(first_font(&["fr", "ko-KR", "ja"]), first_font(&["ko-KR"]));
+    }
+
     /// A font whose outlines CoreText draws draws its glyphs at the
     /// weight asked for, with the advances of its own metrics, and its
     /// bytes leave those outlines out.

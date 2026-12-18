@@ -71,6 +71,7 @@ testing = []
 # Android's font matcher or font configuration, CoreText or DirectWrite, as
 # font faces for the glyphs that no style font has.
 system-fonts = [
+  "dep:icu_locale",
   "dep:libloading",
   "dep:memmap2",
   "dep:objc2-core-graphics",
@@ -211,6 +212,12 @@ wgpu = { workspace = true, optional = true }
 memmap2 = { workspace = true, optional = true }
 sys-locale = { workspace = true, optional = true }
 zune-jpeg.workspace = true
+
+# The scripts of the user's languages, for the system fonts of Windows and
+# fontconfig: CLDR's likely subtags, compiled in. Apple's and Android's come
+# from the platform.
+[target.'cfg(not(any(target_family = "wasm", target_vendor = "apple", target_os = "android")))'.dependencies]
+icu_locale = { workspace = true, optional = true }
 
 # The system fonts: fontconfig, and Android's font matcher, loaded at run
 # time.

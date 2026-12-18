@@ -99,9 +99,11 @@ pub(crate) struct Query<'a> {
     pub(crate) family: Option<&'a str>,
     /// A character the font has to have.
     pub(crate) probe: char,
-    /// The languages of the text, most preferred first, which choose between
-    /// the fonts of Chinese, Japanese and Korean. Empty to leave the choice to
-    /// the platform.
+    /// The languages of the text, most preferred first, of which the first
+    /// that writes CJK ideographs chooses between the fonts of Chinese,
+    /// Japanese and Korean. A matcher that takes a list, as CoreText's and
+    /// Android's do, gets them all and makes that choice itself. Empty to
+    /// leave the choice to the platform.
     pub(crate) languages: &'a [String],
     /// The OpenType weight to prefer.
     pub(crate) weight: u16,

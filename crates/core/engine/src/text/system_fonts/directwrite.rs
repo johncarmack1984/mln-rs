@@ -18,8 +18,8 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::core::{Interface, PCWSTR};
 
 use self::probe::Probe;
-use crate::text::system_fonts::Query;
 use crate::text::system_fonts::source::Source;
+use crate::text::system_fonts::{Query, languages};
 
 /// DirectWrite's system font fallback.
 pub(crate) struct DirectWrite {
@@ -36,14 +36,18 @@ impl DirectWrite {
         Some(DirectWrite { fallback })
     }
 
-    /// The font that Windows draws `query`'s character in for the first of
-    /// its languages, or for the user's language when there are none.
+    /// The font that Windows draws `query`'s character in for the one of its
+    /// languages that a lookup takes (`languages::for_lookup`), or for the
+    /// user's language when it has none.
     pub(crate) fn candidates(&self, query: &Query<'_>) -> Vec<(String, Source)> {
         self.font_for(query).into_iter().collect()
     }
 
     fn font_for(&self, query: &Query<'_>) -> Option<(String, Source)> {
-        let locale = query.languages.first().cloned().or_else(sys_locale::get_locale).unwrap_or_default();
+        let locale = languages::for_lookup(query.languages)
+            .map(str::to_owned)
+            .or_else(sys_locale::get_locale)
+            .unwrap_or_default();
         let mut probe = [0; 2];
         let text = query.probe.encode_utf16(&mut probe).to_vec();
         let length = text.len() as u32;
@@ -218,5 +222,8 @@ mod tests {
         let (japanese, chinese) = (first("ja-JP"), first("zh-CN"));
         println!("ja-JP: {japanese:?}\nzh-CN: {chinese:?}");
         assert_ne!(japanese.1, chinese.1);
+        // The first language that writes ideographs, after one that doesn't.
+        let languages = ["en-US".to_owned(), "ja-JP".to_owned()];
+        assert_eq!(fallback.candidates(&query('\u{4E2D}', &languages)).remove(0).1, japanese.1);
     }
 }
