@@ -261,6 +261,30 @@ impl Map {
         self.send(reply, move |entry, _| apply(&mut entry.map), |(), entry| entry.applied())
     }
 
+    /// Like [`command`](Self::command), invoking `build` only after the map
+    /// and runtime pass their liveness checks so callers never have to roll
+    /// back ownership transfer on a synchronous error.
+    pub(crate) fn command_with<F>(&self, reply: Reply<Applied>, build: impl FnOnce() -> F) -> Result<(), Error>
+    where
+        F: FnOnce(&mut mln_engine::Map) -> Result<(), Error> + Send + 'static,
+    {
+        self.shared().post_checked(move |id, sequence| {
+            let apply = build();
+            let resolver = reply.into_resolver();
+            move |core: &mut RuntimeCore, outbox: &mut Outbox| {
+                run_command(
+                    core,
+                    id,
+                    sequence,
+                    move |entry, _| apply(&mut entry.map),
+                    |(), entry| entry.applied(),
+                    resolver,
+                    outbox,
+                );
+            }
+        })
+    }
+
     /// A command that reads the map.
     pub(crate) fn query<T: Send + 'static>(
         &self,

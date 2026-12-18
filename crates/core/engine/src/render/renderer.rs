@@ -525,6 +525,7 @@ impl Renderer {
     pub fn lose_context(&mut self) {
         self.compiles.cancel_queued();
         self.orchestrator.leave_layers();
+        self.orchestrator.clear_gpu_frames();
         #[cfg(target_family = "wasm")]
         self.orchestrator.release_tile_workers();
         self.encoder.context.after_gpu().lose();
@@ -668,7 +669,7 @@ impl Encoder {
         // The tiles' atlas first, whose textures the tiles bind, then the
         // tiles' buckets.
         orchestrator.upload_atlas(gpu, parameters.context);
-        orchestrator.upload_sources(parameters.context);
+        orchestrator.upload_sources(gpu, parameters.context);
 
         // - DRAW UPDATE ---------------------------------------------------
         // The layers' draws of the frame.

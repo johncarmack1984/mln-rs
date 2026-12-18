@@ -114,3 +114,65 @@ fn clear_data_and_native_lose_context_keep_tile_workers() {
     renderer.renderer.lose_context();
     assert!(!dropped.load(Ordering::SeqCst), "native lose_context must not block joining tile worker threads");
 }
+
+#[rstest::rstest]
+#[case::tear_down(true)]
+#[case::lose_context(false)]
+fn renderer_teardown_and_context_loss_release_gpu_image_frames(#[case] tear_down: bool) {
+    use mln_gfx::gpu::TextureRegion;
+    use mln_style::image::{StyleImage, StyleImageSource};
+    use mln_style::size::Size;
+
+    use super::{TestRenderer, style_of, update_parameters};
+    use crate::camera::transform::Transform;
+    use crate::image::{GpuImage, GpuImageSource, ImageFrame, ImageFrames};
+    use crate::map::MapMode;
+    use crate::render::update_parameters::UpdateParameters;
+
+    struct StubImage;
+    impl GpuImageSource for StubImage {}
+
+    let pool = Pool::local();
+    let mut test_renderer = TestRenderer::new(Size::new(64, 64), &pool);
+    let mut transform = Transform::new(crate::camera::ConstrainMode::HeightOnly);
+    transform.resize(Size::new(64, 64)).unwrap();
+
+    let mut style = style_of(r#"{"version":8,"sources":{},"layers":[]}"#);
+    style
+        .apply(mln_style::Edit::AddImage(Arc::new(
+            StyleImage::new(
+                "badge".into(),
+                StyleImageSource::Dynamic(Size::new(4, 4)),
+                1.0,
+                false,
+                vec![],
+                vec![],
+                None,
+                None,
+                None,
+            )
+            .unwrap(),
+        )))
+        .unwrap();
+
+    let source = GpuImage::new(StubImage);
+    let weak = source.downgrade();
+    let frame = Arc::new(ImageFrame::texture(source, TextureRegion { x: 0, y: 0, size: mln_gfx::Size::new(4, 4) }));
+    let frames = Arc::new(ImageFrames::from_iter([("badge".into(), frame)]));
+    let params = Arc::new(UpdateParameters {
+        image_frames: frames,
+        ..update_parameters(Arc::new(style), transform.view().clone(), MapMode::Continuous)
+    });
+
+    test_renderer.frame(&params);
+    drop(params);
+    assert!(weak.upgrade().is_some(), "renderer keeps the latest dynamic frame while active");
+
+    if tear_down {
+        drop(test_renderer);
+        assert!(weak.upgrade().is_none(), "tear_down must release all GPU image references");
+    } else {
+        test_renderer.renderer.lose_context();
+        assert!(weak.upgrade().is_none(), "lose_context must release all GPU image references");
+    }
+}

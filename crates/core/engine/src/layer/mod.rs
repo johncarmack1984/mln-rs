@@ -146,7 +146,7 @@ pub use crate::layer::render_layer::{
     ShadersCx, TileCx, UpdateCx,
 };
 pub use crate::layer::tile_input::{
-    DemTiles, Features, ImageId, LayerBucket, NoTiles, RasterTile, RasterTiles, TileData, TileInput,
+    DemTiles, Features, ImageId, LayerBucket, NoTiles, RasterTile, RasterTileContent, RasterTiles, TileData, TileInput,
 };
 pub use crate::query::feature_index::{Hit, QueryRegion};
 #[doc(hidden)]

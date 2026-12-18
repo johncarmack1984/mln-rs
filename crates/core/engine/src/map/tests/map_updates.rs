@@ -498,3 +498,166 @@ fn dynamic_images_publish_only_the_latest_frame_without_changing_the_style() {
     map.process_events();
     assert!(reader.latest().unwrap().parameters.image_frames.is_empty());
 }
+
+#[test]
+fn clear_gpu_image_frames_releases_gpu_frames_and_keeps_pixel_frames() {
+    use mln_gfx::gpu::TextureRegion;
+    use mln_style::bitmap::PremultipliedImage;
+    use mln_style::image::{StyleImage, StyleImageSource};
+
+    use crate::image::{GpuImage, GpuImageSource, ImageFrame};
+
+    struct StubImage;
+    impl GpuImageSource for StubImage {}
+
+    let run_loop = Queue::<()>::new();
+    let mut map = map(&run_loop);
+    map.load_style_json(r#"{"version":8,"sources":{},"layers":[]}"#);
+    map.process_events();
+
+    let size = Size::new(2, 2);
+    for id in ["gpu", "cpu"] {
+        let img =
+            StyleImage::new(id.into(), StyleImageSource::Dynamic(size), 1.0, false, vec![], vec![], None, None, None)
+                .unwrap();
+        map.set_style_image(img).unwrap();
+    }
+
+    let reader = map.update_reader();
+    let gpu_source = GpuImage::new(StubImage);
+    let weak = gpu_source.downgrade();
+    let region = TextureRegion { x: 0, y: 0, size: mln_gfx::Size::new(2, 2) };
+    map.update_style_images([
+        ("gpu", ImageFrame::texture(gpu_source, region)),
+        ("cpu", ImageFrame::Pixels(PremultipliedImage::from_vec(size, vec![9; 16]))),
+    ])
+    .unwrap();
+    assert!(weak.upgrade().is_some());
+
+    // Also verify a held update inside a command group releases GPU frames.
+    map.begin_command_group();
+    let held_source = GpuImage::new(StubImage);
+    let held_weak = held_source.downgrade();
+    map.update_style_image("gpu", ImageFrame::texture(held_source, region)).unwrap();
+    assert!(held_weak.upgrade().is_some());
+
+    let gen_before = reader.latest().unwrap().generation;
+    map.clear_gpu_image_frames();
+    assert!(weak.upgrade().is_none(), "latest update slot must drop GPU frames");
+    assert!(held_weak.upgrade().is_none(), "held update slot must drop GPU frames");
+    let after = reader.latest().unwrap();
+    assert_eq!(after.generation, gen_before, "clearing GPU frames must not bump generation");
+    assert!(!after.parameters.image_frames.contains_key("gpu"));
+    assert!(after.parameters.image_frames.contains_key("cpu"));
+    map.end_command_group().unwrap();
+}
+
+#[test]
+fn dynamic_image_source_frames_update_without_reloading_source() {
+    use mln_gfx::gpu::TextureRegion;
+    use mln_style::bitmap::PremultipliedImage;
+    use mln_style::error::ErrorKind;
+    use mln_style::geo::LatLng;
+    use mln_style::image::{StyleImage, StyleImageSource};
+    use mln_style::sources::ImageSourceType;
+
+    use crate::image::{DynamicImageTarget, GpuImage, GpuImageSource, ImageFrame};
+
+    struct StubImage;
+    impl GpuImageSource for StubImage {}
+
+    let run_loop = Queue::<()>::new();
+    let mut map = map(&run_loop);
+    let style = r#"{
+        "version": 8,
+        "sources": {
+            "overlay": {
+                "type": "image",
+                "coordinates": [[0, 10], [10, 10], [10, 0], [0, 0]]
+            }
+        },
+        "layers": []
+    }"#;
+    map.load_style_json(style);
+    map.process_events();
+
+    let badge = StyleImage::new(
+        "badge".into(),
+        StyleImageSource::Dynamic(Size::new(2, 2)),
+        1.0,
+        false,
+        vec![],
+        vec![],
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    map.set_style_image(badge).unwrap();
+
+    let reader = map.update_reader();
+    let before = reader.latest().unwrap();
+
+    // Atomic validation: unknown source leaves style image untouched.
+    let sheet = GpuImage::new(StubImage);
+    let region = TextureRegion { x: 0, y: 0, size: mln_gfx::Size::new(2, 2) };
+    assert!(
+        map.update_dynamic_frames([
+            (DynamicImageTarget::StyleImage("badge".into()), ImageFrame::texture(sheet.clone(), region)),
+            (DynamicImageTarget::ImageSource("missing".into()), ImageFrame::texture(sheet.clone(), region)),
+        ])
+        .is_err()
+    );
+    assert!(reader.latest().unwrap().parameters.image_frames.is_empty());
+
+    // Publishing both together updates neither the style nor the source load count.
+    let weak = sheet.downgrade();
+    map.update_dynamic_frames([
+        (DynamicImageTarget::StyleImage("badge".into()), ImageFrame::texture(sheet.clone(), region)),
+        (DynamicImageTarget::ImageSource("overlay".into()), ImageFrame::texture(sheet, region)),
+    ])
+    .unwrap();
+    let after = reader.latest().unwrap();
+    assert!(Arc::ptr_eq(&before.parameters.style, &after.parameters.style));
+    assert!(after.parameters.image_frames.contains_key("badge"));
+    assert!(after.parameters.image_source_frames.contains_key("overlay"));
+
+    // Updating coordinates keeps the dynamic frame intact.
+    let moved = [
+        LatLng::new(12.0, 0.0).unwrap(),
+        LatLng::new(12.0, 10.0).unwrap(),
+        LatLng::new(0.0, 10.0).unwrap(),
+        LatLng::new(0.0, 0.0).unwrap(),
+    ];
+    map.edit_loaded_style(|s| s.apply(ImageSourceType::set_coordinates("overlay", moved))).unwrap();
+    assert!(reader.latest().unwrap().parameters.image_source_frames.contains_key("overlay"));
+
+    // clear_gpu_image_frames drops GPU frames from both style images and image sources.
+    drop(before);
+    drop(after);
+    map.clear_gpu_image_frames();
+    assert!(weak.upgrade().is_none());
+    let cleared = reader.latest().unwrap();
+    assert!(cleared.parameters.image_source_frames.is_empty());
+
+    // Replacing the source with a brand-new source of the same ID in one edit
+    // drops the old frame even when both start with `load == 0`.
+    let px = || ImageFrame::Pixels(PremultipliedImage::from_vec(Size::new(1, 1), vec![1, 2, 3, 4]));
+    map.update_dynamic_frames([(DynamicImageTarget::ImageSource("overlay".into()), px())]).unwrap();
+    assert!(reader.latest().unwrap().parameters.image_source_frames.contains_key("overlay"));
+    map.edit_loaded_style(|s| {
+        s.apply(mln_style::Edit::RemoveSource("overlay".into()))?;
+        s.apply(mln_style::Edit::AddSource(mln_style::sources::image_source("overlay", moved)))
+    })
+    .unwrap();
+    assert!(reader.latest().unwrap().parameters.image_source_frames.is_empty());
+
+    // Setting a CPU frame and then switching to a URL clears the dynamic frame
+    // and rejects subsequent dynamic frames as static (`InvalidState`).
+    map.update_dynamic_frames([(DynamicImageTarget::ImageSource("overlay".into()), px())]).unwrap();
+    assert!(reader.latest().unwrap().parameters.image_source_frames.contains_key("overlay"));
+    map.edit_loaded_style(|s| s.apply(ImageSourceType::set_url("overlay", "https://example.com/a.png"))).unwrap();
+    assert!(reader.latest().unwrap().parameters.image_source_frames.is_empty());
+    let err = map.update_dynamic_frames([(DynamicImageTarget::ImageSource("overlay".into()), px())]).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::InvalidState);
+}

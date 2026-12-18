@@ -167,6 +167,14 @@ impl ImageId {
     }
 }
 
+/// The pixel or GPU texture backing a [`RasterTile`].
+pub enum RasterTileContent<'a> {
+    /// A static or decoded raster image that a layer uploads to its own texture.
+    Image(RasterImage),
+    /// A shared GPU texture uploaded in place by a dynamic image source.
+    Texture(&'a crate::draw::store::Texture),
+}
+
 impl<'a> RasterTile<'a> {
     /// The identity of the image, by which a layer keeps its texture.
     #[must_use]
@@ -177,23 +185,31 @@ impl<'a> RasterTile<'a> {
         })
     }
 
-    /// The tile's image, which a texture uploads.
+    /// The tile's image or shared GPU texture, or `None` before a dynamic
+    /// image source has uploaded its first texture.
     #[must_use]
-    pub fn image(self) -> RasterImage {
+    pub fn content(self) -> Option<RasterTileContent<'a>> {
         match self {
-            RasterTile::Tile(raster) => raster.image.clone(),
-            RasterTile::Image(image) => RasterImage::Pixels(Arc::clone(&image.image)),
+            RasterTile::Tile(raster) => Some(RasterTileContent::Image(raster.image.clone())),
+            RasterTile::Image(image) => {
+                if let Some(texture) = image.dynamic_texture() {
+                    Some(RasterTileContent::Texture(texture))
+                } else {
+                    image.static_image().map(|img| RasterTileContent::Image(RasterImage::Pixels(Arc::clone(img))))
+                }
+            }
         }
     }
 
     /// The tile's texels, where they are in memory: in the browser, a
     /// raster tile's stay in the bitmap the browser decoded
-    /// (`RasterImage::Bitmap`).
+    /// (`RasterImage::Bitmap`), and a dynamic image source keeps its texels
+    /// in its uploaded texture.
     #[must_use]
     pub fn pixels(self) -> Option<&'a PremultipliedImage> {
         match self {
             RasterTile::Tile(raster) => raster.image.pixels(),
-            RasterTile::Image(image) => Some(&image.image),
+            RasterTile::Image(image) => image.static_image().map(Arc::as_ref),
         }
     }
 

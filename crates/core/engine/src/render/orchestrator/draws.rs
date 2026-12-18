@@ -337,10 +337,10 @@ impl RenderOrchestrator {
     }
 
     /// Readies the buckets of the frame's sources for the frame's draws.
-    pub(crate) fn upload_sources(&mut self, context: &mut Context) {
+    pub(crate) fn upload_sources(&mut self, gpu: &mut dyn Gpu, context: &mut Context) {
         for source in self.render_sources.values_mut() {
             if source.is_enabled() {
-                source.upload(&mut self.tile_store, context);
+                source.upload(gpu, &mut self.tile_store, context);
             }
         }
     }

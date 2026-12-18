@@ -211,6 +211,7 @@ mod tests {
             tile_lod_zoom_shift: 0.0,
             subdivision_granularity: style.projection().subdivision_granularity(),
             image_frames: Arc::default(),
+            image_source_frames: Arc::default(),
             host_expression_epochs: Arc::default(),
         }
     }

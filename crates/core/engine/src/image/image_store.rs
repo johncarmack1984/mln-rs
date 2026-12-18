@@ -128,6 +128,10 @@ impl ImageStore {
         self.frames = Arc::clone(frames);
     }
 
+    pub(crate) fn clear_frames(&mut self) {
+        self.frames = Arc::default();
+    }
+
     pub(crate) fn set_loaded(&mut self, loaded: bool) {
         if self.loaded != loaded {
             self.loaded = loaded;

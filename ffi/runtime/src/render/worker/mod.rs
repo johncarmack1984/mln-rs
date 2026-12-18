@@ -424,6 +424,10 @@ impl Worker {
             self.forward(vec![RendererEvent::StillImageFailed { request, error }]);
         }
         self.drop_gfx();
+        let map = self.shared.state.lock().map.clone();
+        if let Some(map) = map {
+            map.clear_gpu_frames(self.shared.id).finish();
+        }
         self.run_queued(turn);
         true
     }

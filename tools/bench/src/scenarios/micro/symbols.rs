@@ -161,6 +161,7 @@ fn update(style: &Style, state: &TransformState) -> UpdateParameters {
         sprite_loaded: true,
         feature_states: Arc::default(),
         image_frames: Arc::default(),
+        image_source_frames: Arc::default(),
         host_expression_epochs: Arc::default(),
         file_source: None,
         prefetch_zoom_delta: 0,

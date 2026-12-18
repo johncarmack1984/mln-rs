@@ -657,6 +657,14 @@ impl DynamicTextureAtlas {
         pattern
     }
 
+    /// Releases every retained dynamic image frame and queued GPU copy.
+    pub(crate) fn clear_frames(&mut self) {
+        self.frames = Arc::default();
+        for page in self.pages.iter_mut().chain(&mut self.dummies) {
+            page.texture.clear_copies();
+        }
+    }
+
     /// Makes the pages' GPU textures and uploads what was queued for them.
     pub(crate) fn upload(&mut self, gpu: &mut dyn Gpu, context: &mut Context) {
         self.free_released();

@@ -43,12 +43,24 @@ pub(super) struct TargetSlot {
 }
 
 /// Forgets the session `id` on the runtime's thread, unless the map has
-/// bound another since.
+/// bound another since, and releases GPU-backed dynamic frames that belonged
+/// to the outgoing session's device.
 pub(crate) fn unbind(core: &mut RuntimeCore, map_id: MapId, id: SessionId) {
     if let Some(entry) = core.maps.get_mut(&map_id)
         && entry.session.as_ref().is_some_and(|link| link.id == id)
     {
         entry.session = None;
+        entry.map.clear_gpu_image_frames();
+    }
+}
+
+/// Releases GPU-backed dynamic frames held by `map_id` while `id` is still its
+/// bound session (e.g. after device or target loss before detach).
+pub(crate) fn clear_gpu_frames(core: &mut RuntimeCore, map_id: MapId, id: SessionId) {
+    if let Some(entry) = core.maps.get_mut(&map_id)
+        && entry.session.as_ref().is_some_and(|link| link.id == id)
+    {
+        entry.map.clear_gpu_image_frames();
     }
 }
 

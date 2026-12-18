@@ -346,6 +346,13 @@ impl RenderOrchestrator {
         }
         let constants_mask_changed = self.evaluate_layers(&layer_changes, &mut clock);
         self.apply_source_diff(&source_diff, update_parameters);
+        let mut image_source_changed = false;
+        for (id, source) in &mut self.render_sources {
+            image_source_changed |= source.set_image_frame(update_parameters.image_source_frames.get(id));
+        }
+        if image_source_changed {
+            self.terrain.redraw_drapes();
+        }
 
         // A still image fails at the first resource error, and nothing
         // requests a failed resource again on its own: each new still image
@@ -522,6 +529,15 @@ impl RenderOrchestrator {
         self.render_to_style.clear();
         self.style_to_render.clear();
         self.shared.lose();
+    }
+
+    /// Drops retained dynamic image frames and queued GPU copies on context loss.
+    pub(crate) fn clear_gpu_frames(&mut self) {
+        self.tile_store.atlas().clear_frames();
+        self.tile_store.images_mut().clear_frames();
+        for source in self.render_sources.values_mut() {
+            source.clear_gpu_frames();
+        }
     }
 
     /// The index in `style.layer_list()` for `self.layers[render_index]`.

@@ -466,6 +466,12 @@ impl DynamicTexture {
         self.copies.remove(&tex_handle.id);
         true
     }
+
+    /// Drops any queued GPU-to-GPU copies so their source textures release
+    /// immediately on context loss.
+    pub(crate) fn clear_copies(&mut self) {
+        self.copies.clear();
+    }
 }
 
 #[cfg(test)]

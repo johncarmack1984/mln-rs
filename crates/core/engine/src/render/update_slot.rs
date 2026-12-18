@@ -197,17 +197,59 @@ impl UpdateSlot {
     pub(crate) fn group_depth(&self) -> u32 {
         self.shared.state.lock().group_depth
     }
+
+    /// Drops GPU-backed dynamic image frames from any update currently retained
+    /// in the slot so host textures release promptly on target detach or loss,
+    /// without bumping generation or waking readers.
+    pub(crate) fn clear_gpu_frames(&self) {
+        let mut dropped = Vec::new();
+        let mut strip = |slot: &mut Option<Arc<UpdateParameters>>| {
+            let Some(params) = slot else { return };
+            let has_style_gpu = params.image_frames.values().any(|frame| frame.is_gpu());
+            let has_source_gpu = params.image_source_frames.values().any(|frame| frame.is_gpu());
+            if has_style_gpu || has_source_gpu {
+                // Clone out of `params` rather than dropping frames while holding
+                // the slot mutex, since a frame's `Drop` may run a host release hook.
+                let mut next = (**params).clone();
+                if has_style_gpu {
+                    let filtered = next
+                        .image_frames
+                        .iter()
+                        .filter(|(_, frame)| !frame.is_gpu())
+                        .map(|(k, v)| (k.clone(), Arc::clone(v)))
+                        .collect();
+                    next.image_frames = Arc::new(filtered);
+                }
+                if has_source_gpu {
+                    let filtered = next
+                        .image_source_frames
+                        .iter()
+                        .filter(|(_, frame)| !frame.is_gpu())
+                        .map(|(k, v)| (k.clone(), Arc::clone(v)))
+                        .collect();
+                    next.image_source_frames = Arc::new(filtered);
+                }
+                if let Some(old) = slot.replace(Arc::new(next)) {
+                    dropped.push(old);
+                }
+            }
+        };
+        {
+            let mut state = self.shared.state.lock();
+            strip(&mut state.latest);
+            strip(&mut state.held);
+        }
+        drop(dropped);
+    }
 }
 
 impl Drop for UpdateSlot {
     fn drop(&mut self) {
-        {
+        let (_pending_still, _latest, _held) = {
             let mut state = self.shared.state.lock();
             state.closed = true;
-            state.pending_still = None;
-            state.latest = None;
-            state.held = None;
-        }
+            (state.pending_still.take(), state.latest.take(), state.held.take())
+        };
         self.shared.wake();
     }
 }

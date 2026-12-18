@@ -373,6 +373,11 @@ impl MapShared {
         self.runtime.post_if_running(move |core, _| unbind(core, map_id, id))
     }
 
+    pub(crate) fn clear_gpu_frames(&self, id: SessionId) -> PostEffect {
+        let map_id = self.id;
+        self.runtime.post_if_running(move |core, _| super::actor::clear_gpu_frames(core, map_id, id))
+    }
+
     /// For a frame demanded now: sets the map's frame clock, which its
     /// animations sample at and its camera commands start from, and while
     /// an animation runs, has the map sample it at this time. Returns the

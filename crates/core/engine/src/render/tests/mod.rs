@@ -75,6 +75,7 @@ pub(super) fn update_parameters(style: Arc<Style>, view: View, mode: MapMode) ->
         tile_lod_zoom_shift: 0.0,
         subdivision_granularity: SubdivisionGranularitySetting::none(),
         image_frames: Arc::default(),
+        image_source_frames: Arc::default(),
         host_expression_epochs: Arc::default(),
     }
 }

@@ -226,6 +226,30 @@ impl Map {
         self.command(reply, move |map| map.update_style_images(frames))
     }
 
+    /// Publishes frames for dynamic style images and empty image sources
+    /// together in one atomic update. A rejected call publishes none of them.
+    pub fn update_dynamic_frames(
+        &self,
+        frames: Vec<(mln_engine::image::DynamicImageTarget, mln_engine::image::ImageFrame)>,
+        reply: Reply<Applied>,
+    ) -> Result<(), Error> {
+        self.command(reply, move |map| map.update_dynamic_frames(frames))
+    }
+
+    /// Like [`update_dynamic_frames`](Self::update_dynamic_frames), invoking
+    /// `build` only once the map and runtime are verified live so the caller
+    /// never transfers ownership on a synchronous failure.
+    pub fn update_dynamic_frames_with(
+        &self,
+        reply: Reply<Applied>,
+        build: impl FnOnce() -> Vec<(mln_engine::image::DynamicImageTarget, mln_engine::image::ImageFrame)>,
+    ) -> Result<(), Error> {
+        self.command_with(reply, move || {
+            let frames = build();
+            move |map: &mut mln_engine::Map| map.update_dynamic_frames(frames)
+        })
+    }
+
     /// Removes an image from the style. Completes with
     /// [`ErrorKind::NotFound`](mln_style::error::ErrorKind) when the style has no
     /// such image.

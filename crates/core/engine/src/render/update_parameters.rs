@@ -75,6 +75,8 @@ pub struct UpdateParameters {
     pub style: Arc<Style>,
     /// Latest published content of the dynamic images in this style.
     pub image_frames: Arc<crate::image::ImageFrames>,
+    /// Latest published frames of dynamic image sources in this style.
+    pub image_source_frames: Arc<crate::image::ImageFrames>,
     /// The faces that the style's text draws with: the style's own
     /// `font-faces`, then the app's fallback faces
     /// (`style_font_faces`).

@@ -275,10 +275,26 @@ impl RenderSource {
 
     /// Readies the buckets or image mesh the frame draws, before its layers
     /// make their draws, uploading their buffers through `context`.
-    pub(crate) fn upload(&mut self, store: &mut TileStore, context: &mut Context) {
+    pub(crate) fn upload(&mut self, gpu: &mut dyn mln_gfx::gpu::Gpu, store: &mut TileStore, context: &mut Context) {
         match self {
             Self::Tiles(source) => store.upload(source.key, &source.render_tiles, context),
-            Self::Image(source) => source.upload(context),
+            Self::Image(source) => source.upload(gpu, context),
+        }
+    }
+
+    /// Updates a dynamic frame bound to an image source; returns whether the
+    /// frame changed.
+    pub(crate) fn set_image_frame(&mut self, frame: Option<&Arc<crate::image::ImageFrame>>) -> bool {
+        match self {
+            Self::Tiles(_) => false,
+            Self::Image(source) => source.set_frame(frame),
+        }
+    }
+
+    /// Releases GPU-backed dynamic frames held by an image source.
+    pub(crate) fn clear_gpu_frames(&mut self) {
+        if let Self::Image(source) = self {
+            source.clear_gpu_frames();
         }
     }
 
