@@ -75,6 +75,37 @@ pub(crate) fn read_tables(path: &Path, index: u32, tags: &[[u8; 4]]) -> io::Resu
     } else if index != 0 {
         return Err(io::Error::new(io::ErrorKind::NotFound, "not a collection"));
     }
+    read_face_tables(&mut file, directory, header, tags)
+}
+
+/// The tables `tags` of every face in the font file or collection at `path`,
+/// read in one pass over the file.
+#[cfg(any(target_env = "ohos", test))]
+pub(crate) fn read_collection_tables(path: &Path, tags: &[[u8; 4]]) -> io::Result<Vec<Vec<Table>>> {
+    let mut file = File::open(path)?;
+    let mut header = [0; 12];
+    file.read_exact(&mut header)?;
+    if &header[..4] != b"ttcf" {
+        return Ok(vec![read_face_tables(&mut file, 0, header, tags)?]);
+    }
+    let count = usize::try_from(be32(&header[8..])).unwrap_or(0);
+    // Cap absurd collection counts from malformed headers.
+    let mut offset_bytes = vec![0; 4 * count.min(4096)];
+    file.read_exact(&mut offset_bytes)?;
+    let mut faces = Vec::with_capacity(offset_bytes.len() / 4);
+    for chunk in offset_bytes.as_chunks::<4>().0 {
+        let directory = u64::from(be32(chunk));
+        file.seek(SeekFrom::Start(directory))?;
+        let mut face_header = [0; 12];
+        file.read_exact(&mut face_header)?;
+        faces.push(read_face_tables(&mut file, directory, face_header, tags)?);
+    }
+    Ok(faces)
+}
+
+/// Reads the tables `tags` of a single sfnt face whose 12-byte offset table
+/// (`header`) starts at `directory` in `file`.
+fn read_face_tables(file: &mut File, directory: u64, header: [u8; 12], tags: &[[u8; 4]]) -> io::Result<Vec<Table>> {
     let count = usize::from(u16::from_be_bytes([header[4], header[5]]));
     let mut records = vec![0; 16 * count];
     file.seek(SeekFrom::Start(directory + 12))?;
@@ -107,7 +138,7 @@ mod tests {
     use skrifa::MetadataProvider;
     use skrifa::raw::FontRef;
 
-    use super::{build, read_tables};
+    use super::{build, read_collection_tables, read_tables};
 
     /// A font with a `cmap` that maps 'A' to glyph 1, and an `OS/2` of the
     /// given weight.
@@ -191,9 +222,13 @@ mod tests {
         assert_eq!(tables[0].1, os2(400));
         assert!(read_tables(&path, 2, &[*b"OS/2"]).is_err());
 
+        let all = read_collection_tables(&path, &[*b"OS/2"]).unwrap();
+        assert_eq!(all, vec![vec![(*b"OS/2", os2(100))], vec![(*b"OS/2", os2(400))]]);
+
         let path = dir.path().join("font.ttf");
         std::fs::write(&path, font(400)).unwrap();
         let tables = read_tables(&path, 0, &[*b"cmap", *b"fvar"]).unwrap();
         assert_eq!(tables, vec![(*b"cmap", cmap_a())]);
+        assert_eq!(read_collection_tables(&path, &[*b"cmap"]).unwrap(), vec![vec![(*b"cmap", cmap_a())]]);
     }
 }

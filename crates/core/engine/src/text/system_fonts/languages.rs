@@ -38,13 +38,13 @@ pub(crate) fn maximized(tag: &str) -> Option<String> {
 #[cfg(not(target_vendor = "apple"))]
 pub(crate) struct Subtags<'a> {
     #[cfg_attr(
-        all(not(test), any(windows, target_os = "android")),
+        all(not(test), any(windows, target_os = "android", target_env = "ohos")),
         expect(dead_code, reason = "only fontconfig reads it")
     )]
     pub(crate) language: &'a str,
     pub(crate) script: Option<&'a str>,
     #[cfg_attr(
-        all(not(test), any(windows, target_os = "android")),
+        all(not(test), any(windows, target_os = "android", target_env = "ohos")),
         expect(dead_code, reason = "only fontconfig reads it")
     )]
     pub(crate) region: Option<&'a str>,
@@ -90,7 +90,7 @@ pub(crate) fn ideographic(languages: &[String]) -> impl Iterator<Item = (&str, &
 /// The one of `languages` that a matcher that takes one language looks a
 /// font up for: the first that writes CJK ideographs, which chooses their
 /// forms, else the first.
-#[cfg(any(windows, all(unix, not(any(target_vendor = "apple", target_os = "android")))))]
+#[cfg(any(windows, all(unix, not(any(target_vendor = "apple", target_os = "android", target_env = "ohos")))))]
 pub(crate) fn for_lookup(languages: &[String]) -> Option<&str> {
     ideographic(languages).next().map(|(tag, _)| tag).or_else(|| languages.first().map(String::as_str))
 }
@@ -117,7 +117,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(target_os = "android"))]
+    #[cfg(any(windows, all(unix, not(any(target_vendor = "apple", target_os = "android", target_env = "ohos")))))]
     fn a_lookup_takes_the_first_language_that_writes_ideographs() {
         use super::for_lookup;
 

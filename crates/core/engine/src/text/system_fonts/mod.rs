@@ -16,8 +16,9 @@
 //!
 //! It asks the platform's font matcher, for the user's preferred languages:
 //! fontconfig on Linux and the BSDs, `AFontMatcher` on Android, or the
-//! system's font configuration before Android 10, CoreText on Apple's
-//! platforms and DirectWrite on Windows. Without one, such as on a Linux
+//! system's font configuration before Android 10, the font configuration of
+//! `OpenHarmony`'s native drawing library, CoreText on Apple's platforms and
+//! DirectWrite on Windows. Without one, such as on a Linux
 //! system without fontconfig, it finds no fonts. The browser build finds
 //! none either: the browser draws local glyphs itself
 //! (`BrowserGlyphRasterizer`).
@@ -49,31 +50,49 @@ pub mod android;
 pub(crate) mod apple;
 #[cfg(windows)]
 mod directwrite;
-#[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
+#[cfg(any(
+    target_os = "android",
+    target_env = "ohos",
+    all(test, not(any(target_family = "wasm", target_vendor = "apple")))
+))]
+mod font_list;
+#[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android", target_env = "ohos"))))]
 mod fontconfig;
+#[cfg(target_env = "ohos")]
+mod ohos;
 
 #[cfg(not(target_family = "wasm"))]
 pub use glyphs::SystemFonts;
 
 /// Starts loading the platform's font matcher on a thread of its own, unless
 /// that has started, so that the first map that needs it waits less.
+///
+/// On `OpenHarmony`, this is a no-op and the matcher loads on first use to
+/// avoid racing native library teardown when a short-lived process exits.
 pub fn prefetch() {
-    static STARTED: OnceLock<()> = OnceLock::new();
-    STARTED.get_or_init(|| {
-        // Without a thread, the first `font_face` or lookup loads it.
-        let _ = crate::exec::thread::builder("system fonts").spawn(|| {
-            #[cfg(not(target_family = "wasm"))]
-            if let Some(fonts) = &system().fonts {
-                #[cfg(target_os = "android")]
-                match &mut fonts.lock().finder {
-                    Finder::Android(matcher) => matcher.prepare(),
-                    Finder::AndroidFontList(list) => list.prepare(),
+    // On OpenHarmony, a detached thread still inside `dlopen("libnative_drawing.so")`
+    // or `OH_Drawing_*` when a short-lived process exits races C++ static
+    // teardown (`__cxa_finalize`) and crashes with SIGSEGV. Load synchronously
+    // on first `font_face` / lookup instead.
+    #[cfg(not(target_env = "ohos"))]
+    {
+        static STARTED: OnceLock<()> = OnceLock::new();
+        STARTED.get_or_init(|| {
+            // Without a thread, the first `font_face` or lookup loads it.
+            let _ = crate::exec::thread::builder("system fonts").spawn(|| {
+                #[cfg(not(target_family = "wasm"))]
+                if let Some(fonts) = &system().fonts {
+                    #[cfg(target_os = "android")]
+                    match &mut fonts.lock().finder {
+                        Finder::Android(matcher) => matcher.prepare(),
+                        Finder::AndroidFontList(list) => list.prepare(),
+                    }
+                    #[cfg(not(target_os = "android"))]
+                    let _ = fonts;
                 }
-                #[cfg(not(target_os = "android"))]
-                let _ = fonts;
-            }
+            });
         });
-    });
+    }
 }
 
 /// The system's fonts as a map's fallback face (`Map::set_fallback_font_face_list`):
@@ -141,9 +160,14 @@ pub(crate) enum Finder {
     Android(android::FontMatcher),
     /// Android before API level 29, which has no font matcher.
     #[cfg(target_os = "android")]
-    AndroidFontList(android::FontList),
-    #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
+    AndroidFontList(font_list::FontList),
+    /// `OpenHarmony`'s font configuration.
+    #[cfg(target_env = "ohos")]
+    OpenHarmony(font_list::FontList),
+    #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android", target_env = "ohos"))))]
     Fontconfig(fontconfig::Fontconfig),
+    #[cfg(all(test, not(any(target_vendor = "apple", target_os = "android", target_env = "ohos"))))]
+    FontList(font_list::FontList),
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -156,10 +180,62 @@ impl Finder {
         return directwrite::DirectWrite::new().map(Finder::DirectWrite);
         #[cfg(target_os = "android")]
         return android::finder();
-        #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
+        #[cfg(target_env = "ohos")]
+        return ohos::load().map(Finder::OpenHarmony);
+        #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android", target_env = "ohos"))))]
         return fontconfig::Fontconfig::new().map(Finder::Fontconfig);
         #[expect(unreachable_code, reason = "a platform without a matcher reaches it")]
         None
+    }
+
+    /// Wraps a `FontList` in a `Finder` for tests.
+    #[cfg(all(test, not(target_vendor = "apple")))]
+    pub(crate) fn from_font_list(list: font_list::FontList) -> Finder {
+        #[cfg(target_os = "android")]
+        return Finder::AndroidFontList(list);
+        #[cfg(target_env = "ohos")]
+        return Finder::OpenHarmony(list);
+        #[cfg(not(any(target_os = "android", target_env = "ohos")))]
+        Finder::FontList(list)
+    }
+
+    /// Resolves `name` through the platform font configuration's alias table,
+    /// returning the target family name and any fixed weight.
+    pub(crate) fn resolve_alias(&self, name: &str) -> Option<(&str, Option<u16>)> {
+        match self {
+            #[cfg(target_os = "android")]
+            Finder::AndroidFontList(list) => list.resolve_alias(name),
+            #[cfg(target_env = "ohos")]
+            Finder::OpenHarmony(list) => list.resolve_alias(name),
+            #[cfg(all(test, not(any(target_vendor = "apple", target_os = "android", target_env = "ohos"))))]
+            Finder::FontList(list) => list.resolve_alias(name),
+            #[cfg(not(target_env = "ohos"))]
+            _ => {
+                let _ = name;
+                None
+            }
+        }
+    }
+
+    /// The fonts that belong to `query.family`, if the system has it, with
+    /// their family names.
+    pub(crate) fn named_candidates(&mut self, query: &Query<'_>) -> Vec<(String, source::Source)> {
+        match self {
+            #[cfg(target_os = "android")]
+            Finder::AndroidFontList(list) => list.named_candidates(query),
+            #[cfg(target_env = "ohos")]
+            Finder::OpenHarmony(list) => list.named_candidates(query),
+            #[cfg(all(test, not(any(target_vendor = "apple", target_os = "android", target_env = "ohos"))))]
+            Finder::FontList(list) => list.named_candidates(query),
+            #[cfg(not(target_env = "ohos"))]
+            _ => {
+                let mut candidates = self.candidates(query);
+                if let Some(family) = query.family {
+                    candidates.retain(|(found, _)| found.eq_ignore_ascii_case(family));
+                }
+                candidates
+            }
+        }
     }
 
     /// The fonts that may draw `query`'s character, best first, with their
@@ -174,8 +250,12 @@ impl Finder {
             Finder::Android(matcher) => matcher.candidates(query),
             #[cfg(target_os = "android")]
             Finder::AndroidFontList(list) => list.candidates(query),
-            #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
+            #[cfg(target_env = "ohos")]
+            Finder::OpenHarmony(list) => list.candidates(query),
+            #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android", target_env = "ohos"))))]
             Finder::Fontconfig(fontconfig) => fontconfig.candidates(query),
+            #[cfg(all(test, not(any(target_vendor = "apple", target_os = "android", target_env = "ohos"))))]
+            Finder::FontList(list) => list.candidates(query),
         }
     }
 }

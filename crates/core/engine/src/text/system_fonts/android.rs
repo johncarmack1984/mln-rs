@@ -5,7 +5,7 @@
 //! system's font configuration names, such as `serif`, and falls back to
 //! `sans-serif` for any other. The functions are looked up at run time: on
 //! the older versions, which lack them, the fonts come from the font
-//! configuration itself ([`FontList`]). And the app's languages, from Java,
+//! configuration itself ([`fonts_xml`]). And the app's languages, from Java,
 //! through [`init`], and the scripts they write, from the system's ICU.
 //!
 //! The matcher draws on the system font collection that an app process
@@ -27,12 +27,11 @@ use libloading::Library;
 use mln_style::hash::HashMap;
 use parking_lot::Mutex;
 
+use crate::text::system_fonts::font_list::{SystemFont, of_family};
 use crate::text::system_fonts::source::Source;
 use crate::text::system_fonts::{Finder, Query};
 
-mod font_list;
-
-pub(crate) use font_list::FontList;
+mod fonts_xml;
 
 /// The app's languages, most preferred first, once [`init`] ran: empty
 /// when it couldn't read them.
@@ -130,14 +129,6 @@ fn read_maximized(env: &mut Env<'_>, tag: &str) -> Result<Option<String>, JniErr
     string(env, maximized).map(Some)
 }
 
-/// A system font, with the family its file names.
-struct SystemFont {
-    family: String,
-    weight: u16,
-    italic: bool,
-    source: Source,
-}
-
 /// The functions of the NDK's `font_matcher.h`, `font.h` and
 /// `system_fonts.h` that this uses, and the system's fonts.
 pub(crate) struct FontMatcher {
@@ -168,7 +159,7 @@ pub(crate) struct FontMatcher {
 pub(crate) fn finder() -> Option<Finder> {
     match FontMatcher::load() {
         Some(matcher) => LANGUAGES.get().map(|_| Finder::Android(matcher)),
-        None => FontList::load().map(Finder::AndroidFontList),
+        None => fonts_xml::load().map(Finder::AndroidFontList),
     }
 }
 
@@ -296,64 +287,9 @@ impl FontMatcher {
     }
 }
 
-/// How many of a family's fonts come before the matcher's pick, so that a
-/// lookup reads the pick too.
-const MAX_FAMILY_FONTS: usize = 8;
-
-/// The fonts of `fonts` whose family is `family`, of `query`'s style if the
-/// family has it, the weight closest to `query`'s first.
-fn of_family(fonts: &[SystemFont], family: &str, query: &Query<'_>) -> Vec<(String, Source)> {
-    let mut found: Vec<&SystemFont> = fonts.iter().filter(|font| font.family.eq_ignore_ascii_case(family)).collect();
-    if found.iter().any(|font| font.italic == query.italic) {
-        found.retain(|font| font.italic == query.italic);
-    }
-    found.sort_by_key(|font| font.weight.abs_diff(query.weight));
-    found.into_iter().take(MAX_FAMILY_FONTS).map(|font| (font.family.clone(), font.source.clone())).collect()
-}
-
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
-    use super::{FontMatcher, SystemFont, finder, of_family};
-    use crate::text::system_fonts::Query;
-    use crate::text::system_fonts::source::Source;
-
-    #[test]
-    fn a_family_lists_its_fonts_of_the_style_asked_for_the_closest_weight_first() {
-        let font = |family: &str, weight, italic, path: &str| SystemFont {
-            family: family.to_owned(),
-            weight,
-            italic,
-            source: Source::File { path: PathBuf::from(path), index: 0 },
-        };
-        let fonts = [
-            font("Noto Serif", 400, false, "regular"),
-            font("Noto Serif", 700, true, "bold italic"),
-            font("Roboto", 700, false, "roboto"),
-            font("Noto Serif", 700, false, "bold"),
-        ];
-        let query =
-            Query { name: None, family: Some("noto serif"), probe: 'a', languages: &[], weight: 700, italic: false };
-        let paths: Vec<PathBuf> = of_family(&fonts, "noto serif", &query)
-            .into_iter()
-            .map(|(_, source)| {
-                let Source::File { path, .. } = source;
-                path
-            })
-            .collect();
-        assert_eq!(paths, ["bold", "regular"].map(PathBuf::from));
-        // Of a family without the style, any.
-        let query = Query { italic: true, weight: 400, ..query };
-        let paths: Vec<PathBuf> = of_family(&fonts[..1], "noto serif", &query)
-            .into_iter()
-            .map(|(_, source)| {
-                let Source::File { path, .. } = source;
-                path
-            })
-            .collect();
-        assert_eq!(paths, ["regular"].map(PathBuf::from));
-    }
+    use super::{FontMatcher, finder};
 
     /// The device's API level, from `ro.build.version.sdk`.
     pub(super) fn api_level() -> u32 {

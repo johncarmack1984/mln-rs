@@ -68,7 +68,8 @@ bench = [
 # Not API: hidden from the documentation.
 testing = []
 # `text::system_fonts`: the device's fonts, found through fontconfig,
-# Android's font matcher or font configuration, CoreText or DirectWrite, as
+# Android's font matcher or font configuration, OpenHarmony's font
+# configuration, CoreText or DirectWrite, as
 # font faces for the glyphs that no style font has.
 system-fonts = [
   "dep:icu_locale",
@@ -213,14 +214,14 @@ memmap2 = { workspace = true, optional = true }
 sys-locale = { workspace = true, optional = true }
 zune-jpeg.workspace = true
 
-# The scripts of the user's languages, for the system fonts of Windows and
-# fontconfig: CLDR's likely subtags, compiled in. Apple's and Android's come
-# from the platform.
+# The scripts of the user's languages, for the system fonts of Windows,
+# fontconfig and OpenHarmony: CLDR's likely subtags, compiled in. Apple's and
+# Android's come from the platform.
 [target.'cfg(not(any(target_family = "wasm", target_vendor = "apple", target_os = "android")))'.dependencies]
 icu_locale = { workspace = true, optional = true }
 
-# The system fonts: fontconfig, and Android's font matcher, loaded at run
-# time.
+# The system fonts: fontconfig, Android's font matcher and OpenHarmony's
+# native drawing library, loaded at run time.
 [target.'cfg(all(unix, not(target_vendor = "apple")))'.dependencies]
 libloading = { workspace = true, optional = true }
 

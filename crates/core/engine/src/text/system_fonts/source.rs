@@ -24,7 +24,7 @@ use crate::text::system_fonts::sfnt::{self, Table};
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Source {
     /// Face `index` of the font file at `path`.
-    #[cfg_attr(target_vendor = "apple", expect(dead_code, reason = "CoreText's fonts come as tables"))]
+    #[cfg_attr(all(target_vendor = "apple", not(test)), expect(dead_code, reason = "CoreText's fonts come as tables"))]
     File { path: PathBuf, index: u32 },
     /// A font that CoreText holds.
     #[cfg(target_vendor = "apple")]
@@ -58,7 +58,10 @@ impl Source {
     }
 
     /// The font's family name, from its `name` table.
-    #[cfg_attr(not(target_os = "android"), expect(dead_code, reason = "the other matchers name the family"))]
+    #[cfg_attr(
+        not(any(target_os = "android", target_env = "ohos", all(test, not(target_vendor = "apple")))),
+        expect(dead_code, reason = "the other matchers name the family")
+    )]
     pub(crate) fn family_name(&self) -> Option<String> {
         family_name(&self.tables(&[*b"name"])?)
     }
@@ -66,17 +69,55 @@ impl Source {
 
 /// The family name in `tables`' `name` table: the typographic family, where
 /// the font has one, else the family.
-fn family_name(tables: &[Table]) -> Option<String> {
-    let data = tables.iter().find(|(tag, _)| tag == b"name").map(|(_, data)| RawData::new(data))?;
-    let name = Name::read(data).ok()?;
-    let find = |id: NameId| {
-        name.name_record()
-            .iter()
-            .filter(|record| record.name_id() == id)
-            .find_map(|record| record.string(name.string_data()).ok())
-            .map(|string| string.to_string())
+pub(crate) fn family_name(tables: &[Table]) -> Option<String> {
+    let name = read_name_table(tables)?;
+    name_string(&name, NameId::TYPOGRAPHIC_FAMILY_NAME).or_else(|| name_string(&name, NameId::FAMILY_NAME))
+}
+
+/// Identifying names read from a font face's `name` table, used to match a
+/// descriptor to its face inside a font collection.
+///
+/// Both the legacy family/subfamily pair (name IDs 1 and 2, which
+/// `OpenHarmony`'s descriptor parser populates) and the typographic pair (name
+/// IDs 16 and 17) are retained.
+#[cfg(any(target_env = "ohos", test))]
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct FaceNames {
+    pub(crate) postscript: Option<String>,
+    pub(crate) full: Option<String>,
+    pub(crate) legacy_family: Option<String>,
+    pub(crate) legacy_subfamily: Option<String>,
+    pub(crate) family: Option<String>,
+    pub(crate) subfamily: Option<String>,
+}
+
+/// Reads the identifying names from `tables`' `name` table.
+#[cfg(any(target_env = "ohos", test))]
+pub(crate) fn face_names(tables: &[Table]) -> FaceNames {
+    let Some(name) = read_name_table(tables) else {
+        return FaceNames::default();
     };
-    find(NameId::TYPOGRAPHIC_FAMILY_NAME).or_else(|| find(NameId::FAMILY_NAME))
+    FaceNames {
+        postscript: name_string(&name, NameId::POSTSCRIPT_NAME),
+        full: name_string(&name, NameId::FULL_NAME),
+        legacy_family: name_string(&name, NameId::FAMILY_NAME),
+        legacy_subfamily: name_string(&name, NameId::SUBFAMILY_NAME),
+        family: name_string(&name, NameId::TYPOGRAPHIC_FAMILY_NAME),
+        subfamily: name_string(&name, NameId::TYPOGRAPHIC_SUBFAMILY_NAME),
+    }
+}
+
+fn read_name_table(tables: &[Table]) -> Option<Name<'_>> {
+    let data = tables.iter().find(|(tag, _)| tag == b"name").map(|(_, data)| RawData::new(data))?;
+    Name::read(data).ok()
+}
+
+fn name_string(name: &Name<'_>, id: NameId) -> Option<String> {
+    name.name_record()
+        .iter()
+        .filter(|record| record.name_id() == id)
+        .find_map(|record| record.string(name.string_data()).ok())
+        .map(|string| string.to_string())
 }
 
 /// The font files of the chosen fonts, each shared by the faces that use it.
@@ -149,7 +190,7 @@ fn map(path: &Path) -> Option<Mmap> {
 
 #[cfg(test)]
 mod tests {
-    use super::{drawn_weight, family_name};
+    use super::{FaceNames, drawn_weight, face_names, family_name};
     use crate::text::system_fonts::sfnt::Table;
 
     fn os2(weight: u16) -> Table {
@@ -235,5 +276,28 @@ mod tests {
         let both = name(&[(1, "Noto Sans Display SemiBold"), (16, "Noto Sans Display")]);
         assert_eq!(family_name(&[both]).as_deref(), Some("Noto Sans Display"));
         assert_eq!(family_name(&[name(&[(2, "Regular")])]), None);
+    }
+
+    #[test]
+    fn face_names_keep_legacy_and_typographic_pairs() {
+        let table = name(&[
+            (1, "Noto Sans CJK JP Bold"),
+            (2, "Regular"),
+            (4, "Noto Sans CJK JP Bold"),
+            (6, "NotoSansCJKjp-Bold"),
+            (16, "Noto Sans CJK JP"),
+            (17, "Bold"),
+        ]);
+        assert_eq!(
+            face_names(&[table]),
+            FaceNames {
+                postscript: Some("NotoSansCJKjp-Bold".to_owned()),
+                full: Some("Noto Sans CJK JP Bold".to_owned()),
+                legacy_family: Some("Noto Sans CJK JP Bold".to_owned()),
+                legacy_subfamily: Some("Regular".to_owned()),
+                family: Some("Noto Sans CJK JP".to_owned()),
+                subfamily: Some("Bold".to_owned()),
+            }
+        );
     }
 }
