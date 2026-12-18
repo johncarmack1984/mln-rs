@@ -3,6 +3,7 @@
 
 #![expect(unsafe_code, reason = "memory-mapping a font file is unsafe")]
 
+use std::fmt::Write;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -19,24 +20,61 @@ use skrifa::raw::{FontData as RawData, FontRead};
 use crate::log_target;
 use crate::text::glyph::FontData;
 use crate::text::system_fonts::sfnt::{self, Table};
+use crate::text::weight::Variation;
 
 /// A font that the platform found.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Source {
-    /// Face `index` of the font file at `path`.
+    /// Face `index` of the font file at `path`, with any variation coordinates
+    /// the platform configured for it (`variations`) and the OpenType `weight`
+    /// they stand for when they set `wght`.
     #[cfg_attr(all(target_vendor = "apple", not(test)), expect(dead_code, reason = "CoreText's fonts come as tables"))]
-    File { path: PathBuf, index: u32 },
+    File { path: PathBuf, index: u32, variations: Vec<Variation>, weight: Option<u16> },
     /// A font that CoreText holds.
     #[cfg(target_vendor = "apple")]
     CoreText(crate::text::system_fonts::apple::Font),
 }
 
 impl Source {
+    /// Face `index` of the font file at `path`, without platform variation
+    /// coordinates.
+    #[cfg_attr(all(target_vendor = "apple", not(test)), expect(dead_code, reason = "CoreText's fonts come as tables"))]
+    pub(crate) fn file(path: PathBuf, index: u32) -> Self {
+        Source::File { path, index, variations: Vec::new(), weight: None }
+    }
+
+    /// `self` with `variations` from the platform's font configuration, at
+    /// OpenType `weight` when `variations` fixes `wght`.
+    #[cfg_attr(
+        not(any(target_os = "android", test)),
+        expect(dead_code, reason = "only Android supplies variation axes")
+    )]
+    pub(crate) fn with_variations(self, variations: Vec<Variation>, weight: u16) -> Self {
+        match self {
+            Source::File { path, index, .. } => {
+                let weight = variations.iter().any(|variation| variation.tag == *b"wght").then_some(weight);
+                Source::File { path, index, variations, weight }
+            }
+            #[cfg(target_vendor = "apple")]
+            other => other,
+        }
+    }
+
     /// A url that names the font, unique to it.
     pub(crate) fn url(&self) -> String {
         match self {
-            Source::File { path, index: 0 } => format!("file://{}", path.display()),
-            Source::File { path, index } => format!("file://{}#{index}", path.display()),
+            Source::File { path, index, variations, .. } => {
+                let mut url = format!("file://{}", path.display());
+                for (i, variation) in variations.iter().enumerate() {
+                    let sep = if i == 0 { '?' } else { '&' };
+                    let tag = skrifa::Tag::new(&variation.tag);
+                    let _ = write!(url, "{sep}{tag}={}", variation.value());
+                }
+                if *index != 0 {
+                    let _ = write!(url, "#{index}");
+                }
+                url
+            }
             #[cfg(target_vendor = "apple")]
             Source::CoreText(font) => format!("font://{}", font.name()),
         }
@@ -45,7 +83,7 @@ impl Source {
     /// The font's tables `tags`, those it has.
     fn tables(&self, tags: &[[u8; 4]]) -> Option<Vec<Table>> {
         match self {
-            Source::File { path, index } => sfnt::read_tables(path, *index, tags).ok(),
+            Source::File { path, index, .. } => sfnt::read_tables(path, *index, tags).ok(),
             #[cfg(target_vendor = "apple")]
             Source::CoreText(font) => Some(font.tables(tags)),
         }
@@ -54,6 +92,12 @@ impl Source {
     /// The weight the map draws the font at when asked for `weight`, if it
     /// has a glyph for `probe`.
     pub(crate) fn drawn_weight(&self, probe: char, weight: u16) -> Option<u16> {
+        if let Source::File { weight: Some(fixed), .. } = self {
+            let tables = self.tables(&[*b"cmap"])?;
+            let (_, data) = tables.first()?;
+            Cmap::read(RawData::new(data)).ok()?.map_codepoint(probe)?;
+            return Some(*fixed);
+        }
         drawn_weight(&self.tables(&[*b"cmap", *b"OS/2", *b"fvar"])?, probe, weight)
     }
 
@@ -137,9 +181,9 @@ impl Files {
     /// a warning once.
     pub(crate) fn data(&mut self, source: &Source) -> Option<FontData> {
         match source {
-            Source::File { path, index } => {
+            Source::File { path, index, variations, .. } => {
                 let file = self.files.entry(path.clone()).or_insert_with(|| map(path).map(Arc::new)).clone()?;
-                Some(FontData::new(file).with_face_index(*index))
+                Some(FontData::new(file).with_face_index(*index).with_variations(variations.clone()))
             }
             #[cfg(target_vendor = "apple")]
             Source::CoreText(font) => {
@@ -190,8 +234,9 @@ fn map(path: &Path) -> Option<Mmap> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::{FaceNames, drawn_weight, face_names, family_name};
-    use crate::text::system_fonts::sfnt::Table;
+    use super::{FaceNames, Source, drawn_weight, face_names, family_name};
+    use crate::text::system_fonts::sfnt::{self, Table};
+    use crate::text::weight::Variation;
 
     fn os2(weight: u16) -> Table {
         let mut table = vec![0; 78];
@@ -257,7 +302,7 @@ pub(crate) mod tests {
         if let Some((min, max)) = variable {
             tables.push(fvar(min, max));
         }
-        crate::text::system_fonts::sfnt::build(tables)
+        sfnt::build(tables)
     }
 
     #[test]
@@ -331,5 +376,25 @@ pub(crate) mod tests {
                 subfamily: Some("Bold".to_owned()),
             }
         );
+    }
+
+    #[test]
+    fn a_source_with_platform_wght_draws_at_its_declared_weight() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Khmer-VF.ttf");
+        std::fs::write(&path, sfnt::build(vec![cmap(), os2(400), fvar(26, 190)])).unwrap();
+        let regular = Source::file(path.clone(), 0).with_variations(
+            vec![Variation::new(*b"wdth", 100.0).unwrap(), Variation::new(*b"wght", 90.0).unwrap()],
+            400,
+        );
+        let bold = Source::file(path, 0).with_variations(
+            vec![Variation::new(*b"wdth", 100.0).unwrap(), Variation::new(*b"wght", 151.0).unwrap()],
+            700,
+        );
+        assert_eq!(regular.drawn_weight('A', 400), Some(400));
+        assert_eq!(regular.drawn_weight('A', 700), Some(400));
+        assert_eq!(regular.drawn_weight('B', 400), None);
+        assert_eq!(bold.drawn_weight('A', 700), Some(700));
+        assert_ne!(regular.url(), bold.url());
     }
 }

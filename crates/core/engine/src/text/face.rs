@@ -45,8 +45,9 @@ impl Face {
             font.as_ref().zip(data.as_ref().and_then(FontData::core_text_outlines)).map(|(font, outlines)| {
                 crate::text::system_fonts::apple::Outlines::new(outlines, crate::text::weight::on_axis(font, weight))
             });
+        let variations = data.as_ref().map_or(&[][..], FontData::variations);
         Face {
-            font: font.map(|font| crate::text::weight::at_weight(font, weight)),
+            font: font.map(|font| crate::text::weight::with_variations(font, weight, variations)),
             scaler: Arc::default(),
             #[cfg(all(target_vendor = "apple", feature = "system-fonts"))]
             core_text_outlines,

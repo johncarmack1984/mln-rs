@@ -374,9 +374,8 @@ mod tests {
 
     #[test]
     fn nearest_within_family_preserves_family_priority_over_weight() {
-        let candidate = |family: &str, file: &str, weight: u16| {
-            (family.to_owned(), Source::File { path: PathBuf::from(file), index: 0 }, weight)
-        };
+        let candidate =
+            |family: &str, file: &str, weight: u16| (family.to_owned(), Source::file(PathBuf::from(file), 0), weight);
         let grouped = nearest_within_family(
             vec![
                 candidate("Noto Sans Devanagari", "Deva-Regular.ttf", 400),
@@ -404,7 +403,7 @@ mod tests {
             crate::text::system_fonts::source::tests::synthetic_font(chars, family, weight, variable),
         )
         .unwrap();
-        Source::File { path, index: 0 }
+        Source::file(path, 0)
     }
 
     #[cfg(not(target_vendor = "apple"))]

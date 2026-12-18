@@ -1,6 +1,30 @@
-//! The weight the map draws a variable font at.
+//! The weight and variation coordinates the map draws a variable font at.
 
 use skrifa::Font;
+
+/// A coordinate on an OpenType variation axis (`tag`, such as `b"wght"`, and
+/// its finite value).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Variation {
+    pub(crate) tag: [u8; 4],
+    value: f32,
+}
+
+impl Variation {
+    /// A variation coordinate on `tag` at `value`, or `None` when `value`
+    /// isn't finite.
+    #[cfg_attr(
+        not(any(target_os = "android", test)),
+        expect(dead_code, reason = "only Android supplies variation axes")
+    )]
+    pub(crate) fn new(tag: [u8; 4], value: f32) -> Option<Self> {
+        value.is_finite().then_some(Variation { tag, value })
+    }
+
+    pub(crate) fn value(self) -> f32 {
+        self.value
+    }
+}
 
 /// The weight the map shapes and draws a variable font at: regular, within
 /// the range of the font's `wght` axis. Every label that a font draws comes
@@ -17,17 +41,42 @@ pub(super) fn within_axis(weight: f32, min: f32, max: f32) -> Option<f32> {
 
 /// `font` at `weight`, clamped to its `wght` axis: `font` itself when it has
 /// no such axis or that is its default.
+#[cfg_attr(not(test), expect(dead_code, reason = "tests exercise weight without explicit variations"))]
 pub(crate) fn at_weight(font: Font, weight: f32) -> Font {
-    let Some(axis) = font.axes().get_by_tag(skrifa::Tag::new(b"wght")) else {
-        return font;
+    with_variations(font, weight, &[])
+}
+
+/// `font` at `variations`, plus `weight` on its `wght` axis when `variations`
+/// doesn't set `wght`: `font` itself when every requested axis is missing,
+/// inverted, or already at its default.
+pub(crate) fn with_variations(font: Font, weight: f32, variations: &[Variation]) -> Font {
+    let wght = skrifa::Tag::new(b"wght");
+    let mut settings: Vec<(skrifa::Tag, f32, bool)> = Vec::new();
+    let axes = font.axes();
+    let mut apply = |tag: skrifa::Tag, value: f32| {
+        let Some(axis) = axes.get_by_tag(tag) else {
+            return;
+        };
+        let Some(clamped) = within_axis(value, axis.min_value(), axis.max_value()) else {
+            return;
+        };
+        let non_default = clamped != axis.default_value();
+        if let Some(existing) = settings.iter_mut().find(|(existing, _, _)| *existing == tag) {
+            *existing = (tag, clamped, non_default);
+        } else {
+            settings.push((tag, clamped, non_default));
+        }
     };
-    let Some(weight) = within_axis(weight, axis.min_value(), axis.max_value()) else {
-        return font;
-    };
-    if weight == axis.default_value() {
+    for variation in variations {
+        apply(skrifa::Tag::new(&variation.tag), variation.value());
+    }
+    if !variations.iter().any(|variation| variation.tag == *b"wght") {
+        apply(wght, weight);
+    }
+    if !settings.iter().any(|&(_, _, non_default)| non_default) {
         return font;
     }
-    font.instance_builder().variations([(skrifa::Tag::new(b"wght"), weight)]).build()
+    font.instance_builder().variations(settings.into_iter().map(|(tag, value, _)| (tag, value))).build()
 }
 
 /// `weight` clamped to `font`'s `wght` axis, as `at_weight` draws it, or

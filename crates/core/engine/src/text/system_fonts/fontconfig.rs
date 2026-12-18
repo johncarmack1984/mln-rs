@@ -156,7 +156,7 @@ impl Fontconfig {
                 (api.pattern_get_integer)(font, c"index".as_ptr(), 0, &raw mut index);
                 // The high 16 bits number a variable font's named instance;
                 // the map picks the font's weight itself.
-                let source = Source::File { path, index: (index as u32) & 0xFFFF };
+                let source = Source::file(path, (index as u32) & 0xFFFF);
                 let mut family = ptr::null();
                 let family =
                     if (api.pattern_get_string)(font, c"family".as_ptr(), 0, &raw mut family) == FC_RESULT_MATCH {

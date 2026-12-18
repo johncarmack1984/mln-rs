@@ -8,6 +8,7 @@ use std::path::Path;
 use crate::log_target;
 use crate::text::system_fonts::font_list::{Alias, Family, Font, FontList};
 use crate::text::system_fonts::source::Source;
+use crate::text::weight::Variation;
 
 const CONFIGURATION: &str = "/system/etc/fonts.xml";
 
@@ -77,12 +78,24 @@ fn parse_font(node: roxmltree::Node<'_, '_>, directory: &Path) -> Option<Font> {
         return None;
     }
     let index = node.attribute("index").and_then(|index| index.parse().ok()).unwrap_or(0);
+    let weight = node.attribute("weight").and_then(|weight| weight.parse().ok()).unwrap_or(400);
+    let variations: Vec<Variation> = node.children().filter_map(parse_axis).collect();
     Some(Font {
-        source: Source::File { path: directory.join(file), index },
-        weight: node.attribute("weight").and_then(|weight| weight.parse().ok()).unwrap_or(400),
+        source: Source::file(directory.join(file), index).with_variations(variations, weight),
+        weight,
         italic: node.attribute("style") == Some("italic"),
         fallback_for: node.attribute("fallbackFor").map(str::to_ascii_lowercase),
     })
+}
+
+/// An `<axis tag="..." stylevalue="..." />` element of a variable `<font>`.
+fn parse_axis(node: roxmltree::Node<'_, '_>) -> Option<Variation> {
+    if !node.has_tag_name("axis") {
+        return None;
+    }
+    let tag: [u8; 4] = node.attribute("tag")?.as_bytes().try_into().ok()?;
+    let value: f32 = node.attribute("stylevalue")?.trim().parse().ok()?;
+    Variation::new(tag, value)
 }
 
 #[cfg(test)]

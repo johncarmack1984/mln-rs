@@ -12,6 +12,8 @@
 //! for one named family alone, as Noto Serif CJK does for `serif` on
 //! Android.
 
+use std::path::PathBuf;
+
 use mln_style::hash::HashMap;
 use skrifa::GlyphId;
 use skrifa::raw::tables::cmap::{Cmap, CmapIterLimits};
@@ -85,9 +87,9 @@ pub(crate) struct FontList {
     /// listed, else those of the families, by the names in their files, read
     /// the first time a font is looked up by family.
     fonts: Option<Vec<SystemFont>>,
-    /// The characters of each font that a lookup has read: `None` for a font
-    /// that can't be read.
-    coverage: HashMap<Source, Option<Coverage>>,
+    /// The characters of each font face that a lookup has read: `None` for a
+    /// face that can't be read.
+    coverage: HashMap<(PathBuf, u32), Option<Coverage>>,
 }
 
 impl FontList {
@@ -169,8 +171,9 @@ impl FontList {
             if candidates.iter().any(|(_, known)| *known == font.source) {
                 continue;
             }
+            let Source::File { path, index, .. } = &font.source;
             let coverage =
-                self.coverage.entry(font.source.clone()).or_insert_with(|| Coverage::read(&font.source)).as_ref();
+                self.coverage.entry((path.clone(), *index)).or_insert_with(|| Coverage::read(&font.source)).as_ref();
             if coverage.is_some_and(|coverage| coverage.has(query.probe)) {
                 candidates.push((font.source.family_name().unwrap_or_default(), font.source.clone()));
             }
@@ -179,17 +182,21 @@ impl FontList {
     }
 
     /// The system's fonts: those the platform listed, else those of the
-    /// families with the family names in their files, read the first time. A
-    /// font that the configuration lists at several weights, as it does a
-    /// variable font, is listed once.
+    /// families with the family names in their files, read the first time.
+    /// Identical sources are listed once; entries with distinct platform
+    /// variation axes are each kept at their configured weight.
     fn fonts(&mut self) -> &[SystemFont] {
         self.fonts.get_or_insert_with(|| {
             let mut fonts: Vec<SystemFont> = Vec::new();
+            let mut family_names: HashMap<(&std::path::Path, u32), Option<String>> = HashMap::default();
             for font in self.families.iter().flat_map(|family| &family.fonts) {
                 if fonts.iter().any(|known| known.source == font.source) {
                     continue;
                 }
-                if let Some(family) = font.source.family_name() {
+                let Source::File { path, index, .. } = &font.source;
+                let family =
+                    family_names.entry((path.as_path(), *index)).or_insert_with(|| font.source.family_name()).clone();
+                if let Some(family) = family {
                     fonts.push(SystemFont {
                         family,
                         weight: font.weight,
@@ -314,7 +321,7 @@ impl Coverage {
     /// The code points of `source`'s font, from its `cmap` table, or `None`
     /// for a font without one that can be read.
     fn read(source: &Source) -> Option<Coverage> {
-        let Source::File { path, index } = source;
+        let Source::File { path, index, .. } = source;
         let tables = sfnt::read_tables(path, *index, &[*b"cmap"]).ok()?;
         let (_, data) = tables.first()?;
         let cmap = Cmap::read(RawData::new(data)).ok()?;
@@ -353,14 +360,21 @@ pub(crate) mod tests {
     use super::{Alias, Coverage, Family, Font, FontList, SystemFont, of_family, ordered, scripts_of};
     use crate::text::system_fonts::Query;
     use crate::text::system_fonts::source::Source;
+    use crate::text::weight::Variation;
 
     fn writes(tag: &str, script: &str) -> bool {
         scripts_of(&[tag.to_owned()]).iter().any(|own| own.eq_ignore_ascii_case(script))
     }
 
     fn font(file: &str, index: u32, weight: u16, italic: bool) -> Font {
-        let source = Source::File { path: PathBuf::from("/fonts").join(file), index };
+        let source = Source::file(PathBuf::from("/fonts").join(file), index);
         Font { source, weight, italic, fallback_for: None }
+    }
+
+    fn variable_font(file: &str, weight: u16, axes: &[([u8; 4], f32)]) -> Font {
+        let variations = axes.iter().map(|&(tag, value)| Variation::new(tag, value).unwrap()).collect();
+        let source = Source::file(PathBuf::from("/fonts").join(file), 0).with_variations(variations, weight);
+        Font { source, weight, italic: false, fallback_for: None }
     }
 
     fn family(name: Option<&str>, languages: &[&str], fonts: Vec<Font>) -> Family {
@@ -385,7 +399,14 @@ pub(crate) mod tests {
                 ],
             ),
             family(Some("serif"), &[], vec![font("Serif-Regular.ttf", 0, 400, false)]),
-            family(None, &["und-Khmr"], vec![font("Khmer-VF.ttf", 0, 400, false), font("Khmer-VF.ttf", 0, 700, false)]),
+            family(
+                None,
+                &["und-Khmr"],
+                vec![
+                    variable_font("Khmer-VF.ttf", 400, &[(*b"wdth", 100.0), (*b"wght", 90.0)]),
+                    variable_font("Khmer-VF.ttf", 700, &[(*b"wdth", 100.0), (*b"wght", 151.0)]),
+                ],
+            ),
             family(None, &["zh-Hans"], vec![font("CJK.ttc", 2, 400, false), serif_cjk]),
             family(None, &["zh-Hant", "zh-Bopo"], vec![font("CJK.ttc", 3, 400, false)]),
             family(None, &["ja"], vec![font("CJK.ttc", 0, 400, false)]),
@@ -404,7 +425,7 @@ pub(crate) mod tests {
     }
 
     fn file_of(source: &Source) -> (&PathBuf, u32) {
-        let Source::File { path, index } = source;
+        let Source::File { path, index, .. } = source;
         (path, *index)
     }
 
@@ -507,7 +528,7 @@ pub(crate) mod tests {
             family: family.to_owned(),
             weight,
             italic,
-            source: Source::File { path: PathBuf::from(path), index: 0 },
+            source: Source::file(PathBuf::from(path), 0),
         };
         let fonts = [
             font("Noto Serif", 400, false, "regular"),

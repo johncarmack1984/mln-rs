@@ -282,6 +282,10 @@ pub(crate) use mln_style::font_face::FontFaceRange;
 pub struct FontData {
     bytes: Arc<dyn AsRef<[u8]> + Send + Sync>,
     face_index: u32,
+    /// Variation coordinates supplied by the platform's font configuration,
+    /// applied instead of clamping a CSS weight onto `wght` when they set
+    /// `wght`.
+    variations: Vec<crate::text::weight::Variation>,
     /// The CoreText font that draws the glyph outlines, for a system font
     /// whose outlines are in a format the map doesn't read.
     #[cfg(all(target_vendor = "apple", feature = "system-fonts"))]
@@ -294,9 +298,21 @@ impl FontData {
         FontData {
             bytes,
             face_index: 0,
+            variations: Vec::new(),
             #[cfg(all(target_vendor = "apple", feature = "system-fonts"))]
             core_text_outlines: None,
         }
+    }
+
+    /// The font, with explicit variation coordinates from the platform.
+    #[must_use]
+    pub(crate) fn with_variations(self, variations: Vec<crate::text::weight::Variation>) -> Self {
+        FontData { variations, ..self }
+    }
+
+    /// Explicit variation coordinates from the platform, if any.
+    pub(crate) fn variations(&self) -> &[crate::text::weight::Variation] {
+        &self.variations
     }
 
     /// The font, with its glyph outlines drawn by CoreText's `font` rather
@@ -362,10 +378,12 @@ impl std::fmt::Debug for FontData {
     }
 }
 
-/// Equal when both share the same bytes and use the same face.
+/// Equal when both share the same bytes and use the same face and variations.
 impl PartialEq for FontData {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.bytes, &other.bytes) && self.face_index == other.face_index
+        Arc::ptr_eq(&self.bytes, &other.bytes)
+            && self.face_index == other.face_index
+            && self.variations == other.variations
     }
 }
 

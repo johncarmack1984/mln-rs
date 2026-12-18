@@ -111,7 +111,7 @@ fn file(font: &IDWriteFont) -> Option<Source> {
         let mut path = vec![0; length + 1];
         loader.GetFilePathFromKey(key, key_size, &mut path).ok()?;
         let path = PathBuf::from(OsString::from_wide(&path[..length]));
-        Some(Source::File { path, index: face.GetIndex() })
+        Some(Source::file(path, face.GetIndex()))
     }
 }
 

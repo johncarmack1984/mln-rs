@@ -35,7 +35,7 @@ pub(crate) fn to_sfnt(data: FontData) -> Result<FontData, WoffError> {
         Some(b"wOF2") => decode_woff2(data.as_bytes())?,
         _ => return Ok(data),
     };
-    Ok(FontData::from(decoded).with_face_index(data.face_index()))
+    Ok(FontData::from(decoded).with_face_index(data.face_index()).with_variations(data.variations().to_vec()))
 }
 
 /// Decodes a WOFF2 file. A collection decodes to a TrueType collection.

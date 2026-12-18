@@ -393,7 +393,7 @@ impl NativeDrawing {
                             family,
                             weight: u16::try_from(descriptor.weight).ok().filter(|&weight| weight > 0).unwrap_or(400),
                             italic: descriptor.italic != 0,
-                            source: Source::File { path, index },
+                            source: Source::file(path, index),
                         }
                     })
                 };
@@ -417,7 +417,7 @@ mod tests {
     use crate::text::system_fonts::source::{FaceNames, Source};
 
     fn font(family: &str, file: &str, index: u32, italic: bool) -> SystemFont {
-        let source = Source::File { path: PathBuf::from("/fonts").join(file), index };
+        let source = Source::file(PathBuf::from("/fonts").join(file), index);
         SystemFont { family: family.to_owned(), weight: 400, italic, source }
     }
 

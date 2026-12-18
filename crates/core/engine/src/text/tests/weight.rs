@@ -10,8 +10,8 @@ use std::num::NonZeroU16;
 
 use approx::assert_abs_diff_eq;
 
-use crate::text::glyph::{Glyph, GlyphFont};
-use crate::text::weight::{REGULAR_WEIGHT, at_weight};
+use crate::text::glyph::{FontData, Glyph, GlyphFont};
+use crate::text::weight::{REGULAR_WEIGHT, Variation, at_weight, with_variations};
 use crate::text::{GlyphAdjust, ShapeDirection, ShapedText, Shaper};
 
 const VARIABLE: &[u8] = include_bytes!("../../../tests/fixtures/cjk-vf.otf");
@@ -88,4 +88,28 @@ fn an_inverted_weight_axis_keeps_the_default_instance() {
     data[axis + 12..axis + 16].copy_from_slice(&0_u32.to_be_bytes());
     let font = skrifa::Font::new(data, 0).unwrap();
     assert_eq!(at_weight(font, REGULAR_WEIGHT).normalized_coords(), []);
+}
+
+#[test]
+fn platform_variations_override_requested_weight() {
+    let close = |a: &Glyph, b: &Glyph| ink(a).abs_diff(ink(b)) * 100 < ink(b);
+    let draw = |variations: Vec<Variation>, requested: u16| {
+        let data = FontData::from(VARIABLE.to_vec()).with_variations(variations);
+        let shaper = Shaper::at_weight(GlyphFont::face(NonZeroU16::MIN), data, f32::from(requested));
+        shaper.rasterize_glyph(shaper.glyph_of('中').expect("a glyph for 中"))
+    };
+    let thin_var = vec![Variation::new(*b"wght", 100.0).unwrap()];
+    let regular_var = vec![Variation::new(*b"wght", 400.0).unwrap()];
+    assert!(close(&draw(thin_var.clone(), 400), &drawn_at(THIN, 100)));
+    assert!(close(&draw(regular_var, 900), &drawn_at(REGULAR, 400)));
+    // Setting `wght` to the font's default needs no variation location even
+    // when the requested weight differs.
+    let font = skrifa::Font::new(VARIABLE, 0).unwrap();
+    assert_eq!(with_variations(font.clone(), REGULAR_WEIGHT, &thin_var).normalized_coords(), []);
+    // A variation on another axis leaves `wght` to the requested weight.
+    let width_only = vec![Variation::new(*b"wdth", 100.0).unwrap()];
+    assert_ne!(with_variations(font, REGULAR_WEIGHT, &width_only).normalized_coords(), []);
+    assert_eq!(Variation::new(*b"wght", f32::NAN), None);
+    assert_eq!(Variation::new(*b"wght", f32::INFINITY), None);
+    assert_eq!(Variation::new(*b"wght", -0.0), Variation::new(*b"wght", 0.0));
 }

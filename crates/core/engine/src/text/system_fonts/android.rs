@@ -30,6 +30,7 @@ use parking_lot::Mutex;
 use crate::text::system_fonts::font_list::{SystemFont, of_family};
 use crate::text::system_fonts::source::Source;
 use crate::text::system_fonts::{Finder, Query};
+use crate::text::weight::Variation;
 
 mod fonts_xml;
 
@@ -142,6 +143,9 @@ pub(crate) struct FontMatcher {
     collection_index: unsafe extern "C" fn(*const c_void) -> usize,
     font_weight: unsafe extern "C" fn(*const c_void) -> u16,
     font_is_italic: unsafe extern "C" fn(*const c_void) -> bool,
+    axis_count: unsafe extern "C" fn(*const c_void) -> usize,
+    axis_tag: unsafe extern "C" fn(*const c_void, u32) -> u32,
+    axis_value: unsafe extern "C" fn(*const c_void, u32) -> f32,
     iterator_open: unsafe extern "C" fn() -> *mut c_void,
     iterator_next: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
     iterator_close: unsafe extern "C" fn(*mut c_void),
@@ -186,6 +190,9 @@ impl FontMatcher {
             collection_index: symbol!("AFont_getCollectionIndex"),
             font_weight: symbol!("AFont_getWeight"),
             font_is_italic: symbol!("AFont_isItalic"),
+            axis_count: symbol!("AFont_getAxisCount"),
+            axis_tag: symbol!("AFont_getAxisTag"),
+            axis_value: symbol!("AFont_getAxisValue"),
             iterator_open: symbol!("ASystemFontIterator_open"),
             iterator_next: symbol!("ASystemFontIterator_next"),
             iterator_close: symbol!("ASystemFontIterator_close"),
@@ -227,8 +234,8 @@ impl FontMatcher {
                     if font.is_null() {
                         break;
                     }
-                    let (source, weight, italic) =
-                        (self.source(font), (self.font_weight)(font), (self.font_is_italic)(font));
+                    let weight = (self.font_weight)(font);
+                    let (source, italic) = (self.source(font, weight), (self.font_is_italic)(font));
                     (self.close)(font);
                     if let Some(family) = source.family_name() {
                         fonts.push(SystemFont { family, weight, italic, source });
@@ -240,19 +247,29 @@ impl FontMatcher {
         })
     }
 
-    /// The font file and face of `font`, an `AFont`.
+    /// The font file, face, and variation coordinates of `font`, an `AFont`
+    /// with declared OpenType `weight`.
     ///
     /// # Safety
     ///
     /// `font` is a live `AFont`.
-    unsafe fn source(&self, font: *const c_void) -> Source {
+    unsafe fn source(&self, font: *const c_void, weight: u16) -> Source {
         // SAFETY: the caller's contract; the path belongs to the font, and
         // is copied.
         let path =
             unsafe { PathBuf::from(std::ffi::OsStr::from_bytes(CStr::from_ptr((self.file_path)(font)).to_bytes())) };
         // SAFETY: as above.
         let index = unsafe { (self.collection_index)(font) } as u32;
-        Source::File { path, index }
+        // SAFETY: as above; each axis index is below `AFont_getAxisCount`.
+        let count = u32::try_from(unsafe { (self.axis_count)(font) }).unwrap_or(u32::MAX);
+        let variations: Vec<Variation> = (0..count)
+            .filter_map(|axis| {
+                let tag = unsafe { (self.axis_tag)(font, axis) }.to_be_bytes();
+                let value = unsafe { (self.axis_value)(font, axis) };
+                Variation::new(tag, value)
+            })
+            .collect();
+        Source::file(path, index).with_variations(variations, weight)
     }
 
     /// The font that Android draws `query`'s character in, with its family
@@ -280,7 +297,8 @@ impl FontMatcher {
             if font.is_null() {
                 return None;
             }
-            let source = self.source(font);
+            let weight = (self.font_weight)(font);
+            let source = self.source(font, weight);
             (self.close)(font);
             Some((source.family_name().unwrap_or_default(), source))
         }
@@ -308,5 +326,43 @@ mod tests {
     #[test]
     fn outside_an_app_the_matcher_is_left_out() {
         assert_eq!(finder().is_some(), api_level() < 29);
+    }
+
+    #[test]
+    fn system_fonts_carry_their_variation_axes() {
+        let Some(matcher) = FontMatcher::load() else {
+            return;
+        };
+        let fonts = matcher.fonts();
+        assert!(!fonts.is_empty());
+        let khmer: Vec<_> = fonts
+            .iter()
+            .filter(|font| {
+                let super::Source::File { path, .. } = &font.source;
+                path.file_name().is_some_and(|name| name == "NotoSansKhmer-VF.ttf")
+            })
+            .collect();
+        if let (Some(regular), Some(bold)) =
+            (khmer.iter().find(|font| font.weight == 400), khmer.iter().find(|font| font.weight == 700))
+        {
+            assert_eq!(regular.source.drawn_weight('\u{1780}', 400), Some(400));
+            assert_eq!(bold.source.drawn_weight('\u{1780}', 700), Some(700));
+            assert_ne!(regular.source, bold.source);
+            let mut files = crate::text::system_fonts::source::Files::default();
+            let mut ink = |font: &super::SystemFont| -> u64 {
+                let data = files.data(&font.source).unwrap();
+                let shaper =
+                    crate::text::Shaper::at_weight(crate::text::glyph::GlyphFont::SYSTEM, data, f32::from(font.weight));
+                let glyph = shaper.rasterize_glyph(shaper.glyph_of('\u{1780}').unwrap());
+                glyph.bitmap.data.iter().map(|&alpha| u64::from(alpha)).sum()
+            };
+            let (regular_ink, bold_ink) = (ink(regular), ink(bold));
+            println!(
+                "Khmer regular ({}) ink={regular_ink}, bold ({}) ink={bold_ink}",
+                regular.source.url(),
+                bold.source.url(),
+            );
+            assert!(bold_ink > regular_ink, "bold ({bold_ink}) should be heavier than regular ({regular_ink})");
+        }
     }
 }
