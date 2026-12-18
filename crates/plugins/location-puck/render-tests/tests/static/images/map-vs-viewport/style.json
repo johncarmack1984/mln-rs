@@ -1,0 +1,48 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 256,
+      "height": 192
+    }
+  },
+  "center": [0, 0],
+  "zoom": 14,
+  "pitch": 60,
+  "bearing": 45,
+  "sprite": "local://sprites/puck",
+  "sources": {},
+  "layers": [
+    {
+      "id": "background",
+      "type": "background",
+      "paint": {
+        "background-color": "#eeeeee"
+      }
+    },
+    {
+      "id": "puck-viewport",
+      "type": "org.maplibre.location-puck",
+      "paint": {
+        "puck-position": [-0.002, 0.002],
+        "puck-bearing": 135,
+        "puck-image": "badge",
+        "puck-image-size": 2.0,
+        "puck-image-pitch-alignment": "viewport",
+        "puck-shadow-radius": 16
+      }
+    },
+    {
+      "id": "puck-map",
+      "type": "org.maplibre.location-puck",
+      "paint": {
+        "puck-position": [0.002, -0.002],
+        "puck-bearing": 135,
+        "puck-image": "badge",
+        "puck-image-size": 2.0,
+        "puck-image-pitch-alignment": "map",
+        "puck-shadow-radius": 16
+      }
+    }
+  ]
+}

@@ -21,7 +21,6 @@ fn main(in: VertexInput) -> VertexOutput {
     let projection = projectionVector[globalIndex.value];
 
     let point = vec2<f32>(f32(in.pos.x), f32(in.pos.y)) * PUCK_MARGIN;
-    let ground = drawable.center + drawable.axis_x * point.x + drawable.axis_y * point.y;
     // Over terrain, every part stands on the ground under the anchor.
 #ifdef TERRAIN
     let height = drawable.ground.z;
@@ -30,7 +29,15 @@ fn main(in: VertexInput) -> VertexOutput {
 #else
     let height = 0.0;
 #endif
-    out.position = projectTileWithElevation(ground, height, projection);
+    if (drawable.ground.w > 0.5) {
+        var pos = projectTileWithElevation(drawable.center, height, projection);
+        pos.x += (drawable.axis_x.x * point.x + drawable.axis_y.x * point.y) * pos.w;
+        pos.y += (drawable.axis_x.y * point.x + drawable.axis_y.y * point.y) * pos.w;
+        out.position = pos;
+    } else {
+        let ground = drawable.center + drawable.axis_x * point.x + drawable.axis_y * point.y;
+        out.position = projectTileWithElevation(ground, height, projection);
+    }
     out.point = point;
     out.style = drawable.style;
     out.fill = drawable.fill;
@@ -56,6 +63,16 @@ fn puck_shape(in: FragmentInput) -> vec4<f32> {
     let p = in.point;
     let shape = i32(in.style.x + 0.5);
     let radius = length(p);
+
+    // Sample the sprite and compute derivatives unconditionally to stay in
+    // uniform control flow across all shape modes.
+    let uv = clamp(p * 0.5 + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
+    let texel = textureSampleLevel(sprite_tex, sprite_tex_sampler, uv, 0.0);
+    let sdf_gamma = max(fwidth(texel.a) * 0.5, 0.02);
+    let px_x = max(length(vec2<f32>(dpdx(p.x), dpdy(p.x))), 0.000001);
+    let px_y = max(length(vec2<f32>(dpdx(p.y), dpdy(p.y))), 0.000001);
+    let quad_inside = (1.0 - smoothstep(-0.5, 0.5, (abs(p.x) - 1.0) / px_x))
+        * (1.0 - smoothstep(-0.5, 0.5, (abs(p.y) - 1.0) / px_y));
 
     // The arrow's signed distance: a triangle's, negative inside.
     let a = vec2<f32>(0.0, -1.0);
@@ -85,6 +102,13 @@ fn puck_shape(in: FragmentInput) -> vec4<f32> {
     let angle_pixel = max(length(vec2<f32>(dpdx(angle), dpdy(angle))), 0.000001);
     let inside = 1.0 - smoothstep(-0.5, 0.5, pixels);
 
+    if (shape == 4) {
+        return texel * quad_inside;
+    }
+    if (shape == 5) {
+        let sdf_cov = smoothstep(0.75 - sdf_gamma, 0.75 + sdf_gamma, texel.a);
+        return in.fill * sdf_cov * quad_inside;
+    }
     if (shape == 0) {
         // A disc with a border inside its edge.
         let width = select(in.style.y, in.style.y / pixel, in.style.w > 0.0);

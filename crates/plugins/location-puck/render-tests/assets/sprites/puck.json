@@ -1,0 +1,34 @@
+{
+  "badge": {
+    "x": 0,
+    "y": 0,
+    "width": 32,
+    "height": 24,
+    "pixelRatio": 1,
+    "sdf": false
+  },
+  "chevron": {
+    "x": 32,
+    "y": 0,
+    "width": 32,
+    "height": 32,
+    "pixelRatio": 1,
+    "sdf": false
+  },
+  "diamond-sdf": {
+    "x": 64,
+    "y": 0,
+    "width": 32,
+    "height": 32,
+    "pixelRatio": 1,
+    "sdf": true
+  },
+  "hidpi": {
+    "x": 96,
+    "y": 0,
+    "width": 32,
+    "height": 32,
+    "pixelRatio": 2,
+    "sdf": false
+  }
+}

@@ -23,7 +23,6 @@ static const float PUCK_MARGIN = 1.15;
 Varyings main(VertexInput input) {
     Varyings output = (Varyings)0;
     float2 local_pos = float2(input.a_pos) * PUCK_MARGIN;
-    float2 ground = drawableVector[ubo_index].center + drawableVector[ubo_index].axis_x * local_pos.x + drawableVector[ubo_index].axis_y * local_pos.y;
     // Over terrain, every part stands on the ground under the anchor.
 #ifdef TERRAIN
     float height = drawableVector[ubo_index].ground.z;
@@ -32,7 +31,14 @@ Varyings main(VertexInput input) {
 #else
     float height = 0.0;
 #endif
-    output.position = projectTileWithElevation(ground, height);
+    if (drawableVector[ubo_index].ground.w > 0.5) {
+        float4 pos = projectTileWithElevation(drawableVector[ubo_index].center, height);
+        pos.xy += (drawableVector[ubo_index].axis_x * local_pos.x + drawableVector[ubo_index].axis_y * local_pos.y) * pos.w;
+        output.position = pos;
+    } else {
+        float2 ground = drawableVector[ubo_index].center + drawableVector[ubo_index].axis_x * local_pos.x + drawableVector[ubo_index].axis_y * local_pos.y;
+        output.position = projectTileWithElevation(ground, height);
+    }
     output.local_pos = local_pos;
     output.style = drawableVector[ubo_index].style;
     output.fill = drawableVector[ubo_index].fill;
@@ -46,6 +52,16 @@ float4 puck_shape(Varyings input) {
     float2 p = input.local_pos;
     int shape = int(input.style.x + 0.5);
     float radius = length(p);
+
+    // Sample the sprite and compute derivatives unconditionally to stay in
+    // uniform control flow across all shape modes.
+    float2 uv = clamp(p * 0.5 + 0.5, float2(0.0, 0.0), float2(1.0, 1.0));
+    float4 texel = sprite_tex_texture.SampleLevel(sprite_tex_sampler, uv, 0.0);
+    float sdf_gamma = max(fwidth(texel.a) * 0.5, 0.02);
+    float px_x = max(length(float2(ddx(p.x), ddy(p.x))), 0.000001);
+    float px_y = max(length(float2(ddx(p.y), ddy(p.y))), 0.000001);
+    float quad_inside = (1.0 - smoothstep(-0.5, 0.5, (abs(p.x) - 1.0) / px_x))
+        * (1.0 - smoothstep(-0.5, 0.5, (abs(p.y) - 1.0) / px_y));
 
     // The arrow's signed distance: a triangle's, negative inside.
     float2 a = float2(0.0, -1.0);
@@ -75,6 +91,13 @@ float4 puck_shape(Varyings input) {
     float angle_pixel = max(length(float2(ddx(angle), ddy(angle))), 0.000001);
     float inside = 1.0 - smoothstep(-0.5, 0.5, pixels);
 
+    if (shape == 4) {
+        return texel * quad_inside;
+    }
+    if (shape == 5) {
+        float sdf_cov = smoothstep(0.75 - sdf_gamma, 0.75 + sdf_gamma, texel.a);
+        return input.fill * sdf_cov * quad_inside;
+    }
     if (shape == 0) {
         // A disc with a border inside its edge.
         float width = input.style.w > 0.0 ? input.style.y / pixel : input.style.y;

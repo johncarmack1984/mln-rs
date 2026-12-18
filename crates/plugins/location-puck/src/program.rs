@@ -49,7 +49,12 @@ pub(crate) fn create_program(host: &Host<'_>) -> Result<Program> {
     }];
     let attributes = [AttributeDesc::new("pos", AttributeFormat::Short2)];
     let textures = [
-        TextureDesc::UNUSED,
+        TextureDesc {
+            name: "sprite_tex",
+            read: TextureRead::Filtered,
+            stages: ShaderStages::Fragment,
+            variants: Variants::All,
+        },
         TextureDesc {
             name: "ground_depth",
             read: TextureRead::Texels,

@@ -18,7 +18,6 @@ MLN_LOC(4) flat out highp float v_visibility;
 
 void main() {
     highp vec2 point = vec2(a_pos) * PUCK_MARGIN;
-    highp vec2 ground = MLN_ELEM(drawableVector).center + MLN_ELEM(drawableVector).axis_x * point.x + MLN_ELEM(drawableVector).axis_y * point.y;
     // Over terrain, every part stands on the ground under the anchor.
 #ifdef TERRAIN
     highp float height = MLN_ELEM(drawableVector).ground.z;
@@ -27,7 +26,14 @@ void main() {
 #else
     highp float height = 0.0;
 #endif
-    gl_Position = projectTileWithElevation(ground, height);
+    if (MLN_ELEM(drawableVector).ground.w > 0.5) {
+        highp vec4 pos = projectTileWithElevation(MLN_ELEM(drawableVector).center, height);
+        pos.xy += (MLN_ELEM(drawableVector).axis_x * point.x + MLN_ELEM(drawableVector).axis_y * point.y) * pos.w;
+        gl_Position = pos;
+    } else {
+        highp vec2 ground = MLN_ELEM(drawableVector).center + MLN_ELEM(drawableVector).axis_x * point.x + MLN_ELEM(drawableVector).axis_y * point.y;
+        gl_Position = projectTileWithElevation(ground, height);
+    }
     v_point = point;
     v_style = MLN_ELEM(drawableVector).style;
     v_fill = MLN_ELEM(drawableVector).fill;
@@ -49,6 +55,16 @@ highp vec4 puck_shape() {
     highp vec2 p = v_point;
     int shape = int(v_style.x + 0.5);
     highp float radius = length(p);
+
+    // Sample the sprite and compute derivatives unconditionally to stay in
+    // uniform control flow across all shape modes.
+    highp vec2 uv = clamp(p * 0.5 + 0.5, vec2(0.0), vec2(1.0));
+    highp vec4 texel = textureLod(u_sprite_tex, uv, 0.0);
+    highp float sdf_gamma = max(fwidth(texel.a) * 0.5, 0.02);
+    highp float px_x = max(length(vec2(dFdx(p.x), dFdy(p.x))), 0.000001);
+    highp float px_y = max(length(vec2(dFdx(p.y), dFdy(p.y))), 0.000001);
+    highp float quad_inside = (1.0 - smoothstep(-0.5, 0.5, (abs(p.x) - 1.0) / px_x))
+        * (1.0 - smoothstep(-0.5, 0.5, (abs(p.y) - 1.0) / px_y));
 
     // The arrow's signed distance: a triangle's, negative inside.
     highp vec2 a = vec2(0.0, -1.0);
@@ -78,6 +94,13 @@ highp vec4 puck_shape() {
     highp float angle_pixel = max(length(vec2(dFdx(angle), dFdy(angle))), 0.000001);
     highp float inside = 1.0 - smoothstep(-0.5, 0.5, pixels);
 
+    if (shape == 4) {
+        return texel * quad_inside;
+    }
+    if (shape == 5) {
+        highp float sdf_cov = smoothstep(0.75 - sdf_gamma, 0.75 + sdf_gamma, texel.a);
+        return v_fill * sdf_cov * quad_inside;
+    }
     if (shape == 0) {
         // A disc with a border inside its edge.
         highp float width = v_style.w > 0.0 ? v_style.y / pixel : v_style.y;

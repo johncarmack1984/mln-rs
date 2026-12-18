@@ -3,14 +3,16 @@
 use glam::Vec2 as GlamVec2;
 use mln_plugin::{
     Alignment, AttributeFormat, Color, ColorMode, CullFaceMode, DrawMode, DrawOptions, DrawRange, Draws, Error,
-    EvaluateCx, EvaluatedLayer, Evaluation, FrameQueryCx, Host, LatLng, LayerDesc, LayerInput, LayerInstance,
-    LayerPlugin, Mesh, MeshDesc, PrepareCx, Program, ProjectionVariant, PropertyDefault, PropertyDesc, RenderPasses,
-    Resources, Result, TerrainMode, TextureSlot, TileId, TileOrder, TileTransform, VertexAttribute, VertexBinding,
+    EvaluateCx, EvaluatedLayer, Evaluation, FrameQueryCx, Host, IndexBuffer, LatLng, LayerDesc, LayerInput,
+    LayerInstance, LayerPlugin, Mesh, MeshDesc, PrepareCx, Program, ProjectionVariant, PropertyDefault, PropertyDesc,
+    RenderPasses, Resources, Result, TerrainMode, Texture, TextureSlot, TileId, TileOrder, TileTransform,
+    VertexAttribute, VertexBinding, VertexBuffer,
 };
 
 use crate::anchor::{anchors, to_screen};
-use crate::parts::{Ground, parts};
+use crate::parts::{Ground, ImageInputs, MeshSlot, Orientation, has_visible_parts, parts};
 use crate::program::create_program;
+use crate::sprite::{ImageSlot, SpriteCache};
 
 /// The style layer type name for [`LocationPuckPlugin`].
 pub const LAYER_TYPE: &str = "org.maplibre.location-puck";
@@ -19,22 +21,27 @@ pub(crate) const SLOT_POSITION: u32 = 0;
 pub(crate) const SLOT_BEARING: u32 = 1;
 pub(crate) const SLOT_BEARING_VISIBLE: u32 = 2;
 pub(crate) const SLOT_BEARING_RADIUS: u32 = 3;
-pub(crate) const SLOT_BEARING_ARROW_COLOR: u32 = 4;
-pub(crate) const SLOT_BEARING_ACCURACY: u32 = 5;
-pub(crate) const SLOT_BEARING_ACCURACY_RADIUS: u32 = 6;
-pub(crate) const SLOT_BEARING_ACCURACY_COLOR: u32 = 7;
-pub(crate) const SLOT_ACCURACY_RADIUS: u32 = 8;
-pub(crate) const SLOT_ACCURACY_COLOR: u32 = 9;
-pub(crate) const SLOT_ACCURACY_BORDER_WIDTH: u32 = 10;
-pub(crate) const SLOT_ACCURACY_BORDER_COLOR: u32 = 11;
-pub(crate) const SLOT_RADIUS: u32 = 12;
-pub(crate) const SLOT_COLOR: u32 = 13;
-pub(crate) const SLOT_BORDER_WIDTH: u32 = 14;
-pub(crate) const SLOT_BORDER_COLOR: u32 = 15;
-pub(crate) const SLOT_SHADOW_RADIUS: u32 = 16;
-pub(crate) const SLOT_SHADOW_COLOR: u32 = 17;
-pub(crate) const SLOT_PERSPECTIVE_COMPENSATION: u32 = 18;
-pub(crate) const SLOT_TILT_DISPLACEMENT: u32 = 19;
+pub(crate) const SLOT_BEARING_COLOR: u32 = 4;
+pub(crate) const SLOT_BEARING_IMAGE: u32 = 5;
+pub(crate) const SLOT_BEARING_IMAGE_SIZE: u32 = 6;
+pub(crate) const SLOT_BEARING_ACCURACY: u32 = 7;
+pub(crate) const SLOT_BEARING_ACCURACY_RADIUS: u32 = 8;
+pub(crate) const SLOT_BEARING_ACCURACY_COLOR: u32 = 9;
+pub(crate) const SLOT_ACCURACY_RADIUS: u32 = 10;
+pub(crate) const SLOT_ACCURACY_COLOR: u32 = 11;
+pub(crate) const SLOT_ACCURACY_BORDER_WIDTH: u32 = 12;
+pub(crate) const SLOT_ACCURACY_BORDER_COLOR: u32 = 13;
+pub(crate) const SLOT_RADIUS: u32 = 14;
+pub(crate) const SLOT_COLOR: u32 = 15;
+pub(crate) const SLOT_BORDER_WIDTH: u32 = 16;
+pub(crate) const SLOT_BORDER_COLOR: u32 = 17;
+pub(crate) const SLOT_IMAGE: u32 = 18;
+pub(crate) const SLOT_IMAGE_SIZE: u32 = 19;
+pub(crate) const SLOT_IMAGE_PITCH_ALIGNMENT: u32 = 20;
+pub(crate) const SLOT_SHADOW_RADIUS: u32 = 21;
+pub(crate) const SLOT_SHADOW_COLOR: u32 = 22;
+pub(crate) const SLOT_PERSPECTIVE_COMPENSATION: u32 = 23;
+pub(crate) const SLOT_TILT_DISPLACEMENT: u32 = 24;
 
 const fn blue(alpha: f32) -> Color {
     Color::rgba(43.0 / 255.0, 138.0 / 255.0, 240.0 / 255.0, alpha)
@@ -45,7 +52,9 @@ const PUCK_PROPERTIES: &[PropertyDesc<'static>] = &[
     PropertyDesc::paint("puck-bearing", PropertyDefault::RotationDegrees(0.0)),
     PropertyDesc::paint("puck-bearing-visible", PropertyDefault::Bool(false)),
     PropertyDesc::paint("puck-bearing-radius", PropertyDefault::Float(18.0)),
-    PropertyDesc::paint("puck-bearing-arrow-color", PropertyDefault::Color(Color::WHITE)),
+    PropertyDesc::paint("puck-bearing-color", PropertyDefault::Color(Color::WHITE)),
+    PropertyDesc::paint("puck-bearing-image", PropertyDefault::String("")).with_transitions(false),
+    PropertyDesc::paint("puck-bearing-image-size", PropertyDefault::Float(1.0)),
     PropertyDesc::paint("puck-bearing-accuracy", PropertyDefault::Float(0.0)),
     PropertyDesc::paint("puck-bearing-accuracy-radius", PropertyDefault::Float(64.0)),
     PropertyDesc::paint("puck-bearing-accuracy-color", PropertyDefault::Color(blue(0.3))),
@@ -57,11 +66,24 @@ const PUCK_PROPERTIES: &[PropertyDesc<'static>] = &[
     PropertyDesc::paint("puck-color", PropertyDefault::Color(blue(1.0))),
     PropertyDesc::paint("puck-border-width", PropertyDefault::Float(2.0)),
     PropertyDesc::paint("puck-border-color", PropertyDefault::Color(Color::WHITE)),
+    PropertyDesc::paint("puck-image", PropertyDefault::String("")).with_transitions(false),
+    PropertyDesc::paint("puck-image-size", PropertyDefault::Float(1.0)),
+    PropertyDesc::paint(
+        "puck-image-pitch-alignment",
+        PropertyDefault::Enum { variants: &["viewport", "map"], default_index: 0 },
+    ),
     PropertyDesc::paint("puck-shadow-radius", PropertyDefault::Float(0.0)),
     PropertyDesc::paint("puck-shadow-color", PropertyDefault::Color(Color::rgba(0.0, 0.0, 0.0, 0.25))),
     PropertyDesc::paint("puck-perspective-compensation", PropertyDefault::Float(0.85)),
     PropertyDesc::paint("puck-tilt-displacement", PropertyDefault::Float(0.0)),
 ];
+
+#[derive(Clone, Debug)]
+struct Shared {
+    program: Program,
+    sprite_slot: TextureSlot,
+    ground_depth_slot: TextureSlot,
+}
 
 /// Layer plugin for `org.maplibre.location-puck`.
 ///
@@ -71,7 +93,7 @@ const PUCK_PROPERTIES: &[PropertyDesc<'static>] = &[
 /// `mln_plugin_c::RegistryBuilder::register_layer(LocationPuckPlugin::new())`.
 #[derive(Debug, Default)]
 pub struct LocationPuckPlugin {
-    program: Option<(Program, TextureSlot)>,
+    shared: Option<Shared>,
 }
 
 impl LocationPuckPlugin {
@@ -79,46 +101,101 @@ impl LocationPuckPlugin {
     /// register.
     #[must_use]
     pub const fn new() -> Self {
-        Self { program: None }
+        Self { shared: None }
+    }
+}
+
+#[derive(Default)]
+struct QuadMeshes {
+    variant: Option<ProjectionVariant>,
+    vertices: Option<VertexBuffer>,
+    indexes: Option<IndexBuffer>,
+    meshes: [Option<Mesh>; 3],
+}
+
+impl QuadMeshes {
+    fn prepare_variant(&mut self, variant: ProjectionVariant) {
+        if self.variant != Some(variant) {
+            self.variant = Some(variant);
+            self.meshes = [None, None, None];
+        }
+    }
+
+    fn ensure_slot(
+        &mut self,
+        res: &mut Resources<'_>,
+        shared: &Shared,
+        variant: ProjectionVariant,
+        slot: MeshSlot,
+        sprite: &Texture,
+        ground_depth: Option<&Texture>,
+    ) -> Result<()> {
+        let index = slot as usize;
+        if self.meshes[index].is_none() {
+            let corners: [[i16; 2]; 4] = [[-1, -1], [1, -1], [-1, 1], [1, 1]];
+            if self.vertices.is_none() {
+                self.vertices = Some(res.create_vertices(
+                    bytemuck::cast_slice(&corners),
+                    corners.len(),
+                    size_of::<[i16; 2]>() as u32,
+                )?);
+            }
+            if self.indexes.is_none() {
+                self.indexes = Some(res.create_indexes(&[0, 1, 2, 1, 2, 3])?);
+            }
+            let (Some(vertices), Some(indexes)) = (&self.vertices, &self.indexes) else {
+                return Err(Error::invalid_state("location-puck quad buffers were not initialized"));
+            };
+            let attrs = [VertexAttribute::new("pos", AttributeFormat::Short2, 0)];
+            let bindings = [VertexBinding {
+                buffer: vertices,
+                stride: size_of::<[i16; 2]>() as u32,
+                first_vertex: 0,
+                attributes: &attrs,
+            }];
+            let mesh = res.create_mesh(&MeshDesc {
+                program: &shared.program,
+                projection_variant: variant,
+                extra_defines: &[],
+                paint_attributes: None,
+                color_mode: ColorMode::AlphaBlended,
+                cull_face_mode: CullFaceMode::DISABLED,
+                draw_mode: DrawMode::Triangles,
+                vertex_bindings: &bindings,
+                vertex_count: corners.len(),
+                instance_bindings: &[],
+                indexes,
+                ranges: &[DrawRange::indexes(6)],
+                textures: &[],
+            })?;
+            self.meshes[index] = Some(mesh);
+        }
+        if let Some(mesh) = &self.meshes[index] {
+            mesh.set_texture(res, shared.sprite_slot, Some(sprite))?;
+            mesh.set_texture(res, shared.ground_depth_slot, ground_depth)?;
+        }
+        Ok(())
+    }
+
+    fn drop_slot(&mut self, slot: MeshSlot) {
+        self.meshes[slot as usize] = None;
+    }
+
+    fn drop_image_slots(&mut self) {
+        self.drop_slot(MeshSlot::BearingImage);
+        self.drop_slot(MeshSlot::PuckImage);
+    }
+
+    fn get(&self, slot: MeshSlot) -> Option<&Mesh> {
+        self.meshes[slot as usize].as_ref()
     }
 }
 
 /// Per-layer render-thread instance for [`LocationPuckPlugin`].
 pub struct LocationPuckInstance {
-    program: Program,
-    ground_depth_slot: TextureSlot,
-    quad: Option<(ProjectionVariant, Mesh)>,
-}
-
-impl LocationPuckInstance {
-    fn make_quad(&self, res: &mut Resources<'_>, variant: ProjectionVariant) -> Result<Mesh> {
-        let corners: [[i16; 2]; 4] = [[-1, -1], [1, -1], [-1, 1], [1, 1]];
-        let vertices =
-            res.create_vertices(bytemuck::cast_slice(&corners), corners.len(), size_of::<[i16; 2]>() as u32)?;
-        let indexes = res.create_indexes(&[0, 1, 2, 1, 2, 3])?;
-        let attrs = [VertexAttribute::new("pos", AttributeFormat::Short2, 0)];
-        let bindings = [VertexBinding {
-            buffer: &vertices,
-            stride: size_of::<[i16; 2]>() as u32,
-            first_vertex: 0,
-            attributes: &attrs,
-        }];
-        res.create_mesh(&MeshDesc {
-            program: &self.program,
-            projection_variant: variant,
-            extra_defines: &[],
-            paint_attributes: None,
-            color_mode: ColorMode::AlphaBlended,
-            cull_face_mode: CullFaceMode::DISABLED,
-            draw_mode: DrawMode::Triangles,
-            vertex_bindings: &bindings,
-            vertex_count: corners.len(),
-            instance_bindings: &[],
-            indexes: &indexes,
-            ranges: &[DrawRange::indexes(6)],
-            textures: &[],
-        })
-    }
+    shared: Shared,
+    quads: QuadMeshes,
+    sprites: SpriteCache,
 }
 
 impl LayerPlugin for LocationPuckPlugin {
@@ -133,24 +210,25 @@ impl LayerPlugin for LocationPuckPlugin {
             is_volume: false,
             properties: PUCK_PROPERTIES,
             reports_content_elevation: false,
-            reads_style_images: false,
+            reads_style_images: true,
             participates_in_placement: false,
         }
     }
 
     fn init(&mut self, host: &Host<'_>) -> Result<()> {
         let program = create_program(host)?;
+        let sprite_slot = program.texture_slot("sprite_tex")?;
         let ground_depth_slot = program.texture_slot("ground_depth")?;
-        self.program = Some((program, ground_depth_slot));
+        self.shared = Some(Shared { program, sprite_slot, ground_depth_slot });
         Ok(())
     }
 
     fn create_instance(&self, _evaluated: EvaluatedLayer<'_>) -> Result<Self::Instance> {
-        let (program, ground_depth_slot) = self
-            .program
+        let shared = self
+            .shared
             .clone()
             .ok_or_else(|| Error::invalid_state("LocationPuckPlugin::init must run before create_instance"))?;
-        Ok(LocationPuckInstance { program, ground_depth_slot, quad: None })
+        Ok(LocationPuckInstance { shared, quads: QuadMeshes::default(), sprites: SpriteCache::default() })
     }
 }
 
@@ -158,36 +236,95 @@ impl LayerInstance for LocationPuckInstance {
     type TileResources = ();
 
     fn evaluate(&mut self, cx: EvaluateCx<'_>) -> Evaluation {
-        if parts(cx.evaluated()).is_empty() {
-            Evaluation::passes(RenderPasses::NONE)
-        } else {
+        if has_visible_parts(cx.evaluated()) {
             Evaluation::passes(RenderPasses::TRANSLUCENT)
+        } else {
+            self.sprites.clear_images();
+            self.quads.drop_image_slots();
+            Evaluation::passes(RenderPasses::NONE)
         }
     }
 
     fn prepare(&mut self, cx: &mut PrepareCx<'_, Self::TileResources>, draws: &mut Draws<'_>) {
         let evaluated = cx.evaluated();
+        let puck_name = evaluated.paint_str(SLOT_IMAGE).unwrap_or("");
+        let bearing_visible = evaluated.paint_bool(SLOT_BEARING_VISIBLE).unwrap_or(false);
+        let bearing_name = if bearing_visible { evaluated.paint_str(SLOT_BEARING_IMAGE).unwrap_or("") } else { "" };
+
+        let puck_image = self.sprites.resolve(cx, ImageSlot::Puck, puck_name);
+        let bearing_image = self.sprites.resolve(cx, ImageSlot::Bearing, bearing_name);
+        let images = ImageInputs {
+            puck: puck_image.as_ref().map(|img| img.meta),
+            bearing: bearing_image.as_ref().map(|img| img.meta),
+        };
+        let part_list = parts(evaluated, images);
+        let uses_bearing_image = part_list.iter().any(|p| p.mesh == MeshSlot::BearingImage);
+        let uses_puck_image = part_list.iter().any(|p| p.mesh == MeshSlot::PuckImage);
+        if !uses_bearing_image {
+            self.quads.drop_slot(MeshSlot::BearingImage);
+        }
+        if !uses_puck_image {
+            self.quads.drop_slot(MeshSlot::PuckImage);
+        }
+        if part_list.is_empty() {
+            return;
+        }
+
         let frame = cx.frame();
         let frame_info = frame.info();
         let view = frame.view();
         let variant = cx.projection_variant();
         let ground_depth = frame.ground_depth_texture();
 
-        let mut res = cx.resources();
-        let needs_new = !matches!(&self.quad, Some((v, _)) if *v == variant);
-        if needs_new && let Ok(mesh) = self.make_quad(&mut res, variant) {
-            self.quad = Some((variant, mesh));
-        }
-        let Some((_, quad)) = &self.quad else {
-            return;
+        let needs_procedural = part_list.iter().any(|p| p.mesh == MeshSlot::Procedural);
+        let fallback = if needs_procedural {
+            let Ok(tex) = self.sprites.fallback(cx) else {
+                return;
+            };
+            Some(tex)
+        } else {
+            None
         };
-        let _ = quad.set_texture(&mut res, self.ground_depth_slot, ground_depth.as_ref());
+
+        self.quads.prepare_variant(variant);
+        {
+            let mut res = cx.resources();
+            if let Some(tex) = fallback.as_ref() {
+                let _ = self.quads.ensure_slot(
+                    &mut res,
+                    &self.shared,
+                    variant,
+                    MeshSlot::Procedural,
+                    tex,
+                    ground_depth.as_ref(),
+                );
+            }
+            if uses_bearing_image && let Some(img) = bearing_image.as_ref() {
+                let _ = self.quads.ensure_slot(
+                    &mut res,
+                    &self.shared,
+                    variant,
+                    MeshSlot::BearingImage,
+                    &img.texture,
+                    ground_depth.as_ref(),
+                );
+            }
+            if uses_puck_image && let Some(img) = puck_image.as_ref() {
+                let _ = self.quads.ensure_slot(
+                    &mut res,
+                    &self.shared,
+                    variant,
+                    MeshSlot::PuckImage,
+                    &img.texture,
+                    ground_depth.as_ref(),
+                );
+            }
+        }
 
         let position = evaluated.paint_lat_lng(SLOT_POSITION).unwrap_or_default();
         let height = |tile: TileId, [x, y]: [f64; 2]| {
             if frame_info.has_ground { f64::from(frame.ground_height(tile, x as f32, y as f32)) } else { 0.0 }
         };
-        let part_list = parts(evaluated);
         let mut main = draws.main();
         for anchor in anchors(view, position, height) {
             let Ok(projection) = frame.tile_projection(
@@ -198,7 +335,10 @@ impl LayerInstance for LocationPuckInstance {
             };
             let at = Ground::new(evaluated, view, &anchor);
             for (order, part) in part_list.iter().enumerate() {
-                let draw_ubo = at.draw(part, frame_info.pixel_ratio);
+                let Some(quad) = self.quads.get(part.mesh) else {
+                    continue;
+                };
+                let draw_ubo = at.draw(part, frame_info.pixel_ratio, frame_info.pixels_to_gl_units);
                 let opts = DrawOptions { order: order as i64, ..DrawOptions::default() };
                 let _ = main.push_at(quad, anchor.tile, &projection, opts, &[bytemuck::bytes_of(&draw_ubo)]);
             }
@@ -214,13 +354,32 @@ impl LayerInstance for LocationPuckInstance {
         let height = |tile: TileId, [x, y]: [f64; 2]| {
             if has_ground { f64::from(cx.ground_height(tile, x as f32, y as f32)) } else { 0.0 }
         };
-        let part_list = parts(evaluated);
+        let images = ImageInputs {
+            puck: self.sprites.cached_meta(ImageSlot::Puck, evaluated.paint_str(SLOT_IMAGE).unwrap_or("")),
+            bearing: self
+                .sprites
+                .cached_meta(ImageSlot::Bearing, evaluated.paint_str(SLOT_BEARING_IMAGE).unwrap_or("")),
+        };
+        let part_list = parts(evaluated, images);
         let hit = anchors(view, position, height).iter().any(|anchor| {
             let ground = Ground::new(evaluated, view, anchor);
             let shows = || {
                 !has_ground || cx.ground_visibility(anchor.tile, anchor.point[0], anchor.point[1], anchor.height) >= 0.5
             };
             let meets = part_list.iter().filter(|p| p.hit).any(|part| {
+                if part.orientation == Orientation::Billboard {
+                    let Some(c) = to_screen(view, anchor.tile, ground.center(part.place), anchor.height) else {
+                        return false;
+                    };
+                    let [hw, hh] = ground.billboard_half_px(part);
+                    let screen_outline = [
+                        GlamVec2::new((c.x - hw) as f32, (c.y - hh) as f32),
+                        GlamVec2::new((c.x + hw) as f32, (c.y - hh) as f32),
+                        GlamVec2::new((c.x + hw) as f32, (c.y + hh) as f32),
+                        GlamVec2::new((c.x - hw) as f32, (c.y + hh) as f32),
+                    ];
+                    return polygons_intersect(&geometry, &screen_outline);
+                }
                 let [center, x, y] = ground.square(part);
                 let outline: Vec<[f64; 2]> = part
                     .outline()

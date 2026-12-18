@@ -18,6 +18,7 @@ mod layer;
 mod msl;
 mod parts;
 mod program;
+mod sprite;
 mod wgsl;
 
 pub use layer::{LAYER_TYPE, LocationPuckInstance, LocationPuckPlugin};

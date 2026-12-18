@@ -1,0 +1,34 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 128,
+      "height": 128,
+      "queryGeometry": [64, 44]
+    }
+  },
+  "center": [10, 20],
+  "zoom": 14,
+  "pitch": 60,
+  "sprite": "local://sprites/puck",
+  "sources": {},
+  "layers": [
+    {
+      "id": "background",
+      "type": "background",
+      "paint": {
+        "background-color": "#eeeeee"
+      }
+    },
+    {
+      "id": "puck",
+      "type": "org.maplibre.location-puck",
+      "paint": {
+        "puck-position": [10, 20],
+        "puck-image": "badge",
+        "puck-image-size": 2.0,
+        "puck-image-pitch-alignment": "viewport"
+      }
+    }
+  ]
+}

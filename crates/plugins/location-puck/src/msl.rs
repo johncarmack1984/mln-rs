@@ -24,7 +24,6 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
     device const ProjectionUBO& projection = projectionVector[uboIndex];
 
     const float2 point = float2(vertx.pos) * PUCK_MARGIN;
-    const float2 ground = drawable.center + drawable.axis_x * point.x + drawable.axis_y * point.y;
     // Over terrain, every part stands on the ground under the anchor.
 #if defined(TERRAIN)
     const float height = drawable.ground.z;
@@ -33,8 +32,16 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
 #else
     const float height = 0.0;
 #endif
+    float4 position;
+    if (drawable.ground.w > 0.5) {
+        position = projectTileWithElevation(drawable.center, height, projection);
+        position.xy += (drawable.axis_x * point.x + drawable.axis_y * point.y) * position.w;
+    } else {
+        const float2 ground = drawable.center + drawable.axis_x * point.x + drawable.axis_y * point.y;
+        position = projectTileWithElevation(ground, height, projection);
+    }
     return {
-        .position = projectTileWithElevation(ground, height, projection),
+        .position = position,
         .point = point,
         .style = drawable.style,
         .fill = drawable.fill,
@@ -46,10 +53,18 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
 }
 
 // The color of the part's shape at the fragment.
-float4 puck_shape(FragmentStage in) {
+float4 puck_shape(FragmentStage in, float4 texel) {
     const float2 p = in.point;
     const int shape = int(in.style.x + 0.5);
     const float radius = length(p);
+
+    // Compute derivatives unconditionally to stay in uniform control flow
+    // across all shape modes.
+    const float sdf_gamma = max(fwidth(texel.a) * 0.5, 0.02);
+    const float px_x = max(length(float2(dfdx(p.x), dfdy(p.x))), 0.000001);
+    const float px_y = max(length(float2(dfdx(p.y), dfdy(p.y))), 0.000001);
+    const float quad_inside = (1.0 - smoothstep(-0.5, 0.5, (abs(p.x) - 1.0) / px_x))
+        * (1.0 - smoothstep(-0.5, 0.5, (abs(p.y) - 1.0) / px_y));
 
     // The arrow's signed distance: a triangle's, negative inside.
     const float2 a = float2(0.0, -1.0);
@@ -79,6 +94,13 @@ float4 puck_shape(FragmentStage in) {
     const float angle_pixel = max(length(float2(dfdx(angle), dfdy(angle))), 0.000001);
     const float inside = 1.0 - smoothstep(-0.5, 0.5, pixels);
 
+    if (shape == 4) {
+        return texel * quad_inside;
+    }
+    if (shape == 5) {
+        const float sdf_cov = smoothstep(0.75 - sdf_gamma, 0.75 + sdf_gamma, texel.a);
+        return in.fill * sdf_cov * quad_inside;
+    }
     if (shape == 0) {
         // A disc with a border inside its edge.
         const float width = in.style.w > 0.0 ? in.style.y / pixel : in.style.y;
@@ -101,7 +123,9 @@ float4 puck_shape(FragmentStage in) {
 }
 
 half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
-    float4 color_out = puck_shape(in);
+    const float2 uv = clamp(in.point * 0.5 + 0.5, float2(0.0), float2(1.0));
+    const float4 texel = float4(sprite_tex.sample(sprite_tex_sampler, uv, level(0.0)));
+    float4 color_out = puck_shape(in, texel);
 #if defined(TERRAIN)
     color_out *= in.visibility;
 #endif

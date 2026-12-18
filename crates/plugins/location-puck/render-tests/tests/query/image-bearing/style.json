@@ -1,0 +1,35 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 128,
+      "height": 128,
+      "queryGeometry": [84, 64]
+    }
+  },
+  "center": [10, 20],
+  "zoom": 4,
+  "sprite": "local://sprites/puck",
+  "sources": {},
+  "layers": [
+    {
+      "id": "background",
+      "type": "background",
+      "paint": {
+        "background-color": "#eeeeee"
+      }
+    },
+    {
+      "id": "puck",
+      "type": "org.maplibre.location-puck",
+      "paint": {
+        "puck-position": [10, 20],
+        "puck-radius": 0,
+        "puck-bearing": 90,
+        "puck-bearing-visible": true,
+        "puck-bearing-image": "chevron",
+        "puck-bearing-image-size": 2.0
+      }
+    }
+  ]
+}
