@@ -78,10 +78,10 @@ mod table {
     }
 
     /// A handle that the library lends the host, released when dropped.
-    #[cfg(feature = "gl")]
+    #[cfg(any(feature = "gl", feature = "webgpu"))]
     pub(crate) struct OwnedWebObject(u32);
 
-    #[cfg(feature = "gl")]
+    #[cfg(any(feature = "gl", feature = "webgpu"))]
     impl OwnedWebObject {
         pub(crate) fn new(value: JsValue) -> Self {
             Self(insert(value))
@@ -92,7 +92,7 @@ mod table {
         }
     }
 
-    #[cfg(feature = "gl")]
+    #[cfg(any(feature = "gl", feature = "webgpu"))]
     impl Drop for OwnedWebObject {
         fn drop(&mut self) {
             release(self.0);
@@ -100,7 +100,7 @@ mod table {
     }
 }
 
-#[cfg(all(target_family = "wasm", feature = "gl"))]
+#[cfg(all(target_family = "wasm", any(feature = "gl", feature = "webgpu")))]
 pub(crate) use table::OwnedWebObject;
 #[cfg(target_family = "wasm")]
 pub(crate) use table::{release, required};

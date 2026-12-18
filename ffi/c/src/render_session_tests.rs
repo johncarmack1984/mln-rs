@@ -162,7 +162,6 @@ pub(crate) fn rendered_map() -> (mln_runtime, mln_map) {
 }
 
 /// Detaches `map`'s target, and waits until it finishes.
-#[cfg(any(target_os = "linux", target_os = "android", target_env = "ohos", windows))]
 pub(crate) fn detach_target(map: mln_map) {
     let detached = Waiter::new();
     // SAFETY: a local completion.

@@ -276,7 +276,7 @@ pub(crate) fn c_sync(sync: GpuSync) -> mln_gpu_sync {
 ///
 /// Fails with [`ErrorKind::InvalidArgument`] for another negative value, or
 /// one that is no `int`.
-fn sync_file_descriptor(handle: u64) -> Result<Option<i32>, Error> {
+pub(crate) fn sync_file_descriptor(handle: u64) -> Result<Option<i32>, Error> {
     let fd = i32::try_from(handle as i64).ok().or_else(|| (handle == u64::from(u32::MAX)).then_some(-1));
     match fd {
         Some(-1) => Ok(None),

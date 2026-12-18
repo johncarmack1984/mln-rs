@@ -51,6 +51,7 @@ mod completion;
 mod d3d12_tests;
 mod delivery;
 mod diagnostic;
+mod dynamic_images;
 mod error;
 mod events;
 mod geo;

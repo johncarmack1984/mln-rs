@@ -110,9 +110,21 @@ const _: () = assert!(core::mem::offset_of!(mln_gpu_device_options, size) == 0);
 unsafe impl crate::abi::Versioned for mln_gpu_device_options {
     const NAME: &'static str = "mln_gpu_device_options";
 }
+const _: () = assert!(core::mem::offset_of!(mln_gpu_image_frame, size) == 0);
+unsafe impl crate::abi::Versioned for mln_gpu_image_frame {
+    const NAME: &'static str = "mln_gpu_image_frame";
+}
 const _: () = assert!(core::mem::offset_of!(mln_gpu_sync, size) == 0);
 unsafe impl crate::abi::Versioned for mln_gpu_sync {
     const NAME: &'static str = "mln_gpu_sync";
+}
+const _: () = assert!(core::mem::offset_of!(mln_gpu_texture_info, size) == 0);
+unsafe impl crate::abi::Versioned for mln_gpu_texture_info {
+    const NAME: &'static str = "mln_gpu_texture_info";
+}
+const _: () = assert!(core::mem::offset_of!(mln_gpu_texture_options, size) == 0);
+unsafe impl crate::abi::Versioned for mln_gpu_texture_options {
+    const NAME: &'static str = "mln_gpu_texture_options";
 }
 const _: () = assert!(core::mem::offset_of!(mln_image_source_options, size) == 0);
 unsafe impl crate::abi::Versioned for mln_image_source_options {
@@ -288,10 +300,6 @@ const _: () = assert!(core::mem::offset_of!(mln_style_expression_options, size) 
 unsafe impl crate::abi::Versioned for mln_style_expression_options {
     const NAME: &'static str = "mln_style_expression_options";
 }
-const _: () = assert!(core::mem::offset_of!(mln_style_image_frame, size) == 0);
-unsafe impl crate::abi::Versioned for mln_style_image_frame {
-    const NAME: &'static str = "mln_style_image_frame";
-}
 const _: () = assert!(core::mem::offset_of!(mln_style_image_options, size) == 0);
 unsafe impl crate::abi::Versioned for mln_style_image_options {
     const NAME: &'static str = "mln_style_image_options";
@@ -375,6 +383,7 @@ pub const KNOWN_GPU_SYNC_KIND_FLAGS: mln_gpu_sync_kind_flags = MLN_GPU_SYNC_KIND
     | MLN_GPU_SYNC_KIND_FLAG_OPEN_GL_FENCE | MLN_GPU_SYNC_KIND_FLAG_QUEUE_ORDER
     | MLN_GPU_SYNC_KIND_FLAG_VULKAN_TIMELINE_SEMAPHORE | MLN_GPU_SYNC_KIND_FLAG_SYNC_FD
     | MLN_GPU_SYNC_KIND_FLAG_METAL_SHARED_EVENT | MLN_GPU_SYNC_KIND_FLAG_D3D12_FENCE;
+pub const KNOWN_GPU_TEXTURE_OPTION_FIELDS: mln_gpu_texture_option_fields = MLN_GPU_TEXTURE_OPTION_EXPORT;
 pub const KNOWN_IMAGE_SOURCE_OPTION_FIELDS: mln_image_source_option_fields = MLN_IMAGE_SOURCE_OPTION_COORDINATES
     | MLN_IMAGE_SOURCE_OPTION_URL | MLN_IMAGE_SOURCE_OPTION_IMAGE;
 pub const KNOWN_LOG_SEVERITY_FLAGS: mln_log_severity_flags = MLN_LOG_SEVERITY_FLAG_INFO

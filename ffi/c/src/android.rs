@@ -197,6 +197,8 @@ mod tests {
 
     #[link(name = "nativewindow")]
     unsafe extern "C" {
+        fn AHardwareBuffer_allocate(desc: *const Desc, out_buffer: *mut *mut c_void) -> c_int;
+        fn AHardwareBuffer_release(buffer: *mut c_void);
         fn AHardwareBuffer_describe(buffer: *const c_void, desc: *mut Desc);
         fn AHardwareBuffer_lock(
             buffer: *mut c_void,
@@ -578,5 +580,171 @@ mod tests {
         let copy = unsafe { libc::dup(sync.handle as i32) };
         assert!(copy >= 0, "the frame's sync file duplicates");
         mln_gpu_sync { kind: MLN_GPU_SYNC_SYNC_FD, handle: i64::from(copy).cast_unsigned(), ..sized() }
+    }
+
+    // An Android AHardwareBuffer published through mln_map_update_dynamic_images()
+    // renders into an image source without CPU readback on both Vulkan and OpenGL ES.
+    #[test]
+    fn android_hardware_buffer_dynamic_image_renders_on_vulkan_and_gl() {
+        use crate::dynamic_images::mln_map_update_dynamic_images;
+        use crate::generated::types::{
+            MLN_DYNAMIC_IMAGE_TARGET_KIND_IMAGE_SOURCE, MLN_GPU_IMAGE_FRAME_KIND_ANDROID_HARDWARE_BUFFER,
+            MLN_RENDER_TARGET_KIND_OFFSCREEN, mln_android_hardware_buffer_image_frame, mln_completion,
+            mln_completion_result, mln_dynamic_image_region, mln_gpu_image_frame, mln_gpu_image_frame_data,
+            mln_gpu_image_release, mln_offscreen_target, mln_texture_readback_result,
+        };
+        use crate::map::tests::view;
+        use crate::texture::mln_map_read_texture;
+
+        const USAGE_CPU_WRITE_OFTEN: u64 = 3 << 4;
+        const USAGE_GPU_SAMPLED_IMAGE: u64 = 1 << 8;
+
+        let make_ahb = |rgba: [u8; 4]| -> *mut c_void {
+            let desc = Desc {
+                width: 4,
+                height: 4,
+                layers: 1,
+                format: RGBA_8888 as u32,
+                usage: USAGE_CPU_WRITE_OFTEN | USAGE_GPU_SAMPLED_IMAGE,
+                stride: 0,
+                rfu0: 0,
+                rfu1: 0,
+            };
+            let mut buf = core::ptr::null_mut();
+            // SAFETY: valid descriptor and output pointer.
+            assert_eq!(unsafe { AHardwareBuffer_allocate(&raw const desc, &raw mut buf) }, 0);
+            assert!(!buf.is_null());
+            let mut actual = Desc::default();
+            let mut data = core::ptr::null_mut();
+            // SAFETY: live hardware buffer locked for CPU write.
+            unsafe {
+                AHardwareBuffer_describe(buf, &raw mut actual);
+                assert_eq!(AHardwareBuffer_lock(buf, USAGE_CPU_WRITE_OFTEN, -1, core::ptr::null(), &raw mut data), 0);
+                for y in 0..4usize {
+                    let row = data.cast::<u8>().add(y * actual.stride as usize * 4);
+                    for x in 0..4usize {
+                        core::ptr::copy_nonoverlapping(rgba.as_ptr(), row.add(x * 4), 4);
+                    }
+                }
+                assert_eq!(AHardwareBuffer_unlock(buf, core::ptr::null_mut()), 0);
+            }
+            buf
+        };
+
+        let read_center = |map: mln_map| -> [u8; 4] {
+            struct Capture {
+                pixel: Mutex<Option<[u8; 4]>>,
+                done: Condvar,
+            }
+            unsafe extern "C" fn on_read(user_data: *mut c_void, result: *const mln_completion_result) {
+                // SAFETY: `user_data` points to `Capture` and `result` is valid for this callback.
+                let capture = unsafe { &*user_data.cast::<Capture>() };
+                let result = unsafe { &*result };
+                assert_eq!(result.status, MLN_STATUS_OK);
+                let rb = unsafe { &*result.value.cast::<mln_texture_readback_result>() };
+                let bytes = unsafe { core::slice::from_raw_parts(rb.data.data.cast::<u8>(), rb.data.size) };
+                let off = (rb.info.height as usize / 2) * rb.info.stride as usize + (rb.info.width as usize / 2) * 4;
+                let mut px = [0u8; 4];
+                px.copy_from_slice(&bytes[off..off + 4]);
+                *capture.pixel.lock() = Some(px);
+                capture.done.notify_all();
+            }
+            let cap = Capture { pixel: Mutex::new(None), done: Condvar::new() };
+            let completion = mln_completion {
+                size: size_of::<mln_completion>() as u32,
+                callback: Some(on_read),
+                user_data: core::ptr::from_ref(&cap).cast_mut().cast(),
+                release_user_data: None,
+                queue: 0,
+            };
+            // SAFETY: local completion and capture.
+            assert_eq!(unsafe { mln_map_read_texture(map, &raw const completion, NO_DIAGNOSTIC) }, MLN_STATUS_OK);
+            let mut g = cap.pixel.lock();
+            while g.is_none() {
+                cap.done.wait(&mut g);
+            }
+            g.unwrap()
+        };
+
+        let green = make_ahb([0, 255, 0, 255]);
+        let blue = make_ahb([0, 0, 255, 255]);
+
+        for backend in [MLN_RENDER_BACKEND_VULKAN, MLN_RENDER_BACKEND_OPEN_GL] {
+            let dev = device(backend);
+            let runtime = create();
+            let map = create_map(runtime, &options(1.0));
+            let styled = Waiter::new();
+            let style = r#"{
+                "version": 8,
+                "sources": {"overlay": {"type": "image", "coordinates": [[-180,85],[180,85],[180,-85],[-180,-85]]}},
+                "layers": [{"id": "overlay", "type": "raster", "source": "overlay", "paint": {"raster-fade-duration": 0}}]
+            }"#;
+            // SAFETY: local arguments.
+            unsafe { mln_map_set_style(map, &style_text(style), &raw const styled.descriptor, NO_DIAGNOSTIC) };
+            assert_eq!(styled.status(), MLN_STATUS_OK);
+
+            let target = mln_render_target {
+                kind: MLN_RENDER_TARGET_KIND_OFFSCREEN,
+                data: mln_render_target_data {
+                    offscreen: mln_offscreen_target { logical_size: mln_logical_size { width: 32, height: 32 } },
+                },
+                ..sized()
+            };
+            attach(map, &target, dev, 0);
+
+            for (token, (buf, expected)) in [(1, (green, [0, 255, 0, 255])), (2, (blue, [0, 0, 255, 255]))] {
+                let frame = mln_gpu_image_frame {
+                    size: size_of::<mln_gpu_image_frame>() as u32,
+                    kind: MLN_GPU_IMAGE_FRAME_KIND_ANDROID_HARDWARE_BUFFER,
+                    data: mln_gpu_image_frame_data {
+                        android_hardware_buffer: mln_android_hardware_buffer_image_frame { buffer: buf },
+                    },
+                    ready_sync: mln_gpu_sync { size: 0, kind: 0, handle: 0, value: 0 },
+                    on_release: mln_gpu_image_release {
+                        callback: None,
+                        user_data: core::ptr::null_mut(),
+                        release_user_data: None,
+                        queue: 0,
+                    },
+                };
+                let region = mln_dynamic_image_region {
+                    kind: MLN_DYNAMIC_IMAGE_TARGET_KIND_IMAGE_SOURCE,
+                    id: view("overlay"),
+                    x: 0,
+                    y: 0,
+                    width: 4,
+                    height: 4,
+                };
+                let published = Waiter::new();
+                // SAFETY: local arguments and live AHardwareBuffer.
+                assert_eq!(
+                    unsafe {
+                        mln_map_update_dynamic_images(
+                            map,
+                            &raw const frame,
+                            &raw const region,
+                            1,
+                            &raw const published.descriptor,
+                            NO_DIAGNOSTIC,
+                        )
+                    },
+                    MLN_STATUS_OK
+                );
+                assert_eq!(published.status(), MLN_STATUS_OK);
+                rendered(map, token);
+                assert_eq!(read_center(map), expected, "backend {backend} token {token}");
+            }
+
+            detach_target(map);
+            release_map(map);
+            crate::base::tests::dispose(dev);
+            release(runtime);
+        }
+
+        // SAFETY: release our initial AHardwareBuffer references.
+        unsafe {
+            AHardwareBuffer_release(green);
+            AHardwareBuffer_release(blue);
+        }
     }
 }

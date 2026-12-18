@@ -46,10 +46,11 @@ pub(crate) enum HandleKind {
     RegistryBuilder = 28,
     Registry = 29,
     TileRequest = 31,
+    GpuTexture = 32,
 }
 
 impl HandleKind {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 14] = [
         Self::Runtime,
         Self::Map,
         Self::ResourceRequest,
@@ -63,6 +64,7 @@ impl HandleKind {
         Self::RegistryBuilder,
         Self::Registry,
         Self::TileRequest,
+        Self::GpuTexture,
     ];
 
     pub(crate) fn of(handle: u64) -> Option<Self> {
@@ -86,6 +88,7 @@ impl HandleKind {
             Self::RegistryBuilder => "mln_registry_builder",
             Self::Registry => "mln_registry",
             Self::TileRequest => "mln_tile_request",
+            Self::GpuTexture => "mln_gpu_texture",
         }
     }
 }

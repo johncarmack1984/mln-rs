@@ -242,6 +242,16 @@ typedef uint64_t mln_registry
  */
 typedef uint64_t mln_tile_request
   MLN_BINDING("kind=handle;dispose=mln_handle_dispose");
+/**
+ * A writable premultiplied RGBA8 2D GPU texture allocated on an mln_gpu_device
+ * for dynamic style images and image source frames.
+ *
+ * Dispose of it once you stop writing to it; any published frame keeps the
+ * underlying GPU allocation alive until every renderer finishes copying from
+ * it.
+ */
+typedef uint64_t mln_gpu_texture
+  MLN_BINDING("kind=handle;dispose=mln_handle_dispose");
 
 /**
  * Retires a handle of any kind.

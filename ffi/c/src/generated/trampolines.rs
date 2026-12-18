@@ -131,6 +131,19 @@ unsafe extern "C" fn mln_queue_lock_callback(user_data: *mut ::core::ffi::c_void
         &[JsValue::from(user_data as usize)],
     );
 }
+/// `mln_gpu_image_release_callback`, forwarded to the host's dispatcher.
+unsafe extern "C" fn mln_gpu_image_release_callback(
+    user_data: *mut ::core::ffi::c_void,
+) {
+    thread_local! {
+        static NAME : JsValue = JsValue::from_str("mln_gpu_image_release_callback");
+    }
+    let _ = dispatch(
+        "mln_gpu_image_release_callback",
+        &NAME,
+        &[JsValue::from(user_data as usize)],
+    );
+}
 /// `mln_log_callback`, forwarded to the host's dispatcher.
 unsafe extern "C" fn mln_log_callback(
     user_data: *mut ::core::ffi::c_void,
@@ -235,6 +248,9 @@ pub(crate) fn pointer(name: &str) -> Option<usize> {
         }
         "mln_wake_callback" => Some(mln_wake_callback as *const () as usize),
         "mln_queue_lock_callback" => Some(mln_queue_lock_callback as *const () as usize),
+        "mln_gpu_image_release_callback" => {
+            Some(mln_gpu_image_release_callback as *const () as usize)
+        }
         "mln_log_callback" => Some(mln_log_callback as *const () as usize),
         "mln_plugin_entry_fn" => Some(mln_plugin_entry_fn as *const () as usize),
         "mln_plugin_source_fetch_tile_callback" => {

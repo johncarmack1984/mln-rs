@@ -827,3 +827,175 @@ fn a_plugin_layer_gets_the_d3d12_pass() {
     assert!(!passes.is_empty(), "the layer rendered");
     assert!(passes.iter().all(|&(backend, named)| backend == MLN_RENDER_BACKEND_D3D12 && named), "{passes:?}");
 }
+
+#[test]
+fn d3d12_gpu_texture_create_dxgi_and_publish_with_shared_fence() {
+    use mln_d3d12::windows::Win32::Foundation::CloseHandle;
+    use mln_d3d12::windows::Win32::Graphics::Direct3D12::{D3D12_FENCE_FLAG_SHARED, ID3D12Fence};
+    use mln_d3d12::windows::Win32::Security::SECURITY_ATTRIBUTES;
+    use parking_lot::{Condvar, Mutex};
+
+    use crate::dynamic_images::mln_map_update_dynamic_images;
+    use crate::generated::types::{
+        MLN_DYNAMIC_IMAGE_TARGET_KIND_IMAGE_SOURCE, MLN_DYNAMIC_IMAGE_TARGET_KIND_STYLE_IMAGE,
+        MLN_GPU_IMAGE_FRAME_KIND_TEXTURE, MLN_GPU_SYNC_D3D12_FENCE, MLN_GPU_TEXTURE_EXPORT_KIND_DXGI_SHARED_HANDLE,
+        MLN_GPU_TEXTURE_KIND_D3D12, MLN_GPU_TEXTURE_KIND_DXGI_SHARED_TEXTURE, MLN_GPU_TEXTURE_OPTION_EXPORT,
+        mln_dynamic_image_region, mln_gpu_image_frame, mln_gpu_image_frame_data, mln_gpu_image_release,
+        mln_gpu_texture, mln_gpu_texture_export, mln_gpu_texture_image_frame, mln_gpu_texture_info,
+        mln_gpu_texture_options,
+    };
+    use crate::style::mln_map_set_dynamic_style_image;
+    use crate::texture::{mln_gpu_texture_create, mln_gpu_texture_get_info};
+
+    struct Released {
+        done: Mutex<bool>,
+        changed: Condvar,
+    }
+    unsafe extern "C" fn on_release(user_data: *mut c_void) {
+        // SAFETY: `user_data` points to `Released`, which outlives `detach_target`.
+        let released = unsafe { &*user_data.cast::<Released>() };
+        *released.done.lock() = true;
+        released.changed.notify_all();
+    }
+
+    let Some(device) = d3d12_device() else { return };
+    let (d3d, _queue) = context(device);
+
+    // SAFETY: zeros are a valid default for `mln_gpu_texture_export_data`.
+    let tex_opts = mln_gpu_texture_options {
+        fields: MLN_GPU_TEXTURE_OPTION_EXPORT,
+        export_mode: mln_gpu_texture_export {
+            kind: MLN_GPU_TEXTURE_EXPORT_KIND_DXGI_SHARED_HANDLE,
+            data: unsafe { core::mem::zeroed() },
+        },
+        ..sized()
+    };
+    let mut tex: mln_gpu_texture = 0;
+    // SAFETY: local arguments.
+    assert_eq!(
+        unsafe { mln_gpu_texture_create(device, 4, 4, &raw const tex_opts, &raw mut tex, NO_DIAGNOSTIC) },
+        MLN_STATUS_OK
+    );
+
+    let mut info = sized::<mln_gpu_texture_info>();
+    // SAFETY: local output.
+    assert_eq!(
+        unsafe { mln_gpu_texture_get_info(tex, MLN_GPU_TEXTURE_KIND_D3D12, &raw mut info, NO_DIAGNOSTIC) },
+        MLN_STATUS_OK
+    );
+    // SAFETY: `kind == D3D12`.
+    assert!(!unsafe { info.data.d3d12.resource }.is_null());
+    // SAFETY: local output.
+    assert_eq!(
+        unsafe {
+            mln_gpu_texture_get_info(tex, MLN_GPU_TEXTURE_KIND_DXGI_SHARED_TEXTURE, &raw mut info, NO_DIAGNOSTIC)
+        },
+        MLN_STATUS_OK
+    );
+    // SAFETY: `kind == DXGI_SHARED_TEXTURE`.
+    assert!(!unsafe { info.data.dxgi_shared_texture.handle }.is_null());
+
+    // Create a signaled shared ID3D12Fence for `ready_sync`.
+    // SAFETY: valid D3D12 device.
+    let fence: ID3D12Fence = unsafe { d3d.CreateFence(1, D3D12_FENCE_FLAG_SHARED) }.unwrap();
+    // SAFETY: valid shared fence; 0x10000000 is GENERIC_ALL.
+    let shared_fence =
+        unsafe { d3d.CreateSharedHandle(&fence, None::<*const SECURITY_ATTRIBUTES>, 0x1000_0000, None) }.unwrap();
+
+    let runtime = create();
+    let map = create_map(runtime, &options(1.0));
+    let styled = Waiter::new();
+    let style = r#"{
+        "version": 8,
+        "sources": {"overlay": {"type": "image", "coordinates": [[-180,85],[180,85],[180,-85],[-180,-85]]}},
+        "layers": [{"id": "overlay", "type": "raster", "source": "overlay"}]
+    }"#;
+    // SAFETY: local arguments.
+    unsafe { mln_map_set_style(map, &style_text(style), &raw const styled.descriptor, NO_DIAGNOSTIC) };
+    assert_eq!(styled.status(), MLN_STATUS_OK);
+    let registered = Waiter::new();
+    // SAFETY: local arguments.
+    unsafe {
+        mln_map_set_dynamic_style_image(
+            map,
+            view("badge"),
+            4,
+            4,
+            core::ptr::null(),
+            &raw const registered.descriptor,
+            NO_DIAGNOSTIC,
+        )
+    };
+    assert_eq!(registered.status(), MLN_STATUS_OK);
+    assert_eq!(attach(map, &offscreen_target(32, 32), device, 0), MLN_STATUS_OK);
+
+    let released = Released { done: Mutex::new(false), changed: Condvar::new() };
+    let frame = mln_gpu_image_frame {
+        size: size_of::<mln_gpu_image_frame>() as u32,
+        kind: MLN_GPU_IMAGE_FRAME_KIND_TEXTURE,
+        data: mln_gpu_image_frame_data { texture: mln_gpu_texture_image_frame { texture: tex } },
+        ready_sync: mln_gpu_sync {
+            size: size_of::<mln_gpu_sync>() as u32,
+            kind: MLN_GPU_SYNC_D3D12_FENCE,
+            handle: shared_fence.0 as usize as u64,
+            value: 1,
+        },
+        on_release: mln_gpu_image_release {
+            callback: Some(on_release),
+            user_data: core::ptr::from_ref(&released).cast_mut().cast(),
+            release_user_data: None,
+            queue: 0,
+        },
+    };
+    let regions = [
+        mln_dynamic_image_region {
+            kind: MLN_DYNAMIC_IMAGE_TARGET_KIND_STYLE_IMAGE,
+            id: view("badge"),
+            x: 0,
+            y: 0,
+            width: 4,
+            height: 4,
+        },
+        mln_dynamic_image_region {
+            kind: MLN_DYNAMIC_IMAGE_TARGET_KIND_IMAGE_SOURCE,
+            id: view("overlay"),
+            x: 0,
+            y: 0,
+            width: 4,
+            height: 4,
+        },
+    ];
+    let published = Waiter::new();
+    // SAFETY: local arguments.
+    assert_eq!(
+        unsafe {
+            mln_map_update_dynamic_images(
+                map,
+                &raw const frame,
+                regions.as_ptr(),
+                regions.len(),
+                &raw const published.descriptor,
+                NO_DIAGNOSTIC,
+            )
+        },
+        MLN_STATUS_OK
+    );
+    assert_eq!(published.status(), MLN_STATUS_OK);
+    assert_eq!(demand(map, MLN_FRAME_DEMAND_FORCE, 1), MLN_STATUS_OK);
+    assert_eq!(wait_for_result(map).disposition, MLN_RENDER_RESULT_RENDERED);
+
+    detach_target(map);
+    let mut done = released.done.lock();
+    while !*done {
+        released.changed.wait(&mut done);
+    }
+    // SAFETY: valid Win32 handle.
+    unsafe {
+        let _ = CloseHandle(shared_fence);
+    }
+
+    release_map(map);
+    crate::base::tests::dispose(tex);
+    crate::base::tests::dispose(device);
+    release(runtime);
+}

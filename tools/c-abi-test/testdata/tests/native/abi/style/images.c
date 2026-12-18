@@ -245,8 +245,97 @@ static void dynamic_frames_leave_the_registered_metadata_and_no_pixels(void) {
   mln_test_destroy_runtime(runtime);
 }
 
+typedef struct release_probe {
+  atomic_bool called;
+  atomic_bool data_released;
+} release_probe;
+
+static void on_gpu_release(void* user_data) {
+  release_probe* probe = user_data;
+  mln_test_flag_set(&probe->called);
+}
+
+static void on_gpu_release_data(void* user_data) {
+  release_probe* probe = user_data;
+  mln_test_flag_set(&probe->data_released);
+}
+
+static void dynamic_image_source_and_gpu_texture_publish(void) {
+  mln_runtime runtime = mln_test_create_runtime();
+  mln_map map = mln_test_create_styled_map(runtime);
+
+  const mln_buffer_view src_id = MLN_BUFFER_LITERAL("overlay");
+  const mln_buffer_view src_json = MLN_BUFFER_LITERAL(
+    "{\"type\":\"image\",\"coordinates\":[[-180,85],[180,85],[180,-85],[-180,-85]]}"
+  );
+  MLN_TEST_AWAIT_OK(mln_map_add_style_source_json(
+    map, src_id, src_json, &completion.descriptor, NULL
+  ));
+
+  const mln_buffer_view img_id = MLN_BUFFER_LITERAL("badge");
+  MLN_TEST_AWAIT_OK(mln_map_set_dynamic_style_image(
+    map, img_id, 2, 2, NULL, &completion.descriptor, NULL
+  ));
+
+  mln_gpu_device device = MLN_HANDLE_NULL;
+  if (mln_gpu_device_create(NULL, &device, NULL) == MLN_STATUS_OK) {
+    mln_gpu_texture tex = MLN_HANDLE_NULL;
+    MLN_TEST_OK(mln_gpu_texture_create(device, 4, 2, NULL, &tex, NULL));
+    TEST_ASSERT_NOT_EQUAL_UINT64(MLN_HANDLE_NULL, tex);
+
+    release_probe probe;
+    atomic_init(&probe.called, false);
+    atomic_init(&probe.data_released, false);
+
+    mln_gpu_image_frame gpu_frame = {
+      .size = sizeof(mln_gpu_image_frame),
+      .kind = MLN_GPU_IMAGE_FRAME_KIND_TEXTURE,
+      .data = {.texture = {.texture = tex}},
+      .on_release = {
+        .callback = on_gpu_release,
+        .user_data = &probe,
+        .release_user_data = on_gpu_release_data,
+        .queue = MLN_HANDLE_NULL,
+      },
+    };
+    const mln_dynamic_image_region regions[2] = {
+      {
+        .kind = MLN_DYNAMIC_IMAGE_TARGET_KIND_STYLE_IMAGE,
+        .id = img_id,
+        .x = 0,
+        .y = 0,
+        .width = 2,
+        .height = 2,
+      },
+      {
+        .kind = MLN_DYNAMIC_IMAGE_TARGET_KIND_IMAGE_SOURCE,
+        .id = src_id,
+        .x = 2,
+        .y = 0,
+        .width = 2,
+        .height = 2,
+      },
+    };
+    MLN_TEST_AWAIT_OK(mln_map_update_dynamic_images(
+      map, &gpu_frame, regions, 2, &completion.descriptor, NULL
+    ));
+    MLN_TEST_OK(mln_handle_dispose(tex, NULL));
+    MLN_TEST_OK(mln_handle_dispose(device, NULL));
+
+    mln_test_destroy_map(map);
+    mln_test_destroy_runtime(runtime);
+    TEST_ASSERT_TRUE(atomic_load(&probe.called));
+    TEST_ASSERT_TRUE(atomic_load(&probe.data_released));
+    return;
+  }
+
+  mln_test_destroy_map(map);
+  mln_test_destroy_runtime(runtime);
+}
+
 MLN_TEST_GROUP {
   RUN_TEST(dynamic_frames_leave_the_registered_metadata_and_no_pixels);
+  RUN_TEST(dynamic_image_source_and_gpu_texture_publish);
   RUN_TEST(style_images_copy_their_metadata_pixels_and_stretches);
   RUN_TEST(style_image_inputs_are_validated_at_submission);
 }

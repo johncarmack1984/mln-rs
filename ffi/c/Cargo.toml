@@ -24,7 +24,7 @@ doctest = false
 # (`mise run c-web:build`).
 [features]
 default = ["metal", "vulkan", "d3d12", "gl"]
-webgpu = ["mln_runtime/webgpu"]
+webgpu = ["mln_runtime/webgpu", "dep:mln_webgpu"]
 metal = ["mln_runtime/metal", "dep:mln_mtl", "dep:objc2"]
 vulkan = ["mln_runtime/vulkan", "dep:mln_vulkan"]
 d3d12 = ["mln_runtime/d3d12", "dep:mln_d3d12"]
@@ -68,6 +68,7 @@ mln_gl = { workspace = true, optional = true }
 # The browser build: JavaScript objects, and the ports of the instance's tile
 # workers.
 [target.'cfg(target_family = "wasm")'.dependencies]
+mln_webgpu = { workspace = true, optional = true }
 js-sys.workspace = true
 wasm-bindgen.workspace = true
 web-sys = { workspace = true, features = ["WebGlTexture"] }

@@ -98,6 +98,20 @@ const _: unsafe extern "C" fn(
     *mut mln_gpu_device,
     *mut mln_diagnostic,
 ) -> mln_status = crate::gpu_device::mln_gpu_device_wrap;
+const _: unsafe extern "C" fn(
+    mln_gpu_device,
+    u32,
+    u32,
+    *const mln_gpu_texture_options,
+    *mut mln_gpu_texture,
+    *mut mln_diagnostic,
+) -> mln_status = crate::texture::mln_gpu_texture_create;
+const _: unsafe extern "C" fn(
+    mln_gpu_texture,
+    mln_gpu_texture_kind,
+    *mut mln_gpu_texture_info,
+    *mut mln_diagnostic,
+) -> mln_status = crate::texture::mln_gpu_texture_get_info;
 const _: unsafe extern "C" fn(u64, *mut mln_diagnostic) -> mln_status = crate::base::mln_handle_dispose;
 const _: unsafe extern "C" fn(
     *mut mln_library_capabilities,
@@ -551,6 +565,14 @@ const _: unsafe extern "C" fn(
 ) -> mln_status = crate::camera::mln_map_update_camera;
 const _: unsafe extern "C" fn(
     mln_map,
+    *const mln_gpu_image_frame,
+    *const mln_dynamic_image_region,
+    usize,
+    *const mln_completion,
+    *mut mln_diagnostic,
+) -> mln_status = crate::dynamic_images::mln_map_update_dynamic_images;
+const _: unsafe extern "C" fn(
+    mln_map,
     mln_buffer_view,
     *const mln_image_source_options,
     *const mln_completion,
@@ -563,14 +585,6 @@ const _: unsafe extern "C" fn(
     *const mln_completion,
     *mut mln_diagnostic,
 ) -> mln_status = crate::style::mln_map_update_style_image;
-const _: unsafe extern "C" fn(
-    mln_map,
-    *const mln_style_image_frame,
-    *const mln_style_image_region,
-    usize,
-    *const mln_completion,
-    *mut mln_diagnostic,
-) -> mln_status = crate::style::mln_map_update_style_images;
 const _: unsafe extern "C" fn(
     mln_map,
     *const mln_map_view,

@@ -4,8 +4,8 @@ pub const MLN_DIAGNOSTIC_MESSAGE_CAPACITY: u32 = 4096;
 pub const MLN_C_VERSION: u32 = 0;
 pub const MLN_CAMERA_AXIS_NOTCH_CAPACITY: u32 = 8;
 pub const MLN_PROJECTION_NAME_CAPACITY: u32 = 128;
-pub const MLN_GESTURE_RESULT_EVENT_CAPACITY: u32 = 4;
 pub const MLN_TEXTURE_RING_MAX_DEPTH: u32 = 8;
+pub const MLN_GESTURE_RESULT_EVENT_CAPACITY: u32 = 4;
 pub const MLN_STATUS_OK: mln_status = 0;
 /// An argument is invalid, such as malformed JSON or a value out of range.
 pub const MLN_STATUS_INVALID_ARGUMENT: mln_status = -1;
@@ -147,6 +147,13 @@ pub type mln_registry = u64;
 
  Disposing of a request without an answer fails the tile load.*/
 pub type mln_tile_request = u64;
+/** A writable premultiplied RGBA8 2D GPU texture allocated on an mln_gpu_device
+ for dynamic style images and image source frames.
+
+ Dispose of it once you stop writing to it; any published frame keeps the
+ underlying GPU allocation alive until every renderer finishes copying from
+ it.*/
+pub type mln_gpu_texture = u64;
 /** A range of bytes, such as UTF-8 text.
 
  Text that you pass can't contain a NUL. A function rejects it with
@@ -2383,246 +2390,6 @@ pub struct mln_json_document {
     pub kind: mln_json_document_kind,
     pub data: mln_json_document_data,
 }
-/** A handle to a JavaScript object in this module instance's object table.
-
- `0` names no object. Create handles with `mlnWebObjectInsert(value)`.
-
- Lifetimes:
- Valid only in the instance that created it. Functions that take a handle
- retain their own reference before returning, so you may release the handle
- right after the call. Handles given by the library stay valid until their
- owner is released or the callback returns; don't release them.*/
-pub type mln_web_object = u32;
-/// A range of image pixels, from `from` to `to`, that stretches to fit text.
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_image_stretch {
-    pub from: f32,
-    pub to: f32,
-}
-/// The area of an image, in image pixels, that text fits inside.
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_image_content {
-    pub left: f32,
-    pub top: f32,
-    pub right: f32,
-    pub bottom: f32,
-}
-pub const MLN_STYLE_IMAGE_TEXT_FIT_STRETCH_OR_SHRINK: mln_style_image_text_fit = 0;
-pub const MLN_STYLE_IMAGE_TEXT_FIT_STRETCH_ONLY: mln_style_image_text_fit = 1;
-pub const MLN_STYLE_IMAGE_TEXT_FIT_PROPORTIONAL: mln_style_image_text_fit = 2;
-/// How an image stretches to fit text along one axis.
-pub type mln_style_image_text_fit = u32;
-pub const MLN_STYLE_LAYER_VISIBILITY_VISIBLE: mln_style_layer_visibility = 0;
-pub const MLN_STYLE_LAYER_VISIBILITY_NONE: mln_style_layer_visibility = 1;
-/// Whether a layer shows.
-pub type mln_style_layer_visibility = u32;
-pub const MLN_STYLE_SOURCE_OPTION_VOLATILE: mln_style_source_option_field = 1;
-pub const MLN_STYLE_SOURCE_OPTION_SYNCHRONOUS_TILING: mln_style_source_option_field = 2;
-/// The fields that mln_style_source_options sets.
-pub type mln_style_source_option_field = u32;
-/// A set of mln_style_source_option_field bits.
-pub type mln_style_source_option_fields = u32;
-pub const MLN_IMAGE_SOURCE_OPTION_COORDINATES: mln_image_source_option_field = 1;
-pub const MLN_IMAGE_SOURCE_OPTION_URL: mln_image_source_option_field = 2;
-pub const MLN_IMAGE_SOURCE_OPTION_IMAGE: mln_image_source_option_field = 4;
-/// The fields that mln_image_source_options sets.
-pub type mln_image_source_option_field = u32;
-/// A set of mln_image_source_option_field bits.
-pub type mln_image_source_option_fields = u32;
-pub const MLN_STYLE_IMAGE_OPTION_PIXEL_RATIO: mln_style_image_option_field = 1;
-pub const MLN_STYLE_IMAGE_OPTION_SDF: mln_style_image_option_field = 2;
-pub const MLN_STYLE_IMAGE_OPTION_STRETCH_X: mln_style_image_option_field = 4;
-pub const MLN_STYLE_IMAGE_OPTION_STRETCH_Y: mln_style_image_option_field = 8;
-pub const MLN_STYLE_IMAGE_OPTION_CONTENT: mln_style_image_option_field = 16;
-pub const MLN_STYLE_IMAGE_OPTION_TEXT_FIT_WIDTH: mln_style_image_option_field = 32;
-pub const MLN_STYLE_IMAGE_OPTION_TEXT_FIT_HEIGHT: mln_style_image_option_field = 64;
-pub const MLN_STYLE_IMAGE_OPTION_KEEP_UNUSED: mln_style_image_option_field = 128;
-/// The fields that mln_style_image_options sets.
-pub type mln_style_image_option_field = u32;
-/// A set of mln_style_image_option_field bits.
-pub type mln_style_image_option_fields = u32;
-pub const MLN_STYLE_IMAGE_INFO_CONTENT: mln_style_image_info_field = 1;
-pub const MLN_STYLE_IMAGE_INFO_TEXT_FIT_WIDTH: mln_style_image_info_field = 2;
-pub const MLN_STYLE_IMAGE_INFO_TEXT_FIT_HEIGHT: mln_style_image_info_field = 4;
-/// The fields that mln_style_image_info sets.
-pub type mln_style_image_info_field = u32;
-/// A set of mln_style_image_info_field bits.
-pub type mln_style_image_info_fields = u32;
-/** Settings of a source that change while the style holds it, for
- mln_map_set_style_source_options().*/
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_style_source_options {
-    pub size: u32,
-    pub fields: mln_style_source_option_fields,
-    /** Keeps the source's tiles out of the persistent cache. The setting replaces
- the `volatile` member of the source's JSON.*/
-    pub is_volatile: bool,
-    /** Makes a GeoJSON source build its tiles while the map renders, instead of
- in the background, so new data shows in the next frame. The setting
- replaces the `synchronousUpdate` member of the source's JSON.*/
-    pub synchronous_tiling: bool,
-}
-/// A layer in the map's style.
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_style_layer_info {
-    pub id: mln_buffer_view,
-    /** The layer's [type](https://maplibre.org/maplibre-style-spec/layers/#type),
- such as `fill`.*/
-    pub type_: mln_buffer_view,
-    pub source_id: mln_buffer_view,
-    pub source_layer: mln_buffer_view,
-    /** The zoom level where the layer starts to show, or negative infinity when
- the layer doesn't set one.*/
-    pub min_zoom: f64,
-    /** The zoom level where the layer stops showing, or infinity when the layer
- doesn't set one.*/
-    pub max_zoom: f64,
-    pub visibility: mln_style_layer_visibility,
-}
-/// A tile's zoom level `z`, column `x`, and row `y`, with row 0 at the north.
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_canonical_tile_id {
-    pub z: u32,
-    pub x: u32,
-    pub y: u32,
-}
-/// An image of 8-bit RGBA pixels whose colors are multiplied by their alpha.
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_premultiplied_rgba8_image {
-    pub size: u32,
-    pub width: u32,
-    pub height: u32,
-    /** The number of bytes from the start of one row to the start of the next, at
- least `width` * 4.*/
-    pub stride: u32,
-    /// The rows of pixels, `stride` bytes apart, from the top row down.
-    pub pixels: *const u8,
-    pub byte_length: usize,
-}
-/** Changes to an image source, for mln_map_update_image_source(): its corners,
- and its image, from a URL or from pixels.*/
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_image_source_options {
-    pub size: u32,
-    pub fields: mln_image_source_option_fields,
-    /// The image's four corners, clockwise from the top left.
-    pub coordinates: *const mln_lat_lng,
-    pub coordinate_count: usize,
-    /// A URL that the source loads its image from.
-    pub url: mln_buffer_view,
-    /// The source's image, which the source shows instead of a URL's.
-    pub image: mln_premultiplied_rgba8_image,
-}
-/** Options for a style image, as the
- [sprite](https://maplibre.org/maplibre-style-spec/sprite/) spec describes
- them.*/
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_style_image_options {
-    pub size: u32,
-    pub fields: mln_style_image_option_fields,
-    /// The ranges of columns that stretch, in increasing order without overlap.
-    pub stretch_x: *const mln_image_stretch,
-    pub stretch_x_count: usize,
-    /// The ranges of rows that stretch, in increasing order without overlap.
-    pub stretch_y: *const mln_image_stretch,
-    pub stretch_y_count: usize,
-    pub content: mln_image_content,
-    pub text_fit_width: mln_style_image_text_fit,
-    pub text_fit_height: mln_style_image_text_fit,
-    pub pixel_ratio: f32,
-    pub sdf: bool,
-    /** Keeps the image after no layer uses it. Without this, the map can remove
- an image that it asked for through
- MLN_RUNTIME_EVENT_MAP_STYLE_IMAGE_MISSING.*/
-    pub keep_unused: bool,
-}
-/// An image in the map's style.
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_style_image_info {
-    pub width: u32,
-    pub height: u32,
-    pub fields: mln_style_image_info_fields,
-    /** The premultiplied RGBA pixels, in rows of `width` * 4 bytes, from the top
- row down. Empty when `dynamic` is true.*/
-    pub pixels: mln_buffer_view,
-    pub stretch_x: *const mln_image_stretch,
-    pub stretch_x_count: usize,
-    pub stretch_y: *const mln_image_stretch,
-    pub stretch_y_count: usize,
-    pub content: mln_image_content,
-    pub text_fit_width: mln_style_image_text_fit,
-    pub text_fit_height: mln_style_image_text_fit,
-    pub pixel_ratio: f32,
-    pub sdf: bool,
-    pub keep_unused: bool,
-    /// Whether frames are published independently of style updates.
-    pub dynamic: bool,
-}
-/// The rectangle of a texture that holds one dynamic style image's frame.
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_style_image_region {
-    pub image_id: mln_buffer_view,
-    /// The rectangle's left edge, in pixels from the texture's left.
-    pub x: u32,
-    /// The rectangle's top edge, in pixels from the texture's top row.
-    pub y: u32,
-    pub width: u32,
-    pub height: u32,
-}
-/** A premultiplied Metal texture on the map's device, with row zero at the
- top, and the events that order its use between the host and the renderer.*/
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_metal_style_image_frame {
-    /// A copyable, single-sample 2D RGBA8Unorm `MTLTexture`.
-    pub texture: *mut ::core::ffi::c_void,
-    /// An `MTLEvent` or `MTLSharedEvent`, or null when writes have finished.
-    pub ready_event: *mut ::core::ffi::c_void,
-    pub ready_value: u64,
-    /// An `MTLSharedEvent`, or null for a texture that will stay immutable.
-    pub release_event: *mut ::core::ffi::c_void,
-    pub release_value: u64,
-}
-/** An immutable, single-sample, renderable RGBA8 `WebGLTexture` from the map's
- shared WebGL2 context, with row zero at the top.*/
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_web_gl_style_image_frame {
-    /// The `WebGLTexture`.
-    pub texture: mln_web_object,
-    pub width: u32,
-    pub height: u32,
-}
-pub const MLN_STYLE_IMAGE_FRAME_KIND_METAL: mln_style_image_frame_kind = 1;
-pub const MLN_STYLE_IMAGE_FRAME_KIND_WEB_GL: mln_style_image_frame_kind = 2;
-/// The kind of GPU texture in an mln_style_image_frame.
-pub type mln_style_image_frame_kind = u32;
-/// The texture of each kind that mln_map_update_style_images() accepts.
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub union mln_style_image_frame_data {
-    pub metal: mln_metal_style_image_frame,
-    pub web_gl: mln_web_gl_style_image_frame,
-}
-/** A GPU texture holding frames for one or more dynamic style images, for
- mln_map_update_style_images(): one kind of texture, and its description.*/
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub struct mln_style_image_frame {
-    pub size: u32,
-    pub kind: mln_style_image_frame_kind,
-    pub data: mln_style_image_frame_data,
-}
 /** Tells the caller that work is ready for it.
 
  One call can stand for several pieces of ready work, so take all of it each
@@ -2644,823 +2411,16 @@ pub struct mln_wake {
     pub release_user_data: mln_user_data_release,
     pub queue: mln_delivery_queue,
 }
-/// Options for mln_delivery_queue_create().
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_delivery_queue_options {
-    pub size: u32,
-    /** Tells the caller when the empty queue gains calls. Dispatch the queue after
- each wake.*/
-    pub wake: mln_wake,
-    /** Frees `user_data` when queue disposal prevents an accepted registration's
- release or an accepted completion's callback from running. This includes
- completions without a release function. Null leaves that data unreleased.
+/** A handle to a JavaScript object in this module instance's object table.
 
- Threads:
- Use a native function safe on any thread. The host environment may
- already be gone. Do not call into its runtime.
+ `0` names no object. Create handles with `mlnWebObjectInsert(value)`.
 
  Lifetimes:
- Runs once after the last use, possibly after disposal returns. Keep
- the function callable until then. A registration can retain its data
- indefinitely. For example, a process-wide log handler keeps its data
- until you clear or replace it.*/
-    pub release_abandoned_user_data: mln_user_data_release,
-}
-pub const MLN_RENDERED_QUERY_GEOMETRY_TYPE_POINT: mln_rendered_query_geometry_type = 1;
-pub const MLN_RENDERED_QUERY_GEOMETRY_TYPE_BOX: mln_rendered_query_geometry_type = 2;
-pub const MLN_RENDERED_QUERY_GEOMETRY_TYPE_LINE_STRING: mln_rendered_query_geometry_type = 3;
-/// The shape of the screen area that a rendered feature query covers.
-pub type mln_rendered_query_geometry_type = u32;
-/// A rectangle of the screen, from its `min` corner to its `max` corner.
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_screen_box {
-    pub min: mln_screen_point,
-    pub max: mln_screen_point,
-}
-/// A line through points on the screen.
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_screen_line_string {
-    pub points: *const mln_screen_point,
-    pub point_count: usize,
-}
-/// The point, box, or line of a rendered feature query.
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub union mln_rendered_query_geometry_data {
-    pub point: mln_screen_point,
-    pub box_: mln_screen_box,
-    pub line_string: mln_screen_line_string,
-}
-/// The screen area that a rendered feature query covers.
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub struct mln_rendered_query_geometry {
-    pub size: u32,
-    pub type_: mln_rendered_query_geometry_type,
-    pub data: mln_rendered_query_geometry_data,
-}
-pub const MLN_RENDERED_FEATURE_QUERY_OPTION_LAYER_IDS: mln_rendered_feature_query_option_field = 1;
-/// The fields that mln_rendered_feature_query_options sets.
-pub type mln_rendered_feature_query_option_field = u32;
-/// A set of mln_rendered_feature_query_option_field bits.
-pub type mln_rendered_feature_query_option_fields = u32;
-/// Options for a rendered feature query.
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_rendered_feature_query_options {
-    pub size: u32,
-    pub fields: mln_rendered_feature_query_option_fields,
-    /// The layers to query. Without them, the query covers every layer.
-    pub layer_ids: *const mln_buffer_view,
-    pub layer_id_count: usize,
-    /** A [filter](https://maplibre.org/maplibre-style-spec/expressions/) that
- each feature must match. Empty matches every feature.*/
-    pub filter: mln_buffer_view,
-}
-pub const MLN_SOURCE_FEATURE_QUERY_OPTION_SOURCE_LAYER_IDS: mln_source_feature_query_option_field = 1;
-/// The fields that mln_source_feature_query_options sets.
-pub type mln_source_feature_query_option_field = u32;
-/// A set of mln_source_feature_query_option_field bits.
-pub type mln_source_feature_query_option_fields = u32;
-/// Options for a source feature query.
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_source_feature_query_options {
-    pub size: u32,
-    pub fields: mln_source_feature_query_option_fields,
-    /** The source layers to query. A vector source finds features only in the
- source layers named here.*/
-    pub source_layer_ids: *const mln_buffer_view,
-    pub source_layer_id_count: usize,
-    /** A [filter](https://maplibre.org/maplibre-style-spec/expressions/) that
- each feature must match. Empty matches every feature.*/
-    pub filter: mln_buffer_view,
-}
-/// A feature that a rendered feature query found.
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_rendered_feature {
-    /// The feature, as a GeoJSON feature.
-    pub feature: mln_buffer_view,
-    /// The layer that drew the feature.
-    pub layer_id: mln_buffer_view,
-    pub source_id: mln_buffer_view,
-    /// The feature's source layer, or empty when its source has none.
-    pub source_layer_id: mln_buffer_view,
-    /// The feature's state, as a JSON object.
-    pub state: mln_buffer_view,
-}
-/// A feature that a source feature query found.
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_source_feature {
-    /// The feature, as a GeoJSON feature.
-    pub feature: mln_buffer_view,
-    /// The feature's source layer, or empty when its source has none.
-    pub source_layer_id: mln_buffer_view,
-}
-/** The clusters and points that the cluster splits into at the next zoom
- level.*/
-pub const MLN_CLUSTER_FEATURE_KIND_CHILDREN: mln_cluster_feature_kind = 1;
-/// The original point features in the cluster, a page at a time.
-pub const MLN_CLUSTER_FEATURE_KIND_LEAVES: mln_cluster_feature_kind = 2;
-/// Which features of a cluster mln_map_get_cluster_features() reads.
-pub type mln_cluster_feature_kind = u32;
-/** A page of a cluster's points: it skips the first `offset` points and then
- holds up to `limit` of them, so a `limit` of 0 gives an empty page.*/
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_cluster_leaf_page {
-    pub limit: u32,
-    pub offset: u32,
-}
-/// The page of each kind of cluster features that has pages.
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub union mln_cluster_feature_selection_data {
-    pub leaves: mln_cluster_leaf_page,
-}
-/// The features of a cluster to read, for mln_map_get_cluster_features().
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub struct mln_cluster_feature_selection {
-    pub size: u32,
-    pub kind: mln_cluster_feature_kind,
-    pub data: mln_cluster_feature_selection_data,
-}
-/// The gesture's focal point: pointer position, pinch midpoint, or press.
-pub const MLN_GESTURE_ANCHOR_FOCAL_POINT: mln_gesture_anchor = 0;
-/** The camera's center, where the camera's focus places it in the visible
- area.*/
-pub const MLN_GESTURE_ANCHOR_CAMERA_CENTER: mln_gesture_anchor = 1;
-/** The point that a gesture's zoom or rotation holds in place. An
- mln_gesture_delta or mln_gesture_fling carries its own anchor instead.*/
-pub type mln_gesture_anchor = u32;
-pub const MLN_GESTURE_AXES_PAN: mln_gesture_axes_field = 1;
-pub const MLN_GESTURE_AXES_ZOOM: mln_gesture_axes_field = 2;
-pub const MLN_GESTURE_AXES_BEARING: mln_gesture_axes_field = 4;
-pub const MLN_GESTURE_AXES_PITCH: mln_gesture_axes_field = 8;
-/// The fields that mln_gesture_axes sets.
-pub type mln_gesture_axes_field = u32;
-/// A set of mln_gesture_axes_field bits.
-pub type mln_gesture_axes_fields = u32;
-/// Which camera axes gestures may drive.
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_gesture_axes {
-    pub fields: mln_gesture_axes_fields,
-    /// Whether gestures pan: drags, two fingers moving together, and deltas.
-    pub pan: bool,
-    /// Whether gestures zoom.
-    pub zoom: bool,
-    /// Whether gestures rotate bearing.
-    pub bearing: bool,
-    /// Whether gestures tilt pitch.
-    pub pitch: bool,
-}
-pub const MLN_GESTURE_DRAG_OPTION_PAN: mln_gesture_drag_option_field = 1;
-pub const MLN_GESTURE_DRAG_OPTION_ROTATE_BEARING_PER_PX: mln_gesture_drag_option_field = 2;
-pub const MLN_GESTURE_DRAG_OPTION_ROTATE_PITCH_PER_PX: mln_gesture_drag_option_field = 4;
-pub const MLN_GESTURE_DRAG_OPTION_ROTATE_ANCHOR: mln_gesture_drag_option_field = 8;
-/// The fields that mln_gesture_drag_options sets.
-pub type mln_gesture_drag_option_field = u32;
-/// A set of mln_gesture_drag_option_field bits.
-pub type mln_gesture_drag_option_fields = u32;
-/// How single-pointer drags move the camera.
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_gesture_drag_options {
-    pub fields: mln_gesture_drag_option_fields,
-    /// Whether single-pointer pan drags pan the map.
-    pub pan: bool,
-    /// Degrees of bearing per logical pixel of rightward rotate drag. Finite.
-    pub rotate_bearing_per_px: f64,
-    /** Degrees of pitch per logical pixel of downward rotate drag; negative tilts
- up as the pointer drags up. Finite.*/
-    pub rotate_pitch_per_px: f64,
-    /// Point held fixed while a rotate drag turns or tilts the map.
-    pub rotate_anchor: mln_gesture_anchor,
-}
-pub const MLN_GESTURE_PINCH_OPTION_PAN: mln_gesture_pinch_option_field = 1;
-pub const MLN_GESTURE_PINCH_OPTION_ZOOM: mln_gesture_pinch_option_field = 2;
-pub const MLN_GESTURE_PINCH_OPTION_ROTATE: mln_gesture_pinch_option_field = 4;
-pub const MLN_GESTURE_PINCH_OPTION_PITCH: mln_gesture_pinch_option_field = 8;
-pub const MLN_GESTURE_PINCH_OPTION_ROTATE_DURING_ZOOM: mln_gesture_pinch_option_field = 16;
-pub const MLN_GESTURE_PINCH_OPTION_ZOOM_ANCHOR: mln_gesture_pinch_option_field = 32;
-pub const MLN_GESTURE_PINCH_OPTION_ROTATE_ANCHOR: mln_gesture_pinch_option_field = 64;
-pub const MLN_GESTURE_PINCH_OPTION_PITCH_PER_PX: mln_gesture_pinch_option_field = 128;
-/// The fields that mln_gesture_pinch_options sets.
-pub type mln_gesture_pinch_option_field = u32;
-/// A set of mln_gesture_pinch_option_field bits.
-pub type mln_gesture_pinch_option_fields = u32;
-/// How two-pointer pinch, twist, and tilt gestures move the camera.
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_gesture_pinch_options {
-    pub fields: mln_gesture_pinch_option_fields,
-    /// Whether two fingers moving together pan the map.
-    pub pan: bool,
-    /// Whether spreading or closing two fingers zooms the map.
-    pub zoom: bool,
-    /// Whether twisting two fingers rotates the map.
-    pub rotate: bool,
-    /// Whether dragging two fingers vertically tilts the map.
-    pub pitch: bool,
-    /// When false, a pinch does not rotate once it starts zooming.
-    pub rotate_during_zoom: bool,
-    /// Point held fixed while a pinch zooms.
-    pub zoom_anchor: mln_gesture_anchor,
-    /// Point held fixed while a pinch rotates.
-    pub rotate_anchor: mln_gesture_anchor,
-    /** Degrees of pitch per logical pixel of downward two-finger drag; negative
- tilts up as fingers move up. Finite.*/
-    pub pitch_per_px: f64,
-}
-pub const MLN_GESTURE_TAP_DRAG_OPTION_ENABLED: mln_gesture_tap_drag_option_field = 1;
-pub const MLN_GESTURE_TAP_DRAG_OPTION_ZOOM_PER_PX: mln_gesture_tap_drag_option_field = 2;
-pub const MLN_GESTURE_TAP_DRAG_OPTION_ANCHOR: mln_gesture_tap_drag_option_field = 4;
-/// The fields that mln_gesture_tap_drag_options sets.
-pub type mln_gesture_tap_drag_option_field = u32;
-/// A set of mln_gesture_tap_drag_option_field bits.
-pub type mln_gesture_tap_drag_option_fields = u32;
-/// How a double-tap drag (quick zoom) zooms the camera.
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_gesture_tap_drag_options {
-    pub fields: mln_gesture_tap_drag_option_fields,
-    /// Whether a held second press after a tap zooms instead of panning.
-    pub enabled: bool,
-    /** Zoom levels per logical pixel downward; negative zooms in as the pointer
- moves up. Finite.*/
-    pub zoom_per_px: f64,
-    /// Point held fixed while zooming.
-    pub anchor: mln_gesture_anchor,
-}
-pub const MLN_GESTURE_TAP_ZOOM_OPTION_ENABLED: mln_gesture_tap_zoom_option_field = 1;
-pub const MLN_GESTURE_TAP_ZOOM_OPTION_ZOOM_LEVELS: mln_gesture_tap_zoom_option_field = 2;
-pub const MLN_GESTURE_TAP_ZOOM_OPTION_ANCHOR: mln_gesture_tap_zoom_option_field = 4;
-/// The fields that mln_gesture_tap_zoom_options sets.
-pub type mln_gesture_tap_zoom_option_field = u32;
-/// A set of mln_gesture_tap_zoom_option_field bits.
-pub type mln_gesture_tap_zoom_option_fields = u32;
-/// How a double tap or two-finger tap zooms the camera.
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_gesture_tap_zoom_options {
-    pub fields: mln_gesture_tap_zoom_option_fields,
-    /** Whether the tap zooms the camera. When false, the tap still reports its
- event for the host to handle.*/
-    pub enabled: bool,
-    /// Zoom levels added on tap; negative zooms out. Finite.
-    pub zoom_levels: f64,
-    /// Point held fixed while zooming.
-    pub anchor: mln_gesture_anchor,
-}
-pub const MLN_GESTURE_BOX_ZOOM_OPTION_ENABLED: mln_gesture_box_zoom_option_field = 1;
-pub const MLN_GESTURE_BOX_ZOOM_OPTION_DURATION_MS: mln_gesture_box_zoom_option_field = 2;
-/// The fields that mln_gesture_box_zoom_options sets.
-pub type mln_gesture_box_zoom_option_field = u32;
-/// A set of mln_gesture_box_zoom_option_field bits.
-pub type mln_gesture_box_zoom_option_fields = u32;
-/// How a box-zoom drag zooms the camera.
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_gesture_box_zoom_options {
-    pub fields: mln_gesture_box_zoom_option_fields,
-    /// Whether box-zoom drags draw a box and zoom to it on release.
-    pub enabled: bool,
-    /// Ease duration in milliseconds; zero jumps immediately. Not negative.
-    pub duration_ms: f64,
-}
-pub const MLN_GESTURE_DELTA_OPTION_STEP_DURATION_MS: mln_gesture_delta_option_field = 1;
-pub const MLN_GESTURE_DELTA_OPTION_MAX_STEP_ZOOM: mln_gesture_delta_option_field = 2;
-pub const MLN_GESTURE_DELTA_OPTION_IDLE_MS: mln_gesture_delta_option_field = 4;
-/// The fields that mln_gesture_delta_options sets.
-pub type mln_gesture_delta_option_field = u32;
-/// A set of mln_gesture_delta_option_field bits.
-pub type mln_gesture_delta_option_fields = u32;
-/** How discrete and continuous deltas ease and idle. Each delta holds the
- anchor it carries.*/
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_gesture_delta_options {
-    pub fields: mln_gesture_delta_option_fields,
-    /** Ease duration for discrete deltas in milliseconds; zero applies the full
- delta immediately within the zoom range without stepping across frames.*/
-    pub step_duration_ms: f64,
-    /** Maximum zoom levels applied in one step for continuous deltas and eased
- discrete steps; not applied to immediate discrete deltas when
- `step_duration_ms` is zero. Finite and at least 1e-6.*/
-    pub max_step_zoom: f64,
-    /** Milliseconds after the last delta input and ease before the delta gesture
- ends. Not negative.*/
-    pub idle_ms: f64,
-}
-/// Per-gesture recognition and mapping rules.
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_gesture_behavior_options {
-    pub drag: mln_gesture_drag_options,
-    pub pinch: mln_gesture_pinch_options,
-    pub tap_drag: mln_gesture_tap_drag_options,
-    pub double_tap: mln_gesture_tap_zoom_options,
-    pub two_finger_tap: mln_gesture_tap_zoom_options,
-    pub box_zoom: mln_gesture_box_zoom_options,
-    pub deltas: mln_gesture_delta_options,
-}
-pub const MLN_GESTURE_METRIC_TOUCH_SLOP: mln_gesture_metric_field = 1;
-pub const MLN_GESTURE_METRIC_POINTER_SLOP: mln_gesture_metric_field = 2;
-pub const MLN_GESTURE_METRIC_DOUBLE_TAP_SLOP: mln_gesture_metric_field = 4;
-pub const MLN_GESTURE_METRIC_DOUBLE_TAP_INTERVAL_MS: mln_gesture_metric_field = 8;
-pub const MLN_GESTURE_METRIC_LONG_PRESS_MS: mln_gesture_metric_field = 16;
-pub const MLN_GESTURE_METRIC_PINCH_ZOOM_THRESHOLD: mln_gesture_metric_field = 32;
-pub const MLN_GESTURE_METRIC_PINCH_ROTATE_THRESHOLD: mln_gesture_metric_field = 64;
-pub const MLN_GESTURE_METRIC_PINCH_PITCH_SLOP: mln_gesture_metric_field = 128;
-/// The fields that mln_gesture_metrics sets.
-pub type mln_gesture_metric_field = u32;
-/// A set of mln_gesture_metric_field bits.
-pub type mln_gesture_metric_fields = u32;
-/** Platform and accessibility metrics: slops, timeouts, and multi-touch
- recognition thresholds. Distances are in logical pixels and times in
- milliseconds.*/
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_gesture_metrics {
-    pub fields: mln_gesture_metric_fields,
-    /** How far a touch or pen gesture may move before a drag, tap-drag, or
- two-finger transform starts. Not negative.*/
-    pub touch_slop: f64,
-    /// How far a mouse press may move before a drag starts. Not negative.
-    pub pointer_slop: f64,
-    /** Maximum distance between taps of a double tap or travel of a two-finger
- tap.*/
-    pub double_tap_slop: f64,
-    /** Maximum time between the two taps of a double tap or fingers of a
- two-finger tap.*/
-    pub double_tap_interval_ms: f64,
-    /// How long a press stays still to become a long press. Positive.
-    pub long_press_ms: f64,
-    /// Zoom levels a pinch spreads or closes before zooming starts. Not negative.
-    pub pinch_zoom_threshold: f64,
-    /// Arc pixels a twist travels before rotating starts. Not negative.
-    pub pinch_rotate_threshold: f64,
-    /** Pixels both fingers move before two-finger pitch vs pinch is decided. Not
- negative.*/
-    pub pinch_pitch_slop: f64,
-}
-/** How a gesture recognizer maps input to camera axes, interprets gestures, and
- applies platform metrics.
-
- Settings whose bits aren't set keep their values. A new recognizer enables
- every axis; camera motion feel (mln_camera_momentum, mln_camera_detents, and
- mln_camera_notches) is configured on the map through
- mln_map_options.
-
- Single-pointer drags pan, rotate at 0.5 degrees per pixel right and tilt at
- -0.5 degrees per pixel down around the camera center, and box-zoom over
- 500 ms. Two-finger pinches pan, zoom, rotate (including during zoom), and
- tilt at -0.5 degrees per pixel down, anchoring zoom and rotation at the
- midpoint. A double tap zooms in 1 level and a two-finger tap out 1 level
- around the focal point; a double-tap drag zooms in 1/128 level per logical
- pixel down around the camera center. Discrete deltas ease over 200 ms (at
- most 1 level per step) and idle after 200 ms. Default metrics are 8 px touch
- slop, 3 px pointer slop, 40 px double-tap slop, 300 ms double-tap interval,
- 500 ms long press, 0.1 level pinch zoom threshold, 25 px pinch rotate
- threshold, and 2 px pinch pitch slop.
- mln_gesture_resolve_options() reports every setting that options give.*/
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_gesture_options {
-    pub size: u32,
-    pub axes: mln_gesture_axes,
-    pub gestures: mln_gesture_behavior_options,
-    pub metrics: mln_gesture_metrics,
-}
-/** Which camera axes gestures may drive.
-
- Its members mean the same as those of mln_gesture_axes.*/
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_gesture_axes_settings {
-    pub pan: bool,
-    pub zoom: bool,
-    pub bearing: bool,
-    pub pitch: bool,
-}
-/** All the settings of single-pointer drags.
-
- Its members mean the same as those of mln_gesture_drag_options.*/
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_gesture_drag_settings {
-    pub pan: bool,
-    pub rotate_bearing_per_px: f64,
-    pub rotate_pitch_per_px: f64,
-    pub rotate_anchor: mln_gesture_anchor,
-}
-/** All the settings of two-pointer gestures.
-
- Its members mean the same as those of mln_gesture_pinch_options.*/
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_gesture_pinch_settings {
-    pub pan: bool,
-    pub zoom: bool,
-    pub rotate: bool,
-    pub pitch: bool,
-    pub rotate_during_zoom: bool,
-    pub zoom_anchor: mln_gesture_anchor,
-    pub rotate_anchor: mln_gesture_anchor,
-    pub pitch_per_px: f64,
-}
-/** All the settings of a double-tap drag.
-
- Its members mean the same as those of mln_gesture_tap_drag_options.*/
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_gesture_tap_drag_settings {
-    pub enabled: bool,
-    pub zoom_per_px: f64,
-    pub anchor: mln_gesture_anchor,
-}
-/** All the settings of a tap that zooms.
-
- Its members mean the same as those of mln_gesture_tap_zoom_options.*/
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_gesture_tap_zoom_settings {
-    pub enabled: bool,
-    pub zoom_levels: f64,
-    pub anchor: mln_gesture_anchor,
-}
-/** All the settings of a box-zoom drag.
-
- Its members mean the same as those of mln_gesture_box_zoom_options.*/
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_gesture_box_zoom_settings {
-    pub enabled: bool,
-    pub duration_ms: f64,
-}
-/** All the settings of deltas.
-
- Its members mean the same as those of mln_gesture_delta_options.*/
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_gesture_delta_settings {
-    pub step_duration_ms: f64,
-    pub max_step_zoom: f64,
-    pub idle_ms: f64,
-}
-/// All the settings of each gesture.
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_gesture_behavior_settings {
-    pub drag: mln_gesture_drag_settings,
-    pub pinch: mln_gesture_pinch_settings,
-    pub tap_drag: mln_gesture_tap_drag_settings,
-    pub double_tap: mln_gesture_tap_zoom_settings,
-    pub two_finger_tap: mln_gesture_tap_zoom_settings,
-    pub box_zoom: mln_gesture_box_zoom_settings,
-    pub deltas: mln_gesture_delta_settings,
-}
-/** All the platform and accessibility metrics.
-
- Its members mean the same as those of mln_gesture_metrics.*/
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_gesture_metric_settings {
-    pub touch_slop: f64,
-    pub pointer_slop: f64,
-    pub double_tap_slop: f64,
-    pub double_tap_interval_ms: f64,
-    pub long_press_ms: f64,
-    pub pinch_zoom_threshold: f64,
-    pub pinch_rotate_threshold: f64,
-    pub pinch_pitch_slop: f64,
-}
-/** All the settings of a gesture recognizer, as mln_gesture_resolve_options()
- reports them.
-
- Its members mean the same as those of mln_gesture_options.*/
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_gesture_settings {
-    pub size: u32,
-    pub axes: mln_gesture_axes_settings,
-    pub gestures: mln_gesture_behavior_settings,
-    pub metrics: mln_gesture_metric_settings,
-}
-pub const MLN_POINTER_KIND_MOUSE: mln_pointer_kind = 0;
-/// Touches use `touch_slop` and may track multiple simultaneous pointers.
-pub const MLN_POINTER_KIND_TOUCH: mln_pointer_kind = 1;
-/// Touches use `touch_slop` and may track multiple simultaneous pointers.
-pub const MLN_POINTER_KIND_PEN: mln_pointer_kind = 2;
-/// What kind of device a pointer is.
-pub type mln_pointer_kind = u32;
-/// Pans the map, unless held modes override it.
-pub const MLN_GESTURE_DRAG_PAN: mln_gesture_drag_action = 0;
-/** Never starts a single-pointer drag; taps, long presses, and any gestures
- opted into via mln_gesture_pointer_flags (pinch, double-tap drag) still
- run.*/
-pub const MLN_GESTURE_DRAG_NONE: mln_gesture_drag_action = 1;
-/// Sideways turns the map and up and down tilts it.
-pub const MLN_GESTURE_DRAG_ROTATE: mln_gesture_drag_action = 2;
-/// Draws a box that the map zooms to when the pointer lifts.
-pub const MLN_GESTURE_DRAG_BOX_ZOOM: mln_gesture_drag_action = 3;
-/** Holds the drag when the pointer crosses its slop and reports
- MLN_GESTURE_EVENT_DRAG_PENDING until the host sends
- MLN_GESTURE_INPUT_DRAG_DECISION (which may also arrive before the pointer
- crosses its slop). MLN_GESTURE_POINTER_ALLOW_TAP_DRAG still takes
- precedence over `drag_action`. Assign each deferred press a fresh pointer
- `id` while an earlier press's decision may still arrive.*/
-pub const MLN_GESTURE_DRAG_DEFER: mln_gesture_drag_action = 4;
-/// What a single-pointer drag does once the pointer crosses its slop.
-pub type mln_gesture_drag_action = u32;
-/// May join a two-pointer pinch, twist, or tilt (independent of drag_action).
-pub const MLN_GESTURE_POINTER_ALLOW_PINCH: mln_gesture_pointer_flag = 1;
-/** May start a double-tap drag (quick zoom) when pressed right after a tap
- (takes precedence over drag_action, including MLN_GESTURE_DRAG_NONE).*/
-pub const MLN_GESTURE_POINTER_ALLOW_TAP_DRAG: mln_gesture_pointer_flag = 2;
-/// A double tap by this pointer zooms out instead of in.
-pub const MLN_GESTURE_POINTER_ZOOM_OUT: mln_gesture_pointer_flag = 4;
-/// Per-pointer gesture capabilities on MLN_GESTURE_INPUT_POINTER_DOWN.
-pub type mln_gesture_pointer_flag = u32;
-/// A set of mln_gesture_pointer_flag bits.
-pub type mln_gesture_pointer_flags = u32;
-/// Sideways turns the map and up and down tilts it.
-pub const MLN_GESTURE_MODE_ROTATE: mln_gesture_mode = 1;
-/// Draws a box that the map zooms to when the pointer lifts.
-pub const MLN_GESTURE_MODE_BOX_ZOOM: mln_gesture_mode = 2;
-/// A double tap zooms out instead of in.
-pub const MLN_GESTURE_MODE_ZOOM_OUT: mln_gesture_mode = 4;
-/** What held keys select for MLN_GESTURE_DRAG_PAN drags and double taps
- (MLN_GESTURE_INPUT_MODES). A drag reads the modes when it crosses slop (or
- when MLN_GESTURE_INPUT_DRAG_DECISION resolves a pending drag to
- MLN_GESTURE_DRAG_PAN) and keeps them until it ends, and a double tap when it
- lifts; rotating wins over a box zoom.*/
-pub type mln_gesture_mode = u32;
-/// A set of mln_gesture_mode bits.
-pub type mln_gesture_modes = u32;
-pub const MLN_GESTURE_INPUT_POINTER_DOWN: mln_gesture_input_type = 1;
-pub const MLN_GESTURE_INPUT_POINTER_MOVE: mln_gesture_input_type = 2;
-pub const MLN_GESTURE_INPUT_POINTER_UP: mln_gesture_input_type = 3;
-/** The platform or the host took the pointer away, as on a system gesture,
- lost capture, or Escape during a box zoom: no tap and no glide.*/
-pub const MLN_GESTURE_INPUT_POINTER_CANCEL: mln_gesture_input_type = 4;
-/// The modes that held keys select, for every pointer.
-pub const MLN_GESTURE_INPUT_MODES: mln_gesture_input_type = 5;
-/// The modes that held keys select, for every pointer.
-pub const MLN_GESTURE_INPUT_DELTA: mln_gesture_input_type = 6;
-/// The modes that held keys select, for every pointer.
-pub const MLN_GESTURE_INPUT_DELTA_END: mln_gesture_input_type = 7;
-/** The platform took the deltas under way away: nothing continues, and the
- camera's animations stop. During a pointer gesture it does nothing.*/
-pub const MLN_GESTURE_INPUT_DELTA_CANCEL: mln_gesture_input_type = 8;
-/** Resolves a pointer's MLN_GESTURE_DRAG_DEFER with a concrete drag action,
- before slop is crossed or in response to MLN_GESTURE_EVENT_DRAG_PENDING.
- Ignored when the pointer is no longer waiting on a decision.*/
-pub const MLN_GESTURE_INPUT_DRAG_DECISION: mln_gesture_input_type = 9;
-/** Confirms a pending tap immediately, reporting MLN_GESTURE_EVENT_SINGLE_TAP
- now instead of waiting for metrics.double_tap_interval_ms and preventing a
- later press from pairing with it. Ignored when that tap is no longer
- pending.*/
-pub const MLN_GESTURE_INPUT_CONFIRM_TAP: mln_gesture_input_type = 10;
-/** Times long presses and single taps, advances discrete deltas, and ends
- idle deltas. Follow the last result's `next_tick` to send a tick on the
- next display frame or at the requested time with a frame or a timer.
- A tick at any other time does no harm.*/
-pub const MLN_GESTURE_INPUT_TICK: mln_gesture_input_type = 11;
-/// The kind of an mln_gesture_input.
-pub type mln_gesture_input_type = u32;
-/** A pointer went down. The host sends no pointer whose buttons mean nothing,
- such as a mouse's middle button.*/
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_gesture_pointer_down {
-    pub id: u32,
-    pub kind: mln_pointer_kind,
-    pub position: mln_screen_point,
-    pub drag_action: mln_gesture_drag_action,
-    pub flags: mln_gesture_pointer_flags,
-}
-/// A pointer moved, went up, or was taken away.
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_gesture_pointer {
-    pub id: u32,
-    /// Unused for MLN_GESTURE_INPUT_POINTER_CANCEL.
-    pub position: mln_screen_point,
-}
-/** Camera movement from anything but a pointer, such as a wheel, a trackpad
- scroll, a dial, a crown, keys, buttons, or a pinch or a pan that the
- platform recognized, which the host converts into camera units. Zooms and
- turns hold `anchor` in place when `has_anchor` is true, or the camera's
- center when false. A platform pinch that scales by `s` and turns its fingers
- `r` degrees clockwise is a zoom of log2(`s`) and a bearing of -`r` around
- its center.
-
- A continuous delta, such as a trackpad scroll or a platform pinch, applies
- at once. A discrete one, such as a wheel detent or a key press, eases, and a
- quick run of them merges into one ease that speeds up. Deltas are one
- gesture until they idle, or until MLN_GESTURE_INPUT_DELTA_END or
- MLN_GESTURE_INPUT_DELTA_CANCEL ends them. During a pointer gesture they join
- it, and a pointer that goes down takes over from them. The recommended
- amounts are a third of a level per wheel detent, 1/300 of a level per pixel
- of trackpad scrolling, and, for keys, 100 logical pixels of pan, a level of
- zoom, 15 degrees of bearing, and 10 of pitch.*/
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_gesture_delta {
-    /** Whether `anchor` holds a screen point; false anchors at the camera's
- center.*/
-    pub has_anchor: bool,
-    pub anchor: mln_screen_point,
-    pub discrete: bool,
-    /// How far the map's content moves on the screen, in logical pixels.
-    pub pan: mln_screen_point,
-    /// Zoom levels to add.
-    pub zoom: f64,
-    /// Degrees to turn clockwise.
-    pub bearing: f64,
-    /// Degrees to tilt.
-    pub pitch: f64,
-}
-/** The speeds of a release that the platform measured, per second in
- mln_gesture_delta's units. Zooms and turns hold `anchor` in place when
- `has_anchor` is true, or the camera's center when false.*/
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_gesture_fling {
-    /** Whether `anchor` holds a screen point; false anchors at the camera's
- center.*/
-    pub has_anchor: bool,
-    pub anchor: mln_screen_point,
-    /// Logical pixels per second that the map's content moves on the screen.
-    pub pan: mln_screen_point,
-    /// Zoom levels per second.
-    pub zoom: f64,
-    /// Degrees per second of bearing, clockwise.
-    pub bearing: f64,
-    /// Degrees per second of pitch.
-    pub pitch: f64,
-}
-/** The platform ended the deltas under way, as when the fingers of a pinch or a
- pan it recognized lift. They glide on at `fling`, or without one at the
- speed their continuous deltas had over their last 100 ms, by the map's
- configured momentum. With no deltas under way, a fling starts and releases a
- gesture of its own, such as an Android Auto fling. Discrete deltas still
- easing finish their ease. During a pointer gesture it does nothing.*/
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_gesture_delta_end {
-    /// Whether `fling` holds the platform's speeds.
-    pub has_fling: bool,
-    pub fling: mln_gesture_fling,
-}
-/** The host's decision for a pointer pressed with MLN_GESTURE_DRAG_DEFER.
-
- `drag_action` must not be MLN_GESTURE_DRAG_DEFER. Decisions match by pointer
- `id`, so do not reuse an `id` across deferred presses while an earlier
- decision may still arrive. When it resolves a pending drag to pan or rotate,
- the map catches up from where the pointer went down and keeps the pointer's
- recent velocity for momentum.*/
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_gesture_drag_decision {
-    pub id: u32,
-    pub drag_action: mln_gesture_drag_action,
-}
-/** Confirms a pending tap by pointer `id` as an MLN_GESTURE_EVENT_SINGLE_TAP
- now, so later presses do not pair with it into a double tap or double-tap
- drag. Confirmations match by pointer `id`, so do not reuse an `id` across
- taps while an earlier tap's confirmation may still arrive.*/
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_gesture_confirm_tap {
-    pub id: u32,
-}
-/// The input of an mln_gesture_input.
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub union mln_gesture_input_data {
-    pub pointer_down: mln_gesture_pointer_down,
-    pub pointer_move: mln_gesture_pointer,
-    pub pointer_up: mln_gesture_pointer,
-    pub pointer_cancel: mln_gesture_pointer,
-    pub modes: mln_gesture_modes,
-    pub delta: mln_gesture_delta,
-    pub delta_end: mln_gesture_delta_end,
-    pub drag_decision: mln_gesture_drag_decision,
-    pub confirm_tap: mln_gesture_confirm_tap,
-}
-/** One input, in logical pixels from the map's top-left corner.
-
- When the view loses focus, the host cancels the pointers it sent and sends
- empty modes.*/
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub struct mln_gesture_input {
-    pub size: u32,
-    pub type_: mln_gesture_input_type,
-    pub data: mln_gesture_input_data,
-}
-/** A pointer pressed and lifted without moving the map, before a long press.
- Reported immediately on lift, including for each tap of a double tap.*/
-pub const MLN_GESTURE_EVENT_TAP: mln_gesture_event_type = 1;
-/// The second tap of a double tap.
-pub const MLN_GESTURE_EVENT_DOUBLE_TAP: mln_gesture_event_type = 2;
-/// Two fingers tapped together.
-pub const MLN_GESTURE_EVENT_TWO_FINGER_TAP: mln_gesture_event_type = 3;
-/** A pointer stayed pressed and still for the long-press timeout. Its lift
- makes no tap. The recognizer reports it on an MLN_GESTURE_INPUT_TICK while
- the pointer is down, or on its lift without a tick in time.*/
-pub const MLN_GESTURE_EVENT_LONG_PRESS: mln_gesture_event_type = 4;
-/** A tap confirmed not to be the first tap of a double tap or double-tap
- drag, once metrics.double_tap_interval_ms elapses (or immediately on lift
- when that interval is zero, when the host sends
- MLN_GESTURE_INPUT_CONFIRM_TAP, or when a later press cannot pair with it).*/
-pub const MLN_GESTURE_EVENT_SINGLE_TAP: mln_gesture_event_type = 5;
-/** A pointer pressed with MLN_GESTURE_DRAG_DEFER crossed its slop and waits
- for MLN_GESTURE_INPUT_DRAG_DECISION, even when panning is disabled.*/
-pub const MLN_GESTURE_EVENT_DRAG_PENDING: mln_gesture_event_type = 6;
-/// The kind of an mln_gesture_event.
-pub type mln_gesture_event_type = u32;
-/// A tap, at `position`, by the pointer `id`.
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_gesture_tap {
-    /// Unused for MLN_GESTURE_EVENT_TWO_FINGER_TAP.
-    pub id: u32,
-    pub position: mln_screen_point,
-}
-/** A deferred drag that crossed its slop, waiting for
- MLN_GESTURE_INPUT_DRAG_DECISION.*/
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct mln_gesture_drag_pending {
-    pub id: u32,
-    /// Where the pointer went down.
-    pub origin: mln_screen_point,
-    /// Where the pointer was when it crossed its slop.
-    pub position: mln_screen_point,
-}
-/// The event of an mln_gesture_event.
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub union mln_gesture_event_data {
-    pub tap: mln_gesture_tap,
-    pub double_tap: mln_gesture_tap,
-    pub two_finger_tap: mln_gesture_tap,
-    pub long_press: mln_gesture_tap,
-    pub single_tap: mln_gesture_tap,
-    pub drag_pending: mln_gesture_drag_pending,
-}
-/** What a gesture means beyond moving the camera. Double taps and two-finger
- taps also zoom, as the options say.*/
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub struct mln_gesture_event {
-    pub type_: mln_gesture_event_type,
-    pub data: mln_gesture_event_data,
-}
-/// Not until the next input.
-pub const MLN_GESTURE_NEXT_TICK_NONE: mln_gesture_next_tick = 0;
-/// Every display frame while a discrete delta eases.
-pub const MLN_GESTURE_NEXT_TICK_FRAME: mln_gesture_next_tick = 1;
-/** At `next_tick_ms`, on the inputs' clock: when a press becomes a long
- press, a pending tap confirms as a single tap, or idle deltas end.*/
-pub const MLN_GESTURE_NEXT_TICK_AT: mln_gesture_next_tick = 2;
-/// When a gesture recognizer next needs an MLN_GESTURE_INPUT_TICK.
-pub type mln_gesture_next_tick = u32;
-/// What an input did.
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub struct mln_gesture_result {
-    pub size: u32,
-    /** Whether the recognizer used the input, so the host stops the platform's
- default for it. Ticks report false.*/
-    pub handled: bool,
-    pub next_tick: mln_gesture_next_tick,
-    /// For MLN_GESTURE_NEXT_TICK_AT.
-    pub next_tick_ms: f64,
-    /** Whether a box-zoom drag is drawing `box_zoom`, which the host shows, in
- logical pixels corner to corner.*/
-    pub box_zoom_active: bool,
-    pub box_zoom: mln_screen_box,
-    /// The events that this input reported, in order.
-    pub event_count: usize,
-    pub events: [mln_gesture_event; 4usize],
-    /** Whether a pointer gesture has crossed its thresholds and is actively
- driving the camera or a box zoom. False while pointers remain within slop,
- wait on MLN_GESTURE_INPUT_DRAG_DECISION, or have no enabled gesture, so
- hosts can wait until the map claims the gesture before consuming pointer
- moves or taking focus.*/
-    pub pointer_gesture_active: bool,
-}
+ Valid only in the instance that created it. Functions that take a handle
+ retain their own reference before returning, so you may release the handle
+ right after the call. Handles given by the library stay valid until their
+ owner is released or the callback returns; don't release them.*/
+pub type mln_web_object = u32;
 /// A Vulkan non-dispatchable handle, such as a `VkImage`, as an integer.
 pub type mln_vulkan_non_dispatchable_handle = u64;
 /// A library thread.
@@ -4357,6 +3317,1169 @@ pub struct mln_frame_pacing_options {
  screen, as `windowScene:didUpdateEffectiveGeometry:` reports.*/
     pub view: *mut ::core::ffi::c_void,
 }
+/// A range of image pixels, from `from` to `to`, that stretches to fit text.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_image_stretch {
+    pub from: f32,
+    pub to: f32,
+}
+/// The area of an image, in image pixels, that text fits inside.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_image_content {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+pub const MLN_STYLE_IMAGE_TEXT_FIT_STRETCH_OR_SHRINK: mln_style_image_text_fit = 0;
+pub const MLN_STYLE_IMAGE_TEXT_FIT_STRETCH_ONLY: mln_style_image_text_fit = 1;
+pub const MLN_STYLE_IMAGE_TEXT_FIT_PROPORTIONAL: mln_style_image_text_fit = 2;
+/// How an image stretches to fit text along one axis.
+pub type mln_style_image_text_fit = u32;
+pub const MLN_STYLE_LAYER_VISIBILITY_VISIBLE: mln_style_layer_visibility = 0;
+pub const MLN_STYLE_LAYER_VISIBILITY_NONE: mln_style_layer_visibility = 1;
+/// Whether a layer shows.
+pub type mln_style_layer_visibility = u32;
+pub const MLN_STYLE_SOURCE_OPTION_VOLATILE: mln_style_source_option_field = 1;
+pub const MLN_STYLE_SOURCE_OPTION_SYNCHRONOUS_TILING: mln_style_source_option_field = 2;
+/// The fields that mln_style_source_options sets.
+pub type mln_style_source_option_field = u32;
+/// A set of mln_style_source_option_field bits.
+pub type mln_style_source_option_fields = u32;
+pub const MLN_IMAGE_SOURCE_OPTION_COORDINATES: mln_image_source_option_field = 1;
+pub const MLN_IMAGE_SOURCE_OPTION_URL: mln_image_source_option_field = 2;
+pub const MLN_IMAGE_SOURCE_OPTION_IMAGE: mln_image_source_option_field = 4;
+/// The fields that mln_image_source_options sets.
+pub type mln_image_source_option_field = u32;
+/// A set of mln_image_source_option_field bits.
+pub type mln_image_source_option_fields = u32;
+pub const MLN_STYLE_IMAGE_OPTION_PIXEL_RATIO: mln_style_image_option_field = 1;
+pub const MLN_STYLE_IMAGE_OPTION_SDF: mln_style_image_option_field = 2;
+pub const MLN_STYLE_IMAGE_OPTION_STRETCH_X: mln_style_image_option_field = 4;
+pub const MLN_STYLE_IMAGE_OPTION_STRETCH_Y: mln_style_image_option_field = 8;
+pub const MLN_STYLE_IMAGE_OPTION_CONTENT: mln_style_image_option_field = 16;
+pub const MLN_STYLE_IMAGE_OPTION_TEXT_FIT_WIDTH: mln_style_image_option_field = 32;
+pub const MLN_STYLE_IMAGE_OPTION_TEXT_FIT_HEIGHT: mln_style_image_option_field = 64;
+pub const MLN_STYLE_IMAGE_OPTION_KEEP_UNUSED: mln_style_image_option_field = 128;
+/// The fields that mln_style_image_options sets.
+pub type mln_style_image_option_field = u32;
+/// A set of mln_style_image_option_field bits.
+pub type mln_style_image_option_fields = u32;
+pub const MLN_STYLE_IMAGE_INFO_CONTENT: mln_style_image_info_field = 1;
+pub const MLN_STYLE_IMAGE_INFO_TEXT_FIT_WIDTH: mln_style_image_info_field = 2;
+pub const MLN_STYLE_IMAGE_INFO_TEXT_FIT_HEIGHT: mln_style_image_info_field = 4;
+/// The fields that mln_style_image_info sets.
+pub type mln_style_image_info_field = u32;
+/// A set of mln_style_image_info_field bits.
+pub type mln_style_image_info_fields = u32;
+/** Settings of a source that change while the style holds it, for
+ mln_map_set_style_source_options().*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_style_source_options {
+    pub size: u32,
+    pub fields: mln_style_source_option_fields,
+    /** Keeps the source's tiles out of the persistent cache. The setting replaces
+ the `volatile` member of the source's JSON.*/
+    pub is_volatile: bool,
+    /** Makes a GeoJSON source build its tiles while the map renders, instead of
+ in the background, so new data shows in the next frame. The setting
+ replaces the `synchronousUpdate` member of the source's JSON.*/
+    pub synchronous_tiling: bool,
+}
+/// A layer in the map's style.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_style_layer_info {
+    pub id: mln_buffer_view,
+    /** The layer's [type](https://maplibre.org/maplibre-style-spec/layers/#type),
+ such as `fill`.*/
+    pub type_: mln_buffer_view,
+    pub source_id: mln_buffer_view,
+    pub source_layer: mln_buffer_view,
+    /** The zoom level where the layer starts to show, or negative infinity when
+ the layer doesn't set one.*/
+    pub min_zoom: f64,
+    /** The zoom level where the layer stops showing, or infinity when the layer
+ doesn't set one.*/
+    pub max_zoom: f64,
+    pub visibility: mln_style_layer_visibility,
+}
+/// A tile's zoom level `z`, column `x`, and row `y`, with row 0 at the north.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_canonical_tile_id {
+    pub z: u32,
+    pub x: u32,
+    pub y: u32,
+}
+/// An image of 8-bit RGBA pixels whose colors are multiplied by their alpha.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_premultiplied_rgba8_image {
+    pub size: u32,
+    pub width: u32,
+    pub height: u32,
+    /** The number of bytes from the start of one row to the start of the next, at
+ least `width` * 4.*/
+    pub stride: u32,
+    /// The rows of pixels, `stride` bytes apart, from the top row down.
+    pub pixels: *const u8,
+    pub byte_length: usize,
+}
+/** Changes to an image source, for mln_map_update_image_source(): its corners,
+ and its image, from a URL or from pixels.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_image_source_options {
+    pub size: u32,
+    pub fields: mln_image_source_option_fields,
+    /// The image's four corners, clockwise from the top left.
+    pub coordinates: *const mln_lat_lng,
+    pub coordinate_count: usize,
+    /// A URL that the source loads its image from.
+    pub url: mln_buffer_view,
+    /// The source's image, which the source shows instead of a URL's.
+    pub image: mln_premultiplied_rgba8_image,
+}
+/** Options for a style image, as the
+ [sprite](https://maplibre.org/maplibre-style-spec/sprite/) spec describes
+ them.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_style_image_options {
+    pub size: u32,
+    pub fields: mln_style_image_option_fields,
+    /// The ranges of columns that stretch, in increasing order without overlap.
+    pub stretch_x: *const mln_image_stretch,
+    pub stretch_x_count: usize,
+    /// The ranges of rows that stretch, in increasing order without overlap.
+    pub stretch_y: *const mln_image_stretch,
+    pub stretch_y_count: usize,
+    pub content: mln_image_content,
+    pub text_fit_width: mln_style_image_text_fit,
+    pub text_fit_height: mln_style_image_text_fit,
+    pub pixel_ratio: f32,
+    pub sdf: bool,
+    /** Keeps the image after no layer uses it. Without this, the map can remove
+ an image that it asked for through
+ MLN_RUNTIME_EVENT_MAP_STYLE_IMAGE_MISSING.*/
+    pub keep_unused: bool,
+}
+/// An image in the map's style.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_style_image_info {
+    pub width: u32,
+    pub height: u32,
+    pub fields: mln_style_image_info_fields,
+    /** The premultiplied RGBA pixels, in rows of `width` * 4 bytes, from the top
+ row down. Empty when `dynamic` is true.*/
+    pub pixels: mln_buffer_view,
+    pub stretch_x: *const mln_image_stretch,
+    pub stretch_x_count: usize,
+    pub stretch_y: *const mln_image_stretch,
+    pub stretch_y_count: usize,
+    pub content: mln_image_content,
+    pub text_fit_width: mln_style_image_text_fit,
+    pub text_fit_height: mln_style_image_text_fit,
+    pub pixel_ratio: f32,
+    pub sdf: bool,
+    pub keep_unused: bool,
+    /// Whether frames are published independently of style updates.
+    pub dynamic: bool,
+}
+/// A dynamic style image registered with mln_map_set_dynamic_style_image().
+pub const MLN_DYNAMIC_IMAGE_TARGET_KIND_STYLE_IMAGE: mln_dynamic_image_target_kind = 1;
+/** An empty image source (one with no `url` or static image), updated in
+ place without reloading the source.*/
+pub const MLN_DYNAMIC_IMAGE_TARGET_KIND_IMAGE_SOURCE: mln_dynamic_image_target_kind = 2;
+/** Whether a region of an mln_gpu_image_frame updates a dynamic style image or
+ an empty image source.*/
+pub type mln_dynamic_image_target_kind = u32;
+/// One target and source rectangle inside an mln_gpu_image_frame.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_dynamic_image_region {
+    pub kind: mln_dynamic_image_target_kind,
+    /// The style image ID or image source ID.
+    pub id: mln_buffer_view,
+    /// The rectangle's left edge, in pixels from the texture's left.
+    pub x: u32,
+    /// The rectangle's top edge, in pixels from the texture's top row.
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+/** Notifies the host that no renderer can read a published GPU texture again,
+ so the host may write to, recycle, or destroy it.
+
+ Threads:
+ Without a `queue`, runs on a library or GPU completion thread, or on your
+ own thread during teardown. Return quickly and don't block.*/
+pub type mln_gpu_image_release_callback = ::core::option::Option<
+    unsafe extern "C" fn(user_data: *mut ::core::ffi::c_void),
+>;
+/// Optional callback registration invoked when a published GPU texture is free.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gpu_image_release {
+    /// Null when the host does not need a CPU release callback.
+    pub callback: mln_gpu_image_release_callback,
+    pub user_data: *mut ::core::ffi::c_void,
+    pub release_user_data: mln_user_data_release,
+    pub queue: mln_delivery_queue,
+}
+/// An engine-allocated mln_gpu_texture published as a dynamic frame.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gpu_texture_image_frame {
+    pub texture: mln_gpu_texture,
+}
+/// A premultiplied 2D RGBA8Unorm Metal `MTLTexture` on the map's device.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_metal_image_frame {
+    /// A copyable, single-sample 2D RGBA8Unorm `MTLTexture`.
+    pub texture: *mut ::core::ffi::c_void,
+}
+/** A premultiplied 2D `VK_FORMAT_R8G8B8A8_UNORM` Vulkan `VkImage` on `device`
+ with `VK_IMAGE_USAGE_TRANSFER_SRC_BIT` and row zero at the top.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_vulkan_image_frame {
+    /// The Vulkan mln_gpu_device that owns `image`.
+    pub device: mln_gpu_device,
+    /// The `VkImage`.
+    pub image: mln_vulkan_non_dispatchable_handle,
+    pub width: u32,
+    pub height: u32,
+    /** The `VkImageLayout` that `image` is in on entry and returns to after copy.
+ Must not be `VK_IMAGE_LAYOUT_UNDEFINED` (0).*/
+    pub layout: u32,
+}
+/** A premultiplied 2D `DXGI_FORMAT_R8G8B8A8_UNORM` D3D12 `ID3D12Resource` on
+ the map's device with row zero at the top.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_d3d12_image_frame {
+    /// The `ID3D12Resource`.
+    pub resource: *mut ::core::ffi::c_void,
+    /** The literal `D3D12_RESOURCE_STATES` that `resource` is in on entry and
+ returns to after copy (0 is `D3D12_RESOURCE_STATE_COMMON`).*/
+    pub state: u32,
+}
+/** A premultiplied, renderable, single-sample RGBA8 `GL_TEXTURE_2D` in the
+ map's OpenGL share group, with row zero at the top.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_open_gl_image_frame {
+    pub texture: u32,
+    pub width: u32,
+    pub height: u32,
+}
+/** A premultiplied, renderable, single-sample RGBA8 `WebGLTexture` from the
+ map's shared WebGL2 context, with row zero at the top.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_web_gl_image_frame {
+    /// The `WebGLTexture`.
+    pub texture: mln_web_object,
+    pub width: u32,
+    pub height: u32,
+}
+/** A premultiplied, single-sample 2D `rgba8unorm` browser WebGPU `GPUTexture`
+ with `COPY_SRC` usage on `device`.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_web_gpu_image_frame {
+    /// The WebGPU mln_gpu_device that owns `texture`.
+    pub device: mln_gpu_device,
+    /// The `GPUTexture`.
+    pub texture: mln_web_object,
+}
+/** A premultiplied RGBA8888 Android `AHardwareBuffer*` with GPU-sampled usage
+ and row zero at the top, consumable on both Vulkan and OpenGL ES without
+ requiring a shared mln_gpu_device.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_android_hardware_buffer_image_frame {
+    /// The `AHardwareBuffer*`, retained by the library for the frame's life.
+    pub buffer: *mut ::core::ffi::c_void,
+}
+/** A premultiplied RGBA8 (`'RGBA'`) Apple `IOSurfaceRef` with row zero at the
+ top, imported onto the map's Metal device on copy.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_io_surface_image_frame {
+    /// The `IOSurfaceRef`, retained by the library for the frame's life.
+    pub surface: *mut ::core::ffi::c_void,
+}
+pub const MLN_GPU_IMAGE_FRAME_KIND_TEXTURE: mln_gpu_image_frame_kind = 1;
+pub const MLN_GPU_IMAGE_FRAME_KIND_METAL: mln_gpu_image_frame_kind = 2;
+pub const MLN_GPU_IMAGE_FRAME_KIND_VULKAN: mln_gpu_image_frame_kind = 3;
+pub const MLN_GPU_IMAGE_FRAME_KIND_D3D12: mln_gpu_image_frame_kind = 4;
+pub const MLN_GPU_IMAGE_FRAME_KIND_OPEN_GL: mln_gpu_image_frame_kind = 5;
+pub const MLN_GPU_IMAGE_FRAME_KIND_WEB_GL: mln_gpu_image_frame_kind = 6;
+pub const MLN_GPU_IMAGE_FRAME_KIND_WEB_GPU: mln_gpu_image_frame_kind = 7;
+pub const MLN_GPU_IMAGE_FRAME_KIND_ANDROID_HARDWARE_BUFFER: mln_gpu_image_frame_kind = 8;
+pub const MLN_GPU_IMAGE_FRAME_KIND_IO_SURFACE: mln_gpu_image_frame_kind = 9;
+/// The kind of GPU texture in an mln_gpu_image_frame.
+pub type mln_gpu_image_frame_kind = u32;
+/// The texture of each kind that mln_map_update_dynamic_images() accepts.
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub union mln_gpu_image_frame_data {
+    pub texture: mln_gpu_texture_image_frame,
+    pub metal: mln_metal_image_frame,
+    pub vulkan: mln_vulkan_image_frame,
+    pub d3d12: mln_d3d12_image_frame,
+    pub open_gl: mln_open_gl_image_frame,
+    pub web_gl: mln_web_gl_image_frame,
+    pub web_gpu: mln_web_gpu_image_frame,
+    pub android_hardware_buffer: mln_android_hardware_buffer_image_frame,
+    pub io_surface: mln_io_surface_image_frame,
+}
+/** A GPU texture holding frames for one or more dynamic style images and/or
+ image sources, for mln_map_update_dynamic_images().*/
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct mln_gpu_image_frame {
+    pub size: u32,
+    pub kind: mln_gpu_image_frame_kind,
+    pub data: mln_gpu_image_frame_data,
+    /** Synchronization the renderer waits on before copying from the texture.
+ Zero (`MLN_GPU_SYNC_CPU_COMPLETE`) or `MLN_GPU_SYNC_QUEUE_ORDER` needs no
+ wait object. Unlike mln_acquired_frame_release(), the library never
+ consumes `ready_sync` objects: it duplicates `MLN_GPU_SYNC_SYNC_FD`
+ descriptors during this call, and the caller keeps any other wait object
+ (such as `MLN_GPU_SYNC_OPEN_GL_FENCE` or timeline semaphore) alive until
+ `on_release` runs.*/
+    pub ready_sync: mln_gpu_sync,
+    /** Optional callback invoked once no renderer can read any of the regions
+ again, including when frames are skipped, superseded, rejected
+ asynchronously, or cleared on style reload, target detach, or device loss.*/
+    pub on_release: mln_gpu_image_release,
+}
+/// Options for mln_delivery_queue_create().
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_delivery_queue_options {
+    pub size: u32,
+    /** Tells the caller when the empty queue gains calls. Dispatch the queue after
+ each wake.*/
+    pub wake: mln_wake,
+    /** Frees `user_data` when queue disposal prevents an accepted registration's
+ release or an accepted completion's callback from running. This includes
+ completions without a release function. Null leaves that data unreleased.
+
+ Threads:
+ Use a native function safe on any thread. The host environment may
+ already be gone. Do not call into its runtime.
+
+ Lifetimes:
+ Runs once after the last use, possibly after disposal returns. Keep
+ the function callable until then. A registration can retain its data
+ indefinitely. For example, a process-wide log handler keeps its data
+ until you clear or replace it.*/
+    pub release_abandoned_user_data: mln_user_data_release,
+}
+pub const MLN_RENDERED_QUERY_GEOMETRY_TYPE_POINT: mln_rendered_query_geometry_type = 1;
+pub const MLN_RENDERED_QUERY_GEOMETRY_TYPE_BOX: mln_rendered_query_geometry_type = 2;
+pub const MLN_RENDERED_QUERY_GEOMETRY_TYPE_LINE_STRING: mln_rendered_query_geometry_type = 3;
+/// The shape of the screen area that a rendered feature query covers.
+pub type mln_rendered_query_geometry_type = u32;
+/// A rectangle of the screen, from its `min` corner to its `max` corner.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_screen_box {
+    pub min: mln_screen_point,
+    pub max: mln_screen_point,
+}
+/// A line through points on the screen.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_screen_line_string {
+    pub points: *const mln_screen_point,
+    pub point_count: usize,
+}
+/// The point, box, or line of a rendered feature query.
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub union mln_rendered_query_geometry_data {
+    pub point: mln_screen_point,
+    pub box_: mln_screen_box,
+    pub line_string: mln_screen_line_string,
+}
+/// The screen area that a rendered feature query covers.
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct mln_rendered_query_geometry {
+    pub size: u32,
+    pub type_: mln_rendered_query_geometry_type,
+    pub data: mln_rendered_query_geometry_data,
+}
+pub const MLN_RENDERED_FEATURE_QUERY_OPTION_LAYER_IDS: mln_rendered_feature_query_option_field = 1;
+/// The fields that mln_rendered_feature_query_options sets.
+pub type mln_rendered_feature_query_option_field = u32;
+/// A set of mln_rendered_feature_query_option_field bits.
+pub type mln_rendered_feature_query_option_fields = u32;
+/// Options for a rendered feature query.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_rendered_feature_query_options {
+    pub size: u32,
+    pub fields: mln_rendered_feature_query_option_fields,
+    /// The layers to query. Without them, the query covers every layer.
+    pub layer_ids: *const mln_buffer_view,
+    pub layer_id_count: usize,
+    /** A [filter](https://maplibre.org/maplibre-style-spec/expressions/) that
+ each feature must match. Empty matches every feature.*/
+    pub filter: mln_buffer_view,
+}
+pub const MLN_SOURCE_FEATURE_QUERY_OPTION_SOURCE_LAYER_IDS: mln_source_feature_query_option_field = 1;
+/// The fields that mln_source_feature_query_options sets.
+pub type mln_source_feature_query_option_field = u32;
+/// A set of mln_source_feature_query_option_field bits.
+pub type mln_source_feature_query_option_fields = u32;
+/// Options for a source feature query.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_source_feature_query_options {
+    pub size: u32,
+    pub fields: mln_source_feature_query_option_fields,
+    /** The source layers to query. A vector source finds features only in the
+ source layers named here.*/
+    pub source_layer_ids: *const mln_buffer_view,
+    pub source_layer_id_count: usize,
+    /** A [filter](https://maplibre.org/maplibre-style-spec/expressions/) that
+ each feature must match. Empty matches every feature.*/
+    pub filter: mln_buffer_view,
+}
+/// A feature that a rendered feature query found.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_rendered_feature {
+    /// The feature, as a GeoJSON feature.
+    pub feature: mln_buffer_view,
+    /// The layer that drew the feature.
+    pub layer_id: mln_buffer_view,
+    pub source_id: mln_buffer_view,
+    /// The feature's source layer, or empty when its source has none.
+    pub source_layer_id: mln_buffer_view,
+    /// The feature's state, as a JSON object.
+    pub state: mln_buffer_view,
+}
+/// A feature that a source feature query found.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_source_feature {
+    /// The feature, as a GeoJSON feature.
+    pub feature: mln_buffer_view,
+    /// The feature's source layer, or empty when its source has none.
+    pub source_layer_id: mln_buffer_view,
+}
+/** The clusters and points that the cluster splits into at the next zoom
+ level.*/
+pub const MLN_CLUSTER_FEATURE_KIND_CHILDREN: mln_cluster_feature_kind = 1;
+/// The original point features in the cluster, a page at a time.
+pub const MLN_CLUSTER_FEATURE_KIND_LEAVES: mln_cluster_feature_kind = 2;
+/// Which features of a cluster mln_map_get_cluster_features() reads.
+pub type mln_cluster_feature_kind = u32;
+/** A page of a cluster's points: it skips the first `offset` points and then
+ holds up to `limit` of them, so a `limit` of 0 gives an empty page.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_cluster_leaf_page {
+    pub limit: u32,
+    pub offset: u32,
+}
+/// The page of each kind of cluster features that has pages.
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub union mln_cluster_feature_selection_data {
+    pub leaves: mln_cluster_leaf_page,
+}
+/// The features of a cluster to read, for mln_map_get_cluster_features().
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct mln_cluster_feature_selection {
+    pub size: u32,
+    pub kind: mln_cluster_feature_kind,
+    pub data: mln_cluster_feature_selection_data,
+}
+/// The gesture's focal point: pointer position, pinch midpoint, or press.
+pub const MLN_GESTURE_ANCHOR_FOCAL_POINT: mln_gesture_anchor = 0;
+/** The camera's center, where the camera's focus places it in the visible
+ area.*/
+pub const MLN_GESTURE_ANCHOR_CAMERA_CENTER: mln_gesture_anchor = 1;
+/** The point that a gesture's zoom or rotation holds in place. An
+ mln_gesture_delta or mln_gesture_fling carries its own anchor instead.*/
+pub type mln_gesture_anchor = u32;
+pub const MLN_GESTURE_AXES_PAN: mln_gesture_axes_field = 1;
+pub const MLN_GESTURE_AXES_ZOOM: mln_gesture_axes_field = 2;
+pub const MLN_GESTURE_AXES_BEARING: mln_gesture_axes_field = 4;
+pub const MLN_GESTURE_AXES_PITCH: mln_gesture_axes_field = 8;
+/// The fields that mln_gesture_axes sets.
+pub type mln_gesture_axes_field = u32;
+/// A set of mln_gesture_axes_field bits.
+pub type mln_gesture_axes_fields = u32;
+/// Which camera axes gestures may drive.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gesture_axes {
+    pub fields: mln_gesture_axes_fields,
+    /// Whether gestures pan: drags, two fingers moving together, and deltas.
+    pub pan: bool,
+    /// Whether gestures zoom.
+    pub zoom: bool,
+    /// Whether gestures rotate bearing.
+    pub bearing: bool,
+    /// Whether gestures tilt pitch.
+    pub pitch: bool,
+}
+pub const MLN_GESTURE_DRAG_OPTION_PAN: mln_gesture_drag_option_field = 1;
+pub const MLN_GESTURE_DRAG_OPTION_ROTATE_BEARING_PER_PX: mln_gesture_drag_option_field = 2;
+pub const MLN_GESTURE_DRAG_OPTION_ROTATE_PITCH_PER_PX: mln_gesture_drag_option_field = 4;
+pub const MLN_GESTURE_DRAG_OPTION_ROTATE_ANCHOR: mln_gesture_drag_option_field = 8;
+/// The fields that mln_gesture_drag_options sets.
+pub type mln_gesture_drag_option_field = u32;
+/// A set of mln_gesture_drag_option_field bits.
+pub type mln_gesture_drag_option_fields = u32;
+/// How single-pointer drags move the camera.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gesture_drag_options {
+    pub fields: mln_gesture_drag_option_fields,
+    /// Whether single-pointer pan drags pan the map.
+    pub pan: bool,
+    /// Degrees of bearing per logical pixel of rightward rotate drag. Finite.
+    pub rotate_bearing_per_px: f64,
+    /** Degrees of pitch per logical pixel of downward rotate drag; negative tilts
+ up as the pointer drags up. Finite.*/
+    pub rotate_pitch_per_px: f64,
+    /// Point held fixed while a rotate drag turns or tilts the map.
+    pub rotate_anchor: mln_gesture_anchor,
+}
+pub const MLN_GESTURE_PINCH_OPTION_PAN: mln_gesture_pinch_option_field = 1;
+pub const MLN_GESTURE_PINCH_OPTION_ZOOM: mln_gesture_pinch_option_field = 2;
+pub const MLN_GESTURE_PINCH_OPTION_ROTATE: mln_gesture_pinch_option_field = 4;
+pub const MLN_GESTURE_PINCH_OPTION_PITCH: mln_gesture_pinch_option_field = 8;
+pub const MLN_GESTURE_PINCH_OPTION_ROTATE_DURING_ZOOM: mln_gesture_pinch_option_field = 16;
+pub const MLN_GESTURE_PINCH_OPTION_ZOOM_ANCHOR: mln_gesture_pinch_option_field = 32;
+pub const MLN_GESTURE_PINCH_OPTION_ROTATE_ANCHOR: mln_gesture_pinch_option_field = 64;
+pub const MLN_GESTURE_PINCH_OPTION_PITCH_PER_PX: mln_gesture_pinch_option_field = 128;
+/// The fields that mln_gesture_pinch_options sets.
+pub type mln_gesture_pinch_option_field = u32;
+/// A set of mln_gesture_pinch_option_field bits.
+pub type mln_gesture_pinch_option_fields = u32;
+/// How two-pointer pinch, twist, and tilt gestures move the camera.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gesture_pinch_options {
+    pub fields: mln_gesture_pinch_option_fields,
+    /// Whether two fingers moving together pan the map.
+    pub pan: bool,
+    /// Whether spreading or closing two fingers zooms the map.
+    pub zoom: bool,
+    /// Whether twisting two fingers rotates the map.
+    pub rotate: bool,
+    /// Whether dragging two fingers vertically tilts the map.
+    pub pitch: bool,
+    /// When false, a pinch does not rotate once it starts zooming.
+    pub rotate_during_zoom: bool,
+    /// Point held fixed while a pinch zooms.
+    pub zoom_anchor: mln_gesture_anchor,
+    /// Point held fixed while a pinch rotates.
+    pub rotate_anchor: mln_gesture_anchor,
+    /** Degrees of pitch per logical pixel of downward two-finger drag; negative
+ tilts up as fingers move up. Finite.*/
+    pub pitch_per_px: f64,
+}
+pub const MLN_GESTURE_TAP_DRAG_OPTION_ENABLED: mln_gesture_tap_drag_option_field = 1;
+pub const MLN_GESTURE_TAP_DRAG_OPTION_ZOOM_PER_PX: mln_gesture_tap_drag_option_field = 2;
+pub const MLN_GESTURE_TAP_DRAG_OPTION_ANCHOR: mln_gesture_tap_drag_option_field = 4;
+/// The fields that mln_gesture_tap_drag_options sets.
+pub type mln_gesture_tap_drag_option_field = u32;
+/// A set of mln_gesture_tap_drag_option_field bits.
+pub type mln_gesture_tap_drag_option_fields = u32;
+/// How a double-tap drag (quick zoom) zooms the camera.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gesture_tap_drag_options {
+    pub fields: mln_gesture_tap_drag_option_fields,
+    /// Whether a held second press after a tap zooms instead of panning.
+    pub enabled: bool,
+    /** Zoom levels per logical pixel downward; negative zooms in as the pointer
+ moves up. Finite.*/
+    pub zoom_per_px: f64,
+    /// Point held fixed while zooming.
+    pub anchor: mln_gesture_anchor,
+}
+pub const MLN_GESTURE_TAP_ZOOM_OPTION_ENABLED: mln_gesture_tap_zoom_option_field = 1;
+pub const MLN_GESTURE_TAP_ZOOM_OPTION_ZOOM_LEVELS: mln_gesture_tap_zoom_option_field = 2;
+pub const MLN_GESTURE_TAP_ZOOM_OPTION_ANCHOR: mln_gesture_tap_zoom_option_field = 4;
+/// The fields that mln_gesture_tap_zoom_options sets.
+pub type mln_gesture_tap_zoom_option_field = u32;
+/// A set of mln_gesture_tap_zoom_option_field bits.
+pub type mln_gesture_tap_zoom_option_fields = u32;
+/// How a double tap or two-finger tap zooms the camera.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gesture_tap_zoom_options {
+    pub fields: mln_gesture_tap_zoom_option_fields,
+    /** Whether the tap zooms the camera. When false, the tap still reports its
+ event for the host to handle.*/
+    pub enabled: bool,
+    /// Zoom levels added on tap; negative zooms out. Finite.
+    pub zoom_levels: f64,
+    /// Point held fixed while zooming.
+    pub anchor: mln_gesture_anchor,
+}
+pub const MLN_GESTURE_BOX_ZOOM_OPTION_ENABLED: mln_gesture_box_zoom_option_field = 1;
+pub const MLN_GESTURE_BOX_ZOOM_OPTION_DURATION_MS: mln_gesture_box_zoom_option_field = 2;
+/// The fields that mln_gesture_box_zoom_options sets.
+pub type mln_gesture_box_zoom_option_field = u32;
+/// A set of mln_gesture_box_zoom_option_field bits.
+pub type mln_gesture_box_zoom_option_fields = u32;
+/// How a box-zoom drag zooms the camera.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gesture_box_zoom_options {
+    pub fields: mln_gesture_box_zoom_option_fields,
+    /// Whether box-zoom drags draw a box and zoom to it on release.
+    pub enabled: bool,
+    /// Ease duration in milliseconds; zero jumps immediately. Not negative.
+    pub duration_ms: f64,
+}
+pub const MLN_GESTURE_DELTA_OPTION_STEP_DURATION_MS: mln_gesture_delta_option_field = 1;
+pub const MLN_GESTURE_DELTA_OPTION_MAX_STEP_ZOOM: mln_gesture_delta_option_field = 2;
+pub const MLN_GESTURE_DELTA_OPTION_IDLE_MS: mln_gesture_delta_option_field = 4;
+/// The fields that mln_gesture_delta_options sets.
+pub type mln_gesture_delta_option_field = u32;
+/// A set of mln_gesture_delta_option_field bits.
+pub type mln_gesture_delta_option_fields = u32;
+/** How discrete and continuous deltas ease and idle. Each delta holds the
+ anchor it carries.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gesture_delta_options {
+    pub fields: mln_gesture_delta_option_fields,
+    /** Ease duration for discrete deltas in milliseconds; zero applies the full
+ delta immediately within the zoom range without stepping across frames.*/
+    pub step_duration_ms: f64,
+    /** Maximum zoom levels applied in one step for continuous deltas and eased
+ discrete steps; not applied to immediate discrete deltas when
+ `step_duration_ms` is zero. Finite and at least 1e-6.*/
+    pub max_step_zoom: f64,
+    /** Milliseconds after the last delta input and ease before the delta gesture
+ ends. Not negative.*/
+    pub idle_ms: f64,
+}
+/// Per-gesture recognition and mapping rules.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gesture_behavior_options {
+    pub drag: mln_gesture_drag_options,
+    pub pinch: mln_gesture_pinch_options,
+    pub tap_drag: mln_gesture_tap_drag_options,
+    pub double_tap: mln_gesture_tap_zoom_options,
+    pub two_finger_tap: mln_gesture_tap_zoom_options,
+    pub box_zoom: mln_gesture_box_zoom_options,
+    pub deltas: mln_gesture_delta_options,
+}
+pub const MLN_GESTURE_METRIC_TOUCH_SLOP: mln_gesture_metric_field = 1;
+pub const MLN_GESTURE_METRIC_POINTER_SLOP: mln_gesture_metric_field = 2;
+pub const MLN_GESTURE_METRIC_DOUBLE_TAP_SLOP: mln_gesture_metric_field = 4;
+pub const MLN_GESTURE_METRIC_DOUBLE_TAP_INTERVAL_MS: mln_gesture_metric_field = 8;
+pub const MLN_GESTURE_METRIC_LONG_PRESS_MS: mln_gesture_metric_field = 16;
+pub const MLN_GESTURE_METRIC_PINCH_ZOOM_THRESHOLD: mln_gesture_metric_field = 32;
+pub const MLN_GESTURE_METRIC_PINCH_ROTATE_THRESHOLD: mln_gesture_metric_field = 64;
+pub const MLN_GESTURE_METRIC_PINCH_PITCH_SLOP: mln_gesture_metric_field = 128;
+/// The fields that mln_gesture_metrics sets.
+pub type mln_gesture_metric_field = u32;
+/// A set of mln_gesture_metric_field bits.
+pub type mln_gesture_metric_fields = u32;
+/** Platform and accessibility metrics: slops, timeouts, and multi-touch
+ recognition thresholds. Distances are in logical pixels and times in
+ milliseconds.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gesture_metrics {
+    pub fields: mln_gesture_metric_fields,
+    /** How far a touch or pen gesture may move before a drag, tap-drag, or
+ two-finger transform starts. Not negative.*/
+    pub touch_slop: f64,
+    /// How far a mouse press may move before a drag starts. Not negative.
+    pub pointer_slop: f64,
+    /** Maximum distance between taps of a double tap or travel of a two-finger
+ tap.*/
+    pub double_tap_slop: f64,
+    /** Maximum time between the two taps of a double tap or fingers of a
+ two-finger tap.*/
+    pub double_tap_interval_ms: f64,
+    /// How long a press stays still to become a long press. Positive.
+    pub long_press_ms: f64,
+    /// Zoom levels a pinch spreads or closes before zooming starts. Not negative.
+    pub pinch_zoom_threshold: f64,
+    /// Arc pixels a twist travels before rotating starts. Not negative.
+    pub pinch_rotate_threshold: f64,
+    /** Pixels both fingers move before two-finger pitch vs pinch is decided. Not
+ negative.*/
+    pub pinch_pitch_slop: f64,
+}
+/** How a gesture recognizer maps input to camera axes, interprets gestures, and
+ applies platform metrics.
+
+ Settings whose bits aren't set keep their values. A new recognizer enables
+ every axis; camera motion feel (mln_camera_momentum, mln_camera_detents, and
+ mln_camera_notches) is configured on the map through
+ mln_map_options.
+
+ Single-pointer drags pan, rotate at 0.5 degrees per pixel right and tilt at
+ -0.5 degrees per pixel down around the camera center, and box-zoom over
+ 500 ms. Two-finger pinches pan, zoom, rotate (including during zoom), and
+ tilt at -0.5 degrees per pixel down, anchoring zoom and rotation at the
+ midpoint. A double tap zooms in 1 level and a two-finger tap out 1 level
+ around the focal point; a double-tap drag zooms in 1/128 level per logical
+ pixel down around the camera center. Discrete deltas ease over 200 ms (at
+ most 1 level per step) and idle after 200 ms. Default metrics are 8 px touch
+ slop, 3 px pointer slop, 40 px double-tap slop, 300 ms double-tap interval,
+ 500 ms long press, 0.1 level pinch zoom threshold, 25 px pinch rotate
+ threshold, and 2 px pinch pitch slop.
+ mln_gesture_resolve_options() reports every setting that options give.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gesture_options {
+    pub size: u32,
+    pub axes: mln_gesture_axes,
+    pub gestures: mln_gesture_behavior_options,
+    pub metrics: mln_gesture_metrics,
+}
+/** Which camera axes gestures may drive.
+
+ Its members mean the same as those of mln_gesture_axes.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gesture_axes_settings {
+    pub pan: bool,
+    pub zoom: bool,
+    pub bearing: bool,
+    pub pitch: bool,
+}
+/** All the settings of single-pointer drags.
+
+ Its members mean the same as those of mln_gesture_drag_options.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gesture_drag_settings {
+    pub pan: bool,
+    pub rotate_bearing_per_px: f64,
+    pub rotate_pitch_per_px: f64,
+    pub rotate_anchor: mln_gesture_anchor,
+}
+/** All the settings of two-pointer gestures.
+
+ Its members mean the same as those of mln_gesture_pinch_options.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gesture_pinch_settings {
+    pub pan: bool,
+    pub zoom: bool,
+    pub rotate: bool,
+    pub pitch: bool,
+    pub rotate_during_zoom: bool,
+    pub zoom_anchor: mln_gesture_anchor,
+    pub rotate_anchor: mln_gesture_anchor,
+    pub pitch_per_px: f64,
+}
+/** All the settings of a double-tap drag.
+
+ Its members mean the same as those of mln_gesture_tap_drag_options.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gesture_tap_drag_settings {
+    pub enabled: bool,
+    pub zoom_per_px: f64,
+    pub anchor: mln_gesture_anchor,
+}
+/** All the settings of a tap that zooms.
+
+ Its members mean the same as those of mln_gesture_tap_zoom_options.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gesture_tap_zoom_settings {
+    pub enabled: bool,
+    pub zoom_levels: f64,
+    pub anchor: mln_gesture_anchor,
+}
+/** All the settings of a box-zoom drag.
+
+ Its members mean the same as those of mln_gesture_box_zoom_options.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gesture_box_zoom_settings {
+    pub enabled: bool,
+    pub duration_ms: f64,
+}
+/** All the settings of deltas.
+
+ Its members mean the same as those of mln_gesture_delta_options.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gesture_delta_settings {
+    pub step_duration_ms: f64,
+    pub max_step_zoom: f64,
+    pub idle_ms: f64,
+}
+/// All the settings of each gesture.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gesture_behavior_settings {
+    pub drag: mln_gesture_drag_settings,
+    pub pinch: mln_gesture_pinch_settings,
+    pub tap_drag: mln_gesture_tap_drag_settings,
+    pub double_tap: mln_gesture_tap_zoom_settings,
+    pub two_finger_tap: mln_gesture_tap_zoom_settings,
+    pub box_zoom: mln_gesture_box_zoom_settings,
+    pub deltas: mln_gesture_delta_settings,
+}
+/** All the platform and accessibility metrics.
+
+ Its members mean the same as those of mln_gesture_metrics.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gesture_metric_settings {
+    pub touch_slop: f64,
+    pub pointer_slop: f64,
+    pub double_tap_slop: f64,
+    pub double_tap_interval_ms: f64,
+    pub long_press_ms: f64,
+    pub pinch_zoom_threshold: f64,
+    pub pinch_rotate_threshold: f64,
+    pub pinch_pitch_slop: f64,
+}
+/** All the settings of a gesture recognizer, as mln_gesture_resolve_options()
+ reports them.
+
+ Its members mean the same as those of mln_gesture_options.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gesture_settings {
+    pub size: u32,
+    pub axes: mln_gesture_axes_settings,
+    pub gestures: mln_gesture_behavior_settings,
+    pub metrics: mln_gesture_metric_settings,
+}
+pub const MLN_POINTER_KIND_MOUSE: mln_pointer_kind = 0;
+/// Touches use `touch_slop` and may track multiple simultaneous pointers.
+pub const MLN_POINTER_KIND_TOUCH: mln_pointer_kind = 1;
+/// Touches use `touch_slop` and may track multiple simultaneous pointers.
+pub const MLN_POINTER_KIND_PEN: mln_pointer_kind = 2;
+/// What kind of device a pointer is.
+pub type mln_pointer_kind = u32;
+/// Pans the map, unless held modes override it.
+pub const MLN_GESTURE_DRAG_PAN: mln_gesture_drag_action = 0;
+/** Never starts a single-pointer drag; taps, long presses, and any gestures
+ opted into via mln_gesture_pointer_flags (pinch, double-tap drag) still
+ run.*/
+pub const MLN_GESTURE_DRAG_NONE: mln_gesture_drag_action = 1;
+/// Sideways turns the map and up and down tilts it.
+pub const MLN_GESTURE_DRAG_ROTATE: mln_gesture_drag_action = 2;
+/// Draws a box that the map zooms to when the pointer lifts.
+pub const MLN_GESTURE_DRAG_BOX_ZOOM: mln_gesture_drag_action = 3;
+/** Holds the drag when the pointer crosses its slop and reports
+ MLN_GESTURE_EVENT_DRAG_PENDING until the host sends
+ MLN_GESTURE_INPUT_DRAG_DECISION (which may also arrive before the pointer
+ crosses its slop). MLN_GESTURE_POINTER_ALLOW_TAP_DRAG still takes
+ precedence over `drag_action`. Assign each deferred press a fresh pointer
+ `id` while an earlier press's decision may still arrive.*/
+pub const MLN_GESTURE_DRAG_DEFER: mln_gesture_drag_action = 4;
+/// What a single-pointer drag does once the pointer crosses its slop.
+pub type mln_gesture_drag_action = u32;
+/// May join a two-pointer pinch, twist, or tilt (independent of drag_action).
+pub const MLN_GESTURE_POINTER_ALLOW_PINCH: mln_gesture_pointer_flag = 1;
+/** May start a double-tap drag (quick zoom) when pressed right after a tap
+ (takes precedence over drag_action, including MLN_GESTURE_DRAG_NONE).*/
+pub const MLN_GESTURE_POINTER_ALLOW_TAP_DRAG: mln_gesture_pointer_flag = 2;
+/// A double tap by this pointer zooms out instead of in.
+pub const MLN_GESTURE_POINTER_ZOOM_OUT: mln_gesture_pointer_flag = 4;
+/// Per-pointer gesture capabilities on MLN_GESTURE_INPUT_POINTER_DOWN.
+pub type mln_gesture_pointer_flag = u32;
+/// A set of mln_gesture_pointer_flag bits.
+pub type mln_gesture_pointer_flags = u32;
+/// Sideways turns the map and up and down tilts it.
+pub const MLN_GESTURE_MODE_ROTATE: mln_gesture_mode = 1;
+/// Draws a box that the map zooms to when the pointer lifts.
+pub const MLN_GESTURE_MODE_BOX_ZOOM: mln_gesture_mode = 2;
+/// A double tap zooms out instead of in.
+pub const MLN_GESTURE_MODE_ZOOM_OUT: mln_gesture_mode = 4;
+/** What held keys select for MLN_GESTURE_DRAG_PAN drags and double taps
+ (MLN_GESTURE_INPUT_MODES). A drag reads the modes when it crosses slop (or
+ when MLN_GESTURE_INPUT_DRAG_DECISION resolves a pending drag to
+ MLN_GESTURE_DRAG_PAN) and keeps them until it ends, and a double tap when it
+ lifts; rotating wins over a box zoom.*/
+pub type mln_gesture_mode = u32;
+/// A set of mln_gesture_mode bits.
+pub type mln_gesture_modes = u32;
+pub const MLN_GESTURE_INPUT_POINTER_DOWN: mln_gesture_input_type = 1;
+pub const MLN_GESTURE_INPUT_POINTER_MOVE: mln_gesture_input_type = 2;
+pub const MLN_GESTURE_INPUT_POINTER_UP: mln_gesture_input_type = 3;
+/** The platform or the host took the pointer away, as on a system gesture,
+ lost capture, or Escape during a box zoom: no tap and no glide.*/
+pub const MLN_GESTURE_INPUT_POINTER_CANCEL: mln_gesture_input_type = 4;
+/// The modes that held keys select, for every pointer.
+pub const MLN_GESTURE_INPUT_MODES: mln_gesture_input_type = 5;
+/// The modes that held keys select, for every pointer.
+pub const MLN_GESTURE_INPUT_DELTA: mln_gesture_input_type = 6;
+/// The modes that held keys select, for every pointer.
+pub const MLN_GESTURE_INPUT_DELTA_END: mln_gesture_input_type = 7;
+/** The platform took the deltas under way away: nothing continues, and the
+ camera's animations stop. During a pointer gesture it does nothing.*/
+pub const MLN_GESTURE_INPUT_DELTA_CANCEL: mln_gesture_input_type = 8;
+/** Resolves a pointer's MLN_GESTURE_DRAG_DEFER with a concrete drag action,
+ before slop is crossed or in response to MLN_GESTURE_EVENT_DRAG_PENDING.
+ Ignored when the pointer is no longer waiting on a decision.*/
+pub const MLN_GESTURE_INPUT_DRAG_DECISION: mln_gesture_input_type = 9;
+/** Confirms a pending tap immediately, reporting MLN_GESTURE_EVENT_SINGLE_TAP
+ now instead of waiting for metrics.double_tap_interval_ms and preventing a
+ later press from pairing with it. Ignored when that tap is no longer
+ pending.*/
+pub const MLN_GESTURE_INPUT_CONFIRM_TAP: mln_gesture_input_type = 10;
+/** Times long presses and single taps, advances discrete deltas, and ends
+ idle deltas. Follow the last result's `next_tick` to send a tick on the
+ next display frame or at the requested time with a frame or a timer.
+ A tick at any other time does no harm.*/
+pub const MLN_GESTURE_INPUT_TICK: mln_gesture_input_type = 11;
+/// The kind of an mln_gesture_input.
+pub type mln_gesture_input_type = u32;
+/** A pointer went down. The host sends no pointer whose buttons mean nothing,
+ such as a mouse's middle button.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gesture_pointer_down {
+    pub id: u32,
+    pub kind: mln_pointer_kind,
+    pub position: mln_screen_point,
+    pub drag_action: mln_gesture_drag_action,
+    pub flags: mln_gesture_pointer_flags,
+}
+/// A pointer moved, went up, or was taken away.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gesture_pointer {
+    pub id: u32,
+    /// Unused for MLN_GESTURE_INPUT_POINTER_CANCEL.
+    pub position: mln_screen_point,
+}
+/** Camera movement from anything but a pointer, such as a wheel, a trackpad
+ scroll, a dial, a crown, keys, buttons, or a pinch or a pan that the
+ platform recognized, which the host converts into camera units. Zooms and
+ turns hold `anchor` in place when `has_anchor` is true, or the camera's
+ center when false. A platform pinch that scales by `s` and turns its fingers
+ `r` degrees clockwise is a zoom of log2(`s`) and a bearing of -`r` around
+ its center.
+
+ A continuous delta, such as a trackpad scroll or a platform pinch, applies
+ at once. A discrete one, such as a wheel detent or a key press, eases, and a
+ quick run of them merges into one ease that speeds up. Deltas are one
+ gesture until they idle, or until MLN_GESTURE_INPUT_DELTA_END or
+ MLN_GESTURE_INPUT_DELTA_CANCEL ends them. During a pointer gesture they join
+ it, and a pointer that goes down takes over from them. The recommended
+ amounts are a third of a level per wheel detent, 1/300 of a level per pixel
+ of trackpad scrolling, and, for keys, 100 logical pixels of pan, a level of
+ zoom, 15 degrees of bearing, and 10 of pitch.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gesture_delta {
+    /** Whether `anchor` holds a screen point; false anchors at the camera's
+ center.*/
+    pub has_anchor: bool,
+    pub anchor: mln_screen_point,
+    pub discrete: bool,
+    /// How far the map's content moves on the screen, in logical pixels.
+    pub pan: mln_screen_point,
+    /// Zoom levels to add.
+    pub zoom: f64,
+    /// Degrees to turn clockwise.
+    pub bearing: f64,
+    /// Degrees to tilt.
+    pub pitch: f64,
+}
+/** The speeds of a release that the platform measured, per second in
+ mln_gesture_delta's units. Zooms and turns hold `anchor` in place when
+ `has_anchor` is true, or the camera's center when false.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gesture_fling {
+    /** Whether `anchor` holds a screen point; false anchors at the camera's
+ center.*/
+    pub has_anchor: bool,
+    pub anchor: mln_screen_point,
+    /// Logical pixels per second that the map's content moves on the screen.
+    pub pan: mln_screen_point,
+    /// Zoom levels per second.
+    pub zoom: f64,
+    /// Degrees per second of bearing, clockwise.
+    pub bearing: f64,
+    /// Degrees per second of pitch.
+    pub pitch: f64,
+}
+/** The platform ended the deltas under way, as when the fingers of a pinch or a
+ pan it recognized lift. They glide on at `fling`, or without one at the
+ speed their continuous deltas had over their last 100 ms, by the map's
+ configured momentum. With no deltas under way, a fling starts and releases a
+ gesture of its own, such as an Android Auto fling. Discrete deltas still
+ easing finish their ease. During a pointer gesture it does nothing.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gesture_delta_end {
+    /// Whether `fling` holds the platform's speeds.
+    pub has_fling: bool,
+    pub fling: mln_gesture_fling,
+}
+/** The host's decision for a pointer pressed with MLN_GESTURE_DRAG_DEFER.
+
+ `drag_action` must not be MLN_GESTURE_DRAG_DEFER. Decisions match by pointer
+ `id`, so do not reuse an `id` across deferred presses while an earlier
+ decision may still arrive. When it resolves a pending drag to pan or rotate,
+ the map catches up from where the pointer went down and keeps the pointer's
+ recent velocity for momentum.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gesture_drag_decision {
+    pub id: u32,
+    pub drag_action: mln_gesture_drag_action,
+}
+/** Confirms a pending tap by pointer `id` as an MLN_GESTURE_EVENT_SINGLE_TAP
+ now, so later presses do not pair with it into a double tap or double-tap
+ drag. Confirmations match by pointer `id`, so do not reuse an `id` across
+ taps while an earlier tap's confirmation may still arrive.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gesture_confirm_tap {
+    pub id: u32,
+}
+/// The input of an mln_gesture_input.
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub union mln_gesture_input_data {
+    pub pointer_down: mln_gesture_pointer_down,
+    pub pointer_move: mln_gesture_pointer,
+    pub pointer_up: mln_gesture_pointer,
+    pub pointer_cancel: mln_gesture_pointer,
+    pub modes: mln_gesture_modes,
+    pub delta: mln_gesture_delta,
+    pub delta_end: mln_gesture_delta_end,
+    pub drag_decision: mln_gesture_drag_decision,
+    pub confirm_tap: mln_gesture_confirm_tap,
+}
+/** One input, in logical pixels from the map's top-left corner.
+
+ When the view loses focus, the host cancels the pointers it sent and sends
+ empty modes.*/
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct mln_gesture_input {
+    pub size: u32,
+    pub type_: mln_gesture_input_type,
+    pub data: mln_gesture_input_data,
+}
+/** A pointer pressed and lifted without moving the map, before a long press.
+ Reported immediately on lift, including for each tap of a double tap.*/
+pub const MLN_GESTURE_EVENT_TAP: mln_gesture_event_type = 1;
+/// The second tap of a double tap.
+pub const MLN_GESTURE_EVENT_DOUBLE_TAP: mln_gesture_event_type = 2;
+/// Two fingers tapped together.
+pub const MLN_GESTURE_EVENT_TWO_FINGER_TAP: mln_gesture_event_type = 3;
+/** A pointer stayed pressed and still for the long-press timeout. Its lift
+ makes no tap. The recognizer reports it on an MLN_GESTURE_INPUT_TICK while
+ the pointer is down, or on its lift without a tick in time.*/
+pub const MLN_GESTURE_EVENT_LONG_PRESS: mln_gesture_event_type = 4;
+/** A tap confirmed not to be the first tap of a double tap or double-tap
+ drag, once metrics.double_tap_interval_ms elapses (or immediately on lift
+ when that interval is zero, when the host sends
+ MLN_GESTURE_INPUT_CONFIRM_TAP, or when a later press cannot pair with it).*/
+pub const MLN_GESTURE_EVENT_SINGLE_TAP: mln_gesture_event_type = 5;
+/** A pointer pressed with MLN_GESTURE_DRAG_DEFER crossed its slop and waits
+ for MLN_GESTURE_INPUT_DRAG_DECISION, even when panning is disabled.*/
+pub const MLN_GESTURE_EVENT_DRAG_PENDING: mln_gesture_event_type = 6;
+/// The kind of an mln_gesture_event.
+pub type mln_gesture_event_type = u32;
+/// A tap, at `position`, by the pointer `id`.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gesture_tap {
+    /// Unused for MLN_GESTURE_EVENT_TWO_FINGER_TAP.
+    pub id: u32,
+    pub position: mln_screen_point,
+}
+/** A deferred drag that crossed its slop, waiting for
+ MLN_GESTURE_INPUT_DRAG_DECISION.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gesture_drag_pending {
+    pub id: u32,
+    /// Where the pointer went down.
+    pub origin: mln_screen_point,
+    /// Where the pointer was when it crossed its slop.
+    pub position: mln_screen_point,
+}
+/// The event of an mln_gesture_event.
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub union mln_gesture_event_data {
+    pub tap: mln_gesture_tap,
+    pub double_tap: mln_gesture_tap,
+    pub two_finger_tap: mln_gesture_tap,
+    pub long_press: mln_gesture_tap,
+    pub single_tap: mln_gesture_tap,
+    pub drag_pending: mln_gesture_drag_pending,
+}
+/** What a gesture means beyond moving the camera. Double taps and two-finger
+ taps also zoom, as the options say.*/
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct mln_gesture_event {
+    pub type_: mln_gesture_event_type,
+    pub data: mln_gesture_event_data,
+}
+/// Not until the next input.
+pub const MLN_GESTURE_NEXT_TICK_NONE: mln_gesture_next_tick = 0;
+/// Every display frame while a discrete delta eases.
+pub const MLN_GESTURE_NEXT_TICK_FRAME: mln_gesture_next_tick = 1;
+/** At `next_tick_ms`, on the inputs' clock: when a press becomes a long
+ press, a pending tap confirms as a single tap, or idle deltas end.*/
+pub const MLN_GESTURE_NEXT_TICK_AT: mln_gesture_next_tick = 2;
+/// When a gesture recognizer next needs an MLN_GESTURE_INPUT_TICK.
+pub type mln_gesture_next_tick = u32;
+/// What an input did.
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct mln_gesture_result {
+    pub size: u32,
+    /** Whether the recognizer used the input, so the host stops the platform's
+ default for it. Ticks report false.*/
+    pub handled: bool,
+    pub next_tick: mln_gesture_next_tick,
+    /// For MLN_GESTURE_NEXT_TICK_AT.
+    pub next_tick_ms: f64,
+    /** Whether a box-zoom drag is drawing `box_zoom`, which the host shows, in
+ logical pixels corner to corner.*/
+    pub box_zoom_active: bool,
+    pub box_zoom: mln_screen_box,
+    /// The events that this input reported, in order.
+    pub event_count: usize,
+    pub events: [mln_gesture_event; 4usize],
+    /** Whether a pointer gesture has crossed its thresholds and is actively
+ driving the camera or a box zoom. False while pointers remain within slop,
+ wait on MLN_GESTURE_INPUT_DRAG_DECISION, or have no enabled gesture, so
+ hosts can wait until the map claims the gesture before consuming pointer
+ moves or taking focus.*/
+    pub pointer_gesture_active: bool,
+}
 pub const MLN_GPU_DEVICE_OPTION_BACKEND: mln_gpu_device_option_field = 1;
 pub const MLN_GPU_DEVICE_OPTION_ADAPTER_INDEX: mln_gpu_device_option_field = 2;
 pub const MLN_GPU_DEVICE_OPTION_ADAPTER_UUID: mln_gpu_device_option_field = 4;
@@ -4562,6 +4685,13 @@ pub struct mln_web_gl_context_descriptor {
     /// Your `WebGL2RenderingContext`.
     pub context: mln_web_object,
 }
+/// The browser WebGPU device that a WebGPU device wraps.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_web_gpu_device_descriptor {
+    /// Your `GPUDevice`.
+    pub device: mln_web_object,
+}
 /// A Vulkan device and graphics queue.
 pub const MLN_GPU_DEVICE_KIND_VULKAN: mln_gpu_device_kind = 1;
 /// A Metal device and optional command queue.
@@ -4574,6 +4704,8 @@ pub const MLN_GPU_DEVICE_KIND_WGL: mln_gpu_device_kind = 4;
 pub const MLN_GPU_DEVICE_KIND_EGL: mln_gpu_device_kind = 5;
 /// A WebGL2 context.
 pub const MLN_GPU_DEVICE_KIND_WEB_GL: mln_gpu_device_kind = 6;
+/// A browser WebGPU `GPUDevice`.
+pub const MLN_GPU_DEVICE_KIND_WEB_GPU: mln_gpu_device_kind = 7;
 /** The kind of a GPU device's native objects, which says what a wrapped
  device's descriptor and a device's native context hold.*/
 pub type mln_gpu_device_kind = u32;
@@ -4587,6 +4719,7 @@ pub union mln_gpu_device_descriptor_data {
     pub wgl: mln_wgl_context_descriptor,
     pub egl: mln_egl_context_descriptor,
     pub web_gl: mln_web_gl_context_descriptor,
+    pub web_gpu: mln_web_gpu_device_descriptor,
 }
 /** Your GPU device or graphics context, for mln_gpu_device_wrap(): one kind of
  device, and its descriptor.*/
@@ -5500,6 +5633,161 @@ pub struct mln_texture_readback_result {
  bottom.*/
     pub data: mln_buffer_view,
     pub info: mln_texture_image_info,
+}
+/// No cross-API export; use the device's own API.
+pub const MLN_GPU_TEXTURE_EXPORT_KIND_NONE: mln_gpu_texture_export_kind = 0;
+/// No cross-API export; use the device's own API.
+pub const MLN_GPU_TEXTURE_EXPORT_KIND_IO_SURFACE: mln_gpu_texture_export_kind = 1;
+/// No cross-API export; use the device's own API.
+pub const MLN_GPU_TEXTURE_EXPORT_KIND_ANDROID_HARDWARE_BUFFER: mln_gpu_texture_export_kind = 2;
+/// No cross-API export; use the device's own API.
+pub const MLN_GPU_TEXTURE_EXPORT_KIND_DMA_BUF: mln_gpu_texture_export_kind = 3;
+/// No cross-API export; use the device's own API.
+pub const MLN_GPU_TEXTURE_EXPORT_KIND_OPAQUE_FD: mln_gpu_texture_export_kind = 4;
+/// No cross-API export; use the device's own API.
+pub const MLN_GPU_TEXTURE_EXPORT_KIND_DXGI_SHARED_HANDLE: mln_gpu_texture_export_kind = 5;
+/// How an mln_gpu_texture exports its memory across APIs or processes.
+pub type mln_gpu_texture_export_kind = u32;
+/// Android hardware buffer export settings for mln_gpu_texture_create().
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gpu_texture_android_hardware_buffer_export {
+    /// Extra `AHARDWAREBUFFER_USAGE_*` bits requested alongside GPU-sampled.
+    pub usage: u64,
+}
+/// Linux/FreeBSD DMA-BUF export settings for mln_gpu_texture_create().
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_gpu_texture_dma_buf_export {
+    /** Acceptable RGBA8 (`DRM_FORMAT_ABGR8888`) dmabuf modifiers, or empty to let
+ the library pick a linear RGBA8 modifier.*/
+    pub formats: *const mln_dma_buf_format,
+    pub format_count: usize,
+}
+/// Export-specific settings for mln_gpu_texture_export.
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub union mln_gpu_texture_export_data {
+    pub android_hardware_buffer: mln_gpu_texture_android_hardware_buffer_export,
+    pub dma_buf: mln_gpu_texture_dma_buf_export,
+}
+/// Cross-API sharing configuration for mln_gpu_texture_create().
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct mln_gpu_texture_export {
+    pub kind: mln_gpu_texture_export_kind,
+    pub data: mln_gpu_texture_export_data,
+}
+pub const MLN_GPU_TEXTURE_OPTION_EXPORT: mln_gpu_texture_option_field = 1;
+/// The fields that mln_gpu_texture_options sets.
+pub type mln_gpu_texture_option_field = u32;
+/// A set of mln_gpu_texture_option_field bits.
+pub type mln_gpu_texture_option_fields = u32;
+/// Options for mln_gpu_texture_create().
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct mln_gpu_texture_options {
+    pub size: u32,
+    pub fields: mln_gpu_texture_option_fields,
+    /** Cross-API sharing mode, defaulting to MLN_GPU_TEXTURE_EXPORT_KIND_NONE
+ when omitted.*/
+    pub export_mode: mln_gpu_texture_export,
+}
+/// A Metal `MTLTexture` backing an mln_gpu_texture.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_metal_gpu_texture {
+    /// The `MTLTexture` (`MTLPixelFormatRGBA8Unorm`).
+    pub texture: *mut ::core::ffi::c_void,
+}
+/// A Vulkan `VkImage` backing an mln_gpu_texture.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_vulkan_gpu_texture {
+    pub image: mln_vulkan_non_dispatchable_handle,
+    pub image_view: mln_vulkan_non_dispatchable_handle,
+    /// The `VkFormat` (`VK_FORMAT_R8G8B8A8_UNORM`).
+    pub format: u32,
+    /** The image's layout immediately after creation
+ (`VK_IMAGE_LAYOUT_UNDEFINED`).*/
+    pub initial_layout: u32,
+}
+/// A D3D12 `ID3D12Resource` backing an mln_gpu_texture.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_d3d12_gpu_texture {
+    /// The `ID3D12Resource` (`DXGI_FORMAT_R8G8B8A8_UNORM`).
+    pub resource: *mut ::core::ffi::c_void,
+    /// The `DXGI_FORMAT` (`DXGI_FORMAT_R8G8B8A8_UNORM`).
+    pub format: u32,
+    /// The `D3D12_RESOURCE_STATES` at creation (`D3D12_RESOURCE_STATE_COMMON`).
+    pub initial_state: u32,
+}
+/// An OpenGL `GL_TEXTURE_2D` name backing an mln_gpu_texture.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_open_gl_gpu_texture {
+    pub texture: u32,
+}
+/// A browser `WebGLTexture` backing an mln_gpu_texture.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_web_gl_gpu_texture {
+    pub texture: mln_web_object,
+}
+/// A browser WebGPU `GPUTexture` backing an mln_gpu_texture.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_web_gpu_gpu_texture {
+    pub texture: mln_web_object,
+}
+/// An opaque file descriptor backing an exported mln_gpu_texture.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_opaque_fd_gpu_texture {
+    pub fd: i32,
+    pub allocation_size: u64,
+    pub dedicated: bool,
+    /// The image's `VkFormat` (`VK_FORMAT_R8G8B8A8_UNORM`).
+    pub format: u32,
+}
+pub const MLN_GPU_TEXTURE_KIND_METAL: mln_gpu_texture_kind = 1;
+pub const MLN_GPU_TEXTURE_KIND_VULKAN: mln_gpu_texture_kind = 2;
+pub const MLN_GPU_TEXTURE_KIND_D3D12: mln_gpu_texture_kind = 3;
+pub const MLN_GPU_TEXTURE_KIND_OPEN_GL: mln_gpu_texture_kind = 4;
+pub const MLN_GPU_TEXTURE_KIND_WEB_GL: mln_gpu_texture_kind = 5;
+pub const MLN_GPU_TEXTURE_KIND_WEB_GPU: mln_gpu_texture_kind = 6;
+pub const MLN_GPU_TEXTURE_KIND_IO_SURFACE: mln_gpu_texture_kind = 7;
+pub const MLN_GPU_TEXTURE_KIND_ANDROID_HARDWARE_BUFFER: mln_gpu_texture_kind = 8;
+pub const MLN_GPU_TEXTURE_KIND_DMA_BUF: mln_gpu_texture_kind = 9;
+pub const MLN_GPU_TEXTURE_KIND_OPAQUE_FD: mln_gpu_texture_kind = 10;
+pub const MLN_GPU_TEXTURE_KIND_DXGI_SHARED_TEXTURE: mln_gpu_texture_kind = 11;
+/// The native or exported backing that mln_gpu_texture_get_info() reports.
+pub type mln_gpu_texture_kind = u32;
+/// Native or exported texture details for mln_gpu_texture_info.
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub union mln_gpu_texture_data {
+    pub metal: mln_metal_gpu_texture,
+    pub vulkan: mln_vulkan_gpu_texture,
+    pub d3d12: mln_d3d12_gpu_texture,
+    pub open_gl: mln_open_gl_gpu_texture,
+    pub web_gl: mln_web_gl_gpu_texture,
+    pub web_gpu: mln_web_gpu_gpu_texture,
+    pub io_surface: mln_io_surface_frame,
+    pub android_hardware_buffer: mln_android_hardware_buffer_frame,
+    pub dma_buf: mln_dma_buf_frame,
+    pub opaque_fd: mln_opaque_fd_gpu_texture,
+    pub dxgi_shared_texture: mln_dxgi_shared_texture_frame,
+}
+/** Native or exported backing of an mln_gpu_texture, from
+ mln_gpu_texture_get_info().*/
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct mln_gpu_texture_info {
+    pub size: u32,
+    pub kind: mln_gpu_texture_kind,
+    pub data: mln_gpu_texture_data,
 }
 /** A point in a map projection's world square: (0, 0) is the top-left corner of
  tile 0/0/0, (1, 1) is its bottom-right corner, and `y` grows down.
