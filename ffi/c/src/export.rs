@@ -52,12 +52,24 @@ macro_rules! export {
 /// Runs an entry point's `body`, and fails with `MLN_STATUS_NATIVE_ERROR`
 /// when it panics, a bug in the library, instead of unwinding into the
 /// caller, which would end the process.
-pub(crate) fn catch(body: impl FnOnce() -> Result<(), Error>) -> Result<(), Error> {
-    mln_engine::exec::panic::catch(body).unwrap_or_else(|message| Err(panicked(&message)))
+///
+/// Under `panic = "abort"`, panics end the process instead of unwinding, so
+/// this calls `body` directly without compiling panic-message formatting.
+#[cfg_attr(panic = "abort", inline)]
+pub(crate) fn catch<T>(body: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+    #[cfg(panic = "abort")]
+    {
+        body()
+    }
+    #[cfg(not(panic = "abort"))]
+    {
+        mln_engine::exec::panic::catch(body).unwrap_or_else(|message| Err(panicked(&message)))
+    }
 }
 
 /// The failure of a call that a panic with `message` stopped.
-pub(crate) fn panicked(message: &str) -> Error {
+#[cfg(not(panic = "abort"))]
+fn panicked(message: &str) -> Error {
     Error::failed(format!("a panic in the library stopped the call: {message}"))
 }
 
@@ -66,7 +78,14 @@ pub(crate) fn panicked(message: &str) -> Error {
 /// of unwinding into the caller.
 pub(crate) fn catch_and_log(body: impl FnOnce()) {
     crate::logging::install_logger();
-    let _ = mln_engine::exec::panic::catch(body);
+    #[cfg(panic = "abort")]
+    {
+        body();
+    }
+    #[cfg(not(panic = "abort"))]
+    {
+        let _ = mln_engine::exec::panic::catch(body);
+    }
 }
 
 /// Writes `result`'s diagnostic, an empty one on success, and returns its
@@ -126,9 +145,9 @@ mod tests {
     use core::ffi::CStr;
 
     use super::*;
-    use crate::generated::types::{
-        MLN_STATUS_INVALID_ARGUMENT, MLN_STATUS_INVALID_STATE, MLN_STATUS_NATIVE_ERROR, MLN_STATUS_NOT_FOUND,
-    };
+    #[cfg(not(panic = "abort"))]
+    use crate::generated::types::MLN_STATUS_NATIVE_ERROR;
+    use crate::generated::types::{MLN_STATUS_INVALID_ARGUMENT, MLN_STATUS_INVALID_STATE, MLN_STATUS_NOT_FOUND};
 
     fn diagnostic() -> Box<mln_diagnostic> {
         let mut diagnostic = Box::new(mln_diagnostic { size: size_of::<mln_diagnostic>() as u32, message: [0; 4096] });
@@ -166,6 +185,7 @@ mod tests {
         assert_eq!(entry(&0, true, core::ptr::null_mut()), MLN_STATUS_NOT_FOUND);
     }
 
+    #[cfg(not(panic = "abort"))]
     #[test]
     fn a_panic_fails_the_call_with_its_message() {
         fn panics(out_diagnostic: *mut mln_diagnostic) -> mln_status {

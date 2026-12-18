@@ -62,19 +62,18 @@ pub(crate) fn run<R: Send + 'static>(work: impl FnOnce() -> R + Send + 'static) 
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn run<R: Send + 'static>(work: impl FnOnce() -> R + Send + 'static) -> Result<R, Error> {
     if ON_PARSE_THREAD.with(Cell::get) {
-        return mln_engine::exec::panic::catch(work).map_err(|message| crate::export::panicked(&message));
+        return crate::export::catch(|| Ok(work()));
     }
     let (reply, result) = mpsc::sync_channel(1);
     let job: Job = Box::new(move || {
         // The caller waits for the reply, so it is there to receive it.
-        let _ = reply.send(mln_engine::exec::panic::catch(work));
+        let _ = reply.send(crate::export::catch(|| Ok(work())));
     });
     // The thread catches its jobs' panics, so it never ends.
     let ended = || Error::failed("the parse thread ended");
     jobs()?.send(job).map_err(|_| ended())?;
     match result.recv() {
-        Ok(Ok(value)) => Ok(value),
-        Ok(Err(message)) => Err(crate::export::panicked(&message)),
+        Ok(outcome) => outcome,
         Err(mpsc::RecvError) => Err(ended()),
     }
 }
@@ -83,6 +82,7 @@ pub(crate) fn run<R: Send + 'static>(work: impl FnOnce() -> R + Send + 'static) 
 mod tests {
     use super::*;
 
+    #[cfg(not(panic = "abort"))]
     #[test]
     fn a_job_that_panics_fails_and_the_thread_goes_on() {
         let error = run(|| panic!("a bug in the library")).unwrap_err();

@@ -220,7 +220,7 @@ mod inner {
     /// order the calls return.
     pub(crate) fn handle_plugin_host_call(opcode: u32, handle: u64, req: &[u8], payload: &[u8]) -> JsValue {
         crate::logging::install_logger();
-        let outcome = mln_engine::exec::panic::catch(|| {
+        let outcome = crate::export::catch(|| {
             let guard = active_wasm_instance().ok_or_else(|| {
                 Error::invalid_state("WebAssembly plugin host call outside an active WebAssembly plugin call")
             })?;
@@ -228,14 +228,10 @@ mod inner {
             dispatch::handle_host_call(owner, opcode, handle, req, payload)
         });
         let (result, commit) = match outcome {
-            Ok(Ok(reply)) => {
+            Ok(reply) => {
                 (make_host_call_result(raw::STATUS_OK, Some(&reply.reply), Some(&reply.payload), None), reply.on_commit)
             }
-            Ok(Err(err)) => (make_host_call_result(err.status(), None, None, Some(err.message())), None),
-            Err(panic_msg) => {
-                let err = crate::export::panicked(&panic_msg);
-                (make_host_call_result(err.status(), None, None, Some(err.message())), None)
-            }
+            Err(err) => (make_host_call_result(err.status(), None, None, Some(err.message())), None),
         };
         PENDING_COMMITS.with(|pending| pending.lock().push(commit));
         result
@@ -251,18 +247,14 @@ mod inner {
     pub(crate) fn commit_plugin_host_call(commit: bool) -> JsValue {
         let action = PENDING_COMMITS.with(|pending| pending.lock().pop()).flatten();
         let outcome = match action {
-            Some(action) if commit => mln_engine::exec::panic::catch(action),
+            Some(action) if commit => crate::export::catch(action),
             // Dropping the action leaves what the call registered with the
             // plugin.
-            _ => Ok(Ok(())),
+            _ => Ok(()),
         };
         match outcome {
-            Ok(Ok(())) => make_host_call_result(raw::STATUS_OK, None, None, None),
-            Ok(Err(err)) => make_host_call_result(err.status(), None, None, Some(err.message())),
-            Err(panic_msg) => {
-                let err = crate::export::panicked(&panic_msg);
-                make_host_call_result(err.status(), None, None, Some(err.message()))
-            }
+            Ok(()) => make_host_call_result(raw::STATUS_OK, None, None, None),
+            Err(err) => make_host_call_result(err.status(), None, None, Some(err.message())),
         }
     }
 }

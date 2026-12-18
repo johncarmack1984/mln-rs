@@ -17,9 +17,12 @@
 # `HOT_CRATES`'s size cost. WebGL2 fallback builds (`c-gl`, `demo-webgl`, and
 # the demo's shared shaper) leave `simd128` off so older WebGL2 browsers such
 # as Safari 15.0–16.3 can still instantiate them. Release builds optimize
-# std for size and use opt-level "s" except for the leaf crates whose hot
-# loops decode, decompress and triangulate tiles (`HOT_CRATES`), which take
-# opt-level 3.
+# std for size, strip caller location metadata (`-Z location-detail=none`), and
+# use opt-level "s" except for the leaf crates whose hot loops decode,
+# decompress and triangulate tiles (`HOT_CRATES`), which take opt-level 3. The
+# C library's release builds (`c-webgpu`, `c-gl`) also use immediate-abort
+# panics (`-C panic=immediate-abort`), while the browser demo keeps panic
+# messages.
 #
 # `web_bind <target dir> <profile> <crate> <out dir> [flag]...` makes
 # wasm-bindgen's output for a crate's module into the out directory. In a
@@ -38,15 +41,17 @@ HOT_CRATES=(earcut fast-mvt zlib-rs)
 
 web_build() {
     local checkout="$1" target="$2" profile="$3" build="$4"
-    local packages cargo=(cargo) config=() crate simd=false
+    local packages cargo=(cargo) config=() crate simd=false immediate_abort=false
     shift 4
     case "$build" in
         c-webgpu)
             packages=(-p mln-rs-c -p mln-rs-web-shaper --no-default-features --features mln-rs-c/webgpu)
             simd=true
+            immediate_abort=true
             ;;
         c-gl)
             packages=(-p mln-rs-c -p mln-rs-web-shaper --no-default-features --features mln-rs-c/gl)
+            immediate_abort=true
             ;;
         demo)
             packages=(-p mln-rs-web)
@@ -60,6 +65,9 @@ web_build() {
             return 1
             ;;
     esac
+    # With --target, RUSTFLAGS reach only the wasm32 code, not build scripts
+    # and proc macros.
+    local -x RUSTFLAGS="${RUSTFLAGS:-}"
     if [[ "$profile" == release ]]; then
         # Fail before the build, not after it.
         command -v wasm-opt > /dev/null ||
@@ -71,10 +79,11 @@ web_build() {
         for crate in "${HOT_CRATES[@]}"; do
             config+=(--config "profile.release.package.\"$crate\".opt-level=3")
         done
+        RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-Z location-detail=none"
+        if [[ "$immediate_abort" == true ]]; then
+            RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-Z unstable-options -C panic=immediate-abort"
+        fi
     fi
-    # With --target, RUSTFLAGS reach only the wasm32 code, not build scripts
-    # and proc macros.
-    local -x RUSTFLAGS="${RUSTFLAGS:-}"
     if [[ "$simd" == true ]]; then
         RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-feature=+simd128"
     fi

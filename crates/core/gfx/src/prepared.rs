@@ -11,12 +11,14 @@
 //!
 //! [`Gpu::prepare_shader`]: crate::gpu::Gpu::prepare_shader
 
+#[cfg(not(panic = "abort"))]
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use parking_lot::{Condvar, Mutex};
 
 use crate::gpu::CompileJob;
+#[cfg(not(panic = "abort"))]
 use crate::log_target;
 
 /// Where a [`Prepared`]'s work stands.
@@ -56,11 +58,19 @@ impl<T: Send + 'static> Prepared<T> {
                 }
                 *state = State::Running;
             }
-            let result = catch_unwind(AssertUnwindSafe(work));
-            if result.is_err() {
-                tracing::error!(target: log_target::RENDER, "Work prepared for a GPU call panicked; the call does it");
-            }
-            *job_slot.state.lock() = result.map_or(State::Gone, State::Done);
+            #[cfg(panic = "abort")]
+            let next = State::Done(work());
+            #[cfg(not(panic = "abort"))]
+            let next = if let Ok(value) = catch_unwind(AssertUnwindSafe(work)) {
+                State::Done(value)
+            } else {
+                tracing::error!(
+                    target: log_target::RENDER,
+                    "Work prepared for a GPU call panicked; the call does it"
+                );
+                State::Gone
+            };
+            *job_slot.state.lock() = next;
             job_slot.done.notify_all();
         });
         (Prepared { slot: Some(slot) }, job)
@@ -134,6 +144,7 @@ mod tests {
         worker.join().unwrap();
     }
 
+    #[cfg(not(panic = "abort"))]
     #[test]
     fn work_that_panics_leaves_the_work_to_the_take() {
         let (prepared, job) = Prepared::<u32>::new(|| panic!("the work failed"));

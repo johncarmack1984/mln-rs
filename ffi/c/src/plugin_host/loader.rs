@@ -102,7 +102,7 @@ unsafe extern "C" fn native_host_call(
     out_diagnostic: *mut raw::Diagnostic,
 ) -> raw::Status {
     crate::logging::install_logger();
-    let outcome = mln_engine::exec::panic::catch(|| -> Result<HostReply, Error> {
+    let outcome = crate::export::catch(|| -> Result<HostReply, Error> {
         let req_bytes = if request.size == 0 {
             &[]
         } else if request.data.is_null() {
@@ -124,7 +124,7 @@ unsafe extern "C" fn native_host_call(
     });
 
     match outcome {
-        Ok(Ok(HostReply { reply, payload, on_commit })) => {
+        Ok(HostReply { reply, payload, on_commit }) => {
             // Clear diagnostic on success.
             // SAFETY: `raw::Diagnostic` has identical layout to `mln_diagnostic`.
             unsafe { diagnostic::write(out_diagnostic.cast(), "") };
@@ -147,31 +147,16 @@ unsafe extern "C" fn native_host_call(
                     }
                 }
             }
-            if let Some(commit) = on_commit {
-                match mln_engine::exec::panic::catch(commit) {
-                    Ok(Ok(())) => {}
-                    Ok(Err(err)) => {
-                        // SAFETY: `raw::Diagnostic` has identical layout to `mln_diagnostic`.
-                        unsafe { diagnostic::write(out_diagnostic.cast(), err.message()) };
-                        return err.status();
-                    }
-                    Err(panic_msg) => {
-                        let err = crate::export::panicked(&panic_msg);
-                        // SAFETY: `raw::Diagnostic` has identical layout to `mln_diagnostic`.
-                        unsafe { diagnostic::write(out_diagnostic.cast(), err.message()) };
-                        return err.status();
-                    }
-                }
+            if let Some(commit) = on_commit
+                && let Err(err) = crate::export::catch(commit)
+            {
+                // SAFETY: `raw::Diagnostic` has identical layout to `mln_diagnostic`.
+                unsafe { diagnostic::write(out_diagnostic.cast(), err.message()) };
+                return err.status();
             }
             raw::STATUS_OK
         }
-        Ok(Err(err)) => {
-            // SAFETY: `raw::Diagnostic` has identical layout to `mln_diagnostic`.
-            unsafe { diagnostic::write(out_diagnostic.cast(), err.message()) };
-            err.status()
-        }
-        Err(panic_msg) => {
-            let err = crate::export::panicked(&panic_msg);
+        Err(err) => {
             // SAFETY: `raw::Diagnostic` has identical layout to `mln_diagnostic`.
             unsafe { diagnostic::write(out_diagnostic.cast(), err.message()) };
             err.status()
@@ -202,24 +187,19 @@ fn invoke_native_entry(
                 call: Some(native_host_call),
             };
             let mut diag = raw::Diagnostic::new();
-            let outcome = mln_engine::exec::panic::catch(|| {
+            crate::export::catch(|| {
                 // SAFETY: `host`, `config`, and `diag` stay valid across the synchronous entry call.
-                unsafe { entry_fn(&raw const host, user_data, raw::BufferView::from_slice(config), &raw mut diag) }
-            });
-            match outcome {
-                Ok(raw::STATUS_OK) => Ok(()),
-                Ok(status) => {
-                    // SAFETY: `diag.message` is zero-initialized and NUL-terminated.
-                    let msg = unsafe { CStr::from_ptr(diag.message.as_ptr()) }.to_string_lossy();
-                    let msg = if msg.is_empty() {
-                        format!("plugin entry failed with status {status}")
-                    } else {
-                        msg.into_owned()
-                    };
-                    Err(status_to_error(status, msg))
+                let status =
+                    unsafe { entry_fn(&raw const host, user_data, raw::BufferView::from_slice(config), &raw mut diag) };
+                if status == raw::STATUS_OK {
+                    return Ok(());
                 }
-                Err(panic_msg) => Err(crate::export::panicked(&panic_msg)),
-            }
+                // SAFETY: `diag.message` is zero-initialized and NUL-terminated.
+                let msg = unsafe { CStr::from_ptr(diag.message.as_ptr()) }.to_string_lossy();
+                let msg =
+                    if msg.is_empty() { format!("plugin entry failed with status {status}") } else { msg.into_owned() };
+                Err(status_to_error(status, msg))
+            })
         };
         status?;
         staged.commit(target.builder, target.keep_alive)?;
