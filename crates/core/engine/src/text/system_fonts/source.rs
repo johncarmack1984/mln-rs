@@ -189,7 +189,7 @@ fn map(path: &Path) -> Option<Mmap> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{FaceNames, drawn_weight, face_names, family_name};
     use crate::text::system_fonts::sfnt::Table;
 
@@ -215,17 +215,49 @@ mod tests {
         (*b"fvar", table)
     }
 
-    /// A format 4 `cmap` that maps U+0041 to glyph 1.
-    fn cmap() -> Table {
+    /// A format 4 `cmap` mapping each sorted BMP code point in `chars`.
+    fn cmap_for(chars: &[u16]) -> Table {
         let mut table = Vec::new();
         for word in [0u16, 1, 3, 1, 0, 12] {
             table.extend_from_slice(&word.to_be_bytes());
         }
-        let words: [u16; 16] = [4, 32, 0, 4, 4, 1, 0, 0x41, 0xFFFF, 0, 0x41, 0xFFFF, 1u16.wrapping_sub(0x41), 1, 0, 0];
-        for word in words {
+        let seg_count = u16::try_from(chars.len() + 1).unwrap();
+        let seg_count_x2 = seg_count * 2;
+        for word in [4u16, 16 + 8 * seg_count, 0, seg_count_x2, 2, 0, seg_count_x2 - 2] {
             table.extend_from_slice(&word.to_be_bytes());
         }
+        for &c in chars {
+            table.extend_from_slice(&c.to_be_bytes());
+        }
+        table.extend_from_slice(&0xFFFFu16.to_be_bytes());
+        table.extend_from_slice(&0u16.to_be_bytes());
+        for &c in chars {
+            table.extend_from_slice(&c.to_be_bytes());
+        }
+        table.extend_from_slice(&0xFFFFu16.to_be_bytes());
+        for (index, &c) in chars.iter().enumerate() {
+            let glyph = u16::try_from(index + 1).unwrap();
+            table.extend_from_slice(&glyph.wrapping_sub(c).to_be_bytes());
+        }
+        table.extend_from_slice(&1u16.to_be_bytes());
+        table.resize(table.len() + usize::from(seg_count) * 2, 0);
         (*b"cmap", table)
+    }
+
+    /// A format 4 `cmap` that maps U+0041 to glyph 1.
+    fn cmap() -> Table {
+        cmap_for(&[0x41])
+    }
+
+    /// Minimal sfnt mapping `chars` with `family` in name ID 1, an `OS/2`
+    /// weight, and an optional `fvar` `wght` axis.
+    #[cfg(not(target_vendor = "apple"))]
+    pub(crate) fn synthetic_font(chars: &[u16], family: &str, weight: u16, variable: Option<(u16, u16)>) -> Vec<u8> {
+        let mut tables = vec![cmap_for(chars), os2(weight), name(&[(1, family)])];
+        if let Some((min, max)) = variable {
+            tables.push(fvar(min, max));
+        }
+        crate::text::system_fonts::sfnt::build(tables)
     }
 
     #[test]

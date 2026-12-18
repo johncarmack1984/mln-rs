@@ -80,8 +80,7 @@ fn font_for(fonts: &mut Fonts, font_stack: &FontStack, cluster: &[char]) -> Opti
     let mut named = Vec::with_capacity(names.len());
     for (name, parsed) in &names {
         let font = fonts.named.entry((*name).to_owned()).or_insert_with(|| {
-            let (_, weight) = resolved_name(&fonts.finder, name, parsed);
-            let candidates = named_fonts(&mut fonts.finder, name, parsed);
+            let (candidates, weight) = named_fonts(&mut fonts.finder, name, parsed);
             first_drawing(&mut fonts.files, candidates, &[' '], weight)
         });
         named.push(font.clone());
@@ -96,9 +95,8 @@ fn font_for(fonts: &mut Fonts, font_stack: &FontStack, cluster: &[char]) -> Opti
     if !fonts.missing.contains(&missing) {
         let first_name = names.first().map_or("", |(name, _)| *name);
         let first = names.first().map_or(FontName { family: "", weight: 400, italic: false }, |(_, parsed)| *parsed);
-        let (_, weight) = resolved_name(&fonts.finder, first_name, &first);
         let languages: &[String] = if class(c) == u32::MAX { &system().preferred } else { &[] };
-        let candidates = picked_fonts_for(&mut fonts.finder, first_name, &first, c, languages);
+        let (candidates, weight) = picked_fonts(&mut fonts.finder, first_name, &first, c, languages);
         if let Some(font) = first_drawing(&mut fonts.files, candidates, cluster, weight) {
             fonts.picked.entry(key).or_default().push(Arc::clone(&font));
             return Some(font);
@@ -151,66 +149,45 @@ fn class(c: char) -> u32 {
     if ideograph { u32::MAX } else { u32::from(c) >> 8 }
 }
 
-/// Resolves `name` (or its parsed family) through the finder's alias table,
-/// returning the target family name and effective weight.
-fn resolved_name<'a>(finder: &'a Finder, name: &str, parsed: &'a FontName<'a>) -> (&'a str, u16) {
-    if let Some((to, weight)) = finder.resolve_alias(name).or_else(|| finder.resolve_alias(parsed.family)) {
-        return (to, weight.unwrap_or(parsed.weight));
-    }
-    (parsed.family, parsed.weight)
-}
-
 /// The fonts of the family that `name` names, if the system has it, the
-/// weight closest to the name's first, with their family name.
-pub(crate) fn named_fonts(finder: &mut Finder, name: &str, parsed: &FontName<'_>) -> Vec<(String, Source)> {
-    let (target_family, weight) = {
-        let (target, weight) = resolved_name(finder, name, parsed);
-        (target.to_owned(), weight)
-    };
+/// weight closest to the name's first, with their family name and effective
+/// weight to draw at.
+pub(crate) fn named_fonts(finder: &mut Finder, name: &str, parsed: &FontName<'_>) -> (Vec<(String, Source)>, u16) {
     // Every font has a space, so the lookup finds the family whatever it
     // draws.
     let query = Query {
         name: Some(name),
-        family: Some(&target_family),
+        family: Some(parsed.family),
         probe: ' ',
         languages: &[],
-        weight,
+        weight: parsed.weight,
         italic: parsed.italic,
     };
-    let candidates = drawn(finder.named_candidates(&query), ' ', weight);
-    nearest(candidates, weight)
+    let (candidates, weight) = finder.named(&query);
+    (nearest(drawn(candidates, ' ', weight), weight), weight)
 }
 
 /// The fonts the platform picks for `c` in the family, weight and style of
 /// `first`, the font stack's first name, preserving the platform's family
 /// priority while preferring faces closest to the requested weight within each
-/// family.
-#[cfg(test)]
-pub(crate) fn picked_fonts(finder: &mut Finder, first: &FontName<'_>, c: char) -> Vec<(String, Source)> {
-    let languages: &[String] = if class(c) == u32::MAX { &system().preferred } else { &[] };
-    picked_fonts_for(finder, first.family, first, c, languages)
-}
-
-fn picked_fonts_for(
+/// family, along with the effective weight to draw at.
+pub(crate) fn picked_fonts(
     finder: &mut Finder,
     name: &str,
     first: &FontName<'_>,
     c: char,
     languages: &[String],
-) -> Vec<(String, Source)> {
-    let (target_family, weight) = {
-        let (target, weight) = resolved_name(finder, name, first);
-        (target.to_owned(), weight)
-    };
+) -> (Vec<(String, Source)>, u16) {
     let query = Query {
-        name: None,
-        family: Some(target_family.as_str()).filter(|family| !family.is_empty()),
+        name: Some(name).filter(|name| !name.is_empty()),
+        family: Some(first.family).filter(|family| !family.is_empty()),
         probe: c,
         languages,
-        weight,
+        weight: first.weight,
         italic: first.italic,
     };
-    nearest_within_family(drawn(finder.candidates(&query), c, weight), weight)
+    let (candidates, weight) = finder.picked(&query);
+    (nearest_within_family(drawn(candidates, c, weight), weight), weight)
 }
 
 /// How many of a lookup's candidates to read.
@@ -268,14 +245,10 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{SystemFonts, class, first_with, named_fonts, nearest_within_family, picked_fonts};
-    #[cfg(not(target_vendor = "apple"))]
-    use super::{picked_fonts_for, resolved_name};
     use crate::text::glyph::{Glyph, GlyphFont};
     use crate::text::local_fonts::FontChooser;
     #[cfg(not(target_vendor = "apple"))]
     use crate::text::system_fonts::font_list::{Alias, Family, Font, FontList, SystemFont};
-    #[cfg(not(target_vendor = "apple"))]
-    use crate::text::system_fonts::sfnt;
     use crate::text::system_fonts::source::Source;
     use crate::text::system_fonts::{Finder, system};
     use crate::text::{Shaper, font_name};
@@ -287,6 +260,11 @@ mod tests {
     /// What `f` finds with the platform's font matcher: `None` without one.
     fn with_finder<R>(f: impl FnOnce(&mut Finder) -> R) -> Option<R> {
         Some(f(&mut system().fonts.as_ref()?.lock().finder))
+    }
+
+    fn pick(finder: &mut Finder, name: &str, c: char) -> Vec<(String, Source)> {
+        let languages: &[String] = if class(c) == u32::MAX { &system().preferred } else { &[] };
+        picked_fonts(finder, name, &font_name::parse(name), c, languages).0
     }
 
     /// The glyph that the face chosen for `c` in `font_stack` maps it to.
@@ -302,7 +280,7 @@ mod tests {
     fn a_picked_font_has_the_character() {
         for c in ['a', 'ä', 'Ж', 'α', 'א', 'ب', '中', 'あ', '한', 'ሀ'] {
             for name in ["", "Open Sans Regular", "Noto Sans Bold"] {
-                let found = with_finder(|finder| picked_fonts(finder, &font_name::parse(name), c).into_iter().next());
+                let found = with_finder(|finder| pick(finder, name, c).into_iter().next());
                 let found = found.flatten();
                 println!("{c} for {name:?}: {found:?}");
                 if let Some((_, source)) = found {
@@ -316,16 +294,16 @@ mod tests {
     fn a_name_gets_its_family_if_the_system_has_it() {
         with_finder(|finder| {
             // The family the platform picks for 'a' is one the system has.
-            let Some((family, _)) = picked_fonts(finder, &font_name::parse(""), 'a').into_iter().next() else {
+            let Some((family, _)) = pick(finder, "", 'a').into_iter().next() else {
                 return;
             };
             let name = format!("{family} Bold");
-            let found = named_fonts(finder, &name, &font_name::parse(&name));
+            let (found, _) = named_fonts(finder, &name, &font_name::parse(&name));
             println!("{name}: {:?}", found.first());
             assert_ne!(found.len(), 0);
             assert!(found.iter().all(|(found, _)| found.eq_ignore_ascii_case(&family)));
             let missing = "No Such Font Regular";
-            assert_eq!(named_fonts(finder, missing, &font_name::parse(missing)).len(), 0);
+            assert_eq!(named_fonts(finder, missing, &font_name::parse(missing)).0.len(), 0);
         });
     }
 
@@ -361,16 +339,19 @@ mod tests {
     #[test]
     fn a_bold_name_draws_bolder_where_the_system_has_a_bolder_font() {
         for c in ['a', 'Ж', 'α', 'א', 'ب'] {
-            let picked = with_finder(|finder| picked_fonts(finder, &font_name::parse(""), c).into_iter().next());
+            let picked = with_finder(|finder| pick(finder, "", c).into_iter().next());
             let Some((family, _)) = picked.flatten() else { continue };
             let ink = |name: &str| {
                 let glyph = chosen_glyph(&[name], c)?;
                 Some(glyph.bitmap.data.iter().map(|&alpha| u64::from(alpha)).sum::<u64>())
             };
             let drawn = |name: &str| {
-                let found = with_finder(|finder| named_fonts(finder, name, &font_name::parse(name)).into_iter().next());
-                let (_, source) = found.flatten()?;
-                Some((source.drawn_weight(c, font_name::parse(name).weight)?, source))
+                let found = with_finder(|finder| {
+                    let (candidates, weight) = named_fonts(finder, name, &font_name::parse(name));
+                    candidates.into_iter().next().map(|(_, source)| (source, weight))
+                });
+                let (source, weight) = found.flatten()?;
+                Some((source.drawn_weight(c, weight)?, source))
             };
             let (regular, bold) = (format!("{family} Regular"), format!("{family} Bold"));
             let (Some((regular_weight, _)), Some((bold_weight, source))) = (drawn(&regular), drawn(&bold)) else {
@@ -381,69 +362,6 @@ mod tests {
                 assert!(ink(&bold) > ink(&regular), "{c} in {family}");
             }
         }
-    }
-
-    /// Minimal sfnt mapping each sorted BMP code point in `chars`, with `name`
-    /// ID 1 set to `family`, an `OS/2` weight, and an optional `fvar` `wght`
-    /// axis.
-    #[cfg(not(target_vendor = "apple"))]
-    fn synthetic_font(chars: &[u16], family: &str, weight: u16, variable: Option<(u16, u16)>) -> Vec<u8> {
-        let mut cmap = Vec::new();
-        for word in [0u16, 1, 3, 1] {
-            cmap.extend_from_slice(&word.to_be_bytes());
-        }
-        cmap.extend_from_slice(&12u32.to_be_bytes());
-        let seg_count = u16::try_from(chars.len() + 1).unwrap();
-        let seg_count_x2 = seg_count * 2;
-        let subtable_len = 16 + 8 * seg_count;
-        for word in [4u16, subtable_len, 0, seg_count_x2, 2, 0, seg_count_x2 - 2] {
-            cmap.extend_from_slice(&word.to_be_bytes());
-        }
-        for &c in chars {
-            cmap.extend_from_slice(&c.to_be_bytes());
-        }
-        cmap.extend_from_slice(&0xFFFFu16.to_be_bytes());
-        cmap.extend_from_slice(&0u16.to_be_bytes());
-        for &c in chars {
-            cmap.extend_from_slice(&c.to_be_bytes());
-        }
-        cmap.extend_from_slice(&0xFFFFu16.to_be_bytes());
-        for (index, &c) in chars.iter().enumerate() {
-            let glyph = u16::try_from(index + 1).unwrap();
-            cmap.extend_from_slice(&glyph.wrapping_sub(c).to_be_bytes());
-        }
-        cmap.extend_from_slice(&1u16.to_be_bytes());
-        for _ in 0..seg_count {
-            cmap.extend_from_slice(&0u16.to_be_bytes());
-        }
-
-        let mut os2 = vec![0; 78];
-        os2[4..6].copy_from_slice(&weight.to_be_bytes());
-
-        let mut strings = Vec::new();
-        for unit in family.encode_utf16() {
-            strings.extend_from_slice(&unit.to_be_bytes());
-        }
-        let mut name = Vec::new();
-        for word in [0u16, 1, 18, 3, 1, 0x0409, 1, u16::try_from(strings.len()).unwrap(), 0] {
-            name.extend_from_slice(&word.to_be_bytes());
-        }
-        name.extend_from_slice(&strings);
-
-        let mut tables = vec![(*b"cmap", cmap), (*b"OS/2", os2), (*b"name", name)];
-        if let Some((min, max)) = variable {
-            let mut fvar = Vec::new();
-            for word in [1u16, 0, 16, 2, 1, 20, 0, 8] {
-                fvar.extend_from_slice(&word.to_be_bytes());
-            }
-            fvar.extend_from_slice(b"wght");
-            for value in [min, weight, max] {
-                fvar.extend_from_slice(&(u32::from(value) << 16).to_be_bytes());
-            }
-            fvar.extend_from_slice(&[0; 4]);
-            tables.push((*b"fvar", fvar));
-        }
-        sfnt::build(tables)
     }
 
     fn source_file_name(source: &Source) -> String {
@@ -467,192 +385,165 @@ mod tests {
             ],
             700,
         );
-        let grouped_files: Vec<String> = grouped.iter().map(|(_, s)| source_file_name(s)).collect();
-        assert_eq!(grouped_files, ["Deva-Medium.ttf", "Deva-Regular.ttf", "PanUnicode-Bold.ttf"]);
+        let files: Vec<String> = grouped.iter().map(|(_, s)| source_file_name(s)).collect();
+        assert_eq!(files, ["Deva-Medium.ttf", "Deva-Regular.ttf", "PanUnicode-Bold.ttf"]);
+    }
+
+    #[cfg(not(target_vendor = "apple"))]
+    fn write_font(
+        dir: &std::path::Path,
+        file: &str,
+        chars: &[u16],
+        family: &str,
+        weight: u16,
+        variable: Option<(u16, u16)>,
+    ) -> Source {
+        let path = dir.join(file);
+        std::fs::write(
+            &path,
+            crate::text::system_fonts::source::tests::synthetic_font(chars, family, weight, variable),
+        )
+        .unwrap();
+        Source::File { path, index: 0 }
+    }
+
+    #[cfg(not(target_vendor = "apple"))]
+    fn face(source: Source, weight: u16) -> Font {
+        Font { source, weight, italic: false, fallback_for: None }
     }
 
     #[cfg(not(target_vendor = "apple"))]
     #[test]
     fn picked_fonts_preserve_font_list_priority_over_weight() {
         let dir = tempfile::tempdir().unwrap();
-        let write = |file: &str, chars: &[u16], family: &str, weight: u16| -> Source {
-            let path = dir.path().join(file);
-            std::fs::write(&path, synthetic_font(chars, family, weight, None)).unwrap();
-            Source::File { path, index: 0 }
-        };
-        let sans = write("Sans.ttf", &[0x20, u16::from(b'a')], "HarmonyOS Sans", 400);
-        let pan_bold = write("PanUnicode-Bold.ttf", &[0x20, 0x0915, 0x4E2D], "Noto Sans", 700);
-        let deva_regular = write("Deva-Regular.ttf", &[0x20, 0x0915], "Noto Sans Devanagari", 400);
-        let deva_medium = write("Deva-Medium.ttf", &[0x20, 0x0915], "Noto Sans Devanagari", 500);
-        let cjk_sc_bold = write("CJK-SC-Bold.ttf", &[0x20, 0x4E2D], "Noto Sans CJK SC", 700);
-        let cjk_jp_regular = write("CJK-JP-Regular.ttf", &[0x20, 0x4E2D], "Noto Sans CJK JP", 400);
-
+        let make = |file, chars, family, weight| write_font(dir.path(), file, chars, family, weight, None);
         let list = FontList::new(
             vec![
                 Family {
                     name: Some("harmonyos sans".to_owned()),
                     languages: Vec::new(),
-                    fonts: vec![Font { source: sans, weight: 400, italic: false, fallback_for: None }],
+                    fonts: vec![face(make("Sans.ttf", &[0x20, 0x61], "HarmonyOS Sans", 400), 400)],
                 },
                 Family {
                     name: None,
                     languages: Vec::new(),
-                    fonts: vec![Font { source: pan_bold, weight: 700, italic: false, fallback_for: None }],
+                    fonts: vec![face(make("PanUnicode-Bold.ttf", &[0x20, 0x0915, 0x4E2D], "Noto Sans", 700), 700)],
                 },
                 Family {
                     name: None,
                     languages: vec!["und-Deva".to_owned()],
                     fonts: vec![
-                        Font { source: deva_regular, weight: 400, italic: false, fallback_for: None },
-                        Font { source: deva_medium, weight: 500, italic: false, fallback_for: None },
+                        face(make("Deva-Regular.ttf", &[0x20, 0x0915], "Noto Sans Devanagari", 400), 400),
+                        face(make("Deva-Medium.ttf", &[0x20, 0x0915], "Noto Sans Devanagari", 500), 500),
                     ],
                 },
                 Family {
                     name: None,
                     languages: vec!["zh-Hans".to_owned()],
-                    fonts: vec![Font { source: cjk_sc_bold, weight: 700, italic: false, fallback_for: None }],
+                    fonts: vec![face(make("CJK-SC-Bold.ttf", &[0x20, 0x4E2D], "Noto Sans CJK SC", 700), 700)],
                 },
                 Family {
                     name: None,
                     languages: vec!["ja".to_owned()],
-                    fonts: vec![Font { source: cjk_jp_regular, weight: 400, italic: false, fallback_for: None }],
+                    fonts: vec![face(make("CJK-JP-Regular.ttf", &[0x20, 0x4E2D], "Noto Sans CJK JP", 400), 400)],
                 },
             ],
             Vec::new(),
             None,
         );
-        let mut finder = Finder::from_font_list(list);
+        let mut finder = Finder::FontList(list);
         let bold = font_name::parse("Open Sans Bold");
+        let files = |candidates: Vec<(String, Source)>| -> Vec<String> {
+            candidates.iter().map(|(_, s)| source_file_name(s)).collect()
+        };
 
-        // Script-matched Devanagari (weight 500) must still beat a closer-weight
-        // pan-Unicode face (weight 700) when asking for bold.
-        let deva = picked_fonts(&mut finder, &bold, '\u{0915}');
-        let deva_files: Vec<String> = deva.iter().map(|(_, s)| source_file_name(s)).collect();
-        assert_eq!(deva_files, ["Deva-Medium.ttf", "PanUnicode-Bold.ttf"]);
-
-        // Preferred Japanese Han face (weight 400) must beat a closer-weight
-        // Simplified Chinese face (weight 700) when asking for bold.
-        let cjk = picked_fonts_for(&mut finder, "Open Sans Bold", &bold, '中', &["ja".to_owned()]);
-        let cjk_files: Vec<String> = cjk.iter().map(|(_, s)| source_file_name(s)).collect();
-        assert_eq!(cjk_files, ["CJK-JP-Regular.ttf", "PanUnicode-Bold.ttf", "CJK-SC-Bold.ttf"]);
+        assert_eq!(
+            files(picked_fonts(&mut finder, "Open Sans Bold", &bold, '\u{0915}', &[]).0),
+            ["Deva-Medium.ttf", "PanUnicode-Bold.ttf"]
+        );
+        assert_eq!(
+            files(picked_fonts(&mut finder, "Open Sans Bold", &bold, '中', &["ja".to_owned()]).0),
+            ["CJK-JP-Regular.ttf", "PanUnicode-Bold.ttf", "CJK-SC-Bold.ttf"]
+        );
     }
 
     #[cfg(not(target_vendor = "apple"))]
     #[test]
     fn aliases_resolve_in_named_fonts_and_keep_fixed_weight() {
         let dir = tempfile::tempdir().unwrap();
-        let write = |file: &str, family: &str, weight: u16, variable: Option<(u16, u16)>| -> Source {
-            let path = dir.path().join(file);
-            std::fs::write(&path, synthetic_font(&[0x20, u16::from(b'a')], family, weight, variable)).unwrap();
-            Source::File { path, index: 0 }
-        };
-        let serif_source = write("NotoSerif.ttf", "Noto Serif", 400, None);
-        let serif_bold = write("NotoSerif-Bold.ttf", "Noto Serif", 700, None);
-        let serif_italic = write("NotoSerif-Italic.ttf", "Noto Serif", 400, None);
-        let sans_regular = write("Sans-Regular.ttf", "HarmonyOS Sans", 400, None);
-        let sans_black = write("Sans-Black.ttf", "HarmonyOS Sans", 900, None);
-        let sans_vf = write("Sans-VF.ttf", "Display Sans", 400, Some((100, 900)));
-        let roboto_regular = write("Roboto-Regular.ttf", "Roboto", 400, None);
-        let roboto_black = write("Roboto-Black.ttf", "Roboto", 900, None);
+        let make = |file, family, weight, var| write_font(dir.path(), file, &[0x20, 0x61], family, weight, var);
+        let serif_reg = make("NotoSerif.ttf", "Noto Serif", 400, None);
+        let serif_bold = make("NotoSerif-Bold.ttf", "Noto Serif", 700, None);
+        let serif_italic = make("NotoSerif-Italic.ttf", "Noto Serif", 400, None);
+        let sans_reg = make("Sans-Regular.ttf", "HarmonyOS Sans", 400, None);
+        let sans_black = make("Sans-Black.ttf", "HarmonyOS Sans", 900, None);
+        let sans_vf = make("Sans-VF.ttf", "Display Sans", 400, Some((100, 900)));
+        let roboto_reg = make("Roboto-Regular.ttf", "Roboto", 400, None);
+        let roboto_black = make("Roboto-Black.ttf", "Roboto", 900, None);
 
+        let sys =
+            |family: &str, weight, italic, source| SystemFont { family: family.to_owned(), weight, italic, source };
+        let alias = |name: &str, to: &str, weight| Alias { name: name.to_owned(), to: to.to_owned(), weight };
         let list = FontList::new(
             vec![
                 Family {
                     name: Some("harmonyos sans".to_owned()),
                     languages: Vec::new(),
-                    fonts: vec![
-                        Font { source: sans_regular.clone(), weight: 400, italic: false, fallback_for: None },
-                        Font { source: sans_black.clone(), weight: 900, italic: false, fallback_for: None },
-                    ],
+                    fonts: vec![face(sans_reg.clone(), 400), face(sans_black.clone(), 900)],
                 },
                 Family {
                     name: Some("noto serif".to_owned()),
                     languages: Vec::new(),
-                    fonts: vec![
-                        Font { source: serif_source.clone(), weight: 400, italic: false, fallback_for: None },
-                        Font { source: serif_bold, weight: 700, italic: false, fallback_for: None },
-                    ],
+                    fonts: vec![face(serif_reg.clone(), 400), face(serif_bold, 700)],
                 },
                 Family {
                     name: Some("display sans".to_owned()),
                     languages: Vec::new(),
-                    fonts: vec![Font { source: sans_vf.clone(), weight: 400, italic: false, fallback_for: None }],
+                    fonts: vec![face(sans_vf.clone(), 400)],
                 },
-                // Android 9-style generic family: config key `sans-serif` differs
-                // from its faces' SFNT family name `Roboto`.
+                // Android 9-style generic key (`sans-serif`) whose faces are named `Roboto`.
                 Family {
                     name: Some("sans-serif".to_owned()),
                     languages: Vec::new(),
-                    fonts: vec![
-                        Font { source: roboto_regular.clone(), weight: 400, italic: false, fallback_for: None },
-                        Font { source: roboto_black.clone(), weight: 900, italic: false, fallback_for: None },
-                    ],
+                    fonts: vec![face(roboto_reg.clone(), 400), face(roboto_black.clone(), 900)],
                 },
             ],
             vec![
-                Alias { name: "serif".to_owned(), to: "noto serif".to_owned(), weight: None },
-                Alias { name: "harmonyos-sans-bold".to_owned(), to: "harmonyos sans".to_owned(), weight: Some(900) },
-                Alias { name: "display-accent".to_owned(), to: "display sans".to_owned(), weight: Some(900) },
-                Alias { name: "arial".to_owned(), to: "sans-serif".to_owned(), weight: None },
-                Alias { name: "sans-serif-black".to_owned(), to: "sans-serif".to_owned(), weight: Some(900) },
+                alias("serif", "noto serif", None),
+                alias("harmonyos-sans-bold", "harmonyos sans", Some(900)),
+                alias("display-accent", "display sans", Some(900)),
+                alias("arial", "sans-serif", None),
+                alias("sans-serif-black", "sans-serif", Some(900)),
             ],
             Some(vec![
-                SystemFont { family: "HarmonyOS Sans".to_owned(), weight: 400, italic: false, source: sans_regular },
-                SystemFont {
-                    family: "HarmonyOS Sans".to_owned(),
-                    weight: 900,
-                    italic: false,
-                    source: sans_black.clone(),
-                },
-                SystemFont { family: "Noto Serif".to_owned(), weight: 400, italic: false, source: serif_source },
-                SystemFont { family: "Noto Serif".to_owned(), weight: 400, italic: true, source: serif_italic.clone() },
-                SystemFont { family: "Display Sans".to_owned(), weight: 400, italic: false, source: sans_vf.clone() },
-                SystemFont { family: "Roboto".to_owned(), weight: 400, italic: false, source: roboto_regular.clone() },
-                SystemFont { family: "Roboto".to_owned(), weight: 900, italic: false, source: roboto_black.clone() },
+                sys("HarmonyOS Sans", 400, false, sans_reg),
+                sys("HarmonyOS Sans", 900, false, sans_black.clone()),
+                sys("Noto Serif", 400, false, serif_reg),
+                sys("Noto Serif", 400, true, serif_italic.clone()),
+                sys("Display Sans", 400, false, sans_vf.clone()),
+                sys("Roboto", 400, false, roboto_reg.clone()),
+                sys("Roboto", 900, false, roboto_black.clone()),
             ]),
         );
-        let mut finder = Finder::from_font_list(list);
+        let mut finder = Finder::FontList(list);
+        let lookup = |finder: &mut Finder, name: &str| {
+            let (found, weight) = named_fonts(finder, name, &font_name::parse(name));
+            (found.into_iter().next().map(|(_, s)| s), weight)
+        };
 
-        let serif = font_name::parse("serif");
-        let found = named_fonts(&mut finder, "serif", &serif);
-        assert_eq!(found.first().map(|(family, _)| family.as_str()), Some("Noto Serif"));
-
-        // Style preference applies across both SFNT system fonts and configured
-        // family faces before weight ranking: a bold italic request must pick
-        // the SFNT italic face at 400 over a configured upright face at 700.
-        let serif_bold_italic = font_name::parse("Noto Serif Bold Italic");
-        let found = named_fonts(&mut finder, "Noto Serif Bold Italic", &serif_bold_italic);
-        assert_eq!(found.first().map(|(_, s)| s), Some(&serif_italic));
-
-        let bold_alias = font_name::parse("HarmonyOS-Sans-Bold");
-        assert_eq!(resolved_name(&finder, "HarmonyOS-Sans-Bold", &bold_alias), ("harmonyos sans", 900));
-        let found = named_fonts(&mut finder, "HarmonyOS-Sans-Bold", &bold_alias);
-        assert_eq!(found.first().map(|(_, s)| s), Some(&sans_black));
-
-        // An alias whose name has no weight word still passes its fixed weight
-        // through to drawing for variable faces.
-        let accent_alias = font_name::parse("display-accent");
-        assert_eq!(accent_alias.weight, 400);
-        let (target, weight) = resolved_name(&finder, "display-accent", &accent_alias);
-        assert_eq!((target, weight), ("display sans", 900));
-        let found = named_fonts(&mut finder, "display-accent", &accent_alias);
-        assert_eq!(found.first().map(|(_, s)| s), Some(&sans_vf));
-        assert_eq!(sans_vf.drawn_weight('a', weight), Some(900));
-
-        // Android 9 aliases (`arial`, `sans-serif-black`) target the config key
-        // `sans-serif` whose faces are named `Roboto`.
-        let arial = font_name::parse("Arial");
-        let found = named_fonts(&mut finder, "Arial", &arial);
-        assert_eq!(found.first().map(|(_, s)| s), Some(&roboto_regular));
-
-        let black = font_name::parse("sans-serif-black");
-        assert_eq!(resolved_name(&finder, "sans-serif-black", &black), ("sans-serif", 900));
-        let found = named_fonts(&mut finder, "sans-serif-black", &black);
-        assert_eq!(found.first().map(|(_, s)| s), Some(&roboto_black));
-
+        assert_eq!(named_fonts(&mut finder, "serif", &font_name::parse("serif")).0[0].0, "Noto Serif");
+        // Style preference applies across both SFNT system fonts and configured family faces.
+        assert_eq!(lookup(&mut finder, "Noto Serif Bold Italic").0, Some(serif_italic));
+        assert_eq!(lookup(&mut finder, "HarmonyOS-Sans-Bold"), (Some(sans_black), 900));
+        // An alias with no weight word still passes its fixed weight through to variable faces.
+        let (accent_source, accent_weight) = lookup(&mut finder, "display-accent");
+        assert_eq!((accent_source, accent_weight), (Some(sans_vf.clone()), 900));
+        assert_eq!(sans_vf.drawn_weight('a', accent_weight), Some(900));
+        // Android 9 aliases target `sans-serif` whose faces are named `Roboto`.
+        assert_eq!(lookup(&mut finder, "Arial").0, Some(roboto_reg));
+        assert_eq!(lookup(&mut finder, "sans-serif-black"), (Some(roboto_black), 900));
         // Unknown names still miss so stacks advance to later families.
-        let missing = font_name::parse("No Such Font");
-        assert_eq!(named_fonts(&mut finder, "No Such Font", &missing).len(), 0);
+        assert_eq!(lookup(&mut finder, "No Such Font").0, None);
     }
 
     #[test]

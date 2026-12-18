@@ -499,7 +499,7 @@ mod tests {
         let query =
             Query { name: None, family: Some("installed"), probe: 'a', languages: &[], weight: 400, italic: false };
         // Its file can't be read, so only the lookup by family finds it.
-        let found = list.candidates(&query);
+        let (found, _) = list.picked(&query);
         assert_eq!(found.first().map(|(family, _)| family.as_str()), Some("Installed"));
     }
 

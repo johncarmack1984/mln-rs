@@ -159,7 +159,7 @@ pub(crate) struct FontMatcher {
 pub(crate) fn finder() -> Option<Finder> {
     match FontMatcher::load() {
         Some(matcher) => LANGUAGES.get().map(|_| Finder::Android(matcher)),
-        None => fonts_xml::load().map(Finder::AndroidFontList),
+        None => fonts_xml::load().map(Finder::FontList),
     }
 }
 
