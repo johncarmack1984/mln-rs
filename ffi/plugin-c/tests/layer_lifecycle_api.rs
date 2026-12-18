@@ -227,6 +227,7 @@ fn phase1_c_plugin_abi_surface() {
             "anchor": "map",
             "color": "#ff8000",
             "intensity": 0.75,
+            "ambient-color": "#0000ff",
             "position": [1.5, 90, 45]
         },
         "sources": {
@@ -284,6 +285,9 @@ fn phase1_c_plugin_abi_surface() {
     assert_eq!(light.anchor, LightAnchor::Map);
     assert!((light.intensity - 0.75).abs() < 1e-4);
     assert!((light.color.r - 1.0).abs() < 1e-3 && (light.color.g - 128.0 / 255.0).abs() < 1e-2);
+    let ambient = light.ambient.expect("ambient color sets an override");
+    assert_eq!(ambient.color, Color::rgba(0.0, 0.0, 1.0, 1.0));
+    assert_eq!(ambient.intensity, 0.25);
     // Cartesian position for spherical [1.5, 90, 45] is non-zero.
     let pos_len = (light.position[0].powi(2) + light.position[1].powi(2) + light.position[2].powi(2)).sqrt();
     assert!((pos_len - 1.5).abs() < 1e-3, "expected light radius ~1.5, got {pos_len}");

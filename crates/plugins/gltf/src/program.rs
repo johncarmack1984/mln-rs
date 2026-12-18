@@ -63,6 +63,8 @@ pub(crate) struct GltfPropsUbo {
     pub(crate) globe_light_dir: [f32; 4],
     /// `xyz` = linear light RGB color, `w` = unused.
     pub(crate) light_color: [f32; 4],
+    /// Linear ambient RGB and the weight of the neutral hemispheric light.
+    pub(crate) ambient_light: [f32; 4],
     pub(crate) heading: f32,
     pub(crate) pitch: f32,
     pub(crate) roll: f32,
@@ -84,7 +86,7 @@ pub(crate) struct GltfPropsUbo {
 
 const _: () = {
     assert!(size_of::<GltfDrawableUbo>() == 112);
-    assert!(size_of::<GltfPropsUbo>() == 176);
+    assert!(size_of::<GltfPropsUbo>() == 192);
 };
 
 #[derive(Clone, Debug)]
@@ -125,6 +127,7 @@ pub(crate) fn create_programs(host: &Host<'_>) -> Result<GltfPrograms> {
         BlockMember::new("light_dir", BlockMemberType::Vec4, offset_of!(GltfPropsUbo, light_dir) as u32),
         BlockMember::new("globe_light_dir", BlockMemberType::Vec4, offset_of!(GltfPropsUbo, globe_light_dir) as u32),
         BlockMember::new("light_color", BlockMemberType::Vec4, offset_of!(GltfPropsUbo, light_color) as u32),
+        BlockMember::new("ambient_light", BlockMemberType::Vec4, offset_of!(GltfPropsUbo, ambient_light) as u32),
         BlockMember::new("heading", BlockMemberType::Float, offset_of!(GltfPropsUbo, heading) as u32),
         BlockMember::new("pitch", BlockMemberType::Float, offset_of!(GltfPropsUbo, pitch) as u32),
         BlockMember::new("roll", BlockMemberType::Float, offset_of!(GltfPropsUbo, roll) as u32),

@@ -566,6 +566,7 @@ impl AbiFrame {
                     position: [0.0, 0.0, 1.0],
                     color: mln_plugin_abi::wire::WireColor { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
                     intensity: 0.5,
+                    ambient: None,
                 },
                 shadow: None,
             },

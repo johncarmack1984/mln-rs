@@ -43,9 +43,12 @@
 // color where that depth is its own. An extrusion at opacity 0 draws
 // nothing, so it hides nothing behind it.
 //
-// A layer with ambient occlusion darkens its walls near the ground in the
-// variants of their shaders that read each fragment's height above it
-// (`WALL_OCCLUSION_DEFINE`), and the ground near its walls in two steps.
+// Wall occlusion attenuates ambient light near the ground. Its shaders
+// (`WALL_OCCLUSION_DEFINE`) combine the lights per fragment so the height
+// above the ground affects only ambient light and the shadow map affects
+// only sunlight, before the sum is clamped.
+//
+// Ground occlusion darkens the ground near the walls in two steps.
 // Each wall draws a quad on the ground around it into a target of the
 // layer's own, half the frame's size, where a pixel keeps the darkest of the
 // quads over it, so that the walls of a corner or of an alley darken the
@@ -1706,6 +1709,10 @@ impl RenderFillExtrusionLayer {
             roof_height: evaluated
                 .fill_extrusion_roof_height
                 .constant_or(&FillExtrusionPaintProperties::default_fill_extrusion_roof_height()),
+            ambient_light: light.ambient().map_or([0.0; 4], |(color, intensity)| {
+                let [r, g, b, _] = color.to_premultiplied();
+                [r * intensity, g * intensity, b * intensity, 1.0]
+            }),
             light_color: FillExtrusionBucket::light_color(light),
             wall_occlusion_intensity: occlusion.wall_intensity,
             light_position: light_position(light, state),

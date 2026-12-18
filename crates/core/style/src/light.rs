@@ -5,7 +5,7 @@ use crate::conversion::{Convertible, Error};
 use crate::expression::Functions;
 use crate::interpolate::NO_NUMBER;
 use crate::layer::NoProperties;
-use crate::property::stage::{PropertySet, Stage, Transitionable};
+use crate::property::stage::{PossiblyEvaluated, PropertySet, Stage, Transitionable};
 use crate::property::table::{self, InPlace, Properties, SetPropertyError, StyleProperty};
 use crate::types::{LightAnchorType, Position};
 
@@ -23,14 +23,30 @@ pub struct LightProperties<S: Stage = Transitionable> {
     pub intensity: S::Of<f32>,
     #[property(default = 0.0_f32)]
     pub shadow_intensity: S::Of<f32>,
-    /// [`Color::NONE`] until a style sets it: the ambient light then has the
-    /// light's `color`.
+    /// [`Color::NONE`] inherits the directional light's `color`.
     #[property(default = Color::NONE)]
     pub ambient_color: S::Of<Color>,
-    /// [`NO_NUMBER`] until a style sets it: the ambient light's intensity is
-    /// then `1 - intensity`.
+    /// [`NO_NUMBER`] gives the ambient light an intensity of `1 - intensity`.
     #[property(default = NO_NUMBER)]
     pub ambient_intensity: S::Of<f32>,
+}
+
+impl LightProperties<PossiblyEvaluated> {
+    /// The ambient override for this frame, with either missing component
+    /// derived from the evaluated directional light. Without an override,
+    /// surfaces keep their own implicit ambient shading.
+    #[must_use]
+    pub fn ambient(&self) -> Option<(Color, f32)> {
+        let color = *self.ambient_color.uniform();
+        let intensity = *self.ambient_intensity.uniform();
+        if color == Color::NONE && intensity == NO_NUMBER {
+            return None;
+        }
+        Some((
+            if color == Color::NONE { *self.color.uniform() } else { color },
+            if intensity == NO_NUMBER { 1.0 - self.intensity.uniform() } else { intensity },
+        ))
+    }
 }
 
 /// The style's light.

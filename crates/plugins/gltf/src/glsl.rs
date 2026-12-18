@@ -315,11 +315,10 @@ void main() {
         if (!gl_FrontFacing) {
             n = -n;
         }
-        highp float intensity = props.light_dir.w;
         highp float ndotl = max(dot(n, normalize(v_light_dir)), 0.0);
         highp float hemi = mix(0.28, 0.42, clamp(n.z * 0.5 + 0.5, 0.0, 1.0));
-        highp float ambient = hemi * (1.0 - 0.5 * intensity);
-        highp float direct = ndotl * (0.35 + 0.95 * intensity);
+        highp vec3 ambient = props.ambient_light.rgb + hemi * props.ambient_light.w;
+        highp float direct = ndotl * props.light_dir.w;
 #ifdef SHADOWS
         if (ndotl > 0.0) {
             highp float bias = props.shadow_params.z + props.shadow_params.w * (1.0 - ndotl);
@@ -327,7 +326,7 @@ void main() {
             direct *= 1.0 - props.shadow_params.x * occluded;
         }
 #endif
-        lit_lin = base_rgb * (vec3(ambient) + props.light_color.rgb * direct) + emissive_cutoff.xyz;
+        lit_lin = base_rgb * (ambient + props.light_color.rgb * direct) + emissive_cutoff.xyz;
     }
 
     highp vec3 out_srgb = gltf_linear_to_srgb(lit_lin);

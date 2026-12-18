@@ -1753,7 +1753,7 @@ impl<'a> Frame<'a> {
         self.backend.view()
     }
 
-    /// Returns the style's evaluated directional light for this frame.
+    /// Returns the style's evaluated light for this frame.
     #[must_use]
     pub fn light(&self) -> LightInfo {
         self.backend.light()

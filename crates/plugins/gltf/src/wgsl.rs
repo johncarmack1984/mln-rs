@@ -311,11 +311,10 @@ fn main(in: FragmentInput, @builtin(front_facing) front_facing: bool) -> @locati
         if (!front_facing) {
             n = -n;
         }
-        let intensity = props.light_dir.w;
         let ndotl = max(dot(n, normalize(in.light_dir)), 0.0);
         let hemi = mix(0.28, 0.42, clamp(n.z * 0.5 + 0.5, 0.0, 1.0));
-        let ambient = hemi * (1.0 - 0.5 * intensity);
-        var direct = ndotl * (0.35 + 0.95 * intensity);
+        let ambient = props.ambient_light.rgb + hemi * props.ambient_light.w;
+        var direct = ndotl * props.light_dir.w;
 #ifdef SHADOWS
         if (ndotl > 0.0) {
             let bias = props.shadow_params.z + props.shadow_params.w * (1.0 - ndotl);
@@ -323,7 +322,7 @@ fn main(in: FragmentInput, @builtin(front_facing) front_facing: bool) -> @locati
             direct *= 1.0 - props.shadow_params.x * occluded;
         }
 #endif
-        lit_lin = base_rgb * (vec3<f32>(ambient) + props.light_color.rgb * direct) + drawable.emissive_and_cutoff.xyz;
+        lit_lin = base_rgb * (ambient + props.light_color.rgb * direct) + drawable.emissive_and_cutoff.xyz;
     }
 
     let out_srgb = gltf_linear_to_srgb(lit_lin);

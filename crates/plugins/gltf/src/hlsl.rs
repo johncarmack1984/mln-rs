@@ -304,11 +304,10 @@ float4 main(Varyings input, bool front : SV_IsFrontFace) : SV_Target {
         if (!front) {
             n = -n;
         }
-        float intensity = props.light_dir.w;
         float ndotl = max(dot(n, normalize(input.light_dir)), 0.0);
         float hemi = lerp(0.28, 0.42, clamp(n.z * 0.5 + 0.5, 0.0, 1.0));
-        float ambient = hemi * (1.0 - 0.5 * intensity);
-        float direct = ndotl * (0.35 + 0.95 * intensity);
+        float3 ambient = props.ambient_light.rgb + hemi * props.ambient_light.w;
+        float direct = ndotl * props.light_dir.w;
 #ifdef SHADOWS
         if (ndotl > 0.0) {
             float bias = props.shadow_params.z + props.shadow_params.w * (1.0 - ndotl);

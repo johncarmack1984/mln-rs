@@ -1,0 +1,57 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 256,
+      "height": 256,
+      "allowed": 0.002,
+      "description": "The walls receive cool ambient light and warm sunlight. The unlit top retains its material color."
+    }
+  },
+  "center": [0.0, 0.0],
+  "zoom": 16,
+  "pitch": 55,
+  "bearing": 20,
+  "light": {
+    "anchor": "map",
+    "position": [1.5, 135, 55],
+    "intensity": 0.6,
+    "color": "#ff8040",
+    "ambient-color": "#4080ff",
+    "ambient-intensity": 0.45
+  },
+  "sources": {
+    "models": {
+      "type": "geojson",
+      "data": {
+        "type": "Feature",
+        "properties": {},
+        "geometry": {
+          "type": "Point",
+          "coordinates": [0, 0]
+        }
+      }
+    }
+  },
+  "layers": [
+    {
+      "id": "background",
+      "type": "background",
+      "paint": {
+        "background-color": "#e8eef5"
+      }
+    },
+    {
+      "id": "model",
+      "type": "org.maplibre.gltf",
+      "source": "models",
+      "layout": {
+        "model-url": "local://models/named-box.glb"
+      },
+      "paint": {
+        "model-scale": 76,
+        "model-scale-mode": "meters"
+      }
+    }
+  ]
+}

@@ -596,7 +596,14 @@ pub enum LightAnchor {
     Viewport,
 }
 
-/// Snapshot of the style's evaluated directional light.
+/// Ambient light added to the directional light on lit surfaces.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AmbientLight {
+    pub color: Color,
+    pub intensity: f32,
+}
+
+/// Snapshot of the style's evaluated light.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LightInfo {
     pub anchor: LightAnchor,
@@ -604,11 +611,20 @@ pub struct LightInfo {
     pub position: [f32; 3],
     pub color: Color,
     pub intensity: f32,
+    /// Present when the style sets either ambient property. Missing color
+    /// defaults to `color` and missing intensity to `1 - intensity`.
+    pub ambient: Option<AmbientLight>,
 }
 
 impl Default for LightInfo {
     fn default() -> Self {
-        Self { anchor: LightAnchor::Viewport, position: [0.0, 0.0, 1.0], color: Color::WHITE, intensity: 0.5 }
+        Self {
+            anchor: LightAnchor::Viewport,
+            position: [0.0, 0.0, 1.0],
+            color: Color::WHITE,
+            intensity: 0.5,
+            ambient: None,
+        }
     }
 }
 

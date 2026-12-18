@@ -1093,6 +1093,17 @@ fn build_props_ubo(
         srgb_to_linear_channel(light.color.b),
         0.0,
     ];
+    // Models use neutral hemispheric fill and a brighter sun unless the
+    // style specifies ambient lighting. Explicit intensities can reach zero.
+    let intensity = light.intensity.clamp(0.0, 1.0);
+    let (direct, ambient_light) = match light.ambient {
+        Some(ambient) => {
+            let [r, g, b, _] = ambient.color.to_premultiplied();
+            let [r, g, b] = [r, g, b].map(|c| srgb_to_linear_channel(c) * ambient.intensity);
+            (intensity, [r, g, b, 0.0])
+        }
+        None => (0.35 + 0.95 * intensity, [0.0, 0.0, 0.0, 1.0 - 0.5 * intensity]),
+    };
     let (shadow_params, shadow_frame) = match shadow {
         Some(shadow) => (shadow.params().packed(), shadow.frame_receiver()),
         None => ([0.0; 4], ShadowFrameReceiver::default()),
@@ -1100,9 +1111,10 @@ fn build_props_ubo(
 
     Ok(GltfPropsUbo {
         color: evaluated.paint_color_constant_or(SLOT_COLOR, Color::WHITE)?.to_premultiplied(),
-        light_dir: [light_esu.x, light_esu.y, light_esu.z, light.intensity.clamp(0.0, 1.0)],
+        light_dir: [light_esu.x, light_esu.y, light_esu.z, direct],
         globe_light_dir: [globe_light.x, globe_light.y, globe_light.z, opacity],
         light_color: light_lin,
+        ambient_light,
         heading: evaluated.paint_rotation_degrees(SLOT_HEADING).unwrap_or(0.0),
         pitch: evaluated.paint_f32_constant_or(SLOT_PITCH, 0.0)?,
         roll: evaluated.paint_f32_constant_or(SLOT_ROLL, 0.0)?,

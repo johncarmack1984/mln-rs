@@ -17,30 +17,26 @@ float2 wall_normal(uint bits, float2 own) {
 ";
 
 const SHADE: &str = r"
-// The color of a surface of `color` in the directional light `light`
-// (`light_of`), at `opacity`.
-float4 shade(float4 color, float2 light, float opacity) {
-    // Relative luminance (how dark/bright is the surface color?)
+// Only the increase above the implicit ambient level comes from the sun.
+// The implicit light's minimum color is part of the ambient contribution.
+float3 lit_color(float3 base, float peak, float facing, float gradient, float ambient_visibility) {
+    float low = 1.0 - props.light_intensity;
+    float3 sun = props.light_color;
+    float direct = (peak - low) * facing;
+    if (props.ambient_light.w > 0.0) {
+        float3 lighting = props.ambient_light.rgb * ambient_visibility + direct * sun;
+        return clamp(base * lighting * gradient, (float3)0.0, (float3)1.0);
+    }
+    float implicit_light = (low * ambient_visibility + direct) * gradient;
+    float3 minimum = 0.3 * ambient_visibility * (1.0 - sun);
+    return clamp(base * implicit_light * sun, minimum, (float3)1.0);
+}
+
+float4 shade(float4 color, float2 light, float opacity, float ambient_visibility) {
     float luminance = color.r * 0.2126 + color.g * 0.7152 + color.b * 0.0722;
-
-    float4 vcolor = float4(0.0, 0.0, 0.0, 1.0);
-
-    // Add slight ambient lighting so no extrusions are totally black
-    color += float4(0.03, 0.03, 0.03, 1.0);
-
-    // Adjust directional so that the range of values for highlight/shading is
-    // narrower with lower light intensity and with lighter/brighter surface colors
-    float minDirectional = 1.0 - props.light_intensity;
-    float maxDirectional = max(1.0 - luminance + props.light_intensity, 1.0);
-    float directional = lerp(minDirectional, maxDirectional, light.x) * light.y;
-
-    // Assign final color based on surface + ambient light color, diffuse light directional,
-    // and light color with lower bounds adjusted to hue of light so that shading is tinted
-    // with the complementary (opposite) color to the light color
-    float3 light_color = props.light_color;
-    float3 minLight = lerp((float3)0.0, (float3)0.3, 1.0 - light_color.rgb);
-    vcolor += float4(clamp(color.rgb * directional * light_color.rgb, minLight, (float3)1.0), 0.0);
-    return vcolor * opacity;
+    float peak = max(1.0 - luminance + props.light_intensity, 1.0);
+    float3 lit = lit_color(color.rgb + 0.03, peak, light.x, light.y, ambient_visibility);
+    return float4(lit, 1.0) * opacity;
 }
 ";
 
@@ -108,14 +104,19 @@ void set_plain_color(inout Varyings output, float4 color, float3 normal, float2 
     output.elevation = elevation;
     output.run = float3(color.xy, color_t);
     output.light = float3(light, opacity);
+#elif defined(WALL_OCCLUSION)
+    output.color = color;
+    output.light = float3(light, opacity);
 #else
-    output.color = shade(color, light, opacity);
+    output.color = shade(color, light, opacity, 1.0);
 #endif
 #ifdef SHADOWS
+#ifndef WALL_OCCLUSION
 #ifdef ELEVATION_COLOR
     output.shadow_color = (float4)0.0;
 #else
-    output.shadow_color = shade(color, float2(0.0, light.y), opacity);
+    output.shadow_color = shade(color, float2(0.0, light.y), opacity, 1.0);
+#endif
 #endif
     output.shadow_coord = extrusion_shadow_coord(pos, world_z, normal, light.x);
 #endif
@@ -125,9 +126,7 @@ void set_plain_color(inout Varyings output, float4 color, float3 normal, float2 
 const WALL_OCCLUSION: &str = r"
 #ifdef WALL_OCCLUSION
 
-// How much of its color a wall keeps `height` meters above the ground: the
-// less the nearer the ground, and all of it from the wall occlusion's radius
-// up.
+// The fraction of ambient light reaching the wall at this height in meters.
 float wall_occlusion(float height) {
     float nearness = 1.0 - clamp(height / props.wall_occlusion_radius, 0.0, 1.0);
     return 1.0 - props.wall_occlusion_intensity * nearness * sqrt(nearness);
@@ -143,10 +142,14 @@ struct Varyings {
 #ifdef ELEVATION_COLOR
     float elevation : TEXCOORD1;
     nointerpolation float3 run : TEXCOORD2;
+#endif
+#if defined(ELEVATION_COLOR) || defined(WALL_OCCLUSION)
     float3 light : TEXCOORD3;
 #endif
 #ifdef SHADOWS
+#ifndef WALL_OCCLUSION
     float4 shadow_color : TEXCOORD5;
+#endif
     float4 shadow_coord : TEXCOORD6;
 #endif
 #ifdef WALL_OCCLUSION
@@ -253,11 +256,11 @@ Varyings main(VertexInput input) {
 
     float2 light = light_of(normal, light_at(float2(input.a_pos)), t, base, height);
     set_plain_color(output, color, normal, light, opacity, z - ele, drawableVector[ubo_index].color_t, float2(input.a_pos), z);
-#if defined(ELEVATION_COLOR)
+#if defined(ELEVATION_COLOR) && !defined(WALL_OCCLUSION)
     if (roofed) {
-        output.color = shade(roof_color, light, opacity);
+        output.color = shade(roof_color, light, opacity, 1.0);
 #ifdef SHADOWS
-        output.shadow_color = shade(roof_color, float2(0.0, light.y), opacity);
+        output.shadow_color = shade(roof_color, float2(0.0, light.y), opacity, 1.0);
 #endif
     }
 #endif
@@ -266,11 +269,9 @@ Varyings main(VertexInput input) {
 ",
     ],
     fragment: &[
-        r"
-#ifdef ELEVATION_COLOR
-",
         SHADE,
         r"
+#ifdef ELEVATION_COLOR
 // The texel `index` of the runs, whose rows follow on from each other.
 float4 elevation_texel(uint index) {
     uint width = uint(texture_size(elevation_colors_texture).x);
@@ -320,29 +321,33 @@ float4 main(Varyings input) : SV_Target {
         shadow_weight = props.shadow_params.x * shadow_occluded(input.shadow_coord.xyz, shadow_bias);
     }
 #endif
+#ifdef WALL_OCCLUSION
 #ifdef ELEVATION_COLOR
-    // A roof with a color of its own, which its vertices lit.
+    float4 base_color = elevation_color(input.elevation, input.run);
+#else
+    float4 base_color = input.color;
+#endif
+    float2 light = input.light.xy;
+#ifdef SHADOWS
+    light.x *= 1.0 - shadow_weight;
+#endif
+    float4 color = shade(base_color, light, input.light.z, wall_occlusion(input.wall_height));
+#else
     float4 color = input.color;
+#ifdef SHADOWS
+    color = lerp(color, input.shadow_color, shadow_weight);
+#endif
+#ifdef ELEVATION_COLOR
+    // A roof with a color of its own was already lit at the vertices.
     if (color.a <= 0.0) {
 #ifdef SHADOWS
         float2 light_xy = float2(input.light.x * (1.0 - shadow_weight), input.light.y);
 #else
         float2 light_xy = input.light.xy;
 #endif
-        color = shade(elevation_color(input.elevation, input.run), light_xy, input.light.z);
-    } else {
-#ifdef SHADOWS
-        color = lerp(color, input.shadow_color, shadow_weight);
-#endif
+        color = shade(elevation_color(input.elevation, input.run), light_xy, input.light.z, 1.0);
     }
-#else
-    float4 color = input.color;
-#ifdef SHADOWS
-    color = lerp(color, input.shadow_color, shadow_weight);
 #endif
-#endif
-#ifdef WALL_OCCLUSION
-    color.rgb *= wall_occlusion(input.wall_height);
 #endif
     return color;
 }
@@ -626,7 +631,9 @@ struct Varyings {
     nointerpolation float4 pattern_to : TEXCOORD4;
 #endif
 #ifdef SHADOWS
+#ifndef WALL_OCCLUSION
     float4 shadow_lighting : TEXCOORD6;
+#endif
     float4 shadow_coord : TEXCOORD7;
 #endif
 #ifdef WALL_OCCLUSION
@@ -637,6 +644,7 @@ struct Varyings {
     vertex: &[
         HLSL_PATTERN_POS,
         LIGHT_AT,
+        SHADE,
         r"
 #ifdef SHADOWS
 ",
@@ -740,28 +748,25 @@ Varyings main(VertexInput input) {
 
     float2 pos = float2(input.a_pos); // extrusion top
 
-    float4 lighting = float4(0.0, 0.0, 0.0, 1.0);
     float ndotl = clamp(dot(normal, light_at(pos)), 0.0, 1.0);
-    float directional = lerp((1.0 - props.light_intensity), max((0.5 + props.light_intensity), 1.0), ndotl);
+    float peak = max(0.5 + props.light_intensity, 1.0);
     float gradient = 1.0;
 
     if (normal.z == 0.0) {
         float fMin = lerp(0.7, 0.98, 1.0 - props.light_intensity);
         float factor = clamp((t + max(base, 0.0)) * sqrt(max(height, 0.0) / 150.0), fMin, 1.0);
         gradient = (1.0 - props.vertical_gradient) + (props.vertical_gradient * factor);
-        directional *= gradient;
     }
 
-    float3 min_light = lerp((float3)0.0, (float3)0.3, 1.0 - props.light_color);
-    lighting.rgb += clamp(directional * props.light_color, min_light, (float3)1.0);
-    lighting *= opacity;
-
-    output.lighting = lighting;
+#ifdef WALL_OCCLUSION
+    output.lighting = float4(ndotl, gradient, peak, opacity);
+#else
+    output.lighting = float4(lit_color((float3)1.0, peak, ndotl, gradient, 1.0), 1.0) * opacity;
 #ifdef SHADOWS
-    float4 shadow_lighting = float4(0.0, 0.0, 0.0, 1.0);
-    float shadow_directional = (1.0 - props.light_intensity) * gradient;
-    shadow_lighting.rgb += clamp(shadow_directional * props.light_color, min_light, (float3)1.0);
-    output.shadow_lighting = shadow_lighting * opacity;
+    output.shadow_lighting = float4(lit_color((float3)1.0, peak, 0.0, gradient, 1.0), 1.0) * opacity;
+#endif
+#endif
+#ifdef SHADOWS
     float bias_m = props.shadow_params.y;
     float2 biased_pos = pos - normal.xy * (bias_m * drawableVector[ubo_index].shadow_globe.w);
     float biased_z = z + normal.z * bias_m;
@@ -786,6 +791,7 @@ Varyings main(VertexInput input) {
 ",
     ],
     fragment: &[
+        SHADE,
         WALL_OCCLUSION,
         r"
 #ifdef SHADOWS
@@ -831,13 +837,18 @@ float4 main(Varyings input) : SV_Target {
     if (input.shadow_coord.w > 0.0) {
         float shadow_bias = props.shadow_params.z + props.shadow_params.w * (1.0 - input.shadow_coord.w);
         float shadow_weight = props.shadow_params.x * shadow_occluded(input.shadow_coord.xyz, shadow_bias);
+#ifdef WALL_OCCLUSION
+        lighting.x *= 1.0 - shadow_weight;
+#else
         lighting = lerp(lighting, input.shadow_lighting, shadow_weight);
+#endif
     }
 #endif
-    float4 color = lerp(color1, color2, props.fade) * lighting;
 #ifdef WALL_OCCLUSION
-    color.rgb *= wall_occlusion(input.wall_height);
+    float3 lit = lit_color((float3)1.0, lighting.z, lighting.x, lighting.y, wall_occlusion(input.wall_height));
+    lighting = float4(lit, 1.0) * lighting.w;
 #endif
+    float4 color = lerp(color1, color2, props.fade) * lighting;
     return color;
 }
 ",
@@ -850,6 +861,7 @@ pub(crate) const FILL_EXTRUSION_PATTERN_INSTANCED: HlslSource = HlslSource {
         HLSL_PATTERN_POS,
         WALL_NORMAL,
         LIGHT_AT,
+        SHADE,
         r"
 #ifdef SHADOWS
 ",
@@ -979,28 +991,25 @@ Varyings main(VertexInput input) {
 
     float2 pos = float2(edgedistance, z * drawableVector[ubo_index].height_factor); // extrusion side
 
-    float4 lighting = float4(0.0, 0.0, 0.0, 1.0);
     float ndotl = clamp(dot(normal, light_at(at)), 0.0, 1.0);
-    float directional = lerp((1.0 - props.light_intensity), max((0.5 + props.light_intensity), 1.0), ndotl);
+    float peak = max(0.5 + props.light_intensity, 1.0);
     float gradient = 1.0;
 
     if (normal.z == 0.0) {
         float fMin = lerp(0.7, 0.98, 1.0 - props.light_intensity);
         float factor = clamp((t + max(base, 0.0)) * sqrt(max(height, 0.0) / 150.0), fMin, 1.0);
         gradient = (1.0 - props.vertical_gradient) + (props.vertical_gradient * factor);
-        directional *= gradient;
     }
 
-    float3 min_light = lerp((float3)0.0, (float3)0.3, 1.0 - props.light_color);
-    lighting.rgb += clamp(directional * props.light_color, min_light, (float3)1.0);
-    lighting *= opacity;
-
-    output.lighting = lighting;
+#ifdef WALL_OCCLUSION
+    output.lighting = float4(ndotl, gradient, peak, opacity);
+#else
+    output.lighting = float4(lit_color((float3)1.0, peak, ndotl, gradient, 1.0), 1.0) * opacity;
 #ifdef SHADOWS
-    float4 shadow_lighting = float4(0.0, 0.0, 0.0, 1.0);
-    float shadow_directional = (1.0 - props.light_intensity) * gradient;
-    shadow_lighting.rgb += clamp(shadow_directional * props.light_color, min_light, (float3)1.0);
-    output.shadow_lighting = shadow_lighting * opacity;
+    output.shadow_lighting = float4(lit_color((float3)1.0, peak, 0.0, gradient, 1.0), 1.0) * opacity;
+#endif
+#endif
+#ifdef SHADOWS
     float bias_m = props.shadow_params.y;
     float2 biased_pos = at - normal.xy * (bias_m * drawableVector[ubo_index].shadow_globe.w);
     float biased_z = z + normal.z * bias_m;

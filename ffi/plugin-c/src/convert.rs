@@ -336,7 +336,16 @@ pub(crate) const fn light_info_from_wire(l: WireLightInfo) -> LightInfo {
         WireLightAnchor::Map => LightAnchor::Map,
         WireLightAnchor::Viewport => LightAnchor::Viewport,
     };
-    LightInfo { anchor, position: l.position, color: color_from_wire(l.color), intensity: l.intensity }
+    LightInfo {
+        anchor,
+        position: l.position,
+        color: color_from_wire(l.color),
+        intensity: l.intensity,
+        ambient: match l.ambient {
+            Some(a) => Some(mln_plugin::AmbientLight { color: color_from_wire(a.color), intensity: a.intensity }),
+            None => None,
+        },
+    }
 }
 
 #[must_use]

@@ -14,7 +14,7 @@
 //!
 //! Renders binary glTF 2.0 (`.glb`) 3D models at point features of a geometry
 //! source using `mln_plugin`'s draw resource decoding, GPU instancing, style
-//! directional lighting, 3D depth volume rendering, terrain standing, and globe
+//! directional and ambient lighting, 3D depth volume rendering, terrain standing, and globe
 //! projection.
 
 mod glb;

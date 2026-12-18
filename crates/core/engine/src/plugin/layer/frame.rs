@@ -12,8 +12,8 @@ use mln_plugin::backend::{
     PrepareCxReadBackend, TileBackend, TileGeometryBackend, UpdateCxMutBackend, UpdateCxReadBackend, ViewBackend,
 };
 use mln_plugin::{
-    Alignment, CollisionShape, CollisionShapeKind, Color as PluginColor, Composite as PluginComposite, DrawGroup,
-    DrawOptions, DrawRange as PluginDrawRange, Error as PluginError, EvaluatedLayer, FrameInfo,
+    Alignment, AmbientLight, CollisionShape, CollisionShapeKind, Color as PluginColor, Composite as PluginComposite,
+    DrawGroup, DrawOptions, DrawRange as PluginDrawRange, Error as PluginError, EvaluatedLayer, FrameInfo,
     GroundFrame as PluginGroundFrame, IndexBuffer as PluginIndexBuffer, IndexStreamId, LatLng as PluginLatLng,
     LendAt as PluginLendAt, LightAnchor, LightInfo, LoadedResource, Mesh as PluginMesh,
     PaintAttributes as PluginPaintAttributes, PlacementItemState, ProjectedPoint, ProjectionUbo, RasterTileInfo,
@@ -241,6 +241,7 @@ impl FrameBackend for EngineFrame<'_, '_> {
             position: light.position.uniform().cartesian(),
             color: from_color(*light.color.uniform()),
             intensity: *light.intensity.uniform(),
+            ambient: light.ambient().map(|(color, intensity)| AmbientLight { color: from_color(color), intensity }),
         }
     }
 

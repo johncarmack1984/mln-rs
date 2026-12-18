@@ -166,11 +166,18 @@ pub enum WireLightAnchor {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Wire)]
+pub struct WireAmbientLight {
+    pub color: WireColor,
+    pub intensity: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Wire)]
 pub struct WireLightInfo {
     pub anchor: WireLightAnchor,
     pub position: [f32; 3],
     pub color: WireColor,
     pub intensity: f32,
+    pub ambient: Option<WireAmbientLight>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Wire)]

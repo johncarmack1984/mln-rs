@@ -298,11 +298,10 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]], bool front_facing [[f
         if (!front_facing) {
             n = -n;
         }
-        const float intensity = props.light_dir.w;
         const float ndotl = max(dot(n, normalize(in.light_dir)), 0.0);
         const float hemi = mix(0.28, 0.42, clamp(n.z * 0.5 + 0.5, 0.0, 1.0));
-        const float ambient = hemi * (1.0 - 0.5 * intensity);
-        float direct = ndotl * (0.35 + 0.95 * intensity);
+        const float3 ambient = props.ambient_light.rgb + hemi * props.ambient_light.w;
+        float direct = ndotl * props.light_dir.w;
 #if defined(SHADOWS)
         if (ndotl > 0.0) {
             const float bias = props.shadow_params.z + props.shadow_params.w * (1.0 - ndotl);
@@ -310,7 +309,7 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]], bool front_facing [[f
             direct *= 1.0 - props.shadow_params.x * occluded;
         }
 #endif
-        lit_lin = base_rgb * (float3(ambient) + props.light_color.rgb * direct) + drawable.emissive_and_cutoff.xyz;
+        lit_lin = base_rgb * (ambient + props.light_color.rgb * direct) + drawable.emissive_and_cutoff.xyz;
     }
 
     const float3 out_srgb = gltf_linear_to_srgb(lit_lin);

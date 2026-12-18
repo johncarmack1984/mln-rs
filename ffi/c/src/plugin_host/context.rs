@@ -31,11 +31,11 @@ use mln_plugin_abi::wire::{
     PrepareCxInfoReply, ProjectTilePointReq, PropertyValueReply, RasterTileMeta, StringReply, StyleImageReq,
     TextureInfoReply, TileBuildCxInfoReply, TileBuildEvalLayoutReq, TileBuildResourceReq, TileGeometryInfoReply,
     TileInfoReply, TilePaintAttributesReq, TilePointF64Req, TileProjectionReq, TileUnitTranslationReq, U32Reply,
-    U32Req, UpdateCxInfoReply, VertexStreamInfo, WireCollisionItem, WireCollisionShape, WireCollisionShapeKind,
-    WireDrawRange, WireFeatureId, WireFeatureType, WireFrameInfo, WireGroundFrame, WireImageAlpha, WireLatLng,
-    WireLightAnchor, WireLightInfo, WireLoadedFeatureInfo, WirePlacementItemState, WireProjectedPoint,
-    WireProjectionUbo, WireShadowFrame, WireShadowTileReceiver, WireStyleImageInfo, WireTileId, WireVec2, WireViewInfo,
-    decode_binder_interp_req_borrowed,
+    U32Req, UpdateCxInfoReply, VertexStreamInfo, WireAmbientLight, WireCollisionItem, WireCollisionShape,
+    WireCollisionShapeKind, WireDrawRange, WireFeatureId, WireFeatureType, WireFrameInfo, WireGroundFrame,
+    WireImageAlpha, WireLatLng, WireLightAnchor, WireLightInfo, WireLoadedFeatureInfo, WirePlacementItemState,
+    WireProjectedPoint, WireProjectionUbo, WireShadowFrame, WireShadowTileReceiver, WireStyleImageInfo, WireTileId,
+    WireVec2, WireViewInfo, decode_binder_interp_req_borrowed,
 };
 use mln_plugin_abi::{decode_wire, pod};
 use mln_style::PropertyEvaluationParameters;
@@ -695,6 +695,7 @@ pub(crate) fn frame_info(handle: u64) -> Result<HostReply, Error> {
         position: light.position.uniform().cartesian(),
         color: from_color(*light.color.uniform()),
         intensity: *light.intensity.uniform(),
+        ambient: light.ambient().map(|(color, intensity)| WireAmbientLight { color: from_color(color), intensity }),
     };
     let shadow = f.shadow.as_deref().map(|s| {
         let p = s.params();

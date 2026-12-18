@@ -23,8 +23,9 @@ pub use opcodes::{GuestOp, HostOp};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-/// `MLN_PLUGIN_ABI_VERSION` from `maplibre_plugin_abi.h`.
-pub const ABI_VERSION: u32 = 1;
+/// Plugin ABI epoch (`MLN_PLUGIN_ABI_VERSION` in `maplibre_plugin_abi.h`).
+/// It stays at zero until we guarantee ABI compatibility across releases.
+pub const ABI_VERSION: u32 = 0;
 
 /// `MLN_PLUGIN_DEFAULT_SYMBOL` from `maplibre_plugin_abi.h`.
 pub const DEFAULT_SYMBOL: &str = "mln_plugin_entry";

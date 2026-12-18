@@ -64,6 +64,9 @@ uniform_block! {
     /// the darkening fades (`wall_occlusion_radius`).
     pub struct FillExtrusionPropsUBO {
         pub color: [f32; 4],
+        /// Ambient RGB scaled by its intensity, with w set to 1 for an
+        /// explicit override and 0 for the implicit shading model.
+        pub ambient_light: [f32; 4],
         pub light_color: [f32; 3],
         pub wall_occlusion_intensity: f32,
         pub light_position: [f32; 3],
