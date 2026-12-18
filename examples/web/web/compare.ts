@@ -4,6 +4,9 @@
 // and the projection that the page's map adds to the style. The page imports
 // this module the first time a comparison opens, so GL JS loads only then.
 //
+// GL JS's side never shows the page's map: it has a backdrop of its own, and
+// when GL JS rejects the style or can't fetch it, a notice there says so.
+//
 // The map that last took input leads, and the other jumps to its camera. A
 // follower's camera changes don't move the leader, so the maps don't echo
 // each other's moves. When the lead changes hands, the new follower only
@@ -77,6 +80,25 @@ function withTerrain(
   return next;
 }
 
+/**
+ * `style` without mln-rs's `sparse` tileset property, which GL JS's validator
+ * rejects; GL JS draws such a source as it would without it.
+ */
+function withoutSparse(style: StyleSpecification): StyleSpecification {
+  if (!Object.values(style.sources).some((source) => "sparse" in source))
+    return style;
+  const sources = Object.fromEntries(
+    Object.entries(style.sources).map(([id, source]) => {
+      if (!("sparse" in source)) return [id, source];
+      const { sparse: _, ...rest } = source as typeof source & {
+        sparse: unknown;
+      };
+      return [id, rest];
+    }),
+  ) as StyleSpecification["sources"];
+  return { ...style, sources };
+}
+
 // Where the divider sits, as a fraction of the page's width. It stays when the
 // comparison closes, for the next time it opens.
 let split = 0.5;
@@ -127,33 +149,84 @@ export function compare(
   ];
   canvas.after(layer, divider, ...labels);
 
-  const [lat, lon, zoom, bearing, pitch] = camera;
-  const map = new GlMap({
-    container,
-    center: [lon, lat],
-    zoom,
-    bearing,
-    pitch,
-    // The page's map's (map.rs's MAX_PITCH).
-    maxPitch: 85,
-    // The page shows the style's attribution for both maps.
-    attributionControl: false,
-  });
-  // The style and projection of the page's map, which a change of either
-  // loads again: GL JS diffs the new style against the one it draws.
-  const show = () =>
-    map.setStyle(glStyle(style.source), {
-      transformStyle: (_, next) =>
-        withTerrain(
-          next,
-          style.terrain,
-          projection === null ? undefined : { type: projection },
-        ),
+  const notice = document.createElement("div");
+  notice.className = "gl-failure";
+  notice.hidden = true;
+  layer.append(notice);
+
+  // Whether GL JS draws the page's style: "empty" before the map has one,
+  // "loading" until GL JS accepts it, "failed" once it rejects the style or
+  // can't fetch it.
+  let state: "empty" | "loading" | "drawing" | "failed" = "empty";
+  // The errors GL JS reports while it checks a style, or null outside a check.
+  let checking: string[] | null = null;
+  const fail = (errors: string[]) => {
+    state = "failed";
+    notice.replaceChildren(
+      label("gl-failure-title", "GL JS can't draw this style"),
+      ...errors.map((error) => label("gl-failure-error", error)),
+    );
+    notice.hidden = false;
+  };
+  // GL JS checks a style right after `transformStyle` gives it one, in the
+  // same task, and loads or diffs it in that task if it passes, so a
+  // microtask after the transform sees the check's verdict.
+  const transformStyle = (
+    _: StyleSpecification | undefined,
+    next: StyleSpecification,
+  ) => {
+    checking = [];
+    queueMicrotask(() => {
+      const errors = checking ?? [];
+      checking = null;
+      if (errors.length > 0) {
+        fail(errors);
+      } else {
+        state = "drawing";
+        notice.hidden = true;
+      }
     });
-  show();
-  map.on("error", ({ error }) => console.warn("MapLibre GL JS:", error));
+    return withoutSparse(
+      withTerrain(
+        next,
+        style.terrain,
+        projection === null ? undefined : { type: projection },
+      ),
+    );
+  };
 
   let leader: "mln" | "gl" = "mln";
+  const createMap = ([lat, lon, zoom, bearing, pitch]: Camera) => {
+    const map = new GlMap({
+      container,
+      center: [lon, lat],
+      zoom,
+      bearing,
+      pitch,
+      // The page's map's (map.rs's MAX_PITCH).
+      maxPitch: 85,
+      // The page shows the style's attribution for both maps.
+      attributionControl: false,
+    });
+    map.on("error", (event) => {
+      const { error } = event;
+      console.warn("MapLibre GL JS:", error);
+      if (checking) {
+        checking.push(error.message);
+      } else if (
+        state === "loading" &&
+        !("tile" in event || "sourceId" in event)
+      ) {
+        // The style's own request failed: GL JS never got to check it.
+        fail([error.message]);
+      }
+    });
+    map.on("move", () => {
+      if (leader === "gl") follow(glCamera());
+    });
+    return map;
+  };
+  let map = createMap(camera);
   const glCamera = (): Camera => {
     const center = map.getCenter();
     return [
@@ -164,6 +237,22 @@ export function compare(
       map.getPitch(),
     ];
   };
+  // The style and projection of the page's map, which a change of either
+  // loads again: GL JS diffs the new style against the one it draws. A map
+  // that never drew a style would wait for that style to load before taking
+  // the next one, so a new map takes it instead.
+  const show = () => {
+    if (state === "loading" || state === "failed") {
+      const at = glCamera();
+      map.remove();
+      map = createMap(at);
+    }
+    state = "loading";
+    notice.hidden = true;
+    map.setStyle(glStyle(style.source), { transformStyle });
+  };
+  show();
+
   const listening = new AbortController();
   const { signal } = listening;
   const lead = (next: "mln" | "gl") => {
@@ -201,10 +290,6 @@ export function compare(
     },
     { capture: true, signal },
   );
-  map.on("move", () => {
-    if (leader === "gl") follow(glCamera());
-  });
-
   addDividerHandlers(divider, signal);
 
   return {

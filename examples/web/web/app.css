@@ -145,6 +145,39 @@
   position: relative;
   width: 100%;
   height: 100%;
+  background: var(--paper-solid);
+}
+
+/* Why GL JS draws nothing: compare.ts's notice, over GL JS's side. */
+.gl-failure {
+  position: absolute;
+  inset: 0 0 0 var(--split, 50%);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+  padding: 24px;
+  background: var(--paper-solid);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.45;
+  pointer-events: none;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.gl-failure[hidden] {
+  display: none;
+}
+
+.gl-failure-title {
+  color: var(--signal);
+  font-weight: 600;
+}
+
+.gl-failure-error {
+  font-family: var(--font-mono);
+  font-size: 12px;
 }
 
 .divider {
