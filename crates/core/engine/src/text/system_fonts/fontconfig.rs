@@ -113,7 +113,6 @@ impl Fontconfig {
         let api = &self.api;
         let Ok(name) = CString::new(pattern(query)) else { return Vec::new() };
         let probe = u32::from(query.probe);
-        let monospaced = query.family.is_some_and(|family| family.contains("Mono"));
         let mut candidates = Vec::new();
         // SAFETY: each object is checked for null, used while it lives and
         // destroyed once; the font set's patterns belong to the set, and the
@@ -164,9 +163,7 @@ impl Fontconfig {
                     } else {
                         String::new()
                     };
-                // Not a monospaced family unless asked for: fontconfig leaves
-                // the spacing of some (Noto Sans Mono CJK) unset.
-                if (family.contains("Mono") && !monospaced) || candidates.iter().any(|(_, known)| *known == source) {
+                if candidates.iter().any(|(_, known)| *known == source) {
                     continue;
                 }
                 candidates.push((family, source));
