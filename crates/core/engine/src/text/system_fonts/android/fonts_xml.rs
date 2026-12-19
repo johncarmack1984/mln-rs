@@ -81,7 +81,7 @@ fn parse_font(node: roxmltree::Node<'_, '_>, directory: &Path) -> Option<Font> {
     let weight = node.attribute("weight").and_then(|weight| weight.parse().ok()).unwrap_or(400);
     let variations: Vec<Variation> = node.children().filter_map(parse_axis).collect();
     Some(Font {
-        source: Source::file(directory.join(file), index).with_variations(variations, weight),
+        source: Source::file(directory.join(file), index).with_variations(variations),
         weight,
         italic: node.attribute("style") == Some("italic"),
         fallback_for: node.attribute("fallbackFor").map(str::to_ascii_lowercase),

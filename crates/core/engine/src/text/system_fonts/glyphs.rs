@@ -149,8 +149,8 @@ fn class(c: char) -> u32 {
     if ideograph { u32::MAX } else { u32::from(c) >> 8 }
 }
 
-/// The fonts of the family that `name` names, if the system has it, the
-/// weight closest to the name's first, with their family name and effective
+/// The fonts of the family that `name` names, if the system has it, best
+/// first as the platform orders them, with their family name and effective
 /// weight to draw at.
 pub(crate) fn named_fonts(finder: &mut Finder, name: &str, parsed: &FontName<'_>) -> (Vec<(String, Source)>, u16) {
     // Every font has a space, so the lookup finds the family whatever it
@@ -163,14 +163,12 @@ pub(crate) fn named_fonts(finder: &mut Finder, name: &str, parsed: &FontName<'_>
         weight: parsed.weight,
         italic: parsed.italic,
     };
-    let (candidates, weight) = finder.named(&query);
-    (nearest(drawn(candidates, ' ', weight), weight), weight)
+    finder.named(&query)
 }
 
 /// The fonts the platform picks for `c` in the family, weight and style of
-/// `first`, the font stack's first name, preserving the platform's family
-/// priority while preferring faces closest to the requested weight within each
-/// family, along with the effective weight to draw at.
+/// `first`, the font stack's first name, best first as the platform orders
+/// them, along with the effective weight to draw at.
 pub(crate) fn picked_fonts(
     finder: &mut Finder,
     name: &str,
@@ -186,54 +184,7 @@ pub(crate) fn picked_fonts(
         weight: first.weight,
         italic: first.italic,
     };
-    let (candidates, weight) = finder.picked(&query);
-    (nearest_within_family(drawn(candidates, c, weight), weight), weight)
-}
-
-/// How many of a lookup's candidates to read.
-pub(crate) const MAX_CANDIDATES: usize = 16;
-
-/// The first of `candidates` that have `c`, with the weight they draw at
-/// when asked for `weight`.
-fn drawn(candidates: Vec<(String, Source)>, c: char, weight: u16) -> Vec<(String, Source, u16)> {
-    candidates
-        .into_iter()
-        .take(MAX_CANDIDATES)
-        .filter_map(|(family, source)| {
-            let drawn = source.drawn_weight(c, weight)?;
-            Some((family, source, drawn))
-        })
-        .collect()
-}
-
-/// `candidates`, those that draw closest to `weight` first, otherwise in
-/// order.
-fn nearest(mut candidates: Vec<(String, Source, u16)>, weight: u16) -> Vec<(String, Source)> {
-    candidates.sort_by_key(|(_, _, drawn)| drawn.abs_diff(weight));
-    candidates.into_iter().map(|(family, source, _)| (family, source)).collect()
-}
-
-/// `candidates`, preserving the platform's family priority order while
-/// preferring faces closest to `weight` within each family.
-fn nearest_within_family(candidates: Vec<(String, Source, u16)>, weight: u16) -> Vec<(String, Source)> {
-    let mut seen: Vec<(String, usize)> = Vec::new();
-    let mut ranked: Vec<(usize, String, Source, u16)> = candidates
-        .into_iter()
-        .enumerate()
-        .map(|(index, (family, source, drawn))| {
-            let rank = if family.is_empty() {
-                index
-            } else if let Some(&(_, first)) = seen.iter().find(|(known, _)| known.eq_ignore_ascii_case(&family)) {
-                first
-            } else {
-                seen.push((family.clone(), index));
-                index
-            };
-            (rank, family, source, drawn)
-        })
-        .collect();
-    ranked.sort_by_key(|(rank, _, _, drawn)| (*rank, drawn.abs_diff(weight)));
-    ranked.into_iter().map(|(_, family, source, _)| (family, source)).collect()
+    finder.picked(&query)
 }
 
 #[cfg(test)]
@@ -242,14 +193,14 @@ mod tests {
     // the fonts it finds, and pass with none; `--nocapture` lists them.
 
     use std::num::NonZeroU16;
-    use std::path::PathBuf;
 
-    use super::{SystemFonts, class, first_with, named_fonts, nearest_within_family, picked_fonts};
+    use super::{SystemFonts, class, first_with, named_fonts, picked_fonts};
     use crate::text::glyph::{Glyph, GlyphFont};
     use crate::text::local_fonts::FontChooser;
     #[cfg(not(target_vendor = "apple"))]
     use crate::text::system_fonts::font_list::{Alias, Family, Font, FontList, SystemFont};
     use crate::text::system_fonts::source::Source;
+    use crate::text::system_fonts::source::tests::{has_char, weight_axis, weight_class};
     use crate::text::system_fonts::{Finder, system};
     use crate::text::{Shaper, font_name};
 
@@ -274,20 +225,6 @@ mod tests {
         let shaper = Shaper::at_weight(GlyphFont::face(NonZeroU16::MIN), data, f32::from(face.weight));
         let id = shaper.glyph_of(c).unwrap_or_else(|| panic!("no glyph for {c} in {}", face.url));
         Some(shaper.rasterize_glyph(id))
-    }
-
-    #[test]
-    fn a_picked_font_has_the_character() {
-        for c in ['a', 'ä', 'Ж', 'α', 'א', 'ب', '中', 'あ', '한', 'ሀ'] {
-            for name in ["", "Open Sans Regular", "Noto Sans Bold"] {
-                let found = with_finder(|finder| pick(finder, name, c).into_iter().next());
-                let found = found.flatten();
-                println!("{c} for {name:?}: {found:?}");
-                if let Some((_, source)) = found {
-                    assert!(source.drawn_weight(c, 400).is_some(), "{c} for {name:?}");
-                }
-            }
-        }
     }
 
     #[test]
@@ -324,12 +261,14 @@ mod tests {
 
     #[test]
     fn a_chosen_face_draws_its_character() {
-        for c in ['a', '中', '한'] {
-            let glyph = chosen_glyph(&["Open Sans Regular"], c);
-            println!("{c}: {:?}", glyph.as_ref().map(|glyph| glyph.metrics));
-            if let Some(glyph) = glyph {
-                assert!(glyph.metrics.advance > 0);
-                assert!(glyph.bitmap.data.iter().any(|&alpha| alpha > 0));
+        for c in ['a', 'ä', 'Ж', 'α', 'א', 'ب', '中', 'あ', '한', 'ሀ'] {
+            for name in ["", "Open Sans Regular", "Noto Sans Bold"] {
+                let glyph = chosen_glyph(&[name], c);
+                println!("{c} for {name:?}: {:?}", glyph.as_ref().map(|glyph| glyph.metrics));
+                if let Some(glyph) = glyph {
+                    assert!(glyph.metrics.advance > 0, "{c} for {name:?}");
+                    assert!(glyph.bitmap.data.iter().any(|&alpha| alpha > 0), "{c} for {name:?}");
+                }
             }
         }
     }
@@ -345,47 +284,35 @@ mod tests {
                 let glyph = chosen_glyph(&[name], c)?;
                 Some(glyph.bitmap.data.iter().map(|&alpha| u64::from(alpha)).sum::<u64>())
             };
-            let drawn = |name: &str| {
-                let found = with_finder(|finder| {
-                    let (candidates, weight) = named_fonts(finder, name, &font_name::parse(name));
-                    candidates.into_iter().next().map(|(_, source)| (source, weight))
-                });
-                let (source, weight) = found.flatten()?;
-                Some((source.drawn_weight(c, weight)?, source))
+            let named = |name: &str| {
+                let found =
+                    with_finder(|finder| named_fonts(finder, name, &font_name::parse(name)).0.into_iter().next());
+                found.flatten().map(|(_, source)| source).filter(|source| has_char(source, c))
             };
             let (regular, bold) = (format!("{family} Regular"), format!("{family} Bold"));
-            let (Some((regular_weight, _)), Some((bold_weight, source))) = (drawn(&regular), drawn(&bold)) else {
-                continue;
+            let (Some(regular_source), Some(bold_source)) = (named(&regular), named(&bold)) else { continue };
+            // A bolder face of its own for bold, or a variable font that goes
+            // bolder than regular.
+            let bolder = if bold_source == regular_source {
+                weight_axis(&bold_source).is_some_and(|(min, max)| max > min.max(400.0))
+            } else {
+                let (bold, regular) = (weight_class(&bold_source), weight_class(&regular_source));
+                bold.zip(regular).is_some_and(|(bold, regular)| bold > regular)
             };
-            println!("{c}: {regular_weight} {:?}, {bold_weight} {:?} from {source:?}", ink(&regular), ink(&bold));
-            if bold_weight > regular_weight {
+            println!("{c}: {:?}, {:?} from {bold_source:?}", ink(&regular), ink(&bold));
+            if bolder {
                 assert!(ink(&bold) > ink(&regular), "{c} in {family}");
             }
         }
     }
 
+    #[cfg(not(target_vendor = "apple"))]
     fn source_file_name(source: &Source) -> String {
         match source {
             Source::File { path, .. } => path.file_name().unwrap().to_string_lossy().into_owned(),
             #[cfg(target_vendor = "apple")]
             Source::CoreText(_) => unreachable!("synthetic test fonts use Source::File"),
         }
-    }
-
-    #[test]
-    fn nearest_within_family_preserves_family_priority_over_weight() {
-        let candidate =
-            |family: &str, file: &str, weight: u16| (family.to_owned(), Source::file(PathBuf::from(file), 0), weight);
-        let grouped = nearest_within_family(
-            vec![
-                candidate("Noto Sans Devanagari", "Deva-Regular.ttf", 400),
-                candidate("Noto Sans Devanagari", "Deva-Medium.ttf", 500),
-                candidate("Noto Sans", "PanUnicode-Bold.ttf", 700),
-            ],
-            700,
-        );
-        let files: Vec<String> = grouped.iter().map(|(_, s)| source_file_name(s)).collect();
-        assert_eq!(files, ["Deva-Medium.ttf", "Deva-Regular.ttf", "PanUnicode-Bold.ttf"]);
     }
 
     #[cfg(not(target_vendor = "apple"))]
@@ -536,8 +463,7 @@ mod tests {
         assert_eq!(lookup(&mut finder, "HarmonyOS-Sans-Bold"), (Some(sans_black), 900));
         // An alias with no weight word still passes its fixed weight through to variable faces.
         let (accent_source, accent_weight) = lookup(&mut finder, "display-accent");
-        assert_eq!((accent_source, accent_weight), (Some(sans_vf.clone()), 900));
-        assert_eq!(sans_vf.drawn_weight('a', accent_weight), Some(900));
+        assert_eq!((accent_source, accent_weight), (Some(sans_vf), 900));
         // Android 9 aliases target `sans-serif` whose faces are named `Roboto`.
         assert_eq!(lookup(&mut finder, "Arial").0, Some(roboto_reg));
         assert_eq!(lookup(&mut finder, "sans-serif-black"), (Some(roboto_black), 900));

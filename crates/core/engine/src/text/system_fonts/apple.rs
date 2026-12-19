@@ -346,7 +346,7 @@ mod tests {
             let found = CoreText::default().candidates(&query(script.probe, &languages));
             println!("{:04X}: {:?}", u32::from(script.probe), found.first());
             let (_, source) = found.first().unwrap_or_else(|| panic!("no font for {:04X}", u32::from(script.probe)));
-            assert!(source.drawn_weight(script.probe, 400).is_some());
+            assert!(crate::text::system_fonts::source::tests::has_char(source, script.probe));
             let outlined =
                 |(_, source): &(String, Source)| matches!(source, Source::CoreText(font) if has_outlines(&font.font));
             assert!(found.iter().all(outlined), "a font without outlines for {:04X}", u32::from(script.probe));

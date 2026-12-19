@@ -235,7 +235,7 @@ impl FontMatcher {
                         break;
                     }
                     let weight = (self.font_weight)(font);
-                    let (source, italic) = (self.source(font, weight), (self.font_is_italic)(font));
+                    let (source, italic) = (self.source(font), (self.font_is_italic)(font));
                     (self.close)(font);
                     if let Some(family) = source.family_name() {
                         fonts.push(SystemFont { family, weight, italic, source });
@@ -247,13 +247,12 @@ impl FontMatcher {
         })
     }
 
-    /// The font file, face, and variation coordinates of `font`, an `AFont`
-    /// with declared OpenType `weight`.
+    /// The font file, face, and variation coordinates of `font`, an `AFont`.
     ///
     /// # Safety
     ///
     /// `font` is a live `AFont`.
-    unsafe fn source(&self, font: *const c_void, weight: u16) -> Source {
+    unsafe fn source(&self, font: *const c_void) -> Source {
         // SAFETY: the caller's contract; the path belongs to the font, and
         // is copied.
         let path =
@@ -269,7 +268,7 @@ impl FontMatcher {
                 Variation::new(tag, value)
             })
             .collect();
-        Source::file(path, index).with_variations(variations, weight)
+        Source::file(path, index).with_variations(variations)
     }
 
     /// The font that Android draws `query`'s character in, with its family
@@ -297,8 +296,7 @@ impl FontMatcher {
             if font.is_null() {
                 return None;
             }
-            let weight = (self.font_weight)(font);
-            let source = self.source(font, weight);
+            let source = self.source(font);
             (self.close)(font);
             Some((source.family_name().unwrap_or_default(), source))
         }
@@ -345,8 +343,6 @@ mod tests {
         if let (Some(regular), Some(bold)) =
             (khmer.iter().find(|font| font.weight == 400), khmer.iter().find(|font| font.weight == 700))
         {
-            assert_eq!(regular.source.drawn_weight('\u{1780}', 400), Some(400));
-            assert_eq!(bold.source.drawn_weight('\u{1780}', 700), Some(700));
             assert_ne!(regular.source, bold.source);
             let mut files = crate::text::system_fonts::source::Files::default();
             let mut ink = |font: &super::SystemFont| -> u64 {

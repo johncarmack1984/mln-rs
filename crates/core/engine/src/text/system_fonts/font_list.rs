@@ -373,7 +373,7 @@ pub(crate) mod tests {
 
     fn variable_font(file: &str, weight: u16, axes: &[([u8; 4], f32)]) -> Font {
         let variations = axes.iter().map(|&(tag, value)| Variation::new(tag, value).unwrap()).collect();
-        let source = Source::file(PathBuf::from("/fonts").join(file), 0).with_variations(variations, weight);
+        let source = Source::file(PathBuf::from("/fonts").join(file), 0).with_variations(variations);
         Font { source, weight, italic: false, fallback_for: None }
     }
 
@@ -569,7 +569,7 @@ pub(crate) mod tests {
             let (found, _) = list.picked(&Query { probe: c, ..query(None, languages, 400, false) });
             println!("{c}: {found:?}");
             for (family, source) in &found {
-                assert!(source.drawn_weight(c, 400).is_some(), "{c} in {family}");
+                assert!(crate::text::system_fonts::source::tests::has_char(source, c), "{c} in {family}");
             }
         }
         let (latin, _) = list.picked(&query(None, &[], 400, false));

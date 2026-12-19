@@ -10,10 +10,7 @@ use std::sync::Arc;
 
 use memmap2::Mmap;
 use mln_style::hash::HashMap;
-use skrifa::raw::tables::cmap::Cmap;
-use skrifa::raw::tables::fvar::Fvar;
 use skrifa::raw::tables::name::Name;
-use skrifa::raw::tables::os2::Os2;
 use skrifa::raw::types::NameId;
 use skrifa::raw::{FontData as RawData, FontRead};
 
@@ -26,10 +23,9 @@ use crate::text::weight::Variation;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Source {
     /// Face `index` of the font file at `path`, with any variation coordinates
-    /// the platform configured for it (`variations`) and the OpenType `weight`
-    /// they stand for when they set `wght`.
+    /// the platform configured for it (`variations`).
     #[cfg_attr(all(target_vendor = "apple", not(test)), expect(dead_code, reason = "CoreText's fonts come as tables"))]
-    File { path: PathBuf, index: u32, variations: Vec<Variation>, weight: Option<u16> },
+    File { path: PathBuf, index: u32, variations: Vec<Variation> },
     /// A font that CoreText holds.
     #[cfg(target_vendor = "apple")]
     CoreText(crate::text::system_fonts::apple::Font),
@@ -40,21 +36,17 @@ impl Source {
     /// coordinates.
     #[cfg_attr(all(target_vendor = "apple", not(test)), expect(dead_code, reason = "CoreText's fonts come as tables"))]
     pub(crate) fn file(path: PathBuf, index: u32) -> Self {
-        Source::File { path, index, variations: Vec::new(), weight: None }
+        Source::File { path, index, variations: Vec::new() }
     }
 
-    /// `self` with `variations` from the platform's font configuration, at
-    /// OpenType `weight` when `variations` fixes `wght`.
+    /// `self` with `variations` from the platform's font configuration.
     #[cfg_attr(
         not(any(target_os = "android", test)),
         expect(dead_code, reason = "only Android supplies variation axes")
     )]
-    pub(crate) fn with_variations(self, variations: Vec<Variation>, weight: u16) -> Self {
+    pub(crate) fn with_variations(self, variations: Vec<Variation>) -> Self {
         match self {
-            Source::File { path, index, .. } => {
-                let weight = variations.iter().any(|variation| variation.tag == *b"wght").then_some(weight);
-                Source::File { path, index, variations, weight }
-            }
+            Source::File { path, index, .. } => Source::File { path, index, variations },
             #[cfg(target_vendor = "apple")]
             other => other,
         }
@@ -87,18 +79,6 @@ impl Source {
             #[cfg(target_vendor = "apple")]
             Source::CoreText(font) => Some(font.tables(tags)),
         }
-    }
-
-    /// The weight the map draws the font at when asked for `weight`, if it
-    /// has a glyph for `probe`.
-    pub(crate) fn drawn_weight(&self, probe: char, weight: u16) -> Option<u16> {
-        if let Source::File { weight: Some(fixed), .. } = self {
-            let tables = self.tables(&[*b"cmap"])?;
-            let (_, data) = tables.first()?;
-            Cmap::read(RawData::new(data)).ok()?.map_codepoint(probe)?;
-            return Some(*fixed);
-        }
-        drawn_weight(&self.tables(&[*b"cmap", *b"OS/2", *b"fvar"])?, probe, weight)
     }
 
     /// The font's family name, from its `name` table.
@@ -195,28 +175,6 @@ impl Files {
     }
 }
 
-/// The weight the map draws a font with `tables` at when asked for
-/// `weight`, if it has a glyph for `probe`.
-///
-/// A variable font draws at `weight` within the range of its `wght` axis, a
-/// static font at its own.
-pub(crate) fn drawn_weight(tables: &[Table], probe: char, weight: u16) -> Option<u16> {
-    let table = |tag: &[u8; 4]| tables.iter().find(|(t, _)| t == tag).map(|(_, data)| RawData::new(data));
-    let cmap = Cmap::read(table(b"cmap")?).ok()?;
-    cmap.map_codepoint(probe)?;
-    let wght = table(b"fvar").and_then(|data| Fvar::read(data).ok()).and_then(|fvar| {
-        let axes = fvar.axes().ok()?;
-        let axis = axes.iter().find(|axis| axis.axis_tag() == skrifa::Tag::new(b"wght"))?;
-        let min = axis.min_value().to_f64() as f32;
-        let max = axis.max_value().to_f64() as f32;
-        crate::text::weight::within_axis(f32::from(weight), min, max).map(|w| w.round() as u16)
-    });
-    Some(
-        wght.or_else(|| table(b"OS/2").and_then(|data| Os2::read(data).ok()).map(|os2| os2.us_weight_class()))
-            .unwrap_or(400),
-    )
-}
-
 /// The file at `path`, memory-mapped. A map reads only the pages it draws
 /// from: a CJK font is tens of megabytes, and a map's labels use a few
 /// thousand of its glyphs.
@@ -234,10 +192,16 @@ fn map(path: &Path) -> Option<Mmap> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::{FaceNames, Source, drawn_weight, face_names, family_name};
-    use crate::text::system_fonts::sfnt::{self, Table};
+    use skrifa::raw::tables::fvar::Fvar;
+    use skrifa::raw::tables::os2::Os2;
+    use skrifa::raw::{FontData as RawData, FontRead};
+
+    use super::{FaceNames, Files, Source, face_names, family_name};
+    use crate::text::FontFile;
+    use crate::text::system_fonts::sfnt::Table;
     use crate::text::weight::Variation;
 
+    #[cfg(not(target_vendor = "apple"))]
     fn os2(weight: u16) -> Table {
         let mut table = vec![0; 78];
         table[4..6].copy_from_slice(&weight.to_be_bytes());
@@ -245,6 +209,7 @@ pub(crate) mod tests {
     }
 
     /// An `fvar` with a `wght` axis from `min` to `max`.
+    #[cfg(not(target_vendor = "apple"))]
     fn fvar(min: u16, max: u16) -> Table {
         let mut table = Vec::new();
         // version 1.0, axesArrayOffset 16, reserved, axisCount 1, axisSize
@@ -261,6 +226,7 @@ pub(crate) mod tests {
     }
 
     /// A format 4 `cmap` mapping each sorted BMP code point in `chars`.
+    #[cfg(not(target_vendor = "apple"))]
     fn cmap_for(chars: &[u16]) -> Table {
         let mut table = Vec::new();
         for word in [0u16, 1, 3, 1, 0, 12] {
@@ -289,11 +255,6 @@ pub(crate) mod tests {
         (*b"cmap", table)
     }
 
-    /// A format 4 `cmap` that maps U+0041 to glyph 1.
-    fn cmap() -> Table {
-        cmap_for(&[0x41])
-    }
-
     /// Minimal sfnt mapping `chars` with `family` in name ID 1, an `OS/2`
     /// weight, and an optional `fvar` `wght` axis.
     #[cfg(not(target_vendor = "apple"))]
@@ -302,30 +263,7 @@ pub(crate) mod tests {
         if let Some((min, max)) = variable {
             tables.push(fvar(min, max));
         }
-        sfnt::build(tables)
-    }
-
-    #[test]
-    fn an_inverted_weight_axis_falls_back_to_the_fonts_weight() {
-        assert_eq!(drawn_weight(&[cmap(), os2(300), fvar(900, 100)], 'A', 400), Some(300));
-    }
-
-    #[test]
-    fn a_font_draws_what_it_maps_at_its_weight() {
-        assert_eq!(drawn_weight(&[cmap(), os2(400)], 'A', 400), Some(400));
-        assert_eq!(drawn_weight(&[cmap(), os2(100)], 'A', 900), Some(100));
-        assert_eq!(drawn_weight(&[cmap()], 'A', 400), Some(400));
-        assert_eq!(drawn_weight(&[cmap(), os2(400)], 'B', 400), None);
-        assert_eq!(drawn_weight(&[os2(400)], 'A', 400), None);
-    }
-
-    #[test]
-    fn a_variable_font_draws_at_the_weight_asked_for_within_its_range() {
-        assert_eq!(drawn_weight(&[cmap(), os2(100), fvar(100, 900)], 'A', 400), Some(400));
-        assert_eq!(drawn_weight(&[cmap(), os2(100), fvar(100, 900)], 'A', 700), Some(700));
-        assert_eq!(drawn_weight(&[cmap(), os2(400), fvar(100, 900)], 'A', 50), Some(100));
-        assert_eq!(drawn_weight(&[cmap(), os2(400), fvar(100, 200)], 'A', 400), Some(200));
-        assert_eq!(drawn_weight(&[cmap(), os2(400), fvar(700, 900)], 'A', 400), Some(700));
+        crate::text::system_fonts::sfnt::build(tables)
     }
 
     /// A `name` table of Windows Unicode records of `names`, by name ID.
@@ -378,23 +316,42 @@ pub(crate) mod tests {
         );
     }
 
+    /// Whether the map can draw `c` from `source`'s font.
+    pub(crate) fn has_char(source: &Source, c: char) -> bool {
+        Files::default().data(source).and_then(FontFile::new).is_some_and(|file| file.has_char(c))
+    }
+
+    /// The range of `source`'s `wght` axis, for a variable font whose weight
+    /// the platform doesn't pin.
+    pub(crate) fn weight_axis(source: &Source) -> Option<(f32, f32)> {
+        let pinned = |variations: &[Variation]| variations.iter().any(|variation| variation.tag == *b"wght");
+        if matches!(source, Source::File { variations, .. } if pinned(variations)) {
+            return None;
+        }
+        let tables = source.tables(&[*b"fvar"])?;
+        let (_, data) = tables.first()?;
+        let fvar = Fvar::read(RawData::new(data)).ok()?;
+        let axes = fvar.axes().ok()?;
+        let axis = axes.iter().find(|axis| axis.axis_tag() == skrifa::Tag::new(b"wght"))?;
+        Some((axis.min_value().to_f64() as f32, axis.max_value().to_f64() as f32))
+    }
+
+    /// The weight class in `source`'s `OS/2` table.
+    pub(crate) fn weight_class(source: &Source) -> Option<u16> {
+        let tables = source.tables(&[*b"OS/2"])?;
+        let (_, data) = tables.first()?;
+        Some(Os2::read(RawData::new(data)).ok()?.us_weight_class())
+    }
+
     #[test]
-    fn a_source_with_platform_wght_draws_at_its_declared_weight() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("Khmer-VF.ttf");
-        std::fs::write(&path, sfnt::build(vec![cmap(), os2(400), fvar(26, 190)])).unwrap();
-        let regular = Source::file(path.clone(), 0).with_variations(
-            vec![Variation::new(*b"wdth", 100.0).unwrap(), Variation::new(*b"wght", 90.0).unwrap()],
-            400,
-        );
-        let bold = Source::file(path, 0).with_variations(
-            vec![Variation::new(*b"wdth", 100.0).unwrap(), Variation::new(*b"wght", 151.0).unwrap()],
-            700,
-        );
-        assert_eq!(regular.drawn_weight('A', 400), Some(400));
-        assert_eq!(regular.drawn_weight('A', 700), Some(400));
-        assert_eq!(regular.drawn_weight('B', 400), None);
-        assert_eq!(bold.drawn_weight('A', 700), Some(700));
+    fn platform_variations_make_a_source_of_their_own() {
+        let path = std::path::PathBuf::from("/fonts/Khmer-VF.ttf");
+        let with_wght = |value| {
+            let variations = vec![Variation::new(*b"wdth", 100.0).unwrap(), Variation::new(*b"wght", value).unwrap()];
+            Source::file(path.clone(), 0).with_variations(variations)
+        };
+        let (regular, bold) = (with_wght(90.0), with_wght(151.0));
+        assert_ne!(regular, bold);
         assert_ne!(regular.url(), bold.url());
     }
 }
