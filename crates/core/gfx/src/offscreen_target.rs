@@ -6,8 +6,8 @@ use std::marker::PhantomData;
 use crate::error::Error;
 use crate::frame::{FrameImage, FramePixels, FrameTarget, Handoff};
 use crate::gpu::{
-    Gpu, GpuError, TargetFormats, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage, destroy_unused,
-    read_texels,
+    Gpu, GpuError, TargetFormats, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage, Wait,
+    destroy_unused, read_texels,
 };
 use crate::log_target;
 use crate::size::Size;
@@ -112,7 +112,7 @@ impl<G: Gpu + ?Sized> FrameTarget for OffscreenTarget<G> {
         if self.image.is_none() {
             return Ok(Handoff::Dropped);
         }
-        gpu.flush(false).map_err(|error| Error::failed(format!("Submitting an offscreen frame failed: {error}")))?;
+        gpu.flush(Wait::No).map_err(|error| Error::failed(format!("Submitting an offscreen frame failed: {error}")))?;
         Ok(Handoff::ReadBack)
     }
 

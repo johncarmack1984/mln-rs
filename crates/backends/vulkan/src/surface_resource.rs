@@ -20,7 +20,7 @@ use ash::vk;
 use mln_gfx::frame::{FrameImage, Handoff};
 use mln_gfx::gpu::{
     Gpu as _, ReadbackId, ResourceId, TargetFormats, TextureDesc, TextureFormat, TextureId, TextureRegion,
-    TextureUsage, destroy_unused,
+    TextureUsage, Wait, destroy_unused,
 };
 use mln_gfx::{Error, FramePixels, Size};
 
@@ -738,7 +738,7 @@ impl SurfaceResource {
         gpu.signal_after_next_submit(present_semaphore, None);
         let submitted = match overlay_cb {
             Some(command_buffer) => gpu.submit_recording(command_buffer),
-            None => gpu.flush(false),
+            None => gpu.flush(Wait::No),
         };
         let serial = gpu.last_serial();
         if let Some(entry) = self.state.acquire_semaphores.get_mut(acquired.slot) {
@@ -791,7 +791,7 @@ impl SurfaceResource {
     /// The last frame read back, once its readback has finished, if any.
     pub(crate) fn read_image(&mut self, gpu: &mut VulkanGpu) -> Option<FramePixels> {
         let (readback, size) = self.readback.take()?;
-        let data = match gpu.take_readback(readback, true) {
+        let data = match gpu.take_readback(readback, Wait::UntilDone) {
             Ok(data) => data?,
             Err(error) => {
                 tracing::error!(target: log_target::RENDER, error = %error, "Reading the frame back failed");

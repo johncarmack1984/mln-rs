@@ -31,7 +31,7 @@ use mln_gfx::gpu::{
     BindGroupEntry, BindingsDesc, BindingsId, BufferDesc, BufferId, Caps, ClipDepthRange, CompileJob,
     DepthStencilAttachment, Draw, FramebufferOrigin, GeometryDesc, GeometryId, Gpu, GpuError, LoadOp, PassDesc,
     PipelineDesc, PipelineId, PipelineKey, ReadbackId, ResourceId, SamplerId, Scissor, ShaderId, ShaderKey, SlotMap,
-    StencilClearMethod, StoreOp, TextureCopy, TextureDesc, TextureFormat, TextureId, TextureRegion,
+    StencilClearMethod, StoreOp, TextureCopy, TextureDesc, TextureFormat, TextureId, TextureRegion, Wait,
 };
 use mln_gfx::texture2d::SamplerState;
 use mln_gfx::util_hash::{HashMap, HashSet};
@@ -469,7 +469,7 @@ impl Gpu for FakeGpu {
         Ok(())
     }
 
-    fn flush(&mut self, _wait: bool) -> Result<(), GpuError> {
+    fn flush(&mut self, _wait: Wait) -> Result<(), GpuError> {
         self.outside_pass("flush")?;
         self.flushes += 1;
         Ok(())
@@ -481,7 +481,7 @@ impl Gpu for FakeGpu {
         Ok(self.readbacks.insert(readback.len()))
     }
 
-    fn take_readback(&mut self, readback: ReadbackId, _wait: bool) -> Result<Option<Vec<u8>>, GpuError> {
+    fn take_readback(&mut self, readback: ReadbackId, _wait: Wait) -> Result<Option<Vec<u8>>, GpuError> {
         let len = self.readbacks.take(readback)?;
         Ok(Some(vec![0; len]))
     }

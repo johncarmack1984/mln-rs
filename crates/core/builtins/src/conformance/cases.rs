@@ -11,7 +11,7 @@ use mln_gfx::gpu::{
     DepthState, DepthStencilAttachment, Draw, DynamicState, FramebufferOrigin, GeometryDesc, GeometryId, Gpu, GpuError,
     LoadOp, PassDesc, PipelineDesc, PipelineId, ResourceId, Scissor, ShaderId, ShaderKey, StencilClearMethod,
     StencilState, StoreOp, TargetFormats, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage,
-    VertexAttribute, VertexBufferLayout, VertexStep, read_texels,
+    VertexAttribute, VertexBufferLayout, VertexStep, Wait, read_texels,
 };
 use mln_gfx::shaders::bindings::{PAINT_PARAMS_ID, PROJECTION_ID};
 use mln_gfx::shaders::layer_ubo::{GlobalPaintParamsUBO, ProjectionUBO};
@@ -254,7 +254,7 @@ pub fn invalid_calls(gpu: &mut impl Gpu) -> Result<(), GpuError> {
     gpu.begin_pass(&srgb_pass)?;
     assert!(invalid(&gpu.draw(&frame.draw(frame.pipeline))), "an Rgba8Unorm pipeline in an Rgba8UnormSrgb pass");
     assert!(invalid(&gpu.begin_pass(&frame.pass())), "a pass inside a pass");
-    assert!(invalid(&gpu.flush(false)), "a flush inside a pass");
+    assert!(invalid(&gpu.flush(Wait::No)), "a flush inside a pass");
     assert!(invalid(&gpu.read_texture(frame.target, TextureRegion::whole(SIZE))), "a readback inside a pass");
     gpu.end_pass()?;
     assert!(invalid(&gpu.end_pass()), "the end of no pass");
@@ -1420,11 +1420,11 @@ pub fn readbacks(gpu: &mut impl Gpu) -> Result<(), GpuError> {
     let cleared_corner = gpu.read_texture(frame.target, top_right)?;
 
     let take = |gpu: &mut _, readback| -> Result<Vec<u8>, GpuError> {
-        Gpu::take_readback(gpu, readback, true)?
+        Gpu::take_readback(gpu, readback, Wait::UntilDone)?
             .ok_or_else(|| GpuError::Invalid("a readback that was waited for has no texels".to_owned()))
     };
     let (red, black) = ([255, 0, 0, 255], [0, 0, 0, 255]);
-    let pixels = match gpu.take_readback(whole, false)? {
+    let pixels = match gpu.take_readback(whole, Wait::No)? {
         Some(pixels) => pixels,
         None => take(gpu, whole)?,
     };
@@ -1440,7 +1440,7 @@ pub fn readbacks(gpu: &mut impl Gpu) -> Result<(), GpuError> {
     expect_all(take(gpu, cleared_corner)?, black, "the later frame");
     expect_all(take(gpu, red_corner)?, red, "the earlier frame, after the later one's");
     expect_all(take(gpu, black_corner)?, black, "the bottom left");
-    assert!(matches!(gpu.take_readback(whole, true), Err(GpuError::UnknownId("readback"))), "taken already");
+    assert!(matches!(gpu.take_readback(whole, Wait::UntilDone), Err(GpuError::UnknownId("readback"))), "taken already");
 
     // Writes before a readback reach it, and those after it don't. The
     // part written covers both rows, since a backend may read rows back in
@@ -1485,7 +1485,7 @@ pub fn readbacks(gpu: &mut impl Gpu) -> Result<(), GpuError> {
 
     let dropped = gpu.read_texture(written, part)?;
     gpu.destroy(ResourceId::Readback(dropped))?;
-    assert!(matches!(gpu.take_readback(dropped, true), Err(GpuError::UnknownId("readback"))));
+    assert!(matches!(gpu.take_readback(dropped, Wait::UntilDone), Err(GpuError::UnknownId("readback"))));
     let depth = gpu.create_texture(&TextureDesc {
         label: "depth",
         size,
@@ -1600,7 +1600,7 @@ pub fn resources_in_use<G: Gpu>(gpu: &mut G) -> Result<(), GpuError> {
     }
 
     frame(gpu, flushed, second)?;
-    gpu.flush(false)?;
+    gpu.flush(Wait::No)?;
     frame(gpu, recorded, second)?;
     for dependent in [first.into(), second.into(), geometry.into()] {
         gpu.destroy(dependent)?;
@@ -1631,7 +1631,7 @@ pub fn resources_in_use<G: Gpu>(gpu: &mut G) -> Result<(), GpuError> {
     assert!(matches!(destroyed, Err(GpuError::UnknownId("shader"))), "a pipeline of a destroyed shader");
     red(gpu, flushed, "the frame flushed before the destroys")?;
     red(gpu, recorded, "the frame recorded before the destroys")?;
-    gpu.flush(true)
+    gpu.flush(Wait::UntilDone)
 }
 
 /// Checks custom-layer lending: `encoder` gets what the backend lends
@@ -1684,7 +1684,7 @@ pub fn custom_layers(
     let pixels = read(gpu, frame.target)?;
     assert_eq!(texel(&pixels, SIZE.width - 1, SIZE.height / 2), black, "the lent pass's clear");
     assert_eq!(texel(&pixels, 0, SIZE.height / 2), green, "the draw after the lending");
-    gpu.flush(true)
+    gpu.flush(Wait::UntilDone)
 }
 
 /// Checks writes from bytes in a JS array, which `host` makes of bytes, as

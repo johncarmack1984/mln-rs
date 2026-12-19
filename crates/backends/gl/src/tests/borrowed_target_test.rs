@@ -1,6 +1,6 @@
 use glow::HasContext as _;
 use mln_gfx::frame::{FrameTarget as _, Handoff};
-use mln_gfx::gpu::{ColorAttachment, DepthStencilAttachment, Gpu as _, LoadOp, PassDesc, StoreOp, TextureId};
+use mln_gfx::gpu::{ColorAttachment, DepthStencilAttachment, Gpu as _, LoadOp, PassDesc, StoreOp, TextureId, Wait};
 use mln_gfx::{ConsumerSync, GpuSync, RendererBackend as _, Rgba, Size, SyncKind};
 
 use super::gpu_test::with_device;
@@ -38,7 +38,7 @@ fn draw(backend: &mut RendererBackend, target: &mut BorrowedTarget, slot: usize)
     })
     .expect("the frame");
     gpu.end_pass().expect("the frame");
-    gpu.flush(false).expect("the frame");
+    gpu.flush(Wait::No).expect("the frame");
     assert!(matches!(target.end_frame(&mut gpu), Ok(Handoff::GivenBack { slot: given, .. }) if given == slot));
     target.release(&mut gpu, slot, ConsumerSync::of(GpuSync::of(SyncKind::CpuComplete))).expect("the release");
     (image.color, image.depth_stencil)

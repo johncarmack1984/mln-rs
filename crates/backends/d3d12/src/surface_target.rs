@@ -21,7 +21,7 @@ use std::sync::Arc;
 use mln_gfx::frame::{FrameImage, FrameTarget, Handoff};
 use mln_gfx::gpu::{
     ColorAttachment, Gpu as _, LoadOp, PassDesc, ResourceId, TargetFormats, TextureDesc, TextureFormat, TextureId,
-    TextureUsage, destroy_unused,
+    TextureUsage, Wait, destroy_unused,
 };
 use mln_gfx::window::raw_window_handle::RawWindowHandle;
 use mln_gfx::{Error, Size, Window};
@@ -330,7 +330,8 @@ impl SurfaceTarget {
         }
         if let Some(old) = buffers.take() {
             destroy_unused(gpu, old.color.into_iter().chain([old.depth_stencil]).map(ResourceId::Texture));
-            gpu.flush(true).map_err(|error| Error::failed(format!("Waiting for the GPU failed: {error}")))?;
+            gpu.flush(Wait::UntilDone)
+                .map_err(|error| Error::failed(format!("Waiting for the GPU failed: {error}")))?;
             // SAFETY: nothing holds the buffers any more: their textures
             // went with the work that used them.
             unsafe { self.swap_chain.ResizeBuffers(0, size.width, size.height, DXGI_FORMAT_UNKNOWN, FLAGS) }
@@ -488,7 +489,7 @@ impl FrameTarget for SurfaceTarget {
             return Ok(Handoff::Dropped);
         };
         let overlay = self.draw_overlay(gpu, image.color, image.size);
-        if let Err(error) = gpu.flush(false) {
+        if let Err(error) = gpu.flush(Wait::No) {
             tracing::error!(target: log_target::RENDER, error = %error, "Submitting the frame failed");
             return Err(overlay
                 .err()
@@ -524,6 +525,6 @@ impl FrameTarget for SurfaceTarget {
         if let Some(buffers) = self.buffers.take() {
             destroy_unused(gpu, buffers.color.into_iter().chain([buffers.depth_stencil]).map(ResourceId::Texture));
         }
-        let _ = gpu.flush(true);
+        let _ = gpu.flush(Wait::UntilDone);
     }
 }

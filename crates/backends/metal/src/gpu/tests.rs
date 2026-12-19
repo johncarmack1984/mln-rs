@@ -174,10 +174,10 @@ fn a_destroyed_buffer_stays_for_the_flushes_before() {
     assert!(matches!(gpu.write_texture(target, texel, &[0; 4]), Err(GpuError::Invalid(_))), "the target isn't sampled");
     gpu.begin_pass(&pass).unwrap();
     gpu.end_pass().unwrap();
-    gpu.flush(false).unwrap();
+    gpu.flush(Wait::No).unwrap();
     gpu.destroy(ResourceId::Buffer(buffer)).unwrap();
     gpu.destroy(ResourceId::Texture(target)).unwrap();
-    gpu.flush(true).unwrap();
+    gpu.flush(Wait::UntilDone).unwrap();
     assert!(gpu.in_flight.is_empty());
 }
 
@@ -213,13 +213,13 @@ fn a_flush_finishes_once_its_completed_handlers_run() {
     }));
     let buffer = gpu.create_buffer(&BufferDesc { label: "test", usage: BufferUsage::Vertex, size: 1008 }).unwrap();
     gpu.write_buffer(buffer, 0, &[1; 1008]).unwrap();
-    gpu.flush(false).unwrap();
+    gpu.flush(Wait::No).unwrap();
     gpu.before_commit = None;
     gate.wait();
     gpu.retire();
     assert!(!gpu.in_flight.is_empty(), "finished before the completed handlers");
     gate.wait();
-    gpu.flush(true).unwrap();
+    gpu.flush(Wait::UntilDone).unwrap();
     assert!(gpu.in_flight.is_empty());
 }
 
@@ -258,7 +258,7 @@ fn flushes_wait_for_and_signal_events() {
     let shared = device.device().newSharedEvent().expect("a shared event");
     let event = ProtocolObject::<dyn MTLEvent>::from_ref(&*shared);
     gpu.signal_after_next_submit(event, 1);
-    gpu.flush(true).unwrap();
+    gpu.flush(Wait::UntilDone).unwrap();
     assert_eq!(shared.signaledValue(), 1);
     let target = gpu
         .create_texture(&TextureDesc {
@@ -278,7 +278,7 @@ fn flushes_wait_for_and_signal_events() {
     gpu.signal_after_next_submit(event, 2);
     gpu.begin_pass(&pass).unwrap();
     gpu.end_pass().unwrap();
-    gpu.flush(true).unwrap();
+    gpu.flush(Wait::UntilDone).unwrap();
     assert_eq!(shared.signaledValue(), 2);
 }
 
@@ -290,9 +290,9 @@ fn a_faulted_command_buffer_fails_flush_and_readback() {
     fault.set(Some("GPU page fault".to_owned()));
     gpu.submitted += 1;
     gpu.in_flight.push_back((gpu.submitted, fault));
-    let error = gpu.flush(false).expect_err("a faulted command buffer fails flush");
+    let error = gpu.flush(Wait::No).expect_err("a faulted command buffer fails flush");
     assert!(error.to_string().contains("GPU page fault"), "{error}");
-    gpu.flush(false).expect("drained after reporting once");
+    gpu.flush(Wait::No).expect("drained after reporting once");
 
     let target = gpu
         .create_texture(&TextureDesc {
@@ -308,9 +308,9 @@ fn a_faulted_command_buffer_fails_flush_and_readback() {
     gpu.submitted += 1;
     gpu.in_flight.push_back((gpu.submitted, fault));
     let readback = gpu.read_texture(target, TextureRegion::whole(Size { width: 4, height: 4 })).unwrap();
-    let error = gpu.take_readback(readback, true).expect_err("a faulted command buffer fails readback");
+    let error = gpu.take_readback(readback, Wait::UntilDone).expect_err("a faulted command buffer fails readback");
     assert!(error.to_string().contains("readback fault"), "{error}");
-    assert!(matches!(gpu.take_readback(readback, false), Err(GpuError::UnknownId("readback"))));
+    assert!(matches!(gpu.take_readback(readback, Wait::No), Err(GpuError::UnknownId("readback"))));
 }
 
 #[test]
@@ -357,7 +357,7 @@ fn small_buffers_share_pages_and_zero_reused_slots() {
         (Retained::as_ptr(&entry.buffer), entry.offset, window_bytes)
     };
     gpu.destroy(ResourceId::Buffer(last)).unwrap();
-    gpu.flush(true).unwrap();
+    gpu.flush(Wait::UntilDone).unwrap();
     let reused = gpu.create_buffer(&BufferDesc { label: "reused", usage: BufferUsage::Uniform, size: 64 }).unwrap();
     let entry = gpu.buffers.require(reused).unwrap();
     assert_eq!(Retained::as_ptr(&entry.buffer), old_ptr);
@@ -436,7 +436,7 @@ fn encode_native_and_signal_share_the_frames_command_buffer() {
     gpu.end_pass().unwrap();
     gpu.encode_native(|_| {}).unwrap();
     gpu.signal_after_next_submit(event, 1);
-    gpu.flush(true).unwrap();
+    gpu.flush(Wait::UntilDone).unwrap();
 
     assert_eq!(gpu.submitted, committed_before + 1, "frame pass, overlay, and signal commit in one command buffer");
     assert_eq!(shared.signaledValue(), 1);
@@ -470,9 +470,9 @@ fn dynamic_images_copy_a_subregion_in_row_order_and_release_after_gpu_use() {
     drop(source);
     assert_eq!(released.signaledValue(), 0);
     let read = gpu.read_texture(dst, TextureRegion::whole(region.size)).unwrap();
-    let result = gpu.take_readback(read, true).unwrap().unwrap();
+    let result = gpu.take_readback(read, Wait::UntilDone).unwrap().unwrap();
     assert_eq!(result, [&pixels[4..12], &pixels[16..24]].concat());
-    gpu.flush(true).unwrap();
+    gpu.flush(Wait::UntilDone).unwrap();
     assert_eq!(released.signaledValue(), 7);
 }
 
@@ -527,8 +527,8 @@ fn io_surface_image_copies_a_subregion_and_releases_after_gpu_use() {
     drop(source);
     assert!(!released.load(Ordering::Acquire));
     let read = gpu.read_texture(dst, TextureRegion::whole(Size::new(2, 2))).unwrap();
-    let result = gpu.take_readback(read, true).unwrap().unwrap();
+    let result = gpu.take_readback(read, Wait::UntilDone).unwrap().unwrap();
     assert_eq!(result, [&pixels[4..12], &pixels[16..24]].concat());
-    gpu.flush(true).unwrap();
+    gpu.flush(Wait::UntilDone).unwrap();
     assert!(released.load(Ordering::Acquire));
 }

@@ -22,7 +22,7 @@ use mln_gfx::gpu::{
     CompileJob, DepthState, Draw, DrawOffsets, FixedState, FramebufferOrigin, GeometryDesc, GeometryId, Gpu, GpuError,
     LoadOp, PageSlot, Pages, PassDesc, PassState, PipelineDesc, PipelineId, ReadbackId, ResourceId, SamplerId,
     ShaderId, ShaderKey, SlotMap, StagingPages, StencilClearMethod, StencilState, TargetFormats, TextureDesc,
-    TextureFormat, TextureId, TextureRegion, TextureUsage, VertexStep, WindowRing,
+    TextureFormat, TextureId, TextureRegion, TextureUsage, VertexStep, Wait, WindowRing,
 };
 use mln_gfx::prepared::Prepared;
 use mln_gfx::shaders::bindings::{BufferBinding, TextureSlot};
@@ -1712,12 +1712,12 @@ impl Gpu for MetalGpu {
         Ok(())
     }
 
-    fn flush(&mut self, wait: bool) -> Result<(), GpuError> {
+    fn flush(&mut self, wait: Wait) -> Result<(), GpuError> {
         if self.pass.is_some() {
             return Err(open_pass("a flush"));
         }
         autoreleasepool(|_| self.commit_frame())?;
-        if wait {
+        if wait == Wait::UntilDone {
             self.wait_for(self.submitted);
             self.retire();
         }
@@ -1750,9 +1750,9 @@ impl Gpu for MetalGpu {
         })
     }
 
-    fn take_readback(&mut self, readback: ReadbackId, wait: bool) -> Result<Option<Vec<u8>>, GpuError> {
+    fn take_readback(&mut self, readback: ReadbackId, wait: Wait) -> Result<Option<Vec<u8>>, GpuError> {
         let number = self.readbacks.get(readback).ok_or(GpuError::UnknownId("readback"))?.number;
-        if wait {
+        if wait == Wait::UntilDone {
             self.wait_for(number);
         }
         self.retire();

@@ -1115,6 +1115,16 @@ pub struct DrawOffsets {
     pub first_instance: u32,
 }
 
+/// Whether a GPU submission or readback blocks the calling thread until the
+/// GPU has finished the work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Wait {
+    /// Submit or poll without blocking.
+    No,
+    /// Block until the GPU has finished, on a backend that can block.
+    UntilDone,
+}
+
 /// A GPU backend. It owns what its `create_*` calls make, until
 /// [`destroy`](Gpu::destroy).
 ///
@@ -1317,10 +1327,10 @@ pub trait Gpu {
     /// Ends the open pass, storing its color attachment, and its depth and
     /// stencil as their [`StoreOp`]s say.
     fn end_pass(&mut self) -> Result<(), GpuError>;
-    /// Sends the work recorded so far to the GPU; with `wait`, then blocks
-    /// until the GPU has finished it, on a backend that can block. Fails
-    /// while a pass is open.
-    fn flush(&mut self, wait: bool) -> Result<(), GpuError>;
+    /// Sends the work recorded so far to the GPU; with [`Wait::UntilDone`],
+    /// then blocks until the GPU has finished it, on a backend that can block.
+    /// Fails while a pass is open.
+    fn flush(&mut self, wait: Wait) -> Result<(), GpuError>;
 
     /// Starts copying `region` of `texture`, whose `y` counts rows from the
     /// top as passes do, out of the GPU, once the work recorded so far is
@@ -1335,10 +1345,10 @@ pub trait Gpu {
     /// rows from the top as passes count them. (A backend that stores what
     /// passes draw bottom row first reads a written texture's rows back in
     /// the other order.) `None` while the GPU hasn't finished the copy;
-    /// with `wait`, the call blocks until it has, except on a backend that
-    /// can't block, which returns `None` as without it. Once the call
-    /// returns texels or fails, `readback` is gone.
-    fn take_readback(&mut self, readback: ReadbackId, wait: bool) -> Result<Option<Vec<u8>>, GpuError>;
+    /// with [`Wait::UntilDone`], the call blocks until it has, except on a
+    /// backend that can't block, which returns `None` as with [`Wait::No`].
+    /// Once the call returns texels or fails, `readback` is gone.
+    fn take_readback(&mut self, readback: ReadbackId, wait: Wait) -> Result<Option<Vec<u8>>, GpuError>;
 }
 
 /// The texels of `region` of `texture` once the work recorded so far is
@@ -1351,7 +1361,7 @@ pub fn read_texels(
     region: TextureRegion,
 ) -> Result<Vec<u8>, GpuError> {
     let readback = gpu.read_texture(texture, region)?;
-    if let Some(texels) = gpu.take_readback(readback, true)? {
+    if let Some(texels) = gpu.take_readback(readback, Wait::UntilDone)? {
         return Ok(texels);
     }
     gpu.destroy(ResourceId::Readback(readback))?;

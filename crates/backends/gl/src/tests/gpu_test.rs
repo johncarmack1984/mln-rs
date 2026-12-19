@@ -11,7 +11,7 @@ use mln_gfx::gpu::{
     DepthState, DepthStencilAttachment, Draw, DynamicState, FixedState, GeometryDesc, GeometryId, Gpu, GpuError,
     LoadOp, PassDesc, PipelineDesc, PipelineId, ResourceId, Scissor, ShaderId, ShaderKey, StencilState, StoreOp,
     TargetFormats, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage, VertexAttribute,
-    VertexBufferBinding, VertexBufferLayout, VertexStep, read_texels,
+    VertexBufferBinding, VertexBufferLayout, VertexStep, Wait, read_texels,
 };
 use mln_gfx::shaders::bindings::{BufferBinding, PAINT_PARAMS_ID, PROJECTION_ID};
 use mln_gfx::shaders::layer_ubo::{GlobalPaintParamsUBO, ProjectionUBO};
@@ -431,7 +431,7 @@ fn fences_order_the_share_groups_commands() {
     gpu.delete_sync(fence);
     let host = gpu.fence_sync().unwrap();
     gpu.wait_sync(host);
-    gpu.flush(true).unwrap();
+    gpu.flush(Wait::UntilDone).unwrap();
 }
 
 #[test]
@@ -632,7 +632,7 @@ fn allocated_gl_texture_with_ready_fence_and_owner_release() {
     let copy = mln_gfx::gpu::TextureCopy { source: TextureRegion::whole(size), x: 0, y: 0 };
     gpu.write_texture_from_gpu(dest, &source, &[copy]).unwrap();
     drop(source);
-    gpu.flush(true).unwrap();
+    gpu.flush(Wait::UntilDone).unwrap();
     assert!(released.load(Ordering::Acquire), "owner drops once GPU copy completes");
     // Host retains ownership of `fence` and deletes it after release.
     // SAFETY: `fence` is no longer waited on by the GPU.

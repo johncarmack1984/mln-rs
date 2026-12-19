@@ -21,7 +21,7 @@ use mln_gfx::gpu::{
     CompileJob, Draw, FramebufferOrigin, GeometryDesc, GeometryId, Gpu, GpuError, LoadOp, PassDesc, PassState,
     PipelineDesc, PipelineId, PipelineKey, ReadbackId, ResourceId, SamplerId, ShaderId, ShaderKey, SlotMap,
     StagingPages, StencilClearMethod, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage, VertexStep,
-    WindowRing,
+    Wait, WindowRing,
 };
 use mln_gfx::prepared::Prepared;
 use mln_gfx::shaders::bindings::TextureSlot;
@@ -2509,13 +2509,13 @@ impl Gpu for VulkanGpu {
         Ok(())
     }
 
-    fn flush(&mut self, wait: bool) -> Result<(), GpuError> {
+    fn flush(&mut self, wait: Wait) -> Result<(), GpuError> {
         if self.pass.is_some() {
             return Err(open_pass("a flush"));
         }
         self.collect_garbage();
         self.submit_batch(None)?;
-        if wait {
+        if wait == Wait::UntilDone {
             return self.wait_for(self.last_serial());
         }
         Ok(())
@@ -2589,16 +2589,16 @@ impl Gpu for VulkanGpu {
             (vk::AccessFlags::TRANSFER_WRITE, vk::AccessFlags::HOST_READ),
         );
         let serial = self.next_serial;
-        if let Err(error) = self.flush(false) {
+        if let Err(error) = self.flush(Wait::No) {
             self.discard(Garbage::Buffer(staging));
             return Err(error);
         }
         Ok(self.readbacks.insert(Readback { staging, len: readback.len(), serial }))
     }
 
-    fn take_readback(&mut self, readback: ReadbackId, wait: bool) -> Result<Option<Vec<u8>>, GpuError> {
+    fn take_readback(&mut self, readback: ReadbackId, wait: Wait) -> Result<Option<Vec<u8>>, GpuError> {
         let serial = self.readbacks.get(readback).ok_or(GpuError::UnknownId("readback"))?.serial;
-        if wait {
+        if wait == Wait::UntilDone {
             if let Err(error) = self.wait_for(serial) {
                 if let Some(Readback { staging, .. }) = self.readbacks.remove(readback) {
                     self.discard(Garbage::Buffer(staging));

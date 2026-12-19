@@ -3,7 +3,7 @@
 //! [`SurfaceTarget::resize`].
 
 use mln_gfx::frame::{FrameImage, FrameTarget, Handoff};
-use mln_gfx::gpu::{Gpu as _, ReadbackId, ResourceId, TargetFormats, TextureId, TextureRegion, destroy_unused};
+use mln_gfx::gpu::{Gpu as _, ReadbackId, ResourceId, TargetFormats, TextureId, TextureRegion, Wait, destroy_unused};
 use mln_gfx::webgpu::clamp_size_to_limit;
 use mln_gfx::{Error, FramePixels, Size};
 
@@ -207,7 +207,7 @@ impl SurfaceTarget {
     /// once it is presented and mapped.
     #[must_use]
     pub fn take_readback(&mut self, gpu: &mut WebGpu) -> Option<FramePixels> {
-        self.state.finish_readback(gpu, false);
+        self.state.finish_readback(gpu, Wait::No);
         self.state.readback.take()
     }
 
@@ -317,7 +317,7 @@ impl State {
 
     /// Turns the pending readback into an RGBA image once it has the
     /// texels, waiting for them with `wait` where the platform can.
-    fn finish_readback(&mut self, gpu: &mut WebGpu, wait: bool) {
+    fn finish_readback(&mut self, gpu: &mut WebGpu, wait: Wait) {
         let Some((readback, size)) = self.pending_readback.take() else {
             return;
         };
@@ -397,7 +397,7 @@ impl State {
             }
             return Ok(Handoff::Dropped);
         };
-        let flushed = gpu.flush(false);
+        let flushed = gpu.flush(Wait::No);
         if let Some(color) = self.color_import.take() {
             destroy_unused(gpu, [ResourceId::Texture(color)]);
         }
@@ -417,7 +417,7 @@ impl State {
         }
         if std::mem::take(&mut self.readback_requested) {
             self.read_back(gpu, &current.texture);
-            self.finish_readback(gpu, true);
+            self.finish_readback(gpu, Wait::UntilDone);
         }
         validated(self.device.device(), || self.device.queue().present(current)).map_err(|error| {
             tracing::error!(target: log_target::RENDER, error = %error, "Presenting the frame failed");

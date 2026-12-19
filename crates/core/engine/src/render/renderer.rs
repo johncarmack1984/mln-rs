@@ -540,7 +540,7 @@ impl Renderer {
         self.orchestrator.reduce_memory_use();
         self.encoder.context.destroy_released(gpu);
         self.encoder.context.forget_failed_builds();
-        if let Err(error) = gpu.flush(true) {
+        if let Err(error) = gpu.flush(mln_gfx::gpu::Wait::UntilDone) {
             tracing::error!(target: log_target::RENDER, error = %error, "Waiting for the GPU failed");
         }
         report(&mut self.orchestrator, self.events.as_ref(), &mut self.pending_events);

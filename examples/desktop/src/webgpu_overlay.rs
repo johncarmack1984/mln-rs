@@ -263,7 +263,7 @@ mod tests {
 
     use egui::epaint::{ImageDelta, Mesh, Primitive};
     use egui::{ClippedPrimitive, Color32, ColorImage, Rect, TextureId, TextureOptions, pos2};
-    use mln_gfx::gpu::{Gpu as _, TextureRegion};
+    use mln_gfx::gpu::{Gpu as _, TextureRegion, Wait};
     use mln_gfx::{ErrorKind, Size};
     use mln_wgpu::{Device, WebGpu};
 
@@ -321,7 +321,7 @@ mod tests {
         let mut gpu = WebGpu::new(&device);
         let frame = gpu.import_texture(&texture);
         let readback = gpu.read_texture(frame, TextureRegion::whole(size)).expect("readback");
-        let pixels = gpu.take_readback(readback, true).expect("read back").expect("pixels");
+        let pixels = gpu.take_readback(readback, Wait::UntilDone).expect("read back").expect("pixels");
         assert_eq!(pixels, [Color32::RED, Color32::RED, Color32::BLUE].map(|c| c.to_array()).as_flattened());
     }
 }

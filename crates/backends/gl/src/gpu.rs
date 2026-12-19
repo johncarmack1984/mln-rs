@@ -17,7 +17,7 @@ use mln_gfx::gpu::{
     BindingsDesc, BindingsId, BufferDesc, BufferId, BufferRange, BufferUsage, Caps, ClipDepthRange, CompileJob, Draw,
     DrawOffsets, FixedState, FramebufferOrigin, GeometryDesc, GeometryId, Gpu, GpuError, LoadOp, PassDesc, PassState,
     PipelineDesc, PipelineId, ReadbackId, ResourceId, SamplerId, ShaderId, ShaderKey, SlotMap, StencilClearMethod,
-    TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage, VertexBufferLayout, VertexStep,
+    TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage, VertexBufferLayout, VertexStep, Wait,
 };
 use mln_gfx::shaders::bindings::{BlockBinding, TextureSlot};
 use mln_gfx::texture2d::{MAX_ACTIVE_TEXTURE_UNITS, SamplerState};
@@ -2178,11 +2178,12 @@ impl Gpu for GlGpu {
 
     /// Has GL run the commands so far, which with `wait` blocks until it
     /// has.
-    fn flush(&mut self, wait: bool) -> Result<(), GpuError> {
+    fn flush(&mut self, wait: Wait) -> Result<(), GpuError> {
         log_gpu_identifier(&self.renderer);
         if self.pass.is_some() {
             return Err(open_pass("a flush"));
         }
+        let blocking = wait == Wait::UntilDone;
         #[cfg(feature = "bench")]
         let has_timer = self.timer.is_some();
         #[cfg(not(feature = "bench"))]
@@ -2191,11 +2192,11 @@ impl Gpu for GlGpu {
         let has_in_flight = !self.pending_frame_images.is_empty() || !self.in_flight_images.is_empty();
         #[cfg(target_family = "wasm")]
         let has_in_flight = false;
-        if !wait && !has_timer && !has_in_flight {
+        if !blocking && !has_timer && !has_in_flight {
             return Ok(());
         }
         self.current(|gpu| {
-            if wait {
+            if blocking {
                 // SAFETY: the context is current.
                 unsafe { gpu.context.gl().finish() };
             }
@@ -2204,7 +2205,7 @@ impl Gpu for GlGpu {
                 let gl = gpu.context.gl();
                 if !gpu.pending_frame_images.is_empty() {
                     let batch = std::mem::take(&mut gpu.pending_frame_images);
-                    if wait {
+                    if blocking {
                         drop(batch);
                     } else {
                         // SAFETY: the context is current.
@@ -2222,7 +2223,7 @@ impl Gpu for GlGpu {
                 }
                 // SAFETY: the context is current.
                 unsafe {
-                    drain_in_flight_images(gl, &mut gpu.in_flight_images, wait);
+                    drain_in_flight_images(gl, &mut gpu.in_flight_images, blocking);
                 }
             }
             #[cfg(feature = "bench")]
@@ -2281,7 +2282,7 @@ impl Gpu for GlGpu {
         Ok(self.readbacks.insert(texels))
     }
 
-    fn take_readback(&mut self, readback: ReadbackId, _wait: bool) -> Result<Option<Vec<u8>>, GpuError> {
+    fn take_readback(&mut self, readback: ReadbackId, _wait: Wait) -> Result<Option<Vec<u8>>, GpuError> {
         self.readbacks.take(readback).map(Some)
     }
 }

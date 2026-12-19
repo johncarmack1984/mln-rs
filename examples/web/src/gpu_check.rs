@@ -5,7 +5,7 @@
 use std::rc::Rc;
 
 use mln_builtins::conformance;
-use mln_gfx::gpu::{Gpu as _, ReadbackId, ResourceId, destroy_unused};
+use mln_gfx::gpu::{Gpu as _, ReadbackId, ResourceId, Wait, destroy_unused};
 use mln_gfx::{Error, RendererBackend as _};
 use wasm_bindgen::{JsCast as _, JsValue};
 
@@ -74,7 +74,7 @@ impl GpuCheck {
             State::Starting => Ok(false),
             State::Failed(error) => Err(error.clone()),
             State::Running { backend, case, readback } => {
-                let Some(pixels) = backend.gpu().take_readback(*readback, false).map_err(|e| e.to_string())? else {
+                let Some(pixels) = backend.gpu().take_readback(*readback, Wait::No).map_err(|e| e.to_string())? else {
                     return Ok(false);
                 };
                 match case {

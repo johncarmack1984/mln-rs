@@ -710,7 +710,7 @@ impl Map {
     pub fn finish_gpu_work(&mut self) {
         if let Some(attached) = self.attached.as_mut() {
             attached.session.local_mut().with_gpu(|gpu| {
-                let _ = gpu.flush(true);
+                let _ = gpu.flush(mln_gfx::gpu::Wait::UntilDone);
             });
         }
     }

@@ -1,6 +1,6 @@
 use mln_builtins::conformance::{assert_checks_pass, custom_layers, foreign_ids, imported_textures, wall_quads};
 use mln_builtins::shaders::{every_program, projection_variants};
-use mln_gfx::gpu::{Gpu as _, GpuError, ResourceId};
+use mln_gfx::gpu::{Gpu as _, GpuError, ResourceId, Wait};
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_UNKNOWN};
 
 use crate::{D3d12Gpu, Device};
@@ -82,7 +82,7 @@ fn destroyed_buffers_memory_is_reused() {
         for buffer in buffers {
             gpu.destroy(ResourceId::Buffer(buffer)).expect("the destroy");
         }
-        gpu.flush(true).expect("the flush");
+        gpu.flush(Wait::UntilDone).expect("the flush");
         gpu.slab_pages()
     };
     let first = round(&mut gpu);
@@ -103,7 +103,7 @@ fn a_uniform_buffer_in_reused_memory_starts_zeroed() {
     let desc = BufferDesc { label: "uniform", usage: BufferUsage::Uniform, size: 256 };
     let first = gpu.create_buffer(&desc).expect("a buffer");
     gpu.write_buffer(first, 0, &[0xAB; 256]).expect("the write");
-    gpu.flush(true).expect("the flush");
+    gpu.flush(Wait::UntilDone).expect("the flush");
     // A pass in the next batch brings its other window up to date.
     let size = mln_gfx::Size::new(4, 4);
     let usage = TextureUsage { render_target: true, ..TextureUsage::default() };
@@ -119,10 +119,10 @@ fn a_uniform_buffer_in_reused_memory_starts_zeroed() {
     let color = Some(ColorAttachment { texture: target, load: LoadOp::Load });
     gpu.begin_pass(&PassDesc { label: "pass", color, depth_stencil: None }).expect("the pass");
     gpu.end_pass().expect("the pass's end");
-    gpu.flush(true).expect("the flush");
+    gpu.flush(Wait::UntilDone).expect("the flush");
     assert!(gpu.windows(first).iter().all(|window| window.iter().all(|&byte| byte == 0xAB)));
     gpu.destroy(ResourceId::Buffer(first)).expect("the destroy");
-    gpu.flush(true).expect("the flush");
+    gpu.flush(Wait::UntilDone).expect("the flush");
     let pages = gpu.slab_pages();
     let second = gpu.create_buffer(&desc).expect("a buffer");
     assert_eq!(gpu.slab_pages(), pages, "the second buffer takes the first's memory");
@@ -156,7 +156,7 @@ fn small_readbacks_waiting_at_once_read_their_rows() {
     let row = |y| TextureRegion { x: 0, y, size: Size::new(4, 1) };
     let readbacks: Vec<_> = (0..4).map(|y| gpu.read_texture(texture, row(y)).expect("a readback")).collect();
     for (y, readback) in readbacks.into_iter().enumerate() {
-        let read = gpu.take_readback(readback, true).expect("the texels").expect("waited for");
+        let read = gpu.take_readback(readback, Wait::UntilDone).expect("the texels").expect("waited for");
         assert_eq!(read, texels[y * 16..(y + 1) * 16], "row {y}");
     }
 }
@@ -191,7 +191,7 @@ fn a_textures_wait_holds_back_only_its_passes() {
         let color = Some(ColorAttachment { texture, load: LoadOp::Clear(mln_gfx::Rgba::new(1.0, 0.0, 0.0, 1.0)) });
         gpu.begin_pass(&PassDesc { label: "clear", color, depth_stencil: None }).unwrap();
         gpu.end_pass().unwrap();
-        gpu.flush(false).unwrap();
+        gpu.flush(Wait::No).unwrap();
     };
     // Waits until the work submitted so far finishes: a pass held back for
     // the host never does.

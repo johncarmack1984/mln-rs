@@ -11,7 +11,7 @@ use mln_gfx::gpu::{
     BindGroupEntry, BindingsDesc, BufferDesc, BufferSlice, BufferUsage, ColorAttachment, DepthState, Draw,
     DynamicState, FixedState, GeometryDesc, Gpu, LoadOp, PassDesc, PipelineDesc, Scissor, ShaderKey, StencilState,
     TargetFormats, TextureDesc, TextureFormat, TextureRegion, TextureUsage, VertexAttribute, VertexBufferBinding,
-    VertexBufferLayout, VertexStep,
+    VertexBufferLayout, VertexStep, Wait,
 };
 use mln_gfx::stencil_mode::StencilMode;
 use mln_gfx::texture2d::SamplerState;
@@ -52,7 +52,7 @@ fn small_buffers_take_the_bytes_of_destroyed_ones() {
             for buffer in &buffers[1..] {
                 gpu.destroy((*buffer).into()).expect("destroyed");
             }
-            gpu.flush(false).expect("flushed");
+            gpu.flush(Wait::No).expect("flushed");
         }
         // 115 buffers live at most, of 256 bytes, which 2 pages hold.
         assert!(gpu.page_count() <= 2, "{usage:?}: {} pages", gpu.page_count());
@@ -110,11 +110,11 @@ fn a_readback_copies_into_the_last_ones_buffer() {
     gpu.write_texture(texture, whole, &[1; 4 * 4 * 2]).expect("the first texels");
     let first = gpu.read_texture(texture, whole).expect("a readback");
     let buffer = gpu.readback_buffer(first).cloned();
-    assert_eq!(gpu.take_readback(first, true).expect("the texels"), Some(vec![1; 4 * 4 * 2]));
+    assert_eq!(gpu.take_readback(first, Wait::UntilDone).expect("the texels"), Some(vec![1; 4 * 4 * 2]));
     gpu.write_texture(texture, whole, &[2; 4 * 4 * 2]).expect("the second texels");
     let second = gpu.read_texture(texture, whole).expect("a readback");
     assert!(buffer.is_some() && gpu.readback_buffer(second) == buffer.as_ref(), "the first readback's buffer");
-    assert_eq!(gpu.take_readback(second, true).expect("the texels"), Some(vec![2; 4 * 4 * 2]));
+    assert_eq!(gpu.take_readback(second, Wait::UntilDone).expect("the texels"), Some(vec![2; 4 * 4 * 2]));
 }
 
 #[test]
@@ -268,7 +268,7 @@ fn steady_state_draw_runs_cache_in_bundles_and_evict_on_destroy() {
     };
     let assert_halves = |gpu: &mut WebGpu, label: &str| {
         let readback = gpu.read_texture(target, TextureRegion::whole(size)).expect("readback");
-        let pixels = gpu.take_readback(readback, true).expect("take").expect("ready");
+        let pixels = gpu.take_readback(readback, Wait::UntilDone).expect("take").expect("ready");
         assert_eq!(&pixels[0..4], &red, "{label}: left pixel");
         assert_eq!(&pixels[8..12], &green, "{label}: right pixel");
     };
@@ -440,8 +440,8 @@ fn a_submit_error_fails_flush() {
     // Destroying the source buffer after encoding lets `encoder.finish()`
     // succeed and makes `queue.submit()` fail.
     src.destroy();
-    assert!(gpu.flush(false).is_err(), "queue.submit error should fail flush");
-    gpu.flush(false).expect("subsequent flush succeeds");
+    assert!(gpu.flush(Wait::No).is_err(), "queue.submit error should fail flush");
+    gpu.flush(Wait::No).expect("subsequent flush succeeds");
 }
 
 #[test]
@@ -452,7 +452,7 @@ fn a_lost_device_fails_flush() {
     let mut gpu = WebGpu::new(&device);
     device.device().destroy();
     let _ = device.device().poll(wgpu::PollType::Poll);
-    assert!(gpu.flush(false).is_err(), "lost device should fail flush");
+    assert!(gpu.flush(Wait::No).is_err(), "lost device should fail flush");
 }
 
 #[test]
@@ -471,7 +471,7 @@ fn a_texture_past_the_device_limit_is_invalid() {
     };
     assert!(matches!(gpu.create_texture(&desc(Size::new(max + 1, 1))), Err(mln_gfx::gpu::GpuError::Invalid(_))));
     assert!(matches!(gpu.create_texture(&desc(Size::new(1, max + 1))), Err(mln_gfx::gpu::GpuError::Invalid(_))));
-    gpu.flush(false).expect("a flush after the refused textures");
+    gpu.flush(Wait::No).expect("a flush after the refused textures");
 }
 
 #[test]
@@ -505,5 +505,5 @@ fn dynamic_images_preserve_texels_on_the_producer_queue() {
     .unwrap();
     drop(source);
     let read = gpu.read_texture(dst, TextureRegion::whole(size)).unwrap();
-    assert_eq!(gpu.take_readback(read, true).unwrap().unwrap(), pixels);
+    assert_eq!(gpu.take_readback(read, Wait::UntilDone).unwrap().unwrap(), pixels);
 }

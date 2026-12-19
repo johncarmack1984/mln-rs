@@ -6,7 +6,7 @@
 
 use mln_builtins::conformance::logs::capture;
 use mln_gfx::RendererBackend as _;
-use mln_gfx::gpu::Gpu as _;
+use mln_gfx::gpu::{Gpu as _, Wait};
 use mln_gl::{Device, DeviceOptions, RendererBackend};
 
 /// What a library device logs, by the platform it is on.
@@ -49,7 +49,7 @@ fn each_device_logs_its_platform_and_the_first_context_its_gpu() {
             // A scope alone logs nothing; the first flush logs the GPU.
             let mut backend = RendererBackend::new(device).unwrap();
             drop(backend.gpu());
-            backend.gpu().flush(true).unwrap();
+            backend.gpu().flush(Wait::UntilDone).unwrap();
             renderer = backend.renderer_name();
         }
         Some((devices.len(), renderer))

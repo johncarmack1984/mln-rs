@@ -13,7 +13,7 @@ use mln_gfx::gpu::{
     ClipDepthRange, Draw, DynamicState, FramebufferOrigin, GeometryDesc, GeometryId, Gpu, GpuError, LoadOp, PageSlot,
     Pages as GfxPages, PassDesc, PassState, PipelineDesc, PipelineId, ReadbackId, ResourceId, SamplerId, Scissor,
     ShaderId, ShaderKey, SlotMap, StencilClearMethod, StoreOp, TextureDesc, TextureFormat, TextureId, TextureRegion,
-    TextureUsage,
+    TextureUsage, Wait,
 };
 use mln_gfx::texture2d::SamplerState;
 use mln_gfx::types::{TextureFilterType, TextureWrapType};
@@ -1521,14 +1521,14 @@ impl Gpu for WebGpu {
         Ok(())
     }
 
-    fn flush(&mut self, wait: bool) -> Result<(), GpuError> {
+    fn flush(&mut self, wait: Wait) -> Result<(), GpuError> {
         if self.pass.is_some() {
             return Err(open_pass("a flush"));
         }
         if let Some(reason) = self.device.lost() {
             return Err(GpuError::Invalid(reason.to_owned()));
         }
-        if !wait && self.encoder.is_none() && self.writes.is_empty() {
+        if wait == Wait::No && self.encoder.is_none() && self.writes.is_empty() {
             // The work that read the retired slots is all submitted.
             self.uniform_pages.release();
             self.storage_pages.release();
@@ -1536,7 +1536,7 @@ impl Gpu for WebGpu {
             return self.take_error();
         }
         let submission = self.submit(|_| {})?;
-        if wait {
+        if wait == Wait::UntilDone {
             self.wait_for(Some(&submission))?;
         }
         self.take_error()
@@ -1599,11 +1599,11 @@ impl Gpu for WebGpu {
         }))
     }
 
-    fn take_readback(&mut self, readback: ReadbackId, wait: bool) -> Result<Option<Vec<u8>>, GpuError> {
+    fn take_readback(&mut self, readback: ReadbackId, wait: Wait) -> Result<Option<Vec<u8>>, GpuError> {
         let entry = self.readbacks.get(readback).ok_or(GpuError::UnknownId("readback"))?;
         let mapped = Arc::clone(&entry.mapped);
         if mapped.get().is_none() {
-            if wait {
+            if wait == Wait::UntilDone {
                 if let Err(error) = self.wait_for(Some(&entry.submission)) {
                     self.readbacks.remove(readback);
                     return Err(error);

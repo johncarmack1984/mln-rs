@@ -23,7 +23,7 @@ struct FakeGpu {
     /// What each flush waited for.
     submits: Vec<Vec<u32>>,
     /// Whether each flush waited on the CPU.
-    flush_waits: Vec<bool>,
+    flush_waits: Vec<Wait>,
     signals: u64,
     /// The waits that the ring let go of after a submit.
     waited: Vec<u32>,
@@ -117,7 +117,7 @@ impl Gpu for FakeGpu {
     fn end_pass(&mut self) -> Result<(), GpuError> {
         unsupported()
     }
-    fn flush(&mut self, wait: bool) -> Result<(), GpuError> {
+    fn flush(&mut self, wait: Wait) -> Result<(), GpuError> {
         if self.lost {
             return Err(GpuError::Invalid("lost".to_owned()));
         }
@@ -128,7 +128,7 @@ impl Gpu for FakeGpu {
     fn read_texture(&mut self, _: TextureId, _: TextureRegion) -> Result<ReadbackId, GpuError> {
         unsupported()
     }
-    fn take_readback(&mut self, _: ReadbackId, _: bool) -> Result<Option<Vec<u8>>, GpuError> {
+    fn take_readback(&mut self, _: ReadbackId, _: Wait) -> Result<Option<Vec<u8>>, GpuError> {
         unsupported()
     }
 }
@@ -690,8 +690,8 @@ fn a_cpu_complete_ring_flushes_once_with_wait() {
     let gpu = &mut backend.gpu;
     ring.begin_frame(gpu);
     assert_eq!(ring.end_frame(gpu), Ok(Handoff::GivenBack { slot: 0, sync: ProducerSync::cpu_complete() }));
-    assert_eq!(gpu.flush_waits, [true]);
+    assert_eq!(gpu.flush_waits, [Wait::UntilDone]);
     assert_eq!(ring.release_textures(gpu).expect("release"), GpuSync::of(SyncKind::CpuComplete));
-    assert_eq!(gpu.flush_waits, [true, true]);
+    assert_eq!(gpu.flush_waits, [Wait::UntilDone, Wait::UntilDone]);
     ring.tear_down(gpu);
 }

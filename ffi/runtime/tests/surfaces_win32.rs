@@ -263,7 +263,7 @@ fn clear_frame<B: mln_gfx::RendererBackend>(
     backend: &mut B,
     target: &mut impl mln_gfx::FrameTarget<Gpu = B::Gpu>,
 ) -> Option<mln_gfx::Handoff> {
-    use mln_gfx::gpu::{ColorAttachment, DepthStencilAttachment, Gpu as _, LoadOp, PassDesc, StoreOp};
+    use mln_gfx::gpu::{ColorAttachment, DepthStencilAttachment, Gpu as _, LoadOp, PassDesc, StoreOp, Wait};
 
     let mut gpu = backend.gpu();
     let image = target.begin_frame(&mut gpu)?;
@@ -277,7 +277,7 @@ fn clear_frame<B: mln_gfx::RendererBackend>(
     };
     gpu.begin_pass(&pass).ok()?;
     gpu.end_pass().ok()?;
-    gpu.flush(false).ok()?;
+    gpu.flush(Wait::No).ok()?;
     target.end_frame(&mut gpu).ok()
 }
 

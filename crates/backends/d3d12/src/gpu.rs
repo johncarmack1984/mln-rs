@@ -16,7 +16,7 @@ use mln_gfx::gpu::{
     CompileJob, Draw, DrawOffsets, FramebufferOrigin, GeometryDesc, GeometryId, Gpu, GpuError, LoadOp, PassDesc,
     PassState, PipelineDesc, PipelineId, ReadbackId, ResourceId, SamplerId, Scissor, ShaderId, ShaderKey, SlotMap,
     StagingPages, StencilClearMethod, StoreOp, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage,
-    VertexStep, WindowRing, destroy_unused,
+    VertexStep, Wait, WindowRing, destroy_unused,
 };
 use mln_gfx::shaders::bindings::{BufferBinding, TextureSlot};
 use mln_gfx::shaders::layout;
@@ -1762,12 +1762,12 @@ impl Gpu for D3d12Gpu {
         Ok(())
     }
 
-    fn flush(&mut self, wait: bool) -> Result<(), GpuError> {
+    fn flush(&mut self, wait: Wait) -> Result<(), GpuError> {
         if self.pass.is_some() {
             return Err(open_pass("a flush"));
         }
         let serial = self.submit()?;
-        if wait {
+        if wait == Wait::UntilDone {
             self.wait_for(serial)?;
         }
         self.collect_garbage();
@@ -1867,10 +1867,10 @@ impl Gpu for D3d12Gpu {
         }))
     }
 
-    fn take_readback(&mut self, readback: ReadbackId, wait: bool) -> Result<Option<Vec<u8>>, GpuError> {
+    fn take_readback(&mut self, readback: ReadbackId, wait: Wait) -> Result<Option<Vec<u8>>, GpuError> {
         let serial = self.readbacks.get(readback).ok_or(GpuError::UnknownId("readback"))?.serial;
         if self.completed() < serial {
-            if !wait {
+            if wait == Wait::No {
                 return Ok(None);
             }
             if let Err(error) = self.wait_for(serial) {

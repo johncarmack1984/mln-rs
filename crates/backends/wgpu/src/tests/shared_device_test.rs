@@ -2,7 +2,7 @@
 // made it, and on an adapter picked by index.
 
 use mln_gfx::frame::FrameTarget as _;
-use mln_gfx::gpu::{ColorAttachment, DepthStencilAttachment, Gpu as _, LoadOp, PassDesc, StoreOp};
+use mln_gfx::gpu::{ColorAttachment, DepthStencilAttachment, Gpu as _, LoadOp, PassDesc, StoreOp, Wait};
 use mln_gfx::{RendererBackend as _, Rgba, Size};
 
 use crate::{Device, OffscreenTarget, RendererBackend};
@@ -25,7 +25,7 @@ fn clear_and_read((backend, target): &mut (RendererBackend, OffscreenTarget), co
     };
     gpu.begin_pass(&pass).expect("a pass");
     gpu.end_pass().expect("the pass's end");
-    gpu.flush(false).expect("a flush");
+    gpu.flush(Wait::No).expect("a flush");
     target.end_frame(gpu).expect("the frame");
     let image = target.read_image(gpu).expect("a frame");
     assert_eq!(image.size, SIZE);

@@ -4,7 +4,7 @@
 use mln_gfx::frame::{FrameImage, FrameTarget, Handoff};
 use mln_gfx::gpu::{
     Gpu as _, ReadbackId, ResourceId, TargetFormats, TextureDesc, TextureFormat, TextureId, TextureRegion,
-    TextureUsage, destroy_unused,
+    TextureUsage, Wait, destroy_unused,
 };
 use mln_gfx::{Error, FramePixels, Size};
 use wasm_bindgen::JsValue;
@@ -227,7 +227,7 @@ impl State {
         let Some((readback, size)) = self.pending_readback.take() else {
             return;
         };
-        let mut texels = match gpu.take_readback(readback, false) {
+        let mut texels = match gpu.take_readback(readback, Wait::No) {
             Ok(Some(texels)) => texels,
             Ok(None) => {
                 self.pending_readback = Some((readback, size));
@@ -270,7 +270,7 @@ impl State {
         let Some((color, size)) = self.current.take() else {
             return Ok(Handoff::Dropped);
         };
-        if let Err(error) = gpu.flush(false) {
+        if let Err(error) = gpu.flush(Wait::No) {
             destroy_unused(gpu, [ResourceId::Texture(color)]);
             return Err(Error::failed(format!("submitting a canvas frame: {error}")));
         }

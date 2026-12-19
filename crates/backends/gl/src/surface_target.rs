@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use khronos_egl as egl;
 use mln_gfx::frame::{FrameImage, FrameTarget, Handoff};
-use mln_gfx::gpu::{Gpu as _, TextureRegion, read_texels};
+use mln_gfx::gpu::{Gpu as _, TextureRegion, Wait, read_texels};
 use mln_gfx::window::raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use mln_gfx::{Error, FramePixels, Size, Window};
 use parking_lot::Mutex;
@@ -645,7 +645,7 @@ impl FrameTarget for SurfaceTarget {
         let Some(image) = self.image.get() else {
             return Ok(Handoff::Dropped);
         };
-        if let Err(error) = gpu.flush(false) {
+        if let Err(error) = gpu.flush(Wait::No) {
             self.image.release(gpu);
             tracing::error!(target: log_target::RENDER, error = %error, "Submitting a window's frame failed");
             return Err(Error::failed(format!("Submitting a window's frame failed: {error}")));

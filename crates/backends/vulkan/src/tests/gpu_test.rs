@@ -6,7 +6,7 @@ use mln_builtins::conformance::{assert_checks_pass, custom_layers, foreign_ids, 
 use mln_builtins::shaders::{every_program, projection_variants};
 use mln_gfx::gpu::{
     ColorAttachment, Gpu as _, GpuError, LoadOp, PassDesc, TextureDesc, TextureFormat, TextureRegion, TextureUsage,
-    read_texels,
+    Wait, read_texels,
 };
 use mln_gfx::{Rgba, Size};
 
@@ -83,7 +83,7 @@ fn destroy_later_waits_for_the_next_submit() {
     };
     gpu.destroy_later(count(&destroyed));
     assert_eq!(destroyed.get(), 0, "before the flush");
-    gpu.flush(true).expect("the flush");
+    gpu.flush(Wait::UntilDone).expect("the flush");
     assert_eq!(destroyed.get(), 1, "after the flush");
     gpu.destroy_later(count(&destroyed));
     drop(gpu);
@@ -170,7 +170,7 @@ fn imported_images_go_to_their_queue_family_and_signal() {
             gpu.begin_pass(&PassDesc { label: "external", color, depth_stencil: None })?;
             gpu.end_pass()?;
         }
-        gpu.flush(false)
+        gpu.flush(Wait::No)
     };
     let red = Rgba::new(1.0, 0.0, 0.0, 1.0);
     passes(&mut gpu, &[LoadOp::Clear(red)]).unwrap();
@@ -184,14 +184,14 @@ fn imported_images_go_to_their_queue_family_and_signal() {
         unsafe { vk_device.create_semaphore(&vk::SemaphoreCreateInfo::default().push_next(&mut type_info), None) }
             .expect("a timeline semaphore");
     gpu.signal_after_next_submit(timeline, Some(7));
-    gpu.flush(false).expect("the flush");
+    gpu.flush(Wait::No).expect("the flush");
     let (semaphores, values) = ([timeline], [7]);
     let wait = vk::SemaphoreWaitInfo::default().semaphores(&semaphores).values(&values);
     // SAFETY: the semaphore is alive and a submit signals the value.
     unsafe { vk_device.wait_semaphores(&wait, u64::MAX) }.expect("the signal");
     gpu.wait_before_using(external, timeline, Some(7), vk::PipelineStageFlags::ALL_COMMANDS).unwrap();
     passes(&mut gpu, &[LoadOp::Load]).expect("a flush that waits for the signal");
-    gpu.flush(true).expect("the flushes");
+    gpu.flush(Wait::UntilDone).expect("the flushes");
     // SAFETY: no submit uses the semaphore any more.
     unsafe { vk_device.destroy_semaphore(timeline, None) };
 }
@@ -212,7 +212,7 @@ fn dynamic_images_copy_the_producers_rows_in_order() {
     };
     let src = gpu.create_texture(&desc).unwrap();
     gpu.write_texture(src, TextureRegion::whole(size), &bytes).unwrap();
-    gpu.flush(true).unwrap();
+    gpu.flush(Wait::UntilDone).unwrap();
     let original = gpu.as_imported(src).unwrap();
     let cmd = gpu.begin_recording().unwrap();
     crate::allocation::transition_image(
@@ -231,7 +231,7 @@ fn dynamic_images_copy_the_producers_rows_in_order() {
         (vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::TRANSFER),
     );
     gpu.submit_recording(cmd).unwrap();
-    gpu.flush(true).unwrap();
+    gpu.flush(Wait::UntilDone).unwrap();
     // SAFETY: the producer texture belongs to this GPU and stays in transfer
     // source layout until the test's synchronous readback finishes.
     let image = unsafe { crate::VulkanImage::new(&device, original.image, size, Arc::new(())) };
@@ -272,7 +272,7 @@ fn allocated_vulkan_image_with_layout_and_timeline_sync_copies_and_signals_relea
     };
     let seed = gpu.create_texture(&desc).unwrap();
     gpu.write_texture(seed, TextureRegion::whole(size), &bytes).unwrap();
-    gpu.flush(true).unwrap();
+    gpu.flush(Wait::UntilDone).unwrap();
     let seed_imported = gpu.as_imported(seed).unwrap();
     let cmd = gpu.begin_recording().unwrap();
     let range = vk::ImageSubresourceRange {
@@ -338,7 +338,7 @@ fn allocated_vulkan_image_with_layout_and_timeline_sync_copies_and_signals_relea
         (vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::ALL_COMMANDS),
     );
     gpu.submit_recording(cmd).unwrap();
-    gpu.flush(true).unwrap();
+    gpu.flush(Wait::UntilDone).unwrap();
 
     let timeline = if device.features().timeline_semaphores {
         let mut type_info =
@@ -359,7 +359,7 @@ fn allocated_vulkan_image_with_layout_and_timeline_sync_copies_and_signals_relea
     gpu.write_texture_from_gpu(dest, &source, &[copy]).unwrap();
     drop(source);
     assert_eq!(read_texels(&mut gpu, dest, TextureRegion::whole(size)).unwrap(), bytes);
-    gpu.flush(true).unwrap();
+    gpu.flush(Wait::UntilDone).unwrap();
     assert!(released.load(Ordering::Acquire));
     if let Some(sem) = timeline {
         // SAFETY: no submit uses `sem` any more.

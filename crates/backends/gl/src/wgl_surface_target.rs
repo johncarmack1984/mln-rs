@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use mln_gfx::frame::{FrameImage, FrameTarget, Handoff};
-use mln_gfx::gpu::Gpu as _;
+use mln_gfx::gpu::{Gpu as _, Wait};
 use mln_gfx::window::raw_window_handle::RawWindowHandle;
 use mln_gfx::{Error, Size, Window};
 use windows_sys::Win32::Foundation::HWND;
@@ -190,7 +190,7 @@ impl FrameTarget for SurfaceTarget {
         let Some(image) = self.image.get() else {
             return Ok(Handoff::Dropped);
         };
-        if let Err(error) = gpu.flush(false) {
+        if let Err(error) = gpu.flush(Wait::No) {
             self.image.release(gpu);
             tracing::error!(target: log_target::RENDER, error = %error, "Submitting a window's frame failed");
             return Err(Error::failed(format!("Submitting a window's frame failed: {error}")));
@@ -225,7 +225,7 @@ mod tests {
 
     use glow::HasContext as _;
     use mln_gfx::frame::{FrameTarget as _, Handoff};
-    use mln_gfx::gpu::{ColorAttachment, Gpu as _, LoadOp, PassDesc};
+    use mln_gfx::gpu::{ColorAttachment, Gpu as _, LoadOp, PassDesc, Wait};
     use mln_gfx::window::raw_window_handle::{
         DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
         Win32WindowHandle, WindowHandle, WindowsDisplayHandle,
@@ -264,7 +264,7 @@ mod tests {
         };
         gpu.begin_pass(&pass).unwrap();
         gpu.end_pass().unwrap();
-        gpu.flush(false).unwrap();
+        gpu.flush(Wait::No).unwrap();
         target.end_frame(&mut gpu).unwrap()
     }
 

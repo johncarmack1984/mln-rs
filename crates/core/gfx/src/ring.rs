@@ -14,7 +14,9 @@
 use crate::error::Error;
 use crate::export::{ExportKind, ExportedFrame, ExportedRing, Generations};
 use crate::frame::{ConsumerSync, FrameImage, FrameTarget, GpuSync, Handoff, ProducerSync, SyncKind};
-use crate::gpu::{Gpu, GpuError, ResourceId, TargetFormats, TextureDesc, TextureId, TextureUsage, destroy_unused};
+use crate::gpu::{
+    Gpu, GpuError, ResourceId, TargetFormats, TextureDesc, TextureId, TextureUsage, Wait, destroy_unused,
+};
 use crate::log_target;
 use crate::renderer_backend::RendererBackend;
 use crate::size::Size;
@@ -471,7 +473,7 @@ impl<B: RingBackend> BorrowedTarget<B> {
             let _ = self.ring.prepare_submit(gpu, textures, None, None);
         }
         self.ring.signal_after_next_submit(gpu);
-        let wait = self.producer == SyncKind::CpuComplete;
+        let wait = if self.producer == SyncKind::CpuComplete { Wait::UntilDone } else { Wait::No };
         gpu.flush(wait).map_err(|error| Error::failed(format!("Submitting a ring's frames failed: {error}")))?;
         let (produced, handed) =
             self.producer_sync(gpu).ok_or_else(|| Error::failed("Making the sync of a ring's frames failed"))?;
@@ -530,7 +532,8 @@ impl<B: RingBackend> FrameTarget for BorrowedTarget<B> {
         // What no pass took yet, such as where the frame drew nothing.
         B::take_waits_into_next_submit(gpu, color);
         self.ring.signal_after_next_submit(gpu);
-        let submitted = gpu.flush(self.producer == SyncKind::CpuComplete);
+        let wait = if self.producer == SyncKind::CpuComplete { Wait::UntilDone } else { Wait::No };
+        let submitted = gpu.flush(wait);
         // The frame's submits took what the slot waited for.
         if let Some(state) = self.slots.get_mut(slot)
             && state.attached.take() == Some(color)
@@ -567,7 +570,7 @@ impl<B: RingBackend> FrameTarget for BorrowedTarget<B> {
         if let Some(handed) = self.handed.take() {
             B::release_handed(gpu, handed);
         }
-        if let Err(error) = gpu.flush(false) {
+        if let Err(error) = gpu.flush(Wait::No) {
             tracing::error!(
                 target: log_target::RENDER,
                 error = %error, "Submitting the frames before a borrowed target's deletion failed"
@@ -793,7 +796,7 @@ impl<E: Exporter> ExportedTarget<E> {
         // A backend that frees images once a later submit finishes would
         // keep them until the next frame, which a released target doesn't
         // draw: a waited flush frees them now.
-        if let Err(error) = gpu.flush(true) {
+        if let Err(error) = gpu.flush(Wait::UntilDone) {
             tracing::error!(target: log_target::RENDER, error = %error, "Freeing an exported ring's images failed");
         }
     }

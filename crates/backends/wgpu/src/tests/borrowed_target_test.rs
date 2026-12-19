@@ -1,5 +1,5 @@
 use mln_gfx::frame::{FrameTarget as _, Handoff};
-use mln_gfx::gpu::{ColorAttachment, Gpu as _, LoadOp, PassDesc, TextureRegion};
+use mln_gfx::gpu::{ColorAttachment, Gpu as _, LoadOp, PassDesc, TextureRegion, Wait};
 use mln_gfx::{RendererBackend as _, Rgba, Size, SyncKind};
 
 use crate::{BorrowedTarget, BorrowedTextures, Device, RendererBackend};
@@ -76,7 +76,7 @@ fn ending_a_queue_order_frame_flushes_recorded_work() {
     let mut reader = RendererBackend::new(&device);
     let imported = reader.gpu().import_texture(&host_texture);
     let readback = reader.gpu().read_texture(imported, TextureRegion::whole(size)).expect("readback");
-    let pixels = reader.gpu().take_readback(readback, true).expect("take").expect("pixels");
+    let pixels = reader.gpu().take_readback(readback, Wait::UntilDone).expect("take").expect("pixels");
     assert_eq!(&pixels[..4], &[255, 0, 0, 255]);
     target.tear_down(backend.gpu());
 }

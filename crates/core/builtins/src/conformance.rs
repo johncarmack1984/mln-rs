@@ -55,7 +55,7 @@ use mln_gfx::gpu::{
     DepthState, DepthStencilAttachment, Draw, DynamicState, FixedState, GeometryDesc, GeometryId, Gpu, GpuError,
     LoadOp, PassDesc, PipelineDesc, PipelineId, ResourceId, Scissor, ShaderId, ShaderKey, StencilState, StoreOp,
     TargetFormats, TextureDesc, TextureFormat, TextureId, TextureUsage, VertexAttribute, VertexBufferBinding,
-    VertexBufferLayout, VertexStep,
+    VertexBufferLayout, VertexStep, Wait,
 };
 use mln_gfx::shaders::bindings::{BufferBinding, PAINT_PARAMS_ID, PROJECTION_ID};
 use mln_gfx::shaders::layer_ubo::{GlobalPaintParamsUBO, ProjectionUBO};
@@ -588,7 +588,7 @@ pub fn imported_textures<G: Gpu>(
     check_clipped(&read(gpu, imported_color)?);
     gpu.destroy(ResourceId::Texture(imported_color))?;
     gpu.destroy(ResourceId::Texture(imported_depth_stencil))?;
-    gpu.flush(true)?;
+    gpu.flush(Wait::UntilDone)?;
     let gone = gpu.begin_pass(&frame_pass(imported_color, imported_depth_stencil));
     assert!(matches!(gone, Err(GpuError::UnknownId("texture"))), "a pass into destroyed imports");
 

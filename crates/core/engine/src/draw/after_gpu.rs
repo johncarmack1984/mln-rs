@@ -5,7 +5,7 @@ use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak as SyncWeak};
 
-use mln_gfx::gpu::Gpu;
+use mln_gfx::gpu::{Gpu, Wait};
 use parking_lot::Mutex;
 
 use crate::log_target;
@@ -176,7 +176,7 @@ impl AfterGpuQueue {
         if pending.is_empty() {
             return;
         }
-        if let Err(error) = gpu.flush(true) {
+        if let Err(error) = gpu.flush(Wait::UntilDone) {
             tracing::error!(target: log_target::RENDER, error = %error, "Waiting for the GPU before the work after it failed");
         }
         run_merged(pending, GpuEnd::Finished);

@@ -7,7 +7,7 @@
 
 use mln_gfx::frame::{FrameImage, FrameTarget, Handoff};
 use mln_gfx::gpu::{
-    Gpu as _, ResourceId, TargetFormats, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage,
+    Gpu as _, ResourceId, TargetFormats, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage, Wait,
     destroy_unused,
 };
 use mln_gfx::window::Window;
@@ -312,7 +312,7 @@ impl SurfaceTarget {
 
         gpu.take_waits_into_next_submit(color);
         gpu.present_after_next_submit(ProtocolObject::from_ref(&*drawable));
-        let presented = gpu.flush(false);
+        let presented = gpu.flush(Wait::No);
         destroy_unused(gpu, [ResourceId::Texture(color)]);
         if let Err(error) = presented {
             if let Some(id) = readback {
@@ -323,7 +323,7 @@ impl SurfaceTarget {
         }
 
         if let Some(id) = readback {
-            match gpu.take_readback(id, true) {
+            match gpu.take_readback(id, Wait::UntilDone) {
                 Ok(Some(mut bgra)) => {
                     for pixel in bgra.as_chunks_mut::<4>().0 {
                         pixel.swap(0, 2);

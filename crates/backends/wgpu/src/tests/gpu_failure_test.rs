@@ -18,7 +18,7 @@ use mln_gfx::frame::FrameTarget as _;
 use mln_gfx::gpu::{
     BindingsDesc, BindingsId, BufferDesc, BufferId, Caps, Draw, GeometryDesc, GeometryId, Gpu, GpuError, PassDesc,
     PipelineDesc, PipelineId, ReadbackId, ResourceId, SamplerId, ShaderId, ShaderKey, TextureDesc, TextureId,
-    TextureRegion,
+    TextureRegion, Wait,
 };
 use mln_style::bitmap::PremultipliedImage;
 use mln_style::error::{Error, ErrorKind};
@@ -203,7 +203,7 @@ impl Gpu for Failing<'_> {
         self.failing_pass = false;
         self.gpu.end_pass()
     }
-    fn flush(&mut self, wait: bool) -> Result<(), GpuError> {
+    fn flush(&mut self, wait: Wait) -> Result<(), GpuError> {
         if matches!(self.fail, Fail::Submits) {
             return failed();
         }
@@ -212,7 +212,7 @@ impl Gpu for Failing<'_> {
     fn read_texture(&mut self, texture: TextureId, region: TextureRegion) -> Result<ReadbackId, GpuError> {
         self.gpu.read_texture(texture, region)
     }
-    fn take_readback(&mut self, readback: ReadbackId, wait: bool) -> Result<Option<Vec<u8>>, GpuError> {
+    fn take_readback(&mut self, readback: ReadbackId, wait: Wait) -> Result<Option<Vec<u8>>, GpuError> {
         self.gpu.take_readback(readback, wait)
     }
 }
@@ -322,7 +322,7 @@ impl FailingMap {
             );
             let handoff = if failing && matches!(self.fail, Fail::Submits) {
                 Failing { gpu, fail: self.fail, failing_pass: false }
-                    .flush(false)
+                    .flush(Wait::No)
                     .map(|()| mln_gfx::frame::Handoff::ReadBack)
                     .map_err(|error| mln_gfx::Error::failed(error.to_string()))
             } else {
