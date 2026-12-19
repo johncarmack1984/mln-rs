@@ -2,6 +2,7 @@
 
 mod city_flights;
 mod forecast;
+mod heat_spread;
 mod image_effects;
 mod landmarks;
 mod live_location;
@@ -29,6 +30,7 @@ pub(crate) fn all_probes() -> Vec<Box<dyn Probe>> {
         Box::new(open_now::OpenNowProbe::default()),
         Box::new(city_flights::CityFlightsProbe::default()),
         Box::new(roof_gallery::RoofGalleryProbe::default()),
+        Box::new(heat_spread::HeatSpreadProbe::default()),
     ]
 }
 
@@ -45,7 +47,7 @@ mod tests {
     fn every_showcase_has_a_unique_id_plain_copy_and_serializable_controls() {
         let lab = Lab::new();
         let snapshot = lab.snapshot();
-        assert_eq!(snapshot.showcases.len(), 11);
+        assert_eq!(snapshot.showcases.len(), 12);
 
         let forbidden = ["org.", "EPSG", "expression", "shader", "fragment", "GeoJSON", "HOST"];
         let mut ids = HashSet::default();
@@ -97,6 +99,9 @@ mod tests {
 
         let street_names = street_names::StreetNamesProbe::default();
         Style::from_json(style_reg, &street_names.build_style_json()).expect("street-names style parses");
+
+        let heat = heat_spread::HeatSpreadProbe::default();
+        Style::from_json(style_reg, &heat.build_style_json()).expect("heat-spread style parses");
     }
 
     #[test]
