@@ -277,6 +277,11 @@ void main() {
         highp float peak = max(density, 0.0) * (isLine ? 1.0 : 0.3989422804014327);
         highp float reach = stripReach(peak, !isLine);
         highp vec2 offset = (corner - sign(corner)) * reach;
+        // Each end of a boundary strip is a trapezoid whose slanted side
+        // touches the circle of the strip's reach around the endpoint at
+        // 60 degrees: the smallest such trapezoid that holds the circle's
+        // quarter.
+        offset.x *= abs(corner.y) < 1.5 ? 1.1547005 : 0.5773503;
         if (isLine) { offset = vec2(corner.x - sign(corner.x), corner.y - 5.0) * (0.5 * reach); }
         shift = (axis * offset.x + vec2(-axis.y, axis.x) * offset.y) * (max(radius, 1.0) / 3.0);
         highp vec2 ends = max(sign(vec2(corner.x, -corner.x)), vec2(0.0, 0.0)) * len;

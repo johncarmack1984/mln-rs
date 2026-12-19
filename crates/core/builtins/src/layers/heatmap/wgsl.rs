@@ -255,6 +255,11 @@ fn main(in: VertexInput) -> VertexOutput {
         let peak = max(density, 0.0) * select(0.3989422804014327, 1.0, isLine);
         let reach = stripReach(peak, !isLine);
         var offset = (corner - sign(corner)) * reach;
+        // Each end of a boundary strip is a trapezoid whose slanted side
+        // touches the circle of the strip's reach around the endpoint at
+        // 60 degrees: the smallest such trapezoid that holds the circle's
+        // quarter.
+        offset.x *= select(0.5773503, 1.1547005, abs(corner.y) < 1.5);
         if (isLine) { offset = vec2<f32>(corner.x - sign(corner.x), corner.y - 5.0) * (0.5 * reach); }
         shift = (axis * offset.x + vec2<f32>(-axis.y, axis.x) * offset.y) * (max(radius, 1.0) / 3.0);
         let ends = max(sign(vec2<f32>(corner.x, -corner.x)), vec2<f32>(0.0, 0.0)) * len;

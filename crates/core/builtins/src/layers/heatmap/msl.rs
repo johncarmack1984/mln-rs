@@ -260,6 +260,11 @@ FragmentStage vertex vertexMain(thread const VertexStage v [[stage_in]] MLN_VERT
         float peak = max(density, 0.0) * (isLine ? 1.0 : 0.3989422804014327);
         float reach = stripReach(peak, !isLine);
         float2 offset = (corner - sign(corner)) * reach;
+        // Each end of a boundary strip is a trapezoid whose slanted side
+        // touches the circle of the strip's reach around the endpoint at
+        // 60 degrees: the smallest such trapezoid that holds the circle's
+        // quarter.
+        offset.x *= abs(corner.y) < 1.5 ? 1.1547005 : 0.5773503;
         if (isLine) { offset = float2(corner.x - sign(corner.x), corner.y - 5.0) * (0.5 * reach); }
         shift = (axis * offset.x + float2(-axis.y, axis.x) * offset.y) * (max(radius, 1.0) / 3.0);
         float2 ends = max(sign(float2(corner.x, -corner.x)), float2(0.0, 0.0)) * len;
