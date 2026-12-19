@@ -20,6 +20,20 @@ use crate::render::paint_parameters::TransformParameters;
 use crate::render::tile::RenderTile;
 use crate::tile::UnwrappedTileID;
 
+/// Which of the frame's projection matrices projects a tile's geometry.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TileMatrix {
+    /// The frame's standard projection matrix.
+    #[default]
+    Main,
+    /// The matrix whose near plane is further out, for the depth precision of
+    /// 3D layers.
+    NearClipped,
+    /// The matrix that aligns the tile to whole pixels, for crisp images while
+    /// the camera stands still.
+    PixelAligned,
+}
+
 /// How a draw places a tile's geometry: moved by a layer's translate
 /// property, and projected with one of the frame's projection matrices.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -28,23 +42,13 @@ pub struct TileTransform {
     /// the axes that `anchor` says (its `*-translate-anchor`).
     pub translate: [f32; 2],
     pub anchor: TranslateAnchorType,
-    /// Projects with the matrix whose near plane is further out, for the
-    /// depth precision of 3D layers.
-    pub near_clipped: bool,
-    /// Projects with the matrix that aligns the tile to whole pixels, for
-    /// crisp images while the camera stands still. It wins over
-    /// `near_clipped`.
-    pub pixel_aligned: bool,
+    pub matrix: TileMatrix,
 }
 
 impl TileTransform {
     /// The tile as it is, projected with the frame's matrix.
-    pub const NONE: TileTransform = TileTransform {
-        translate: [0.0, 0.0],
-        anchor: TranslateAnchorType::Viewport,
-        near_clipped: false,
-        pixel_aligned: false,
-    };
+    pub const NONE: TileTransform =
+        TileTransform { translate: [0.0, 0.0], anchor: TranslateAnchorType::Viewport, matrix: TileMatrix::Main };
 }
 
 impl Default for TileTransform {
@@ -162,8 +166,7 @@ impl TileProjections {
 struct TransformKey {
     translate: [u32; 2],
     anchor: TranslateAnchorType,
-    near_clipped: bool,
-    pixel_aligned: bool,
+    matrix: TileMatrix,
 }
 
 impl TransformKey {
@@ -172,8 +175,7 @@ impl TransformKey {
         TransformKey {
             translate: if has_translate { transform.translate.map(f32::to_bits) } else { [0, 0] },
             anchor: if has_translate { transform.anchor } else { TranslateAnchorType::Viewport },
-            near_clipped: !transform.pixel_aligned && transform.near_clipped,
-            pixel_aligned: transform.pixel_aligned,
+            matrix: transform.matrix,
         }
     }
 }
@@ -289,12 +291,10 @@ fn tile_matrix(
 ) -> DMat4 {
     // The near-clipped matrix moves the near plane further out, for the
     // depth buffer's precision.
-    let projection = if transform.pixel_aligned {
-        &transform_params.aligned_proj_matrix
-    } else if transform.near_clipped {
-        &transform_params.near_clipped_proj_matrix
-    } else {
-        &transform_params.proj_matrix
+    let projection = match transform.matrix {
+        TileMatrix::Main => &transform_params.proj_matrix,
+        TileMatrix::NearClipped => &transform_params.near_clipped_proj_matrix,
+        TileMatrix::PixelAligned => &transform_params.aligned_proj_matrix,
     };
     let matrix = *projection * view.tile_matrix(tile_id);
     let [x, y] = transform.translate;

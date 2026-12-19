@@ -12,7 +12,7 @@
 
 use std::time::Duration;
 
-use mln_engine::draw::projection::{TileTransform, tile_projection_ubo};
+use mln_engine::draw::projection::{TileMatrix, TileTransform, tile_projection_ubo};
 use mln_engine::draw::{
     Composite, Draws, Group, LayerFrame, Mesh, MeshDesc, Resources, Texture, Textures, Uniforms, VertexBinding,
 };
@@ -144,7 +144,10 @@ impl RenderRasterLayer {
         let projection = tile_projection_ubo(
             tile_id,
             frame,
-            TileTransform { pixel_aligned: !frame.camera_moving, ..TileTransform::NONE },
+            TileTransform {
+                matrix: if frame.camera_moving { TileMatrix::Main } else { TileMatrix::PixelAligned },
+                ..TileTransform::NONE
+            },
         );
         let drawable = RasterDrawableUBO {
             matrix: projection.fallback_matrix,

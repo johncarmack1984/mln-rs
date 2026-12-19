@@ -78,6 +78,6 @@ pub use types::{
     ProjectionUbo, ProjectionVariant, RasterEncoding, RenderBackend, RenderPass, RenderPasses, SamplerState,
     ScreenPoint, ShadowFrameReceiver, ShadowParams, ShadowTileReceiver, SharedTargetInfo, StyleImageInfo, SubLayer,
     TILE_EXTENT, TerrainMode, TextureChannelType, TextureFilter, TextureFormat, TextureWrap, TileChanges, TileId,
-    TileNecessity, TileOrder, TileScheme, TileTimes, TileTransform, Vec2, VertexStreamId, ViewInfo,
+    TileMatrix, TileNecessity, TileOrder, TileScheme, TileTimes, TileTransform, Vec2, VertexStreamId, ViewInfo,
     VulkanContextDescriptor, VulkanEncoder, VulkanPass, WebGpuEncoder,
 };

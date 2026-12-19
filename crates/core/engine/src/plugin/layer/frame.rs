@@ -20,8 +20,9 @@ use mln_plugin::{
     RenderPass, RenderPasses, ResourceId, Resources as PluginResources, Result as PluginResult,
     ShadowFrameReceiver as PluginShadowFrameReceiver, ShadowParams as PluginShadowParams,
     ShadowTileReceiver as PluginShadowTileReceiver, SharedTargetInfo, Status, StyleImageInfo, Target as PluginTarget,
-    Texture as PluginTexture, Tile, TileChanges, TileGeometry, TileId, TileTransform as PluginTileTransform,
-    Vec2 as PluginVec2, VertexBuffer as PluginVertexBuffer, VertexStreamId, View as PluginView, ViewInfo,
+    Texture as PluginTexture, Tile, TileChanges, TileGeometry, TileId, TileMatrix as PluginTileMatrix,
+    TileTransform as PluginTileTransform, Vec2 as PluginVec2, VertexBuffer as PluginVertexBuffer, VertexStreamId,
+    View as PluginView, ViewInfo,
 };
 use mln_style::PropertyEvaluationParameters;
 use mln_style::geo::WrapMode;
@@ -41,7 +42,7 @@ use crate::camera::{TileProjector, View};
 use crate::draw::Composite;
 use crate::draw::draws::{Draws, Group, LayerFrame};
 use crate::draw::projection::{
-    TileTransform, camera_relative_projection, globe_extrude_scale, tile_projection_ubo_with_depth,
+    TileMatrix, TileTransform, camera_relative_projection, globe_extrude_scale, tile_projection_ubo_with_depth,
 };
 use crate::image::image_store::ImageStore;
 use crate::layer::bucket_geometry::{bucket_indexes, bucket_vertices};
@@ -342,12 +343,12 @@ impl FrameBackend for EngineFrame<'_, '_> {
 }
 
 fn to_tile_transform(transform: PluginTileTransform) -> TileTransform {
-    TileTransform {
-        translate: transform.translate,
-        anchor: to_translate_anchor(transform.translate_anchor),
-        near_clipped: transform.near_clipped,
-        pixel_aligned: transform.pixel_aligned,
-    }
+    let matrix = match transform.matrix {
+        PluginTileMatrix::Main => TileMatrix::Main,
+        PluginTileMatrix::NearClipped => TileMatrix::NearClipped,
+        PluginTileMatrix::PixelAligned => TileMatrix::PixelAligned,
+    };
+    TileTransform { translate: transform.translate, anchor: to_translate_anchor(transform.translate_anchor), matrix }
 }
 
 /// `tested` as a plugin reads it.

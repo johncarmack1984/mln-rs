@@ -14,8 +14,8 @@ use mln_plugin::{
     PointI16, PrepareCx, ProjectionVariant, PropertyDefault, PropertyDesc, RenderPass, RenderPasses, ResourceBuilder,
     ResourceDecodeCx, ResourceId, ResourceUse, Resources, Result, SamplerState, ShadowFrameReceiver, TILE_EXTENT,
     TerrainMode, Texture, TextureFormat, TextureSlot, Tile, TileBuildCx, TileCx, TileGeometry, TileGeometryBuilder,
-    TileOrder, TileTransform, UpdateCx, VertexAttribute, VertexBinding, VertexBuffer, VertexStreamId, ViewInfo,
-    WeakResource,
+    TileMatrix, TileOrder, TileTransform, UpdateCx, VertexAttribute, VertexBinding, VertexBuffer, VertexStreamId,
+    ViewInfo, WeakResource,
 };
 
 use crate::glb;
@@ -851,14 +851,10 @@ impl LayerInstance for GltfInstance {
                 }
             }
 
+            let matrix = if frame_info.terrain { TileMatrix::Main } else { TileMatrix::NearClipped };
             let Ok(color_proj) = frame.tile_projection(
                 draw_id,
-                TileTransform {
-                    near_clipped: !frame_info.terrain,
-                    volume_depth: true,
-                    depth_setback: 0.0,
-                    ..TileTransform::default()
-                },
+                TileTransform { matrix, volume_depth: true, depth_setback: 0.0, ..TileTransform::default() },
             ) else {
                 continue;
             };
@@ -868,7 +864,7 @@ impl LayerInstance for GltfInstance {
                     .tile_projection(
                         draw_id,
                         TileTransform {
-                            near_clipped: !frame_info.terrain,
+                            matrix,
                             volume_depth: true,
                             depth_setback: DEPTH_PASS_SETBACK,
                             ..TileTransform::default()

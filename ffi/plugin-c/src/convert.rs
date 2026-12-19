@@ -13,7 +13,7 @@ use mln_plugin::{
     ProjectionUniforms, ProjectionVariant, PropertyDefault, PropertyDesc, PropertyScope, RenderBackend, ResourceUse,
     SamplerState, ScreenPoint, ShaderStages, ShadowFrameReceiver, ShadowParams, ShadowTileReceiver, SharedTargetInfo,
     Status, StyleImageInfo, SubLayer, TerrainMode, TextureChannelType, TextureDesc, TextureFilter, TextureFormat,
-    TextureRead, TextureWrap, TileId, TileMatrixSet, TileOrder, TileTransform, Variants, Vec2, ViewInfo,
+    TextureRead, TextureWrap, TileId, TileMatrix, TileMatrixSet, TileOrder, TileTransform, Variants, Vec2, ViewInfo,
     VulkanContextDescriptor, VulkanEncoder, VulkanPass, WebGpuEncoder, WgslSource,
 };
 use mln_plugin_abi::json::{
@@ -38,7 +38,7 @@ use mln_plugin_abi::wire::{
     WireLatLng, WireLayerBlend, WireLightAnchor, WireLightInfo, WireMapMode, WirePlacementItemState, WirePointI16,
     WireProjectedPoint, WireProjectionUbo, WireProjectionVariant, WireSamplerState, WireScreenPoint, WireShadowFrame,
     WireShadowTileReceiver, WireSharedTargetInfo, WireStyleImageInfo, WireTextureChannelType, WireTextureFilter,
-    WireTextureFormat, WireTextureWrap, WireTileId, WireTileTransform, WireVec2, WireViewInfo,
+    WireTextureFormat, WireTextureWrap, WireTileId, WireTileMatrix, WireTileTransform, WireVec2, WireViewInfo,
 };
 
 // Status & Error conversions
@@ -320,11 +320,15 @@ pub(crate) const fn shared_target_info_from_wire(i: WireSharedTargetInfo) -> Sha
 
 #[must_use]
 pub(crate) const fn tile_transform_to_wire(t: TileTransform) -> WireTileTransform {
+    let matrix = match t.matrix {
+        TileMatrix::Main => WireTileMatrix::Main,
+        TileMatrix::NearClipped => WireTileMatrix::NearClipped,
+        TileMatrix::PixelAligned => WireTileMatrix::PixelAligned,
+    };
     WireTileTransform {
         translate: t.translate,
         translate_anchor: alignment_to_wire(t.translate_anchor),
-        near_clipped: t.near_clipped,
-        pixel_aligned: t.pixel_aligned,
+        matrix,
         volume_depth: t.volume_depth,
         depth_setback: t.depth_setback,
     }

@@ -70,7 +70,7 @@ use std::mem::offset_of;
 
 use mln_engine::camera::View;
 use mln_engine::draw::ground::{FrameGround, GroundHeights};
-use mln_engine::draw::projection::{TileTransform, tile_projection_ubo_with_depth};
+use mln_engine::draw::projection::{TileMatrix, TileTransform, tile_projection_ubo_with_depth};
 use mln_engine::draw::shadow::{FrameShadow, globe_light_position, light_position};
 use mln_engine::draw::{
     Composite, Depth, Draw, DrawRange, Draws, EvaluatedLight, IndexBuffer, LayerFrame, Mesh, MeshDesc, Pass, Resources,
@@ -1525,8 +1525,7 @@ impl ExtrusionTileUniforms {
         let transform = TileTransform {
             translate: *evaluated.fill_extrusion_translate.uniform(),
             anchor: *evaluated.fill_extrusion_translate_anchor.uniform(),
-            near_clipped: !frame.terrain,
-            ..TileTransform::NONE
+            matrix: if frame.terrain { TileMatrix::Main } else { TileMatrix::NearClipped },
         };
         let projection_zero = tile_projection_ubo_with_depth(&unwrapped, frame, transform, true, 0.0);
 

@@ -15,7 +15,7 @@ use mln_plugin::{
     Alignment, Color, DrawRange, Draws, EvaluateCx, EvaluatedLayer, Evaluation, Hit, HitCx, LayerDesc, LayerInput,
     LayerInstance, LayerPlugin, LightAnchor, LightInfo, PrepareCx, PropertyDefault, PropertyDesc, RenderPasses, Result,
     SamplerState, Target, TerrainMode, Texture, TextureChannelType, TextureFormat, TileBuildCx, TileGeometryBuilder,
-    TileOrder, TileTransform, Vec2,
+    TileMatrix, TileOrder, TileTransform, Vec2,
 };
 use parking_lot::Mutex;
 
@@ -153,8 +153,7 @@ impl LayerInstance for Phase1Instance {
                     TileTransform {
                         translate: [0.0, 0.0],
                         translate_anchor: Alignment::Map,
-                        near_clipped: false,
-                        pixel_aligned: false,
+                        matrix: TileMatrix::Main,
                         volume_depth: true,
                         depth_setback: 0.01,
                     },

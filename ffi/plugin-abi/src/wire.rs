@@ -149,12 +149,18 @@ pub struct WireSharedTargetInfo {
     pub channel_type: WireTextureChannelType,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Wire)]
+pub enum WireTileMatrix {
+    Main,
+    NearClipped,
+    PixelAligned,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Wire)]
 pub struct WireTileTransform {
     pub translate: [f32; 2],
     pub translate_anchor: WireAlignment,
-    pub near_clipped: bool,
-    pub pixel_aligned: bool,
+    pub matrix: WireTileMatrix,
     pub volume_depth: bool,
     pub depth_setback: f32,
 }

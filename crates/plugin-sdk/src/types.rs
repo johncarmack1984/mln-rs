@@ -560,13 +560,26 @@ pub enum TerrainMode {
     Drapes,
 }
 
+/// Which of the frame's projection matrices projects a tile's geometry.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TileMatrix {
+    /// The frame's standard projection matrix.
+    #[default]
+    Main,
+    /// The matrix whose near plane is further out, for the depth precision of
+    /// 3D layers.
+    NearClipped,
+    /// The matrix that aligns the tile to whole pixels, for crisp images while
+    /// the camera stands still.
+    PixelAligned,
+}
+
 /// Tile transform parameters for `Frame::tile_projection`.
 #[derive(Clone, Copy, Debug)]
 pub struct TileTransform {
     pub translate: [f32; 2],
     pub translate_anchor: Alignment,
-    pub near_clipped: bool,
-    pub pixel_aligned: bool,
+    pub matrix: TileMatrix,
     /// Applies backend `[0, 1]` clip-Z remapping on OpenGL so 3D volume layers
     /// match built-in 3D depth values.
     pub volume_depth: bool,
@@ -580,8 +593,7 @@ impl Default for TileTransform {
         Self {
             translate: [0.0, 0.0],
             translate_anchor: Alignment::Map,
-            near_clipped: false,
-            pixel_aligned: false,
+            matrix: TileMatrix::Main,
             volume_depth: false,
             depth_setback: 0.0,
         }

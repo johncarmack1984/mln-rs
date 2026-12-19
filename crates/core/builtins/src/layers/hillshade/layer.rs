@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use glam::dcamera::rh::proj::opengl::orthographic;
 use glam::{DMat4, DVec3};
-use mln_engine::draw::projection::{TileTransform, tile_projection_ubo};
+use mln_engine::draw::projection::{TileMatrix, TileTransform, tile_projection_ubo};
 use mln_engine::draw::{
     Draw, Draws, LayerFrame, Mesh, MeshDesc, Resources, Target, Texture, Textures, Uniforms, VertexBinding,
 };
@@ -529,7 +529,10 @@ impl RenderHillshadeLayer {
         let projection = tile_projection_ubo(
             tile_id,
             frame,
-            TileTransform { pixel_aligned: !frame.camera_moving, ..TileTransform::NONE },
+            TileTransform {
+                matrix: if frame.camera_moving { TileMatrix::Main } else { TileMatrix::PixelAligned },
+                ..TileTransform::NONE
+            },
         );
         let drawable = HillshadeDrawableUBO { matrix: projection.fallback_matrix };
         let tile_props = HillshadeTilePropsUBO::new(

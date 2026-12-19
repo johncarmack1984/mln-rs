@@ -10,7 +10,7 @@ use glam::Vec2;
 use mln_engine::MapMode;
 use mln_engine::camera::{TileProjector, View};
 use mln_engine::draw::projection::{
-    TileTransform, camera_relative_projection, globe_extrude_scale, tile_projection_ubo_with_depth,
+    TileMatrix, TileTransform, camera_relative_projection, globe_extrude_scale, tile_projection_ubo_with_depth,
 };
 use mln_engine::draw::{DrawRange, LayerFrame, Pass, RenderTile};
 use mln_engine::image::ImageStore;
@@ -716,12 +716,12 @@ pub(crate) fn frame_info(handle: u64) -> Result<HostReply, Error> {
 }
 
 fn to_tile_transform(t: mln_plugin_abi::wire::WireTileTransform) -> TileTransform {
-    TileTransform {
-        translate: t.translate,
-        anchor: to_translate_anchor_wire(t.translate_anchor),
-        near_clipped: t.near_clipped,
-        pixel_aligned: t.pixel_aligned,
-    }
+    let matrix = match t.matrix {
+        mln_plugin_abi::wire::WireTileMatrix::Main => TileMatrix::Main,
+        mln_plugin_abi::wire::WireTileMatrix::NearClipped => TileMatrix::NearClipped,
+        mln_plugin_abi::wire::WireTileMatrix::PixelAligned => TileMatrix::PixelAligned,
+    };
+    TileTransform { translate: t.translate, anchor: to_translate_anchor_wire(t.translate_anchor), matrix }
 }
 
 pub(crate) fn frame_tile_projection(handle: u64, req: &[u8]) -> Result<HostReply, Error> {
