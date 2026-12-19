@@ -12,7 +12,7 @@ use mln_style::layers::Heatmap;
 use mln_style::layers::heatmap_layer_properties::HeatmapPaintProperties;
 use mln_style::property::stage::PossiblyEvaluated;
 
-use super::shape::ShapeBucket;
+use super::shape::{Shape, ShapeBucket};
 use crate::layers::segments::{Indexed, SegmentBase, add_point_quads};
 
 mln_engine::paint_property_binders!(
@@ -76,6 +76,47 @@ impl HeatmapBucket {
         });
         let min = if self.shapes.is_empty() { 0.0 } else { 1.0 };
         radius.max(min)
+    }
+
+    /// The smallest radius held by populated point/line geometry and populated
+    /// polygon geometry in this bucket for `layer_id`, returned as
+    /// `(point_or_line, polygon)`. Uses `constant_radius` when the property is
+    /// uniform, or each binder's `data_min()` when data-driven. Shape shaders
+    /// clamp radius to at least 1 pixel.
+    pub(crate) fn min_radius_by_kind(
+        &self,
+        layer_id: &str,
+        constant_radius: Option<f32>,
+    ) -> (Option<f32>, Option<f32>) {
+        let mut point_or_line = (!self.vertices.is_empty())
+            .then(|| {
+                constant_radius.or_else(|| {
+                    let binders = self.paint_property_binders.get(layer_id)?;
+                    binders.heatmap_radius.data_min()
+                })
+            })
+            .flatten();
+        let mut polygon: Option<f32> = None;
+        for shape in &self.shapes {
+            if shape.instances.is_empty() {
+                continue;
+            }
+            let Some(radius) = constant_radius
+                .or_else(|| {
+                    let binders = shape.binders.get(layer_id)?;
+                    binders.heatmap_radius.data_min()
+                })
+                .map(|radius| radius.max(1.0))
+            else {
+                continue;
+            };
+            let slot = match shape.shape {
+                Shape::Line => &mut point_or_line,
+                Shape::Fill | Shape::Boundary | Shape::Fold => &mut polygon,
+            };
+            *slot = Some(slot.map_or(radius, |current| current.min(radius)));
+        }
+        (point_or_line, polygon)
     }
 }
 
@@ -205,5 +246,145 @@ mod tests {
         populate_radius(&mut lines.binders, 1, FeatureType::LineString, 48.0, 1);
         bucket.shapes.push(lines);
         assert_eq!(bucket.query_radius(&layer), 48.0);
+    }
+
+    #[test]
+    fn min_radius_by_kind_separates_point_line_and_polygon_geometry() {
+        let layer = heatmap_layer(&serde_json::json!(["get", "r"]));
+        let mut bucket = HeatmapBucket {
+            paint_property_binders: LayerBinders::new(&[Arc::clone(&layer)], 10.0),
+            ..HeatmapBucket::default()
+        };
+        bucket.add_points(&collection(&[&[(100, 100)]]));
+        populate_radius(&mut bucket.paint_property_binders, 0, FeatureType::Point, 24.0, bucket.vertices.len());
+
+        let mut lines = ShapeBucket::new(Shape::Line, LayerBinders::new(&[Arc::clone(&layer)], 10.0));
+        lines.add_lines(&collection(&[&[(100, 100), (200, 200)]]), false, 1, true);
+        populate_radius(&mut lines.binders, 1, FeatureType::LineString, 6.0, lines.instances.len());
+        bucket.shapes.push(lines);
+
+        let mut fills = ShapeBucket::new(Shape::Fill, LayerBinders::new(&[Arc::clone(&layer)], 10.0));
+        let mut edges = ShapeBucket::new(Shape::Boundary, LayerBinders::new(&[Arc::clone(&layer)], 10.0));
+        fills.add_polygons(
+            &mut edges,
+            None,
+            &collection(&[&[(100, 100), (200, 100), (200, 200), (100, 200), (100, 100)]]),
+            1,
+            true,
+        );
+        populate_radius(&mut fills.binders, 2, FeatureType::Polygon, 10.0, fills.instances.len());
+        populate_radius(&mut edges.binders, 2, FeatureType::Polygon, 10.0, edges.instances.len());
+        bucket.shapes.push(fills);
+        bucket.shapes.push(edges);
+
+        assert_eq!(bucket.min_radius_by_kind(&layer.style.id, None), (Some(6.0), Some(10.0)));
+        assert_eq!(bucket.min_radius_by_kind(&layer.style.id, Some(18.0)), (Some(18.0), Some(18.0)));
+    }
+
+    #[test]
+    fn min_radius_by_kind_floors_shape_radius_at_one_and_ignores_empty_groups() {
+        let layer = heatmap_layer(&serde_json::json!(["get", "r"]));
+        let mut bucket = HeatmapBucket {
+            paint_property_binders: LayerBinders::new(&[Arc::clone(&layer)], 10.0),
+            ..HeatmapBucket::default()
+        };
+        // Empty point vertices: its binder should not contribute.
+        populate_radius(&mut bucket.paint_property_binders, 0, FeatureType::Point, 0.25, 0);
+
+        let mut lines = ShapeBucket::new(Shape::Line, LayerBinders::new(&[Arc::clone(&layer)], 10.0));
+        lines.add_lines(&collection(&[&[(100, 100), (200, 200)]]), false, 1, true);
+        populate_radius(&mut lines.binders, 1, FeatureType::LineString, 0.25, lines.instances.len());
+        bucket.shapes.push(lines);
+
+        // An empty shape bucket must also be ignored.
+        let mut empty_shape = ShapeBucket::new(Shape::Fill, LayerBinders::new(&[Arc::clone(&layer)], 10.0));
+        populate_radius(&mut empty_shape.binders, 2, FeatureType::Polygon, 0.1, 0);
+        bucket.shapes.push(empty_shape);
+
+        assert_eq!(bucket.min_radius_by_kind(&layer.style.id, None), (Some(1.0), None));
+    }
+
+    #[test]
+    fn min_radius_by_kind_is_none_for_constant_binder_without_override_and_tracks_composite_zoom_stops() {
+        let constant_layer = heatmap_layer(&serde_json::json!(12));
+        let mut constant_bucket = HeatmapBucket {
+            paint_property_binders: LayerBinders::new(&[Arc::clone(&constant_layer)], 10.0),
+            ..HeatmapBucket::default()
+        };
+        constant_bucket.add_points(&collection(&[&[(100, 100)]]));
+        populate_radius(
+            &mut constant_bucket.paint_property_binders,
+            0,
+            FeatureType::Point,
+            12.0,
+            constant_bucket.vertices.len(),
+        );
+        assert_eq!(constant_bucket.min_radius_by_kind(&constant_layer.style.id, None), (None, None));
+        assert_eq!(constant_bucket.min_radius_by_kind(&constant_layer.style.id, Some(12.0)), (Some(12.0), None));
+
+        let composite_layer = heatmap_layer(&serde_json::json!([
+            "interpolate",
+            ["linear"],
+            ["zoom"],
+            10,
+            ["get", "r"],
+            11,
+            ["*", ["get", "r"], 2]
+        ]));
+        let mut composite_bucket = HeatmapBucket {
+            paint_property_binders: LayerBinders::new(&[Arc::clone(&composite_layer)], 10.0),
+            ..HeatmapBucket::default()
+        };
+        composite_bucket.add_points(&collection(&[&[(100, 100)]]));
+        populate_radius(
+            &mut composite_bucket.paint_property_binders,
+            0,
+            FeatureType::Point,
+            5.0,
+            composite_bucket.vertices.len(),
+        );
+        assert_eq!(composite_bucket.min_radius_by_kind(&composite_layer.style.id, None), (Some(5.0), None));
+    }
+
+    #[test]
+    fn layout_skips_out_of_tile_features_when_recording_min_radius() {
+        use geo_types::Geometry;
+        use mln_engine::bench::TileLayout;
+        use mln_engine::tile::TileData;
+        use mln_style::Style;
+        use mln_style::feature::{Feature, Identifier, PropertyMap};
+
+        let style = serde_json::json!({
+            "version": 8,
+            "sources": { "source": { "type": "vector", "tiles": ["tiles"] } },
+            "layers": [{
+                "id": "heat",
+                "type": "heatmap",
+                "source": "source",
+                "paint": { "heatmap-radius": ["get", "r"] }
+            }]
+        });
+        let registry = crate::registry();
+        let style = Style::from_json(registry.style(), &style.to_string()).expect("valid style");
+        let features = vec![
+            // Outside [0, EXTENT) so no point quad is emitted.
+            Feature {
+                geometry: Some(Geometry::Point(geo_types::Point::new(-100, 100))),
+                properties: Arc::new(PropertyMap::from_iter([("r".to_owned(), Value::Double(1.0))])),
+                id: Identifier::Null,
+            },
+            // Inside the tile with radius 24.
+            Feature {
+                geometry: Some(Geometry::Point(geo_types::Point::new(100, 100))),
+                properties: Arc::new(PropertyMap::from_iter([("r".to_owned(), Value::Double(24.0))])),
+                id: Identifier::Null,
+            },
+        ];
+        let data = TileData::Features(Arc::new(features));
+        let layout =
+            TileLayout::new(&registry, &style, "source", |_| true, (0, 0, 0), &data, |_| None).expect("layout");
+        let laid_out = layout.run(data).expect("buckets");
+        let bucket = laid_out.bucket::<HeatmapBucket>("heat").expect("heatmap bucket");
+        assert_eq!(bucket.min_radius_by_kind("heat", None), (Some(24.0), None));
     }
 }

@@ -153,6 +153,5 @@
   "static/terrain/fill-extrusion-vertical-gradient-pattern": "The extrusion stands where GL JS's does, its roof's edges on the same rows, but the pattern on its roof samples its texels a fraction of a pixel apart from GL JS's: 1602 of 262144 px differ on RADV, 1650 on llvmpipe and 1654 on lavapipe (0.6%)",
   "static/tile-lod/default": "The expected image is of MapLibre Native's levels of detail, rings of tiles of one zoom around the view's center; mln-rs loads each tile at the zoom its size on screen calls for, in bands across the view",
   "static/video/default": "skip - mln-rs doesn't draw video sources yet",
-  "static/visibility/heatmap/visible": "The heatmap's pixels differ from GL JS's",
   "static/zoomed-fill/negative-zoom": "The style's zoom is -1, and mln-rs clamps the camera's zoom to 0, so the world draws at zoom 0's scale"
 }

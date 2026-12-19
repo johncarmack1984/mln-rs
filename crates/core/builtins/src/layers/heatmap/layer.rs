@@ -61,6 +61,111 @@ const INTEGRAL_SLOT: TextureSlot = programs::HEATMAP_SHAPE.texture_slot("integra
 /// target.
 const RENDER_PASS: Pass = Pass::Translucent;
 
+/// Desired density target texels per Gaussian standard deviation (`sigma = radius / 3`)
+/// for point and line kernels.
+///
+/// Keeping texels at or below `sigma / 1.5` bounds bilinear peak attenuation on
+/// 2D point kernels (<= 10.5%) and ridge attenuation on 1D line kernels (<= 5.4%)
+/// while allowing large radii to rasterize at coarse resolution.
+const POINT_LINE_TEXELS_PER_SIGMA: f32 = 1.5;
+
+/// Desired density target texels per Gaussian standard deviation for polygon
+/// shapes.
+///
+/// A polygon edge integrates the Gaussian (`Phi(x / sigma)`), whose second
+/// derivative peaks at `0.242 / sigma^2`, so bilinear error stays within
+/// `0.03 * (h / sigma)^2` (~3% at `h = sigma`). Sampling at `sigma / 1.0`
+/// preserves smooth edges without oversampling medium-radius polygon layers.
+const POLYGON_TEXELS_PER_SIGMA: f32 = 1.0;
+
+/// Coarsest allowed density target scale, in target texels per logical pixel
+/// (one texel per 8 logical pixels).
+const MIN_TARGET_SCALE: f32 = 0.125;
+
+/// Multiplicative step between quantized target scales (powers of two).
+const TARGET_SCALE_STEP: f32 = 2.0;
+
+/// Hysteresis factor around step boundaries so continuous zooming or pitching
+/// does not reallocate the density target on every frame.
+const TARGET_SCALE_HYSTERESIS: f32 = 1.15;
+
+/// Tracks the quantized density-target scale (texels per logical pixel) across
+/// frames with hysteresis.
+#[derive(Clone, Copy, Debug, Default)]
+struct TargetScale {
+    current: Option<f32>,
+}
+
+impl TargetScale {
+    fn update(&mut self, base_desired: Option<f32>, foreshortening: f32, max_scale: f32) -> f32 {
+        let max_scale = if max_scale.is_finite() && max_scale > 0.0 { max_scale } else { 1.0 };
+        let min_scale = MIN_TARGET_SCALE.min(max_scale);
+
+        let Some(base_desired) = base_desired else {
+            let scale = if let Some(current) = self.current {
+                current.clamp(min_scale, max_scale)
+            } else {
+                let default_sigma = HeatmapPaintProperties::default_heatmap_radius() / 3.0;
+                Self::quantize(POINT_LINE_TEXELS_PER_SIGMA / default_sigma, min_scale, max_scale)
+            };
+            self.current = Some(scale);
+            return scale;
+        };
+
+        let foreshortening = foreshortening.clamp(0.0, 1.0);
+        let desired = if foreshortening > 0.0 { base_desired / foreshortening } else { f32::INFINITY };
+
+        let scale = match self.current {
+            Some(current) if current >= min_scale && current <= max_scale => {
+                let needs_finer = current < max_scale && desired > current * TARGET_SCALE_HYSTERESIS;
+                let can_coarsen =
+                    current > min_scale && desired < current / (TARGET_SCALE_STEP * TARGET_SCALE_HYSTERESIS);
+                if needs_finer || can_coarsen { Self::quantize(desired, min_scale, max_scale) } else { current }
+            }
+            _ => Self::quantize(desired, min_scale, max_scale),
+        };
+        self.current = Some(scale);
+        scale
+    }
+
+    fn quantize(desired: f32, min_scale: f32, max_scale: f32) -> f32 {
+        if !desired.is_finite() || desired >= max_scale {
+            return max_scale;
+        }
+        if desired <= min_scale {
+            return min_scale;
+        }
+        let step = TARGET_SCALE_STEP.powf(desired.log(TARGET_SCALE_STEP).ceil());
+        step.clamp(min_scale, max_scale)
+    }
+}
+
+/// Vertical screen-space foreshortening (`dy_screen / dy_ground`) of a flat
+/// kernel halfway between the viewport center and its top edge.
+///
+/// At `pitch == 0` every point on the ground plane shares the same depth, so
+/// this is `1.0`. As the camera pitches toward the horizon, distant kernels
+/// compress along the view axis by `cos^2(pitch + alpha) / (cos(pitch) * cos^2(alpha))`,
+/// where `alpha = fov / 4`.
+fn pitch_foreshortening(pitch: f64, fov: f64) -> f32 {
+    if pitch <= 0.0 {
+        return 1.0;
+    }
+    let alpha = 0.25 * fov.max(0.0);
+    let top_angle = pitch + alpha;
+    if top_angle >= std::f64::consts::FRAC_PI_2 {
+        return 0.0;
+    }
+    let cos_pitch = pitch.cos();
+    let cos_alpha = alpha.cos();
+    let denom = cos_pitch * cos_alpha * cos_alpha;
+    if denom <= 0.0 {
+        return 0.0;
+    }
+    let cos_top = top_angle.cos();
+    ((cos_top * cos_top) / denom).clamp(0.0, 1.0) as f32
+}
+
 fn uses_shapes(values: &LayerValues<Heatmap>) -> bool {
     matches!(
         values.style.layout.heatmap_geometry_mode.as_constant(),
@@ -136,6 +241,9 @@ pub(crate) struct RenderHeatmapLayer {
     /// The target the tiles draw their heat into, which the layer's draw
     /// colors onto the frame.
     target: Option<Target>,
+    /// Quantized density-target scale (texels per logical pixel), kept with
+    /// hysteresis across frames.
+    target_scale: TargetScale,
 
     shared_texture_vertices: Option<VertexBuffer>,
     /// The color pass needs a different mesh when the depth binding changes.
@@ -181,6 +289,7 @@ impl Layer for RenderHeatmapLayer {
             integral: None,
             template: None,
             target: None,
+            target_scale: TargetScale::default(),
             shared_texture_vertices: None,
             texture: None,
             color_ramp_texture: None,
@@ -232,9 +341,9 @@ impl Layer for RenderHeatmapLayer {
         Some(HeatmapTile::default())
     }
 
-    /// Pushes the tiles' draws into the layer's target, of half the
-    /// view's size and at least a texel each way, and the layer's draw of
-    /// the frame, which colors the target's heat onto it.
+    /// Pushes the tiles' draws into the layer's target, sized from the
+    /// smallest visible kernel radius, and the layer's draw of the frame,
+    /// which colors the target's heat onto it.
     fn prepare(
         &mut self,
         cx: &mut PrepareCx<'_, '_, Self>,
@@ -242,7 +351,20 @@ impl Layer for RenderHeatmapLayer {
         out: &mut Draws,
     ) {
         let viewport_size = cx.frame.view.size();
-        let size = mln_gfx::Size::new((viewport_size.width / 2).max(1), (viewport_size.height / 2).max(1));
+        let dest = cx.destination_size();
+        let max_side = cx.res.caps().max_texture_size.max(1);
+        let max_dim = viewport_size.width.max(viewport_size.height).max(1) as f32;
+        let gpu_max_scale = max_side as f32 / max_dim;
+        let dest_scale = (dest.width as f32 / viewport_size.width.max(1) as f32)
+            .max(dest.height as f32 / viewport_size.height.max(1) as f32);
+        let max_scale = cx.frame.pixel_ratio().min(dest_scale).min(gpu_max_scale);
+        let desired_scale = Self::visible_desired_scale(cx, render_tiles);
+        let foreshortening = pitch_foreshortening(cx.frame.view.pitch(), cx.frame.view.fov());
+        let target_scale = self.target_scale.update(desired_scale, foreshortening, max_scale);
+        let size = mln_gfx::Size::new(
+            ((f64::from(viewport_size.width) * f64::from(target_scale)).round() as u32).clamp(1, max_side),
+            ((f64::from(viewport_size.height) * f64::from(target_scale)).round() as u32).clamp(1, max_side),
+        );
         // The tiles' draws add their heat to none.
         let target = self
             .target
@@ -250,7 +372,7 @@ impl Layer for RenderHeatmapLayer {
         target.set_size(&mut cx.res, size);
         let split_density = !cx.res.caps().half_float_render_targets && uses_shapes(cx.values);
         let group = out.target(target);
-        let density_range = self.draw_tiles(cx, render_tiles, group, split_density);
+        let density_range = self.draw_tiles(cx, render_tiles, group, split_density, target_scale);
         self.draw_texture(cx, out, density_range);
     }
 
@@ -407,6 +529,56 @@ impl RenderHeatmapLayer {
         Some(draws)
     }
 
+    /// Desired unforeshortened density-target scale (texels per logical pixel)
+    /// across the tiles `draw_tiles` will draw, or `None` when no visible tile
+    /// holds geometry and the radius is data-driven.
+    fn visible_desired_scale(
+        cx: &PrepareCx<'_, '_, Self>,
+        render_tiles: &[FrameTile<'_, RenderHeatmapLayer>],
+    ) -> Option<f32> {
+        let evaluated = &cx.values.evaluated.paint;
+        let constant = evaluated.heatmap_radius.constant();
+        let mode = cx.values.style.layout.heatmap_geometry_mode.as_constant().copied();
+        // Fast path: point and line modes have no polygon shapes, so a uniform
+        // radius determines the desired scale without scanning tiles.
+        if let Some(radius) = constant
+            && mode != Some(HeatmapGeometryModeType::Polygon)
+        {
+            return Some(POINT_LINE_TEXELS_PER_SIGMA / (radius.max(1.0) / 3.0));
+        }
+
+        let layer_id = &cx.base.style.base().id;
+        let min_zoom = render_tiles.iter().map(|tile| tile.id().canonical.z).min().unwrap_or(0);
+        let mut min_point_line: Option<f32> = None;
+        let mut min_polygon: Option<f32> = None;
+        for tile in render_tiles {
+            let tile_id = tile.id();
+            let Some(render_data) = tile.data_for_pass(RENDER_PASS) else {
+                continue;
+            };
+            if tile.mask().is_empty()
+                || (!render_data.geometry().sparse()
+                    && (min_zoom..tile_id.canonical.z).rev().any(|z| cx.tiles.get(&tile_id.scaled_to(z)).is_some()))
+            {
+                continue;
+            }
+            let (pl, poly) = render_data.bucket.min_radius_by_kind(layer_id, constant);
+            if let Some(radius) = pl {
+                min_point_line = Some(min_point_line.map_or(radius, |current| current.min(radius)));
+            }
+            if let Some(radius) = poly {
+                min_polygon = Some(min_polygon.map_or(radius, |current| current.min(radius)));
+            }
+        }
+        let pl_desired = min_point_line.map(|r| POINT_LINE_TEXELS_PER_SIGMA / (r.max(1.0) / 3.0));
+        let poly_desired = min_polygon.map(|r| POLYGON_TEXELS_PER_SIGMA / (r.max(1.0) / 3.0));
+        pl_desired
+            .into_iter()
+            .chain(poly_desired)
+            .reduce(f32::max)
+            .or_else(|| constant.map(|r| POLYGON_TEXELS_PER_SIGMA / (r.max(1.0) / 3.0)))
+    }
+
     /// Pushes the tiles' draws into `target`, the group of the layer's
     /// target, with their meshes in the tiles' values.
     fn draw_tiles(
@@ -415,11 +587,14 @@ impl RenderHeatmapLayer {
         render_tiles: &[FrameTile<'_, RenderHeatmapLayer>],
         target: &mut Group,
         split_density: bool,
+        target_scale: f32,
     ) -> f32 {
         /// Effective zero and Gaussian coefficient matching the heatmap vertex
         /// shader, used to bound the extruded kernel quad radius.
         const ZERO: f32 = 1.0 / 255.0 / 16.0;
         const GAUSS_COEF: f32 = 0.398_942_3;
+
+        let max_sag_px = MAX_QUAD_SAG_PX / target_scale;
 
         let PrepareCx { base, values, tiles, res, frame, .. } = cx;
 
@@ -513,7 +688,7 @@ impl RenderHeatmapLayer {
                         projection.projection_transition,
                         drawable.globe_extrude_scale,
                         max_radius(binders) * (4.0 / 3.0),
-                        2.0 * MAX_QUAD_SAG_PX,
+                        max_sag_px,
                     );
                 let range = usize::from(grid);
                 target.push_ranges_at(&draw.mesh, range..range + 1, tile_id, &projection, target_draw, drawable);
@@ -535,14 +710,13 @@ impl RenderHeatmapLayer {
                 .max(0.0)
                 .sqrt()
                 / 3.0;
-            // The heatmap target is half the viewport's resolution per axis, so
-            // 2 * MAX_QUAD_SAG_PX screen pixels of outer-quad sag is MAX_QUAD_SAG_PX
-            // heatmap texels.
+            // Convert the chord sag limit from target texels to logical pixels
+            // using the target's actual scale.
             let use_grid = needs_globe_grid(
                 projection.projection_transition,
                 drawable.globe_extrude_scale,
                 max_radius(binders) * scale,
-                2.0 * MAX_QUAD_SAG_PX,
+                max_sag_px,
             );
             let projection_variant = base.projection_variant;
             let mesh = draw.mesh(use_grid, |heights_buffer| {
@@ -679,5 +853,125 @@ impl RenderHeatmapLayer {
             pad3: 0.0,
         };
         out.main().push(draw, Draw::DEFAULT, ()).block(&props);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        MIN_TARGET_SCALE, POINT_LINE_TEXELS_PER_SIGMA, POLYGON_TEXELS_PER_SIGMA, TargetScale, pitch_foreshortening,
+    };
+
+    fn point_desired(radius: f32) -> f32 {
+        POINT_LINE_TEXELS_PER_SIGMA / (radius.max(1.0) / 3.0)
+    }
+
+    fn polygon_desired(radius: f32) -> f32 {
+        POLYGON_TEXELS_PER_SIGMA / (radius.max(1.0) / 3.0)
+    }
+
+    #[test]
+    fn target_scale_quantizes_and_clamps_across_radii_and_pixel_ratios() {
+        let scale = |radius, max_scale| TargetScale::default().update(Some(point_desired(radius)), 1.0, max_scale);
+        let poly_scale =
+            |radius, max_scale| TargetScale::default().update(Some(polygon_desired(radius)), 1.0, max_scale);
+
+        // Small radius scales up to full device resolution at both DPR 1 and DPR 3.
+        assert_eq!(scale(1.0, 1.0), 1.0);
+        assert_eq!(scale(1.0, 2.0), 2.0);
+        assert_eq!(scale(2.0, 3.0), 3.0);
+        assert_eq!(scale(3.0, 3.0), 2.0);
+
+        // Medium point/line radii pick the same logical scale regardless of DPR.
+        assert_eq!(scale(6.0, 1.0), 1.0);
+        assert_eq!(scale(6.0, 3.0), 1.0);
+        assert_eq!(scale(12.0, 1.0), 0.5);
+        assert_eq!(scale(12.0, 3.0), 0.5);
+
+        // Polygon edges integrate the Gaussian, so they need 1.0 texel/sigma:
+        // r=1 at DPR 2 still hits full device resolution, r=6 stays at half-res,
+        // and r=12..24+ coarsen to quarter and eighth resolution.
+        assert_eq!(poly_scale(1.0, 2.0), 2.0);
+        assert_eq!(poly_scale(6.0, 3.0), 0.5);
+        assert_eq!(poly_scale(12.0, 3.0), 0.25);
+        assert_eq!(poly_scale(24.0, 3.0), MIN_TARGET_SCALE);
+
+        // Large point/line radii coarsen down to quarter and eighth resolution.
+        assert_eq!(scale(20.0, 1.0), 0.25);
+        assert_eq!(scale(30.0, 1.0), 0.25);
+        assert_eq!(scale(30.0, 3.0), 0.25);
+        assert_eq!(scale(40.0, 1.0), MIN_TARGET_SCALE);
+        assert_eq!(scale(120.0, 3.0), MIN_TARGET_SCALE);
+    }
+
+    #[test]
+    fn target_scale_hysteresis_avoids_oscillation_around_step_boundaries() {
+        // Boundary between 0.5 and 1.0 sits at desired = 0.5 (point radius = 9.0).
+        let mut state = TargetScale::default();
+        assert_eq!(state.update(Some(point_desired(10.0)), 1.0, 1.0), 0.5);
+
+        // Shrinking radius slightly past 9.0 stays at 0.5 inside the hysteresis band
+        // (desired = 4.5 / 8.0 = 0.5625 <= 0.5 * 1.15 = 0.575).
+        assert_eq!(state.update(Some(point_desired(8.0)), 1.0, 1.0), 0.5);
+
+        // Past the upper hysteresis threshold (desired = 4.5 / 7.5 = 0.6 > 0.575), it snaps up to 1.0.
+        assert_eq!(state.update(Some(point_desired(7.5)), 1.0, 1.0), 1.0);
+
+        // Growing radius back past 9.0 stays at 1.0 inside the downward band
+        // (desired = 4.5 / 10.0 = 0.45 >= 1.0 / (2.0 * 1.15) = 0.4348).
+        assert_eq!(state.update(Some(point_desired(10.0)), 1.0, 1.0), 1.0);
+
+        // Past the downward hysteresis threshold (desired = 4.5 / 10.5 = 0.4286 < 0.4348), it snaps down to 0.5.
+        assert_eq!(state.update(Some(point_desired(10.5)), 1.0, 1.0), 0.5);
+    }
+
+    #[test]
+    fn target_scale_hysteresis_works_at_non_power_of_two_max_scale() {
+        let mut state = TargetScale::default();
+        assert_eq!(state.update(Some(point_desired(2.0)), 1.0, 3.0), 3.0);
+
+        // Desired drops to 1.5 (above 3.0 / (2.0 * 1.15) ≈ 1.304): stays at 3.0.
+        assert_eq!(state.update(Some(point_desired(3.0)), 1.0, 3.0), 3.0);
+
+        // Desired drops to 1.125 (< 1.304): coarsens to 2.0.
+        assert_eq!(state.update(Some(point_desired(4.0)), 1.0, 3.0), 2.0);
+
+        // Desired rises to 2.25 (<= 2.0 * 1.15 = 2.30): stays at 2.0.
+        assert_eq!(state.update(Some(point_desired(2.0)), 1.0, 3.0), 2.0);
+
+        // Desired rises to 2.5 (> 2.30): snaps back up to 3.0.
+        assert_eq!(state.update(Some(point_desired(1.8)), 1.0, 3.0), 3.0);
+    }
+
+    #[test]
+    fn target_scale_preserves_scale_when_empty_and_clamps_on_max_scale_change() {
+        let mut state = TargetScale::default();
+        // First empty frame falls back to default radius (30 -> 0.25).
+        assert_eq!(state.update(None, 1.0, 2.0), 0.25);
+
+        // Once sized for small radius, panning over empty space keeps the current scale.
+        assert_eq!(state.update(Some(point_desired(2.0)), 1.0, 2.0), 2.0);
+        assert_eq!(state.update(None, 1.0, 2.0), 2.0);
+
+        // Moving to a lower-DPR display (or tighter max_texture_size) clamps immediately.
+        assert_eq!(state.update(None, 1.0, 1.0), 1.0);
+        assert_eq!(state.update(Some(point_desired(2.0)), 1.0, 0.5), 0.5);
+    }
+
+    #[test]
+    fn pitch_foreshortening_compresses_distant_kernels_and_saturates_at_horizon() {
+        let fov = (36.869_897_6_f64).to_radians();
+        assert_eq!(pitch_foreshortening(0.0, fov), 1.0);
+
+        let p30 = pitch_foreshortening(30.0_f64.to_radians(), fov);
+        let p60 = pitch_foreshortening(60.0_f64.to_radians(), fov);
+        let p75 = pitch_foreshortening(75.0_f64.to_radians(), fov);
+        assert!(p30 < 1.0 && p30 > p60);
+        assert!(p60 > p75 && p75 > 0.0);
+
+        // At extreme pitch where pitch + fov / 4 >= 90 deg, foreshortening hits 0
+        // and TargetScale snaps up to full device resolution.
+        assert_eq!(pitch_foreshortening(85.0_f64.to_radians(), fov), 0.0);
+        assert_eq!(TargetScale::default().update(Some(point_desired(80.0)), 0.0, 2.0), 2.0);
     }
 }

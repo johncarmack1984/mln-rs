@@ -48,21 +48,34 @@ impl Layout<Heatmap> for HeatmapLayout {
             let geometry = feature.geometry()?;
             let kind = feature.feature_type();
             if mode == HeatmapGeometryModeType::Point || kind == FeatureType::Point {
+                let prev = bucket.vertices.len();
                 bucket.add_points(&geometry);
-                cx.populate(&mut bucket.paint_property_binders, i, &feature, bucket.vertices.len(), None, None);
+                if bucket.vertices.len() > prev {
+                    cx.populate(&mut bucket.paint_property_binders, i, &feature, bucket.vertices.len(), None, None);
+                }
             } else if mode == HeatmapGeometryModeType::Polygon && kind == FeatureType::Polygon {
                 let fills = fills.get_or_insert_with(|| ShapeBucket::new(Shape::Fill, cx.binders()));
                 let edges = edges.get_or_insert_with(|| ShapeBucket::new(Shape::Boundary, cx.binders()));
                 let mut folds = (grid.terrain > 1)
                     .then(|| folds.get_or_insert_with(|| ShapeBucket::new(Shape::Fold, cx.binders())));
+                let prev_fills = fills.instances.len();
+                let prev_edges = edges.instances.len();
+                let prev_folds = folds.as_ref().map_or(0, |group| group.instances.len());
                 fills.add_polygons(edges, folds.as_deref_mut(), &geometry, fill, clip);
-                for group in [Some(fills), Some(edges), folds].into_iter().flatten() {
-                    cx.populate(&mut group.binders, i, &feature, group.instances.len(), None, None);
+                for (group, prev) in [(Some(fills), prev_fills), (Some(edges), prev_edges), (folds, prev_folds)] {
+                    if let Some(group) = group
+                        && group.instances.len() > prev
+                    {
+                        cx.populate(&mut group.binders, i, &feature, group.instances.len(), None, None);
+                    }
                 }
             } else {
                 let lines = lines.get_or_insert_with(|| ShapeBucket::new(Shape::Line, cx.binders()));
+                let prev = lines.instances.len();
                 lines.add_lines(&geometry, kind == FeatureType::Polygon, line, clip);
-                cx.populate(&mut lines.binders, i, &feature, lines.instances.len(), None, None);
+                if lines.instances.len() > prev {
+                    cx.populate(&mut lines.binders, i, &feature, lines.instances.len(), None, None);
+                }
             }
             cx.index(i, &geometry);
         }

@@ -1,0 +1,83 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 128,
+      "height": 128,
+      "pixelRatio": 3,
+      "description": "Thin lines and points with heatmap-radius 2 at pixelRatio 3 keep their peak density and sharp falloff instead of smearing across 6-device-pixel texels."
+    }
+  },
+  "center": [0, 0],
+  "zoom": 3,
+  "sources": {
+    "features": {
+      "type": "geojson",
+      "tolerance": 0,
+      "data": {
+        "type": "FeatureCollection",
+        "features": [
+          {
+            "type": "Feature",
+            "properties": { "w": 0.9 },
+            "geometry": {
+              "type": "LineString",
+              "coordinates": [
+                [-4.21875, 2.8113711933],
+                [4.21875, 2.8113711933]
+              ]
+            }
+          },
+          {
+            "type": "Feature",
+            "properties": { "w": 0.9 },
+            "geometry": {
+              "type": "LineString",
+              "coordinates": [
+                [-4.21875, -0.3515616114],
+                [4.21875, 1.4061088354]
+              ]
+            }
+          },
+          {
+            "type": "Feature",
+            "properties": { "w": 2.2 },
+            "geometry": {
+              "type": "MultiPoint",
+              "coordinates": [
+                [-3.1640625, -2.4601811810],
+                [-1.0107421875, -2.4162506150],
+                [1.0986328125, -2.5041094575],
+                [3.1640625, -2.4601811810]
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "layers": [
+    {
+      "id": "heat",
+      "type": "heatmap",
+      "source": "features",
+      "layout": {
+        "heatmap-geometry-mode": "line"
+      },
+      "paint": {
+        "heatmap-radius": 2,
+        "heatmap-weight": ["get", "w"],
+        "heatmap-color": [
+          "interpolate",
+          ["linear"],
+          ["heatmap-density"],
+          0, "black",
+          0.25, "royalblue",
+          0.5, "cyan",
+          0.75, "yellow",
+          1, "red"
+        ]
+      }
+    }
+  ]
+}
