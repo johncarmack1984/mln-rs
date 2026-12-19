@@ -721,7 +721,7 @@ impl DrawObjects {
         let dynamic = DynamicState {
             depth_range: depth_mode.range,
             scissor,
-            stencil_reference: stencil_mode.ref_ as u32,
+            stencil_reference: stencil_mode.ref_,
             blend_constant: self.color_mode.blend_color,
             line_width: 1.0,
         };

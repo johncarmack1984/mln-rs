@@ -1651,7 +1651,7 @@ impl Gpu for MetalGpu {
             });
         }
         if let Some(reference) = changes.stencil_reference {
-            encoder.setStencilReferenceValue(reference);
+            encoder.setStencilReferenceValue(u32::from(reference));
         }
         if let Some(color) = changes.blend_constant {
             encoder.setBlendColorRed_green_blue_alpha(color.r, color.g, color.b, color.a);

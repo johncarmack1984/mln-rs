@@ -585,7 +585,7 @@ impl WebGpu {
                 emit(cmd_buf, &[cmd::SET_SCISSOR, x, y, width, height]);
             }
             if let Some(reference) = changes.stencil_reference {
-                emit(cmd_buf, &[cmd::SET_STENCIL_REF, reference]);
+                emit(cmd_buf, &[cmd::SET_STENCIL_REF, u32::from(reference)]);
             }
             if let Some(color) = changes.blend_constant {
                 emit(

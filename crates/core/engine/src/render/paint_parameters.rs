@@ -1,3 +1,4 @@
+use std::num::NonZeroU8;
 use std::rc::Rc;
 
 use glam::{DMat4, DVec4};
@@ -185,8 +186,9 @@ pub(crate) struct PassState {
     pub(crate) opaque_pass_cutoff: u32,
     pub(crate) scissor_rect: Scissor,
     /// The stencil value of each tile whose mask the stencil buffer holds.
-    tile_clipping_mask_ids: VecMap<UnwrappedTileID, i32>,
-    next_stencil_id: i32,
+    tile_clipping_mask_ids: VecMap<UnwrappedTileID, NonZeroU8>,
+    /// Next free stencil value (`1..=255`), or `None` once `255` has been used.
+    next_stencil_id: Option<NonZeroU8>,
 }
 
 impl PassState {
@@ -206,8 +208,23 @@ impl PassState {
             opaque_pass_cutoff: 0,
             scissor_rect,
             tile_clipping_mask_ids: VecMap::new(),
-            next_stencil_id: 1,
+            next_stencil_id: Some(NonZeroU8::MIN),
         }
+    }
+
+    fn reset_stencil(&mut self) {
+        self.tile_clipping_mask_ids.clear();
+        self.next_stencil_id = Some(NonZeroU8::MIN);
+    }
+
+    fn remaining_stencil_ids(&self) -> usize {
+        self.next_stencil_id.map_or(0, |next| usize::from(u8::MAX - next.get()) + 1)
+    }
+
+    fn take_stencil_id(&mut self) -> Option<NonZeroU8> {
+        let id = self.next_stencil_id?;
+        self.next_stencil_id = id.checked_add(1);
+        Some(id)
     }
 
     /// Accounts for `group` in this pass's remaining compositing counts and
@@ -230,7 +247,7 @@ impl PassState {
         }
         if new_pass_clears {
             *stencil_budget = stencil_budget.saturating_add(group.stencil_budget());
-            if *stencil_budget >= PaintParameters::MAX_STENCIL_VALUE as usize {
+            if *stencil_budget > PaintParameters::MAX_STENCIL_VALUE {
                 self.restarts_for_stencil = true;
             }
         }
@@ -414,7 +431,7 @@ pub(crate) struct PaintTarget {
 impl<'a> PaintParameters<'a> {
     pub(crate) const NUM_SUBLAYERS: i32 = SubLayer::COUNT as i32;
     pub(crate) const DEPTH_EPSILON: f32 = 1.0 / (1 << 16) as f32;
-    pub(crate) const MAX_STENCIL_VALUE: i32 = 255;
+    pub(crate) const MAX_STENCIL_VALUE: usize = u8::MAX as usize;
 
     /// The parameters of the encode of `frame` into `target`, which clips with
     /// `clip_masks` and composites with `layer_composite`.
@@ -746,8 +763,7 @@ impl<'a> PaintParameters<'a> {
             self.context.fail(format!("Beginning the layer composite's pass failed: {error}"));
         }
         if began && own_stencil {
-            self.pass_state.tile_clipping_mask_ids.clear();
-            self.pass_state.next_stencil_id = 1;
+            self.pass_state.reset_stencil();
         }
         Some(Composited {
             group,
@@ -791,8 +807,7 @@ impl<'a> PaintParameters<'a> {
         self.pass_state.remaining_frame_depth_composites = outer_frame_depth_composites;
         self.pass_state.restarts_for_stencil = outer_restarts_stencil;
         if own_stencil {
-            self.pass_state.tile_clipping_mask_ids.clear();
-            self.pass_state.next_stencil_id = 1;
+            self.pass_state.reset_stencil();
         }
         let stencil_load = if own_stencil { LoadOp::Clear(0) } else { LoadOp::Load };
         if let Err(error) = self.begin_open(gpu, frame.loading(stencil_load)) {
@@ -899,8 +914,7 @@ impl<'a> PaintParameters<'a> {
     }
 
     pub(crate) fn clear_stencil(&mut self, gpu: &mut dyn Gpu) {
-        self.pass_state.next_stencil_id = 1;
-        self.pass_state.tile_clipping_mask_ids.clear();
+        self.pass_state.reset_stencil();
 
         match self.context.caps().stencil_clear {
             StencilClearMethod::NewPass => self.restart_pass(gpu, LoadOp::Clear(0)),
@@ -920,7 +934,7 @@ impl<'a> PaintParameters<'a> {
         self.context.rendering_stats().stencil_clears += 1;
     }
 
-    fn draw_clip_masks(&mut self, gpu: &mut dyn Gpu, masks: &[(UnwrappedTileID, i32)]) {
+    fn draw_clip_masks(&mut self, gpu: &mut dyn Gpu, masks: &[(UnwrappedTileID, u8)]) {
         if let Some(target) = self.draw_target() {
             self.clip_masks.draw(gpu, masks, target, self.context);
         }
@@ -937,10 +951,10 @@ impl<'a> PaintParameters<'a> {
 
         self.pass_state.tile_clipping_mask_ids.clear();
 
-        // If the stencil value would overflow, clear the stencil buffer so
-        // that none of the new values remain set somewhere in it. Otherwise
-        // the masks overwrite it incrementally.
-        if self.pass_state.next_stencil_id as usize + tile_ids.len() > Self::MAX_STENCIL_VALUE as usize {
+        // If the stencil doesn't have enough unused values left, clear it so
+        // none of the new values remain set somewhere in it. Otherwise the
+        // masks overwrite it incrementally.
+        if tile_ids.len() > self.pass_state.remaining_stencil_ids() {
             self.clear_stencil(gpu);
         }
 
@@ -949,9 +963,12 @@ impl<'a> PaintParameters<'a> {
             if self.pass_state.tile_clipping_mask_ids.contains_key(tile_id) {
                 continue;
             }
-            self.pass_state.tile_clipping_mask_ids.insert(*tile_id, self.pass_state.next_stencil_id);
-            masks.push((*tile_id, self.pass_state.next_stencil_id));
-            self.pass_state.next_stencil_id += 1;
+            let Some(id) = self.pass_state.take_stencil_id() else {
+                debug_assert!(false, "tile set exceeded {} stencil values", Self::MAX_STENCIL_VALUE);
+                break;
+            };
+            self.pass_state.tile_clipping_mask_ids.insert(*tile_id, id);
+            masks.push((*tile_id, id.get()));
         }
 
         if !masks.is_empty() {
@@ -985,10 +1002,9 @@ impl<'a> PaintParameters<'a> {
             }
             if !run.contains(tile_id) {
                 masks.push((*tile_id, 0));
-            } else if self.pass_state.next_stencil_id <= Self::MAX_STENCIL_VALUE {
-                self.pass_state.tile_clipping_mask_ids.insert(*tile_id, self.pass_state.next_stencil_id);
-                masks.push((*tile_id, self.pass_state.next_stencil_id));
-                self.pass_state.next_stencil_id += 1;
+            } else if let Some(id) = self.pass_state.take_stencil_id() {
+                self.pass_state.tile_clipping_mask_ids.insert(*tile_id, id);
+                masks.push((*tile_id, id.get()));
             }
         }
         if !masks.is_empty() {
@@ -1001,12 +1017,12 @@ impl<'a> PaintParameters<'a> {
     pub(crate) fn stencil_mode_for_clipping(&self, tile_id: &UnwrappedTileID) -> StencilMode {
         let it = self.pass_state.tile_clipping_mask_ids.get(tile_id);
         debug_assert!(it.is_some());
-        Self::clipping_stencil(it.copied().unwrap_or(0b0000_0000))
+        Self::clipping_stencil(it.copied().map_or(0, NonZeroU8::get))
     }
 
     /// The stencil of a draw that clips to the tile mask `id`.
     #[must_use]
-    pub(crate) fn clipping_stencil(id: i32) -> StencilMode {
+    pub(crate) fn clipping_stencil(id: u8) -> StencilMode {
         StencilMode {
             test: Test::Equal { mask: 0b1111_1111 },
             ref_: id,
@@ -1020,7 +1036,7 @@ impl<'a> PaintParameters<'a> {
     /// The stencil of a 3D draw that clips to where none of the 3D draws
     /// of the stencil value `id` drew before it.
     #[must_use]
-    pub(crate) fn volume_stencil(id: i32) -> StencilMode {
+    pub(crate) fn volume_stencil(id: u8) -> StencilMode {
         StencilMode {
             test: Test::NotEqual { mask: 0b1111_1111 },
             ref_: id,
@@ -1032,18 +1048,20 @@ impl<'a> PaintParameters<'a> {
     }
 
     pub(crate) fn stencil_mode_for_3d(&mut self, gpu: &mut dyn Gpu) -> StencilMode {
-        if self.pass_state.next_stencil_id + 1 > Self::MAX_STENCIL_VALUE {
+        let id = if let Some(id) = self.pass_state.take_stencil_id() {
+            id
+        } else {
             self.clear_stencil(gpu);
-        }
+            // `clear_stencil` resets `next_stencil_id` to `Some(NonZeroU8::MIN)`.
+            self.pass_state.take_stencil_id().unwrap_or(NonZeroU8::MIN)
+        };
 
         // We're potentially destroying the stencil clipping mask in this
         // pass. That means we'll have to recreate it for the next source if
         // any.
         self.pass_state.tile_clipping_mask_ids.clear();
 
-        let id = self.pass_state.next_stencil_id;
-        self.pass_state.next_stencil_id += 1;
-        Self::volume_stencil(id)
+        Self::volume_stencil(id.get())
     }
 }
 
@@ -1240,5 +1258,46 @@ mod tests {
         assert_eq!(params.pass_state.scissor_rect, Scissor::whole(TEST_SIZE));
         drop((clip_masks, layer_composite));
         context.tear_down(&mut gpu);
+    }
+
+    #[test]
+    fn tile_clipping_masks_fit_all_255_values_before_clearing() {
+        let tiles: Vec<_> = (0i64..256).map(|x| UnwrappedTileID::new(8, x, 0)).collect();
+        let passes = run_pass(
+            StencilClearMethod::NewPass,
+            None,
+            |s| s.restarts_for_stencil = true,
+            |gpu, params| {
+                params.render_tile_clipping_masks(gpu, &tiles[..255]);
+                assert_eq!(params.context.rendering_stats().stencil_clears, 0);
+                assert_eq!(params.stencil_mode_for_clipping(&tiles[0]).ref_, 1);
+                assert_eq!(params.stencil_mode_for_clipping(&tiles[254]).ref_, 255);
+
+                // The 256th tile exhausts the stencil and triggers a clear, restarting at 1.
+                params.render_tile_clipping_masks(gpu, &tiles[255..]);
+                assert_eq!(params.context.rendering_stats().stencil_clears, 1);
+                assert_eq!(params.stencil_mode_for_clipping(&tiles[255]).ref_, 1);
+            },
+        );
+        assert_eq!(passes.len(), 2);
+    }
+
+    #[test]
+    fn volume_stencil_uses_all_255_values_before_clearing() {
+        let passes = run_pass(
+            StencilClearMethod::NewPass,
+            None,
+            |s| s.restarts_for_stencil = true,
+            |gpu, params| {
+                for expected in 1u8..=u8::MAX {
+                    assert_eq!(params.stencil_mode_for_3d(gpu).ref_, expected);
+                }
+                assert_eq!(params.context.rendering_stats().stencil_clears, 0);
+
+                assert_eq!(params.stencil_mode_for_3d(gpu).ref_, 1);
+                assert_eq!(params.context.rendering_stats().stencil_clears, 1);
+            },
+        );
+        assert_eq!(passes.len(), 2);
     }
 }

@@ -797,7 +797,7 @@ impl Group {
         stencil_runs.clear();
         if draws.iter().any(|draw| draw.clip) {
             stencil_tiles.extend(tiles);
-            if stencil_tiles.len() > PaintParameters::MAX_STENCIL_VALUE as usize {
+            if stencil_tiles.len() > PaintParameters::MAX_STENCIL_VALUE {
                 *stencil_runs = StencilRun::of(draws);
             }
         }
@@ -974,7 +974,7 @@ impl Group {
             return 0;
         }
         if !self.stencil_runs.is_empty() {
-            return PaintParameters::MAX_STENCIL_VALUE as usize;
+            return PaintParameters::MAX_STENCIL_VALUE + 1;
         }
         if !self.stencil_tiles.is_empty() {
             return self.stencil_tiles.len().saturating_mul(2);
@@ -1004,11 +1004,7 @@ impl Group {
         let drawn_in = if parameters.opaque_pass_enabled_for_layer() { Pass::Opaque } else { Pass::Translucent };
         let composited = (self.composite.is_some() && parameters.pass_state.pass == Pass::Translucent)
             .then(|| {
-                parameters.begin_composited(
-                    gpu,
-                    self.id,
-                    self.stencil_budget() >= PaintParameters::MAX_STENCIL_VALUE as usize,
-                )
+                parameters.begin_composited(gpu, self.id, self.stencil_budget() > PaintParameters::MAX_STENCIL_VALUE)
             })
             .flatten();
         let drawing = composited.as_ref().is_none_or(Composited::draws);
@@ -1101,7 +1097,7 @@ impl StencilRun {
         let mut run = StencilRun { first_draw: 0, tiles: VecSet::new() };
         for (index, tile) in tiles.into_iter().enumerate() {
             let Some(tile) = tile else { continue };
-            if run.tiles.len() == PaintParameters::MAX_STENCIL_VALUE as usize && !run.tiles.contains(&tile) {
+            if run.tiles.len() == PaintParameters::MAX_STENCIL_VALUE && !run.tiles.contains(&tile) {
                 runs.push(std::mem::replace(&mut run, StencilRun { first_draw: index, tiles: VecSet::new() }));
             }
             run.tiles.insert(tile);

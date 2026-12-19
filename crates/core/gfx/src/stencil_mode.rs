@@ -47,7 +47,7 @@ impl Test {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StencilMode {
     pub test: Test,
-    pub ref_: i32,
+    pub ref_: u8,
     pub mask: u32,
     pub fail: StencilOpType,
     pub depth_fail: StencilOpType,

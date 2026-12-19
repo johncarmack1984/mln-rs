@@ -106,7 +106,7 @@ pub(super) fn set_state(
             gl,
             &StencilMode {
                 test: stencil.test,
-                ref_: reference as i32,
+                ref_: reference,
                 mask: stencil.write_mask,
                 fail: stencil.fail,
                 depth_fail: stencil.depth_fail,

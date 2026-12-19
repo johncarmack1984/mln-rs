@@ -56,7 +56,7 @@ pub(crate) struct State {
     depth_range: Cached<(f32, f32)>,
 
     stencil_test: Cached<bool>,
-    stencil_func: Cached<(CompareFunction, i32, u32)>,
+    stencil_func: Cached<(CompareFunction, u8, u32)>,
     stencil_mask: Cached<u32>,
     stencil_op: Cached<(StencilOpType, StencilOpType, StencilOpType)>,
 
@@ -271,7 +271,7 @@ impl State {
         let mask = stencil.test.masked().unwrap_or(0);
         if changed(&mut self.stencil_func, (func, stencil.ref_, mask)) {
             // SAFETY: a stencil function of GL ES 3.0.
-            unsafe { gl.stencil_func(enums::compare_function(func), stencil.ref_, mask) };
+            unsafe { gl.stencil_func(enums::compare_function(func), i32::from(stencil.ref_), mask) };
         }
     }
 

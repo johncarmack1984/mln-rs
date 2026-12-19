@@ -1069,7 +1069,7 @@ pub struct DynamicState {
     /// The depths that clip z maps to, from near to far.
     pub depth_range: (f32, f32),
     pub scissor: Scissor,
-    pub stencil_reference: u32,
+    pub stencil_reference: u8,
     /// The constant the pipeline's `Constant*` blend factors read.
     pub blend_constant: Rgba,
     /// The width in pixels of the lines that a pipeline of line primitives

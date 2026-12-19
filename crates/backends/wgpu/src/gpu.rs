@@ -612,7 +612,7 @@ impl WebGpu {
                 open.pass.set_scissor_rect(x, y, width, height);
             }
             if let Some(reference) = changes.stencil_reference {
-                open.pass.set_stencil_reference(reference);
+                open.pass.set_stencil_reference(u32::from(reference));
             }
             if let Some(color) = changes.blend_constant {
                 open.pass.set_blend_constant(wgpu_color(color));
@@ -646,7 +646,7 @@ impl WebGpu {
                 .find_map(|draw| pipelines.get(draw.pipeline).filter(|pipeline| pipeline.needs_stencil_reference))
             {
                 open.pass.set_pipeline(&pipeline.pipeline);
-                open.pass.set_stencil_reference(current_stencil);
+                open.pass.set_stencil_reference(u32::from(current_stencil));
             }
             open.pass.execute_bundles(std::iter::once(bundle));
             open.forget_bundle_state();

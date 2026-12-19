@@ -234,7 +234,7 @@ impl ClipMasks {
     pub(crate) fn draw(
         &mut self,
         gpu: &mut dyn Gpu,
-        masks: &[(UnwrappedTileID, i32)],
+        masks: &[(UnwrappedTileID, u8)],
         target: DrawTarget,
         context: &mut Context,
     ) {
@@ -282,7 +282,7 @@ impl ClipMasks {
     fn draw_in(
         &mut self,
         gpu: &mut dyn Gpu,
-        masks: &[(UnwrappedTileID, i32)],
+        masks: &[(UnwrappedTileID, u8)],
         target: DrawTarget,
         context: &mut Context,
     ) -> Result<(), GpuError> {
@@ -343,7 +343,7 @@ impl ClipMasks {
                     first_instance: 0,
                     instance_count: 1,
                     global_index: 0,
-                    dynamic: DynamicState { stencil_reference: *stencil_ref as u32, ..dynamic },
+                    dynamic: DynamicState { stencil_reference: *stencil_ref, ..dynamic },
                 })?;
                 draws += 1;
             }

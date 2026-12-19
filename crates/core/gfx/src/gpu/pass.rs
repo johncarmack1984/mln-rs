@@ -15,7 +15,7 @@ pub struct DynamicChanges {
     pub depth_range: Option<(f32, f32)>,
     /// The new scissor, clamped to the pass target's size.
     pub scissor: Option<Scissor>,
-    pub stencil_reference: Option<u32>,
+    pub stencil_reference: Option<u8>,
     pub blend_constant: Option<Rgba>,
     pub line_width: Option<f32>,
 }

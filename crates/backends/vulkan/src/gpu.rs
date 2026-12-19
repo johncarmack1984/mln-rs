@@ -2411,7 +2411,11 @@ impl Gpu for VulkanGpu {
         }
         if let Some(reference) = changes.stencil_reference {
             unsafe {
-                device.cmd_set_stencil_reference(command_buffer, vk::StencilFaceFlags::FRONT_AND_BACK, reference);
+                device.cmd_set_stencil_reference(
+                    command_buffer,
+                    vk::StencilFaceFlags::FRONT_AND_BACK,
+                    u32::from(reference),
+                );
             }
         }
         if let Some(color) = changes.blend_constant {

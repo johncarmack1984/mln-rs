@@ -1684,7 +1684,7 @@ impl Gpu for D3d12Gpu {
                 }]);
             }
             if let Some(reference) = changes.stencil_reference {
-                list.OMSetStencilRef(reference);
+                list.OMSetStencilRef(u32::from(reference));
             }
             if let Some(blend) = changes.blend_constant {
                 list.OMSetBlendFactor(Some(&color(blend)));
