@@ -120,11 +120,18 @@ mise run package
 On NixOS, run it inside `nix develop` if a build script cannot find a C
 compiler.
 
-`release-plz update` makes the release pull request's changes in your checkout.
-With cargo-semver-checks installed
+```sh
+RUSTFLAGS="--cfg mln_generate_spirv" RUSTDOCFLAGS="--cfg mln_generate_spirv" \
+  release-plz update
+```
+
+makes the release pull request's changes in your checkout. With
+cargo-semver-checks installed
 (`cargo install --locked release-plz cargo-semver-checks`), it also checks the
-APIs and prints what broke. Run it in a clone: in a linked worktree, it checks
-out another branch.
+APIs and prints what broke. release-plz checks a copy of the repository without
+its gitignored files, so the cfg builds the crates that embed the Vulkan SPIR-V
+packs with empty ones, as the release-pr workflow does. Run it in a clone: in a
+linked worktree, it checks out another branch.
 
 ## Adding a library
 

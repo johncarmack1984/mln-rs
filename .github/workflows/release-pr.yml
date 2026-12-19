@@ -71,14 +71,6 @@ jobs:
         run: |
           rustup toolchain install --profile minimal --no-self-update
 
-      # The gitignored Vulkan SPIR-V packs that shader-owning crates embed,
-      # which cargo-semver-checks needs to build their docs.
-      - name: Generate Vulkan SPIR-V packs
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends glslc spirv-tools
-          RUSTFLAGS="--cfg mln_generate_spirv" cargo run --locked -q -p mln-rs-spirv
-
       # A pull request opened with the default token starts no workflows, so
       # CI doesn't run on it; one opened with RELEASE_PLZ_TOKEN does
       # (RELEASING.md).
@@ -87,3 +79,11 @@ jobs:
           command: release-pr
         env:
           GITHUB_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN || github.token }}
+          # release-plz checks the APIs in a copy of the repository without
+          # its gitignored files, so the generated Vulkan SPIR-V packs aren't
+          # there. With this cfg, the crates that embed them build with empty
+          # packs, and their API stays the same. cargo-semver-checks passes
+          # RUSTDOCFLAGS to the crate it documents and RUSTFLAGS to its
+          # dependencies.
+          RUSTFLAGS: --cfg mln_generate_spirv
+          RUSTDOCFLAGS: --cfg mln_generate_spirv
