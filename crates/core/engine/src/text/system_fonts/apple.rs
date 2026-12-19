@@ -22,9 +22,9 @@ use objc2_core_text::{CTFont, CTFontDescriptor, CTFontSymbolicTraits, CTFontTabl
 use skrifa::PathSink;
 
 use crate::text::face::SDF_FONT_SIZE;
-use crate::text::system_fonts::Query;
 use crate::text::system_fonts::sfnt::{self, Table};
 use crate::text::system_fonts::source::Source;
+use crate::text::system_fonts::{Query, generic};
 
 /// A CoreText font, named by its PostScript name, which identifies it.
 #[derive(Clone)]
@@ -258,13 +258,23 @@ impl CoreText {
 
         // CoreText finds a font by its PostScript or full name, and falls back to
         // another for a name it lacks.
-        let named = [query.name, query.family].into_iter().flatten().find_map(|name| {
+        let by_name = |name: &str| {
             // SAFETY: a valid name and a null matrix.
             let font = unsafe { CTFont::with_name(&CFString::from_str(name), 0.0, std::ptr::null()) };
             // SAFETY: a valid font.
             let family = unsafe { font.family_name() }.to_string();
             query.family.is_some_and(|asked| asked.eq_ignore_ascii_case(&family)).then_some(font)
-        });
+        };
+        // A font found by its family alone, or `system-ui`, the system UI
+        // font, takes the weight and style asked for where its family has
+        // them.
+        let named = if query.family.is_some_and(generic::is_generic) {
+            // SAFETY: a valid font type and no language.
+            unsafe { CTFont::new_ui_font_for_language(CTFontUIFontType::System, 0.0, None) }
+                .map(|font| styled(font, traits))
+        } else {
+            query.name.and_then(by_name).or_else(|| query.family.and_then(by_name).map(|font| styled(font, traits)))
+        };
         let base = match &named {
             Some(font) => font.clone(),
             // SAFETY: a valid font type and no language.
@@ -290,20 +300,22 @@ impl CoreText {
     }
 }
 
+/// `font` with `traits` where its family has them, else `font`.
+fn styled(font: CFRetained<CTFont>, traits: CTFontSymbolicTraits) -> CFRetained<CTFont> {
+    if traits.is_empty() {
+        return font;
+    }
+    // SAFETY: a valid font and null matrix; a copy with traits the font's
+    // family lacks is `None`.
+    unsafe { font.copy_with_symbolic_traits(0.0, std::ptr::null(), traits, traits) }.unwrap_or(font)
+}
+
 /// The fonts of `base`'s default cascade list for `languages` that have
 /// outlines the map draws, with `traits` where their families have them, and
 /// their family names.
 fn cascade(base: &CTFont, languages: &[String], traits: CTFontSymbolicTraits) -> Cascade {
     let languages: Vec<CFRetained<CFString>> = languages.iter().map(|tag| CFString::from_str(tag)).collect();
     let languages = CFArray::from_retained_objects(&languages);
-    // SAFETY: a valid font and null matrix; a copy with traits the font's
-    // family lacks is `None`.
-    let styled = |font: CFRetained<CTFont>| -> CFRetained<CTFont> {
-        if traits.is_empty() {
-            return font;
-        }
-        unsafe { font.copy_with_symbolic_traits(0.0, std::ptr::null(), traits, traits) }.unwrap_or(font)
-    };
     // SAFETY: the arguments are valid CoreText and CoreFoundation objects;
     // the cascade list holds font descriptors.
     unsafe {
@@ -313,7 +325,7 @@ fn cascade(base: &CTFont, languages: &[String], traits: CTFontSymbolicTraits) ->
         let cascade: &CFArray<CTFontDescriptor> = cascade.cast_unchecked();
         cascade
             .iter()
-            .map(|descriptor| styled(CTFont::with_font_descriptor(&descriptor, 0.0, std::ptr::null())))
+            .map(|descriptor| styled(CTFont::with_font_descriptor(&descriptor, 0.0, std::ptr::null()), traits))
             .filter(|font| has_outlines(font))
             .map(|font| {
                 let (family, name) = (font.family_name().to_string(), font.post_script_name().to_string());

@@ -33,6 +33,8 @@ use std::sync::OnceLock;
 
 use crate::text::glyph::FontFace;
 
+#[cfg(not(any(target_family = "wasm", target_env = "ohos")))]
+mod generic;
 #[cfg(not(target_family = "wasm"))]
 mod glyphs;
 #[cfg(not(target_family = "wasm"))]
@@ -203,8 +205,11 @@ impl Finder {
             Finder::FontList(list) => list.named(query),
             #[cfg(not(target_env = "ohos"))]
             _ => {
-                let (mut candidates, weight) = self.picked(query);
-                if let Some(family) = query.family {
+                let query = generic::resolved(query);
+                let (mut candidates, weight) = self.picked(&query);
+                // A generic name that the platform's matcher knows names
+                // whichever family the matcher picks for it.
+                if let Some(family) = query.family.filter(|family| !generic::is_generic(family)) {
                     candidates.retain(|(found, _)| found.eq_ignore_ascii_case(family));
                 }
                 (candidates, weight)
@@ -217,9 +222,9 @@ impl Finder {
     pub(crate) fn picked(&mut self, query: &Query<'_>) -> (Vec<(String, source::Source)>, u16) {
         match self {
             #[cfg(target_vendor = "apple")]
-            Finder::CoreText(core_text) => (core_text.candidates(query), query.weight),
+            Finder::CoreText(core_text) => (core_text.candidates(&generic::resolved(query)), query.weight),
             #[cfg(windows)]
-            Finder::DirectWrite(fallback) => (fallback.candidates(query), query.weight),
+            Finder::DirectWrite(fallback) => (fallback.candidates(&generic::resolved(query)), query.weight),
             #[cfg(target_os = "android")]
             Finder::Android(matcher) => (matcher.candidates(query), query.weight),
             #[cfg(any(

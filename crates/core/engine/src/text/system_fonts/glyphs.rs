@@ -458,6 +458,7 @@ mod tests {
         };
 
         assert_eq!(named_fonts(&mut finder, "serif", &font_name::parse("serif")).0[0].0, "Noto Serif");
+        assert_eq!(named_fonts(&mut finder, "system-ui", &font_name::parse("system-ui")).0[0].0, "HarmonyOS Sans");
         // Style preference applies across both SFNT system fonts and configured family faces.
         assert_eq!(lookup(&mut finder, "Noto Serif Bold Italic").0, Some(serif_italic));
         assert_eq!(lookup(&mut finder, "HarmonyOS-Sans-Bold"), (Some(sans_black), 900));
@@ -469,6 +470,25 @@ mod tests {
         assert_eq!(lookup(&mut finder, "sans-serif-black"), (Some(roboto_black), 900));
         // Unknown names still miss so stacks advance to later families.
         assert_eq!(lookup(&mut finder, "No Such Font").0, None);
+    }
+
+    // A generic name names a family wherever it is in a stack: the one the
+    // platform's matcher picks for it, or the one its browser draws it in.
+    #[cfg(not(any(target_os = "android", target_env = "ohos")))]
+    #[test]
+    fn a_generic_name_names_a_family() {
+        with_finder(|finder| {
+            let has_fonts = !pick(finder, "", 'a').is_empty();
+            for name in ["serif", "sans-serif Bold", "monospace", "system-ui"] {
+                let parsed = font_name::parse(name);
+                let (found, _) = named_fonts(finder, name, &parsed);
+                println!("{name}: {:?}", found.first());
+                assert!(!has_fonts || !found.is_empty(), "{name}");
+                if let Some(family) = crate::text::system_fonts::generic::family(parsed.family) {
+                    assert!(found.first().is_some_and(|(found, _)| found.eq_ignore_ascii_case(family)), "{name}");
+                }
+            }
+        });
     }
 
     #[test]

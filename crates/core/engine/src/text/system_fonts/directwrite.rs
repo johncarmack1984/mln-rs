@@ -12,7 +12,7 @@ use std::ptr;
 
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_ITALIC, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT, DWriteCreateFactory, IDWriteFactory2, IDWriteFont, IDWriteFontFallback,
+    DWRITE_FONT_WEIGHT, DWriteCreateFactory, IDWriteFactory2, IDWriteFont, IDWriteFontCollection, IDWriteFontFallback,
     IDWriteLocalFontFileLoader, IDWriteTextAnalysisSource,
 };
 use windows::core::{Interface, PCWSTR};
@@ -24,6 +24,9 @@ use crate::text::system_fonts::{Query, languages};
 /// DirectWrite's system font fallback.
 pub(crate) struct DirectWrite {
     fallback: IDWriteFontFallback,
+    /// The installed fonts, in which the fallback looks up the family asked
+    /// for.
+    fonts: IDWriteFontCollection,
 }
 
 impl DirectWrite {
@@ -33,7 +36,10 @@ impl DirectWrite {
         let factory: IDWriteFactory2 = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }.ok()?;
         // SAFETY: a valid factory.
         let fallback = unsafe { factory.GetSystemFontFallback() }.ok()?;
-        Some(DirectWrite { fallback })
+        let mut fonts = None;
+        // SAFETY: a valid factory and an out-pointer to a local.
+        unsafe { factory.GetSystemFontCollection(&raw mut fonts, false) }.ok()?;
+        Some(DirectWrite { fallback, fonts: fonts? })
     }
 
     /// The font that Windows draws `query`'s character in for the one of its
@@ -66,7 +72,7 @@ impl DirectWrite {
                     &source,
                     0,
                     length,
-                    None,
+                    &self.fonts,
                     family,
                     DWRITE_FONT_WEIGHT(i32::from(query.weight)),
                     style,

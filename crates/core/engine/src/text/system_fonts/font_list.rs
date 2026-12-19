@@ -116,6 +116,13 @@ impl FontList {
         let matched = query.name.and_then(alias).or_else(|| query.family.and_then(alias));
         match matched {
             Some(alias) => (Some(alias.to.as_str()), alias.weight.unwrap_or(query.weight)),
+            // A configuration without `system-ui` draws it in its default
+            // family, the first it names, as Chrome on Android does.
+            None if query.family == Some("system-ui")
+                && !self.families.iter().any(|family| family.name.as_deref() == Some("system-ui")) =>
+            {
+                (self.families.iter().find_map(|family| family.name.as_deref()), query.weight)
+            }
             None => (query.family, query.weight),
         }
     }
