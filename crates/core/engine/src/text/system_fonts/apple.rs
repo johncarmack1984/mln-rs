@@ -1,9 +1,9 @@
-//! The fonts for a character from CoreText: the font asked for by name, then
-//! the default cascade list of that font, or of the system font, for the
-//! text's languages (`CTFontCopyDefaultCascadeListForLanguages`), the fonts
-//! that Apple's platforms draw text in when a font lacks a glyph. An iOS app
-//! can't read the system's font files, so a font's bytes come from its
-//! tables, through CoreText.
+//! The fonts for a character from CoreText: the font asked for by name, or the
+//! system UI font, then the default cascade list of that font for the text's
+//! languages (`CTFontCopyDefaultCascadeListForLanguages`), the fonts that
+//! Apple's platforms draw text in when a font lacks a glyph. An iOS app can't
+//! read the system's font files, so a font's bytes come from its tables,
+//! through CoreText.
 //!
 //! Apple's Chinese system fonts keep their outlines only in Apple's `hvgl`
 //! table, which the map doesn't read. CoreText draws those outlines
@@ -226,8 +226,9 @@ type Cascade = Vec<(String, Font)>;
 
 impl CoreText {
     /// The fonts that may draw `query`'s character, best first: the font of
-    /// its name or family, if the system has it, then those of the cascade list
-    /// that have the character, at its weight and style where they have them.
+    /// its name or family, or the system UI font, then those of its cascade
+    /// list that have the character, at its weight and style where they have
+    /// them.
     pub(crate) fn candidates(&mut self, query: &Query<'_>) -> Vec<(String, Source)> {
         let mut units = [0; 2];
         let length = query.probe.encode_utf16(&mut units).len();
@@ -257,7 +258,8 @@ impl CoreText {
         };
 
         // CoreText finds a font by its PostScript or full name, and falls back to
-        // another for a name it lacks.
+        // another for a name it lacks (sometimes the family's regular face,
+        // e.g. "Helvetica Italic" returning regular "Helvetica").
         let by_name = |name: &str| {
             // SAFETY: a valid name and a null matrix.
             let font = unsafe { CTFont::with_name(&CFString::from_str(name), 0.0, std::ptr::null()) };
@@ -265,27 +267,36 @@ impl CoreText {
             let family = unsafe { font.family_name() }.to_string();
             query.family.is_some_and(|asked| asked.eq_ignore_ascii_case(&family)).then_some(font)
         };
-        // A font found by its family alone, or `system-ui`, the system UI
-        // font, takes the weight and style asked for where its family has
-        // them.
-        let named = if query.family.is_some_and(generic::is_generic) {
-            // SAFETY: a valid font type and no language.
-            unsafe { CTFont::new_ui_font_for_language(CTFontUIFontType::System, 0.0, None) }
-                .map(|font| styled(font, traits))
-        } else {
-            query.name.and_then(by_name).or_else(|| query.family.and_then(by_name).map(|font| styled(font, traits)))
+        let exact_match = |font: &CTFont, name: &str| {
+            // SAFETY: a valid font.
+            let (full, ps) = unsafe { (font.full_name().to_string(), font.post_script_name().to_string()) };
+            full.eq_ignore_ascii_case(name) || ps.eq_ignore_ascii_case(name)
         };
-        let base = match &named {
-            Some(font) => font.clone(),
+        // A font found by its family alone, a fallback from an unmatched full
+        // name, or the system UI font takes the weight and style asked for
+        // where its family has them.
+        let named = if query.family.is_some_and(generic::is_generic) {
+            None
+        } else {
+            query
+                .name
+                .and_then(|name| {
+                    let font = by_name(name)?;
+                    Some(if exact_match(&font, name) { font } else { styled(font, traits) })
+                })
+                .or_else(|| query.family.and_then(by_name).map(|font| styled(font, traits)))
+        };
+        let base = match named {
+            Some(font) => font,
             // SAFETY: a valid font type and no language.
             None => match unsafe { CTFont::new_ui_font_for_language(CTFontUIFontType::System, 0.0, None) } {
-                Some(font) => font,
+                Some(font) => styled(font, traits),
                 None => return Vec::new(),
             },
         };
         let mut candidates: Vec<(String, Source)> = Vec::new();
-        if let Some(named) = named.filter(|font| covers(font)) {
-            candidates.push(source(named));
+        if has_outlines(&base) && covers(&base) {
+            candidates.push(source(base.clone()));
         }
         // SAFETY: a valid font.
         let key = (unsafe { base.post_script_name() }.to_string(), query.languages.to_vec(), traits.0);
@@ -300,14 +311,27 @@ impl CoreText {
     }
 }
 
-/// `font` with `traits` where its family has them, else `font`.
+/// `font` with `traits` where its family has them, else as much of `traits` as
+/// its family has (preferring italic over bold), else `font`.
 fn styled(font: CFRetained<CTFont>, traits: CTFontSymbolicTraits) -> CFRetained<CTFont> {
     if traits.is_empty() {
         return font;
     }
     // SAFETY: a valid font and null matrix; a copy with traits the font's
     // family lacks is `None`.
-    unsafe { font.copy_with_symbolic_traits(0.0, std::ptr::null(), traits, traits) }.unwrap_or(font)
+    let try_traits = |t: CTFontSymbolicTraits| unsafe { font.copy_with_symbolic_traits(0.0, std::ptr::null(), t, t) };
+    if let Some(styled) = try_traits(traits) {
+        return styled;
+    }
+    if traits == (CTFontSymbolicTraits::TraitBold | CTFontSymbolicTraits::TraitItalic) {
+        if let Some(italic) = try_traits(CTFontSymbolicTraits::TraitItalic) {
+            return italic;
+        }
+        if let Some(bold) = try_traits(CTFontSymbolicTraits::TraitBold) {
+            return bold;
+        }
+    }
+    font
 }
 
 /// The fonts of `base`'s default cascade list for `languages` that have
@@ -430,6 +454,51 @@ mod tests {
         });
         println!("{:?}", found.first());
         assert_eq!(found.first().map(|(family, _)| family.as_str()), Some("Helvetica"));
+    }
+
+    #[test]
+    fn fallback_uses_the_styled_system_ui_font_first() {
+        use objc2_core_text::CTFontSymbolicTraits;
+
+        let mut core_text = CoreText::default();
+        let mut first = |query: Query<'_>| {
+            let found = core_text.candidates(&query);
+            println!("{:?} -> {:?}", (query.name, query.family, query.weight, query.italic), found.first());
+            let (_, source) = found.first().expect("a candidate");
+            assert!(crate::text::system_fonts::source::tests::has_char(source, query.probe));
+            let Source::CoreText(font) = source else {
+                panic!("a CoreText font");
+            };
+            // SAFETY: a valid font.
+            (font.name().to_owned(), unsafe { font.font.symbolic_traits() })
+        };
+        let (regular_name, regular_traits) = first(query('a', &[]));
+        let (italic_name, italic_traits) = first(Query { italic: true, ..query('a', &[]) });
+        let (bold_italic_name, bold_italic_traits) = first(Query { weight: 700, italic: true, ..query('a', &[]) });
+        let (unknown_italic_name, unknown_italic_traits) = first(Query {
+            name: Some("No Such Font Italic"),
+            family: Some("No Such Font"),
+            italic: true,
+            ..query('a', &[])
+        });
+        let (_, helvetica_italic_traits) =
+            first(Query { name: Some("Helvetica Italic"), family: Some("Helvetica"), italic: true, ..query('a', &[]) });
+        let (cjk_bold_italic_name, cjk_bold_italic_traits) =
+            first(Query { weight: 700, italic: true, ..query('\u{4E2D}', &["ja-JP".to_owned()]) });
+
+        assert!(!regular_traits.contains(CTFontSymbolicTraits::TraitItalic), "{regular_name}");
+        assert!(italic_traits.contains(CTFontSymbolicTraits::TraitItalic), "{italic_name}");
+        assert_ne!(italic_name, regular_name);
+        assert!(
+            bold_italic_traits.contains(CTFontSymbolicTraits::TraitBold | CTFontSymbolicTraits::TraitItalic),
+            "{bold_italic_name}"
+        );
+        assert_eq!(unknown_italic_name, italic_name);
+        assert!(unknown_italic_traits.contains(CTFontSymbolicTraits::TraitItalic));
+        assert!(helvetica_italic_traits.contains(CTFontSymbolicTraits::TraitItalic));
+        // A CJK cascade font that has Bold but no Italic keeps Bold rather than
+        // falling back to Regular.
+        assert!(cjk_bold_italic_traits.contains(CTFontSymbolicTraits::TraitBold), "{cjk_bold_italic_name}");
     }
 
     #[test]
