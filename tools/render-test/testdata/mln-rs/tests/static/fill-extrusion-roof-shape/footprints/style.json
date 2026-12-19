@@ -4,7 +4,7 @@
     "test": {
       "width": 512,
       "height": 320,
-      "description": "Roofs over polygons that aren't rectangles, from the north-west: gabled and hipped over an L, mansard and gabled over a courtyard; pyramidal over an octagon, a dome over a 16-gon, half_hipped over a skewed quadrangle and round over an L. Hipped, mansard, pyramidal and dome roofs slope down to every edge; the others are cut by the outline, and the walls rise to meet them."
+      "description": "Roofs over polygons that aren't rectangles, from the north-west: gabled and hipped over an L, mansard and gabled over a courtyard; pyramidal over an octagon, a dome over a 16-gon, half_hipped over a skewed quadrangle and round over an L. Hipped, mansard, pyramidal and dome roofs slope down to every edge, as the gabled roof over the courtyard does, whose ridge has no end; each wing of the gabled L ends in a gable. The half_hipped and round roofs are cut by the outline, and the walls rise to meet them."
     }
   },
   "sources": {

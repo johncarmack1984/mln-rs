@@ -17,8 +17,8 @@ const HALF_HIP: f64 = 0.5;
 /// How far in from the eaves a gambrel's slope breaks, in half-widths, and
 /// how far up the roof: with the roof as high as its half-width, the lower
 /// slope is 60° and the upper 30°.
-const GAMBREL_INSET: f64 = 0.366;
-const GAMBREL_BREAK: f64 = 0.634;
+pub(super) const GAMBREL_INSET: f64 = 0.366;
+pub(super) const GAMBREL_BREAK: f64 = 0.634;
 
 /// The same of a mansard, in half-spans: a steeper lower slope under a
 /// shallower top.
