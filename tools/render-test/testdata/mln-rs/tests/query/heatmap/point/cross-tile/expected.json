@@ -1,0 +1,17 @@
+[
+  {
+    "type": "Feature",
+    "geometry": {
+      "type": "Point",
+      "coordinates": [
+        0.098876953125,
+        0.0
+      ]
+    },
+    "properties": {
+      "name": "east-of-seam"
+    },
+    "source": "geojson",
+    "state": {}
+  }
+]

@@ -1,0 +1,71 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "description": "A rendered query over a 2000 m plateau finds a heatmap kernel standing on it where it draws.",
+      "width": 256,
+      "height": 256,
+      "queryGeometry": [
+        128,
+        128
+      ]
+    }
+  },
+  "center": [
+    0,
+    0
+  ],
+  "zoom": 12,
+  "pitch": 60,
+  "sources": {
+    "dem": {
+      "type": "raster-dem",
+      "tiles": [
+        "local://tiles/plateau-2000.terrain.png"
+      ],
+      "tileSize": 256,
+      "maxzoom": 14
+    },
+    "points": {
+      "type": "geojson",
+      "data": {
+        "type": "FeatureCollection",
+        "features": [
+          {
+            "type": "Feature",
+            "properties": {
+              "name": "on-plateau"
+            },
+            "geometry": {
+              "type": "Point",
+              "coordinates": [
+                0,
+                0
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "layers": [
+    {
+      "id": "background",
+      "type": "background",
+      "paint": {
+        "background-color": "white"
+      }
+    },
+    {
+      "id": "heat",
+      "type": "heatmap",
+      "source": "points",
+      "paint": {
+        "heatmap-radius": 20
+      }
+    }
+  ],
+  "terrain": {
+    "source": "dem"
+  }
+}

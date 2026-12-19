@@ -1,0 +1,23 @@
+[
+  {
+    "type": "Feature",
+    "geometry": {
+      "type": "LineString",
+      "coordinates": [
+        [
+          6.251220703125,
+          11.25114354489747
+        ],
+        [
+          16.248779296875,
+          11.25114354489747
+        ]
+      ]
+    },
+    "properties": {
+      "name": "line"
+    },
+    "source": "geojson",
+    "state": {}
+  }
+]

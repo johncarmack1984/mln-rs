@@ -1,0 +1,71 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 256,
+      "height": 256,
+      "operations": [
+        [
+          "setFeatureState",
+          {
+            "source": "geojson",
+            "id": 1
+          },
+          {
+            "radius": 40
+          }
+        ]
+      ],
+      "queryGeometry": [
+        155,
+        128
+      ]
+    }
+  },
+  "center": [
+    0,
+    0
+  ],
+  "zoom": 4,
+  "sources": {
+    "geojson": {
+      "type": "geojson",
+      "data": {
+        "type": "FeatureCollection",
+        "features": [
+          {
+            "type": "Feature",
+            "id": 1,
+            "properties": {
+              "name": "point"
+            },
+            "geometry": {
+              "type": "Point",
+              "coordinates": [
+                0,
+                0
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "layers": [
+    {
+      "id": "heat",
+      "type": "heatmap",
+      "source": "geojson",
+      "paint": {
+        "heatmap-radius": [
+          "coalesce",
+          [
+            "feature-state",
+            "radius"
+          ],
+          5
+        ]
+      }
+    }
+  ]
+}

@@ -11,7 +11,7 @@ use crate::geo::math::{dist_sqr_i16, dist_sqr_i16_f32};
 type GeometryCoordinate = Point<i16>;
 
 #[must_use]
-pub(crate) fn polygon_contains_point(ring: &[GeometryCoordinate], p: GeometryCoordinate) -> bool {
+pub fn polygon_contains_point(ring: &[GeometryCoordinate], p: GeometryCoordinate) -> bool {
     let mut c = false;
     if ring.is_empty() {
         return c;
@@ -149,26 +149,29 @@ pub fn polygon_intersects_buffered_point(
 }
 
 #[must_use]
+pub fn polygon_intersects_buffered_line(
+    polygon: &[GeometryCoordinate],
+    line: &[GeometryCoordinate],
+    radius: f32,
+) -> bool {
+    if polygon.len() >= 3 {
+        for p in line {
+            if polygon_contains_point(polygon, *p) {
+                return true;
+            }
+        }
+    }
+
+    line_intersects_buffered_line(polygon, line, radius)
+}
+
+#[must_use]
 pub fn polygon_intersects_buffered_multi_line(
     polygon: &[GeometryCoordinate],
     multi_line: &[Vec<GeometryCoordinate>],
     radius: f32,
 ) -> bool {
-    for line in multi_line {
-        if polygon.len() >= 3 {
-            for p in line {
-                if polygon_contains_point(polygon, *p) {
-                    return true;
-                }
-            }
-        }
-
-        if line_intersects_buffered_line(polygon, line, radius) {
-            return true;
-        }
-    }
-
-    false
+    multi_line.iter().any(|line| polygon_intersects_buffered_line(polygon, line, radius))
 }
 
 #[must_use]

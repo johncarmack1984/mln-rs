@@ -11,9 +11,13 @@ use mln_engine::draw::{
     Depth, Draw, Draws, Group, IndexBuffer, LayerFrame, Mesh, MeshDesc, Pass, Resources, Target, Texture, Textures,
     Uniforms, VertexAttribute, VertexBinding, VertexBuffer,
 };
+use mln_engine::geo::intersection_tests::{
+    polygon_contains_point, polygon_intersects_buffered_line, polygon_intersects_buffered_point,
+};
 use mln_engine::layer::{
-    Bucket, BucketGeometry, EvaluateCx, Evaluation, Features, FrameTile, GroundDepth, Layer, LayerValues, OnTerrain,
-    PrepareCx, ShadersCx, TileCx, TileData, TileMask, Upload, bucket_indexes, bucket_vertices,
+    Bucket, BucketGeometry, EvaluateCx, EvaluatedLayer, Evaluation, Features, FrameTile, GroundDepth, Hit, Layer,
+    LayerValues, OnTerrain, PrepareCx, QueryRegion, ShadersCx, TileCx, TileData, TileMask, Upload, bucket_indexes,
+    bucket_vertices,
 };
 use mln_engine::tile::OverscaledTileID;
 use mln_gfx::gfx_types::AttributeDataType;
@@ -25,11 +29,15 @@ use mln_gfx::types::{TextureChannelDataType, TextureFilterType, TextureWrapType}
 use mln_gfx::{ColorMode, CullFaceMode, DrawMode, Rgba};
 use mln_style::StyleValue as _;
 use mln_style::bitmap::PremultipliedImage;
+use mln_style::constants::EXTENT;
+use mln_style::expression::EvaluationContext;
+use mln_style::feature::{FeatureState, GeometryCollection, GeometryTileFeature, classify_rings, signed_area};
+use mln_style::geometry::{FeatureType, Point};
 use mln_style::layers::Heatmap;
 use mln_style::layers::heatmap_layer_properties::{HeatmapPaintProperties, default_heatmap_color};
 use mln_style::property::stage::PossiblyEvaluated;
 use mln_style::size::Size;
-use mln_style::types::HeatmapGeometryModeType;
+use mln_style::types::{HeatmapGeometryModeType, TranslateAnchorType};
 
 use super::shape::{Corner, Shape, ShapeInstance, ShapeTemplate, integral_table};
 use crate::layers::color_ramp::{BLENDED_RAMP_WIDTH, ColorRampState, color_ramp_image};
@@ -57,6 +65,42 @@ fn uses_shapes(values: &LayerValues<Heatmap>) -> bool {
         values.style.layout.heatmap_geometry_mode.as_constant(),
         Some(HeatmapGeometryModeType::Line | HeatmapGeometryModeType::Polygon)
     )
+}
+
+fn intersects_buffered_rings(
+    region: &QueryRegion<'_>,
+    geometry: &GeometryCollection,
+    radius: f32,
+    close: bool,
+) -> bool {
+    let shape_radius = radius.max(1.0);
+    let is_globe = region.view.is_globe();
+    for ring in geometry.iter() {
+        if ring.len() < 2 {
+            continue;
+        }
+        let closing = (close && ring.first() != ring.last()).then(|| Some([*ring.last()?, *ring.first()?])).flatten();
+        let segments = ring.windows(2).map(|pair| [pair[0], pair[1]]).chain(closing);
+        for [a, b] in segments {
+            if a == b {
+                continue;
+            }
+            let scale = if is_globe {
+                let mid = Point::new(
+                    f64::midpoint(f64::from(a.x), f64::from(b.x)),
+                    f64::midpoint(f64::from(a.y), f64::from(b.y)),
+                );
+                region.projector.map_aligned_scale_at(&mid) as f32
+            } else {
+                1.0
+            };
+            let radius_in_tile = shape_radius * region.pixels_to_tile_units * scale;
+            if polygon_intersects_buffered_line(region.geometry, &[a, b], radius_in_tile) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 #[derive(Default)]
@@ -201,6 +245,72 @@ impl Layer for RenderHeatmapLayer {
         let group = out.target(target);
         let density_range = self.draw_tiles(cx, render_tiles, group, split_density);
         self.draw_texture(cx, out, density_range);
+    }
+
+    fn query_radius(data: TileData<'_, RenderHeatmapLayer>, layer: &EvaluatedLayer<Heatmap>) -> f32 {
+        data.bucket.query_radius(layer)
+    }
+
+    fn hit(
+        &self,
+        values: &LayerValues<Heatmap>,
+        region: &QueryRegion<'_>,
+        feature: &dyn GeometryTileFeature,
+        geometry: &GeometryCollection,
+        feature_state: &FeatureState,
+    ) -> Hit {
+        let context =
+            EvaluationContext::with_zoom_feature_state(region.view.zoom(), Some(feature), Some(feature_state))
+                .with_canonical_tile_id(Some(&region.tile_id.canonical))
+                .with_world(Some(region.view.world()))
+                .with_global_state(region.global_state);
+        let radius = values.evaluated.paint.heatmap_radius.evaluate(&context).max(0.0);
+        let mode = values.style.layout.heatmap_geometry_mode.as_constant().copied().unwrap_or_default();
+        let kind = feature.feature_type();
+
+        if mode == HeatmapGeometryModeType::Point || kind == FeatureType::Point {
+            for &point in geometry.iter().flatten() {
+                if !(0..EXTENT).contains(&i32::from(point.x)) || !(0..EXTENT).contains(&i32::from(point.y)) {
+                    continue;
+                }
+                let elevation = region.ground_height(point);
+                let drawn = Point::new(f64::from(point.x), f64::from(point.y));
+                let plane;
+                let query = if region.ground.is_some() {
+                    plane = region.plane_geometry(elevation, [0.0, 0.0], TranslateAnchorType::Viewport);
+                    &plane
+                } else {
+                    region.geometry
+                };
+                let size = radius * region.pixels_to_tile_units * region.projector.map_aligned_scale_at(&drawn) as f32;
+                if polygon_intersects_buffered_point(query, point, size)
+                    && (!region.view.is_globe() || !region.projector.project_as_drawn(&drawn, elevation).occluded)
+                {
+                    return Hit::InPlace;
+                }
+            }
+            return Hit::Miss;
+        }
+
+        if mode == HeatmapGeometryModeType::Polygon && kind == FeatureType::Polygon {
+            for polygon in classify_rings(geometry) {
+                let Some((outer, holes)) = polygon.split_first() else {
+                    continue;
+                };
+                if signed_area(outer) == 0.0 {
+                    continue;
+                }
+                if region.geometry.iter().any(|&p| {
+                    polygon_contains_point(outer, p) && !holes.iter().any(|hole| polygon_contains_point(hole, p))
+                }) || intersects_buffered_rings(region, &polygon, radius, true)
+                {
+                    return Hit::InPlace;
+                }
+            }
+            return Hit::Miss;
+        }
+
+        intersects_buffered_rings(region, geometry, radius, kind == FeatureType::Polygon).into()
     }
 }
 
