@@ -248,10 +248,14 @@ typedef uint64_t mln_tile_request
  *
  * Dispose of it once you stop writing to it; any published frame keeps the
  * underlying GPU allocation alive until every renderer finishes copying from
- * it.
+ * it. A view that is open on the texture keeps its native objects in place
+ * until it ends.
  */
-typedef uint64_t mln_gpu_texture
-  MLN_BINDING("kind=handle;dispose=mln_handle_dispose");
+typedef uint64_t mln_gpu_texture MLN_BINDING(
+  "kind=handle;dispose=mln_handle_dispose;"
+  "view_begin=mln_gpu_texture_view_begin;"
+  "view_end=mln_gpu_texture_view_end"
+);
 
 /**
  * Retires a handle of any kind.

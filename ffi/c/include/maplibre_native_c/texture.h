@@ -488,7 +488,13 @@ typedef union mln_gpu_texture_export_data {
 /** Cross-API sharing configuration for mln_gpu_texture_create(). */
 typedef struct mln_gpu_texture_export {
   mln_gpu_texture_export_kind kind;
-  mln_gpu_texture_export_data data MLN_BINDING("tag=kind");
+  mln_gpu_texture_export_data data MLN_BINDING(
+    "tag=kind;"
+    "empty_variant=MLN_GPU_TEXTURE_EXPORT_KIND_NONE,"
+    "MLN_GPU_TEXTURE_EXPORT_KIND_IO_SURFACE,"
+    "MLN_GPU_TEXTURE_EXPORT_KIND_OPAQUE_FD,"
+    "MLN_GPU_TEXTURE_EXPORT_KIND_DXGI_SHARED_HANDLE"
+  );
 } mln_gpu_texture_export;
 
 /** The fields that mln_gpu_texture_options sets. */
@@ -653,12 +659,34 @@ MLN_API mln_status mln_gpu_texture_create(
  *
  * Lifetimes:
  * The objects, handles, planes, and file descriptors in `out_info` stay valid
- * until you dispose of `texture`.
+ * until you dispose of `texture`. A view from mln_gpu_texture_view_begin()
+ * keeps them valid until mln_gpu_texture_view_end().
  */
+MLN_BINDING("view_owner=texture")
 MLN_API mln_status mln_gpu_texture_get_info(
   mln_gpu_texture texture, mln_gpu_texture_kind kind,
   mln_gpu_texture_info* out_info MLN_BINDING("direction=out"),
   mln_diagnostic* out_diagnostic
+) MLN_NOEXCEPT;
+
+/**
+ * Keeps a GPU texture's native objects in place while you use them.
+ *
+ * Disposing of the texture while a view is open retires its handle, and the
+ * native objects stay valid until mln_gpu_texture_view_end() ends the view.
+ *
+ * Lifetimes:
+ * Pass `out_scope` to mln_gpu_texture_view_end().
+ */
+MLN_API mln_status mln_gpu_texture_view_begin(
+  mln_gpu_texture texture,
+  void** out_scope MLN_BINDING("direction=out;kind=context"),
+  mln_diagnostic* out_diagnostic
+) MLN_NOEXCEPT;
+
+/** Ends a view that mln_gpu_texture_view_begin() began. */
+MLN_API void mln_gpu_texture_view_end(
+  void* scope MLN_BINDING("kind=context")
 ) MLN_NOEXCEPT;
 
 #ifdef __cplusplus

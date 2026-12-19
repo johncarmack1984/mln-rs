@@ -203,6 +203,58 @@ static void a_device_reports_its_backend_and_renders_offscreen(void) {
   }
 }
 
+static mln_gpu_texture_kind texture_kind_of(mln_render_backend backend) {
+  switch (backend) {
+    case MLN_RENDER_BACKEND_METAL: return MLN_GPU_TEXTURE_KIND_METAL;
+    case MLN_RENDER_BACKEND_VULKAN: return MLN_GPU_TEXTURE_KIND_VULKAN;
+    case MLN_RENDER_BACKEND_OPEN_GL: return MLN_GPU_TEXTURE_KIND_OPEN_GL;
+    case MLN_RENDER_BACKEND_WEB_GPU: return MLN_GPU_TEXTURE_KIND_WEB_GPU;
+    case MLN_RENDER_BACKEND_D3D12: return MLN_GPU_TEXTURE_KIND_D3D12;
+  }
+  TEST_FAIL_MESSAGE("unknown render backend");
+  return 0;
+}
+
+// A view keeps a texture's native objects after a dispose retires its handle,
+// so a binding can read them until the view ends.
+static void a_texture_view_outlasts_the_textures_dispose(void) {
+  const mln_gpu_device device = create_device(NULL);
+  const mln_gpu_texture_kind kind =
+    texture_kind_of(capabilities_of(device).backend);
+  mln_gpu_texture texture = MLN_HANDLE_NULL;
+  MLN_TEST_OK(
+    mln_gpu_texture_create(device, 4, 2, NULL, &texture, MLN_TEST_DIAGNOSTIC)
+  );
+
+  MLN_TEST_INVALID(
+    mln_gpu_texture_view_begin(texture, NULL, MLN_TEST_DIAGNOSTIC)
+  );
+  TEST_ASSERT_NOT_NULL_MESSAGE(
+    strstr(mln_test_last_error(), "out_scope must not be null"),
+    mln_test_last_error()
+  );
+  void* scopes[2] = {NULL, NULL};
+  for (size_t index = 0; index < 2; index += 1) {
+    MLN_TEST_OK(mln_gpu_texture_view_begin(texture, &scopes[index], NULL));
+    TEST_ASSERT_NOT_NULL(scopes[index]);
+  }
+  mln_gpu_texture_info info = {.size = sizeof(info)};
+  MLN_TEST_OK(
+    mln_gpu_texture_get_info(texture, kind, &info, MLN_TEST_DIAGNOSTIC)
+  );
+  TEST_ASSERT_EQUAL_UINT32(kind, info.kind);
+
+  MLN_TEST_OK(mln_handle_dispose(texture, MLN_TEST_DIAGNOSTIC));
+  void* stale = NULL;
+  MLN_TEST_INVALID_STATE(mln_gpu_texture_view_begin(texture, &stale, NULL));
+  TEST_ASSERT_NULL(stale);
+  for (size_t index = 0; index < 2; index += 1) {
+    mln_gpu_texture_view_end(scopes[index]);
+  }
+  mln_gpu_texture_view_end(NULL);
+  mln_handle_dispose(device, NULL);
+}
+
 // A power preference picks among the GPUs that a backend can render on, so
 // it never keeps a backend from making a device. An OpenGL device ignores it.
 static void each_power_preference_makes_a_device_on_each_backend(void) {
@@ -537,6 +589,7 @@ MLN_TEST_GROUP {
   RUN_TEST(create_reports_each_backend_that_the_build_lacks);
   RUN_TEST(wrap_rejects_malformed_descriptors);
   RUN_TEST(a_device_reports_its_backend_and_renders_offscreen);
+  RUN_TEST(a_texture_view_outlasts_the_textures_dispose);
   RUN_TEST(each_power_preference_makes_a_device_on_each_backend);
   RUN_TEST(create_reports_a_missing_adapter);
 #if !defined(MLN_FFI_TEST_OPENGL_EGL)

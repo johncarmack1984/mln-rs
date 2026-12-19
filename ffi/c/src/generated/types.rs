@@ -152,7 +152,8 @@ pub type mln_tile_request = u64;
 
  Dispose of it once you stop writing to it; any published frame keeps the
  underlying GPU allocation alive until every renderer finishes copying from
- it.*/
+ it. A view that is open on the texture keeps its native objects in place
+ until it ends.*/
 pub type mln_gpu_texture = u64;
 /** A range of bytes, such as UTF-8 text.
 

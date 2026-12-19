@@ -1,7 +1,6 @@
 //! `texture.h`: reading back the pixels that a map rendered, and
 //! engine-allocated dynamic GPU textures (`mln_gpu_texture`).
 
-#[cfg(any(backend_vulkan, backend_d3d12))]
 use core::ffi::c_void;
 use std::sync::Arc;
 
@@ -440,4 +439,45 @@ pub(crate) unsafe extern "C" fn mln_gpu_texture_get_info(
         // SAFETY: the caller's contract.
         unsafe { abi::write_sized(out_info, &result) }
     })
+}
+
+/// `mln_gpu_texture_view_begin()`.
+///
+/// # Safety
+///
+/// Each pointer is null or valid for the header's use of it.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn mln_gpu_texture_view_begin(
+    texture: mln_gpu_texture,
+    out_scope: *mut *mut c_void,
+    out_diagnostic: *mut mln_diagnostic,
+) -> mln_status {
+    export!(out_diagnostic, {
+        if out_scope.is_null() {
+            return Err(Error::invalid_argument("out_scope must not be null"));
+        }
+        // The scope holds the texture, and with it its native objects, after
+        // a dispose retires the handle.
+        let scope = Arc::into_raw(TEXTURES.get(texture)?);
+        // SAFETY: non-null, and the caller's contract.
+        unsafe { out_scope.write(scope.cast_mut().cast()) };
+        Ok(())
+    })
+}
+
+/// `mln_gpu_texture_view_end()`.
+///
+/// # Safety
+///
+/// `scope` is null or a scope that `mln_gpu_texture_view_begin()` gave and
+/// no call ended yet.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn mln_gpu_texture_view_end(scope: *mut c_void) {
+    if scope.is_null() {
+        return;
+    }
+    crate::export::catch_and_log(|| {
+        // SAFETY: the caller's contract: a scope of `view_begin`, ended once.
+        drop(unsafe { Arc::from_raw(scope.cast_const().cast::<GpuTextureObject>()) });
+    });
 }

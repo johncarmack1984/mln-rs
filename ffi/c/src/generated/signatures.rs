@@ -112,6 +112,12 @@ const _: unsafe extern "C" fn(
     *mut mln_gpu_texture_info,
     *mut mln_diagnostic,
 ) -> mln_status = crate::texture::mln_gpu_texture_get_info;
+const _: unsafe extern "C" fn(
+    mln_gpu_texture,
+    *mut *mut ::core::ffi::c_void,
+    *mut mln_diagnostic,
+) -> mln_status = crate::texture::mln_gpu_texture_view_begin;
+const _: unsafe extern "C" fn(*mut ::core::ffi::c_void) = crate::texture::mln_gpu_texture_view_end;
 const _: unsafe extern "C" fn(u64, *mut mln_diagnostic) -> mln_status = crate::base::mln_handle_dispose;
 const _: unsafe extern "C" fn(
     *mut mln_library_capabilities,
