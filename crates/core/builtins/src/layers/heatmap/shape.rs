@@ -212,9 +212,11 @@ pub(crate) struct Corner {
 mln_engine::vertex_attributes!(Corner { corner => "corner": Short2 });
 
 /// X selects the start (−), end (+) or third vertex (0). A fill has
-/// Y = 0. Boundary strips use ±1 at the edge and ±2 at four sigma. They
-/// share the fill's endpoints so the rasterizer chooses the side even
-/// when the sample is exactly on an edge.
+/// Y = 0. Boundary strips use ±1 at the edge and ±2 at the strip's reach,
+/// at most four sigma, which the vertex shader shortens where the edge's
+/// tail stays below what a point kernel leaves out. They share the fill's
+/// endpoints so the rasterizer chooses the side even when the sample is
+/// exactly on an edge.
 #[rustfmt::skip]
 const POLYGON: [[i16;2];15] = [
     [-1,0], [1,0], [0,0],
@@ -228,8 +230,8 @@ const POLYGON_INDEXES: [u16;27] = [
     9,10,13, 10,11,13,  11,14,13,  11,12,14,
 ];
 
-/// The line grid steps by two sigma across the strip (Y = 3..7) and
-/// past each endpoint. The source line is already subdivided lengthwise.
+/// The line grid steps by half the strip's reach (Y = 3..7) across the
+/// strip and past each endpoint. The source line is already subdivided lengthwise.
 /// Small kernels use only the four outer corners.
 const LINE_COLUMNS: [i16; 6] = [-3, -2, -1, 1, 2, 3];
 const LINE_ROWS: [i16; 5] = [3, 4, 5, 6, 7];

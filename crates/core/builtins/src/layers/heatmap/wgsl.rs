@@ -175,6 +175,18 @@ struct VertexOutput {
     @location(1) kind: f32,
 };
 
+// How far a strip reaches from its segment, in standard deviations: to
+// where the segment's tail, at most peak * exp(-d^2 / 2) at distance d and
+// over d more past a boundary's line (the normal tail's bound), no longer
+// exceeds what a point kernel leaves out (1/16 of a color ramp step).
+// Solve d^2 = 2 ln(peak / (zero d)) with one fixed-point step.
+fn stripReach(peak: f32, mills: bool) -> f32 {
+    let zero = 1.0 / 255.0 / 16.0;
+    if (peak <= zero) { return 0.0; }
+    let d = sqrt(2.0 * log(peak / zero));
+    return min(select(d, sqrt(max(2.0 * log(peak / (zero * max(d, 1.0))), 0.0)), mills), 4.0);
+}
+
 @vertex
 fn main(in: VertexInput) -> VertexOutput {
     var out: VertexOutput;
@@ -236,11 +248,16 @@ fn main(in: VertexInput) -> VertexOutput {
         scale = mix(scale, drawable.globe_extrude_scale / radiansPerUnit, projection.projection_transition);
 #endif
         let sigma = max(radius, 1.0) * scale / 3.0;
-        var offset = (corner - sign(corner)) * 4.0;
         let isLine = corner.y >= 3.0;
-        if (isLine) { offset = vec2<f32>(corner.x - sign(corner.x), corner.y - 5.0) * 2.0; }
+        let len = length(delta) / sigma;
+        // A strip reaches as far across as past its ends, by its density
+        // alone: the tails of collinear short edges add up to a long edge's.
+        let peak = max(density, 0.0) * select(0.3989422804014327, 1.0, isLine);
+        let reach = stripReach(peak, !isLine);
+        var offset = (corner - sign(corner)) * reach;
+        if (isLine) { offset = vec2<f32>(corner.x - sign(corner.x), corner.y - 5.0) * (0.5 * reach); }
         shift = (axis * offset.x + vec2<f32>(-axis.y, axis.x) * offset.y) * (max(radius, 1.0) / 3.0);
-        let ends = max(sign(vec2<f32>(corner.x, -corner.x)), vec2<f32>(0.0, 0.0)) * (length(delta) / sigma);
+        let ends = max(sign(vec2<f32>(corner.x, -corner.x)), vec2<f32>(0.0, 0.0)) * len;
         out.edge = vec4<f32>(ends + vec2<f32>(offset.x, -offset.x), offset.y, density);
         if (!isLine) {
             out.edge.z = abs(offset.y);

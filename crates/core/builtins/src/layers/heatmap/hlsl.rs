@@ -163,6 +163,18 @@ struct Varyings {
 };
 ",
     vertex: &[r"
+// How far a strip reaches from its segment, in standard deviations: to
+// where the segment's tail, at most peak * exp(-d^2 / 2) at distance d and
+// over d more past a boundary's line (the normal tail's bound), no longer
+// exceeds what a point kernel leaves out (1/16 of a color ramp step).
+// Solve d^2 = 2 ln(peak / (zero d)) with one fixed-point step.
+float stripReach(float peak, bool mills) {
+    float zero = 1.0 / 255.0 / 16.0;
+    if (peak <= zero) { return 0.0; }
+    float d = sqrt(2.0 * log(peak / zero));
+    return min(mills ? sqrt(max(2.0 * log(peak / (zero * max(d, 1.0))), 0.0)) : d, 4.0);
+}
+
 Varyings main(VertexInput input) {
     Varyings output = (Varyings)0;
 #ifdef HAS_UNIFORM_u_weight
@@ -221,11 +233,16 @@ Varyings main(VertexInput input) {
         scale = lerp(scale, drawableVector[ubo_index].globe_extrude_scale / radiansPerUnit, MLN_PROJECTION.projection_transition);
 #endif
         float sigma = max(radius, 1.0) * scale / 3.0;
-        float2 offset = (corner - sign(corner)) * 4.0;
         bool isLine = corner.y >= 3.0;
-        if (isLine) { offset = float2(corner.x - sign(corner.x), corner.y - 5.0) * 2.0; }
+        float len = length(delta) / sigma;
+        // A strip reaches as far across as past its ends, by its density
+        // alone: the tails of collinear short edges add up to a long edge's.
+        float peak = max(density, 0.0) * (isLine ? 1.0 : 0.3989422804014327);
+        float reach = stripReach(peak, !isLine);
+        float2 offset = (corner - sign(corner)) * reach;
+        if (isLine) { offset = float2(corner.x - sign(corner.x), corner.y - 5.0) * (0.5 * reach); }
         shift = (axis * offset.x + float2(-axis.y, axis.x) * offset.y) * (max(radius, 1.0) / 3.0);
-        float2 ends = max(sign(float2(corner.x, -corner.x)), float2(0.0, 0.0)) * (length(delta) / sigma);
+        float2 ends = max(sign(float2(corner.x, -corner.x)), float2(0.0, 0.0)) * len;
         output.edge = float4(ends + float2(offset.x, -offset.x), offset.y, density);
         if (!isLine) {
             output.edge.z = abs(offset.y);

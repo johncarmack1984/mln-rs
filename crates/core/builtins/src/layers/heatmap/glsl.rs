@@ -199,6 +199,18 @@ pub(crate) const HEATMAP_SHAPE: GlslSource = GlslSource {
     vertex: r"
 MLN_LOC(0) out highp vec4 v_edge;
 MLN_LOC(1) out highp float v_kind;
+// How far a strip reaches from its segment, in standard deviations: to
+// where the segment's tail, at most peak * exp(-d^2 / 2) at distance d and
+// over d more past a boundary's line (the normal tail's bound), no longer
+// exceeds what a point kernel leaves out (1/16 of a color ramp step).
+// Solve d^2 = 2 ln(peak / (zero d)) with one fixed-point step.
+highp float stripReach(highp float peak, bool mills) {
+    highp float zero = 1.0 / 255.0 / 16.0;
+    if (peak <= zero) { return 0.0; }
+    highp float d = sqrt(2.0 * log(peak / zero));
+    return min(mills ? sqrt(max(2.0 * log(peak / (zero * max(d, 1.0))), 0.0)) : d, 4.0);
+}
+
 void main() {
     highp float weight;
 #if defined(HAS_UNIFORM_u_weight)
@@ -258,11 +270,16 @@ void main() {
         scale = mix(scale, MLN_ELEM(drawableVector).globe_extrude_scale / radiansPerUnit, MLN_PROJECTION.projection_transition);
 #endif
         highp float sigma = max(radius, 1.0) * scale / 3.0;
-        highp vec2 offset = (corner - sign(corner)) * 4.0;
         bool isLine = corner.y >= 3.0;
-        if (isLine) { offset = vec2(corner.x - sign(corner.x), corner.y - 5.0) * 2.0; }
+        highp float len = length(delta) / sigma;
+        // A strip reaches as far across as past its ends, by its density
+        // alone: the tails of collinear short edges add up to a long edge's.
+        highp float peak = max(density, 0.0) * (isLine ? 1.0 : 0.3989422804014327);
+        highp float reach = stripReach(peak, !isLine);
+        highp vec2 offset = (corner - sign(corner)) * reach;
+        if (isLine) { offset = vec2(corner.x - sign(corner.x), corner.y - 5.0) * (0.5 * reach); }
         shift = (axis * offset.x + vec2(-axis.y, axis.x) * offset.y) * (max(radius, 1.0) / 3.0);
-        highp vec2 ends = max(sign(vec2(corner.x, -corner.x)), vec2(0.0, 0.0)) * (length(delta) / sigma);
+        highp vec2 ends = max(sign(vec2(corner.x, -corner.x)), vec2(0.0, 0.0)) * len;
         v_edge = vec4(ends + vec2(offset.x, -offset.x), offset.y, density);
         if (!isLine) {
             v_edge.z = abs(offset.y);
