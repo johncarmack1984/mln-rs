@@ -77,6 +77,7 @@ pub(super) fn update_parameters(style: Arc<Style>, view: View, mode: MapMode) ->
         image_frames: Arc::default(),
         image_source_frames: Arc::default(),
         host_expression_epochs: Arc::default(),
+        clear_color: mln_style::color::Color::default(),
     }
 }
 

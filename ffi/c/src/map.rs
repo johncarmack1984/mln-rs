@@ -23,12 +23,12 @@ use crate::generated::types::{
     MLN_MAP_CREATE_OPTION_EVENT_MASK, MLN_MAP_CREATE_OPTION_LOCAL_IDEOGRAPHS_ENABLED,
     MLN_MAP_CREATE_OPTION_SYSTEM_FONTS_ENABLED, MLN_MAP_CREATE_OPTION_TERRAIN_DRAPE_MEMORY_LIMIT,
     MLN_MAP_CREATE_OPTION_TERRAIN_SKIRT_LENGTH, MLN_MAP_CREATE_OPTION_TILE_CACHE_ENABLED, MLN_MAP_MODE_CONTINUOUS,
-    MLN_MAP_MODE_STATIC, MLN_MAP_MODE_TILE, MLN_MAP_OPTION_ENABLE_PLACEMENT_TRANSITIONS, MLN_MAP_OPTION_EVENT_MASK,
-    MLN_MAP_OPTION_TRANSITION_EASING, MLN_TERRAIN_SKIRT_LENGTH_AUTO, MLN_TERRAIN_SKIRT_LENGTH_NONE, mln_buffer_view,
-    mln_camera_settings, mln_completion, mln_diagnostic, mln_feature_state_selector, mln_free_camera,
-    mln_json_document, mln_lat_lng_bounds, mln_logical_extent, mln_map, mln_map_create_options, mln_map_options,
-    mln_map_snapshot, mln_map_tile_settings, mln_map_transition_settings, mln_quaternion, mln_runtime,
-    mln_runtime_event_flags, mln_status, mln_unit_bezier, mln_vec3,
+    MLN_MAP_MODE_STATIC, MLN_MAP_MODE_TILE, MLN_MAP_OPTION_CLEAR_COLOR, MLN_MAP_OPTION_ENABLE_PLACEMENT_TRANSITIONS,
+    MLN_MAP_OPTION_EVENT_MASK, MLN_MAP_OPTION_TRANSITION_EASING, MLN_TERRAIN_SKIRT_LENGTH_AUTO,
+    MLN_TERRAIN_SKIRT_LENGTH_NONE, mln_buffer_view, mln_camera_settings, mln_color, mln_completion, mln_diagnostic,
+    mln_feature_state_selector, mln_free_camera, mln_json_document, mln_lat_lng_bounds, mln_logical_extent, mln_map,
+    mln_map_create_options, mln_map_options, mln_map_snapshot, mln_map_tile_settings, mln_map_transition_settings,
+    mln_quaternion, mln_runtime, mln_runtime_event_flags, mln_status, mln_unit_bezier, mln_vec3,
 };
 use crate::handles::{self, HandleKind, HandleTable};
 use crate::runtime::{self, MapHandles};
@@ -402,6 +402,10 @@ fn from_snapshot(snapshot: &MapSnapshot, event_mask: mln_runtime_event_flags) ->
             enable_placement_transitions: snapshot.host_transition.placement_transitions,
         },
         north_direction: view::from_north_direction(snapshot.north_direction),
+        clear_color: {
+            let [r, g, b, a] = snapshot.clear_color.to_srgb();
+            mln_color { r, g, b, a }
+        },
     }
 }
 
@@ -523,6 +527,10 @@ unsafe fn map_settings(options: *const mln_map_options) -> Result<MapSettings, E
             .read(MLN_MAP_OPTION_TRANSITION_EASING, &raw const (*options).transition_easing)
             .map(|easing| abi::unit_bezier(easing, "transition_easing"))
             .transpose()?;
+        let clear_color = fields
+            .read(MLN_MAP_OPTION_CLEAR_COLOR, &raw const (*options).clear_color)
+            .map(|color| abi::color(color, "clear_color"))
+            .transpose()?;
         Ok(MapSettings {
             map: ::mln_engine::map::MapSettings {
                 viewport: camera::viewport_options(fields, options)?,
@@ -533,6 +541,7 @@ unsafe fn map_settings(options: *const mln_map_options) -> Result<MapSettings, E
                     MLN_MAP_OPTION_ENABLE_PLACEMENT_TRANSITIONS,
                     &raw const (*options).enable_placement_transitions,
                 ),
+                clear_color,
             },
             event_mask,
         })
@@ -1016,6 +1025,7 @@ pub(crate) mod tests {
         unread.detents.bearing.snap_tolerance = -1.0;
         unread.momentum.pan.model = 99;
         unread.transition_easing.x1 = 2.0;
+        unread.clear_color = mln_color { r: f32::NAN, g: 2.0, b: -1.0, a: 2.0 };
         unread.padding.top = -1.0;
         unread.padding_keep = 99;
         unread.camera_projection = mln_camera_projection {
@@ -1027,7 +1037,7 @@ pub(crate) mod tests {
         // SAFETY: a local struct whose members are all initialized.
         assert_eq!(unsafe { map_settings(&raw const unread) }.unwrap(), MapSettings::default());
 
-        let cases: [(_, fn(&mut mln_map_options), _); 14] = [
+        let cases: [(_, fn(&mut mln_map_options), _); 15] = [
             (MLN_MAP_OPTION_PADDING, |o| o.padding.left = f64::NAN, "padding values must be finite"),
             (MLN_MAP_OPTION_PADDING_KEEP, |o| o.padding_keep = 9, "padding_keep is invalid"),
             (MLN_MAP_OPTION_NOTCHES, |o| o.notches.zoom.notch_count = usize::MAX, "too many notches"),
@@ -1062,6 +1072,7 @@ pub(crate) mod tests {
             ),
             (MLN_MAP_OPTION_EVENT_MASK, |o| o.event_mask = 1 << 31, "event mask contains unknown bits"),
             (MLN_MAP_OPTION_TRANSITION_EASING, |o| o.transition_easing.x2 = 1.5, "transition_easing"),
+            (MLN_MAP_OPTION_CLEAR_COLOR, |o| o.clear_color.a = 1.5, "clear_color"),
             (
                 MLN_MAP_OPTION_CAMERA_PROJECTION,
                 |o| {
@@ -1101,6 +1112,12 @@ pub(crate) mod tests {
         let viewport = unsafe { map_settings(&raw const padding) }.unwrap().map.viewport;
         assert_eq!(viewport.padding, Some(EdgeInsets::new(0.0, 0.0, 300.0, 0.0)));
         assert_eq!(viewport.padding_keep, PaddingKeep::Picture);
+
+        let mut clear = settings_options(MLN_MAP_OPTION_CLEAR_COLOR);
+        clear.clear_color = mln_color { r: 0.25, g: 0.5, b: 0.75, a: 1.0 };
+        // SAFETY: a local struct whose members are all initialized.
+        let settings = unsafe { map_settings(&raw const clear) }.unwrap();
+        assert_eq!(settings.map.clear_color, Some(mln_style::color::Color::rgba(0.25, 0.5, 0.75, 1.0)));
     }
 
     /// `MLN_MOMENTUM_MODEL_NONE` ignores `data`, `min_speed`, `max_speed`, and

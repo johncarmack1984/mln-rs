@@ -1262,6 +1262,16 @@ pub struct mln_unit_bezier {
     pub x2: f64,
     pub y2: f64,
 }
+/** A straight (non-premultiplied) sRGB color. Each channel is finite and in
+ `[0, 1]`. Zeroed is transparent.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_color {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
 /// The camera finished the change.
 pub const MLN_CAMERA_TRANSITION_OUTCOME_COMPLETED: mln_camera_transition_outcome = 0;
 /** mln_map_cancel_camera_transitions(), a gesture that a gesture recognizer
@@ -2204,6 +2214,9 @@ pub const MLN_MAP_OPTION_NOTCHES: mln_map_option_field = 16777216;
 /** Removes the area that limits the camera's center. It can't be combined
  with MLN_MAP_OPTION_BOUNDS.*/
 pub const MLN_MAP_OPTION_MOMENTUM: mln_map_option_field = 33554432;
+/** Removes the area that limits the camera's center. It can't be combined
+ with MLN_MAP_OPTION_BOUNDS.*/
+pub const MLN_MAP_OPTION_CLEAR_COLOR: mln_map_option_field = 67108864;
 /// The fields that mln_map_options sets.
 pub type mln_map_option_field = u32;
 /// A set of mln_map_option_field bits.
@@ -2293,6 +2306,9 @@ pub struct mln_map_options {
     pub notches: mln_camera_notches,
     /// Post-release glide rules per axis.
     pub momentum: mln_camera_momentum,
+    /** The color the frame clears to before drawing the sky and layers, such as
+ behind the globe or past the horizon. Transparent by default.*/
+    pub clear_color: mln_color,
 }
 /** How a map runs its style's transitions.
 
@@ -2360,6 +2376,8 @@ pub struct mln_map_snapshot {
     /** Where true geographic North points on screen at the camera's center,
  ignoring pitch perspective.*/
     pub north_direction: mln_north_direction,
+    /// The color the frame clears to before drawing the sky and layers.
+    pub clear_color: mln_color,
 }
 /// A map's camera, with the snapshot generation that it matches.
 #[repr(C)]

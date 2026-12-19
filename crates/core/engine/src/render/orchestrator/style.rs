@@ -664,7 +664,8 @@ impl RenderOrchestrator {
                 // backdrop, over terrain it drapes, and routed it draws
                 // into a shared target, so it stays a layer. Past the
                 // horizon the frame stays clear, so it covers only the
-                // ground there.
+                // ground there. A translucent background over a non-transparent
+                // clear color also stays a layer so it blends over the clear.
                 if self.background_layer_as_color
                     && !self.routing.routes(index)
                     && frame.sky.is_none()
@@ -673,6 +674,7 @@ impl RenderOrchestrator {
                     && !frame.terrain
                     && layers.first().is_some_and(|first| Arc::ptr_eq(style, first.style()))
                     && let Some(solid_background) = layer.base().evaluation.solid
+                    && (frame.background_color.alpha() == 0.0 || solid_background.alpha() >= 1.0)
                 {
                     frame.background_color = solid_background;
                     continue; // This layer is shown with background color,

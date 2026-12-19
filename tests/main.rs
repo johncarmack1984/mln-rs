@@ -8,6 +8,8 @@ mod support;
 // jobs select only this module from `mln-rs::integration`.
 mod backend;
 
+// The map's clear color behind uncovered pixels, translucent backgrounds, and globes.
+mod clear_color;
 // The tiles of a source that are empty or that its tileset doesn't have.
 mod empty_tiles;
 mod feature_state;

@@ -281,6 +281,7 @@ impl RenderOrchestrator {
     pub(crate) fn update(&mut self, update_parameters: &Arc<UpdateParameters>) -> Option<Frame> {
         let mut frame =
             Frame::new(&update_parameters.view, update_parameters.camera_moving, update_parameters.time_point);
+        frame.background_color = update_parameters.clear_color;
         frame.transform.tile_projections = std::mem::take(&mut self.tile_projections);
         let mut clock = self.advance_clock(update_parameters);
         let style = &update_parameters.style;

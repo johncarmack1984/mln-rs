@@ -3,6 +3,7 @@
 
 use glam::{DQuat, DVec3};
 use mln_style::HostTransitionSettings;
+use mln_style::color::Color;
 use mln_style::crs::NorthDirection;
 use mln_style::geo::LatLngBounds;
 
@@ -39,6 +40,8 @@ pub struct MapSnapshot {
     /// [`Map::set_host_transition_settings`](crate::map::Map::set_host_transition_settings)
     /// sets them.
     pub host_transition: HostTransitionSettings,
+    /// The color the frame clears to before drawing sky and layers.
+    pub clear_color: Color,
 }
 
 /// How a map picks the tiles to load.

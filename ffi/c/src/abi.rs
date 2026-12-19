@@ -5,10 +5,11 @@
 use core::ops::RangeInclusive;
 use core::time::Duration;
 
+use mln_style::color::Color;
 use mln_style::expression::CubicBezierInterpolator;
 
 use crate::error::Error;
-use crate::generated::types::mln_unit_bezier;
+use crate::generated::types::{mln_color, mln_unit_bezier};
 
 /// A header struct that starts with a `uint32_t size`.
 ///
@@ -223,6 +224,16 @@ pub(crate) fn unit_bezier(bezier: mln_unit_bezier, name: &str) -> Result<CubicBe
     })
 }
 
+/// A straight sRGB color whose channels are finite and in `[0, 1]`.
+pub(crate) fn color(color: mln_color, name: &str) -> Result<Color, Error> {
+    let [r, g, b, a] = [color.r, color.g, color.b, color.a];
+    if [r, g, b, a].into_iter().all(|c| c.is_finite() && (0.0..=1.0).contains(&c)) {
+        Ok(Color::rgba(r, g, b, a))
+    } else {
+        Err(Error::invalid_argument(format!("{name} channels must be finite and within [0, 1]")))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -320,6 +331,21 @@ mod tests {
             mln_unit_bezier { y2: f64::INFINITY, ..valid },
         ] {
             assert!(unit_bezier(bad, "easing").is_err());
+        }
+    }
+
+    #[test]
+    fn colors_check_finite_and_unit_bounds() {
+        let valid = mln_color { r: 0.25, g: 0.5, b: 0.75, a: 1.0 };
+        assert_eq!(color(valid, "clear_color").unwrap(), Color::rgba(0.25, 0.5, 0.75, 1.0));
+        assert_eq!(color(mln_color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }, "clear_color").unwrap(), Color::default());
+        for bad in [
+            mln_color { r: -0.1, ..valid },
+            mln_color { g: 1.1, ..valid },
+            mln_color { b: f32::NAN, ..valid },
+            mln_color { a: f32::INFINITY, ..valid },
+        ] {
+            assert!(color(bad, "clear_color").is_err());
         }
     }
 }

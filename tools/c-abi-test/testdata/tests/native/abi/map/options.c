@@ -522,6 +522,16 @@ static void options_easing_past_the_unit_square(void* descriptor) {
   options->fields = MLN_MAP_OPTION_TRANSITION_EASING;
   options->transition_easing = (mln_unit_bezier){1.5, 0.0, 0.5, 1.0};
 }
+static void options_clear_color_out_of_range(void* descriptor) {
+  mln_map_options* options = descriptor;
+  options->fields = MLN_MAP_OPTION_CLEAR_COLOR;
+  options->clear_color = (mln_color){0.25f, 0.5f, 1.5f, 1.0f};
+}
+static void options_nan_clear_color(void* descriptor) {
+  mln_map_options* options = descriptor;
+  options->fields = MLN_MAP_OPTION_CLEAR_COLOR;
+  options->clear_color = (mln_color){NAN, 0.0f, 0.0f, 1.0f};
+}
 static void options_unknown_pitch_limit_kind(void* descriptor) {
   mln_map_options* options = descriptor;
   options->fields = MLN_MAP_OPTION_MAX_PITCH;
@@ -640,6 +650,10 @@ static const mln_test_validation_case options_cases[] = {
    "unknown bits"},
   {"easing past the unit square", options_easing_past_the_unit_square,
    MLN_STATUS_INVALID_ARGUMENT, "transition_easing"},
+  {"clear color out of range", options_clear_color_out_of_range,
+   MLN_STATUS_INVALID_ARGUMENT, "clear_color"},
+  {"NaN clear color", options_nan_clear_color, MLN_STATUS_INVALID_ARGUMENT,
+   "clear_color"},
   {"unknown pitch limit kind", options_unknown_pitch_limit_kind,
    MLN_STATUS_INVALID_ARGUMENT, "max_pitch kind"},
   {"inverted pitch curve zooms", options_inverted_pitch_curve_zooms,
@@ -1001,6 +1015,51 @@ static void transition_settings_read_back_and_outlast_a_style_load(void) {
   mln_test_destroy_runtime(runtime);
 }
 
+// The clear color is the map's, defaults to transparent, and outlasts a style
+// load and unrelated option changes.
+static void clear_color_reads_back_and_outlasts_a_style_load(void) {
+  mln_runtime runtime = mln_test_create_runtime();
+  mln_map map = mln_test_create_map(runtime);
+  mln_map_snapshot snapshot = read_snapshot(map);
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, snapshot.clear_color.r);
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, snapshot.clear_color.g);
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, snapshot.clear_color.b);
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, snapshot.clear_color.a);
+
+  const mln_map_options clear = {
+    .size = sizeof(mln_map_options),
+    .fields = MLN_MAP_OPTION_CLEAR_COLOR,
+    .clear_color = {.r = 0.25f, .g = 0.5f, .b = 0.75f, .a = 1.0f},
+  };
+  MLN_TEST_AWAIT_OK(
+    mln_map_set_options(map, &clear, &completion.descriptor, NULL)
+  );
+  mln_test_load_style_and_wait(map, mln_test_empty_style_json);
+  snapshot = read_snapshot(map);
+  TEST_ASSERT_EQUAL_FLOAT(0.25f, snapshot.clear_color.r);
+  TEST_ASSERT_EQUAL_FLOAT(0.5f, snapshot.clear_color.g);
+  TEST_ASSERT_EQUAL_FLOAT(0.75f, snapshot.clear_color.b);
+  TEST_ASSERT_EQUAL_FLOAT(1.0f, snapshot.clear_color.a);
+
+  // Unrelated option changes keep the clear color.
+  const mln_map_options unrelated = {
+    .size = sizeof(mln_map_options),
+    .fields = MLN_MAP_OPTION_ENABLE_PLACEMENT_TRANSITIONS,
+    .enable_placement_transitions = false,
+  };
+  MLN_TEST_AWAIT_OK(
+    mln_map_set_options(map, &unrelated, &completion.descriptor, NULL)
+  );
+  snapshot = read_snapshot(map);
+  TEST_ASSERT_EQUAL_FLOAT(0.25f, snapshot.clear_color.r);
+  TEST_ASSERT_EQUAL_FLOAT(0.5f, snapshot.clear_color.g);
+  TEST_ASSERT_EQUAL_FLOAT(0.75f, snapshot.clear_color.b);
+  TEST_ASSERT_EQUAL_FLOAT(1.0f, snapshot.clear_color.a);
+
+  mln_test_destroy_map(map);
+  mln_test_destroy_runtime(runtime);
+}
+
 static void resizes_apply_in_order_and_the_last_sets_the_extent(void) {
   mln_runtime runtime = mln_test_create_runtime();
   mln_map map = mln_test_create_map(runtime);
@@ -1126,6 +1185,7 @@ MLN_TEST_GROUP {
   RUN_TEST(a_padding_change_keeps_the_center_or_the_picture);
   RUN_TEST(map_extent_snapshot_tracks_resize_and_scale_factor);
   RUN_TEST(transition_settings_read_back_and_outlast_a_style_load);
+  RUN_TEST(clear_color_reads_back_and_outlasts_a_style_load);
   RUN_TEST(resizes_apply_in_order_and_the_last_sets_the_extent);
   RUN_TEST(generations_increase_across_submitting_threads);
 }

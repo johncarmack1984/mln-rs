@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use geo_types::Geometry;
+use mln_style::color::Color;
 use mln_style::conversion::Convertible;
 use mln_style::error::Error;
 use mln_style::geo::{LatLng, LatLngBounds, WrapMode};
@@ -131,6 +132,8 @@ pub struct Map {
     camera_mutated: bool,
     /// How the map picks the tiles to load, as its snapshot reports it.
     tile: TileSettings,
+    /// The color the frame clears to before drawing sky and layers.
+    clear_color: Color,
     loading: bool,
     renderer_fully_loaded: bool,
     /// When the last frame said the map changes next on its own, until an
@@ -301,6 +304,7 @@ impl Map {
                 lod_zoom_tolerance: crate::tile_store::DEFAULT_ZOOM_TOLERANCE,
                 lod_zoom_shift: 0.0,
             },
+            clear_color: Color::default(),
             loading: false,
             renderer_fully_loaded: false,
             repaint_at: None,
@@ -881,6 +885,7 @@ impl Map {
             image_frames: Arc::clone(&self.image_frames),
             image_source_frames: Arc::clone(&self.image_source_frames),
             host_expression_epochs: Arc::clone(&self.host_expression_epochs),
+            clear_color: self.clear_color,
         };
 
         self.updates.publish(Arc::new(params));
@@ -2055,6 +2060,24 @@ impl Map {
         }
     }
 
+    // MARK: - Clear color
+
+    /// The color the frame clears to before drawing sky and layers.
+    /// Transparent black by default.
+    #[must_use]
+    pub fn clear_color(&self) -> Color {
+        self.clear_color
+    }
+
+    /// Sets the color the frame clears to before drawing sky and layers.
+    /// Publishes an update when it changes.
+    pub fn set_clear_color(&mut self, color: Color) {
+        if self.clear_color != color {
+            self.clear_color = color;
+            self.on_update();
+        }
+    }
+
     // MARK: - Projection
 
     /// Where `lat_lng` lands on screen, in the copy of the world nearest the
@@ -2239,6 +2262,7 @@ impl Map {
             globe_rendering: state.view().is_globe(),
             north_direction: state.view().north_direction(),
             host_transition: self.style.host_transition_settings(),
+            clear_color: self.clear_color,
         }
     }
 
@@ -2282,6 +2306,8 @@ pub struct MapSettings {
     pub transition_easing: Option<mln_style::expression::CubicBezierInterpolator>,
     /// Whether symbols fade in and out as their placements change.
     pub placement_transitions: Option<bool>,
+    /// The color the frame clears to before drawing sky and layers.
+    pub clear_color: Option<Color>,
 }
 
 /// Summary of one layer in a map's style, returned by [`Map::layer_infos`].
@@ -2327,6 +2353,9 @@ impl Map {
                 easing: settings.transition_easing.or(current.easing),
                 placement_transitions: settings.placement_transitions.unwrap_or(current.placement_transitions),
             });
+        }
+        if let Some(color) = settings.clear_color {
+            self.set_clear_color(color);
         }
         Ok(())
     }

@@ -175,5 +175,6 @@ fn update(style: &Style, state: &TransformState) -> UpdateParameters {
         tile_lod_zoom_tolerance: mln_engine::tile_store::DEFAULT_ZOOM_TOLERANCE,
         tile_lod_zoom_shift: 0.0,
         subdivision_granularity: style.projection().subdivision_granularity(),
+        clear_color: mln_style::color::Color::default(),
     }
 }

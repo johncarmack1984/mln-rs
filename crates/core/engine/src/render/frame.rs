@@ -26,8 +26,8 @@ pub(crate) struct Frame {
     /// don't draw onto, and under which the other 2D layers draw without
     /// depth.
     pub(crate) terrain: bool,
-    /// What the frame clears to: transparent black unless the style's
-    /// bottom layer is a solid background.
+    /// What the frame clears to: the map's clear color, or the style's
+    /// bottom solid background layer when it replaces the clear.
     pub(crate) background_color: Color,
     pub(crate) symbol_fade_change: f32,
     /// [`Repaint::Now`] while a transition or a fade still runs, which the

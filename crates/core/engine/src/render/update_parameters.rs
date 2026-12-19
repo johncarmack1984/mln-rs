@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use mln_style::Style;
 use mln_style::collections::VecMap;
+use mln_style::color::Color;
 use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
 use mln_style::time::Instant;
 
@@ -122,6 +123,8 @@ pub struct UpdateParameters {
     pub subdivision_granularity: SubdivisionGranularitySetting,
     /// Invalidation epochs for `Dependency::HOST` expression functions.
     pub host_expression_epochs: Arc<HostExpressionEpochs>,
+    /// The color the main render pass clears to before drawing sky and layers.
+    pub clear_color: Color,
 }
 
 // The map and a renderer on another thread share an update.
