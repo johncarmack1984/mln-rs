@@ -83,7 +83,7 @@ impl HeatmapBucket {
             result.paint_property_binders = paint(layer, binders, &indexes)?;
         }
         for shape in &self.shapes {
-            if matches!(shape.shape, Shape::Boundary) {
+            if matches!(shape.shape, Shape::Boundary | Shape::Fold) {
                 continue;
             }
             let Some(binders) = shape.binders.get(layer) else { continue };

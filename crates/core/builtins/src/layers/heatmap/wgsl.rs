@@ -208,6 +208,9 @@ fn main(in: VertexInput) -> VertexOutput {
     let endPos = vec2<f32>(in.end_pos);
     let pos = select(select(vec2<f32>(in.third_pos), endPos, corner.x > 0.0), startPos, corner.x < 0.0);
 #ifdef TERRAIN
+    // The strip of an edge between two triangles stands for both of theirs,
+    // which cancel unless the triangles fold onto each other on the screen.
+    let interior = any(in.neighbor_pos != in.third_pos);
     let ele = select(select(in.ground_height.z, in.ground_height.y, corner.x > 0.0), in.ground_height.x, corner.x < 0.0);
 #else
     let ele = 0.0;
@@ -223,9 +226,10 @@ fn main(in: VertexInput) -> VertexOutput {
         var delta = endPos - startPos;
         var side = sign(corner.y);
 #ifdef TERRAIN
+        var fold = false;
         // Express the projected slope in the horizontal plane of the kernel.
         // Otherwise the strip can fold over itself on a steep descent.
-        if (in.ground_height.x != in.ground_height.y || in.ground_height.x != in.ground_height.z) {
+        if (in.ground_height.x != in.ground_height.y || in.ground_height.x != in.ground_height.z || in.ground_height.x != in.ground_height.w) {
             let p = projectTileWithElevation(startPos, in.ground_height.x, projection);
             let q = projectTileWithElevation(endPos, in.ground_height.y, projection);
             let px = projectTileWithElevation(startPos + vec2<f32>(16.0, 0.0), in.ground_height.x, projection);
@@ -239,9 +243,19 @@ fn main(in: VertexInput) -> VertexOutput {
                 if (abs(corner.y) < 3.0) {
                     let r = projectTileWithElevation(vec2<f32>(in.third_pos), in.ground_height.z, projection);
                     let other = r.xy * p.w - p.xy * r.w;
-                    side *= sign((d.x * other.y - d.y * other.x) * det);
+                    let turn = d.x * other.y - d.y * other.x;
+                    side *= sign(turn * det);
+                    if (interior) {
+                        let n = projectTileWithElevation(vec2<f32>(in.neighbor_pos), in.ground_height.w, projection);
+                        let across = n.xy * p.w - p.xy * n.w;
+                        fold = turn * (d.x * across.y - d.y * across.x) > 0.0;
+                    }
                 }
             }
+        }
+        if (interior && !fold) {
+            out.position = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+            return out;
         }
 #endif
         let axis = normalize(delta);
@@ -270,7 +284,11 @@ fn main(in: VertexInput) -> VertexOutput {
         out.edge = vec4<f32>(ends + vec2<f32>(offset.x, -offset.x), offset.y, density);
         if (!isLine) {
             out.edge.z = abs(offset.y);
+#ifdef TERRAIN
+            out.edge.w = -side * density * select(1.0, 2.0, interior);
+#else
             out.edge.w = -side * density;
+#endif
         }
     }
     let flatPos = pos + shift * drawable.extrude_scale;

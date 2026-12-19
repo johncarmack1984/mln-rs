@@ -231,6 +231,9 @@ void main() {
     highp vec2 endPos = vec2(a_end_pos);
     highp vec2 pos = corner.x < 0.0 ? startPos : (corner.x > 0.0 ? endPos : vec2(a_third_pos));
 #ifdef TERRAIN
+    // The strip of an edge between two triangles stands for both of theirs,
+    // which cancel unless the triangles fold onto each other on the screen.
+    bool interior = any(notEqual(a_neighbor_pos, a_third_pos));
     highp float ele = corner.x < 0.0 ? a_ground_height.x : (corner.x > 0.0 ? a_ground_height.y : a_ground_height.z);
 #else
     highp float ele = 0.0;
@@ -245,9 +248,10 @@ void main() {
         highp vec2 delta = endPos - startPos;
         highp float side = sign(corner.y);
 #ifdef TERRAIN
+        bool fold = false;
         // Express the projected slope in the horizontal plane of the kernel.
         // Otherwise the strip can fold over itself on a steep descent.
-        if (a_ground_height.x != a_ground_height.y || a_ground_height.x != a_ground_height.z) {
+        if (a_ground_height.x != a_ground_height.y || a_ground_height.x != a_ground_height.z || a_ground_height.x != a_ground_height.w) {
             highp vec4 p = projectTileWithElevation(startPos, a_ground_height.x);
             highp vec4 q = projectTileWithElevation(endPos, a_ground_height.y);
             highp vec4 px = projectTileWithElevation(startPos + vec2(16.0, 0.0), a_ground_height.x);
@@ -261,9 +265,19 @@ void main() {
                 if (abs(corner.y) < 3.0) {
                     highp vec4 r = projectTileWithElevation(vec2(a_third_pos), a_ground_height.z);
                     highp vec2 other = r.xy * p.w - p.xy * r.w;
-                    side *= sign((d.x * other.y - d.y * other.x) * det);
+                    highp float turn = d.x * other.y - d.y * other.x;
+                    side *= sign(turn * det);
+                    if (interior) {
+                        highp vec4 n = projectTileWithElevation(vec2(a_neighbor_pos), a_ground_height.w);
+                        highp vec2 across = n.xy * p.w - p.xy * n.w;
+                        fold = turn * (d.x * across.y - d.y * across.x) > 0.0;
+                    }
                 }
             }
+        }
+        if (interior && !fold) {
+            gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
+            return;
         }
 #endif
         highp vec2 axis = normalize(delta);
@@ -292,7 +306,11 @@ void main() {
         v_edge = vec4(ends + vec2(offset.x, -offset.x), offset.y, density);
         if (!isLine) {
             v_edge.z = abs(offset.y);
+#ifdef TERRAIN
+            v_edge.w = -side * density * (interior ? 2.0 : 1.0);
+#else
             v_edge.w = -side * density;
+#endif
         }
     }
     highp vec2 flatPos = pos + shift * MLN_ELEM(drawableVector).extrude_scale;

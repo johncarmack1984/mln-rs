@@ -194,6 +194,9 @@ Varyings main(VertexInput input) {
     float2 endPos = float2(input.a_end_pos);
     float2 pos = corner.x < 0.0 ? startPos : (corner.x > 0.0 ? endPos : float2(input.a_third_pos));
 #ifdef TERRAIN
+    // The strip of an edge between two triangles stands for both of theirs,
+    // which cancel unless the triangles fold onto each other on the screen.
+    bool interior = any(input.a_neighbor_pos != input.a_third_pos);
     float ele = corner.x < 0.0 ? input.a_ground_height.x : (corner.x > 0.0 ? input.a_ground_height.y : input.a_ground_height.z);
 #else
     float ele = 0.0;
@@ -208,9 +211,10 @@ Varyings main(VertexInput input) {
         float2 delta = endPos - startPos;
         float side = sign(corner.y);
 #ifdef TERRAIN
+        bool fold = false;
         // Express the projected slope in the horizontal plane of the kernel.
         // Otherwise the strip can fold over itself on a steep descent.
-        if (input.a_ground_height.x != input.a_ground_height.y || input.a_ground_height.x != input.a_ground_height.z) {
+        if (input.a_ground_height.x != input.a_ground_height.y || input.a_ground_height.x != input.a_ground_height.z || input.a_ground_height.x != input.a_ground_height.w) {
             float4 p = projectTileWithElevation(startPos, input.a_ground_height.x);
             float4 q = projectTileWithElevation(endPos, input.a_ground_height.y);
             float4 px = projectTileWithElevation(startPos + float2(16.0, 0.0), input.a_ground_height.x);
@@ -224,9 +228,19 @@ Varyings main(VertexInput input) {
                 if (abs(corner.y) < 3.0) {
                     float4 r = projectTileWithElevation(float2(input.a_third_pos), input.a_ground_height.z);
                     float2 other = r.xy * p.w - p.xy * r.w;
-                    side *= sign((d.x * other.y - d.y * other.x) * det);
+                    float turn = d.x * other.y - d.y * other.x;
+                    side *= sign(turn * det);
+                    if (interior) {
+                        float4 n = projectTileWithElevation(float2(input.a_neighbor_pos), input.a_ground_height.w);
+                        float2 across = n.xy * p.w - p.xy * n.w;
+                        fold = turn * (d.x * across.y - d.y * across.x) > 0.0;
+                    }
                 }
             }
+        }
+        if (interior && !fold) {
+            output.position = float4(2.0, 2.0, 0.0, 1.0);
+            return output;
         }
 #endif
         float2 axis = normalize(delta);
@@ -255,7 +269,11 @@ Varyings main(VertexInput input) {
         output.edge = float4(ends + float2(offset.x, -offset.x), offset.y, density);
         if (!isLine) {
             output.edge.z = abs(offset.y);
+#ifdef TERRAIN
+            output.edge.w = -side * density * (interior ? 2.0 : 1.0);
+#else
             output.edge.w = -side * density;
+#endif
         }
     }
     float2 flatPos = pos + shift * drawableVector[ubo_index].extrude_scale;

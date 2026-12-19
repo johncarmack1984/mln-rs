@@ -2,7 +2,7 @@
 
 use mln_engine::draw::POS;
 use mln_engine::draw::ground::{GROUND_DEPTH, GROUND_HEIGHT};
-use mln_gfx::gfx_types::AttributeDataType::{Float2, Float3, Short2};
+use mln_gfx::gfx_types::AttributeDataType::{Float2, Float4, Short2};
 use mln_gfx::shaders::program::{
     Attribute, Define, Program, ProgramBuffer, ProgramTexture, Projection, Property, Stages, Variants,
 };
@@ -108,9 +108,10 @@ pub static HEATMAP_SHAPE: Program = Program {
         Attribute::new("start_pos", Short2),
         Attribute::new("end_pos", Short2),
         Attribute::new("third_pos", Short2),
+        Attribute::new("neighbor_pos", Short2).only_in(Variants::Standing),
         Attribute::new("weight", Float2),
         Attribute::new("radius", Float2),
-        Attribute::new("ground_height", Float3).only_in(Variants::Standing),
+        Attribute::new("ground_height", Float4).only_in(Variants::Standing),
     ],
     textures: &[ProgramTexture::new("integral", Stages::Fragment).only_in(Variants::Defined(POLYGON_DEFINE))],
     defines: &[POLYGON_DEFINE],

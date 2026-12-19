@@ -1,0 +1,100 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 256,
+      "height": 256,
+      "description": "A ridge rises 1500 m to the north and falls away on a side too steep for the camera, pitched 60 degrees, to see. The ground folds onto itself on the screen, where a polygon over the ridge adds the heat of the near slope, the far slope and the ground behind it: one, two and three layers deep. The heat blurs across each fold as it does across the polygon's edges."
+    }
+  },
+  "center": [
+    0,
+    0
+  ],
+  "zoom": 12,
+  "pitch": 60,
+  "sources": {
+    "dem": {
+      "type": "raster-dem",
+      "tiles": [
+        "local://tiles/steep-ridge/{z}-{x}-{y}.terrain.png"
+      ],
+      "tileSize": 256,
+      "maxzoom": 12
+    },
+    "area": {
+      "type": "geojson",
+      "tolerance": 0,
+      "data": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              -0.012,
+              -0.006
+            ],
+            [
+              0.012,
+              -0.006
+            ],
+            [
+              0.012,
+              0.03
+            ],
+            [
+              -0.012,
+              0.03
+            ],
+            [
+              -0.012,
+              -0.006
+            ]
+          ]
+        ]
+      }
+    }
+  },
+  "layers": [
+    {
+      "id": "background",
+      "type": "background",
+      "paint": {
+        "background-color": "white"
+      }
+    },
+    {
+      "id": "heat",
+      "type": "heatmap",
+      "source": "area",
+      "layout": {
+        "heatmap-geometry-mode": "polygon"
+      },
+      "paint": {
+        "heatmap-radius": 12,
+        "heatmap-weight": 0.25,
+        "heatmap-color": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "heatmap-density"
+          ],
+          0,
+          "rgba(0, 0, 255, 0)",
+          0.25,
+          "blue",
+          0.5,
+          "lime",
+          0.75,
+          "red",
+          1,
+          "black"
+        ]
+      }
+    }
+  ],
+  "terrain": {
+    "source": "dem"
+  }
+}

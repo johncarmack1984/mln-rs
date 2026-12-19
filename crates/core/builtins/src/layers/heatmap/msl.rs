@@ -212,6 +212,9 @@ FragmentStage vertex vertexMain(thread const VertexStage v [[stage_in]] MLN_VERT
     float2 endPos = float2(v.end_pos);
     float2 pos = corner.x < 0.0 ? startPos : (corner.x > 0.0 ? endPos : float2(v.third_pos));
 #ifdef TERRAIN
+    // The strip of an edge between two triangles stands for both of theirs,
+    // which cancel unless the triangles fold onto each other on the screen.
+    bool interior = any(v.neighbor_pos != v.third_pos);
     float ele = corner.x < 0.0 ? v.ground_height.x : (corner.x > 0.0 ? v.ground_height.y : v.ground_height.z);
 #else
     float ele = 0.0;
@@ -228,9 +231,10 @@ FragmentStage vertex vertexMain(thread const VertexStage v [[stage_in]] MLN_VERT
         float2 delta = endPos - startPos;
         float side = sign(corner.y);
 #ifdef TERRAIN
+        bool fold = false;
         // Express the projected slope in the horizontal plane of the kernel.
         // Otherwise the strip can fold over itself on a steep descent.
-        if (v.ground_height.x != v.ground_height.y || v.ground_height.x != v.ground_height.z) {
+        if (v.ground_height.x != v.ground_height.y || v.ground_height.x != v.ground_height.z || v.ground_height.x != v.ground_height.w) {
             float4 p = projectTileWithElevation(startPos, v.ground_height.x, projection);
             float4 q = projectTileWithElevation(endPos, v.ground_height.y, projection);
             float4 px = projectTileWithElevation(startPos + float2(16.0, 0.0), v.ground_height.x, projection);
@@ -244,9 +248,22 @@ FragmentStage vertex vertexMain(thread const VertexStage v [[stage_in]] MLN_VERT
                 if (abs(corner.y) < 3.0) {
                     float4 r = projectTileWithElevation(float2(v.third_pos), v.ground_height.z, projection);
                     float2 other = r.xy * p.w - p.xy * r.w;
-                    side *= sign((d.x * other.y - d.y * other.x) * det);
+                    float turn = d.x * other.y - d.y * other.x;
+                    side *= sign(turn * det);
+                    if (interior) {
+                        float4 n = projectTileWithElevation(float2(v.neighbor_pos), v.ground_height.w, projection);
+                        float2 across = n.xy * p.w - p.xy * n.w;
+                        fold = turn * (d.x * across.y - d.y * across.x) > 0.0;
+                    }
                 }
             }
+        }
+        if (interior && !fold) {
+#ifdef HEATMAP_POLYGON
+            return {float4(2.0, 2.0, 0.0, 1.0), edge, kind};
+#else
+            return {float4(2.0, 2.0, 0.0, 1.0), edge};
+#endif
         }
 #endif
         float2 axis = normalize(delta);
@@ -275,7 +292,11 @@ FragmentStage vertex vertexMain(thread const VertexStage v [[stage_in]] MLN_VERT
         edge = float4(ends + float2(offset.x, -offset.x), offset.y, density);
         if (!isLine) {
             edge.z = abs(offset.y);
+#ifdef TERRAIN
+            edge.w = -side * density * (interior ? 2.0 : 1.0);
+#else
             edge.w = -side * density;
+#endif
         }
     }
     float2 flatPos = pos + shift * drawable.extrude_scale;
