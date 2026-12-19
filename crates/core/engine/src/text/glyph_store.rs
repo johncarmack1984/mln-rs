@@ -1117,8 +1117,9 @@ impl GlyphStore {
         let callback_font_stack = font_stack.clone();
         let pbf_pool = (range.font == GlyphFont::FontPBF).then(|| (self.pool.clone(), Arc::clone(&self.glyph_cache)));
         let font_pool = (range.font != GlyphFont::FontPBF && self.engine.supports_background_load()).then(|| {
-            let weight = self.face(range.font).map_or(REGULAR_WEIGHT as u16, |face| face.weight);
-            (self.pool.clone(), Arc::clone(&self.engine), weight)
+            let (weight, italic) =
+                self.face(range.font).map_or((REGULAR_WEIGHT as u16, false), |face| (face.weight, face.italic));
+            (self.pool.clone(), Arc::clone(&self.engine), weight, italic)
         });
         // Only the first answer applies: the range is no longer loading once
         // it has one. A revalidation's not-modified isn't an answer.
@@ -1137,11 +1138,11 @@ impl GlyphStore {
                         inbox.send(TileEvent::Glyphs { font_stack, range, id, result });
                     });
                 }
-                (Ok(Some(data)), _, Some((pool, engine, weight))) => {
+                (Ok(Some(data)), _, Some((pool, engine, weight, italic))) => {
                     let engine = Arc::clone(engine);
-                    let weight = *weight;
+                    let (weight, italic) = (*weight, *italic);
                     pool.spawn(move || {
-                        let shaper = engine.load_background(range.font, data, weight);
+                        let shaper = engine.load_background(range.font, data, weight, italic);
                         inbox.send(TileEvent::Glyphs {
                             font_stack,
                             range,
@@ -1381,8 +1382,9 @@ impl GlyphStore {
         if !matches!(self.engine_readiness.lock().result, Some(Ok(()))) {
             return false;
         }
-        let weight = self.face(font).map_or(REGULAR_WEIGHT as u16, |face| face.weight);
-        let Some(shaper) = self.engine.load(font, data, weight) else {
+        let (weight, italic) =
+            self.face(font).map_or((REGULAR_WEIGHT as u16, false), |face| (face.weight, face.italic));
+        let Some(shaper) = self.engine.load(font, data, weight, italic) else {
             return false;
         };
         self.shapers.insert(font, Rc::from(shaper));

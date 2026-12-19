@@ -31,6 +31,7 @@ extern "C" {
         data: &[u8],
         face_index: u32,
         weight: u16,
+        italic: bool,
     ) -> Result<Option<Face>, JsValue>;
 
     /// A font file it opened.
@@ -173,9 +174,11 @@ impl FontFaceEngine for ShaperModuleEngine {
         });
     }
 
-    fn load(&self, font: GlyphFont, data: FontData, weight: u16) -> Option<Box<dyn FontFaceShaper>> {
+    fn load(&self, font: GlyphFont, data: FontData, weight: u16, italic: bool) -> Option<Box<dyn FontFaceShaper>> {
         let opened = MODULE.with(|module| match &*module.borrow() {
-            Some(Module::Loaded(module)) => module.open_face(font.id(), data.as_bytes(), data.face_index(), weight),
+            Some(Module::Loaded(module)) => {
+                module.open_face(font.id(), data.as_bytes(), data.face_index(), weight, italic)
+            }
             _ => Err(JsValue::from_str("the shaper module isn't loaded")),
         });
         match opened {

@@ -69,9 +69,9 @@ fn woff2_decodes_to_a_font() {
         let font = face.font()?;
         font.charmap().map_unicode('ខ')
     };
-    let decoded = glyph(Face::new(sfnt, crate::text::weight::REGULAR_WEIGHT));
+    let decoded = glyph(Face::new(sfnt, crate::text::weight::REGULAR_WEIGHT, false));
     assert!(decoded.is_some());
-    assert_eq!(decoded, glyph(Face::new(TTF.to_vec(), crate::text::weight::REGULAR_WEIGHT)));
+    assert_eq!(decoded, glyph(Face::new(TTF.to_vec(), crate::text::weight::REGULAR_WEIGHT, false)));
 }
 
 #[test]
@@ -87,7 +87,7 @@ fn to_sfnt_keeps_other_data_uncopied() {
 #[test]
 fn face_opens_woff_and_woff2() {
     for font in [WOFF, WOFF2] {
-        let face = Face::new(font.to_vec(), crate::text::weight::REGULAR_WEIGHT);
+        let face = Face::new(font.to_vec(), crate::text::weight::REGULAR_WEIGHT, false);
         let Some(skrifa::font::Source::Blob(data)) = face.font().map(skrifa::Font::source) else {
             panic!("a valid face reads the font's bytes");
         };
@@ -133,7 +133,7 @@ fn malformed_woff_is_an_error() {
     assert_eq!(woff::decode_woff(TTF), Err(WoffError::InvalidWoff));
     assert_eq!(woff::decode_woff2(b"wOF2"), Err(WoffError::InvalidWoff2));
     assert_eq!(woff::to_sfnt(FontData::from(b"wOFF".to_vec())), Err(WoffError::InvalidWoff));
-    assert!(!Face::new(corrupt, crate::text::weight::REGULAR_WEIGHT).is_valid());
+    assert!(!Face::new(corrupt, crate::text::weight::REGULAR_WEIGHT, false).is_valid());
 }
 
 /// A decoder from a font file to its sfnt.
@@ -153,7 +153,7 @@ fn damaged_files_never_panic() {
                 let mut damaged = font.to_vec();
                 damaged[at] ^= flip;
                 if let Ok(sfnt) = woff::to_sfnt(FontData::from(damaged)) {
-                    let _ = Face::new(sfnt, crate::text::weight::REGULAR_WEIGHT);
+                    let _ = Face::new(sfnt, crate::text::weight::REGULAR_WEIGHT, false);
                 }
             }
         }

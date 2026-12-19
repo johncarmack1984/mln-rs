@@ -32,9 +32,9 @@ impl Face {
     /// The face reads `font_data` instead of copying it, unless it is a WOFF
     /// or WOFF2 file: then it reads the font decoded from it, and isn't valid
     /// when that fails. A variable font is at the OpenType `weight` within
-    /// its `wght` axis. Its outlines come from CoreText where `font_data`
-    /// says so.
-    pub(crate) fn new(font_data: impl Into<FontData>, weight: f32) -> Self {
+    /// its `wght` axis, and italic (`ital` or `slnt`) when `italic` is set.
+    /// Its outlines come from CoreText where `font_data` says so.
+    pub(crate) fn new(font_data: impl Into<FontData>, weight: f32, italic: bool) -> Self {
         let data = crate::text::woff::to_sfnt(font_data.into()).ok();
         let font = data
             .as_ref()
@@ -47,7 +47,7 @@ impl Face {
             });
         let variations = data.as_ref().map_or(&[][..], FontData::variations);
         Face {
-            font: font.map(|font| crate::text::weight::with_variations(font, weight, variations)),
+            font: font.map(|font| crate::text::weight::with_variations(font, weight, italic, variations)),
             scaler: Arc::default(),
             #[cfg(all(target_vendor = "apple", feature = "system-fonts"))]
             core_text_outlines,
@@ -114,8 +114,8 @@ impl FontFile {
     /// font the map can draw.
     #[must_use]
     pub(crate) fn new(data: FontData) -> Option<Self> {
-        // Which characters a font draws doesn't depend on its weight.
-        let face = Face::new(data, crate::text::weight::REGULAR_WEIGHT);
+        // Which characters a font draws doesn't depend on its weight or style.
+        let face = Face::new(data, crate::text::weight::REGULAR_WEIGHT, false);
         face.is_valid().then_some(FontFile { face })
     }
 

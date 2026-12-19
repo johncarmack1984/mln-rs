@@ -64,11 +64,11 @@ pub trait FontFaceEngine: Send + Sync {
     /// thread. It may be called again, before or after `ready` was called.
     fn prepare(&self, ready: Box<dyn FnOnce(Result<(), String>) + Send>);
 
-    /// Loads a font, a variable font at the OpenType `weight`, once
-    /// `prepare` reported the engine ready: `None` when `data` isn't a font
-    /// the engine can read. The shaper may keep `data` (the response's
-    /// bytes) instead of copying it.
-    fn load(&self, font: GlyphFont, data: FontData, weight: u16) -> Option<Box<dyn FontFaceShaper>>;
+    /// Loads a font, a variable font at the OpenType `weight` and `italic`
+    /// style, once `prepare` reported the engine ready: `None` when `data`
+    /// isn't a font the engine can read. The shaper may keep `data` (the
+    /// response's bytes) instead of copying it.
+    fn load(&self, font: GlyphFont, data: FontData, weight: u16, italic: bool) -> Option<Box<dyn FontFaceShaper>>;
 
     /// Whether [`load_background`](Self::load_background) can decode and open
     /// font files on a worker thread off the render thread.
@@ -83,6 +83,7 @@ pub trait FontFaceEngine: Send + Sync {
         _font: GlyphFont,
         _data: FontData,
         _weight: u16,
+        _italic: bool,
     ) -> Option<Arc<dyn FontFaceShaper + Send + Sync>> {
         None
     }
@@ -111,7 +112,13 @@ pub(crate) fn default_engine() -> Arc<dyn FontFaceEngine> {
                 .to_owned()));
         }
 
-        fn load(&self, _type: GlyphFont, _data: FontData, _weight: u16) -> Option<Box<dyn FontFaceShaper>> {
+        fn load(
+            &self,
+            _type: GlyphFont,
+            _data: FontData,
+            _weight: u16,
+            _italic: bool,
+        ) -> Option<Box<dyn FontFaceShaper>> {
             None
         }
     }
@@ -132,8 +139,8 @@ mod in_process {
             ready(Ok(()));
         }
 
-        fn load(&self, font: GlyphFont, data: FontData, weight: u16) -> Option<Box<dyn FontFaceShaper>> {
-            let shaper = Shaper::at_weight(font, data, f32::from(weight));
+        fn load(&self, font: GlyphFont, data: FontData, weight: u16, italic: bool) -> Option<Box<dyn FontFaceShaper>> {
+            let shaper = Shaper::at_style(font, data, f32::from(weight), italic);
             shaper.valid().then(|| -> Box<dyn FontFaceShaper> { Box::new(shaper) })
         }
 
@@ -146,8 +153,9 @@ mod in_process {
             font: GlyphFont,
             data: FontData,
             weight: u16,
+            italic: bool,
         ) -> Option<std::sync::Arc<dyn FontFaceShaper + Send + Sync>> {
-            let shaper = Shaper::at_weight(font, data, f32::from(weight));
+            let shaper = Shaper::at_style(font, data, f32::from(weight), italic);
             shaper.valid().then(|| -> std::sync::Arc<dyn FontFaceShaper + Send + Sync> { std::sync::Arc::new(shaper) })
         }
     }

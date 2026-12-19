@@ -125,7 +125,13 @@ impl Shaper {
     /// [`Shaper::new`], with a variable font at the OpenType `weight` within
     /// its `wght` axis rather than at regular weight.
     pub fn at_weight(font: GlyphFont, data: impl Into<FontData>, weight: f32) -> Self {
-        Shaper { font, face: Face::new(data, weight), plans: Mutex::new(HashMap::default()) }
+        Shaper::at_style(font, data, weight, false)
+    }
+
+    /// [`Shaper::new`], with a variable font at the OpenType `weight` within
+    /// its `wght` axis and italic (`ital` or `slnt`) when `italic` is set.
+    pub fn at_style(font: GlyphFont, data: impl Into<FontData>, weight: f32, italic: bool) -> Self {
+        Shaper { font, face: Face::new(data, weight, italic), plans: Mutex::new(HashMap::default()) }
     }
 
     /// Whether the data is a font the shaper reads.

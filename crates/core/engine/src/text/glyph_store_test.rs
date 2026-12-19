@@ -118,12 +118,13 @@ struct DeviceFonts {
     fonts: fn(char) -> Option<&'static str>,
     clusters: fn(&[char]) -> Option<&'static str>,
     weight: u16,
+    italic: bool,
     asked: Mutex<Vec<(char, ThreadId)>>,
 }
 
 impl DeviceFonts {
     fn new(fonts: fn(char) -> Option<&'static str>) -> Arc<DeviceFonts> {
-        Arc::new(DeviceFonts { fonts, clusters: |_| None, weight: 400, asked: Mutex::default() })
+        Arc::new(DeviceFonts { fonts, clusters: |_| None, weight: 400, italic: false, asked: Mutex::default() })
     }
 
     /// The characters asked about, in order.
@@ -136,7 +137,7 @@ impl FontChooser for DeviceFonts {
     fn choose(&self, _font_stack: &FontStack, cluster: &[char]) -> Option<FontFace> {
         self.asked.lock().push((cluster[0], std::thread::current().id()));
         let font = (self.clusters)(cluster).or_else(|| (self.fonts)(cluster[0]))?;
-        Some(FontFace::device(font, self.weight, FontData::from(font.as_bytes().to_vec())))
+        Some(FontFace::device(font, self.weight, self.italic, FontData::from(font.as_bytes().to_vec())))
     }
 }
 
@@ -680,7 +681,7 @@ impl FontFaceEngine for DeferredEngine {
         self.ready.lock().push(ready);
     }
 
-    fn load(&self, font: GlyphFont, data: FontData, _weight: u16) -> Option<Box<dyn FontFaceShaper>> {
+    fn load(&self, font: GlyphFont, data: FontData, _weight: u16, _italic: bool) -> Option<Box<dyn FontFaceShaper>> {
         self.loads.fetch_add(1, Ordering::SeqCst);
         (data.as_bytes() == b"font")
             .then(|| -> Box<dyn FontFaceShaper> { Box::new(LetterShaper { font, splits: false }) })
@@ -977,8 +978,8 @@ fn script_fonts(c: char) -> Option<&'static str> {
 /// right-to-left text, and as the glyph 0x10 past it in a language.
 #[derive(Default)]
 struct LetterEngine {
-    /// The type and weight of each font loaded.
-    loads: Mutex<Vec<(GlyphFont, u16)>>,
+    /// The type, weight and style of each font loaded.
+    loads: Mutex<Vec<(GlyphFont, u16, bool)>>,
     /// Whether its fonts fail to load, as files that aren't fonts do.
     invalid: bool,
     /// Whether shaping splits each character into its glyph and glyph 1, as
@@ -991,8 +992,8 @@ impl FontFaceEngine for LetterEngine {
         ready(Ok(()));
     }
 
-    fn load(&self, font: GlyphFont, _data: FontData, weight: u16) -> Option<Box<dyn FontFaceShaper>> {
-        self.loads.lock().push((font, weight));
+    fn load(&self, font: GlyphFont, _data: FontData, weight: u16, italic: bool) -> Option<Box<dyn FontFaceShaper>> {
+        self.loads.lock().push((font, weight, italic));
         (!self.invalid).then(|| -> Box<dyn FontFaceShaper> { Box::new(LetterShaper { font, splits: self.splits }) })
     }
 }
@@ -1047,7 +1048,7 @@ fn letter_fixture(fonts: &Arc<DeviceFonts>, engine: LetterEngine) -> (Fixture, A
 
 /// The glyph type of the device's `font` at regular weight.
 fn device_type(font: &str) -> GlyphFont {
-    FontFace::device(font, 400, FontData::default()).font
+    FontFace::device(font, 400, false, FontData::default()).font
 }
 
 /// The glyphs that the device's `fonts` shape `text` as, by character and
@@ -1083,6 +1084,7 @@ fn a_cluster_takes_a_font_that_draws_all_of_it() {
         fonts: |_| Some("latin"),
         clusters: |cluster| (cluster == ['c', '\u{20E3}']).then_some("symbols"),
         weight: 400,
+        italic: false,
         asked: Mutex::default(),
     });
     let glyphs = shape_with_device_fonts(&fonts, "bc\u{20E3}");
@@ -1152,20 +1154,27 @@ fn a_glyph_waits_for_its_device_font_then_draws_from_it() {
 }
 
 #[test]
-fn a_device_face_loads_at_its_weight() {
-    let bold =
-        Arc::new(DeviceFonts { fonts: |_| Some("bold"), clusters: |_| None, weight: 700, asked: Mutex::default() });
-    let (fixture, engine) = letter_fixture(&bold, LetterEngine::default());
+fn a_device_face_loads_at_its_weight_and_style() {
+    let bold_italic = Arc::new(DeviceFonts {
+        fonts: |_| Some("bold"),
+        clusters: |_| None,
+        weight: 700,
+        italic: true,
+        asked: Mutex::default(),
+    });
+    let (fixture, engine) = letter_fixture(&bold_italic, LetterEngine::default());
     let face = FontFace { font: font_face(), ..FontFace::new("Test Stack", "app://face.ttf", vec![(0, 0xFFFF)]) }
         .with_data(FontData::from(b"font".to_vec()));
     fixture.glyphs().set_font_faces(Some(Arc::new(vec![face])));
     let mut dependencies = system_text("a");
     dependencies.glyphs = VecMap::from([(test_stack(), [GlyphID::with_type(0, font_face())].into_iter().collect())]);
     fixture.answered(dependencies);
-    let device = FontFace::device("bold", 700, FontData::default()).font;
+    let upright = FontFace::device("bold", 700, false, FontData::default()).font;
+    let italic = FontFace::device("bold", 700, true, FontData::default()).font;
+    assert_ne!(upright, italic);
     let mut loads = engine.loads.lock().clone();
     loads.sort();
-    let mut expected = vec![(font_face(), 400), (device, 700)];
+    let mut expected = vec![(font_face(), 400, false), (italic, 700, true)];
     expected.sort();
     assert_eq!(loads, expected);
 }
@@ -1334,7 +1343,7 @@ fn an_answer_for_an_evicted_stack_is_dropped() {
     fixture.glyphs().evict(&VecSet::new());
 
     let revision = fixture.glyphs().revision();
-    let face = FontFace::device("latin", 400, FontData::from(b"latin".to_vec()));
+    let face = FontFace::device("latin", 400, false, FontData::from(b"latin".to_vec()));
     fixture.glyphs().take_device_fonts(&test_stack(), vec![(vec!['a'], Some(face))]);
     assert_eq!(fixture.glyphs().revision(), revision);
 
@@ -1499,13 +1508,19 @@ fn background_font_face_loading_runs_off_render_thread() {
         fn prepare(&self, ready: Box<dyn FnOnce(Result<(), String>) + Send>) {
             ready(Ok(()));
         }
-        fn load(&self, _: GlyphFont, _: FontData, _: u16) -> Option<Box<dyn FontFaceShaper>> {
+        fn load(&self, _: GlyphFont, _: FontData, _: u16, _: bool) -> Option<Box<dyn FontFaceShaper>> {
             unreachable!("should use load_background");
         }
         fn supports_background_load(&self) -> bool {
             true
         }
-        fn load_background(&self, _: GlyphFont, _: FontData, _: u16) -> Option<Arc<dyn FontFaceShaper + Send + Sync>> {
+        fn load_background(
+            &self,
+            _: GlyphFont,
+            _: FontData,
+            _: u16,
+            _: bool,
+        ) -> Option<Arc<dyn FontFaceShaper + Send + Sync>> {
             *self.load_thread.lock() = Some(std::thread::current().id());
             Some(Arc::new(BgShaper))
         }
@@ -1521,6 +1536,7 @@ fn background_font_face_loading_runs_off_render_thread() {
         ranges: vec![(0, 0xFFFF)],
         font: font_face(),
         weight: 400,
+        italic: false,
         data: None,
     }])));
     fixture.respond(|_| Some(data(Arc::new(b"font".to_vec()))));
@@ -1567,6 +1583,7 @@ fn failed_fallback_face_and_missing_local_glyph_falls_back_to_pbf() {
         ranges: vec![(0x3000, 0x30FF)],
         font: font_face(),
         weight: 400,
+        italic: false,
         data: None,
     }])));
     fixture.respond(|resource| {
@@ -1652,6 +1669,7 @@ fn replacing_font_faces_reloads_shapers_for_retained_stacks() {
         ranges: vec![(0, 0xFFFF)],
         font: font_face(),
         weight: 400,
+        italic: false,
         data: None,
     }])));
 

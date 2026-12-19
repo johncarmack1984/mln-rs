@@ -31,14 +31,14 @@ fn start() {
 }
 
 /// Opens face `face_index` of the font in `data`, a variable font at the
-/// OpenType `weight`; `undefined` unless `data` is a font with that face.
-/// The face keeps `data` instead of copying it.
+/// OpenType `weight` and `italic` style; `undefined` unless `data` is a font
+/// with that face. The face keeps `data` instead of copying it.
 #[wasm_bindgen(js_name = openFace)]
 #[must_use]
-pub fn open_face(font: u16, data: Vec<u8>, face_index: u32, weight: u16) -> Option<Face> {
+pub fn open_face(font: u16, data: Vec<u8>, face_index: u32, weight: u16, italic: bool) -> Option<Face> {
     let data = FontData::from(data).with_face_index(face_index);
     let font = GlyphFont::face(NonZeroU16::new(font)?);
-    let shaper = Shaper::at_weight(font, data, f32::from(weight));
+    let shaper = Shaper::at_style(font, data, f32::from(weight), italic);
     shaper.valid().then_some(Face { shaper, font })
 }
 

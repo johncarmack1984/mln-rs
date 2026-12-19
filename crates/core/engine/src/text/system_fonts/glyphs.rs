@@ -81,7 +81,7 @@ fn font_for(fonts: &mut Fonts, font_stack: &FontStack, cluster: &[char]) -> Opti
     for (name, parsed) in &names {
         let font = fonts.named.entry((*name).to_owned()).or_insert_with(|| {
             let (candidates, weight) = named_fonts(&mut fonts.finder, name, parsed);
-            first_drawing(&mut fonts.files, candidates, &[' '], weight)
+            first_drawing(&mut fonts.files, candidates, &[' '], weight, parsed.italic)
         });
         named.push(font.clone());
     }
@@ -97,7 +97,7 @@ fn font_for(fonts: &mut Fonts, font_stack: &FontStack, cluster: &[char]) -> Opti
         let first = names.first().map_or(FontName { family: "", weight: 400, italic: false }, |(_, parsed)| *parsed);
         let languages: &[String] = if class(c) == u32::MAX { &system().preferred } else { &[] };
         let (candidates, weight) = picked_fonts(&mut fonts.finder, first_name, &first, c, languages);
-        if let Some(font) = first_drawing(&mut fonts.files, candidates, cluster, weight) {
+        if let Some(font) = first_drawing(&mut fonts.files, candidates, cluster, weight, first.italic) {
             fonts.picked.entry(key).or_default().push(Arc::clone(&font));
             return Some(font);
         }
@@ -115,17 +115,18 @@ fn first_with<'a, F>(named: &'a [Option<F>], picked: &'a [F], has: impl Fn(&F) -
 }
 
 /// The first of `candidates` that the map can draw `cluster` from, as a face
-/// at `weight`.
+/// at `weight` and `italic`.
 fn first_drawing(
     files: &mut source::Files,
     candidates: Vec<(String, Source)>,
     cluster: &[char],
     weight: u16,
+    italic: bool,
 ) -> Option<Arc<SystemFont>> {
     candidates.into_iter().find_map(|(_, source)| {
         let data = files.data(&source)?;
         let file = FontFile::new(data.clone())?;
-        let face = FontFace::device(&source.url(), weight, data);
+        let face = FontFace::device(&source.url(), weight, italic, data);
         let font = SystemFont { file, face };
         font.draws(cluster).then(|| Arc::new(font))
     })
@@ -222,7 +223,7 @@ mod tests {
     fn chosen_glyph(font_stack: &[&str], c: char) -> Option<Glyph> {
         let face = SystemFonts.choose(&stack(font_stack), &[c])?;
         let data = face.data.expect("a device face holds its file");
-        let shaper = Shaper::at_weight(GlyphFont::face(NonZeroU16::MIN), data, f32::from(face.weight));
+        let shaper = Shaper::at_style(GlyphFont::face(NonZeroU16::MIN), data, f32::from(face.weight), face.italic);
         let id = shaper.glyph_of(c).unwrap_or_else(|| panic!("no glyph for {c} in {}", face.url));
         Some(shaper.rasterize_glyph(id))
     }

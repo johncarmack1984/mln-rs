@@ -105,11 +105,78 @@ fn platform_variations_override_requested_weight() {
     // Setting `wght` to the font's default needs no variation location even
     // when the requested weight differs.
     let font = skrifa::Font::new(VARIABLE, 0).unwrap();
-    assert_eq!(with_variations(font.clone(), REGULAR_WEIGHT, &thin_var).normalized_coords(), []);
+    assert_eq!(with_variations(font.clone(), REGULAR_WEIGHT, false, &thin_var).normalized_coords(), []);
     // A variation on another axis leaves `wght` to the requested weight.
     let width_only = vec![Variation::new(*b"wdth", 100.0).unwrap()];
-    assert_ne!(with_variations(font, REGULAR_WEIGHT, &width_only).normalized_coords(), []);
+    assert_ne!(with_variations(font, REGULAR_WEIGHT, false, &width_only).normalized_coords(), []);
     assert_eq!(Variation::new(*b"wght", f32::NAN), None);
     assert_eq!(Variation::new(*b"wght", f32::INFINITY), None);
     assert_eq!(Variation::new(*b"wght", -0.0), Variation::new(*b"wght", 0.0));
+}
+
+/// Replaces the fixture's sole `fvar` axis (`wght`) with `tag` over `min..=max`
+/// (with `default` as its default coordinate), in integer 16.16 fixed-point.
+fn with_axis(tag: [u8; 4], min: i16, default: i16, max: i16) -> skrifa::Font {
+    let mut data = VARIABLE.to_vec();
+    let axis = data.windows(8).position(|bytes| bytes == b"wght\x00\x64\x00\x00").unwrap();
+    data[axis..axis + 4].copy_from_slice(&tag);
+    for (offset, value) in [(4, min), (8, default), (12, max)] {
+        data[axis + offset..axis + offset + 4].copy_from_slice(&(i32::from(value) << 16).to_be_bytes());
+    }
+    skrifa::Font::new(data, 0).unwrap()
+}
+
+#[test]
+fn italic_turns_on_the_ital_or_slnt_axis() {
+    use skrifa::raw::types::F2Dot14;
+
+    let ital = with_axis(*b"ital", 0, 0, 1);
+    assert_eq!(with_variations(ital.clone(), REGULAR_WEIGHT, false, &[]).normalized_coords(), []);
+    assert_eq!(with_variations(ital.clone(), REGULAR_WEIGHT, true, &[]).normalized_coords(), [F2Dot14::from_f32(1.0)]);
+    // A platform `ital` variation overrides the requested italic flag.
+    let upright_var = [Variation::new(*b"ital", 0.0).unwrap()];
+    assert_eq!(with_variations(ital, REGULAR_WEIGHT, true, &upright_var).normalized_coords(), []);
+
+    // A `slnt` axis uses CSS's -14° default, clamped to the axis range.
+    let slnt_ten = with_axis(*b"slnt", -10, 0, 0);
+    assert_eq!(with_variations(slnt_ten.clone(), REGULAR_WEIGHT, false, &[]).normalized_coords(), []);
+    assert_eq!(
+        with_variations(slnt_ten.clone(), REGULAR_WEIGHT, true, &[]).normalized_coords(),
+        [F2Dot14::from_f32(-1.0)]
+    );
+    let slnt_twenty = with_axis(*b"slnt", -20, 0, 20);
+    assert_eq!(
+        with_variations(slnt_twenty, REGULAR_WEIGHT, true, &[]).normalized_coords(),
+        [F2Dot14::from_f32(-14.0 / 20.0)]
+    );
+    // A platform `slnt` variation overrides the requested italic flag.
+    let mild_slant = [Variation::new(*b"slnt", -5.0).unwrap()];
+    assert_eq!(
+        with_variations(slnt_ten, REGULAR_WEIGHT, true, &mild_slant).normalized_coords(),
+        [F2Dot14::from_f32(-0.5)]
+    );
+    // A backslant-only `slnt` axis (0..=10) clamps -14° to 0° (upright) rather
+    // than slanting backward.
+    let backslant = with_axis(*b"slnt", 0, 0, 10);
+    assert_eq!(with_variations(backslant, REGULAR_WEIGHT, true, &[]).normalized_coords(), []);
+    // An inverted `ital` or `slnt` axis keeps the default instance.
+    assert_eq!(with_variations(with_axis(*b"ital", 1, 0, 0), REGULAR_WEIGHT, true, &[]).normalized_coords(), []);
+    assert_eq!(with_variations(with_axis(*b"slnt", 0, 0, -10), REGULAR_WEIGHT, true, &[]).normalized_coords(), []);
+
+    // Fonts without `ital` or `slnt` stay upright rather than faking a slant.
+    let regular = skrifa::Font::new(REGULAR, 0).unwrap();
+    assert_eq!(with_variations(regular, REGULAR_WEIGHT, true, &[]).normalized_coords(), []);
+    let wght_only = skrifa::Font::new(VARIABLE, 0).unwrap();
+    assert_eq!(
+        with_variations(wght_only.clone(), REGULAR_WEIGHT, true, &[]).normalized_coords(),
+        with_variations(wght_only, REGULAR_WEIGHT, false, &[]).normalized_coords(),
+    );
+}
+
+#[test]
+fn shaper_at_style_opens_valid_faces() {
+    let shaper = Shaper::at_style(GlyphFont::face(NonZeroU16::MIN), VARIABLE.to_vec(), 700.0, true);
+    assert!(shaper.valid());
+    let bold_italic = shaper.rasterize_glyph(shaper.glyph_of('中').expect("a glyph for 中"));
+    assert_eq!(ink(&bold_italic), ink(&drawn_at(VARIABLE, 700)));
 }

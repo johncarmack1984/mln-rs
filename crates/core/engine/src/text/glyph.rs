@@ -410,6 +410,10 @@ pub struct FontFace {
     /// made at another. Left out of the faces that workers get, like `data`.
     #[wire(skip, default = "regular_weight")]
     pub(crate) weight: u16,
+    /// Whether a variable font loads at its italic instance. Left out of the
+    /// faces that workers get, like `data`.
+    #[wire(skip)]
+    pub(crate) italic: bool,
 }
 
 /// [`REGULAR_WEIGHT`](crate::text::weight::REGULAR_WEIGHT) as an OpenType weight.
@@ -427,6 +431,7 @@ impl FontFace {
             ranges,
             data: None,
             weight: regular_weight(),
+            italic: false,
         }
     }
 
@@ -443,16 +448,18 @@ impl FontFace {
 
     /// One of the device's fonts, which a
     /// [`FontChooser`](crate::text::local_fonts::FontChooser) chose, at the
-    /// OpenType `weight` its label's font name asks for. It has no name and
-    /// no ranges, holds its font file, and `url` only names it
+    /// OpenType `weight` and `italic` style its label's font name asks for. It
+    /// has no name and no ranges, holds its font file, and `url` only names it
     /// (`file:///path#index`, or `font://PostScriptName` for a CoreText
-    /// font). The same url and weight get the same type for the life of the
-    /// process.
+    /// font). The same url, weight and style get the same type for the life of
+    /// the process.
     #[must_use]
-    pub fn device(url: &str, weight: u16, data: FontData) -> Self {
+    pub fn device(url: &str, weight: u16, italic: bool, data: FontData) -> Self {
+        let style = if italic { "i" } else { "" };
         FontFace {
-            font: face_type(&format!("{url}@{weight}"), "", &[]),
+            font: face_type(&format!("{url}@{weight}{style}"), "", &[]),
             weight,
+            italic,
             ..FontFace::new("", url, Vec::new()).with_data(data)
         }
     }

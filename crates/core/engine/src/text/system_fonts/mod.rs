@@ -287,7 +287,7 @@ mod tests {
             let font = skrifa::FontRef::from_index(data.as_bytes(), data.face_index()).unwrap();
             let nominal: Vec<u16> =
                 sample.chars().map(|c| font.charmap().map(c).map_or(0, |glyph| glyph.to_u32() as u16)).collect();
-            let shaper = Shaper::at_weight(face.font, data, f32::from(face.weight));
+            let shaper = Shaper::at_style(face.font, data, f32::from(face.weight), face.italic);
             let mut shaped = ShapedText::default();
             shaper.shape(
                 &sample.chars().collect::<Vec<_>>(),
