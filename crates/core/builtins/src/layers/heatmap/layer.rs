@@ -55,6 +55,7 @@ use crate::layers::segments::SegmentBase;
 const COLOR_RAMP_SLOT: TextureSlot = programs::HEATMAP_TEXTURE.texture_slot("color_ramp");
 const IMAGE_SLOT: TextureSlot = programs::HEATMAP_TEXTURE.texture_slot("image");
 const GROUND_DEPTH_SLOT: TextureSlot = programs::HEATMAP_TEXTURE.texture_slot("ground_depth");
+const INTEGRAL_SLOT: TextureSlot = programs::HEATMAP_SHAPE.texture_slot("integral");
 
 /// The pass the layer's draws draw in, onto the frame and into its render
 /// target.
@@ -201,8 +202,13 @@ impl Layer for RenderHeatmapLayer {
         let uniforms = HeatmapBinders::uniforms(&cx.values.evaluated.paint);
         let kernels = cx.res.shader_key(&programs::HEATMAP, uniforms, cx.projection);
         cx.add(kernels);
+        // Polygon mode draws line features as lines too.
         if uses_shapes(cx.values) {
-            cx.add(cx.res.shader_key(&programs::HEATMAP_SHAPE, uniforms, cx.projection));
+            let shapes = cx.res.shader_key(&programs::HEATMAP_SHAPE, uniforms, cx.projection);
+            cx.add(shapes.clone());
+            if cx.values.style.layout.heatmap_geometry_mode.as_constant() == Some(&HeatmapGeometryModeType::Polygon) {
+                cx.add(shapes.with_define(programs::POLYGON));
+            }
         }
         let texture = cx.res.shader_key(&programs::HEATMAP_TEXTURE, Uniforms::default(), ProjectionVariant::Mercator);
         cx.add(texture);
@@ -329,20 +335,23 @@ impl RenderHeatmapLayer {
             let instances = bucket_vertices(geometry, &shapes.instances)?;
             let template = self.template.get_or_insert_with(|| ShapeTemplate::new(res));
             let paint = binders.bind_paint(res, geometry, &values.evaluated.paint);
-            let shader = res.shader_key(&programs::HEATMAP_SHAPE, paint.uniforms, projection);
-            let table = self.integral.get_or_insert_with(|| {
-                res.image_texture(
-                    Rc::new(integral_table()),
-                    SamplerState {
-                        filter: TextureFilterType::Linear,
-                        wrap_u: TextureWrapType::Clamp,
-                        wrap_v: TextureWrapType::Clamp,
-                        ..Default::default()
-                    },
-                )
-            });
+            let mut shader = res.shader_key(&programs::HEATMAP_SHAPE, paint.uniforms, projection);
             let mut textures = Textures::default();
-            textures[programs::HEATMAP_SHAPE.texture_slot("integral")] = Some(table.clone());
+            if !matches!(shapes.shape, Shape::Line) {
+                shader = shader.with_define(programs::POLYGON);
+                let table = self.integral.get_or_insert_with(|| {
+                    res.image_texture(
+                        Rc::new(integral_table()),
+                        SamplerState {
+                            filter: TextureFilterType::Linear,
+                            wrap_u: TextureWrapType::Clamp,
+                            wrap_v: TextureWrapType::Clamp,
+                            ..Default::default()
+                        },
+                    )
+                });
+                textures[INTEGRAL_SLOT] = Some(table.clone());
+            }
             let mesh = res.mesh(MeshDesc {
                 shader,
                 color_mode: ColorMode::additive(),

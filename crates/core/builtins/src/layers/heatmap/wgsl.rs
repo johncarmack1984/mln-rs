@@ -172,7 +172,9 @@ pub(crate) const HEATMAP_SHAPE: WgslSource = WgslSource {
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) edge: vec4<f32>,
+#ifdef HEATMAP_POLYGON
     @location(1) kind: f32,
+#endif
 };
 
 // How far a strip reaches from its segment, in standard deviations: to
@@ -212,7 +214,9 @@ fn main(in: VertexInput) -> VertexOutput {
 #endif
     let density = weight * props.intensity;
     let projection = projectionVector[globalIndex.value];
+#ifdef HEATMAP_POLYGON
     out.kind = abs(corner.y);
+#endif
     out.edge = vec4<f32>(0.0, 0.0, 0.0, density);
     var shift = vec2<f32>(0.0, 0.0);
     if (corner.y != 0.0) {
@@ -285,14 +289,11 @@ fn main(in: VertexInput) -> VertexOutput {
     ),
     fragment: Some(
         r"
+#ifdef HEATMAP_POLYGON
 fn mass(uv: vec2<f32>) -> f32 {
-    let coord = (uv * 128.0 + 0.5) / 129.0;
+    let coord = (uv * 32.0 + 0.5) / 33.0;
     let packedMass = textureSampleLevel(integral, integral_sampler, coord, 0.0).rg;
     return dot(packedMass, vec2<f32>(256.0, 1.0) / 1028.0);
-}
-
-fn normalIntegral(t: f32) -> f32 {
-    return sign(t) * (0.5 - 2.0 * mass(vec2<f32>(1.0, abs(t) * 0.25)));
 }
 
 fn tail(t: f32, h: f32, dt: f32, dh: f32) -> f32 {
@@ -304,17 +305,35 @@ fn tail(t: f32, h: f32, dt: f32, dh: f32) -> f32 {
     let u = abs(along) / max(abs(along) + across, 0.000001);
     return sign(along) * mass(vec2<f32>(u, h * 0.25));
 }
+#else
+// Φ(t) − 1/2, the share of a unit Gaussian between 0 and t standard
+// deviations, from Abramowitz and Stegun's erf 7.1.26 (error < 1.5e-7).
+// A table lookup per end would cost more: the lookups of neighboring
+// fragments land rows apart, and on small texture caches they miss.
+fn normalIntegral(t: f32) -> f32 {
+    let x = abs(t) * 0.7071067811865476;
+    let k = 1.0 / (1.0 + 0.3275911 * x);
+    let poly = ((((1.061405429 * k - 1.453152027) * k + 1.421413741) * k - 0.284496736) * k + 0.254829592) * k;
+    return sign(t) * 0.5 * (1.0 - poly * exp(-x * x));
+}
+#endif
 
 @fragment
-fn main(@location(0) edge: vec4<f32>, @location(1) kind: f32) -> @location(0) vec4<f32> {
+fn main(
+    @location(0) edge: vec4<f32>,
+#ifdef HEATMAP_POLYGON
+    @location(1) kind: f32,
+#endif
+) -> @location(0) vec4<f32> {
     var density = edge.w;
+#ifdef HEATMAP_POLYGON
     let dx = dpdx(edge.xyz);
-    if (kind > 2.5) {
-        let along = normalIntegral(edge.x) + normalIntegral(edge.y);
-        density *= along * exp(-0.5 * edge.z * edge.z);
-    } else if (kind > 0.5) {
+    if (kind > 0.5) {
         density *= tail(edge.x, edge.z, dx.x, dx.z) + tail(edge.y, edge.z, dx.y, dx.z);
     }
+#else
+    density *= (normalIntegral(edge.x) + normalIntegral(edge.y)) * exp(-0.5 * edge.z * edge.z);
+#endif
     if (props.density_range > 0.0) {
         let scaled = density / props.density_range;
         let coarse = round(scaled * 255.0) / 255.0;

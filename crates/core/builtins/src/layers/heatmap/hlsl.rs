@@ -159,7 +159,9 @@ pub(crate) const HEATMAP_SHAPE: HlslSource = HlslSource {
 struct Varyings {
     float4 position : SV_Position;
     float4 edge : TEXCOORD0;
+#ifdef HEATMAP_POLYGON
     float kind : TEXCOORD1;
+#endif
 };
 ",
     vertex: &[r"
@@ -197,7 +199,9 @@ Varyings main(VertexInput input) {
     float ele = 0.0;
 #endif
     float density = weight * props.intensity;
+#ifdef HEATMAP_POLYGON
     output.kind = abs(corner.y);
+#endif
     output.edge = float4(0.0, 0.0, 0.0, density);
     float2 shift = float2(0.0, 0.0);
     if (corner.y != 0.0) {
@@ -268,14 +272,11 @@ Varyings main(VertexInput input) {
 }
 "],
     fragment: &[r"
+#ifdef HEATMAP_POLYGON
 float mass(float2 uv) {
-    float2 coord = (uv * 128.0 + 0.5) / 129.0;
+    float2 coord = (uv * 32.0 + 0.5) / 33.0;
     float2 packedMass = integral_texture.SampleLevel(integral_sampler, coord, 0.0).rg;
     return dot(packedMass, float2(256.0, 1.0) / 1028.0);
-}
-
-float normalIntegral(float t) {
-    return sign(t) * (0.5 - 2.0 * mass(float2(1.0, abs(t) * 0.25)));
 }
 
 float tail(float t, float h, float dt, float dh) {
@@ -285,17 +286,30 @@ float tail(float t, float h, float dt, float dh) {
     float u = abs(along) / max(abs(along) + across, 0.000001);
     return sign(along) * mass(float2(u, h * 0.25));
 }
+#else
+// Φ(t) − 1/2, the share of a unit Gaussian between 0 and t standard
+// deviations, from Abramowitz and Stegun's erf 7.1.26 (error < 1.5e-7).
+// A table lookup per end would cost more: the lookups of neighboring
+// fragments land rows apart, and on small texture caches they miss.
+float normalIntegral(float t) {
+    float x = abs(t) * 0.7071067811865476;
+    float k = 1.0 / (1.0 + 0.3275911 * x);
+    float poly = ((((1.061405429 * k - 1.453152027) * k + 1.421413741) * k - 0.284496736) * k + 0.254829592) * k;
+    return sign(t) * 0.5 * (1.0 - poly * exp(-x * x));
+}
+#endif
 
 float4 main(Varyings input) : SV_Target {
     float4 edge = input.edge;
     float density = edge.w;
+#ifdef HEATMAP_POLYGON
     float3 dx = ddx(edge.xyz);
-    if (input.kind > 2.5) {
-        float along = normalIntegral(edge.x) + normalIntegral(edge.y);
-        density *= along * exp(-0.5 * edge.z * edge.z);
-    } else if (input.kind > 0.5) {
+    if (input.kind > 0.5) {
         density *= tail(edge.x, edge.z, dx.x, dx.z) + tail(edge.y, edge.z, dx.y, dx.z);
     }
+#else
+    density *= (normalIntegral(edge.x) + normalIntegral(edge.y)) * exp(-0.5 * edge.z * edge.z);
+#endif
     if (props.density_range > 0.0) {
         float scaled = density / props.density_range;
         float coarse = round(scaled * 255.0) / 255.0;

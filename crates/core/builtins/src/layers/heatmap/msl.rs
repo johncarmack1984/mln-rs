@@ -178,7 +178,9 @@ pub(crate) const HEATMAP_SHAPE: MslSource = MslSource {
 struct FragmentStage {
     float4 position [[position, invariant]];
     float4 edge;
+#ifdef HEATMAP_POLYGON
     float kind;
+#endif
 };
 
 // How far a strip reaches from its segment, in standard deviations: to
@@ -217,7 +219,9 @@ FragmentStage vertex vertexMain(thread const VertexStage v [[stage_in]] MLN_VERT
     float density = weight * props.intensity;
     device const ProjectionUBO& projection = projectionVector[uboIndex];
     float4 position;
+#ifdef HEATMAP_POLYGON
     float kind = abs(corner.y);
+#endif
     float4 edge = float4(0.0, 0.0, 0.0, density);
     float2 shift = float2(0.0, 0.0);
     if (corner.y != 0.0) {
@@ -284,17 +288,18 @@ FragmentStage vertex vertexMain(thread const VertexStage v [[stage_in]] MLN_VERT
 #else
     position = projectTileWithElevation(flatPos, ele, projection);
 #endif
+#ifdef HEATMAP_POLYGON
     return {position, edge, kind};
+#else
+    return {position, edge};
+#endif
 }
 
+#ifdef HEATMAP_POLYGON
 float mass(float2 uv, texture2d<float> table, sampler s) {
-    float2 coord = (uv * 128.0 + 0.5) / 129.0;
+    float2 coord = (uv * 32.0 + 0.5) / 33.0;
     float2 packedMass = table.sample(s, coord, level(0.0)).rg;
     return dot(packedMass, float2(256.0, 1.0) / 1028.0);
-}
-
-float normalIntegral(float t, texture2d<float> table, sampler s) {
-    return sign(t) * (0.5 - 2.0 * mass(float2(1.0, abs(t) * 0.25), table, s));
 }
 
 float tail(float t, float h, float dt, float dh, texture2d<float> table, sampler s) {
@@ -304,17 +309,30 @@ float tail(float t, float h, float dt, float dh, texture2d<float> table, sampler
     float u = abs(along) / max(abs(along) + across, 0.000001);
     return sign(along) * mass(float2(u, h * 0.25), table, s);
 }
+#else
+// Φ(t) − 1/2, the share of a unit Gaussian between 0 and t standard
+// deviations, from Abramowitz and Stegun's erf 7.1.26 (error < 1.5e-7).
+// A table lookup per end would cost more: the lookups of neighboring
+// fragments land rows apart, and on small texture caches they miss.
+float normalIntegral(float t) {
+    float x = abs(t) * 0.7071067811865476;
+    float k = 1.0 / (1.0 + 0.3275911 * x);
+    float poly = ((((1.061405429 * k - 1.453152027) * k + 1.421413741) * k - 0.284496736) * k + 0.254829592) * k;
+    return sign(t) * 0.5 * (1.0 - poly * exp(-x * x));
+}
+#endif
 
 half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
     float4 edge = in.edge;
     float density = edge.w;
+#ifdef HEATMAP_POLYGON
     float3 dx = dfdx(edge.xyz);
-    if (in.kind > 2.5) {
-        float along = normalIntegral(edge.x, integral, integral_sampler) + normalIntegral(edge.y, integral, integral_sampler);
-        density *= along * exp(-0.5 * edge.z * edge.z);
-    } else if (in.kind > 0.5) {
+    if (in.kind > 0.5) {
         density *= tail(edge.x, edge.z, dx.x, dx.z, integral, integral_sampler) + tail(edge.y, edge.z, dx.y, dx.z, integral, integral_sampler);
     }
+#else
+    density *= (normalIntegral(edge.x) + normalIntegral(edge.y)) * exp(-0.5 * edge.z * edge.z);
+#endif
     if (props.density_range > 0.0) {
         float scaled = density / props.density_range;
         float coarse = round(scaled * 255.0) / 255.0;

@@ -198,7 +198,9 @@ pub(crate) const HEATMAP_TEXTURE_ES: GlslEsSource =
 pub(crate) const HEATMAP_SHAPE: GlslSource = GlslSource {
     vertex: r"
 MLN_LOC(0) out highp vec4 v_edge;
+#ifdef HEATMAP_POLYGON
 MLN_LOC(1) out highp float v_kind;
+#endif
 // How far a strip reaches from its segment, in standard deviations: to
 // where the segment's tail, at most peak * exp(-d^2 / 2) at distance d and
 // over d more past a boundary's line (the normal tail's bound), no longer
@@ -234,7 +236,9 @@ void main() {
     highp float ele = 0.0;
 #endif
     highp float density = weight * props.intensity;
+#ifdef HEATMAP_POLYGON
     v_kind = abs(corner.y);
+#endif
     v_edge = vec4(0.0, 0.0, 0.0, density);
     highp vec2 shift = vec2(0.0, 0.0);
     if (corner.y != 0.0) {
@@ -305,15 +309,12 @@ void main() {
 ",
     fragment: r"
 MLN_LOC(0) in highp vec4 v_edge;
+#ifdef HEATMAP_POLYGON
 MLN_LOC(1) in highp float v_kind;
 highp float mass(highp vec2 uv) {
-    highp vec2 coord = (uv * 128.0 + 0.5) / 129.0;
+    highp vec2 coord = (uv * 32.0 + 0.5) / 33.0;
     highp vec2 packedMass = textureLod(u_integral, coord, 0.0).rg;
     return dot(packedMass, vec2(256.0, 1.0) / 1028.0);
-}
-
-highp float normalIntegral(highp float t) {
-    return sign(t) * (0.5 - 2.0 * mass(vec2(1.0, abs(t) * 0.25)));
 }
 
 highp float tail(highp float t, highp float h, highp float dt, highp float dh) {
@@ -323,15 +324,28 @@ highp float tail(highp float t, highp float h, highp float dt, highp float dh) {
     highp float u = abs(along) / max(abs(along) + across, 0.000001);
     return sign(along) * mass(vec2(u, h * 0.25));
 }
+#else
+// Φ(t) − 1/2, the share of a unit Gaussian between 0 and t standard
+// deviations, from Abramowitz and Stegun's erf 7.1.26 (error < 1.5e-7).
+// A table lookup per end would cost more: the lookups of neighboring
+// fragments land rows apart, and on small texture caches they miss.
+highp float normalIntegral(highp float t) {
+    highp float x = abs(t) * 0.7071067811865476;
+    highp float k = 1.0 / (1.0 + 0.3275911 * x);
+    highp float poly = ((((1.061405429 * k - 1.453152027) * k + 1.421413741) * k - 0.284496736) * k + 0.254829592) * k;
+    return sign(t) * 0.5 * (1.0 - poly * exp(-x * x));
+}
+#endif
 void main() {
     highp float density = v_edge.w;
+#ifdef HEATMAP_POLYGON
     highp vec3 dx = dFdx(v_edge.xyz);
-    if (v_kind > 2.5) {
-        highp float along = normalIntegral(v_edge.x) + normalIntegral(v_edge.y);
-        density *= along * exp(-0.5 * v_edge.z * v_edge.z);
-    } else if (v_kind > 0.5) {
+    if (v_kind > 0.5) {
         density *= tail(v_edge.x, v_edge.z, dx.x, dx.z) + tail(v_edge.y, v_edge.z, dx.y, dx.z);
     }
+#else
+    density *= (normalIntegral(v_edge.x) + normalIntegral(v_edge.y)) * exp(-0.5 * v_edge.z * v_edge.z);
+#endif
     if (props.density_range > 0.0) {
         highp float scaled = density / props.density_range;
         highp float coarse = round(scaled * 255.0) / 255.0;

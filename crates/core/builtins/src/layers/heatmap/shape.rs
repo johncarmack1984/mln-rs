@@ -294,27 +294,35 @@ impl ShapeTemplate {
 /// the two endpoints of a short edge. An RG sample decodes as
 /// (256 R + G) / 1028, since 4 × 65535 / 255 = 1028.
 ///
-/// The last column also gives the normal integral needed for lines:
-/// for t ≥ 0, Φ(t) − 1/2 = 1/2 − 2 T(t, ∞).
+/// The table is 33 texels on a side, which the shaders' lookups assume.
+/// Neighboring fragments look up texels rows apart, so a larger table
+/// misses in small texture caches. Linear filtering between these texels
+/// stays within 0.0032 of T.
 pub(crate) fn integral_table() -> PremultipliedImage {
-    const SIDE: usize = 129;
+    const SIDE: usize = 33;
+    const SUBSTEPS: usize = 8;
     const STEP: f64 = 1.0 / (SIDE - 1) as f64;
     let mut image = PremultipliedImage::new(Size::new(SIDE as u32, SIDE as u32));
     let angles: [f64; SIDE] = std::array::from_fn(|i| {
         let u = i as f64 * STEP;
         u.atan2(1.0 - u)
     });
-    let intervals: [_; SIDE - 1] = std::array::from_fn(|i| {
+    let intervals: [[(f64, f64); SUBSTEPS]; SIDE - 1] = std::array::from_fn(|i| {
         let (start, end) = (angles[i], angles[i + 1]);
-        let scale = f64::midpoint(start, end).cos().recip();
-        ((end - start) / TAU, -0.5 * scale * scale)
+        let width = (end - start) / SUBSTEPS as f64;
+        std::array::from_fn(|k| {
+            let scale = (start + (k as f64 + 0.5) * width).cos().recip();
+            (width / TAU, -0.5 * scale * scale)
+        })
     });
     for (row, pixels) in image.data.as_chunks_mut::<{ 4 * SIDE }>().0.iter_mut().enumerate() {
         let h = 4.0 * row as f64 * STEP;
         let mut mass = 0.0;
         pixels[..4].copy_from_slice(&[0, 0, 0, 255]);
-        for (pixel, (width, exponent)) in pixels[4..].as_chunks_mut::<4>().0.iter_mut().zip(&intervals) {
-            mass += (h * h * exponent).exp() * width;
+        for (pixel, subintervals) in pixels[4..].as_chunks_mut::<4>().0.iter_mut().zip(&intervals) {
+            for &(width, exponent) in subintervals {
+                mass += (h * h * exponent).exp() * width;
+            }
             let [hi, lo] = ((mass * 4.0 * 65535.0).round() as u16).to_be_bytes();
             *pixel = [hi, lo, 0, 255];
         }

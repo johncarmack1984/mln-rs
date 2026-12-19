@@ -4,7 +4,7 @@ use mln_engine::draw::POS;
 use mln_engine::draw::ground::{GROUND_DEPTH, GROUND_HEIGHT};
 use mln_gfx::gfx_types::AttributeDataType::{Float2, Float3, Short2};
 use mln_gfx::shaders::program::{
-    Attribute, Program, ProgramBuffer, ProgramTexture, Projection, Property, Stages, Variants,
+    Attribute, Define, Program, ProgramBuffer, ProgramTexture, Projection, Property, Stages, Variants,
 };
 use mln_gfx::shaders::source::Sources;
 
@@ -92,6 +92,15 @@ pub static HEATMAP_TEXTURE: Program = Program {
         .glsl_es(&glsl::HEATMAP_TEXTURE_ES),
 };
 
+const POLYGON_DEFINE: &str = "HEATMAP_POLYGON";
+
+/// The variant of [`HEATMAP_SHAPE`] that draws polygons' fills and
+/// boundaries, reading Owen's T from the integral table. Without it, the
+/// shader draws line segments in closed form and binds no texture.
+pub(crate) const POLYGON: Define = HEATMAP_SHAPE.define(POLYGON_DEFINE);
+
+/// Draws the instanced shape templates: line segments by default, and
+/// polygons' fills and boundaries with the `HEATMAP_POLYGON` define.
 pub static HEATMAP_SHAPE: Program = Program {
     name: "HeatmapShapeShader",
     attributes: &[Attribute::new("corner", Short2)],
@@ -103,7 +112,8 @@ pub static HEATMAP_SHAPE: Program = Program {
         Attribute::new("radius", Float2),
         Attribute::new("ground_height", Float3).only_in(Variants::Standing),
     ],
-    textures: &[ProgramTexture::new("integral", Stages::Fragment)],
+    textures: &[ProgramTexture::new("integral", Stages::Fragment).only_in(Variants::Defined(POLYGON_DEFINE))],
+    defines: &[POLYGON_DEFINE],
     sources: Sources::NONE
         .wgsl(&wgsl::HEATMAP_SHAPE)
         .msl(&msl::HEATMAP_SHAPE)
