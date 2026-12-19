@@ -198,6 +198,37 @@ const urlState = new UrlStateController(
 const { source: initialStyle, terrain: initialTerrain } = current;
 toMap({ type: "preload", style: initialStyle, ratio, zoom: initialCamera[2] });
 
+// Firefox lazily populates each system font family on the main thread; a
+// Worker drawing a family first gets a fallback until that main-thread task
+// runs (https://bugzilla.mozilla.org/show_bug.cgi?id=1759688). Measure CSS
+// generic families on the main thread before the map worker draws so cached
+// local glyphs use the right font.
+const GENERIC_FONT_FAMILIES = [
+  "serif",
+  "sans-serif",
+  "monospace",
+  "cursive",
+  "fantasy",
+  "system-ui",
+  "ui-serif",
+  "ui-sans-serif",
+  "ui-monospace",
+  "ui-rounded",
+  "math",
+  "emoji",
+  "fangsong",
+] as const;
+
+function warmGenericFonts() {
+  const ctx = document.createElement("canvas").getContext("2d");
+  if (!ctx) return;
+  for (const family of GENERIC_FONT_FAMILIES) {
+    ctx.font = `16px ${family}`;
+    ctx.measureText("a");
+  }
+}
+warmGenericFonts();
+
 const panic = parsedUrl.panic;
 const panicMessage = "panic=<map|tile> asked for this panic";
 const capDrapeMemory = parsedUrl.view.capDrapeMemory;
