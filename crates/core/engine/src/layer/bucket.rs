@@ -85,6 +85,13 @@ impl Upload<'_> {
         }
     }
 
+    /// Whether the uploaded geometry can be cut to cover missing tiles of a
+    /// sparse source. False when updating feature state.
+    #[must_use]
+    pub fn sparse(&self) -> bool {
+        matches!(&self.kind, Kind::Geometry(geometry) if geometry.sparse())
+    }
+
     /// Names `vec`, vertices that the bucket's draws read
     /// ([`bucket_vertices`](crate::layer::bucket_geometry::bucket_vertices)).
     pub fn vec<V: bytemuck::Pod>(&mut self, vec: &mut GeometryVec<V>) {

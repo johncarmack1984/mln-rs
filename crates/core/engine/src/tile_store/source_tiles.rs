@@ -139,7 +139,7 @@ struct Rendered {
     needs_rendering: bool,
     /// How the tile fades, while it does.
     fade: Option<TileFade>,
-    /// The parts of a raster or raster-dem tile's extent drawn here.
+    /// The parts of the tile's extent drawn here.
     mask: TileMask,
 }
 
@@ -178,7 +178,7 @@ pub(crate) struct RenderedTile<'a> {
     pub(crate) hold_for_fade: bool,
     /// How the tile fades, while it does.
     pub(crate) fade: Option<TileFade>,
-    /// The parts of a raster or raster-dem tile's extent drawn here.
+    /// The parts of the tile's extent drawn here.
     pub(crate) mask: &'a TileMask,
 }
 
@@ -320,6 +320,7 @@ impl SourceTiles {
         if let Some(Contents::Geometry(geometry)) = slot.tile.contents_mut() {
             geometry.textures.resolve(atlas);
             if geometry.needs_upload() {
+                geometry.bucket_geometry.sparse = self.info.sparse;
                 geometry.upload(context);
             }
         }
@@ -894,7 +895,8 @@ impl SourceTiles {
             }
         }
 
-        if self.info.kind == TileKind::Geometry {
+        let geometry = self.info.kind == TileKind::Geometry;
+        if geometry {
             self.clip_occluders.clear();
             if !self.occluders.is_empty() && !self.rendered.is_empty() {
                 for &occ in &self.occluders {
@@ -906,35 +908,46 @@ impl SourceTiles {
                     }
                 }
             }
-        } else {
-            // Every rendered tile that draws, every shown empty tile (204),
-            // and every ideal region whose stand-in search came up empty
-            // occludes coarser ancestors above it.
-            let CoverScratch { mask_renderables, mask_occluders, mask_results, .. } = scratch;
-            mask_renderables.clear();
-            mask_occluders.clear();
-            for (id, entry) in &self.rendered {
-                mask_renderables.push((*id, entry.needs_rendering));
-                let shown = !entry.is_held() && entry.fade.is_none_or(|fade| fade.fade_in);
-                let empty = shown
-                    && self
-                        .tiles
-                        .get(&entry.key)
-                        .and_then(|slot| slot.tile.contents())
-                        .is_some_and(|contents| matches!(contents, Contents::Empty));
-                if entry.needs_rendering || empty {
-                    mask_occluders.push(*id);
-                }
+            // A sparse fallback can outlive loading. Layers that spread
+            // features across tile edges need its uncovered geometry.
+            if !self.info.sparse {
+                return;
             }
-            if !self.occluders.is_empty() {
-                mask_occluders.extend_from_slice(&self.occluders);
-                mask_occluders.sort_unstable();
-                mask_occluders.dedup();
+        }
+        // Every rendered tile that draws, every shown empty tile (204),
+        // and every ideal region whose stand-in search came up empty
+        // occludes coarser ancestors above it.
+        let CoverScratch { mask_renderables, mask_occluders, mask_results, .. } = scratch;
+        mask_renderables.clear();
+        mask_occluders.clear();
+        for (id, entry) in &self.rendered {
+            // A shown vector tile owns its area even if it has no
+            // features for the layer. A tile held for symbols owns none.
+            let shown = !entry.is_held() && entry.fade.is_none_or(|fade| fade.fade_in);
+            let occludes = if geometry {
+                shown
+            } else {
+                entry.needs_rendering
+                    || (shown
+                        && self
+                            .tiles
+                            .get(&entry.key)
+                            .and_then(|slot| slot.tile.contents())
+                            .is_some_and(|contents| matches!(contents, Contents::Empty)))
+            };
+            mask_renderables.push((*id, entry.needs_rendering && occludes));
+            if occludes {
+                mask_occluders.push(*id);
             }
-            update_tile_masks(mask_renderables, mask_occluders, mask_results);
-            for (entry, mask) in self.rendered.values_mut().zip(mask_results.drain(..)) {
-                entry.mask = mask;
-            }
+        }
+        if !self.occluders.is_empty() {
+            mask_occluders.extend_from_slice(&self.occluders);
+            mask_occluders.sort_unstable();
+            mask_occluders.dedup();
+        }
+        update_tile_masks(mask_renderables, mask_occluders, mask_results);
+        for (entry, mask) in self.rendered.values_mut().zip(mask_results.drain(..)) {
+            entry.mask = mask;
         }
     }
 

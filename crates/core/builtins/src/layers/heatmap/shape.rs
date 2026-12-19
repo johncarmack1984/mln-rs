@@ -78,7 +78,7 @@ impl ShapeBucket {
             self.positions = self.instances.data().iter().flat_map(|v| [v.a, v.b, v.c]).collect();
         }
         up.vec(&mut self.instances);
-        up.binders(&mut self.binders);
+        super::bucket::upload_paint(up, &mut self.binders);
     }
 
     pub(crate) fn add_lines(&mut self, geometry: &GeometryCollection, close: bool, granularity: u32, clip: bool) {
@@ -100,9 +100,7 @@ impl ShapeBucket {
                 } else {
                     segment
                 };
-                if a != b {
-                    self.instances.get_mut().push(ShapeInstance::new([a, b, b]));
-                }
+                self.segment([a, b]);
             }
         }
     }
@@ -133,6 +131,25 @@ impl ShapeBucket {
         });
     }
 
+    pub(super) fn triangle(&mut self, edges: &mut Self, mut points: [GeometryCoordinate; 3]) {
+        let winding = signed_area(&points);
+        if winding == 0.0 {
+            return;
+        }
+        if winding < 0.0 {
+            points.swap(0, 1);
+        }
+        self.instances.get_mut().push(ShapeInstance::new(points));
+        let [a, b, c] = points;
+        edges.instances.get_mut().extend([[a, b, c], [b, c, a], [c, a, b]].map(ShapeInstance::new));
+    }
+
+    pub(super) fn segment(&mut self, [a, b]: [GeometryCoordinate; 2]) {
+        if a != b {
+            self.instances.get_mut().push(ShapeInstance::new([a, b, b]));
+        }
+    }
+
     fn polygon(
         &mut self,
         edges: &mut Self,
@@ -154,17 +171,7 @@ impl ShapeBucket {
             // face the same way, and smooth the fold where they don't.
             let mesh = subdivide_polygon_grid(&polygon, granularity, false, t);
             for triangle in mesh.triangles {
-                let mut points = triangle.map(|i| mesh.vertices[i as usize]);
-                let winding = signed_area(&points);
-                if winding == 0.0 {
-                    continue;
-                }
-                if winding < 0.0 {
-                    points.swap(0, 1);
-                }
-                self.instances.get_mut().push(ShapeInstance::new(points));
-                let [a, b, c] = points;
-                edges.instances.get_mut().extend([[a, b, c], [b, c, a], [c, a, b]].map(ShapeInstance::new));
+                self.triangle(edges, triangle.map(|i| mesh.vertices[i as usize]));
             }
             return;
         }

@@ -133,6 +133,14 @@ fn clip_on_axis(rings: Vec<Vec<P>>, kind: FeatureType, start: f64, end: f64, axi
     }
 }
 
+/// Clips a closed ring to the box, keeping the edges where it crosses
+/// the box. The returned ring is closed, or empty.
+#[must_use]
+pub fn clip_ring(ring: &[[f64; 2]], [left, top, right, bottom]: [f64; 4]) -> Vec<[f64; 2]> {
+    let Some(slice) = clip_line(ring, left, right, 0, true).pop() else { return Vec::new() };
+    clip_line(&slice, top, bottom, 1, true).pop().unwrap_or_default()
+}
+
 /// The parts of `line` within `start..=end` on `axis`; for a `polygon`'s
 /// ring, the one ring that runs along the bounds where it left them.
 pub(crate) fn clip_line(line: &[P], start: f64, end: f64, axis: usize, polygon: bool) -> Vec<Vec<P>> {

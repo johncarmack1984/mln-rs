@@ -3,7 +3,7 @@
 // which its draws read.
 
 use mln_engine::draw::ground::point_center;
-use mln_engine::layer::binders::{LayerBinders, PaintPropertyBinder};
+use mln_engine::layer::binders::{LayerBinders, PaintBinders as _, PaintPropertyBinder};
 use mln_engine::layer::{Bucket, GeometryVec, Upload};
 use mln_style::constants::EXTENT;
 use mln_style::feature::{GeometryCollection, GeometryCoordinate};
@@ -71,6 +71,20 @@ impl Bucket for HeatmapBucket {
         }
         up.vec(&mut self.vertices);
         up.indexes(&mut self.triangles);
-        up.binders(&mut self.paint_property_binders);
+        upload_paint(up, &mut self.paint_property_binders);
+    }
+}
+
+// Clipping a sparse parent can split an instance into several. Keep its
+// paint available to copy to those pieces, just as we keep its positions.
+pub(super) fn upload_paint(up: &mut Upload<'_>, binders: &mut LayerBinders<HeatmapBinders>) {
+    if !up.sparse() {
+        up.binders(binders);
+        return;
+    }
+    for binder in binders.values() {
+        if !binder.depends_on_feature_state() {
+            up.vec(&mut binder.interleaved_vertex_buffer.shared_vertex_vector.clone());
+        }
     }
 }

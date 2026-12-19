@@ -224,6 +224,8 @@ pub(crate) struct SourceInfo {
     /// that their images decode to texels in memory, not to a bitmap that
     /// only the GPU reads (`RasterImage::Bitmap`).
     pub(crate) raster_pixels: bool,
+    /// Whether an absent tile can need a permanent ancestor fallback.
+    pub(crate) sparse: bool,
     pub(crate) feature_state: SourceFeatureState,
 }
 
@@ -240,6 +242,7 @@ impl SourceInfo {
             counter: 0,
             synchronous: false,
             raster_pixels: false,
+            sparse: true,
             feature_state: SourceFeatureState::new(),
         }
     }

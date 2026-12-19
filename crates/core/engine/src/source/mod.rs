@@ -371,6 +371,14 @@ impl<'a, O: TileOrigin + ?Sized> OriginUpdate<'a, O> {
         self.parts.tiles.info.dem_encoding = encoding;
     }
 
+    /// Whether this origin can report missing tiles that need an ancestor
+    /// in their place ([`LoadContext::missing`]). Defaults to true. An origin
+    /// that never does can let the renderer release data used to cut those
+    /// ancestors to their uncovered parts.
+    pub fn set_sparse(&mut self, sparse: bool) {
+        self.parts.tiles.info.sparse = sparse;
+    }
+
     /// Changes each tile of the cover (not the cache) that `filter` picks,
     /// through `f`, which gets the origin's tile state.
     pub fn update_tiles(

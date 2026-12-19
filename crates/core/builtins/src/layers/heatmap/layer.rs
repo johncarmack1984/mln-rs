@@ -8,12 +8,12 @@ use glam::dcamera::rh::proj::opengl::orthographic;
 use mln_engine::draw::ground::{FrameGround, GroundHeights, height_binding};
 use mln_engine::draw::projection::{TileTransform, globe_extrude_scale, tile_projection_ubo};
 use mln_engine::draw::{
-    Depth, Draw, Draws, Group, IndexBuffer, LayerFrame, Mesh, MeshDesc, Pass, Target, Texture, Textures, Uniforms,
-    VertexAttribute, VertexBinding, VertexBuffer,
+    Depth, Draw, Draws, Group, IndexBuffer, LayerFrame, Mesh, MeshDesc, Pass, Resources, Target, Texture, Textures,
+    Uniforms, VertexAttribute, VertexBinding, VertexBuffer,
 };
 use mln_engine::layer::{
-    EvaluateCx, Evaluation, Features, FrameTile, GroundDepth, Layer, LayerValues, OnTerrain, PrepareCx, ShadersCx,
-    TileCx, TileData, bucket_indexes, bucket_vertices,
+    Bucket, BucketGeometry, EvaluateCx, Evaluation, Features, FrameTile, GroundDepth, Layer, LayerValues, OnTerrain,
+    PrepareCx, ShadersCx, TileCx, TileData, TileMask, Upload, bucket_indexes, bucket_vertices,
 };
 use mln_engine::tile::OverscaledTileID;
 use mln_gfx::gfx_types::AttributeDataType;
@@ -33,7 +33,7 @@ use mln_style::types::HeatmapGeometryModeType;
 
 use super::shape::{Corner, Shape, ShapeInstance, ShapeTemplate, integral_table};
 use crate::layers::color_ramp::{BLENDED_RAMP_WIDTH, ColorRampState, color_ramp_image};
-use crate::layers::heatmap::bucket::{HeatmapBinders, HeatmapLayoutVertex};
+use crate::layers::heatmap::bucket::{HeatmapBinders, HeatmapBucket, HeatmapLayoutVertex};
 use crate::layers::heatmap::layout::HeatmapLayout;
 use crate::layers::heatmap::programs;
 use crate::layers::heatmap::ubo::{HeatmapDrawableUBO, HeatmapEvaluatedPropsUBO, HeatmapTexturePropsUBO};
@@ -59,7 +59,19 @@ fn uses_shapes(values: &LayerValues<Heatmap>) -> bool {
     )
 }
 
+#[derive(Default)]
 pub(crate) struct HeatmapTile {
+    meshes: Option<Meshes>,
+    masked: Option<Box<Masked>>,
+}
+
+struct Masked {
+    mask: TileMask,
+    bucket: HeatmapBucket,
+    geometry: BucketGeometry,
+}
+
+struct Meshes {
     points: Option<PointDraw>,
     shapes: Vec<ShapeDraw>,
 }
@@ -160,22 +172,54 @@ impl Layer for RenderHeatmapLayer {
     /// The draw of a tile's kernels into the layer's target.
     fn tile(
         &mut self,
-        cx: &mut TileCx<'_, '_, Self>,
+        _cx: &mut TileCx<'_, '_, Self>,
         tile: FrameTile<'_, RenderHeatmapLayer>,
         _data: TileData<'_, RenderHeatmapLayer>,
         _previous: Option<HeatmapTile>,
     ) -> Option<HeatmapTile> {
-        let render_data = tile.data_for_pass(RENDER_PASS)?;
-        let bucket = render_data.bucket;
-        let geometry = render_data.geometry();
-        let res = &mut cx.res;
-        let mut draws = HeatmapTile { points: None, shapes: Vec::with_capacity(bucket.shapes.len()) };
+        tile.data_for_pass(RENDER_PASS)?;
+        Some(HeatmapTile::default())
+    }
+
+    /// Pushes the tiles' draws into the layer's target, of half the
+    /// view's size and at least a texel each way, and the layer's draw of
+    /// the frame, which colors the target's heat onto it.
+    fn prepare(
+        &mut self,
+        cx: &mut PrepareCx<'_, '_, Self>,
+        render_tiles: &[FrameTile<'_, RenderHeatmapLayer>],
+        out: &mut Draws,
+    ) {
+        let viewport_size = cx.frame.view.size();
+        let size = mln_gfx::Size::new((viewport_size.width / 2).max(1), (viewport_size.height / 2).max(1));
+        // The tiles' draws add their heat to none.
+        let target = self
+            .target
+            .get_or_insert_with(|| cx.res.target(size, TextureChannelDataType::HalfFloat, Rgba::TRANSPARENT));
+        target.set_size(&mut cx.res, size);
+        let split_density = !cx.res.caps().half_float_render_targets && uses_shapes(cx.values);
+        let group = out.target(target);
+        let density_range = self.draw_tiles(cx, render_tiles, group, split_density);
+        self.draw_texture(cx, out, density_range);
+    }
+}
+
+impl RenderHeatmapLayer {
+    fn meshes(
+        &mut self,
+        res: &mut Resources<'_>,
+        values: &LayerValues<Heatmap>,
+        projection: ProjectionVariant,
+        bucket: &HeatmapBucket,
+        geometry: &BucketGeometry,
+    ) -> Option<Meshes> {
+        let mut draws = Meshes { points: None, shapes: Vec::with_capacity(bucket.shapes.len()) };
         for shapes in &bucket.shapes {
-            let binders = shapes.binders.get(&cx.base.style.base().id)?;
+            let binders = shapes.binders.get(&values.style.id)?;
             let instances = bucket_vertices(geometry, &shapes.instances)?;
             let template = self.template.get_or_insert_with(|| ShapeTemplate::new(res));
-            let paint = binders.bind_paint(res, geometry, &cx.values.evaluated.paint);
-            let shader = res.shader_key(&programs::HEATMAP_SHAPE, paint.uniforms, cx.base.projection_variant);
+            let paint = binders.bind_paint(res, geometry, &values.evaluated.paint);
+            let shader = res.shader_key(&programs::HEATMAP_SHAPE, paint.uniforms, projection);
             let table = self.integral.get_or_insert_with(|| {
                 res.image_texture(
                     Rc::new(integral_table()),
@@ -208,11 +252,11 @@ impl Layer for RenderHeatmapLayer {
         if bucket.vertices.is_empty() {
             return Some(draws);
         }
-        let binders = bucket.paint_property_binders.get(&cx.base.style.base().id)?;
+        let binders = bucket.paint_property_binders.get(&values.style.id)?;
         let (vertices, indexes) =
             (bucket_vertices(geometry, &bucket.vertices)?, bucket_indexes(geometry, &bucket.triangles)?);
-        let paint = binders.bind_paint(res, geometry, &cx.values.evaluated.paint);
-        let shader = res.shader_key(&programs::HEATMAP, paint.uniforms, cx.base.projection_variant);
+        let paint = binders.bind_paint(res, geometry, &values.evaluated.paint);
+        let shader = res.shader_key(&programs::HEATMAP, paint.uniforms, projection);
         let mesh = res.mesh(MeshDesc {
             shader,
             color_mode: ColorMode::additive(),
@@ -229,33 +273,10 @@ impl Layer for RenderHeatmapLayer {
         Some(draws)
     }
 
-    /// Pushes the tiles' draws into the layer's target, of half the
-    /// view's size and at least a texel each way, and the layer's draw of
-    /// the frame, which colors the target's heat onto it.
-    fn prepare(
-        &mut self,
-        cx: &mut PrepareCx<'_, '_, Self>,
-        render_tiles: &[FrameTile<'_, RenderHeatmapLayer>],
-        out: &mut Draws,
-    ) {
-        let viewport_size = cx.frame.view.size();
-        let size = mln_gfx::Size::new((viewport_size.width / 2).max(1), (viewport_size.height / 2).max(1));
-        // The tiles' draws add their heat to none.
-        let target = self
-            .target
-            .get_or_insert_with(|| cx.res.target(size, TextureChannelDataType::HalfFloat, Rgba::TRANSPARENT));
-        target.set_size(&mut cx.res, size);
-        let split_density = !cx.res.caps().half_float_render_targets && uses_shapes(cx.values);
-        let density_range = Self::draw_tiles(&mut self.grid, cx, render_tiles, out.target(target), split_density);
-        self.draw_texture(cx, out, density_range);
-    }
-}
-
-impl RenderHeatmapLayer {
     /// Pushes the tiles' draws into `target`, the group of the layer's
     /// target, with their meshes in the tiles' values.
     fn draw_tiles(
-        grid_template: &mut Option<PointGridTemplate>,
+        &mut self,
         cx: &mut PrepareCx<'_, '_, Self>,
         render_tiles: &[FrameTile<'_, RenderHeatmapLayer>],
         target: &mut Group,
@@ -283,25 +304,52 @@ impl RenderHeatmapLayer {
         // All tiles share the density target. On unsigned targets reserve
         // room for overlapping fills and their edges before cancellation.
         let mut density_range = if split_density { 4.0_f32 } else { 0.0 };
+        let min_zoom = render_tiles.iter().map(|tile| tile.id().canonical.z).min().unwrap_or(0);
         for tile in render_tiles {
             let tile_id = tile.id();
 
             let Some(render_data) = tile.data_for_pass(RENDER_PASS) else {
                 continue;
             };
-            let bucket = render_data.bucket;
-            let Some((changes, draws)) = tiles.take_changes(&tile_id) else {
+            // While siblings load, draw their parent once. A sparse
+            // ancestor draws only its uncovered parts, so its descendants
+            // supply their own heat.
+            if tile.mask().is_empty()
+                || (!render_data.geometry().sparse()
+                    && (min_zoom..tile_id.canonical.z).rev().any(|z| tiles.get(&tile_id.scaled_to(z)).is_some()))
+            {
+                continue;
+            }
+            let Some((changes, cached)) = tiles.take_changes(&tile_id) else {
                 continue;
             };
+            if tile.mask().is_whole() {
+                if cached.masked.take().is_some() {
+                    cached.meshes = None;
+                }
+            } else if changes.paint || cached.masked.as_ref().is_none_or(|m| &m.mask != tile.mask()) {
+                let Some(mut bucket) = render_data.bucket.masked(&base.style.base().id, tile.mask()) else { continue };
+                let mut geometry = BucketGeometry::default();
+                bucket.upload(&mut Upload::geometry(&mut geometry, res));
+                cached.masked = Some(Box::new(Masked { mask: tile.mask().clone(), bucket, geometry }));
+                cached.meshes = None;
+            }
+            let (bucket, geometry) = match &cached.masked {
+                Some(masked) => (&masked.bucket, &masked.geometry),
+                None => (render_data.bucket, render_data.geometry()),
+            };
+            let repaint = changes.paint && cached.meshes.is_some();
+            if cached.meshes.is_none() {
+                cached.meshes = self.meshes(res, values, base.projection_variant, bucket, geometry);
+            }
+            let Some(draws) = &mut cached.meshes else { continue };
             let target_draw = Draw { depth: Depth::Off, ..Draw::DEFAULT };
             for (shapes, draw) in bucket.shapes.iter().zip(&mut draws.shapes) {
                 let Some(binders) = shapes.binders.get(&base.style.base().id) else { continue };
                 if split_density && matches!(shapes.shape, Shape::Fill) {
                     density_range = density_range.max(4.0 * max_weight(binders) * intensity);
                 }
-                if changes.paint
-                    && let Some(paint) = binders.bind_paint(res, render_data.geometry(), evaluated).vertices
-                {
+                if repaint && let Some(paint) = binders.bind_paint(res, geometry, evaluated).vertices {
                     draw.mesh.set_paint(res, &paint);
                 }
                 if let Some(ground) = frame.ground.as_deref()
@@ -328,9 +376,7 @@ impl RenderHeatmapLayer {
             let Some(binders) = bucket.paint_property_binders.get(&base.style.base().id) else {
                 continue;
             };
-            if changes.paint
-                && let Some(paint) = binders.bind_paint(res, render_data.geometry(), evaluated).vertices
-            {
+            if repaint && let Some(paint) = binders.bind_paint(res, geometry, evaluated).vertices {
                 draw.set_paint(res, &paint, |_| per_quad(paint.clone()));
             }
             // Over terrain, the kernels stand on the frame's ground. They
@@ -354,10 +400,9 @@ impl RenderHeatmapLayer {
             );
             let projection_variant = base.projection_variant;
             let mesh = draw.mesh(use_grid, |heights_buffer| {
-                let geometry = render_data.geometry();
                 let vertices = bucket_vertices(geometry, &bucket.vertices)?;
                 let paint = binders.bind_paint(res, geometry, evaluated);
-                let template = grid_template.get_or_insert_with(|| PointGridTemplate::new(res));
+                let template = self.grid.get_or_insert_with(|| PointGridTemplate::new(res));
                 let mut instances = vec![per_quad(VertexBinding::of::<HeatmapLayoutVertex>(&vertices))];
                 if let Some(paint) = paint.vertices {
                     instances.push(per_quad(paint));

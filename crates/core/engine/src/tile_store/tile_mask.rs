@@ -3,7 +3,7 @@ use smallvec::SmallVec;
 
 static WHOLE_PART: [CanonicalTileID; 1] = [CanonicalTileID { z: 0, x: 0, y: 0 }];
 
-/// The parts of a raster or raster-dem tile's extent that should be drawn,
+/// The parts of a tile's extent that should be drawn,
 /// omitting sub-tiles covered by finer rendered tiles.
 ///
 /// Relative tile IDs live in the tile's own coordinate space (`0/0/0` is the

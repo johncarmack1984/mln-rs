@@ -210,6 +210,7 @@ impl<T: bytemuck::Pod> mln_wire::Wire for GeometryVec<T> {
 /// so it lives as long as the buckets it was made from.
 #[derive(Clone, Default)]
 pub struct BucketGeometry {
+    pub(crate) sparse: bool,
     vertices: Kept<VertexBuffer>,
     indexes: Kept<IndexBuffer>,
     /// The vertices a layer made of a bucket's vector.
@@ -217,6 +218,12 @@ pub struct BucketGeometry {
 }
 
 impl BucketGeometry {
+    /// Whether this tile can stand in for a missing tile of a sparse source.
+    #[must_use]
+    pub fn sparse(&self) -> bool {
+        self.sparse
+    }
+
     /// The vertices that `vec`, a bucket's, moved into.
     fn vertices<V>(&self, vec: &GeometryVec<V>) -> Option<&VertexBuffer> {
         self.vertices.get(vec.key)
@@ -278,6 +285,10 @@ impl<'a> GeometryUpload<'a> {
     /// `context`'s stores.
     pub(crate) fn new(geometry: &'a mut BucketGeometry, context: &'a mut Context) -> Self {
         GeometryUpload { geometry, context }
+    }
+
+    pub(crate) fn sparse(&self) -> bool {
+        self.geometry.sparse
     }
 
     /// What the context's device allows.

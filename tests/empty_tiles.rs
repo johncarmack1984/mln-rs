@@ -6,12 +6,13 @@
 
 use std::sync::Arc;
 
-use mln_rs::PitchLimit;
 use mln_rs::mln_engine::camera::TileOptions;
 use mln_rs::mln_engine::image::encode_png;
 use mln_rs::mln_engine::storage::{Data, Response};
 use mln_rs::mln_style::bitmap::PremultipliedImage;
+use mln_rs::mln_style::feature::{Identifier, Value};
 use mln_rs::mln_style::size::Size;
+use mln_rs::{FeatureState, FeatureStateSelector, PitchLimit};
 use rstest::rstest;
 
 use crate::support::mvt::{bytes_field, varint, varint_field};
@@ -19,20 +20,31 @@ use crate::support::{StillMap, pixel, serve};
 
 /// A tile whose layer "l" has one polygon over the whole tile and its buffer.
 fn full_tile() -> Vec<u8> {
-    let mut geometry = Vec::new();
+    full_tile_with_id(1)
+}
+
+fn full_tile_with_id(id: u64) -> Vec<u8> {
     // MoveTo(-64, -64); LineTo(+4224, 0), (0, +4224), (-4224, 0); ClosePath
     // (zigzag-encoded deltas).
-    for value in [9, 127, 127, 26, 8448, 0, 0, 8448, 8447, 0, 15] {
-        varint(&mut geometry, value);
-    }
-    let mut feature = Vec::new();
-    varint_field(&mut feature, 3, 3); // POLYGON
-    bytes_field(&mut feature, 4, &geometry);
+    tile_with_features(&[(id, 3, &[9, 127, 127, 26, 8448, 0, 0, 8448, 8447, 0, 15])])
+}
 
+/// Each feature gives its id, MVT type and geometry commands.
+fn tile_with_features(features: &[(u64, u64, &[u64])]) -> Vec<u8> {
     let mut layer = Vec::new();
     varint_field(&mut layer, 15, 2); // version
     bytes_field(&mut layer, 1, b"l");
-    bytes_field(&mut layer, 2, &feature);
+    for &(id, kind, commands) in features {
+        let mut geometry = Vec::new();
+        for &value in commands {
+            varint(&mut geometry, value);
+        }
+        let mut feature = Vec::new();
+        varint_field(&mut feature, 1, id);
+        varint_field(&mut feature, 3, kind);
+        bytes_field(&mut feature, 4, &geometry);
+        bytes_field(&mut layer, 2, &feature);
+    }
     varint_field(&mut layer, 5, 4096); // extent
     let mut tile = Vec::new();
     bytes_field(&mut tile, 3, &layer);
@@ -312,4 +324,81 @@ fn globe_antimeridian_raster_mask_excludes_empty_sibling() {
     let image = map.render();
     assert_eq!(pixel(&image, 96, 96), GREEN, "absent tile 1/1/0 west of antimeridian draws z0");
     assert_eq!(pixel(&image, 160, 96), RED, "empty tile 1/0/0 east of antimeridian");
+}
+
+/// A missing northwest tile needs the parent. Its northeast sibling is
+/// explicitly empty, and the two southern tiles have heat of their own.
+#[test]
+fn a_sparse_heatmap_uses_the_parents_heat_only_in_the_missing_tile() {
+    let mut map = StillMap::still();
+    let parent = Arc::new(full_tile_with_id(1));
+    let child = Arc::new(full_tile_with_id(2));
+    serve(&map.context, move |resource| {
+        let id = resource.tile_data.as_ref().unwrap();
+        match (id.z, id.x, id.y) {
+            (1, 0, 0) => Response::absent_tile(),
+            (1, 1, 0) => Response::no_content(),
+            (0, _, _) => Response::ok(Arc::clone(&parent)),
+            _ => Response::ok(Arc::clone(&child)),
+        }
+    });
+    map.load_json(r#"{
+        "version": 8, "center": [0,0], "zoom": 1,
+        "sources": {"tiles": {"type": "vector", "sparse": true, "tiles": ["{z}/{x}/{y}"]}},
+        "layers": [{"id":"heat","type":"heatmap","source":"tiles","source-layer":"l",
+            "layout":{"heatmap-geometry-mode":"polygon"},
+            "paint":{"heatmap-weight":["case",["==",["id"],1],0.4,0.6],"heatmap-radius":12,
+                "heatmap-color":["interpolate",["linear"],["heatmap-density"],0,"transparent",0.35,"lime",0.45,"lime",0.55,"blue",0.65,"blue",0.75,"red"]}}]
+    }"#);
+    let image = map.render();
+    assert_eq!(pixel(&image, 64, 64), GREEN);
+    assert_eq!(pixel(&image, 192, 64), [0; 4]);
+    assert_eq!(pixel(&image, 64, 192), [0, 0, 255, 255]);
+    assert_eq!(pixel(&image, 192, 192), [0, 0, 255, 255]);
+    let seam = pixel(&image, 64, 128);
+    assert!(seam[0] == 0 && seam[1] > 0 && seam[2] > 0 && seam[3] == 255, "{seam:?}");
+    let spill = pixel(&image, 129, 64);
+    assert!(spill[3] > 0 && spill[3] < 255, "{spill:?}");
+}
+
+/// Only the northwest tile is absent. Its parent has a point in each
+/// northern quadrant and a line across both. The northeast tile is empty.
+#[test]
+fn a_sparse_heatmap_cuts_lines_and_selects_points_before_spreading_their_heat() {
+    let parent = Arc::new(tile_with_features(&[
+        (1, 1, &[9, 4608, 3584]),              // Point at (2304, 1792)
+        (2, 1, &[9, 3584, 3584]),              // Point at (1792, 1792)
+        (3, 2, &[9, 3584, 3840, 10, 1024, 0]), // Line from (1792, 1920) to (2304, 1920)
+    ]));
+    let mut map = StillMap::still();
+    serve(&map.context, move |resource| {
+        let id = resource.tile_data.as_ref().unwrap();
+        match (id.z, id.x, id.y) {
+            (1, 0, 0) => Response::absent_tile(),
+            (0, _, _) => Response::ok(Arc::clone(&parent)),
+            _ => Response::no_content(),
+        }
+    });
+    map.load_json(
+        r#"{
+        "version": 8, "center": [0,0], "zoom": 1,
+        "sources": {"tiles": {"type": "vector", "sparse": true, "tiles": ["{z}/{x}/{y}"]}},
+        "layers": [{"id":"heat","type":"heatmap","source":"tiles","source-layer":"l",
+            "layout":{"heatmap-geometry-mode":"line"},
+            "paint":{"heatmap-weight":["case",["boolean",["feature-state","hidden"],false],0,["==",["id"],1],0.1,1],"heatmap-radius":12,
+                "heatmap-color":["interpolate",["linear"],["heatmap-density"],0,"transparent",0.2,"lime"]}}]
+    }"#,
+    );
+    let image = map.render();
+    assert_eq!(pixel(&image, 64, 64), GREEN, "point in missing tile");
+    assert_eq!(pixel(&image, 192, 64), [0; 4], "point in empty tile");
+    assert_eq!(pixel(&image, 96, 96), GREEN, "line in missing tile");
+    assert_eq!(pixel(&image, 160, 96), [0; 4], "line in empty tile");
+    assert!(pixel(&image, 129, 96)[3] > 0, "heat from the line end");
+
+    let point = FeatureStateSelector::feature("tiles", Identifier::Uint(2)).with_source_layer("l");
+    map.map.set_feature_state(&point, FeatureState::from_iter([("hidden".to_owned(), Value::Bool(true))])).unwrap();
+    let image = map.render();
+    assert_eq!(pixel(&image, 64, 64), [0; 4], "updated point weight in the parent");
+    assert_eq!(pixel(&image, 96, 96), GREEN, "line in the same parent");
 }

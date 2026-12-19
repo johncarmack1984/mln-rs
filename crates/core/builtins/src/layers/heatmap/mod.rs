@@ -4,6 +4,7 @@
 pub(crate) mod bucket;
 pub(crate) mod layer;
 pub(crate) mod layout;
+mod mask;
 #[rustfmt::skip]
 mod glsl;
 mod hlsl;

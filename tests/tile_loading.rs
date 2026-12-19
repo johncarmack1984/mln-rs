@@ -15,7 +15,7 @@ use mln_rs::{DemandMode, ResourceRequest};
 use parking_lot::Mutex;
 
 use crate::support::display::Display;
-use crate::support::{StillMap, StillOptions, file_response, ll, not_found, read_bytes, serve};
+use crate::support::{StillMap, StillOptions, file_response, ll, not_found, pixel, read_bytes, serve};
 
 fn zoom(zoom: f64) -> CameraOptions {
     CameraOptions { zoom: Some(zoom), ..Default::default() }
@@ -215,4 +215,71 @@ fn a_map_loads_its_tiles_again_after_its_render_data_is_cleared() {
         map.render();
         assert_eq!(resources * i, loads(), "{:?}", requests.all());
     }
+}
+
+#[test]
+fn a_polygon_adds_heat_once_while_its_tiles_load() {
+    let mut map = Display::new(StillOptions::default());
+    // The same solid polygon covers the parent and each of its four children.
+    let ocean = Arc::new(read_bytes("test/fixtures/map/globe_tile_masks/ocean.mvt"));
+    let held: Arc<Mutex<Vec<ResourceRequest>>> = Arc::default();
+    let pending = Arc::clone(&held);
+    let tile = Arc::clone(&ocean);
+    map.context.set_resource_provider(move |request: ResourceRequest| {
+        let id = request.resource().tile_data.as_ref().unwrap();
+        if id.z == 1 && id.x == 1 && id.y == 1 {
+            pending.lock().push(request);
+        } else {
+            let _ = request.respond(Response::ok(Arc::clone(&tile)));
+        }
+    });
+    map.load_json(
+        r#"{
+        "version": 8,
+        "sources": {"a": {"type": "vector", "tiles": ["a/{z}/{x}/{y}"]}},
+        "layers": [{"id":"heat","type":"heatmap","source":"a","source-layer":"water",
+            "layout":{"heatmap-geometry-mode":"polygon"},
+            "paint":{"heatmap-weight":0.8,"heatmap-radius":9,
+                "heatmap-color":["interpolate",["linear"],["heatmap-density"],0,"transparent",0.7,"yellow",1,"red"]}}]
+    }"#,
+    );
+    map.jump(zoom(0.5));
+    map.settle();
+    let sample = |map: &mut Display| {
+        let image = map.image();
+        [(64, 64), (192, 64), (64, 192), (192, 192)].map(|(x, y)| pixel(&image, x, y))
+    };
+    let before = sample(&mut map);
+    // Hold the southeast child so the parent still has to draw there.
+    let since = map.event_count();
+    map.jump(zoom(1.1));
+    map.frames_until(
+        since,
+        |events| {
+            !held.lock().is_empty()
+                && events
+                    .iter()
+                    .filter_map(|ev| match ev {
+                        MapEvent::TileAction { op: TileOperation::EndParse, id, .. } if id.canonical.z == 1 => {
+                            Some(id.canonical)
+                        }
+                        _ => None,
+                    })
+                    .collect::<BTreeSet<_>>()
+                    .len()
+                    == 3
+        },
+        |_| false,
+    );
+    map.frame(DemandMode::Force);
+    let during = sample(&mut map);
+    let requests = std::mem::take(&mut *held.lock());
+    for request in requests {
+        request.respond(Response::ok(Arc::clone(&ocean))).unwrap();
+    }
+    map.settle();
+    let after = sample(&mut map);
+    assert!(before.iter().all(|pixel| pixel[0] == 255 && pixel[1] > 128 && pixel[3] == 255), "{before:?}");
+    assert_eq!(before, after);
+    assert_eq!(during, after);
 }

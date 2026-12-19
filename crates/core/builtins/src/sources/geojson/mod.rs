@@ -521,6 +521,7 @@ impl TileOrigin for GeoJsonOrigin {
     }
 
     fn update(&mut self, update: &mut OriginUpdate<'_, Self>) -> Option<Cover> {
+        update.set_sparse(false);
         let source = SourceData::<GeoJsonSourceType>::recover(update.source())?;
         // A tile lays out in the mode it was created with, so a mode change
         // recreates the tiles.

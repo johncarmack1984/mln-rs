@@ -412,6 +412,7 @@ impl TileOrigin for Tilesets {
             update.clear_tiles();
         }
         self.tile_matrix_set = tile_matrix_set;
+        update.set_sparse(tileset.sparse);
         let vector = self.tiles == Tiles::Vector;
         let encoding = if vector && tileset.vector_encoding == Some(VectorEncoding::Mlt) {
             // The encoding is decided once, from the first tileset (`isMLT`).
