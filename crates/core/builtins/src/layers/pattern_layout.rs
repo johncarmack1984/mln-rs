@@ -17,7 +17,7 @@ use mln_style::error::Error;
 use mln_style::expression::{EvaluationContext, Image};
 use mln_style::feature::{GeometryCollection, GeometryTileFeature};
 use mln_style::layer::StyleLayerType;
-use mln_style::layers::fill_layer::rounds_corners;
+use mln_style::layers::fill_layer::{needs_outlines, rounds_corners};
 use mln_style::layers::fill_layer_properties::FillLayoutProperties;
 use mln_style::layers::line_layer_properties::LineLayoutProperties;
 use mln_style::layers::{Fill, Line};
@@ -261,11 +261,12 @@ impl PatternLayoutSpec for FillLayoutSpec {
         )
     }
     fn create_bucket(_layout: &Self::Layout, cx: &BuildCx<'_, Fill>) -> FillBucket {
-        // Layers that differ in whether they round lay out apart.
+        // Layers that differ in whether they round or outline lay out apart.
         let rounds_corners = cx.layers().first().is_some_and(|leader| rounds_corners(&leader.style));
+        let needs_outlines = cx.layers().iter().any(|layer| needs_outlines(&layer.style));
         let units_per_meter =
             if rounds_corners { tile_units_per_ground_meter(cx.world(), cx.canonical()) } else { 0.0 };
-        FillBucket::new(cx.binders(), cx.subdivision_granularity(), rounds_corners, units_per_meter)
+        FillBucket::new(cx.binders(), cx.subdivision_granularity(), rounds_corners, needs_outlines, units_per_meter)
     }
     fn add_feature(
         bucket: &mut FillBucket,

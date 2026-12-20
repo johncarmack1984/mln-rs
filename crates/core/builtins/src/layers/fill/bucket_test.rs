@@ -4,7 +4,8 @@ use std::sync::Arc;
 use mln_engine::draw::Resources;
 use mln_engine::layer::binders::{LayerBinders, PaintBinders as _};
 use mln_engine::layer::{
-    Bucket as _, BucketGeometry, EvaluatedLayer, Upload, bucket_indexes, bucket_vertices, paint_vertices,
+    Bucket as _, BucketGeometry, EvaluatedLayer, Upload, bucket_indexes, bucket_vertices, derived_vertices,
+    paint_vertices,
 };
 use mln_engine::text::atlas::ImagePositions;
 use mln_style::conversion::{Convertible, Error as ConversionError};
@@ -47,7 +48,7 @@ fn data_driven_fill_bucket(fill_color: &serde_json::Value) -> FillBucket {
         crate::registry().layer_type("fill").expect("the fill layer type"),
     ));
     let mut bucket =
-        FillBucket::new(LayerBinders::new(&[properties], 5.0), SubdivisionGranularitySetting::none(), false, 0.0);
+        FillBucket::new(LayerBinders::new(&[properties], 5.0), SubdivisionGranularitySetting::none(), false, true, 0.0);
 
     let polygon = collection(&[&[(0, 0), (0, 1), (1, 1)]]);
     let mut feature = TestFeature::new(FeatureType::Polygon, &polygon);
@@ -114,9 +115,9 @@ fn a_fill_bucket_frees_its_cpu_geometry_once_uploaded() {
     });
 }
 
-/// A fill bucket's upload frees both kinds of outline geometry from the
-/// bucket, and stores the kind that the context's outlines draw: line
-/// indexes, or the ends of instanced quads.
+/// A fill bucket's upload frees its outline indices from the bucket, and
+/// stores the kind that the context's outlines draw: line indexes, or the
+/// derived ends of instanced/pulled quads.
 #[test]
 fn a_fill_bucket_frees_its_outlines_and_stores_the_kind_it_draws() {
     use crate::layers::fill::layer::draws_outline_quads;
@@ -129,14 +130,23 @@ fn a_fill_bucket_frees_its_outlines_and_stores_the_kind_it_draws() {
         let mut geometry = BucketGeometry::default();
         upload(&mut bucket, &mut geometry, res);
         assert!(bucket.basic_lines.data().is_empty());
-        assert!(bucket.outline_ends.data().is_empty());
         assert_eq!(bucket.basic_line_segments.len(), segments);
         if quads {
-            assert!(bucket_vertices(&geometry, &bucket.outline_ends).is_some());
+            assert!(derived_vertices(&geometry, &bucket.vertices).is_some());
         } else {
             assert!(bucket_indexes(&geometry, &bucket.basic_lines).is_some());
         }
     });
+}
+
+#[test]
+fn a_fill_bucket_without_outlines_builds_no_outline_geometry() {
+    let mut bucket = FillBucket::new(LayerBinders::default(), SubdivisionGranularitySetting::none(), false, false, 0.0);
+    let polygon = collection(&[&[(0, 0), (0, 100), (100, 100), (0, 0)]]);
+    bucket.add_geometry(&polygon, &CanonicalTileID::new(0, 0, 0), &mut Tessellator::default());
+    assert!(bucket.has_data());
+    assert!(bucket.basic_lines.is_empty());
+    assert_eq!(bucket.basic_line_segments, []);
 }
 
 #[test]
@@ -188,7 +198,8 @@ impl<S: tracing::Subscriber> Layer<S> for Warnings {
 fn a_bucket_warns_once_for_each_layer_that_mixes_sdf_and_rgba_patterns() {
     let warnings = Warnings::default();
     tracing::subscriber::with_default(Registry::default().with(warnings.clone()), || {
-        let mut first = FillBucket::new(LayerBinders::default(), SubdivisionGranularitySetting::none(), false, 0.0);
+        let mut first =
+            FillBucket::new(LayerBinders::default(), SubdivisionGranularitySetting::none(), false, true, 0.0);
         first.record_sdf_pattern("sdf", true);
         first.record_sdf_pattern("rgba", false);
         assert!(first.is_sdf_pattern("sdf"));
@@ -198,7 +209,8 @@ fn a_bucket_warns_once_for_each_layer_that_mixes_sdf_and_rgba_patterns() {
         first.record_sdf_pattern("mixed", true);
         first.record_sdf_pattern("mixed", false);
         first.record_sdf_pattern("mixed", false);
-        let mut second = FillBucket::new(LayerBinders::default(), SubdivisionGranularitySetting::none(), false, 0.0);
+        let mut second =
+            FillBucket::new(LayerBinders::default(), SubdivisionGranularitySetting::none(), false, true, 0.0);
         second.record_sdf_pattern("mixed", true);
         second.record_sdf_pattern("mixed", false);
     });

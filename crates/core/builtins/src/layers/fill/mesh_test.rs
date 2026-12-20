@@ -6,7 +6,7 @@ use mln_style::feature::{GeometryCollection, GeometryCoordinate, GeometryCoordin
 use mln_style::geometry::Point;
 use mln_style::tile_id::CanonicalTileID;
 
-use super::{FillBuffers, point, subdivide_rounded, tile_point};
+use super::{FillBuffers, outline_ends, point, subdivide_rounded, tile_point};
 use crate::layers::fill::bucket::FillLayoutVertex;
 use crate::layers::fill::corners::{Moving, round_polygon};
 use crate::layers::segments::{Indexed, MAX_SEGMENT_VERTICES, SegmentBase};
@@ -43,12 +43,13 @@ fn generate(geometry: &GeometryCollection, canonical: &CanonicalTileID, granular
     let mut buffers = Buffers::default();
     FillBuffers {
         vertices: &mut buffers.fill_vertices,
-        outline_ends: &mut buffers.outline_ends,
         triangles: Indexed { indexes: &mut buffers.fill_indexes, segments: &mut buffers.fill_segments },
-        lines: Indexed { indexes: &mut buffers.basic_line_indexes, segments: &mut buffers.basic_line_segments },
+        lines: Some(Indexed { indexes: &mut buffers.basic_line_indexes, segments: &mut buffers.basic_line_segments }),
         arcs: None,
     }
     .add_polygons(geometry, canonical, granularity, &mut Tessellator::default());
+    buffers.outline_ends =
+        outline_ends(&buffers.fill_vertices, &buffers.basic_line_indexes, &buffers.basic_line_segments);
     let mut lines = drawn_lines(&buffers.fill_vertices, &buffers.basic_line_indexes, &buffers.basic_line_segments);
     lines.retain(|line| line[..2] != line[2..]);
     lines.sort_unstable();

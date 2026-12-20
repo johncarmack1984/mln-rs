@@ -5,7 +5,7 @@ use mln_engine::draw::{
 };
 use mln_engine::layer::{
     EvaluateCx, EvaluatedLayer, Evaluation, Features, FrameTile, Hit, Layer, LayerValues, OnTerrain, PrepareCx,
-    QueryRegion, ShadersCx, TileCx, TileData, bucket_indexes, bucket_vertices,
+    QueryRegion, ShadersCx, TileCx, TileData, bucket_indexes, bucket_vertices, derived_vertices,
 };
 use mln_engine::tile::{OverscaledTileID, UnwrappedTileID};
 use mln_gfx::gpu::{Caps, ShaderKey};
@@ -440,29 +440,27 @@ impl TileBuilder<'_> {
                     quad_geometry,
                     atlases.as_ref(),
                 );
-                for (id, vertices) in [(OUTLINE_VERTICES_ID, &bucket.vertices), (OUTLINE_ENDS_ID, &bucket.outline_ends)]
-                {
-                    draw.mesh.read_as_storage(res, id, Some(bucket_vertices(geometry, vertices)?));
-                }
+                draw.mesh.read_as_storage(res, OUTLINE_VERTICES_ID, Some(bucket_vertices(geometry, &bucket.vertices)?));
+                draw.mesh.read_as_storage(res, OUTLINE_ENDS_ID, Some(derived_vertices(geometry, &bucket.vertices)?));
                 draw.mesh.read_as_storage(res, OUTLINE_PAINT_ID, paint.clone());
                 draw.paint_layout = Some(outline_paint_layout(paint_attributes.vertices.as_ref()));
                 Some(draw)
             } else if let Some(quad) = self.outline_quad {
                 let stride = size_of::<FillLayoutVertex>() as u32;
                 let mut instances: Vec<VertexBinding> = paint_attributes.vertices.clone().into_iter().collect();
-                for (attributes, ends) in [(OUTLINE_POS, &bucket.vertices), (OUTLINE_END, &bucket.outline_ends)] {
-                    if let Some(ends) = bucket_vertices(geometry, ends) {
-                        instances.push(VertexBinding::new(&ends, stride, attributes));
-                    }
+                if let Some(vertices) = bucket_vertices(geometry, &bucket.vertices) {
+                    instances.push(VertexBinding::new(&vertices, stride, OUTLINE_POS));
+                }
+                if let Some(ends) = derived_vertices(geometry, &bucket.vertices) {
+                    instances.push(VertexBinding::new(&ends, stride, OUTLINE_END));
                 }
                 if bucket.rounds_corners {
                     let stride = size_of::<FillArcVertex>() as u32;
-                    for (attributes, arcs) in
-                        [(OUTLINE_POS_ARC, &bucket.arcs), (OUTLINE_END_ARC, &bucket.outline_end_arcs)]
-                    {
-                        if let Some(arcs) = bucket_vertices(geometry, arcs) {
-                            instances.push(VertexBinding::new(&arcs, stride, attributes));
-                        }
+                    if let Some(arcs) = bucket_vertices(geometry, &bucket.arcs) {
+                        instances.push(VertexBinding::new(&arcs, stride, OUTLINE_POS_ARC));
+                    }
+                    if let Some(end_arcs) = derived_vertices(geometry, &bucket.arcs) {
+                        instances.push(VertexBinding::new(&end_arcs, stride, OUTLINE_END_ARC));
                     }
                 }
                 let quad_geometry = FillGeometry {
@@ -524,36 +522,35 @@ pub(crate) struct RenderFillLayer {
     pulled_indexes: Option<IndexBuffer>,
 }
 
-/// The layer, tile, bucket and binders shared across a tile's fill and
-/// outline uniform computations.
-struct FillTileUniforms<'a, 't> {
-    layer_id: &'a str,
-    layer: &'a EvaluatedLayer<Fill>,
-    tile_id: UnwrappedTileID,
-    bucket: TileData<'t, RenderFillLayer>,
+/// Uniform data computed once per tile and shared across its fill and outline
+/// draws.
+struct FillTileUniforms<'t> {
+    projection: ProjectionUBO,
+    zoom: f32,
+    corner_distance: f32,
+    opacity_t: f32,
     binders: &'t FillBinders,
-    pattern: bool,
+    pattern: Option<(FillPatternDrawableUBO, FillPatternTilePropsUBO)>,
 }
 
-impl FillTileUniforms<'_, '_> {
-    /// The blocks and the projection of `draw`, the fill or the `outline`:
-    /// the interpolation of the layer's values, and for a
-    /// pattern, where the pattern is in the tile's atlas, whose texture `res`
-    /// has. `None` for a pattern while the tile has no atlas.
-    fn build(
-        &self,
-        draw: &FillDraw,
-        outline: bool,
+impl<'t> FillTileUniforms<'t> {
+    /// Computes the per-tile projection, corner distance, and (for pattern
+    /// layers) pattern coordinate and atlas-lookup uniforms once.
+    fn new(
+        layer_id: &str,
+        layer: &EvaluatedLayer<Fill>,
+        tile_id: UnwrappedTileID,
+        bucket: TileData<'t, RenderFillLayer>,
+        binders: &'t FillBinders,
+        pattern: bool,
         frame: &LayerFrame<'_>,
-        res: &Resources<'_>,
-    ) -> Option<(FillBlocks, ProjectionUBO)> {
-        let evaluated = &self.layer.paint;
-        let binders = self.binders;
+    ) -> Self {
+        let evaluated = &layer.paint;
         let zoom = frame.view.zoom() as f32;
-        let tile_id = self.tile_id;
         // An expression can evaluate below the property's minimum of 0.
         let corner_distance = (f64::from(evaluated.fill_rounded_corner_distance.uniform().max(0.0))
-            * self.bucket.bucket.units_per_meter) as f32;
+            * bucket.bucket.units_per_meter) as f32;
+        let opacity_t = binders.fill_opacity.interpolation_factor(zoom);
 
         let projection = tile_projection_ubo(
             &tile_id,
@@ -565,66 +562,75 @@ impl FillTileUniforms<'_, '_> {
             },
         );
 
-        if !self.pattern {
-            let blocks = if outline {
-                FillBlocks::Outline(FillOutlineDrawableUBO {
-                    outline_color_t: binders.fill_outline_color.interpolation_factor(zoom),
-                    opacity_t: binders.fill_opacity.interpolation_factor(zoom),
-                    paint_layout: draw.paint_layout.unwrap_or(0),
-                    corner_distance,
-                })
-            } else {
-                FillBlocks::Fill(FillDrawableUBO {
-                    color_t: binders.fill_color.interpolation_factor(zoom),
-                    opacity_t: binders.fill_opacity.interpolation_factor(zoom),
-                    corner_distance,
-                    pad2: 0.0,
-                })
+        let pattern = pattern.then(|| {
+            // Where the tile is in pixels at the nearest integer zoom, which the
+            // pattern is laid out over.
+            let int_zoom = frame.view.integer_zoom();
+            let tile_ratio = 1.0f32 / tile_id.pixels_to_tile_units(1.0, f32::from(int_zoom));
+            let (pixel_coord_upper, pixel_coord_lower) = pattern_pixel_coord(&tile_id, int_zoom);
+            let pattern_t = binders.fill_pattern.interpolation_factor(zoom).0;
+            let drawable = FillPatternDrawableUBO {
+                pixel_coord_upper,
+                pixel_coord_lower,
+                tile_ratio,
+                pattern_from_t: pattern_t,
+                pattern_to_t: pattern_t,
+                opacity_t,
+                color_t: binders.fill_color.interpolation_factor(zoom),
+                corner_distance,
+                pad2: 0.0,
+                pad3: 0.0,
             };
-            return Some((blocks, projection));
+            let faded = evaluated.fill_pattern.faded();
+            let tlbr = |id: &str| bucket.pattern(id).map_or([0.0; 4], |position| position.tlbr().map(f32::from));
+            let pixel_ratio = |id: &str| bucket.pattern(id).map_or(1.0, |position| position.pixel_ratio);
+            let tile_props = FillPatternTilePropsUBO {
+                pattern_from: tlbr(faded.from.id()),
+                pattern_to: tlbr(faded.to.id()),
+                texsize: [0.0; 2],
+                sdf: if bucket.bucket.is_sdf_pattern(layer_id) { 1.0 } else { 0.0 },
+                pixel_ratio_from: pixel_ratio(faded.from.id()),
+                pixel_ratio_to: pixel_ratio(faded.to.id()),
+                pad1: 0.0,
+                pad2: 0.0,
+                pad3: 0.0,
+            };
+            (drawable, tile_props)
+        });
+
+        FillTileUniforms { projection, zoom, corner_distance, opacity_t, binders, pattern }
+    }
+
+    /// The blocks of `draw`, the fill or the `outline`. `None` for a pattern
+    /// while the tile has no atlas.
+    fn blocks(&self, draw: &FillDraw, outline: bool, res: &Resources<'_>) -> Option<FillBlocks> {
+        if let Some((drawable, mut tile_props)) = self.pattern {
+            let texture_size =
+                draw.mesh.texture(res, IMAGE_SLOT).map(|texture| res.texture_size(texture)).unwrap_or_default();
+            // A pattern has nothing to sample before its tile has an atlas, and
+            // the shaders divide by the atlas size.
+            if texture_size.width == 0 || texture_size.height == 0 {
+                return None;
+            }
+            tile_props.texsize = [texture_size.width as f32, texture_size.height as f32];
+            return Some(FillBlocks::Pattern(drawable, tile_props));
         }
 
-        // Where the tile is in pixels at the nearest integer zoom, which the
-        // pattern is laid out over.
-        let state = frame.view;
-        let int_zoom = state.integer_zoom();
-        let tile_ratio = 1.0f32 / tile_id.pixels_to_tile_units(1.0, f32::from(int_zoom));
-        let (pixel_coord_upper, pixel_coord_lower) = pattern_pixel_coord(&tile_id, int_zoom);
-        let drawable = FillPatternDrawableUBO {
-            pixel_coord_upper,
-            pixel_coord_lower,
-            tile_ratio,
-            pattern_from_t: binders.fill_pattern.interpolation_factor(zoom).0,
-            pattern_to_t: binders.fill_pattern.interpolation_factor(zoom).0,
-            opacity_t: binders.fill_opacity.interpolation_factor(zoom),
-            color_t: binders.fill_color.interpolation_factor(zoom),
-            corner_distance,
-            pad2: 0.0,
-            pad3: 0.0,
-        };
-
-        let faded = evaluated.fill_pattern.faded();
-        let tlbr = |id: &str| self.bucket.pattern(id).map_or([0.0; 4], |position| position.tlbr().map(f32::from));
-        let pixel_ratio = |id: &str| self.bucket.pattern(id).map_or(1.0, |position| position.pixel_ratio);
-        let texture_size =
-            draw.mesh.texture(res, IMAGE_SLOT).map(|texture| res.texture_size(texture)).unwrap_or_default();
-        // A pattern has nothing to sample before its tile has an atlas, and
-        // the shaders divide by the atlas size.
-        if texture_size.width == 0 || texture_size.height == 0 {
-            return None;
-        }
-        let tile_props = FillPatternTilePropsUBO {
-            pattern_from: tlbr(faded.from.id()),
-            pattern_to: tlbr(faded.to.id()),
-            texsize: [texture_size.width as f32, texture_size.height as f32],
-            sdf: if self.bucket.bucket.is_sdf_pattern(self.layer_id) { 1.0 } else { 0.0 },
-            pixel_ratio_from: pixel_ratio(faded.from.id()),
-            pixel_ratio_to: pixel_ratio(faded.to.id()),
-            pad1: 0.0,
-            pad2: 0.0,
-            pad3: 0.0,
-        };
-        Some((FillBlocks::Pattern(drawable, tile_props), projection))
+        Some(if outline {
+            FillBlocks::Outline(FillOutlineDrawableUBO {
+                outline_color_t: self.binders.fill_outline_color.interpolation_factor(self.zoom),
+                opacity_t: self.opacity_t,
+                paint_layout: draw.paint_layout.unwrap_or(0),
+                corner_distance: self.corner_distance,
+            })
+        } else {
+            FillBlocks::Fill(FillDrawableUBO {
+                color_t: self.binders.fill_color.interpolation_factor(self.zoom),
+                opacity_t: self.opacity_t,
+                corner_distance: self.corner_distance,
+                pad2: 0.0,
+            })
+        })
     }
 }
 
@@ -812,14 +818,15 @@ impl Layer for RenderFillLayer {
                 }
             }
 
-            let uniforms = FillTileUniforms {
+            let uniforms = FillTileUniforms::new(
                 layer_id,
                 layer,
-                tile_id: tile_id.to_unwrapped(),
-                bucket: render_data,
+                tile_id.to_unwrapped(),
+                render_data,
                 binders,
-                pattern: cached.pattern,
-            };
+                cached.pattern,
+                cx.frame,
+            );
             let tile_draws = [
                 (&cached.fill, false, cached.opaque, tile_clip),
                 (&cached.outline, true, false, tile_clip && !cached.hardware_line_outline),
@@ -829,7 +836,7 @@ impl Layer for RenderFillLayer {
                     continue;
                 };
                 draw.mesh.set_shader_define(&mut cx.res, programs::TILE_CLIP, draw_tile_clip);
-                let Some((blocks, projection)) = uniforms.build(draw, outline, cx.frame, &cx.res) else {
+                let Some(blocks) = uniforms.blocks(draw, outline, &cx.res) else {
                     continue;
                 };
                 // The draws draw in the order their meshes were made.
@@ -842,7 +849,7 @@ impl Layer for RenderFillLayer {
                 if let Some(atlases) = &draw.atlases {
                     atlases.bind(&draw.mesh, &mut cx.res, cx.frame);
                 }
-                blocks.push(out.main(), &draw.mesh, tile_id, &projection, tile_draw);
+                blocks.push(out.main(), &draw.mesh, tile_id, &uniforms.projection, tile_draw);
             }
         }
 

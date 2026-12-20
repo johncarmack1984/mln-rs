@@ -12,7 +12,7 @@ use mln_wire::sorted;
 
 use crate::layers::fill::corners::FillArcVertex;
 use crate::layers::fill::layer::draws_outline_quads;
-use crate::layers::fill::mesh::{ArcBuffers, FillBuffers};
+use crate::layers::fill::mesh::{FillBuffers, outline_ends};
 use crate::layers::segments::{Indexed, SegmentBase};
 use crate::layers::tessellator::Tessellator;
 use crate::log_target;
@@ -42,28 +42,27 @@ impl FillLayoutVertex {
 
 #[derive(Clone, mln_wire::Wire)]
 pub(crate) struct FillBucket {
+    /// Outline line indices, built when `needs_outlines` is true. On devices
+    /// that draw outlines as quads, upload derives per-vertex outline ends
+    /// from these and discards them.
     pub(crate) basic_lines: GeometryVec<u16>,
     pub(crate) basic_line_segments: Vec<SegmentBase>,
 
     pub(crate) vertices: GeometryVec<FillLayoutVertex>,
-    /// Where the outline segment that starts at each vertex ends, the
-    /// vertex itself where none does: an instanced outline draws a segment
-    /// per vertex. A device that draws the outlines as lines discards them.
-    pub(crate) outline_ends: GeometryVec<FillLayoutVertex>,
     pub(crate) triangles: GeometryVec<u16>,
     pub(crate) triangle_segments: Vec<SegmentBase>,
     pub(crate) subdivision_granularity: SubdivisionGranularitySetting,
-    /// Whether the layers round the polygons' corners: then `arcs` and
-    /// `outline_end_arcs` say how each of `vertices` and `outline_ends`
-    /// moves with the corner distance, and are empty otherwise.
+    /// Whether the layers round the polygons' corners: then `arcs` says how
+    /// each vertex moves with the corner distance, and is empty otherwise.
     pub(crate) rounds_corners: bool,
+    /// Whether any layer in the group may draw outlines.
+    pub(crate) needs_outlines: bool,
     /// The tile units in a meter on the ground at the tile's center
     /// ([`tile_units_per_ground_meter`](crate::layers::fill_extrusion::bucket::tile_units_per_ground_meter)),
     /// the scale that the corner distance takes across the tile: 0 where the
     /// layers don't round corners.
     pub(crate) units_per_meter: f64,
     pub(crate) arcs: GeometryVec<FillArcVertex>,
-    pub(crate) outline_end_arcs: GeometryVec<FillArcVertex>,
 
     pub(crate) paint_property_binders: LayerBinders<FillBinders>,
 
@@ -75,28 +74,28 @@ pub(crate) struct FillBucket {
 
 impl FillBucket {
     /// A bucket with no features of the layers of `paint_property_binders`,
-    /// which splits its polygons as `subdivision_granularity` says, and
-    /// rounds their corners if `rounds_corners`, in a tile with
-    /// `units_per_meter` tile units in a meter on the ground.
+    /// which splits its polygons as `subdivision_granularity` says, rounds
+    /// their corners if `rounds_corners`, builds outlines if `needs_outlines`,
+    /// in a tile with `units_per_meter` tile units in a meter on the ground.
     #[must_use]
     pub(crate) fn new(
         paint_property_binders: LayerBinders<FillBinders>,
         subdivision_granularity: SubdivisionGranularitySetting,
         rounds_corners: bool,
+        needs_outlines: bool,
         units_per_meter: f64,
     ) -> Self {
         FillBucket {
             basic_lines: GeometryVec::default(),
             basic_line_segments: Vec::new(),
             vertices: GeometryVec::default(),
-            outline_ends: GeometryVec::default(),
             triangles: GeometryVec::default(),
             triangle_segments: Vec::new(),
             subdivision_granularity,
             rounds_corners,
+            needs_outlines,
             units_per_meter,
             arcs: GeometryVec::default(),
-            outline_end_arcs: GeometryVec::default(),
             paint_property_binders,
             sdf_patterns: HashMap::default(),
             mixed_sdf_pattern_layers: HashSet::default(),
@@ -112,12 +111,11 @@ impl FillBucket {
     ) {
         let mut buffers = FillBuffers {
             vertices: self.vertices.get_mut(),
-            outline_ends: self.outline_ends.get_mut(),
             triangles: Indexed { indexes: self.triangles.get_mut(), segments: &mut self.triangle_segments },
-            lines: Indexed { indexes: self.basic_lines.get_mut(), segments: &mut self.basic_line_segments },
-            arcs: self
-                .rounds_corners
-                .then(|| ArcBuffers { vertices: self.arcs.get_mut(), outline_ends: self.outline_end_arcs.get_mut() }),
+            lines: self
+                .needs_outlines
+                .then(|| Indexed { indexes: self.basic_lines.get_mut(), segments: &mut self.basic_line_segments }),
+            arcs: self.rounds_corners.then(|| self.arcs.get_mut()),
         };
         let granularity = self.subdivision_granularity.fill.granularity_for_zoom_level(canonical.z);
         buffers.add_polygons(geometry, canonical, granularity, tessellator);
@@ -157,23 +155,26 @@ impl FillBucket {
 
 impl Bucket for FillBucket {
     fn upload(&mut self, up: &mut Upload<'_>) {
+        if let Some(quads) = up.caps().map(draws_outline_quads) {
+            if self.basic_line_segments.is_empty() {
+                self.basic_lines.discard();
+            } else if quads {
+                let lines = self.basic_lines.data();
+                let segments = &self.basic_line_segments;
+                up.derive(&self.vertices, |vertices| outline_ends(vertices, &lines, segments));
+                if self.rounds_corners {
+                    up.derive(&self.arcs, |arcs| outline_ends(arcs, &lines, segments));
+                }
+                drop(lines);
+                self.basic_lines.discard();
+            } else {
+                up.indexes(&mut self.basic_lines);
+            }
+        }
         up.vec(&mut self.vertices);
         up.indexes(&mut self.triangles);
         if self.rounds_corners {
             up.vec(&mut self.arcs);
-        }
-        if let Some(caps) = up.caps() {
-            if draws_outline_quads(caps) {
-                self.basic_lines.discard();
-                up.vec(&mut self.outline_ends);
-                if self.rounds_corners {
-                    up.vec(&mut self.outline_end_arcs);
-                }
-            } else {
-                up.indexes(&mut self.basic_lines);
-                self.outline_ends.discard();
-                self.outline_end_arcs.discard();
-            }
         }
         up.binders(&mut self.paint_property_binders);
     }

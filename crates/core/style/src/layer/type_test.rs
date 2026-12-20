@@ -161,6 +161,34 @@ fn fill_rounded_corners_relayout_only_when_they_turn_on() {
 }
 
 #[test]
+fn fill_outlines_relayout_only_when_they_turn_on() {
+    let aa = "fill-antialias";
+    let outline = "fill-outline-color";
+    let pattern = "fill-pattern";
+    let zoom_aa = r#"["step", ["zoom"], false, 10, true]"#;
+    let with_props = |props: &[(&str, &str)]| {
+        let mut layer = new_layer("fill", "l", "s");
+        for &(name, json) in props {
+            let value = parse_json(json);
+            assert!(layer.set_property(name, &Convertible::from(&value), None).is_none());
+        }
+        layer
+    };
+    // Default fill-antialias is true: disabling it doesn't relayout, enabling it from false does.
+    assert!(!relayouts(with_props(&[]), &[(aa, "false")]));
+    assert!(!relayouts(with_props(&[]), &[(aa, "true")]));
+    assert!(!relayouts(with_props(&[]), &[(aa, zoom_aa)]));
+    assert!(relayouts(with_props(&[(aa, "false")]), &[(aa, "true")]));
+    assert!(relayouts(with_props(&[(aa, "false")]), &[(aa, zoom_aa)]));
+    assert!(relayouts(with_props(&[(aa, "false")]), &[(aa, "null")]));
+    // Setting a constant fill-outline-color while antialias is false still doesn't draw outlines.
+    assert!(!relayouts(with_props(&[(aa, "false")]), &[(outline, r##""#ff0000""##)]));
+    // Pattern + constant fill-outline-color suppresses outlines; removing outline-color re-enables them.
+    assert!(!relayouts(with_props(&[(pattern, r#""dots""#)]), &[(outline, r##""#ff0000""##)]));
+    assert!(relayouts(with_props(&[(pattern, r#""dots""#), (outline, r##""#ff0000""##)]), &[(outline, "null")]));
+}
+
+#[test]
 fn fill_extrusion_wall_occlusion_relayouts_only_when_it_turns_on() {
     let intensity = "fill-extrusion-ambient-occlusion-wall-intensity";
     let radius = "fill-extrusion-ambient-occlusion-wall-radius";

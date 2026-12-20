@@ -12,7 +12,7 @@ use mln_style::tile_id::CanonicalTileID;
 
 use crate::layers::fill::bucket::FillLayoutVertex;
 use crate::layers::fill::corners::{FillArcVertex, Moving, RoundedPolygon, round_polygon};
-use crate::layers::segments::{Indexed, VertexBuffer};
+use crate::layers::segments::{Indexed, SegmentBase, VertexBuffer};
 use crate::layers::subdivision::{
     TILE_BORDER_STRIP_WIDTH, add_tile_border_strips, subdivide_polygon, subdivide_triangles, subdivide_vertex_line,
 };
@@ -21,21 +21,34 @@ use crate::layers::tessellator::Tessellator;
 /// The buffers of a fill bucket that its polygons' meshes go in.
 pub(crate) struct FillBuffers<'a> {
     pub(crate) vertices: &'a mut Vec<FillLayoutVertex>,
-    /// Where the outline segment that starts at each vertex ends, the
-    /// vertex itself where none does.
-    pub(crate) outline_ends: &'a mut Vec<FillLayoutVertex>,
     pub(crate) triangles: Indexed<'a>,
-    pub(crate) lines: Indexed<'a>,
+    /// Outline lines, `None` when no layer in the group draws outlines.
+    pub(crate) lines: Option<Indexed<'a>>,
     /// Of a bucket whose fills round their corners, how each vertex moves
-    /// with the corner distance, and each outline end.
-    pub(crate) arcs: Option<ArcBuffers<'a>>,
+    /// with the corner distance.
+    pub(crate) arcs: Option<&'a mut Vec<FillArcVertex>>,
 }
 
-/// The arcs of a bucket's vertices and outline ends
-/// ([`FillBuffers::arcs`]), one for each.
-pub(crate) struct ArcBuffers<'a> {
-    pub(crate) vertices: &'a mut Vec<FillArcVertex>,
-    pub(crate) outline_ends: &'a mut Vec<FillArcVertex>,
+/// For each vertex in `values`, the value at the end of the outline segment
+/// starting at that vertex, or the vertex's own value where none does.
+///
+/// Every vertex in a fill mesh starts at most one outline segment, so each
+/// line `[a, b]` in `lines` uniquely sets `ends[from] = values[to]`.
+pub(crate) fn outline_ends<T: Copy>(values: &[T], lines: &[u16], segments: &[SegmentBase]) -> Vec<T> {
+    let mut ends = values.to_vec();
+    for segment in segments {
+        let Some(slice) = lines.get(segment.index_offset..segment.index_offset + segment.index_length) else {
+            continue;
+        };
+        for &[a, b] in slice.as_chunks::<2>().0 {
+            let from = segment.vertex_offset + usize::from(a);
+            let to = segment.vertex_offset + usize::from(b);
+            if let (Some(dst), Some(&src)) = (ends.get_mut(from), values.get(to)) {
+                *dst = src;
+            }
+        }
+    }
+    ends
 }
 
 /// A bucket's vertices and their arcs, which [`Indexed`] copies together.
@@ -82,15 +95,17 @@ impl FillBuffers<'_> {
             }
             let first = self.vertices.len();
             if granularity >= 2 {
-                let mut mesh = subdivide_polygon(&polygon, canonical, granularity, true, tessellator);
+                let mut mesh = subdivide_polygon(&polygon, canonical, granularity, self.lines.is_some(), tessellator);
                 add_tile_border_strips(&mut mesh, canonical, TILE_BORDER_STRIP_WIDTH);
                 if mesh.triangles.is_empty() && mesh.lines.is_empty() {
                     continue;
                 }
+                split_shared_line_starts(&mut mesh.vertices, &mut mesh.lines);
                 self.vertices.extend(mesh.vertices.iter().map(|&p| FillLayoutVertex::new(p)));
                 self.triangles.add(self.vertices, first, mesh.triangles.iter().copied());
-                self.lines.add(self.vertices, first, mesh.lines.iter().copied());
-                self.add_outline_ends(first, &mesh.lines);
+                if let Some(lines) = &mut self.lines {
+                    lines.add(self.vertices, first, mesh.lines.iter().copied());
+                }
             } else {
                 self.add_rings(&polygon, tessellator.triangulate(&polygon), |_| true);
             }
@@ -98,12 +113,11 @@ impl FillBuffers<'_> {
         }
     }
 
-    /// Gives the vertices and outline ends added since the arcs last were
-    /// arcs that don't move, in a bucket that rounds corners.
+    /// Gives the vertices added since the arcs last were arcs that don't move,
+    /// in a bucket that rounds corners.
     fn extend_arcs(&mut self) {
         if let Some(arcs) = &mut self.arcs {
-            arcs.vertices.resize(self.vertices.len(), FillArcVertex::default());
-            arcs.outline_ends.resize(self.outline_ends.len(), FillArcVertex::default());
+            arcs.resize(self.vertices.len(), FillArcVertex::default());
         }
     }
 
@@ -129,26 +143,32 @@ impl FillBuffers<'_> {
         triangles.extend(core_triangles.iter().map(|t| t.map(|i| core_vertices[i as usize])));
         triangles.extend_from_slice(&rounded.corners);
 
+        let needs_outlines = self.lines.is_some();
         let mut lines = Vec::new();
-        let vertices: Cow<'_, [Moving]> = if granularity < 2 {
-            lines.reserve(rounded.outlines.iter().map(Vec::len).sum());
-            for outline in &rounded.outlines {
-                lines.extend(closed_lines(outline));
+        let mut vertices: Cow<'_, [Moving]> = if granularity < 2 {
+            if needs_outlines {
+                lines.reserve(rounded.outlines.iter().map(Vec::len).sum());
+                for outline in &rounded.outlines {
+                    lines.extend(closed_lines(outline));
+                }
             }
             Cow::Borrowed(&rounded.vertices)
         } else {
             let (mut vertices, subdivided) = subdivide_rounded(rounded, &triangles, canonical, granularity);
             triangles = subdivided;
-            add_subdivided_outlines(rounded, granularity, &mut vertices, &mut lines);
-            if canonical.z == 0 {
-                let inside = |i: &u32| (0.0..=f64::from(EXTENT)).contains(&vertices[*i as usize].at_max().x);
-                lines.retain(|line| line.iter().all(inside));
+            if needs_outlines {
+                add_subdivided_outlines(rounded, granularity, &mut vertices, &mut lines);
+                if canonical.z == 0 {
+                    let inside = |i: &u32| (0.0..=f64::from(EXTENT)).contains(&vertices[*i as usize].at_max().x);
+                    lines.retain(|line| line.iter().all(inside));
+                }
             }
             Cow::Owned(vertices)
         };
         if triangles.is_empty() && lines.is_empty() {
             return;
         }
+        split_shared_line_starts_cow(&mut vertices, &mut lines);
 
         self.extend_arcs();
         let Some(arcs) = &mut self.arcs else {
@@ -158,12 +178,13 @@ impl FillBuffers<'_> {
         for vertex in vertices.iter() {
             let (pos, arc) = vertex.vertex();
             self.vertices.push(pos);
-            arcs.vertices.push(arc);
+            arcs.push(arc);
         }
-        let mut buffer = WithArcs { vertices: self.vertices, arcs: arcs.vertices };
+        let mut buffer = WithArcs { vertices: self.vertices, arcs };
         self.triangles.add(&mut buffer, first, triangles);
-        self.lines.add(&mut buffer, first, lines.iter().copied());
-        self.add_outline_ends(first, &lines);
+        if let Some(line_indexes) = &mut self.lines {
+            line_indexes.add(&mut buffer, first, lines);
+        }
     }
 
     /// Adds the mesh of `geometry` with the triangles it carries, over all
@@ -190,70 +211,64 @@ impl FillBuffers<'_> {
         &mut self,
         rings: &[Vec<Point<i16>>],
         triangles: &[[u32; 3]],
-        outlined: impl Fn(&[Point<i16>]) -> bool + Clone,
+        outlined: impl Fn(&[Point<i16>]) -> bool,
     ) {
         let first = self.vertices.len();
         for ring in rings {
             self.vertices.extend(ring.iter().map(|&p| FillLayoutVertex::new(p)));
         }
         self.triangles.add(self.vertices, first, triangles.iter().copied());
-        self.lines.add(self.vertices, first, ring_outlines(rings, outlined.clone()));
-
-        // Each vertex of an outlined ring ends at the next, and its last at
-        // its first. The copies that drawing the mesh made end where they
-        // start.
-        let mut start = first;
-        for ring in rings {
-            let end = start + ring.len();
-            if outlined(ring) && end > start {
-                self.outline_ends.extend_from_slice(&self.vertices[start + 1..end]);
-                self.outline_ends.push(self.vertices[start]);
-            } else {
-                self.outline_ends.extend_from_slice(&self.vertices[start..end]);
-            }
-            start = end;
+        if let Some(lines) = &mut self.lines {
+            lines.add(self.vertices, first, ring_outlines(rings, outlined));
         }
-        let copies = self.outline_ends.len();
-        self.outline_ends.extend_from_slice(&self.vertices[copies..]);
     }
+}
 
-    /// Adds the outline ends of the vertices that adding a mesh from
-    /// `first` added, from the mesh's `lines`. The copies that drawing the
-    /// mesh made end where they start, and a vertex that starts a second
-    /// line, as one where two rings touch does, gets a copy to start it
-    /// from.
-    ///
-    /// Of a bucket that rounds corners, the arcs of the outline ends follow
-    /// their vertices', and a vertex is the same as another only with the
-    /// same arc.
-    fn add_outline_ends(&mut self, first: usize, lines: &[[u32; 2]]) {
-        let start = self.outline_ends.len();
-        self.outline_ends.extend_from_slice(&self.vertices[start..]);
-        if let Some(arcs) = &mut self.arcs {
-            arcs.vertices.resize(self.vertices.len(), FillArcVertex::default());
-            arcs.outline_ends.extend_from_slice(&arcs.vertices[start..]);
+/// Ensures every outline segment starts at its own vertex by duplicating any
+/// vertex that begins a second line (for example, where a subdivided hole
+/// touches an outer ring), so [`outline_ends`] can map each vertex to at most
+/// one segment end.
+fn split_shared_line_starts<V: Copy>(vertices: &mut Vec<V>, lines: &mut [[u32; 2]]) {
+    if lines.is_empty() {
+        return;
+    }
+    let mut started = vec![0u64; vertices.len().div_ceil(64)];
+    for [from, _] in lines.iter_mut() {
+        let i = *from as usize;
+        let Some(&vertex) = vertices.get(i) else {
+            continue;
+        };
+        let word = i >> 6;
+        let mask = 1u64 << (i & 63);
+        if started[word] & mask != 0 {
+            *from = vertices.len() as u32;
+            vertices.push(vertex);
+        } else {
+            started[word] |= mask;
         }
-        let arc = |arcs: &Option<ArcBuffers<'_>>, i: usize| arcs.as_ref().map(|arcs| arcs.vertices[i]);
-        let end_arc = |arcs: &Option<ArcBuffers<'_>>, i: usize| arcs.as_ref().map(|arcs| arcs.outline_ends[i]);
-        for &[from, to] in lines {
-            let (from, to) = (first + from as usize, first + to as usize);
-            let end = (self.vertices[to], arc(&self.arcs, to));
-            if (self.vertices[from], arc(&self.arcs, from)) == end {
-                continue;
-            }
-            if (self.outline_ends[from], end_arc(&self.arcs, from)) == (self.vertices[from], arc(&self.arcs, from)) {
-                self.outline_ends[from] = end.0;
-                if let Some(arcs) = &mut self.arcs {
-                    arcs.outline_ends[from] = arcs.vertices[to];
-                }
-            } else {
-                self.vertices.push(self.vertices[from]);
-                self.outline_ends.push(end.0);
-                if let Some(arcs) = &mut self.arcs {
-                    arcs.vertices.push(arcs.vertices[from]);
-                    arcs.outline_ends.push(arcs.vertices[to]);
-                }
-            }
+    }
+}
+
+/// [`split_shared_line_starts`] over a [`Cow`] slice, cloning only if a vertex
+/// actually starts more than one line.
+fn split_shared_line_starts_cow<V: Copy>(vertices: &mut Cow<'_, [V]>, lines: &mut [[u32; 2]]) {
+    if lines.is_empty() {
+        return;
+    }
+    let mut started = vec![0u64; vertices.len().div_ceil(64)];
+    for [from, _] in lines.iter_mut() {
+        let i = *from as usize;
+        let Some(&vertex) = vertices.get(i) else {
+            continue;
+        };
+        let word = i >> 6;
+        let mask = 1u64 << (i & 63);
+        if started[word] & mask != 0 {
+            let owned = vertices.to_mut();
+            *from = owned.len() as u32;
+            owned.push(vertex);
+        } else {
+            started[word] |= mask;
         }
     }
 }
@@ -388,7 +403,7 @@ fn tile_point(p: DVec2) -> Point<i16> {
 
 /// The lines around each of `rings` that `outlined` picks, between the
 /// vertices of all of them laid end to end.
-fn ring_outlines<R: AsRef<[Point<i16>]>, F: Fn(&[Point<i16>]) -> bool + Clone>(
+fn ring_outlines<R: AsRef<[Point<i16>]>, F: Fn(&[Point<i16>]) -> bool>(
     rings: &[R],
     outlined: F,
 ) -> RingOutlines<'_, R, F> {
