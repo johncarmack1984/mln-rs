@@ -78,21 +78,18 @@ OutlineCorner outline_corner(float4 start, float4 end, short2 corner, float2 wor
     };
 }
 
-/// The pattern fill outline, drawn as an instance of a quad per segment.
-pub(crate) const FILL_OUTLINE_PATTERN_INSTANCED: MslSource = MslSource {
-    vertex_main_function: r"vertexMain",
-    fragment_main_function: r"fragmentMain",
-    source: concat!(
-        pattern_pos!(),
-        round_corner!(),
-        r"
-
+/// Shared `FragmentStage` for pattern fills and instanced pattern fill outlines.
+macro_rules! pattern_stage {
+    ($($extra:expr)?) => {
+        concat!(
+            r"
 struct FragmentStage {
     float4 position [[position, invariant]];
     float2 v_pos_a;
     float2 v_pos_b;
-    float2 v_pos;
-
+",
+            $($extra,)?
+            r"
 #if !defined(HAS_UNIFORM_u_color)
     half4 color;
 #endif
@@ -106,34 +103,29 @@ struct FragmentStage {
     half opacity;
 #endif
 };
-",
-        outline_corner!(),
-        r"
-FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_VERTEX_BINDINGS) {
+"
+        )
+    };
+}
 
+/// Shared pattern bounds and display-size setup in pattern fill vertex stages.
+macro_rules! pattern_vertex_setup {
+    () => {
+        r"
     device const FillPatternDrawableUBO& drawable = drawableVector[uboIndex];
     device const FillPatternTilePropsUBO& tileProps = tilePropsVector[uboIndex];
 
 #if defined(HAS_UNIFORM_u_pattern_from)
-    const auto pattern_from = tileProps.pattern_from;
+    const auto pattern_from = float4(tileProps.pattern_from);
 #else
     const auto pattern_from = float4(vertx.pattern_from);
 #endif
 
 #if defined(HAS_UNIFORM_u_pattern_to)
-    const auto pattern_to   = tileProps.pattern_to;
+    const auto pattern_to   = float4(tileProps.pattern_to);
 #else
     const auto pattern_to   = float4(vertx.pattern_to);
 #endif
-
-#if !defined(HAS_UNIFORM_u_opacity)
-    const auto opacity      = unpack_mix_float(vertx.opacity, drawable.opacity_t);
-#endif
-
-    const float2 pattern_tl_a = pattern_from.xy;
-    const float2 pattern_br_a = pattern_from.zw;
-    const float2 pattern_tl_b = pattern_to.xy;
-    const float2 pattern_br_b = pattern_to.zw;
 
 #if defined(HAS_UNIFORM_u_pattern_pixel_ratio)
     const float pixel_ratio_a = tileProps.pixel_ratio_from;
@@ -142,48 +134,31 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
     const float pixel_ratio_a = vertx.pattern_pixel_ratio.x;
     const float pixel_ratio_b = vertx.pattern_pixel_ratio.x;
 #endif
-    const float tileZoomRatio = drawable.tile_ratio;
-    const float fromScale = props.from_scale;
-    const float toScale = props.to_scale;
-
-    const float2 display_size_a = (pattern_br_a - pattern_tl_a) / pixel_ratio_a;
-    const float2 display_size_b = (pattern_br_b - pattern_tl_b) / pixel_ratio_b;
-#if defined(HAS_UNIFORM_u_outline_pos_arc)
-    const float2 start = float2(vertx.outline_pos);
-#else
-    const float2 start = round_corner(float2(vertx.outline_pos), float4(vertx.outline_pos_arc), drawable.corner_distance);
-#endif
-#if defined(HAS_UNIFORM_u_outline_end_arc)
-    const float2 end = float2(vertx.outline_end);
-#else
-    const float2 end = round_corner(float2(vertx.outline_end), float4(vertx.outline_end_arc), drawable.corner_distance);
-#endif
-    const OutlineCorner corner = outline_corner(projectTile(start, start, projectionVector[uboIndex]),
-                                                projectTile(end, end, projectionVector[uboIndex]),
-                                                vertx.pos, paintParams.world_size);
-    const float2 pos2 = mix(start, end, corner.t);
-
-    return {
-        .position       = corner.position,
-        .v_pos_a        = get_pattern_pos(drawable.pixel_coord_upper, drawable.pixel_coord_lower, fromScale * display_size_a, tileZoomRatio, pos2),
-        .v_pos_b        = get_pattern_pos(drawable.pixel_coord_upper, drawable.pixel_coord_lower, toScale * display_size_b, tileZoomRatio, pos2),
-        .v_pos          = corner.pos,
-
-#if !defined(HAS_UNIFORM_u_color)
-        .color          = half4(unpack_mix_color(vertx.color, drawable.color_t)),
-#endif
-#if !defined(HAS_UNIFORM_u_pattern_from)
-        .pattern_from   = pattern_from,
-#endif
-#if !defined(HAS_UNIFORM_u_pattern_to)
-        .pattern_to     = pattern_to,
-#endif
-#if !defined(HAS_UNIFORM_u_opacity)
-        .opacity        = half(opacity),
-#endif
+    const float2 display_size_a = (pattern_from.zw - pattern_from.xy) / pixel_ratio_a;
+    const float2 display_size_b = (pattern_to.zw - pattern_to.xy) / pixel_ratio_b;
+"
     };
 }
 
+/// Shared fragment stage for pattern fills and instanced pattern fill outlines.
+macro_rules! pattern_fragment {
+    (fill) => {
+        pattern_fragment!(@body "", "")
+    };
+    (outline) => {
+        pattern_fragment!(
+            @body
+            r"
+    // The outline fades over a pixel from the line, as in the GL and Vulkan shaders.
+    const float dist = length(in.v_pos - in.position.xy);
+    const float alpha = 1.0 - smoothstep(0.0, 1.0, dist);
+",
+            " * alpha"
+        )
+    };
+    (@body $fragment_alpha:expr, $alpha_mul:expr) => {
+        concat!(
+            r"
 half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
     device const FillPatternTilePropsUBO& tileProps = tilePropsVector[uboIndex];
 
@@ -229,24 +204,78 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
         const float2 pos2 = atlas_pos(pattern_tl_b / tileProps.texsize, (pattern_br_b - pattern_tl_b) / tileProps.texsize * imagecoord_b);
         color2 = image.sample(image_sampler, pos2);
     }
-
-    const float dist = length(in.v_pos - in.position.xy);
-    const float alpha = 1.0 - smoothstep(0.0, 1.0, dist);
-
+",
+            $fragment_alpha,
+            r"
     if (tileProps.sdf > 0.5) {
         const float sdf_edge = (256.0 - 64.0) / 256.0;
         const float sdf_gamma_a = max(fwidth(color1.a) * 0.5, 1.0 / 255.0 / 16.0);
         const float sdf_gamma_b = max(fwidth(color2.a) * 0.5, 1.0 / 255.0 / 16.0);
         const float sdf_alpha_a = smoothstep(sdf_edge - sdf_gamma_a, sdf_edge + sdf_gamma_a, color1.a);
         const float sdf_alpha_b = smoothstep(sdf_edge - sdf_gamma_b, sdf_edge + sdf_gamma_b, color2.a);
-        const float4 shaded = float4(mix(color * sdf_alpha_a, color * sdf_alpha_b, props.fade) * alpha * opacity);
+        const float4 shaded = float4(mix(color * sdf_alpha_a, color * sdf_alpha_b, props.fade)",
+            $alpha_mul,
+            r" * opacity);
         return half4(mln_fog(shaded, in.position.w, paintParams));
     }
-    // The outline fades over a pixel from the line, as in the GL and Vulkan
-    // shaders.
-    return half4(mln_fog(float4(mix(color1, color2, props.fade) * alpha * opacity), in.position.w, paintParams));
+    return half4(mln_fog(float4(mix(color1, color2, props.fade)",
+            $alpha_mul,
+            r" * opacity), in.position.w, paintParams));
 }
 "
+        )
+    };
+}
+
+/// The pattern fill outline, drawn as an instance of a quad per segment.
+pub(crate) const FILL_OUTLINE_PATTERN_INSTANCED: MslSource = MslSource {
+    vertex_main_function: r"vertexMain",
+    fragment_main_function: r"fragmentMain",
+    source: concat!(
+        pattern_pos!(),
+        round_corner!(),
+        pattern_stage!("    float2 v_pos;\n"),
+        outline_corner!(),
+        r"
+FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_VERTEX_BINDINGS) {",
+        pattern_vertex_setup!(),
+        r"
+#if defined(HAS_UNIFORM_u_outline_pos_arc)
+    const float2 start = float2(vertx.outline_pos);
+#else
+    const float2 start = round_corner(float2(vertx.outline_pos), float4(vertx.outline_pos_arc), drawable.corner_distance);
+#endif
+#if defined(HAS_UNIFORM_u_outline_end_arc)
+    const float2 end = float2(vertx.outline_end);
+#else
+    const float2 end = round_corner(float2(vertx.outline_end), float4(vertx.outline_end_arc), drawable.corner_distance);
+#endif
+    const OutlineCorner corner = outline_corner(projectTile(start, start, projectionVector[uboIndex]),
+                                                projectTile(end, end, projectionVector[uboIndex]),
+                                                vertx.pos, paintParams.world_size);
+    const float2 pos2 = mix(start, end, corner.t);
+
+    return {
+        .position       = corner.position,
+        .v_pos_a        = get_pattern_pos(drawable.pixel_coord_upper, drawable.pixel_coord_lower, props.from_scale * display_size_a, drawable.tile_ratio, pos2),
+        .v_pos_b        = get_pattern_pos(drawable.pixel_coord_upper, drawable.pixel_coord_lower, props.to_scale * display_size_b, drawable.tile_ratio, pos2),
+        .v_pos          = corner.pos,
+#if !defined(HAS_UNIFORM_u_color)
+        .color          = half4(unpack_mix_color(vertx.color, drawable.color_t)),
+#endif
+#if !defined(HAS_UNIFORM_u_pattern_from)
+        .pattern_from   = pattern_from,
+#endif
+#if !defined(HAS_UNIFORM_u_pattern_to)
+        .pattern_to     = pattern_to,
+#endif
+#if !defined(HAS_UNIFORM_u_opacity)
+        .opacity        = half(unpack_mix_float(vertx.opacity, drawable.opacity_t)),
+#endif
+    };
+}
+",
+        pattern_fragment!(outline),
     ),
     fast_math: true,
 };
@@ -398,72 +427,21 @@ pub(crate) const FILL_PATTERN: MslSource = MslSource {
     source: concat!(
         pattern_pos!(),
         round_corner!(),
+        pattern_stage!(),
         r"
-
-struct FragmentStage {
-    float4 position [[position, invariant]];
-    float2 v_pos_a;
-    float2 v_pos_b;
-
-#if !defined(HAS_UNIFORM_u_color)
-    half4 color;
-#endif
-#if !defined(HAS_UNIFORM_u_pattern_from)
-    float4 pattern_from [[flat]];
-#endif
-#if !defined(HAS_UNIFORM_u_pattern_to)
-    float4 pattern_to [[flat]];
-#endif
-#if !defined(HAS_UNIFORM_u_opacity)
-    half opacity;
-#endif
-};
-
-FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_VERTEX_BINDINGS) {
-
-    device const FillPatternDrawableUBO& drawable = drawableVector[uboIndex];
-    device const FillPatternTilePropsUBO& tileProps = tilePropsVector[uboIndex];
-
-#if defined(HAS_UNIFORM_u_pattern_from)
-    const auto pattern_from = float4(tileProps.pattern_from);
-#else
-    const auto pattern_from = float4(vertx.pattern_from);
-#endif
-
-#if defined(HAS_UNIFORM_u_pattern_to)
-    const auto pattern_to   = float4(tileProps.pattern_to);
-#else
-    const auto pattern_to   = float4(vertx.pattern_to);
-#endif
-
-    const float2 pattern_tl_a = pattern_from.xy;
-    const float2 pattern_br_a = pattern_from.zw;
-    const float2 pattern_tl_b = pattern_to.xy;
-    const float2 pattern_br_b = pattern_to.zw;
-
-#if defined(HAS_UNIFORM_u_pattern_pixel_ratio)
-    const float pixel_ratio_a = tileProps.pixel_ratio_from;
-    const float pixel_ratio_b = tileProps.pixel_ratio_to;
-#else
-    const float pixel_ratio_a = vertx.pattern_pixel_ratio.x;
-    const float pixel_ratio_b = vertx.pattern_pixel_ratio.x;
-#endif
-    const float tileZoomRatio = drawable.tile_ratio;
-    const float fromScale = props.from_scale;
-    const float toScale = props.to_scale;
-
-    const float2 display_size_a = (pattern_br_a - pattern_tl_a) / pixel_ratio_a;
-    const float2 display_size_b = (pattern_br_b - pattern_tl_b) / pixel_ratio_b;
+FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_VERTEX_BINDINGS) {",
+        pattern_vertex_setup!(),
+        r"
 #if defined(HAS_UNIFORM_u_arc)
-    const float2 postion = float2(vertx.pos);
+    const float2 pos = float2(vertx.pos);
 #else
-    const float2 postion = round_corner(float2(vertx.pos), float4(vertx.arc), drawable.corner_distance);
+    const float2 pos = round_corner(float2(vertx.pos), float4(vertx.arc), drawable.corner_distance);
 #endif
 
     return {
-        .position       = projectTile(postion, postion, projectionVector[uboIndex]),
-        .v_pos_a        = get_pattern_pos(drawable.pixel_coord_upper, drawable.pixel_coord_lower, fromScale * display_size_a, tileZoomRatio, postion),
-        .v_pos_b        = get_pattern_pos(drawable.pixel_coord_upper, drawable.pixel_coord_lower, toScale * display_size_b, tileZoomRatio, postion),
+        .position       = projectTile(pos, pos, projectionVector[uboIndex]),
+        .v_pos_a        = get_pattern_pos(drawable.pixel_coord_upper, drawable.pixel_coord_lower, props.from_scale * display_size_a, drawable.tile_ratio, pos),
+        .v_pos_b        = get_pattern_pos(drawable.pixel_coord_upper, drawable.pixel_coord_lower, props.to_scale * display_size_b, drawable.tile_ratio, pos),
 #if !defined(HAS_UNIFORM_u_color)
         .color          = half4(unpack_mix_color(vertx.color, drawable.color_t)),
 #endif
@@ -478,65 +456,8 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
 #endif
     };
 }
-
-half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
-    device const FillPatternTilePropsUBO& tileProps = tilePropsVector[uboIndex];
-
-#if defined(HAS_UNIFORM_u_pattern_from)
-    const auto pattern_from   = float4(tileProps.pattern_from);
-#else
-    const auto pattern_from   = float4(in.pattern_from);
-#endif
-
-#if defined(HAS_UNIFORM_u_pattern_to)
-    const auto pattern_to     = float4(tileProps.pattern_to);
-#else
-    const auto pattern_to     = float4(in.pattern_to);
-#endif
-
-#if defined(HAS_UNIFORM_u_opacity)
-    const auto opacity        = props.opacity;
-#else
-    const auto opacity        = in.opacity;
-#endif
-
-#if defined(HAS_UNIFORM_u_color)
-    const auto color          = half4(props.color);
-#else
-    const auto color          = in.color;
-#endif
-
-    const float2 pattern_tl_a = pattern_from.xy;
-    const float2 pattern_br_a = pattern_from.zw;
-    const float2 pattern_tl_b = pattern_to.xy;
-    const float2 pattern_br_b = pattern_to.zw;
-
-    // A crossfade at 0 or 1 shows one pattern, so skip the other.
-    float4 color1 = float4(0.0);
-    if (props.fade < 1.0) {
-        const float2 imagecoord = glMod(in.v_pos_a, 1.0);
-        const float2 pos = atlas_pos(pattern_tl_a / tileProps.texsize, (pattern_br_a - pattern_tl_a) / tileProps.texsize * imagecoord);
-        color1 = image.sample(image_sampler, pos);
-    }
-    float4 color2 = float4(0.0);
-    if (props.fade > 0.0) {
-        const float2 imagecoord_b = glMod(in.v_pos_b, 1.0);
-        const float2 pos2 = atlas_pos(pattern_tl_b / tileProps.texsize, (pattern_br_b - pattern_tl_b) / tileProps.texsize * imagecoord_b);
-        color2 = image.sample(image_sampler, pos2);
-    }
-
-    if (tileProps.sdf > 0.5) {
-        const float sdf_edge = (256.0 - 64.0) / 256.0;
-        const float sdf_gamma_a = max(fwidth(color1.a) * 0.5, 1.0 / 255.0 / 16.0);
-        const float sdf_gamma_b = max(fwidth(color2.a) * 0.5, 1.0 / 255.0 / 16.0);
-        const float sdf_alpha_a = smoothstep(sdf_edge - sdf_gamma_a, sdf_edge + sdf_gamma_a, color1.a);
-        const float sdf_alpha_b = smoothstep(sdf_edge - sdf_gamma_b, sdf_edge + sdf_gamma_b, color2.a);
-        const float4 shaded = float4(mix(color * sdf_alpha_a, color * sdf_alpha_b, props.fade) * opacity);
-        return half4(mln_fog(shaded, in.position.w, paintParams));
-    }
-    return half4(mln_fog(float4(mix(color1, color2, props.fade) * opacity), in.position.w, paintParams));
-}
 ",
+        pattern_fragment!(fill),
     ),
     fast_math: true,
 };

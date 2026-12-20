@@ -32,6 +32,199 @@ highp vec2 round_corner(highp vec2 pos, highp vec4 arc, highp float distance) {
     };
 }
 
+/// Shared varying declarations for pattern fills and pattern fill outlines.
+macro_rules! pattern_varyings {
+    ($dir:literal, fill) => {
+        concat!(
+            "MLN_LOC(0) ",
+            $dir,
+            " vec2 v_pos_a;\n",
+            "MLN_LOC(1) ",
+            $dir,
+            " vec2 v_pos_b;\n",
+            "#if !defined(HAS_UNIFORM_u_color)\n",
+            "MLN_LOC(2) ",
+            $dir,
+            " highp vec4 v_color;\n",
+            "#endif\n",
+            "#if !defined(HAS_UNIFORM_u_pattern_from)\n",
+            "MLN_LOC(3) flat ",
+            $dir,
+            " highp vec4 v_pattern_from;\n",
+            "#endif\n",
+            "#if !defined(HAS_UNIFORM_u_pattern_to)\n",
+            "MLN_LOC(4) flat ",
+            $dir,
+            " highp vec4 v_pattern_to;\n",
+            "#endif\n",
+            "#if !defined(HAS_UNIFORM_u_opacity)\n",
+            "MLN_LOC(5) ",
+            $dir,
+            " lowp float v_opacity;\n",
+            "#endif\n",
+        )
+    };
+    ($dir:literal, outline) => {
+        concat!(pattern_varyings!($dir, fill), "MLN_LOC(6) ", $dir, " vec2 v_pos;\n",)
+    };
+}
+
+/// Shared pattern paint-attribute and display-size setup in vertex stages.
+macro_rules! pattern_vertex_setup {
+    () => {
+        r"
+#if !defined(HAS_UNIFORM_u_color)
+    v_color = unpack_mix_color(a_color, MLN_ELEM(drawableVector).color_t);
+#endif
+
+    highp vec4 pattern_from;
+#if defined(HAS_UNIFORM_u_pattern_from)
+    pattern_from = MLN_ELEM(tilePropsVector).pattern_from;
+#else
+    pattern_from = vec4(a_pattern_from);
+    v_pattern_from = pattern_from;
+#endif
+
+    highp vec4 pattern_to;
+#if defined(HAS_UNIFORM_u_pattern_to)
+    pattern_to = MLN_ELEM(tilePropsVector).pattern_to;
+#else
+    pattern_to = vec4(a_pattern_to);
+    v_pattern_to = pattern_to;
+#endif
+
+#if !defined(HAS_UNIFORM_u_opacity)
+    v_opacity = unpack_mix_float(a_opacity, MLN_ELEM(drawableVector).opacity_t);
+#endif
+
+    float pixel_ratio_a;
+    float pixel_ratio_b;
+#if defined(HAS_UNIFORM_u_pattern_pixel_ratio)
+    pixel_ratio_a = MLN_ELEM(tilePropsVector).pixel_ratio_from;
+    pixel_ratio_b = MLN_ELEM(tilePropsVector).pixel_ratio_to;
+#else
+    pixel_ratio_a = a_pattern_pixel_ratio.x;
+    pixel_ratio_b = a_pattern_pixel_ratio.x;
+#endif
+    vec2 display_size_a = (pattern_from.zw - pattern_from.xy) / pixel_ratio_a;
+    vec2 display_size_b = (pattern_to.zw - pattern_to.xy) / pixel_ratio_b;
+"
+    };
+}
+
+/// Shared vertex and fragment shader for `FILL_PATTERN` and `FILL_OUTLINE_PATTERN`.
+macro_rules! fill_pattern_shader {
+    (
+        kind: $kind:ident,
+        vertex_outline: $vertex_outline:expr,
+        fragment_alpha: $fragment_alpha:expr,
+        alpha_mul: $alpha_mul:expr,
+    ) => {
+        GlslSource {
+            vertex: concat!(
+                crate::layers::pattern::glsl::pattern_pos!(),
+                round_corner!(),
+                "\n",
+                pattern_varyings!("out", $kind),
+                r"
+void main() {",
+                pattern_vertex_setup!(),
+                r"
+    highp vec2 rounded_pos;
+#if defined(HAS_UNIFORM_u_arc)
+    rounded_pos = vec2(a_pos);
+#else
+    rounded_pos = round_corner(vec2(a_pos), vec4(a_arc), MLN_ELEM(drawableVector).corner_distance);
+#endif
+    gl_Position = projectTile(rounded_pos, rounded_pos);
+
+    v_pos_a = get_pattern_pos(MLN_ELEM(drawableVector).pixel_coord_upper, MLN_ELEM(drawableVector).pixel_coord_lower, props.from_scale * display_size_a, MLN_ELEM(drawableVector).tile_ratio, rounded_pos);
+    v_pos_b = get_pattern_pos(MLN_ELEM(drawableVector).pixel_coord_upper, MLN_ELEM(drawableVector).pixel_coord_lower, props.to_scale * display_size_b, MLN_ELEM(drawableVector).tile_ratio, rounded_pos);
+",
+                $vertex_outline,
+                r"}
+",
+            ),
+            fragment: concat!(
+                r"#ifdef GL_ES
+precision highp float;
+#endif
+
+",
+                pattern_varyings!("in", $kind),
+                r"
+void main() {
+    highp vec4 pattern_from;
+#if defined(HAS_UNIFORM_u_pattern_from)
+    pattern_from = MLN_ELEM(tilePropsVector).pattern_from;
+#else
+    pattern_from = v_pattern_from;
+#endif
+
+    highp vec4 pattern_to;
+#if defined(HAS_UNIFORM_u_pattern_to)
+    pattern_to = MLN_ELEM(tilePropsVector).pattern_to;
+#else
+    pattern_to = v_pattern_to;
+#endif
+
+    lowp float opacity;
+#if defined(HAS_UNIFORM_u_opacity)
+    opacity = props.opacity;
+#else
+    opacity = v_opacity;
+#endif
+
+    highp vec4 color;
+#if defined(HAS_UNIFORM_u_color)
+    color = props.color;
+#else
+    color = v_color;
+#endif
+
+    vec2 pattern_tl_a = pattern_from.xy;
+    vec2 pattern_br_a = pattern_from.zw;
+    vec2 pattern_tl_b = pattern_to.xy;
+    vec2 pattern_br_b = pattern_to.zw;
+    vec2 texsize = MLN_ELEM(tilePropsVector).texsize;
+
+    // A crossfade at 0 or 1 shows one pattern, so skip the other.
+    vec4 color1 = vec4(0.0);
+    if (props.fade < 1.0) {
+        vec2 imagecoord = mod(v_pos_a, 1.0);
+        highp vec2 pos = atlas_pos(pattern_tl_a / texsize, (pattern_br_a - pattern_tl_a) / texsize * imagecoord);
+        color1 = texture(u_image, pos);
+    }
+    vec4 color2 = vec4(0.0);
+    if (props.fade > 0.0) {
+        vec2 imagecoord_b = mod(v_pos_b, 1.0);
+        highp vec2 pos2 = atlas_pos(pattern_tl_b / texsize, (pattern_br_b - pattern_tl_b) / texsize * imagecoord_b);
+        color2 = texture(u_image, pos2);
+    }
+",
+                $fragment_alpha,
+                r"
+    if (MLN_ELEM(tilePropsVector).sdf > 0.5) {
+        highp float sdf_edge = (256.0 - 64.0) / 256.0;
+        highp float sdf_gamma_a = max(fwidth(color1.a) * 0.5, 1.0 / 255.0 / 16.0);
+        highp float sdf_gamma_b = max(fwidth(color2.a) * 0.5, 1.0 / 255.0 / 16.0);
+        float sdf_alpha_a = smoothstep(sdf_edge - sdf_gamma_a, sdf_edge + sdf_gamma_a, color1.a);
+        float sdf_alpha_b = smoothstep(sdf_edge - sdf_gamma_b, sdf_edge + sdf_gamma_b, color2.a);
+        fragColor = mln_fog(mix(color * sdf_alpha_a, color * sdf_alpha_b, props.fade)",
+                $alpha_mul,
+                r" * opacity, gl_FragCoord.w);
+    } else {
+        fragColor = mln_fog(mix(color1, color2, props.fade)",
+                $alpha_mul,
+                r" * opacity, gl_FragCoord.w);
+    }
+}
+",
+            ),
+        }
+    };
+}
+
 pub(crate) const FILL: GlslSource = GlslSource {
     vertex: concat!(
         round_corner!(),
@@ -173,358 +366,30 @@ void main() {
 
 pub(crate) const FILL_OUTLINE_ES: GlslEsSource = FILL_OUTLINE.es(&FILL_DECLARATIONS);
 
-pub(crate) const FILL_PATTERN: GlslSource = GlslSource {
-    vertex: concat!(
-        pattern_pos!(),
-        round_corner!(),
-        r"
-
-MLN_LOC(0) out vec2 v_pos_a;
-MLN_LOC(1) out vec2 v_pos_b;
-
-#if !defined(HAS_UNIFORM_u_color)
-MLN_LOC(2) out highp vec4 v_color;
-#endif
-
-#if !defined(HAS_UNIFORM_u_pattern_from)
-MLN_LOC(3) flat out highp vec4 v_pattern_from;
-#endif
-
-#if !defined(HAS_UNIFORM_u_pattern_to)
-MLN_LOC(4) flat out highp vec4 v_pattern_to;
-#endif
-
-#if !defined(HAS_UNIFORM_u_opacity)
-MLN_LOC(5) out lowp float v_opacity;
-#endif
-
-void main() {
-#if !defined(HAS_UNIFORM_u_color)
-    v_color = unpack_mix_color(a_color, MLN_ELEM(drawableVector).color_t);
-#endif
-
-    highp vec4 pattern_from;
-#if defined(HAS_UNIFORM_u_pattern_from)
-    pattern_from = MLN_ELEM(tilePropsVector).pattern_from;
-#else
-    pattern_from = vec4(a_pattern_from);
-    v_pattern_from = pattern_from;
-#endif
-
-    highp vec4 pattern_to;
-#if defined(HAS_UNIFORM_u_pattern_to)
-    pattern_to = MLN_ELEM(tilePropsVector).pattern_to;
-#else
-    pattern_to = vec4(a_pattern_to);
-    v_pattern_to = pattern_to;
-#endif
-
-#if !defined(HAS_UNIFORM_u_opacity)
-    v_opacity = unpack_mix_float(a_opacity, MLN_ELEM(drawableVector).opacity_t);
-#endif
-
-    vec2 pattern_tl_a = pattern_from.xy;
-    vec2 pattern_br_a = pattern_from.zw;
-    vec2 pattern_tl_b = pattern_to.xy;
-    vec2 pattern_br_b = pattern_to.zw;
-
-    float pixel_ratio_a;
-    float pixel_ratio_b;
-#if defined(HAS_UNIFORM_u_pattern_pixel_ratio)
-    pixel_ratio_a = MLN_ELEM(tilePropsVector).pixel_ratio_from;
-    pixel_ratio_b = MLN_ELEM(tilePropsVector).pixel_ratio_to;
-#else
-    pixel_ratio_a = a_pattern_pixel_ratio.x;
-    pixel_ratio_b = a_pattern_pixel_ratio.x;
-#endif
-    float tileZoomRatio = MLN_ELEM(drawableVector).tile_ratio;
-    float fromScale = props.from_scale;
-    float toScale = props.to_scale;
-
-    vec2 display_size_a = (pattern_br_a - pattern_tl_a) / pixel_ratio_a;
-    vec2 display_size_b = (pattern_br_b - pattern_tl_b) / pixel_ratio_b;
-
-    highp vec2 rounded_pos;
-#if defined(HAS_UNIFORM_u_arc)
-    rounded_pos = vec2(a_pos);
-#else
-    rounded_pos = round_corner(vec2(a_pos), vec4(a_arc), MLN_ELEM(drawableVector).corner_distance);
-#endif
-    v_pos_a = get_pattern_pos(MLN_ELEM(drawableVector).pixel_coord_upper, MLN_ELEM(drawableVector).pixel_coord_lower, fromScale * display_size_a, tileZoomRatio, rounded_pos);
-    v_pos_b = get_pattern_pos(MLN_ELEM(drawableVector).pixel_coord_upper, MLN_ELEM(drawableVector).pixel_coord_lower, toScale * display_size_b, tileZoomRatio, rounded_pos);
-
-    gl_Position = projectTile(rounded_pos, rounded_pos);
-}
-",
-    ),
-    fragment: r"#ifdef GL_ES
-precision highp float;
-#endif
-
-MLN_LOC(0) in vec2 v_pos_a;
-MLN_LOC(1) in vec2 v_pos_b;
-
-#if !defined(HAS_UNIFORM_u_color)
-MLN_LOC(2) in highp vec4 v_color;
-#endif
-
-#if !defined(HAS_UNIFORM_u_pattern_from)
-MLN_LOC(3) flat in highp vec4 v_pattern_from;
-#endif
-
-#if !defined(HAS_UNIFORM_u_pattern_to)
-MLN_LOC(4) flat in highp vec4 v_pattern_to;
-#endif
-
-#if !defined(HAS_UNIFORM_u_opacity)
-MLN_LOC(5) in lowp float v_opacity;
-#endif
-
-void main() {
-    highp vec4 pattern_from;
-#if defined(HAS_UNIFORM_u_pattern_from)
-    pattern_from = MLN_ELEM(tilePropsVector).pattern_from;
-#else
-    pattern_from = v_pattern_from;
-#endif
-
-    highp vec4 pattern_to;
-#if defined(HAS_UNIFORM_u_pattern_to)
-    pattern_to = MLN_ELEM(tilePropsVector).pattern_to;
-#else
-    pattern_to = v_pattern_to;
-#endif
-
-    lowp float opacity;
-#if defined(HAS_UNIFORM_u_opacity)
-    opacity = props.opacity;
-#else
-    opacity = v_opacity;
-#endif
-
-    highp vec4 color;
-#if defined(HAS_UNIFORM_u_color)
-    color = props.color;
-#else
-    color = v_color;
-#endif
-
-    vec2 pattern_tl_a = pattern_from.xy;
-    vec2 pattern_br_a = pattern_from.zw;
-    vec2 pattern_tl_b = pattern_to.xy;
-    vec2 pattern_br_b = pattern_to.zw;
-    vec2 texsize = MLN_ELEM(tilePropsVector).texsize;
-
-    // A crossfade at 0 or 1 shows one pattern, so skip the other.
-    vec4 color1 = vec4(0.0);
-    if (props.fade < 1.0) {
-        vec2 imagecoord = mod(v_pos_a, 1.0);
-        highp vec2 pos = atlas_pos(pattern_tl_a / texsize, (pattern_br_a - pattern_tl_a) / texsize * imagecoord);
-        color1 = texture(u_image, pos);
-    }
-    vec4 color2 = vec4(0.0);
-    if (props.fade > 0.0) {
-        vec2 imagecoord_b = mod(v_pos_b, 1.0);
-        highp vec2 pos2 = atlas_pos(pattern_tl_b / texsize, (pattern_br_b - pattern_tl_b) / texsize * imagecoord_b);
-        color2 = texture(u_image, pos2);
-    }
-
-    if (MLN_ELEM(tilePropsVector).sdf > 0.5) {
-        highp float sdf_edge = (256.0 - 64.0) / 256.0;
-        highp float sdf_gamma_a = max(fwidth(color1.a) * 0.5, 1.0 / 255.0 / 16.0);
-        highp float sdf_gamma_b = max(fwidth(color2.a) * 0.5, 1.0 / 255.0 / 16.0);
-        float sdf_alpha_a = smoothstep(sdf_edge - sdf_gamma_a, sdf_edge + sdf_gamma_a, color1.a);
-        float sdf_alpha_b = smoothstep(sdf_edge - sdf_gamma_b, sdf_edge + sdf_gamma_b, color2.a);
-        fragColor = mln_fog(mix(color * sdf_alpha_a, color * sdf_alpha_b, props.fade) * opacity, gl_FragCoord.w);
-    } else {
-        fragColor = mln_fog(mix(color1, color2, props.fade) * opacity, gl_FragCoord.w);
-    }
-}
-",
-};
+pub(crate) const FILL_PATTERN: GlslSource = fill_pattern_shader!(
+    kind: fill,
+    vertex_outline: "",
+    fragment_alpha: "",
+    alpha_mul: "",
+);
 
 pub(crate) const FILL_PATTERN_ES: GlslEsSource = FILL_PATTERN.es(&FILL_PATTERN_DECLARATIONS);
 
-pub(crate) const FILL_OUTLINE_PATTERN: GlslSource = GlslSource {
-    vertex: concat!(
-        pattern_pos!(),
-        round_corner!(),
-        r"
-
-MLN_LOC(0) out vec2 v_pos_a;
-MLN_LOC(1) out vec2 v_pos_b;
-MLN_LOC(2) out vec2 v_pos;
-
-#if !defined(HAS_UNIFORM_u_color)
-MLN_LOC(3) out highp vec4 v_color;
-#endif
-
-#if !defined(HAS_UNIFORM_u_pattern_from)
-MLN_LOC(4) flat out highp vec4 v_pattern_from;
-#endif
-
-#if !defined(HAS_UNIFORM_u_pattern_to)
-MLN_LOC(5) flat out highp vec4 v_pattern_to;
-#endif
-
-#if !defined(HAS_UNIFORM_u_opacity)
-MLN_LOC(6) out lowp float v_opacity;
-#endif
-
-void main() {
-#if !defined(HAS_UNIFORM_u_color)
-    v_color = unpack_mix_color(a_color, MLN_ELEM(drawableVector).color_t);
-#endif
-
-    highp vec4 pattern_from;
-#if defined(HAS_UNIFORM_u_pattern_from)
-    pattern_from = MLN_ELEM(tilePropsVector).pattern_from;
-#else
-    pattern_from = vec4(a_pattern_from);
-    v_pattern_from = pattern_from;
-#endif
-
-    highp vec4 pattern_to;
-#if defined(HAS_UNIFORM_u_pattern_to)
-    pattern_to = MLN_ELEM(tilePropsVector).pattern_to;
-#else
-    pattern_to = vec4(a_pattern_to);
-    v_pattern_to = pattern_to;
-#endif
-
-#if !defined(HAS_UNIFORM_u_opacity)
-    v_opacity = unpack_mix_float(a_opacity, MLN_ELEM(drawableVector).opacity_t);
-#endif
-
-    vec2 pattern_tl_a = pattern_from.xy;
-    vec2 pattern_br_a = pattern_from.zw;
-    vec2 pattern_tl_b = pattern_to.xy;
-    vec2 pattern_br_b = pattern_to.zw;
-
-    float pixel_ratio_a;
-    float pixel_ratio_b;
-#if defined(HAS_UNIFORM_u_pattern_pixel_ratio)
-    pixel_ratio_a = MLN_ELEM(tilePropsVector).pixel_ratio_from;
-    pixel_ratio_b = MLN_ELEM(tilePropsVector).pixel_ratio_to;
-#else
-    pixel_ratio_a = a_pattern_pixel_ratio.x;
-    pixel_ratio_b = a_pattern_pixel_ratio.x;
-#endif
-    float tileZoomRatio = MLN_ELEM(drawableVector).tile_ratio;
-    float fromScale = props.from_scale;
-    float toScale = props.to_scale;
-
-    vec2 display_size_a = (pattern_br_a - pattern_tl_a) / pixel_ratio_a;
-    vec2 display_size_b = (pattern_br_b - pattern_tl_b) / pixel_ratio_b;
-
-    highp vec2 rounded_pos;
-#if defined(HAS_UNIFORM_u_arc)
-    rounded_pos = vec2(a_pos);
-#else
-    rounded_pos = round_corner(vec2(a_pos), vec4(a_arc), MLN_ELEM(drawableVector).corner_distance);
-#endif
-    gl_Position = projectTile(rounded_pos, rounded_pos);
-
-    v_pos_a = get_pattern_pos(MLN_ELEM(drawableVector).pixel_coord_upper, MLN_ELEM(drawableVector).pixel_coord_lower, fromScale * display_size_a, tileZoomRatio, rounded_pos);
-    v_pos_b = get_pattern_pos(MLN_ELEM(drawableVector).pixel_coord_upper, MLN_ELEM(drawableVector).pixel_coord_lower, toScale * display_size_b, tileZoomRatio, rounded_pos);
-#ifdef MLN_GL
+pub(crate) const FILL_OUTLINE_PATTERN: GlslSource = fill_pattern_shader!(
+    kind: outline,
+    vertex_outline: r"#ifdef MLN_GL
     v_pos = (gl_Position.xy / gl_Position.w + 1.0) / 2.0 * paintParams.world_size;
 #else
     // From the top left, as gl_FragCoord is.
     v_pos = (vec2(1.0, -1.0) * gl_Position.xy / gl_Position.w + 1.0) / 2.0 * paintParams.world_size;
 #endif
-}
 ",
-    ),
-    fragment: r"#ifdef GL_ES
-precision highp float;
-#endif
-
-MLN_LOC(0) in vec2 v_pos_a;
-MLN_LOC(1) in vec2 v_pos_b;
-MLN_LOC(2) in vec2 v_pos;
-
-#if !defined(HAS_UNIFORM_u_color)
-MLN_LOC(3) in highp vec4 v_color;
-#endif
-
-#if !defined(HAS_UNIFORM_u_pattern_from)
-MLN_LOC(4) flat in highp vec4 v_pattern_from;
-#endif
-
-#if !defined(HAS_UNIFORM_u_pattern_to)
-MLN_LOC(5) flat in highp vec4 v_pattern_to;
-#endif
-
-#if !defined(HAS_UNIFORM_u_opacity)
-MLN_LOC(6) in lowp float v_opacity;
-#endif
-
-void main() {
-    highp vec4 pattern_from;
-#if defined(HAS_UNIFORM_u_pattern_from)
-    pattern_from = MLN_ELEM(tilePropsVector).pattern_from;
-#else
-    pattern_from = v_pattern_from;
-#endif
-
-    highp vec4 pattern_to;
-#if defined(HAS_UNIFORM_u_pattern_to)
-    pattern_to = MLN_ELEM(tilePropsVector).pattern_to;
-#else
-    pattern_to = v_pattern_to;
-#endif
-
-    lowp float opacity;
-#if defined(HAS_UNIFORM_u_opacity)
-    opacity = props.opacity;
-#else
-    opacity = v_opacity;
-#endif
-
-    highp vec4 color;
-#if defined(HAS_UNIFORM_u_color)
-    color = props.color;
-#else
-    color = v_color;
-#endif
-
-    vec2 pattern_tl_a = pattern_from.xy;
-    vec2 pattern_br_a = pattern_from.zw;
-    vec2 pattern_tl_b = pattern_to.xy;
-    vec2 pattern_br_b = pattern_to.zw;
-    vec2 texsize = MLN_ELEM(tilePropsVector).texsize;
-
-    // A crossfade at 0 or 1 shows one pattern, so skip the other.
-    vec4 color1 = vec4(0.0);
-    if (props.fade < 1.0) {
-        vec2 imagecoord = mod(v_pos_a, 1.0);
-        highp vec2 pos = atlas_pos(pattern_tl_a / texsize, (pattern_br_a - pattern_tl_a) / texsize * imagecoord);
-        color1 = texture(u_image, pos);
-    }
-    vec4 color2 = vec4(0.0);
-    if (props.fade > 0.0) {
-        vec2 imagecoord_b = mod(v_pos_b, 1.0);
-        highp vec2 pos2 = atlas_pos(pattern_tl_b / texsize, (pattern_br_b - pattern_tl_b) / texsize * imagecoord_b);
-        color2 = texture(u_image, pos2);
-    }
-
+    fragment_alpha: r"
     float dist = length(v_pos - gl_FragCoord.xy);
     float alpha = 1.0 - smoothstep(0.0, 1.0, dist);
-
-    if (MLN_ELEM(tilePropsVector).sdf > 0.5) {
-        highp float sdf_edge = (256.0 - 64.0) / 256.0;
-        highp float sdf_gamma_a = max(fwidth(color1.a) * 0.5, 1.0 / 255.0 / 16.0);
-        highp float sdf_gamma_b = max(fwidth(color2.a) * 0.5, 1.0 / 255.0 / 16.0);
-        float sdf_alpha_a = smoothstep(sdf_edge - sdf_gamma_a, sdf_edge + sdf_gamma_a, color1.a);
-        float sdf_alpha_b = smoothstep(sdf_edge - sdf_gamma_b, sdf_edge + sdf_gamma_b, color2.a);
-        fragColor = mln_fog(mix(color * sdf_alpha_a, color * sdf_alpha_b, props.fade) * alpha * opacity, gl_FragCoord.w);
-    } else {
-        fragColor = mln_fog(mix(color1, color2, props.fade) * alpha * opacity, gl_FragCoord.w);
-    }
-}
 ",
-};
+    alpha_mul: " * alpha",
+);
 
 pub(crate) const FILL_OUTLINE_PATTERN_ES: GlslEsSource = FILL_OUTLINE_PATTERN.es(&FILL_PATTERN_DECLARATIONS);
 
@@ -643,68 +508,14 @@ pub(crate) const FILL_OUTLINE_INSTANCED_ES: GlslEsSource = FILL_OUTLINE_INSTANCE
 pub(crate) const FILL_OUTLINE_PATTERN_INSTANCED: GlslSource = GlslSource {
     vertex: concat!(
         pattern_pos!(),
-        r"
-
-MLN_LOC(0) out vec2 v_pos_a;
-MLN_LOC(1) out vec2 v_pos_b;
-MLN_LOC(2) out vec2 v_pos;
-
-#if !defined(HAS_UNIFORM_u_color)
-MLN_LOC(3) out highp vec4 v_color;
-#endif
-
-#if !defined(HAS_UNIFORM_u_pattern_from)
-MLN_LOC(4) flat out highp vec4 v_pattern_from;
-#endif
-
-#if !defined(HAS_UNIFORM_u_pattern_to)
-MLN_LOC(5) flat out highp vec4 v_pattern_to;
-#endif
-
-#if !defined(HAS_UNIFORM_u_opacity)
-MLN_LOC(6) out lowp float v_opacity;
-#endif
-",
+        "\n",
+        pattern_varyings!("out", outline),
         outline_corner!(),
         round_corner!(),
         r"
-void main() {
-#if !defined(HAS_UNIFORM_u_color)
-    v_color = unpack_mix_color(a_color, MLN_ELEM(drawableVector).color_t);
-#endif
-
-    highp vec4 pattern_from;
-#if defined(HAS_UNIFORM_u_pattern_from)
-    pattern_from = MLN_ELEM(tilePropsVector).pattern_from;
-#else
-    pattern_from = vec4(a_pattern_from);
-    v_pattern_from = pattern_from;
-#endif
-
-    highp vec4 pattern_to;
-#if defined(HAS_UNIFORM_u_pattern_to)
-    pattern_to = MLN_ELEM(tilePropsVector).pattern_to;
-#else
-    pattern_to = vec4(a_pattern_to);
-    v_pattern_to = pattern_to;
-#endif
-
-#if !defined(HAS_UNIFORM_u_opacity)
-    v_opacity = unpack_mix_float(a_opacity, MLN_ELEM(drawableVector).opacity_t);
-#endif
-
-    float pixel_ratio_a;
-    float pixel_ratio_b;
-#if defined(HAS_UNIFORM_u_pattern_pixel_ratio)
-    pixel_ratio_a = MLN_ELEM(tilePropsVector).pixel_ratio_from;
-    pixel_ratio_b = MLN_ELEM(tilePropsVector).pixel_ratio_to;
-#else
-    pixel_ratio_a = a_pattern_pixel_ratio.x;
-    pixel_ratio_b = a_pattern_pixel_ratio.x;
-#endif
-    vec2 display_size_a = (pattern_from.zw - pattern_from.xy) / pixel_ratio_a;
-    vec2 display_size_b = (pattern_to.zw - pattern_to.xy) / pixel_ratio_b;
-
+void main() {",
+        pattern_vertex_setup!(),
+        r"
     highp vec2 start;
 #if defined(HAS_UNIFORM_u_outline_pos_arc)
     start = vec2(a_outline_pos);

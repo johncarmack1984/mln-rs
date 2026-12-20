@@ -30,40 +30,57 @@ fn round_corner(pos: vec2<f32>, arc: vec4<i32>, distance: f32) -> vec2<f32> {
     };
 }
 
-pub(crate) const FILL_OUTLINE_PATTERN: WgslSource = WgslSource {
-    vertex: Some(concat!(
-        pattern_pos!(),
-        round_corner!(),
+/// Discards fragments outside the half-open tile box `[0, 8192)`.
+macro_rules! clip_fill_to_tile {
+    () => {
         r"
-struct VertexOutput {
+#ifdef TILE_CLIP
+    // Shift the half-open tile box [0, 8192) by 0.01 px via fwidth so pixel
+    // centers on a tile seam land on the right/bottom tile rather than both
+    // tiles discarding on f32 interpolation noise.
+    let tile_clip_eps = fwidth(in.tile_clip) * 0.01;
+    if (in.tile_clip.x < -tile_clip_eps.x || in.tile_clip.y <= tile_clip_eps.y
+        || in.tile_clip.z < -tile_clip_eps.z || in.tile_clip.w <= tile_clip_eps.w) {
+        discard;
+    }
+#endif
+"
+    };
+}
+
+/// Shared varying fields for pattern fills and pattern fill outlines.
+macro_rules! pattern_varyings {
+    (fill) => {
+        r"
     @builtin(position) position: vec4<f32>,
     @location(0) v_pos_a: vec2<f32>,
     @location(1) v_pos_b: vec2<f32>,
-    @location(2) v_pos: vec2<f32>,
 #ifndef HAS_UNIFORM_u_color
-    @location(3) color: vec4<f32>,
+    @location(2) color: vec4<f32>,
 #endif
 #ifndef HAS_UNIFORM_u_pattern_from
-    @location(4) @interpolate(flat) pattern_from: vec4<f32>,
+    @location(3) @interpolate(flat) pattern_from: vec4<f32>,
 #endif
 #ifndef HAS_UNIFORM_u_pattern_to
-    @location(5) @interpolate(flat) pattern_to: vec4<f32>,
+    @location(4) @interpolate(flat) pattern_to: vec4<f32>,
 #endif
 #ifndef HAS_UNIFORM_u_opacity
-    @location(6) opacity: f32,
+    @location(5) opacity: f32,
 #endif
 #ifdef TILE_CLIP
-    @location(7) tile_clip: vec4<f32>,
+    @location(6) tile_clip: vec4<f32>,
 #endif
-};
+"
+    };
+    (outline) => {
+        concat!(pattern_varyings!(fill), "    @location(7) v_pos: vec2<f32>,\n")
+    };
+}
 
-@vertex
-fn main(in: VertexInput) -> VertexOutput {
-    var out: VertexOutput;
-    let index = globalIndex.value;
-    let drawable = drawableVector[index];
-    let tileProps = tilePropsVector[index];
-
+/// Shared pattern bounds and display-size setup in pattern fill vertex stages.
+macro_rules! pattern_vertex_setup {
+    () => {
+        r"
     var pattern_from: vec4<f32>;
 #ifdef HAS_UNIFORM_u_pattern_from
     pattern_from = tileProps.pattern_from;
@@ -78,11 +95,6 @@ fn main(in: VertexInput) -> VertexOutput {
     pattern_to = vec4<f32>(in.pattern_to);
 #endif
 
-    let pattern_tl_a = pattern_from.xy;
-    let pattern_br_a = pattern_from.zw;
-    let pattern_tl_b = pattern_to.xy;
-    let pattern_br_b = pattern_to.zw;
-
 #ifdef HAS_UNIFORM_u_pattern_pixel_ratio
     let pixel_ratio_a = tileProps.pixel_ratio_from;
     let pixel_ratio_b = tileProps.pixel_ratio_to;
@@ -90,13 +102,38 @@ fn main(in: VertexInput) -> VertexOutput {
     let pixel_ratio_a = in.pattern_pixel_ratio.x;
     let pixel_ratio_b = in.pattern_pixel_ratio.x;
 #endif
-    let tileZoomRatio = drawable.tile_ratio;
-    let fromScale = props.from_scale;
-    let toScale = props.to_scale;
+    let display_size_a = (pattern_from.zw - pattern_from.xy) / pixel_ratio_a;
+    let display_size_b = (pattern_to.zw - pattern_to.xy) / pixel_ratio_b;
+"
+    };
+}
 
-    let display_size_a = (pattern_br_a - pattern_tl_a) / pixel_ratio_a;
-    let display_size_b = (pattern_br_b - pattern_tl_b) / pixel_ratio_b;
+/// Shared vertex and fragment shader for `FILL_PATTERN` and `FILL_OUTLINE_PATTERN`.
+macro_rules! fill_pattern_shader {
+    (
+        varyings: $varyings:expr,
+        vertex_outline: $vertex_outline:expr,
+        fragment_alpha: $fragment_alpha:expr,
+        alpha_mul: $alpha_mul:expr,
+    ) => {
+        WgslSource {
+            vertex: Some(concat!(
+                crate::layers::pattern::wgsl::pattern_pos!(),
+                round_corner!(),
+                r"
+struct VertexOutput {",
+                $varyings,
+                r"};
 
+@vertex
+fn main(in: VertexInput) -> VertexOutput {
+    var out: VertexOutput;
+    let index = globalIndex.value;
+    let drawable = drawableVector[index];
+    let tileProps = tilePropsVector[index];
+",
+                pattern_vertex_setup!(),
+                r"
 #ifdef HAS_UNIFORM_u_arc
     let pos = vec2<f32>(f32(in.pos.x), f32(in.pos.y));
 #else
@@ -104,30 +141,27 @@ fn main(in: VertexInput) -> VertexOutput {
 #endif
     let projection = projectionVector[globalIndex.value];
     let clip = projectTileWithPoles(pos, pos, projection);
-    let invW = 1.0 / clip.w;
-    let ndcXY = clip.xy * invW;
-
     out.position = clip;
-#ifdef TILE_CLIP
+",
+                $vertex_outline,
+                r"#ifdef TILE_CLIP
     let t = projection.translate;
     out.tile_clip = vec4<f32>(pos.x + t.x, (8192.0 - pos.x) - t.x, pos.y + t.y, (8192.0 - pos.y) - t.y);
 #endif
     out.v_pos_a = get_pattern_pos(
         drawable.pixel_coord_upper,
         drawable.pixel_coord_lower,
-        fromScale * display_size_a,
-        tileZoomRatio,
+        props.from_scale * display_size_a,
+        drawable.tile_ratio,
         pos
     );
     out.v_pos_b = get_pattern_pos(
         drawable.pixel_coord_upper,
         drawable.pixel_coord_lower,
-        toScale * display_size_b,
-        tileZoomRatio,
+        props.to_scale * display_size_b,
+        drawable.tile_ratio,
         pos
     );
-    // Fragment positions use a top-left origin, while NDC Y points up.
-    out.v_pos = (ndcXY * vec2<f32>(1.0, -1.0) + vec2<f32>(1.0, 1.0)) * 0.5 * paintParams.world_size;
 #ifndef HAS_UNIFORM_u_color
     out.color = unpack_mix_color(in.color, drawable.color_t);
 #endif
@@ -144,30 +178,12 @@ fn main(in: VertexInput) -> VertexOutput {
     return out;
 }
 ",
-    )),
-    fragment: Some(
-        r"
-struct FragmentInput {
-    @builtin(position) position: vec4<f32>,
-    @location(0) v_pos_a: vec2<f32>,
-    @location(1) v_pos_b: vec2<f32>,
-    @location(2) v_pos: vec2<f32>,
-#ifndef HAS_UNIFORM_u_color
-    @location(3) color: vec4<f32>,
-#endif
-#ifndef HAS_UNIFORM_u_pattern_from
-    @location(4) @interpolate(flat) pattern_from: vec4<f32>,
-#endif
-#ifndef HAS_UNIFORM_u_pattern_to
-    @location(5) @interpolate(flat) pattern_to: vec4<f32>,
-#endif
-#ifndef HAS_UNIFORM_u_opacity
-    @location(6) opacity: f32,
-#endif
-#ifdef TILE_CLIP
-    @location(7) tile_clip: vec4<f32>,
-#endif
-};
+            )),
+            fragment: Some(concat!(
+                r"
+struct FragmentInput {",
+                $varyings,
+                r"};
 
 @fragment
 fn main(in: FragmentInput) -> @location(0) vec4<f32> {
@@ -220,10 +236,9 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
 #else
         in.color;
 #endif
-
-    let dist = length(in.v_pos - in.position.xy);
-    let alpha = 1.0 - smoothstep(0.0, 1.0, dist);
-
+",
+                $fragment_alpha,
+                r"
     var out_color: vec4<f32>;
     if (tileProps.sdf > 0.5) {
         let sdf_edge = (256.0 - 64.0) / 256.0;
@@ -231,27 +246,44 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
         let sdf_gamma_b = max(fwidth(color_b.a) * 0.5, 1.0 / 255.0 / 16.0);
         let sdf_alpha_a = smoothstep(sdf_edge - sdf_gamma_a, sdf_edge + sdf_gamma_a, color_a.a);
         let sdf_alpha_b = smoothstep(sdf_edge - sdf_gamma_b, sdf_edge + sdf_gamma_b, color_b.a);
-        out_color = mix(color * sdf_alpha_a, color * sdf_alpha_b, props.fade) * alpha * opacity;
+        out_color = mix(color * sdf_alpha_a, color * sdf_alpha_b, props.fade)",
+                $alpha_mul,
+                r" * opacity;
     } else {
-        // The outline fades over a pixel from the line, as in the GLSL shaders.
-        out_color = mix(color_a, color_b, props.fade) * alpha * opacity;
-    }
-#ifdef TILE_CLIP
-    // Shift the half-open tile box [0, 8192) by 0.01 px via fwidth so pixel
-    // centers on a tile seam land on the right/bottom tile rather than both
-    // tiles discarding on f32 interpolation noise.
-    let tile_clip_eps = fwidth(in.tile_clip) * 0.01;
-    if (in.tile_clip.x < -tile_clip_eps.x || in.tile_clip.y <= tile_clip_eps.y
-        || in.tile_clip.z < -tile_clip_eps.z || in.tile_clip.w <= tile_clip_eps.w) {
-        discard;
-    }
-#endif
-    return mln_fog(out_color, in.position.w);
+        out_color = mix(color_a, color_b, props.fade)",
+                $alpha_mul,
+                r" * opacity;
+    }",
+                clip_fill_to_tile!(),
+                r"    return mln_fog(out_color, in.position.w);
 }
 ",
-    ),
-    prelude: None,
-};
+            )),
+            prelude: None,
+        }
+    };
+}
+
+pub(crate) const FILL_PATTERN: WgslSource = fill_pattern_shader!(
+    varyings: pattern_varyings!(fill),
+    vertex_outline: "",
+    fragment_alpha: "",
+    alpha_mul: "",
+);
+
+pub(crate) const FILL_OUTLINE_PATTERN: WgslSource = fill_pattern_shader!(
+    varyings: pattern_varyings!(outline),
+    vertex_outline: r"    let ndcXY = clip.xy / clip.w;
+    // Fragment positions use a top-left origin, while NDC Y points up.
+    out.v_pos = (ndcXY * vec2<f32>(1.0, -1.0) + vec2<f32>(1.0, 1.0)) * 0.5 * paintParams.world_size;
+",
+    fragment_alpha: r"
+    // The outline fades over a pixel from the line, as in the GLSL shaders.
+    let dist = length(in.v_pos - in.position.xy);
+    let alpha = 1.0 - smoothstep(0.0, 1.0, dist);
+",
+    alpha_mul: " * alpha",
+);
 
 pub(crate) const FILL_OUTLINE: WgslSource = WgslSource {
     vertex: Some(concat!(
@@ -304,7 +336,7 @@ fn main(in: VertexInput) -> VertexOutput {
 }
 ",
     )),
-    fragment: Some(
+    fragment: Some(concat!(
         r"
 struct FragmentInput {
     @builtin(position) position: vec4<f32>,
@@ -321,18 +353,9 @@ struct FragmentInput {
 };
 
 @fragment
-fn main(in: FragmentInput) -> @location(0) vec4<f32> {
-#ifdef TILE_CLIP
-    // Shift the half-open tile box [0, 8192) by 0.01 px via fwidth so pixel
-    // centers on a tile seam land on the right/bottom tile rather than both
-    // tiles discarding on f32 interpolation noise.
-    let tile_clip_eps = fwidth(in.tile_clip) * 0.01;
-    if (in.tile_clip.x < -tile_clip_eps.x || in.tile_clip.y <= tile_clip_eps.y
-        || in.tile_clip.z < -tile_clip_eps.z || in.tile_clip.w <= tile_clip_eps.w) {
-        discard;
-    }
-#endif
-    var color: vec4<f32>;
+fn main(in: FragmentInput) -> @location(0) vec4<f32> {",
+        clip_fill_to_tile!(),
+        r"    var color: vec4<f32>;
 #ifdef HAS_UNIFORM_u_outline_color
     color = props.outline_color;
 #else
@@ -352,219 +375,7 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     return mln_fog(color * alpha * opacity, in.position.w);
 }
 ",
-    ),
-    prelude: None,
-};
-
-pub(crate) const FILL_PATTERN: WgslSource = WgslSource {
-    vertex: Some(concat!(
-        pattern_pos!(),
-        round_corner!(),
-        r"
-struct VertexOutput {
-    @builtin(position) position: vec4<f32>,
-    @location(0) v_pos_a: vec2<f32>,
-    @location(1) v_pos_b: vec2<f32>,
-#ifndef HAS_UNIFORM_u_color
-    @location(2) color: vec4<f32>,
-#endif
-#ifndef HAS_UNIFORM_u_pattern_from
-    @location(3) @interpolate(flat) pattern_from: vec4<f32>,
-#endif
-#ifndef HAS_UNIFORM_u_pattern_to
-    @location(4) @interpolate(flat) pattern_to: vec4<f32>,
-#endif
-#ifndef HAS_UNIFORM_u_opacity
-    @location(5) opacity: f32,
-#endif
-#ifdef TILE_CLIP
-    @location(6) tile_clip: vec4<f32>,
-#endif
-};
-
-@vertex
-fn main(in: VertexInput) -> VertexOutput {
-    var out: VertexOutput;
-    let index = globalIndex.value;
-    let drawable = drawableVector[index];
-    let tileProps = tilePropsVector[index];
-
-    var pattern_from: vec4<f32>;
-#ifdef HAS_UNIFORM_u_pattern_from
-    pattern_from = tileProps.pattern_from;
-#else
-    pattern_from = vec4<f32>(in.pattern_from);
-#endif
-
-    var pattern_to: vec4<f32>;
-#ifdef HAS_UNIFORM_u_pattern_to
-    pattern_to = tileProps.pattern_to;
-#else
-    pattern_to = vec4<f32>(in.pattern_to);
-#endif
-
-    let pattern_tl_a = pattern_from.xy;
-    let pattern_br_a = pattern_from.zw;
-    let pattern_tl_b = pattern_to.xy;
-    let pattern_br_b = pattern_to.zw;
-
-#ifdef HAS_UNIFORM_u_pattern_pixel_ratio
-    let pixel_ratio_a = tileProps.pixel_ratio_from;
-    let pixel_ratio_b = tileProps.pixel_ratio_to;
-#else
-    let pixel_ratio_a = in.pattern_pixel_ratio.x;
-    let pixel_ratio_b = in.pattern_pixel_ratio.x;
-#endif
-    let tileZoomRatio = drawable.tile_ratio;
-    let fromScale = props.from_scale;
-    let toScale = props.to_scale;
-
-    let display_size_a = (pattern_br_a - pattern_tl_a) / pixel_ratio_a;
-    let display_size_b = (pattern_br_b - pattern_tl_b) / pixel_ratio_b;
-
-#ifdef HAS_UNIFORM_u_arc
-    let pos = vec2<f32>(f32(in.pos.x), f32(in.pos.y));
-#else
-    let pos = round_corner(vec2<f32>(f32(in.pos.x), f32(in.pos.y)), in.arc, drawable.corner_distance);
-#endif
-    let projection = projectionVector[globalIndex.value];
-    let clip = projectTileWithPoles(pos, pos, projection);
-    out.position = clip;
-#ifdef TILE_CLIP
-    let t = projection.translate;
-    out.tile_clip = vec4<f32>(pos.x + t.x, (8192.0 - pos.x) - t.x, pos.y + t.y, (8192.0 - pos.y) - t.y);
-#endif
-    out.v_pos_a = get_pattern_pos(
-        drawable.pixel_coord_upper,
-        drawable.pixel_coord_lower,
-        fromScale * display_size_a,
-        tileZoomRatio,
-        pos
-    );
-    out.v_pos_b = get_pattern_pos(
-        drawable.pixel_coord_upper,
-        drawable.pixel_coord_lower,
-        toScale * display_size_b,
-        tileZoomRatio,
-        pos
-    );
-#ifndef HAS_UNIFORM_u_color
-    out.color = unpack_mix_color(in.color, drawable.color_t);
-#endif
-#ifndef HAS_UNIFORM_u_pattern_from
-    out.pattern_from = pattern_from;
-#endif
-#ifndef HAS_UNIFORM_u_pattern_to
-    out.pattern_to = pattern_to;
-#endif
-#ifndef HAS_UNIFORM_u_opacity
-    out.opacity = unpack_mix_float(in.opacity, drawable.opacity_t);
-#endif
-
-    return out;
-}
-",
     )),
-    fragment: Some(
-        r"
-struct FragmentInput {
-    @builtin(position) position: vec4<f32>,
-    @location(0) v_pos_a: vec2<f32>,
-    @location(1) v_pos_b: vec2<f32>,
-#ifndef HAS_UNIFORM_u_color
-    @location(2) color: vec4<f32>,
-#endif
-#ifndef HAS_UNIFORM_u_pattern_from
-    @location(3) @interpolate(flat) pattern_from: vec4<f32>,
-#endif
-#ifndef HAS_UNIFORM_u_pattern_to
-    @location(4) @interpolate(flat) pattern_to: vec4<f32>,
-#endif
-#ifndef HAS_UNIFORM_u_opacity
-    @location(5) opacity: f32,
-#endif
-#ifdef TILE_CLIP
-    @location(6) tile_clip: vec4<f32>,
-#endif
-};
-
-@fragment
-fn main(in: FragmentInput) -> @location(0) vec4<f32> {
-    let tileProps = tilePropsVector[globalIndex.value];
-
-    let pattern_from =
-#ifdef HAS_UNIFORM_u_pattern_from
-        tileProps.pattern_from;
-#else
-        in.pattern_from;
-#endif
-
-    let pattern_to =
-#ifdef HAS_UNIFORM_u_pattern_to
-        tileProps.pattern_to;
-#else
-        in.pattern_to;
-#endif
-
-    let pattern_tl_a = pattern_from.xy;
-    let pattern_br_a = pattern_from.zw;
-    let pattern_tl_b = pattern_to.xy;
-    let pattern_br_b = pattern_to.zw;
-
-    // A crossfade at 0 or 1 shows one pattern, so skip the other.
-    var color_a = vec4<f32>(0.0);
-    if (props.fade < 1.0) {
-        let imagecoord_a = gl_mod(in.v_pos_a, vec2<f32>(1.0));
-        let pos_a = atlas_pos(pattern_tl_a / tileProps.texsize, (pattern_br_a - pattern_tl_a) / tileProps.texsize * imagecoord_a);
-        color_a = textureSample(image, image_sampler, pos_a);
-    }
-    var color_b = vec4<f32>(0.0);
-    if (props.fade > 0.0) {
-        let imagecoord_b = gl_mod(in.v_pos_b, vec2<f32>(1.0));
-        let pos_b = atlas_pos(pattern_tl_b / tileProps.texsize, (pattern_br_b - pattern_tl_b) / tileProps.texsize * imagecoord_b);
-        color_b = textureSample(image, image_sampler, pos_b);
-    }
-
-    // Mix patterns and apply opacity
-    let opacity =
-#ifdef HAS_UNIFORM_u_opacity
-        props.opacity;
-#else
-        in.opacity;
-#endif
-
-    let color =
-#ifdef HAS_UNIFORM_u_color
-        props.color;
-#else
-        in.color;
-#endif
-
-    var out_color: vec4<f32>;
-    if (tileProps.sdf > 0.5) {
-        let sdf_edge = (256.0 - 64.0) / 256.0;
-        let sdf_gamma_a = max(fwidth(color_a.a) * 0.5, 1.0 / 255.0 / 16.0);
-        let sdf_gamma_b = max(fwidth(color_b.a) * 0.5, 1.0 / 255.0 / 16.0);
-        let sdf_alpha_a = smoothstep(sdf_edge - sdf_gamma_a, sdf_edge + sdf_gamma_a, color_a.a);
-        let sdf_alpha_b = smoothstep(sdf_edge - sdf_gamma_b, sdf_edge + sdf_gamma_b, color_b.a);
-        out_color = mix(color * sdf_alpha_a, color * sdf_alpha_b, props.fade) * opacity;
-    } else {
-        out_color = mix(color_a, color_b, props.fade) * opacity;
-    }
-#ifdef TILE_CLIP
-    // Shift the half-open tile box [0, 8192) by 0.01 px via fwidth so pixel
-    // centers on a tile seam land on the right/bottom tile rather than both
-    // tiles discarding on f32 interpolation noise.
-    let tile_clip_eps = fwidth(in.tile_clip) * 0.01;
-    if (in.tile_clip.x < -tile_clip_eps.x || in.tile_clip.y <= tile_clip_eps.y
-        || in.tile_clip.z < -tile_clip_eps.z || in.tile_clip.w <= tile_clip_eps.w) {
-        discard;
-    }
-#endif
-    return mln_fog(out_color, in.position.w);
-}
-",
-    ),
     prelude: None,
 };
 
@@ -615,7 +426,7 @@ fn main(in: VertexInput) -> VertexOutput {
 }
 ",
     )),
-    fragment: Some(
+    fragment: Some(concat!(
         r"
 struct FragmentInput {
     @builtin(position) position: vec4<f32>,
@@ -631,18 +442,9 @@ struct FragmentInput {
 };
 
 @fragment
-fn main(in: FragmentInput) -> @location(0) vec4<f32> {
-#ifdef TILE_CLIP
-    // Shift the half-open tile box [0, 8192) by 0.01 px via fwidth so pixel
-    // centers on a tile seam land on the right/bottom tile rather than both
-    // tiles discarding on f32 interpolation noise.
-    let tile_clip_eps = fwidth(in.tile_clip) * 0.01;
-    if (in.tile_clip.x < -tile_clip_eps.x || in.tile_clip.y <= tile_clip_eps.y
-        || in.tile_clip.z < -tile_clip_eps.z || in.tile_clip.w <= tile_clip_eps.w) {
-        discard;
-    }
-#endif
-    var color: vec4<f32>;
+fn main(in: FragmentInput) -> @location(0) vec4<f32> {",
+        clip_fill_to_tile!(),
+        r"    var color: vec4<f32>;
 #ifdef HAS_UNIFORM_u_color
     color = props.color;
 #else
@@ -659,7 +461,7 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     return mln_fog(color * opacity, in.position.w);
 }
 ",
-    ),
+    )),
     prelude: None,
 };
 
@@ -895,27 +697,9 @@ pub(crate) const FILL_OUTLINE_PATTERN_INSTANCED: WgslSource = WgslSource {
     vertex: Some(concat!(
         pattern_pos!(),
         r#"
-struct VertexOutput {
-    @builtin(position) position: vec4<f32>,
-    @location(0) v_pos_a: vec2<f32>,
-    @location(1) v_pos_b: vec2<f32>,
-    @location(2) v_pos: vec2<f32>,
-#ifndef HAS_UNIFORM_u_color
-    @location(3) color: vec4<f32>,
-#endif
-#ifndef HAS_UNIFORM_u_pattern_from
-    @location(4) @interpolate(flat) pattern_from: vec4<f32>,
-#endif
-#ifndef HAS_UNIFORM_u_pattern_to
-    @location(5) @interpolate(flat) pattern_to: vec4<f32>,
-#endif
-#ifndef HAS_UNIFORM_u_opacity
-    @location(6) opacity: f32,
-#endif
-#ifdef TILE_CLIP
-    @location(7) tile_clip: vec4<f32>,
-#endif
-};
+struct VertexOutput {"#,
+        pattern_varyings!(outline),
+        r#"};
 "#,
         outline_corner!(),
         round_corner!(),
@@ -927,31 +711,9 @@ fn main(in: VertexInput) -> VertexOutput {
     let drawable = drawableVector[index];
     let tileProps = tilePropsVector[index];
     let projection = projectionVector[index];
-
-    var pattern_from: vec4<f32>;
-#ifdef HAS_UNIFORM_u_pattern_from
-    pattern_from = tileProps.pattern_from;
-#else
-    pattern_from = vec4<f32>(in.pattern_from);
-#endif
-
-    var pattern_to: vec4<f32>;
-#ifdef HAS_UNIFORM_u_pattern_to
-    pattern_to = tileProps.pattern_to;
-#else
-    pattern_to = vec4<f32>(in.pattern_to);
-#endif
-
-#ifdef HAS_UNIFORM_u_pattern_pixel_ratio
-    let pixel_ratio_a = tileProps.pixel_ratio_from;
-    let pixel_ratio_b = tileProps.pixel_ratio_to;
-#else
-    let pixel_ratio_a = in.pattern_pixel_ratio.x;
-    let pixel_ratio_b = in.pattern_pixel_ratio.x;
-#endif
-    let display_size_a = (pattern_from.zw - pattern_from.xy) / pixel_ratio_a;
-    let display_size_b = (pattern_to.zw - pattern_to.xy) / pixel_ratio_b;
-
+"#,
+        pattern_vertex_setup!(),
+        r#"
 #ifdef HAS_UNIFORM_u_outline_pos_arc
     let start = vec2<f32>(in.outline_pos);
 #else

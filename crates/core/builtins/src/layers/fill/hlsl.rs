@@ -60,6 +60,181 @@ float4 outline_corner(float4 start, float4 end, float2 corner, out float2 pos, o
 }
 ";
 
+/// Shared `Varyings` struct for pattern fills and pattern fill outlines.
+macro_rules! pattern_varyings {
+    ($($extra:expr)?) => {
+        concat!(
+            r"
+struct Varyings {
+    float4 position : SV_Position;
+    float2 pos_a : TEXCOORD0;
+    float2 pos_b : TEXCOORD1;
+#if !defined(HAS_UNIFORM_u_color)
+    float4 color : TEXCOORD2;
+#endif
+#if !defined(HAS_UNIFORM_u_pattern_from)
+    nointerpolation float4 pattern_from : TEXCOORD3;
+#endif
+#if !defined(HAS_UNIFORM_u_pattern_to)
+    nointerpolation float4 pattern_to : TEXCOORD4;
+#endif
+#if !defined(HAS_UNIFORM_u_opacity)
+    float opacity : TEXCOORD5;
+#endif
+",
+            $($extra,)?
+            r"};
+"
+        )
+    };
+}
+
+/// Shared pattern paint-attribute and display-size setup in vertex stages.
+macro_rules! pattern_vertex_setup {
+    () => {
+        r"
+#if !defined(HAS_UNIFORM_u_color)
+    output.color = unpack_mix_color(input.a_color, drawableVector[ubo_index].color_t);
+#endif
+
+#if defined(HAS_UNIFORM_u_pattern_from)
+    float4 pattern_from = tilePropsVector[ubo_index].pattern_from;
+#else
+    float4 pattern_from = float4(input.a_pattern_from);
+    output.pattern_from = pattern_from;
+#endif
+
+#if defined(HAS_UNIFORM_u_pattern_to)
+    float4 pattern_to = tilePropsVector[ubo_index].pattern_to;
+#else
+    float4 pattern_to = float4(input.a_pattern_to);
+    output.pattern_to = pattern_to;
+#endif
+
+#if !defined(HAS_UNIFORM_u_opacity)
+    output.opacity = unpack_mix_float(input.a_opacity, drawableVector[ubo_index].opacity_t);
+#endif
+
+#if defined(HAS_UNIFORM_u_pattern_pixel_ratio)
+    float pixel_ratio_a = tilePropsVector[ubo_index].pixel_ratio_from;
+    float pixel_ratio_b = tilePropsVector[ubo_index].pixel_ratio_to;
+#else
+    float pixel_ratio_a = input.a_pattern_pixel_ratio.x;
+    float pixel_ratio_b = input.a_pattern_pixel_ratio.x;
+#endif
+    float2 display_size_a = (pattern_from.zw - pattern_from.xy) / pixel_ratio_a;
+    float2 display_size_b = (pattern_to.zw - pattern_to.xy) / pixel_ratio_b;
+"
+    };
+}
+
+/// Shared vertex and fragment shader for `FILL_PATTERN` and `FILL_OUTLINE_PATTERN`.
+macro_rules! fill_pattern_shader {
+    (
+        shared: $shared:expr,
+        vertex_outline: $vertex_outline:expr,
+        fragment_alpha: $fragment_alpha:expr,
+        alpha_mul: $alpha_mul:expr,
+    ) => {
+        HlslSource {
+            shared: $shared,
+            vertex: &[
+                HLSL_PATTERN_POS,
+                ROUND_CORNER,
+                concat!(
+                    r"
+Varyings main(VertexInput input) {
+    Varyings output = (Varyings)0;",
+                    pattern_vertex_setup!(),
+                    r"
+#if defined(HAS_UNIFORM_u_arc)
+    float2 rounded_pos = float2(input.a_pos);
+#else
+    float2 rounded_pos = round_corner(float2(input.a_pos), float4(input.a_arc), drawableVector[ubo_index].corner_distance);
+#endif
+    output.position = projectTile(rounded_pos, rounded_pos);
+
+    output.pos_a = get_pattern_pos(drawableVector[ubo_index].pixel_coord_upper, drawableVector[ubo_index].pixel_coord_lower, props.from_scale * display_size_a, drawableVector[ubo_index].tile_ratio, rounded_pos);
+    output.pos_b = get_pattern_pos(drawableVector[ubo_index].pixel_coord_upper, drawableVector[ubo_index].pixel_coord_lower, props.to_scale * display_size_b, drawableVector[ubo_index].tile_ratio, rounded_pos);
+",
+                    $vertex_outline,
+                    r"    return output;
+}
+",
+                ),
+            ],
+            fragment: &[concat!(
+                r"
+float4 main(Varyings input) : SV_Target {
+    float4 fragColor = 0;
+#if defined(HAS_UNIFORM_u_pattern_from)
+    float4 pattern_from = tilePropsVector[ubo_index].pattern_from;
+#else
+    float4 pattern_from = input.pattern_from;
+#endif
+
+#if defined(HAS_UNIFORM_u_pattern_to)
+    float4 pattern_to = tilePropsVector[ubo_index].pattern_to;
+#else
+    float4 pattern_to = input.pattern_to;
+#endif
+
+#if defined(HAS_UNIFORM_u_opacity)
+    float opacity = props.opacity;
+#else
+    float opacity = input.opacity;
+#endif
+
+#if defined(HAS_UNIFORM_u_color)
+    float4 color = props.color;
+#else
+    float4 color = input.color;
+#endif
+
+    float2 pattern_tl_a = pattern_from.xy;
+    float2 pattern_br_a = pattern_from.zw;
+    float2 pattern_tl_b = pattern_to.xy;
+    float2 pattern_br_b = pattern_to.zw;
+    float2 texsize = tilePropsVector[ubo_index].texsize;
+
+    // A crossfade at 0 or 1 shows one pattern, so skip the other.
+    float4 color1 = (float4)0.0;
+    if (props.fade < 1.0) {
+        float2 imagecoord = modulo(input.pos_a, 1.0);
+        float2 pos = atlas_pos(pattern_tl_a / texsize, (pattern_br_a - pattern_tl_a) / texsize * imagecoord);
+        color1 = image_texture.Sample(image_sampler, pos);
+    }
+    float4 color2 = (float4)0.0;
+    if (props.fade > 0.0) {
+        float2 imagecoord_b = modulo(input.pos_b, 1.0);
+        float2 pos2 = atlas_pos(pattern_tl_b / texsize, (pattern_br_b - pattern_tl_b) / texsize * imagecoord_b);
+        color2 = image_texture.Sample(image_sampler, pos2);
+    }
+",
+                $fragment_alpha,
+                r"
+    if (tilePropsVector[ubo_index].sdf > 0.5) {
+        float sdf_edge = (256.0 - 64.0) / 256.0;
+        float sdf_gamma_a = max(fwidth(color1.a) * 0.5, 1.0 / 255.0 / 16.0);
+        float sdf_gamma_b = max(fwidth(color2.a) * 0.5, 1.0 / 255.0 / 16.0);
+        float sdf_alpha_a = smoothstep(sdf_edge - sdf_gamma_a, sdf_edge + sdf_gamma_a, color1.a);
+        float sdf_alpha_b = smoothstep(sdf_edge - sdf_gamma_b, sdf_edge + sdf_gamma_b, color2.a);
+        fragColor = lerp(color * sdf_alpha_a, color * sdf_alpha_b, props.fade)",
+                $alpha_mul,
+                r" * opacity;
+    } else {
+        fragColor = lerp(color1, color2, props.fade)",
+                $alpha_mul,
+                r" * opacity;
+    }
+    return mln_fog(fragColor, input.position);
+}
+",
+            )],
+        }
+    };
+}
+
 pub(crate) const FILL: HlslSource = HlslSource {
     shared: r"
 struct Varyings {
@@ -174,295 +349,24 @@ float4 main(Varyings input) : SV_Target {
 "],
 };
 
-pub(crate) const FILL_PATTERN: HlslSource = HlslSource {
-    shared: r"
-struct Varyings {
-    float4 position : SV_Position;
-    float2 pos_a : TEXCOORD0;
-    float2 pos_b : TEXCOORD1;
-#if !defined(HAS_UNIFORM_u_color)
-    float4 color : TEXCOORD2;
-#endif
-#if !defined(HAS_UNIFORM_u_pattern_from)
-    nointerpolation float4 pattern_from : TEXCOORD3;
-#endif
-#if !defined(HAS_UNIFORM_u_pattern_to)
-    nointerpolation float4 pattern_to : TEXCOORD4;
-#endif
-#if !defined(HAS_UNIFORM_u_opacity)
-    float opacity : TEXCOORD5;
-#endif
-};
-",
-    vertex: &[
-        HLSL_PATTERN_POS,
-        ROUND_CORNER,
-        r"
-Varyings main(VertexInput input) {
-    Varyings output = (Varyings)0;
-#if !defined(HAS_UNIFORM_u_color)
-    output.color = unpack_mix_color(input.a_color, drawableVector[ubo_index].color_t);
-#endif
+pub(crate) const FILL_PATTERN: HlslSource = fill_pattern_shader!(
+    shared: pattern_varyings!(),
+    vertex_outline: "",
+    fragment_alpha: "",
+    alpha_mul: "",
+);
 
-#if defined(HAS_UNIFORM_u_pattern_from)
-    float4 pattern_from = tilePropsVector[ubo_index].pattern_from;
-#else
-    float4 pattern_from = float4(input.a_pattern_from);
-    output.pattern_from = pattern_from;
-#endif
-
-#if defined(HAS_UNIFORM_u_pattern_to)
-    float4 pattern_to = tilePropsVector[ubo_index].pattern_to;
-#else
-    float4 pattern_to = float4(input.a_pattern_to);
-    output.pattern_to = pattern_to;
-#endif
-
-#if !defined(HAS_UNIFORM_u_opacity)
-    output.opacity = unpack_mix_float(input.a_opacity, drawableVector[ubo_index].opacity_t);
-#endif
-
-    float2 pattern_tl_a = pattern_from.xy;
-    float2 pattern_br_a = pattern_from.zw;
-    float2 pattern_tl_b = pattern_to.xy;
-    float2 pattern_br_b = pattern_to.zw;
-
-#if defined(HAS_UNIFORM_u_pattern_pixel_ratio)
-    float pixel_ratio_a = tilePropsVector[ubo_index].pixel_ratio_from;
-    float pixel_ratio_b = tilePropsVector[ubo_index].pixel_ratio_to;
-#else
-    float pixel_ratio_a = input.a_pattern_pixel_ratio.x;
-    float pixel_ratio_b = input.a_pattern_pixel_ratio.x;
-#endif
-    float tileZoomRatio = drawableVector[ubo_index].tile_ratio;
-    float fromScale = props.from_scale;
-    float toScale = props.to_scale;
-
-    float2 display_size_a = (pattern_br_a - pattern_tl_a) / pixel_ratio_a;
-    float2 display_size_b = (pattern_br_b - pattern_tl_b) / pixel_ratio_b;
-
-#if defined(HAS_UNIFORM_u_arc)
-    float2 rounded_pos = float2(input.a_pos);
-#else
-    float2 rounded_pos = round_corner(float2(input.a_pos), float4(input.a_arc), drawableVector[ubo_index].corner_distance);
-#endif
-    output.pos_a = get_pattern_pos(drawableVector[ubo_index].pixel_coord_upper, drawableVector[ubo_index].pixel_coord_lower, fromScale * display_size_a, tileZoomRatio, rounded_pos);
-    output.pos_b = get_pattern_pos(drawableVector[ubo_index].pixel_coord_upper, drawableVector[ubo_index].pixel_coord_lower, toScale * display_size_b, tileZoomRatio, rounded_pos);
-
-    output.position = projectTile(rounded_pos, rounded_pos);
-    return output;
-}
-",
-    ],
-    fragment: &[r"
-float4 main(Varyings input) : SV_Target {
-    float4 fragColor = 0;
-#if defined(HAS_UNIFORM_u_pattern_from)
-    float4 pattern_from = tilePropsVector[ubo_index].pattern_from;
-#else
-    float4 pattern_from = input.pattern_from;
-#endif
-
-#if defined(HAS_UNIFORM_u_pattern_to)
-    float4 pattern_to = tilePropsVector[ubo_index].pattern_to;
-#else
-    float4 pattern_to = input.pattern_to;
-#endif
-
-#if defined(HAS_UNIFORM_u_opacity)
-    float opacity = props.opacity;
-#else
-    float opacity = input.opacity;
-#endif
-
-#if defined(HAS_UNIFORM_u_color)
-    float4 color = props.color;
-#else
-    float4 color = input.color;
-#endif
-
-    float2 pattern_tl_a = pattern_from.xy;
-    float2 pattern_br_a = pattern_from.zw;
-    float2 pattern_tl_b = pattern_to.xy;
-    float2 pattern_br_b = pattern_to.zw;
-    float2 texsize = tilePropsVector[ubo_index].texsize;
-
-    // A crossfade at 0 or 1 shows one pattern, so skip the other.
-    float4 color1 = (float4)0.0;
-    if (props.fade < 1.0) {
-        float2 imagecoord = modulo(input.pos_a, 1.0);
-        float2 pos = atlas_pos(pattern_tl_a / texsize, (pattern_br_a - pattern_tl_a) / texsize * imagecoord);
-        color1 = image_texture.Sample(image_sampler, pos);
-    }
-    float4 color2 = (float4)0.0;
-    if (props.fade > 0.0) {
-        float2 imagecoord_b = modulo(input.pos_b, 1.0);
-        float2 pos2 = atlas_pos(pattern_tl_b / texsize, (pattern_br_b - pattern_tl_b) / texsize * imagecoord_b);
-        color2 = image_texture.Sample(image_sampler, pos2);
-    }
-
-    if (tilePropsVector[ubo_index].sdf > 0.5) {
-        float sdf_edge = (256.0 - 64.0) / 256.0;
-        float sdf_gamma_a = max(fwidth(color1.a) * 0.5, 1.0 / 255.0 / 16.0);
-        float sdf_gamma_b = max(fwidth(color2.a) * 0.5, 1.0 / 255.0 / 16.0);
-        float sdf_alpha_a = smoothstep(sdf_edge - sdf_gamma_a, sdf_edge + sdf_gamma_a, color1.a);
-        float sdf_alpha_b = smoothstep(sdf_edge - sdf_gamma_b, sdf_edge + sdf_gamma_b, color2.a);
-        fragColor = lerp(color * sdf_alpha_a, color * sdf_alpha_b, props.fade) * opacity;
-    } else {
-        fragColor = lerp(color1, color2, props.fade) * opacity;
-    }
-    return mln_fog(fragColor, input.position);
-}
-"],
-};
-
-pub(crate) const FILL_OUTLINE_PATTERN: HlslSource = HlslSource {
-    shared: r"
-struct Varyings {
-    float4 position : SV_Position;
-    float2 pos_a : TEXCOORD0;
-    float2 pos_b : TEXCOORD1;
-    float2 pos : TEXCOORD2;
-#if !defined(HAS_UNIFORM_u_color)
-    float4 color : TEXCOORD3;
-#endif
-#if !defined(HAS_UNIFORM_u_pattern_from)
-    nointerpolation float4 pattern_from : TEXCOORD4;
-#endif
-#if !defined(HAS_UNIFORM_u_pattern_to)
-    nointerpolation float4 pattern_to : TEXCOORD5;
-#endif
-#if !defined(HAS_UNIFORM_u_opacity)
-    float opacity : TEXCOORD6;
-#endif
-};
-",
-    vertex: &[
-        HLSL_PATTERN_POS,
-        ROUND_CORNER,
-        r"
-Varyings main(VertexInput input) {
-    Varyings output = (Varyings)0;
-#if !defined(HAS_UNIFORM_u_color)
-    output.color = unpack_mix_color(input.a_color, drawableVector[ubo_index].color_t);
-#endif
-
-#if defined(HAS_UNIFORM_u_pattern_from)
-    float4 pattern_from = tilePropsVector[ubo_index].pattern_from;
-#else
-    float4 pattern_from = float4(input.a_pattern_from);
-    output.pattern_from = pattern_from;
-#endif
-
-#if defined(HAS_UNIFORM_u_pattern_to)
-    float4 pattern_to = tilePropsVector[ubo_index].pattern_to;
-#else
-    float4 pattern_to = float4(input.a_pattern_to);
-    output.pattern_to = pattern_to;
-#endif
-
-#if !defined(HAS_UNIFORM_u_opacity)
-    output.opacity = unpack_mix_float(input.a_opacity, drawableVector[ubo_index].opacity_t);
-#endif
-
-    float2 pattern_tl_a = pattern_from.xy;
-    float2 pattern_br_a = pattern_from.zw;
-    float2 pattern_tl_b = pattern_to.xy;
-    float2 pattern_br_b = pattern_to.zw;
-
-#if defined(HAS_UNIFORM_u_pattern_pixel_ratio)
-    float pixel_ratio_a = tilePropsVector[ubo_index].pixel_ratio_from;
-    float pixel_ratio_b = tilePropsVector[ubo_index].pixel_ratio_to;
-#else
-    float pixel_ratio_a = input.a_pattern_pixel_ratio.x;
-    float pixel_ratio_b = input.a_pattern_pixel_ratio.x;
-#endif
-    float tileZoomRatio = drawableVector[ubo_index].tile_ratio;
-    float fromScale = props.from_scale;
-    float toScale = props.to_scale;
-
-    float2 display_size_a = (pattern_br_a - pattern_tl_a) / pixel_ratio_a;
-    float2 display_size_b = (pattern_br_b - pattern_tl_b) / pixel_ratio_b;
-
-#if defined(HAS_UNIFORM_u_arc)
-    float2 rounded_pos = float2(input.a_pos);
-#else
-    float2 rounded_pos = round_corner(float2(input.a_pos), float4(input.a_arc), drawableVector[ubo_index].corner_distance);
-#endif
-    output.position = projectTile(rounded_pos, rounded_pos);
-
-    output.pos_a = get_pattern_pos(drawableVector[ubo_index].pixel_coord_upper, drawableVector[ubo_index].pixel_coord_lower, fromScale * display_size_a, tileZoomRatio, rounded_pos);
-    output.pos_b = get_pattern_pos(drawableVector[ubo_index].pixel_coord_upper, drawableVector[ubo_index].pixel_coord_lower, toScale * display_size_b, tileZoomRatio, rounded_pos);
-    // Pixel coordinates start at the top left.
+pub(crate) const FILL_OUTLINE_PATTERN: HlslSource = fill_pattern_shader!(
+    shared: pattern_varyings!("    float2 pos : TEXCOORD6;\n"),
+    vertex_outline: r"    // Pixel coordinates start at the top left.
     output.pos = (float2(1.0, -1.0) * output.position.xy / output.position.w + 1.0) / 2.0 * paintParams.world_size;
-    return output;
-}
 ",
-    ],
-    fragment: &[r"
-float4 main(Varyings input) : SV_Target {
-    float4 fragColor = 0;
-#if defined(HAS_UNIFORM_u_pattern_from)
-    float4 pattern_from = tilePropsVector[ubo_index].pattern_from;
-#else
-    float4 pattern_from = input.pattern_from;
-#endif
-
-#if defined(HAS_UNIFORM_u_pattern_to)
-    float4 pattern_to = tilePropsVector[ubo_index].pattern_to;
-#else
-    float4 pattern_to = input.pattern_to;
-#endif
-
-#if defined(HAS_UNIFORM_u_opacity)
-    float opacity = props.opacity;
-#else
-    float opacity = input.opacity;
-#endif
-
-#if defined(HAS_UNIFORM_u_color)
-    float4 color = props.color;
-#else
-    float4 color = input.color;
-#endif
-
-    float2 pattern_tl_a = pattern_from.xy;
-    float2 pattern_br_a = pattern_from.zw;
-    float2 pattern_tl_b = pattern_to.xy;
-    float2 pattern_br_b = pattern_to.zw;
-    float2 texsize = tilePropsVector[ubo_index].texsize;
-
-    // A crossfade at 0 or 1 shows one pattern, so skip the other.
-    float4 color1 = (float4)0.0;
-    if (props.fade < 1.0) {
-        float2 imagecoord = modulo(input.pos_a, 1.0);
-        float2 pos = atlas_pos(pattern_tl_a / texsize, (pattern_br_a - pattern_tl_a) / texsize * imagecoord);
-        color1 = image_texture.Sample(image_sampler, pos);
-    }
-    float4 color2 = (float4)0.0;
-    if (props.fade > 0.0) {
-        float2 imagecoord_b = modulo(input.pos_b, 1.0);
-        float2 pos2 = atlas_pos(pattern_tl_b / texsize, (pattern_br_b - pattern_tl_b) / texsize * imagecoord_b);
-        color2 = image_texture.Sample(image_sampler, pos2);
-    }
-
+    fragment_alpha: r"
     float dist = length(input.pos - input.position.xy);
     float alpha = 1.0 - smoothstep(0.0, 1.0, dist);
-
-    if (tilePropsVector[ubo_index].sdf > 0.5) {
-        float sdf_edge = (256.0 - 64.0) / 256.0;
-        float sdf_gamma_a = max(fwidth(color1.a) * 0.5, 1.0 / 255.0 / 16.0);
-        float sdf_gamma_b = max(fwidth(color2.a) * 0.5, 1.0 / 255.0 / 16.0);
-        float sdf_alpha_a = smoothstep(sdf_edge - sdf_gamma_a, sdf_edge + sdf_gamma_a, color1.a);
-        float sdf_alpha_b = smoothstep(sdf_edge - sdf_gamma_b, sdf_edge + sdf_gamma_b, color2.a);
-        fragColor = lerp(color * sdf_alpha_a, color * sdf_alpha_b, props.fade) * alpha * opacity;
-    } else {
-        fragColor = lerp(color1, color2, props.fade) * alpha * opacity;
-    }
-    return mln_fog(fragColor, input.position);
-}
-"],
-};
+",
+    alpha_mul: " * alpha",
+);
 
 pub(crate) const FILL_OUTLINE_INSTANCED: HlslSource = HlslSource {
     shared: FILL_OUTLINE.shared,
@@ -561,41 +465,12 @@ pub(crate) const FILL_OUTLINE_PATTERN_INSTANCED: HlslSource = HlslSource {
         HLSL_PATTERN_POS,
         OUTLINE_CORNER,
         ROUND_CORNER,
-        r"
+        concat!(
+            r"
 Varyings main(VertexInput input) {
-    Varyings output = (Varyings)0;
-#if !defined(HAS_UNIFORM_u_color)
-    output.color = unpack_mix_color(input.a_color, drawableVector[ubo_index].color_t);
-#endif
-
-#if defined(HAS_UNIFORM_u_pattern_from)
-    float4 pattern_from = tilePropsVector[ubo_index].pattern_from;
-#else
-    float4 pattern_from = float4(input.a_pattern_from);
-    output.pattern_from = pattern_from;
-#endif
-
-#if defined(HAS_UNIFORM_u_pattern_to)
-    float4 pattern_to = tilePropsVector[ubo_index].pattern_to;
-#else
-    float4 pattern_to = float4(input.a_pattern_to);
-    output.pattern_to = pattern_to;
-#endif
-
-#if !defined(HAS_UNIFORM_u_opacity)
-    output.opacity = unpack_mix_float(input.a_opacity, drawableVector[ubo_index].opacity_t);
-#endif
-
-#if defined(HAS_UNIFORM_u_pattern_pixel_ratio)
-    float pixel_ratio_a = tilePropsVector[ubo_index].pixel_ratio_from;
-    float pixel_ratio_b = tilePropsVector[ubo_index].pixel_ratio_to;
-#else
-    float pixel_ratio_a = input.a_pattern_pixel_ratio.x;
-    float pixel_ratio_b = input.a_pattern_pixel_ratio.x;
-#endif
-    float2 display_size_a = (pattern_from.zw - pattern_from.xy) / pixel_ratio_a;
-    float2 display_size_b = (pattern_to.zw - pattern_to.xy) / pixel_ratio_b;
-
+    Varyings output = (Varyings)0;",
+            pattern_vertex_setup!(),
+            r"
 #if defined(HAS_UNIFORM_u_outline_pos_arc)
     float2 start = float2(input.a_outline_pos);
 #else
@@ -618,6 +493,7 @@ Varyings main(VertexInput input) {
     return output;
 }
 ",
+        ),
     ],
     fragment: FILL_OUTLINE_PATTERN.fragment,
 };
