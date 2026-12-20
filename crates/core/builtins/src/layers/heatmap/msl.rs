@@ -226,6 +226,27 @@ FragmentStage vertex vertexMain(thread const VertexStage v [[stage_in]] MLN_VERT
     float kind = abs(corner.y);
 #endif
     float4 edge = float4(0.0, 0.0, 0.0, density);
+#ifdef HEATMAP_POLYGON
+    // Sign each fill by its unrounded clip-space orientation so the fragment
+    // shader negates slivers turned inside out by sub-pixel vertex snapping,
+    // cancelling the overlap of their neighbours.
+    if (corner.y == 0.0) {
+#if defined(TERRAIN) || defined(PROJECTION_GLOBE)
+#ifdef TERRAIN
+        float3 eles = v.ground_height.xyz;
+#else
+        float3 eles = float3(0.0);
+#endif
+        float4 pa = projectTileWithElevation(startPos, eles.x, projection);
+        float4 pb = projectTileWithElevation(endPos, eles.y, projection);
+        float4 pc = projectTileWithElevation(float2(v.third_pos), eles.z, projection);
+        edge.w = dot(cross(pb.xyw - pa.xyw, pc.xyw - pa.xyw), pa.xyw) > 0.0 ? density : -density;
+#else
+        // Flat fills are emitted clockwise on screen (front_facing == false).
+        edge.w = -density;
+#endif
+    }
+#endif
     float2 shift = float2(0.0, 0.0);
     if (corner.y != 0.0) {
         float2 delta = endPos - startPos;
@@ -343,13 +364,21 @@ float normalIntegral(float t) {
 }
 #endif
 
-half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
+half4 fragment fragmentMain(
+    FragmentStage in [[stage_in]]
+#ifdef HEATMAP_POLYGON
+    , bool front [[front_facing]]
+#endif
+    MLN_FRAGMENT_BINDINGS
+) {
     float4 edge = in.edge;
     float density = edge.w;
 #ifdef HEATMAP_POLYGON
     float3 dx = dfdx(edge.xyz);
     if (in.kind > 0.5) {
         density *= tail(edge.x, edge.z, dx.x, dx.z, integral, integral_sampler) + tail(edge.y, edge.z, dx.y, dx.z, integral, integral_sampler);
+    } else if (!front) {
+        density = -density;
     }
 #else
     density *= (normalIntegral(edge.x) + normalIntegral(edge.y)) * exp(-0.5 * edge.z * edge.z);

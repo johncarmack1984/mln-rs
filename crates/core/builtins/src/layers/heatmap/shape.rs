@@ -197,7 +197,8 @@ impl ShapeBucket {
     }
 
     /// Fills the triangle, unless it has no area, and returns its points
-    /// counterclockwise.
+    /// clockwise with y down (positive `signed_area`), which is back-facing in
+    /// clip space.
     fn fill_triangle(&mut self, mut points: [GeometryCoordinate; 3]) -> Option<[GeometryCoordinate; 3]> {
         let winding = signed_area(&points);
         if winding == 0.0 {
@@ -282,9 +283,10 @@ impl ShapeBucket {
             }
         };
         let mut fill = |points: &[GeometryCoordinate], triangles: &[[u32; 3]]| {
-            self.instances
-                .get_mut()
-                .extend(triangles.iter().map(|tri| ShapeInstance::new(tri.map(|i| points[i as usize]))));
+            self.instances.get_mut().reserve(triangles.len());
+            for tri in triangles {
+                self.fill_triangle(tri.map(|i| points[i as usize]));
+            }
         };
         if granularity >= 2 {
             let mesh = subdivide_polygon_grid(&polygon, granularity, true, t);

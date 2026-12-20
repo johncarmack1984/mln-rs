@@ -221,6 +221,29 @@ fn main(in: VertexInput) -> VertexOutput {
     out.kind = abs(corner.y);
 #endif
     out.edge = vec4<f32>(0.0, 0.0, 0.0, density);
+#ifdef HEATMAP_POLYGON
+    // Sign each fill by its unrounded clip-space orientation so the fragment
+    // shader negates slivers turned inside out by sub-pixel vertex snapping,
+    // cancelling the overlap of their neighbours.
+    if (corner.y == 0.0) {
+#ifdef TERRAIN
+        let pa = projectTileWithElevation(startPos, in.ground_height.x, projection);
+        let pb = projectTileWithElevation(endPos, in.ground_height.y, projection);
+        let pc = projectTileWithElevation(vec2<f32>(in.third_pos), in.ground_height.z, projection);
+        out.edge.w = select(-density, density, dot(cross(pb.xyw - pa.xyw, pc.xyw - pa.xyw), pa.xyw) > 0.0);
+#else
+#ifdef PROJECTION_GLOBE
+        let pa = projectTileWithElevation(startPos, 0.0, projection);
+        let pb = projectTileWithElevation(endPos, 0.0, projection);
+        let pc = projectTileWithElevation(vec2<f32>(in.third_pos), 0.0, projection);
+        out.edge.w = select(-density, density, dot(cross(pb.xyw - pa.xyw, pc.xyw - pa.xyw), pa.xyw) > 0.0);
+#else
+        // Flat fills are emitted clockwise on screen (front_facing == false).
+        out.edge.w = -density;
+#endif
+#endif
+    }
+#endif
     var shift = vec2<f32>(0.0, 0.0);
     if (corner.y != 0.0) {
         var delta = endPos - startPos;
@@ -341,6 +364,7 @@ fn main(
     @location(0) edge: vec4<f32>,
 #ifdef HEATMAP_POLYGON
     @location(1) kind: f32,
+    @builtin(front_facing) front: bool,
 #endif
 ) -> @location(0) vec4<f32> {
     var density = edge.w;
@@ -348,6 +372,8 @@ fn main(
     let dx = dpdx(edge.xyz);
     if (kind > 0.5) {
         density *= tail(edge.x, edge.z, dx.x, dx.z) + tail(edge.y, edge.z, dx.y, dx.z);
+    } else {
+        density = select(-density, density, front);
     }
 #else
     density *= (normalIntegral(edge.x) + normalIntegral(edge.y)) * exp(-0.5 * edge.z * edge.z);

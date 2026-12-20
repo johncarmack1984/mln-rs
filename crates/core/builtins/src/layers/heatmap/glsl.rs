@@ -243,6 +243,27 @@ void main() {
     v_kind = abs(corner.y);
 #endif
     v_edge = vec4(0.0, 0.0, 0.0, density);
+#ifdef HEATMAP_POLYGON
+    // Sign each fill by its unrounded clip-space orientation so the fragment
+    // shader negates slivers turned inside out by sub-pixel vertex snapping,
+    // cancelling the overlap of their neighbours.
+    if (corner.y == 0.0) {
+#if defined(TERRAIN) || defined(PROJECTION_GLOBE)
+#ifdef TERRAIN
+        highp vec3 eles = a_ground_height.xyz;
+#else
+        highp vec3 eles = vec3(0.0);
+#endif
+        highp vec4 pa = projectTileWithElevation(startPos, eles.x);
+        highp vec4 pb = projectTileWithElevation(endPos, eles.y);
+        highp vec4 pc = projectTileWithElevation(vec2(a_third_pos), eles.z);
+        v_edge.w = dot(cross(pb.xyw - pa.xyw, pc.xyw - pa.xyw), pa.xyw) > 0.0 ? density : -density;
+#else
+        // Flat fills are emitted clockwise on screen (gl_FrontFacing == false).
+        v_edge.w = -density;
+#endif
+    }
+#endif
     highp vec2 shift = vec2(0.0, 0.0);
     if (corner.y != 0.0) {
         highp vec2 delta = endPos - startPos;
@@ -360,6 +381,8 @@ void main() {
     highp vec3 dx = dFdx(v_edge.xyz);
     if (v_kind > 0.5) {
         density *= tail(v_edge.x, v_edge.z, dx.x, dx.z) + tail(v_edge.y, v_edge.z, dx.y, dx.z);
+    } else if (!gl_FrontFacing) {
+        density = -density;
     }
 #else
     density *= (normalIntegral(v_edge.x) + normalIntegral(v_edge.y)) * exp(-0.5 * v_edge.z * v_edge.z);

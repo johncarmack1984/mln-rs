@@ -206,6 +206,27 @@ Varyings main(VertexInput input) {
     output.kind = abs(corner.y);
 #endif
     output.edge = float4(0.0, 0.0, 0.0, density);
+#ifdef HEATMAP_POLYGON
+    // Sign each fill by its unrounded clip-space orientation so the fragment
+    // shader negates slivers turned inside out by sub-pixel vertex snapping,
+    // cancelling the overlap of their neighbours.
+    if (corner.y == 0.0) {
+#if defined(TERRAIN) || defined(PROJECTION_GLOBE)
+#ifdef TERRAIN
+        float3 eles = input.a_ground_height.xyz;
+#else
+        float3 eles = float3(0.0, 0.0, 0.0);
+#endif
+        float4 pa = projectTileWithElevation(startPos, eles.x);
+        float4 pb = projectTileWithElevation(endPos, eles.y);
+        float4 pc = projectTileWithElevation(float2(input.a_third_pos), eles.z);
+        output.edge.w = dot(cross(pb.xyw - pa.xyw, pc.xyw - pa.xyw), pa.xyw) > 0.0 ? density : -density;
+#else
+        // Flat fills are emitted clockwise on screen (SV_IsFrontFace == false).
+        output.edge.w = -density;
+#endif
+    }
+#endif
     float2 shift = float2(0.0, 0.0);
     if (corner.y != 0.0) {
         float2 delta = endPos - startPos;
@@ -317,13 +338,20 @@ float normalIntegral(float t) {
 }
 #endif
 
-float4 main(Varyings input) : SV_Target {
+float4 main(
+    Varyings input
+#ifdef HEATMAP_POLYGON
+    , bool front : SV_IsFrontFace
+#endif
+) : SV_Target {
     float4 edge = input.edge;
     float density = edge.w;
 #ifdef HEATMAP_POLYGON
     float3 dx = ddx(edge.xyz);
     if (input.kind > 0.5) {
         density *= tail(edge.x, edge.z, dx.x, dx.z) + tail(edge.y, edge.z, dx.y, dx.z);
+    } else if (!front) {
+        density = -density;
     }
 #else
     density *= (normalIntegral(edge.x) + normalIntegral(edge.y)) * exp(-0.5 * edge.z * edge.z);
