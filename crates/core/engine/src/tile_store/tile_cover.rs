@@ -635,6 +635,7 @@ mod globe {
         center_unit: DVec3,
         center_radius: f64,
         equator_shift: f64,
+        latitude_weight: f64,
         uses_wraps: bool,
         center_world: f64,
         first_copy_center_x: f64,
@@ -650,6 +651,9 @@ mod globe {
             pitch_degrees: f64,
             has_terrain: bool,
         ) -> Option<(Self, f64, f64)> {
+            const LOCAL_SPAN: f64 = 1.0 / 256.0;
+            const WIDE_SPAN: f64 = 1.0 / 64.0;
+
             let view = state.view;
             let projection = view.projection_data(&UnwrappedTileID::new(0, 0, 0));
             let inverse = projection.main_matrix.try_inverse()?;
@@ -670,6 +674,13 @@ mod globe {
 
             let center_lat_lng = view.center(mln_style::geo::WrapMode::Unwrapped);
             let equator_shift = view.params().projection.zoom_delta_for_latitudes(center_lat_lng.latitude(), 0.0);
+            // At the center's scale, what fraction of the planet's circumference
+            // fits along the viewport's longer side? This stays fixed during a
+            // pan. Use one latitude scale for local views and blend into each
+            // tile's own scale over two doublings of the span.
+            let size = view.size();
+            let span = f64::from(size.width.max(size.height)) / (2.0 * PI * view.globe_radius());
+            let latitude_weight = ((span - LOCAL_SPAN) / (WIDE_SPAN - LOCAL_SPAN)).clamp(0.0, 1.0);
             let center_unit = VerticalPerspectiveProjection::surface_vector(&center_lat_lng);
             // Over terrain, the center at its altitude, where the camera stands
             // it on the ground. Without terrain the ground is at sea level, as
@@ -709,6 +720,7 @@ mod globe {
                     center_unit,
                     center_radius,
                     equator_shift,
+                    latitude_weight,
                     uses_wraps,
                     center_world,
                     first_copy_center_x,
@@ -767,7 +779,14 @@ mod globe {
             let dist_3d = to_camera.length();
             let cos_incidence =
                 if dist_3d > 0.0 { (nearest.dot(to_camera) / dist_3d).clamp(self.min_cos_incidence, 1.0) } else { 1.0 };
-            let latitude_offset = tile_max_cos_lat(&tile).log2() + self.equator_shift;
+            let latitude_offset = if self.latitude_weight == 0.0 {
+                0.0
+            } else {
+                // Undoing the camera's latitude shift can leave an exact
+                // zoom boundary a few ulps below the split on some frames.
+                const ZOOM_EPSILON: f64 = 1e-12;
+                (tile_max_cos_lat(&tile).log2() + self.equator_shift + ZOOM_EPSILON) * self.latitude_weight
+            };
             tile_zoom.zoom_for_sphere(dist_3d, cos_incidence, latitude_offset)
         }
 

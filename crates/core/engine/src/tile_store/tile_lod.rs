@@ -149,19 +149,13 @@ impl TileZoomFunction {
     /// `latitude_offset` zoom levels relative to the center.
     ///
     /// Perspective foreshortening is absorbed up to `tolerance`, as on a flat
-    /// map; an infinite tolerance keeps every tile at the center's zoom. For
-    /// finite positive tolerances, tiny latitude differences across a local
-    /// view stay absorbed so integer zooms do not split across the center,
-    /// while larger differences across a wide globe view apply in full.
+    /// map; an infinite tolerance keeps every tile at the center's zoom.
     #[must_use]
     pub(crate) fn zoom_for_sphere(&self, distance_to_tile_3d: f64, cos_incidence: f64, latitude_offset: f64) -> f64 {
-        const DEADBAND_START: f64 = 0.1;
-        const DEADBAND_END: f64 = 0.5;
         if self.tolerance.is_infinite() {
             return self.requested_center_zoom;
         }
-        let t = ((latitude_offset.abs() - DEADBAND_START) / (DEADBAND_END - DEADBAND_START)).clamp(0.0, 1.0);
-        let baseline = self.requested_center_zoom + latitude_offset * t;
+        let baseline = self.requested_center_zoom + latitude_offset;
         let off = self.perspective_offset(distance_to_tile_3d, cos_incidence);
         if off.abs() <= self.tolerance { baseline } else { baseline + off - self.tolerance.copysign(off) }
     }
@@ -257,24 +251,12 @@ mod tests {
         assert_eq!(zoom(f64::INFINITY).zoom_for(0.0), 13.0);
     }
 
-    /// On the sphere, tiny latitude differences stay absorbed so local views
-    /// do not split across an integer zoom, while wide latitude differences
-    /// apply in full; infinite tolerance still holds every tile at the
-    /// center's zoom.
     #[test]
-    fn zoom_for_sphere_absorbs_local_latitude_drift_and_applies_wide_shifts() {
+    fn globe_tiles_apply_the_views_latitude_offset_at_any_finite_tolerance() {
         let zoom = |tolerance| TileZoomFunction::new(36.87, tolerance, 10.0, 1.0, 1.0);
-        // Within the deadband (<= 0.1 levels), baseline stays at center zoom.
-        assert_eq!(zoom(2.5).zoom_for_sphere(1.0, 1.0, 0.05), 10.0);
-        assert_eq!(zoom(2.5).zoom_for_sphere(1.0, 1.0, -0.05), 10.0);
-        // Past 0.5 levels, the full latitude shift applies at any finite tolerance.
-        assert_abs_diff_eq!(zoom(2.5).zoom_for_sphere(1.0, 1.0, 2.0), 12.0, epsilon = 1e-12);
-        assert_abs_diff_eq!(zoom(2.5).zoom_for_sphere(1.0, 1.0, -1.5), 8.5, epsilon = 1e-12);
-        // Strictly monotonic through the blend region [0.1, 0.5].
-        let curve = [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 1.0].map(|lat| zoom(2.5).zoom_for_sphere(1.0, 1.0, lat));
-        assert!(curve.windows(2).all(|w| w[0] <= w[1]), "{curve:?}");
-        assert!(curve[2] > 10.0 && curve[5] == 10.5, "{curve:?}");
-        // Infinite tolerance keeps every tile at the center's zoom.
-        assert_eq!(zoom(f64::INFINITY).zoom_for_sphere(1.0, 1.0, 3.5), 10.0);
+        for offset in [-1.5, -0.05, 0.05, 0.25, 2.0] {
+            assert_eq!(zoom(2.5).zoom_for_sphere(1.0, 1.0, offset), 10.0 + offset);
+            assert_eq!(zoom(f64::INFINITY).zoom_for_sphere(1.0, 1.0, offset), 10.0);
+        }
     }
 }

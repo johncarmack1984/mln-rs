@@ -480,6 +480,35 @@ fn a_globe_view_covers_the_tiles_it_shows() {
     assert!(cover.iter().any(|t| t.canonical.z == 6), "wider lower-latitude tiles load finer: {cover:?}");
 }
 
+/// Moving the camera across the latitude of a tile can put the tile under
+/// the camera or well off center without changing the size of the globe.
+#[test]
+fn panning_across_florida_keeps_its_detail_at_a_fixed_globe_size() {
+    let projection = ViewProjection::vertical_perspective();
+    for (apparent, round_zoom) in [(4.0, false), (4.1, false), (3.5, true), (3.6, true)] {
+        for lat in [10.0, 25.0, 33.0, 45.0, 47.7, 50.0] {
+            let zoom = apparent + projection.zoom_delta_for_latitudes(0.0, lat);
+            let transform = globe(1024, &at(lat, -80.0, zoom));
+            let parameters =
+                TileCoverParameters { requested_zoom: Some(transform.view().zoom()), round_zoom, ..params(&transform) };
+            let z = covering_zoom_level(zoom, round_zoom, 512) as u8;
+            let cover = tile_cover(&parameters, z, ZOOM_RANGE, None);
+            assert!(cover.contains(&os(4, 4, 6)), "apparent zoom {apparent}, center {lat}°: {cover:?}");
+        }
+    }
+}
+
+#[test]
+fn local_globe_views_keep_one_level_at_vector_and_raster_zoom_boundaries() {
+    for (zoom, round_zoom) in [(10.0, false), (9.5, true)] {
+        let transform = globe(1024, &at(51.5074, -0.1278, zoom));
+        let parameters = TileCoverParameters { requested_zoom: Some(zoom), round_zoom, ..params(&transform) };
+        let cover = tile_cover(&parameters, 10, ZOOM_RANGE, None);
+        assert!(cover.contains(&os(10, 511, 340)), "{zoom}: {cover:?}");
+        assert!(cover.iter().all(|tile| tile.canonical.z == 10), "{zoom}: {cover:?}");
+    }
+}
+
 /// Panning north/south on the globe at a constant apparent planet size keeps
 /// consistent tile detail across latitudes instead of collapsing the whole
 /// visible hemisphere to zoom 0 near the poles, while keeping the polar ring
