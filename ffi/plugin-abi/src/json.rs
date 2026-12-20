@@ -554,7 +554,7 @@ pub struct ProjectionDescJson {
     pub distance_metric: DistanceMetricJson,
 }
 
-// Style extension member & router registration
+// Style extension member registration
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -568,13 +568,6 @@ pub enum MemberPlaceJson {
 pub struct MemberDescJson {
     pub name: String,
     pub place: MemberPlaceJson,
-}
-
-/// Descriptor for `HOST_OP_REGISTER_ROUTER`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RouterDescJson {
-    #[serde(default)]
-    pub name: String,
 }
 
 /// Descriptor for `HOST_OP_REGISTER_FEATURE_TRANSFORM`.

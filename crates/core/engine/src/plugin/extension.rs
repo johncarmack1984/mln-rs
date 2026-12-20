@@ -1,20 +1,19 @@
 //! In-process host adapter for [`mln_plugin::StyleMember`],
-//! [`mln_plugin::CompiledExpr`], and [`mln_plugin::TargetRouter`].
+//! [`mln_plugin::CompiledExpr`], and [`mln_plugin::FeatureTransform`].
 
 use std::any::Any;
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use mln_gfx::types::TextureChannelDataType;
 use mln_plugin::backend::{
-    CompiledExprHandle, ExprCompileCxBackend, FeatureTransformBuilderBackend, FeatureTransformCxBackend, RoutesBackend,
+    CompiledExprHandle, ExprCompileCxBackend, FeatureTransformBuilderBackend, FeatureTransformCxBackend,
     StyleViewBackend, TransformPlanBackend,
 };
 use mln_plugin::{
     Color as PluginColor, CompiledExpr, EmptyAux, Error as PluginError, ExprCompileCx, FeatureTransform,
     FeatureTransformBuilder, FeatureTransformCx, FeatureType as PluginFeatureType, MemberPlace, PointI16,
-    Result as PluginResult, Routes as PluginRoutes, StyleMember, StyleView, TargetRouter, TextureChannelType,
-    TileId as PluginTileId, TransformAux, TransformFeatureInfo, TransformPlan, Vec2 as PluginVec2,
+    Result as PluginResult, StyleMember, StyleView, TileId as PluginTileId, TransformAux, TransformFeatureInfo,
+    TransformPlan, Vec2 as PluginVec2,
 };
 use mln_style::color::Color;
 use mln_style::conversion::{Convertible, Error as ConversionError, value_to_json};
@@ -32,7 +31,6 @@ use crate::layer::feature_transform::{
     AuxRef, EmptyAuxBehavior, FeatureTransformer, TransformContext, TransformEdits, TransformPlanner,
 };
 use crate::plugin::layer::convert::{from_feature_type, from_identifier};
-use crate::render::shared_targets::{Router, Routes};
 
 // Compiled expressions
 
@@ -237,7 +235,7 @@ pub(crate) fn build_member_plugin<M: StyleMember>(member: M) -> PluginResult<Arc
     Ok(Arc::new(EngineStyleMember { name: Box::from(name), place, member }))
 }
 
-// Shared-target router adapter
+// Style view
 
 struct EngineStyleView<'a> {
     style: &'a Style,
@@ -282,58 +280,6 @@ impl StyleViewBackend for EngineStyleView<'_> {
     fn layer_member_any(&self, index: usize, name: &str) -> Option<&(dyn Any + Send + Sync)> {
         self.style.layers().nth(index)?.members().parsed(name)
     }
-}
-
-struct EngineRoutes<'a> {
-    routes: &'a mut Routes,
-}
-
-fn to_channel_kind(channel_type: TextureChannelType) -> TextureChannelDataType {
-    match channel_type {
-        TextureChannelType::UnsignedByte => TextureChannelDataType::UnsignedByte,
-        TextureChannelType::HalfFloat => TextureChannelDataType::HalfFloat,
-        TextureChannelType::Float => TextureChannelDataType::Float,
-    }
-}
-
-impl RoutesBackend for EngineRoutes<'_> {
-    fn target(&mut self, name: &str, channel_type: TextureChannelType) -> PluginResult<()> {
-        self.routes.target(name, to_channel_kind(channel_type));
-        Ok(())
-    }
-
-    fn target_with_max_scale(
-        &mut self,
-        name: &str,
-        channel_type: TextureChannelType,
-        max_scale: Option<f32>,
-    ) -> PluginResult<()> {
-        self.routes.target_with_max_scale(name, to_channel_kind(channel_type), max_scale);
-        Ok(())
-    }
-
-    fn route(&mut self, layer_id: &str, target_name: &str) -> PluginResult<()> {
-        self.routes.route(layer_id, target_name);
-        Ok(())
-    }
-}
-
-struct EngineTargetRouter<R: TargetRouter> {
-    router: R,
-}
-
-impl<R: TargetRouter> Router for EngineTargetRouter<R> {
-    fn route(&self, style: &Style, routes: &mut Routes) {
-        let style_backend = EngineStyleView { style };
-        let style_view = StyleView::from_backend(&style_backend);
-        let mut routes_backend = EngineRoutes { routes };
-        let mut plugin_routes = PluginRoutes::from_backend(&mut routes_backend);
-        self.router.route(&style_view, &mut plugin_routes);
-    }
-}
-
-pub(crate) fn build_router_plugin<R: TargetRouter>(router: R) -> Arc<dyn Router> {
-    Arc::new(EngineTargetRouter { router })
 }
 
 // Feature transform adapter

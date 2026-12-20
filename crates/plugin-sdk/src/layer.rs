@@ -1290,7 +1290,14 @@ impl<'a, T: 'static> PrepareCx<'a, T> {
     /// the frame's device pixel dimensions otherwise.
     #[must_use]
     pub fn destination_size(&self) -> (u32, u32) {
-        self.ro.destination_size()
+        let info = self.destination_info();
+        (info.width, info.height)
+    }
+
+    /// Size and channel precision of the resolved destination for main draws.
+    #[must_use]
+    pub fn destination_info(&self) -> SharedTargetInfo {
+        self.ro.destination_info()
     }
 
     /// Pixel dimensions and channel precision of the declared shared target

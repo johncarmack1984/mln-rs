@@ -13,6 +13,7 @@ use crate::common::RegistryBuilder;
 )]
 fn image_process_render_tests_via_c_plugin_abi() {
     let mut builder = RegistryBuilder::with_builtins().expect("registry builder");
+    builder.enable_experimental_style().expect("enable shared targets");
     builder.load_plugin(|reg| mln_image_process::register(reg)).expect("register image-process plugin");
     let registry = builder.build().expect("build registry");
     let extracted = maplibre_native_c::extract_registry(registry.raw()).expect("resolve registry handle");

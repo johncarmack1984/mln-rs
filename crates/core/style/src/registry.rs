@@ -192,6 +192,9 @@ impl StyleRegistry {
     /// The extension member `name` at `place`, if the registry has it.
     #[must_use]
     pub fn member(&self, place: Place, name: &str) -> Option<&dyn ErasedMember> {
+        if let Some(member) = crate::targets::member(place, name) {
+            return self.experimental_style().then_some(member);
+        }
         let by_name = match place {
             Place::Root => &self.root_members,
             Place::Layer => &self.layer_members,
@@ -217,6 +220,9 @@ impl StyleRegistry {
         }
         let json = value.to_owned_value();
         let Some(member) = self.member(place, name) else {
+            if crate::targets::member(place, name).is_some() {
+                return Err(Error::new(format!("member \"{name}\" requires experimental style features")));
+            }
             let at = match place {
                 Place::Root => "the style's root",
                 Place::Layer => "a layer",

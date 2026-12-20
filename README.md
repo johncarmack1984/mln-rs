@@ -58,3 +58,7 @@ properties. Adding a layer or setting a property explicitly returns an error.
   rectangle. Omitting the direction lets each wing of a gabled or gambrel roof
   have its own ridge. A number still gives the downhill bearing in degrees
   clockwise from north.
+- `org.maplibre:targets` at the style root declares shared render targets. A
+  layer's `org.maplibre:destination-target` names the target it draws into.
+  Plugins can read these targets, as in the
+  [image processing example](crates/plugins/image-process/README.md).

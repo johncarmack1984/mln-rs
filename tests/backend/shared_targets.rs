@@ -1,7 +1,4 @@
-//! Shared targets through an extension of the tests' own, as another crate
-//! would make one: its members declare the style's targets (`test:targets`)
-//! and route layers of the built-in types into one instead of the map
-//! (`test:destination`), and its `test.copy` layers draw one back onto the
+//! Shared targets declared by the style. A `test.copy` layer reads one and draws it onto the
 //! map, or into another target. Each test compares a style that draws
 //! through targets with one that draws the same layers on the map; over
 //! terrain, its `test.drape-probe` and `test.stand-probe` layers, which drape
@@ -14,17 +11,14 @@ use mln_rs::mln_engine::RegistryBuilder;
 use mln_rs::mln_engine::draw::{
     Draw, DrawRange, Draws, Mesh, MeshDesc, Texture, Textures, Uniforms, VertexAttribute, VertexBinding,
 };
-use mln_rs::mln_engine::layer::{
-    FrameTile, GroundDepth, Layer, LayerValues, NoTiles, OnTerrain, PrepareCx, Router, Routes,
-};
+use mln_rs::mln_engine::layer::{FrameTile, GroundDepth, Layer, LayerValues, NoTiles, OnTerrain, PrepareCx};
 use mln_rs::mln_engine::map::MapMode;
 use mln_rs::mln_engine::shaders::programs::LAYER_COMPOSITE;
 use mln_rs::mln_engine::shaders::ubo::{LayerCompositeBlendMode, LayerCompositeUBO};
 use mln_rs::mln_engine::storage::Response;
 use mln_rs::mln_gfx::projection_variant::ProjectionVariant;
-use mln_rs::mln_gfx::types::{CullFaceSideType, TextureChannelDataType};
+use mln_rs::mln_gfx::types::CullFaceSideType;
 use mln_rs::mln_gfx::{AttributeDataType, ColorMode, CullFaceMode, DrawMode};
-use mln_rs::mln_style::Style;
 use mln_rs::mln_style::bitmap::PremultipliedImage;
 use mln_rs::mln_style::conversion::{Convertible, Error};
 use mln_rs::mln_style::layer::{LayerTypeInfo, NoProperties, SourceKind, StyleLayerType};
@@ -35,47 +29,16 @@ use parking_lot::Mutex;
 
 use crate::support::{test_device, warnings};
 
-/// The style's shared targets, by name.
-struct Targets(Vec<String>);
-
-/// The target a layer draws into instead of the map, or one a `test.copy`
-/// layer reads.
 struct Name(String);
 
 fn name(value: &Convertible<'_>) -> Result<String, Error> {
     value.to_string().ok_or_else(|| Error::new("expected a target's name"))
 }
 
-static TARGETS: Member<Targets> = Member::root("test:targets", |value, _| {
-    if !value.is_array() {
-        return Err(Error::new("expected an array of names"));
-    }
-    (0..value.array_length()).map(|i| name(&value.array_member(i))).collect::<Result<_, _>>().map(Targets)
-});
-static DESTINATION: Member<Name> = Member::layer("test:destination", |value, _| name(value).map(Name));
 static SOURCE: Member<Name> = Member::layer("test:source", |value, _| name(value).map(Name));
 
 static CULL_BOTH: Member<bool> =
     Member::layer("test:cull-both", |value, _| value.to_bool().ok_or_else(|| Error::new("expected a boolean")));
-
-/// The extension's routes: the style's targets, and each layer that names
-/// one as its destination routed into it.
-struct TestRouter;
-
-impl Router for TestRouter {
-    fn route(&self, style: &Style, routes: &mut Routes) {
-        for name in style.members().get(&TARGETS).map_or(&[][..], |targets| &targets.0) {
-            routes.target(name, TextureChannelDataType::UnsignedByte);
-        }
-        for layer in style.layers() {
-            if let Some(Name(to)) = layer.members().get(&DESTINATION) {
-                routes.route(layer.id(), to);
-            }
-        }
-    }
-}
-
-static ROUTER: TestRouter = TestRouter;
 
 /// The style half of `test.copy`, a layer without a source that draws its
 /// `test:source` target as it is.
@@ -236,14 +199,12 @@ impl Fixture {
         warnings();
         let mut builder = RegistryBuilder::new();
         register_builtins(&mut builder).unwrap();
-        builder.add_member(&TARGETS).unwrap();
-        builder.add_member(&DESTINATION).unwrap();
+        builder.enable_experimental_style();
         builder.add_member(&SOURCE).unwrap();
         builder.add_member(&CULL_BOTH).unwrap();
         builder.add_layer_type::<CopyLayer>().unwrap();
         builder.add_layer_type::<ProbeLayer<true>>().unwrap();
         builder.add_layer_type::<ProbeLayer<false>>().unwrap();
-        builder.add_router(&ROUTER);
         let context = Context::with_registry(&ContextOptions::default(), builder.build()).unwrap();
         if let Some(resource) = resource {
             context.set_resource_provider(move |request: ResourceRequest| {
@@ -319,7 +280,7 @@ const TOP: &str = r##"{"id":"top","type":"fill","source":"shapes","filter":["=="
 /// A style of `layers` over the shapes, which declares the targets
 /// `targets`, a JSON array, unless it is `None`.
 fn style(targets: Option<&str>, layers: &[String]) -> String {
-    let targets = targets.map(|targets| format!(r#""test:targets":{targets},"#)).unwrap_or_default();
+    let targets = targets.map(|targets| format!(r#""org.maplibre:targets":{targets},"#)).unwrap_or_default();
     format!(r#"{{"version":8,"zoom":0.5,{targets}"sources":{{{SHAPES}}},"layers":[{}]}}"#, layers.join(","))
 }
 
@@ -331,7 +292,7 @@ fn layer(layer: &str, to: Option<&str>, paint: &str) -> String {
         layer = layer.replacen(r#""paint":{"#, &format!(r#""paint":{{{paint},"#), 1);
     }
     match to {
-        Some(to) => layer.replacen('{', &format!(r#"{{"test:destination":"{to}","#), 1),
+        Some(to) => layer.replacen('{', &format!(r#"{{"org.maplibre:destination-target":"{to}","#), 1),
         None => layer,
     }
 }
@@ -370,7 +331,7 @@ fn shapes_through_t(at: Option<usize>) -> String {
     }
     layers.insert(0, BACKGROUND.to_owned());
     layers.push(TOP.to_owned());
-    style(Some(r#"["t"]"#), &layers)
+    style(Some(r#"[{"id":"t"}]"#), &layers)
 }
 
 #[test]
@@ -385,14 +346,14 @@ fn layers_of_several_types_drawn_into_a_target_and_read_back_draw_as_on_the_map(
     let paint = r#""fill-layer-opacity":0.5"#;
     let expected = render(&style(None, &[BACKGROUND.to_owned(), layer(FILL, None, paint)]));
     let layers = [BACKGROUND.to_owned(), layer(FILL, Some("t"), paint), copy("copy", "t", None)];
-    assert_draws_as(&render(&style(Some(r#"["t"]"#), &layers)), &expected);
+    assert_draws_as(&render(&style(Some(r#"[{"id":"t"}]"#), &layers)), &expected);
 }
 
 #[test]
 fn culling_both_faces_draws_neither_winding_of_a_quad() {
     let reader = r#"{"id":"copy","type":"test.copy","test:source":"t","test:cull-both":true}"#;
     let layers = [BACKGROUND.to_owned(), layer(FILL, Some("t"), ""), reader.to_owned()];
-    let image = render(&style(Some(r#"["t"]"#), &layers));
+    let image = render(&style(Some(r#"[{"id":"t"}]"#), &layers));
     assert_eq!(0, distance(&image, &render(&style(None, &on_map(&[])))));
 }
 
@@ -415,13 +376,13 @@ fn a_target_drawn_from_another_reads_what_their_layers_draw() {
         layer(FILL, Some("a"), ""),
         layer(LINE, Some("a"), ""),
     ];
-    assert_draws_as(&render(&style(Some(r#"["a","b"]"#), &layers)), &expected);
+    assert_draws_as(&render(&style(Some(r#"[{"id":"a"},{"id":"b"}]"#), &layers)), &expected);
 }
 
 #[test]
 fn a_route_that_would_make_a_target_read_what_it_draws_draws_on_the_map() {
     let expected = render(&style(None, &on_map(&[FILL])));
-    let targets = Some(r#"["a","b"]"#);
+    let targets = Some(r#"[{"id":"a"},{"id":"b"}]"#);
     // `cycle-down` would draw `a` from `b`, which `cycle-up` draws from `a`.
     let layers = [
         BACKGROUND.to_owned(),
@@ -444,7 +405,7 @@ const HEATMAP: &str = r#"{"id":"heatmap","type":"heatmap","source":"shapes","fil
 fn a_heatmap_drawn_into_a_target_and_read_back_draws_as_on_the_map() {
     let expected = render(&style(None, &on_map(&[HEATMAP])));
     let layers = [BACKGROUND.to_owned(), layer(HEATMAP, Some("t"), ""), copy("copy", "t", None)];
-    assert_draws_as(&render(&style(Some(r#"["t"]"#), &layers)), &expected);
+    assert_draws_as(&render(&style(Some(r#"[{"id":"t"}]"#), &layers)), &expected);
 }
 
 #[test]
@@ -459,7 +420,7 @@ fn layers_that_draw_on_the_map_alone_or_of_an_undeclared_target_draw_on_the_map(
         layer(&unknown, Some("nowhere"), ""),
         copy("copy", "t", None),
     ];
-    assert_eq!(0, distance(&render(&style(Some(r#"["t"]"#), &layers)), &expected));
+    assert_eq!(0, distance(&render(&style(Some(r#"[{"id":"t"}]"#), &layers)), &expected));
     assert_warned("extrusion", "draws on the map");
     assert_warned("misrouted", "draws on the map");
 }
@@ -470,7 +431,7 @@ fn a_layer_whose_blend_reads_its_backdrop_draws_on_the_map() {
     let fill = FILL.replacen(r#""id":"fill""#, r#""id":"multiplied""#, 1);
     let expected = render(&style(None, &[BACKGROUND.to_owned(), TOP.to_owned(), layer(&fill, None, paint)]));
     let layers = [BACKGROUND.to_owned(), TOP.to_owned(), layer(&fill, Some("t"), paint), copy("copy", "t", None)];
-    assert_eq!(0, distance(&render(&style(Some(r#"["t"]"#), &layers)), &expected));
+    assert_eq!(0, distance(&render(&style(Some(r#"[{"id":"t"}]"#), &layers)), &expected));
     assert_warned("multiplied", "draws on the map");
 }
 
@@ -491,11 +452,11 @@ fn center(image: &PremultipliedImage) -> [u8; 4] {
 fn an_edit_adds_and_removes_a_route() {
     let layers =
         [BACKGROUND.to_owned(), FILL.replacen(r#""id":"fill""#, r#""id":"edited""#, 1), copy("copy", "t", None)];
-    let mut fixture = Fixture::new(&style(Some(r#"["t"]"#), &layers), 1.0);
+    let mut fixture = Fixture::new(&style(Some(r#"[{"id":"t"}]"#), &layers), 1.0);
     let on_map = fixture.render();
     assert_ne!([255; 4], center(&on_map));
 
-    fixture.set("edited", "test:destination", r#""t""#);
+    fixture.set("edited", "org.maplibre:destination-target", r#""t""#);
     assert_draws_as(&fixture.render(), &on_map);
     // The fill draws into the target alone: without its reader it shows
     // nowhere.
@@ -503,19 +464,19 @@ fn an_edit_adds_and_removes_a_route() {
     assert_eq!([255; 4], center(&fixture.render()));
     fixture.set("copy", "visibility", r#""visible""#);
 
-    fixture.set("edited", "test:destination", "null");
+    fixture.set("edited", "org.maplibre:destination-target", "null");
     assert_eq!(0, distance(&fixture.render(), &on_map));
 
     // A style that stops declaring the fill's target draws it on the map.
-    fixture.set("edited", "test:destination", r#""t""#);
-    fixture.map.set_style_root_property("test:targets", "[]").unwrap();
+    fixture.set("edited", "org.maplibre:destination-target", r#""t""#);
+    fixture.map.set_style_root_property("org.maplibre:targets", "[]").unwrap();
     assert_eq!(0, distance(&fixture.render(), &on_map));
     assert_warned("edited", "draws on the map");
 }
 
 #[test]
 fn a_solid_background_drawn_into_a_target_leaves_the_frame_uncleared() {
-    let targets = Some(r#"["t"]"#);
+    let targets = Some(r#"[{"id":"t"}]"#);
     let cleared = render(&style(targets, &[]));
     assert_eq!(0, distance(&render(&style(targets, &[layer(BACKGROUND, Some("t"), "")])), &cleared));
     let read = [layer(BACKGROUND, Some("t"), ""), copy("copy", "t", None)];
@@ -526,7 +487,7 @@ fn a_solid_background_drawn_into_a_target_leaves_the_frame_uncleared() {
 fn a_reader_of_an_undeclared_target_draws_nothing() {
     let background = render(&style(None, &on_map(&[])));
     let layers = [BACKGROUND.to_owned(), layer(FILL, Some("t"), ""), copy("lost", "elsewhere", None)];
-    assert_eq!(0, distance(&render(&style(Some(r#"["t"]"#), &layers)), &background));
+    assert_eq!(0, distance(&render(&style(Some(r#"[{"id":"t"}]"#), &layers)), &background));
     assert_warned("lost", "reads nothing");
 }
 
@@ -541,7 +502,7 @@ fn terrain_style(layers: &[String]) -> String {
 fn terrain_style_at(camera: &str, layers: &[String]) -> String {
     let dem = r#""dem":{"type":"raster-dem","tiles":["dem/{z}/{x}/{y}.png"],"tileSize":256,"maxzoom":10}"#;
     format!(
-        r#"{{"version":8,{camera},"test:targets":["t"],"terrain":{{"source":"dem"}},"sources":{{{SHAPES},{dem}}},"layers":[{}]}}"#,
+        r#"{{"version":8,{camera},"org.maplibre:targets":[{{"id":"t"}}],"terrain":{{"source":"dem"}},"sources":{{{SHAPES},{dem}}},"layers":[{}]}}"#,
         layers.join(",")
     )
 }
@@ -557,7 +518,7 @@ fn a_layer_reads_no_target_in_a_drape() {
     assert!(!draped.is_empty(), "the probe made no draws in a drape");
     assert!(draped.iter().all(|seen| !seen.read), "a drape read a target: {draped:?}");
     // Without terrain, the probe reads the target in the map's frame.
-    render(&style(Some(r#"["t"]"#), &layers("flat")));
+    render(&style(Some(r#"[{"id":"t"}]"#), &layers("flat")));
     assert!(seen("flat").iter().any(|seen| seen.read));
 }
 

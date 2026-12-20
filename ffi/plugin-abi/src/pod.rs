@@ -1279,32 +1279,6 @@ impl MemberParseReqPod {
     }
 }
 
-/// `mln_plugin_router_route_req` (16 bytes).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RouterRouteReqPod {
-    pub style_view: u64,
-    pub routes: u64,
-}
-
-impl RouterRouteReqPod {
-    pub const BYTE_SIZE: usize = 16;
-
-    #[must_use]
-    pub fn to_bytes(self) -> [u8; Self::BYTE_SIZE] {
-        let mut buf = [0u8; Self::BYTE_SIZE];
-        write_u64(&mut buf, 0, self.style_view);
-        write_u64(&mut buf, 8, self.routes);
-        buf
-    }
-
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, AbiError> {
-        if bytes.len() < Self::BYTE_SIZE {
-            return Err(AbiError::InvalidPodLength { expected: Self::BYTE_SIZE, actual: bytes.len() });
-        }
-        Ok(Self { style_view: read_u64(bytes, 0), routes: read_u64(bytes, 8) })
-    }
-}
-
 /// `mln_plugin_feature_transform_plan_req` (16 bytes).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FeatureTransformPlanReqPod {

@@ -1001,7 +1001,7 @@ pub(crate) struct AbiPrepareCxRead {
     handle: u64,
     tiles: Vec<AbiTile>,
     picked_tiles: Vec<TileId>,
-    destination_size: (u32, u32),
+    destination: SharedTargetInfo,
     style_image_version: u64,
     image_pixels: BytesBorrowCache,
 }
@@ -1013,7 +1013,11 @@ impl AbiPrepareCxRead {
                 resources_handle: 0,
                 tile_handles: Vec::new(),
                 picked_tiles: Vec::new(),
-                destination_size: (0, 0),
+                destination: WireSharedTargetInfo {
+                    width: 0,
+                    height: 0,
+                    channel_type: mln_plugin_abi::wire::WireTextureChannelType::UnsignedByte,
+                },
                 style_image_version: 0,
             },
             |(i, _)| i,
@@ -1027,7 +1031,7 @@ impl AbiPrepareCxRead {
                 handle,
                 tiles,
                 picked_tiles,
-                destination_size: info.destination_size,
+                destination: shared_target_info_from_wire(info.destination),
                 style_image_version: info.style_image_version,
                 image_pixels: BytesBorrowCache::new(),
             },
@@ -1057,8 +1061,8 @@ impl PrepareCxReadBackend for AbiPrepareCxRead {
         self.picked_tiles.clone()
     }
 
-    fn destination_size(&self) -> (u32, u32) {
-        self.destination_size
+    fn destination_info(&self) -> SharedTargetInfo {
+        self.destination
     }
 
     fn style_image_version(&self) -> u64 {

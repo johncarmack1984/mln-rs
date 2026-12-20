@@ -41,9 +41,7 @@ pub use expression::{
     ExprArg, ExprCamera, ExprCapabilities, ExprEvalCx, ExprOverloadDesc, ExprParams, ExprType, ExprValue,
     ExpressionPlugin,
 };
-pub use extension::{
-    CompiledExpr, ExprCompileCx, MemberPlace, PluginRegistrar, Routes, StyleMember, StyleView, TargetRouter,
-};
+pub use extension::{CompiledExpr, ExprCompileCx, MemberPlace, PluginRegistrar, StyleMember, StyleView};
 pub use layer::{
     AfterGpu, AfterGpuRef, Composite, DecodedImage, DrawGroup, Draws, EvaluateCx, EvaluatedLayer, Evaluation, Frame,
     FrameQueryCx, FrameShadow, GroundHeights, Hit, HitCx, HitInfo, Host, ImageAlpha, IndexBuffer, LayerBlend,

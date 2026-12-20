@@ -1,12 +1,11 @@
-//! Style extension members, compiled camera/zoom expressions, shared-target
-//! routing, and multi-part plugin registration.
+//! Style extension members, compiled camera/zoom expressions, and multi-part plugin registration.
 
 use std::any::Any;
 
-use crate::backend::{CompiledExprHandle, ExprCompileCxBackend, RoutesBackend, StyleViewBackend};
+use crate::backend::{CompiledExprHandle, ExprCompileCxBackend, StyleViewBackend};
 use crate::error::Result;
 use crate::layer::LayerPlugin;
-use crate::types::{Color, TextureChannelType, Vec2};
+use crate::types::{Color, Vec2};
 
 /// Where a style extension member appears in style JSON.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,7 +105,7 @@ impl<'a> ExprCompileCx<'a> {
 /// A namespaced style extension member (`<namespace>:<name>`) on the style root
 /// or on every layer.
 pub trait StyleMember: Send + Sync + 'static {
-    /// Namespaced JSON key, e.g. `"org.maplibre:targets"`.
+    /// Namespaced JSON key, e.g. `"org.example:weight"`.
     fn name(&self) -> &str;
 
     /// Whether this member appears on the style root or on any layer.
@@ -116,7 +115,7 @@ pub trait StyleMember: Send + Sync + 'static {
     fn parse(&self, json: &str, cx: &mut ExprCompileCx<'_>) -> Result<Box<dyn Any + Send + Sync>>;
 }
 
-/// Read-only view of a style passed to [`TargetRouter::route`].
+/// Read-only view of a style for feature transforms.
 pub struct StyleView<'a> {
     backend: &'a dyn StyleViewBackend,
 }
@@ -185,53 +184,6 @@ impl<'a> StyleView<'a> {
     }
 }
 
-/// Collector passed to [`TargetRouter::route`] for declaring shared render
-/// targets and routing layers into them.
-pub struct Routes<'a> {
-    backend: &'a mut dyn RoutesBackend,
-}
-
-impl<'a> Routes<'a> {
-    #[doc(hidden)]
-    #[must_use]
-    pub fn from_backend(backend: &'a mut dyn RoutesBackend) -> Self {
-        Self { backend }
-    }
-
-    /// Declares a shared render target `name` with the given channel precision
-    /// at full device resolution.
-    pub fn target(&mut self, name: &str, channel_type: TextureChannelType) -> Result<()> {
-        self.backend.target(name, channel_type)
-    }
-
-    /// Declares a shared render target `name` with the given channel precision
-    /// and an optional `max_scale` cap (texels per logical pixel).
-    ///
-    /// `None` leaves the target uncapped at full device resolution; `Some(cap)`
-    /// caps its effective scale to `pixel_ratio.min(cap)`.
-    pub fn target_with_max_scale(
-        &mut self,
-        name: &str,
-        channel_type: TextureChannelType,
-        max_scale: Option<f32>,
-    ) -> Result<()> {
-        self.backend.target_with_max_scale(name, channel_type, max_scale)
-    }
-
-    /// Routes the draws of `layer_id` into the shared target `target_name`
-    /// instead of the map.
-    pub fn route(&mut self, layer_id: &str, target_name: &str) -> Result<()> {
-        self.backend.route(layer_id, target_name)
-    }
-}
-
-/// Declares shared render targets and routes layers into them from a style's
-/// extension members.
-pub trait TargetRouter: Send + Sync + 'static {
-    /// Inspects `style` and declares shared targets and layer routes on `routes`.
-    fn route(&self, style: &StyleView<'_>, routes: &mut Routes<'_>);
-}
-
 /// Host-agnostic registration surface implemented by both in-process
 /// (`mln_engine::RegistryBuilder`) and C ABI (`mln_plugin_c::RegistryBuilder`)
 /// registry builders.
@@ -247,9 +199,6 @@ pub trait PluginRegistrar {
 
     /// Registers a style extension [`StyleMember`].
     fn add_member_plugin<M: StyleMember>(&mut self, member: M) -> Result<()>;
-
-    /// Registers a shared-target [`TargetRouter`].
-    fn add_router_plugin<R: TargetRouter>(&mut self, router: R) -> Result<()>;
 
     /// Registers a tile-layout [`FeatureTransform`](crate::FeatureTransform).
     fn add_feature_transform_plugin<T: crate::FeatureTransform>(&mut self, transform: T) -> Result<()>;

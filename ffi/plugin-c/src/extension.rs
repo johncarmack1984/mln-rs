@@ -1,5 +1,5 @@
 //! Memory-isolated Plugin ABI adapter for [`mln_plugin::StyleMember`],
-//! [`mln_plugin::CompiledExpr`], and [`mln_plugin::TargetRouter`].
+//! [`mln_plugin::CompiledExpr`], and [`mln_plugin::FeatureTransform`].
 
 use core::any::Any;
 use core::cell::UnsafeCell;
@@ -10,28 +10,26 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, RwLock};
 
 use mln_plugin::backend::{
-    CompiledExprHandle, ExprCompileCxBackend, FeatureTransformBuilderBackend, FeatureTransformCxBackend, RoutesBackend,
+    CompiledExprHandle, ExprCompileCxBackend, FeatureTransformBuilderBackend, FeatureTransformCxBackend,
     StyleViewBackend, TransformPlanBackend,
 };
 use mln_plugin::{
     Color, CompiledExpr, EmptyAux, Error, ExprCompileCx, FeatureTransform, FeatureTransformBuilder, FeatureTransformCx,
-    FeatureType, PointI16, Result, Routes, StyleMember, StyleView, TargetRouter, TextureChannelType, TileId,
-    TransformAux, TransformFeatureInfo, TransformPlan, Vec2,
+    FeatureType, PointI16, Result, StyleMember, StyleView, TileId, TransformAux, TransformFeatureInfo, TransformPlan,
+    Vec2,
 };
-use mln_plugin_abi::json::{FeatureTransformDescJson, MemberDescJson, RouterDescJson};
-use mln_plugin_abi::pod::{
-    self, FeatureTransformPlanReqPod, FeatureTransformRunReqPod, MemberParseReqPod, RouterRouteReqPod,
-};
+use mln_plugin_abi::json::{FeatureTransformDescJson, MemberDescJson};
+use mln_plugin_abi::pod::{self, FeatureTransformPlanReqPod, FeatureTransformRunReqPod, MemberParseReqPod};
 use mln_plugin_abi::wire::{
-    CompiledExprKind, ExprCompileReq, MemberValueRef, NameReq, OptionalMemberValueReply, RoutesRouteReq,
-    RoutesTargetReq, StyleViewLayerInfo, StyleViewLayerMemberReq, TransformBuilderReplaceGeometryReq,
-    TransformCxInfoReply, TransformPlanAttachReq, U32Req, WireEmptyAux, WireTransformAux, WireTransformFeatureInfo,
+    CompiledExprKind, ExprCompileReq, MemberValueRef, NameReq, OptionalMemberValueReply, StyleViewLayerInfo,
+    StyleViewLayerMemberReq, TransformBuilderReplaceGeometryReq, TransformCxInfoReply, TransformPlanAttachReq, U32Req,
+    WireEmptyAux, WireTransformAux, WireTransformFeatureInfo,
 };
 use mln_plugin_abi::{GuestOp, HostOp};
 
 use crate::convert::{
     abi_err, feature_id_from_wire, feature_type_from_wire, feature_type_to_wire, member_place_to_json,
-    texture_channel_type_to_wire, tile_id_from_wire,
+    tile_id_from_wire,
 };
 use crate::transport::{GuestRegistration, GuestReply, HostClient, next_guest_handle};
 
@@ -192,7 +190,7 @@ pub(crate) fn register_member<M: StyleMember>(host: HostClient, member: M) -> Re
     Ok(())
 }
 
-// Shared-target routers
+// Style view
 
 struct AbiStyleView {
     host: HostClient,
@@ -272,70 +270,6 @@ impl StyleViewBackend for AbiStyleView {
         let val = lookup_member_value(reply.value?)?;
         Some(self.members.pin_and_borrow(val))
     }
-}
-
-struct AbiRoutes {
-    host: HostClient,
-    handle: u64,
-}
-
-impl RoutesBackend for AbiRoutes {
-    fn target(&mut self, name: &str, channel_type: TextureChannelType) -> Result<()> {
-        self.target_with_max_scale(name, channel_type, None)
-    }
-
-    fn target_with_max_scale(
-        &mut self,
-        name: &str,
-        channel_type: TextureChannelType,
-        max_scale: Option<f32>,
-    ) -> Result<()> {
-        let req = RoutesTargetReq {
-            name: name.to_owned(),
-            channel_type: texture_channel_type_to_wire(channel_type),
-            max_scale,
-        };
-        let _ = self.host.call_wire_no_reply(HostOp::RoutesTarget, self.handle, &req, &[])?;
-        Ok(())
-    }
-
-    fn route(&mut self, layer_id: &str, target_name: &str) -> Result<()> {
-        let req = RoutesRouteReq { layer_id: layer_id.to_owned(), target_name: target_name.to_owned() };
-        let _ = self.host.call_wire_no_reply(HostOp::RoutesRoute, self.handle, &req, &[])?;
-        Ok(())
-    }
-}
-
-struct RouterReg<R: TargetRouter> {
-    router: R,
-}
-
-impl<R: TargetRouter> GuestRegistration for RouterReg<R> {
-    fn invoke(
-        &self,
-        host: HostClient,
-        op: GuestOp,
-        _handle: u64,
-        request: &[u8],
-        _payload: &[u8],
-    ) -> Result<GuestReply> {
-        if op != GuestOp::RouterRoute {
-            return Err(Error::unsupported("unsupported guest opcode for TargetRouter"));
-        }
-        let req = RouterRouteReqPod::from_bytes(request).map_err(abi_err)?;
-        let style_backend = AbiStyleView::new(host, req.style_view);
-        let style_view = StyleView::from_backend(&style_backend);
-        let mut routes_backend = AbiRoutes { host, handle: req.routes };
-        let mut routes = Routes::from_backend(&mut routes_backend);
-        self.router.route(&style_view, &mut routes);
-        Ok(GuestReply::empty())
-    }
-}
-
-pub(crate) fn register_router<R: TargetRouter>(host: HostClient, router: R) -> Result<()> {
-    let desc_json = mln_plugin_abi::encode_json(&RouterDescJson::default()).map_err(abi_err)?;
-    host.register(HostOp::RegisterRouter, &desc_json, Arc::new(RouterReg { router }))?;
-    Ok(())
 }
 
 // Feature transforms

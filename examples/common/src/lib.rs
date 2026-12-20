@@ -55,6 +55,7 @@ pub fn registry_with_handles() -> (Arc<Registry>, PluginHandles) {
 #[must_use]
 pub fn registry_with_clock(clock: OpeningHoursClock) -> Arc<Registry> {
     let mut builder = RegistryBuilder::new();
+    builder.enable_experimental_style();
     register_builtins(&mut builder).expect("built-ins register into an empty builder");
 
     // Layer plugins

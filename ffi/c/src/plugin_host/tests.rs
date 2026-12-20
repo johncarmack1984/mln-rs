@@ -8,14 +8,14 @@ use mln_plugin_abi::json::{
     AttributeDescJson, AttributeFormatJson, CrsPointJson, DistanceMetricJson, ExprFunctionDescJson,
     ExprOverloadDescJson, ExprParamsJson, ExprTypeJson, GlslEsSourceJson, HlslSourceJson, LayerDescJson,
     LayerInputJson, MemberDescJson, MemberPlaceJson, MslSourceJson, ProgramDescJson, ProjectionDescJson,
-    ProjectionModeJson, PropertyDefaultJson, PropertyDescJson, PropertyScopeJson, RouterDescJson, ShaderStagesJson,
-    TileMatrixSetJson, VariantsJson, WgslSourceJson,
+    ProjectionModeJson, PropertyDefaultJson, PropertyDescJson, PropertyScopeJson, ShaderStagesJson, TileMatrixSetJson,
+    VariantsJson, WgslSourceJson,
 };
 use mln_plugin_abi::opcodes::{GuestOp, HostOp};
 use mln_plugin_abi::pod::{
     EvaluationResultPod, GpuEndPod, LayerCreateInstanceReqPod, LayerEvaluateReqPod, LayerHitFrameReqPod,
-    LayerPrepareReqPod, LendAtPod, LendParametersPod, MemberParseReqPod, RENDER_PASS_TRANSLUCENT, RouterRouteReqPod,
-    decode_f64_pairs, decode_u64, encode_f64_pairs, encode_u16_slice, encode_u64,
+    LayerPrepareReqPod, LendAtPod, LendParametersPod, MemberParseReqPod, RENDER_PASS_TRANSLUCENT, decode_f64_pairs,
+    decode_u64, encode_f64_pairs, encode_u16_slice, encode_u64,
 };
 use mln_plugin_abi::raw::{
     BufferView, Diagnostic, PluginHost, RegistrationCallbacks, ReplyWriter, STATUS_ALREADY_EXISTS,
@@ -24,11 +24,10 @@ use mln_plugin_abi::raw::{
 use mln_plugin_abi::wire::{
     BoolReply, CompiledExprKind, CompiledExprValue, CreateTargetReq, CreateVerticesReq, DrawsPushReq,
     EvalCompiledExprReq, EvaluatedPaintQuery, EvaluatedPaintReq, ExprCompileReq, ExprEvalReply, ExprEvalReq, HandleReq,
-    MeshInfoReply, NameReq, OptionalMemberValueReply, PrepareCxInfoReply, PropertyValueReply, RoutesRouteReq,
-    RoutesTargetReq, StringReply, StyleViewLayerMemberReq, U32Req, WireColor, WireColorMode, WireCullFaceMode,
-    WireCullFaceSide, WireCullFaceWinding, WireDepthMode, WireDrawMode, WireDrawOptions, WireDrawRange, WireExprArg,
-    WireExprValue, WireMeshDesc, WireProjectionVariant, WireSharedTargetInfo, WireTextureChannelType,
-    WireVertexAttribute, WireVertexBinding,
+    MeshInfoReply, NameReq, OptionalMemberValueReply, PrepareCxInfoReply, PropertyValueReply, StringReply, U32Req,
+    WireColor, WireColorMode, WireCullFaceMode, WireCullFaceSide, WireCullFaceWinding, WireDepthMode, WireDrawMode,
+    WireDrawOptions, WireDrawRange, WireExprArg, WireExprValue, WireMeshDesc, WireProjectionVariant,
+    WireSharedTargetInfo, WireTextureChannelType, WireVertexAttribute, WireVertexBinding,
 };
 use mln_plugin_abi::{decode_wire, encode_wire};
 use parking_lot::Mutex;
@@ -652,7 +651,7 @@ fn projection_plugin_registers_projects_and_releases() {
     assert!(released.load(Ordering::SeqCst), "projection user_data must release when registry drops");
 }
 
-// 4. Frame layer + shader program + resources + hit_frame + member + router
+// 4. Frame layer + shader program + resources + hit_frame + member + shared target
 
 const QUAD_WGSL_VERTEX: &str = r"
 struct VertexOutput {
@@ -800,65 +799,6 @@ unsafe extern "C" fn member_invoke(
     }
 }
 
-struct RouterPlugin {
-    host: PluginHost,
-    ran: Arc<AtomicBool>,
-}
-
-unsafe extern "C" fn release_router_plugin(ptr: *mut c_void) {
-    if !ptr.is_null() {
-        // SAFETY: boxed `RouterPlugin`.
-        drop(unsafe { Box::from_raw(ptr.cast::<RouterPlugin>()) });
-    }
-}
-
-unsafe extern "C" fn router_invoke(
-    plugin_data: *mut c_void,
-    opcode: u32,
-    _handle: u64,
-    request: BufferView,
-    _payload: BufferView,
-    _out_reply: *const ReplyWriter,
-    _out_diagnostic: *mut Diagnostic,
-) -> mln_status {
-    if GuestOp::from_u32(opcode) != Some(GuestOp::RouterRoute) {
-        return STATUS_INVALID_ARGUMENT;
-    }
-    // SAFETY: boxed `RouterPlugin`.
-    let router = unsafe { &*plugin_data.cast::<RouterPlugin>() };
-    let req = RouterRouteReqPod::from_bytes(view_bytes(request)).expect("router req");
-
-    // Inspect layers via StyleViewLayers + StyleViewLayerMember.
-    let (layers_bytes, _) =
-        host_call(&router.host, HostOp::StyleViewLayers, req.style_view, &[], &[]).expect("style view layers");
-    let layers: Vec<String> = decode_wire(&layers_bytes).expect("decode layers");
-    let quad_idx = layers.iter().position(|id| id == "plugin-quad").expect("plugin-quad present") as u32;
-
-    let member_req = StyleViewLayerMemberReq { layer_index: quad_idx, name: "test:weight".into() };
-    let (member_bytes, _) = host_call(
-        &router.host,
-        HostOp::StyleViewLayerMember,
-        req.style_view,
-        &encode_wire(&member_req).expect("encode member req"),
-        &[],
-    )
-    .expect("style view layer member");
-    let member_val: OptionalMemberValueReply = decode_wire(&member_bytes).expect("decode member handle");
-    assert!(member_val.value.is_some(), "router should see parsed member on plugin-quad");
-
-    // Declare a shared target (`scratch`), then route a nonexistent/other layer cleanly without stealing plugin-quad's output.
-    let target_req =
-        RoutesTargetReq { name: "scratch".into(), channel_type: WireTextureChannelType::UnsignedByte, max_scale: None };
-    host_call(&router.host, HostOp::RoutesTarget, req.routes, &encode_wire(&target_req).expect("enc"), &[])
-        .expect("declare shared target");
-    // Smoke-test RoutesRoute on a dummy layer id (doesn't redirect plugin-quad).
-    let route_req = RoutesRouteReq { layer_id: "bg".into(), target_name: "scratch".into() };
-    let _ = host_call(&router.host, HostOp::RoutesRoute, req.routes, &encode_wire(&route_req).expect("enc"), &[]);
-
-    router.ran.store(true, Ordering::SeqCst);
-    STATUS_OK
-}
-
 unsafe extern "C" fn frame_layer_invoke(
     plugin_data: *mut c_void,
     opcode: u32,
@@ -950,7 +890,7 @@ unsafe extern "C" fn frame_layer_invoke(
             let info: PrepareCxInfoReply = decode_wire(&info_bytes).expect("decode prepare info");
             let resources = info.resources_handle;
 
-            // Verify SharedTargetInfo sees the shared target created by the router.
+            // Verify SharedTargetInfo sees the shared target declared by the style.
             let (st_bytes, _) = host_call(
                 &plugin.host,
                 HostOp::PrepareCxSharedTargetInfo,
@@ -1126,7 +1066,6 @@ unsafe extern "C" fn frame_layer_invoke(
 }
 
 struct FrameLayerEntryCtx {
-    router_ran: Arc<AtomicBool>,
     member_eval_seen: Arc<Mutex<Option<f32>>>,
     hit_frame_called: Arc<AtomicBool>,
 }
@@ -1211,26 +1150,7 @@ unsafe extern "C" fn frame_layer_entry(
     )
     .expect("register member");
 
-    // 3. Register target router.
-    let router_desc = RouterDescJson { name: "test.router".into() };
-    let router_state = Box::into_raw(Box::new(RouterPlugin { host: raw_host, ran: Arc::clone(&ctx.router_ran) }));
-    let router_cbs = RegistrationCallbacks {
-        size: size_of::<RegistrationCallbacks>() as u32,
-        flags: 0,
-        invoke: Some(router_invoke),
-        user_data: router_state.cast(),
-        release_user_data: Some(release_router_plugin),
-    };
-    host_call(
-        &raw_host,
-        HostOp::RegisterRouter,
-        0,
-        &serde_json::to_vec(&router_desc).expect("json"),
-        register_callbacks_payload(&router_cbs),
-    )
-    .expect("register router");
-
-    // 4. Register frame layer type `test.frame-quad` with a color paint property.
+    // 3. Register frame layer type `test.frame-quad` with a color paint property.
     let layer_desc = LayerDescJson {
         name: "test.frame-quad".into(),
         input: LayerInputJson::Frame,
@@ -1289,17 +1209,20 @@ unsafe extern "C" fn frame_layer_entry(
 }
 
 #[test]
-fn frame_layer_renders_with_program_member_router_and_hit_frame() {
-    let router_ran = Arc::new(AtomicBool::new(false));
+fn frame_layer_renders_with_program_member_target_and_hit_frame() {
     let member_eval_seen = Arc::new(Mutex::new(None));
     let hit_frame_called = Arc::new(AtomicBool::new(false));
     let mut ctx = FrameLayerEntryCtx {
-        router_ran: Arc::clone(&router_ran),
         member_eval_seen: Arc::clone(&member_eval_seen),
         hit_frame_called: Arc::clone(&hit_frame_called),
     };
 
     let builder = new_builder();
+    // SAFETY: the builder is live for registration.
+    assert_eq!(
+        unsafe { crate::registry::mln_registry_builder_enable_experimental_style(builder, NO_DIAGNOSTIC) },
+        MLN_STATUS_OK
+    );
     let module = entry_module(Some(frame_layer_entry), (&raw mut ctx).cast(), &[]);
     // SAFETY: live builder and local module.
     assert_eq!(unsafe { mln_registry_builder_load_plugin(builder, &raw const module, NO_DIAGNOSTIC) }, MLN_STATUS_OK);
@@ -1311,6 +1234,7 @@ fn frame_layer_renders_with_program_member_router_and_hit_frame() {
         r#"{
             "version": 8,
             "sources": {},
+            "org.maplibre:targets": [{"id":"scratch"}],
             "layers": [
                 {"id": "bg", "type": "background", "paint": {"background-color": "red"}},
                 {"id": "plugin-quad", "type": "test.frame-quad", "test:weight": ["+", 2, 3], "paint": {"quad-color": "rgb(0, 255, 0)"}}
@@ -1320,7 +1244,6 @@ fn frame_layer_renders_with_program_member_router_and_hit_frame() {
     attach_offscreen(map, 16, 16);
     render_once(map, 1);
 
-    assert!(router_ran.load(Ordering::SeqCst), "target router should have run");
     assert_eq!(*member_eval_seen.lock(), Some(5.0), "compiled member expression should evaluate to 5.0");
     let (_, pixel) = read_pixel(map);
     let (_, _, rgba) = pixel.expect("read rendered pixel");

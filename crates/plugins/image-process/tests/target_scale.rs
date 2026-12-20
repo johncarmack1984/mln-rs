@@ -17,6 +17,7 @@ use mln_style::size::Size;
 
 fn render_still(style: &str, logical: Size, pixel_ratio: f32) -> PremultipliedImage {
     let mut builder = RegistryBuilder::new();
+    builder.enable_experimental_style();
     mln_builtins::register_builtins(&mut builder).unwrap();
     mln_image_process::register(&mut builder).unwrap();
     let registry = builder.build();

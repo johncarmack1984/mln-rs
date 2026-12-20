@@ -138,7 +138,6 @@ mod tests {
             HostOp::RegisterExpression,
             HostOp::RegisterProjection,
             HostOp::RegisterMember,
-            HostOp::RegisterRouter,
             HostOp::RegisterFeatureTransform,
             HostOp::ClockNowNs,
             HostOp::ProgramCreate,
@@ -270,8 +269,6 @@ mod tests {
             HostOp::StyleViewRootMember,
             HostOp::StyleViewLayerMember,
             HostOp::StyleViewLayerInfos,
-            HostOp::RoutesTarget,
-            HostOp::RoutesRoute,
             HostOp::TransformPlanAttach,
             HostOp::TransformCxInfo,
             HostOp::TransformCxLoadFeature,
@@ -308,7 +305,6 @@ mod tests {
             GuestOp::ProjectionInverse,
             GuestOp::MemberParse,
             GuestOp::MemberDestroyValue,
-            GuestOp::RouterRoute,
             GuestOp::FeatureTransformPlan,
             GuestOp::FeatureTransformRun,
         ];
@@ -343,9 +339,6 @@ mod tests {
         assert!(!proj.wraps);
         assert_eq!(proj.valid_bounds, None);
         assert_eq!(proj.distance_metric, DistanceMetricJson::Spherical { radius_m: MEAN_EARTH_RADIUS_M });
-
-        let router: RouterDescJson = decode_json_or_default(b"").unwrap();
-        assert_eq!(router, RouterDescJson::default());
     }
 
     #[test]
@@ -777,7 +770,7 @@ mod tests {
                 guest_count += 1;
             }
         }
-        assert_eq!(host_count, 146, "HostOp count drifted from maplibre_plugin_abi.h");
-        assert_eq!(guest_count, 24, "GuestOp count drifted from maplibre_plugin_abi.h");
+        assert_eq!(host_count, 143, "HostOp count drifted from maplibre_plugin_abi.h");
+        assert_eq!(guest_count, 23, "GuestOp count drifted from maplibre_plugin_abi.h");
     }
 }

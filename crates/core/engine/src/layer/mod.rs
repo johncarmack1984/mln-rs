@@ -61,14 +61,10 @@
 //!
 //! # Shared targets
 //!
-//! An extension can route the draws of other layers, of any type, into
-//! textures of the frame's size that several layers share, and process them:
-//! a [`Router`], which it registers
-//! ([`RegistryBuilder::add_router`](crate::RegistryBuilder::add_router)),
-//! declares the frames' shared targets from the style, such as from its
-//! extension members ([`mln_style::member`]), and routes layers into them,
-//! and a layer reads one in its [`prepare`](Layer::prepare) for the map's
-//! frame ([`PrepareCx::read_target`]). The engine draws each target's pass before
+//! The experimental style members in [`mln_style::targets`] declare shared
+//! targets and choose each layer's destination. A layer reads a target
+//! in its [`prepare`](Layer::prepare) for the map's frame
+//! ([`PrepareCx::read_target`]). The engine draws each target's pass before
 //! the frame's, after the passes of the targets its layers read, and refuses
 //! the routes that don't fit, whose layers draw on the map.
 //!
@@ -149,8 +145,6 @@ pub use crate::layer::tile_input::{
     DemTiles, Features, ImageId, LayerBucket, NoTiles, RasterTile, RasterTileContent, RasterTiles, TileData, TileInput,
 };
 pub use crate::query::feature_index::{Hit, QueryRegion};
-#[doc(hidden)]
-pub use crate::render::shared_targets::{Router, Routes};
 pub use crate::render::terrain::SurfaceShading;
 pub use crate::render::tile::{FrameTile, TileFade};
 pub use crate::source::render_image_source::{ImageQuad, RasterLayoutVertex};

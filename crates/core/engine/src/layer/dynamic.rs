@@ -991,14 +991,13 @@ impl DynamicPrepareCx<'_, '_> {
         self.targets.as_deref_mut()?.read(&self.base.style.base().id, name)
     }
 
-    /// Pixel dimensions of the attachment that `draws.main()` draws into: the
-    /// routed shared target's size if routed, or the frame's renderable size.
+    /// Size and channel precision of the resolved destination for main draws.
     #[must_use]
-    pub fn destination_size(&self) -> Size {
+    pub fn destination_info(&self) -> (Size, TextureChannelDataType) {
         self.base
             .route
-            .and_then(|target| self.targets.as_deref().map(|targets| targets.size(target)))
-            .unwrap_or(self.frame.renderable_size)
+            .and_then(|target| self.targets.as_deref()?.info_at(target))
+            .unwrap_or((self.frame.renderable_size, TextureChannelDataType::UnsignedByte))
     }
 
     /// Resolved pixel dimensions and channel precision of the declared shared

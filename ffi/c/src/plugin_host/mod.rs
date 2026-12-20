@@ -30,7 +30,7 @@ use mln_engine::draw::{AfterGpu, IndexBuffer, Mesh, Pass, Passes, SendAfterGpu, 
 use mln_engine::layer::binders::PaintAttributes;
 use mln_engine::layer::dynamic::{DynamicBucket, DynamicEvaluatedLayer};
 use mln_engine::layer::layer_resource::{LayerResource, ResourceDecodeBuilder};
-use mln_engine::layer::{FeatureTransformer, Router, Routes, TransformContext, TransformEdits, TransformPlanner};
+use mln_engine::layer::{FeatureTransformer, TransformContext, TransformEdits, TransformPlanner};
 use mln_engine::plugin::host::{EngineCompiledExpr, EngineHitCx, EngineTileBuildCx};
 use mln_engine::tile::{OverscaledTileID, UnwrappedTileID};
 use mln_gfx::projection_variant::ProjectionVariant;
@@ -513,7 +513,6 @@ pub(crate) struct StagedLoad {
     expressions: Vec<(String, Vec<DynamicOverload>)>,
     projections: Vec<Crs>,
     members: Vec<Arc<dyn ErasedMember>>,
-    routers: Vec<Arc<dyn Router>>,
     feature_transforms: Vec<Arc<dyn FeatureTransformer>>,
     targets: Vec<Arc<GuestTarget>>,
     layer_names: HashSet<String>,
@@ -566,11 +565,6 @@ impl StagedLoad {
         self.targets.push(target);
     }
 
-    pub(crate) fn stage_router(&mut self, router: Arc<dyn Router>, target: Arc<GuestTarget>) {
-        self.routers.push(router);
-        self.targets.push(target);
-    }
-
     pub(crate) fn stage_feature_transform(&mut self, transform: Arc<dyn FeatureTransformer>, target: Arc<GuestTarget>) {
         self.transform_names.insert(transform.name().to_owned());
         self.feature_transforms.push(transform);
@@ -599,9 +593,6 @@ impl StagedLoad {
         }
         for member in self.members {
             builder.add_erased_member(member).map_err(|err| Error::new(ErrorKind::AlreadyExists, err.to_string()))?;
-        }
-        for router in self.routers {
-            builder.add_arc_router(router);
         }
         for transform in self.feature_transforms {
             builder
@@ -642,7 +633,6 @@ pub(crate) enum BorrowedEntry {
     FrameQueryCx(*mut HostFrameQueryCx<'static>),
     ExprCompileCx(*mut HostExprCompileCx<'static>),
     StyleView(*const Style),
-    Routes(*mut Routes),
     TransformPlanner(*mut TransformPlanner),
     TransformContext(*mut TransformContext<'static>),
     TransformEdits(*mut TransformEdits),

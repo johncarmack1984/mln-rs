@@ -121,17 +121,6 @@ pub trait StyleViewBackend {
     fn layer_member_any(&self, index: usize, name: &str) -> Option<&(dyn Any + Send + Sync)>;
 }
 
-pub trait RoutesBackend {
-    fn target(&mut self, name: &str, channel_type: TextureChannelType) -> Result<()>;
-    fn target_with_max_scale(
-        &mut self,
-        name: &str,
-        channel_type: TextureChannelType,
-        max_scale: Option<f32>,
-    ) -> Result<()>;
-    fn route(&mut self, layer_id: &str, target_name: &str) -> Result<()>;
-}
-
 pub trait TransformPlanBackend {
     fn attach(&mut self, target_layer: &str, aux: TransformAux<'_>, config: &[u8], empty_aux: EmptyAux) -> Result<()>;
 }
@@ -289,7 +278,7 @@ pub trait PrepareCxReadBackend: PaintResourcesBackend {
     fn tile_count(&self) -> usize;
     fn tile(&self, index: usize) -> Option<Tile<'_>>;
     fn picked_tiles(&self) -> Vec<TileId>;
-    fn destination_size(&self) -> (u32, u32);
+    fn destination_info(&self) -> SharedTargetInfo;
     fn style_image_version(&self) -> u64;
     fn style_image_info(&self, name: &str) -> Option<StyleImageInfo>;
     fn style_image_pixels(&self, name: &str) -> Option<&[u8]>;

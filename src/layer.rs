@@ -4,8 +4,7 @@
 //! ([`StyleLayerType`], its properties declared with [`PropertySet`]
 //! and the extension members it reads, [`Member`]), the registration
 //! ([`RegistryBuilder::add_layer_type`]), and what a layer draws with
-//! ([`draw`], [`shaders`]), places with ([`placement`]) and routes other
-//! layers' draws through ([`Router`]).
+//! ([`draw`], [`shaders`]) and places with ([`placement`]).
 //!
 //! `mln_engine::layer` describes the contract. The values that its
 //! signatures carry are those of the crates they come from: the camera and
@@ -21,9 +20,6 @@
 pub use mln_engine::draw;
 pub use mln_engine::draw::{Draws, LayerFrame, Mesh, Resources};
 pub use mln_engine::layer::*;
-// The engine hides them from its own documentation; they're the contract
-// of shared targets.
-pub use mln_engine::layer::{Router, Routes};
 /// The symbol placement that a placing layer type takes part in.
 pub use mln_engine::placement;
 pub use mln_engine::placement::Placement;

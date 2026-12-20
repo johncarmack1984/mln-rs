@@ -192,11 +192,15 @@ impl<I: LayerInstance> DynamicLayerInstance for PluginLayerInstance<I> {
         let frame = EngineFrame::new(cx.frame);
         let projection_variant = from_projection_variant(cx.projection_variant());
         let layer_id = cx.base.style.base().id.as_str();
-        let destination_size = cx.destination_size();
+        let (size, kind) = cx.destination_info();
         let ro = EnginePrepareCxRo {
             tiles: tiles.iter().copied().map(EngineTile::new).collect(),
             picked: cx.picked,
-            destination_size,
+            destination: mln_plugin::SharedTargetInfo {
+                width: size.width,
+                height: size.height,
+                channel_type: convert::from_channel_type(kind),
+            },
             paint_resources: cx.paint_resources,
             images: cx.images,
         };

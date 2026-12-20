@@ -331,9 +331,8 @@ impl RenderOrchestrator {
         }
 
         self.apply_layer_changes(&layer_changes, &layers, &clock);
-        let routers = self.registry.routers();
-        if !routers.is_empty() && style_changed {
-            self.routing = Routing::of(routers, style, |style_index| self.render_index_of(style_index));
+        if style_changed && (style.registry().experimental_style() || !self.routing.is_empty()) {
+            self.routing = Routing::of(style, |style_index| self.render_index_of(style_index));
             // The frame's draws route only while the routing has routes.
             if self.routing.is_empty() {
                 for layer in &mut self.layers {

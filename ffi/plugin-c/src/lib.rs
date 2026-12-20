@@ -2,7 +2,7 @@
 //!
 //! Compile any [`mln_plugin::LayerPlugin`], [`mln_plugin::ExpressionPlugin`],
 //! [`mln_plugin::ProjectionPlugin`], [`mln_plugin::StyleMember`], or
-//! [`mln_plugin::TargetRouter`] into either a native shared library
+//! [`mln_plugin::FeatureTransform`] into either a native shared library
 //! (`.so`/`.dylib`/`.dll`) or a standalone `wasm32-unknown-unknown` `.wasm`
 //! plugin module using [`export_plugin!`].
 //!
@@ -29,7 +29,7 @@ mod transport;
 pub use mln_plugin;
 use mln_plugin::{
     Error, ExpressionPlugin, FeatureTransform, LayerPlugin, PluginRegistrar as SdkPluginRegistrar, ProjectionPlugin,
-    Result, StyleMember, TargetRouter,
+    Result, StyleMember,
 };
 pub use mln_plugin_abi as abi;
 
@@ -92,12 +92,6 @@ impl<'a> PluginRegistrar<'a> {
         Ok(self)
     }
 
-    /// Registers a custom shared-target [`TargetRouter`] with the host.
-    pub fn register_router<R: TargetRouter>(&mut self, router: R) -> Result<&mut Self> {
-        extension::register_router(self.host, router)?;
-        Ok(self)
-    }
-
     /// Registers a custom tile-layout [`FeatureTransform`] with the host.
     pub fn register_feature_transform<T: FeatureTransform>(&mut self, transform: T) -> Result<&mut Self> {
         extension::register_feature_transform(self.host, transform)?;
@@ -129,11 +123,6 @@ impl SdkPluginRegistrar for PluginRegistrar<'_> {
 
     fn add_member_plugin<M: StyleMember>(&mut self, member: M) -> Result<()> {
         self.register_member(member)?;
-        Ok(())
-    }
-
-    fn add_router_plugin<R: TargetRouter>(&mut self, router: R) -> Result<()> {
-        self.register_router(router)?;
         Ok(())
     }
 

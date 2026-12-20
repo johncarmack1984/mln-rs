@@ -870,13 +870,17 @@ pub(crate) fn prepare_cx_info(handle: u64) -> Result<HostReply, Error> {
     }
     let picked_tiles: Vec<WireTileId> = cx.picked.iter().copied().map(from_overscaled_tile_id).collect();
     // SAFETY: `cx.raw_cx` lives for the enclosing synchronous `prepare` call.
-    let size = unsafe { (*cx.raw_cx).destination_size() };
+    let (size, kind) = unsafe { (*cx.raw_cx).destination_info() };
     let style_image_version = cx.images.images_version();
     HostReply::wire(&PrepareCxInfoReply {
         resources_handle,
         tile_handles,
         picked_tiles,
-        destination_size: (size.width, size.height),
+        destination: mln_plugin_abi::wire::WireSharedTargetInfo {
+            width: size.width,
+            height: size.height,
+            channel_type: from_channel_type(kind),
+        },
         style_image_version,
     })
 }

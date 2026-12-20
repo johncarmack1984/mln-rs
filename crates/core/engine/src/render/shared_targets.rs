@@ -1,6 +1,5 @@
-//! Shared targets: textures of the frame's size that extensions declare for
-//! the frames of a style ([`Router`]), which the draws of any layer, a
-//! built-in's too, can draw into instead of the map, and which layers read
+//! Shared targets: textures declared by the style, which layers can
+//! draw into instead of the map and other layers can read
 //! ([`PrepareCx::read_target`](crate::layer::PrepareCx::read_target)).
 //!
 //! Each frame draws a pass into each shared target that a layer draws into
@@ -31,7 +30,6 @@ use mln_gfx::gpu::{DepthStencilAttachment, Gpu, GpuError, StoreOp, TargetFormats
 use mln_gfx::types::TextureChannelDataType;
 use mln_gfx::{Rgba, Size};
 use mln_style::Style;
-use mln_style::collections::VecMap;
 
 use crate::draw::context::Context;
 use crate::draw::resources::{GpuTexture, Resources};
@@ -40,24 +38,6 @@ use crate::draw::target::Target;
 use crate::layer::render_layer::RenderLayer;
 use crate::log_target;
 use crate::render::paint_parameters::OpenPass;
-
-/// An extension's part in the frames of a style: it declares the frames'
-/// shared targets and routes layers' draws into them, from the style's
-/// values, such as its extension members
-/// ([`mln_style::member`]). An extension registers it with
-/// [`RegistryBuilder::add_router`](crate::RegistryBuilder::add_router).
-pub trait Router: Send + Sync {
-    /// Declares the shared targets of the frames of `style` and routes its
-    /// layers into them. The renderer asks again for each version of the
-    /// style it draws.
-    fn route(&self, style: &Style, routes: &mut Routes);
-}
-
-impl Router for &'static dyn Router {
-    fn route(&self, style: &Style, routes: &mut Routes) {
-        (**self).route(style, routes);
-    }
-}
 
 /// Computes a shared target's pixel size from the frame's device pixel
 /// `frame_size`, `pixel_ratio`, and optional `max_scale` cap (texels per
@@ -84,63 +64,32 @@ pub(crate) fn resolve_target_size(frame_size: Size, pixel_ratio: f32, max_scale:
     }
 }
 
-/// What the routers declare for the frames of a style: the shared targets,
-/// and the layers routed into them.
-#[derive(Default)]
-pub struct Routes {
-    targets: Vec<(Arc<str>, TextureChannelDataType, Option<f32>)>,
-    /// Each route by layer id, the last given for a layer.
-    routes: VecMap<Box<str>, Arc<str>>,
-}
-
-impl Routes {
-    /// Declares the shared target `name`, whose texture's channels are of
-    /// `kind`, at full device resolution. A second declaration of a name
-    /// changes nothing.
-    pub fn target(&mut self, name: &str, kind: TextureChannelDataType) {
-        self.target_with_max_scale(name, kind, None);
-    }
-
-    /// Declares the shared target `name`, whose texture's channels are of
-    /// `kind` and whose effective scale is optionally capped to `max_scale`
-    /// texels per logical pixel (`None` leaves it uncapped at native device
-    /// resolution). A second declaration of a name changes nothing.
-    pub fn target_with_max_scale(&mut self, name: &str, kind: TextureChannelDataType, max_scale: Option<f32>) {
-        let max_scale = max_scale.filter(|s| s.is_finite() && *s > 0.0);
-        if !self.targets.iter().any(|(declared, _, _)| **declared == *name) {
-            self.targets.push((Arc::from(name), kind, max_scale));
-        }
-    }
-
-    /// Routes the draws of the layer `layer` into the shared target `target`
-    /// instead of the map, in place of an earlier route of the layer.
-    pub fn route(&mut self, layer: &str, target: &str) {
-        self.routes.insert(Box::from(layer), Arc::from(target));
-    }
-}
-
-/// The routers' routes of a version of the style, by layer index.
+/// The destinations declared by a style, by layer index.
 #[derive(Default)]
 pub(crate) struct Routing {
     targets: Vec<(Arc<str>, TextureChannelDataType, Option<f32>)>,
     /// Each routed layer's index, with its target's index, or the name of a
-    /// target the routers didn't declare; in index order.
+    /// target the style didn't declare, in index order.
     routes: Vec<(usize, Result<usize, Arc<str>>)>,
 }
 
 impl Routing {
-    /// What `routers` route of `style`, mapping each style layer index to its
-    /// render layer index through `render_index`.
-    pub(crate) fn of(
-        routers: &[Arc<dyn Router>],
-        style: &Style,
-        render_index: impl Fn(usize) -> Option<usize>,
-    ) -> Routing {
-        let mut routes = Routes::default();
-        for router in routers {
-            router.route(style, &mut routes);
-        }
-        let Routes { targets, routes } = routes;
+    pub(crate) fn of(style: &Style, render_index: impl Fn(usize) -> Option<usize>) -> Routing {
+        use mln_style::targets::{DESTINATION, TARGETS};
+        let targets: Vec<_> = style
+            .members()
+            .get(&TARGETS)
+            .into_iter()
+            .flatten()
+            .map(|t| {
+                let kind = if t.high_precision {
+                    TextureChannelDataType::HalfFloat
+                } else {
+                    TextureChannelDataType::UnsignedByte
+                };
+                (Arc::clone(&t.id), kind, t.max_scale)
+            })
+            .collect();
         let target = |name: &Arc<str>| {
             targets.iter().position(|(declared, _, _)| declared == name).ok_or_else(|| Arc::clone(name))
         };
@@ -149,25 +98,25 @@ impl Routing {
             .layers()
             .enumerate()
             .filter_map(|(style_index, layer)| {
-                let to = routes.get(layer.id())?;
+                let to = layer.members().get(&DESTINATION)?;
                 Some((render_index(style_index)?, target(to)))
             })
             .collect();
         Routing { targets, routes }
     }
 
-    /// Whether the routers route nothing and declare no target.
+    /// Whether the style has no routes or targets.
     pub(crate) fn is_empty(&self) -> bool {
         self.targets.is_empty() && self.routes.is_empty()
     }
 
-    /// The route of the layer at `index`, if the routers route it.
+    /// The route of the layer at `index`, if any.
     fn route(&self, index: usize) -> Option<&Result<usize, Arc<str>>> {
         let at = self.routes.binary_search_by_key(&index, |(layer, _)| *layer).ok()?;
         Some(&self.routes[at].1)
     }
 
-    /// Whether the routers route the layer at `index`.
+    /// Whether the style routes the layer at `index`.
     pub(crate) fn routes(&self, index: usize) -> bool {
         self.route(index).is_some()
     }
@@ -372,7 +321,11 @@ impl SharedTargets {
     /// The resolved pixel dimensions and channel precision of the shared target
     /// `name`, without recording a read dependency.
     pub(crate) fn info(&self, name: &str) -> Option<(Size, TextureChannelDataType)> {
-        let entry = self.targets.get(self.index(name)?)?;
+        self.info_at(self.index(name)?)
+    }
+
+    pub(crate) fn info_at(&self, index: usize) -> Option<(Size, TextureChannelDataType)> {
+        let entry = self.targets.get(index)?;
         Some((entry.size, entry.kind))
     }
 

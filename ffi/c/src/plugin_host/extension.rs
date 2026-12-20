@@ -1,27 +1,23 @@
-//! Style extension members, compiled camera/zoom expressions, and shared-target
-//! routers (`HOST_OP_REGISTER_MEMBER`, `HOST_OP_REGISTER_ROUTER`,
-//! `HOST_OP_EXPR_COMPILE`, `HOST_OP_STYLE_VIEW_*`, `HOST_OP_ROUTES_*`).
+//! Style extension members, compiled camera/zoom expressions, and feature transforms.
 
 use std::any::Any;
 use std::sync::Arc;
 
 use mln_engine::layer::{
-    AuxRef, EmptyAuxBehavior, FeatureTransformer, Router, Routes, TransformContext, TransformEdits, TransformPlanner,
+    AuxRef, EmptyAuxBehavior, FeatureTransformer, TransformContext, TransformEdits, TransformPlanner,
 };
 use mln_engine::plugin::host::{
     EngineCompiledExpr, compile_property_value, eval_property_value, from_feature_type, from_identifier,
 };
-use mln_plugin_abi::json::{FeatureTransformDescJson, MemberDescJson, MemberPlaceJson, RouterDescJson};
-use mln_plugin_abi::pod::{
-    FeatureTransformPlanReqPod, FeatureTransformRunReqPod, MemberParseReqPod, RouterRouteReqPod,
-};
+use mln_plugin_abi::json::{FeatureTransformDescJson, MemberDescJson, MemberPlaceJson};
+use mln_plugin_abi::pod::{FeatureTransformPlanReqPod, FeatureTransformRunReqPod, MemberParseReqPod};
 use mln_plugin_abi::wire::{
     CompiledExprKind, CompiledExprValue, EvalCompiledExprReq, ExprCompileReq, MemberValueRef, NameReq,
-    OptionalMemberValueReply, RoutesRouteReq, RoutesTargetReq, StyleViewLayerInfo, StyleViewLayerMemberReq,
-    TransformBuilderReplaceGeometryReq, TransformCxInfoReply, TransformPlanAttachReq, U32Req, WireEmptyAux,
-    WireFeatureType, WireTransformAux, WireTransformFeatureInfo, WireVec2,
+    OptionalMemberValueReply, StyleViewLayerInfo, StyleViewLayerMemberReq, TransformBuilderReplaceGeometryReq,
+    TransformCxInfoReply, TransformPlanAttachReq, U32Req, WireEmptyAux, WireFeatureType, WireTransformAux,
+    WireTransformFeatureInfo, WireVec2,
 };
-use mln_plugin_abi::{GuestOp, decode_json, decode_json_or_default, decode_wire, pod};
+use mln_plugin_abi::{GuestOp, decode_json, decode_wire, pod};
 use mln_style::Style;
 use mln_style::color::Color;
 use mln_style::conversion::{Convertible, Error as ConversionError, value_to_json};
@@ -35,7 +31,6 @@ use mln_style::types::VisibilityType;
 
 use crate::error::Error;
 use crate::plugin_host::context::{borrow_evaluate_cx, borrow_evaluated_layer};
-use crate::plugin_host::resources::to_channel_type;
 use crate::plugin_host::{
     BorrowedEntry, CallScope, GLOBAL_HANDLES, GuestTarget, HandleOwner, HostReply, abi_error, from_color,
     from_overscaled_tile_id, lookup_borrowed, next_handle, parse_registration_target, plugin_error,
@@ -236,52 +231,11 @@ pub(crate) fn evaluated_layer_member(handle: u64, req: &[u8]) -> Result<HostRepl
     HostReply::wire(&OptionalMemberValueReply { value })
 }
 
-// Shared-target routers
-
-struct PluginTargetRouter {
-    registration_id: u64,
-    target: Arc<GuestTarget>,
-}
-
-impl Router for PluginTargetRouter {
-    fn route(&self, style: &Style, routes: &mut Routes) {
-        let scope = CallScope::enter();
-        let style_view = scope.register(BorrowedEntry::StyleView(core::ptr::from_ref(style)));
-        let routes_handle = scope.register(BorrowedEntry::Routes(core::ptr::from_mut(routes)));
-        let req = RouterRouteReqPod { style_view, routes: routes_handle }.to_bytes();
-        let _ = self.target.invoke_scoped(&scope, GuestOp::RouterRoute, self.registration_id, &req, &[]);
-        drop(scope);
-    }
-}
-
-pub(crate) fn register_router(owner: HandleOwner, req: &[u8], payload: &[u8]) -> Result<HostReply, Error> {
-    let _desc: RouterDescJson = decode_json_or_default(req).map_err(abi_error)?;
-    let registration_id = next_handle();
-    let target = parse_registration_target(owner, payload, registration_id, true)?;
-    with_registration(|_, _| Ok(()))?;
-    Ok(HostReply::reply(pod::encode_u64(registration_id).to_vec()).with_on_commit(move || {
-        with_registration(|_, staged| {
-            let router = Arc::new(PluginTargetRouter { registration_id, target: Arc::clone(&target) });
-            target.accept();
-            staged.stage_router(router, target);
-            Ok(())
-        })
-    }))
-}
-
 fn borrow_style_view<'a>(handle: u64) -> Result<&'a Style, Error> {
     match lookup_borrowed(handle) {
-        // SAFETY: borrowed handle is valid for the enclosing synchronous `RouterRoute` call.
+        // SAFETY: borrowed handle is valid for the enclosing synchronous feature transform planning call.
         Some(BorrowedEntry::StyleView(ptr)) => Ok(unsafe { &*ptr }),
         _ => Err(Error::invalid_argument(format!("invalid style_view handle {handle}"))),
-    }
-}
-
-fn borrow_routes<'a>(handle: u64) -> Result<&'a mut Routes, Error> {
-    match lookup_borrowed(handle) {
-        // SAFETY: borrowed handle is valid for the enclosing synchronous `RouterRoute` call.
-        Some(BorrowedEntry::Routes(ptr)) => Ok(unsafe { &mut *ptr }),
-        _ => Err(Error::invalid_argument(format!("invalid routes handle {handle}"))),
     }
 }
 
@@ -331,29 +285,6 @@ pub(crate) fn style_view_layer_member(handle: u64, req: &[u8]) -> Result<HostRep
         .and_then(|layer| layer.members().get_by_name::<HostMemberValue>(&name))
         .map(|v| MemberValueRef { registration_id: v.registration_id, value_handle: v.value_handle });
     HostReply::wire(&OptionalMemberValueReply { value })
-}
-
-pub(crate) fn routes_target(handle: u64, req: &[u8]) -> Result<HostReply, Error> {
-    let routes = borrow_routes(handle)?;
-    let RoutesTargetReq { name, channel_type, max_scale } = decode_wire(req).map_err(abi_error)?;
-    let kind = to_channel_type(channel_type);
-    if let Some(scale) = max_scale {
-        if !scale.is_finite() {
-            return Err(Error::invalid_argument("max_scale must be finite"));
-        }
-        let scale = if scale <= 0.0 { None } else { Some(scale) };
-        routes.target_with_max_scale(&name, kind, scale);
-    } else {
-        routes.target(&name, kind);
-    }
-    Ok(HostReply::empty())
-}
-
-pub(crate) fn routes_route(handle: u64, req: &[u8]) -> Result<HostReply, Error> {
-    let routes = borrow_routes(handle)?;
-    let RoutesRouteReq { layer_id, target_name } = decode_wire(req).map_err(abi_error)?;
-    routes.route(&layer_id, &target_name);
-    Ok(HostReply::empty())
 }
 
 // Feature transforms

@@ -7,5 +7,8 @@
 #[test]
 fn render_tests() {
     let (built, tmp) = (env!("CARGO_MANIFEST_DIR"), env!("CARGO_TARGET_TMPDIR"));
-    assert!(render_test::crate_tests_pass(built, tmp, "image_process_render_tests", 0, mln_image_process::register));
+    assert!(render_test::crate_tests_pass(built, tmp, "image_process_render_tests", 0, |builder| {
+        builder.enable_experimental_style();
+        mln_image_process::register(builder)
+    }));
 }

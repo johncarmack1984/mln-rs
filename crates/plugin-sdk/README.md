@@ -3,7 +3,7 @@
 Safe, host-agnostic Rust SDK for writing MapLibre layer, source, expression
 function, projection, and style extension plugins (`LayerPlugin`,
 `LayerInstance`, `SourcePlugin`, `ExpressionPlugin`, `ProjectionPlugin`,
-`StyleMember`, `TargetRouter`).
+`StyleMember`, `FeatureTransform`).
 
 A plugin crate written against `mln_plugin` has zero dependencies on
 `mln_engine`, `mln_style`, `mln_gfx`, or `mln_c`, and can be used either:

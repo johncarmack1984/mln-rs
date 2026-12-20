@@ -80,7 +80,7 @@ impl GuestReply {
 }
 
 /// Trait implemented by guest registration handlers (layer, expression,
-/// projection, style member, target router).
+/// projection, style member, feature transform).
 pub(crate) trait GuestRegistration: Send + Sync + 'static {
     fn invoke(&self, host: HostClient, op: GuestOp, handle: u64, request: &[u8], payload: &[u8]) -> Result<GuestReply>;
 }
@@ -848,7 +848,6 @@ mod imp {
             | GuestOp::ProjectionForward
             | GuestOp::ProjectionInverse
             | GuestOp::MemberParse
-            | GuestOp::RouterRoute
             | GuestOp::FeatureTransformPlan
             | GuestOp::FeatureTransformRun => {
                 let reg = WASM_STATE

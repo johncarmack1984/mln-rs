@@ -8,17 +8,19 @@ filters, color/coverage operations, procedural gradients/noise, and combinations
 with other targets, and draws the result over the map in its place, or into a
 target of its own.
 
-An app adds it to the registry it starts its context with
-(`mln_rs::Context::with_registry`):
+The host enables experimental style features to use core shared targets and
+registers this plugin for the image-process layer, its source and operations. It
+passes the registry to `mln_rs::Context::with_registry`.
 
 ```rust,ignore
 let mut builder = mln_rs::mln_engine::RegistryBuilder::new();
 mln_rs::mln_builtins::register_builtins(&mut builder)?;
+builder.enable_experimental_style();
 mln_image_process::register(&mut builder)?;
 let registry = builder.build();
 ```
 
-and a style draws a glow under its roads:
+This style draws a glow under its roads.
 
 ```json
 {
@@ -100,9 +102,10 @@ with at most one `ramp` and one `combine` target per pass).
 
 Without operations, a layer draws its source target as it is.
 
-A registry without this crate loads a style that uses it with a warning for each
-image-process layer, which it leaves out, and for each member, and draws the
-layers routed into targets on the map.
+With experimental features disabled, the renderer warns and skips target
+declarations and destinations when loading a style. Layers draw on the map. With
+the flag enabled, the renderer honors destinations even without this plugin. A
+missing plugin leaves out the image-process layers that read them.
 
 Its code is under the root license ([LICENSE.md](LICENSE.md)).
 

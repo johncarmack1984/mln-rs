@@ -19,8 +19,8 @@ use std::sync::mpsc;
 use mln_plugin::backend::TileRequestBackend;
 use mln_plugin::{
     CanonicalTileId, CrsBounds, CrsPoint, Error, ExpressionPlugin, LatLngBounds, LayerPlugin, ProjectionPlugin,
-    RasterEncoding, Result, SourceKindOptions, SourcePlugin, Status, StyleMember, TargetRouter, TileCancelInfo,
-    TileFetchInfo, TileNecessity, TileRequest, TileResponse, TileScheme, TileTimes,
+    RasterEncoding, Result, SourceKindOptions, SourcePlugin, Status, StyleMember, TileCancelInfo, TileFetchInfo,
+    TileNecessity, TileRequest, TileResponse, TileScheme, TileTimes,
 };
 use mln_plugin_c::PluginRegistrar;
 use mln_plugin_c::abi::raw::{
@@ -550,6 +550,10 @@ mod c_abi {
     }
 
     unsafe extern "C" {
+        pub fn mln_registry_builder_enable_experimental_style(
+            builder: mln_registry_builder,
+            out_diagnostic: *mut Diagnostic,
+        ) -> RawStatus;
         pub fn mln_registry_builder_create(
             include_builtins: bool,
             out_builder: *mut mln_registry_builder,
@@ -783,6 +787,13 @@ impl RegistryBuilder {
         Ok(Self { raw })
     }
 
+    pub fn enable_experimental_style(&mut self) -> Result<()> {
+        let mut diag = new_diag();
+        // SAFETY: the builder and diagnostic are live for the call.
+        let st = unsafe { c_abi::mln_registry_builder_enable_experimental_style(self.raw, &raw mut diag) };
+        check_status(st, &diag)
+    }
+
     pub const fn raw(&self) -> c_abi::mln_registry_builder {
         self.raw
     }
@@ -864,13 +875,6 @@ impl RegistryBuilder {
     pub fn register_member<M: StyleMember>(&mut self, member: M) -> Result<&mut Self> {
         self.load_plugin(move |reg| {
             reg.register_member(member)?;
-            Ok(())
-        })
-    }
-
-    pub fn register_router<R: TargetRouter>(&mut self, router: R) -> Result<&mut Self> {
-        self.load_plugin(move |reg| {
-            reg.register_router(router)?;
             Ok(())
         })
     }

@@ -1,7 +1,6 @@
 //! The registrations that a runtime, its renderers and its tile workers
 //! share: the expression functions, the layer types, the source types, the
-//! extension members, the routers of layers into shared targets and the
-//! projections.
+//! extension members, feature transforms and projections.
 //!
 //! An app fills a [`RegistryBuilder`] by explicit calls, `mln_builtins`'s
 //! `register_builtins` first, and builds the [`Registry`] once. Tile workers
@@ -24,7 +23,6 @@ use crate::layer::layer_type::{ErasedLayerType, entry};
 use crate::layer::render_layer::Layer;
 use crate::layer::tile_input::input::Find;
 use crate::placement::{DynamicPlacement, ErasedPlacement, Placement, participant};
-use crate::render::shared_targets::Router;
 use crate::source::SourceType;
 use crate::source::erased::{self, ErasedSourceType};
 
@@ -53,7 +51,6 @@ pub struct RegistryBuilder {
     placing_types: VecMap<Arc<str>, PlacementFactory>,
     source_types: VecMap<Arc<str>, Arc<dyn ErasedSourceType>>,
     members: Vec<Arc<dyn ErasedMember>>,
-    routers: Vec<Arc<dyn Router>>,
     feature_transforms: Vec<Arc<dyn FeatureTransformer>>,
     projections: VecMap<String, MapProjection>,
 }
@@ -67,7 +64,6 @@ impl std::fmt::Debug for RegistryBuilder {
             .field("placing_types", &self.placing_types.keys().collect::<Vec<_>>())
             .field("source_types", &self.source_types.keys().collect::<Vec<_>>())
             .field("members", &self.members.iter().map(|member| member.name()).collect::<Vec<_>>())
-            .field("routers", &self.routers.len())
             .field(
                 "feature_transforms",
                 &self.feature_transforms.iter().map(|transform| transform.name()).collect::<Vec<_>>(),
@@ -216,7 +212,8 @@ impl RegistryBuilder {
     /// Whether an extension member with `place` and `name` has already been registered.
     #[must_use]
     pub fn has_member(&self, place: Place, name: &str) -> bool {
-        self.members.iter().any(|added| added.place() == place && added.name() == name)
+        mln_style::targets::member(place, name).is_some()
+            || self.members.iter().any(|added| added.place() == place && added.name() == name)
     }
 
     /// Adds the extension member `member`, which gives the style's members
@@ -230,8 +227,7 @@ impl RegistryBuilder {
     /// Adds a dynamically constructed extension member. Fails for a place and
     /// name that an earlier member took.
     pub fn add_erased_member(&mut self, member: Arc<dyn ErasedMember>) -> Result<(), RegisterError> {
-        let taken = |added: &Arc<dyn ErasedMember>| added.place() == member.place() && added.name() == member.name();
-        if self.members.iter().any(taken) {
+        if self.has_member(member.place(), member.name()) {
             let place = match member.place() {
                 Place::Root => "root",
                 Place::Layer => "layer",
@@ -246,24 +242,6 @@ impl RegistryBuilder {
     pub fn add_member_plugin<M: mln_plugin::StyleMember>(&mut self, member: M) -> mln_plugin::Result<()> {
         let erased = crate::plugin::build_member_plugin(member)?;
         self.add_erased_member(erased).map_err(|err| mln_plugin::Error::already_exists(err.to_string()))
-    }
-
-    /// Adds `router`, which declares the shared targets of the frames of
-    /// each version of a style and routes its layers' draws into them. The
-    /// routers route in the order they were added: of two routes of a
-    /// layer, the later stands.
-    pub fn add_router(&mut self, router: &'static dyn Router) {
-        self.add_arc_router(Arc::new(router));
-    }
-
-    /// Adds a dynamically constructed [`Router`].
-    pub fn add_arc_router(&mut self, router: Arc<dyn Router>) {
-        self.routers.push(router);
-    }
-
-    /// Registers an [`mln_plugin::TargetRouter`] directly in-process.
-    pub fn add_router_plugin<R: mln_plugin::TargetRouter>(&mut self, router: R) {
-        self.add_arc_router(crate::plugin::build_router_plugin(router));
     }
 
     /// Whether a feature transform named `name` has already been registered.
@@ -325,7 +303,6 @@ impl RegistryBuilder {
             placing_types,
             source_types,
             members,
-            routers,
             feature_transforms,
             projections,
         } = self;
@@ -337,7 +314,6 @@ impl RegistryBuilder {
             placing_types,
             source_types,
             members,
-            routers,
             feature_transforms,
             projections,
         )
@@ -381,11 +357,6 @@ impl mln_plugin::PluginRegistrar for RegistryBuilder {
         RegistryBuilder::add_member_plugin(self, member)
     }
 
-    fn add_router_plugin<R: mln_plugin::TargetRouter>(&mut self, router: R) -> mln_plugin::Result<()> {
-        RegistryBuilder::add_router_plugin(self, router);
-        Ok(())
-    }
-
     fn add_feature_transform_plugin<T: mln_plugin::FeatureTransform>(
         &mut self,
         transform: T,
@@ -420,7 +391,6 @@ pub struct Registry {
     layer_types: VecMap<Arc<str>, Arc<dyn ErasedLayerType>>,
     placing_types: VecMap<Arc<str>, PlacementFactory>,
     source_types: VecMap<Arc<str>, Arc<dyn ErasedSourceType>>,
-    routers: Vec<Arc<dyn Router>>,
     feature_transforms: Vec<Arc<dyn FeatureTransformer>>,
 }
 
@@ -439,7 +409,6 @@ impl Registry {
         placing_types: VecMap<Arc<str>, PlacementFactory>,
         source_types: VecMap<Arc<str>, Arc<dyn ErasedSourceType>>,
         members: Vec<Arc<dyn ErasedMember>>,
-        routers: Vec<Arc<dyn Router>>,
         feature_transforms: Vec<Arc<dyn FeatureTransformer>>,
         projections: impl IntoIterator<Item = MapProjection>,
     ) -> Arc<Registry> {
@@ -449,14 +418,7 @@ impl Registry {
         if experimental_style {
             style.enable_experimental_style();
         }
-        Arc::new(Registry {
-            style: Arc::new(style),
-            layer_types,
-            placing_types,
-            source_types,
-            routers,
-            feature_transforms,
-        })
+        Arc::new(Registry { style: Arc::new(style), layer_types, placing_types, source_types, feature_transforms })
     }
 
     #[must_use]
@@ -478,11 +440,6 @@ impl Registry {
     /// order they registered.
     pub(crate) fn placing_types(&self) -> impl Iterator<Item = PlacementFactory> + '_ {
         self.placing_types.values().cloned()
-    }
-
-    /// The routers, in the order they were added.
-    pub(crate) fn routers(&self) -> &[Arc<dyn Router>] {
-        &self.routers
     }
 
     /// The feature transforms, in the order they were added.
@@ -523,6 +480,13 @@ mod tests {
     use mln_style::crs::{CrsBounds, CrsLatLng, CrsPoint, DistanceMetric, TileMatrixSet};
 
     use super::*;
+
+    #[test]
+    fn shared_target_names_are_reserved_even_without_experimental_style() {
+        let mut builder = RegistryBuilder::new();
+        assert!(builder.add_member(&mln_style::targets::TARGETS).is_err());
+        assert!(builder.add_member(&mln_style::targets::DESTINATION).is_err());
+    }
 
     #[test]
     fn a_layer_type_registers_once() {

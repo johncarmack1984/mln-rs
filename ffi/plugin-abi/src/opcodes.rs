@@ -9,7 +9,6 @@ pub enum HostOp {
     RegisterExpression = 0x0002,
     RegisterProjection = 0x0003,
     RegisterMember = 0x0004,
-    RegisterRouter = 0x0005,
     RegisterFeatureTransform = 0x0006,
     ClockNowNs = 0x0010,
 
@@ -156,15 +155,13 @@ pub enum HostOp {
     FrameQueryCxPushFeatureJson = 0x0A13,
     FrameQueryCxPushPointFeature = 0x0A14,
 
-    // 0x0B00: Style extensions (ExprCompileCx, StyleView, Routes & FeatureTransform)
+    // 0x0B00: Style extensions (ExprCompileCx, StyleView & FeatureTransform)
     ExprCompile = 0x0B01,
     CompiledExprRelease = 0x0B02,
     StyleViewLayers = 0x0B10,
     StyleViewRootMember = 0x0B11,
     StyleViewLayerMember = 0x0B12,
     StyleViewLayerInfos = 0x0B13,
-    RoutesTarget = 0x0B20,
-    RoutesRoute = 0x0B21,
     TransformPlanAttach = 0x0B30,
     TransformCxInfo = 0x0B40,
     TransformCxLoadFeature = 0x0B41,
@@ -188,7 +185,6 @@ impl HostOp {
             0x0002 => Some(Self::RegisterExpression),
             0x0003 => Some(Self::RegisterProjection),
             0x0004 => Some(Self::RegisterMember),
-            0x0005 => Some(Self::RegisterRouter),
             0x0006 => Some(Self::RegisterFeatureTransform),
             0x0010 => Some(Self::ClockNowNs),
 
@@ -331,8 +327,6 @@ impl HostOp {
             0x0B11 => Some(Self::StyleViewRootMember),
             0x0B12 => Some(Self::StyleViewLayerMember),
             0x0B13 => Some(Self::StyleViewLayerInfos),
-            0x0B20 => Some(Self::RoutesTarget),
-            0x0B21 => Some(Self::RoutesRoute),
             0x0B30 => Some(Self::TransformPlanAttach),
             0x0B40 => Some(Self::TransformCxInfo),
             0x0B41 => Some(Self::TransformCxLoadFeature),
@@ -378,10 +372,9 @@ pub enum GuestOp {
     ProjectionForward = 0x0301,
     ProjectionInverse = 0x0302,
 
-    // 0x0400: StyleMember, TargetRouter & FeatureTransform
+    // 0x0400: StyleMember & FeatureTransform
     MemberParse = 0x0401,
     MemberDestroyValue = 0x0402,
-    RouterRoute = 0x0403,
     FeatureTransformPlan = 0x0404,
     FeatureTransformRun = 0x0405,
 }
@@ -420,7 +413,6 @@ impl GuestOp {
 
             0x0401 => Some(Self::MemberParse),
             0x0402 => Some(Self::MemberDestroyValue),
-            0x0403 => Some(Self::RouterRoute),
             0x0404 => Some(Self::FeatureTransformPlan),
             0x0405 => Some(Self::FeatureTransformRun),
 

@@ -747,7 +747,7 @@ pub struct PrepareCxInfoReply {
     pub resources_handle: u64,
     pub tile_handles: Vec<u64>,
     pub picked_tiles: Vec<WireTileId>,
-    pub destination_size: (u32, u32),
+    pub destination: WireSharedTargetInfo,
     pub style_image_version: u64,
 }
 
@@ -1005,7 +1005,7 @@ pub struct GroundVisibilityReq {
     pub elevation_m: f64,
 }
 
-// Style extensions (ExprCompileCx, StyleView & Routes)
+// Style extensions (ExprCompileCx, StyleView)
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Wire)]
 pub enum CompiledExprKind {
@@ -1025,21 +1025,6 @@ pub struct ExprCompileReq {
 pub struct StyleViewLayerMemberReq {
     pub layer_index: u32,
     pub name: String,
-}
-
-/// `HOST_OP_ROUTES_TARGET`.
-#[derive(Clone, Debug, PartialEq, Wire)]
-pub struct RoutesTargetReq {
-    pub name: String,
-    pub channel_type: WireTextureChannelType,
-    pub max_scale: Option<f32>,
-}
-
-/// `HOST_OP_ROUTES_ROUTE`.
-#[derive(Clone, Debug, PartialEq, Eq, Wire)]
-pub struct RoutesRouteReq {
-    pub layer_id: String,
-    pub target_name: String,
 }
 
 /// Per-layer metadata returned by `HOST_OP_STYLE_VIEW_LAYER_INFOS`.

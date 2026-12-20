@@ -636,9 +636,8 @@ impl<'a, L: Layer> PrepareCx<'a, '_, L> {
         self.has_clip_occluders
     }
 
-    /// The texture of the frame's shared target `name`
-    /// ([`Router`](crate::layer::Router)), which the layer's
-    /// draws sample: its texel at `(x, y)` is what the layers routed into it
+    /// The texture of the frame's shared target `name`. Its texel at
+    /// `(x, y)` is what the layers routed into it
     /// drew at the frame's device pixel `(x, y)`; the read orders the
     /// target's pass before the layer's draws. A layer reads the targets only
     /// in the map's frame, for its draws over the map: `None` in a drape,
@@ -809,8 +808,7 @@ pub trait Layer: Sized + 'static {
     const VOLUME: bool = false;
 
     /// Whether the frame's draws of the layer can draw into a shared target
-    /// instead of the map
-    /// ([`Router`](crate::layer::Router)): not those of 3D geometry.
+    /// instead of the map. 3D geometry draws only on the map.
     const ROUTES: bool = !Self::VOLUME;
 
     /// Whether a layer of a type without a source draws tiles it picks in

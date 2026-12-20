@@ -6,7 +6,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use glam::Vec2 as GlamVec2;
-use mln_gfx::Size;
 use mln_plugin::backend::{
     DrawGroupBackend, DrawsBackend, EvaluateCxBackend, FrameBackend, PaintResourcesBackend, PrepareCxMutBackend,
     PrepareCxReadBackend, TileBackend, TileGeometryBackend, UpdateCxMutBackend, UpdateCxReadBackend, ViewBackend,
@@ -600,7 +599,7 @@ impl UpdateCxMutBackend for EngineUpdateCxRw<'_, '_, '_> {
 pub(super) struct EnginePrepareCxRo<'a, 't> {
     pub(super) tiles: Vec<EngineTile<'t>>,
     pub(super) picked: &'a [OverscaledTileID],
-    pub(super) destination_size: Size,
+    pub(super) destination: SharedTargetInfo,
     pub(super) paint_resources: &'a PaintResources,
     pub(super) images: &'a ImageStore,
 }
@@ -624,8 +623,8 @@ impl PrepareCxReadBackend for EnginePrepareCxRo<'_, '_> {
         self.picked.iter().copied().map(from_overscaled_tile_id).collect()
     }
 
-    fn destination_size(&self) -> (u32, u32) {
-        (self.destination_size.width, self.destination_size.height)
+    fn destination_info(&self) -> SharedTargetInfo {
+        self.destination
     }
 
     fn style_image_version(&self) -> u64 {

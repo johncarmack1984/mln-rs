@@ -10,9 +10,7 @@ use mln_plugin::{
     VertexAttribute, VertexBinding,
 };
 
-use crate::members::{
-    DESTINATION_MEMBER, GradientKind, NoiseAnchor, OPERATIONS_MEMBER, Operation, Operations, SOURCE_MEMBER, TargetName,
-};
+use crate::members::{GradientKind, NoiseAnchor, OPERATIONS_MEMBER, Operation, Operations, SOURCE_MEMBER, TargetName};
 use crate::plan::{EvaluatedGradient, EvaluatedOperation, FrameParams, OriginalInput, Size, plan, unproject_plane};
 use crate::program::create_program;
 
@@ -82,7 +80,6 @@ pub struct ImageProcessInstance {
     program: Program,
     slots: PassInputs<TextureSlot>,
     source: Option<Arc<str>>,
-    destination: Option<Arc<str>>,
     operations: Vec<EvaluatedOperation>,
     origin_time_ns: Option<i64>,
     white: Option<Texture>,
@@ -121,7 +118,6 @@ impl LayerPlugin for ImageProcessPlugin {
             program,
             slots,
             source: None,
-            destination: None,
             operations: Vec::new(),
             origin_time_ns: None,
             white: None,
@@ -137,7 +133,6 @@ impl LayerInstance for ImageProcessInstance {
     fn evaluate(&mut self, cx: EvaluateCx<'_>) -> Evaluation {
         let evaluated = cx.evaluated();
         self.source = evaluated.member::<TargetName>(SOURCE_MEMBER).map(|TargetName(name)| Arc::clone(name));
-        self.destination = evaluated.member::<TargetName>(DESTINATION_MEMBER).map(|TargetName(name)| Arc::clone(name));
         self.operations.clear();
         let zero = Vec2::new(0.0, 0.0);
         let mut animated = false;
@@ -240,14 +235,13 @@ impl LayerInstance for ImageProcessInstance {
         let ratio = if info.pixel_ratio > 0.0 { info.pixel_ratio } else { 1.0 };
         let logical = [(frame.width as f32 / ratio).max(1.0), (frame.height as f32 / ratio).max(1.0)];
         let logical_size = Size::new(logical[0].ceil().max(1.0) as u32, logical[1].ceil().max(1.0) as u32);
-        let (dest_w, dest_h) = cx.destination_size();
-        let dest_size = Size::new(dest_w.max(1), dest_h.max(1));
+        let destination = cx.destination_info();
+        let dest_size = Size::new(destination.width.max(1), destination.height.max(1));
         let source_info = self.source.as_deref().and_then(|s| cx.shared_target_info(s));
-        let dest_info = self.destination.as_deref().and_then(|d| cx.shared_target_info(d));
         let source_size = source_info.map_or(dest_size, |t| Size::new(t.width.max(1), t.height.max(1)));
         let is_high = |ch: TextureChannelType| ch != TextureChannelType::UnsignedByte;
         let high_precision = source_info.is_some_and(|t| is_high(t.channel_type))
-            || dest_info.is_some_and(|t| is_high(t.channel_type))
+            || is_high(destination.channel_type)
             || self.operations.iter().any(|op| {
                 matches!(
                     op,

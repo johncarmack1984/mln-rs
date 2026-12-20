@@ -1,21 +1,10 @@
-//! The crate's style extension members, the values they parse to, and the
-//! router that turns them into the frames' shared targets and the layers'
-//! routes.
+//! The crate's style extension members and their parsed values.
 
 use std::any::Any;
 use std::sync::Arc;
 
-use mln_plugin::{
-    Color, CompiledExpr, Error, ExprCompileCx, MemberPlace, Result, Routes, StyleMember, StyleView, TargetRouter,
-    TextureChannelType, Vec2,
-};
+use mln_plugin::{Color, CompiledExpr, Error, ExprCompileCx, MemberPlace, Result, StyleMember, Vec2};
 use serde_json::Value;
-
-/// The style's root `org.maplibre:targets` member name.
-pub(crate) const TARGETS_MEMBER: &str = "org.maplibre:targets";
-
-/// A layer's `org.maplibre:destination-target` member name.
-pub(crate) const DESTINATION_MEMBER: &str = "org.maplibre:destination-target";
 
 /// An image-process layer's `org.maplibre:source-target` member name.
 pub(crate) const SOURCE_MEMBER: &str = "org.maplibre:source-target";
@@ -26,19 +15,7 @@ pub(crate) const OPERATIONS_MEMBER: &str = "org.maplibre:operations";
 /// The most stops a `ramp` operation accepts.
 pub(crate) const MAX_RAMP_STOPS: usize = 8;
 
-/// One declared shared target in `org.maplibre:targets`.
-#[derive(Debug, PartialEq)]
-pub(crate) struct TargetDecl {
-    pub(crate) id: Arc<str>,
-    pub(crate) precision: TextureChannelType,
-    pub(crate) max_scale: Option<f32>,
-}
-
-/// The shared targets the style declares, in its order.
-#[derive(Debug, PartialEq)]
-pub(crate) struct Targets(pub(crate) Vec<TargetDecl>);
-
-/// The name of a shared target that a layer draws into or reads.
+/// The name of a shared target that a layer reads.
 #[derive(Debug, PartialEq)]
 pub(crate) struct TargetName(pub(crate) Arc<str>);
 
@@ -150,40 +127,6 @@ const COMBINES: [(&str, Combine); 6] = [
     ("under", Combine::Under),
 ];
 
-pub(crate) struct TargetsMember;
-
-impl StyleMember for TargetsMember {
-    fn name(&self) -> &str {
-        TARGETS_MEMBER
-    }
-
-    fn place(&self) -> MemberPlace {
-        MemberPlace::Root
-    }
-
-    fn parse(&self, json: &str, _cx: &mut ExprCompileCx<'_>) -> Result<Box<dyn Any + Send + Sync>> {
-        let value = parse_json(json)?;
-        Ok(Box::new(parse_targets(&value)?))
-    }
-}
-
-pub(crate) struct DestinationMember;
-
-impl StyleMember for DestinationMember {
-    fn name(&self) -> &str {
-        DESTINATION_MEMBER
-    }
-
-    fn place(&self) -> MemberPlace {
-        MemberPlace::Layer
-    }
-
-    fn parse(&self, json: &str, _cx: &mut ExprCompileCx<'_>) -> Result<Box<dyn Any + Send + Sync>> {
-        let value = parse_json(json)?;
-        Ok(Box::new(TargetName(name(&value)?)))
-    }
-}
-
 pub(crate) struct SourceMember;
 
 impl StyleMember for SourceMember {
@@ -218,27 +161,6 @@ impl StyleMember for OperationsMember {
     }
 }
 
-/// The router of the crate's members: the style's targets, and each layer
-/// with a destination routed into it.
-pub(crate) struct ImageProcessRouter;
-
-impl TargetRouter for ImageProcessRouter {
-    fn route(&self, style: &StyleView<'_>, routes: &mut Routes<'_>) {
-        if let Some(targets) = style.root_member::<Targets>(TARGETS_MEMBER) {
-            for target in &targets.0 {
-                let _ = routes.target_with_max_scale(&target.id, target.precision, target.max_scale);
-            }
-        }
-        for index in 0..style.layer_count() {
-            if let (Some(id), Some(TargetName(to))) =
-                (style.layer_id(index), style.layer_member::<TargetName>(index, DESTINATION_MEMBER))
-            {
-                let _ = routes.route(id, to);
-            }
-        }
-    }
-}
-
 fn parse_json(json: &str) -> Result<Value> {
     serde_json::from_str(json).map_err(|err| Error::invalid_argument(format!("invalid JSON: {err}")))
 }
@@ -265,43 +187,6 @@ fn array<T>(value: &Value, of: &str, mut element: impl FnMut(&Value) -> Result<T
     };
     let at = |i: usize| move |error: Error| Error::invalid_argument(format!("[{i}]: {}", error.message));
     items.iter().enumerate().map(|(i, item)| element(item).map_err(at(i))).collect()
-}
-
-fn parse_targets(value: &Value) -> Result<Targets> {
-    let mut names: Vec<Arc<str>> = Vec::new();
-    let targets = array(value, "targets", |target| {
-        let Some(object) = target.as_object() else {
-            return Err(Error::invalid_argument("expected a target"));
-        };
-        only(object, &["id", "precision", "max-scale"])?;
-        let id = object.get("id").ok_or_else(|| Error::invalid_argument("expected an id"))?;
-        let id = name(id)?;
-        if names.contains(&id) {
-            return Err(Error::invalid_argument(format!("a second target \"{id}\"")));
-        }
-        names.push(Arc::clone(&id));
-        let precision = match object.get("precision") {
-            None | Some(Value::Null) => TextureChannelType::UnsignedByte,
-            Some(Value::String(precision)) if precision == "standard" => TextureChannelType::UnsignedByte,
-            Some(Value::String(precision)) if precision == "high" => TextureChannelType::HalfFloat,
-            Some(_) => return Err(Error::invalid_argument("expected a precision of \"standard\" or \"high\"")),
-        };
-        let max_scale = match object.get("max-scale") {
-            None | Some(Value::Null) => None,
-            Some(Value::Number(n)) => {
-                let cap = n.as_f64().unwrap_or(f64::NAN) as f32;
-                if !cap.is_finite() || cap < 0.125 {
-                    return Err(Error::invalid_argument("expected a max-scale number of at least 0.125"));
-                }
-                Some(cap)
-            }
-            Some(_) => {
-                return Err(Error::invalid_argument("expected a max-scale number of at least 0.125"));
-            }
-        };
-        Ok(TargetDecl { id, precision, max_scale })
-    })?;
-    Ok(Targets(targets))
 }
 
 fn parse_operations(value: &Value, cx: &mut ExprCompileCx<'_>) -> Result<Operations> {
@@ -603,15 +488,22 @@ mod tests {
         Style::from_json(builder.build().style(), &json).unwrap()
     }
 
-    const PROCESS: &str = r#"{"id":"process","type":"org.maplibre.image-process"}"#;
-
-    /// The message of the error of setting the root member `name` to `json`.
-    #[track_caller]
-    fn root_refusal(name: &str, json: &str) -> String {
-        let error = style("").set_root_property_json(name, json).unwrap_err();
-        assert_eq!(ErrorKind::InvalidArgument, error.kind, "{}", error.message);
-        error.message
+    #[test]
+    fn registering_the_plugin_does_not_enable_shared_targets() {
+        let mut style = style(PROCESS);
+        assert!(
+            style.set_root_property_json("org.maplibre:targets", "[]").unwrap_err().message.contains("experimental")
+        );
+        assert!(
+            style
+                .set_layer_property_json("process", "org.maplibre:destination-target", r#""t""#)
+                .unwrap_err()
+                .message
+                .contains("experimental")
+        );
     }
+
+    const PROCESS: &str = r#"{"id":"process","type":"org.maplibre.image-process"}"#;
 
     /// The message of the error of setting an image-process layer's member
     /// `name` to `json`.
@@ -628,33 +520,7 @@ mod tests {
     }
 
     #[test]
-    fn the_targets_refuse_what_isnt_a_list_of_distinct_targets() {
-        let targets = TARGETS_MEMBER;
-        assert_refused(&root_refusal(targets, r#"{"id":"a"}"#), "expected an array of targets");
-        assert_refused(&root_refusal(targets, r#"["a"]"#), "[0]: expected a target");
-        assert_refused(&root_refusal(targets, r#"[{"precision":"high"}]"#), "[0]: expected an id");
-        assert_refused(&root_refusal(targets, r#"[{"id":1}]"#), "[0]: expected a target's id");
-        assert_refused(&root_refusal(targets, r#"[{"id":"a","size":2}]"#), r#"[0]: no member "size""#);
-        assert_refused(&root_refusal(targets, r#"[{"id":"a"},{"id":"a"}]"#), r#"[1]: a second target "a""#);
-        let precision = root_refusal(targets, r#"[{"id":"a","precision":"low"}]"#);
-        assert_refused(&precision, r#"[0]: expected a precision of "standard" or "high""#);
-        let bad_scale_member = root_refusal(targets, r#"[{"id":"a","scale":1}]"#);
-        assert_refused(&bad_scale_member, r#"[0]: no member "scale""#);
-        let bad_scale_str = root_refusal(targets, r#"[{"id":"a","max-scale":"device"}]"#);
-        assert_refused(&bad_scale_str, r"[0]: expected a max-scale number of at least 0.125");
-        let bad_scale_low = root_refusal(targets, r#"[{"id":"a","max-scale":0.1}]"#);
-        assert_refused(&bad_scale_low, r"[0]: expected a max-scale number of at least 0.125");
-        let bad_scale_zero = root_refusal(targets, r#"[{"id":"a","max-scale":0}]"#);
-        assert_refused(&bad_scale_zero, r"[0]: expected a max-scale number of at least 0.125");
-        let bad_scale_neg = root_refusal(targets, r#"[{"id":"a","max-scale":-1}]"#);
-        assert_refused(&bad_scale_neg, r"[0]: expected a max-scale number of at least 0.125");
-        let bad_scale_inf = root_refusal(targets, r#"[{"id":"a","max-scale":1e40}]"#);
-        assert_refused(&bad_scale_inf, r"[0]: expected a max-scale number of at least 0.125");
-    }
-
-    #[test]
     fn the_target_names_refuse_what_isnt_a_name() {
-        assert_refused(&layer_refusal(DESTINATION_MEMBER, "1"), "expected a target's id");
         assert_refused(&layer_refusal(SOURCE_MEMBER, r#"["a"]"#), "expected a target's id");
     }
 
@@ -760,26 +626,15 @@ mod tests {
 
     #[test]
     fn a_style_writes_back_the_members_it_parsed() {
-        let targets =
-            r#"[{"id":"shapes"},{"id":"soft","max-scale":0.5,"precision":"high"},{"id":"capped","max-scale":1}]"#;
         // In the order the style writes members out: by name.
         let operations = r##"[{"size":{"stops":[[0,1],[10,4]]},"type":"blur"},{"type":"threshold"},{"color":"#108880","type":"color"},{"type":"opacity","value":0.5},{"mode":"over","target":"shapes","type":"combine"}]"##;
         let process = format!(
-            r#"{{"id":"process","org.maplibre:destination-target":"soft","org.maplibre:operations":{operations},"org.maplibre:source-target":"shapes","type":"org.maplibre.image-process"}}"#
+            r#"{{"id":"process","org.maplibre:operations":{operations},"org.maplibre:source-target":"shapes","type":"org.maplibre.image-process"}}"#
         );
-        let mut style = style(&process);
-        style.set_root_property_json(TARGETS_MEMBER, targets).unwrap();
-        assert_eq!(Some(targets.to_owned()), style.root_property_json(TARGETS_MEMBER).unwrap());
+        let style = style(&process);
         let layer = style.layer_json("process").unwrap();
         assert_eq!(process, layer);
 
-        let members = style.members();
-        let declared = [
-            TargetDecl { id: "shapes".into(), precision: TextureChannelType::UnsignedByte, max_scale: None },
-            TargetDecl { id: "soft".into(), precision: TextureChannelType::HalfFloat, max_scale: Some(0.5) },
-            TargetDecl { id: "capped".into(), precision: TextureChannelType::UnsignedByte, max_scale: Some(1.0) },
-        ];
-        assert_eq!(Some(&Targets(declared.into())), members.get_by_name::<Targets>(TARGETS_MEMBER));
         // A layer's JSON adds back as the same layer.
         let mut copy = self::style("");
         copy.add_layer_json(&layer, None).unwrap();
