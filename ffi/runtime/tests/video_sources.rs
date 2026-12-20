@@ -7,7 +7,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-#[cfg(all(target_os = "macos", feature = "metal"))]
+#[cfg(any(all(target_os = "macos", feature = "metal"), windows))]
 use mln_engine::video::GpuFrame;
 use mln_engine::video::{
     CpuPlane, OpenRequest, VideoFrame, VideoPixels, VideoPlayer, VideoPlayers, YuvColor, YuvMatrix, YuvRange,
@@ -672,5 +672,226 @@ mod pixel_buffers {
             .zip(expected)
             .all(|(actual, expected)| actual.iter().zip(expected).all(|(a, e)| a.abs_diff(e) <= 3));
         assert!(matches, "BGRA CVPixelBuffer: {colors:?}, expected {expected:?}");
+    }
+}
+
+/// Frames in D3D11 textures that the frame shares through an NT handle, as
+/// a Media Foundation player sends them, which the D3D12 backend imports and
+/// the others refuse.
+#[cfg(windows)]
+mod d3d11 {
+    #![expect(unsafe_code, reason = "the frames' textures are made through the windows crate's D3D11")]
+
+    use std::os::windows::io::{FromRawHandle as _, OwnedHandle};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use mln_engine::video::PlaneLayout;
+    use mln_runtime::BackendType;
+    use windows::Win32::Foundation::{HMODULE, LUID};
+    use windows::Win32::Graphics::Direct3D::{
+        D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_WARP,
+    };
+    use windows::Win32::Graphics::Direct3D11::{
+        D3D11_BIND_SHADER_RESOURCE, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_QUERY_DESC, D3D11_QUERY_EVENT,
+        D3D11_RESOURCE_MISC_SHARED, D3D11_RESOURCE_MISC_SHARED_NTHANDLE, D3D11_SDK_VERSION, D3D11_SUBRESOURCE_DATA,
+        D3D11_TEXTURE2D_DESC, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Query, ID3D11Texture2D,
+    };
+    use windows::Win32::Graphics::Dxgi::Common::{
+        DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC,
+    };
+    use windows::Win32::Graphics::Dxgi::{
+        CreateDXGIFactory1, DXGI_SHARED_RESOURCE_READ, DXGI_SHARED_RESOURCE_WRITE, IDXGIAdapter, IDXGIFactory4,
+        IDXGIResource1,
+    };
+    use windows::core::{BOOL, Interface as _};
+
+    use super::*;
+
+    fn try_create_d3d11_device(
+        adapter: Option<&IDXGIAdapter>,
+        driver: D3D_DRIVER_TYPE,
+    ) -> windows::core::Result<(ID3D11Device, ID3D11DeviceContext)> {
+        let (mut device, mut context) = (None, None);
+        // SAFETY: the call fills the device and its context.
+        unsafe {
+            D3D11CreateDevice(
+                adapter,
+                driver,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&raw mut device),
+                None,
+                Some(&raw mut context),
+            )?;
+        }
+        Ok((device.expect("a device"), context.expect("a context")))
+    }
+
+    /// A D3D11 device on the adapter matching the session's selected D3D12
+    /// device (or hardware with WARP fallback when another backend is active).
+    fn create_d3d11_device(session: &mln_runtime::Device) -> (ID3D11Device, ID3D11DeviceContext) {
+        #[cfg(feature = "d3d12")]
+        if let mln_runtime::Device::D3d12(d3d12) = session {
+            if d3d12.is_software() {
+                return try_create_d3d11_device(None, D3D_DRIVER_TYPE_WARP).expect("a WARP D3D11 device");
+            }
+            let [l0, l1, l2, l3, h0, h1, h2, h3] = d3d12.adapter_luid();
+            let luid =
+                LUID { LowPart: u32::from_le_bytes([l0, l1, l2, l3]), HighPart: i32::from_le_bytes([h0, h1, h2, h3]) };
+            // SAFETY: plain DXGI factory query for the matching adapter.
+            let adapter: Option<IDXGIAdapter> = unsafe {
+                CreateDXGIFactory1::<IDXGIFactory4>().ok().and_then(|factory| factory.EnumAdapterByLuid(luid).ok())
+            };
+            if let Some(ref adapter) = adapter {
+                return try_create_d3d11_device(Some(adapter), D3D_DRIVER_TYPE_UNKNOWN)
+                    .expect("a D3D11 device on the D3D12 adapter");
+            }
+        }
+        #[cfg(not(feature = "d3d12"))]
+        let _ = session;
+        try_create_d3d11_device(None, D3D_DRIVER_TYPE_HARDWARE)
+            .or_else(|_| try_create_d3d11_device(None, D3D_DRIVER_TYPE_WARP))
+            .expect("a D3D11 device")
+    }
+
+    /// A shared D3D11 texture of `format` and `size` that holds `data`,
+    /// rows `pitch` bytes apart (NV12's chroma rows after its luma rows),
+    /// and the NT handle that shares it.
+    fn shared_texture(
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        format: DXGI_FORMAT,
+        size: Size,
+        data: &[u8],
+        pitch: usize,
+    ) -> OwnedHandle {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: size.width,
+            Height: size.height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: format,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            MiscFlags: (D3D11_RESOURCE_MISC_SHARED.0 | D3D11_RESOURCE_MISC_SHARED_NTHANDLE.0) as u32,
+            ..Default::default()
+        };
+        let initial =
+            D3D11_SUBRESOURCE_DATA { pSysMem: data.as_ptr().cast(), SysMemPitch: pitch as u32, ..Default::default() };
+        let mut texture: Option<ID3D11Texture2D> = None;
+        let query_desc = D3D11_QUERY_DESC { Query: D3D11_QUERY_EVENT, MiscFlags: 0 };
+        let mut query: Option<ID3D11Query> = None;
+        // SAFETY: the descriptions and data outlive the calls; the handle is
+        // then this function's, and the frame's once it owns it.
+        unsafe {
+            device
+                .CreateTexture2D(&raw const desc, Some(&raw const initial), Some(&raw mut texture))
+                .expect("a texture");
+            let resource: IDXGIResource1 = texture.expect("a texture").cast().expect("a DXGI resource");
+            let handle = resource
+                .CreateSharedHandle(None, (DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE).0, None)
+                .expect("a shared handle");
+            // Wait for the D3D11 device to finish uploading the initial data
+            // before handing the shared handle to D3D12. `GetData` returns
+            // `Ok(())` for both `S_FALSE` and `S_OK`, setting `done` to TRUE
+            // only once the event query completes (`S_OK`).
+            device.CreateQuery(&raw const query_desc, Some(&raw mut query)).expect("an event query");
+            let query = query.expect("an event query");
+            context.End(&query);
+            context.Flush();
+            let mut done = BOOL(0);
+            while !done.as_bool() {
+                context
+                    .GetData(&query, Some((&raw mut done).cast()), size_of::<BOOL>() as u32, 0)
+                    .expect("D3D11 event query GetData");
+                if !done.as_bool() {
+                    std::thread::yield_now();
+                }
+            }
+            OwnedHandle::from_raw_handle(handle.0)
+        }
+    }
+
+    fn nv12_texture(device: &ID3D11Device, context: &ID3D11DeviceContext, size: Size) -> OwnedHandle {
+        let (y, u, v) = yuv_planes(size, 0);
+        let mut data = y.data;
+        data.extend(u.data.into_iter().zip(v.data).flat_map(<[u8; 2]>::from));
+        shared_texture(device, context, DXGI_FORMAT_NV12, size, &data, size.width as usize)
+    }
+
+    fn packed_texture(
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        size: Size,
+        format: DXGI_FORMAT,
+        bgra: bool,
+    ) -> OwnedHandle {
+        let mut data = Vec::with_capacity(size.width as usize * size.height as usize * 4);
+        for y in 0..size.height {
+            for x in 0..size.width {
+                let [r, g, b] = quarter(size, x, y);
+                data.extend(if bgra { [b, g, r, 255] } else { [r, g, b, 255] });
+            }
+        }
+        shared_texture(device, context, format, size, &data, size.width as usize * 4)
+    }
+
+    /// Hands one GPU frame, recording whether a renderer refused it and
+    /// answering a refusal with the same picture in memory.
+    #[derive(Debug)]
+    struct OneGpuFrame {
+        frame: Mutex<Option<VideoFrame>>,
+        refused: Arc<AtomicBool>,
+    }
+
+    impl VideoPlayers for OneGpuFrame {
+        fn open(&self, request: OpenRequest) -> Result<Box<dyn VideoPlayer>, String> {
+            let frame = self.frame.lock().take().ok_or("one video only")?;
+            let in_memory = rgba_frame(frame.size);
+            request.frames.push(frame);
+            let refused = Arc::clone(&self.refused);
+            request.frames.on_gpu_frames_refused(move |sink| {
+                refused.store(true, Ordering::Relaxed);
+                sink.push(in_memory);
+            });
+            Ok(Box::new(Player(Arc::default())))
+        }
+    }
+
+    #[test]
+    fn a_shared_texture_of_each_format_draws_in_place() {
+        let session = crate::support::test_device()
+            .unwrap_or_else(|| mln_runtime::Device::new(mln_runtime::DeviceOptions::default()).expect("a device"));
+        let imports = session.backend() == BackendType::D3D12;
+        let (device, context) = create_d3d11_device(&session);
+        drop(session);
+
+        let size = Size::new(16, 16);
+        let cases = [
+            ("shared NV12", nv12_texture(&device, &context, size), PlaneLayout::Nv12, FULL_BT601),
+            (
+                "shared BGRA",
+                packed_texture(&device, &context, size, DXGI_FORMAT_B8G8R8A8_UNORM, true),
+                PlaneLayout::Rgba,
+                YuvColor::default(),
+            ),
+            (
+                "shared RGBA",
+                packed_texture(&device, &context, size, DXGI_FORMAT_R8G8B8A8_UNORM, false),
+                PlaneLayout::Rgba,
+                YuvColor::default(),
+            ),
+        ];
+        for (what, handle, layout, color) in cases {
+            let pixels = VideoPixels::gpu(GpuFrame::DxgiSharedHandle { handle, layout, color });
+            let frame = VideoFrame { size, pixels, time: None };
+            let players = Arc::new(OneGpuFrame { frame: Mutex::new(Some(frame)), refused: Arc::default() });
+            let map = video_map(Arc::<OneGpuFrame>::clone(&players));
+            let image = map.render();
+            assert_eq!(!imports, players.refused.load(Ordering::Relaxed), "{what}: whether the backend refused");
+            assert_quarters(&image, what);
+        }
     }
 }

@@ -138,6 +138,14 @@ pub enum GpuFrame {
     /// retains: premultiplied BGRA, or biplanar 4:2:0 YUV.
     #[cfg(target_vendor = "apple")]
     CvPixelBuffer { buffer: NativeBuffer, color: YuvColor },
+    /// A D3D11 or D3D12 texture's shared NT handle, which the frame closes
+    /// when it drops: BGRA or RGBA ([`PlaneLayout::Rgba`]), or NV12. The
+    /// producer's writes to the texture have finished when it hands the frame
+    /// over, and it doesn't write the texture again: the importer waits for no
+    /// keyed mutex or fence. D3D12 producers must hand off the texture in
+    /// `D3D12_RESOURCE_STATE_COMMON`.
+    #[cfg(windows)]
+    DxgiSharedHandle { handle: std::os::windows::io::OwnedHandle, layout: PlaneLayout, color: YuvColor },
 }
 
 impl GpuImageSource for GpuFrame {}
@@ -149,6 +157,8 @@ impl GpuFrame {
         match *self {
             #[cfg(target_vendor = "apple")]
             GpuFrame::CvPixelBuffer { .. } => "CVPixelBuffer",
+            #[cfg(windows)]
+            GpuFrame::DxgiSharedHandle { .. } => "DXGI shared handle",
         }
     }
 }

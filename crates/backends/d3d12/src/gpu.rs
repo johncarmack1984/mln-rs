@@ -1,5 +1,7 @@
 //! The [`Gpu`] interface on D3D12.
 
+mod video;
+
 use std::any::Any;
 use std::collections::VecDeque;
 use std::mem::ManuallyDrop;
@@ -22,6 +24,7 @@ use mln_gfx::shaders::bindings::{BufferBinding, TextureSlot};
 use mln_gfx::shaders::layout;
 use mln_gfx::texture2d::SamplerState;
 use mln_gfx::util_hash::{HashMap, HashSet};
+use mln_gfx::video::ImportedPlanes;
 use windows::Win32::Foundation::{E_OUTOFMEMORY, HANDLE, RECT};
 use windows::Win32::Graphics::Direct3D::{D3D_PRIMITIVE_TOPOLOGY, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST};
 use windows::Win32::Graphics::Direct3D12::{
@@ -1092,6 +1095,9 @@ impl Gpu for D3d12Gpu {
             .ok_or_else(|| GpuError::Unsupported("expected a D3D12 image".into()))?;
         let src = &image.resource;
         let entry = self.textures.get(texture).ok_or(GpuError::UnknownId("texture"))?;
+        if entry.memory.is_video_plane() {
+            return Err(GpuError::Invalid("a write to a video frame's plane".to_owned()));
+        }
         let mut owner: Option<ID3D12Device> = None;
         // SAFETY: plain queries of a retained resource.
         let desc = unsafe {
@@ -1168,6 +1174,9 @@ impl Gpu for D3d12Gpu {
 
     fn write_texture(&mut self, texture: TextureId, region: TextureRegion, data: &[u8]) -> Result<(), GpuError> {
         let entry = self.textures.get(texture).ok_or(GpuError::UnknownId("texture"))?;
+        if entry.memory.is_video_plane() {
+            return Err(GpuError::Invalid("a write to a video frame's plane".to_owned()));
+        }
         if !entry.info.usage.sampled {
             return Err(GpuError::Invalid("a write to a texture that isn't sampled".to_owned()));
         }
@@ -1441,6 +1450,13 @@ impl Gpu for D3d12Gpu {
         let layouts = desc.vertex_buffers.iter().map(|binding| binding.layout);
         let tags = GeometryTags { layout: self.layout_tags.tag(desc.shader, layouts), ranges };
         Ok(self.dependents.insert_geometry(&mut self.geometries, desc, Geometry { vertex_views, index_view, tags }))
+    }
+
+    fn import_sampled_planes(&mut self, source: &mln_gfx::gpu::GpuImage) -> Result<ImportedPlanes, GpuError> {
+        let Some(frame) = source.downcast_ref::<mln_gfx::video::GpuFrame>() else {
+            return Err(GpuError::Unsupported("importing external planes on D3D12".to_owned()));
+        };
+        self.import_frame(frame, source)
     }
 
     /// Forgets `resource`. What it leaves in memory and descriptor heaps
