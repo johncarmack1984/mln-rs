@@ -4,7 +4,8 @@
 //! describes each with a [`Video`]: its URLs and the [`FrameSlot`] its frames
 //! go to. For each source so described, the map opens a [`VideoPlayer`] of
 //! the source's [`VideoPlayers`] or the override in [`MapOptions::video_players`].
-//! Players push decoded frames to the slot. Each frame asks the map for an
+//! Native players read through the map's storage (`ByteSource`). Players
+//! push decoded frames to the slot. Each frame asks the map for an
 //! update, and the renderer draws the slot's newest frame where the type
 //! supplies it ([`Supply::image`]).
 //!
@@ -16,12 +17,16 @@
 //! [`Map::video_player`]: crate::map::Map::video_player
 //! [`Supply::image`]: crate::source::Supply::image
 
+#[cfg(not(target_arch = "wasm32"))]
+mod bytes;
 mod player;
 mod slot;
 pub(crate) mod videos;
 
 use std::sync::Arc;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use bytes::ByteSource;
 use mln_gfx::Size;
 pub use mln_gfx::video::{CpuPlane, PlaneLayout, YuvColor, YuvMatrix, YuvRange};
 pub use player::{NoPlayers, OpenRequest, VideoPlayer, VideoPlayers};

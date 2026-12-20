@@ -6,14 +6,14 @@
 
 use std::ffi::{CString, c_char, c_int, c_void};
 use std::io::{Read, Seek, SeekFrom};
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 
 use jni::errors::Error as JniError;
 use jni::objects::{Global, JObject};
 use jni::{EnvUnowned, Outcome, jni_sig, jni_str};
 use mln_style::error::Error;
 
-use crate::storage::local_file_request::read_range;
+use crate::storage::local_file_request::range_response;
 use crate::storage::response::{Reason, ResourceError, Response};
 
 /// The asset path whose files are the app's assets, which is the default on
@@ -196,10 +196,7 @@ pub(crate) fn asset_response(name: &[u8], data_range: Option<(u64, u64)>) -> Res
             if asset.is_null() {
                 error(Reason::NotFound, format!("Cannot find asset {display}"))
             } else {
-                match read_range(Asset(asset), data_range) {
-                    Ok(data) => Response::ok(Arc::new(data)),
-                    Err(e) => error(Reason::Other, format!("Cannot read asset {display}: {e}")),
-                }
+                range_response(Asset(asset), data_range, &format!("Cannot read asset {display}"))
             }
         }
     }

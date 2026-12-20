@@ -42,32 +42,57 @@ pub(crate) fn read_file(path: &std::path::Path, data_range: Option<(u64, u64)>) 
     read_range(std::fs::File::open(path)?, data_range)
 }
 
+type RangeRead = Result<(Vec<u8>, Option<u64>), (io::Error, Option<u64>)>;
+
 /// All of `file`, or the bytes `first..=last` of `data_range`, as an HTTP
 /// range request reads a resource: a range that runs past the end is the
 /// bytes up to the end, and one that starts at or past the end, or ends
-/// before it starts, fails with [`io::ErrorKind::InvalidInput`]. `file` is
-/// an open file, or anything else that reads and seeks like one.
-pub(crate) fn read_range(mut file: impl Read + Seek, data_range: Option<(u64, u64)>) -> io::Result<Vec<u8>> {
+/// before it starts, fails with [`io::ErrorKind::InvalidInput`]. Ranged reads
+/// also carry the file's total length, including when `first >= len`.
+fn read_range_with_size(mut file: impl Read + Seek, data_range: Option<(u64, u64)>) -> RangeRead {
     let mut data = Vec::new();
     let Some((first, last)) = data_range else {
-        file.read_to_end(&mut data)?;
-        return Ok(data);
+        file.read_to_end(&mut data).map_err(|e| (e, None))?;
+        return Ok((data, None));
     };
     if last < first {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("the range {first}-{last} is inverted")));
-    }
-    let len = file.seek(SeekFrom::End(0))?;
-    if first >= len {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("the range {first}-{last} starts past the end, {len} bytes"),
+        return Err((
+            io::Error::new(io::ErrorKind::InvalidInput, format!("the range {first}-{last} is inverted")),
+            None,
         ));
     }
-    file.seek(SeekFrom::Start(first))?;
+    let len = file.seek(SeekFrom::End(0)).map_err(|e| (e, None))?;
+    if first >= len {
+        return Err((
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("the range {first}-{last} starts past the end, {len} bytes"),
+            ),
+            Some(len),
+        ));
+    }
+    file.seek(SeekFrom::Start(first)).map_err(|e| (e, Some(len)))?;
     // The range holds `last - first + 1` bytes, of which the file has the
     // ones before its end.
-    file.take((last - first).saturating_add(1)).read_to_end(&mut data)?;
-    Ok(data)
+    file.take((last - first).saturating_add(1)).read_to_end(&mut data).map_err(|e| (e, Some(len)))?;
+    Ok((data, Some(len)))
+}
+
+#[cfg(test)]
+pub(crate) fn read_range(file: impl Read + Seek, data_range: Option<(u64, u64)>) -> io::Result<Vec<u8>> {
+    read_range_with_size(file, data_range).map(|(data, _)| data).map_err(|(e, _)| e)
+}
+
+/// Reads `file` (or `data_range`) into a [`Response`], setting `total_size` on
+/// ranged reads—including when the range starts at or past EOF.
+pub(crate) fn range_response(file: impl Read + Seek, data_range: Option<(u64, u64)>, error_prefix: &str) -> Response {
+    match read_range_with_size(file, data_range) {
+        Ok((data, total_size)) => Response { total_size, ..Response::ok(Arc::new(data)) },
+        Err((e, total_size)) => Response {
+            total_size,
+            ..Response::error(ResourceError::new(Reason::Other, format!("{error_prefix}: {e}")))
+        },
+    }
 }
 
 /// The file at `path`, or `data_range`'s bytes of it, or the error that
@@ -102,10 +127,7 @@ pub(crate) fn local_file_response(path: &[u8], data_range: Option<(u64, u64)>) -
         return Response::not_found(format!("Cannot read directory {path_display}"));
     }
 
-    match read_range(file, data_range) {
-        Ok(data) => Response::ok(Arc::new(data)),
-        Err(e) => Response::error(ResourceError::new(Reason::Other, format!("Cannot read file {path_display}: {e}"))),
-    }
+    range_response(file, data_range, &format!("Cannot read file {path_display}"))
 }
 
 #[cfg(test)]

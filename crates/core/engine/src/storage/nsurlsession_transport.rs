@@ -53,7 +53,7 @@ const IDLE_TIMEOUT_SECONDS: f64 = 30.0;
 const MAXIMUM_CONNECTIONS_PER_HOST: NSInteger = 8;
 
 /// The response headers a `Response` reads.
-const RESPONSE_HEADERS: [&str; 9] = [
+const RESPONSE_HEADERS: [&str; 10] = [
     "Last-Modified",
     "ETag",
     "Cache-Control",
@@ -63,6 +63,7 @@ const RESPONSE_HEADERS: [&str; 9] = [
     "Retry-After",
     "X-Rate-Limit-Reset",
     "Content-Type",
+    "Content-Range",
 ];
 
 /// State for one in-flight `NSURLSessionDataTask`, tracked by its

@@ -8,7 +8,7 @@ use crate::exec::pool::Pool;
 use crate::storage::constants::ASSET_PROTOCOL;
 use crate::storage::file_source::FileSource;
 #[cfg(not(target_family = "wasm"))]
-use crate::storage::local_file_request::{path_from_utf8, read_range};
+use crate::storage::local_file_request::{path_from_utf8, range_response};
 use crate::storage::request::Responder;
 use crate::storage::resource::Resource;
 use crate::storage::response::{Reason, ResourceError, Response};
@@ -116,10 +116,7 @@ fn read_confined(root: &Path, relative: &Path, data_range: Option<(u64, u64)>) -
     if file.metadata().is_ok_and(|metadata| metadata.is_dir()) {
         return error_response(Reason::NotFound, format!("Cannot read directory {display}"));
     }
-    match read_range(file, data_range) {
-        Ok(data) => Response::ok(Arc::new(data)),
-        Err(error) => error_response(Reason::Other, format!("Cannot read asset {display}: {error}")),
-    }
+    range_response(file, data_range, &format!("Cannot read asset {display}"))
 }
 
 /// The asset at an `asset://` URL under `root`, or its error.

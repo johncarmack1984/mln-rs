@@ -69,6 +69,7 @@ impl Entry {
             modified: self.modified,
             caching: self.caching,
             no_store: false,
+            total_size: None,
         }
     }
 

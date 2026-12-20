@@ -1,7 +1,7 @@
 //! A request for a resource, and the file source's side of it.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use parking_lot::Mutex;
 
@@ -24,17 +24,20 @@ pub struct Request {
 ///
 /// Dropping it ends the request without a response; a file source that
 /// can't load a resource sends a response with an error instead.
-#[derive(Clone)]
 pub struct Responder {
     shared: Arc<Shared>,
 }
 
 struct Shared {
     cancelled: AtomicBool,
+    /// Live [`Responder`] handles; when the last one drops, no further
+    /// responses can arrive and the callback can be released at once.
+    responders: AtomicUsize,
     /// The first response ends the request.
     once: bool,
     on_cancel: Mutex<Option<Box<dyn FnOnce() + Send>>>,
-    /// `None` once the request dropped while no response was being sent.
+    /// `None` once the request dropped while no response was being sent, or
+    /// once the last responder dropped.
     callback: Mutex<Option<Callback>>,
 }
 
@@ -42,6 +45,7 @@ impl Shared {
     fn new(callback: Callback, once: bool) -> Arc<Self> {
         Arc::new(Shared {
             cancelled: AtomicBool::new(false),
+            responders: AtomicUsize::new(1),
             once,
             on_cancel: Mutex::new(None),
             callback: Mutex::new(Some(callback)),
@@ -87,6 +91,22 @@ impl Request {
     }
 }
 
+impl Clone for Responder {
+    fn clone(&self) -> Self {
+        self.shared.responders.fetch_add(1, Ordering::Relaxed);
+        Responder { shared: Arc::clone(&self.shared) }
+    }
+}
+
+impl Drop for Responder {
+    fn drop(&mut self) {
+        if self.shared.responders.fetch_sub(1, Ordering::AcqRel) == 1 {
+            let callback = self.shared.callback.lock().take();
+            drop(callback);
+        }
+    }
+}
+
 impl Drop for Request {
     fn drop(&mut self) {
         self.shared.cancel();
@@ -115,6 +135,9 @@ impl Responder {
         if let Some(callback) = callback.as_mut() {
             callback(response);
         }
+        let dropped = self.is_cancelled().then(|| callback.take());
+        drop(callback);
+        drop(dropped);
     }
 
     /// Whether the requester cancelled the request.
@@ -139,8 +162,6 @@ impl Responder {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::AtomicUsize;
-
     use super::*;
 
     fn counter() -> (Arc<AtomicUsize>, impl FnMut(Response) + Send + 'static) {

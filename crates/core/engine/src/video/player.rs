@@ -11,9 +11,9 @@ pub struct OpenRequest {
     /// The video's URLs, in the order the style lists them: the player plays
     /// the first one it can, as the style spec says.
     pub urls: Vec<String>,
-    /// Where the player reads the video's bytes, so that the map's resource
-    /// options, transforms and cache apply to them. `None` for a map without
-    /// one.
+    /// Where the player reads the video's bytes (through a `ByteSource`), so
+    /// that the map's resource options, transforms and cache apply to them.
+    /// `None` for a map without one.
     pub file_source: Option<Arc<dyn FileSource>>,
     /// Where the player sends the frames, and any failure.
     pub frames: FrameSink,

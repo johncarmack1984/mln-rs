@@ -151,6 +151,7 @@ fn a_range_request_returns_its_bytes() {
     resource.data_range = Some((3, 8));
 
     let res = answer_transport(&*transport(), &resource);
+    assert_eq!(res.total_size, Some(12));
     assert_eq!((None, b"lo Wor".as_slice()), (res.error_ref(), data(&res)));
 }
 

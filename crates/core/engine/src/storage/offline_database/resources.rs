@@ -579,6 +579,7 @@ fn read_response(row: &Row<'_>) -> DbResult<(Response, u64, i64)> {
         }
     };
     let response = Response {
+        total_size: None,
         body,
         etag: row.get(0)?,
         modified: row.get::<_, Option<i64>>(1)?.map(Timestamp::from_secs),

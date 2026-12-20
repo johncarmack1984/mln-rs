@@ -76,6 +76,12 @@ pub struct Response {
     pub caching: Caching,
     /// The response must not be stored in caches.
     pub no_store: bool,
+
+    /// The size in bytes of the whole resource on a ranged read, when the
+    /// source knows it: the total of a ranged response's `Content-Range`, or a
+    /// local file or asset's size. Cached and unranged responses leave it
+    /// unset.
+    pub total_size: Option<u64>,
 }
 
 impl Response {

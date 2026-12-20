@@ -251,6 +251,7 @@ struct ParsedHeaders<'a> {
     retry_after: Option<String>,
     x_rate_limit_reset: Option<String>,
     content_type: Option<&'a str>,
+    total_size: Option<u64>,
 }
 
 fn parse_headers(headers: &[(String, String)]) -> ParsedHeaders<'_> {
@@ -264,6 +265,7 @@ fn parse_headers(headers: &[(String, String)]) -> ParsedHeaders<'_> {
         retry_after: None,
         x_rate_limit_reset: None,
         content_type: None,
+        total_size: None,
     };
     for (name, value) in headers {
         let (name, value) = (name.as_str(), value.as_str());
@@ -295,6 +297,13 @@ fn parse_headers(headers: &[(String, String)]) -> ParsedHeaders<'_> {
             parsed.x_rate_limit_reset = Some(value.to_owned());
         } else if let Some(value) = header_value(name, "content-type", value) {
             parsed.content_type = Some(value);
+        } else if let Some(value) = header_value(name, "content-range", value) {
+            parsed.total_size = value
+                .trim()
+                .split_once(' ')
+                .filter(|(unit, _)| unit.eq_ignore_ascii_case("bytes"))
+                .and_then(|(_, range)| range.rsplit_once('/'))
+                .and_then(|(_, total)| total.trim().parse().ok());
         }
     }
     parsed
@@ -397,7 +406,7 @@ pub(crate) fn build_response(resource: &Resource, transfer: Result<RawResponse, 
         parse_caching(resource, response_code, transfer.stale, &parsed)
     };
 
-    Response { body, modified: parsed.modified, etag: parsed.etag, caching, no_store }
+    Response { total_size: parsed.total_size, body, modified: parsed.modified, etag: parsed.etag, caching, no_store }
 }
 
 /// Whether a response with `status` to `resource` ignored its `Range`
@@ -732,6 +741,17 @@ mod tests {
             stale: false,
         };
         build_response(resource, Ok(transfer))
+    }
+
+    #[test]
+    fn a_byte_range_can_report_the_whole_resources_size() {
+        let mut resource = Resource::source("https://example.com/video");
+        resource.data_range = Some((0, 3));
+        let size = |range| response(206, &[("Content-Range", range)], &resource).total_size;
+        assert_eq!(size("Bytes 0-3/1234"), Some(1234));
+        assert_eq!(size("bytes 0-3/*"), None);
+        assert_eq!(size("items 0-3/1234"), None);
+        assert_eq!(size("bytes 0-3"), None);
     }
 
     #[test]
