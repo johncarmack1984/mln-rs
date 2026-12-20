@@ -54,8 +54,10 @@ pub(crate) struct CoverRequest<'a> {
     pub(crate) ideal: &'a [OverscaledTileID],
     /// Coarse prefetch tiles (pan-ahead + globe base level), load-only.
     pub(crate) coarse: &'a [DataTileID],
-    /// DEM tiles read by terrain, load-only with child/ancestor fallback.
+    /// DEM reads, each served by a single tile covering the read.
     pub(crate) terrain_reads: &'a [DataTileID],
+    /// Geometry reads for feature transforms, with the same fallback as rendered tiles.
+    pub(crate) aux_reads: &'a [DataTileID],
     /// Source's zoom range.
     pub(crate) zoom_range: Range<u8>,
     /// Maximum overscale factor allowed for parent stand-ins.
@@ -72,6 +74,9 @@ pub(crate) struct CoverPlan {
     /// Retained canonical tiles in deterministic first-retained order, with
     /// their monotonically merged necessity and load priority.
     pub(crate) retained: Vec<(DataTileID, RetainedTile)>,
+    /// The response serving each terrain read. A missing read with no
+    /// eligible parent keeps its own response, which means flat ground.
+    pub(crate) terrain: HashMap<DataTileID, DataTileID>,
     /// Tiles to render, keyed by unwrapped position (first tile wins).
     pub(crate) rendered: VecMap<UnwrappedTileID, DataTileID>,
     /// Sorted, deduplicated ideal regions whose ancestor search came up empty.
@@ -84,6 +89,7 @@ impl CoverPlan {
     fn clear(&mut self) {
         self.retained_index.clear();
         self.retained.clear();
+        self.terrain.clear();
         self.rendered.clear();
         self.occluders.clear();
         self.next_ideal_rank = 0;
@@ -225,32 +231,25 @@ fn probe_children<S: CoverStorage>(
 }
 
 /// Walks ancestors of `ideal_data_tile_id` down to the allowed stand-in zoom.
-/// Returns whether a renderable ancestor was found.
-#[expect(clippy::too_many_arguments, reason = "ancestor walk takes target tile, wrap, request, and plan state")]
+/// Returns the first renderable ancestor.
 fn ascend_parents<S: CoverStorage>(
     storage: &mut S,
     ideal_data_tile_id: DataTileID,
-    wrap: i16,
     ideal_status: TileStatus,
     request: &CoverRequest<'_>,
     render: bool,
     plan: &mut CoverPlan,
     rank: &mut usize,
-) -> bool {
+) -> Option<DataTileID> {
     let mut parent_has_tried_optional = ideal_status.tried_optional;
     let mut parent_is_loaded = ideal_status.loaded;
-    let lowest_stand_in = match ideal_status.stand_in {
-        StandIn::Normal => None,
-        StandIn::Missing { lowest_zoom } => lowest_zoom,
-    };
-    let mut overscaled_z = i32::from(ideal_data_tile_id.overscaled_z) - 1;
-    let mut lowest_z = i32::from(request.zoom_range.min).max(lowest_stand_in.map_or(0, i32::from));
-    if let Some(max_parent_overscale_factor) = request.max_parent_overscale_factor {
-        lowest_z = lowest_z.max(i32::from(ideal_data_tile_id.overscaled_z) - i32::from(max_parent_overscale_factor));
-    }
-
-    while overscaled_z >= lowest_z {
-        let parent_data_tile_id = ideal_data_tile_id.scaled_to(overscaled_z as u8);
+    let parents = ideal_status.stand_in.parent_zooms(
+        ideal_data_tile_id.overscaled_z,
+        request.zoom_range.min,
+        request.max_parent_overscale_factor,
+    );
+    for z in parents {
+        let parent_data_tile_id = ideal_data_tile_id.scaled_to(z);
         let necessity = if parent_is_loaded { TileNecessity::Required } else { TileNecessity::Optional };
         let parent_status = if parent_has_tried_optional || parent_is_loaded {
             ensure_tile(storage, &parent_data_tile_id, necessity, next_order(render, *rank), request.tile_range, plan)
@@ -268,18 +267,12 @@ fn ascend_parents<S: CoverStorage>(
             parent_is_loaded &= parent_status.loaded;
 
             if parent_status.renderable {
-                if render {
-                    plan.rendered
-                        .entry(UnwrappedTileID::with_wrap(wrap, parent_data_tile_id.canonical))
-                        .or_insert(parent_data_tile_id);
-                }
-                return true;
+                return Some(parent_data_tile_id);
             }
         }
-        overscaled_z -= 1;
     }
 
-    false
+    None
 }
 
 fn plan_targets<S: CoverStorage>(
@@ -332,9 +325,15 @@ fn plan_targets<S: CoverStorage>(
             continue;
         }
 
-        let parent_found = ascend_parents(storage, ideal_data_tile_id, wrap, ideal_status, request, render, plan, rank);
+        let parent = ascend_parents(storage, ideal_data_tile_id, ideal_status, request, render, plan, rank);
+        if let Some(parent) = parent {
+            if render {
+                plan.rendered.entry(UnwrappedTileID::with_wrap(wrap, parent.canonical)).or_insert(parent);
+            }
+            continue;
+        }
         let is_missing = matches!(ideal_status.stand_in, StandIn::Missing { .. });
-        if render && !(child_found || parent_found) && !is_missing {
+        if render && !child_found && !is_missing {
             storage.for_each_renderable(zoom_range.max, &mut |prefetched_id| {
                 if prefetched_id.is_child_of(&ideal_data_tile_id) {
                     retain_in_band(plan, prefetched_id, TileNecessity::Optional, true, rank);
@@ -344,7 +343,7 @@ fn plan_targets<S: CoverStorage>(
                 }
             });
         }
-        if render && !parent_found {
+        if render {
             plan.occluders.push(ideal_render_tile_id);
         }
     }
@@ -371,8 +370,28 @@ pub(crate) fn plan_cover<S: CoverStorage>(storage: &mut S, request: &CoverReques
         }
     }
 
-    if !request.terrain_reads.is_empty() {
-        plan_targets(storage, request.terrain_reads.iter().map(|&id| (id, 0)), request, false, plan, &mut coarse_rank);
+    // A terrain mesh samples one texture. Even a full set of children
+    // cannot serve that read.
+    for &id in request.terrain_reads {
+        let order = TileLoadOrder::coarse(coarse_rank);
+        let Some(status) = ensure_tile(storage, &id, TileNecessity::Required, order, request.tile_range, plan) else {
+            continue;
+        };
+        retain_in_band(plan, id, TileNecessity::Required, false, &mut coarse_rank);
+        let selected = if status.renderable {
+            Some(id)
+        } else {
+            ascend_parents(storage, id, status, request, false, plan, &mut coarse_rank)
+        };
+        if let Some(selected) = selected {
+            plan.terrain.insert(id, selected);
+        } else if matches!(status.stand_in, StandIn::Missing { .. }) {
+            plan.terrain.insert(id, id);
+        }
+    }
+
+    if !request.aux_reads.is_empty() {
+        plan_targets(storage, request.aux_reads.iter().map(|&id| (id, 0)), request, false, plan, &mut coarse_rank);
     }
 
     if !request.ideal.is_empty() {

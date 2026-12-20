@@ -505,6 +505,81 @@ fn a_terrain_tile_falls_back_to_the_deepest_loaded_ancestor() {
     assert!(own.iter().any(|dem| dem.unwrap().1.offset != [0.0, 0.0]), "quadrants other than the first");
 }
 
+/// A DEM retained independently for culling can serve a missing read
+/// only within its reach. An empty tile ends the search at any level.
+#[rstest::rstest]
+#[case::empty(9, Some(9), 0.0)]
+#[case::empty_parent(9, Some(8), 0.0)]
+#[case::at_limit(15, None, 10.0)]
+#[case::past_limit(16, None, 0.0)]
+fn terrain_and_camera_use_the_same_eligible_dem(#[case] zoom: u8, #[case] empty: Option<u8>, #[case] height: f64) {
+    let mut load = TerrainLoad::new((0, 16), 1.0);
+    load.transform.jump_to(&CameraOptions { zoom: Some(f64::from(zoom) + 1.5), ..Default::default() });
+    load.frame();
+    let center = load.transform.view().center(WrapMode::Wrapped);
+    let world = mln_style::crs::MERCATOR.world_from_lat_lng(&center);
+    let point = DVec2::new(world.x, world.y);
+    // The coarse tile arrives first. While the finer tile loads it is eligible.
+    load.answer(|id| (id.z == 5).then(|| terrarium_png(10)));
+    assert_eq!(load.terrain.ground().unwrap().surface_at(point), Some(10.0));
+    for _ in 0..=zoom {
+        load.answer(|id| Some(if Some(id.z) == empty { Response::no_content() } else { not_found() }));
+        if load.is_loaded() {
+            break;
+        }
+    }
+    assert!(load.is_loaded());
+    let ground = load.terrain.ground().unwrap();
+    assert_eq!(ground.surface_at(point), Some(height));
+    assert_eq!(ground.ground_at(center), Some(height));
+    assert_eq!(ground.clearance_at(point), Some(height));
+    let tile = center_tile(&load);
+    assert_eq!(load.terrain.cover().unwrap().ranges.range(tile.canonical), Some((height, height)));
+}
+
+#[rstest::rstest]
+#[case::empty(None)]
+#[case::lower_ground(Some(25))]
+fn a_coarse_dem_above_the_camera_cannot_hide_visible_ground(#[case] fine: Option<u16>) {
+    let mut load = TerrainLoad::new((0, 16), 1.0);
+    load.transform.jump_to(&CameraOptions { zoom: Some(14.5), pitch: Some(60.0), ..Default::default() });
+    load.frame();
+    let center = load.transform.view().center(WrapMode::Wrapped);
+    let world = mln_style::crs::MERCATOR.world_from_lat_lng(&center);
+    load.answer(|id| (id.z == 5).then(|| terrarium_png(3000)));
+    load.answer(|_| Some(fine.map_or_else(Response::no_content, terrarium_png)));
+    let ground = load.terrain.ground().unwrap();
+    let height = Some(f64::from(fine.unwrap_or_default()));
+    assert_eq!(ground.surface_at(DVec2::new(world.x, world.y)), height);
+    assert_eq!(ground.ground_at(center), height);
+}
+
+#[test]
+fn a_released_missing_read_takes_a_newly_loaded_parents_range() {
+    let mut load = TerrainLoad::new((0, 16), 1.0);
+    load.store.set_cache_enabled(false);
+    load.transform.jump_to(&CameraOptions { zoom: Some(17.5), ..Default::default() });
+    load.frame();
+    let tile = center_tile(&load).canonical;
+    for _ in 0..=16 {
+        load.answer(|id| Some(if id.z == 5 { terrarium_png(10) } else { not_found() }));
+        if load.is_loaded() {
+            break;
+        }
+    }
+    assert!(load.is_loaded());
+    assert_eq!(load.frame().ranges.range(tile), Some((0.0, 0.0)));
+
+    // Leave the view to release both the read and its missing parents.
+    let center = load.transform.view().center(WrapMode::Wrapped);
+    load.transform.jump_to(&CameraOptions { center: Some(LatLng::new(-30.0, -100.0).unwrap()), ..Default::default() });
+    load.frame();
+    load.transform.jump_to(&CameraOptions { center: Some(center), zoom: Some(10.5), ..Default::default() });
+    load.frame();
+    load.answer(|_| Some(terrarium_png(25)));
+    assert_eq!(load.frame().ranges.range(tile), Some((25.0, 25.0)));
+}
+
 /// Past the DEM's highest zoom, a terrain tile reads that zoom's tile; at
 /// its lowest, that zoom's own tile, not the zoom below, which the DEM
 /// doesn't have; below it, no DEM.
@@ -628,16 +703,16 @@ fn the_ranges_forget_the_dem_tiles_let_go_past_their_bound() {
     let dem_zooms = data.description::<mln_style::tileset::Tileset>().unwrap().zoom_range;
 
     let mut ranges = ElevationRanges::default();
-    ranges.update(source, dem_zooms, 1.0);
+    ranges.update(source, dem_zooms, None, 1.0);
     let held = ranges.len();
     let let_go = |i: usize| CanonicalTileID::new(14, i as u32, 0);
     for i in held..REMEMBERED_RANGES {
         ranges.insert(let_go(i), 0.0, 1.0);
     }
-    ranges.update(source, dem_zooms, 1.0);
+    ranges.update(source, dem_zooms, None, 1.0);
     assert_eq!(REMEMBERED_RANGES, ranges.len(), "the ranges within their bound");
     ranges.insert(let_go(REMEMBERED_RANGES), 0.0, 1.0);
-    ranges.update(source, dem_zooms, 1.0);
+    ranges.update(source, dem_zooms, None, 1.0);
     assert_eq!(held, ranges.len());
     assert_eq!(Some((425.0, 425.0)), ranges.range(tile));
     assert_eq!(None, ranges.range(CanonicalTileID::new(15, 0, 0)));

@@ -242,7 +242,8 @@ impl RenderTerrain {
         self.drape_memory_limit = parameters.terrain.drape_memory_limit;
 
         let dem_zooms = cover.zoom_range;
-        ranges.update(dem, dem_zooms, f64::from(terrain.exaggeration));
+        let max_overscale = style.source(&terrain.source)?.common().max_overscale_factor;
+        ranges.update(dem, dem_zooms, max_overscale, f64::from(terrain.exaggeration));
         let tile_size = cover.tile_size;
         let view = &parameters.view;
         self.cover = Some(TerrainCover::new(view, &terrain.source, tile_size, dem_zooms, ranges));

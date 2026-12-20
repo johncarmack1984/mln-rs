@@ -93,6 +93,9 @@ pub(crate) struct TileGroundStamp {
 struct DrawnTile {
     id: OverscaledTileID,
     dem: Option<DrawnDem>,
+    /// A resolved flat read rules out coarser clearance DEMs. A tile
+    /// still waiting for data has no such observation.
+    flat_at: Option<u8>,
     /// Whether the frame drew it: all but the tile under the center that
     /// the cover keeps undrawn ([`TerrainCover::center`]).
     drawn: bool,
@@ -315,7 +318,11 @@ impl TerrainElevation {
         let drawn = cover.tiles.iter().map(|tile| (tile, true));
         let tiles: Vec<DrawnTile> = drawn
             .chain(cover.center.iter().map(|tile| (tile, false)))
-            .map(|(tile, drawn)| DrawnTile { id: tile.id, dem: drawn_dem(dem, tile.dem), drawn })
+            .map(|(tile, drawn)| {
+                let data = drawn_dem(dem, tile.dem);
+                let flat_at = tile.dem.filter(|_| data.is_none()).map(|(id, _)| id.canonical.z);
+                DrawnTile { id: tile.id, dem: data, flat_at, drawn }
+            })
             .collect();
         TerrainElevation::of_drawn(tiles, unpack, exaggeration, cover.world.clone(), cover.full_globe)
     }
@@ -338,7 +345,7 @@ impl TerrainElevation {
         let (x, y) = ((tile.canonical.x & mask) as f32, (tile.canonical.y & mask) as f32);
         let coords = DemCoords { scale: 1.0 / tiles, offset: [x / tiles, y / tiles] };
         let dem_tile = DrawnDem { id: dem_id.data_id(), image, image_id: dem.image_id(), dim, coords, min, max };
-        let tiles = vec![DrawnTile { id: tile, dem: Some(dem_tile), drawn: true }];
+        let tiles = vec![DrawnTile { id: tile, dem: Some(dem_tile), flat_at: None, drawn: true }];
         TerrainElevation::of_drawn(tiles, DemUnpack::of(dem.encoding), exaggeration, WorldMapping::default(), false)
     }
 
@@ -686,21 +693,17 @@ impl TerrainElevation {
         })
     }
 
-    /// The height at `world` of the finest DEM tile of the clearance's
-    /// that has it.
+    /// The finest observation at this point, including flat ground.
     fn finest_height(&self, world: DVec2) -> Option<f64> {
-        self.clearance_zooms.iter().find_map(|&z| {
-            let tiles = 1u64 << z;
-            let tiles_f = tiles as f64;
-            let x = world_copy(world.x).1 * tiles_f;
-            let y = world.y.clamp(0.0, 1.0) * tiles_f;
-            let max_coord = (tiles - 1) as f64;
-            let (column, row) = (x.floor().min(max_coord), y.floor().min(max_coord));
-            let id = CanonicalTileID::new(z, column as u32, row as u32);
-            let (image, dim, _) = self.clearance.get(&id)?;
-            let uv = [(x - column) as f32, (y - row) as f32];
-            Some(dem_height(image, *dim, DemCoords::OWN, uv, self.unpack, self.exaggeration))
-        })
+        let flat_at = self.tile_at_world(world).and_then(|(tile, _)| tile.flat_at);
+        let Some((id, image, dim, _)) = self.finest_clearance_dem(world) else {
+            return flat_at.map(|_| 0.0);
+        };
+        if flat_at.is_some_and(|zoom| zoom >= id.z) {
+            return Some(0.0);
+        }
+        let [u, v] = place_in(id, [world.x, world.y])?;
+        Some(dem_height(image, dim, DemCoords::OWN, [u as f32, v as f32], self.unpack, self.exaggeration))
     }
 
     /// The ground height a standing feature reads at `world`: the drawn
@@ -733,6 +736,7 @@ impl TerrainElevation {
         let same_tile = |a: &DrawnTile, b: &DrawnTile| {
             a.id == b.id
                 && a.drawn == b.drawn
+                && a.flat_at == b.flat_at
                 && match (&a.dem, &b.dem) {
                     (None, None) => true,
                     (Some(a), Some(b)) => same_dem(a, b),
@@ -785,6 +789,10 @@ impl TerrainElevation {
             return None;
         }
         let world = DVec2::new(world.x, world.y.clamp(valid.min.y, valid.max.y));
+        self.tile_at_world(world)
+    }
+
+    fn tile_at_world(&self, world: DVec2) -> Option<(&DrawnTile, [f32; 2])> {
         self.drawn_tile_at(world, false).or_else(|| {
             let center = self.tiles.last().filter(|tile| !tile.drawn)?;
             let [u, v] = place_in(center.id.canonical, [world.x, world.y])?;
@@ -1655,7 +1663,7 @@ mod tests {
             max,
         };
         let ground = TerrainElevation::of_drawn(
-            vec![DrawnTile { id, dem: Some(drawn_dem), drawn: true }],
+            vec![DrawnTile { id, dem: Some(drawn_dem), flat_at: None, drawn: true }],
             DemUnpack::of(RasterEncoding::Terrarium),
             1.0,
             WorldMapping::default(),
@@ -1718,6 +1726,7 @@ mod tests {
                     min,
                     max,
                 }),
+                flat_at: None,
                 drawn: true,
             }
         };

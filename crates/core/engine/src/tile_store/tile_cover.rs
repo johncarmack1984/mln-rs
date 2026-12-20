@@ -842,7 +842,7 @@ fn run_tile_cover<S: CoverSpace>(
         let volume = if node.fully_visible {
             None
         } else {
-            let range = ranges.and_then(|ranges| ranges.range(tile));
+            let range = ranges.and_then(|ranges| ranges.culling_range(tile));
             let volume = space.tile_volume(&node, tile, range);
             match space.test_visible(&volume) {
                 IntersectionResult::Separate => continue,

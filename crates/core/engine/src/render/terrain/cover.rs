@@ -10,10 +10,10 @@ use mln_style::tile_id::CanonicalTileID;
 
 use crate::camera::View;
 use crate::tile::dem::DemCoords;
-use crate::tile::dem_data::DEMData;
 use crate::tile::{DataTileID, OverscaledTileID};
 use crate::tile_store::contents::Contents;
 use crate::tile_store::dem::DemContents;
+use crate::tile_store::loading::StandIn;
 use crate::tile_store::source_tiles::SourceTiles;
 use crate::tile_store::tile::Tile;
 use crate::tile_store::tile_cover::{TileCoverParameters, covering_zoom_level, terrain_tile_cover};
@@ -74,14 +74,16 @@ pub(crate) fn dem_contents(tile: &Tile) -> Option<&DemContents> {
     }
 }
 
-/// The DEM of `tile`, a raster-dem source's tile, if it has one with data.
-fn dem_data(tile: &Tile) -> Option<&DEMData> {
-    dem_contents(tile).map(DemContents::dem)
+/// A missing tile constrains which ancestor can serve it. Its height
+/// depends on which of those ancestors have since loaded.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Observation {
+    Heights(f32, f32),
+    Missing { lowest_zoom: Option<u8> },
 }
 
 /// How many DEM tiles' ranges [`ElevationRanges`] remembers before it
-/// forgets those of the tiles its source no longer holds: some 20 bytes
-/// each, so well under 0.5 MB. That is far more than the DEM tiles one
+/// forgets those of the tiles its source no longer holds. Far more than one
 /// view reads, ancestors and the source's cache included, so a camera at
 /// rest never forgets twice.
 pub(crate) const REMEMBERED_RANGES: usize = 8192;
@@ -104,10 +106,13 @@ pub(crate) struct ElevationRanges {
     /// The source of the DEM tiles whose ranges it holds, and the version
     /// of its data ([`SourceInfo::data_version`]).
     made_of: Option<(SourceKey, u64)>,
-    /// The lowest and highest elevation of each DEM tile.
-    dem_tiles: HashMap<CanonicalTileID, (f32, f32)>,
+    dem_tiles: HashMap<CanonicalTileID, Observation>,
+    /// Bounds of all observations at or below each quadtree node, including
+    /// sea level for descendants that draw flat. Only widen until eviction.
+    bounds: HashMap<CanonicalTileID, (f32, f32)>,
     /// The zoom levels of the DEM.
     dem_zooms: Range<u8>,
+    max_overscale: Option<u8>,
     exaggeration: f64,
 }
 
@@ -117,46 +122,85 @@ impl Default for ElevationRanges {
         ElevationRanges {
             made_of: None,
             dem_tiles: HashMap::default(),
+            bounds: HashMap::default(),
             dem_zooms: TERRAIN_ZOOM_RANGE,
+            max_overscale: None,
             exaggeration: 1.0,
         }
     }
 }
 
 impl ElevationRanges {
-    /// Takes in the ranges of the tiles of `dem` that have DEM data, cached
-    /// ones too, of a DEM of the zoom levels `dem_zooms`, and reads them all
-    /// exaggerated by `exaggeration`. It forgets those it holds of another
-    /// source, or of data that the source's tiles let go of since.
-    pub(crate) fn update(&mut self, dem: &SourceTiles, dem_zooms: Range<u8>, exaggeration: f64) {
+    /// Remembers the source's responses, including cached tiles. A new
+    /// source or data version invalidates all previous observations.
+    pub(crate) fn update(
+        &mut self,
+        dem: &SourceTiles,
+        dem_zooms: Range<u8>,
+        max_overscale: Option<u8>,
+        exaggeration: f64,
+    ) {
         let made_of = (dem.info.key, dem.info.data_version);
         if self.made_of != Some(made_of) || self.dem_zooms != dem_zooms {
             *self = ElevationRanges { made_of: Some(made_of), dem_zooms, ..ElevationRanges::default() };
         }
         self.exaggeration = exaggeration;
+        self.max_overscale = max_overscale;
         if self.dem_tiles.len() > REMEMBERED_RANGES {
             self.dem_tiles.clear();
+            self.bounds.clear();
         }
         for slot in dem.slots() {
-            if let Some(data) = dem_data(&slot.tile) {
-                self.dem_tiles.insert(slot.tile.id.canonical, data.range());
+            let tile = &slot.tile;
+            let id = tile.id.canonical;
+            match (tile.contents(), tile.load.stand_in) {
+                (Some(Contents::Dem(data)), _) if data.has_data() => {
+                    let (min, max) = data.dem().range();
+                    self.insert(id, min, max);
+                }
+                (Some(Contents::Empty), _) => self.insert(id, 0.0, 0.0),
+                (_, StandIn::Missing { lowest_zoom }) => self.record(id, Observation::Missing { lowest_zoom }),
+                _ => {}
             }
         }
     }
 
-    /// The lowest and highest elevation under `tile`, in meters with the
-    /// exaggeration: that of the DEM tile it reads ([`dem_zoom`]), or of
-    /// the nearest ancestor of that DEM tile that is known; `None` where
-    /// none is.
+    /// Bounds on the ground of a leaf. A missing read can gain a parent
+    /// on any update, even after the source releases the missing tile.
     pub(crate) fn range(&self, tile: CanonicalTileID) -> Option<(f64, f64)> {
+        let zoom = dem_zoom(tile.z, self.dem_zooms)?;
+        let own = tile.scaled_to(zoom);
+        let stand_in = match self.dem_tiles.get(&own) {
+            Some(&Observation::Heights(min, max)) => return Some(self.exaggerate((min, max))),
+            Some(&Observation::Missing { lowest_zoom }) => StandIn::Missing { lowest_zoom },
+            None => StandIn::Normal,
+        };
+        for z in stand_in.parent_zooms(zoom, self.dem_zooms.min, self.max_overscale) {
+            if let Some(&Observation::Heights(min, max)) = self.dem_tiles.get(&tile.scaled_to(z)) {
+                return Some(self.exaggerate((min, max)));
+            }
+        }
+        matches!(stand_in, StandIn::Missing { .. }).then_some((0.0, 0.0))
+    }
+
+    fn exaggerate(&self, (min, max): (f32, f32)) -> (f64, f64) {
+        (f64::from(min) * self.exaggeration, f64::from(max) * self.exaggeration)
+    }
+
+    /// A node can contain finer terrain even when it is a leaf of a
+    /// source's cover. Include both the DEM it would read and the bounds
+    /// of the finer observations in its footprint.
+    pub(crate) fn culling_range(&self, tile: CanonicalTileID) -> Option<(f64, f64)> {
         if self.dem_tiles.is_empty() {
             return None;
         }
-        let zoom = dem_zoom(tile.z, self.dem_zooms)?;
-        let tile = DataTileID::new(tile.z, tile);
-        let &(min, max) =
-            (self.dem_zooms.min..=zoom).rev().find_map(|z| self.dem_tiles.get(&tile.scaled_to(z).canonical))?;
-        Some((f64::from(min) * self.exaggeration, f64::from(max) * self.exaggeration))
+        let read = self.range(tile);
+        let Some(&bounds) = self.bounds.get(&tile) else {
+            return read;
+        };
+        let (min, max) = self.exaggerate(bounds);
+        let (lo, hi) = read.unwrap_or_default();
+        Some((lo.min(min), hi.max(max)))
     }
 
     /// How many DEM tiles' ranges it holds.
@@ -165,11 +209,27 @@ impl ElevationRanges {
         self.dem_tiles.len()
     }
 
-    /// Sets the range of the DEM tile `dem`, in meters with the
-    /// exaggeration of 1 of [`Default`].
-    #[cfg(test)]
     pub(crate) fn insert(&mut self, dem: CanonicalTileID, min: f32, max: f32) {
-        self.dem_tiles.insert(dem, (min, max));
+        self.record(dem, Observation::Heights(min, max));
+    }
+
+    fn record(&mut self, dem: CanonicalTileID, observation: Observation) {
+        if self.dem_tiles.insert(dem, observation) == Some(observation) {
+            return;
+        }
+        // Sea level is a possible descendant height even for a missing
+        // read. Its own range still follows whichever parent can serve it.
+        let (min, max) = match observation {
+            Observation::Heights(min, max) => (min.min(0.0), max.max(0.0)),
+            Observation::Missing { .. } => (0.0, 0.0),
+        };
+        for z in (0..=dem.z).rev() {
+            let bounds = self.bounds.entry(dem.scaled_to(z)).or_insert((f32::INFINITY, f32::NEG_INFINITY));
+            if bounds.0 <= min && max <= bounds.1 {
+                break;
+            }
+            *bounds = (bounds.0.min(min), bounds.1.max(max));
+        }
     }
 }
 
@@ -177,8 +237,9 @@ impl ElevationRanges {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct TerrainTile {
     pub(crate) id: OverscaledTileID,
-    /// The DEM tile it reads, and where in it; `None` draws it flat. While
-    /// its own DEM tile loads, it reads the deepest ancestor that has.
+    /// The source response serving this read and the mesh's coordinates
+    /// within it. An empty response draws flat, as does an unresolved read
+    /// (`None`) while the source loads.
     pub(crate) dem: Option<(DataTileID, DemCoords)>,
 }
 
@@ -201,16 +262,10 @@ impl TerrainTile {
         [read, culling].into_iter().flatten().map(move |zoom| data_id.scaled_to(zoom))
     }
 
-    /// Binds the DEM the tile draws with, of the DEM tiles of `dem` (of the
-    /// zoom levels `dem_zooms`): its own, else the deepest ancestor of it
-    /// that has data, else none.
     fn bind(&mut self, dem: Option<&SourceTiles>, dem_zooms: Range<u8>) {
-        self.dem = None;
-        let (Some(dem), Some(own)) = (dem, dem_zoom(self.id.canonical.z, dem_zooms)) else {
-            return;
-        };
-        let bound = loaded_dem(dem, self.id.data_id().scaled_to(own), dem_zooms.min);
-        self.dem = bound.map(|id| (id, self.dem_coords(id.canonical.z)));
+        self.dem = dem_zoom(self.id.canonical.z, dem_zooms)
+            .and_then(|own| dem?.terrain_read(&self.id.data_id().scaled_to(own)))
+            .map(|id| (id, self.dem_coords(id.canonical.z)));
     }
 
     /// Where the tile is in its ancestor at zoom `z` (or itself).
@@ -224,12 +279,6 @@ impl TerrainTile {
             offset: [(canonical.x & mask) as f32 / tiles, (canonical.y & mask) as f32 / tiles],
         }
     }
-}
-
-/// Of the DEM tile `id` of `dem` and its ancestors down to `min_zoom`, the
-/// deepest that has data.
-fn loaded_dem(dem: &SourceTiles, id: DataTileID, min_zoom: u8) -> Option<DataTileID> {
-    (min_zoom..=id.canonical.z).rev().map(|z| id.scaled_to(z)).find(|id| dem.tile(id).and_then(dem_data).is_some())
 }
 
 /// The terrain tiles that cover a view, the DEM tiles they read and what
@@ -302,9 +351,8 @@ impl TerrainCover {
 
     /// Binds each tile's DEM from the tiles of `dem`, the terrain's source.
     pub(crate) fn bind(&mut self, dem: Option<&SourceTiles>) {
-        let dem_zooms = self.ranges.dem_zooms;
         for tile in self.tiles.iter_mut().chain(&mut self.center) {
-            tile.bind(dem, dem_zooms);
+            tile.bind(dem, self.ranges.dem_zooms);
         }
     }
 }

@@ -56,6 +56,18 @@ pub(crate) enum StandIn {
     Missing { lowest_zoom: Option<u8> },
 }
 
+impl StandIn {
+    /// Parent zooms eligible to serve the read, nearest first.
+    pub(crate) fn parent_zooms(self, zoom: u8, source_min: u8, max_overscale: Option<u8>) -> impl Iterator<Item = u8> {
+        let lowest = match self {
+            Self::Missing { lowest_zoom: Some(z) } => z.max(source_min),
+            _ => source_min,
+        };
+        let start = max_overscale.map_or(lowest, |max| lowest.max(zoom.saturating_sub(max)));
+        (start..zoom).rev()
+    }
+}
+
 /// A tile's loading: what the cover asks of it, its latest load, and its
 /// origin's state of it.
 pub(crate) struct Load {

@@ -891,6 +891,19 @@ fn a_cover_over_terrain_overscales_the_tiles_at_the_maximum_zoom() {
 }
 
 #[test]
+fn a_coarse_source_tile_covers_visible_ground_in_a_finer_dem() {
+    let options = Options { min_zoom: 0, max_zoom: 8, tile_size: 512, overscale: false };
+    let camera = Camera { pitch: 60.0, ..Camera::new((512, 512), (10.0, 45.0), 14.0) };
+    let center = MERCATOR.world_from_lat_lng(&ll(45.0, 10.0));
+    let fine = cn(13, (center.x * 8192.0) as u32, (center.y * 8192.0) as u32);
+    let mut ground = ElevationRanges::default();
+    ground.insert(fine.scaled_to(5), 3000.0, 3000.0);
+    ground.insert(fine, 0.0, 0.0);
+    let cover = terrain_cover(&camera, options, &ground);
+    assert!(cover.iter().any(|id| id.canonical == fine.scaled_to(8)));
+}
+
+#[test]
 fn raised_tiles_stay_where_flat_ones_are_culled() {
     let options = Options { min_zoom: 0, max_zoom: 22, tile_size: 512, overscale: false };
     let camera = Camera { pitch: 60.0, ..Camera::new((512, 512), (10.0, 45.0), 14.0) };

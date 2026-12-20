@@ -512,6 +512,7 @@ fn renderables_stand_in_for_the_ideal_tiles_that_arent_ready() {
             ideal: &case.ideal,
             coarse: &[],
             terrain_reads: &[],
+            aux_reads: &[],
             zoom_range: Range::new(case.zoom_range.0, case.zoom_range.1),
             max_parent_overscale_factor: case.max_parent_overscale_factor,
             tile_range: None,
@@ -546,6 +547,7 @@ fn uncovered_ideal_tiles_emit_occluders_regardless_of_order() {
             ideal: &ideal,
             coarse: &[],
             terrain_reads: &[],
+            aux_reads: &[],
             zoom_range: Range::new(0, 16),
             max_parent_overscale_factor: None,
             tile_range: None,
@@ -569,6 +571,7 @@ fn uncovered_ideal_tiles_emit_occluders_regardless_of_order() {
         ideal: &[t(5, 1, 0), t(6, 0, 0)],
         coarse: &[],
         terrain_reads: &[],
+        aux_reads: &[],
         zoom_range: Range::new(0, 16),
         max_parent_overscale_factor: Some(2),
         tile_range: None,
@@ -585,6 +588,7 @@ fn uncovered_ideal_tiles_emit_occluders_regardless_of_order() {
         ideal: &[t(5, 1, 0), t(6, 0, 0)],
         coarse: &[],
         terrain_reads: &[],
+        aux_reads: &[],
         zoom_range: Range::new(0, 16),
         max_parent_overscale_factor: Some(1),
         tile_range: None,
@@ -595,12 +599,39 @@ fn uncovered_ideal_tiles_emit_occluders_regardless_of_order() {
 }
 
 #[test]
+fn terrain_reads_need_one_tile_even_when_all_four_children_are_ready() {
+    let read = d(2, 0, 0);
+    let parent = d(1, 0, 0);
+    let mut tiles = Tiles::from_states([
+        (read, State::Pending),
+        (parent, State::Ready),
+        (d(3, 0, 0), State::Ready),
+        (d(3, 0, 1), State::Ready),
+        (d(3, 1, 0), State::Ready),
+        (d(3, 1, 1), State::Ready),
+    ]);
+    let request = CoverRequest {
+        ideal: &[],
+        coarse: &[],
+        terrain_reads: &[read],
+        aux_reads: &[],
+        zoom_range: Range::new(0, 16),
+        max_parent_overscale_factor: None,
+        tile_range: None,
+    };
+    let mut plan = CoverPlan::default();
+    plan_cover(&mut tiles, &request, &mut plan);
+    assert_eq!(plan.terrain.get(&read), Some(&parent));
+    assert!(plan.is_retained(&parent));
+}
+
+#[test]
 fn monotonic_merge_upgrades_necessity_and_preserves_higher_priority() {
     use State::*;
 
     let mut plan = CoverPlan::default();
 
-    // `coarse` is load-only at coarse priority; `terrain_reads` retains its
+    // `coarse` is load-only at coarse priority; `aux_reads` retains its
     // ready child `d(3, 0, 0)` as Optional at coarse priority and its ready
     // ancestor `d(1, 0, 0)` as Optional via shared ascent cache; `ideal` then
     // upgrades `d(3, 0, 0)` to Required while preserving coarse priority and
@@ -615,7 +646,8 @@ fn monotonic_merge_upgrades_necessity_and_preserves_higher_priority() {
     let request = CoverRequest {
         ideal: &[t(3, 0, 0), t(3, 1, 0)],
         coarse: &[d(0, 0, 0)],
-        terrain_reads: &[d(2, 0, 0)],
+        terrain_reads: &[],
+        aux_reads: &[d(2, 0, 0)],
         zoom_range: Range::new(0, 16),
         max_parent_overscale_factor: None,
         tile_range: None,
@@ -628,13 +660,13 @@ fn monotonic_merge_upgrades_necessity_and_preserves_higher_priority() {
         Some(&RetainedTile { necessity: TileNecessity::Required, order: TileLoadOrder::coarse(0) })
     );
 
-    // `d(3, 0, 0)` was touched Optional by `terrain_reads` and upgraded to
+    // `d(3, 0, 0)` was touched Optional by `aux_reads` and upgraded to
     // Required by `ideal`, keeping its coarse priority.
     let child = plan.get_retained(&d(3, 0, 0)).expect("child retained");
     assert_eq!(child.necessity, TileNecessity::Required);
     assert!(child.order < TileLoadOrder::ideal(0));
 
-    // `d(1, 0, 0)` was discovered by `terrain_reads` (non-rendering) and still
+    // `d(1, 0, 0)` was discovered by `aux_reads` (non-rendering) and still
     // rendered when `ideal` tile `t(3, 1, 0)` ascended to it.
     assert_eq!(vec![t(1, 0, 0), t(3, 0, 0)], rendered_ids(&plan));
     assert_eq!(plan.occluders, Vec::new());
@@ -650,6 +682,7 @@ fn two_world_copies_render_shared_descendant_fallback_under_each_wrap() {
         ideal: &[w(0, (2, 0, 0)), w(1, (2, 0, 0))],
         coarse: &[],
         terrain_reads: &[],
+        aux_reads: &[],
         zoom_range: Range::new(0, 16),
         max_parent_overscale_factor: None,
         tile_range: None,

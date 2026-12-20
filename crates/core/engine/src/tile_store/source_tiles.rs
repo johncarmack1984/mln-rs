@@ -6,7 +6,6 @@
 mod cover;
 mod query;
 
-use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -262,6 +261,11 @@ impl SourceTiles {
 
     pub(crate) fn tile(&self, id: &DataTileID) -> Option<&Tile> {
         self.tiles.get(id).map(|slot| &slot.tile)
+    }
+
+    /// The tile selected for this terrain read by the latest cover.
+    pub(crate) fn terrain_read(&self, id: &DataTileID) -> Option<DataTileID> {
+        self.scratch.plan.terrain.get(id).copied()
     }
 
     pub(crate) fn is_in_cover(&self, id: &DataTileID) -> bool {
@@ -662,21 +666,11 @@ impl SourceTiles {
         let parameters = update.parameters;
         let style = self.source_style(update.layers, update.transforms, parameters);
 
-        let data_reads: Cow<'_, [DataTileID]> = if update.aux_reads.is_empty() {
-            Cow::Borrowed(update.terrain_reads)
-        } else if update.terrain_reads.is_empty() {
-            Cow::Borrowed(update.aux_reads)
-        } else {
-            let mut combined = Vec::with_capacity(update.terrain_reads.len() + update.aux_reads.len());
-            combined.extend_from_slice(update.terrain_reads);
-            combined.extend_from_slice(update.aux_reads);
-            Cow::Owned(combined)
-        };
-
         let request = CoverRequest {
             ideal: &desired.ideal,
             coarse: &desired.coarse,
-            terrain_reads: &data_reads,
+            terrain_reads: update.terrain_reads,
+            aux_reads: update.aux_reads,
             zoom_range: update.cover.zoom_range,
             max_parent_overscale_factor: update.style_source.common().max_overscale_factor,
             tile_range: desired.tile_range.as_ref(),
