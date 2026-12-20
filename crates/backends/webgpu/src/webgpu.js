@@ -112,6 +112,7 @@ const formats = [
   "depth32float",
   "depth24plus-stencil8",
   "depth32float-stencil8",
+  "rg8unorm",
 ];
 export function preferred_canvas_format() {
   return formats.indexOf(navigator.gpu.getPreferredCanvasFormat());

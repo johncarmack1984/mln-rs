@@ -313,3 +313,39 @@ void main() {
 };
 
 pub(crate) const ATMOSPHERE_ES: GlslEsSource = ATMOSPHERE.es(&GlslEsDeclarations::DEFAULT);
+
+/// A video frame's planes, drawn into a texture of the frame's size: each
+/// fragment samples the planes where its texel is, and turns a YUV sample
+/// into RGB.
+pub(crate) const VIDEO_FRAME: GlslSource = GlslSource {
+    vertex: r"
+
+void main() {
+    gl_Position = vec4(vec2(a_pos) * 2.0 - 1.0, 0.0, 1.0);
+}
+",
+    fragment: r"
+
+void main() {
+    vec2 uv = gl_FragCoord.xy / props.size;
+    vec3 channels = texture(u_plane0, uv).rgb;
+#ifdef VIDEO_CHROMA
+    vec2 chroma = texture(u_plane1, uv).rg;
+    channels.y = chroma.r;
+    channels.z = chroma.g;
+#endif
+#ifdef VIDEO_CR
+    channels.z = texture(u_plane2, uv).r;
+#endif
+#ifdef VIDEO_CHROMA
+    vec4 yuv = vec4(channels, 1.0);
+    vec3 rgb = vec3(dot(props.to_rgb[0], yuv), dot(props.to_rgb[1], yuv), dot(props.to_rgb[2], yuv));
+    fragColor = vec4(clamp(rgb, 0.0, 1.0), 1.0);
+#else
+    fragColor = vec4(channels, 1.0);
+#endif
+}
+",
+};
+
+pub(crate) const VIDEO_FRAME_ES: GlslEsSource = VIDEO_FRAME.es(&GlslEsDeclarations::DEFAULT);

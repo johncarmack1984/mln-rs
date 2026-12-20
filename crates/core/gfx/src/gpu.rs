@@ -171,6 +171,9 @@ pub struct BufferDesc<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TextureFormat {
     R8Unorm,
+    /// Two 8-bit channels, red and green: the interleaved chroma of an NV12
+    /// video frame.
+    Rg8Unorm,
     R16Float,
     R32Float,
     Rgba8Unorm,
@@ -188,8 +191,9 @@ pub enum TextureFormat {
 
 impl TextureFormat {
     /// Every format.
-    pub const ALL: [TextureFormat; 14] = [
+    pub const ALL: [TextureFormat; 15] = [
         TextureFormat::R8Unorm,
+        TextureFormat::Rg8Unorm,
         TextureFormat::R16Float,
         TextureFormat::R32Float,
         TextureFormat::Rgba8Unorm,
@@ -212,7 +216,7 @@ impl TextureFormat {
     pub const fn bytes_per_texel(self) -> Option<u32> {
         match self {
             TextureFormat::R8Unorm => Some(1),
-            TextureFormat::R16Float => Some(2),
+            TextureFormat::R16Float | TextureFormat::Rg8Unorm => Some(2),
             TextureFormat::R32Float
             | TextureFormat::Rgba8Unorm
             | TextureFormat::Rgba8UnormSrgb

@@ -88,6 +88,7 @@ pub(crate) fn texture_format_code(format: TextureFormat) -> u8 {
         TextureFormat::Depth32Float => 11,
         TextureFormat::Depth24PlusStencil8 => 12,
         TextureFormat::Depth32FloatStencil8 => 13,
+        TextureFormat::Rg8Unorm => 14,
     }
 }
 
@@ -107,6 +108,7 @@ pub(crate) fn texture_format_from_code(code: u32) -> Option<TextureFormat> {
         11 => Some(TextureFormat::Depth32Float),
         12 => Some(TextureFormat::Depth24PlusStencil8),
         13 => Some(TextureFormat::Depth32FloatStencil8),
+        14 => Some(TextureFormat::Rg8Unorm),
         _ => None,
     }
 }

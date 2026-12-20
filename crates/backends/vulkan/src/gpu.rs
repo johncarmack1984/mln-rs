@@ -829,6 +829,7 @@ impl VulkanGpu {
     fn vk_format(&self, format: TextureFormat) -> vk::Format {
         match format {
             TextureFormat::R8Unorm => vk::Format::R8_UNORM,
+            TextureFormat::Rg8Unorm => vk::Format::R8G8_UNORM,
             TextureFormat::R16Float => vk::Format::R16_SFLOAT,
             TextureFormat::R32Float => vk::Format::R32_SFLOAT,
             TextureFormat::Rgba8Unorm => vk::Format::R8G8B8A8_UNORM,

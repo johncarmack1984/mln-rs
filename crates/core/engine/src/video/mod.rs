@@ -23,6 +23,7 @@ pub(crate) mod videos;
 use std::sync::Arc;
 
 use mln_gfx::Size;
+pub use mln_gfx::video::{CpuPlane, PlaneLayout, YuvColor, YuvMatrix, YuvRange};
 pub use player::{NoPlayers, OpenRequest, VideoPlayer, VideoPlayers};
 pub use slot::{FrameSink, FrameSlot, Newest};
 
@@ -32,6 +33,12 @@ pub use slot::{FrameSink, FrameSlot, Newest};
 pub enum VideoPixels {
     /// Premultiplied RGBA8 pixels or a region of a host GPU texture.
     Image(crate::image::ImageFrame),
+    /// 8-bit 4:2:0 YUV: a full-size luma plane, and a plane of interleaved
+    /// Cb and Cr samples at half the width and height (rounded up).
+    Nv12 { y: CpuPlane, uv: CpuPlane, color: YuvColor },
+    /// 8-bit 4:2:0 YUV in three planes: luma, then Cb and Cr at half the
+    /// width and height (rounded up).
+    I420 { y: CpuPlane, u: CpuPlane, v: CpuPlane, color: YuvColor },
 }
 
 /// A decoded frame of a video.

@@ -22,6 +22,7 @@ use crate::types::{BufferID, FramebufferID, Gl, ProgramID};
 pub(super) fn texture_format(format: TextureFormat) -> Option<(u32, u32, u32)> {
     Some(match format {
         TextureFormat::R8Unorm => (glow::R8, glow::RED, glow::UNSIGNED_BYTE),
+        TextureFormat::Rg8Unorm => (glow::RG8, glow::RG, glow::UNSIGNED_BYTE),
         TextureFormat::R16Float => (glow::R16F, glow::RED, glow::HALF_FLOAT),
         TextureFormat::R32Float => (glow::R32F, glow::RED, glow::FLOAT),
         TextureFormat::Rgba8Unorm => (glow::RGBA8, glow::RGBA, glow::UNSIGNED_BYTE),

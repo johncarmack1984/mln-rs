@@ -304,3 +304,35 @@ float4 main(Varyings input) : SV_Target {
 }
 "],
 };
+
+pub(crate) const VIDEO_FRAME: HlslSource = HlslSource {
+    shared: CLIPPING_MASK.shared,
+    vertex: &[r"
+Varyings main(VertexInput input) {
+    Varyings output;
+    output.position = float4(float2(input.a_pos) * 2.0 - 1.0, 0.0, 1.0);
+    return output;
+}
+"],
+    fragment: &[r"
+float4 main(Varyings input) : SV_Target {
+    float2 uv = input.position.xy / props.size;
+    float3 channels = plane0_texture.Sample(plane0_sampler, uv).rgb;
+#ifdef VIDEO_CHROMA
+    float2 chroma = plane1_texture.Sample(plane1_sampler, uv).rg;
+    channels.y = chroma.r;
+    channels.z = chroma.g;
+#endif
+#ifdef VIDEO_CR
+    channels.z = plane2_texture.Sample(plane2_sampler, uv).r;
+#endif
+#ifdef VIDEO_CHROMA
+    float4 yuv = float4(channels, 1.0);
+    float3 rgb = float3(dot(props.to_rgb[0], yuv), dot(props.to_rgb[1], yuv), dot(props.to_rgb[2], yuv));
+    return float4(saturate(rgb), 1.0);
+#else
+    return float4(channels, 1.0);
+#endif
+}
+"],
+};

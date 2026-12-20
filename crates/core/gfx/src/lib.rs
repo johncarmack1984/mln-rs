@@ -46,6 +46,7 @@ pub mod stencil_mode;
 pub mod texture2d;
 pub mod types;
 pub mod util_hash;
+pub mod video;
 #[cfg(feature = "wgsl")]
 #[doc(hidden)]
 pub mod webgpu;

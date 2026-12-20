@@ -1,4 +1,5 @@
-//! The blocks of the sky, the atmosphere and the layer composite.
+//! The blocks of the sky, the atmosphere, the layer composite and the video
+//! frame.
 
 use mln_gfx::shaders::block::uniform_block;
 
@@ -74,4 +75,16 @@ pub enum LayerCompositeBlendMode {
     ColorBurn = 12,
     Hue = 13,
     Saturation = 14,
+}
+
+uniform_block! {
+    /// The video frame shader's uniform block: the rows of the matrix that
+    /// turns a YUV sample `(y, u, v, 1)` into straight RGB, and the size in
+    /// texels of the texture it draws into.
+    pub struct VideoFramePropsUBO {
+        pub to_rgb: [[f32; 4]; 3],
+        pub size: [f32; 2],
+        pub pad0: f32,
+        pub pad1: f32,
+    }
 }
