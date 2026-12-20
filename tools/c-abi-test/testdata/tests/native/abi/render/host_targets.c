@@ -6,6 +6,7 @@
 
 // OpenHarmony's fortified poll.h uses size_t without declaring it.
 #include <stddef.h>
+#include <string.h>
 
 #if defined(MLN_FFI_TEST_OPENGL_EGL)
 #include <EGL/egl.h>
@@ -594,10 +595,14 @@ static void sync_files_order_frame_reads_and_slot_reuse(void) {
     );
     mln_gpu_sync producer = {.size = sizeof(mln_gpu_sync)};
     MLN_TEST_OK(mln_acquired_frame_get_producer_sync(frame, &producer, NULL));
-    TEST_ASSERT_EQUAL_UINT32(MLN_GPU_SYNC_SYNC_FD, producer.kind);
-    // -1 is a fence that has already signaled.
-    const int produced = (int)(int64_t)producer.handle;
-    TEST_ASSERT_GREATER_OR_EQUAL_INT(-1, produced);
+    // Vulkan can export -1 for an already signaled fence. The C API
+    // reports that frame as complete even on a ring using sync files.
+    int produced = -1;
+    if (producer.kind != MLN_GPU_SYNC_CPU_COMPLETE) {
+      TEST_ASSERT_EQUAL_UINT32(MLN_GPU_SYNC_SYNC_FD, producer.kind);
+      produced = (int)(int64_t)producer.handle;
+      TEST_ASSERT_GREATER_OR_EQUAL_INT(-1, produced);
+    }
     if (produced >= 0) {
       struct pollfd signaled = {.fd = produced, .events = POLLIN};
       TEST_ASSERT_EQUAL_INT(1, poll(&signaled, 1, 10000));
@@ -778,7 +783,6 @@ static bool event_reached(void* context) {
          target->value;
 }
 
-// Metal, MoltenVK, and ANGLE all hand frames over this way.
 static void metal_shared_events_order_frame_reads_and_slot_reuse(void) {
   mln_runtime runtime = mln_test_create_runtime();
   mln_map map = mln_test_create_map(runtime);
@@ -798,6 +802,48 @@ static void metal_shared_events_order_frame_reads_and_slot_reuse(void) {
   MLN_TEST_OK(
     mln_map_get_render_capabilities(fixture.map, &capabilities, NULL)
   );
+#if defined(MLN_FFI_TEST_BACKEND_VULKAN)
+  // A Vulkan host can share Metal events only with VK_EXT_metal_objects.
+  mln_test_graphics_context context = {0};
+  TEST_ASSERT_TRUE(mln_test_graphics_get_context(
+    mln_test_render_fixture_graphics(&fixture), &context
+  ));
+  bool metal_objects = false;
+  for (uint32_t i = 0; i < context.vulkan_device_extension_count; ++i) {
+    const char* name = context.vulkan_device_extensions[i];
+    if (strcmp(name, "VK_EXT_metal_objects") == 0) {
+      metal_objects = true;
+      break;
+    }
+  }
+  if (!metal_objects) {
+    TEST_ASSERT_EQUAL_UINT32(
+      MLN_GPU_SYNC_CPU_COMPLETE, capabilities.producer_sync_kind
+    );
+    TEST_ASSERT_BITS_LOW(
+      MLN_GPU_SYNC_KIND_FLAG_METAL_SHARED_EVENT,
+      capabilities.consumer_sync_kinds
+    );
+    TEST_ASSERT_EQUAL_UINT32(
+      MLN_RENDER_RESULT_RENDERED, render_frame(&fixture, 1)
+    );
+    mln_acquired_frame frame = MLN_HANDLE_NULL;
+    const uint32_t slot = acquire_ring_frame(&fixture, &frame);
+    expect_texture_color(
+      mln_test_render_fixture_texture(&fixture, slot), red,
+      "the completed frame without a shared event"
+    );
+    mln_test_render_release_frame(&frame);
+    mln_test_render_fixture_destroy(&fixture);
+    mln_test_render_fixture fallback = {0};
+    TEST_ASSERT_FALSE(mln_test_render_fixture_create_synced(
+      map, &fallback, MLN_GPU_SYNC_KIND_FLAG_METAL_SHARED_EVENT
+    ));
+    mln_test_destroy_map(map);
+    mln_test_destroy_runtime(runtime);
+    return;
+  }
+#endif
   TEST_ASSERT_EQUAL_UINT32(
     MLN_GPU_SYNC_METAL_SHARED_EVENT, capabilities.producer_sync_kind
   );
