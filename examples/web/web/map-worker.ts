@@ -23,7 +23,7 @@
 // can't start the map, the worker says `unsupported` rather than `fatal`,
 // and when the map lost its device, `lost` (src/map.rs's `WebMap::frame`).
 
-import type { WebMap } from "./pkg/mln_web.js";
+import type { VideoHandle, VideoHost, WebMap } from "./pkg/mln_web.js";
 import type {
   Bindings,
   Box,
@@ -153,6 +153,32 @@ onmessage = ({ data }: MessageEvent<ToMap>) => {
 
 const post = (message: FromMap, transfer: Transferable[] = []) =>
   postMessage(message, transfer);
+
+// The map's video players (mln_builtins' WebPlayers): this worker has no
+// `<video>`, so the page plays each video (video.ts) and sends its frames
+// and failures back here, by the id this worker gave it.
+type VideoCallbacks = Parameters<VideoHost["open"]>;
+const videos = new Map<
+  number,
+  { onFrame: VideoCallbacks[1]; onError: VideoCallbacks[2] }
+>();
+let nextVideo = 0;
+const videoHost: VideoHost = {
+  open(urls, onFrame, onError): VideoHandle {
+    const id = nextVideo++;
+    videos.set(id, { onFrame, onError });
+    post({ type: "videoOpen", id, urls });
+    return {
+      play: () => post({ type: "videoControl", id, control: "play" }),
+      pause: () => post({ type: "videoControl", id, control: "pause" }),
+      seek: (seconds) => post({ type: "videoSeek", id, seconds }),
+      close: () => {
+        videos.delete(id);
+        post({ type: "videoControl", id, control: "close" });
+      },
+    };
+  },
+};
 
 let stopped = false;
 // Stops the instance's work between frames, once it has started.
@@ -530,6 +556,7 @@ async function run({
       fallbackFontFaces,
       localIdeographs,
       capDrapeMemory,
+      videoHost,
     );
   } catch (error) {
     if (!stopToRestart(error)) throw error;
@@ -959,6 +986,21 @@ async function run({
         case "labClearPopup":
           map.lab_clear_popup();
           syncLab();
+          break;
+        case "videoFrame": {
+          const video = videos.get(data.id);
+          if (video) {
+            video.onFrame(data.frame, data.time);
+            post({
+              type: "videoControl",
+              id: data.id,
+              control: "frameConsumed",
+            });
+          } else data.frame.close(); // closed since the page sent it
+          break;
+        }
+        case "videoError":
+          videos.get(data.id)?.onError(data.message);
           break;
         case "ensureTileWorkers":
           void mlnWebEnsureTileWorkers();

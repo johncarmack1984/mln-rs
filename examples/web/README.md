@@ -121,6 +121,14 @@ page (main thread, no wasm)
   the first time a style declares `font-faces`. A panic there drops the affected
   text instead of stopping the map.
 - Images decode with the browser's decoders, so the module carries none.
+- Video sources play in `<video>` elements on the page's thread
+  ([web/video.ts](web/video.ts)), since the map's Web Worker has none. The map's
+  players (mln_builtins' `WebPlayers`) ask the page to open each video, and the
+  page sends its frames back as ImageBitmaps, which the backend copies on the
+  GPU. The `<video>` loads the video itself, from the URLs after the runtime's
+  resource transform, so request headers, resource providers and the cache don't
+  apply to video, and a video from another origin needs CORS. A video that none
+  of its URLs plays fails with a message.
 - CJK glyphs are drawn locally with an OffscreenCanvas instead of downloaded, as
   GL JS does with `localIdeographFontFamily`, and so are the glyphs of a style
   without glyph PBFs and those its PBFs lack: in the font stack's families, then
@@ -165,10 +173,11 @@ map over a slow network first, and log the URLs it fetches again
 (`crates/core/engine/src/source/tests/fast_camera.rs` tests the gestures' tile
 requests on a modeled network). It also runs mln_builtins's conformance cases of
 writes from JS arrays, and of writes while the instance's memory grows, on a GPU
-of the map's backend, and checks that a panic stops the page, and that the GL JS
-comparison lines up. The page's WebGPU frames come from SwiftShader, its WebGL2
-ones from the first device ANGLE's Vulkan finds, and the native ones from
-lavapipe, which match in most views. Where lavapipe isn't installed
+of the map's backend, and checks that a panic stops the page, that the GL JS
+comparison lines up, and that a video source plays, right side up. The page's
+WebGPU frames come from SwiftShader, its WebGL2 ones from the first device
+ANGLE's Vulkan finds, and the native ones from lavapipe, which match in most
+views. Where lavapipe isn't installed
 (`/usr/share/vulkan/icd.d/lvp_icd.x86_64.json`) and `VK_DRIVER_FILES` isn't set,
 the native runner draws on the machine's default device, and the check says so.
 check/check.mjs documents the options (run `mise run web:build --gpu-check`

@@ -73,6 +73,7 @@ import {
   webgpuAdapter,
 } from "./page.mjs";
 import { startServer } from "./server.mjs";
+import { checkVideo } from "./video.mjs";
 import { selectViews } from "./views.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -171,6 +172,11 @@ try {
     `a comparison with GL JS: ${comparing ?? "GL JS's map covers the page's, right of the divider"}`,
   );
   if (comparing) failures.push(`a comparison with GL JS: ${comparing}`);
+  const video = await checkVideo(context);
+  console.log(
+    `a video source: ${video ?? "its quarters keep their colors and places, and it moves on"}`,
+  );
+  if (video) failures.push(`a video source: ${video}`);
   // Last, since it leaves the browser on a new GPU process.
   if (browser.crashGpuProcess && options.backend === "webgpu") {
     const losing = await checkLostDevice(context, views[0]);

@@ -27,6 +27,7 @@
     "web/saved-styles.ts",
     "web/url-state.ts",
     "web/protocol.ts",
+    "web/video.ts",
     "web/wheel.ts",
     "web/ui/**/*.ts",
     "web/ui/**/*.tsx",

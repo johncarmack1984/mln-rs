@@ -19,6 +19,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
+use mln_builtins::sources::video::{VideoHost, WebPlayers};
 use mln_engine::camera::{
     AnimationOptions, BearingLimit, CameraFitArea, CameraOptions, CameraSettingsOptions, CameraUpdate,
     CameraUpdateMode, GesturePhase, GlobePanMode, LogicalExtent, PitchLimit,
@@ -199,6 +200,7 @@ impl WebMap {
         fallback_font_faces: Option<String>,
         local_ideographs: bool,
         cap_drape_memory: Option<bool>,
+        video_host: Option<VideoHost>,
     ) -> Result<WebMap, JsValue> {
         shaper::set_loader(load_shaper);
         let options = ContextOptions {
@@ -223,6 +225,8 @@ impl WebMap {
             }
         });
         let options = MapOptions {
+            video_players: video_host
+                .map(|host| -> Arc<dyn mln_engine::video::VideoPlayers> { Arc::new(WebPlayers::new(host)) }),
             size,
             scale_factor: pixel_ratio,
             terrain: mln_engine::map::TerrainOptions { drape_memory_limit, ..Default::default() },
@@ -231,6 +235,7 @@ impl WebMap {
             ..Default::default()
         };
         let mut map = context.create_map(options).map_err(js_error)?;
+
         // Past the map's default of 60°, to look across terrain: 0° at orbital
         // zoom rising smoothly to 85° by street zoom.
         sent(map.set_camera_settings(&CameraSettingsOptions {

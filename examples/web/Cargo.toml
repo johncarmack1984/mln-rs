@@ -30,12 +30,13 @@ webgpu = ["mln_engine/webgpu", "dep:mln_webgpu", "mln_example_common/webgpu"]
 webgl = ["mln_engine/gl", "dep:mln_gl", "mln_example_common/gl"]
 # Test-only hooks for `mise run web:check` (examples/web/check/check.mjs):
 # GPU conformance checks (src/gpu_check.rs) and `panic_for_check`.
-gpu-check = ["dep:mln_builtins", "mln_builtins/gpu-conformance", "dep:mln_gfx"]
+gpu-check = ["mln_builtins/gpu-conformance", "dep:mln_gfx"]
 
 # Only the browser target has anything to build.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys.workspace = true
-mln_builtins = { workspace = true, optional = true }
+# The video sources' players (`WebPlayers`).
+mln_builtins.workspace = true
 mln_engine = { workspace = true, features = ["mlt"] }
 # Shared example helpers: EPSG:3413 projection, runtime registry, terrain and projection edits.
 mln_example_common = { package = "mln-rs-example-common", path = "../common" }

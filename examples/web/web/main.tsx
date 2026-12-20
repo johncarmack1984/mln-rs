@@ -49,6 +49,7 @@ import {
   extractLodFromControls,
   parseUrl,
 } from "./url-state.ts";
+import { serveVideos } from "./video.ts";
 import { wheelDelta } from "./wheel.ts";
 import { watchWorkers } from "./workers.ts";
 
@@ -163,6 +164,9 @@ const toMap = (message: ToMap, transfer: Transferable[] = []) => {
   sendInputs();
   map.postMessage(message, transfer);
 };
+// The videos of the map's video sources, which the map's Web Worker can't
+// play itself.
+const videos = serveVideos(toMap);
 
 let savedStyles: SavedStyle[] = loadSavedStyles(getLocalStorage());
 let current = styleFor(parsedUrl.view.style, savedStyles);
@@ -361,6 +365,7 @@ function stop(message: string) {
   const error = new Error(message);
   fatal = error;
   console.error(`the map stopped: ${message}`);
+  videos.closeAll();
   showBanner(`The map stopped: ${message}`);
   failLoaded(error);
   markFatal(error);
@@ -838,6 +843,11 @@ map.onmessage = ({ data }: MessageEvent<FromMap>) => {
       break;
     case "stats":
       bridge.setStats(data.stats);
+      break;
+    case "videoOpen":
+    case "videoControl":
+    case "videoSeek":
+      videos.handle(data);
       break;
     case "labSnapshot":
       applyLabSnapshot(data.snapshot);
