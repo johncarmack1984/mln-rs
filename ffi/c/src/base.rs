@@ -46,7 +46,7 @@ pub(crate) unsafe extern "C" fn mln_library_get_capabilities(
 /// (ANGLE), Android and `OpenHarmony`, WGL on Windows, and WebGL in a browser
 /// build that draws with OpenGL.
 fn open_gl_context_providers() -> mln_open_gl_context_provider_flags {
-    if cfg!(all(target_family = "wasm", feature = "gl", not(feature = "webgpu"))) {
+    if cfg!(all(backend_webgl, not(feature = "webgpu"))) {
         MLN_OPEN_GL_CONTEXT_PROVIDER_FLAG_WEB_GL
     } else if cfg!(all(backend_gl, windows)) {
         MLN_OPEN_GL_CONTEXT_PROVIDER_FLAG_WGL

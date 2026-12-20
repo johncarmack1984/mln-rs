@@ -78,10 +78,10 @@ mod table {
     }
 
     /// A handle that the library lends the host, released when dropped.
-    #[cfg(any(feature = "gl", feature = "webgpu"))]
+    #[cfg(any(backend_webgl, feature = "webgpu"))]
     pub(crate) struct OwnedWebObject(u32);
 
-    #[cfg(any(feature = "gl", feature = "webgpu"))]
+    #[cfg(any(backend_webgl, feature = "webgpu"))]
     impl OwnedWebObject {
         pub(crate) fn new(value: JsValue) -> Self {
             Self(insert(value))
@@ -92,7 +92,7 @@ mod table {
         }
     }
 
-    #[cfg(any(feature = "gl", feature = "webgpu"))]
+    #[cfg(any(backend_webgl, feature = "webgpu"))]
     impl Drop for OwnedWebObject {
         fn drop(&mut self) {
             release(self.0);
@@ -100,7 +100,7 @@ mod table {
     }
 }
 
-#[cfg(all(target_family = "wasm", any(feature = "gl", feature = "webgpu")))]
+#[cfg(all(target_family = "wasm", any(backend_webgl, feature = "webgpu")))]
 pub(crate) use table::OwnedWebObject;
 #[cfg(target_family = "wasm")]
 pub(crate) use table::{release, required};
@@ -228,9 +228,16 @@ mod plugin_bridge {
     /// `invoke(instanceId, opcode, handle, req, payload)`, and
     /// `dropInstance(instanceId)`.
     #[expect(unreachable_pub, reason = "wasm-bindgen exports only `pub` functions")]
+    #[cfg_attr(
+        not(feature = "plugins"),
+        expect(clippy::needless_pass_by_value, reason = "wasm-bindgen export matches the plugins-enabled signature")
+    )]
     #[wasm_bindgen(js_name = mlnWebSetPluginBridge)]
     pub fn set_plugin_bridge(bridge: JsValue) {
+        #[cfg(feature = "plugins")]
         crate::plugin_host::web::set_bridge(bridge);
+        #[cfg(not(feature = "plugins"))]
+        let _ = bridge;
     }
 
     /// Dispatches a `"mln_plugin_host".host_call` from a standalone Wasm
@@ -242,7 +249,15 @@ mod plugin_bridge {
     #[wasm_bindgen(js_name = mlnWebPluginHostCall)]
     #[must_use]
     pub fn plugin_host_call(opcode: u32, handle: u64, req: &[u8], payload: &[u8]) -> JsValue {
-        crate::plugin_host::web::handle_plugin_host_call(opcode, handle, req, payload)
+        #[cfg(feature = "plugins")]
+        {
+            crate::plugin_host::web::handle_plugin_host_call(opcode, handle, req, payload)
+        }
+        #[cfg(not(feature = "plugins"))]
+        {
+            let _ = (opcode, handle, req, payload);
+            unsupported_plugin_result()
+        }
     }
 
     /// Commits what the latest uncommitted [`plugin_host_call`] registered,
@@ -256,7 +271,31 @@ mod plugin_bridge {
     #[wasm_bindgen(js_name = mlnWebPluginHostCommit)]
     #[must_use]
     pub fn plugin_host_commit(commit: bool) -> JsValue {
-        crate::plugin_host::web::commit_plugin_host_call(commit)
+        #[cfg(feature = "plugins")]
+        {
+            crate::plugin_host::web::commit_plugin_host_call(commit)
+        }
+        #[cfg(not(feature = "plugins"))]
+        {
+            let _ = commit;
+            unsupported_plugin_result()
+        }
+    }
+
+    #[cfg(not(feature = "plugins"))]
+    fn unsupported_plugin_result() -> JsValue {
+        let obj = js_sys::Object::new();
+        let _ = js_sys::Reflect::set(
+            &obj,
+            &JsValue::from_str("status"),
+            &JsValue::from_f64(f64::from(crate::generated::types::MLN_STATUS_UNSUPPORTED)),
+        );
+        let _ = js_sys::Reflect::set(
+            &obj,
+            &JsValue::from_str("diagnostic"),
+            &JsValue::from_str("plugin loading is not enabled in this build (enable the `plugins` feature)"),
+        );
+        obj.into()
     }
 }
 

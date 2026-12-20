@@ -50,10 +50,10 @@ enum Target {
         size: Size,
         surface: Surface,
     },
-    /// A ring of the host's textures. The browser WebGPU build takes none yet.
+    /// A ring of the host's textures. WebGPU-only builds take none yet.
     #[cfg_attr(
-        all(target_family = "wasm", not(feature = "gl")),
-        expect(dead_code, reason = "the browser WebGPU build takes no ring of the host's textures")
+        not(any(backend_metal, backend_vulkan, backend_d3d12, backend_gl, backend_webgl)),
+        expect(dead_code, reason = "WebGPU-only builds take no ring of the host's textures")
     )]
     Borrowed {
         size: Size,
@@ -129,7 +129,7 @@ impl WindowSurface {
 /// out: until then, textures that a stale handle's call would never use may
 /// be no textures at all.
 #[cfg_attr(
-    all(target_family = "wasm", not(feature = "gl")),
+    all(target_family = "wasm", not(backend_webgl)),
     expect(dead_code, reason = "the browser WebGPU build takes no ring of the host's textures")
 )]
 enum PendingRing {
@@ -138,8 +138,8 @@ enum PendingRing {
     #[cfg_attr(
         all(
             not(any(backend_vulkan, backend_gl)),
-            not(all(target_family = "wasm", feature = "gl")),
-            not(all(target_family = "wasm", not(feature = "gl")))
+            not(backend_webgl),
+            not(all(target_family = "wasm", not(backend_webgl)))
         ),
         expect(
             dead_code,
@@ -639,7 +639,7 @@ unsafe fn read_webgl_borrowed_ring(
             return Err(Error::invalid_argument(format!("{name} must name distinct depth textures")));
         }
     }
-    #[cfg(all(target_family = "wasm", feature = "gl"))]
+    #[cfg(backend_webgl)]
     {
         use wasm_bindgen::JsCast as _;
         let resolve = |entries: &[crate::generated::types::mln_web_object], field: &str| {
@@ -673,7 +673,7 @@ unsafe fn read_webgl_borrowed_ring(
         };
         Ok(Target::Borrowed { size, ring: PendingRing::Ready(BorrowedRing::gl(textures)) })
     }
-    #[cfg(not(all(target_family = "wasm", feature = "gl")))]
+    #[cfg(not(backend_webgl))]
     {
         let _ = size;
         Ok(Target::Unsupported("WebGL2 textures of the host's are not supported by this build"))

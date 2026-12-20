@@ -16,25 +16,48 @@ name = "mln_gl"
 doctest = false
 
 [features]
+default = ["macos"]
+# Enables the OpenGL ES backend on macOS (through ANGLE). Off when workspace
+# crates depend on this crate via `default-backends` so Apple defaults stay
+# Metal-only; explicit `gl` features turn it on.
+macos = [
+  "dep:bytemuck",
+  "dep:glow",
+  "dep:khronos-egl",
+  "dep:libc",
+  "dep:mln_gfx",
+  "dep:parking_lot",
+  "dep:tracing",
+]
 # `bench`, how long the GPU took, which the benchmarks (tools/bench) measure.
 # Not API: hidden from the documentation.
 bench = []
 
-[dependencies]
+[target.'cfg(not(target_vendor = "apple"))'.dependencies]
 bytemuck.workspace = true
 glow.workspace = true
 tracing.workspace = true
 mln_gfx = { workspace = true, features = ["glsl-es"] }
 parking_lot.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+bytemuck = { workspace = true, optional = true }
+glow = { workspace = true, optional = true }
+khronos-egl = { workspace = true, optional = true }
+libc = { workspace = true, optional = true }
+mln_gfx = { workspace = true, features = ["glsl-es"], optional = true }
+parking_lot = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
+
 # The headless backend's context: EGL, whose library is loaded at run time.
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+[target.'cfg(not(any(target_arch = "wasm32", target_vendor = "apple")))'.dependencies]
 khronos-egl.workspace = true
 
 # The window backend: libwayland-egl, loaded at run time, for a Wayland
 # surface. The exported ring: libgbm, loaded at run time, and the system calls
 # that allocate dmabufs.
 [target.'cfg(all(unix, not(target_vendor = "apple")))'.dependencies]
+libc.workspace = true
 libloading.workspace = true
 
 # The WGL contexts on Windows, the windows they are current on, and the D3D11
@@ -42,9 +65,6 @@ libloading.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true
 windows-sys.workspace = true
-
-[target.'cfg(all(unix, not(all(target_vendor = "apple", not(target_os = "macos")))))'.dependencies]
-libc.workspace = true
 
 [target.'cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))'.dependencies]
 raw-window-handle.workspace = true

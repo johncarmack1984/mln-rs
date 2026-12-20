@@ -522,7 +522,7 @@ pub(crate) fn load_egl() -> Option<khronos_egl::DynamicInstance<khronos_egl::EGL
 
 /// Opens the test host's EGL display: ANGLE Metal on macOS, Mesa's
 /// surfaceless platform elsewhere, falling back to the default display.
-#[cfg(all(feature = "gl", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(has_native_gl, any(target_os = "linux", target_os = "macos")))]
 #[expect(unsafe_code, reason = "opening an EGL platform display is FFI")]
 pub(crate) fn open_egl_display(
     egl: &khronos_egl::DynamicInstance<khronos_egl::EGL1_4>,

@@ -15,7 +15,7 @@ mod driver;
 mod exported;
 mod failures;
 // Rings and surfaces of the backends that report a frame's depth.
-#[cfg(any(has_native_webgpu, has_vulkan, all(feature = "gl", target_os = "linux")))]
+#[cfg(any(has_native_webgpu, has_vulkan, all(has_native_gl, target_os = "linux")))]
 mod frame_depth;
 mod gestures;
 // A layer that draws with the backend's own commands, which the frame lends it.
@@ -28,4 +28,5 @@ mod surfaces;
 mod surfaces_win32;
 mod surfaces_window;
 mod teardown;
+#[cfg(feature = "video")]
 mod video_sources;

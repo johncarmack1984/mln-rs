@@ -162,6 +162,10 @@ pub(crate) fn rendered_map() -> (mln_runtime, mln_map) {
 }
 
 /// Detaches `map`'s target, and waits until it finishes.
+#[cfg_attr(
+    not(any(backend_metal, backend_vulkan, backend_gl, backend_d3d12, target_os = "linux", target_env = "ohos")),
+    expect(dead_code, reason = "only called by platform/backend target tests")
+)]
 pub(crate) fn detach_target(map: mln_map) {
     let detached = Waiter::new();
     // SAFETY: a local completion.
@@ -218,7 +222,8 @@ fn an_offscreen_target_renders_reads_back_and_detaches() {
     let result = wait_for_result(map);
     assert_eq!((result.token, result.disposition), (7, MLN_RENDER_RESULT_RENDERED));
     assert_eq!((result.view.extent.width, result.view.extent.scale_factor), (64, 1.0));
-    assert_eq!(read_pixel(map), (MLN_STATUS_OK, Some((64, 32, [255, 0, 0, 255]))));
+    let expected_pixel = if cfg!(feature = "layer-background") { [255, 0, 0, 255] } else { [0, 0, 0, 0] };
+    assert_eq!(read_pixel(map), (MLN_STATUS_OK, Some((64, 32, expected_pixel))));
     let mut out = diagnostic();
     // SAFETY: a local diagnostic.
     let serviced = unsafe { mln_map_service_driver_work(map, &raw mut *out) };

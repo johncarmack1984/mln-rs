@@ -9,7 +9,9 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-mln_builtins = { workspace = true, features = ["gpu-conformance"] }
+mln_builtins = { workspace = true, default-features = true, features = [
+  "gpu-conformance",
+] }
 mln_gfx.workspace = true
 mln_glsl.workspace = true
 parking_lot.workspace = true

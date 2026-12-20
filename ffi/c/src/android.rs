@@ -30,8 +30,11 @@ pub(crate) unsafe extern "C" fn mln_android_init(
         }
         #[cfg(target_os = "android")]
         {
+            #[cfg(feature = "system-fonts")]
             // SAFETY: the caller's contract.
-            unsafe { mln_engine::text::system_fonts::android::init(jni_env) };
+            unsafe {
+                mln_engine::text::system_fonts::android::init(jni_env);
+            }
             // SAFETY: the caller's contract.
             unsafe { mln_engine::storage::android::init(jni_env, context) }.map_err(Error::from)
         }
@@ -130,7 +133,7 @@ mod window {
 // window, whose images the tests read back, and the hardware buffers of
 // exported rings, which they lock.
 #[cfg(test)]
-#[cfg(target_os = "android")]
+#[cfg(all(target_os = "android", any(backend_vulkan, backend_gl)))]
 mod tests {
     use core::ffi::{c_int, c_void};
 
@@ -139,18 +142,21 @@ mod tests {
     use crate::acquired_frame::{
         mln_acquired_frame_get_producer_sync, mln_acquired_frame_release, mln_map_acquire_frame, texture_of,
     };
+    #[cfg(backend_gl)]
+    use crate::generated::types::MLN_RENDER_BACKEND_OPEN_GL;
+    #[cfg(backend_vulkan)]
+    use crate::generated::types::MLN_RENDER_BACKEND_VULKAN;
     use crate::generated::types::{
         MLN_ACQUIRED_FRAME_TEXTURE_KIND_ANDROID_HARDWARE_BUFFER, MLN_ACQUIRED_FRAME_TEXTURE_KIND_DMA_BUF,
         MLN_FRAME_DEMAND_FORCE, MLN_GPU_DEVICE_OPTION_BACKEND, MLN_GPU_EXPORT_KIND_ANDROID_HARDWARE_BUFFER,
         MLN_GPU_EXPORT_KIND_FLAG_ANDROID_HARDWARE_BUFFER, MLN_GPU_SYNC_CPU_COMPLETE,
         MLN_GPU_SYNC_KIND_FLAG_CPU_COMPLETE, MLN_GPU_SYNC_KIND_FLAG_SYNC_FD, MLN_GPU_SYNC_SYNC_FD,
-        MLN_RENDER_BACKEND_OPEN_GL, MLN_RENDER_BACKEND_VULKAN, MLN_RENDER_CAPABILITY_FRAME_ACQUISITION,
-        MLN_RENDER_CAPABILITY_PRESENTATION, MLN_RENDER_RESULT_RENDERED, MLN_RENDER_RESULT_TARGET_NOT_READY,
-        MLN_RENDER_TARGET_KIND_ANDROID_WINDOW, MLN_RENDER_TARGET_KIND_EXPORTED_RING,
-        MLN_RENDER_TARGET_KIND_FLAG_ANDROID_WINDOW, MLN_STATUS_INVALID_STATE, MLN_STATUS_OK, MLN_STATUS_UNSUPPORTED,
-        mln_android_window_target, mln_exported_ring_target, mln_gpu_device, mln_gpu_device_capabilities,
-        mln_gpu_device_options, mln_gpu_sync, mln_logical_size, mln_map, mln_render_capabilities, mln_render_target,
-        mln_render_target_data,
+        MLN_RENDER_CAPABILITY_FRAME_ACQUISITION, MLN_RENDER_CAPABILITY_PRESENTATION, MLN_RENDER_RESULT_RENDERED,
+        MLN_RENDER_RESULT_TARGET_NOT_READY, MLN_RENDER_TARGET_KIND_ANDROID_WINDOW,
+        MLN_RENDER_TARGET_KIND_EXPORTED_RING, MLN_RENDER_TARGET_KIND_FLAG_ANDROID_WINDOW, MLN_STATUS_INVALID_STATE,
+        MLN_STATUS_OK, MLN_STATUS_UNSUPPORTED, mln_android_window_target, mln_exported_ring_target, mln_gpu_device,
+        mln_gpu_device_capabilities, mln_gpu_device_options, mln_gpu_sync, mln_logical_size, mln_map,
+        mln_render_capabilities, mln_render_target, mln_render_target_data,
     };
     use crate::gpu_device::{mln_gpu_device_create, mln_gpu_device_get_capabilities};
     use crate::map::mln_map_set_style;
@@ -197,7 +203,9 @@ mod tests {
 
     #[link(name = "nativewindow")]
     unsafe extern "C" {
+        #[cfg(feature = "layer-raster")]
         fn AHardwareBuffer_allocate(desc: *const Desc, out_buffer: *mut *mut c_void) -> c_int;
+        #[cfg(feature = "layer-raster")]
         fn AHardwareBuffer_release(buffer: *mut c_void);
         fn AHardwareBuffer_describe(buffer: *const c_void, desc: *mut Desc);
         fn AHardwareBuffer_lock(
@@ -210,7 +218,8 @@ mod tests {
         fn AHardwareBuffer_unlock(buffer: *mut c_void, fence: *mut c_int) -> c_int;
     }
 
-    const RED: [u8; 4] = [255, 0, 0, 255];
+    const EXPECTED_BACKGROUND: [u8; 4] =
+        if cfg!(feature = "layer-background") { [255, 0, 0, 255] } else { [0, 0, 0, 0] };
     /// `AIMAGE_FORMAT_RGBA_8888`.
     const RGBA_8888: i32 = 1;
     /// `AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN`.
@@ -374,20 +383,30 @@ mod tests {
         assert_eq!(wait_for_result(map).disposition, MLN_RENDER_RESULT_RENDERED);
     }
 
+    fn enabled_backends() -> &'static [u32] {
+        &[
+            #[cfg(backend_vulkan)]
+            MLN_RENDER_BACKEND_VULKAN,
+            #[cfg(backend_gl)]
+            MLN_RENDER_BACKEND_OPEN_GL,
+        ]
+    }
+
     // A window target presents to an `ANativeWindow`, moves to another, and
-    // outlives the windows that the platform destroys, on a Vulkan and an
-    // OpenGL device and on the device that the map makes.
+    // outlives the windows that the platform destroys, on each enabled backend
+    // device and on the device that the map makes.
     #[test]
     fn an_android_window_target_presents_moves_and_outlives_its_window() {
         let runtime = create();
         let map = red_map(runtime);
-        let devices = [device(MLN_RENDER_BACKEND_VULKAN), device(MLN_RENDER_BACKEND_OPEN_GL), 0];
-        for device in devices {
+        let mut devices: Vec<mln_gpu_device> = enabled_backends().iter().copied().map(device).collect();
+        devices.push(0);
+        for &device in &devices {
             let first = Reader::new(64, 48);
             attach(map, &window_target(first.window(), 64, 48), device, 0);
             assert_eq!(capabilities(map).flags, MLN_RENDER_CAPABILITY_PRESENTATION);
             rendered(map, 1);
-            assert_eq!(first.center(), (64, 48, RED), "device {device}");
+            assert_eq!(first.center(), (64, 48, EXPECTED_BACKGROUND), "device {device}");
 
             // The map holds its own reference, so the window that it moves to
             // may go away once the call returns.
@@ -404,7 +423,7 @@ mod tests {
             };
             assert_eq!((status, moved.status()), (MLN_STATUS_OK, MLN_STATUS_OK));
             rendered(map, 2);
-            assert_eq!(second.center(), (80, 40, RED), "device {device}");
+            assert_eq!(second.center(), (80, 40, EXPECTED_BACKGROUND), "device {device}");
 
             // The platform destroys the window: its frames go nowhere, and
             // the map lets go of it.
@@ -492,7 +511,7 @@ mod tests {
             assert_eq!(AHardwareBuffer_unlock(buffer.buffer, core::ptr::null_mut()), 0);
             pixel
         };
-        assert_eq!(center, RED, "slot {}", info.slot);
+        assert_eq!(center, EXPECTED_BACKGROUND, "slot {}", info.slot);
         (frame, info.slot)
     }
 
@@ -502,19 +521,31 @@ mod tests {
     // sync file before it renders into it again.
     #[test]
     fn an_exported_ring_hands_out_hardware_buffers() {
-        let gl = device(MLN_RENDER_BACKEND_OPEN_GL);
-        let mut capabilities = sized::<mln_gpu_device_capabilities>();
-        // SAFETY: local arguments.
-        unsafe { mln_gpu_device_get_capabilities(gl, &raw mut capabilities, NO_DIAGNOSTIC) };
-        let mut devices = vec![0];
-        if capabilities.export_kinds & MLN_GPU_EXPORT_KIND_FLAG_ANDROID_HARDWARE_BUFFER == 0 {
-            eprintln!("skipped: the OpenGL device exports no hardware buffers");
-        } else {
-            devices.push(gl);
-        }
+        #[cfg(backend_gl)]
+        let (gl, devices) = {
+            let gl = device(MLN_RENDER_BACKEND_OPEN_GL);
+            let mut capabilities = sized::<mln_gpu_device_capabilities>();
+            // SAFETY: local arguments.
+            unsafe { mln_gpu_device_get_capabilities(gl, &raw mut capabilities, NO_DIAGNOSTIC) };
+            let mut devices = vec![
+                #[cfg(backend_vulkan)]
+                0,
+            ];
+            if capabilities.export_kinds & MLN_GPU_EXPORT_KIND_FLAG_ANDROID_HARDWARE_BUFFER == 0 {
+                eprintln!("skipped: the OpenGL device exports no hardware buffers");
+            } else {
+                #[cfg(not(backend_vulkan))]
+                devices.push(0);
+                devices.push(gl);
+            }
+            (gl, devices)
+        };
+        #[cfg(not(backend_gl))]
+        let devices = [0];
         for device in devices {
             exported_ring_hands_out_hardware_buffers(device);
         }
+        #[cfg(backend_gl)]
         crate::base::tests::dispose(gl);
     }
 
@@ -583,7 +614,8 @@ mod tests {
     }
 
     // An Android AHardwareBuffer published through mln_map_update_dynamic_images()
-    // renders into an image source without CPU readback on both Vulkan and OpenGL ES.
+    // renders into an image source without CPU readback on each enabled backend.
+    #[cfg(feature = "layer-raster")]
     #[test]
     fn android_hardware_buffer_dynamic_image_renders_on_vulkan_and_gl() {
         use crate::dynamic_images::mln_map_update_dynamic_images;
@@ -669,7 +701,7 @@ mod tests {
         let green = make_ahb([0, 255, 0, 255]);
         let blue = make_ahb([0, 0, 255, 255]);
 
-        for backend in [MLN_RENDER_BACKEND_VULKAN, MLN_RENDER_BACKEND_OPEN_GL] {
+        for &backend in enabled_backends() {
             let dev = device(backend);
             let runtime = create();
             let map = create_map(runtime, &options(1.0));

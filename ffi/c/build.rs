@@ -23,18 +23,24 @@ fn main() {
     let wasm = families.contains(&"wasm");
     let windows = families.contains(&"windows");
     let unix = families.contains(&"unix");
-    println!("cargo::rustc-check-cfg=cfg(backend_metal, backend_vulkan, backend_d3d12, backend_gl)");
+    let non_mobile_apple = !apple || macos;
+    let default_non_apple = feature("default_backends") && !apple;
+    println!("cargo::rustc-check-cfg=cfg(backend_metal, backend_vulkan, backend_d3d12, backend_gl, backend_webgl)");
     if feature("metal") && apple {
         println!("cargo::rustc-cfg=backend_metal");
     }
-    if feature("vulkan") && (!apple || macos) && !wasm {
+    if ((feature("vulkan") && non_mobile_apple) || default_non_apple) && !wasm {
         println!("cargo::rustc-cfg=backend_vulkan");
     }
     if feature("d3d12") && windows {
         println!("cargo::rustc-cfg=backend_d3d12");
     }
-    if feature("gl") && (windows || (unix && (!apple || macos))) {
+    if ((feature("gl") && (windows || (unix && non_mobile_apple))) || (default_non_apple && (windows || unix))) && !wasm
+    {
         println!("cargo::rustc-cfg=backend_gl");
+    }
+    if (feature("gl") || feature("default_backends")) && wasm {
+        println!("cargo::rustc-cfg=backend_webgl");
     }
     if wasm {
         println!("cargo::rustc-link-arg-cdylib=-zstack-size=2097152");

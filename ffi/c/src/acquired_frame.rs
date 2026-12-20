@@ -13,7 +13,7 @@ use mln_style::error::ErrorKind;
 use parking_lot::Mutex;
 
 use crate::error::Error;
-#[cfg(all(target_family = "wasm", feature = "gl"))]
+#[cfg(backend_webgl)]
 use crate::generated::types::mln_web_gl_texture_frame;
 use crate::generated::types::{
     MLN_ACQUIRED_FRAME_TEXTURE_KIND_ANDROID_HARDWARE_BUFFER, MLN_ACQUIRED_FRAME_TEXTURE_KIND_D3D12,
@@ -42,11 +42,11 @@ struct FrameObject {
     dma_buf_planes: Vec<mln_dma_buf_plane>,
     /// The web object handles of a WebGL2 frame's color and depth textures,
     /// kept alive until the frame and all its views end.
-    #[cfg(all(target_family = "wasm", feature = "gl"))]
+    #[cfg(backend_webgl)]
     web_gl_textures: Option<WebGlTextures>,
 }
 
-#[cfg(all(target_family = "wasm", feature = "gl"))]
+#[cfg(backend_webgl)]
 struct WebGlTextures {
     color: crate::web::OwnedWebObject,
     depth: Option<crate::web::OwnedWebObject>,
@@ -132,7 +132,7 @@ pub(crate) unsafe extern "C" fn mln_map_acquire_frame(
                 .collect(),
             _ => Vec::new(),
         };
-        #[cfg(all(target_family = "wasm", feature = "gl"))]
+        #[cfg(backend_webgl)]
         let web_gl_textures = match frame.texture().map(|texture| &texture.kind) {
             Some(FrameTextureKind::WebGl { texture, depth, .. }) => Some(WebGlTextures {
                 color: crate::web::OwnedWebObject::new(texture.raw().clone().into()),
@@ -146,7 +146,7 @@ pub(crate) unsafe extern "C" fn mln_map_acquire_frame(
             views: AtomicU32::new(0),
             fallback_scale_factor,
             dma_buf_planes,
-            #[cfg(all(target_family = "wasm", feature = "gl"))]
+            #[cfg(backend_webgl)]
             web_gl_textures,
         };
         // A frame that gets no handle drops, which gives it back.
@@ -213,7 +213,7 @@ pub(crate) unsafe extern "C" fn mln_acquired_frame_get_info(
 
 /// The info of `frame`, which must answer `mln_acquired_frame_get_info()`.
 #[cfg(test)]
-#[cfg(any(windows, target_os = "android"))]
+#[cfg(any(windows, all(target_os = "android", any(backend_vulkan, backend_gl))))]
 pub(crate) fn frame_info(frame: mln_acquired_frame) -> mln_acquired_frame_info {
     let mut info = render_session::tests::sized::<mln_acquired_frame_info>();
     // SAFETY: a local output.
@@ -225,7 +225,7 @@ pub(crate) fn frame_info(frame: mln_acquired_frame) -> mln_acquired_frame_info {
 /// The texture of `kind` that `frame` has, through
 /// `mln_acquired_frame_get_texture()`, or the status that it fails with.
 #[cfg(test)]
-#[cfg(any(windows, target_os = "android"))]
+#[cfg(any(windows, all(target_os = "android", any(backend_vulkan, backend_gl))))]
 pub(crate) fn texture_of(
     frame: mln_acquired_frame,
     kind: mln_acquired_frame_texture_kind,
@@ -538,7 +538,7 @@ fn texture_data(
             data.open_gl = mln_open_gl_texture_frame { texture: name, target, depth_texture, depth_internal_format };
         }
         MLN_ACQUIRED_FRAME_TEXTURE_KIND_WEB_GL => {
-            #[cfg(all(target_family = "wasm", feature = "gl"))]
+            #[cfg(backend_webgl)]
             {
                 let (Some(&FrameTextureKind::WebGl { target, .. }), Some(textures)) =
                     (texture.native_kind(), &object.web_gl_textures)
@@ -551,7 +551,7 @@ fn texture_data(
                     depth_texture: textures.depth.as_ref().map_or(0, crate::web::OwnedWebObject::handle),
                 };
             }
-            #[cfg(not(all(target_family = "wasm", feature = "gl")))]
+            #[cfg(not(backend_webgl))]
             return Err(different_backend());
         }
         MLN_ACQUIRED_FRAME_TEXTURE_KIND_D3D12 => {

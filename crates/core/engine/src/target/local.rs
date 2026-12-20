@@ -337,7 +337,7 @@ pub(super) fn gfx<B: LocalBackend>(mut backend: B, init: FramesInit<'_>) -> Resu
 /// `backend`, presenting with `target`.
 #[cfg(has_any_backend)]
 #[cfg_attr(
-    not(any(feature = "gl", has_vulkan)),
+    not(any(has_gl, has_vulkan)),
     expect(dead_code, reason = "only Vulkan and OpenGL make backends of a surface's own")
 )]
 pub(super) fn presenting<B: LocalBackend>(
@@ -699,7 +699,7 @@ pub enum BackendRef<'a> {
     Vulkan(&'a mln_vulkan::RendererBackend),
     #[cfg(has_d3d12)]
     D3d12(&'a mln_d3d12::RendererBackend),
-    #[cfg(feature = "gl")]
+    #[cfg(has_gl)]
     Gl(&'a mln_gl::RendererBackend),
     #[cfg(not(has_any_backend))]
     #[doc(hidden)]
@@ -1088,7 +1088,7 @@ fn default_surface_device(surface: &Surface) -> Result<Device, Error> {
         SurfaceKind::WebCanvas { .. } => {
             Ok(Device::WebGl { wrapped: None, power_preference: PowerPreference::Default })
         }
-        #[cfg(all(target_family = "wasm", not(feature = "gl")))]
+        #[cfg(all(target_family = "wasm", not(has_webgl)))]
         SurfaceKind::WebCanvas { .. } => Err(Error::invalid_state("the browser's WebGPU device isn't there yet")),
     }
 }

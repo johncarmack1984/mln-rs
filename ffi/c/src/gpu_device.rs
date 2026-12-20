@@ -51,7 +51,7 @@ pub(crate) const BACKENDS: &[(BackendType, mln_render_backend, mln_render_backen
     // A browser build has one of the two.
     #[cfg(all(target_family = "wasm", feature = "webgpu"))]
     (BackendType::WebGPU, MLN_RENDER_BACKEND_WEB_GPU, types::MLN_RENDER_BACKEND_FLAG_WEB_GPU),
-    #[cfg(all(target_family = "wasm", feature = "gl", not(feature = "webgpu")))]
+    #[cfg(all(backend_webgl, not(feature = "webgpu")))]
     (BackendType::OpenGL, MLN_RENDER_BACKEND_OPEN_GL, types::MLN_RENDER_BACKEND_FLAG_OPEN_GL),
 ];
 
@@ -408,7 +408,7 @@ fn capabilities(device: &Device) -> mln_gpu_device_capabilities {
         let plan = mln_gl::BorrowedTextures::sync_kinds();
         sync = plan.producer.union(plan.consumer);
     }
-    #[cfg(all(target_family = "wasm", feature = "gl"))]
+    #[cfg(backend_webgl)]
     if device.is_wrapped_web_gl() {
         target_kinds |= types::MLN_RENDER_TARGET_KIND_FLAG_WEB_GL_BORROWED_TEXTURES;
         let plan = mln_gl::BorrowedTextures::sync_kinds();
@@ -803,13 +803,13 @@ unsafe fn wrap_web_gl(web_gl: mln_web_gl_context_descriptor, out_device: *mut ml
     }
     // SAFETY: the caller's contract.
     let out_device = unsafe { handles::out_handle(out_device, "out_device") }?;
-    #[cfg(all(target_family = "wasm", feature = "gl"))]
+    #[cfg(backend_webgl)]
     {
         let context = crate::web::required(web_gl.context, "mln_web_gl_context_descriptor.context")?;
         *out_device = DEVICES.insert(Device::web_gl(&context)?.into())?;
         Ok(())
     }
-    #[cfg(not(all(target_family = "wasm", feature = "gl")))]
+    #[cfg(not(backend_webgl))]
     {
         let _ = out_device;
         Err(Error::new(ErrorKind::Unsupported, "WebGL contexts are not supported by this build"))

@@ -16,7 +16,7 @@ pub mod cache_policy;
 pub mod chrono;
 pub mod compression;
 pub mod constants;
-#[cfg(feature = "sqlite-cache")]
+#[cfg(has_cache_database)]
 pub(crate) mod database_file_source;
 #[cfg(target_family = "wasm")]
 mod fetch_transport;
@@ -31,20 +31,20 @@ mod http_url_connection_transport;
 mod loader;
 mod local_file_request;
 mod local_file_source;
-#[cfg(feature = "sqlite-cache")]
+#[cfg(has_cache_database)]
 mod mbtiles_file_source;
 #[cfg(all(feature = "memory-cache", not(target_family = "wasm")))]
 mod memory_cache;
-#[cfg(feature = "sqlite-cache")]
+#[cfg(has_cache_database)]
 mod merge_sideloaded;
 mod network_monitor;
 pub mod network_status;
 #[cfg(target_vendor = "apple")]
 mod nsurlsession_transport;
 pub mod offline;
-#[cfg(feature = "sqlite-cache")]
+#[cfg(has_cache_database)]
 pub(crate) mod offline_database;
-#[cfg(feature = "sqlite-cache")]
+#[cfg(has_cache_database)]
 mod offline_schema;
 pub(crate) mod online_file_source;
 mod pmtiles_file_source;
@@ -64,7 +64,7 @@ pub(crate) mod token;
 #[cfg(not(any(target_family = "wasm", target_vendor = "apple", target_os = "android")))]
 mod ureq_transport;
 
-#[cfg(feature = "sqlite-cache")]
+#[cfg(has_cache_database)]
 pub use database_file_source::DatabaseFileSource;
 #[cfg(has_ambient_cache)]
 pub use file_source::Cache;

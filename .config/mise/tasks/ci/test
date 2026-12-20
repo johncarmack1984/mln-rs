@@ -21,14 +21,21 @@ export MLN_RENDER_BACKEND="$usage_backend"
 export MLN_VULKAN_VALIDATION=0 MTL_DEBUG_LAYER=0 MTL_DEBUG_LAYER_ERROR_MODE=assert
 [[ $usage_backend == vulkan ]] && MLN_VULKAN_VALIDATION=abort
 [[ $usage_backend == metal ]] && MTL_DEBUG_LAYER=1
+extra_features=()
+if [[ "$(uname -s)" == Darwin ]]; then
+    case "$usage_backend" in
+        vulkan) extra_features=(--features mln-rs-c/vulkan) ;;
+        gl | gl-desktop) extra_features=(--features mln-rs-c/gl) ;;
+    esac
+fi
 if [[ ${usage_no_coverage:-false} == true ]]; then
-    dev_shell cargo nextest run --workspace ${filter[@]+"${filter[@]}"}
+    dev_shell cargo nextest run --workspace ${extra_features[@]+"${extra_features[@]}"} ${filter[@]+"${filter[@]}"}
 else
     # As `mise run coverage` does: a pool of profiles per test binary.
     export LLVM_PROFILE_FILE_NAME="${LLVM_PROFILE_FILE_NAME:-mln-rs-%8m.profraw}"
     rm -rf target/llvm-cov
     mkdir -p target/llvm-cov
     cargo llvm-cov clean --workspace
-    dev_shell cargo llvm-cov nextest --no-report --workspace ${filter[@]+"${filter[@]}"}
+    dev_shell cargo llvm-cov nextest --no-report --workspace ${extra_features[@]+"${extra_features[@]}"} ${filter[@]+"${filter[@]}"}
     cargo llvm-cov report --workspace --lcov --output-path target/llvm-cov/lcov.info
 fi

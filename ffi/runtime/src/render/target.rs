@@ -133,7 +133,7 @@ impl SentSurface {
     }
 
     /// In the browser, the canvas of a canvas surface.
-    #[cfg(all(target_family = "wasm", feature = "gl"))]
+    #[cfg(has_webgl)]
     pub(crate) fn canvas(&self) -> Option<wasm_bindgen::JsValue> {
         match self {
             SentSurface::WebCanvas { canvas, .. } => canvas.get(),

@@ -630,7 +630,7 @@ mod linux {
         map
     }
 
-    #[cfg(feature = "vulkan")]
+    #[cfg(has_vulkan)]
     #[test]
     fn an_opaque_fd_imports_into_another_device_of_the_driver() {
         use mln_vulkan::ash::{self, vk};
@@ -816,7 +816,7 @@ mod linux {
     }
 }
 
-#[cfg(all(windows, any(feature = "vulkan", feature = "d3d12", feature = "gl")))]
+#[cfg(all(windows, any(has_vulkan, has_d3d12, has_native_gl)))]
 mod win32 {
     use windows::Win32::Foundation::{CloseHandle, GENERIC_ALL, HANDLE, HMODULE, LUID};
     use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
@@ -838,7 +838,7 @@ mod win32 {
     /// LUID: Vulkan's, which makes them with D3D11, and D3D12's.
     fn dxgi_devices() -> Vec<(Device, [u8; 8])> {
         let mut devices = Vec::new();
-        #[cfg(feature = "vulkan")]
+        #[cfg(has_vulkan)]
         if let Some(device @ Device::Vulkan(_)) = device_of(BackendType::Vulkan) {
             if device.export_kinds().contains(ExportKind::DxgiSharedHandle) {
                 let Device::Vulkan(library) = device else { unreachable!() };
@@ -858,7 +858,7 @@ mod win32 {
                 eprintln!("skipped: the {:?} device shares no DXGI textures", device.backend());
             }
         }
-        #[cfg(feature = "gl")]
+        #[cfg(has_native_gl)]
         if let Some(device @ Device::Gl(_)) = device_of(BackendType::OpenGL) {
             if device.export_kinds().contains(ExportKind::DxgiSharedHandle) {
                 let Device::Gl(library) = device else { unreachable!() };
@@ -872,7 +872,7 @@ mod win32 {
     }
 
     /// The LUID of `library`'s GPU.
-    #[cfg(feature = "vulkan")]
+    #[cfg(has_vulkan)]
     fn vulkan_luid(library: &mln_vulkan::Device) -> [u8; 8] {
         use mln_vulkan::ash::{self, vk};
         let raw = library.raw();

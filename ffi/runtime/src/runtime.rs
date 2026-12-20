@@ -683,7 +683,7 @@ impl Runtime {
         // The first map that uses the system's fonts waits until their
         // matcher loads. Loading it from the runtime's start lets that
         // overlap whatever the host does before it creates the map.
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
         mln_engine::text::system_fonts::prefetch();
         let queued = BurstCounter::default();
         let failure = Arc::new(OnceLock::new());

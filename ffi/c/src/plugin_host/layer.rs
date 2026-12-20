@@ -530,12 +530,12 @@ mod native {
     /// once the callback returns.
     #[derive(Default)]
     pub(super) struct WebObjectGuard {
-        #[cfg(all(target_family = "wasm", feature = "gl"))]
+        #[cfg(backend_webgl)]
         objects: [Option<crate::web::OwnedWebObject>; 2],
     }
 
     impl WebObjectGuard {
-        #[cfg(all(target_family = "wasm", feature = "gl"))]
+        #[cfg(backend_webgl)]
         fn insert(&mut self, value: wasm_bindgen::JsValue) -> crate::generated::types::mln_web_object {
             let Some(slot) = self.objects.iter_mut().find(|slot| slot.is_none()) else { return 0 };
             slot.insert(crate::web::OwnedWebObject::new(value)).handle()
@@ -543,20 +543,11 @@ mod native {
     }
 
     #[cfg_attr(
-        not(any(
-            backend_vulkan,
-            backend_d3d12,
-            backend_metal,
-            backend_gl,
-            all(target_family = "wasm", feature = "gl")
-        )),
+        not(any(backend_vulkan, backend_d3d12, backend_metal, backend_gl, backend_webgl)),
         expect(unused_variables, reason = "the build has no backend with lent commands")
     )]
     #[cfg_attr(
-        all(
-            not(all(target_family = "wasm", feature = "gl")),
-            any(backend_vulkan, backend_d3d12, backend_metal, backend_gl)
-        ),
+        all(not(backend_webgl), any(backend_vulkan, backend_d3d12, backend_metal, backend_gl)),
         expect(unused_variables, reason = "`web_objects` is only populated on WebGL2")
     )]
     pub(super) fn encoder(encoder: &mut dyn Any, web_objects: &mut WebObjectGuard) -> Option<LendEncoderPod> {
@@ -582,11 +573,11 @@ mod native {
                 command_buffer: objc2::rc::Retained::as_ptr(&encoder.command_buffer).addr() as u64,
             }));
         }
-        #[cfg(any(backend_gl, all(target_family = "wasm", feature = "gl")))]
+        #[cfg(any(backend_gl, backend_webgl))]
         if let Some(encoder) = encoder.downcast_ref::<mln_gl::CustomLayerEncoder>() {
-            #[cfg(all(target_family = "wasm", feature = "gl"))]
+            #[cfg(backend_webgl)]
             let web_context = web_objects.insert(encoder.webgl2().clone().into());
-            #[cfg(not(all(target_family = "wasm", feature = "gl")))]
+            #[cfg(not(backend_webgl))]
             let web_context = {
                 let _ = encoder;
                 0
@@ -597,20 +588,11 @@ mod native {
     }
 
     #[cfg_attr(
-        not(any(
-            backend_vulkan,
-            backend_d3d12,
-            backend_metal,
-            backend_gl,
-            all(target_family = "wasm", feature = "gl")
-        )),
+        not(any(backend_vulkan, backend_d3d12, backend_metal, backend_gl, backend_webgl)),
         expect(unused_variables, reason = "the build has no backend with lent commands")
     )]
     #[cfg_attr(
-        all(
-            not(all(target_family = "wasm", feature = "gl")),
-            any(backend_vulkan, backend_d3d12, backend_metal, backend_gl)
-        ),
+        all(not(backend_webgl), any(backend_vulkan, backend_d3d12, backend_metal, backend_gl)),
         expect(unused_variables, reason = "`web_objects` is only populated on WebGL2")
     )]
     pub(super) fn pass(pass: &mut dyn Any, web_objects: &mut WebObjectGuard) -> Option<LendPassPod> {
@@ -653,12 +635,12 @@ mod native {
                 sample_count: pass.sample_count as u32,
             }));
         }
-        #[cfg(any(backend_gl, all(target_family = "wasm", feature = "gl")))]
+        #[cfg(any(backend_gl, backend_webgl))]
         if let Some(pass) = pass.downcast_ref::<mln_gl::CustomLayerPass>() {
             #[cfg(not(target_family = "wasm"))]
             let (framebuffer, web_context, web_framebuffer) =
                 (pass.framebuffer.map_or(0, |framebuffer| framebuffer.0.get()), 0, 0);
-            #[cfg(all(target_family = "wasm", feature = "gl"))]
+            #[cfg(backend_webgl)]
             let (framebuffer, web_context, web_framebuffer) = (
                 0,
                 web_objects.insert(pass.webgl2().clone().into()),

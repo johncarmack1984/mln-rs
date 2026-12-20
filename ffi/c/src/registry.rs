@@ -161,6 +161,7 @@ pub(crate) fn with_builder_and_keep_alive<R>(
 
 /// Mutable builder state temporarily checked out during
 /// `mln_registry_builder_load_plugin`.
+#[cfg(feature = "plugins")]
 pub(crate) struct LoadTarget<'a> {
     pub(crate) builder: &'a mut RegistryBuilder,
     pub(crate) keep_alive: &'a mut Vec<Arc<dyn Any + Send + Sync>>,
@@ -174,6 +175,7 @@ pub(crate) struct LoadTarget<'a> {
 /// load so the plugin's entry point can register types without holding the
 /// builder mutex across foreign code. Restores the builder state on return or
 /// unwind.
+#[cfg(feature = "plugins")]
 pub(crate) fn checkout_builder_for_load<R>(
     handle: mln_registry_builder,
     f: impl FnOnce(&mut LoadTarget<'_>) -> Result<R, Error>,
@@ -308,8 +310,19 @@ pub(crate) unsafe extern "C" fn mln_registry_builder_load_plugin(
     out_diagnostic: *mut mln_diagnostic,
 ) -> mln_status {
     export!(out_diagnostic, non_null(plugin), {
-        // SAFETY: non-null and the caller's contract.
-        unsafe { crate::plugin_host::loader::load_plugin(builder, plugin) }
+        #[cfg(feature = "plugins")]
+        {
+            // SAFETY: non-null and the caller's contract.
+            unsafe { crate::plugin_host::loader::load_plugin(builder, plugin) }
+        }
+        #[cfg(not(feature = "plugins"))]
+        {
+            let _ = (builder, plugin);
+            Err(Error::new(
+                ErrorKind::Unsupported,
+                "plugin loading is not enabled in this build (enable the `plugins` feature)",
+            ))
+        }
     })
 }
 
@@ -393,10 +406,10 @@ mod tests {
             MLN_STATUS_INVALID_ARGUMENT
         );
 
-        // Built-ins include strictly the MapLibre Style Spec layer and source types.
+        // Built-ins include strictly the enabled MapLibre Style Spec layer and source types.
         with_builder_and_keep_alive(builder, |inner, _| {
-            assert!(inner.has_layer_type("fill"));
-            assert!(inner.has_layer_type("symbol"));
+            assert_eq!(inner.has_layer_type("fill"), cfg!(feature = "layer-fill"));
+            assert_eq!(inner.has_layer_type("symbol"), cfg!(feature = "layer-symbol"));
             assert!(!inner.has_layer_type("org.maplibre.location-puck"));
             assert!(inner.has_source_type("vector"));
             Ok(())
@@ -440,7 +453,7 @@ mod tests {
                 MLN_STATUS_OK
             );
             with_builder_and_keep_alive(builder, |inner, _| {
-                assert_eq!(inner.has_layer_type("fill"), include_builtins);
+                assert_eq!(inner.has_layer_type("fill"), include_builtins && cfg!(feature = "layer-fill"));
                 assert_eq!(inner.has_source_type("geojson"), include_builtins);
                 Ok(())
             })
@@ -452,8 +465,26 @@ mod tests {
     #[test]
     fn default_registry_contains_style_spec_builtins_only() {
         let default_reg = registry();
-        assert!(default_reg.style().layer_type("fill").is_some());
+        assert_eq!(default_reg.style().layer_type("fill").is_some(), cfg!(feature = "layer-fill"));
         assert!(default_reg.style().layer_type("org.maplibre.location-puck").is_none());
+    }
+
+    #[cfg(not(feature = "plugins"))]
+    #[test]
+    fn load_plugin_returns_unsupported_without_plugins_feature() {
+        use crate::generated::types::{MLN_STATUS_UNSUPPORTED, mln_plugin_module};
+
+        let mut builder = handles::NULL;
+        // SAFETY: valid out-handle initialized to MLN_HANDLE_NULL.
+        assert_eq!(unsafe { mln_registry_builder_create(false, &raw mut builder, NO_DIAG) }, MLN_STATUS_OK);
+        // SAFETY: zeroed descriptor; feature check runs before inspecting fields.
+        let module: mln_plugin_module = unsafe { core::mem::zeroed() };
+        // SAFETY: live builder and valid pointer to `module`.
+        assert_eq!(
+            unsafe { mln_registry_builder_load_plugin(builder, &raw const module, NO_DIAG) },
+            MLN_STATUS_UNSUPPORTED
+        );
+        crate::base::tests::dispose(builder);
     }
 
     #[test]

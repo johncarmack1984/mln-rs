@@ -1527,7 +1527,7 @@ fn a_released_ring_forgets_the_textures_that_the_host_gave_up() {
     wait(|r| session.detach_target(r));
 }
 
-#[cfg(all(feature = "gl", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(has_native_gl, any(target_os = "linux", target_os = "macos")))]
 mod gl {
     use std::ptr::NonNull;
 

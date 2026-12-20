@@ -1,4 +1,4 @@
-#![cfg(not(target_arch = "wasm32"))]
+#![cfg(any(windows, all(unix, not(target_vendor = "apple")), all(target_os = "macos", feature = "macos")))]
 
 // A library device logs the platform it is on, and the process's first
 // context logs the GPU. A test binary of its own, since a context of any

@@ -45,7 +45,7 @@ webgpu = [
 [dependencies]
 geo-types.workspace = true
 geojson.workspace = true
-mln_builtins.workspace = true
+mln_builtins = { workspace = true, default-features = true }
 mln_camera_scale.workspace = true
 mln_clip.workspace = true
 mln_debug_overlays.workspace = true

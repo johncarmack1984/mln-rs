@@ -21,7 +21,7 @@ pub mod layer;
 pub(crate) mod lru;
 pub mod map;
 mod map_mode;
-#[cfg(feature = "sqlite-cache")]
+#[cfg(has_cache_database)]
 pub mod offline;
 pub mod placement;
 pub mod plugin;
@@ -82,7 +82,7 @@ mod log_target {
         expect(dead_code, reason = "only platform frame pacer callbacks log crashes")
     )]
     pub(crate) const CRASH: &str = "mln_engine::crash";
-    #[cfg_attr(not(feature = "sqlite-cache"), expect(dead_code, reason = "only the database logs"))]
+    #[cfg_attr(not(has_cache_database), expect(dead_code, reason = "only the database logs"))]
     pub(crate) const DATABASE: &str = "mln_engine::database";
     pub(crate) const HTTP_REQUEST: &str = "mln_engine::http_request";
     pub(crate) const PARSE_TILE: &str = "mln_engine::parse_tile";

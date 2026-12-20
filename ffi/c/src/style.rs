@@ -3,7 +3,9 @@
 
 use std::sync::Arc;
 
-use ::mln_runtime::{Applied, ImageSourceContent, LayerInfo, SourceOptions, VideoPlayback, VideoSourceUpdate};
+use ::mln_runtime::{Applied, ImageSourceContent, LayerInfo, SourceOptions};
+#[cfg(feature = "video")]
+use ::mln_runtime::{VideoPlayback, VideoSourceUpdate};
 use mln_style::bitmap::PremultipliedImage;
 use mln_style::geo::{LatLng, LatLngBounds};
 use mln_style::image::{ImageContent, StyleImage, StyleImageSource, TextFit};
@@ -12,9 +14,10 @@ use mln_style::size::Size;
 use crate::buffer::LentText;
 use crate::completion::{self, CompletionValue, PendingCompletion};
 use crate::error::Error;
+#[cfg(feature = "video")]
+use crate::generated::abi::KNOWN_VIDEO_SOURCE_OPTION_FIELDS;
 use crate::generated::abi::{
     KNOWN_IMAGE_SOURCE_OPTION_FIELDS, KNOWN_STYLE_IMAGE_OPTION_FIELDS, KNOWN_STYLE_SOURCE_OPTION_FIELDS,
-    KNOWN_VIDEO_SOURCE_OPTION_FIELDS,
 };
 use crate::generated::types::{
     MLN_IMAGE_SOURCE_OPTION_COORDINATES, MLN_IMAGE_SOURCE_OPTION_IMAGE, MLN_IMAGE_SOURCE_OPTION_URL,
@@ -24,12 +27,16 @@ use crate::generated::types::{
     MLN_STYLE_IMAGE_OPTION_TEXT_FIT_HEIGHT, MLN_STYLE_IMAGE_OPTION_TEXT_FIT_WIDTH,
     MLN_STYLE_IMAGE_TEXT_FIT_PROPORTIONAL, MLN_STYLE_IMAGE_TEXT_FIT_STRETCH_ONLY,
     MLN_STYLE_IMAGE_TEXT_FIT_STRETCH_OR_SHRINK, MLN_STYLE_LAYER_VISIBILITY_NONE, MLN_STYLE_LAYER_VISIBILITY_VISIBLE,
-    MLN_STYLE_SOURCE_OPTION_SYNCHRONOUS_TILING, MLN_STYLE_SOURCE_OPTION_VOLATILE, MLN_VIDEO_PLAYBACK_PAUSED,
-    MLN_VIDEO_PLAYBACK_PLAYING, MLN_VIDEO_SOURCE_OPTION_COORDINATES, MLN_VIDEO_SOURCE_OPTION_PLAYBACK,
-    MLN_VIDEO_SOURCE_OPTION_POSITION_MS, mln_buffer_view, mln_completion, mln_diagnostic, mln_image_content,
-    mln_image_source_options, mln_image_stretch, mln_json_document, mln_lat_lng, mln_lat_lng_bounds, mln_map,
-    mln_premultiplied_rgba8_image, mln_status, mln_style_image_info, mln_style_image_options, mln_style_image_text_fit,
-    mln_style_layer_info, mln_style_source_options, mln_video_playback, mln_video_source_options,
+    MLN_STYLE_SOURCE_OPTION_SYNCHRONOUS_TILING, MLN_STYLE_SOURCE_OPTION_VOLATILE, mln_buffer_view, mln_completion,
+    mln_diagnostic, mln_image_content, mln_image_source_options, mln_image_stretch, mln_json_document, mln_lat_lng,
+    mln_lat_lng_bounds, mln_map, mln_premultiplied_rgba8_image, mln_status, mln_style_image_info,
+    mln_style_image_options, mln_style_image_text_fit, mln_style_layer_info, mln_style_source_options,
+    mln_video_source_options,
+};
+#[cfg(feature = "video")]
+use crate::generated::types::{
+    MLN_VIDEO_PLAYBACK_PAUSED, MLN_VIDEO_PLAYBACK_PLAYING, MLN_VIDEO_SOURCE_OPTION_COORDINATES,
+    MLN_VIDEO_SOURCE_OPTION_PLAYBACK, MLN_VIDEO_SOURCE_OPTION_POSITION_MS, mln_video_playback,
 };
 use crate::map::{self, JsonDocument, command, query};
 use crate::{abi, buffer, geo};
@@ -364,6 +371,7 @@ unsafe fn image_source_options(
     Ok((coordinates, content))
 }
 
+#[cfg(feature = "video")]
 fn video_playback(value: mln_video_playback) -> Result<VideoPlayback, Error> {
     match value {
         MLN_VIDEO_PLAYBACK_PLAYING => Ok(VideoPlayback::Playing),
@@ -380,6 +388,7 @@ fn video_playback(value: mln_video_playback) -> Result<VideoPlayback, Error> {
 /// `options` is null or points to a readable struct of the size it declares,
 /// whose members that `fields` marks are initialized and valid for the
 /// header's use of them.
+#[cfg(feature = "video")]
 unsafe fn video_source_options(options: *const mln_video_source_options) -> Result<VideoSourceUpdate, Error> {
     // SAFETY: the caller's contract.
     let raw = unsafe { abi::read_sized_uninit(options) }?;
@@ -885,10 +894,21 @@ pub(crate) unsafe extern "C" fn mln_map_update_video_source(
     out_diagnostic: *mut mln_diagnostic,
 ) -> mln_status {
     export!(out_diagnostic, {
-        // SAFETY: the caller's contract, for each input.
-        let (id, update) = unsafe { (required_text(source_id, "source_id")?, video_source_options(options)?) };
-        // SAFETY: the caller's contract.
-        unsafe { command(map, completion, |map, reply| map.update_video_source(id, update, reply)) }
+        #[cfg(feature = "video")]
+        {
+            // SAFETY: the caller's contract, for each input.
+            let (id, update) = unsafe { (required_text(source_id, "source_id")?, video_source_options(options)?) };
+            // SAFETY: the caller's contract.
+            unsafe { command(map, completion, |map, reply| map.update_video_source(id, update, reply)) }
+        }
+        #[cfg(not(feature = "video"))]
+        {
+            let _ = (map, source_id, options, completion);
+            Err(Error::new(
+                mln_style::error::ErrorKind::Unsupported,
+                "video source support is not enabled in this build",
+            ))
+        }
     })
 }
 
@@ -1189,6 +1209,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "video")]
     #[test]
     fn video_source_options_validates_fields_playback_and_position() {
         let valid_corners = [
@@ -1236,5 +1257,25 @@ mod tests {
 
             assert!(video_source_options(core::ptr::null()).is_err());
         }
+    }
+
+    #[cfg(not(feature = "video"))]
+    #[test]
+    fn update_video_source_returns_unsupported_without_video_feature() {
+        use crate::generated::types::MLN_STATUS_UNSUPPORTED;
+
+        let id = mln_buffer_view { data: b"v".as_ptr().cast(), size: 1 };
+        let options = mln_video_source_options {
+            size: size_of::<mln_video_source_options>() as u32,
+            fields: 0,
+            coordinates: core::ptr::null(),
+            coordinate_count: 0,
+            playback: 0,
+            position_ms: 0.0,
+        };
+        // SAFETY: local inputs and null completion/diagnostic.
+        let status =
+            unsafe { mln_map_update_video_source(0, id, &raw const options, core::ptr::null(), core::ptr::null_mut()) };
+        assert_eq!(status, MLN_STATUS_UNSUPPORTED);
     }
 }

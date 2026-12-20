@@ -67,11 +67,13 @@
 //! GeoJSON is the `geojson` crate's and feature geometry is `geo_types`'.
 //! Both crates are re-exported.
 //!
-//! The default backend features re-export their crates as `mln_mtl` (`metal`),
-//! `mln_vulkan` (`vulkan`), `mln_d3d12` (`d3d12`) and `mln_gl` (`gl`).
-//! The optional `webgpu` feature selects `mln_webgpu` in a browser and
-//! `mln_wgpu` natively. Enable it on native targets to share a wgpu device
-//! or surface with the map.
+//! The `default-backends` feature enables and re-exports each target's native
+//! backends: `mln_mtl` (`metal`) on Apple platforms, `mln_d3d12` (`d3d12`),
+//! `mln_vulkan` (`vulkan`), and `mln_gl` (`gl`) on Windows, `mln_vulkan` and
+//! `mln_gl` on other native targets, and `mln_gl` (WebGL2) in the browser. On
+//! macOS, `vulkan` and `gl` remain opt-in features. The optional `webgpu`
+//! feature selects `mln_webgpu` in a browser and `mln_wgpu` natively. Enable
+//! it on native targets to share a wgpu device or surface with the map.
 //!
 //! The Vulkan and D3D12 backends keep what they compile, pipelines and DXIL,
 //! in a cache directory of the user's, so that the next process doesn't
@@ -143,7 +145,10 @@ pub use mln_engine::{
     frame_pacer, network_mode, network_status, set_network_mode, video,
 };
 pub use mln_gfx;
-#[cfg(feature = "gl")]
+#[cfg(any(
+    all(not(target_vendor = "apple"), any(feature = "gl", feature = "default-backends")),
+    all(target_os = "macos", feature = "gl")
+))]
 pub use mln_gl;
 /// Empty except on Apple platforms.
 #[cfg(feature = "metal")]
@@ -151,8 +156,14 @@ pub use mln_mtl;
 pub use mln_plugin;
 pub use mln_style;
 pub use mln_style::error::{Error, ErrorKind};
-/// Empty on Apple platforms and in the browser build.
-#[cfg(feature = "vulkan")]
+/// Available on non-Apple native targets and on macOS with the `vulkan` feature.
+#[cfg(any(
+    all(
+        not(any(target_vendor = "apple", target_family = "wasm")),
+        any(feature = "vulkan", feature = "default-backends")
+    ),
+    all(target_os = "macos", feature = "vulkan")
+))]
 pub use mln_vulkan;
 #[cfg(all(feature = "webgpu", target_family = "wasm"))]
 pub use mln_webgpu;

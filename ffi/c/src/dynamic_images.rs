@@ -81,6 +81,18 @@ impl Drop for ReleaseHook {
 
 // MARK: - Sync & region validation
 
+#[cfg_attr(
+    not(any(
+        backend_metal,
+        backend_vulkan,
+        backend_d3d12,
+        backend_gl,
+        backend_webgl,
+        target_os = "android",
+        all(target_family = "wasm", feature = "webgpu")
+    )),
+    expect(dead_code, reason = "only used when a backend accepts GPU image frames")
+)]
 fn unsupported_sync() -> Error {
     Error::new(ErrorKind::Unsupported, "ready_sync kind is not supported for this frame kind")
 }
@@ -283,7 +295,7 @@ fn parse_gl_ready(ready: Option<mln_gpu_sync>) -> Result<Option<mln_gl::glow::Na
     }
 }
 
-#[cfg(all(target_family = "wasm", any(feature = "gl", feature = "webgpu")))]
+#[cfg(any(backend_webgl, all(target_family = "wasm", feature = "webgpu")))]
 fn check_queue_order_only(ready: Option<mln_gpu_sync>) -> Result<(), Error> {
     if ready.is_some_and(|s| s.kind != MLN_GPU_SYNC_QUEUE_ORDER) {
         return Err(unsupported_sync());
@@ -433,7 +445,7 @@ unsafe fn build_gpu_image(
                     // SAFETY: `allocated` keeps the texture alive and `ready` follows the header contract.
                     Ok((unsafe { allocated.as_frame(ready) }, allocated.size()))
                 }
-                #[cfg(all(target_family = "wasm", feature = "gl"))]
+                #[cfg(backend_webgl)]
                 texture::GpuTextureInner::WebGl { texture, .. } => {
                     check_queue_order_only(ready)?;
                     Ok((texture.as_frame(), texture.size()))
@@ -444,6 +456,18 @@ unsafe fn build_gpu_image(
                     let frame_img = mln_webgpu::WebGpuImage::new(device, &image.texture())?;
                     let size = image.size();
                     Ok((GpuImage::new(frame_img).with_owner(obj), size))
+                }
+                #[cfg(not(any(
+                    backend_metal,
+                    backend_vulkan,
+                    backend_d3d12,
+                    backend_gl,
+                    backend_webgl,
+                    all(target_family = "wasm", feature = "webgpu")
+                )))]
+                _ => {
+                    let _ = ready;
+                    Err(Error::new(ErrorKind::Unsupported, "GPU textures are not supported for the enabled backends"))
                 }
             }
         }
@@ -598,7 +622,7 @@ unsafe fn build_gpu_image(
             }
         }
         MLN_GPU_IMAGE_FRAME_KIND_WEB_GL => {
-            #[cfg(all(target_family = "wasm", feature = "gl"))]
+            #[cfg(backend_webgl)]
             {
                 use wasm_bindgen::JsCast as _;
 
@@ -614,7 +638,7 @@ unsafe fn build_gpu_image(
                     .map_err(|_| Error::invalid_argument("expected a WebGLTexture"))?;
                 Ok((GpuImage::new(mln_gl::GlImage::new(mln_gl::WebTexture::new(texture), size)), size))
             }
-            #[cfg(not(all(target_family = "wasm", feature = "gl")))]
+            #[cfg(not(backend_webgl))]
             {
                 let _ = ready;
                 Err(mln_gfx::Error::unsupported("WebGL dynamic images").into())
@@ -736,6 +760,7 @@ pub(crate) unsafe extern "C" fn mln_map_update_dynamic_images(
 }
 
 #[cfg(test)]
+#[cfg(any(backend_metal, backend_vulkan, backend_gl))]
 mod tests {
     use super::*;
     use crate::base::tests::dispose;
@@ -748,8 +773,8 @@ mod tests {
     use crate::generated::types::{
         MLN_GPU_TEXTURE_EXPORT_KIND_IO_SURFACE, MLN_GPU_TEXTURE_KIND_IO_SURFACE, MLN_GPU_TEXTURE_KIND_METAL,
         MLN_GPU_TEXTURE_OPTION_EXPORT, MLN_RENDER_BACKEND_METAL, MLN_STATUS_INVALID_ARGUMENT, MLN_STATUS_NOT_FOUND,
-        MLN_STATUS_UNSUPPORTED, mln_gpu_texture_export, mln_gpu_texture_options, mln_io_surface_image_frame,
-        mln_metal_image_frame, mln_render_abandon_result,
+        MLN_STATUS_UNSUPPORTED, mln_gpu_texture_export, mln_gpu_texture_options, mln_metal_image_frame,
+        mln_render_abandon_result,
     };
     #[cfg(backend_gl)]
     use crate::generated::types::{MLN_GPU_TEXTURE_KIND_OPEN_GL, MLN_RENDER_BACKEND_OPEN_GL};
@@ -761,7 +786,7 @@ mod tests {
     use crate::map::tests::{create_map, options, release_map, style_text, view};
     #[cfg(backend_metal)]
     use crate::render_session::mln_map_abandon_target;
-    #[cfg(backend_metal)]
+    #[cfg(all(backend_metal, feature = "layer-raster"))]
     use crate::render_session::tests::read_pixel;
     use crate::render_session::tests::{
         attach_options, demand, detach_target, offscreen_target, sized, wait_for_result,
@@ -773,7 +798,7 @@ mod tests {
 
     const NO_DIAGNOSTIC: *mut mln_diagnostic = core::ptr::null_mut();
     const NO_SYNC: mln_gpu_sync = mln_gpu_sync { size: 0, kind: 0, handle: 0, value: 0 };
-    #[cfg(backend_metal)]
+    #[cfg(all(backend_metal, feature = "layer-raster"))]
     const NO_RELEASE: mln_gpu_image_release = mln_gpu_image_release {
         callback: None,
         user_data: core::ptr::null_mut(),
@@ -982,9 +1007,7 @@ mod tests {
     #[cfg(backend_metal)]
     mod metal_images {
         use mln_mtl::objc2::runtime::ProtocolObject;
-        use mln_mtl::objc2_metal::{
-            MTLCreateSystemDefaultDevice, MTLDevice, MTLOrigin, MTLRegion, MTLSize, MTLTexture,
-        };
+        use mln_mtl::objc2_metal::{MTLCreateSystemDefaultDevice, MTLDevice};
 
         use super::*;
 
@@ -1125,8 +1148,12 @@ mod tests {
             tracker.wait_for("tctr");
         }
 
+        #[cfg(feature = "layer-raster")]
         #[test]
         fn io_surface_dynamic_image_source_renders_and_releases() {
+            use mln_mtl::objc2_metal::{MTLOrigin, MTLRegion, MTLSize, MTLTexture};
+
+            use crate::generated::types::mln_io_surface_image_frame;
             let device = create_device(MLN_RENDER_BACKEND_METAL).expect("Metal device");
             let make_filled = |rgba: [u8; 4]| -> (mln_gpu_texture, *mut c_void) {
                 let tex = create_io_surface_texture(device, 4, 4);

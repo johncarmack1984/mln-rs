@@ -3,7 +3,7 @@
 //! database's downloads beside it on the database's worker.
 
 pub(crate) mod offline_download;
-#[cfg(feature = "sqlite-cache")]
+#[cfg(has_cache_database)]
 mod scan_cover;
 
 #[cfg(test)]

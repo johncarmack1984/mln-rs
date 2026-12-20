@@ -92,7 +92,7 @@ impl HandedCanvas {
     }
 
     /// The canvas, which stays handed, unless this thread is ending.
-    #[cfg(feature = "gl")]
+    #[cfg(has_webgl)]
     pub(crate) fn get(&self) -> Option<wasm_bindgen::JsValue> {
         with_canvases(|canvases| canvases.entries.get(&self.key).cloned()).flatten()
     }

@@ -775,7 +775,7 @@ mod ending {
         BackendType::Metal,
         #[cfg(has_vulkan)]
         BackendType::Vulkan,
-        #[cfg(feature = "gl")]
+        #[cfg(has_native_gl)]
         BackendType::OpenGL,
         #[cfg(has_d3d12)]
         BackendType::D3D12,

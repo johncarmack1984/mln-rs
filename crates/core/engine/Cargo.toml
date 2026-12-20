@@ -26,11 +26,14 @@ default = ["font-face-shaper", "mlt", "sqlite-cache", "system-fonts"]
 # OpenGL ES natively and WebGL2 in browsers, and WebGPU through wgpu
 # natively or the browser API directly. Off by default so dependents that only
 # need the core engine or a single backend don't pull every backend.
+# The target's default render backends: Metal only on Apple platforms, and
+# the platform's native backends elsewhere (and WebGL2 in the browser).
+default-backends = ["metal", "d3d12", "dep:mln_vulkan", "dep:mln_gl"]
 webgpu = ["dep:mln_webgpu", "dep:mln_wgpu", "dep:wgpu"]
 metal = ["dep:mln_mtl"]
-vulkan = ["dep:mln_vulkan"]
+vulkan = ["dep:mln_vulkan", "mln_vulkan?/macos"]
 d3d12 = ["dep:mln_d3d12"]
-gl = ["dep:mln_gl"]
+gl = ["dep:mln_gl", "mln_gl?/macos"]
 # The style's font faces shaped in-process with `text::Shaper`
 # (HarfRust), the default FontFaceEngine (src/text/font_face_engine.rs). The
 # workspace's packages depend on this crate without its default features,
@@ -110,7 +113,6 @@ harfrust = { workspace = true, optional = true }
 i_overlay.workspace = true
 tracing.workspace = true
 mln_gfx.workspace = true
-mln_gl = { workspace = true, optional = true }
 mln_plugin.workspace = true
 mln_style.workspace = true
 mln_wire = { workspace = true, features = [
@@ -123,7 +125,6 @@ mlt-core = { workspace = true, optional = true }
 parking_lot.workspace = true
 percent-encoding.workspace = true
 pmtiles.workspace = true
-rusqlite = { workspace = true, optional = true }
 serde_json.workspace = true
 skrifa = { workspace = true, optional = true }
 smallvec.workspace = true
@@ -136,8 +137,15 @@ wuff = { workspace = true, optional = true }
 # Apple's platforms come with SQLite, and an app that links its own copy uses
 # its filesystem probes, which Apple counts as disk-space APIs whose use an
 # app's privacy manifest must give a reason for. Elsewhere SQLite is built in.
-[target.'cfg(not(target_vendor = "apple"))'.dependencies]
+# The browser build has no SQLite cache database regardless of `sqlite-cache`.
+[target.'cfg(not(any(target_vendor = "apple", target_family = "wasm")))'.dependencies]
 rusqlite = { workspace = true, optional = true, features = ["bundled"] }
+
+[target.'cfg(not(any(all(target_vendor = "apple", not(target_os = "macos")), target_family = "wasm")))'.dependencies]
+mln_vulkan = { workspace = true, optional = true }
+
+[target.'cfg(any(windows, all(unix, not(all(target_vendor = "apple", not(target_os = "macos")))), target_family = "wasm"))'.dependencies]
+mln_gl = { workspace = true, optional = true }
 
 # The HTTP transport (NSURLSession), the frame pacer's display links and run
 # loop, optional Metal backend, and optional system fonts through CoreText.
@@ -145,6 +153,7 @@ rusqlite = { workspace = true, optional = true, features = ["bundled"] }
 block2.workspace = true
 mln_mtl = { workspace = true, optional = true }
 objc2.workspace = true
+rusqlite = { workspace = true, optional = true }
 objc2-core-foundation = { workspace = true, features = [
   "CFArray",
   "CFData",
@@ -196,9 +205,6 @@ libc.workspace = true
 # classes.
 [target.'cfg(any(target_os = "linux", target_vendor = "apple"))'.dependencies]
 libc.workspace = true
-
-[target.'cfg(not(any(all(target_vendor = "apple", not(target_os = "macos")), target_family = "wasm")))'.dependencies]
-mln_vulkan = { workspace = true, optional = true }
 
 [target.'cfg(not(any(target_family = "wasm", target_vendor = "apple", target_os = "windows", target_os = "android")))'.dependencies]
 rustls.workspace = true

@@ -2,10 +2,9 @@
 // bucket's upload moves into the context's stores, which its draws read.
 
 use std::borrow::Cow;
-use std::f64::consts::PI;
 
 use glam::DVec2;
-use mln_engine::geo::constants::{EARTH_RADIUS_M, M2PI};
+use mln_engine::geo::constants::M2PI;
 use mln_engine::layer::binders::{
     CrossFadedPaintPropertyBinder, LayerBinders, PaintBinders, PaintPropertyBinder, PatternLayerMap,
 };
@@ -13,7 +12,6 @@ use mln_engine::layer::{Bucket, BuildCx, EvaluatedLayer, GeometryVec, Upload};
 use mln_engine::tile::geometry_tile_data::limit_holes;
 use mln_style::PropertyEvaluationParameters;
 use mln_style::color::Color;
-use mln_style::constants::EXTENT;
 use mln_style::crs::WorldMapping;
 use mln_style::expression::{EvaluationContext, Image};
 use mln_style::feature::{GeometryCollection, GeometryCoordinates, GeometryTileFeature, classify_rings};
@@ -291,22 +289,7 @@ pub(crate) struct FillExtrusionBucket {
 }
 
 /// The tile units in a meter at the center of `tile` on a Mercator map.
-fn mercator_tile_units_per_meter(tile: &CanonicalTileID) -> f64 {
-    let tiles = 2f64.powi(i32::from(tile.z));
-    let latitude = (PI * (1.0 - 2.0 * (f64::from(tile.y) + 0.5) / tiles)).sinh().atan();
-    f64::from(EXTENT) * tiles / (latitude.cos() * M2PI * EARTH_RADIUS_M)
-}
-
-/// The tile units in a meter on the ground at the center of `tile` in
-/// `world`'s projection, or on a Mercator map where the projection gives no
-/// frame there.
-pub(crate) fn tile_units_per_ground_meter(world: &WorldMapping, tile: &CanonicalTileID) -> f64 {
-    let center = f64::from(EXTENT) / 2.0;
-    world.tile_ground_frame(tile, [center, center]).map_or_else(
-        || mercator_tile_units_per_meter(tile),
-        |frame| (DVec2::from_array(frame.east).length() * DVec2::from_array(frame.north).length()).sqrt(),
-    )
-}
+pub(crate) use crate::layers::{mercator_tile_units_per_meter, tile_units_per_ground_meter};
 
 /// The direction of the normal each vertex of `ring` gives the walls on
 /// either side of it, for lighting that blends across a rounded corner. Where

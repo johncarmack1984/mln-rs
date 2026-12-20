@@ -24,7 +24,7 @@ use glam::DVec2;
 use mln_style::geometry::Point;
 
 use crate::layers::fill::bucket::FillLayoutVertex;
-use crate::layers::fill_extrusion::rings::is_boundary_edge;
+use crate::layers::is_boundary_edge;
 
 /// How a rounded fill's vertex moves with the corner distance, in the
 /// attribute `arc`: x and y are how far it moves per tile unit of distance,

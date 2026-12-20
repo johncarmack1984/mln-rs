@@ -338,12 +338,12 @@ impl Resource {
         self.prior = Some(Prior::withholding(response));
     }
 
-    #[cfg(any(test, feature = "sqlite-cache", all(feature = "memory-cache", not(target_family = "wasm"))))]
+    #[cfg(any(test, has_ambient_cache))]
     pub(crate) fn set_priority(&mut self, p: Priority) {
         self.priority = p;
     }
 
-    #[cfg(feature = "sqlite-cache")]
+    #[cfg(has_cache_database)]
     pub(crate) fn set_usage(&mut self, u: Usage) {
         self.usage = u;
     }

@@ -9,13 +9,13 @@ use crate::storage::cache_policy;
 use crate::storage::cache_policy::CacheDecision;
 #[cfg(has_ambient_cache)]
 use crate::storage::chrono::now;
-#[cfg(all(feature = "sqlite-cache", not(target_family = "wasm")))]
+#[cfg(has_cache_database)]
 use crate::storage::database_file_source::DatabaseFileSource;
 #[cfg(has_ambient_cache)]
 use crate::storage::file_source::Cache;
 use crate::storage::file_source::FileSource;
 use crate::storage::local_file_source::LocalFileSource;
-#[cfg(feature = "sqlite-cache")]
+#[cfg(has_cache_database)]
 use crate::storage::mbtiles_file_source::MBTilesFileSource;
 #[cfg(has_memory_cache)]
 use crate::storage::memory_cache::MemoryCache;
@@ -37,7 +37,7 @@ use crate::storage::response::{Reason, ResourceError, Response};
 struct Sources {
     asset: Arc<dyn FileSource>,
     local: Arc<dyn FileSource>,
-    #[cfg(feature = "sqlite-cache")]
+    #[cfg(has_cache_database)]
     mbtiles: Arc<dyn FileSource>,
     pmtiles: Option<Arc<dyn FileSource>>,
     #[cfg(has_ambient_cache)]
@@ -52,9 +52,9 @@ type Task = Arc<Mutex<Option<Request>>>;
 impl Sources {
     /// The first of the local file sources that loads `resource`.
     fn local_for(&self, resource: &Resource) -> Option<&Arc<dyn FileSource>> {
-        #[cfg(feature = "sqlite-cache")]
+        #[cfg(has_cache_database)]
         let mbtiles = Some(&self.mbtiles);
-        #[cfg(not(feature = "sqlite-cache"))]
+        #[cfg(not(has_cache_database))]
         let mbtiles = None;
         [Some(&self.asset), mbtiles, self.pmtiles.as_ref(), Some(&self.local)]
             .into_iter()
@@ -198,7 +198,7 @@ impl Loader {
     pub fn new(options: &ResourceOptions, pool: &Pool) -> Loader {
         let network: Arc<dyn FileSource> = Arc::new(OnlineFileSource::new(Arc::new(NetworkStatus::new())));
         let builder = Loader::builder(pool).asset_path(&options.asset_path).network(network);
-        #[cfg(feature = "sqlite-cache")]
+        #[cfg(has_cache_database)]
         let builder = builder.database(Arc::new(DatabaseFileSource::new(&options.cache_path)));
         #[cfg(has_memory_cache)]
         let builder = builder.database(Arc::new(MemoryCache::new(pool)));
@@ -256,7 +256,7 @@ impl LoaderBuilder {
         let mut sources = Sources {
             asset: Arc::new(AssetFileSource::new(&self.asset_path, pool.clone())),
             local: Arc::new(LocalFileSource::new(pool.clone())),
-            #[cfg(feature = "sqlite-cache")]
+            #[cfg(has_cache_database)]
             mbtiles: Arc::new(MBTilesFileSource::new(pool.clone())),
             pmtiles: None,
             #[cfg(has_ambient_cache)]

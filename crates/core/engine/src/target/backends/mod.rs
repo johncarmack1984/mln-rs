@@ -14,7 +14,7 @@
 
 #[cfg(has_d3d12)]
 pub(super) mod d3d12;
-#[cfg(feature = "gl")]
+#[cfg(has_gl)]
 pub(super) mod gl;
 #[cfg(has_metal)]
 pub(super) mod metal;

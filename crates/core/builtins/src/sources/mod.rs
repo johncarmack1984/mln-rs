@@ -7,6 +7,7 @@ pub mod custom;
 pub mod geojson;
 pub mod image;
 pub mod tileset;
+#[cfg(feature = "video")]
 pub mod video;
 
 pub use geojson::{ClusterQueries, GeoJSONData, GeoJsonSource, Page};
@@ -14,6 +15,7 @@ pub use image::ImageSource;
 use mln_engine::RegistryBuilder;
 use mln_style::expression::functions::RegisterError;
 pub use tileset::{RasterDemSource, RasterSource, TilesetSource, VectorSource};
+#[cfg(feature = "video")]
 pub use video::VideoSource;
 
 /// Adds the style specification's source types. Fails for a name that an
@@ -24,7 +26,9 @@ pub fn register_source_types(builder: &mut RegistryBuilder) -> Result<(), Regist
     builder.add_source_type::<RasterDemSource>()?;
     builder.add_source_type::<GeoJsonSource>()?;
     builder.add_source_type::<ImageSource>()?;
-    builder.add_source_type::<VideoSource>()
+    #[cfg(feature = "video")]
+    builder.add_source_type::<VideoSource>()?;
+    Ok(())
 }
 
 #[cfg(test)]

@@ -10,6 +10,15 @@ if [[ "$(uname -s)" == Linux ]]; then
     for backend in vulkan gl; do
         cargo clippy -p mln-rs-c --all-targets --no-default-features --features "$backend" "$@"
     done
+elif [[ "$(uname -s)" == Darwin ]]; then
+    cargo clippy -p mln-rs-c --all-targets --no-default-features --features metal "$@"
+    for package in mln-rs mln-rs-runtime mln-rs-c; do
+        tree="$(cargo tree -p "$package" --edges normal --prefix none)"
+        if grep -Eq '^(ash|gpu-allocator|glow|khronos-egl) ' <<< "$tree"; then
+            echo "error: $package's default macOS build carries Vulkan or OpenGL dependencies" >&2
+            exit 1
+        fi
+    done
 fi
 for package in mln-rs mln-rs-c; do
     tree="$(cargo tree -p "$package" --edges normal --prefix none)"

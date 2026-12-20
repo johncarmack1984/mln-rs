@@ -7,14 +7,7 @@ use mln_style::constants::EXTENT;
 use mln_style::feature::{GeometryCollection, GeometryCoordinates};
 use mln_style::geometry::Point;
 
-/// Whether the edge from `a` to `b` runs along a line the tile was clipped
-/// at. Clipping cuts on the buffer around the tile, so such an edge lies
-/// outside it, and belongs to the cut rather than to the feature.
-#[must_use]
-pub(crate) fn is_boundary_edge(a: Point<i16>, b: Point<i16>) -> bool {
-    let outside = |v: i16| v < 0 || i32::from(v) > EXTENT;
-    (a.x == b.x && outside(a.x)) || (a.y == b.y && outside(a.y))
-}
+pub(crate) use crate::layers::is_boundary_edge;
 
 /// Whether all of `ring` lies beyond one edge of the tile, in its buffer.
 #[must_use]

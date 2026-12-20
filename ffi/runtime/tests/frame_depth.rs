@@ -624,7 +624,7 @@ fn read_webgpu_depth(wgpu_device: &wgpu::Device, queue: &wgpu::Queue, depth: &wg
     data.as_chunks::<4>().0.iter().map(|bytes| f64::from(f32::from_le_bytes(*bytes))).collect()
 }
 
-#[cfg(all(feature = "gl", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(has_native_gl, any(target_os = "linux", target_os = "macos")))]
 #[expect(unsafe_code, reason = "the tests make the host's context and read back its depth through EGL and OpenGL")]
 mod gl {
     use std::ptr::NonNull;

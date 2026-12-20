@@ -13,6 +13,10 @@ if cargo tree -p mln-rs --no-default-features --features gl --edges normal --pre
     echo "error: mln-rs without its sqlite-cache feature still depends on SQLite" >&2
     exit 1
 fi
+if cargo tree -p mln-rs-c --no-default-features --features gl --edges normal --prefix none | grep -Eq '^(rusqlite|libsqlite3-sys) '; then
+    echo "error: mln-rs-c without its sqlite-cache feature still depends on SQLite" >&2
+    exit 1
+fi
 dev_shell cargo test -p mln-rs-engine --no-default-features --features memory-cache --lib -- storage::
 # The runtime's tests build with every backend, so only `sqlite-cache` is off.
 # nextest fails a run that matches no test.

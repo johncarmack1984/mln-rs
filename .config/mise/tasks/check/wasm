@@ -1,32 +1,23 @@
 #!/usr/bin/env bash
 #MISE description="Lint the browser build, and check it pulls in no native-only dependencies"
-#MISE tools={"core:zig"="0.17.1"}
 # The browser build (wasm32-unknown-unknown, no atomics: one wasm instance per
 # Web Worker, each with its own memory) needs the target, which
 # rust-toolchain.toml installs. Clippy, so that examples/web and mln_runtime's
 # `web` module, which only build there, are linted too. Three runs, since one
-# would unify their features: the libraries as published (mln_engine's
-# `sqlite-cache` feature on, its SQLite built through sqlite-wasm-rs, which needs a C compiler
-# that targets wasm32, and the in-process font-face shaper), the browser build's
-# two modules as `mise run web:build` builds them, which leave both out, and the
-# map's module with its `webgl` feature in place of its default `webgpu`. The
-# check fails if anything turns SQLite back on in the browser build, or brings
-# in a C build (`cc`) that would need that clang, or if either of the map's
-# modules gets the other's backend (mln_gl and its GL bindings, mln_webgpu)
-# or native wgpu. The browser build also leaves out ICU4X because it
-# takes its locale services from the browser's `Intl`. Then the C library
-# (ffi/c, with mln_runtime) as its browser package builds it, once per
+# would unify their features: the libraries as published (with default features;
+# `sqlite-cache` is a no-op on wasm32 so no SQLite or C compiler is pulled in),
+# the browser build's two modules as `mise run web:build` builds them (which
+# leave the in-process font-face shaper out), and the map's module with its
+# `webgl` feature in place of its default `webgpu`. The check fails if anything
+# turns SQLite back on in the browser build, or brings in a C build (`cc`), or
+# if either of the map's modules gets the other's backend (mln_gl and its GL
+# bindings, mln_webgpu) or native wgpu. The browser build also leaves out ICU4X
+# because it takes its locale services from the browser's `Intl`. Then the C
+# library (ffi/c, with mln_runtime) as its browser package builds it, once per
 # backend, with the same checks on what it brings in, and neither backend's
 # package may carry the other's.
 set -euo pipefail
 source tools/dev-shell.sh
-
-# SQLite's C compiler and archiver for wasm32: Zig's clang
-# (tools/zig-cc.sh), unless CC_wasm32_unknown_unknown and
-# AR_wasm32_unknown_unknown name others.
-export CC_wasm32_unknown_unknown="${CC_wasm32_unknown_unknown:-$PWD/tools/zig-cc.sh}"
-export AR_wasm32_unknown_unknown="${AR_wasm32_unknown_unknown:-zig ar}"
-export MLN_ZIG_CC_TARGET="wasm32-freestanding"
 
 # `lacks <pattern> <cargo tree arguments>...` fails when the dependency tree
 # for wasm32-unknown-unknown has a package whose line matches the pattern.
@@ -42,6 +33,7 @@ lacks() {
 }
 
 dev_shell cargo clippy --target wasm32-unknown-unknown -p mln-rs -p mln-rs-runtime
+lacks '^rusqlite ' -p mln-rs -p mln-rs-runtime --edges normal
 cargo clippy --target wasm32-unknown-unknown -p mln-rs-web
 cargo clippy --target wasm32-unknown-unknown -p mln-rs-web-shaper
 cargo clippy --target wasm32-unknown-unknown -p mln-rs-web --no-default-features --features webgl
@@ -57,9 +49,11 @@ lacks '^(png|image-webp|harfrust|skrifa|ab_glyph_rasterizer|wuff) ' -p mln-rs-we
 lacks '^icu_' -p mln-rs-web --edges normal
 lacks '^tracing-subscriber ' -p mln-rs-web --edges normal
 for backend in webgpu gl; do
-    cargo clippy --target wasm32-unknown-unknown -p mln-rs-c --no-default-features --features "$backend"
-    lacks '^(rusqlite|icu_|png|image-webp|harfrust|skrifa|ab_glyph_rasterizer|wuff) ' -p mln-rs-c --no-default-features --features "$backend" --edges normal
-    lacks '^cc ' -p mln-rs-c --no-default-features --features "$backend" --edges normal,build
+    for features in "$backend" "$backend,mlt,layers,video,plugins"; do
+        cargo clippy --target wasm32-unknown-unknown -p mln-rs-c --no-default-features --features "$features"
+        lacks '^(rusqlite|icu_|png|image-webp|harfrust|skrifa|ab_glyph_rasterizer|wuff) ' -p mln-rs-c --no-default-features --features "$features" --edges normal
+        lacks '^cc ' -p mln-rs-c --no-default-features --features "$features" --edges normal,build
+    done
 done
-lacks '^(mln-rs-gl|glow|mln-rs-wgpu|wgpu) ' -p mln-rs-c --no-default-features --features webgpu --edges normal
-lacks '^(mln-rs-webgpu|mln-rs-wgpu|wgpu) ' -p mln-rs-c --no-default-features --features gl --edges normal
+lacks '^(mln-rs-gl|glow|mln-rs-wgpu|wgpu) ' -p mln-rs-c --no-default-features --features webgpu,mlt,layers,video,plugins --edges normal
+lacks '^(mln-rs-webgpu|mln-rs-wgpu|wgpu) ' -p mln-rs-c --no-default-features --features gl,mlt,layers,video,plugins --edges normal

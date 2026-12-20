@@ -19,16 +19,89 @@ name = "maplibre_native_c"
 crate-type = ["cdylib", "staticlib", "rlib"]
 doctest = false
 
-# The runtime's backends (ffi/runtime/Cargo.toml), by default the
-# native ones. A browser build turns on one of `webgpu` and `gl`
-# (`mise run c-web:build`).
+# By default, the full C library for the target: Metal only on Apple
+# platforms, D3D12/Vulkan/OpenGL on Windows, Vulkan/OpenGL on other native
+# targets, and WebGL2 in the browser, together with all built-in layers,
+# video, plugins, MLT, SQLite cache, and in-process font shaping. Pass
+# `--no-default-features --features <...>` to build a smaller subset (for
+# example a single backend, or without `sqlite-cache`, `video`, `plugins`,
+# or unused layer types).
 [features]
-default = ["metal", "vulkan", "d3d12", "gl"]
+default = [
+  "default-backends",
+  "mlt",
+  "sqlite-cache",
+  "font-face-shaper",
+  "system-fonts",
+  "layers",
+  "video",
+  "plugins",
+]
+# The target's default render backends: Metal only on Apple platforms, and
+# the platform's native backends elsewhere (and WebGL2 in the browser).
+default-backends = [
+  "metal",
+  "d3d12",
+  "mln_runtime/default-backends",
+  "dep:mln_vulkan",
+  "dep:mln_gl",
+]
 webgpu = ["mln_runtime/webgpu", "dep:mln_webgpu"]
 metal = ["mln_runtime/metal", "dep:mln_mtl", "dep:objc2"]
-vulkan = ["mln_runtime/vulkan", "dep:mln_vulkan"]
+vulkan = ["mln_runtime/vulkan", "dep:mln_vulkan", "mln_vulkan?/macos"]
 d3d12 = ["mln_runtime/d3d12", "dep:mln_d3d12"]
-gl = ["mln_runtime/gl", "dep:mln_gl"]
+gl = ["mln_runtime/gl", "dep:mln_gl", "mln_gl?/macos"]
+# MapLibre Tiles (MLT) decoding.
+mlt = ["mln_engine/mlt"]
+# SQLite ambient cache, offline regions, and mbtiles:// sources (native only;
+# no-op on wasm32).
+sqlite-cache = ["mln_runtime/sqlite-cache"]
+# In-memory ambient cache for native builds without `sqlite-cache`.
+memory-cache = ["mln_runtime/memory-cache"]
+# In-process shaping and rasterization of style font faces (HarfRust, skrifa).
+# The browser build leaves this off and ships `ffi/web-shaper` separately.
+font-face-shaper = [
+  "mln_runtime/font-face-shaper",
+  "mln_engine/font-face-shaper",
+]
+# Device system font fallback (CoreText, DirectWrite, fontconfig, Android, OHOS).
+system-fonts = [
+  "font-face-shaper",
+  "mln_runtime/system-fonts",
+  "mln_engine/system-fonts",
+]
+# All ten built-in MapLibre Style Spec layer types.
+layers = [
+  "layer-background",
+  "layer-circle",
+  "layer-color-relief",
+  "layer-fill",
+  "layer-fill-extrusion",
+  "layer-heatmap",
+  "layer-hillshade",
+  "layer-line",
+  "layer-raster",
+  "layer-symbol",
+]
+layer-background = ["mln_builtins/layer-background"]
+layer-circle = ["mln_builtins/layer-circle"]
+layer-color-relief = ["mln_builtins/layer-color-relief"]
+layer-fill = ["mln_builtins/layer-fill"]
+layer-fill-extrusion = ["mln_builtins/layer-fill-extrusion"]
+layer-heatmap = ["mln_builtins/layer-heatmap"]
+layer-hillshade = ["mln_builtins/layer-hillshade"]
+layer-line = ["mln_builtins/layer-line"]
+layer-raster = ["mln_builtins/layer-raster"]
+layer-symbol = ["mln_builtins/layer-symbol"]
+# Built-in `video` source type and platform video players.
+video = ["mln_builtins/video"]
+# Memory-isolated Plugin ABI host (`mln_registry_builder_load_plugin`).
+plugins = [
+  "dep:libloading",
+  "dep:mln_plugin",
+  "dep:mln_plugin_abi",
+  "dep:mln_wire",
+]
 
 [dependencies]
 geo-types.workspace = true
@@ -37,15 +110,14 @@ glam.workspace = true
 tracing.workspace = true
 tracing-log.workspace = true
 mln_gfx.workspace = true
-# The MapLibre Style Spec built-ins.
+# The MapLibre Style Spec built-ins, enabled selectively by feature.
 mln_builtins.workspace = true
 # The memory-isolated Plugin ABI protocol shared with plugin crates.
-mln_plugin.workspace = true
-mln_plugin_abi.workspace = true
-mln_wire.workspace = true
+mln_plugin = { workspace = true, optional = true }
+mln_plugin_abi = { workspace = true, optional = true }
+mln_wire = { workspace = true, optional = true }
 # The plugin layer and source types, and the engine types that the C API names.
-# MLT always: the C API has no feature that leaves it out.
-mln_engine = { workspace = true, features = ["mlt"] }
+mln_engine.workspace = true
 # The runtime that the C API's maps and render sessions run on.
 mln_runtime.workspace = true
 mln_style.workspace = true
@@ -82,25 +154,17 @@ mln_vulkan = { workspace = true, optional = true }
 [target.'cfg(windows)'.dependencies]
 mln_d3d12 = { workspace = true, optional = true }
 
-# A style's font faces, shaped in-process. The browser build leaves the
-# shaper to a module of its own (crates/core/engine/Cargo.toml). The C
-# runtime: its atexit, which marks the start of process exit. `libloading`
-# loads native shared-library plugins.
+# The C runtime: its atexit, which marks the start of process exit.
+# `libloading` loads native shared-library plugins when `plugins` is on.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 libc.workspace = true
-libloading.workspace = true
-mln_engine = { workspace = true, features = ["font-face-shaper"] }
-mln_runtime = { workspace = true, features = ["sqlite-cache"] }
+libloading = { workspace = true, optional = true }
 
 # The X11 windows of the window target test.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 winit.workspace = true
 
 # The sync files of the exported ring test, whose hardware buffers it locks.
-# The app's languages, which mln_android_init() reads for the system fonts.
-[target.'cfg(target_os = "android")'.dependencies]
-mln_engine = { workspace = true, features = ["system-fonts"] }
-
 [target.'cfg(target_os = "android")'.dev-dependencies]
 libc.workspace = true
 

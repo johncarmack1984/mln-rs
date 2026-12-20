@@ -643,7 +643,8 @@ fn projection_plugin_registers_projects_and_releases() {
     assert!(forward_calls.load(Ordering::SeqCst) > 0, "projection forward should be called during render");
     let (_, pixel) = read_pixel(map);
     let (_, _, rgba) = pixel.expect("read rendered pixel");
-    assert_eq!(rgba, [0, 0, 255, 255]);
+    let expected = if cfg!(feature = "layer-background") { [0, 0, 255, 255] } else { [0, 0, 0, 0] };
+    assert_eq!(rgba, expected);
 
     release_map(map);
     release(runtime);
@@ -1173,7 +1174,10 @@ unsafe extern "C" fn frame_layer_entry(
             fast_math: true,
         }),
         hlsl: Some(quad_hlsl()),
-        spirv: Some(include_bytes!("../../../plugin-c/examples/quad.br").to_vec()),
+        spirv: {
+            let bytes = mln_gfx::include_spirv!("../../../plugin-c/examples/quad.br");
+            (!bytes.is_empty()).then(|| bytes.to_vec())
+        },
         glsl_es: Some(GlslEsSourceJson {
             vertex: QUAD_GLSL_VERTEX.into(),
             fragment: QUAD_GLSL_FRAGMENT.into(),
@@ -1590,7 +1594,8 @@ fn failed_create_instance_falls_back_cleanly() {
 
     let (_, pixel) = read_pixel(map);
     let (_, _, rgba) = pixel.expect("read rendered pixel");
-    assert_eq!(rgba, [255, 0, 0, 255]);
+    let expected = if cfg!(feature = "layer-background") { [255, 0, 0, 255] } else { [0, 0, 0, 0] };
+    assert_eq!(rgba, expected);
 
     release_map(map);
     release(runtime);
@@ -2105,7 +2110,10 @@ unsafe extern "C" fn owner_a_entry(
             fast_math: true,
         }),
         hlsl: Some(quad_hlsl()),
-        spirv: Some(include_bytes!("../../../plugin-c/examples/quad.br").to_vec()),
+        spirv: {
+            let bytes = mln_gfx::include_spirv!("../../../plugin-c/examples/quad.br");
+            (!bytes.is_empty()).then(|| bytes.to_vec())
+        },
         glsl_es: None,
     };
     let (reply, _) = host_call(&raw_host, HostOp::ProgramCreate, 0, &serde_json::to_vec(&prog_desc).unwrap(), &[])
@@ -2405,7 +2413,10 @@ fn test_drain_program_desc() -> ProgramDescJson {
             fast_math: true,
         }),
         hlsl: Some(quad_hlsl()),
-        spirv: Some(include_bytes!("../../../plugin-c/examples/quad.br").to_vec()),
+        spirv: {
+            let bytes = mln_gfx::include_spirv!("../../../plugin-c/examples/quad.br");
+            (!bytes.is_empty()).then(|| bytes.to_vec())
+        },
         glsl_es: None,
     }
 }

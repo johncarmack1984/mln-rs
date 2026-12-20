@@ -21,7 +21,7 @@ mln_plugin.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-mln_builtins.workspace = true
+mln_builtins = { workspace = true, default-features = true }
 mln_engine = { workspace = true, features = ["testing"] }
 mln_style.workspace = true
 render_test.workspace = true

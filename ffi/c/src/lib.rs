@@ -62,6 +62,7 @@ mod logging;
 mod map;
 mod offline;
 mod parse_thread;
+#[cfg(feature = "plugins")]
 mod plugin_host;
 mod plugin_source;
 mod process_exit;
@@ -78,7 +79,7 @@ mod transforms;
 mod view;
 mod web;
 #[cfg(test)]
-#[cfg(windows)]
+#[cfg(all(windows, backend_gl))]
 mod wgl_tests;
 
 /// Extracted engine [`mln_engine::Registry`] paired with the C registry

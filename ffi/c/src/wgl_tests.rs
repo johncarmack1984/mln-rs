@@ -3,66 +3,85 @@
 // wraps the host's context renders into the host's textures and presents to
 // the host's device context. The host reads each frame back with GL itself.
 
+#[cfg(feature = "layer-background")]
 use core::ffi::c_void;
 
+#[cfg(feature = "layer-background")]
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+#[cfg(feature = "layer-background")]
 use windows_sys::Win32::Graphics::Gdi::{GetDC, HDC, ReleaseDC};
+#[cfg(feature = "layer-background")]
 use windows_sys::Win32::Graphics::OpenGL::{
     ChoosePixelFormat, GL_FRONT, GL_RGBA, GL_TEXTURE_2D, GL_UNSIGNED_BYTE, GetPixelFormat, HGLRC, PFD_DOUBLEBUFFER,
     PFD_DRAW_TO_WINDOW, PFD_MAIN_PLANE, PFD_SUPPORT_OPENGL, PFD_TYPE_RGBA, PIXELFORMATDESCRIPTOR, SetPixelFormat,
     glBindTexture, glDeleteTextures, glFinish, glGenTextures, glGetTexImage, glReadBuffer, glReadPixels, glTexImage2D,
     wglCreateContext, wglDeleteContext, wglGetProcAddress, wglMakeCurrent,
 };
+#[cfg(feature = "layer-background")]
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+#[cfg(feature = "layer-background")]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, RegisterClassExW,
-    SW_MINIMIZE, SW_SHOWNOACTIVATE, ShowWindow, TranslateMessage, WNDCLASSEXW, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassExW, SW_MINIMIZE, SW_SHOWNOACTIVATE, ShowWindow,
+    WNDCLASSEXW, WS_POPUP,
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage};
 
 use crate::acquired_frame::{frame_info, mln_acquired_frame_release, mln_map_acquire_frame, texture_of};
 use crate::generated::types::{
     MLN_ACQUIRED_FRAME_TEXTURE_KIND_DXGI_SHARED_TEXTURE, MLN_ACQUIRED_FRAME_TEXTURE_KIND_OPEN_GL,
-    MLN_FRAME_DEMAND_FORCE, MLN_GPU_DEVICE_KIND_WGL, MLN_GPU_DEVICE_OPTION_BACKEND,
-    MLN_GPU_DEVICE_OPTION_OPEN_GL_CLIENT_API, MLN_GPU_EXPORT_KIND_DXGI_SHARED_HANDLE,
-    MLN_GPU_EXPORT_KIND_FLAG_DXGI_SHARED_HANDLE, MLN_GPU_SYNC_CPU_COMPLETE, MLN_GPU_SYNC_KIND_FLAG_CPU_COMPLETE,
-    MLN_OPEN_GL_CLIENT_API_GL, MLN_OPEN_GL_CLIENT_API_GLES, MLN_OPEN_GL_CONTEXT_PROVIDER_FLAG_WGL,
-    MLN_RENDER_BACKEND_OPEN_GL, MLN_RENDER_CAPABILITY_FRAME_ACQUISITION, MLN_RENDER_CAPABILITY_PRESENTATION,
-    MLN_RENDER_RESULT_RENDERED, MLN_RENDER_RESULT_TARGET_NOT_READY, MLN_RENDER_TARGET_KIND_EXPORTED_RING,
-    MLN_RENDER_TARGET_KIND_FLAG_EXPORTED_RING, MLN_RENDER_TARGET_KIND_FLAG_OFFSCREEN,
-    MLN_RENDER_TARGET_KIND_FLAG_OPEN_GL_BORROWED_TEXTURES, MLN_RENDER_TARGET_KIND_FLAG_OPEN_GL_SURFACE,
-    MLN_RENDER_TARGET_KIND_FLAG_WIN32_WINDOW, MLN_RENDER_TARGET_KIND_OPEN_GL_BORROWED_TEXTURES,
-    MLN_RENDER_TARGET_KIND_OPEN_GL_SURFACE, MLN_RENDER_TARGET_KIND_WIN32_WINDOW, MLN_STATUS_OK, MLN_STATUS_UNSUPPORTED,
-    mln_diagnostic, mln_exported_ring_target, mln_gpu_device, mln_gpu_device_capabilities, mln_gpu_device_descriptor,
-    mln_gpu_device_descriptor_data, mln_gpu_device_options, mln_gpu_sync, mln_logical_size, mln_map,
-    mln_open_gl_borrowed_textures_target, mln_open_gl_surface_target, mln_render_capabilities, mln_render_target,
-    mln_render_target_data, mln_wgl_context_descriptor, mln_win32_window_target,
+    MLN_FRAME_DEMAND_FORCE, MLN_GPU_DEVICE_OPTION_BACKEND, MLN_GPU_DEVICE_OPTION_OPEN_GL_CLIENT_API,
+    MLN_GPU_EXPORT_KIND_DXGI_SHARED_HANDLE, MLN_GPU_EXPORT_KIND_FLAG_DXGI_SHARED_HANDLE, MLN_GPU_SYNC_CPU_COMPLETE,
+    MLN_GPU_SYNC_KIND_FLAG_CPU_COMPLETE, MLN_OPEN_GL_CLIENT_API_GL, MLN_OPEN_GL_CLIENT_API_GLES,
+    MLN_OPEN_GL_CONTEXT_PROVIDER_FLAG_WGL, MLN_RENDER_BACKEND_OPEN_GL, MLN_RENDER_CAPABILITY_FRAME_ACQUISITION,
+    MLN_RENDER_RESULT_RENDERED, MLN_RENDER_TARGET_KIND_EXPORTED_RING, MLN_RENDER_TARGET_KIND_FLAG_EXPORTED_RING,
+    MLN_RENDER_TARGET_KIND_FLAG_OFFSCREEN, MLN_RENDER_TARGET_KIND_FLAG_WIN32_WINDOW, MLN_STATUS_OK,
+    MLN_STATUS_UNSUPPORTED, mln_diagnostic, mln_exported_ring_target, mln_gpu_device, mln_gpu_device_capabilities,
+    mln_gpu_device_options, mln_gpu_sync, mln_logical_size, mln_map, mln_render_capabilities, mln_render_target,
+    mln_render_target_data,
 };
-use crate::gpu_device::{mln_gpu_device_create, mln_gpu_device_get_capabilities, mln_gpu_device_wrap};
+#[cfg(feature = "layer-background")]
+use crate::generated::types::{
+    MLN_GPU_DEVICE_KIND_WGL, MLN_RENDER_CAPABILITY_PRESENTATION, MLN_RENDER_RESULT_TARGET_NOT_READY,
+    MLN_RENDER_TARGET_KIND_FLAG_OPEN_GL_BORROWED_TEXTURES, MLN_RENDER_TARGET_KIND_FLAG_OPEN_GL_SURFACE,
+    MLN_RENDER_TARGET_KIND_OPEN_GL_BORROWED_TEXTURES, MLN_RENDER_TARGET_KIND_OPEN_GL_SURFACE,
+    MLN_RENDER_TARGET_KIND_WIN32_WINDOW, mln_gpu_device_descriptor, mln_gpu_device_descriptor_data,
+    mln_open_gl_borrowed_textures_target, mln_open_gl_surface_target, mln_wgl_context_descriptor,
+    mln_win32_window_target,
+};
+#[cfg(feature = "layer-background")]
+use crate::gpu_device::mln_gpu_device_wrap;
+use crate::gpu_device::{mln_gpu_device_create, mln_gpu_device_get_capabilities};
 use crate::map::mln_map_set_style;
 use crate::map::tests::{create_map, options, release_map, style_text};
 use crate::render_session::mln_map_get_render_capabilities;
-use crate::render_session::tests::{
-    attach_options, demand, detach_target, offscreen_target, read_pixel, sized, wait_for_result,
-};
+#[cfg(feature = "layer-background")]
+use crate::render_session::tests::detach_target;
+use crate::render_session::tests::{attach_options, demand, offscreen_target, read_pixel, sized, wait_for_result};
 use crate::render_target::mln_map_attach_target;
 use crate::runtime::tests::{Waiter, create, release};
 
 const NO_DIAGNOSTIC: *mut mln_diagnostic = core::ptr::null_mut();
+#[cfg(feature = "layer-background")]
 const RED: [u8; 4] = [255, 0, 0, 255];
+const EXPECTED_BACKGROUND: [u8; 4] = if cfg!(feature = "layer-background") { [255, 0, 0, 255] } else { [0, 0, 0, 0] };
 const WIDTH: u32 = 64;
 const HEIGHT: u32 = 48;
 
 /// `"mln_c_test"`, as UTF-16.
+#[cfg(feature = "layer-background")]
 const CLASS: &[u16] = &[109, 108, 110, 95, 99, 95, 116, 101, 115, 116, 0];
 
+#[cfg(feature = "layer-background")]
 unsafe extern "system" fn window_procedure(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     // SAFETY: the system's arguments.
     unsafe { DefWindowProcW(window, message, w, l) }
 }
 
 /// A shown window of the host's, `WIDTH` by `HEIGHT` pixels.
+#[cfg(feature = "layer-background")]
 struct HostWindow(HWND);
 
+#[cfg(feature = "layer-background")]
 impl HostWindow {
     fn new() -> HostWindow {
         // SAFETY: the test's executable.
@@ -101,6 +120,7 @@ impl HostWindow {
     }
 }
 
+#[cfg(feature = "layer-background")]
 impl Drop for HostWindow {
     fn drop(&mut self) {
         // SAFETY: the test's window, made on this thread.
@@ -123,12 +143,14 @@ fn pump() {
 
 /// A context of the host's on `window`, whose pixel format it sets if the
 /// window has none.
+#[cfg(feature = "layer-background")]
 struct HostContext {
     window: HWND,
     dc: HDC,
     context: HGLRC,
 }
 
+#[cfg(feature = "layer-background")]
 impl HostContext {
     fn new(window: HWND) -> HostContext {
         // SAFETY: the live window.
@@ -190,6 +212,7 @@ impl HostContext {
     }
 }
 
+#[cfg(feature = "layer-background")]
 impl Drop for HostContext {
     fn drop(&mut self) {
         // SAFETY: the context is current nowhere, and the device context is
@@ -251,6 +274,7 @@ fn rendered(map: mln_map, token: u64) -> u32 {
 /// Draws frames of the map, from `token` on, until the window's front
 /// buffer shows red at its center: the system maps a new window after a
 /// while, and a frame that presents before shows nowhere.
+#[cfg(feature = "layer-background")]
 fn wait_until_presented(map: mln_map, host: &HostContext, mut token: u64) {
     while host.front_center() != RED {
         assert_eq!(rendered(map, token), MLN_RENDER_RESULT_RENDERED);
@@ -278,6 +302,7 @@ fn gl_device(client_api: Option<u32>) -> Result<mln_gpu_device, crate::generated
     }
 }
 
+#[cfg(feature = "layer-background")]
 fn window_target(window: HWND) -> mln_render_target {
     let data = mln_win32_window_target {
         logical_size: mln_logical_size { width: WIDTH, height: HEIGHT },
@@ -311,7 +336,7 @@ fn a_wgl_device_renders_desktop_open_gl_offscreen() {
     let map = red_map(runtime);
     attach(map, &offscreen_target(WIDTH, HEIGHT), device);
     assert_eq!(rendered(map, 1), MLN_RENDER_RESULT_RENDERED);
-    assert_eq!(read_pixel(map), (MLN_STATUS_OK, Some((WIDTH, HEIGHT, RED))));
+    assert_eq!(read_pixel(map), (MLN_STATUS_OK, Some((WIDTH, HEIGHT, EXPECTED_BACKGROUND))));
     release_map(map);
     crate::base::tests::dispose(device);
     release(runtime);
@@ -320,6 +345,7 @@ fn a_wgl_device_renders_desktop_open_gl_offscreen() {
 // A Win32 window target on a WGL device sets the window's pixel format and
 // presents to it, which the host reads back, and finishes its frames
 // unrendered while the window is minimized.
+#[cfg(feature = "layer-background")]
 #[test]
 fn a_win32_window_target_presents_on_a_wgl_device() {
     let device = gl_device(None).expect("a WGL device");
@@ -354,6 +380,7 @@ fn a_win32_window_target_presents_on_a_wgl_device() {
 // A device that wraps the host's WGL context renders into the host's
 // textures, which the host reads, and presents to the host's device
 // context.
+#[cfg(feature = "layer-background")]
 #[test]
 fn a_wrapped_wgl_context_renders_into_host_textures_and_surfaces() {
     let window = HostWindow::new();
@@ -549,6 +576,7 @@ fn a_wgl_exported_ring_shares_dxgi_textures() {
 // A separate D3D11 device reading the exported DXGI shared textures must see
 // each frame's blitted pixels immediately under `MLN_GPU_SYNC_CPU_COMPLETE`,
 // both on a slot's first frame and when a slot is reused after release.
+#[cfg(feature = "layer-background")]
 #[test]
 fn a_wgl_exported_ring_flushes_frames_for_cross_device_dxgi_reads() {
     use mln_style::hash::HashMap;

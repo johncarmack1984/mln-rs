@@ -258,7 +258,7 @@ fn a_minimized_window_takes_no_session_and_no_frames_on_each_backend() {
 
 /// Draws a frame that clears `target`, a target on `backend`, as a renderer
 /// would: where it went, or `None` when the target took no frame.
-#[cfg(any(feature = "vulkan", feature = "d3d12"))]
+#[cfg(any(has_vulkan, has_d3d12))]
 fn clear_frame<B: mln_gfx::RendererBackend>(
     backend: &mut B,
     target: &mut impl mln_gfx::FrameTarget<Gpu = B::Gpu>,
@@ -290,7 +290,7 @@ fn clear_frame<B: mln_gfx::RendererBackend>(
 // rebuild it a few frames later, so some frames may present before the
 // target finds out. In a session that shows no windows, a frame the target
 // takes may be dropped rather than presented.
-#[cfg(feature = "vulkan")]
+#[cfg(has_vulkan)]
 #[test]
 fn a_vulkan_target_takes_no_frame_once_its_window_is_minimized() {
     use mln_gfx::{FrameTarget as _, Handoff, RendererBackend as _};

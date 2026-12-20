@@ -3,53 +3,129 @@
 //! ([`map_programs`]).
 
 use mln_engine::shaders::projection_variants as variants;
+#[cfg(any(feature = "layer-color-relief", feature = "layer-hillshade", feature = "layer-raster"))]
 use mln_gfx::gfx_types::AttributeDataType::Short2;
 use mln_gfx::projection_variant::ProjectionVariant;
-use mln_gfx::shaders::program::{Attribute, Program, ProgramTexture, Stages};
+#[cfg(any(feature = "layer-color-relief", feature = "layer-hillshade", feature = "layer-raster"))]
+use mln_gfx::shaders::program::Attribute;
+use mln_gfx::shaders::program::Program;
+#[cfg(any(
+    feature = "layer-background",
+    feature = "layer-color-relief",
+    feature = "layer-fill",
+    feature = "layer-fill-extrusion",
+    feature = "layer-heatmap",
+    feature = "layer-hillshade",
+    feature = "layer-line"
+))]
+use mln_gfx::shaders::program::{ProgramTexture, Stages};
 
-use crate::layers::{background, circle, color_relief, fill, fill_extrusion, heatmap, hillshade, line, raster, symbol};
+#[cfg(feature = "layer-background")]
+use crate::layers::background;
+#[cfg(feature = "layer-circle")]
+use crate::layers::circle;
+#[cfg(feature = "layer-color-relief")]
+use crate::layers::color_relief;
+#[cfg(feature = "layer-fill")]
+use crate::layers::fill;
+#[cfg(feature = "layer-fill-extrusion")]
+use crate::layers::fill_extrusion;
+#[cfg(feature = "layer-heatmap")]
+use crate::layers::heatmap;
+#[cfg(feature = "layer-hillshade")]
+use crate::layers::hillshade;
+#[cfg(feature = "layer-line")]
+use crate::layers::line;
+#[cfg(feature = "layer-raster")]
+use crate::layers::raster;
+#[cfg(feature = "layer-symbol")]
+use crate::layers::symbol;
 
 /// Where a vertex samples the program's textures, in their texels.
+#[cfg(any(feature = "layer-color-relief", feature = "layer-hillshade", feature = "layer-raster"))]
 pub(crate) const TEXTURE_POS: Attribute = Attribute::new("texture_pos", Short2);
 
 /// The image a program's fragment stage samples.
+#[cfg(any(
+    feature = "layer-background",
+    feature = "layer-color-relief",
+    feature = "layer-fill",
+    feature = "layer-fill-extrusion",
+    feature = "layer-heatmap",
+    feature = "layer-hillshade",
+    feature = "layer-line"
+))]
 pub(crate) const IMAGE: ProgramTexture = ProgramTexture::new("image", Stages::Fragment);
 
-/// The programs the built-in layer types draw with.
+/// The programs the enabled built-in layer types draw with.
 pub static PROGRAMS: &[&Program] = &[
+    #[cfg(feature = "layer-background")]
     &background::programs::BACKGROUND,
+    #[cfg(feature = "layer-background")]
     &background::programs::BACKGROUND_PATTERN,
+    #[cfg(feature = "layer-circle")]
     &circle::programs::CIRCLE,
+    #[cfg(feature = "layer-circle")]
     &circle::programs::CIRCLE_GRID,
+    #[cfg(feature = "layer-fill")]
     &fill::programs::FILL,
+    #[cfg(feature = "layer-fill")]
     &fill::programs::FILL_OUTLINE,
+    #[cfg(feature = "layer-fill")]
     &fill::programs::FILL_PATTERN,
+    #[cfg(feature = "layer-fill")]
     &fill::programs::FILL_OUTLINE_PATTERN,
+    #[cfg(feature = "layer-fill")]
     &fill::programs::FILL_OUTLINE_INSTANCED,
+    #[cfg(feature = "layer-fill")]
     &fill::programs::FILL_OUTLINE_PULLED,
+    #[cfg(feature = "layer-fill")]
     &fill::programs::FILL_OUTLINE_PATTERN_INSTANCED,
+    #[cfg(feature = "layer-line")]
     &line::programs::LINE,
+    #[cfg(feature = "layer-line")]
     &line::programs::LINE_PATTERN,
+    #[cfg(feature = "layer-line")]
     &line::programs::LINE_SDF,
+    #[cfg(feature = "layer-raster")]
     &raster::programs::RASTER,
+    #[cfg(feature = "layer-fill-extrusion")]
     &fill_extrusion::programs::FILL_EXTRUSION,
+    #[cfg(feature = "layer-fill-extrusion")]
     &fill_extrusion::programs::FILL_EXTRUSION_INSTANCED,
+    #[cfg(feature = "layer-fill-extrusion")]
     &fill_extrusion::programs::FILL_EXTRUSION_WALL,
+    #[cfg(feature = "layer-fill-extrusion")]
     &fill_extrusion::programs::FILL_EXTRUSION_PULLED,
+    #[cfg(feature = "layer-fill-extrusion")]
     &fill_extrusion::programs::FILL_EXTRUSION_PATTERN,
+    #[cfg(feature = "layer-fill-extrusion")]
     &fill_extrusion::programs::FILL_EXTRUSION_PATTERN_INSTANCED,
+    #[cfg(feature = "layer-fill-extrusion")]
     &fill_extrusion::programs::FILL_EXTRUSION_PATTERN_WALL,
+    #[cfg(feature = "layer-fill-extrusion")]
     &fill_extrusion::programs::FILL_EXTRUSION_GROUND_OCCLUSION,
+    #[cfg(feature = "layer-heatmap")]
     &heatmap::programs::HEATMAP,
+    #[cfg(feature = "layer-heatmap")]
     &heatmap::programs::HEATMAP_GRID,
+    #[cfg(feature = "layer-heatmap")]
     &heatmap::programs::HEATMAP_SHAPE,
+    #[cfg(feature = "layer-heatmap")]
     &heatmap::programs::HEATMAP_TEXTURE,
+    #[cfg(feature = "layer-hillshade")]
     &hillshade::programs::HILLSHADE,
+    #[cfg(feature = "layer-hillshade")]
     &hillshade::programs::HILLSHADE_PREPARE,
+    #[cfg(feature = "layer-hillshade")]
     &hillshade::programs::TERRAIN_HILLSHADE,
+    #[cfg(feature = "layer-color-relief")]
     &color_relief::programs::COLOR_RELIEF,
+    #[cfg(feature = "layer-symbol")]
     &symbol::programs::SYMBOL_ICON,
+    #[cfg(feature = "layer-symbol")]
     &symbol::programs::SYMBOL_SDF,
+    #[cfg(feature = "layer-symbol")]
     &symbol::programs::SYMBOL_TEXT_AND_ICON,
 ];
 
@@ -64,23 +140,39 @@ const _: () = Program::assert_textures_fit(PROGRAMS);
 const _: () = Program::assert_textures_fit(CONFORMANCE);
 
 /// Those of [`PROGRAMS`] with variants that stand on terrain: the programs
-/// of the built-in layer types that stand on it.
+/// of the enabled built-in layer types that stand on it.
 pub static STANDING: &[&Program] = &[
+    #[cfg(feature = "layer-circle")]
     &circle::programs::CIRCLE,
+    #[cfg(feature = "layer-circle")]
     &circle::programs::CIRCLE_GRID,
+    #[cfg(feature = "layer-heatmap")]
     &heatmap::programs::HEATMAP,
+    #[cfg(feature = "layer-heatmap")]
     &heatmap::programs::HEATMAP_GRID,
+    #[cfg(feature = "layer-heatmap")]
     &heatmap::programs::HEATMAP_SHAPE,
+    #[cfg(feature = "layer-heatmap")]
     &heatmap::programs::HEATMAP_TEXTURE,
+    #[cfg(feature = "layer-fill-extrusion")]
     &fill_extrusion::programs::FILL_EXTRUSION,
+    #[cfg(feature = "layer-fill-extrusion")]
     &fill_extrusion::programs::FILL_EXTRUSION_INSTANCED,
+    #[cfg(feature = "layer-fill-extrusion")]
     &fill_extrusion::programs::FILL_EXTRUSION_WALL,
+    #[cfg(feature = "layer-fill-extrusion")]
     &fill_extrusion::programs::FILL_EXTRUSION_PULLED,
+    #[cfg(feature = "layer-fill-extrusion")]
     &fill_extrusion::programs::FILL_EXTRUSION_PATTERN,
+    #[cfg(feature = "layer-fill-extrusion")]
     &fill_extrusion::programs::FILL_EXTRUSION_PATTERN_INSTANCED,
+    #[cfg(feature = "layer-fill-extrusion")]
     &fill_extrusion::programs::FILL_EXTRUSION_PATTERN_WALL,
+    #[cfg(feature = "layer-symbol")]
     &symbol::programs::SYMBOL_ICON,
+    #[cfg(feature = "layer-symbol")]
     &symbol::programs::SYMBOL_SDF,
+    #[cfg(feature = "layer-symbol")]
     &symbol::programs::SYMBOL_TEXT_AND_ICON,
 ];
 

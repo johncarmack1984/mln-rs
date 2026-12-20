@@ -20,9 +20,16 @@ target="${CARGO_TARGET_DIR:-target}"
 [[ $target == /* ]] || target="$PWD/$target"
 backend="${MLN_C_TEST_BACKEND:-vulkan}"
 build="$target/c-abi-test-$backend"
-dev_shell cargo build -p mln-rs-c
+cargo_args=(-p mln-rs-c)
+if [[ "$(uname -s)" == Darwin ]]; then
+    case "$backend" in
+        vulkan) cargo_args+=(--features vulkan) ;;
+        opengl) cargo_args+=(--features gl) ;;
+    esac
+fi
+dev_shell cargo build "${cargo_args[@]}"
 # Built alone, as hosts build it, the library still shapes font faces.
-cargo tree -p mln-rs-c -e features --prefix none | grep -q '^mln-rs-engine feature "font-face-shaper"'
+cargo tree -p mln-rs-c -e normal -f '{p} {f}' --prefix none | grep -qE '^mln-rs-engine .*font-face-shaper'
 ext=so
 cmake_args=()
 if [[ "$(uname -s)" == Darwin ]]; then

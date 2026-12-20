@@ -32,18 +32,42 @@ path = "tests/main.rs"
 # wgpu device or surfaces. A browser build turns on one of `webgpu` and
 # `gl`, so that it carries one backend and its shaders.
 [features]
-default = ["metal", "vulkan", "d3d12", "gl", "sqlite-cache"]
+default = [
+  "default-backends",
+  "sqlite-cache",
+  "font-face-shaper",
+  "system-fonts",
+  "layers",
+  "video",
+]
+# The target's default render backends: Metal only on Apple platforms, and
+# the platform's native backends elsewhere (and WebGL2 in the browser).
+default-backends = [
+  "metal",
+  "d3d12",
+  "mln_engine/default-backends",
+  "dep:mln_vulkan",
+  "dep:mln_gl",
+]
 webgpu = ["mln_engine/webgpu", "dep:mln_wgpu", "dep:wgpu"]
 metal = ["mln_engine/metal", "dep:mln_mtl"]
-vulkan = ["mln_engine/vulkan", "dep:mln_vulkan"]
+vulkan = ["mln_engine/vulkan", "dep:mln_vulkan", "mln_vulkan?/macos"]
 d3d12 = ["mln_engine/d3d12", "dep:mln_d3d12"]
-gl = ["mln_engine/gl", "dep:mln_gl"]
+gl = ["mln_engine/gl", "dep:mln_gl", "mln_gl?/macos"]
 # The ambient cache, offline regions and mbtiles:// sources, in SQLite. The
 # browser build has none of them, whatever this feature says.
 sqlite-cache = ["mln_engine/sqlite-cache"]
 # An in-memory ambient cache for native builds. Unused when `sqlite-cache` is
 # on too; does nothing in the browser.
 memory-cache = ["mln_engine/memory-cache"]
+# In-process shaping and rasterization of style font faces (HarfRust, skrifa).
+font-face-shaper = ["mln_engine/font-face-shaper"]
+# Device system font fallback (CoreText, DirectWrite, fontconfig, Android, OHOS).
+system-fonts = ["font-face-shaper", "mln_engine/system-fonts"]
+# All ten built-in MapLibre Style Spec layer types.
+layers = ["mln_builtins/layers"]
+# Built-in `video` source type and platform video players.
+video = ["mln_builtins/video"]
 # `testing`, the settings of tests that no host has a use for. Not API: hidden
 # from the documentation.
 testing = ["mln_engine/testing"]
@@ -56,20 +80,13 @@ mln_builtins.workspace = true
 mln_gfx.workspace = true
 mln_engine.workspace = true
 mln_style.workspace = true
-mln_gl = { workspace = true, optional = true }
 parking_lot.workspace = true
 serde_json.workspace = true
 
-# Font faces and the device's fonts, shaped in-process: natively there
-# is no second module to load a shaper from.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 # The host's WebGPU devices and surfaces.
 mln_wgpu = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true }
-mln_engine = { workspace = true, features = [
-  "font-face-shaper",
-  "system-fonts",
-] }
 
 # The browser build's instance: runtime pump and async session preparation.
 [target.'cfg(target_family = "wasm")'.dependencies]
@@ -82,6 +99,9 @@ mln_mtl = { workspace = true, optional = true }
 
 [target.'cfg(not(any(all(target_vendor = "apple", not(target_os = "macos")), target_family = "wasm")))'.dependencies]
 mln_vulkan = { workspace = true, optional = true }
+
+[target.'cfg(any(windows, all(unix, not(all(target_vendor = "apple", not(target_os = "macos")))), target_family = "wasm"))'.dependencies]
+mln_gl = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 mln_d3d12 = { workspace = true, optional = true }

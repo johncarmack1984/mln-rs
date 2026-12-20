@@ -12,25 +12,37 @@ use std::sync::Arc;
 use mln_engine::image::ImageType;
 use mln_engine::layer::binders::{PatternDependency, PatternLayerMap};
 use mln_engine::layer::{Bucket, BuildCx, EvaluatedLayer, Layout, LayoutCx, layers_by_id};
+use mln_style::PropertyEvaluationParameters;
+#[cfg(any(feature = "layer-fill", feature = "layer-line"))]
+use mln_style::StyleValue as _;
 use mln_style::crs::WorldMapping;
 use mln_style::error::Error;
 use mln_style::expression::{EvaluationContext, Image};
 use mln_style::feature::{GeometryCollection, GeometryTileFeature};
 use mln_style::layer::StyleLayerType;
+#[cfg(feature = "layer-fill")]
+use mln_style::layers::Fill;
+#[cfg(feature = "layer-line")]
+use mln_style::layers::Line;
+#[cfg(feature = "layer-fill")]
 use mln_style::layers::fill_layer::{needs_outlines, rounds_corners};
+#[cfg(feature = "layer-fill")]
 use mln_style::layers::fill_layer_properties::FillLayoutProperties;
+#[cfg(feature = "layer-line")]
 use mln_style::layers::line_layer_properties::LineLayoutProperties;
-use mln_style::layers::{Fill, Line};
 use mln_style::property::evaluated::Evaluated;
+#[cfg(any(feature = "layer-fill", feature = "layer-line"))]
 use mln_style::property::stage::PossiblyEvaluated;
 use mln_style::tile_id::CanonicalTileID;
-use mln_style::{PropertyEvaluationParameters, StyleValue as _};
 
+#[cfg(feature = "layer-fill")]
 use crate::layers::fill::bucket::FillBucket;
-use crate::layers::fill_extrusion::bucket::tile_units_per_ground_meter;
+#[cfg(feature = "layer-line")]
 use crate::layers::line::bucket::LineBucket;
 use crate::layers::sort_by_sort_key;
 use crate::layers::tessellator::Tessellator;
+#[cfg(feature = "layer-fill")]
+use crate::layers::tile_units_per_ground_meter;
 
 /// A feature the filter accepted. The feature itself is read from the source
 /// layer again (see the file comment).
@@ -230,8 +242,10 @@ impl<S: PatternLayoutSpec> Layout<S::Type> for PatternLayout<S> {
     }
 }
 
+#[cfg(feature = "layer-fill")]
 pub(crate) struct FillLayoutSpec;
 
+#[cfg(feature = "layer-fill")]
 impl PatternLayoutSpec for FillLayoutSpec {
     type Type = Fill;
     type Bucket = FillBucket;
@@ -289,8 +303,10 @@ impl PatternLayoutSpec for FillLayoutSpec {
     }
 }
 
+#[cfg(feature = "layer-line")]
 pub(crate) struct LineLayoutSpec;
 
+#[cfg(feature = "layer-line")]
 impl PatternLayoutSpec for LineLayoutSpec {
     type Type = Line;
     type Bucket = LineBucket;

@@ -2,20 +2,28 @@
 
 use std::cell::Cell;
 
+#[cfg(any(feature = "layer-fill", feature = "layer-fill-extrusion", feature = "layer-heatmap", test))]
 use mln_style::geometry::Point;
 
+#[cfg(feature = "layer-fill-extrusion")]
 use crate::layers::fill_extrusion::roof::RoofScratch;
+#[cfg(feature = "layer-line")]
 use crate::layers::line::mesh::LineScratch;
 
 /// Triangulates polygons with earcut and holds the line mesher's scratch and
 /// the roofs', keeping their buffers from one feature to the next.
 #[derive(Default)]
 pub(crate) struct Tessellator {
+    #[cfg(any(feature = "layer-fill", feature = "layer-fill-extrusion", feature = "layer-heatmap", test))]
     earcut: earcut::Earcut<f64>,
+    #[cfg(any(feature = "layer-fill", feature = "layer-fill-extrusion", feature = "layer-heatmap", test))]
     holes: Vec<u32>,
+    #[cfg(any(feature = "layer-fill", feature = "layer-fill-extrusion", feature = "layer-heatmap", test))]
     indices: Vec<u32>,
+    #[cfg(feature = "layer-line")]
     pub(crate) line: LineScratch,
     /// The scratch of the fill extrusions' roofs.
+    #[cfg(feature = "layer-fill-extrusion")]
     pub(crate) roof: RoofScratch,
 }
 
@@ -44,6 +52,7 @@ impl Tessellator {
     /// The indices point into the polygon's rings concatenated in order. A
     /// ring may repeat its first point at the end. A polygon whose outer
     /// ring is empty has no triangles.
+    #[cfg(any(feature = "layer-fill", feature = "layer-fill-extrusion", feature = "layer-heatmap", test))]
     pub(crate) fn triangulate<T: Copy + Into<f64>, R: AsRef<[Point<T>]>>(&mut self, polygon: &[R]) -> &[[u32; 3]] {
         // earcut indexes out of bounds on an empty outer ring with holes.
         if polygon.first().is_none_or(|ring| ring.as_ref().is_empty()) {

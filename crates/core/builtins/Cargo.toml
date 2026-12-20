@@ -16,24 +16,72 @@ name = "mln_builtins"
 doctest = false
 
 [features]
+default = ["layers", "video"]
+# All ten built-in MapLibre Style Spec layer types.
+layers = [
+  "layer-background",
+  "layer-circle",
+  "layer-color-relief",
+  "layer-fill",
+  "layer-fill-extrusion",
+  "layer-heatmap",
+  "layer-hillshade",
+  "layer-line",
+  "layer-raster",
+  "layer-symbol",
+]
+layer-background = []
+layer-circle = []
+layer-color-relief = ["dep:half"]
+layer-fill = ["dep:earcut"]
+layer-fill-extrusion = ["dep:earcut", "dep:geo-straight-skeleton"]
+layer-heatmap = ["dep:earcut"]
+layer-hillshade = []
+layer-line = []
+layer-raster = []
+layer-symbol = []
+# The style specification's `video` source type and its platform media players
+# (AVFoundation, Media Foundation, GStreamer, Android MediaCodec, OpenHarmony
+# AVCodec, and browser HTMLVideoElement).
+video = [
+  "dep:block2",
+  "dep:dispatch2",
+  "dep:js-sys",
+  "dep:libc",
+  "dep:libloading",
+  "dep:objc2",
+  "dep:objc2-av-foundation",
+  "dep:objc2-core-foundation",
+  "dep:objc2-core-media",
+  "dep:objc2-core-video",
+  "dep:objc2-foundation",
+  "dep:objc2-io-surface",
+  "dep:ohos-media-sys",
+  "dep:ohos-sys-opaque-types",
+  "dep:ohos-window-sys",
+  "dep:wasm-bindgen",
+  "dep:web-sys",
+  "dep:windows",
+  "dep:windows-core",
+]
 # `conformance`, the frames that the backends' tests draw through their
 # `Gpu`, with the built-in layer types' programs and the engine's, and
 # natively the catcher of the events that they log.
-gpu-conformance = ["dep:tracing-subscriber"]
+gpu-conformance = ["layers", "dep:js-sys", "dep:tracing-subscriber"]
 # `bench`, the entry points to the built-in layer types' stages that the
 # benchmarks (tools/bench) measure, over the engine's. Not API: hidden from
 # the documentation.
-bench = ["mln_engine/bench"]
+bench = ["layer-symbol", "mln_engine/bench"]
 
 [dependencies]
 bytemuck = { workspace = true, features = ["extern_crate_alloc"] }
-earcut.workspace = true
+earcut = { workspace = true, optional = true }
 geo-index.workspace = true
-geo-straight-skeleton.workspace = true
+geo-straight-skeleton = { workspace = true, optional = true }
 geo-types.workspace = true
 geojson.workspace = true
 glam.workspace = true
-half.workspace = true
+half = { workspace = true, optional = true }
 tracing.workspace = true
 mln_engine.workspace = true
 mln_gfx.workspace = true
@@ -44,16 +92,17 @@ serde_json.workspace = true
 smallvec.workspace = true
 thiserror.workspace = true
 
-# `conformance::host_writes`'s bytes in a JS array.
+# `conformance::host_writes`'s bytes in a JS array, and the browser's video
+# players' host (`sources::video::WebPlayers`).
 [target.'cfg(target_family = "wasm")'.dependencies]
-js-sys.workspace = true
-# The browser's players' host (`sources::video::WebPlayers`).
-wasm-bindgen.workspace = true
+js-sys = { workspace = true, optional = true }
+wasm-bindgen = { workspace = true, optional = true }
 
 # The browser's players: a host's JS object, and the frames' `ImageBitmap`s,
 # read through a canvas where a renderer refuses them.
 [target.'cfg(target_family = "wasm")'.dependencies.web-sys]
 workspace = true
+optional = true
 features = [
   "ImageBitmap",
   "ImageData",
@@ -67,47 +116,47 @@ tracing-subscriber = { workspace = true, optional = true }
 
 # The AVFoundation player of Apple platforms.
 [target.'cfg(target_vendor = "apple")'.dependencies]
-block2.workspace = true
-dispatch2.workspace = true
-objc2.workspace = true
-objc2-av-foundation.workspace = true
-objc2-core-foundation = { workspace = true, features = [
+block2 = { workspace = true, optional = true }
+dispatch2 = { workspace = true, optional = true }
+objc2 = { workspace = true, optional = true }
+objc2-av-foundation = { workspace = true, optional = true }
+objc2-core-foundation = { workspace = true, optional = true, features = [
   "CFDictionary",
   "CFString",
 ] }
-objc2-core-media.workspace = true
-objc2-core-video.workspace = true
-objc2-foundation = { workspace = true, features = [
+objc2-core-media = { workspace = true, optional = true }
+objc2-core-video = { workspace = true, optional = true }
+objc2-foundation = { workspace = true, optional = true, features = [
   "NSArray",
   "NSDictionary",
   "NSEnumerator",
   "NSValue",
 ] }
 # Enables the IOSurface types that objc2-core-video names.
-objc2-io-surface.workspace = true
+objc2-io-surface = { workspace = true, optional = true }
 
 # The Media Foundation player: its media engine, the D3D11 device it decodes
 # on, and the byte stream it reads through a ByteSource.
 [target.'cfg(windows)'.dependencies]
-windows = { workspace = true, features = [
+windows = { workspace = true, optional = true, features = [
   "Win32_Media_MediaFoundation",
   "Win32_System_Com",
 ] }
 # For the code that windows' #[implement] generates.
-windows-core.workspace = true
+windows-core = { workspace = true, optional = true }
 
 # The players of video sources (`sources::video`). GStreamer on Linux and the
 # BSDs, and the NDK's media API on Android, loaded at run time.
 [target.'cfg(all(unix, not(target_vendor = "apple"), not(target_env = "ohos"), not(target_family = "wasm")))'.dependencies]
-libloading.workspace = true
+libloading = { workspace = true, optional = true }
 
 # OpenHarmony's player: its AVCodec, native image and native buffer APIs,
 # and the poll that waits for a decoded frame's fence.
 [target.'cfg(target_env = "ohos")'.dependencies]
-libc.workspace = true
-ohos-media-sys.workspace = true
-ohos-sys-opaque-types.workspace = true
-ohos-window-sys.workspace = true
+libc = { workspace = true, optional = true }
+ohos-media-sys = { workspace = true, optional = true }
+ohos-sys-opaque-types = { workspace = true, optional = true }
+ohos-window-sys = { workspace = true, optional = true }
 
 [dev-dependencies]
 approx.workspace = true
@@ -133,6 +182,7 @@ tracing-subscriber.workspace = true
 [[test]]
 name = "avfoundation"
 harness = false
+required-features = ["video"]
 
 [lints]
 workspace = true

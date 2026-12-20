@@ -16,6 +16,14 @@ use crate::abi::{self, Fields};
 use crate::completion::CompletionValue;
 use crate::error::Error;
 use crate::generated::abi::KNOWN_GPU_TEXTURE_OPTION_FIELDS;
+#[cfg(any(
+    backend_metal,
+    backend_vulkan,
+    backend_d3d12,
+    backend_gl,
+    backend_webgl,
+    all(target_family = "wasm", feature = "webgpu")
+))]
 use crate::generated::types;
 use crate::generated::types::{
     MLN_GPU_TEXTURE_EXPORT_KIND_ANDROID_HARDWARE_BUFFER, MLN_GPU_TEXTURE_EXPORT_KIND_DMA_BUF,
@@ -99,7 +107,7 @@ pub(crate) enum GpuTextureInner {
     D3d12(mln_d3d12::AllocatedImage),
     #[cfg(backend_gl)]
     Gl(mln_gl::AllocatedTexture),
-    #[cfg(all(target_family = "wasm", feature = "gl"))]
+    #[cfg(backend_webgl)]
     WebGl { texture: mln_gl::AllocatedWebTexture, web_object: crate::web::OwnedWebObject },
     #[cfg(all(target_family = "wasm", feature = "webgpu"))]
     WebGpu { device: mln_webgpu::Device, image: mln_webgpu::WebGpuImage, web_object: crate::web::OwnedWebObject },
@@ -244,7 +252,7 @@ fn allocate_on_device(device: &Device, size: mln_gfx::Size, export: TextureExpor
             let allocated = gl.allocate_texture(size)?;
             Ok(GpuTextureObject { inner: GpuTextureInner::Gl(allocated), dma_buf_planes: Vec::new() })
         }
-        #[cfg(all(target_family = "wasm", feature = "gl"))]
+        #[cfg(backend_webgl)]
         Device::WebGl { wrapped, .. } => {
             if !matches!(export, TextureExport::None) {
                 return Err(Error::new(ErrorKind::Unsupported, "WebGL dynamic textures do not support export"));
@@ -311,6 +319,26 @@ fn unsupported_kind() -> Error {
     Error::new(ErrorKind::Unsupported, "the texture has no backing of this kind")
 }
 
+#[cfg(not(any(
+    backend_metal,
+    backend_vulkan,
+    backend_d3d12,
+    backend_gl,
+    backend_webgl,
+    all(target_family = "wasm", feature = "webgpu")
+)))]
+fn texture_info_data(_object: &GpuTextureObject, _kind: mln_gpu_texture_kind) -> Result<mln_gpu_texture_data, Error> {
+    Err(unsupported_kind())
+}
+
+#[cfg(any(
+    backend_metal,
+    backend_vulkan,
+    backend_d3d12,
+    backend_gl,
+    backend_webgl,
+    all(target_family = "wasm", feature = "webgpu")
+))]
 fn texture_info_data(object: &GpuTextureObject, kind: mln_gpu_texture_kind) -> Result<mln_gpu_texture_data, Error> {
     // SAFETY: zeros are a valid value of each union variant.
     let mut data: mln_gpu_texture_data = unsafe { core::mem::zeroed() };
@@ -401,7 +429,7 @@ fn texture_info_data(object: &GpuTextureObject, kind: mln_gpu_texture_kind) -> R
             data.open_gl = types::mln_open_gl_gpu_texture { texture: allocated.texture().get() };
             Ok(data)
         }
-        #[cfg(all(target_family = "wasm", feature = "gl"))]
+        #[cfg(backend_webgl)]
         (GpuTextureInner::WebGl { web_object, .. }, types::MLN_GPU_TEXTURE_KIND_WEB_GL) => {
             data.web_gl = types::mln_web_gl_gpu_texture { texture: web_object.handle() };
             Ok(data)

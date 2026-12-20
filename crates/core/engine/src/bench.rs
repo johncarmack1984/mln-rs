@@ -416,10 +416,10 @@ impl WorkerJob {
     }
 }
 
-#[cfg(feature = "sqlite-cache")]
+#[cfg(has_cache_database)]
 pub use region_worker::RegionWorker;
 
-#[cfg(feature = "sqlite-cache")]
+#[cfg(has_cache_database)]
 mod region_worker {
     use std::sync::Arc;
 

@@ -4,6 +4,7 @@
 
 use mln_engine::draw::DrawRange;
 use mln_engine::layer::Wire;
+#[cfg(any(feature = "layer-circle", feature = "layer-heatmap", test))]
 use mln_style::geometry::Point;
 
 /// A range of a mesh's vertices and indexes that one draw call draws,
@@ -66,6 +67,7 @@ pub(crate) const MAX_SEGMENT_VERTICES: usize = u16::MAX as usize;
 
 /// `coordinate` doubled, for a vertex that keeps a flag in its low bit,
 /// from the nearest tile coordinate that this holds, -16384 to 16383.
+#[cfg(any(feature = "layer-circle", feature = "layer-heatmap", feature = "layer-line", test))]
 pub(crate) fn doubled(coordinate: i16) -> i16 {
     coordinate.clamp(i16::MIN / 2, i16::MAX / 2) * 2
 }
@@ -76,6 +78,7 @@ pub(crate) fn doubled(coordinate: i16) -> i16 {
 /// `vertex` makes each corner from the point doubled, with the corner's
 /// right and bottom sides in the low bits, ordered `[TL, TR, BL, BR]` to
 /// match `RenderStaticData::quad_indices()` (`[0, 2, 1, 1, 2, 3]`).
+#[cfg(any(feature = "layer-circle", feature = "layer-heatmap", test))]
 pub(crate) fn add_point_quads<V: Copy>(
     vertices: &mut Vec<V>,
     segments: &mut Vec<SegmentBase>,
@@ -106,6 +109,16 @@ pub(crate) fn add_point_quads<V: Copy>(
 
 /// A vertex buffer that [`Indexed`] indexes, and copies vertices of when it
 /// spreads a mesh over segments.
+#[cfg(any(
+    feature = "layer-color-relief",
+    feature = "layer-fill",
+    feature = "layer-fill-extrusion",
+    feature = "layer-hillshade",
+    feature = "layer-line",
+    feature = "layer-raster",
+    feature = "layer-symbol",
+    test
+))]
 pub(crate) trait VertexBuffer {
     fn len(&self) -> usize;
 
@@ -113,6 +126,16 @@ pub(crate) trait VertexBuffer {
     fn push_copy(&mut self, source: usize);
 }
 
+#[cfg(any(
+    feature = "layer-color-relief",
+    feature = "layer-fill",
+    feature = "layer-fill-extrusion",
+    feature = "layer-hillshade",
+    feature = "layer-line",
+    feature = "layer-raster",
+    feature = "layer-symbol",
+    test
+))]
 impl<V: Copy> VertexBuffer for Vec<V> {
     fn len(&self) -> usize {
         Vec::len(self)
@@ -129,11 +152,31 @@ impl<V: Copy> VertexBuffer for Vec<V> {
 /// Where a vertex buffer has per-vertex buffers beside it, a mesh larger
 /// than a segment, whose split copies vertices, must extend them after, or
 /// be indexed through a [`VertexBuffer`] that copies them too.
+#[cfg(any(
+    feature = "layer-color-relief",
+    feature = "layer-fill",
+    feature = "layer-fill-extrusion",
+    feature = "layer-hillshade",
+    feature = "layer-line",
+    feature = "layer-raster",
+    feature = "layer-symbol",
+    test
+))]
 pub(crate) struct Indexed<'a> {
     pub(crate) indexes: &'a mut Vec<u16>,
     pub(crate) segments: &'a mut Vec<SegmentBase>,
 }
 
+#[cfg(any(
+    feature = "layer-color-relief",
+    feature = "layer-fill",
+    feature = "layer-fill-extrusion",
+    feature = "layer-hillshade",
+    feature = "layer-line",
+    feature = "layer-raster",
+    feature = "layer-symbol",
+    test
+))]
 impl Indexed<'_> {
     /// Indexes `primitives`, each `N` indices into a mesh whose vertices are
     /// `vertices[first..]`, which follow every vertex the segments draw, and
@@ -147,6 +190,15 @@ impl Indexed<'_> {
     /// and each later one draws copies, appended to `vertices`, of the
     /// vertices its primitives use. A mesh without primitives adds no
     /// segment.
+    #[cfg(any(
+        feature = "layer-color-relief",
+        feature = "layer-fill",
+        feature = "layer-fill-extrusion",
+        feature = "layer-hillshade",
+        feature = "layer-line",
+        feature = "layer-raster",
+        test
+    ))]
     pub(crate) fn add<B: VertexBuffer + ?Sized, const N: usize>(
         &mut self,
         vertices: &mut B,

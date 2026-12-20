@@ -39,7 +39,7 @@ pub(crate) enum RingKind {
     Vulkan(mln_vulkan::BorrowedImages),
     #[cfg(has_metal)]
     Metal(mln_mtl::BorrowedTextures),
-    #[cfg(feature = "gl")]
+    #[cfg(has_gl)]
     Gl(mln_gl::BorrowedTextures),
     #[cfg(feature = "webgpu")]
     WebGpu(webgpu_backend::BorrowedTextures),
@@ -181,7 +181,7 @@ impl BorrowedRing {
             RingKind::Vulkan(_) => BackendType::Vulkan,
             #[cfg(has_metal)]
             RingKind::Metal(_) => BackendType::Metal,
-            #[cfg(feature = "gl")]
+            #[cfg(has_gl)]
             RingKind::Gl(_) => BackendType::OpenGL,
             #[cfg(feature = "webgpu")]
             RingKind::WebGpu(_) => BackendType::WebGPU,
@@ -200,7 +200,7 @@ impl BorrowedRing {
             RingKind::Vulkan(images) => images.images.len(),
             #[cfg(has_metal)]
             RingKind::Metal(textures) => textures.textures.len(),
-            #[cfg(feature = "gl")]
+            #[cfg(has_gl)]
             RingKind::Gl(textures) => textures.textures.len(),
             #[cfg(feature = "webgpu")]
             RingKind::WebGpu(textures) => textures.textures.len(),
@@ -218,7 +218,7 @@ impl BorrowedRing {
             RingKind::Vulkan(images) => images.size,
             #[cfg(has_metal)]
             RingKind::Metal(textures) => textures.size,
-            #[cfg(feature = "gl")]
+            #[cfg(has_gl)]
             RingKind::Gl(textures) => textures.size,
             #[cfg(feature = "webgpu")]
             RingKind::WebGpu(textures) => textures.size,
@@ -236,7 +236,7 @@ impl BorrowedRing {
     pub fn takes_depth_on(&self, device: &Device) -> bool {
         // Irrefutable in a build with OpenGL alone, and refutable in one
         // with other backends.
-        #[cfg(feature = "gl")]
+        #[cfg(has_gl)]
         if let RingKind::Gl(_) = self.kind {
             return true;
         }
@@ -269,7 +269,7 @@ impl BorrowedRing {
             RingKind::Vulkan(images) => images.depth.is_some(),
             #[cfg(has_metal)]
             RingKind::Metal(textures) => !textures.depth_textures.is_empty(),
-            #[cfg(feature = "gl")]
+            #[cfg(has_gl)]
             RingKind::Gl(textures) => !textures.depth_textures.is_empty(),
             #[cfg(feature = "webgpu")]
             RingKind::WebGpu(textures) => !textures.depth_textures.is_empty(),
@@ -292,7 +292,7 @@ impl BorrowedRing {
             (RingKind::Metal(textures), RingKind::Metal(others)) => {
                 backends::metal::ring_same_texture(textures, slot, others, other_slot)
             }
-            #[cfg(feature = "gl")]
+            #[cfg(has_gl)]
             (RingKind::Gl(textures), RingKind::Gl(others)) => {
                 backends::gl::ring_same_texture(textures, slot, others, other_slot)
             }
@@ -577,17 +577,17 @@ impl Surface {
     /// missing finds out as it starts.
     #[doc(hidden)]
     #[cfg_attr(
-        not(all(feature = "gl", windows)),
+        not(all(has_native_gl, windows)),
         expect(clippy::unnecessary_wraps, reason = "only OpenGL on Windows checks the window's pixel format")
     )]
     pub fn check_pixel_format(&self, device: Option<&Device>) -> Result<(), Error> {
-        #[cfg(all(feature = "gl", windows))]
+        #[cfg(all(has_native_gl, windows))]
         if let SurfaceKind::Window(window) = &self.kind
             && device.map_or(cfg!(not(any(has_vulkan, has_d3d12))), |device| device.backend() == BackendType::OpenGL)
         {
             backends::gl::check_window_pixel_format(&**window)?;
         }
-        #[cfg(not(all(feature = "gl", windows)))]
+        #[cfg(not(all(has_native_gl, windows)))]
         let _ = (self, device);
         Ok(())
     }

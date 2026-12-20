@@ -56,7 +56,7 @@ fn needs_web_gpu_device(shared: &Arc<SessionShared>) -> bool {
 /// In the browser, a promise that resolves once the browser restores the
 /// lost WebGL2 context of the canvas that `shared`'s pending [`Init`]
 /// presents to, which its build waits for.
-#[cfg(all(target_family = "wasm", feature = "gl"))]
+#[cfg(has_webgl)]
 fn web_gl_context_restored(shared: &Arc<SessionShared>) -> Option<js_sys::Promise> {
     shared
         .state
@@ -67,7 +67,7 @@ fn web_gl_context_restored(shared: &Arc<SessionShared>) -> Option<js_sys::Promis
         .and_then(|init| init.plan.web_gl_context_restored(SentSurface::canvas))
 }
 
-#[cfg(all(target_family = "wasm", feature = "gl"))]
+#[cfg(has_webgl)]
 thread_local! {
     /// What ends the wait of each session that waits for the browser to
     /// restore its canvas's WebGL2 context, by session.
@@ -81,11 +81,11 @@ thread_local! {
 /// instead, and its teardown runs.
 #[cfg(target_family = "wasm")]
 pub(crate) fn cancel_preparing(id: SessionId) {
-    #[cfg(feature = "gl")]
+    #[cfg(has_webgl)]
     if let Some(cancel) = CANCELS.try_with(|cancels| cancels.borrow_mut().remove(&id.0)).ok().flatten() {
         let _ = cancel.call1(&wasm_bindgen::JsValue::UNDEFINED, &wasm_bindgen::JsValue::FALSE);
     }
-    #[cfg(not(feature = "gl"))]
+    #[cfg(not(has_webgl))]
     let _ = id;
 }
 
@@ -98,7 +98,7 @@ pub(crate) fn cancel_preparing(id: SessionId) {
 #[cfg(target_family = "wasm")]
 pub(crate) fn prepare(shared: &Arc<SessionShared>) -> Option<impl Future<Output = ()> + 'static> {
     let needs_device = needs_web_gpu_device(shared);
-    #[cfg(feature = "gl")]
+    #[cfg(has_webgl)]
     let restored = web_gl_context_restored(shared).map(|restored| {
         let id = shared.id.0;
         let cancelled = js_sys::Promise::new(&mut |resolve, _reject| {
@@ -111,16 +111,16 @@ pub(crate) fn prepare(shared: &Arc<SessionShared>) -> Option<impl Future<Output 
         }
         (id, js_sys::Promise::race(&js_sys::Array::of2(&restored, &cancelled)))
     });
-    #[cfg(feature = "gl")]
+    #[cfg(has_webgl)]
     let waits = restored.is_some();
-    #[cfg(not(feature = "gl"))]
+    #[cfg(not(has_webgl))]
     let waits = false;
     if !needs_device && !waits {
         return None;
     }
     let shared = Arc::clone(shared);
     Some(async move {
-        #[cfg(feature = "gl")]
+        #[cfg(has_webgl)]
         if let Some((id, restored)) = restored {
             let outcome = wasm_bindgen_futures::JsFuture::from(restored).await;
             let _ = CANCELS.try_with(|cancels| cancels.borrow_mut().remove(&id));

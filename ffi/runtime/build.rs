@@ -33,6 +33,7 @@ fn main() {
     let unix = families.contains(&"unix");
 
     let non_mobile_apple = !apple || macos;
+    let default_non_apple = feature("default_backends") && !apple;
 
     println!(
         "cargo::rustc-check-cfg=cfg(\
@@ -41,6 +42,7 @@ fn main() {
             has_d3d12, \
             has_native_webgpu, \
             has_wasm_webgpu, \
+            has_gl, \
             has_native_gl, \
             has_webgl, \
             has_gl_device, \
@@ -51,10 +53,13 @@ fn main() {
         )"
     );
 
+    let has_native_gl = ((feature("gl") && non_mobile_apple) || default_non_apple) && !wasm;
+    let has_webgl = (feature("gl") || feature("default_backends")) && wasm;
+
     if feature("metal") && apple {
         println!("cargo::rustc-cfg=has_metal");
     }
-    if feature("vulkan") && non_mobile_apple && !wasm {
+    if ((feature("vulkan") && non_mobile_apple) || default_non_apple) && !wasm {
         println!("cargo::rustc-cfg=has_vulkan");
     }
     if feature("d3d12") && windows {
@@ -66,19 +71,18 @@ fn main() {
     if feature("webgpu") && wasm {
         println!("cargo::rustc-cfg=has_wasm_webgpu");
     }
-    if feature("gl") && !wasm {
+    if has_native_gl || has_webgl {
+        println!("cargo::rustc-cfg=has_gl");
+    }
+    if has_native_gl {
         println!("cargo::rustc-cfg=has_native_gl");
-    }
-    if feature("gl") && wasm {
-        println!("cargo::rustc-cfg=has_webgl");
-    }
-    if feature("gl") && non_mobile_apple && !wasm {
         println!("cargo::rustc-cfg=has_gl_device");
     }
-    if feature("gl") && (windows || (unix && !apple)) {
-        println!("cargo::rustc-cfg=has_gl_window");
+    if has_webgl {
+        println!("cargo::rustc-cfg=has_webgl");
     }
-    if feature("gl") && (windows || (unix && !apple)) {
+    if (feature("gl") || default_non_apple) && (windows || (unix && !apple)) {
+        println!("cargo::rustc-cfg=has_gl_window");
         println!("cargo::rustc-cfg=has_gl_exported");
     }
     if feature("sqlite_cache") && !wasm {

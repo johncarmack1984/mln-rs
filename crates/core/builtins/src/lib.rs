@@ -33,8 +33,14 @@ pub use sources::geojson::{Features, Page};
 /// The `tracing` targets of the layer types' events, which name the event
 /// that `mln_c` reports them under (`mln_c::logging`).
 mod log_target {
+    #[cfg_attr(not(feature = "layer-line"), expect(dead_code, reason = "only the line layer logs under general"))]
     pub(crate) const GENERAL: &str = "mln_builtins::general";
+    #[cfg_attr(
+        not(any(feature = "video", feature = "layer-line")),
+        expect(dead_code, reason = "only video sources and the line layer log under render")
+    )]
     pub(crate) const RENDER: &str = "mln_builtins::render";
+    #[cfg_attr(not(feature = "layer-fill"), expect(dead_code, reason = "only the fill layer logs under style"))]
     pub(crate) const STYLE: &str = "mln_builtins::style";
 }
 

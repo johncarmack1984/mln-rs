@@ -51,7 +51,7 @@ categories = ["graphics", "science::geo"]
 
 [workspace.dependencies]
 # In-repo libraries. The exact version keeps a release's packages together.
-mln_builtins = { package = "mln-rs-builtins", path = "crates/core/builtins", version = "=0.0.27" }
+mln_builtins = { package = "mln-rs-builtins", path = "crates/core/builtins", version = "=0.0.27", default-features = false }
 mln_camera_scale = { package = "mln-rs-camera-scale", path = "crates/plugins/camera-scale" }
 mln_clip = { package = "mln-rs-clip", path = "crates/plugins/clip", version = "=0.0.27" }
 mln_d3d12 = { package = "mln-rs-d3d12", path = "crates/backends/d3d12", version = "=0.0.27" }
@@ -63,7 +63,7 @@ mln_bench_workload = { package = "mln-rs-bench-workload", path = "tools/bench/wo
 # (crates/core/engine/Cargo.toml).
 mln_engine = { package = "mln-rs-engine", path = "crates/core/engine", version = "=0.0.27", default-features = false }
 mln_gfx = { package = "mln-rs-gfx", path = "crates/core/gfx", version = "=0.0.27" }
-mln_gl = { package = "mln-rs-gl", path = "crates/backends/gl", version = "=0.0.27" }
+mln_gl = { package = "mln-rs-gl", path = "crates/backends/gl", version = "=0.0.27", default-features = false }
 mln_glsl = { package = "mln-rs-glsl", path = "crates/backends/glsl", version = "=0.0.27" }
 mln_gltf = { package = "mln-rs-gltf", path = "crates/plugins/gltf", version = "=0.0.27", default-features = false }
 mln_image_process = { package = "mln-rs-image-process", path = "crates/plugins/image-process", version = "=0.0.27", default-features = false }
@@ -82,7 +82,7 @@ mln_runtime = { package = "mln-rs-runtime", path = "ffi/runtime", default-featur
 mln_space = { package = "mln-rs-space", path = "crates/plugins/space", default-features = false }
 mln_style = { package = "mln-rs-style", path = "crates/core/style", version = "=0.0.27" }
 mln_style_derive = { package = "mln-rs-style-derive", path = "crates/core/style-derive", version = "=0.0.27" }
-mln_vulkan = { package = "mln-rs-vulkan", path = "crates/backends/vulkan", version = "=0.0.27" }
+mln_vulkan = { package = "mln-rs-vulkan", path = "crates/backends/vulkan", version = "=0.0.27", default-features = false }
 mln_wire = { package = "mln-rs-wire", path = "crates/core/wire", version = "=0.0.27", default-features = false }
 mln_wire_derive = { package = "mln-rs-wire-derive", path = "crates/core/wire-derive", version = "=0.0.27" }
 mln_webgpu = { package = "mln-rs-webgpu", path = "crates/backends/webgpu", version = "=0.0.27" }
@@ -639,14 +639,24 @@ name = "integration"
 path = "tests/main.rs"
 
 # The backends that render targets draw with (crates/core/engine/Cargo.toml),
-# each with its crate re-exported: by default the native ones.
+# each with its crate re-exported: by default Metal on Apple, D3D12/Vulkan/GL
+# on Windows, Vulkan/GL on other native targets, and WebGL2 in the browser.
 [features]
-default = ["metal", "vulkan", "d3d12", "gl", "mlt", "sqlite-cache"]
+default = ["default-backends", "mlt", "sqlite-cache"]
+# The target's default render backends: Metal only on Apple platforms, and
+# the platform's native backends elsewhere.
+default-backends = [
+  "metal",
+  "d3d12",
+  "mln_engine/default-backends",
+  "dep:mln_vulkan",
+  "dep:mln_gl",
+]
 webgpu = ["mln_engine/webgpu", "dep:mln_webgpu", "dep:mln_wgpu"]
 metal = ["mln_engine/metal", "dep:mln_mtl"]
-vulkan = ["mln_engine/vulkan", "dep:mln_vulkan"]
+vulkan = ["mln_engine/vulkan", "dep:mln_vulkan", "mln_vulkan?/macos"]
 d3d12 = ["mln_engine/d3d12", "dep:mln_d3d12"]
-gl = ["mln_engine/gl", "dep:mln_gl"]
+gl = ["mln_engine/gl", "dep:mln_gl", "mln_gl?/macos"]
 # The ambient cache, offline regions and mbtiles:// sources, in SQLite. An app
 # links one sqlite3, so its own rusqlite must agree with mln-rs's on a version.
 # Without this feature mln-rs links no SQLite, and `ContextOptions::cache_path`
@@ -664,10 +674,9 @@ memory-cache = ["mln_engine/memory-cache"]
 geo-types.workspace = true
 geojson.workspace = true
 glam.workspace = true
-mln_builtins.workspace = true
+mln_builtins = { workspace = true, default-features = true }
 mln_d3d12 = { workspace = true, optional = true }
 mln_gfx.workspace = true
-mln_gl = { workspace = true, optional = true }
 mln_mtl = { workspace = true, optional = true }
 mln_engine = { workspace = true, features = [
   "font-face-shaper",
@@ -675,7 +684,12 @@ mln_engine = { workspace = true, features = [
 ] }
 mln_plugin.workspace = true
 mln_style.workspace = true
+
+[target.'cfg(not(any(all(target_vendor = "apple", not(target_os = "macos")), target_family = "wasm")))'.dependencies]
 mln_vulkan = { workspace = true, optional = true }
+
+[target.'cfg(any(windows, all(unix, not(all(target_vendor = "apple", not(target_os = "macos")))), target_family = "wasm"))'.dependencies]
+mln_gl = { workspace = true, optional = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 mln_wgpu = { workspace = true, optional = true }

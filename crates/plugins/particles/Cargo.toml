@@ -28,7 +28,7 @@ mln_plugin.workspace = true
 
 [dev-dependencies]
 approx.workspace = true
-mln_builtins.workspace = true
+mln_builtins = { workspace = true, default-features = true }
 mln_engine = { workspace = true, features = ["testing"] }
 mln_projections.workspace = true
 mln_style.workspace = true

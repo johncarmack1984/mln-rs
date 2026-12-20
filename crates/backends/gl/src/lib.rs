@@ -25,6 +25,11 @@
 
 #![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![cfg_attr(not(test), warn(clippy::unreachable, clippy::print_stdout, clippy::print_stderr))]
+#![cfg_attr(
+    all(target_vendor = "apple", not(all(target_os = "macos", feature = "macos"))),
+    expect(rustdoc::broken_intra_doc_links, reason = "the crate docs link to items that these targets compile out")
+)]
+#![cfg(any(not(target_vendor = "apple"), all(target_os = "macos", feature = "macos")))]
 #![expect(unsafe_code, reason = "OpenGL through glow is the FFI here")]
 
 #[cfg(feature = "bench")]

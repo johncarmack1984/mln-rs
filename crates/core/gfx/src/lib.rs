@@ -64,8 +64,10 @@ pub use depth_mode::DepthMode;
 pub use draw_mode::DrawMode;
 pub use error::{Error, ErrorKind};
 
-/// Embeds a generated Vulkan SPIR-V pack, or an empty slice while
-/// `tools/spirv` is compiling the shader-owning crates before the packs exist.
+/// Embeds a generated Vulkan SPIR-V pack when the `spirv` feature is on, or an
+/// empty slice when it is off or while `tools/spirv` is compiling the
+/// shader-owning crates before the packs exist.
+#[cfg(feature = "spirv")]
 #[macro_export]
 #[doc(hidden)]
 macro_rules! include_spirv {
@@ -76,6 +78,17 @@ macro_rules! include_spirv {
         const BYTES: &[u8] = &[];
         BYTES
     }};
+}
+
+/// Embeds an empty slice when the `spirv` feature is off, so non-Vulkan builds
+/// do not require precompiled `.br` packs on disk.
+#[cfg(not(feature = "spirv"))]
+#[macro_export]
+#[doc(hidden)]
+macro_rules! include_spirv {
+    ($path:literal) => {
+        &[] as &[u8]
+    };
 }
 pub use export::{
     DepthStencilFormat, DepthStencilFormats, DmaBufFormat, DmaBufPlane, ExportKind, ExportKinds, ExportPlan,

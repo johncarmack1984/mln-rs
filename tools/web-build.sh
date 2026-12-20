@@ -47,12 +47,12 @@ web_build() {
     shift 4
     case "$build" in
         c-webgpu)
-            packages=(-p mln-rs-c --no-default-features --features mln-rs-c/webgpu)
+            packages=(-p mln-rs-c --no-default-features --features "mln-rs-c/webgpu,mln-rs-c/mlt,mln-rs-c/layers,mln-rs-c/video,mln-rs-c/plugins")
             simd=true
             immediate_abort=true
             ;;
         c-gl)
-            packages=(-p mln-rs-c --no-default-features --features mln-rs-c/gl)
+            packages=(-p mln-rs-c --no-default-features --features "mln-rs-c/gl,mln-rs-c/mlt,mln-rs-c/layers,mln-rs-c/video,mln-rs-c/plugins")
             immediate_abort=true
             ;;
         c-shaper-webgpu)

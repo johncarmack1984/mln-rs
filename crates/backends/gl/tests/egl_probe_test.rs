@@ -1,4 +1,4 @@
-#![cfg(target_os = "macos")]
+#![cfg(all(target_os = "macos", feature = "macos"))]
 #![expect(unsafe_code, reason = "loads ANGLE directly via dlopen/EGL to test dynamic probing and host wrapping")]
 
 // A failed OpenGL probe before ANGLE is available must not poison later
