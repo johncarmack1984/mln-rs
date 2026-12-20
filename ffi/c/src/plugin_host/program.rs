@@ -17,7 +17,7 @@ use mln_plugin_abi::{decode_json, decode_wire, pod};
 use mln_style::error::ErrorKind;
 
 use crate::error::Error;
-use crate::plugin_host::{GLOBAL_HANDLES, HandleOwner, HostReply, abi_error, next_handle};
+use crate::plugin_host::{GLOBAL_HANDLES, HandleOwner, HostReply, abi_error, next_handle, release_global_handle};
 
 pub(crate) fn resolve(owner: HandleOwner, handle: u64) -> Result<&'static Program, Error> {
     if handle == 0 {
@@ -329,10 +329,7 @@ pub(crate) fn create_program(owner: HandleOwner, req: &[u8]) -> Result<HostReply
 }
 
 pub(crate) fn release_program(owner: HandleOwner, handle: u64) -> HostReply {
-    if handle != 0 {
-        let _ = GLOBAL_HANDLES.lock().programs.remove(owner, handle);
-    }
-    HostReply::empty()
+    release_global_handle(owner, handle, |t| &mut t.programs)
 }
 
 pub(crate) fn buffer_id(owner: HandleOwner, handle: u64, req: &[u8]) -> Result<HostReply, Error> {

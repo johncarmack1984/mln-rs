@@ -14,12 +14,14 @@ pub mod json;
 pub mod opcodes;
 pub mod pod;
 pub mod raw;
+pub mod scratch;
 pub mod wire;
 
 use core::fmt;
 
 use mln_wire::Wire;
 pub use opcodes::{GuestOp, HostOp};
+pub use scratch::{ReplyBytes, ScratchBuf};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 

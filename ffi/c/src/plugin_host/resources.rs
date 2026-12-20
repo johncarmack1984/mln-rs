@@ -9,6 +9,7 @@ use mln_engine::draw::{
     Textures, Uniforms, VertexAttribute, VertexBinding,
 };
 use mln_engine::layer::dynamic::{DynamicPrepareCx, DynamicTileCx};
+use mln_engine::plugin::host::validate_vertex_bytes;
 use mln_gfx::color_mode::ColorMode;
 use mln_gfx::cull_face_mode::CullFaceMode;
 use mln_gfx::draw_mode::DrawMode;
@@ -25,8 +26,8 @@ use mln_plugin_abi::pod::{GpuEndPod, LendAtPod};
 use mln_plugin_abi::wire::{
     BoolReply, CreateTargetReq, CreateTextureReq, CreateVerticesReq, DrawsSetCompositeReq, GroundHeightsApplyReq,
     HandleReq, MeshBindVerticesReq, MeshInfoReply, MeshSetPaintReq, MeshSetSamplerReq, MeshSetTextureReq,
-    SHADOW_DRAW_GROUP, TargetSetSizeReq, TextureInfoReply, WireColorMode, WireCullFaceMode, WireCullFaceSide,
-    WireCullFaceWinding, WireDepthMode, WireDrawMode, WireDrawOptions, WireLayerBlend, WireMeshDesc, WireSamplerState,
+    SHADOW_DRAW_GROUP, TargetSetSizeReq, WireColorMode, WireCullFaceMode, WireCullFaceSide, WireCullFaceWinding,
+    WireDepthMode, WireDrawMode, WireDrawOptions, WireLayerBlend, WireMeshDesc, WireSamplerState,
     WireTextureChannelType, WireTextureFilter, WireTextureFormat, WireTextureWrap, WireVertexBinding, WriteTextureReq,
     decode_draws_push_borrowed, decode_draws_set_block_req_borrowed,
 };
@@ -41,8 +42,9 @@ use crate::plugin_host::program::{
     resolve as resolve_program, resolve_attribute_name, resolve_uniform_block, wire_to_attribute_format,
 };
 use crate::plugin_host::{
-    BorrowedEntry, GLOBAL_HANDLES, HandleOwner, HostReply, abi_error, lookup_borrowed, next_handle, overscaled_tile_id,
-    parse_registration_target, to_projection_variant_wire, unwrapped_tile_id, with_render_handles,
+    BorrowedEntry, GLOBAL_HANDLES, HandleOwner, HostReply, abi_error, insert_texture_handle, lookup_borrowed,
+    next_handle, optional_texture_reply, overscaled_tile_id, parse_registration_target, plugin_error,
+    release_global_handle, release_render_handle, to_projection_variant_wire, unwrapped_tile_id, with_render_handles,
 };
 
 // Scoped Resources & Draws wrappers
@@ -265,18 +267,7 @@ fn convert_vertex_binding(
 pub(crate) fn create_vertices(owner: HandleOwner, handle: u64, req: &[u8], payload: &[u8]) -> Result<HostReply, Error> {
     let res = borrow_resources(handle)?;
     let CreateVerticesReq { vertex_count, stride, dynamic } = decode_wire(req).map_err(abi_error)?;
-    if stride == 0 {
-        return Err(Error::invalid_argument("stride must not be zero"));
-    }
-    let expected = (vertex_count as usize)
-        .checked_mul(stride as usize)
-        .ok_or_else(|| Error::invalid_argument("vertex_count * stride overflow"))?;
-    if payload.len() != expected {
-        return Err(Error::invalid_argument(format!(
-            "vertex bytes length {} does not match vertex_count ({vertex_count}) * stride ({stride})",
-            payload.len()
-        )));
-    }
+    validate_vertex_bytes(payload, vertex_count as usize, stride).map_err(plugin_error)?;
     let buf = res.with_result(|r| Ok(if dynamic { r.dynamic_vertices(payload) } else { r.vertices(payload) }))?;
     let id = next_handle();
     with_render_handles(|tables| {
@@ -320,12 +311,7 @@ pub(crate) fn create_texture(owner: HandleOwner, handle: u64, req: &[u8]) -> Res
     let res = borrow_resources(handle)?;
     let CreateTextureReq { format, sampler } = decode_wire(req).map_err(abi_error)?;
     let tex = res.with_result(|r| Ok(r.texture(to_texture_format(format), to_sampler(sampler))))?;
-    let tex_id = tex.id();
-    let id = next_handle();
-    with_render_handles(|tables| {
-        tables.textures.insert(owner, id, tex);
-    });
-    HostReply::wire(&TextureInfoReply { handle: id, id: tex_id })
+    HostReply::wire(&insert_texture_handle(owner, tex))
 }
 
 pub(crate) fn write_texture(owner: HandleOwner, handle: u64, req: &[u8], payload: &[u8]) -> Result<HostReply, Error> {
@@ -380,16 +366,8 @@ pub(crate) fn target_holds(owner: HandleOwner, handle: u64, req: &[u8]) -> Resul
 }
 
 pub(crate) fn target_texture(owner: HandleOwner, handle: u64) -> Result<HostReply, Error> {
-    let Some(target) = with_render_handles(|tables| tables.targets.get(owner, handle).cloned()) else {
-        return HostReply::wire(&Option::<TextureInfoReply>::None);
-    };
-    let tex = target.texture().clone();
-    let tex_id = tex.id();
-    let id = next_handle();
-    with_render_handles(|tables| {
-        tables.textures.insert(owner, id, tex);
-    });
-    HostReply::wire(&Some(TextureInfoReply { handle: id, id: tex_id }))
+    let tex = with_render_handles(|tables| tables.targets.get(owner, handle).map(|t| t.texture().clone()));
+    optional_texture_reply(owner, tex)
 }
 
 pub(crate) fn create_mesh(owner: HandleOwner, handle: u64, req: &[u8]) -> Result<HostReply, Error> {
@@ -595,60 +573,31 @@ pub(crate) fn mesh_bind_vertices(owner: HandleOwner, handle: u64, req: &[u8]) ->
 pub(crate) fn texture_clone(owner: HandleOwner, handle: u64) -> Result<HostReply, Error> {
     let tex = with_render_handles(|tables| tables.textures.get(owner, handle).cloned())
         .ok_or_else(|| Error::invalid_argument(format!("unknown texture handle {handle}")))?;
-    let tex_id = tex.id();
-    let id = next_handle();
-    with_render_handles(|tables| {
-        tables.textures.insert(owner, id, tex);
-    });
-    HostReply::wire(&TextureInfoReply { handle: id, id: tex_id })
+    HostReply::wire(&insert_texture_handle(owner, tex))
 }
 
 pub(crate) fn vertex_buffer_release(owner: HandleOwner, handle: u64) -> HostReply {
-    if handle != 0 {
-        let removed = with_render_handles(|tables| tables.vertex_buffers.remove(owner, handle));
-        drop(removed);
-    }
-    HostReply::empty()
+    release_render_handle(owner, handle, |t| &mut t.vertex_buffers)
 }
 
 pub(crate) fn index_buffer_release(owner: HandleOwner, handle: u64) -> HostReply {
-    if handle != 0 {
-        let removed = with_render_handles(|tables| tables.index_buffers.remove(owner, handle));
-        drop(removed);
-    }
-    HostReply::empty()
+    release_render_handle(owner, handle, |t| &mut t.index_buffers)
 }
 
 pub(crate) fn texture_release(owner: HandleOwner, handle: u64) -> HostReply {
-    if handle != 0 {
-        let removed = with_render_handles(|tables| tables.textures.remove(owner, handle));
-        drop(removed);
-    }
-    HostReply::empty()
+    release_render_handle(owner, handle, |t| &mut t.textures)
 }
 
 pub(crate) fn target_release(owner: HandleOwner, handle: u64) -> HostReply {
-    if handle != 0 {
-        let removed = with_render_handles(|tables| tables.targets.remove(owner, handle));
-        drop(removed);
-    }
-    HostReply::empty()
+    release_render_handle(owner, handle, |t| &mut t.targets)
 }
 
 pub(crate) fn paint_attributes_release(owner: HandleOwner, handle: u64) -> HostReply {
-    if handle != 0 {
-        let removed = with_render_handles(|tables| tables.paint_attributes.remove(owner, handle));
-        drop(removed);
-    }
-    HostReply::empty()
+    release_render_handle(owner, handle, |t| &mut t.paint_attributes)
 }
 
 pub(crate) fn mesh_release(owner: HandleOwner, handle: u64) -> HostReply {
-    if handle != 0 {
-        let removed = with_render_handles(|tables| tables.meshes.remove(owner, handle));
-        drop(removed);
-    }
-    HostReply::empty()
+    release_render_handle(owner, handle, |t| &mut t.meshes)
 }
 
 // 0x0105..0x0107: GroundHeights
@@ -668,11 +617,7 @@ pub(crate) fn ground_heights_create(owner: HandleOwner, handle: u64) -> Result<H
 }
 
 pub(crate) fn ground_heights_release(owner: HandleOwner, handle: u64) -> HostReply {
-    if handle != 0 {
-        let removed = with_render_handles(|tables| tables.ground_heights.remove(owner, handle));
-        drop(removed);
-    }
-    HostReply::empty()
+    release_render_handle(owner, handle, |t| &mut t.ground_heights)
 }
 
 pub(crate) fn ground_heights_apply(
@@ -844,11 +789,7 @@ pub(crate) fn after_gpu_clone(owner: HandleOwner, handle: u64) -> Result<HostRep
 }
 
 pub(crate) fn after_gpu_release(owner: HandleOwner, handle: u64) -> HostReply {
-    if handle != 0 {
-        let removed = GLOBAL_HANDLES.lock().after_gpus.remove(owner, handle);
-        drop(removed);
-    }
-    HostReply::empty()
+    release_global_handle(owner, handle, |t| &mut t.after_gpus)
 }
 
 pub(crate) fn after_gpu_push(owner: HandleOwner, handle: u64, req: &[u8], payload: &[u8]) -> Result<HostReply, Error> {

@@ -17,16 +17,13 @@ pub(crate) mod query;
 pub(crate) mod resources;
 pub(crate) mod web;
 
-use core::cell::Cell;
 use core::ffi::{CStr, c_void};
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
-use core::ops::Deref;
 use std::any::Any;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Weak};
 
-use mln_engine::MapMode;
 use mln_engine::camera::View;
 use mln_engine::draw::ground::GroundHeights;
 use mln_engine::draw::{AfterGpu, IndexBuffer, Mesh, Pass, Passes, SendAfterGpu, Target, Texture, VertexBuffer};
@@ -34,12 +31,17 @@ use mln_engine::layer::binders::PaintAttributes;
 use mln_engine::layer::dynamic::{DynamicBucket, DynamicEvaluatedLayer};
 use mln_engine::layer::layer_resource::{LayerResource, ResourceDecodeBuilder};
 use mln_engine::layer::{FeatureTransformer, Router, Routes, TransformContext, TransformEdits, TransformPlanner};
+use mln_engine::plugin::host::{EngineCompiledExpr, EngineHitCx, EngineTileBuildCx};
 use mln_engine::tile::{OverscaledTileID, UnwrappedTileID};
 use mln_gfx::projection_variant::ProjectionVariant;
 use mln_gfx::shaders::program::Program;
 use mln_plugin_abi::pod::{AlignmentPod, ProjectionVariantPod, RENDER_PASS_OPAQUE, RENDER_PASS_TRANSLUCENT};
-use mln_plugin_abi::wire::{WireAlignment, WireColor, WireMapMode, WireProjectionVariant, WireTileId};
+use mln_plugin_abi::wire::{
+    TextureInfoReply, WireAlignment, WireColor, WireFeatureId, WireFeatureType, WireLatLng, WireMapMode,
+    WireProjectionVariant, WireTileId, WireVec2,
+};
 use mln_plugin_abi::{AbiError, GuestOp, raw};
+pub(crate) use mln_plugin_abi::{ReplyBytes, ScratchBuf};
 use mln_style::Style;
 use mln_style::color::Color;
 use mln_style::crs::Crs;
@@ -60,10 +62,10 @@ use crate::generated::types::{
     MLN_STATUS_WRONG_THREAD,
 };
 use crate::plugin_host::context::{
-    HostBuildCx, HostEvaluateCx, HostFrame, HostLoadedResource, HostPrepareCx, HostTile, HostTileCx, HostUpdateCx,
+    HostEvaluateCx, HostFrame, HostLoadedResource, HostPrepareCx, HostTile, HostTileCx, HostUpdateCx,
 };
-use crate::plugin_host::extension::{HostCompiledExpr, HostExprCompileCx};
-use crate::plugin_host::query::{HostFrameQueryCx, HostHitCx};
+use crate::plugin_host::extension::HostExprCompileCx;
+use crate::plugin_host::query::HostFrameQueryCx;
 use crate::plugin_host::resources::{HostDraws, HostResources};
 use crate::process_exit;
 
@@ -78,123 +80,6 @@ pub(crate) fn next_handle() -> u64 {
 
 pub(crate) fn next_native_owner() -> usize {
     NEXT_NATIVE_OWNER.fetch_add(1, Ordering::Relaxed)
-}
-
-// Thread-local scratch buffer pool & zero-alloc RPC reply buffers
-
-const MAX_RETAINED_SCRATCH: usize = 64 * 1024;
-
-thread_local! {
-    static SCRATCH_A: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
-    static SCRATCH_B: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
-}
-
-/// Reusable thread-local byte buffer returned to TLS on drop.
-///
-/// Re-entrant safe: nested borrows take from the secondary slot or allocate a
-/// fresh `Vec<u8>`, never panicking on aliasing.
-pub(crate) struct ScratchBuf(Vec<u8>);
-
-impl ScratchBuf {
-    pub(crate) fn take() -> Self {
-        let mut buf = SCRATCH_A.with(Cell::take);
-        if buf.capacity() == 0 {
-            let alt = SCRATCH_B.with(Cell::take);
-            if alt.capacity() > 0 {
-                buf = alt;
-            }
-        }
-        buf.clear();
-        Self(buf)
-    }
-
-    pub(crate) fn vec_mut(&mut self) -> &mut Vec<u8> {
-        &mut self.0
-    }
-}
-
-impl Deref for ScratchBuf {
-    type Target = [u8];
-
-    fn deref(&self) -> &[u8] {
-        &self.0
-    }
-}
-
-impl Drop for ScratchBuf {
-    fn drop(&mut self) {
-        let mut buf = core::mem::take(&mut self.0);
-        if buf.capacity() == 0 || buf.capacity() > MAX_RETAINED_SCRATCH {
-            return;
-        }
-        buf.clear();
-        let displaced = SCRATCH_A.with(|slot| {
-            let prev = slot.take();
-            if buf.capacity() >= prev.capacity() {
-                slot.set(buf);
-                prev
-            } else {
-                slot.set(prev);
-                buf
-            }
-        });
-        if displaced.capacity() > 0 {
-            SCRATCH_B.with(|slot| {
-                let prev = slot.take();
-                if displaced.capacity() >= prev.capacity() {
-                    slot.set(displaced);
-                } else {
-                    slot.set(prev);
-                }
-            });
-        }
-    }
-}
-
-/// Reply byte buffer avoiding heap allocations on hot RPC paths.
-#[derive(Default)]
-pub(crate) enum ReplyBytes {
-    #[default]
-    Empty,
-    Inline {
-        buf: [u8; 96],
-        len: u8,
-    },
-    Scratch(ScratchBuf),
-    Owned(Vec<u8>),
-}
-
-impl ReplyBytes {
-    pub(crate) fn from_slice_inline(bytes: &[u8]) -> Self {
-        if bytes.is_empty() {
-            Self::Empty
-        } else if bytes.len() <= 96 {
-            let mut buf = [0u8; 96];
-            buf[..bytes.len()].copy_from_slice(bytes);
-            Self::Inline { buf, len: bytes.len() as u8 }
-        } else {
-            let mut scratch = ScratchBuf::take();
-            scratch.vec_mut().extend_from_slice(bytes);
-            Self::Scratch(scratch)
-        }
-    }
-
-    pub(crate) fn as_slice(&self) -> &[u8] {
-        match self {
-            Self::Empty => &[],
-            Self::Inline { buf, len } => &buf[..usize::from(*len)],
-            Self::Scratch(buf) => buf,
-            Self::Owned(vec) => vec,
-        }
-    }
-}
-
-impl Deref for ReplyBytes {
-    type Target = [u8];
-
-    fn deref(&self) -> &[u8] {
-        self.as_slice()
-    }
 }
 
 /// Incoming transport and plugin instance identity for a guest-to-host RPC
@@ -276,6 +161,22 @@ pub(crate) struct GuestReply {
 #[expect(clippy::needless_pass_by_value, reason = "used directly as Result::map_err callback")]
 pub(crate) fn abi_error(err: AbiError) -> Error {
     Error::invalid_argument(err.to_string())
+}
+
+pub(crate) fn plugin_error(err: mln_plugin::Error) -> Error {
+    let kind = match err.status {
+        mln_plugin::Status::InvalidArgument => ErrorKind::InvalidArgument,
+        mln_plugin::Status::InvalidState => ErrorKind::InvalidState,
+        mln_plugin::Status::WrongThread => return Error::wrong_thread(err.message),
+        mln_plugin::Status::Unsupported => ErrorKind::Unsupported,
+        mln_plugin::Status::Cancelled => ErrorKind::Cancelled,
+        mln_plugin::Status::Busy => ErrorKind::Busy,
+        mln_plugin::Status::TargetLost => ErrorKind::TargetLost,
+        mln_plugin::Status::NotFound => ErrorKind::NotFound,
+        mln_plugin::Status::AlreadyExists => ErrorKind::AlreadyExists,
+        mln_plugin::Status::NativeError | mln_plugin::Status::Other(_) => ErrorKind::Failed,
+    };
+    Error::new(kind, err.message)
 }
 
 pub(crate) fn status_to_error(status: raw::Status, message: String) -> Error {
@@ -734,10 +635,10 @@ pub(crate) enum BorrowedEntry {
     TileGeometry(*const DynamicBucket),
     Resources(*const HostResources),
     Draws(*mut HostDraws<'static>),
-    TileBuildCx(*mut HostBuildCx<'static>),
+    TileBuildCx(*mut EngineTileBuildCx<'static, 'static>),
     TileGeometryBuilder(*mut DynamicBucket),
     ResourceBuilder(*mut ResourceDecodeBuilder),
-    HitCx(*const HostHitCx<'static>),
+    HitCx(*const EngineHitCx<'static>),
     FrameQueryCx(*mut HostFrameQueryCx<'static>),
     ExprCompileCx(*mut HostExprCompileCx<'static>),
     StyleView(*const Style),
@@ -761,9 +662,11 @@ impl CallStack {
 }
 
 thread_local! {
-    static CALL_STACK: Mutex<CallStack> = const { Mutex::new(CallStack::new()) };
+    #[expect(clippy::disallowed_types, reason = "thread-local call-frame stack; borrows never span guest/host callbacks")]
+    static CALL_STACK: core::cell::RefCell<CallStack> = const { core::cell::RefCell::new(CallStack::new()) };
     #[cfg(target_family = "wasm")]
-    static ACTIVE_WASM: Mutex<Vec<Arc<web::WasmInstanceGuard>>> = const { Mutex::new(Vec::new()) };
+    #[expect(clippy::disallowed_types, reason = "thread-local active Wasm instance stack; borrows never span callbacks")]
+    static ACTIVE_WASM: core::cell::RefCell<Vec<Arc<web::WasmInstanceGuard>>> = const { core::cell::RefCell::new(Vec::new()) };
 }
 
 #[cfg(target_family = "wasm")]
@@ -774,7 +677,7 @@ pub(crate) struct ActiveWasmGuard {
 #[cfg(target_family = "wasm")]
 impl ActiveWasmGuard {
     pub(crate) fn push(guard: Arc<web::WasmInstanceGuard>) -> Self {
-        ACTIVE_WASM.with(|stack| stack.lock().push(guard));
+        ACTIVE_WASM.with(|stack| stack.borrow_mut().push(guard));
         Self { _not_send: PhantomData }
     }
 }
@@ -782,15 +685,16 @@ impl ActiveWasmGuard {
 #[cfg(target_family = "wasm")]
 impl Drop for ActiveWasmGuard {
     fn drop(&mut self) {
-        ACTIVE_WASM.with(|stack| {
-            let _ = stack.lock().pop();
-        });
+        // Drop the popped guard outside the `ACTIVE_WASM` borrow in case it is
+        // the last `Arc` and triggers `drain_owner_handles` / `drop_instance`.
+        let popped = ACTIVE_WASM.with(|stack| stack.borrow_mut().pop());
+        drop(popped);
     }
 }
 
 #[cfg(target_family = "wasm")]
 pub(crate) fn active_wasm_instance() -> Option<Arc<web::WasmInstanceGuard>> {
-    ACTIVE_WASM.with(|stack| stack.lock().last().cloned())
+    ACTIVE_WASM.with(|stack| stack.borrow().last().cloned())
 }
 
 /// RAII scope pushing a call frame onto the current thread's flat stack and
@@ -804,7 +708,7 @@ pub(crate) struct CallScope {
 impl CallScope {
     pub(crate) fn enter() -> Self {
         CALL_STACK.with(|stack| {
-            let mut stack = stack.lock();
+            let mut stack = stack.borrow_mut();
             let base = stack.entries.len();
             stack.frame_bases.push(base);
         });
@@ -813,7 +717,7 @@ impl CallScope {
 
     pub(crate) fn enter_registration(builder: &mln_engine::RegistryBuilder, staged: &mut StagedLoad) -> Self {
         CALL_STACK.with(|stack| {
-            let mut stack = stack.lock();
+            let mut stack = stack.borrow_mut();
             let base = stack.entries.len();
             let depth = stack.frame_bases.len();
             stack.frame_bases.push(base);
@@ -829,7 +733,7 @@ impl CallScope {
     pub(crate) fn register(&self, entry: BorrowedEntry) -> u64 {
         let id = next_handle();
         CALL_STACK.with(|stack| {
-            stack.lock().entries.push((id, entry));
+            stack.borrow_mut().entries.push((id, entry));
         });
         id
     }
@@ -838,7 +742,7 @@ impl CallScope {
 impl Drop for CallScope {
     fn drop(&mut self) {
         CALL_STACK.with(|stack| {
-            let mut stack = stack.lock();
+            let mut stack = stack.borrow_mut();
             if let Some(base) = stack.frame_bases.pop() {
                 stack.entries.truncate(base);
             }
@@ -855,7 +759,7 @@ impl Drop for CallScope {
 pub(crate) fn push_borrowed(entry: BorrowedEntry) -> Result<u64, Error> {
     let id = next_handle();
     let pushed = CALL_STACK.with(|stack| {
-        let mut stack = stack.lock();
+        let mut stack = stack.borrow_mut();
         if stack.frame_bases.is_empty() {
             return false;
         }
@@ -870,7 +774,7 @@ pub(crate) fn lookup_borrowed(handle: u64) -> Option<BorrowedEntry> {
         return None;
     }
     CALL_STACK.with(|stack| {
-        let stack = stack.lock();
+        let stack = stack.borrow();
         let &base = stack.frame_bases.last()?;
         stack.entries[base..].iter().rev().find(|&&(id, _)| id == handle).map(|&(_, entry)| entry)
     })
@@ -880,7 +784,7 @@ pub(crate) fn with_registration<R>(
     f: impl FnOnce(&mln_engine::RegistryBuilder, &mut StagedLoad) -> Result<R, Error>,
 ) -> Result<R, Error> {
     let scope = CALL_STACK.with(|stack| {
-        let stack = stack.lock();
+        let stack = stack.borrow();
         let current_len = stack.frame_bases.len();
         let (depth, r) = stack.registrations.last()?;
         (*depth + 1 == current_len).then_some((r.builder, r.staged))
@@ -983,7 +887,7 @@ pub(crate) struct GlobalHandleTables {
     pub(crate) programs: OwnedHandleMap<&'static Program>,
     pub(crate) loaded_resources: OwnedHandleMap<Arc<HostLoadedResource>>,
     pub(crate) weak_resources: OwnedHandleMap<Weak<LayerResource>>,
-    pub(crate) compiled_exprs: OwnedHandleMap<Arc<HostCompiledExpr>>,
+    pub(crate) compiled_exprs: OwnedHandleMap<Arc<EngineCompiledExpr>>,
     pub(crate) after_gpus: OwnedHandleMap<SendAfterGpu>,
 }
 
@@ -1001,6 +905,20 @@ impl GlobalHandleTables {
 
 pub(crate) static GLOBAL_HANDLES: LazyLock<Mutex<GlobalHandleTables>> =
     LazyLock::new(|| Mutex::new(GlobalHandleTables::new()));
+
+/// Removes a handle from `GLOBAL_HANDLES` and drops the value outside the lock
+/// so any destructor that releases handles cannot deadlock.
+pub(crate) fn release_global_handle<T>(
+    owner: HandleOwner,
+    handle: u64,
+    map: impl FnOnce(&mut GlobalHandleTables) -> &mut OwnedHandleMap<T>,
+) -> HostReply {
+    if handle != 0 {
+        let removed = map(&mut GLOBAL_HANDLES.lock()).remove(owner, handle);
+        drop(removed);
+    }
+    HostReply::empty()
+}
 
 pub(crate) struct RenderHandleTables {
     pub(crate) vertex_buffers: OwnedHandleMap<VertexBuffer>,
@@ -1027,11 +945,42 @@ impl RenderHandleTables {
 }
 
 thread_local! {
-    static RENDER_HANDLES: Mutex<RenderHandleTables> = Mutex::new(RenderHandleTables::new());
+    #[expect(clippy::disallowed_types, reason = "thread-local !Send GPU handle table; borrows never span callbacks or drops")]
+    static RENDER_HANDLES: core::cell::RefCell<RenderHandleTables> = core::cell::RefCell::new(RenderHandleTables::new());
 }
 
+/// Runs `f` with exclusive access to the current thread's render handle tables.
+/// Callers must never invoke guest/host callbacks or drop values that may
+/// re-enter `with_render_handles` inside `f`.
 pub(crate) fn with_render_handles<R>(f: impl FnOnce(&mut RenderHandleTables) -> R) -> R {
-    RENDER_HANDLES.with(|cell| f(&mut cell.lock()))
+    RENDER_HANDLES.with(|cell| f(&mut cell.borrow_mut()))
+}
+
+/// Removes a handle from `RENDER_HANDLES` and drops the value outside the
+/// `RefCell` borrow.
+pub(crate) fn release_render_handle<T>(
+    owner: HandleOwner,
+    handle: u64,
+    map: impl FnOnce(&mut RenderHandleTables) -> &mut OwnedHandleMap<T>,
+) -> HostReply {
+    if handle != 0 {
+        let removed = with_render_handles(|tables| map(tables).remove(owner, handle));
+        drop(removed);
+    }
+    HostReply::empty()
+}
+
+pub(crate) fn insert_texture_handle(owner: HandleOwner, tex: Texture) -> TextureInfoReply {
+    let id = tex.id();
+    let handle = next_handle();
+    with_render_handles(|tables| {
+        tables.textures.insert(owner, handle, tex);
+    });
+    TextureInfoReply { handle, id }
+}
+
+pub(crate) fn optional_texture_reply(owner: HandleOwner, texture: Option<Texture>) -> Result<HostReply, Error> {
+    HostReply::wire(&texture.map(|tex| insert_texture_handle(owner, tex)))
 }
 
 // Shared conversion helpers
@@ -1063,16 +1012,6 @@ pub(crate) fn unwrapped_tile_id(id: WireTileId) -> Result<UnwrappedTileID, Error
 pub(crate) fn from_overscaled_tile_id(id: OverscaledTileID) -> WireTileId {
     WireTileId {
         overscaled_z: u32::from(id.overscaled_z),
-        wrap: i32::from(id.wrap),
-        canonical_z: u32::from(id.canonical.z),
-        canonical_x: id.canonical.x,
-        canonical_y: id.canonical.y,
-    }
-}
-
-pub(crate) fn from_unwrapped_tile_id(id: UnwrappedTileID) -> WireTileId {
-    WireTileId {
-        overscaled_z: u32::from(id.canonical.z),
         wrap: i32::from(id.wrap),
         canonical_z: u32::from(id.canonical.z),
         canonical_x: id.canonical.x,
@@ -1131,11 +1070,57 @@ pub(crate) fn to_translate_anchor_pod(alignment: AlignmentPod) -> TranslateAncho
     }
 }
 
-pub(crate) fn from_map_mode(mode: MapMode) -> WireMapMode {
+pub(crate) fn wire_color_from_plugin(c: mln_plugin::Color) -> WireColor {
+    WireColor { r: c.r, g: c.g, b: c.b, a: c.a }
+}
+
+pub(crate) fn wire_vec2_from_plugin(v: mln_plugin::Vec2) -> WireVec2 {
+    WireVec2 { x: v.x, y: v.y }
+}
+
+pub(crate) fn wire_lat_lng_from_plugin(ll: mln_plugin::LatLng) -> WireLatLng {
+    WireLatLng { latitude: ll.latitude, longitude: ll.longitude }
+}
+
+pub(crate) fn wire_tile_id_from_plugin(id: mln_plugin::TileId) -> WireTileId {
+    WireTileId {
+        overscaled_z: id.overscaled_z,
+        wrap: id.wrap,
+        canonical_z: id.canonical_z,
+        canonical_x: id.canonical_x,
+        canonical_y: id.canonical_y,
+    }
+}
+
+pub(crate) fn wire_map_mode_from_plugin(mode: mln_plugin::MapMode) -> WireMapMode {
     match mode {
-        MapMode::Continuous => WireMapMode::Continuous,
-        MapMode::Static => WireMapMode::Static,
-        MapMode::Tile => WireMapMode::Tile,
+        mln_plugin::MapMode::Continuous => WireMapMode::Continuous,
+        mln_plugin::MapMode::Static => WireMapMode::Static,
+        mln_plugin::MapMode::Tile => WireMapMode::Tile,
+    }
+}
+
+pub(crate) fn wire_feature_id_from_plugin(id: mln_plugin::FeatureId) -> WireFeatureId {
+    match id {
+        mln_plugin::FeatureId::U64(v) => WireFeatureId::U64(v),
+        mln_plugin::FeatureId::I64(v) => WireFeatureId::I64(v),
+        mln_plugin::FeatureId::String(s) => WireFeatureId::String(s),
+    }
+}
+
+pub(crate) fn wire_feature_type_from_plugin(ft: mln_plugin::FeatureType) -> WireFeatureType {
+    match ft {
+        mln_plugin::FeatureType::Unknown => WireFeatureType::Unknown,
+        mln_plugin::FeatureType::Point => WireFeatureType::Point,
+        mln_plugin::FeatureType::LineString => WireFeatureType::LineString,
+        mln_plugin::FeatureType::Polygon => WireFeatureType::Polygon,
+    }
+}
+
+pub(crate) fn plugin_alignment_from_wire(alignment: WireAlignment) -> mln_plugin::Alignment {
+    match alignment {
+        WireAlignment::Map => mln_plugin::Alignment::Map,
+        WireAlignment::Viewport => mln_plugin::Alignment::Viewport,
     }
 }
 

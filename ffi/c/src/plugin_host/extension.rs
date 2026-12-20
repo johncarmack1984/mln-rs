@@ -8,6 +8,9 @@ use std::sync::Arc;
 use mln_engine::layer::{
     AuxRef, EmptyAuxBehavior, FeatureTransformer, Router, Routes, TransformContext, TransformEdits, TransformPlanner,
 };
+use mln_engine::plugin::host::{
+    EngineCompiledExpr, compile_property_value, eval_property_value, from_feature_type, from_identifier,
+};
 use mln_plugin_abi::json::{FeatureTransformDescJson, MemberDescJson, MemberPlaceJson, RouterDescJson};
 use mln_plugin_abi::pod::{
     FeatureTransformPlanReqPod, FeatureTransformRunReqPod, MemberParseReqPod, RouterRouteReqPod,
@@ -16,83 +19,35 @@ use mln_plugin_abi::wire::{
     CompiledExprKind, CompiledExprValue, EvalCompiledExprReq, ExprCompileReq, MemberValueRef, NameReq,
     OptionalMemberValueReply, RoutesRouteReq, RoutesTargetReq, StyleViewLayerInfo, StyleViewLayerMemberReq,
     TransformBuilderReplaceGeometryReq, TransformCxInfoReply, TransformPlanAttachReq, U32Req, WireEmptyAux,
-    WireFeatureId, WireFeatureType, WireTransformAux, WireTransformFeatureInfo, WireVec2,
+    WireFeatureType, WireTransformAux, WireTransformFeatureInfo, WireVec2,
 };
 use mln_plugin_abi::{GuestOp, decode_json, decode_json_or_default, decode_wire, pod};
+use mln_style::Style;
 use mln_style::color::Color;
 use mln_style::conversion::{Convertible, Error as ConversionError, value_to_json};
 use mln_style::error::{Error as StyleError, ErrorKind};
-use mln_style::expression::{Dependency, EvaluationContext, Functions, ValueConverter};
-use mln_style::feature::{GeometryCollection, Identifier};
+use mln_style::expression::{Dependency, Functions};
+use mln_style::feature::GeometryCollection;
 use mln_style::geometry::{FeatureType, Point};
 use mln_style::layer::ErasedLayerStyle;
 use mln_style::member::{ErasedMember, Place, is_extension_member};
-use mln_style::property::convert::{ParseOptions, convert_property_value};
-use mln_style::property::value::PropertyValue;
 use mln_style::types::VisibilityType;
-use mln_style::{PropertyEvaluationParameters, Style};
 
 use crate::error::Error;
 use crate::plugin_host::context::{borrow_evaluate_cx, borrow_evaluated_layer};
 use crate::plugin_host::resources::to_channel_type;
 use crate::plugin_host::{
     BorrowedEntry, CallScope, GLOBAL_HANDLES, GuestTarget, HandleOwner, HostReply, abi_error, from_color,
-    from_overscaled_tile_id, lookup_borrowed, next_handle, parse_registration_target, to_color, with_registration,
+    from_overscaled_tile_id, lookup_borrowed, next_handle, parse_registration_target, plugin_error,
+    release_global_handle, to_color, wire_feature_id_from_plugin, wire_feature_type_from_plugin, with_registration,
 };
 use crate::process_exit;
 
 // Compiled expressions
 
-pub(crate) enum HostCompiledExpr {
-    F32(PropertyValue<f32>),
-    Color(PropertyValue<Color>),
-    Vec2(PropertyValue<[f32; 2]>),
-}
-
 pub(crate) struct HostExprCompileCx<'a> {
     functions: &'a Arc<Functions>,
     dependencies: Dependency,
-}
-
-fn compile_prop<T>(json: &str, functions: &Arc<Functions>) -> Result<(PropertyValue<T>, Dependency), Error>
-where
-    T: mln_style::conversion::Converter + ValueConverter + Clone,
-{
-    let value: serde_json::Value =
-        serde_json::from_str(json).map_err(|err| Error::invalid_argument(format!("invalid JSON: {err}")))?;
-    let convertible = Convertible::from(&value);
-    let mut error = ConversionError::default();
-    let Some(prop) = convert_property_value::<T>(
-        &convertible,
-        &mut error,
-        ParseOptions { allow_data_expressions: false, convert_tokens: false, interpolated: T::INTERPOLATED },
-        functions,
-    ) else {
-        return Err(Error::invalid_argument(error.message));
-    };
-    let deps = match &prop {
-        PropertyValue::Expression(expr) => expr.dependencies(),
-        PropertyValue::Undefined | PropertyValue::Constant(_) => Dependency::NONE,
-    };
-    Ok((prop, deps))
-}
-
-fn eval_prop<T: Clone + ValueConverter>(
-    prop: &PropertyValue<T>,
-    parameters: &PropertyEvaluationParameters,
-    fallback: T,
-) -> T {
-    match prop {
-        PropertyValue::Undefined => fallback,
-        PropertyValue::Constant(value) => value.clone(),
-        PropertyValue::Expression(expr) => {
-            let context = EvaluationContext::new(parameters.zoom())
-                .with_global_state(parameters.global_state.as_deref())
-                .with_camera(parameters.camera)
-                .with_canonical_tile_id(parameters.canonical.as_ref());
-            expr.evaluate(&context, fallback)
-        }
-    }
 }
 
 fn borrow_compile_cx<'a>(handle: u64) -> Result<&'a mut HostExprCompileCx<'a>, Error> {
@@ -110,16 +65,16 @@ pub(crate) fn expr_compile(owner: HandleOwner, handle: u64, req: &[u8], payload:
         core::str::from_utf8(payload).map_err(|_| Error::invalid_argument("expression JSON must be valid UTF-8"))?;
     let (compiled, deps) = match kind {
         CompiledExprKind::F32 => {
-            let (prop, deps) = compile_prop::<f32>(json_str, cx.functions)?;
-            (HostCompiledExpr::F32(prop), deps)
+            let (prop, deps) = compile_property_value::<f32>(json_str, cx.functions).map_err(plugin_error)?;
+            (EngineCompiledExpr::F32(prop), deps)
         }
         CompiledExprKind::Color => {
-            let (prop, deps) = compile_prop::<Color>(json_str, cx.functions)?;
-            (HostCompiledExpr::Color(prop), deps)
+            let (prop, deps) = compile_property_value::<Color>(json_str, cx.functions).map_err(plugin_error)?;
+            (EngineCompiledExpr::Color(prop), deps)
         }
         CompiledExprKind::Vec2 => {
-            let (prop, deps) = compile_prop::<[f32; 2]>(json_str, cx.functions)?;
-            (HostCompiledExpr::Vec2(prop), deps)
+            let (prop, deps) = compile_property_value::<[f32; 2]>(json_str, cx.functions).map_err(plugin_error)?;
+            (EngineCompiledExpr::Vec2(prop), deps)
         }
     };
     cx.dependencies |= deps;
@@ -129,13 +84,7 @@ pub(crate) fn expr_compile(owner: HandleOwner, handle: u64, req: &[u8], payload:
 }
 
 pub(crate) fn compiled_expr_release(owner: HandleOwner, handle: u64) -> HostReply {
-    if handle != 0 {
-        // Drop the removed expression outside the `GLOBAL_HANDLES` lock so any
-        // plugin evaluator destructor cannot deadlock if it releases handles.
-        let removed = GLOBAL_HANDLES.lock().compiled_exprs.remove(owner, handle);
-        drop(removed);
-    }
-    HostReply::empty()
+    release_global_handle(owner, handle, |t| &mut t.compiled_exprs)
 }
 
 pub(crate) fn evaluate_cx_eval_expr(owner: HandleOwner, handle: u64, req: &[u8]) -> Result<HostReply, Error> {
@@ -143,15 +92,15 @@ pub(crate) fn evaluate_cx_eval_expr(owner: HandleOwner, handle: u64, req: &[u8])
     let EvalCompiledExprReq { expr_handle, fallback } = decode_wire(req).map_err(abi_error)?;
     let expr = GLOBAL_HANDLES.lock().compiled_exprs.get(owner, expr_handle).cloned();
     let result = match (expr.as_deref(), fallback) {
-        (Some(HostCompiledExpr::F32(prop)), CompiledExprValue::F32(fb)) => {
-            CompiledExprValue::F32(eval_prop(prop, cx.parameters, fb))
+        (Some(EngineCompiledExpr::F32(prop)), CompiledExprValue::F32(fb)) => {
+            CompiledExprValue::F32(eval_property_value(prop, cx.parameters, fb))
         }
-        (Some(HostCompiledExpr::Color(prop)), CompiledExprValue::Color(fb)) => {
+        (Some(EngineCompiledExpr::Color(prop)), CompiledExprValue::Color(fb)) => {
             let fallback_color = to_color(fb)?;
-            CompiledExprValue::Color(from_color(eval_prop(prop, cx.parameters, fallback_color)))
+            CompiledExprValue::Color(from_color(eval_property_value(prop, cx.parameters, fallback_color)))
         }
-        (Some(HostCompiledExpr::Vec2(prop)), CompiledExprValue::Vec2(fb)) => {
-            let [x, y] = eval_prop(prop, cx.parameters, [fb.x, fb.y]);
+        (Some(EngineCompiledExpr::Vec2(prop)), CompiledExprValue::Vec2(fb)) => {
+            let [x, y] = eval_property_value(prop, cx.parameters, [fb.x, fb.y]);
             CompiledExprValue::Vec2(WireVec2 { x, y })
         }
         _ => fallback,
@@ -518,38 +467,12 @@ pub(crate) fn transform_plan_attach(handle: u64, req: &[u8], payload: &[u8]) -> 
     Ok(HostReply::empty())
 }
 
-fn wire_feature_type(ft: FeatureType) -> WireFeatureType {
-    match ft {
-        FeatureType::Unknown => WireFeatureType::Unknown,
-        FeatureType::Point => WireFeatureType::Point,
-        FeatureType::LineString => WireFeatureType::LineString,
-        FeatureType::Polygon => WireFeatureType::Polygon,
-    }
-}
-
 fn from_wire_feature_type(ft: WireFeatureType) -> FeatureType {
     match ft {
         WireFeatureType::Unknown => FeatureType::Unknown,
         WireFeatureType::Point => FeatureType::Point,
         WireFeatureType::LineString => FeatureType::LineString,
         WireFeatureType::Polygon => FeatureType::Polygon,
-    }
-}
-
-fn wire_identifier(id: Identifier) -> Option<WireFeatureId> {
-    match id {
-        Identifier::Null => None,
-        Identifier::Uint(u) => Some(WireFeatureId::U64(u)),
-        Identifier::Int(i) => Some(WireFeatureId::I64(i)),
-        Identifier::Double(d) => {
-            const MAX_SAFE_INT: f64 = 9_007_199_254_740_991.0;
-            if d.is_finite() && d.fract() == 0.0 && (-MAX_SAFE_INT..=MAX_SAFE_INT).contains(&d) {
-                if d >= 0.0 { Some(WireFeatureId::U64(d as u64)) } else { Some(WireFeatureId::I64(d as i64)) }
-            } else {
-                Some(WireFeatureId::String(d.to_string()))
-            }
-        }
-        Identifier::String(s) => Some(WireFeatureId::String(s)),
     }
 }
 
@@ -570,9 +493,9 @@ pub(crate) fn transform_cx_load_feature(handle: u64, req: &[u8]) -> Result<HostR
     let meta = cx.load_feature(value as usize).map_err(|err| Error::invalid_argument(err.to_string()))?;
     let reply = WireTransformFeatureInfo {
         feature_index: u32::try_from(meta.feature_index).unwrap_or(u32::MAX),
-        feature_type: wire_feature_type(meta.feature_type),
+        feature_type: wire_feature_type_from_plugin(from_feature_type(meta.feature_type)),
         ring_count: u32::try_from(meta.ring_count).unwrap_or(u32::MAX),
-        id: wire_identifier(meta.id),
+        id: from_identifier(meta.id).map(wire_feature_id_from_plugin),
         bounds: meta.bounds,
     };
     HostReply::wire(&reply)
@@ -594,9 +517,9 @@ pub(crate) fn transform_cx_load_aux_feature(handle: u64, req: &[u8]) -> Result<H
     let meta = cx.load_aux_feature(value as usize).map_err(|err| Error::invalid_argument(err.to_string()))?;
     let reply = WireTransformFeatureInfo {
         feature_index: u32::try_from(meta.feature_index).unwrap_or(u32::MAX),
-        feature_type: wire_feature_type(meta.feature_type),
+        feature_type: wire_feature_type_from_plugin(from_feature_type(meta.feature_type)),
         ring_count: u32::try_from(meta.ring_count).unwrap_or(u32::MAX),
-        id: wire_identifier(meta.id),
+        id: from_identifier(meta.id).map(wire_feature_id_from_plugin),
         bounds: meta.bounds,
     };
     HostReply::wire(&reply)

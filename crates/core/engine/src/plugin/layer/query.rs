@@ -21,7 +21,8 @@ use super::convert::{
     to_translate_anchor, unwrapped_tile_id,
 };
 use super::frame::EngineView;
-use crate::layer::dynamic::{DynamicFrameQuery, DynamicLayerValues};
+use crate::camera::View;
+use crate::layer::dynamic::{DynamicEvaluatedLayer, DynamicFrameQuery, DynamicLayerValues};
 use crate::query::feature_index::QueryRegion;
 use crate::query::translate_query_geometry;
 use crate::tile::UnwrappedTileID;
@@ -29,19 +30,19 @@ use crate::tile::feature::Feature;
 
 // Hit & frame query backends
 
-pub(super) struct EngineHitCx<'a> {
-    pub(super) evaluated: EngineArcEvaluatedLayer,
-    pub(super) view: EngineView<'a>,
-    pub(super) region: &'a QueryRegion<'a>,
-    pub(super) feature: &'a dyn GeometryTileFeature,
-    pub(super) feature_state: &'a FeatureState,
-    pub(super) query_geometry: Vec<PointI16>,
-    pub(super) screen_geometry: Vec<ScreenPoint>,
-    pub(super) feature_rings: Vec<Vec<PointI16>>,
+pub struct EngineHitCx<'a> {
+    evaluated: EngineArcEvaluatedLayer,
+    view: EngineView<'a>,
+    region: &'a QueryRegion<'a>,
+    feature: &'a dyn GeometryTileFeature,
+    feature_state: &'a FeatureState,
+    query_geometry: Vec<PointI16>,
+    screen_geometry: Vec<ScreenPoint>,
+    feature_rings: Vec<Vec<PointI16>>,
 }
 
 impl<'a> EngineHitCx<'a> {
-    pub(super) fn new(
+    pub fn new(
         values: &'a DynamicLayerValues,
         region: &'a QueryRegion<'a>,
         feature: &'a dyn GeometryTileFeature,
@@ -62,6 +63,16 @@ impl<'a> EngineHitCx<'a> {
             screen_geometry,
             feature_rings,
         }
+    }
+
+    #[must_use]
+    pub fn evaluated_layer(&self) -> &DynamicEvaluatedLayer {
+        self.evaluated.inner.as_ref()
+    }
+
+    #[must_use]
+    pub fn raw_view(&self) -> &View {
+        self.region.view
     }
 
     pub(super) fn eval_context(&self) -> EvaluationContext<'_> {
@@ -396,19 +407,24 @@ pub(super) struct EngineFrameQueryCxRw<'a> {
     pub(super) hits: &'a mut Vec<Feature>,
 }
 
+/// Parses a GeoJSON Feature object and appends it to `hits`.
+pub fn push_geojson_feature(hits: &mut Vec<Feature>, geojson_feature: &str) -> PluginResult<()> {
+    let parsed: GeoJson = serde_json::from_str(geojson_feature)
+        .map_err(|e| PluginError::invalid_argument(format!("invalid GeoJSON: {e}")))?;
+    let GeoJson::Feature(feat) = parsed else {
+        return Err(PluginError::invalid_argument("geojson_feature must be a GeoJSON Feature object"));
+    };
+    let mut features = mln_style::feature::geojson::features(GeoJson::Feature(feat))
+        .map_err(|e| PluginError::invalid_argument(format!("invalid GeoJSON feature: {e}")))?;
+    if let Some(converted) = features.pop() {
+        hits.push(Feature::from(converted));
+    }
+    Ok(())
+}
+
 impl FrameQueryCxMutBackend for EngineFrameQueryCxRw<'_> {
     fn push_feature_json(&mut self, geojson_feature: &str) -> PluginResult<()> {
-        let parsed: GeoJson = serde_json::from_str(geojson_feature)
-            .map_err(|e| PluginError::invalid_argument(format!("invalid GeoJSON: {e}")))?;
-        let GeoJson::Feature(feat) = parsed else {
-            return Err(PluginError::invalid_argument("geojson_feature must be a GeoJSON Feature object"));
-        };
-        let mut features = mln_style::feature::geojson::features(GeoJson::Feature(feat))
-            .map_err(|e| PluginError::invalid_argument(format!("invalid GeoJSON feature: {e}")))?;
-        if let Some(converted) = features.pop() {
-            self.hits.push(Feature::from(converted));
-        }
-        Ok(())
+        push_geojson_feature(self.hits, geojson_feature)
     }
 
     fn push_point_feature(&mut self, position: PluginLatLng) -> PluginResult<()> {

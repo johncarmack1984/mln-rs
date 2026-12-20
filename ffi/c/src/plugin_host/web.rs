@@ -8,7 +8,6 @@ mod inner {
 
     use js_sys::{Function, Object, Reflect, Uint8Array};
     use mln_plugin_abi::{ABI_VERSION, GuestOp, raw};
-    use parking_lot::Mutex;
     use wasm_bindgen::JsCast as _;
     use wasm_bindgen::prelude::*;
 
@@ -19,20 +18,23 @@ mod inner {
     static NEXT_INSTANCE_ID: AtomicU32 = AtomicU32::new(1);
 
     thread_local! {
-        static BRIDGE: Mutex<Option<JsValue>> = const { Mutex::new(None) };
+        #[expect(clippy::disallowed_types, reason = "thread-local !Send JS bridge handle on single-threaded wasm32")]
+        static BRIDGE: core::cell::RefCell<Option<JsValue>> = const { core::cell::RefCell::new(None) };
         /// The commits of the host calls whose replies the bridge is still
         /// writing into their plugins' memory, the latest last.
-        static PENDING_COMMITS: Mutex<Vec<Option<CommitAction>>> = const { Mutex::new(Vec::new()) };
+        #[expect(clippy::disallowed_types, reason = "thread-local pending commit stack on single-threaded wasm32")]
+        static PENDING_COMMITS: core::cell::RefCell<Vec<Option<CommitAction>>> =
+            const { core::cell::RefCell::new(Vec::new()) };
     }
 
     pub(crate) fn set_bridge(bridge: JsValue) {
-        BRIDGE.with(|cell| {
-            *cell.lock() = (!bridge.is_null() && !bridge.is_undefined()).then_some(bridge);
-        });
+        let next = (!bridge.is_null() && !bridge.is_undefined()).then_some(bridge);
+        let prev = BRIDGE.with(|cell| core::mem::replace(&mut *cell.borrow_mut(), next));
+        drop(prev);
     }
 
     fn get_bridge() -> Result<JsValue, Error> {
-        BRIDGE.with(|cell| cell.lock().clone()).ok_or_else(|| {
+        BRIDGE.with(|cell| cell.borrow().clone()).ok_or_else(|| {
             Error::invalid_state("WebAssembly plugin bridge is not installed (call mlnWebSetPluginBridge first)")
         })
     }
@@ -233,7 +235,7 @@ mod inner {
             }
             Err(err) => (make_host_call_result(err.status(), None, None, Some(err.message())), None),
         };
-        PENDING_COMMITS.with(|pending| pending.lock().push(commit));
+        PENDING_COMMITS.with(|pending| pending.borrow_mut().push(commit));
         result
     }
 
@@ -245,7 +247,7 @@ mod inner {
     /// Returns `{status, diagnostic}`: the commit's failure, which the plugin
     /// gets as the call's.
     pub(crate) fn commit_plugin_host_call(commit: bool) -> JsValue {
-        let action = PENDING_COMMITS.with(|pending| pending.lock().pop()).flatten();
+        let action = PENDING_COMMITS.with(|pending| pending.borrow_mut().pop()).flatten();
         let outcome = match action {
             Some(action) if commit => crate::export::catch(action),
             // Dropping the action leaves what the call registered with the

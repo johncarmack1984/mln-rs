@@ -15,6 +15,7 @@ use mln_engine::layer::dynamic::{
 use mln_engine::layer::layer_resource::ResourceDecodeBuilder;
 use mln_engine::layer::{DynamicPlacementParams, Evaluation, Hit, QueryRegion};
 use mln_engine::placement::Overlap;
+use mln_engine::plugin::host::{EngineHitCx, EngineTileBuildCx};
 use mln_engine::plugin::{ValidatedLayerDesc, validate_layer_desc};
 use mln_engine::tile::feature::Feature;
 use mln_gfx::gpu::ClipDepthRange;
@@ -40,8 +41,8 @@ use mln_style::feature::{FeatureState, GeometryCollection, GeometryTileFeature};
 use crate::error::Error;
 use crate::generated::types::MLN_STATUS_UNSUPPORTED;
 use crate::log_target;
-use crate::plugin_host::context::{HostBuildCx, HostEvaluateCx, HostPrepareCx, HostTileCx, HostUpdateCx};
-use crate::plugin_host::query::{HostFrameQueryCx, HostHitCx};
+use crate::plugin_host::context::{HostEvaluateCx, HostPrepareCx, HostTileCx, HostUpdateCx};
+use crate::plugin_host::query::HostFrameQueryCx;
 use crate::plugin_host::resources::HostDraws;
 use crate::plugin_host::{
     BorrowedEntry, CallScope, GuestTarget, HandleOwner, HostReply, abi_error, from_projection_variant_pod,
@@ -171,7 +172,8 @@ impl DynamicLayerHandler for PluginLayerHandler {
         let Some((registration_id, target)) = self.snapshot_binding() else {
             return Err(StyleError::failed(format!("plugin layer '{}' owner has been released", self.name)));
         };
-        let mut host_cx = HostBuildCx::new(cx)?;
+        let source_layer = cx.source_layer()?;
+        let mut host_cx = EngineTileBuildCx::new(cx, &source_layer);
         let mut bucket = DynamicBucket::default();
         let scope = CallScope::enter();
         let build_cx = scope.register(BorrowedEntry::TileBuildCx(core::ptr::from_mut(&mut host_cx).cast()));
@@ -478,7 +480,7 @@ impl DynamicLayerInstance for PluginLayerInstance {
         geometry: &GeometryCollection,
         feature_state: &FeatureState,
     ) -> Hit {
-        let host_cx = HostHitCx::new(values, region, feature, geometry, feature_state);
+        let host_cx = EngineHitCx::new(values, region, feature, geometry, feature_state);
         let scope = CallScope::enter();
         let hit_cx = scope.register(BorrowedEntry::HitCx(core::ptr::from_ref(&host_cx).cast()));
         let req = LayerHitReqPod { hit_cx }.to_bytes();

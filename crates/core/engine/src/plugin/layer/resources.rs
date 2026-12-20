@@ -22,7 +22,7 @@ use super::convert::{
     convert_vertex_binding, downcast_ground_heights_mut, downcast_index_buffer, downcast_mesh,
     downcast_paint_attributes, downcast_program, downcast_target, downcast_texture, downcast_vertex_buffer,
     to_channel_type, to_color_mode, to_cull_face_mode, to_draw_mode, to_draw_range, to_projection_variant, to_sampler,
-    to_texture_format, to_texture_slot, unwrapped_tile_id,
+    to_texture_format, to_texture_slot, unwrapped_tile_id, validate_vertex_bytes,
 };
 use crate::draw::ground::{FrameGround, GroundHeights, height_binding};
 use crate::draw::{DrawRange, MeshDesc, Resources, Textures, Uniforms};
@@ -136,18 +136,7 @@ impl ResourcesBackend for EngineResources<'_, '_> {
     }
 
     fn create_vertices(&mut self, bytes: &[u8], vertex_count: usize, stride: u32) -> PluginResult<PluginVertexBuffer> {
-        if stride == 0 {
-            return Err(PluginError::invalid_argument("stride must not be zero"));
-        }
-        let expected = vertex_count
-            .checked_mul(stride as usize)
-            .ok_or_else(|| PluginError::invalid_argument("vertex_count * stride overflow"))?;
-        if bytes.len() != expected {
-            return Err(PluginError::invalid_argument(format!(
-                "vertex bytes length {} does not match vertex_count ({vertex_count}) * stride ({stride})",
-                bytes.len()
-            )));
-        }
+        validate_vertex_bytes(bytes, vertex_count, stride)?;
         let buf = self.inner.vertices(bytes);
         Ok(PluginVertexBuffer::from_handle(Box::new(EngineVertexBuffer { inner: buf })))
     }
@@ -158,18 +147,7 @@ impl ResourcesBackend for EngineResources<'_, '_> {
         vertex_count: usize,
         stride: u32,
     ) -> PluginResult<PluginVertexBuffer> {
-        if stride == 0 {
-            return Err(PluginError::invalid_argument("stride must not be zero"));
-        }
-        let expected = vertex_count
-            .checked_mul(stride as usize)
-            .ok_or_else(|| PluginError::invalid_argument("vertex_count * stride overflow"))?;
-        if bytes.len() != expected {
-            return Err(PluginError::invalid_argument(format!(
-                "vertex bytes length {} does not match vertex_count ({vertex_count}) * stride ({stride})",
-                bytes.len()
-            )));
-        }
+        validate_vertex_bytes(bytes, vertex_count, stride)?;
         let buf = self.inner.dynamic_vertices(bytes);
         Ok(PluginVertexBuffer::from_handle(Box::new(EngineVertexBuffer { inner: buf })))
     }

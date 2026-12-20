@@ -96,7 +96,9 @@ impl<P> std::fmt::Debug for PluginEvaluator<P> {
     }
 }
 
-enum EvaluatedArg<'a> {
+/// Evaluated expression argument ready to be passed to a plugin or encoded over
+/// the Plugin ABI wire format without copying borrowed strings.
+pub enum EvaluatedExprArg<'a> {
     Null,
     Bool(bool),
     Number(f64),
@@ -106,8 +108,9 @@ enum EvaluatedArg<'a> {
     ObjectJson(String),
 }
 
-impl EvaluatedArg<'_> {
-    fn as_expr_arg(&self) -> ExprArg<'_> {
+impl EvaluatedExprArg<'_> {
+    #[must_use]
+    pub fn as_expr_arg(&self) -> ExprArg<'_> {
         match self {
             Self::Null => ExprArg::Null,
             Self::Bool(b) => ExprArg::Bool(*b),
@@ -120,12 +123,13 @@ impl EvaluatedArg<'_> {
     }
 }
 
-fn eval_arg<'a>(expr: &'a Expr, cx: &EvaluationContext<'_>) -> Result<EvaluatedArg<'a>, EvaluationError> {
+/// Evaluates `expr` against `cx` into a plugin-ready [`EvaluatedExprArg`].
+pub fn eval_expr_arg<'a>(expr: &'a Expr, cx: &EvaluationContext<'_>) -> Result<EvaluatedExprArg<'a>, EvaluationError> {
     match expr.ty() {
-        Type::Number => Ok(EvaluatedArg::Number(expr.eval_num(cx)?)),
-        Type::Boolean => Ok(EvaluatedArg::Bool(expr.eval_bool(cx)?)),
-        Type::String => Ok(EvaluatedArg::String(expr.eval_str(cx)?)),
-        Type::Color => Ok(EvaluatedArg::Color(from_color(expr.eval_color(cx)?))),
+        Type::Number => Ok(EvaluatedExprArg::Number(expr.eval_num(cx)?)),
+        Type::Boolean => Ok(EvaluatedExprArg::Bool(expr.eval_bool(cx)?)),
+        Type::String => Ok(EvaluatedExprArg::String(expr.eval_str(cx)?)),
+        Type::Color => Ok(EvaluatedExprArg::Color(from_color(expr.eval_color(cx)?))),
         _ => Ok(value_to_arg(expr.evaluate(cx)?)),
     }
 }
@@ -134,25 +138,25 @@ fn serialize_arg_json(val: &Value) -> String {
     serde_json::to_string(&mln_style::conversion::value_to_json(&value::to_feature_value(val))).unwrap_or_default()
 }
 
-fn value_to_arg(val: Value) -> EvaluatedArg<'static> {
+fn value_to_arg(val: Value) -> EvaluatedExprArg<'static> {
     match val {
-        Value::Null | Value::Collator(_) => EvaluatedArg::Null,
-        Value::Bool(b) => EvaluatedArg::Bool(b),
-        Value::Number(n) => EvaluatedArg::Number(n),
-        Value::String(s) => EvaluatedArg::String(Cow::Owned(s)),
-        Value::Color(c) => EvaluatedArg::Color(from_color(c)),
+        Value::Null | Value::Collator(_) => EvaluatedExprArg::Null,
+        Value::Bool(b) => EvaluatedExprArg::Bool(b),
+        Value::Number(n) => EvaluatedExprArg::Number(n),
+        Value::String(s) => EvaluatedExprArg::String(Cow::Owned(s)),
+        Value::Color(c) => EvaluatedExprArg::Color(from_color(c)),
         Value::Array(_) | Value::NumberArray(_) | Value::ColorArray(_) => {
-            EvaluatedArg::ArrayJson(serialize_arg_json(&val))
+            EvaluatedExprArg::ArrayJson(serialize_arg_json(&val))
         }
-        Value::Object(_) => EvaluatedArg::ObjectJson(serialize_arg_json(&val)),
+        Value::Object(_) => EvaluatedExprArg::ObjectJson(serialize_arg_json(&val)),
         other => {
             let json = serialize_arg_json(&other);
             if json.starts_with('[') {
-                EvaluatedArg::ArrayJson(json)
+                EvaluatedExprArg::ArrayJson(json)
             } else if json.starts_with('{') {
-                EvaluatedArg::ObjectJson(json)
+                EvaluatedExprArg::ObjectJson(json)
             } else {
-                EvaluatedArg::Null
+                EvaluatedExprArg::Null
             }
         }
     }
@@ -221,10 +225,12 @@ fn json_to_color(json: &serde_json::Value) -> Result<Color, EvaluationError> {
                 let (Some(r), Some(g), Some(b), Some(a)) = (r.as_f64(), g.as_f64(), b.as_f64(), a.as_f64()) else {
                     return Err(EvaluationError::new("invalid rgba components in JSON color result"));
                 };
-                if !r.is_finite() || !g.is_finite() || !b.is_finite() || !a.is_finite() {
+                let (rf, gf, bf, af) =
+                    ((r / 255.0) as f32, (g / 255.0) as f32, (b / 255.0) as f32, a.clamp(0.0, 1.0) as f32);
+                if !rf.is_finite() || !gf.is_finite() || !bf.is_finite() || !af.is_finite() {
                     return Err(EvaluationError::new("non-finite rgba component in JSON color result"));
                 }
-                Ok(Color::rgba((r / 255.0) as f32, (g / 255.0) as f32, (b / 255.0) as f32, a.clamp(0.0, 1.0) as f32))
+                Ok(Color::rgba(rf, gf, bf, af))
             }
             [serde_json::Value::String(op), serde_json::Value::String(css)] if op == "to-color" => Color::parse(css)
                 .ok_or_else(|| EvaluationError::new(format!("invalid to-color string in JSON result: '{css}'"))),
@@ -251,7 +257,9 @@ fn json_to_value_for_type(json: &serde_json::Value, expected: &Type) -> Result<V
     }
 }
 
-fn convert_result(value: ExprValue, expected: &Type) -> EvaluationResult {
+/// Converts a plugin [`ExprValue`] into a style expression [`Value`], parsing
+/// JSON payloads according to the overload's declared `expected` result type.
+pub fn convert_expr_result(value: ExprValue, expected: &Type) -> EvaluationResult {
     match value {
         ExprValue::Null => Ok(Value::Null),
         ExprValue::Bool(b) => Ok(Value::Bool(b)),
@@ -268,11 +276,11 @@ fn convert_result(value: ExprValue, expected: &Type) -> EvaluationResult {
 
 impl<P: ExpressionPlugin> DynamicEvaluator for PluginEvaluator<P> {
     fn evaluate(&self, args: &[Expr], cx: &EvaluationContext<'_>) -> EvaluationResult {
-        let mut evaluated: SmallVec<[EvaluatedArg<'_>; 8]> = SmallVec::with_capacity(args.len());
+        let mut evaluated: SmallVec<[EvaluatedExprArg<'_>; 8]> = SmallVec::with_capacity(args.len());
         for expr in args {
-            evaluated.push(eval_arg(expr, cx)?);
+            evaluated.push(eval_expr_arg(expr, cx)?);
         }
-        let plugin_args: SmallVec<[ExprArg<'_>; 8]> = evaluated.iter().map(EvaluatedArg::as_expr_arg).collect();
+        let plugin_args: SmallVec<[ExprArg<'_>; 8]> = evaluated.iter().map(EvaluatedExprArg::as_expr_arg).collect();
         let camera =
             self.capabilities.contains(ExprCapabilities::CAMERA).then_some(cx.camera).flatten().map(from_camera);
         let tile = self
@@ -283,7 +291,7 @@ impl<P: ExpressionPlugin> DynamicEvaluator for PluginEvaluator<P> {
             .map(|id| CanonicalTileId::new(u32::from(id.z), id.x, id.y));
         let eval_cx = ExprEvalCx { camera: camera.as_ref(), tile };
         let value = self.plugin.evaluate(self.overload_index, &plugin_args, &eval_cx).map_err(EvaluationError::new)?;
-        convert_result(value, &self.result_type)
+        convert_expr_result(value, &self.result_type)
     }
 }
 

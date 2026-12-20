@@ -24,10 +24,10 @@ use crate::layer::render_layer::Evaluation;
 use crate::query::feature_index::{Hit, QueryRegion};
 use crate::tile::feature::Feature;
 
-mod build;
-mod convert;
+pub(super) mod build;
+pub(super) mod convert;
 mod frame;
-mod query;
+pub(super) mod query;
 mod resources;
 mod validate;
 
@@ -94,7 +94,7 @@ impl<P: LayerPlugin> DynamicLayerHandler for PluginLayerHandler<P> {
             let mut api_builder = TileGeometryBuilder::from_backend(&mut builder);
             self.plugin.build_tile_geometry(&mut api_cx, &mut api_builder)
         };
-        builder.bucket.draw_resources = std::mem::take(&mut build_cx.draw_resources.draw_resources);
+        builder.bucket.draw_resources = build_cx.take_draw_resources();
         drop(build_cx);
         if let Err(err) = res {
             return Err(StyleError::failed(format!("plugin layer '{}' build_tile_geometry failed: {err}", self.name)));

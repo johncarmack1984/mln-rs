@@ -4,10 +4,8 @@
 //! This module contains ZERO link-time `extern "C"` imports from
 //! `libmaplibre_native_c`.
 
-use core::cell::Cell;
 #[cfg(not(target_family = "wasm"))]
 use core::ffi::c_void;
-use core::ops::Deref;
 #[cfg(not(target_family = "wasm"))]
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,6 +16,7 @@ use mln_plugin::{GpuEnd, Result};
 #[cfg(not(target_family = "wasm"))]
 use mln_plugin_abi::raw::{self, Status};
 use mln_plugin_abi::{GuestOp, HostOp, pod};
+pub(crate) use mln_plugin_abi::{ReplyBytes, ScratchBuf};
 use mln_wire::Wire;
 
 #[cfg(not(target_family = "wasm"))]
@@ -32,120 +31,6 @@ static NEXT_GUEST_HANDLE: AtomicU64 = AtomicU64::new(1);
 #[must_use]
 pub(crate) fn next_guest_handle() -> u64 {
     NEXT_GUEST_HANDLE.fetch_add(1, Ordering::Relaxed)
-}
-
-// Thread-local scratch buffer pool & zero-alloc guest reply buffers
-
-const MAX_RETAINED_SCRATCH: usize = 64 * 1024;
-
-thread_local! {
-    static SCRATCH_A: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
-    static SCRATCH_B: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
-}
-
-/// Reusable thread-local byte buffer returned to TLS on drop.
-pub(crate) struct ScratchBuf(Vec<u8>);
-
-impl ScratchBuf {
-    pub(crate) fn take() -> Self {
-        let mut buf = SCRATCH_A.with(Cell::take);
-        if buf.capacity() == 0 {
-            let alt = SCRATCH_B.with(Cell::take);
-            if alt.capacity() > 0 {
-                buf = alt;
-            }
-        }
-        buf.clear();
-        Self(buf)
-    }
-
-    pub(crate) fn vec_mut(&mut self) -> &mut Vec<u8> {
-        &mut self.0
-    }
-}
-
-impl Deref for ScratchBuf {
-    type Target = [u8];
-
-    fn deref(&self) -> &[u8] {
-        &self.0
-    }
-}
-
-impl Drop for ScratchBuf {
-    fn drop(&mut self) {
-        let mut buf = core::mem::take(&mut self.0);
-        if buf.capacity() == 0 || buf.capacity() > MAX_RETAINED_SCRATCH {
-            return;
-        }
-        buf.clear();
-        let displaced = SCRATCH_A.with(|slot| {
-            let prev = slot.take();
-            if buf.capacity() >= prev.capacity() {
-                slot.set(buf);
-                prev
-            } else {
-                slot.set(prev);
-                buf
-            }
-        });
-        if displaced.capacity() > 0 {
-            SCRATCH_B.with(|slot| {
-                let prev = slot.take();
-                if displaced.capacity() >= prev.capacity() {
-                    slot.set(displaced);
-                } else {
-                    slot.set(prev);
-                }
-            });
-        }
-    }
-}
-
-/// Reply byte buffer avoiding heap allocations on hot guest callback paths.
-#[derive(Default)]
-pub(crate) enum ReplyBytes {
-    #[default]
-    Empty,
-    Inline {
-        buf: [u8; 96],
-        len: u8,
-    },
-    Scratch(ScratchBuf),
-    Owned(Vec<u8>),
-}
-
-impl ReplyBytes {
-    pub(crate) fn from_slice_inline(bytes: &[u8]) -> Self {
-        if bytes.is_empty() {
-            Self::Empty
-        } else if bytes.len() <= 96 {
-            let mut buf = [0u8; 96];
-            buf[..bytes.len()].copy_from_slice(bytes);
-            Self::Inline { buf, len: bytes.len() as u8 }
-        } else {
-            let mut scratch = ScratchBuf::take();
-            scratch.vec_mut().extend_from_slice(bytes);
-            Self::Scratch(scratch)
-        }
-    }
-
-    pub(crate) fn as_slice(&self) -> &[u8] {
-        match self {
-            Self::Empty => &[],
-            Self::Inline { buf, len } => &buf[..usize::from(*len)],
-            Self::Scratch(buf) => buf,
-            Self::Owned(vec) => vec,
-        }
-    }
-}
-
-impl Deref for ReplyBytes {
-    type Target = [u8];
-
-    fn deref(&self) -> &[u8] {
-        self.as_slice()
-    }
 }
 
 /// Reply `(reply, payload)` returned by a host RPC call.

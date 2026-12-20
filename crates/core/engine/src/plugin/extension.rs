@@ -11,7 +11,7 @@ use mln_plugin::backend::{
     StyleViewBackend, TransformPlanBackend,
 };
 use mln_plugin::{
-    Color as PluginColor, CompiledExpr, EmptyAux, Error as PluginError, ExprCompileCx, FeatureId, FeatureTransform,
+    Color as PluginColor, CompiledExpr, EmptyAux, Error as PluginError, ExprCompileCx, FeatureTransform,
     FeatureTransformBuilder, FeatureTransformCx, FeatureType as PluginFeatureType, MemberPlace, PointI16,
     Result as PluginResult, Routes as PluginRoutes, StyleMember, StyleView, TargetRouter, TextureChannelType,
     TileId as PluginTileId, TransformAux, TransformFeatureInfo, TransformPlan, Vec2 as PluginVec2,
@@ -20,7 +20,7 @@ use mln_style::color::Color;
 use mln_style::conversion::{Convertible, Error as ConversionError, value_to_json};
 use mln_style::error::Error as StyleError;
 use mln_style::expression::{Dependency, EvaluationContext, Functions, ValueConverter};
-use mln_style::feature::{GeometryCollection, Identifier};
+use mln_style::feature::GeometryCollection;
 use mln_style::geometry::{FeatureType, Point};
 use mln_style::member::{ErasedMember, Place, is_extension_member};
 use mln_style::property::convert::{ParseOptions, convert_property_value};
@@ -31,12 +31,13 @@ use mln_style::{PropertyEvaluationParameters, Style};
 use crate::layer::feature_transform::{
     AuxRef, EmptyAuxBehavior, FeatureTransformer, TransformContext, TransformEdits, TransformPlanner,
 };
+use crate::plugin::layer::convert::{from_feature_type, from_identifier};
 use crate::render::shared_targets::{Router, Routes};
 
 // Compiled expressions
 
 #[derive(Debug)]
-pub(crate) enum EngineCompiledExpr {
+pub enum EngineCompiledExpr {
     F32(PropertyValue<f32>),
     Color(PropertyValue<Color>),
     Vec2(PropertyValue<[f32; 2]>),
@@ -48,10 +49,7 @@ impl CompiledExprHandle for EngineCompiledExpr {
     }
 }
 
-pub(crate) fn compile_property_value<T>(
-    json: &str,
-    functions: &Arc<Functions>,
-) -> PluginResult<(PropertyValue<T>, Dependency)>
+pub fn compile_property_value<T>(json: &str, functions: &Arc<Functions>) -> PluginResult<(PropertyValue<T>, Dependency)>
 where
     T: mln_style::conversion::Converter + ValueConverter + Clone,
 {
@@ -74,7 +72,7 @@ where
     Ok((prop, deps))
 }
 
-pub(crate) fn eval_property_value<T: Clone + ValueConverter>(
+pub fn eval_property_value<T: Clone + ValueConverter>(
     prop: &PropertyValue<T>,
     parameters: &PropertyEvaluationParameters,
     fallback: T,
@@ -347,38 +345,12 @@ fn to_empty_aux_behavior(empty_aux: EmptyAux) -> EmptyAuxBehavior {
     }
 }
 
-fn from_feature_type(ft: FeatureType) -> PluginFeatureType {
-    match ft {
-        FeatureType::Unknown => PluginFeatureType::Unknown,
-        FeatureType::Point => PluginFeatureType::Point,
-        FeatureType::LineString => PluginFeatureType::LineString,
-        FeatureType::Polygon => PluginFeatureType::Polygon,
-    }
-}
-
 fn to_feature_type(ft: PluginFeatureType) -> FeatureType {
     match ft {
         PluginFeatureType::Unknown => FeatureType::Unknown,
         PluginFeatureType::Point => FeatureType::Point,
         PluginFeatureType::LineString => FeatureType::LineString,
         PluginFeatureType::Polygon => FeatureType::Polygon,
-    }
-}
-
-fn from_identifier(id: Identifier) -> Option<FeatureId> {
-    match id {
-        Identifier::Null => None,
-        Identifier::Uint(u) => Some(FeatureId::U64(u)),
-        Identifier::Int(i) => Some(FeatureId::I64(i)),
-        Identifier::Double(d) => {
-            const MAX_SAFE_INT: f64 = 9_007_199_254_740_991.0;
-            if d.is_finite() && d.fract() == 0.0 && (-MAX_SAFE_INT..=MAX_SAFE_INT).contains(&d) {
-                if d >= 0.0 { Some(FeatureId::U64(d as u64)) } else { Some(FeatureId::I64(d as i64)) }
-            } else {
-                Some(FeatureId::String(d.to_string()))
-            }
-        }
-        Identifier::String(s) => Some(FeatureId::String(s)),
     }
 }
 

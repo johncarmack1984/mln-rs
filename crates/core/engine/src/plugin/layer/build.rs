@@ -21,9 +21,10 @@ use mln_style::tile_id::CanonicalTileID;
 
 use super::convert::{
     EngineArcEvaluatedLayer, from_color, from_feature_type, from_identifier, from_lat_lng, from_map_mode,
-    from_overscaled_tile_id, to_draw_range, to_ground_frame,
+    from_overscaled_tile_id, to_draw_range, to_ground_frame, validate_vertex_bytes,
 };
-use crate::layer::dynamic::{DynamicBucket, DynamicBuildCx, DynamicCollisionItem};
+use crate::layer::dynamic::{DynamicBucket, DynamicBuildCx, DynamicCollisionItem, DynamicEvaluatedLayer};
+use crate::layer::layer_resource::DrawResourceRef;
 use crate::map::MapMode;
 use crate::tile::{OverscaledTileID, TileLayer};
 
@@ -33,30 +34,29 @@ pub(super) struct LoadedFeature<'a> {
     pub(super) feature_index: usize,
     pub(super) feature: crate::tile::Feature<'a>,
     pub(super) geometry: GeometryCollection,
-    pub(super) rings: Vec<Vec<PointI16>>,
 }
 
-pub(super) struct EngineTileBuildCx<'r, 'a> {
-    pub(super) tile: OverscaledTileID,
-    pub(super) canonical: CanonicalTileID,
-    pub(super) world: &'a WorldMapping,
-    pub(super) zoom: f64,
-    pub(super) params: PropertyEvaluationParameters,
-    pub(super) mode: MapMode,
-    pub(super) pixel_ratio: f32,
-    pub(super) first_load: bool,
-    pub(super) selected_features: &'a [usize],
-    pub(super) source_layer: &'r TileLayer<'a>,
-    pub(super) layers: Vec<EngineArcEvaluatedLayer>,
-    pub(super) cx: &'r mut DynamicBuildCx<'a>,
-    pub(super) current: Option<LoadedFeature<'r>>,
-    pub(super) layout_text: String,
+pub struct EngineTileBuildCx<'r, 'a> {
+    tile: OverscaledTileID,
+    canonical: CanonicalTileID,
+    world: &'a WorldMapping,
+    zoom: f64,
+    params: PropertyEvaluationParameters,
+    mode: MapMode,
+    pixel_ratio: f32,
+    first_load: bool,
+    selected_features: &'a [usize],
+    source_layer: &'r TileLayer<'a>,
+    layers: Vec<EngineArcEvaluatedLayer>,
+    cx: &'r mut DynamicBuildCx<'a>,
+    current: Option<LoadedFeature<'r>>,
+    layout_text: String,
     /// The files the features draw with, for the bucket.
-    pub(super) draw_resources: DynamicBucket,
+    draw_resources: DynamicBucket,
 }
 
 impl<'r, 'a> EngineTileBuildCx<'r, 'a> {
-    pub(super) fn new(cx: &'r mut DynamicBuildCx<'a>, source_layer: &'r TileLayer<'a>) -> Self {
+    pub fn new(cx: &'r mut DynamicBuildCx<'a>, source_layer: &'r TileLayer<'a>) -> Self {
         let tile = cx.tile();
         let canonical = *cx.canonical();
         let world = cx.world();
@@ -84,6 +84,34 @@ impl<'r, 'a> EngineTileBuildCx<'r, 'a> {
             layout_text: String::new(),
             draw_resources: DynamicBucket::default(),
         }
+    }
+
+    #[must_use]
+    pub fn layer_ref(&self, index: usize) -> Option<&DynamicEvaluatedLayer> {
+        self.layers.get(index).map(|l| l.inner.as_ref())
+    }
+
+    #[must_use]
+    pub fn has_loaded_feature(&self) -> bool {
+        self.current.is_some()
+    }
+
+    #[must_use]
+    pub fn raw_feature_ring(&self, ring_index: usize) -> Option<&[mln_style::geometry::Point<i16>]> {
+        self.current.as_ref()?.geometry.get(ring_index).map(Vec::as_slice)
+    }
+
+    pub fn take_draw_resources(&mut self) -> Vec<DrawResourceRef> {
+        std::mem::take(&mut self.draw_resources.draw_resources)
+    }
+
+    #[must_use]
+    pub fn raw_ground_frames(&self, points: &[[i16; 2]]) -> Vec<Option<[f32; 4]>> {
+        self.world
+            .tile_ground_frames(&self.canonical, points)
+            .into_iter()
+            .map(|frame| frame.map(|f| [f.east[0] as f32, f.east[1] as f32, f.north[0] as f32, f.north[1] as f32]))
+            .collect()
     }
 
     pub(super) fn eval_layout_value<T>(
@@ -378,15 +406,17 @@ impl TileBuildCxBackend for EngineTileBuildCx<'_, '_> {
             .geometry()
             .map_err(|e| PluginError::native(format!("failed to decode feature {feature_index} geometry: {e}")))?
             .into_owned();
-        let rings: Vec<Vec<PointI16>> =
-            geometry.iter().map(|ring| ring.iter().map(|p| PointI16::new(p.x, p.y)).collect()).collect();
-        let ring_count = rings.len();
-        self.current = Some(LoadedFeature { feature_index, feature, geometry, rings });
+        let ring_count = geometry.len();
+        self.current = Some(LoadedFeature { feature_index, feature, geometry });
         Ok(LoadedFeatureInfo { feature_index, feature_type, ring_count, id })
     }
 
     fn feature_ring(&self, ring_index: usize) -> Option<Cow<'_, [PointI16]>> {
-        self.current.as_ref()?.rings.get(ring_index).map(|r| Cow::Borrowed(r.as_slice()))
+        self.current
+            .as_ref()?
+            .geometry
+            .get(ring_index)
+            .map(|ring| Cow::Owned(ring.iter().map(|p| PointI16::new(p.x, p.y)).collect()))
     }
 
     fn ground_frames(&self, points: &[PointI16]) -> PluginResult<Vec<Option<PluginGroundFrame>>> {
@@ -435,18 +465,7 @@ impl EngineTileGeometryBuilder {
 
 impl TileGeometryBuilderBackend for EngineTileGeometryBuilder {
     fn add_vertices(&mut self, bytes: &[u8], vertex_count: usize, stride: u32) -> PluginResult<VertexStreamId> {
-        if stride == 0 {
-            return Err(PluginError::invalid_argument("stride must not be zero"));
-        }
-        let expected = vertex_count
-            .checked_mul(stride as usize)
-            .ok_or_else(|| PluginError::invalid_argument("vertex_count * stride overflow"))?;
-        if bytes.len() != expected {
-            return Err(PluginError::invalid_argument(format!(
-                "vertex bytes length {} does not match vertex_count ({vertex_count}) * stride ({stride})",
-                bytes.len()
-            )));
-        }
+        validate_vertex_bytes(bytes, vertex_count, stride)?;
         let index = u32::try_from(self.bucket.vertices.len())
             .map_err(|_| PluginError::invalid_argument("too many vertex streams"))?;
         self.bucket.add_vertices(bytes.to_vec(), vertex_count, stride);
