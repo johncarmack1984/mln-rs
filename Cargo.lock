@@ -2691,6 +2691,7 @@ dependencies = [
  "glam",
  "half",
  "js-sys",
+ "libloading",
  "mln-rs-engine",
  "mln-rs-gfx",
  "mln-rs-style",

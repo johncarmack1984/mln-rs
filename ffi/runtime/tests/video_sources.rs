@@ -25,7 +25,10 @@ use crate::support::{TestRuntime, map_with, offscreen, pixel, runtime, send, wai
 
 struct StillMap {
     map: mln_runtime::Map,
-    #[expect(dead_code, reason = "keeps the test runtime alive")]
+    #[cfg_attr(
+        not(all(target_os = "linux", not(target_env = "ohos"))),
+        expect(dead_code, reason = "keeps the test runtime alive")
+    )]
     runtime: TestRuntime,
 }
 
