@@ -163,7 +163,7 @@ impl State {
 
     /// Makes `unit` the active texture unit, with `texture` bound to its
     /// external target, for calls that attach an `EGLImage` to the texture.
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_env = "ohos"))]
     pub(crate) fn activate_external_texture(&mut self, gl: &Gl, unit: u32, texture: Option<TextureID>) {
         self.active_texture(gl, unit);
         if let Some(cached) = self.external_textures.get_mut(unit as usize)

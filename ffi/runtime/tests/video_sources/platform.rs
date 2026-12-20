@@ -4,16 +4,22 @@
 
 #[cfg(target_os = "android")]
 mod android;
+#[cfg(target_env = "ohos")]
+mod ohos;
 
 use std::sync::{Arc, mpsc};
 
+#[cfg(target_os = "android")]
 use mln_engine::storage::response::Reason;
+#[cfg(target_os = "android")]
 use mln_engine::storage::{ResourceError, Response};
 use mln_engine::video::{FrameSink, OpenRequest, VideoFrame, VideoPlayer, VideoPlayers};
 use mln_style::bitmap::PremultipliedImage;
 use parking_lot::Mutex;
 
-use super::{Player, QUARTERS, StillMap, quarter_colors, rgba_frame, serve, video_map, video_style};
+use super::{Player, QUARTERS, quarter_colors, rgba_frame, video_map};
+#[cfg(target_os = "android")]
+use super::{StillMap, serve, video_style};
 
 /// Hands the video its frame for the GPU, once, and keeps its sink. Once the
 /// renderer refuses the frame, sends the same quarters in memory, as a
@@ -70,10 +76,14 @@ fn shows_quarters(image: &PremultipliedImage, expected: [[u8; 3]; 4], tolerance:
 /// A second of 64x48 H.264 at 30 frames a second, BT.601 limited range,
 /// whose quarters are red, green, blue and white for its first half and
 /// their opposites for its second, which Android's decoder plays.
+#[cfg(target_os = "android")]
 const VIDEO: &str = "video/quarters-android.mp4";
+#[cfg(target_os = "android")]
 const FIRST_HALF: [[u8; 3]; 4] = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 255]];
+#[cfg(target_os = "android")]
 const SECOND_HALF: [[u8; 3]; 4] = [[0, 255, 255], [255, 0, 255], [255, 255, 0], [0, 0, 0]];
 
+#[cfg(target_os = "android")]
 #[test]
 fn the_platform_player_draws_a_video() {
     // The map's options play videos with the platform's players.
@@ -107,6 +117,18 @@ fn the_platform_player_draws_a_video() {
         "the video didn't draw: {:?}",
         quarter_colors(&image)
     );
+}
+
+/// BT.601 limited-range YUV of an RGB color.
+fn limited_bt601([r, g, b]: [u8; 3]) -> [u8; 3] {
+    let (r, g, b) = (f64::from(r), f64::from(g), f64::from(b));
+    let y = 0.299 * r + 0.587 * g + 0.114 * b;
+    let samples = [
+        16.0 + 219.0 * y / 255.0,
+        128.0 + 224.0 * (b - y) / (1.772 * 255.0),
+        128.0 + 224.0 * (r - y) / (1.402 * 255.0),
+    ];
+    samples.map(|sample| sample.round().clamp(0.0, 255.0) as u8)
 }
 
 /// The color that the quarters of a frame of the platform's buffers draw

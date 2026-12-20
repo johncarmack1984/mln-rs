@@ -10,7 +10,7 @@ use mln_engine::video::{GpuFrame, VideoFrame, VideoPixels, YuvColor, YuvMatrix, 
 use mln_gfx::Size;
 
 use super::super::{assert_quarters, quarter};
-use super::{assert_yuv_quarters, backend, render_gpu};
+use super::{assert_yuv_quarters, backend, limited_bt601, render_gpu};
 
 /// `AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM`.
 const FORMAT_R8G8B8A8_UNORM: u32 = 1;
@@ -132,18 +132,6 @@ fn rgba_buffer_frame(size: Size) -> VideoFrame {
         assert_eq!(0, AHardwareBuffer_unlock(buffer.as_ptr(), std::ptr::null_mut()));
     }
     frame_of(size, buffer, YuvColor::default())
-}
-
-/// BT.601 limited-range YUV of an RGB color.
-fn limited_bt601([r, g, b]: [u8; 3]) -> [u8; 3] {
-    let (r, g, b) = (f64::from(r), f64::from(g), f64::from(b));
-    let y = 0.299 * r + 0.587 * g + 0.114 * b;
-    let samples = [
-        16.0 + 219.0 * y / 255.0,
-        128.0 + 224.0 * (b - y) / (1.772 * 255.0),
-        128.0 + 224.0 * (r - y) / (1.402 * 255.0),
-    ];
-    samples.map(|sample| sample.round().clamp(0.0, 255.0) as u8)
 }
 
 /// A frame of a 4:2:0 YUV hardware buffer whose quarters are the test's in

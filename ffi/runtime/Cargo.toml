@@ -131,6 +131,11 @@ objc2-core-foundation = { workspace = true, features = [
 ] }
 objc2-core-video.workspace = true
 
+# The native buffers of the video tests' frames.
+[target.'cfg(target_env = "ohos")'.dev-dependencies]
+ohos-sys-opaque-types.workspace = true
+ohos-window-sys.workspace = true
+
 # The D3D11 device of the exported ring tests, which opens the ring's
 # textures and fences as a host does, the host's D3D12 textures and fences of
 # the borrowed ring tests, and the windows and DirectComposition visuals of

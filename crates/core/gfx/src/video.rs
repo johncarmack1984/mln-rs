@@ -3,6 +3,8 @@
 
 #[cfg(target_os = "android")]
 mod android;
+#[cfg(target_env = "ohos")]
+mod ohos;
 
 #[cfg(unix)]
 use crate::Size;
@@ -165,6 +167,9 @@ pub enum GpuFrame {
     /// An `AHardwareBuffer`, retained by the frame.
     #[cfg(target_os = "android")]
     AndroidHardwareBuffer { buffer: NativeBuffer, color: YuvColor },
+    /// An `OH_NativeBuffer`, retained by the frame.
+    #[cfg(target_env = "ohos")]
+    OhosNativeBuffer { buffer: NativeBuffer, color: YuvColor },
 }
 
 impl GpuImageSource for GpuFrame {}
@@ -267,24 +272,27 @@ impl GpuFrame {
             GpuFrame::DmaBuf { .. } => "dmabuf",
             #[cfg(target_os = "android")]
             GpuFrame::AndroidHardwareBuffer { .. } => "Android hardware buffer",
+            #[cfg(target_env = "ohos")]
+            GpuFrame::OhosNativeBuffer { .. } => "OpenHarmony native buffer",
         }
     }
 }
 
 /// One retained decoder buffer, released after the last GPU read.
-#[cfg(any(target_vendor = "apple", target_os = "android"))]
+#[cfg(any(target_vendor = "apple", target_os = "android", target_env = "ohos"))]
 #[derive(Debug)]
 pub struct NativeBuffer(std::ptr::NonNull<std::ffi::c_void>);
 
-#[cfg(any(target_vendor = "apple", target_os = "android"))]
+#[cfg(any(target_vendor = "apple", target_os = "android", target_env = "ohos"))]
 #[expect(unsafe_code, reason = "ownership of a retained platform object")]
 impl NativeBuffer {
     /// Takes ownership of one platform reference.
     ///
     /// # Safety
-    /// The pointer must be a retained `CVPixelBuffer` on Apple platforms or
-    /// `AHardwareBuffer` on Android. It must allow reads and release on any
-    /// thread and stay immutable until the last consumer releases the frame.
+    /// The pointer must be a retained `CVPixelBuffer` on Apple platforms,
+    /// `AHardwareBuffer` on Android, or `OH_NativeBuffer` on `OpenHarmony`.
+    /// It must allow reads and release on any thread and stay immutable until
+    /// the last consumer releases the frame.
     #[must_use]
     pub unsafe fn from_raw(buffer: std::ptr::NonNull<std::ffi::c_void>) -> Self {
         Self(buffer)
@@ -297,16 +305,16 @@ impl NativeBuffer {
     }
 }
 
-#[cfg(any(target_vendor = "apple", target_os = "android"))]
+#[cfg(any(target_vendor = "apple", target_os = "android", target_env = "ohos"))]
 // SAFETY: from_raw requires thread-safe release and immutable storage.
 #[expect(unsafe_code, reason = "the platform buffer is thread-safe")]
 unsafe impl Send for NativeBuffer {}
-#[cfg(any(target_vendor = "apple", target_os = "android"))]
+#[cfg(any(target_vendor = "apple", target_os = "android", target_env = "ohos"))]
 // SAFETY: shared references only permit reads.
 #[expect(unsafe_code, reason = "the platform buffer is thread-safe")]
 unsafe impl Sync for NativeBuffer {}
 
-#[cfg(any(target_vendor = "apple", target_os = "android"))]
+#[cfg(any(target_vendor = "apple", target_os = "android", target_env = "ohos"))]
 impl Drop for NativeBuffer {
     fn drop(&mut self) {
         #[cfg(target_vendor = "apple")]
@@ -317,6 +325,8 @@ impl Drop for NativeBuffer {
         }
         #[cfg(target_os = "android")]
         android::release_hardware_buffer(self.as_ptr());
+        #[cfg(target_env = "ohos")]
+        ohos::unreference_native_buffer(self.as_ptr());
     }
 }
 

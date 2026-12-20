@@ -39,6 +39,10 @@ web-sys = { workspace = true, features = ["ImageBitmap"] }
 [target.'cfg(target_os = "android")'.dependencies]
 libloading.workspace = true
 
+# The function that unreferences a video frame's OpenHarmony native buffer.
+[target.'cfg(target_env = "ohos")'.dependencies]
+ohos-window-sys.workspace = true
+
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 tempfile.workspace = true
 

@@ -25,7 +25,7 @@ use mln_gfx::types::TextureFilterType;
 use mln_gfx::util_hash::HashMap;
 #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
 use mln_gfx::video::DmaBufPlane;
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_env = "ohos"))]
 use mln_gfx::video::YuvColor;
 #[cfg(all(unix, not(target_vendor = "apple")))]
 use mln_gfx::video::{GpuFrame, ImportedPlanes, PlaneLayout};
@@ -968,10 +968,11 @@ impl GlGpu {
         Ok((layout, textures))
     }
 
-    /// A video frame of `buffer`, an Android hardware buffer, as an external
-    /// texture that samples it as RGB, which holds `lease` until the GPU is
-    /// done reading it. OpenGL ES only.
-    #[cfg(target_os = "android")]
+    /// A video frame of `buffer`, an Android hardware buffer or an
+    /// `OpenHarmony` native buffer, as an external texture that samples it
+    /// as RGB, which holds `lease` until the GPU is done reading it. OpenGL ES
+    /// only.
+    #[cfg(any(target_os = "android", target_env = "ohos"))]
     fn import_external(
         &mut self,
         buffer: *mut std::ffi::c_void,
@@ -1506,8 +1507,8 @@ impl Gpu for GlGpu {
     }
 
     /// Imports dmabufs on Linux, the BSDs and `OpenHarmony`, a texture for
-    /// each plane, and Android's hardware buffers on OpenGL ES as external
-    /// textures that sample them as RGB.
+    /// each plane, and Android's hardware buffers and `OpenHarmony`'s native
+    /// buffers on OpenGL ES as external textures that sample them as RGB.
     #[cfg(all(unix, not(target_vendor = "apple")))]
     fn import_sampled_planes(&mut self, source: &mln_gfx::gpu::GpuImage) -> Result<ImportedPlanes, GpuError> {
         let Some(frame) = source.downcast_ref::<GpuFrame>() else {
@@ -1521,6 +1522,10 @@ impl Gpu for GlGpu {
             }
             #[cfg(target_os = "android")]
             GpuFrame::AndroidHardwareBuffer { buffer, color } => {
+                self.import_external(buffer.as_ptr(), *color, source.clone())
+            }
+            #[cfg(target_env = "ohos")]
+            GpuFrame::OhosNativeBuffer { buffer, color } => {
                 self.import_external(buffer.as_ptr(), *color, source.clone())
             }
             frame => Err(GpuError::Unsupported(format!("importing {} video frames", frame.kind()))),

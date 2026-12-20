@@ -3010,6 +3010,7 @@ dependencies = [
  "foldhash 0.2.0",
  "js-sys",
  "libloading",
+ "ohos-window-sys",
  "parking_lot",
  "raw-window-handle",
  "sha2",
@@ -3033,6 +3034,8 @@ dependencies = [
  "mln-rs-builtins",
  "mln-rs-engine",
  "mln-rs-gfx",
+ "ohos-sys-opaque-types",
+ "ohos-window-sys",
  "parking_lot",
  "raw-window-handle",
  "tempfile",
@@ -3285,6 +3288,8 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-video",
  "objc2-foundation 0.3.2",
+ "ohos-sys-opaque-types",
+ "ohos-window-sys",
  "parking_lot",
  "pollster",
  "serde_json",
@@ -4115,6 +4120,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2e5a6c098c7a3b6547378093f5cc30bc54fd361ce711e05293a5cc589562739b"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "ohos-sys-opaque-types"
+version = "0.1.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f9bcb2b286419c28f51401c39807cd035999472e8fd07b23878209eebd990851"
+
+[[package]]
+name = "ohos-window-sys"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6263766ab027f14250d6e8a42dd4686a6c22b23e9ca40a8c643837b137bb7b6f"
+dependencies = [
+ "ohos-sys-opaque-types",
 ]
 
 [[package]]
