@@ -73,7 +73,7 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
 #if defined(PROJECTION_GLOBE)
     const float visibility = ground_visibility(projectTileWithElevation(circle_center, ele, projection), view_height, ground_depth);
 #else
-    const float visibility = ground_visibility(drawable.matrix * float4(circle_center, ele, 1), view_height, ground_depth);
+    const float visibility = ground_visibility(projection.matrix * float4(circle_center, ele, 1), view_height, ground_depth);
 #endif
 #else
     const float ele = 0.0;
@@ -99,7 +99,7 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
             const float4 projected_center = interpolateProjection(circle_center, center_vector, ele, projectionVector[uboIndex]);
             angle_scale *= (radius + stroke_width) * (projected_center.w / paintParams.camera_to_center_distance);
 #else
-            const float4 projected_center = drawable.matrix * float4(circle_center, ele, 1);
+            const float4 projected_center = projection.matrix * float4(circle_center, ele, 1);
 #endif
             corner_position += scaled_extrude * (radius + stroke_width) *
                                (projected_center.w / paintParams.camera_to_center_distance);
@@ -109,7 +109,7 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
         const float3 corner_vector = globeRotateVector(center_vector, extrude * angle_scale, projectionVector[uboIndex]);
         position = interpolateProjection(corner_position, corner_vector, ele, projectionVector[uboIndex]);
 #else
-        position = drawable.matrix * float4(corner_position, ele, 1);
+        position = projection.matrix * float4(corner_position, ele, 1);
 #endif
     } else {
 #if defined(PROJECTION_GLOBE)
@@ -118,7 +118,7 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
             position.xy = float2(10000.0);
         }
 #else
-        position = drawable.matrix * float4(circle_center, ele, 1);
+        position = projection.matrix * float4(circle_center, ele, 1);
 #endif
 
         const float factor = props.scale_with_map ? paintParams.camera_to_center_distance : position.w;

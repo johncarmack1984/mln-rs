@@ -67,7 +67,7 @@ use mln_gfx::{Rgba, Size};
 pub use self::cases::*;
 pub use self::terrain::terrain_heights;
 use crate::layers::background::programs::BACKGROUND;
-use crate::layers::background::ubo::{BackgroundDrawableUnionUBO, BackgroundPropsUBO};
+use crate::layers::background::ubo::BackgroundPropsUBO;
 
 /// A conformance check of a backend alone.
 pub type Check<G> = fn(&mut G) -> Result<(), GpuError>;
@@ -503,14 +503,11 @@ fn clipped_frame_with(gpu: &mut impl Gpu, prepare: Prepare) -> Result<ClippedFra
     )?;
     let projections =
         [ProjectionUBO::default(), ProjectionUBO { matrix: tile_matrix(1.0), ..ProjectionUBO::default() }];
-    let drawables = [<BackgroundDrawableUnionUBO as bytemuck::Zeroable>::zeroed(); 2];
     let props = BackgroundPropsUBO { color: [1.0, 0.0, 0.0, 1.0], opacity: 1.0, ..BackgroundPropsUBO::default() };
     let projections = bytemuck::cast_slice(&projections);
-    let drawables = bytemuck::cast_slice(&drawables);
     let props = bytemuck::bytes_of(&props);
     let paint = paint_params(gpu)?;
     let projection_buffer = buffer(gpu, BufferUsage::Storage, projections)?;
-    let drawable_buffer = buffer(gpu, BufferUsage::Storage, drawables)?;
     let props_buffer = buffer(gpu, BufferUsage::Uniform, props)?;
     let background_bindings = gpu.create_bindings(&BindingsDesc {
         label: "background layer",
@@ -518,7 +515,6 @@ fn clipped_frame_with(gpu: &mut impl Gpu, prepare: Prepare) -> Result<ClippedFra
         entries: &[
             paint,
             whole(PROJECTION_ID, projection_buffer, projections),
-            whole(const { BACKGROUND.buffer_id("drawableVector") }, drawable_buffer, drawables),
             whole(const { BACKGROUND.buffer_id("props") }, props_buffer, props),
         ],
     })?;

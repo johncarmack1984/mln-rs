@@ -38,7 +38,7 @@ fn main(in: VertexInput) -> VertexOutput {
     // denominator, blended as the position is, interpolate projectively.
     let weight = mix(1.0 / denominator, 1.0, props.image_warp.z);
     let tex = vec2<f32>(f32(in.texture_pos.x), f32(in.texture_pos.y));
-    let pos0 = (((tex / 8192.0) - vec2<f32>(0.5, 0.5)) / props.buffer_scale) + vec2<f32>(0.5, 0.5);
+    let pos0 = tex / 8192.0;
     out.pos0 = vec3<f32>(pos0 * weight, weight);
     out.pos1 = vec3<f32>((pos0 * drawable.scale_parent + drawable.tl_parent) * weight, weight);
     out.fade = vec2<f32>(drawable.fade_t, drawable.fade_opacity);

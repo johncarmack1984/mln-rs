@@ -1,7 +1,7 @@
 use glow::HasContext as _;
 use mln_builtins::conformance::{assert_checks_pass, custom_layers, foreign_ids, imported_textures, wall_quads};
 use mln_builtins::layers::background::programs::BACKGROUND;
-use mln_builtins::layers::background::ubo::{BackgroundDrawableUnionUBO, BackgroundPropsUBO};
+use mln_builtins::layers::background::ubo::BackgroundPropsUBO;
 use mln_gfx::color_mode::ColorMode;
 use mln_gfx::cull_face_mode::CullFaceMode;
 use mln_gfx::depth_mode::DepthMode;
@@ -165,11 +165,8 @@ fn background(gpu: &mut GlGpu, props: &BackgroundPropsUBO, projections: &[Projec
     let shader = gpu.create_shader(&ShaderKey::new(&BACKGROUND)).unwrap();
     let quad = buffer(gpu, BufferUsage::Vertex, bytemuck::cast_slice(&[[-1i16, -1], [1, -1], [-1, 1], [1, 1]]));
     let indices = buffer(gpu, BufferUsage::Index, bytemuck::cast_slice(&[0u16, 1, 2, 1, 2, 3]));
-    let drawable = vec![<BackgroundDrawableUnionUBO as bytemuck::Zeroable>::zeroed(); projections.len()];
     let projection = bytemuck::cast_slice(projections);
-    let drawable = bytemuck::cast_slice(&drawable);
     let projection_buffer = buffer(gpu, BufferUsage::Storage, projection);
-    let drawable_buffer = buffer(gpu, BufferUsage::Storage, drawable);
     let paint = GlobalPaintParamsUBO::default();
     let paint_buffer = buffer(gpu, BufferUsage::Uniform, bytemuck::bytes_of(&paint));
     let props_buffer = buffer(gpu, BufferUsage::Uniform, bytemuck::bytes_of(props));
@@ -180,7 +177,6 @@ fn background(gpu: &mut GlGpu, props: &BackgroundPropsUBO, projections: &[Projec
             entries: &[
                 whole(PAINT_PARAMS_ID.into(), paint_buffer, bytemuck::bytes_of(&paint)),
                 whole(PROJECTION_ID.into(), projection_buffer, projection),
-                whole(const { BACKGROUND.buffer_id("drawableVector") }, drawable_buffer, drawable),
                 whole(const { BACKGROUND.buffer_id("props") }, props_buffer, bytemuck::bytes_of(props)),
             ],
         })

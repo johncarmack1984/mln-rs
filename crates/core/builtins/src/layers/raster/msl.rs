@@ -40,7 +40,7 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
     // as an arbitrarily high number to preserve adequate precision when rendering.
     // This is also the same value as the EXTENT we are using for our tile buffer pos coordinates,
     // so math for modifying either is consistent.
-    const float2 pos0 = (((float2(vertx.texture_pos) / 8192.0) - 0.5) / props.buffer_scale ) + 0.5;
+    const float2 pos0 = float2(vertx.texture_pos) / 8192.0;
     const float2 pos1 = (pos0 * drawable.scale_parent) + drawable.tl_parent;
     // The texture coordinates weighted by the reciprocal of the
     // denominator, blended as the position is, interpolate projectively.

@@ -9,7 +9,6 @@ use mln_gfx::shaders::block::uniform_block;
 uniform_block! {
     /// The line shader's per-drawable uniform block.
     pub struct LineDrawableUBO {
-        pub matrix: [f32; 4 * 4],
         pub ratio: f32,
 
         // Interpolations
@@ -29,7 +28,6 @@ uniform_block! {
 uniform_block! {
     /// The line gradient shader's per-drawable uniform block.
     pub struct LineGradientDrawableUBO {
-        pub matrix: [f32; 4 * 4],
         pub ratio: f32,
 
         // Interpolations
@@ -50,7 +48,6 @@ uniform_block! {
 uniform_block! {
     /// The line pattern shader's per-drawable uniform block.
     pub struct LinePatternDrawableUBO {
-        pub matrix: [f32; 4 * 4],
         pub ratio: f32,
 
         // Interpolations
@@ -86,7 +83,6 @@ uniform_block! {
 uniform_block! {
     /// The line SDF shader's per-drawable uniform block.
     pub struct LineSDFDrawableUBO {
-        pub matrix: [f32; 4 * 4],
         pub patternscale_a: [f32; 2],
         pub patternscale_b: [f32; 2],
         pub tex_y_a: f32,
@@ -135,14 +131,14 @@ uniform_block! {
 }
 
 /// Any line per-drawable uniform block, as large as the largest,
-/// `LineSDFDrawableUBO`'s 128 bytes: the element of the buffer that the draws
+/// `LineSDFDrawableUBO`'s 64 bytes: the element of the buffer that the draws
 /// of a layer's programs write.
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C, align(16))]
 pub struct LineDrawableUnionUBO {
-    bytes: [u8; 128],
+    bytes: [u8; 64],
 }
-const _: () = assert!(size_of::<LineDrawableUnionUBO>() == 8 * 16);
+const _: () = assert!(size_of::<LineDrawableUnionUBO>() == 4 * 16);
 
 /// Any line per-tile uniform block, as large as the largest,
 /// `LinePatternTilePropsUBO`'s 64 bytes: the element of the buffer that the

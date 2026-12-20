@@ -35,7 +35,7 @@ Varyings main(VertexInput input) {
     // as an arbitrarily high number to preserve adequate precision when rendering.
     // This is also the same value as the EXTENT we are using for our tile buffer pos coordinates,
     // so math for modifying either is consistent.
-    float2 position0 = (((float2(input.a_texture_pos) / 8192.0) - 0.5) / props.buffer_scale) + 0.5;
+    float2 position0 = float2(input.a_texture_pos) / 8192.0;
     float2 position1 = (position0 * drawableVector[ubo_index].scale_parent) + drawableVector[ubo_index].tl_parent;
     // The texture coordinates weighted by the reciprocal of the
     // denominator, blended as the position is, interpolate projectively.

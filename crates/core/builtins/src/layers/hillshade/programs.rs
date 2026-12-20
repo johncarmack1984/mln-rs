@@ -6,8 +6,7 @@ use mln_gfx::shaders::program::{Program, ProgramBuffer, Projection, Stages};
 use mln_gfx::shaders::source::Sources;
 
 use super::ubo::{
-    HillshadeDrawableUBO, HillshadeEvaluatedPropsUBO, HillshadePrepareDrawableUBO, HillshadePrepareTilePropsUBO,
-    HillshadeTilePropsUBO,
+    HillshadeEvaluatedPropsUBO, HillshadePrepareDrawableUBO, HillshadePrepareTilePropsUBO, HillshadeTilePropsUBO,
 };
 use super::{glsl, hlsl, msl, wgsl};
 use crate::shaders::{IMAGE, TEXTURE_POS};
@@ -15,7 +14,6 @@ use crate::shaders::{IMAGE, TEXTURE_POS};
 pub static HILLSHADE: Program = Program {
     name: "HillshadeShader",
     buffers: &[
-        ProgramBuffer::storage::<HillshadeDrawableUBO>("drawableVector", Stages::Vertex),
         ProgramBuffer::storage::<HillshadeTilePropsUBO>("tilePropsVector", Stages::Fragment),
         ProgramBuffer::uniform::<HillshadeEvaluatedPropsUBO>("props", 0, Stages::Fragment),
     ],

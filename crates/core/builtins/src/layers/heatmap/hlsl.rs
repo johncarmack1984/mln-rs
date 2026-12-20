@@ -64,7 +64,7 @@ Varyings main(VertexInput input) {
     float3 corner_vector = globeRotateVector(center_vector, extrude * radius * drawableVector[ubo_index].globe_extrude_scale);
     output.position = interpolateProjection(circle_center + scaled_extrude, corner_vector, ele);
 #else
-    output.position = mul(drawableVector[ubo_index].matrix, float4(circle_center + scaled_extrude, ele, 1.0));
+    output.position = mul(MLN_PROJECTION.matrix, float4(circle_center + scaled_extrude, ele, 1.0));
 #endif
 
 #if !defined(HAS_UNIFORM_u_weight)

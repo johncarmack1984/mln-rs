@@ -109,7 +109,7 @@ pub(crate) struct RenderCircleLayer {
 
 impl RenderCircleLayer {
     /// The block of the draw of `tile_id`, whose bucket's binders are
-    /// `binders`, with the layer's values `layer`: its matrix, the scales of
+    /// `binders`, with the layer's values `layer`: the scales of
     /// its circles' extrusion, and the interpolation of the layer's values;
     /// and its projection.
     fn uniforms(
@@ -134,7 +134,6 @@ impl RenderCircleLayer {
         let pitch_with_map = *evaluated.circle_pitch_alignment.uniform() == AlignmentType::Map;
         let pixels_to_tile_units = tile_id.pixels_to_tile_units(1.0, zoom);
         let draw_ubo = CircleDrawableUBO {
-            matrix: projection.fallback_matrix,
             extrude_scale: if pitch_with_map {
                 [pixels_to_tile_units, pixels_to_tile_units]
             } else {

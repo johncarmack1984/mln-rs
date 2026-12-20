@@ -88,7 +88,7 @@ void main() {
     vec3 corner_vector = globeRotateVector(center_vector, extrude * radius * MLN_ELEM(drawableVector).globe_extrude_scale);
     gl_Position = interpolateProjection(circle_center + scaled_extrude, corner_vector, ele);
 #else
-    gl_Position = MLN_ELEM(drawableVector).matrix * vec4(circle_center + scaled_extrude, ele, 1.0);
+    gl_Position = MLN_PROJECTION.matrix * vec4(circle_center + scaled_extrude, ele, 1.0);
 #endif
 
 #if !defined(HAS_UNIFORM_u_weight)

@@ -773,7 +773,6 @@ impl RenderHeatmapLayer {
         let tile_id = tile_id.to_unwrapped();
         let projection = tile_projection_ubo(&tile_id, frame, TileTransform::NONE);
         let drawable = HeatmapDrawableUBO {
-            matrix: projection.fallback_matrix,
             extrude_scale: tile_id.pixels_to_tile_units(1.0, zoom),
             weight_t: binders.heatmap_weight.interpolation_factor(zoom),
             radius_t: binders.heatmap_radius.interpolation_factor(zoom),

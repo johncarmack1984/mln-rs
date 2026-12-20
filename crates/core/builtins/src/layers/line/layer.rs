@@ -658,7 +658,7 @@ impl RenderLineLayer {
     }
 
     /// The blocks and the projection of `cached`, the draw of `tile`, with the
-    /// layer's values `layer`: its matrix, the interpolation of the layer's
+    /// layer's values `layer`: the interpolation of the layer's
     /// values, and where its patterns are, in textures of `res`. A dashed draw
     /// of a constant dash array takes the layer's texture of it here; `None`
     /// where it has none yet, and doesn't draw.
@@ -688,13 +688,11 @@ impl RenderLineLayer {
                 ..TileTransform::NONE
             },
         );
-        let matrix = projection.fallback_matrix;
         let ratio = pixel_scale / tile_id.pixels_to_tile_units(1.0, zoom);
         let ramp_height = tile_bucket.bucket.clips.len() as f32;
 
         let blocks = match cached.line_type {
             LineType::Simple => LineBlocks::Simple(LineDrawableUBO {
-                matrix,
                 ratio,
                 color_t: binders.line_color.interpolation_factor(zoom),
                 blur_t: binders.line_blur.interpolation_factor(zoom),
@@ -705,7 +703,6 @@ impl RenderLineLayer {
                 pad1: 0.0,
             }),
             LineType::Gradient => LineBlocks::Gradient(LineGradientDrawableUBO {
-                matrix,
                 ratio,
                 blur_t: binders.line_blur.interpolation_factor(zoom),
                 opacity_t: binders.line_opacity.interpolation_factor(zoom),
@@ -719,7 +716,6 @@ impl RenderLineLayer {
                 let texture_size =
                     cached.mesh.texture(res, IMAGE_SLOT).map(|texture| res.texture_size(texture)).unwrap_or_default();
                 let drawable = LinePatternDrawableUBO {
-                    matrix,
                     ratio,
                     blur_t: binders.line_blur.interpolation_factor(zoom),
                     opacity_t: binders.line_opacity.interpolation_factor(zoom),
@@ -790,7 +786,6 @@ impl RenderLineLayer {
                 };
 
                 let drawable = LineSDFDrawableUBO {
-                    matrix,
                     patternscale_a: sdf.patternscale_a,
                     patternscale_b: sdf.patternscale_b,
                     tex_y_a: sdf.tex_y_a,

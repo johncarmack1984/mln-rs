@@ -601,7 +601,6 @@ impl RenderSymbolLayer {
         } else {
             RenderTile::tile_unit_translation(&tile_id, *translate.uniform(), *anchor.uniform(), state)
         };
-        let matrix = projection.fallback_matrix;
 
         let pixels_to_tile_units = tile_id.pixels_to_tile_units(1.0, zoom);
         let alignment = data.alignment;
@@ -651,7 +650,6 @@ impl RenderSymbolLayer {
         };
 
         let drawable = SymbolDrawableUBO {
-            matrix,
             label_plane_matrix: label_plane_matrix.as_mat4().to_cols_array(),
             coord_matrix: gl_coord_matrix.as_mat4().to_cols_array(),
             texsize: texture_size(res, &draw.mesh, TEXTURE_SLOT),

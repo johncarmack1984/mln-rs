@@ -80,7 +80,7 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
     const float3 corner_vector = globeRotateVector(center_vector, extrude * radius * drawable.globe_extrude_scale, projection);
     const float4 position = interpolateProjection(circle_center + scaled_extrude, corner_vector, ele, projection);
 #else
-    const float4 position = drawable.matrix * float4(circle_center + scaled_extrude, ele, 1);
+    const float4 position = projection.matrix * float4(circle_center + scaled_extrude, ele, 1);
 #endif
 
     return {

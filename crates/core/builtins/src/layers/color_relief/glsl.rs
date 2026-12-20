@@ -14,10 +14,6 @@ pub(crate) const COLOR_RELIEF: GlslSource = GlslSource {
 MLN_LOC(0) out vec2 v_pos;
 
 void main() {
-#ifndef MLN_GL
-    const ColorReliefDrawableUBO drawable = MLN_ELEM(drawableVector);
-#endif
-
     gl_Position = projectTile(vec2(a_pos), vec2(a_pos));
 
     vec2 dimension = MLN_ELEM(tilePropsVector).dimension;

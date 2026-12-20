@@ -4,25 +4,15 @@ use mln_engine::draw::POS;
 use mln_gfx::shaders::program::{Program, ProgramBuffer, Projection, Stages};
 use mln_gfx::shaders::source::Sources;
 
-use super::ubo::{
-    BackgroundDrawableUBO, BackgroundDrawableUnionUBO, BackgroundPatternDrawableUBO, BackgroundPatternPropsUBO,
-    BackgroundPropsUBO,
-};
+use super::ubo::{BackgroundPatternDrawableUBO, BackgroundPatternPropsUBO, BackgroundPropsUBO};
 use super::{glsl, hlsl, msl, wgsl};
 use crate::shaders::IMAGE;
 
-/// The background's buffers: a background and a background pattern draw
-/// write one buffer of draws.
-const BACKGROUND_BUFFERS: &[ProgramBuffer] = &[
-    ProgramBuffer::union_storage::<BackgroundDrawableUBO, BackgroundDrawableUnionUBO>("drawableVector", Stages::Vertex),
-    ProgramBuffer::uniform::<BackgroundPropsUBO>("props", 0, Stages::Fragment),
-];
+const BACKGROUND_BUFFERS: &[ProgramBuffer] =
+    &[ProgramBuffer::uniform::<BackgroundPropsUBO>("props", 0, Stages::Fragment)];
 
 const BACKGROUND_PATTERN_BUFFERS: &[ProgramBuffer] = &[
-    ProgramBuffer::union_storage::<BackgroundPatternDrawableUBO, BackgroundDrawableUnionUBO>(
-        "drawableVector",
-        Stages::Vertex,
-    ),
+    ProgramBuffer::storage::<BackgroundPatternDrawableUBO>("drawableVector", Stages::Vertex),
     ProgramBuffer::uniform::<BackgroundPatternPropsUBO>("props", 0, Stages::Both),
 ];
 

@@ -9,10 +9,6 @@ pub(crate) const BACKGROUND: GlslSource = GlslSource {
     vertex: r"
 
 void main() {
-#ifndef MLN_GL
-    const BackgroundDrawableUBO drawable = MLN_ELEM(drawableVector);
-#endif
-
     gl_Position = projectTile(vec2(a_pos), vec2(a_pos));
 }
 ",

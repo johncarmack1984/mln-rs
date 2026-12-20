@@ -4,14 +4,13 @@ use mln_engine::draw::POS;
 use mln_gfx::shaders::program::{Program, ProgramBuffer, ProgramTexture, Projection, Stages};
 use mln_gfx::shaders::source::Sources;
 
-use super::ubo::{ColorReliefDrawableUBO, ColorReliefEvaluatedPropsUBO, ColorReliefTilePropsUBO};
+use super::ubo::{ColorReliefEvaluatedPropsUBO, ColorReliefTilePropsUBO};
 use super::{glsl, hlsl, msl, wgsl};
 use crate::shaders::{IMAGE, TEXTURE_POS};
 
 pub static COLOR_RELIEF: Program = Program {
     name: "ColorReliefShader",
     buffers: &[
-        ProgramBuffer::storage::<ColorReliefDrawableUBO>("drawableVector", Stages::Vertex),
         ProgramBuffer::storage::<ColorReliefTilePropsUBO>("tilePropsVector", Stages::Both),
         ProgramBuffer::uniform::<ColorReliefEvaluatedPropsUBO>("props", 1, Stages::Fragment),
     ],

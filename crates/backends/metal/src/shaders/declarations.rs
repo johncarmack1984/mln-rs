@@ -218,7 +218,7 @@ mod tests {
             blocks.contains("    float corner_distance;\n    float4 union_pad0;\n    float4 union_pad1;\n"),
             "{blocks}"
         );
-        assert!(blocks.contains("static_assert(sizeof(FillOutlineDrawableUBO) == 112, \"wrong size\");\n"));
+        assert!(blocks.contains("static_assert(sizeof(FillOutlineDrawableUBO) == 48, \"wrong size\");\n"));
     }
 
     #[test]

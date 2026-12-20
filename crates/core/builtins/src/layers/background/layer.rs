@@ -22,9 +22,7 @@ use mln_style::range::Range;
 use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
 
 use crate::layers::background::programs;
-use crate::layers::background::ubo::{
-    BackgroundDrawableUBO, BackgroundPatternDrawableUBO, BackgroundPatternPropsUBO, BackgroundPropsUBO,
-};
+use crate::layers::background::ubo::{BackgroundPatternDrawableUBO, BackgroundPatternPropsUBO, BackgroundPropsUBO};
 use crate::layers::pattern::pattern_pixel_coord;
 use crate::layers::quads::{QUAD_RANGE, positions, quad_triangle_indices, tile_vertices};
 
@@ -33,12 +31,6 @@ use crate::layers::quads::{QUAD_RANGE, positions, quad_triangle_indices, tile_ve
 pub(crate) struct BackgroundTile {
     mesh: Mesh,
     built_for: (Passes, bool),
-}
-
-/// The block of a tile's draw, of the program with or without a pattern.
-enum DrawableBlock {
-    Plain(BackgroundDrawableUBO),
-    Pattern(BackgroundPatternDrawableUBO),
 }
 
 /// The active `background-pattern` crossfade pair leased from the shared atlas.
@@ -97,28 +89,28 @@ impl RenderBackgroundLayer {
         })
     }
 
-    /// The block of the draw of `tile_id`, and its projection.
-    fn uniforms(tile_id: &OverscaledTileID, pattern: bool, frame: &LayerFrame<'_>) -> (DrawableBlock, ProjectionUBO) {
+    /// The block of the draw of `tile_id` (for a pattern layer), and its projection.
+    fn uniforms(
+        tile_id: &OverscaledTileID,
+        pattern: bool,
+        frame: &LayerFrame<'_>,
+    ) -> (Option<BackgroundPatternDrawableUBO>, ProjectionUBO) {
         let tile_id = tile_id.to_unwrapped();
         let projection = tile_projection_ubo(&tile_id, frame, TileTransform::NONE);
-        let matrix = projection.fallback_matrix;
-        let draw_ubo = if pattern {
+        let draw_ubo = pattern.then(|| {
             let state = frame.view;
             let int_zoom = state.integer_zoom();
             let (pixel_coord_upper, pixel_coord_lower) = pattern_pixel_coord(&tile_id, int_zoom);
             let pix_to_tile = tile_id.pixels_to_tile_units(1.0, f32::from(int_zoom));
-            DrawableBlock::Pattern(BackgroundPatternDrawableUBO {
-                matrix,
+            BackgroundPatternDrawableUBO {
                 pixel_coord_upper,
                 pixel_coord_lower,
                 tile_units_to_pixels: if pix_to_tile == 0.0 { 0.0 } else { 1.0 / pix_to_tile },
                 pad1: 0.0,
                 pad2: 0.0,
                 pad3: 0.0,
-            })
-        } else {
-            DrawableBlock::Plain(BackgroundDrawableUBO { matrix })
-        };
+            }
+        });
         (draw_ubo, projection)
     }
 }
@@ -221,10 +213,10 @@ impl Layer for RenderBackgroundLayer {
             };
             let group = out.main();
             match Self::uniforms(&tile_id, has_pattern, frame) {
-                (DrawableBlock::Plain(block), projection) => {
-                    group.push_at(&cached.mesh, tile_id, &projection, draw, block);
+                (None, projection) => {
+                    group.push_at(&cached.mesh, tile_id, &projection, draw, ());
                 }
-                (DrawableBlock::Pattern(block), projection) => {
+                (Some(block), projection) => {
                     group.push_at(&cached.mesh, tile_id, &projection, draw, block);
                 }
             }

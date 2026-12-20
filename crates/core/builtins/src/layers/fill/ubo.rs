@@ -9,8 +9,6 @@ use mln_gfx::shaders::block::uniform_block;
 uniform_block! {
     /// The fill shader's per-draw uniform block.
     pub struct FillDrawableUBO {
-        pub matrix: [f32; 4 * 4],
-
         // Interpolations
         pub color_t: f32,
         pub opacity_t: f32,
@@ -27,8 +25,6 @@ uniform_block! {
 uniform_block! {
     /// The fill outline shader's per-draw uniform block.
     pub struct FillOutlineDrawableUBO {
-        pub matrix: [f32; 4 * 4],
-
         // Interpolations
         pub outline_color_t: f32,
         pub opacity_t: f32,
@@ -49,7 +45,6 @@ uniform_block! {
 uniform_block! {
     /// The fill pattern shader's per-draw uniform block.
     pub struct FillPatternDrawableUBO {
-        pub matrix: [f32; 4 * 4],
         pub pixel_coord_upper: [f32; 2],
         pub pixel_coord_lower: [f32; 2],
         pub tile_ratio: f32,
@@ -106,14 +101,14 @@ uniform_block! {
     }
 }
 
-/// Any fill per-draw uniform block, as large as the largest, 112 bytes: the
+/// Any fill per-draw uniform block, as large as the largest, 48 bytes: the
 /// element of the buffer that the draws of a layer's programs write.
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C, align(16))]
 pub struct FillDrawableUnionUBO {
-    bytes: [u8; 112],
+    bytes: [u8; 48],
 }
-const _: () = assert!(size_of::<FillDrawableUnionUBO>() == 7 * 16);
+const _: () = assert!(size_of::<FillDrawableUnionUBO>() == 3 * 16);
 
 /// Any fill per-tile uniform block, 48 bytes: the element of the buffer
 /// that the draws of a layer's programs write.

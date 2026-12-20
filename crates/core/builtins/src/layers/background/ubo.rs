@@ -1,14 +1,6 @@
 //! The backgrounds' blocks.
 
-use bytemuck::{Pod, Zeroable};
 use mln_gfx::shaders::block::uniform_block;
-
-uniform_block! {
-    /// The background shader's per-drawable uniform block.
-    pub struct BackgroundDrawableUBO {
-        pub matrix: [f32; 4 * 4],
-    }
-}
 
 uniform_block! {
     /// Evaluated properties that do not depend on the tile.
@@ -25,7 +17,6 @@ uniform_block! {
 uniform_block! {
     /// The background pattern shader's per-drawable uniform block.
     pub struct BackgroundPatternDrawableUBO {
-        pub matrix: [f32; 4 * 4],
         pub pixel_coord_upper: [f32; 2],
         pub pixel_coord_lower: [f32; 2],
         pub tile_units_to_pixels: f32,
@@ -54,12 +45,3 @@ uniform_block! {
         pub pad2: f32,
     }
 }
-
-/// Either background per-drawable uniform block, as large as the larger,
-/// 96 bytes: the element of the buffer that both programs' draws write.
-#[derive(Clone, Copy, Pod, Zeroable)]
-#[repr(C, align(16))]
-pub struct BackgroundDrawableUnionUBO {
-    bytes: [u8; 96],
-}
-const _: () = assert!(size_of::<BackgroundDrawableUnionUBO>() == 6 * 16);

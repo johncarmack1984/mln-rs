@@ -5,7 +5,6 @@ use mln_gfx::shaders::block::uniform_block;
 uniform_block! {
     /// The symbol shader's per-drawable uniform block.
     pub struct SymbolDrawableUBO {
-        pub matrix: [f32; 4 * 4],
         pub label_plane_matrix: [f32; 4 * 4],
         pub coord_matrix: [f32; 4 * 4],
         pub texsize: [f32; 2],

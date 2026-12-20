@@ -43,8 +43,9 @@ macro_rules! project_line {
     const float4 position = projectTile(extrudedPos, projectionVector[uboIndex]);
     const float4 projected_extrude = position - projected_no_extrude;
 #else
-    const float4 projected_extrude = drawable.matrix * float4(dist / drawable.ratio, 0.0, 0.0);
-    const float4 position = applyLayerDepth(drawable.matrix * float4(pos + offset2 / drawable.ratio, 0.0, 1.0) + projected_extrude, projectionVector[uboIndex]);
+    device const ProjectionUBO& projection = projectionVector[uboIndex];
+    const float4 projected_extrude = projection.matrix * float4(dist / drawable.ratio, 0.0, 0.0);
+    const float4 position = applyLayerDepth(projection.matrix * float4(pos + offset2 / drawable.ratio, 0.0, 1.0) + projected_extrude, projection);
 #endif
 
     // calculate how much the perspective view squishes or stretches the extrude

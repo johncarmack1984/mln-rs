@@ -72,9 +72,6 @@ struct FragmentStage {
 };
 
 FragmentStage vertex vertexMain(VertexStage in [[stage_in]] MLN_VERTEX_BINDINGS) {
-
-    device const BackgroundDrawableUBO& drawable = drawableVector[uboIndex];
-
     return {
         .position = projectTile(float2(in.pos.xy), float2(in.pos.xy), projectionVector[uboIndex])
     };

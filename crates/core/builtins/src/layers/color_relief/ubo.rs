@@ -3,13 +3,6 @@
 use mln_gfx::shaders::block::uniform_block;
 
 uniform_block! {
-    /// The color relief shader's per-drawable uniform block.
-    pub struct ColorReliefDrawableUBO {
-        pub matrix: [f32; 4 * 4],
-    }
-}
-
-uniform_block! {
     /// The color relief shader's per-tile uniform block.
     pub struct ColorReliefTilePropsUBO {
         pub dimension: [f32; 2], // Texture dimensions

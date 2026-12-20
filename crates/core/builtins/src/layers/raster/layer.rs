@@ -153,7 +153,6 @@ impl RenderRasterLayer {
             },
         );
         let drawable = RasterDrawableUBO {
-            matrix: projection.fallback_matrix,
             tl_parent: fade.tl_parent,
             scale_parent: fade.scale_parent,
             fade_t: fade.fade_t,
@@ -195,7 +194,6 @@ impl RenderRasterLayer {
         let evaluated = &values.evaluated.paint;
         let props = RasterEvaluatedPropsUBO {
             spin_weights: spin_weights(*evaluated.raster_hue_rotate.uniform()),
-            buffer_scale: 1.0,
             opacity: *evaluated.raster_opacity.uniform(),
             brightness_low: *evaluated.raster_brightness_min.uniform(),
             brightness_high: *evaluated.raster_brightness_max.uniform(),
@@ -203,6 +201,7 @@ impl RenderRasterLayer {
             contrast_factor: contrast_factor(*evaluated.raster_contrast.uniform()),
             pad1: 0.0,
             pad2: 0.0,
+            pad3: 0.0,
             coords_top: quad.coords_top,
             coords_bottom: quad.coords_bottom,
             image_warp: quad.warp,

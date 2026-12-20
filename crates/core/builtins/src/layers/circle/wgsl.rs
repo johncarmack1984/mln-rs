@@ -94,7 +94,7 @@ fn main(in: VertexInput) -> VertexOutput {
 #ifdef PROJECTION_GLOBE
     out.visibility = ground_visibility(projectTileWithElevation(circle_center, ele, projection), view_height);
 #else
-    out.visibility = ground_visibility(drawable.matrix * vec4<f32>(circle_center, ele, 1.0), view_height);
+    out.visibility = ground_visibility(projection.matrix * vec4<f32>(circle_center, ele, 1.0), view_height);
 #endif
 #else
     let ele = 0.0;
@@ -116,7 +116,7 @@ fn main(in: VertexInput) -> VertexOutput {
             let projected_center = interpolateProjection(circle_center, center_vector, ele, projection);
             angle_scale *= radius_with_stroke * (projected_center.w / paintParams.camera_to_center_distance);
 #else
-            let projected_center = drawable.matrix * vec4<f32>(circle_center, ele, 1.0);
+            let projected_center = projection.matrix * vec4<f32>(circle_center, ele, 1.0);
 #endif
             corner_position += scaled_extrude * radius_with_stroke *
                                (projected_center.w / paintParams.camera_to_center_distance);
@@ -125,7 +125,7 @@ fn main(in: VertexInput) -> VertexOutput {
         let corner_vector = globeRotateVector(center_vector, extrude * angle_scale, projection);
         position = interpolateProjection(corner_position, corner_vector, ele, projection);
 #else
-        position = drawable.matrix * vec4<f32>(corner_position, ele, 1.0);
+        position = projection.matrix * vec4<f32>(corner_position, ele, 1.0);
 #endif
     } else {
 #ifdef PROJECTION_GLOBE
@@ -135,7 +135,7 @@ fn main(in: VertexInput) -> VertexOutput {
             position.y = 10000.0;
         }
 #else
-        position = drawable.matrix * vec4<f32>(circle_center, ele, 1.0);
+        position = projection.matrix * vec4<f32>(circle_center, ele, 1.0);
 #endif
         var factor = position.w;
         if (scale_with_map) {

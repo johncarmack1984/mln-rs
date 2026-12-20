@@ -24,7 +24,7 @@ use std::rc::Rc;
 use ash::vk;
 use bytemuck::Zeroable as _;
 use mln_builtins::layers::background::programs::BACKGROUND;
-use mln_builtins::layers::background::ubo::{BackgroundDrawableUBO, BackgroundDrawableUnionUBO, BackgroundPropsUBO};
+use mln_builtins::layers::background::ubo::BackgroundPropsUBO;
 use mln_gfx::color_mode::ColorMode;
 use mln_gfx::cull_face_mode::CullFaceMode;
 use mln_gfx::frame::FrameTarget as _;
@@ -183,8 +183,7 @@ struct Scene {
     geometry: GeometryId,
     /// The background's color.
     props: BufferId,
-    /// The matrices of the half the background covers.
-    drawable: BufferId,
+    /// The matrix of the half the background covers.
     projection: BufferId,
     bindings: BindingsId,
 }
@@ -212,7 +211,6 @@ impl Scene {
         let tile_indexes: [u16; 6] = [0, 1, 2, 1, 2, 3];
         let paint = buffer(gpu, BufferUsage::Uniform, bytemuck::bytes_of(&GlobalPaintParamsUBO::default()));
         let props = buffer(gpu, BufferUsage::Uniform, bytemuck::bytes_of(&BackgroundPropsUBO::zeroed()));
-        let drawable = buffer(gpu, BufferUsage::Storage, bytemuck::bytes_of(&BackgroundDrawableUnionUBO::zeroed()));
         let projection = buffer(gpu, BufferUsage::Storage, bytemuck::bytes_of(&ProjectionUBO::default()));
         let entry = |id: BufferBinding, buffer, size: usize| BindGroupEntry::Buffer {
             id,
@@ -222,7 +220,6 @@ impl Scene {
         };
         let entries = [
             entry(const { BACKGROUND.buffer_id("props") }, props, size_of::<BackgroundPropsUBO>()),
-            entry(const { BACKGROUND.buffer_id("drawableVector") }, drawable, size_of::<BackgroundDrawableUnionUBO>()),
             entry(PAINT_PARAMS_ID.into(), paint, size_of::<GlobalPaintParamsUBO>()),
             entry(PROJECTION_ID.into(), projection, size_of::<ProjectionUBO>()),
         ];
@@ -240,7 +237,7 @@ impl Scene {
             .expect("geometry");
         let bindings =
             gpu.create_bindings(&BindingsDesc { label: "background", shader, entries: &entries }).expect("bindings");
-        Scene { shader, layouts, geometry, props, drawable, projection, bindings }
+        Scene { shader, layouts, geometry, props, projection, bindings }
     }
 
     /// Writes the background's color into its buffer, which the frames
@@ -256,15 +253,11 @@ impl Scene {
         gpu.write_buffer(self.props, 0, bytemuck::bytes_of(&props)).expect("buffer write");
     }
 
-    /// Writes the half the background covers into the storage buffers,
+    /// Writes the half the background covers into the storage buffer,
     /// which the frames before used.
     fn set_half(&self, gpu: &mut VulkanGpu, right: bool) {
         let matrix = half_matrix(right);
-        // The buffer's element is as large as either background block, and
-        // the rest of it stays zeros.
-        let drawable = BackgroundDrawableUBO { matrix };
         let projection = ProjectionUBO { matrix, fallback_matrix: matrix, ..ProjectionUBO::default() };
-        gpu.write_buffer(self.drawable, 0, bytemuck::bytes_of(&drawable)).expect("buffer write");
         gpu.write_buffer(self.projection, 0, bytemuck::bytes_of(&projection)).expect("buffer write");
     }
 

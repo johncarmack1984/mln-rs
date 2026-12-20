@@ -257,9 +257,9 @@ mod tests {
         let key = FILL_OUTLINE_INSTANCED.variant_key([], ProjectionVariant::Mercator);
         let source = FILL_OUTLINE_INSTANCED.sources.hlsl.expect("HLSL source");
         let composed = compose(&key, Stage::Vertex, source).expect("compose");
-        assert!(composed.contains("struct FillOutlineDrawableUBO_112 {"), "{composed}");
+        assert!(composed.contains("struct FillOutlineDrawableUBO_48 {"), "{composed}");
         assert!(composed.contains("    float4 mln_pad[2];\n};"), "{composed}");
-        assert!(composed.contains("StructuredBuffer<FillOutlineDrawableUBO_112> drawableVector"), "{composed}");
+        assert!(composed.contains("StructuredBuffer<FillOutlineDrawableUBO_48> drawableVector"), "{composed}");
     }
 
     #[test]

@@ -537,7 +537,7 @@ struct FillTileUniforms<'a, 't> {
 
 impl FillTileUniforms<'_, '_> {
     /// The blocks and the projection of `draw`, the fill or the `outline`:
-    /// its matrix and the interpolation of the layer's values, and for a
+    /// the interpolation of the layer's values, and for a
     /// pattern, where the pattern is in the tile's atlas, whose texture `res`
     /// has. `None` for a pattern while the tile has no atlas.
     fn build(
@@ -564,12 +564,10 @@ impl FillTileUniforms<'_, '_> {
                 ..TileTransform::NONE
             },
         );
-        let matrix = projection.fallback_matrix;
 
         if !self.pattern {
             let blocks = if outline {
                 FillBlocks::Outline(FillOutlineDrawableUBO {
-                    matrix,
                     outline_color_t: binders.fill_outline_color.interpolation_factor(zoom),
                     opacity_t: binders.fill_opacity.interpolation_factor(zoom),
                     paint_layout: draw.paint_layout.unwrap_or(0),
@@ -577,7 +575,6 @@ impl FillTileUniforms<'_, '_> {
                 })
             } else {
                 FillBlocks::Fill(FillDrawableUBO {
-                    matrix,
                     color_t: binders.fill_color.interpolation_factor(zoom),
                     opacity_t: binders.fill_opacity.interpolation_factor(zoom),
                     corner_distance,
@@ -594,7 +591,6 @@ impl FillTileUniforms<'_, '_> {
         let tile_ratio = 1.0f32 / tile_id.pixels_to_tile_units(1.0, f32::from(int_zoom));
         let (pixel_coord_upper, pixel_coord_lower) = pattern_pixel_coord(&tile_id, int_zoom);
         let drawable = FillPatternDrawableUBO {
-            matrix,
             pixel_coord_upper,
             pixel_coord_lower,
             tile_ratio,

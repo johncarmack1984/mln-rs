@@ -5,7 +5,6 @@ use mln_gfx::shaders::block::uniform_block;
 uniform_block! {
     /// The raster shader's per-drawable uniform block.
     pub struct RasterDrawableUBO {
-        pub matrix: [f32; 4 * 4],
         /// Where the tile is in the parent whose image it blends with: the
         /// parent's texture coordinates of its top left corner, and its size
         /// in them.
@@ -26,7 +25,6 @@ uniform_block! {
     /// vertices' unit square (0 to 8192 on both axes) draws on.
     pub struct RasterEvaluatedPropsUBO {
         pub spin_weights: [f32; 4],
-        pub buffer_scale: f32,
         pub opacity: f32,
         pub brightness_low: f32,
         pub brightness_high: f32,
@@ -34,6 +32,7 @@ uniform_block! {
         pub contrast_factor: f32,
         pub pad1: f32,
         pub pad2: f32,
+        pub pad3: f32,
         /// The quad's top left corner (x, y) and top right corner (z, w), in
         /// tile units.
         pub coords_top: [f32; 4],

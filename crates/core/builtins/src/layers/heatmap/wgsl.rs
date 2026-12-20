@@ -60,7 +60,7 @@ fn main(in: VertexInput) -> VertexOutput {
     let corner_vector = globeRotateVector(center_vector, extrude * radius * drawable.globe_extrude_scale, projection);
     out.position = interpolateProjection(base + scaled_extrude, corner_vector, ele, projection);
 #else
-    out.position = drawable.matrix * vec4<f32>(base + scaled_extrude, ele, 1.0);
+    out.position = projection.matrix * vec4<f32>(base + scaled_extrude, ele, 1.0);
 #endif
 #ifndef HAS_UNIFORM_u_weight
     out.weight = weight;

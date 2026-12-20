@@ -44,8 +44,8 @@ void project_line(VertexInput input, inout Varyings output, float gapwidth, floa
     output.tile_x = antimeridianClipX(extrudedPos);
     float4 projected_extrude = output.position - projected_no_extrude;
 #else
-    float4 projected_extrude = mul(drawableVector[ubo_index].matrix, float4(dist / ratio, 0.0, 0.0));
-    output.position = applyLayerDepth(mul(drawableVector[ubo_index].matrix, float4(pos + offset2 / ratio, 0.0, 1.0)) + projected_extrude);
+    float4 projected_extrude = mul(MLN_PROJECTION.matrix, float4(dist / ratio, 0.0, 0.0));
+    output.position = applyLayerDepth(mul(MLN_PROJECTION.matrix, float4(pos + offset2 / ratio, 0.0, 1.0)) + projected_extrude);
 #endif
 
     // calculate how much the perspective view squishes or stretches the extrude

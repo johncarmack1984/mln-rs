@@ -5,7 +5,6 @@ use mln_gfx::shaders::block::uniform_block;
 uniform_block! {
     /// The heatmap shader's per-drawable uniform block.
     pub struct HeatmapDrawableUBO {
-        pub matrix: [f32; 4 * 4],
         pub extrude_scale: f32,
 
         // Interpolations

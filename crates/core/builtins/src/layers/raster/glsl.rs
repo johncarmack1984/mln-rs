@@ -33,7 +33,7 @@ void main() {
     // as an arbitrarily high number to preserve adequate precision when rendering.
     // This is also the same value as the EXTENT we are using for our tile buffer pos coordinates,
     // so math for modifying either is consistent.
-    vec2 position0 = (((vec2(a_texture_pos) / 8192.0) - 0.5) / props.buffer_scale) + 0.5;
+    vec2 position0 = vec2(a_texture_pos) / 8192.0;
     vec2 position1 = (position0 * MLN_ELEM(drawableVector).scale_parent) + MLN_ELEM(drawableVector).tl_parent;
     // The texture coordinates weighted by the reciprocal of the
     // denominator, blended as the position is, interpolate projectively.

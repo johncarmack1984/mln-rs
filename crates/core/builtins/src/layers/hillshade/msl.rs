@@ -262,9 +262,6 @@ struct FragmentStage {
 };
 
 FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_VERTEX_BINDINGS) {
-
-    device const HillshadeDrawableUBO& drawable = drawableVector[uboIndex];
-
     const float4 position = projectTile(float2(vertx.pos), float2(vertx.pos), projectionVector[uboIndex]);
     float2 pos = float2(vertx.texture_pos) / 8192.0;
     // Metal's texture coordinate origin differs from some renderers;

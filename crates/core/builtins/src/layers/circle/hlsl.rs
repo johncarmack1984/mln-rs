@@ -32,7 +32,7 @@ Varyings main(VertexInput input) {
 #ifdef PROJECTION_GLOBE
     output.visibility = ground_visibility(projectTileWithElevation(circle_center, ele), view_height);
 #else
-    output.visibility = ground_visibility(mul(drawableVector[ubo_index].matrix, float4(circle_center, ele, 1.0)), view_height);
+    output.visibility = ground_visibility(mul(MLN_PROJECTION.matrix, float4(circle_center, ele, 1.0)), view_height);
 #endif
 #else
     float ele = 0.0;
@@ -56,7 +56,7 @@ Varyings main(VertexInput input) {
             float4 projected_center = interpolateProjection(circle_center, center_vector, ele);
             angle_scale *= (radius + stroke_width) * (projected_center.w / paintParams.camera_to_center_distance);
 #else
-            float4 projected_center = mul(drawableVector[ubo_index].matrix, float4(circle_center, ele, 1.0));
+            float4 projected_center = mul(MLN_PROJECTION.matrix, float4(circle_center, ele, 1.0));
 #endif
             corner_position += scaled_extrude * (radius + stroke_width) *
                                (projected_center.w / paintParams.camera_to_center_distance);
@@ -66,7 +66,7 @@ Varyings main(VertexInput input) {
         float3 corner_vector = globeRotateVector(center_vector, extrude * angle_scale);
         output.position = interpolateProjection(corner_position, corner_vector, ele);
 #else
-        output.position = mul(drawableVector[ubo_index].matrix, float4(corner_position, ele, 1.0));
+        output.position = mul(MLN_PROJECTION.matrix, float4(corner_position, ele, 1.0));
 #endif
     } else {
 #ifdef PROJECTION_GLOBE
@@ -75,7 +75,7 @@ Varyings main(VertexInput input) {
             output.position.xy = (float2)10000.0;
         }
 #else
-        output.position = mul(drawableVector[ubo_index].matrix, float4(circle_center, ele, 1.0));
+        output.position = mul(MLN_PROJECTION.matrix, float4(circle_center, ele, 1.0));
 #endif
 
         float factor = props.scale_with_map != 0 ? paintParams.camera_to_center_distance : output.position.w;

@@ -167,10 +167,6 @@ MLN_LOC(0) out highp vec2 v_pos;
 MLN_LOC(1) out float v_cap;
 
 void main() {
-#ifndef MLN_GL
-    const HillshadeDrawableUBO drawable = MLN_ELEM(drawableVector);
-#endif
-
     gl_Position = projectTile(vec2(a_pos), vec2(a_pos));
 
     v_pos = vec2(a_texture_pos) / 8192.0;

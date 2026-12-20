@@ -38,7 +38,7 @@ use mln_style::types::ResamplingType;
 
 use crate::layers::color_ramp::ColorRampState;
 use crate::layers::color_relief::programs;
-use crate::layers::color_relief::ubo::{ColorReliefDrawableUBO, ColorReliefEvaluatedPropsUBO, ColorReliefTilePropsUBO};
+use crate::layers::color_relief::ubo::{ColorReliefEvaluatedPropsUBO, ColorReliefTilePropsUBO};
 use crate::layers::quads::{MaskedTileGeometry, TileGeometry};
 use crate::layers::{opaque_2d, opaque_image};
 
@@ -488,10 +488,9 @@ impl Layer for RenderColorReliefLayer {
                 cached.mesh.set_texture(res, slot, Some(texture));
             }
             let projection = tile_projection_ubo(&tile_id.to_unwrapped(), cx.frame, TileTransform::NONE);
-            let drawable = ColorReliefDrawableUBO { matrix: projection.fallback_matrix };
             cached.mesh.set_color_mode(res, color_mode);
             let draw = Draw { order: cached.mesh.seq(), ..draw };
-            out.main().push_at(&cached.mesh, tile_id, &projection, draw, (drawable, cached.tile_props));
+            out.main().push_at(&cached.mesh, tile_id, &projection, draw, cached.tile_props);
         }
 
         let props = ColorReliefEvaluatedPropsUBO { opacity, pad_eval0: 0.0, pad_eval1: 0.0, pad_eval2: 0.0 };

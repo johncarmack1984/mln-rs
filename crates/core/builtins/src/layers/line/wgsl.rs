@@ -29,11 +29,12 @@ macro_rules! project_line {
     let projected_extrude = position_globe - projected_no_extrude;
     let position = position_globe;
 #else
-    let projected_extrude = drawable.matrix * vec4<f32>(dist / drawable.ratio, 0.0, 0.0);
-    let projected_offset = drawable.matrix * vec4<f32>(offset2 / drawable.ratio, 0.0, 0.0);
-    let position = applyLayerDepth(drawable.matrix * vec4<f32>(pos, 0.0, 1.0) + projected_offset + projected_extrude, projectionVector[globalIndex.value]);
+    let projection = projectionVector[globalIndex.value];
+    let projected_extrude = projection.matrix * vec4<f32>(dist / drawable.ratio, 0.0, 0.0);
+    let projected_offset = projection.matrix * vec4<f32>(offset2 / drawable.ratio, 0.0, 0.0);
+    let position = applyLayerDepth(projection.matrix * vec4<f32>(pos, 0.0, 1.0) + projected_offset + projected_extrude, projection);
 #ifdef TILE_CLIP
-    let d = (offset2 + dist) / drawable.ratio + projectionVector[globalIndex.value].translate;
+    let d = (offset2 + dist) / drawable.ratio + projection.translate;
     out.v_tile_clip = vec4<f32>(pos.x + d.x, (8192.0 - pos.x) - d.x, pos.y + d.y, (8192.0 - pos.y) - d.y);
 #endif
 #endif
@@ -525,11 +526,12 @@ fn main(in: VertexInput) -> VertexOutput {
     let projected_extrude = position_globe - projected_no_extrude;
     let position = position_globe;
 #else
-    let projected_extrude = drawable.matrix * vec4<f32>(dist / ratio, 0.0, 0.0);
-    let projected_offset = drawable.matrix * vec4<f32>(offset2 / ratio, 0.0, 0.0);
-    let position = applyLayerDepth(drawable.matrix * vec4<f32>(pos, 0.0, 1.0) + projected_offset + projected_extrude, projectionVector[globalIndex.value]);
+    let projection = projectionVector[globalIndex.value];
+    let projected_extrude = projection.matrix * vec4<f32>(dist / ratio, 0.0, 0.0);
+    let projected_offset = projection.matrix * vec4<f32>(offset2 / ratio, 0.0, 0.0);
+    let position = applyLayerDepth(projection.matrix * vec4<f32>(pos, 0.0, 1.0) + projected_offset + projected_extrude, projection);
 #ifdef TILE_CLIP
-    let d = (offset2 + dist) / ratio + projectionVector[globalIndex.value].translate;
+    let d = (offset2 + dist) / ratio + projection.translate;
     out.v_tile_clip = vec4<f32>(pos.x + d.x, (8192.0 - pos.x) - d.x, pos.y + d.y, (8192.0 - pos.y) - d.y);
 #endif
 #endif
@@ -985,11 +987,12 @@ fn main(in: VertexInput) -> VertexOutput {
     out.v_tile_x = antimeridianClipX(extrudedPos, projectionVector[globalIndex.value]);
     let projected_extrude = base - projected_no_extrude;
 #else
-    let projected_extrude = drawable.matrix * vec4<f32>(dist / ratio, 0.0, 0.0);
-    let projected_offset = drawable.matrix * vec4<f32>(offset2 / ratio, 0.0, 0.0);
-    let base = applyLayerDepth(drawable.matrix * vec4<f32>(pos, 0.0, 1.0) + projected_offset + projected_extrude, projectionVector[globalIndex.value]);
+    let projection = projectionVector[globalIndex.value];
+    let projected_extrude = projection.matrix * vec4<f32>(dist / ratio, 0.0, 0.0);
+    let projected_offset = projection.matrix * vec4<f32>(offset2 / ratio, 0.0, 0.0);
+    let base = applyLayerDepth(projection.matrix * vec4<f32>(pos, 0.0, 1.0) + projected_offset + projected_extrude, projection);
 #ifdef TILE_CLIP
-    let d = (offset2 + dist) / ratio + projectionVector[globalIndex.value].translate;
+    let d = (offset2 + dist) / ratio + projection.translate;
     out.v_tile_clip = vec4<f32>(pos.x + d.x, (8192.0 - pos.x) - d.x, pos.y + d.y, (8192.0 - pos.y) - d.y);
 #endif
 #endif

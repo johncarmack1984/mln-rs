@@ -135,8 +135,8 @@ macro_rules! project_line {
     v_tile_x = antimeridianClipX(extrudedPos);
     vec4 projected_extrude = gl_Position - projected_no_extrude;
 #else
-    vec4 projected_extrude = MLN_ELEM(drawableVector).matrix * vec4(dist / ratio, 0.0, 0.0);
-    gl_Position = applyLayerDepth(MLN_ELEM(drawableVector).matrix * vec4(pos + offset2 / ratio, 0.0, 1.0) + projected_extrude);
+    vec4 projected_extrude = MLN_PROJECTION.matrix * vec4(dist / ratio, 0.0, 0.0);
+    gl_Position = applyLayerDepth(MLN_PROJECTION.matrix * vec4(pos + offset2 / ratio, 0.0, 1.0) + projected_extrude);
 #endif
 
     // calculate how much the perspective view squishes or stretches the extrude
