@@ -64,7 +64,9 @@ struct Varyings {
     float2 normal : TEXCOORD0;
     float2 width2 : TEXCOORD1;
     float gamma_scale : TEXCOORD2;
-#if !defined(HAS_UNIFORM_u_color)
+#ifdef LINE_GRADIENT
+    float2 uv : TEXCOORD3;
+#elif !defined(HAS_UNIFORM_u_color)
     float4 color : TEXCOORD3;
 #endif
 #if !defined(HAS_UNIFORM_u_blur)
@@ -83,7 +85,10 @@ struct Varyings {
         r"
 Varyings main(VertexInput input) {
     Varyings output = (Varyings)0;
-#ifndef HAS_UNIFORM_u_color
+#ifdef LINE_GRADIENT
+    // Along the row of the tile's color ramp that covers the clipped line.
+    output.uv = float2(input.a_progress.x, (input.a_progress.y + 0.5) / drawableVector[ubo_index].ramp_height);
+#elif !defined(HAS_UNIFORM_u_color)
     output.color = unpack_mix_color(input.a_color, drawableVector[ubo_index].color_t);
 #endif
 
@@ -126,7 +131,9 @@ float4 main(Varyings input) : SV_Target {
     }
 #endif
 
-#ifdef HAS_UNIFORM_u_color
+#ifdef LINE_GRADIENT
+    float4 color = color_ramp_texture.Sample(color_ramp_sampler, input.uv);
+#elif defined(HAS_UNIFORM_u_color)
     float4 color = props.color;
 #else
     float4 color = input.color;
@@ -152,100 +159,6 @@ float4 main(Varyings input) : SV_Target {
     // (input.width2.x)
     float blur2 = (blur + 1.0 / paintParams.pixel_ratio) * input.gamma_scale;
     float alpha = clamp(min(dist - (input.width2.y - blur2), input.width2.x - dist) / blur2, 0.0, 1.0);
-
-    return mln_fog(color * (alpha * opacity), input.position);
-}
-"],
-};
-
-pub(crate) const LINE_GRADIENT: HlslSource = HlslSource {
-    shared: r"
-struct Varyings {
-    float4 position : SV_Position;
-    float2 normal : TEXCOORD0;
-    float2 width2 : TEXCOORD1;
-    float gamma_scale : TEXCOORD2;
-    float2 uv : TEXCOORD3;
-#if !defined(HAS_UNIFORM_u_blur)
-    float blur : TEXCOORD4;
-#endif
-#if !defined(HAS_UNIFORM_u_opacity)
-    float opacity : TEXCOORD5;
-#endif
-#ifdef PROJECTION_GLOBE
-    float tile_x : TEXCOORD6;
-#endif
-};
-",
-    vertex: &[
-        PROJECT_LINE,
-        r"
-Varyings main(VertexInput input) {
-    Varyings output = (Varyings)0;
-#ifndef HAS_UNIFORM_u_blur
-    output.blur = unpack_mix_float(input.a_blur, drawableVector[ubo_index].blur_t);
-#endif
-
-#ifndef HAS_UNIFORM_u_opacity
-    output.opacity = unpack_mix_float(input.a_opacity, drawableVector[ubo_index].opacity_t);
-#endif
-
-#ifndef HAS_UNIFORM_u_gapwidth
-    float gapwidth = unpack_mix_float(input.a_gapwidth, drawableVector[ubo_index].gapwidth_t) / 2.0;
-#else
-    float gapwidth = props.gapwidth / 2.0;
-#endif
-
-#ifndef HAS_UNIFORM_u_offset
-    float offset = unpack_mix_float(input.a_offset, drawableVector[ubo_index].offset_t) * -1.0;
-#else
-    float offset = props.offset * -1.0;
-#endif
-
-#ifndef HAS_UNIFORM_u_width
-    float width = unpack_mix_float(input.a_width, drawableVector[ubo_index].width_t);
-#else
-    float width = props.width;
-#endif
-
-    // Along the row of the tile's color ramp that covers the clipped line.
-    output.uv = float2(input.a_progress.x, (input.a_progress.y + 0.5) / drawableVector[ubo_index].ramp_height);
-
-    project_line(input, output, gapwidth, offset, width);
-    return output;
-}
-",
-    ],
-    fragment: &[r"
-float4 main(Varyings input) : SV_Target {
-#ifdef PROJECTION_GLOBE
-    if (clippedAtAntimeridian(input.tile_x)) {
-        discard;
-    }
-#endif
-
-#ifdef HAS_UNIFORM_u_blur
-    float blur = props.blur;
-#else
-    float blur = input.blur;
-#endif
-
-#ifdef HAS_UNIFORM_u_opacity
-    float opacity = props.opacity;
-#else
-    float opacity = input.opacity;
-#endif
-
-    // Calculate the distance of the pixel from the line in pixels.
-    float dist = length(input.normal) * input.width2.x;
-
-    // Calculate the antialiasing fade factor. This is either when fading in
-    // the line in case of an offset line (input.width2.y) or when fading out
-    // (input.width2.x)
-    float blur2 = (blur + 1.0 / paintParams.pixel_ratio) * input.gamma_scale;
-    float alpha = clamp(min(dist - (input.width2.y - blur2), input.width2.x - dist) / blur2, 0.0, 1.0);
-
-    float4 color = image_texture.Sample(image_sampler, input.uv);
 
     return mln_fog(color * (alpha * opacity), input.position);
 }
@@ -435,7 +348,9 @@ struct Varyings {
     float gamma_scale : TEXCOORD2;
     float2 tex_a : TEXCOORD3;
     float2 tex_b : TEXCOORD4;
-#if !defined(HAS_UNIFORM_u_color)
+#ifdef LINE_GRADIENT
+    float2 uv : TEXCOORD5;
+#elif !defined(HAS_UNIFORM_u_color)
     float4 color : TEXCOORD5;
 #endif
 #if !defined(HAS_UNIFORM_u_blur)
@@ -460,7 +375,10 @@ struct Varyings {
         r"
 Varyings main(VertexInput input) {
     Varyings output = (Varyings)0;
-#ifndef HAS_UNIFORM_u_color
+#ifdef LINE_GRADIENT
+    // Along the row of the tile's color ramp that covers the clipped line.
+    output.uv = float2(input.a_progress.x, (input.a_progress.y + 0.5) / drawableVector[ubo_index].ramp_height);
+#elif !defined(HAS_UNIFORM_u_color)
     output.color = unpack_mix_color(input.a_color, drawableVector[ubo_index].color_t);
 #endif
 
@@ -532,7 +450,9 @@ float4 main(Varyings input) : SV_Target {
     }
 #endif
 
-#ifdef HAS_UNIFORM_u_color
+#ifdef LINE_GRADIENT
+    float4 color = color_ramp_texture.Sample(color_ramp_sampler, input.uv);
+#elif defined(HAS_UNIFORM_u_color)
     float4 color = props.color;
 #else
     float4 color = input.color;
@@ -563,152 +483,17 @@ float4 main(Varyings input) : SV_Target {
     // line in case of an offset line (`input.width2.y`) or when fading out (`input.width2.x`)
     float blur2 = (blur + 1.0 / paintParams.pixel_ratio) * input.gamma_scale;
 
-    float sdfdist_a = image_texture.Sample(image_sampler, input.tex_a).r;
-    float sdfdist_b = image_texture.Sample(image_sampler, input.tex_b).r;
-    float sdfdist = lerp(sdfdist_a, sdfdist_b, tilePropsVector[ubo_index].mix);
-#ifdef HAS_UNIFORM_u_dasharray
-    float sdfgamma = tilePropsVector[ubo_index].sdfgamma;
-#else
-    float sdfgamma = tilePropsVector[ubo_index].sdfgamma / input.dash_width;
-#endif
-    float alpha = clamp(min(dist - (input.width2.y - blur2), input.width2.x - dist) / blur2, 0.0, 1.0) *
-                  smoothstep(0.5 - sdfgamma / floorwidth, 0.5 + sdfgamma / floorwidth, sdfdist);
-
-    return mln_fog(color * (alpha * opacity), input.position);
-}
-"],
-};
-
-pub(crate) const LINE_GRADIENT_SDF: HlslSource = HlslSource {
-    shared: r"
-struct Varyings {
-    float4 position : SV_Position;
-    float2 normal : TEXCOORD0;
-    float2 width2 : TEXCOORD1;
-    float gamma_scale : TEXCOORD2;
-    float2 tex_a : TEXCOORD3;
-    float2 tex_b : TEXCOORD4;
-    float2 uv : TEXCOORD5;
-#if !defined(HAS_UNIFORM_u_blur)
-    float blur : TEXCOORD6;
-#endif
-#if !defined(HAS_UNIFORM_u_opacity)
-    float opacity : TEXCOORD7;
-#endif
-#if !defined(HAS_UNIFORM_u_floorwidth)
-    float floorwidth : TEXCOORD8;
-#endif
-#ifdef PROJECTION_GLOBE
-    float tile_x : TEXCOORD9;
-#endif
-#if !defined(HAS_UNIFORM_u_dasharray)
-    nointerpolation float dash_width : TEXCOORD10;
-#endif
-};
-",
-    vertex: &[
-        PROJECT_LINE,
-        r"
-Varyings main(VertexInput input) {
-    Varyings output = (Varyings)0;
-#ifndef HAS_UNIFORM_u_blur
-    output.blur = unpack_mix_float(input.a_blur, drawableVector[ubo_index].blur_t);
-#endif
-
-#ifndef HAS_UNIFORM_u_opacity
-    output.opacity = unpack_mix_float(input.a_opacity, drawableVector[ubo_index].opacity_t);
-#endif
-
-#ifndef HAS_UNIFORM_u_floorwidth
-    float floorwidth = unpack_mix_float(input.a_floorwidth, drawableVector[ubo_index].floorwidth_t);
-    output.floorwidth = floorwidth;
-#else
-    float floorwidth = props.floorwidth;
-#endif
-
-#ifndef HAS_UNIFORM_u_offset
-    float offset = unpack_mix_float(input.a_offset, drawableVector[ubo_index].offset_t) * -1.0;
-#else
-    float offset = props.offset * -1.0;
-#endif
-
-#ifndef HAS_UNIFORM_u_width
-    float width = unpack_mix_float(input.a_width, drawableVector[ubo_index].width_t);
-#else
-    float width = props.width;
-#endif
-
-#ifndef HAS_UNIFORM_u_gapwidth
-    float gapwidth = unpack_mix_float(input.a_gapwidth, drawableVector[ubo_index].gapwidth_t) / 2.0;
-#else
-    float gapwidth = props.gapwidth / 2.0;
-#endif
-
-    const float LINE_DISTANCE_SCALE = 2.0;
-
-    float4 data = float4(input.a_data);
-    float linesofar = (floor(data.z / 4.0) + data.w * 64.0) * LINE_DISTANCE_SCALE;
-    // Along the row of the tile's color ramp that covers the clipped line.
-    output.uv = float2(input.a_progress.x, (input.a_progress.y + 0.5) / drawableVector[ubo_index].ramp_height);
-
-    project_line(input, output, gapwidth, offset, width);
-
-#ifdef HAS_UNIFORM_u_dasharray
-    float2 patternscale_a = drawableVector[ubo_index].patternscale_a;
-    float2 patternscale_b = drawableVector[ubo_index].patternscale_b;
-    float tex_y_a = drawableVector[ubo_index].tex_y_a;
-    float tex_y_b = drawableVector[ubo_index].tex_y_b;
-#else
-    // The dash attribute: the pattern's middle row, row span and length.
-    float atlas_height = drawableVector[ubo_index].atlas_height;
-    float2 patternscale_a = float2(drawableVector[ubo_index].patternscale_a.x / input.a_dasharray.z, -input.a_dasharray.y / 2.0 / atlas_height);
-    float2 patternscale_b = float2(drawableVector[ubo_index].patternscale_b.x / input.a_dasharray.z, patternscale_a.y);
-    float tex_y_a = (input.a_dasharray.x + 0.5) / atlas_height;
-    float tex_y_b = tex_y_a;
-    output.dash_width = input.a_dasharray.z;
-#endif
-    output.tex_a = float2(linesofar * patternscale_a.x / floorwidth, output.normal.y * patternscale_a.y + tex_y_a);
-    output.tex_b = float2(linesofar * patternscale_b.x / floorwidth, output.normal.y * patternscale_b.y + tex_y_b);
-    return output;
-}
-",
-    ],
-    fragment: &[r"
-float4 main(Varyings input) : SV_Target {
-#ifdef PROJECTION_GLOBE
-    if (clippedAtAntimeridian(input.tile_x)) {
-        discard;
+    float fade = tilePropsVector[ubo_index].mix;
+    // A crossfade at 0 or 1 shows one pattern, so skip the other.
+    float sdfdist_a = 0.0;
+    if (fade < 1.0) {
+        sdfdist_a = image_texture.Sample(image_sampler, input.tex_a).r;
     }
-#endif
-
-#ifdef HAS_UNIFORM_u_blur
-    float blur = props.blur;
-#else
-    float blur = input.blur;
-#endif
-
-#ifdef HAS_UNIFORM_u_opacity
-    float opacity = props.opacity;
-#else
-    float opacity = input.opacity;
-#endif
-
-#ifdef HAS_UNIFORM_u_floorwidth
-    float floorwidth = props.floorwidth;
-#else
-    float floorwidth = input.floorwidth;
-#endif
-
-    // Calculate the distance of the pixel from the line in pixels.
-    float dist = length(input.normal) * input.width2.x;
-
-    // Calculate the antialiasing fade factor. This is either when fading in the
-    // line in case of an offset line (`input.width2.y`) or when fading out (`input.width2.x`)
-    float blur2 = (blur + 1.0 / paintParams.pixel_ratio) * input.gamma_scale;
-
-    float sdfdist_a = image_dash_texture.Sample(image_dash_sampler, input.tex_a).r;
-    float sdfdist_b = image_dash_texture.Sample(image_dash_sampler, input.tex_b).r;
-    float sdfdist = lerp(sdfdist_a, sdfdist_b, tilePropsVector[ubo_index].mix);
+    float sdfdist_b = 0.0;
+    if (fade > 0.0) {
+        sdfdist_b = image_texture.Sample(image_sampler, input.tex_b).r;
+    }
+    float sdfdist = lerp(sdfdist_a, sdfdist_b, fade);
 #ifdef HAS_UNIFORM_u_dasharray
     float sdfgamma = tilePropsVector[ubo_index].sdfgamma;
 #else
@@ -716,8 +501,6 @@ float4 main(Varyings input) : SV_Target {
 #endif
     float alpha = clamp(min(dist - (input.width2.y - blur2), input.width2.x - dist) / blur2, 0.0, 1.0) *
                   smoothstep(0.5 - sdfgamma / floorwidth, 0.5 + sdfgamma / floorwidth, sdfdist);
-
-    float4 color = image_texture.Sample(image_sampler, input.uv);
 
     return mln_fog(color * (alpha * opacity), input.position);
 }

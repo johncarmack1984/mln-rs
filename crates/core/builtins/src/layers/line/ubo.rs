@@ -18,27 +18,8 @@ uniform_block! {
         pub gapwidth_t: f32,
         pub offset_t: f32,
         pub width_t: f32,
-        pub pad1: f32,
-    }
-}
-
-//
-// Line gradient
-
-uniform_block! {
-    /// The line gradient shader's per-drawable uniform block.
-    pub struct LineGradientDrawableUBO {
-        pub ratio: f32,
-
-        // Interpolations
-        pub blur_t: f32,
-        pub opacity_t: f32,
-        pub gapwidth_t: f32,
-        pub offset_t: f32,
-        pub width_t: f32,
-        /// The rows of the tile's color ramp.
+        /// The rows of the tile's color ramp, under a gradient.
         pub ramp_height: f32,
-        pub pad1: f32,
     }
 }
 

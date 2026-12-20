@@ -3,20 +3,33 @@
 use mln_gfx::gfx_types::AttributeDataType::{Byte2, Float2, Float4, Short2, UByte4, UShort4};
 use mln_gfx::shaders::block::UniformBlock;
 use mln_gfx::shaders::program::{
-    Attribute, Define, Program, ProgramBuffer, ProgramTexture, Projection, Property, Stages,
+    Attribute, Define, Program, ProgramBuffer, ProgramTexture, Projection, Property, Stages, Variants,
 };
 use mln_gfx::shaders::source::Sources;
 
 use super::ubo::{
-    LineDrawableUBO, LineDrawableUnionUBO, LineEvaluatedPropsUBO, LineGradientDrawableUBO, LinePatternDrawableUBO,
-    LinePatternTilePropsUBO, LineSDFDrawableUBO, LineSDFTilePropsUBO, LineTilePropsUnionUBO,
+    LineDrawableUBO, LineDrawableUnionUBO, LineEvaluatedPropsUBO, LinePatternDrawableUBO, LinePatternTilePropsUBO,
+    LineSDFDrawableUBO, LineSDFTilePropsUBO, LineTilePropsUnionUBO,
 };
 use super::{glsl, hlsl, msl, wgsl};
 use crate::layers::TILE_CLIP_DEFINES;
 use crate::shaders::IMAGE;
 
+/// The define of the line programs' variants that color along a gradient.
+const LINE_GRADIENT_DEFINE: &str = "LINE_GRADIENT";
+
+/// The defines of the line programs that support `line-gradient`.
+const LINE_GRADIENT_DEFINES: &[&str] = &["TILE_CLIP", LINE_GRADIENT_DEFINE];
+
 /// The define of the line programs' variants that clip to their tile.
 pub(crate) const TILE_CLIP: Define = LINE.define("TILE_CLIP");
+
+/// The define of the line programs' variants that color along a gradient.
+pub(crate) const LINE_GRADIENT: Define = LINE.define(LINE_GRADIENT_DEFINE);
+
+/// The tile's color ramp texture, read under [`LINE_GRADIENT`].
+const LINE_COLOR_RAMP: ProgramTexture =
+    ProgramTexture::new("color_ramp", Stages::Fragment).only_in(Variants::Defined(LINE_GRADIENT_DEFINE));
 
 /// A vertex's position, doubled, with its round and up flags in the low
 /// bits.
@@ -43,7 +56,7 @@ const LINE_OFFSET_NORMAL: Attribute = Attribute::new("offset_normal", Byte2);
 
 /// A vertex's progress along its clipped line, and the row of the tile's
 /// color ramp that covers the clipped line.
-const LINE_PROGRESS: Attribute = Attribute::new("progress", Float2);
+const LINE_PROGRESS: Attribute = Attribute::new("progress", Float2).only_in(Variants::Defined(LINE_GRADIENT_DEFINE));
 
 const LINE_COLOR: Attribute = Attribute::new("color", Float4);
 
@@ -77,42 +90,6 @@ pub static LINE: Program = Program {
         LINE_DATA,
         LINE_OFFSET_NORMAL,
         LINE_COLOR,
-        LINE_BLUR,
-        LINE_OPACITY,
-        LINE_GAP_WIDTH,
-        LINE_OFFSET,
-        LINE_WIDTH,
-    ],
-    instance_attributes: &[],
-    textures: &[],
-    properties: &[
-        Property::new("color"),
-        Property::new("blur"),
-        Property::new("opacity"),
-        Property::new("gapwidth"),
-        Property::new("offset"),
-        Property::new("width"),
-    ],
-    defines: TILE_CLIP_DEFINES,
-    sources: Sources::NONE
-        .wgsl(&wgsl::LINE)
-        .msl(&msl::LINE)
-        .hlsl(&hlsl::LINE)
-        .glsl(&glsl::LINE)
-        .spirv(mln_gfx::include_spirv!("../../spirv/LineShader.br"))
-        .glsl_es(&glsl::LINE_ES),
-};
-
-pub static LINE_GRADIENT: Program = Program {
-    name: "LineGradientShader",
-    buffers: &[line_drawable::<LineGradientDrawableUBO>(), LINE_PROPS],
-    paint_params: Some(Stages::Both),
-    projection: Projection::PerDraw,
-    clip_layer_depth: true,
-    attributes: &[
-        LINE_POS_NORMAL,
-        LINE_DATA,
-        LINE_OFFSET_NORMAL,
         LINE_PROGRESS,
         LINE_BLUR,
         LINE_OPACITY,
@@ -121,22 +98,23 @@ pub static LINE_GRADIENT: Program = Program {
         LINE_WIDTH,
     ],
     instance_attributes: &[],
-    textures: &[IMAGE],
+    textures: &[LINE_COLOR_RAMP],
     properties: &[
+        Property::new("color"),
         Property::new("blur"),
         Property::new("opacity"),
         Property::new("gapwidth"),
         Property::new("offset"),
         Property::new("width"),
     ],
-    defines: TILE_CLIP_DEFINES,
+    defines: LINE_GRADIENT_DEFINES,
     sources: Sources::NONE
-        .wgsl(&wgsl::LINE_GRADIENT)
-        .msl(&msl::LINE_GRADIENT)
-        .hlsl(&hlsl::LINE_GRADIENT)
-        .glsl(&glsl::LINE_GRADIENT)
-        .spirv(mln_gfx::include_spirv!("../../spirv/LineGradientShader.br"))
-        .glsl_es(&glsl::LINE_GRADIENT_ES),
+        .wgsl(&wgsl::LINE)
+        .msl(&msl::LINE)
+        .hlsl(&hlsl::LINE)
+        .glsl(&glsl::LINE)
+        .spirv(mln_gfx::include_spirv!("../../spirv/LineShader.br"))
+        .glsl_es(&glsl::LINE_ES),
 };
 
 pub static LINE_PATTERN: Program = Program {
@@ -189,46 +167,6 @@ pub static LINE_SDF: Program = Program {
         LINE_DATA,
         LINE_OFFSET_NORMAL,
         LINE_COLOR,
-        LINE_BLUR,
-        LINE_OPACITY,
-        LINE_GAP_WIDTH,
-        LINE_OFFSET,
-        LINE_WIDTH,
-        LINE_FLOOR_WIDTH,
-        LINE_DASHARRAY,
-    ],
-    instance_attributes: &[],
-    textures: &[IMAGE],
-    properties: &[
-        Property::new("color"),
-        Property::new("blur"),
-        Property::new("opacity"),
-        Property::new("gapwidth"),
-        Property::new("offset"),
-        Property::new("width"),
-        Property::new("floorwidth"),
-        Property::new("dasharray"),
-    ],
-    defines: TILE_CLIP_DEFINES,
-    sources: Sources::NONE
-        .wgsl(&wgsl::LINE_SDF)
-        .msl(&msl::LINE_SDF)
-        .hlsl(&hlsl::LINE_SDF)
-        .glsl(&glsl::LINE_SDF)
-        .spirv(mln_gfx::include_spirv!("../../spirv/LineSDFShader.br"))
-        .glsl_es(&glsl::LINE_SDF_ES),
-};
-
-pub static LINE_GRADIENT_SDF: Program = Program {
-    name: "LineGradientSDFShader",
-    buffers: &[line_drawable::<LineSDFDrawableUBO>(), line_tile_props::<LineSDFTilePropsUBO>(), LINE_PROPS],
-    paint_params: Some(Stages::Both),
-    projection: Projection::PerDraw,
-    clip_layer_depth: true,
-    attributes: &[
-        LINE_POS_NORMAL,
-        LINE_DATA,
-        LINE_OFFSET_NORMAL,
         LINE_PROGRESS,
         LINE_BLUR,
         LINE_OPACITY,
@@ -239,8 +177,9 @@ pub static LINE_GRADIENT_SDF: Program = Program {
         LINE_DASHARRAY,
     ],
     instance_attributes: &[],
-    textures: &[IMAGE, ProgramTexture::new("image_dash", Stages::Fragment)],
+    textures: &[IMAGE, LINE_COLOR_RAMP],
     properties: &[
+        Property::new("color"),
         Property::new("blur"),
         Property::new("opacity"),
         Property::new("gapwidth"),
@@ -249,12 +188,12 @@ pub static LINE_GRADIENT_SDF: Program = Program {
         Property::new("floorwidth"),
         Property::new("dasharray"),
     ],
-    defines: TILE_CLIP_DEFINES,
+    defines: LINE_GRADIENT_DEFINES,
     sources: Sources::NONE
-        .wgsl(&wgsl::LINE_GRADIENT_SDF)
-        .msl(&msl::LINE_GRADIENT_SDF)
-        .hlsl(&hlsl::LINE_GRADIENT_SDF)
-        .glsl(&glsl::LINE_GRADIENT_SDF)
-        .spirv(mln_gfx::include_spirv!("../../spirv/LineGradientSDFShader.br"))
-        .glsl_es(&glsl::LINE_GRADIENT_SDF_ES),
+        .wgsl(&wgsl::LINE_SDF)
+        .msl(&msl::LINE_SDF)
+        .hlsl(&hlsl::LINE_SDF)
+        .glsl(&glsl::LINE_SDF)
+        .spirv(mln_gfx::include_spirv!("../../spirv/LineSDFShader.br"))
+        .glsl_es(&glsl::LINE_SDF_ES),
 };

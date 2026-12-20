@@ -37,8 +37,8 @@ use crate::layers::line::dashes::{LineAtlas, LinePatternCap};
 use crate::layers::line::mesh::{LineLayoutVertex, LineProgressVertex};
 use crate::layers::line::programs;
 use crate::layers::line::ubo::{
-    LineDrawableUBO, LineEvaluatedPropsUBO, LineGradientDrawableUBO, LinePatternDrawableUBO, LinePatternTilePropsUBO,
-    LineSDFDrawableUBO, LineSDFTilePropsUBO,
+    LineDrawableUBO, LineEvaluatedPropsUBO, LinePatternDrawableUBO, LinePatternTilePropsUBO, LineSDFDrawableUBO,
+    LineSDFTilePropsUBO,
 };
 use crate::layers::pattern_layout::{LineLayoutSpec, PatternLayout};
 use crate::layers::segments::SegmentBase;
@@ -46,8 +46,9 @@ use crate::layers::shader_tile_clip;
 use crate::log_target;
 
 /// The slots of the programs' textures that the draws bind.
-const DASH_SLOT: TextureSlot = programs::LINE_GRADIENT_SDF.texture_slot("image_dash");
 const IMAGE_SLOT: TextureSlot = programs::LINE_PATTERN.texture_slot("image");
+const LINE_RAMP_SLOT: TextureSlot = programs::LINE.texture_slot("color_ramp");
+const SDF_RAMP_SLOT: TextureSlot = programs::LINE_SDF.texture_slot("color_ramp");
 
 /// What a line draws: its shader and the uniforms it reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,7 +84,6 @@ pub(crate) struct LineTile {
 /// The blocks of a draw, of the program of its line type.
 enum LineBlocks {
     Simple(LineDrawableUBO),
-    Gradient(LineGradientDrawableUBO),
     Pattern(LinePatternDrawableUBO, LinePatternTilePropsUBO),
     Sdf(LineSDFDrawableUBO, LineSDFTilePropsUBO),
 }
@@ -94,7 +94,6 @@ impl LineBlocks {
     fn push(self, group: &mut Group, mesh: &Mesh, tile: OverscaledTileID, projection: &ProjectionUBO, draw: Draw) {
         match self {
             LineBlocks::Simple(drawable) => group.push_at(mesh, tile, projection, draw, drawable),
-            LineBlocks::Gradient(drawable) => group.push_at(mesh, tile, projection, draw, drawable),
             LineBlocks::Pattern(drawable, props) => group.push_at(mesh, tile, projection, draw, (drawable, props)),
             LineBlocks::Sdf(drawable, props) => group.push_at(mesh, tile, projection, draw, (drawable, props)),
         };
@@ -328,8 +327,8 @@ impl Layer for RenderLineLayer {
         let has_dasharray =
             !has_pattern && (!paint.line_dasharray.is_constant() || !paint.line_dasharray.faded().from.is_empty());
         let has_gradient = !transitioning.line_gradient.value().is_undefined();
-        let (_, program) = line_program(has_dasharray, has_pattern, has_gradient);
-        let key = line_key(&mut cx.res, program, LineBinders::uniforms(paint), cx.projection);
+        let (line_type, program) = line_program(has_dasharray, has_pattern, has_gradient);
+        let key = line_key(&mut cx.res, program, line_type, LineBinders::uniforms(paint), cx.projection);
         cx.add(key);
         if !shader_tile_clip(cx.res.caps(), cx.projection) {
             cx.add_clip_masks();
@@ -504,28 +503,35 @@ impl Layer for RenderLineLayer {
 /// `has_dasharray`, with `has_pattern` and with `has_gradient`.
 fn line_program(has_dasharray: bool, has_pattern: bool, has_gradient: bool) -> (LineType, &'static Program) {
     if has_dasharray && has_gradient {
-        (LineType::GradientSdf, &programs::LINE_GRADIENT_SDF)
+        (LineType::GradientSdf, &programs::LINE_SDF)
     } else if has_dasharray {
         (LineType::Sdf, &programs::LINE_SDF)
     } else if has_pattern {
         (LineType::Pattern, &programs::LINE_PATTERN)
     } else if has_gradient {
-        (LineType::Gradient, &programs::LINE_GRADIENT)
+        (LineType::Gradient, &programs::LINE)
     } else {
         (LineType::Simple, &programs::LINE)
     }
 }
 
-/// The key of the lines' shader of `program`, which reads `uniforms`, in
-/// `projection`.
+/// The key of the lines' shader of `program` and `line_type`, which reads
+/// `uniforms`, in `projection`.
 fn line_key(
     res: &mut Resources<'_>,
     program: &'static Program,
+    line_type: LineType,
     uniforms: Uniforms,
     projection: ProjectionVariant,
 ) -> ShaderKey {
-    let key = res.shader_key(program, uniforms, projection);
-    if shader_tile_clip(res.caps(), projection) { key.with_define(programs::TILE_CLIP) } else { key }
+    let mut key = res.shader_key(program, uniforms, projection);
+    if matches!(line_type, LineType::Gradient | LineType::GradientSdf) {
+        key = key.with_define(programs::LINE_GRADIENT);
+    }
+    if shader_tile_clip(res.caps(), projection) {
+        key = key.with_define(programs::TILE_CLIP);
+    }
+    key
 }
 
 /// The tile ID, bucket data and binders used to build a line tile's uniforms.
@@ -568,18 +574,18 @@ impl RenderLineLayer {
         let mut atlases = None;
         match line_type {
             LineType::GradientSdf => {
-                textures[IMAGE_SLOT] = Some(self.color_ramp_texture(res, cx.values, bucket)?);
-                textures[DASH_SLOT] = dash_texture;
+                textures[IMAGE_SLOT] = dash_texture;
+                textures[SDF_RAMP_SLOT] = Some(self.color_ramp_texture(res, cx.values, bucket)?);
             }
             LineType::Sdf => textures[IMAGE_SLOT] = dash_texture,
             LineType::Pattern => {
                 let icons = Some(tile_bucket.atlas_textures()).filter(|atlases| atlases.icon().is_some())?;
                 atlases = Some(AtlasBinding::pattern(icons, IMAGE_SLOT, true));
             }
-            LineType::Gradient => textures[IMAGE_SLOT] = Some(self.color_ramp_texture(res, cx.values, bucket)?),
+            LineType::Gradient => textures[LINE_RAMP_SLOT] = Some(self.color_ramp_texture(res, cx.values, bucket)?),
             LineType::Simple => {}
         }
-        let shader = line_key(res, program, paint.uniforms, cx.base.projection_variant);
+        let shader = line_key(res, program, line_type, paint.uniforms, cx.base.projection_variant);
         if let Some(atlases) = &atlases {
             // A pattern binds the atlas's texture and no other.
             textures = atlases.textures(&shader);
@@ -692,7 +698,7 @@ impl RenderLineLayer {
         let ramp_height = tile_bucket.bucket.clips.len() as f32;
 
         let blocks = match cached.line_type {
-            LineType::Simple => LineBlocks::Simple(LineDrawableUBO {
+            LineType::Simple | LineType::Gradient => LineBlocks::Simple(LineDrawableUBO {
                 ratio,
                 color_t: binders.line_color.interpolation_factor(zoom),
                 blur_t: binders.line_blur.interpolation_factor(zoom),
@@ -700,17 +706,7 @@ impl RenderLineLayer {
                 gapwidth_t: binders.line_gap_width.interpolation_factor(zoom),
                 offset_t: binders.line_offset.interpolation_factor(zoom),
                 width_t: binders.line_width.interpolation_factor(zoom),
-                pad1: 0.0,
-            }),
-            LineType::Gradient => LineBlocks::Gradient(LineGradientDrawableUBO {
-                ratio,
-                blur_t: binders.line_blur.interpolation_factor(zoom),
-                opacity_t: binders.line_opacity.interpolation_factor(zoom),
-                gapwidth_t: binders.line_gap_width.interpolation_factor(zoom),
-                offset_t: binders.line_offset.interpolation_factor(zoom),
-                width_t: binders.line_width.interpolation_factor(zoom),
                 ramp_height,
-                pad1: 0.0,
             }),
             LineType::Pattern => {
                 let texture_size =
@@ -747,9 +743,6 @@ impl RenderLineLayer {
                 LineBlocks::Pattern(drawable, tile_props)
             }
             LineType::Sdf | LineType::GradientSdf => {
-                // The gradient keeps its ramp in the image slot, so the dash
-                // pattern takes the second.
-                let dash_slot = if cached.line_type == LineType::GradientSdf { DASH_SLOT } else { IMAGE_SLOT };
                 let tile_ratio = |scale: f32| 1.0 / tile_id.pixels_to_tile_units(scale, f32::from(int_zoom));
                 let sdf = if let Some(atlas) = binders.line_dasharray.atlas() {
                     // Per-feature patterns don't fade from the zoom before:
@@ -768,7 +761,7 @@ impl RenderLineLayer {
                 } else {
                     let dasharray = evaluated.line_dasharray.faded();
                     let dash_pattern = line_atlas.get(dasharray.from, dasharray.to, cached.dash_cap)?;
-                    cached.mesh.set_texture(res, dash_slot, Some(dash_pattern.texture()?));
+                    cached.mesh.set_texture(res, IMAGE_SLOT, Some(dash_pattern.texture()?));
 
                     let pos_a = dash_pattern.from();
                     let pos_b = dash_pattern.to();

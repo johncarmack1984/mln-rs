@@ -6,8 +6,7 @@ use mln_gfx::shaders::source::Precision::{self, Low, Medium};
 use mln_gfx::shaders::source::{GlslEsDeclarations, GlslEsSource, GlslSource};
 
 use super::ubo::{
-    LineDrawableUBO, LineEvaluatedPropsUBO, LineGradientDrawableUBO, LinePatternDrawableUBO, LinePatternTilePropsUBO,
-    LineSDFDrawableUBO,
+    LineDrawableUBO, LineEvaluatedPropsUBO, LinePatternDrawableUBO, LinePatternTilePropsUBO, LineSDFDrawableUBO,
 };
 
 /// The precisions of the members of the lines' evaluated properties.
@@ -16,23 +15,11 @@ const LINE_PROPS: [(&Block, Precision, &[&str]); 2] = [
     (LineEvaluatedPropsUBO::BLOCK, Low, &["blur", "opacity", "offset", "floorwidth"]),
 ];
 
-/// The precisions of the plain lines' values.
+/// The precisions of the plain and gradient lines' values.
 const LINE_DECLARATIONS: GlslEsDeclarations = GlslEsDeclarations {
     members: &[
         (LineDrawableUBO::BLOCK, Medium, &["ratio"]),
         (LineDrawableUBO::BLOCK, Low, &["color_t", "blur_t", "opacity_t", "gapwidth_t", "offset_t", "width_t"]),
-        LINE_PROPS[0],
-        LINE_PROPS[1],
-    ],
-    attributes: &[(Medium, &["gapwidth", "width"]), (Low, &["blur", "offset", "opacity"])],
-    ..GlslEsDeclarations::DEFAULT
-};
-
-/// The precisions of the gradient lines' values.
-const LINE_GRADIENT_DECLARATIONS: GlslEsDeclarations = GlslEsDeclarations {
-    members: &[
-        (LineGradientDrawableUBO::BLOCK, Medium, &["ratio"]),
-        (LineGradientDrawableUBO::BLOCK, Low, &["blur_t", "opacity_t", "gapwidth_t", "offset_t", "width_t"]),
         LINE_PROPS[0],
         LINE_PROPS[1],
     ],
@@ -76,17 +63,10 @@ const LINE_SDF_DRAWABLE: [(&Block, Precision, &[&str]); 2] = [
     ),
 ];
 
-/// The precisions of the dashed lines' values.
+/// The precisions of the dashed and dashed-gradient lines' values.
 const LINE_SDF_DECLARATIONS: GlslEsDeclarations = GlslEsDeclarations {
     members: &[LINE_SDF_DRAWABLE[0], LINE_SDF_DRAWABLE[1], LINE_PROPS[0], LINE_PROPS[1]],
     attributes: &[(Medium, &["gapwidth", "width"]), (Low, &["blur", "floorwidth", "offset", "opacity"])],
-    ..GlslEsDeclarations::DEFAULT
-};
-
-/// The precisions of the dashed gradient lines' values.
-const LINE_GRADIENT_SDF_DECLARATIONS: GlslEsDeclarations = GlslEsDeclarations {
-    members: &[LINE_SDF_DRAWABLE[0], LINE_SDF_DRAWABLE[1], LINE_PROPS[0], LINE_PROPS[1]],
-    attributes: &[(Medium, &["gapwidth", "offset", "width"]), (Low, &["blur", "floorwidth", "opacity"])],
     ..GlslEsDeclarations::DEFAULT
 };
 
@@ -158,8 +138,12 @@ MLN_LOC(0) out vec2 v_normal;
 MLN_LOC(1) out vec2 v_width2;
 MLN_LOC(2) out float v_gamma_scale;
 
+#ifdef LINE_GRADIENT
+MLN_LOC(3) out highp vec2 v_uv;
+#else
 #if !defined(HAS_UNIFORM_u_color)
 MLN_LOC(3) out highp vec4 v_color;
+#endif
 #endif
 
 #if !defined(HAS_UNIFORM_u_blur)
@@ -175,8 +159,13 @@ MLN_LOC(6) out highp float v_tile_x;
 #endif
 
 void main() {
+#ifdef LINE_GRADIENT
+    // Along the row of the tile's color ramp that covers the clipped line.
+    v_uv = vec2(a_progress.x, (a_progress.y + 0.5) / MLN_ELEM(drawableVector).ramp_height);
+#else
 #ifndef HAS_UNIFORM_u_color
     v_color = unpack_mix_color(a_color, MLN_ELEM(drawableVector).color_t);
+#endif
 #endif
 
 #ifndef HAS_UNIFORM_u_blur
@@ -225,8 +214,12 @@ MLN_LOC(0) in vec2 v_normal;
 MLN_LOC(1) in vec2 v_width2;
 MLN_LOC(2) in float v_gamma_scale;
 
+#ifdef LINE_GRADIENT
+MLN_LOC(3) in highp vec2 v_uv;
+#else
 #if !defined(HAS_UNIFORM_u_color)
 MLN_LOC(3) in highp vec4 v_color;
+#endif
 #endif
 
 #if !defined(HAS_UNIFORM_u_blur)
@@ -249,10 +242,14 @@ void main() {
 #endif
 
     highp vec4 color;
+#ifdef LINE_GRADIENT
+    color = texture(u_color_ramp, v_uv);
+#else
 #ifdef HAS_UNIFORM_u_color
     color = props.color;
 #else
     color = v_color;
+#endif
 #endif
 
     lowp float blur;
@@ -284,130 +281,6 @@ void main() {
 };
 
 pub(crate) const LINE_ES: GlslEsSource = LINE.es(&LINE_DECLARATIONS);
-
-pub(crate) const LINE_GRADIENT: GlslSource = GlslSource {
-    vertex: concat!(
-        line_constants!(),
-        r"
-
-MLN_LOC(0) out vec2 v_normal;
-MLN_LOC(1) out vec2 v_width2;
-MLN_LOC(2) out float v_gamma_scale;
-MLN_LOC(3) out highp vec2 v_uv;
-
-#if !defined(HAS_UNIFORM_u_blur)
-MLN_LOC(4) out lowp float v_blur;
-#endif
-
-#if !defined(HAS_UNIFORM_u_opacity)
-MLN_LOC(5) out lowp float v_opacity;
-#endif
-
-#ifdef PROJECTION_GLOBE
-MLN_LOC(6) out highp float v_tile_x;
-#endif
-
-void main() {
-#ifndef HAS_UNIFORM_u_blur
-    v_blur = unpack_mix_float(a_blur, MLN_ELEM(drawableVector).blur_t);
-#endif
-
-#ifndef HAS_UNIFORM_u_opacity
-    v_opacity = unpack_mix_float(a_opacity, MLN_ELEM(drawableVector).opacity_t);
-#endif
-
-    mediump float gapwidth;
-#ifndef HAS_UNIFORM_u_gapwidth
-    gapwidth = unpack_mix_float(a_gapwidth, MLN_ELEM(drawableVector).gapwidth_t) / 2.0;
-#else
-    gapwidth = props.gapwidth / 2.0;
-#endif
-
-    lowp float offset;
-#ifndef HAS_UNIFORM_u_offset
-    offset = unpack_mix_float(a_offset, MLN_ELEM(drawableVector).offset_t) * -1.0;
-#else
-    offset = props.offset * -1.0;
-#endif
-
-    mediump float width;
-#ifndef HAS_UNIFORM_u_width
-    width = unpack_mix_float(a_width, MLN_ELEM(drawableVector).width_t);
-#else
-    width = props.width;
-#endif
-
-    // the distance over which the line edge fades out.
-    // Retina devices need a smaller distance to avoid aliasing.
-    float ANTIALIASING = 1.0 / paintParams.pixel_ratio / 2.0;
-
-    vec4 data = vec4(a_data);
-    vec2 a_extrude = data.xy - 128.0;
-    vec2 pos_normal = vec2(a_pos_normal);
-    vec2 pos = floor(pos_normal * 0.5);
-    // Along the row of the tile's color ramp that covers the clipped line.
-    v_uv = vec2(a_progress.x, (a_progress.y + 0.5) / MLN_ELEM(drawableVector).ramp_height);",
-        project_line!(),
-        r"}
-",
-    ),
-    fragment: r"
-
-MLN_LOC(0) in vec2 v_normal;
-MLN_LOC(1) in vec2 v_width2;
-MLN_LOC(2) in float v_gamma_scale;
-MLN_LOC(3) in highp vec2 v_uv;
-
-#if !defined(HAS_UNIFORM_u_blur)
-MLN_LOC(4) in lowp float v_blur;
-#endif
-
-#if !defined(HAS_UNIFORM_u_opacity)
-MLN_LOC(5) in lowp float v_opacity;
-#endif
-
-#ifdef PROJECTION_GLOBE
-MLN_LOC(6) in highp float v_tile_x;
-#endif
-
-void main() {
-#ifdef PROJECTION_GLOBE
-    if (clippedAtAntimeridian(v_tile_x)) {
-        discard;
-    }
-#endif
-
-    lowp float blur;
-#ifdef HAS_UNIFORM_u_blur
-    blur = props.blur;
-#else
-    blur = v_blur;
-#endif
-
-    lowp float opacity;
-#ifdef HAS_UNIFORM_u_opacity
-    opacity = props.opacity;
-#else
-    opacity = v_opacity;
-#endif
-
-    // Calculate the distance of the pixel from the line in pixels.
-    float dist = length(v_normal) * v_width2.s;
-
-    // Calculate the antialiasing fade factor. This is either when fading in
-    // the line in case of an offset line (v_width2.t) or when fading out
-    // (v_width2.s)
-    float blur2 = (blur + 1.0 / paintParams.pixel_ratio) * v_gamma_scale;
-    float alpha = clamp(min(dist - (v_width2.t - blur2), v_width2.s - dist) / blur2, 0.0, 1.0);
-
-    vec4 color = texture(u_image, v_uv);
-
-    fragColor = mln_fog(color * (alpha * opacity), gl_FragCoord.w);
-}
-",
-};
-
-pub(crate) const LINE_GRADIENT_ES: GlslEsSource = LINE_GRADIENT.es(&LINE_GRADIENT_DECLARATIONS);
 
 pub(crate) const LINE_PATTERN: GlslSource = GlslSource {
     vertex: concat!(
@@ -640,8 +513,12 @@ MLN_LOC(2) out float v_gamma_scale;
 MLN_LOC(3) out highp vec2 v_tex_a;
 MLN_LOC(4) out highp vec2 v_tex_b;
 
+#ifdef LINE_GRADIENT
+MLN_LOC(5) out highp vec2 v_uv;
+#else
 #if !defined(HAS_UNIFORM_u_color)
 MLN_LOC(5) out highp vec4 v_color;
+#endif
 #endif
 
 #if !defined(HAS_UNIFORM_u_blur)
@@ -665,8 +542,13 @@ MLN_LOC(10) flat out highp float v_dash_width;
 #endif
 
 void main() {
+#ifdef LINE_GRADIENT
+    // Along the row of the tile's color ramp that covers the clipped line.
+    v_uv = vec2(a_progress.x, (a_progress.y + 0.5) / MLN_ELEM(drawableVector).ramp_height);
+#else
 #ifndef HAS_UNIFORM_u_color
     v_color = unpack_mix_color(a_color, MLN_ELEM(drawableVector).color_t);
+#endif
 #endif
 
 #ifndef HAS_UNIFORM_u_blur
@@ -749,8 +631,12 @@ MLN_LOC(2) in float v_gamma_scale;
 MLN_LOC(3) in highp vec2 v_tex_a;
 MLN_LOC(4) in highp vec2 v_tex_b;
 
+#ifdef LINE_GRADIENT
+MLN_LOC(5) in highp vec2 v_uv;
+#else
 #if !defined(HAS_UNIFORM_u_color)
 MLN_LOC(5) in highp vec4 v_color;
+#endif
 #endif
 
 #if !defined(HAS_UNIFORM_u_blur)
@@ -781,10 +667,14 @@ void main() {
 #endif
 
     highp vec4 color;
+#ifdef LINE_GRADIENT
+    color = texture(u_color_ramp, v_uv);
+#else
 #ifdef HAS_UNIFORM_u_color
     color = props.color;
 #else
     color = v_color;
+#endif
 #endif
 
     lowp float blur;
@@ -815,9 +705,17 @@ void main() {
     // line in case of an offset line (`v_width2.y`) or when fading out (`v_width2.x`)
     float blur2 = (blur + 1.0 / paintParams.pixel_ratio) * v_gamma_scale;
 
-    float sdfdist_a = texture(u_image, v_tex_a).r;
-    float sdfdist_b = texture(u_image, v_tex_b).r;
-    float sdfdist = mix(sdfdist_a, sdfdist_b, MLN_ELEM(tilePropsVector).mix);
+    float fade = MLN_ELEM(tilePropsVector).mix;
+    // A crossfade at 0 or 1 shows one pattern, so skip the other.
+    float sdfdist_a = 0.0;
+    if (fade < 1.0) {
+        sdfdist_a = texture(u_image, v_tex_a).r;
+    }
+    float sdfdist_b = 0.0;
+    if (fade > 0.0) {
+        sdfdist_b = texture(u_image, v_tex_b).r;
+    }
+    float sdfdist = mix(sdfdist_a, sdfdist_b, fade);
     highp float sdfgamma;
 #ifdef HAS_UNIFORM_u_dasharray
     sdfgamma = MLN_ELEM(tilePropsVector).sdfgamma;
@@ -833,195 +731,3 @@ void main() {
 };
 
 pub(crate) const LINE_SDF_ES: GlslEsSource = LINE_SDF.es(&LINE_SDF_DECLARATIONS);
-
-pub(crate) const LINE_GRADIENT_SDF: GlslSource = GlslSource {
-    vertex: concat!(
-        line_constants!(),
-        r"
-
-MLN_LOC(0) out vec2 v_normal;
-MLN_LOC(1) out vec2 v_width2;
-MLN_LOC(2) out float v_gamma_scale;
-MLN_LOC(3) out highp vec2 v_tex_a;
-MLN_LOC(4) out highp vec2 v_tex_b;
-MLN_LOC(5) out highp vec2 v_uv;
-
-#if !defined(HAS_UNIFORM_u_blur)
-MLN_LOC(6) out lowp float v_blur;
-#endif
-
-#if !defined(HAS_UNIFORM_u_opacity)
-MLN_LOC(7) out lowp float v_opacity;
-#endif
-
-#if !defined(HAS_UNIFORM_u_floorwidth)
-MLN_LOC(8) out lowp float v_floorwidth;
-#endif
-
-#ifdef PROJECTION_GLOBE
-MLN_LOC(9) out highp float v_tile_x;
-#endif
-
-#if !defined(HAS_UNIFORM_u_dasharray)
-MLN_LOC(10) flat out highp float v_dash_width;
-#endif
-
-void main() {
-#ifndef HAS_UNIFORM_u_blur
-    v_blur = unpack_mix_float(a_blur, MLN_ELEM(drawableVector).blur_t);
-#endif
-
-#ifndef HAS_UNIFORM_u_opacity
-    v_opacity = unpack_mix_float(a_opacity, MLN_ELEM(drawableVector).opacity_t);
-#endif
-
-    lowp float floorwidth;
-#ifndef HAS_UNIFORM_u_floorwidth
-    floorwidth = unpack_mix_float(a_floorwidth, MLN_ELEM(drawableVector).floorwidth_t);
-    v_floorwidth = floorwidth;
-#else
-    floorwidth = props.floorwidth;
-#endif
-
-    mediump float offset;
-#ifndef HAS_UNIFORM_u_offset
-    offset = unpack_mix_float(a_offset, MLN_ELEM(drawableVector).offset_t) * -1.0;
-#else
-    offset = props.offset * -1.0;
-#endif
-
-    mediump float width;
-#ifndef HAS_UNIFORM_u_width
-    width = unpack_mix_float(a_width, MLN_ELEM(drawableVector).width_t);
-#else
-    width = props.width;
-#endif
-
-    mediump float gapwidth;
-#ifndef HAS_UNIFORM_u_gapwidth
-    gapwidth = unpack_mix_float(a_gapwidth, MLN_ELEM(drawableVector).gapwidth_t) / 2.0;
-#else
-    gapwidth = props.gapwidth / 2.0;
-#endif
-
-    // the distance over which the line edge fades out.
-    // Retina devices need a smaller distance to avoid aliasing.
-    float ANTIALIASING = 1.0 / paintParams.pixel_ratio / 2.0;
-    const float LINE_DISTANCE_SCALE = 2.0;
-
-    vec4 data = vec4(a_data);
-    vec2 a_extrude = data.xy - 128.0;
-    float linesofar = (floor(data.z / 4.0) + data.w * 64.0) * LINE_DISTANCE_SCALE;
-    // Along the row of the tile's color ramp that covers the clipped line.
-    v_uv = vec2(a_progress.x, (a_progress.y + 0.5) / MLN_ELEM(drawableVector).ramp_height);
-    vec2 pos_normal = vec2(a_pos_normal);
-    vec2 pos = floor(pos_normal * 0.5);",
-        project_line!(),
-        r"
-    highp vec2 patternscale_a;
-    highp vec2 patternscale_b;
-    highp float tex_y_a;
-    highp float tex_y_b;
-#ifdef HAS_UNIFORM_u_dasharray
-    patternscale_a = MLN_ELEM(drawableVector).patternscale_a;
-    patternscale_b = MLN_ELEM(drawableVector).patternscale_b;
-    tex_y_a = MLN_ELEM(drawableVector).tex_y_a;
-    tex_y_b = MLN_ELEM(drawableVector).tex_y_b;
-#else
-    // The dash attribute: the pattern's middle row, row span and length.
-    highp float atlas_height = MLN_ELEM(drawableVector).atlas_height;
-    patternscale_a = vec2(MLN_ELEM(drawableVector).patternscale_a.x / a_dasharray.z, -a_dasharray.y / 2.0 / atlas_height);
-    patternscale_b = vec2(MLN_ELEM(drawableVector).patternscale_b.x / a_dasharray.z, patternscale_a.y);
-    tex_y_a = (a_dasharray.x + 0.5) / atlas_height;
-    tex_y_b = tex_y_a;
-    v_dash_width = a_dasharray.z;
-#endif
-    v_tex_a = vec2(linesofar * patternscale_a.x / floorwidth, normal.y * patternscale_a.y + tex_y_a);
-    v_tex_b = vec2(linesofar * patternscale_b.x / floorwidth, normal.y * patternscale_b.y + tex_y_b);
-}
-",
-    ),
-    fragment: r"
-
-MLN_LOC(0) in vec2 v_normal;
-MLN_LOC(1) in vec2 v_width2;
-MLN_LOC(2) in float v_gamma_scale;
-MLN_LOC(3) in highp vec2 v_tex_a;
-MLN_LOC(4) in highp vec2 v_tex_b;
-MLN_LOC(5) in highp vec2 v_uv;
-
-#if !defined(HAS_UNIFORM_u_blur)
-MLN_LOC(6) in lowp float v_blur;
-#endif
-
-#if !defined(HAS_UNIFORM_u_opacity)
-MLN_LOC(7) in lowp float v_opacity;
-#endif
-
-#if !defined(HAS_UNIFORM_u_floorwidth)
-MLN_LOC(8) in lowp float v_floorwidth;
-#endif
-
-#ifdef PROJECTION_GLOBE
-MLN_LOC(9) in highp float v_tile_x;
-#endif
-
-#if !defined(HAS_UNIFORM_u_dasharray)
-MLN_LOC(10) flat in highp float v_dash_width;
-#endif
-
-void main() {
-#ifdef PROJECTION_GLOBE
-    if (clippedAtAntimeridian(v_tile_x)) {
-        discard;
-    }
-#endif
-
-    lowp float blur;
-#ifdef HAS_UNIFORM_u_blur
-    blur = props.blur;
-#else
-    blur = v_blur;
-#endif
-
-    lowp float opacity;
-#ifdef HAS_UNIFORM_u_opacity
-    opacity = props.opacity;
-#else
-    opacity = v_opacity;
-#endif
-
-    lowp float floorwidth;
-#ifdef HAS_UNIFORM_u_floorwidth
-    floorwidth = props.floorwidth;
-#else
-    floorwidth = v_floorwidth;
-#endif
-
-    // Calculate the distance of the pixel from the line in pixels.
-    float dist = length(v_normal) * v_width2.x;
-
-    // Calculate the antialiasing fade factor. This is either when fading in the
-    // line in case of an offset line (`v_width2.y`) or when fading out (`v_width2.x`)
-    float blur2 = (blur + 1.0 / paintParams.pixel_ratio) * v_gamma_scale;
-
-    float sdfdist_a = texture(u_image_dash, v_tex_a).r;
-    float sdfdist_b = texture(u_image_dash, v_tex_b).r;
-    float sdfdist = mix(sdfdist_a, sdfdist_b, MLN_ELEM(tilePropsVector).mix);
-    highp float sdfgamma;
-#ifdef HAS_UNIFORM_u_dasharray
-    sdfgamma = MLN_ELEM(tilePropsVector).sdfgamma;
-#else
-    sdfgamma = MLN_ELEM(tilePropsVector).sdfgamma / v_dash_width;
-#endif
-    float alpha = clamp(min(dist - (v_width2.y - blur2), v_width2.x - dist) / blur2, 0.0, 1.0) *
-                  smoothstep(0.5 - sdfgamma / floorwidth, 0.5 + sdfgamma / floorwidth, sdfdist);
-
-    vec4 color = texture(u_image, v_uv);
-
-    fragColor = mln_fog(color * (alpha * opacity), gl_FragCoord.w);
-}
-",
-};
-
-pub(crate) const LINE_GRADIENT_SDF_ES: GlslEsSource = LINE_GRADIENT_SDF.es(&LINE_GRADIENT_SDF_DECLARATIONS);

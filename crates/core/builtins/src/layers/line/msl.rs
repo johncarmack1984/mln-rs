@@ -55,286 +55,6 @@ macro_rules! project_line {
     };
 }
 
-pub(crate) const LINE_GRADIENT_SDF: MslSource = MslSource {
-    vertex_main_function: r"vertexMain",
-    fragment_main_function: r"fragmentMain",
-    source: concat!(
-        line_constants!(),
-        r"
-
-struct FragmentStage {
-    float4 position [[position, invariant]];
-#if defined(PROJECTION_GLOBE)
-    float tile_x;
-#endif
-    float2 width2;
-    float2 normal;
-    float2 tex_a;
-    float2 tex_b;
-    half gamma_scale;
-    float2 uv;
-
-#if !defined(HAS_UNIFORM_u_blur)
-    float blur;
-#endif
-#if !defined(HAS_UNIFORM_u_opacity)
-    float opacity;
-#endif
-#if !defined(HAS_UNIFORM_u_floorwidth)
-    float floorwidth;
-#endif
-#if !defined(HAS_UNIFORM_u_dasharray)
-    float dash_width [[flat]];
-#endif
-};
-
-FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_VERTEX_BINDINGS) {
-
-    device const LineSDFDrawableUBO& drawable = drawableVector[uboIndex];
-
-#if defined(HAS_UNIFORM_u_gapwidth)
-    const auto gapwidth = props.gapwidth / 2.0;
-#else
-    const auto gapwidth = unpack_mix_float(vertx.gapwidth, drawable.gapwidth_t) / 2.0;
-#endif
-
-#if defined(HAS_UNIFORM_u_offset)
-    const auto offset   = props.offset * -1.0;
-#else
-    const auto offset   = unpack_mix_float(vertx.offset, drawable.offset_t) * -1.0;
-#endif
-
-#if defined(HAS_UNIFORM_u_width)
-    const auto width    = props.width;
-#else
-    const auto width    = unpack_mix_float(vertx.width, drawable.width_t);
-#endif
-
-#if defined(HAS_UNIFORM_u_floorwidth)
-    const auto floorwidth = props.floorwidth;
-#else
-    const auto floorwidth = unpack_mix_float(vertx.floorwidth, drawable.floorwidth_t);
-#endif
-
-    // the distance over which the line edge fades out.
-    // Retina devices need a smaller distance to avoid aliasing.
-    const float ANTIALIASING = 1.0 / paintParams.pixel_ratio / 2.0;
-    const float LINE_DISTANCE_SCALE = 2.0;
-
-    const float2 a_extrude = float2(vertx.data.xy) - 128.0;
-    const float linesofar = (floor(float(vertx.data.z) / 4.0) + float(vertx.data.w) * 64.0) * LINE_DISTANCE_SCALE;
-    // Along the row of the tile's color ramp that covers the clipped line.
-    const float2 v_uv = float2(vertx.progress.x, (vertx.progress.y + 0.5) / drawable.ramp_height);",
-        project_line!(),
-        r"
-#if defined(HAS_UNIFORM_u_dasharray)
-    const float2 patternscale_a = drawable.patternscale_a;
-    const float2 patternscale_b = drawable.patternscale_b;
-    const float tex_y_a = drawable.tex_y_a;
-    const float tex_y_b = drawable.tex_y_b;
-#else
-    // The dash attribute: the pattern's middle row, row span and length.
-    const float2 patternscale_a = float2(drawable.patternscale_a.x / vertx.dasharray.z, -vertx.dasharray.y / 2.0 / drawable.atlas_height);
-    const float2 patternscale_b = float2(drawable.patternscale_b.x / vertx.dasharray.z, patternscale_a.y);
-    const float tex_y_a = (vertx.dasharray.x + 0.5) / drawable.atlas_height;
-    const float tex_y_b = tex_y_a;
-#endif
-
-    return {
-        .position     = position,
-#if defined(PROJECTION_GLOBE)
-        .tile_x       = antimeridianClipX(extrudedPos, projectionVector[uboIndex]),
-#endif
-        .width2       = float2(outset, inset),
-        .normal       = v_normal,
-        .tex_a        = float2(linesofar * patternscale_a.x / floorwidth, v_normal.y * patternscale_a.y + tex_y_a),
-        .tex_b        = float2(linesofar * patternscale_b.x / floorwidth, v_normal.y * patternscale_b.y + tex_y_b),
-        .gamma_scale  = half(extrude_length_without_perspective / extrude_length_with_perspective),
-        .uv           = v_uv,
-
-#if !defined(HAS_UNIFORM_u_blur)
-        .blur         = unpack_mix_float(vertx.blur, drawable.blur_t),
-#endif
-#if !defined(HAS_UNIFORM_u_opacity)
-        .opacity      = unpack_mix_float(vertx.opacity, drawable.opacity_t),
-#endif
-#if !defined(HAS_UNIFORM_u_floorwidth)
-        .floorwidth   = floorwidth,
-#endif
-#if !defined(HAS_UNIFORM_u_dasharray)
-        .dash_width   = vertx.dasharray.z,
-#endif
-    };
-}
-
-half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
-#if defined(PROJECTION_GLOBE)
-    if (clippedAtAntimeridian(in.tile_x)) {
-        discard_fragment();
-    }
-#endif
-
-    device const LineSDFTilePropsUBO& tileProps = tilePropsVector[uboIndex];
-
-#if defined(HAS_UNIFORM_u_blur)
-    const float blur = props.blur;
-#else
-    const float blur = in.blur;
-#endif
-
-#if defined(HAS_UNIFORM_u_opacity)
-    const float opacity = props.opacity;
-#else
-    const float opacity = in.opacity;
-#endif
-
-#if defined(HAS_UNIFORM_u_floorwidth)
-    const auto floorwidth = props.floorwidth;
-#else
-    const auto floorwidth = in.floorwidth;
-#endif
-
-    // Calculate the distance of the pixel from the line in pixels.
-    const float dist = length(in.normal) * in.width2.x;
-
-    // Calculate the antialiasing fade factor. This is either when fading in the
-    // line in case of an offset line (`v_width2.y`) or when fading out (`v_width2.x`)
-    const float blur2 = (blur + 1.0 / paintParams.pixel_ratio) * in.gamma_scale;
-
-    const float sdfdist_a = image_dash.sample(image_dash_sampler, in.tex_a).r;
-    const float sdfdist_b = image_dash.sample(image_dash_sampler, in.tex_b).r;
-    const float sdfdist = mix(sdfdist_a, sdfdist_b, tileProps.mix);
-#if defined(HAS_UNIFORM_u_dasharray)
-    const float sdfgamma = tileProps.sdfgamma;
-#else
-    const float sdfgamma = tileProps.sdfgamma / in.dash_width;
-#endif
-    const float alpha = clamp(min(dist - (in.width2.y - blur2), in.width2.x - dist) / blur2, 0.0, 1.0) *
-                        smoothstep(0.5 - sdfgamma / floorwidth, 0.5 + sdfgamma / floorwidth, sdfdist);
-
-    const float4 color = image.sample(image_sampler, in.uv);
-
-    return half4(mln_fog(float4(color * (alpha * opacity)), in.position.w, paintParams));
-}
-",
-    ),
-    fast_math: true,
-};
-
-pub(crate) const LINE_GRADIENT: MslSource = MslSource {
-    vertex_main_function: r"vertexMain",
-    fragment_main_function: r"fragmentMain",
-    source: concat!(
-        line_constants!(),
-        r"
-
-struct FragmentStage {
-    float4 position [[position, invariant]];
-#if defined(PROJECTION_GLOBE)
-    float tile_x;
-#endif
-    float2 width2;
-    half2 normal;
-    half gamma_scale;
-    float2 uv;
-
-#if !defined(HAS_UNIFORM_u_blur)
-    half blur;
-#endif
-#if !defined(HAS_UNIFORM_u_opacity)
-    half opacity;
-#endif
-};
-
-FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_VERTEX_BINDINGS) {
-
-    device const LineGradientDrawableUBO& drawable = drawableVector[uboIndex];
-
-#if !defined(HAS_UNIFORM_u_blur)
-    const auto blur     = unpack_mix_float(vertx.blur,     drawable.blur_t);
-#endif
-#if !defined(HAS_UNIFORM_u_opacity)
-    const auto opacity  = unpack_mix_float(vertx.opacity,  drawable.opacity_t);
-#endif
-#if defined(HAS_UNIFORM_u_gapwidth)
-    const auto gapwidth = props.gapwidth / 2;
-#else
-    const auto gapwidth = unpack_mix_float(vertx.gapwidth, drawable.gapwidth_t) / 2;
-#endif
-#if defined(HAS_UNIFORM_u_offset)
-    const auto offset   = props.offset * -1;
-#else
-    const auto offset   = unpack_mix_float(vertx.offset,   drawable.offset_t) * -1;
-#endif
-#if defined(HAS_UNIFORM_u_width)
-    const auto width    = props.width;
-#else
-    const auto width    = unpack_mix_float(vertx.width,    drawable.width_t);
-#endif
-
-    // the distance over which the line edge fades out.
-    // Retina devices need a smaller distance to avoid aliasing.
-    const float ANTIALIASING = 1.0 / paintParams.pixel_ratio / 2.0;
-
-    const float2 a_extrude = float2(vertx.data.xy) - 128.0;
-    // Along the row of the tile's color ramp that covers the clipped line.
-    const float2 v_uv = float2(vertx.progress.x, (vertx.progress.y + 0.5) / drawable.ramp_height);",
-        project_line!(),
-        r"
-    return {
-        .position     = position,
-#if defined(PROJECTION_GLOBE)
-        .tile_x       = antimeridianClipX(extrudedPos, projectionVector[uboIndex]),
-#endif
-        .width2       = float2(outset, inset),
-        .normal       = half2(v_normal),
-        .gamma_scale  = half(extrude_length_without_perspective / extrude_length_with_perspective),
-        .uv           = v_uv,
-
-#if !defined(HAS_UNIFORM_u_blur)
-        .blur         = half(blur),
-#endif
-#if !defined(HAS_UNIFORM_u_opacity)
-        .opacity      = half(opacity),
-#endif
-    };
-}
-
-half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
-#if defined(PROJECTION_GLOBE)
-    if (clippedAtAntimeridian(in.tile_x)) {
-        discard_fragment();
-    }
-#endif
-
-#if defined(HAS_UNIFORM_u_blur)
-    const float blur = props.blur;
-#else
-    const float blur = float(in.blur);
-#endif
-#if defined(HAS_UNIFORM_u_opacity)
-    const float opacity = props.opacity;
-#else
-    const float opacity = float(in.opacity);
-#endif
-
-    // Calculate the distance of the pixel from the line in pixels.
-    const float dist = length(in.normal) * in.width2.x;
-
-    // Calculate the antialiasing fade factor. This is either when fading in the
-    // line in case of an offset line (v_width2.y) or when fading out (v_width2.x)
-    const float blur2 = (blur + 1.0 / paintParams.pixel_ratio) * in.gamma_scale;
-    const float alpha = clamp(min(dist - (in.width2.y - blur2), in.width2.x - dist) / blur2, 0.0, 1.0);
-
-    const float4 color = image.sample(image_sampler, in.uv);
-
-    return half4(mln_fog(float4(color * (alpha * opacity)), in.position.w, paintParams));
-}
-",
-    ),
-    fast_math: true,
-};
-
 pub(crate) const LINE_PATTERN: MslSource = MslSource {
     vertex_main_function: r"vertexMain",
     fragment_main_function: r"fragmentMain",
@@ -546,7 +266,9 @@ struct FragmentStage {
     float2 tex_b;
     half gamma_scale;
 
-#if !defined(HAS_UNIFORM_u_color)
+#if defined(LINE_GRADIENT)
+    float2 uv;
+#elif !defined(HAS_UNIFORM_u_color)
     float4 color;
 #endif
 #if !defined(HAS_UNIFORM_u_blur)
@@ -624,7 +346,10 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
         .tex_a        = float2(linesofar * patternscale_a.x / floorwidth, v_normal.y * patternscale_a.y + tex_y_a),
         .tex_b        = float2(linesofar * patternscale_b.x / floorwidth, v_normal.y * patternscale_b.y + tex_y_b),
 
-#if !defined(HAS_UNIFORM_u_color)
+#if defined(LINE_GRADIENT)
+        // Along the row of the tile's color ramp that covers the clipped line.
+        .uv           = float2(vertx.progress.x, (vertx.progress.y + 0.5) / drawable.ramp_height),
+#elif !defined(HAS_UNIFORM_u_color)
         .color        = unpack_mix_color(vertx.color, drawable.color_t),
 #endif
 #if !defined(HAS_UNIFORM_u_blur)
@@ -652,7 +377,9 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
 
     device const LineSDFTilePropsUBO& tileProps = tilePropsVector[uboIndex];
 
-#if defined(HAS_UNIFORM_u_color)
+#if defined(LINE_GRADIENT)
+    const float4 color = color_ramp.sample(color_ramp_sampler, in.uv);
+#elif defined(HAS_UNIFORM_u_color)
     const auto color     = props.color;
 #else
     const float4 color = in.color;
@@ -683,8 +410,15 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
     // line in case of an offset line (`v_width2.y`) or when fading out (`v_width2.x`)
     const float blur2 = (blur + 1.0 / paintParams.pixel_ratio) * in.gamma_scale;
 
-    const float sdfdist_a = image.sample(image_sampler, in.tex_a).r;
-    const float sdfdist_b = image.sample(image_sampler, in.tex_b).r;
+    // A crossfade at 0 or 1 shows one pattern, so skip the other.
+    float sdfdist_a = 0.0;
+    if (tileProps.mix < 1.0) {
+        sdfdist_a = image.sample(image_sampler, in.tex_a).r;
+    }
+    float sdfdist_b = 0.0;
+    if (tileProps.mix > 0.0) {
+        sdfdist_b = image.sample(image_sampler, in.tex_b).r;
+    }
     const float sdfdist = mix(sdfdist_a, sdfdist_b, tileProps.mix);
 #if defined(HAS_UNIFORM_u_dasharray)
     const float sdfgamma = tileProps.sdfgamma;
@@ -717,7 +451,9 @@ struct FragmentStage {
     float2 normal;
     half gamma_scale;
 
-#if !defined(HAS_UNIFORM_u_color)
+#if defined(LINE_GRADIENT)
+    float2 uv;
+#elif !defined(HAS_UNIFORM_u_color)
     float4 color;
 #endif
 #if !defined(HAS_UNIFORM_u_blur)
@@ -766,7 +502,10 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
         .normal      = v_normal,
         .gamma_scale = half(extrude_length_without_perspective / extrude_length_with_perspective),
 
-#if !defined(HAS_UNIFORM_u_color)
+#if defined(LINE_GRADIENT)
+        // Along the row of the tile's color ramp that covers the clipped line.
+        .uv          = float2(vertx.progress.x, (vertx.progress.y + 0.5) / drawable.ramp_height),
+#elif !defined(HAS_UNIFORM_u_color)
         .color       = unpack_mix_color(vertx.color,   drawable.color_t),
 #endif
 #if !defined(HAS_UNIFORM_u_blur)
@@ -785,7 +524,9 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
     }
 #endif
 
-#if defined(HAS_UNIFORM_u_color)
+#if defined(LINE_GRADIENT)
+    const float4 color = color_ramp.sample(color_ramp_sampler, in.uv);
+#elif defined(HAS_UNIFORM_u_color)
     const auto color     = props.color;
 #else
     const float4 color = in.color;
