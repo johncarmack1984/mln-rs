@@ -20,6 +20,7 @@ use mln_style::types::Rotation;
 use super::convert::{to_color, to_lat_lng};
 use crate::layer::dynamic::{DynamicLayerConfig, DynamicLayerHandler, DynamicLayerType};
 use crate::layer::render_layer::{GroundDepth, OnTerrain};
+use crate::plugin::program::intern_str;
 use crate::source::render_source::TileOrder;
 
 // Schema validation & layer type builder
@@ -151,10 +152,6 @@ pub(super) struct ValidatedProperty {
     pub(super) resource: Option<ResourceSpec>,
 }
 
-pub(super) fn leak_str(s: String) -> &'static str {
-    Box::leak(s.into_boxed_str())
-}
-
 /// A validated [`mln_plugin::LayerDesc`] ready to build a [`DynamicLayerType`].
 pub struct ValidatedLayerDesc {
     name: String,
@@ -194,7 +191,7 @@ impl ValidatedLayerDesc {
                     scope: p.scope,
                     data_driven: p.data_driven,
                     default,
-                    attribute: p.attribute.map(leak_str),
+                    attribute: p.attribute.map(intern_str),
                     paint_lays_out: p.paint_lays_out,
                     resource: p.resource,
                     transitions: p.transitions,

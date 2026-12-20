@@ -2,7 +2,7 @@
 //! `mln_plugin::ProgramDesc`.
 
 use std::any::Any;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use mln_gfx::gfx_types::AttributeDataType;
 use mln_gfx::shaders::bindings::{
@@ -23,6 +23,7 @@ use mln_plugin::{
     Variants as PluginVariants,
 };
 use mln_style::hash::{HashMap, HashSet};
+use parking_lot::Mutex;
 
 const _: () = assert!(mln_plugin::MAX_TEXTURES == MAX_TEXTURES);
 
@@ -317,6 +318,19 @@ fn validate_attributes(
     Ok(out)
 }
 
+static INTERNED_STRS: LazyLock<Mutex<HashSet<&'static str>>> = LazyLock::new(|| Mutex::new(HashSet::default()));
+static INTERNED_PROGRAMS: Mutex<Vec<&'static Program>> = Mutex::new(Vec::new());
+
+pub(in crate::plugin) fn intern_str(s: String) -> &'static str {
+    let mut interned = INTERNED_STRS.lock();
+    if let Some(&existing) = interned.get(s.as_str()) {
+        return existing;
+    }
+    let leaked: &'static str = Box::leak(s.into_boxed_str());
+    interned.insert(leaked);
+    leaked
+}
+
 fn leak_str(s: String) -> &'static str {
     Box::leak(s.into_boxed_str())
 }
@@ -330,14 +344,141 @@ fn leak_variants(v: ValidatedVariants) -> Variants {
         ValidatedVariants::All => Variants::All,
         ValidatedVariants::Standing => Variants::Standing,
         ValidatedVariants::PerVertex => Variants::PerVertex,
-        ValidatedVariants::Defined(s) => Variants::Defined(leak_str(s)),
+        ValidatedVariants::Defined(s) => Variants::Defined(intern_str(s)),
     }
 }
 
 fn leak_block(b: ValidatedBlock) -> &'static Block {
     let members: Vec<Member> =
-        b.members.into_iter().map(|m| Member { name: leak_str(m.name), ty: m.ty, offset: m.offset }).collect();
-    Box::leak(Box::new(Block { name: leak_str(b.name), size: b.size, members: leak_slice(members) }))
+        b.members.into_iter().map(|m| Member { name: intern_str(m.name), ty: m.ty, offset: m.offset }).collect();
+    Box::leak(Box::new(Block { name: intern_str(b.name), size: b.size, members: leak_slice(members) }))
+}
+
+fn variants_match(a: Variants, b: &ValidatedVariants) -> bool {
+    match (a, b) {
+        (Variants::All, ValidatedVariants::All)
+        | (Variants::Standing, ValidatedVariants::Standing)
+        | (Variants::PerVertex, ValidatedVariants::PerVertex) => true,
+        (Variants::Defined(a), ValidatedVariants::Defined(b)) => a == b,
+        _ => false,
+    }
+}
+
+fn block_matches(a: &Block, b: &ValidatedBlock) -> bool {
+    a.name == b.name
+        && a.size == b.size
+        && a.members.len() == b.members.len()
+        && a.members.iter().zip(&b.members).all(|(m, vm)| m.name == vm.name && m.ty == vm.ty && m.offset == vm.offset)
+}
+
+fn buffer_kind_matches(a: BufferKind, b: &ValidatedBufferKind) -> bool {
+    match (a, b) {
+        (BufferKind::Uniform(a), ValidatedBufferKind::Uniform(b))
+        | (BufferKind::DrawUniform(a), ValidatedBufferKind::DrawUniform(b)) => block_matches(a, b),
+        (BufferKind::Storage { block: a, stride: sa }, ValidatedBufferKind::Storage { block: b, stride: sb }) => {
+            sa == *sb && block_matches(a, b)
+        }
+        (BufferKind::Vertices(a), ValidatedBufferKind::Vertices(b)) => a == *b,
+        _ => false,
+    }
+}
+
+fn sources_match(s: &Sources, desc: &ProgramDesc<'_>, source: Option<&'static GlslSource>) -> bool {
+    let wgsl_ok = match (s.wgsl, Sources::WGSL_ENABLED.then_some(desc.wgsl).flatten()) {
+        (Some(a), Some(b)) => {
+            a.vertex == (!b.vertex.is_empty()).then_some(b.vertex)
+                && a.fragment == (!b.fragment.is_empty()).then_some(b.fragment)
+                && a.prelude == (!b.prelude.is_empty()).then_some(b.prelude)
+        }
+        (None, None) => true,
+        _ => false,
+    };
+    let msl_ok = match (s.msl, Sources::MSL_ENABLED.then_some(desc.msl).flatten()) {
+        (Some(a), Some(b)) => {
+            a.vertex_main_function == b.vertex_main_function
+                && a.fragment_main_function == b.fragment_main_function
+                && a.source == b.source
+                && a.fast_math == b.fast_math
+        }
+        (None, None) => true,
+        _ => false,
+    };
+    let hlsl_ok = match (s.hlsl, Sources::HLSL_ENABLED.then_some(desc.hlsl).flatten()) {
+        (Some(a), Some(b)) => a.shared == b.shared && a.vertex == [b.vertex] && a.fragment == [b.fragment],
+        (None, None) => true,
+        _ => false,
+    };
+    let glsl_ok = match (s.glsl, Sources::GLSL_ENABLED.then_some(source).flatten()) {
+        (Some(a), Some(b)) => a.vertex == b.vertex && a.fragment == b.fragment,
+        (None, None) => true,
+        _ => false,
+    };
+    let spirv_ok = s.spirv == (source.is_none() && Sources::SPIRV_ENABLED).then_some(desc.spirv).flatten();
+    let glsl_es_ok = match (s.glsl_es, Sources::GLSL_ES_ENABLED.then_some(desc.glsl_es).flatten()) {
+        (Some(a), Some(b)) => {
+            a.vertex == b.vertex
+                && a.fragment == b.fragment
+                && a.declarations.highp_samplers == b.highp_samplers
+                && a.declarations.members.len() == b.member_precisions.len()
+                && a.declarations.members.iter().zip(b.member_precisions).all(|((blk, prec, names), mp)| {
+                    blk.name == mp.block_name && *prec == to_precision(mp.precision) && *names == mp.member_names
+                })
+                && a.declarations.attributes.len() == b.attribute_precisions.len()
+                && a.declarations
+                    .attributes
+                    .iter()
+                    .zip(b.attribute_precisions)
+                    .all(|((prec, names), ap)| *prec == to_precision(ap.precision) && *names == ap.attribute_names)
+        }
+        (None, None) => true,
+        _ => false,
+    };
+    wgsl_ok && msl_ok && hlsl_ok && glsl_ok && spirv_ok && glsl_es_ok
+}
+
+struct ValidatedProgram<'a> {
+    desc: &'a ProgramDesc<'a>,
+    paint_params: Option<Stages>,
+    projection: Projection,
+    buffers: &'a [ValidatedBuffer],
+    attributes: &'a [ValidatedAttribute],
+    instance_attributes: &'a [ValidatedAttribute],
+    textures: &'a [ValidatedTexture],
+    properties: &'a [String],
+    source: Option<&'static GlslSource>,
+}
+
+fn program_matches(p: &Program, v: &ValidatedProgram<'_>) -> bool {
+    let attrs_match = |a: &[Attribute], b: &[ValidatedAttribute]| {
+        a.len() == b.len()
+            && a.iter()
+                .zip(b)
+                .all(|(a, b)| a.name == b.name && a.format == b.format && variants_match(a.variants, &b.variants))
+    };
+    p.name == v.desc.name
+        && p.paint_params == v.paint_params
+        && p.projection == v.projection
+        && p.buffers.len() == v.buffers.len()
+        && p.buffers.iter().zip(v.buffers).all(|(a, b)| {
+            a.id == b.id
+                && a.name == b.name
+                && a.stages == b.stages
+                && variants_match(a.variants, &b.variants)
+                && buffer_kind_matches(a.kind, &b.kind)
+        })
+        && attrs_match(p.attributes, v.attributes)
+        && attrs_match(p.instance_attributes, v.instance_attributes)
+        && p.textures.len() == v.textures.len()
+        && p.textures.iter().zip(v.textures).all(|(a, b)| {
+            if b.name.is_empty() {
+                a.is_unused()
+            } else {
+                a.name == b.name && a.read == b.read && a.stages == b.stages && variants_match(a.variants, &b.variants)
+            }
+        })
+        && p.properties.len() == v.properties.len()
+        && p.properties.iter().zip(v.properties).all(|(a, b)| a.name == b)
+        && sources_match(&p.sources, v.desc, v.source)
 }
 
 /// Validates a [`ProgramDesc`] and leaks a static [`Program`] usable by the GPU
@@ -606,6 +747,24 @@ pub fn program_with_source(desc: &ProgramDesc<'_>, source: Option<&'static GlslS
         }
     }
 
+    // Reuse an identical already-interned static `Program` so re-registering
+    // the same plugin does not accumulate leaked memory.
+    let validated = ValidatedProgram {
+        desc,
+        paint_params,
+        projection,
+        buffers: &buffers,
+        attributes: &attributes,
+        instance_attributes: &instance_attributes,
+        textures: &textures,
+        properties: &properties,
+        source,
+    };
+    let mut interned = INTERNED_PROGRAMS.lock();
+    if let Some(&existing) = interned.iter().find(|p| program_matches(p, &validated)) {
+        return Ok(existing);
+    }
+
     // Leak the validated static `Program`.
     let mut block_cache: HashMap<String, &'static Block> = HashMap::default();
     let mut leak_cached_block = |block: ValidatedBlock| -> &'static Block {
@@ -631,7 +790,7 @@ pub fn program_with_source(desc: &ProgramDesc<'_>, source: Option<&'static GlslS
             };
             ProgramBuffer {
                 id: b.id,
-                name: leak_str(b.name),
+                name: intern_str(b.name),
                 kind,
                 stages: b.stages,
                 variants: leak_variants(b.variants),
@@ -641,12 +800,12 @@ pub fn program_with_source(desc: &ProgramDesc<'_>, source: Option<&'static GlslS
 
     let leaked_attrs: Vec<Attribute> = attributes
         .into_iter()
-        .map(|a| Attribute { name: leak_str(a.name), format: a.format, variants: leak_variants(a.variants) })
+        .map(|a| Attribute { name: intern_str(a.name), format: a.format, variants: leak_variants(a.variants) })
         .collect();
 
     let leaked_inst_attrs: Vec<Attribute> = instance_attributes
         .into_iter()
-        .map(|a| Attribute { name: leak_str(a.name), format: a.format, variants: leak_variants(a.variants) })
+        .map(|a| Attribute { name: intern_str(a.name), format: a.format, variants: leak_variants(a.variants) })
         .collect();
 
     let leaked_textures: Vec<ProgramTexture> = textures
@@ -656,7 +815,7 @@ pub fn program_with_source(desc: &ProgramDesc<'_>, source: Option<&'static GlslS
                 ProgramTexture::UNUSED
             } else {
                 ProgramTexture {
-                    name: leak_str(t.name),
+                    name: intern_str(t.name),
                     read: t.read,
                     stages: t.stages,
                     variants: leak_variants(t.variants),
@@ -665,7 +824,7 @@ pub fn program_with_source(desc: &ProgramDesc<'_>, source: Option<&'static GlslS
         })
         .collect();
 
-    let leaked_props: Vec<Property> = properties.into_iter().map(|p| Property { name: leak_str(p) }).collect();
+    let leaked_props: Vec<Property> = properties.into_iter().map(|p| Property { name: intern_str(p) }).collect();
 
     let mut sources = Sources::NONE;
     if Sources::WGSL_ENABLED
@@ -713,7 +872,7 @@ pub fn program_with_source(desc: &ProgramDesc<'_>, source: Option<&'static GlslS
             .iter()
             .filter_map(|mp| {
                 let block = *block_cache.get(mp.block_name)?;
-                let names: Vec<&'static str> = mp.member_names.iter().map(|s| leak_str((*s).to_owned())).collect();
+                let names: Vec<&'static str> = mp.member_names.iter().map(|s| intern_str((*s).to_owned())).collect();
                 Some((block, to_precision(mp.precision), leak_slice(names)))
             })
             .collect();
@@ -721,11 +880,11 @@ pub fn program_with_source(desc: &ProgramDesc<'_>, source: Option<&'static GlslS
             .attribute_precisions
             .iter()
             .map(|ap| {
-                let names: Vec<&'static str> = ap.attribute_names.iter().map(|s| leak_str((*s).to_owned())).collect();
+                let names: Vec<&'static str> = ap.attribute_names.iter().map(|s| intern_str((*s).to_owned())).collect();
                 (to_precision(ap.precision), leak_slice(names))
             })
             .collect();
-        let highp_samplers: Vec<&'static str> = es.highp_samplers.iter().map(|s| leak_str((*s).to_owned())).collect();
+        let highp_samplers: Vec<&'static str> = es.highp_samplers.iter().map(|s| intern_str((*s).to_owned())).collect();
         let declarations: &'static GlslEsDeclarations = Box::leak(Box::new(GlslEsDeclarations {
             members: leak_slice(members),
             attributes: leak_slice(attributes),
@@ -739,8 +898,8 @@ pub fn program_with_source(desc: &ProgramDesc<'_>, source: Option<&'static GlslS
         sources = sources.glsl_es(leaked);
     }
 
-    Ok(Box::leak(Box::new(Program {
-        name: leak_str(desc.name.to_owned()),
+    let program: &'static Program = Box::leak(Box::new(Program {
+        name: intern_str(desc.name.to_owned()),
         buffers: leak_slice(leaked_buffers),
         paint_params,
         projection,
@@ -751,7 +910,9 @@ pub fn program_with_source(desc: &ProgramDesc<'_>, source: Option<&'static GlslS
         properties: leak_slice(leaked_props),
         defines: &[],
         sources,
-    })))
+    }));
+    interned.push(program);
+    Ok(program)
 }
 
 /// Creates a handle for a validated plugin program.
@@ -886,5 +1047,25 @@ mod tests {
             highp_samplers: &["u_missing_tex"],
         });
         assert!(create_program_static(&desc).is_err());
+    }
+
+    #[test]
+    fn identical_programs_and_strings_are_interned() {
+        let mut first = empty_program();
+        first.name = "intern_test_program";
+        first.wgsl = Some(PluginWgslSource { vertex: "fn vs() {}", fragment: "fn fs() {}", prelude: "" });
+
+        let a = create_program_static(&first).expect("valid program");
+        let b = create_program_static(&first).expect("interned program");
+        assert!(std::ptr::eq(a, b));
+
+        let mut different = first;
+        different.name = "intern_test_program_other";
+        let c = create_program_static(&different).expect("distinct program");
+        assert!(!std::ptr::eq(a, c));
+
+        let s1 = intern_str("intern_test_attr".to_owned());
+        let s2 = intern_str("intern_test_attr".to_owned());
+        assert!(std::ptr::eq(s1, s2));
     }
 }
