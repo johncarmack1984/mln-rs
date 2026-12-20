@@ -92,12 +92,11 @@ use mln_gfx::{AttributeDataType, ColorMode, CullFaceMode, DepthMaskType, DrawMod
 use mln_style::color::Color;
 use mln_style::constants::TILE_SIZE_D;
 use mln_style::expression::Dependency;
-use mln_style::interpolate::NO_NUMBER;
 use mln_style::layers::FillExtrusion;
 use mln_style::layers::fill_extrusion_layer_properties::FillExtrusionPaintProperties;
 use mln_style::property::stage::PossiblyEvaluated;
 use mln_style::property::value::PropertyValue;
-use mln_style::types::{FillExtrusionRoofShapeType, LayerBlendType, TranslateAnchorType};
+use mln_style::types::{FillExtrusionRoofShapeType, LayerBlendType, RoofDirection, TranslateAnchorType};
 
 use crate::layers::atlas_binding::AtlasBinding;
 use crate::layers::fill_extrusion::bucket::{
@@ -1105,9 +1104,9 @@ impl Layer for RenderFillExtrusionLayer {
             PropertyValue::Expression(shape) => shape.evaluate(&layout_context, FillExtrusionRoofShapeType::Flat),
         };
         let direction = match &layout.fill_extrusion_roof_direction {
-            PropertyValue::Undefined => NO_NUMBER,
+            PropertyValue::Undefined => RoofDirection::Undefined,
             PropertyValue::Constant(direction) => *direction,
-            PropertyValue::Expression(direction) => direction.evaluate(&layout_context, NO_NUMBER),
+            PropertyValue::Expression(direction) => direction.evaluate(&layout_context, RoofDirection::Undefined),
         };
         let roof = RoofStyle { shape, direction, world: region.view.world() };
         let whole = roof.footprints(feature);

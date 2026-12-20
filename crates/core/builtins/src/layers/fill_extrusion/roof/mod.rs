@@ -115,15 +115,24 @@ pub(crate) fn default_pitch(shape: FillExtrusionRoofShapeType) -> f64 {
     }
 }
 
-/// The roof of `shape` over `polygon`, an outer ring and its holes, whose
-/// main slope faces the tile-space unit vector `facing`, or without one,
-/// away from the polygon's long axis: built in `tessellator`'s scratch,
+/// The roof's direction in tile space. A bearing becomes the unit
+/// vector the main slope faces at this polygon.
+#[derive(Clone, Copy)]
+pub(super) enum Direction {
+    Automatic,
+    Along,
+    Across,
+    Facing(DVec2),
+}
+
+/// The roof of `shape` over `polygon`, an outer ring and its holes,
+/// built in `tessellator`'s scratch,
 /// which keeps it until the next. `None` for a flat roof, and for a polygon
 /// that a roof can't be laid out over, which is flat too.
-pub(crate) fn build<'t>(
+pub(super) fn build<'t>(
     polygon: &[Vec<Point<i16>>],
     shape: FillExtrusionRoofShapeType,
-    facing: Option<DVec2>,
+    direction: Direction,
     tessellator: &'t mut Tessellator,
 ) -> Option<&'t Roof> {
     if shape == FillExtrusionRoofShapeType::Flat {
@@ -131,7 +140,7 @@ pub(crate) fn build<'t>(
     }
     // The scratch is the tessellator's, which triangulates the roof too.
     let mut scratch = std::mem::take(&mut tessellator.roof);
-    let built = scratch.build(polygon, shape, facing, tessellator);
+    let built = scratch.build(polygon, shape, direction, tessellator);
     tessellator.roof = scratch;
     built.then_some(&tessellator.roof.roof)
 }
@@ -190,7 +199,7 @@ impl RoofScratch {
         &mut self,
         polygon: &[Vec<Point<i16>>],
         shape: FillExtrusionRoofShapeType,
-        facing: Option<DVec2>,
+        direction: Direction,
         tessellator: &mut Tessellator,
     ) -> bool {
         let RoofScratch { roof, points, ring_ends, face, work } = self;
@@ -219,7 +228,7 @@ impl RoofScratch {
         let gabled = matches!(shape, FillExtrusionRoofShapeType::Gabled | FillExtrusionRoofShapeType::Gambrel);
         let skeletal = match shape {
             FillExtrusionRoofShapeType::Hipped | FillExtrusionRoofShapeType::Mansard => true,
-            _ => gabled && facing.is_none(),
+            _ => gabled && matches!(direction, Direction::Automatic),
         };
         let framed = skeletal && if gabled { footprint.fills_frame(work) } else { footprint.is_rectangle(work) };
         let mut attempt = |build: &mut dyn FnMut(&mut Surface<'_>, &mut Work) -> bool| {
@@ -227,19 +236,19 @@ impl RoofScratch {
             let mut surface = Surface { origin, roof: &mut *roof, face: &mut *face };
             build(&mut surface, work) && !roof.triangles.is_empty() && roof.run > 0.0
         };
-        let (along_outline, facing) = match shape {
+        let (along_outline, direction) = match shape {
             _ if skeletal => {
                 let skeleton = !framed
                     && attempt(&mut |surface, work| skeleton::build(&footprint, shape, surface, work, tessellator));
-                (skeleton, None)
+                (skeleton, Direction::Automatic)
             }
             FillExtrusionRoofShapeType::Pyramidal | FillExtrusionRoofShapeType::Dome => {
-                (attempt(&mut |surface, work| radial::build(&footprint, shape, surface, work)), None)
+                (attempt(&mut |surface, work| radial::build(&footprint, shape, surface, work)), Direction::Automatic)
             }
-            _ => (false, facing),
+            _ => (false, direction),
         };
         along_outline
-            || attempt(&mut |surface, work| planes::build(&footprint, shape, facing, surface, work, tessellator))
+            || attempt(&mut |surface, work| planes::build(&footprint, shape, direction, surface, work, tessellator))
     }
 }
 
@@ -279,7 +288,9 @@ impl Footprint<'_> {
         if self.ring_ends.len() != 1 {
             return false;
         }
-        let Some(frame) = Frame::of(outer, None, &mut work.hull, &mut work.sorted) else { return false };
+        let Some(frame) = Frame::of(outer, Direction::Automatic, &mut work.hull, &mut work.sorted) else {
+            return false;
+        };
         let area = (0..outer.len()).map(|i| outer[i].perp_dot(outer[(i + 1) % outer.len()])).sum::<f64>().abs() / 2.0;
         area >= FILLS_FRAME * 4.0 * frame.half_u * frame.half_v
     }
@@ -296,7 +307,9 @@ impl Footprint<'_> {
         if outer.len() != 4 {
             return false;
         }
-        let Some(frame) = Frame::of(&outer, None, &mut work.hull, &mut work.sorted) else { return false };
+        let Some(frame) = Frame::of(&outer, Direction::Automatic, &mut work.hull, &mut work.sorted) else {
+            return false;
+        };
         // Each corner at a corner of the frame of its own.
         let mut corners = 0u8;
         for &point in &outer {

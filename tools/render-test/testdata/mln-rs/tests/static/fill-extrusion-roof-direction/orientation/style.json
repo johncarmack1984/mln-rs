@@ -1,0 +1,153 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 384,
+      "height": 210,
+      "description": "Gabled roofs on identical east-west footprints. From left to right the ridges run along the long axis, across it and at a numeric bearing."
+    }
+  },
+  "sources": {
+    "geojson": {
+      "type": "geojson",
+      "data": {
+        "type": "FeatureCollection",
+        "features": [
+          {
+            "type": "Feature",
+            "properties": {
+              "direction": "along"
+            },
+            "geometry": {
+              "type": "Polygon",
+              "coordinates": [
+                [
+                  [
+                    -0.000305,
+                    -4.2e-05
+                  ],
+                  [
+                    -0.000135,
+                    -4.2e-05
+                  ],
+                  [
+                    -0.000135,
+                    4.2e-05
+                  ],
+                  [
+                    -0.000305,
+                    4.2e-05
+                  ],
+                  [
+                    -0.000305,
+                    -4.2e-05
+                  ]
+                ]
+              ]
+            }
+          },
+          {
+            "type": "Feature",
+            "properties": {
+              "direction": "across"
+            },
+            "geometry": {
+              "type": "Polygon",
+              "coordinates": [
+                [
+                  [
+                    -8.5e-05,
+                    -4.2e-05
+                  ],
+                  [
+                    8.5e-05,
+                    -4.2e-05
+                  ],
+                  [
+                    8.5e-05,
+                    4.2e-05
+                  ],
+                  [
+                    -8.5e-05,
+                    4.2e-05
+                  ],
+                  [
+                    -8.5e-05,
+                    -4.2e-05
+                  ]
+                ]
+              ]
+            }
+          },
+          {
+            "type": "Feature",
+            "properties": {
+              "direction": 45
+            },
+            "geometry": {
+              "type": "Polygon",
+              "coordinates": [
+                [
+                  [
+                    0.000135,
+                    -4.2e-05
+                  ],
+                  [
+                    0.000305,
+                    -4.2e-05
+                  ],
+                  [
+                    0.000305,
+                    4.2e-05
+                  ],
+                  [
+                    0.000135,
+                    4.2e-05
+                  ],
+                  [
+                    0.000135,
+                    -4.2e-05
+                  ]
+                ]
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "center": [
+    0,
+    5e-05
+  ],
+  "zoom": 18,
+  "pitch": 50,
+  "bearing": -20,
+  "layers": [
+    {
+      "id": "background",
+      "type": "background",
+      "paint": {
+        "background-color": "#e8e4dc"
+      }
+    },
+    {
+      "id": "extrusion",
+      "type": "fill-extrusion",
+      "source": "geojson",
+      "paint": {
+        "fill-extrusion-height": 12,
+        "fill-extrusion-color": "#d9cfc0",
+        "fill-extrusion-roof-color": "#b4533a",
+        "fill-extrusion-roof-height": 5
+      },
+      "layout": {
+        "fill-extrusion-roof-shape": "gabled",
+        "fill-extrusion-roof-direction": [
+          "get",
+          "direction"
+        ]
+      }
+    }
+  ]
+}

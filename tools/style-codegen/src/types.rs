@@ -97,6 +97,9 @@ struct TypeQuery<'a> {
 
 fn evaluated_type_of(q: &TypeQuery<'_>) -> EvaluatedType {
     let name = q.name;
+    if name == "fill-extrusion-roof-direction" {
+        return EvaluatedType::Enum("RoofDirection".into());
+    }
     if name.contains("text-variable-anchor-offset") {
         return EvaluatedType::VariableAnchorOffsetCollection;
     }

@@ -43,6 +43,59 @@ fn set_property(style: &mut Style, layer_id: &str, name: &str, json: &str) {
 }
 
 #[test]
+fn roof_orientation_requires_opt_in_for_literals_and_feature_values() {
+    use crate::expression::EvaluationContext;
+    use crate::feature::Value;
+    use crate::layers::FillExtrusion;
+    use crate::tests::util::{StubGeometryTileFeature, property_map, style_of};
+    use crate::types::RoofDirection;
+
+    const NAME: &str = "fill-extrusion-roof-direction";
+    let roofs = |registry| {
+        let mut style = Style::new(registry);
+        style.add_source_json("points", EMPTY_GEOJSON_SOURCE);
+        style.add_layer_json(r#"{"id":"roofs","type":"fill-extrusion","source":"points"}"#, None).unwrap();
+        style
+    };
+    let direction = |style: &mut Style, value| {
+        set_property(style, "roofs", NAME, r#"["get","orientation"]"#);
+        let feature = StubGeometryTileFeature::new(property_map(&[("orientation", value)]));
+        let layout = &style_of::<FillExtrusion>(style.layer("roofs").unwrap()).layout;
+        layout
+            .fill_extrusion_roof_direction
+            .as_expression()
+            .unwrap()
+            .evaluate(&EvaluationContext::from_feature(Some(&feature)), RoofDirection::Undefined)
+    };
+    let mut standard = roofs(StyleRegistry::with_builtins());
+    set_property(&mut standard, "roofs", NAME, "90");
+    assert_fails(
+        standard.set_layer_property_json("roofs", NAME, r#""across""#),
+        ErrorKind::InvalidArgument,
+        "experimental",
+    );
+    assert_eq!(property(&standard, "roofs", NAME).as_deref(), Some("90.0"));
+    assert_eq!(direction(&mut standard, Value::String("across".into())), RoofDirection::Undefined);
+    assert_eq!(direction(&mut standard, Value::Double(90.0)), RoofDirection::Bearing(90.0));
+
+    let mut experimental = roofs(StyleRegistry::experimental_builtins());
+    for json in [r#""along""#, r#""across""#] {
+        set_property(&mut experimental, "roofs", NAME, json);
+        assert_eq!(property(&experimental, "roofs", NAME).as_deref(), Some(json));
+    }
+    assert_fails(
+        experimental.set_layer_property_json("roofs", NAME, r#""sideways""#),
+        ErrorKind::InvalidArgument,
+        NAME,
+    );
+    assert_eq!(direction(&mut experimental, Value::String("across".into())), RoofDirection::Across);
+    assert_eq!(direction(&mut experimental, Value::Double(90.0)), RoofDirection::Bearing(90.0));
+    assert_eq!(direction(&mut experimental, Value::String("sideways".into())), RoofDirection::Undefined);
+    set_property(&mut experimental, "roofs", NAME, "null");
+    assert_eq!(property(&experimental, "roofs", NAME), None);
+}
+
+#[test]
 fn collision_groups_are_skipped_on_load_and_refused_on_edit_by_default() {
     const GROUPS: &str = "org.maplibre:symbol-collision-groups";
     let layer = r#"{"id":"labels","type":"symbol","source":"points","layout":{

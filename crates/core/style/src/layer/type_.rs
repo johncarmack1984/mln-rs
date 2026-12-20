@@ -734,6 +734,32 @@ impl<T: StyleLayerType> ErasedStyleLayerType for LayerTypeEntry<T> {
     }
 }
 
+/// Parses an opted-in roof direction using the same property metadata
+/// and copy-on-write storage as an ordinary layer edit.
+pub(super) fn set_roof_direction(
+    style: &mut Arc<dyn ErasedLayerStyle>,
+    name: &str,
+    scope: Option<PropertyScope>,
+    value: &Convertible<'_>,
+    functions: &Arc<Functions>,
+) -> Option<Result<(), crate::conversion::Error>> {
+    use crate::layers::FillExtrusion;
+    use crate::types::RoofDirection;
+
+    let mut slot = ErasedSlot::<FillExtrusion>(style, PhantomData);
+    let current = slot.get()?;
+    let table = LayerStyle::<FillExtrusion>::TABLE;
+    let info = table.info(table.find(name, scope)?);
+    let direction = match RoofDirection::parse_experimental(value, info, functions) {
+        Ok(direction) => direction,
+        Err(error) => return Some(Err(error)),
+    };
+    if direction != current.layout.fill_extrusion_roof_direction {
+        slot.make_mut()?.layout.fill_extrusion_roof_direction = direction;
+    }
+    Some(Ok(()))
+}
+
 /// An erased style that is a `LayerStyle<T>`, as the slot that property
 /// changes copy and change it in.
 struct ErasedSlot<'a, T>(&'a mut Arc<dyn ErasedLayerStyle>, PhantomData<fn() -> T>);

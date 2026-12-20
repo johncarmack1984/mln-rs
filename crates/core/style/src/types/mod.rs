@@ -7,6 +7,7 @@ mod enums;
 mod number_array;
 mod position;
 mod projection_definition;
+mod roof_direction;
 mod rotation;
 mod variable_anchor_offset_collection;
 
@@ -19,5 +20,6 @@ pub(crate) use projection_definition::{
     is_interpolable_projection_name, is_namespaced_projection_name, is_plain_only_projection_name,
     is_valid_projection_name,
 };
+pub use roof_direction::RoofDirection;
 pub use rotation::Rotation;
 pub use variable_anchor_offset_collection::{AnchorOffsetPair, VariableAnchorOffsetCollection};

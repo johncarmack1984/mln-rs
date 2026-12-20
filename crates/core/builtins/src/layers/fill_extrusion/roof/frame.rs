@@ -3,6 +3,8 @@
 
 use glam::DVec2;
 
+use super::Direction;
+
 /// The smallest extent of a frame that a roof is laid out in, in tile units.
 const MIN_HALF_EXTENT: f64 = 1e-6;
 
@@ -21,21 +23,22 @@ pub(crate) struct Frame {
 
 impl Frame {
     /// The frame of the polygon whose outer ring is `points`: the rectangle
-    /// around it whose main slope faces the unit vector `facing`, or without
-    /// one, the smallest rectangle around it, its ridge along the longer
-    /// side. `None` for points without an area. `hull` and `sorted` are
-    /// vectors to work it out in.
+    /// around it with the given bearing, or the smallest rectangle around
+    /// it, its ridge along the longer side unless directed across it.
+    /// `None` for points without an area. `hull` and `sorted` are scratch vectors.
     pub(crate) fn of(
         points: &[DVec2],
-        facing: Option<DVec2>,
+        direction: Direction,
         hull: &mut Vec<DVec2>,
         sorted: &mut Vec<DVec2>,
     ) -> Option<Frame> {
-        let u = if let Some(v) = facing {
-            DVec2::new(v.y, -v.x)
-        } else {
-            convex_hull(points, hull, sorted);
-            longest_axis(hull)?
+        let u = match direction {
+            Direction::Facing(v) => DVec2::new(v.y, -v.x),
+            Direction::Automatic | Direction::Along | Direction::Across => {
+                convex_hull(points, hull, sorted);
+                let axis = longest_axis(hull)?;
+                if matches!(direction, Direction::Across) { axis.perp() } else { axis }
+            }
         };
         let v = u.perp();
         let (mut min, mut max) = (DVec2::INFINITY, DVec2::NEG_INFINITY);
@@ -155,10 +158,10 @@ fn longest_axis(hull: &[DVec2]) -> Option<DVec2> {
 mod tests {
     use glam::DVec2;
 
-    use super::Frame;
+    use super::{Direction, Frame};
 
     fn frame(points: &[DVec2], facing: Option<DVec2>) -> Option<Frame> {
-        Frame::of(points, facing, &mut Vec::new(), &mut Vec::new())
+        Frame::of(points, facing.map_or(Direction::Automatic, Direction::Facing), &mut Vec::new(), &mut Vec::new())
     }
 
     fn points(points: &[(f64, f64)]) -> Vec<DVec2> {

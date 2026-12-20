@@ -52,3 +52,9 @@ properties. Adding a layer or setting a property explicitly returns an error.
   groups it belongs to. Symbols collide with those in any group they share.
   Omitting the property uses the default group. An empty list disables
   collisions.
+- `fill-extrusion-roof-direction` also accepts `"along"` or `"across"`,
+  including from a feature expression. Where the shape takes a direction, the
+  ridge follows the long or short side of the footprint's smallest enclosing
+  rectangle. Omitting the direction lets each wing of a gabled or gambrel roof
+  have its own ridge. A number still gives the downhill bearing in degrees
+  clockwise from north.

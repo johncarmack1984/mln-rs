@@ -7,7 +7,7 @@ use mln_style::types::FillExtrusionRoofShapeType::{
 };
 use rstest::rstest;
 
-use super::{Roof, build};
+use super::{Direction, Roof, build};
 use crate::layers::tessellator::Tessellator;
 
 const PITCHED: [FillExtrusionRoofShapeType; 10] =
@@ -28,7 +28,7 @@ fn l_shape() -> Vec<Point<i16>> {
 }
 
 fn roof(polygon: &[Vec<Point<i16>>], shape: FillExtrusionRoofShapeType, facing: Option<DVec2>) -> Option<Roof> {
-    build(polygon, shape, facing, &mut Tessellator::default()).cloned()
+    build(polygon, shape, facing.map_or(Direction::Automatic, Direction::Facing), &mut Tessellator::default()).cloned()
 }
 
 /// The vertices of `roof`'s outline, each with how far up the roof its wall

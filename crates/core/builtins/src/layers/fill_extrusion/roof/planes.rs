@@ -8,7 +8,7 @@ use mln_style::geometry::Point;
 use mln_style::types::FillExtrusionRoofShapeType;
 use smallvec::SmallVec;
 
-use super::{Footprint, Frame, Piece, Surface, Work, clip, crossing, local, snap};
+use super::{Direction, Footprint, Frame, Piece, Surface, Work, clip, crossing, local, snap};
 use crate::layers::tessellator::Tessellator;
 
 /// How far up a half-hipped roof its gable ends rise before they hip.
@@ -235,17 +235,17 @@ fn run(shape: FillExtrusionRoofShapeType, frame: &Frame) -> f64 {
 }
 
 /// Builds the roof of `shape` over `footprint`, laid out over its frame,
-/// whose main slope faces `facing` if any, into `surface`. `false` for a
+/// oriented by `direction`, into `surface`. `false` for a
 /// polygon without a frame.
 pub(super) fn build(
     footprint: &Footprint<'_>,
     shape: FillExtrusionRoofShapeType,
-    facing: Option<DVec2>,
+    direction: Direction,
     surface: &mut Surface<'_>,
     work: &mut Work,
     tessellator: &mut Tessellator,
 ) -> bool {
-    let Some(frame) = Frame::of(footprint.outer(), facing, &mut work.hull, &mut work.sorted) else {
+    let Some(frame) = Frame::of(footprint.outer(), direction, &mut work.hull, &mut work.sorted) else {
         return false;
     };
     let roof = Planes::new(shape, &frame);

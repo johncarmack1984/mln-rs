@@ -16,7 +16,6 @@ use mln_style::crs::WorldMapping;
 use mln_style::expression::{EvaluationContext, Image};
 use mln_style::feature::{GeometryCollection, GeometryCoordinates, GeometryTileFeature, classify_rings};
 use mln_style::geometry::{FeatureType, Point};
-use mln_style::interpolate::NO_NUMBER;
 use mln_style::layers::FillExtrusion;
 use mln_style::layers::fill_extrusion_layer::occludes_walls;
 use mln_style::layers::fill_extrusion_layer_properties::{FillExtrusionLayoutProperties, FillExtrusionPaintProperties};
@@ -24,7 +23,7 @@ use mln_style::property::evaluated::Evaluated;
 use mln_style::property::stage::PossiblyEvaluated;
 use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
 use mln_style::tile_id::CanonicalTileID;
-use mln_style::types::FillExtrusionRoofShapeType;
+use mln_style::types::{FillExtrusionRoofShapeType, RoofDirection};
 
 use super::elevation::{FillExtrusionColorBinder, add_elevation_colors};
 use super::rings::{is_boundary_edge, is_entirely_outside, round_polygon_corners};
@@ -107,9 +106,7 @@ impl FillExtrusionRoofVertex {
 #[derive(Clone, Copy)]
 pub(crate) struct RoofStyle<'a> {
     pub(crate) shape: FillExtrusionRoofShapeType,
-    /// The bearing that the main slope faces, in degrees clockwise from
-    /// north, or [`NO_NUMBER`] for the one the roof's frame gives it.
-    pub(crate) direction: f32,
+    pub(crate) direction: RoofDirection,
     /// The world the tile is of, which says where north is and how long a
     /// meter is.
     pub(crate) world: &'a WorldMapping,
@@ -117,8 +114,11 @@ pub(crate) struct RoofStyle<'a> {
 
 impl RoofStyle<'_> {
     /// A flat roof.
-    pub(crate) const FLAT: RoofStyle<'static> =
-        RoofStyle { shape: FillExtrusionRoofShapeType::Flat, direction: NO_NUMBER, world: &mln_style::crs::MERCATOR };
+    pub(crate) const FLAT: RoofStyle<'static> = RoofStyle {
+        shape: FillExtrusionRoofShapeType::Flat,
+        direction: RoofDirection::Undefined,
+        world: &mln_style::crs::MERCATOR,
+    };
 
     /// The polygons that the roofs of `feature` are laid out over, in place
     /// of the tile's parts of them: whole, if the roofs aren't flat and the
@@ -154,9 +154,16 @@ impl RoofStyle<'_> {
             .map_or((DVec2::X * per_meter, DVec2::NEG_Y * per_meter), |frame| {
                 (DVec2::from_array(frame.east), DVec2::from_array(frame.north))
             });
-        let facing = (self.direction > NO_NUMBER).then(|| f64::from(self.direction).to_radians().sin_cos());
-        let facing = facing.and_then(|(sin, cos)| (east * sin + north * cos).try_normalize());
-        let roof = roof::build(polygon, self.shape, facing, tessellator)?;
+        let direction = match self.direction {
+            RoofDirection::Undefined => roof::Direction::Automatic,
+            RoofDirection::Along => roof::Direction::Along,
+            RoofDirection::Across => roof::Direction::Across,
+            RoofDirection::Bearing(degrees) => {
+                let (sin, cos) = f64::from(degrees).to_radians().sin_cos();
+                (east * sin + north * cos).try_normalize().map_or(roof::Direction::Automatic, roof::Direction::Facing)
+            }
+        };
+        let roof = roof::build(polygon, self.shape, direction, tessellator)?;
         // The roof's triangles index its outline's vertices and its own in
         // one segment: a roof spread over several would draw from copies of
         // them, and a copy of an outline vertex draws a wall.

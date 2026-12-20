@@ -4,17 +4,13 @@
 use crate::color::Color;
 use crate::expression::Image;
 use crate::property::stage::{PropertySet, Stage, Transitionable, Unevaluated};
-use crate::types::{FillExtrusionRoofShapeType, TranslateAnchorType};
+use crate::types::{FillExtrusionRoofShapeType, RoofDirection, TranslateAnchorType};
 /// The layout properties of a fill-extrusion layer.
 #[derive(Clone, Debug, Default, PartialEq, PropertySet)]
 #[property_set(layout, crate = crate)]
 pub struct FillExtrusionLayoutProperties<S: Stage = Unevaluated> {
-    #[property(
-        data_driven,
-        interpolated = false,
-        default = crate::interpolate::NO_NUMBER
-    )]
-    pub fill_extrusion_roof_direction: S::Of<f32>,
+    #[property(data_driven, default = RoofDirection::Undefined)]
+    pub fill_extrusion_roof_direction: S::Of<RoofDirection>,
     #[property(data_driven, default = FillExtrusionRoofShapeType::Flat)]
     pub fill_extrusion_roof_shape: S::Of<FillExtrusionRoofShapeType>,
     #[property(interpolated = false, default = 0.0_f32)]
