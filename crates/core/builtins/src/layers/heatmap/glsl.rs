@@ -20,10 +20,9 @@ macro_rules! heatmap_vertex {
         concat!(
             r#"
 
-// Effective "0" in the kernel density texture to adjust the kernel size to;
-// this empirically chosen number minimizes artifacts on overlapping kernels
-// for typical heatmap cases (assuming clustered source)
-const highp float ZERO = 1.0 / 255.0 / 16.0;
+// Overlapping points add up even in the tails. Keep the density at the
+// quad edge low enough to hide its square outline in dense clusters.
+const highp float ZERO = 1.0 / 255.0 / 128.0;
 
 // Gaussian kernel coefficient: 1 / sqrt(2 * PI)
 #define GAUSS_COEF 0.3989422804014327
@@ -225,7 +224,7 @@ MLN_LOC(1) out highp float v_kind;
 // How far a strip reaches from its segment, in standard deviations: to
 // where the segment's tail, at most peak * exp(-d^2 / 2) at distance d and
 // over d more past a boundary's line (the normal tail's bound), no longer
-// exceeds what a point kernel leaves out (1/16 of a color ramp step).
+// exceeds 1/16 of a color ramp step.
 // Solve d^2 = 2 ln(peak / (zero d)) with one fixed-point step.
 highp float stripReach(highp float peak, bool mills) {
     highp float zero = 1.0 / 255.0 / 16.0;

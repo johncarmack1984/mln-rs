@@ -4,10 +4,9 @@ use mln_gfx::shaders::source::HlslSource;
 const PACKED: &str = "float2 extrusion(VertexInput input) { return modulo(float2(input.a_pos), 2.0) * 2.0 - 1.0; }";
 
 const VERTEX: &str = r"
-// Effective '0' in the kernel density texture to adjust the kernel size to;
-// this empirically chosen number minimizes artifacts on overlapping kernels
-// for typical heatmap cases (assuming clustered source)
-static const float ZERO = 1.0 / 255.0 / 16.0;
+// Overlapping points add up even in the tails. Keep the density at the
+// quad edge low enough to hide its square outline in dense clusters.
+static const float ZERO = 1.0 / 255.0 / 128.0;
 
 // Gaussian kernel coefficient: 1 / sqrt(2 * PI)
 #define GAUSS_COEF 0.3989422804014327
@@ -189,7 +188,7 @@ struct Varyings {
 // How far a strip reaches from its segment, in standard deviations: to
 // where the segment's tail, at most peak * exp(-d^2 / 2) at distance d and
 // over d more past a boundary's line (the normal tail's bound), no longer
-// exceeds what a point kernel leaves out (1/16 of a color ramp step).
+// exceeds 1/16 of a color ramp step.
 // Solve d^2 = 2 ln(peak / (zero d)) with one fixed-point step.
 float stripReach(float peak, bool mills) {
     float zero = 1.0 / 255.0 / 16.0;

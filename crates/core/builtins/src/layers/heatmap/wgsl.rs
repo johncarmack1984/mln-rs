@@ -15,7 +15,9 @@ struct VertexOutput {
     @location(1) extrude: vec2<f32>,
 };
 
-const ZERO: f32 = 1.0 / 255.0 / 16.0;
+// Overlapping points add up even in the tails. Keep the density at the
+// quad edge low enough to hide its square outline in dense clusters.
+const ZERO: f32 = 1.0 / 255.0 / 128.0;
 const GAUSS_COEF: f32 = 0.3989422804014327;
 
 @vertex
@@ -201,7 +203,7 @@ struct VertexOutput {
 // How far a strip reaches from its segment, in standard deviations: to
 // where the segment's tail, at most peak * exp(-d^2 / 2) at distance d and
 // over d more past a boundary's line (the normal tail's bound), no longer
-// exceeds what a point kernel leaves out (1/16 of a color ramp step).
+// exceeds 1/16 of a color ramp step.
 // Solve d^2 = 2 ln(peak / (zero d)) with one fixed-point step.
 fn stripReach(peak: f32, mills: bool) -> f32 {
     let zero = 1.0 / 255.0 / 16.0;

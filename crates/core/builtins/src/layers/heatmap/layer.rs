@@ -601,7 +601,7 @@ impl RenderHeatmapLayer {
     ) -> f32 {
         /// Effective zero and Gaussian coefficient matching the heatmap vertex
         /// shader, used to bound the extruded kernel quad radius.
-        const ZERO: f32 = 1.0 / 255.0 / 16.0;
+        const ZERO: f32 = 1.0 / 255.0 / 128.0;
         const GAUSS_COEF: f32 = 0.398_942_3;
 
         let max_sag_px = MAX_QUAD_SAG_PX / target_scale;
