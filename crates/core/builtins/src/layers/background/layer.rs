@@ -1,10 +1,11 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use mln_engine::draw::globe::tile_mesh;
 use mln_engine::draw::projection::{TileTransform, tile_projection_ubo};
 use mln_engine::draw::{
-    Depth, Draw, DrawRange, Draws, LayerFrame, Mesh, MeshDesc, Pass, Passes, PatternLease, Resources, SubLayer,
-    Textures, Uniforms,
+    Depth, Draw, DrawRange, Draws, IndexBuffer, LayerFrame, Mesh, MeshDesc, Pass, Passes, PatternLease, Resources,
+    SubLayer, Textures, Uniforms, VertexBuffer,
 };
 use mln_engine::layer::{
     EvaluateCx, Evaluation, FrameTile, Layer, LayerValues, NoTiles, OnTerrain, PrepareCx, ShadersCx, UpdateCx,
@@ -20,6 +21,7 @@ use mln_style::image::StyleImage;
 use mln_style::layers::Background;
 use mln_style::range::Range;
 use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
+use mln_style::tile_id::CanonicalTileID;
 
 use crate::layers::background::programs;
 use crate::layers::background::ubo::{BackgroundPatternDrawableUBO, BackgroundPatternPropsUBO, BackgroundPropsUBO};
@@ -40,9 +42,70 @@ struct BackgroundPatterns {
     lease: PatternLease,
 }
 
+/// Shared GPU buffers for a background tile: either the Mercator quad or a
+/// globe grid for a `(granularity, is_north_pole, is_south_pole)` shape.
+struct TileBuffers {
+    vertices: VertexBuffer,
+    vertex_count: usize,
+    indexes: IndexBuffer,
+    range: DrawRange,
+}
+
+/// Cached tile buffers shared across background tiles.
+#[derive(Default)]
+struct BackgroundGeometry {
+    quad: Option<TileBuffers>,
+    globe_meshes: BTreeMap<(u32, bool, bool), TileBuffers>,
+}
+
+impl BackgroundGeometry {
+    fn get(
+        &mut self,
+        res: &mut Resources<'_>,
+        canonical: &CanonicalTileID,
+        variant: ProjectionVariant,
+    ) -> &TileBuffers {
+        if variant == ProjectionVariant::Globe {
+            let granularity = SubdivisionGranularitySetting::globe().tile;
+            let south_pole = 1u32.checked_shl(u32::from(canonical.z)).is_some_and(|n| canonical.y == n - 1);
+            let key = (granularity.granularity_for_zoom_level(canonical.z), canonical.y == 0, south_pole);
+            self.globe_meshes.entry(key).or_insert_with(|| {
+                // The background is not depth tested, so it needs no tile border.
+                let mesh = tile_mesh(canonical, false, granularity);
+                let indexes = mesh.triangles.into_flattened();
+                let range = DrawRange::indexes(indexes.len());
+                TileBuffers {
+                    vertex_count: mesh.vertices.len(),
+                    vertices: res.vertices(&mesh.vertices),
+                    indexes: res.indexes(&indexes),
+                    range,
+                }
+            })
+        } else {
+            self.quad.get_or_insert_with(|| {
+                let vertices = tile_vertices();
+                TileBuffers {
+                    vertex_count: vertices.len(),
+                    vertices: res.vertices(&vertices),
+                    indexes: res.indexes(&quad_triangle_indices()),
+                    range: QUAD_RANGE,
+                }
+            })
+        }
+    }
+
+    fn prepare(&mut self, projection: ProjectionVariant) {
+        if projection == ProjectionVariant::Mercator {
+            self.globe_meshes.clear();
+        }
+    }
+}
+
 pub(crate) struct RenderBackgroundLayer {
     /// The patterns of `background-pattern`, packed onto one shared atlas page.
     patterns: Option<BackgroundPatterns>,
+    /// Shared Mercator quad and cached globe grid buffers.
+    geometry: BackgroundGeometry,
 }
 
 impl RenderBackgroundLayer {
@@ -58,33 +121,24 @@ impl RenderBackgroundLayer {
     /// The mesh of the draw of the tile `tile_id`, with `shader` and
     /// `color_mode`, in the projection `variant`.
     fn build_tile(
+        geometry: &mut BackgroundGeometry,
         res: &mut Resources<'_>,
         tile_id: &OverscaledTileID,
         shader: ShaderKey,
         color_mode: ColorMode,
         variant: ProjectionVariant,
     ) -> Mesh {
-        let (vertices, indexes, range) = if variant == ProjectionVariant::Globe {
-            // The background is not depth tested, so it needs no tile border.
-            let mesh = tile_mesh(&tile_id.canonical, false, SubdivisionGranularitySetting::globe().tile);
-            let indexes = mesh.triangles.into_flattened();
-            let range = DrawRange::indexes(indexes.len());
-            (mesh.vertices, indexes, range)
-        } else {
-            (tile_vertices(), quad_triangle_indices(), QUAD_RANGE)
-        };
-        let buffer = res.vertices(&vertices);
-        let indexes = res.indexes(&indexes);
+        let buffers = geometry.get(res, &tile_id.canonical, variant);
         res.mesh(MeshDesc {
             shader,
             color_mode,
             cull_face_mode: CullFaceMode::disabled(),
             mode: DrawMode::Triangles(),
-            vertices: vec![positions(&buffer)],
-            vertex_count: vertices.len(),
+            vertices: vec![positions(&buffers.vertices)],
+            vertex_count: buffers.vertex_count,
             instances: None,
-            indexes,
-            ranges: vec![range],
+            indexes: buffers.indexes.clone(),
+            ranges: vec![buffers.range],
             textures: Textures::default(),
         })
     }
@@ -133,7 +187,7 @@ impl Layer for RenderBackgroundLayer {
     const PICKS_TILES: bool = true;
 
     fn new(_values: &LayerValues<Background>) -> Self {
-        RenderBackgroundLayer { patterns: None }
+        RenderBackgroundLayer { patterns: None, geometry: BackgroundGeometry::default() }
     }
 
     /// Keeps a tile's draw built for the passes and pattern the layer draws
@@ -158,7 +212,8 @@ impl Layer for RenderBackgroundLayer {
         _tiles: &[FrameTile<'_, RenderBackgroundLayer>],
         out: &mut Draws,
     ) {
-        let RenderBackgroundLayer { patterns } = self;
+        let RenderBackgroundLayer { patterns, geometry } = self;
+        geometry.prepare(cx.base.projection_variant);
         let built_for = Self::built_for(cx.values);
         let (draw_passes, has_pattern) = built_for;
         let layer = &*cx.values.evaluated;
@@ -195,7 +250,7 @@ impl Layer for RenderBackgroundLayer {
         for &tile_id in *picked {
             let Some(entry) = tiles.entry(&tile_id) else { continue };
             let cached = entry.value.get_or_insert_with(|| BackgroundTile {
-                mesh: Self::build_tile(res, &tile_id, shader.clone(), color_mode, variant),
+                mesh: Self::build_tile(geometry, res, &tile_id, shader.clone(), color_mode, variant),
                 built_for,
             });
             if pattern_texture.is_some() {
@@ -324,5 +379,45 @@ impl Layer for RenderBackgroundLayer {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mln_gfx::projection_variant::ProjectionVariant;
+    use mln_style::tile_id::CanonicalTileID;
+
+    use super::BackgroundGeometry;
+    use crate::layers::test_support::with_resources;
+
+    #[test]
+    fn background_reuses_mercator_quad_and_caches_globe_grids_by_shape() {
+        with_resources(|res| {
+            let mut geometry = BackgroundGeometry::default();
+            let a = geometry.get(res, &CanonicalTileID::new(4, 1, 2), ProjectionVariant::Mercator);
+            let (a_vb, a_ib) = (a.vertices.clone(), a.indexes.clone());
+            let b = geometry.get(res, &CanonicalTileID::new(10, 50, 80), ProjectionVariant::Mercator);
+            assert_eq!(a_vb, b.vertices);
+            assert_eq!(a_ib, b.indexes);
+
+            // Two interior globe tiles at the same zoom share one grid buffer pair.
+            let g1 = geometry.get(res, &CanonicalTileID::new(3, 1, 3), ProjectionVariant::Globe);
+            let (g1_vb, g1_ib) = (g1.vertices.clone(), g1.indexes.clone());
+            let g2 = geometry.get(res, &CanonicalTileID::new(3, 5, 4), ProjectionVariant::Globe);
+            assert_eq!(g1_vb, g2.vertices);
+            assert_eq!(g1_ib, g2.indexes);
+
+            // Pole tiles get distinct grids from interior tiles and each other.
+            let north = geometry.get(res, &CanonicalTileID::new(3, 0, 0), ProjectionVariant::Globe);
+            let north_vb = north.vertices.clone();
+            let south = geometry.get(res, &CanonicalTileID::new(3, 0, 7), ProjectionVariant::Globe);
+            assert_ne!(g1_vb, north_vb);
+            assert_ne!(g1_vb, south.vertices);
+            assert_ne!(north_vb, south.vertices);
+
+            // Returning to Mercator drops cached globe grids.
+            geometry.prepare(ProjectionVariant::Mercator);
+            assert!(geometry.globe_meshes.is_empty());
+        });
     }
 }
