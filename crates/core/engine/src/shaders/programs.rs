@@ -128,7 +128,10 @@ pub static VIDEO_FRAME: Program = Program {
         ProgramTexture::new("plane2", Stages::Fragment).only_in(Variants::Defined("VIDEO_CR")),
     ],
     properties: &[],
-    defines: &["VIDEO_CHROMA", "VIDEO_CR"],
+    // `EXTERNAL_u_plane0` is only declared here (not in `Variants::Defined` or
+    // `Sources::defines`) so GL ES can declare `u_plane0` as `samplerExternalOES`
+    // without adding variants to the offline Vulkan SPIR-V pack.
+    defines: &["VIDEO_CHROMA", "VIDEO_CR", "EXTERNAL_u_plane0"],
     sources: Sources::NONE
         .wgsl(&wgsl::VIDEO_FRAME)
         .hlsl(&hlsl::VIDEO_FRAME)

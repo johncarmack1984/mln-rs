@@ -40,14 +40,6 @@ const PLANE0_MODIFIER_HI: egl::Int = 0x3444;
 
 const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
 
-/// GL reports errors in arbitrary order. Allocation failure is retryable
-/// even when another error flag is also set.
-pub(crate) fn texture_error(errors: impl Iterator<Item = u32>) -> Option<GpuError> {
-    let error = errors.max_by_key(|&e| e == glow::OUT_OF_MEMORY)?;
-    let message = format!("importing a dmabuf texture: OpenGL error {error:#x}");
-    Some(if error == glow::OUT_OF_MEMORY { GpuError::OutOfMemory(message) } else { GpuError::Unsupported(message) })
-}
-
 /// Owned `EGLImageKHR` handle; destroyed on drop. Per `EGL_KHR_image_base`
 /// §2.5.2, any bound GL texture sibling retains its backing storage until deleted.
 pub(crate) struct EglImage {
@@ -190,23 +182,8 @@ impl DmaBufImages {
             let message = format!(
                 "importing a {width}x{height} dmabuf plane of {format:#x} with the modifier {modifier:#x}: {error:?}"
             );
-            return Err(match error {
-                Some(egl::Error::BadAlloc) => GpuError::OutOfMemory(message),
-                _ => GpuError::Unsupported(message),
-            });
+            return Err(crate::gpu::image_error(error, message));
         }
         Ok(EglImage { images: self, raw })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn allocation_failure_does_not_rule_out_future_imports() {
-        let errors = [glow::INVALID_OPERATION, glow::OUT_OF_MEMORY, glow::INVALID_VALUE];
-        assert!(matches!(texture_error(errors.into_iter()), Some(GpuError::OutOfMemory(_))));
-        assert!(matches!(texture_error([glow::INVALID_OPERATION].into_iter()), Some(GpuError::Unsupported(_))));
     }
 }

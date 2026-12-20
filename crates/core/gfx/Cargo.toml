@@ -34,6 +34,11 @@ thiserror.workspace = true
 js-sys.workspace = true
 web-sys = { workspace = true, features = ["ImageBitmap"] }
 
+# The function that releases a video frame's Android hardware buffer,
+# looked up at run time so that the library loads below API level 26.
+[target.'cfg(target_os = "android")'.dependencies]
+libloading.workspace = true
+
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 tempfile.workspace = true
 

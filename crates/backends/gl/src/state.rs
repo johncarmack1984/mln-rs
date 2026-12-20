@@ -17,6 +17,9 @@ use mln_gfx::types::{
 use crate::enums;
 use crate::types::{BufferID, FramebufferID, Gl, ProgramID, SamplerID, TextureID, VertexArrayID};
 
+/// `GL_TEXTURE_EXTERNAL_OES` (`GL_OES_EGL_image_external`).
+pub(crate) const TEXTURE_EXTERNAL_OES: u32 = 0x8D65;
+
 /// A scissor box or a viewport: x, y, width, height, from the bottom left.
 pub(crate) type Rect = (i32, i32, i32, i32);
 
@@ -46,6 +49,7 @@ pub(crate) struct State {
     framebuffer: Cached<Option<FramebufferID>>,
     active_texture_unit: Cached<u32>,
     textures: [Cached<Option<TextureID>>; MAX_ACTIVE_TEXTURE_UNITS as usize],
+    external_textures: [Cached<Option<TextureID>>; MAX_ACTIVE_TEXTURE_UNITS as usize],
     samplers: [Cached<Option<SamplerID>>; MAX_ACTIVE_TEXTURE_UNITS as usize],
     /// The buffer range bound to each uniform buffer binding point.
     uniform_buffers: PerBlock<Cached<(BufferID, i32, i32)>>,
@@ -138,6 +142,36 @@ impl State {
         self.textures[unit as usize] = Cached::Known(texture);
         // SAFETY: the texture is alive, or none.
         unsafe { gl.bind_texture(glow::TEXTURE_2D, texture) };
+    }
+
+    /// Binds `texture`, a `GL_TEXTURE_EXTERNAL_OES` texture, to `unit`'s
+    /// external target, which only `samplerExternalOES` samples, so the
+    /// unit's cached 2D texture stays bound.
+    pub(crate) fn bind_external_texture(&mut self, gl: &Gl, unit: u32, texture: Option<TextureID>) {
+        let Some(&cached) = self.external_textures.get(unit as usize) else {
+            debug_assert!(false, "texture unit out of range");
+            return;
+        };
+        if cached == Cached::Known(texture) {
+            return;
+        }
+        self.active_texture(gl, unit);
+        self.external_textures[unit as usize] = Cached::Known(texture);
+        // SAFETY: the texture is alive and external, or none.
+        unsafe { gl.bind_texture(TEXTURE_EXTERNAL_OES, texture) };
+    }
+
+    /// Makes `unit` the active texture unit, with `texture` bound to its
+    /// external target, for calls that attach an `EGLImage` to the texture.
+    #[cfg(target_os = "android")]
+    pub(crate) fn activate_external_texture(&mut self, gl: &Gl, unit: u32, texture: Option<TextureID>) {
+        self.active_texture(gl, unit);
+        if let Some(cached) = self.external_textures.get_mut(unit as usize)
+            && changed(cached, texture)
+        {
+            // SAFETY: the texture is alive and external, or none.
+            unsafe { gl.bind_texture(TEXTURE_EXTERNAL_OES, texture) };
+        }
     }
 
     /// Makes `unit` the active texture unit, with `texture` bound to it, for
@@ -438,7 +472,7 @@ impl State {
     }
 
     pub(crate) fn forget_texture(&mut self, texture: TextureID) {
-        for cached in &mut self.textures {
+        for cached in self.textures.iter_mut().chain(&mut self.external_textures) {
             if *cached == Cached::Known(Some(texture)) {
                 *cached = Cached::Dirty;
             }

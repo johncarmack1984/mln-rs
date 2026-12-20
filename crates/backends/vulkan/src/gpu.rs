@@ -1646,7 +1646,7 @@ impl Gpu for VulkanGpu {
             return match frame {
                 GpuFrame::DmaBuf { fourcc, modifier, size, planes, color } => {
                     let (layout, planes) = self.import_dma_buf(*fourcc, *modifier, *size, planes, source)?;
-                    Ok(ImportedPlanes { layout, planes, color: *color })
+                    Ok(ImportedPlanes { layout, planes, color: *color, external: false })
                 }
                 frame => Err(GpuError::Unsupported(format!("importing {} video frames", frame.kind()))),
             };

@@ -6,6 +6,8 @@
 
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 mod linux;
+#[cfg(target_os = "android")]
+mod platform;
 
 use std::sync::Arc;
 use std::time::Duration;

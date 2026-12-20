@@ -210,9 +210,11 @@ enum Planes {
     Imported(Vec<Owned<TextureId>>),
 }
 
-/// The variant, pipeline and geometry of the draws of one layout.
+/// The variant, pipeline and geometry of the draws of one layout, of GL ES
+/// external textures or not.
 struct Program {
     layout: PlaneLayout,
+    external: bool,
     shader: ShaderId,
     geometry: Owned<GeometryId>,
 }
@@ -289,7 +291,7 @@ impl VideoConverter {
         target: &Texture,
     ) -> Result<(), GpuError> {
         let chroma = chroma_size(size);
-        let (layout, color, planes) = match pixels {
+        let (layout, color, external, planes) = match pixels {
             VideoPixels::Nv12 { y, uv, color } => {
                 let luma = tight_rows(y, size.width as usize, size.height as usize)?;
                 let interleaved = tight_rows(uv, chroma.width as usize * 2, chroma.height as usize)?;
@@ -297,7 +299,7 @@ impl VideoConverter {
                     self.upload(gpu, context, 0, TextureFormat::R8Unorm, size, &luma)?,
                     self.upload(gpu, context, 1, TextureFormat::Rg8Unorm, chroma, &interleaved)?,
                 ];
-                (PlaneLayout::Nv12, *color, Planes::Uploaded(planes))
+                (PlaneLayout::Nv12, *color, false, Planes::Uploaded(planes))
             }
             VideoPixels::I420 { y, u, v, color } => {
                 let (width, height) = (chroma.width as usize, chroma.height as usize);
@@ -307,12 +309,12 @@ impl VideoConverter {
                     self.upload(gpu, context, 1, TextureFormat::R8Unorm, chroma, &tight_rows(u, width, height)?)?,
                     self.upload(gpu, context, 2, TextureFormat::R8Unorm, chroma, &tight_rows(v, width, height)?)?,
                 ];
-                (PlaneLayout::I420, *color, Planes::Uploaded(planes))
+                (PlaneLayout::I420, *color, false, Planes::Uploaded(planes))
             }
             VideoPixels::Gpu(source) => {
-                let ImportedPlanes { layout, planes, color } = gpu.import_sampled_planes(source)?;
+                let ImportedPlanes { layout, planes, color, external } = gpu.import_sampled_planes(source)?;
                 let owned = planes.into_iter().map(|id| context.own(id, Vec::new())).collect();
-                (layout, color, Planes::Imported(owned))
+                (layout, color, external, Planes::Imported(owned))
             }
             _ => return Err(GpuError::Unsupported("this kind of video frame".to_owned())),
         };
@@ -328,7 +330,7 @@ impl VideoConverter {
             texture.set_size(size);
         }
         let target = context.create_texture(gpu, target)?;
-        self.draw(gpu, context, size, layout, color, &plane_ids, cache_bindings, target)
+        self.draw(gpu, context, size, (layout, external), color, &plane_ids, cache_bindings, target)
     }
 
     /// Plane `index`'s texture of `format` and `size`, holding `data`.
@@ -358,14 +360,15 @@ impl VideoConverter {
         Ok(plane)
     }
 
-    /// Draws `planes`, of `layout` in `color`, into `target`, of `size`.
+    /// Draws `planes`, of `layout` in `color` (as GL ES external textures if
+    /// `external`), into `target`, of `size`.
     #[expect(clippy::too_many_arguments, reason = "the parts of one draw")]
     fn draw(
         &mut self,
         gpu: &mut dyn Gpu,
         context: &mut Context,
         size: Size,
-        layout: PlaneLayout,
+        (layout, external): (PlaneLayout, bool),
         color: YuvColor,
         planes: &[TextureId],
         cache_bindings: bool,
@@ -401,11 +404,11 @@ impl VideoConverter {
         let (Some(props), Some((vertices, indices))) = (&self.props, &self.quad) else {
             return Err(GpuError::Invalid("the video frame program's buffers weren't made".to_owned()));
         };
-        let made = self.programs.iter().position(|program| program.layout == layout);
+        let made = self.programs.iter().position(|program| program.layout == layout && program.external == external);
         let index = if let Some(index) = made {
             index
         } else {
-            self.programs.push(Self::program(gpu, context, layout, vertices, indices)?);
+            self.programs.push(Self::program(gpu, context, (layout, external), vertices, indices)?);
             self.programs.len() - 1
         };
         let program = &self.programs[index];
@@ -498,12 +501,14 @@ impl VideoConverter {
         Ok(())
     }
 
-    /// The variant of the program that reads `layout`'s planes, and its
-    /// geometry over `vertices` and `indices`.
+    /// The variant of the program that reads `layout`'s planes, as GL ES
+    /// external textures if `external`, and its geometry over `vertices`
+    /// and `indices`. An external texture is one plane, which its sampler
+    /// reads as RGB.
     fn program(
         gpu: &mut dyn Gpu,
         context: &mut Context,
-        layout: PlaneLayout,
+        (layout, external): (PlaneLayout, bool),
         vertices: &Buffer,
         indices: &Buffer,
     ) -> Result<Program, GpuError> {
@@ -515,6 +520,7 @@ impl VideoConverter {
                 .with_define(programs::VIDEO_FRAME.define("VIDEO_CHROMA"))
                 .with_define(programs::VIDEO_FRAME.define("VIDEO_CR")),
         };
+        let key = if external { key.with_define(programs::VIDEO_FRAME.define("EXTERNAL_u_plane0")) } else { key };
         let shader = context.shader(gpu, &key)?;
         let geometry = gpu.create_geometry(&GeometryDesc {
             shader,
@@ -524,7 +530,7 @@ impl VideoConverter {
             }],
             index_buffer: indices.id(),
         })?;
-        Ok(Program { layout, shader, geometry: context.own(geometry, Vec::new()) })
+        Ok(Program { layout, external, shader, geometry: context.own(geometry, Vec::new()) })
     }
 }
 

@@ -128,7 +128,7 @@ fn stages(source: &GlslEsSource, key: &ShaderKey, alignment: usize, packed: bool
         key.define_values().iter().flat_map(|(name, value)| ["#define ", name, " ", value, "\n"]).collect();
     let header = ["#version 300 es\n", &defines].concat();
     [Stage::Vertex, Stage::Fragment].map(|stage| {
-        compose(source, key.program(), stage, &header, alignment, packed)
+        compose(source, key, stage, &header, alignment, packed)
             .unwrap_or_else(|error| panic!("{}: {error}", key.program().name))
     })
 }
@@ -226,6 +226,26 @@ fn fragment_shaders_declare_shared_uniform_blocks_first() {
             }
         }
     }
+}
+
+/// A variant that samples a texture as a GL ES external texture declares
+/// its sampler as one, after the extension, which comes before anything but
+/// the preprocessor's lines; the program's other variants and textures, and
+/// the stages that don't sample it, have neither.
+#[test]
+fn an_external_texture_is_declared_external_in_its_variant_only() {
+    let (program, source) = programs().find(|(program, _)| program.name == "VideoFrameShader").expect("a program");
+    let key = ShaderKey::new(program);
+    let [plain_vertex, plain] = stages(source, &key, ALIGNMENT, true);
+    let [vertex, external] = stages(source, &key.with_define(program.define("EXTERNAL_u_plane0")), ALIGNMENT, true);
+    for glsl in [&plain_vertex, &plain, &vertex] {
+        assert!(!glsl.contains("samplerExternalOES") && !glsl.contains("#extension"), "{glsl}");
+    }
+    assert!(plain.contains("uniform sampler2D u_plane0;"), "{plain}");
+    assert!(external.contains("uniform samplerExternalOES u_plane0;"), "{external}");
+    assert!(external.contains("uniform sampler2D u_plane1;"), "{external}");
+    let extension = external.find("#extension GL_OES_EGL_image_external_essl3 : require").expect("the extension");
+    assert!(external[..extension].lines().all(|line| line.starts_with('#')), "{external}");
 }
 
 #[test]

@@ -5,6 +5,7 @@
 // whose program has a block without a buffer, whether or not the shader
 // reads it. A program without a projection declares no projection block.
 
+use mln_gfx::gpu::ShaderKey;
 use mln_gfx::shaders::bindings::{BlockBinding, BufferBinding};
 use mln_gfx::shaders::block::UniformBlock;
 use mln_gfx::shaders::glsl;
@@ -120,15 +121,16 @@ fn gcd(mut a: usize, mut b: usize) -> usize {
     a
 }
 
-/// The source of `stage` of `program`, whose GLSL ES `source` is, after
-/// `header`, the `#version` and the defines: the engine's declarations, the
-/// stage's prelude, the declarations of what the stage reads of the
-/// program, and the stage. GL binds windows of storage buffers at multiples
-/// of `alignment` bytes. Fails where the program has what GL ES can't
-/// declare ([`declarations::program`]).
+/// The source of `stage` of `key`'s program, whose GLSL ES `source` is,
+/// after `header`, the `#version` and the defines: the extension of the
+/// external textures that the stage samples, if any, the engine's
+/// declarations, the stage's prelude, the declarations of what the stage
+/// reads of the program, and the stage. GL binds windows of storage buffers
+/// at multiples of `alignment` bytes. Fails where the program has what GL ES
+/// can't declare ([`declarations::program`]).
 pub(crate) fn compose(
     source: &GlslEsSource,
-    program: &Program,
+    key: &ShaderKey,
     stage: Stage,
     header: &str,
     alignment: usize,
@@ -138,11 +140,23 @@ pub(crate) fn compose(
         Stage::Vertex => (prelude::VERTEX, glsl::VERTEX, source.vertex),
         Stage::Fragment => (prelude::FRAGMENT, glsl::FRAGMENT, source.fragment),
     };
+    let program = key.program();
+    let defines = key.define_values();
+    let external = |name: &str| defines.iter().any(|(define, _)| define.strip_prefix("EXTERNAL_u_") == Some(name));
     let engine = declarations::engine(program, stage, alignment, packed)?;
-    let declarations = declarations::program(program, source.declarations, stage, alignment, packed)?;
+    let declarations = declarations::program(program, source.declarations, stage, alignment, packed, &external)?;
+    // An extension goes before anything but the preprocessor's lines.
+    let samples_external = program
+        .textures
+        .iter()
+        .any(|texture| !texture.is_unused() && stage.reads(texture.stages) && external(texture.name));
+    let extension = if samples_external { EXTERNAL_EXTENSION } else { "" };
     let fog = if stage == Stage::Fragment && program.fragment_reads_paint_params() { glsl::FOG } else { "" };
-    Ok([header, &engine, prefix, helpers, &declarations, fog, text].concat())
+    Ok([header, extension, &engine, prefix, helpers, &declarations, fog, text].concat())
 }
+
+/// The extension that `samplerExternalOES` is GLSL ES 3.00's with.
+const EXTERNAL_EXTENSION: &str = "#extension GL_OES_EGL_image_external_essl3 : require\n";
 
 /// Where a uniform block of a program's GLSL binds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

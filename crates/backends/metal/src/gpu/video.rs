@@ -88,7 +88,7 @@ impl MetalGpu {
                 keep_alive: Some(keep_alive.clone()),
             }));
         }
-        Ok(ImportedPlanes { layout, planes: ids, color })
+        Ok(ImportedPlanes { layout, planes: ids, color, external: false })
     }
 }
 

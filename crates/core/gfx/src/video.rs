@@ -1,6 +1,9 @@
 //! Video frames: color spaces, plane layouts, and imported GPU planes for
 //! [`Gpu::import_sampled_planes`](crate::gpu::Gpu::import_sampled_planes).
 
+#[cfg(target_os = "android")]
+mod android;
+
 #[cfg(unix)]
 use crate::Size;
 #[cfg(unix)]
@@ -126,6 +129,9 @@ pub struct ImportedPlanes {
     /// destroys.
     pub planes: Vec<TextureId>,
     pub color: YuvColor,
+    /// Whether the plane textures are GL `TEXTURE_EXTERNAL_OES` textures,
+    /// which only `samplerExternalOES` samples.
+    pub external: bool,
 }
 
 /// A frame in GPU memory, by the platform's handle on it, wrapped in a
@@ -156,6 +162,9 @@ pub enum GpuFrame {
     /// the producer doesn't write the memory again, while the frame lives.
     #[cfg(unix)]
     DmaBuf { fourcc: u32, modifier: u64, size: Size, planes: Vec<DmaBufPlane>, color: YuvColor },
+    /// An `AHardwareBuffer`, retained by the frame.
+    #[cfg(target_os = "android")]
+    AndroidHardwareBuffer { buffer: NativeBuffer, color: YuvColor },
 }
 
 impl GpuImageSource for GpuFrame {}
@@ -256,24 +265,26 @@ impl GpuFrame {
             GpuFrame::DxgiSharedHandle { .. } => "DXGI shared handle",
             #[cfg(unix)]
             GpuFrame::DmaBuf { .. } => "dmabuf",
+            #[cfg(target_os = "android")]
+            GpuFrame::AndroidHardwareBuffer { .. } => "Android hardware buffer",
         }
     }
 }
 
 /// One retained decoder buffer, released after the last GPU read.
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", target_os = "android"))]
 #[derive(Debug)]
 pub struct NativeBuffer(std::ptr::NonNull<std::ffi::c_void>);
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", target_os = "android"))]
 #[expect(unsafe_code, reason = "ownership of a retained platform object")]
 impl NativeBuffer {
     /// Takes ownership of one platform reference.
     ///
     /// # Safety
-    /// The pointer must be a retained `CVPixelBuffer` on Apple platforms.
-    /// It must allow reads and release on any thread and stay immutable
-    /// until the last consumer releases the frame.
+    /// The pointer must be a retained `CVPixelBuffer` on Apple platforms or
+    /// `AHardwareBuffer` on Android. It must allow reads and release on any
+    /// thread and stay immutable until the last consumer releases the frame.
     #[must_use]
     pub unsafe fn from_raw(buffer: std::ptr::NonNull<std::ffi::c_void>) -> Self {
         Self(buffer)
@@ -286,23 +297,26 @@ impl NativeBuffer {
     }
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", target_os = "android"))]
 // SAFETY: from_raw requires thread-safe release and immutable storage.
 #[expect(unsafe_code, reason = "the platform buffer is thread-safe")]
 unsafe impl Send for NativeBuffer {}
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", target_os = "android"))]
 // SAFETY: shared references only permit reads.
 #[expect(unsafe_code, reason = "the platform buffer is thread-safe")]
 unsafe impl Sync for NativeBuffer {}
 
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", target_os = "android"))]
 impl Drop for NativeBuffer {
     fn drop(&mut self) {
+        #[cfg(target_vendor = "apple")]
         // SAFETY: from_raw transferred exactly one retain.
         #[expect(unsafe_code, reason = "releasing a CoreFoundation object")]
         unsafe {
             apple::CFRelease(self.as_ptr());
         }
+        #[cfg(target_os = "android")]
+        android::release_hardware_buffer(self.as_ptr());
     }
 }
 

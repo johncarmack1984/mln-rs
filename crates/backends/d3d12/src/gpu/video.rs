@@ -112,7 +112,7 @@ impl D3d12Gpu {
                 }
             }
         }
-        Ok(ImportedPlanes { layout: *layout, planes: ids, color: *color })
+        Ok(ImportedPlanes { layout: *layout, planes: ids, color: *color, external: false })
     }
 
     /// A sampled texture of `plane` of `memory`'s resource.

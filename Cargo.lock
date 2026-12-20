@@ -3009,6 +3009,7 @@ dependencies = [
  "bytemuck",
  "foldhash 0.2.0",
  "js-sys",
+ "libloading",
  "parking_lot",
  "raw-window-handle",
  "sha2",
