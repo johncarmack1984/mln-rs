@@ -8,7 +8,7 @@ use ash::vk;
 use mln_gfx::Size;
 use mln_gfx::export::DRM_FORMAT_MOD_LINEAR;
 use mln_gfx::gpu::{GpuError, TextureFormat};
-use mln_gfx::video::{DmaBufPlane, DmaBufPlaneFormat, PlaneLayout, dma_buf_formats};
+use mln_gfx::video::{DmaBufPlane, DmaBufPlaneFormat, PlaneLayout, validate_dma_buf};
 
 use crate::VulkanGpu;
 use crate::device::Device;
@@ -119,7 +119,7 @@ pub(crate) fn import(
     if modifier == DRM_FORMAT_MOD_INVALID {
         return Err(GpuError::Unsupported("dmabufs of an implicit layout on Vulkan".to_owned()));
     }
-    let (layout, formats) = dma_buf_formats(fourcc, modifier, size, planes.len())?;
+    let (layout, formats) = validate_dma_buf(fourcc, modifier, size, planes.len())?;
     let (distinct_fds, shared) = distinct_plane_fds(planes)?;
     if formats.len() > 1 && modifier != DRM_FORMAT_MOD_LINEAR && shared {
         return Err(GpuError::Unsupported(format!("shared-buffer tiled dmabuf with the modifier {modifier:#x}")));
@@ -429,7 +429,7 @@ mod tests {
     fn xrgb_and_xbgr_swizzle_unused_alpha_to_one() {
         for code in [*b"XR24", *b"XB24", *b"AR24", *b"AB24", *b"NV12"] {
             let count = if code == *b"NV12" { 2 } else { 1 };
-            let (_, planes) = dma_buf_formats(u32::from_le_bytes(code), 0, Size::new(8, 8), count).unwrap();
+            let (_, planes) = validate_dma_buf(u32::from_le_bytes(code), 0, Size::new(8, 8), count).unwrap();
             let alpha = if code[0] == b'X' { vk::ComponentSwizzle::ONE } else { vk::ComponentSwizzle::IDENTITY };
             assert!(planes.iter().all(|&plane| components(plane).a == alpha));
         }

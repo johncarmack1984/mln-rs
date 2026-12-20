@@ -4,6 +4,9 @@
 //! Each frame's four quarters are four colors, which must keep their colors
 //! and their places on whichever backend the session renders.
 
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+mod linux;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -28,6 +31,17 @@ struct StillMap {
 
 impl StillMap {
     fn new(players: Option<Arc<dyn VideoPlayers>>) -> Self {
+        let size = mln_style::size::Size::new(512, 512);
+        Self::on_target(players, offscreen(size))
+    }
+
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+    fn on_device(players: Option<Arc<dyn VideoPlayers>>, device: mln_runtime::Device) -> Self {
+        let size = mln_style::size::Size::new(512, 512);
+        Self::on_target(players, mln_runtime::RenderTarget::Offscreen { size, device: Some(device) })
+    }
+
+    fn on_target(players: Option<Arc<dyn VideoPlayers>>, target: mln_runtime::RenderTarget) -> Self {
         let runtime = runtime();
         let size = mln_style::size::Size::new(512, 512);
         let options = MapOptions {
@@ -40,7 +54,7 @@ impl StillMap {
             ..Default::default()
         };
         let map = map_with(&runtime, options);
-        wait(|r| map.attach_target(offscreen(size), mln_runtime::AttachOptions::default(), r));
+        wait(|r| map.attach_target(target, mln_runtime::AttachOptions::default(), r));
         Self { map, runtime }
     }
 
@@ -242,6 +256,13 @@ fn video_style(urls: &str) -> String {
 /// the video fill the view.
 fn video_map(players: Arc<dyn VideoPlayers>) -> StillMap {
     let map = StillMap::new(Some(players));
+    map.load_json(&video_style(r#"["fixture://video.mp4", "fixture://video.webm"]"#));
+    map
+}
+
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+fn video_map_on_device(players: Arc<dyn VideoPlayers>, device: mln_runtime::Device) -> StillMap {
+    let map = StillMap::on_device(Some(players), device);
     map.load_json(&video_style(r#"["fixture://video.mp4", "fixture://video.webm"]"#));
     map
 }

@@ -196,35 +196,43 @@ impl DmaBufPlaneFormat {
     }
 }
 
-/// The independently sampleable planes of a dmabuf video frame.
+/// The independently sampleable planes of a supported DRM video format.
+#[cfg(unix)]
+#[must_use]
+pub fn dma_buf_plane_formats(fourcc: u32) -> Option<(PlaneLayout, &'static [DmaBufPlaneFormat])> {
+    use TextureFormat::{Bgra8Unorm, R8Unorm, Rg8Unorm, Rgba8Unorm};
+    const fn plane(code: [u8; 4], format: TextureFormat) -> DmaBufPlaneFormat {
+        DmaBufPlaneFormat { fourcc: u32::from_le_bytes(code), format, opaque_alpha: code[0] == b'X' }
+    }
+    // DRM formats name channels from the most significant byte. AR24 stores blue first.
+    Some(match &fourcc.to_le_bytes() {
+        b"NV12" => (PlaneLayout::Nv12, const { &[plane(*b"R8  ", R8Unorm), plane(*b"GR88", Rg8Unorm)] }),
+        b"AR24" => (PlaneLayout::Rgba, const { &[plane(*b"AR24", Bgra8Unorm)] }),
+        b"XR24" => (PlaneLayout::Rgba, const { &[plane(*b"XR24", Bgra8Unorm)] }),
+        b"AB24" => (PlaneLayout::Rgba, const { &[plane(*b"AB24", Rgba8Unorm)] }),
+        b"XB24" => (PlaneLayout::Rgba, const { &[plane(*b"XB24", Rgba8Unorm)] }),
+        _ => return None,
+    })
+}
+
+/// Validates a dmabuf video frame for per-plane import.
 ///
 /// # Errors
 ///
 /// Empty frames and inconsistent plane counts are invalid. Unknown formats
 /// and modifiers requiring auxiliary planes need a different import path.
 #[cfg(unix)]
-pub fn dma_buf_formats(
+pub fn validate_dma_buf(
     fourcc: u32,
     modifier: u64,
     size: Size,
     plane_count: usize,
 ) -> Result<(PlaneLayout, &'static [DmaBufPlaneFormat]), GpuError> {
-    use TextureFormat::{Bgra8Unorm, R8Unorm, Rg8Unorm, Rgba8Unorm};
-    const fn plane(code: [u8; 4], format: TextureFormat) -> DmaBufPlaneFormat {
-        DmaBufPlaneFormat { fourcc: u32::from_le_bytes(code), format, opaque_alpha: code[0] == b'X' }
-    }
     if size.width == 0 || size.height == 0 {
         return Err(GpuError::Invalid("an empty dmabuf video frame".to_owned()));
     }
-    // DRM formats name channels from the most significant byte. AR24 stores blue first.
-    let (layout, formats): (_, &'static [_]) = match &fourcc.to_le_bytes() {
-        b"NV12" => (PlaneLayout::Nv12, const { &[plane(*b"R8  ", R8Unorm), plane(*b"GR88", Rg8Unorm)] }),
-        b"AR24" => (PlaneLayout::Rgba, const { &[plane(*b"AR24", Bgra8Unorm)] }),
-        b"XR24" => (PlaneLayout::Rgba, const { &[plane(*b"XR24", Bgra8Unorm)] }),
-        b"AB24" => (PlaneLayout::Rgba, const { &[plane(*b"AB24", Rgba8Unorm)] }),
-        b"XB24" => (PlaneLayout::Rgba, const { &[plane(*b"XB24", Rgba8Unorm)] }),
-        _ => return Err(GpuError::Unsupported(format!("dmabufs of the fourcc {fourcc:#x}"))),
-    };
+    let (layout, formats) = dma_buf_plane_formats(fourcc)
+        .ok_or_else(|| GpuError::Unsupported(format!("dmabufs of the fourcc {fourcc:#x}")))?;
     if plane_count > formats.len() && modifier != crate::export::DRM_FORMAT_MOD_LINEAR {
         return Err(GpuError::Unsupported(format!("auxiliary dmabuf planes for modifier {modifier:#x}")));
     }
@@ -315,7 +323,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn auxiliary_planes_require_fallback_but_missing_color_planes_are_invalid() {
-        let nv12 = |modifier, count| dma_buf_formats(u32::from_le_bytes(*b"NV12"), modifier, Size::new(5, 3), count);
+        let nv12 = |modifier, count| validate_dma_buf(u32::from_le_bytes(*b"NV12"), modifier, Size::new(5, 3), count);
         let gen12_mc_ccs = 0x0100_0000_0000_0007;
         assert!(matches!(nv12(gen12_mc_ccs, 4), Err(GpuError::Unsupported(_))));
         assert!(matches!(nv12(gen12_mc_ccs, 1), Err(GpuError::Invalid(_))));

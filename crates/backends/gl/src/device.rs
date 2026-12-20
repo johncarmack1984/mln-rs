@@ -855,6 +855,21 @@ impl Device {
         }
     }
 
+    /// Whether this device's context and EGL display can import DMA-BUFs of
+    /// `fourcc` with `modifier` as `GL_TEXTURE_2D` planes.
+    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+    #[must_use]
+    pub fn supports_dma_buf_import(&self, fourcc: u32, modifier: u64) -> bool {
+        let Ok((gl, mut platform)) = self.create_context() else {
+            return false;
+        };
+        platform.make_current();
+        let supported = crate::video_import::DmaBufImages::load(&gl, Some(self))
+            .is_some_and(|images| images.supports_format(fourcc, modifier));
+        platform.done_current();
+        supported
+    }
+
     /// A context in the share group, current on a 1x1 pbuffer around a
     /// backend's frames, or a turn in the device's one context, and the GL
     /// functions it calls.

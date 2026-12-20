@@ -23,6 +23,8 @@ use mln_gfx::shaders::bindings::{BlockBinding, TextureSlot};
 use mln_gfx::texture2d::{MAX_ACTIVE_TEXTURE_UNITS, SamplerState};
 use mln_gfx::types::TextureFilterType;
 use mln_gfx::util_hash::HashMap;
+#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+use mln_gfx::video::{DmaBufPlane, GpuFrame, ImportedPlanes, PlaneLayout};
 
 use self::elements::{Buffer, BufferObject, Elements, ElementsId};
 use self::helpers::{
@@ -43,6 +45,8 @@ use crate::types::FenceID;
 use crate::types::{
     BufferID, FramebufferID, Gl, ProgramID, SamplerID, ShaderID, TextureID, UniformLocationID, VertexArrayID,
 };
+#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+use crate::video_import::{DmaBufImages, texture_error};
 
 /// `GL_TEXTURE_MAX_ANISOTROPY_EXT` (`EXT_texture_filter_anisotropic`).
 const TEXTURE_MAX_ANISOTROPY: u32 = 0x84FE;
@@ -61,6 +65,11 @@ enum Object {
     /// An attachment of a framebuffer made elsewhere, `None` for the
     /// default framebuffer, which passes draw into as it is.
     Framebuffer(Option<FramebufferID>),
+    /// A texture over a plane of a video frame that the backend imported.
+    /// Destroying it deletes the GL texture and defers dropping `lease` until
+    /// the next flush's fence completes.
+    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+    Video { name: TextureID, lease: mln_gfx::gpu::GpuImage },
 }
 
 impl Object {
@@ -72,6 +81,8 @@ impl Object {
             #[cfg(target_family = "wasm")]
             Object::WebTexture(_) => None,
             Object::Framebuffer(_) => None,
+            #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+            Object::Video { name, .. } => Some(name),
         }
     }
 
@@ -79,6 +90,8 @@ impl Object {
     fn owned(&self) -> Option<TextureID> {
         match *self {
             Object::Texture { name, owned: true } => Some(name),
+            #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+            Object::Video { name, .. } => Some(name),
             _ => None,
         }
     }
@@ -487,6 +500,10 @@ pub struct GlGpu {
     /// The time queries of each pass, where the context has them.
     #[cfg(feature = "bench")]
     timer: Option<crate::bench::Timer>,
+    /// The display's dmabuf imports, loaded by the first video frame in a
+    /// dmabuf: `None` where the display imports none.
+    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+    dma_buf_images: std::cell::OnceCell<Option<DmaBufImages>>,
 }
 
 impl GlGpu {
@@ -788,6 +805,8 @@ impl GlGpu {
             in_flight_images: Vec::new(),
             #[cfg(feature = "bench")]
             timer,
+            #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+            dma_buf_images: std::cell::OnceCell::new(),
         }
     }
 
@@ -872,6 +891,78 @@ impl GlGpu {
                 }
             }
         });
+    }
+
+    /// The textures of a dmabuf video frame's planes, each over an
+    /// `EGLImage` of a one- or two-channel DRM format that a
+    /// `GL_TEXTURE_2D` texture samples, which hold `lease` while they live.
+    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+    fn import_dma_buf(
+        &mut self,
+        fourcc: u32,
+        modifier: u64,
+        size: Size,
+        planes: &[DmaBufPlane],
+        lease: &mln_gfx::gpu::GpuImage,
+    ) -> Result<(PlaneLayout, Vec<TextureId>), GpuError> {
+        let (layout, formats) = mln_gfx::video::validate_dma_buf(fourcc, modifier, size, planes.len())?;
+        let created = self.current(|gpu| {
+            let images = *gpu.dma_buf_images.get_or_init(|| DmaBufImages::load(gpu.context.gl(), gpu.device.as_ref()));
+            let images = images.ok_or_else(|| GpuError::Unsupported("dmabufs on this EGL display".to_owned()))?;
+            let (gl, state) = gpu.context.parts();
+            // Drain pre-existing GL errors so an unrelated earlier error does
+            // not spuriously fail this import.
+            for error in take_errors(gl) {
+                tracing::error!(
+                    target: log_target::GRAPHICS_BACKEND,
+                    error = %format_args!("{error:#x}"),
+                    "OpenGL error before importing a dmabuf plane"
+                );
+            }
+            let mut created = Vec::with_capacity(formats.len());
+            for (plane, fmt) in planes.iter().zip(formats) {
+                let plane_size = fmt.size(size);
+                let format = fmt.fourcc;
+                let tex_format = fmt.format;
+                // SAFETY: the context is current; `EglImage` drops on scope exit or error.
+                let step = images.create(plane, format, modifier, plane_size).and_then(|image| unsafe {
+                    let texture = gl
+                        .create_texture()
+                        .map_err(|message| texture_error(take_errors(gl)).unwrap_or(GpuError::Invalid(message)))?;
+                    state.activate_texture(gl, 0, Some(texture));
+                    image.bind();
+                    drop(image);
+                    gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, 0);
+                    if let Some(error) = texture_error(take_errors(gl)) {
+                        state.forget_texture(texture);
+                        gl.delete_texture(texture);
+                        return Err(error);
+                    }
+                    Ok((texture, plane_size, tex_format))
+                });
+                match step {
+                    Ok(entry) => created.push(entry),
+                    Err(error) => {
+                        for (texture, ..) in created {
+                            state.forget_texture(texture);
+                            // SAFETY: context is current and texture was created above.
+                            unsafe { gl.delete_texture(texture) };
+                        }
+                        return Err(error);
+                    }
+                }
+            }
+            Ok(created)
+        })?;
+        let usage = TextureUsage { sampled: true, ..TextureUsage::default() };
+        let textures = created
+            .into_iter()
+            .map(|(name, plane_size, format)| {
+                let object = Object::Video { name, lease: lease.clone() };
+                self.textures.insert(Texture { object, size: plane_size, format, usage, mipmapped: false })
+            })
+            .collect();
+        Ok((layout, textures))
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -1210,6 +1301,8 @@ impl GlGpu {
             Object::Texture { .. } => None,
             #[cfg(target_family = "wasm")]
             Object::WebTexture(_) => None,
+            #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+            Object::Video { .. } => None,
         };
         match (imported(color), imported(depth_stencil)) {
             (None, None) => {}
@@ -1255,6 +1348,10 @@ impl GlGpu {
                 );
             }
             Object::Framebuffer(_) => {}
+            // A video frame's plane is only sampled, so no pass or readback
+            // attaches it.
+            #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+            Object::Video { .. } => {}
         };
         // SAFETY: the framebuffer is new, the textures are alive, and the
         // framebuffer is deleted if GL can't draw into them.
@@ -1381,6 +1478,22 @@ impl Gpu for GlGpu {
 
     fn caps(&self) -> &Caps {
         &self.caps
+    }
+
+    /// Imports dmabufs on Linux, the BSDs and `OpenHarmony`, a texture for
+    /// each plane.
+    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+    fn import_sampled_planes(&mut self, source: &mln_gfx::gpu::GpuImage) -> Result<ImportedPlanes, GpuError> {
+        let Some(frame) = source.downcast_ref::<GpuFrame>() else {
+            return Err(GpuError::Unsupported("importing external planes on OpenGL".to_owned()));
+        };
+        match frame {
+            GpuFrame::DmaBuf { fourcc, modifier, size, planes, color } => {
+                let (layout, planes) = self.import_dma_buf(*fourcc, *modifier, *size, planes, source)?;
+                Ok(ImportedPlanes { layout, planes, color: *color })
+            }
+            frame => Err(GpuError::Unsupported(format!("importing {} video frames", frame.kind()))),
+        }
     }
 
     fn create_buffer(&mut self, desc: &BufferDesc<'_>) -> Result<BufferId, GpuError> {
@@ -1532,6 +1645,10 @@ impl Gpu for GlGpu {
             return Err(open_pass("copying an image"));
         }
         let entry = self.textures.get(texture).ok_or(GpuError::UnknownId("texture"))?;
+        #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+        if let Object::Video { .. } = entry.object {
+            return Err(GpuError::Invalid("a write to a video frame's plane".to_owned()));
+        }
         let dest = entry.object.name().ok_or(GpuError::UnknownId("destination texture"))?;
         let dst_size = entry.size;
         if entry.format != TextureFormat::Rgba8Unorm || !entry.usage.sampled {
@@ -1647,6 +1764,10 @@ impl Gpu for GlGpu {
         let entry = self.textures.get(texture).ok_or(GpuError::UnknownId("texture"))?;
         if !entry.usage.sampled {
             return Err(GpuError::Invalid("a write to a texture that isn't sampled".to_owned()));
+        }
+        #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+        if let Object::Video { .. } = entry.object {
+            return Err(GpuError::Invalid("a write to a video frame's plane".to_owned()));
         }
         region.write_bytes_per_row(entry.size, entry.format, data)?;
         let object = entry.object.name().ok_or_else(|| GpuError::Invalid("a write to a framebuffer".to_owned()))?;
@@ -1974,9 +2095,14 @@ impl Gpu for GlGpu {
             }
             ResourceId::Texture(id) => {
                 let Some(texture) = self.textures.remove(id) else { return Ok(()) };
+                let owned = texture.object.owned();
+                #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+                if let Object::Video { lease, .. } = texture.object {
+                    self.pending_frame_images.push(lease);
+                }
                 match &mut self.pass {
-                    Some(pass) if pass.textures.contains(&id) => pass.destroyed.push((id, texture.object.owned())),
-                    _ => self.delete_texture(id, texture.object.owned()),
+                    Some(pass) if pass.textures.contains(&id) => pass.destroyed.push((id, owned)),
+                    _ => self.delete_texture(id, owned),
                 }
             }
             ResourceId::Sampler(id) => {
@@ -2297,8 +2423,17 @@ impl Drop for GlGpu {
             self.context.make_current();
             Vec::new()
         };
+        let mut textures = Vec::new();
+        for (_, texture) in self.textures.drain() {
+            if let Some(name) = texture.object.owned() {
+                textures.push(name);
+            }
+            #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+            if let Object::Video { lease, .. } = texture.object {
+                self.pending_frame_images.push(lease);
+            }
+        }
         let (gl, state) = self.context.parts();
-        let textures = self.textures.drain().map(|(_, texture)| texture.object.owned());
         let buffers = self.buffers.drain().filter_map(|(_, buffer)| match buffer.object {
             BufferObject::Buffer(object) => Some(object),
             BufferObject::Elements(_) => None,
@@ -2326,7 +2461,7 @@ impl Drop for GlGpu {
         // SAFETY: the context is current, and the objects are alive and
         // only this backend's.
         unsafe {
-            for name in destroyed.into_iter().map(|(_, owned)| owned).chain(textures).flatten() {
+            for name in destroyed.into_iter().filter_map(|(_, owned)| owned).chain(textures) {
                 state.forget_texture(name);
                 gl.delete_texture(name);
             }
@@ -2345,11 +2480,9 @@ impl Drop for GlGpu {
                 gl.delete_vertex_array(vertex_array);
             }
         }
-        #[cfg(not(target_family = "wasm"))]
-        // SAFETY: the context is current; finish any queued copies so their
-        // Finish any unfenced pending copies and wait on in-flight fences so
-        // `GpuImage` leases (and release callbacks / owned textures) drop before
-        // draining retired textures.
+        // Finish any unfenced pending copies/video reads and wait on in-flight
+        // fences so `GpuImage` leases drop only after GL textures are deleted
+        // and GPU reads complete.
         #[cfg(not(target_family = "wasm"))]
         {
             if !self.pending_frame_images.is_empty() {
