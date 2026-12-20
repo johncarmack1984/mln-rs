@@ -1,13 +1,94 @@
-// `TextVariableAnchorType` is an alias of `SymbolAnchorType`: a variable
-// anchor takes the values of `text-anchor`.
+// Identical style-spec enums share one `#[repr(u8)]` definition via `pub type`
+// aliases (`RasterResamplingType`, `HillshadeIlluminationAnchorType`,
+// `CirclePitchScaleType`, `LightAnchorType`, `TextVariableAnchorType`,
+// `TextOverlapType`) so generic property code compiles once per distinct set
+// of values.
 
 use std::str::FromStr;
 
 use crate::error::ParseEnumError;
 
+#[inline(never)]
+fn parse_enum_index(s: &str, names: &[&str]) -> Option<u8> {
+    let i = names.iter().position(|&name| name == s)?;
+    u8::try_from(i).ok()
+}
+
+#[inline(never)]
+fn write_enum_tag(w: &mut mln_wire::Writer<'_>, index: u8) {
+    mln_wire::write_tag(w, u32::from(index));
+}
+
+#[inline(never)]
+fn read_enum_tag(r: &mut mln_wire::Reader<'_>, count: usize) -> Option<u8> {
+    let tag = r.tag()? as usize;
+    if tag < count { u8::try_from(tag).ok() } else { r.fail_tag::<u8>() }
+}
+
+#[inline(never)]
+fn enum_make_value(name: &'static str) -> crate::feature::Value {
+    crate::feature::Value::String(name.to_owned())
+}
+
+#[inline(never)]
+fn enum_to_expression_value(name: &'static str) -> crate::expression::Value {
+    crate::expression::Value::String(name.to_owned())
+}
+
+#[inline(never)]
+fn enum_from_expression_value(value: &crate::expression::Value, names: &[&str]) -> Option<u8> {
+    match value {
+        crate::expression::Value::String(v) => parse_enum_index(v, names),
+        _ => None,
+    }
+}
+
+#[inline(never)]
+fn evaluate_enum_index(
+    expression: &crate::expression::Expr,
+    context: &crate::expression::EvaluationContext<'_>,
+    names: &[&str],
+) -> Option<u8> {
+    if !expression.has_type(&crate::expression::Type::String) {
+        return enum_from_expression_value(&expression.evaluate(context).ok()?, names);
+    }
+    parse_enum_index(&expression.eval_str(context).ok()?, names)
+}
+
+#[inline(never)]
+fn convert_enum_index(
+    value: &crate::conversion::Convertible<'_>,
+    names: &[&str],
+    error: &mut crate::conversion::Error,
+) -> Option<u8> {
+    let Some(string) = value.to_string() else {
+        error.message = "value must be a string".to_owned();
+        return None;
+    };
+    let result = parse_enum_index(&string, names);
+    if result.is_none() {
+        error.message = "value must be a valid enumeration value".to_owned();
+    }
+    result
+}
+
+#[inline(never)]
+fn convert_enum_index_with_fallback(
+    value: &crate::conversion::Convertible<'_>,
+    names: &[&str],
+    fallback: u8,
+    error: &mut crate::conversion::Error,
+) -> Option<u8> {
+    let Some(string) = value.to_string() else {
+        error.message = "value must be a string".to_owned();
+        return None;
+    };
+    Some(parse_enum_index(&string, names).unwrap_or(fallback))
+}
+
 /// Defines a `#[repr(u8)]` style-spec enum with its `as_str` / `FromStr`
-/// mapping, and for style properties its `Interpolate`, `Converter`,
-/// `ValueFactory`, and `ValueConverter` implementations.
+/// mapping, `Wire` encoding, and for style properties its `Interpolate`,
+/// `Converter`, `ValueFactory`, and `ValueConverter` implementations.
 macro_rules! style_enum {
     (
         @define
@@ -17,13 +98,21 @@ macro_rules! style_enum {
         }
     ) => {
         $(#[$meta])*
-        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, mln_wire::Wire)]
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
         #[repr(u8)]
         pub enum $t {
             $($(#[$vmeta])* $variant,)*
         }
 
         impl $t {
+            const NAMES: &'static [&'static str] = &[$($name,)*];
+            const VARIANTS: &'static [Self] = &[$(Self::$variant,)*];
+
+            #[inline]
+            fn from_index(index: u8) -> Option<Self> {
+                Self::VARIANTS.get(usize::from(index)).copied()
+            }
+
             /// The value's name in a style.
             #[must_use]
             pub const fn as_str(self) -> &'static str {
@@ -37,10 +126,17 @@ macro_rules! style_enum {
             type Err = ParseEnumError;
 
             fn from_str(s: &str) -> Result<Self, Self::Err> {
-                match s {
-                    $($name => Ok(Self::$variant),)*
-                    _ => Err(ParseEnumError),
-                }
+                parse_enum_index(s, Self::NAMES).and_then(Self::from_index).ok_or(ParseEnumError)
+            }
+        }
+
+        impl mln_wire::Wire for $t {
+            fn write(&self, w: &mut mln_wire::Writer<'_>) {
+                write_enum_tag(w, *self as u8);
+            }
+
+            fn read(r: &mut mln_wire::Reader<'_>) -> Option<Self> {
+                read_enum_tag(r, Self::VARIANTS.len()).and_then(Self::from_index)
             }
         }
     };
@@ -54,7 +150,7 @@ macro_rules! style_enum {
 
         impl crate::conversion::to_value::ValueFactory for $t {
             fn make_value(&self) -> crate::feature::Value {
-                crate::feature::Value::String(self.as_str().to_owned())
+                enum_make_value(self.as_str())
             }
         }
 
@@ -67,21 +163,15 @@ macro_rules! style_enum {
                 expression: &crate::expression::Expr,
                 context: &crate::expression::EvaluationContext<'_>,
             ) -> Option<Self> {
-                if !expression.has_type(&crate::expression::Type::String) {
-                    return Self::from_expression_value(&expression.evaluate(context).ok()?);
-                }
-                expression.eval_str(context).ok()?.parse().ok()
+                evaluate_enum_index(expression, context, Self::NAMES).and_then(Self::from_index)
             }
 
             fn to_expression_value(&self) -> crate::expression::Value {
-                crate::expression::Value::String(self.as_str().to_owned())
+                enum_to_expression_value(self.as_str())
             }
 
             fn from_expression_value(value: &crate::expression::Value) -> Option<Self> {
-                match value {
-                    crate::expression::Value::String(v) => v.parse().ok(),
-                    _ => None,
-                }
+                enum_from_expression_value(value, Self::NAMES).and_then(Self::from_index)
             }
         }
     };
@@ -111,11 +201,8 @@ macro_rules! style_enum {
                 value: &crate::conversion::Convertible<'_>,
                 error: &mut crate::conversion::Error,
             ) -> Option<Self> {
-                let Some(string) = value.to_string() else {
-                    error.message = "value must be a string".to_owned();
-                    return None;
-                };
-                Some(string.parse().unwrap_or(Self::$fallback))
+                convert_enum_index_with_fallback(value, Self::NAMES, Self::$fallback as u8, error)
+                    .and_then(Self::from_index)
             }
         }
     };
@@ -134,7 +221,7 @@ macro_rules! style_enum {
                 value: &crate::conversion::Convertible<'_>,
                 error: &mut crate::conversion::Error,
             ) -> Option<Self> {
-                crate::conversion::constant::convert_enum(value, error)
+                convert_enum_index(value, Self::NAMES, error).and_then(Self::from_index)
             }
         }
     };
@@ -163,14 +250,6 @@ style_enum! {
         Miter => "miter",
         Bevel => "bevel",
         Round => "round",
-    }
-}
-
-style_enum! {
-    pub enum RasterResamplingType {
-        #[default]
-        Linear => "linear",
-        Nearest => "nearest",
     }
 }
 
@@ -206,6 +285,8 @@ style_enum! {
     }
 }
 
+pub type RasterResamplingType = ResamplingType;
+
 style_enum! {
     /// `heatmap-geometry-mode`: the most a line or a polygon is spread out as.
     pub enum HeatmapGeometryModeType {
@@ -216,14 +297,6 @@ style_enum! {
         Line => "line",
         /// Lines along their length, and polygons over their area.
         Polygon => "polygon",
-    }
-}
-
-style_enum! {
-    pub enum HillshadeIlluminationAnchorType {
-        #[default]
-        Map => "map",
-        Viewport => "viewport",
     }
 }
 
@@ -266,21 +339,9 @@ style_enum! {
     }
 }
 
-style_enum! {
-    pub enum RotateAnchorType {
-        #[default]
-        Map => "map",
-        Viewport => "viewport",
-    }
-}
-
-style_enum! {
-    pub enum CirclePitchScaleType {
-        #[default]
-        Map => "map",
-        Viewport => "viewport",
-    }
-}
+pub type CirclePitchScaleType = TranslateAnchorType;
+pub type HillshadeIlluminationAnchorType = TranslateAnchorType;
+pub type LightAnchorType = TranslateAnchorType;
 
 style_enum! {
     pub enum SymbolPlacementType {
@@ -420,14 +481,6 @@ style_enum! {
     }
 }
 
-style_enum! {
-    pub enum LightAnchorType {
-        #[default]
-        Map => "map",
-        Viewport => "viewport",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -444,5 +497,18 @@ mod tests {
     fn anchors_parse_and_print_their_names() {
         assert_eq!("bottom-right".parse(), Ok(SymbolAnchorType::BottomRight));
         assert_eq!(TextVariableAnchorType::TopLeft.as_str(), "top-left");
+    }
+
+    #[test]
+    fn aliased_enums_share_parsing_and_wire_encoding() {
+        assert_eq!("nearest".parse(), Ok(RasterResamplingType::Nearest));
+        assert_eq!(RasterResamplingType::Nearest, ResamplingType::Nearest);
+        assert_eq!("viewport".parse(), Ok(LightAnchorType::Viewport));
+        assert_eq!(LightAnchorType::Viewport, TranslateAnchorType::Viewport);
+        assert_eq!(CirclePitchScaleType::Map, TranslateAnchorType::Map);
+        assert_eq!(HillshadeIlluminationAnchorType::Viewport, TranslateAnchorType::Viewport);
+
+        let bytes = mln_wire::to_vec(&LayerBlendType::Saturation).unwrap();
+        assert_eq!(mln_wire::from_slice::<LayerBlendType>(&bytes).unwrap(), LayerBlendType::Saturation);
     }
 }

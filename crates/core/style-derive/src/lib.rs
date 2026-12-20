@@ -617,8 +617,8 @@ fn wire(set: &PropertySet, stage: &TokenStream2, properties: &[&Property]) -> To
     }
 }
 
-/// `TABLE` and `visit` of `PaintSet` or `LayoutSet`: the set's style
-/// properties, and the field of each.
+/// `TABLE`, `field`, and `field_mut` of `PaintSet` or `LayoutSet`: the set's
+/// style properties, and type-erased access to the field of each.
 fn table(set: &PropertySet) -> TokenStream2 {
     let krate = &set.krate;
     let table = quote! { #krate::property::table };
@@ -647,22 +647,69 @@ fn table(set: &PropertySet) -> TokenStream2 {
             if #interpolated { info.interpolated() } else { info }
         }}
     });
-    let arms = styled.iter().enumerate().map(|(slot, property)| {
-        let field = &property.field;
-        quote! { #slot => visitor.#scope(|s| &s.#field, |s| &mut s.#field), }
-    });
+    let fields = match set.scope {
+        Scope::Paint => {
+            let transition = quote! { #krate::property::transition::PropertyTransition };
+            let read_arms = styled.iter().enumerate().map(|(slot, property)| {
+                let field = &property.field;
+                quote! { #slot => self.#field.as_property_field(), }
+            });
+            let write_arms = styled.iter().enumerate().map(|(slot, property)| {
+                let field = &property.field;
+                quote! { #slot => self.#field.as_property_field_mut(), }
+            });
+            quote! {
+                fn field(&self, slot: usize) -> ::core::option::Option<(&dyn #table::StyleValueField, &#transition)> {
+                    ::core::option::Option::Some(match slot {
+                        #(#read_arms)*
+                        _ => return ::core::option::Option::None,
+                    })
+                }
+
+                fn field_mut(
+                    &mut self,
+                    slot: usize,
+                ) -> ::core::option::Option<(&mut dyn #table::StyleValueField, &mut #transition)> {
+                    ::core::option::Option::Some(match slot {
+                        #(#write_arms)*
+                        _ => return ::core::option::Option::None,
+                    })
+                }
+            }
+        }
+        Scope::Layout => {
+            let read_arms = styled.iter().enumerate().map(|(slot, property)| {
+                let field = &property.field;
+                quote! { #slot => &self.#field, }
+            });
+            let write_arms = styled.iter().enumerate().map(|(slot, property)| {
+                let field = &property.field;
+                quote! { #slot => &mut self.#field, }
+            });
+            quote! {
+                fn field(&self, slot: usize) -> ::core::option::Option<&dyn #table::StyleValueField> {
+                    ::core::option::Option::Some(match slot {
+                        #(#read_arms)*
+                        _ => return ::core::option::Option::None,
+                    })
+                }
+
+                fn field_mut(&mut self, slot: usize) -> ::core::option::Option<&mut dyn #table::StyleValueField> {
+                    ::core::option::Option::Some(match slot {
+                        #(#write_arms)*
+                        _ => return ::core::option::Option::None,
+                    })
+                }
+            }
+        }
+    };
     quote! {
         const TABLE: #table::SetTable = {
             const PROPERTIES: [#table::PropertyInfo; #count] = [#(#infos),*];
             #table::SetTable::new(&PROPERTIES, &[#(#by_name),*])
         };
 
-        fn visit<V: #table::PropertyVisitor<Self>>(slot: usize, visitor: V) -> ::core::option::Option<V::Output> {
-            ::core::option::Option::Some(match slot {
-                #(#arms)*
-                _ => return ::core::option::Option::None,
-            })
-        }
+        #fields
     }
 }
 

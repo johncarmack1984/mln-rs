@@ -1,5 +1,3 @@
-use std::str::FromStr;
-
 use super::{Converter, Convertible, Error, convert};
 use crate::color::Color;
 use crate::padding::Padding;
@@ -52,21 +50,7 @@ impl Converter for String {
     }
 }
 
-pub(crate) fn convert_enum<T: FromStr>(value: &Convertible<'_>, error: &mut Error) -> Option<T> {
-    let Some(string) = value.to_string() else {
-        error.message = "value must be a string".to_owned();
-        return None;
-    };
-
-    let result = string.parse().ok();
-    if result.is_none() {
-        error.message = "value must be a valid enumeration value".to_owned();
-    }
-
-    result
-}
-
-fn convert_enum_vector<T: FromStr>(value: &Convertible<'_>, error: &mut Error) -> Option<Vec<T>> {
+fn convert_enum_vector<T: Converter>(value: &Convertible<'_>, error: &mut Error) -> Option<Vec<T>> {
     if !value.is_array() {
         error.message = "value must be an array".to_owned();
         return None;
@@ -75,7 +59,7 @@ fn convert_enum_vector<T: FromStr>(value: &Convertible<'_>, error: &mut Error) -
     let mut result = Vec::with_capacity(value.array_length());
 
     for i in 0..value.array_length() {
-        let enum_item = convert_enum::<T>(&value.array_member(i), error)?;
+        let enum_item = T::convert(&value.array_member(i), error)?;
         result.push(enum_item);
     }
 

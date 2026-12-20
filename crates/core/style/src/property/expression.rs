@@ -188,6 +188,16 @@ impl PropertyExpressionBase {
     pub(crate) fn zoom_curve(&self) -> Option<ZoomCurve<'_>> {
         find_zoom_curve_checked(self.expression.as_ref())
     }
+
+    #[inline(never)]
+    pub(crate) fn effective_context<'a>(&'a self, context: &EvaluationContext<'a>) -> EvaluationContext<'a> {
+        match &self.captured_global_state {
+            Some(captured) if self.global_state_pinned || context.global_state.is_none() => {
+                context.with_global_state(Some(captured.as_ref()))
+            }
+            _ => *context,
+        }
+    }
 }
 
 /// Crosses as the expression (shared, see wire.rs)
@@ -215,38 +225,100 @@ impl mln_wire::Wire for PropertyExpressionBase {
     }
 }
 
-#[derive(Clone, Debug, mln_wire::Wire)]
-pub struct PropertyExpression<T> {
+/// Non-generic payload of [`PropertyExpression<T>`], so `Clone`, `PartialEq`,
+/// `Debug`, `Wire`, and per-feature setup compile once rather than per value
+/// type `T`.
+#[derive(Debug)]
+struct PropertyExpressionInner {
     base: PropertyExpressionBase,
     /// A legacy function's `default`, for values its expression can't
-    /// convert to `T`, such as a string that names no enum value. Held as
-    /// a value rather than a `T`, so that only one copy of the code that
-    /// clones and sends it is compiled.
+    /// convert to `T`, such as a string that names no enum value.
     default_value: Option<Value>,
+}
+
+impl PropertyExpressionInner {
+    #[inline(never)]
+    fn clone_inner(&self) -> Self {
+        PropertyExpressionInner { base: self.base.clone(), default_value: self.default_value.clone() }
+    }
+
+    #[inline(never)]
+    fn eq_expr(&self, other: &Self) -> bool {
+        self.base.expression == other.base.expression
+    }
+
+    #[inline(never)]
+    fn prepare_per_feature(
+        &self,
+        parameters: &crate::property::evaluation::PropertyEvaluationParameters,
+        integer_zoom: bool,
+    ) -> Self {
+        let mut cloned = self.clone_inner();
+        cloned.base.set_use_integer_zoom(integer_zoom);
+        cloned.base.capture_global_state(parameters.global_state.clone());
+        cloned
+    }
+}
+
+impl mln_wire::Wire for PropertyExpressionInner {
+    #[inline(never)]
+    fn write(&self, w: &mut mln_wire::Writer<'_>) {
+        self.base.write(w);
+        self.default_value.write(w);
+    }
+
+    #[inline(never)]
+    fn read(r: &mut mln_wire::Reader<'_>) -> Option<Self> {
+        let base = PropertyExpressionBase::read(r)?;
+        let default_value = mln_wire::Wire::read(r)?;
+        Some(PropertyExpressionInner { base, default_value })
+    }
+}
+
+pub struct PropertyExpression<T> {
+    inner: PropertyExpressionInner,
     output: std::marker::PhantomData<fn() -> T>,
+}
+
+impl<T> Clone for PropertyExpression<T> {
+    fn clone(&self) -> Self {
+        PropertyExpression { inner: self.inner.clone_inner(), output: std::marker::PhantomData }
+    }
+}
+
+impl<T> std::fmt::Debug for PropertyExpression<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&self.inner, f)
+    }
+}
+
+impl<T> mln_wire::Wire for PropertyExpression<T> {
+    fn write(&self, w: &mut mln_wire::Writer<'_>) {
+        self.inner.write(w);
+    }
+
+    fn read(r: &mut mln_wire::Reader<'_>) -> Option<Self> {
+        Some(PropertyExpression { inner: PropertyExpressionInner::read(r)?, output: std::marker::PhantomData })
+    }
 }
 
 impl<T> std::ops::Deref for PropertyExpression<T> {
     type Target = PropertyExpressionBase;
     fn deref(&self) -> &PropertyExpressionBase {
-        &self.base
+        &self.inner.base
     }
 }
 
 impl<T> std::ops::DerefMut for PropertyExpression<T> {
     fn deref_mut(&mut self) -> &mut PropertyExpressionBase {
-        &mut self.base
+        &mut self.inner.base
     }
 }
 
 impl<T> PropertyExpression<T> {
     #[must_use]
     pub fn new(expression: Arc<Expr>) -> Self {
-        PropertyExpression {
-            base: PropertyExpressionBase::new(expression),
-            default_value: None,
-            output: std::marker::PhantomData,
-        }
+        PropertyExpression::from_parts(PropertyExpressionBase::new(expression), None)
     }
 
     #[must_use]
@@ -257,47 +329,48 @@ impl<T> PropertyExpression<T> {
     /// `base` evaluated as a `T`, with a `default_value` as in
     /// [`Self::with_default`].
     pub(crate) fn from_parts(base: PropertyExpressionBase, default_value: Option<Value>) -> Self {
-        PropertyExpression { base, default_value, output: std::marker::PhantomData }
+        PropertyExpression { inner: PropertyExpressionInner { base, default_value }, output: std::marker::PhantomData }
     }
 
     /// Evaluates to `default_value` where the expression fails or its value
     /// doesn't convert to `T`, rather than to the property's default.
     #[must_use]
-    pub fn with_default(self, default_value: Option<T>) -> Self
+    pub fn with_default(mut self, default_value: Option<T>) -> Self
     where
         T: ValueConverter,
     {
-        PropertyExpression { default_value: default_value.map(|d| d.to_expression_value()), ..self }
+        self.inner.default_value = default_value.map(|d| d.to_expression_value());
+        self
+    }
+
+    pub(crate) fn prepare_per_feature(
+        &self,
+        parameters: &crate::property::evaluation::PropertyEvaluationParameters,
+        integer_zoom: bool,
+    ) -> Self {
+        PropertyExpression {
+            inner: self.inner.prepare_per_feature(parameters, integer_zoom),
+            output: std::marker::PhantomData,
+        }
     }
 }
 
 impl<T: Clone + ValueConverter> PropertyExpression<T> {
     pub fn evaluate(&self, context: &EvaluationContext<'_>, final_default_value: T) -> T {
-        // A pinned snapshot wins, and the captured one fills in for a context
-        // that carries no state.
-        match &self.base.captured_global_state {
-            Some(captured) if self.base.global_state_pinned || context.global_state.is_none() => {
-                let context_with_state = context.with_global_state(Some(captured.as_ref()));
-                self.evaluate_context(&context_with_state, final_default_value)
-            }
-            _ => self.evaluate_context(context, final_default_value),
-        }
+        let context = self.inner.base.effective_context(context);
+        T::evaluate(self.inner.base.expression(), &context)
+            .or_else(|| self.inner.default_value.as_ref().and_then(T::from_expression_value))
+            .unwrap_or(final_default_value)
     }
 
     pub(crate) fn possible_outputs(&self) -> Vec<Option<T>> {
-        from_expression_values::<T>(&self.base.expression.possible_outputs())
-    }
-
-    fn evaluate_context(&self, context: &EvaluationContext<'_>, final_default_value: T) -> T {
-        T::evaluate(&self.base.expression, context)
-            .or_else(|| self.default_value.as_ref().and_then(T::from_expression_value))
-            .unwrap_or(final_default_value)
+        from_expression_values::<T>(&self.inner.base.expression.possible_outputs())
     }
 }
 
 impl<T> PartialEq for PropertyExpression<T> {
     fn eq(&self, other: &Self) -> bool {
-        self.base.expression == other.base.expression
+        self.inner.eq_expr(&other.inner)
     }
 }
 

@@ -23,8 +23,8 @@ use crate::filter::Filter;
 use crate::layer::{FontStack, PropertyScope};
 use crate::member::Members;
 use crate::property::evaluation::PropertyEvaluationParameters;
-use crate::property::table::{self, OwnerSlot, Properties, PropertyVisitor, SetPropertyError, SetTable, StyleProperty};
-use crate::property::transition::TransitionParameters;
+use crate::property::table::{self, OwnerSlot, Properties, SetPropertyError, SetTable, StyleProperty, StyleValueField};
+use crate::property::transition::{PropertyTransition, TransitionParameters};
 use crate::property::value::PropertyValue;
 use crate::types::{LayerBlendType, VisibilityType};
 use crate::wire::optional_expression;
@@ -73,9 +73,12 @@ pub trait LayoutSet: Clone + Default + PartialEq + std::fmt::Debug + Wire + Send
     /// The set's properties.
     const TABLE: SetTable;
 
-    /// Calls `visitor` with the field of the property in `slot` of
-    /// [`TABLE`](Self::TABLE).
-    fn visit<V: PropertyVisitor<Self>>(slot: usize, visitor: V) -> Option<V::Output>;
+    /// The field of the property in `slot` of [`TABLE`](Self::TABLE).
+    fn field(&self, slot: usize) -> Option<&dyn StyleValueField>;
+
+    /// The field of the property in `slot` of [`TABLE`](Self::TABLE), to
+    /// change.
+    fn field_mut(&mut self, slot: usize) -> Option<&mut dyn StyleValueField>;
 
     /// The combined dependencies of the expressions.
     fn dependencies(&self) -> Dependency;
@@ -90,9 +93,13 @@ pub trait PaintSet: Clone + Default + PartialEq + std::fmt::Debug + Wire + Send 
     /// The set's properties.
     const TABLE: SetTable;
 
-    /// Calls `visitor` with the field of the property in `slot` of
+    /// The field and transition options of the property in `slot` of
     /// [`TABLE`](Self::TABLE).
-    fn visit<V: PropertyVisitor<Self>>(slot: usize, visitor: V) -> Option<V::Output>;
+    fn field(&self, slot: usize) -> Option<(&dyn StyleValueField, &PropertyTransition)>;
+
+    /// The field and transition options of the property in `slot` of
+    /// [`TABLE`](Self::TABLE), to change.
+    fn field_mut(&mut self, slot: usize) -> Option<(&mut dyn StyleValueField, &mut PropertyTransition)>;
 
     /// The set evaluated for a frame: a value per property, which for a
     /// data-driven one can still differ by feature.
@@ -154,7 +161,11 @@ impl Wire for NoProperties {
 impl LayoutSet for NoProperties {
     const TABLE: SetTable = SetTable::EMPTY;
 
-    fn visit<V: PropertyVisitor<Self>>(_slot: usize, _visitor: V) -> Option<V::Output> {
+    fn field(&self, _slot: usize) -> Option<&dyn StyleValueField> {
+        None
+    }
+
+    fn field_mut(&mut self, _slot: usize) -> Option<&mut dyn StyleValueField> {
         None
     }
 
@@ -170,7 +181,11 @@ impl LayoutSet for NoProperties {
 impl PaintSet for NoProperties {
     const TABLE: SetTable = SetTable::EMPTY;
 
-    fn visit<V: PropertyVisitor<Self>>(_slot: usize, _visitor: V) -> Option<V::Output> {
+    fn field(&self, _slot: usize) -> Option<(&dyn StyleValueField, &PropertyTransition)> {
+        None
+    }
+
+    fn field_mut(&mut self, _slot: usize) -> Option<(&mut dyn StyleValueField, &mut PropertyTransition)> {
         None
     }
 

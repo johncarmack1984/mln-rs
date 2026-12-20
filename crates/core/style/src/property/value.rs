@@ -3,24 +3,53 @@ use std::sync::Arc;
 
 use crate::collections::VecSet;
 use crate::conversion::to_value::{ValueFactory, make_style_property};
-use crate::conversion::{Converter, Convertible, Error};
+use crate::conversion::{Converter, Convertible, Error, convert};
 use crate::expression::{Dependency, Functions, Type, ValueConverter, global_state_refs_intersect};
-use crate::layer::PropertyScope;
-use crate::property::convert::{ParseOptions, check_camera, check_elevation, check_tile, convert_property_value};
+use crate::property::convert::{Parsed, parse_property_for_info};
 use crate::property::evaluated::{Evaluated, Evaluation};
 use crate::property::evaluation::PropertyEvaluationParameters;
-use crate::property::expression::PropertyExpression;
+use crate::property::expression::{PropertyExpression, PropertyExpressionBase};
 use crate::property::table::{PropertyInfo, StyleProperty};
 use crate::property::transition::GlobalStateChange;
 
 /// A style property's value: undefined (the default), a constant or an
 /// expression.
-#[derive(Debug, Default, mln_wire::Wire)]
+#[derive(Debug, Default)]
 pub enum PropertyValue<T> {
     #[default]
     Undefined,
     Constant(T),
     Expression(PropertyExpression<T>),
+}
+
+impl<T: mln_wire::Wire> mln_wire::Wire for PropertyValue<T> {
+    #[inline(never)]
+    fn write(&self, w: &mut mln_wire::Writer<'_>) {
+        match self {
+            PropertyValue::Undefined => mln_wire::write_tag(w, 0),
+            PropertyValue::Constant(v) => {
+                mln_wire::write_tag(w, 1);
+                v.write(w);
+            }
+            PropertyValue::Expression(e) => {
+                mln_wire::write_tag(w, 2);
+                e.write(w);
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn read(r: &mut mln_wire::Reader<'_>) -> Option<Self> {
+        match r.tag()? {
+            0 => Some(PropertyValue::Undefined),
+            1 => Some(PropertyValue::Constant(T::read(r)?)),
+            2 => Some(PropertyValue::Expression(PropertyExpression::read(r)?)),
+            _ => {
+                let _ = r.fail_tag::<u8>();
+                None
+            }
+        }
+    }
 }
 
 // Clone and PartialEq are written out rather than derived so that they can be
@@ -146,6 +175,25 @@ pub trait StyleValue: Clone + Default + Debug + PartialEq + 'static {
     fn retain_prior_global_state(&mut self, _change: &GlobalStateChange) {}
 }
 
+#[inline(never)]
+fn expr_transitions_on_global_state_change(
+    expr: &PropertyExpressionBase,
+    changed_keys: Option<&VecSet<String>>,
+) -> bool {
+    let deps = expr.dependencies();
+    expr.is_feature_constant()
+        && !deps.intersects(Dependency::ELEVATION | Dependency::TILE)
+        && deps.intersects(Dependency::GLOBAL_STATE)
+        && global_state_refs_intersect(expr.global_state_refs(), changed_keys)
+}
+
+#[inline(never)]
+fn expr_retain_prior_global_state(expr: &mut PropertyExpressionBase, change: &GlobalStateChange) {
+    if expr_transitions_on_global_state_change(expr, Some(&change.changed_keys)) {
+        expr.pin_global_state(Arc::clone(&change.prior_state));
+    }
+}
+
 impl<T> StyleValue for PropertyValue<T>
 where
     T: Converter + ValueConverter + ValueFactory + Clone + Debug + Default + PartialEq + 'static,
@@ -153,17 +201,20 @@ where
     type Type = T;
 
     fn convert(value: &Convertible<'_>, info: &PropertyInfo, functions: &Arc<Functions>) -> Result<Self, Error> {
-        let mut error = Error::default();
-        let value = convert_property_value::<T>(value, &mut error, ParseOptions::from(info), functions).ok_or(error)?;
-        let deps = value.dependencies();
-        check_elevation(deps, info.elevation)?;
-        let defers_to_tile =
-            deps.intersects(Dependency::FEATURE | Dependency::IMAGE | Dependency::ELEVATION | Dependency::TILE);
-        let allow_camera = info.scope == PropertyScope::Paint && !info.cross_faded && !defers_to_tile;
-        check_camera(deps, allow_camera)?;
-        let allow_tile = info.scope == PropertyScope::Layout || info.data_driven;
-        check_tile(deps, allow_tile)?;
-        Ok(value)
+        let convert_default =
+            |value: &Convertible<'_>, error: &mut Error| convert::<T>(value, error).map(|d| d.to_expression_value());
+        match parse_property_for_info(value, T::expression_type, convert_default, info, functions)? {
+            Parsed::Undefined => Ok(PropertyValue::Undefined),
+            Parsed::Constant => {
+                let mut error = Error::default();
+                convert::<T>(value, &mut error).map(PropertyValue::Constant).ok_or(error)
+            }
+            Parsed::Expression(base, default_value) => {
+                let expression = PropertyExpression::from_parts(base, default_value);
+                let constant = expression.expression().literal_value().and_then(T::from_expression_value);
+                Ok(constant.map_or(PropertyValue::Expression(expression), PropertyValue::Constant))
+            }
+        }
     }
 
     fn style_property(&self) -> StyleProperty {
@@ -224,17 +275,19 @@ where
     /// feature or is a pattern image: images are never interpolated, so a
     /// transition would only delay the image the tiles are laid out with.
     fn transitions_on_global_state_change(&self, changed_keys: Option<&VecSet<String>>) -> bool {
-        T::expression_type() != Type::Image
-            && !self.is_data_driven()
-            && self.dependencies().intersects(Dependency::GLOBAL_STATE)
-            && global_state_refs_intersect(self.global_state_refs(), changed_keys)
+        match self {
+            PropertyValue::Expression(expr) if T::expression_type() != Type::Image => {
+                expr_transitions_on_global_state_change(expr, changed_keys)
+            }
+            _ => false,
+        }
     }
 
     fn retain_prior_global_state(&mut self, change: &GlobalStateChange) {
-        if self.transitions_on_global_state_change(Some(&change.changed_keys))
-            && let Some(expression) = self.as_expression_mut()
+        if T::expression_type() != Type::Image
+            && let PropertyValue::Expression(expr) = self
         {
-            expression.pin_global_state(Arc::clone(&change.prior_state));
+            expr_retain_prior_global_state(expr, change);
         }
     }
 }

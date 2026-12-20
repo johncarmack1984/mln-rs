@@ -4,10 +4,12 @@
 //!
 //! A table lists each property's name, whether it is paint or layout, and how
 //! its value converts. A property's slot is its index in the table. The type
-//! that holds the values implements `Properties`, which maps a slot to the
-//! field that holds it, typed, so that reading, converting and comparing a
-//! value needs no downcast.
+//! that holds the values implements `Properties`, whose sets project a slot to
+//! a type-erased [`StyleValueField`] so reading, converting, and comparing a
+//! property compiles once per value type rather than per `(set, owner, value)`
+//! combination.
 
+use std::any::Any;
 use std::cmp::Ordering;
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -17,7 +19,6 @@ use crate::conversion::{Converter, Convertible, Error};
 use crate::expression::Functions;
 use crate::feature::{Value, ValueObject};
 use crate::layer::{LayoutSet, PaintSet, PropertyScope};
-use crate::property::set::TransitionableValue;
 use crate::property::transition::PropertyTransition;
 use crate::property::value::StyleValue;
 
@@ -271,18 +272,70 @@ impl PropertyTable {
     }
 }
 
-/// What to do with the field that holds a property, given functions that
-/// borrow it from the properties' owner `S`.
-pub trait PropertyVisitor<S> {
-    type Output;
+/// Which differences of a property's values count toward tile layout.
+#[derive(Clone, Copy)]
+pub struct ValueChecks {
+    any: bool,
+    data_driven: bool,
+    constant: bool,
+}
 
-    fn paint<V: StyleValue>(
-        self,
-        get: fn(&S) -> &TransitionableValue<V>,
-        get_mut: fn(&mut S) -> &mut TransitionableValue<V>,
-    ) -> Self::Output;
+/// Type-erased access to a single style property field (`PropertyValue<T>` or
+/// `ColorRampPropertyValue`), compiled once per value type rather than per
+/// `(property set, owner slot, value type)` combination.
+pub trait StyleValueField: Any {
+    fn style_property(&self) -> StyleProperty;
 
-    fn layout<V: StyleValue>(self, get: fn(&S) -> &V, get_mut: fn(&mut S) -> &mut V) -> Self::Output;
+    fn differs(&self, other: &dyn Any, checks: ValueChecks) -> bool;
+
+    fn parse_if_changed(
+        &self,
+        value: &Convertible<'_>,
+        info: &PropertyInfo,
+        functions: &Arc<Functions>,
+        error: &mut Option<Error>,
+    ) -> Option<Box<dyn Any>>;
+
+    fn apply(&mut self, value: Box<dyn Any>);
+}
+
+impl<V: StyleValue> StyleValueField for V {
+    fn style_property(&self) -> StyleProperty {
+        StyleValue::style_property(self)
+    }
+
+    fn differs(&self, other: &dyn Any, checks: ValueChecks) -> bool {
+        let Some(other) = other.downcast_ref::<V>() else {
+            return false;
+        };
+        if (checks.any || (checks.data_driven && (self.is_data_driven() || other.is_data_driven()))) && self != other {
+            return true;
+        }
+        checks.constant && self.constant_differs(other)
+    }
+
+    fn parse_if_changed(
+        &self,
+        value: &Convertible<'_>,
+        info: &PropertyInfo,
+        functions: &Arc<Functions>,
+        error: &mut Option<Error>,
+    ) -> Option<Box<dyn Any>> {
+        match V::convert(value, info, functions) {
+            Ok(parsed) if *self != parsed => Some(Box::new(parsed)),
+            Ok(_) => None,
+            Err(e) => {
+                *error = Some(e);
+                None
+            }
+        }
+    }
+
+    fn apply(&mut self, value: Box<dyn Any>) {
+        if let Ok(value) = value.downcast::<V>() {
+            *self = *value;
+        }
+    }
 }
 
 /// A type that holds the paint and layout property sets in a table.
@@ -304,6 +357,23 @@ pub(crate) trait Properties: Clone + 'static {
     }
 }
 
+/// Object-safe read view of a [`Properties`] owner so table queries compile
+/// once rather than once per owner type.
+trait PropertiesRef {
+    fn paint_field(&self, slot: usize) -> Option<(&dyn StyleValueField, &PropertyTransition)>;
+    fn layout_field(&self, slot: usize) -> Option<&dyn StyleValueField>;
+}
+
+impl<S: Properties> PropertiesRef for S {
+    fn paint_field(&self, slot: usize) -> Option<(&dyn StyleValueField, &PropertyTransition)> {
+        self.paint().field(slot)
+    }
+
+    fn layout_field(&self, slot: usize) -> Option<&dyn StyleValueField> {
+        self.layout()?.field(slot)
+    }
+}
+
 /// Why setting a property failed.
 #[derive(Debug)]
 pub enum SetPropertyError {
@@ -316,53 +386,25 @@ pub enum SetPropertyError {
 /// The property `name` (or a paint property's `<name>-transition`) of `owner`,
 /// undefined for a name the table lacks.
 pub(crate) fn property<S: Properties>(owner: &S, name: &str) -> StyleProperty {
-    match S::TABLE.resolve(name, None) {
-        Some((slot, transition)) => style_property(owner, slot, transition),
+    property_in(S::TABLE, owner, name)
+}
+
+fn property_in(table: &PropertyTable, owner: &dyn PropertiesRef, name: &str) -> StyleProperty {
+    match table.resolve(name, None) {
+        Some((slot, transition)) => style_property_in(table, owner, slot, transition),
         None => StyleProperty::default(),
     }
 }
 
-fn style_property<S: Properties>(owner: &S, slot: usize, transition: bool) -> StyleProperty {
-    struct Get<'a, Set> {
-        set: &'a Set,
-        transition: bool,
-    }
-
-    impl<Set> PropertyVisitor<Set> for Get<'_, Set> {
-        type Output = StyleProperty;
-
-        fn paint<V: StyleValue>(
-            self,
-            get: fn(&Set) -> &TransitionableValue<V>,
-            _: fn(&mut Set) -> &mut TransitionableValue<V>,
-        ) -> StyleProperty {
-            paint_style_property(get(self.set), self.transition)
-        }
-
-        fn layout<V: StyleValue>(self, get: fn(&Set) -> &V, _: fn(&mut Set) -> &mut V) -> StyleProperty {
-            get(self.set).style_property()
-        }
-    }
-
-    let paint = S::Paint::TABLE.len();
+fn style_property_in(table: &PropertyTable, owner: &dyn PropertiesRef, slot: usize, transition: bool) -> StyleProperty {
+    let paint = table.paint.len();
     if slot < paint {
-        S::Paint::visit(slot, Get { set: owner.paint(), transition }).unwrap_or_default()
-    } else if let Some(layout) = owner.layout() {
-        S::Layout::visit(slot - paint, Get { set: layout, transition: false }).unwrap_or_default()
+        owner.paint_field(slot).map_or_default(|(value, options)| {
+            if transition { make_transition_style_property(options) } else { value.style_property() }
+        })
     } else {
-        StyleProperty::default()
+        owner.layout_field(slot - paint).map_or_default(StyleValueField::style_property)
     }
-}
-
-// The visitors' work is split by the type it depends on: what depends only on
-// the value type is in a function of its own, so that it compiles once per
-// value type rather than once per value type and owner. And what depends on
-// both is not inlined into `PaintSet::visit` or `LayoutSet::visit`, so that it
-// compiles once per pair rather than once per property.
-
-#[inline(never)]
-fn paint_style_property<V: StyleValue>(property: &TransitionableValue<V>, transition: bool) -> StyleProperty {
-    if transition { make_transition_style_property(&property.options) } else { property.value.style_property() }
 }
 
 /// Where the owner of properties is kept, for [`set_property`] to read it
@@ -399,29 +441,31 @@ impl<S> OwnerSlot<S> for InPlace<'_, S> {
     }
 }
 
-/// Projects an [`OwnerSlot`] onto its paint property set.
-struct PaintSlot<'a, S, O>(&'a mut O, PhantomData<fn() -> S>);
-
-impl<S: Properties, O: OwnerSlot<S>> OwnerSlot<S::Paint> for PaintSlot<'_, S, O> {
-    fn get(&self) -> Option<&S::Paint> {
-        self.0.get().map(S::paint)
-    }
-
-    fn make_mut(&mut self) -> Option<&mut S::Paint> {
-        self.0.make_mut().map(S::paint_mut)
-    }
+/// Object-safe copy-on-write slot over a [`Properties`] owner.
+trait PropertiesSlot {
+    fn paint_field(&self, slot: usize) -> Option<(&dyn StyleValueField, &PropertyTransition)>;
+    fn paint_field_mut(&mut self, slot: usize) -> Option<(&mut dyn StyleValueField, &mut PropertyTransition)>;
+    fn layout_field(&self, slot: usize) -> Option<&dyn StyleValueField>;
+    fn layout_field_mut(&mut self, slot: usize) -> Option<&mut dyn StyleValueField>;
 }
 
-/// Projects an [`OwnerSlot`] onto its layout property set.
-struct LayoutSlot<'a, S, O>(&'a mut O, PhantomData<fn() -> S>);
+struct Slot<'a, S, O>(&'a mut O, PhantomData<fn() -> S>);
 
-impl<S: Properties, O: OwnerSlot<S>> OwnerSlot<S::Layout> for LayoutSlot<'_, S, O> {
-    fn get(&self) -> Option<&S::Layout> {
-        self.0.get().and_then(S::layout)
+impl<S: Properties, O: OwnerSlot<S>> PropertiesSlot for Slot<'_, S, O> {
+    fn paint_field(&self, slot: usize) -> Option<(&dyn StyleValueField, &PropertyTransition)> {
+        self.0.get()?.paint().field(slot)
     }
 
-    fn make_mut(&mut self) -> Option<&mut S::Layout> {
-        self.0.make_mut().and_then(S::layout_mut)
+    fn paint_field_mut(&mut self, slot: usize) -> Option<(&mut dyn StyleValueField, &mut PropertyTransition)> {
+        self.0.make_mut()?.paint_mut().field_mut(slot)
+    }
+
+    fn layout_field(&self, slot: usize) -> Option<&dyn StyleValueField> {
+        self.0.get()?.layout()?.field(slot)
+    }
+
+    fn layout_field_mut(&mut self, slot: usize) -> Option<&mut dyn StyleValueField> {
+        self.0.make_mut()?.layout_mut()?.field_mut(slot)
     }
 }
 
@@ -436,150 +480,51 @@ pub(crate) fn set_property<S: Properties, O: OwnerSlot<S>>(
     value: &Convertible<'_>,
     functions: &Arc<Functions>,
 ) -> Result<(), SetPropertyError> {
-    struct Set<'a, 'v, O> {
-        owner: &'a mut O,
-        value: &'a Convertible<'v>,
-        functions: &'a Arc<Functions>,
-        info: &'static PropertyInfo,
-        transition: bool,
-        error: &'a mut Option<Error>,
-    }
+    set_property_in(S::TABLE, &mut Slot::<S, O>(owner, PhantomData), name, scope, value, functions)
+}
 
-    // The change passes through a slot of the caller's, rather than by value,
-    // so that this code, compiled for each pair of owner and value type, is
-    // only calls.
-    impl<SetTy, O: OwnerSlot<SetTy>> PropertyVisitor<SetTy> for Set<'_, '_, O> {
-        type Output = ();
-
-        #[inline(never)]
-        fn paint<V: StyleValue>(
-            self,
-            get: fn(&SetTy) -> &TransitionableValue<V>,
-            get_mut: fn(&mut SetTy) -> &mut TransitionableValue<V>,
-        ) {
-            let mut change = PaintChange::None;
-            let Some(current) = self.owner.get() else { return };
-            if paint_change(
-                get(current),
-                self.value,
-                self.functions,
-                self.info,
-                self.transition,
-                &mut change,
-                self.error,
-            ) && let Some(owner) = self.owner.make_mut()
-            {
-                apply_paint_change(get_mut(owner), &mut change);
-            }
-        }
-
-        #[inline(never)]
-        fn layout<V: StyleValue>(self, get: fn(&SetTy) -> &V, get_mut: fn(&mut SetTy) -> &mut V) {
-            let mut change = None;
-            let Some(current) = self.owner.get() else { return };
-            if changed_value(get(current), self.value, self.functions, self.info, &mut change, self.error)
-                && let Some(owner) = self.owner.make_mut()
-            {
-                store(get_mut(owner), &mut change);
-            }
-        }
-    }
-
-    let (slot, transition) = S::TABLE.resolve(name, scope).ok_or(SetPropertyError::Unknown)?;
-    let info = S::TABLE.info(slot);
+fn set_property_in(
+    table: &PropertyTable,
+    owner: &mut dyn PropertiesSlot,
+    name: &str,
+    scope: Option<PropertyScope>,
+    value: &Convertible<'_>,
+    functions: &Arc<Functions>,
+) -> Result<(), SetPropertyError> {
+    let (slot, transition) = table.resolve(name, scope).ok_or(SetPropertyError::Unknown)?;
+    let info = table.info(slot);
+    let paint = table.paint.len();
     let mut error = None;
-    let paint = S::Paint::TABLE.len();
     if slot < paint {
-        let mut paint_slot = PaintSlot::<S, O>(owner, PhantomData);
-        S::Paint::visit(slot, Set { owner: &mut paint_slot, value, functions, info, transition, error: &mut error })
-            .ok_or(SetPropertyError::Unknown)?;
-    } else {
-        let mut layout_slot = LayoutSlot::<S, O>(owner, PhantomData);
-        S::Layout::visit(
-            slot - paint,
-            Set { owner: &mut layout_slot, value, functions, info, transition, error: &mut error },
-        )
-        .ok_or(SetPropertyError::Unknown)?;
-    }
-    error.map_or(Ok(()), |error| Err(SetPropertyError::Invalid(error)))
-}
-
-/// Sets `change` to `value` converted for the property `info` if it differs
-/// from `current`, and returns whether it does. Sets `error` if it doesn't
-/// convert.
-#[inline(never)]
-fn changed_value<V: StyleValue>(
-    current: &V,
-    value: &Convertible<'_>,
-    functions: &Arc<Functions>,
-    info: &PropertyInfo,
-    change: &mut Option<V>,
-    error: &mut Option<Error>,
-) -> bool {
-    match V::convert(value, info, functions) {
-        Ok(value) if *current != value => {
-            *change = Some(value);
-            true
-        }
-        Ok(_) => false,
-        Err(e) => {
-            *error = Some(e);
-            false
-        }
-    }
-}
-
-/// What setting a paint property changes.
-enum PaintChange<V> {
-    None,
-    Value(V),
-    Options(PropertyTransition),
-}
-
-/// Sets `change` to what setting a paint property's value, or with
-/// `transition` true its transition, to `value` changes, and returns whether
-/// it changes anything. Sets `error` if `value` doesn't convert.
-#[inline(never)]
-fn paint_change<V: StyleValue>(
-    current: &TransitionableValue<V>,
-    value: &Convertible<'_>,
-    functions: &Arc<Functions>,
-    info: &PropertyInfo,
-    transition: bool,
-    change: &mut PaintChange<V>,
-    error: &mut Option<Error>,
-) -> bool {
-    if transition {
-        let mut conversion_error = Error::default();
-        match <PropertyTransition as Converter>::convert(value, &mut conversion_error) {
-            Some(options) if current.options != options => *change = PaintChange::Options(options),
-            Some(_) => {}
-            None => *error = Some(conversion_error),
+        let Some((current, current_options)) = owner.paint_field(slot) else {
+            return Ok(());
+        };
+        if transition {
+            let mut conversion_error = Error::default();
+            let options = <PropertyTransition as Converter>::convert(value, &mut conversion_error)
+                .ok_or(SetPropertyError::Invalid(conversion_error))?;
+            if *current_options != options
+                && let Some((_, target_options)) = owner.paint_field_mut(slot)
+            {
+                *target_options = options;
+            }
+        } else if let Some(change) = current.parse_if_changed(value, info, functions, &mut error)
+            && let Some((target, _)) = owner.paint_field_mut(slot)
+        {
+            target.apply(change);
         }
     } else {
-        let mut new_value = None;
-        changed_value(&current.value, value, functions, info, &mut new_value, error);
-        if let Some(value) = new_value {
-            *change = PaintChange::Value(value);
+        let layout_slot = slot - paint;
+        let Some(current) = owner.layout_field(layout_slot) else {
+            return Ok(());
+        };
+        if let Some(change) = current.parse_if_changed(value, info, functions, &mut error)
+            && let Some(target) = owner.layout_field_mut(layout_slot)
+        {
+            target.apply(change);
         }
     }
-    !matches!(change, PaintChange::None)
-}
-
-#[inline(never)]
-fn apply_paint_change<V>(property: &mut TransitionableValue<V>, change: &mut PaintChange<V>) {
-    match std::mem::replace(change, PaintChange::None) {
-        PaintChange::None => {}
-        PaintChange::Value(value) => property.value = value,
-        PaintChange::Options(options) => property.options = options,
-    }
-}
-
-#[inline(never)]
-fn store<V>(slot: &mut V, change: &mut Option<V>) {
-    if let Some(value) = change.take() {
-        *slot = value;
-    }
+    error.map_or(Ok(()), |e| Err(SetPropertyError::Invalid(e)))
 }
 
 /// Whether going from `a` to `b` changes a property that tiles are laid out
@@ -587,46 +532,18 @@ fn store<V>(slot: &mut V, change: &mut Option<V>) {
 /// paint property while either value differs by feature, or, with
 /// `section_overrides`, an overridable paint property's constant.
 pub(crate) fn layout_properties_differ<S: Properties>(a: &S, b: &S, section_overrides: bool) -> bool {
-    /// Which differences of a property's values count.
-    #[derive(Clone, Copy)]
-    struct Checks {
-        any: bool,
-        data_driven: bool,
-        constant: bool,
-    }
+    layout_properties_differ_in(S::TABLE, a, b, section_overrides)
+}
 
-    struct Differs<'a, S> {
-        a: &'a S,
-        b: &'a S,
-        checks: Checks,
-    }
-
-    impl<S> PropertyVisitor<S> for Differs<'_, S> {
-        type Output = bool;
-
-        fn paint<V: StyleValue>(
-            self,
-            get: fn(&S) -> &TransitionableValue<V>,
-            _: fn(&mut S) -> &mut TransitionableValue<V>,
-        ) -> bool {
-            values_differ(&get(self.a).value, &get(self.b).value, self.checks)
-        }
-
-        fn layout<V: StyleValue>(self, get: fn(&S) -> &V, _: fn(&mut S) -> &mut V) -> bool {
-            values_differ(get(self.a), get(self.b), self.checks)
-        }
-    }
-
-    #[inline(never)]
-    fn values_differ<V: StyleValue>(a: &V, b: &V, checks: Checks) -> bool {
-        (checks.any && a != b)
-            || (checks.data_driven && a.has_data_driven_property_difference(b))
-            || (checks.constant && a.constant_differs(b))
-    }
-
-    let paint = S::Paint::TABLE.len();
-    S::TABLE.iter().enumerate().any(|(slot, info)| {
-        let checks = Checks {
+fn layout_properties_differ_in(
+    table: &PropertyTable,
+    a: &dyn PropertiesRef,
+    b: &dyn PropertiesRef,
+    section_overrides: bool,
+) -> bool {
+    let paint = table.paint.len();
+    table.iter().enumerate().any(|(slot, info)| {
+        let checks = ValueChecks {
             any: info.scope == PropertyScope::Layout || info.cross_faded,
             data_driven: info.data_driven,
             constant: section_overrides && info.overridable,
@@ -635,11 +552,16 @@ pub(crate) fn layout_properties_differ<S: Properties>(a: &S, b: &S, section_over
             return false;
         }
         if slot < paint {
-            S::Paint::visit(slot, Differs { a: a.paint(), b: b.paint(), checks }).unwrap_or_default()
-        } else if let (Some(a), Some(b)) = (a.layout(), b.layout()) {
-            S::Layout::visit(slot - paint, Differs { a, b, checks }).unwrap_or_default()
+            match (a.paint_field(slot), b.paint_field(slot)) {
+                (Some((a, _)), Some((b, _))) => a.differs(b, checks),
+                _ => false,
+            }
         } else {
-            false
+            let layout_slot = slot - paint;
+            match (a.layout_field(layout_slot), b.layout_field(layout_slot)) {
+                (Some(a), Some(b)) => a.differs(b, checks),
+                _ => false,
+            }
         }
     })
 }
@@ -647,14 +569,14 @@ pub(crate) fn layout_properties_differ<S: Properties>(a: &S, b: &S, section_over
 /// Each defined property of `owner` and paint property transition, in table
 /// order, with its name and scope.
 pub(crate) fn defined_properties<S: Properties>(owner: &S) -> Vec<(String, PropertyScope, StyleProperty)> {
-    defined_properties_in(S::TABLE, &|slot, transition| style_property(owner, slot, transition))
+    defined_properties_in(S::TABLE, owner)
 }
 
-/// `defined_properties` over the `table` of an owner whose property in a slot
-/// `get` returns, compiled once rather than for each owner.
+/// `defined_properties` over the `table` of an owner, compiled once rather
+/// than for each owner.
 fn defined_properties_in(
     table: &PropertyTable,
-    get: &dyn Fn(usize, bool) -> StyleProperty,
+    owner: &dyn PropertiesRef,
 ) -> Vec<(String, PropertyScope, StyleProperty)> {
     let mut defined = Vec::new();
     let paint = table.iter().enumerate().filter(|(_, info)| info.scope == PropertyScope::Paint);
@@ -663,7 +585,7 @@ fn defined_properties_in(
     let transitions = paint.map(|(slot, info)| (slot, info, true));
     let layout = layout.map(|(slot, info)| (slot, info, false));
     for (slot, info, transition) in values.chain(transitions).chain(layout) {
-        let property = get(slot, transition);
+        let property = style_property_in(table, owner, slot, transition);
         if property.kind() == Kind::Undefined {
             continue;
         }
@@ -676,7 +598,11 @@ fn defined_properties_in(
 /// Writes the defined properties of `owner` into a layer's style JSON `out`,
 /// under "paint" and "layout". A key already there stays.
 pub(crate) fn serialize_properties<S: Properties>(owner: &S, out: &mut ValueObject) {
-    insert_properties(defined_properties(owner), out);
+    serialize_properties_in(S::TABLE, owner, out);
+}
+
+fn serialize_properties_in(table: &PropertyTable, owner: &dyn PropertiesRef, out: &mut ValueObject) {
+    insert_properties(defined_properties_in(table, owner), out);
 }
 
 pub(crate) fn insert_properties(defined: Vec<(String, PropertyScope, StyleProperty)>, out: &mut ValueObject) {
@@ -698,7 +624,11 @@ pub(crate) fn insert_properties(defined: Vec<(String, PropertyScope, StyleProper
 /// The names `S` accepts: each property, followed by its `-transition` for a
 /// paint property.
 pub(crate) fn names<S: Properties>() -> impl Iterator<Item = String> {
-    S::TABLE.iter().flat_map(|info| {
+    names_in(S::TABLE)
+}
+
+fn names_in(table: &'static PropertyTable) -> impl Iterator<Item = String> {
+    table.iter().flat_map(|info| {
         let transition = (info.scope == PropertyScope::Paint).then(|| format!("{}-transition", info.name));
         std::iter::once(info.name.to_owned()).chain(transition)
     })

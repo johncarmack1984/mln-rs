@@ -5,7 +5,7 @@ use crate::collections::VecSet;
 use crate::expression::{Dependency, EvaluationContext, ValueConverter};
 use crate::interpolate::Interpolate;
 use crate::property::evaluation::PropertyEvaluationParameters;
-use crate::property::expression::PropertyExpression;
+use crate::property::expression::{PropertyExpression, PropertyExpressionBase};
 use crate::property::value::PropertyValue;
 
 /// A value that fades from one image or dash array to the next while the
@@ -26,7 +26,7 @@ pub struct Faded<T> {
 pub type Evaluation<T> = fn(&PropertyValue<T>, &PropertyEvaluationParameters, T) -> Evaluated<T>;
 
 /// A property's value for a frame.
-#[derive(Clone, Debug, PartialEq, mln_wire::Wire)]
+#[derive(Debug)]
 pub enum Evaluated<T> {
     /// The same for every feature.
     Constant(T),
@@ -35,6 +35,87 @@ pub enum Evaluated<T> {
     /// Different for each feature: the expression evaluates for each, with
     /// `default` where it gives no value.
     PerFeature { expression: PropertyExpression<T>, default: T },
+}
+
+// Written out with `#[inline(never)]` so property sets don't duplicate the
+// 3-variant match across every field.
+impl<T: Clone> Clone for Evaluated<T> {
+    #[inline(never)]
+    fn clone(&self) -> Self {
+        match self {
+            Evaluated::Constant(v) => Evaluated::Constant(v.clone()),
+            Evaluated::CrossFaded(f) => Evaluated::CrossFaded(f.clone()),
+            Evaluated::PerFeature { expression, default } => {
+                Evaluated::PerFeature { expression: expression.clone(), default: default.clone() }
+            }
+        }
+    }
+}
+
+impl<T: PartialEq> PartialEq for Evaluated<T> {
+    #[inline(never)]
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Evaluated::Constant(a), Evaluated::Constant(b)) => a == b,
+            (Evaluated::CrossFaded(a), Evaluated::CrossFaded(b)) => a == b,
+            (
+                Evaluated::PerFeature { expression: ea, default: da },
+                Evaluated::PerFeature { expression: eb, default: db },
+            ) => ea == eb && da == db,
+            _ => false,
+        }
+    }
+}
+
+impl<T: mln_wire::Wire> mln_wire::Wire for Evaluated<T> {
+    #[inline(never)]
+    fn write(&self, w: &mut mln_wire::Writer<'_>) {
+        match self {
+            Evaluated::Constant(v) => {
+                mln_wire::write_tag(w, 0);
+                v.write(w);
+            }
+            Evaluated::CrossFaded(f) => {
+                mln_wire::write_tag(w, 1);
+                f.from.write(w);
+                f.to.write(w);
+            }
+            Evaluated::PerFeature { expression, default } => {
+                mln_wire::write_tag(w, 2);
+                expression.write(w);
+                default.write(w);
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn read(r: &mut mln_wire::Reader<'_>) -> Option<Self> {
+        match r.tag()? {
+            0 => Some(Evaluated::Constant(T::read(r)?)),
+            1 => Some(Evaluated::CrossFaded(Faded { from: T::read(r)?, to: T::read(r)? })),
+            2 => Some(Evaluated::PerFeature { expression: PropertyExpression::read(r)?, default: T::read(r)? }),
+            _ => {
+                let _ = r.fail_tag::<u8>();
+                None
+            }
+        }
+    }
+}
+
+#[inline(never)]
+fn needs_per_feature(base: &PropertyExpressionBase, parameters: &PropertyEvaluationParameters) -> bool {
+    let deps = base.dependencies();
+    let needs_tile = deps.intersects(Dependency::TILE) && parameters.canonical.is_none();
+    deps.intersects(Dependency::FEATURE | Dependency::IMAGE | Dependency::ELEVATION) || needs_tile
+}
+
+#[inline(never)]
+fn uniform_context(parameters: &PropertyEvaluationParameters, integer_zoom: bool) -> EvaluationContext<'_> {
+    let z = if integer_zoom { parameters.z.floor() } else { parameters.z };
+    EvaluationContext::new(z)
+        .with_global_state(parameters.global_state.as_deref())
+        .with_camera(parameters.camera)
+        .with_canonical_tile_id(parameters.canonical.as_ref())
 }
 
 impl<T: Default> Default for Evaluated<T> {
@@ -68,16 +149,10 @@ impl<T: Clone + Default + ValueConverter> Evaluated<T> {
             PropertyValue::Constant(constant) => return Evaluated::Constant(constant.clone()),
             PropertyValue::Expression(expression) => expression,
         };
-        let deps = expression.dependencies();
-        let needs_tile = deps.intersects(Dependency::TILE) && parameters.canonical.is_none();
-        if deps.intersects(Dependency::FEATURE | Dependency::IMAGE | Dependency::ELEVATION) || needs_tile {
+        if needs_per_feature(expression, parameters) {
             return Self::per_feature(expression, parameters, integer_zoom, default);
         }
-        let z = if integer_zoom { parameters.z.floor() } else { parameters.z };
-        let context = EvaluationContext::new(z)
-            .with_global_state(parameters.global_state.as_deref())
-            .with_camera(parameters.camera)
-            .with_canonical_tile_id(parameters.canonical.as_ref());
+        let context = uniform_context(parameters, integer_zoom);
         Evaluated::Constant(expression.evaluate(&context, default))
     }
 
@@ -163,10 +238,7 @@ impl<T: Clone + Default + ValueConverter> Evaluated<T> {
         integer_zoom: bool,
         default: T,
     ) -> Self {
-        let mut expression = expression.clone();
-        expression.set_use_integer_zoom(integer_zoom);
-        expression.capture_global_state(parameters.global_state.clone());
-        Evaluated::PerFeature { expression, default }
+        Evaluated::PerFeature { expression: expression.prepare_per_feature(parameters, integer_zoom), default }
     }
 }
 

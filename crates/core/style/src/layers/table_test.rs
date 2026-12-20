@@ -1,8 +1,5 @@
-use crate::layer::{LayoutSet, NoProperties, PaintSet, PropertyScope};
+use crate::layer::{LayoutSet, NoProperties, PaintSet};
 use crate::layers::{FillLayoutProperties, FillPaintProperties};
-use crate::property::set::TransitionableValue;
-use crate::property::table::PropertyVisitor;
-use crate::property::value::StyleValue;
 
 #[rustfmt::skip]
 #[path = "spec_table_test.rs"]
@@ -24,46 +21,23 @@ fn each_table_finds_each_property_by_name_in_its_slot() {
     }
 }
 
-struct ScopeOfField;
-
-impl<S> PropertyVisitor<S> for ScopeOfField {
-    type Output = PropertyScope;
-
-    fn paint<V: StyleValue>(
-        self,
-        _: fn(&S) -> &TransitionableValue<V>,
-        _: fn(&mut S) -> &mut TransitionableValue<V>,
-    ) -> PropertyScope {
-        PropertyScope::Paint
-    }
-
-    fn layout<V: StyleValue>(self, _: fn(&S) -> &V, _: fn(&mut S) -> &mut V) -> PropertyScope {
-        PropertyScope::Layout
-    }
-}
-
 #[test]
-fn a_slot_visits_the_field_of_its_set_and_a_slot_past_the_last_visits_nothing() {
-    type Visit = fn(usize, ScopeOfField) -> Option<PropertyScope>;
-    let cases: [(&str, Visit, usize, Option<PropertyScope>); 6] = [
-        ("fill paint", <FillPaintProperties as PaintSet>::visit, 0, Some(PropertyScope::Paint)),
-        (
-            "fill paint past end",
-            <FillPaintProperties as PaintSet>::visit,
-            <FillPaintProperties as PaintSet>::TABLE.len(),
-            None,
-        ),
-        ("fill layout", <FillLayoutProperties as LayoutSet>::visit, 0, Some(PropertyScope::Layout)),
-        (
-            "fill layout past end",
-            <FillLayoutProperties as LayoutSet>::visit,
-            <FillLayoutProperties as LayoutSet>::TABLE.len(),
-            None,
-        ),
-        ("no paint", <NoProperties as PaintSet>::visit, 0, None),
-        ("no layout", <NoProperties as LayoutSet>::visit, 0, None),
-    ];
-    for (set, visit_property, slot, scope) in cases {
-        assert_eq!(visit_property(slot, ScopeOfField), scope, "{set}, slot {slot}");
-    }
+fn a_slot_returns_the_field_of_its_set_and_a_slot_past_the_last_returns_none() {
+    let mut fill_paint = FillPaintProperties::default();
+    assert!(fill_paint.field(0).is_some());
+    assert!(fill_paint.field_mut(0).is_some());
+    assert!(fill_paint.field(<FillPaintProperties as PaintSet>::TABLE.len()).is_none());
+    assert!(fill_paint.field_mut(<FillPaintProperties as PaintSet>::TABLE.len()).is_none());
+
+    let mut fill_layout = FillLayoutProperties::default();
+    assert!(fill_layout.field(0).is_some());
+    assert!(fill_layout.field_mut(0).is_some());
+    assert!(fill_layout.field(<FillLayoutProperties as LayoutSet>::TABLE.len()).is_none());
+    assert!(fill_layout.field_mut(<FillLayoutProperties as LayoutSet>::TABLE.len()).is_none());
+
+    let mut none = NoProperties;
+    assert!(PaintSet::field(&none, 0).is_none());
+    assert!(PaintSet::field_mut(&mut none, 0).is_none());
+    assert!(LayoutSet::field(&none, 0).is_none());
+    assert!(LayoutSet::field_mut(&mut none, 0).is_none());
 }

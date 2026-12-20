@@ -5,6 +5,7 @@ use crate::feature::Value;
 use crate::geo::LatLng;
 use crate::padding::Padding;
 use crate::property::color_ramp::ColorRampPropertyValue;
+use crate::property::expression::PropertyExpressionBase;
 use crate::property::table::{Kind, StyleProperty};
 use crate::property::transition::PropertyTransition;
 use crate::property::value::PropertyValue;
@@ -128,11 +129,16 @@ pub(crate) fn make_value<T: ValueFactory>(arg: &T) -> Value {
     arg.make_value()
 }
 
+#[inline(never)]
+fn make_expression_style_property(expr: &PropertyExpressionBase) -> StyleProperty {
+    StyleProperty::new(expr.expression().serialize(), Kind::Expression)
+}
+
 pub(crate) fn make_style_property<T: ValueFactory>(value: &PropertyValue<T>) -> StyleProperty {
     match value {
         PropertyValue::Undefined => StyleProperty::default(),
         PropertyValue::Constant(t) => StyleProperty::new(make_value(t), Kind::Constant),
-        PropertyValue::Expression(fn_) => StyleProperty::new(fn_.expression().serialize(), Kind::Expression),
+        PropertyValue::Expression(fn_) => make_expression_style_property(fn_),
     }
 }
 

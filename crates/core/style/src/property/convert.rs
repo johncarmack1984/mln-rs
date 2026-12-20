@@ -3,6 +3,7 @@ use std::sync::Arc;
 use crate::conversion::{Converter, Convertible, Error, convert};
 use crate::expression::type_::Type;
 use crate::expression::{Dependency, Functions, ParsingContext, Value, ValueConverter, is_expression};
+use crate::layer::PropertyScope;
 use crate::property::expression::{PropertyExpression, PropertyExpressionBase};
 use crate::property::function::{has_tokens, parse_converted, parse_function, token_string_expression};
 use crate::property::table::PropertyInfo;
@@ -26,6 +27,7 @@ where
     let convert_default =
         |value: &Convertible<'_>, error: &mut Error| convert::<T>(value, error).map(|d| d.to_expression_value());
     match parse_property_value(value, T::expression_type, convert_default, options, functions, error)? {
+        Parsed::Undefined => Some(PropertyValue::Undefined),
         Parsed::Constant => Some(PropertyValue::Constant(convert::<T>(value, error)?)),
         Parsed::Expression(base, default_value) => {
             let expression = PropertyExpression::from_parts(base, default_value);
@@ -60,7 +62,9 @@ impl From<&PropertyInfo> for ParseOptions {
 
 /// A property's value as [`parse_property_value`] leaves it for
 /// [`convert_property_value`] to give its type.
-enum Parsed {
+pub(crate) enum Parsed {
+    /// Undefined (`null` / missing).
+    Undefined,
     /// A constant, to convert to the property's type.
     Constant,
     /// An expression, a literal if it's constant, and a legacy function's
@@ -68,8 +72,39 @@ enum Parsed {
     Expression(PropertyExpressionBase, Option<Value>),
 }
 
+/// Converts and validates a style property value against `info`, running all
+/// non-type-specific parsing and dependency checks once.
+#[inline(never)]
+pub(crate) fn parse_property_for_info(
+    value: &Convertible<'_>,
+    expected: fn() -> Type,
+    convert_default: fn(&Convertible<'_>, &mut Error) -> Option<Value>,
+    info: &PropertyInfo,
+    functions: &Arc<Functions>,
+) -> Result<Parsed, Error> {
+    if value.is_undefined() {
+        return Ok(Parsed::Undefined);
+    }
+    let mut error = Error::default();
+    let parsed =
+        parse_property_value(value, expected, convert_default, ParseOptions::from(info), functions, &mut error)
+            .ok_or(error)?;
+    if let Parsed::Expression(ref base, _) = parsed {
+        let deps = base.dependencies();
+        check_elevation(deps, info.elevation)?;
+        let defers_to_tile =
+            deps.intersects(Dependency::FEATURE | Dependency::IMAGE | Dependency::ELEVATION | Dependency::TILE);
+        let allow_camera = info.scope == PropertyScope::Paint && !info.cross_faded && !defers_to_tile;
+        check_camera(deps, allow_camera)?;
+        let allow_tile = info.scope == PropertyScope::Layout || info.data_driven;
+        check_tile(deps, allow_tile)?;
+    }
+    Ok(parsed)
+}
+
 /// The part of [`convert_property_value`] that doesn't depend on the
 /// property's type, compiled once rather than for each type.
+#[inline(never)]
 fn parse_property_value(
     value: &Convertible<'_>,
     expected: fn() -> Type,

@@ -9,6 +9,7 @@
 use std::fmt::Debug;
 use std::time::Duration;
 
+use crate::collections::VecSet;
 use crate::constants::DEFAULT_STYLE_TRANSITION_EASE;
 use crate::expression::{
     CubicBezierInterpolator, Dependency, global_state_refs_intersect, host_function_refs_intersect,
@@ -16,6 +17,7 @@ use crate::expression::{
 use crate::interpolate::Interpolate;
 use crate::property::evaluated::{Evaluated, Evaluation};
 use crate::property::evaluation::PropertyEvaluationParameters;
+use crate::property::table::StyleValueField;
 use crate::property::transition::{GlobalStateChange, PropertyTransition, TransitionParameters};
 use crate::property::value::StyleValue;
 use crate::time::Instant;
@@ -57,7 +59,15 @@ enum Stage {
 }
 
 impl Timing {
-    fn new(transition: &PropertyTransition, easing: Option<CubicBezierInterpolator>, now: Option<Instant>) -> Self {
+    #[inline(never)]
+    fn for_transition(
+        transition: &PropertyTransition,
+        easing: Option<CubicBezierInterpolator>,
+        now: Option<Instant>,
+    ) -> Option<Self> {
+        if !transition.is_defined() {
+            return None;
+        }
         let easing = easing.map_or_else(
             || {
                 let [x1, y1, x2, y2] = DEFAULT_STYLE_TRANSITION_EASE;
@@ -65,14 +75,21 @@ impl Timing {
             },
             |easing| easing.bezier,
         );
-        Timing {
+        Some(Timing {
             start: now,
             delay: transition.delay.unwrap_or_default(),
             duration: transition.duration.unwrap_or_default(),
             easing,
-        }
+        })
     }
 
+    #[inline(never)]
+    fn for_merged(options: &PropertyTransition, params: &TransitionParameters) -> Option<Self> {
+        let transition = options.merged(&params.transition);
+        Self::for_transition(&transition, params.easing, params.now)
+    }
+
+    #[inline(never)]
     fn stage(&self, now: Option<Instant>) -> Stage {
         let (Some(now), Some(start)) = (now, self.start) else {
             return Stage::Ended;
@@ -82,6 +99,32 @@ impl Timing {
         };
         if running < self.duration { Stage::Running(running.div_duration_f64(self.duration)) } else { Stage::Ended }
     }
+
+    #[inline(never)]
+    fn solve(&self, t: f64) -> f64 {
+        self.easing.solve(t, 1e-6)
+    }
+}
+
+#[inline(never)]
+fn needs_reevaluation(
+    parameters: &PropertyEvaluationParameters,
+    has_transition: bool,
+    dependencies: Dependency,
+    host_function_refs: Option<&VecSet<String>>,
+    global_state_refs: Option<&VecSet<String>>,
+) -> bool {
+    parameters.layer_changed
+        || parameters.has_crossfade
+        || has_transition
+        || (parameters.zoom_changed && dependencies.intersects(Dependency::ZOOM))
+        || (parameters.camera_changed && dependencies.intersects(Dependency::CAMERA))
+        || (parameters.host_changed
+            && dependencies.intersects(Dependency::HOST)
+            && host_function_refs_intersect(host_function_refs, parameters.invalidated_host_functions.as_deref()))
+        || (parameters.global_state_changed
+            && dependencies.intersects(Dependency::GLOBAL_STATE)
+            && global_state_refs_intersect(global_state_refs, parameters.changed_global_state_keys.as_deref()))
 }
 
 impl<V: StyleValue> TransitioningValue<V> {
@@ -90,9 +133,15 @@ impl<V: StyleValue> TransitioningValue<V> {
         TransitioningValue { value, prior: None }
     }
 
+    fn with_timing(value: V, prior: TransitioningValue<V>, timing: Option<Timing>) -> Self {
+        let prior = timing.map(|timing| Box::new(Prior { value: prior, timing, eases: false }));
+        TransitioningValue { value, prior }
+    }
+
     /// A transition from `prior` that starts at `now`, or one that has
     /// already ended for `None`, eased by `easing` or
     /// [`DEFAULT_STYLE_TRANSITION_EASE`].
+    #[cfg(test)]
     pub(crate) fn with_prior(
         value: V,
         prior: TransitioningValue<V>,
@@ -100,10 +149,7 @@ impl<V: StyleValue> TransitioningValue<V> {
         easing: Option<CubicBezierInterpolator>,
         now: Option<Instant>,
     ) -> Self {
-        let prior = transition
-            .is_defined()
-            .then(|| Box::new(Prior { value: prior, timing: Timing::new(transition, easing, now), eases: false }));
-        TransitioningValue { value, prior }
+        Self::with_timing(value, prior, Timing::for_transition(transition, easing, now))
     }
 
     /// The value at `parameters.now`, as `evaluation` says, with `default`
@@ -154,7 +200,7 @@ impl<V: StyleValue> TransitioningValue<V> {
             }
             prior.eases = true;
         }
-        prior_value.interpolate(&final_value, prior.timing.easing.solve(t, 1e-6))
+        prior_value.interpolate(&final_value, prior.timing.solve(t))
     }
 
     pub fn has_transition(&self) -> bool {
@@ -191,25 +237,17 @@ impl<V: StyleValue> TransitioningValue<V> {
     where
         V::Type: Interpolate + PartialEq,
     {
-        let dependencies = self.value.dependencies();
-        let need_evaluate = parameters.layer_changed
-            || parameters.has_crossfade
-            || self.has_transition()
-            || (parameters.zoom_changed && dependencies.intersects(Dependency::ZOOM))
-            || (parameters.camera_changed && dependencies.intersects(Dependency::CAMERA))
-            || (parameters.host_changed
-                && dependencies.intersects(Dependency::HOST)
-                && host_function_refs_intersect(
-                    self.value.host_function_refs(),
-                    parameters.invalidated_host_functions.as_deref(),
-                ))
-            || (parameters.global_state_changed
-                && dependencies.intersects(Dependency::GLOBAL_STATE)
-                && global_state_refs_intersect(
-                    self.value.global_state_refs(),
-                    parameters.changed_global_state_keys.as_deref(),
-                ));
-        if need_evaluate { self.evaluate(evaluation, parameters, default) } else { previous.clone() }
+        if needs_reevaluation(
+            parameters,
+            self.has_transition(),
+            self.value.dependencies(),
+            self.value.host_function_refs(),
+            self.value.global_state_refs(),
+        ) {
+            self.evaluate(evaluation, parameters, default)
+        } else {
+            previous.clone()
+        }
     }
 }
 
@@ -227,6 +265,22 @@ impl<V: StyleValue> TransitionableValue<V> {
         TransitionableValue { value, options: PropertyTransition::default() }
     }
 
+    /// Type-erased access to the value and transition options, for
+    /// `derive(PropertySet)`'s [`PaintSet`](crate::layer::PaintSet) impl.
+    #[doc(hidden)]
+    #[inline]
+    pub fn as_property_field(&self) -> (&dyn StyleValueField, &PropertyTransition) {
+        (&self.value, &self.options)
+    }
+
+    /// Mutable type-erased access to the value and transition options, for
+    /// `derive(PropertySet)`'s [`PaintSet`](crate::layer::PaintSet) impl.
+    #[doc(hidden)]
+    #[inline]
+    pub fn as_property_field_mut(&mut self) -> (&mut dyn StyleValueField, &mut PropertyTransition) {
+        (&mut self.value, &mut self.options)
+    }
+
     /// The value, in transition from `prior` as `params` and the value's
     /// own options say. A value that `prior` already has, and that reads no
     /// changed global state, has nothing to transition to: it stays as
@@ -240,8 +294,7 @@ impl<V: StyleValue> TransitionableValue<V> {
         if !reads_changed_state && (state_only || prior.value == self.value) {
             return prior;
         }
-        let transition = self.options.merged(&params.transition);
-        TransitioningValue::with_prior(self.value.clone(), prior, &transition, params.easing, params.now)
+        TransitioningValue::with_timing(self.value.clone(), prior, Timing::for_merged(&self.options, params))
     }
 }
 

@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use super::*;
-use crate::collections::VecSet;
 use crate::conversion::{Converter, Convertible, Error};
 use crate::expression::{Functions, GlobalStateMap, Image, ValueConverter, dsl};
 use crate::feature::Value;
