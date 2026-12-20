@@ -29,6 +29,8 @@ use std::sync::Arc;
 pub use bytes::{ByteRead, ByteSource};
 use mln_gfx::Size;
 pub use mln_gfx::gpu::GpuImage;
+#[cfg(unix)]
+pub use mln_gfx::video::DmaBufPlane;
 pub use mln_gfx::video::{CpuPlane, GpuFrame, ImportedPlanes, PlaneLayout, YuvColor, YuvMatrix, YuvRange};
 #[cfg(target_family = "wasm")]
 pub use mln_wire::host_bitmap::HostBitmap as WebImage;

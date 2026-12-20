@@ -1,6 +1,10 @@
 //! Video frames: color spaces, plane layouts, and imported GPU planes for
 //! [`Gpu::import_sampled_planes`](crate::gpu::Gpu::import_sampled_planes).
 
+#[cfg(unix)]
+use crate::Size;
+#[cfg(unix)]
+use crate::gpu::{GpuError, TextureFormat};
 use crate::gpu::{GpuImageSource, TextureId};
 
 /// The matrix that turns a YUV frame's samples into RGB.
@@ -146,9 +150,92 @@ pub enum GpuFrame {
     /// `D3D12_RESOURCE_STATE_COMMON`.
     #[cfg(windows)]
     DxgiSharedHandle { handle: std::os::windows::io::OwnedHandle, layout: PlaneLayout, color: YuvColor },
+    /// A Linux dmabuf of `fourcc` (a `DRM_FORMAT_*`) with `modifier`
+    /// (`DRM_FORMAT_MOD_INVALID` for a layout only the driver knows), of
+    /// `size` pixels, its planes in order. The descriptors stay open, and
+    /// the producer doesn't write the memory again, while the frame lives.
+    #[cfg(unix)]
+    DmaBuf { fourcc: u32, modifier: u64, size: Size, planes: Vec<DmaBufPlane>, color: YuvColor },
 }
 
 impl GpuImageSource for GpuFrame {}
+
+/// One plane of an imported [`GpuFrame::DmaBuf`].
+///
+/// Unlike [`crate::export::DmaBufPlane`], which shares an exported ring slot's
+/// descriptor across clones through [`crate::frame::SharedFd`], an imported
+/// video frame owns its plane descriptors directly (`OwnedFd`) for the
+/// lifetime of the enclosing [`GpuImage`](crate::gpu::GpuImage).
+#[cfg(unix)]
+#[derive(Debug)]
+pub struct DmaBufPlane {
+    pub fd: std::os::fd::OwnedFd,
+    pub offset: u32,
+    pub stride: u32,
+}
+
+/// One independently sampleable plane of a DRM video format.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug)]
+pub struct DmaBufPlaneFormat {
+    pub fourcc: u32,
+    pub format: TextureFormat,
+    pub opaque_alpha: bool,
+}
+
+#[cfg(unix)]
+impl DmaBufPlaneFormat {
+    /// NV12's interleaved chroma plane has half the frame's resolution.
+    #[must_use]
+    pub fn size(self, frame: Size) -> Size {
+        if self.format == TextureFormat::Rg8Unorm {
+            Size::new(frame.width.div_ceil(2), frame.height.div_ceil(2))
+        } else {
+            frame
+        }
+    }
+}
+
+/// The independently sampleable planes of a dmabuf video frame.
+///
+/// # Errors
+///
+/// Empty frames and inconsistent plane counts are invalid. Unknown formats
+/// and modifiers requiring auxiliary planes need a different import path.
+#[cfg(unix)]
+pub fn dma_buf_formats(
+    fourcc: u32,
+    modifier: u64,
+    size: Size,
+    plane_count: usize,
+) -> Result<(PlaneLayout, &'static [DmaBufPlaneFormat]), GpuError> {
+    use TextureFormat::{Bgra8Unorm, R8Unorm, Rg8Unorm, Rgba8Unorm};
+    const fn plane(code: [u8; 4], format: TextureFormat) -> DmaBufPlaneFormat {
+        DmaBufPlaneFormat { fourcc: u32::from_le_bytes(code), format, opaque_alpha: code[0] == b'X' }
+    }
+    if size.width == 0 || size.height == 0 {
+        return Err(GpuError::Invalid("an empty dmabuf video frame".to_owned()));
+    }
+    // DRM formats name channels from the most significant byte. AR24 stores blue first.
+    let (layout, formats): (_, &'static [_]) = match &fourcc.to_le_bytes() {
+        b"NV12" => (PlaneLayout::Nv12, const { &[plane(*b"R8  ", R8Unorm), plane(*b"GR88", Rg8Unorm)] }),
+        b"AR24" => (PlaneLayout::Rgba, const { &[plane(*b"AR24", Bgra8Unorm)] }),
+        b"XR24" => (PlaneLayout::Rgba, const { &[plane(*b"XR24", Bgra8Unorm)] }),
+        b"AB24" => (PlaneLayout::Rgba, const { &[plane(*b"AB24", Rgba8Unorm)] }),
+        b"XB24" => (PlaneLayout::Rgba, const { &[plane(*b"XB24", Rgba8Unorm)] }),
+        _ => return Err(GpuError::Unsupported(format!("dmabufs of the fourcc {fourcc:#x}"))),
+    };
+    if plane_count > formats.len() && modifier != crate::export::DRM_FORMAT_MOD_LINEAR {
+        return Err(GpuError::Unsupported(format!("auxiliary dmabuf planes for modifier {modifier:#x}")));
+    }
+    if plane_count != formats.len() {
+        return Err(GpuError::Invalid(format!(
+            "a dmabuf of {plane_count} planes for {fourcc:#x} (expected {})",
+            formats.len()
+        )));
+    }
+    Ok((layout, formats))
+}
 
 impl GpuFrame {
     /// The kind of frame, for messages.
@@ -159,6 +246,8 @@ impl GpuFrame {
             GpuFrame::CvPixelBuffer { .. } => "CVPixelBuffer",
             #[cfg(windows)]
             GpuFrame::DxgiSharedHandle { .. } => "DXGI shared handle",
+            #[cfg(unix)]
+            GpuFrame::DmaBuf { .. } => "dmabuf",
         }
     }
 }
@@ -222,6 +311,16 @@ mod apple {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn auxiliary_planes_require_fallback_but_missing_color_planes_are_invalid() {
+        let nv12 = |modifier, count| dma_buf_formats(u32::from_le_bytes(*b"NV12"), modifier, Size::new(5, 3), count);
+        let gen12_mc_ccs = 0x0100_0000_0000_0007;
+        assert!(matches!(nv12(gen12_mc_ccs, 4), Err(GpuError::Unsupported(_))));
+        assert!(matches!(nv12(gen12_mc_ccs, 1), Err(GpuError::Invalid(_))));
+        assert!(matches!(nv12(0, 4), Err(GpuError::Invalid(_))));
+    }
 
     fn rgb(color: YuvColor, [y, u, v]: [u8; 3]) -> [f32; 3] {
         let sample = [f32::from(y) / 255.0, f32::from(u) / 255.0, f32::from(v) / 255.0, 1.0];
