@@ -155,6 +155,18 @@ impl VideoTexture {
                 }
                 context.upload_image_frame(gpu, texture, image)
             }
+            #[cfg(target_family = "wasm")]
+            VideoPixels::Bitmap(bitmap) => {
+                let image = bitmap.bitmap().ok_or_else(|| GpuError::Invalid("missing video bitmap".into()))?;
+                if Size::new(image.width(), image.height()) != size {
+                    return Err(GpuError::Invalid("invalid video bitmap".into()));
+                }
+                if let Some(mut handle) = context.texture_mut(texture) {
+                    handle.set_size(size);
+                }
+                let dest = context.create_texture(gpu, texture)?;
+                gpu.write_texture_from_bitmap(dest, 0, 0, &image)
+            }
             pixels => {
                 let converter = self.converter.get_or_insert_with(|| Box::new(VideoConverter::new()));
                 converter.convert(gpu, context, size, pixels, texture)

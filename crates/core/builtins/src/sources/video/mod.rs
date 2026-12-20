@@ -5,13 +5,20 @@
 //! for it and drops it with the source, and the renderer draws the newest
 //! frame that the player pushed.
 
+#[cfg(any(target_family = "wasm", test))]
+mod urls;
+#[cfg(target_family = "wasm")]
+mod web;
+
 use std::sync::Arc;
 
 use mln_engine::source::{Load, SourceImage, SourcePixels, SourceType, Supply};
-use mln_engine::video::{NoPlayers, Video, VideoPlayers};
+use mln_engine::video::{Video, VideoPlayers};
 use mln_style::Source;
 use mln_style::source::SourceData;
 use mln_style::sources::VideoSourceType;
+#[cfg(target_family = "wasm")]
+pub use web::{VideoHost, WebPlayers};
 
 /// The engine half of the video source type, whose style half is
 /// `mln_style`'s [`VideoSourceType`].
@@ -42,7 +49,15 @@ fn video_of(source: &Source) -> Option<SourceImage> {
 
 /// The default players for video sources. Hosts can override these with
 /// [`MapOptions::video_players`](mln_engine::MapOptions::video_players).
+///
+/// In the browser, where the map may run in a Web Worker without `<video>`
+/// elements, the host supplies the players (`WebPlayers`), so these fail to
+/// open each video, saying so.
 #[must_use]
 pub fn platform_players() -> Arc<dyn VideoPlayers> {
-    Arc::new(NoPlayers)
+    #[cfg(target_family = "wasm")]
+    let players: Arc<dyn VideoPlayers> = Arc::new(web::Unsupplied);
+    #[cfg(not(target_family = "wasm"))]
+    let players: Arc<dyn VideoPlayers> = Arc::new(mln_engine::video::NoPlayers);
+    players
 }

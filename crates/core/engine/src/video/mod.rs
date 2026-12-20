@@ -30,6 +30,8 @@ pub use bytes::ByteSource;
 use mln_gfx::Size;
 pub use mln_gfx::gpu::GpuImage;
 pub use mln_gfx::video::{CpuPlane, ImportedPlanes, PlaneLayout, YuvColor, YuvMatrix, YuvRange};
+#[cfg(target_family = "wasm")]
+pub use mln_wire::host_bitmap::HostBitmap as WebImage;
 pub use player::{NoPlayers, OpenRequest, VideoPlayer, VideoPlayers};
 pub use slot::{FrameSink, FrameSlot, Newest};
 
@@ -39,6 +41,10 @@ pub use slot::{FrameSink, FrameSlot, Newest};
 pub enum VideoPixels {
     /// Premultiplied RGBA8 pixels or a region of a host GPU texture.
     Image(crate::image::ImageFrame),
+    /// Premultiplied browser-decoded pixels (`createImageBitmap` with
+    /// `premultiplyAlpha: "premultiply"`) uploaded without passing through Wasm memory.
+    #[cfg(target_family = "wasm")]
+    Bitmap(WebImage),
     /// 8-bit 4:2:0 YUV: a full-size luma plane, and a plane of interleaved
     /// Cb and Cr samples at half the width and height (rounded up).
     Nv12 { y: CpuPlane, uv: CpuPlane, color: YuvColor },
@@ -77,11 +83,17 @@ impl VideoPixels {
     }
 
     pub(crate) fn on_gpu(&self) -> bool {
-        matches!(self, Self::Image(crate::image::ImageFrame::Texture { .. }) | Self::Gpu(_))
+        match self {
+            Self::Image(crate::image::ImageFrame::Texture { .. }) | Self::Gpu(_) => true,
+            #[cfg(target_family = "wasm")]
+            Self::Bitmap(_) => true,
+            _ => false,
+        }
     }
 
     /// Whether this frame holds a texture bound to a specific host GPU device.
-    /// Portable decoder buffers (`Gpu`) and CPU frames survive target detach.
+    /// Portable decoder buffers (`Gpu`), browser bitmaps, and CPU frames survive
+    /// target detach.
     pub(crate) fn is_device_bound(&self) -> bool {
         matches!(self, Self::Image(crate::image::ImageFrame::Texture { .. }))
     }

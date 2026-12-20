@@ -467,14 +467,26 @@ impl Context {
             };
             transform(kind, url, Box::new(sanitized));
         });
-        self.online().set_resource_transform(Some(transform));
-        self.inner.hooks.set_transform_set(true);
+        self.replace_resource_transform(Some(transform));
     }
 
     /// Stops changing network requests.
     pub fn clear_resource_transform(&self) {
-        self.online().set_resource_transform(None);
-        self.inner.hooks.set_transform_set(false);
+        self.replace_resource_transform(None);
+    }
+
+    fn replace_resource_transform(&self, transform: Option<ResourceTransform>) {
+        let online = self.online();
+        let previous = {
+            let mut slot = self.inner.hooks.transform.write();
+            online.set_resource_transform(transform.clone());
+            std::mem::replace(&mut *slot, transform)
+        };
+        drop(previous);
+    }
+
+    pub(crate) fn resource_transform(&self) -> Option<ResourceTransform> {
+        self.inner.hooks.transform.read().clone()
     }
 
     /// Runs a maintenance action on the ambient cache or cache database.

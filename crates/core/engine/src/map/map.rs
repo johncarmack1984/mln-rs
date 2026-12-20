@@ -638,7 +638,7 @@ impl Map {
                 let _ = style.apply(edit);
             }
         }
-        self.videos.sync(&self.style, self.file_source.as_ref(), &self.renderer_events);
+        self.videos.sync(&self.style, self.file_source.as_ref(), self.context.as_ref(), &self.renderer_events);
     }
 
     #[doc(hidden)]

@@ -40,7 +40,13 @@ impl Videos {
     /// and that has none, and drops those of sources gone or described anew.
     /// A player's frames and failures push an invalidation to `events`,
     /// which brings the map back to its update.
-    pub(crate) fn sync(&mut self, style: &Style, file_source: Option<&Arc<dyn FileSource>>, events: &RendererEvents) {
+    pub(crate) fn sync(
+        &mut self,
+        style: &Style,
+        file_source: Option<&Arc<dyn FileSource>>,
+        context: Option<&crate::context::Context>,
+        events: &RendererEvents,
+    ) {
         let videos: Vec<(&str, &Video)> = style
             .sources()
             .iter()
@@ -60,8 +66,12 @@ impl Videos {
             let wake = events.clone();
             frames.set_waker(Some(Arc::new(move || wake.push(RendererEvent::Invalidate))));
             let sink = FrameSink::new(Arc::clone(&frames));
-            let request =
-                OpenRequest { urls: video.urls().to_vec(), file_source: file_source.cloned(), frames: sink.clone() };
+            let request = OpenRequest {
+                urls: video.urls().to_vec(),
+                file_source: file_source.cloned(),
+                url_transform: context.and_then(crate::context::Context::resource_transform),
+                frames: sink.clone(),
+            };
             let players = self.players.as_ref().unwrap_or(&video.players);
             let player = players.open(request).map_err(|error| sink.fail(error)).ok();
             self.open.insert(id.to_owned(), OpenVideo { frames, player });

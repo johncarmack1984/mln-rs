@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::storage::FileSource;
+use crate::storage::resource_transform::ResourceTransform;
 use crate::video::slot::FrameSink;
 
 /// What a map asks of a player when a style adds a video source.
@@ -15,6 +16,11 @@ pub struct OpenRequest {
     /// that the map's resource options, transforms and cache apply to them.
     /// `None` for a map without one.
     pub file_source: Option<Arc<dyn FileSource>>,
+    /// The resource transform, for a player that loads the URLs itself
+    /// instead of through `file_source`, such as the browser's `<video>`,
+    /// which rewrites each one as a [`Kind::Source`](crate::storage::Kind)
+    /// resource first. `None` without one.
+    pub url_transform: Option<ResourceTransform>,
     /// Where the player sends the frames, and any failure.
     pub frames: FrameSink,
 }

@@ -2,7 +2,6 @@
 //! network, and the headers that its resource transform may add.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use mln_style::error::Error;
 use parking_lot::{Mutex, RwLock};
@@ -66,9 +65,8 @@ pub struct ResourceHooks {
     /// it, so that a replacement, which writes it, comes after any call to
     /// the provider it replaces, and drops that provider itself.
     provider: RwLock<Option<Box<dyn ResourceProvider>>>,
-    /// Whether a resource transform is set, which may rewrite a URL of any
-    /// scheme into one that the library loads.
-    transform_set: AtomicBool,
+    /// Also used by players that load their own URLs.
+    pub(crate) transform: RwLock<Option<crate::storage::resource_transform::ResourceTransform>>,
 }
 
 impl ResourceHooks {
@@ -77,11 +75,6 @@ impl ResourceHooks {
     #[doc(hidden)]
     pub fn set_provider(&self, provider: Option<Box<dyn ResourceProvider>>) -> Option<Box<dyn ResourceProvider>> {
         std::mem::replace(&mut *self.provider.write(), provider)
-    }
-
-    #[doc(hidden)]
-    pub fn set_transform_set(&self, set: bool) {
-        self.transform_set.store(set, Ordering::Release);
     }
 }
 
@@ -147,12 +140,10 @@ impl Native {
 
     /// The scheme of `url` when the online file source can't load it.
     fn unsupported_scheme<'a>(&self, url: &'a str) -> Option<&'a str> {
-        if self.hooks.transform_set.load(Ordering::Acquire) {
-            return None;
-        }
         let scheme = url_scheme(url)?;
         let loadable = ["http", "https"].iter().any(|known| known.eq_ignore_ascii_case(scheme));
-        (!loadable).then_some(scheme)
+        // A transform may rewrite an otherwise unsupported URL.
+        (!loadable && self.hooks.transform.read().is_none()).then_some(scheme)
     }
 }
 
@@ -450,6 +441,8 @@ pub fn sanitize_headers(headers: HttpHeaders) -> HttpHeaders {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use super::*;
     use crate::storage::Request;
     use crate::storage::network_status::NetworkStatus;

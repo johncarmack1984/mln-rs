@@ -47,6 +47,19 @@ thiserror.workspace = true
 # `conformance::host_writes`'s bytes in a JS array.
 [target.'cfg(target_family = "wasm")'.dependencies]
 js-sys.workspace = true
+# The browser's players' host (`sources::video::WebPlayers`).
+wasm-bindgen.workspace = true
+
+# The browser's players: a host's JS object, and the frames' `ImageBitmap`s,
+# read through a canvas where a renderer refuses them.
+[target.'cfg(target_family = "wasm")'.dependencies.web-sys]
+workspace = true
+features = [
+  "ImageBitmap",
+  "ImageData",
+  "OffscreenCanvas",
+  "OffscreenCanvasRenderingContext2d",
+]
 
 # `conformance::logs`.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
