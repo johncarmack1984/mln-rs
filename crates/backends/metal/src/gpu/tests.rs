@@ -1,16 +1,19 @@
 use std::sync::Barrier;
 
 use mln_builtins::conformance::{assert_checks_pass, custom_layers, foreign_ids, imported_textures};
-use mln_builtins::layers::fill_extrusion::programs::FILL_EXTRUSION_INSTANCED;
+use mln_builtins::layers::circle::programs::CIRCLE;
+use mln_builtins::layers::fill_extrusion::programs::FILL_EXTRUSION_PULLED;
 use mln_gfx::Rgba;
-use mln_gfx::gfx_types::AttributeDataType;
-use mln_gfx::gpu::{ColorAttachment, VertexAttribute as GpuVertexAttribute, VertexBufferLayout};
+use mln_gfx::gpu::ColorAttachment;
+use mln_gfx::projection_variant::ProjectionVariant;
+use mln_gfx::shaders::bindings::GLOBAL_INDEX_ID;
+use mln_gfx::shaders::program::BufferKind;
 use objc2::runtime::NSObjectProtocol as _;
 use objc2::{msg_send, sel};
 use objc2_metal::MTLSharedEvent as _;
 
-use super::reflect::{Reflected, ReflectedKind, compile, needs_argument_fallback};
 use super::*;
+use crate::shaders::shader_source::first_vertex_buffer;
 
 /// Each check passes on a backend of its own. Metal runs none of its own,
 /// and not `wall_quads`: its devices never rasterize on the CPU
@@ -22,58 +25,46 @@ fn the_backend_passes_the_conformance_checks() {
 }
 
 #[test]
-fn the_reflected_pipelines_buffers_have_strides_of_a_multiple_of_4_bytes() {
-    for program in mln_builtins::shaders::every_program() {
-        for layout in reflection_layouts(program) {
-            assert_eq!(layout.stride % 4, 0, "{}: {layout:?}", program.name);
-        }
-    }
-}
-
-/// A shader's first pipeline gives it the table of what it reads, whatever
-/// the pipeline draws into and writes: the table of each is the one of the
-/// pipeline that [`MetalGpu::reflect`] makes for bindings made first.
-#[test]
-fn a_shaders_table_is_the_same_from_each_of_its_pipelines() {
+fn shader_tables_fit_before_vertex_buffers_for_every_program() {
     use mln_builtins::shaders::{every_program, projection_variants};
 
-    let device = Device::new(None).expect("Metal device");
-    let mut gpu = MetalGpu::new(&device);
-    let unblended = FixedState {
-        primitive: DrawModeType::Triangles,
-        cull: CullFaceMode::disabled(),
-        blend: BlendFunction::Replace,
-        color_mask: Mask { r: true, g: true, b: true, a: true },
-        depth: DepthState { compare: CompareFunction::Always, write: false },
-        stencil: StencilState::from(&StencilMode::disabled()),
-    };
-    let depth_stencil = Some(TextureFormat::Depth32FloatStencil8);
-    let pipelines = [
-        (
-            "no color target",
-            FixedState { depth: DepthState { compare: CompareFunction::Less, write: true }, ..unblended },
-            TargetFormats { color: None, depth_stencil },
-        ),
-        (
-            "no color writes",
-            FixedState { color_mask: Mask { r: false, g: false, b: false, a: false }, ..unblended },
-            TargetFormats { color: Some(TextureFormat::Rgba8Unorm), depth_stencil },
-        ),
-        ("one channel", unblended, TargetFormats { color: Some(TextureFormat::R8Unorm), depth_stencil: None }),
-    ];
     for program in every_program().filter(|program| program.sources.msl.is_some()) {
-        let layouts = reflection_layouts(program);
+        let first_vb = first_vertex_buffer(program);
         for &projection in projection_variants(program) {
-            for key in [&[][..], program.properties].map(|uniforms| program.variant_key(uniforms, projection)) {
-                let shader = gpu.create_shader(&key).expect("the shader");
-                gpu.reflect(shader).expect("the reflection");
-                let reflected =
-                    gpu.shaders.get_mut(shader).and_then(|shader| shader.table.take()).expect("the reflected table");
-                for (pipeline, state, targets) in &pipelines {
-                    let desc = PipelineDesc { shader, vertex_buffers: &layouts, state: *state, targets: *targets };
-                    autoreleasepool(|_| gpu.make_pipeline(&desc)).expect("the pipeline");
-                    let table = gpu.shaders.get_mut(shader).and_then(|shader| shader.table.take());
-                    assert_eq!(table.as_ref(), Some(&reflected), "{key:?}, {pipeline}");
+            for uniforms in [&[][..], program.properties] {
+                let key = program.variant_key(uniforms, projection);
+                let table = shader_table(&key, true);
+                let mut storage_vertex = false;
+                let mut storage_fragment = false;
+                for buffer in key.buffers() {
+                    if matches!(buffer.kind, BufferKind::Storage { .. }) {
+                        storage_vertex |= buffer.stages.vertex();
+                        storage_fragment |= buffer.stages.fragment();
+                    }
+                    if buffer.stages.vertex()
+                        && let Some(first) = first_vb
+                    {
+                        assert!(
+                            buffer.id.index() < first,
+                            "{}: buffer {} collides with first vertex buffer {first}",
+                            program.name,
+                            buffer.name
+                        );
+                    }
+                }
+                let global =
+                    table.bindings.iter().find(|(res, _)| *res == Resource::GlobalIndex).map(|(_, slot)| *slot);
+                let expected_global = (storage_vertex || storage_fragment).then_some(Slot {
+                    index: GLOBAL_INDEX_ID.index(),
+                    vertex: storage_vertex,
+                    fragment: storage_fragment,
+                });
+                assert_eq!(global, expected_global, "{key:?}");
+                for (slot, texture) in key.textures() {
+                    let has_tex = table.bindings.iter().any(|(res, _)| *res == Resource::Texture(slot));
+                    let has_sampler = table.bindings.iter().any(|(res, _)| *res == Resource::Sampler(slot));
+                    assert!(has_tex, "{key:?} missing texture {slot}");
+                    assert_eq!(has_sampler, texture.sampled(), "{key:?} sampler mismatch for {slot}");
                 }
             }
         }
@@ -81,71 +72,38 @@ fn a_shaders_table_is_the_same_from_each_of_its_pipelines() {
 }
 
 #[test]
-fn argument_fallback_triggers_only_when_every_binding_is_unused() {
-    let buffer = |index, used| Reflected {
-        vertex: true,
-        used,
-        argument: true,
-        index,
-        kind: ReflectedKind::Buffer,
-        buffer_size: 208,
-    };
-    assert!(!needs_argument_fallback(&[]));
-    assert!(needs_argument_fallback(&[buffer(4, false), buffer(5, false)]));
-    assert!(!needs_argument_fallback(&[buffer(4, false), buffer(5, true)]));
+fn shader_table_respects_variants_and_texel_reads() {
+    let mercator = shader_table(&CIRCLE.variant_key(&[], ProjectionVariant::Mercator), true);
+    let ground_slot = CIRCLE.texture_slot("ground_depth");
+    assert!(!mercator.bindings.iter().any(|(res, _)| *res == Resource::Texture(ground_slot)));
+    assert!(
+        mercator
+            .bindings
+            .contains(&(Resource::GlobalIndex, Slot { index: GLOBAL_INDEX_ID.index(), vertex: true, fragment: false }))
+    );
+
+    let terrain = shader_table(&CIRCLE.variant_key(&[], ProjectionVariant::Terrain), true);
+    assert!(terrain.bindings.contains(&(
+        Resource::Texture(ground_slot),
+        Slot { index: ground_slot.index(), vertex: true, fragment: false }
+    )));
+    assert!(!terrain.bindings.iter().any(|(res, _)| *res == Resource::Sampler(ground_slot)));
+
+    let paint_id = FILL_EXTRUSION_PULLED.buffer_id("wallPaint");
+    let per_vertex = shader_table(&FILL_EXTRUSION_PULLED.variant_key(&[], ProjectionVariant::Mercator), true);
+    assert!(per_vertex.bindings.iter().any(|(res, _)| *res == Resource::Buffer(paint_id)));
+
+    let all_uniform = shader_table(
+        &FILL_EXTRUSION_PULLED.variant_key(FILL_EXTRUSION_PULLED.properties, ProjectionVariant::Mercator),
+        true,
+    );
+    assert!(!all_uniform.bindings.iter().any(|(res, _)| *res == Resource::Buffer(paint_id)));
 }
 
 #[test]
 fn a_backend_rejects_another_backends_ids() {
     let device = Device::new(None).expect("Metal device");
     foreign_ids(&mut MetalGpu::new(&device), &mut MetalGpu::new(&device)).expect("the valid calls");
-}
-
-#[test]
-fn a_vertex_function_reading_where_vertex_buffers_bind_is_rejected() {
-    // Reads buffer 8, where the instanced fill extrusion shader's second
-    // vertex buffer slot binds, directly.
-    const MSL: &str = "
-#include <metal_stdlib>
-using namespace metal;
-struct VertexStage { short2 pos [[attribute(0)]]; };
-vertex float4 vertexMain(VertexStage in [[stage_in]], device const short2* outline [[buffer(8)]],
-                         uint instance [[instance_id]]) {
-    return float4(float2(in.pos) + float2(outline[instance]), 0.0, 1.0);
-}
-fragment half4 fragmentMain() { return half4(1.0); }
-";
-    let device = Device::new(None).expect("Metal device");
-    let mut gpu = MetalGpu::new(&device);
-    let program = &FILL_EXTRUSION_INSTANCED;
-    let (vertex, fragment) =
-        compile(device.device(), "direct read", MSL, "vertexMain", "fragmentMain", [], true).expect("the MSL compiles");
-    let active_attributes = active_attributes(&vertex);
-    let shader = gpu.shaders.insert(Shader { program, vertex, active_attributes, fragment, table: None });
-    let unblended = mln_gfx::color_mode::ColorMode::unblended();
-    let layouts = [VertexBufferLayout {
-        stride: 4,
-        step: VertexStep::Vertex,
-        attributes: vec![GpuVertexAttribute {
-            location: program.location("pos") as u32,
-            format: AttributeDataType::Short2,
-            offset: 0,
-        }],
-    }];
-    let desc = PipelineDesc {
-        shader,
-        vertex_buffers: &layouts,
-        state: FixedState {
-            primitive: DrawModeType::Triangles,
-            cull: CullFaceMode::disabled(),
-            blend: unblended.blend_function,
-            color_mask: unblended.mask,
-            depth: DepthState::from(&mln_gfx::depth_mode::DepthMode::disabled()),
-            stencil: StencilState::from(&StencilMode::disabled()),
-        },
-        targets: TargetFormats { color: Some(TextureFormat::Rgba8Unorm), depth_stencil: None },
-    };
-    assert!(matches!(gpu.create_pipeline(&desc), Err(GpuError::Invalid(_))));
 }
 
 // What a flush uses stays, though destroyed, until its command buffers

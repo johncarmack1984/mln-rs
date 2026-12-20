@@ -1289,9 +1289,6 @@ pub trait Gpu {
     /// an offset the backend doesn't align, a texture that isn't
     /// [`sampled`](TextureUsage::sampled), two entries of one id, or a
     /// buffer or texture the shader reads and no entry binds.
-    ///
-    /// A backend may learn what the shader reads from a pipeline of it, so
-    /// bindings made after the shader's first pipeline can cost less.
     fn create_bindings(&mut self, desc: &BindingsDesc<'_>) -> Result<BindingsId, GpuError>;
     /// Makes geometry of `desc`'s buffers. Fails as
     /// [`validation::check_geometry`] does: for a buffer of another usage

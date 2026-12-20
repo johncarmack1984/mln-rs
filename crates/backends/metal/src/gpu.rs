@@ -1,7 +1,7 @@
 //! The [`Gpu`] interface on Metal.
 
 mod conv;
-mod reflect;
+mod shader;
 
 use std::any::Any;
 use std::collections::VecDeque;
@@ -10,26 +10,23 @@ use std::sync::Arc;
 
 use block2::RcBlock;
 use mln_gfx::Size;
-use mln_gfx::color_mode::{BlendFunction, Mask};
 use mln_gfx::cull_face_mode::CullFaceMode;
-use mln_gfx::gfx_types::DrawModeType;
 use mln_gfx::gpu::validation::{
     self, BindingsTags, BufferInfo, Dependents, GeometryTags, LayoutTags, Lookup, PipelineTags, SamplerInfo,
     ShaderBinding, TextureInfo, no_pass, open_pass,
 };
 use mln_gfx::gpu::{
     BindingsDesc, BindingsId, BufferDesc, BufferId, BufferRange, BufferUsage, BufferWindows, Caps, ClipDepthRange,
-    CompileJob, DepthState, Draw, DrawOffsets, FixedState, FramebufferOrigin, GeometryDesc, GeometryId, Gpu, GpuError,
-    LoadOp, PageSlot, Pages, PassDesc, PassState, PipelineDesc, PipelineId, ReadbackId, ResourceId, SamplerId,
-    ShaderId, ShaderKey, SlotMap, StagingPages, StencilClearMethod, StencilState, TargetFormats, TextureDesc,
-    TextureFormat, TextureId, TextureRegion, TextureUsage, VertexStep, Wait, WindowRing,
+    CompileJob, DepthState, Draw, DrawOffsets, FramebufferOrigin, GeometryDesc, GeometryId, Gpu, GpuError, LoadOp,
+    PageSlot, Pages, PassDesc, PassState, PipelineDesc, PipelineId, ReadbackId, ResourceId, SamplerId, ShaderId,
+    ShaderKey, SlotMap, StagingPages, StencilClearMethod, StencilState, TextureDesc, TextureFormat, TextureId,
+    TextureRegion, TextureUsage, VertexStep, Wait, WindowRing,
 };
 use mln_gfx::prepared::Prepared;
 use mln_gfx::shaders::bindings::{BufferBinding, TextureSlot};
 use mln_gfx::shaders::program::Program;
-use mln_gfx::stencil_mode::StencilMode;
 use mln_gfx::texture2d::SamplerState;
-use mln_gfx::types::{CompareFunction, TextureFilterType, TextureWrapType};
+use mln_gfx::types::{TextureFilterType, TextureWrapType};
 use mln_gfx::util_hash::HashMap;
 use mln_gfx::video::{GpuFrame, ImportedPlanes};
 use objc2::Message;
@@ -40,11 +37,11 @@ use objc2_metal::{
     MTLBlitCommandEncoder, MTLBuffer, MTLClearColor, MTLCommandBuffer, MTLCommandBufferError,
     MTLCommandBufferErrorDomain, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue, MTLCullMode,
     MTLDepthStencilDescriptor, MTLDepthStencilState, MTLDevice, MTLDrawable, MTLEvent, MTLFunction, MTLGPUFamily,
-    MTLIndexType, MTLLoadAction, MTLOrigin, MTLPipelineOption, MTLPixelFormat, MTLPrimitiveType,
-    MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResource,
-    MTLResourceOptions, MTLSamplerAddressMode, MTLSamplerDescriptor, MTLSamplerMinMagFilter, MTLSamplerMipFilter,
-    MTLSamplerState, MTLScissorRect, MTLSize, MTLStencilDescriptor, MTLStorageMode, MTLStoreAction, MTLTexture,
-    MTLTextureUsage, MTLViewport, MTLWinding,
+    MTLIndexType, MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRenderCommandEncoder,
+    MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResource, MTLResourceOptions,
+    MTLSamplerAddressMode, MTLSamplerDescriptor, MTLSamplerMinMagFilter, MTLSamplerMipFilter, MTLSamplerState,
+    MTLScissorRect, MTLSize, MTLStencilDescriptor, MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureUsage,
+    MTLViewport, MTLWinding,
 };
 use parking_lot::{Condvar, Mutex};
 
@@ -53,11 +50,7 @@ pub(crate) use self::conv::{
     map_compare_func, map_cull_mode, map_operation, map_winding_mode, primitive_type, set_color_target,
     texture_descriptor, texture_format,
 };
-#[cfg(test)]
-use self::reflect::reflected_arguments;
-use self::reflect::{
-    Functions, active_attributes, compile_shader, reflected, reflection_layouts, shader_bindings, vertex_descriptor,
-};
+use self::shader::{Functions, active_attributes, compile_shader, shader_table, vertex_descriptor};
 use crate::custom_layer::{AttachmentFormats, CustomLayerEncoder, CustomLayerPass};
 use crate::readback::{buffer_bytes, encode_region_copy};
 use crate::{Device, Id};
@@ -126,15 +119,14 @@ struct Texture {
     keep_alive: Option<mln_gfx::gpu::GpuImage>,
 }
 
-/// A program's library functions, and what they read, once a pipeline of
-/// them or its bindings reflected it.
+/// A program's library functions, and what they read.
 struct Shader {
     program: &'static Program,
     vertex: Id<dyn MTLFunction>,
     /// The attribute indexes that `vertex` reads, by bit.
     active_attributes: u32,
     fragment: Option<Id<dyn MTLFunction>>,
-    table: Option<ShaderTable>,
+    table: ShaderTable,
 }
 
 /// Where a shader's functions read what they read, and what the checks
@@ -864,31 +856,6 @@ impl MetalGpu {
         self.textures.get(id).ok_or(GpuError::UnknownId("texture"))
     }
 
-    /// Gives `shader` its table of what its functions read, if no pipeline
-    /// of them has yet, by reflecting a pipeline of one of each of its
-    /// attributes in a buffer of its own, drawing into an `Rgba8Unorm`
-    /// attachment. That pipeline is compiled only for its reflection, so
-    /// bindings made after the shader's first pipeline skip it.
-    fn reflect(&mut self, shader: ShaderId) -> Result<(), GpuError> {
-        let entry = self.shaders.get(shader).ok_or(GpuError::UnknownId("shader"))?;
-        if entry.table.is_some() {
-            return Ok(());
-        }
-        let layouts = reflection_layouts(entry.program);
-        let state = FixedState {
-            primitive: DrawModeType::Triangles,
-            cull: CullFaceMode::disabled(),
-            blend: BlendFunction::Replace,
-            color_mask: Mask { r: true, g: true, b: true, a: true },
-            depth: DepthState { compare: CompareFunction::Always, write: false },
-            stencil: StencilState::from(&StencilMode::disabled()),
-        };
-        let targets = TargetFormats { color: Some(TextureFormat::Rgba8Unorm), depth_stencil: None };
-        let desc = PipelineDesc { shader, vertex_buffers: &layouts, state, targets };
-        autoreleasepool(|_| self.make_pipeline(&desc))?;
-        Ok(())
-    }
-
     /// The depth-stencil state of `depth` and `stencil`, for attachments of
     /// `format`, made on first use. Metal rejects a depth or stencil test
     /// without the attachment, so a state for one without them tests
@@ -928,17 +895,15 @@ impl MetalGpu {
         Ok(state)
     }
 
-    /// The pipeline of `desc`, whose reflection gives its shader the table
-    /// of what it reads where it has none yet.
+    /// The pipeline of `desc`.
     fn make_pipeline(&mut self, desc: &PipelineDesc<'_>) -> Result<Pipeline, GpuError> {
         let state = &desc.state;
         let primitive = primitive_type(state.primitive)
             .ok_or_else(|| GpuError::Unsupported(format!("{:?} primitives", state.primitive)))?;
         let depth_stencil = self.depth_stencil_state(state.depth, state.stencil, desc.targets.depth_stencil)?;
-        let device = self.device.device().clone();
-        let shader = self.shaders.require_mut(desc.shader)?;
+        let shader = self.shaders.require(desc.shader)?;
         let name = shader.program.name;
-        let (vertex_descriptor, vertex_buffer_indices) =
+        let (vertex_descriptor, _) =
             vertex_descriptor(shader.program, shader.active_attributes, desc.vertex_buffers.iter())?;
 
         let descriptor = MTLRenderPipelineDescriptor::new();
@@ -957,26 +922,11 @@ impl MetalGpu {
                 descriptor.setStencilAttachmentPixelFormat(pixel_format(format));
             }
         }
-        let invalid = |error: Retained<NSError>| GpuError::Invalid(format!("{name}: {}", error.localizedDescription()));
-        let pipeline_state = if shader.table.is_some() {
-            device.newRenderPipelineStateWithDescriptor_error(&descriptor).map_err(invalid)?
-        } else {
-            let mut reflection = None;
-            let pipeline = device
-                .newRenderPipelineStateWithDescriptor_options_reflection_error(
-                    &descriptor,
-                    MTLPipelineOption::BindingInfo,
-                    Some(&mut reflection),
-                )
-                .map_err(invalid)?;
-            let reflection =
-                reflection.ok_or_else(|| GpuError::Invalid(format!("{name}: Metal gave no pipeline reflection")))?;
-            let reflected = reflected(&reflection);
-            #[cfg(test)]
-            assert_eq!(reflected_arguments(&reflection), reflected, "{name}'s MTLArguments");
-            shader.table = Some(shader_bindings(&reflected, shader.program, &vertex_buffer_indices)?);
-            pipeline
-        };
+        let pipeline_state = self
+            .device
+            .device()
+            .newRenderPipelineStateWithDescriptor_error(&descriptor)
+            .map_err(|error| GpuError::Invalid(format!("{name}: {}", error.localizedDescription())))?;
 
         let CullFaceMode { enabled, side, winding } = state.cull;
         let tags = PipelineTags {
@@ -1360,7 +1310,8 @@ impl Gpu for MetalGpu {
             None => compile_shader(self.device.device(), key)?,
         };
         let active_attributes = active_attributes(&vertex);
-        Ok(self.shaders.insert(Shader { program, vertex, active_attributes, fragment, table: None }))
+        let table = shader_table(key, fragment.is_some());
+        Ok(self.shaders.insert(Shader { program, vertex, active_attributes, fragment, table }))
     }
 
     fn prepares_shaders(&self) -> bool {
@@ -1385,10 +1336,9 @@ impl Gpu for MetalGpu {
     }
 
     fn create_bindings(&mut self, desc: &BindingsDesc<'_>) -> Result<BindingsId, GpuError> {
-        self.reflect(desc.shader)?;
         let shader = self.shaders.require(desc.shader)?;
         let name = shader.program.name;
-        let table = shader.table.as_ref().ok_or_else(|| GpuError::Invalid(format!("{name}: no reflection")))?;
+        let table = &shader.table;
         let elements = {
             let buffer =
                 |id| self.buffers.get(id).map(|buffer: &Buffer| BufferInfo { usage: buffer.usage, size: buffer.size });
