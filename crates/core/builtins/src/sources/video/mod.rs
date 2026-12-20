@@ -5,6 +5,8 @@
 //! for it and drops it with the source, and the renderer draws the newest
 //! frame that the player pushed.
 
+#[cfg(target_vendor = "apple")]
+mod apple;
 #[cfg(any(target_family = "wasm", test))]
 mod urls;
 #[cfg(target_family = "wasm")]
@@ -47,17 +49,35 @@ fn video_of(source: &Source) -> Option<SourceImage> {
     Some(SourceImage { image: frames.map(SourcePixels::Stream), coordinates: data.options.coordinates })
 }
 
-/// The default players for video sources. Hosts can override these with
+/// Runs `work`, a callback of a platform's player, and returns `fallback`
+/// where it panics, so that the panic doesn't unwind into the platform's
+/// code.
+#[cfg(target_vendor = "apple")]
+pub(crate) fn callback<R>(fallback: R, work: impl FnOnce() -> R) -> R {
+    mln_engine::exec::panic::catch(work).unwrap_or_else(|message| {
+        tracing::error!(target: crate::log_target::RENDER, error = %message, "A video player's callback panicked");
+        fallback
+    })
+}
+
+/// The default players for video sources: `AVFoundation` on Apple platforms,
+/// or no player elsewhere unless overridden with
 /// [`MapOptions::video_players`](mln_engine::MapOptions::video_players).
+///
+/// `AVFoundation` steps its players on the main thread: in a process whose
+/// main thread doesn't run its run loop, such as a command-line tool, each
+/// video fails after a few seconds.
 ///
 /// In the browser, where the map may run in a Web Worker without `<video>`
 /// elements, the host supplies the players (`WebPlayers`), so these fail to
 /// open each video, saying so.
 #[must_use]
 pub fn platform_players() -> Arc<dyn VideoPlayers> {
+    #[cfg(target_vendor = "apple")]
+    let players: Arc<dyn VideoPlayers> = Arc::new(apple::AvFoundationPlayers);
     #[cfg(target_family = "wasm")]
     let players: Arc<dyn VideoPlayers> = Arc::new(web::Unsupplied);
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(not(any(target_vendor = "apple", target_family = "wasm")))]
     let players: Arc<dyn VideoPlayers> = Arc::new(mln_engine::video::NoPlayers);
     players
 }

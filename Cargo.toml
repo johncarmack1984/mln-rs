@@ -403,8 +403,32 @@ objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
   "CAMetalLayer",
   "CATransaction",
 ] }
-# Apple platforms: CoreVideo pixel buffers for Metal video frame import and
-# AVFoundation video playback.
+# Apple platforms: the video player of video sources
+# (mln_builtins::sources::video), and the Metal backend's import of its frames.
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "block2",
+  "dispatch2",
+  "objc2-core-media",
+  "objc2-core-video",
+  "AVAsset",
+  "AVAssetResourceLoader",
+  "AVAssetTrack",
+  "AVMediaFormat",
+  "AVPlayer",
+  "AVPlayerItem",
+  "AVPlayerItemOutput",
+  "AVPlayerItemTrack",
+  "AVTime",
+] }
+dispatch2 = { version = "0.3.1", default-features = false, features = [
+  "std",
+  "objc2",
+] }
+objc2-core-media = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "CMTime",
+] }
 objc2-core-video = { version = "0.3.2", default-features = false, features = [
   "std",
   "objc2-io-surface",

@@ -65,6 +65,27 @@ features = [
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 tracing-subscriber = { workspace = true, optional = true }
 
+# The AVFoundation player of Apple platforms.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+block2.workspace = true
+dispatch2.workspace = true
+objc2.workspace = true
+objc2-av-foundation.workspace = true
+objc2-core-foundation = { workspace = true, features = [
+  "CFDictionary",
+  "CFString",
+] }
+objc2-core-media.workspace = true
+objc2-core-video.workspace = true
+objc2-foundation = { workspace = true, features = [
+  "NSArray",
+  "NSDictionary",
+  "NSEnumerator",
+  "NSValue",
+] }
+# Enables the IOSurface types that objc2-core-video names.
+objc2-io-surface.workspace = true
+
 [dev-dependencies]
 approx.workspace = true
 # The tests' `approx` assertions of vectors.
@@ -83,6 +104,12 @@ mln_gfx = { workspace = true, features = [
 mlt-core = { workspace = true, features = ["full-encoding"] }
 rstest.workspace = true
 tracing-subscriber.workspace = true
+
+# The AVFoundation player's tests run on threads while the main thread runs
+# its run loop, which AVFoundation steps players on.
+[[test]]
+name = "avfoundation"
+harness = false
 
 [lints]
 workspace = true
