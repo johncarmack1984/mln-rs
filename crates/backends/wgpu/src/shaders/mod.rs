@@ -25,10 +25,13 @@ mod tests {
         let declaration = declaration(&CLIPPING_MASK, &[], ProjectionVariant::Mercator);
         assert_eq!(
             variables(&declaration.declarations),
-            ["@group(0) @binding(4) var<uniform> projection: ProjectionUBO;"]
+            [
+                "@group(0) @binding(4) var<storage, read> projectionVector: array<ProjectionUBO>;",
+                "@group(1) @binding(1) var<uniform> globalIndex: GlobalIndexUBO;",
+            ]
         );
         assert_eq!(variables(&declaration.vertex_input), ["    @location(0) pos: vec2<i32>,"]);
-        assert_eq!(declaration.index, DrawIndex::Unused);
+        assert_eq!(declaration.index, DrawIndex::Uniform(1));
     }
 
     #[test]

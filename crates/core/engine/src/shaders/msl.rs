@@ -137,7 +137,7 @@ struct FragmentResult {
 };
 
 FragmentStage vertex vertexMain(VertexStage in [[stage_in]] MLN_VERTEX_BINDINGS) {
-    return { projectTile(float2(in.pos.xy), float2(in.pos.xy), projection) };
+    return { projectTile(float2(in.pos.xy), float2(in.pos.xy), projectionVector[uboIndex]) };
 }
 
 half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {

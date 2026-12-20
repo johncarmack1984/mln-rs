@@ -142,7 +142,7 @@ fn probe(gpu: &mut dyn Gpu, context: &mut Context) -> Result<(), GpuError> {
     let device = context.device();
     let vertices = device.buffer(gpu, BufferUsage::Vertex, bytemuck::cast_slice(&corners))?;
     let indices = device.buffer(gpu, BufferUsage::Index, bytemuck::cast_slice(&indices))?;
-    let uniforms = device.buffer(gpu, BufferUsage::Uniform, bytemuck::bytes_of(&projection))?;
+    let uniforms = device.buffer(gpu, BufferUsage::Storage, bytemuck::bytes_of(&projection))?;
     let geometry = gpu.create_geometry(&GeometryDesc {
         shader,
         vertex_buffers: &[VertexBufferBinding {

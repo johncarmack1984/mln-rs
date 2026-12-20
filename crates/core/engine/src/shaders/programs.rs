@@ -11,7 +11,7 @@ pub static CLIPPING_MASK: Program = Program {
     name: "ClippingMaskProgram",
     buffers: &[],
     paint_params: None,
-    projection: Projection::Own,
+    projection: Projection::PerDraw,
     clip_layer_depth: false,
     attributes: &[POS],
     instance_attributes: &[],

@@ -1532,6 +1532,20 @@ mod tests {
         sources: Sources::NONE,
     };
 
+    static TEST_OWN_PROJ_PROGRAM: Program = Program {
+        name: "TestOwnProjProgram",
+        buffers: &[],
+        paint_params: None,
+        projection: Projection::Own,
+        clip_layer_depth: false,
+        attributes: &[POS],
+        instance_attributes: &[],
+        textures: &[],
+        properties: &[],
+        defines: &[],
+        sources: Sources::NONE,
+    };
+
     fn test_mesh(context: &mut Context, program: &'static Program) -> Mesh {
         let shader = context.shader_key(program, Uniforms::default(), ProjectionVariant::Mercator);
         let verts = context.add_vertices(vec![[0i16, 0], [1, 0], [0, 1]]);
@@ -1552,7 +1566,7 @@ mod tests {
     fn raw_draw_and_block_validation_checks_errors_and_accepts_valid_inputs() {
         with_context(|gpu, context| {
             let raw_mesh = test_mesh(context, &TEST_RAW_PROGRAM);
-            let own_proj_mesh = test_mesh(context, &crate::shaders::programs::CLIPPING_MASK);
+            let own_proj_mesh = test_mesh(context, &TEST_OWN_PROJ_PROGRAM);
             let tile = OverscaledTileID::new(0, 0, mln_style::tile_id::CanonicalTileID::new(0, 0, 0));
             let proj = ProjectionUBO::default();
             let draw = Draw::DEFAULT;

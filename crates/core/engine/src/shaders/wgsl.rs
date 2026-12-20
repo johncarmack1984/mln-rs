@@ -136,7 +136,7 @@ struct VertexOutput {
 fn main(in: VertexInput) -> VertexOutput {
     var out: VertexOutput;
     let pos = vec2<f32>(f32(in.pos.x), f32(in.pos.y));
-    out.position = projectTileWithPoles(pos, pos, projection);
+    out.position = projectTileWithPoles(pos, pos, projectionVector[globalIndex.value]);
     return out;
 }
 ",

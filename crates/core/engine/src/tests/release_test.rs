@@ -24,7 +24,7 @@ fn bindings_and_geometry_go_before_what_they_were_made_of() {
     with_context(|gpu, context| {
         let projection = size_of::<ProjectionUBO>();
         let mut ubo = None;
-        context.device().write_uniforms(gpu, &mut ubo, &vec![0; projection], false);
+        context.device().write_uniforms(gpu, &mut ubo, &vec![0; projection], true);
         let ubo_id = ubo.as_ref().expect("a uniform buffer").id();
         let texture = context.add_texture_with(|texture| texture.set_size(Size::new(2, 2)));
         let (texture_id, sampler) = context.texture_binding(gpu, &texture, None).expect("the texture");

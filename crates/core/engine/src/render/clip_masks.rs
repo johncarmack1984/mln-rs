@@ -115,7 +115,7 @@ impl Clear {
             Mat4::from_translation(Vec3::new(-1.0, -1.0, 0.0)) * Mat4::from_scale(Vec3::new(scale, scale, 1.0));
         let ubo = ProjectionUBO { matrix: matrix.to_cols_array(), ..ProjectionUBO::default() };
         let mut projection = None;
-        context.device().write_uniforms(gpu, &mut projection, bytemuck::bytes_of(&ubo), false);
+        context.device().write_uniforms(gpu, &mut projection, bytemuck::bytes_of(&ubo), true);
         Some(Clear { shader, mesh, projection: projection?, bindings: None })
     }
 }
@@ -134,16 +134,18 @@ pub(crate) struct ClipMasks {
     /// Each tile's slot of `projections` and the keys of its meshes: on the
     /// globe with a border and then without, elsewhere the square twice.
     masks: BTreeMap<UnwrappedTileID, (usize, [MeshKey; 2])>,
-    /// The masks' projections, each at an offset the GPU can bind, in the
-    /// order of their tiles: one write a frame.
+    /// The masks' projections, packed in tile order as a storage buffer.
     projections: Option<Buffer>,
-    /// The bytes of `projections`, kept between frames.
+    /// The bytes currently uploaded to `projections`.
+    uploaded: Vec<u8>,
+    /// Failure epoch that `uploaded` is valid for.
+    write_failure_epoch: u64,
+    /// Scratch buffer assembled during [`update`](Self::update) to skip writes
+    /// when projection bytes are unchanged.
     bytes: Vec<u8>,
-    /// The bindings of each slot of `projections`, which go with the
-    /// projections' buffer, and the epoch of the global buffers they were
-    /// made at.
-    bindings: Vec<Owned<BindingsId>>,
-    bindings_made: Option<u64>,
+    /// The bindings of `projections` and the global buffers, paired with the
+    /// global buffers' epoch when they were made.
+    bindings: Option<(u64, Owned<BindingsId>)>,
     pipelines: Vec<(TargetFormats, PipelineId)>,
     /// What clears the stencil, where the backend clears it by drawing.
     clear: Option<Clear>,
@@ -175,19 +177,18 @@ impl ClipMasks {
             self.masks.clear();
             self.meshes.clear();
             self.projections = None;
-            self.bindings.clear();
-            self.bindings_made = None;
+            self.uploaded.clear();
+            self.bindings = None;
             return;
         }
         let size = size_of::<ProjectionUBO>();
-        let stride = size.next_multiple_of(context.caps().buffer_offset_alignment as usize);
         self.bytes.clear();
-        self.bytes.resize(tiles.len() * stride, 0);
+        self.bytes.reserve(tiles.len() * size);
         let tiles_before = self.masks.len();
         self.masks.retain(|tile, _| tiles.binary_search(tile).is_ok());
         let tiles_gone = self.masks.len() < tiles_before;
         for (slot, tile) in tiles.iter().enumerate() {
-            self.bytes[slot * stride..][..size].copy_from_slice(bytemuck::bytes_of(&projection(tile)));
+            self.bytes.extend_from_slice(bytemuck::bytes_of(&projection(tile)));
             if let Some((kept, _)) = self.masks.get_mut(tile) {
                 *kept = slot;
                 continue;
@@ -222,9 +223,21 @@ impl ClipMasks {
             let masks = &self.masks;
             self.meshes.retain(|key, _| masks.values().any(|(_, keys)| keys.contains(key)));
         }
-        if context.device().write_uniforms(gpu, &mut self.projections, &self.bytes, false) {
-            self.bindings.clear();
-            self.bindings_made = None;
+        let device = context.device();
+        let failure_epoch = device.write_failure_epoch();
+        if self.write_failure_epoch != failure_epoch {
+            self.uploaded.clear();
+            self.write_failure_epoch = failure_epoch;
+        }
+        if self.projections.is_none() || self.bytes != self.uploaded {
+            if device.write_uniforms(gpu, &mut self.projections, &self.bytes, true) {
+                self.bindings = None;
+            }
+            if !device.failed() && self.projections.is_some() {
+                std::mem::swap(&mut self.uploaded, &mut self.bytes);
+            } else {
+                self.uploaded.clear();
+            }
         }
     }
 
@@ -306,15 +319,13 @@ impl ClipMasks {
         };
 
         let made = context.global_uniform_buffers().epoch();
-        if self.bindings_made != Some(made) || self.bindings.len() < self.masks.len() {
-            self.bindings.clear();
-            self.bindings_made = None;
-            let stride = size_of::<ProjectionUBO>().next_multiple_of(context.caps().buffer_offset_alignment as usize);
-            for slot in 0..projections.size() / stride {
-                self.bindings.push(bindings(gpu, context, shader_id, projections, (slot * stride) as u64)?);
+        let bindings = match &self.bindings {
+            Some((epoch, bindings)) if *epoch == made => bindings.id(),
+            _ => {
+                let bindings = bindings(gpu, context, shader_id, projections)?;
+                self.bindings.insert((made, bindings)).1.id()
             }
-            self.bindings_made = Some(made);
-        }
+        };
 
         let dynamic = dynamic_state(&target);
         // On the globe each mask is drawn with a border first, then exactly:
@@ -332,7 +343,6 @@ impl ClipMasks {
                     continue;
                 };
                 let geometry = mesh.geometry(gpu, context, shader_id)?;
-                let bindings = self.bindings[*slot].id();
                 gpu.draw(&Draw {
                     pipeline,
                     bindings,
@@ -342,7 +352,7 @@ impl ClipMasks {
                     base_vertex: 0,
                     first_instance: 0,
                     instance_count: 1,
-                    global_index: 0,
+                    global_index: *slot as u32,
                     dynamic: DynamicState { stencil_reference: *stencil_ref, ..dynamic },
                 })?;
                 draws += 1;
@@ -372,7 +382,7 @@ impl ClipMasks {
         let bindings = match &clear.bindings {
             Some((epoch, bindings)) if *epoch == made => bindings.id(),
             _ => {
-                let bindings = bindings(gpu, context, shader, &clear.projection, 0)?;
+                let bindings = bindings(gpu, context, shader, &clear.projection)?;
                 clear.bindings.insert((made, bindings)).1.id()
             }
         };
@@ -394,26 +404,26 @@ impl ClipMasks {
     }
 }
 
-/// The bindings of the clipping mask `shader`: the projection at `offset`
-/// of `projections`, and the global buffers.
+/// The bindings of the clipping mask `shader`: the `projections` storage buffer
+/// and the global buffers.
 fn bindings(
     gpu: &mut dyn Gpu,
     context: &Context,
     shader: ShaderId,
     projections: &Buffer,
-    offset: u64,
 ) -> Result<Owned<BindingsId>, GpuError> {
     let global = context.global_uniform_buffers();
     let mut entries = Entries::new();
     for id in BlockBinding::all() {
-        let (buffer, offset, size) = if id == PROJECTION_ID {
-            (projections, offset, size_of::<ProjectionUBO>() as u64)
-        } else if let Some(buffer) = global.get(id) {
-            (buffer, 0, buffer.size() as u64)
-        } else {
-            continue;
-        };
-        entries.push(BindGroupEntry::Buffer { id: id.into(), buffer: buffer.id(), offset, size });
+        let buffer = if id == PROJECTION_ID { Some(projections) } else { global.get(id) };
+        if let Some(buffer) = buffer {
+            entries.push(BindGroupEntry::Buffer {
+                id: id.into(),
+                buffer: buffer.id(),
+                offset: 0,
+                size: buffer.size() as u64,
+            });
+        }
     }
     let bindings =
         gpu.create_bindings(&BindingsDesc { label: "clipping mask", shader, entries: entries.as_slice() })?;
@@ -457,5 +467,41 @@ fn dynamic_state(target: &DrawTarget) -> DynamicState {
         stencil_reference: 0,
         blend_constant: ColorMode::disabled().blend_color,
         line_width: 1.0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::with_context;
+
+    #[test]
+    fn unchanged_projections_skip_reupload() {
+        with_context(|gpu, context| {
+            let mut masks = ClipMasks::default();
+            let tiles = [UnwrappedTileID::new(1, 0, 0), UnwrappedTileID::new(1, 1, 0)];
+            let make_proj = |scale: f32| {
+                move |tile: &UnwrappedTileID| ProjectionUBO {
+                    matrix: Mat4::from_scale(Vec3::splat(scale + tile.canonical.x as f32)).to_cols_array(),
+                    ..ProjectionUBO::default()
+                }
+            };
+
+            masks.update(gpu, context, false, &tiles, make_proj(1.0));
+            let after_first = context.stats().num_uniform_updates;
+
+            // Identical tiles and projections skip writing the storage buffer.
+            masks.update(gpu, context, false, &tiles, make_proj(1.0));
+            assert_eq!(context.stats().num_uniform_updates, after_first);
+
+            // Changed projection writes the storage buffer in place.
+            masks.update(gpu, context, false, &tiles, make_proj(2.0));
+            assert_eq!(context.stats().num_uniform_updates, after_first + 1);
+
+            // Invalidating after a failed submission forces a rewrite of unchanged projections.
+            context.write_dynamic_vertices_again();
+            masks.update(gpu, context, false, &tiles, make_proj(2.0));
+            assert_eq!(context.stats().num_uniform_updates, after_first + 2);
+        });
     }
 }

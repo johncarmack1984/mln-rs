@@ -468,7 +468,7 @@ fn clipped_frame_with(gpu: &mut impl Gpu, prepare: Prepare) -> Result<ClippedFra
         true,
     )?;
     let clip = ProjectionUBO { matrix: tile_matrix(0.0), ..ProjectionUBO::default() };
-    let clip_buffer = buffer(gpu, BufferUsage::Uniform, bytemuck::bytes_of(&clip))?;
+    let clip_buffer = buffer(gpu, BufferUsage::Storage, bytemuck::bytes_of(&clip))?;
     let mask_entries = vec![whole(PROJECTION_ID, clip_buffer, bytemuck::bytes_of(&clip))];
     let mask_bindings =
         gpu.create_bindings(&BindingsDesc { label: "clip", shader: mask_shader, entries: &mask_entries })?;
