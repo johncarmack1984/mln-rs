@@ -57,6 +57,7 @@ use crate::size::Size;
 use crate::stencil_mode::{StencilMode, Test};
 use crate::texture2d::SamplerState;
 use crate::types::{CompareFunction, DepthMaskType, StencilOpType};
+use crate::video::ImportedPlanes;
 
 /// Why a [`Gpu`] call failed.
 #[derive(Clone, Debug, thiserror::Error)]
@@ -1298,6 +1299,17 @@ pub trait Gpu {
     /// [`Index`](BufferUsage::Index), an offset past a buffer's end, or a
     /// buffer for each layout but not one.
     fn create_geometry(&mut self, desc: &GeometryDesc<'_>) -> Result<GeometryId, GpuError>;
+
+    /// Imports an external image's plane(s) for sampling in a conversion pass
+    /// (for multi-planar YUV or BGRA buffers that cannot use
+    /// [`write_texture_from_gpu`](Self::write_texture_from_gpu)).
+    /// The backend retains `source` (and any owners attached via
+    /// [`GpuImage::with_owner`]) until all GPU reads finish. Unsupported
+    /// formats fail with [`GpuError::Unsupported`], letting a decoder switch
+    /// to frames in memory.
+    fn import_sampled_planes(&mut self, _source: &GpuImage) -> Result<ImportedPlanes, GpuError> {
+        Err(GpuError::Unsupported("importing external video planes".to_owned()))
+    }
 
     /// Destroys `resource`, or drops a readback without reading it. Fails,
     /// destroying nothing, as [`validation::Dependents::destroy`] does.

@@ -458,3 +458,39 @@ fn a_hidden_video_lets_a_still_finish() {
     wait(|r| map.map.set_style_layer_property("video", "visibility", r#""visible""#, r));
     assert_quarters(&map.render(), "shown after it was hidden");
 }
+
+/// Hands each video a first GPU frame that no backend imports, and the
+/// quarters in memory once the renderer refuses it, which may be before the
+/// frame that refused it ends.
+#[derive(Debug)]
+struct RefusedFirst {
+    imported_planes: bool,
+}
+
+impl VideoPlayers for RefusedFirst {
+    fn open(&self, request: OpenRequest) -> Result<Box<dyn VideoPlayer>, String> {
+        // No renderer recognizes this producer's texture type.
+        struct OtherDevice;
+        impl mln_gfx::gpu::GpuImageSource for OtherDevice {}
+        let size = Size::new(16, 16);
+        let pixels = if self.imported_planes {
+            VideoPixels::gpu(OtherDevice)
+        } else {
+            let region = mln_gfx::gpu::TextureRegion { x: 0, y: 0, size };
+            VideoPixels::Image(mln_engine::image::ImageFrame::texture(OtherDevice, region))
+        };
+        request.frames.push(VideoFrame { size, pixels, time: None });
+        request.frames.on_gpu_frames_refused(move |sink| {
+            std::thread::spawn(move || sink.push(rgba_frame(size)));
+        });
+        Ok(Box::new(Player(Arc::default())))
+    }
+}
+
+#[test]
+fn a_still_image_waits_for_the_frame_that_replaces_a_refused_one() {
+    for (what, imported_planes) in [("host texture", false), ("imported planes", true)] {
+        let map = video_map(Arc::new(RefusedFirst { imported_planes }));
+        assert_quarters(&map.render(), what);
+    }
+}

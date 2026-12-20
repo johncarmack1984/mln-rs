@@ -296,14 +296,18 @@ impl TargetSession {
             RendererEvent::RenderFrameFinished { mode, repaint, .. } => Some((*mode, *repaint != Repaint::Idle)),
             _ => None,
         });
-        if still_failed {
+        // Upload can discover that a decoder frame needs a replacement.
+        // Keep the still pending and release its slot until the player wakes us.
+        let partial = still_owner && matches!(report, Some((crate::RenderMode::Partial, _)));
+        if still_failed || partial {
             // A completed draw overwrites the offscreen pixels, even when
             // the still request failed and no frame can be published.
             if report.is_some() {
                 self.has_frame = false;
             }
             self.record_update(update, still_owner, FrameDisposition::NoUpdate);
-            return Ok(unrendered(FrameDisposition::NoUpdate, StillProgress::Finished, slot, true, events));
+            let still = if still_failed { StillProgress::Finished } else { StillProgress::WaitForUpdate };
+            return Ok(unrendered(FrameDisposition::NoUpdate, still, slot, true, events));
         }
         let result = match report {
             Some((mode, needs_repaint)) => {

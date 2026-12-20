@@ -18,7 +18,7 @@ use mln_gfx::projection_variant::ProjectionVariant;
 use mln_gfx::shaders::bindings::{BlockBinding, TextureSlot};
 use mln_gfx::texture2d::SamplerState;
 use mln_gfx::types::{TextureFilterType, TextureWrapType};
-use mln_gfx::video::{CpuPlane, PlaneLayout, YuvColor};
+use mln_gfx::video::{CpuPlane, ImportedPlanes, PlaneLayout, YuvColor};
 use mln_gfx::{AttributeDataType, ColorMode, CullFaceMode, DepthMode, DrawModeType, Rgba, Size, StencilMode};
 
 use crate::draw::buffer::Buffer;
@@ -29,6 +29,7 @@ use crate::draw::store::Texture;
 use crate::draw::texture2d::texture_size;
 use crate::draw::vertex_attribute::Uniforms;
 use crate::image::ImageFrame;
+use crate::log_target;
 use crate::render::static_data::RenderStaticData;
 use crate::shaders::programs;
 use crate::shaders::ubo::VideoFramePropsUBO;
@@ -105,13 +106,26 @@ impl VideoTexture {
                 texture.set_render_target();
             })
         });
-        match self.write(gpu, context, &texture, &newest.frame) {
+        let on_gpu = newest.frame.pixels.on_gpu();
+        let result = self.write(gpu, context, &texture, &newest.frame);
+        // Release the decoder lease before asking for a CPU replacement.
+        drop(newest);
+        match result {
             Ok(()) => {
                 self.last = Upload::Drawn(generation);
                 *target = Some(texture);
                 UploadStatus::Updated { rebound }
             }
             Err(error) => {
+                if let GpuError::Unsupported(what) = &error
+                    && on_gpu
+                    && let Some(first) = self.frames.try_refuse_gpu_frames()
+                {
+                    if first {
+                        tracing::info!(target: log_target::RENDER, unsupported = %what, "Video frames go through memory");
+                    }
+                    return UploadStatus::Pending;
+                }
                 let reason = format!("Drawing a video frame failed: {error}");
                 if !matches!(error, GpuError::OutOfMemory(_)) {
                     self.last = Upload::Rejected(generation, reason.clone());
@@ -174,6 +188,14 @@ fn tight_rows(plane: &CpuPlane, row_bytes: usize, rows: usize) -> Result<Cow<'_,
 /// The size of a 4:2:0 frame's chroma planes: half the frame's, rounded up.
 fn chroma_size(size: Size) -> Size {
     Size::new(size.width.div_ceil(2), size.height.div_ceil(2))
+}
+
+/// The textures a frame's planes are in for its draw.
+enum Planes {
+    /// Written from memory to the converter's textures.
+    Uploaded(Vec<Texture>),
+    /// The backend's import of a GPU frame, which goes after the draw.
+    Imported(Vec<Owned<TextureId>>),
 }
 
 /// The variant, pipeline and geometry of the draws of one layout.
@@ -243,7 +265,9 @@ impl VideoConverter {
     }
 
     /// Draws the frame of `size` with `pixels` into `target`, an RGBA
-    /// texture of the context's store, at the frame's size.
+    /// texture of the context's store, at the frame's size. The backend
+    /// holds a decoder frame until the GPU finishes reading it. Fails with
+    /// [`GpuError::Unsupported`] for a GPU frame the backend doesn't import.
     fn convert(
         &mut self,
         gpu: &mut dyn Gpu,
@@ -253,7 +277,7 @@ impl VideoConverter {
         target: &Texture,
     ) -> Result<(), GpuError> {
         let chroma = chroma_size(size);
-        let (layout, color, textures) = match pixels {
+        let (layout, color, planes) = match pixels {
             VideoPixels::Nv12 { y, uv, color } => {
                 let luma = tight_rows(y, size.width as usize, size.height as usize)?;
                 let interleaved = tight_rows(uv, chroma.width as usize * 2, chroma.height as usize)?;
@@ -261,7 +285,7 @@ impl VideoConverter {
                     self.upload(gpu, context, 0, TextureFormat::R8Unorm, size, &luma)?,
                     self.upload(gpu, context, 1, TextureFormat::Rg8Unorm, chroma, &interleaved)?,
                 ];
-                (PlaneLayout::Nv12, *color, planes)
+                (PlaneLayout::Nv12, *color, Planes::Uploaded(planes))
             }
             VideoPixels::I420 { y, u, v, color } => {
                 let (width, height) = (chroma.width as usize, chroma.height as usize);
@@ -271,19 +295,28 @@ impl VideoConverter {
                     self.upload(gpu, context, 1, TextureFormat::R8Unorm, chroma, &tight_rows(u, width, height)?)?,
                     self.upload(gpu, context, 2, TextureFormat::R8Unorm, chroma, &tight_rows(v, width, height)?)?,
                 ];
-                (PlaneLayout::I420, *color, planes)
+                (PlaneLayout::I420, *color, Planes::Uploaded(planes))
+            }
+            VideoPixels::Gpu(source) => {
+                let ImportedPlanes { layout, planes, color } = gpu.import_sampled_planes(source)?;
+                let owned = planes.into_iter().map(|id| context.own(id, Vec::new())).collect();
+                (layout, color, Planes::Imported(owned))
             }
             _ => return Err(GpuError::Unsupported("this kind of video frame".to_owned())),
         };
-        let planes = textures
-            .iter()
-            .map(|texture| context.texture_binding(gpu, texture, Some(PLANE_SAMPLER)).map(|(id, _)| id))
-            .collect::<Result<Vec<_>, _>>()?;
+        let cache_bindings = matches!(planes, Planes::Uploaded(_));
+        let plane_ids = match &planes {
+            Planes::Uploaded(textures) => textures
+                .iter()
+                .map(|texture| context.texture_binding(gpu, texture, Some(PLANE_SAMPLER)).map(|(id, _)| id))
+                .collect::<Result<Vec<_>, _>>()?,
+            Planes::Imported(owned) => owned.iter().map(Owned::id).collect(),
+        };
         if let Some(mut texture) = context.texture_mut(target) {
             texture.set_size(size);
         }
         let target = context.create_texture(gpu, target)?;
-        self.draw(gpu, context, size, layout, color, &planes, target)
+        self.draw(gpu, context, size, layout, color, &plane_ids, cache_bindings, target)
     }
 
     /// Plane `index`'s texture of `format` and `size`, holding `data`.
@@ -323,6 +356,7 @@ impl VideoConverter {
         layout: PlaneLayout,
         color: YuvColor,
         planes: &[TextureId],
+        cache_bindings: bool,
         target: TextureId,
     ) -> Result<(), GpuError> {
         let expected_planes = layout.plane_count();
@@ -365,16 +399,7 @@ impl VideoConverter {
         let program = &self.programs[index];
 
         let sampler = context.sampler(gpu, PLANE_SAMPLER)?;
-        let mut plane_ids = [None; 3];
-        for (slot, &id) in plane_ids.iter_mut().zip(planes) {
-            *slot = Some(id);
-        }
-        let key = BindingsKey { shader: program.shader, props: props.id(), sampler, planes: plane_ids };
-        let bindings_id = if let Some(cached) = &self.bindings
-            && cached.key == key
-        {
-            cached.bindings.id()
-        } else {
+        let make_bindings = |gpu: &mut dyn Gpu, context: &mut Context| -> Result<Owned<BindingsId>, GpuError> {
             let mut entries = Entries::new();
             entries.push(BindGroupEntry::Buffer {
                 id: PROPS_ID.into(),
@@ -390,10 +415,28 @@ impl VideoConverter {
                 shader: program.shader,
                 entries: entries.as_slice(),
             })?;
-            let owned = context.own(bindings, Vec::new());
-            let id = owned.id();
-            self.bindings = Some(CachedBindings { key, bindings: owned });
-            id
+            Ok(context.own(bindings, Vec::new()))
+        };
+        let ephemeral_bindings;
+        let bindings_id = if cache_bindings {
+            let mut plane_ids = [None; 3];
+            for (slot, &id) in plane_ids.iter_mut().zip(planes) {
+                *slot = Some(id);
+            }
+            let key = BindingsKey { shader: program.shader, props: props.id(), sampler, planes: plane_ids };
+            if let Some(cached) = &self.bindings
+                && cached.key == key
+            {
+                cached.bindings.id()
+            } else {
+                let owned = make_bindings(gpu, context)?;
+                let id = owned.id();
+                self.bindings = Some(CachedBindings { key, bindings: owned });
+                id
+            }
+        } else {
+            ephemeral_bindings = make_bindings(gpu, context)?;
+            ephemeral_bindings.id()
         };
         let unblended = ColorMode::unblended();
         let pipeline = context.pipeline(

@@ -403,7 +403,8 @@ fn main(in: VertexInput) -> @builtin(position) vec4<f32> {
 @fragment
 fn main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let uv = position.xy / props.size;
-    var channels = textureSample(plane0, plane0_sampler, uv).rgb;
+    let sample0 = textureSample(plane0, plane0_sampler, uv);
+    var channels = sample0.rgb;
 #ifdef VIDEO_CHROMA
     let chroma = textureSample(plane1, plane1_sampler, uv).rg;
     channels.y = chroma.r;
@@ -417,7 +418,7 @@ fn main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let rgb = vec3<f32>(dot(props.to_rgb[0], yuv), dot(props.to_rgb[1], yuv), dot(props.to_rgb[2], yuv));
     return vec4<f32>(saturate(rgb), 1.0);
 #else
-    return vec4<f32>(channels, 1.0);
+    return vec4<f32>(channels, sample0.a);
 #endif
 }
 ",

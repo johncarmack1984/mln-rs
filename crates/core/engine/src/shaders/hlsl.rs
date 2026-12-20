@@ -317,7 +317,8 @@ Varyings main(VertexInput input) {
     fragment: &[r"
 float4 main(Varyings input) : SV_Target {
     float2 uv = input.position.xy / props.size;
-    float3 channels = plane0_texture.Sample(plane0_sampler, uv).rgb;
+    float4 plane0 = plane0_texture.Sample(plane0_sampler, uv);
+    float3 channels = plane0.rgb;
 #ifdef VIDEO_CHROMA
     float2 chroma = plane1_texture.Sample(plane1_sampler, uv).rg;
     channels.y = chroma.r;
@@ -331,7 +332,7 @@ float4 main(Varyings input) : SV_Target {
     float3 rgb = float3(dot(props.to_rgb[0], yuv), dot(props.to_rgb[1], yuv), dot(props.to_rgb[2], yuv));
     return float4(saturate(rgb), 1.0);
 #else
-    return float4(channels, 1.0);
+    return float4(channels, plane0.a);
 #endif
 }
 "],

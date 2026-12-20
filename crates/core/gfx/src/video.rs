@@ -1,4 +1,7 @@
-//! Video frame color spaces and plane layouts.
+//! Video frames: color spaces, plane layouts, and imported GPU planes for
+//! [`Gpu::import_sampled_planes`](crate::gpu::Gpu::import_sampled_planes).
+
+use crate::gpu::TextureId;
 
 /// The matrix that turns a YUV frame's samples into RGB.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -107,6 +110,17 @@ impl PlaneLayout {
             PlaneLayout::I420 => 3,
         }
     }
+}
+
+/// A frame's planes as textures of a backend, from
+/// [`Gpu::import_sampled_planes`](crate::gpu::Gpu::import_sampled_planes).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportedPlanes {
+    pub layout: PlaneLayout,
+    /// One sampled texture per plane of `layout`, which the caller
+    /// destroys.
+    pub planes: Vec<TextureId>,
+    pub color: YuvColor,
 }
 
 #[cfg(test)]

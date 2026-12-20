@@ -28,7 +28,8 @@ use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
 pub use bytes::ByteSource;
 use mln_gfx::Size;
-pub use mln_gfx::video::{CpuPlane, PlaneLayout, YuvColor, YuvMatrix, YuvRange};
+pub use mln_gfx::gpu::GpuImage;
+pub use mln_gfx::video::{CpuPlane, ImportedPlanes, PlaneLayout, YuvColor, YuvMatrix, YuvRange};
 pub use player::{NoPlayers, OpenRequest, VideoPlayer, VideoPlayers};
 pub use slot::{FrameSink, FrameSlot, Newest};
 
@@ -44,6 +45,10 @@ pub enum VideoPixels {
     /// 8-bit 4:2:0 YUV in three planes: luma, then Cb and Cr at half the
     /// width and height (rounded up).
     I420 { y: CpuPlane, u: CpuPlane, v: CpuPlane, color: YuvColor },
+    /// A frame in GPU memory whose planes a backend imports through
+    /// [`Gpu::import_sampled_planes`](mln_gfx::gpu::Gpu::import_sampled_planes).
+    /// Attach decoder buffer leases with [`GpuImage::with_owner`].
+    Gpu(GpuImage),
 }
 
 /// A decoded frame of a video.
@@ -58,6 +63,12 @@ pub struct VideoFrame {
 }
 
 impl VideoPixels {
+    /// Shares a native decoder frame with the rendering devices.
+    #[must_use]
+    pub fn gpu(frame: impl Into<GpuImage>) -> Self {
+        Self::Gpu(frame.into())
+    }
+
     /// Takes tightly packed premultiplied RGBA8 bytes, top row first.
     #[must_use]
     pub fn rgba(size: Size, data: Vec<u8>) -> Self {
@@ -66,6 +77,12 @@ impl VideoPixels {
     }
 
     pub(crate) fn on_gpu(&self) -> bool {
+        matches!(self, Self::Image(crate::image::ImageFrame::Texture { .. }) | Self::Gpu(_))
+    }
+
+    /// Whether this frame holds a texture bound to a specific host GPU device.
+    /// Portable decoder buffers (`Gpu`) and CPU frames survive target detach.
+    pub(crate) fn is_device_bound(&self) -> bool {
         matches!(self, Self::Image(crate::image::ImageFrame::Texture { .. }))
     }
 }

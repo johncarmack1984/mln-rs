@@ -364,7 +364,8 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
 
 half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
     const float2 uv = in.position.xy / props.size;
-    float3 channels = plane0.sample(plane0_sampler, uv).rgb;
+    float4 sample0 = plane0.sample(plane0_sampler, uv);
+    float3 channels = sample0.rgb;
 #ifdef VIDEO_CHROMA
     float2 chroma = plane1.sample(plane1_sampler, uv).rg;
     channels.y = chroma.r;
@@ -378,7 +379,7 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS)
     float3 rgb = float3(dot(props.to_rgb[0], yuv), dot(props.to_rgb[1], yuv), dot(props.to_rgb[2], yuv));
     return half4(half3(saturate(rgb)), 1.0);
 #else
-    return half4(half3(channels), 1.0);
+    return half4(half3(channels), half(sample0.a));
 #endif
 }
 ",

@@ -328,7 +328,8 @@ void main() {
 
 void main() {
     vec2 uv = gl_FragCoord.xy / props.size;
-    vec3 channels = texture(u_plane0, uv).rgb;
+    vec4 plane0 = texture(u_plane0, uv);
+    vec3 channels = plane0.rgb;
 #ifdef VIDEO_CHROMA
     vec2 chroma = texture(u_plane1, uv).rg;
     channels.y = chroma.r;
@@ -342,7 +343,7 @@ void main() {
     vec3 rgb = vec3(dot(props.to_rgb[0], yuv), dot(props.to_rgb[1], yuv), dot(props.to_rgb[2], yuv));
     fragColor = vec4(clamp(rgb, 0.0, 1.0), 1.0);
 #else
-    fragColor = vec4(channels, 1.0);
+    fragColor = vec4(channels, plane0.a);
 #endif
 }
 ",
