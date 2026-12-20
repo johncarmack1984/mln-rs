@@ -31,6 +31,7 @@ use mln_gfx::stencil_mode::StencilMode;
 use mln_gfx::texture2d::SamplerState;
 use mln_gfx::types::{CompareFunction, TextureFilterType, TextureWrapType};
 use mln_gfx::util_hash::HashMap;
+use mln_gfx::video::{GpuFrame, ImportedPlanes};
 use objc2::Message;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::ProtocolObject;
@@ -121,6 +122,8 @@ struct Texture {
     /// reads it back, waits for: of
     /// [`wait_before_using`](MetalGpu::wait_before_using).
     waits: Vec<(Id<dyn MTLEvent>, u64)>,
+    /// What an imported plane holds until the GPU no longer reads it.
+    keep_alive: Option<mln_gfx::gpu::GpuImage>,
 }
 
 /// A program's library functions, and what they read, once a pipeline of
@@ -507,6 +510,11 @@ pub struct MetalGpu {
     signals: Vec<(Id<dyn MTLEvent>, u64)>,
     /// The drawables the next flush presents.
     presents: Vec<Id<dyn MTLDrawable>>,
+    /// What destroyed imported planes held while already-submitted command
+    /// buffers (up to the recorded serial) may still read them. Planes
+    /// destroyed while a command buffer is open attach to `frame_leases` so
+    /// the command buffer's completion handler drops them immediately.
+    keep_alives: Vec<(u64, mln_gfx::gpu::GpuImage)>,
     /// Called with each command buffer just before it's committed.
     #[cfg(test)]
     before_commit: Option<BeforeCommit>,
@@ -564,6 +572,7 @@ impl MetalGpu {
             waits: Vec::new(),
             signals: Vec::new(),
             presents: Vec::new(),
+            keep_alives: Vec::new(),
             #[cfg(test)]
             before_commit: None,
             #[cfg(feature = "bench")]
@@ -593,6 +602,7 @@ impl MetalGpu {
             copy_src: true,
             mipmapped: false,
             waits: Vec::new(),
+            keep_alive: None,
         }))
     }
 
@@ -650,6 +660,7 @@ impl MetalGpu {
         self.staging.trim(finished, drop);
         self.shared_pages.release(finished, drop_idle);
         self.private_pages.release(finished, drop_idle);
+        self.keep_alives.retain(|(number, _)| *number > finished);
         #[cfg(feature = "bench")]
         if let Some(timer) = &mut self.timer {
             timer.finished(finished);
@@ -1191,11 +1202,15 @@ impl Gpu for MetalGpu {
             copy_src: desc.usage.copy_src,
             mipmapped: desc.mipmapped,
             waits: Vec::new(),
+            keep_alive: None,
         }))
     }
 
     fn write_texture(&mut self, texture: TextureId, region: TextureRegion, data: &[u8]) -> Result<(), GpuError> {
-        let Texture { texture, format, .. } = self.texture(texture)?;
+        let Texture { texture, format, keep_alive, .. } = self.texture(texture)?;
+        if keep_alive.is_some() {
+            return Err(GpuError::Invalid("a write to a video frame's plane".to_owned()));
+        }
         if !texture.usage().contains(MTLTextureUsage::ShaderRead) {
             return Err(GpuError::Invalid("a write to a texture that isn't sampled".to_owned()));
         }
@@ -1233,7 +1248,11 @@ impl Gpu for MetalGpu {
         } else {
             return Err(GpuError::Unsupported("expected a Metal image or IOSurface".to_owned()));
         };
-        let dst = self.texture(texture)?.texture.clone();
+        let entry = self.texture(texture)?;
+        if entry.keep_alive.is_some() {
+            return Err(GpuError::Invalid("a write to a video frame's plane".to_owned()));
+        }
+        let dst = entry.texture.clone();
         if Retained::as_ptr(&src.device()) != Retained::as_ptr(self.device.device())
             || dst.pixelFormat() != MTLPixelFormat::RGBA8Unorm
             || !dst.usage().contains(MTLTextureUsage::ShaderRead)
@@ -1455,8 +1474,19 @@ impl Gpu for MetalGpu {
         ))
     }
 
+    fn import_sampled_planes(&mut self, source: &mln_gfx::gpu::GpuImage) -> Result<ImportedPlanes, GpuError> {
+        let Some(frame) = source.downcast_ref::<GpuFrame>() else {
+            return Err(GpuError::Unsupported("importing external planes on Metal".to_owned()));
+        };
+        match frame {
+            GpuFrame::CvPixelBuffer { buffer, color } => self.import_pixel_buffer(buffer, *color, source),
+            _ => Err(GpuError::Unsupported(format!("importing {} video frames", frame.kind()))),
+        }
+    }
+
     /// Drops this backend's reference: the command buffers that use a
-    /// resource keep it.
+    /// resource keep it, and a video frame's plane keeps what holds the
+    /// frame until they finish.
     fn destroy(&mut self, resource: ResourceId) -> Result<(), GpuError> {
         self.dependents.destroy(resource)?;
         match resource {
@@ -1471,7 +1501,17 @@ impl Gpu for MetalGpu {
                     }
                 }
             }
-            ResourceId::Texture(id) => drop(self.textures.remove(id)),
+            ResourceId::Texture(id) => {
+                if let Some(keep_alive) = self.textures.remove(id).and_then(|texture| texture.keep_alive) {
+                    if self.frame.is_some() {
+                        // Attach to the uncommitted command buffer's completion
+                        // handler so it releases as soon as the GPU finishes.
+                        self.frame_leases.push(keep_alive);
+                    } else if self.submitted > self.finished() {
+                        self.keep_alives.push((self.submitted, keep_alive));
+                    }
+                }
+            }
             ResourceId::Sampler(id) => drop(self.samplers.remove(id)),
             ResourceId::Shader(id) => drop(self.shaders.remove(id)),
             ResourceId::Pipeline(id) => drop(self.pipelines.remove(id)),
@@ -1794,3 +1834,4 @@ impl Drop for MetalGpu {
 
 #[cfg(test)]
 mod tests;
+mod video;

@@ -1,7 +1,7 @@
 //! Video frames: color spaces, plane layouts, and imported GPU planes for
 //! [`Gpu::import_sampled_planes`](crate::gpu::Gpu::import_sampled_planes).
 
-use crate::gpu::TextureId;
+use crate::gpu::{GpuImageSource, TextureId};
 
 /// The matrix that turns a YUV frame's samples into RGB.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -92,7 +92,8 @@ pub struct CpuPlane {
 /// How a frame's planes hold its pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PlaneLayout {
-    /// One plane of RGBA (or BGRA, which the texture's format swizzles).
+    /// One plane of premultiplied RGBA (or premultiplied BGRA, which the
+    /// texture's format swizzles).
     Rgba,
     /// A luma plane and a plane of interleaved Cb and Cr at half size.
     Nv12,
@@ -121,6 +122,91 @@ pub struct ImportedPlanes {
     /// destroys.
     pub planes: Vec<TextureId>,
     pub color: YuvColor,
+}
+
+/// A frame in GPU memory, by the platform's handle on it, wrapped in a
+/// [`GpuImage`](crate::gpu::GpuImage) for
+/// [`Gpu::import_sampled_planes`](crate::gpu::Gpu::import_sampled_planes).
+///
+/// Producers that need to hold a decoder buffer or ring lease until the GPU
+/// finishes reading attach it with
+/// [`GpuImage::with_owner`](crate::gpu::GpuImage::with_owner).
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum GpuFrame {
+    /// A `CVPixelBufferRef` backed by an IOSurface, which the frame
+    /// retains: premultiplied BGRA, or biplanar 4:2:0 YUV.
+    #[cfg(target_vendor = "apple")]
+    CvPixelBuffer { buffer: NativeBuffer, color: YuvColor },
+}
+
+impl GpuImageSource for GpuFrame {}
+
+impl GpuFrame {
+    /// The kind of frame, for messages.
+    #[must_use]
+    pub fn kind(&self) -> &'static str {
+        match *self {
+            #[cfg(target_vendor = "apple")]
+            GpuFrame::CvPixelBuffer { .. } => "CVPixelBuffer",
+        }
+    }
+}
+
+/// One retained decoder buffer, released after the last GPU read.
+#[cfg(target_vendor = "apple")]
+#[derive(Debug)]
+pub struct NativeBuffer(std::ptr::NonNull<std::ffi::c_void>);
+
+#[cfg(target_vendor = "apple")]
+#[expect(unsafe_code, reason = "ownership of a retained platform object")]
+impl NativeBuffer {
+    /// Takes ownership of one platform reference.
+    ///
+    /// # Safety
+    /// The pointer must be a retained `CVPixelBuffer` on Apple platforms.
+    /// It must allow reads and release on any thread and stay immutable
+    /// until the last consumer releases the frame.
+    #[must_use]
+    pub unsafe fn from_raw(buffer: std::ptr::NonNull<std::ffi::c_void>) -> Self {
+        Self(buffer)
+    }
+
+    /// Borrows the platform buffer while this reference lives.
+    #[must_use]
+    pub fn as_ptr(&self) -> *mut std::ffi::c_void {
+        self.0.as_ptr()
+    }
+}
+
+#[cfg(target_vendor = "apple")]
+// SAFETY: from_raw requires thread-safe release and immutable storage.
+#[expect(unsafe_code, reason = "the platform buffer is thread-safe")]
+unsafe impl Send for NativeBuffer {}
+#[cfg(target_vendor = "apple")]
+// SAFETY: shared references only permit reads.
+#[expect(unsafe_code, reason = "the platform buffer is thread-safe")]
+unsafe impl Sync for NativeBuffer {}
+
+#[cfg(target_vendor = "apple")]
+impl Drop for NativeBuffer {
+    fn drop(&mut self) {
+        // SAFETY: from_raw transferred exactly one retain.
+        #[expect(unsafe_code, reason = "releasing a CoreFoundation object")]
+        unsafe {
+            apple::CFRelease(self.as_ptr());
+        }
+    }
+}
+
+/// The call that gives back a frame's `CVPixelBuffer`.
+#[cfg(target_vendor = "apple")]
+#[expect(unsafe_code, reason = "CoreFoundation's C API")]
+mod apple {
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        pub(super) fn CFRelease(cf: *mut std::ffi::c_void);
+    }
 }
 
 #[cfg(test)]

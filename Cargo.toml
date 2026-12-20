@@ -403,6 +403,18 @@ objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
   "CAMetalLayer",
   "CATransaction",
 ] }
+# Apple platforms: CoreVideo pixel buffers for Metal video frame import and
+# AVFoundation video playback.
+objc2-core-video = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "objc2-io-surface",
+  "CVBase",
+  "CVBuffer",
+  "CVImageBuffer",
+  "CVPixelBuffer",
+  "CVPixelBufferIOSurface",
+  "CVReturn",
+] }
 # examples/web: the browser's API through wasm-bindgen (whose CLI must be
 # this exact version).
 js-sys = { version = "0.3.107" }

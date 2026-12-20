@@ -29,7 +29,7 @@ use std::sync::Arc;
 pub use bytes::ByteSource;
 use mln_gfx::Size;
 pub use mln_gfx::gpu::GpuImage;
-pub use mln_gfx::video::{CpuPlane, ImportedPlanes, PlaneLayout, YuvColor, YuvMatrix, YuvRange};
+pub use mln_gfx::video::{CpuPlane, GpuFrame, ImportedPlanes, PlaneLayout, YuvColor, YuvMatrix, YuvRange};
 #[cfg(target_family = "wasm")]
 pub use mln_wire::host_bitmap::HostBitmap as WebImage;
 pub use player::{NoPlayers, OpenRequest, VideoPlayer, VideoPlayers};

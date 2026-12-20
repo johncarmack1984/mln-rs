@@ -7,6 +7,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+#[cfg(all(target_os = "macos", feature = "metal"))]
+use mln_engine::video::GpuFrame;
 use mln_engine::video::{
     CpuPlane, OpenRequest, VideoFrame, VideoPixels, VideoPlayer, VideoPlayers, YuvColor, YuvMatrix, YuvRange,
 };
@@ -492,5 +494,183 @@ fn a_still_image_waits_for_the_frame_that_replaces_a_refused_one() {
     for (what, imported_planes) in [("host texture", false), ("imported planes", true)] {
         let map = video_map(Arc::new(RefusedFirst { imported_planes }));
         assert_quarters(&map.render(), what);
+    }
+}
+
+/// Frames in IOSurface-backed `CVPixelBuffer`s, which the Metal backend
+/// imports and the others refuse.
+#[cfg(all(target_os = "macos", feature = "metal"))]
+mod pixel_buffers {
+    #![expect(unsafe_code, reason = "CoreVideo's C API")]
+
+    use std::ptr::NonNull;
+
+    use objc2_core_foundation::{CFBoolean, CFDictionary, CFString, CFType};
+    use objc2_core_video::{
+        CVAttachmentMode, CVPixelBuffer, CVPixelBufferCreate, CVPixelBufferGetBaseAddress,
+        CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRow, CVPixelBufferGetBytesPerRowOfPlane,
+        CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
+        kCVImageBufferYCbCrMatrix_ITU_R_601_4, kCVImageBufferYCbCrMatrixKey, kCVPixelBufferIOSurfacePropertiesKey,
+        kCVPixelBufferMetalCompatibilityKey, kCVPixelFormatType_32BGRA, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+        kCVReturnSuccess,
+    };
+
+    use super::*;
+
+    /// A retained IOSurface-backed, Metal-compatible pixel buffer of
+    /// `format` and `size`, whose planes `fill` writes: each plane's index,
+    /// bytes and stride.
+    fn pixel_buffer(size: Size, format: u32, fill: &dyn Fn(usize, &mut [u8], usize)) -> NonNull<CVPixelBuffer> {
+        let surface = CFDictionary::<CFString, CFType>::empty();
+        // SAFETY: CoreVideo's constant keys.
+        let keys = unsafe { [kCVPixelBufferIOSurfacePropertiesKey, kCVPixelBufferMetalCompatibilityKey] };
+        let values: [&CFType; 2] = [surface.as_ref(), CFBoolean::new(true).as_ref()];
+        let attributes = CFDictionary::<CFString, CFType>::from_slices(&keys, &values);
+        let mut buffer: *mut CVPixelBuffer = std::ptr::null_mut();
+        // SAFETY: the attributes map strings to CF objects, as CoreVideo
+        // reads them, and the out pointer is valid.
+        let status = unsafe {
+            CVPixelBufferCreate(
+                None,
+                size.width as usize,
+                size.height as usize,
+                format,
+                Some(attributes.as_opaque()),
+                NonNull::from(&mut buffer),
+            )
+        };
+        assert_eq!(kCVReturnSuccess, status, "CVPixelBufferCreate");
+        let buffer = NonNull::new(buffer).expect("a pixel buffer");
+        // SAFETY: CoreVideo made the buffer, which this holds a retain of.
+        let pixels = unsafe { buffer.as_ref() };
+        // SAFETY: the buffer is valid, and unlocks below.
+        assert_eq!(kCVReturnSuccess, unsafe { CVPixelBufferLockBaseAddress(pixels, CVPixelBufferLockFlags(0)) });
+        if format == kCVPixelFormatType_32BGRA {
+            let stride = CVPixelBufferGetBytesPerRow(pixels);
+            let rows = size.height as usize;
+            let base = CVPixelBufferGetBaseAddress(pixels).cast::<u8>();
+            assert!(!base.is_null(), "buffer has no base address");
+            // SAFETY: the locked buffer has `rows` rows of `stride` bytes.
+            fill(0, unsafe { std::slice::from_raw_parts_mut(base, stride * rows) }, stride);
+        } else {
+            for plane in 0..2 {
+                let stride = CVPixelBufferGetBytesPerRowOfPlane(pixels, plane);
+                let rows = if plane == 0 { size.height } else { size.height.div_ceil(2) } as usize;
+                let base = CVPixelBufferGetBaseAddressOfPlane(pixels, plane).cast::<u8>();
+                assert!(!base.is_null(), "plane {plane} has no address");
+                // SAFETY: the locked plane has `rows` rows of `stride` bytes.
+                fill(plane, unsafe { std::slice::from_raw_parts_mut(base, stride * rows) }, stride);
+            }
+        }
+        // SAFETY: locked above.
+        assert_eq!(kCVReturnSuccess, unsafe { CVPixelBufferUnlockBaseAddress(pixels, CVPixelBufferLockFlags(0)) });
+        buffer
+    }
+
+    /// Full-range NV12 quarters, whose attachment names BT.601.
+    fn nv12_buffer(size: Size) -> NonNull<CVPixelBuffer> {
+        let buffer = pixel_buffer(size, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, &|plane, data, stride| {
+            for (y, row) in data.chunks_mut(stride).enumerate() {
+                let y = y as u32;
+                if plane == 0 {
+                    for x in 0..size.width {
+                        row[x as usize] = yuv(quarter(size, x, y))[0];
+                    }
+                } else {
+                    for x in 0..size.width.div_ceil(2) {
+                        let [_, u, v] = yuv(quarter(size, x * 2, y * 2));
+                        row[x as usize * 2] = u;
+                        row[x as usize * 2 + 1] = v;
+                    }
+                }
+            }
+        });
+        // SAFETY: CoreVideo's constant strings, on a valid buffer.
+        unsafe {
+            buffer.as_ref().set_attachment(
+                kCVImageBufferYCbCrMatrixKey,
+                kCVImageBufferYCbCrMatrix_ITU_R_601_4.as_ref(),
+                CVAttachmentMode::ShouldPropagate,
+            );
+        }
+        buffer
+    }
+
+    /// Premultiplied BGRA quarters, with the bottom-right quarter at half alpha
+    /// to verify that packed-color import preserves sampled alpha.
+    fn bgra_buffer(size: Size) -> NonNull<CVPixelBuffer> {
+        pixel_buffer(size, kCVPixelFormatType_32BGRA, &|_, data, stride| {
+            for (y, row) in data.chunks_mut(stride).enumerate() {
+                let y = y as u32;
+                for x in 0..size.width {
+                    let [r, g, b] = quarter(size, x, y);
+                    let px = if x >= size.width / 2 && y >= size.height / 2 {
+                        let a = 128u32;
+                        let premul = |c: u8| ((u32::from(c) * a + 127) / 255) as u8;
+                        [premul(b), premul(g), premul(r), a as u8]
+                    } else {
+                        [b, g, r, 255]
+                    };
+                    row[x as usize * 4..x as usize * 4 + 4].copy_from_slice(&px);
+                }
+            }
+        })
+    }
+
+    fn pixel_buffer_frame(size: Size, buffer: NonNull<CVPixelBuffer>) -> VideoFrame {
+        let pixels = VideoPixels::gpu(GpuFrame::CvPixelBuffer {
+            // SAFETY: transfers the reference acquired for this frame.
+            buffer: unsafe { mln_gfx::video::NativeBuffer::from_raw(buffer.cast()) },
+            // The import reads the range from the pixel format and the
+            // matrix from the buffer's attachment.
+            color: YuvColor::default(),
+        });
+        VideoFrame { size, pixels, time: None }
+    }
+
+    #[test]
+    fn a_pixel_buffer_of_each_format_draws_in_place() {
+        if !crate::support::backend_selected(mln_runtime::BackendType::Metal) {
+            return;
+        }
+        let size = Size::new(16, 16);
+        let nv12 = video_map(Players::of(vec![pixel_buffer_frame(size, nv12_buffer(size))]));
+        assert_quarters(&nv12.render(), "NV12 CVPixelBuffer");
+
+        // Render the translucent BGRA buffer over an opaque white background to
+        // pin that packed-color import preserves sampled alpha.
+        let bgra = StillMap::new(Some(Players::of(vec![pixel_buffer_frame(size, bgra_buffer(size))])));
+        bgra.load_json(
+            r#"{
+              "version": 8,
+              "center": [0, 0],
+              "zoom": 0,
+              "sources": {
+                "video": {
+                  "type": "video",
+                  "urls": ["fixture://video.mp4"],
+                  "coordinates": [[-180, 85], [180, 85], [180, -85], [-180, -85]]
+                }
+              },
+              "layers": [
+                {"id": "bg", "type": "background", "paint": {"background-color": "white"}},
+                {"id": "video", "type": "raster", "source": "video", "paint": {"raster-fade-duration": 0}}
+              ]
+            }"#,
+        );
+        let colors = quarter_colors(&bgra.render());
+        let expected = [
+            [255, 0, 0, 255],
+            [0, 255, 0, 255],
+            [0, 0, 255, 255],
+            // Bottom-right [64, 128, 192] at alpha 128 premultiplied
+            // ([32, 64, 96, 128]) blended over white ([255, 255, 255, 255]).
+            [159, 191, 223, 255],
+        ];
+        let matches = colors
+            .iter()
+            .zip(expected)
+            .all(|(actual, expected)| actual.iter().zip(expected).all(|(a, e)| a.abs_diff(e) <= 3));
+        assert!(matches, "BGRA CVPixelBuffer: {colors:?}, expected {expected:?}");
     }
 }

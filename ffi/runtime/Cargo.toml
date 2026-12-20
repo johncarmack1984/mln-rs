@@ -121,6 +121,15 @@ naga = { workspace = true, features = ["wgsl-in", "spv-out"] }
 [target.'cfg(target_os = "android")'.dev-dependencies]
 libc.workspace = true
 
+# The IOSurface-backed CoreVideo pixel buffers of the video source tests.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-core-foundation = { workspace = true, features = [
+  "CFDictionary",
+  "CFNumber",
+  "CFString",
+] }
+objc2-core-video.workspace = true
+
 # The D3D11 device of the exported ring tests, which opens the ring's
 # textures and fences as a host does, the host's D3D12 textures and fences of
 # the borrowed ring tests, and the windows and DirectComposition visuals of
