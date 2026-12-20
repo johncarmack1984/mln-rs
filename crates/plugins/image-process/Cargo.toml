@@ -17,6 +17,11 @@ include.workspace = true
 [lib]
 name = "mln_image_process"
 
+[features]
+default = ["wgsl", "glsl-es"]
+wgsl = []
+glsl-es = []
+
 [dependencies]
 bytemuck.workspace = true
 mln_plugin.workspace = true

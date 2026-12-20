@@ -16,6 +16,11 @@ include.workspace = true
 [lib]
 name = "mln_gltf"
 
+[features]
+default = ["wgsl", "glsl-es"]
+wgsl = []
+glsl-es = []
+
 [dependencies]
 bytemuck.workspace = true
 glam.workspace = true

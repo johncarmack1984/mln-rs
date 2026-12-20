@@ -11,14 +11,17 @@
 #![cfg_attr(not(test), warn(clippy::unreachable, clippy::print_stdout, clippy::print_stderr))]
 
 mod anchor;
+#[cfg(feature = "glsl-es")]
 mod glsl;
 #[cfg(windows)]
 mod hlsl;
 mod layer;
+#[cfg(target_vendor = "apple")]
 mod msl;
 mod parts;
 mod program;
 mod sprite;
+#[cfg(feature = "wgsl")]
 mod wgsl;
 
 pub use layer::{LAYER_TYPE, LocationPuckInstance, LocationPuckPlugin};

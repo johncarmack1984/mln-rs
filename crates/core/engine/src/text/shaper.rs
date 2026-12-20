@@ -9,18 +9,29 @@
 // A variable font shapes at its weight (regular unless made
 // `Shaper::at_weight`), with its GSUB/GPOS feature variations.
 
+#[cfg(feature = "font-face-shaper")]
 use std::cell::Cell;
+#[cfg(feature = "font-face-shaper")]
 use std::ops::Range;
+#[cfg(feature = "font-face-shaper")]
 use std::sync::Arc;
 
+#[cfg(feature = "font-face-shaper")]
 use harfrust::{Buffer, Direction, Language, Script, ShapeOptions, ShapePlan, ShaperFont, Tag};
+#[cfg(feature = "font-face-shaper")]
 use mln_style::hash::HashMap;
+#[cfg(feature = "font-face-shaper")]
 use parking_lot::Mutex;
+#[cfg(feature = "font-face-shaper")]
 use smallvec::SmallVec;
+#[cfg(feature = "font-face-shaper")]
 use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 
+#[cfg(feature = "font-face-shaper")]
 use crate::text::face::{Face, SDF_FONT_SIZE};
-use crate::text::glyph::{FontData, Glyph, GlyphFont, GlyphID};
+use crate::text::glyph::GlyphID;
+#[cfg(feature = "font-face-shaper")]
+use crate::text::glyph::{FontData, Glyph, GlyphFont};
 
 /// Where a shaped glyph goes, in pixels at 24 px: its offset from the pen,
 /// and how far it moves the pen. A glyph shaped top to bottom has no offset,
@@ -87,6 +98,7 @@ pub struct ShapedText {
     pub adjusts: Vec<GlyphAdjust>,
 }
 
+#[cfg(feature = "font-face-shaper")]
 thread_local! {
     /// Reusable HarfRust buffer so shaping avoids per-run allocations.
     static SHAPE_BUFFER: Cell<Buffer> = Cell::new(Buffer::new());
@@ -95,6 +107,7 @@ thread_local! {
 /// The script of `c`, as an ISO 15924 tag. Combining marks inherit the
 /// script of their bases, regardless of their own script. Uses the Unicode
 /// version of HarfRust's own tables.
+#[cfg(feature = "font-face-shaper")]
 #[must_use]
 pub(crate) fn unicode_script(c: char) -> [u8; 4] {
     if c.general_category() == GeneralCategory::NonspacingMark {
@@ -104,9 +117,11 @@ pub(crate) fn unicode_script(c: char) -> [u8; 4] {
 }
 
 /// Shape plans by script tag, direction and language.
+#[cfg(feature = "font-face-shaper")]
 type ShapePlans = HashMap<([u8; 4], ShapeDirection, Option<Language>), Arc<ShapePlan>>;
 
 /// A font file that shapes text with HarfRust and draws its glyphs.
+#[cfg(feature = "font-face-shaper")]
 pub struct Shaper {
     font: GlyphFont,
     face: Face,
@@ -115,6 +130,7 @@ pub struct Shaper {
     plans: Mutex<ShapePlans>,
 }
 
+#[cfg(feature = "font-face-shaper")]
 impl Shaper {
     /// A shaper for the font in `data`, whose glyphs are of `font`. It
     /// keeps `data` instead of copying it.
@@ -287,6 +303,7 @@ impl Shaper {
 }
 
 /// A direction as HarfRust's.
+#[cfg(feature = "font-face-shaper")]
 fn to_direction(direction: ShapeDirection) -> Direction {
     match direction {
         ShapeDirection::LeftToRight => Direction::LeftToRight,
@@ -296,11 +313,13 @@ fn to_direction(direction: ShapeDirection) -> Direction {
 }
 
 /// A script tag as a HarfRust script.
+#[cfg(feature = "font-face-shaper")]
 fn to_script(tag: [u8; 4]) -> Script {
     Script::from_iso15924_tag(Tag::new(&tag)).unwrap_or(Script::UNKNOWN)
 }
 
 #[cfg(test)]
+#[cfg(feature = "font-face-shaper")]
 mod tests {
     use super::*;
 

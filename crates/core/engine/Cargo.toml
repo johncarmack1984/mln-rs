@@ -38,7 +38,12 @@ gl = ["dep:mln_gl"]
 # examples/desktop, tools/render-test and tools/bench) turn this one on. The browser build (examples/web) leaves it
 # off: HarfRust, skrifa and the glyph rasterizer go into its second module,
 # ffi/web-shaper, which its map loads only for styles with font faces.
-font-face-shaper = []
+font-face-shaper = [
+  "dep:ab_glyph_rasterizer",
+  "dep:harfrust",
+  "dep:skrifa",
+  "dep:wuff",
+]
 # MapLibre Tiles (MLT), decoded with mlt-core. Without it, MLT sources draw
 # nothing: their tiles load, keep their bytes and read as tiles without
 # layers. The workspace's packages that read MLT tiles turn it on.
@@ -72,6 +77,7 @@ testing = []
 # configuration, CoreText or DirectWrite, as
 # font faces for the glyphs that no style font has.
 system-fonts = [
+  "font-face-shaper",
   "dep:icu_locale",
   "dep:libloading",
   "dep:memmap2",
@@ -87,7 +93,7 @@ system-fonts = [
 stub-file-source = []
 
 [dependencies]
-ab_glyph_rasterizer.workspace = true
+ab_glyph_rasterizer = { workspace = true, optional = true }
 bytemuck = { workspace = true, features = ["extern_crate_alloc"] }
 buffa.workspace = true
 bytes.workspace = true
@@ -100,9 +106,8 @@ geojson.workspace = true
 glam.workspace = true
 hashlink.workspace = true
 httpdate.workspace = true
-harfrust.workspace = true
+harfrust = { workspace = true, optional = true }
 i_overlay.workspace = true
-image-webp.workspace = true
 tracing.workspace = true
 mln_gfx.workspace = true
 mln_gl = { workspace = true, optional = true }
@@ -118,16 +123,15 @@ mlt-core = { workspace = true, optional = true }
 parking_lot.workspace = true
 percent-encoding.workspace = true
 pmtiles.workspace = true
-png.workspace = true
 rusqlite = { workspace = true, optional = true }
 serde_json.workspace = true
-skrifa.workspace = true
+skrifa = { workspace = true, optional = true }
 smallvec.workspace = true
 thiserror.workspace = true
 unicode-bidi.workspace = true
 unicode-linebreak.workspace = true
 unicode-properties.workspace = true
-wuff.workspace = true
+wuff = { workspace = true, optional = true }
 
 # Apple's platforms come with SQLite, and an app that links its own copy uses
 # its filesystem probes, which Apple counts as disk-space APIs whose use an
@@ -204,13 +208,15 @@ ureq = { workspace = true, features = [
   "rustls-no-provider",
 ] }
 
-# JPEG decoding, which the browser does on wasm, and the system fonts' files
-# and the device's languages.
+# PNG, JPEG and WebP codecs, which the browser does on wasm, and the system
+# fonts' files and the device's languages.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 # The host's WebGPU devices and surfaces.
 mln_wgpu = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true }
+image-webp.workspace = true
 memmap2 = { workspace = true, optional = true }
+png.workspace = true
 sys-locale = { workspace = true, optional = true }
 zune-jpeg.workspace = true
 

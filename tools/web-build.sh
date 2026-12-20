@@ -6,17 +6,19 @@
 # `web_build <checkout> <target dir> <profile> <build> [cargo flag]...` builds
 # one of the browser builds for wasm32-unknown-unknown with cargo:
 #
-# - c-webgpu or c-gl: the C library's browser package for that backend, and
-#   the font-face shaper (ffi/web-shaper);
+# - c-webgpu or c-gl: the C library's browser package for that backend;
+# - c-shaper-webgpu or c-shaper-gl: the font-face shaper (ffi/web-shaper) for
+#   the C library's package, built separately so its `font-face-shaper` feature
+#   does not unify into the main module;
 # - demo: the browser demo (examples/web) with WebGPU;
-# - demo-webgl: the browser demo with WebGL2 and the shared font-face shaper,
-#   for browsers without WebGPU.
+# - demo-webgl: the browser demo with WebGL2, for browsers without WebGPU;
+# - demo-shaper: the demo's shared font-face shaper, without simd128.
 #
-# WebGPU builds (`c-webgpu`, `demo`) enable wasm's 128-bit SIMD (`simd128`),
-# which every browser with WebGPU supports, shrinking the module and offsetting
-# `HOT_CRATES`'s size cost. WebGL2 fallback builds (`c-gl`, `demo-webgl`, and
-# the demo's shared shaper) leave `simd128` off so older WebGL2 browsers such
-# as Safari 15.0–16.3 can still instantiate them. Release builds optimize
+# WebGPU builds (`c-webgpu`, `c-shaper-webgpu`, `demo`) enable wasm's 128-bit
+# SIMD (`simd128`), which every browser with WebGPU supports, shrinking the
+# module and offsetting `HOT_CRATES`'s size cost. WebGL2 fallback builds
+# (`c-gl`, `c-shaper-gl`, `demo-webgl`, and `demo-shaper`) leave `simd128` off
+# so older WebGL2 browsers such as Safari 15.0–16.3 can still instantiate them. Release builds optimize
 # std for size, strip caller location metadata (`-Z location-detail=none`), and
 # use opt-level "s" except for the leaf crates whose hot loops decode,
 # decompress and triangulate tiles (`HOT_CRATES`), which take opt-level 3. The
@@ -45,12 +47,21 @@ web_build() {
     shift 4
     case "$build" in
         c-webgpu)
-            packages=(-p mln-rs-c -p mln-rs-web-shaper --no-default-features --features mln-rs-c/webgpu)
+            packages=(-p mln-rs-c --no-default-features --features mln-rs-c/webgpu)
             simd=true
             immediate_abort=true
             ;;
         c-gl)
-            packages=(-p mln-rs-c -p mln-rs-web-shaper --no-default-features --features mln-rs-c/gl)
+            packages=(-p mln-rs-c --no-default-features --features mln-rs-c/gl)
+            immediate_abort=true
+            ;;
+        c-shaper-webgpu)
+            packages=(-p mln-rs-web-shaper)
+            simd=true
+            immediate_abort=true
+            ;;
+        c-shaper-gl)
+            packages=(-p mln-rs-web-shaper)
             immediate_abort=true
             ;;
         demo)
@@ -58,7 +69,10 @@ web_build() {
             simd=true
             ;;
         demo-webgl)
-            packages=(-p mln-rs-web -p mln-rs-web-shaper --no-default-features --features webgl)
+            packages=(-p mln-rs-web --no-default-features --features webgl)
+            ;;
+        demo-shaper)
+            packages=(-p mln-rs-web-shaper)
             ;;
         *)
             echo "error: unknown browser build $build" >&2

@@ -18,6 +18,7 @@ mod bidi_mirroring;
 #[cfg(target_family = "wasm")]
 pub mod browser_glyph_rasterizer;
 pub mod constants;
+#[cfg(feature = "font-face-shaper")]
 mod face;
 pub mod font_face_engine;
 pub mod font_face_wire;
@@ -30,6 +31,7 @@ pub mod glyph_pbf;
 pub(crate) mod glyph_store;
 mod line_breaks;
 pub mod local_fonts;
+#[cfg(feature = "font-face-shaper")]
 mod rasterize;
 mod shaper;
 pub mod shaping;
@@ -40,6 +42,7 @@ pub mod system_fonts;
 pub mod tagged_string;
 pub mod tiny_sdf;
 pub(crate) mod weight;
+#[cfg(feature = "font-face-shaper")]
 mod woff;
 
 pub use arabic::shape_arabic;
@@ -51,9 +54,12 @@ pub use glyph::{
     PositionedContent, PositionedGlyph, PositionedLine, ShapeResults, Shaping, TextOrientation,
 };
 pub use glyph_cache::GlyphCache;
-pub use shaper::{GlyphAdjust, ShapeDirection, ShapedText, Shaper};
+#[cfg(feature = "font-face-shaper")]
+pub use shaper::Shaper;
+pub use shaper::{GlyphAdjust, ShapeDirection, ShapedText};
 pub use shaping::{PositionedIcon, ShapingOptions, anchor_alignment, anchor_justification, shape_text};
 pub use tagged_string::{Section, SectionOptions, TaggedString};
 
 #[cfg(test)]
+#[cfg(feature = "font-face-shaper")]
 mod tests;

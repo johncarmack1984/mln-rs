@@ -16,6 +16,7 @@ backend="$usage_backend"
 target="${CARGO_TARGET_DIR:-target}"
 pkg="$target/c-web/$backend"
 web_build . "$target" "$profile" "c-$backend"
+web_build . "$target" "$profile" "c-shaper-$backend"
 rm -rf "$pkg"
 web_bind "$target" "$profile" maplibre_native_c "$pkg" --strip-debug
 web_bind "$target" "$profile" mln_web_shaper "$pkg" --strip-debug

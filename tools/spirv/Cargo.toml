@@ -15,13 +15,13 @@ mln_glsl.workspace = true
 parking_lot.workspace = true
 mln_engine.workspace = true
 mln_plugin.workspace = true
-mln_debug_overlays.workspace = true
-mln_gltf.workspace = true
-mln_image_process.workspace = true
-mln_location_puck.workspace = true
-mln_ngon.workspace = true
-mln_particles.workspace = true
-mln_space.workspace = true
+mln_debug_overlays = { workspace = true, default-features = true }
+mln_gltf = { workspace = true, default-features = true }
+mln_image_process = { workspace = true, default-features = true }
+mln_location_puck = { workspace = true, default-features = true }
+mln_ngon = { workspace = true, default-features = true }
+mln_particles = { workspace = true, default-features = true }
+mln_space = { workspace = true, default-features = true }
 
 [lints]
 workspace = true

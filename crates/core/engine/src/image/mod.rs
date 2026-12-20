@@ -17,13 +17,19 @@ pub use frame::{DynamicImageTarget, GpuImage, GpuImageSource, ImageFrame, ImageF
 pub(crate) mod image_store;
 #[cfg(not(target_family = "wasm"))]
 mod jpeg_reader;
+#[cfg(not(target_family = "wasm"))]
 mod png_reader;
+#[cfg(not(target_family = "wasm"))]
 pub(crate) mod png_writer;
 pub(crate) mod premultiply;
 pub mod sprite;
+#[cfg(not(target_family = "wasm"))]
 mod webp_reader;
 
+#[cfg(not(target_family = "wasm"))]
 pub use image::decode_image;
 pub use image_store::{ImageStore, ImageType};
+#[cfg(not(target_family = "wasm"))]
 pub use png_reader::decode_png;
+#[cfg(not(target_family = "wasm"))]
 pub use png_writer::encode_png;

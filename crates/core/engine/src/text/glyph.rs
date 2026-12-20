@@ -285,6 +285,7 @@ pub struct FontData {
     /// Variation coordinates supplied by the platform's font configuration,
     /// applied instead of clamping a CSS weight onto `wght` when they set
     /// `wght`.
+    #[cfg(feature = "font-face-shaper")]
     variations: Vec<crate::text::weight::Variation>,
     /// The CoreText font that draws the glyph outlines, for a system font
     /// whose outlines are in a format the map doesn't read.
@@ -298,6 +299,7 @@ impl FontData {
         FontData {
             bytes,
             face_index: 0,
+            #[cfg(feature = "font-face-shaper")]
             variations: Vec::new(),
             #[cfg(all(target_vendor = "apple", feature = "system-fonts"))]
             core_text_outlines: None,
@@ -305,12 +307,14 @@ impl FontData {
     }
 
     /// The font, with explicit variation coordinates from the platform.
+    #[cfg(feature = "font-face-shaper")]
     #[must_use]
     pub(crate) fn with_variations(self, variations: Vec<crate::text::weight::Variation>) -> Self {
         FontData { variations, ..self }
     }
 
     /// Explicit variation coordinates from the platform, if any.
+    #[cfg(feature = "font-face-shaper")]
     pub(crate) fn variations(&self) -> &[crate::text::weight::Variation] {
         &self.variations
     }
@@ -348,6 +352,7 @@ impl FontData {
 
     /// The same bytes, for readers that take any shared bytes.
     #[must_use]
+    #[cfg(feature = "font-face-shaper")]
     pub(crate) fn shared(&self) -> Arc<dyn AsRef<[u8]> + Send + Sync> {
         Arc::clone(&self.bytes)
     }
@@ -381,9 +386,11 @@ impl std::fmt::Debug for FontData {
 /// Equal when both share the same bytes and use the same face and variations.
 impl PartialEq for FontData {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.bytes, &other.bytes)
-            && self.face_index == other.face_index
-            && self.variations == other.variations
+        #[cfg(feature = "font-face-shaper")]
+        let variations_eq = self.variations == other.variations;
+        #[cfg(not(feature = "font-face-shaper"))]
+        let variations_eq = true;
+        Arc::ptr_eq(&self.bytes, &other.bytes) && self.face_index == other.face_index && variations_eq
     }
 }
 

@@ -1,3 +1,4 @@
+#[cfg(not(target_family = "wasm"))]
 use std::num::NonZeroU32;
 
 use mln_style::bitmap::{PremultipliedImage, UnassociatedImage};
@@ -24,6 +25,7 @@ pub(crate) fn premultiply(src: UnassociatedImage) -> PremultipliedImage {
 /// glow over a transparent pixel, has no straight-alpha equivalent; it
 /// saturates to 255, the nearest color that alpha can hold.
 #[must_use]
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn unpremultiply(src: PremultipliedImage) -> UnassociatedImage {
     let (size, mut data) = src.into_parts();
     let bytes = UnassociatedImage::CHANNELS * size.width as usize * size.height as usize;

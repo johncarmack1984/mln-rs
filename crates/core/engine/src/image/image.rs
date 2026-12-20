@@ -1,7 +1,8 @@
-use mln_style::bitmap::PremultipliedImage;
 #[cfg(not(target_family = "wasm"))]
-use mln_style::bitmap::UnassociatedImage;
+use mln_style::bitmap::{PremultipliedImage, UnassociatedImage};
+#[cfg(not(target_family = "wasm"))]
 use mln_style::error::Error;
+#[cfg(not(target_family = "wasm"))]
 use mln_style::size::Size;
 
 /// The image formats `decode_image` recognizes, by their magic bytes.
@@ -58,15 +59,12 @@ pub(crate) const UNSUPPORTED: &str = "unsupported image type";
 /// doesn't decode with [`ErrorKind::InvalidArgument`](mln_style::error::ErrorKind).
 /// PNG and WebP images may occupy at most 64 MiB as RGBA8 pixels.
 /// Failure to reserve their pixel buffer returns [`ErrorKind::Failed`](mln_style::error::ErrorKind).
+#[cfg(not(target_family = "wasm"))]
 pub fn decode_image(data: &[u8]) -> Result<PremultipliedImage, Error> {
     match image_type(data) {
         Some(ImageType::Webp) => crate::image::webp_reader::decode_webp(data),
         Some(ImageType::Png) => crate::image::png_reader::decode_png(data),
-        #[cfg(not(target_family = "wasm"))]
         Some(ImageType::Jpeg) => crate::image::jpeg_reader::decode_jpeg(data),
-        // The browser build decodes JPEG with the browser (`decoder::decode`).
-        #[cfg(target_family = "wasm")]
-        Some(ImageType::Jpeg) => Err(Error::unsupported("JPEG Reader: JPEG is decoded by the browser")),
         None => Err(Error::unsupported(UNSUPPORTED)),
     }
 }
@@ -84,6 +82,7 @@ pub(crate) fn decode_image_straight(data: &[u8]) -> Result<UnassociatedImage, Er
 
 /// The output buffer belongs to us, outside the codecs' own memory limits.
 /// Count the final RGBA pixels even when the decoder writes fewer channels.
+#[cfg(not(target_family = "wasm"))]
 pub(super) fn rgba_buffer(size: Size, format: &str) -> Result<Vec<u8>, Error> {
     const MAX_PIXELS: u64 = 4096 * 4096;
     if size.area() > MAX_PIXELS {
@@ -98,6 +97,7 @@ pub(super) fn rgba_buffer(size: Size, format: &str) -> Result<Vec<u8>, Error> {
 
 /// Widens the pixels of `N` bytes packed at the front of `data` to the
 /// four-byte pixels that fill it, each by `to_rgba`, in place.
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn expand_to_rgba<const N: usize>(data: &mut [u8], to_rgba: impl Fn([u8; N]) -> [u8; 4]) {
     // Back to front: a pixel's wider copy lands at or past where it was, so
     // it overwrites only pixels already widened.
@@ -109,6 +109,7 @@ pub(crate) fn expand_to_rgba<const N: usize>(data: &mut [u8], to_rgba: impl Fn([
 }
 
 #[cfg(test)]
+#[cfg(not(target_family = "wasm"))]
 mod tests {
     use super::*;
 

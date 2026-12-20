@@ -42,7 +42,8 @@ lacks() {
 }
 
 dev_shell cargo clippy --target wasm32-unknown-unknown -p mln-rs -p mln-rs-runtime
-cargo clippy --target wasm32-unknown-unknown -p mln-rs-web -p mln-rs-web-shaper
+cargo clippy --target wasm32-unknown-unknown -p mln-rs-web
+cargo clippy --target wasm32-unknown-unknown -p mln-rs-web-shaper
 cargo clippy --target wasm32-unknown-unknown -p mln-rs-web --no-default-features --features webgl
 cargo clippy --target wasm32-unknown-unknown -p mln-rs-web --features gpu-check
 cargo clippy --target wasm32-unknown-unknown -p mln-rs-web --no-default-features --features webgl,gpu-check
@@ -52,11 +53,12 @@ lacks '^rusqlite ' -p mln-rs-web --edges normal
 lacks '^cc ' -p mln-rs-web --edges normal,build,no-proc-macro
 lacks '^(mln-rs-gl|glow|mln-rs-wgpu|wgpu) ' -p mln-rs-web --edges normal
 lacks '^(mln-rs-webgpu|mln-rs-wgpu|wgpu) ' -p mln-rs-web --no-default-features --features webgl --edges normal
+lacks '^(png|image-webp|harfrust|skrifa|ab_glyph_rasterizer|wuff) ' -p mln-rs-web --edges normal
 lacks '^icu_' -p mln-rs-web --edges normal
 lacks '^tracing-subscriber ' -p mln-rs-web --edges normal
 for backend in webgpu gl; do
     cargo clippy --target wasm32-unknown-unknown -p mln-rs-c --no-default-features --features "$backend"
-    lacks '^(rusqlite|icu_) ' -p mln-rs-c --no-default-features --features "$backend" --edges normal
+    lacks '^(rusqlite|icu_|png|image-webp|harfrust|skrifa|ab_glyph_rasterizer|wuff) ' -p mln-rs-c --no-default-features --features "$backend" --edges normal
     lacks '^cc ' -p mln-rs-c --no-default-features --features "$backend" --edges normal,build
 done
 lacks '^(mln-rs-gl|glow|mln-rs-wgpu|wgpu) ' -p mln-rs-c --no-default-features --features webgpu --edges normal

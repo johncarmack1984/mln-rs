@@ -17,6 +17,11 @@ publish = false
 [lib]
 name = "mln_ngon"
 
+[features]
+default = ["wgsl", "glsl-es"]
+wgsl = []
+glsl-es = []
+
 [dependencies]
 bytemuck.workspace = true
 glam.workspace = true

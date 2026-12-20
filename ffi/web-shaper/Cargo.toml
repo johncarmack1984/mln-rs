@@ -22,7 +22,7 @@ crate-type = ["cdylib"]
 # Only the browser target has anything to build.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys.workspace = true
-mln_engine.workspace = true
+mln_engine = { workspace = true, features = ["font-face-shaper"] }
 wasm-bindgen.workspace = true
 
 [lints]

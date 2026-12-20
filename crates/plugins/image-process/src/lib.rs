@@ -15,16 +15,19 @@
 #![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![cfg_attr(not(test), warn(clippy::unreachable, clippy::print_stdout, clippy::print_stderr))]
 
+#[cfg(feature = "glsl-es")]
 #[rustfmt::skip]
 mod glsl;
 mod layer;
 mod members;
+#[cfg(target_vendor = "apple")]
 #[rustfmt::skip]
 mod msl;
 #[cfg(windows)]
 mod hlsl;
 mod plan;
 mod program;
+#[cfg(feature = "wgsl")]
 #[rustfmt::skip]
 mod wgsl;
 

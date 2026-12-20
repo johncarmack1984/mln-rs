@@ -18,6 +18,7 @@
 //! projection.
 
 mod glb;
+#[cfg(feature = "glsl-es")]
 mod glsl;
 #[cfg(windows)]
 mod hlsl;
@@ -25,6 +26,7 @@ mod layer;
 #[cfg(target_vendor = "apple")]
 mod msl;
 mod program;
+#[cfg(feature = "wgsl")]
 mod wgsl;
 mod wire;
 

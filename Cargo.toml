@@ -55,7 +55,7 @@ mln_builtins = { package = "mln-rs-builtins", path = "crates/core/builtins", ver
 mln_camera_scale = { package = "mln-rs-camera-scale", path = "crates/plugins/camera-scale" }
 mln_clip = { package = "mln-rs-clip", path = "crates/plugins/clip", version = "=0.0.27" }
 mln_d3d12 = { package = "mln-rs-d3d12", path = "crates/backends/d3d12", version = "=0.0.27" }
-mln_debug_overlays = { package = "mln-rs-debug-overlays", path = "crates/plugins/debug-overlays", version = "=0.0.27" }
+mln_debug_overlays = { package = "mln-rs-debug-overlays", path = "crates/plugins/debug-overlays", version = "=0.0.27", default-features = false }
 mln_bench_workload = { package = "mln-rs-bench-workload", path = "tools/bench/workload" }
 # Without its default features, the in-process font-face shaper and SQLite:
 # the packages that render turn the shaper on, and those that cache or keep
@@ -65,13 +65,13 @@ mln_engine = { package = "mln-rs-engine", path = "crates/core/engine", version =
 mln_gfx = { package = "mln-rs-gfx", path = "crates/core/gfx", version = "=0.0.27" }
 mln_gl = { package = "mln-rs-gl", path = "crates/backends/gl", version = "=0.0.27" }
 mln_glsl = { package = "mln-rs-glsl", path = "crates/backends/glsl", version = "=0.0.27" }
-mln_gltf = { package = "mln-rs-gltf", path = "crates/plugins/gltf", version = "=0.0.27" }
-mln_image_process = { package = "mln-rs-image-process", path = "crates/plugins/image-process", version = "=0.0.27" }
-mln_location_puck = { package = "mln-rs-location-puck", path = "crates/plugins/location-puck", version = "=0.0.27" }
+mln_gltf = { package = "mln-rs-gltf", path = "crates/plugins/gltf", version = "=0.0.27", default-features = false }
+mln_image_process = { package = "mln-rs-image-process", path = "crates/plugins/image-process", version = "=0.0.27", default-features = false }
+mln_location_puck = { package = "mln-rs-location-puck", path = "crates/plugins/location-puck", version = "=0.0.27", default-features = false }
 mln_mtl = { package = "mln-rs-mtl", path = "crates/backends/metal", version = "=0.0.27" }
-mln_ngon = { package = "mln-rs-ngon", path = "crates/plugins/ngon" }
+mln_ngon = { package = "mln-rs-ngon", path = "crates/plugins/ngon", default-features = false }
 mln_opening_hours = { package = "mln-rs-opening-hours", path = "crates/plugins/opening-hours" }
-mln_particles = { package = "mln-rs-particles", path = "crates/plugins/particles" }
+mln_particles = { package = "mln-rs-particles", path = "crates/plugins/particles", default-features = false }
 mln_plugin = { package = "mln-rs-plugin", path = "crates/plugin-sdk", version = "=0.0.27" }
 mln_plugin_abi = { package = "mln-rs-plugin-abi", path = "ffi/plugin-abi" }
 mln_projections = { package = "mln-rs-projections", path = "crates/plugins/projections", version = "=0.0.27" }
@@ -79,7 +79,7 @@ mln_regex = { package = "mln-rs-regex", path = "crates/plugins/regex", version =
 # Without its backends (its default features) unless a package asks for
 # them, so that a browser build of mln_c carries one. Internal FFI runtime; not published.
 mln_runtime = { package = "mln-rs-runtime", path = "ffi/runtime", default-features = false }
-mln_space = { package = "mln-rs-space", path = "crates/plugins/space" }
+mln_space = { package = "mln-rs-space", path = "crates/plugins/space", default-features = false }
 mln_style = { package = "mln-rs-style", path = "crates/core/style", version = "=0.0.27" }
 mln_style_derive = { package = "mln-rs-style-derive", path = "crates/core/style-derive", version = "=0.0.27" }
 mln_vulkan = { package = "mln-rs-vulkan", path = "crates/backends/vulkan", version = "=0.0.27" }

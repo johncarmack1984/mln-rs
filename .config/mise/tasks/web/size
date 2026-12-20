@@ -19,7 +19,7 @@ source tools/web-build.sh
 case "$usage_module" in
     maplibre_native_c) build=c-webgpu crate=maplibre_native_c ;;
     maplibre_native_c_gl) build=c-gl crate=maplibre_native_c ;;
-    mln_web_shaper) build=c-webgpu crate=mln_web_shaper ;;
+    mln_web_shaper) build=c-shaper-webgpu crate=mln_web_shaper ;;
     mln_web) build=demo crate=mln_web ;;
     mln_web_webgl) build=demo-webgl crate=mln_web ;;
     *) echo "error: unknown module $usage_module" >&2; exit 1 ;;

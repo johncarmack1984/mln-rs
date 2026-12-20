@@ -18,7 +18,7 @@ doc = false
 
 [dependencies]
 mln-rs = { path = "../.." }
-mln_ngon.workspace = true
+mln_ngon = { workspace = true, default-features = true }
 
 [lints]
 workspace = true

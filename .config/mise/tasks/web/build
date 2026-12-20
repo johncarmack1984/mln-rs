@@ -21,9 +21,11 @@ fi
 web_build . "$target" "$profile" demo ${extra[@]+"${extra[@]}"}
 web_bind "$target" "$profile" mln_web "$pkg" --strip-debug
 # The WebGL2 fallback and the shared font-face shaper, built without simd128
-# so older WebGL2 browsers can instantiate both.
+# so older WebGL2 browsers can instantiate both. Built separately so the
+# shaper's `font-face-shaper` feature does not unify into `mln_web`.
 web_build . "$target" "$profile" demo-webgl ${extra[@]+"${extra[@]}"}
 web_bind "$target" "$profile" mln_web "$pkg/webgl" --strip-debug
+web_build . "$target" "$profile" demo-shaper
 web_bind "$target" "$profile" mln_web_shaper "$pkg" --strip-debug
 pnpm -C examples/web install --frozen-lockfile
 pnpm -C examples/web build

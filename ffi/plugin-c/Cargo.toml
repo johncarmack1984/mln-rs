@@ -40,14 +40,14 @@ approx.workspace = true
 bytemuck.workspace = true
 maplibre_native_c = { package = "mln-rs-c", path = "../c" }
 mln_clip.workspace = true
-mln_debug_overlays.workspace = true
+mln_debug_overlays = { workspace = true, default-features = true }
 mln_engine.workspace = true
-mln_gltf.workspace = true
-mln_image_process.workspace = true
-mln_location_puck.workspace = true
-mln_ngon.workspace = true
+mln_gltf = { workspace = true, default-features = true }
+mln_image_process = { workspace = true, default-features = true }
+mln_location_puck = { workspace = true, default-features = true }
+mln_ngon = { workspace = true, default-features = true }
 mln_projections.workspace = true
-mln_space.workspace = true
+mln_space = { workspace = true, default-features = true }
 mln_style.workspace = true
 parking_lot.workspace = true
 render_test.workspace = true

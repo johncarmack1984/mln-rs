@@ -1,11 +1,17 @@
 use core::mem::offset_of;
 
 use bytemuck::{Pod, Zeroable};
+#[cfg(feature = "glsl-es")]
+use mln_plugin::GlslEsSource;
+#[cfg(target_vendor = "apple")]
+use mln_plugin::MslSource;
+#[cfg(feature = "wgsl")]
+use mln_plugin::WgslSource;
 use mln_plugin::{
     AttributeDesc, AttributeFormat, BlockDesc, BlockMember, BlockMemberType, BufferDesc, BufferKind, ColorMode,
-    CullFaceMode, DepthMode, DrawMode, DrawOptions, DrawRange, Draws, Error, GlslEsSource, Host, Mesh, MeshDesc,
-    MslSource, PrepareCx, Program, ProgramDesc, ProjectionUniforms, ProjectionVariant, Result, ShaderStages,
-    TextureDesc, TextureRead, Variants, VertexAttribute, VertexBinding, WgslSource,
+    CullFaceMode, DepthMode, DrawMode, DrawOptions, DrawRange, Draws, Error, Host, Mesh, MeshDesc, PrepareCx, Program,
+    ProgramDesc, ProjectionUniforms, ProjectionVariant, Result, ShaderStages, TextureDesc, TextureRead, Variants,
+    VertexAttribute, VertexBinding,
 };
 
 use crate::shaders;
@@ -109,6 +115,7 @@ fn create(
     sources: &shaders::Sources,
     spirv: Option<&[u8]>,
 ) -> Result<Program> {
+    let _ = sources;
     host.create_program(&ProgramDesc {
         name,
         buffers: &[BufferDesc {
@@ -126,18 +133,25 @@ fn create(
         instance_attributes: instances,
         textures,
         properties: &[],
+        #[cfg(feature = "wgsl")]
         wgsl: Some(WgslSource { vertex: sources.wgsl_vertex, fragment: sources.wgsl_fragment, prelude: "" }),
+        #[cfg(not(feature = "wgsl"))]
+        wgsl: None,
+        #[cfg(target_vendor = "apple")]
         msl: Some(MslSource {
             vertex_main_function: "vertexMain",
             fragment_main_function: "fragmentMain",
             source: sources.msl,
             fast_math: true,
         }),
+        #[cfg(not(target_vendor = "apple"))]
+        msl: None,
         #[cfg(windows)]
         hlsl: Some(sources.hlsl),
         #[cfg(not(windows))]
         hlsl: None,
         spirv,
+        #[cfg(feature = "glsl-es")]
         glsl_es: Some(GlslEsSource {
             vertex: sources.glsl_vertex,
             fragment: sources.glsl_fragment,
@@ -145,6 +159,8 @@ fn create(
             attribute_precisions: &[],
             highp_samplers: &[],
         }),
+        #[cfg(not(feature = "glsl-es"))]
+        glsl_es: None,
     })
 }
 

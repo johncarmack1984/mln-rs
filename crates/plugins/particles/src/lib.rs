@@ -11,9 +11,11 @@
 #![cfg_attr(not(test), warn(clippy::unreachable, clippy::print_stdout, clippy::print_stderr))]
 
 mod camera;
+#[cfg(feature = "glsl-es")]
 #[rustfmt::skip]
 mod glsl;
 mod layer;
+#[cfg(target_vendor = "apple")]
 #[rustfmt::skip]
 mod msl;
 #[cfg(windows)]
@@ -22,6 +24,7 @@ mod program;
 mod schema;
 mod sprite;
 mod travel;
+#[cfg(feature = "wgsl")]
 #[rustfmt::skip]
 mod wgsl;
 

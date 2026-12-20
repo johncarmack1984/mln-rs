@@ -54,20 +54,22 @@ geojson.workspace = true
 tracing.workspace = true
 mln_builtins.workspace = true
 mln_gfx.workspace = true
-# The device's fonts (`text::system_fonts`).
-mln_engine = { workspace = true, features = ["system-fonts"] }
+mln_engine.workspace = true
 mln_style.workspace = true
 mln_gl = { workspace = true, optional = true }
 parking_lot.workspace = true
 serde_json.workspace = true
 
-# Font faces, the device's fonts among them, shaped in-process: natively there
+# Font faces and the device's fonts, shaped in-process: natively there
 # is no second module to load a shaper from.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 # The host's WebGPU devices and surfaces.
 mln_wgpu = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true }
-mln_engine = { workspace = true, features = ["font-face-shaper"] }
+mln_engine = { workspace = true, features = [
+  "font-face-shaper",
+  "system-fonts",
+] }
 
 # The browser build's instance: runtime pump and async session preparation.
 [target.'cfg(target_family = "wasm")'.dependencies]

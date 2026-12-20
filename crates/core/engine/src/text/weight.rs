@@ -1,15 +1,18 @@
 //! The weight, style and variation coordinates the map draws a variable font at.
 
+#[cfg(feature = "font-face-shaper")]
 use skrifa::Font;
 
 /// A coordinate on an OpenType variation axis (`tag`, such as `b"wght"`, and
 /// its finite value).
+#[cfg(feature = "font-face-shaper")]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Variation {
     pub(crate) tag: [u8; 4],
     value: f32,
 }
 
+#[cfg(feature = "font-face-shaper")]
 impl Variation {
     /// A variation coordinate on `tag` at `value`, or `None` when `value`
     /// isn't finite.
@@ -35,20 +38,24 @@ impl Variation {
 pub(crate) const REGULAR_WEIGHT: f32 = 400.0;
 
 /// An inverted weight range is unusable, just like a missing axis.
+#[cfg(feature = "font-face-shaper")]
 pub(super) fn within_axis(weight: f32, min: f32, max: f32) -> Option<f32> {
     (min <= max).then(|| weight.clamp(min, max))
 }
 
 /// The OpenType `ital` coordinate for italic text (`1` is fully italic).
+#[cfg(feature = "font-face-shaper")]
 const ITALIC_VALUE: f32 = 1.0;
 
 /// The OpenType `slnt` coordinate for italic text when a font has no `ital`
 /// axis: CSS Fonts 4's default 14° oblique angle, negative because OpenType
 /// measures slant counter-clockwise from upright.
+#[cfg(feature = "font-face-shaper")]
 const SLANT_ANGLE: f32 = -14.0;
 
 /// `font` at `weight`, clamped to its `wght` axis: `font` itself when it has
 /// no such axis or that is its default.
+#[cfg(feature = "font-face-shaper")]
 #[cfg_attr(not(test), expect(dead_code, reason = "tests exercise weight without explicit variations"))]
 pub(crate) fn at_weight(font: Font, weight: f32) -> Font {
     with_variations(font, weight, false, &[])
@@ -58,6 +65,7 @@ pub(crate) fn at_weight(font: Font, weight: f32) -> Font {
 /// doesn't set `wght`, and `ital` (else `slnt`) when `italic` is asked for and
 /// `variations` sets neither: `font` itself when every requested axis is
 /// missing, inverted, or already at its default.
+#[cfg(feature = "font-face-shaper")]
 pub(crate) fn with_variations(font: Font, weight: f32, italic: bool, variations: &[Variation]) -> Font {
     let wght = skrifa::Tag::new(b"wght");
     let ital = skrifa::Tag::new(b"ital");

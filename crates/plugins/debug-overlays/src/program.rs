@@ -1,11 +1,17 @@
 //! The program both overlays draw with: solid-colored triangles whose
 //! vertices are in logical pixels from the view's top-left corner.
 
+#[cfg(feature = "glsl-es")]
+use mln_plugin::GlslEsSource;
+#[cfg(target_vendor = "apple")]
+use mln_plugin::MslSource;
+#[cfg(feature = "wgsl")]
+use mln_plugin::WgslSource;
 use mln_plugin::{
-    AttributeDesc, AttributeFormat, GlslEsSource, Host, MslSource, Program, ProgramDesc, ProjectionUniforms, Result,
-    ShaderStages, WgslSource,
+    AttributeDesc, AttributeFormat, Host, Program, ProgramDesc, ProjectionUniforms, Result, ShaderStages,
 };
 
+#[cfg(feature = "wgsl")]
 const WGSL_VERTEX: &str = r"
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -23,6 +29,7 @@ fn main(in: VertexInput) -> VertexOutput {
 }
 ";
 
+#[cfg(feature = "wgsl")]
 const WGSL_FRAGMENT: &str = r"
 struct FragmentInput {
     @location(0) color: vec4<f32>,
@@ -34,6 +41,7 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
 }
 ";
 
+#[cfg(feature = "glsl-es")]
 const GLSL_VERTEX: &str = r"
 MLN_LOC(0) out highp vec4 v_color;
 
@@ -45,6 +53,7 @@ void main() {
 }
 ";
 
+#[cfg(feature = "glsl-es")]
 const GLSL_FRAGMENT: &str = r"
 MLN_LOC(0) in highp vec4 v_color;
 
@@ -53,6 +62,7 @@ void main() {
 }
 ";
 
+#[cfg(target_vendor = "apple")]
 const MSL: &str = r"
 struct FragmentStage {
     float4 position [[position, invariant]];
@@ -85,18 +95,25 @@ pub(crate) fn create_program(host: &Host<'_>, name: &str) -> Result<Program> {
         instance_attributes: &[],
         textures: &[],
         properties: &[],
+        #[cfg(feature = "wgsl")]
         wgsl: Some(WgslSource { vertex: WGSL_VERTEX, fragment: WGSL_FRAGMENT, prelude: "" }),
+        #[cfg(not(feature = "wgsl"))]
+        wgsl: None,
+        #[cfg(target_vendor = "apple")]
         msl: Some(MslSource {
             vertex_main_function: "vertexMain",
             fragment_main_function: "fragmentMain",
             source: MSL,
             fast_math: true,
         }),
+        #[cfg(not(target_vendor = "apple"))]
+        msl: None,
         #[cfg(windows)]
         hlsl: Some(crate::hlsl::DEBUG_OVERLAYS),
         #[cfg(not(windows))]
         hlsl: None,
         spirv: mln_plugin::include_spirv!("shader.br"),
+        #[cfg(feature = "glsl-es")]
         glsl_es: Some(GlslEsSource {
             vertex: GLSL_VERTEX,
             fragment: GLSL_FRAGMENT,
@@ -104,5 +121,7 @@ pub(crate) fn create_program(host: &Host<'_>, name: &str) -> Result<Program> {
             attribute_precisions: &[],
             highp_samplers: &[],
         }),
+        #[cfg(not(feature = "glsl-es"))]
+        glsl_es: None,
     })
 }

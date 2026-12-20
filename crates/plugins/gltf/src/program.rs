@@ -3,22 +3,32 @@
 use core::mem::offset_of;
 
 use bytemuck::{Pod, Zeroable};
+#[cfg(feature = "glsl-es")]
+use mln_plugin::GlslEsSource;
 #[cfg(target_vendor = "apple")]
 use mln_plugin::MslSource;
+#[cfg(feature = "wgsl")]
+use mln_plugin::WgslSource;
+#[cfg(feature = "glsl-es")]
+use mln_plugin::shaders::SHADOW_SAMPLE_GLSL;
 #[cfg(windows)]
 use mln_plugin::shaders::SHADOW_SAMPLE_HLSL;
 #[cfg(target_vendor = "apple")]
 use mln_plugin::shaders::SHADOW_SAMPLE_MSL;
-use mln_plugin::shaders::{SHADOW_SAMPLE_GLSL, SHADOW_SAMPLE_WGSL, SHADOWS_DEFINE};
+#[cfg(feature = "wgsl")]
+use mln_plugin::shaders::SHADOW_SAMPLE_WGSL;
+use mln_plugin::shaders::SHADOWS_DEFINE;
 use mln_plugin::{
-    AttributeDesc, AttributeFormat, BlockDesc, BlockMember, BlockMemberType, BufferDesc, BufferKind, GlslEsSource,
-    Host, Program, ProgramDesc, ProjectionUniforms, Result, ShaderStages, TextureDesc, TextureRead, TextureSlot,
-    Variants, WgslSource,
+    AttributeDesc, AttributeFormat, BlockDesc, BlockMember, BlockMemberType, BufferDesc, BufferKind, Host, Program,
+    ProgramDesc, ProjectionUniforms, Result, ShaderStages, TextureDesc, TextureRead, TextureSlot, Variants,
 };
 
+#[cfg(feature = "glsl-es")]
+use crate::glsl;
 #[cfg(target_vendor = "apple")]
 use crate::msl;
-use crate::{glsl, wgsl};
+#[cfg(feature = "wgsl")]
+use crate::wgsl;
 
 /// Define passed to `GltfShader` for opaque depth-prepass and shadow-caster draws
 /// so they skip color/lighting work and preserve early-Z.
@@ -220,9 +230,11 @@ pub(crate) fn create_programs(host: &Host<'_>) -> Result<GltfPrograms> {
 
     let properties = ["heading", "pitch", "roll", "scale", "altitude", "color", "material_color"];
 
+    #[cfg(feature = "wgsl")]
     let wgsl_fragment = format!("{SHADOW_SAMPLE_WGSL}{}", wgsl::FRAGMENT);
     #[cfg(windows)]
     let hlsl_fragment = format!("{SHADOW_SAMPLE_HLSL}{}", crate::hlsl::GLTF.fragment);
+    #[cfg(feature = "glsl-es")]
     let glsl_fragment = format!("{SHADOW_SAMPLE_GLSL}{}", glsl::FRAGMENT);
     #[cfg(target_vendor = "apple")]
     let msl_source = format!("{SHADOW_SAMPLE_MSL}{}", msl::SOURCE);
@@ -245,13 +257,17 @@ pub(crate) fn create_programs(host: &Host<'_>) -> Result<GltfPrograms> {
         instance_attributes: &instance_attributes,
         textures: &textures,
         properties: &properties,
+        #[cfg(feature = "wgsl")]
         wgsl: Some(WgslSource { vertex: wgsl::VERTEX, fragment: &wgsl_fragment, prelude: wgsl::PRELUDE }),
+        #[cfg(not(feature = "wgsl"))]
+        wgsl: None,
         msl,
         #[cfg(windows)]
         hlsl: Some(mln_plugin::HlslSource { fragment: &hlsl_fragment, ..crate::hlsl::GLTF }),
         #[cfg(not(windows))]
         hlsl: None,
         spirv: mln_plugin::include_spirv!("shader.br"),
+        #[cfg(feature = "glsl-es")]
         glsl_es: Some(GlslEsSource {
             vertex: glsl::VERTEX,
             fragment: &glsl_fragment,
@@ -259,6 +275,8 @@ pub(crate) fn create_programs(host: &Host<'_>) -> Result<GltfPrograms> {
             attribute_precisions: &[],
             highp_samplers: &[],
         }),
+        #[cfg(not(feature = "glsl-es"))]
+        glsl_es: None,
     })?;
 
     let base_color_slot = program.texture_slot("base_color")?;

@@ -4,18 +4,33 @@
 use core::mem::offset_of;
 
 use bytemuck::{Pod, Zeroable};
-use mln_plugin::shaders::{GROUND_VISIBILITY_GLSL, GROUND_VISIBILITY_MSL, GROUND_VISIBILITY_WGSL};
+#[cfg(feature = "glsl-es")]
+use mln_plugin::GlslEsSource;
+#[cfg(target_vendor = "apple")]
+use mln_plugin::MslSource;
+#[cfg(feature = "wgsl")]
+use mln_plugin::WgslSource;
+#[cfg(feature = "glsl-es")]
+use mln_plugin::shaders::GROUND_VISIBILITY_GLSL;
+#[cfg(target_vendor = "apple")]
+use mln_plugin::shaders::GROUND_VISIBILITY_MSL;
+#[cfg(feature = "wgsl")]
+use mln_plugin::shaders::GROUND_VISIBILITY_WGSL;
 use mln_plugin::{
-    AttributeDesc, AttributeFormat, BlockDesc, BlockMember, BlockMemberType, BufferDesc, BufferKind, GlslEsSource,
-    Host, MslSource, Program, ProgramDesc, ProjectionUniforms, Result, ShaderStages, TextureDesc, TextureRead,
-    Variants, WgslSource,
+    AttributeDesc, AttributeFormat, BlockDesc, BlockMember, BlockMemberType, BufferDesc, BufferKind, Host, Program,
+    ProgramDesc, ProjectionUniforms, Result, ShaderStages, TextureDesc, TextureRead, Variants,
 };
 
 use crate::camera::{CameraBasis, VolumeLattice};
+#[cfg(feature = "glsl-es")]
+use crate::glsl;
+#[cfg(target_vendor = "apple")]
+use crate::msl;
 use crate::schema::OverlayProps;
 use crate::sprite::SpriteBinding;
 use crate::travel::Totals;
-use crate::{glsl, msl, wgsl};
+#[cfg(feature = "wgsl")]
+use crate::wgsl;
 
 /// Single std140 uniform block for `org.maplibre.particle-overlay`
 /// (16 `vec4` lanes = 256 bytes, strictly 16-byte aligned).
@@ -153,12 +168,16 @@ pub(crate) fn create_program(host: &Host<'_>) -> Result<Program> {
             variants: Variants::Standing,
         },
     ];
+    #[cfg(feature = "glsl-es")]
     let highp_samplers = ["ground_depth"];
 
+    #[cfg(feature = "wgsl")]
     let wgsl_frag = format!("{GROUND_VISIBILITY_WGSL}{}", wgsl::FRAGMENT);
+    #[cfg(target_vendor = "apple")]
     let msl_src = format!("{GROUND_VISIBILITY_MSL}{}{}", msl::VERTEX, msl::FRAGMENT);
     #[cfg(windows)]
     let hlsl_fragment = format!("{}{}", mln_plugin::shaders::GROUND_VISIBILITY_HLSL, crate::hlsl::PARTICLES.fragment);
+    #[cfg(feature = "glsl-es")]
     let glsl_frag = format!("{GROUND_VISIBILITY_GLSL}{}", glsl::FRAGMENT);
 
     host.create_program(&ProgramDesc {
@@ -170,18 +189,25 @@ pub(crate) fn create_program(host: &Host<'_>) -> Result<Program> {
         instance_attributes: &instance_attributes,
         textures: &textures,
         properties: &[],
+        #[cfg(feature = "wgsl")]
         wgsl: Some(WgslSource { vertex: wgsl::VERTEX, fragment: &wgsl_frag, prelude: "" }),
+        #[cfg(not(feature = "wgsl"))]
+        wgsl: None,
+        #[cfg(target_vendor = "apple")]
         msl: Some(MslSource {
             vertex_main_function: "vertexMain",
             fragment_main_function: "fragmentMain",
             source: &msl_src,
             fast_math: true,
         }),
+        #[cfg(not(target_vendor = "apple"))]
+        msl: None,
         #[cfg(windows)]
         hlsl: Some(mln_plugin::HlslSource { fragment: &hlsl_fragment, ..crate::hlsl::PARTICLES }),
         #[cfg(not(windows))]
         hlsl: None,
         spirv: mln_plugin::include_spirv!("shader.br"),
+        #[cfg(feature = "glsl-es")]
         glsl_es: Some(GlslEsSource {
             vertex: glsl::VERTEX,
             fragment: &glsl_frag,
@@ -189,5 +215,7 @@ pub(crate) fn create_program(host: &Host<'_>) -> Result<Program> {
             attribute_precisions: &[],
             highp_samplers: &highp_samplers,
         }),
+        #[cfg(not(feature = "glsl-es"))]
+        glsl_es: None,
     })
 }

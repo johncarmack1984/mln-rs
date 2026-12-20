@@ -9,12 +9,15 @@
 #![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![cfg_attr(not(test), warn(clippy::unreachable, clippy::print_stdout, clippy::print_stderr))]
 
+#[cfg(feature = "glsl-es")]
 mod glsl;
 #[cfg(windows)]
 mod hlsl;
 mod layer;
+#[cfg(target_vendor = "apple")]
 mod msl;
 mod program;
+#[cfg(feature = "wgsl")]
 mod wgsl;
 
 pub use layer::{LAYER_TYPE, NgonInstance, NgonPlugin, NgonTileResources};

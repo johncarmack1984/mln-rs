@@ -19,8 +19,28 @@ default = []
 metal = ["mln_engine/metal", "dep:mln_mtl"]
 vulkan = ["mln_engine/vulkan", "dep:mln_vulkan", "dep:ash"]
 d3d12 = ["mln_engine/d3d12", "dep:mln_d3d12"]
-gl = ["mln_engine/gl", "dep:mln_gl"]
-webgpu = ["mln_engine/webgpu", "dep:mln_webgpu", "dep:mln_wgpu", "dep:wgpu"]
+gl = [
+  "mln_engine/gl",
+  "dep:mln_gl",
+  "mln_debug_overlays/glsl-es",
+  "mln_gltf/glsl-es",
+  "mln_image_process/glsl-es",
+  "mln_location_puck/glsl-es",
+  "mln_particles/glsl-es",
+  "mln_space/glsl-es",
+]
+webgpu = [
+  "mln_engine/webgpu",
+  "dep:mln_webgpu",
+  "dep:mln_wgpu",
+  "dep:wgpu",
+  "mln_debug_overlays/wgsl",
+  "mln_gltf/wgsl",
+  "mln_image_process/wgsl",
+  "mln_location_puck/wgsl",
+  "mln_particles/wgsl",
+  "mln_space/wgsl",
+]
 
 [dependencies]
 geo-types.workspace = true

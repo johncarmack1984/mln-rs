@@ -8,7 +8,12 @@ use mln_plugin::{
     ProgramDesc, ProjectionUniforms, Result, ShaderStages, TextureDesc, TextureRead, Variants,
 };
 
-use crate::{glsl, msl, wgsl};
+#[cfg(feature = "glsl-es")]
+use crate::glsl;
+#[cfg(target_vendor = "apple")]
+use crate::msl;
+#[cfg(feature = "wgsl")]
+use crate::wgsl;
 
 /// A pass's block: how it samples its input through a kernel, and the
 /// pointwise operations it then applies, in order.
@@ -106,13 +111,22 @@ pub(crate) fn create_program(host: &Host<'_>) -> Result<Program> {
         instance_attributes: &[],
         textures: &textures,
         properties: &[],
+        #[cfg(feature = "wgsl")]
         wgsl: Some(wgsl::IMAGE_PROCESS),
+        #[cfg(not(feature = "wgsl"))]
+        wgsl: None,
+        #[cfg(target_vendor = "apple")]
         msl: Some(msl::IMAGE_PROCESS),
+        #[cfg(not(target_vendor = "apple"))]
+        msl: None,
         #[cfg(windows)]
         hlsl: Some(crate::hlsl::IMAGE_PROCESS),
         #[cfg(not(windows))]
         hlsl: None,
         spirv: mln_plugin::include_spirv!("shader.br"),
+        #[cfg(feature = "glsl-es")]
         glsl_es: Some(glsl::IMAGE_PROCESS_ES),
+        #[cfg(not(feature = "glsl-es"))]
+        glsl_es: None,
     })
 }
