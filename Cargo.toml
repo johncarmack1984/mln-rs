@@ -324,8 +324,10 @@ jni = { version = "0.22.4", default-features = false }
 # Android's font configuration, an XML file, which lists the system's fonts
 # before API level 29.
 roxmltree = { version = "0.20.0" }
-# OpenHarmony: native images and native buffers for the frames video sources
-# hand over. API level 20 has the APIs the video player needs.
+# OpenHarmony: AVCodec, native images and native buffers for the players of
+# video sources (mln_builtins::sources::video) and the frames they hand over.
+# API level 20 has the data sources and synchronous decoders the player needs.
+ohos-media-sys = { version = "0.1.2", features = ["api-20"] }
 ohos-sys-opaque-types = { version = "0.1.12" }
 ohos-window-sys = { version = "0.1.8", features = ["api-20"] }
 # Apple platforms: Foundation's NSURLSession for the online file source.

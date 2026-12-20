@@ -2691,6 +2691,7 @@ dependencies = [
  "glam",
  "half",
  "js-sys",
+ "libc",
  "libloading",
  "mln-rs-engine",
  "mln-rs-gfx",
@@ -2704,6 +2705,9 @@ dependencies = [
  "objc2-core-video",
  "objc2-foundation 0.3.2",
  "objc2-io-surface",
+ "ohos-media-sys",
+ "ohos-sys-opaque-types",
+ "ohos-window-sys",
  "parking_lot",
  "rstest",
  "serde_json",
@@ -4120,6 +4124,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2e5a6c098c7a3b6547378093f5cc30bc54fd361ce711e05293a5cc589562739b"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "ohos-media-sys"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9679c0e43cbdab8a67180faaffceaa6afdf8d514ce114279a047a4687fa084cf"
+dependencies = [
+ "ohos-sys-opaque-types",
 ]
 
 [[package]]

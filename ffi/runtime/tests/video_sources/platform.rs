@@ -9,17 +9,13 @@ mod ohos;
 
 use std::sync::{Arc, mpsc};
 
-#[cfg(target_os = "android")]
 use mln_engine::storage::response::Reason;
-#[cfg(target_os = "android")]
 use mln_engine::storage::{ResourceError, Response};
 use mln_engine::video::{FrameSink, OpenRequest, VideoFrame, VideoPlayer, VideoPlayers};
 use mln_style::bitmap::PremultipliedImage;
 use parking_lot::Mutex;
 
-use super::{Player, QUARTERS, quarter_colors, rgba_frame, video_map};
-#[cfg(target_os = "android")]
-use super::{StillMap, serve, video_style};
+use super::{Player, QUARTERS, StillMap, quarter_colors, rgba_frame, serve, video_map, video_style};
 
 /// Hands the video its frame for the GPU, once, and keeps its sink. Once the
 /// renderer refuses the frame, sends the same quarters in memory, as a
@@ -75,17 +71,42 @@ fn shows_quarters(image: &PremultipliedImage, expected: [[u8; 3]; 4], tolerance:
 
 /// A second of 64x48 H.264 at 30 frames a second, BT.601 limited range,
 /// whose quarters are red, green, blue and white for its first half and
-/// their opposites for its second, which Android's decoder plays.
-#[cfg(target_os = "android")]
+/// their opposites for its second, which Android's and `OpenHarmony`'s
+/// decoders play.
 const VIDEO: &str = "video/quarters-android.mp4";
-#[cfg(target_os = "android")]
 const FIRST_HALF: [[u8; 3]; 4] = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 255]];
-#[cfg(target_os = "android")]
 const SECOND_HALF: [[u8; 3]; 4] = [[0, 255, 255], [255, 0, 255], [255, 255, 0], [0, 0, 0]];
 
-#[cfg(target_os = "android")]
+/// Whether this system's `OH_AVSource` cannot load its own `DataStreamSource`
+/// plugin. On the `OpenHarmony` 6.1 `x86_64` emulator image,
+/// `libmedia_foundation.z.so` was compiled with `HST_PLUGIN_PATH` set to the
+/// 32-bit path `/system/lib/media/media_plugins` even though the plugins live
+/// in `/system/lib64/media/media_plugins`.
+fn avsource_plugins_broken() -> bool {
+    #[cfg(all(target_env = "ohos", target_arch = "x86_64"))]
+    {
+        const BROKEN_DIR: &[u8] = b"/system/lib/media/media_plugins";
+        let plugin = std::path::Path::new("/system/lib/media/media_plugins/libmedia_plugin_DataStreamSource.z.so");
+        if plugin.exists() {
+            return false;
+        }
+        std::fs::read("/system/lib64/platformsdk/libmedia_foundation.z.so")
+            .is_ok_and(|bytes| bytes.windows(BROKEN_DIR.len()).any(|window| window == BROKEN_DIR))
+    }
+    #[cfg(not(all(target_env = "ohos", target_arch = "x86_64")))]
+    {
+        false
+    }
+}
+
 #[test]
 fn the_platform_player_draws_a_video() {
+    if avsource_plugins_broken() {
+        eprintln!(
+            "OpenHarmony x86_64 emulator's libmedia_foundation.z.so looks for plugins in /system/lib/media/media_plugins"
+        );
+        return;
+    }
     // The map's options play videos with the platform's players.
     let map = StillMap::new(None);
     let video = std::fs::read(
