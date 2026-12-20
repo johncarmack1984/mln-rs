@@ -232,17 +232,21 @@ fn raster_dem_sources_request_the_tiles_of_the_rounded_zoom() {
     assert!(zooms.iter().all(|&z| z == 5), "{zooms:?}");
 }
 
-/// A tile that a sparse tileset doesn't have looks for an ancestor to draw
-/// in its place up to ten zoom levels up, and neither below the tileset's
-/// minimum zoom nor further up than the source's maximum overscale factor.
-/// A tileset that isn't sparse draws such a tile empty, and looks for none.
+/// A tile that a raster, raster-dem, or sparse vector tileset doesn't have
+/// looks for an ancestor to draw in its place up to ten zoom levels up, and
+/// neither below the tileset's minimum zoom nor further up than the source's
+/// maximum overscale factor. A non-sparse vector tileset draws such a tile
+/// empty, and looks for none.
 #[rstest]
-#[case::ten_levels_up(true, 0, None, 4..=14)]
-#[case::down_to_the_minimum_zoom(true, 8, None, 8..=14)]
-#[case::up_to_a_nearer_max_overscale_factor(true, 0, Some(3), 11..=14)]
-#[case::ten_levels_up_within_a_further_max_overscale_factor(true, 0, Some(12), 4..=14)]
-#[case::none_unless_sparse(false, 0, None, 14..=14)]
+#[case::raster_ten_levels_up(Tiled::Raster, false, 0, None, 4..=14)]
+#[case::raster_down_to_the_minimum_zoom(Tiled::Raster, false, 8, None, 8..=14)]
+#[case::raster_up_to_a_nearer_max_overscale_factor(Tiled::Raster, false, 0, Some(3), 11..=14)]
+#[case::raster_ten_levels_up_within_a_further_max_overscale_factor(Tiled::Raster, false, 0, Some(12), 4..=14)]
+#[case::raster_dem_ten_levels_up(Tiled::RasterDem, false, 0, None, 4..=14)]
+#[case::sparse_vector_ten_levels_up(Tiled::Vector, true, 0, None, 4..=14)]
+#[case::dense_vector_none(Tiled::Vector, false, 0, None, 14..=14)]
 fn the_parents_a_source_requests_for_a_tile_the_tileset_doesnt_have(
+    #[case] kind: Tiled,
     #[case] sparse: bool,
     #[case] min_zoom: u8,
     #[case] max_overscale_factor: Option<u8>,
@@ -251,9 +255,8 @@ fn the_parents_a_source_requests_for_a_tile_the_tileset_doesnt_have(
     let mut test = SourceTest::new();
     test.look_at(LatLng::default(), 14.0);
     let (file_source, zooms) = recording_source(&test, |_| empty_response(true));
-    let layers = Tiled::Raster.layers();
-    let source =
-        Tiled::Raster.source(PartialTileset { min_zoom: Some(min_zoom), sparse: Some(sparse), ..tiles_tileset() });
+    let layers = kind.layers();
+    let source = kind.source(PartialTileset { min_zoom: Some(min_zoom), sparse: Some(sparse), ..tiles_tileset() });
     let mut common = *source.common();
     common.max_overscale_factor = max_overscale_factor;
     let source = source.with_common(common);

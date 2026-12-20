@@ -412,8 +412,8 @@ impl TileOrigin for Tilesets {
             update.clear_tiles();
         }
         self.tile_matrix_set = tile_matrix_set;
-        update.set_sparse(tileset.sparse);
         let vector = self.tiles == Tiles::Vector;
+        update.set_sparse(!vector || tileset.sparse);
         let encoding = if vector && tileset.vector_encoding == Some(VectorEncoding::Mlt) {
             // The encoding is decided once, from the first tileset (`isMLT`).
             VectorTileEncoding::Mlt
@@ -613,10 +613,11 @@ fn same_file_source(a: Option<&Arc<dyn FileSource>>, b: Option<&Arc<dyn FileSour
 impl TilesetData {
     /// Delivers what response `res` to a request of `url` for one of the
     /// `tiles` brought, from the network or only the cache. A 404, or a
-    /// tile an archive leaves out, says the tileset has no tile here: a
-    /// sparse tileset's tile is then missing, drawn from an ancestor within
-    /// the tileset's reach, and any other tile is empty. A response without
-    /// content, such as a 204, is an empty tile.
+    /// tile an archive leaves out, says the tileset has no tile here: for
+    /// raster and raster-dem tilesets, and for a `sparse` vector tileset, the
+    /// tile is then missing, drawn from an ancestor within
+    /// [`Tileset::SPARSE_REACH`]; for a non-sparse vector tileset it is empty.
+    /// A response without content, such as a 204, is an empty tile.
     /// Returns the data at the tileset's last zoom that the tile holds for
     /// the tiles cut from it, if it delivered that data.
     fn deliver(
@@ -628,7 +629,7 @@ impl TilesetData {
         network: bool,
     ) -> Option<Arc<Ancestor>> {
         let not_found = res.is_absent_tile() || res.error_ref().is_some_and(|e| e.reason == Reason::NotFound);
-        if not_found && self.tileset.sparse {
+        if not_found && (tiles != Tiles::Vector || self.tileset.sparse) {
             // The reach counts from the tile that isn't there, which a tile
             // past the tileset's last zoom is cut from.
             let absent = loaded_tile(&self.tileset, cx.id());

@@ -1,8 +1,7 @@
-//! The empty and absent tiles of a vector source. A `sparse` tileset leaves
-//! out tiles, and an ancestor draws in place of each it leaves out; any
-//! other tile without data is empty. The render suite's sparse tilesets pin
-//! how sources that aren't sparse draw an empty (HTTP 204) or absent (HTTP
-//! 404) tile.
+//! The empty and absent tiles of vector and raster sources. Raster sources
+//! and `sparse` vector sources draw an ancestor in place of an absent tile
+//! (HTTP 404), up to ten zoom levels up; a non-sparse vector source's 404 and
+//! any source's empty response (HTTP 204) draw empty.
 
 use std::sync::Arc;
 
@@ -159,12 +158,12 @@ fn a_sparse_tileset_draws_an_ancestor_from_ten_zoom_levels_up(#[case] data_zoom:
     assert_eq!(pixel(&image, 128, 128), drawn);
 }
 
-/// A sparse raster tileset's tile that answers without content is there,
-/// with nothing in it: the ancestor that draws in place of a sibling the
-/// tileset leaves out doesn't draw over it. Tile 1/0/0 answers with a 204
-/// and tile 1/1/0 with a 404, which the tileset's z0 tile stands in for.
+/// A raster tileset's tile that answers without content is there, with nothing
+/// in it: the ancestor that draws in place of a sibling the tileset leaves out
+/// doesn't draw over it. Tile 1/0/0 answers with a 204 and tile 1/1/0 with a
+/// 404, which the tileset's z0 tile stands in for.
 #[test]
-fn an_ancestor_doesnt_draw_over_an_empty_tile_of_a_sparse_raster_tileset() {
+fn an_ancestor_doesnt_draw_over_an_empty_raster_tile() {
     let mut green = PremultipliedImage::new(Size::new(256, 256));
     for pixel in green.data.as_chunks_mut::<4>().0 {
         pixel.copy_from_slice(&GREEN);
@@ -184,7 +183,7 @@ fn an_ancestor_doesnt_draw_over_an_empty_tile_of_a_sparse_raster_tileset() {
   "version": 8,
   "center": [0, 0],
   "zoom": 1,
-  "sources": { "tiles": { "type": "raster", "sparse": true, "tileSize": 512, "tiles": ["{z}/{x}/{y}"] } },
+  "sources": { "tiles": { "type": "raster", "tileSize": 512, "tiles": ["{z}/{x}/{y}"] } },
   "layers": [
     { "id": "background", "type": "background", "paint": { "background-color": "#f00" } },
     { "id": "layer", "source": "tiles", "type": "raster", "paint": { "raster-fade-duration": 0 } }
@@ -230,7 +229,7 @@ fn a_shared_ancestor_doesnt_paint_over_an_exhausted_sparse_region(#[case] raster
     });
     let (source, layer) = if raster {
         (
-            r#"{ "type": "raster", "sparse": true, "tileSize": 512, "tiles": ["{z}/{x}/{y}"] }"#,
+            r#"{ "type": "raster", "tileSize": 512, "tiles": ["{z}/{x}/{y}"] }"#,
             r#"{ "id": "layer", "source": "tiles", "type": "raster", "paint": { "raster-fade-duration": 0 } }"#,
         )
     } else {
@@ -314,7 +313,7 @@ fn globe_antimeridian_raster_mask_excludes_empty_sibling() {
   "projection": { "type": "globe" },
   "center": [179, 0],
   "zoom": 1,
-  "sources": { "tiles": { "type": "raster", "sparse": true, "tileSize": 512, "tiles": ["{z}/{x}/{y}"] } },
+  "sources": { "tiles": { "type": "raster", "tileSize": 512, "tiles": ["{z}/{x}/{y}"] } },
   "layers": [
     { "id": "background", "type": "background", "paint": { "background-color": "#f00" } },
     { "id": "layer", "source": "tiles", "type": "raster", "paint": { "raster-fade-duration": 0 } }

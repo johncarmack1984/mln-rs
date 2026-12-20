@@ -15,7 +15,7 @@ pub(crate) fn optional_member<'v, T>(
 }
 
 /// The tileset members of `value`, a TileJSON document or a style source, whose tiles are of the
-/// kind `tiles`, which decides the encodings it may have.
+/// kind `tiles`, which decides its kind-specific members.
 pub(crate) fn convert_tileset(value: &Convertible<'_>, tiles: SourceKind) -> Result<PartialTileset, String> {
     let (raster_encoding, vector_encoding) = encoding(value, tiles)?;
     Ok(PartialTileset {
@@ -31,7 +31,10 @@ pub(crate) fn convert_tileset(value: &Convertible<'_>, tiles: SourceKind) -> Res
         raster_encoding,
         vector_encoding,
         bounds: optional_member(value, "bounds", bounds)?,
-        sparse: optional_member(value, "sparse", Convertible::to_bool)?,
+        sparse: match tiles {
+            SourceKind::Geometry => optional_member(value, "sparse", Convertible::to_bool)?,
+            _ => None,
+        },
     })
 }
 

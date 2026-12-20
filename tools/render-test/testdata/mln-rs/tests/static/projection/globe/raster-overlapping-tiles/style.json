@@ -22,7 +22,6 @@
         "local://tiles/{z}-{x}-{y}.cross-fade.png"
       ],
       "maxzoom": 17,
-      "sparse": true,
       "tileSize": 256
     }
   },

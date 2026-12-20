@@ -37,19 +37,20 @@ pub struct Tileset {
     pub raster_encoding: Option<RasterEncoding>,
     pub vector_encoding: Option<VectorEncoding>,
     pub bounds: Option<crate::geo::LatLngBounds>,
-    /// The source's `sparse`: whether the tileset leaves tiles out. A tile
-    /// that the tileset doesn't have, which a server answers with a 404, is
-    /// then drawn from its nearest ancestor that the tileset has, at most
+    /// A vector source's `sparse`: whether the tileset leaves tiles out. When
+    /// `true`, a tile that the tileset doesn't have (a 404 or an absent archive
+    /// tile) is drawn from its nearest existing ancestor, at most
     /// [`SPARSE_REACH`](Self::SPARSE_REACH) zoom levels up and not below the
-    /// tileset's minimum zoom, and is empty without one; otherwise it's
-    /// empty. Either way, a response without content, such as a 204, is a
-    /// tile with nothing in it.
+    /// tileset's minimum zoom, and is empty without one; when `false`, it is
+    /// empty. Raster and raster-dem tilesets ignore this field and always fall
+    /// back to an ancestor on 404. Either way, a response without content, such
+    /// as a 204, is a tile with nothing in it.
     pub sparse: bool,
 }
 
 impl Tileset {
-    /// How many zoom levels up a sparse tileset's ancestor may stand in for
-    /// a tile the tileset doesn't have.
+    /// How many zoom levels up an ancestor may stand in for a tile the tileset
+    /// doesn't have.
     pub const SPARSE_REACH: u8 = 10;
 }
 

@@ -23,7 +23,6 @@
         "local://tiles/{z}-{x}-{y}.terrain.png"
       ],
       "maxzoom": 15,
-      "sparse": true,
       "tileSize": 256
     }
   },

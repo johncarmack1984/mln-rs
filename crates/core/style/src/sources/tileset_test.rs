@@ -49,9 +49,18 @@ fn a_source_takes_a_url_tiles_or_both() {
                 promote_id: None,
             },
         ),
-        // Only a vector source reads promoteId.
+        // Only a vector source reads promoteId and sparse.
         (
-            r#"{"type": "raster", "url": "mbtiles://tiles", "promoteId": 1}"#,
+            r#"{"type": "raster", "url": "mbtiles://tiles", "promoteId": 1, "sparse": true}"#,
+            TilesetSourceOptions {
+                url: url.clone(),
+                tileset: PartialTileset::default(),
+                tile_size: 512,
+                promote_id: None,
+            },
+        ),
+        (
+            r#"{"type": "raster-dem", "url": "mbtiles://tiles", "sparse": "yes"}"#,
             TilesetSourceOptions { url, tileset: PartialTileset::default(), tile_size: 512, promote_id: None },
         ),
     ] {
@@ -95,11 +104,11 @@ fn promote_id_names_a_property_per_source_layer() {
 }
 
 /// The style's members win over those of the TileJSON
-/// `{"tiles": ["tiles"], "minzoom": 4, "maxzoom": 12}`: zooms, encodings and
-/// sparseness.
+/// `{"tiles": ["tiles"], "minzoom": 4, "maxzoom": 12, "sparse": true}`: zooms,
+/// encodings, and vector sparseness (raster and raster-dem ignore `sparse`).
 #[test]
 fn the_styles_members_win_over_the_tilejsons() {
-    let tilejson = br#"{"tilejson": "2.1.0", "tiles": ["tiles"], "minzoom": 4, "maxzoom": 12}"#;
+    let tilejson = br#"{"tilejson": "2.1.0", "tiles": ["tiles"], "minzoom": 4, "maxzoom": 12, "sparse": true}"#;
     let terrarium = Some(RasterEncoding::Terrarium);
     for (json, kind, expected) in [
         (r#"{"type": "raster-dem", "url": "u"}"#, SourceKind::RasterDem, (4, 12, None, None, false)),
@@ -109,11 +118,11 @@ fn the_styles_members_win_over_the_tilejsons() {
             (4, 15, terrarium, None, false),
         ),
         (r#"{"type": "raster", "url": "u", "maxzoom": 16}"#, SourceKind::Raster, (4, 16, None, None, false)),
-        (r#"{"type": "vector", "url": "u", "sparse": true}"#, SourceKind::Geometry, (4, 12, None, None, true)),
+        (r#"{"type": "vector", "url": "u", "sparse": false}"#, SourceKind::Geometry, (4, 12, None, None, false)),
         (
             r#"{"type": "vector", "url": "u", "encoding": "mlt"}"#,
             SourceKind::Geometry,
-            (4, 12, None, Some(VectorEncoding::Mlt), false),
+            (4, 12, None, Some(VectorEncoding::Mlt), true),
         ),
     ] {
         let tileset = options(json).unwrap().tileset_with_tilejson(tilejson, kind).unwrap();
@@ -138,4 +147,12 @@ fn a_tilejson_that_isnt_one_gives_no_tileset() {
     ] {
         assert_eq!(Err(error.to_owned()), options.tileset_with_tilejson(tilejson, SourceKind::Geometry).map(|_| ()));
     }
+}
+
+#[test]
+fn only_vector_sources_serialize_sparse() {
+    let tileset = PartialTileset { tiles: Some(vec!["t".to_owned()]), sparse: Some(true), ..PartialTileset::default() };
+    assert_eq!(vector_source("v", None, tileset.clone()).serialize().get("sparse"), Some(&serde_json::json!(true)));
+    assert_eq!(raster_source("r", None, tileset.clone(), 256).serialize().get("sparse"), None);
+    assert_eq!(raster_dem_source("d", None, tileset, 256).serialize().get("sparse"), None);
 }

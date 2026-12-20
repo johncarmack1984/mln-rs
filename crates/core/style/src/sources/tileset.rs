@@ -202,7 +202,9 @@ impl<K: TilesetKind> StyleSourceType for TilesetSourceType<K> {
             let edges = [southwest.longitude(), southwest.latitude(), northeast.longitude(), northeast.latitude()];
             put("bounds", edges.as_slice().into());
         }
-        if let Some(sparse) = tileset.sparse {
+        if K::INFO.layer_kind == SourceKind::Geometry
+            && let Some(sparse) = tileset.sparse
+        {
             put("sparse", sparse.into());
         }
         match tileset.vector_encoding {

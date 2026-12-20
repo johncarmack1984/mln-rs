@@ -204,7 +204,7 @@ fn releases_tiles_outside_zoom_range(source: &str, layer: &str, keeper: &str) {
     let source_json = if source == "geojson" {
         format!(r#"{{"type":"geojson","data":{}}}"#, features())
     } else {
-        format!(r#"{{"type":"{source}","sparse":true,"tiles":["https://example.com/{{z}}/{{x}}/{{y}}.png"]}}"#)
+        format!(r#"{{"type":"{source}","tiles":["https://example.com/{{z}}/{{x}}/{{y}}.png"]}}"#)
     };
     let layer_json =
         |id: &str, zoom: &str, json: &str| format!(r#"{{"id":"{id}","source":"data",{zoom},{}"#, &json[1..]);
