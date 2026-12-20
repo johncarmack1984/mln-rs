@@ -5,6 +5,7 @@ import {
   CloudSun,
   Compass,
   Flame,
+  Globe,
   Hand,
   Landmark,
   LocateFixed,
@@ -13,6 +14,7 @@ import {
   Ruler,
   Search,
   Sparkles,
+  Video,
   type LucideIcon,
 } from "lucide-react";
 
@@ -23,6 +25,7 @@ const ICONS: Record<string, LucideIcon> = {
   "cloud-sun": CloudSun,
   compass: Compass,
   flame: Flame,
+  globe: Globe,
   hand: Hand,
   landmark: Landmark,
   "locate-fixed": LocateFixed,
@@ -31,6 +34,7 @@ const ICONS: Record<string, LucideIcon> = {
   ruler: Ruler,
   search: Search,
   sparkles: Sparkles,
+  video: Video,
 };
 
 export function ShowcaseIcon({

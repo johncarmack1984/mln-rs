@@ -1,7 +1,9 @@
 //! Registered showcases, one self-contained module per scene.
 
+mod aerial_video;
 mod city_flights;
 mod forecast;
+mod global_atmosphere;
 mod heat_spread;
 mod image_effects;
 mod landmarks;
@@ -21,6 +23,8 @@ pub(crate) fn all_probes() -> Vec<Box<dyn Probe>> {
     vec![
         Box::new(landmarks::LandmarksProbe::default()),
         Box::new(live_location::LiveLocationProbe::default()),
+        Box::new(global_atmosphere::GlobalAtmosphereProbe::default()),
+        Box::new(aerial_video::AerialVideoProbe::default()),
         Box::new(forecast::ForecastProbe::default()),
         Box::new(weather::WeatherProbe::default()),
         Box::new(starfield::StarfieldProbe::default()),
@@ -47,7 +51,7 @@ mod tests {
     fn every_showcase_has_a_unique_id_plain_copy_and_serializable_controls() {
         let lab = Lab::new();
         let snapshot = lab.snapshot();
-        assert_eq!(snapshot.showcases.len(), 12);
+        assert_eq!(snapshot.showcases.len(), 14);
 
         let forbidden = ["org.", "EPSG", "expression", "shader", "fragment", "GeoJSON", "HOST"];
         let mut ids = HashSet::default();
@@ -120,6 +124,25 @@ mod tests {
         for json in weather.layers_json() {
             style.add_layer_json(&json, None).unwrap_or_else(|e| panic!("weather layer parses: {e}\n{json}"));
         }
+
+        // `global-atmosphere`: verifies all three NASA video sources and blended raster layers parse.
+        let atmosphere = global_atmosphere::GlobalAtmosphereProbe::default();
+        for (source_id, source_json, layer_json) in atmosphere.validation_specs() {
+            let doc = format!(r#"{{"version":8,"sources":{{"{source_id}":{source_json}}},"layers":[{layer_json}]}}"#);
+            Style::from_json(style_reg, &doc).unwrap_or_else(|e| panic!("atmosphere spec parses: {e}\n{doc}"));
+        }
+
+        // `aerial-video`: verifies the drone video source, raster layer, and corner-frame outline parse.
+        let aerial = aerial_video::AerialVideoProbe::default();
+        let aerial_doc = format!(
+            r#"{{"version":8,"sources":{{"{}":{},"lab-aerial-outline":{}}},"layers":[{},{}]}}"#,
+            aerial_video::VIDEO_SOURCE,
+            aerial.video_source_json(),
+            aerial.outline_source_json(),
+            aerial.video_layer_json(),
+            aerial.outline_layer_json(),
+        );
+        Style::from_json(style_reg, &aerial_doc).unwrap_or_else(|e| panic!("aerial spec parses: {e}\n{aerial_doc}"));
     }
 
     #[test]
@@ -216,5 +239,217 @@ mod tests {
         let pan_effects = lab.on_camera_change(pan_change, &mut map);
         assert!(pan_effects.iter().any(|e| matches!(e, LabEffect::SetCenterAnchoredZoom(false))));
         assert_eq!(follow_value(&lab), "free");
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum PlayerEvent {
+        Open(Vec<String>),
+        Play,
+        Pause,
+        SeekMs(u128),
+        Drop,
+    }
+
+    #[derive(Debug, Default)]
+    struct RecordingPlayers {
+        events: std::sync::Arc<parking_lot::Mutex<Vec<(usize, PlayerEvent)>>>,
+        sinks: std::sync::Arc<parking_lot::Mutex<Vec<mln_engine::video::FrameSink>>>,
+        next_id: std::sync::atomic::AtomicUsize,
+    }
+
+    impl RecordingPlayers {
+        fn push_frame(&self, player_id: usize, time_s: f64) {
+            let sink = self.sinks.lock()[player_id].clone();
+            let size = mln_gfx::Size::new(1, 1);
+            sink.push(mln_engine::video::VideoFrame {
+                size,
+                pixels: mln_engine::video::VideoPixels::rgba(size, vec![0, 0, 0, 255]),
+                time: Some(time_s),
+            });
+        }
+    }
+
+    struct RecordingPlayer {
+        id: usize,
+        events: std::sync::Arc<parking_lot::Mutex<Vec<(usize, PlayerEvent)>>>,
+    }
+
+    impl mln_engine::video::VideoPlayers for RecordingPlayers {
+        fn open(
+            &self,
+            request: mln_engine::video::OpenRequest,
+        ) -> Result<Box<dyn mln_engine::video::VideoPlayer>, String> {
+            let id = self.next_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.sinks.lock().push(request.frames);
+            self.events.lock().push((id, PlayerEvent::Open(request.urls)));
+            Ok(Box::new(RecordingPlayer { id, events: std::sync::Arc::clone(&self.events) }))
+        }
+    }
+
+    impl mln_engine::video::VideoPlayer for RecordingPlayer {
+        fn play(&mut self) {
+            self.events.lock().push((self.id, PlayerEvent::Play));
+        }
+
+        fn pause(&mut self) {
+            self.events.lock().push((self.id, PlayerEvent::Pause));
+        }
+
+        fn seek(&mut self, position: std::time::Duration) {
+            self.events.lock().push((self.id, PlayerEvent::SeekMs(position.as_millis())));
+        }
+    }
+
+    impl Drop for RecordingPlayer {
+        fn drop(&mut self) {
+            self.events.lock().push((self.id, PlayerEvent::Drop));
+        }
+    }
+
+    fn loaded_map_with_players(players: std::sync::Arc<RecordingPlayers>) -> mln_engine::Map {
+        use mln_engine::{Context, ContextOptions, MapOptions};
+
+        let context = Context::with_registry(&ContextOptions::default(), registry()).expect("context starts");
+        let options = MapOptions { video_players: Some(players), ..Default::default() };
+        let mut map = context.create_map(options).expect("create map");
+        map.load_style_json(
+            r#"{
+                "version": 8,
+                "sources": { "pts": { "type": "geojson", "data": { "type": "FeatureCollection", "features": [] } } },
+                "layers": [
+                    { "id": "bg", "type": "background" },
+                    { "id": "labels", "type": "symbol", "source": "pts" }
+                ]
+            }"#,
+        );
+        map
+    }
+
+    #[test]
+    fn global_atmosphere_plays_concurrent_feeds_scrubs_and_reorders_without_reopening() {
+        use crate::lab::{ControlValue, Lab, LabEffect};
+
+        let players = std::sync::Arc::new(RecordingPlayers::default());
+        let mut map = loaded_map_with_players(std::sync::Arc::clone(&players));
+
+        let mut lab = Lab::new();
+        let effects = lab.select_probe(Some("global-atmosphere"), &mut map);
+        assert!(effects.iter().any(|e| matches!(e, LabEffect::LoadCatalogStyle("dark"))));
+        assert!(effects.iter().any(|e| matches!(e, LabEffect::SetProjection(Some(p)) if p == "globe")));
+
+        // Default `Both` (Clouds + Rain) preset opens two concurrent players.
+        let opened_count = || players.events.lock().iter().filter(|(_, e)| matches!(e, PlayerEvent::Open(_))).count();
+        assert_eq!(opened_count(), 2);
+
+        // Layers sit beneath the symbol `labels` layer by default.
+        let layer_ids =
+            |map: &mln_engine::Map| -> Vec<String> { map.style().layers().map(|l| l.id().to_owned()).collect() };
+        let ids = layer_ids(&map);
+        let labels_pos = ids.iter().position(|id| id == "labels").expect("labels layer");
+        let clouds_pos = ids.iter().position(|id| id == "lab-atmosphere-clouds-layer").expect("clouds layer");
+        assert!(clouds_pos < labels_pos);
+
+        // Pausing and scrubbing while paused dispatches pause + seek to both active players.
+        let _ = lab.set_control("playback", ControlValue::Bool(false), &mut map);
+        let _ = lab.set_control("timeline", ControlValue::Number(5.0), &mut map);
+        {
+            let log = players.events.lock();
+            assert!(log.contains(&(0, PlayerEvent::Pause)));
+            assert!(log.contains(&(1, PlayerEvent::Pause)));
+            assert!(log.contains(&(0, PlayerEvent::SeekMs(5000))));
+            assert!(log.contains(&(1, PlayerEvent::SeekMs(5000))));
+        }
+
+        // Toggling `under-labels` moves layers above labels without reopening the video players.
+        let _ = lab.set_control("under-labels", ControlValue::Bool(false), &mut map);
+        assert_eq!(opened_count(), 2);
+        let ids = layer_ids(&map);
+        let labels_pos = ids.iter().position(|id| id == "labels").expect("labels layer");
+        let clouds_pos = ids.iter().position(|id| id == "lab-atmosphere-clouds-layer").expect("clouds layer");
+        assert!(clouds_pos > labels_pos);
+
+        // Switching to `vapor` drops the two prior players and opens a paused player sought to 5.0 s.
+        let _ = lab.set_control("feed", ControlValue::String("vapor".to_owned()), &mut map);
+        assert_eq!(opened_count(), 3);
+        {
+            let log = players.events.lock();
+            assert!(log.contains(&(0, PlayerEvent::Drop)));
+            assert!(log.contains(&(1, PlayerEvent::Drop)));
+            assert!(log.contains(&(2, PlayerEvent::Pause)));
+            assert!(log.contains(&(2, PlayerEvent::SeekMs(5000))));
+        }
+
+        // Deactivating cleans up sources and restores the projection.
+        let deactivate = lab.select_probe(None, &mut map);
+        assert!(deactivate.iter().any(|e| matches!(e, LabEffect::SetProjection(None))));
+        assert!(map.source(global_atmosphere::VAPOR_SOURCE).is_none());
+    }
+
+    #[test]
+    fn aerial_video_updates_coordinates_and_scrubs_without_reopening_player() {
+        use mln_style::source::SourceData;
+        use mln_style::sources::VideoSourceType;
+
+        use crate::lab::{ControlValue, Lab, LabEffect};
+
+        let players = std::sync::Arc::new(RecordingPlayers::default());
+        let mut map = loaded_map_with_players(std::sync::Arc::clone(&players));
+
+        let mut lab = Lab::new();
+        let effects = lab.select_probe(Some("aerial-video"), &mut map);
+        assert!(effects.iter().any(|e| matches!(e, LabEffect::LoadCatalogStyle("liberty-3d"))));
+
+        // Opens one player with both MP4 and WebM URLs for codec fallback.
+        {
+            let log = players.events.lock();
+            let opens: Vec<_> = log
+                .iter()
+                .filter_map(|(_, e)| match e {
+                    PlayerEvent::Open(urls) => Some(urls.clone()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(opens.len(), 1);
+            assert_eq!(opens[0].len(), 2);
+            assert!(std::path::Path::new(&opens[0][0]).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("mp4")));
+            assert!(std::path::Path::new(&opens[0][1]).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("webm")));
+        }
+
+        let current_coords = |map: &mln_engine::Map| {
+            let source = map.source(aerial_video::VIDEO_SOURCE).expect("video source");
+            SourceData::<VideoSourceType>::recover(source).expect("video data").options.coordinates
+        };
+        let anchored = current_coords(&map);
+
+        // Switching to oblique updates coordinates without reopening the video player.
+        let _ = lab.set_control("footprint", ControlValue::String("oblique".to_owned()), &mut map);
+        let oblique = current_coords(&map);
+        assert_ne!(oblique, anchored);
+
+        // Buffering ticks before any decoded frame arrives do not move sweep corners.
+        let _ = lab.set_control("footprint", ControlValue::String("sweep".to_owned()), &mut map);
+        let sweep_start = current_coords(&map);
+        let _ = lab.tick(500.0, &mut map);
+        assert_eq!(current_coords(&map), sweep_start);
+
+        // Once a decoded video frame arrives, sweep corners advance to its playback timestamp.
+        players.push_frame(0, 2.5);
+        let _ = lab.tick(16.0, &mut map);
+        let sweep_after_frame = current_coords(&map);
+        assert_ne!(sweep_after_frame, sweep_start);
+
+        // Pausing stops ticking, and scrubbing while paused updates both player seek and sweep corners.
+        let _ = lab.set_control("playback", ControlValue::Bool(false), &mut map);
+        assert!(!lab.needs_tick());
+        let _ = lab.set_control("timeline", ControlValue::Number(10.0), &mut map);
+        let sweep_after_scrub = current_coords(&map);
+        assert_ne!(sweep_after_scrub, sweep_after_frame);
+        {
+            let log = players.events.lock();
+            let open_count = log.iter().filter(|(_, e)| matches!(e, PlayerEvent::Open(_))).count();
+            assert_eq!(open_count, 1, "coordinate updates must not reopen the video player");
+            assert!(log.contains(&(0, PlayerEvent::Pause)));
+            assert!(log.contains(&(0, PlayerEvent::SeekMs(10_000))));
+        }
     }
 }

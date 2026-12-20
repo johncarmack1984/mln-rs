@@ -44,6 +44,7 @@ webgpu = [
 
 [dependencies]
 geo-types.workspace = true
+geojson.workspace = true
 mln_builtins.workspace = true
 mln_camera_scale.workspace = true
 mln_clip.workspace = true
@@ -103,6 +104,9 @@ naga = { workspace = true, features = [
   "glsl-out",
   "spv-out",
 ] }
+
+[dev-dependencies]
+parking_lot.workspace = true
 
 [lints]
 workspace = true

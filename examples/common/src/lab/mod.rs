@@ -104,6 +104,16 @@ impl ProbeCx<'_> {
         }));
     }
 
+    pub(crate) fn add_layer_json_before_labels(&mut self, json: &str, candidates: &[&'static str]) {
+        log_err(self.map.edit_loaded_style(|style| {
+            let before =
+                candidates.iter().copied().find(|id| style.layer(id).is_some()).map(str::to_owned).or_else(|| {
+                    style.layers().find(|layer| layer.info().name() == "symbol").map(|layer| layer.id().to_owned())
+                });
+            style.add_layer_json(json, before.as_deref())
+        }));
+    }
+
     pub(crate) fn remove_layer(&mut self, id: &str) {
         log_err(self.map.remove_style_layer(id));
     }
@@ -126,6 +136,43 @@ impl ProbeCx<'_> {
 
     pub(crate) fn remove_style_image(&mut self, id: &str) {
         log_err(self.map.remove_style_image(id));
+    }
+
+    pub(crate) fn video_play(&mut self, source_id: &str) {
+        match self.map.video_player(source_id) {
+            Ok(player) => player.play(),
+            Err(err) => log_err(Err(err)),
+        }
+    }
+
+    pub(crate) fn video_pause(&mut self, source_id: &str) {
+        match self.map.video_player(source_id) {
+            Ok(player) => player.pause(),
+            Err(err) => log_err(Err(err)),
+        }
+    }
+
+    pub(crate) fn video_seek(&mut self, source_id: &str, position: std::time::Duration) {
+        match self.map.video_player(source_id) {
+            Ok(player) => player.seek(position),
+            Err(err) => log_err(Err(err)),
+        }
+    }
+
+    pub(crate) fn video_frame_time(&self, source_id: &str) -> Option<(u64, f64)> {
+        let video = self.map.source(source_id)?.data().description()?.downcast_ref::<mln_engine::video::Video>()?;
+        let newest = video.frames().newest()?;
+        let time = newest.frame.time.filter(|t| t.is_finite() && *t >= 0.0)?;
+        Some((newest.generation, time))
+    }
+
+    pub(crate) fn video_frame_generation(&self, source_id: &str) -> u64 {
+        self.map
+            .source(source_id)
+            .and_then(|source| source.data().description())
+            .and_then(|desc| desc.downcast_ref::<mln_engine::video::Video>())
+            .and_then(|video| video.frames().newest())
+            .map_or(0, |newest| newest.generation)
     }
 
     pub(crate) fn bearing_for_heading_at(&self, lat_lng: &mln_style::geo::LatLng, heading_deg: f64) -> Option<f64> {

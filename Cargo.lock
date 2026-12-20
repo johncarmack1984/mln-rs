@@ -2955,6 +2955,7 @@ version = "0.0.27"
 dependencies = [
  "ash",
  "geo-types",
+ "geojson",
  "js-sys",
  "mln-rs-builtins",
  "mln-rs-camera-scale",
@@ -2979,6 +2980,7 @@ dependencies = [
  "mln-rs-webgpu",
  "mln-rs-wgpu",
  "naga",
+ "parking_lot",
  "serde",
  "serde_json",
  "serde_json_borrow",
