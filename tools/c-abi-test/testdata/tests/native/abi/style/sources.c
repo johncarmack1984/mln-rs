@@ -426,6 +426,70 @@ static void image_sources_take_corners_images_and_urls(void) {
   mln_test_destroy_runtime(runtime);
 }
 
+static void video_sources_play_pause_seek_and_move(void) {
+  mln_runtime runtime = mln_test_create_runtime();
+  mln_map map = mln_test_create_styled_map(runtime);
+  mln_test_style_serve(runtime, NULL, 0);
+  const mln_buffer_view video = MLN_BUFFER_LITERAL("video");
+  const mln_buffer_view geojson = MLN_BUFFER_LITERAL("geojson");
+  add_source_json(
+    map, "video",
+    "{\"type\":\"video\",\"urls\":[\"fixture://video.mp4\"],"
+    "\"coordinates\":[[2,1],[3,1],[3,0],[2,0]]}"
+  );
+  char json[SOURCE_JSON_CAPACITY];
+  read_source(map, "video", json);
+  TEST_ASSERT_NOT_NULL_MESSAGE(strstr(json, "fixture://video.mp4"), json);
+
+  mln_video_source_options pause_and_seek = {
+    .size = sizeof(pause_and_seek),
+    .fields = MLN_VIDEO_SOURCE_OPTION_PLAYBACK
+            | MLN_VIDEO_SOURCE_OPTION_POSITION_MS,
+    .playback = MLN_VIDEO_PLAYBACK_PAUSED,
+    .position_ms = 1500.0,
+  };
+
+  const mln_lat_lng moved[4] = {{5, 6}, {5, 7}, {4, 7}, {4, 6}};
+  mln_video_source_options move_only = {
+    .size = sizeof(move_only),
+    .fields = MLN_VIDEO_SOURCE_OPTION_COORDINATES,
+    .coordinates = moved,
+    .coordinate_count = 4,
+  };
+  MLN_TEST_AWAIT_OK(mln_map_update_video_source(
+    map, video, &move_only, &completion.descriptor, NULL
+  ));
+  read_source(map, "video", json);
+  TEST_ASSERT_NOT_NULL_MESSAGE(strstr(json, "\"coordinates\":[[6.0,5.0]"), json);
+
+  mln_completion discard = mln_test_discard_completion();
+  mln_video_source_options negative_seek = {
+    .size = sizeof(negative_seek),
+    .fields = MLN_VIDEO_SOURCE_OPTION_POSITION_MS,
+    .position_ms = -1.0,
+  };
+  MLN_TEST_INVALID(mln_map_update_video_source(
+    map, video, &negative_seek, &discard, NULL
+  ));
+  add_source_json(map, "geojson", MLN_TEST_EMPTY_GEOJSON_SOURCE);
+  MLN_TEST_EXPECT_COMMAND_FAILED(
+    MLN_STATUS_INVALID_ARGUMENT, "not a video source",
+    mln_map_update_video_source(
+      map, geojson, &pause_and_seek, &completion.descriptor, NULL
+    )
+  );
+  MLN_TEST_EXPECT_COMMAND_FAILED(
+    MLN_STATUS_NOT_FOUND, "source \"missing\" does not exist",
+    mln_map_update_video_source(
+      map, MLN_BUFFER_LITERAL("missing"), &move_only, &completion.descriptor,
+      NULL
+    )
+  );
+
+  mln_test_destroy_map(map);
+  mln_test_destroy_runtime(runtime);
+}
+
 MLN_TEST_GROUP {
   RUN_TEST(a_source_reports_its_style_json);
   RUN_TEST(a_sources_json_adds_the_same_source);
@@ -434,4 +498,5 @@ MLN_TEST_GROUP {
   RUN_TEST(source_options_change_together_or_not_at_all);
   RUN_TEST(an_in_use_source_removal_fails_and_leaves_the_source);
   RUN_TEST(image_sources_take_corners_images_and_urls);
+  RUN_TEST(video_sources_play_pause_seek_and_move);
 }

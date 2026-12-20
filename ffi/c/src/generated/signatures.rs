@@ -593,6 +593,13 @@ const _: unsafe extern "C" fn(
 ) -> mln_status = crate::style::mln_map_update_style_image;
 const _: unsafe extern "C" fn(
     mln_map,
+    mln_buffer_view,
+    *const mln_video_source_options,
+    *const mln_completion,
+    *mut mln_diagnostic,
+) -> mln_status = crate::style::mln_map_update_video_source;
+const _: unsafe extern "C" fn(
+    mln_map,
     *const mln_map_view,
     *const mln_lat_lng,
     usize,

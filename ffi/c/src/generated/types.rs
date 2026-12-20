@@ -3374,6 +3374,17 @@ pub const MLN_IMAGE_SOURCE_OPTION_IMAGE: mln_image_source_option_field = 4;
 pub type mln_image_source_option_field = u32;
 /// A set of mln_image_source_option_field bits.
 pub type mln_image_source_option_fields = u32;
+pub const MLN_VIDEO_PLAYBACK_PLAYING: mln_video_playback = 0;
+pub const MLN_VIDEO_PLAYBACK_PAUSED: mln_video_playback = 1;
+/// Whether a video source's video plays or pauses.
+pub type mln_video_playback = u32;
+pub const MLN_VIDEO_SOURCE_OPTION_COORDINATES: mln_video_source_option_field = 1;
+pub const MLN_VIDEO_SOURCE_OPTION_PLAYBACK: mln_video_source_option_field = 2;
+pub const MLN_VIDEO_SOURCE_OPTION_POSITION_MS: mln_video_source_option_field = 4;
+/// The fields that mln_video_source_options sets.
+pub type mln_video_source_option_field = u32;
+/// A set of mln_video_source_option_field bits.
+pub type mln_video_source_option_fields = u32;
 pub const MLN_STYLE_IMAGE_OPTION_PIXEL_RATIO: mln_style_image_option_field = 1;
 pub const MLN_STYLE_IMAGE_OPTION_SDF: mln_style_image_option_field = 2;
 pub const MLN_STYLE_IMAGE_OPTION_STRETCH_X: mln_style_image_option_field = 4;
@@ -3462,6 +3473,25 @@ pub struct mln_image_source_options {
     pub url: mln_buffer_view,
     /// The source's image, which the source shows instead of a URL's.
     pub image: mln_premultiplied_rgba8_image,
+}
+/** Changes to a video source, for mln_map_update_video_source().
+
+ When both `playback` and `position_ms` are set, `MLN_VIDEO_PLAYBACK_PAUSED`
+ pauses before seeking so the sought frame shows paused, and
+ `MLN_VIDEO_PLAYBACK_PLAYING` seeks before playing so playback resumes from
+ `position_ms`.*/
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mln_video_source_options {
+    pub size: u32,
+    pub fields: mln_video_source_option_fields,
+    /// The video's four corners, clockwise from the top left.
+    pub coordinates: *const mln_lat_lng,
+    pub coordinate_count: usize,
+    /// Plays or pauses the video.
+    pub playback: mln_video_playback,
+    /// Moves the video to this position in milliseconds from its start.
+    pub position_ms: f64,
 }
 /** Options for a style image, as the
  [sprite](https://maplibre.org/maplibre-style-spec/sprite/) spec describes

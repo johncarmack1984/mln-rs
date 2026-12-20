@@ -308,6 +308,10 @@ const _: () = assert!(core::mem::offset_of!(mln_style_source_options, size) == 0
 unsafe impl crate::abi::Versioned for mln_style_source_options {
     const NAME: &'static str = "mln_style_source_options";
 }
+const _: () = assert!(core::mem::offset_of!(mln_video_source_options, size) == 0);
+unsafe impl crate::abi::Versioned for mln_video_source_options {
+    const NAME: &'static str = "mln_video_source_options";
+}
 const _: () = assert!(core::mem::offset_of!(mln_view_bearing_result, size) == 0);
 unsafe impl crate::abi::Versioned for mln_view_bearing_result {
     const NAME: &'static str = "mln_view_bearing_result";
@@ -498,6 +502,8 @@ pub const KNOWN_STYLE_IMAGE_OPTION_FIELDS: mln_style_image_option_fields = MLN_S
     | MLN_STYLE_IMAGE_OPTION_KEEP_UNUSED;
 pub const KNOWN_STYLE_SOURCE_OPTION_FIELDS: mln_style_source_option_fields = MLN_STYLE_SOURCE_OPTION_VOLATILE
     | MLN_STYLE_SOURCE_OPTION_SYNCHRONOUS_TILING;
+pub const KNOWN_VIDEO_SOURCE_OPTION_FIELDS: mln_video_source_option_fields = MLN_VIDEO_SOURCE_OPTION_COORDINATES
+    | MLN_VIDEO_SOURCE_OPTION_PLAYBACK | MLN_VIDEO_SOURCE_OPTION_POSITION_MS;
 pub const KNOWN_VIEW_LOCATION_INFO_FIELDS: mln_view_location_info_fields = MLN_VIEW_LOCATION_INFO_OCCLUDED
     | MLN_VIEW_LOCATION_INFO_TERRAIN_ELEVATION | MLN_VIEW_LOCATION_INFO_METERS_PER_PIXEL
     | MLN_VIEW_LOCATION_INFO_NORTH_DIRECTION;

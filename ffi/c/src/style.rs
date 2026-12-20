@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use ::mln_runtime::{Applied, ImageSourceContent, LayerInfo, SourceOptions};
+use ::mln_runtime::{Applied, ImageSourceContent, LayerInfo, SourceOptions, VideoPlayback, VideoSourceUpdate};
 use mln_style::bitmap::PremultipliedImage;
 use mln_style::geo::{LatLng, LatLngBounds};
 use mln_style::image::{ImageContent, StyleImage, StyleImageSource, TextFit};
@@ -14,6 +14,7 @@ use crate::completion::{self, CompletionValue, PendingCompletion};
 use crate::error::Error;
 use crate::generated::abi::{
     KNOWN_IMAGE_SOURCE_OPTION_FIELDS, KNOWN_STYLE_IMAGE_OPTION_FIELDS, KNOWN_STYLE_SOURCE_OPTION_FIELDS,
+    KNOWN_VIDEO_SOURCE_OPTION_FIELDS,
 };
 use crate::generated::types::{
     MLN_IMAGE_SOURCE_OPTION_COORDINATES, MLN_IMAGE_SOURCE_OPTION_IMAGE, MLN_IMAGE_SOURCE_OPTION_URL,
@@ -23,10 +24,12 @@ use crate::generated::types::{
     MLN_STYLE_IMAGE_OPTION_TEXT_FIT_HEIGHT, MLN_STYLE_IMAGE_OPTION_TEXT_FIT_WIDTH,
     MLN_STYLE_IMAGE_TEXT_FIT_PROPORTIONAL, MLN_STYLE_IMAGE_TEXT_FIT_STRETCH_ONLY,
     MLN_STYLE_IMAGE_TEXT_FIT_STRETCH_OR_SHRINK, MLN_STYLE_LAYER_VISIBILITY_NONE, MLN_STYLE_LAYER_VISIBILITY_VISIBLE,
-    MLN_STYLE_SOURCE_OPTION_SYNCHRONOUS_TILING, MLN_STYLE_SOURCE_OPTION_VOLATILE, mln_buffer_view, mln_completion,
-    mln_diagnostic, mln_image_content, mln_image_source_options, mln_image_stretch, mln_json_document, mln_lat_lng,
-    mln_lat_lng_bounds, mln_map, mln_premultiplied_rgba8_image, mln_status, mln_style_image_info,
-    mln_style_image_options, mln_style_image_text_fit, mln_style_layer_info, mln_style_source_options,
+    MLN_STYLE_SOURCE_OPTION_SYNCHRONOUS_TILING, MLN_STYLE_SOURCE_OPTION_VOLATILE, MLN_VIDEO_PLAYBACK_PAUSED,
+    MLN_VIDEO_PLAYBACK_PLAYING, MLN_VIDEO_SOURCE_OPTION_COORDINATES, MLN_VIDEO_SOURCE_OPTION_PLAYBACK,
+    MLN_VIDEO_SOURCE_OPTION_POSITION_MS, mln_buffer_view, mln_completion, mln_diagnostic, mln_image_content,
+    mln_image_source_options, mln_image_stretch, mln_json_document, mln_lat_lng, mln_lat_lng_bounds, mln_map,
+    mln_premultiplied_rgba8_image, mln_status, mln_style_image_info, mln_style_image_options, mln_style_image_text_fit,
+    mln_style_layer_info, mln_style_source_options, mln_video_playback, mln_video_source_options,
 };
 use crate::map::{self, JsonDocument, command, query};
 use crate::{abi, buffer, geo};
@@ -155,18 +158,18 @@ unsafe fn packed_image(image: mln_premultiplied_rgba8_image) -> Result<Premultip
     Ok(PremultipliedImage::from_vec(Size::new(image.width, image.height), packed))
 }
 
-/// The four corners of an image source, clockwise from the top left.
+/// The four corners of an image or video source, clockwise from the top left.
 ///
 /// # Safety
 ///
 /// `coordinates` is null or points to `count` readable coordinates.
-unsafe fn corners(coordinates: *const mln_lat_lng, count: usize) -> Result<[LatLng; 4], Error> {
+unsafe fn corners(kind: &str, coordinates: *const mln_lat_lng, count: usize) -> Result<[LatLng; 4], Error> {
     if count != 4 {
-        return Err(Error::invalid_argument("image source coordinate_count must be 4"));
+        return Err(Error::invalid_argument(format!("{kind} source coordinate_count must be 4")));
     }
     // SAFETY: the caller's contract.
     let corners = unsafe { geo::lat_lngs(coordinates, count) }?;
-    corners.try_into().map_err(|_| Error::invalid_argument("image source coordinate_count must be 4"))
+    corners.try_into().map_err(|_| Error::invalid_argument(format!("{kind} source coordinate_count must be 4")))
 }
 
 fn text_fit(value: mln_style_image_text_fit, name: &str) -> Result<TextFit, Error> {
@@ -345,7 +348,7 @@ unsafe fn image_source_options(
     };
     let coordinates = match coordinates {
         // SAFETY: the caller's contract.
-        Some((coordinates, count)) => Some(unsafe { corners(coordinates, count) }?),
+        Some((coordinates, count)) => Some(unsafe { corners("image", coordinates, count) }?),
         None => None,
     };
     let content = match (url, image) {
@@ -359,6 +362,51 @@ unsafe fn image_source_options(
         (None, None) => None,
     };
     Ok((coordinates, content))
+}
+
+fn video_playback(value: mln_video_playback) -> Result<VideoPlayback, Error> {
+    match value {
+        MLN_VIDEO_PLAYBACK_PLAYING => Ok(VideoPlayback::Playing),
+        MLN_VIDEO_PLAYBACK_PAUSED => Ok(VideoPlayback::Paused),
+        _ => Err(Error::invalid_argument("video source playback is invalid")),
+    }
+}
+
+/// The corners, playback state and position that a caller's video source
+/// options set.
+///
+/// # Safety
+///
+/// `options` is null or points to a readable struct of the size it declares,
+/// whose members that `fields` marks are initialized and valid for the
+/// header's use of them.
+unsafe fn video_source_options(options: *const mln_video_source_options) -> Result<VideoSourceUpdate, Error> {
+    // SAFETY: the caller's contract.
+    let raw = unsafe { abi::read_sized_uninit(options) }?;
+    let options = raw.as_ptr();
+    // SAFETY: `size` and `fields` are initialized in every caller's struct,
+    // and each member below is read only when its bit marks it initialized.
+    let (coordinates, playback, position_ms) = unsafe {
+        let fields = abi::Fields::new(
+            (&raw const (*options).fields).read(),
+            KNOWN_VIDEO_SOURCE_OPTION_FIELDS,
+            "mln_video_source_options.fields",
+        )?;
+        let coordinates = fields
+            .read(MLN_VIDEO_SOURCE_OPTION_COORDINATES, &raw const (*options).coordinates)
+            .zip(fields.read(MLN_VIDEO_SOURCE_OPTION_COORDINATES, &raw const (*options).coordinate_count));
+        let playback = fields.read(MLN_VIDEO_SOURCE_OPTION_PLAYBACK, &raw const (*options).playback);
+        let position_ms = fields.read(MLN_VIDEO_SOURCE_OPTION_POSITION_MS, &raw const (*options).position_ms);
+        (coordinates, playback, position_ms)
+    };
+    let coordinates = match coordinates {
+        // SAFETY: the caller's contract.
+        Some((coordinates, count)) => Some(unsafe { corners("video", coordinates, count) }?),
+        None => None,
+    };
+    let playback = playback.map(video_playback).transpose()?;
+    let position = position_ms.map(|ms| abi::duration_ms(ms, "position_ms")).transpose()?;
+    Ok(VideoSourceUpdate { coordinates, playback, position })
 }
 
 // MARK: - Results
@@ -823,6 +871,27 @@ pub(crate) unsafe extern "C" fn mln_map_update_image_source(
     })
 }
 
+/// `mln_map_update_video_source()`.
+///
+/// # Safety
+///
+/// Each pointer is null or valid for the header's use of it.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn mln_map_update_video_source(
+    map: mln_map,
+    source_id: mln_buffer_view,
+    options: *const mln_video_source_options,
+    completion: *const mln_completion,
+    out_diagnostic: *mut mln_diagnostic,
+) -> mln_status {
+    export!(out_diagnostic, {
+        // SAFETY: the caller's contract, for each input.
+        let (id, update) = unsafe { (required_text(source_id, "source_id")?, video_source_options(options)?) };
+        // SAFETY: the caller's contract.
+        unsafe { command(map, completion, |map, reply| map.update_video_source(id, update, reply)) }
+    })
+}
+
 // MARK: - Layers
 
 /// `mln_map_add_style_layer_json()`.
@@ -1099,5 +1168,73 @@ mod tests {
         assert!(bounds(mln_lat_lng_bounds { southwest: point(-1.0, -1.0), northeast: point(1.0, 1.0) }).is_ok());
         let inverted = bounds(mln_lat_lng_bounds { southwest: point(1.0, 1.0), northeast: point(-1.0, -1.0) });
         assert!(inverted.unwrap_err().message().contains("southwest must be less than or equal"));
+    }
+
+    #[test]
+    fn video_corners_require_four_valid_coordinates() {
+        let valid = [
+            mln_lat_lng { latitude: 1.0, longitude: 0.0 },
+            mln_lat_lng { latitude: 1.0, longitude: 1.0 },
+            mln_lat_lng { latitude: 0.0, longitude: 1.0 },
+            mln_lat_lng { latitude: 0.0, longitude: 0.0 },
+        ];
+        // SAFETY: local array of 4 coordinates.
+        unsafe {
+            assert!(corners("video", valid.as_ptr(), 4).is_ok());
+            assert_eq!(
+                corners("video", valid.as_ptr(), 3).unwrap_err().message(),
+                "video source coordinate_count must be 4"
+            );
+            assert!(corners("video", core::ptr::null(), 4).is_err());
+        }
+    }
+
+    #[test]
+    fn video_source_options_validates_fields_playback_and_position() {
+        let valid_corners = [
+            mln_lat_lng { latitude: 1.0, longitude: 0.0 },
+            mln_lat_lng { latitude: 1.0, longitude: 1.0 },
+            mln_lat_lng { latitude: 0.0, longitude: 1.0 },
+            mln_lat_lng { latitude: 0.0, longitude: 0.0 },
+        ];
+        let base = mln_video_source_options {
+            size: size_of::<mln_video_source_options>() as u32,
+            fields: 0,
+            coordinates: core::ptr::null(),
+            coordinate_count: 0,
+            playback: MLN_VIDEO_PLAYBACK_PLAYING,
+            position_ms: 0.0,
+        };
+        // SAFETY: local structs with fields matching their bitmasks.
+        unsafe {
+            assert_eq!(video_source_options(&raw const base).unwrap(), VideoSourceUpdate::default());
+
+            let all = mln_video_source_options {
+                fields: MLN_VIDEO_SOURCE_OPTION_COORDINATES
+                    | MLN_VIDEO_SOURCE_OPTION_PLAYBACK
+                    | MLN_VIDEO_SOURCE_OPTION_POSITION_MS,
+                coordinates: valid_corners.as_ptr(),
+                coordinate_count: 4,
+                playback: MLN_VIDEO_PLAYBACK_PAUSED,
+                position_ms: 250.0,
+                ..base
+            };
+            let parsed = video_source_options(&raw const all).unwrap();
+            assert!(parsed.coordinates.is_some());
+            assert_eq!(parsed.playback, Some(VideoPlayback::Paused));
+            assert_eq!(parsed.position, Some(std::time::Duration::from_millis(250)));
+
+            let unknown_field = mln_video_source_options { fields: 1 << 30, ..base };
+            assert!(video_source_options(&raw const unknown_field).is_err());
+
+            let bad_playback =
+                mln_video_source_options { fields: MLN_VIDEO_SOURCE_OPTION_PLAYBACK, playback: 99, ..base };
+            assert_eq!(
+                video_source_options(&raw const bad_playback).unwrap_err().message(),
+                "video source playback is invalid"
+            );
+
+            assert!(video_source_options(core::ptr::null()).is_err());
+        }
     }
 }

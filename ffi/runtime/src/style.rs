@@ -14,6 +14,21 @@ use crate::completion::Reply;
 use crate::map::{Applied, Map, MapEntry, MapId, apply_command, flush, missing_map};
 use crate::runtime::{Background, Outbox, RuntimeCore, post};
 
+/// Whether a video source's video plays or pauses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VideoPlayback {
+    Playing,
+    Paused,
+}
+
+/// Changes to a video source for [`Map::update_video_source`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct VideoSourceUpdate {
+    pub coordinates: Option<[LatLng; 4]>,
+    pub playback: Option<VideoPlayback>,
+    pub position: Option<std::time::Duration>,
+}
+
 /// Cancels the GeoJSON data that waits for sources that left the style.
 pub(crate) fn reconcile(entry: &mut MapEntry, outbox: &mut Outbox) {
     for resolver in entry.geojson_updates.reconcile(&entry.map) {
@@ -279,6 +294,50 @@ impl Map {
     ) -> Result<(), Error> {
         let source_id = source_id.into();
         self.command(reply, move |map| map.update_image_source(&source_id, coordinates, content))
+    }
+
+    /// Changes what `update` sets of a video source: its corners, whether its
+    /// video plays or pauses, and its playback position. Completes with
+    /// [`ErrorKind::InvalidArgument`](mln_style::error::ErrorKind), and
+    /// changes nothing, when the source isn't a video source.
+    pub fn update_video_source(
+        &self,
+        source_id: impl Into<String>,
+        update: VideoSourceUpdate,
+        reply: Reply<Applied>,
+    ) -> Result<(), Error> {
+        let source_id = source_id.into();
+        self.command(reply, move |map| {
+            if !map.style_document_loaded() {
+                return Err(Error::invalid_state("style is not loaded"));
+            }
+            let Some(source) = map.source(&source_id) else {
+                return Err(Error::not_found(format!("source \"{source_id}\" does not exist")));
+            };
+            if mln_style::source::SourceData::<mln_style::sources::VideoSourceType>::recover(source).is_none() {
+                return Err(Error::invalid_argument(format!("source \"{source_id}\" is not a video source")));
+            }
+            // Accept the whole command before issuing any controls. A decoder
+            // failure during a seek belongs to playback and future commands.
+            if update.playback.is_some() || update.position.is_some() {
+                let player = map.video_player(&source_id)?;
+                if update.playback == Some(VideoPlayback::Paused) {
+                    player.pause();
+                }
+                if let Some(position) = update.position {
+                    player.seek(position);
+                }
+                if update.playback == Some(VideoPlayback::Playing) {
+                    player.play();
+                }
+            }
+            if let Some(coordinates) = update.coordinates {
+                map.edit_loaded_style(|style| {
+                    style.apply(mln_style::sources::VideoSourceType::set_coordinates(source_id.clone(), coordinates))
+                })?;
+            }
+            Ok(())
+        })
     }
 
     // MARK: - Layers

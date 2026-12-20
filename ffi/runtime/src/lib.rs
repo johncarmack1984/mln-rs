@@ -99,4 +99,4 @@ pub use render::{
     Wake,
 };
 pub use runtime::{Runtime, RuntimeOptions};
-pub use style::{ImageSourceContent, LayerInfo, SourceOptions};
+pub use style::{ImageSourceContent, LayerInfo, SourceOptions, VideoPlayback, VideoSourceUpdate};
