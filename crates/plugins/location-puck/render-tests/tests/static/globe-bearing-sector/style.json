@@ -1,0 +1,57 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 256,
+      "height": 256
+    }
+  },
+  "center": [20, 15],
+  "zoom": 0.5,
+  "projection": {
+    "type": "globe"
+  },
+  "sources": {},
+  "layers": [
+    {
+      "id": "background",
+      "type": "background",
+      "paint": {
+        "background-color": "#eeeeee"
+      }
+    },
+    {
+      "id": "north",
+      "type": "org.maplibre.location-puck",
+      "paint": {
+        "puck-position": [10, 53.55],
+        "puck-bearing": 120,
+        "puck-bearing-visible": true,
+        "puck-bearing-accuracy": 30,
+        "puck-bearing-accuracy-radius": 64
+      }
+    },
+    {
+      "id": "limb-inward",
+      "type": "org.maplibre.location-puck",
+      "paint": {
+        "puck-position": [75, -15],
+        "puck-bearing": 270,
+        "puck-bearing-visible": true,
+        "puck-bearing-accuracy": 35,
+        "puck-bearing-accuracy-radius": 64
+      }
+    },
+    {
+      "id": "limb-horizon",
+      "type": "org.maplibre.location-puck",
+      "paint": {
+        "puck-position": [-35, 10],
+        "puck-bearing": 260,
+        "puck-bearing-visible": true,
+        "puck-bearing-accuracy": 35,
+        "puck-bearing-accuracy-radius": 64
+      }
+    }
+  ]
+}

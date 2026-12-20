@@ -105,17 +105,57 @@ impl LocationPuckPlugin {
     }
 }
 
+/// Half the cell count along each axis of the subdivided globe grid. An even
+/// total cell count (`2 * GLOBE_GRID_HALF`) places `(0, 0)` on an exact surface
+/// vertex shared by every part. Matches `PUCK_GRID_HALF` in the shaders.
+const GLOBE_GRID_HALF: i16 = 8;
+
+const fn is_globe_variant(variant: ProjectionVariant) -> bool {
+    matches!(variant, ProjectionVariant::Globe | ProjectionVariant::GlobeStanding)
+}
+
+fn grid_geometry(globe: bool) -> (Vec<[i16; 2]>, Vec<u16>) {
+    if !globe {
+        return (vec![[-1, -1], [1, -1], [-1, 1], [1, 1]], vec![0, 1, 2, 1, 2, 3]);
+    }
+    let cells = usize::from(GLOBE_GRID_HALF.unsigned_abs()) * 2;
+    let stride = cells + 1;
+    let mut vertices = Vec::with_capacity(stride * stride);
+    for iy in -GLOBE_GRID_HALF..=GLOBE_GRID_HALF {
+        for ix in -GLOBE_GRID_HALF..=GLOBE_GRID_HALF {
+            vertices.push([ix, iy]);
+        }
+    }
+    let mut indexes = Vec::with_capacity(cells * cells * 6);
+    for row in 0..cells {
+        for col in 0..cells {
+            let tl = (row * stride + col) as u16;
+            let tr = tl + 1;
+            let bl = ((row + 1) * stride + col) as u16;
+            let br = bl + 1;
+            indexes.extend_from_slice(&[tl, tr, bl, tr, bl, br]);
+        }
+    }
+    (vertices, indexes)
+}
+
 #[derive(Default)]
 struct QuadMeshes {
     variant: Option<ProjectionVariant>,
     vertices: Option<VertexBuffer>,
     indexes: Option<IndexBuffer>,
+    vertex_count: usize,
+    index_count: u32,
     meshes: [Option<Mesh>; 3],
 }
 
 impl QuadMeshes {
     fn prepare_variant(&mut self, variant: ProjectionVariant) {
         if self.variant != Some(variant) {
+            if self.variant.is_some_and(|prev| is_globe_variant(prev) != is_globe_variant(variant)) {
+                self.vertices = None;
+                self.indexes = None;
+            }
             self.variant = Some(variant);
             self.meshes = [None, None, None];
         }
@@ -132,16 +172,17 @@ impl QuadMeshes {
     ) -> Result<()> {
         let index = slot as usize;
         if self.meshes[index].is_none() {
-            let corners: [[i16; 2]; 4] = [[-1, -1], [1, -1], [-1, 1], [1, 1]];
-            if self.vertices.is_none() {
+            if self.vertices.is_none() || self.indexes.is_none() {
+                let (verts, idxs) = grid_geometry(is_globe_variant(variant));
+                self.vertex_count = verts.len();
+                self.index_count = u32::try_from(idxs.len())
+                    .map_err(|_| Error::invalid_state("location-puck index count overflow"))?;
                 self.vertices = Some(res.create_vertices(
-                    bytemuck::cast_slice(&corners),
-                    corners.len(),
+                    bytemuck::cast_slice(&verts),
+                    verts.len(),
                     size_of::<[i16; 2]>() as u32,
                 )?);
-            }
-            if self.indexes.is_none() {
-                self.indexes = Some(res.create_indexes(&[0, 1, 2, 1, 2, 3])?);
+                self.indexes = Some(res.create_indexes(&idxs)?);
             }
             let (Some(vertices), Some(indexes)) = (&self.vertices, &self.indexes) else {
                 return Err(Error::invalid_state("location-puck quad buffers were not initialized"));
@@ -162,10 +203,10 @@ impl QuadMeshes {
                 cull_face_mode: CullFaceMode::DISABLED,
                 draw_mode: DrawMode::Triangles,
                 vertex_bindings: &bindings,
-                vertex_count: corners.len(),
+                vertex_count: self.vertex_count,
                 instance_bindings: &[],
                 indexes,
-                ranges: &[DrawRange::indexes(6)],
+                ranges: &[DrawRange::indexes(self.index_count)],
                 textures: &[],
             })?;
             self.meshes[index] = Some(mesh);
@@ -380,14 +421,10 @@ impl LayerInstance for LocationPuckInstance {
                     ];
                     return polygons_intersect(&geometry, &screen_outline);
                 }
-                let [center, x, y] = ground.square(part);
-                let outline: Vec<[f64; 2]> = part
-                    .outline()
-                    .into_iter()
-                    .map(|[cx_u, cy_u]| [center[0] + cx_u * x[0] + cy_u * y[0], center[1] + cx_u * x[1] + cy_u * y[1]])
-                    .collect();
-                let screen = |point: [f64; 2]| {
-                    let s = to_screen(view, anchor.tile, point, anchor.height)?;
+                let outline = if view.info().is_globe { subdivide_ring(&part.outline(), 4) } else { part.outline() };
+                let screen = |unit_pt: [f64; 2]| {
+                    let tile_pt = ground.part_point(part, anchor.tile, unit_pt);
+                    let s = to_screen(view, anchor.tile, tile_pt, anchor.height)?;
                     Some(GlamVec2::new(s.x as f32, s.y as f32))
                 };
                 polygons_intersect(&geometry, &visible_outline(&outline, screen))
@@ -400,25 +437,67 @@ impl LayerInstance for LocationPuckInstance {
     }
 }
 
-fn visible_outline(ring: &[[f64; 2]], screen: impl Fn([f64; 2]) -> Option<GlamVec2>) -> Vec<GlamVec2> {
-    let lerp = |a: [f64; 2], b: [f64; 2], t: f64| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-    let mut outline = Vec::with_capacity(ring.len());
+fn subdivide_ring(ring: &[[f64; 2]], steps: usize) -> Vec<[f64; 2]> {
+    let mut out = Vec::with_capacity(ring.len() * steps);
     for (&a, &b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
-        let (shown_a, shown_b) = (screen(a), screen(b));
-        outline.extend(shown_a);
-        let ((Some(last), None) | (None, Some(last))) = (shown_a, shown_b) else {
-            continue;
-        };
-        let (from, to) = if shown_a.is_some() { (a, b) } else { (b, a) };
-        let (mut last, mut shown, mut hidden) = (last, 0.0, 1.0);
-        for _ in 0..16 {
-            let mid = f64::midpoint(shown, hidden);
-            match screen(lerp(from, to, mid)) {
-                Some(point) => (last, shown) = (point, mid),
-                None => hidden = mid,
-            }
+        for i in 0..steps {
+            let t = i as f64 / steps as f64;
+            out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
         }
-        outline.push(last);
+    }
+    out
+}
+
+fn bisect_horizon(
+    from: [f64; 2],
+    from_screen: GlamVec2,
+    to: [f64; 2],
+    screen: &impl Fn([f64; 2]) -> Option<GlamVec2>,
+) -> GlamVec2 {
+    let (mut last, mut shown, mut hidden) = (from_screen, 0.0, 1.0);
+    for _ in 0..16 {
+        let mid = f64::midpoint(shown, hidden);
+        match screen([from[0] + (to[0] - from[0]) * mid, from[1] + (to[1] - from[1]) * mid]) {
+            Some(point) => (last, shown) = (point, mid),
+            None => hidden = mid,
+        }
+    }
+    last
+}
+
+fn visible_outline(ring: &[[f64; 2]], screen: impl Fn([f64; 2]) -> Option<GlamVec2>) -> Vec<GlamVec2> {
+    if ring.is_empty() {
+        return Vec::new();
+    }
+    let shown: Vec<Option<GlamVec2>> = ring.iter().map(|&p| screen(p)).collect();
+    let sum = ring.iter().fold([0.0, 0.0], |[sx, sy], &[x, y]| [sx + x, sy + y]);
+    let centroid = [sum[0] / ring.len() as f64, sum[1] / ring.len() as f64];
+    let seed = screen(centroid).map(|po| (centroid, po)).or_else(|| {
+        let (vis_sum, count) = ring
+            .iter()
+            .zip(&shown)
+            .filter(|(_, s)| s.is_some())
+            .fold(([0.0, 0.0], 0usize), |([sx, sy], n), (&[x, y], _)| ([sx + x, sy + y], n + 1));
+        (count > 0).then(|| {
+            let mid = [vis_sum[0] / count as f64, vis_sum[1] / count as f64];
+            screen(mid).map(|po| (mid, po))
+        })?
+    });
+
+    let mut outline = Vec::with_capacity(ring.len());
+    for i in 0..ring.len() {
+        let j = (i + 1) % ring.len();
+        let (a, b) = (ring[i], ring[j]);
+        if let Some(pa) = shown[i] {
+            outline.push(pa);
+        } else if let Some((origin, po)) = seed {
+            outline.push(bisect_horizon(origin, po, a, &screen));
+        }
+        match (shown[i], shown[j]) {
+            (Some(pa), None) => outline.push(bisect_horizon(a, pa, b, &screen)),
+            (None, Some(pb)) => outline.push(bisect_horizon(b, pb, a, &screen)),
+            _ => {}
+        }
     }
     outline
 }

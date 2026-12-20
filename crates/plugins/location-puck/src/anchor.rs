@@ -19,6 +19,8 @@ pub(crate) struct Anchor {
     pub(crate) height: f64,
     /// The tile units that a logical pixel spans at the position.
     pub(crate) pixels_to_tile_units: f64,
+    /// The radians on the unit globe that a logical pixel spans in this tile.
+    pub(crate) globe_extrude_scale: f64,
     /// The tile-unit vector that a meter east spans at the position.
     pub(crate) east: [f64; 2],
     /// The tile-unit vector that a meter north spans at the position.
@@ -95,6 +97,7 @@ pub(crate) fn anchors(view: View<'_>, at: LatLng, height: impl Fn(TileId, [f64; 
                 point,
                 height: h,
                 pixels_to_tile_units: pixels_to_tile_units * view.map_aligned_scale_at(tile, point[0], point[1]),
+                globe_extrude_scale: if info.is_globe { f64::from(view.globe_extrude_scale(tile)) } else { 0.0 },
                 east,
                 north,
                 distance,

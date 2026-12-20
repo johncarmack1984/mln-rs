@@ -192,3 +192,77 @@ fn pitch_alignment_controls_billboard_vs_foreshortened_hit_bounds() {
     assert!(hits_puck(&mut ground_map, cx, cy), "map-aligned puck must hit at center");
     assert!(!hits_puck(&mut ground_map, cx, cy - 16.0), "foreshortened map-aligned puck must miss 16px above center");
 }
+
+#[test]
+fn globe_map_aligned_image_hit_testing_matches_rendered_northern_edge() {
+    let style = r##"{
+        "version": 8,
+        "center": [0, 60],
+        "zoom": 1,
+        "projection": {"type": "globe"},
+        "sources": {},
+        "layers": [
+            {"id": "bg", "type": "background", "paint": {"background-color": "#000000"}},
+            {
+                "id": "puck",
+                "type": "org.maplibre.location-puck",
+                "paint": {
+                    "puck-position": [0, 60],
+                    "puck-image": "big",
+                    "puck-image-pitch-alignment": "map"
+                }
+            }
+        ]
+    }"##;
+    let mut map = make_map(style);
+    map.set_style_image(solid_image("big", Size::new(128, 128), [255, 0, 0, 255])).unwrap();
+    let img = render_pixels(&mut map);
+    let cx = SIDE / 2;
+
+    // Find the northernmost rendered pixel of the map-aligned image along the center column.
+    let top_y = (0..SIDE / 2)
+        .find(|&y| pixel_at(&img, cx, y)[0] > 200)
+        .expect("map-aligned globe image should render above center");
+    // Query slightly inside the rendered northern edge; a Mercator outline falls ~18px short.
+    assert!(
+        hits_puck(&mut map, f64::from(cx), f64::from(top_y + 2)),
+        "hit-testing must match rendered northern edge at y={top_y}"
+    );
+    assert!(
+        !hits_puck(&mut map, f64::from(cx), f64::from(top_y.saturating_sub(4))),
+        "hit-testing must miss outside rendered northern edge at y={top_y}"
+    );
+
+    // Near the globe limb, the eastern edge is occluded behind the horizon;
+    // the visible anchor must still hit instead of being cut off by a chord.
+    let limb_style = r##"{
+        "version": 8,
+        "center": [0, 0],
+        "zoom": 0,
+        "projection": {"type": "globe"},
+        "sources": {},
+        "layers": [
+            {"id": "bg", "type": "background", "paint": {"background-color": "#000000"}},
+            {
+                "id": "puck",
+                "type": "org.maplibre.location-puck",
+                "paint": {
+                    "puck-position": [65, 0],
+                    "puck-image": "big",
+                    "puck-image-pitch-alignment": "map"
+                }
+            }
+        ]
+    }"##;
+    let mut limb_map = make_map(limb_style);
+    limb_map.set_style_image(solid_image("big", Size::new(128, 128), [255, 0, 0, 255])).unwrap();
+    let limb_img = render_pixels(&mut limb_map);
+    let cy = SIDE / 2;
+    let right_x = (SIDE / 2..SIDE)
+        .rfind(|&x| pixel_at(&limb_img, x, cy)[0] > 200)
+        .expect("limb map-aligned globe image should render east of center");
+    assert!(
+        hits_puck(&mut limb_map, f64::from(right_x.saturating_sub(2)), f64::from(cy)),
+        "hit-testing must cover visible limb pixels near x={right_x}"
+    );
+}

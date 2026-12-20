@@ -5,6 +5,9 @@ pub(crate) const VERTEX: &str = r"
 // How much of a shape's quad lies past its unit square, where its edge
 // fades out.
 const highp float PUCK_MARGIN = 1.15;
+#ifdef PROJECTION_GLOBE
+const highp float PUCK_GRID_HALF = 8.0;
+#endif
 
 // Where the fragment is in the shape's unit square.
 MLN_LOC(0) out highp vec2 v_point;
@@ -17,7 +20,11 @@ MLN_LOC(4) flat out highp float v_visibility;
 #endif
 
 void main() {
+#ifdef PROJECTION_GLOBE
+    highp vec2 point = vec2(a_pos) * (PUCK_MARGIN / PUCK_GRID_HALF);
+#else
     highp vec2 point = vec2(a_pos) * PUCK_MARGIN;
+#endif
     // Over terrain, every part stands on the ground under the anchor.
 #ifdef TERRAIN
     highp float height = MLN_ELEM(drawableVector).ground.z;
@@ -32,7 +39,24 @@ void main() {
         gl_Position = pos;
     } else {
         highp vec2 ground = MLN_ELEM(drawableVector).center + MLN_ELEM(drawableVector).axis_x * point.x + MLN_ELEM(drawableVector).axis_y * point.y;
+#ifdef PROJECTION_GLOBE
+        highp vec3 center_offset = projectToSphere(MLN_ELEM(drawableVector).center + MLN_PROJECTION.translate, vec2(0.0, 0.0));
+        highp vec3 unit_center = MLN_PROJECTION.anchor.xyz + center_offset;
+        highp vec3 raw_east = vec3(unit_center.z, 0.0, -unit_center.x);
+        highp float east_len = length(raw_east);
+        highp vec3 axis_east = east_len > 1e-6 ? raw_east / max(east_len, 1e-6) : vec3(1.0, 0.0, 0.0);
+        highp vec3 axis_south = normalize(cross(axis_east, unit_center));
+        highp vec4 globe_axes = MLN_ELEM(drawableVector).globe_axes;
+        highp vec2 ang = globe_axes.xy * point.x + globe_axes.zw * point.y;
+        highp vec3 tangent = axis_east * ang.x + axis_south * ang.y;
+        highp float theta = length(ang);
+        highp vec2 sv = globeSinVersin(theta);
+        highp float sinc = theta > 1e-6 ? sv.x / max(theta, 1e-6) : 1.0;
+        highp vec3 sphere_offset = center_offset + tangent * sinc - unit_center * sv.y;
+        gl_Position = interpolateProjection(ground, sphere_offset, height);
+#else
         gl_Position = projectTileWithElevation(ground, height);
+#endif
     }
     v_point = point;
     v_style = MLN_ELEM(drawableVector).style;

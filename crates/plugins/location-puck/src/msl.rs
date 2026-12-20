@@ -5,6 +5,9 @@ pub(crate) const SOURCE: &str = r"
 // How much of a shape's quad lies past its unit square, where its edge
 // fades out.
 constant float PUCK_MARGIN = 1.15;
+#if defined(PROJECTION_GLOBE)
+constant float PUCK_GRID_HALF = 8.0;
+#endif
 
 struct FragmentStage {
     float4 position [[position, invariant]];
@@ -23,7 +26,11 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
     device const PartDraw& drawable = drawableVector[uboIndex];
     device const ProjectionUBO& projection = projectionVector[uboIndex];
 
+#if defined(PROJECTION_GLOBE)
+    const float2 point = float2(vertx.pos) * (PUCK_MARGIN / PUCK_GRID_HALF);
+#else
     const float2 point = float2(vertx.pos) * PUCK_MARGIN;
+#endif
     // Over terrain, every part stands on the ground under the anchor.
 #if defined(TERRAIN)
     const float height = drawable.ground.z;
@@ -38,7 +45,24 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
         position.xy += (drawable.axis_x * point.x + drawable.axis_y * point.y) * position.w;
     } else {
         const float2 ground = drawable.center + drawable.axis_x * point.x + drawable.axis_y * point.y;
+#if defined(PROJECTION_GLOBE)
+        const float3 center_offset = projectToSphere(drawable.center + projection.translate, float2(0.0, 0.0), projection);
+        const float3 unit_center = projection.anchor.xyz + center_offset;
+        const float3 raw_east = float3(unit_center.z, 0.0, -unit_center.x);
+        const float east_len = length(raw_east);
+        const float3 axis_east = east_len > 1e-6 ? raw_east / max(east_len, 1e-6) : float3(1.0, 0.0, 0.0);
+        const float3 axis_south = normalize(cross(axis_east, unit_center));
+        const float4 globe_axes = drawable.globe_axes;
+        const float2 ang = globe_axes.xy * point.x + globe_axes.zw * point.y;
+        const float3 tangent = axis_east * ang.x + axis_south * ang.y;
+        const float theta = length(ang);
+        const float2 sv = globeSinVersin(theta);
+        const float sinc = theta > 1e-6 ? sv.x / max(theta, 1e-6) : 1.0;
+        const float3 sphere_offset = center_offset + tangent * sinc - unit_center * sv.y;
+        position = interpolateProjection(ground, sphere_offset, height, projection);
+#else
         position = projectTileWithElevation(ground, height, projection);
+#endif
     }
     return {
         .position = position,

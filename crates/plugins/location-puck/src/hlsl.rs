@@ -16,13 +16,20 @@ struct Varyings {
 // How much of a shape's quad lies past its unit square, where its edge
 // fades out.
 static const float PUCK_MARGIN = 1.15;
+#ifdef PROJECTION_GLOBE
+static const float PUCK_GRID_HALF = 8.0;
+#endif
 
 // Where the fragment is in the shape's unit square.
 
 
 Varyings main(VertexInput input) {
     Varyings output = (Varyings)0;
+#ifdef PROJECTION_GLOBE
+    float2 local_pos = float2(input.a_pos) * (PUCK_MARGIN / PUCK_GRID_HALF);
+#else
     float2 local_pos = float2(input.a_pos) * PUCK_MARGIN;
+#endif
     // Over terrain, every part stands on the ground under the anchor.
 #ifdef TERRAIN
     float height = drawableVector[ubo_index].ground.z;
@@ -37,7 +44,24 @@ Varyings main(VertexInput input) {
         output.position = pos;
     } else {
         float2 ground = drawableVector[ubo_index].center + drawableVector[ubo_index].axis_x * local_pos.x + drawableVector[ubo_index].axis_y * local_pos.y;
+#ifdef PROJECTION_GLOBE
+        float3 center_offset = projectToSphere(drawableVector[ubo_index].center + MLN_PROJECTION.translate, float2(0.0, 0.0));
+        float3 unit_center = MLN_PROJECTION.anchor.xyz + center_offset;
+        float3 raw_east = float3(unit_center.z, 0.0, -unit_center.x);
+        float east_len = length(raw_east);
+        float3 axis_east = east_len > 1e-6 ? raw_east / max(east_len, 1e-6) : float3(1.0, 0.0, 0.0);
+        float3 axis_south = normalize(cross(axis_east, unit_center));
+        float4 globe_axes = drawableVector[ubo_index].globe_axes;
+        float2 ang = globe_axes.xy * local_pos.x + globe_axes.zw * local_pos.y;
+        float3 tangent = axis_east * ang.x + axis_south * ang.y;
+        float theta = length(ang);
+        float2 sv = globeSinVersin(theta);
+        float sinc = theta > 1e-6 ? sv.x / max(theta, 1e-6) : 1.0;
+        float3 sphere_offset = center_offset + tangent * sinc - unit_center * sv.y;
+        output.position = interpolateProjection(ground, sphere_offset, height);
+#else
         output.position = projectTileWithElevation(ground, height);
+#endif
     }
     output.local_pos = local_pos;
     output.style = drawableVector[ubo_index].style;

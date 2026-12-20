@@ -317,12 +317,20 @@ pub(crate) fn parts_from_values(paint: &PaintValues, images: ImageInputs) -> Vec
         .collect()
 }
 
+/// Tile extent matching `anchor.rs`.
+const EXTENT: f64 = 8192.0;
+
+/// Mean Earth radius in meters, matching the globe projection's unit sphere.
+const GLOBE_RADIUS_M: f64 = 6_371_008.8;
+
 /// The ground and viewport frame around an anchor of a layer's position, as a
 /// view sees it.
 pub(crate) struct Ground {
+    is_globe: bool,
     point: [f64; 2],
     height: f64,
     pixel: f64,
+    globe_pixel: f64,
     screen_scale: f64,
     east: [f64; 2],
     north: [f64; 2],
@@ -340,15 +348,18 @@ impl Ground {
         let scale = 1.0 - compensation + farther * compensation;
         let screen_scale = if farther > 0.0 && farther.is_finite() { scale / farther } else { 1.0 };
         let pixel = scale * anchor.pixels_to_tile_units;
+        let globe_pixel = scale * anchor.globe_extrude_scale;
 
         let up = (-info.angle_rad).sin_cos();
         let tilt_disp = f64::from(evaluated.paint_f32(SLOT_TILT_DISPLACEMENT).unwrap_or(0.0).max(0.0));
         let lift = info.pitch_rad * tilt_disp * farther * pixel;
         let bearing_deg = f64::from(evaluated.paint_rotation_degrees(SLOT_BEARING).unwrap_or(0.0));
         Self {
+            is_globe: info.is_globe,
             point: anchor.point,
             height: anchor.height,
             pixel,
+            globe_pixel,
             screen_scale,
             east: anchor.east,
             north: anchor.north,
@@ -405,14 +416,89 @@ impl Ground {
         }
     }
 
+    /// Angular tangent axes `[east_x, south_x, east_y, south_y]` in radians on
+    /// the unit globe for the part's unit square.
+    fn globe_axes_f64(&self, part: &Part) -> [f64; 4] {
+        let (rx, ry, sin, cos) = match part.extent {
+            Extent::Meters(r) => {
+                let rad = f64::from(r) / GLOBE_RADIUS_M;
+                (rad, rad, 0.0, 1.0)
+            }
+            Extent::Pixels([hw, hh]) => {
+                let rx = f64::from(hw) * self.globe_pixel;
+                let ry = f64::from(hh) * self.globe_pixel;
+                let (sin, cos) = match part.orientation {
+                    Orientation::ScreenUp => self.up,
+                    Orientation::Bearing => self.heading,
+                    Orientation::Fixed | Orientation::Billboard => (0.0, 1.0),
+                };
+                (rx, ry, sin, cos)
+            }
+        };
+        [cos * rx, sin * rx, -sin * ry, cos * ry]
+    }
+
+    fn globe_axes(&self, part: &Part) -> [f32; 4] {
+        self.globe_axes_f64(part).map(|v| v as f32)
+    }
+
+    /// Maps a unit-square coordinate `[u, v]` of `part` into `tile`'s units,
+    /// using the geodesic exponential map on the globe so hit queries match the
+    /// vertex shaders.
+    pub(crate) fn part_point(&self, part: &Part, tile: mln_plugin::TileId, [u, v]: [f64; 2]) -> [f64; 2] {
+        if !self.is_globe {
+            let [center, x, y] = self.square(part);
+            return [center[0] + u * x[0] + v * y[0], center[1] + u * x[1] + v * y[1]];
+        }
+        let center = self.center(part.place);
+        let tiles = f64::from(1u32 << tile.canonical_z);
+        let mx = (f64::from(tile.canonical_x) + center[0] / EXTENT) / tiles;
+        let my = (f64::from(tile.canonical_y) + center[1] / EXTENT) / tiles;
+        let lng = mx * std::f64::consts::TAU - std::f64::consts::PI;
+        let t = (std::f64::consts::PI - my * std::f64::consts::TAU).exp();
+        let t2 = t * t;
+        let sin_lat = (t2 - 1.0) / (t2 + 1.0);
+        let cos_lat = (2.0 * t) / (t2 + 1.0);
+        let (sin_lng, cos_lng) = lng.sin_cos();
+        let unit_center = [sin_lng * cos_lat, sin_lat, cos_lng * cos_lat];
+
+        let raw_east = [unit_center[2], 0.0, -unit_center[0]];
+        let east_len = raw_east[0].hypot(raw_east[2]);
+        let axis_east =
+            if east_len > 1e-6 { [raw_east[0] / east_len, 0.0, raw_east[2] / east_len] } else { [1.0, 0.0, 0.0] };
+        let axis_south = [
+            axis_east[1] * unit_center[2] - axis_east[2] * unit_center[1],
+            axis_east[2] * unit_center[0] - axis_east[0] * unit_center[2],
+            axis_east[0] * unit_center[1] - axis_east[1] * unit_center[0],
+        ];
+
+        let [gx_e, gx_s, gy_e, gy_s] = self.globe_axes_f64(part);
+        let ang_e = gx_e * u + gy_e * v;
+        let ang_s = gx_s * u + gy_s * v;
+        let theta = ang_e.hypot(ang_s);
+        let (sinc, cos_t) = if theta > 1e-9 { (theta.sin() / theta, theta.cos()) } else { (1.0, 1.0) };
+        let px = unit_center[0] * cos_t + (axis_east[0] * ang_e + axis_south[0] * ang_s) * sinc;
+        let py = (unit_center[1] * cos_t + (axis_east[1] * ang_e + axis_south[1] * ang_s) * sinc)
+            .clamp(-1.0 + 1e-12, 1.0 - 1e-12);
+        let pz = unit_center[2] * cos_t + (axis_east[2] * ang_e + axis_south[2] * ang_s) * sinc;
+
+        let raw_mx = px.atan2(pz) / std::f64::consts::TAU + 0.5;
+        let out_mx = mx + (raw_mx - mx + 0.5).rem_euclid(1.0) - 0.5;
+        let out_my = 0.5 - ((1.0 + py) / (1.0 - py)).ln() / (2.0 * std::f64::consts::TAU);
+        [
+            (out_mx * tiles - f64::from(tile.canonical_x)) * EXTENT,
+            (out_my * tiles - f64::from(tile.canonical_y)) * EXTENT,
+        ]
+    }
+
     pub(crate) fn draw(&self, part: &Part, pixel_ratio: f32, pixels_to_gl_units: [f32; 2]) -> PartDraw {
-        let (center, axis_x, axis_y, billboard) = if part.orientation == Orientation::Billboard {
+        let (center, axis_x, axis_y, globe_axes, billboard) = if part.orientation == Orientation::Billboard {
             let center = self.center(part.place).map(|c| c as f32);
             let [hw, hh] = self.billboard_half_px(part);
-            (center, [hw as f32 * pixels_to_gl_units[0], 0.0], [0.0, hh as f32 * pixels_to_gl_units[1]], 1.0)
+            (center, [hw as f32 * pixels_to_gl_units[0], 0.0], [0.0, hh as f32 * pixels_to_gl_units[1]], [0.0; 4], 1.0)
         } else {
             let [center, axis_x, axis_y] = self.square(part).map(|v| v.map(|c| c as f32));
-            (center, axis_x, axis_y, 0.0)
+            (center, axis_x, axis_y, self.globe_axes(part), 0.0)
         };
         let (border_width, share) = match part.border_width {
             Border::Pixels(w) => (w * pixel_ratio, 0.0),
@@ -424,6 +510,7 @@ impl Ground {
             fill: part.fill.to_premultiplied(),
             border: part.border.to_premultiplied(),
             ground: [x, y, self.height as f32, billboard],
+            globe_axes,
             center,
             axis_x,
             axis_y,

@@ -20,7 +20,11 @@ fn main(in: VertexInput) -> VertexOutput {
     let drawable = drawableVector[globalIndex.value];
     let projection = projectionVector[globalIndex.value];
 
+#ifdef PROJECTION_GLOBE
+    let point = vec2<f32>(f32(in.pos.x), f32(in.pos.y)) * (PUCK_MARGIN / PUCK_GRID_HALF);
+#else
     let point = vec2<f32>(f32(in.pos.x), f32(in.pos.y)) * PUCK_MARGIN;
+#endif
     // Over terrain, every part stands on the ground under the anchor.
 #ifdef TERRAIN
     let height = drawable.ground.z;
@@ -36,7 +40,23 @@ fn main(in: VertexInput) -> VertexOutput {
         out.position = pos;
     } else {
         let ground = drawable.center + drawable.axis_x * point.x + drawable.axis_y * point.y;
+#ifdef PROJECTION_GLOBE
+        let center_offset = projectToSphere(drawable.center + projection.translate, vec2<f32>(0.0, 0.0), projection);
+        let unit_center = projection.anchor.xyz + center_offset;
+        let raw_east = vec3<f32>(unit_center.z, 0.0, -unit_center.x);
+        let east_len = length(raw_east);
+        let axis_east = select(vec3<f32>(1.0, 0.0, 0.0), raw_east / max(east_len, 1e-6), east_len > 1e-6);
+        let axis_south = normalize(cross(axis_east, unit_center));
+        let ang = drawable.globe_axes.xy * point.x + drawable.globe_axes.zw * point.y;
+        let tangent = axis_east * ang.x + axis_south * ang.y;
+        let theta = length(ang);
+        let sv = globeSinVersin(theta);
+        let sinc = select(1.0, sv.x / max(theta, 1e-6), theta > 1e-6);
+        let sphere_offset = center_offset + tangent * sinc - unit_center * sv.y;
+        out.position = interpolateProjection(ground, sphere_offset, height, projection);
+#else
         out.position = projectTileWithElevation(ground, height, projection);
+#endif
     }
     out.point = point;
     out.style = drawable.style;
@@ -144,4 +164,7 @@ pub(crate) const PRELUDE: &str = r"
 // How much of a shape's quad lies past its unit square, where its edge
 // fades out.
 const PUCK_MARGIN: f32 = 1.15;
+#ifdef PROJECTION_GLOBE
+const PUCK_GRID_HALF: f32 = 8.0;
+#endif
 ";
