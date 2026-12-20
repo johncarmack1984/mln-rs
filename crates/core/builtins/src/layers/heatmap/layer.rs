@@ -16,8 +16,7 @@ use mln_engine::geo::intersection_tests::{
 };
 use mln_engine::layer::{
     Bucket, BucketGeometry, EvaluateCx, EvaluatedLayer, Evaluation, Features, FrameTile, GroundDepth, Hit, Layer,
-    LayerValues, OnTerrain, PrepareCx, QueryRegion, ShadersCx, TileCx, TileData, TileMask, Upload, bucket_indexes,
-    bucket_vertices,
+    LayerValues, OnTerrain, PrepareCx, QueryRegion, ShadersCx, TileCx, TileData, TileMask, Upload, bucket_vertices,
 };
 use mln_engine::tile::OverscaledTileID;
 use mln_gfx::gfx_types::AttributeDataType;
@@ -520,8 +519,8 @@ impl RenderHeatmapLayer {
             return Some(draws);
         }
         let binders = bucket.paint_property_binders.get(&values.style.id)?;
-        let (vertices, indexes) =
-            (bucket_vertices(geometry, &bucket.vertices)?, bucket_indexes(geometry, &bucket.triangles)?);
+        let vertices = bucket_vertices(geometry, &bucket.vertices)?;
+        let indexes = res.quad_indexes();
         let paint = binders.bind_paint(res, geometry, &values.evaluated.paint);
         let shader = res.shader_key(&programs::HEATMAP, paint.uniforms, projection);
         let mesh = res.mesh(MeshDesc {

@@ -64,28 +64,43 @@ impl SegmentBase {
 /// indices.
 pub(crate) const MAX_SEGMENT_VERTICES: usize = u16::MAX as usize;
 
-/// Adds the quads that circles and heatmap points are drawn as, one for
-/// each of `points`, and indexes their triangles into segments of
-/// `sort_key` ([`Indexed::add_keyed`]). `vertex` makes each corner from the
-/// point doubled, with the corner's right and top sides in the low bits.
 /// `coordinate` doubled, for a vertex that keeps a flag in its low bit,
 /// from the nearest tile coordinate that this holds, -16384 to 16383.
 pub(crate) fn doubled(coordinate: i16) -> i16 {
     coordinate.clamp(i16::MIN / 2, i16::MAX / 2) * 2
 }
 
+/// Adds the quads that circles and heatmap points are drawn as, one for
+/// each of `points`, into `vertices` and `segments` of `sort_key` for the
+/// shared quad indexes ([`mln_engine::draw::Resources::quad_indexes`]).
+/// `vertex` makes each corner from the point doubled, with the corner's
+/// right and bottom sides in the low bits, ordered `[TL, TR, BL, BR]` to
+/// match `RenderStaticData::quad_indices()` (`[0, 2, 1, 1, 2, 3]`).
 pub(crate) fn add_point_quads<V: Copy>(
     vertices: &mut Vec<V>,
-    triangles: &mut Indexed<'_>,
+    segments: &mut Vec<SegmentBase>,
     sort_key: f32,
     points: impl IntoIterator<Item = Point<i16>>,
     vertex: impl Fn([i16; 2]) -> V,
 ) {
+    // Matches `RenderStaticData::quads_indices()`, which holds `u16::MAX / 4` quads.
+    const MAX_QUAD_SEGMENT_VERTICES: usize = (MAX_SEGMENT_VERTICES / 4) * 4;
     for p in points {
         let (x, y) = (doubled(p.x), doubled(p.y));
         let first = vertices.len();
-        vertices.extend([[x, y], [x | 1, y], [x | 1, y | 1], [x, y | 1]].map(&vertex));
-        triangles.add_keyed(vertices, first, sort_key, [[0, 1, 2], [0, 3, 2]]);
+        vertices.extend([[x, y], [x | 1, y], [x, y | 1], [x | 1, y | 1]].map(&vertex));
+        let segment = match segments.last_mut() {
+            Some(last)
+                if last.vertex_offset + last.vertex_length == first
+                    && last.vertex_length + 4 <= MAX_QUAD_SEGMENT_VERTICES
+                    && last.sort_key.total_cmp(&sort_key).is_eq() =>
+            {
+                last
+            }
+            _ => segments.push_mut(SegmentBase { sort_key, ..SegmentBase::new(first, 0) }),
+        };
+        segment.vertex_length += 4;
+        segment.index_length += 6;
     }
 }
 
@@ -370,5 +385,37 @@ mod tests {
         let ring: Vec<[u32; 2]> = (0..100_000).map(|i| [i, (i + 1) % 100_000]).collect();
         let expected = add_mesh(&mut vertices, &mut indexed, 100_000, &ring);
         assert_eq!(drawn::<2>(&vertices, &indexes, &segments), expected);
+    }
+
+    #[test]
+    fn point_quads_match_shared_quad_indexes_and_split_by_limit_and_sort_key() {
+        let mut vertices = Vec::new();
+        let mut segments = Vec::new();
+        let max_quads = MAX_SEGMENT_VERTICES / 4;
+        add_point_quads(&mut vertices, &mut segments, 1.0, (0..max_quads + 2).map(|_| Point::new(10, 20)), |a1| a1);
+        add_point_quads(&mut vertices, &mut segments, 2.0, [Point::new(30, 40)], |a1| a1);
+
+        // Corner order is [TL, TR, BL, BR] so shared quad indices [0, 2, 1, 1, 2, 3]
+        // cover the full quad without overlap.
+        assert_eq!(&vertices[0..4], &[[20, 40], [21, 40], [20, 41], [21, 41]]);
+        assert_eq!(segments.len(), 3);
+        assert_eq!(
+            (segments[0].vertex_offset, segments[0].vertex_length, segments[0].index_offset, segments[0].index_length),
+            (0, max_quads * 4, 0, max_quads * 6)
+        );
+        assert_eq!(
+            (segments[1].vertex_offset, segments[1].vertex_length, segments[1].index_offset, segments[1].index_length),
+            (max_quads * 4, 8, 0, 12)
+        );
+        assert_eq!(
+            (
+                segments[2].vertex_offset,
+                segments[2].vertex_length,
+                segments[2].index_offset,
+                segments[2].index_length,
+                segments[2].sort_key
+            ),
+            (max_quads * 4 + 8, 4, 0, 6, 2.0)
+        );
     }
 }

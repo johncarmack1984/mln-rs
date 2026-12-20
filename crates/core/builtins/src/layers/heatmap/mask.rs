@@ -10,7 +10,7 @@ use mln_style::feature::GeometryCoordinate as Point;
 use super::bucket::{HeatmapBinders, HeatmapBucket, HeatmapLayoutVertex};
 use super::shape::{Shape, ShapeBucket};
 use crate::layers::clip_lines::clip_to_box;
-use crate::layers::segments::{Indexed, add_point_quads};
+use crate::layers::segments::add_point_quads;
 
 /// The paint of the original vertices or instances at the given indexes,
 /// in the order the pieces use them.
@@ -71,15 +71,16 @@ impl HeatmapBucket {
             .collect();
         if let Some(binders) = self.paint_property_binders.get(layer) {
             let mut indexes = Vec::new();
-            let points = self.centers.iter().step_by(4).enumerate().filter_map(|(i, &[x, y])| {
+            let points = self.centers.iter().enumerate().filter_map(|(i, &[x, y])| {
                 if !bounds.iter().any(|&[l, t, r, b]| (l..r).contains(&x) && (t..b).contains(&y)) {
                     return None;
                 }
                 indexes.extend(i * 4..i * 4 + 4);
                 Some(Point::new(x, y))
             });
-            let mut triangles = Indexed { indexes: result.triangles.get_mut(), segments: &mut result.segments };
-            add_point_quads(result.vertices.get_mut(), &mut triangles, 0.0, points, |a1| HeatmapLayoutVertex { a1 });
+            add_point_quads(result.vertices.get_mut(), &mut result.segments, 0.0, points, |a1| HeatmapLayoutVertex {
+                a1,
+            });
             result.paint_property_binders = paint(layer, binders, &indexes)?;
         }
         for shape in &self.shapes {

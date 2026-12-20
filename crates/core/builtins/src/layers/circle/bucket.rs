@@ -36,11 +36,10 @@ mln_engine::vertex_attributes!(CircleLayoutVertex { a1 => "pos": Short2 });
 #[derive(Clone, Default, mln_wire::Wire)]
 pub(crate) struct CircleBucket {
     pub(crate) vertices: GeometryVec<CircleLayoutVertex>,
-    /// The center of each vertex's point, which the upload keeps before the
-    /// vertices move: where the heights of the ground under them are.
+    /// The center of each point (one per 4-vertex quad), which the upload keeps
+    /// before the vertices move: where the heights of the ground under them are.
     #[wire(skip)]
     pub(crate) centers: Vec<[i16; 2]>,
-    pub(crate) triangles: GeometryVec<u16>,
     /// In `circle-sort-key` order, each of the circles of one key, which a
     /// frame orders across its tiles.
     pub(crate) segments: Vec<SegmentBase>,
@@ -88,7 +87,7 @@ impl Bucket for CircleBucket {
     fn upload(&mut self, up: &mut Upload<'_>) {
         if up.caps().is_some() {
             if !self.vertices.is_moved() {
-                self.centers = self.vertices.data().iter().map(|vertex| point_center(vertex.a1)).collect();
+                self.centers = self.vertices.data().iter().step_by(4).map(|vertex| point_center(vertex.a1)).collect();
             }
             for (layer_id, binders) in self.paint_property_binders.iter_mut() {
                 let buffer = &binders.interleaved_vertex_buffer;
@@ -104,7 +103,6 @@ impl Bucket for CircleBucket {
             }
         }
         up.vec(&mut self.vertices);
-        up.indexes(&mut self.triangles);
         up.binders(&mut self.paint_property_binders);
     }
 }

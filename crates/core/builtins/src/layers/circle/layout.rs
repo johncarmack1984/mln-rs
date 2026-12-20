@@ -12,7 +12,7 @@ use mln_style::geometry::Point;
 use mln_style::layers::Circle;
 
 use crate::layers::circle::bucket::{CircleBucket, CircleLayoutVertex};
-use crate::layers::segments::{Indexed, add_point_quads};
+use crate::layers::segments::add_point_quads;
 use crate::layers::sort_by_sort_key;
 
 /// A feature the filter accepted, by index (see the file comment).
@@ -83,10 +83,9 @@ impl Layout<Circle> for CircleLayout {
             let in_tile =
                 |p: &&Point<i16>| (0..EXTENT).contains(&i32::from(p.x)) && (0..EXTENT).contains(&i32::from(p.y));
             let points = geometry.iter().flatten().filter(|p| mode == MapMode::Tile || in_tile(p)).copied();
-            let mut triangles = Indexed { indexes: bucket.triangles.get_mut(), segments: &mut bucket.segments };
             let sort_key = circle_feature.sort_key;
-            add_point_quads(bucket.vertices.get_mut(), &mut triangles, sort_key, points, |a1| CircleLayoutVertex {
-                a1,
+            add_point_quads(bucket.vertices.get_mut(), &mut bucket.segments, sort_key, points, |a1| {
+                CircleLayoutVertex { a1 }
             });
             cx.populate(&mut bucket.paint_property_binders, i, &feature, bucket.vertices.len(), None, None);
 

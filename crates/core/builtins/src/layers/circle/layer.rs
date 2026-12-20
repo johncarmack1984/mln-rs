@@ -6,7 +6,7 @@ use mln_engine::draw::{
 use mln_engine::layer::binders::PaintBinders as _;
 use mln_engine::layer::{
     EvaluateCx, EvaluatedLayer, Evaluation, Features, FrameTile, GroundDepth, Hit, Layer, LayerValues, OnTerrain,
-    PrepareCx, QueryRegion, ShadersCx, TileCx, TileData, bucket_indexes, bucket_vertices,
+    PrepareCx, QueryRegion, ShadersCx, TileCx, TileData, bucket_vertices,
 };
 use mln_engine::tile::OverscaledTileID;
 use mln_gfx::shaders::bindings::TextureSlot;
@@ -224,9 +224,9 @@ impl Layer for RenderCircleLayer {
         if bucket.vertices.is_empty() {
             return None;
         }
-        let (vertices, indexes) =
-            (bucket_vertices(geometry, &bucket.vertices)?, bucket_indexes(geometry, &bucket.triangles)?);
+        let vertices = bucket_vertices(geometry, &bucket.vertices)?;
         let res = &mut cx.res;
+        let indexes = res.quad_indexes();
         let paint = binders.bind_paint(res, geometry, &cx.values.evaluated.paint);
         let vertex_count = if bucket.segments.is_empty() { 0 } else { bucket.vertices.len() };
         let shader = res.shader_key(&programs::CIRCLE, paint.uniforms, cx.base.projection_variant);

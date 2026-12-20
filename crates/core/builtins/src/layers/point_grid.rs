@@ -194,7 +194,8 @@ impl PointDraw {
     }
 
     /// Over `ground`, samples the ground height under each point's center in
-    /// `tile` and binds it to the quad mesh and, if built, the grid mesh.
+    /// `tile` (`centers` has one entry per point) and binds it to the quad mesh
+    /// and, if built, the grid mesh.
     pub(crate) fn stand(
         &mut self,
         res: &mut Resources<'_>,
@@ -206,13 +207,12 @@ impl PointDraw {
         let Some(ground) = ground.filter(|ground| !self.heights.is_valid_for(ground, tile)) else {
             return;
         };
-        let bounds = point_bounds(centers.iter().step_by(4).copied());
+        let bounds = point_bounds(centers.iter().copied());
         let tile_ground = ground.tile(tile);
-        let mut heights = Vec::with_capacity(centers.len());
-        for chunk in centers.chunks(4) {
-            let [x, y] = chunk[0];
+        let mut heights = Vec::with_capacity(centers.len() * 4);
+        for &[x, y] in centers {
             let height = tile_ground.height(glam::Vec2::new(f32::from(x), f32::from(y)));
-            heights.extend(std::iter::repeat_n(height, chunk.len()));
+            heights.extend([height; 4]);
         }
         if let Some(buffer) = self.heights.write_for(res, ground, tile, bounds, &heights) {
             let binding = height_binding(&buffer, name);
