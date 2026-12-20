@@ -1,16 +1,19 @@
 //! The platform's own frames for the GPU, drawn in place by the backend the
-//! session renders with, or refused by one that doesn't import them.
+//! session renders with, or refused by one that doesn't import them; and the
+//! platform's player drawing a video through the map.
 
 #[cfg(target_os = "android")]
 mod android;
 
 use std::sync::{Arc, mpsc};
 
+use mln_engine::storage::response::Reason;
+use mln_engine::storage::{ResourceError, Response};
 use mln_engine::video::{FrameSink, OpenRequest, VideoFrame, VideoPlayer, VideoPlayers};
 use mln_style::bitmap::PremultipliedImage;
 use parking_lot::Mutex;
 
-use super::{Player, QUARTERS, quarter_colors, rgba_frame, video_map};
+use super::{Player, QUARTERS, StillMap, quarter_colors, rgba_frame, serve, video_map, video_style};
 
 /// Hands the video its frame for the GPU, once, and keeps its sink. Once the
 /// renderer refuses the frame, sends the same quarters in memory, as a
@@ -62,6 +65,48 @@ fn shows_quarters(image: &PremultipliedImage, expected: [[u8; 3]; 4], tolerance:
     quarter_colors(image).iter().zip(expected).all(|(actual, expected)| {
         actual[3] == 255 && actual.iter().zip(expected).all(|(a, e)| a.abs_diff(e) <= tolerance)
     })
+}
+
+/// A second of 64x48 H.264 at 30 frames a second, BT.601 limited range,
+/// whose quarters are red, green, blue and white for its first half and
+/// their opposites for its second, which Android's decoder plays.
+const VIDEO: &str = "video/quarters-android.mp4";
+const FIRST_HALF: [[u8; 3]; 4] = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 255]];
+const SECOND_HALF: [[u8; 3]; 4] = [[0, 255, 255], [255, 0, 255], [255, 255, 0], [0, 0, 0]];
+
+#[test]
+fn the_platform_player_draws_a_video() {
+    // The map's options play videos with the platform's players.
+    let map = StillMap::new(None);
+    let video = std::fs::read(
+        std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("testdata").join(VIDEO),
+    )
+    .unwrap();
+    serve(&map.runtime, move |resource| match resource.data_range {
+        Some((first, last)) => Response {
+            body: mln_engine::storage::ResponseBody::Data(Arc::new(
+                video.iter().copied().skip(first as usize).take((last - first + 1) as usize).collect(),
+            )),
+            total_size: Some(video.len() as u64),
+            ..Response::default()
+        },
+        None => Response {
+            body: mln_engine::storage::ResponseBody::Error(Box::new(ResourceError::new(
+                Reason::NotFound,
+                "no such resource",
+            ))),
+            ..Response::default()
+        },
+    });
+    map.load_json(&video_style(r#"["fixture://video.mp4"]"#));
+    // A still image waits for a frame that the renderer draws: from memory
+    // when it refuses the player's first frames.
+    let image = map.render();
+    assert!(
+        shows_quarters(&image, FIRST_HALF, 24) || shows_quarters(&image, SECOND_HALF, 24),
+        "the video didn't draw: {:?}",
+        quarter_colors(&image)
+    );
 }
 
 /// The color that the quarters of a frame of the platform's buffers draw

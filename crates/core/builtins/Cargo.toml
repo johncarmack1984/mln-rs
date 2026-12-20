@@ -96,9 +96,9 @@ windows = { workspace = true, features = [
 # For the code that windows' #[implement] generates.
 windows-core.workspace = true
 
-# The players of video sources (`sources::video`). GStreamer, on Linux and
-# the BSDs, loaded at run time.
-[target.'cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android"), not(target_env = "ohos"), not(target_family = "wasm")))'.dependencies]
+# The players of video sources (`sources::video`). GStreamer on Linux and the
+# BSDs, and the NDK's media API on Android, loaded at run time.
+[target.'cfg(all(unix, not(target_vendor = "apple"), not(target_env = "ohos"), not(target_family = "wasm")))'.dependencies]
 libloading.workspace = true
 
 [dev-dependencies]

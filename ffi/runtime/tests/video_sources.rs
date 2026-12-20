@@ -28,7 +28,7 @@ use crate::support::{TestRuntime, map_with, offscreen, pixel, runtime, send, wai
 struct StillMap {
     map: mln_runtime::Map,
     #[cfg_attr(
-        not(all(target_os = "linux", not(target_env = "ohos"))),
+        not(any(all(target_os = "linux", not(target_env = "ohos")), target_os = "android")),
         expect(dead_code, reason = "keeps the test runtime alive")
     )]
     runtime: TestRuntime,
@@ -83,6 +83,22 @@ impl Drop for StillMap {
             wait(|r| self.map.dispose(r));
         }
     }
+}
+
+#[cfg(target_os = "android")]
+fn serve(
+    runtime: &mln_runtime::Runtime,
+    answer: impl Fn(&mln_engine::storage::Resource) -> mln_engine::storage::Response + Send + Sync + 'static,
+) {
+    wait(|r| {
+        runtime.set_resource_provider(
+            move |request: mln_runtime::ResourceRequest| {
+                let response = answer(request.resource());
+                let _ = request.respond(response);
+            },
+            r,
+        )
+    });
 }
 
 /// The quarters' colors: top left, top right, bottom left, bottom right. The

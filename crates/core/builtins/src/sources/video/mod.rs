@@ -5,8 +5,12 @@
 //! for it and drops it with the source, and the renderer draws the newest
 //! frame that the player pushed.
 
+#[cfg(target_os = "android")]
+mod android;
 #[cfg(target_vendor = "apple")]
 mod apple;
+#[cfg(target_os = "android")]
+mod codec_player;
 #[cfg(all(
     unix,
     not(target_vendor = "apple"),
@@ -15,6 +19,10 @@ mod apple;
     not(target_family = "wasm")
 ))]
 mod gstreamer;
+// The players that decode on a device or an emulator.
+#[cfg(test)]
+#[cfg(target_os = "android")]
+mod player_tests;
 #[cfg(any(target_family = "wasm", test))]
 mod urls;
 #[cfg(target_family = "wasm")]
@@ -64,13 +72,7 @@ fn video_of(source: &Source) -> Option<SourceImage> {
 /// code.
 #[cfg(any(
     target_vendor = "apple",
-    all(
-        unix,
-        not(target_vendor = "apple"),
-        not(target_os = "android"),
-        not(target_env = "ohos"),
-        not(target_family = "wasm")
-    )
+    all(unix, not(target_vendor = "apple"), not(target_env = "ohos"), not(target_family = "wasm"))
 ))]
 pub(crate) fn callback<R>(fallback: R, work: impl FnOnce() -> R) -> R {
     mln_engine::exec::panic::catch(work).unwrap_or_else(|message| {
@@ -81,8 +83,8 @@ pub(crate) fn callback<R>(fallback: R, work: impl FnOnce() -> R) -> R {
 
 /// The default players for video sources: `AVFoundation` on Apple platforms,
 /// Media Foundation on Windows, GStreamer on Linux and the BSDs (which fails
-/// to open each video, saying so, where GStreamer 1.x isn't installed), or no
-/// player elsewhere unless overridden with
+/// to open each video, saying so, where GStreamer 1.x isn't installed), the
+/// NDK's media API on Android, or no player elsewhere unless overridden with
 /// [`MapOptions::video_players`](mln_engine::MapOptions::video_players).
 ///
 /// `AVFoundation` steps its players on the main thread: in a process whose
@@ -96,6 +98,8 @@ pub(crate) fn callback<R>(fallback: R, work: impl FnOnce() -> R) -> R {
 pub fn platform_players() -> Arc<dyn VideoPlayers> {
     #[cfg(target_vendor = "apple")]
     let players: Arc<dyn VideoPlayers> = Arc::new(apple::AvFoundationPlayers);
+    #[cfg(target_os = "android")]
+    let players: Arc<dyn VideoPlayers> = Arc::new(android::AndroidPlayers);
     #[cfg(target_family = "wasm")]
     let players: Arc<dyn VideoPlayers> = Arc::new(web::Unsupplied);
     #[cfg(windows)]
@@ -108,7 +112,7 @@ pub fn platform_players() -> Arc<dyn VideoPlayers> {
         not(target_family = "wasm")
     ))]
     let players: Arc<dyn VideoPlayers> = Arc::new(gstreamer::GstreamerPlayers);
-    #[cfg(any(target_os = "android", target_env = "ohos", not(any(unix, windows, target_family = "wasm"))))]
+    #[cfg(any(target_env = "ohos", not(any(unix, windows, target_family = "wasm"))))]
     let players: Arc<dyn VideoPlayers> = Arc::new(mln_engine::video::NoPlayers);
     players
 }

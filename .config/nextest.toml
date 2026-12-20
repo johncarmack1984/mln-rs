@@ -49,6 +49,20 @@ test(=backend::shared_targets::layers_of_several_types_drawn_into_a_target_and_r
 """
 threads-required = "num-test-threads"
 
+# The tests that play a video with Android's or OpenHarmony's decoders, one at a time: an
+# emulator has few decoders, and a player whose decoder doesn't start, or that waits for one,
+# fails its test.
+[test-groups]
+platform-video-decoders = { max-threads = 1 }
+
+[[profile.default.overrides]]
+platform = 'cfg(any(target_os = "android", target_env = "ohos"))'
+filter = """
+(package(mln-rs-builtins) & test(/^sources::video::player_tests::/))
+| (package(mln-rs-runtime) & test(=video_sources::platform::the_platform_player_draws_a_video))
+"""
+test-group = "platform-video-decoders"
+
 # The tests that depend on the backend: the packages whose tests render with the one that
 # MLN_RENDER_BACKEND names, or make devices of each backend under its validation, leaving out
 # `mln-rs-runtime`'s `actor` tests (which draw nothing) and `mln-rs::integration`'s backend-agnostic
