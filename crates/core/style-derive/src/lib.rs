@@ -21,8 +21,7 @@
 //! it moves from earlier values it is `Transitioning`, and once evaluated at
 //! a zoom it is `PossiblyEvaluated`.
 //!
-//! A layout set starts as `Unevaluated`. It is `PossiblyEvaluated` at a zoom
-//! and `Values` once evaluated for a single feature.
+//! A layout set starts as `Unevaluated` and is `PossiblyEvaluated` at a zoom.
 //!
 //! The stage parameter defaults to the first stage, `Transitionable` for
 //! paint and `Unevaluated` for layout.
@@ -893,11 +892,6 @@ fn expand_layout(set: &PropertySet) -> TokenStream2 {
         }
 
         impl #name<#stage::PossiblyEvaluated> {
-            /// The value of each property for the feature in `context`.
-            pub fn evaluate_all(&self, context: &#krate::expression::EvaluationContext<'_>) -> #name<#stage::Values> {
-                #name { #(#fields: self.#fields.evaluate(context),)* }
-            }
-
             #methods
             #constants_mask
         }

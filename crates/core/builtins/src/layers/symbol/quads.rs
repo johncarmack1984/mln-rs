@@ -4,9 +4,7 @@ use mln_engine::text::atlas::{ImagePosition, ImagePositions, RectU16};
 use mln_engine::text::constants::ONE_EM;
 use mln_engine::text::glyph::{PositionedContent, Shaping};
 use mln_style::image::ImageStretch;
-use mln_style::layers::symbol_layer_properties::SymbolLayoutProperties;
 use mln_style::math::deg2radf;
-use mln_style::property::stage::Values;
 use mln_style::types::{SymbolPlacementType, TextRotationAlignmentType};
 
 /// A glyph's or an icon's quad, relative to its symbol's anchor.
@@ -217,14 +215,15 @@ pub(crate) fn icon_quads(
 pub(crate) fn glyph_quads(
     shaped_text: &Shaping,
     text_offset: [f32; 2],
-    layout: &SymbolLayoutProperties<Values>,
+    text_rotate: f32,
+    text_rotation_alignment: TextRotationAlignmentType,
     placement: SymbolPlacementType,
     icons: &ImagePositions,
     allow_vertical_placement: bool,
 ) -> SymbolQuads {
-    let text_rotation = (layout.text_rotate != 0.0).then(|| Vec2::from_angle(deg2radf(layout.text_rotate)));
-    let along_line = layout.text_rotation_alignment != TextRotationAlignmentType::Viewport
-        && placement != SymbolPlacementType::Point;
+    let text_rotation = (text_rotate != 0.0).then(|| Vec2::from_angle(deg2radf(text_rotate)));
+    let along_line =
+        text_rotation_alignment != TextRotationAlignmentType::Viewport && placement != SymbolPlacementType::Point;
 
     let mut quads = SymbolQuads::new();
 
@@ -387,10 +386,25 @@ mod tests {
             ..Default::default()
         };
 
-        let layout = SymbolLayoutProperties::<Values>::default();
         let image_map = ImagePositions::default();
-        let quads1x = glyph_quads(&shaped_text1x, [0.0, 0.0], &layout, SymbolPlacementType::Point, &image_map, false);
-        let quads2x = glyph_quads(&shaped_text2x, [0.0, 0.0], &layout, SymbolPlacementType::Point, &image_map, false);
+        let quads1x = glyph_quads(
+            &shaped_text1x,
+            [0.0, 0.0],
+            0.0,
+            TextRotationAlignmentType::Auto,
+            SymbolPlacementType::Point,
+            &image_map,
+            false,
+        );
+        let quads2x = glyph_quads(
+            &shaped_text2x,
+            [0.0, 0.0],
+            0.0,
+            TextRotationAlignmentType::Auto,
+            SymbolPlacementType::Point,
+            &image_map,
+            false,
+        );
 
         assert_eq!(quads1x.len(), 1);
         assert_eq!(quads2x.len(), 1);

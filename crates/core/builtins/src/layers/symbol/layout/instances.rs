@@ -12,10 +12,7 @@ use mln_style::feature::{GeometryCoordinate, GeometryCoordinates, GeometryTileFe
 use mln_style::geometry::{FeatureType, Point};
 use mln_style::layers::symbol_layer_properties::SymbolLayoutProperties;
 use mln_style::padding::Padding;
-use mln_style::property::stage::Values;
-use mln_style::types::{
-    IconTextFitType, SymbolPlacementType, TextRotationAlignmentType, VariableAnchorOffsetCollection,
-};
+use mln_style::types::{IconTextFitType, SymbolPlacementType, TextRotationAlignmentType};
 
 use super::shaping::ShapedFeature;
 use super::{CutTransform, SymbolLayout, evaluate_size, feature_context};
@@ -39,9 +36,11 @@ struct FeatureSymbols<'a> {
     shaped: &'a ShapedFeature,
     /// The icon fitted to the vertical text.
     vertical_icon: Option<&'a PositionedIcon>,
-    values: &'a SymbolLayoutProperties<Values>,
     icons: &'a ImagePositions,
     text_placement: SymbolPlacementType,
+    text_rotation_alignment: TextRotationAlignmentType,
+    text_rotate: f32,
+    icon_rotate: f32,
     icon_rotation: Alignment,
     has_icon_text_fit: bool,
     allow_vertical_placement: bool,
@@ -50,7 +49,6 @@ struct FeatureSymbols<'a> {
     text_padding: f32,
     icon_box_scale: f32,
     icon_padding: Padding,
-    variable_anchors: Option<VariableAnchorOffsetCollection>,
     height_offset: f32,
     indexed_feature: IndexedSubfeature,
     key: &'a str,
@@ -66,15 +64,15 @@ impl FeatureSymbols<'_> {
             glyph_quads(
                 shaping,
                 self.shaped.text_offset,
-                self.values,
+                self.text_rotate,
+                self.text_rotation_alignment,
                 self.text_placement,
                 self.icons,
                 self.allow_vertical_placement,
             )
         };
-        let icon = |icon: &PositionedIcon| {
-            icon_quads(icon, self.shaped.icon_size, self.values.icon_rotate, self.has_icon_text_fit)
-        };
+        let icon =
+            |icon: &PositionedIcon| icon_quads(icon, self.shaped.icon_size, self.icon_rotate, self.has_icon_text_fit);
         let mut horizontal: [SymbolQuads; 3] = Default::default();
         if text.single_line {
             if let Some(shaping) = text.any_horizontal() {
@@ -121,20 +119,21 @@ impl FeatureSymbols<'_> {
         let vertical = self.allow_vertical_placement && !text.vertical.is_empty();
         let text_part = quads.has_text().then(|| TextPart {
             runs: TextRuns::default(),
-            collision: text_feature(text.any(), self.values.text_rotate, &mut pools.collision_boxes),
+            collision: text_feature(text.any(), self.text_rotate, &mut pools.collision_boxes),
             vertical_collision: vertical.then(|| {
-                text_feature(&text.vertical, self.values.text_rotate + VERTICAL_ROTATION, &mut pools.collision_boxes)
+                text_feature(&text.vertical, self.text_rotate + VERTICAL_ROTATION, &mut pools.collision_boxes)
             }),
             box_scale: self.text_box_scale,
-            variable_anchors: self.variable_anchors.clone(),
+            variable_anchors: self.shaped.variable_anchors.clone(),
         });
         let icon_part = self.shaped.icon.as_ref().map(|icon| IconPart {
             run: 0,
             vertical_run: None,
-            collision: icon_feature(icon, self.values.icon_rotate, &mut pools.collision_boxes),
-            vertical_collision: self.vertical_icon.filter(|_| vertical).map(|icon| {
-                icon_feature(icon, self.values.icon_rotate + VERTICAL_ROTATION, &mut pools.collision_boxes)
-            }),
+            collision: icon_feature(icon, self.icon_rotate, &mut pools.collision_boxes),
+            vertical_collision: self
+                .vertical_icon
+                .filter(|_| vertical)
+                .map(|icon| icon_feature(icon, self.icon_rotate + VERTICAL_ROTATION, &mut pools.collision_boxes)),
             sdf: icon.image.sdf,
             rotation: self.icon_rotation,
         });
@@ -150,7 +149,7 @@ impl FeatureSymbols<'_> {
             quads,
             feature: self.feature_index,
             text_offset: self.shaped.text_offset,
-            icon_offset: self.values.icon_offset,
+            icon_offset: self.shaped.icon_offset,
         }
     }
 }
@@ -166,9 +165,8 @@ impl SymbolLayout {
         icons: &ImagePositions,
     ) {
         const GLYPH_SIZE: f32 = 24.0;
-        let layout = Arc::clone(&self.layout);
+        let layout = &self.layout;
         let context = feature_context(self.zoom, feature, &self.canonical_id, &self.world);
-        let values = layout.evaluate_all(&context);
 
         // A text size from a high zoom level, the same for every zoom, so
         // that labels keep their anchors as the map zooms.
@@ -181,29 +179,26 @@ impl SymbolLayout {
         let symbol_spacing = self.tile_pixel_ratio * layout.symbol_spacing.uniform().max(1.0);
         let text_max_angle = layout.text_max_angle.uniform().to_radians();
         let placement = *layout.symbol_placement.uniform();
-        let text_placement = if values.text_rotation_alignment == TextRotationAlignmentType::Viewport {
+        let text_rotation_alignment = *layout.text_rotation_alignment.uniform();
+        let text_placement = if text_rotation_alignment == TextRotationAlignmentType::Viewport {
             SymbolPlacementType::Point
         } else {
             placement
         };
 
         let mut shaped = shaped;
-        let has_icon_text_fit = values.icon_text_fit != IconTextFitType::None;
+        let icon_text_fit = *layout.icon_text_fit.uniform();
+        let has_icon_text_fit = icon_text_fit != IconTextFitType::None;
         let font_scale = shaped.text_size / GLYPH_SIZE;
         let icon_size = shaped.icon_size;
         let mut vertical_icon = None;
         if let Some(icon) = shaped.icon.as_mut()
             && has_icon_text_fit
         {
+            let icon_text_fit_padding = *layout.icon_text_fit_padding.uniform();
+            let icon_offset = shaped.icon_offset;
             let fit = |icon: &mut PositionedIcon, text: &Shaping| {
-                icon.fit_to_text(
-                    text,
-                    values.icon_text_fit,
-                    values.icon_text_fit_padding,
-                    values.icon_offset,
-                    font_scale,
-                    icon_size,
-                );
+                icon.fit_to_text(text, icon_text_fit, icon_text_fit_padding, icon_offset, font_scale, icon_size);
             };
             if self.allow_vertical_placement && !shaped.text.vertical.is_empty() {
                 let mut vertical = icon.clone();
@@ -215,25 +210,46 @@ impl SymbolLayout {
             }
         }
 
+        let has_icon = shaped.icon.is_some();
+        let icon_rotate = if has_icon { layout.icon_rotate.evaluate(&context) } else { 0.0 };
+        let icon_rotation_alignment = if has_icon {
+            layout.icon_rotation_alignment.evaluate(&context)
+        } else {
+            SymbolLayoutProperties::default_icon_rotation_alignment()
+        };
+        let icon_padding = if has_icon {
+            layout.icon_padding.evaluate(&context) * self.tile_pixel_ratio
+        } else {
+            Padding::uniform(0.0)
+        };
+        let text_rotate = if shaped.text.any_horizontal().is_some() || !shaped.text.vertical.is_empty() {
+            layout.text_rotate.evaluate(&context)
+        } else {
+            0.0
+        };
+        // The spec raises only point-placed symbols.
+        let height_offset =
+            if placement == SymbolPlacementType::Point { layout.symbol_height_offset.evaluate(&context) } else { 0.0 };
+
         let key: String =
             feature.formatted_text.as_ref().map_or_else(String::new, |text| text.logical_text().iter().collect());
         let symbols = FeatureSymbols {
             shaped: &shaped,
             vertical_icon: vertical_icon.as_ref(),
-            values: &values,
             icons,
             text_placement,
-            icon_rotation: icon_rotation(values.icon_rotation_alignment, placement),
+            text_rotation_alignment,
+            text_rotate,
+            icon_rotate,
+            icon_rotation: icon_rotation(icon_rotation_alignment, placement),
             has_icon_text_fit,
             allow_vertical_placement: self.allow_vertical_placement,
             overscaling: self.overscaling,
             text_box_scale: self.tile_pixel_ratio * font_scale,
-            text_padding: values.text_padding * self.tile_pixel_ratio,
+            text_padding: *layout.text_padding.uniform() * self.tile_pixel_ratio,
             icon_box_scale: self.tile_pixel_ratio * shaped.icon_size,
-            icon_padding: values.icon_padding * self.tile_pixel_ratio,
-            variable_anchors: self.text_variable_anchor_offset(feature),
-            // The spec raises only point-placed symbols.
-            height_offset: if placement == SymbolPlacementType::Point { values.symbol_height_offset } else { 0.0 },
+            icon_padding,
+            height_offset,
             indexed_feature: IndexedSubfeature {
                 index: feature.index,
                 source_layer_name: Arc::clone(&self.source_layer_name),
@@ -364,7 +380,7 @@ impl SymbolLayout {
         let text_length = LineLabel { box_scale: text_box_scale, ..*line_label }.length();
         let icon_length = line_label.icon_width * symbols.icon_box_scale / scale;
         let text_offset = symbols.shaped.text_offset[0].abs() * text_box_scale;
-        let icon_offset = symbols.values.icon_offset[0].abs() * symbols.icon_box_scale / scale;
+        let icon_offset = symbols.shaped.icon_offset[0].abs() * symbols.icon_box_scale / scale;
         let reach = (2.0 * text_length.max(icon_length) + text_offset.max(icon_offset)).min(EXTENT as f32 / scale);
         let add_along = |this: &mut Self, line: &[GeometryCoordinate], found: LineAnchor| {
             let (around, anchor) =

@@ -244,9 +244,10 @@ fn a_layout_value_that_reads_the_feature_evaluates_for_each_feature() {
     let feature = StubGeometryTileFeature::new(PropertyMap::from_iter([("miter".to_owned(), Value::Double(7.0))]));
 
     let possibly_evaluated = layout.evaluate(&parameters_at(10.0, 0));
-    let evaluated = possibly_evaluated.evaluate_all(&EvaluationContext::with_zoom_feature(10.0, Some(&feature)));
+    let miter_limit =
+        possibly_evaluated.miter_limit.evaluate(&EvaluationContext::with_zoom_feature(10.0, Some(&feature)));
 
-    assert_eq!(evaluated, Layout { miter_limit: 7.0 });
+    assert_eq!(miter_limit, 7.0);
 }
 
 #[test]
@@ -260,9 +261,8 @@ fn an_integer_zoom_layout_value_evaluates_at_the_integer_zoom_below() {
     let layout = Layout { step: parsed(r#"["step", ["zoom"], 1, 10.5, 2]"#) };
 
     let possibly_evaluated = layout.evaluate(&parameters_at(10.7, 0));
-    let evaluated = possibly_evaluated.evaluate_all(&EvaluationContext::with_zoom_feature(10.7, None));
 
-    assert_eq!(evaluated, Layout { step: 1.0 });
+    assert_eq!(possibly_evaluated.step, Evaluated::Constant(1.0));
 }
 
 #[test]
@@ -278,9 +278,8 @@ fn a_layout_value_reads_the_global_state() {
     parameters.global_state = Some(Arc::new(GlobalStateMap::from_iter([("key".to_owned(), Value::Double(3.0))])));
 
     let possibly_evaluated = layout.evaluate(&parameters);
-    let evaluated = possibly_evaluated.evaluate_all(&EvaluationContext::with_zoom_feature(10.0, None));
 
-    assert_eq!(evaluated, Layout { sort_key: 3.0 });
+    assert_eq!(possibly_evaluated.sort_key, Evaluated::Constant(3.0));
 }
 
 #[test]

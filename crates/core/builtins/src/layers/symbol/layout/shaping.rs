@@ -87,6 +87,8 @@ pub(super) struct ShapedFeature {
     pub(super) text: ShapedTextOrientations,
     pub(super) icon: Option<PositionedIcon>,
     pub(super) text_offset: [f32; 2],
+    pub(super) icon_offset: [f32; 2],
+    pub(super) variable_anchors: Option<VariableAnchorOffsetCollection>,
     /// `text-size` and `icon-size` a zoom level up, which size the symbols'
     /// collision boxes.
     pub(super) text_size: f32,
@@ -97,10 +99,7 @@ impl SymbolLayout {
     /// The feature's variable anchors and offsets, from either
     /// `text-variable-anchor` or `text-variable-anchor-offset`, with the
     /// offsets converted from ems to pixels.
-    pub(super) fn text_variable_anchor_offset(
-        &self,
-        feature: &SymbolFeature,
-    ) -> Option<VariableAnchorOffsetCollection> {
+    fn text_variable_anchor_offset(&self, feature: &SymbolFeature) -> Option<VariableAnchorOffsetCollection> {
         let zoom = self.zoom;
         let (canonical, world) = (&self.canonical_id, &self.world);
         // If style specifies text-variable-anchor-offset, just return it
@@ -204,6 +203,8 @@ impl SymbolLayout {
             let mut shaped_text_orientations = ShapedTextOrientations::default();
             let mut shaped_icon: Option<PositionedIcon> = None;
             let mut text_offset = [0.0_f32, 0.0_f32];
+            let mut icon_offset = [0.0_f32, 0.0_f32];
+            let mut variable_anchors = None;
             let layout_text_size = evaluate_size(
                 &self.text_size,
                 &feature_context(zoom + 1.0, feature, &canonical, &world),
@@ -243,9 +244,9 @@ impl SymbolLayout {
                     f32::INFINITY
                 };
 
-                let variable_anchor_offsets = self.text_variable_anchor_offset(feature);
+                variable_anchors = self.text_variable_anchor_offset(feature);
                 let text_anchor = layout.text_anchor.evaluate(&feature_context(zoom, feature, &canonical, &world));
-                if variable_anchor_offsets.as_ref().is_none_or(VariableAnchorOffsetCollection::is_empty) {
+                if variable_anchors.as_ref().is_none_or(VariableAnchorOffsetCollection::is_empty) {
                     // Layers with variable anchors use the
                     // `text-radial-offset` property and the [x, y] offset
                     // vector is calculated at placement time instead of
@@ -298,7 +299,7 @@ impl SymbolLayout {
                 // If this layer uses text-variable-anchor, generate shapings
                 // for all justification possibilities.
                 if !text_along_line
-                    && let Some(variable_anchor_offsets) = variable_anchor_offsets.as_ref().filter(|v| !v.is_empty())
+                    && let Some(variable_anchor_offsets) = variable_anchors.as_ref().filter(|v| !v.is_empty())
                 {
                     let mut justifications: Vec<TextJustifyType> = Vec::new();
                     if text_justify == TextJustifyType::Auto {
@@ -387,11 +388,9 @@ impl SymbolLayout {
             if let Some(icon) = &feature.icon
                 && let Some(image) = icons.get(icon.id())
             {
-                shaped_icon = Some(PositionedIcon::new(
-                    image,
-                    layout.icon_offset.evaluate(&feature_context(zoom, feature, &canonical, &world)),
-                    layout.icon_anchor.evaluate(&feature_context(zoom, feature, &canonical, &world)),
-                ));
+                let context = feature_context(zoom, feature, &canonical, &world);
+                icon_offset = layout.icon_offset.evaluate(&context);
+                shaped_icon = Some(PositionedIcon::new(image, icon_offset, layout.icon_anchor.evaluate(&context)));
                 if image.pixel_ratio != self.pixel_ratio || layout.icon_rotate.constant_or(&1.0) != 0.0 {
                     self.icons_need_linear = true;
                 }
@@ -404,6 +403,8 @@ impl SymbolLayout {
                     text: shaped_text_orientations,
                     icon: shaped_icon,
                     text_offset,
+                    icon_offset,
+                    variable_anchors,
                     text_size: shaping_text_size,
                     icon_size: layout_icon_size,
                 };

@@ -1,5 +1,5 @@
 //! The stages a property set goes through, from the values the style sets
-//! to the value for a single feature.
+//! to the values evaluated at a zoom.
 //!
 //! A set is a single struct with a type parameter for the stage, and it
 //! derives [`PropertySet`].
@@ -15,13 +15,12 @@
 //!
 //! A paint set goes from [`Transitionable`] through [`Transitioning`] to
 //! [`PossiblyEvaluated`]. A layout set goes from [`Unevaluated`] to
-//! [`PossiblyEvaluated`] and then [`Values`].
+//! [`PossiblyEvaluated`].
 
 /// Derives a property set's stages. The `mln_style_derive` crate documents
 /// its attributes.
 pub use mln_style_derive::PropertySet;
 
-use crate::collections::VecMap;
 use crate::color::Color;
 use crate::property::color_ramp::ColorRampPropertyValue;
 use crate::property::evaluated::Evaluated;
@@ -57,10 +56,6 @@ pub struct PossiblyEvaluated;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Unevaluated;
 
-/// Layout, evaluated for one feature.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Values;
-
 impl Stage for Transitionable {
     type Of<T> = TransitionableValue<PropertyValue<T>>;
     type MapOf<T> = TransitionableMap<T>;
@@ -85,13 +80,6 @@ impl Stage for PossiblyEvaluated {
 impl Stage for Unevaluated {
     type Of<T> = PropertyValue<T>;
     type MapOf<T> = PropertyMapValue<T>;
-    type ColorRamp = ();
-    type Derived<T> = ();
-}
-
-impl Stage for Values {
-    type Of<T> = T;
-    type MapOf<T> = VecMap<String, T>;
     type ColorRamp = ();
     type Derived<T> = ();
 }
