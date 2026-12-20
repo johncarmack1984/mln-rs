@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use approx::{assert_abs_diff_eq, assert_ulps_eq};
+use approx::{assert_abs_diff_eq, assert_relative_eq, assert_ulps_eq};
 use glam::DVec3;
 use mln_style::MapProjection;
 use mln_style::constants::{EXTENT, LATITUDE_MAX};
@@ -842,4 +842,72 @@ fn idle_free_camera_and_resize_sync_zoom_dependent_projection() {
     transform.resize(Size::new(256, 1024)).unwrap();
     assert!(transform.view().zoom() >= 0.5);
     assert!(transform.view().is_globe());
+}
+
+// Panning on the globe at a fixed planet size keeps `meters_per_pixel_at`
+// constant across latitudes—including at the pole where public Mercator zoom
+// drops below 0—and matches what the globe projection actually draws on screen.
+#[test]
+fn meters_per_pixel_stays_constant_when_panning_to_the_poles_on_the_globe() {
+    let mut transform = square_globe(ll(0.0, 0.0), 1.2);
+    let equator_mpp = transform.view().meters_per_pixel_at(&ll(0.0, 0.0));
+    let expected = VerticalPerspectiveProjection::GLOBE_RADIUS_METERS / transform.view().globe_radius();
+    assert_relative_eq!(expected, equator_mpp, max_relative = 1e-12);
+
+    transform.jump_to(&CameraOptions { center: Some(ll(90.0, 15.0)), ..Default::default() });
+    let view = transform.view();
+    assert!(view.zoom() < 0.0);
+    let pole = view.center(WrapMode::Wrapped);
+    let pole_mpp = view.meters_per_pixel_at(&pole);
+    assert_relative_eq!(equator_mpp, pole_mpp, max_relative = 1e-9);
+    assert_relative_eq!(equator_mpp, view.camera_context().meters_per_pixel, max_relative = 1e-9);
+
+    // Off-center queries on the full globe report the same spherical scale,
+    // without Mercator's cos(lat) distortion.
+    assert_relative_eq!(equator_mpp, view.meters_per_pixel_at(&ll(0.0, 15.0)), max_relative = 1e-9);
+
+    // Cross-check against the actual rendered globe projection at the pole.
+    let step_deg = 0.01;
+    let p0 = view.lat_lng_to_screen_coordinate(&pole);
+    let p1 = view.lat_lng_to_screen_coordinate(&ll(pole.latitude() - step_deg, pole.longitude()));
+    let px_dist = (p1.x - p0.x).hypot(p1.y - p0.y);
+    let ground_m = VerticalPerspectiveProjection::GLOBE_RADIUS_METERS * deg2rad(step_deg);
+    assert_relative_eq!(ground_m / px_dist, pole_mpp, max_relative = 1e-5);
+}
+
+// Across a Mercator-to-globe transition at zooms both projections support,
+// `meters_per_pixel_at` blends smoothly between flat Mercator and the sphere;
+// at negative globe zooms during a transition it avoids clamping zoom to 0.
+#[test]
+fn meters_per_pixel_blends_across_the_globe_transition() {
+    let view_at = |center: LatLng, zoom: f64, t: f64| {
+        let mut transform = sized(512, 512);
+        let projection = if t == 0.0 {
+            ViewProjection::mercator()
+        } else {
+            ViewProjection::between(MapProjection::mercator(), MapProjection::vertical_perspective(), t).unwrap()
+        };
+        transform.set_projection(projection);
+        transform.jump_to(&CameraOptions { center: Some(center), zoom: Some(zoom), ..Default::default() });
+        transform.view().clone()
+    };
+
+    // Off-center at 60°N while centered at the equator: flat Mercator is half
+    // the equator's scale, full globe is the sphere's uniform scale, and t = 0.5
+    // lies strictly between them at the harmonic midpoint (linear in px/m).
+    let flat = view_at(ll(0.0, 0.0), 5.0, 0.0).meters_per_pixel_at(&ll(60.0, 0.0));
+    let mid = view_at(ll(0.0, 0.0), 5.0, 0.5).meters_per_pixel_at(&ll(60.0, 0.0));
+    let globe = view_at(ll(0.0, 0.0), 5.0, 1.0).meters_per_pixel_at(&ll(60.0, 0.0));
+    assert_relative_eq!(2.0 / (1.0 / flat + 1.0 / globe), mid, max_relative = 1e-9);
+    assert!(flat < mid && mid < globe);
+
+    // Mid-transition at a pole with negative Mercator zoom (apparent zoom 0):
+    // must stay close to the full-globe scale rather than clamping zoom to 0.
+    let polar_zoom = ViewProjection::vertical_perspective()
+        .zoom_for_apparent(crate::camera::ApparentZoom::from_limit(0.0), 89.0)
+        .as_f64();
+    assert!(polar_zoom < 0.0);
+    let polar_mid = view_at(ll(89.0, 0.0), polar_zoom, 0.5).meters_per_pixel_at(&ll(89.0, 0.0));
+    let polar_globe = view_at(ll(89.0, 0.0), polar_zoom, 1.0).meters_per_pixel_at(&ll(89.0, 0.0));
+    assert_relative_eq!(polar_globe, polar_mid, max_relative = 2e-3);
 }

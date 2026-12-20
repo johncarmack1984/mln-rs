@@ -617,11 +617,13 @@ impl View {
         world.ground_meters_per_world_unit(coord, [dx * span, dy * span])
     }
 
-    /// How many meters a pixel spans at `lat_lng`, at the zoom within the
-    /// zoom range, whatever the pitch: the ground meters a world unit spans
-    /// there ([`ground_meters_per_world_unit_at`](Self::ground_meters_per_world_unit_at)),
-    /// over the pixels a world unit spans at that zoom. NaN where the
-    /// projection has no place there.
+    /// How many meters a pixel spans at `lat_lng`, whatever the pitch: on the
+    /// globe, the sphere's ground scale (`GLOBE_RADIUS_METERS / globe_radius`,
+    /// blended with Web Mercator during a projection transition); on flat
+    /// projections, the ground meters a world unit spans there
+    /// ([`ground_meters_per_world_unit_at`](Self::ground_meters_per_world_unit_at))
+    /// over the pixels a world unit spans at the zoom within the zoom range.
+    /// NaN where the projection has no place there.
     #[must_use]
     pub fn meters_per_pixel_at(&self, lat_lng: &LatLng) -> f64 {
         self.meters_per_pixel_at_lng_lat([lat_lng.longitude(), lat_lng.latitude()])
@@ -650,6 +652,18 @@ impl View {
     /// [`meters_per_pixel_at`](Self::meters_per_pixel_at) a lng/lat in
     /// degrees.
     pub(crate) fn meters_per_pixel_at_lng_lat(&self, lng_lat: [f64; 2]) -> f64 {
+        let transition = self.projection_transition();
+        if transition > 0.0 {
+            if !lng_lat[0].is_finite() || !lng_lat[1].is_finite() {
+                return f64::NAN;
+            }
+            let globe_mpp = VerticalPerspectiveProjection::GLOBE_RADIUS_METERS / self.globe_radius();
+            if transition >= 1.0 {
+                return globe_mpp;
+            }
+            let flat_mpp = self.ground_meters_per_world_unit_at_lng_lat(lng_lat) / world_size(self.scale());
+            return 1.0 / interpolate(&(1.0 / flat_mpp), &(1.0 / globe_mpp), transition);
+        }
         let scale = 2.0f64.powf(mln_style::math::clamp_f64(self.zoom(), MIN_ZOOM, MAX_ZOOM));
         self.ground_meters_per_world_unit_at_lng_lat(lng_lat) / world_size(scale)
     }
