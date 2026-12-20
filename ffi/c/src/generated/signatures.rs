@@ -621,6 +621,7 @@ const _: unsafe extern "C" fn(
     *mut mln_registry_builder,
     *mut mln_diagnostic,
 ) -> mln_status = crate::registry::mln_registry_builder_create;
+const _: unsafe extern "C" fn(mln_registry_builder, *mut mln_diagnostic) -> mln_status = crate::registry::mln_registry_builder_enable_experimental_style;
 const _: unsafe extern "C" fn(
     mln_registry_builder,
     *const mln_plugin_module,

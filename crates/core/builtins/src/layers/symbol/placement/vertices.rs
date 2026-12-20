@@ -162,7 +162,7 @@ impl Shown<'_> {
         // unless it waits for a part that may not overlap, so it doesn't
         // flicker as its tile loads. One whose filter reads the camera waits
         // for placement to say whether it passes.
-        let shows_early = (*layout.symbol_screen_space.uniform() || just_reloaded) && bucket.camera_filter.is_none();
+        let shows_early = just_reloaded && bucket.camera_filter.is_none();
         let default_opacity = JointOpacityState::new(JointPlacement {
             text: shows_early && text_always && (icon_always || !has_icons || *layout.icon_optional.uniform()),
             icon: shows_early && icon_always && (text_always || !has_text || *layout.text_optional.uniform()),
@@ -237,9 +237,8 @@ impl Shown<'_> {
         let along_line = *layout.symbol_placement.uniform() != mln_style::types::SymbolPlacementType::Point;
         let has_text = bucket.has_text_data();
         let has_variable_anchors = bucket.has_variable_text_anchors() && has_text;
-        let screen_space = *layout.symbol_screen_space.uniform();
-        let text_translation = translation(&tile.id, text_translate, view, screen_space);
-        let icon_translation = translation(&tile.id, icon_translate, view, screen_space);
+        let text_translation = translation(&tile.id, text_translate, view);
+        let icon_translation = translation(&tile.id, icon_translate, view);
         match layer_id {
             None => {
                 state.dynamic_text_translation = text_translation;

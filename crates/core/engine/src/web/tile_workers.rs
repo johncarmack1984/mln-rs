@@ -41,6 +41,8 @@ pub struct WebWorkerPlugin {
 pub enum WebWorkerRegistryStep {
     /// Register the MapLibre Style Spec built-ins.
     Builtins,
+    /// Allow experimental style syntax during worker layout.
+    ExperimentalStyle,
     /// Load a standalone WebAssembly plugin module.
     Plugin(WebWorkerPlugin),
 }
@@ -51,7 +53,7 @@ pub enum WebWorkerRegistryPlan {
     /// Use the worker's default built-in registry.
     #[default]
     DefaultBuiltins,
-    /// Replay the exact ordered built-in and standalone WebAssembly plugin steps.
+    /// Replay the ordered registry setup steps.
     ReplaySteps(Vec<WebWorkerRegistryStep>),
     /// The registry contains in-process registrations (such as `ENTRY_POINT`
     /// plugins) that stock tile workers cannot replay; lay out tiles locally
@@ -708,8 +710,7 @@ fn start_one(spawn: &js_sys::Function, instance: usize) -> Result<web_sys::Worke
     value.dyn_into::<web_sys::Worker>().map_err(|value| format!("spawn({instance}) did not return a Worker: {value:?}"))
 }
 
-/// Converts `steps` into the JS array of `{kind: "builtins"}` /
-/// `{kind: "plugin", module, config}` descriptors sent to a tile worker.
+/// Converts the registry setup steps to descriptors for the tile worker.
 fn registry_steps_array(steps: &[WebWorkerRegistryStep]) -> js_sys::Array {
     steps
         .iter()
@@ -718,6 +719,13 @@ fn registry_steps_array(steps: &[WebWorkerRegistryStep]) -> js_sys::Array {
             match step {
                 WebWorkerRegistryStep::Builtins => {
                     let _ = js_sys::Reflect::set(&entry, &JsValue::from_str("kind"), &JsValue::from_str("builtins"));
+                }
+                WebWorkerRegistryStep::ExperimentalStyle => {
+                    let _ = js_sys::Reflect::set(
+                        &entry,
+                        &JsValue::from_str("kind"),
+                        &JsValue::from_str("experimentalStyle"),
+                    );
                 }
                 WebWorkerRegistryStep::Plugin(plugin) => {
                     let _ = js_sys::Reflect::set(&entry, &JsValue::from_str("kind"), &JsValue::from_str("plugin"));
@@ -747,6 +755,15 @@ pub(super) fn connect_workers(
         None => (Rc::new(start(count, spawn, data_cache_bytes)?), true),
     };
     let workers = group.workers.lock().clone();
+    // Each worker builds its own registry, including when a lost worker
+    // reopens the session. A default plan normally omits the built-ins step.
+    let registry_steps = if registry.style().experimental_style() {
+        let mut steps = registry_steps.as_deref().unwrap_or(&[WebWorkerRegistryStep::Builtins]).to_vec();
+        steps.push(WebWorkerRegistryStep::ExperimentalStyle);
+        Some(steps.into())
+    } else {
+        registry_steps
+    };
     let steps_slice = registry_steps.as_deref();
     let mut opened: Vec<(u32, Rc<WorkerHandle>)> = Vec::with_capacity(workers.len());
     for worker in workers {

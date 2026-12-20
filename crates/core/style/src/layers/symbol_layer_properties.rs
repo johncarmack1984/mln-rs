@@ -56,8 +56,6 @@ pub struct SymbolLayoutProperties<S: Stage = Unevaluated> {
     pub symbol_height_offset: S::Of<f32>,
     #[property(default = SymbolPlacementType::Point)]
     pub symbol_placement: S::Of<SymbolPlacementType>,
-    #[property(default = false)]
-    pub symbol_screen_space: S::Of<bool>,
     #[property(data_driven, interpolated = false, default = 0.0_f32)]
     pub symbol_sort_key: S::Of<f32>,
     #[property(default = 250.0_f32)]

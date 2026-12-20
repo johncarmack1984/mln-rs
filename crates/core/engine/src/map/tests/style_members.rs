@@ -114,7 +114,7 @@ impl Session {
         let mut style = LayerStyle::<Seeing>::new("seen".to_owned(), String::new());
         style.extra = Arc::clone(&seen);
         map.edit_style(|style_| {
-            let layer = StyleLayer::from_style(Arc::new(style), Arc::clone(style_.registry().functions()));
+            let layer = StyleLayer::from_style(Arc::new(style), style_.registry());
             style_.add_layer(layer, None)
         })
         .unwrap();

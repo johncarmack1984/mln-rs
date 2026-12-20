@@ -7,7 +7,7 @@ use mln_rs::mln_engine::map::MapEvent;
 use mln_rs::mln_engine::storage::{Kind, Response};
 use mln_rs::mln_style::PropertyValue;
 use mln_rs::mln_style::bitmap::PremultipliedImage;
-use mln_rs::mln_style::expression::{Formatted, FormattedSection, Functions, Image};
+use mln_rs::mln_style::expression::{Formatted, FormattedSection, Image};
 use mln_rs::mln_style::layer::{Layer, LayerStyle};
 use mln_rs::mln_style::layers::symbol_layer::Symbol;
 use mln_rs::mln_style::size::Size;
@@ -84,7 +84,7 @@ fn empty_image_name_is_no_image() {
         FormattedSection::new("a".to_owned(), None, None, None),
         FormattedSection::from_image(Image::new("")),
     ]));
-    map.map.add_style_layer(Layer::from_style(Arc::new(text), Functions::with_builtins()), None).unwrap();
+    map.map.add_style_layer(Layer::from_style(Arc::new(text), map.map.registry().style()), None).unwrap();
     map.render();
 
     let missing: Vec<String> = map

@@ -15,12 +15,20 @@ use crate::member::{ErasedMember, Place};
 use crate::projection::{MapProjection, Projection};
 use crate::source::ErasedStyleSourceType;
 
+/// The part of the registry a layer keeps for subsequent edits. Shared so
+/// that adding a parsing option doesn't grow every entry in the layer list.
+#[derive(Clone)]
+pub(crate) struct LayerParser {
+    pub(crate) functions: Arc<Functions>,
+    pub(crate) experimental_style: bool,
+}
+
 /// The expression functions, layer types, source types and extension
 /// members that a style's JSON, its layers' property values and its filters
 /// parse against, and the registered projections that its `projection.type`
 /// can name.
 pub struct StyleRegistry {
-    functions: Arc<Functions>,
+    pub(crate) parser: Arc<LayerParser>,
     layer_types: VecMap<Arc<str>, Arc<dyn ErasedStyleLayerType>>,
     source_types: VecMap<Arc<str>, Arc<dyn ErasedStyleSourceType>>,
     root_members: VecMap<Arc<str>, Arc<dyn ErasedMember>>,
@@ -66,7 +74,7 @@ impl StyleRegistry {
             projections_by_name.entry(projection.name().to_owned()).or_insert(projection);
         }
         StyleRegistry {
-            functions,
+            parser: Arc::new(LayerParser { functions, experimental_style: false }),
             layer_types: layers_by_name,
             source_types: sources_by_name,
             root_members,
@@ -75,12 +83,28 @@ impl StyleRegistry {
         }
     }
 
+    /// Allows experimental core style syntax when parsing styles and edits.
+    /// Off by default. Experimental syntax can change or disappear.
+    pub fn enable_experimental_style(&mut self) {
+        Arc::make_mut(&mut self.parser).experimental_style = true;
+    }
+
+    #[must_use]
+    pub fn experimental_style(&self) -> bool {
+        self.parser.experimental_style
+    }
+
     /// The built-in expression functions, the style halves of the built-in
     /// layer and source types, and the built-in projections (`mercator`,
     /// `vertical-perspective`, `identity`), for this crate's tests, which can't
     /// reach `mln_builtins::registry`.
     #[cfg(test)]
     pub(crate) fn with_builtins() -> Arc<Self> {
+        Arc::new(Self::builtins())
+    }
+
+    #[cfg(test)]
+    fn builtins() -> Self {
         use crate::layer::style_entry;
         use crate::layers::{
             Background, Circle, ColorRelief, Fill, FillExtrusion, Heatmap, Hillshade, Line, Raster, Symbol,
@@ -111,12 +135,19 @@ impl StyleRegistry {
             style_source_entry::<VideoSourceType>(),
         ];
         let projections = [MapProjection::mercator(), MapProjection::vertical_perspective(), MapProjection::identity()];
-        Arc::new(StyleRegistry::new(Functions::with_builtins(), layer_types, source_types, [], projections))
+        StyleRegistry::new(Functions::with_builtins(), layer_types, source_types, [], projections)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn experimental_builtins() -> Arc<Self> {
+        let mut registry = Self::builtins();
+        registry.enable_experimental_style();
+        Arc::new(registry)
     }
 
     #[must_use]
     pub fn functions(&self) -> &Arc<Functions> {
-        &self.functions
+        &self.parser.functions
     }
 
     #[must_use]
@@ -193,7 +224,7 @@ impl StyleRegistry {
             tracing::warn!(target: log_target::PARSE_STYLE, member = name, place = at, "no extension registered the style member");
             return Ok(Some((json, None)));
         };
-        match member.parse_with_dependencies(&Convertible::from(&json), &self.functions) {
+        match member.parse_with_dependencies(&Convertible::from(&json), self.functions()) {
             Ok(parsed) => Ok(Some((json, Some(parsed)))),
             Err(error) => Err(Error::new(format!("member \"{name}\": {}", error.message))),
         }
@@ -226,7 +257,7 @@ impl StyleRegistry {
             };
             source
         };
-        Some(Layer::from_style(layer_type.create(id, &source), Arc::clone(&self.functions)))
+        Some(Layer::from_style(layer_type.create(id, &source), self))
     }
 }
 

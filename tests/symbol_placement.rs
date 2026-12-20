@@ -47,7 +47,10 @@ fn visible_symbols(map: &mut Display, layer_id: Option<&str>) -> usize {
 /// longitude apart from (5, 5), each with its own sort key, centered on
 /// (5, 5) at zoom 4.
 fn colliding_icons(count: usize, spacing: f64) -> Display {
-    let mut map = Display::new(StillOptions::default());
+    let mut builder = mln_engine::RegistryBuilder::new();
+    mln_builtins::register_builtins(&mut builder).unwrap();
+    builder.enable_experimental_style();
+    let mut map = Display::new(StillOptions { registry: Some(builder.build()), ..StillOptions::default() });
     let features: Vec<_> = (0..count)
         .map(|i| {
             json!({

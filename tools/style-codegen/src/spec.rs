@@ -105,21 +105,9 @@ pub(crate) struct LayerSpec {
     pub(crate) paint_properties: Vec<Property>,
 }
 
-/// Parses the style spec and applies the generator's changes to it: removes
-/// the properties the renderer doesn't support, and adds the properties that
-/// are mln-rs's own: the internal `symbol-screen-space`, and
-/// `org.maplibre:symbol-collision-groups`, named as an extension is
-/// (`<namespace>:<name>`), which no property of the style spec is.
+/// Parses the style spec and adds the experimental collision groups property.
 pub(crate) fn load(text: &str) -> Result<Value, String> {
     let mut spec: Value = serde_json::from_str(text).map_err(|e| format!("v8.json: {e}"))?;
-
-    // internal use
-    spec["layout_symbol"]["symbol-screen-space"] = json!({
-        "type": "boolean",
-        "default": false,
-        "property-type": "data-constant",
-        "doc": "Internal use only"
-    });
 
     spec["layout_symbol"]["org.maplibre:symbol-collision-groups"] = json!({
         "type": "array",

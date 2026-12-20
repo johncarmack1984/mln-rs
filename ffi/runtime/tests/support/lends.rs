@@ -72,7 +72,7 @@ pub(crate) fn runtime() -> TestRuntime {
 pub(crate) fn layer(id: &str, host: Arc<dyn LendingHost>) -> StyleLayer {
     let mut style = LayerStyle::<Lends>::new(id.to_owned(), String::new());
     style.extra = Some(host);
-    StyleLayer::from_style(Arc::new(style), Arc::clone(registry().functions()))
+    StyleLayer::from_style(Arc::new(style), registry().style())
 }
 
 /// Adds a `lends` layer named `id` that `host` draws above `map`'s layers.

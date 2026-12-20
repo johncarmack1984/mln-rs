@@ -27,7 +27,11 @@ fn keys(value: &Value) -> Vec<&str> {
 
 /// The collision groups of a symbol layer that sets `groups` in its layout.
 fn collision_groups(groups: &str) -> Option<Vec<String>> {
-    let layer = convert(&symbol(&format!(r#""org.maplibre:symbol-collision-groups": {groups}"#))).unwrap();
+    let json = symbol(&format!(r#""org.maplibre:symbol-collision-groups": {groups}"#));
+    let mut error = Error::default();
+    let layer =
+        convert_layer(&StyleRegistry::experimental_builtins(), &Convertible::from(&parse_json(&json)), &mut error)
+            .unwrap();
     layer.style().collision_groups().map(<[String]>::to_vec)
 }
 
@@ -37,7 +41,11 @@ fn a_symbol_layer_is_in_the_collision_groups_its_layout_names() {
     assert_eq!(collision_groups(r#"["pins", "labels"]"#), Some(vec!["pins".to_owned(), "labels".to_owned()]));
     assert_eq!(collision_groups("[]"), Some(Vec::new()));
     assert_eq!(collision_groups(r#"["literal", ["pins"]]"#), Some(vec!["pins".to_owned()]));
-    assert!(convert(&symbol(r#""org.maplibre:symbol-collision-groups": "pins""#)).is_err());
+    let invalid = parse_json(&symbol(r#""org.maplibre:symbol-collision-groups": "pins""#));
+    assert!(
+        convert_layer(&StyleRegistry::experimental_builtins(), &Convertible::from(&invalid), &mut Error::default())
+            .is_none()
+    );
 }
 
 #[test]

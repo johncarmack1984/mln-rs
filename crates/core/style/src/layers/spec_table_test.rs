@@ -89,7 +89,6 @@ pub(super) const SPEC_TABLES: [(&str, &PropertyTable, &[PropertyInfo]); 12] = [
             PropertyInfo::layout("symbol-height-anchor"),
             PropertyInfo::layout("symbol-height-offset").data_driven().interpolated(),
             PropertyInfo::layout("symbol-placement"),
-            PropertyInfo::layout("symbol-screen-space"),
             PropertyInfo::layout("symbol-sort-key").data_driven(),
             PropertyInfo::layout("symbol-spacing").interpolated(),
             PropertyInfo::layout("symbol-z-order"),

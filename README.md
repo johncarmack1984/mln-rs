@@ -36,3 +36,19 @@ profile with incremental compilation and debug checks. Use `--profile dev` for
 unoptimized debugging or `--profile release` for shipping optimizations.
 
 `mise tasks` lists every task.
+
+## Experimental style features
+
+To opt in for all maps on a runtime, call
+`RegistryBuilder::enable_experimental_style()` or
+`mln_registry_builder_enable_experimental_style()` before building its registry.
+Experimental features can change or disappear. Registering plugins is
+independent of this setting.
+
+With the default registry, loading a style warns and skips experimental
+properties. Adding a layer or setting a property explicitly returns an error.
+
+- `org.maplibre:symbol-collision-groups` in a symbol layer's layout lists the
+  groups it belongs to. Symbols collide with those in any group they share.
+  Omitting the property uses the default group. An empty list disables
+  collisions.

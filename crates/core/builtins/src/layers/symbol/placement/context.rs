@@ -2,7 +2,7 @@
 //! layer.
 
 use glam::Vec2;
-use mln_engine::camera::{ProjectionData, TileProjector, View};
+use mln_engine::camera::{TileProjector, View};
 use mln_engine::draw::RenderTile;
 use mln_engine::draw::ground::TerrainElevation;
 use mln_engine::placement::{CollisionGroup, Overlap};
@@ -23,24 +23,8 @@ use crate::layers::symbol::instance::{IconPart, SymbolInstance};
 use crate::layers::symbol::projection::{LabelPlaneProjector, SymbolHeights};
 
 /// A symbol layer's `*-translate` in the tile's units.
-pub(crate) fn translation(
-    tile_id: &UnwrappedTileID,
-    translate: &SymbolTranslate,
-    view: &View,
-    screen_space: bool,
-) -> Vec2 {
-    // A screen-space symbol takes its translate in the screen matrix.
-    if screen_space {
-        return Vec2::ZERO;
-    }
+pub(crate) fn translation(tile_id: &UnwrappedTileID, translate: &SymbolTranslate, view: &View) -> Vec2 {
     Vec2::from(RenderTile::tile_unit_translation(tile_id, translate.offset, translate.anchor, view))
-}
-
-/// The projection without the horizon plane, so nothing on it counts as
-/// hidden behind the planet.
-fn without_horizon(mut data: ProjectionData) -> ProjectionData {
-    data.clipping_plane = glam::DVec4::ZERO;
-    data
 }
 
 /// What a placement decides of a bucket before it places its symbols.
@@ -75,8 +59,6 @@ pub(crate) struct PlacementContext<'a> {
     scale: f32,
     pub(crate) text_alignment: LabelAlignment,
     keep_text_upright: bool,
-    /// The tile's projection; screen-space symbols are drawn over the view,
-    /// so the planet doesn't hide them.
     pub(crate) tile_projector: TileProjector<'a>,
     text_plane: LabelPlaneProjector<'a>,
     /// What the bucket's symbols stand on.
@@ -134,11 +116,9 @@ impl<'a> PlacementContext<'a> {
         let layout = &*bucket.layout;
         let text_alignment = LabelAlignment::text(layout);
         let keep_text_upright = *layout.text_keep_upright.uniform();
-        let screen_space = *layout.symbol_screen_space.uniform();
-        let text_translation = translation(&tile.id, &data.text_translate, view, screen_space);
-        let icon_translation = translation(&tile.id, &data.icon_translate, view, screen_space);
-        let projection = if screen_space { without_horizon(tile.projection) } else { tile.projection };
-        let tile_projector = TileProjector::with_data(view, &tile.id, projection);
+        let text_translation = translation(&tile.id, &data.text_translate, view);
+        let icon_translation = translation(&tile.id, &data.icon_translate, view);
+        let tile_projector = TileProjector::with_data(view, &tile.id, tile.projection);
         let heights = SymbolHeights::new(ground, tile.id, layout);
         let plane = |alignment, translation| {
             LabelPlaneProjector::new(&tile_projector, heights, alignment, pixels_to_tile_units, translation)

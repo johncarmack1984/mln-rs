@@ -1234,6 +1234,10 @@ async function showPluginSourceAndLayer() {
   );
   const builder = view().getBigUint64(outHandle, true);
   check(
+    wasm.mln_registry_builder_enable_experimental_style(builder, prepare()),
+    "plugin: mln_registry_builder_enable_experimental_style",
+  );
+  check(
     wasm.mln_registry_builder_register_source_type(
       builder,
       sourceOpts,

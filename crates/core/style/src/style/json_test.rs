@@ -42,12 +42,37 @@ fn set_property(style: &mut Style, layer_id: &str, name: &str, json: &str) {
     style.set_layer_property_json(layer_id, name, json).unwrap();
 }
 
+#[test]
+fn collision_groups_are_skipped_on_load_and_refused_on_edit_by_default() {
+    const GROUPS: &str = "org.maplibre:symbol-collision-groups";
+    let layer = r#"{"id":"labels","type":"symbol","source":"points","layout":{
+        "org.maplibre:symbol-collision-groups":["pins"],"text-size":12}}"#;
+    let mut style = Style::new(StyleRegistry::with_builtins());
+    style.load_json(&format!(r#"{{"version":8,"sources":{{"points":{EMPTY_GEOJSON_SOURCE}}},"layers":[{layer}]}}"#));
+    assert_eq!(property(&style, "labels", "text-size").as_deref(), Some("12.0"));
+    assert_eq!(property(&style, "labels", GROUPS), None);
+    assert_fails(
+        style.set_layer_property_json("labels", GROUPS, r#"["pins"]"#),
+        ErrorKind::InvalidArgument,
+        "experimental",
+    );
+    assert_eq!(property(&style, "labels", GROUPS), None);
+    assert_fails(style_with_dots().add_layer_json(layer, None), ErrorKind::InvalidArgument, "experimental");
+    let mut experimental = Style::new(StyleRegistry::experimental_builtins());
+    experimental.add_source_json("points", EMPTY_GEOJSON_SOURCE);
+    experimental.add_layer_json(layer, None).unwrap();
+    let labels = experimental.layer("labels").unwrap().clone();
+    assert_fails(style_with_dots().add_layer(labels, None), ErrorKind::InvalidArgument, "experimental");
+}
+
 /// A name of an extension's (`<namespace>:<name>`) that a layer's type has
 /// a property of is that property, not a member of the layer.
 #[test]
 fn a_layer_types_namespaced_property_is_not_a_member() {
     const GROUPS: &str = "org.maplibre:symbol-collision-groups";
-    let mut style = style_with_dots();
+    let mut style = Style::new(StyleRegistry::experimental_builtins());
+    style.load_json(r#"{"version":8,"sources":{},"layers":[]}"#);
+    style.add_source_json("points", EMPTY_GEOJSON_SOURCE);
     style.add_layer_json(r#"{"id":"labels","type":"symbol","source":"points"}"#, None).unwrap();
     assert_eq!(property(&style, "labels", GROUPS), None);
 

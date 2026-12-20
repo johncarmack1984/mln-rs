@@ -129,6 +129,18 @@ MLN_API mln_status mln_registry_builder_create(
 ) MLN_NOEXCEPT;
 
 /**
+ * Enables experimental core style features for every map using this registry.
+ * Off by default. Experimental syntax and behavior can change or disappear.
+ * Plugin registrations are independent of this setting.
+ *
+ * Returns MLN_STATUS_INVALID_STATE if the builder has already been built or
+ * is loading a plugin.
+ */
+MLN_API mln_status mln_registry_builder_enable_experimental_style(
+  mln_registry_builder builder, mln_diagnostic* out_diagnostic
+) MLN_NOEXCEPT;
+
+/**
  * Loads a compiled plugin module into `builder`.
  *
  * Locates or instantiates the plugin described by `plugin` and runs its entry

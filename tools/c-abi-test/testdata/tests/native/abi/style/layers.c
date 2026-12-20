@@ -133,6 +133,50 @@ static mln_status read_layer_filter(
     TEST_ASSERT_EQUAL_STRING((expected), property_json);              \
   } while (false)
 
+static void collision_groups_require_an_experimental_registry(void) {
+  const char* layer =
+    "{\"id\":\"labels\",\"type\":\"symbol\",\"source\":\"points\"}";
+  mln_runtime runtime = mln_test_create_runtime();
+  mln_map map = mln_test_create_styled_map(runtime);
+  add_source(map, "points");
+  add_layer(map, layer, "");
+  MLN_TEST_EXPECT_COMMAND_FAILED(
+    MLN_STATUS_INVALID_ARGUMENT, "experimental",
+    mln_map_set_style_layer_property(
+      map, MLN_BUFFER_LITERAL("labels"),
+      MLN_BUFFER_LITERAL("org.maplibre:symbol-collision-groups"),
+      MLN_BUFFER_LITERAL("[\"pins\"]"), &completion.descriptor, NULL
+    )
+  );
+  mln_test_destroy_map(map);
+  mln_test_destroy_runtime(runtime);
+
+  mln_registry_builder builder = MLN_HANDLE_NULL;
+  mln_registry registry = MLN_HANDLE_NULL;
+  MLN_TEST_OK(mln_registry_builder_create(true, &builder, NULL));
+  MLN_TEST_OK(mln_registry_builder_enable_experimental_style(builder, NULL));
+  MLN_TEST_OK(mln_registry_builder_build(builder, &registry, NULL));
+  mln_handle_dispose(builder, NULL);
+  runtime = mln_test_create_runtime_with_options((mln_runtime_options){
+    .size = sizeof(mln_runtime_options),
+    .registry = registry,
+  });
+  mln_handle_dispose(registry, NULL);
+  map = mln_test_create_styled_map(runtime);
+  add_source(map, "points");
+  add_layer(map, layer, "");
+  MLN_TEST_AWAIT_OK(mln_map_set_style_layer_property(
+    map, MLN_BUFFER_LITERAL("labels"),
+    MLN_BUFFER_LITERAL("org.maplibre:symbol-collision-groups"),
+    MLN_BUFFER_LITERAL("[\"pins\"]"), &completion.descriptor, NULL
+  ));
+  EXPECT_LAYER_PROPERTY(
+    "[\"pins\"]", map, "labels", "org.maplibre:symbol-collision-groups"
+  );
+  mln_test_destroy_map(map);
+  mln_test_destroy_runtime(runtime);
+}
+
 static void layer_properties_and_filters_round_trip_through_json(void) {
   mln_runtime runtime = mln_test_create_runtime();
   mln_map map = mln_test_create_styled_map(runtime);
@@ -451,6 +495,7 @@ static void a_layer_requires_a_source_that_supports_its_type(void) {
 }
 
 MLN_TEST_GROUP {
+  RUN_TEST(collision_groups_require_an_experimental_registry);
   RUN_TEST(a_listed_layer_reports_scalars_and_carries_the_source_ids);
   RUN_TEST(layer_properties_and_filters_round_trip_through_json);
   RUN_TEST(root_properties_match_serialization_and_null_resets_zoom);

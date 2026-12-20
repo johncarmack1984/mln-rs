@@ -135,15 +135,13 @@ pub(crate) struct SymbolHeights<'a> {
 
 impl<'a> SymbolHeights<'a> {
     /// The heights of the symbols of `layout` in `tile`, over `ground` where
-    /// terrain draws. Symbols drawn over the view (`symbol-screen-space`)
-    /// stand on nothing.
+    /// terrain draws.
     pub(crate) fn new(
         ground: Option<&'a TerrainElevation>,
         tile: UnwrappedTileID,
         layout: &SymbolLayoutProperties<PossiblyEvaluated>,
     ) -> Self {
-        let from_ground = *layout.symbol_height_anchor.uniform() == SymbolHeightAnchorType::Ground
-            && !*layout.symbol_screen_space.uniform();
+        let from_ground = *layout.symbol_height_anchor.uniform() == SymbolHeightAnchorType::Ground;
         SymbolHeights { ground: ground.filter(|_| from_ground).map(|ground| TileGround::new(ground, tile)) }
     }
 

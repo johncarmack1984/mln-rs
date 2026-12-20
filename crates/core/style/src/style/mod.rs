@@ -373,6 +373,7 @@ impl Style {
     pub fn apply(&mut self, edit: Edit) -> Result<(), Error> {
         match edit {
             Edit::AddLayer { mut layer, before } => {
+                layer.bind_registry(&self.registry)?;
                 check_layer_source(&self.sources, &layer)?;
                 if self.layers.get(layer.id()).is_some() {
                     return Err(Error::already_exists(format!("Layer {} already exists", layer.id())));
@@ -397,7 +398,8 @@ impl Style {
                 }
                 Arc::make_mut(&mut self.layers).move_before(&id, before.as_deref());
             }
-            Edit::SetLayer(layer) => {
+            Edit::SetLayer(mut layer) => {
+                layer.bind_registry(&self.registry)?;
                 check_layer_source(&self.sources, &layer)?;
                 let id = layer.id().to_owned();
                 self.update_layer(&id, |old| {
@@ -657,7 +659,7 @@ fn set_layer_property(
         let invalid = |error: crate::conversion::Error| {
             Error::invalid_argument(format!("property \"{name}\" of layer \"{id}\": {}", error.message))
         };
-        if let Some(set) = layer.set_type_property(name, &Convertible::from(value)) {
+        if let Some(set) = layer.set_type_property(name, &Convertible::from(value), None) {
             return set.map_err(invalid);
         }
         let value = registry

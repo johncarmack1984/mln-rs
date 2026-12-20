@@ -89,6 +89,18 @@ function buildCustomRegistry(wasm, steps) {
   for (const step of steps) {
     if (step.kind === "builtins") {
       continue;
+    } else if (step.kind === "experimentalStyle") {
+      status =
+        wasm.mln_registry_builder_enable_experimental_style(
+          builder,
+          prepare(),
+        ) | 0;
+      if (status !== 0) {
+        return failStatus(
+          status,
+          "tile worker mln_registry_builder_enable_experimental_style",
+        );
+      }
     } else if (step.kind === "plugin") {
       status =
         loadWebPlugin(

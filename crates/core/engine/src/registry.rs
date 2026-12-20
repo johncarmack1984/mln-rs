@@ -47,6 +47,7 @@ impl PlacementFactory {
 /// What a [`Registry`] is built from.
 #[derive(Default)]
 pub struct RegistryBuilder {
+    experimental_style: bool,
     functions: Functions,
     layer_types: VecMap<Arc<str>, Arc<dyn ErasedLayerType>>,
     placing_types: VecMap<Arc<str>, PlacementFactory>,
@@ -61,6 +62,7 @@ impl std::fmt::Debug for RegistryBuilder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RegistryBuilder")
             .field("functions", &self.functions)
+            .field("experimental_style", &self.experimental_style)
             .field("layer_types", &self.layer_types.keys().collect::<Vec<_>>())
             .field("placing_types", &self.placing_types.keys().collect::<Vec<_>>())
             .field("source_types", &self.source_types.keys().collect::<Vec<_>>())
@@ -84,6 +86,13 @@ impl RegistryBuilder {
     #[must_use]
     pub fn functions(&self) -> &Functions {
         &self.functions
+    }
+
+    /// Enables experimental extensions to the MapLibre Style Spec for every
+    /// map using this registry. Off by default. Their syntax and behavior
+    /// may change or disappear without notice. Plugins register independently.
+    pub fn enable_experimental_style(&mut self) {
+        self.experimental_style = true;
     }
 
     pub fn functions_mut(&mut self) -> &mut Functions {
@@ -310,6 +319,7 @@ impl RegistryBuilder {
     #[must_use]
     pub fn build(self) -> Arc<Registry> {
         let RegistryBuilder {
+            experimental_style,
             functions,
             layer_types,
             placing_types,
@@ -321,6 +331,7 @@ impl RegistryBuilder {
         } = self;
         let projections = projections.into_iter().map(|(_, projection)| projection);
         Registry::new(
+            experimental_style,
             Arc::new(functions),
             layer_types,
             placing_types,
@@ -422,6 +433,7 @@ impl std::fmt::Debug for Registry {
 impl Registry {
     #[expect(clippy::too_many_arguments, reason = "constructor gathers all RegistryBuilder fields")]
     fn new(
+        experimental_style: bool,
         functions: Arc<Functions>,
         layer_types: VecMap<Arc<str>, Arc<dyn ErasedLayerType>>,
         placing_types: VecMap<Arc<str>, PlacementFactory>,
@@ -433,7 +445,10 @@ impl Registry {
     ) -> Arc<Registry> {
         let style_halves = layer_types.values().map(style_half);
         let style_source_halves = source_types.values().map(|source_type| source_type.style());
-        let style = StyleRegistry::new(functions, style_halves, style_source_halves, members, projections);
+        let mut style = StyleRegistry::new(functions, style_halves, style_source_halves, members, projections);
+        if experimental_style {
+            style.enable_experimental_style();
+        }
         Arc::new(Registry {
             style: Arc::new(style),
             layer_types,

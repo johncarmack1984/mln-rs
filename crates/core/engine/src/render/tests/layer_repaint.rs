@@ -227,7 +227,7 @@ impl Harness {
         let handle = ProbeHandle(Arc::new(Mutex::new(ProbeState { plan, ..Default::default() })));
         let mut layer_style = LayerStyle::<ProbeStyle>::new(id.to_owned(), String::new());
         layer_style.extra = handle.clone();
-        let mut layer = StyleLayer::from_style(Arc::new(layer_style), Arc::clone(self.registry.style().functions()));
+        let mut layer = StyleLayer::from_style(Arc::new(layer_style), self.registry.style());
         layer.set_visibility(visibility);
         layer.set_min_zoom(min_zoom);
         layer.set_max_zoom(max_zoom);
@@ -364,7 +364,7 @@ fn hidden_out_of_zoom_and_static_layers_do_not_request_repaints() {
 fn default_evaluation_leaves_idle_map_without_repaint() {
     let mut harness = Harness::new();
     let layer_style = LayerStyle::<DefaultEvalStyle>::new("idle".to_owned(), String::new());
-    let layer = StyleLayer::from_style(Arc::new(layer_style), Arc::clone(harness.registry.style().functions()));
+    let layer = StyleLayer::from_style(Arc::new(layer_style), harness.registry.style());
     harness.style.apply(Edit::AddLayer { layer, before: None }).unwrap();
 
     let start = crate::tests::start_time();
@@ -378,7 +378,7 @@ fn retained_draws_skip_prepare_until_frame_or_layer_changes() {
     let handle = ProbeHandle::default();
     let mut layer_style = LayerStyle::<RetainedProbeStyle>::new("retained".to_owned(), String::new());
     layer_style.extra = handle.clone();
-    let layer = StyleLayer::from_style(Arc::new(layer_style), Arc::clone(harness.registry.style().functions()));
+    let layer = StyleLayer::from_style(Arc::new(layer_style), harness.registry.style());
     harness.style.apply(Edit::AddLayer { layer, before: None }).unwrap();
 
     // First frame prepares the layer.
@@ -439,7 +439,7 @@ fn retained_raster_layer_reprepares_on_first_frame_after_tile_fade_expires() {
     let opacities = Arc::new(Mutex::new(Vec::new()));
     let mut layer_style = LayerStyle::<FadingRasterStyle>::new("fading".to_owned(), "raster".to_owned());
     layer_style.extra = Arc::clone(&opacities);
-    let layer = StyleLayer::from_style(Arc::new(layer_style), Arc::clone(registry.style().functions()));
+    let layer = StyleLayer::from_style(Arc::new(layer_style), registry.style());
     style.apply(Edit::AddLayer { layer, before: None }).unwrap();
     let style = Arc::new(style);
 

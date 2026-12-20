@@ -20,7 +20,7 @@ use crate::filter::{Filter, convert_filter_reading_camera};
 use crate::log_target;
 use crate::member::Members;
 use crate::property::table::{SetPropertyError, StyleProperty};
-use crate::registry::{MemberValue, StyleRegistry};
+use crate::registry::{LayerParser, MemberValue, StyleRegistry};
 use crate::types::VisibilityType;
 
 mod convert;
@@ -73,7 +73,7 @@ pub enum PropertyScope {
 pub struct Layer {
     style: Arc<dyn ErasedLayerStyle>,
     layer_type: Arc<dyn ErasedStyleLayerType>,
-    functions: Arc<Functions>,
+    parser: Arc<LayerParser>,
 }
 
 impl Layer {
@@ -93,15 +93,28 @@ impl Layer {
             return Err(crate::error::Error::invalid_argument(format!("layer type '{kind}' can't be created by name")));
         }
         let style = layer_type.create(id, source);
-        Ok(Layer { style, layer_type, functions: Arc::clone(registry.functions()) })
+        Ok(Layer { style, layer_type, parser: Arc::clone(&registry.parser) })
     }
 
-    /// The layer of `style`, whose property values parse against
-    /// `functions`.
+    /// An experimental layer can carry values that a default registry
+    /// would refuse to parse. Keep the parsing policy of subsequent edits
+    /// consistent with that of the receiving style.
+    pub(crate) fn bind_registry(&mut self, registry: &StyleRegistry) -> Result<(), crate::error::Error> {
+        if self.parser.experimental_style && !registry.experimental_style() {
+            return Err(crate::error::Error::invalid_argument(format!(
+                "layer '{}' was built with experimental style features enabled",
+                self.id()
+            )));
+        }
+        self.parser = Arc::clone(&registry.parser);
+        Ok(())
+    }
+
+    /// The layer of `style`, whose property values parse against `registry`.
     #[must_use]
-    pub fn from_style(style: Arc<dyn ErasedLayerStyle>, functions: Arc<Functions>) -> Layer {
+    pub fn from_style(style: Arc<dyn ErasedLayerStyle>, registry: &StyleRegistry) -> Layer {
         let layer_type = style.layer_type();
-        Layer { style, layer_type, functions }
+        Layer { style, layer_type, parser: Arc::clone(&registry.parser) }
     }
 
     #[must_use]
@@ -123,7 +136,7 @@ impl Layer {
     /// visibility parse against.
     #[must_use]
     pub fn functions(&self) -> &Arc<Functions> {
-        &self.functions
+        &self.parser.functions
     }
 
     #[must_use]
@@ -189,15 +202,29 @@ impl Layer {
         Layer {
             style: self.style.copy_without_paint(id),
             layer_type: Arc::clone(&self.layer_type),
-            functions: Arc::clone(&self.functions),
+            parser: Arc::clone(&self.parser),
         }
     }
 
     /// Sets the property `name` of the layer's type, or its
     /// `<name>-transition`, from a style JSON value: `None` if the type has
     /// no such property, and else why it fails.
-    pub(crate) fn set_type_property(&mut self, name: &str, value: &Convertible<'_>) -> Option<Result<(), Error>> {
-        match self.layer_type.set_property(&mut self.style, name, None, value, &self.functions) {
+    pub(crate) fn set_type_property(
+        &mut self,
+        name: &str,
+        value: &Convertible<'_>,
+        scope: Option<PropertyScope>,
+    ) -> Option<Result<(), Error>> {
+        if !self.parser.experimental_style
+            && name == "org.maplibre:symbol-collision-groups"
+            && self.layer_type.name() == "symbol"
+        {
+            return Some(Err(Error::new(format!(
+                "layer '{}': enable experimental style features to use '{name}'",
+                self.id()
+            ))));
+        }
+        match self.layer_type.set_property(&mut self.style, name, scope, value, &self.parser.functions) {
             Ok(()) => Some(Ok(())),
             Err(SetPropertyError::Invalid(error)) => Some(Err(error)),
             Err(SetPropertyError::Unknown) => None,
@@ -210,10 +237,8 @@ impl Layer {
     /// (`visibility` is in `Layout`, and root members like `minzoom` match
     /// only when `scope` is `None`). Returns why it fails.
     pub fn set_property(&mut self, name: &str, value: &Convertible<'_>, scope: Option<PropertyScope>) -> Option<Error> {
-        match self.layer_type.set_property(&mut self.style, name, scope, value, &self.functions) {
-            Ok(()) => return None,
-            Err(SetPropertyError::Invalid(error)) => return Some(error),
-            Err(SetPropertyError::Unknown) => {}
+        if let Some(result) = self.set_type_property(name, value, scope) {
+            return result.err();
         }
         if name == "visibility" && scope != Some(PropertyScope::Paint) {
             return self.set_visibility_value(value);
@@ -234,7 +259,8 @@ impl Layer {
             }
         } else if name == "filter" {
             let reads_camera = self.layer_type.filter_reads_camera();
-            if let Some(filter) = convert_filter_reading_camera(value, &self.functions, reads_camera, &mut error) {
+            if let Some(filter) = convert_filter_reading_camera(value, &self.parser.functions, reads_camera, &mut error)
+            {
                 self.set_filter(&filter);
                 return None;
             }
@@ -276,7 +302,7 @@ impl Layer {
 
         if value.is_array() {
             // Per the style specification, visibility expressions may only use "global-state".
-            let mut ctx = ParsingContext::with_expected(&self.functions, Type::String);
+            let mut ctx = ParsingContext::with_expected(&self.parser.functions, Type::String);
             let Some(parsed) = ctx.parse_expression(value, None) else {
                 return Some(Error::new(ctx.combined_errors()));
             };

@@ -293,6 +293,22 @@ pub(crate) unsafe extern "C" fn mln_registry_builder_create(
     })
 }
 
+/// # Safety
+///
+/// The diagnostic pointer is null or writable as the header requires.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn mln_registry_builder_enable_experimental_style(
+    builder: mln_registry_builder,
+    out_diagnostic: *mut mln_diagnostic,
+) -> mln_status {
+    export!(out_diagnostic, {
+        with_builder_and_keep_alive(builder, |builder, _| {
+            builder.enable_experimental_style();
+            Ok(())
+        })
+    })
+}
+
 /// Disposes of `builder`, as `mln_handle_dispose()` does.
 pub(crate) fn dispose_builder(builder: mln_registry_builder) -> Result<(), Error> {
     BUILDERS.retire(builder).map(drop)
@@ -460,6 +476,23 @@ mod tests {
             .unwrap();
             crate::base::tests::dispose(builder);
         }
+    }
+
+    #[test]
+    fn experimental_style_is_local_to_the_built_registry() {
+        let mut builder = handles::NULL;
+        let mut reg = handles::NULL;
+        // SAFETY: live handles and valid output pointers.
+        unsafe {
+            assert_eq!(mln_registry_builder_create(true, &raw mut builder, NO_DIAG), MLN_STATUS_OK);
+            assert_eq!(mln_registry_builder_enable_experimental_style(builder, NO_DIAG), MLN_STATUS_OK);
+            assert_eq!(mln_registry_builder_build(builder, &raw mut reg, NO_DIAG), MLN_STATUS_OK);
+            assert_eq!(mln_registry_builder_enable_experimental_style(builder, NO_DIAG), MLN_STATUS_INVALID_STATE);
+        }
+        assert!(resolve(reg).unwrap().registry.style().experimental_style());
+        assert!(!registry().style().experimental_style());
+        crate::base::tests::dispose(builder);
+        crate::base::tests::dispose(reg);
     }
 
     #[test]

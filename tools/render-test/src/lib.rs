@@ -40,6 +40,7 @@ pub use runner::{RunResult, run};
 #[must_use]
 pub fn registry() -> Arc<Registry> {
     let mut builder = RegistryBuilder::new();
+    builder.enable_experimental_style();
     let registered = mln_builtins::register_builtins(&mut builder)
         .and_then(|()| builder.add_projection(national_grid::national_grid("EPSG:27700")));
     debug_assert_eq!(registered, Ok(()), "the built-ins and the National Grid register into an empty builder");
