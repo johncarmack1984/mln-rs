@@ -333,6 +333,7 @@ struct LibraryInstance {
     instance: ash::Instance,
     extensions: Vec<&'static CStr>,
     api_version: u32,
+    validation_spec_version: Option<u32>,
     /// Never destroyed, like the instance it reports for.
     messenger: Option<vk::DebugUtilsMessengerEXT>,
 }
@@ -400,10 +401,11 @@ impl LibraryInstance {
         let available_extensions = extension_names(&available_extensions);
 
         let (mut validation, validation_required) = Validation::requested();
+        let validation_spec_version =
+            available_layers.iter().find(|l| l.layer_name_as_c_str() == Ok(VALIDATION_LAYER)).map(|l| l.spec_version);
         if validation != Validation::Off {
-            let has_layer = available_layers.iter().any(|l| l.layer_name_as_c_str() == Ok(VALIDATION_LAYER));
             let has_debug_utils = available_extensions.contains(&ash::ext::debug_utils::NAME);
-            if !has_layer || !has_debug_utils {
+            if validation_spec_version.is_none() || !has_debug_utils {
                 if validation == Validation::Abort {
                     return Err(Error::unsupported("Vulkan layers not found"));
                 }
@@ -495,7 +497,8 @@ impl LibraryInstance {
                 tracing::error!(target: log_target::RENDER, "Failed to register Vulkan debug utils callback");
             }
         }
-        Ok(LibraryInstance { entry, instance, extensions, api_version, messenger })
+        let validation_spec_version = validation_spec_version.filter(|_| validation != Validation::Off);
+        Ok(LibraryInstance { entry, instance, extensions, api_version, validation_spec_version, messenger })
     }
 }
 
@@ -790,7 +793,7 @@ impl Device {
         let instance = library.instance.clone();
         let extensions = library.extensions.clone();
         let (physical_device, queue_family_index, device, enabled_features, features, device_extensions) =
-            Self::create_device(&instance, selector, library.api_version)?;
+            Self::create_device(&library, selector)?;
         let debug_utils = library.messenger.is_some().then(|| ash::ext::debug_utils::Device::new(&instance, &device));
         let surface =
             extensions.contains(&ash::khr::surface::NAME).then(|| ash::khr::surface::Instance::new(&entry, &instance));
@@ -863,11 +866,12 @@ impl Device {
     /// extensions and features renderers use where the GPU has them.
     #[expect(clippy::type_complexity, reason = "the parts of the new device that the constructor stores, each once")]
     fn create_device(
-        instance: &ash::Instance,
+        library: &LibraryInstance,
         selector: Selector,
-        api_version: u32,
     ) -> Result<(vk::PhysicalDevice, u32, ash::Device, vk::PhysicalDeviceFeatures, Features, Vec<&'static CStr>), Error>
     {
+        let instance = &library.instance;
+        let api_version = library.api_version;
         // SAFETY: plain queries of the instance and its GPUs.
         let gpus =
             unsafe { instance.enumerate_physical_devices() }.map_err(|e| loader_error("Vulkan physical devices", e))?;
@@ -922,15 +926,14 @@ impl Device {
         };
         let available = extension_names(&available);
         // Windows' drivers have the win32 extensions: D3D11 textures for
-        // exported rings, and D3D12 fences. MoltenVK advertises portability
-        // subset (required when present) and Metal objects for shared events.
+        // exported rings, and D3D12 fences. MoltenVK advertises Metal objects
+        // for shared events.
         let optional: &[&'static CStr] = &[
             ash::khr::swapchain::NAME,
             ash::khr::external_semaphore_fd::NAME,
             ash::ext::queue_family_foreign::NAME,
             ash::khr::external_memory_win32::NAME,
             ash::khr::external_semaphore_win32::NAME,
-            ash::khr::portability_subset::NAME,
             ash::ext::metal_objects::NAME,
         ];
         let mut extensions: Vec<&'static CStr> = Vec::new();
@@ -972,7 +975,14 @@ impl Device {
         }
         let timeline = timeline_supported.timeline_semaphore == vk::TRUE;
 
-        let portability_subset = extensions.contains(&ash::khr::portability_subset::NAME);
+        // Vulkan 1.4.370 removed the provisional portability subset. Its
+        // validation layer rejects the feature struct. Older layers require
+        // the extension when advertised and check features such as triangle fans.
+        let portability_subset = available.contains(&ash::khr::portability_subset::NAME)
+            && library.validation_spec_version.is_none_or(|v| v < vk::make_api_version(0, 1, 4, 370));
+        if portability_subset {
+            extensions.push(ash::khr::portability_subset::NAME);
+        }
         let mut portability_features = vk::PhysicalDevicePortabilitySubsetFeaturesKHR::default();
         if portability_subset && api_version >= vk::API_VERSION_1_1 && gpu_version >= vk::API_VERSION_1_1 {
             let mut features = vk::PhysicalDeviceFeatures2::default().push_next(&mut portability_features);
