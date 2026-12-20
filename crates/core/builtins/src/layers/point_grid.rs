@@ -140,7 +140,6 @@ pub(crate) const fn needs_compact_quad_paint(stride: usize) -> bool {
 
 /// Copies vertex 0 of every four-vertex quad from `data` (where each vertex is
 /// `stride` bytes) into a tightly packed per-point buffer.
-#[cfg(any(feature = "layer-circle", test))]
 #[must_use]
 pub(crate) fn compact_quad_bytes(data: &[u8], stride: usize) -> Vec<u8> {
     if stride == 0 {

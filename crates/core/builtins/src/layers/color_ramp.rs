@@ -3,24 +3,20 @@
 
 use std::sync::Arc;
 
-#[cfg(any(feature = "layer-heatmap", feature = "layer-line"))]
 use mln_style::bitmap::PremultipliedImage;
 use mln_style::expression::{
     CameraContext, Dependency, GlobalStateMap, global_state_refs_intersect, host_function_refs_intersect,
 };
 use mln_style::property::color_ramp::ColorRampPropertyValue;
-#[cfg(any(feature = "layer-heatmap", feature = "layer-line"))]
 use mln_style::size::Size;
 use mln_style::{PropertyEvaluationParameters, StyleValue as _};
 
 /// The texels of a color ramp that blends between its colors.
-#[cfg(any(feature = "layer-heatmap", feature = "layer-line"))]
 pub(crate) const BLENDED_RAMP_WIDTH: u32 = 256;
 
 /// A row of `width` texels of `color_value`, a `line-gradient` or
 /// `heatmap-color` ramp, whose texel `i` holds the color at `i / width`;
 /// `None` where the ramp is undefined.
-#[cfg(feature = "layer-heatmap")]
 pub(crate) fn color_ramp_image(
     color_value: &ColorRampPropertyValue,
     width: u32,
@@ -44,7 +40,6 @@ pub(crate) fn color_ramp_image(
 /// along that part. Its first and last texels hold the colors at the part's
 /// ends, so the tiles on either side of a part's end agree there. `None`
 /// where the ramp is undefined.
-#[cfg(feature = "layer-line")]
 pub(crate) fn color_ramp_rows(
     color_value: &ColorRampPropertyValue,
     width: u32,

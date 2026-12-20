@@ -2,88 +2,34 @@
 //! a raster or raster-dem tile that its mask keeps, and their grids on the
 //! globe, which the layers that draw whole tiles share.
 
-#[cfg(any(feature = "layer-color-relief", feature = "layer-hillshade", feature = "layer-raster", test))]
 use std::collections::BTreeMap;
 
-#[cfg(any(
-    feature = "layer-background",
-    feature = "layer-color-relief",
-    feature = "layer-fill",
-    feature = "layer-fill-extrusion",
-    feature = "layer-heatmap",
-    feature = "layer-hillshade",
-    feature = "layer-raster",
-    test
-))]
-use mln_engine::draw::DrawRange;
-#[cfg(any(
-    feature = "layer-background",
-    feature = "layer-color-relief",
-    feature = "layer-fill",
-    feature = "layer-hillshade",
-    feature = "layer-raster",
-    test
-))]
-use mln_engine::draw::VertexBuffer;
-#[cfg(any(feature = "layer-color-relief", feature = "layer-hillshade", feature = "layer-raster", test))]
 use mln_engine::draw::globe::{NORTH_POLE_Y, SOUTH_POLE_Y, tile_mesh};
-#[cfg(any(feature = "layer-color-relief", feature = "layer-hillshade", feature = "layer-raster", test))]
-use mln_engine::draw::{IndexBuffer, Resources};
-#[cfg(any(feature = "layer-background", feature = "layer-fill", test))]
-use mln_engine::draw::{VertexAttribute, VertexBinding};
-#[cfg(any(feature = "layer-color-relief", feature = "layer-hillshade", feature = "layer-raster", test))]
+use mln_engine::draw::{DrawRange, IndexBuffer, Resources, VertexAttribute, VertexBinding, VertexBuffer};
 use mln_engine::layer::{RasterLayoutVertex, TileMask};
-#[cfg(any(feature = "layer-background", feature = "layer-fill", test))]
 use mln_gfx::AttributeDataType;
-#[cfg(any(feature = "layer-color-relief", feature = "layer-hillshade", feature = "layer-raster", test))]
 use mln_gfx::projection_variant::ProjectionVariant;
-#[cfg(any(
-    feature = "layer-background",
-    feature = "layer-color-relief",
-    feature = "layer-hillshade",
-    feature = "layer-raster",
-    test
-))]
 use mln_style::constants::EXTENT;
-#[cfg(any(feature = "layer-color-relief", feature = "layer-hillshade", feature = "layer-raster", test))]
 use mln_style::geometry::Point;
-#[cfg(any(feature = "layer-color-relief", feature = "layer-hillshade", feature = "layer-raster", test))]
 use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
-#[cfg(any(feature = "layer-color-relief", feature = "layer-hillshade", feature = "layer-raster", test))]
 use mln_style::tile_id::CanonicalTileID;
 
-#[cfg(any(feature = "layer-color-relief", feature = "layer-hillshade", feature = "layer-raster", test))]
-use crate::layers::segments::Indexed;
-#[cfg(any(feature = "layer-fill", feature = "layer-fill-extrusion", test))]
-use crate::layers::segments::MAX_SEGMENT_VERTICES;
-#[cfg(any(
-    feature = "layer-color-relief",
-    feature = "layer-fill",
-    feature = "layer-fill-extrusion",
-    feature = "layer-hillshade",
-    feature = "layer-raster",
-    test
-))]
-use crate::layers::segments::SegmentBase;
+use crate::layers::segments::{Indexed, MAX_SEGMENT_VERTICES, SegmentBase};
 
 /// The most quads a segment draws: as many as its 16-bit indices reach.
-#[cfg(any(feature = "layer-fill", feature = "layer-fill-extrusion", test))]
 const SEGMENT_QUADS: usize = MAX_SEGMENT_VERTICES / 4;
 
 /// The attributes of position-only vertices, `[i16; 2]` each.
-#[cfg(any(feature = "layer-background", feature = "layer-fill", test))]
 const POSITION: &[VertexAttribute] = &[VertexAttribute { name: "pos", format: AttributeDataType::Short2, offset: 0 }];
 
 /// `buffer`'s position-only vertices, `[i16; 2]` each, as the attribute
 /// `pos`.
-#[cfg(any(feature = "layer-background", feature = "layer-fill", test))]
 #[must_use]
 pub(crate) fn positions(buffer: &VertexBuffer) -> VertexBinding {
     VertexBinding::new(buffer, size_of::<[i16; 2]>() as u32, POSITION)
 }
 
 /// The tile's four corners, as position-only vertices (`a_pos`).
-#[cfg(feature = "layer-background")]
 #[must_use]
 pub(crate) fn tile_vertices() -> Vec<[i16; 2]> {
     let extent = EXTENT as i16;
@@ -92,32 +38,15 @@ pub(crate) fn tile_vertices() -> Vec<[i16; 2]> {
 
 /// The two triangles of a quad of four vertices: top left, top right,
 /// bottom left, bottom right.
-#[cfg(any(
-    feature = "layer-background",
-    feature = "layer-color-relief",
-    feature = "layer-heatmap",
-    feature = "layer-hillshade",
-    feature = "layer-raster",
-    test
-))]
 #[must_use]
 pub(crate) fn quad_triangle_indices() -> Vec<u16> {
     vec![0, 1, 2, 1, 2, 3]
 }
 
 /// The draw call of a quad's two triangles.
-#[cfg(any(
-    feature = "layer-background",
-    feature = "layer-color-relief",
-    feature = "layer-heatmap",
-    feature = "layer-hillshade",
-    feature = "layer-raster",
-    test
-))]
 pub(crate) const QUAD_RANGE: DrawRange = DrawRange::indexes(6);
 
 /// The quad of a whole tile that samples a whole image.
-#[cfg(any(feature = "layer-color-relief", feature = "layer-hillshade", feature = "layer-raster", test))]
 #[must_use]
 fn raster_vertices() -> Vec<RasterLayoutVertex> {
     let e = EXTENT as i16;
@@ -133,7 +62,6 @@ fn raster_vertices() -> Vec<RasterLayoutVertex> {
 /// The draw calls that draw `quads` quads that are in the vertex buffer,
 /// one after the other, from the shared quad indexes
 /// ([`Resources::quad_indexes`]).
-#[cfg(any(feature = "layer-fill", feature = "layer-fill-extrusion", test))]
 #[must_use]
 pub(crate) fn quads_ranges(quads: usize) -> Vec<DrawRange> {
     (0..quads)
@@ -149,7 +77,6 @@ pub(crate) fn quads_ranges(quads: usize) -> Vec<DrawRange> {
 /// ([`Resources::quad_indexes`]), for a shader that reads each quad from
 /// storage buffers by its number: the instance index plus the vertex index
 /// over four. Each call starts at its first quad's instance, not vertex.
-#[cfg(any(feature = "layer-fill", feature = "layer-fill-extrusion", test))]
 #[must_use]
 pub(crate) fn pulled_quads_ranges(quads: usize) -> Vec<DrawRange> {
     quads_ranges(quads)
@@ -160,7 +87,6 @@ pub(crate) fn pulled_quads_ranges(quads: usize) -> Vec<DrawRange> {
 
 /// The vertices, indices and segments of a quad for each tile of `mask`,
 /// none for a mask that keeps the whole tile, which draws the tile's quad.
-#[cfg(any(feature = "layer-color-relief", feature = "layer-hillshade", feature = "layer-raster", test))]
 #[must_use]
 fn mask_quads(mask: &TileMask) -> (Vec<RasterLayoutVertex>, Vec<u16>, Vec<SegmentBase>) {
     let mut vertices = Vec::new();
@@ -186,7 +112,6 @@ fn mask_quads(mask: &TileMask) -> (Vec<RasterLayoutVertex>, Vec<u16>, Vec<Segmen
 /// it stands in for, so it meets that tile's neighbours edge to edge;
 /// texture positions stay inside the tile so the pole rows sample the
 /// tile's edge.
-#[cfg(any(feature = "layer-color-relief", feature = "layer-hillshade", feature = "layer-raster", test))]
 struct GlobeMeshData {
     vertices: Vec<RasterLayoutVertex>,
     indices: Vec<u16>,
@@ -194,7 +119,6 @@ struct GlobeMeshData {
 }
 
 /// The globe grid of the parts of the tile `canonical` that `mask` keeps.
-#[cfg(any(feature = "layer-color-relief", feature = "layer-hillshade", feature = "layer-raster", test))]
 fn globe_mesh_data(canonical: &CanonicalTileID, mask: &TileMask) -> GlobeMeshData {
     let mut vertices = Vec::new();
     let (mut indices, mut segments) = (Vec::new(), Vec::new());
@@ -227,7 +151,6 @@ fn globe_mesh_data(canonical: &CanonicalTileID, mask: &TileMask) -> GlobeMeshDat
 
 /// The geometry of a raster or raster-dem tile's draw: `vertex_count`
 /// vertices of `vertices`, and `ranges` of `indexes`.
-#[cfg(any(feature = "layer-color-relief", feature = "layer-hillshade", feature = "layer-raster", test))]
 #[derive(Clone)]
 pub(crate) struct TileGeometry {
     pub(crate) vertices: VertexBuffer,
@@ -236,7 +159,6 @@ pub(crate) struct TileGeometry {
     pub(crate) ranges: Vec<DrawRange>,
 }
 
-#[cfg(any(feature = "layer-color-relief", feature = "layer-hillshade", feature = "layer-raster", test))]
 impl TileGeometry {
     /// The geometry of `vertices`, drawn by `segments` of `indices`, made
     /// through `res`.
@@ -257,13 +179,11 @@ impl TileGeometry {
 
 /// A layer's geometry of raster or raster-dem tiles by their masks: the
 /// whole tile's quad, made once, and the globe's grids.
-#[cfg(any(feature = "layer-color-relief", feature = "layer-hillshade", feature = "layer-raster", test))]
 pub(crate) struct MaskedTileGeometry {
     quad: Option<(VertexBuffer, IndexBuffer)>,
     globe_meshes: GlobeTileMeshCache,
 }
 
-#[cfg(any(feature = "layer-color-relief", feature = "layer-hillshade", feature = "layer-raster", test))]
 impl MaskedTileGeometry {
     #[must_use]
     pub(crate) fn new() -> Self {
@@ -306,7 +226,6 @@ impl MaskedTileGeometry {
     }
 
     /// Lets go of the globe's grids in a frame of plain Mercator.
-    #[cfg(any(feature = "layer-color-relief", feature = "layer-hillshade", feature = "layer-raster"))]
     pub(crate) fn prepare(&mut self, projection: ProjectionVariant) {
         if projection == ProjectionVariant::Mercator {
             self.globe_meshes.clear();
@@ -314,7 +233,6 @@ impl MaskedTileGeometry {
     }
 }
 
-#[cfg(any(feature = "layer-color-relief", feature = "layer-hillshade", feature = "layer-raster", test))]
 struct Entry {
     mesh: TileGeometry,
     last_use: u64,
@@ -322,13 +240,11 @@ struct Entry {
 
 /// The grids a layer has built so far, one per zoom, pole row and mask: the
 /// mesh depends on nothing else.
-#[cfg(any(feature = "layer-color-relief", feature = "layer-hillshade", feature = "layer-raster", test))]
 struct GlobeTileMeshCache {
     uses: u64,
     meshes: BTreeMap<(u8, bool, bool, TileMask), Entry>,
 }
 
-#[cfg(any(feature = "layer-color-relief", feature = "layer-hillshade", feature = "layer-raster", test))]
 impl GlobeTileMeshCache {
     const MAX_MESHES: usize = 64;
 
@@ -361,7 +277,6 @@ impl GlobeTileMeshCache {
     }
 
     /// Lets go of every mesh.
-    #[cfg(any(feature = "layer-color-relief", feature = "layer-hillshade", feature = "layer-raster"))]
     fn clear(&mut self) {
         self.meshes.clear();
     }

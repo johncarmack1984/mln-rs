@@ -1,6 +1,4 @@
-#[cfg(any(feature = "layer-symbol", test))]
-use mln_style::feature::GeometryCollection;
-use mln_style::feature::GeometryCoordinate;
+use mln_style::feature::{GeometryCollection, GeometryCoordinate};
 
 /// The coordinate, rounded, at which the line from `a0` to `a1` on one axis
 /// meets `edge` on the other, along which it goes from `b0` to `b1`.
@@ -58,7 +56,6 @@ pub(crate) fn clip_to_box(
 /// the box is cut where it meets an edge, so it can end on `x2` or `y2`.
 /// Consecutive clipped segments that meet are joined into one line, also
 /// across the input lines.
-#[cfg(any(feature = "layer-symbol", test))]
 #[must_use]
 pub(crate) fn clip_lines(lines: &GeometryCollection, x1: i16, y1: i16, x2: i16, y2: i16) -> GeometryCollection {
     let mut clipped_lines = GeometryCollection::new();

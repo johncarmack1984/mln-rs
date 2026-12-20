@@ -2,23 +2,18 @@
 //! map of the built-ins draws with: those and the engine's
 //! ([`map_programs`]).
 
+#![cfg_attr(
+    not(feature = "layers"),
+    allow(
+        dead_code,
+        reason = "shared shader constants may be unused when only a subset of layer-* features is enabled"
+    )
+)]
+
 use mln_engine::shaders::projection_variants as variants;
-#[cfg(any(feature = "layer-color-relief", feature = "layer-hillshade", feature = "layer-raster"))]
 use mln_gfx::gfx_types::AttributeDataType::Short2;
 use mln_gfx::projection_variant::ProjectionVariant;
-#[cfg(any(feature = "layer-color-relief", feature = "layer-hillshade", feature = "layer-raster"))]
-use mln_gfx::shaders::program::Attribute;
-use mln_gfx::shaders::program::Program;
-#[cfg(any(
-    feature = "layer-background",
-    feature = "layer-color-relief",
-    feature = "layer-fill",
-    feature = "layer-fill-extrusion",
-    feature = "layer-heatmap",
-    feature = "layer-hillshade",
-    feature = "layer-line"
-))]
-use mln_gfx::shaders::program::{ProgramTexture, Stages};
+use mln_gfx::shaders::program::{Attribute, Program, ProgramTexture, Stages};
 
 #[cfg(feature = "layer-background")]
 use crate::layers::background;
@@ -42,19 +37,9 @@ use crate::layers::raster;
 use crate::layers::symbol;
 
 /// Where a vertex samples the program's textures, in their texels.
-#[cfg(any(feature = "layer-color-relief", feature = "layer-hillshade", feature = "layer-raster"))]
 pub(crate) const TEXTURE_POS: Attribute = Attribute::new("texture_pos", Short2);
 
 /// The image a program's fragment stage samples.
-#[cfg(any(
-    feature = "layer-background",
-    feature = "layer-color-relief",
-    feature = "layer-fill",
-    feature = "layer-fill-extrusion",
-    feature = "layer-heatmap",
-    feature = "layer-hillshade",
-    feature = "layer-line"
-))]
 pub(crate) const IMAGE: ProgramTexture = ProgramTexture::new("image", Stages::Fragment);
 
 /// The programs the enabled built-in layer types draw with.
