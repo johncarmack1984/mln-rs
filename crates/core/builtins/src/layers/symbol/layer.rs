@@ -549,9 +549,6 @@ pub(crate) struct RenderSymbolLayer {
     /// them, kept from frame to frame for their memory.
     renderable_segments: Vec<SegmentGroup>,
 
-    icon_size: f32,
-    text_size: f32,
-
     /// The passes the layer's draws were built for.
     draws_passes: Passes,
 }
@@ -774,12 +771,7 @@ impl Layer for RenderSymbolLayer {
     const TERRAIN: OnTerrain = OnTerrain::Stands(GroundDepth::Occlusion);
 
     fn new(_values: &LayerValues<Symbol>) -> Self {
-        RenderSymbolLayer {
-            renderable_segments: Vec::new(),
-            icon_size: 1.0,
-            text_size: 16.0,
-            draws_passes: Passes::EMPTY,
-        }
+        RenderSymbolLayer { renderable_segments: Vec::new(), draws_passes: Passes::EMPTY }
     }
 
     fn evaluate(&mut self, cx: EvaluateCx<'_, Self>) -> Evaluation {
@@ -800,8 +792,8 @@ impl Layer for RenderSymbolLayer {
             > 0.0
             || evaluated.text_halo_color.constant_or(&SymbolPaintProperties::default_text_halo_color()).alpha() > 0.0;
 
-        if (evaluated.icon_opacity.constant_or(&1.0) > 0.0 && has_icon_opacity && self.icon_size > 0.0)
-            || (evaluated.text_opacity.constant_or(&1.0) > 0.0 && has_text_opacity && self.text_size > 0.0)
+        if (evaluated.icon_opacity.constant_or(&1.0) > 0.0 && has_icon_opacity)
+            || (evaluated.text_opacity.constant_or(&1.0) > 0.0 && has_text_opacity)
         {
             Evaluation::TRANSLUCENT
         } else {

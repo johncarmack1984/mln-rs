@@ -132,7 +132,6 @@ pub(crate) struct ZoomEvaluatedSize {
     pub(crate) kind: SizeKind,
     pub(crate) size_t: f32,
     pub(crate) size: f32,
-    pub(crate) layout_size: f32,
 }
 
 /// Evaluates a symbol's `text-size` or `icon-size`: a constant, a source
@@ -291,10 +290,10 @@ impl SymbolSizeBinder {
                         *default_value,
                     );
                 }
-                ZoomEvaluatedSize { kind, size_t: unused, size, layout_size: *layout_size }
+                ZoomEvaluatedSize { kind, size_t: unused, size }
             }
             SymbolSizeBinder::SourceFunction { .. } => {
-                ZoomEvaluatedSize { kind: SizeKind::Source, size_t: unused, size: unused, layout_size: unused }
+                ZoomEvaluatedSize { kind: SizeKind::Source, size_t: unused, size: unused }
             }
             SymbolSizeBinder::CompositeFunction { expression, covering_zoom_stops, .. } => {
                 let size_interpolation_t = mln_style::math::clamp_f32(
@@ -302,12 +301,7 @@ impl SymbolSizeBinder {
                     0.0,
                     1.0,
                 );
-                ZoomEvaluatedSize {
-                    kind: SizeKind::Composite,
-                    size_t: size_interpolation_t,
-                    size: unused,
-                    layout_size: unused,
-                }
+                ZoomEvaluatedSize { kind: SizeKind::Composite, size_t: size_interpolation_t, size: unused }
             }
         }
     }
