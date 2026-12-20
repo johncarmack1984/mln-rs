@@ -39,6 +39,8 @@ pub struct MapOptions {
     /// Continuous by default, so the map renders as data arrives from the
     /// network and reacts immediately to state changes.
     pub map_mode: MapMode,
+    /// Overrides the platform players for video sources.
+    pub video_players: Option<std::sync::Arc<dyn crate::video::VideoPlayers>>,
     /// Limits how far the map can move off the world. `HeightOnly` by
     /// default.
     pub constrain_mode: ConstrainMode,
@@ -92,6 +94,7 @@ impl Default for MapOptions {
     fn default() -> Self {
         MapOptions {
             map_mode: MapMode::Continuous,
+            video_players: None,
             constrain_mode: ConstrainMode::HeightOnly,
             north_orientation: NorthOrientation::Upwards,
             cross_source_collisions: true,

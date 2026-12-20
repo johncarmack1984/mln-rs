@@ -21,6 +21,7 @@ pub mod padding;
 mod report;
 mod runner;
 pub mod test_map;
+mod video;
 mod watchdog;
 
 use std::fmt::Debug;

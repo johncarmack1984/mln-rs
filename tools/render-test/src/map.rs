@@ -195,6 +195,8 @@ impl EngineMap {
             // PBFs.
             system_fonts: false,
             local_ideographs: false,
+            // The suite's video tests compare the video's first frame.
+            video_players: Some(crate::video::players()),
             ..MapOptions::default()
         };
         watchdog::doing(Some("while creating the map"));

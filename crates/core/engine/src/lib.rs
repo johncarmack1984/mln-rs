@@ -39,6 +39,7 @@ pub mod target;
 pub mod text;
 pub mod tile;
 pub mod tile_store;
+pub mod video;
 #[cfg(target_family = "wasm")]
 pub mod web;
 pub mod worker;

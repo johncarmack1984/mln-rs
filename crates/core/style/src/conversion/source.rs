@@ -8,6 +8,7 @@ use crate::expression::Functions;
 use crate::source::SourceData;
 use crate::sources::geojson::{GeoJSONOptions, GeoJsonSourceOptions, GeoJsonSourceType};
 use crate::sources::image::{ImageSourceOptions, ImageSourceType};
+use crate::sources::video::{VideoSourceOptions, VideoSourceType};
 
 /// A GeoJSON source's data from its style JSON: its options, and its
 /// GeoJSON or the URL it loads it from, if the JSON gives either.
@@ -58,13 +59,41 @@ pub(crate) fn convert_image_source(value: &Convertible<'_>, error: &mut Error) -
         None => None,
     };
 
+    let coordinates = convert_corners(value, "Image", error)?;
+    Some(SourceData::new(ImageSourceOptions { url: url_string, coordinates }))
+}
+
+/// A video source's data from its style JSON: its URLs, in the order a
+/// player tries them, and its corners.
+pub(crate) fn convert_video_source(value: &Convertible<'_>, error: &mut Error) -> Option<SourceData<VideoSourceType>> {
+    let Some(urls_value) = value.object_member("urls") else {
+        error.message = "Video source must have urls".to_owned();
+        return None;
+    };
+    let urls = urls_value
+        .is_array()
+        .then(|| (0..urls_value.array_length()).map(|i| urls_value.array_member(i).to_string()).collect())
+        .flatten()
+        .filter(|urls: &Vec<String>| !urls.is_empty());
+    let Some(urls) = urls else {
+        error.message = "Video urls must be an array of URL strings".to_owned();
+        return None;
+    };
+    let coordinates = convert_corners(value, "Video", error)?;
+    Some(SourceData::new(VideoSourceOptions { urls: urls.into(), coordinates }))
+}
+
+/// The four corners of an image or video source, its `coordinates`: top
+/// left, top right, bottom right, bottom left. `kind` names the source in
+/// the errors.
+fn convert_corners(value: &Convertible<'_>, kind: &str, error: &mut Error) -> Option<[crate::geo::LatLng; 4]> {
     let Some(coordinates_value) = value.object_member("coordinates") else {
-        error.message = "Image source must have a coordinates values".to_owned();
+        error.message = format!("{kind} source must have a coordinates values");
         return None;
     };
 
     if !coordinates_value.is_array() || coordinates_value.array_length() != 4 {
-        error.message = "Image coordinates must be an array of four longitude latitude pairs".to_owned();
+        error.message = format!("{kind} coordinates must be an array of four longitude latitude pairs");
         return None;
     }
 
@@ -73,5 +102,23 @@ pub(crate) fn convert_image_source(value: &Convertible<'_>, error: &mut Error) -
         let lat_lng = super::convert::<crate::geo::LatLng>(&coordinates_value.array_member(i), error)?;
         *coordinate = lat_lng;
     }
-    Some(SourceData::new(ImageSourceOptions { url: url_string, coordinates }))
+    Some(coordinates)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn video_urls_must_be_a_nonempty_list_of_strings() {
+        let rejects = |urls: serde_json::Value| {
+            let source = json!({"urls":urls, "coordinates":[[0,1],[1,1],[1,0],[0,0]]});
+            convert_video_source(&Convertible::from(&source), &mut Error::default()).is_none()
+        };
+        assert!(rejects(json!("clip.webm")));
+        assert!(rejects(json!([])));
+        assert!(rejects(json!(["clip.webm", 42])));
+    }
 }

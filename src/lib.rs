@@ -140,7 +140,7 @@ pub use mln_engine::target::*;
 pub use mln_engine::web;
 pub use mln_engine::{
     self, Context, ContextOptions, FeatureState, FeatureStateSelector, Map, MapOptions, MapTarget, Offline,
-    frame_pacer, network_mode, network_status, set_network_mode,
+    frame_pacer, network_mode, network_status, set_network_mode, video,
 };
 pub use mln_gfx;
 #[cfg(feature = "gl")]

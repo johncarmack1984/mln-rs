@@ -669,7 +669,8 @@ impl Encoder {
         // The tiles' atlas first, whose textures the tiles bind, then the
         // tiles' buckets.
         orchestrator.upload_atlas(gpu, parameters.context);
-        orchestrator.upload_sources(gpu, parameters.context);
+        let sources_ready =
+            orchestrator.upload_sources(gpu, parameters.context, update_parameters.still_image.is_some());
 
         // - DRAW UPDATE ---------------------------------------------------
         // The layers' draws of the frame.
@@ -777,7 +778,7 @@ impl Encoder {
         self.timings.upload = (uploaded - start) + (layers_uploaded - layers_updated);
         self.frame_transform = Some(frame_transform);
         let repaint = frame.repaint.merge(orchestrator.terrain().drape_repaint()).merge(prepare_repaint);
-        let mode = if frame.loaded { RenderMode::Full } else { RenderMode::Partial };
+        let mode = if frame.loaded && sources_ready { RenderMode::Full } else { RenderMode::Partial };
         let (placement_changed, started, symbols_started) =
             (frame.placement_changed, frame.started, frame.symbols_started);
         orchestrator.recycle_tile_projections(frame);

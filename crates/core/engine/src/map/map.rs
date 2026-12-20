@@ -49,6 +49,8 @@ use crate::storage::FileSource;
 use crate::storage::{Loader, ResourceOptions};
 use crate::target::SurfaceOverlay;
 use crate::text::glyph::{FontFace, FontFaces};
+use crate::video::VideoPlayer;
+use crate::video::videos::Videos;
 use crate::{
     Registry, RendererEvent, RendererEvents, RenderingStats, StillImageId, UpdateId, UpdateParameters, UpdateReader,
     UpdateSlot, log_target,
@@ -165,6 +167,8 @@ pub struct Map {
     pub(super) text_language: Option<Arc<str>>,
     pub(super) tile_cache_enabled: bool,
 
+    /// The players of the style's video sources.
+    videos: Videos,
     /// Declared after `style`, so the style and its requests go first.
     file_source: Option<Arc<dyn FileSource>>,
     /// What the style parses against and its sources load through.
@@ -323,6 +327,7 @@ impl Map {
             local_ideographs: map_options.local_ideographs,
             text_language: map_options.text_language.as_deref().map(Arc::from),
             tile_cache_enabled: map_options.tile_cache_enabled,
+            videos: Videos::new(map_options.video_players.clone()),
             file_source: Some(file_source),
             registry,
             pool: pool.clone(),
@@ -621,16 +626,19 @@ impl Map {
     /// Loads the descriptions of the sources whose loads the loader hasn't
     /// seen, and gives the style the ones their types know without a fetch,
     /// before the version is published.
+    /// The style's video sources play from the moment the version that adds
+    /// them is published.
     fn watch_sources(&mut self) {
         let edits = self.loader.watch_sources(&self.registry, &self.style);
-        if edits.is_empty() {
-            return;
+        if !edits.is_empty() {
+            let style = Arc::make_mut(&mut self.style);
+            for edit in edits {
+                // A description that the loader found for the version can't
+                // fail.
+                let _ = style.apply(edit);
+            }
         }
-        let style = Arc::make_mut(&mut self.style);
-        for edit in edits {
-            // A description that the loader found for the version can't fail.
-            let _ = style.apply(edit);
-        }
+        self.videos.sync(&self.style, self.file_source.as_ref(), &self.renderer_events);
     }
 
     #[doc(hidden)]
@@ -1201,6 +1209,22 @@ impl Map {
 
     // MARK: - Sources
 
+    /// Borrows the player of `source_id` to play, pause or seek its video.
+    ///
+    /// Fails with [`ErrorKind::InvalidState`](mln_style::error::ErrorKind)
+    /// while the style isn't loaded, with `NotFound` when no source named
+    /// `source_id` exists, with `InvalidArgument` for a non-video source, and
+    /// with `Failed` when the video could not open or failed to play.
+    pub fn video_player(&mut self, source_id: &str) -> Result<&mut dyn VideoPlayer, Error> {
+        if !self.style_document_loaded() {
+            return Err(Error::invalid_state("style is not loaded"));
+        }
+        if self.source(source_id).is_none() {
+            return Err(Error::not_found(format!("source \"{source_id}\" does not exist")));
+        }
+        self.videos.player(source_id)
+    }
+
     /// Adds `source` to the style, last, and starts loading its description.
     /// Fails with [`ErrorKind::AlreadyExists`](mln_style::error::ErrorKind) if the
     /// style has a source with its id, and with `InvalidArgument` if the
@@ -1486,6 +1510,7 @@ impl Map {
         if self.image_source_frames.values().any(|frame| frame.is_gpu()) {
             Arc::make_mut(&mut self.image_source_frames).retain(|_, frame| !frame.is_gpu());
         }
+        self.videos.clear_gpu_frames();
         self.updates.clear_gpu_frames();
     }
 

@@ -88,6 +88,7 @@ impl StyleRegistry {
         use crate::source::style_source_entry;
         use crate::sources::{
             GeoJsonSourceType, ImageSourceType, RasterDemSourceType, RasterSourceType, VectorSourceType,
+            VideoSourceType,
         };
         let layer_types = [
             style_entry::<Fill>(),
@@ -107,6 +108,7 @@ impl StyleRegistry {
             style_source_entry::<RasterDemSourceType>(),
             style_source_entry::<GeoJsonSourceType>(),
             style_source_entry::<ImageSourceType>(),
+            style_source_entry::<VideoSourceType>(),
         ];
         let projections = [MapProjection::mercator(), MapProjection::vertical_perspective(), MapProjection::identity()];
         Arc::new(StyleRegistry::new(Functions::with_builtins(), layer_types, source_types, [], projections))

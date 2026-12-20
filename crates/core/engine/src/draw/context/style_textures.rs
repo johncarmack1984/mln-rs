@@ -38,21 +38,36 @@ impl Sample {
         if self.frame.as_ref().is_some_and(|old| old.ptr_eq(&next)) {
             return Ok(false);
         }
-        match frame.as_ref() {
-            ImageFrame::Pixels(pixels) => {
-                context.upload_texture_data(gpu, texture, &pixels.data, texture_size(pixels.size))?;
-            }
-            ImageFrame::Texture { source, region } => {
-                let dest = context.create_texture(gpu, texture)?;
-                gpu.write_texture_from_gpu(dest, source, &[TextureCopy { source: *region, x: 0, y: 0 }])?;
-            }
-        }
+        context.upload_image_frame(gpu, texture, frame)?;
         self.frame = Some(next);
         Ok(true)
     }
 }
 
 impl Context {
+    /// Writes an image frame to a standalone texture shared by its consumers.
+    pub(crate) fn upload_image_frame(
+        &mut self,
+        gpu: &mut dyn Gpu,
+        texture: &Texture,
+        frame: &ImageFrame,
+    ) -> Result<(), GpuError> {
+        match frame {
+            ImageFrame::Pixels(pixels) => {
+                self.upload_texture_data(gpu, texture, &pixels.data, texture_size(pixels.size))?;
+            }
+            ImageFrame::Texture { source, region } => {
+                if let Some(mut target) = self.texture_mut(texture) {
+                    target.set_size(region.size);
+                    target.set_format(mln_gfx::gpu::TextureFormat::Rgba8Unorm);
+                }
+                let dest = self.create_texture(gpu, texture)?;
+                gpu.write_texture_from_gpu(dest, source, &[TextureCopy { source: *region, x: 0, y: 0 }])?;
+            }
+        }
+        Ok(())
+    }
+
     /// Refreshes every live style-image texture whose dynamic frame changed.
     /// Returns whether any texture was updated.
     pub(crate) fn refresh_style_textures(&mut self, gpu: &mut dyn Gpu, images: &ImageStore) -> bool {

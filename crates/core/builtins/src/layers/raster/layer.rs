@@ -84,13 +84,16 @@ impl RenderRasterLayer {
         res: &mut Resources<'_>,
         data: RasterTile<'_>,
     ) -> Option<ImageTexture> {
-        match previous {
-            Some(previous) if previous.image == data.id() => Some(previous.texture),
-            _ => match data.content()? {
-                mln_engine::layer::RasterTileContent::Texture(shared) => {
-                    Some(ImageTexture { texture: shared.clone(), opaque: false })
-                }
-                mln_engine::layer::RasterTileContent::Image(image) => {
+        // Shared source-owned GPU textures (dynamic image sources and video
+        // sources) carry no per-layer upload cost, so always read the current
+        // handle in case a resolution change replaced it.
+        match data.content()? {
+            mln_engine::layer::RasterTileContent::Texture(shared) => {
+                Some(ImageTexture { texture: shared.clone(), opaque: false })
+            }
+            mln_engine::layer::RasterTileContent::Image(image) => match previous {
+                Some(previous) if previous.image == data.id() => Some(previous.texture),
+                _ => {
                     // Browser `ImageBitmap` tiles keep their pixels off the CPU,
                     // so we can't verify every alpha byte without a readback and
                     // treat them as translucent.

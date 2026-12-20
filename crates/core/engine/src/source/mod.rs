@@ -49,6 +49,7 @@ pub(crate) mod render_source;
 pub(crate) mod source_state;
 #[cfg(test)]
 mod tests;
+mod video_texture;
 
 pub use custom::{TileInvalidator, TileReply, TileRequest, TileSelection, TileSourceOptions, TileSourceType};
 pub use loading::{Described, Fetch, Load, OfflineResources, Respond};
@@ -210,12 +211,19 @@ impl Supply {
     }
 }
 
+/// Content of an image quad. A stream keeps its identity across frame changes.
+#[derive(Clone, Debug)]
+pub enum SourcePixels {
+    Still(Arc<PremultipliedImage>),
+    Stream(Arc<crate::video::FrameSlot>),
+}
+
 /// An image at coordinates: what an image source shows.
 #[derive(Clone, Debug)]
 pub struct SourceImage {
     /// The image, `None` until it arrives or for a source without one. The
     /// renderer uploads it again when it's another allocation.
-    pub image: Option<Arc<PremultipliedImage>>,
+    pub image: Option<SourcePixels>,
     /// The image's corners: top left, top right, bottom right, bottom left.
     pub coordinates: [LatLng; 4],
 }

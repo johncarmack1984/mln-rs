@@ -44,8 +44,8 @@
 
 pub use mln_engine::source::{
     Cover, Described, Fetch, Load, LoadContext, MapSettings, OfflineResources, OptionsOf, OriginUpdate, Replier,
-    Respond, SourceImage, SourceType, Supply, TileInvalidator, TileNecessity, TileOperation, TileOrigin, TilePayload,
-    TileReply, TileRequest, TileSelection, TileSourceOptions, TileSourceType, TileTimes,
+    Respond, SourceImage, SourcePixels, SourceType, Supply, TileInvalidator, TileNecessity, TileOperation, TileOrigin,
+    TilePayload, TileReply, TileRequest, TileSelection, TileSourceOptions, TileSourceType, TileTimes,
 };
 pub use mln_engine::{Registry, RegistryBuilder};
 pub use mln_style::expression::functions::RegisterError;

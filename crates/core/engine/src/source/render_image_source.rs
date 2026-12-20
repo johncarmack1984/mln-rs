@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use mln_gfx::gpu::{Gpu, GpuError, TextureCopy, TextureFormat};
+use mln_gfx::gpu::{Gpu, GpuError, TextureFormat};
 use mln_style::bitmap::PremultipliedImage;
 use mln_style::crs::{WorldBox, WorldMapping};
 use mln_style::geo::LatLng;
@@ -25,8 +25,9 @@ use crate::image::ImageFrame;
 use crate::layer::layer_drawing::MadeFrom;
 use crate::log_target;
 use crate::render::tile::{RenderTile, TileContent};
-use crate::source::render_source::{RenderSourceBase, RenderTileParameters};
-use crate::source::{ImageOf, SourceImage};
+use crate::source::render_source::{RenderSourceBase, RenderTileParameters, UploadStatus};
+use crate::source::video_texture::VideoTexture;
+use crate::source::{ImageOf, SourceImage, SourcePixels};
 use crate::tile::UnwrappedTileID;
 use crate::tile::tile_range::TileRange;
 use crate::tile_store::tile_cover::{TileCoverParameters, tile_cover};
@@ -370,23 +371,21 @@ impl ImageTile {
                 t.set_format(TextureFormat::Rgba8Unorm);
             })
         });
-        let result = match frame {
-            ImageFrame::Pixels(pixels) => context.upload_texture_data(gpu, tex, &pixels.data, size),
-            ImageFrame::Texture { source, region } => {
-                if let Some(mut handle) = context.texture_mut(tex) {
-                    handle.set_size(region.size);
-                    handle.set_format(TextureFormat::Rgba8Unorm);
-                }
-                context.create_texture(gpu, tex).and_then(|dest| {
-                    gpu.write_texture_from_gpu(dest, source, &[TextureCopy { source: *region, x: 0, y: 0 }])
-                })
-            }
-        };
-        if let Err(error) = result {
+        if let Err(error) = context.upload_image_frame(gpu, tex, frame) {
             context.fail(format!("Updating a dynamic image source failed: {error}"));
             return !matches!(error, GpuError::Invalid(_) | GpuError::Unsupported(_));
         }
         false
+    }
+
+    /// Uploads a video source's newest frame into this dynamic tile's
+    /// standalone GPU texture.
+    fn upload_video(&mut self, gpu: &mut dyn Gpu, context: &mut Context, video: &mut VideoTexture) -> UploadStatus {
+        let status = video.upload(gpu, context, &mut self.dynamic_texture);
+        if matches!(status, UploadStatus::Updated { rebound: true }) {
+            self.generation += 1;
+        }
+        status
     }
 }
 
@@ -545,6 +544,8 @@ pub(crate) struct RenderImageSource {
     frame: Option<Arc<ImageFrame>>,
     /// Whether `frame` needs uploading into `tile`'s standalone GPU texture.
     frame_dirty: bool,
+    /// Stream uploader for a video source feeding `tile`'s standalone GPU texture.
+    video: Option<Box<VideoTexture>>,
     /// Projection- and coordinate-dependent quad geometry, cached until either
     /// changes.
     cached_geometry: Option<Box<CachedImageGeometry>>,
@@ -569,6 +570,7 @@ impl RenderImageSource {
             source_image,
             frame: None,
             frame_dirty: false,
+            video: None,
             cached_geometry: None,
             tile: None,
             tile_ids: Vec::new(),
@@ -592,17 +594,24 @@ impl RenderImageSource {
         }
         self.frame = frame.cloned();
         self.frame_dirty = self.frame.is_some();
-        if self.frame.is_none() && self.tile.as_ref().is_some_and(|tile| tile.is_dynamic()) {
+        if self.frame.is_none() && self.video.is_none() && self.tile.as_ref().is_some_and(|tile| tile.is_dynamic()) {
             self.tile = None;
         }
         true
     }
 
-    /// Drops any GPU-backed dynamic frame held by this source on context loss.
+    /// Drops any GPU-backed dynamic frame and resets video upload state on
+    /// context loss.
     pub(crate) fn clear_gpu_frames(&mut self) {
         if self.frame.as_ref().is_some_and(|frame| frame.is_gpu()) {
             self.frame = None;
             self.frame_dirty = false;
+            if self.tile.as_ref().is_some_and(|tile| tile.is_dynamic()) {
+                self.tile = None;
+            }
+        }
+        if let Some(video) = &mut self.video {
+            video.reset();
             if self.tile.as_ref().is_some_and(|tile| tile.is_dynamic()) {
                 self.tile = None;
             }
@@ -613,9 +622,11 @@ impl RenderImageSource {
     /// (one made without a url) has nothing to load, so a still render of it
     /// finishes.
     fn loaded(&self) -> bool {
-        self.tile.is_some()
-            || self.frame.is_some()
-            || self.source_image.as_ref().is_none_or(|image| image.image.is_none())
+        match self.source_image.as_ref().and_then(|image| image.image.as_ref()) {
+            Some(SourcePixels::Stream(frames)) => frames.is_settled(),
+            Some(SourcePixels::Still(_)) => self.tile.is_some() || self.frame.is_some(),
+            None => true,
+        }
     }
 
     // A source that draws nowhere holds no frame back: the style tracks
@@ -639,8 +650,16 @@ impl RenderImageSource {
             return;
         };
         let coords = source_image.coordinates;
-        let static_image = source_image.image.as_ref().filter(|image| image.valid());
-        if self.frame.is_none() && static_image.is_none() {
+        let stream = match source_image.image.as_ref() {
+            Some(SourcePixels::Stream(frames)) => Some(Arc::clone(frames)),
+            _ => None,
+        };
+        let static_image = match source_image.image.as_ref() {
+            Some(SourcePixels::Still(image)) if image.valid() => Some(Arc::clone(image)),
+            _ => None,
+        };
+        if stream.is_none() && self.frame.is_none() && static_image.is_none() {
+            self.video = None;
             self.tile = None;
             self.base.enabled = false;
             return;
@@ -731,10 +750,22 @@ impl RenderImageSource {
             return;
         }
 
-        // A dynamic frame keeps one tile identity, mesh, and GPU texture
-        // across frame updates. A changed static image gets a new tile whose
-        // id tells the layers to make its texture.
-        let tile = if self.frame.is_some() {
+        // A dynamic frame or video stream keeps one tile identity, mesh, and
+        // standalone GPU texture across frame updates. A changed stream or
+        // static image gets a new tile whose id tells the layers to rebind.
+        let tile = if let Some(frames) = stream {
+            let same_stream = self.video.as_ref().is_some_and(|video| video.is_same_stream(&frames));
+            if same_stream {
+                match &mut self.tile {
+                    Some(tile) if tile.is_dynamic() => tile,
+                    slot => slot.insert(Box::new(ImageTile::new_dynamic())),
+                }
+            } else {
+                self.video = Some(Box::new(VideoTexture::new(frames)));
+                self.tile.insert(Box::new(ImageTile::new_dynamic()))
+            }
+        } else if self.frame.is_some() {
+            self.video = None;
             match &mut self.tile {
                 Some(tile) if tile.is_dynamic() => tile,
                 slot => {
@@ -743,11 +774,13 @@ impl RenderImageSource {
                 }
             }
         } else if let Some(image) = static_image {
+            self.video = None;
             match &mut self.tile {
-                Some(tile) if tile.static_image().is_some_and(|existing| Arc::ptr_eq(existing, image)) => tile,
-                slot => slot.insert(Box::new(ImageTile::new(Arc::clone(image)))),
+                Some(tile) if tile.static_image().is_some_and(|existing| Arc::ptr_eq(existing, &image)) => tile,
+                slot => slot.insert(Box::new(ImageTile::new(image))),
             }
         } else {
+            self.video = None;
             self.base.enabled = false;
             return;
         };
@@ -780,7 +813,9 @@ impl RenderImageSource {
     pub(crate) fn update_render_tiles(&mut self, parameters: &RenderTileParameters<'_>) {
         self.render_tiles.clear();
         self.order.clear();
-        if !self.base.enabled || !self.loaded() {
+        // A playing video source can keep drawing its last frame while the
+        // player replaces a frame the backend refused.
+        if !self.base.enabled || self.tile.is_none() {
             return;
         }
         for (index, id) in self.tile_ids.iter().enumerate() {
@@ -798,16 +833,21 @@ impl RenderImageSource {
         self.order.clear();
     }
 
-    pub(crate) fn upload(&mut self, gpu: &mut dyn Gpu, context: &mut Context) {
-        if let Some(tile) = &mut self.tile {
-            tile.upload_mesh(context);
-            if self.frame_dirty
-                && tile.is_dynamic()
-                && let Some(frame) = &self.frame
-            {
-                self.frame_dirty = tile.upload_frame(gpu, context, frame);
-            }
+    pub(crate) fn upload(&mut self, gpu: &mut dyn Gpu, context: &mut Context) -> UploadStatus {
+        let Some(tile) = &mut self.tile else {
+            return UploadStatus::Unchanged;
+        };
+        tile.upload_mesh(context);
+        if let Some(video) = &mut self.video {
+            return tile.upload_video(gpu, context, video);
         }
+        if self.frame_dirty
+            && tile.is_dynamic()
+            && let Some(frame) = &self.frame
+        {
+            self.frame_dirty = tile.upload_frame(gpu, context, frame);
+        }
+        UploadStatus::Unchanged
     }
 
     pub(crate) fn render_tiles(&self) -> &[RenderTile] {

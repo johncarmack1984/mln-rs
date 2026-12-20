@@ -45,7 +45,7 @@ impl SourceType for TestImageSource {
 fn image_of(source: &Source) -> Option<SourceImage> {
     let data = SourceData::<ImageSourceType>::recover(source)?;
     let image = data.description.clone().and_then(|image| image.downcast::<PremultipliedImage>().ok());
-    Some(SourceImage { image, coordinates: data.options.coordinates })
+    Some(SourceImage { image: image.map(crate::source::SourcePixels::Still), coordinates: data.options.coordinates })
 }
 
 /// The edit that replaces the image of the image source `id`, which no

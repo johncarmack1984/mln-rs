@@ -23,6 +23,14 @@ use crate::tile_store::store::TileStore;
 use crate::tile_store::tile_parameters::TileParameters;
 use crate::worker::job::SourceKey;
 
+/// A failed source has settled. Only a pending source needs another frame.
+pub(crate) enum UploadStatus {
+    Pending,
+    Unchanged,
+    Updated { rebound: bool },
+    Failed(String),
+}
+
 pub(crate) struct RenderTileParameters<'a> {
     pub(crate) transform: &'a TransformParameters,
     /// Whether a layer of the frame draws the source's tiles in
@@ -275,9 +283,17 @@ impl RenderSource {
 
     /// Readies the buckets or image mesh the frame draws, before its layers
     /// make their draws, uploading their buffers through `context`.
-    pub(crate) fn upload(&mut self, gpu: &mut dyn mln_gfx::gpu::Gpu, store: &mut TileStore, context: &mut Context) {
+    pub(crate) fn upload(
+        &mut self,
+        gpu: &mut dyn mln_gfx::gpu::Gpu,
+        store: &mut TileStore,
+        context: &mut Context,
+    ) -> UploadStatus {
         match self {
-            Self::Tiles(source) => store.upload(source.key, &source.render_tiles, context),
+            Self::Tiles(source) => {
+                store.upload(source.key, &source.render_tiles, context);
+                UploadStatus::Unchanged
+            }
             Self::Image(source) => source.upload(gpu, context),
         }
     }
