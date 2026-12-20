@@ -66,8 +66,21 @@ pub static HEATMAP_GRID: Program = Program {
         .glsl_es(&glsl::HEATMAP_GRID_ES),
 };
 
+const SHAPES_DEFINE: &str = "HEATMAP_SHAPES";
+pub(crate) const SHAPES: Define = HEATMAP_TEXTURE.define(SHAPES_DEFINE);
+
 /// The kernels add heat in screen space. Fog the ramp color at the ground
 /// depth under each pixel, including pixels where the density is zero.
+///
+/// For coarse textures, add the cubic Lagrange correction along each axis
+/// before mapping density to color. The inner two weights of the four-point
+/// interpolant have the same ratio as linear interpolation, so both axes
+/// share the central bilinear sample. Omitting the product of the two
+/// corrections saves the four corner samples.
+///
+/// Points contribute only nonnegative red values. At zero the outer
+/// weights can only lower the result, which the ramp clamps to zero.
+/// Shapes can have signed contributions in the other channels.
 pub static HEATMAP_TEXTURE: Program = Program {
     name: "HeatmapTextureShader",
     buffers: &[ProgramBuffer::uniform::<HeatmapTexturePropsUBO>("ubo", 0, Stages::Both)],
@@ -82,14 +95,15 @@ pub static HEATMAP_TEXTURE: Program = Program {
         ProgramTexture { stages: Stages::Fragment, ..GROUND_DEPTH },
     ],
     properties: &[],
-    defines: &[],
+    defines: &[SHAPES_DEFINE],
     sources: Sources::NONE
         .wgsl(&wgsl::HEATMAP_TEXTURE)
         .msl(&msl::HEATMAP_TEXTURE)
         .hlsl(&hlsl::HEATMAP_TEXTURE)
         .glsl(&glsl::HEATMAP_TEXTURE)
         .spirv(mln_gfx::include_spirv!("../../spirv/HeatmapTextureShader.br"))
-        .glsl_es(&glsl::HEATMAP_TEXTURE_ES),
+        .glsl_es(&glsl::HEATMAP_TEXTURE_ES)
+        .defines(&[SHAPES_DEFINE]),
 };
 
 const POLYGON_DEFINE: &str = "HEATMAP_POLYGON";

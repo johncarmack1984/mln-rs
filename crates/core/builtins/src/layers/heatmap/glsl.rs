@@ -171,7 +171,28 @@ MLN_LOC(0) in highp vec2 v_pos;
 
 void main() {
     highp vec4 heat = texture(u_image, v_pos);
+#ifdef HEATMAP_SHAPES
+    bool refine = ubo.cubic_size.x > 0.0;
+#else
+    bool refine = ubo.cubic_size.x > 0.0 && heat.r > 0.0;
+#endif
+    if (refine) {
+        highp vec2 f = fract(v_pos * ubo.cubic_size - 0.5);
+        highp vec2 w = f * (1.0 - f) / 6.0;
+        highp vec2 lo = v_pos - (1.0 + f) / ubo.cubic_size;
+        highp vec2 hi = v_pos + (2.0 - f) / ubo.cubic_size;
+        highp vec4 left = textureLod(u_image, vec2(lo.x, v_pos.y), 0.0);
+        highp vec4 right = textureLod(u_image, vec2(hi.x, v_pos.y), 0.0);
+        highp vec4 top = textureLod(u_image, vec2(v_pos.x, lo.y), 0.0);
+        highp vec4 bottom = textureLod(u_image, vec2(v_pos.x, hi.y), 0.0);
+        heat += w.x * ((2.0 - f.x) * (heat - left) + (1.0 + f.x) * (heat - right))
+              + w.y * ((2.0 - f.y) * (heat - top) + (1.0 + f.y) * (heat - bottom));
+    }
+#ifdef HEATMAP_SHAPES
     float t = ubo.density_range > 0.0 ? ubo.density_range * ((heat.r - heat.g) + (heat.b - heat.a) / 32.0) : heat.r + heat.g + heat.b;
+#else
+    float t = heat.r;
+#endif
     highp vec4 color = texture(u_color_ramp, vec2(t, 0.5)) * ubo.opacity;
 #ifdef TERRAIN
     highp float ground = ground_depth_at(v_pos);

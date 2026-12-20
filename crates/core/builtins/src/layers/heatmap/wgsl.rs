@@ -150,8 +150,29 @@ struct FragmentInput {
 
 @fragment
 fn main(in: FragmentInput) -> @location(0) vec4<f32> {
-    let heat = textureSample(image, image_sampler, in.tex_coord);
+    var heat = textureSample(image, image_sampler, in.tex_coord);
+#ifdef HEATMAP_SHAPES
+    let refine = ubo.cubic_size.x > 0.0;
+#else
+    let refine = ubo.cubic_size.x > 0.0 && heat.r > 0.0;
+#endif
+    if (refine) {
+        let f = fract(in.tex_coord * ubo.cubic_size - 0.5);
+        let w = f * (1.0 - f) / 6.0;
+        let lo = in.tex_coord - (1.0 + f) / ubo.cubic_size;
+        let hi = in.tex_coord + (2.0 - f) / ubo.cubic_size;
+        let left = textureSampleLevel(image, image_sampler, vec2<f32>(lo.x, in.tex_coord.y), 0.0);
+        let right = textureSampleLevel(image, image_sampler, vec2<f32>(hi.x, in.tex_coord.y), 0.0);
+        let top = textureSampleLevel(image, image_sampler, vec2<f32>(in.tex_coord.x, lo.y), 0.0);
+        let bottom = textureSampleLevel(image, image_sampler, vec2<f32>(in.tex_coord.x, hi.y), 0.0);
+        heat += w.x * ((2.0 - f.x) * (heat - left) + (1.0 + f.x) * (heat - right))
+              + w.y * ((2.0 - f.y) * (heat - top) + (1.0 + f.y) * (heat - bottom));
+    }
+#ifdef HEATMAP_SHAPES
     let t = select(heat.r + heat.g + heat.b, ubo.density_range * ((heat.r - heat.g) + (heat.b - heat.a) / 32.0), ubo.density_range > 0.0);
+#else
+    let t = heat.r;
+#endif
     let color = textureSample(color_ramp, color_ramp_sampler, vec2<f32>(t, 0.5)) * ubo.opacity;
 #ifdef TERRAIN
     let ground = ground_depth_at(in.tex_coord);

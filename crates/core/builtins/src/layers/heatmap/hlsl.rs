@@ -140,7 +140,28 @@ Varyings main(VertexInput input) {
 
 float4 main(Varyings input) : SV_Target {
     float4 heat = image_texture.Sample(image_sampler, input.pos);
+#ifdef HEATMAP_SHAPES
+    bool refine = ubo.cubic_size.x > 0.0;
+#else
+    bool refine = ubo.cubic_size.x > 0.0 && heat.r > 0.0;
+#endif
+    if (refine) {
+        float2 f = frac(input.pos * ubo.cubic_size - 0.5);
+        float2 w = f * (1.0 - f) / 6.0;
+        float2 lo = input.pos - (1.0 + f) / ubo.cubic_size;
+        float2 hi = input.pos + (2.0 - f) / ubo.cubic_size;
+        float4 left = image_texture.SampleLevel(image_sampler, float2(lo.x, input.pos.y), 0.0);
+        float4 right = image_texture.SampleLevel(image_sampler, float2(hi.x, input.pos.y), 0.0);
+        float4 top = image_texture.SampleLevel(image_sampler, float2(input.pos.x, lo.y), 0.0);
+        float4 bottom = image_texture.SampleLevel(image_sampler, float2(input.pos.x, hi.y), 0.0);
+        heat += w.x * ((2.0 - f.x) * (heat - left) + (1.0 + f.x) * (heat - right))
+              + w.y * ((2.0 - f.y) * (heat - top) + (1.0 + f.y) * (heat - bottom));
+    }
+#ifdef HEATMAP_SHAPES
     float t = ubo.density_range > 0.0 ? ubo.density_range * ((heat.r - heat.g) + (heat.b - heat.a) / 32.0) : heat.r + heat.g + heat.b;
+#else
+    float t = heat.r;
+#endif
     float4 color = color_ramp_texture.Sample(color_ramp_sampler, float2(t, 0.5)) * ubo.opacity;
 #ifdef TERRAIN
     float ground = ground_depth_at(input.pos);

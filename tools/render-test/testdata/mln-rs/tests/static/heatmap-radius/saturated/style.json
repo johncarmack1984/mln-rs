@@ -1,0 +1,25 @@
+{
+  "version": 8,
+  "metadata": {
+    "test": {
+      "width": 160,
+      "height": 144,
+      "pixelRatio": 2,
+      "description": "The saturated edge of a high-weight point stays circular between density samples."
+    }
+  },
+  "center": [0, 0],
+  "zoom": 4,
+  "sources": {
+    "points": {"type": "geojson", "data": {"type": "Point", "coordinates": [0, 0]}}
+  },
+  "layers": [
+    {"id": "background", "type": "background", "paint": {"background-color": "white"}},
+    {
+      "id": "heat",
+      "type": "heatmap",
+      "source": "points",
+      "paint": {"heatmap-radius": 60, "heatmap-weight": 64}
+    }
+  ]
+}

@@ -156,7 +156,28 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
 half4 fragment fragmentMain(FragmentStage in [[stage_in]] MLN_FRAGMENT_BINDINGS) {
 
     float4 heat = image.sample(image_sampler, in.pos);
+#ifdef HEATMAP_SHAPES
+    bool refine = ubo.cubic_size.x > 0.0;
+#else
+    bool refine = ubo.cubic_size.x > 0.0 && heat.r > 0.0;
+#endif
+    if (refine) {
+        float2 f = fract(in.pos * ubo.cubic_size - 0.5);
+        float2 w = f * (1.0 - f) / 6.0;
+        float2 lo = in.pos - (1.0 + f) / ubo.cubic_size;
+        float2 hi = in.pos + (2.0 - f) / ubo.cubic_size;
+        float4 left = image.sample(image_sampler, float2(lo.x, in.pos.y), level(0.0));
+        float4 right = image.sample(image_sampler, float2(hi.x, in.pos.y), level(0.0));
+        float4 top = image.sample(image_sampler, float2(in.pos.x, lo.y), level(0.0));
+        float4 bottom = image.sample(image_sampler, float2(in.pos.x, hi.y), level(0.0));
+        heat += w.x * ((2.0 - f.x) * (heat - left) + (1.0 + f.x) * (heat - right))
+              + w.y * ((2.0 - f.y) * (heat - top) + (1.0 + f.y) * (heat - bottom));
+    }
+#ifdef HEATMAP_SHAPES
     float t = ubo.density_range > 0.0 ? ubo.density_range * ((heat.r - heat.g) + (heat.b - heat.a) / 32.0) : heat.r + heat.g + heat.b;
+#else
+    float t = heat.r;
+#endif
     float4 color = color_ramp.sample(color_ramp_sampler, float2(t, 0.5)) * ubo.opacity;
 #if defined(TERRAIN)
     const float ground = ground_depth_at(in.pos, ground_depth);

@@ -21,6 +21,7 @@ use mln_engine::layer::{
 };
 use mln_engine::tile::OverscaledTileID;
 use mln_gfx::gfx_types::AttributeDataType;
+use mln_gfx::gpu::ShaderKey;
 use mln_gfx::projection_variant::ProjectionVariant;
 use mln_gfx::shaders::bindings::TextureSlot;
 use mln_gfx::shaders::layer_ubo::ProjectionUBO;
@@ -173,6 +174,12 @@ fn uses_shapes(values: &LayerValues<Heatmap>) -> bool {
     )
 }
 
+fn texture_shader(res: &Resources<'_>, values: &LayerValues<Heatmap>, projection: ProjectionVariant) -> ShaderKey {
+    let mut shader = res.shader_key(&programs::HEATMAP_TEXTURE, Uniforms::default(), projection);
+    shader.set_define(programs::SHAPES, uses_shapes(values));
+    shader
+}
+
 fn intersects_buffered_rings(
     region: &QueryRegion<'_>,
     geometry: &GeometryCollection,
@@ -246,8 +253,8 @@ pub(crate) struct RenderHeatmapLayer {
     target_scale: TargetScale,
 
     shared_texture_vertices: Option<VertexBuffer>,
-    /// The color pass needs a different mesh when the depth binding changes.
-    texture: Option<(ProjectionVariant, Mesh)>,
+    /// The color pass depends on the density encoding and the depth binding.
+    texture: Option<(ShaderKey, Mesh)>,
     /// The texture of the color ramp image that `texture` samples, made
     /// again for a new image.
     color_ramp_texture: Option<(Rc<PremultipliedImage>, Texture)>,
@@ -320,12 +327,9 @@ impl Layer for RenderHeatmapLayer {
                 cx.add(shapes.with_define(programs::POLYGON));
             }
         }
-        let texture = cx.res.shader_key(&programs::HEATMAP_TEXTURE, Uniforms::default(), ProjectionVariant::Mercator);
-        cx.add(texture);
+        cx.add(texture_shader(&cx.res, cx.values, ProjectionVariant::Mercator));
         if cx.projection.stands() {
-            let texture =
-                cx.res.shader_key(&programs::HEATMAP_TEXTURE, Uniforms::default(), ProjectionVariant::Terrain);
-            cx.add(texture);
+            cx.add(texture_shader(&cx.res, cx.values, ProjectionVariant::Terrain));
         }
     }
 
@@ -373,7 +377,14 @@ impl Layer for RenderHeatmapLayer {
         let split_density = !cx.res.caps().half_float_render_targets && uses_shapes(cx.values);
         let group = out.target(target);
         let density_range = self.draw_tiles(cx, render_tiles, group, split_density, target_scale);
-        self.draw_texture(cx, out, density_range);
+        // Bilinear slopes change abruptly at texel boundaries. On an enlarged
+        // density texture this makes saturated contours wobble as the map pans.
+        let cubic_size = if size.width < dest.width || size.height < dest.height {
+            [size.width as f32, size.height as f32]
+        } else {
+            [0.0; 2]
+        };
+        self.draw_texture(cx, out, density_range, cubic_size);
     }
 
     fn query_radius(data: TileData<'_, RenderHeatmapLayer>, layer: &EvaluatedLayer<Heatmap>) -> f32 {
@@ -786,7 +797,13 @@ impl RenderHeatmapLayer {
     }
 
     /// Apply the color ramp and fog to the accumulated heat.
-    fn draw_texture(&mut self, cx: &mut PrepareCx<'_, '_, Self>, out: &mut Draws, density_range: f32) {
+    fn draw_texture(
+        &mut self,
+        cx: &mut PrepareCx<'_, '_, Self>,
+        out: &mut Draws,
+        density_range: f32,
+        cubic_size: [f32; 2],
+    ) {
         let RenderHeatmapLayer { color_ramp, target, shared_texture_vertices, texture, color_ramp_texture, .. } = self;
         let Some(target) = target.as_ref() else {
             return;
@@ -805,7 +822,8 @@ impl RenderHeatmapLayer {
             *color_ramp_texture = Some((Rc::clone(color_ramp), texture));
         }
         let color_ramp = color_ramp_texture.as_ref().map(|(_, texture)| texture);
-        if let Some((_, draw)) = texture.as_mut().filter(|(drawn, _)| *drawn == variant) {
+        let shader = texture_shader(res, cx.values, variant);
+        if let Some((_, draw)) = texture.as_mut().filter(|(drawn, _)| *drawn == shader) {
             draw.set_texture(res, COLOR_RAMP_SLOT, color_ramp);
             draw.set_texture(res, GROUND_DEPTH_SLOT, ground_depth);
         } else {
@@ -817,9 +835,8 @@ impl RenderHeatmapLayer {
             textures[COLOR_RAMP_SLOT] = color_ramp.cloned();
             textures[GROUND_DEPTH_SLOT] = ground_depth.cloned();
             let indexes: IndexBuffer = res.indexes(&quad_triangle_indices());
-            let shader = res.shader_key(&programs::HEATMAP_TEXTURE, Uniforms::default(), variant);
             let mesh = res.mesh(MeshDesc {
-                shader,
+                shader: shader.clone(),
                 color_mode: ColorMode::alpha_blended(),
                 cull_face_mode: CullFaceMode::disabled(),
                 mode: DrawMode::Triangles(),
@@ -830,7 +847,7 @@ impl RenderHeatmapLayer {
                 ranges: vec![QUAD_RANGE],
                 textures,
             });
-            *texture = Some((variant, mesh));
+            *texture = Some((shader, mesh));
         }
         let Some((_, draw)) = texture.as_ref() else {
             return;
@@ -849,8 +866,7 @@ impl RenderHeatmapLayer {
             inv_w_intercept,
             density_range,
             pad1: 0.0,
-            pad2: 0.0,
-            pad3: 0.0,
+            cubic_size,
         };
         out.main().push(draw, Draw::DEFAULT, ()).block(&props);
     }
