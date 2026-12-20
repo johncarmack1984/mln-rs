@@ -26,7 +26,7 @@ pub(crate) mod videos;
 use std::sync::Arc;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use bytes::ByteSource;
+pub use bytes::{ByteRead, ByteSource};
 use mln_gfx::Size;
 pub use mln_gfx::gpu::GpuImage;
 pub use mln_gfx::video::{CpuPlane, GpuFrame, ImportedPlanes, PlaneLayout, YuvColor, YuvMatrix, YuvRange};

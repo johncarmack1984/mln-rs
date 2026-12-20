@@ -11,6 +11,8 @@ mod apple;
 mod urls;
 #[cfg(target_family = "wasm")]
 mod web;
+#[cfg(windows)]
+mod windows;
 
 use std::sync::Arc;
 
@@ -61,7 +63,7 @@ pub(crate) fn callback<R>(fallback: R, work: impl FnOnce() -> R) -> R {
 }
 
 /// The default players for video sources: `AVFoundation` on Apple platforms,
-/// or no player elsewhere unless overridden with
+/// Media Foundation on Windows, or no player elsewhere unless overridden with
 /// [`MapOptions::video_players`](mln_engine::MapOptions::video_players).
 ///
 /// `AVFoundation` steps its players on the main thread: in a process whose
@@ -77,7 +79,9 @@ pub fn platform_players() -> Arc<dyn VideoPlayers> {
     let players: Arc<dyn VideoPlayers> = Arc::new(apple::AvFoundationPlayers);
     #[cfg(target_family = "wasm")]
     let players: Arc<dyn VideoPlayers> = Arc::new(web::Unsupplied);
-    #[cfg(not(any(target_vendor = "apple", target_family = "wasm")))]
+    #[cfg(windows)]
+    let players: Arc<dyn VideoPlayers> = Arc::new(windows::MediaFoundationPlayers);
+    #[cfg(not(any(target_vendor = "apple", target_family = "wasm", windows)))]
     let players: Arc<dyn VideoPlayers> = Arc::new(mln_engine::video::NoPlayers);
     players
 }

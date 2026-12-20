@@ -51,12 +51,17 @@ struct State {
     version: Option<Version>,
     size: Option<u64>,
     cancelled: bool,
+    generation: u64,
     chunks: Vec<(u64, Data)>,
     next_fetch: u64,
     in_flight: Vec<(u64, FetchState)>,
 }
 
 impl State {
+    fn interrupted(&self, generation: Option<u64>) -> bool {
+        self.cancelled || generation.is_some_and(|g| g != self.generation)
+    }
+
     fn get_chunk(&mut self, index: u64) -> Option<Data> {
         let pos = self.chunks.iter().position(|(cached, _)| *cached == index)?;
         let entry = self.chunks.remove(pos);
@@ -103,10 +108,44 @@ impl std::fmt::Debug for ByteSource {
 }
 
 fn interrupted() -> io::Error {
-    io::Error::new(io::ErrorKind::Interrupted, "the video closed")
+    io::Error::new(io::ErrorKind::Interrupted, "the video read was cancelled")
+}
+
+/// A queued read. A seek can interrupt it before or during a storage request.
+pub struct ByteRead {
+    source: Arc<ByteSource>,
+    generation: u64,
+}
+
+impl ByteRead {
+    /// Reads across chunks until the buffer is full or the video ends.
+    ///
+    /// # Errors
+    ///
+    /// Storage failed, or the read was cancelled.
+    pub fn read_full_uninit(&self, offset: u64, buf: &mut [MaybeUninit<u8>]) -> io::Result<usize> {
+        self.source.fill(offset, buf.len(), Some(self.generation), |start, bytes| {
+            buf[start..start + bytes.len()].write_copy_of_slice(bytes);
+        })
+    }
 }
 
 impl ByteSource {
+    /// Reserves a read that [`Self::cancel_pending`] can interrupt, even
+    /// while the decoder has it queued behind another read.
+    #[must_use]
+    pub fn begin_read(self: &Arc<Self>) -> ByteRead {
+        ByteRead { source: Arc::clone(self), generation: self.state.lock().generation }
+    }
+
+    /// Interrupts outstanding [`ByteRead`]s, preserving the cached chunks
+    /// and the pinned resource version for subsequent reads.
+    pub fn cancel_pending(&self) {
+        let mut state = self.state.lock();
+        state.generation = state.generation.wrapping_add(1);
+        self.wake.notify_all();
+    }
+
     #[must_use]
     pub fn new(file_source: Arc<dyn FileSource>, url: impl Into<String>) -> ByteSource {
         ByteSource { file_source, url: url.into(), state: Arc::new(Mutex::default()), wake: Arc::new(Condvar::new()) }
@@ -133,7 +172,7 @@ impl ByteSource {
                 return Ok(state.size);
             }
         }
-        self.chunk(0)?;
+        self.chunk(0, None)?;
         Ok(self.state.lock().size)
     }
 
@@ -156,7 +195,7 @@ impl ByteSource {
             if is_cancelled() {
                 return Ok(None);
             }
-            let chunk = self.chunk(index)?;
+            let chunk = self.chunk(index, None)?;
             let mut state = self.state.lock();
             if chunk.is_empty() {
                 // A sequential scan can also recognize an exact chunk boundary.
@@ -177,7 +216,7 @@ impl ByteSource {
     ///
     /// The chunk failed to load, or the source was cancelled.
     pub fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
-        let Some((chunk, start, count)) = self.read_slice(offset, buf.len())? else {
+        let Some((chunk, start, count)) = self.read_slice(offset, buf.len(), None)? else {
             return Ok(0);
         };
         buf[..count].copy_from_slice(&chunk[start..start + count]);
@@ -191,7 +230,7 @@ impl ByteSource {
     ///
     /// As [`read_at`](Self::read_at).
     pub fn read_uninit(&self, offset: u64, buf: &mut [MaybeUninit<u8>]) -> io::Result<usize> {
-        let Some((chunk, start, count)) = self.read_slice(offset, buf.len())? else {
+        let Some((chunk, start, count)) = self.read_slice(offset, buf.len(), None)? else {
             return Ok(0);
         };
         buf[..count].write_copy_of_slice(&chunk[start..start + count]);
@@ -205,13 +244,23 @@ impl ByteSource {
     ///
     /// As [`read_at`](Self::read_at).
     pub fn read_full(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+        self.fill(offset, buf.len(), None, |start, bytes| {
+            buf[start..start + bytes.len()].copy_from_slice(bytes);
+        })
+    }
+
+    fn fill(
+        &self,
+        offset: u64,
+        len: usize,
+        generation: Option<u64>,
+        mut copy: impl FnMut(usize, &[u8]),
+    ) -> io::Result<usize> {
         let mut filled = 0;
-        while filled < buf.len() {
+        while filled < len {
             let Some(next) = offset.checked_add(filled as u64) else { break };
-            let count = self.read_at(next, &mut buf[filled..])?;
-            if count == 0 {
-                break;
-            }
+            let Some((chunk, start, count)) = self.read_slice(next, len - filled, generation)? else { break };
+            copy(filled, &chunk[start..start + count]);
             filled += count;
         }
         Ok(filled)
@@ -223,10 +272,15 @@ impl ByteSource {
         self.wake.notify_all();
     }
 
-    fn read_slice(&self, offset: u64, max_len: usize) -> io::Result<Option<(Data, usize, usize)>> {
+    fn read_slice(
+        &self,
+        offset: u64,
+        max_len: usize,
+        generation: Option<u64>,
+    ) -> io::Result<Option<(Data, usize, usize)>> {
         {
             let state = self.state.lock();
-            if state.cancelled {
+            if state.interrupted(generation) {
                 return Err(interrupted());
             }
             if max_len == 0 || state.size.is_some_and(|size| offset >= size) {
@@ -234,7 +288,7 @@ impl ByteSource {
             }
         }
         let index = offset / CHUNK_SIZE;
-        let chunk = self.chunk(index)?;
+        let chunk = self.chunk(index, generation)?;
         let start = (offset - index * CHUNK_SIZE) as usize;
         let Some(available) = chunk.get(start..) else {
             return Ok(None);
@@ -244,10 +298,10 @@ impl ByteSource {
     }
 
     /// Chunk `index`, from memory or storage, cut at the resource's end.
-    fn chunk(&self, index: u64) -> io::Result<Data> {
+    fn chunk(&self, index: u64, generation: Option<u64>) -> io::Result<Data> {
         let method = {
             let mut state = self.state.lock();
-            if state.cancelled {
+            if state.interrupted(generation) {
                 return Err(interrupted());
             }
             if let Some(data) = state.get_chunk(index) {
@@ -257,7 +311,7 @@ impl ByteSource {
         };
         let offset = index.saturating_mul(CHUNK_SIZE);
         let mut selected = method.unwrap_or(LoadingMethod::NetworkOnly);
-        let response = match self.fetch(offset, selected) {
+        let response = match self.fetch(offset, selected, generation) {
             Ok(response) => response,
             Err(error)
                 if method.is_none()
@@ -265,7 +319,7 @@ impl ByteSource {
                     && self.file_source.supports_cache_only() =>
             {
                 selected = LoadingMethod::CacheOnly;
-                self.fetch(offset, selected)?
+                self.fetch(offset, selected, generation)?
             }
             Err(error) => return Err(error),
         };
@@ -273,7 +327,7 @@ impl ByteSource {
             return Err(io::Error::other("the cached video range requires revalidation"));
         }
         let mut state = self.state.lock();
-        if state.cancelled {
+        if state.interrupted(generation) {
             return Err(interrupted());
         }
         let data = response.data().cloned().unwrap_or_default();
@@ -302,7 +356,7 @@ impl ByteSource {
     }
 
     /// One response for the chunk at `offset`.
-    fn fetch(&self, offset: u64, method: LoadingMethod) -> io::Result<Response> {
+    fn fetch(&self, offset: u64, method: LoadingMethod, generation: Option<u64>) -> io::Result<Response> {
         let mut resource = Resource::source(&self.url);
         resource.data_range = Some((offset, offset.saturating_add(CHUNK_SIZE - 1)));
         resource.loading_method = method;
@@ -311,7 +365,7 @@ impl ByteSource {
         }
         let id = {
             let mut state = self.state.lock();
-            if state.cancelled {
+            if state.interrupted(generation) {
                 return Err(interrupted());
             }
             let id = state.next_fetch;
@@ -325,7 +379,7 @@ impl ByteSource {
         let outcome = {
             let mut state = self.state.lock();
             loop {
-                if state.cancelled {
+                if state.interrupted(generation) {
                     state.in_flight.retain(|(k, _)| *k != id);
                     return Err(interrupted());
                 }
@@ -519,6 +573,44 @@ mod tests {
         assert_eq!(None, source.resolve_size(|| true).unwrap());
         assert_eq!(Some(cached.len() as u64), source.resolve_size(|| false).unwrap());
         assert_eq!(Some(cached.len() as u64), source.size().unwrap());
+    }
+
+    #[test]
+    fn cancelling_pending_reads_interrupts_the_queue_and_keeps_the_pinned_version() {
+        struct File(mpsc::Sender<Responder>);
+        impl FileSource for File {
+            fn load(&self, _: &Resource, responder: Responder) {
+                self.0.send(responder).unwrap();
+            }
+            fn can_request(&self, _: &Resource) -> bool {
+                true
+            }
+        }
+        let (tx, rx) = mpsc::channel();
+        let source = Arc::new(ByteSource::new(Arc::new(File(tx)), "https://video"));
+        let start = |offset| {
+            let read = source.begin_read();
+            std::thread::spawn(move || read.read_full_uninit(offset, &mut [MaybeUninit::uninit(); 1]))
+        };
+        let chunk =
+            |tag: &str| Response { etag: Some(tag.into()), ..Response::ok(Arc::new(vec![1; CHUNK_SIZE as usize])) };
+        let first = start(0);
+        rx.recv().unwrap().send(chunk("v1"));
+        assert_eq!(first.join().unwrap().unwrap(), 1);
+        let active = start(CHUNK_SIZE);
+        let pending = rx.recv().unwrap();
+        let queued = source.begin_read();
+        source.cancel_pending();
+        assert_eq!(active.join().unwrap().unwrap_err().kind(), io::ErrorKind::Interrupted);
+        assert!(pending.is_cancelled());
+        assert_eq!(
+            queued.read_full_uninit(0, &mut [MaybeUninit::uninit(); 1]).unwrap_err().kind(),
+            io::ErrorKind::Interrupted
+        );
+        assert_eq!(start(0).join().unwrap().unwrap(), 1);
+        let next = start(CHUNK_SIZE);
+        rx.recv().unwrap().send(chunk("v2"));
+        assert_eq!(next.join().unwrap().unwrap_err().kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]

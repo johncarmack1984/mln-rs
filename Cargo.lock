@@ -2712,6 +2712,8 @@ dependencies = [
  "tracing-subscriber",
  "wasm-bindgen",
  "web-sys",
+ "windows",
+ "windows-core",
 ]
 
 [[package]]

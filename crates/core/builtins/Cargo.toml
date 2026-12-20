@@ -86,6 +86,16 @@ objc2-foundation = { workspace = true, features = [
 # Enables the IOSurface types that objc2-core-video names.
 objc2-io-surface.workspace = true
 
+# The Media Foundation player: its media engine, the D3D11 device it decodes
+# on, and the byte stream it reads through a ByteSource.
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+  "Win32_Media_MediaFoundation",
+  "Win32_System_Com",
+] }
+# For the code that windows' #[implement] generates.
+windows-core.workspace = true
+
 [dev-dependencies]
 approx.workspace = true
 # The tests' `approx` assertions of vectors.
