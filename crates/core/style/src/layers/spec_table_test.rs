@@ -182,6 +182,8 @@ pub(super) const SPEC_TABLES: [(&str, &PropertyTable, &[PropertyInfo]); 12] = [
             PropertyInfo::layout("fill-extrusion-roof-direction").data_driven(),
             PropertyInfo::layout("fill-extrusion-roof-shape").data_driven(),
             PropertyInfo::layout("fill-extrusion-rounded-corner-distance"),
+            PropertyInfo::layout("org.maplibre.mlnrs:fill-extrusion-roof-orientation")
+                .data_driven(),
         ],
     ),
     (

@@ -105,7 +105,7 @@ pub(crate) struct LayerSpec {
     pub(crate) paint_properties: Vec<Property>,
 }
 
-/// Parses the style spec and adds the experimental collision groups property.
+/// Parses the style spec and adds the experimental style properties.
 pub(crate) fn load(text: &str) -> Result<Value, String> {
     let mut spec: Value = serde_json::from_str(text).map_err(|e| format!("v8.json: {e}"))?;
 
@@ -114,6 +114,25 @@ pub(crate) fn load(text: &str) -> Result<Value, String> {
         "value": "string",
         "property-type": "data-constant",
         "doc": "The collision groups the layer is in, by name. Its symbols collide with those of the layers that share a group with it."
+    });
+
+    spec["layout_fill-extrusion"]["org.maplibre.mlnrs:fill-extrusion-roof-orientation"] = json!({
+        "type": "enum",
+        "values": {
+            "along": {
+                "doc": "Aligns the roof ridge with the longest axis of the building footprint."
+            },
+            "across": {
+                "doc": "Aligns the roof ridge perpendicular to the longest axis of the building footprint (along its shorter axis)."
+            }
+        },
+        "default": "along",
+        "doc": "Controls how the roof ridge is oriented relative to the building footprint when `fill-extrusion-roof-direction` is omitted. Matches OSM `roof:orientation` and Overture Maps `roof_orientation`. Unknown values fall back to `along`. Ignored when `fill-extrusion-roof-direction` is set, and has no effect on non-directional shapes (`flat`, `hipped`, `mansard`, `pyramidal`, `dome`).",
+        "expression": {
+            "interpolated": false,
+            "parameters": ["zoom", "feature"]
+        },
+        "property-type": "data-driven"
     });
 
     Ok(spec)

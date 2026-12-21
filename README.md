@@ -52,12 +52,15 @@ properties. Adding a layer or setting a property explicitly returns an error.
   the groups it belongs to. Symbols collide with those in any group they share.
   Omitting the property uses the default group. An empty list disables
   collisions.
-- `fill-extrusion-roof-direction` also accepts `"along"` or `"across"`,
-  including from a feature expression. Where the shape takes a direction, the
-  ridge follows the long or short side of the footprint's smallest enclosing
-  rectangle. Omitting the direction lets each wing of a gabled or gambrel roof
-  have its own ridge. A number still gives the downhill bearing in degrees
-  clockwise from north.
+- `org.maplibre.mlnrs:fill-extrusion-roof-orientation` in a fill-extrusion
+  layer's layout accepts `"along"` (default) or `"across"`, including from a
+  feature expression, to orient directional roof shapes relative to the
+  footprint when `fill-extrusion-roof-direction` is omitted. `"along"` matches
+  the default behavior (following each wing on non-rectangular gabled and
+  gambrel footprints, and the longest axis of the minimum-area bounding
+  rectangle otherwise); `"across"` aligns the ridge with the shorter axis.
+  Unknown values fall back to `"along"` (or a legacy function's default), and an
+  explicit numeric `fill-extrusion-roof-direction` takes precedence.
 - `org.maplibre.mlnrs:targets` at the style root declares shared render targets.
   A layer's `org.maplibre.mlnrs:destination-target` names the target it draws
   into. Plugins can read these targets, as in the

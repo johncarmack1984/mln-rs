@@ -16,6 +16,7 @@ use mln_style::crs::WorldMapping;
 use mln_style::expression::{EvaluationContext, Image};
 use mln_style::feature::{GeometryCollection, GeometryCoordinates, GeometryTileFeature, classify_rings};
 use mln_style::geometry::{FeatureType, Point};
+use mln_style::interpolate::NO_NUMBER;
 use mln_style::layers::FillExtrusion;
 use mln_style::layers::fill_extrusion_layer::occludes_walls;
 use mln_style::layers::fill_extrusion_layer_properties::{FillExtrusionLayoutProperties, FillExtrusionPaintProperties};
@@ -23,7 +24,7 @@ use mln_style::property::evaluated::Evaluated;
 use mln_style::property::stage::PossiblyEvaluated;
 use mln_style::subdivision_granularity::SubdivisionGranularitySetting;
 use mln_style::tile_id::CanonicalTileID;
-use mln_style::types::{FillExtrusionRoofShapeType, RoofDirection};
+use mln_style::types::{FillExtrusionRoofOrientationType, FillExtrusionRoofShapeType};
 
 use super::elevation::{FillExtrusionColorBinder, add_elevation_colors};
 use super::rings::{is_boundary_edge, is_entirely_outside, round_polygon_corners};
@@ -106,7 +107,12 @@ impl FillExtrusionRoofVertex {
 #[derive(Clone, Copy)]
 pub(crate) struct RoofStyle<'a> {
     pub(crate) shape: FillExtrusionRoofShapeType,
-    pub(crate) direction: RoofDirection,
+    /// The bearing that the main slope faces, in degrees clockwise from
+    /// north, or [`NO_NUMBER`] to orient the roof by [`Self::orientation`].
+    pub(crate) direction: f32,
+    /// How the roof ridge is oriented relative to the footprint when
+    /// [`Self::direction`] is [`NO_NUMBER`].
+    pub(crate) orientation: FillExtrusionRoofOrientationType,
     /// The world the tile is of, which says where north is and how long a
     /// meter is.
     pub(crate) world: &'a WorldMapping,
@@ -116,7 +122,8 @@ impl RoofStyle<'_> {
     /// A flat roof.
     pub(crate) const FLAT: RoofStyle<'static> = RoofStyle {
         shape: FillExtrusionRoofShapeType::Flat,
-        direction: RoofDirection::Undefined,
+        direction: NO_NUMBER,
+        orientation: FillExtrusionRoofOrientationType::Along,
         world: &mln_style::crs::MERCATOR,
     };
 
@@ -154,14 +161,15 @@ impl RoofStyle<'_> {
             .map_or((DVec2::X * per_meter, DVec2::NEG_Y * per_meter), |frame| {
                 (DVec2::from_array(frame.east), DVec2::from_array(frame.north))
             });
-        let direction = match self.direction {
-            RoofDirection::Undefined => roof::Direction::Automatic,
-            RoofDirection::Along => roof::Direction::Along,
-            RoofDirection::Across => roof::Direction::Across,
-            RoofDirection::Bearing(degrees) => {
-                let (sin, cos) = f64::from(degrees).to_radians().sin_cos();
-                (east * sin + north * cos).try_normalize().map_or(roof::Direction::Automatic, roof::Direction::Facing)
-            }
+        let orientation = match self.orientation {
+            FillExtrusionRoofOrientationType::Along => roof::Direction::Along,
+            FillExtrusionRoofOrientationType::Across => roof::Direction::Across,
+        };
+        let direction = if self.direction > NO_NUMBER {
+            let (sin, cos) = f64::from(self.direction).to_radians().sin_cos();
+            (east * sin + north * cos).try_normalize().map_or(orientation, roof::Direction::Facing)
+        } else {
+            orientation
         };
         let roof = roof::build(polygon, self.shape, direction, tessellator)?;
         // The roof's triangles index its outline's vertices and its own in
@@ -626,7 +634,8 @@ impl FillExtrusionBucket {
             return RoofStyle::FLAT;
         }
         let direction = self.layout.fill_extrusion_roof_direction.evaluate(&context);
-        RoofStyle { shape, direction, world: cx.world() }
+        let orientation = self.layout.fill_extrusion_roof_orientation.evaluate(&context);
+        RoofStyle { shape, direction, orientation, world: cx.world() }
     }
 }
 

@@ -11,10 +11,11 @@ use crate::types::{EvaluatedType, camelize, evaluated_type};
 
 /// The properties without a default that have no value until a style gives
 /// them one, and whose layer draws something else where they have none: a
-/// roof's height is its shape's pitch's, and its
+/// roof's direction is its frame's, its height its shape's pitch's, and its
 /// color its walls'. Their default says so, for an unset property and for
 /// an expression that gives no value alike.
-const NO_VALUE: [&str; 2] = ["fill-extrusion-roof-color", "fill-extrusion-roof-height"];
+const NO_VALUE: [&str; 3] =
+    ["fill-extrusion-roof-color", "fill-extrusion-roof-direction", "fill-extrusion-roof-height"];
 
 /// The default of `property`, as a Rust expression of its evaluated type.
 #[must_use]

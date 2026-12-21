@@ -34,7 +34,7 @@ impl Frame {
     ) -> Option<Frame> {
         let u = match direction {
             Direction::Facing(v) => DVec2::new(v.y, -v.x),
-            Direction::Automatic | Direction::Along | Direction::Across => {
+            Direction::Along | Direction::Across => {
                 convex_hull(points, hull, sorted);
                 let axis = longest_axis(hull)?;
                 if matches!(direction, Direction::Across) { axis.perp() } else { axis }
@@ -161,7 +161,7 @@ mod tests {
     use super::{Direction, Frame};
 
     fn frame(points: &[DVec2], facing: Option<DVec2>) -> Option<Frame> {
-        Frame::of(points, facing.map_or(Direction::Automatic, Direction::Facing), &mut Vec::new(), &mut Vec::new())
+        Frame::of(points, facing.map_or(Direction::Along, Direction::Facing), &mut Vec::new(), &mut Vec::new())
     }
 
     fn points(points: &[(f64, f64)]) -> Vec<DVec2> {

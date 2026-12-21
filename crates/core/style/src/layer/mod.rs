@@ -215,15 +215,11 @@ impl Layer {
         value: &Convertible<'_>,
         scope: Option<PropertyScope>,
     ) -> Option<Result<(), Error>> {
-        if self.parser.experimental_style
-            && name == "fill-extrusion-roof-direction"
-            && let Some(set) = type_::set_roof_direction(&mut self.style, name, scope, value, &self.parser.functions)
-        {
-            return Some(set);
-        }
         if !self.parser.experimental_style
-            && name == "org.maplibre.mlnrs:symbol-collision-groups"
-            && self.layer_type.name() == "symbol"
+            && scope != Some(PropertyScope::Paint)
+            && ((name == "org.maplibre.mlnrs:symbol-collision-groups" && self.layer_type.name() == "symbol")
+                || (name == "org.maplibre.mlnrs:fill-extrusion-roof-orientation"
+                    && self.layer_type.name() == "fill-extrusion"))
         {
             return Some(Err(Error::new(format!(
                 "layer '{}': enable experimental style features to use '{name}'",

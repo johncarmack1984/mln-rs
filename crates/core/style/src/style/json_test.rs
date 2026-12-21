@@ -43,56 +43,107 @@ fn set_property(style: &mut Style, layer_id: &str, name: &str, json: &str) {
 }
 
 #[test]
-fn roof_orientation_requires_opt_in_for_literals_and_feature_values() {
+fn roof_orientation_is_skipped_on_load_and_refused_on_edit_by_default() {
     use crate::expression::EvaluationContext;
     use crate::feature::Value;
+    use crate::interpolate::NO_NUMBER;
     use crate::layers::FillExtrusion;
     use crate::tests::util::{StubGeometryTileFeature, property_map, style_of};
-    use crate::types::RoofDirection;
+    use crate::types::FillExtrusionRoofOrientationType;
 
-    const NAME: &str = "fill-extrusion-roof-direction";
-    let roofs = |registry| {
-        let mut style = Style::new(registry);
-        style.add_source_json("points", EMPTY_GEOJSON_SOURCE);
-        style.add_layer_json(r#"{"id":"roofs","type":"fill-extrusion","source":"points"}"#, None).unwrap();
-        style
-    };
-    let direction = |style: &mut Style, value| {
-        set_property(style, "roofs", NAME, r#"["get","orientation"]"#);
-        let feature = StubGeometryTileFeature::new(property_map(&[("orientation", value)]));
-        let layout = &style_of::<FillExtrusion>(style.layer("roofs").unwrap()).layout;
-        layout
-            .fill_extrusion_roof_direction
-            .as_expression()
-            .unwrap()
-            .evaluate(&EvaluationContext::from_feature(Some(&feature)), RoofDirection::Undefined)
-    };
-    let mut standard = roofs(StyleRegistry::with_builtins());
-    set_property(&mut standard, "roofs", NAME, "90");
+    const DIRECTION: &str = "fill-extrusion-roof-direction";
+    const ORIENTATION: &str = "org.maplibre.mlnrs:fill-extrusion-roof-orientation";
+    let layer = r#"{"id":"roofs","type":"fill-extrusion","source":"points","layout":{
+        "org.maplibre.mlnrs:fill-extrusion-roof-orientation":"across","fill-extrusion-roof-shape":"gabled"}}"#;
+
+    let mut standard = Style::new(StyleRegistry::with_builtins());
+    standard.load_json(&format!(r#"{{"version":8,"sources":{{"points":{EMPTY_GEOJSON_SOURCE}}},"layers":[{layer}]}}"#));
+    assert_eq!(property(&standard, "roofs", "fill-extrusion-roof-shape").as_deref(), Some(r#""gabled""#));
+    assert_eq!(property(&standard, "roofs", ORIENTATION), None);
     assert_fails(
-        standard.set_layer_property_json("roofs", NAME, r#""across""#),
+        standard.set_layer_property_json("roofs", ORIENTATION, r#""across""#),
         ErrorKind::InvalidArgument,
         "experimental",
     );
-    assert_eq!(property(&standard, "roofs", NAME).as_deref(), Some("90.0"));
-    assert_eq!(direction(&mut standard, Value::String("across".into())), RoofDirection::Undefined);
-    assert_eq!(direction(&mut standard, Value::Double(90.0)), RoofDirection::Bearing(90.0));
+    assert_eq!(property(&standard, "roofs", ORIENTATION), None);
+    assert_fails(style_with_dots().add_layer_json(layer, None), ErrorKind::InvalidArgument, "experimental");
 
-    let mut experimental = roofs(StyleRegistry::experimental_builtins());
-    for json in [r#""along""#, r#""across""#] {
-        set_property(&mut experimental, "roofs", NAME, json);
-        assert_eq!(property(&experimental, "roofs", NAME).as_deref(), Some(json));
+    // `fill-extrusion-roof-direction` is a standard numeric property regardless of opt-in.
+    set_property(&mut standard, "roofs", DIRECTION, "90");
+    assert_eq!(property(&standard, "roofs", DIRECTION).as_deref(), Some("90.0"));
+    for string in [r#""along""#, r#""across""#] {
+        assert_fails(
+            standard.set_layer_property_json("roofs", DIRECTION, string),
+            ErrorKind::InvalidArgument,
+            "value must be a number",
+        );
+    }
+
+    let mut experimental = Style::new(StyleRegistry::experimental_builtins());
+    experimental.add_source_json("points", EMPTY_GEOJSON_SOURCE);
+    experimental.add_layer_json(layer, None).unwrap();
+    assert_eq!(property(&experimental, "roofs", ORIENTATION).as_deref(), Some(r#""across""#));
+    assert!(experimental.layer("roofs").unwrap().members().is_empty());
+    let roofs = experimental.layer("roofs").unwrap().clone();
+    assert_fails(style_with_dots().add_layer(roofs, None), ErrorKind::InvalidArgument, "experimental");
+
+    for (json, expected) in
+        [(r#""along""#, r#""along""#), (r#""across""#, r#""across""#), (r#""sideways""#, r#""along""#)]
+    {
+        set_property(&mut experimental, "roofs", ORIENTATION, json);
+        assert_eq!(property(&experimental, "roofs", ORIENTATION).as_deref(), Some(expected));
     }
     assert_fails(
-        experimental.set_layer_property_json("roofs", NAME, r#""sideways""#),
+        experimental.set_layer_property_json("roofs", ORIENTATION, "4"),
         ErrorKind::InvalidArgument,
-        NAME,
+        ORIENTATION,
     );
-    assert_eq!(direction(&mut experimental, Value::String("across".into())), RoofDirection::Across);
-    assert_eq!(direction(&mut experimental, Value::Double(90.0)), RoofDirection::Bearing(90.0));
-    assert_eq!(direction(&mut experimental, Value::String("sideways".into())), RoofDirection::Undefined);
-    set_property(&mut experimental, "roofs", NAME, "null");
-    assert_eq!(property(&experimental, "roofs", NAME), None);
+    assert_fails(
+        experimental.set_layer_property_json("roofs", ORIENTATION, r#"["feature-state","orientation"]"#),
+        ErrorKind::InvalidArgument,
+        "feature-state",
+    );
+    for string in [r#""along""#, r#""across""#] {
+        assert_fails(
+            experimental.set_layer_property_json("roofs", DIRECTION, string),
+            ErrorKind::InvalidArgument,
+            "value must be a number",
+        );
+    }
+
+    set_property(&mut experimental, "roofs", ORIENTATION, r#"["get","orientation"]"#);
+    set_property(&mut experimental, "roofs", DIRECTION, r#"["get","direction"]"#);
+    let evaluate = |style: &Style, props: &[(&str, Value)]| {
+        let feature = StubGeometryTileFeature::new(property_map(props));
+        let context = EvaluationContext::from_feature(Some(&feature));
+        let layout = &style_of::<FillExtrusion>(style.layer("roofs").unwrap()).layout;
+        (
+            layout
+                .fill_extrusion_roof_orientation
+                .as_expression()
+                .unwrap()
+                .evaluate(&context, FillExtrusionRoofOrientationType::Along),
+            layout.fill_extrusion_roof_direction.as_expression().unwrap().evaluate(&context, NO_NUMBER),
+        )
+    };
+    assert_eq!(
+        evaluate(&experimental, &[("orientation", Value::String("across".into()))]),
+        (FillExtrusionRoofOrientationType::Across, NO_NUMBER)
+    );
+    assert_eq!(
+        evaluate(
+            &experimental,
+            &[("orientation", Value::String("sideways".into())), ("direction", Value::Double(90.0))]
+        ),
+        (FillExtrusionRoofOrientationType::Along, 90.0)
+    );
+    assert_eq!(
+        evaluate(&experimental, &[("direction", Value::String("across".into()))]),
+        (FillExtrusionRoofOrientationType::Along, NO_NUMBER)
+    );
+
+    set_property(&mut experimental, "roofs", ORIENTATION, "null");
+    assert_eq!(property(&experimental, "roofs", ORIENTATION), None);
 }
 
 #[test]

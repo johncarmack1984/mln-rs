@@ -98,6 +98,8 @@ pub(crate) fn parse_property_for_info(
         check_camera(deps, allow_camera)?;
         let allow_tile = info.scope == PropertyScope::Layout || info.data_driven;
         check_tile(deps, allow_tile)?;
+        let allow_feature_state = info.scope == PropertyScope::Paint && info.data_driven && !info.cross_faded;
+        check_feature_state(deps, allow_feature_state)?;
     }
     Ok(parsed)
 }
@@ -177,6 +179,16 @@ pub(crate) fn check_camera(dependencies: Dependency, allow: bool) -> Result<(), 
 pub(crate) fn check_tile(dependencies: Dependency, allow: bool) -> Result<(), Error> {
     if !allow && dependencies.intersects(Dependency::TILE) {
         return Err(Error::new("tile expressions not supported"));
+    }
+    Ok(())
+}
+
+/// Fails for a value of `dependencies` that reads `["feature-state", ...]` in
+/// a property that doesn't support feature state (layout or cross-faded
+/// properties).
+pub(crate) fn check_feature_state(dependencies: Dependency, allow: bool) -> Result<(), Error> {
+    if !allow && dependencies.intersects(Dependency::FEATURE_STATE) {
+        return Err(Error::new(r#""feature-state" expressions not supported"#));
     }
     Ok(())
 }

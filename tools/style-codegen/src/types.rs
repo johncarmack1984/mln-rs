@@ -97,9 +97,6 @@ struct TypeQuery<'a> {
 
 fn evaluated_type_of(q: &TypeQuery<'_>) -> EvaluatedType {
     let name = q.name;
-    if name == "fill-extrusion-roof-direction" {
-        return EvaluatedType::Enum("RoofDirection".into());
-    }
     if name.contains("text-variable-anchor-offset") {
         return EvaluatedType::VariableAnchorOffsetCollection;
     }
@@ -139,7 +136,10 @@ fn evaluated_type_of(q: &TypeQuery<'_>) -> EvaluatedType {
         "resolvedImage" => EvaluatedType::Image,
         "formatted" => EvaluatedType::Formatted,
         "string" => EvaluatedType::String,
-        "enum" => EvaluatedType::Enum(format!("{}{}Type", if q.light { "Light" } else { "" }, camelize(name))),
+        "enum" => {
+            let base = name.rsplit_once(':').map_or(name, |(_, unqualified)| unqualified);
+            EvaluatedType::Enum(format!("{}{}Type", if q.light { "Light" } else { "" }, camelize(base)))
+        }
         "color" => EvaluatedType::Color,
         "padding" => EvaluatedType::Padding,
         "array" => {

@@ -332,6 +332,18 @@ style_enum! {
 }
 
 style_enum! {
+    @unknown_fallback(Along)
+    /// How a roof ridge is oriented relative to its footprint when
+    /// `fill-extrusion-roof-direction` is omitted. Unknown values fall back to
+    /// `along`.
+    pub enum FillExtrusionRoofOrientationType {
+        #[default]
+        Along => "along",
+        Across => "across",
+    }
+}
+
+style_enum! {
     pub enum TranslateAnchorType {
         #[default]
         Map => "map",

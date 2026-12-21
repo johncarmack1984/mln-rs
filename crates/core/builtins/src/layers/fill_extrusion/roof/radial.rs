@@ -55,7 +55,7 @@ pub(super) fn build(
     }
     let ring = footprint.outer();
     let edges = edges(ring);
-    let Some(frame) = Frame::of(ring, super::Direction::Automatic, &mut work.hull, &mut work.sorted) else {
+    let Some(frame) = Frame::of(ring, super::Direction::Along, &mut work.hull, &mut work.sorted) else {
         return false;
     };
     let top = frame.center;

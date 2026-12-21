@@ -119,7 +119,6 @@ pub(crate) fn default_pitch(shape: FillExtrusionRoofShapeType) -> f64 {
 /// vector the main slope faces at this polygon.
 #[derive(Clone, Copy)]
 pub(super) enum Direction {
-    Automatic,
     Along,
     Across,
     Facing(DVec2),
@@ -228,7 +227,7 @@ impl RoofScratch {
         let gabled = matches!(shape, FillExtrusionRoofShapeType::Gabled | FillExtrusionRoofShapeType::Gambrel);
         let skeletal = match shape {
             FillExtrusionRoofShapeType::Hipped | FillExtrusionRoofShapeType::Mansard => true,
-            _ => gabled && matches!(direction, Direction::Automatic),
+            _ => gabled && matches!(direction, Direction::Along),
         };
         let framed = skeletal && if gabled { footprint.fills_frame(work) } else { footprint.is_rectangle(work) };
         let mut attempt = |build: &mut dyn FnMut(&mut Surface<'_>, &mut Work) -> bool| {
@@ -240,10 +239,10 @@ impl RoofScratch {
             _ if skeletal => {
                 let skeleton = !framed
                     && attempt(&mut |surface, work| skeleton::build(&footprint, shape, surface, work, tessellator));
-                (skeleton, Direction::Automatic)
+                (skeleton, Direction::Along)
             }
             FillExtrusionRoofShapeType::Pyramidal | FillExtrusionRoofShapeType::Dome => {
-                (attempt(&mut |surface, work| radial::build(&footprint, shape, surface, work)), Direction::Automatic)
+                (attempt(&mut |surface, work| radial::build(&footprint, shape, surface, work)), Direction::Along)
             }
             _ => (false, direction),
         };
@@ -288,7 +287,7 @@ impl Footprint<'_> {
         if self.ring_ends.len() != 1 {
             return false;
         }
-        let Some(frame) = Frame::of(outer, Direction::Automatic, &mut work.hull, &mut work.sorted) else {
+        let Some(frame) = Frame::of(outer, Direction::Along, &mut work.hull, &mut work.sorted) else {
             return false;
         };
         let area = (0..outer.len()).map(|i| outer[i].perp_dot(outer[(i + 1) % outer.len()])).sum::<f64>().abs() / 2.0;
@@ -307,7 +306,7 @@ impl Footprint<'_> {
         if outer.len() != 4 {
             return false;
         }
-        let Some(frame) = Frame::of(&outer, Direction::Automatic, &mut work.hull, &mut work.sorted) else {
+        let Some(frame) = Frame::of(&outer, Direction::Along, &mut work.hull, &mut work.sorted) else {
             return false;
         };
         // Each corner at a corner of the frame of its own.

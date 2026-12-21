@@ -28,7 +28,7 @@ fn l_shape() -> Vec<Point<i16>> {
 }
 
 fn roof(polygon: &[Vec<Point<i16>>], shape: FillExtrusionRoofShapeType, facing: Option<DVec2>) -> Option<Roof> {
-    build(polygon, shape, facing.map_or(Direction::Automatic, Direction::Facing), &mut Tessellator::default()).cloned()
+    build(polygon, shape, facing.map_or(Direction::Along, Direction::Facing), &mut Tessellator::default()).cloned()
 }
 
 /// The vertices of `roof`'s outline, each with how far up the roof its wall
@@ -223,6 +223,40 @@ fn a_polygon_that_crosses_itself_or_has_no_width_still_has_a_roof_or_none() {
                     assert!(roof.vertices.iter().all(|v| v.fraction.is_finite() && v.gradient.is_finite()));
                 }
             }
+        }
+    }
+}
+
+#[rstest]
+fn along_follows_wings_while_across_uses_the_bounding_frame(
+    #[values(Gabled, Gambrel)] shape: FillExtrusionRoofShapeType,
+) {
+    let polygon = [l_shape()];
+    let along = build(&polygon, shape, Direction::Along, &mut Tessellator::default()).expect("along").clone();
+    let across = build(&polygon, shape, Direction::Across, &mut Tessellator::default()).expect("across").clone();
+    assert_closed(&along, &format!("{shape:?} along"));
+    assert_closed(&across, &format!("{shape:?} across"));
+
+    // Both wing ends of the L have gables under `along` (straight skeleton).
+    let along_walls = outline(&along).remove(0);
+    let rise = |walls: &[(Point<i16>, f32)], x: i16, y: i16| {
+        walls.iter().find(|&&(at, _)| at == Point::new(x, y)).map(|&(_, rise)| rise)
+    };
+    assert_eq!((rise(&along_walls, 300, 140), rise(&along_walls, 140, 300)), (Some(1.0), Some(1.0)));
+
+    // `across` lays out over the bounding frame perpendicular to the longest axis.
+    let across_walls = outline(&across).remove(0);
+    assert_ne!(across_walls, along_walls);
+    assert_ne!(rise(&across_walls, 300, 140), Some(1.0));
+}
+
+#[test]
+fn non_directional_shapes_ignore_across_orientation() {
+    for polygon in [vec![rectangle(100, 100, 200, 120)], vec![l_shape()]] {
+        for shape in [Hipped, Mansard, Pyramidal, Dome] {
+            let along = build(&polygon, shape, Direction::Along, &mut Tessellator::default()).cloned();
+            let across = build(&polygon, shape, Direction::Across, &mut Tessellator::default()).cloned();
+            assert_eq!(across, along, "{shape:?}");
         }
     }
 }
