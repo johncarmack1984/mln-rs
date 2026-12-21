@@ -232,10 +232,10 @@ pub fn ground(
 }
 
 /// The placing layers of `layers`, bottom to top, each by its key and its
-/// style, as a participant alone gets them.
+/// style, as a participant alone gets them, at `update`.
 #[must_use]
-pub fn placing_layers(layers: &[(usize, Arc<dyn ErasedLayerStyle>)], cross_source_collisions: bool) -> PlacingLayers {
-    crate::placement::placing_layers(layers, cross_source_collisions)
+pub fn placing_layers(layers: &[(usize, Arc<dyn ErasedLayerStyle>)], update: &UpdateParameters) -> PlacingLayers {
+    crate::placement::placing_layers(layers, update)
 }
 
 /// A placement of `layers`, bottom to top, the placing layers of

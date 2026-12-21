@@ -83,7 +83,7 @@ impl SymbolView {
         }
 
         let placing: Vec<_> = layers.iter().filter(|layer| layer.places()).map(SymbolLayer::placing).collect();
-        let placing = placing_layers(&placing, update.cross_source_collisions);
+        let placing = placing_layers(&placing, &update);
         let placement = Cell::new(SymbolPlacement::with_layers(layers));
         Ok(SymbolView { update: Arc::new(update), placing, placement, held })
     }

@@ -48,7 +48,7 @@ pub struct SymbolLayoutProperties<S: Stage = Unevaluated> {
     pub icon_text_fit_padding: S::Of<[f32; 4]>,
     #[property(
         name = "org.maplibre.mlnrs:symbol-collision-groups",
-        default = Vec::new()
+        default = vec!["default".to_owned()]
     )]
     pub symbol_collision_groups: S::Of<Vec<String>>,
     #[property(default = false)]

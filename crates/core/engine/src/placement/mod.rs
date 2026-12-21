@@ -40,9 +40,9 @@
 //! A still image places every frame, and every type forgets its buckets after
 //! it. The layers place topmost first, so a layer's shapes give way to those
 //! of the layers above it, whatever their types, that share a collision
-//! group with it ([`StyleLayerType::collision_groups`]). Layers that set no
-//! groups share one, or without the map's cross-source collisions, one per
-//! source.
+//! group with it ([`StyleLayerType::collision_groups`]). Layers that omit the
+//! property share the `"default"` group, or without the map's cross-source
+//! collisions, one per source.
 //!
 //! [`StyleLayerType::collision_groups`]: mln_style::layer::StyleLayerType::collision_groups
 //!

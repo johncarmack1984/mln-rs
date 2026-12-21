@@ -4,6 +4,7 @@ use super::*;
 use crate::feature::Value;
 use crate::layers::{Background, Symbol};
 use crate::property::evaluation::PropertyEvaluationParameters;
+use crate::property::value::PropertyValue;
 use crate::tests::util::{parse_json, style_of};
 use crate::types::SymbolHeightAnchorType;
 
@@ -25,27 +26,39 @@ fn keys(value: &Value) -> Vec<&str> {
     keys
 }
 
-/// The collision groups of a symbol layer that sets `groups` in its layout.
-fn collision_groups(groups: &str) -> Option<Vec<String>> {
+/// The collision groups property of a symbol layer that sets `groups` in its layout.
+fn collision_groups(groups: &str) -> PropertyValue<Vec<String>> {
     let json = symbol(&format!(r#""org.maplibre.mlnrs:symbol-collision-groups": {groups}"#));
     let mut error = Error::default();
     let layer =
         convert_layer(&StyleRegistry::experimental_builtins(), &Convertible::from(&parse_json(&json)), &mut error)
             .unwrap();
-    layer.style().collision_groups().map(<[String]>::to_vec)
+    layer.style().collision_groups().unwrap().clone()
 }
 
 #[test]
 fn a_symbol_layer_is_in_the_collision_groups_its_layout_names() {
-    assert_eq!(convert(&symbol("")).unwrap().style().collision_groups(), None);
-    assert_eq!(collision_groups(r#"["pins", "labels"]"#), Some(vec!["pins".to_owned(), "labels".to_owned()]));
-    assert_eq!(collision_groups("[]"), Some(Vec::new()));
-    assert_eq!(collision_groups(r#"["literal", ["pins"]]"#), Some(vec!["pins".to_owned()]));
-    let invalid = parse_json(&symbol(r#""org.maplibre.mlnrs:symbol-collision-groups": "pins""#));
-    assert!(
-        convert_layer(&StyleRegistry::experimental_builtins(), &Convertible::from(&invalid), &mut Error::default())
-            .is_none()
+    assert_eq!(convert(&symbol("")).unwrap().style().collision_groups(), Some(&PropertyValue::Undefined));
+    assert_eq!(
+        collision_groups(r#"["pins", "labels"]"#),
+        PropertyValue::Constant(vec!["pins".to_owned(), "labels".to_owned()])
     );
+    assert_eq!(collision_groups("[]"), PropertyValue::Constant(Vec::new()));
+    assert_eq!(collision_groups(r#"["literal", ["pins"]]"#), PropertyValue::Constant(vec!["pins".to_owned()]));
+
+    assert!(
+        collision_groups(r#"["step", ["zoom"], ["literal", ["pins"]], 10, ["literal", ["default"]]]"#).is_expression()
+    );
+    assert!(collision_groups(r#"["global-state", "groups"]"#).is_expression());
+
+    for invalid_value in [r#""pins""#, r#"["get", "groups"]"#] {
+        let invalid = parse_json(&symbol(&format!(r#""org.maplibre.mlnrs:symbol-collision-groups": {invalid_value}"#)));
+        assert!(
+            convert_layer(&StyleRegistry::experimental_builtins(), &Convertible::from(&invalid), &mut Error::default())
+                .is_none(),
+            "{invalid_value}"
+        );
+    }
 }
 
 #[test]

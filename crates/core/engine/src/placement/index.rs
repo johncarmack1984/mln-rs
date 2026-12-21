@@ -2,6 +2,7 @@
 //! shape placed after them may not collide with, and the features they stand
 //! for, which rendered-feature queries of the placement find.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -106,16 +107,20 @@ fn collides_with(row: &[u64], id: u16) -> bool {
     row.get(usize::from(id / 64)).is_some_and(|word| word >> (id % 64) & 1 != 0)
 }
 
+/// The collision group name for layers that omit `symbol-collision-groups`
+/// or include `"default"`.
+const DEFAULT_COLLISION_GROUP: &str = "default";
+
 /// A collision group among those of a placement's layers.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum GroupName<'a> {
-    /// That of the layers that set none, with the map's cross-source
-    /// collisions.
-    Unset,
-    /// That of the layers on a source that set none, without them.
-    UnsetOn(&'a str),
-    /// One that a layer names.
-    Named(&'a str),
+    /// The default group (`"default"`, or unset), with the map's
+    /// cross-source collisions.
+    Default,
+    /// The default group on a source, without cross-source collisions.
+    DefaultOn(&'a str),
+    /// A named group other than `"default"`.
+    Named(Cow<'a, str>),
 }
 
 /// The collision groups of a placement's layers.
@@ -132,14 +137,18 @@ impl<'a> CollisionGroups<'a> {
         CollisionGroups { cross_source_collisions, names: SmallVec::new(), sets: SmallVec::new() }
     }
 
-    /// The groups of a layer on `source` whose style sets `named`, if it
-    /// sets any.
-    pub(crate) fn get(&mut self, source: &'a str, named: Option<&'a [String]>) -> CollisionGroup {
+    /// The groups of a layer on `source` whose resolved collision groups are
+    /// `named`, or the default group when `None`.
+    pub(crate) fn get(&mut self, source: &'a str, named: Option<Cow<'a, [String]>>) -> CollisionGroup {
         let mut set = SmallVec::<[usize; 2]>::new();
         match named {
-            Some(named) => set.extend(named.iter().map(|name| self.name(GroupName::Named(name)))),
-            None if self.cross_source_collisions => set.push(self.name(GroupName::Unset)),
-            None => set.push(self.name(GroupName::UnsetOn(source))),
+            Some(Cow::Borrowed(named)) => {
+                set.extend(named.iter().map(|name| self.named(source, Cow::Borrowed(name.as_str()))));
+            }
+            Some(Cow::Owned(named)) => {
+                set.extend(named.into_iter().map(|name| self.named(source, Cow::Owned(name))));
+            }
+            None => set.push(self.name(self.default_name(source))),
         }
         set.sort_unstable();
         set.dedup();
@@ -148,6 +157,15 @@ impl<'a> CollisionGroups<'a> {
             self.sets.len() - 1
         });
         CollisionGroup(index as u16)
+    }
+
+    fn default_name(&self, source: &'a str) -> GroupName<'a> {
+        if self.cross_source_collisions { GroupName::Default } else { GroupName::DefaultOn(source) }
+    }
+
+    fn named(&mut self, source: &'a str, name: Cow<'a, str>) -> usize {
+        let group = if name == DEFAULT_COLLISION_GROUP { self.default_name(source) } else { GroupName::Named(name) };
+        self.name(group)
     }
 
     fn name(&mut self, name: GroupName<'a>) -> usize {
@@ -560,8 +578,11 @@ mod tests {
             .map(|(_, named)| named.map(|named| named.iter().map(|&name| name.to_owned()).collect()))
             .collect();
         let mut groups = CollisionGroups::new(cross_source_collisions);
-        let layers =
-            layers.iter().zip(&named).map(|((source, _), named)| groups.get(source, named.as_deref())).collect();
+        let layers = layers
+            .iter()
+            .zip(&named)
+            .map(|((source, _), named)| groups.get(source, named.as_deref().map(Cow::Borrowed)))
+            .collect();
         let mut collisions = Collisions::default();
         groups.collisions(&mut collisions);
         (layers, collisions)
@@ -611,13 +632,57 @@ mod tests {
     }
 
     /// A layer's names are other groups than the one of the layers that
-    /// set none, whatever it is named after.
+    /// set none, whatever it is named after, except `"default"`.
     #[test]
     fn a_named_group_is_not_the_group_of_layers_that_set_none() {
         let (layers, collisions) = groups(false, &[("a", None), ("b", Some(&["a"])), ("a", Some(&["a"]))]);
         let collides = |earlier, later| group_collides(&collisions, Overlap::Never, earlier, later);
         assert!(!collides(layers[0], layers[1]));
         assert!(collides(layers[1], layers[2]), "named groups cross sources");
+    }
+
+    #[test]
+    fn default_group_name_matches_omitting_the_property() {
+        let (layers, collisions) = groups(
+            true,
+            &[
+                ("a", None),
+                ("a", Some(&["default"])),
+                ("b", Some(&["default"])),
+                ("a", Some(&["default", "pins"])),
+                ("b", Some(&["pins"])),
+                ("a", Some(&["labels"])),
+                ("a", Some(&[])),
+            ],
+        );
+        let [unset_a, default_a, default_b, both, pins_b, labels_a, none] = layers[..] else { panic!("seven layers") };
+        assert_eq!(unset_a, default_a);
+        assert_eq!(unset_a, default_b);
+        let collides = |earlier, later| group_collides(&collisions, Overlap::Never, earlier, later);
+        assert!(collides(unset_a, default_b));
+        assert!(collides(both, unset_a) && collides(both, pins_b));
+        assert!(!collides(both, labels_a) && !collides(both, none) && !collides(none, none));
+
+        // Without cross-source collisions, `"default"` stays scoped to its source while named groups cross sources.
+        let (layers, collisions) = groups(
+            false,
+            &[
+                ("a", None),
+                ("a", Some(&["default"])),
+                ("b", None),
+                ("b", Some(&["default"])),
+                ("a", Some(&["default", "pins"])),
+                ("b", Some(&["pins"])),
+            ],
+        );
+        let [unset_a, default_a, unset_b, default_b, both_a, pins_b] = layers[..] else { panic!("six layers") };
+        assert_eq!(unset_a, default_a);
+        assert_eq!(unset_b, default_b);
+        let collides = |earlier, later| group_collides(&collisions, Overlap::Never, earlier, later);
+        assert!(collides(unset_a, default_a) && collides(unset_b, default_b));
+        assert!(!collides(default_a, default_b) && !collides(unset_a, default_b));
+        assert!(collides(both_a, unset_a) && collides(both_a, pins_b));
+        assert!(!collides(both_a, unset_b) && !collides(both_a, default_b));
     }
 
     /// More groups than a word of the index's rows holds.

@@ -159,6 +159,75 @@ fn layers_collide_where_they_share_a_collision_group() {
 
     map.map.set_style_layer_property("symbols", GROUPS, "[]").unwrap();
     assert_eq!(shown(&mut map), (1, 256), "a layer in no group collides with nothing");
+
+    map.map.set_style_layer_property("symbols", GROUPS, r#"["default"]"#).unwrap();
+    assert_eq!(shown(&mut map), (1, 0), "explicit \"default\" collides with an unmodified layer");
+
+    map.map.set_style_layer_property("pins", GROUPS, r#"["pins"]"#).unwrap();
+    map.map.set_style_layer_property("symbols", GROUPS, "null").unwrap();
+    let both = json!({
+        "id": "both",
+        "type": "symbol",
+        "source": "points",
+        "layout": {"icon-image": "marker", GROUPS: ["default", "pins"]},
+    });
+    map.map.add_style_layer_json(&both.to_string(), None).unwrap();
+    assert_eq!(shown(&mut map), (0, 0), "[\"default\", \"pins\"] collides with both unmodified layers and \"pins\"");
+    assert_eq!(visible_symbols(&mut map, Some("both")), 1);
+}
+
+/// Zoom and `global-state` expressions in `symbol-collision-groups` re-place
+/// symbols when the zoom or global state changes, and fall back to the default
+/// group when runtime evaluation fails.
+#[test]
+fn collision_group_expressions_re_place_on_zoom_and_global_state_changes() {
+    const GROUPS: &str = "org.maplibre.mlnrs:symbol-collision-groups";
+    let mut map = colliding_icons(1, 0.0);
+    let pins = json!({
+        "id": "pins",
+        "type": "symbol",
+        "source": "points",
+        "layout": {"icon-image": "marker", GROUPS: ["pins"]},
+    });
+    let dynamic = json!({
+        "id": "dynamic",
+        "type": "symbol",
+        "source": "points",
+        "layout": {
+            "icon-image": "marker",
+            GROUPS: ["step", ["zoom"], ["literal", ["pins"]], 5, ["literal", ["default"]]],
+        },
+    });
+    map.map.add_style_layer_json(&pins.to_string(), None).unwrap();
+    map.map.add_style_layer_json(&dynamic.to_string(), None).unwrap();
+    let shown = |map: &mut Display| {
+        map.settle();
+        (
+            visible_symbols(map, Some("dynamic")),
+            visible_symbols(map, Some("pins")),
+            visible_symbols(map, Some("symbols")),
+        )
+    };
+
+    assert_eq!(shown(&mut map), (1, 0, 1), "at zoom 4, dynamic is in \"pins\"");
+
+    map.jump(CameraOptions { zoom: Some(6.0), ..CameraOptions::default() });
+    assert_eq!(shown(&mut map), (1, 1, 0), "at zoom 6, dynamic switches to \"default\"");
+
+    map.map.set_style_layer_property("dynamic", GROUPS, r#"["global-state", "groups"]"#).unwrap();
+    assert_eq!(shown(&mut map), (1, 1, 0), "unset global-state falls back to \"default\"");
+
+    map.map.set_global_state_property("groups", r#"["pins"]"#).unwrap();
+    assert_eq!(shown(&mut map), (1, 0, 1), "global-state switches dynamic to \"pins\"");
+
+    map.map.set_global_state_property("groups", r#"["default", "pins"]"#).unwrap();
+    assert_eq!(shown(&mut map), (1, 0, 0), "global-state puts dynamic in both groups");
+
+    map.map.set_global_state_property("groups", "[]").unwrap();
+    assert_eq!(shown(&mut map), (1, 1, 1), "global-state [] disables collisions for dynamic");
+
+    map.map.set_global_state_property("groups", "123").unwrap();
+    assert_eq!(shown(&mut map), (1, 1, 0), "invalid global-state type falls back to \"default\"");
 }
 
 /// Layers that differ only in their collision groups place apart, each in

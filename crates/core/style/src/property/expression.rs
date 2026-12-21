@@ -356,11 +356,18 @@ impl<T> PropertyExpression<T> {
 }
 
 impl<T: Clone + ValueConverter> PropertyExpression<T> {
-    pub fn evaluate(&self, context: &EvaluationContext<'_>, final_default_value: T) -> T {
+    /// Evaluates the expression at `context`, falling back to its legacy
+    /// function default if it has one, or `None` when evaluation fails or
+    /// produces a value that cannot convert to `T`.
+    #[must_use]
+    pub fn try_evaluate(&self, context: &EvaluationContext<'_>) -> Option<T> {
         let context = self.inner.base.effective_context(context);
         T::evaluate(self.inner.base.expression(), &context)
             .or_else(|| self.inner.default_value.as_ref().and_then(T::from_expression_value))
-            .unwrap_or(final_default_value)
+    }
+
+    pub fn evaluate(&self, context: &EvaluationContext<'_>, final_default_value: T) -> T {
+        self.try_evaluate(context).unwrap_or(final_default_value)
     }
 
     pub(crate) fn possible_outputs(&self) -> Vec<Option<T>> {

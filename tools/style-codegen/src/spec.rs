@@ -112,7 +112,12 @@ pub(crate) fn load(text: &str) -> Result<Value, String> {
     spec["layout_symbol"]["org.maplibre.mlnrs:symbol-collision-groups"] = json!({
         "type": "array",
         "value": "string",
+        "default": ["default"],
         "property-type": "data-constant",
+        "expression": {
+            "interpolated": false,
+            "parameters": ["zoom"]
+        },
         "doc": "The collision groups the layer is in, by name. Its symbols collide with those of the layers that share a group with it."
     });
 

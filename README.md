@@ -49,9 +49,11 @@ With the default registry, loading a style warns and skips experimental
 properties. Adding a layer or setting a property explicitly returns an error.
 
 - `org.maplibre.mlnrs:symbol-collision-groups` in a symbol layer's layout lists
-  the groups it belongs to. Symbols collide with those in any group they share.
-  Omitting the property uses the default group. An empty list disables
-  collisions.
+  the groups it belongs to (or computes them with `zoom` and `global-state`
+  expressions). Symbols collide with those in any group they share. Omitting the
+  property defaults to `["default"]`, so layers can include `"default"`
+  alongside named groups to collide with unmodified layers too. An empty list
+  disables collisions.
 - `org.maplibre.mlnrs:fill-extrusion-roof-orientation` in a fill-extrusion
   layer's layout accepts `"along"` (default) or `"across"`, including from a
   feature expression, to orient directional roof shapes relative to the

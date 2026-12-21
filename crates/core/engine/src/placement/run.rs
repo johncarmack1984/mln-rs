@@ -2,9 +2,12 @@
 //! and the frame's steps, which `placement`'s comment lists.
 
 use std::any::Any;
+use std::borrow::Cow;
 use std::sync::Arc;
 
+use mln_style::expression::EvaluationContext;
 use mln_style::layer::{ErasedLayerStyle, layer_type_name};
+use mln_style::property::value::PropertyValue;
 use mln_style::time::Instant;
 
 use super::index::{CollisionGroups, Collisions};
@@ -233,7 +236,7 @@ impl Placements {
         buckets: &dyn LaidBuckets,
         fading_tiles: bool,
     ) -> PlacedFrame {
-        self.order_layers(update_parameters.cross_source_collisions);
+        self.order_layers(update_parameters);
         let view = &update_parameters.view;
         let mut prepared = Prepared::default();
         for (participant, layers) in self.participants.iter_mut().zip(&self.placing) {
@@ -317,9 +320,9 @@ impl Placements {
 
     /// Orders the frame's placing layers: their positions, topmost first,
     /// and their collision groups.
-    fn order_layers(&mut self, cross_source_collisions: bool) {
+    fn order_layers(&mut self, update_parameters: &UpdateParameters) {
         let layers = self.layers.iter().map(|layer| (layer.participant, layer.key, &*layer.style));
-        order_layers(layers, cross_source_collisions, &mut self.order, &mut self.collisions);
+        order_layers(layers, update_parameters, &mut self.order, &mut self.collisions);
         for layers in &mut self.placing {
             layers.clear();
         }
@@ -432,20 +435,37 @@ impl Placements {
     }
 }
 
+/// Resolves a layer's `collision_groups` property at `context`, borrowing
+/// constants without allocating and falling back to `None` (the default group)
+/// when undefined or when expression evaluation fails.
+fn resolve_collision_groups<'a>(
+    value: Option<&'a PropertyValue<Vec<String>>>,
+    context: &EvaluationContext<'_>,
+) -> Option<Cow<'a, [String]>> {
+    match value {
+        None | Some(PropertyValue::Undefined) => None,
+        Some(PropertyValue::Constant(groups)) => Some(Cow::Borrowed(groups.as_slice())),
+        Some(PropertyValue::Expression(expr)) => expr.try_evaluate(context).map(Cow::Owned),
+    }
+}
+
 /// Puts `layers`, a frame's placing layers bottom to top, each by its
 /// participant, its key and its style, in `order` in the order they place,
 /// topmost first, each with its participant, its position and its
 /// collision groups, and writes which of those collide to `collisions`.
 fn order_layers<'a>(
     layers: impl DoubleEndedIterator<Item = (usize, usize, &'a dyn ErasedLayerStyle)> + ExactSizeIterator,
-    cross_source_collisions: bool,
+    update_parameters: &UpdateParameters,
     order: &mut Vec<(usize, PlacingLayer)>,
     collisions: &mut Collisions,
 ) {
     order.clear();
-    let mut groups = CollisionGroups::new(cross_source_collisions);
+    let context = EvaluationContext::new(update_parameters.view.zoom())
+        .with_global_state(Some(update_parameters.style.global_state()));
+    let mut groups = CollisionGroups::new(update_parameters.cross_source_collisions);
     for (position, (participant, key, style)) in layers.rev().enumerate() {
-        let group = groups.get(&style.base().source, style.collision_groups());
+        let named = resolve_collision_groups(style.collision_groups(), &context);
+        let group = groups.get(&style.base().source, named);
         order.push((participant, PlacingLayer { key, position, group }));
     }
     groups.collisions(collisions);
@@ -515,16 +535,16 @@ impl std::ops::Deref for PlacingLayers {
 }
 
 /// The placing layers of `layers`, bottom to top, each by its key and its
-/// style.
+/// style, at `update_parameters`.
 #[cfg(feature = "bench")]
 pub(crate) fn placing_layers(
     layers: &[(usize, Arc<dyn ErasedLayerStyle>)],
-    cross_source_collisions: bool,
+    update_parameters: &UpdateParameters,
 ) -> PlacingLayers {
     let mut order = Vec::new();
     let mut collisions = Collisions::default();
     let layers = layers.iter().map(|(key, style)| (0, *key, &**style));
-    order_layers(layers, cross_source_collisions, &mut order, &mut collisions);
+    order_layers(layers, update_parameters, &mut order, &mut collisions);
     PlacingLayers { layers: order.into_iter().rev().map(|(_, layer)| layer).collect(), collisions }
 }
 

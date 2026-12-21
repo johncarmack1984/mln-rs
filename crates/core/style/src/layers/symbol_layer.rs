@@ -39,8 +39,8 @@ impl StyleLayerType for Symbol {
         Some(&style.layout.symbol_height_offset)
     }
 
-    fn collision_groups(style: &LayerStyle<Self>) -> Option<&[String]> {
-        style.layout.symbol_collision_groups.as_constant().map(Vec::as_slice)
+    fn collision_groups(style: &LayerStyle<Self>) -> Option<&PropertyValue<Vec<String>>> {
+        Some(&style.layout.symbol_collision_groups)
     }
 
     fn populate_font_stack(style: &LayerStyle<Self>, font_stack: &mut VecSet<FontStack>) {

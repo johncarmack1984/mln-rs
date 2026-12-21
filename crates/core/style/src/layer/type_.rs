@@ -281,17 +281,15 @@ pub trait StyleLayerType: Sized + Send + Sync + 'static {
         None
     }
 
-    /// The collision groups the layer is in, by name, if the type has a
-    /// property for them and the layer sets it to a constant, as a symbol
-    /// layer's `org.maplibre.mlnrs:symbol-collision-groups`. What the layer
-    /// places collides with that of the layers that share a group with it,
-    /// itself among them, and with no others'; in no group (`[]`), with
-    /// nothing.
+    /// The property that names the collision groups the layer is in, if the
+    /// type has one, such as a symbol layer's
+    /// `org.maplibre.mlnrs:symbol-collision-groups`. What the layer places
+    /// collides with that of the layers that share a group with it, itself
+    /// among them, and with no others'; in no group (`[]`), with nothing.
     ///
-    /// A layer that sets none is in a group that has no name: one of every
-    /// such layer, or without the map's cross-source collisions, one of
-    /// those on its source.
-    fn collision_groups(_style: &LayerStyle<Self>) -> Option<&[String]> {
+    /// A layer that omits the property is in `"default"`, shared across all
+    /// sources or per source without the map's cross-source collisions.
+    fn collision_groups(_style: &LayerStyle<Self>) -> Option<&PropertyValue<Vec<String>>> {
         None
     }
 
@@ -503,7 +501,7 @@ pub trait ErasedLayerStyle: Any + Send + Sync {
     fn content_elevation(&self) -> Option<&PropertyValue<f32>>;
 
     /// [`StyleLayerType::collision_groups`] of the layer.
-    fn collision_groups(&self) -> Option<&[String]> {
+    fn collision_groups(&self) -> Option<&PropertyValue<Vec<String>>> {
         None
     }
 
@@ -582,7 +580,7 @@ impl<T: StyleLayerType> ErasedLayerStyle for LayerStyle<T> {
         T::content_elevation(self)
     }
 
-    fn collision_groups(&self) -> Option<&[String]> {
+    fn collision_groups(&self) -> Option<&PropertyValue<Vec<String>>> {
         T::collision_groups(self)
     }
 
