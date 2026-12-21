@@ -84,16 +84,20 @@ fn a_registry_without_the_crate_leaves_out_its_layers_and_draws_routed_layers_on
         format!(r#"{{"version":8,"zoom":0.5,{root}"sources":{{{SHAPES}}},"layers":[{}]}}"#, layers.join(","))
     };
 
-    let routed = fill.replacen('{', r#"{"org.maplibre:destination-target":"t","#, 1);
-    let process = r#"{"id":"glow","type":"org.maplibre.image-process","org.maplibre:source-target":"t",
-        "org.maplibre:operations":[{"type":"blur","size":4}]}"#;
-    let image = render(&style(r#""org.maplibre:targets":[{"id":"t"}],"#, &[background, &routed, process, line]));
+    let routed = fill.replacen('{', r#"{"org.maplibre.mlnrs:destination-target":"t","#, 1);
+    let process = r#"{"id":"glow","type":"org.maplibre.mlnrs.plugin.image-process","org.maplibre.mlnrs.plugin:source-target":"t",
+        "org.maplibre.mlnrs.plugin:operations":[{"type":"blur","size":4}]}"#;
+    let image = render(&style(r#""org.maplibre.mlnrs:targets":[{"id":"t"}],"#, &[background, &routed, process, line]));
     let expected = render(&style("", &[background, fill, line]));
     assert!(image.data != render(&style("", &[background, line])).data, "the routed fill draws");
     assert!(image.data == expected.data, "the image differs from the style's without the crate's layers");
 
     let warnings = warnings();
-    for says in ["org.maplibre.image-process", "org.maplibre:targets", "org.maplibre:destination-target"] {
+    for says in [
+        "org.maplibre.mlnrs.plugin.image-process",
+        "org.maplibre.mlnrs:targets",
+        "org.maplibre.mlnrs:destination-target",
+    ] {
         assert!(warnings.iter().any(|warning| warning.contains(says)), "no warning of {says} in {warnings:#?}");
     }
 }

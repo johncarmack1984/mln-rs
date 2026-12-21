@@ -109,7 +109,7 @@ pub(crate) struct LayerSpec {
 pub(crate) fn load(text: &str) -> Result<Value, String> {
     let mut spec: Value = serde_json::from_str(text).map_err(|e| format!("v8.json: {e}"))?;
 
-    spec["layout_symbol"]["org.maplibre:symbol-collision-groups"] = json!({
+    spec["layout_symbol"]["org.maplibre.mlnrs:symbol-collision-groups"] = json!({
         "type": "array",
         "value": "string",
         "property-type": "data-constant",

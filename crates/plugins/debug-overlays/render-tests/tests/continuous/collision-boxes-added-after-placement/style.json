@@ -12,7 +12,7 @@
           "addLayer",
           {
             "id": "collision-boxes",
-            "type": "org.maplibre.collision-boxes"
+            "type": "org.maplibre.mlnrs.plugin.collision-boxes"
           }
         ],
         ["wait"]

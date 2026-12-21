@@ -3,16 +3,16 @@
 Layer plugins for [mln-rs](https://crates.io/crates/mln-rs) that draw debug
 overlays over a map:
 
-- `org.maplibre.collision-boxes`, a layer without a source, draws the boxes and
-  circles that symbol placement tested for the map's labels and icons: blue
-  where they placed and red where they didn't.
-- `org.maplibre.tile-boundaries`, a layer of a source of any type, draws the
-  edges of the tiles the source renders, and each tile's `z/x/y` at its top-left
-  corner.
-- `org.maplibre.tile-debug-color`, a `TILE`-dependent expression function
-  (`["org.maplibre.tile-debug-color"]` or
-  `["org.maplibre.tile-debug-color", alpha]`), hashes each tile's canonical
-  `(z, x, y)` into a deterministic color.
+- `org.maplibre.mlnrs.plugin.collision-boxes`, a layer without a source, draws
+  the boxes and circles that symbol placement tested for the map's labels and
+  icons: blue where they placed and red where they didn't.
+- `org.maplibre.mlnrs.plugin.tile-boundaries`, a layer of a source of any type,
+  draws the edges of the tiles the source renders, and each tile's `z/x/y` at
+  its top-left corner.
+- `org.maplibre.mlnrs.plugin.tile-debug-color`, a `TILE`-dependent expression
+  function (`["org.maplibre.mlnrs.plugin.tile-debug-color"]` or
+  `["org.maplibre.mlnrs.plugin.tile-debug-color", alpha]`), hashes each tile's
+  canonical `(z, x, y)` into a deterministic color.
 
 An app adds them to the registry it starts its context with
 (`mln_rs::Context::with_registry`):
@@ -30,10 +30,13 @@ then adds their layers on top of its style:
 
 ```json
 [
-  { "id": "collision-boxes", "type": "org.maplibre.collision-boxes" },
+  {
+    "id": "collision-boxes",
+    "type": "org.maplibre.mlnrs.plugin.collision-boxes"
+  },
   {
     "id": "tile-boundaries",
-    "type": "org.maplibre.tile-boundaries",
+    "type": "org.maplibre.mlnrs.plugin.tile-boundaries",
     "source": "openmaptiles"
   }
 ]

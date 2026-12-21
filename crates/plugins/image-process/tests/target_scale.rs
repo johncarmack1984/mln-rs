@@ -50,7 +50,7 @@ fn blur_style(max_scale: Option<&str>) -> String {
   "version": 8,
   "center": [20.0, 20.0],
   "zoom": 3,
-  "org.maplibre:targets": [
+  "org.maplibre.mlnrs:targets": [
     {target}
   ],
   "sources": {{
@@ -69,14 +69,14 @@ fn blur_style(max_scale: Option<&str>) -> String {
       "id": "disc",
       "type": "circle",
       "source": "disc",
-      "org.maplibre:destination-target": "shapes",
+      "org.maplibre.mlnrs:destination-target": "shapes",
       "paint": {{ "circle-color": "#ffffff", "circle-radius": 14 }}
     }},
     {{
       "id": "glow",
-      "type": "org.maplibre.image-process",
-      "org.maplibre:source-target": "shapes",
-      "org.maplibre:operations": [
+      "type": "org.maplibre.mlnrs.plugin.image-process",
+      "org.maplibre.mlnrs.plugin:source-target": "shapes",
+      "org.maplibre.mlnrs.plugin:operations": [
         {{ "type": "blur", "size": 10 }},
         {{ "type": "color", "color": "#20d0ff" }}
       ]
@@ -94,7 +94,7 @@ fn chained_style(max_scale: Option<&str>) -> String {
   "version": 8,
   "center": [20.0, 20.0],
   "zoom": 3,
-  "org.maplibre:targets": [
+  "org.maplibre.mlnrs:targets": [
     {src},
     {mid}
   ],
@@ -114,23 +114,23 @@ fn chained_style(max_scale: Option<&str>) -> String {
       "id": "disc",
       "type": "circle",
       "source": "disc",
-      "org.maplibre:destination-target": "src",
+      "org.maplibre.mlnrs:destination-target": "src",
       "paint": {{ "circle-color": "#ffffff", "circle-radius": 14 }}
     }},
     {{
       "id": "step1",
-      "type": "org.maplibre.image-process",
-      "org.maplibre:source-target": "src",
-      "org.maplibre:destination-target": "mid",
-      "org.maplibre:operations": [
+      "type": "org.maplibre.mlnrs.plugin.image-process",
+      "org.maplibre.mlnrs.plugin:source-target": "src",
+      "org.maplibre.mlnrs:destination-target": "mid",
+      "org.maplibre.mlnrs.plugin:operations": [
         {{ "type": "blur", "size": 10 }}
       ]
     }},
     {{
       "id": "step2",
-      "type": "org.maplibre.image-process",
-      "org.maplibre:source-target": "mid",
-      "org.maplibre:operations": [
+      "type": "org.maplibre.mlnrs.plugin.image-process",
+      "org.maplibre.mlnrs.plugin:source-target": "mid",
+      "org.maplibre.mlnrs.plugin:operations": [
         {{ "type": "color", "color": "#20d0ff" }}
       ]
     }}

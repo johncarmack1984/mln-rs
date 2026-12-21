@@ -1,4 +1,4 @@
-//! [`mln_plugin::FeatureTransform`] implementation for `org.maplibre.clip`.
+//! [`mln_plugin::FeatureTransform`] implementation for `org.maplibre.mlnrs.plugin.clip`.
 
 use mln_plugin::{
     EmptyAux, Error, FeatureTransform, FeatureTransformBuilder, FeatureTransformCx, FeatureType, PointI16, Result,
@@ -9,7 +9,7 @@ use crate::geometry::{ClipMask, ClipOutcome, bbox_from_i16, bboxes_overlap};
 use crate::members::{CLIP_LAYERS_MEMBER, CLIP_MODE_MEMBER, ClipLayers, ClipMode, LAYER_TYPE};
 
 /// Feature transform that clips target layers' features against visible
-/// `org.maplibre.clip` layers in the style.
+/// `org.maplibre.mlnrs.plugin.clip` layers in the style.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ClipTransform;
 

@@ -1,5 +1,5 @@
 //! Showcase: "Roof gallery" (`fill-extrusion` roofs + `mln-rs-projections`:
-//! the style spec's roof shapes on a `200 × 100 m` `org.maplibre.planar`
+//! the style spec's roof shapes on a `200 × 100 m` `org.maplibre.mlnrs.plugin.planar`
 //! table).
 //!
 //! Displays the eleven `fill-extrusion-roof-shape` values, on L-shaped,

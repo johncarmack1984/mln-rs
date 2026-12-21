@@ -6,7 +6,7 @@
       "height": 96
     }
   },
-  "org.maplibre:targets": [
+  "org.maplibre.mlnrs:targets": [
     {
       "id": "disc"
     }
@@ -37,14 +37,14 @@
     {
       "id": "seed",
       "type": "circle",
-      "org.maplibre:destination-target": "disc",
+      "org.maplibre.mlnrs:destination-target": "disc",
       "source": "center",
       "paint": { "circle-color": "#ffffff", "circle-radius": 34 }
     },
     {
       "id": "linear-bg",
-      "type": "org.maplibre.image-process",
-      "org.maplibre:operations": [
+      "type": "org.maplibre.mlnrs.plugin.image-process",
+      "org.maplibre.mlnrs.plugin:operations": [
         {
           "type": "gradient",
           "kind": "linear",
@@ -64,9 +64,9 @@
     },
     {
       "id": "radial-mask",
-      "type": "org.maplibre.image-process",
-      "org.maplibre:source-target": "disc",
-      "org.maplibre:operations": [
+      "type": "org.maplibre.mlnrs.plugin.image-process",
+      "org.maplibre.mlnrs.plugin:source-target": "disc",
+      "org.maplibre.mlnrs.plugin:operations": [
         {
           "type": "gradient",
           "kind": "radial",

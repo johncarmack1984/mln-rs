@@ -2,8 +2,8 @@
 //!
 //! Fetches the live Open Landmarks catalogue from `open-landmarks.benmaps.fr`,
 //! overlays its binary glTF 2.0 (`.glb`) models onto Liberty using
-//! `org.maplibre.gltf`, and clips Liberty's overlapping `building` and
-//! `building-3d` footprints in place with `org.maplibre.clip`.
+//! `org.maplibre.mlnrs.plugin.gltf`, and clips Liberty's overlapping `building` and
+//! `building-3d` footprints in place with `org.maplibre.mlnrs.plugin.clip`.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -41,7 +41,7 @@ const LIBERTY_BUILDING_LAYERS: &[&str] = &["building", "building-3d"];
 const INSERT_BEFORE_CANDIDATES: &[&str] = &["boundary_3", "waterway_line_label", "poi_r20"];
 
 /// Open Landmarks models use X east / Y up / Z south with heading baked in.
-/// `org.maplibre.gltf` maps (+X, +Y, +Z) at heading 0 to (West, Up, North), so
+/// `org.maplibre.mlnrs.plugin.gltf` maps (+X, +Y, +Z) at heading 0 to (West, Up, North), so
 /// 180 degrees aligns (+X, +Y, +Z) cleanly to (East, Up, South).
 const OPEN_LANDMARKS_HEADING_DEG: f64 = 180.0;
 

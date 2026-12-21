@@ -1,7 +1,7 @@
 //! Showcase: "Street names" (`mln-rs-regex`).
 //!
 //! Real OpenFreeMap (OpenStreetMap) street labels rewritten live with
-//! `org.maplibre.regex-replace` and highlighted with `org.maplibre.regex-match`
+//! `org.maplibre.mlnrs.plugin.regex-replace` and highlighted with `org.maplibre.mlnrs.plugin.regex-match`
 //! anywhere on Earth.
 
 use mln_engine::camera::{AnimationOptions, CameraOptions, CameraUpdate, CameraUpdateMode, GesturePhase};

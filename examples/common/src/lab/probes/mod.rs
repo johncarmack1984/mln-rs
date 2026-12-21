@@ -118,7 +118,7 @@ mod tests {
         let puck = live_location::LiveLocationProbe::default();
         style.add_layer_json(&puck.puck_layer_json(), None).expect("location puck layer parses");
 
-        // `weather`: verifies every preset's layers parse against `org.maplibre.particle-overlay`
+        // `weather`: verifies every preset's layers parse against `org.maplibre.mlnrs.plugin.particle-overlay`
         // and live together in one style.
         let weather = weather::WeatherProbe::default();
         for json in weather.layers_json() {

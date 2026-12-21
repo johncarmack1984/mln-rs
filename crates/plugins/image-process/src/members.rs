@@ -6,11 +6,11 @@ use std::sync::Arc;
 use mln_plugin::{Color, CompiledExpr, Error, ExprCompileCx, MemberPlace, Result, StyleMember, Vec2};
 use serde_json::Value;
 
-/// An image-process layer's `org.maplibre:source-target` member name.
-pub(crate) const SOURCE_MEMBER: &str = "org.maplibre:source-target";
+/// An image-process layer's `org.maplibre.mlnrs.plugin:source-target` member name.
+pub(crate) const SOURCE_MEMBER: &str = "org.maplibre.mlnrs.plugin:source-target";
 
-/// An image-process layer's `org.maplibre:operations` member name.
-pub(crate) const OPERATIONS_MEMBER: &str = "org.maplibre:operations";
+/// An image-process layer's `org.maplibre.mlnrs.plugin:operations` member name.
+pub(crate) const OPERATIONS_MEMBER: &str = "org.maplibre.mlnrs.plugin:operations";
 
 /// The most stops a `ramp` operation accepts.
 pub(crate) const MAX_RAMP_STOPS: usize = 8;
@@ -492,18 +492,22 @@ mod tests {
     fn registering_the_plugin_does_not_enable_shared_targets() {
         let mut style = style(PROCESS);
         assert!(
-            style.set_root_property_json("org.maplibre:targets", "[]").unwrap_err().message.contains("experimental")
+            style
+                .set_root_property_json("org.maplibre.mlnrs:targets", "[]")
+                .unwrap_err()
+                .message
+                .contains("experimental")
         );
         assert!(
             style
-                .set_layer_property_json("process", "org.maplibre:destination-target", r#""t""#)
+                .set_layer_property_json("process", "org.maplibre.mlnrs:destination-target", r#""t""#)
                 .unwrap_err()
                 .message
                 .contains("experimental")
         );
     }
 
-    const PROCESS: &str = r#"{"id":"process","type":"org.maplibre.image-process"}"#;
+    const PROCESS: &str = r#"{"id":"process","type":"org.maplibre.mlnrs.plugin.image-process"}"#;
 
     /// The message of the error of setting an image-process layer's member
     /// `name` to `json`.
@@ -629,7 +633,7 @@ mod tests {
         // In the order the style writes members out: by name.
         let operations = r##"[{"size":{"stops":[[0,1],[10,4]]},"type":"blur"},{"type":"threshold"},{"color":"#108880","type":"color"},{"type":"opacity","value":0.5},{"mode":"over","target":"shapes","type":"combine"}]"##;
         let process = format!(
-            r#"{{"id":"process","org.maplibre:operations":{operations},"org.maplibre:source-target":"shapes","type":"org.maplibre.image-process"}}"#
+            r#"{{"id":"process","org.maplibre.mlnrs.plugin:operations":{operations},"org.maplibre.mlnrs.plugin:source-target":"shapes","type":"org.maplibre.mlnrs.plugin.image-process"}}"#
         );
         let style = style(&process);
         let layer = style.layer_json("process").unwrap();

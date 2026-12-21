@@ -1,5 +1,5 @@
 //! Paint property schema, slot constants, enums, and evaluated parameter
-//! extraction for `org.maplibre.particle-overlay`.
+//! extraction for `org.maplibre.mlnrs.plugin.particle-overlay`.
 
 use mln_plugin::{Color, EvaluatedLayer, LayerBlend, PropertyDefault, PropertyDesc};
 
@@ -84,7 +84,7 @@ pub(crate) const SLOT_SPIN: u32 = 13;
 pub(crate) const SLOT_SEED: u32 = 14;
 pub(crate) const SLOT_TIME: u32 = 15;
 
-/// Paint property table for `org.maplibre.particle-overlay`.
+/// Paint property table for `org.maplibre.mlnrs.plugin.particle-overlay`.
 pub(crate) const OVERLAY_PROPERTIES: &[PropertyDesc<'static>] = &[
     PropertyDesc::paint("particle-density", PropertyDefault::Float(2.0)),
     PropertyDesc::paint("particle-color", PropertyDefault::Color(Color::WHITE)),
@@ -127,7 +127,7 @@ pub(crate) fn overlay_has_motion(evaluated: EvaluatedLayer<'_>) -> bool {
     speed > 0.0 || turbulence > 0.0 || spin > 0.0
 }
 
-/// Evaluated and clamped paint properties for one `org.maplibre.particle-overlay`
+/// Evaluated and clamped paint properties for one `org.maplibre.mlnrs.plugin.particle-overlay`
 /// frame.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct OverlayProps {

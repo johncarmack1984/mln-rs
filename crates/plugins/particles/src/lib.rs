@@ -1,4 +1,4 @@
-//! The `org.maplibre.particle-overlay` layer plugin: a sourceless GPU particle
+//! The `org.maplibre.mlnrs.plugin.particle-overlay` layer plugin: a sourceless GPU particle
 //! overlay for weather and ambient effects (rain, snow, ash, embers) locked to
 //! a dual-octave 3D world volume around the camera.
 //!
@@ -32,7 +32,7 @@ use mln_plugin::{PluginRegistrar, Result};
 
 pub use crate::layer::{LAYER_TYPE, ParticleOverlayInstance, ParticleOverlayPlugin};
 
-/// Adds the `org.maplibre.particle-overlay` layer type to `registrar`.
+/// Adds the `org.maplibre.mlnrs.plugin.particle-overlay` layer type to `registrar`.
 ///
 /// Fails if `registrar` already has a layer type of that name.
 pub fn register<R: PluginRegistrar>(registrar: &mut R) -> Result<()> {

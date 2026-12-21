@@ -1,4 +1,4 @@
-//! MSL shaders for `org.maplibre.gltf` (Metal backend).
+//! MSL shaders for `org.maplibre.mlnrs.plugin.gltf` (Metal backend).
 
 pub(crate) const SOURCE: &str = r"
 constant float GLTF_PI = 3.141592653589793;

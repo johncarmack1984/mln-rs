@@ -61,7 +61,7 @@
     },
     {
       "id": "pyramids",
-      "type": "org.maplibre.gltf",
+      "type": "org.maplibre.mlnrs.plugin.gltf",
       "source": "points",
       "layout": {
         "model-url": "local://models/quantized-pyramid.glb"

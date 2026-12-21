@@ -1,11 +1,11 @@
-# The `org.maplibre.regex-match` and `org.maplibre.regex-replace` expression
+# The `org.maplibre.mlnrs.plugin.regex-match` and `org.maplibre.mlnrs.plugin.regex-replace` expression
 # plugins, written solely on `mln_plugin`.
 [package]
 name = "mln-rs-regex"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "Regular expression style expression plugins for mln-rs: org.maplibre.regex-match and org.maplibre.regex-replace"
+description = "Regular expression style expression plugins for mln-rs: org.maplibre.mlnrs.plugin.regex-match and org.maplibre.mlnrs.plugin.regex-replace"
 license.workspace = true
 repository.workspace = true
 keywords.workspace = true

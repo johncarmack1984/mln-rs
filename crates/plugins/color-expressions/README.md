@@ -4,13 +4,14 @@ Pure color style expression plugins for
 [mln-rs](https://crates.io/crates/mln-rs), written solely against `mln_plugin`
 with no extra runtime dependencies:
 
-- `org.maplibre.mix-color`:
-  `["org.maplibre.mix-color", colorA, colorB, t] -> color` blends two
-  straight-RGBA colors with `t` clamped to `[0, 1]`.
-- `org.maplibre.contrast-color`: `["org.maplibre.contrast-color", bg] -> color`
-  or `["org.maplibre.contrast-color", bg, a, b] -> color` picks black/white (or
-  the better of two candidates) for an opaque background by WCAG 2.1 contrast
-  ratio, alpha-compositing translucent candidates over `bg`.
+- `org.maplibre.mlnrs.plugin.mix-color`:
+  `["org.maplibre.mlnrs.plugin.mix-color", colorA, colorB, t] -> color` blends
+  two straight-RGBA colors with `t` clamped to `[0, 1]`.
+- `org.maplibre.mlnrs.plugin.contrast-color`:
+  `["org.maplibre.mlnrs.plugin.contrast-color", bg] -> color` or
+  `["org.maplibre.mlnrs.plugin.contrast-color", bg, a, b] -> color` picks
+  black/white (or the better of two candidates) for an opaque background by WCAG
+  2.1 contrast ratio, alpha-compositing translucent candidates over `bg`.
 
 Register them on an in-process `RegistryBuilder` (native or Wasm) or over the C
 Plugin ABI (`mln_plugin_c::RegistryBuilder`):

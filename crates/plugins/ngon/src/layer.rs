@@ -1,4 +1,4 @@
-//! The `org.maplibre.ngon` layer plugin implementation.
+//! The `org.maplibre.mlnrs.plugin.ngon` layer plugin implementation.
 
 use core::f32::consts::PI;
 
@@ -15,7 +15,7 @@ use mln_plugin::{
 use crate::program::{NgonDrawableUbo, NgonEvaluatedPropsUbo, create_program};
 
 /// The style layer type name for [`NgonPlugin`].
-pub const LAYER_TYPE: &str = "org.maplibre.ngon";
+pub const LAYER_TYPE: &str = "org.maplibre.mlnrs.plugin.ngon";
 
 const SLOT_RADIUS: u32 = 0;
 const SLOT_CORNERS: u32 = 1;
@@ -53,7 +53,7 @@ const NGON_PROPERTIES: &[PropertyDesc<'static>] = &[
 const EXTENT: i32 = 8192;
 const RANGE_QUADS: usize = u16::MAX as usize / 4;
 
-/// Layer plugin for `org.maplibre.ngon`.
+/// Layer plugin for `org.maplibre.mlnrs.plugin.ngon`.
 ///
 /// Register it on an in-process registry with
 /// `RegistryBuilder::add_layer_plugin(NgonPlugin::new())` or over the C Plugin
@@ -64,7 +64,7 @@ pub struct NgonPlugin {
 }
 
 impl NgonPlugin {
-    /// Creates an uninitialized `org.maplibre.ngon` plugin ready to register.
+    /// Creates an uninitialized `org.maplibre.mlnrs.plugin.ngon` plugin ready to register.
     #[must_use]
     pub const fn new() -> Self {
         Self { program: None }

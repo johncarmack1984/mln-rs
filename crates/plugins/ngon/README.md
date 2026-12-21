@@ -1,6 +1,6 @@
 # mln-rs-ngon
 
-The `org.maplibre.ngon` layer plugin for
+The `org.maplibre.mlnrs.plugin.ngon` layer plugin for
 [mln-rs](https://crates.io/crates/mln-rs): a layer of a geometry source that
 draws a regular polygon, of 3 to 360 corners, at each of its points. It has a
 circle layer's paint properties, named `ngon-*`, and two more: `ngon-corners`
@@ -21,7 +21,7 @@ and a style draws it:
 ```json
 {
   "id": "stops",
-  "type": "org.maplibre.ngon",
+  "type": "org.maplibre.mlnrs.plugin.ngon",
   "source": "stops",
   "paint": {
     "ngon-radius": 8,

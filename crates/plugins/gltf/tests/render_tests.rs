@@ -1,4 +1,4 @@
-//! Multi-backend render tests for `org.maplibre.gltf` (`render-tests/`),
+//! Multi-backend render tests for `org.maplibre.mlnrs.plugin.gltf` (`render-tests/`),
 //! exercised both on the map's thread pool (`tile_worker_codec = 0`) and
 //! through the worker codec (`tile_worker_codec = 2`).
 

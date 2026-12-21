@@ -1,4 +1,4 @@
-//! End-to-end integration tests for `mln_clip` (`org.maplibre.clip`) covering
+//! End-to-end integration tests for `mln_clip` (`org.maplibre.mlnrs.plugin.clip`) covering
 //! merged `MultiPolygon` `fill-extrusion` clipping, `query_rendered_features`,
 //! `exclude` and `include` modes, dynamic `set_geojson_source_data` relayouts,
 //! visibility/filter handling, overscaled zoom clamping, lines/points, and
@@ -83,11 +83,11 @@ fn merged_buildings_style(clip_geojson: &str, mode: &str, visibility: &str, extr
     }},
     {{
       "id": "clip-buildings",
-      "type": "org.maplibre.clip",
+      "type": "org.maplibre.mlnrs.plugin.clip",
       "source": "clip",
       "layout": {{ "visibility": "{visibility}" }},
-      "org.maplibre:clip-layers": ["buildings-3d"],
-      "org.maplibre:clip-mode": "{mode}"
+      "org.maplibre.mlnrs.plugin:clip-layers": ["buildings-3d"],
+      "org.maplibre.mlnrs.plugin:clip-mode": "{mode}"
       {extra_clip_fields}
     }}
   ]
@@ -323,9 +323,9 @@ fn overscaled_clip_source_clamps_and_cuts_at_high_zoom() {
         { "id": "bldg", "type": "fill", "source": "buildings", "paint": { "fill-color": "#30d070" } },
         {
           "id": "clip-lowzoom",
-          "type": "org.maplibre.clip",
+          "type": "org.maplibre.mlnrs.plugin.clip",
           "source": "lowzoom-clip",
-          "org.maplibre:clip-layers": ["bldg"]
+          "org.maplibre.mlnrs.plugin:clip-layers": ["bldg"]
         }
       ]
     }"##;
@@ -394,10 +394,10 @@ fn clips_lines_points_and_same_source_layers() {
         },
         {
           "id": "clip-same-source",
-          "type": "org.maplibre.clip",
+          "type": "org.maplibre.mlnrs.plugin.clip",
           "source": "combined",
           "filter": ["==", ["get", "kind"], "mask"],
-          "org.maplibre:clip-layers": ["roads", "pois"]
+          "org.maplibre.mlnrs.plugin:clip-layers": ["roads", "pois"]
         }
       ]
     }"##;
@@ -426,7 +426,7 @@ fn invalid_clip_members_fail_gracefully_without_panicking() {
           "version": 8,
           "sources": { "s": { "type": "geojson", "data": { "type": "FeatureCollection", "features": [] } } },
           "layers": [
-            { "id": "c", "type": "org.maplibre.clip", "source": "s", "org.maplibre:clip-layers": [] }
+            { "id": "c", "type": "org.maplibre.mlnrs.plugin.clip", "source": "s", "org.maplibre.mlnrs.plugin:clip-layers": [] }
           ]
         }"#,
         // Invalid clip-mode value
@@ -435,7 +435,7 @@ fn invalid_clip_members_fail_gracefully_without_panicking() {
           "sources": { "s": { "type": "geojson", "data": { "type": "FeatureCollection", "features": [] } } },
           "layers": [
             { "id": "b", "type": "fill", "source": "s" },
-            { "id": "c", "type": "org.maplibre.clip", "source": "s", "org.maplibre:clip-layers": ["b"], "org.maplibre:clip-mode": "bogus" }
+            { "id": "c", "type": "org.maplibre.mlnrs.plugin.clip", "source": "s", "org.maplibre.mlnrs.plugin:clip-layers": ["b"], "org.maplibre.mlnrs.plugin:clip-mode": "bogus" }
           ]
         }"#,
     ];
@@ -502,15 +502,15 @@ fn sibling_layer_on_same_source_stays_unclipped_and_multiple_clips_chain() {
         { "id": "clipped-buildings", "type": "fill", "source": "buildings", "paint": { "fill-color": "#e04030" } },
         {
           "id": "clip-1",
-          "type": "org.maplibre.clip",
+          "type": "org.maplibre.mlnrs.plugin.clip",
           "source": "clip-west",
-          "org.maplibre:clip-layers": ["clipped-buildings"]
+          "org.maplibre.mlnrs.plugin:clip-layers": ["clipped-buildings"]
         },
         {
           "id": "clip-2",
-          "type": "org.maplibre.clip",
+          "type": "org.maplibre.mlnrs.plugin.clip",
           "source": "clip-east-half",
-          "org.maplibre:clip-layers": ["clipped-buildings"]
+          "org.maplibre.mlnrs.plugin:clip-layers": ["clipped-buildings"]
         }
       ]
     }"##;
@@ -576,11 +576,11 @@ fn clip_layer_zoom_range_gates_clipping() {
     {{ "id": "bldg", "type": "fill", "source": "bldg", "paint": {{ "fill-color": "#e04030" }} }},
     {{
       "id": "clip-z135",
-      "type": "org.maplibre.clip",
+      "type": "org.maplibre.mlnrs.plugin.clip",
       "source": "clip",
       "minzoom": 13.5,
-      "org.maplibre:clip-layers": ["bldg"],
-      "org.maplibre:clip-mode": "{mode}"
+      "org.maplibre.mlnrs.plugin:clip-layers": ["bldg"],
+      "org.maplibre.mlnrs.plugin:clip-mode": "{mode}"
     }}
   ]
 }}"##
@@ -671,10 +671,10 @@ fn gabled_building_crossing_tile_seam_does_not_draw_back_into_cut() {
         },
         {
           "id": "clip-west",
-          "type": "org.maplibre.clip",
+          "type": "org.maplibre.mlnrs.plugin.clip",
           "source": "clip",
-          "org.maplibre:clip-layers": ["gabled-bldg"],
-          "org.maplibre:clip-mode": "exclude"
+          "org.maplibre.mlnrs.plugin:clip-layers": ["gabled-bldg"],
+          "org.maplibre.mlnrs.plugin:clip-mode": "exclude"
         }
       ]
     }"##;

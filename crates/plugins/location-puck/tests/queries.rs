@@ -15,7 +15,8 @@ use mln_style::size::Size;
 const SIDE: u32 = 256;
 
 /// A puck a degree west of the center of a map at zoom 3.
-const PUCK: &str = r#"{"id": "puck", "type": "org.maplibre.location-puck", "paint": {"puck-position": [-1, 0]}}"#;
+const PUCK: &str =
+    r#"{"id": "puck", "type": "org.maplibre.mlnrs.plugin.location-puck", "paint": {"puck-position": [-1, 0]}}"#;
 
 /// A circle where [`PUCK`] is, of the GeoJSON source `point`.
 const CIRCLE: &str = r#"{"id": "circle", "type": "circle", "source": "point", "paint": {"circle-radius": 20}}"#;

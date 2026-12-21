@@ -1,5 +1,5 @@
 //! Dual-octave world-locked 3D volume lattice and camera-relative clip-space
-//! basis for `org.maplibre.particle-overlay`.
+//! basis for `org.maplibre.mlnrs.plugin.particle-overlay`.
 
 use mln_plugin::{Frame, TILE_EXTENT, TileId};
 
@@ -69,7 +69,7 @@ pub(crate) fn camera_forward_enu(angle_rad: f64, pitch_rad: f64) -> [f32; 3] {
 }
 
 /// Camera-relative clip-space basis `(C, X, Y, Z)` plus globe tile anchor
-/// parameters for `org.maplibre.particle-overlay`.
+/// parameters for `org.maplibre.mlnrs.plugin.particle-overlay`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CameraBasis {
     pub(crate) center_tile: TileId,
@@ -149,7 +149,7 @@ fn scale4(v: [f32; 4], s: f32) -> [f32; 4] {
 }
 
 /// Computes the clip-space basis, globe tile anchor, and world-locked
-/// dual-octave lattice for one `org.maplibre.particle-overlay` frame.
+/// dual-octave lattice for one `org.maplibre.mlnrs.plugin.particle-overlay` frame.
 #[must_use]
 pub(crate) fn overlay_camera_state(frame: Frame<'_>) -> (CameraBasis, VolumeLattice) {
     let view = frame.view();

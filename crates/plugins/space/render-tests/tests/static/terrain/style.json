@@ -19,7 +19,7 @@
   "layers": [
     {
       "id": "stars",
-      "type": "org.maplibre.starfield",
+      "type": "org.maplibre.mlnrs.plugin.starfield",
       "paint": {
         "star-density": 1000,
         "star-color": "#fff1db",
@@ -33,7 +33,7 @@
     },
     {
       "id": "space",
-      "type": "org.maplibre.backdrop",
+      "type": "org.maplibre.mlnrs.plugin.backdrop",
       "paint": {
         "backdrop-color": "#070821"
       }

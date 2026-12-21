@@ -1,6 +1,6 @@
 # mln-rs-particles
 
-The `org.maplibre.particle-overlay` layer type for
+The `org.maplibre.mlnrs.plugin.particle-overlay` layer type for
 [mln-rs](https://crates.io/crates/mln-rs): a layer without a source that draws
 GPU-instanced volumetric particles over the viewport for weather and ambient
 effects such as rain, snow, ash, and embers. Particles move inside a dual-octave
@@ -23,7 +23,7 @@ then adds one or more layers to the style, such as rain:
 ```json
 {
   "id": "rain",
-  "type": "org.maplibre.particle-overlay",
+  "type": "org.maplibre.mlnrs.plugin.particle-overlay",
   "paint": {
     "particle-density": 14,
     "particle-color": "rgba(210, 228, 255, 0.55)",
@@ -43,7 +43,7 @@ or falling snow with wind turbulence:
 ```json
 {
   "id": "snow",
-  "type": "org.maplibre.particle-overlay",
+  "type": "org.maplibre.mlnrs.plugin.particle-overlay",
   "paint": {
     "particle-density": 10,
     "particle-color": "#ffffff",

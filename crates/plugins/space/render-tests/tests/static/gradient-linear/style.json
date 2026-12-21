@@ -10,7 +10,7 @@
   "layers": [
     {
       "id": "space",
-      "type": "org.maplibre.backdrop",
+      "type": "org.maplibre.mlnrs.plugin.backdrop",
       "paint": {
         "backdrop-color": "rgba(20, 170, 240, 0.55)",
         "backdrop-gradient": "linear",

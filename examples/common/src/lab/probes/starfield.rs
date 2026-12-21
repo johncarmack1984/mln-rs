@@ -94,7 +94,7 @@ impl StarfieldProbe {
             "layers": [
                 {
                     "id": "stars",
-                    "type": "org.maplibre.starfield",
+                    "type": "org.maplibre.mlnrs.plugin.starfield",
                     "paint": {
                         "star-color": "#fff5e3",
                         "star-density": self.density,
@@ -109,7 +109,7 @@ impl StarfieldProbe {
                 },
                 {
                     "id": "milky-way",
-                    "type": "org.maplibre.starfield",
+                    "type": "org.maplibre.mlnrs.plugin.starfield",
                     "paint": {
                         "star-distribution": self.distribution(),
                         "star-density-image": self.mask(),
@@ -128,7 +128,7 @@ impl StarfieldProbe {
                 },
                 {
                     "id": "space",
-                    "type": "org.maplibre.backdrop",
+                    "type": "org.maplibre.mlnrs.plugin.backdrop",
                     "paint": {
                         "backdrop-color": self.start_color(),
                         "backdrop-gradient": self.gradient,

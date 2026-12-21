@@ -172,7 +172,7 @@ impl<'a> FeatureTransformBuilder<'a> {
 ///
 /// Register via [`crate::PluginRegistrar::add_feature_transform_plugin`].
 pub trait FeatureTransform: Send + Sync + 'static {
-    /// Unique transform identifier (for example `"org.maplibre.clip"`), used to
+    /// Unique transform identifier (for example `"org.maplibre.mlnrs.plugin.clip"`), used to
     /// dispatch worker jobs across threads, Web Workers, and the C Plugin ABI.
     fn name(&self) -> &str;
 

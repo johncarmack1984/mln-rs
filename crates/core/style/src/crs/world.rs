@@ -378,7 +378,7 @@ impl WorldMapping {
     /// Whether this projection represents geographic coordinates on a sphere
     /// with a meaningful North direction (`true` for Mercator and spherical
     /// CRSs, `false` for [`DistanceMetric::Planar`] planes such as `identity`
-    /// or `org.maplibre.planar`).
+    /// or `org.maplibre.mlnrs.plugin.planar`).
     #[must_use]
     pub fn is_geographic(&self) -> bool {
         !matches!(self.distance_metric(), DistanceMetric::Planar)

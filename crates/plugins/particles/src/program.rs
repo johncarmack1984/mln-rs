@@ -1,5 +1,5 @@
 //! Shader program descriptor and std140 uniform block layout for
-//! `org.maplibre.particle-overlay`.
+//! `org.maplibre.mlnrs.plugin.particle-overlay`.
 
 use core::mem::offset_of;
 
@@ -32,7 +32,7 @@ use crate::travel::Totals;
 #[cfg(feature = "wgsl")]
 use crate::wgsl;
 
-/// Single std140 uniform block for `org.maplibre.particle-overlay`
+/// Single std140 uniform block for `org.maplibre.mlnrs.plugin.particle-overlay`
 /// (16 `vec4` lanes = 256 bytes, strictly 16-byte aligned).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
@@ -119,7 +119,7 @@ impl ParticleOverlayUbo {
 }
 
 /// Registers the multi-backend shader program for
-/// `org.maplibre.particle-overlay`.
+/// `org.maplibre.mlnrs.plugin.particle-overlay`.
 pub(crate) fn create_program(host: &Host<'_>) -> Result<Program> {
     let members = [
         BlockMember::new("frame_c", BlockMemberType::Vec4, offset_of!(ParticleOverlayUbo, frame_c) as u32),

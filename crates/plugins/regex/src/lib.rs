@@ -1,9 +1,9 @@
 //! Regular expression style expression plugins written solely on
 //! [`mln_plugin`]:
 //!
-//! - [`RegexMatchPlugin`] (`org.maplibre.regex-match`): tests whether a regular
+//! - [`RegexMatchPlugin`] (`org.maplibre.mlnrs.plugin.regex-match`): tests whether a regular
 //!   expression matches anywhere in a string.
-//! - [`RegexReplacePlugin`] (`org.maplibre.regex-replace`): replaces all regex
+//! - [`RegexReplacePlugin`] (`org.maplibre.mlnrs.plugin.regex-replace`): replaces all regex
 //!   matches in a string (supporting `$1` capture groups).
 //!
 //! Both plugins register identically on an in-process
@@ -22,10 +22,10 @@ use parking_lot::Mutex;
 use regex::Regex;
 
 /// Style expression name for [`RegexMatchPlugin`].
-pub const REGEX_MATCH_EXPRESSION: &str = "org.maplibre.regex-match";
+pub const REGEX_MATCH_EXPRESSION: &str = "org.maplibre.mlnrs.plugin.regex-match";
 
 /// Style expression name for [`RegexReplacePlugin`].
-pub const REGEX_REPLACE_EXPRESSION: &str = "org.maplibre.regex-replace";
+pub const REGEX_REPLACE_EXPRESSION: &str = "org.maplibre.mlnrs.plugin.regex-replace";
 
 /// Maximum number of compiled regular expressions retained in a [`RegexCache`].
 const REGEX_CACHE_LIMIT: usize = 64;
@@ -58,7 +58,7 @@ impl RegexCache {
     }
 }
 
-/// `["org.maplibre.regex-match", text, pattern] -> boolean`.
+/// `["org.maplibre.mlnrs.plugin.regex-match", text, pattern] -> boolean`.
 #[derive(Clone, Debug, Default)]
 pub struct RegexMatchPlugin {
     cache: RegexCache,
@@ -92,14 +92,14 @@ impl ExpressionPlugin for RegexMatchPlugin {
         _cx: &ExprEvalCx<'_>,
     ) -> Result<ExprValue, String> {
         let [ExprArg::String(text), ExprArg::String(pattern)] = args else {
-            return Err("org.maplibre.regex-match expects (string, string)".into());
+            return Err("org.maplibre.mlnrs.plugin.regex-match expects (string, string)".into());
         };
         let re = self.cache.get_or_compile(pattern)?;
         Ok(ExprValue::Bool(re.is_match(text)))
     }
 }
 
-/// `["org.maplibre.regex-replace", text, pattern, replacement] -> string`.
+/// `["org.maplibre.mlnrs.plugin.regex-replace", text, pattern, replacement] -> string`.
 #[derive(Clone, Debug, Default)]
 pub struct RegexReplacePlugin {
     cache: RegexCache,
@@ -136,7 +136,7 @@ impl ExpressionPlugin for RegexReplacePlugin {
         _cx: &ExprEvalCx<'_>,
     ) -> Result<ExprValue, String> {
         let [ExprArg::String(text), ExprArg::String(pattern), ExprArg::String(replacement)] = args else {
-            return Err("org.maplibre.regex-replace expects (string, string, string)".into());
+            return Err("org.maplibre.mlnrs.plugin.regex-replace expects (string, string, string)".into());
         };
         let re = self.cache.get_or_compile(pattern)?;
         Ok(ExprValue::String(re.replace_all(text, *replacement).into_owned()))

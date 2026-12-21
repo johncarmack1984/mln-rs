@@ -6,7 +6,7 @@
       "height": 96
     }
   },
-  "org.maplibre:targets": [
+  "org.maplibre.mlnrs:targets": [
     {
       "id": "t"
     }
@@ -75,7 +75,7 @@
     {
       "id": "fill",
       "type": "fill",
-      "org.maplibre:destination-target": "t",
+      "org.maplibre.mlnrs:destination-target": "t",
       "source": "shapes",
       "filter": ["==", ["get", "kind"], "square"],
       "paint": {
@@ -85,7 +85,7 @@
     {
       "id": "line",
       "type": "line",
-      "org.maplibre:destination-target": "t",
+      "org.maplibre.mlnrs:destination-target": "t",
       "source": "shapes",
       "filter": ["==", ["get", "kind"], "line"],
       "paint": {
@@ -96,7 +96,7 @@
     {
       "id": "circle",
       "type": "circle",
-      "org.maplibre:destination-target": "t",
+      "org.maplibre.mlnrs:destination-target": "t",
       "source": "shapes",
       "filter": ["==", ["get", "kind"], "point"],
       "paint": {
@@ -106,9 +106,9 @@
     },
     {
       "id": "process",
-      "type": "org.maplibre.image-process",
-      "org.maplibre:source-target": "t",
-      "org.maplibre:operations": [
+      "type": "org.maplibre.mlnrs.plugin.image-process",
+      "org.maplibre.mlnrs.plugin:source-target": "t",
+      "org.maplibre.mlnrs.plugin:operations": [
         {
           "type": "blur",
           "size": 3

@@ -21,7 +21,7 @@
     },
     {
       "id": "stars",
-      "type": "org.maplibre.particle-overlay",
+      "type": "org.maplibre.mlnrs.plugin.particle-overlay",
       "paint": {
         "particle-density": 3,
         "particle-color": "#fde047",
@@ -33,7 +33,7 @@
     },
     {
       "id": "rings",
-      "type": "org.maplibre.particle-overlay",
+      "type": "org.maplibre.mlnrs.plugin.particle-overlay",
       "paint": {
         "particle-density": 3,
         "particle-color": "#38bdf8",

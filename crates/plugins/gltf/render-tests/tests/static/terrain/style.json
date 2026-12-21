@@ -92,7 +92,7 @@
     },
     {
       "id": "terrain-models",
-      "type": "org.maplibre.gltf",
+      "type": "org.maplibre.mlnrs.plugin.gltf",
       "source": "points",
       "layout": {
         "model-url": "local://models/arrow.glb"

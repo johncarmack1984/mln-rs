@@ -1,4 +1,4 @@
-//! Style-image lookup and caching for `org.maplibre.location-puck`.
+//! Style-image lookup and caching for `org.maplibre.mlnrs.plugin.location-puck`.
 
 use mln_plugin::{
     Error, PrepareCx, Result, SamplerState, StyleImageInfo, Texture, TextureFilter, TextureFormat, TextureWrap,

@@ -24,7 +24,7 @@
   "layers": [
     {
       "id": "big",
-      "type": "org.maplibre.starfield",
+      "type": "org.maplibre.mlnrs.plugin.starfield",
       "paint": {
         "star-image": "spark",
         "star-density": 160,
@@ -33,7 +33,7 @@
     },
     {
       "id": "dust",
-      "type": "org.maplibre.starfield",
+      "type": "org.maplibre.mlnrs.plugin.starfield",
       "paint": {
         "star-density-image": "mask",
         "star-image": "diamond",
@@ -45,7 +45,7 @@
     },
     {
       "id": "space",
-      "type": "org.maplibre.backdrop",
+      "type": "org.maplibre.mlnrs.plugin.backdrop",
       "paint": {
         "backdrop-color": "#070821"
       }

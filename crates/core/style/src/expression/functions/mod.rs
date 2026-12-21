@@ -179,7 +179,7 @@ pub enum RegisterError {
     RoleTaken(String),
     #[error(
         "the projection name \"{0}\" must be non-empty, at most 127 bytes, free of NUL bytes, and contain a colon or \
-         dot (such as \"EPSG:2193\" or \"org.maplibre.planar\")"
+         dot (such as \"EPSG:2193\" or \"org.maplibre.mlnrs.plugin.planar\")"
     )]
     ProjectionName(String),
     #[error("the projection \"{0}\" is invalid: {1}")]

@@ -1,4 +1,4 @@
-//! The `org.maplibre.image-process` layer plugin and its source and operations
+//! The `org.maplibre.mlnrs.plugin.image-process` layer plugin and its source and operations
 //! ([README](https://github.com/maplibre/mln-rs/tree/main/crates/plugins/image-process)).
 //! [`register`] adds them to a registry (either in-process
 //! `mln_engine::RegistryBuilder` or C ABI `mln_plugin_c::RegistryBuilder`).
@@ -33,7 +33,7 @@ use mln_plugin::{PluginRegistrar, Result};
 pub use crate::layer::{ImageProcessInstance, ImageProcessPlugin, LAYER_TYPE};
 use crate::members::{OperationsMember, SourceMember};
 
-/// Adds to `registrar` the `org.maplibre.image-process` layer type and its
+/// Adds to `registrar` the `org.maplibre.mlnrs.plugin.image-process` layer type and its
 /// source and operations. Shared targets require the host to enable experimental style features.
 pub fn register<R: PluginRegistrar>(registrar: &mut R) -> Result<()> {
     registrar.add_member_plugin(SourceMember)?;

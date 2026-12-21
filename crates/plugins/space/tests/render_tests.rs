@@ -29,11 +29,11 @@ fn only_visible_live_twinkles_request_frames(#[case] paint: &str, #[case] repain
     mln_space::register(&mut builder).unwrap();
     let registry = builder.build();
     let json = format!(
-        r#"{{"version":8,"sources":{{}},"layers":[{{"type":"org.maplibre.starfield","id":"stars","paint":{paint}}}]}}"#
+        r#"{{"version":8,"sources":{{}},"layers":[{{"type":"org.maplibre.mlnrs.plugin.starfield","id":"stars","paint":{paint}}}]}}"#
     );
     let style = Style::from_json(registry.style(), &json).unwrap();
     let mut layer = registry
-        .layer_type("org.maplibre.starfield")
+        .layer_type("org.maplibre.mlnrs.plugin.starfield")
         .unwrap()
         .create_render_layer(style.layer("stars").unwrap().style())
         .unwrap();

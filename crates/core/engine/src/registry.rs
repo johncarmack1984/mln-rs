@@ -504,12 +504,12 @@ mod tests {
     fn a_projection_registers_under_its_name() {
         let mut builder = RegistryBuilder::new();
         builder.add_projection(named_crs("test:crs")).unwrap();
-        builder.add_projection(named_crs("org.maplibre.planar")).unwrap();
+        builder.add_projection(named_crs("org.maplibre.mlnrs.plugin.planar")).unwrap();
         let registry = builder.build();
         assert_eq!(registry.style().projection("test:crs").expect("registered").name(), "test:crs");
         assert_eq!(
-            registry.style().projection("org.maplibre.planar").expect("registered").name(),
-            "org.maplibre.planar"
+            registry.style().projection("org.maplibre.mlnrs.plugin.planar").expect("registered").name(),
+            "org.maplibre.mlnrs.plugin.planar"
         );
         assert!(registry.style().projection("test:other").is_none());
     }

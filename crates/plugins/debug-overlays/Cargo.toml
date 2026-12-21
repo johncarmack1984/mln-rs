@@ -1,4 +1,4 @@
-# The `org.maplibre.collision-boxes` and `org.maplibre.tile-boundaries` layer
+# The `org.maplibre.mlnrs.plugin.collision-boxes` and `org.maplibre.mlnrs.plugin.tile-boundaries` layer
 # plugins, written on `mln_plugin`. Their render tests (render-tests/) run
 # through tools/render-test's runner (tests/render_tests.rs).
 [package]

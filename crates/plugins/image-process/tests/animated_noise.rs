@@ -46,8 +46,8 @@ fn noise_style(speed: f32) -> String {
     {{"id": "bg", "type": "background", "paint": {{"background-color": "#000000"}}}},
     {{
       "id": "noise",
-      "type": "org.maplibre.image-process",
-      "org.maplibre:operations": [
+      "type": "org.maplibre.mlnrs.plugin.image-process",
+      "org.maplibre.mlnrs.plugin:operations": [
         {{"type": "gradient", "kind": "radial", "center": [0, 0], "radius": 40}},
         {{"type": "invert"}},
         {{"type": "noise", "size": 12, "amount": 0.45, "speed": {speed}, "anchor": "adaptive"}},

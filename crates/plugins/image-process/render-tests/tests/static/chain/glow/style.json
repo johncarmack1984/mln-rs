@@ -6,7 +6,7 @@
       "height": 96
     }
   },
-  "org.maplibre:targets": [
+  "org.maplibre.mlnrs:targets": [
     {
       "id": "glow"
     }
@@ -47,7 +47,7 @@
     {
       "id": "glow-source",
       "type": "line",
-      "org.maplibre:destination-target": "glow",
+      "org.maplibre.mlnrs:destination-target": "glow",
       "source": "road",
       "paint": {
         "line-color": "#ffffff",
@@ -56,9 +56,9 @@
     },
     {
       "id": "glow",
-      "type": "org.maplibre.image-process",
-      "org.maplibre:source-target": "glow",
-      "org.maplibre:operations": [
+      "type": "org.maplibre.mlnrs.plugin.image-process",
+      "org.maplibre.mlnrs.plugin:source-target": "glow",
+      "org.maplibre.mlnrs.plugin:operations": [
         {
           "type": "blur",
           "size": 5

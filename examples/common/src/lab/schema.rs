@@ -384,11 +384,11 @@ pub enum ControlValue {
 /// popovers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolState {
-    /// Draws the borders of each source's tiles (`org.maplibre.tile-boundaries`).
+    /// Draws the borders of each source's tiles (`org.maplibre.mlnrs.plugin.tile-boundaries`).
     pub tile_borders: bool,
-    /// Tints the map with a color for each tile (`org.maplibre.tile-debug-color`).
+    /// Tints the map with a color for each tile (`org.maplibre.mlnrs.plugin.tile-debug-color`).
     pub tile_colors: bool,
-    /// Draws symbol placement collision boxes (`org.maplibre.collision-boxes`).
+    /// Draws symbol placement collision boxes (`org.maplibre.mlnrs.plugin.collision-boxes`).
     pub label_boxes: bool,
     /// Inspect rendered features at the pointer or a tap.
     pub inspect: bool,

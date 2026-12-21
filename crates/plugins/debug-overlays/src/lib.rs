@@ -1,12 +1,12 @@
 //! Layer and expression plugins for visual map debugging:
 //!
-//! - [`CollisionBoxesPlugin`], `org.maplibre.collision-boxes`: a layer
+//! - [`CollisionBoxesPlugin`], `org.maplibre.mlnrs.plugin.collision-boxes`: a layer
 //!   without a source that draws the boxes and circles symbol placement
 //!   tested for the frame's labels and icons, by whether they placed.
-//! - [`TileBoundariesPlugin`], `org.maplibre.tile-boundaries`: a layer of a
+//! - [`TileBoundariesPlugin`], `org.maplibre.mlnrs.plugin.tile-boundaries`: a layer of a
 //!   source of any type that draws the edges and ids of the tiles the source
 //!   renders.
-//! - [`TileDebugColorPlugin`], `org.maplibre.tile-debug-color`: a
+//! - [`TileDebugColorPlugin`], `org.maplibre.mlnrs.plugin.tile-debug-color`: a
 //!   `TILE`-dependent expression function that hashes canonical `(z, x, y)`
 //!   into a deterministic per-tile color.
 //!

@@ -1,4 +1,4 @@
-//! Runtime integration tests for style images in `org.maplibre.location-puck`:
+//! Runtime integration tests for style images in `org.maplibre.mlnrs.plugin.location-puck`:
 //! late image loading and replacement, dynamic style-image frame updates, and
 //! viewport vs map pitch-alignment hit-testing.
 
@@ -74,7 +74,7 @@ fn late_added_and_replaced_style_image_updates_render_and_hit_testing() {
             {"id": "bg", "type": "background", "paint": {"background-color": "#000000"}},
             {
                 "id": "puck",
-                "type": "org.maplibre.location-puck",
+                "type": "org.maplibre.mlnrs.plugin.location-puck",
                 "paint": {
                     "puck-position": [0, 0],
                     "puck-image": "avatar"
@@ -115,7 +115,7 @@ fn dynamic_style_image_frame_updates_render_without_style_change() {
             {"id": "bg", "type": "background", "paint": {"background-color": "#000000"}},
             {
                 "id": "puck",
-                "type": "org.maplibre.location-puck",
+                "type": "org.maplibre.mlnrs.plugin.location-puck",
                 "paint": {
                     "puck-position": [0, 0],
                     "puck-image": "live-puck"
@@ -164,7 +164,7 @@ fn pitch_alignment_controls_billboard_vs_foreshortened_hit_bounds() {
                     {{"id": "bg", "type": "background", "paint": {{"background-color": "#000000"}}}},
                     {{
                         "id": "puck",
-                        "type": "org.maplibre.location-puck",
+                        "type": "org.maplibre.mlnrs.plugin.location-puck",
                         "paint": {{
                             "puck-position": [0, 0],
                             "puck-image": "tall",
@@ -205,7 +205,7 @@ fn globe_map_aligned_image_hit_testing_matches_rendered_northern_edge() {
             {"id": "bg", "type": "background", "paint": {"background-color": "#000000"}},
             {
                 "id": "puck",
-                "type": "org.maplibre.location-puck",
+                "type": "org.maplibre.mlnrs.plugin.location-puck",
                 "paint": {
                     "puck-position": [0, 60],
                     "puck-image": "big",
@@ -245,7 +245,7 @@ fn globe_map_aligned_image_hit_testing_matches_rendered_northern_edge() {
             {"id": "bg", "type": "background", "paint": {"background-color": "#000000"}},
             {
                 "id": "puck",
-                "type": "org.maplibre.location-puck",
+                "type": "org.maplibre.mlnrs.plugin.location-puck",
                 "paint": {
                     "puck-position": [65, 0],
                     "puck-image": "big",

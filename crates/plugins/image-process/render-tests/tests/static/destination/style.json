@@ -6,7 +6,7 @@
       "height": 96
     }
   },
-  "org.maplibre:targets": [
+  "org.maplibre.mlnrs:targets": [
     {
       "id": "shapes"
     },
@@ -78,9 +78,9 @@
     },
     {
       "id": "outline",
-      "type": "org.maplibre.image-process",
-      "org.maplibre:source-target": "soft",
-      "org.maplibre:operations": [
+      "type": "org.maplibre.mlnrs.plugin.image-process",
+      "org.maplibre.mlnrs.plugin:source-target": "soft",
+      "org.maplibre.mlnrs.plugin:operations": [
         {
           "type": "threshold",
           "cutoff": 0.16
@@ -98,20 +98,20 @@
     },
     {
       "id": "soften",
-      "type": "org.maplibre.image-process",
-      "org.maplibre:source-target": "shapes",
-      "org.maplibre:operations": [
+      "type": "org.maplibre.mlnrs.plugin.image-process",
+      "org.maplibre.mlnrs.plugin:source-target": "shapes",
+      "org.maplibre.mlnrs.plugin:operations": [
         {
           "type": "blur",
           "size": 3
         }
       ],
-      "org.maplibre:destination-target": "soft"
+      "org.maplibre.mlnrs:destination-target": "soft"
     },
     {
       "id": "fill",
       "type": "fill",
-      "org.maplibre:destination-target": "shapes",
+      "org.maplibre.mlnrs:destination-target": "shapes",
       "source": "shapes",
       "filter": ["==", ["get", "kind"], "square"],
       "paint": {
@@ -122,7 +122,7 @@
     {
       "id": "line",
       "type": "line",
-      "org.maplibre:destination-target": "shapes",
+      "org.maplibre.mlnrs:destination-target": "shapes",
       "source": "shapes",
       "filter": ["==", ["get", "kind"], "line"],
       "paint": {

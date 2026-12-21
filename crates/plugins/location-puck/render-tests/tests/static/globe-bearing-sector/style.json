@@ -22,7 +22,7 @@
     },
     {
       "id": "north",
-      "type": "org.maplibre.location-puck",
+      "type": "org.maplibre.mlnrs.plugin.location-puck",
       "paint": {
         "puck-position": [10, 53.55],
         "puck-bearing": 120,
@@ -33,7 +33,7 @@
     },
     {
       "id": "limb-inward",
-      "type": "org.maplibre.location-puck",
+      "type": "org.maplibre.mlnrs.plugin.location-puck",
       "paint": {
         "puck-position": [75, -15],
         "puck-bearing": 270,
@@ -44,7 +44,7 @@
     },
     {
       "id": "limb-horizon",
-      "type": "org.maplibre.location-puck",
+      "type": "org.maplibre.mlnrs.plugin.location-puck",
       "paint": {
         "puck-position": [-35, 10],
         "puck-bearing": 260,

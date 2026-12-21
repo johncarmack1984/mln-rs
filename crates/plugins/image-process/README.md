@@ -1,6 +1,6 @@
 # mln-rs-image-process
 
-The `org.maplibre.image-process` layer type for
+The `org.maplibre.mlnrs.plugin.image-process` layer type for
 [mln-rs](https://crates.io/crates/mln-rs), and the style members that feed it: a
 style declares shared targets at its root and draws layers of any type into one
 instead of the map, and an image-process layer reads a target through spatial
@@ -24,20 +24,20 @@ This style draws a glow under its roads.
 
 ```json
 {
-  "org.maplibre:targets": [{ "id": "roads" }],
+  "org.maplibre.mlnrs:targets": [{ "id": "roads" }],
   "layers": [
     {
       "id": "roads-glow-source",
       "type": "line",
       "source": "roads",
-      "org.maplibre:destination-target": "roads",
+      "org.maplibre.mlnrs:destination-target": "roads",
       "paint": { "line-width": 6 }
     },
     {
       "id": "roads-glow",
-      "type": "org.maplibre.image-process",
-      "org.maplibre:source-target": "roads",
-      "org.maplibre:operations": [
+      "type": "org.maplibre.mlnrs.plugin.image-process",
+      "org.maplibre.mlnrs.plugin:source-target": "roads",
+      "org.maplibre.mlnrs.plugin:operations": [
         { "type": "blur", "size": 5 },
         { "type": "color", "color": "#ffd040" }
       ]
@@ -48,12 +48,12 @@ This style draws a glow under its roads.
 
 ## Members
 
-| member                            | where                  | value                                                                                                                                                                                                                                                      |
-| --------------------------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `org.maplibre:targets`            | the style's root       | `[{"id": <name>, "precision": "standard" \| "high", "max-scale": <number >= 0.125>}, ...]`: offscreen targets (default `standard` 8-bit, uncapped at native device resolution; `max-scale` caps texels per logical pixel to `min(pixel_ratio, max-scale)`) |
-| `org.maplibre:destination-target` | any layer              | the target it draws into instead of the map                                                                                                                                                                                                                |
-| `org.maplibre:source-target`      | an image-process layer | the target it reads (optional when `org.maplibre:operations` begins with `gradient`)                                                                                                                                                                       |
-| `org.maplibre:operations`         | an image-process layer | what it does to what it reads, in order                                                                                                                                                                                                                    |
+| member                                    | where                  | value                                                                                                                                                                                                                                                      |
+| ----------------------------------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `org.maplibre.mlnrs:targets`              | the style's root       | `[{"id": <name>, "precision": "standard" \| "high", "max-scale": <number >= 0.125>}, ...]`: offscreen targets (default `standard` 8-bit, uncapped at native device resolution; `max-scale` caps texels per logical pixel to `min(pixel_ratio, max-scale)`) |
+| `org.maplibre.mlnrs:destination-target`   | any layer              | the target it draws into instead of the map                                                                                                                                                                                                                |
+| `org.maplibre.mlnrs.plugin:source-target` | an image-process layer | the target it reads (optional when `org.maplibre.mlnrs.plugin:operations` begins with `gradient`)                                                                                                                                                          |
+| `org.maplibre.mlnrs.plugin:operations`    | an image-process layer | what it does to what it reads, in order                                                                                                                                                                                                                    |
 
 A target holds what the layers drawn into it draw in the frame, wherever they
 are among the layers. A layer of 3D geometry, one whose blend reads what is
@@ -96,7 +96,7 @@ with at most one `ramp` and one `combine` target per pass).
 | `luminance` | —                                                                                                                                                                | sets coverage from Rec.709 luminance, painted white                                                                                                                                                             |
 | `ramp`      | `stops` (1–8 `[coverage, color]` pairs)                                                                                                                          | maps coverage through ordered premultiplied color stops                                                                                                                                                         |
 | `bands`     | `count`, `width` (0–1, default `0.5`)                                                                                                                            | turns coverage into `count` antialiased contour stripes of duty cycle `width`                                                                                                                                   |
-| `gradient`  | `kind` (`"linear"` \| `"radial"`, default `"linear"`), `center` (`[x, y]`, default `[0, 0]`), `angle` / `length` (linear), `radius` (radial)                     | replaces coverage with a viewport-space linear or radial gradient; when `gradient` is the first operation, `org.maplibre:source-target` may be omitted (starting from solid white)                              |
+| `gradient`  | `kind` (`"linear"` \| `"radial"`, default `"linear"`), `center` (`[x, y]`, default `[0, 0]`), `angle` / `length` (linear), `radius` (radial)                     | replaces coverage with a viewport-space linear or radial gradient; when `gradient` is the first operation, `org.maplibre.mlnrs.plugin:source-target` may be omitted (starting from solid white)                 |
 | `noise`     | `size`, `amount` (0–1), `speed` (default `0`), `anchor` (`"adaptive"` \| `"map"` \| `"viewport"`, default `"adaptive"`), `reference-zoom` (required for `"map"`) | perturbs coverage with gradient noise anchored to the map (`adaptive` cross-fading octaves across zooms, or `map` fixed at `reference-zoom`) or `viewport`; positive `speed` animates via the map's frame clock |
 | `combine`   | `target`, `mode` (default `"multiply"`)                                                                                                                          | combines with another shared target: `multiply`, `subtract`, `max`, `min`, `over`, or `under`                                                                                                                   |
 

@@ -1,5 +1,5 @@
 //! Render-test suite and runtime integration tests for
-//! `org.maplibre.particle-overlay` (`mln-rs-particles`).
+//! `org.maplibre.mlnrs.plugin.particle-overlay` (`mln-rs-particles`).
 
 use std::time::Duration;
 
@@ -120,7 +120,7 @@ fn sprite_style(image_name: &str, color: &str) -> String {
     {{"id": "bg", "type": "background", "paint": {{"background-color": "#000000"}}}},
     {{
       "id": "particles",
-      "type": "org.maplibre.particle-overlay",
+      "type": "org.maplibre.mlnrs.plugin.particle-overlay",
       "paint": {{
         "particle-density": 20,
         "particle-color": "{color}",
@@ -189,7 +189,7 @@ fn animation_style(particle_time: Option<f32>) -> String {
     {{"id": "bg", "type": "background", "paint": {{"background-color": "#000000"}}}},
     {{
       "id": "particles",
-      "type": "org.maplibre.particle-overlay",
+      "type": "org.maplibre.mlnrs.plugin.particle-overlay",
       "paint": {{
         "particle-density": 14,
         "particle-color": "#ffffff",
@@ -234,7 +234,7 @@ fn a_layer_added_later_animates_on_the_clock_earlier_layers_started() {
     let t0 = Instant::now();
     let layer = |id: &str| {
         format!(
-            r##"{{"id": "{id}", "type": "org.maplibre.particle-overlay", "paint": {{
+            r##"{{"id": "{id}", "type": "org.maplibre.mlnrs.plugin.particle-overlay", "paint": {{
               "particle-density": 14, "particle-color": "#ffffff", "particle-size": 10, "particle-speed": 150
             }}}}"##
         )
@@ -301,7 +301,7 @@ fn blend_style(blend_mode: &str) -> String {
     {{"id": "bg", "type": "background", "paint": {{"background-color": "#404040"}}}},
     {{
       "id": "particles",
-      "type": "org.maplibre.particle-overlay",
+      "type": "org.maplibre.mlnrs.plugin.particle-overlay",
       "paint": {{
         "particle-layer-blend": "{blend_mode}",
         "particle-density": 24,
@@ -388,7 +388,7 @@ fn rectangular_sprite_preserves_aspect_ratio() {
     {"id": "bg", "type": "background", "paint": {"background-color": "#000000"}},
     {
       "id": "bars",
-      "type": "org.maplibre.particle-overlay",
+      "type": "org.maplibre.mlnrs.plugin.particle-overlay",
       "paint": {
         "particle-image": "bar",
         "particle-density": 1.5,
@@ -472,7 +472,7 @@ fn frozen_moving_particles_stay_world_locked_across_fractional_zooms() {
     {{"id": "bg", "type": "background", "paint": {{"background-color": "#000000"}}}},
     {{
       "id": "moving",
-      "type": "org.maplibre.particle-overlay",
+      "type": "org.maplibre.mlnrs.plugin.particle-overlay",
       "paint": {{
         "particle-density": 4,
         "particle-color": "#ffffff",
@@ -530,7 +530,7 @@ fn near_plane_clips_tail_behind_eye_without_culling_visible_head() {
     {"id": "bg", "type": "background", "paint": {"background-color": "#000000"}},
     {
       "id": "streaks",
-      "type": "org.maplibre.particle-overlay",
+      "type": "org.maplibre.mlnrs.plugin.particle-overlay",
       "paint": {
         "particle-density": 6,
         "particle-color": "#ffffff",

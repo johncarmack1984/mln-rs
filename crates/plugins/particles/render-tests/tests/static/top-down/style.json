@@ -20,7 +20,7 @@
     },
     {
       "id": "top-down",
-      "type": "org.maplibre.particle-overlay",
+      "type": "org.maplibre.mlnrs.plugin.particle-overlay",
       "paint": {
         "particle-density": 10,
         "particle-size": 5,

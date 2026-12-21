@@ -105,7 +105,7 @@
     },
     {
       "id": "collision-boxes",
-      "type": "org.maplibre.collision-boxes",
+      "type": "org.maplibre.mlnrs.plugin.collision-boxes",
       "paint": {
         "collision-boxes-placed-color": "#0a0",
         "collision-boxes-collided-color": "#f0f",

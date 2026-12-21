@@ -1,4 +1,4 @@
-//! Shared GPU helpers for `org.maplibre.particle-overlay`: the reusable
+//! Shared GPU helpers for `org.maplibre.mlnrs.plugin.particle-overlay`: the reusable
 //! 4-vertex unit quad and optional style-image sprite cache.
 
 use mln_plugin::{

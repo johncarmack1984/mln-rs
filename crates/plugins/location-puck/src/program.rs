@@ -1,4 +1,4 @@
-//! The shader program and draw block layout for `org.maplibre.location-puck`.
+//! The shader program and draw block layout for `org.maplibre.mlnrs.plugin.location-puck`.
 
 use core::mem::offset_of;
 

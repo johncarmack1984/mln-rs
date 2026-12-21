@@ -9,8 +9,8 @@ for [mln-rs](https://crates.io/crates/mln-rs), written solely against
 - `EPSG:4326` (`Epsg4326Plugin`): equirectangular (Plate Carrée) world
   projection on a `360° × 360°` zoom-0 grid with `valid_bounds` covering
   `[-180°, -90°]..[180°, 90°]` and horizontal wrapping enabled.
-- `org.maplibre.planar` (`PlanarPlugin`): flat Cartesian coordinate plane for
-  indoor floor plans, CAD drawings, and non-Earth maps using
+- `org.maplibre.mlnrs.plugin.planar` (`PlanarPlugin`): flat Cartesian coordinate
+  plane for indoor floor plans, CAD drawings, and non-Earth maps using
   `DistanceMetric::Planar` and configurable `meters_per_unit`.
 
 Register them on an in-process `RegistryBuilder` (native or Wasm) or over the C

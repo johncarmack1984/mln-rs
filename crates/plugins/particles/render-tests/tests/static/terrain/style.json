@@ -39,7 +39,7 @@
     },
     {
       "id": "particles",
-      "type": "org.maplibre.particle-overlay",
+      "type": "org.maplibre.mlnrs.plugin.particle-overlay",
       "paint": {
         "particle-density": 10,
         "particle-color": "#fbbf24",
@@ -50,7 +50,7 @@
     },
     {
       "id": "ridge-rain",
-      "type": "org.maplibre.particle-overlay",
+      "type": "org.maplibre.mlnrs.plugin.particle-overlay",
       "paint": {
         "particle-density": 6,
         "particle-direction": 25,

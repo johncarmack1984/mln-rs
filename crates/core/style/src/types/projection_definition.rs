@@ -148,7 +148,7 @@ pub(crate) fn is_interpolable_projection_name(name: &str) -> bool {
 /// Whether `name` is a valid custom namespaced projection name: non-empty,
 /// at most [`MAX_PROJECTION_NAME_LEN`] UTF-8 bytes, free of NUL bytes, and
 /// containing a colon (such as `EPSG:3413`) or a dot (such as
-/// `org.maplibre.planar`).
+/// `org.maplibre.mlnrs.plugin.planar`).
 #[must_use]
 pub(crate) fn is_namespaced_projection_name(name: &str) -> bool {
     !name.is_empty()

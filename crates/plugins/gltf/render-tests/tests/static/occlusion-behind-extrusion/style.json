@@ -82,7 +82,7 @@
     },
     {
       "id": "models",
-      "type": "org.maplibre.gltf",
+      "type": "org.maplibre.mlnrs.plugin.gltf",
       "source": "models",
       "layout": {
         "model-url": "local://models/arrow.glb"

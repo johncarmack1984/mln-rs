@@ -118,7 +118,7 @@ pub fn set_projection(map: &mut mln_engine::map::Map, projection: Option<&str>) 
 /// Whether the style's projection puts its features at places on the Earth,
 /// which Mercator and the globe ([`set_projection`]) can draw too. A
 /// projection with a plane that isn't geographic, such as
-/// `org.maplibre.planar`, gives its features stand-in longitudes and
+/// `org.maplibre.mlnrs.plugin.planar`, gives its features stand-in longitudes and
 /// latitudes that are no places on the Earth. `set_projection` keeps such a
 /// projection, so this answers for the style document's own projection too.
 #[must_use]

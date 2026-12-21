@@ -20,7 +20,7 @@
     },
     {
       "id": "puck-sdf",
-      "type": "org.maplibre.location-puck",
+      "type": "org.maplibre.mlnrs.plugin.location-puck",
       "paint": {
         "puck-position": [-0.004, 0],
         "puck-bearing": 45,
@@ -35,7 +35,7 @@
     },
     {
       "id": "puck-hidpi",
-      "type": "org.maplibre.location-puck",
+      "type": "org.maplibre.mlnrs.plugin.location-puck",
       "paint": {
         "puck-position": [0.004, 0],
         "puck-image": "hidpi",

@@ -120,7 +120,7 @@ impl Default for DistanceMetric {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ProjectionDesc<'a> {
     /// Namespaced name as written in style JSON `projection.type` (must contain
-    /// `:` or `.`, such as `"EPSG:3413"` or `"org.maplibre.planar"`).
+    /// `:` or `.`, such as `"EPSG:3413"` or `"org.maplibre.mlnrs.plugin.planar"`).
     pub name: &'a str,
     pub tile_matrix_set: TileMatrixSet,
     /// Valid rectangle inside tile `0/0/0` in CRS coordinates. Tile cover skips

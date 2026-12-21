@@ -1,5 +1,5 @@
 //! GLSL shaders (Vulkan, OpenGL, and OpenGL ES) for
-//! `org.maplibre.particle-overlay`.
+//! `org.maplibre.mlnrs.plugin.particle-overlay`.
 
 pub(crate) const VERTEX: &str = r"
 const highp float TAU = 6.2831853;

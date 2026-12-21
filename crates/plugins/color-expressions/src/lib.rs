@@ -1,8 +1,8 @@
 //! Pure color style expression plugins written solely on [`mln_plugin`]:
 //!
-//! - [`MixColorPlugin`] (`org.maplibre.mix-color`): blends two straight-RGBA
+//! - [`MixColorPlugin`] (`org.maplibre.mlnrs.plugin.mix-color`): blends two straight-RGBA
 //!   colors with `t` clamped to `[0, 1]`.
-//! - [`ContrastColorPlugin`] (`org.maplibre.contrast-color`): picks black/white
+//! - [`ContrastColorPlugin`] (`org.maplibre.mlnrs.plugin.contrast-color`): picks black/white
 //!   or the higher-contrast candidate for an opaque background by WCAG 2.1
 //!   contrast ratio.
 //!
@@ -17,12 +17,12 @@
 use mln_plugin::{Color, ExprArg, ExprEvalCx, ExprOverloadDesc, ExprParams, ExprType, ExprValue, ExpressionPlugin};
 
 /// Style expression name for [`MixColorPlugin`].
-pub const MIX_COLOR_EXPRESSION: &str = "org.maplibre.mix-color";
+pub const MIX_COLOR_EXPRESSION: &str = "org.maplibre.mlnrs.plugin.mix-color";
 
 /// Style expression name for [`ContrastColorPlugin`].
-pub const CONTRAST_COLOR_EXPRESSION: &str = "org.maplibre.contrast-color";
+pub const CONTRAST_COLOR_EXPRESSION: &str = "org.maplibre.mlnrs.plugin.contrast-color";
 
-/// `["org.maplibre.mix-color", colorA, colorB, t] -> color`.
+/// `["org.maplibre.mlnrs.plugin.mix-color", colorA, colorB, t] -> color`.
 ///
 /// Linearly blends two straight-RGBA colors with `t` clamped to `[0, 1]`.
 #[derive(Clone, Copy, Debug, Default)]
@@ -54,10 +54,10 @@ impl ExpressionPlugin for MixColorPlugin {
         _cx: &ExprEvalCx<'_>,
     ) -> Result<ExprValue, String> {
         let [ExprArg::Color(a), ExprArg::Color(b), ExprArg::Number(t)] = args else {
-            return Err("org.maplibre.mix-color expects (color, color, number)".into());
+            return Err("org.maplibre.mlnrs.plugin.mix-color expects (color, color, number)".into());
         };
         if !t.is_finite() {
-            return Err("org.maplibre.mix-color factor must be finite".into());
+            return Err("org.maplibre.mlnrs.plugin.mix-color factor must be finite".into());
         }
         let t = t.clamp(0.0, 1.0) as f32;
         let inv = 1.0 - t;
@@ -70,7 +70,7 @@ impl ExpressionPlugin for MixColorPlugin {
     }
 }
 
-/// `["org.maplibre.contrast-color", bg]` / `["org.maplibre.contrast-color", bg, a, b] -> color`.
+/// `["org.maplibre.mlnrs.plugin.contrast-color", bg]` / `["org.maplibre.mlnrs.plugin.contrast-color", bg, a, b] -> color`.
 ///
 /// Picks the color with the higher WCAG 2.1 contrast ratio against an opaque
 /// background `bg`. Translucent candidates are alpha-composited over `bg`
@@ -105,7 +105,7 @@ impl ExpressionPlugin for ContrastColorPlugin {
         match (overload_index, args) {
             (0, [ExprArg::Color(bg)]) => {
                 if bg.a < 1.0 {
-                    return Err("org.maplibre.contrast-color background must be opaque".into());
+                    return Err("org.maplibre.mlnrs.plugin.contrast-color background must be opaque".into());
                 }
                 let black = contrast_ratio(*bg, Color::BLACK);
                 let white = contrast_ratio(*bg, Color::WHITE);
@@ -113,13 +113,13 @@ impl ExpressionPlugin for ContrastColorPlugin {
             }
             (1, [ExprArg::Color(bg), ExprArg::Color(a), ExprArg::Color(b)]) => {
                 if bg.a < 1.0 {
-                    return Err("org.maplibre.contrast-color background must be opaque".into());
+                    return Err("org.maplibre.mlnrs.plugin.contrast-color background must be opaque".into());
                 }
                 let ra = contrast_ratio(*bg, composite_over(*a, *bg));
                 let rb = contrast_ratio(*bg, composite_over(*b, *bg));
                 Ok(ExprValue::Color(if ra >= rb { *a } else { *b }))
             }
-            _ => Err("org.maplibre.contrast-color expects (color) or (color, color, color)".into()),
+            _ => Err("org.maplibre.mlnrs.plugin.contrast-color expects (color) or (color, color, color)".into()),
         }
     }
 }

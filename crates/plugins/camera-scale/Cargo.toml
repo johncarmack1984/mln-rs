@@ -1,11 +1,11 @@
-# The `org.maplibre.camera-scale` expression plugin, written solely on
+# The `org.maplibre.mlnrs.plugin.camera-scale` expression plugin, written solely on
 # `mln_plugin`.
 [package]
 name = "mln-rs-camera-scale"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "Camera ground-resolution expression plugin for mln-rs (org.maplibre.camera-scale)"
+description = "Camera ground-resolution expression plugin for mln-rs (org.maplibre.mlnrs.plugin.camera-scale)"
 license.workspace = true
 repository.workspace = true
 keywords.workspace = true

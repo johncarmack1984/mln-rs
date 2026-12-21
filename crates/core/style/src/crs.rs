@@ -259,7 +259,7 @@ impl TileMatrixSet {
 /// up; rotations are supported, reflections are not).
 pub struct Crs {
     /// The namespaced name that `projection.type` gives, such as `EPSG:2193`
-    /// or `org.maplibre.planar`. Bare names without a colon or dot are
+    /// or `org.maplibre.mlnrs.plugin.planar`. Bare names without a colon or dot are
     /// reserved for built-in style-spec projections.
     pub name: String,
     pub converter: Box<dyn CrsConverter>,

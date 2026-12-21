@@ -1234,7 +1234,7 @@ fn frame_layer_renders_with_program_member_target_and_hit_frame() {
         r#"{
             "version": 8,
             "sources": {},
-            "org.maplibre:targets": [{"id":"scratch"}],
+            "org.maplibre.mlnrs:targets": [{"id":"scratch"}],
             "layers": [
                 {"id": "bg", "type": "background", "paint": {"background-color": "red"}},
                 {"id": "plugin-quad", "type": "test.frame-quad", "test:weight": ["+", 2, 3], "paint": {"quad-color": "rgb(0, 255, 0)"}}

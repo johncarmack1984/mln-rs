@@ -1,10 +1,10 @@
-//! `org.maplibre.planar`: flat Cartesian coordinate plane for indoor floor
+//! `org.maplibre.mlnrs.plugin.planar`: flat Cartesian coordinate plane for indoor floor
 //! plans, CAD drawings, and non-Earth maps.
 
 use mln_plugin::{CrsBounds, CrsPoint, DistanceMetric, LatLng, ProjectionDesc, ProjectionPlugin, TileMatrixSet};
 
 /// Default style `projection.type` name for [`PlanarPlugin`].
-pub const PLANAR_NAME: &str = "org.maplibre.planar";
+pub const PLANAR_NAME: &str = "org.maplibre.mlnrs.plugin.planar";
 
 /// Flat Euclidean coordinate system for indoor floor plans, CAD drawings, or
 /// non-Earth maps.
@@ -33,7 +33,7 @@ pub struct PlanarPlugin {
 
 impl PlanarPlugin {
     /// Creates a flat planar projection over `[0, width] × [0, height]` in
-    /// meters, registered under [`PLANAR_NAME`] (`"org.maplibre.planar"`).
+    /// meters, registered under [`PLANAR_NAME`] (`"org.maplibre.mlnrs.plugin.planar"`).
     #[must_use]
     pub fn new(width: f64, height: f64) -> Self {
         Self::with_bounds(CrsBounds::new(CrsPoint::new(0.0, 0.0), CrsPoint::new(width, height)))

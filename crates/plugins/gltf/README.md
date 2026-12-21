@@ -1,6 +1,6 @@
 # mln-rs-gltf
 
-The `org.maplibre.gltf` layer plugin for
+The `org.maplibre.mlnrs.plugin.gltf` layer plugin for
 [mln-rs](https://crates.io/crates/mln-rs): a 3D volume layer for geometry
 sources that renders binary glTF 2.0 (`.glb`) models at each point feature.
 
@@ -26,7 +26,7 @@ and a style draws models on a point source:
 ```json
 {
   "id": "landmarks",
-  "type": "org.maplibre.gltf",
+  "type": "org.maplibre.mlnrs.plugin.gltf",
   "source": "landmarks",
   "layout": {
     "model-url": ["get", "model_url"]

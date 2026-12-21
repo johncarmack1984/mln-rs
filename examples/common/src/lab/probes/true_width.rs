@@ -1,7 +1,7 @@
 //! Showcase: "True-width streets" (`mln-rs-camera-scale`).
 //!
 //! Compares real OpenFreeMap (OpenStreetMap) road widths rendered with
-//! `["/", width_m, ["org.maplibre.camera-scale"]]` against an honest
+//! `["/", width_m, ["org.maplibre.mlnrs.plugin.camera-scale"]]` against an honest
 //! zoom-only exponential expression calibrated at 45° N. In Web Mercator,
 //! ground meters per pixel scales with `cos(latitude)`, so a zoom-only
 //! approximation is accurate near 45° N, +41% too wide near the Equator, and

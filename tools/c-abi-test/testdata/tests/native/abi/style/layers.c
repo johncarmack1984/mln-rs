@@ -144,7 +144,7 @@ static void collision_groups_require_an_experimental_registry(void) {
     MLN_STATUS_INVALID_ARGUMENT, "experimental",
     mln_map_set_style_layer_property(
       map, MLN_BUFFER_LITERAL("labels"),
-      MLN_BUFFER_LITERAL("org.maplibre:symbol-collision-groups"),
+      MLN_BUFFER_LITERAL("org.maplibre.mlnrs:symbol-collision-groups"),
       MLN_BUFFER_LITERAL("[\"pins\"]"), &completion.descriptor, NULL
     )
   );
@@ -167,11 +167,11 @@ static void collision_groups_require_an_experimental_registry(void) {
   add_layer(map, layer, "");
   MLN_TEST_AWAIT_OK(mln_map_set_style_layer_property(
     map, MLN_BUFFER_LITERAL("labels"),
-    MLN_BUFFER_LITERAL("org.maplibre:symbol-collision-groups"),
+    MLN_BUFFER_LITERAL("org.maplibre.mlnrs:symbol-collision-groups"),
     MLN_BUFFER_LITERAL("[\"pins\"]"), &completion.descriptor, NULL
   ));
   EXPECT_LAYER_PROPERTY(
-    "[\"pins\"]", map, "labels", "org.maplibre:symbol-collision-groups"
+    "[\"pins\"]", map, "labels", "org.maplibre.mlnrs:symbol-collision-groups"
   );
   mln_test_destroy_map(map);
   mln_test_destroy_runtime(runtime);

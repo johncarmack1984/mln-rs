@@ -19,23 +19,23 @@ pub use mln_opening_hours::{IS_OPEN_NOW_EXPRESSION, OpeningHoursClock};
 use mln_projections::{Epsg3413Plugin, Epsg4326Plugin, PlanarPlugin};
 use mln_regex::{RegexCache, RegexMatchPlugin, RegexReplacePlugin};
 
-/// Default simulated local timestamp for `org.maplibre.is-open-now`:
+/// Default simulated local timestamp for `org.maplibre.mlnrs.plugin.is-open-now`:
 /// Wednesday, 2024-01-10 14:30:00 (a normal non-holiday weekday afternoon).
 pub const DEFAULT_OPENING_HOURS_UNIX_SECONDS: i64 = 1_704_897_000;
 
-/// Dimensions (in meters) of the registered `org.maplibre.planar` roof gallery.
+/// Dimensions (in meters) of the registered `org.maplibre.mlnrs.plugin.planar` roof gallery.
 pub const PLANAR_WIDTH_METERS: f64 = 200.0;
 pub const PLANAR_HEIGHT_METERS: f64 = 100.0;
 
 /// Host handles shared with stateful plugins registered in [`registry_with_handles`].
 #[derive(Clone, Debug)]
 pub struct PluginHandles {
-    /// Clock read by `org.maplibre.is-open-now`.
+    /// Clock read by `org.maplibre.mlnrs.plugin.is-open-now`.
     pub opening_hours_clock: OpeningHoursClock,
 }
 
 impl PluginHandles {
-    /// Updates the opening-hours clock read by `org.maplibre.is-open-now`.
+    /// Updates the opening-hours clock read by `org.maplibre.mlnrs.plugin.is-open-now`.
     pub fn set_opening_hours_unix_seconds(&self, unix_seconds: i64) {
         self.opening_hours_clock.set_unix_seconds(unix_seconds);
     }
@@ -83,7 +83,7 @@ pub fn registry_with_clock(clock: OpeningHoursClock) -> Arc<Registry> {
     builder.add_projection_plugin(Epsg4326Plugin::new()).expect("EPSG:4326 registers once");
     builder
         .add_projection_plugin(PlanarPlugin::new(PLANAR_WIDTH_METERS, PLANAR_HEIGHT_METERS))
-        .expect("org.maplibre.planar registers once");
+        .expect("org.maplibre.mlnrs.plugin.planar registers once");
 
     builder.build()
 }

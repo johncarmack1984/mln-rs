@@ -1,7 +1,7 @@
 //! OpenStreetMap `opening_hours` style expression plugin written solely on
 //! [`mln_plugin`]:
 //!
-//! - [`IsOpenNowPlugin`] (`org.maplibre.is-open-now`): evaluates an OSM
+//! - [`IsOpenNowPlugin`] (`org.maplibre.mlnrs.plugin.is-open-now`): evaluates an OSM
 //!   `opening_hours` string against a host-controlled [`OpeningHoursClock`]
 //!   (`HOST` capability).
 //!
@@ -25,7 +25,7 @@ use opening_hours::{DATE_END, OpeningHours};
 use parking_lot::Mutex;
 
 /// Style expression name for [`IsOpenNowPlugin`].
-pub const IS_OPEN_NOW_EXPRESSION: &str = "org.maplibre.is-open-now";
+pub const IS_OPEN_NOW_EXPRESSION: &str = "org.maplibre.mlnrs.plugin.is-open-now";
 
 /// Maximum number of parsed OSM `opening_hours` schedules retained in memory.
 const OPENING_HOURS_CACHE_LIMIT: usize = 256;
@@ -93,7 +93,7 @@ impl OpeningHoursClock {
     }
 }
 
-/// `["org.maplibre.is-open-now", ["get", "opening_hours"]] -> boolean` (`HOST` capability).
+/// `["org.maplibre.mlnrs.plugin.is-open-now", ["get", "opening_hours"]] -> boolean` (`HOST` capability).
 /// Evaluating it is an error while the clock is past the year 9999, the last
 /// that schedules cover.
 #[derive(Clone)]
@@ -135,7 +135,7 @@ impl ExpressionPlugin for IsOpenNowPlugin {
         _cx: &ExprEvalCx<'_>,
     ) -> Result<ExprValue, String> {
         let [ExprArg::String(schedule)] = args else {
-            return Err("org.maplibre.is-open-now expects (string)".into());
+            return Err("org.maplibre.mlnrs.plugin.is-open-now expects (string)".into());
         };
         let seconds = self.clock.unix_seconds();
         // Schedules cover the dates before `DATE_END`, and the state of a

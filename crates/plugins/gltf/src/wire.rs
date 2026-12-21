@@ -1,5 +1,5 @@
 //! Binary transfer layouts shared between tile/resource workers and the render
-//! thread for `org.maplibre.gltf`.
+//! thread for `org.maplibre.mlnrs.plugin.gltf`.
 
 use bytemuck::{Pod, Zeroable};
 use mln_plugin::{PointI16, SamplerState, TextureFilter, TextureWrap};

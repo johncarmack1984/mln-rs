@@ -1,4 +1,4 @@
-# The `org.maplibre.ngon` layer plugin, written on `mln_plugin`. Its render and
+# The `org.maplibre.mlnrs.plugin.ngon` layer plugin, written on `mln_plugin`. Its render and
 # query tests (render-tests/) run through tools/render-test's runner
 # (tests/render_tests.rs).
 [package]

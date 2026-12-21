@@ -37,7 +37,7 @@
     },
     {
       "id": "snow",
-      "type": "org.maplibre.particle-overlay",
+      "type": "org.maplibre.mlnrs.plugin.particle-overlay",
       "paint": {
         "particle-density": 6.0,
         "particle-color": "white",

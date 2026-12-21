@@ -47,7 +47,8 @@ pub struct MapOptions {
     /// Which way north points on the screen. Upwards by default.
     pub north_orientation: NorthOrientation,
     /// Whether the symbols of layers that set no collision groups
-    /// (`symbol-collision-groups`) collide across sources. On by default.
+    /// (`org.maplibre.mlnrs:symbol-collision-groups`) collide across sources.
+    /// On by default.
     pub cross_source_collisions: bool,
     /// The size of the map and its renderer backend.
     pub size: Size,

@@ -1,4 +1,4 @@
-//! GLSL 450 and GLSL ES 3.00 shaders for `org.maplibre.gltf`
+//! GLSL 450 and GLSL ES 3.00 shaders for `org.maplibre.mlnrs.plugin.gltf`
 //! (Vulkan, OpenGL, OpenGL ES, and WebGL2 backends).
 
 pub(crate) const VERTEX: &str = r"

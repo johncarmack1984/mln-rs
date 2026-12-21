@@ -426,7 +426,7 @@ impl<'a> TransformContext<'a> {
 /// Engine-side feature transform hook registered on
 /// [`crate::RegistryBuilder::add_feature_transform`].
 pub trait FeatureTransformer: Send + Sync {
-    /// Unique transform name (e.g. `"org.maplibre.clip"`).
+    /// Unique transform name (e.g. `"org.maplibre.mlnrs.plugin.clip"`).
     fn name(&self) -> &str;
 
     /// Render thread, per style version: attach transforms to target layers.

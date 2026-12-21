@@ -52,7 +52,8 @@ fn location_puck_render_tests_via_c_plugin_abi() {
 }
 
 const SIDE: u32 = 256;
-const PUCK_LAYER: &str = r#"{"id": "puck", "type": "org.maplibre.location-puck", "paint": {"puck-position": [-1, 0]}}"#;
+const PUCK_LAYER: &str =
+    r#"{"id": "puck", "type": "org.maplibre.mlnrs.plugin.location-puck", "paint": {"puck-position": [-1, 0]}}"#;
 const CIRCLE_LAYER: &str = r#"{"id": "circle", "type": "circle", "source": "point", "paint": {"circle-radius": 20}}"#;
 
 fn render_c_map(layers: &[&str]) -> (Registry, crate::common::CMapHost) {

@@ -58,8 +58,8 @@
     },
     {
       "id": "under-gradient",
-      "type": "org.maplibre.image-process",
-      "org.maplibre:operations": [
+      "type": "org.maplibre.mlnrs.plugin.image-process",
+      "org.maplibre.mlnrs.plugin:operations": [
         {
           "type": "gradient",
           "kind": "linear",

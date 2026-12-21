@@ -426,7 +426,7 @@ mod tests {
         with_builder_and_keep_alive(builder, |inner, _| {
             assert_eq!(inner.has_layer_type("fill"), cfg!(feature = "layer-fill"));
             assert_eq!(inner.has_layer_type("symbol"), cfg!(feature = "layer-symbol"));
-            assert!(!inner.has_layer_type("org.maplibre.location-puck"));
+            assert!(!inner.has_layer_type("org.maplibre.mlnrs.plugin.location-puck"));
             assert!(inner.has_source_type("vector"));
             Ok(())
         })
@@ -499,7 +499,7 @@ mod tests {
     fn default_registry_contains_style_spec_builtins_only() {
         let default_reg = registry();
         assert_eq!(default_reg.style().layer_type("fill").is_some(), cfg!(feature = "layer-fill"));
-        assert!(default_reg.style().layer_type("org.maplibre.location-puck").is_none());
+        assert!(default_reg.style().layer_type("org.maplibre.mlnrs.plugin.location-puck").is_none());
     }
 
     #[cfg(not(feature = "plugins"))]

@@ -1,4 +1,4 @@
-//! `org.maplibre.tile-debug-color`: a tile-dependent style expression plugin
+//! `org.maplibre.mlnrs.plugin.tile-debug-color`: a tile-dependent style expression plugin
 //! that hashes canonical `(z, x, y)` into a deterministic per-tile color.
 
 use mln_plugin::{
@@ -6,9 +6,9 @@ use mln_plugin::{
 };
 
 /// Style expression name for [`TileDebugColorPlugin`].
-pub const TILE_DEBUG_COLOR_EXPRESSION: &str = "org.maplibre.tile-debug-color";
+pub const TILE_DEBUG_COLOR_EXPRESSION: &str = "org.maplibre.mlnrs.plugin.tile-debug-color";
 
-/// `["org.maplibre.tile-debug-color"]` / `["org.maplibre.tile-debug-color", alpha] -> color`
+/// `["org.maplibre.mlnrs.plugin.tile-debug-color"]` / `["org.maplibre.mlnrs.plugin.tile-debug-color", alpha] -> color`
 /// (`TILE` capability).
 ///
 /// Produces a deterministic per-tile color hashed from canonical `(z, x, y)`.
@@ -40,13 +40,13 @@ impl ExpressionPlugin for TileDebugColorPlugin {
             (0, []) => 1.0_f32,
             (1, [ExprArg::Number(a)]) => {
                 if !a.is_finite() {
-                    return Err("org.maplibre.tile-debug-color alpha must be finite".into());
+                    return Err("org.maplibre.mlnrs.plugin.tile-debug-color alpha must be finite".into());
                 }
                 a.clamp(0.0, 1.0) as f32
             }
-            _ => return Err("org.maplibre.tile-debug-color expects () or (number)".into()),
+            _ => return Err("org.maplibre.mlnrs.plugin.tile-debug-color expects () or (number)".into()),
         };
-        let tile = cx.tile.ok_or("org.maplibre.tile-debug-color requires canonical tile context")?;
+        let tile = cx.tile.ok_or("org.maplibre.mlnrs.plugin.tile-debug-color requires canonical tile context")?;
         // Mix (z, x, y) with splitmix64 so neighboring tiles get well-separated hues.
         let mut h = (u64::from(tile.z) << 48) ^ (u64::from(tile.x) << 24) ^ u64::from(tile.y);
         h = h.wrapping_add(0x9E37_79B9_7F4A_7C15);

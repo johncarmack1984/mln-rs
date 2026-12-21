@@ -6,7 +6,7 @@
       "height": 96
     }
   },
-  "org.maplibre:targets": [
+  "org.maplibre.mlnrs:targets": [
     {
       "id": "t"
     }
@@ -86,7 +86,7 @@
     {
       "id": "fill",
       "type": "fill",
-      "org.maplibre:destination-target": "t",
+      "org.maplibre.mlnrs:destination-target": "t",
       "source": "mixed",
       "filter": ["==", ["get", "kind"], "area"],
       "paint": {
@@ -97,7 +97,7 @@
     {
       "id": "line",
       "type": "line",
-      "org.maplibre:destination-target": "t",
+      "org.maplibre.mlnrs:destination-target": "t",
       "source": "mixed",
       "filter": ["==", ["get", "kind"], "road"],
       "paint": {
@@ -109,7 +109,7 @@
     {
       "id": "circle",
       "type": "circle",
-      "org.maplibre:destination-target": "t",
+      "org.maplibre.mlnrs:destination-target": "t",
       "source": "mixed",
       "filter": ["==", ["get", "kind"], "stop"],
       "paint": {
@@ -122,7 +122,7 @@
     {
       "id": "symbol",
       "type": "symbol",
-      "org.maplibre:destination-target": "t",
+      "org.maplibre.mlnrs:destination-target": "t",
       "source": "mixed",
       "filter": ["==", ["get", "kind"], "label"],
       "layout": {
@@ -135,8 +135,8 @@
     },
     {
       "id": "process",
-      "type": "org.maplibre.image-process",
-      "org.maplibre:source-target": "t"
+      "type": "org.maplibre.mlnrs.plugin.image-process",
+      "org.maplibre.mlnrs.plugin:source-target": "t"
     }
   ]
 }

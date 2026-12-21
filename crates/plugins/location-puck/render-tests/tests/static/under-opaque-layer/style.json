@@ -19,7 +19,7 @@
     },
     {
       "id": "puck",
-      "type": "org.maplibre.location-puck",
+      "type": "org.maplibre.mlnrs.plugin.location-puck",
       "paint": {
         "puck-accuracy-radius": 150000,
         "puck-bearing-visible": true,

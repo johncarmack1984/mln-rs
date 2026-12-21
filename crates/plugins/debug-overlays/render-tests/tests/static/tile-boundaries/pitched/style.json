@@ -27,7 +27,7 @@
     },
     {
       "id": "tile-boundaries",
-      "type": "org.maplibre.tile-boundaries",
+      "type": "org.maplibre.mlnrs.plugin.tile-boundaries",
       "source": "empty"
     }
   ],

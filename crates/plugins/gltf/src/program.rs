@@ -1,4 +1,4 @@
-//! Shader programs and uniform block layouts for `org.maplibre.gltf`.
+//! Shader programs and uniform block layouts for `org.maplibre.mlnrs.plugin.gltf`.
 
 use core::mem::offset_of;
 

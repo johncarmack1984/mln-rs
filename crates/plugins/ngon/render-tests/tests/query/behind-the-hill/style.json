@@ -42,7 +42,7 @@
   "layers": [
     {
       "id": "ngon",
-      "type": "org.maplibre.ngon",
+      "type": "org.maplibre.mlnrs.plugin.ngon",
       "source": "points",
       "paint": {
         "ngon-radius": 12

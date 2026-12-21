@@ -1,4 +1,4 @@
-//! WGSL shaders for `org.maplibre.particle-overlay`.
+//! WGSL shaders for `org.maplibre.mlnrs.plugin.particle-overlay`.
 
 pub(crate) const VERTEX: &str = r"
 const TAU: f32 = 6.2831853;

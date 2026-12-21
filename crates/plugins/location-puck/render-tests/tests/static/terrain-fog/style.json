@@ -37,7 +37,7 @@
     },
     {
       "id": "near",
-      "type": "org.maplibre.location-puck",
+      "type": "org.maplibre.mlnrs.plugin.location-puck",
       "paint": {
         "puck-position": [0, -0.04],
         "puck-radius": 24,
@@ -47,7 +47,7 @@
     },
     {
       "id": "far",
-      "type": "org.maplibre.location-puck",
+      "type": "org.maplibre.mlnrs.plugin.location-puck",
       "paint": {
         "puck-position": [0, 0.4],
         "puck-radius": 24,

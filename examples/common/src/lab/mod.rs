@@ -46,7 +46,7 @@ pub enum LabEffect {
     SetGlobeTrackball(bool),
     /// Toggle center-anchored zoom/rotation gestures (used while following a live puck).
     SetCenterAnchoredZoom(bool),
-    /// Sync `OpeningHoursClock` across map + tile workers and invalidate `org.maplibre.is-open-now`.
+    /// Sync `OpeningHoursClock` across map + tile workers and invalidate `org.maplibre.mlnrs.plugin.is-open-now`.
     SyncOpeningHoursClock(i64),
     /// Run `Map::query_rendered_features` and feed results back to [`Lab::on_query_result`].
     QueryRenderedFeatures { screen: ScreenCoordinate, layers: Option<Vec<String>> },

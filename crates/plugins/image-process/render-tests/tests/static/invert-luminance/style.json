@@ -6,7 +6,7 @@
       "height": 96
     }
   },
-  "org.maplibre:targets": [
+  "org.maplibre.mlnrs:targets": [
     {
       "id": "raster"
     }
@@ -30,14 +30,14 @@
     {
       "id": "tile",
       "type": "raster",
-      "org.maplibre:destination-target": "raster",
+      "org.maplibre.mlnrs:destination-target": "raster",
       "source": "gradient"
     },
     {
       "id": "process",
-      "type": "org.maplibre.image-process",
-      "org.maplibre:source-target": "raster",
-      "org.maplibre:operations": [
+      "type": "org.maplibre.mlnrs.plugin.image-process",
+      "org.maplibre.mlnrs.plugin:source-target": "raster",
+      "org.maplibre.mlnrs.plugin:operations": [
         { "type": "luminance" },
         { "type": "invert" },
         { "type": "color", "color": "#1c3f60" }

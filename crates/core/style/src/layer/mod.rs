@@ -222,7 +222,7 @@ impl Layer {
             return Some(set);
         }
         if !self.parser.experimental_style
-            && name == "org.maplibre:symbol-collision-groups"
+            && name == "org.maplibre.mlnrs:symbol-collision-groups"
             && self.layer_type.name() == "symbol"
         {
             return Some(Err(Error::new(format!(

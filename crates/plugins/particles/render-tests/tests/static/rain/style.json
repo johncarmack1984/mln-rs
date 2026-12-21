@@ -20,7 +20,7 @@
     },
     {
       "id": "rain",
-      "type": "org.maplibre.particle-overlay",
+      "type": "org.maplibre.mlnrs.plugin.particle-overlay",
       "paint": {
         "particle-density": 12,
         "particle-color": "rgba(180, 215, 255, 0.85)",

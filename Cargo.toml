@@ -195,7 +195,7 @@ hashlink = { version = "0.12.2", default-features = false }
 parking_lot = { version = "0.12.5" }
 png = { version = "0.18.1" }
 pollster = { version = "1.0.1" }
-# OSM `opening_hours` evaluation for `org.maplibre.is-open-now`
+# OSM `opening_hours` evaluation for `org.maplibre.mlnrs.plugin.is-open-now`
 # (crates/plugins/opening-hours).
 chrono = { version = "0.4", default-features = false }
 opening-hours = { version = "2.1.6", default-features = false }

@@ -1,4 +1,4 @@
-//! Style extension members and data-only layer type for `org.maplibre.clip`.
+//! Style extension members and data-only layer type for `org.maplibre.mlnrs.plugin.clip`.
 
 use std::any::Any;
 
@@ -7,22 +7,22 @@ use mln_plugin::{
     MemberPlace, Result, StyleMember,
 };
 
-/// Style layer type name (`"type": "org.maplibre.clip"`).
-pub const LAYER_TYPE: &str = "org.maplibre.clip";
+/// Style layer type name (`"type": "org.maplibre.mlnrs.plugin.clip"`).
+pub const LAYER_TYPE: &str = "org.maplibre.mlnrs.plugin.clip";
 
 /// Layer extension member listing the target layer IDs to clip.
-pub const CLIP_LAYERS_MEMBER: &str = "org.maplibre:clip-layers";
+pub const CLIP_LAYERS_MEMBER: &str = "org.maplibre.mlnrs.plugin:clip-layers";
 
 /// Optional layer extension member selecting `"exclude"` (default) or
 /// `"include"` clipping mode.
-pub const CLIP_MODE_MEMBER: &str = "org.maplibre:clip-mode";
+pub const CLIP_MODE_MEMBER: &str = "org.maplibre.mlnrs.plugin:clip-mode";
 
-/// Parsed value of `org.maplibre:clip-layers`: target layer IDs in style order
+/// Parsed value of `org.maplibre.mlnrs.plugin:clip-layers`: target layer IDs in style order
 /// with duplicates removed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClipLayers(pub Vec<String>);
 
-/// Parsed value of `org.maplibre:clip-mode`.
+/// Parsed value of `org.maplibre.mlnrs.plugin:clip-mode`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
 pub enum ClipMode {
@@ -111,7 +111,7 @@ impl StyleMember for ClipModeMember {
     }
 }
 
-/// Data-only geometry layer plugin for `org.maplibre.clip`.
+/// Data-only geometry layer plugin for `org.maplibre.mlnrs.plugin.clip`.
 ///
 /// Draws nothing of its own; its `source`, `source-layer`, `filter`,
 /// `minzoom`/`maxzoom`, and `visibility` define the clipping geometry consumed

@@ -280,7 +280,7 @@ const TOP: &str = r##"{"id":"top","type":"fill","source":"shapes","filter":["=="
 /// A style of `layers` over the shapes, which declares the targets
 /// `targets`, a JSON array, unless it is `None`.
 fn style(targets: Option<&str>, layers: &[String]) -> String {
-    let targets = targets.map(|targets| format!(r#""org.maplibre:targets":{targets},"#)).unwrap_or_default();
+    let targets = targets.map(|targets| format!(r#""org.maplibre.mlnrs:targets":{targets},"#)).unwrap_or_default();
     format!(r#"{{"version":8,"zoom":0.5,{targets}"sources":{{{SHAPES}}},"layers":[{}]}}"#, layers.join(","))
 }
 
@@ -292,7 +292,7 @@ fn layer(layer: &str, to: Option<&str>, paint: &str) -> String {
         layer = layer.replacen(r#""paint":{"#, &format!(r#""paint":{{{paint},"#), 1);
     }
     match to {
-        Some(to) => layer.replacen('{', &format!(r#"{{"org.maplibre:destination-target":"{to}","#), 1),
+        Some(to) => layer.replacen('{', &format!(r#"{{"org.maplibre.mlnrs:destination-target":"{to}","#), 1),
         None => layer,
     }
 }
@@ -456,7 +456,7 @@ fn an_edit_adds_and_removes_a_route() {
     let on_map = fixture.render();
     assert_ne!([255; 4], center(&on_map));
 
-    fixture.set("edited", "org.maplibre:destination-target", r#""t""#);
+    fixture.set("edited", "org.maplibre.mlnrs:destination-target", r#""t""#);
     assert_draws_as(&fixture.render(), &on_map);
     // The fill draws into the target alone: without its reader it shows
     // nowhere.
@@ -464,12 +464,12 @@ fn an_edit_adds_and_removes_a_route() {
     assert_eq!([255; 4], center(&fixture.render()));
     fixture.set("copy", "visibility", r#""visible""#);
 
-    fixture.set("edited", "org.maplibre:destination-target", "null");
+    fixture.set("edited", "org.maplibre.mlnrs:destination-target", "null");
     assert_eq!(0, distance(&fixture.render(), &on_map));
 
     // A style that stops declaring the fill's target draws it on the map.
-    fixture.set("edited", "org.maplibre:destination-target", r#""t""#);
-    fixture.map.set_style_root_property("org.maplibre:targets", "[]").unwrap();
+    fixture.set("edited", "org.maplibre.mlnrs:destination-target", r#""t""#);
+    fixture.map.set_style_root_property("org.maplibre.mlnrs:targets", "[]").unwrap();
     assert_eq!(0, distance(&fixture.render(), &on_map));
     assert_warned("edited", "draws on the map");
 }
@@ -502,7 +502,7 @@ fn terrain_style(layers: &[String]) -> String {
 fn terrain_style_at(camera: &str, layers: &[String]) -> String {
     let dem = r#""dem":{"type":"raster-dem","tiles":["dem/{z}/{x}/{y}.png"],"tileSize":256,"maxzoom":10}"#;
     format!(
-        r#"{{"version":8,{camera},"org.maplibre:targets":[{{"id":"t"}}],"terrain":{{"source":"dem"}},"sources":{{{SHAPES},{dem}}},"layers":[{}]}}"#,
+        r#"{{"version":8,{camera},"org.maplibre.mlnrs:targets":[{{"id":"t"}}],"terrain":{{"source":"dem"}},"sources":{{{SHAPES},{dem}}},"layers":[{}]}}"#,
         layers.join(",")
     )
 }

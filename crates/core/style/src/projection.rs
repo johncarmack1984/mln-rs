@@ -121,7 +121,7 @@ impl MapProjection {
 /// Its `type` is a projection name, the `globe` preset, or a transition or
 /// zoom expression between `mercator`, `vertical-perspective`, and `globe`.
 /// `identity` and custom namespaced projections (`EPSG:3413`,
-/// `org.maplibre.planar`, ...) are accepted as plain constant names only,
+/// `org.maplibre.mlnrs.plugin.planar`, ...) are accepted as plain constant names only,
 /// never inside transitions or expressions.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Projection {

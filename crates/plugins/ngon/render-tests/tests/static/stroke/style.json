@@ -134,7 +134,7 @@
     },
     {
       "id": "ngons",
-      "type": "org.maplibre.ngon",
+      "type": "org.maplibre.mlnrs.plugin.ngon",
       "source": "points",
       "paint": {
         "ngon-radius": ["case", ["has", "small"], 5, 12],

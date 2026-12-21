@@ -1,6 +1,6 @@
 //! Registers a custom layer plugin, `org.example.dot`, written with
 //! `mln_rs::mln_plugin`, beside the built-in types and `mln_ngon`'s
-//! `org.maplibre.ngon`, and parses a style that has a layer of each.
+//! `org.maplibre.mlnrs.plugin.ngon`, and parses a style that has a layer of each.
 
 use std::sync::Arc;
 
@@ -71,7 +71,7 @@ impl LayerInstance for DotInstance {
     }
 }
 
-/// The built-in types, `org.maplibre.ngon` and `org.example.dot`: the
+/// The built-in types, `org.maplibre.mlnrs.plugin.ngon` and `org.example.dot`: the
 /// registry that a context takes (`mln_rs::Context::with_registry`).
 fn registry() -> Result<Arc<Registry>, Box<dyn std::error::Error>> {
     let mut builder = RegistryBuilder::new();
@@ -85,7 +85,7 @@ const STYLE: &str = r#"{
     "version": 8,
     "sources": {"points": {"type": "geojson", "data": {"type": "Point", "coordinates": [0, 0]}}},
     "layers": [
-        {"id": "ngons", "type": "org.maplibre.ngon", "source": "points", "paint": {"ngon-corners": 6}},
+        {"id": "ngons", "type": "org.maplibre.mlnrs.plugin.ngon", "source": "points", "paint": {"ngon-corners": 6}},
         {"id": "dots", "type": "org.example.dot", "source": "points", "paint": {"dot-radius": 3}}
     ]
 }"#;

@@ -1,4 +1,4 @@
-//! The `org.maplibre.location-puck` layer plugin: a layer without a source that
+//! The `org.maplibre.mlnrs.plugin.location-puck` layer plugin: a layer without a source that
 //! draws a device's location at one geographic position, with a puck, its
 //! heading arrow and sector, its accuracy circle and a shadow.
 //!

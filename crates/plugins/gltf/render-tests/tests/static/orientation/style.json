@@ -96,7 +96,7 @@
     },
     {
       "id": "arrows",
-      "type": "org.maplibre.gltf",
+      "type": "org.maplibre.mlnrs.plugin.gltf",
       "source": "arrows",
       "layout": {
         "model-url": "local://models/arrow.glb"

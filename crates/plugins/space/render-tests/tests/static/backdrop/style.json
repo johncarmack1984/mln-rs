@@ -11,7 +11,7 @@
   "layers": [
     {
       "id": "space",
-      "type": "org.maplibre.backdrop",
+      "type": "org.maplibre.mlnrs.plugin.backdrop",
       "paint": {
         "backdrop-color": "rgba(120, 60, 220, 0.5)"
       }

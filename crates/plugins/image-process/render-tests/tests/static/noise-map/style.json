@@ -6,7 +6,7 @@
       "height": 96
     }
   },
-  "org.maplibre:targets": [
+  "org.maplibre.mlnrs:targets": [
     {
       "id": "base"
     }
@@ -50,15 +50,15 @@
     {
       "id": "region",
       "type": "fill",
-      "org.maplibre:destination-target": "base",
+      "org.maplibre.mlnrs:destination-target": "base",
       "source": "area",
       "paint": { "fill-color": "#4080a0", "fill-opacity": 0.5 }
     },
     {
       "id": "adaptive-noise",
-      "type": "org.maplibre.image-process",
-      "org.maplibre:source-target": "base",
-      "org.maplibre:operations": [
+      "type": "org.maplibre.mlnrs.plugin.image-process",
+      "org.maplibre.mlnrs.plugin:source-target": "base",
+      "org.maplibre.mlnrs.plugin:operations": [
         { "type": "noise", "size": 14, "amount": 0.45, "anchor": "adaptive" },
         {
           "type": "noise",

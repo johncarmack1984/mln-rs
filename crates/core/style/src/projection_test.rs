@@ -28,7 +28,7 @@ fn a_projection_evaluates_by_zoom() {
         ("{}", 3.0, definition("mercator")),
         // A registered projection evaluates to its own name.
         (r#"{"type": "EPSG:3413"}"#, 3.0, definition("EPSG:3413")),
-        (r#"{"type": "org.maplibre.planar"}"#, 3.0, definition("org.maplibre.planar")),
+        (r#"{"type": "org.maplibre.mlnrs.plugin.planar"}"#, 3.0, definition("org.maplibre.mlnrs.plugin.planar")),
         (r#"{"type": "identity"}"#, 3.0, definition("identity")),
         // The globe preset is vertical-perspective until zoom 11, mercator from
         // zoom 12, and blends in between.
@@ -80,7 +80,7 @@ fn only_a_flat_projection_skips_subdivision() {
     for (json, expected) in [
         ("{}", SubdivisionGranularitySetting::none()),
         (r#"{"type": "mercator"}"#, SubdivisionGranularitySetting::none()),
-        (r#"{"type": "org.maplibre.planar"}"#, SubdivisionGranularitySetting::none()),
+        (r#"{"type": "org.maplibre.mlnrs.plugin.planar"}"#, SubdivisionGranularitySetting::none()),
         (r#"{"type": "globe"}"#, SubdivisionGranularitySetting::globe()),
         (r#"{"type": "vertical-perspective"}"#, SubdivisionGranularitySetting::globe()),
         (r#"{"type": ["mercator", "vertical-perspective", 0]}"#, SubdivisionGranularitySetting::globe()),
@@ -139,8 +139,8 @@ fn a_registered_projection_is_its_name() {
     assert_eq!(Some("EPSG:3413"), projection.plain_name());
     projection.set_name("identity").unwrap();
     assert_eq!(Some("identity"), projection.plain_name());
-    projection.set_name("org.maplibre.planar").unwrap();
-    assert_eq!(Some("org.maplibre.planar"), projection.plain_name());
+    projection.set_name("org.maplibre.mlnrs.plugin.planar").unwrap();
+    assert_eq!(Some("org.maplibre.mlnrs.plugin.planar"), projection.plain_name());
     projection.set_name("globe").unwrap();
     assert_eq!(Some("globe"), projection.plain_name());
 
@@ -150,7 +150,10 @@ fn a_registered_projection_is_its_name() {
 
     // Built-in `identity` and dot-namespaced registered projections convert from their name.
     assert_eq!(Some("identity"), convert(r#"{"type": "identity"}"#).unwrap().plain_name());
-    assert_eq!(Some("org.maplibre.planar"), convert(r#"{"type": "org.maplibre.planar"}"#).unwrap().plain_name());
+    assert_eq!(
+        Some("org.maplibre.mlnrs.plugin.planar"),
+        convert(r#"{"type": "org.maplibre.mlnrs.plugin.planar"}"#).unwrap().plain_name()
+    );
 }
 
 #[test]

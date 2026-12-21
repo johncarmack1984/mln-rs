@@ -20,9 +20,9 @@ pub(super) fn is_tool_overlay_layer(layer_id: &str) -> bool {
         || layer_id.starts_with(TOOL_TILE_BOUNDARIES_PREFIX)
 }
 
-/// Applies the developer tool overlays (`org.maplibre.tile-boundaries`, a
-/// faint `org.maplibre.tile-debug-color` tint, and
-/// `org.maplibre.collision-boxes`) on top of the loaded style.
+/// Applies the developer tool overlays (`org.maplibre.mlnrs.plugin.tile-boundaries`, a
+/// faint `org.maplibre.mlnrs.plugin.tile-debug-color` tint, and
+/// `org.maplibre.mlnrs.plugin.collision-boxes`) on top of the loaded style.
 pub fn apply_tool_overlays(map: &mut Map, tools: ToolState) {
     let core = map;
     if !core.style_document_loaded() {

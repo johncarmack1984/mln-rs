@@ -20,7 +20,7 @@
     },
     {
       "id": "embers",
-      "type": "org.maplibre.particle-overlay",
+      "type": "org.maplibre.mlnrs.plugin.particle-overlay",
       "paint": {
         "particle-layer-blend": "plus-lighter",
         "particle-density": 10,
@@ -33,7 +33,7 @@
     },
     {
       "id": "ash",
-      "type": "org.maplibre.particle-overlay",
+      "type": "org.maplibre.mlnrs.plugin.particle-overlay",
       "paint": {
         "particle-layer-blend": "multiply",
         "particle-density": 10,

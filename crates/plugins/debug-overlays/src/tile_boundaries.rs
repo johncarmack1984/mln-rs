@@ -1,4 +1,4 @@
-//! The `org.maplibre.tile-boundaries` layer plugin.
+//! The `org.maplibre.mlnrs.plugin.tile-boundaries` layer plugin.
 
 use std::fmt::Write as _;
 
@@ -13,7 +13,7 @@ use crate::program::create_program;
 use crate::quads::{QuadMeshes, Quads};
 
 /// The style layer type name for [`TileBoundariesPlugin`].
-pub const TILE_BOUNDARIES_LAYER_TYPE: &str = "org.maplibre.tile-boundaries";
+pub const TILE_BOUNDARIES_LAYER_TYPE: &str = "org.maplibre.mlnrs.plugin.tile-boundaries";
 
 const SLOT_COLOR: u32 = 0;
 const SLOT_WIDTH: u32 = 1;
@@ -42,7 +42,7 @@ const LABEL_DOT: f32 = 2.0;
 const LABEL_OFFSET: f32 = 4.0;
 const LABEL_PADDING: f32 = 2.0;
 
-/// Layer plugin for `org.maplibre.tile-boundaries`: a layer of a source of any
+/// Layer plugin for `org.maplibre.mlnrs.plugin.tile-boundaries`: a layer of a source of any
 /// type that draws the edges of the tiles the source renders, and each tile's
 /// id at its top-left corner: `z/x/y`, then the zoom it draws at where that
 /// differs (`z15`), then its world copy where it isn't the first (`w1`).
@@ -57,7 +57,7 @@ pub struct TileBoundariesPlugin {
 }
 
 impl TileBoundariesPlugin {
-    /// Creates an uninitialized `org.maplibre.tile-boundaries` plugin ready to
+    /// Creates an uninitialized `org.maplibre.mlnrs.plugin.tile-boundaries` plugin ready to
     /// register.
     #[must_use]
     pub const fn new() -> Self {

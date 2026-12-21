@@ -1,4 +1,4 @@
-//! WGSL shaders for `org.maplibre.gltf` (WebGPU backend).
+//! WGSL shaders for `org.maplibre.mlnrs.plugin.gltf` (WebGPU backend).
 
 pub(crate) const PRELUDE: &str = r"
 const GLTF_PI: f32 = 3.141592653589793;

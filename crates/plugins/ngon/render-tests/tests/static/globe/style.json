@@ -582,7 +582,7 @@
     },
     {
       "id": "map",
-      "type": "org.maplibre.ngon",
+      "type": "org.maplibre.mlnrs.plugin.ngon",
       "source": "points",
       "paint": {
         "ngon-radius": 9,
@@ -596,7 +596,7 @@
     },
     {
       "id": "viewport",
-      "type": "org.maplibre.ngon",
+      "type": "org.maplibre.mlnrs.plugin.ngon",
       "source": "points",
       "paint": {
         "ngon-radius": 9,

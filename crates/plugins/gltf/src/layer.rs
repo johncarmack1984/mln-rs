@@ -1,4 +1,4 @@
-//! The `org.maplibre.gltf` layer plugin implementation.
+//! The `org.maplibre.mlnrs.plugin.gltf` layer plugin implementation.
 
 use core::mem::offset_of;
 use std::collections::BTreeMap;
@@ -28,7 +28,7 @@ use crate::wire::{
 };
 
 /// The style layer type name for [`GltfPlugin`].
-pub const LAYER_TYPE: &str = "org.maplibre.gltf";
+pub const LAYER_TYPE: &str = "org.maplibre.mlnrs.plugin.gltf";
 
 /// Depth offset for the translucent depth pre-pass fallback (`16` steps of a
 /// 24-bit depth buffer, matching `fill-extrusion`).
@@ -67,7 +67,7 @@ const GLTF_PROPERTIES: &[PropertyDesc<'static>] = &[
     ),
 ];
 
-/// Layer plugin for `org.maplibre.gltf`.
+/// Layer plugin for `org.maplibre.mlnrs.plugin.gltf`.
 ///
 /// Register it on an in-process registry with
 /// `RegistryBuilder::add_layer_plugin(GltfPlugin::new())` or over the C Plugin
@@ -78,7 +78,7 @@ pub struct GltfPlugin {
 }
 
 impl GltfPlugin {
-    /// Creates an uninitialized `org.maplibre.gltf` plugin ready to register.
+    /// Creates an uninitialized `org.maplibre.mlnrs.plugin.gltf` plugin ready to register.
     #[must_use]
     pub const fn new() -> Self {
         Self { programs: None }
@@ -1176,7 +1176,7 @@ mod tests {
             },
             "layers": [{
                 "id": "models",
-                "type": "org.maplibre.gltf",
+                "type": "org.maplibre.mlnrs.plugin.gltf",
                 "source": "pts",
                 "layout": { "model-url": ["get", "url"] },
                 "paint": {
@@ -1196,6 +1196,6 @@ mod tests {
                 }
             }]
         }"##;
-        mln_style::Style::from_json(registry.style(), style_json).expect("valid org.maplibre.gltf style");
+        mln_style::Style::from_json(registry.style(), style_json).expect("valid org.maplibre.mlnrs.plugin.gltf style");
     }
 }

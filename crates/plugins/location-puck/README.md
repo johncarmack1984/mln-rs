@@ -1,6 +1,6 @@
 # mln-rs-location-puck
 
-The `org.maplibre.location-puck` layer type for
+The `org.maplibre.mlnrs.plugin.location-puck` layer type for
 [mln-rs](https://crates.io/crates/mln-rs): a layer without a source that draws a
 device's location at one geographic position, a puck with a border, an arrow and
 a sector for its heading, a circle for its accuracy in meters, and a shadow.
@@ -23,7 +23,7 @@ then adds the layer and sets its paint properties as fixes come in:
 ```json
 {
   "id": "puck",
-  "type": "org.maplibre.location-puck",
+  "type": "org.maplibre.mlnrs.plugin.location-puck",
   "paint": {
     "puck-position": [-122.4194, 37.7749],
     "puck-bearing": 35,

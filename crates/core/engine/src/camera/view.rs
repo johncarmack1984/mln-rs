@@ -368,7 +368,7 @@ impl View {
     /// Whether the active projection represents geographic coordinates with a
     /// meaningful North direction (`true` on Mercator, the globe, and
     /// spherical registered projections; `false` on planar projections such as
-    /// `identity` or `org.maplibre.planar`).
+    /// `identity` or `org.maplibre.mlnrs.plugin.planar`).
     #[must_use]
     pub fn is_geographic(&self) -> bool {
         self.is_globe() || self.params().projection.world().is_geographic()

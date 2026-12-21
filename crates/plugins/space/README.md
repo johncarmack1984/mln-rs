@@ -1,9 +1,10 @@
 # mln-rs-space
 
-Two sourceless layer plugins draw behind the sky. `org.maplibre.starfield` puts
-stars at infinity that turn with the globe. `org.maplibre.backdrop` fills the
-space behind them. The regular `background` layer still colors the map surface.
-Try **Night sky** in the desktop or web demo.
+Two sourceless layer plugins draw behind the sky.
+`org.maplibre.mlnrs.plugin.starfield` puts stars at infinity that turn with the
+globe. `org.maplibre.mlnrs.plugin.backdrop` fills the space behind them. The
+regular `background` layer still colors the map surface. Try **Night sky** in
+the desktop or web demo.
 
 Register both layers with `mln_space::register(&mut builder)?` on the registry
 builder, or pass either `StarfieldPlugin::default()` or
@@ -23,12 +24,12 @@ stars you see.
   "layers": [
     {
       "id": "stars",
-      "type": "org.maplibre.starfield",
+      "type": "org.maplibre.mlnrs.plugin.starfield",
       "paint": { "star-twinkle": 0.2, "star-size-variation": 0.5 }
     },
     {
       "id": "milky-way",
-      "type": "org.maplibre.starfield",
+      "type": "org.maplibre.mlnrs.plugin.starfield",
       "paint": {
         "star-distribution": "band",
         "star-band-pole": [90, 52],
@@ -41,7 +42,7 @@ stars you see.
     },
     {
       "id": "space",
-      "type": "org.maplibre.backdrop",
+      "type": "org.maplibre.mlnrs.plugin.backdrop",
       "paint": { "backdrop-color": "#07091e" }
     },
     {
@@ -75,7 +76,7 @@ For example, these two layers use the demo's style images.
 [
   {
     "id": "milky-way",
-    "type": "org.maplibre.starfield",
+    "type": "org.maplibre.mlnrs.plugin.starfield",
     "paint": {
       "star-density": 20000,
       "star-density-image": "milky-way-density",
@@ -85,7 +86,7 @@ For example, these two layers use the demo's style images.
   },
   {
     "id": "space",
-    "type": "org.maplibre.backdrop",
+    "type": "org.maplibre.mlnrs.plugin.backdrop",
     "paint": {
       "backdrop-image": "milky-way",
       "backdrop-image-opacity": 0.65,
@@ -108,7 +109,7 @@ set **Panorama opacity**, **Milky Way density** and **Twinkle** to zero, choose
 [
   {
     "id": "stars",
-    "type": "org.maplibre.starfield",
+    "type": "org.maplibre.mlnrs.plugin.starfield",
     "paint": {
       "star-density": 800,
       "star-size": 3.6,
@@ -120,7 +121,7 @@ set **Panorama opacity**, **Milky Way density** and **Twinkle** to zero, choose
   },
   {
     "id": "space",
-    "type": "org.maplibre.backdrop",
+    "type": "org.maplibre.mlnrs.plugin.backdrop",
     "paint": {
       "backdrop-color": "#1a4a77",
       "backdrop-gradient": "linear",

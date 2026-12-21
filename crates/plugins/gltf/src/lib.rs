@@ -10,7 +10,7 @@
         clippy::print_stderr,
     )
 )]
-//! The `org.maplibre.gltf` layer plugin for `mln-rs`.
+//! The `org.maplibre.mlnrs.plugin.gltf` layer plugin for `mln-rs`.
 //!
 //! Renders binary glTF 2.0 (`.glb`) 3D models at point features of a geometry
 //! source using `mln_plugin`'s draw resource decoding, GPU instancing, style

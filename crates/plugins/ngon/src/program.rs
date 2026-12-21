@@ -1,4 +1,4 @@
-//! The shader program and uniform block layouts for `org.maplibre.ngon`.
+//! The shader program and uniform block layouts for `org.maplibre.mlnrs.plugin.ngon`.
 
 use core::mem::offset_of;
 

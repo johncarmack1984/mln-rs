@@ -1,4 +1,4 @@
-//! End-to-end validation of `mln_clip` (`org.maplibre.clip`) over the C Plugin
+//! End-to-end validation of `mln_clip` (`org.maplibre.mlnrs.plugin.clip`) over the C Plugin
 //! ABI (`mln_plugin_c`), verifying `StyleView` layer metadata, `TransformPlan`,
 //! `FeatureTransformCx`, `FeatureTransformBuilder`, and `LayerInput::GeometryData`
 //! across the memory-isolated RPC boundary.
@@ -68,10 +68,10 @@ fn clip_plugin_works_across_c_plugin_abi() {
         },
         {
           "id": "clip-layer",
-          "type": "org.maplibre.clip",
+          "type": "org.maplibre.mlnrs.plugin.clip",
           "source": "clip",
-          "org.maplibre:clip-layers": ["buildings-3d"],
-          "org.maplibre:clip-mode": "exclude"
+          "org.maplibre.mlnrs.plugin:clip-layers": ["buildings-3d"],
+          "org.maplibre.mlnrs.plugin:clip-mode": "exclude"
         }
       ]
     }"##;

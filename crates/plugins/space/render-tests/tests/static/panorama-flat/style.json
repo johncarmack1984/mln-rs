@@ -24,7 +24,7 @@
   "layers": [
     {
       "id": "space",
-      "type": "org.maplibre.backdrop",
+      "type": "org.maplibre.mlnrs.plugin.backdrop",
       "paint": {
         "backdrop-image": "sky",
         "backdrop-center": [38, 77],

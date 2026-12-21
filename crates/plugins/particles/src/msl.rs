@@ -1,4 +1,4 @@
-//! Metal Shading Language shaders for `org.maplibre.particle-overlay`.
+//! Metal Shading Language shaders for `org.maplibre.mlnrs.plugin.particle-overlay`.
 
 pub(crate) const VERTEX: &str = r"
 constant float TAU = 6.2831853;

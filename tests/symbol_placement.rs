@@ -132,7 +132,7 @@ fn a_fully_hidden_layer_can_reappear() {
 /// groups change.
 #[test]
 fn layers_collide_where_they_share_a_collision_group() {
-    const GROUPS: &str = "org.maplibre:symbol-collision-groups";
+    const GROUPS: &str = "org.maplibre.mlnrs:symbol-collision-groups";
     let mut map = colliding_icons(256, 0.0);
     let pins = json!({
         "id": "pins",
@@ -165,7 +165,7 @@ fn layers_collide_where_they_share_a_collision_group() {
 /// its own groups.
 #[test]
 fn layers_alike_but_for_their_collision_groups_place_apart() {
-    const GROUPS: &str = "org.maplibre:symbol-collision-groups";
+    const GROUPS: &str = "org.maplibre.mlnrs:symbol-collision-groups";
     let mut map = colliding_icons(1, 0.0);
     let layer = |id: &str, groups: &[&str]| {
         json!({"id": id, "type": "symbol", "source": "points", "layout": {"icon-image": "marker", GROUPS: groups}})

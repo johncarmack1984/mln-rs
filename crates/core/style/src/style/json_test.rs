@@ -97,9 +97,9 @@ fn roof_orientation_requires_opt_in_for_literals_and_feature_values() {
 
 #[test]
 fn collision_groups_are_skipped_on_load_and_refused_on_edit_by_default() {
-    const GROUPS: &str = "org.maplibre:symbol-collision-groups";
+    const GROUPS: &str = "org.maplibre.mlnrs:symbol-collision-groups";
     let layer = r#"{"id":"labels","type":"symbol","source":"points","layout":{
-        "org.maplibre:symbol-collision-groups":["pins"],"text-size":12}}"#;
+        "org.maplibre.mlnrs:symbol-collision-groups":["pins"],"text-size":12}}"#;
     let mut style = Style::new(StyleRegistry::with_builtins());
     style.load_json(&format!(r#"{{"version":8,"sources":{{"points":{EMPTY_GEOJSON_SOURCE}}},"layers":[{layer}]}}"#));
     assert_eq!(property(&style, "labels", "text-size").as_deref(), Some("12.0"));
@@ -122,7 +122,7 @@ fn collision_groups_are_skipped_on_load_and_refused_on_edit_by_default() {
 /// a property of is that property, not a member of the layer.
 #[test]
 fn a_layer_types_namespaced_property_is_not_a_member() {
-    const GROUPS: &str = "org.maplibre:symbol-collision-groups";
+    const GROUPS: &str = "org.maplibre.mlnrs:symbol-collision-groups";
     let mut style = Style::new(StyleRegistry::experimental_builtins());
     style.load_json(r#"{"version":8,"sources":{},"layers":[]}"#);
     style.add_source_json("points", EMPTY_GEOJSON_SOURCE);

@@ -13,9 +13,10 @@ pub struct Target {
     pub max_scale: Option<f32>,
 }
 
-pub static DESTINATION: Member<Arc<str>> = Member::layer("org.maplibre:destination-target", |value, _| name(value));
+pub static DESTINATION: Member<Arc<str>> =
+    Member::layer("org.maplibre.mlnrs:destination-target", |value, _| name(value));
 
-pub static TARGETS: Member<Vec<Target>> = Member::root("org.maplibre:targets", |value, _| {
+pub static TARGETS: Member<Vec<Target>> = Member::root("org.maplibre.mlnrs:targets", |value, _| {
     if !value.is_array() {
         return Err(Error::new("expected an array of targets"));
     }
@@ -81,7 +82,7 @@ mod tests {
     use crate::error::ErrorKind;
     use crate::{Style, StyleRegistry};
 
-    const STYLE: &str = r#"{"version":8,"sources":{},"org.maplibre:targets":[{"id":"t","max-scale":0.5,"precision":"high"}],"layers":[{"id":"bg","type":"background","org.maplibre:destination-target":"t"}]}"#;
+    const STYLE: &str = r#"{"version":8,"sources":{},"org.maplibre.mlnrs:targets":[{"id":"t","max-scale":0.5,"precision":"high"}],"layers":[{"id":"bg","type":"background","org.maplibre.mlnrs:destination-target":"t"}]}"#;
 
     #[test]
     fn targets_require_the_host_to_opt_in() {

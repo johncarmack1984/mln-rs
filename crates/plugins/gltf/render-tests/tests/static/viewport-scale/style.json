@@ -61,7 +61,7 @@
     },
     {
       "id": "pucks",
-      "type": "org.maplibre.gltf",
+      "type": "org.maplibre.mlnrs.plugin.gltf",
       "source": "pucks",
       "layout": {
         "model-url": "local://models/arrow.glb"

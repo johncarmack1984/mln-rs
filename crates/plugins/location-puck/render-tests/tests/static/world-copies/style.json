@@ -19,7 +19,7 @@
     },
     {
       "id": "puck",
-      "type": "org.maplibre.location-puck",
+      "type": "org.maplibre.mlnrs.plugin.location-puck",
       "paint": {
         "puck-position": [150, 20],
         "puck-bearing": 270,

@@ -48,8 +48,8 @@ independent of this setting.
 With the default registry, loading a style warns and skips experimental
 properties. Adding a layer or setting a property explicitly returns an error.
 
-- `org.maplibre:symbol-collision-groups` in a symbol layer's layout lists the
-  groups it belongs to. Symbols collide with those in any group they share.
+- `org.maplibre.mlnrs:symbol-collision-groups` in a symbol layer's layout lists
+  the groups it belongs to. Symbols collide with those in any group they share.
   Omitting the property uses the default group. An empty list disables
   collisions.
 - `fill-extrusion-roof-direction` also accepts `"along"` or `"across"`,
@@ -58,7 +58,7 @@ properties. Adding a layer or setting a property explicitly returns an error.
   rectangle. Omitting the direction lets each wing of a gabled or gambrel roof
   have its own ridge. A number still gives the downhill bearing in degrees
   clockwise from north.
-- `org.maplibre:targets` at the style root declares shared render targets. A
-  layer's `org.maplibre:destination-target` names the target it draws into.
-  Plugins can read these targets, as in the
+- `org.maplibre.mlnrs:targets` at the style root declares shared render targets.
+  A layer's `org.maplibre.mlnrs:destination-target` names the target it draws
+  into. Plugins can read these targets, as in the
   [image processing example](crates/plugins/image-process/README.md).

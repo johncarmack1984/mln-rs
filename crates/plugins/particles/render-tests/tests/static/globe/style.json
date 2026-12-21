@@ -47,7 +47,7 @@
     },
     {
       "id": "particles",
-      "type": "org.maplibre.particle-overlay",
+      "type": "org.maplibre.mlnrs.plugin.particle-overlay",
       "paint": {
         "particle-density": 12,
         "particle-direction": 15,

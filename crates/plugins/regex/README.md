@@ -3,11 +3,11 @@
 Regular expression style expression plugins for
 [mln-rs](https://crates.io/crates/mln-rs), written solely against `mln_plugin`:
 
-- `org.maplibre.regex-match`:
-  `["org.maplibre.regex-match", text, pattern] -> boolean` tests whether a
-  regular expression matches anywhere in `text`.
-- `org.maplibre.regex-replace`:
-  `["org.maplibre.regex-replace", text, pattern, replacement] -> string`
+- `org.maplibre.mlnrs.plugin.regex-match`:
+  `["org.maplibre.mlnrs.plugin.regex-match", text, pattern] -> boolean` tests
+  whether a regular expression matches anywhere in `text`.
+- `org.maplibre.mlnrs.plugin.regex-replace`:
+  `["org.maplibre.mlnrs.plugin.regex-replace", text, pattern, replacement] -> string`
   replaces all regex matches in `text` (supports `$1` capture groups).
 
 Both plugins can share a bounded [`RegexCache`] so compiled regular expressions

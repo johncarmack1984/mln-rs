@@ -72,7 +72,7 @@ impl LayerPlugin for StarfieldPlugin {
         LayerDesc {
             properties: PAINT,
             reads_style_images: true,
-            ..LayerDesc::new("org.maplibre.starfield", LayerInput::Frame)
+            ..LayerDesc::new("org.maplibre.mlnrs.plugin.starfield", LayerInput::Frame)
         }
     }
 

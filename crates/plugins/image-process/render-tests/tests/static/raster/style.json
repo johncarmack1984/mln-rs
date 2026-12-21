@@ -6,7 +6,7 @@
       "height": 96
     }
   },
-  "org.maplibre:targets": [
+  "org.maplibre.mlnrs:targets": [
     {
       "id": "imagery"
     },
@@ -54,7 +54,7 @@
       "id": "imagery",
       "type": "raster",
       "source": "gradient",
-      "org.maplibre:destination-target": "imagery",
+      "org.maplibre.mlnrs:destination-target": "imagery",
       "paint": {
         "raster-fade-duration": 0
       }
@@ -63,7 +63,7 @@
       "id": "window",
       "type": "fill",
       "source": "window",
-      "org.maplibre:destination-target": "mask",
+      "org.maplibre.mlnrs:destination-target": "mask",
       "paint": {
         "fill-color": "#000000",
         "fill-antialias": false
@@ -71,9 +71,9 @@
     },
     {
       "id": "process",
-      "type": "org.maplibre.image-process",
-      "org.maplibre:source-target": "imagery",
-      "org.maplibre:operations": [
+      "type": "org.maplibre.mlnrs.plugin.image-process",
+      "org.maplibre.mlnrs.plugin:source-target": "imagery",
+      "org.maplibre.mlnrs.plugin:operations": [
         {
           "type": "combine",
           "target": "mask",

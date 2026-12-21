@@ -1,5 +1,5 @@
-# The `org.maplibre.clip` feature-transform plugin and its style members
-# (`org.maplibre:clip-layers`, `org.maplibre:clip-mode`).
+# The `org.maplibre.mlnrs.plugin.clip` feature-transform plugin and its style members
+# (`org.maplibre.mlnrs.plugin:clip-layers`, `org.maplibre.mlnrs.plugin:clip-mode`).
 [package]
 name = "mln-rs-clip"
 version.workspace = true

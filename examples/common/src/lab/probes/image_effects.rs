@@ -95,7 +95,7 @@ impl ImageEffectsProbe {
             layer.insert("layout".to_owned(), json!({ "line-cap": "round", "line-join": "round" }));
             layer.insert("paint".to_owned(), Value::Object(paint));
             if let Some(target) = dest {
-                layer.insert("org.maplibre:destination-target".to_owned(), json!(target));
+                layer.insert("org.maplibre.mlnrs:destination-target".to_owned(), json!(target));
             }
             Value::Object(layer)
         };
@@ -121,24 +121,24 @@ impl ImageEffectsProbe {
                 "type": "fill",
                 "source": "openmaptiles",
                 "source-layer": "water",
-                "org.maplibre:destination-target": "water",
+                "org.maplibre.mlnrs:destination-target": "water",
                 "paint": { "fill-color": "#ffffff", "fill-antialias": false }
             }),
             json!({
                 "id": "water-shrunk",
                 "type": LAYER_TYPE,
-                "org.maplibre:source-target": "water",
-                "org.maplibre:destination-target": "water-in",
-                "org.maplibre:operations": [
+                "org.maplibre.mlnrs.plugin:source-target": "water",
+                "org.maplibre.mlnrs:destination-target": "water-in",
+                "org.maplibre.mlnrs.plugin:operations": [
                     { "type": "erode", "size": ["interpolate", ["linear"], ["zoom"], 10, 1.0, 16, 2.0] }
                 ]
             }),
             json!({
                 "id": "coastline",
                 "type": LAYER_TYPE,
-                "org.maplibre:source-target": "water",
-                "org.maplibre:destination-target": "coast",
-                "org.maplibre:operations": [
+                "org.maplibre.mlnrs.plugin:source-target": "water",
+                "org.maplibre.mlnrs:destination-target": "coast",
+                "org.maplibre.mlnrs.plugin:operations": [
                     { "type": "dilate", "size": ["interpolate", ["linear"], ["zoom"], 10, 1.0, 16, 2.0] },
                     { "type": "combine", "target": "water-in", "mode": "subtract" }
                 ]
@@ -146,8 +146,8 @@ impl ImageEffectsProbe {
             json!({
                 "id": "coast-bloom",
                 "type": LAYER_TYPE,
-                "org.maplibre:source-target": "coast",
-                "org.maplibre:operations": [
+                "org.maplibre.mlnrs.plugin:source-target": "coast",
+                "org.maplibre.mlnrs.plugin:operations": [
                     { "type": "blur", "size": ["interpolate", ["linear"], ["zoom"], 10, coast_lo, 16, coast_hi] },
                     { "type": "color", "color": "#00c8ff" },
                     { "type": "opacity", "value": 0.9 }
@@ -156,8 +156,8 @@ impl ImageEffectsProbe {
             json!({
                 "id": "coast-rim",
                 "type": LAYER_TYPE,
-                "org.maplibre:source-target": "coast",
-                "org.maplibre:operations": [
+                "org.maplibre.mlnrs.plugin:source-target": "coast",
+                "org.maplibre.mlnrs.plugin:operations": [
                     { "type": "color", "color": "#9ff8ff" },
                     { "type": "opacity", "value": 0.95 }
                 ]
@@ -182,17 +182,17 @@ impl ImageEffectsProbe {
                     "type": "fill",
                     "source": "openmaptiles",
                     "source-layer": "building",
-                    "org.maplibre:destination-target": "blocks",
+                    "org.maplibre.mlnrs:destination-target": "blocks",
                     "minzoom": 13.5,
                     "paint": { "fill-color": "#ffffff", "fill-antialias": false }
                 }),
                 json!({
                     "id": "block-edges",
                     "type": LAYER_TYPE,
-                    "org.maplibre:source-target": "blocks",
-                    "org.maplibre:destination-target": "outlines",
+                    "org.maplibre.mlnrs.plugin:source-target": "blocks",
+                    "org.maplibre.mlnrs:destination-target": "outlines",
                     "minzoom": 13.5,
-                    "org.maplibre:operations": [
+                    "org.maplibre.mlnrs.plugin:operations": [
                         { "type": "convolve", "kernel": [-1, -1, -1, -1, 8, -1, -1, -1, -1] },
                         { "type": "luminance" },
                         {
@@ -208,9 +208,9 @@ impl ImageEffectsProbe {
                 json!({
                     "id": "block-glow",
                     "type": LAYER_TYPE,
-                    "org.maplibre:source-target": "outlines",
+                    "org.maplibre.mlnrs.plugin:source-target": "outlines",
                     "minzoom": 13.5,
-                    "org.maplibre:operations": [
+                    "org.maplibre.mlnrs.plugin:operations": [
                         { "type": "blur", "size": 2.6 },
                         { "type": "opacity", "value": ["interpolate", ["linear"], ["zoom"], 13.5, 0.0, 14.5, 0.48, 17, 0.72] }
                     ]
@@ -218,9 +218,9 @@ impl ImageEffectsProbe {
                 json!({
                     "id": "block-lines",
                     "type": LAYER_TYPE,
-                    "org.maplibre:source-target": "outlines",
+                    "org.maplibre.mlnrs.plugin:source-target": "outlines",
                     "minzoom": 13.5,
-                    "org.maplibre:operations": [
+                    "org.maplibre.mlnrs.plugin:operations": [
                         { "type": "opacity", "value": ["interpolate", ["linear"], ["zoom"], 13.5, 0.0, 14.5, 0.34, 17, 0.55] }
                     ]
                 }),
@@ -271,8 +271,8 @@ impl ImageEffectsProbe {
             json!({
                 "id": "glow-wide",
                 "type": LAYER_TYPE,
-                "org.maplibre:source-target": "lights",
-                "org.maplibre:operations": [
+                "org.maplibre.mlnrs.plugin:source-target": "lights",
+                "org.maplibre.mlnrs.plugin:operations": [
                     { "type": "blur", "size": ["interpolate", ["linear"], ["zoom"], 10, wide_lo, 16, wide_hi] },
                     { "type": "opacity", "value": 0.9 }
                 ]
@@ -280,16 +280,16 @@ impl ImageEffectsProbe {
             json!({
                 "id": "glow-tight",
                 "type": LAYER_TYPE,
-                "org.maplibre:source-target": "lights",
-                "org.maplibre:operations": [
+                "org.maplibre.mlnrs.plugin:source-target": "lights",
+                "org.maplibre.mlnrs.plugin:operations": [
                     { "type": "blur", "size": ["interpolate", ["linear"], ["zoom"], 10, tight_lo, 16, tight_hi] }
                 ]
             }),
             json!({
                 "id": "lights-sharp",
                 "type": LAYER_TYPE,
-                "org.maplibre:source-target": "lights",
-                "org.maplibre:operations": []
+                "org.maplibre.mlnrs.plugin:source-target": "lights",
+                "org.maplibre.mlnrs.plugin:operations": []
             }),
             // White-hot incandescent cores drawn directly at full device resolution.
             road_layer("core-primary", &["primary", "trunk"], 8.0, "#ffe8f6", 8.0, 0.25, 0.9, 5.6, None, Some(0.92)),
@@ -349,7 +349,7 @@ impl ImageEffectsProbe {
                 json!({
                     "id": "scanlines",
                     "type": LAYER_TYPE,
-                    "org.maplibre:operations": [
+                    "org.maplibre.mlnrs.plugin:operations": [
                         { "type": "gradient", "kind": "linear", "angle": 0 },
                         { "type": "bands", "count": 240, "width": 0.42 },
                         { "type": "color", "color": "#000000" },
@@ -360,7 +360,7 @@ impl ImageEffectsProbe {
                 json!({
                     "id": "vignette",
                     "type": LAYER_TYPE,
-                    "org.maplibre:operations": [
+                    "org.maplibre.mlnrs.plugin:operations": [
                         { "type": "gradient", "kind": "radial" },
                         {
                             "type": "ramp",
@@ -430,7 +430,7 @@ impl ImageEffectsProbe {
                 "horizon-fog-blend": 0.6,
                 "sky-horizon-blend": 0.6
             },
-            "org.maplibre:targets": targets,
+            "org.maplibre.mlnrs:targets": targets,
             "sources": {
                 "openmaptiles": { "type": "vector", "url": OPENFREEMAP_TILES },
                 "marker": {
@@ -461,7 +461,7 @@ impl ImageEffectsProbe {
                 "type": "line",
                 "source": "openmaptiles",
                 "source-layer": "transportation",
-                "org.maplibre:destination-target": "roads",
+                "org.maplibre.mlnrs:destination-target": "roads",
                 "filter": ["all", ["==", ["geometry-type"], "LineString"], ["in", ["get", "class"], ["literal", classes]]],
                 "minzoom": minzoom,
                 "layout": { "line-cap": "butt", "line-join": "round" },
@@ -570,9 +570,9 @@ impl ImageEffectsProbe {
             json!({
                 "id": "streets-reserve",
                 "type": LAYER_TYPE,
-                "org.maplibre:source-target": "roads",
-                "org.maplibre:destination-target": "reserve",
-                "org.maplibre:operations": [
+                "org.maplibre.mlnrs.plugin:source-target": "roads",
+                "org.maplibre.mlnrs:destination-target": "reserve",
+                "org.maplibre.mlnrs.plugin:operations": [
                     { "type": "dilate", "size": 1.2 },
                     { "type": "blur", "size": ["interpolate", ["linear"], ["zoom"], 12, 1.8 * soften, 16, 3.0 * soften] },
                     { "type": "noise", "size": 72, "amount": 0.19, "anchor": "adaptive" },
@@ -587,7 +587,7 @@ impl ImageEffectsProbe {
                 "type": "fill",
                 "source": "openmaptiles",
                 "source-layer": "water",
-                "org.maplibre:destination-target": "water-raw",
+                "org.maplibre.mlnrs:destination-target": "water-raw",
                 "paint": { "fill-color": "#ffffff", "fill-antialias": false }
             }),
             json!({
@@ -595,7 +595,7 @@ impl ImageEffectsProbe {
                 "type": "line",
                 "source": "openmaptiles",
                 "source-layer": "waterway",
-                "org.maplibre:destination-target": "water-raw",
+                "org.maplibre.mlnrs:destination-target": "water-raw",
                 "filter": ["all", ["in", ["get", "class"], ["literal", ["river", "canal"]]], ["!=", ["get", "brunnel"], "tunnel"]],
                 "layout": { "line-cap": "round", "line-join": "round" },
                 "paint": {
@@ -606,9 +606,9 @@ impl ImageEffectsProbe {
             json!({
                 "id": "water-mask",
                 "type": LAYER_TYPE,
-                "org.maplibre:source-target": "water-raw",
-                "org.maplibre:destination-target": "water",
-                "org.maplibre:operations": [
+                "org.maplibre.mlnrs.plugin:source-target": "water-raw",
+                "org.maplibre.mlnrs:destination-target": "water",
+                "org.maplibre.mlnrs.plugin:operations": [
                     { "type": "blur", "size": ["interpolate", ["linear"], ["zoom"], 12, 2.4 * soften, 14, 3.2 * soften, 16, 4.6 * soften] },
                     { "type": "noise", "size": 58, "amount": 0.16, "anchor": "adaptive" },
                     { "type": "noise", "size": 14, "amount": 0.09, "anchor": "adaptive" },
@@ -619,9 +619,9 @@ impl ImageEffectsProbe {
             json!({
                 "id": "water-blur-mask",
                 "type": LAYER_TYPE,
-                "org.maplibre:source-target": "water",
-                "org.maplibre:destination-target": "water-blur",
-                "org.maplibre:operations": [
+                "org.maplibre.mlnrs.plugin:source-target": "water",
+                "org.maplibre.mlnrs:destination-target": "water-blur",
+                "org.maplibre.mlnrs.plugin:operations": [
                     { "type": "blur", "size": ["interpolate", ["linear"], ["zoom"], 12, 5.0 * soften, 16, 10.0 * soften] }
                 ]
             }),
@@ -631,7 +631,7 @@ impl ImageEffectsProbe {
                 "type": "fill",
                 "source": "openmaptiles",
                 "source-layer": "park",
-                "org.maplibre:destination-target": "green-raw",
+                "org.maplibre.mlnrs:destination-target": "green-raw",
                 "paint": { "fill-color": "#ffffff", "fill-antialias": false }
             }),
             json!({
@@ -639,7 +639,7 @@ impl ImageEffectsProbe {
                 "type": "fill",
                 "source": "openmaptiles",
                 "source-layer": "landcover",
-                "org.maplibre:destination-target": "green-raw",
+                "org.maplibre.mlnrs:destination-target": "green-raw",
                 "filter": ["in", ["get", "class"], ["literal", ["wood", "grass", "farmland"]]],
                 "paint": { "fill-color": "#ffffff", "fill-antialias": false }
             }),
@@ -648,16 +648,16 @@ impl ImageEffectsProbe {
                 "type": "fill",
                 "source": "openmaptiles",
                 "source-layer": "landuse",
-                "org.maplibre:destination-target": "green-raw",
+                "org.maplibre.mlnrs:destination-target": "green-raw",
                 "filter": ["in", ["get", "class"], ["literal", ["cemetery", "stadium", "park", "recreation_ground"]]],
                 "paint": { "fill-color": "#ffffff", "fill-antialias": false }
             }),
             json!({
                 "id": "green-mask",
                 "type": LAYER_TYPE,
-                "org.maplibre:source-target": "green-raw",
-                "org.maplibre:destination-target": "green",
-                "org.maplibre:operations": [
+                "org.maplibre.mlnrs.plugin:source-target": "green-raw",
+                "org.maplibre.mlnrs:destination-target": "green",
+                "org.maplibre.mlnrs.plugin:operations": [
                     { "type": "blur", "size": ["interpolate", ["linear"], ["zoom"], 12, 2.8 * soften, 14, 3.6 * soften, 16, 5.0 * soften] },
                     { "type": "noise", "size": 58, "amount": 0.16, "anchor": "adaptive" },
                     { "type": "noise", "size": 14, "amount": 0.09, "anchor": "adaptive" },
@@ -673,7 +673,7 @@ impl ImageEffectsProbe {
                 "type": "fill",
                 "source": "openmaptiles",
                 "source-layer": "building",
-                "org.maplibre:destination-target": "blocks",
+                "org.maplibre.mlnrs:destination-target": "blocks",
                 "minzoom": 13,
                 "paint": {
                     "fill-color": "#000000",
@@ -696,7 +696,7 @@ impl ImageEffectsProbe {
             json!({
                 "id": "land-wash",
                 "type": LAYER_TYPE,
-                "org.maplibre:operations": [
+                "org.maplibre.mlnrs.plugin:operations": [
                     { "type": "gradient", "kind": "linear", "length": 1_000_000_000.0 },
                     { "type": "noise", "size": 560, "amount": 0.45, "anchor": "adaptive" },
                     { "type": "noise", "size": 140, "amount": 0.25, "anchor": "adaptive" },
@@ -721,8 +721,8 @@ impl ImageEffectsProbe {
             json!({
                 "id": "parks-bleed",
                 "type": LAYER_TYPE,
-                "org.maplibre:source-target": "green",
-                "org.maplibre:operations": [
+                "org.maplibre.mlnrs.plugin:source-target": "green",
+                "org.maplibre.mlnrs.plugin:operations": [
                     { "type": "blur", "size": ["interpolate", ["linear"], ["zoom"], 12, 4.0 * soften, 16, 7.0 * soften] },
                     { "type": "noise", "size": 38, "amount": 0.14, "anchor": "adaptive" },
                     {
@@ -758,9 +758,9 @@ impl ImageEffectsProbe {
                 json!({
                     "id": "glaze-warm",
                     "type": LAYER_TYPE,
-                    "org.maplibre:source-target": "blocks",
+                    "org.maplibre.mlnrs.plugin:source-target": "blocks",
                     "minzoom": 13,
-                    "org.maplibre:operations": [
+                    "org.maplibre.mlnrs.plugin:operations": [
                         { "type": "offset", "translate": ["interpolate", ["linear"], ["zoom"], 13, ["literal", [1.0, 0.7]], 16, ["literal", [1.6, 1.1]]] },
                         { "type": "color", "color": "#8a5040" },
                         { "type": "opacity", "value": glaze_opacity(0.16, 0.34, 0.36) },
@@ -770,9 +770,9 @@ impl ImageEffectsProbe {
                 json!({
                     "id": "glaze-cool",
                     "type": LAYER_TYPE,
-                    "org.maplibre:source-target": "blocks",
+                    "org.maplibre.mlnrs.plugin:source-target": "blocks",
                     "minzoom": 13,
-                    "org.maplibre:operations": [
+                    "org.maplibre.mlnrs.plugin:operations": [
                         { "type": "blur", "size": ["interpolate", ["linear"], ["zoom"], 13, 0.8, 16, 1.3] },
                         { "type": "offset", "translate": ["interpolate", ["linear"], ["zoom"], 13, ["literal", [-1.2, -1.5]], 16, ["literal", [-2.0, -2.4]]] },
                         { "type": "color", "color": "#7a6478" },
@@ -784,8 +784,8 @@ impl ImageEffectsProbe {
                 json!({
                     "id": "land-dried-edge",
                     "type": LAYER_TYPE,
-                    "org.maplibre:source-target": "reserve",
-                    "org.maplibre:operations": [
+                    "org.maplibre.mlnrs.plugin:source-target": "reserve",
+                    "org.maplibre.mlnrs.plugin:operations": [
                         { "type": "invert" },
                         { "type": "high-pass", "size": ["interpolate", ["linear"], ["zoom"], 12, 2.2, 16, 3.4] },
                         { "type": "noise", "size": 24, "amount": 0.16, "anchor": "adaptive" },
@@ -808,8 +808,8 @@ impl ImageEffectsProbe {
             json!({
                 "id": "water-wash",
                 "type": LAYER_TYPE,
-                "org.maplibre:source-target": "water-blur",
-                "org.maplibre:operations": [
+                "org.maplibre.mlnrs.plugin:source-target": "water-blur",
+                "org.maplibre.mlnrs.plugin:operations": [
                     { "type": "noise", "size": 80, "amount": 0.06, "anchor": "adaptive" },
                     {
                         "type": "ramp",
@@ -825,8 +825,8 @@ impl ImageEffectsProbe {
             json!({
                 "id": "green-wash",
                 "type": LAYER_TYPE,
-                "org.maplibre:source-target": "green",
-                "org.maplibre:operations": [
+                "org.maplibre.mlnrs.plugin:source-target": "green",
+                "org.maplibre.mlnrs.plugin:operations": [
                     { "type": "opacity", "value": 0.74 },
                     { "type": "noise", "size": 170, "amount": 0.42, "anchor": "adaptive" },
                     { "type": "noise", "size": 42, "amount": 0.20, "anchor": "adaptive" },
@@ -846,8 +846,8 @@ impl ImageEffectsProbe {
             json!({
                 "id": "water-bank",
                 "type": LAYER_TYPE,
-                "org.maplibre:source-target": "water",
-                "org.maplibre:operations": [
+                "org.maplibre.mlnrs.plugin:source-target": "water",
+                "org.maplibre.mlnrs.plugin:operations": [
                     { "type": "high-pass", "size": ["interpolate", ["linear"], ["zoom"], 12, 1.5, 16, 2.4] },
                     { "type": "noise", "size": 20, "amount": 0.12, "anchor": "adaptive" },
                     {
@@ -869,8 +869,8 @@ impl ImageEffectsProbe {
                 json!({
                     "id": "water-tides",
                     "type": LAYER_TYPE,
-                    "org.maplibre:source-target": "water-blur",
-                    "org.maplibre:operations": [
+                    "org.maplibre.mlnrs.plugin:source-target": "water-blur",
+                    "org.maplibre.mlnrs.plugin:operations": [
                         { "type": "noise", "size": 40, "amount": 0.06, "anchor": "adaptive" },
                         { "type": "opacity", "value": 0.93 },
                         { "type": "bands", "count": 3, "width": 0.035 },
@@ -883,7 +883,7 @@ impl ImageEffectsProbe {
                 json!({
                     "id": "paper-tooth",
                     "type": LAYER_TYPE,
-                    "org.maplibre:operations": [
+                    "org.maplibre.mlnrs.plugin:operations": [
                         { "type": "gradient", "kind": "linear", "length": 1_000_000_000.0 },
                         { "type": "noise", "size": 4, "amount": 0.42, "anchor": "viewport" },
                         { "type": "noise", "size": 14, "amount": 0.18, "anchor": "viewport" },
@@ -901,7 +901,7 @@ impl ImageEffectsProbe {
                 json!({
                     "id": "paper-rim",
                     "type": LAYER_TYPE,
-                    "org.maplibre:operations": [
+                    "org.maplibre.mlnrs.plugin:operations": [
                         { "type": "gradient", "kind": "radial" },
                         { "type": "noise", "size": 180, "amount": 0.14, "anchor": "viewport" },
                         {
@@ -922,7 +922,7 @@ impl ImageEffectsProbe {
             json!({
                 "id": "horizon-dissolve",
                 "type": LAYER_TYPE,
-                "org.maplibre:operations": [
+                "org.maplibre.mlnrs.plugin:operations": [
                     { "type": "gradient", "kind": "linear", "angle": 0 },
                     {
                         "type": "ramp",
@@ -1046,7 +1046,7 @@ impl ImageEffectsProbe {
                 "horizon-fog-blend": 0.8,
                 "sky-horizon-blend": 0.8
             },
-            "org.maplibre:targets": targets,
+            "org.maplibre.mlnrs:targets": targets,
             "sources": {
                 "openmaptiles": { "type": "vector", "url": OPENFREEMAP_TILES }
             },

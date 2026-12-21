@@ -146,7 +146,7 @@ impl<'a> StyleView<'a> {
     }
 
     /// Returns the style layer type name of the layer at `index` (e.g.
-    /// `"fill-extrusion"`, `"org.maplibre.clip"`), if in range.
+    /// `"fill-extrusion"`, `"org.maplibre.mlnrs.plugin.clip"`), if in range.
     #[must_use]
     pub fn layer_type(&self, index: usize) -> Option<&str> {
         self.backend.layer_type(index)

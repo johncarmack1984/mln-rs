@@ -161,7 +161,7 @@
     },
     {
       "id": "map-map",
-      "type": "org.maplibre.ngon",
+      "type": "org.maplibre.mlnrs.plugin.ngon",
       "source": "points",
       "paint": {
         "ngon-radius": 14,
@@ -176,7 +176,7 @@
     },
     {
       "id": "map-viewport",
-      "type": "org.maplibre.ngon",
+      "type": "org.maplibre.mlnrs.plugin.ngon",
       "source": "points",
       "paint": {
         "ngon-radius": 14,
@@ -191,7 +191,7 @@
     },
     {
       "id": "viewport-map",
-      "type": "org.maplibre.ngon",
+      "type": "org.maplibre.mlnrs.plugin.ngon",
       "source": "points",
       "paint": {
         "ngon-radius": 14,
@@ -206,7 +206,7 @@
     },
     {
       "id": "viewport-viewport",
-      "type": "org.maplibre.ngon",
+      "type": "org.maplibre.mlnrs.plugin.ngon",
       "source": "points",
       "paint": {
         "ngon-radius": 14,

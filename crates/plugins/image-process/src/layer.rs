@@ -1,4 +1,4 @@
-//! The `org.maplibre.image-process` layer plugin implementation.
+//! The `org.maplibre.mlnrs.plugin.image-process` layer plugin implementation.
 
 use std::sync::Arc;
 
@@ -15,7 +15,7 @@ use crate::plan::{EvaluatedGradient, EvaluatedOperation, FrameParams, OriginalIn
 use crate::program::create_program;
 
 /// The style layer type name for [`ImageProcessPlugin`].
-pub const LAYER_TYPE: &str = "org.maplibre.image-process";
+pub const LAYER_TYPE: &str = "org.maplibre.mlnrs.plugin.image-process";
 
 /// Scratch passes draw into depthless offscreen targets; the final pass draws
 /// onto the map or a shared target at the layer's depth so opaque layers above
@@ -28,14 +28,14 @@ const MAIN_DRAW: DrawOptions = DrawOptions {
     clip: false,
 };
 
-/// Layer plugin for `org.maplibre.image-process`.
+/// Layer plugin for `org.maplibre.mlnrs.plugin.image-process`.
 #[derive(Debug, Default)]
 pub struct ImageProcessPlugin {
     program: Option<(Program, PassInputs<TextureSlot>)>,
 }
 
 impl ImageProcessPlugin {
-    /// Creates an uninitialized `org.maplibre.image-process` plugin ready to
+    /// Creates an uninitialized `org.maplibre.mlnrs.plugin.image-process` plugin ready to
     /// register.
     #[must_use]
     pub const fn new() -> Self {
@@ -219,7 +219,7 @@ impl LayerInstance for ImageProcessInstance {
     }
 
     /// Draws each pass but the last into a scratch target, from the source
-    /// target (or solid white when `org.maplibre:source-target` is omitted and
+    /// target (or solid white when `org.maplibre.mlnrs.plugin:source-target` is omitted and
     /// the first operation is `gradient`) or the pass before, and the last in
     /// the layer's place. A layer without a source target whose first
     /// operation is not `gradient`, or that reads a target the frame doesn't
@@ -355,13 +355,13 @@ impl LayerInstance for ImageProcessInstance {
 
 impl ImageProcessInstance {
     /// Whether the layer has an input to draw from: either a declared
-    /// `org.maplibre:source-target` or a pipeline starting with `gradient`.
+    /// `org.maplibre.mlnrs.plugin:source-target` or a pipeline starting with `gradient`.
     fn has_input(&self) -> bool {
         self.source.is_some() || matches!(self.operations.first(), Some(EvaluatedOperation::Gradient { .. }))
     }
 
     /// Returns a cached 1×1 opaque white texture used as the initial input when
-    /// `org.maplibre:source-target` is omitted for a standalone `gradient`.
+    /// `org.maplibre.mlnrs.plugin:source-target` is omitted for a standalone `gradient`.
     fn ensure_white(&mut self, res: &mut Resources<'_>) -> Result<Texture> {
         if let Some(tex) = &self.white {
             return Ok(tex.clone());

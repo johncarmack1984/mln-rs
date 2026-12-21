@@ -68,7 +68,7 @@
     },
     {
       "id": "gltf-material-colors",
-      "type": "org.maplibre.gltf",
+      "type": "org.maplibre.mlnrs.plugin.gltf",
       "source": "models",
       "layout": {
         "model-url": "local://models/named-box.glb"

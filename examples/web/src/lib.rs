@@ -56,7 +56,7 @@ fn start() {
 
 /// Shared `OpeningHoursClock` for tile workers running inside this Web Worker
 /// Wasm instance. Updated via [`set_opening_hours_clock`] before the map
-/// worker invalidates `org.maplibre.is-open-now`.
+/// worker invalidates `org.maplibre.mlnrs.plugin.is-open-now`.
 static TILE_WORKER_CLOCK: std::sync::LazyLock<mln_example_common::OpeningHoursClock> = std::sync::LazyLock::new(|| {
     mln_example_common::OpeningHoursClock::new(mln_example_common::DEFAULT_OPENING_HOURS_UNIX_SECONDS)
 });
@@ -70,7 +70,7 @@ pub fn serve_tile_worker(session: u32, data_cache_bytes: Option<u32>) {
 }
 
 /// Updates this tile worker instance's `OpeningHoursClock` before the map
-/// worker invalidates `org.maplibre.is-open-now`.
+/// worker invalidates `org.maplibre.mlnrs.plugin.is-open-now`.
 #[wasm_bindgen(js_name = mlnWebSetOpeningHoursClock)]
 pub fn set_opening_hours_clock(unix_seconds: f64) {
     TILE_WORKER_CLOCK.set_unix_seconds(unix_seconds as i64);

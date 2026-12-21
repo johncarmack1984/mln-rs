@@ -46,7 +46,10 @@ pub struct SymbolLayoutProperties<S: Stage = Unevaluated> {
     pub icon_text_fit: S::Of<IconTextFitType>,
     #[property(default = [0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32])]
     pub icon_text_fit_padding: S::Of<[f32; 4]>,
-    #[property(name = "org.maplibre:symbol-collision-groups", default = Vec::new())]
+    #[property(
+        name = "org.maplibre.mlnrs:symbol-collision-groups",
+        default = Vec::new()
+    )]
     pub symbol_collision_groups: S::Of<Vec<String>>,
     #[property(default = false)]
     pub symbol_avoid_edges: S::Of<bool>,

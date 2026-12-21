@@ -11,7 +11,7 @@
   "layers": [
     {
       "id": "stars",
-      "type": "org.maplibre.starfield",
+      "type": "org.maplibre.mlnrs.plugin.starfield",
       "paint": {
         "star-density-image": "sky",
         "star-density": 3000,
@@ -22,7 +22,7 @@
     },
     {
       "id": "space",
-      "type": "org.maplibre.backdrop",
+      "type": "org.maplibre.mlnrs.plugin.backdrop",
       "paint": {
         "backdrop-image": "sky",
         "backdrop-center": [7, 5],

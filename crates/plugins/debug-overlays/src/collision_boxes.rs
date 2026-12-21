@@ -1,4 +1,4 @@
-//! The `org.maplibre.collision-boxes` layer plugin.
+//! The `org.maplibre.mlnrs.plugin.collision-boxes` layer plugin.
 
 use mln_plugin::{
     CollisionShapeKind, Color, Draws, Error, EvaluateCx, EvaluatedLayer, Evaluation, Host, LayerDesc, LayerInput,
@@ -10,7 +10,7 @@ use crate::program::create_program;
 use crate::quads::{QuadMeshes, Quads};
 
 /// The style layer type name for [`CollisionBoxesPlugin`].
-pub const COLLISION_BOXES_LAYER_TYPE: &str = "org.maplibre.collision-boxes";
+pub const COLLISION_BOXES_LAYER_TYPE: &str = "org.maplibre.mlnrs.plugin.collision-boxes";
 
 const SLOT_PLACED_COLOR: u32 = 0;
 const SLOT_COLLIDED_COLOR: u32 = 1;
@@ -22,7 +22,7 @@ const PROPERTIES: &[PropertyDesc<'static>] = &[
     PropertyDesc::paint("collision-boxes-width", PropertyDefault::Float(1.0)),
 ];
 
-/// Layer plugin for `org.maplibre.collision-boxes`: a layer without a source
+/// Layer plugin for `org.maplibre.mlnrs.plugin.collision-boxes`: a layer without a source
 /// that draws the boxes and circles symbol placement tested for the frame's
 /// labels and icons, in one color where they placed and another where they
 /// didn't.
@@ -37,7 +37,7 @@ pub struct CollisionBoxesPlugin {
 }
 
 impl CollisionBoxesPlugin {
-    /// Creates an uninitialized `org.maplibre.collision-boxes` plugin ready to
+    /// Creates an uninitialized `org.maplibre.mlnrs.plugin.collision-boxes` plugin ready to
     /// register.
     #[must_use]
     pub const fn new() -> Self {

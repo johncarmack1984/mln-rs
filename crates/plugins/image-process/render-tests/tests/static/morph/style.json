@@ -6,7 +6,7 @@
       "height": 96
     }
   },
-  "org.maplibre:targets": [
+  "org.maplibre.mlnrs:targets": [
     {
       "id": "shapes"
     }
@@ -56,7 +56,7 @@
     {
       "id": "fill",
       "type": "fill",
-      "org.maplibre:destination-target": "shapes",
+      "org.maplibre.mlnrs:destination-target": "shapes",
       "source": "shapes",
       "filter": ["==", ["get", "kind"], "square"],
       "paint": { "fill-color": "#3070c0" }
@@ -64,25 +64,25 @@
     {
       "id": "disc",
       "type": "circle",
-      "org.maplibre:destination-target": "shapes",
+      "org.maplibre.mlnrs:destination-target": "shapes",
       "source": "shapes",
       "filter": ["==", ["get", "kind"], "disc"],
       "paint": { "circle-color": "#3070c0", "circle-radius": 16 }
     },
     {
       "id": "dilated-halo",
-      "type": "org.maplibre.image-process",
-      "org.maplibre:source-target": "shapes",
-      "org.maplibre:operations": [
+      "type": "org.maplibre.mlnrs.plugin.image-process",
+      "org.maplibre.mlnrs.plugin:source-target": "shapes",
+      "org.maplibre.mlnrs.plugin:operations": [
         { "type": "dilate", "size": 5 },
         { "type": "color", "color": "#1c2838" }
       ]
     },
     {
       "id": "eroded-core",
-      "type": "org.maplibre.image-process",
-      "org.maplibre:source-target": "shapes",
-      "org.maplibre:operations": [
+      "type": "org.maplibre.mlnrs.plugin.image-process",
+      "org.maplibre.mlnrs.plugin:source-target": "shapes",
+      "org.maplibre.mlnrs.plugin:operations": [
         { "type": "erode", "size": 4 },
         { "type": "color", "color": "#f0c030" }
       ]

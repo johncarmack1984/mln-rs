@@ -3,9 +3,9 @@
 An OpenStreetMap `opening_hours` style expression plugin for
 [mln-rs](https://crates.io/crates/mln-rs), written solely against `mln_plugin`:
 
-- `org.maplibre.is-open-now`:
-  `["org.maplibre.is-open-now", ["get", "opening_hours"]] -> boolean` (`HOST`
-  capability) evaluates an OpenStreetMap `opening_hours` tag against a
+- `org.maplibre.mlnrs.plugin.is-open-now`:
+  `["org.maplibre.mlnrs.plugin.is-open-now", ["get", "opening_hours"]] -> boolean`
+  (`HOST` capability) evaluates an OpenStreetMap `opening_hours` tag against a
   host-controlled [`OpeningHoursClock`].
 
 Register it on an in-process `RegistryBuilder` (native or Wasm) or over the C

@@ -39,7 +39,7 @@
     },
     {
       "id": "on-the-hill",
-      "type": "org.maplibre.location-puck",
+      "type": "org.maplibre.mlnrs.plugin.location-puck",
       "paint": {
         "puck-position": [2.5125, 2.8114],
         "puck-bearing": 45,
@@ -50,14 +50,14 @@
     },
     {
       "id": "behind-the-hill",
-      "type": "org.maplibre.location-puck",
+      "type": "org.maplibre.mlnrs.plugin.location-puck",
       "paint": {
         "puck-position": [2.9125, 3.5114]
       }
     },
     {
       "id": "beside-the-hill",
-      "type": "org.maplibre.location-puck",
+      "type": "org.maplibre.mlnrs.plugin.location-puck",
       "paint": {
         "puck-position": [1.9125, 1.5114],
         "puck-shadow-radius": 14,

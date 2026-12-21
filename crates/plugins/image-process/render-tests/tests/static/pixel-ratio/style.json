@@ -7,7 +7,7 @@
       "pixelRatio": 2
     }
   },
-  "org.maplibre:targets": [
+  "org.maplibre.mlnrs:targets": [
     {
       "id": "t"
     }
@@ -75,7 +75,7 @@
     {
       "id": "discs",
       "type": "circle",
-      "org.maplibre:destination-target": "t",
+      "org.maplibre.mlnrs:destination-target": "t",
       "source": "blobs",
       "paint": {
         "circle-color": "#000000",
@@ -84,9 +84,9 @@
     },
     {
       "id": "process",
-      "type": "org.maplibre.image-process",
-      "org.maplibre:source-target": "t",
-      "org.maplibre:operations": [
+      "type": "org.maplibre.mlnrs.plugin.image-process",
+      "org.maplibre.mlnrs.plugin:source-target": "t",
+      "org.maplibre.mlnrs.plugin:operations": [
         {
           "type": "blur",
           "size": 6

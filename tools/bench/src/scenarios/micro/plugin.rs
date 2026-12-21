@@ -233,7 +233,7 @@ fn expression_c_abi(bench: &mut Bench) {
     run_expression(bench, &build_c_abi_registry());
 }
 
-/// Evaluates `org.maplibre.regex-match` over every `poi` and
+/// Evaluates `org.maplibre.mlnrs.plugin.regex-match` over every `poi` and
 /// `transportation_name` feature in the densest street tile ([`DENSE`]).
 fn run_expression(bench: &mut Bench, plugin_reg: &PluginRegistry) {
     let fixtures = Fixtures::open(bench);
@@ -243,8 +243,11 @@ fn run_expression(bench: &mut Bench, plugin_reg: &PluginRegistry) {
     features.extend(decoded(&data, "transportation_name"));
     assert!(!features.is_empty(), "dense tile has poi/transportation_name features");
 
-    let expr_json =
-        json!(["org.maplibre.regex-match", ["coalesce", ["get", "name"], ""], "^[A-Z][a-z]+\\s+(St|Ave|Blvd)$"]);
+    let expr_json = json!([
+        "org.maplibre.mlnrs.plugin.regex-match",
+        ["coalesce", ["get", "name"], ""],
+        "^[A-Z][a-z]+\\s+(St|Ave|Blvd)$"
+    ]);
     let mut parser = ParsingContext::new(reg.style().functions());
     let expr = parser.parse_expression(&Convertible::from(&expr_json), None).expect("regex-match expression parses");
 
@@ -357,7 +360,7 @@ fn ngon_poi_layer() -> Value {
     })
 }
 
-/// Lays out the dense street tile's `poi` features using `org.maplibre.ngon`.
+/// Lays out the dense street tile's `poi` features using `org.maplibre.mlnrs.plugin.ngon`.
 fn run_layout(bench: &mut Bench, plugin_reg: &PluginRegistry) {
     let fixtures = Fixtures::open(bench);
     let reg = plugin_reg.registry();
@@ -400,8 +403,8 @@ fn draw_c_abi(bench: &mut Bench) {
     run_draw(bench, &build_c_abi_registry());
 }
 
-/// Draws `org.maplibre.ngon` (tiled geometry plugin) and
-/// `org.maplibre.location-puck` (frame plugin) over San Francisco's densest
+/// Draws `org.maplibre.mlnrs.plugin.ngon` (tiled geometry plugin) and
+/// `org.maplibre.mlnrs.plugin.location-puck` (frame plugin) over San Francisco's densest
 /// tile at zoom 14 for [`DRAW_FRAMES`] settled frames.
 fn run_draw(bench: &mut Bench, plugin_reg: &PluginRegistry) {
     let fixtures = Fixtures::open(bench);

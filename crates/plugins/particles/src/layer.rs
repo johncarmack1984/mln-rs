@@ -1,4 +1,4 @@
-//! The `org.maplibre.particle-overlay` layer plugin implementation.
+//! The `org.maplibre.mlnrs.plugin.particle-overlay` layer plugin implementation.
 
 use std::sync::{Arc, OnceLock};
 
@@ -19,9 +19,9 @@ use crate::sprite::{QUAD_CORNERS, SpriteCache, UnitQuad};
 use crate::travel::{Rates, SimTime, Travel};
 
 /// The style layer type name for [`ParticleOverlayPlugin`].
-pub const LAYER_TYPE: &str = "org.maplibre.particle-overlay";
+pub const LAYER_TYPE: &str = "org.maplibre.mlnrs.plugin.particle-overlay";
 
-/// Layer plugin for `org.maplibre.particle-overlay`.
+/// Layer plugin for `org.maplibre.mlnrs.plugin.particle-overlay`.
 ///
 /// Register it on an in-process registry with
 /// `RegistryBuilder::add_layer_plugin(ParticleOverlayPlugin::new())` (or
@@ -53,7 +53,7 @@ struct TextureSlots {
 }
 
 impl ParticleOverlayPlugin {
-    /// Creates an uninitialized `org.maplibre.particle-overlay` plugin ready to
+    /// Creates an uninitialized `org.maplibre.mlnrs.plugin.particle-overlay` plugin ready to
     /// register.
     #[must_use]
     pub const fn new() -> Self {

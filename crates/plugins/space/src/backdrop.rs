@@ -53,7 +53,7 @@ impl LayerPlugin for BackdropPlugin {
         LayerDesc {
             properties: PAINT,
             reads_style_images: true,
-            ..LayerDesc::new("org.maplibre.backdrop", LayerInput::Frame)
+            ..LayerDesc::new("org.maplibre.mlnrs.plugin.backdrop", LayerInput::Frame)
         }
     }
 

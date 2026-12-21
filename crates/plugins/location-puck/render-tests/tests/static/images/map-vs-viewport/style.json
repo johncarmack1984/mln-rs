@@ -22,7 +22,7 @@
     },
     {
       "id": "puck-viewport",
-      "type": "org.maplibre.location-puck",
+      "type": "org.maplibre.mlnrs.plugin.location-puck",
       "paint": {
         "puck-position": [-0.002, 0.002],
         "puck-bearing": 135,
@@ -34,7 +34,7 @@
     },
     {
       "id": "puck-map",
-      "type": "org.maplibre.location-puck",
+      "type": "org.maplibre.mlnrs.plugin.location-puck",
       "paint": {
         "puck-position": [0.002, -0.002],
         "puck-bearing": 135,

@@ -1,4 +1,4 @@
-//! The `org.maplibre.ngon` layer plugin: a layer of a geometry source that
+//! The `org.maplibre.mlnrs.plugin.ngon` layer plugin: a layer of a geometry source that
 //! draws a regular polygon, of 3 to 360 corners, at each of its points.
 //!
 //! Built solely on [`mln_plugin`], [`NgonPlugin`] registers identically on an

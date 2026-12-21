@@ -1,7 +1,7 @@
 //! Camera ground-resolution style expression plugin written solely on
 //! [`mln_plugin`]:
 //!
-//! - [`CameraScalePlugin`] (`org.maplibre.camera-scale`): returns the ground
+//! - [`CameraScalePlugin`] (`org.maplibre.mlnrs.plugin.camera-scale`): returns the ground
 //!   resolution at the camera center in meters per logical pixel (`CAMERA`
 //!   capability).
 //!
@@ -18,9 +18,9 @@ use mln_plugin::{
 };
 
 /// Style expression name for [`CameraScalePlugin`].
-pub const CAMERA_SCALE_EXPRESSION: &str = "org.maplibre.camera-scale";
+pub const CAMERA_SCALE_EXPRESSION: &str = "org.maplibre.mlnrs.plugin.camera-scale";
 
-/// `["org.maplibre.camera-scale"] -> number` (`CAMERA` capability).
+/// `["org.maplibre.mlnrs.plugin.camera-scale"] -> number` (`CAMERA` capability).
 ///
 /// Returns `meters_per_pixel` at the camera center.
 #[derive(Clone, Copy, Debug, Default)]
@@ -51,7 +51,7 @@ impl ExpressionPlugin for CameraScalePlugin {
         _args: &[ExprArg<'_>],
         cx: &ExprEvalCx<'_>,
     ) -> Result<ExprValue, String> {
-        let camera = cx.camera.ok_or("org.maplibre.camera-scale requires camera context")?;
+        let camera = cx.camera.ok_or("org.maplibre.mlnrs.plugin.camera-scale requires camera context")?;
         Ok(ExprValue::Number(camera.meters_per_pixel))
     }
 }

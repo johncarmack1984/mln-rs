@@ -1,11 +1,11 @@
-# The `org.maplibre.mix-color` and `org.maplibre.contrast-color` expression
+# The `org.maplibre.mlnrs.plugin.mix-color` and `org.maplibre.mlnrs.plugin.contrast-color` expression
 # plugins, written solely on `mln_plugin`.
 [package]
 name = "mln-rs-color-expressions"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "Color expression plugins for mln-rs: org.maplibre.mix-color and org.maplibre.contrast-color"
+description = "Color expression plugins for mln-rs: org.maplibre.mlnrs.plugin.mix-color and org.maplibre.mlnrs.plugin.contrast-color"
 license.workspace = true
 repository.workspace = true
 keywords.workspace = true

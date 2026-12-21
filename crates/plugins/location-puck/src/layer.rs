@@ -1,4 +1,4 @@
-//! The `org.maplibre.location-puck` layer plugin implementation.
+//! The `org.maplibre.mlnrs.plugin.location-puck` layer plugin implementation.
 
 use glam::Vec2 as GlamVec2;
 use mln_plugin::{
@@ -15,7 +15,7 @@ use crate::program::create_program;
 use crate::sprite::{ImageSlot, SpriteCache};
 
 /// The style layer type name for [`LocationPuckPlugin`].
-pub const LAYER_TYPE: &str = "org.maplibre.location-puck";
+pub const LAYER_TYPE: &str = "org.maplibre.mlnrs.plugin.location-puck";
 
 pub(crate) const SLOT_POSITION: u32 = 0;
 pub(crate) const SLOT_BEARING: u32 = 1;
@@ -85,7 +85,7 @@ struct Shared {
     ground_depth_slot: TextureSlot,
 }
 
-/// Layer plugin for `org.maplibre.location-puck`.
+/// Layer plugin for `org.maplibre.mlnrs.plugin.location-puck`.
 ///
 /// Register it on an in-process registry with
 /// `RegistryBuilder::add_layer_plugin(LocationPuckPlugin::new())` or over the
@@ -97,7 +97,7 @@ pub struct LocationPuckPlugin {
 }
 
 impl LocationPuckPlugin {
-    /// Creates an uninitialized `org.maplibre.location-puck` plugin ready to
+    /// Creates an uninitialized `org.maplibre.mlnrs.plugin.location-puck` plugin ready to
     /// register.
     #[must_use]
     pub const fn new() -> Self {

@@ -6,7 +6,7 @@
       "height": 128
     }
   },
-  "org.maplibre:targets": [
+  "org.maplibre.mlnrs:targets": [
     {
       "id": "t"
     }
@@ -264,7 +264,7 @@
     {
       "id": "squares",
       "type": "fill",
-      "org.maplibre:destination-target": "t",
+      "org.maplibre.mlnrs:destination-target": "t",
       "source": "grid",
       "filter": ["==", ["get", "kind"], "square"],
       "paint": {
@@ -273,9 +273,9 @@
     },
     {
       "id": "glow",
-      "type": "org.maplibre.image-process",
-      "org.maplibre:source-target": "t",
-      "org.maplibre:operations": [
+      "type": "org.maplibre.mlnrs.plugin.image-process",
+      "org.maplibre.mlnrs.plugin:source-target": "t",
+      "org.maplibre.mlnrs.plugin:operations": [
         {
           "type": "blur",
           "size": 4

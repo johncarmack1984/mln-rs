@@ -7,7 +7,7 @@
       "threshold": 0.05
     }
   },
-  "org.maplibre:targets": [
+  "org.maplibre.mlnrs:targets": [
     {
       "id": "t",
       "max-scale": 0.5
@@ -68,7 +68,7 @@
     {
       "id": "line",
       "type": "line",
-      "org.maplibre:destination-target": "t",
+      "org.maplibre.mlnrs:destination-target": "t",
       "source": "shapes",
       "filter": ["==", ["geometry-type"], "LineString"],
       "paint": {
@@ -79,7 +79,7 @@
     {
       "id": "circle",
       "type": "circle",
-      "org.maplibre:destination-target": "t",
+      "org.maplibre.mlnrs:destination-target": "t",
       "source": "shapes",
       "filter": ["==", ["get", "kind"], "circle"],
       "paint": {
@@ -90,7 +90,7 @@
     {
       "id": "icon",
       "type": "symbol",
-      "org.maplibre:destination-target": "t",
+      "org.maplibre.mlnrs:destination-target": "t",
       "source": "shapes",
       "filter": ["==", ["get", "kind"], "icon"],
       "layout": {
@@ -104,8 +104,8 @@
     },
     {
       "id": "process",
-      "type": "org.maplibre.image-process",
-      "org.maplibre:source-target": "t"
+      "type": "org.maplibre.mlnrs.plugin.image-process",
+      "org.maplibre.mlnrs.plugin:source-target": "t"
     }
   ]
 }

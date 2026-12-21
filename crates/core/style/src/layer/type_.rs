@@ -283,9 +283,10 @@ pub trait StyleLayerType: Sized + Send + Sync + 'static {
 
     /// The collision groups the layer is in, by name, if the type has a
     /// property for them and the layer sets it to a constant, as a symbol
-    /// layer's `symbol-collision-groups`. What the layer places collides
-    /// with that of the layers that share a group with it, itself among
-    /// them, and with no others'; in no group (`[]`), with nothing.
+    /// layer's `org.maplibre.mlnrs:symbol-collision-groups`. What the layer
+    /// places collides with that of the layers that share a group with it,
+    /// itself among them, and with no others'; in no group (`[]`), with
+    /// nothing.
     ///
     /// A layer that sets none is in a group that has no name: one of every
     /// such layer, or without the map's cross-source collisions, one of
