@@ -23,6 +23,16 @@ export function retire(slots) {
   for (let i = 0; i < slots.length; i++) destroy_free(slots[i]);
 }
 
+export function release_device(deviceSlot, stateSlot) {
+  const device = objects[deviceSlot];
+  const state = objects[stateSlot];
+  if (device && state?.onError) {
+    device.removeEventListener("uncapturederror", state.onError);
+  }
+  free(stateSlot);
+  free(deviceSlot);
+}
+
 function pack_device(device, isFallback) {
   const state = {};
   device.lost.then((info) => {
@@ -31,9 +41,10 @@ function pack_device(device, isFallback) {
   });
   // Report submission failures through the same listener as resource errors,
   // avoiding three async scopes per frame.
-  device.addEventListener("uncapturederror", (event) => {
+  state.onError = (event) => {
     state.error ??= event.error.message;
-  });
+  };
+  device.addEventListener("uncapturederror", state.onError);
   const limits = device.limits;
   const depth = device.features.has("depth32float-stencil8");
   return new Uint32Array([

@@ -248,12 +248,18 @@ impl Texture2D {
         self.create(gpu, device)
     }
 
-    /// The bytes the texture takes, its mip levels' included.
+    /// The bytes the texture takes, its mip levels' included, saturating at
+    /// `usize::MAX` on 32-bit targets.
     pub(crate) fn bytes(&self) -> usize {
-        let texel = self.format.bytes_per_texel().unwrap_or(4) as usize;
-        let bytes = self.size.width as usize * self.size.height as usize * texel;
+        usize::try_from(self.bytes_u64()).unwrap_or(usize::MAX)
+    }
+
+    /// The bytes the texture takes, its mip levels' included.
+    pub(crate) fn bytes_u64(&self) -> u64 {
+        let texel = u64::from(self.format.bytes_per_texel().unwrap_or(4));
+        let bytes = u64::from(self.size.width).saturating_mul(u64::from(self.size.height)).saturating_mul(texel);
         // The levels below the first add up to a third of it.
-        if self.mipmapped { bytes + bytes / 3 } else { bytes }
+        if self.mipmapped { bytes.saturating_add(bytes / 3) } else { bytes }
     }
 
     /// Lets go of the backend's texture, which goes once the bindings made
@@ -365,4 +371,30 @@ fn write(
 #[must_use]
 pub(crate) fn texture_size(size: mln_style::size::Size) -> Size {
     Size::new(size.width, size.height)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bytes_u64_avoids_32_bit_overflow_for_large_textures() {
+        let mut rgba8 = Texture2D::new();
+        rgba8.set_size(Size::new(32768, 32768));
+        rgba8.set_format(TextureFormat::Rgba8Unorm);
+        assert_eq!(rgba8.bytes_u64(), 4 * 1024 * 1024 * 1024);
+
+        let mut rgba32f = Texture2D::new();
+        rgba32f.set_size(Size::new(16384, 16384));
+        rgba32f.set_format(TextureFormat::Rgba32Float);
+        assert_eq!(rgba32f.bytes_u64(), 4 * 1024 * 1024 * 1024);
+
+        let mut mipmapped = Texture2D::new();
+        mipmapped.set_size(Size::new(32768, 32768));
+        mipmapped.set_format(TextureFormat::Rgba8Unorm);
+        mipmapped.mipmapped = true;
+        let expected = 4_u64 * 1024 * 1024 * 1024;
+        assert_eq!(mipmapped.bytes_u64(), expected + expected / 3);
+        assert_eq!(mipmapped.bytes(), usize::try_from(expected + expected / 3).unwrap_or(usize::MAX));
+    }
 }

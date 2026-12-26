@@ -1208,7 +1208,7 @@ impl Drapes {
     /// textures still resident on the GPU) and of the depths, stencils and
     /// composites they draw with.
     pub(crate) fn count(&self, context: &mut Context) {
-        let (mut drapes, mut bytes) = (0, 0);
+        let (mut drapes, mut bytes) = (0, 0_u64);
         let active_textures = self
             .drapes
             .iter()
@@ -1222,12 +1222,12 @@ impl Drapes {
         for texture in active_textures.chain(retired_textures) {
             if let Some(texture) = context.texture(texture).filter(|texture| texture.gpu_texture().is_some()) {
                 drapes += 1;
-                bytes += texture.bytes();
+                bytes = bytes.saturating_add(texture.bytes_u64());
             }
         }
         for (texture, _) in &self.pool {
             if let Some(texture) = context.texture(texture).filter(|texture| texture.gpu_texture().is_some()) {
-                bytes += texture.bytes();
+                bytes = bytes.saturating_add(texture.bytes_u64());
             }
         }
         let depth_stencil: u64 = (self.targets.iter())
@@ -1235,7 +1235,7 @@ impl Drapes {
             .map(|targets| attachment_bytes(Size::new(targets.side, targets.side), DEPTH_STENCIL))
             .sum();
         let composite: u64 = self.targets.iter().map(|targets| targets.layer_composite.bytes()).sum();
-        let held = bytes as u64 + depth_stencil + composite;
+        let held = bytes.saturating_add(depth_stencil).saturating_add(composite);
         let stats = &mut context.rendering_stats().terrain;
         stats.drapes = drapes;
         stats.mem_drapes = usize::try_from(held).unwrap_or(usize::MAX);

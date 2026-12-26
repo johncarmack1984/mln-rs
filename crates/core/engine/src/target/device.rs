@@ -880,8 +880,7 @@ impl Device {
     }
 
     /// Why the device was lost, once it is: the failure of the sessions that
-    /// render on it. OpenGL devices and a browser's WebGPU device never
-    /// report one.
+    /// render on it. OpenGL devices never report one.
     #[doc(hidden)]
     #[must_use]
     pub fn lost(&self) -> Option<Error> {

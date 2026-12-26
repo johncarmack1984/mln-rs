@@ -98,9 +98,8 @@ struct DeviceInner {
 
 impl Drop for DeviceInner {
     fn drop(&mut self) {
-        js::free(self.state);
         js::free(self.queue);
-        js::free(self.device);
+        js::release_device(self.device, self.state);
     }
 }
 
