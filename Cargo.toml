@@ -240,7 +240,7 @@ serde_json_borrow = { version = "0.9.0" }
 sha2 = { version = "0.11.3" }
 skrifa = { version = "0.50.0" }
 # Coverage masks for OpenType color glyphs.
-vello_common = { version = "0.2.0", default-features = false, features = [
+vello_common = { version = "0.5.0", default-features = false, features = [
   "std",
 ] }
 # Opcodes and operand masks in the tests of the embedded Vulkan shaders.
