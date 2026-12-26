@@ -11,12 +11,12 @@ on:
   workflow_dispatch:
     # tools/ci/plan.py reads the inputs from the event payload.
     inputs:
-      # jactionlint ignore=unused-workflow-input
+      # arbitre ignore=unused-workflow-input
       units:
         description: JSON array of coverage units to run (empty runs all)
         type: string
         default: ""
-      # jactionlint ignore=unused-workflow-input
+      # arbitre ignore=unused-workflow-input
       secrets:
         description: Allow repository secrets (e.g. preview deployments)
         type: boolean
@@ -120,11 +120,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libclang-dev
 
-      # jactionlint's online checks ask GitHub about the pinned actions.
+      # arbitre's online checks ask GitHub about the pinned actions.
       - name: Lint
         env:
           GH_TOKEN: ${{ github.token }}
-          JACTIONLINT_ONLINE: "1"
+          ARBITRE_ONLINE: "1"
         run: mise run ci:lint
 
   # Each crates.io package built from its packaged sources with every test

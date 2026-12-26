@@ -57,11 +57,11 @@ all_compile = false
 # The jq that reads Cargo's JSON output.
 "aqua:jqlang/jq" = "1.8.2"
 # The formatters and linters (.config/hk.pkl): hk runs them, dprint formats
-# (.config/dprint.jsonc), jactionlint lints the workflows and audits their
+# (.config/dprint.jsonc), arbitre lints the workflows and audits their
 # security, and shellcheck lints the tasks.
 "aqua:jdx/hk" = "2.18.0"
 "aqua:dprint/dprint" = "0.67.2"
-"aqua:jdx/jactionlint" = "2.7.2"
+"aqua:jdx/arbitre" = "3.1.0"
 "aqua:koalaman/shellcheck" = "0.11.0"
 
 [bootstrap.packages]

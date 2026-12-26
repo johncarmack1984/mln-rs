@@ -1,6 +1,7 @@
-# jactionlint (https://jactionlint.jdx.dev), which hk runs, with the pedantic
-# profile.
+# arbitre (https://arbitre.jdx.dev), which hk runs, with the pedantic profile.
+# Findings of every level fail.
 profile: pedantic
+strict-exit: true
 rules:
   secrets-outside-env:
     # Uploads coverage only.
