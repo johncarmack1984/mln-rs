@@ -850,21 +850,19 @@ fn a_caller_driven_session_renders_the_tiles_that_its_workers_parse() {
         "paint":{"circle-radius":20,"circle-color":"#0000ff"}}]}"##;
     wait(|r| map.set_style_json(style, r));
     let driven = attach(&map, caller_options());
-    // The first frame finds the tile still parsing, and a frame after it
-    // has parsed draws the circle.
-    let mut token = 0;
-    while center_pixel_after(&driven, &map, &mut token) != [0, 0, 255, 255] {}
+    // Once the tile has loaded, a wrong pixel won't trigger another map update.
+    let mut mode = DemandMode::Force;
+    let frame = loop {
+        map.demand_frame(FrameDemand::new(mode, 1)).unwrap();
+        let frame = driven.take_one(&map);
+        assert_eq!(FrameDisposition::Rendered, frame.disposition, "{frame:?}");
+        if frame.mode == mln_engine::RenderMode::Full && !frame.needs_repaint {
+            break frame;
+        }
+        mode = DemandMode::WaitForUpdate;
+    };
+    assert_eq!([0, 0, 255, 255], driven.center_pixel(&map), "{frame:?}");
     driven.release(&map);
-}
-
-/// Renders a frame, forced the first time and then one that waits for the
-/// map's next update, and reads its center pixel.
-fn center_pixel_after(driven: &Driven, map: &Map, token: &mut u64) -> [u8; 4] {
-    *token += 1;
-    let mode = if *token == 1 { DemandMode::Force } else { DemandMode::WaitForUpdate };
-    map.demand_frame(FrameDemand::new(mode, *token)).unwrap();
-    driven.take_one(map);
-    driven.center_pixel(map)
 }
 
 // A still image that fails while the next one waits behind it ends its own
