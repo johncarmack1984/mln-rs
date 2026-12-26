@@ -409,7 +409,10 @@ fn tls_config() -> TlsConfig {
     TlsConfig::builder()
         .provider(TlsProvider::Rustls)
         .root_certs(RootCerts::PlatformVerifier)
-        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .unversioned_rustls_crypto_provider(Arc::new({
+            #[expect(deprecated, reason = "ring has no post-quantum KEMs; stay on ring, not aws-lc-rs")]
+            rustls::crypto::ring::default_provider()
+        }))
         .build()
 }
 

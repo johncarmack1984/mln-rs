@@ -98,9 +98,9 @@ pub(crate) mod mesh {
     /// non-empty egui texture delta.
     pub(crate) fn texture_pixels(delta: &egui::epaint::ImageDelta) -> Option<([u32; 2], Vec<u8>)> {
         let egui::ImageData::Color(image) = &delta.image;
-        let [w, h] = image.size;
+        let [w, h] = image.resolution();
         (w > 0 && h > 0)
-            .then(|| ([w as u32, h as u32], image.pixels.iter().flat_map(egui::Color32::to_array).collect()))
+            .then(|| ([w as u32, h as u32], image.pixels().iter().flat_map(egui::Color32::to_array).collect()))
     }
 
     /// Packs visible egui meshes into contiguous vertex/index byte buffers and
