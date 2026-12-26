@@ -12,11 +12,12 @@ into tiles or clusters, and image sources, and how they load.
 `register_builtins` fills a registry with them and the built-in layer types.
 
 Its code is under the root license ([LICENSE.md](LICENSE.md)); the symbol
-layout's label points and GeoJSON sources' tiling and clustering follow Mapbox's
-polylabel, geojson-vt and supercluster, under the ISC License
-([LICENSE-ISC](LICENSE-ISC)); and the fill-extrusion roof builder's
-straight-skeleton solver is adapted from geo-straight-skeleton, under the MIT
-License ([LICENSE-MIT](LICENSE-MIT)).
+layout's label points follow Mapbox's polylabel
+([LICENSE-ISC-polylabel](LICENSE-ISC-polylabel)) and GeoJSON sources' tiling and
+clustering follow Mapbox's geojson-vt and supercluster
+([LICENSE-ISC-geojson-vt](LICENSE-ISC-geojson-vt)), all under the ISC License;
+and the fill-extrusion roof builder's straight-skeleton solver is adapted from
+geo-straight-skeleton, under the MIT License ([LICENSE-MIT](LICENSE-MIT)).
 
 Part of [mln-rs](https://github.com/maplibre/mln-rs), a MapLibre map renderer
 written in Rust. All its crates are released together, at the same version.
