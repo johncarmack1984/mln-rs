@@ -29,7 +29,7 @@ if [[ "$(uname -s)" == Darwin ]]; then
 fi
 dev_shell cargo build "${cargo_args[@]}"
 # Built alone, as hosts build it, the library still shapes font faces.
-cargo tree -p mln-rs-c -e normal -f '{p} {f}' --prefix none | grep -qE '^mln-rs-engine .*font-face-shaper'
+grep -qE '^mln-rs-engine .*font-face-shaper' < <(cargo tree -p mln-rs-c -e normal -f '{p} {f}' --prefix none)
 ext=so
 cmake_args=()
 if [[ "$(uname -s)" == Darwin ]]; then

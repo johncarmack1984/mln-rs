@@ -249,7 +249,7 @@ spirv = { version = "0.4.0" }
 # expression runs on every feature of every layer it filters. Also the parts
 # of a GeoJSON feature being cut into tiles, most often one. parking_lot
 # already builds it.
-smallvec = { version = "1.16.4" }
+smallvec = { version = "1.16.7" }
 sys-locale = { version = "0.3.2" }
 # Tests' temporary directories, which they don't share with test runs at the same time.
 tempfile = "3.27.0"

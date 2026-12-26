@@ -62,7 +62,7 @@ all_compile = false
 "aqua:jdx/hk" = "2.18.0"
 "aqua:dprint/dprint" = "0.67.2"
 "aqua:jdx/arbitre" = "3.1.0"
-"aqua:koalaman/shellcheck" = "0.11.0"
+"aqua:koalaman/shellcheck" = "0.12.0"
 
 [bootstrap.packages]
 # macOS's Vulkan loader, MoltenVK ICD, validation layer and headers, for the
