@@ -84,7 +84,7 @@ void main() {
     highp float ele = 0.0;
 #endif
 #ifdef PROJECTION_GLOBE
-    vec3 center_vector = projectToSphere(circle_center, vec2(0.0, 0.0));
+    vec3 center_vector = projectToSphere(circle_center + MLN_PROJECTION.translate, vec2(0.0, 0.0));
     vec3 corner_vector = globeRotateVector(center_vector, extrude * radius * MLN_ELEM(drawableVector).globe_extrude_scale);
     gl_Position = interpolateProjection(circle_center + scaled_extrude, corner_vector, ele);
 #else
@@ -363,7 +363,7 @@ void main() {
     }
     highp vec2 flatPos = pos + shift * MLN_ELEM(drawableVector).extrude_scale;
 #ifdef PROJECTION_GLOBE
-    highp vec3 sphere = projectToSphere(pos, pos);
+    highp vec3 sphere = projectToSphere(pos + MLN_PROJECTION.translate, pos);
     if (corner.y != 0.0) {
         sphere = globeRotateVector(sphere, shift * MLN_ELEM(drawableVector).globe_extrude_scale);
     }

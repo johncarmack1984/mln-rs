@@ -22,6 +22,7 @@ pub struct DEMData {
     /// [`DEMData::range`], once read: only the terrain reads it, so a map
     /// without terrain never decodes its DEM tiles' heights.
     range: OnceLock<(f32, f32)>,
+    height_limit: OnceLock<f32>,
     image: Arc<PremultipliedImage>,
     /// Monotonic identity of `image`'s contents, bumped on creation and any
     /// border backfill that changes pixels.
@@ -106,7 +107,7 @@ impl DEMData {
             }
         }
 
-        Ok(DEMData { dim, stride, encoding, range: OnceLock::new(), image: Arc::new(out), image_id: next_image_id() })
+        Self::from_parts(dim, stride, encoding, out)
     }
 
     /// A DEM as another `DEMData` was (its members), as it reads back.
@@ -129,7 +130,15 @@ impl DEMData {
                 image.data.len()
             ));
         }
-        Ok(DEMData { dim, stride, encoding, range: OnceLock::new(), image: Arc::new(image), image_id: next_image_id() })
+        Ok(DEMData {
+            dim,
+            stride,
+            encoding,
+            range: OnceLock::new(),
+            height_limit: OnceLock::new(),
+            image: Arc::new(image),
+            image_id: next_image_id(),
+        })
     }
 
     /// The lowest and highest elevation of the tile's own pixels, without
@@ -150,6 +159,25 @@ impl DEMData {
                     None => Some((height, height)),
                 })
                 .unwrap_or((0.0, 0.0))
+        })
+    }
+
+    /// Largest absolute height a sample can read, including the border
+    /// even after the neighbor that filled it has left the cover.
+    pub(crate) fn height_limit(&self) -> f32 {
+        *self.height_limit.get_or_init(|| {
+            let (low, high) = self.range();
+            let mut limit = low.abs().max(high.abs());
+            let unpack = DemUnpack::of(self.encoding);
+            let border = Self::BORDER as usize;
+            let stride = self.stride as usize;
+            for (y, row) in self.image.data.as_chunks::<4>().0.chunks_exact(stride).enumerate() {
+                let right = if (border..stride - border).contains(&y) { stride - border } else { border };
+                for &texel in row[..border].iter().chain(&row[right..]) {
+                    limit = limit.max(unpack.decode(texel).abs());
+                }
+            }
+            limit
         })
     }
 
@@ -231,6 +259,7 @@ impl DEMData {
                 set_pixel(&mut image.data, ((y + border) * stride + (x + border)) as usize, value);
             }
         }
+        self.height_limit.take();
         self.image_id = next_image_id();
         true
     }
@@ -313,6 +342,7 @@ mod tests {
         assert_eq!(dem.range.get(), None, "decoded only when read");
         assert_eq!(dem.range(), (0.0, 3.0));
 
+        assert_eq!(dem.height_limit(), 3.0);
         let mut deep = PremultipliedImage::new(Size::new(2, 2));
         deep.data.copy_from_slice(&[[0, 0, 0, 255]; 4].concat());
         let deep = DEMData::new(&deep, RasterEncoding::Terrarium).unwrap();
@@ -323,6 +353,7 @@ mod tests {
         fresh.backfill_border(&deep, -1, 0);
         assert_eq!(fresh.range(), (0.0, 3.0), "a range read after a backfill");
         assert_eq!(dem.get(-1, 0), -32768.0);
+        assert_eq!(dem.height_limit(), 32768.0);
         assert_eq!(shared.get(-1, 0), 0.0, "a backfill copies a shared image");
 
         let empty = DEMData::new(&PremultipliedImage::default(), RasterEncoding::Mapbox).unwrap();

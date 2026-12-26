@@ -58,7 +58,7 @@ fn main(in: VertexInput) -> VertexOutput {
     let ele = 0.0;
 #endif
 #ifdef PROJECTION_GLOBE
-    let center_vector = projectToSphere(base, vec2<f32>(0.0, 0.0), projection);
+    let center_vector = projectToSphere(base + projection.translate, vec2<f32>(0.0, 0.0), projection);
     let corner_vector = globeRotateVector(center_vector, extrude * radius * drawable.globe_extrude_scale, projection);
     out.position = interpolateProjection(base + scaled_extrude, corner_vector, ele, projection);
 #else
@@ -341,7 +341,7 @@ fn main(in: VertexInput) -> VertexOutput {
     }
     let flatPos = pos + shift * drawable.extrude_scale;
 #ifdef PROJECTION_GLOBE
-    var sphere = projectToSphere(pos, pos, projection);
+    var sphere = projectToSphere(pos + projection.translate, pos, projection);
     if (corner.y != 0.0) {
         sphere = globeRotateVector(sphere, shift * drawable.globe_extrude_scale, projection);
     }

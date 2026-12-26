@@ -14,40 +14,12 @@ use mln_rs::mln_style::size::Size;
 use mln_rs::{FeatureState, FeatureStateSelector, PitchLimit};
 use rstest::rstest;
 
-use crate::support::mvt::{bytes_field, varint, varint_field};
+use crate::support::mvt::{full_tile_with_id, tile_with_features};
 use crate::support::{StillMap, pixel, serve};
 
 /// A tile whose layer "l" has one polygon over the whole tile and its buffer.
 fn full_tile() -> Vec<u8> {
     full_tile_with_id(1)
-}
-
-fn full_tile_with_id(id: u64) -> Vec<u8> {
-    // MoveTo(-64, -64); LineTo(+4224, 0), (0, +4224), (-4224, 0); ClosePath
-    // (zigzag-encoded deltas).
-    tile_with_features(&[(id, 3, &[9, 127, 127, 26, 8448, 0, 0, 8448, 8447, 0, 15])])
-}
-
-/// Each feature gives its id, MVT type and geometry commands.
-fn tile_with_features(features: &[(u64, u64, &[u64])]) -> Vec<u8> {
-    let mut layer = Vec::new();
-    varint_field(&mut layer, 15, 2); // version
-    bytes_field(&mut layer, 1, b"l");
-    for &(id, kind, commands) in features {
-        let mut geometry = Vec::new();
-        for &value in commands {
-            varint(&mut geometry, value);
-        }
-        let mut feature = Vec::new();
-        varint_field(&mut feature, 1, id);
-        varint_field(&mut feature, 3, kind);
-        bytes_field(&mut feature, 4, &geometry);
-        bytes_field(&mut layer, 2, &feature);
-    }
-    varint_field(&mut layer, 5, 4096); // extent
-    let mut tile = Vec::new();
-    bytes_field(&mut tile, 3, &layer);
-    tile
 }
 
 /// How tile 1/0/0 answers.
@@ -400,4 +372,51 @@ fn a_sparse_heatmap_cuts_lines_and_selects_points_before_spreading_their_heat() 
     let image = map.render();
     assert_eq!(pixel(&image, 64, 64), [0; 4], "updated point weight in the parent");
     assert_eq!(pixel(&image, 96, 96), GREEN, "line in the same parent");
+}
+
+/// The missing 3/5/3 falls back to the root. Its siblings are empty.
+fn fallback_heatmap(camera: &str, parent: Vec<u8>) -> PremultipliedImage {
+    let parent = Arc::new(parent);
+    let mut map = StillMap::still();
+    serve(&map.context, move |resource| {
+        let id = resource.tile_data.as_ref().unwrap();
+        match (id.z, id.x, id.y) {
+            (0, _, _) => Response::ok(Arc::clone(&parent)),
+            (3, 5, 3) | (2, 2, 1) | (1, 1, 0) => Response::absent_tile(),
+            _ => Response::no_content(),
+        }
+    });
+    map.load_json(&format!(
+        r#"{{
+        "version": 8, "zoom": 3, {camera},
+        "sources": {{"tiles": {{"type": "vector", "sparse": true, "tiles": ["{{z}}/{{x}}/{{y}}"]}}}},
+        "layers": [{{"id":"heat","type":"heatmap","source":"tiles","source-layer":"l",
+            "layout":{{"heatmap-geometry-mode":"line"}},
+            "paint":{{"heatmap-radius":24,
+                "heatmap-color":["interpolate",["linear"],["heatmap-density"],0,"transparent",0.2,"lime"]}}}}]
+    }}"#
+    ));
+    map.render()
+}
+
+/// At zoom 3 the globe anchors the fallback near the camera, away from
+/// the middle of its zoom-0 tile. Its kernels stay over their features.
+#[test]
+fn a_sparse_globe_heatmap_keeps_the_parent_point_and_line_in_place() {
+    let parent = tile_with_features(&[
+        (1, 1, &[9, 6016, 3968]),             // (3008, 1984)
+        (2, 2, &[9, 5952, 4032, 10, 128, 0]), // (2976, 2016) to (3040, 2016)
+    ]);
+    let image = fallback_heatmap(r#""center":[84.375,5.615986],"projection":{"type":"vertical-perspective"}"#, parent);
+    assert_eq!(pixel(&image, 128, 128), GREEN, "point at the center");
+    assert_eq!(pixel(&image, 128, 160), GREEN, "line south of the center");
+}
+
+/// The missing 3/5/3 needs the parent. The point is in 3/4/3, five pixels
+/// west of the viewport, but the edge of its kernel is on screen.
+#[test]
+fn heat_from_an_offscreen_part_of_a_fallback_reaches_the_viewport() {
+    let parent = tile_with_features(&[(1, 1, &[9, 5118, 3168])]); // (2559, 1584)
+    let image = fallback_heatmap(r#""center":[56.6015625,37.71859]"#, parent);
+    assert_eq!(pixel(&image, 0, 128), GREEN);
 }

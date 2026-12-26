@@ -75,7 +75,7 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]] MLN_
     const float ele = 0.0;
 #endif
 #if defined(PROJECTION_GLOBE)
-    const float3 center_vector = projectToSphere(circle_center, float2(0.0, 0.0), projection);
+    const float3 center_vector = projectToSphere(circle_center + projection.translate, float2(0.0, 0.0), projection);
     const float3 corner_vector = globeRotateVector(center_vector, extrude * radius * drawable.globe_extrude_scale, projection);
     const float4 position = interpolateProjection(circle_center + scaled_extrude, corner_vector, ele, projection);
 #else
@@ -347,7 +347,7 @@ FragmentStage vertex vertexMain(thread const VertexStage v [[stage_in]] MLN_VERT
     }
     float2 flatPos = pos + shift * drawable.extrude_scale;
 #ifdef PROJECTION_GLOBE
-    float3 sphere = projectToSphere(pos, pos, projection);
+    float3 sphere = projectToSphere(pos + projection.translate, pos, projection);
     if (corner.y != 0.0) {
         sphere = globeRotateVector(sphere, shift * drawable.globe_extrude_scale, projection);
     }

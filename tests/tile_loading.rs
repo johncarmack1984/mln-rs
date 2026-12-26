@@ -15,6 +15,7 @@ use mln_rs::{DemandMode, ResourceRequest};
 use parking_lot::Mutex;
 
 use crate::support::display::Display;
+use crate::support::mvt::full_tile_with_id;
 use crate::support::{StillMap, StillOptions, file_response, ll, not_found, pixel, read_bytes, serve};
 
 fn zoom(zoom: f64) -> CameraOptions {
@@ -218,29 +219,35 @@ fn a_map_loads_its_tiles_again_after_its_render_data_is_cleared() {
 }
 
 #[test]
-fn a_polygon_adds_heat_once_while_its_tiles_load() {
+fn a_heatmap_uses_parent_heat_only_where_children_are_still_loading() {
     let mut map = Display::new(StillOptions::default());
-    // The same solid polygon covers the parent and each of its four children.
-    let ocean = Arc::new(read_bytes("test/fixtures/map/globe_tile_masks/ocean.mvt"));
+    // Parent heat is green, child heat is blue, and counting both would give red.
+    let child = Arc::new(full_tile_with_id(2));
+    let parent = Arc::new(full_tile_with_id(1));
     let held: Arc<Mutex<Vec<ResourceRequest>>> = Arc::default();
     let pending = Arc::clone(&held);
-    let tile = Arc::clone(&ocean);
+    let tile = Arc::clone(&child);
     map.context.set_resource_provider(move |request: ResourceRequest| {
         let id = request.resource().tile_data.as_ref().unwrap();
-        if id.z == 1 && id.x == 1 && id.y == 1 {
-            pending.lock().push(request);
-        } else {
-            let _ = request.respond(Response::ok(Arc::clone(&tile)));
-        }
+        let response = match (id.z, id.x, id.y) {
+            (0, _, _) => Response::ok(Arc::clone(&parent)),
+            (1, 1, 0) => crate::support::mvt::point_tile(), // No features for this layer.
+            (1, 1, 1) => {
+                pending.lock().push(request);
+                return;
+            }
+            _ => Response::ok(Arc::clone(&tile)),
+        };
+        let _ = request.respond(response);
     });
     map.load_json(
         r#"{
         "version": 8,
         "sources": {"a": {"type": "vector", "tiles": ["a/{z}/{x}/{y}"]}},
-        "layers": [{"id":"heat","type":"heatmap","source":"a","source-layer":"water",
+        "layers": [{"id":"heat","type":"heatmap","source":"a","source-layer":"l",
             "layout":{"heatmap-geometry-mode":"polygon"},
-            "paint":{"heatmap-weight":0.8,"heatmap-radius":9,
-                "heatmap-color":["interpolate",["linear"],["heatmap-density"],0,"transparent",0.7,"yellow",1,"red"]}}]
+            "paint":{"heatmap-weight":["case",["==",["id"],1],0.4,0.6],"heatmap-radius":12,
+                "heatmap-color":["interpolate",["linear"],["heatmap-density"],0,"transparent",0.35,"lime",0.45,"lime",0.55,"blue",0.65,"blue",0.75,"red"]}}]
     }"#,
     );
     map.jump(zoom(0.5));
@@ -275,13 +282,15 @@ fn a_polygon_adds_heat_once_while_its_tiles_load() {
     let during = sample(&mut map);
     let requests = std::mem::take(&mut *held.lock());
     for request in requests {
-        request.respond(Response::ok(Arc::clone(&ocean))).unwrap();
+        request.respond(Response::ok(Arc::clone(&child))).unwrap();
     }
     map.settle();
     let after = sample(&mut map);
-    assert!(before.iter().all(|pixel| pixel[0] == 255 && pixel[1] > 128 && pixel[3] == 255), "{before:?}");
-    assert_eq!(before, after);
-    assert_eq!(during, after);
+    let green = [0, 255, 0, 255];
+    let blue = [0, 0, 255, 255];
+    assert_eq!(before, [green; 4]);
+    assert_eq!(during, [blue, [0; 4], blue, green]);
+    assert_eq!(after, [blue, [0; 4], blue, blue]);
 }
 
 #[test]

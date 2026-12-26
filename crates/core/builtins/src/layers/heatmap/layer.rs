@@ -17,7 +17,7 @@ use mln_engine::geo::intersection_tests::{
 };
 use mln_engine::layer::{
     Bucket, BucketGeometry, EvaluateCx, EvaluatedLayer, Evaluation, Features, FrameTile, GroundDepth, Hit, Layer,
-    LayerValues, OnTerrain, PrepareCx, QueryRegion, ShadersCx, TileCx, TileData, TileMask, Upload, bucket_vertices,
+    LayerValues, OnTerrain, PrepareCx, QueryRegion, ShadersCx, TileCx, TileData, Upload, bucket_vertices,
 };
 use mln_engine::tile::OverscaledTileID;
 use mln_gfx::gfx_types::AttributeDataType;
@@ -42,6 +42,7 @@ use mln_style::size::Size;
 use mln_style::types::{HeatmapGeometryModeType, TranslateAnchorType};
 
 use super::MAX_HEATMAP_RADIUS;
+use super::mask::{Bounds, visible_bounds};
 use super::shape::{
     Corner, INTEGRAL_TABLE_SIDE, Neighbor, OWN_THIRD, Shape, ShapeInstance, ShapeTemplate, integral_table,
 };
@@ -229,7 +230,7 @@ pub(crate) struct HeatmapTile {
 }
 
 struct Masked {
-    mask: TileMask,
+    bounds: Bounds,
     bucket: HeatmapBucket,
     geometry: BucketGeometry,
 }
@@ -480,21 +481,6 @@ impl Layer for RenderHeatmapLayer {
     }
 }
 
-/// While siblings load, use the whole parent once. Sparse parents can
-/// persist, so use their uncovered parts alongside the loaded children.
-fn density_mask<'a>(
-    tile: &FrameTile<'a, RenderHeatmapLayer>,
-    sparse: bool,
-    min_zoom: u8,
-    loaded: impl Fn(&OverscaledTileID) -> bool,
-) -> &'a TileMask {
-    if sparse {
-        return tile.mask();
-    }
-    let id = tile.id();
-    if (min_zoom..id.canonical.z).rev().any(|z| loaded(&id.scaled_to(z))) { &TileMask::Empty } else { &TileMask::Whole }
-}
-
 impl RenderHeatmapLayer {
     fn meshes(
         &mut self,
@@ -635,15 +621,13 @@ impl RenderHeatmapLayer {
         }
 
         let layer_id = &cx.base.style.base().id;
-        let min_zoom = render_tiles.iter().map(|tile| tile.id().canonical.z).min().unwrap_or(0);
         let mut min_point_line: Option<f32> = None;
         let mut min_polygon: Option<f32> = None;
         for tile in render_tiles {
             let Some(render_data) = tile.data_for_pass(RENDER_PASS) else {
                 continue;
             };
-            let mask = density_mask(tile, render_data.geometry().sparse(), min_zoom, |id| cx.tiles.get(id).is_some());
-            if mask.is_empty() {
+            if tile.mask().is_empty() {
                 continue;
             }
             let (pl, poly) = render_data.bucket.min_radius_by_kind(layer_id, constant);
@@ -695,17 +679,23 @@ impl RenderHeatmapLayer {
         let max_weight = |binders: &HeatmapBinders| {
             binders.heatmap_weight.statistics.max().unwrap_or_else(|| *evaluated.heatmap_weight.uniform())
         };
+        let point_reach = |binders: &HeatmapBinders| {
+            let scale = (-2.0 * (ZERO / (max_weight(binders).max(ZERO) * intensity.max(ZERO) * GAUSS_COEF)).ln())
+                .max(0.0)
+                .sqrt()
+                / 3.0;
+            max_radius(binders) * scale
+        };
         // All tiles share the density target. On unsigned targets reserve
         // room for overlapping fills and their edges before cancellation.
         let mut density_range = if split_density { 4.0_f32 } else { 0.0 };
-        let min_zoom = render_tiles.iter().map(|tile| tile.id().canonical.z).min().unwrap_or(0);
         for tile in render_tiles {
             let tile_id = tile.id();
 
             let Some(render_data) = tile.data_for_pass(RENDER_PASS) else {
                 continue;
             };
-            let mask = density_mask(tile, render_data.geometry().sparse(), min_zoom, |id| tiles.get(id).is_some());
+            let mask = tile.mask();
             if mask.is_empty() {
                 continue;
             }
@@ -716,12 +706,30 @@ impl RenderHeatmapLayer {
                 if cached.masked.take().is_some() {
                     cached.meshes = None;
                 }
-            } else if cached.masked.as_ref().is_none_or(|m| &m.mask != mask) {
-                let mut bucket = render_data.bucket.masked(mask);
-                let mut geometry = BucketGeometry::default();
-                bucket.upload(&mut Upload::geometry(&mut geometry, res));
-                cached.masked = Some(Box::new(Masked { mask: mask.clone(), bucket, geometry }));
-                cached.meshes = None;
+            } else {
+                let source = render_data.bucket;
+                let layer = &values.style.id;
+                let points = source.paint_property_binders.get(layer).map_or(0.0, point_reach);
+                // Strips reach four sigma across and beyond the endpoints.
+                // Twice the radius includes their rotated corners.
+                let reach = [&source.lines, &source.polygons]
+                    .into_iter()
+                    .filter_map(|group| group.get(layer))
+                    .map(|binders| 2.0 * max_radius(binders).max(1.0))
+                    .fold(points, f32::max);
+                let bounds = visible_bounds(mask, tile_id.to_unwrapped(), frame, reach);
+                if bounds.is_empty() {
+                    cached.meshes = None;
+                    cached.masked = None;
+                    continue;
+                }
+                if cached.masked.as_ref().is_none_or(|m| m.bounds != bounds) {
+                    let mut bucket = source.masked(&bounds);
+                    let mut geometry = BucketGeometry::default();
+                    bucket.upload(&mut Upload::geometry(&mut geometry, res));
+                    cached.masked = Some(Box::new(Masked { bounds, bucket, geometry }));
+                    cached.meshes = None;
+                }
             }
             let (bucket, geometry) = match &cached.masked {
                 Some(masked) => (&masked.bucket, &masked.geometry),
@@ -794,16 +802,12 @@ impl RenderHeatmapLayer {
             let centers = &bucket.centers;
             draw.stand(res, ground, tile_id.to_unwrapped(), "ground_height", centers);
             let (drawable, projection) = Self::tile_uniforms(&tile_id, binders, frame);
-            let scale = (-2.0 * (ZERO / (max_weight(binders).max(ZERO) * intensity.max(ZERO) * GAUSS_COEF)).ln())
-                .max(0.0)
-                .sqrt()
-                / 3.0;
             // Convert the chord sag limit from target texels to logical pixels
             // using the target's actual scale.
             let use_grid = needs_globe_grid(
                 projection.projection_transition,
                 drawable.globe_extrude_scale,
-                max_radius(binders) * scale,
+                point_reach(binders),
                 max_sag_px,
             );
             let projection_variant = base.projection_variant;

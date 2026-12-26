@@ -123,6 +123,8 @@ pub struct TerrainElevation {
     index: HashMap<CanonicalTileID, usize>,
     /// Where each drawn tile is in `tiles`, by its world copy.
     copies: HashMap<UnwrappedTileID, usize>,
+    /// Bounds standing samples, including the borders and clearance DEMs.
+    pub(super) height_limit: f32,
     /// [`Elevation::range`]'s.
     range: Option<(f64, f64)>,
     unpack: DemUnpack,
@@ -346,7 +348,15 @@ impl TerrainElevation {
         let coords = DemCoords { scale: 1.0 / tiles, offset: [x / tiles, y / tiles] };
         let dem_tile = DrawnDem { id: dem_id.data_id(), image, image_id: dem.image_id(), dim, coords, min, max };
         let tiles = vec![DrawnTile { id: tile, dem: Some(dem_tile), flat_at: None, drawn: true }];
-        TerrainElevation::of_drawn(tiles, DemUnpack::of(dem.encoding), exaggeration, WorldMapping::default(), false)
+        let mut ground = TerrainElevation::of_drawn(
+            tiles,
+            DemUnpack::of(dem.encoding),
+            exaggeration,
+            WorldMapping::default(),
+            false,
+        );
+        ground.height_limit = dem.height_limit() * exaggeration.abs();
+        ground
     }
 
     /// The ground of `tiles`, nearest the center first, decoded by `unpack`
@@ -382,6 +392,7 @@ impl TerrainElevation {
             index,
             copies,
             range,
+            height_limit: 0.0,
             unpack,
             exaggeration,
             world,
@@ -666,6 +677,7 @@ impl TerrainElevation {
             let Some(data) = dem_contents(&slot.tile).map(DemContents::dem) else { continue };
             let Ok(dim) = u32::try_from(data.dim) else { continue };
             let id = slot.tile.id.canonical;
+            self.height_limit = self.height_limit.max(data.height_limit() * self.exaggeration.abs());
             self.clearance.entry(id).or_insert_with(|| (Arc::clone(data.shared_image()), dim, data.image_id()));
             if !self.clearance_zooms.contains(&id.z) {
                 self.clearance_zooms.push(id.z);

@@ -59,7 +59,7 @@ Varyings main(VertexInput input) {
     float ele = 0.0;
 #endif
 #ifdef PROJECTION_GLOBE
-    float3 center_vector = projectToSphere(circle_center, float2(0.0, 0.0));
+    float3 center_vector = projectToSphere(circle_center + MLN_PROJECTION.translate, float2(0.0, 0.0));
     float3 corner_vector = globeRotateVector(center_vector, extrude * radius * drawableVector[ubo_index].globe_extrude_scale);
     output.position = interpolateProjection(circle_center + scaled_extrude, corner_vector, ele);
 #else
@@ -324,7 +324,7 @@ Varyings main(VertexInput input) {
     }
     float2 flatPos = pos + shift * drawableVector[ubo_index].extrude_scale;
 #ifdef PROJECTION_GLOBE
-    float3 sphere = projectToSphere(pos, pos);
+    float3 sphere = projectToSphere(pos + MLN_PROJECTION.translate, pos);
     if (corner.y != 0.0) {
         sphere = globeRotateVector(sphere, shift * drawableVector[ubo_index].globe_extrude_scale);
     }

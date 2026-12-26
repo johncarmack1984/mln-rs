@@ -94,6 +94,8 @@ pub(crate) struct ShapeBucket {
     /// One for each instance, or none where no instance has a neighbor.
     pub(crate) neighbors: GeometryVec<Neighbor>,
     pub(crate) features: GeometryVec<FeatureRowVertex>,
+    /// Exclusive end instance index for each paint row of lines or fill triangles.
+    pub(super) row_ends: Vec<u32>,
     /// Each instance's start, end and third position, plus its neighbor when
     /// `has_neighbors()`, kept before the instances move so terrain heights
     /// and fallback masks can read them.
@@ -106,6 +108,7 @@ impl ShapeBucket {
         Self {
             shape,
             features: GeometryVec::default(),
+            row_ends: Vec::new(),
             instances: GeometryVec::default(),
             neighbors: GeometryVec::default(),
             positions: Vec::new(),
@@ -135,7 +138,9 @@ impl ShapeBucket {
         if !self.neighbors.is_empty() {
             up.vec(&mut self.neighbors);
         }
-        super::bucket::upload_features(up, &mut self.features);
+        if !self.features.is_empty() {
+            up.vec(&mut self.features);
+        }
     }
 
     pub(crate) fn add_lines(

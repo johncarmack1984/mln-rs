@@ -47,7 +47,6 @@ impl Layout<Heatmap> for HeatmapLayout {
 
         let (mut lines, mut fills, mut edges, mut folds) = (None, None, None, None);
         let indexed = bucket.paint_property_binders.values().any(|b| b.interleaved_vertex_buffer.stride != 0);
-        let (mut point_row, mut line_row, mut polygon_row) = (0, 0, 0);
         for &i in &self.features {
             let feature = source_layer.feature(i)?;
             let geometry = feature.geometry()?;
@@ -56,9 +55,10 @@ impl Layout<Heatmap> for HeatmapLayout {
                 let prev = bucket.vertices.len();
                 bucket.add_points(&geometry);
                 if indexed && bucket.vertices.len() > prev {
-                    bucket.features.get_mut().resize(bucket.vertices.len(), FeatureRowVertex { row: point_row });
-                    point_row += 1;
-                    cx.populate(&mut bucket.paint_property_binders, i, &feature, point_row as usize, None, None);
+                    let row = FeatureRowVertex { row: bucket.row_ends.len() as u32 };
+                    bucket.features.get_mut().resize(bucket.vertices.len(), row);
+                    bucket.row_ends.push((bucket.vertices.len() / 4) as u32);
+                    cx.populate(&mut bucket.paint_property_binders, i, &feature, bucket.row_ends.len(), None, None);
                 }
             } else if mode == HeatmapGeometryModeType::Polygon && kind == FeatureType::Polygon {
                 let fills = fills.get_or_insert_with(|| {
@@ -70,19 +70,17 @@ impl Layout<Heatmap> for HeatmapLayout {
                 fills.add_polygons(edges, folds.as_deref_mut(), &geometry, fill, clip);
                 let mut emitted = false;
                 if indexed {
-                    for group in [Some(fills), Some(edges), folds].into_iter().flatten() {
+                    let row = FeatureRowVertex { row: fills.row_ends.len() as u32 };
+                    for group in [Some(&mut *fills), Some(edges), folds].into_iter().flatten() {
                         if group.instances.len() > group.features.len() {
-                            group
-                                .features
-                                .get_mut()
-                                .resize(group.instances.len(), FeatureRowVertex { row: polygon_row });
+                            group.features.get_mut().resize(group.instances.len(), row);
                             emitted = true;
                         }
                     }
                 }
                 if emitted {
-                    polygon_row += 1;
-                    cx.populate(&mut bucket.polygons, i, &feature, polygon_row as usize, None, None);
+                    fills.row_ends.push(fills.instances.len() as u32);
+                    cx.populate(&mut bucket.polygons, i, &feature, fills.row_ends.len(), None, None);
                 }
             } else {
                 let lines = lines.get_or_insert_with(|| {
@@ -92,9 +90,10 @@ impl Layout<Heatmap> for HeatmapLayout {
                 let prev = lines.instances.len();
                 lines.add_lines(&geometry, kind == FeatureType::Polygon, line, clip, south_edge);
                 if indexed && lines.instances.len() > prev {
-                    lines.features.get_mut().resize(lines.instances.len(), FeatureRowVertex { row: line_row });
-                    line_row += 1;
-                    cx.populate(&mut bucket.lines, i, &feature, line_row as usize, None, None);
+                    let row = FeatureRowVertex { row: lines.row_ends.len() as u32 };
+                    lines.features.get_mut().resize(lines.instances.len(), row);
+                    lines.row_ends.push(lines.instances.len() as u32);
+                    cx.populate(&mut bucket.lines, i, &feature, lines.row_ends.len(), None, None);
                 }
             }
             cx.index(i, &geometry);

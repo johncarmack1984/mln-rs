@@ -40,6 +40,8 @@ pub(crate) type HeatmapTextureLayoutVertex = HeatmapLayoutVertex;
 pub(crate) struct HeatmapBucket {
     pub(crate) shapes: Vec<ShapeBucket>,
     pub(crate) features: GeometryVec<FeatureRowVertex>,
+    /// Exclusive end point index for each paint row, for clipping after upload.
+    pub(super) row_ends: Vec<u32>,
     pub(crate) vertices: GeometryVec<HeatmapLayoutVertex>,
     /// The center of each point (one per 4-vertex quad), which the upload keeps
     /// before the vertices move: where the heights of the ground under them are.
@@ -141,23 +143,12 @@ impl Bucket for HeatmapBucket {
             shapes.upload(up);
         }
         up.vec(&mut self.vertices);
-        upload_features(up, &mut self.features);
+        if !self.features.is_empty() {
+            up.vec(&mut self.features);
+        }
         up.rows(&mut self.paint_property_binders);
         up.rows(&mut self.lines);
         up.rows(&mut self.polygons);
-    }
-}
-
-// Clipping a sparse parent needs only the row indices. The pieces
-// still read the parent's paint, including later feature-state edits.
-pub(super) fn upload_features(up: &mut Upload<'_>, features: &mut GeometryVec<FeatureRowVertex>) {
-    if features.is_empty() {
-        return;
-    }
-    if up.sparse() {
-        up.vec(&mut features.clone());
-    } else {
-        up.vec(features);
     }
 }
 

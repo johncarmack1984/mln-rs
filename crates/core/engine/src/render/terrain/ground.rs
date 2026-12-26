@@ -52,6 +52,13 @@ impl FrameGround {
         &self.elevation
     }
 
+    /// An upper bound in meters on the absolute height of standing
+    /// features, including exaggeration and samples outside the drawn ground.
+    #[must_use]
+    pub fn height_limit(&self) -> f32 {
+        self.elevation.height_limit
+    }
+
     /// The ground under the points of `tile`.
     #[must_use]
     pub fn tile(&self, tile: UnwrappedTileID) -> TileGround<'_> {
