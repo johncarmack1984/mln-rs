@@ -7,7 +7,7 @@ runs:
   using: composite
   steps:
     - name: Install Windows Vulkan SDK
-      uses: jakoch/install-vulkan-sdk-action@7fe84289ddbf750f7eff9f8e4588e600e1dd06c8 # v1.8.1
+      uses: jakoch/install-vulkan-sdk-action@a1ad645e5ad5074820eecac037d488aa236da65c # v1.8.2
       with:
         # The action caches by OS, architecture, and version, so a patch bump
         # is what retires an entry.
