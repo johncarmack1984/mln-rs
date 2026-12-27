@@ -24,18 +24,25 @@ import {
   ToggleGroup,
   Tooltip,
 } from "radix-ui";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import {
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
-import type { MapBridge } from "../map-bridge.ts";
+import type { CameraSnapshot, MapBridge } from "../map-bridge.ts";
 import type {
   AppControl,
   Instrument,
+  NorthDirection,
   Panel,
   ProjectionType,
 } from "../protocol.ts";
 import { ShowcaseControl } from "../ui/Controls.tsx";
 import { ShowcaseIcon } from "../ui/icons.tsx";
-import { DEFAULT_FOV } from "../url-state.ts";
 import { StyleGallery } from "./StyleGallery.tsx";
 import { TelemetryStrip } from "./TelemetryStrip.tsx";
 
@@ -90,7 +97,7 @@ export function App({ bridge }: { bridge: MapBridge }) {
       if (e.key === "l" || e.key === "L") {
         setSheetOpen((open) => !open);
       } else if (e.key === "d" || e.key === "D") {
-        bridge.actions.setTelemetry(!bridge.getSnapshot().telemetry.enabled);
+        bridge.actions.setTelemetry(!bridge.getSnapshot().telemetryEnabled);
       } else if (e.key === "Escape") {
         if (bridge.getSnapshot().app?.popup || bridge.getSnapshot().hover) {
           bridge.actions.clearPopup();
@@ -125,28 +132,17 @@ export function App({ bridge }: { bridge: MapBridge }) {
   const anyToolActive =
     tools.label_boxes ||
     tools.inspect ||
-    state.telemetry.enabled ||
+    state.telemetryEnabled ||
     state.compare ||
     state.capDrapeMemory;
 
-  const [, , , bearing, pitch] = state.camera;
-  const [, , , , , roll, fov] = state.cameraFull;
-  const anyCameraAdjusted =
-    Math.abs(roll) >= 0.05 || Math.abs(fov - DEFAULT_FOV) >= 0.05;
+  const anyCameraAdjusted = state.cameraAdjusted;
   const lodState = app?.lod_settings ?? null;
   const anyLodActive =
     tools.tile_borders ||
     tools.tile_colors ||
     (lodState !== null &&
       (lodState.preset !== "default" || Math.abs(lodState.zoomShift) >= 0.01));
-  const northDir = state.northDirection;
-  const compassAngle = northDir.kind === "angle" ? northDir.degrees : -bearing;
-  const compassActive =
-    Math.abs(compassAngle) > 0.5 ||
-    Math.abs(pitch) > 0.5 ||
-    northDir.kind === "atPole";
-  const compassLabel =
-    northDir.kind === "angle" ? "Reset north" : "Reset orientation";
 
   const controls = (panel: Panel, rows: AppControl[]) =>
     rows.map((control) => (
@@ -155,7 +151,7 @@ export function App({ bridge }: { bridge: MapBridge }) {
           typeof panel === "string" ? control.id : panel.demo + "-" + control.id
         }
         control={control}
-        cameraFull={state.cameraFull}
+        bridge={bridge}
         onChange={(id, value) => bridge.actions.edit({ panel, id, value })}
       />
     ));
@@ -172,8 +168,8 @@ export function App({ bridge }: { bridge: MapBridge }) {
       <ToolTile
         icon={<Activity className="size-3.5" />}
         label="Performance"
-        active={state.telemetry.enabled}
-        onClick={() => bridge.actions.setTelemetry(!state.telemetry.enabled)}
+        active={state.telemetryEnabled}
+        onClick={() => bridge.actions.setTelemetry(!state.telemetryEnabled)}
       />
 
       <ToolTile
@@ -529,60 +525,18 @@ export function App({ bridge }: { bridge: MapBridge }) {
               <Minus className="size-4" strokeWidth={1.75} />
             </button>
             <div className="h-px bg-rule" />
-            <button
-              type="button"
-              aria-label={compassLabel}
-              title={compassLabel}
-              onClick={() => bridge.actions.resetNorth()}
-              className="flex size-10 items-center justify-center text-ink transition-colors hover:bg-hover"
-            >
-              {northDir.kind === "atPole" ? (
-                <svg viewBox="0 0 24 24" className="size-5" aria-hidden="true">
-                  <circle
-                    cx="12"
-                    cy="12"
-                    r="7"
-                    fill="none"
-                    stroke="var(--ink-muted)"
-                    strokeWidth="1.75"
-                  />
-                  <circle cx="12" cy="12" r="2.8" fill="var(--signal)" />
-                </svg>
-              ) : (
-                <svg
-                  viewBox="0 0 24 24"
-                  className="size-5"
-                  style={{
-                    transform: `rotateX(${Math.min(pitch, 60) * 0.6}deg) rotate(${compassAngle}deg)`,
-                    opacity: compassActive ? 1 : 0.72,
-                  }}
-                  aria-hidden="true"
-                >
-                  <path
-                    d="M12 3.5 L15.2 12 L12 10.6 L8.8 12 Z"
-                    fill={
-                      northDir.kind === "angle"
-                        ? "var(--signal)"
-                        : "var(--ink-muted)"
-                    }
-                  />
-                  <path
-                    d="M12 20.5 L15.2 12 L12 13.4 L8.8 12 Z"
-                    fill={
-                      northDir.kind === "angle"
-                        ? "var(--ink-muted)"
-                        : "var(--rule)"
-                    }
-                  />
-                </svg>
-              )}
-            </button>
+            <CompassButton bridge={bridge} />
           </div>
         </div>
 
         {/* Bottom-left Renderer & adaptive Performance Telemetry Strip */}
         <div className="pointer-events-none fixed bottom-16 left-2 z-20 sm:bottom-3 sm:left-3">
-          <TelemetryStrip bridge={bridge} state={state} />
+          <TelemetryStrip
+            bridge={bridge}
+            backend={state.backend}
+            canSwitchBackend={state.canSwitchBackend}
+            mapTapCount={state.mapTapCount}
+          />
         </div>
 
         {/* Bottom-right Collapsible Attribution */}
@@ -682,6 +636,114 @@ export function App({ bridge }: { bridge: MapBridge }) {
     </Tooltip.Provider>
   );
 }
+
+function compassStyleFor(snap: CameraSnapshot): {
+  transform: string;
+  opacity: string;
+} {
+  const [, , , bearing, pitch] = snap.camera;
+  const angle =
+    snap.northDirection.kind === "angle"
+      ? snap.northDirection.degrees
+      : -bearing;
+  const tilt = Math.min(pitch, 60) * 0.6;
+  const active = Math.abs(angle) > 0.5 || Math.abs(pitch) > 0.5;
+  return {
+    transform: `rotateX(${tilt.toFixed(2)}deg) rotate(${angle.toFixed(2)}deg)`,
+    opacity: active ? "1" : "0.72",
+  };
+}
+
+// Updates its SVG needle transform directly via DOM ref on camera frames so
+// continuous panning/rotating never re-renders the React shell.
+const CompassButton = memo(function CompassButton({
+  bridge,
+}: {
+  bridge: MapBridge;
+}) {
+  const [kind, setKind] = useState<NorthDirection["kind"]>(
+    () => bridge.getCameraSnapshot().northDirection.kind,
+  );
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const lastTransformRef = useRef<string>("");
+  const lastOpacityRef = useRef<string>("");
+
+  const applyNeedleStyle = (snap: CameraSnapshot) => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const { transform, opacity } = compassStyleFor(snap);
+    if (transform !== lastTransformRef.current) {
+      lastTransformRef.current = transform;
+      svg.style.transform = transform;
+    }
+    if (opacity !== lastOpacityRef.current) {
+      lastOpacityRef.current = opacity;
+      svg.style.opacity = opacity;
+    }
+  };
+
+  useLayoutEffect(() => {
+    lastTransformRef.current = "";
+    lastOpacityRef.current = "";
+    applyNeedleStyle(bridge.getCameraSnapshot());
+  }, [bridge, kind]);
+
+  useEffect(() => {
+    return bridge.subscribeCamera((snap) => {
+      const nextKind = snap.northDirection.kind;
+      setKind((prev) => (prev === nextKind ? prev : nextKind));
+      if (nextKind !== "atPole") applyNeedleStyle(snap);
+    });
+  }, [bridge]);
+
+  const compassLabel = kind === "angle" ? "Reset north" : "Reset orientation";
+
+  return (
+    <button
+      type="button"
+      aria-label={compassLabel}
+      title={compassLabel}
+      onClick={() => bridge.actions.resetNorth()}
+      className="flex size-10 items-center justify-center text-ink transition-colors hover:bg-hover"
+    >
+      {kind === "atPole" ? (
+        <svg
+          key="pole"
+          viewBox="0 0 24 24"
+          className="size-5"
+          aria-hidden="true"
+        >
+          <circle
+            cx="12"
+            cy="12"
+            r="7"
+            fill="none"
+            stroke="var(--ink-muted)"
+            strokeWidth="1.75"
+          />
+          <circle cx="12" cy="12" r="2.8" fill="var(--signal)" />
+        </svg>
+      ) : (
+        <svg
+          key="needle"
+          ref={svgRef}
+          viewBox="0 0 24 24"
+          className="size-5"
+          aria-hidden="true"
+        >
+          <path
+            d="M12 3.5 L15.2 12 L12 10.6 L8.8 12 Z"
+            fill={kind === "angle" ? "var(--signal)" : "var(--ink-muted)"}
+          />
+          <path
+            d="M12 20.5 L15.2 12 L12 13.4 L8.8 12 Z"
+            fill={kind === "angle" ? "var(--ink-muted)" : "var(--rule)"}
+          />
+        </svg>
+      )}
+    </button>
+  );
+});
 
 function PopoverButton({
   label,

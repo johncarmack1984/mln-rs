@@ -462,9 +462,7 @@ const bridge = new MapBridge(
     attributions: [],
     projection: null,
     projectionOverridable: true,
-    camera: initialCamera,
-    cameraFull: latestCameraFull,
-    northDirection: { kind: "angle", degrees: -initialCamera[3] },
+    cameraAdjusted: false,
     mapSize: size,
     ratio,
     gallery: null,
@@ -472,17 +470,15 @@ const bridge = new MapBridge(
     hover: null,
     compare: false,
     capDrapeMemory,
-    telemetry: {
-      enabled: false,
-      fps: null,
-      frameMs: null,
-      budgetMs: null,
-      stats: null,
-      samples: [],
-    },
+    telemetryEnabled: false,
     initialShowcaseId,
     fixedViewport,
     mapTapCount: 0,
+  },
+  {
+    camera: initialCamera,
+    cameraFull: latestCameraFull,
+    northDirection: { kind: "angle", degrees: -initialCamera[3] },
   },
   {
     selectShowcase(id) {
@@ -672,7 +668,7 @@ async function setComparing(on: boolean) {
 function setTelemetry(on: boolean) {
   urlState.patch({ debug: on });
   bridge.setTelemetryEnabled(on);
-  toMap({ type: "debug", on });
+  toMap({ type: "debug", on, batchMs: 250 });
 }
 
 function applyAppSnapshot(snapshot: AppSnapshot) {
@@ -768,11 +764,7 @@ map.onmessage = ({ data }: MessageEvent<FromMap>) => {
       latestCamera = data.camera;
       latestCameraFull = data.full;
       comparison?.cameraChanged(data.camera);
-      bridge.update({
-        camera: data.camera,
-        cameraFull: data.full,
-        northDirection: data.northDirection,
-      });
+      bridge.setCamera(data.camera, data.full, data.northDirection);
       urlState.onCameraChange(data.full);
       break;
     case "attribution":
@@ -797,6 +789,9 @@ map.onmessage = ({ data }: MessageEvent<FromMap>) => {
     }
     case "frame":
       bridge.pushSample(data.sample);
+      break;
+    case "frames":
+      bridge.pushSamples(data.samples);
       break;
     case "stats":
       bridge.setStats(data.stats);
@@ -958,6 +953,7 @@ if (parsedUrl.ratio === null) {
       () => {
         ratio = window.devicePixelRatio || 1;
         toMap({ type: "pixelRatio", ratio });
+        bridge.resetRefreshProbe();
         bridge.update({ ratio });
         watchRatio(ratio);
       },
@@ -987,6 +983,10 @@ watchWorkers({
     stop("the map worker stopped responding");
   },
   onEnsureTileWorkers: () => toMap({ type: "ensureTileWorkers" }),
+});
+
+window.addEventListener("pagehide", () => {
+  urlState.flush();
 });
 
 window.addEventListener("hashchange", () => {

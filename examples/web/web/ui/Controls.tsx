@@ -1,7 +1,8 @@
 import { MapPin, Pause, Play, Search, X } from "lucide-react";
 import { Slider, Switch, ToggleGroup } from "radix-ui";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
+import type { MapBridge } from "../map-bridge.ts";
 import type {
   CameraField,
   CameraFull,
@@ -30,13 +31,111 @@ function formatNumber(value: number, step: number, unit: string): string {
   return unit ? `${formatted}${unit}` : formatted;
 }
 
+function clampSlider(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+function LiveSliderControl({
+  id,
+  label,
+  min,
+  max,
+  step,
+  unit,
+  display,
+  live,
+  bridge,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  min: number;
+  max: number;
+  step: number;
+  unit: string;
+  display?: string | null;
+  live: CameraField;
+  bridge: MapBridge;
+  onChange: (id: string, value: AppControlValue) => void;
+}) {
+  const cameraFull = useSyncExternalStore(
+    bridge.subscribeCameraThrottled,
+    bridge.getThrottledCameraSnapshot,
+  ).cameraFull;
+  const value = clampSlider(liveCameraValue(live, cameraFull), min, max);
+  const readout = display ?? formatNumber(value, step, unit);
+  return (
+    <SliderView
+      id={id}
+      label={label}
+      value={value}
+      min={min}
+      max={max}
+      step={step}
+      readout={readout}
+      onChange={onChange}
+    />
+  );
+}
+
+function SliderView({
+  id,
+  label,
+  value,
+  min,
+  max,
+  step,
+  readout,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  readout: string;
+  onChange: (id: string, value: AppControlValue) => void;
+}) {
+  return (
+    <div className="space-y-2">
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="text-[13px] font-medium text-ink">{label}</span>
+        <span className="font-mono text-[11px] font-medium text-ink-muted tabular-nums">
+          {readout}
+        </span>
+      </div>
+      <Slider.Root
+        className="relative flex h-5 w-full touch-none select-none items-center"
+        value={[value]}
+        min={min}
+        max={max}
+        step={step}
+        onValueChange={([next]) => {
+          if (next !== undefined) {
+            onChange(id, { type: "number", value: next });
+          }
+        }}
+      >
+        <Slider.Track className="relative h-1.5 grow overflow-hidden rounded-full bg-well">
+          <Slider.Range className="absolute h-full bg-accent" />
+        </Slider.Track>
+        <Slider.Thumb
+          aria-label={label}
+          className="block size-4 rounded-full border-2 border-accent bg-surface transition-transform hover:scale-110"
+        />
+      </Slider.Root>
+    </div>
+  );
+}
+
 export function ShowcaseControl({
   control: { id, label, kind: control },
-  cameraFull,
+  bridge,
   onChange,
 }: {
   control: AppControl;
-  cameraFull: CameraFull;
+  bridge: MapBridge;
   onChange: (id: string, value: AppControlValue) => void;
 }) {
   switch (control.type) {
@@ -78,41 +177,36 @@ export function ShowcaseControl({
     }
 
     case "slider": {
-      const value = control.live
-        ? liveCameraValue(control.live, cameraFull)
-        : control.value;
-      const clamped = Math.min(control.max, Math.max(control.min, value));
-      const readout =
-        control.display ?? formatNumber(clamped, control.step, control.unit);
-      return (
-        <div className="space-y-2">
-          <div className="flex items-baseline justify-between gap-2">
-            <span className="text-[13px] font-medium text-ink">{label}</span>
-            <span className="font-mono text-[11px] font-medium text-ink-muted tabular-nums">
-              {readout}
-            </span>
-          </div>
-          <Slider.Root
-            className="relative flex h-5 w-full touch-none select-none items-center"
-            value={[clamped]}
+      if (control.live) {
+        return (
+          <LiveSliderControl
+            id={id}
+            label={label}
             min={control.min}
             max={control.max}
             step={control.step}
-            onValueChange={([next]) => {
-              if (next !== undefined) {
-                onChange(id, { type: "number", value: next });
-              }
-            }}
-          >
-            <Slider.Track className="relative h-1.5 grow overflow-hidden rounded-full bg-well">
-              <Slider.Range className="absolute h-full bg-accent" />
-            </Slider.Track>
-            <Slider.Thumb
-              aria-label={label}
-              className="block size-4 rounded-full border-2 border-accent bg-surface transition-transform hover:scale-110"
-            />
-          </Slider.Root>
-        </div>
+            unit={control.unit}
+            display={control.display}
+            live={control.live}
+            bridge={bridge}
+            onChange={onChange}
+          />
+        );
+      }
+      const clamped = clampSlider(control.value, control.min, control.max);
+      const readout =
+        control.display ?? formatNumber(clamped, control.step, control.unit);
+      return (
+        <SliderView
+          id={id}
+          label={label}
+          value={clamped}
+          min={control.min}
+          max={control.max}
+          step={control.step}
+          readout={readout}
+          onChange={onChange}
+        />
       );
     }
 

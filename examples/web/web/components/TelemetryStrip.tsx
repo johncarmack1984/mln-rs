@@ -1,9 +1,9 @@
 import { Cpu } from "lucide-react";
 import { Popover } from "radix-ui";
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState, useSyncExternalStore } from "react";
 
-import type { BridgeState, MapBridge } from "../map-bridge.ts";
-import { PHASES } from "../protocol.ts";
+import type { MapBridge } from "../map-bridge.ts";
+import { type Backend, PHASES } from "../protocol.ts";
 
 function formatBytes(bytes: number): string {
   if (bytes <= 0) return "0 MB";
@@ -12,24 +12,31 @@ function formatBytes(bytes: number): string {
 
 const PHASE_COLORS = ["var(--accent)", "#0d9488", "#f59e0b"] as const;
 
-export function TelemetryStrip({
+export const TelemetryStrip = memo(function TelemetryStrip({
   bridge,
-  state,
+  backend,
+  canSwitchBackend,
+  mapTapCount,
 }: {
   bridge: MapBridge;
-  state: BridgeState;
+  backend: Backend;
+  canSwitchBackend: boolean;
+  mapTapCount: number;
 }) {
+  const telemetry = useSyncExternalStore(
+    bridge.subscribeTelemetry,
+    bridge.getTelemetrySnapshot,
+  );
   const [open, setOpen] = useState(false);
 
   // Dismiss only on a confirmed primary single-tap on the map (never on
   // right-click rotate/tilt drags or left-click panning).
   useEffect(() => {
-    if (state.mapTapCount > 0) {
+    if (mapTapCount > 0) {
       setOpen(false);
     }
-  }, [state.mapTapCount]);
+  }, [mapTapCount]);
 
-  const { telemetry, backend, canSwitchBackend } = state;
   const label = backend === "webgpu" ? "WebGPU" : "WebGL 2";
 
   if (!telemetry.enabled) {
@@ -54,6 +61,7 @@ export function TelemetryStrip({
   const samples = telemetry.samples;
   const budgetMs = telemetry.budgetMs;
   const maxMs = Math.max(
+    0.1,
     budgetMs ?? 0,
     ...samples.map((s) => s.phases.reduce((a, b) => a + b, 0)),
   );
@@ -213,4 +221,4 @@ export function TelemetryStrip({
       </Popover.Portal>
     </Popover.Root>
   );
-}
+});

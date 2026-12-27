@@ -187,9 +187,11 @@ export type ToMap =
   // The page's inputs of one task, such as the moves of a touch's fingers,
   // which the map applies before it draws again.
   | { type: "input"; inputs: Input[] }
-  // Whether the page shows its debug overlay (debug.ts): while it does, the
-  // map's Web Worker reports each frame that draws.
-  | { type: "debug"; on: boolean }
+  // Whether the page shows its debug overlay: while it does, the map's Web
+  // Worker reports each frame that draws. When `batchMs` is set (> 0), samples
+  // are buffered and delivered in `{ type: "frames" }` batches on that cadence
+  // (and on idle) instead of one message per frame.
+  | { type: "debug"; on: boolean; batchMs?: number }
   // Showcase & Tools interactions forwarded to the shared Rust app.
   | { type: "appSelectDemo"; id: string | null }
   | { type: "appControl"; edit: ControlEdit }
@@ -303,6 +305,7 @@ export type FromMap =
   | { type: "projectionOverridable"; overridable: boolean }
   // While the page shows its debug overlay.
   | { type: "frame"; sample: FrameSample }
+  | { type: "frames"; samples: FrameSample[] }
   | { type: "stats"; stats: DebugStats }
   // App snapshot and host-coordinated effects.
   | { type: "appGallery"; gallery: Gallery }

@@ -17,6 +17,7 @@ import type {
 } from "./protocol.ts";
 import type { SavedStyle } from "./saved-styles.ts";
 import type { Style } from "./styles.ts";
+import { DEFAULT_FOV } from "./url-state.ts";
 
 export interface TelemetryState {
   enabled: boolean;
@@ -24,11 +25,17 @@ export interface TelemetryState {
   frameMs: number | null;
   /**
    * The display's refresh interval in milliseconds, which a frame's work
-   * must fit in, or null before the page has timed two refreshes in a row.
+   * must fit in, or null before the page has timed enough refreshes.
    */
   budgetMs: number | null;
   stats: DebugStats | null;
   samples: FrameSample[];
+}
+
+export interface CameraSnapshot {
+  camera: Camera;
+  cameraFull: CameraFull;
+  northDirection: NorthDirection;
 }
 
 export interface BridgeState {
@@ -48,9 +55,8 @@ export interface BridgeState {
   /** Whether the style can be drawn in another projection: its own puts its
    * features on the Earth. */
   projectionOverridable: boolean;
-  camera: Camera;
-  cameraFull: CameraFull;
-  northDirection: NorthDirection;
+  /** Whether roll or FOV differs from defaults (drives Camera instrument badge). */
+  cameraAdjusted: boolean;
   mapSize: [number, number];
   ratio: number;
   gallery: Gallery | null;
@@ -58,7 +64,7 @@ export interface BridgeState {
   hover: MapPopup | null;
   compare: boolean;
   capDrapeMemory: boolean;
-  telemetry: TelemetryState;
+  telemetryEnabled: boolean;
   initialShowcaseId: string | null;
   fixedViewport: boolean;
   /** Incremented on each confirmed primary single-tap on the map canvas. */
@@ -95,10 +101,20 @@ export interface BridgeActions {
 
 const MAX_SAMPLES = 120;
 
-// How long the page keeps timing refreshes after the map last drew, and how
-// many of their intervals it keeps.
-const REFRESH_PROBE_MS = 1000;
-const MAX_REFRESHES = 120;
+// Flush batched frame timing samples to React at ~4 Hz (250 ms), aligned with
+// map-worker's stats cadence so continuous 60–120 Hz drags trigger at most one
+// TelemetryStrip commit per interval.
+const TELEMETRY_FLUSH_MS = 250;
+
+// Shared throttle interval for React-driven live camera sliders (Camera popover)
+// so multiple mounted sliders coalesce into a single commit at ~16 Hz.
+const CAMERA_THROTTLE_MS = 60;
+
+// Collect enough main-thread animation frame intervals to determine the
+// display's refresh budget, then stop probing until telemetry re-enables or
+// display density changes.
+const REFRESH_PROBE_SAMPLES = 24;
+const REFRESH_PROBE_TIMEOUT_MS = 1000;
 
 // Animation frames in a row are one or more refresh intervals apart (more when
 // the thread was busy), so the shortest intervals are each one refresh
@@ -114,21 +130,67 @@ function refreshInterval(intervals: number[]): number | null {
   return median === undefined ? null : Math.round(median * 10) / 10;
 }
 
+function isCameraAdjusted(full: CameraFull): boolean {
+  return Math.abs(full[5]) >= 0.05 || Math.abs(full[6] - DEFAULT_FOV) >= 0.05;
+}
+
+const EMPTY_TELEMETRY: TelemetryState = {
+  enabled: false,
+  fps: null,
+  frameMs: null,
+  budgetMs: null,
+  stats: null,
+  samples: [],
+};
+
 export class MapBridge {
   private state: BridgeState;
+  private cameraState: CameraSnapshot;
+  private telemetry: TelemetryState = EMPTY_TELEMETRY;
   private listeners = new Set<() => void>();
+  private cameraListeners = new Set<(camera: CameraSnapshot) => void>();
+  private throttledCameraListeners = new Set<() => void>();
+  private telemetryListeners = new Set<() => void>();
   readonly actions: BridgeActions;
+
+  // Shared throttled camera snapshot for React subscribers (e.g. live sliders).
+  private throttledCameraState: CameraSnapshot;
+  private lastThrottledCameraEmit = -Infinity;
+  private throttledCameraTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // Batched telemetry state: samples accumulate in-place and commit to React
+  // on TELEMETRY_FLUSH_MS intervals or alongside periodic stats reports.
+  private sampleBuffer: FrameSample[] = [];
+  private latestStats: DebugStats | null = null;
+  private latestBudgetMs: number | null = null;
+  private telemetryDirty = false;
+  private telemetryTimer: ReturnType<typeof setTimeout> | null = null;
+
   // The frame budget comes from this thread's animation frames rather than
   // the map's: the map's worker reports only the frames it drew, so a map
-  // that keeps missing refreshes would read as a slower display. They run only
-  // while the map draws, so an idle map still asks for no frames.
+  // that keeps missing refreshes would read as a slower display. It runs only
+  // once until REFRESH_PROBE_SAMPLES intervals are collected, so continuous
+  // drags run no main-thread rAF loop.
   private refreshes: number[] = [];
   private refreshProbe: number | null = null;
   private lastRefresh: number | null = null;
   private probeUntil = 0;
+  private refreshProbed = false;
 
-  constructor(initial: BridgeState, actions: BridgeActions) {
-    this.state = initial;
+  constructor(
+    initial: BridgeState,
+    initialCamera: CameraSnapshot,
+    actions: BridgeActions,
+  ) {
+    this.state = {
+      ...initial,
+      cameraAdjusted: isCameraAdjusted(initialCamera.cameraFull),
+    };
+    this.cameraState = initialCamera;
+    this.throttledCameraState = initialCamera;
+    if (initial.telemetryEnabled) {
+      this.telemetry = { ...EMPTY_TELEMETRY, enabled: true };
+    }
     this.actions = actions;
   }
 
@@ -139,10 +201,89 @@ export class MapBridge {
 
   getSnapshot = (): BridgeState => this.state;
 
+  subscribeCamera = (
+    listener: (camera: CameraSnapshot) => void,
+  ): (() => void) => {
+    this.cameraListeners.add(listener);
+    return () => this.cameraListeners.delete(listener);
+  };
+
+  getCameraSnapshot = (): CameraSnapshot => this.cameraState;
+
+  subscribeCameraThrottled = (listener: () => void): (() => void) => {
+    this.throttledCameraListeners.add(listener);
+    if (this.throttledCameraListeners.size === 1) {
+      this.throttledCameraState = this.cameraState;
+    }
+    return () => {
+      this.throttledCameraListeners.delete(listener);
+      if (
+        this.throttledCameraListeners.size === 0 &&
+        this.throttledCameraTimer !== null
+      ) {
+        clearTimeout(this.throttledCameraTimer);
+        this.throttledCameraTimer = null;
+      }
+    };
+  };
+
+  getThrottledCameraSnapshot = (): CameraSnapshot =>
+    this.throttledCameraListeners.size > 0
+      ? this.throttledCameraState
+      : this.cameraState;
+
+  private emitThrottledCamera() {
+    if (this.throttledCameraTimer !== null) {
+      clearTimeout(this.throttledCameraTimer);
+      this.throttledCameraTimer = null;
+    }
+    if (this.throttledCameraState === this.cameraState) return;
+    this.throttledCameraState = this.cameraState;
+    this.lastThrottledCameraEmit = performance.now();
+    for (const listener of this.throttledCameraListeners) listener();
+  }
+
+  subscribeTelemetry = (listener: () => void): (() => void) => {
+    this.telemetryListeners.add(listener);
+    return () => this.telemetryListeners.delete(listener);
+  };
+
+  getTelemetrySnapshot = (): TelemetryState => this.telemetry;
+
   update(patch: Partial<BridgeState>) {
+    const prevTheme = this.state.theme;
     this.state = { ...this.state, ...patch };
-    document.documentElement.dataset.theme = this.state.theme;
+    if (this.state.theme !== prevTheme && typeof document !== "undefined") {
+      document.documentElement.dataset.theme = this.state.theme;
+    }
     for (const listener of this.listeners) listener();
+  }
+
+  setCamera(
+    camera: Camera,
+    cameraFull: CameraFull,
+    northDirection: NorthDirection,
+  ) {
+    this.cameraState = { camera, cameraFull, northDirection };
+    const adjusted = isCameraAdjusted(cameraFull);
+    if (adjusted !== this.state.cameraAdjusted) {
+      this.update({ cameraAdjusted: adjusted });
+    }
+    for (const listener of this.cameraListeners) listener(this.cameraState);
+    if (this.throttledCameraListeners.size > 0) {
+      const elapsed = performance.now() - this.lastThrottledCameraEmit;
+      if (elapsed >= CAMERA_THROTTLE_MS && this.throttledCameraTimer === null) {
+        this.emitThrottledCamera();
+      } else {
+        this.throttledCameraTimer ??= setTimeout(
+          () => {
+            this.throttledCameraTimer = null;
+            this.emitThrottledCamera();
+          },
+          Math.max(0, CAMERA_THROTTLE_MS - elapsed),
+        );
+      }
+    }
   }
 
   notifyMapTap() {
@@ -150,70 +291,124 @@ export class MapBridge {
   }
 
   pushSample(sample: FrameSample) {
-    const samples =
-      this.state.telemetry.samples.length >= MAX_SAMPLES
-        ? [...this.state.telemetry.samples.slice(1), sample]
-        : [...this.state.telemetry.samples, sample];
-    const recent = samples.slice(-24);
-    const avgInterval =
-      recent.reduce((sum, s) => sum + s.interval, 0) /
-      Math.max(1, recent.length);
-    const fps = avgInterval > 0 ? Math.round(1000 / avgInterval) : null;
-    const frameMs = sample.phases.reduce((sum, p) => sum + p, 0);
-    this.update({
-      telemetry: {
-        ...this.state.telemetry,
-        fps,
-        frameMs,
-        samples,
-      },
-    });
-    this.probeUntil = performance.now() + REFRESH_PROBE_MS;
-    this.refreshProbe ??= requestAnimationFrame(this.onRefresh);
+    this.pushSamples([sample]);
+  }
+
+  pushSamples(samples: FrameSample[]) {
+    if (!this.telemetry.enabled || samples.length === 0) return;
+    for (const sample of samples) {
+      if (this.sampleBuffer.length >= MAX_SAMPLES) this.sampleBuffer.shift();
+      this.sampleBuffer.push(sample);
+    }
+    this.telemetryDirty = true;
+    this.telemetryTimer ??= setTimeout(() => {
+      this.telemetryTimer = null;
+      this.flushTelemetry();
+    }, TELEMETRY_FLUSH_MS);
+    if (
+      !this.refreshProbed &&
+      this.refreshProbe === null &&
+      typeof requestAnimationFrame === "function"
+    ) {
+      this.probeUntil = performance.now() + REFRESH_PROBE_TIMEOUT_MS;
+      this.refreshProbe = requestAnimationFrame(this.onRefresh);
+    }
+  }
+
+  flushTelemetry() {
+    if (this.telemetryTimer !== null) {
+      clearTimeout(this.telemetryTimer);
+      this.telemetryTimer = null;
+    }
+    if (!this.telemetryDirty || !this.telemetry.enabled) return;
+    this.telemetryDirty = false;
+    const count = this.sampleBuffer.length;
+    let fps: number | null = null;
+    let frameMs: number | null = null;
+    if (count > 0) {
+      const start = Math.max(0, count - 24);
+      let intervalSum = 0;
+      for (let i = start; i < count; i++) {
+        intervalSum += this.sampleBuffer[i]!.interval;
+      }
+      const avgInterval = intervalSum / (count - start);
+      fps = avgInterval > 0 ? Math.round(1000 / avgInterval) : null;
+      const latest = this.sampleBuffer[count - 1]!;
+      let total = 0;
+      for (const p of latest.phases) total += p;
+      frameMs = total;
+    }
+    this.telemetry = {
+      enabled: true,
+      fps,
+      frameMs,
+      budgetMs: this.latestBudgetMs,
+      stats: this.latestStats,
+      samples: this.sampleBuffer.slice(),
+    };
+    for (const listener of this.telemetryListeners) listener();
   }
 
   private onRefresh = (time: number) => {
     if (this.lastRefresh !== null) {
       this.refreshes.push(time - this.lastRefresh);
-      if (this.refreshes.length > MAX_REFRESHES) this.refreshes.shift();
     }
-    if (time < this.probeUntil) {
+    const done =
+      this.refreshes.length >= REFRESH_PROBE_SAMPLES || time >= this.probeUntil;
+    if (!done) {
       this.lastRefresh = time;
       this.refreshProbe = requestAnimationFrame(this.onRefresh);
-    } else {
-      this.lastRefresh = null;
-      this.refreshProbe = null;
+      return;
     }
-    const budgetMs = refreshInterval(this.refreshes);
-    if (budgetMs !== this.state.telemetry.budgetMs) {
-      this.update({ telemetry: { ...this.state.telemetry, budgetMs } });
+    this.lastRefresh = null;
+    this.refreshProbe = null;
+    if (this.refreshes.length >= 2) {
+      this.refreshProbed = true;
+      const budgetMs = refreshInterval(this.refreshes);
+      if (budgetMs !== this.latestBudgetMs) {
+        this.latestBudgetMs = budgetMs;
+        this.telemetryDirty = true;
+        this.flushTelemetry();
+      }
     }
   };
 
+  resetRefreshProbe() {
+    if (this.refreshProbe !== null) cancelAnimationFrame(this.refreshProbe);
+    this.refreshProbe = null;
+    this.lastRefresh = null;
+    this.refreshes = [];
+    this.refreshProbed = false;
+  }
+
   setStats(stats: DebugStats) {
-    this.update({
-      telemetry: { ...this.state.telemetry, stats },
-    });
+    if (!this.telemetry.enabled) return;
+    this.latestStats = stats;
+    this.telemetryDirty = true;
+    // Commit stats immediately alongside any buffered samples so both update
+    // together without triggering separate React renders.
+    this.flushTelemetry();
   }
 
   setTelemetryEnabled(enabled: boolean) {
-    if (!enabled) {
-      if (this.refreshProbe !== null) cancelAnimationFrame(this.refreshProbe);
-      this.refreshProbe = null;
-      this.lastRefresh = null;
-      this.refreshes = [];
+    if (this.telemetryTimer !== null) {
+      clearTimeout(this.telemetryTimer);
+      this.telemetryTimer = null;
     }
-    this.update({
-      telemetry: enabled
-        ? { ...this.state.telemetry, enabled: true }
-        : {
-            enabled: false,
-            fps: null,
-            frameMs: null,
-            budgetMs: null,
-            stats: null,
-            samples: [],
-          },
-    });
+    this.telemetryDirty = false;
+    if (!enabled) {
+      this.resetRefreshProbe();
+      this.sampleBuffer = [];
+      this.latestStats = null;
+      this.latestBudgetMs = null;
+      this.telemetry = EMPTY_TELEMETRY;
+    } else if (!this.telemetry.enabled) {
+      this.resetRefreshProbe();
+      this.telemetry = { ...EMPTY_TELEMETRY, enabled: true };
+    }
+    for (const listener of this.telemetryListeners) listener();
+    if (this.state.telemetryEnabled !== enabled) {
+      this.update({ telemetryEnabled: enabled });
+    }
   }
 }

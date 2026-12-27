@@ -65,6 +65,11 @@ export function StyleGallery({
 
   const activeStyleId = state.styleKey ?? state.styleUrl ?? "";
 
+  const activeStyleIdRef = useRef(activeStyleId);
+  activeStyleIdRef.current = activeStyleId;
+  const mapSizeRef = useRef(state.mapSize);
+  mapSizeRef.current = state.mapSize;
+
   // Start the preview worker once per Styles tab mount; terminate immediately on unmount.
   useEffect(() => {
     const cfg = bridge.actions.getPreviewConfig();
@@ -75,7 +80,7 @@ export function StyleGallery({
       width: PREVIEW_WIDTH,
       height: PREVIEW_HEIGHT,
       ratio: state.ratio,
-      camera: state.camera,
+      camera: bridge.getCameraSnapshot().camera,
       currentStyleId: activeStyleId,
       mapSize: state.mapSize,
       projection: state.projection,
@@ -111,9 +116,31 @@ export function StyleGallery({
     };
   }, []);
 
+  // Forward live camera changes directly to the preview worker without
+  // re-rendering the gallery cards.
   useEffect(() => {
-    session?.setCamera(state.camera, activeStyleId, state.mapSize);
-  }, [session, state.camera, activeStyleId, state.mapSize]);
+    if (!session) return;
+    session.setCamera(
+      bridge.getCameraSnapshot().camera,
+      activeStyleIdRef.current,
+      mapSizeRef.current,
+    );
+    return bridge.subscribeCamera((snap) => {
+      session.setCamera(
+        snap.camera,
+        activeStyleIdRef.current,
+        mapSizeRef.current,
+      );
+    });
+  }, [bridge, session]);
+
+  useEffect(() => {
+    session?.setCamera(
+      bridge.getCameraSnapshot().camera,
+      activeStyleId,
+      state.mapSize,
+    );
+  }, [bridge, session, activeStyleId, state.mapSize]);
 
   useEffect(() => {
     session?.setProjection(state.projection);

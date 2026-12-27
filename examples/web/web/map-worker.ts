@@ -35,6 +35,7 @@ import type {
   FromTileWorker,
   Input,
   AppSnapshot,
+  FrameSample,
   Gallery,
   Loaded,
   Start,
@@ -709,8 +710,26 @@ async function run({
   let attribution = "";
   let styleName = "";
   let projectionOverridable: boolean | null = null;
-  // Whether the page shows its debug overlay.
+  // Whether the page shows its debug overlay, and optional sample batching
+  // interval (ms) to avoid per-frame postMessage wakeups on the main thread.
   let debug = false;
+  let debugBatchMs = 0;
+  let pendingSamples: FrameSample[] = [];
+  let sampleFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  const flushSamples = () => {
+    if (sampleFlushTimer !== null) {
+      clearTimeout(sampleFlushTimer);
+      sampleFlushTimer = null;
+    }
+    if (stopped || pendingSamples.length === 0) return;
+    const samples = pendingSamples;
+    pendingSamples = [];
+    post({ type: "frames", samples });
+  };
+  const scheduleSampleFlush = () => {
+    if (sampleFlushTimer !== null || stopped) return;
+    sampleFlushTimer = setTimeout(flushSamples, debugBatchMs);
+  };
   // A report put off by `report`'s pace, for when its time comes.
   let reportTimer: ReturnType<typeof setTimeout> | null = null;
   const reportLater = (delay: number) => {
@@ -763,6 +782,7 @@ async function run({
       }
     }
     if (debug) {
+      flushSamples();
       const [drawCalls = 0, textures = 0, buffers = 0] = map.render_stats();
       post({
         type: "stats",
@@ -808,7 +828,10 @@ async function run({
     if (loaded === null) requestFrameAt(now + LOADING_POLL_MS);
     // Frames to come start a new run: the time since this one isn't a
     // frame interval.
-    if (frameRequest === null) lastDrawn = null;
+    if (frameRequest === null) {
+      lastDrawn = null;
+      flushSamples();
+    }
   }
   let shownCamera = "";
   // When the last animation frame that found a frame drawn began, for the
@@ -837,13 +860,16 @@ async function run({
     if (map.take_map_tap()) post({ type: "mapTap" });
     if (drew) {
       if (debug && lastDrawn !== null) {
-        post({
-          type: "frame",
-          sample: {
-            interval: time - lastDrawn,
-            phases: Array.from(map.frame_timings()),
-          },
-        });
+        const sample: FrameSample = {
+          interval: time - lastDrawn,
+          phases: Array.from(map.frame_timings()),
+        };
+        if (debugBatchMs > 0) {
+          pendingSamples.push(sample);
+          scheduleSampleFlush();
+        } else {
+          post({ type: "frame", sample });
+        }
       }
       lastDrawn = time;
     }
@@ -969,6 +995,14 @@ async function run({
         }
         case "debug":
           debug = data.on;
+          debugBatchMs = data.on ? (data.batchMs ?? 0) : 0;
+          if (!debug) {
+            if (sampleFlushTimer !== null) {
+              clearTimeout(sampleFlushTimer);
+              sampleFlushTimer = null;
+            }
+            pendingSamples = [];
+          }
           report(true);
           break;
         case "appSelectDemo":

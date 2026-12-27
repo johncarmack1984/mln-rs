@@ -367,11 +367,8 @@ export class UrlStateController {
   onCameraChange(full: CameraFull) {
     this.latestCamera = [full[0], full[1], full[2], full[3], full[4]];
     this.hasCameraMoved = true;
-    this.view = {
-      ...this.view,
-      roll: full[5],
-      fov: full[6],
-    };
+    this.view.roll = full[5];
+    this.view.fov = full[6];
     this.cameraTimer ??= setTimeout(() => {
       this.cameraTimer = null;
       this.flush();
