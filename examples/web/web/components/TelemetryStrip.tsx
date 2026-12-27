@@ -16,11 +16,13 @@ export const TelemetryStrip = memo(function TelemetryStrip({
   bridge,
   backend,
   canSwitchBackend,
+  webgpuUnavailableReason,
   mapTapCount,
 }: {
   bridge: MapBridge;
   backend: Backend;
   canSwitchBackend: boolean;
+  webgpuUnavailableReason: string | null;
   mapTapCount: number;
 }) {
   const telemetry = useSyncExternalStore(
@@ -38,6 +40,11 @@ export const TelemetryStrip = memo(function TelemetryStrip({
   }, [mapTapCount]);
 
   const label = backend === "webgpu" ? "WebGPU" : "WebGL 2";
+  const buttonTitle = canSwitchBackend
+    ? `Switch to ${backend === "webgpu" ? "WebGL 2" : "WebGPU"}`
+    : backend === "webgl2" && webgpuUnavailableReason
+      ? `${label} (${webgpuUnavailableReason})`
+      : label;
 
   if (!telemetry.enabled) {
     return (
@@ -45,11 +52,7 @@ export const TelemetryStrip = memo(function TelemetryStrip({
         type="button"
         disabled={!canSwitchBackend}
         onClick={() => bridge.actions.switchBackend()}
-        title={
-          canSwitchBackend
-            ? `Switch to ${backend === "webgpu" ? "WebGL 2" : "WebGPU"}`
-            : label
-        }
+        title={buttonTitle}
         className="survey-surface pointer-events-auto flex h-8 items-center gap-1.5 rounded-[10px] px-2.5 text-[12px] font-medium text-ink transition-colors hover:bg-surface disabled:cursor-default disabled:hover:bg-paper"
       >
         <Cpu className="size-3.5 text-accent" strokeWidth={1.75} />

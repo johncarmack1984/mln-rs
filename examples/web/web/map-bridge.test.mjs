@@ -12,6 +12,7 @@ function createTestBridge(telemetryEnabled = false) {
       theme: "light",
       backend: "webgpu",
       canSwitchBackend: false,
+      webgpuUnavailableReason: null,
       styleKey: "liberty",
       styleUrl: null,
       styleName: "Liberty",

@@ -42,6 +42,8 @@ export interface BridgeState {
   theme: "light" | "dark";
   backend: Backend;
   canSwitchBackend: boolean;
+  /** Human-readable explanation when WebGPU cannot be used (e.g. insecure origin). */
+  webgpuUnavailableReason: string | null;
   styleKey: string | null;
   /** Active custom style URL when `styleKey` is `null`, otherwise `null`. */
   styleUrl: string | null;

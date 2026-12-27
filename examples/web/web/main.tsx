@@ -5,6 +5,10 @@
 import "./app.css";
 import { createRoot } from "react-dom/client";
 
+import {
+  unsupportedBackendMessage,
+  webgpuUnavailableReason,
+} from "./backend.ts";
 import type { Comparison } from "./compare.ts";
 import { App } from "./components/App.tsx";
 import { MapBridge } from "./map-bridge.ts";
@@ -134,6 +138,10 @@ function hasApi(b: Backend): boolean {
 function canDraw(b: Backend): boolean {
   return hasApi(b) && !failed.includes(b);
 }
+const webgpuReason = webgpuUnavailableReason(
+  window.isSecureContext,
+  "gpu" in navigator,
+);
 const backend: Backend =
   parsedUrl.backend ?? (canDraw("webgpu") ? "webgpu" : "webgl2");
 
@@ -289,9 +297,7 @@ function showBanner(text: string) {
 function unsupported(message: string) {
   const other = OTHER_BACKEND[backend];
   if (!canDraw(other)) {
-    stop(
-      `this browser has neither WebGPU nor WebGL2 for the map to draw with (${message})`,
-    );
+    stop(unsupportedBackendMessage(backend, message, webgpuReason));
     return;
   }
   const url = new URL(location.href);
@@ -454,6 +460,7 @@ const bridge = new MapBridge(
     theme: current.dark ? "dark" : "light",
     backend,
     canSwitchBackend: false,
+    webgpuUnavailableReason: webgpuReason,
     styleKey: current.key,
     styleUrl: currentCustomUrl(),
     styleName: current.name,

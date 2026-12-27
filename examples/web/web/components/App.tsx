@@ -186,30 +186,37 @@ export function App({ bridge }: { bridge: MapBridge }) {
         onClick={() => bridge.actions.setCapDrapeMemory(!state.capDrapeMemory)}
       />
 
-      {state.canSwitchBackend && (
+      {(state.canSwitchBackend ||
+        (state.backend === "webgl2" && state.webgpuUnavailableReason)) && (
         <div className="space-y-1.5 border-t border-rule pt-2.5">
           <div className="text-[12px] font-medium text-ink-muted">Renderer</div>
-          <div className="grid grid-cols-2 gap-1 rounded-[8px] bg-well p-1">
-            {(["webgpu", "webgl2"] as const).map((b) => {
-              const selected = state.backend === b;
-              return (
-                <button
-                  key={b}
-                  type="button"
-                  onClick={() => {
-                    if (!selected) bridge.actions.switchBackend();
-                  }}
-                  className={`h-7 rounded-[6px] text-[12px] font-medium transition-colors ${
-                    selected
-                      ? "bg-surface text-ink ring-1 ring-rule"
-                      : "text-ink-muted hover:text-ink"
-                  }`}
-                >
-                  {b === "webgpu" ? "WebGPU" : "WebGL 2"}
-                </button>
-              );
-            })}
-          </div>
+          {state.canSwitchBackend ? (
+            <div className="grid grid-cols-2 gap-1 rounded-[8px] bg-well p-1">
+              {(["webgpu", "webgl2"] as const).map((b) => {
+                const selected = state.backend === b;
+                return (
+                  <button
+                    key={b}
+                    type="button"
+                    onClick={() => {
+                      if (!selected) bridge.actions.switchBackend();
+                    }}
+                    className={`h-7 rounded-[6px] text-[12px] font-medium transition-colors ${
+                      selected
+                        ? "bg-surface text-ink ring-1 ring-rule"
+                        : "text-ink-muted hover:text-ink"
+                    }`}
+                  >
+                    {b === "webgpu" ? "WebGPU" : "WebGL 2"}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <p className="text-[11px] leading-snug text-ink-muted">
+              Using WebGL 2. {state.webgpuUnavailableReason}.
+            </p>
+          )}
         </div>
       )}
     </>
@@ -535,6 +542,7 @@ export function App({ bridge }: { bridge: MapBridge }) {
             bridge={bridge}
             backend={state.backend}
             canSwitchBackend={state.canSwitchBackend}
+            webgpuUnavailableReason={state.webgpuUnavailableReason}
             mapTapCount={state.mapTapCount}
           />
         </div>
