@@ -27,8 +27,8 @@ const CIRCLE_VERTEX: &str = concat!(
     ground_visibility!(),
     r"
 
-MLN_LOC(0) out mediump vec2 v_extrude;
-MLN_LOC(1) out mediump float v_antialiasblur;
+MLN_LOC(0) out highp vec2 v_extrude;
+MLN_LOC(1) out highp float v_antialiasblur;
 
 #if !defined(HAS_UNIFORM_u_color)
 MLN_LOC(2) out highp vec4 v_color;
@@ -210,8 +210,8 @@ void main() {
 
 const CIRCLE_FRAGMENT: &str = r"
 
-MLN_LOC(0) in mediump vec2 v_extrude;
-MLN_LOC(1) in mediump float v_antialiasblur;
+MLN_LOC(0) in highp vec2 v_extrude;
+MLN_LOC(1) in highp float v_antialiasblur;
 
 #if !defined(HAS_UNIFORM_u_color)
 MLN_LOC(2) in highp vec4 v_color;
@@ -292,11 +292,13 @@ void main() {
     stroke_opacity = v_stroke_opacity;
 #endif
 
-    float extrude_length = length(v_extrude);
-    float blur_radius = max(max(blur, v_antialiasblur), 1e-4);
-    float opacity_t = smoothstep(0.0, blur_radius, 1.0 - extrude_length);
-    float color_t = (stroke_width < 0.01) ? 0.0 :
-        smoothstep(-blur_radius, 0.0, extrude_length - radius / (radius + stroke_width));
+    highp float extrude_length = length(v_extrude);
+    highp float blur_radius = max(max(blur, v_antialiasblur), 1e-6);
+    highp float opacity_t = smoothstep(0.0, blur_radius, 1.0 - extrude_length);
+    highp float r = radius;
+    highp float sw = stroke_width;
+    highp float color_t = (stroke_width < 0.01) ? 0.0 :
+        smoothstep(-blur_radius, 0.0, extrude_length - r / (r + sw));
 
     fragColor = opacity_t * mix(color * opacity, stroke_color * stroke_opacity, color_t);
 #ifdef TERRAIN
